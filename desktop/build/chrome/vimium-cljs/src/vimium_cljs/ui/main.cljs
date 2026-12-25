@@ -110,19 +110,13 @@
 (defn- tab-map [^js t]
   (when t {:id (.-id t) :title (.-title t) :url (.-url t) :windowId (.-windowId t) :lastAccessed (.-lastAccessed t)}))
 
-(defn- current-tab
-  "The tab the Vomnibar acts on: the one a popup names, else the tab this page is in (the
-  page under the frame, or the new tab page)."
-  []
+(defn- current-tab []
   (if-let [id (target-tab)]
     (-> (js/chrome.tabs.get id) (.catch (fn [_] nil)))
     (-> (js/chrome.tabs.getCurrent)
         (.then (fn [t] (or t (-> (js/chrome.tabs.query #js {:active true :currentWindow true}) (.then first))))))))
 
-(defn- load-candidates
-  "Reads what the Vomnibar ranks, straight from Chrome (the latest HISTORY-MAX pages), and
-  prepares it once."
-  [mode history-max]
+(defn- load-candidates [mode history-max]
   (let [all? (not= mode "tabs")]
     (-> (js/Promise.all
          #js [(js/chrome.tabs.query #js {}) (current-tab)
@@ -143,9 +137,7 @@
                    :bookmarks (bookmark-leaves tree)
                    :own (js/chrome.runtime.getURL "")}))))))
 
-(defn- dispatch!
-  "Steps the view through EVENTS (see vomnibar/step) and draws the rows if they changed."
-  [& events]
+(defn- dispatch! [& events]
   (let [old @vstate
         rows (fn [cands text] (vomnibar/rows cands (:mode old) text (js/Date.now)
                                              {:engines config/search-engines :search-url config/search-url}))
@@ -155,18 +147,13 @@
       (set! (.. ($ "#list") -dataset -for) (:for new)))
     new))
 
-(defn- refresh!
-  "Shows the rows for what is typed at the next frame: keys typed before it cost one ranking."
-  []
+(defn- refresh! []
   (when-not (:frame @vstate)
     (swap! vstate assoc :frame
            (js/requestAnimationFrame
             (fn [_] (swap! vstate assoc :frame nil) (dispatch! [:show]))))))
 
-(defn- reload!
-  "Reads the candidates again. The latest pages come first, so rows show before the full
-  history (3000 pages take Chrome ~90 ms) is in; :loaded resolves once it is."
-  [mode]
+(defn- reload! [mode]
   (let [gen (:gen (dispatch! [:reload]))
         got (fn [c] (dispatch! [:cands gen c]) (refresh!) c)
         ;; Serialize queries: Chrome queues chrome.history calls, so a concurrent full search blocks the 40-item one.
@@ -177,16 +164,10 @@
     (swap! vstate assoc :loaded full)
     full))
 
-(defn- leave!
-  "After a pick: the Vomnibar goes away, or on the new tab page stays frozen while the tab
-  navigates (clearing it here drew the unfiltered rows until the page changed)."
-  []
+(defn- leave! []
   (when-not (new-tab-page?) (close!)))
 
 (defn- open!
-  "Opens the highlighted row for what is typed (ranking it first if a frame has not shown it
-  yet, so a fast Enter never opens a result for older text) and freezes the rows. AS-TYPED
-  opens the typed text."
   ([new-tab] (open! new-tab false))
   ([new-tab as-typed]
    (-> (:loaded @vstate)
@@ -214,9 +195,7 @@
         (or (some-> (rank/engine-of q config/search-engines) second :name)
             (case mode "tabs" "Tabs" "bookmarks" "Bookmarks" nil))))
 
-(defn- set-mode!
-  "Shows the Vomnibar in MODE and reads its candidates."
-  [mode]
+(defn- set-mode! [mode]
   (let [^js input ($ "#query")]
     (swap! vstate assoc :mode mode)
     (dispatch! [:input (.-value input)])

@@ -1,6 +1,4 @@
 (ns cookie-autoaccept.policy
-  "Pure decision logic shared by the service worker and the popup. No chrome.* here, so the node tests can run it.
-  Settings and tab reports are maps with the camelCase keys of their stored JSON."
   (:require [clojure.string :as str]))
 
 (def modes ["accept" "reject"])
@@ -9,18 +7,14 @@
 (defn- site-list [v]
   (if (vector? v) (vec (distinct (filter #(and (string? %) (not= % "")) v))) []))
 
-(defn normalize-settings
-  "Settings as stored, repaired: unknown mode falls back to accept, site lists deduplicated."
-  [raw]
+(defn normalize-settings [raw]
   (let [raw (when (map? raw) raw)
         mode (:mode raw)]
     {:mode (if (some #{mode} modes) mode (:mode default-settings))
      :disabledSites (site-list (:disabledSites raw))
      :blockSites (site-list (:blockSites raw))}))
 
-(defn site-key
-  "The key a per-site toggle is stored under: the http(s) hostname without a leading www., else nil."
-  [url]
+(defn site-key [url]
   (when-let [u (try (js/URL. url) (catch :default _ nil))]
     (when (#{"http:" "https:"} (.-protocol u))
       (let [host (str/replace (.-hostname u) #"^www\." "")]
@@ -42,17 +36,12 @@
         rest (filterv #(not= % site) (:blockSites s))]
     (assoc s :blockSites (if on (conj rest site) rest))))
 
-(defn site-patterns
-  "Match patterns for a site key: the host and its subdomains (an IP address has none)."
-  [site]
+(defn site-patterns [site]
   (if (or (re-find #"^[\d.]+$" site) (str/includes? site ":"))
     [(str "*://" site "/*")]
     [(str "*://" site "/*") (str "*://*." site "/*")]))
 
-(defn early-script
-  "The early content script (js/early.js) for these settings: the mode's file first, so the mode is known at
-  document_start without a storage read, and no disabled site."
-  [settings]
+(defn early-script [settings]
   (let [s (normalize-settings settings)]
     {:id "early"
      :js [(str "js/early-" (:mode s) ".js") "js/early.js"]
@@ -62,9 +51,7 @@
      :allFrames true
      :persistAcrossSessions true}))
 
-(defn block-rules
-  "declarativeNetRequest rules that block the CMP script hosts on the sites with blocking on, and nowhere else."
-  [settings cmp-hosts]
+(defn block-rules [settings cmp-hosts]
   (let [sites (:blockSites (normalize-settings settings))]
     (if (empty? sites)
       []
@@ -75,10 +62,8 @@
                     :initiatorDomains sites
                     :resourceTypes ["script" "sub_frame"]}}])))
 
-(defn autoconsent-config
-  "The autoconsent Config for a frame. Accept uses optIn with heuristics off, because the upstream heuristic rule
-  has no optIn and throws; reject uses optOut with the tier1 heuristic (reject or acknowledge-only banners)."
-  [settings enabled]
+;; Upstream autoconsent heuristic rule has no optIn and throws, so heuristics stay off in accept mode.
+(defn autoconsent-config [settings enabled]
   (let [reject? (= "reject" (:mode (normalize-settings settings)))]
     {:enabled enabled
      :autoAction (if reject? "optOut" "optIn")
@@ -97,10 +82,7 @@
      :logs {:lifecycle false :rulesteps false :detectionsteps false :evals false :errors false :messages false
             :waits false}}))
 
-(defn filter-rules
-  "Rules that can apply in this frame: the content script would skip the rest, so do not send them. rules is the
-  vendored JS array, filtered as is, since converting 1600 rules per frame would cost more than the filter."
-  [^js rules {:keys [url mainFrame]}]
+(defn filter-rules [^js rules {:keys [url mainFrame]}]
   (.filter rules
            (fn [^js rule]
              (let [^js ctx (or (.-runContext rule) #js {})
@@ -123,22 +105,15 @@
    :hidden 0
    :clicked 0})
 
-(defn start-report
-  "The tab's report when a frame starts: a new main-frame document starts a fresh one, and otherwise (a frame's
-  init) it keeps what other frames reported, since a CMP in a subframe can finish before the main frame's init."
-  [report {:keys [type mainFrame site settings]}]
+(defn start-report [report {:keys [type mainFrame site settings]}]
   (if (and (= type "pageStart") mainFrame)
     (empty-report site settings)
     (or report (empty-report site settings))))
 
-(defn- count-of
-  "A message's count as JavaScript's Number(x) || 0 reads it."
-  [x]
+(defn- count-of [x]
   (let [n (js/Number x)] (if (js/Boolean n) n 0)))
 
-(defn reduce-report
-  "Fold one content-script message into the tab's report. Unknown messages return the report itself."
-  [report {:keys [type cmp] :as msg}]
+(defn reduce-report [report {:keys [type cmp] :as msg}]
   (case type
     "cmpDetected" (if (:cmp report) report (assoc report :cmp cmp))
     "popupFound" (assoc report :cmp cmp :popup true)
@@ -152,18 +127,13 @@
                         report)
     report))
 
-(defn should-run-fallback?
-  "The generic fallback runs where the extension is on, except while autoconsent is working on a popup it found.
-  After autoconsent finishes it may still run: some upstream rules report success yet leave the banner up."
-  [report]
+;; Still runs after autoconsent finishes: some upstream rules report success yet leave the banner up.
+(defn should-run-fallback? [report]
   (boolean (and report
                 (not (:disabled report))
                 (not (and (:popup report) (nil? (:result report)) (not (:done report)))))))
 
-(defn fallback-answer
-  "The service worker's answer to the fallback's query. afterResult says the rule's result was in when the scan
-  started, so that scan checks the rule's claim: some rules report success and leave the banner up."
-  [report]
+(defn fallback-answer [report]
   {:run (should-run-fallback? report)
    :mode (:mode report)
    :disabled (:disabled report)
@@ -172,9 +142,7 @@
 (defn- banners [n] (str n " cookie banner" (when (> n 1) "s")))
 (defn- positive? [n] (and (number? n) (pos? n)))
 
-(defn describe-report
-  "One line for the popup."
-  [{:keys [site disabled mode clicked cmp hidden result popup checked preanswered done] :as report}]
+(defn describe-report [{:keys [site disabled mode clicked cmp hidden result popup checked preanswered done] :as report}]
   (let [verb (if (= mode "accept") "Accepted" "Rejected")]
     (cond
       (or (nil? report) (nil? site)) "Not a web page."
@@ -190,9 +158,7 @@
       done (str "Handled " cmp " (hidden, no popup shown).")
       :else "No cookie popup seen.")))
 
-(defn badge-for
-  "Badge text for the toolbar icon."
-  [{:keys [disabled popup result checked preanswered hidden clicked] :as report}]
+(defn badge-for [{:keys [disabled popup result checked preanswered hidden clicked] :as report}]
   (if (or (nil? report) disabled)
     ""
     (if (or (and popup result checked) preanswered (positive? hidden) (positive? clicked)) "✓" "")))

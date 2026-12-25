@@ -11,9 +11,7 @@
         (#{"script" "style" "noscript" "template" "textarea" "select" "option"} (dom/tag p))
         (and own-host (.contains own-host p)))))
 
-(defn- text-nodes
-  "Text nodes in document order, through open shadow roots."
-  [own-host]
+(defn- text-nodes [own-host]
   (let [out (array)]
     (letfn [(walk [^js root]
               (let [w (.createTreeWalker js/document root (bit-or js/NodeFilter.SHOW_ELEMENT js/NodeFilter.SHOW_TEXT))]
@@ -26,9 +24,7 @@
       (when-let [b (.-body js/document)] (walk b)))
     out))
 
-(defn parse-query
-  "[pattern-source flags] for QUERY, or nil. Smart case unless \\i / \\I."
-  [query regex?]
+(defn parse-query [query regex?]
   (let [ci (cond (str/includes? query "\\I") false
                  (str/includes? query "\\i") true
                  :else (= query (str/lower-case query)))
@@ -36,9 +32,7 @@
     (when (seq q)
       [(if regex? q (str/replace q #"[.*+?^${}()|\[\]\\]" "\\$&")) (if ci "gi" "g")])))
 
-(defn search
-  "Ranges of QUERY's matches in the page."
-  [query regex? own-host]
+(defn search [query regex? own-host]
   (when-let [[src flags] (parse-query query regex?)]
     (when-let [re (try (js/RegExp. src flags) (catch :default _ nil))]
       (let [nodes (text-nodes own-host)
@@ -103,10 +97,7 @@
 (defn count-text [] (let [{:keys [ranges current]} @state]
                       (if (empty? ranges) "no matches" (str (inc current) "/" (count ranges)))))
 
-(defn update-query!
-  "Searches as the user types: highlights all, makes the first match at or below
-  the top of the viewport current."
-  [query regex? own-host]
+(defn update-query! [query regex? own-host]
   (let [ranges (or (search query regex? own-host) [])
         cur (if (seq ranges) (first-below-viewport-top ranges) -1)]
     (swap! state assoc :query query :ranges ranges :current cur)
@@ -119,9 +110,7 @@
     (.removeAllRanges sel)
     (.addRange sel r)))
 
-(defn focus-found-link!
-  "After find, focus a link that contains the current match, as Vimium does."
-  []
+(defn focus-found-link! []
   (when-let [^js r (get (:ranges @state) (:current @state))]
     (let [^js n (.-startContainer r)]
       (when-let [^js a (some-> (if (= 3 (.-nodeType n)) (.-parentElement n) n) (.closest "a[href]"))]
@@ -135,10 +124,7 @@
   ;; compareBoundaryPoints throws across shadow roots.
   (try (.compareBoundaryPoints r js/Range.START_TO_START anchor) (catch :default _ 1)))
 
-(defn step!
-  "Moves to the next (DIR 1) or previous (-1) match COUNT times, searching
-  again first since the page may have changed. Returns false without a query."
-  [dir times regex? own-host]
+(defn step! [dir times regex? own-host]
   (if-let [q (:query @state)]
     (let [^js sel (js/getSelection)
           anchor (when (pos? (.-rangeCount sel)) (.getRangeAt sel 0))

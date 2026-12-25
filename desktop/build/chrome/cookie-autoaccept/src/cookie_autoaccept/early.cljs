@@ -1,11 +1,4 @@
 (ns ^:dev/always cookie-autoaccept.early
-  "Runs at document_start in every frame of an enabled site (the worker registers it, leaving disabled sites out).
-  1. Hides known consent banners before they paint: opacity 0, so autoconsent and the fallback still find and answer
-     them. The worker sends prehideRelease once the page was checked; a banner root added after that is hidden
-     again. Without a release, the hiding ends after hold-ms, so nothing that merely looks like a banner stays hidden.
-  2. In the top frame, answers a known CMP before its script runs: when a script from a CMP host is added to the
-     page, it writes the consent that CMP reads at start (cmps.cljs), unless the page already has a value.
-  Interop only, so this script carries no cljs.core data structures."
   (:require [cookie-autoaccept.cmps :as cmps])
   (:require-macros [cookie-autoaccept.data :as data]))
 

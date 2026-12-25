@@ -1,20 +1,13 @@
 (ns ^:dev/always cookie-autoaccept.cmps
-  "The CMPs the extension can answer before they run (the table is in cmps.edn) and the consent values each reads
-  at start. Writes are only made where the value is absent, so a choice the user already made is never overwritten.
-  Plain JavaScript arrays and objects, so the early content script carries no cljs.core data structures."
   (:require-macros [cookie-autoaccept.data :as data]))
 
 (def ^:private year-s (* 365 24 3600))
 (def ^:private vendor-list-version 100)
 (def ^:private max-vendor 1500)
 
-(def cmps
-  "Array of {name, hosts, prehide}."
-  (data/cmp-table))
+(def cmps (data/cmp-table))
 
-(defn tc-string
-  "A TCF v2.2 TC string (core segment): every purpose, special feature and vendor yes for accept, all no for reject."
-  [accept now cmp-id]
+(defn tc-string [accept now cmp-id]
   (let [bits #js []
         put (fn [v n] (loop [i (dec n)] (when (>= i 0) (.push bits (mod (js/Math.floor (/ v (js/Math.pow 2 i))) 2)) (recur (dec i)))))
         flags (fn [n width] (dotimes [i width] (.push bits (if (and accept (< i n)) 1 0))))
@@ -64,10 +57,7 @@
        "market_research" "improve_products" "create_content_profile" "select_personalized_content"
        "measure_content_performance"])
 
-(defn writes
-  "The consent values the CMP named cmp-name reads at start, for mode (accept or reject): an array of
-  {store: cookie|local, name, value}. now is the time in ms, id a fresh random id."
-  [cmp-name mode now id]
+(defn writes [cmp-name mode now id]
   (let [on (identical? mode "accept")
         iso (.toISOString (js/Date. now))]
     (case cmp-name
@@ -103,13 +93,9 @@
 
       #js [])))
 
-(defn ^js cmp-for-host
-  "The CMP whose script is served from host (a hostname), or nil."
-  [host]
+(defn ^js cmp-for-host [host]
   (let [h (.toLowerCase (str (or host "")))]
     (.find cmps (fn [^js c] (.some (.-hosts c) (fn [d] (or (identical? h d) (.endsWith h (str "." d)))))))))
 
-(defn cookie-string
-  "The cookie string to assign to document.cookie for one write."
-  [^js w]
+(defn cookie-string [^js w]
   (str (.-name w) "=" (.-value w) "; path=/; max-age=" year-s "; SameSite=Lax"))

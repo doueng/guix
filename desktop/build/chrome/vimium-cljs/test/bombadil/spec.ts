@@ -55,7 +55,6 @@ export const keysNeverFireInFields = always(() => {
     && l.after.links.every((k) => !k.hint);
 });
 
-// i over several inputs in view: hints on inputs only, prefix-free; typing one focuses that input.
 export const inputHintsFocusThePick = always(() => {
   const l = f()?.last as any;
   if (!l || l.kind !== "pickInput" || !l.field) return true;

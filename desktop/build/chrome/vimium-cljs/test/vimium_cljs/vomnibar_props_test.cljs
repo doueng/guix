@@ -1,6 +1,4 @@
 (ns vimium-cljs.vomnibar-props-test
-  "Properties of the Vomnibar view (vomnibar/step) over generated tabs, history, bookmarks,
-  queries and orders of keys, frames and candidate reads."
   (:require [cljs.test :refer [deftest is testing]]
             [clojure.string :as str]
             [clojure.test.check.clojure-test :refer-macros [defspec]]
@@ -26,8 +24,6 @@
          {:title title :url (str own-prefix page)})]]))
 
 (def gen-cands
-  "Candidates as the page prepares them from what Chrome reports: non-empty picks,
-  own-prefixed URLs, random cur (incl. nil), and shuffled recency."
   (gen/let [tabs (gen/vector gen-page 0 12)
             history (gen/vector gen-page 0 30)
             bookmarks (gen/vector gen-page 0 8)
@@ -67,8 +63,6 @@
 (def gen-mode (gen/elements ["omni" "edit" "tabs" "bookmarks"]))
 
 (def gen-event
-  "Events as the page sends them; candidates arrive with latest or stale gen offsets,
-  and :select includes both valid ints and invalid non-int values."
   (gen/frequency
    [[8 (gen/fmap (fn [q] [:input q]) gen-query)]
     [6 (gen/return [:show])]
@@ -82,16 +76,12 @@
 
 (defn rows-fn [mode] (fn [c q] (v/rows c mode q now opts)))
 
-(defn- resolve-event
-  "EVENT with :cands naming a read (using gen offset) and the candidates themselves."
-  [state cand-sets [k a b :as e]]
+(defn- resolve-event [state cand-sets [k a b :as e]]
   (if (= :cands k)
     [:cands (+ (:gen state) a) (nth cand-sets b)]
     e))
 
-(defn run
-  "Every [event view-before view-after] of EVENTS from the initial view."
-  [mode cand-sets events]
+(defn run [mode cand-sets events]
   (let [rows (rows-fn mode)]
     (loop [s v/initial [e & more] events out []]
       (if-not e

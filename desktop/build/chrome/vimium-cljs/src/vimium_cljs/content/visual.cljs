@@ -16,9 +16,7 @@
 
 (defn- sel ^js [] (js/getSelection))
 
-(defn- first-visible-text
-  "The first text node in the viewport with visible non-space text, and the offset of that text."
-  [own-host]
+(defn- first-visible-text [own-host]
   (let [w (.createTreeWalker js/document (or (.-body js/document) (.-documentElement js/document)) js/NodeFilter.SHOW_TEXT)
         h (.-innerHeight js/window)]
     (loop [n 0]
@@ -50,9 +48,7 @@
     (.setBaseAndExtent s (.-focusNode s) (.-focusOffset s) (.-anchorNode s) (.-anchorOffset s))
     (.modify s "extend" b "lineboundary")))
 
-(defn enter!
-  "Starts visual (or LINE) mode. Returns false when there is no text to select."
-  [line? own-host]
+(defn enter! [line? own-host]
   (let [s (sel)]
     (if (has-selection?)
       (do (when line? (extend-lines!)) true)
@@ -68,9 +64,7 @@
             true)
         false))))
 
-(defn move!
-  "Applies movement key K COUNT times; gg is handled by the caller."
-  [k times line?]
+(defn move! [k times line?]
   (let [s (sel)]
     (when-let [[dir gran] (if (= k "gg") ["backward" "documentboundary"] (movements k))]
       (dotimes [_ (max 1 times)] (.modify s "extend" dir gran))

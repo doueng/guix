@@ -32,7 +32,6 @@ async function clickOn(sel) {
   await ctl()('click', { x: r[0], y: r[1] });
   await sleep(250);
 }
-// The badge's computed display, read through its closed shadow root (CDP pierces it), or null.
 async function badgeDisplay() {
   const { root } = await b.cdp('DOM.getDocument', { depth: -1, pierce: true }, page);
   const find = (n, f) => f(n) ? n : [...(n.children || []), ...(n.shadowRoots || [])].reduce((a, c) => a || find(c, f), null);

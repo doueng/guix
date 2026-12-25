@@ -8,10 +8,7 @@
 
 (def parent (into {} (for [[p cs] tree c cs] [c p])))
 
-(defn env
-  "SCROLLS maps an element to the [axis delta] moves it can make; AREA to its visible area
-  (default 100); HIDDEN is the set whose overflow is hidden."
-  [{:keys [scrolls area hidden]}]
+(defn env [{:keys [scrolls area hidden]}]
   {:root :html
    :does-scroll (fn [el axis d] (contains? (get scrolls el #{}) [axis d]))
    :should (fn [el _] (not (contains? (or hidden #{}) el)))

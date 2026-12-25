@@ -4,14 +4,10 @@
 
 (def now (js/Date.UTC 2026 10 14 12 0 0))
 
-(defn- writes
-  "{\"store:name\" value} of one CMP's writes."
-  [cmp mode]
+(defn- writes [cmp mode]
   (into {} (map (fn [^js w] [(str (.-store w) ":" (.-name w)) (.-value w)])) (c/writes cmp mode now "id1")))
 
-(defn- decode-tc
-  "Field layout of the IAB TCF v2 core segment, from the spec, independent of the encoder."
-  [s]
+(defn- decode-tc [s]
   (let [bin (js/atob (-> s (.replace (js/RegExp. "-" "g") "+") (.replace (js/RegExp. "_" "g") "/")))
         bits (apply str (map #(.padStart (.toString (.charCodeAt % 0) 2) 8 "0") bin))
         i (atom 0)

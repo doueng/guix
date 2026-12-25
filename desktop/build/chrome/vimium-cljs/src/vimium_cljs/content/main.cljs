@@ -23,10 +23,8 @@
 (defonce hints-requested (atom false))
 (defonce typing-suspended (atom false))
 
-(defn hidden-frame?
-  "A child frame you cannot see: under 4px either way, or placed outside its parent's view.
-  Google Docs reads keys from such a frame (docs-texteventtarget-iframe, 1px tall)."
-  []
+;; Google Docs reads keys from a 1px docs-texteventtarget-iframe.
+(defn hidden-frame? []
   (and (not top?)
        (or (<= (.-innerWidth js/window) 3) (<= (.-innerHeight js/window) 3)
            (when-let [^js fe (try (.-frameElement js/window) (catch :default _ nil))]
@@ -35,10 +33,7 @@
                (or (<= (.-bottom r) 0) (<= (.-right r) 0)
                    (>= (.-top r) (.-innerHeight pw)) (>= (.-left r) (.-innerWidth pw))))))))
 
-(defn send!
-  "Message to the service worker; resolves to its reply, or nil if the
-  extension was reloaded under us."
-  [msg]
+(defn send! [msg]
   (try
     (-> (js/chrome.runtime.sendMessage (clj->js msg))
         (.catch (fn [_] nil)))
@@ -55,9 +50,7 @@
      :vim-escape? (not (contains? t "<c-[>"))
      :ignore-layout config/ignore-keyboard-layout}))
 
-(defn rule
-  "{:enabled :pass-keys} for this frame, merging the tab URL's rule."
-  []
+(defn rule []
   (let [rules config/exclusions
         own (exclusions/rule-for-url rules (.-href js/location))
         top (when-not top? (when-let [u @top-rule] (exclusions/rule-for-url rules u)))
@@ -75,11 +68,7 @@
   {:key (.-key e) :code (.-code e) :shift (.-shiftKey e) :ctrl (.-ctrlKey e)
    :alt (.-altKey e) :meta (.-metaKey e) :key-code (.-keyCode e)})
 
-(defn test-page?
-  "Fixture pages opt in with <meta name=vimium-cljs-test>; the content script
-  then mirrors its mode and hints into DOM attributes for the test probe. A blank
-  frame the page wrote itself (docs.html's key catcher) goes with its parent."
-  []
+(defn test-page? []
   (let [sel "meta[name=vimium-cljs-test]"]
     (some? (or (.querySelector js/document sel)
                (when-not top?
@@ -87,9 +76,7 @@
 
 (declare refresh-indicator!)
 
-(defn set-suspended!
-  "Whether typing over a key catcher is suspended (see dispatch)."
-  [on?]
+(defn set-suspended! [on?]
   (when (not= @typing-suspended on?)
     (reset! typing-suspended on?)
     (when (test-page?)
@@ -279,17 +266,12 @@
     (when (.-select el) (try (.select el) (catch :default _ nil)))
     (set-mode! :focus-input :inputs inputs :index i)))
 
-(defn focus-input-at!
-  "Focuses input EL, picked by a hint; Tab then cycles from it."
-  [^js el]
+(defn focus-input-at! [^js el]
   (let [inputs (mapv first (dom/text-inputs))
         i (.indexOf inputs el)]
     (if (neg? i) (focus-nth-input! [el] 0) (focus-nth-input! inputs i))))
 
-(defn focus-input!
-  "i: with one input in view, or a count (2i), focuses it; with several, hints them, as
-  tmux-fingers does, and the hint typed picks one."
-  [times]
+(defn focus-input! [times]
   (let [inputs (mapv first (dom/text-inputs))]
     (cond (empty? inputs) (hud! "There are no inputs to focus.")
           (or (= 1 (count inputs)) (> times 1))
@@ -431,18 +413,14 @@
 
 (defn- own-ui? [^js e] (when-let [h (ui/host)] (identical? (.-target e) h)))
 
-(defn- escape-key!
-  "Escape in normal mode with no keys to reset: closes what is open, else the page gets it."
-  [^js e]
+(defn- escape-key! [^js e]
   (cond @hints-requested
         (do (consume! e) (reset! hints-requested false) (send! {:type "hints-key" :key "Escape"}))
         (ui/frame-kind) (do (consume! e) (ui/close-frame!))
         (seq (:ranges @find/state)) (do (consume! e) (find/clear!))
         :else nil))
 
-(defn- exit-key!
-  "Escape left MODE: undo what it left behind, back to normal mode."
-  [mode]
+(defn- exit-key! [mode]
   (case mode
     :hints (do (hints-exit!) (send! {:type "hints-key" :key "Escape"}))
     :visual (visual/exit!)
@@ -451,22 +429,12 @@
     nil)
   (exit-mode!))
 
-(def ^:private app-catchers
-  "The key catchers of Google Docs and Sheets. A page that has one is a canvas editor, whose
-  own fields give Escape back to it."
-  ".docs-texteventtarget-iframe, #waffle-rich-text-editor")
+(def ^:private app-catchers ".docs-texteventtarget-iframe, #waffle-rich-text-editor")
 
-(defn catcher?
-  "Whether editable EL is one a canvas editor reads keys from while nobody sees it: in a frame
-  you cannot see (Docs) or placed off the page (Sheets)."
-  [^js el]
+(defn catcher? [^js el]
   (or (hidden-frame?) (and (dom/element? el) (dom/off-page? el))))
 
-(defn focus-kind
-  "Where keys typed now go, for dispatch/decide: :page, :field, :catcher (see catcher?) or
-  :app-field (a visible editable on a page with an app catcher, such as a Sheets cell). E is
-  the keydown, or nil for where the focus is."
-  [^js e]
+(defn focus-kind [^js e]
   (let [t (some-> e dom/event-target) a (dom/deep-active-element)
         el (cond (dom/editable? t) t (dom/editable? a) a)]
     (cond (nil? el) :page
@@ -477,30 +445,21 @@
 (defonce ^:private reported (atom nil))
 (defonce ^:private indicator-state (atom {:reported "normal" :frame nil}))
 
-(defn- keyboard-here?
-  "Whether this frame's own document, not a frame inside it, has the keyboard."
-  []
+(defn- keyboard-here? []
   (and (.hasFocus js/document)
        (not (#{"iframe" "frame"} (some-> (.-activeElement js/document) dom/tag)))))
 
-(defn- draw-indicator!
-  "Top frame: the badge shows the Vomnibar while it is open (keys typed while it loads are kept
-  or forwarded to it; a click on the page closes it), else what was reported."
-  []
+(defn- draw-indicator! []
   (let [{:keys [reported frame]} @indicator-state
         m (if (= "vomnibar" frame) "vomnibar" reported)]
     (ui/indicator! m)
     (when (test-page?) (.setAttribute (.-documentElement js/document) "data-vimium-cljs-indicator" m))))
 
-(defn show-indicator!
-  "Top frame: MODE is what the frame with the keyboard reported."
-  [mode]
+(defn show-indicator! [mode]
   (swap! indicator-state assoc :reported mode)
   (draw-indicator!))
 
 (defn refresh-indicator!
-  "Reports this frame's mode (dispatch/indicator) to the badge when this frame has the
-  keyboard: the top frame draws it, a child frame sends it when it changed, or always with FORCE."
   ([] (refresh-indicator! false))
   ([force]
    (when (keyboard-here?)
@@ -511,10 +470,7 @@
        (cond top? (show-indicator! v)
              (or force (not= v @reported)) (do (reset! reported v) (send! {:type "indicator" :mode v})))))))
 
-(defn- type-ahead-key!
-  "Keeps a key typed for a Vomnibar that is still loading (here or, from a child frame, in the
-  top page). True when it took the key."
-  [^js e]
+(defn- type-ahead-key! [^js e]
   (let [k (.-key e)]
     (cond
       (or (.-ctrlKey e) (.-altKey e) (.-metaKey e)) false
@@ -572,44 +528,32 @@
 
 (defonce ^:private catcher-focus (atom nil))
 
-(defn- note-catcher-focus!
-  "A frame nobody sees (the Docs key catcher) remembers the editor it focuses."
-  [^js e]
+(defn- note-catcher-focus! [^js e]
   (let [t (dom/event-target e)]
     (when (and (dom/editable? t) (hidden-frame?)) (reset! catcher-focus t))))
 
-(defn- on-window-focus
-  "When the focus comes back to a frame nobody sees, as the Vomnibar closes, it goes back to the
-  editor the frame had, or keys would reach nothing there. Then the badge hears from this frame."
-  [^js e]
+(defn- on-window-focus [^js e]
   (when (identical? (.-target e) js/window)
     (let [^js el @catcher-focus]
       (when (and el (hidden-frame?) (.-isConnected el) (not (dom/editable? (dom/deep-active-element))))
         (.focus el #js {:preventScroll true})))
     (refresh-indicator! true)))
 
-(defn- on-focus
-  "Undoes a page's autofocus until the user acts, except on a catcher (see catcher?): a canvas
-  editor's key catcher (Google Docs, Sheets), whose focus is what lets you type. Docs focuses
-  it again after every menu, toolbar button or Escape, so that does not end normal mode either;
-  i or a click does."
-  [^js e]
+;; Docs/Sheets refocus their key catcher after menus or Escape; don't blur it.
+(defn- on-focus [^js e]
   (when (and config/grab-back-focus (not @user-acted) (.-isTrusted e))
     (let [t (dom/event-target e)]
       (when (and (dom/editable? t) (not (catcher? t))) (.blur ^js t)))))
 
 (def ^:private pointer-message "vimium-cljs:pointer")
 
-(defn- on-mousedown
-  "A trusted click is the user acting, closes the Vomnibar, and means typing again over a key catcher. A click in
-  the top page of Google Docs lands outside the frame that holds the keyboard, so the top
-  frame tells that frame, and the Docs catcher frame even when a menu has the focus."
-  [^js e]
+(defn- on-mousedown [^js e]
   (when (.-isTrusted e)
     (reset! user-acted true)
     (when (and top? (ui/frame-kind)) (ui/close-frame! false))
     (set-suspended! false)
     (js/setTimeout refresh-indicator! 0)
+    ;; Google Docs top-frame clicks land outside the keyboard catcher iframe; notify it via postMessage.
     (let [^js a (.-activeElement js/document)
           frames (cond-> (set (array-seq (.querySelectorAll js/document ".docs-texteventtarget-iframe")))
                    (and a (= "iframe" (dom/tag a))) (conj a))]
@@ -653,9 +597,7 @@
 ;; Chrome leaves orphaned content scripts running on reload; retire them so they don't swallow keys.
 (defonce ^:private listening (js/AbortController.))
 
-(defn orphaned?
-  "True once this script's extension was reloaded, updated or removed."
-  []
+(defn orphaned? []
   (nil? (some-> js/chrome .-runtime .-id)))
 
 (defn- retire-if-orphaned! []

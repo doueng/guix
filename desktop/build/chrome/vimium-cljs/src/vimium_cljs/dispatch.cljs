@@ -8,47 +8,19 @@
 
 (def ^:private text-keys #{"Enter" "Backspace" "Delete" "Tab"})
 
-(defn edits-text?
-  "Whether the key in EV (a map of :key :ctrl :alt :meta) would change the text of an
-  editor: a character, Enter, Backspace, Delete or Tab, with no Ctrl, Alt or Meta."
-  [{:keys [key ctrl alt meta]}]
+(defn edits-text? [{:keys [key ctrl alt meta]}]
   (boolean (and (string? key) (not (or ctrl alt meta))
                 (or (= 1 (count key)) (text-keys key)))))
 
-(def ^:private resume-commands
-  "Commands that, over a suspended editor, mean: type again."
-  #{"focusInput"})
+(def ^:private resume-commands #{"focusInput"})
 
-(def ^:private own-handlers
-  "Modes whose keys their own handler reads (hint keys, visual movements, a mark letter)."
-  #{:hints :visual :marks-create :marks-goto :focus-input})
+(def ^:private own-handlers #{:hints :visual :marks-create :marks-goto :focus-input})
 
-(def consumes
-  "Effects that keep the key from the page."
-  #{:swallow :suspend :resume :blur :pending :reset :command :exit})
+(def consumes #{:swallow :suspend :resume :blur :pending :reset :command :exit})
 
 (defn- normal [st] (assoc st :mode :normal :keys keys/initial))
 
 (defn decide
-  "Routes a keydown. CTX is {:trie :pass-keys :enabled}. ST is {:mode :keys :suspended}.
-  FOCUS is :page (nothing editable has focus), :field (a visible editable), :catcher (an
-  editable you cannot see, which a canvas editor reads keys from: Google Docs' 1px frame,
-  Sheets' cell editor placed above the page) or :app-field (a visible editable of such an
-  editor: a Sheets cell being edited, the formula bar, a Docs comment box). K is
-  {:ks (keys/key-string) :esc? :text? (edits-text?)}. Returns {:state :effect},
-  where :effect is a vector headed by
-    :type    the key is text for the page; the extension does nothing
-    :pass    the page gets the key
-    :swallow nobody gets it
-    :blur    Escape in a field: blur it
-    :pass    also Escape in an app field: the app ends the edit and focuses its catcher again
-    :suspend Escape over a catcher: stop typing, keep its focus
-    :resume  type again in the catcher
-    :pending :reset   keys/step swallowed a key of a longer mapping, or reset
-    :command [_ entry count]   run a command
-    :escape  Escape with nothing to reset: close what is open (hints, a frame, find)
-    :exit    [_ mode]  Escape left MODE for normal mode; undo what MODE left behind
-    :handler [_ mode]  MODE's own handler reads the key."
   [{:keys [trie pass-keys enabled] :or {pass-keys "" enabled true}} {:keys [mode suspended] :as st} focus {:keys [ks esc? text?]}]
   (let [suspended (and suspended (= focus :catcher))
         st (if (= focus :catcher) st (assoc st :suspended false))]
@@ -81,13 +53,7 @@
                       {:state st :effect [:swallow]}
                       :else {:state st :effect [:pass]}))))))
 
-(defn indicator
-  "The mode the badge shows for a frame: \"normal\", \"insert\" (keys type text), \"hints\",
-  \"visual\", \"visual-line\", \"find\", \"mark\" or \"off\" (an excluded page). MODE,
-  SUSPENDED and FOCUS are as for decide; LINE is visual line mode; HINTS? a hints request still
-  being answered; ENABLED the page's exclusion rule. Over a catcher, normal mode is the
-  suspended one; unsuspended, the catcher takes text, so that is insert."
-  [{:keys [mode line suspended focus hints? enabled] :or {enabled true}}]
+(defn indicator [{:keys [mode line suspended focus hints? enabled] :or {enabled true}}]
   (cond (not enabled) "off"
         hints? "hints"
         :else (case mode
@@ -104,17 +70,11 @@
 (defn consume? [effect] (contains? consumes (first effect)))
 
 (def ^:private key-frame-commands
-  "Commands that act on the frame holding the keyboard, even when nobody can see it. Visual mode
-  reads its keys there, so in the top frame Escape would never reach it (in Docs it finds no text)."
   #{"enterVisualMode" "enterVisualLineMode" "LinkHints.activateMode" "LinkHints.activateModeToOpenInNewTab"
     "LinkHints.activateModeToOpenInNewForegroundTab" "LinkHints.activateModeWithQueue"
     "LinkHints.activateModeToCopyLinkUrl"})
 
-(defn command-frame
-  "Where COMMAND (with INFO from commands/by-name) runs: :bg in the service worker, :top in
-  the top frame, :here in this frame. A frame you cannot see (HIDDEN?) has nothing to scroll,
-  find or mark, so its frame commands run in the top frame."
-  [command info top? hidden?]
+(defn command-frame [command info top? hidden?]
   (cond (:bg info) :bg
         top? :here
         (:top info) :top

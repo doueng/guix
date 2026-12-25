@@ -7,10 +7,7 @@
   (try (js/RegExp. (str "^" (str/replace pattern "*" ".*") "$"))
        (catch :default _ #"^$")))
 
-(defn rule-for-url
-  "Nil when no rule matches URL; {:enabled false} for an absolute exclusion;
-  else {:enabled true :pass-keys \"...\"}."
-  [rules url]
+(defn rule-for-url [rules url]
   (let [hits (filter (fn [{:keys [pattern]}]
                        (and (seq pattern) (re-find (pattern->regex pattern) url)))
                      rules)]

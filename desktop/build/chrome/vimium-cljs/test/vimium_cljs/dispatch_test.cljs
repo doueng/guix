@@ -12,21 +12,17 @@
 (def trie (k/trie mappings))
 (def ctx {:trie trie :pass-keys "" :enabled true})
 
-(defn key-of
-  "What the content script hands decide for a keydown EV."
-  [ev]
+(defn key-of [ev]
   (let [ks (k/key-string ev (:mapkeys mappings) false)]
     {:ks ks :esc? (k/escape? ev ks (not (contains? trie "<c-[>"))) :text? (d/edits-text? ev)}))
 
 (def gen-text-event
-  "Keydowns that directly satisfy edits-text? without gen/such-that."
   (gen/frequency
    [[6 (gen/fmap (fn [c] {:key (str c)}) gen/char-alphanumeric)]
     [2 (gen/fmap (fn [c] {:key (str c) :shift true}) (gen/elements "ABGJKVXYZ?:!{"))]
     [2 (gen/elements [{:key " "} {:key "Enter"} {:key "Backspace"} {:key "Delete"} {:key "Tab"}])]]))
 
 (def gen-non-escape-event
-  "Keydowns that are never Escape or Ctrl+[, constructed directly."
   (gen/frequency
    [[5 gen-text-event]
     [2 (gen/elements [{:key "ArrowLeft"} {:key "ArrowDown" :shift true} {:key "F5"} {:key "Shift" :shift true}])]
@@ -35,8 +31,6 @@
 (def gen-escape-event (gen/elements [{:key "Escape"} {:key "[" :ctrl true}]))
 
 (def gen-event
-  "Keydowns as the browser reports them: characters, shifted ones, editing and named keys,
-  a bare modifier, Ctrl/Alt/Meta chords, Escape and Ctrl+[."
   (gen/frequency
    [[7 gen-non-escape-event]
     [2 gen-escape-event]]))
@@ -51,7 +45,6 @@
 (def modes [:normal :hints :visual :marks-create :marks-goto :find :focus-input])
 
 (defn run
-  "Feeds [focus event] pairs through decide from ST; returns [[state effect] ...]."
   ([st steps] (run ctx st steps))
   ([c st steps]
    (rest (reductions (fn [[s _] [focus ev]]
@@ -59,7 +52,6 @@
                      [st nil] steps))))
 
 (def gen-state
-  "A state reached by a random run from any mode, typing suspended or not."
   (gen/let [mode (gen/elements modes)
             suspended gen/boolean
             prefix (gen/vector (gen/tuple gen-focus gen-event) 0 6)]

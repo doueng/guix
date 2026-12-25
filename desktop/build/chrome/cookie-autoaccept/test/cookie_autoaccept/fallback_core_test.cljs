@@ -4,8 +4,6 @@
             [cookie-autoaccept.fallback-core :as f]))
 
 (defn- banner
-  "consent-banner? of a banner with this text: an overlay with two buttons, 5% of the page's text, unless extra says
-  otherwise."
   ([text] (banner text {}))
   ([text extra]
    (let [{:keys [overlay buttons fields pageShare]} (merge {:overlay true :buttons 2 :pageShare 0.05} extra)]

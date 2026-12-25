@@ -3,9 +3,7 @@
 
 (defn terms [query] (vec (remove str/blank? (str/split (str/trim (or query "")) #"\s+"))))
 
-(defn display-url
-  "URL as shown and matched: no scheme, no www., no trailing slash."
-  [url]
+(defn display-url [url]
   (-> (or url "")
       (str/replace #"^(https?|ftp)://" "")
       (str/replace #"^www\." "")
@@ -43,9 +41,7 @@
                         (conj acc [p (inc p)])))
           [] (array-seq positions)))
 
-(defn- chars-in-order
-  "Positions (a JS array) in S* of T's characters in order, only at word starts if STARTS?."
-  [t s s* starts?]
+(defn- chars-in-order [t s s* starts?]
   (let [n (count s*) m (count t) acc #js []]
     (loop [ti 0 si 0]
       (cond (== ti m) acc
@@ -66,9 +62,7 @@
         (when (<= span (* 3 (count t)))
           [(* 0.45 (/ (count t) span)) (ranges ps)])))))
 
-(defn edit-distance
-  "Damerau-Levenshtein distance (with adjacent transpositions)."
-  [a b]
+(defn edit-distance [a b]
   (let [n (count a) m (count b)
         w (inc m)
         d (js/Int32Array. (* (inc n) w))]
@@ -94,11 +88,7 @@
 
 (def ^:private dp (js/Int32Array. 4096))
 
-(defn- typo-length
-  "The length l (tried as N, N-1, N+1) of the text at I in S* that is within BUDGET edits of
-  T (Damerau, as edit-distance), or nil. One table for all three lengths, in a reused buffer,
-  given up once two rows in a row are over budget (no later row can come back under it)."
-  [t s* i budget]
+(defn- typo-length [t s* i budget]
   (let [n (count t)
         m (min (inc n) (- (count s*) i))
         w (inc m)]
@@ -127,9 +117,7 @@
           (some (fn [l] (when (and (pos? l) (<= l m) (<= (aget dp (+ (* n w) l)) budget)) l))
                 [n (dec n) (inc n)]))))))
 
-(defn- typo-match
-  "T (4+ characters) one edit (two from 8 characters) from the start of a word in S."
-  [t s s*]
+(defn- typo-match [t s s*]
   (let [n (count t)]
     (when (>= n 4)
       (let [budget (if (>= n 8) 2 1)
@@ -145,27 +133,20 @@
 
 (defn- field [s] (let [s (or s "")] #js [s (str/lower-case s)]))
 
-(defn- missing
-  "How many of T's characters S* lacks, stopping past LIMIT."
-  [t s* limit]
+(defn- missing [t s* limit]
   (loop [i 0 n 0]
     (cond (> n limit) n
           (== i (count t)) n
           :else (recur (inc i) (if (neg? (.indexOf s* (.charAt t i))) (inc n) n)))))
 
-(defn- match-field
-  "[score ranges] for term T (folded) in FIELD, or nil."
-  [t smart ^js f]
+(defn- match-field [t smart ^js f]
   (let [s (aget f 0) s* (if smart s (aget f 1))
         n (count t)
         allowed (cond (>= n 8) 2 (>= n 4) 1 :else 0)]
     (when (and (seq s) (<= (missing t s* allowed) allowed))
       (or (substring-match t s s*) (acronym-match t s s*) (subsequence-match t s s*) (typo-match t s s*)))))
 
-(defn match-term
-  "[score ranges] for TERM in S, or nil. Substring 0.6..1.3, acronym 0.8,
-  subsequence up to 0.45, typo 0.4. Smart case: a capital makes it case-sensitive."
-  [term s]
+(defn match-term [term s]
   (let [sm (smart? term)] (match-field (if sm term (str/lower-case term)) sm (field s))))
 
 (defn- merge-ranges [rs]
@@ -176,9 +157,7 @@
 
 (defn- prepared [ts] (mapv (fn [t] (let [sm (smart? t)] [(if sm t (str/lower-case t)) sm])) ts))
 
-(defn- term-match
-  "[:title or :url, [score ranges]] for term T where it scores best, or nil."
-  [t sm ^js tf ^js uf]
+(defn- term-match [t sm ^js tf ^js uf]
   (let [tm (match-field t sm tf)
         um (match-field t sm uf)
         um (when um [(* 0.9 (first um)) (second um)])]
@@ -186,11 +165,7 @@
           tm [:title tm]
           um [:url um])))
 
-(defn- relevance
-  "[relevance per-term-matches] when every term matches the title or the display URL.
-  IPTS are [k [t sm]] for the K-th prepared term; MATCH, called as (match k [t sm]), finds a term's match (term-match, or
-  a cached one)."
-  [ipts q ^js tf ^js uf match]
+(defn- relevance [ipts q ^js tf ^js uf match]
   (let [ms (reduce (fn [acc [k pt]]
                      (if-let [m (match k pt)] (conj acc m) (reduced nil)))
                    [] ipts)]
@@ -199,10 +174,7 @@
             exact? (or (= q lt) (= q lu) (= q (first (str/split lu #"/"))))]
         [(+ (/ (reduce + (map (comp first second) ms)) (count ms)) (if exact? 1.5 0)) ms]))))
 
-(defn- highlights
-  "Ranges to highlight in title and display URL: each term wherever it matches as text,
-  not only where it scored best."
-  [pts ms ^js tf ^js uf]
+(defn- highlights [pts ms ^js tf ^js uf]
   (let [shown (fn [k ^js f]
                 (merge-ranges (mapcat (fn [[t sm] [k* [_ r]]]
                                         (if (= k k*)
@@ -212,19 +184,14 @@
                                       pts ms)))]
     {:title (shown :title tf) :url (shown :url uf)}))
 
-(defn match-item
-  "{:relevance :match {:title ranges :url ranges}} when every term matches the
-  title or the display URL, else nil."
-  [ts {:keys [title url]}]
+(defn match-item [ts {:keys [title url]}]
   (let [pts (prepared ts) tf (field title) uf (field (display-url url))]
     (when-let [[rel ms] (relevance (map-indexed vector pts) (str/lower-case (str/join " " ts)) tf uf (fn [_ [t sm]] (term-match t sm tf uf)))]
       {:relevance rel :match (highlights pts ms tf uf)})))
 
 (def ^:private day-ms (* 1000 60 60 24))
 
-(defn frecency
-  "0..~2.5: how often (visits, typed visits, picks) and how lately ITEM was used."
-  [now {:keys [time visits typed]} pick]
+(defn frecency [now {:keys [time visits typed]} pick]
   (let [uses (+ (or visits 0) (* 2 (or typed 0)) (* 3 (or (:n pick) 0)))
         last (max (or time 0) (or (:t pick) 0))
         age (/ (max 0 (- now last)) day-ms)
@@ -236,7 +203,7 @@
 
 (defn pick-key [url] (str/lower-case (display-url url)))
 
-(defn item-key "ITEM's pick-key, from prepare when it ran." [item] (or (::key item) (pick-key (:url item))))
+(defn item-key [item] (or (::key item) (pick-key (:url item))))
 
 (defonce ^:private term-caches (js/WeakMap.))
 
@@ -247,8 +214,6 @@
         (let [c (js/Map.)] (.set term-caches items c) c))))
 
 (defn rank
-  "The best 100 items matching QUERY, best first, each with :score and :match. PICKS
-  maps pick-key -> {:n :t :q}. An empty query orders by frecency alone."
   ([query items now] (rank query items now {}))
   ([query items now picks]
    (let [ts (terms query)
@@ -288,26 +253,18 @@
                                    (< n 40) (assoc :match (highlights pts (aget f 3) (aget f 4) (aget f 5))))))))
            (.slice found 0 100)))))
 
-(defn prepare
-  "ITEMS with their title, display URL and pick-key folded once, for items ranked again and again."
-  [items]
+(defn prepare [items]
   (mapv #(let [d (display-url (:url %))]
            (assoc % ::tf (field (:title %)) ::uf (field d) ::key (str/lower-case d)))
         items))
 
-(defn strong?
-  "Whether a ranked item beats searching the typed text: every term a substring at a
-  word start, or an earlier pick for this query."
-  [item]
+(defn strong? [item]
   (or (>= (:relevance item 0) 1.0)
       (and (>= (:relevance item 0) 0.8) (>= (:score item 0) 5))))
 
 (def ^:private type-rank {"tab" 0 "bookmark" 1 "history" 2})
 
-(defn dedupe-urls
-  "One item per URL (ignoring scheme, www., trailing slash and #fragment), placed where
-  its first item was: the open tab if there is one, else a bookmark, else the first."
-  [items]
+(defn dedupe-urls [items]
   (let [k #(-> (item-key %) (str/replace #"#.*$" "") (str/replace #"/$" ""))
         best (reduce (fn [m i] (update m (k i) #(if (and % (<= (type-rank (:type %) 3) (type-rank (:type i) 3))) % i)))
                      {} items)]
@@ -318,20 +275,14 @@
                           [(conj seen key) (conj acc (merge (best key) (select-keys i [:score :relevance :match])))])))
                     [#{} []] items))))
 
-(defn omni-list
-  "The Vomnibar rows for QUERY: RANKED (tabs, bookmarks, history, best first) with the
-  typed row (a search, URL or engine search) on top unless the best match is strong
-  and the typed text is a plain search. At most N rows."
-  [query typed ranked n]
+(defn omni-list [query typed ranked n]
   (let [ranked (dedupe-urls ranked)
         plain-search? (and typed (= "search" (:type typed)) (not (:engine typed)))]
     (vec (take n (cond (nil? typed) ranked
                        (and plain-search? (seq ranked) (strong? (first ranked))) (concat [(first ranked) typed] (rest ranked))
                        :else (cons typed (remove #(= (item-key %) (pick-key (:url typed))) ranked)))))))
 
-(defn highlight
-  "[[text matched?] ...] covering S, from RANGES [[start end] ...]."
-  [s ranges]
+(defn highlight [s ranges]
   (let [s (or s "")
         [acc at] (reduce (fn [[acc at] [b e]]
                            (let [b (max b at) e (min e (count s))]
@@ -341,17 +292,13 @@
                          [[] 0] (merge-ranges ranges))]
     (cond-> acc (< at (count s)) (conj [(subs s at) false]))))
 
-(defn engine-of
-  "[keyword engine rest] when QUERY starts with an engine keyword and a space."
-  [query engines]
+(defn engine-of [query engines]
   (let [[_ kw more] (re-find #"^\s*(\S+)\s+(\S.*)$" (or query ""))]
     (when-let [e (and kw (get engines kw))] [kw e (str/trim more)])))
 
 (def ^:private schemes #{"http" "https" "ftp" "file" "chrome" "chrome-extension" "about" "view-source" "data"})
 
-(defn url-like?
-  "Whether S is meant as a URL rather than a search."
-  [s]
+(defn url-like? [s]
   (let [s (str/trim s)]
     (and (seq s)
          (not (re-find #"\s" s))
@@ -361,10 +308,7 @@
              (re-find #"^(localhost|\[[0-9a-fA-F:]+\]|\d{1,3}(\.\d{1,3}){3})(:\d+)?(/.*)?$" s)
              (re-find #"^[\w-]+(\.[\w-]+)*\.[a-zA-Z]{2,}(:\d+)?([/?#].*)?$" s)))))
 
-(defn ->url
-  "The URL for typed text Q: a URL as is (https:// added when it has no
-  scheme), a search-engine keyword search, else a search with SEARCH-URL."
-  [q engines search-url]
+(defn ->url [q engines search-url]
   (let [q (str/trim q)
         [kw & more] (str/split q #"\s+")
         engine (when (seq more) (get engines kw))]

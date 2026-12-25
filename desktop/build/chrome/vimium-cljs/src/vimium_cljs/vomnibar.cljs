@@ -4,21 +4,14 @@
 
 (def max-rows 10)
 
-(defn typed-item
-  "The row for the typed text itself: a URL to go to, or a search."
-  [query engines search-url]
+(defn typed-item [query engines search-url]
   (when-not (str/blank? query)
     (let [url (rank/->url query engines search-url)]
       (if-let [[_ e more] (rank/engine-of query engines)]
         {:type "search" :engine (:name e) :title more :url url}
         {:type (if (rank/url-like? query) "url" "search") :title (str/trim query) :url url}))))
 
-(defn candidates
-  "Prepared candidates from what the page read: TABS (maps with :id :title :url :windowId
-  :lastAccessed), RECENCY (tab ids, most recent first), HISTORY and BOOKMARKS (items),
-  PICKS (pick-key -> {:n :t :q}), CUR (the tab the Vomnibar acts on, or nil) and OWN (this
-  extension's URL prefix, whose pages stay out of history)."
-  [{:keys [tabs recency history bookmarks picks cur own]}]
+(defn candidates [{:keys [tabs recency history bookmarks picks cur own]}]
   (let [cur-id (:id cur)
         cur-key (some-> (:url cur) rank/pick-key)
         order (into {} (map-indexed (fn [i id] [id i])) recency)
@@ -41,9 +34,7 @@
      :recent (into [] (filter other?) (sort-by (comp - #(or % 0) :time) history))
      :pool (into [] (filter other?) (concat (map with-visits tab-items) bookmarks history))}))
 
-(defn rows
-  "The rows for QUERY in MODE (\"omni\", \"edit\", \"tabs\", \"bookmarks\") from CANDS at time NOW."
-  [cands mode query now {:keys [engines search-url]}]
+(defn rows [cands mode query now {:keys [engines search-url]}]
   (let [blank? (str/blank? query)
         picks (:picks cands)]
     (case mode
@@ -58,10 +49,7 @@
 
 (def initial {:query "" :for nil :items [] :selected 0 :cands nil :stale false :gen 0 :ended nil})
 
-(defn picked
-  "The highlighted row."
-  [{:keys [items selected]}]
-  (get items selected))
+(defn picked [{:keys [items selected]}] (get items selected))
 
 (defn- show [{:keys [cands query for stale items selected] :as v} rows-fn]
   (cond
@@ -72,19 +60,7 @@
                 i (or (first (keep-indexed (fn [i r] (when (= url (:url r)) i)) rows)) 0)]
             (assoc v :stale false :items rows :selected (if (pos? selected) i 0)))))
 
-(defn step
-  "The view V after EVENT, a vector [kind & args]:
-  [:input text]  the typed text changed
-  [:reload]      a new read of the candidates starts
-  [:cands gen c] candidates C from read GEN arrive (dropped unless GEN is the latest)
-  [:show]        a frame: rank for the typed text, unless the rows show it already
-  [:move d]      move the highlight D rows, wrapping
-  [:select i]    highlight row I (a click or a number key)
-  [:pick]        Enter: rank first if no frame showed the typed text yet, then freeze
-  [:escape]      closed without a pick
-  [:reset]       shown again: unfreeze with an empty query
-  ROWS-FN ranks: (rows-fn cands text)."
-  [v [kind a b] rows-fn]
+(defn step [v [kind a b] rows-fn]
   (if (and (:ended v) (not (#{:reset :reload :cands} kind)))
     v
     (case kind

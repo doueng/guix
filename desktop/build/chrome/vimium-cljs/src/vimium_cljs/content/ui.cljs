@@ -48,10 +48,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
 
 (defonce ^:private state (atom {}))
 
-(defn host
-  "The shadow host element (created on first use)."
-  []
-  (:host @state))
+(defn host [] (:host @state))
 
 (defn root ^js []
   (or (:root @state)
@@ -90,8 +87,6 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
   (swap! state dissoc :hud :hud-timer))
 
 (defn hud!
-  "Shows TEXT at the bottom right; for MS milliseconds when given. An open
-  find bar keeps its place."
   ([text] (hud! text nil))
   ([text ms]
    (when-not (some-> ^js (:hud @state) .-classList (.contains "find"))
@@ -104,10 +99,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
        (swap! state assoc :hud h
               :hud-timer (when ms (js/setTimeout hide-hud! ms)))))))
 
-(defn find-bar!
-  "A find bar with a text input. Calls ON-INPUT with the text, ON-DONE with
-  :enter or :escape. Returns {:input :count} elements."
-  [initial on-input on-done]
+(defn find-bar! [initial on-input on-done]
   (hide-hud!)
   (let [^js bar (el "div" "hud find")
         ^js input (el "input" nil)
@@ -130,10 +122,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
     (.focus input)
     {:input input :count cnt}))
 
-(defn url-bar!
-  "A compact URL edit/copy box pre-filled and selected with INITIAL.
-  Calls ON-DONE once with :enter or :escape and the input text."
-  [initial on-done]
+(defn url-bar! [initial on-done]
   (hide-hud!)
   (let [done? (atom false)
         finish! (fn [reason val]
@@ -161,9 +150,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
     (.select input)
     input))
 
-(defn show-markers!
-  "Draws markers for [[hint rect] ...]; returns their elements."
-  [pairs]
+(defn show-markers! [pairs]
   (when-let [^js old (:markers @state)] (.remove old))
   (let [^js layer (el "div" "markers")
         els (mapv (fn [[hint ^js r]]
@@ -178,9 +165,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
     (swap! state assoc :markers layer)
     els))
 
-(defn filter-markers!
-  "Hides markers whose hint does not start with TYPED; marks matched characters."
-  [els hints typed]
+(defn filter-markers! [els hints typed]
   (doseq [[^js m h] (map vector els hints)]
     (if (str/starts-with? h typed)
       (do (.remove (.-classList m) "hidden")
@@ -193,8 +178,6 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
   (swap! state dissoc :markers))
 
 (defn close-frame!
-  "Removes the framed page and gives focus back to the element that had it, unless REFOCUS is
-  false (the focus already went somewhere else)."
   ([] (close-frame! true))
   ([refocus]
    (when-let [^js f (:frame @state)]
@@ -208,9 +191,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
 
 (defn frame-kind [] (:frame-kind @state))
 
-(defn open-frame!
-  "Shows the extension page ui.html#KIND?QUERY in a frame over the page."
-  [kind query]
+(defn open-frame! [kind query]
   (close-frame!)
   (swap! state assoc :focus-back (.-activeElement js/document))
   (let [^js f (el "iframe" (str "ui " kind))]
@@ -226,13 +207,9 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
    "vomnibar" "VOMNIBAR" "find" "FIND" "mark" "MARK" "off" ""})
 
 (def ^:private clickable
-  "What the badge should not sit on."
   "a, button, input, select, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [onclick], [contenteditable=true]")
 
-(defn- covers-clickable?
-  "Whether badge B, where it is now, lies over something clickable (sampled at its corners and
-  middle; the badge itself takes no pointer, so the page answers)."
-  [^js b]
+(defn- covers-clickable? [^js b]
   (let [^js r (.getBoundingClientRect b)]
     (and (pos? (.-width r))
          (boolean (some (fn [[x y]] (some-> (.elementFromPoint js/document x y) (.closest clickable)))
@@ -240,11 +217,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
                          [(+ (.-left r) 2) (- (.-bottom r) 2)] [(- (.-right r) 2) (- (.-bottom r) 2)]
                          [(/ (+ (.-left r) (.-right r)) 2) (/ (+ (.-top r) (.-bottom r)) 2)]])))))
 
-(defn- place-badge!
-  "Keeps badge B in its bottom corner (the left one at first) while nothing clickable is under
-  it there, else moves it to the other corner if that one is clear (from the Sheets add-sheet
-  button, say)."
-  [^js b]
+(defn- place-badge! [^js b]
   (when (covers-clickable? b)
     (let [cl (.-classList b) right? (.contains cl "right")]
       (.toggle cl "right" (not right?))
@@ -254,19 +227,11 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
 
 (defn- fullscreen? [] (some? (.-fullscreenElement js/document)))
 
-(defn- follow-fullscreen!
-  "Hides badge B while the page has an element fullscreen (a YouTube video, say) and shows it
-  again on exit."
-  [^js b]
+(defn- follow-fullscreen! [^js b]
   (swap! state assoc :mode-size nil)
   (.toggle (.-classList b) "fullscreen" (fullscreen?)))
 
-(defn indicator!
-  "Shows the mode badge in a bottom corner (see dispatch/indicator for MODE, or \"vomnibar\").
-  It takes no clicks, keeps off what is clickable where it can and fades while the pointer is
-  near, so it never hides what is under it. An open find bar stands in for it, and it hides
-  while the page is fullscreen."
-  [mode]
+(defn indicator! [mode]
   (let [^js b (or (:mode @state)
                   (let [^js b (el "div" "mode")]
                     (.setAttribute b "aria-hidden" "true")
@@ -284,10 +249,7 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
         (swap! state assoc :placed now :mode-size nil)
         (place-badge! b)))))
 
-(defn pointer-at!
-  "Fades the badge while the pointer at X, Y (viewport pixels) is within 48px of it. It sits
-  8px from a bottom corner; its size and corner are measured once per mode, not on every move."
-  [x y]
+(defn pointer-at! [x y]
   (when-let [^js b (:mode @state)]
     (let [[w h right] (or (:mode-size @state)
                           (let [^js r (.getBoundingClientRect b)
@@ -303,19 +265,13 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
         (swap! state assoc :near near)
         (.toggle (.-classList b) "near" near)))))
 
-(defn watch-frame!
-  "Calls F with the kind of the frame over the page (or nil) whenever it changes."
-  [f]
+(defn watch-frame! [f]
   (add-watch state ::frame (fn [_ _ o n] (when (not= (:frame-kind o) (:frame-kind n)) (f (:frame-kind n))))))
 
-(defn typing-ahead?
-  "Whether keys should be kept for a frame that is still loading."
-  []
+(defn typing-ahead? []
   (boolean (and (:typed @state) (= "vomnibar" (:frame-kind @state)))))
 
-(defn type-ahead!
-  "Keeps KEY (a character, Backspace or Enter) for the loading frame."
-  [key]
+(defn type-ahead! [key]
   (swap! state update :typed
          (fn [{:keys [text] :as t}]
            (case key
@@ -323,18 +279,13 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
              "Enter" (assoc t :enter true)
              (if (:enter t) t (assoc t :text (str text key)))))))
 
-(defn more-keys!
-  "Keys typed in a child frame while it asked the top page for the Vomnibar: they came before
-  anything typed here, so they go first, into what is kept or straight to the frame."
-  [text enter]
+(defn more-keys! [text enter]
   (if (:typed @state)
     (swap! state update :typed (fn [t] (-> t (update :text #(str text %)) (update :enter #(or % enter)))))
     (when-let [^js w (some-> ^js (:frame @state) .-contentWindow)]
       (.postMessage w #js {:type "vimium-cljs:keys" :text text :enter enter} "*"))))
 
-(defn frame-ready!
-  "The frame has loaded: give it the keys kept for it and stop keeping them."
-  []
+(defn frame-ready! []
   (when-let [{:keys [text enter]} (:typed @state)]
     (swap! state dissoc :typed)
     (when-let [^js w (some-> ^js (:frame @state) .-contentWindow)]

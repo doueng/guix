@@ -1,7 +1,5 @@
+;; Callers need ^:dev/always: shadow-cljs does not invalidate macros when cmps.edn or rules.json change.
 (ns cookie-autoaccept.data
-  "Compile-time data, emitted as JavaScript array and object literals so the content scripts that use it need no
-  cljs.core data structures. Namespaces that call these macros are marked ^:dev/always, since a change to the
-  files read here does not invalidate the build cache by itself."
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -11,9 +9,7 @@
 
 (defn- js-array [xs] `(cljs.core/array ~@xs))
 
-(defmacro cmp-table
-  "The CMP table from cmps.edn: an array of {name, hosts, prehide} objects."
-  []
+(defmacro cmp-table []
   (js-array (for [{:keys [name hosts prehide]} (cmps)]
               `(cljs.core/js-obj "name" ~name "hosts" ~(js-array hosts) "prehide" ~(js-array prehide)))))
 
@@ -33,10 +29,7 @@
   ["[id*=\"cookie-banner\" i]" "[class*=\"cookie-banner\" i]" "[id*=\"cookie-consent\" i]" "[class*=\"cookie-consent\" i]"
    "[id*=\"cookie-notice\" i]" "[class*=\"cookie-notice\" i]" "[id*=\"cookiebanner\" i]" "[class*=\"cookiebanner\" i]"])
 
-(defn prehide-list
-  "The banner selectors the early script hides before paint, deduplicated, in a stable order: the CMP table, the
-  built-in CMPs, the vendored autoconsent rules that apply on any site, and the generic patterns."
-  []
+(defn prehide-list []
   (let [rules (get (json/read-str (slurp "vendor/autoconsent/rules.json")) "autoconsent")
         from-rules (->> rules
                         (filter #(and (seq (get % "prehideSelectors")) (contains? #{nil "" false} (get-in % ["runContext" "urlPattern"]))))
@@ -45,7 +38,5 @@
                         (remove str/blank?))]
     (vec (distinct (concat (mapcat :prehide (cmps)) built-in from-rules generic)))))
 
-(defmacro prehide-selectors
-  "prehide-list as a JavaScript array of strings."
-  []
+(defmacro prehide-selectors []
   (js-array (prehide-list)))

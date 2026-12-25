@@ -17,10 +17,7 @@
    "Digit3" ["3" "#"] "Digit4" ["4" "$"] "Digit5" ["5" "%"] "Digit6" ["6" "^"]
    "Digit7" ["7" "&"] "Digit8" ["8" "*"] "Digit9" ["9" "("] "Digit0" ["0" ")"]})
 
-(defn key-char
-  "Vimium's name for the key in EV, a map of :key :code :shift :ctrl :alt :meta,
-  without modifiers. With IGNORE-LAYOUT it reads the physical key (:code)."
-  [{:keys [key code shift] :as ev} ignore-layout]
+(defn key-char [{:keys [key code shift] :as ev} ignore-layout]
   (let [k (cond (not ignore-layout) key
                 (not code) (or key "")
                 (str/starts-with? code "Numpad") key
@@ -35,8 +32,6 @@
           :else (str/lower-case k))))
 
 (defn key-string
-  "The key as Vimium writes it in mappings: a, A, <c-a>, <a-f>, <s-left>, <space>.
-  MAPKEYS (from mapkey lines) translates the result. Nil for a bare modifier."
   ([ev] (key-string ev {} false))
   ([{:keys [shift ctrl alt meta] :as ev} mapkeys ignore-layout]
    (let [c (key-char ev ignore-layout)]
@@ -51,9 +46,7 @@
              s (if (> (count s) 1) (str "<" s ">") s)]
          (get mapkeys s s))))))
 
-(defn escape?
-  "Escape, or <c-[> unless the user mapped it. IME escapes (keyCode 229) are not."
-  [ev ks vim-escape?]
+(defn escape? [ev ks vim-escape?]
   (or (and (= "Escape" (:key ev)) (not= 229 (:key-code ev)))
       (and vim-escape? (= "<c-[>" ks))))
 
@@ -61,9 +54,7 @@
 (def ^:private modified-key (str "(?:(?:[a-zA-Z]-)+(?:.|" named-key "))"))
 (def ^:private special-key-re (re-pattern (str "(?i)^<(" named-key "|" modified-key ")>(.*)")))
 
-(defn parse-key-sequence
-  "\"<c-A>gb\" -> [\"<c-A>\" \"g\" \"b\"]: named keys lower-cased, modifiers sorted."
-  [s]
+(defn parse-key-sequence [s]
   (loop [s s acc []]
     (if (empty? s)
       acc
@@ -75,9 +66,7 @@
           (recur rest (conj acc (str "<" (str/lower-case inner) ">"))))
         (recur (subs s 1) (conj acc (subs s 0 1)))))))
 
-(defn parse-options
-  "key=value, key=\"a b\" and bare flags (or a URL) after a command name."
-  [s]
+(defn parse-options [s]
   (loop [s (str/trim s) acc {}]
     (if (empty? s)
       (if-let [c (get acc "count")]
@@ -101,11 +90,7 @@
       (when (some #(not (#{"a" "c" "m" "s"} %)) mods)
         (str k " has an invalid modifier; valid modifiers are a, c, m, s")))))
 
-(defn parse-mappings
-  "Parses Vimium key-mapping TEXT (map, unmap, unmapAll, mapkey). Returns
-  {:order [key ...] :entries {key {:keys :command :options}} :mapkeys {} :errors []}.
-  :order keeps first-definition order, as Vimium's object keys do."
-  [text]
+(defn parse-mappings [text]
   (reduce
    (fn [{:keys [entries] :as acc} line]
      (let [tokens (str/split line #"\s+")
@@ -146,10 +131,7 @@
    {:order [] :entries {} :mapkeys {} :errors []}
    (config-lines text)))
 
-(defn mappings-text
-  "Vimium mapping text for config/key-mappings entries: [key command {option value}]
-  maps, [key nil] unmaps. An option whose value is true is a bare flag."
-  [entries]
+(defn mappings-text [entries]
   (str/join "\n"
             (for [[k cmd opts] entries]
               (if cmd
@@ -157,15 +139,10 @@
                                       (for [[o v] opts] (if (true? v) (name o) (str (name o) "=" v)))))
                 (str "unmap " k)))))
 
-(defn effective-mappings
-  "Vimium's defaults followed by the user's mapping text."
-  [user-text]
+(defn effective-mappings [user-text]
   (parse-mappings (str commands/default-mappings-text "\n" (or user-text ""))))
 
-(defn trie
-  "Nested key -> node maps whose leaves carry :command. An existing command
-  binding wins over a longer sequence through it, as in Vimium."
-  [{:keys [order entries]}]
+(defn trie [{:keys [order entries]}]
   (reduce
    (fn [t k]
      (let [{ks :keys :as e} (entries k)]
@@ -178,9 +155,7 @@
    {}
    order))
 
-(defn command-keys
-  "command -> [key ...] for the help dialog, in mapping order."
-  [{:keys [order entries]}]
+(defn command-keys [{:keys [order entries]}]
   (reduce (fn [m k] (update m (:command (entries k)) (fnil conj []) k)) {} order))
 
 (def initial {:states nil :count 0})
@@ -189,9 +164,7 @@
 
 (defn reset-state? [{:keys [states count]}] (and (nil? states) (zero? count)))
 
-(defn pass-key-match?
-  "Whether key string K is listed in PASS-KEYS (parsed as key sequences, not raw substrings)."
-  [pass-keys k]
+(defn pass-key-match? [pass-keys k]
   (boolean (and (seq pass-keys) (some #(= % k) (parse-key-sequence (str/replace pass-keys #"\s+" ""))))))
 
 (defn- pass-key? [trie st pass-keys k]
@@ -200,12 +173,7 @@
        (not-any? #(and (not (identical? % trie)) (contains? % k)) (states trie st))
        (pass-key-match? pass-keys k)))
 
-(defn step
-  "Feeds key string K (and whether it was an escape) to state ST. Returns
-  {:state :result} with :result :command (and :command, :count), :pending
-  (swallow the key, wait for more), :reset (swallow, back to the start) or
-  :pass (let the page have it)."
-  [trie st k escape? pass-keys]
+(defn step [trie st k escape? pass-keys]
   (let [ss (states trie st)]
     (cond
       (and escape? (not (reset-state? st))) {:state initial :result :reset}

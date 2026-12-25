@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; Generate 64x64 frameless flat PNG icons for top visited sites via rsvg-convert.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p])
 

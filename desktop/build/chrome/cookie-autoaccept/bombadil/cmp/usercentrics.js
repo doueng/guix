@@ -6,11 +6,11 @@
   const set = (n, v) => { document.cookie = `${n}=${v}; path=/; max-age=31536000`; };
   const cmp = (window.__cmp = { name: 'usercentrics', loaded: true, uiBuilt: false, stored: null });
   if (localStorage.getItem('uc_user_interaction') === 'true') {
+    const TCF_V2_PURPOSE_1_BIT = 152;
     const tc = localStorage.getItem('euconsent-v2') || '';
-    // TCF v2: Purpose 1 is bit 132 (char 22 of base64url).
     const b64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
     const bits = [...tc].map((c) => b64.indexOf(c).toString(2).padStart(6, '0')).join('');
-    cmp.stored = tc.startsWith('user-') ? tc.slice(5) : bits[152] === '1' ? 'accepted' : 'rejected';
+    cmp.stored = tc.startsWith('user-') ? tc.slice(5) : bits[TCF_V2_PURPOSE_1_BIT] === '1' ? 'accepted' : 'rejected';
     if (fresh('uc_user_interaction')) window.mark(cmp.stored);
     return;
   }

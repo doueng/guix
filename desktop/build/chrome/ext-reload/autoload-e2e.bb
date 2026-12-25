@@ -26,15 +26,9 @@
   (println (str (if ok "PASS " "FAIL ") name (when (and detail (not ok)) (str " - " detail))))
   ok)
 
-(defn wait-for [pred ms]
-  (loop [left ms]
-    (let [v (pred)]
-      (cond v v
-            (pos? left) (do (Thread/sleep 250) (recur (- left 250)))
-            :else nil))))
+(defn wait-for [pred ms] (te/eventually pred ms 250))
 
 (def stand-in
-  "A Chrome stand-in: answers each command on fd 3 with {:echo true} on fd 4, after an answer to id 7."
   "while IFS= read -r -d '' m <&3; do [[ $m =~ \\\"id\\\":([0-9]+) ]] && id=${BASH_REMATCH[1]}; printf '%s\\0' '{\"id\":7}' >&4; printf '%s\\0' \"{\\\"id\\\":$id,\\\"result\\\":{\\\"echo\\\":true}}\" >&4; done")
 
 (load-file (str root "/desktop/bin/chrome-unified"))
@@ -116,9 +110,7 @@
 (def helper-id "hhphiidacaejhbolcnboolfapncammkf")
 
 (defn call [method params & opts] (apply devtools/call! pipe method params opts))
-(defn installed
-  "chrome.management.getAll() as the helper's service worker sees it: {id {:name :enabled :installType}}."
-  []
+(defn installed []
   (when-let [t (some #(when (and (= "service_worker" (:type %)) (str/starts-with? (:url %) (str "chrome-extension://" helper-id)))
                         (:targetId %))
                      (get-in (call "Target.getTargets" {}) [:result :targetInfos]))]
@@ -162,8 +154,6 @@
   (let [r (run (str bin "/ext-reload") "load" "cookie-autoaccept" "--no-build")]
     (check "ext-reload load cookie-autoaccept loads it over the pipe, no click"
            (and (zero? (:exit r)) (str/includes? (:out r) "Chrome loaded Cookie autoaccept")) (str (:out r) (:err r))))
-  ;; T532: the profile keeps an extension's service worker from its first install; after a rebuild
-  ;; and a Chrome restart, autoload must leave the new code running, its storage kept.
   (let [id (manifest-id (str tmp "/ext/vimium-cljs"))
         sw-eval (fn [expr]
                   (when-let [t (some #(when (and (= "service_worker" (:type %)) (str/starts-with? (:url %) (str "chrome-extension://" id))) (:targetId %))

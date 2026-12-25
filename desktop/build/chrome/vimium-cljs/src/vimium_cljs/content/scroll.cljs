@@ -25,9 +25,7 @@
 
 (defn- pos [^js el axis] (if (= axis :y) (.-scrollTop el) (.-scrollLeft el)))
 
-(defn- perform-scroll!
-  "Scrolls EL by AMOUNT along AXIS at once; whether it moved."
-  [^js el axis amount]
+(defn- perform-scroll! [^js el axis amount]
   (let [before (pos el axis)]
     (.scrollBy el (if (= axis :y) #js {:top amount :behavior "instant"} #js {:left amount :behavior "instant"}))
     (not= before (pos el axis))))
@@ -47,10 +45,7 @@
       (.-parentElement el)
       (let [^js r (.getRootNode el)] (when (instance? js/ShadowRoot r) (.-host r)))))
 
-(defn- rendered-children
-  "EL's children in the flat tree: its shadow root's, a slot's assigned elements, and the
-  children of a display:contents child in its place."
-  [^js el]
+(defn- rendered-children [^js el]
   (let [kids (cond (.-shadowRoot el) (.. el -shadowRoot -children)
                    (and (= "slot" (dom/tag el)) (pos? (.-length (.assignedElements el #js {:flatten true}))))
                    (.assignedElements el #js {:flatten true})
@@ -66,10 +61,7 @@
   {:root (scrolling-element) :does-scroll does-scroll? :should should-scroll?
    :containing containing :children rendered-children :area area})
 
-(defn- dimension
-  "Vimium's getDimension: AMOUNT in pixels for EL, where :view-size is the viewport for
-  the page and the box for an element, and :max the scroll size."
-  [^js el axis amount]
+(defn- dimension [^js el axis amount]
   (case amount
     :view-size (if (identical? el (scrolling-element))
                  (if (= axis :y) (.-innerHeight js/window) (.-innerWidth js/window))
@@ -85,18 +77,13 @@
                             (:root e)))))
 
 (defn scroller
-  "The element a scroll by AMOUNT (pixels, :view-size or :max) times FACTOR along AXIS
-  moves."
   ([axis amount] (scroller axis amount 1))
   ([axis amount factor]
    (let [e (env)
          d (sc/delta (case amount (:view-size :max) 1 amount) factor)]
      (sc/find-scrollable e (activated-element e) axis d))))
 
-(defn- check-visibility!
-  "Vimium's checkVisibility: once the activated element is scrolled out of view, its
-  scrolling shows nothing, so EL (what just scrolled) becomes the activated element."
-  [el]
+(defn- check-visibility! [el]
   (when-let [^js a @activated]
     (let [^js r (.getBoundingClientRect a)]
       (when (or (< (.-bottom r) 0) (> (.-top r) (.-innerHeight js/window))
@@ -121,9 +108,7 @@
           (do (reset! anim nil) (check-visibility! el))
           (js/requestAnimationFrame tick))))))
 
-(defn scroll-by!
-  "Scrolls by AMOUNT (pixels or :view-size) times FACTOR along AXIS."
-  [axis amount factor smooth?]
+(defn scroll-by! [axis amount factor smooth?]
   (let [^js el (scroller axis amount factor)
         px (* factor (dimension el axis amount))]
     (if-not smooth?
@@ -139,9 +124,7 @@
         (reset! anim {:el el :tx tx :ty ty})
         (when-not running (js/requestAnimationFrame tick))))))
 
-(defn scroll-to!
-  "Scrolls to the start or :end of AXIS."
-  [axis where]
+(defn scroll-to! [axis where]
   (reset! anim nil)
   (let [amount (if (= where :start) 0 :max)
         ^js el (scroller axis amount)
@@ -152,20 +135,14 @@
 (defonce ^:private last-url (atom nil))
 (defonce ^:private tab-at (atom 0))
 
-(defn url-changed!
-  "Forgets the activated element when this frame's URL really changed: the user has
-  navigated, even though the document stayed (Vimium's checkEnabledAfterURLChange)."
-  []
+(defn url-changed! []
   (let [href (.-href js/location)]
     (when (not= href @last-url)
       (reset! last-url href)
       (reset-activated!))))
 
-(defn install!
-  "Tracks the activated element: the target of a trusted mouse press (clicks, and drags
-  of a scrollbar), and an element focused with Tab. A page moving focus by itself (YouTube
-  focuses its guide button on load) does not count."
-  []
+;; Ignore programmatic focus (e.g. YouTube focuses its guide button on load).
+(defn install! []
   (reset! last-url (.-href js/location))
   (.addEventListener js/window "mousedown" (fn [^js e] (when (.-isTrusted e) (note-activated! (dom/event-target e)))) true)
   (.addEventListener js/window "keydown" (fn [^js e] (when (and (.-isTrusted e) (= "Tab" (.-key e))) (reset! tab-at (js/Date.now)))) true)

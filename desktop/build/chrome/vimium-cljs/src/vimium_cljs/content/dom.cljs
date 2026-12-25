@@ -10,10 +10,7 @@
 
 (defn element? [^js x] (and x (= 1 (.-nodeType x))))
 
-(defn editable?
-  "Whether keys typed at EL are text for the page: text inputs, textareas,
-  selects, contenteditable and ARIA textboxes."
-  [^js el]
+(defn editable? [^js el]
   (boolean
    (when (element? el)
      (case (tag el)
@@ -24,32 +21,23 @@
        (or (.-isContentEditable el)
            (= "textbox" (.getAttribute el "role")))))))
 
-(defn deep-active-element
-  "document.activeElement, followed into open shadow roots."
-  []
+(defn deep-active-element []
   (loop [^js el (.-activeElement js/document)]
     (if-let [^js inner (some-> el .-shadowRoot .-activeElement)]
       (recur inner)
       el)))
 
-(defn event-target
-  "The innermost target of event E, through open shadow roots."
-  [^js e]
+(defn event-target [^js e]
   (let [path (.composedPath e)]
     (if (pos? (.-length path)) (aget path 0) (.-target e))))
 
-(defn off-page?
-  "Whether EL lies above or left of the page, where no scrolling reaches it. Google Sheets keeps
-  its cell editor there (top -9998px) and reads keys from it until a cell is edited."
-  [^js el]
+;; Google Sheets parks its cell editor at top -9998px until editing.
+(defn off-page? [^js el]
   (let [^js r (.getBoundingClientRect el)]
     (or (<= (+ (.-bottom r) (.-scrollY js/window)) 0)
         (<= (+ (.-right r) (.-scrollX js/window)) 0))))
 
-(defn in-viewport-rect
-  "The first client rect of EL that is at least 3px each way and overlaps the
-  viewport, clipped to it, or nil."
-  [^js el]
+(defn in-viewport-rect [^js el]
   (let [w (.-innerWidth js/window) h (.-innerHeight js/window)
         rects (.getClientRects el)]
     (loop [i 0]
@@ -61,10 +49,7 @@
             #js {:left l :top t :right rr :bottom b}
             (recur (inc i))))))))
 
-(defn visible-rect
-  "Like in-viewport-rect but also requires visibility:visible, opacity > 0 and
-  that the element at the rect's centre is EL or inside it (not covered)."
-  [^js el]
+(defn visible-rect [^js el]
   (when-let [^js r (in-viewport-rect el)]
     (let [^js style (js/getComputedStyle el)]
       (when (and (not= "hidden" (.-visibility style))
@@ -107,9 +92,7 @@
         (and (.hasAttribute el "tabindex")
              (let [ti (js/parseInt (.getAttribute el "tabindex") 10)] (and (not (js/isNaN ti)) (>= ti 0)))))))
 
-(defn walk-elements
-  "Calls F on every element under ROOT, descending into open shadow roots."
-  [^js root f]
+(defn walk-elements [^js root f]
   (let [walker (.createTreeWalker js/document root js/NodeFilter.SHOW_ELEMENT)]
     (loop []
       (when-let [^js el (.nextNode walker)]
@@ -117,11 +100,7 @@
         (when-let [sr (.-shadowRoot el)] (walk-elements sr f))
         (recur)))))
 
-(defn clickables
-  "Visible clickable elements in this frame, in document order, with their
-  rects: [[el rect] ...]. Drops an element whose only role is to wrap one
-  clickable child with the same box, as Vimium does for false positives."
-  [own-host]
+(defn clickables [own-host]
   (let [out (array)]
     (when-let [body (.-body js/document)]
       (walk-elements body
@@ -142,10 +121,7 @@
                   [el r])))
             out)))))
 
-(defn text-inputs
-  "Visible text inputs in document order, through open shadow roots, with their rects:
-  [[el rect] ...]."
-  []
+(defn text-inputs []
   (let [out (array)]
     (when-let [body (.-body js/document)]
       (walk-elements body (fn [^js el]
@@ -158,9 +134,7 @@
   (when (= "a" (tag el))
     (let [h (.-href el)] (when (and (string? h) (seq h)) h))))
 
-(defn flash!
-  "Outlines EL's box briefly."
-  [^js el]
+(defn flash! [^js el]
   (when-let [^js r (in-viewport-rect el)]
     (let [^js d (.createElement js/document "div")]
       (set! (.. d -style -cssText)
@@ -171,8 +145,6 @@
       (js/setTimeout #(.remove d) 400))))
 
 (defn simulate-click!
-  "Mouse events Vimium sends on a hint: over, down, up, click. MODS may hold
-  :ctrl/:shift/:meta to open links in a new tab the browser's way."
   ([el] (simulate-click! el {}))
   ([^js el {:keys [ctrl shift meta]}]
    (doseq [t ["mouseover" "mousedown" "mouseup" "click"]]

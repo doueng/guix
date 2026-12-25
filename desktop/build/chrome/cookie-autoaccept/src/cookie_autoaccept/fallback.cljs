@@ -1,7 +1,4 @@
 (ns cookie-autoaccept.fallback
-  "Generic fallback for banners autoconsent did not handle, in light and open shadow DOM and in small consent frames.
-  Accept mode clicks the banner's accept button when it has one; otherwise (and in reject mode) it hides the banner.
-  It asks the service worker first, and stops watching for late banners after 30 s."
   (:require [cookie-autoaccept.fallback-core :as core]))
 
 (def ^:private retries-ms #js [3000 7000 12000])
@@ -18,15 +15,11 @@
 
 (defn- push-all [^js to from] (.forEach from (fn [x] (.push to x))) to)
 
-(defn- label
-  "c.innerText || c.value || c.getAttribute('aria-label') || ''"
-  [^js c]
+(defn- label [^js c]
   (let [t (.-innerText c) v (.-value c) a (.getAttribute c "aria-label")]
     (cond (js/Boolean t) t (js/Boolean v) v (js/Boolean a) a :else "")))
 
-(defn- shadow-roots
-  "The open shadow roots under root, depth first, looking at no more than max-walk elements per tree."
-  [root]
+(defn- shadow-roots [root]
   (let [found #js []
         walker (js/document.createTreeWalker root js/NodeFilter.SHOW_ELEMENT)]
     (loop [n 0 ^js el (.-currentNode walker)]
@@ -43,9 +36,7 @@
 
 (defn- page-edge? [n] (or (identical? n js/document.body) (identical? n js/document.documentElement)))
 
-(defn- overlay-root
-  "The outermost fixed or sticky ancestor (crossing shadow hosts), else a dialog-like element itself."
-  [^js el]
+(defn- overlay-root [^js el]
   (let [best (loop [^js n el best nil]
                (if (and n (not (page-edge? n)))
                  (let [pos (.-position (js/getComputedStyle n))]
@@ -57,10 +48,7 @@
   (let [r (.getBoundingClientRect el)]
     (and (> (.-width r) 0) (> (.-height r) 0) (not (identical? "hidden" (.-visibility (js/getComputedStyle el)))))))
 
-(defn- contents
-  "Text, visible controls, their labels and the number of visible text fields of a banner, looking into open shadow
-  roots below it."
-  [^js el]
+(defn- contents [^js el]
   (let [text #js [(or (.-innerText el) "")]
         controls (js/Array.from (.querySelectorAll el controls-sel))
         fields (js/Array.from (.querySelectorAll el fields-sel))
@@ -81,9 +69,7 @@
               (when (and el (identical? "hidden" (.-overflow (js/getComputedStyle el))))
                 (.setProperty (.-style el) "overflow" "auto" "important")))))
 
-(defn- act
-  "One banner: returns click, hide or nil."
-  [^js root mode page-text]
+(defn- act [^js root mode page-text]
   (let [^js c (contents root)
         text (.-text c)
         ^js controls (.-controls c)
@@ -98,9 +84,7 @@
           nil)
         (when-not (identical? action "none") action)))))
 
-(defn- hide-backdrops
-  "A modal's dimmed backdrop is often a separate element, and would still block the page once its banner is hidden."
-  []
+(defn- hide-backdrops []
   (loop [i 0]
     (when (< i 3)
       (let [w js/innerWidth h js/innerHeight
@@ -119,9 +103,7 @@
           (.setProperty (.-style found) "display" "none" "important")
           (recur (inc i)))))))
 
-(defn- scan
-  "Looks at the page once in mode; returns #js [clicked hidden]."
-  [mode]
+(defn- scan [mode]
   (let [tally #js [0 0]
         count! (fn [a] (case a "click" (aset tally 0 (inc (aget tally 0))) "hide" (aset tally 1 (inc (aget tally 1))) nil))
         body js/document.body]

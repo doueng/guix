@@ -5,11 +5,7 @@
 
 (def default-chars "sadfjklewcmpgh")
 
-(defn hint-strings
-  "N hint strings over CHARS, none a prefix of another. Short hints first in
-  breadth, then sorted and reversed so that hints sharing a first character
-  are spread over the page, as in Vimium."
-  [chars n]
+(defn hint-strings [chars n]
   (let [chars (distinct (str/lower-case chars))]
     (cond
       (< (count chars) 2) (throw (ex-info "Link hint characters need at least 2 distinct characters." {:chars chars}))
@@ -23,21 +19,13 @@
                sort
                (mapv #(apply str (reverse %)))))))))
 
-(defn matching
-  "Indexes of HINTS that start with TYPED."
-  [hints typed]
+(defn matching [hints typed]
   (into [] (keep-indexed (fn [i h] (when (str/starts-with? h typed) i))) hints))
 
-(defn frames-for
-  "The frames a hint session in MODE collects from, out of IDS. Input hints (i) stay in
-  FROM-FRAME, as Vimium's focusInput does: the frame whose page you are typing in."
-  [mode from-frame ids]
+(defn frames-for [mode from-frame ids]
   (if (= mode "input") [from-frame] (vec ids)))
 
-(defn plan
-  "What a hint session in MODE over TOTAL targets does: :none (nothing to hint), :activate
-  (input hints with one input: focus it, there is nothing to choose) or :show."
-  [mode total]
+(defn plan [mode total]
   (cond (zero? total) :none
         (and (= mode "input") (= 1 total)) :activate
         :else :show))
@@ -45,10 +33,7 @@
 (defn none-text [mode]
   (if (= mode "input") "There are no inputs to focus." "No links to select."))
 
-(defn assign
-  "Splits hint strings over frames. COUNTS is [[frame-id n] ...] in frame order;
-  returns {frame-id [hint ...]}."
-  [chars counts]
+(defn assign [chars counts]
   (let [all (hint-strings chars (reduce + 0 (map second counts)))]
     (loop [[[f n] & more] counts i 0 acc {}]
       (if f

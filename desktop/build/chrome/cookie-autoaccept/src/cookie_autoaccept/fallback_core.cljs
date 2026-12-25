@@ -1,5 +1,4 @@
-(ns cookie-autoaccept.fallback-core
-  "Generic consent-banner recognition. Input is plain values, so it needs no DOM.")
+(ns cookie-autoaccept.fallback-core)
 
 (def ^:private consent #"(?i)\b(cookies?|cookie-?richtlinie|consent|gdpr|dsgvo|rgpd|tracking|einwilligung|consentement|consenso|toestemming|samtycke|samtykke|datenschutz|vie privée|privacy)\b")
 (def ^:private cookieish #"(?i)\b(cookies?|consent|einwilligung|consentement|consenso|toestemming|samtycke|samtykke|tracking|gdpr|dsgvo|rgpd)\b")
@@ -8,16 +7,10 @@
 (def ^:private min-text 20)
 (def ^:private max-text 3000)
 
-(defn- squash
-  "String(x || '') with whitespace runs collapsed to one space."
-  [x]
+(defn- squash [x]
   (.replace (if (js/Boolean x) (js/String x) "") (js/RegExp. "\\s+" "g") " "))
 
-(defn consent-banner?
-  "Whether a banner looks like a cookie notice we may act on. overlay: a fixed/sticky/dialog root or a whole small
-  frame; buttons: its clickable controls; fields: its visible text-entry fields; page-share: its share of the page's
-  text, 0..1."
-  [text overlay buttons fields page-share]
+(defn consent-banner? [text overlay buttons fields page-share]
   (let [t (.trim (squash text))
         n (.-length t)]
     (and (js/Boolean overlay)
@@ -32,9 +25,7 @@
 (def ^:private weak #"(?i)^(accept|i accept|accepter|aceptar|acepto|accetta|accetto|akzeptieren|ich akzeptiere|annehmen|zustimmen|einverstanden|agree|i agree|allow|ok|okay|got it|i understand|understood|consent and continue|agree and (close|continue|proceed)|zustimmen und weiter|accepter et continuer|continue|yes,? i agree|j'accepte|ich stimme zu|godkänn|acceptera|akkoord)\b")
 (def ^:private never #"(?i)(subscri|suscri|abonn|abbon|abo\b|pay|buy|£|€|\$|setting|einstellung|paramètre|manage|verwalten|gérer|customi[sz]e|anpassen|personnaliser|preference|präferenz|option|more info|mehr info|details|learn more|reject|decline|deny|refuse|ablehnen|refuser|rechazar|rifiuta|weiger|necessary|essential|notwendig|nécessaires|only|nur|without|ohne|sans)")
 
-(defn pick-accept-button
-  "Index of the button to press to accept cookies, or -1. labels: an array of the visible text of each control."
-  [labels]
+(defn pick-accept-button [labels]
   (let [best #js [-1 0]]
     (.forEach labels
               (fn [raw i]
@@ -46,16 +37,10 @@
                         (aset best 1 score)))))))
     (aget best 0)))
 
-(defn fallback-action
-  "What the fallback does with a consent banner: click accept in accept mode when it can, else hide. Hiding a whole
-  frame from inside does nothing useful, so in a subframe it only clicks."
-  [mode accept-index in-frame]
+(defn fallback-action [mode accept-index in-frame]
   (cond (and (identical? mode "accept") (>= accept-index 0)) "click"
         in-frame "none"
         :else "hide"))
 
-(defn backdrop?
-  "Whether a fixed element left over the page after hiding a banner is that banner's backdrop: it covers nearly the
-  whole viewport (coverage 0..1) and shows no text and no media of its own."
-  [coverage text media]
+(defn backdrop? [coverage text media]
   (and (>= coverage 0.9) (not media) (< (.-length (.trim (if (js/Boolean text) (js/String text) ""))) 20)))

@@ -1,7 +1,4 @@
 (ns cookie-autoaccept.background
-  "Service worker: answers the autoconsent content script, runs vendored eval snippets in the page, keeps a per-tab
-  report for the popup, and keeps the early content script and the blocking rules in step with the settings.
-  Nothing leaves the browser."
   (:require ["../vendor/autoconsent/autoconsent.esm.js" :refer [evalSnippets]]
             [clojure.string :as str]
             [cookie-autoaccept.cmps :as cmps]
@@ -49,10 +46,7 @@
 (defn- report-key [tab-id] (str "tab:" tab-id))
 
 (def ^:private pending (atom {}))
-(defn- update-report
-  "Applies f (report or nil -> report, or a promise of one) to the tab's stored report. Writes and sets the badge
-  only when f returned something other than its argument."
-  [tab-id f]
+(defn- update-report [tab-id f]
   (let [next (-> (get @pending tab-id (js/Promise.resolve))
                  (.then (fn []
                           (let [key (report-key tab-id)]
@@ -72,18 +66,14 @@
     (swap! pending assoc tab-id (.catch next (fn [_])))
     next))
 
-(defn- with-settings
-  "f of the stored settings, as a promise."
-  [f]
+(defn- with-settings [f]
   (.then (get-settings) f))
 
 (def ^:private report-messages
   #{"cmpDetected" "popupFound" "optInResult" "optOutResult" "autoconsentDone" "fallbackHidden"
     "fallbackClicked" "fallbackScanned" "preanswered"})
 
-(defn- handle
-  "One message; a promise of the answer (nil for none)."
-  [{:keys [type] :as msg} ^js sender]
+(defn- handle [{:keys [type] :as msg} ^js sender]
   (if (= type "applySettings")
     (-> (js/chrome.storage.local.set #js {:settings (clj->js (p/normalize-settings (:settings msg)))})
         (.then apply-settings)
@@ -157,10 +147,8 @@
 
 (def ^:private answered #{"fallbackQuery" "earlyQuery" "applySettings"})
 
-(defn- reread-manifest!
-  "ext-reload restarts an unpacked extension by disabling and enabling it, which rereads its scripts but keeps the
-  manifest Chrome first loaded, so a new command never gets its key. Reload once for each manifest.json that differs."
-  []
+;; Chrome's setEnabled(false/true) keeps the cached manifest; self-reload once when manifest.json differs.
+(defn- reread-manifest! []
   (-> (js/fetch (js/chrome.runtime.getURL "manifest.json"))
       (.then #(.text %))
       (.then (fn [text]

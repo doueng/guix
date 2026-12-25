@@ -253,10 +253,7 @@
 (defn- same-page [url]
   (str/replace (rank/pick-key url) #"#.*$" ""))
 
-(defn vomnibar-open!
-  "Opens the picked item, or the typed text. A URL already open in another tab switches
-  to that tab instead of opening it twice."
-  [^js tab ^js msg]
+(defn vomnibar-open! [^js tab ^js msg]
   (let [item (js->clj (.-item msg) :keywordize-keys true)
         new-tab (.-newTab msg)
         query (.-query msg)]
@@ -274,9 +271,7 @@
                                     (activate-tab! t)
                                     (open-url! tab url {:new-tab new-tab :active true}))))))))))))
 
-(defn- target-tab
-  "The tab a Vomnibar message acts on: the one it names (a popup Vomnibar) or the sender's."
-  [^js msg ^js sender-tab]
+(defn- target-tab [^js msg ^js sender-tab]
   (if-let [id (.-tabId msg)]
     (-> (js/chrome.tabs.get id) (.catch (fn [_] sender-tab)))
     (p sender-tab)))
@@ -288,17 +283,13 @@
                                             (when new-tab "&newTab=1")))
         :type "popup" :width 900 :height 520 :focused true}))
 
-(defn- new-tab-page?
-  "Whether TAB shows our new tab page (ui.html?newtab, where chrome://newtab sends it)."
-  [^js tab]
+(defn- new-tab-page? [^js tab]
   (str/starts-with? (or (.-url tab) "") (js/chrome.runtime.getURL "ui.html?newtab")))
 
 (defonce ^:private swapped (atom #{}))
 
-(defn- swap-incognito-new-tab!
-  "Chrome never applies chrome_url_overrides in incognito, so an incognito window's new tab page is Chrome's own
-  and has no keys. Replace TAB, when it is one, with ours, in a new tab as the override does so the page gets focus."
-  [^js tab]
+;; Chrome ignores chrome_url_overrides in incognito; replace chrome://newtab/ with a new tab for page focus.
+(defn- swap-incognito-new-tab! [^js tab]
   (when (and (.-incognito tab) (= "chrome://newtab/" (or (not-empty (.-pendingUrl tab)) (.-url tab)))
              (not (@swapped (.-id tab))))
     (swap! swapped conj (.-id tab))
@@ -308,19 +299,13 @@
         (.then #(js/chrome.tabs.remove (.-id tab)))
         (.catch (fn [e] (js/console.warn "vimium-cljs: incognito new tab" e))))))
 
-(defn- show-in-tab
-  "Asks TAB to show the Vomnibar in MODE; resolves to whether it could (it has focus).
-  Our new tab page is already an empty tab, so there a pick opens in place even for NEW-TAB."
-  [mode ^js tab new-tab]
+(defn- show-in-tab [mode ^js tab new-tab]
   (-> (if (new-tab-page? tab)
         (js/chrome.runtime.sendMessage #js {:type "vomnibar-show" :mode mode :tabId (.-id tab)})
         (js/chrome.tabs.sendMessage (.-id tab) #js {:type "vomnibar" :mode mode :newTab (boolean new-tab)} #js {:frameId 0}))
       (.catch (fn [_] false))))
 
-(defn- vomnibar-command!
-  "Open the Vomnibar in MODE (\"omni\", \"tabs\") over TAB's page, or in a popup when the page can't take it.
-  With NEW-TAB a pick opens in a new tab, as Shift+Enter does."
-  [mode ^js tab & [new-tab]]
+(defn- vomnibar-command! [mode ^js tab & [new-tab]]
   (-> (if tab (p tab) (-> (js/chrome.tabs.query #js {:active true :lastFocusedWindow true}) (.then first)))
       (.then (fn [^js tab]
                (if-not tab
@@ -354,12 +339,8 @@
         "vomnibar-open" (do (.then (target-tab msg tab) #(vomnibar-open! % msg)) nil)
         nil))))
 
-(defn- inject-open-tabs!
-  "Chrome does not inject content scripts into tabs that were open when the extension was
-  installed, reloaded or updated, so their keys would do nothing until a page reload. Inject
-  into every frame now; the old script in each frame steps aside (content/main init).
-  Pages the extension may not script (chrome://, the Web Store) just fail."
-  []
+;; Chrome does not inject content scripts into already-open tabs on install/reload.
+(defn- inject-open-tabs! []
   (-> (js/chrome.tabs.query #js {})
       (.then (fn [tabs]
                (doseq [^js t tabs :when (not (.-discarded t))]
@@ -369,10 +350,8 @@
                    (-> (js/chrome.scripting.executeScript #js {:target target :files #js ["js/content.js"]})
                        (.catch (fn [_] nil)))))))))
 
-(defn- reread-manifest!
-  "ext-reload restarts an unpacked extension by disabling and enabling it, which rereads its scripts but keeps the
-  manifest Chrome first loaded, so a new command never gets its key. Reload once for each manifest.json that differs."
-  []
+;; Chrome's setEnabled(false/true) keeps the cached manifest; self-reload once when manifest.json differs.
+(defn- reread-manifest! []
   (-> (js/fetch (js/chrome.runtime.getURL "manifest.json"))
       (.then #(.text %))
       (.then (fn [text]
