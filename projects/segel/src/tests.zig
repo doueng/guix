@@ -8684,6 +8684,39 @@ test "macOS Phase 4: 3-finger drag + 300ms clutch continuation & release, extern
     try std.testing.expect(fast_ratio > slow_ratio * 2.0);
 }
 
+test "sgtg2 snapshot detects a publish during the read (f205)" {
+    const sgtg2 = @import("sgtg2");
+    const sgtg2_pool = @import("render/sgtg2_pool.zig");
+    const cfg = TestCfg.init("sgtg2-torn", "SEGEL_SGTG2_TORN_SEED", 0x7602, "SEGEL_SGTG2_TORN_CASES", 200);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const slab = try std.heap.page_allocator.create(sgtg2.Sgtg2Slab);
+    defer std.heap.page_allocator.destroy(slab);
+    var torn: usize = 0;
+    var clean: usize = 0;
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        slab.* = .{};
+        var w = sgtg2.SlabWriter.init(slab, 7);
+        const slot = w.beginFrame();
+        slot.meta.flags = sgtg2.FLAG_READY;
+        _ = w.commitFrame();
+        const res = sgtg2.beginRead(slab) orelse return error.SlabUnreadable;
+        const snap: sgtg2_pool.V2Snapshot = .{ .surface_idx = 0, .surface_id = 7, .slab = slab, .res = res };
+        // The program publishes 0..6 frames while the reader draws; the
+        // writer rotates slots, so the read slot is rewritten from the SLOTS-th.
+        const during = rnd.uintAtMost(u8, 6);
+        for (0..during) |_| {
+            const s2 = w.beginFrame();
+            s2.meta.flags = sgtg2.FLAG_READY;
+            _ = w.commitFrame();
+        }
+        try std.testing.expectEqual(during < sgtg2.SLOTS, snap.stillValid());
+        if (during < sgtg2.SLOTS) clean += 1 else torn += 1;
+    }
+    try std.testing.expect(torn > 0 and clean > 0);
+}
+
 test "native SGTG v2 cells use the frame's metrics, not the slab header's initial defaults (T601)" {
     // Promise: segel-native lays a kaj pane's grid out with the cell size the
     // producer publishes for *this* frame (FrameMeta, seqlock-protected), as

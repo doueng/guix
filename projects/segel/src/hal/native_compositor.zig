@@ -559,7 +559,13 @@ pub const OutputRenderer = struct {
             const pane = if (glass.windows) |base| (if (w.glass and !w.fullscreen) self.list.addGlassKeyed(rect, r, w.opacity, dl.scaledGlass(w.glass_over.apply(base), s), self.list.output(), w.win_id, !w.floating) else null) else null;
             defer self.list.addGlassRim(pane);
             if (pool.snapshotFor(w.win_id)) |snap| {
+                const before = self.list.len;
                 self.list.addSgtg2(.{ .surface_id = snap.surface_id, .hdr = &snap.slab.hdr, .meta = snap.res.meta, .slot = snap.res.slot }, rect, 1.0, self.atlas, images);
+                if (!snap.stillValid()) {
+                    // Published during the read: drop the mixed frame, read again next frame.
+                    self.list.len = before;
+                    pool.markTorn(snap.surface_idx);
+                }
                 continue;
             }
             const sidx = surface_of.get(wl, w.win_id) orelse continue;

@@ -99,6 +99,13 @@ pub const V2Snapshot = struct {
     surface_id: u64,
     slab: *const sgtg2.Sgtg2Slab,
     res: sgtg2.ReadResult,
+
+    /// False when the program published into this slot while the frame was
+    /// read: what was drawn mixes two frames (slab contract: validateSeq
+    /// after the read).
+    pub fn stillValid(self: V2Snapshot) bool {
+        return sgtg2.validateSeq(self.slab, self.res.slot_idx, self.res.seq);
+    }
 };
 
 pub const Sgtg2Pool = struct {
@@ -587,6 +594,11 @@ pub const Sgtg2Pool = struct {
             };
         }
         return null;
+    }
+
+    /// A torn read was drawn and dropped: repaint from the next frame.
+    pub fn markTorn(self: *Sgtg2Pool, surface_idx: usize) void {
+        self.surfaces[surface_idx].needs_repaint = true;
     }
 
     pub fn findImageTex(self: *Sgtg2Pool, surface_id: u64, image_id: u32) ?*const ImageTex {
