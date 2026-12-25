@@ -1,6 +1,4 @@
 (ns utkik.core-test
-  "utkik.core through the compiled Malm core: named transitions, then the
-  safety invariants over every input of the small enum domains."
   (:require [babashka.process :as process]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
@@ -12,14 +10,11 @@
                 :unread :snoozed :snooze-due :archived])
 
 (defn all-flags
-  "Every ThreadFlags: each boolean both ways, each work state."
   []
   (for [bits (range (bit-shift-left 1 (count flag-keys)))
         ws c/work-states]
     (into {:work-state ws}
           (map-indexed (fn [i k] [k (bit-test bits i)]) flag-keys))))
-
-;; ---------------------------------------------------------------- buckets
 
 (deftest bucket-order
   (testing "each rule, from the first that applies"
@@ -52,8 +47,6 @@
       (when decision
         (is (= :on-you (c/classify-status b (:work-state f) (:has-trouble f))) (pr-str f))))))
 
-;; ---------------------------------------------------------------- status
-
 (deftest status-glyphs
   (is (= :on-you (c/classify-status :needs-decision :done false)))
   (is (= :stuck (c/classify-status :stuck :idle false)))
@@ -71,8 +64,6 @@
     (doseq [b c/buckets ws c/work-states t [false true]]
       (is (= (= b :needs-decision) (= :on-you (c/classify-status b ws t))) [b ws t]))))
 
-;; ---------------------------------------------------------------- rank
-
 (deftest attention-ranks
   (is (= 1002003 (c/attention-rank :needs-decision 2 3)))
   (is (= 1000000 (c/attention-rank :needs-decision 0 0)))
@@ -86,10 +77,7 @@
               n [0 1 999 1000 4294967295]]
         (is (< (c/attention-rank b n n) lowest) [b n])))))
 
-;; ---------------------------------------------------------------- cards
-
 (defn step
-  "step-card with a confirmed owner and a current version unless overridden."
   [state kind action & {:as over}]
   (c/step-card (merge {:state state :kind kind :action action
                        :expected-ver 7 :current-ver 7 :owner-confirmed true}
@@ -166,10 +154,7 @@
                                        :expected-ver 1 :current-ver 1 :owner-confirmed true})))
   (is (thrown? Exception (c/classify-status :lost :idle false))))
 
-;; ---------------------------------------------------------------- read, snooze
-
 (deftest answers-survive-a-dead-core
-  ;; kind 2: the pipe to a real child process that was killed between requests.
   (props/check "core restarts" 20 #{:killed}
                (prop/for-all [steps (gen/vector (gen/tuple gen/boolean (gen/choose 0 9) (gen/choose 0 9)) 1 8)]
                  (every? (fn [[kill milestone read]]
@@ -181,7 +166,6 @@
                          steps))))
 
 (def ^:private g-thread
-  "One thread's inputs, each number near a limit the core compares or caps at."
   (gen/let [read (gen/elements [0 1 7 4294967296])
             ahead (gen/elements [-1 0 1])
             until (gen/one-of [(gen/return nil) (gen/elements [-1 0 999 1000 1001 1766140000000])])
@@ -195,8 +179,6 @@
      :open-blocking ob :due-triage dt :has-trouble trouble :work-state ws :has-pending-sent sent}))
 
 (deftest classify-threads-is-the-single-questions-batched
-  ;; kind 4: differential, one batch against the five questions it replaces.
-  ;; The lengths straddle a batch, whose answers must not shift by a thread.
   (props/check "classify-threads" 60 #{:one-batch :batches :none}
                (prop/for-all [some-threads (gen/vector g-thread 1 12)
                               n (gen/frequency [[4 (gen/choose 1 40)] [1 (gen/return 0)] [2 (gen/elements [511 512 513 1024 1025])]])
@@ -231,8 +213,6 @@
   (is (false? (c/snooze-due? 2000 1999)))
   (is (true? (c/snooze-due? 2000 2000)))
   (is (true? (c/snooze-due? -5 0)) "negative epochs compare as signed"))
-
-;; ---------------------------------------------------------------- gate, tier, mandate, ticket
 
 (deftest super-kernel-invariants
   (testing "admit-trigger over every combination"

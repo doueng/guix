@@ -1,17 +1,4 @@
 (ns utkik.conn.agy-acp
-  "One `agy acp` process over stdio, and the supervisor that keeps one
-  running. The process is agy unmodified, started as `agy acp
-  --process-per-session --dangerously-skip-permissions`: the front process
-  holds no model context, each session gets its own process, and agy's own
-  always-allow default stands, as it does for `agy -p`.
-
-  A client has a reader thread that frames stdout (utkik.acp/feed) and an
-  executor that runs everything agy says, responses included, in the order
-  agy said it. session/load replays a session's history as session/update
-  before it answers, and that order is what tells replayed text from a live
-  turn. Requests agy sends that utkik does not offer get method-not-found at
-  once; session/request_permission is held until the owner answers it, once.
-  The last 40 stderr lines are kept for the trouble a crash shows."
   (:require [babashka.process :as p]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -28,12 +15,10 @@
 (defn alive? [client] (and client @(:alive client)))
 
 (defn stderr-tail
-  "The last stderr lines CLIENT's process wrote, joined."
   [client]
   (str/join "\n" @(:stderr client)))
 
 (defn- write!
-  "Writes MSG to CLIENT's agy. False when the pipe is gone."
   [client msg]
   (try (locking (:write-lock client)
          (let [^java.io.Writer w (:writer client)]
@@ -81,7 +66,6 @@
           :else (:result r))))
 
 (defn notify!
-  "Sends notification METHOD with PARAMS. False when the pipe is gone."
   [client method params]
   (and (alive? client) (write! client (acp/notification-msg method params))))
 
@@ -117,8 +101,6 @@
       :invalid (log! "ignoring a line that is not JSON-RPC 2.0"))))
 
 (defn- read-loop
-  "Reads agy's stdout until it ends: :eof, or :overflow for a line past
-  utkik.acp/max-frame."
   [client ^java.io.InputStream in cap]
   (let [buf (byte-array 65536)]
     (loop [fr acp/empty-framer]
@@ -130,16 +112,11 @@
             (if overflow :overflow (recur framer))))))))
 
 (defn- finish!
-  "After agy's stdout ended: every request utkik awaits hears it went away,
-  and agy's held requests are dropped, since no answer can reach them now.
-  ON-EXIT runs last on the executor, after everything agy said before."
   [client reason]
   (reset! (:alive client) false)
   (let [proc (:proc client)]
     (when (= :overflow reason) (p/destroy-tree proc))
     (let [exit (try (deref proc 5000 nil) (catch Exception _ nil))
-          ;; Wait for the stderr reader to finish draining before settling turns
-          ;; so turn-ended! and on-exit see the process's final stderr lines.
           _ (when-let [ed (:err-done client)] (deref ed 1000 nil))
           [old _] (swap-vals! (:rpc client) #(first (acp/settle-all %)))]
       (doseq [e (second (acp/settle-all old))]
@@ -201,7 +178,6 @@
 
 
 (defn current
-  "SUP's live client, or nil while agy is down or restarting."
   [sup]
   (let [c @(:current sup)] (when (alive? c) c)))
 
@@ -221,8 +197,6 @@
   before the next; a process that stayed up a minute starts the count again.
   ON-UP (fn [client]) runs when one is up."
   [run-base {:keys [backoff-base-ms backoff-max-ms on-up] :as opts}]
-  ;; Not :or: a caller passes on options that may be nil, and :or keeps a nil,
-  ;; which ended this thread, and with it every restart, at the first wait.
   (let [backoff-base-ms (or backoff-base-ms 1000)
         backoff-max-ms (or backoff-max-ms 30000)
         sup {:current (atom nil) :stop (promise) :status (atom {:starts 0 :error nil})}
@@ -239,7 +213,6 @@
                        (reset! (:current sup) c)
                        (swap! (:status sup) #(-> % (update :starts inc) (assoc :error nil :pid (:pid c))))
                        (when on-up (try (on-up c) (catch Exception e (log! "on-up failed:" (ex-message e)))))
-                       ;; Block until the process ends or the supervisor stops.
                        (loop [] (when-not (or (deref (:exited c) 250 nil) (realized? (:stop sup))) (recur)))
                        (when (realized? (:stop sup)) (stop! c))
                        (reset! (:current sup) nil))

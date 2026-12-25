@@ -1,7 +1,4 @@
 (ns utkik.main
-  "bin/utkik: the CLI. Every subcommand but serve and inbox is one request to
-  the daemon. Threads are named by canonical id (local:L1) or by a handle
-  that matches one thread (L1)."
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
             [babashka.process :as p]
@@ -65,8 +62,6 @@
         (re-matches #"\d+" (str s)) (parse-long s)
         :else (fail! (str "utkik: not an option: " s "; use 1-9 or ."))))
 
-;; ---------------------------------------------------------------- text
-
 (defn- source-tag [t] (str (some-> (:source t) name)))
 
 (defn- card-line [c]
@@ -75,14 +70,11 @@
           (or (:text c) "")))
 
 (defn- column
-  "F of each thread in THREADS, padded to the longest of them and to LEAST. A
-  long handle is not cut, since it is what the person types back."
   [least f threads]
   (let [width (reduce max least (map (comp count str f) threads))]
     #(format (str "%-" width "s") (str (f %)))))
 
 (defn list-text
-  "What `utkik list` prints for a :sections response. ALL adds previews."
   [{:keys [badge sources sections]} all]
   (let [shown (mapcat :threads sections)
         handle (column 10 :handle shown)
@@ -105,7 +97,6 @@
               sections)))))
 
 (defn budget-text
-  "What `utkik budget` prints for the daemon's :budget answer at NOW-MS."
   [{:keys [claude-teq daily-claude-teq claude-ratio agy-tokens daily-agy-tokens agy-ratio
            downgrade-varv? downgrade-agy? pause-inferred?] {:keys [at pools error]} :live-quota} now-ms]
   (let [window (fn [label {:keys [disabled remaining-pct]}]
@@ -142,8 +133,6 @@
     (when (seq (:messages t)) ["" "MESSAGES"])
     (for [m (:messages t)] (format "  %-6s %s" (name (:from m)) (:text m))))))
 
-;; ---------------------------------------------------------------- inbox
-
 (defn- desktop-lib []
   (or (System/getenv "UTKIK_DESKTOP_LIB")
       (let [d (str (fs/path (System/getProperty "user.home") "guix" "desktop" "lib"))]
@@ -156,10 +145,7 @@
           ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env env :report {:argv ["utkik" "inbox"]} :arg0 "utkik"}))
       (p/exec {:env env} "tern"))))
 
-;; ---------------------------------------------------------------- main
-
 (defn new-args
-  "The :new-thread! args of `utkik new ARGS`."
   [args]
   (let [flags {"--source" :source "--cwd" :cwd "--add-dir" :dirs "--model" :model "--effort" :effort "--mode" :mode}]
     (loop [[x & more] args o {} pos []]
@@ -188,7 +174,6 @@
       (prn (req! (:command r) (:args r))))))
 
 (defn ingest-args
-  "Parses `utkik ingest ...` arguments into :ingest! args."
   [args]
   (let [flags {"--source" :source "--actor" :actor "--project" :project "--severity" :severity
                "--signature" :signature "--evidence" :evidence "--fix" :fix "--id" :id "--title" :title}]
@@ -207,14 +192,12 @@
             :else (recur more o (conj pos x))))))
 
 (defn run
-  "Runs the CLI on ARGS. Returns nil, or throws ex-info with ::exit."
   [[cmd & args]]
   (let [[a b c d] args
         need (fn [n] (when (< (count args) n) (fail! usage)))]
     (case cmd
       "serve" ((requiring-resolve 'utkik.server/serve!) {})
       "status" (let [{:keys [seq threads badge]} (req! :ping {})]
-                 ;; A daemon started before :ping had a :badge still answers.
                  (println (format "utkik serving %s: %d threads, %s need you, event %d" (client/data-dir) threads (or badge "?") seq)))
       "list" (let [opts (loop [[x & more] args o {}]
                           (cond (nil? x) o

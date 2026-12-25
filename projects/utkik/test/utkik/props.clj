@@ -1,22 +1,14 @@
 (ns utkik.props
-  "test.check runs with reach claims and replayable seeds. UTKIK_PROP_SEED
-  replays a run; UTKIK_PROPS_SCALE multiplies the trials, so a soak is
-  UTKIK_PROPS_SCALE=20 snabb test/run.clj utkik.varv-conn-test utkik.agy-conn-test."
   (:require [clojure.test :refer [is]]
             [clojure.test.check :as tc]))
 
 (defonce ^:private hits (atom #{}))
 
 (defn reached!
-  "Marks reach claim LABEL as fired in the current run: the state it names
-  happened at least once."
   [label]
   (swap! hits conj label))
 
 (defn check
-  "Runs property PROP for TRIALS trials (times UTKIK_PROPS_SCALE) under a seed
-  (UTKIK_PROP_SEED, else the clock), asserts it passed, and asserts each label
-  in REACH fired. A failure prints the seed and the shrunk input."
   [name trials reach prop]
   (let [seed (or (some-> (System/getenv "UTKIK_PROP_SEED") parse-long) (System/currentTimeMillis))
         scale (or (some-> (System/getenv "UTKIK_PROPS_SCALE") parse-long) 1)

@@ -1,7 +1,4 @@
 (ns utkik.sim-mutations-test
-  "Proof that utkik.sim-test would notice: each bug in sim/mutations.edn is
-  planted in the running source, found by the same cases, cut to a short
-  tape and taken out again."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -12,15 +9,12 @@
 (defn- load-source! [text] (binding [*ns* *ns*] (load-string text)))
 
 (defn- without-chunk
-  "The first of TAPE less N stimuli in a row that FAILS? still accepts, or nil."
   [fails? tape n]
   (some (fn [k] (let [less (into (subvec tape 0 k) (subvec tape (min (count tape) (+ k n))))]
                   (when (fails? less) less)))
         (range 0 (count tape) n)))
 
 (defn- shorten
-  "TAPE with chunks taken out, large ones first, while FAILS? accepts it.
-  test.check takes one stimulus at a time and needs minutes for that."
   [fails? tape]
   (loop [tape tape n (max 1 (quot (count tape) 2))]
     (if-let [less (without-chunk fails? tape n)]
@@ -28,14 +22,11 @@
       (if (= 1 n) tape (recur tape (quot n 2))))))
 
 (defn- hunt
-  "The violation the simulation reports first, with its shortened tape, or nil
-  after 400 cases."
   []
   (some (fn [i]
           (let [c (gen/generate world/g-case 30 (+ 919 i))
                 kind-of #(:kind (:violation (world/run-tape %)))]
             (when-let [kind (kind-of c)]
-              ;; Shortening may not wander off to another failure.
               {:kind kind :runs (inc i)
                :case (assoc c :tape (shorten #(= kind (kind-of (assoc c :tape %))) (:tape c)))})))
         (range 400)))

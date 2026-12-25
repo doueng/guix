@@ -1,8 +1,4 @@
 (ns utkik.super-test
-  "Utkik as super-agent base: versioned Policy, Jev tier classification with
-  fail-safe to Gemini Neon, Neon Design Approval Law (specs in guix/docs),
-  Opus child dispatch & design-gap escalation, obs inferred triggers across
-  off/observe/auto, and PBT with reach claims."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -130,21 +126,16 @@
                                                                      {:title "Templates" :project "cv" :brief "update templates"}]}))
                      sha (:spec-sha prop-res)]
                  (is (= :awaiting-design-approval (:phase prop-res)))
-                 ;; Still refused before owner approves!
                  (is (= :design-approval-required
                         (:error (u ctx :dispatch-assignment! {:ticket uid :executor-role :opus-implementer :spec-sha sha}))))
-                 ;; Wrong spec-sha refused on approve-design!
                  (is (= :spec-mismatch
                         (:error (u ctx :approve-design! {:ticket uid :spec-sha "deadbeef"}))))
-                 ;; Owner approves via standard card approve! (same path as Tern `a` / `utkik approve U4`)
                  (let [app (:ok (u ctx :approve! {:thread uid}))]
                    (is (= :implementing (:phase app)))
                    (is (= 2 (count (:children app))))
                    (let [child (first (:children app))]
-                     ;; Mismatched spec-sha on child is refused by Z3 core!
                      (is (= :spec-mismatch
                             (:error (u ctx :dispatch-assignment! {:ticket child :executor-role :opus-implementer :spec-sha "stale"}))))
-                     ;; Matching spec-sha allowed!
                      (is (:ok (u ctx :dispatch-assignment! {:ticket child :executor-role :opus-implementer :spec-sha sha})))))
 
                  (testing "Opus escalates design gap -> returns to Neon and revokes design-approved"
@@ -164,8 +155,6 @@
 (def ^:private t0 1766140000000)
 
 (def ^:private g-obs-steps
-  "Swarm over two signatures: each case draws which steps it uses, their
-  weights and a length."
   (let [g-sig (gen/elements ["crash:a" "oom"])
         gens {:fire (gen/tuple (gen/return :fire) g-sig (gen/elements [:high :medium]) (gen/elements ["it crashed" "it crashed again"]))
               :dismiss (gen/tuple (gen/return :dismiss) g-sig)
@@ -175,7 +164,6 @@
     (gen/let [active (gen/set (gen/elements (sort (keys gens))))
               weights (gen/vector (gen/choose 1 10) (inc (count active)))
               numbered (gen/elements [0 0 1 3])
-              ;; A repeat while put off needs two steps first, which a uniform walk seldom takes.
               start (gen/frequency [[2 (gen/return [])]
                                     [1 (gen/let [sig g-sig ms (gen/elements [1 1000 60000])]
                                          [[:fire sig :high "it crashed"] [:defer sig ms] [:fire sig :high "it crashed again"]])]])
@@ -184,10 +172,6 @@
       {:numbered numbered :steps (into start steps)})))
 
 (deftest a-signature-keeps-one-triage-card
-  ;; kind 4, twin: the live card each signature should have. Promise: an
-  ;; anomaly that repeats is one decision, however often it fires, one put off
-  ;; stays put off, one dismissed stays away for a day, and one decided is
-  ;; asked again only when it fires again.
   (props/check
    "one card per obs signature" 60 #{:repeated :fired-while-deferred :fired-after-decision :fired-while-dismissed :numbered-before}
    (prop/for-all [{:keys [numbered steps]} g-obs-steps]
@@ -198,7 +182,6 @@
        (with-super-daemon
         {:now (fn [] @clock) :jev-classify (fn [_ & _] {:available false :says-small false :confident false})}
         (fn [ctx _ _]
-          ;; The log of a daemon from before: a numbered card for each firing, with a boolean :due.
           (dotimes [i numbered]
             (u ctx :upsert-thread! {:id "obs:oom" :title "oom"
                                     :cards [{:short-id (str (inc i)) :kind :triage :severity :high :text "oom" :due true
@@ -238,7 +221,6 @@
            steps)))))))
 
 (deftest override-tags-stay-out-of-titles
-  ;; kind 4, round trip: words with tags strewn among them give the words back.
   (props/check
    "title without tags" 80 #{:big :small :looks-like-a-tag :only-tags}
    (prop/for-all [tag (gen/elements ["#design" "#neon" "#small" "#opus"])
@@ -259,7 +241,6 @@
           (when (some #{"#design-system" "#smaller"} words) (props/reached! :looks-like-a-tag))
           (when (empty? words) (props/reached! :only-tags))
           (and (= (if big :big-design :small-project) (:tier r))
-               ;; With nothing but tags, the tags are the only name there is.
                (= (if (seq words) title text) (:title t))
                (= big (some? spec))
                (or (not big) (empty? words)
@@ -383,19 +364,16 @@
            (is (= :admit-inferred (:verdict r1)))
            (is (= :throttled (:verdict r2)))
            (is (= :active-ticket (:throttle-reason r2)))
-           ;; Stop the ticket, but still within 120m cooldown -> throttled by :cooldown
            (u ctx :stop-ticket! {:ticket (:ticket r1) :reason "done"})
            (swap! clock + (* 30 60 1000))
            (let [r3 (:ok (u ctx :ingest! (mk "obs-c3")))]
              (is (= :throttled (:verdict r3)))
              (is (= :cooldown (:throttle-reason r3))))
-           ;; Advance past 120m cooldown -> admits again
            (swap! clock + (* 100 60 1000))
            (let [r4 (:ok (u ctx :ingest! (mk "obs-c4")))]
              (is (= :admit-inferred (:verdict r4))))))
 
        (testing "budget governor downgrades models at 70% and pauses auto-inferred at 85%"
-         ;; 75% of 45M Claude daily cap = 33.75M teq -> downgrade-varv? true, pause-inferred? false
          (u ctx :record-usage! {:provider :claude :teq 34000000})
          (u ctx :record-usage! {:provider :agy :tokens 18000000})
          (let [b (:ok (u ctx :budget {}))]
@@ -412,7 +390,6 @@
              (u ctx :approve! {:thread uid})
              (let [[_ d-varv] (peek @dispatched)]
                (is (= "claude/claude-sonnet-5-5" (:model d-varv))))))
-         ;; Push past 85% -> auto-inferred degrades to :observe-only
          (u ctx :record-usage! {:provider :claude :teq 6000000})
          (is (true? (:pause-inferred? (:ok (u ctx :budget {})))))
          (let [r (:ok (u ctx :ingest! {:id "obs-bp" :source :obs :actor :obs :kind :inferred

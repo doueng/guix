@@ -1,6 +1,4 @@
 (ns utkik.put-away-test
-  "What the owner puts away stays away: any run of alerts, questions and owner
-  commands, against a small model of which cards still ask something."
   (:require [clojure.test :refer [deftest]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
@@ -35,8 +33,6 @@
     :dismiss {:command :dismiss! :args {:thread (threads who)}}))
 
 (defn- expect
-  "The oracle: MODEL maps a thread to {:due ms}, when its card asks, or to
-  {:gone ms}, when the owner dismissed it. Nil where the card has never been."
   [model now [op who x]]
   (let [c (get model who)]
     (case op
@@ -44,7 +40,6 @@
                                    (cond due c
                                          gone {:due (max now (+ gone (* 24 hour)))}
                                          :else {:due now})))
-      ;; The source asking the same question again does not undo a dismissal.
       :question (update model :ask #(or % {:due now}))
       :archive (if (and (:due c) (or (= :alert who) x)) (assoc model who {:gone now}) model)
       :cancel (if (and (:due c) (= :alert who)) (assoc model who {:gone now}) model)
@@ -56,7 +51,6 @@
        (or (nil? (get model who)) (and (= :dismiss op) (nil? (:due (get model who)))))))
 
 (defn- wrong
-  "The first difference between the inbox and MODEL at NOW, or nil."
   [st now model]
   (first (for [[who {:keys [due]}] model
                :let [asks (boolean (some-> due (<= now)))

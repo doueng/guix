@@ -1,17 +1,4 @@
 (ns utkik.varv-conn-test
-  "The varv connector, never against the live controller.
-
-  Property (model-based): an in-memory twin of varv super that validates
-  commands as varv does (asks-version, option ids, revision and evidence sha,
-  follow-up states) is driven by generated varv events and owner decisions in
-  utkik. After every sync utkik's live cards for varv are exactly varv's open
-  asks and follow-ups (plus those the owner deferred), with varv's content,
-  and a second sync writes nothing. A thread first seen here is unread only if
-  it is unread in varv. Soak: UTKIK_PROPS_SCALE=20.
-
-  Table (kind 3): the projection of varv's :sections wire rows.
-  Transport contract (kind 2): the background loop over a real loopback socket
-  rides out varv down, refusing and restarting on a new port."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -28,24 +15,18 @@
 (defn- temp-dir [] (str (fs/create-temp-dir {:prefix "utkik-varv-test"})))
 
 (defn- u
-  "COMMAND in the daemon CTX, in process: {:ok v} or {:error kw}."
   [ctx command args]
   (server/handle ctx {:token (:token ctx) :command command :args args}))
-
-;; ---------------------------------------------------------------- varv twin
 
 (defn- open-asks [v t]
   (sort-by :seq (filter #(= :open (:state %)) (vals (get-in v [:threads t :asks])))))
 
 (defn- visible-followups
-  "Follow-ups varv shows of thread T: proposed, or deferred and due."
   [v t]
   (sort-by :seq (filter #(and (= t (:thread %)) (or (= :proposed (:state %)) (and (= :deferred (:state %)) (:due %))))
                         (vals (:followups v)))))
 
 (defn- twin-sections
-  "The twin's :sections response, shaped as varv's: :high/:medium follow-ups
-  on their rows, :low ones in :backlog."
   [v]
   {:sections [{:section :quiet
                :threads (vec (for [[t th] (sort (:threads v))]
@@ -67,7 +48,6 @@
 (defn- open-followup? [v id] (contains? #{:proposed :deferred} (get-in v [:followups id :state])))
 
 (defn- twin-write
-  "[v' response] for write COMMAND with ARGS, refused as varv refuses it."
   [v command {:keys [thread] :as args}]
   (let [th (get-in v [:threads thread])
         open (into {} (map (juxt :id identity)) (open-asks v thread))
@@ -107,8 +87,6 @@
       (refuse v :unknown-command))))
 
 (defn- twin-call
-  "The varv wire for the twin in atom VARV: reads answer from it, writes
-  change it (or fail once after a :fault) and are logged in :requests."
   [varv]
   (fn [command args & _]
     (let [v @varv]
@@ -125,8 +103,6 @@
             r))))))
 
 (defn- varv-event
-  "The twin after a generated varv-side event: a Worker asking, a follow-up
-  filed, coming due or dismissed elsewhere, a thread archived, varv failing."
   [v [op t x y]]
   (let [ensure (fn [v t] (if (get-in v [:threads t]) v (assoc-in v [:threads t] {:title (str "Thread " t) :execution :working :unread false :asks-version 0 :asks {}})))
         news (fn [v t] (assoc-in v [:threads t :unread] true))]
@@ -155,8 +131,6 @@
       :read-varv (if (get-in v [:threads t]) (assoc-in v [:threads t :unread] false) v)
       :fault (assoc v :fault true))))
 
-;; ---------------------------------------------------------------- the run
-
 (defn- view [ctx tid] (:ok (u ctx :thread {:id tid})))
 
 (defn- live-cards [ctx tid] (filterv model/live? (:cards (view ctx tid))))
@@ -171,14 +145,10 @@
   (when-not (= expected actual) (fail! (str what ": expected " (pr-str expected) ", got " (pr-str actual)) data)))
 
 (defn- card-kind
-  "The brief's rule: a question, or an ask with options, is a choice; a
-  review, or an action without options, an approval."
   [{:keys [kind options]}]
   (if (and (not= :review kind) (or (= :question kind) (seq options))) :choice :approval))
 
 (defn- check-synced!
-  "After a sync: for each varv thread, utkik's live cards are its open asks,
-  its visible follow-ups and the ones the owner DEFERRED, with varv's content."
   [ctx v deferred]
   (doseq [[t th] (:threads v)
           :let [tid (str "varv:" t)
@@ -209,9 +179,6 @@
       (props/reached! :archived-inbound))))
 
 (defn- check-unread!
-  "After a sync from BEFORE ({tid view}, nil for a thread utkik lacked): a
-  thread new here is unread exactly when it is in varv, and one that gained a
-  card is unread."
   [ctx v before]
   (doseq [[tid old] before
           :let [now (view ctx tid)
@@ -225,7 +192,6 @@
               (expect= (str tid " unread after " (vec gained)) true (:unread now) {})))))
 
 (defn- owner!
-  "Runs owner decision CMD in utkik. Returns the owner-deferred set after it."
   [ctx varv deferred [op t i k]]
   (let [tid (str "varv:" t)
         before (count (:requests @varv))
@@ -267,8 +233,6 @@
             dismiss (and (= :archive op) (odd? i))
             r (u ctx (if (= :cancel op) :cancel! :archive!) (cond-> {:thread tid} dismiss (assoc :dismiss true)))
             command (if (= :cancel op) :cancel! :archive!)]
-        ;; The owner's cancel or archive of a thread utkik has must reach varv,
-        ;; except an archive varv itself made, which is not sent back.
         (when (and (contains? r :ok) (not (and (= :archive op) archived-before)))
           (let [[c args resp] (last-req)]
             (expect= (str "the owner's " (name op) " reaches varv") [command t] [c (:thread args)] {:result r})
@@ -276,7 +240,6 @@
               (props/reached! (if (= :cancel op) :cancel-sent :archive-sent))
               (when (and dismiss asked)
                 (props/reached! :archive-dismissed)
-                ;; varv answers a reply by waking the Worker, which nobody wants for a thread put away.
                 (expect= "what the dismissing archive sends varv" [0 []]
                          [(count (filter #(= :reply! (first %)) (drop before (:requests @varv)))) (vec (open-asks @varv t))] {}))
               (expect= (str "varv after " (name op)) true
@@ -285,7 +248,6 @@
                                   (get-in @varv [:threads t :resolved-at])))
                        {}))))))
     (when (= :stale (:error (nth (last-req) 2 nil))) (props/reached! :stale-refused))
-    ;; Owner-deferred cards: what is :deferred in utkik after a defer the core took.
     (case op
       :pick-send deferred
       (into #{} (for [[tid' s] (concat deferred (for [c (live-cards ctx tid) :when (= :deferred (:state c))] [tid (:short-id c)]))
@@ -296,9 +258,6 @@
 (def ^:private varv-ops #{:new-thread :open-ask :close-ask :file-fu :due-fu :drop-fu :archive-varv :read-varv :fault})
 
 (defn- run-case
-  "Runs generated COMMANDS (after a seeded start when SEEDED) against a fresh
-  daemon and twin, checking after each :sync and at the end. Returns true or
-  throws the violation."
   [[seeded commands]]
   (let [varv (atom {:threads {} :followups {} :n 0 :requests [] :fault false})
         opts {:call (twin-call varv)}
@@ -358,13 +317,10 @@
    :sync (gen/return [:sync])})
 
 (def ^:private g-case
-  "Swarm: each case draws which commands it uses, their weights and a length
-  from a span of magnitudes; half start from a seeded state."
   (gen/let [active (gen/such-that seq (gen/set (gen/elements (sort (keys command-gens)))))
             weights (gen/vector (gen/choose 1 10) (count active))
             seeded gen/boolean
             commands (let [g (gen/frequency (mapv (fn [w a] [w (command-gens a)]) weights (vec active)))]
-                       ;; up to 8, 30 or 80 commands; each shrinks by dropping commands
                        (gen/frequency [[3 (gen/vector g 0 8)] [2 (gen/vector g 0 30)] [1 (gen/vector g 0 80)]]))]
     [seeded commands]))
 
@@ -374,10 +330,7 @@
                  :steer :archived-inbound :cancel-sent :archive-sent :archive-dismissed :imported-read :imported-unread :news-after-import}
                (prop/for-all [c g-case] (run-case c))))
 
-;; ---------------------------------------------------------------- wire table
-
 (deftest projection-of-varv-rows
-  ;; kind 3: varv's :sections wire rows -> utkik's thread and card shapes.
   (let [yes-no [{:id "yes" :label "Yes"} {:id "no" :label "No"}]
         row {:id "T1" :title "Pick" :execution :working :status :on-you :section :waiting :asks-version 7 :worker "W1"
              :line "Blue or red?" :updated-at "2026-12-19T10:00:00Z"
@@ -397,11 +350,7 @@
     (is (= ["f4"] (map :id (:followups (first (varv/rows {:sections [{:threads [(assoc row :followups [])]}]
                                                             :backlog [{:item {:id "f4" :thread "T1" :severity :low}}]}))))))))
 
-;; ---------------------------------------------------------------- transport
-
 (defn- fake-varv!
-  "A varv super stand-in on a real loopback port under DIR answering from
-  atom STATE {:snapshot :events :cursor}, with DIR's port and token files."
   [dir state]
   (let [ss (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))
         answer (fn [{:keys [command args token]}]
@@ -425,8 +374,6 @@
     #(.close ss)))
 
 (defn- await!
-  "Waits, without polling, until (PRED) holds after a change to atom REF, or
-  MS pass. Returns whether it held."
   [ref ms pred]
   (let [p (promise)
         k (gensym "await")]
@@ -439,8 +386,6 @@
                          (-> (f s) (assoc :cursor n) (update :events (fnil conj []) {:seq n :kind :ask-opened}))))))
 
 (deftest loop-rides-out-varv-down-and-restarts
-  ;; kind 2: the loop over a real socket while varv's port file is missing,
-  ;; refuses connections, and comes back on a new port with a new event log.
   (let [vdir (temp-dir)
         state (atom {:cursor 0 :events []
                      :snapshot {:sections [{:threads [{:id "T1" :title "One" :execution :working :asks-version 1

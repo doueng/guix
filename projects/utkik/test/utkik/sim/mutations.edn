@@ -1,6 +1,3 @@
-;; Bugs planted one at a time in utkik's own source by utkik.sim-mutations-test, which
-;; requires the simulation to report each as :caught-as. Each [from to] of
-;; :edits must find its text once in :file.
 [{:name "wal-synchronous-normal" :file "utkik/store.clj"
   :edits [["pragma synchronous=full\"]"
            "pragma synchronous=normal\"]"]]
@@ -10,7 +7,6 @@
            "(do\n    (when settle"]]
   :caught-as #{:torn-commit}}
  {:name "command-id-not-remembered" :file "utkik/store.clj"
-  ;; The lookup and the primary keys of both tables each keep an id from running twice.
   :edits [["from commands where id = ?\"" "from commands where id = ? and 0\""]
           ["insert into commands" "insert or replace into commands"]
           ["insert into outbox" "insert or replace into outbox"]]

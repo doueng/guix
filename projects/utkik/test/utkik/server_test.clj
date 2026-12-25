@@ -1,6 +1,4 @@
 (ns utkik.server-test
-  "The daemon over its real loopback socket: auth, push-reload, :wait,
-  restart recovery, and the connector registry with the local connector."
   (:require [babashka.fs :as fs]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -13,10 +11,8 @@
 (defn- temp-dir [] (str (fs/create-temp-dir {:prefix "utkik-server"})))
 
 (defmacro with-daemon
-  "Runs BODY with CTX bound to a daemon on a fresh temp dir (or DIR)."
   [[ctx & [dir opts]] & body]
   `(let [dir# (or ~dir (temp-dir))
-         ;; Never the live varv or agy: only the local and test connectors run here.
          ~ctx (server/start! (merge {:dir dir# :connectors [:local :test]} ~opts))]
      (try ~@body
           (finally (server/stop! ~ctx)))))
@@ -42,7 +38,6 @@
       (is (= :unknown-command (:error (client/call! (:dir ctx) {:command :fly!})))))))
 
 (defn- listen!
-  "A one-shot HTTP listener: [port promise-of-request-text]."
   []
   (let [ss (ServerSocket. 0)
         p (promise)]
@@ -70,8 +65,7 @@
   (with-daemon [ctx]
     (let [cursor (:seq (req! ctx :ping {}))
           waiter (future (req! ctx :wait {:after cursor :timeout-s 10}))]
-      (Thread/sleep 200)
-      (is (not (realized? waiter)))
+      (is (= ::waiting (deref waiter 200 ::waiting)))
       (let [id (req! ctx :new-thread! {:title "wake up"})
             {:keys [events timeout] :as r} (deref waiter 5000 nil)]
         (is (false? timeout))

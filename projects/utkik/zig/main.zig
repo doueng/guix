@@ -1,26 +1,3 @@
-//! utkik-core: the C ABI of zig/ffi.zig as a line protocol, for hosts that
-//! cannot load libutkik_core.so (snabb is static and loads only SQLite and libc).
-//! One request a line on stdin, one decimal answer a line on stdout:
-//!
-//!   abi                               -> abi version
-//!   thread MS RS S UNTIL NOW A OB DT T WS P
-//!                                     -> RANK*1000 + Bucket*100 + Status*10 + unread:
-//!                                        one thread's unread, snooze, bucket, status, rank
-//!   bucket B D T WS P U S SD A        -> Bucket code (flags 0/1, WS a WorkState code)
-//!   status B WS T                     -> Status code
-//!   rank B OPEN-BLOCKING DUE-TRIAGE   -> rank
-//!   step S K A EXPECTED CURRENT OWNER -> CardState code or a negative error code
-//!   unread MILESTONE READ             -> 0/1
-//!   snooze HAS UNTIL-MS NOW-MS        -> 0/1
-//!   admit L A E MODE RULE             -> AdmitVerdict code
-//!   tier ED ES RB JA JS JC            -> MandateTier code
-//!   dispatch MS MT DA ER PV SM        -> 1 or a negative error code
-//!   ticket P EV OWNER                 -> TicketPhase code or a negative error code
-//!
-//! Codes are those of ffi.zig; a line that does not parse answers err_malformed.
-//! Requests may be pipelined: answers are flushed once no whole request is
-//! left in the input buffer, so many lines cost few system calls.
-//! It exits 0 at end of input.
 const std = @import("std");
 const ffi = @import("ffi.zig");
 
@@ -46,7 +23,6 @@ const Args = struct {
     }
 };
 
-/// The answer to one request line.
 pub fn answer(line: []const u8) i64 {
     return answerOr(line) catch err_malformed;
 }
@@ -74,7 +50,6 @@ fn answerOr(line: []const u8) !i64 {
         if (b < 0) break :blk b;
         const s = ffi.utkik_classify_status(@intCast(b), ws, trouble);
         const rank = ffi.utkik_attention_rank(@intCast(b), open_blocking, due_triage);
-        // Bucket and Status travel as one decimal digit each, so an eleventh code must not pass.
         std.debug.assert(b < 10 and s >= 0 and s < 10 and rank >= 0);
         break :blk rank * 1000 + @as(i64, b) * 100 + @as(i64, s) * 10 + @intFromBool(unread);
     } else if (std.mem.eql(u8, op, "bucket")) blk: {
@@ -151,7 +126,6 @@ pub fn main(init: std.process.Init) !void {
             const line = maybe orelse return;
             break :blk answer(std.mem.trimEnd(u8, line, "\r"));
         } else |e| switch (e) {
-            // a line longer than the buffer: answer it as malformed, skip the rest
             error.StreamTooLong => blk: {
                 _ = try in.interface.discardDelimiterInclusive('\n');
                 break :blk err_malformed;
@@ -159,8 +133,6 @@ pub fn main(init: std.process.Init) !void {
             else => |x| return x,
         };
         try w.print("{d}\n", .{r});
-        // A buffered whole line is answered before the next read can block, so its
-        // client is not left waiting on an answer held back here.
         if (std.mem.indexOfScalar(u8, in.interface.buffered(), '\n') == null) try w.flush();
     }
 }

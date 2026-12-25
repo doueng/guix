@@ -1,12 +1,4 @@
 (ns utkik.reads-test
-  "The reads a surface polls: :sections, :ping and `utkik list`.
-
-  Promises: a kept answer never differs from the threads as they are now, even
-  when only the clock moved; a list row carries what a list shows and none of
-  the long texts, which :thread still has; a read's cost in utkik-core round
-  trips does not grow with the number of threads; the columns of `utkik list`
-  line up whatever the handles. Soak: UTKIK_PROPS_SCALE=20 snabb test/run.clj
-  utkik.reads-test."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -32,11 +24,9 @@
     (:ok r)))
 
 (def ^:private wall
-  "What an agent writes at length. No list row may hold it."
   (apply str (repeat 300 "WALL of text ")))
 
 (def ^:private list-fields
-  "What the surfaces draw a row from, spelled out so that dropping one from the model fails here."
   [:id :source :external-id :handle :title :preview :project :jump :work-state :trouble :updated-at :created-at
    :bucket :status :rank :unread :badge :snoozed-until :archived-at :draft])
 
@@ -54,8 +44,6 @@
       (seq tags) (assoc :meta tags))))
 
 (defn- check-reads!
-  "Compares :ping and :sections, which may answer from what they kept, with
-  each thread read by itself, which never does."
   [ctx ids]
   (let [threads (mapv #(ok! ctx :thread {:id %}) ids)
         badge (reduce + 0 (map :badge threads))]
@@ -94,12 +82,10 @@
 (def ^:private g-id (gen/elements keys*))
 
 (def ^:private g-wait
-  "Milliseconds, around the lengths of the snoozes and deferrals drawn here."
   (gen/elements [0 1 999 1000 1001 60000]))
 
 (def ^:private step-gens
   {:thread (gen/tuple (gen/return :thread) g-id (gen/elements core/work-states) (gen/elements [nil "exit 3"]) gen/boolean)
-   ;; A source keeps a card's kind: a drafted :choice turned :triage is in no state the core knows.
    :card (gen/let [id g-id
                    [short-id kind] (gen/elements [["1" :choice] ["2" :approval] ["3" :triage] ["4" :draft]])
                    severity (gen/elements [:low :medium :high])]
@@ -115,7 +101,6 @@
    :advance (gen/tuple (gen/return :advance) g-wait)})
 
 (def ^:private g-episode
-  "A deadline that runs out with nothing written meanwhile, which a uniform walk seldom completes."
   (gen/let [id g-id
             wait (gen/elements [1 1000 60000])
             kind (gen/elements [:snooze :defer])]
@@ -124,7 +109,6 @@
       :defer [[:card id "9" :triage :high] [:defer id wait] [:advance wait]])))
 
 (def ^:private g-steps
-  "Swarm: each case draws which steps it uses, their weights and a length."
   (gen/let [active (gen/not-empty (gen/set (gen/elements (sort (keys step-gens)))))
             weights (gen/vector (gen/choose 1 10) (count active))
             seeded gen/boolean
@@ -134,7 +118,6 @@
     (vec (concat (when seeded (for [id keys*] [:thread id :idle nil true])) (apply concat episodes) steps))))
 
 (defn- step! [ctx clock [op id a b c]]
-  ;; A step may name an absent thread or card; the refusal must leave the reads as they were.
   (let [u #(server/handle ctx {:token (:token ctx) :command %1 :args %2})]
     (case op
       :thread (u :upsert-thread! {:id id :title (str "title of " id) :project "guix" :jump {:kind :agy :cwd "/tmp"} :work-state a :trouble b
@@ -164,7 +147,6 @@
                    (when (< d d') (props/reached! :deferral-ran-out)))))))
 
 (deftest kept-reads-agree-with-every-thread
-  ;; kind 4: metamorphic, the whole list against its threads read one by one.
   (props/check "kept reads" 60 #{:snooze-ran-out :deferral-ran-out :some-left-out}
                (prop/for-all [steps g-steps]
                  (let [dir (str (fs/create-temp-dir {:prefix "utkik-reads"}))
@@ -181,7 +163,6 @@
                               (fs/delete-tree dir)))))))
 
 (deftest a-read-of-many-threads-costs-a-few-round-trips
-  ;; Counted, not timed: a clock would also measure the builds beside this one.
   (props/check "cost of :sections" 6 #{:a-thousand}
                (prop/for-all [n (gen/frequency [[1 (gen/elements [0 1 512 513])] [3 (gen/choose 1000 1100)]])
                               kinds (gen/vector (gen/elements core/card-kinds) 1 4)]
@@ -194,7 +175,6 @@
                                               :cards [{:kind kind :severity :high :text "go on?" :details wall}]}})
                            {st :state} (store/commit! db model/empty-state "seed" (model/iso t0)
                                                       #(model/decide-all % t0 commands))
-                           ;; Whether a card is live is asked once per state and kind, then kept.
                            per-kind (* (count core/card-states) (count core/card-kinds))
                            before @core/round-trips
                            r (model/sections st t0 {:include-archived true})

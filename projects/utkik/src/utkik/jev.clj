@@ -1,9 +1,4 @@
 (ns utkik.jev
-  "TypeSafe Jev tier classifier for utkik: separates bounded small-project
-  work (Claude Opus) from architectural/design work (Gemini Neon).
-  Fails safe: any missing key, HTTP error, timeout or low confidence
-  (< threshold, default 0.75) returns :confident false so the Z3 core
-  routes ambiguous/big-repo work to Gemini Neon."
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [cheshire.core :as json]
@@ -35,7 +30,6 @@
      :explicit-quick quick?}))
 
 (defn strip-inline-tags
-  "TEXT without the override tags parse-inline-tags reads, for a title."
   [text]
   (-> (str text)
       (str/replace #"(?i)(^|\s)#(?:design|neon|small|opus|quick|sonnet)(?![\w-])[:,]?" "$1")

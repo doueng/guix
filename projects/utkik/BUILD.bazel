@@ -37,12 +37,10 @@ UTKIK_ENV = {
     "PATH": GUIX_PATHS["snabb"].rsplit("/", 1)[0] + ":/run/current-system/profile/bin:/bin:/usr/bin",
 }
 
-# The simulation has its own targets below.
 UTKIK_SIM_TESTS = glob(["test/utkik/sim*_test.clj"])
 
 snabb_test(
     name = "utkik_test",
-    # Passes in ~1 min idle but hit the 300 s medium timeout at load ~22 (v151).
     size = "large",
     shard_count = 4,
     test_namespaces = [
@@ -58,8 +56,6 @@ snabb_test(
     env = UTKIK_ENV,
 )
 
-# The fast check runs the same cases every time, so that its reach claims
-# cannot miss by chance. The soak draws new ones and plants the known bugs.
 snabb_test(
     name = "utkik_sim_test",
     size = "large",

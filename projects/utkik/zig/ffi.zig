@@ -174,7 +174,6 @@ pub export fn utkik_step_ticket(phase: u8, ev: u8, owner_confirmed: bool) i32 {
 
 test "C ABI codes" {
     const t = std.testing;
-    // an archived, snoozed thread with a blocking card still needs a decision
     try t.expectEqual(@as(i32, 0), utkik_classify_bucket(true, false, false, 0, false, false, true, false, true));
     try t.expectEqual(err_bad_input, utkik_classify_bucket(false, false, false, 7, false, false, false, false, false));
     try t.expectEqual(@as(i32, 0), utkik_classify_status(0, 4, true));
@@ -191,7 +190,6 @@ test "C ABI codes" {
     try t.expectEqual(err_bad_input, utkik_step_card(0, 0, 7, 3, 3, true));
     try t.expect(utkik_is_unread(2, 1));
     try t.expect(!utkik_is_snooze_due(false, 0, 10));
-    // gate, tier, dispatch, ticket
     try t.expectEqual(@as(i32, 0), utkik_admit_trigger(true, true, true, 0, false));
     try t.expectEqual(@as(i32, 2), utkik_admit_trigger(true, false, false, 1, true));
     try t.expectEqual(@as(i32, 1), utkik_admit_trigger(true, false, false, 2, true));

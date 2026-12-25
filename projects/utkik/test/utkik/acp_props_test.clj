@@ -1,7 +1,4 @@
 (ns utkik.acp-props-test
-  "Properties of utkik.acp (pure ACP) and of the single-writer owner checks,
-  each against a small model of its own. Soak: UTKIK_PROPS_SCALE=20 snabb
-  test/run.clj utkik.acp-props-test."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -26,8 +23,6 @@
                (gen/fmap (fn [id] (acp/error-msg id acp/method-not-found "no")) gen/nat)]))
 
 (defn- feed-all
-  "Feeds BYTES to a fresh framer cut at CUTS with line cap CAP: {:lines
-  :overflow}."
   [^bytes bytes cuts cap]
   (let [ps (distinct (sort (conj (mapv #(mod % (inc (alength bytes))) cuts) (alength bytes))))]
     (reduce (fn [{:keys [framer lines]} [a b]]
@@ -44,9 +39,7 @@
                               slack (gen/elements [-1 0 1 nil])]
                  (let [lines (map #(cond-> (acp/encode %) crlf (str/replace #"\n$" "\r\n")) msgs)
                        bytes (.getBytes ^String (apply str lines) "UTF-8")
-                       ;; the framer counts a CR as part of its line
                        longest (reduce max 0 (map #(dec (alength (.getBytes ^String % "UTF-8"))) lines))
-                       ;; the cap's boundary: one byte short of the longest line, exactly it, one past
                        cap (if slack (max 0 (+ longest slack)) acp/max-frame)
                        {:keys [lines overflow]} (feed-all bytes cuts cap)
                        ends (set (reductions + (map #(alength (.getBytes ^String % "UTF-8")) (map #(cond-> (acp/encode %) crlf (str/replace #"\n$" "\r\n")) msgs))))]
@@ -78,21 +71,12 @@
                   [1 (gen/return [:disconnect])]]))
 
 (defn- model-outcome
-  "What the owner's DECISION must send for OPTIONS, from the promise alone:
-  approve is allow_once, dismiss reject_once, and anything missing or a
-  cancel is cancelled."
   [decision options]
   (let [want ({:approve "allow_once" :dismiss "reject_once"} decision)
         o (first (filter #(= want (:kind %)) options))]
     (if o {:outcome {:outcome "selected" :optionId (:optionId o)}} {:outcome {:outcome "cancelled"}})))
 
 (defn- permission-case
-  "Requests agy holds, each shown as a card, answered by the owner on one of
-  the cards (of this process or of one a disconnect ended), by a cancel of
-  their session, or dropped by a disconnect. Every process numbers its
-  requests from the same small range, as a restarted agy does. Each request
-  gets at most one answer, only from a card of its own process, never an
-  *_always option, and the one its decision names."
   [ops]
   (loop [[op & more] ops run 0 table {} sent {} cards []]
     (if-not op
@@ -154,7 +138,6 @@
                                                            (gen/tuple (gen/return :respond) (gen/choose 0 12))
                                                            (gen/return [:disconnect])])
                                               0 40)]
-                 ;; model: the ids issued and not yet settled
                  (loop [[op & more] ops rpc acp/empty-rpc open #{} issued 0 settled #{}]
                    (if-not op
                      true
@@ -177,7 +160,6 @@
   (props/check "restart sweep" 200 #{:stale-swept :live-kept :foreign-kept}
                (prop/for-all [threads (gen/vector (gen/vector (gen/elements [nil "r1:0" "r1:1" "r2:0"]) 0 4) 0 4)
                               live (gen/elements [nil "r1:0" "r1:1" "r2:0"])]
-                 ;; a thread's card short ids are unique, as utkik numbers them
                  (let [views (map-indexed (fn [i cards]
                                             {:id (str "agy:t" i)
                                              :cards (map-indexed (fn [n rid] (cond-> {:short-id (str (inc n))} rid (assoc :stale-meta {:acp-run-id rid}))) cards)})
@@ -197,7 +179,6 @@
                               start (gen/elements [nil "af1f477c" "Owner title"])]
                  (let [fallbacks ["af1f477c" "First request"]
                        titles (reductions #(acp/stable-title %1 fallbacks %2) start incoming)]
-                   ;; model: the first incoming name that is not a fallback is final
                    (loop [[t & ts] (rest titles) [in & ins] incoming prev start named (and start (not (some #{start} fallbacks)))]
                      (if-not in
                        true
@@ -279,7 +260,6 @@
                            round-trips (and buf (same? (.getBytes (String. buf "UTF-8") "UTF-8")))]
                        (props/reached! (cond (nil? buf) :unread-linked (not (offered wanted)) :not-offered :else :binary-linked))
                        (and (= path (uri->path (:uri b))) (str/ends-with? path (:name b))
-                            ;; a link only when the content could not go
                             (or (nil? buf) (not (offered wanted))
                                 (and (nil? media) (or (not round-trips) (some zero? buf)))))))))))
 
@@ -305,8 +285,6 @@
     :hook ["/gnu/store/x-snabb/bin/snabb" "bin/utkik-agy-hook" "pre"]))
 
 (defn- write-proc!
-  "A fixture /proc/PID: cmdline, environ, and a stat whose command name
-  holds spaces and parentheses, as real ones can."
   [dir pid {:keys [form conv ppid start token pane]}]
   (let [d (fs/path dir (str pid))]
     (fs/create-dirs d)
@@ -330,31 +308,24 @@
 (deftest kaj-owner-is-found-for-bare-agy
   (props/check "Kaj single-writer owner" 200 #{:bare-kaj-owner-detected :pid-reused :not-interactive :token-mismatch :none}
                (prop/for-all [[procs rec] (gen/let [procs (gen/vector g-proc 1 6)
-                                                    ;; one past the last is a recorded pid that is gone
                                                     i (gen/choose 0 (count procs))
-                                                   ;; the jump a hook recorded: pid index, start, token, pane; mostly a
-                                                   ;; faithful record of process i, sometimes each field off
                                                     start (gen/frequency [[3 (gen/return (get-in procs [i :start] 1))] [1 (gen/choose 1 4)]])
                                                     token (gen/frequency [[3 (gen/return (get-in procs [i :token]))] [1 (gen/elements [nil "tok-1" "tok-2"])]])
                                                     pane (gen/frequency [[3 (gen/return (get-in procs [i :pane]))] [1 (gen/elements [nil "1" "2"])]])]
                                            [procs [i start token pane]])
                               conv (gen/elements ["c1" "c2"])]
                  (let [dir (str (fs/create-temp-dir {:prefix "utkik-proc"}))
-                       ;; pids 100.., each the child of the one before, so they form one chain
                        ps (into {} (map-indexed (fn [i p] [(+ 100 i) (assoc p :ppid (if (zero? i) 1 (+ 99 i)))]) procs))
                        _ (doseq [[pid p] ps] (write-proc! dir pid p))
                        [ri rs rt rp] rec
                        j (cond-> {:kind :agy :conversation conv :agy-pid (+ 100 ri) :agy-start rs}
                            rt (assoc :kaj-token rt) rp (assoc :kaj-pane rp))
                        p (get ps (+ 100 ri))
-                       ;; model: the recorded process, alive with that start, interactive, in that pane
                        recorded (when (and p (= rs (:start p)) (interactive (:form p)) rt rp (= rt (:token p)) (= rp (:pane p))) rp)
-                       ;; model: an agy resumed on conv in a pane with the jump's token
                        resumed (some (fn [[_ q]] (when (and (= :conversation (:form q)) (= conv (:conv q)) rt (= rt (:token q)) (:pane q)) (:pane q)))
                                      (sort-by key ps))
                        want (or resumed recorded)
                        got (agy/live-kaj-owner dir conv j)
-                       ;; the hook walks up from the deepest process to the nearest interactive agy
                        deepest (+ 99 (count procs))
                        anc (some (fn [pid] (let [q (get ps pid)] (when (interactive (:form q)) {:agy-pid pid :agy-start (:start q)})))
                                  (range deepest 99 -1))]

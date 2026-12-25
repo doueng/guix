@@ -1,12 +1,3 @@
-;; utkik_core.malm: utkik's verified decision core.
-;; Pure total functions: which bucket a thread sits in, its status glyph, its
-;; attention rank, and the decision-card state machine that keeps the owner in
-;; the loop. malm verify proves every :ensures with Z3; malm emit-module lowers
-;; it to zig/utkik_core_malm.zig, which zig/ffi.zig exports over the C ABI.
-;; Zig names: Action's :defer is :defer-card (defer is a Zig keyword), and the
-;; predicates are is-unread / is-snooze-due (a public Zig name has no ?). The
-;; u8 codes are the same; src/utkik/core.clj gives them their Clojure names.
-
 (defenum Bucket u8 [:needs-decision :stuck :working :waiting-external :unread :quiet :snoozed :archived])
 (defenum Status u8 [:on-you :stuck :working :done :snoozed :quiet :archived])
 (defenum CardKind u8 [:choice :approval :triage :draft])
@@ -58,8 +49,6 @@
    ^bool snooze-due
    ^bool archived])
 
-;; ---------------------------------------------------------------- buckets
-
 (defn ^:total ^bool needs-decision [^ThreadFlags f]
   (or (. f :has-blocking-card) (. f :has-due-triage)))
 
@@ -92,8 +81,6 @@
       (or (= ws :working) (= ws :queued)) :working
       :else :quiet)))
 
-;; ---------------------------------------------------------------- status
-
 (defn ^:total ^Status work-status [^WorkState ws ^bool has-trouble]
   {:ensures {:trouble-is-stuck (or (not has-trouble) (= % :stuck))
              :never-on-you (not= % :on-you)}}
@@ -123,8 +110,6 @@
     :snoozed :snoozed
     :archived :archived))
 
-;; ---------------------------------------------------------------- rank
-
 (defconst ^u32 decision-base 1000000u32)
 (defconst ^u32 count-cap 999u32)
 
@@ -145,15 +130,12 @@
     :snoozed 200u32
     :archived 100u32))
 
-;; ---------------------------------------------------------------- cards
-
 (defn ^:total ^bool outbound [^Action a]
   (or (= a :send) (= a :approve) (= a :accept)))
 
 (defn ^:total ^bool terminal [^CardState s]
   (or (= s :dispatched) (= s :resolved) (= s :dismissed)))
 
-;; The states a card of this kind takes owner actions in.
 (defn ^:total ^bool live [^CardKind k ^CardState s]
   (match k
     :choice (or (= s :open) (= s :drafted))
@@ -161,8 +143,6 @@
     :approval (or (= s :open) (= s :drafted))
     :triage (or (= s :open) (= s :deferred))))
 
-;; Where an action leads on a live card of this kind, ignoring the owner and
-;; version gates; InvalidAction or ApprovalRequired when the kind refuses it.
 (defn ^:total ^(! CardState CoreErr) target [^CardKind k ^Action a]
   (match k
     :choice (match a
@@ -237,8 +217,6 @@
                       (not= expected-ver current-ver) (err :StaleVersion)
                       :else (ok n)))))
 
-;; ---------------------------------------------------------------- read, snooze
-
 (defn ^:total ^bool is-unread [^u64 milestone-seq ^u64 read-seq]
   {:ensures {:newer-milestone (= % (> milestone-seq read-seq))}}
   (> milestone-seq read-seq))
@@ -247,8 +225,6 @@
   {:ensures {:no-snooze-never-due (or has-snooze (not %))
              :due-at-deadline (= % (and has-snooze (<= snooze-until-ms now-ms)))}}
   (and has-snooze (<= snooze-until-ms now-ms)))
-
-;; ---------------------------------------------------------------- gate, tier, mandate, ticket
 
 (defn ^:total ^AdmitVerdict admit-trigger [^TriggerGate g]
   {:ensures {:not-listening-rejects (or (. g :source-listening) (= % :reject))
@@ -427,12 +403,6 @@
                       :owner-stop (err :InvalidTransition))
             :stopped (err :InvalidTransition))))
 
-;; ---------------------------------------------------------------- main
-
-;; malm check and malm run need a program entry; a module keeps it private.
-;; It returns 0 when an archived, snoozed thread with a blocking card still
-;; needs a decision, an unconfirmed send is refused, and Opus is blocked from
-;; unapproved big-design work.
 (defn- ^u8 main []
   (let [f (ThreadFlags true false false :idle false false true false true)
         bucket-ok (= (classify-bucket f) :needs-decision)

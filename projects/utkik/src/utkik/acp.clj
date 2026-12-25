@@ -1,11 +1,4 @@
 (ns utkik.acp
-  "The Agent Client Protocol (ACP) as utkik speaks it to `agy acp`, as pure
-  data and no I/O: NDJSON framing, JSON-RPC 2.0 messages, the table of
-  requests waiting for an answer in either direction, the permission option
-  an owner decision maps to, the session/update accumulator with its debounce,
-  title stability, the routing of an owner's text, and the sweep of approval
-  cards a dead agy process can no longer hear. utkik.conn.agy-acp does the
-  I/O."
   (:require [cheshire.core :as json]
             [clojure.string :as str]))
 
@@ -24,8 +17,6 @@
           :else (recur (inc i)))))
 
 (defn- line-of
-  "The UTF-8 text of the bytes in CHUNKS then BUF[FROM, TO), without a
-  trailing CR."
   [chunks ^bytes buf from to]
   (let [out (java.io.ByteArrayOutputStream.)]
     (doseq [^bytes c chunks] (.write out c 0 (alength c)))
@@ -63,7 +54,6 @@
   -32000)
 
 (defn encode
-  "MSG as one NDJSON line, its newline included."
   [msg]
   (str (json/generate-string (assoc msg :jsonrpc "2.0")) "\n"))
 
@@ -111,16 +101,12 @@
    "wav" "audio/wav" "mp3" "audio/mpeg" "ogg" "audio/ogg" "flac" "audio/flac" "m4a" "audio/mp4"})
 
 (defn- utf-8
-  "BUF as text, or nil when it is not UTF-8 or holds a NUL, as a binary file
-  does."
   [^bytes buf]
   (try (let [s (str (.decode (.newDecoder java.nio.charset.StandardCharsets/UTF_8) (java.nio.ByteBuffer/wrap buf)))]
          (when-not (str/includes? s "\u0000") s))
        (catch java.nio.charset.CharacterCodingException _ nil)))
 
 (defn- file-uri
-  "The file URI of absolute PATH. By hand, as snabb's Path.toUri leaves spaces
-  and # unescaped."
   [path]
   (str "file://" (str/join "/" (map #(str/replace (java.net.URLEncoder/encode ^String % "UTF-8") "+" "%20")
                                     (str/split path #"/" -1)))))
@@ -165,7 +151,6 @@
      (long (or (:outputTokens usage) (:output_tokens usage) 0))))
 
 (def empty-rpc
-  "The requests utkik sent and awaits ({id entry}), and the next id."
   {:next-id 1 :waiting {}})
 
 (defn issue
@@ -189,7 +174,6 @@
   [(assoc rpc :waiting {}) (vec (vals (:waiting rpc)))])
 
 (defn hold
-  "TABLE of agy's requests that wait on the owner, with request MSG added."
   [table msg]
   (assoc table (:id msg) msg))
 
@@ -201,7 +185,6 @@
   [(dissoc table id) (get table id)])
 
 (defn answer-session
-  "TABLE without session SID's requests: [table' msgs]."
   [table sid]
   (let [hits (filter #(= sid (get-in % [:params :sessionId])) (vals table))]
     [(apply dissoc table (map :id hits)) (vec hits)]))
@@ -227,7 +210,6 @@
     {:outcome {:outcome "cancelled"}}))
 
 (defn approved?
-  "Whether OUTCOME (permission-outcome's) lets the tool run."
   [outcome options]
   (let [id (get-in outcome [:outcome :optionId])]
     (boolean (some #(and (= id (:optionId %)) (str/starts-with? (str (:kind %)) "allow")) options))))
@@ -281,7 +263,6 @@
         (sequential? content) (apply str (keep text-of content))))
 
 (defn begin-turn
-  "A fresh accumulator for a turn starting at NOW-MS."
   [now-ms]
   {:text "" :dirty false :flushed-at now-ms :tool nil :tools [] :title nil})
 
@@ -359,8 +340,6 @@
         :else :load))
 
 (defn backoff-ms
-  "The wait before restart ATTEMPT (0 based): doubling from BASE-MS, at most
-  MAX-MS."
   [attempt base-ms max-ms]
   (min max-ms (* base-ms (bit-shift-left 1 (min 30 (max 0 attempt))))))
 

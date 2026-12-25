@@ -1,13 +1,4 @@
 (ns utkik.core
-  "utkik's verified decision core, called from snabb.
-
-  malm/utkik_core.malm is compiled through Zig into build/libutkik_core.so
-  (C ABI, zig/ffi.zig) and build/utkik-core (the same ABI as a line
-  protocol, zig/main.zig). snabb is static and cannot load the library, so
-  this namespace starts utkik-core once and asks it one line per call, or
-  many lines in one round trip (classify-threads). It speaks keywords:
-  enums cross as their u8 codes, in the order the .malm declares them.
-  UTKIK_CORE_BIN overrides the executable path."
   (:require [babashka.process :as process]
             [clojure.java.io :as io]
             [clojure.string :as str]))
@@ -36,8 +27,6 @@
 (def ^:private lock (Object.))
 
 (defn- ask
-  "utkik-core's answers to request LINES in one round trip, or nil when it has
-  died; the next ask then starts a new one."
   [lines]
   (let [{:keys [in out]} (or @core (reset! core (start)))
         _ (swap! round-trips inc)
@@ -55,14 +44,11 @@
   512)
 
 (defn- call-all
-  "Sends REQUESTS, each [op & args], to utkik-core (started on first use, and
-  again when it has died) and returns their answers, longs, in order."
   [requests]
   (locking lock
     (into []
           (mapcat (fn [chunk]
                     (let [lines (mapv (fn [r] (str/join " " (map #(cond (true? %) 1 (false? %) 0 :else %) r))) chunk)
-                          ;; The core keeps no state between requests, so asking a new one again is safe.
                           answers (or (ask lines) (ask lines)
                                       (throw (ex-info "utkik-core exited" {:path bin-path :request (first lines)})))]
                       (mapv (fn [line answer]
@@ -76,7 +62,6 @@
 (defn- call [op & args] (first (call-all [(cons op args)])))
 
 (defn close!
-  "Stops utkik-core; the next call starts it again. Returns nil."
   []
   (locking lock
     (when-let [{:keys [in proc]} @core]
@@ -102,7 +87,6 @@
     (throw (ex-info "utkik-core has another ABI version"
                     {:path bin-path :want abi-version :have have}))))
 
-;; Declaration order in malm/utkik_core.malm: the index is the u8 code.
 (def buckets [:needs-decision :stuck :working :waiting-external :unread :quiet :snoozed :archived])
 (def statuses [:on-you :stuck :working :done :snoozed :quiet :archived])
 (def card-kinds [:choice :approval :triage :draft])
@@ -130,7 +114,6 @@
    -10 :invalid-transition})
 
 (defn- code-of
-  "The u8 code of keyword k in enum values, or an ex-info naming the enum."
   [enum values k]
   (let [i (.indexOf ^java.util.List values k)]
     (when (neg? i)
@@ -214,18 +197,14 @@
       {:ok (decode card-states n)})))
 
 (defn unread?
-  "Whether a thread has a milestone newer than what the owner has read."
   [milestone-seq read-seq]
   (c-unread milestone-seq read-seq))
 
 (defn snooze-due?
-  "Whether a snooze (snooze-until-ms, nil for none) has run out at now-ms."
   [snooze-until-ms now-ms]
   (c-snooze-due (some? snooze-until-ms) (or snooze-until-ms 0) now-ms))
 
 (defn admit-trigger
-  "Deterministic trigger admission gate: :admit-explicit, :admit-inferred,
-  :observe-only, or :reject."
   [{:keys [source-listening actor-allowed is-explicit accept-mode has-matching-rule]}]
   (decode admit-verdicts
           (c-admit-trigger (boolean source-listening)
@@ -235,7 +214,6 @@
                            (boolean has-matching-rule))))
 
 (defn classify-tier
-  "Deterministic + Jev work-tier classification: :big-design or :small-project."
   [{:keys [explicit-design explicit-small repo-default-big jev-available jev-says-small jev-confident]}]
   (decode mandate-tiers
           (c-classify-tier (boolean explicit-design)
@@ -261,7 +239,6 @@
       {:ok (= 1 n)})))
 
 (defn step-ticket
-  "Applies ticket event EV to phase PHASE: {:ok next-phase} or {:error kw}."
   [{:keys [phase event owner-confirmed]}]
   (let [n (c-step-ticket (code-of :ticket-phase ticket-phases phase)
                          (code-of :ticket-event ticket-events event)

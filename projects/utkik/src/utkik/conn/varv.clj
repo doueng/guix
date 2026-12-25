@@ -1,22 +1,4 @@
 (ns utkik.conn.varv
-  "The :varv connector: varv super's threads, asks and follow-ups in utkik,
-  and owner decisions carried back. It speaks varv super's loopback EDN wire
-  format itself (one request map per line, {:command :args :token :id}), so
-  utkik needs nothing of varv on its classpath.
-
-  Inbound, one full sync projects varv's :sections read: each T<n> becomes
-  thread varv:T<n>, each open ask a :choice or :approval card a<m>, each open
-  follow-up a :triage card f<m>, and a live card varv no longer shows is
-  resolved. A background loop syncs at start, then again after varv events
-  ({:command :wait}, or polling :events where varv has no :wait), backing off
-  while varv is down. Outbound, :dispatch maps a decision to varv's :reply!,
-  :approve!, :steer!, :accept-followups!, :triage-followups!, :dismiss!,
-  :cancel! or :archive!.
-
-  Options (ctx :options :varv): :dir (default super-dir), :call (fn [command
-  args & [id]] response) in place of the socket, :timeout-s for :wait (30),
-  :poll-ms (2000), :min-sync-ms between full syncs (1000), :backoff-ms
-  [first max] while varv is down ([1000 30000])."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -24,8 +6,6 @@
             [utkik.connector :as connector])
   (:import [java.net InetSocketAddress Socket]
            [java.time Instant LocalDate ZoneId]))
-
-;; ---------------------------------------------------------------- wire
 
 (defn super-dir
   "VARV_SUPER_DIR, else the first of ~/.local/share/varv/super and
@@ -76,7 +56,6 @@
                        :timeout-ms (if (= :wait command) (* 1000 (+ 10 (:timeout-s args 30))) 10000))))))
 
 (defn- ok!
-  "The :ok value of RESPONSE to COMMAND, or the varv refusal thrown as ex-info."
   [command response]
   (if (contains? response :ok)
     (:ok response)
@@ -85,17 +64,13 @@
 
 (defn- varv! [call command args & [id]] (ok! command (call command args id)))
 
-;; ---------------------------------------------------------------- projection
-
 (def work-state-of
-  "varv's :execution as a utkik work state."
   {:none :idle :queued :queued :starting :working :working :working :cancelling :working
    :waiting :waiting :done :done :failed :failed :cancelled :cancelled})
 
 (defn thread-id [varv-id] (str "varv:" varv-id))
 
 (defn varv-id
-  "The varv thread id (T12) of utkik thread id TID (varv:T12)."
   [tid]
   (second (re-matches #"varv:(.+)" (str tid))))
 
@@ -104,7 +79,6 @@
     (if (> (count l) 160) (str (subs l 0 159) "…") l)))
 
 (defn- recommended-index
-  "varv recommends an option by its :id; utkik by its 1-based position."
   [options recommended]
   (when (some? recommended)
     (or (some (fn [[i o]] (when (= (str recommended) (str (if (map? o) (:id o) o))) (inc i)))
@@ -128,7 +102,6 @@
                   :varv-kind kind}}))
 
 (defn followup-card
-  "The utkik :triage card for open follow-up F."
   [{:keys [id title severity why brief evidence due]}]
   {:short-id id :kind :triage :text title :severity severity :why why :details brief :evidence evidence
    :due (boolean due) :blocking false})
@@ -166,13 +139,11 @@
 
 (def ^:private sent-fields [:handle :title :preview :project :work-state :trouble :final :final-from :updated-at :meta :jump])
 
-;; utkik stamps :updated-at itself on every card change, so it is sent, not compared.
 (def ^:private compared-fields (vec (remove #{:updated-at} sent-fields)))
 
 (def ^:private compared-card-fields [:kind :text :options :recommended :details :evidence :severity :why :due :blocking :stale-meta])
 
 (defn- same?
-  "Whether A and B agree on KS, a nil value counting as absent."
   [ks a b]
   (let [norm #(into {} (remove (comp nil? val)) (select-keys % ks))]
     (= (norm a) (norm b))))
@@ -216,12 +187,9 @@
             :when (and (not (open (:short-id c))) (not= :deferred (:state c)))]
         {:command :resolve-card! :args {:thread tid :card (:short-id c) :state :resolved}})))))
 
-;; ---------------------------------------------------------------- sync
-
 (defonce ^:private lock (Object.))
 
 (defn- ucall!
-  "Runs COMMAND in utkik through CTX, returning :ok or throwing the refusal."
   [ctx command args]
   (let [r ((:call ctx) command args)]
     (if (contains? r :ok) (:ok r) (throw (ex-info (str "utkik " (name command) ": " (:message r)) r)))))
@@ -237,9 +205,6 @@
 (defn- log! [& xs] (binding [*out* *err*] (apply println "utkik varv:" xs)))
 
 (defn- ended-as
-  "How the Worker on varv thread ROW ended, :done, :failed or :cancelled, or
-  nil while it has not. varv shows no execution for an archived thread, so
-  there its last Worker is asked for."
   [call {:keys [id execution resolved-at]}]
   (let [state (if (and resolved-at (= :none execution))
                 (:state (last (:workers (varv! call :thread {:id id}))))
@@ -247,10 +212,6 @@
     (#{:done :failed :cancelled} state)))
 
 (defn- settle-assignments!
-  "Ends the varv assignments whose Worker ended on thread ROWS, and passes the
-  tickets such a Worker finished: a varv Worker is done only once its own
-  check and review gates passed. Both steps look at utkik's state rather than
-  at each other, so a crash between them is made good by the next sync."
   [ctx call rows]
   (let [row-of (into {} (map (juxt :id identity)) rows)
         ours #(filter (fn [a] (= :varv (:executor a))) (ucall! ctx :assignments {}))]
@@ -279,7 +240,6 @@
           cmds (plan (current-threads ctx) projected)
           refused (atom 0)]
       (doseq [{:keys [command args]} cmds]
-        ;; One refused command (a card already gone, say) must not stop the rest.
         (let [r ((:call ctx) command args)]
           (when (:error r)
             (swap! refused inc)
@@ -288,8 +248,6 @@
       {:threads (count projected) :commands (count cmds) :refused @refused})))
 
 (defn- wait-events
-  "Events after CURSOR: varv's :wait when it has one, else one :events poll
-  (sleeping POLL-MS when there are none). Returns {:events :cursor}."
   [call {:keys [timeout-s poll-ms] :or {timeout-s 30 poll-ms 2000}} cursor stop?]
   (let [r (call :wait {:after cursor :timeout-s timeout-s})
         events (if (contains? r :ok)
@@ -331,7 +289,6 @@
                   (swap! status assoc :state :down :error (ex-message e))
                   (let [deadline (+ (System/currentTimeMillis) backoff)]
                     (while (and (not (stop?)) (< (System/currentTimeMillis) deadline)) (Thread/sleep 50)))
-                  ;; A restarted varv may have a new event log: start again from its cursor.
                   [nil (min bmax (* 2 backoff))]))]
           (recur cursor' backoff'))))))
 
@@ -351,8 +308,6 @@
   (when thread (.join thread 3000))
   nil)
 
-;; ---------------------------------------------------------------- outbound
-
 (defn- date-of [epoch-ms]
   (str (LocalDate/ofInstant (Instant/ofEpochMilli (long epoch-ms)) (ZoneId/systemDefault))))
 
@@ -361,8 +316,6 @@
     (if (map? o) (:id o) o)))
 
 (defn- message!
-  "TEXT to varv thread T under request ID: a reply note when it has open asks,
-  else :steer!."
   [call t text id]
   (let [vt (varv! call :thread {:id t})]
     (if (seq (filter #(= :open (:state %)) (:asks vt)))
@@ -393,7 +346,6 @@
                                  project (assoc :project project)
                                  model (assoc :model model))
            (some-> request-id (str "/worker")))
-    ;; The ticket was stopped while the answer to its start was lost: the repeat names the Worker, and it ends.
     (if withdrawn
       (let [r (call :cancel! {:thread vt :reason "Cancelled from utkik"} (some-> request-id (str "/cancel")))]
         (when-not (#{:not-running :no-worker} (:error r)) (ok! :cancel! r))
@@ -449,7 +401,6 @@
             [])
 
         :dismiss
-        ;; A reply would wake the Worker; varv's archive, which follows, closes the asks without one.
         (do (cond triage? (write! :triage-followups! {:ids [sid] :to :dismissed})
                   (:archiving decision) nil
                   card (reply {:dismiss [sid]})
@@ -458,7 +409,6 @@
 
         :cancel
         (let [r (call :cancel! {:thread t :reason (or (:reason decision) "Cancelled from utkik")} request-id)]
-          ;; A stopped ticket's Worker may have ended by itself, which is what the stop wants.
           (when-not (and (:ticket decision) (#{:not-running :no-worker} (:error r)))
             (ok! :cancel! r))
           [])

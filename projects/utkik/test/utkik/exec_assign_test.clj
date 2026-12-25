@@ -1,8 +1,4 @@
 (ns utkik.exec-assign-test
-  "Phase 2 real-boundary integration: Neon Architect (:assign -> fake agy acp)
-  to design approval in guix/docs -> Opus Implementer (:assign -> fake varv
-  Worker Host) -> design-gap escalation back to Neon -> obs observe-card
-  acceptance promoting directly to a varv investigation worker."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]

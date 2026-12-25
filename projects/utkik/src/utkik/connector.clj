@@ -37,8 +37,6 @@
 (defonce ^:private registry (atom {}))
 
 (defn register!
-  "Adds connector C (a map as above) under its :source, replacing any
-  earlier one. Returns C."
   [c]
   (when-not (keyword? (:source c)) (throw (ex-info "a connector needs a :source keyword" {:connector c})))
   (swap! registry assoc (:source c) c)
@@ -51,8 +49,6 @@
 (defn sources [] (sort (keys @registry)))
 
 (defn text-with-paths
-  "TEXT followed by the paths of ATTACHMENTS, for a reader that takes only
-  text."
   [text attachments]
   (str/join "\n" (cons text (map #(str "Attached file: " %) attachments))))
 
@@ -119,12 +115,10 @@
            [source h]))))
 
 (defn quota
-  "The live quota a running connector of CTX last read, or nil."
   [ctx]
   (some (fn [[source h]] (when-let [f (:quota (connector source))] (f h))) @(:handles ctx)))
 
 (defn stop-connectors!
-  "Stops the connectors HANDLES (from start-connectors!) names. Returns nil."
   [handles]
   (doseq [[source h] handles
           :let [stop (:stop (connector source))]

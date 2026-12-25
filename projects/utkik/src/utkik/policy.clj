@@ -1,18 +1,10 @@
 (ns utkik.policy
-  "Versioned coordination policy for utkik as a super-agent base:
-  accept-mode (:off | :observe | :auto), per-source allowlists, written
-  proactive rules (starting with local obs alerts), project design tiers,
-  and the canonical Neon design spec directory (~/guix/docs).
-
-  Every policy carries a deterministic :policy-ver (SHA-256 prefix over its
-  canonical EDN) so Mandates record the exact policy they were admitted under."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str])
   (:import [java.security MessageDigest]))
 
 (defn sha256-hex
-  "Lowercase hex SHA-256 of UTF-8 string S."
   ^String [^String s]
   (let [md (MessageDigest/getInstance "SHA-256")
         bs (.digest md (.getBytes (str s) "UTF-8"))]
@@ -89,7 +81,6 @@
               "reader" {:tier :small-project :repo "~/projects/langchain/reader"}}})
 
 (defn stamp-version
-  "Attaches :policy-ver (16 hex chars of SHA-256) to POLICY."
   [policy]
   (let [clean (dissoc policy :policy-ver)]
     (assoc clean :policy-ver (subs (sha256-hex (canonical-str clean)) 0 16))))
@@ -122,7 +113,6 @@
      (stamp-version merged))))
 
 (defn with-accept-mode
-  "Returns POLICY with :accept-mode set to MODE and a fresh :policy-ver."
   [policy mode]
   (let [mode (keyword (name mode))]
     (when-not (#{:off :observe :auto} mode)
@@ -138,7 +128,6 @@
                  (contains? allowed (if (keyword? actor) actor (keyword (str actor))))))))
 
 (defn match-rules
-  "Vector of enabled rule IDs in POLICY matching TRIGGER."
   [policy {:keys [source severity signature text]}]
   (let [src (some-> source keyword)
         sev (some-> severity keyword)]
@@ -161,7 +150,6 @@
     (not= :small-project tier)))
 
 (defn slugify
-  "Safe filename slug for a design doc under :spec-dir."
   [s]
   (let [clean (-> (str s)
                   str/lower-case
@@ -170,13 +158,11 @@
     (if (str/blank? clean) "untitled" (subs clean 0 (min 48 (count clean))))))
 
 (defn default-spec-path
-  "Canonical Neon design doc path under POLICY's :spec-dir (~/guix/docs)."
   [policy ticket-id title]
   (str (fs/path (fs/expand-home (or (:spec-dir policy) (default-spec-dir)))
                 (str (str/lower-case (str ticket-id)) "-" (slugify title) "-design.html"))))
 
 (defn spec-in-dir?
-  "Whether PATH lies inside POLICY's :spec-dir."
   [policy path]
   (when (and path (not (str/blank? (str path))))
     (let [root (str (fs/normalize (fs/absolutize (fs/expand-home (or (:spec-dir policy) (default-spec-dir))))))

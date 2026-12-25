@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; utkik-agy-hook [pre|post|stop]: an Antigravity hook that tells utkik serve
-;; about a session (conversationId and cwd on stdin as JSON). Always prints {}.
-;; See src/utkik/conn/agy_hook.clj.
 (let [root (-> (java.io.File. *file*) .getCanonicalFile .getParentFile .getParentFile)]
   (babashka.classpath/add-classpath (str (java.io.File. root "src"))))
 (require 'utkik.conn.agy-hook)

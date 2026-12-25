@@ -1,9 +1,4 @@
 (ns utkik.agy-server-test
-  "The agy server client over real loopback HTTP, against a stub that keeps the
-  rules agy 1.6.1's own ConversationService showed: proto3 JSON without empty
-  values, archived and child conversations hidden by default, a tag filter on
-  the creation tags, and an empty tag list that changes nothing. The tables
-  below hold bodies agy really answered. No agy runs and ~/.gemini is not read."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -19,21 +14,14 @@
 (def token "tok-1")
 
 (defn with-stub
-  "Calls F with the endpoint of a loopback server answering with HANDLER."
   [handler f]
   (let [s (httpkit/run-server handler {:ip "127.0.0.1" :port 0 :legacy-return-value? false})]
     (try (f {:address (str "127.0.0.1:" (httpkit/server-port s)) :token token})
          (finally @(httpkit/server-stop! s {:timeout 0})))))
 
-;; agy drops the fields it does not know without a word.
 (def ^:private annotation-names ["title" "tags" "archived" "pinned" "starred" "conversationGroupId"])
 
-;; The stub agy: STATE is {:n count :convs {id wire-conversation}}, wire maps
-;; with string keys.
-
 (defn- prune
-  "M as proto3 JSON writes it: no empty values, but for the KEEP fields, which
-  have presence."
   [keep m]
   (into {} (remove (fn [[k v]] (and (not (keep k)) (contains? #{nil "" false [] {}} v)))) m))
 
@@ -80,7 +68,6 @@
                                   [:convs conversationId])))))))
 
 (defn stub-agy
-  "The handler of a stub agy whose conversations are STATE."
   [state]
   (fn [{:keys [uri headers body request-method]}]
     (let [method (second (re-matches #"/product\.v1\.ConversationService/(\w+)" uri))]
@@ -89,9 +76,6 @@
         (not= [:post "application/json" "1"]
               [request-method (headers "content-type") (headers "connect-protocol-version")]) (refuse 415 "unknown")
         :else (stub-method state method (json/parse-string (slurp body)))))))
-
-;; The promise: a sequence of calls leaves agy with what the caller asked for,
-;; and the client shows it. The model is a map id -> what a reader should see.
 
 (def ^:private gen-title (gen/one-of [(gen/elements ["" "Åäö 🎁" "a\"b\\c\nd"]) gen/string]))
 (def ^:private gen-tags (gen/vector-distinct (gen/elements ["a" "b" "å"]) {:min-elements 1 :max-elements 3}))
@@ -102,8 +86,6 @@
             given (gen/vector gen/boolean (count all))]
     (into {} (keep (fn [[kv given?]] (when given? kv))) (map vector all given))))
 
-;; Mostly the first few, so one conversation gets several updates. An index past
-;; the live conversations names a missing one.
 (def ^:private gen-target (gen/frequency [[4 (gen/choose 0 1)] [1 (gen/choose 0 6)]]))
 
 (def ^:private command-gens
@@ -134,7 +116,6 @@
             :else acc))))
 
 (defn- step
-  "Runs COMMAND, returns [model' agreed?]."
   [endpoint {:keys [ids convs] :as model} [op a b]]
   (let [id (when (int? a) (get ids a "missing"))]
     (case op
@@ -242,7 +223,6 @@
     (fs/delete-tree dir)))
 
 (def ^:private real-usage
-  "What agy 1.6.1 printed on 2026-12-25, descriptions cut."
   "{\"conversation_id\":\"\",\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.75,\"reset_time\":\"2026-12-30T19:25:27Z\"},{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"2026-12-25T16:16:51Z\"}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"id\":\"3p-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0,\"reset_time\":\"2026-12-28T15:58:42Z\"},{\"id\":\"3p-5h\",\"window\":\"5h\",\"disabled\":true,\"remaining_fraction\":1}]}]}}}")
 
 (deftest usage-quota

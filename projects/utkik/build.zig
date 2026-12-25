@@ -1,8 +1,3 @@
-//! zig build: build/libutkik_core.so (the C ABI, zig/ffi.zig) and
-//! build/utkik-core (the same ABI as a line protocol, zig/main.zig, for snabb,
-//! which is static and cannot load the library). zig build test runs both
-//! files' tests. Zig 0.17.1; the default mode is safe (ReleaseSafe), so the
-//! Malm runtime checks stay on.
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {

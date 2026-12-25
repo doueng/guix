@@ -1,9 +1,4 @@
 (ns utkik.agy-acp-test
-  "The :agy connector's ACP path at its real boundary: utkik serve with the
-  agy connector driving the scripted fake `agy acp` (fake_acp_server.clj)
-  over real pipes, a fixture /proc and a recording Kaj paster. Waits follow
-  the daemon's own events (:wait) or the connector's status atom, never a
-  clock. It never runs agy or reads ~/.gemini."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -24,8 +19,6 @@
 (defn- thread [ctx tid] (ok ctx :thread {:id tid}))
 
 (defn- wait-until
-  "Waits until (PRED) holds, re-checking after each daemon event, at most MS.
-  Returns whether it held."
   [ctx ms pred]
   (let [deadline (+ (System/currentTimeMillis) ms)]
     (loop []
@@ -35,7 +28,6 @@
               :else false)))))
 
 (defn- start-daemon
-  "utkik serve with only the agy connector, on the fake agy acp under FAKE."
   ([fake extra] (start-daemon (temp-dir "utkik-acp-test") fake extra))
   ([dir fake extra]
    (server/start! {:dir dir :connectors [:agy]
@@ -167,9 +159,6 @@
       (finally (try (server/stop! ctx) (catch Exception _ nil))))))
 
 (deftest a-crash-restarts-agy-when-no-backoff-is-configured
-  ;; kind 4: the connector passes its unset backoff options on as nil, and the
-  ;; supervisor thread died of a NullPointerException at its first wait, so agy
-  ;; acp never came back.
   (with-fake [ctx _ {:backoff-base-ms nil :backoff-max-ms nil}]
     (let [h (get-in ctx [:connectors :agy])]
       (new-agy! ctx "CRASH")

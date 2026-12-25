@@ -1,7 +1,4 @@
 (ns utkik.outbox-test
-  "Durable transactional outbox: schema v1->v2 migration, crash recovery
-  (effects committed before a stop/restart still deliver exactly once),
-  transient backoff retry vs permanent dead-letter, and PBT with reach claims."
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
@@ -21,7 +18,6 @@
   (let [dir (temp-dir)
         path (str (fs/path dir "utkik.db"))]
     (try
-      ;; Create a raw schema v1 DB with one event, then open through utkik.store.
       (sq/with-conn [raw path]
         (sq/execute! raw "create table events (seq integer primary key, at text not null, kind text not null, thread text, data text not null)")
         (sq/execute! raw "create table commands (id text primary key, at text not null, result text not null)")
@@ -47,28 +43,23 @@
                     :ok (do (swap! delivered conj (:text d))
                             [{:command :append-message! :args {:thread (:thread d) :text "acked"}}])))})
     (try
-      ;; 1. Commit with drain-on-commit false (simulating crash right after SQLite commit).
       (let [ctx (server/start! {:dir dir :connectors [:flaky] :connectors? false :outbox-worker? false
                                 :drain-on-commit false :now #(deref clock)})]
         (try
           (u ctx :upsert-thread! {:source :flaky :external-id "1" :title "Flaky"})
           (u ctx :note! {:thread "flaky:1" :text "deliver me"} "cmd-1")
-          ;; Repeat same command-id: must not enqueue a second outbox row.
           (u ctx :note! {:thread "flaky:1" :text "deliver me"} "cmd-1")
           (is (= 1 (count (:ok (u ctx :outbox {:state :pending})))))
           (is (= [] @delivered))
           (finally (server/stop! ctx))))
 
-      ;; 2. Restart: first pass hits transient :down -> retries with backoff.
       (let [ctx (server/start! {:dir dir :connectors [:flaky] :connectors? false :outbox-worker? false
                                 :outbox-backoff-ms 500 :outbox-max-attempts 3 :now #(deref clock)})]
         (try
           (is (= {:done 0 :retried 1 :dead 0} (server/drain-outbox! ctx)))
           (is (= 1 (:attempts (first (:ok (u ctx :outbox {:state :pending}))))))
-          ;; Before backoff elapses, nothing is due.
           (swap! clock + 200)
           (is (= {:done 0 :retried 0 :dead 0} (server/drain-outbox! ctx)))
-          ;; Upstream comes back and backoff elapses -> delivers once and commits reply.
           (reset! mode :ok)
           (swap! clock + 400)
           (is (= {:done 1 :retried 0 :dead 0} (server/drain-outbox! ctx)))
@@ -77,7 +68,6 @@
           (is (= 1 (count (:ok (u ctx :outbox {:state :done})))))
           (is (= "acked" (:text (peek (:messages (:ok (u ctx :thread {:id "flaky:1"})))))))
 
-          ;; 3. Permanent refusal dead-letters immediately without retry.
           (reset! mode :perm)
           (u ctx :note! {:thread "flaky:1" :text "bad"} "cmd-2")
           (is (= 1 (count (:ok (u ctx :outbox {:state :dead})))))
@@ -123,7 +113,6 @@
                  (let [[_ mode k] step
                        cid (str "c-" (mod (Math/abs (long k)) 5))
                        files (when (odd? (mod (Math/abs (long k)) 5)) ["/tmp/a.png" "/tmp/b.md"])
-                       ;; this connector takes only text, so files arrive as paths in it
                        txt (cond-> (str "msg-" cid) files (str "\nAttached file: /tmp/a.png\nAttached file: /tmp/b.md"))
                        dup? (contains? @seen-cids cid)]
                    (swap! seen-cids conj cid)
@@ -146,7 +135,6 @@
                  (do (swap! clock + 5000)
                      (reset! behavior :ok)
                      (server/drain-outbox! @ctx))))
-             ;; Final recovery pass with healthy connector and advanced clock.
              (reset! behavior :ok)
              (dotimes [_ 6]
                (swap! clock + 40000)

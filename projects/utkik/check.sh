@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# utkik's checks. Each step is a gate:
-#   1. malm check: the core type-checks; malm run: its main smoke returns 0
-#   2. malm verify: Z3 proves every function's :ensures (all PROVED)
-#   3. zig/utkik_core_malm.zig and zig/malm_rt.zig are what malm emits now
-#   4. zig build (build/libutkik_core.so, build/utkik-core) and zig build test
-#   5. snabb test/run.clj: the core API, the store, the daemon over its socket,
-#      bin/utkik end to end against a temporary daemon, and the varv and agy
-#      connectors against a fake varv super and fixture agy transcripts
-#   6. Lisp files stay parinfer-stable
-# Zig 0.17.1: MALM_ZIG=path, else zig on PATH, else the Guix store's 0.17.1,
-# else snabb's zig.scm (SNABB_DIR, default ../snabb) through guix shell.
-# Z3: MALM_Z3=path, else z3 on PATH, else guix shell z3.
-# malm: MALM=path, else malm on PATH, else ../malm/bin/malm.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -35,7 +22,6 @@ export MALM_ZIG
 ZIG_VERSION=$("$MALM_ZIG" version)
 echo "== zig: $MALM_ZIG ($ZIG_VERSION)"
 case "$ZIG_VERSION" in 0.17.1*) ;; *) echo "FAIL: need Zig 0.17.1"; exit 1 ;; esac
-# malm emit --fmt runs zig fmt from PATH
 export PATH="$(dirname "$MALM_ZIG"):$PATH"
 
 if [ -z "${MALM_Z3:-}" ]; then

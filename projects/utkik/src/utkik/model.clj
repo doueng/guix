@@ -1,9 +1,4 @@
 (ns utkik.model
-  "utkik's domain. The state is `fold` over the events and nothing else.
-  `decide` turns one command into events or refuses it, and `full-view`
-  and `sections` derive what a surface shows. utkik.core, the compiled Malm
-  core, decides every bucket, status glyph, attention rank, unread, snooze-due
-  and owner card transition, so this namespace never re-derives them."
   (:require [clojure.string :as str]
             [utkik.core :as core]
             [utkik.jev :as jev]
@@ -38,8 +33,6 @@
   ([error message] (refuse! error message {}))
   ([error message data] (throw (ex-info message (assoc data :error error)))))
 
-;; ---------------------------------------------------------------- fold
-
 (defn fold
   "STATE after event E. An event's :data may carry :thread-fields (merged into
   its thread), :card (the card's whole new value), :message (appended),
@@ -61,8 +54,6 @@
       milestone (assoc-in [:threads thread :milestone-seq] seq)
       archive (assoc-in [:threads thread :archived-at] seq)
       read (assoc-in [:threads thread :read-seq] seq))))
-
-;; ---------------------------------------------------------------- time
 
 (defn iso [now-ms] (str (Instant/ofEpochMilli now-ms)))
 
@@ -91,10 +82,7 @@
             (catch Exception _ (refuse! :invalid (str "not a date: " s))))
        :else (refuse! :invalid (str "not a deadline: " when-arg "; use tomorrow, next week, YYYY-MM-DD or epoch ms"))))))
 
-;; ---------------------------------------------------------------- lookup
-
 (defn thread-id
-  "The canonical id of a thread: source:external-id."
   [source external-id]
   (str (name source) ":" external-id))
 
@@ -117,13 +105,10 @@
 (defn- card-order [c] [(or (some-> (:short-id c) str parse-long) Long/MAX_VALUE) (str (:short-id c))])
 
 (defn thread-cards
-  "Thread TID's cards in short-id order."
   [state tid]
   (->> (vals (:cards state)) (filter #(= tid (:thread %))) (sort-by card-order) vec))
 
 (def ^:private takes-dismiss?
-  "Memoized, since every read asks it of every card: the core's answer to a
-  current, confirmed dismiss depends on the state and kind alone."
   (memoize (fn [state kind]
              (contains? (core/step-card {:state state :kind kind :action :dismiss
                                          :expected-ver 0 :current-ver 0 :owner-confirmed true})
@@ -140,8 +125,6 @@
     (if (str/includes? ref "/") ref (str tid "/" ref))))
 
 (defn- pick-card
-  "The card of thread TID that REF names, or when REF is nil the only card
-  (PRED) fits. Refuses :not-found or :ambiguous."
   [state tid ref pred what]
   (if (some? ref)
     (or (get-in state [:cards (card-ref tid ref)])
@@ -153,8 +136,6 @@
         (refuse! :ambiguous (str tid " has " (count hits) " " what " cards: "
                                  (str/join ", " (map :short-id hits)) "; name one"))))))
 
-;; ---------------------------------------------------------------- view
-
 (def bucket-titles
   {:needs-decision "Needs you" :stuck "Stuck" :working "Working" :waiting-external "Waiting on others"
    :unread "Unread" :quiet "Quiet" :snoozed "Snoozed" :archived "Archived"})
@@ -162,12 +143,10 @@
 (defn- blocking? [card] (if (some? (:blocking card)) (boolean (:blocking card)) (not= :triage (:kind card))))
 
 (defn- open-blocking?
-  "A live choice, approval or draft card that blocks: the owner owes a decision."
   [card]
   (and (not= :triage (:kind card)) (blocking? card) (live? card)))
 
 (defn- due-triage?
-  "A live high or medium triage card whose :due-at, if any, has come."
   [now-ms card]
   (and (= :triage (:kind card))
        (contains? #{:high :medium nil} (some-> (:severity card) keyword))
@@ -177,8 +156,6 @@
 (defn- asks-owner? [now-ms card] (or (open-blocking? card) (due-triage? now-ms card)))
 
 (defn- view-threads
-  "Each [thread cards] of PAIRS as a surface shows it: the thread's fields,
-  :bucket :status :rank :unread from utkik.core, :badge, and its live :cards."
   [now-ms pairs]
   (let [rows (mapv (fn [[t cards]]
                      (let [live (filterv live? cards)]
@@ -221,7 +198,6 @@
        (reduce (fn [a b] (if a (min a b) b)) nil)))
 
 (defn- by-attention
-  "Higher rank first, then the most recently updated, then by id."
   [a b]
   (let [c (compare (:rank b) (:rank a))
         c (if (zero? c) (compare (str (:updated-at b)) (str (:updated-at a))) c)]
@@ -245,7 +221,6 @@
       (seq tags) (assoc :meta tags))))
 
 (defn badge
-  "How many open decisions VIEWS hold."
   [views]
   (reduce + 0 (map :badge views)))
 
@@ -276,12 +251,9 @@
                               :title (bucket-titles b)
                               :threads (mapv (if full identity row) (sort by-attention ts))})))})))
 
-;; ---------------------------------------------------------------- decide
-
 (defn- event [kind tid data] {:kind kind :thread tid :data data})
 
 (defn- fold-all
-  "STATE after EVENTS, not yet written, numbered as the store will number them."
   [state events]
   (reduce fold state (map-indexed (fn [i e] (assoc e :seq (+ (:last-seq state) i 1))) events)))
 
@@ -321,8 +293,6 @@
                                              :milestone (nil? old)})])}))
 
 (defn- attachments-of
-  "The :attachments of ARGS, absolute paths as strings, or nil when there are
-  none."
   [{:keys [attachments]}]
   (when (some? attachments)
     (when-not (and (sequential? attachments) (every? #(and (string? %) (str/starts-with? % "/")) attachments))
@@ -364,9 +334,6 @@
                                            :milestone (or (nil? old) (and (= :open state-arg) (not= :open (:state old))))})])}))
 
 (defn- step!
-  "CARD's next state under owner ACTION, from utkik.core/step-card, or the
-  core's refusal. The owner's command is the confirmation; EXPECTED is the
-  version the owner decided on."
   [card action expected]
   (let [r (core/step-card {:state (:state card) :kind (:kind card) :action action
                            :expected-ver (long (or expected (:version card)))
@@ -388,7 +355,6 @@
 (defn- card-result [card] (select-keys card [:id :thread :short-id :state :version]))
 
 (defn- option-of
-  "[n label] of OPTION (1-based, or :recommended / \".\") among CARD's options."
   [card option]
   (let [opts (vec (:options card))
         label-of #(let [o (nth opts (dec %))] (if (map? o) (or (:label o) (:text o) (pr-str o)) (str o)))
@@ -416,29 +382,21 @@
 (declare decide decide-approve-design roll-up next-ticket-id ticket-thread-id step-ticket! check-dispatch! make-assignment)
 
 (defn- open-count
-  "How many decisions thread TID still asks of the owner after EVENTS."
   [state now-ms tid events]
   (let [cards (thread-cards (fold-all state events) tid)]
     (count (filter #(asks-owner? now-ms %) cards))))
 
 (defn- dismiss-cards
-  "CARDS of thread TID dismissed by the owner: {:events :outbound}. MORE goes
-  into each decision."
   [now-ms tid cards & {:as more}]
   (let [done (for [c cards] (stepped c :dismiss (step! c :dismiss nil) {:dismissed-at now-ms}))]
     {:events (mapv #(card-event now-ms :dismiss %) done)
      :outbound (mapv #(merge (decision :dismiss tid %) more) done)}))
 
 (defn- alert?
-  "Whether thread T with CARDS is an anomaly that a trigger observed. Nobody
-  works on it or waits for its answer."
   [t cards]
   (or (= :obs (:source t)) (boolean (some #(get-in % [:stale-meta :trigger]) cards))))
 
 (defn- put-away
-  "The owner's archive of thread TID. An alert's cards are dismissed with it.
-  Any other thread's open decisions are dismissed only with DISMISS, and
-  until then keep it under Needs you; :open in the result counts them."
   [state now-ms tid dismiss]
   (let [all (thread-cards state tid)
         cards (cond (alert? (get-in state [:threads tid]) all) (filter live? all)
@@ -604,7 +562,6 @@
                             (when-let [files (attachments-of args)] {:attachments files}))})
 
       :snooze!
-      ;; Triage due before then waits with the thread. A card that blocks someone does not.
       (let [until (parse-until (:until args) now-ms)
             due (when (> until now-ms) (filter #(due-triage? now-ms %) (thread-cards state tid)))
             cards (for [c due] (stepped c :defer (step! c :defer nil) {:due-at until}))
@@ -614,8 +571,6 @@
          :result {:thread tid :snoozed-until until :open (open-count state now-ms tid events)}
          :outbound (mapv #(decision :defer tid %) cards)})
 
-      ;; An owner's archive goes out to the source; one the source reported
-      ;; (:from-source) does not, and leaves the cards to the source.
       :archive!
       (if (:from-source args)
         {:events [(event :archived tid {:archive true})] :result {:thread tid}}
@@ -639,7 +594,6 @@
                            (sort (distinct ids)))]
         {:events (mapv #(event :read % {:read true}) unread) :result {:read (vec unread)}})
 
-      ;; Nobody works on an alert, so to cancel it is to put it away.
       :cancel!
       (if (alert? t (thread-cards state tid))
         (put-away state now-ms tid (:dismiss args))
@@ -651,10 +605,7 @@
          :result {:thread tid :jump (:jump t)}
          :outbound (decision :open tid nil :jump (:jump t))}))))
 
-;; ---------------------------------------------------------------- super-agent tickets & mandates
-
 (defn next-ticket-id
-  "The next free top-level ticket id U<n> in STATE."
   [state]
   (str "U" (inc (reduce max 0 (keep #(some->> (re-matches #"U(\d+)" (str %)) second parse-long)
                                     (keys (:tickets state)))))))
@@ -674,7 +625,6 @@
         (refuse! :not-found (str "no ticket " ref)))))
 
 (defn- step-ticket!
-  "Steps TICKET's phase with EV through Z3-verified utkik.core/step-ticket."
   [ticket ev owner-confirmed]
   (let [r (core/step-ticket {:phase (:phase ticket) :event ev :owner-confirmed owner-confirmed})]
     (when-let [e (:error r)]
@@ -683,8 +633,6 @@
     (:ok r)))
 
 (defn- check-dispatch!
-  "Checks Z3-verified utkik.core/can-dispatch-assignment for TICKET and
-  EXECUTOR-ROLE against SPEC-SHA and POLICY."
   [ticket executor-role spec-sha pol]
   (let [m (:mandate ticket)
         policy-valid (if pol (policy/revalidate-mandate pol m) true)
@@ -723,8 +671,6 @@
 (def ^:private day-ms (* 24 60 60 1000))
 
 (defn- used-share
-  "The used share, 0.0 to 1.0, of the tightest window of quota POOL at NOW-MS,
-  or nil when unknown. A window that has reset since it was read says nothing."
   [pool now-ms]
   (->> (vals pool)
        (filter #(and (:remaining-pct %) (or (nil? (:resets-at %)) (< now-ms (:resets-at %)))))
@@ -766,8 +712,6 @@
                           (live>= pause-at))}))
 
 (defn- inferred-throttle-reason
-  "Why an inferred trigger with SIGNATURE under RULE should be throttled at
-  NOW-MS (:active-ticket or :cooldown), or nil when it may admit."
   [state rule signature now-ms]
   (when-not (str/blank? (str signature))
     (or (when (some #(and (= signature (:signature %)) (open-ticket? %)) (vals (:tickets state)))
@@ -781,7 +725,6 @@
               :cooldown))))))
 
 (defn- defer-quietly
-  "Card event E as one the owner need not hear of until the card is due."
   [e]
   (update e :data #(-> % (assoc-in [:card :state] :deferred) (dissoc :milestone))))
 
@@ -807,7 +750,6 @@
                                              :is-explicit explicit?
                                              :accept-mode (:accept-mode pol)
                                              :has-matching-rule (boolean (seq matched-rules))})
-            ;; When daily budget crosses pause-inferred-at, degrade auto-inferred work to observe-only.
             verdict (if (and (= :admit-inferred raw-verdict) (:pause-inferred? budget))
                       :observe-only
                       raw-verdict)
@@ -839,7 +781,6 @@
                                  " (budget pause: observe only)"
                                  " (observe mode: would accept)"))
                 mine (filter #(get-in % [:stale-meta :trigger]) (thread-cards state tid))
-                ;; A signature keeps one card. Cards from before that have numbers.
                 card (or (first (filter live? mine)) (some #(when (= "obs" (:short-id %)) %) mine))
                 quiet-until (when (= :dismissed (:state card))
                               (let [until (+ (:dismissed-at card 0) dismiss-quiet-ms)] (when (> until now-ms) until)))
@@ -857,9 +798,6 @@
                                               :due nil
                                               :blocking false
                                               :stale-meta {:trigger trig-id :matched-rules matched-rules :policy-ver (:policy-ver pol)}}
-                                       ;; The owner is done with the card, but the anomaly came back: due at
-                                       ;; once, whatever date the card was put off to before, unless it was
-                                       ;; dismissed just now.
                                        (and card (not (live? card))) (assoc :state :open :due-at quiet-until)))
                 card-up (cond-> card-up quiet-until (update :events (partial mapv defer-quietly)))
                 trig (assoc base-trig :thread tid :card (:card card-up))]
@@ -1046,7 +984,6 @@
         sha (:spec-sha args)
         _ (check-dispatch! t role sha pol)
         asgn (make-assignment state now-ms t role sha (or (:brief args) (:title t)))
-        ;; A failed ticket has to leave :failed, or its new Worker could not finish it.
         retry? (= :failed (:phase t))
         phase (if retry?
                 (step-ticket! t (if (= :neon-architect role) :start-design :start-impl) false)
@@ -1088,22 +1025,15 @@
                               (when-let [e (:effort nopts)] [:effort e])))}))
 
 (defn- open-ticket?
-  "Whether TICKET can still be worked on, a failed one included: the owner may
-  dispatch it again."
   [ticket]
   (not (#{:done :stopped} (:phase ticket))))
 
 (defn- subtickets
-  "The tickets under TICKET at any depth. It follows :parent, not :children,
-  because approving a revised design replaces :children while the Workers of
-  the earlier ones may still run."
   [state ticket]
   (mapcat #(cons % (subtickets state %))
           (sort-by :id (filter #(= (:id ticket) (:parent %)) (vals (:tickets state))))))
 
 (defn- cancel-assignment
-  "The decision that stops ASGN where it runs, or nil while no executor has
-  started it."
   [asgn reason]
   (when-let [session (:external-session asgn)]
     (decision :cancel (thread-id (:executor asgn) session) nil
@@ -1111,7 +1041,6 @@
               :assignment (:id asgn) :reason (or (not-empty reason) "Stopped by owner"))))
 
 (defn- finish-ticket
-  "The event that takes TICKET through EVS, the last of which must reach :done."
   [now-ms ticket evs]
   (let [t (-> (reduce #(assoc %1 :phase (step-ticket! %1 %2 false)) ticket evs)
               (assoc :updated-at (iso now-ms)))]
@@ -1121,10 +1050,6 @@
                             :meta {:ticket {:id (:id t) :parent (:parent t) :tier (get-in t [:mandate :tier]) :phase (:phase t)}}}})))
 
 (defn- roll-up
-  "The events that carry a change in TICKET onto its parent, and on up. The
-  parent is done once every child is done or was stopped by the owner, who
-  thereby dropped that part; at least one must be done. A failed child leaves
-  the parent open, in trouble, since its siblings may still be running."
   [state now-ms ticket]
   (let [p (get-in state [:tickets (:parent ticket)])
         kids (keep #(get-in state [:tickets %]) (:children p))
@@ -1140,8 +1065,6 @@
                                                   :milestone (some? trouble)})])))
 
 (defn- stop-one
-  "The events and cancel decisions that stop TICKET alone: its mandate is
-  withdrawn, its assignments end, and its design card leaves the inbox."
   [state now-ms ticket reason]
   (let [next-phase (step-ticket! ticket :owner-stop true)
         tid (:thread ticket)
@@ -1166,7 +1089,6 @@
 
 (defn- decide-stop-ticket [state now-ms args]
   (let [t (resolve-ticket state (:ticket args))
-        ;; The ticket itself first, so stopping one already stopped is refused.
         stops (mapv #(stop-one state now-ms % (:reason args))
                     (cons t (filter open-ticket? (subtickets state t))))
         events (into [] (mapcat :events) stops)]
@@ -1175,20 +1097,15 @@
      :outbound (into [] (mapcat :outbound) stops)}))
 
 (defn assignment-pending?
-  "Whether assignment AID still waits for its executor to start it."
   [state aid]
   (= :pending (get-in state [:assignments aid :state])))
 
 (defn- speaks-for?
-  "Whether what ASGN does is what TICKET does: only the ticket's latest
-  assignment, and only in the phase it was given. An architect's turn often
-  ends after its plan was approved, and a replaced implementer may still finish."
   [asgn ticket]
   (and (= (:id asgn) (:active-assignment ticket))
        (= (:phase ticket) (if (= :neon-architect (:role asgn)) :designing :implementing))))
 
 (defn assignment-superseded?
-  "Whether assignment AID no longer speaks for its ticket."
   [state aid]
   (let [asgn (get-in state [:assignments aid])]
     (not (speaks-for? asgn (get-in state [:tickets (:ticket asgn)])))))
@@ -1201,8 +1118,6 @@
         tid (:thread t)
         started (assoc asgn :external-session (:external-session args) :started-at (iso now-ms))]
     (if (= :ended (:state asgn))
-      ;; It ended while its executor was starting it. If the owner stopped it,
-      ;; the session is known only now, so only now can it be cancelled.
       {:events [(event :assignment-started tid {:assignment started :thread-fields (select-keys args [:jump])})]
        :result started
        :outbound (when (= :cancelled (:outcome asgn)) (cancel-assignment started (:stopped-reason t)))}
@@ -1241,7 +1156,6 @@
         ended (event :assignment-ended tid {:assignment (assoc asgn :state :ended :outcome outcome :ended-at (iso now-ms))
                                             :ticket t' :thread-fields fields
                                             :milestone (and active? (not= :cancelled outcome))})]
-    ;; Executors may report an end twice, or after the owner stopped the ticket.
     (if (= :ended (:state asgn))
       {:events [] :result {:assignment aid :ticket (:id t) :phase (:phase t) :outcome (:outcome asgn)}}
       {:events (into [ended] (roll-up (fold-all state [ended]) now-ms t'))
@@ -1311,7 +1225,6 @@
         {:events [(event :usage-recorded (:thread entry) {:usage entry})]
          :result entry})
       :policy-changed!
-      ;; Checked here because the event is replayed at every start.
       (let [change {:policy-ver (:policy-ver args)
                     :accept-mode (check-enum "accept mode" core/accept-modes (kw (:accept-mode args)))}]
         {:events [(event :policy-changed nil change)] :result change})

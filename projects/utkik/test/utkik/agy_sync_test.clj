@@ -1,8 +1,4 @@
 (ns utkik.agy-sync-test
-  "What the agy connector takes from and gives to the shared agy server, over
-  loopback HTTP against agy-server-test's stub and with agy-conn-test's fake
-  `agy acp`; and what the live quota does to the budget governor. No agy runs
-  and ~/.gemini is not read."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -19,7 +15,6 @@
 (defn- temp-dir [] (str (fs/create-temp-dir {:prefix "utkik-agy-sync"})))
 
 (defn- u
-  "COMMAND in the daemon CTX, in process: {:ok v} or {:error kw}."
   [ctx command args]
   (server/handle ctx {:token (:token ctx) :command command :args args}))
 
@@ -34,7 +29,6 @@
 (def ^:private child act/id-old)
 
 (def ^:private unlisted
-  "One utkik knows from agy's hook, which session/list no longer gives."
   "9d1f3c58-5d0e-4a55-9a53-6f0c8f0f7a11")
 
 (def ^:private archivable (conj ids unlisted))
@@ -45,7 +39,6 @@
    "annotations" {} "state" {"runState" "RUN_STATE_IDLE"}})
 
 (defn- conversations
-  "The stub's, by id. CROWDED puts the ones utkik knows past the first page."
   [crowded]
   (into {} (map (juxt #(get % "id") identity))
         (concat [(conversation 0 act/id-a nil) (conversation 1 act/id-b nil) (conversation 2 child act/id-a)
@@ -58,9 +51,6 @@
     (spit (str f) (str (json/generate-string record) "\n") :append true)))
 
 (defn- expected-state
-  "The work state a poll must leave on a conversation whose turns went as T, or
-  nil when nothing agy says can tell. With the server away the transcript
-  decides, which shows a turn cut short as one still running."
   [up {:keys [live last seen on-disk hidden]}]
   (cond (not up) (if on-disk :working :idle)
         (= :server live) :working
@@ -69,13 +59,6 @@
         (and (= :server last) seen) :idle))
 
 (defn- sync-case
-  "Runs COMMANDS of the owner, of agy and of its server against a daemon, and
-  checks after every poll that both archives are what the model says, that
-  each work state is the truth about the turn, that no subagent is a thread
-  though agy is MUTE about it, and that the poll neither
-  wrote to agy nor, the second time, to the log. The model archives what the
-  owner or agy archived last, but an owner's change made while the server is
-  away stays utkik's own."
   [{:keys [crowded scan-ms up mute commands]}]
   (let [stub (atom {:n 100 :convs (conversations crowded)})
         updates (atom 0)
@@ -162,7 +145,6 @@
                              (swap! m update-in [:arch id] assoc :remote x :agreed x)
                              (props/reached! (if x :owner-archived :owner-reopened)))
                            (check-archives!))
-                ;; Between two scans of the whole list this one cannot be seen to change.
                 :agy (when-not (and crowded (pos? scan-ms) (= unlisted id))
                        (swap! stub assoc-in [:convs id "annotations" "archived"] x)
                        (swap! m assoc-in [:arch id :remote] x))
@@ -176,7 +158,6 @@
                            (swap! m update-in [:turn id]
                                   #(-> % (dissoc :seen)
                                        (assoc :live who :last who :on-disk (or (:on-disk %) (not late))
-                                              ;; The idle still owed to a server turn polls saw is taken for this one's.
                                               :hidden (and (= :elsewhere who) (boolean owed)))))))
                 :end (when live
                        (run-state! id "RUN_STATE_IDLE")
@@ -205,17 +186,12 @@
    :restart (gen/return [:restart])})
 
 (def ^:private g-cut-turn
-  "A turn on the server that is cut short after a poll saw it: a uniform walk
-  gets there in about one case in forty."
   (gen/fmap (fn [id] [[:server true] [:end id :done] [:poll] [:start id :server] [:poll] [:end id :cut] [:poll]]) g-id))
 
 (def ^:private unlisted-archived
   [[:server true] [:owner unlisted false] [:poll] [:agy unlisted true] [:poll]])
 
 (def ^:private g-sync-case
-  "Swarm: each case draws which commands it uses and their weights. Restarts
-  are rare, since each waits for a new fake agy acp. Some end in a state a walk
-  seldom reaches."
   (gen/let [active (gen/set (gen/elements [:owner :agy :start :end :server :mute]) {:min-elements 2})
             restarts (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
             weights (gen/vector (gen/choose 2 9) 7)
@@ -237,7 +213,6 @@
 (def ^:private hour-ms 3600000)
 
 (def ^:private g-bucket
-  "[:left percent hours-until-its-reset], :off, or nil for one agy left out."
   (gen/frequency [[6 (gen/tuple (gen/return :left)
                                 (gen/one-of [(gen/choose 0 100) (gen/elements [14 15 16 29 30 31])])
                                 (gen/frequency [[5 (gen/elements [1 100])] [1 (gen/return -1)]]))]
@@ -251,7 +226,6 @@
                   [1 (gen/return :threw)]]))
 
 (defn- usage
-  "What agy-server/usage! answers for READING."
   [reading]
   (case reading
     :refused {:error :usage-failed :message "not signed in"}
@@ -265,8 +239,6 @@
                                               :resets-at (+ (System/currentTimeMillis) (* hour-ms (nth b 2)))})]))))}))
 
 (defn- quota-case
-  "With no tokens counted, only a Gemini window that agy says is nearly spent,
-  and that has not reset since, may throttle agy or pause inferred work."
   [ctx reading-now n reading]
   (reset! reading-now reading)
   (agy/poll-usage! (get-in ctx [:connectors :agy]))

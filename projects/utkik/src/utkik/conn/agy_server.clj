@@ -1,13 +1,4 @@
 (ns utkik.conn.agy-server
-  "A client for the ConversationService of a running agy (Connect HTTP+JSON,
-  documented in agy's builtin `conversations` skill), and the quota `agy usage`
-  reports. Nothing here holds state or starts a server; the agy-server Shepherd
-  service runs the shared one.
-
-  Every call returns {:ok value} or {:error code :message str}. The code is
-  Connect's (:not-found, :invalid-argument, :unauthenticated, ...) or one of
-  :no-server, :unreachable (nothing was sent), :timeout and :disconnected (the
-  server may have acted), and :bad-response."
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [babashka.process :as p]
@@ -25,13 +16,9 @@
 (defn- epoch-ms [s]
   (try (.toEpochMilli (.toInstant (OffsetDateTime/parse s))) (catch Exception _ nil)))
 
-;; Discovery
-
 (defn app-dir [] (str (fs/path (System/getProperty "user.home") ".gemini" "antigravity-cli")))
 
 (defn- advertised
-  "The endpoint in the cli-server.json a shared server writes under DIR, nil
-  when there is none or its process is gone."
   [dir]
   (let [f (fs/path dir "daemon" "cli-server.json")
         {:keys [pid port csrfToken]} (try (parse-json (slurp (str f))) (catch IOException _ nil))]
@@ -54,8 +41,6 @@
        {:ok e}
        (fail :no-server "no agy server is running (herd status agy-server)")))))
 
-;; Wire
-
 (def ^:private create-fields
   {:project-id :projectId :environment-id :environmentId :title :title
    :tags :tags :model :model :prompt :prompt})
@@ -69,8 +54,6 @@
    :starred :starred :group-id :conversationGroupId})
 
 (defn- encode
-  "{:ok M in wire names}, leaving out nils. The server ignores a field it does
-  not know, so a misspelt key is refused here."
   [fields m]
   (if-let [unknown (seq (remove fields (keys m)))]
     (fail :invalid-argument "unknown keys " (str/join " " unknown))
@@ -80,10 +63,6 @@
   {"RUN_STATE_IDLE" :idle "RUN_STATE_RUNNING" :running "RUN_STATE_CANCELLING" :cancelling})
 
 (defn- conversation
-  "proto3 JSON leaves out false and empty values, so those are filled in. An
-  absent or new run state is :unknown, never :idle. :tags are those given at
-  creation, which list-conversations filters on; [:annotations :tags] are the
-  user's."
   [{:keys [id metadata annotations state]}]
   {:id id
    :run-state (get run-states (:runState state) :unknown)
@@ -108,8 +87,7 @@
       :else (fail :bad-response "HTTP " status " without a Connect JSON body"))))
 
 (defn- call! [{:keys [address token timeout-ms] :or {timeout-ms 10000}} method body]
-  ;; snabb's HttpClient accepts a :timeout and ignores it, so the deadline is
-  ;; kept here: an agy that hangs must not hang utkik.
+  ;; snabb's HttpClient ignores :timeout.
   (let [f (future
             (try
               (decode-response
@@ -129,8 +107,6 @@
 
 (defn- ->conversation [m]
   (if (string? (:id m)) {:ok (conversation m)} (fail :bad-response "the answer has no conversation id")))
-
-;; ConversationService. ENDPOINT is discover's :ok, with an optional :timeout-ms.
 
 (defn create-conversation!
   "Creates a conversation from {:title :prompt :model :tags :project-id
@@ -171,14 +147,10 @@
   [endpoint id]
   (call! endpoint "DeleteConversation" {:conversationId id}))
 
-;; Quota
-
 (def ^:private pools {"gemini" :gemini "3p" :claude-gpt})
 (def ^:private windows {"5h" :five-hour "weekly" :weekly})
 
 (defn- bucket
-  "A disabled bucket reports a remaining_fraction of 1 that means nothing, so
-  it carries no :remaining-pct."
   [{:keys [disabled remaining_fraction reset_time]}]
   (cond
     disabled {:disabled true}

@@ -1,7 +1,4 @@
 (ns utkik.cli-test
-  "bin/utkik end to end: a real `utkik serve` process on a temp data dir,
-  driven by the CLI the way a person or script would, then killed with -9 and
-  restarted to show the log survives."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -12,13 +9,10 @@
 (def bin (str (fs/path (-> (fs/path *file*) fs/absolutize fs/parent fs/parent fs/parent) "bin" "utkik")))
 
 (defn- env
-  "The daemon's environment: DIR, its policy file there, and only the local
-  connector, so a test never syncs the live varv or agy."
   [dir]
   {"UTKIK_DATA_DIR" dir "UTKIK_CONNECTORS" "local" "UTKIK_POLICY_PATH" (str (fs/path dir "policy.edn"))})
 
 (defn- utkik
-  "Runs bin/utkik ARGS against DIR: {:exit :out :err}."
   [dir & args]
   (apply p/shell {:out :string :err :string :continue true :extra-env (env dir)} bin args))
 
@@ -32,14 +26,14 @@
     (loop [n 0]
       (cond (and (fs/exists? (fs/path dir "port")) (zero? (:exit (utkik dir "status")))) proc
             (> n 150) (throw (ex-info "utkik serve did not start" {:err (str (:err @(do (p/destroy proc) proc)))}))
-            :else (do (Thread/sleep 100) (recur (inc n)))))))
+            :else (do (Thread/sleep 100) ; test-hygiene: ok, polling live utkik serve subprocess startup
+                      (recur (inc n)))))))
 
 (defn- kill-9! [proc]
   (p/shell "kill" "-9" (str (.pid ^Process (:proc proc))))
   @proc)
 
 (deftest new-takes-any-number-of-directories
-  ;; kind 1: pure argument parsing.
   (is (= {:source :agy :dirs ["/srv/a" "/srv/b"] :title "Plan" :body "go"}
          (main/new-args ["--source" "agy" "--add-dir" "/srv/a" "Plan" "--add-dir" "/srv/b" "go"]))))
 

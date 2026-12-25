@@ -1,13 +1,4 @@
 (ns utkik.ticket-lifecycle-test
-  "The ticket lifecycle from admission to :done, :failed or :stopped, against a
-  twin of the executors: varv super (its Workers, over the connector's wire)
-  and agy's sessions.
-
-  Promises: a stopped ticket stops with everything under it, and every agent
-  that ran for them is cancelled, even one still starting; no other agent is
-  cancelled; a ticket is done once its Worker is, and a parent once its parts
-  are; the accept-mode the owner set outlives restarts. Soak:
-  UTKIK_PROPS_SCALE=20 snabb test/run.clj utkik.ticket-lifecycle-test."
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is]]
             [clojure.test.check.generators :as gen]
@@ -25,17 +16,12 @@
     (when-not (contains? r :ok) (throw (ex-info (str command " refused") {:args args :response r})))
     (:ok r)))
 
-;; {:tickets {id {:parent :kids :status :design? :asgn}}, :asgns {id {:ticket
-;; :ended? :outcome}}, :owed #{assignments whose agent must not run on},
-;; :barred #{assignments no agent may start for}, :mode}
-
 (defn- open? [t] (not (#{:done :stopped} (:status t))))
 
 (defn- under [m id]
   (mapcat #(cons % (under m %)) (sort (keep (fn [[k t]] (when (= id (:parent t)) k)) (:tickets m)))))
 
 (defn- lift
-  "M once the state of ticket ID has reached the tickets above it."
   [m id]
   (let [pid (get-in m [:tickets id :parent])
         p (get-in m [:tickets pid])
@@ -46,8 +32,6 @@
       m)))
 
 (defn- m-stop
-  "M after the owner stops ticket ID. SESSIONS are the twin's; STARTING is the
-  assignment whose agent is being started right now, if any."
   [m id sessions starting]
   (let [ids (cons id (filter #(open? (get-in m [:tickets %])) (under m id)))
         live (for [[aid a] (:asgns m) :when (and (some #{(:ticket a)} ids) (not (:ended? a)))] aid)
@@ -64,7 +48,6 @@
         (lift id))))
 
 (defn- m-end
-  "M after assignment AID ended with OUTCOME, as far as VERIFYING, or beyond."
   [m aid outcome]
   (let [{id :ticket ended? :ended?} (get-in m [:asgns aid])
         t (get-in m [:tickets id])
@@ -82,18 +65,12 @@
           m (sort (keep (fn [[id t]] (when (= :verifying (:status t)) id)) (:tickets m)))))
 
 (defn- m-queued
-  "M with assignment AID (a neon architect's when NEON?) as the latest of ticket ID."
   [m id aid neon?]
   (-> m
       (assoc-in [:asgns aid] {:ticket id :neon? neon? :ended? false})
       (update-in [:tickets id] assoc :asgn aid :status (if neon? :designing :implementing))))
 
-;; {:n, :sessions {id {:source :ticket :asgn :state :cancels :archived?}},
-;; :titles, :fault, :stop-next, :starting}
-
 (defn- naming-assignments
-  "Connector CONN, noting on TWIN the assignment each delivery starts, since
-  varv itself hears only the ticket."
   [conn twin]
   (update conn :dispatch (fn [dispatch]
                            (fn [ctx payload]
@@ -115,7 +92,6 @@
    :resolved-at (when archived? 1)})
 
 (defn- varv-call
-  "varv super's wire on the twin of RUN."
   [{:keys [twin model] :as run}]
   (fn [command {:keys [thread id title]} & _]
     (let [workers (filter #(= :varv (:source (val %))) (:sessions @twin))]
@@ -141,8 +117,6 @@
             {:error :unknown-command :message (name command)}))))))
 
 (defn- agy-dispatch
-  "agy's end of the outbox on the twin of RUN: it reports the end of a turn it
-  is told to cancel, as agy acp does."
   [{:keys [twin] :as run}]
   (fn [_ {:keys [action ticket assignment external-session thread]}]
     (case action
@@ -160,7 +134,6 @@
     (throw (ex-info (str what ": expected " (pr-str expected) ", got " (pr-str actual)) data))))
 
 (defn- check!
-  "What holds after every step: each ticket's phase, and the accept-mode."
   [{:keys [ctx model]}]
   (let [m @model]
     (expect= "ticket phases" (update-vals (:tickets m) :status)
@@ -188,8 +161,6 @@
     (if @cut (props/reached! :torn-before-verify) (swap! model m-verified))))
 
 (defn- settle!
-  "Lets the outbox drain and varv sync until nothing is owed, then checks what
-  must hold of the agents, and that nothing more is written."
   [{:keys [ctx clock model twin] :as run}]
   (dotimes [_ 4]
     (swap! clock + 600000)
@@ -213,7 +184,6 @@
       (expect= "a settled utkik writes nothing" before (:seq (ok! @ctx :ping {})) {}))))
 
 (defn- pick
-  "The I-th (wrapping) ticket id of model M for which PRED holds, or nil."
   [m i pred]
   (let [ids (sort (keep (fn [[id t]] (when (pred t) id)) (:tickets m)))]
     (when (seq ids) (nth ids (mod i (count ids))))))
@@ -222,7 +192,6 @@
   (last (sort-by #(parse-long (subs % 1)) (map :id (filter #(= id (:ticket %)) (ok! ctx :assignments {}))))))
 
 (defn- stop! [{:keys [ctx model twin]} id starting]
-  ;; Uncommitted effects stay in the outbox, so a stop during a drain does not start another.
   (ok! (assoc @ctx :drain-on-commit false) :stop-ticket! {:ticket id :reason "enough"})
   (swap! model m-stop id (:sessions @twin) starting))
 
@@ -302,7 +271,6 @@
     (connector/register! (naming-assignments varv twin))
     (start!)
     (try
-      ;; :fault makes the daemon report each failed dispatch, thousands of lines a run.
       (binding [*err* (java.io.StringWriter.)]
         (doseq [s steps] (step! run s))
         (settle! run))
@@ -337,9 +305,6 @@
    :settle (gen/return [:settle])})
 
 (def ^:private g-prelude
-  "Where a case starts: nothing, a small ticket at work, a design approved
-  into parts at work, whose own parts may be under way too, or a small ticket
-  redesigned while varv is away, so its first Worker is still to start."
   (gen/let [n (gen/choose 1 3)
             kind (gen/frequency [[1 (gen/return :empty)] [2 (gen/return :small)] [4 (gen/return :parts)] [6 (gen/return :parts-of-parts)] [2 (gen/return :late-worker)]])]
     (let [parts [[:big] [:drain] [:propose 0 n] [:approve 0] [:drain]]]
@@ -348,12 +313,9 @@
         :small [[:small] [:drain]]
         :parts parts
         :late-worker [[:small] [:escalate 0] [:fault] [:drain] [:propose 0 1] [:approve 0] [:fault]]
-        ;; ticket 1 is the first part
         :parts-of-parts (into parts [[:escalate 1] [:drain] [:propose 0 n] [:approve 0] [:drain]])))))
 
 (def ^:private g-episodes
-  "Up to three turns of events that a uniform walk seldom completes, since each
-  needs its steps in order."
   (gen/fmap #(vec (apply concat %))
             (gen/vector (gen/elements [[[:escalate 0] [:drain] [:propose 0 2] [:approve 0]]
                                        [[:finish 0 [:failed false]] [:sync] [:retry 0]]
@@ -364,12 +326,10 @@
                         0 3)))
 
 (def ^:private g-ending
-  "How a case ends: as it stands, or with every agent finishing its work."
   (gen/frequency [[1 (gen/return [])]
                   [2 (gen/return (vec (mapcat (fn [_] [[:drain] [:finish 0 [:done false]] [:sync]]) (range 8))))]]))
 
 (def ^:private g-case
-  "Swarm: each case draws which steps it uses, their weights and a length."
   (gen/let [prelude g-prelude
             episodes g-episodes
             active (gen/not-empty (gen/set (gen/elements (sort (keys step-gens)))))
@@ -380,16 +340,12 @@
     (vec (concat prelude episodes steps ending))))
 
 (deftest a-replaced-part-ends-without-its-forerunners-parts
-  ;; Cut down from a generated case: a revised design reuses the ids of the
-  ;; parts it replaces, and the old parts' own parts kept the new one open.
   (is (run-case [[:big] [:drain] [:propose 0 1] [:approve 0] [:drain]
                  [:escalate 1] [:drain] [:propose 0 1] [:approve 0] [:drain]
                  [:escalate 0] [:drain] [:propose 0 1] [:approve 0] [:drain]
                  [:finish 2 [:done false]] [:sync]])))
 
 (deftest a-superseded-start-that-fails-leaves-its-ticket-alone
-  ;; Cut down from a generated case: varv refused the first Worker's start
-  ;; again after the ticket was redesigned, and its trouble never cleared.
   (is (run-case [[:small] [:escalate 0] [:fault] [:drain] [:propose 0 0] [:approve 0] [:fault]])))
 
 (deftest tickets-end-as-their-agents-and-owner-say

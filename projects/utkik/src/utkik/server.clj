@@ -1,11 +1,4 @@
 (ns utkik.server
-  "`utkik serve`: the daemon. It binds 127.0.0.1 (port 0 or UTKIK_PORT),
-  writes port and an owner-only token to the data dir, and answers one EDN
-  request line per connection. Every write runs through utkik.store/commit!,
-  so the event log is the truth. After a commit that writes events it POSTs
-  `changed` to each port in listeners/ and wakes :wait callers. An owner
-  decision reaches its connector only after the core validated it and the
-  store committed it."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -23,7 +16,6 @@
            [java.security SecureRandom]))
 
 (defn new-token
-  "32 random bytes as 64 hex chars."
   []
   (let [b (byte-array 32)]
     (.nextBytes (SecureRandom.) b)
@@ -49,15 +41,12 @@
              (catch java.io.IOException _ (fs/delete-if-exists f)))))))
 
 (defn register-view!
-  "Remembers the view listening on PORT, so commits reload it."
   [dir port]
   (let [port (if (integer? port) port (parse-long (str port)))]
     (when-not (and port (< 0 port 65536)) (throw (ex-info "register-view! needs a :port" {:error :invalid})))
     (fs/create-dirs (client/listeners-dir dir))
     (spit (str (fs/path (client/listeners-dir dir) (str port))) (str port))
     {:port port}))
-
-;; ---------------------------------------------------------------- commits
 
 (defn- now-ms [ctx] ((:now ctx)))
 
@@ -71,8 +60,6 @@
 (declare run-commands!)
 
 (defn- transient-error?
-  "Whether exception E represents a temporary upstream failure worth retrying
-  from the durable outbox."
   [e]
   (or (instance? java.io.IOException e)
       (contains? #{:down :unavailable :timeout} (:error (ex-data e)))))
@@ -89,25 +76,18 @@
       (deliver p true))))
 
 (defn- withdrawn-assign?
-  "Whether PAYLOAD would start an assignment that was stopped or started
-  since it was enqueued."
   [ctx {:keys [action assignment]}]
   (and (= :assign action) (not (model/assignment-pending? @(:state ctx) assignment))))
 
 (defn- superseded-assign?
-  "Whether PAYLOAD starts an assignment its ticket has moved on from. The
-  ticket is not in trouble when that fails, and nothing would clear it."
   [ctx {:keys [action assignment]}]
   (and (= :assign action) (model/assignment-superseded? @(:state ctx) assignment)))
 
 (defn- storage-error?
-  "Whether E is SQLite failing, so nothing is known against the row at hand."
   [e]
   (contains? (ex-data e) :sql))
 
 (defn- settle-failure!
-  "Records in one commit that row ROW failed with E, for a retry or for good,
-  and the trouble it is in. Returns :retried or :dead."
   [ctx {:keys [id thread payload attempts]} e]
   (let [now (now-ms ctx)
         attempts (inc (long attempts))
@@ -117,7 +97,6 @@
                         (store/mark-outbox-dead! db id attempts (ex-message e) (model/iso now))))]
     (binding [*out* *err*]
       (println "utkik: dispatching" (:action payload) "on" thread "failed:" (ex-message e)))
-    ;; A ticket's executor thread clears its own trouble, so the owner is told on the ticket.
     (if (superseded-assign? ctx payload)
       (locking (:lock ctx) (mark (:db ctx)))
       (try (run-commands! ctx (str id "/failed-" attempts)
@@ -131,16 +110,10 @@
     (if retry? :retried :dead)))
 
 (defn- deliver-row!
-  "Carries ROW out and settles it: its reply and its :done are one commit, so a
-  crash leaves the row due with nothing of the reply. The next attempt sends
-  the same :request-id. Returns :done, :retried or :dead. A storage failure is
-  thrown and leaves the row due, and what the connector answered is kept in
-  :delivered so that this process settles it later without sending again."
   [ctx {:keys [id source payload attempts] :as row}]
   (let [done (fn [db] (store/mark-outbox-done! db id (model/iso (now-ms ctx))))
         sent? (contains? @(:delivered ctx) id)]
     (if (and (not sent?) (or (not (:dispatch (connector/connector source)))
-                             ;; A start that may have gone out is repeated, to name its Worker and cancel it.
                              (and (withdrawn-assign? ctx payload) (not (and (= :varv source) (pos? (long attempts)))))))
       (do (locking (:lock ctx) (done (:db ctx))) :done)
       (let [error (when-not sent?
@@ -164,11 +137,9 @@
         outcome))))
 
 (defn- drain-pass!
-  "Delivers the outbox rows due now, counting into atom STATS."
   [ctx stats]
   (let [rows (locking (:lock ctx) (store/due-outbox (:db ctx) (now-ms ctx) 64))
         rows (filter #(or (nil? (:enabled ctx)) (contains? (:enabled ctx) (:source %))) rows)
-        ;; A reply that drained here would deliver the rest of ROWS, and then this pass would again.
         reply-ctx (assoc ctx :drain-on-commit false)]
     (doseq [row rows]
       (swap! stats update (deliver-row! reply-ctx row) inc))
@@ -187,7 +158,6 @@
       @stats)))
 
 (defn- drain-or-log!
-  "drain-outbox!, reporting a failure: the rows stay due for a later pass."
   [ctx]
   (try (drain-outbox! ctx)
        (catch Exception e
@@ -209,17 +179,10 @@
     (when (seq (:outbox r))
       (wake-outbox! ctx)
       (when (:drain-on-commit ctx true)
-        ;; The command is committed, so its caller must not hear that it failed.
         (drain-or-log! ctx)))
     (:result r)))
 
-;; ---------------------------------------------------------------- reads
-
 (defn- views
-  "{:views model/views :sections atom}, the reads of state ST at NOW, kept
-  until an event is written or a snooze or deferral runs out. The lock makes
-  concurrent readers of a new state wait for one computation instead of each
-  making their own."
   [ctx st now]
   (locking (:views ctx)
     (let [{:keys [seq from until] :as kept} @(:views ctx)]
@@ -229,9 +192,6 @@
                               :views (model/views st now) :sections (atom {})})))))
 
 (defn- sections
-  "model/sections over the kept views, itself kept with them. Printing it
-  takes longer than making it, so its text is kept too, as metadata that
-  `response-text` finds."
   [ctx st now {:keys [source include-archived full]}]
   (let [args {:source (some-> source keyword) :include-archived (boolean include-archived) :full (boolean full)}
         {:keys [views sections]} (views ctx st now)]
@@ -253,8 +213,6 @@
        :events (store/events (:db ctx) {:after (or after 0) :thread tid :limit (or limit 100)})})))
 
 (defn- wait!
-  "Events after AFTER (now when nil), only THREAD's when given, as soon as
-  there are any or TIMEOUT-S has passed."
   [ctx {:keys [after timeout-s thread limit]}]
   (let [after (or after (:last-seq @(:state ctx)))
         deadline (+ (System/currentTimeMillis) (* 1000 (or timeout-s 30)))]
@@ -268,13 +226,11 @@
           :else {:events [] :cursor (max after last) :timeout true})))))
 
 (defn- policy-of
-  "The policy in force: the loaded one, with the accept-mode the owner last set."
   [ctx]
   (let [mode (:accept-mode @(:state ctx))]
     (cond-> (:policy ctx) mode (policy/with-accept-mode mode))))
 
 (defn- governed-policy
-  "policy-of with the :live-quota the budget governor weighs."
   [ctx]
   (let [quota (connector/quota (:conn-ctx ctx))]
     (cond-> (policy-of ctx) quota (assoc :live-quota quota))))
@@ -298,11 +254,7 @@
       :wait (wait! ctx args)
       ::none)))
 
-;; ---------------------------------------------------------------- requests
-
 (defn- prepare-ingest
-  "Runs Jev tier classification outside the store lock when an explicit
-  trigger has no inline override tag, and attaches the current policy."
   [ctx args]
   (let [pol (governed-policy ctx)
         text (str (or (:text args) (:title args) ""))
@@ -448,7 +400,6 @@
        (assoc ctx :port (.getLocalPort server) :connectors handles :outbox-thread pass-thread)))))
 
 (defn stop!
-  "Stops the daemon CTX: connectors, outbox worker, socket, port file, database."
   [ctx]
   (reset! (:stopped ctx) true)
   (wake-outbox! ctx)
@@ -462,7 +413,6 @@
   nil)
 
 (defn serve!
-  "`utkik serve`: start! and block until the process ends."
   [opts]
   (let [ctx (start! opts)]
     (.addShutdownHook (Runtime/getRuntime) (Thread. #(try (stop! ctx) (catch Exception _ nil))))

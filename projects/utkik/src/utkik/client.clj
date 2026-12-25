@@ -1,6 +1,4 @@
 (ns utkik.client
-  "Talking to `utkik serve`: where it lives and `call!`. This loads neither
-  SQLite nor the core, so a client starts fast."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -19,7 +17,6 @@
 (defn listeners-dir [dir] (str (fs/path dir "listeners")))
 
 (defn new-id
-  "A fresh command id: a repeated id returns the first result unchanged."
   []
   (format "c-%d-%08x" (System/currentTimeMillis) (rand-int Integer/MAX_VALUE)))
 
@@ -51,8 +48,6 @@
          (throw (ex-info (str "utkik is not running on port " port ": " (ex-message e)) {:error :down :dir dir})))))))
 
 (defn request!
-  "call! COMMAND with ARGS and return the :ok value, or throw the :error as
-  ex-info."
   ([command args] (request! (data-dir) command args))
   ([dir command args]
    (let [r (call! dir {:command command :args args

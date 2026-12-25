@@ -1,25 +1,4 @@
 (ns utkik.conn.agy-hook
-  "bin/utkik-agy-hook: an Antigravity hook that tells utkik serve a session
-  started, asks its owner something, or finished a turn. agy passes
-  {conversationId, cwd, ...} as JSON on stdin; the phase (start, pre, tool,
-  post, stop) comes from argv, else the payload's hook event name. It sends
-  one :upsert-thread! with a short timeout, stays silent when utkik is down,
-  and always answers {} so it never changes the turn. It loads only
-  utkik.client, so it starts fast.
-
-  hooks.json matches the tool phase to the ask_* tools alone: a hook on every
-  tool would start a process per call, and agy reads an answer without a
-  decision as \"allow\", which must not reach a tool that needs permission.
-
-  PreInvocation runs before every model call, so what was last sent is kept
-  per conversation (sent-file) and an unchanged report is not sent again for
-  resend-ms. The first call of a turn is always sent: utkik may have marked the
-  thread idle since, as when a turn was cancelled without its Stop hook.
-
-  The jump also names the interactive agy that ran the hook (:agy-pid,
-  :agy-start) and its Kaj pane (:kaj-pane, :kaj-token): an agy started bare,
-  without --conversation, holds its conversation as surely as a resumed one,
-  and utkik must find it before it writes to that conversation itself."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -38,8 +17,6 @@
           :else "post")))
 
 (defn clean-line
-  "The first line of S that is not blank, trimmed to at most N characters, or
-  nil."
   [s n]
   (when-let [l (some->> (str/split-lines (str s)) (map str/trim) (remove str/blank?) first)]
     (if (> (count l) n) (str (subs l 0 (dec n)) "…") l)))
@@ -89,7 +66,6 @@
        (catch Exception _ nil)))
 
 (defn cmdline
-  "The argv of process PID under PROC-DIR, or nil."
   [proc-dir pid]
   (try (vec (remove str/blank? (str/split (slurp (str (fs/path proc-dir (str pid) "cmdline"))) #"\u0000")))
        (catch Exception _ nil)))
@@ -158,8 +134,6 @@
        (catch Exception _ false)))
 
 (defn- keep-sent!
-  "Keeps REPORT in FILE through a rename, so a hook running beside this one
-  never reads half of it."
   [file report]
   (try (fs/create-dirs (fs/parent file))
        (let [tmp (fs/create-temp-file {:dir (fs/parent file)})]
@@ -185,8 +159,6 @@
               call! (fn [command args] (client/call! dir {:command command :args args :timeout-ms timeout-ms}))]
           (when-not (and (= "pre" phase) (not= 0 (get payload "invocationNum" 0)) (sent? file report (System/currentTimeMillis)))
             (let [t (when (or (get payload "lastUserInput") (get payload "modelName")) (call! :thread {:id (:id a)}))
-                  ;; Any other failure is no news about the thread, and taking
-                  ;; it for a new one would overwrite its title and meta.
                   a (if (or (:ok t) (= :not-found (:error t))) (with-details a payload (:ok t)) a)]
               (when (contains? (call! :upsert-thread! a) :ok)
                 (if (= "stop" phase) (fs/delete-if-exists file) (keep-sent! file report))

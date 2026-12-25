@@ -1,15 +1,4 @@
 (ns utkik.sim.world
-  "One deterministic run of the real daemon (utkik.server/start!, its
-  utkik.db through simvfs, the :varv connector) against a twin of varv super,
-  driven by a tape of stimuli and a seed that decides every storage fault.
-
-  Safety is checked after every stimulus, and what must happen in the end after
-  `settle!` has healed the disk and the wire. The oracle is kept outside
-  utkik: what the client was acknowledged, what the twin carried out, and the
-  log as it was when each commit returned.
-
-  The harness runs the daemon without its background threads, so one thread
-  does everything, in tape order."
   (:require [babashka.ffi :refer [defcfn]]
             [babashka.fs :as fs]
             [clojure.set :as set]
@@ -34,7 +23,6 @@
   {:n 0 :threads {} :answered {} :carried-out [] :heard [] :wire []})
 
 (defn- twin-write
-  "[v' response] for write COMMAND on twin V, as varv super answers it."
   [v command {:keys [thread title text note]}]
   (let [did (fn [v what] (update v :carried-out conj what))]
     (case command
@@ -57,9 +45,6 @@
    :asks (if asking? [{:id (str "a" id) :kind :question :text "which?" :options [] :state :open}] [])})
 
 (defn- varv-call
-  "The wire to the twin. A write is carried out once per request id, and the
-  answer to a repeat is the first one, which is what varv super's commands
-  table does. The head of :wire says how the next write goes wrong."
   [{:keys [varv root reach!]}]
   (fn [command {:keys [id] :as args} & [request-id]]
     (case command
@@ -89,12 +74,9 @@
 (defn- log-of [ctx] {:events (store/events (:db ctx) {:limit 100000}) :commands (command-ids ctx)})
 
 (defcfn ^:private autocommit
-  "0 while DB is inside a transaction."
   "sqlite3_get_autocommit" [:pointer] :int)
 
 (defn- note-returned!
-  "utkik asks the time before each commit, so all commits before have
-  returned, also those that wrote no event and so notified nobody."
   [{:keys [ctx root durable]}]
   (when-let [c @ctx]
     (when-not (or (vfs/crashed? root) (zero? (autocommit (:db (:db c)))))
@@ -104,7 +86,6 @@
   (reset! ctx (server/start! {:dir dir :connectors [:varv] :connectors? false :outbox-worker? false
                               :outbox-backoff-ms 1000 :outbox-max-attempts max-attempts
                               :now (fn [] (note-returned! run) @clock) :new-id (fn [] (str "in-" (swap! ids inc)))
-                              ;; Called once per commit that wrote events, before anything else runs.
                               :notify (fn [_] (when @ctx (reset! durable (log-of @ctx))))
                               :policy {:spec-dir "/nonexistent/docs"}
                               :connector-opts {:varv opts}
@@ -115,8 +96,6 @@
   (server/handle @ctx {:token (:token @ctx) :id id :command command :args args}))
 
 (defn- check-log!
-  "The log holds everything that was there, in place, and at most one commit
-  more than ACKED when one was under way."
   [{:keys [durable]} {:keys [events commands]} recovered?]
   (let [{acked :events acked-ids :commands} @durable]
     (when-not (= acked (vec (take (count acked) events)))
@@ -132,8 +111,6 @@
       (violate! :torn-commit "more than the commit under way appeared" {:new (set/difference commands acked-ids)}))))
 
 (defn- check-client!
-  "Each text the client sent is in the log at most once, and once if utkik
-  said so."
   [{:keys [client]} events]
   (let [seen (frequencies (keep #(get-in % [:data :message :text]) events))]
     (doseq [[_ {:keys [text acked?]}] @client :when text]
@@ -141,8 +118,6 @@
       (when (and acked? (zero? (seen text 0))) (violate! :lost-commit "an acknowledged message is gone" {:text text})))))
 
 (defn- check-outbox!
-  "No row vanishes or goes back from :done or :dead, first deliveries go out in
-  commit order, no row is there without the command that enqueued it, and varv carried nothing out twice."
   [{:keys [outbox varv]} rows commands]
   (let [now (into {} (map (juxt :id identity)) rows)]
     (doseq [id (keys now)]
@@ -173,8 +148,6 @@
       (violate! :state-left-log "the state in memory is not the fold of the log" {}))))
 
 (defn- recover!
-  "The power comes back: what xSync did not cover may be gone, and the daemon
-  starts again on what is left."
   [{:keys [ctx root reach!] :as run}]
   (try (server/stop! @ctx) (catch Exception _ nil))
   (reset! ctx nil)
@@ -189,7 +162,6 @@
   (reach! :recovered))
 
 (defn- send!
-  "The client sends COMMAND under ID, and remembers the answer."
   [{:keys [client last-sent root reach!] :as run} id command args]
   (let [r (request! run id command args)
         repeat? (contains? @client id)]
@@ -211,7 +183,6 @@
        (catch Exception e [:sync-failed (ex-message e)])))
 
 (defn- step!
-  "Applies one stimulus and returns what is seen of it, for the trace."
   [{:keys [ctx clock varv root last-sent reach! k] :as run} [op i]]
   (let [id (str "c" (swap! k inc))
         state @(:state @ctx)]
@@ -269,7 +240,6 @@
       (when (and (= t (:external-session a)) (= :cancelled (:outcome a)))
         (reach! :stopped-worker)
         (when (and (= :working (:state thread))
-                   ;; varv was down for every attempt, and the owner was told.
                    (not-any? #(and (= :dead (:state %)) (= :cancel (get-in % [:payload :action]))
                                    (= (:id a) (get-in % [:payload :assignment])))
                              all))
@@ -288,10 +258,6 @@
   (check-settled! run))
 
 (defn run-tape
-  "Runs TAPE, a vector of stimuli, under SEED with the fault rates PPM (see
-  utkik.sim.vfs). Returns {:violation nil-or-{:kind :message :at :data}, :reach
-  set, :faults counts, :trace, :log, :varv}. Everything but the violation's
-  data is a function of the arguments, which `same-run?` compares."
   [{:keys [seed ppm tape]}]
   (let [dir (str (fs/create-temp-dir {:prefix "utkik-sim"}))
         rng (Random. (long seed))
@@ -333,15 +299,11 @@
         (fs/delete-tree dir)))))
 
 (def ^:private g-ppm
-  ;; A commit is some ten writes, so at 60000 about half of them fail, and past
-  ;; that a run stays empty.
   (gen/let [rates (gen/vector (gen/elements [0 0 3000 20000 60000]) 5)]
     (zipmap [:crash-ppm :short-write-ppm :enospc-ppm :fsync-ppm :busy-ppm]
             (update rates 0 min 20000))))
 
 (def ^:private g-tape
-  ;; Without a ticket there is no Worker, no varv thread and nothing to deliver.
-  ;; Shrinking the mix would draw another tape, so only the tape itself shrinks.
   (gen/let [others (gen/no-shrink (gen/set (gen/elements [:note :stop :resend :finish :ask :sync :tick :wire :outage :kill :restart]) {:min-elements 3}))
             weights (gen/no-shrink (gen/fmap #(update % 0 + 4) (gen/vector (gen/choose 1 8) (inc (count others)))))]
     (gen/vector (gen/frequency (mapv (fn [w op] [w (gen/tuple (gen/return op) (gen/choose 0 59))])
@@ -349,8 +311,6 @@
                 1 60)))
 
 (def g-case
-  "A case for run-tape. The swarm draws which stimuli and faults a case has, and
-  how often."
   (gen/hash-map :seed (gen/choose 0 Integer/MAX_VALUE) :ppm g-ppm :tape g-tape))
 
 (defn same-run? [a b]

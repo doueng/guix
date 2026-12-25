@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; A scripted stand-in for `agy acp` over stdio, for utkik's ACP tests: it
-;; never runs a model. FAKE_ACP_DIR holds sessions.json (what session/list
-;; answers, read on each call) and log.ndjson (every line it reads, appended
-;; before it acts on it). A prompt's text picks its script:
-;;   HOLD    the turn runs, silent, until session/cancel; _session/steering
-;;           joins it and echoes " steered:TEXT"
-;;   PERMIT  asks session/request_permission and says which answer came
-;;   FS      calls fs/read_text_file and says which error came back
-;;   CRASH   exits 3 at once
-;; _session/steering with LATE in its text answers promptRequired, as when
-;; the turn ended just before.
-;;   else    streams "Hello " "world", names the session, ends the turn
-;; FAKE_ACP_AUTH=fail, or a file auth-fail in FAKE_ACP_DIR while it exists,
-;; answers session/list with -32000, as agy without a
-;; sign-in does; so does any session/* sent before initialize was answered.
 (require '[cheshire.core :as json]
          '[clojure.java.io :as io]
          '[clojure.string :as str])

@@ -1,6 +1,4 @@
 (ns utkik.store-test
-  "The model and the store with the compiled core: replay, crash recovery,
-  idempotent commands, and the core's safety rules as the owner meets them."
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is testing]]
             [utkik.conn.local]
@@ -11,14 +9,11 @@
 (def t0 1766140000000)
 
 (defn- run
-  "Commits COMMANDS on db, one transaction per command, from state ST.
-  Returns the state after them."
   [db st now & commands]
   (reduce (fn [st c] (:state (s/commit! db st (str (gensym "c")) (m/iso now) #(m/decide-all % now [c]))))
           st commands))
 
 (defn- refusal
-  "The :error of running COMMAND against ST, or nil when it is accepted."
   [st now command]
   (try (m/decide st now command) nil
        (catch clojure.lang.ExceptionInfo e (:error (ex-data e)))))
@@ -68,7 +63,6 @@
 (deftest stale-version-refused
   (let [db (s/open nil)
         st (run db m/empty-state t0 ask {:command :pick! :args {:thread "T7" :option 1}})
-        ;; the source changes the question after the owner drafted an answer
         st2 (run db st t0 {:command :upsert-card! :args {:thread "T7" :short-id "1" :text "which branch, now with hotfix"
                                                          :options ["main" "next" "hotfix"]}})]
     (is (> (get-in st2 [:cards "varv:T7/1" :version]) (get-in st2 [:cards "varv:T7/1" :draft :version])))
@@ -164,7 +158,7 @@
 
 (deftest deadlines
   (let [utc (ZoneId/of "UTC")
-        now 1766140000000]                                 ; 2025-12-19T10:26:40Z, a Friday
+        now 1766140000000]
     (is (= 1766221200000 (m/parse-until "tomorrow" now utc)))
     (is (= 1766394000000 (m/parse-until "next week" now utc)) "next Monday 09:00")
     (is (= 1767258000000 (m/parse-until "2026-01-01" now utc)))

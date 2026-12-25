@@ -1,9 +1,4 @@
 (ns utkik.store
-  "The only SQL. utkik.db holds the append-only events, the idempotent
-  command results, and the transactional outbox for outbound effects. The
-  state is `utkik.model/fold` over every event. `commit!` runs one command
-  and enqueues its outbound effects in one SQLite transaction, so a crash
-  leaves either all of its events and outbox rows or none."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [utkik.model :as model]
@@ -49,7 +44,6 @@
   (:seq (first (sq/query db "select coalesce(max(seq), 0) as seq from events"))))
 
 (defn events
-  "Up to LIMIT events after seq AFTER, oldest first, only THREAD's when given."
   [db {:keys [after thread limit] :or {after 0 limit 1000}}]
   (mapv read-event
         (if thread
@@ -57,7 +51,6 @@
           (sq/query db ["select * from events where seq > ? order by seq limit ?" after limit]))))
 
 (defn replay
-  "The state of DB: every event folded into the empty state."
   [db]
   (transduce (map read-event) (completing model/fold) model/empty-state
              (sq/query db "select * from events order by seq")))
@@ -75,14 +68,12 @@
    :created-at created_at :updated-at updated_at})
 
 (defn due-outbox
-  "Pending outbox rows whose :next-at <= NOW-MS, oldest first."
   [db now-ms limit]
   (mapv read-outbox
         (sq/query db ["select * from outbox where state = 'pending' and next_at <= ? order by seq, id limit ?"
                       (long now-ms) (long (or limit 64))])))
 
 (defn outbox-rows
-  "Outbox rows filtered by optional :state, :thread and :limit, oldest first."
   [db & [{:keys [state thread limit]}]]
   (let [clauses (cond-> []
                   state (conj ["state = ?" (name state)])
