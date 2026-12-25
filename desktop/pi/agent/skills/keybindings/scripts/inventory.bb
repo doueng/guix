@@ -23,7 +23,7 @@
  varv-terminal!
  []
  (doseq
-  [[ln l] (numbered (str (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")) "/src/varv/main.clj"))]
+  [[ln l] (numbered (str (or (System/getenv "VARV_CHECKOUT") (path "projects/varv")) "/src/varv/main.clj"))]
   (when
    (re-find #"Signal\. \"INT\"" l)
    (emit!
