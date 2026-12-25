@@ -388,6 +388,18 @@
    "showHelp" (fn [_] (if (= "help" (ui/frame-kind)) (ui/close-frame!) (open-ui! "help" nil)))
    "mainFrame" (fn [_] (.focus js/window) (dom/flash! (.-documentElement js/document)))
    "copyCurrentUrl" (fn [_] (send! {:type "command" :name "copyCurrentUrl"}) (hud! "Yanked the URL"))
+   "editCurrentUrl" (fn [_]
+                      (let [initial (str/trim (or (.-href js/location) ""))]
+                        (set-mode! :find)
+                        (ui/url-bar! initial
+                                     (fn [reason val]
+                                       (ui/hide-hud!)
+                                       (set-mode! :normal)
+                                       (let [edited (str/trim (or val ""))]
+                                         (when (and (= reason :enter)
+                                                    (not (str/blank? edited))
+                                                    (not= edited initial))
+                                           (send! {:type "vomnibar-open" :newTab false :query edited :text edited})))))))
    "openCopiedUrlInCurrentTab" (fn [_] (send! {:type "command" :name "openCopiedUrlInCurrentTab"}))
    "openCopiedUrlInNewTab" (fn [_] (send! {:type "command" :name "openCopiedUrlInNewTab"}))
    "toggleViewSource" (fn [_] (send! {:type "command" :name "toggleViewSource"}))})

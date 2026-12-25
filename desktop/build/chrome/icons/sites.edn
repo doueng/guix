@@ -1,0 +1,26 @@
+{:icons
+ [{:id "youtube"       :hosts ["youtube.com" "youtu.be"]}
+  {:id "gmail"         :hosts ["mail.google.com" "gmail.com"]}
+  {:id "gdocs"         :hosts ["docs.google.com" "drive.google.com"]}
+  {:id "gcal"          :hosts ["calendar.google.com"]}
+  {:id "gemini"        :hosts ["gemini.google.com"]}
+  {:id "google"        :hosts ["google.com" "accounts.google.com"]}
+  {:id "reddit"        :hosts ["reddit.com" "old.reddit.com"]}
+  {:id "chatgpt"       :hosts ["chatgpt.com" "openai.com"]}
+  {:id "claude"        :hosts ["claude.ai" "anthropic.com"]}
+  {:id "github"        :hosts ["github.com" "gist.github.com"]}
+  {:id "svd"           :hosts ["svd.se"]}
+  {:id "dn"            :hosts ["dn.se"]}
+  {:id "svtplay"       :hosts ["svtplay.se" "svt.se"]}
+  {:id "vinted"        :hosts ["vinted.co.uk" "vinted.com" "vinted.se"]}
+  {:id "linkedin"      :hosts ["linkedin.com"]}
+  {:id "wikipedia"     :hosts ["wikipedia.org"]}
+  {:id "x"             :hosts ["x.com" "twitter.com"]}
+  {:id "bbc"           :hosts ["bbc.co.uk" "bbc.com"]}
+  {:id "notion"        :hosts ["notion.so" "notion.site" "app.notion.com"]}
+  {:id "booking"       :hosts ["booking.com"]}
+  {:id "rightmove"     :hosts ["rightmove.co.uk"]}
+  {:id "midjourney"    :hosts ["midjourney.com"]}
+  {:id "hellointerview" :hosts ["hellointerview.com"]}
+  {:id "local"         :hosts ["localhost" "127.0.0.1" "guix-builder.tailbf68ad.ts.net"]}
+  {:id "file"          :hosts ["file"]}]}

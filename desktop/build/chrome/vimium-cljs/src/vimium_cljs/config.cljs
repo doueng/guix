@@ -13,6 +13,7 @@
    ["h" "goBack"]
    ["l" "goForward"]
    ["p" "Vomnibar.activateTabSelection"]
+   ["O" "editCurrentUrl"]
    ["<c-o>" "visitPreviousTab"]
    ["N" nil]])
 

@@ -14,7 +14,7 @@
   (is (= [] (:errors (k/parse-mappings (k/mappings-text config/key-mappings))))))
 
 (deftest same-as-the-vimium-export
-  (let [export "# Insert your preferred key mappings here.\nmap i focusInput\nmap w previousTab\nmap e nextTab\nunmap J\nunmap K\nmap h goBack\nmap l goForward\nmap p Vomnibar.activateTabSelection\nmap <c-o> visitPreviousTab\nunmap N"]
+  (let [export "# Insert your preferred key mappings here.\nmap i focusInput\nmap w previousTab\nmap e nextTab\nunmap J\nunmap K\nmap h goBack\nmap l goForward\nmap p Vomnibar.activateTabSelection\nmap O editCurrentUrl\nmap <c-o> visitPreviousTab\nunmap N"]
     (is (= (k/effective-mappings export) (k/effective-mappings (k/mappings-text config/key-mappings))))))
 
 (deftest the-users-keys
@@ -25,6 +25,7 @@
       (is (= "nextTab" (cmd "e"))))
     (is (= "focusInput" (cmd "i")))
     (is (= "Vomnibar.activateTabSelection" (cmd "p")))
+    (is (= "editCurrentUrl" (cmd "O")))
     (is (= "visitPreviousTab" (cmd "<c-o>")))
     (is (= "goBack" (cmd "h")))
     (is (nil? (cmd "J")))

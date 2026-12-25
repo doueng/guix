@@ -175,6 +175,7 @@ function bytesToBase64(buf) {
 }
 
 function hostOf(u) {
+  if (typeof u === 'string' && u.startsWith('file://')) return 'file';
   try { return new URL(u).hostname || ''; } catch { return ''; }
 }
 

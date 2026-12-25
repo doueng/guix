@@ -7,6 +7,10 @@
   font: 12.5px/1.4 'JetBrains Mono', ui-monospace, monospace; color: #cdd6f4; background: rgba(30,30,46,.95);
   border: 1px solid #45475a; border-radius: 7px; padding: 4px 12px; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
 .hud.find { left: 12px; right: auto; display: flex; gap: 6px; align-items: center; }
+.hud.url-edit { left: 50%; right: auto; top: 14px; bottom: auto; transform: translateX(-50%);
+  width: min(680px, 82vw); max-width: none; padding: 7px 14px; border-radius: 10px;
+  display: flex; align-items: center; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+.hud.url-edit input { width: 100%; min-width: 0; font-size: 13px; }
 .hud input { all: unset; min-width: 16em; font: 12.5px 'JetBrains Mono', ui-monospace, monospace; color: #cdd6f4; caret-color: #cba6f7; }
 .hud .count { color: #a6adc8; }
 .markers { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }
@@ -125,6 +129,37 @@ iframe.help { left: 50%; top: 4vh; width: 90vw; max-width: 1000px; height: 92vh;
     (swap! state assoc :hud bar)
     (.focus input)
     {:input input :count cnt}))
+
+(defn url-bar!
+  "A compact URL edit/copy box pre-filled and selected with INITIAL.
+  Calls ON-DONE once with :enter or :escape and the input text."
+  [initial on-done]
+  (hide-hud!)
+  (let [done? (atom false)
+        finish! (fn [reason val]
+                  (when (compare-and-set! done? false true)
+                    (on-done reason val)))
+        ^js bar (el "div" "hud url-edit")
+        ^js input (el "input" nil)]
+    (set! (.-type input) "text")
+    (set! (.-spellcheck input) false)
+    (set! (.-value input) (or initial ""))
+    (.append bar input)
+    (.addEventListener input "keydown"
+                       (fn [^js e]
+                         (.stopPropagation e)
+                         (cond (or (= "Escape" (.-key e)) (and (.-ctrlKey e) (= "[" (.-key e))))
+                               (do (.preventDefault e) (finish! :escape (.-value input)))
+                               (= "Enter" (.-key e))
+                               (do (.preventDefault e) (finish! :enter (.-value input))))))
+    (doseq [t ["keyup" "keypress"]]
+      (.addEventListener input t (fn [^js e] (.stopPropagation e))))
+    (.addEventListener input "blur" (fn [_] (finish! :escape (.-value input))))
+    (.appendChild (attach!) bar)
+    (swap! state assoc :hud bar)
+    (.focus input)
+    (.select input)
+    input))
 
 (defn show-markers!
   "Draws markers for [[hint rect] ...]; returns their elements."

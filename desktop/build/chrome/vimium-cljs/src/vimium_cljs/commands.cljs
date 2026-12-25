@@ -25,6 +25,7 @@
    ["scrollToRight" :page "Scroll all the way to the right" {:once true}]
    ["reload" :page "Reload the page" {:bg true :once true :options #{"hard"}}]
    ["copyCurrentUrl" :page "Copy the current URL to the clipboard" {:once true}]
+   ["editCurrentUrl" :page "Edit or copy the current URL" {:top true :once true}]
    ["openCopiedUrlInCurrentTab" :page "Open the clipboard's URL in the current tab" {:once true}]
    ["openCopiedUrlInNewTab" :page "Open the clipboard's URL in a new tab" {:once true}]
    ["goUp" :page "Go up the URL hierarchy" {}]
