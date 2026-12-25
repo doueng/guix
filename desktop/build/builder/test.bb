@@ -5,6 +5,10 @@
 (alias 'bp 'builder-prebuild)
 (require 'obs.span 'obs.alert)
 
+;; The JVM sets a symlink's time through to its target, so touch -h sets the link's own.
+(defn set-link-mtime! [link ms]
+  ((requiring-resolve 'babashka.process/shell) "touch" "-h" "-d" (str "@" (/ ms 1000.0)) (str link)))
+
 (def now (java.time.Instant/parse "2026-11-10T12:00:00Z"))
 (def rev "a66eefb3964bed2cb9db7a13c0ccbfbdd5cb772c")
 
@@ -82,9 +86,7 @@
     (fs/create-dirs (fs/path dir "roots"))
     (doseq [[i rev] (reverse (map-indexed vector revs)) kind ["system" "home"]]
       (let [link (fs/create-sym-link (fs/path dir "roots" (str kind "-" rev)) target)]
-        (java.nio.file.Files/setAttribute link "basic:lastModifiedTime"
-                                          (java.nio.file.attribute.FileTime/fromMillis (* (inc i) 100000))
-                                          (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS]))))
+        (set-link-mtime! link (* (inc i) 100000))))
     (bp/prune-roots (str (fs/path dir "roots")))
     (is (= (set (for [rev (drop 2 revs) kind ["system" "home"]] (str kind "-" rev)))
            (set (map (comp str fs/file-name) (fs/list-dir (fs/path dir "roots"))))))
@@ -96,9 +98,7 @@
         revs (for [i (range 5)] (apply str (repeat 40 (char (+ (int \a) i)))))]
     (doseq [[i rev] (map-indexed vector revs)]
       (let [link (fs/create-sym-link (fs/path dir (str "system-" rev)) target)]
-        (java.nio.file.Files/setAttribute link "basic:lastModifiedTime"
-                                          (java.nio.file.attribute.FileTime/fromMillis (* (inc i) 100000))
-                                          (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS]))))
+        (set-link-mtime! link (* (inc i) 100000))))
     (fs/delete target)
     (bp/prune-roots (str dir) #{(nth revs 0) (nth revs 1)})
     (is (= (set (map #(str "system-" %) [(nth revs 1) (nth revs 2) (nth revs 3) (nth revs 4)]))
@@ -227,9 +227,7 @@
     (fs/create-sym-link (fs/path dir "hot-linux-source") target)
     (doseq [[i r] (map-indexed vector revs)]
       (let [link (fs/create-sym-link (fs/path dir (str "system-" r)) target)]
-        (java.nio.file.Files/setAttribute link "basic:lastModifiedTime"
-                                          (java.nio.file.attribute.FileTime/fromMillis (* (inc i) 100000))
-                                          (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS]))))
+        (set-link-mtime! link (* (inc i) 100000))))
     (bp/prune-roots (str dir))
     (is (fs/exists? (fs/path dir "hot-linux-source")) "hot-* roots have no rev suffix and are kept")
     (is (not (fs/exists? (fs/path dir (str "system-" (first revs))))))
