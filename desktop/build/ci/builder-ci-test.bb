@@ -114,11 +114,20 @@
 
 (def stand-in-bazel
   "Records what a Bazel run sees, then leaves the litter that broke later runs: a
-  fixed-name cache and a directory without write permission."
+  fixed-name cache and a directory without write permission. The first run also
+  leaves a process in its mount namespace, like Bazel's warm server, which the
+  second asks to write to /tmp."
   "#!/usr/bin/env bash
 [ \"$1\" = test ] || exit 0
 printf '{:uid %s :gid %s :tmp %s :args \"%s\"}' \"$(id -u)\" \"$(id -g)\" \"$(ls -A /tmp | wc -l)\" \"$*\" > \"$SEEN\"
 mkdir -p /tmp/zig-cache/locked && touch /tmp/zig-cache/locked/f && chmod 500 /tmp/zig-cache/locked
+soon() { for _ in {1..1200}; do [ -e \"$1\" ] && return; sleep 0.05; done; return 1; }
+if [ -e \"$SERVER.up\" ]; then
+  touch \"$SERVER.asked\"; soon \"$SERVER\"
+else
+  touch \"$SERVER.up\"
+  ( soon \"$SERVER.asked\"; touch /tmp/from-server && a=wrote || a=failed; echo $a > \"$SERVER.new\"; mv \"$SERVER.new\" \"$SERVER\" ) > /dev/null 2>&1 &
+fi
 ")
 
 (deftest worker-runs-bazel-in-its-own-empty-tmp
@@ -126,6 +135,7 @@ mkdir -p /tmp/zig-cache/locked && touch /tmp/zig-cache/locked/f && chmod 500 /tm
   (let [root (str (fs/create-temp-dir {:dir "/var/tmp" :prefix "builder-ci-test"}))
         src (str root "/src")
         seen (str root "/seen.edn")
+        server (str root "/server")
         bazel (str root "/bazel")
         marker (str (fs/create-temp-file {:dir "/tmp" :prefix "builder-ci-test-another-users-file"}))
         id (fn [flag] (parse-long (str/trim (:out (p/shell {:out :string} "id" flag)))))
@@ -138,7 +148,7 @@ mkdir -p /tmp/zig-cache/locked && touch /tmp/zig-cache/locked/f && chmod 500 /tm
       ;; The second run starts from the first one's litter.
       (dotimes [n 2]
         (fs/delete-if-exists seen)
-        (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string :extra-env {"SEEN" seen}}
+        (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string :extra-env {"SEEN" seen "SERVER" server}}
                                               "snabb" (str repo "/desktop/bin/builder-ci") "worker" "--rev" "HEAD"
                                               "--state" (str root "/state") "--git-dir" (str src "/.git")
                                               "--bazel" bazel "--config" "fast")]
@@ -146,6 +156,7 @@ mkdir -p /tmp/zig-cache/locked && touch /tmp/zig-cache/locked/f && chmod 500 /tm
           (is (= {:uid (id "-u") :gid (id "-g") :tmp 0 :args "test --config=builder-fast //..."}
                  (edn/read-string (slurp seen)))
               (str "run " n))))
+      (is (= "wrote\n" (slurp server)) "the first run's server still has a /tmp in the second run")
       (is (fs/exists? marker) "the shared /tmp is left alone")
       (finally
         (fs/delete-if-exists marker)

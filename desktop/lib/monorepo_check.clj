@@ -34,21 +34,47 @@
             uses-malm? (conj "projects/malm"))
           self-pkg)))
 
+(defn- build-texts
+  "The text of each BUILD.bazel under ROOT's projects/ and desktop/build/, by package."
+  [root]
+  (into {} (map (fn [f] [(str (fs/relativize root (fs/parent f))) (slurp (str f))]))
+        (concat (when (fs/directory? (fs/path root "projects"))
+                  (fs/glob (fs/path root "projects") "*/BUILD.bazel"))
+                (when (fs/directory? (fs/path root "desktop" "build"))
+                  (fs/glob (fs/path root "desktop" "build") "**/BUILD.bazel")))))
+
 (defn discover-graph
   "Scan ROOT for BUILD.bazel files under projects/ and desktop/build/.
   Returns {:packages #{pkg ...} :forward {pkg #{dep-pkg ...}}}."
   [root]
-  (let [files (concat (when (fs/directory? (fs/path root "projects"))
-                        (fs/glob (fs/path root "projects") "*/BUILD.bazel"))
-                      (when (fs/directory? (fs/path root "desktop" "build"))
-                        (fs/glob (fs/path root "desktop" "build") "**/BUILD.bazel")))]
-    (reduce (fn [{:keys [packages forward]} f]
-              (let [pkg (str (fs/relativize root (fs/parent f)))
-                    deps (parse-build-deps pkg (slurp (str f)))]
-                {:packages (conj packages pkg)
-                 :forward (assoc forward pkg deps)}))
-            {:packages #{} :forward {}}
-            files)))
+  (let [texts (build-texts root)]
+    {:packages (set (keys texts))
+     :forward (into {} (map (fn [[pkg text]] [pkg (parse-build-deps pkg text)])) texts)}))
+
+(defn- excluded-tags
+  "The test tags that .bazelrc text BAZELRC leaves out under --config=CONFIG."
+  [bazelrc config]
+  (->> (re-seq (re-pattern (str "(?m)^test:" config " .*--test_tag_filters=(\\S+)")) bazelrc)
+       last second str
+       (#(str/split % #","))
+       (keep #(second (re-matches #"-(.+)" %)))
+       set))
+
+(defn builder-skips
+  "The packages under TARGETS with tests that --config=CONFIG runs on the laptop
+  and guix-builder leaves out, sorted. A pass there says nothing about them.
+  Bazel does not mention them, and a package counts when its BUILD.bazel names
+  such a tag anywhere, so this may name one too many."
+  [root config targets]
+  (let [rc (slurp (str (fs/path root ".bazelrc")))
+        tags (set/difference (excluded-tags rc (str "builder-" config)) (excluded-tags rc config))
+        covers? (fn [target pkg]
+                  (let [[_ dir deep?] (re-matches #"//(.*?)(/?\.\.\.)?(?::.*)?" target)]
+                    (or (= dir pkg) (and deep? (or (= "" dir) (str/starts-with? pkg (str dir "/")))))))]
+    (vec (sort (for [[pkg text] (build-texts root)
+                     :when (and (some #(str/includes? text (str "\"" % "\"")) tags)
+                                (some #(covers? % pkg) targets))]
+                 pkg)))))
 
 (defn reverse-deps
   "Invert FORWARD {pkg #{dep ...}} into {dep #{dependent ...}}."

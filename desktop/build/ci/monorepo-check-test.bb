@@ -80,6 +80,57 @@
                :root-build-runs-all :mixed-runs-both}
              @reached)))))
 
+(deftest property-builder-skips-names-each-laptop-only-package-a-target-covers
+  ;; Oracle: the tags and target shapes are generated, and a target covers a
+  ;; package by whole path segments.
+  (let [rng (java.util.Random. 20261225)
+        pick #(nth % (.nextInt rng (count %)))
+        dirs ["projects/a" "projects/ab" "projects/b" "desktop/build/a" "desktop/build/a/n"]
+        reached (atom #{})]
+    (dotimes [_ 150]
+      (let [tmp (str (fs/create-temp-dir {:prefix "builder-skips"}))
+            tags (into {} (map (fn [d] [d (pick ["m1-only" "slow" "other" nil])])) dirs)
+            config (pick ["fast" "verify"])
+            targets (vec (repeatedly (inc (.nextInt rng 2))
+                                     #(let [d (pick (conj dirs "projects" "desktop" ""))
+                                            shape (if (contains? tags d) (pick [:deep :pkg :label]) :deep)]
+                                        {:dir d :shape shape
+                                         :text (case shape
+                                                 :deep (if (= "" d) "//..." (str "//" d "/..."))
+                                                 :pkg (str "//" d)
+                                                 :label (str "//" d ":t"))})))
+            segs #(remove str/blank? (str/split % #"/"))
+            covered? (fn [pkg] (some (fn [{:keys [dir shape]}]
+                                       (if (= :deep shape)
+                                         (= (segs dir) (take (count (segs dir)) (segs pkg)))
+                                         (= dir pkg)))
+                                     targets))
+            expected (vec (sort (filter #(and (= "m1-only" (tags %)) (covered? %)) dirs)))]
+        (try
+          (spit (str tmp "/.bazelrc")
+                (str "test:fast --test_tag_filters=-slow\ntest:verify --test_tag_filters=-perf\n"
+                     "test:builder-fast --config=fast --test_tag_filters=-slow,-m1-only\n"
+                     "test:builder-verify --config=verify --test_tag_filters=-perf,-m1-only\n"))
+          (doseq [[d tag] tags]
+            (fs/create-dirs (fs/path tmp d))
+            (spit (str tmp "/" d "/BUILD.bazel") (str "t(name = \"t\", tags = [" (when tag (pr-str tag)) "])\n")))
+          (is (= expected (mc/builder-skips tmp config (mapv :text targets))) (pr-str tags targets))
+          (swap! reached conj (if (seq expected) :skips :none))
+          (when (some #(and (= "m1-only" (tags %)) (not (covered? %))) dirs)
+            (swap! reached conj :tagged-but-not-asked))
+          (finally (fs/delete-tree tmp)))))
+    (is (= #{:skips :none :tagged-but-not-asked} @reached))))
+
+(deftest every-laptop-only-test-in-the-monorepo-is-found
+  ;; .bazelrc's builder filters add apple-m1. A tagged package outside the scanned
+  ;; places would let a builder pass hide its tests.
+  (let [files (str/split-lines (:out (p/shell {:dir repo :out :string} "jj" "--ignore-working-copy" "file" "list" "glob:**/BUILD.bazel")))
+        tagged (sort (for [f files :when (and (fs/exists? (fs/path repo f)) (str/includes? (slurp (str repo "/" f)) "\"apple-m1\""))]
+                       (str (fs/parent f))))]
+    (is (seq tagged))
+    (doseq [config ["fast" "verify"]]
+      (is (= tagged (mc/builder-skips repo config ["//..."]))))))
+
 (deftest cache-choice-follows-a-real-tcp-probe
   (with-open [server (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))]
     (let [up {:host "127.0.0.1" :port (.getLocalPort server)}
@@ -98,6 +149,7 @@
     (try
       (jj! "git" "init")
       (spit (str tmp "/MODULE.bazel") "module(name = \"t\")\n")
+      (fs/copy (str repo "/.bazelrc") (str tmp "/.bazelrc"))
       (fs/create-dirs (str tmp "/projects/a"))
       (fs/create-dirs (str tmp "/projects/b"))
       (spit (str tmp "/projects/a/BUILD.bazel") "# pkg a\n")
@@ -113,6 +165,27 @@
         (is (str/includes? out "lint=false"))
         (is (str/includes? out "//projects/a/..."))
         (is (str/includes? out "//projects/b/...")))
+      ;; builder-ci reads @ without a snapshot, so the commit it is handed must already hold
+      ;; the last edit, which nothing else has snapshotted when targets are given.
+      (fs/create-dirs (str tmp "/desktop/bin"))
+      (spit (str tmp "/desktop/bin/builder-ci")
+            "#!/bin/sh\nexec jj --ignore-working-copy file show -r \"$2\" projects/a/x.zig\n")
+      (fs/set-posix-file-permissions (str tmp "/desktop/bin/builder-ci") "rwxr-xr-x")
+      (spit (str tmp "/projects/a/x.zig") "pub const x = 2;\n")
+      (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
+                                            "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp
+                                            "--builder" "--rev" "@-" "//projects/a/...")]
+        (is (zero? exit) (str out err))
+        (is (str/includes? out "x = 2") (str out err)))
+      ;; The same pass is not one when it left out a test that only the laptop runs.
+      (fs/create-dirs (str tmp "/projects/m"))
+      (spit (str tmp "/projects/m/BUILD.bazel") "tags = [\"apple-m1\"]\n")
+      (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
+                                            "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp
+                                            "--builder" "//projects/a/..." "//projects/m/...")]
+        (is (= 75 exit) (str out err))
+        (is (str/includes? out "projects/m") (str out err)))
+      (fs/delete-tree (str tmp "/projects/m"))
       ;; Master moves past the fork point while the edit sits committed below an empty @.
       (jj! "commit" "-m" "edit a")
       (jj! "new" "master" "-m" "landed meanwhile")

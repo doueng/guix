@@ -95,8 +95,14 @@
                                (fs/executable? runner-bin))
               bazel-exit (if (seq (:bazel-targets plan))
                            (let [cmd (if (:builder? opts)
-                                       ;; The commit that @ is now goes to guix-builder; lint stays here.
-                                       [(str repo "/desktop/bin/builder-ci") "run" (or (:rev opts) "@") "--if-room" "--wait"
+                                       ;; builder-ci does not snapshot, so @ must be read here: else it
+                                       ;; would pass a commit from before the last edits. As on the
+                                       ;; laptop, --rev only picks the targets. Lint stays here.
+                                       [(str repo "/desktop/bin/builder-ci") "run"
+                                        (or (jj-out repo "log" "--no-graph" "-r" "@" "-T" "commit_id")
+                                            (do (binding [*out* *err*] (println "monorepo-check: jj could not read @"))
+                                                (System/exit 1)))
+                                        "--if-room" "--wait"
                                         "--config" (:bazel-config plan) "--targets" (str/join "," (:bazel-targets plan))]
                                        (into (if use-runner?
                                                [runner-bin "--repo" repo "--" "test"
@@ -107,6 +113,14 @@
                                              (:bazel-targets plan)))]
                              (run-step! repo "bazel" cmd))
                            0)
+              skipped (when (and (:builder? opts) (zero? bazel-exit) (seq (:bazel-targets plan)))
+                        (seq (mc/builder-skips repo (:bazel-config plan) (:bazel-targets plan))))
+              ;; 75, as for a builder with no room: the laptop has to run it.
+              bazel-exit (if skipped
+                           (do (println (str "monorepo-check: guix-builder passed, but skips tests in " (str/join ", " skipped)
+                                             " that only the laptop can run"))
+                               75)
+                           bazel-exit)
               bazel-ok? (zero? bazel-exit)
               lint-exit (if (and bazel-ok? (:run-lint? plan))
                           (let [lint-cmd (if (seq (:lint-files plan))

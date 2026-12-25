@@ -129,7 +129,6 @@
             (when (or held? stale) (spit (heavy/holder-file l) (str (if held? tag "STALE") ": pre since 00:00:00, pid 1\n"))))
         holders (cond-> [] first-held (conj (hold! lock)) second-held (conj (hold! lock2)))
         probe (str "flock -n " lock " true && echo free1; flock -n " lock2 " true && echo free2; echo slot=$VARV_HEAVY_SLOT")
-        would-wait (heavy/would-wait? lock :meminfo meminfo :second-min-mb min-mb)
         w (p/process {:out :string :err err} "bash" "-c"
                      (heavy/wrap probe :who "W9" :lock lock :timeout-s (if late? 600 0) :meminfo meminfo
                                  :second-min-mb min-mb :requests (str (fs/path tmp "none"))))]
@@ -150,14 +149,14 @@
       (when (= :hung r) (p/destroy-tree w))
       (let [err-text (when (.exists err) (slurp err))]
         (fs/delete-tree tmp)
-        (assoc c :late late? :would-wait would-wait :got lane :want (expected (assoc c :late-room late?)) :out (when (map? r) (:out r))
+        (assoc c :late late? :got lane :want (expected (assoc c :late-room late?)) :out (when (map? r) (:out r))
                :waited-for (some->> err-text (re-find #"waiting for the heavy-job slot held by (.*?); a second") second))))))
 
 (deftest property-two-heavy-commands-run-together-only-while-memory-allows
   (props/check
    "heavy second slot" 60
    (prop/for-all [c gen-case]
-     (let [{:keys [got want late would-wait first-held second-held mem min-mb waited-for stale]} (run-case c)
+     (let [{:keys [got want late first-held second-held mem min-mb waited-for stale]} (run-case c)
            one-running (not= first-held second-held)]
        (props/reached! :alone (and (not first-held) (not second-held) (= 1 got)))
        (props/reached! :beside-first (and first-held (= 2 got) (not late)))
@@ -167,8 +166,6 @@
        (props/reached! :both-slots-full (and first-held second-held (= :timeout got)))
        (props/reached! :stale-holder-file-beside-a-waiter (and stale waited-for (not= first-held second-held)))
        (and (= want got)
-             ;; would-wait? foretells it: only a command that got a lane at once did not wait.
-             (= would-wait (or late (= :timeout want)))
              ;; A waiter names who runs, in every busy lane, and nobody else.
             (or (nil? waited-for)
                 (= waited-for (str/join " and " (cond-> [] first-held (conj "P1: pre since 00:00:00, pid 1")
@@ -532,6 +529,99 @@
      :full 200
      :fast 60
      :reach #{:built-outside :kept-whole :evaluation-failed :build-failed}
+     :explain (fn [_] (dissoc @failures :at)))))
+
+(def ^:private gen-test-line
+  "A shell line that runs tests: :line, the :targets and :config it asks for, and
+  whether it is :portable?, so guix-builder can run it too. What keeps a line here
+  is a second command, an environment variable, or an option the builder's run
+  would lose."
+  (gen/let [targets (gen/vector-distinct (gen/elements ["//a/..." "//b:b_test" "//desktop/build/c/..."]) {:min-elements 1 :max-elements 3})
+            config (gen/elements ["fast" "verify"])
+            tool (gen/elements ["bazel" "bazel-runner" "monorepo-check"])
+            place (gen/elements ["" "desktop/bin/" "TMP/desktop/bin/"])
+            before (gen/elements ["" "timeout 60 " "cd . && " "cd '.' && timeout 60 "])
+            extra (gen/elements ["" " --test_output=errors" " --keep_going --test_output=errors"])
+            after (gen/elements ["" " 2>&1" " > log 2>&1" " 2>&1 | tail -n 5" " | tail -5"])
+            bound (gen/frequency [[3 (gen/return nil)] [1 (gen/elements [:env :then :option :other-verb])]])]
+    (let [check? (= "monorepo-check" tool)
+          option (when (= :option bound) (if check? " --local" " --nocache_test_results"))
+          verb (if (and (= :other-verb bound) (not check?)) "build" "test")]
+      {:line (str (when (= :env bound) "SEED=1 ") before place tool
+                  (if check? (when (= "verify" config) " --verify") (str " " verb " --config=" config extra))
+                  option " " (str/join " " targets) after (when (= :then bound) "; exit $?"))
+       :targets targets :config config
+       :portable? (or (nil? bound) (and check? (= :other-verb bound)))
+       :piped? (str/includes? after "|")})))
+
+(defn- builder-first-faults
+  "What went wrong when a test line ran with guix-builder tried first. The stub
+  tools note where they ran, for what and whether the laptop's slot was held then,
+  and exit as BUILDER and LAPTOP say. BUILDER :stopped is a run the person stops."
+  [{:keys [test builder laptop busy]}]
+  (let [{:keys [line targets config portable? piped?]} test
+        tmp (str (fs/create-temp-dir {:prefix "heavy-builder"}))
+        line (str/replace line "TMP" tmp)
+        file #(str (fs/path tmp %))
+        lock (file "heavy.lock")
+        there (heavy/builder-lock-file lock)
+        stub (fn [tool text]
+               (spit (file (str "desktop/bin/" tool)) (str "#!/usr/bin/env bash\n" text))
+               (fs/set-posix-file-permissions (file (str "desktop/bin/" tool)) "rwxr-xr-x"))
+        _ (fs/create-dirs (file "desktop/bin"))
+        _ (doseq [tool ["bazel" "bazel-runner" "monorepo-check"]]
+            (stub tool (str "place=laptop config=fast targets=\n"
+                            "for a; do case $a in --builder) place=builder ;; --verify|--config=verify) config=verify ;; //*) targets=\"$targets $a\" ;; esac; done\n"
+                            "slot=held; flock -n " lock " true && slot=free\n"
+                            "echo \"$place $slot $config$targets\" >> " (file "ran") "\n"
+                            "[ $place = laptop ] && exit " laptop "\n"
+                            (if (= :stopped builder) "exec sleep 600\n" (str "exit " builder "\n")))))
+        _ (stub "jj" (str "echo " tmp "\n"))
+        _ (spit (file "ran") "")
+        others (when busy (hold! there))
+        proc (p/process {:out :discard :err (fs/file tmp "err") :dir tmp
+                         :extra-env {"OBS_DIR" (file "obs") "PATH" (str (file "desktop/bin") ":" (System/getenv "PATH"))}}
+                        "bash" "-c" (heavy/command line :dir tmp :lock lock :who "W1" :requests (file "none")))
+        ran #(mapv (fn [l] (str/split l #" " 3)) (fs/read-all-lines (file "ran")))]
+    (try
+      (let [tried? (and portable? (not busy))
+            stopped? (and tried? (= :stopped builder))
+            _ (when (and stopped? (patiently #(seq (ran)))) (heavy/stop! there (:id (first (heavy/running there)))))
+            exit (exit-of proc)
+            asks (str config " " (str/join " " targets))
+            here (if piped? 0 laptop)
+            want (cond stopped? {:exit 75 :ran [["builder" "free" asks]]}
+                       (and tried? (= 0 builder)) {:exit 0 :ran [["builder" "free" asks]]}
+                       tried? {:exit here :ran [["builder" "free" asks] ["laptop" "held" asks]]}
+                       :else {:exit here :ran [["laptop" "held" asks]]})
+            got {:exit exit :ran (ran)}]
+        (props/reached! :passed-there (and tried? (= 0 builder)))
+        (props/reached! :failed-there-passed-here (and tried? (not stopped?) (not= 0 builder) (= 0 laptop)))
+        (props/reached! :failed-in-both (and tried? (not stopped?) (not= 0 builder) (not= 0 here)))
+        (props/reached! :builder-busy (and portable? busy))
+        (props/reached! :only-here (not portable?))
+        (props/reached! :stopped-there stopped?)
+        (cond-> []
+          (not= want got) (conj {:line line :want want :got got})
+          (heavy/ended-waiting? (slurp (file "err"))) (conj {:line line :read-as-waiting (slurp (file "err"))})))
+      (finally
+        (p/destroy-tree proc)
+        @proc
+        (some-> others release!)
+        (fs/delete-tree tmp)))))
+
+(deftest property-tests-run-on-the-builder-first-and-here-when-it-is-busy-or-does-not-pass-them
+  (let [failures (atom {})]
+    (props/check
+     "heavy builder first" 80
+     (prop/for-all [c (gen/hash-map :test gen-test-line
+                                    :builder (gen/frequency [[3 (gen/return 0)] [3 (gen/elements [1 3 75 124])] [1 (gen/return :stopped)]])
+                                    :laptop (gen/elements [0 1])
+                                    :busy (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]]))]
+       (fault-free? failures #(builder-first-faults c)))
+     :full 200
+     :fast 80
+     :reach #{:passed-there :failed-there-passed-here :failed-in-both :builder-busy :only-here :stopped-there}
      :explain (fn [_] (dissoc @failures :at)))))
 
 (def ^:private self-check

@@ -23,7 +23,9 @@
   gets it with a live waiter ahead gives it back.
 
   The laptop's queue is one of the places a heavy command runs; the builder's
-  is the same machinery over another lock (places)."
+  is the same machinery over another lock (places). A Bazel test or
+  monorepo-check tries guix-builder first and joins the laptop's queue only when
+  the builder is busy or did not pass it (builder-first)."
   (:require [babashka.fs :as fs]
             [varv.sysenv :as sysenv]
             [clojure.string :as str]))
@@ -75,18 +77,28 @@
   "The line on stderr when a heavy command that waited starts."
   "varv: got the heavy-job slot")
 
+(def ^:private fallback-line
+  "How the line on stderr starts when guix-builder did not pass a command and
+  the laptop runs it."
+  "varv: no pass from guix-builder")
+
 (defn ended-waiting?
   "Whether ERR, all a heavy command wrote to stderr before it ended, shows it
   still waiting for the slot."
   [err]
   (let [err (str err)]
     (when-let [waited (str/last-index-of err waiting-line)]
-      (nil? (str/index-of err started-line waited)))))
+      (not-any? #(str/index-of err % waited) [started-line fallback-line]))))
 
 (def timeout-exit
   "The exit status of a command that timed out waiting or that the person
   cancelled, EX_TEMPFAIL."
   75)
+
+(def ^:private stopped-exit
+  "What wrap exits with when the person stopped a command on guix-builder, so
+  builder-first can tell it from a builder with no room and not start it here."
+  130)
 
 (def light-held-var "VARV_LIGHT_SLOT")
 
@@ -596,7 +608,7 @@
 (defn hold-history
   "The durations in ms of the last N heavy-slot holds, oldest first, from the
   heavy.hold spans at the end of obs's spans file in DIR. Holds of the
-  screenshot slot do not count."
+  screenshot slot and of the builder's queue do not count."
   ([] (hold-history (obs-dir) 60))
   ([dir n]
    (let [f (fs/file dir "spans.jsonl")]
@@ -609,7 +621,7 @@
            (.seek r from)
            (.readFully r buf)
            (->> (str/split-lines (String. buf "UTF-8"))
-                (filter #(and (str/includes? % "\"name\":\"heavy.hold\"") (not (str/includes? % "\"slot\":\"light\""))))
+                (filter #(and (str/includes? % "\"name\":\"heavy.hold\"") (not (re-find #"\"slot\":\"(light|builder)\"" %))))
                 (keep #(some-> (re-find #"\"ms\":(\d+)" %) second parse-long))
                 (take-last n)
                 vec)))))))
@@ -652,20 +664,6 @@
     "expected wait unknown: no hold history yet"
     (str "expected wait about " (dur (:ms e)) (when (:overrun e) " or more")
          " (mean hold " (dur (:mean e)) " over the last " (:holds e) " holds)")))
-
-(defn would-wait?
-  "Whether a heavy command for LOCK would have to wait now rather than start:
-  another waits already, or no lane admits it (wrap's rule, over the same
-  MEMINFO and SECOND-MIN-MB)."
-  [lock & {:keys [meminfo second-min-mb]}]
-  (let [free? #(nil? (:holder (queue-now %)))
-        first? (free? lock)
-        second? (free? (second-lock-file lock))
-        kb (some->> (try (String. (fs/read-all-bytes (or meminfo "/proc/meminfo"))) (catch Exception _ nil))
-                    (re-find #"(?m)^MemAvailable:\s+(\d+)") second parse-long)
-        roomy? (boolean (and kb (>= kb (* 1024 (or second-min-mb (varv.heavy/second-min-mb))))))]
-    (or (boolean (seq (heavy-waiters lock)))
-        (not (or (and first? second?) (and roomy? (or first? second?)))))))
 
 (defn wait-note
   "What a command about to wait for LOCK's slot should know: who holds it and
@@ -712,8 +710,12 @@
   screenshots. A wait records an obs span heavy.wait (ok, timeout or cancelled,
   with the holders of the busy lanes) and the hold one heavy.hold (with CMD's
   exit, whether it ran capped and which lane, 1 or 2), each with its slot, so
-  obs trace --name heavy shows the queue."
-  [cmd & {:keys [who timeout-s job? lock requests kind note meminfo second-min-mb est-s]}]
+  obs trace --name heavy shows the queue.
+
+  BUILDER? says that LOCK is guix-builder's (builder-lock-file). It runs one
+  check at a time, whatever memory the laptop has, its spans' slot is builder,
+  and a command the person stops exits with stopped-exit."
+  [cmd & {:keys [who timeout-s job? lock requests kind note meminfo second-min-mb est-s builder?]}]
   (let [kind (or kind :heavy)
         light? (= :light kind)
         timeout-s (or timeout-s (default-timeout-s :job? (or job? (not (str/blank? (sysenv/getenv "VARV_JOB"))))))
@@ -726,9 +728,9 @@
         waiters (waiters-dir lock)
         requests (or requests (requests-dir))
         who (or who (varv.heavy/who))
-        min-kb (* 1024 (long (or second-min-mb (varv.heavy/second-min-mb))))
+        min-kb (if builder? Long/MAX_VALUE (* 1024 (long (or second-min-mb (varv.heavy/second-min-mb)))))
         slot-name (if light? "screenshot slot" "heavy-job slot")
-        attrs (str "\"who\":" (json-str who) ",\"cmd\":" (json-str (label cmd)) ",\"slot\":" (json-str (name kind)) ",\"est_s\":" est-s)]
+        attrs (str "\"who\":" (json-str who) ",\"cmd\":" (json-str (label cmd)) ",\"slot\":" (json-str (if builder? "builder" (name kind))) ",\"est_s\":" est-s)]
     (str (span-fn (obs-dir))
          "mkdir -p " (q (str (fs/parent lock))) "\n"
          "exec 9>>" (q lock) "\n"
@@ -800,7 +802,9 @@
          "if ! take; then\n  waited=1\n"
          "  held_by=$(runs)\n"
          "  echo \"" (if light? (str "varv: waiting for the " slot-name) waiting-line) " held by ${held_by:-another process}; "
-         (if light? "one screenshot runs at a time" (str "a second heavy command runs only while " (quot min-kb 1024) " MB is available"))
+         (cond light? "one screenshot runs at a time"
+               builder? "guix-builder runs one check at a time"
+               :else (str "a second heavy command runs only while " (quot min-kb 1024) " MB is available"))
          " (timeout " timeout-s " s)\" >&2\n"
          (when note (str "  echo " (q note) " >&2\n"))
          "  deadline=$((SECONDS + " timeout-s "))\n"
@@ -849,7 +853,7 @@
          (when-not light? "( [ -e \"$stopped\" ] || exec ") (when soak? "nice -n 15 ") "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&- )") "\n"
          "rc=$?\n"
          (when-not light?
-           (str "if [ -e \"$stopped\" ]; then rm -f \"$stopped\"; rc=" timeout-exit "; echo " (q (str cancelled-line ": stopped while running, by the person. Do not run it again unless they ask.")) " >&2; fi\n"))
+           (str "if [ -e \"$stopped\" ]; then rm -f \"$stopped\"; rc=" (if builder? stopped-exit timeout-exit) "; echo " (q (str cancelled-line ": stopped while running, by the person. Do not run it again unless they ask.")) " >&2; fi\n"))
          "span heavy.hold \"$started\" \"$([ $rc = 0 ] && echo ok || echo error)\" " (q (str "{" attrs ",\"exit\":")) "$rc" (q ",\"capped\":") "$capped" (q ",\"lane\":") "$lane" (q "}") "\n"
          "exit $rc\n")))
 
@@ -983,13 +987,63 @@
           (build-outside-slot cmd (apply wrap (str "# " (label cmd) "\neval \"$VARV_GUIX_EVAL\"") wrap-opts))
           (apply wrap cmd wrap-opts))))))
 
+(def ^:private builder-cmd-re
+  "A command line that is one Bazel test or monorepo-check and nothing else, but
+  for a cd or timeout before it and a redirect or tail after it. Groups: what
+  comes before, the tool's directory, the tool, its arguments, what comes after."
+  (let [word "(?:[\\w@:/.=+,-]+|'[^']*')"]
+    (re-pattern (str "\\s*((?:cd " word " && )?(?:timeout \\d+ )?)([\\w./-]*/)?(bazel-runner|bazel|monorepo-check)"
+                     "((?: +" word ")*)"
+                     "((?: *> *[\\w./-]+)?(?: +2>&1)?(?: *\\| *tail(?: +-?\\w+)*)?)\\s*"))))
+
+(defn on-builder
+  "The command that tries shell command CMD's tests on guix-builder, or nil when
+  only the laptop can run it: monorepo-check --builder for a plain monorepo-check
+  or bazel test. That fails when the builder leaves out a test the laptop runs. A bazel flag it cannot pass on, --local or an
+  environment variable set in front keeps CMD here."
+  [cmd]
+  (when-let [[_ before dir tool args after] (re-matches builder-cmd-re (str cmd))]
+    (let [words (remove str/blank? (re-seq #"'[^']*'|\S+" args))
+          args (if (= "monorepo-check" tool)
+                 (when-not (some #{"--builder" "--local" "--no-runner" "--dry-run" "--help" "-h"} words) words)
+                 (let [[sub & more] (remove #{"--"} words)
+                       {targets true flags false} (group-by #(str/starts-with? % "//") more)
+                       tier (remove #{"--test_output=errors" "--keep_going"} flags)]
+                   (when (and (= "test" sub) (seq targets))
+                     (case (vec tier)
+                       ["--config=fast"] targets
+                       ["--config=verify"] (cons "--verify" targets)
+                       nil))))]
+      (when args
+        (str before (or dir "\"$(jj root)\"/desktop/bin/") "monorepo-check --builder"
+             (str/join (map #(str " " %) args)) after)))))
+
+(defn builder-first
+  "LOCAL, the script that runs heavy command CMD on the laptop, preceded by a try
+  on guix-builder when on-builder knows how. The try holds no laptop slot and
+  waits for nobody: when the builder is busy or away, LOCAL runs at once. Only a
+  pass there is final, since a test can fail there and pass here (Neoverse N1,
+  4 KB pages, two CPUs); LOCAL then finds the rest of the results in the shared
+  cache. The try ends after LIMIT-S seconds. OPTS are wrap's."
+  [cmd local & {:keys [lock limit-s] :or {limit-s 1800} :as opts}]
+  (if-let [remote (on-builder cmd)]
+    (let [tried (apply wrap (str "timeout " limit-s " bash -o pipefail -c " (q remote))
+                       (mapcat identity (assoc (select-keys opts [:who :requests :est-s])
+                                               :lock (builder-lock-file (or lock (lock-file))) :timeout-s 0 :builder? true)))]
+      (str "bash -c " (q tried) "\nrc=$?\n"
+           "case $rc in 0) exit 0 ;; " stopped-exit ") exit " timeout-exit " ;; esac\n"
+           "echo \"" fallback-line " (exit $rc), so the laptop runs it\" >&2\n"
+           local))
+    local))
+
 (defn command
   "CMD as it should run: wrapped in the slot slot-kind names, unless this
   process already holds the heavy slot or, for a screenshot, the screenshot
   slot. For `guix shell ... -- <heavy>`, wraps only `<heavy>` so Guix profile
   resolution and offloaded builds do not hold the local heavy slot. The wait
   note is read now, so it shows the queue CMD joins. With HEAVY true, CMD takes
-  the heavy slot whatever its words say."
+  the heavy slot whatever its words say. guix-builder gets the first try at a
+  command it can run (builder-first)."
   [cmd & {:keys [heavy] :as opts}]
   (let [dir (:dir opts)
         opts (dissoc opts :heavy)
@@ -997,7 +1051,8 @@
         held (or (held?) (and (= :light kind) (some? (sysenv/getenv light-held-var))))]
     (if (or (nil? kind) held)
       cmd
-      (apply wrap-command cmd kind (mapcat identity (assoc opts :whole? heavy))))))
+      (cond->> (apply wrap-command cmd kind (mapcat identity (assoc opts :whole? heavy)))
+        (= :heavy kind) (#(apply builder-first cmd % (mapcat identity opts)))))))
 
 (defn reexec-held!
   "Unless this process already holds the slot, replace it with ARGV run in the

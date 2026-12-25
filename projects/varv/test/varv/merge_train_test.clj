@@ -50,65 +50,65 @@
   @proc)
 
 (defn- run-merge-case
-  "Run a merge check that exits LAPTOP here and BUILDER on the builder (nil: no
-  builder command), over real locks. The laptop's slots, held when FULL, free up
-  once the check waits for them. Returns {:ok? :ran}, RAN the places in order."
+  "Run a merge check that exits LAPTOP here and BUILDER on the builder, over real
+  locks. The laptop's slots, held when FULL, free up once the check waits for
+  them. Returns {:ok? :ran}, RAN the places in order."
   [{:keys [full busy laptop builder]}]
   (let [tmp (str (fs/create-temp-dir {:prefix "mt-builder"}))
         lock (str (fs/path tmp "heavy.lock"))
         ran (str (fs/path tmp "ran"))
-        script (fn [place exit] (str "echo " place " >> " ran "; exit " exit))
-        lanes (fn [l] [l (heavy/second-lock-file l)])]
+        check (str (fs/path (fs/create-dirs (fs/path tmp "desktop/bin")) "monorepo-check"))]
     (try
-      ;; Its name makes the laptop's command a heavy one.
-      (spit (str (fs/path tmp "check.sh")) (script "laptop" laptop))
+      (spit check (str "#!/bin/sh\n[ \"$1\" = --builder ] && { echo builder >> " ran "; exit " builder "; }\n"
+                       "echo laptop >> " ran "; exit " laptop "\n"))
+      (fs/set-posix-file-permissions check "rwxr-xr-x")
       (spit ran "")
-      (let [held (when full (mapv hold! (lanes lock)))
-            others (when busy (mapv hold! (lanes (heavy/builder-lock-file lock))))
-            r (future (mt/run-merge-check! tmp {:cmd "bash ./check.sh" :lock lock
-                                                :builder (when builder (script "builder" builder))}))]
+      (let [held (when full (mapv hold! [lock (heavy/second-lock-file lock)]))
+            others (when busy (hold! (heavy/builder-lock-file lock)))
+            r (future (mt/run-merge-check! tmp "desktop/bin/monorepo-check" :lock lock))]
         (loop [n 0]
           (when-not (or (hermetic/wait-for #(or (realized? r) (seq (heavy/heavy-waiters lock)))) (= n 15))
             (recur (inc n))))
         (run! release! held)
         (let [ok? (:ok? (deref r 60000 {:ok? :hung}))]
-          (run! release! others)
+          (some-> others release!)
           {:ok? ok? :ran (mapv keyword (str/split-lines (str/trim (slurp ran))))}))
       (finally (fs/delete-tree tmp)))))
 
 (def ^:private gen-merge-case
   "Any case, or one aimed at each reach claim in turn, so 40 trials meet them
-  all. A builder exits 1 for a failed check, 75 for no room, 124 when timeout
-  killed it, and nil is a policy that names no builder command."
-  (let [failing (gen/elements [1 75 124])
+  all. A builder exits 1 when it is away, 3 for a failed test, 75 for no room and
+  124 when timeout killed it."
+  (let [failing (gen/elements [1 3 75 124])
         any {:full gen/boolean :busy gen/boolean :laptop (gen/elements [0 1])
-             :builder (gen/one-of [(gen/return 0) failing (gen/return nil)])}
+             :builder (gen/one-of [(gen/return 0) failing])}
         aim (fn [m] (apply gen/hash-map (mapcat identity (merge any m))))
         [yes no pass fail] (map gen/return [true false 0 1])]
     (gen/one-of [(aim {})
                  (aim {:full yes :busy no :builder pass})
-                 (aim {:full yes :busy no :builder failing :laptop pass})
-                 (aim {:full yes :busy no :builder failing :laptop fail})
-                 (aim {:full yes :busy yes :builder pass})
-                 (aim {:full no :builder pass})])))
+                 (aim {:busy no :builder failing :laptop pass})
+                 (aim {:busy no :builder failing :laptop fail})
+                 (aim {:busy yes :builder pass})
+                 (aim {:full no :busy no :builder pass})])))
 
-(deftest property-the-builder-runs-the-merge-check-only-past-a-full-laptop-and-never-fails-it
+(deftest property-the-builder-runs-the-merge-check-first-and-never-fails-it
   (props/check
    "merge check on the builder" 40
    (prop/for-all [c gen-merge-case]
      (let [{:keys [full busy laptop builder]} c
            {:keys [ok? ran]} (run-merge-case c)]
-       (props/reached! :passed-on-builder (= [:builder] ran))
+       (props/reached! :passed-on-builder-past-a-full-laptop (and full (= [:builder] ran)))
+       (props/reached! :passed-on-builder-with-the-laptop-free (and (not full) (= [:builder] ran)))
        (props/reached! :laptop-overruled-builder (and (= [:builder :laptop] ran) ok?))
        (props/reached! :failed-on-both (and (= [:builder :laptop] ran) (not ok?)))
-       (props/reached! :builder-queue-busy (and full busy builder (= [:laptop] ran)))
-       (props/reached! :laptop-free (and (not full) builder (= [:laptop] ran)))
-       (and (= ran (cond (or (not full) busy (nil? builder)) [:laptop]
+       (props/reached! :builder-queue-busy (and busy (= [:laptop] ran)))
+       (and (= ran (cond busy [:laptop]
                          (zero? builder) [:builder]
                          :else [:builder :laptop]))
             (= ok? (or (= [:builder] ran) (zero? laptop))))))
    :fast 40
-   :reach #{:passed-on-builder :laptop-overruled-builder :failed-on-both :builder-queue-busy :laptop-free}
+   :reach #{:passed-on-builder-past-a-full-laptop :passed-on-builder-with-the-laptop-free :laptop-overruled-builder
+            :failed-on-both :builder-queue-busy}
    :explain run-merge-case))
 
 (defn- jj! [dir & args]
