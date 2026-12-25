@@ -67,6 +67,8 @@ const DaemonConfig = struct {
     webauthn_rp_id: []const u8 = "asahi-guix.tailbf68ad.ts.net",
     webauthn_origin: []const u8 = "https://asahi-guix.tailbf68ad.ts.net:8446",
     passkey_path: [:0]const u8 = "/var/lib/touchid/passkey",
+    /// Hex Ed25519 key the agents gateway's phones sign approvals with; none set: no such route.
+    approval_key_path: ?[:0]const u8 = null,
     timeout_ms: u64 = 15000,
     boot_pw_cleared: bool = false,
     /// linux-pam's unix_chkpwd and the account it checks; `biogate rearm` is refused without both.
@@ -317,6 +319,32 @@ fn loadPasskeyFile(path: [*:0]const u8) ?webauthn.PasskeyRecord {
     const n = linux.read(fd, &buf, buf.len);
     if (!cap.ok(n) or n == 0) return null;
     return webauthn.parsePasskey(buf[0..n]) catch null;
+}
+
+fn loadApprovalKey(path: [*:0]const u8) ?[32]u8 {
+    const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (!cap.ok(rc)) return null;
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    var buf: [80]u8 = undefined;
+    const n = linux.read(fd, &buf, buf.len);
+    if (!cap.ok(n)) return null;
+    var key: [32]u8 = undefined;
+    _ = std.fmt.hexToBytes(&key, std.mem.trim(u8, buf[0..n], " \r\n")) catch return null;
+    return key;
+}
+
+/// What the phone signs, as agents-gw's bridges/biogate.zig lays it out: each field behind its length.
+fn approvalBytes(out: []u8, id: []const u8, nonce: []const u8, host: []const u8, command: []const u8) ?[]u8 {
+    const fields = [_][]const u8{ "agents-biogate-v1", "approve", id, nonce, host, command };
+    var at: usize = 0;
+    for (fields) |f| {
+        if (at + 4 + f.len > out.len) return null;
+        std.mem.writeInt(u32, out[at..][0..4], @intCast(f.len), .little);
+        @memcpy(out[at + 4 ..][0..f.len], f);
+        at += 4 + f.len;
+    }
+    return out[0..at];
 }
 
 fn savePasskeyFile(path: []const u8, rec: *const webauthn.PasskeyRecord) !void {
@@ -1140,6 +1168,55 @@ const Daemon = struct {
                 sendHttp(fd, "200 OK", "application/json", "{\"ok\":true}\n");
                 return;
             }
+            if (std.mem.startsWith(u8, target, "/api/approve-signed/")) {
+                const key_path = self.cfg.approval_key_path orelse {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "no approval key pinned\n");
+                    return;
+                };
+                const key = loadApprovalKey(key_path) orelse {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "no approval key pinned\n");
+                    return;
+                };
+                const want_id = std.fmt.parseInt(u64, target["/api/approve-signed/".len..], 10) catch 0;
+                if (!self.pending.active or self.pending.verdict != .waiting or want_id != self.pending.req_id) {
+                    sendHttp(fd, "404 Not Found", "text/plain", "no such pending request\n");
+                    return;
+                }
+                if (!self.pending.action.allowsPhoneWebAuthn()) {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "this action needs Touch ID on the laptop\n");
+                    return;
+                }
+                const sig_hex = webauthn.extractJsonString(body, "signature") orelse "";
+                var sig: [64]u8 = undefined;
+                if (sig_hex.len != 128) {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "bad signature\n");
+                    return;
+                }
+                _ = std.fmt.hexToBytes(&sig, sig_hex) catch {
+                    sendHttp(fd, "400 Bad Request", "text/plain", "bad signature\n");
+                    return;
+                };
+                var id_buf: [24]u8 = undefined;
+                const id_str = std.fmt.bufPrint(&id_buf, "{d}", .{self.pending.req_id}) catch return;
+                var chal_b64: [64]u8 = undefined;
+                const nonce = webauthn.base64UrlNoPadEncode(&self.pending.challenge, &chal_b64);
+                const host = std.mem.sliceTo(&std.posix.uname().nodename, 0);
+                var msg_buf: [512]u8 = undefined;
+                const msg = approvalBytes(&msg_buf, id_str, nonce, host, self.pending.summary()) orelse return;
+                const pk = cap.Ed25519.PublicKey.fromBytes(key) catch {
+                    sendHttp(fd, "403 Forbidden", "text/plain", "bad approval key\n");
+                    return;
+                };
+                cap.Ed25519.Signature.fromBytes(sig).verify(msg, pk) catch {
+                    logMsg("approval signature rejected for req {d}", .{self.pending.req_id});
+                    sendHttp(fd, "403 Forbidden", "text/plain", "signature does not match\n");
+                    return;
+                };
+                self.pending.verdict = .webauthn_ok;
+                logMsg("phone-signed approval verified for req {d}", .{self.pending.req_id});
+                sendHttp(fd, "200 OK", "application/json", "{\"ok\":true}\n");
+                return;
+            }
             if (std.mem.startsWith(u8, target, "/api/deny/")) {
                 if (self.pending.active) {
                     const id_s = target["/api/deny/".len..];
@@ -1234,6 +1311,8 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
             cfg.webauthn_origin = v;
         } else if (std.mem.eql(u8, a, "--passkey-path")) {
             cfg.passkey_path = v;
+        } else if (std.mem.eql(u8, a, "--approval-key")) {
+            cfg.approval_key_path = v;
         } else if (std.mem.eql(u8, a, "--timeout-ms")) {
             cfg.timeout_ms = try std.fmt.parseInt(u64, v, 10);
         } else if (std.mem.eql(u8, a, "--sao-exe")) {

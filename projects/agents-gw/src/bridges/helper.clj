@@ -274,9 +274,12 @@
 (def ^:private biogate (or (System/getenv "AGENTS_GW_BIOGATE") "http://127.0.0.1:8444"))
 (def ^:private biogate-ms 15000)
 
-(defn- http [method path]
+(defn- http [method path & [body]]
   (let [c ^HttpURLConnection (.openConnection (.toURL (URI. (str biogate path))))]
     (doto c (.setRequestMethod method) (.setConnectTimeout 500) (.setReadTimeout 1000))
+    (when body
+      (.setDoOutput c true)
+      (with-open [o (.getOutputStream c)] (.write o (.getBytes ^String (json/generate-string body) "UTF-8"))))
     (when (= 200 (.getResponseCode c))
       (with-open [in (.getInputStream c)] (json/parse-string (slurp in) true)))))
 
@@ -291,10 +294,12 @@
       (recur (or id shown)))))
 
 (defn- biogate-answer!
-  "The gateway has checked the phone's signature before this."
-  [{:keys [id approve]}]
+  "The gateway has checked the phone's signature before this; biogate checks it again against its pinned key."
+  [{:keys [id approve signature]}]
   (part #"\d+" id)
-  (cond approve (refuse! "Biogate takes an approval only from its passkey page or Touch ID")
+  (cond approve (if (http "POST" (str "/api/approve-signed/" id) {:signature signature})
+                  {:ok true}
+                  (refuse! "Biogate did not accept the approval"))
         (http "POST" (str "/api/deny/" id)) {:ok true}
         :else (refuse! "That request is over")))
 

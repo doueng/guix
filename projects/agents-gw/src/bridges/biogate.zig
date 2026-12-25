@@ -84,7 +84,7 @@ pub const Challenges = struct {
             defer gpa.free(signed);
             if (!verify(&k, &sig, signed)) return error.Unsigned;
         }
-        const out = try std.json.Stringify.valueAlloc(gpa, .{ .id = a.id, .approve = a.approve }, .{});
+        const out = try std.json.Stringify.valueAlloc(gpa, .{ .id = a.id, .approve = a.approve, .signature = a.signature }, .{});
         c.drop(gpa, at);
         return out;
     }
