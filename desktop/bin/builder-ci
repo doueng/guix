@@ -258,6 +258,10 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                       (apply p/shell {:dir work} args))))
                 (spit log (str "=== builder-ci " short " (" cfg " " (str/join " " tgts) ") started " started " ===\n"))
                 ;; --norc: under sshd, bash -c sources the system bashrc, which resets PATH.
+                ;; A warm server keeps the mount namespace it was started in (another run's
+                ;; private /tmp, or the host's for a merge check), and its sandboxes then fail
+                ;; mounting _hermetic_tmp (v149). Start every run with a server of our own.
+                (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown")
                 (let [bazel-args (in-private-tmp tmp-dir
                                                  (into [bazel-bin "test" (str "--config=builder-" cfg)] tgts))
                       rc (try
