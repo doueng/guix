@@ -50,6 +50,17 @@
            (and d (or (= (real d) varv)
                       (= d (str home "/guix/projects/varv")))))
          (dir-of "varv"))
-  (check "the policy's guix project is this repo's main checkout" (fs/directory? (repo-of "guix"))))
+  (check "the policy's guix project is this repo's main checkout" (fs/directory? (repo-of "guix")))
+  (let [missing (->> (fs/list-dir (str repo "/projects"))
+                     (filter fs/directory?)
+                     (map #(str (fs/file-name %)))
+                     sort
+                     (remove (fn [name]
+                               (let [p (get-in policy [:projects name])]
+                                 (and (= (some-> (:repo p) (str/replace-first #"^~" home)) (str home "/guix"))
+                                      (= (:subdir p) (str "projects/" name)))))))]
+    (check "every monorepo projects/<name> is in policy.edn pointing at ~/guix"
+           (empty? missing)
+           (str/join ", " missing))))
 
 (System/exit (if (zero? @failures) 0 1))

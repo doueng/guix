@@ -246,19 +246,44 @@
   (let [p (str path)]
     (if (str/starts-with? p "~/") (str (fs/path (fs/home) (subs p 2))) p)))
 
+(defn- listed-projects
+  "Policy :projects with ~ expanded in :repo."
+  [c]
+  (into {} (for [[n p] (:projects (policy c))] [(name n) (update p :repo expand-home)])))
+
+(defn- retired-standalone-map
+  "Map of normalized legacy standalone repo path -> [project-name project-entry]
+  for listed monorepo projects (those with :subdir), e.g.
+  \"/home/engstrand/projects/segel\" -> [\"segel\" {:repo \"/home/engstrand/guix\" :subdir \"projects/segel\" ...}].
+  Computed as (fs/path (fs/parent (:repo p)) (:subdir p)) so it works for both
+  ~/guix -> ~/projects/<name> and temp-dir test layouts."
+  [listed]
+  (into {}
+        (for [[n p] listed
+              :when (and (:subdir p) (:repo p))
+              :let [current (str (fs/normalize (:repo p)))
+                    parent (fs/parent current)]
+              :when parent
+              :let [legacy (str (fs/normalize (fs/path parent (:subdir p))))]
+              :when (not= legacy current)]
+          [legacy [n p]])))
+
 (defn projects
   "The repositories Workers can start in, by name: policy :projects, with ~
   expanded, then every other repository a Worker has used and that still
   exists, named after its folder, with that Worker's check. A listed project
-  wins over a used one. A used repository that was moved or removed drops out,
-  so its old name cannot bring back an empty repository at its old path."
+  wins over a used one. A used repository that was moved, retired into the
+  monorepo, or removed drops out, so its old name cannot bring back an empty
+  or stale standalone repository at its old path."
   [c]
-  (let [listed (into {} (for [[n p] (:projects (policy c))] [(name n) (update p :repo expand-home)]))
+  (let [listed (listed-projects c)
+        retired (retired-standalone-map listed)
         listed-repos (set (map (comp str fs/normalize :repo) (vals listed)))
         used (->> (vals (:workers @(:state c)))
                   (filter #(some-> (:repo %) fs/exists?))
                   (sort-by (comp model/id-order :id))
-                  (remove #(listed-repos (str (fs/normalize (:repo %)))))
+                  (remove #(let [r (str (fs/normalize (:repo %)))]
+                             (or (listed-repos r) (contains? retired r))))
                   (map (fn [w] [(str (fs/file-name (:repo w))) {:repo (:repo w) :check (:check w) :used true}]))
                   (into {}))]
     (merge used listed)))
@@ -277,20 +302,38 @@
   "ARGS of start-worker! with what they leave out filled in, so a thread and a
   brief are enough to continue a thread. :project names a project, which brings
   its :repo and :check; an unknown name is refused with the known ones. Without
-  one, the thread's last Worker brings its :repo, :check and :bench. Its
-  :workflow is the default either way. A :repo that is a known project's
-  brings that project's :check. What ARGS name always wins. A last Worker's
-  repo that no longer exists is refused rather than made anew, so a moved
-  project is named again instead of returning empty at its old path."
+  one, the thread's last Worker brings its :repo, :check and :bench — unless that
+  Worker's repo has since been retired into the monorepo in policy :projects, in
+  which case it migrates automatically to the listed monorepo project. An
+  explicit :repo pointing at a retired standalone checkout is refused. A :repo
+  that is a known project's brings that project's :check. What ARGS name always
+  wins. A last Worker's repo that no longer exists is refused rather than made
+  anew, so a moved project is named again instead of returning empty at its old
+  path."
   [c {:keys [thread project] :as args}]
-  (let [all (projects c)
+  (let [listed (listed-projects c)
+        retired (retired-standalone-map listed)
+        all (projects c)
         last-w (->> (vals (:workers @(:state c))) (filter #(= thread (:thread %))) (sort-by (comp model/id-order :id)) last)
         p (when project
             (or (get all (name project))
                 (throw (ex-info (str "no project " (pr-str (name project)) "; known: " (str/join ", " (sort (keys all))))
                                 {:error :no-such-project :projects (vec (sort (keys all)))}))))
+        _ (when (and (not p) (:repo args))
+            (when-let [[pname lp] (get retired (str (fs/normalize (expand-home (:repo args)))))]
+              (throw (ex-info (str "repo " (:repo args) " moved into the monorepo; use :project " (pr-str pname)
+                                   " (" (:repo lp) ", subdir " (:subdir lp) ")")
+                              {:error :retired-repo :repo (:repo args) :project pname :target (:repo lp) :subdir (:subdir lp)}))))
+        migrated-last (when (and (not p) (not (:repo args)) last-w)
+                        (or (some-> (:repo last-w) expand-home fs/normalize str retired)
+                            (when-let [lp (some-> (:project last-w) listed)]
+                              (when (not= (str (fs/normalize (:repo lp)))
+                                          (some-> (:repo last-w) expand-home fs/normalize str))
+                                [(:project last-w) lp]))))
         from (cond p (cond-> (select-keys p [:repo :check :subdir])
                        project (assoc :project (name project)))
+                   migrated-last (let [[pname lp] migrated-last]
+                                   (assoc (select-keys lp [:repo :check :subdir]) :project pname))
                    (and last-w (or (nil? (:repo args)) (= (:repo args) (:repo last-w)))) (select-keys last-w [:repo :check :bench :subdir :project]))
         _ (when (and (not p) (not (:repo args)) (:repo from) (not (fs/exists? (:repo from))))
             (throw (ex-info (str "thread " thread "'s last repo " (:repo from) " is gone; name a :project or :repo")

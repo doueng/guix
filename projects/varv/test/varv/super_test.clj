@@ -680,6 +680,61 @@
       (is (not (fs/exists? other)) "continuing a thread does not bring its gone repository back empty")
       (finally (super/stop! c)))))
 
+(deftest retired-standalone-repo-migrates-followups-and-refuses-explicit
+  (let [root (str (fs/create-temp-dir {:prefix "varv-super-mono"}))
+        monorepo (str (fs/create-dirs (fs/path root "guix")))
+        legacy (str (fs/create-dirs (fs/path root "projects" "segel")))
+        dir (str (fs/create-temp-dir {:prefix "varv-super-m"}))
+        conversations (str (fs/create-temp-dir {:prefix "varv-super-mconv"}))
+        ws (str (fs/create-temp-dir {:prefix "varv-super-mws"}))
+        opened (atom [])
+        launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path ws (str (:thread w) "-" (:generation w))))))
+                :open! (fn [spec] (swap! opened conj spec) (str "buf-" (:conversation spec)))
+                :land! (fn [_] {:landed nil}) :retire! (constantly nil) :release! (constantly nil)
+                :wf-status (constantly :done)}
+        c1 (super/start! {:dir dir :conversations conversations :scan-ms 10
+                          :policy {:workers 4 :projects {"segel" {:repo legacy :check "./check.sh --fast"}}}
+                          :launch launch})]
+    (try
+      ;; Pre-migration Worker runs in legacy ~/projects/segel and files a follow-up.
+      (call dir {:command :thread! :args {:title "pre-migration"}})
+      (call dir {:command :start-worker! :args {:thread "T1" :workflow :change :brief "b" :project "segel"}})
+      (is (wait-for #(seq @opened)))
+      (let [token (:token (first @opened))]
+        (is (= "f1" (:ok (call dir {:token token :command :file-followup!
+                                    :args {:title "Post-migration follow-up" :why "w" :brief "b" :severity :medium}}))))
+        (let [fin (call dir {:token token :command :finish-worker! :args {:state-after :done :followups []}})]
+          (is (= "W1" (:ok fin)) (pr-str fin))))
+      (finally (super/stop! c1)))
+    ;; After monorepo migration, policy points "segel" at monorepo + subdir "projects/segel",
+    ;; while the old legacy checkout still exists on disk.
+    (let [c2 (super/start! {:dir dir :conversations conversations :scan-ms 10
+                            :policy {:workers 4
+                                     :projects {"segel" {:repo monorepo :subdir "projects/segel"
+                                                         :check "desktop/bin/bazel-runner test --config=fast //projects/segel/..."}}}
+                            :launch launch})]
+      (try
+        (is (= monorepo (get-in (:ok (call dir {:command :projects})) ["segel" :repo]))
+            "projects lists the monorepo, not the retired standalone checkout")
+        (call dir {:command :thread! :args {:title "explicit-legacy"}})
+        (is (= :retired-repo
+               (:error (call dir {:command :start-worker!
+                                  :args {:thread "T2" :workflow :change :brief "b" :repo legacy :check "true"}})))
+            "explicitly targeting a retired standalone checkout is refused")
+        ;; Accepting a follow-up from the pre-migration thread automatically migrates to the monorepo.
+        (let [resp (call dir {:command :accept-followups! :args {:ids ["f1"]}})
+              _ (is (:ok resp) (pr-str resp))
+              w2 (get-in @(:state c2) [:workers (:id (:ok resp))])]
+          (is (= [monorepo "desktop/bin/bazel-runner test --config=fast //projects/segel/..."]
+                 ((juxt :repo :check) w2))))
+        ;; Continuing the pre-migration thread also migrates to the monorepo.
+        (let [resp (call dir {:command :start-worker! :args {:thread "T1" :workflow :quick :brief "continue"}})
+              _ (is (:ok resp) (pr-str resp))
+              w3 (get-in @(:state c2) [:workers (:id (:ok resp))])]
+          (is (= [monorepo "desktop/bin/bazel-runner test --config=fast //projects/segel/..."]
+                 ((juxt :repo :check) w3))))
+        (finally (super/stop! c2))))))
+
 (deftest investigation-workflow-defaults-to-quick-model
   (with-workers {:workers 4 :quick-model "claude/claude-sonnet-5-5"
                  :worker-models ["claude/claude-sonnet-5-5" "claude/claude-fable-5-2"]}
