@@ -216,18 +216,18 @@
           [w h] [200 110]
           [wx wy] (:at (box-of "dev.engstrand.PopupE2eTerm"))
           [ew eh] (map #(Math/round (* (double scale) (inc %))) [w h])]
-      (until "slurp running" #(zero? (:exit (p/shell {:out :string :err :string :continue true} "pgrep" "-x" "slurp"))) :ms 10000)
-      (Thread/sleep 700)
+      (until "native region picker active" #(true? (ctl "(boolean (:region-picker @segel.main/ui-state))")) :ms 10000)
+      (Thread/sleep 200)
       (drag! ctl (+ wx 125) (+ wy 4) w h)
-      (until "the popup in segel (no popup: a segel without layer-shell surfaces leaves slurp waiting; build segel and set VARV_SEGEL)" popup-id :ms 20000)
+      (until "the popup in segel" popup-id :ms 20000)
       (shot-ready!)
       (until "the picture itself in the popup's window"
              #(let [ppm (str (fs/path root "popup.ppm"))
                     {[x y] :at [w h] :size} (box-of class)]
-                (and (zero? (:exit (deref (start! "grim" "-t" "ppm" "-g" (format "%d,%d %dx%d" x y w h) ppm) 10000 {:exit 1})))
+                (and (map? (ctl (pr-str (list 'segel.core/capture! ppm {:region {:x (long x) :y (long y) :w (long w) :h (long h)} :format :ppm}))))
                      (stripes-in? ppm))))
       (when evidence
-        (deref (start! "grim" (str (fs/path evidence "popup-with-shot.png"))) 10000 nil))
+        (ctl (pr-str (list 'segel.core/capture! (str (fs/path evidence "popup-with-shot.png"))))))
       (type-into! "what is in this picture")
       (type! [:ctrl \n])
       (until "[popup] with a picture in the Router's outbox" #(said "what is in this picture") :ms 10000)

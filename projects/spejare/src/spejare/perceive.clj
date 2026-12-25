@@ -1,13 +1,13 @@
 (ns spejare.perceive
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
-            [babashka.process :as process]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
             [spejare.local :as local]
             [spejare.ocr :as ocr]
-            [spejare.redact :as redact])
+            [spejare.redact :as redact]
+            [spejare.segel :as segel])
   (:import [java.net URI URISyntaxException]
            [java.nio.file Files]
            [java.security MessageDigest]
@@ -43,7 +43,7 @@
     {:provider :local :endpoint url
      :model (or (not-empty (get env "SPEJARE_LOCAL_VLM_MODEL")) "gemma-4-E2B-it")}))
 
-(declare grim)
+(declare capture)
 
 (defonce ^:private process-cache (atom []))
 
@@ -53,7 +53,7 @@
   [env]
   {:secrets (redact/env-secrets env)
    :cache process-cache
-   :photograph grim
+   :photograph capture
    :ocr (some-> (fs/which (or (not-empty (get env "SPEJARE_OCR_BIN")) "tesseract")
                           {:paths (fs/split-paths (get env "PATH" ""))})
                 str)
@@ -167,20 +167,21 @@
      :w (- (min ow (+ (:x f 0) (:w f ow))) x)
      :h (- (min oh (+ (:y f 0) (:h f oh))) y)}))
 
-(defn grim
-  "A PNG of REGION on the compositor OBS came from, as bytes, or nil. The
-  display comes from OBS so that a nested segel never photographs the desktop
-  the command was typed on."
-  [{:keys [display]} {:keys [x y w h]}]
-  (when display
+(defn capture
+  "A PNG of REGION on the compositor OBS came from, as bytes, or nil. Uses
+  segel's native (segel.core/capture! ...) over OBS's :socket so a nested segel
+  never photographs the desktop the command was typed on."
+  [{:keys [socket]} {:keys [x y w h]}]
+  (when socket
     (let [scale (min 1.0 (/ (double crop-width) (max 1 w)))
           dir (fs/create-temp-dir {:prefix "spejare-"})
           file (str (fs/path dir "crop.png"))]
       (try
-        (let [{:keys [exit]} (process/sh {:extra-env {"WAYLAND_DISPLAY" display}}
-                                         "grim" "-s" (str scale) "-g" (str x "," y " " w "x" h) file)]
-          (when (zero? exit) (Files/readAllBytes (fs/path file))))
-        (catch java.io.IOException _ nil)
+        (let [res (segel/capture! socket file {:region {:x (long x) :y (long y) :w (long w) :h (long h)}
+                                               :scale scale})]
+          (when (and (map? res) (:path res) (fs/exists? file))
+            (Files/readAllBytes (fs/path file))))
+        (catch Exception _ nil)
         (finally (fs/delete-tree dir))))))
 
 (defn- vlm-find [{:keys [endpoint provider] :as vlm} secrets prompt png region]

@@ -53,7 +53,7 @@
                      :x (long x) :y (long y) :w (long w) :h (long h)}))})
 
 (defn observe [socket secrets]
-  (observation secrets (ctl socket observe-form)))
+  (assoc (observation secrets (ctl socket observe-form)) :socket socket))
 
 (defn- call-if-there
   [socket name & args]
@@ -67,6 +67,12 @@
 
 (defn clear-annotations! [socket]
   (call-if-there socket 'segel.main/clear-annotations!))
+
+(defn capture!
+  "Synchronously capture a PNG of REGION (at optional :scale) to PATH via
+  segel's native framebuffer readback."
+  [socket path opts]
+  (call-if-there socket 'segel.core/capture! path opts))
 
 (defn arm-agent-seat!
   "Arms the agent seat with TOKEN, biogate's for :cua.live_control. The answer

@@ -9,7 +9,7 @@
    :window-tag :window-urgent :window-fullscreen-req :window-focus
    :bind-fire :hold-start :hold-end
    :leader-enter :leader-fire :leader-cancel
-   :overlay-key :ui-click :lid-toggle
+   :overlay-key :overlay-pointer :ui-click :lid-toggle
    :notification :notification-close :ipc-eval :emergency-reload
    :window-new :output-change :greetd :window-size])
 

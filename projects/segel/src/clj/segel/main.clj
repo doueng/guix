@@ -493,8 +493,9 @@
 
 (defn close-overlays! []
   (finish-ipc-reply! nil)
-  (swap! ui-state assoc :launcher nil :winhints nil :leader-panel nil :hud nil)
+  (swap! ui-state assoc :launcher nil :winhints nil :region-picker nil :leader-panel nil :hud nil)
   (core/set-overlay-grab! false)
+  (core/set-overlay-pointer-grab! false)
   (core/set-leader-active! nil)
   (sync-scene!))
 
@@ -535,9 +536,10 @@
                        :glass (boolean (:glass opts))
                        :id (:id opts)
                        :on-pick (:on-pick opts)}
-            :winhints nil :leader-panel nil :hud nil
+            :winhints nil :region-picker nil :leader-panel nil :hud nil
             :ipc-reply (:ipc-reply opts))
      (core/set-overlay-grab! true)
+     (core/set-overlay-pointer-grab! false)
      (sync-scene!)
      :open)))
 
@@ -602,8 +604,9 @@
         data (merge {:title (or (:title opts) "HUD") :sections []}
                     (:data @hud-session)
                     (when-not (:data @hud-session) {:note "gathering…"}))]
-    (swap! ui-state assoc :hud data :launcher nil :winhints nil :leader-panel nil)
+    (swap! ui-state assoc :hud data :launcher nil :winhints nil :region-picker nil :leader-panel nil)
     (core/set-overlay-grab! true)
+    (core/set-overlay-pointer-grab! false)
     (sync-scene!)
     (when-let [feed (seq (:feed opts))]
       (apply defaults/spawn! (concat feed ["--gen" (str gen)])))
@@ -652,13 +655,94 @@
                              :typed ""
                              :style (:style opts)
                              :on-pick (:on-pick opts)}
-                  :launcher nil :leader-panel nil :hud nil
+                  :launcher nil :region-picker nil :leader-panel nil :hud nil
                   :ipc-reply (:ipc-reply opts))
            (core/set-overlay-grab! true)
+           (core/set-overlay-pointer-grab! false)
            (sync-scene!)
            :open)
        (when-let [client-idx (:ipc-reply opts)]
          (core/ipc-reply! client-idx (pr-str {:ok true :value nil})))))))
+
+(defn- default-picker-boxes []
+  (vec (for [{:keys [x y w h]} (:windows (state/solve-active @wm))
+             :when (and (pos? w) (pos? h))]
+         {:x (long x) :y (long y) :w (long w) :h (long h)})))
+
+(defn open-region-picker!
+  "Open the native interactive region picker overlay.
+  OPTS: :boxes [{:x :y :w :h} ...] (defaults to visible windows),
+        :on-pick (fn [region-or-nil]),
+        :ipc-reply client-idx."
+  ([] (open-region-picker! nil))
+  ([opts]
+   (finish-ipc-reply! nil)
+   (let [boxes (vec (if (contains? opts :boxes) (:boxes opts) (default-picker-boxes)))]
+     (swap! ui-state assoc
+            :region-picker {:dragging? false
+                            :start nil
+                            :current nil
+                            :boxes boxes
+                            :on-pick (:on-pick opts)}
+            :launcher nil :winhints nil :leader-panel nil :hud nil
+            :ipc-reply (:ipc-reply opts))
+     (core/set-overlay-grab! true)
+     (core/set-overlay-pointer-grab! true)
+     (sync-scene!)
+     :open)))
+
+(defn- finish-region-picker! [region]
+  (let [on-pick (get-in @ui-state [:region-picker :on-pick])]
+    (swap! ui-state assoc :region-picker nil)
+    (core/set-overlay-grab! false)
+    (core/set-overlay-pointer-grab! false)
+    (sync-scene!)
+    (core/render-now!)
+    (if on-pick
+      (on-pick region)
+      (finish-ipc-reply! nil))))
+
+(defn- handle-region-picker-key! [{:keys [key]}]
+  (when (= key "escape")
+    (finish-region-picker! nil)))
+
+(defn- handle-region-picker-pointer! [id x y]
+  (when-let [{:keys [dragging? start boxes]} (:region-picker @ui-state)]
+    (let [action (bit-and id 3)
+          button (bit-shift-right id 2)
+          [vw vh] (:output @wm)]
+      (cond
+        ;; Right click cancels
+        (and (= action 1) (= button 273))
+        (finish-region-picker! nil)
+
+        ;; Left press starts drag
+        (and (= action 1) (= button 272))
+        (do (swap! ui-state update :region-picker assoc
+                   :dragging? true :start [x y] :current [x y])
+            (sync-scene!))
+
+        ;; Motion during drag updates cutout
+        (and (= action 0) dragging?)
+        (do (swap! ui-state assoc-in [:region-picker :current] [x y])
+            (sync-scene!))
+
+        ;; Left release completes drag or clicks a predefined box
+        (and (= action 2) (= button 272) dragging?)
+        (let [[x0 y0] start
+              rx (max 0 (min vw (min x0 x)))
+              ry (max 0 (min vh (min y0 y)))
+              rx2 (max 0 (min vw (max x0 x)))
+              ry2 (max 0 (min vh (max y0 y)))
+              rw (- rx2 rx)
+              rh (- ry2 ry)
+              region (if (and (> rw 2) (> rh 2))
+                       {:x (long rx) :y (long ry) :w (long rw) :h (long rh)}
+                       (some (fn [{:keys [x y w h] :as b}]
+                               (when (and (<= x x0 (+ x w)) (<= y y0 (+ y h)))
+                                 {:x (long x) :y (long y) :w (long w) :h (long h)}))
+                             boxes))]
+          (finish-region-picker! region))))))
 
 (defn- handle-launcher-key! [{:keys [key char ctrl? shift?]}]
   (let [{:keys [items query matches selected free on-pick]} (:launcher @ui-state)]
@@ -780,6 +864,7 @@
                   :open-palette! open-palette!
                   :open-clipboard! open-clipboard!
                   :open-winhints! open-winhints!
+                  :open-region-picker! open-region-picker!
                   :show-osd! show-osd!})]
         (reset! keyreg reg)
         (let [cfg (config-path)]
@@ -1004,6 +1089,12 @@
                          :ipc-reply client-idx
                          :on-pick #(finish-ipc-reply! (:label %))}))
 
+      :region-picker
+      (let [{:keys [boxes]} args]
+        (open-region-picker! (cond-> {:ipc-reply client-idx
+                                      :on-pick #(finish-ipc-reply! %)}
+                               (some? boxes) (assoc :boxes boxes))))
+
       (core/ipc-reply! client-idx (pr-str {:ok false :error (str "unknown request: " req-name)})))))
 
 (defn- handle-ipc-eval! [client-idx expr-str]
@@ -1135,7 +1226,11 @@
           (cond
             (:launcher @ui-state) (handle-launcher-key! k)
             (:winhints @ui-state) (handle-winhints-key! k)
+            (:region-picker @ui-state) (handle-region-picker-key! k)
             (:hud @ui-state) (handle-hud-key! k))))
+
+      :overlay-pointer
+      (handle-region-picker-pointer! id a b)
 
       :ui-click
       (handle-ui-click! id a)

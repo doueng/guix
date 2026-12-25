@@ -593,10 +593,48 @@
        :left x :top y :width w :height h
        :children (vec (concat (keep identity [indicator divider]) tab-nodes))})))
 
+(defn- region-picker-nodes
+  "Interactive region selection overlay (replaces slurp/quiet-hover).
+  Before a drag starts, draws one flat dimmed wash (#00000066) with no hover box.
+  During a drag, cuts out the selected rectangle with four dim strips and a 2px
+  accent border."
+  [picker [vw vh]]
+  (when picker
+    (let [{:keys [dragging? start current]} picker
+          wash "#00000066"
+          sel (when (and dragging? start current)
+                (let [[x0 y0] start
+                      [x1 y1] current
+                      rx (max 0 (min vw (min x0 x1)))
+                      ry (max 0 (min vh (min y0 y1)))
+                      rx2 (max 0 (min vw (max x0 x1)))
+                      ry2 (max 0 (min vh (max y0 y1)))
+                      rw (- rx2 rx)
+                      rh (- ry2 ry)]
+                  (when (and (> rw 2) (> rh 2))
+                    {:x rx :y ry :w rw :h rh})))]
+      (if-not sel
+        [{:kind :box :position :absolute :left 0 :top 0 :width vw :height vh :bg wash}]
+        (let [{:keys [x y w h]} sel
+              x2 (+ x w)
+              y2 (+ y h)]
+          (vec
+           (concat
+            (when (pos? y)
+              [{:kind :box :position :absolute :left 0 :top 0 :width vw :height y :bg wash}])
+            (when (< y2 vh)
+              [{:kind :box :position :absolute :left 0 :top y2 :width vw :height (- vh y2) :bg wash}])
+            (when (pos? x)
+              [{:kind :box :position :absolute :left 0 :top y :width x :height h :bg wash}])
+            (when (< x2 vw)
+              [{:kind :box :position :absolute :left x2 :top y :width (- vw x2) :height h :bg wash}])
+            [{:kind :box :position :absolute :left x :top y :width w :height h
+              :bg "#00000000" :border 2 :border-color (color :accent)}])))))))
+
 (defn build-ui-tree
   "Assemble the single unified declarative UI tree for the current frame.
   Returns nil when no UI element is visible (so direct scanout can engage!)."
-  [{:keys [tab-bars chrome-rails chrome-tabs windows notifications osd launcher leader-panel winhints error-msg hud]} [vw vh]]
+  [{:keys [tab-bars chrome-rails chrome-tabs windows notifications osd launcher leader-panel winhints region-picker error-msg hud]} [vw vh]]
   (let [children (vec (concat
                        (tab-bars-nodes tab-bars windows)
                        (chrome-rail-nodes chrome-rails chrome-tabs)
@@ -607,7 +645,8 @@
                               (leader-panel-node leader-panel vw vh)
                               (launcher-node launcher vw vh)
                               (error-banner-node error-msg vw)])
-                       (winhints-nodes winhints)))]
+                       (winhints-nodes winhints)
+                       (region-picker-nodes region-picker [vw vh])))]
     (when (seq children)
       {:kind :box
        :width vw :height vh

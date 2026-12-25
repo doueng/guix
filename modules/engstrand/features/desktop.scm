@@ -9,7 +9,6 @@
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages fonts)
   #:use-module (engstrand packages segel)
-  #:use-module (engstrand packages slurp)
   #:use-module (gnu home services)
   #:use-module (gnu home services desktop)
   #:use-module (gnu home services fontutils)
@@ -39,18 +38,16 @@
                  "wtype"))))
 
 (define %desktop-system-packages
-  (cons* segel
-         slurp/quiet-hover
-         ;; Fonts go in the system profile: flatpak Chrome sees only these.
-         (append %desktop-fonts
-                 (map specification->package
-                      '("bluez"
-                        "sway"
-                        "polkit-gnome"
-                        "grim"
-                        "tesseract-ocr"
-                        "libnotify"
-                        "adwaita-icon-theme")))))
+  (cons segel
+        ;; Fonts go in the system profile: flatpak Chrome sees only these.
+        (append %desktop-fonts
+                (map specification->package
+                     '("bluez"
+                       "sway"
+                       "polkit-gnome"
+                       "tesseract-ocr"
+                       "libnotify"
+                       "adwaita-icon-theme")))))
 
 ;; Full path: reconfigure evaluates this as root, so $HOME would not be the user's.
 ;; Hand-written because xdg-desktop-entry would spell MimeType as Mimetype.

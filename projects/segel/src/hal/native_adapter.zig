@@ -20,6 +20,7 @@ const touchpad_mod = @import("../input/touchpad.zig");
 const evdev = @import("../input/evdev.zig");
 const keymap = @import("keymap_malm");
 const nc_mod = @import("native_compositor.zig");
+const drm_dcp = @import("../native/drm_dcp.zig");
 const dl = @import("../native/draw_list.zig");
 const annotations_mod = @import("../render/annotations.zig");
 const sao_mod = @import("../native/sao.zig");
@@ -230,6 +231,7 @@ pub const Compositor = struct {
     idle_inhibited: bool = false,
     ui_buttons: u8 = 0,
     ptr_buttons: u8 = 0,
+    overlay_pointer_grab: bool = false,
     ptr_win: u64 = 0,
     ptr_ox: f32 = 0,
     ptr_oy: f32 = 0,
@@ -1554,6 +1556,96 @@ pub const Compositor = struct {
         return true;
     }
 
+    pub const CaptureFormat = enum { png, ppm };
+    pub const CaptureRegion = struct { x: i32, y: i32, w: i32, h: i32 };
+    pub const CaptureOpts = struct {
+        region: ?CaptureRegion = null,
+        scale: ?f32 = null,
+        format: CaptureFormat = .png,
+    };
+    pub const CaptureResult = struct { width: u32, height: u32 };
+
+    /// Synchronously capture the current output (or a logical region of it)
+    /// to PATH as PNG (default) or PPM. Forces a composed render if direct
+    /// scanout or a dirty frame is active so readback always succeeds.
+    pub fn captureToFile(self: *Compositor, path: []const u8, opts: CaptureOpts) ?CaptureResult {
+        if (self.nc.out.mode == .none) return null;
+        const fb_w: u32 = self.nc.out.width;
+        const fb_h: u32 = self.nc.out.height;
+        if (fb_w == 0 or fb_h == 0) return null;
+
+        const need_render = self.nc.out.dirty or
+            (self.nc.out.mode == .gpu and
+                (self.nc.out.state.front == null or self.nc.out.state.front == drm_dcp.ScanoutState.DIRECT));
+        if (need_render) {
+            const prev_shot_due = self.nc.out.shot_due;
+            self.nc.out.shot_due = true;
+            defer self.nc.out.shot_due = prev_shot_due;
+            self.scene.markFullDamage();
+            _ = self.renderNow();
+        }
+
+        const gpa = std.heap.page_allocator;
+        const px = gpa.alloc(u32, @as(usize, fb_w) * @as(usize, fb_h)) catch return null;
+        defer gpa.free(px);
+        if (!self.nc.out.readback(px)) return null;
+
+        const s: f32 = if (self.scale > 0) self.scale else 1.0;
+        var cx: u32 = 0;
+        var cy: u32 = 0;
+        var cw: u32 = fb_w;
+        var ch: u32 = fb_h;
+        var logical_w: f32 = @floatFromInt(self.logicalW());
+        var logical_h: f32 = @floatFromInt(self.logicalH());
+        if (opts.region) |r| {
+            if (r.w <= 0 or r.h <= 0) return null;
+            const x0_i: i64 = @intFromFloat(@round(@as(f32, @floatFromInt(r.x)) * s));
+            const y0_i: i64 = @intFromFloat(@round(@as(f32, @floatFromInt(r.y)) * s));
+            const x1_i: i64 = @intFromFloat(@round(@as(f32, @floatFromInt(r.x + r.w)) * s));
+            const y1_i: i64 = @intFromFloat(@round(@as(f32, @floatFromInt(r.y + r.h)) * s));
+            const x0: u32 = @intCast(std.math.clamp(x0_i, 0, @as(i64, fb_w)));
+            const y0: u32 = @intCast(std.math.clamp(y0_i, 0, @as(i64, fb_h)));
+            const x1: u32 = @intCast(std.math.clamp(x1_i, @as(i64, x0), @as(i64, fb_w)));
+            const y1: u32 = @intCast(std.math.clamp(y1_i, @as(i64, y0), @as(i64, fb_h)));
+            if (x1 <= x0 or y1 <= y0) return null;
+            cx = x0;
+            cy = y0;
+            cw = x1 - x0;
+            ch = y1 - y0;
+            logical_w = @as(f32, @floatFromInt(cw)) / s;
+            logical_h = @as(f32, @floatFromInt(ch)) / s;
+        }
+
+        const out_w: u32 = if (opts.scale) |os|
+            std.math.clamp(@as(u32, @intFromFloat(@max(1.0, @round(logical_w * os)))), 1, image.MAX_DIM)
+        else
+            cw;
+        const out_h: u32 = if (opts.scale) |os|
+            std.math.clamp(@as(u32, @intFromFloat(@max(1.0, @round(logical_h * os)))), 1, image.MAX_DIM)
+        else
+            ch;
+
+        const rgb = image.extractCropScaleRgb(gpa, px, fb_w, fb_h, cx, cy, cw, ch, out_w, out_h) catch return null;
+        defer gpa.free(rgb);
+
+        const file = std.Io.Dir.cwd().createFile(sys.io(), path, .{}) catch return null;
+        defer file.close(sys.io());
+        switch (opts.format) {
+            .ppm => {
+                var hdr_buf: [64]u8 = undefined;
+                const hdr = std.fmt.bufPrint(&hdr_buf, "P6\n{d} {d}\n255\n", .{ out_w, out_h }) catch return null;
+                file.writeStreamingAll(sys.io(), hdr) catch return null;
+                file.writeStreamingAll(sys.io(), rgb) catch return null;
+            },
+            .png => {
+                const png = image.encodePngRgb(gpa, out_w, out_h, rgb) catch return null;
+                defer gpa.free(png);
+                file.writeStreamingAll(sys.io(), png) catch return null;
+            },
+        }
+        return .{ .width = out_w, .height = out_h };
+    }
+
     fn timeMs(self: *const Compositor) u32 {
         return @truncate(@as(u64, @intCast(@max(0, self.nowMs()))));
     }
@@ -1821,6 +1913,11 @@ pub const Compositor = struct {
         self.router.overlay_grab = self.nc.wl.seat.overlay;
     }
 
+    pub fn setOverlayPointerGrab(self: *Compositor, on: bool) void {
+        self.overlay_pointer_grab = on;
+        if (!on) self.updatePointerFocus(self.timeMs());
+    }
+
     fn injectedPhysical(self: *Compositor, etype: u16, code: u32, pressed: bool) void {
         onPhysical(@ptrCast(self), .{ .type = etype, .code = @truncate(code), .value = @intFromBool(pressed) });
     }
@@ -1874,7 +1971,16 @@ pub const Compositor = struct {
         self.noteCursorMotion(x - self.nc.cursor_x, y - self.nc.cursor_y);
         self.nc.cursor_x = std.math.clamp(x, 0, @as(f32, @floatFromInt(self.logicalW())));
         self.nc.cursor_y = std.math.clamp(y, 0, @as(f32, @floatFromInt(self.logicalH())));
-        self.updatePointerFocus(time_ms);
+        if (self.overlay_pointer_grab) {
+            self.events.push(.{
+                .kind = .overlay_pointer,
+                .id = 0,
+                .a = @intFromFloat(@round(self.nc.cursor_x)),
+                .b = @intFromFloat(@round(self.nc.cursor_y)),
+            });
+        } else {
+            self.updatePointerFocus(time_ms);
+        }
         if (!rectEql(self.cursorBox(self.scale), self.cursor_drawn)) self.scheduleDamaged();
     }
 
@@ -2048,6 +2154,16 @@ pub const Compositor = struct {
 
     fn handlePointerButton(self: *Compositor, time_ms: u32, button: u32, pressed: bool) void {
         self.showCursor();
+        if (self.overlay_pointer_grab) {
+            self.events.push(.{
+                .kind = .overlay_pointer,
+                .id = (@as(u64, button) << 2) | (if (pressed) @as(u64, 1) else @as(u64, 2)),
+                .a = @intFromFloat(@round(self.nc.cursor_x)),
+                .b = @intFromFloat(@round(self.nc.cursor_y)),
+            });
+            self.scheduleAllOutputs();
+            return;
+        }
         const btn_mouse: u32 = 0x110;
         const bit: u8 = if (button >= btn_mouse and button < btn_mouse + 8) @as(u8, 1) << @intCast(button - btn_mouse) else 0;
         if (!pressed and (self.ui_buttons & bit) != 0) {

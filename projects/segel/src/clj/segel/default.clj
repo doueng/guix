@@ -1,6 +1,7 @@
 (ns segel.default
   "The default keymap and spawn!, which bindings use to start programs."
-  (:require [segel.core :as core]
+  (:require [babashka.fs :as fs]
+            [segel.core :as core]
             [segel.keys :as keys]
             [segel.levels :as levels]))
 
@@ -37,7 +38,7 @@
   rebind any chord."
   [reg {:keys [focus-dir! move-dir! switch-ws! move-ws! close-focused!
                toggle-float! toggle-fullscreen! open-palette! open-clipboard!
-               open-winhints! show-osd!]}]
+               open-winhints! open-region-picker! show-osd!]}]
   (let [bind (fn [r chord f & {:as opts}]
                (keys/register-bind r chord (merge {:on-press f} opts)))
         r reg
@@ -78,9 +79,23 @@
                     :locked true :repeating true :label "Brightness up")
               (bind "XF86MonBrightnessDown" #(levels/brightness-down! show-osd!)
                     :locked true :repeating true :label "Brightness down")
-              (bind "PRINT" #(spawn! "sh" "-c" "mkdir -p ~/Pictures; grim ~/Pictures/screenshot-$(date +%Y%m%d-%H%M%S).png")
+              (bind "PRINT" #(let [dir (str (System/getenv "HOME") "/Pictures")
+                                   path (str dir "/screenshot-"
+                                             (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss")
+                                                      (java.time.LocalDateTime/now)) ".png")]
+                               (fs/create-dirs dir)
+                               (core/capture! path))
                     :label "Screenshot")
-              (bind "SHIFT+PRINT" #(spawn! "sh" "-c" "region=$(slurp) && grim -g \"$region\" - | wl-copy --type image/png")
+              (bind "SHIFT+PRINT" #(when open-region-picker!
+                                     (open-region-picker!
+                                      {:on-pick (fn [region]
+                                                  (when region
+                                                    (let [dir (str (System/getenv "HOME") "/Pictures")
+                                                          path (str dir "/screenshot-"
+                                                                    (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss")
+                                                                             (java.time.LocalDateTime/now)) ".png")]
+                                                      (fs/create-dirs dir)
+                                                      (core/capture! path {:region region}))))}))
                     :label "Region screenshot")
               (keys/register-app-route {:class "" :chord "ALT+SPACE" :fn open-palette! :label "Command Palette"}))]
     r))

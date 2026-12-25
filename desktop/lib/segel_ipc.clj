@@ -1,5 +1,6 @@
 (ns segel-ipc
   (:require [cheshire.core :as json]
+            [clojure.edn :as edn]
             [clojure.string :as str])
   (:import (java.net UnixDomainSocketAddress)
            (java.nio.channels Channels SocketChannel)))
@@ -58,6 +59,28 @@
 
 (defn notify! [summary body]
   (ctl (list 'segel.main/notify! summary body)))
+
+(defn capture!
+  "Ask segel to capture the framebuffer (or a logical :region map) directly to PATH.
+  Returns {:path :width :height} or nil."
+  ([path] (capture! path nil))
+  ([path opts]
+   (let [reply (ctl (if opts
+                      (list 'segel.core/capture! path opts)
+                      (list 'segel.core/capture! path)))
+         v (try (edn/read-string reply) (catch Exception _ nil))]
+     (when (and (map? v) (:path v)) v))))
+
+(defn region-picker!
+  "Open segel's native interactive region picker and block until the user picks
+  a region (returns {:x :y :w :h}) or cancels with Escape/right-click (returns nil)."
+  ([] (region-picker! nil))
+  ([boxes]
+   (let [req (cond-> {:op :region-picker} (some? boxes) (assoc :boxes (vec boxes)))
+         reply (ctl [:request req])
+         v (try (edn/read-string reply) (catch Exception _ nil))]
+     (when (and (map? v) (:ok v) (map? (:value v)))
+       (:value v)))))
 
 (def ^:private directions #{"left" "down" "up" "right"})
 

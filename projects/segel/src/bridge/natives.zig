@@ -487,6 +487,12 @@ fn setOverlayGrabF(args: []Value) E!Value {
     return .nil;
 }
 
+fn setOverlayPointerGrabF(args: []Value) E!Value {
+    try arity(args, 1, "set-overlay-pointer-grab!");
+    comp.setOverlayPointerGrab(asBool(args[0]));
+    return .nil;
+}
+
 fn setLeaderActiveF(args: []Value) E!Value {
     try arity(args, 1, "set-leader-active!");
     comp.router.active_leader = if (args[0] == .nil) null else @intCast(@max(0, try asInt(args[0], "set-leader-active!")));
@@ -1282,6 +1288,55 @@ fn screenshotF(args: []Value) E!Value {
     return .nil;
 }
 
+fn captureF(args: []Value) E!Value {
+    if (args.len < 1 or args.len > 2) {
+        return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: segel.core/capture!", .{args.len});
+    }
+    const path = try asBytes(args[0], "capture!");
+    var opts: comp_mod.Compositor.CaptureOpts = .{};
+    if (args.len == 2 and args[1] != .nil) {
+        const m = args[1];
+        if (!api.coll.isMap(m)) return fail("segel.core/capture!: opts must be a map", .{});
+        const reg_v = try mapGet(m, "region");
+        if (reg_v != .nil) {
+            if (!api.coll.isMap(reg_v)) return fail("segel.core/capture!: :region must be a map", .{});
+            const rx = try asInt(try mapGet(reg_v, "x"), "capture!");
+            const ry = try asInt(try mapGet(reg_v, "y"), "capture!");
+            const rw = try asInt(try mapGet(reg_v, "w"), "capture!");
+            const rh = try asInt(try mapGet(reg_v, "h"), "capture!");
+            opts.region = .{
+                .x = @intCast(rx),
+                .y = @intCast(ry),
+                .w = @intCast(rw),
+                .h = @intCast(rh),
+            };
+        }
+        const scale_v = try mapGet(m, "scale");
+        if (scale_v != .nil) {
+            const sc = try asFloat(scale_v, "capture!");
+            if (sc <= 0.0) return fail("segel.core/capture!: :scale must be positive", .{});
+            opts.scale = sc;
+        }
+        const fmt_v = try mapGet(m, "format");
+        if (fmt_v != .nil) {
+            const f = try asBytes(fmt_v, "capture!");
+            if (std.mem.eql(u8, f, "ppm")) {
+                opts.format = .ppm;
+            } else if (std.mem.eql(u8, f, "png")) {
+                opts.format = .png;
+            } else {
+                return fail("segel.core/capture!: unknown :format {s}", .{f});
+            }
+        }
+    }
+    const res = comp.captureToFile(path, opts) orelse return .nil;
+    return api.coll.mapFromKvs(&.{
+        try kwV("path"),   try strV(path),
+        try kwV("width"),  Value.makeFix(@intCast(res.width)),
+        try kwV("height"), Value.makeFix(@intCast(res.height)),
+    }, false);
+}
+
 fn lastPixelHashF(args: []Value) E!Value {
     try arity(args, 0, "last-pixel-hash");
     return Value.makeFix(@intCast(comp.gpu.last_pixel_hash & 0x0000_ffff_ffff_ffff));
@@ -1462,6 +1517,7 @@ pub fn define() !void {
     try defN(n, "add-leader-node!", addLeaderNodeF);
     try defN(n, "add-app-route!", addAppRouteF);
     try defN(n, "set-overlay-grab!", setOverlayGrabF);
+    try defN(n, "set-overlay-pointer-grab!", setOverlayPointerGrabF);
     try defN(n, "set-leader-active!", setLeaderActiveF);
     try defN(n, "inject-key!", injectKeyF);
     try defN(n, "send-key!", sendKeyF);
@@ -1491,6 +1547,7 @@ pub fn define() !void {
     try defN(n, "load-wallpaper!", loadWallpaperF);
     try defN(n, "upload-icon!", uploadIconF);
     try defN(n, "screenshot!", screenshotF);
+    try defN(n, "capture!", captureF);
     try defN(n, "last-pixel-hash", lastPixelHashF);
     try defN(n, "ipc-reply!", ipcReplyF);
     try defN(n, "ipc-broadcast!", ipcBroadcastF);

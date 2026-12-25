@@ -917,3 +917,269 @@ fn decodeProgressiveScan(
         }
     }
 }
+
+/// Extract a crop rectangle `[cx..cx+cw, cy..cy+ch]` from an ARGB8888 (`0xAARRGGBB`)
+/// framebuffer and optionally scale it to `out_w x out_h` tightly-packed RGB bytes.
+pub fn extractCropScaleRgb(
+    gpa: std.mem.Allocator,
+    fb_argb: []const u32,
+    fb_w: u32,
+    fb_h: u32,
+    cx: u32,
+    cy: u32,
+    cw: u32,
+    ch: u32,
+    out_w: u32,
+    out_h: u32,
+) error{OutOfMemory}![]u8 {
+    std.debug.assert(cw > 0 and ch > 0 and out_w > 0 and out_h > 0);
+    std.debug.assert(cx + cw <= fb_w and cy + ch <= fb_h);
+    const rgb = try gpa.alloc(u8, @as(usize, out_w) * @as(usize, out_h) * 3);
+    if (out_w == cw and out_h == ch) {
+        var di: usize = 0;
+        for (0..ch) |dy| {
+            const row = fb_argb[@as(usize, cy + @as(u32, @intCast(dy))) * fb_w + cx ..][0..cw];
+            for (row) |p| {
+                rgb[di] = @truncate(p >> 16);
+                rgb[di + 1] = @truncate(p >> 8);
+                rgb[di + 2] = @truncate(p);
+                di += 3;
+            }
+        }
+        return rgb;
+    }
+    // Box-filter downscale / bilinear-ish area average when shrinking, nearest when enlarging.
+    const sx: f64 = @as(f64, @floatFromInt(cw)) / @as(f64, @floatFromInt(out_w));
+    const sy: f64 = @as(f64, @floatFromInt(ch)) / @as(f64, @floatFromInt(out_h));
+    var di: usize = 0;
+    for (0..out_h) |oy| {
+        const y0_f = @as(f64, @floatFromInt(oy)) * sy;
+        const y1_f = @as(f64, @floatFromInt(oy + 1)) * sy;
+        const y0: u32 = @min(ch - 1, @as(u32, @intFromFloat(@floor(y0_f))));
+        const y1: u32 = @min(ch, @max(y0 + 1, @as(u32, @intFromFloat(@ceil(y1_f)))));
+        for (0..out_w) |ox| {
+            const x0_f = @as(f64, @floatFromInt(ox)) * sx;
+            const x1_f = @as(f64, @floatFromInt(ox + 1)) * sx;
+            const x0: u32 = @min(cw - 1, @as(u32, @intFromFloat(@floor(x0_f))));
+            const x1: u32 = @min(cw, @max(x0 + 1, @as(u32, @intFromFloat(@ceil(x1_f)))));
+            var sr: u64 = 0;
+            var sg: u64 = 0;
+            var sb: u64 = 0;
+            var cnt: u64 = 0;
+            var yy = y0;
+            while (yy < y1) : (yy += 1) {
+                const base = @as(usize, cy + yy) * fb_w + cx;
+                var xx = x0;
+                while (xx < x1) : (xx += 1) {
+                    const p = fb_argb[base + xx];
+                    sr += (p >> 16) & 0xFF;
+                    sg += (p >> 8) & 0xFF;
+                    sb += p & 0xFF;
+                    cnt += 1;
+                }
+            }
+            rgb[di] = @intCast((sr + cnt / 2) / cnt);
+            rgb[di + 1] = @intCast((sg + cnt / 2) / cnt);
+            rgb[di + 2] = @intCast((sb + cnt / 2) / cnt);
+            di += 3;
+        }
+    }
+    return rgb;
+}
+
+const BitWriter = struct {
+    out: *std.ArrayList(u8),
+    gpa: std.mem.Allocator,
+    bits: u64 = 0,
+    nbits: u6 = 0,
+
+    fn writeLsb(self: *BitWriter, val: u32, count: u6) error{OutOfMemory}!void {
+        self.bits |= (@as(u64, val) << self.nbits);
+        self.nbits += count;
+        while (self.nbits >= 8) {
+            try self.out.append(self.gpa, @truncate(self.bits));
+            self.bits >>= 8;
+            self.nbits -= 8;
+        }
+    }
+
+    fn writeMsb(self: *BitWriter, code: u32, count: u5) error{OutOfMemory}!void {
+        var rev: u32 = 0;
+        var c = code;
+        var i: u5 = 0;
+        while (i < count) : (i += 1) {
+            rev = (rev << 1) | (c & 1);
+            c >>= 1;
+        }
+        try self.writeLsb(rev, count);
+    }
+
+    fn writeFixedLitLen(self: *BitWriter, sym: u16) error{OutOfMemory}!void {
+        if (sym <= 143) {
+            try self.writeMsb(0x30 + @as(u32, sym), 8);
+        } else if (sym <= 255) {
+            try self.writeMsb(0x190 + @as(u32, sym - 144), 9);
+        } else if (sym <= 279) {
+            try self.writeMsb(@as(u32, sym - 256), 7);
+        } else {
+            try self.writeMsb(0xC0 + @as(u32, sym - 280), 8);
+        }
+    }
+
+    fn flush(self: *BitWriter) error{OutOfMemory}!void {
+        if (self.nbits > 0) {
+            try self.out.append(self.gpa, @truncate(self.bits));
+            self.bits = 0;
+            self.nbits = 0;
+        }
+    }
+};
+
+const len_base = [_]u16{
+    3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23,  27,  31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+};
+const len_extra = [_]u4{
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+};
+const dist_base = [_]u16{
+    1,    2,    3,    4,    5,    7,    9,    13,    17,    25,
+    33,   49,   65,   97,   129,  193,  257,  385,   513,   769,
+    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+};
+const dist_extra = [_]u4{
+    0, 0, 0, 0, 1, 1, 2, 2,  3,  3,
+    4, 4, 5, 5, 6, 6, 7, 7,  8,  8,
+    9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+};
+
+fn emitLengthDist(bw: *BitWriter, length: usize, dist: usize) error{OutOfMemory}!void {
+    var li: usize = 0;
+    while (li + 1 < len_base.len and length >= len_base[li + 1]) : (li += 1) {}
+    try bw.writeFixedLitLen(@intCast(257 + li));
+    if (len_extra[li] > 0) {
+        try bw.writeLsb(@intCast(length - len_base[li]), len_extra[li]);
+    }
+    var di: usize = 0;
+    while (di + 1 < dist_base.len and dist >= dist_base[di + 1]) : (di += 1) {}
+    try bw.writeMsb(@intCast(di), 5);
+    if (dist_extra[di] > 0) {
+        try bw.writeLsb(@intCast(dist - dist_base[di]), dist_extra[di]);
+    }
+}
+
+fn deflateZlibFixed(gpa: std.mem.Allocator, raw: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    // Zlib header: CM=8, CINFO=7, FCHECK=1 (0x7801 % 31 == 0)
+    try out.appendSlice(gpa, &.{ 0x78, 0x01 });
+
+    var bw: BitWriter = .{ .out = out, .gpa = gpa };
+    // BFINAL=1, BTYPE=01 (fixed Huffman)
+    try bw.writeLsb(0b011, 3);
+
+    const hash_bits = 12;
+    const hash_size = 1 << hash_bits;
+    const head = try gpa.alloc(u32, hash_size);
+    defer gpa.free(head);
+    @memset(head, std.math.maxInt(u32));
+
+    var pos: usize = 0;
+    while (pos < raw.len) {
+        var best_len: usize = 0;
+        var best_dist: usize = 0;
+        if (pos + 3 <= raw.len) {
+            const h: usize = ((@as(usize, raw[pos]) << 10) ^ (@as(usize, raw[pos + 1]) << 5) ^ @as(usize, raw[pos + 2])) & (hash_size - 1);
+            const prev = head[h];
+            head[h] = @intCast(pos);
+            if (prev != std.math.maxInt(u32)) {
+                const dist = pos - @as(usize, prev);
+                if (dist > 0 and dist <= 32768) {
+                    const max_l = @min(@as(usize, 258), raw.len - pos);
+                    var l: usize = 0;
+                    while (l < max_l and raw[@as(usize, prev) + l] == raw[pos + l]) : (l += 1) {}
+                    if (l >= 3) {
+                        best_len = l;
+                        best_dist = dist;
+                    }
+                }
+            }
+        }
+        if (best_len >= 3) {
+            try emitLengthDist(&bw, best_len, best_dist);
+            const end_p = pos + best_len;
+            pos += 1;
+            while (pos < end_p) : (pos += 1) {
+                if (pos + 3 <= raw.len) {
+                    const h: usize = ((@as(usize, raw[pos]) << 10) ^ (@as(usize, raw[pos + 1]) << 5) ^ @as(usize, raw[pos + 2])) & (hash_size - 1);
+                    head[h] = @intCast(pos);
+                }
+            }
+        } else {
+            try bw.writeFixedLitLen(raw[pos]);
+            pos += 1;
+        }
+    }
+    try bw.writeFixedLitLen(256);
+    try bw.flush();
+
+    const adler = std.hash.Adler32.hash(raw);
+    var adler_buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &adler_buf, adler, .big);
+    try out.appendSlice(gpa, &adler_buf);
+}
+
+fn appendPngChunk(gpa: std.mem.Allocator, out: *std.ArrayList(u8), chunk_type: *const [4]u8, body: []const u8) error{OutOfMemory}!void {
+    var len_buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len_buf, @intCast(body.len), .big);
+    try out.appendSlice(gpa, &len_buf);
+    try out.appendSlice(gpa, chunk_type);
+    try out.appendSlice(gpa, body);
+    var crc = std.hash.Crc32.init();
+    crc.update(chunk_type);
+    crc.update(body);
+    var crc_buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &crc_buf, crc.final(), .big);
+    try out.appendSlice(gpa, &crc_buf);
+}
+
+/// Encode tightly-packed 24-bit RGB pixels (`width * height * 3` bytes) into a valid PNG.
+pub fn encodePngRgb(gpa: std.mem.Allocator, width: u32, height: u32, rgb: []const u8) error{OutOfMemory}![]u8 {
+    std.debug.assert(width > 0 and height > 0 and width <= MAX_DIM and height <= MAX_DIM);
+    const stride = @as(usize, width) * 3;
+    std.debug.assert(rgb.len >= stride * @as(usize, height));
+
+    // PNG Sub filter (type 1): each byte stores (cur - left) mod 256.
+    const raw = try gpa.alloc(u8, (stride + 1) * @as(usize, height));
+    defer gpa.free(raw);
+    for (0..height) |y| {
+        const src = rgb[y * stride ..][0..stride];
+        const dst = raw[y * (stride + 1) ..][0 .. stride + 1];
+        dst[0] = 1; // Filter type: Sub
+        for (0..stride) |x| {
+            const left: u8 = if (x >= 3) src[x - 3] else 0;
+            dst[1 + x] = src[x] -% left;
+        }
+    }
+
+    var idat: std.ArrayList(u8) = .empty;
+    defer idat.deinit(gpa);
+    try deflateZlibFixed(gpa, raw, &idat);
+
+    var png: std.ArrayList(u8) = .empty;
+    errdefer png.deinit(gpa);
+    try png.appendSlice(gpa, "\x89PNG\r\n\x1a\n");
+
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], width, .big);
+    std.mem.writeInt(u32, ihdr[4..8], height, .big);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // color type: RGB
+    ihdr[10] = 0; // compression
+    ihdr[11] = 0; // filter
+    ihdr[12] = 0; // interlace
+    try appendPngChunk(gpa, &png, "IHDR", &ihdr);
+    try appendPngChunk(gpa, &png, "IDAT", idat.items);
+    try appendPngChunk(gpa, &png, "IEND", &.{});
+
+    return png.toOwnedSlice(gpa);
+}

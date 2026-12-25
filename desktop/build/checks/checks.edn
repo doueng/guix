@@ -398,8 +398,8 @@
    :paths ["desktop/build/varv-popup/exit*" "desktop/lib/frame_recorder.clj"]
    :checks ["bazel build --config=fast //projects/kaj:kaj //projects/tern:tern && KAJ_BIN=$PWD/bazel-bin/projects/kaj/kaj TERN_BIN=$PWD/bazel-bin/projects/tern/tern snabb desktop/build/varv-popup/exit-frames-e2e.bb"]}
   {:name "region picker frames"
-   :paths ["desktop/bin/varv-popup" "desktop/build/varv-popup/**" "modules/engstrand/packages/slurp.scm"]
-   :checks ["PATH=$(guix build -L modules -e '(@ (engstrand packages slurp) slurp/quiet-hover)' | tail -1)/bin:$PATH snabb desktop/build/varv-popup/picker-frames-e2e.bb"]}
+   :paths ["desktop/bin/varv-popup" "desktop/build/varv-popup/**"]
+   :checks ["bazel build --config=fast //projects/segel:segel_soft && VARV_SEGEL=$PWD/bazel-bin/projects/segel/segel_soft snabb desktop/build/varv-popup/picker-frames-e2e.bb"]}
   {:name "pi-sci"
    :paths ["desktop/pi/agent/extensions/**" "desktop/build/checks/pi-sci-shim.bb"]
    :checks ["make build NAME=pi-sci && snabb desktop/build/checks/pi-sci-shim.bb"]}

@@ -3551,6 +3551,70 @@ test "Pure Zig image decoder: valid PNG + corrupt JPEG/PNG rejection" {
     try std.testing.expectError(error.InvalidHeader, img.decodeJpegRgb(std.testing.allocator, &.{ 0xFF, 0xD8, 0xFF, 0xD9 }));
 }
 
+test "Pure Zig PNG encoder round-trips through decodePngRgba across sizes and patterns" {
+    const img = @import("render/image.zig");
+    const gpa = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x5e6e1_0004);
+    const rnd = prng.random();
+    const dims = [_][2]u32{ .{ 1, 1 }, .{ 7, 5 }, .{ 64, 33 }, .{ 137, 91 } };
+    for (dims, 0..) |d, di| {
+        const w = d[0];
+        const h = d[1];
+        const rgb = try gpa.alloc(u8, @as(usize, w) * @as(usize, h) * 3);
+        defer gpa.free(rgb);
+        for (0..h) |y| {
+            for (0..w) |x| {
+                const i = (y * w + x) * 3;
+                switch (di) {
+                    0 => {
+                        rgb[i] = 200;
+                        rgb[i + 1] = 100;
+                        rgb[i + 2] = 50;
+                    },
+                    1 => {
+                        rgb[i] = 42;
+                        rgb[i + 1] = 42;
+                        rgb[i + 2] = 42;
+                    },
+                    2 => {
+                        rgb[i] = @truncate(x * 7);
+                        rgb[i + 1] = @truncate(y * 9);
+                        rgb[i + 2] = @truncate((x ^ y) * 3);
+                    },
+                    else => {
+                        rgb[i] = rnd.int(u8);
+                        rgb[i + 1] = rnd.int(u8);
+                        rgb[i + 2] = rnd.int(u8);
+                    },
+                }
+            }
+        }
+        const png = try img.encodePngRgb(gpa, w, h, rgb);
+        defer gpa.free(png);
+        var dec = try img.decodePngRgba(gpa, png);
+        defer dec.deinit(gpa);
+        try std.testing.expectEqual(w, dec.width);
+        try std.testing.expectEqual(h, dec.height);
+        for (0..@as(usize, w) * @as(usize, h)) |p| {
+            try std.testing.expectEqual(rgb[p * 3], dec.pixels[p * 4]);
+            try std.testing.expectEqual(rgb[p * 3 + 1], dec.pixels[p * 4 + 1]);
+            try std.testing.expectEqual(rgb[p * 3 + 2], dec.pixels[p * 4 + 2]);
+            try std.testing.expectEqual(@as(u8, 255), dec.pixels[p * 4 + 3]);
+        }
+    }
+    // Crop + downscale check: 4x4 ARGB with red left half, blue right half -> 2x2 RGB
+    var fb: [16]u32 = undefined;
+    for (0..4) |y| {
+        for (0..4) |x| {
+            fb[y * 4 + x] = if (x < 2) 0xFFFF0000 else 0xFF0000FF;
+        }
+    }
+    const scaled = try img.extractCropScaleRgb(gpa, &fb, 4, 4, 0, 0, 4, 4, 2, 2);
+    defer gpa.free(scaled);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, scaled[0..3]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, scaled[3..6]);
+}
+
 test "font fallback scan finds a face for a glyph the primary font lacks in symlinked Guix font dirs" {
     const scan = @import("render/font_scan.zig");
     const paths = @import("paths.zig");

@@ -66,25 +66,13 @@
   (str (fs/path (or (not-empty (System/getenv "XDG_STATE_HOME")) (fs/path (fs/home) ".local" "state"))
                 "varv" "screenshots")))
 
-(defn- tool [name]
-  (or (some-> (fs/which name) str)
-      (let [t (str "/run/current-system/profile/bin/" name)] (when (fs/executable? t) t))
-      name))
-
-(defn geometry [{[x y] :at [w h] :size}]
-  (format "%d,%d %dx%d" (long x) (long y) (long w) (long h)))
-
-;; slurp's -B defaults to a 25% white wash regardless of -b; set both explicitly.
-(def picker-colours
-  {"-b" "#00000066" "-B" "#00000066" "-s" "#00000000" "-c" "#cba6f7ff" "-w" "2"})
-
-(defn picker []
-  (into [(tool "slurp")] cat (sort picker-colours)))
+(defn active-region []
+  (when-let [{[x y] :at [w h] :size} (not-empty (quietly segel/active-window))]
+    (when (and (pos? w) (pos? h))
+      {:x (long x) :y (long y) :w (long w) :h (long h)})))
 
 (defn pick! []
-  (let [boxes (->> (quietly segel/clients) (remove :hidden) (filter #(every? pos? (:size %))) (map geometry))
-        {:keys [exit out]} @(apply p/process {:in (str/join "\n" boxes) :out :string :err :inherit} (picker))]
-    (when (zero? exit) (not-empty (str/trim out)))))
+  (quietly segel/region-picker!))
 
 (defn- prune! [dir]
   (let [old (- (System/currentTimeMillis) (* 30 24 3600 1000))]
@@ -94,7 +82,7 @@
 (defn shoot! [mode]
   (let [region (case mode
                  :pick (or (pick!) ::none)
-                 :window (or (some-> (quietly segel/active-window) not-empty geometry) ::none)
+                 :window (or (active-region) ::none)
                  :screen nil)
         dir (fs/create-dirs (shot-dir))
         path (str (fs/path dir (str (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS")
@@ -102,11 +90,10 @@
     (fs/set-posix-file-permissions dir "rwx------")
     (prune! dir)
     (when-not (= ::none region)
-      (let [{:keys [exit]} @(apply p/process {:out :inherit :err :inherit}
-                                   (concat [(tool "grim")] (when region ["-g" region]) [path]))]
-        (when (and (zero? exit) (fs/exists? path))
-          (fs/set-posix-file-permissions path "rw-------")
-          path)))))
+      (when (and (quietly #(segel/capture! path (when region {:region region})))
+                 (fs/exists? path))
+        (fs/set-posix-file-permissions path "rw-------")
+        path))))
 
 (defn shot-mode [args]
   (when-let [m (second (drop-while #(not= "--shot" %) args))]
@@ -175,7 +162,6 @@
   (some #{"--print"} *command-line-args*) (println (str/join " " (command)))
   (some #{"--warm"} *command-line-args*) (do (when (some #{"--replace"} *command-line-args*) (await-popup!))
                                              (warm!))
-  (some #{"--print-picker"} *command-line-args*) (prn (picker))
   :else
   (if-let [a (open-popup)]
     (do (focus-popup! a)

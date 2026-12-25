@@ -161,7 +161,7 @@
         :else (let [png (capture! obs region)
                     after (observe!)]
                 (cond
-                  (nil? png) {:status :failed :reason "grim took no picture"}
+                  (nil? png) {:status :failed :reason "segel capture took no picture"}
                   (or (not= region (focused-region after)) (shows-private? after region))
                   {:status :refused :refusal :stale-version :reason "the windows changed during the picture"}
                   :else {:status :done :png png}))))))
@@ -314,7 +314,7 @@
      :disarm! #(segel/disarm-agent-seat! socket)
      :act! #(segel/act! socket %1 %2)
      :approve! #(biogate/approve! biogate/socket %1 %2)
-     :capture! perceive/grim
+     :capture! perceive/capture
      :now-ms #(quot (System/nanoTime) 1000000)
      :pause! #(Thread/sleep 30)
      :audit! #(facts/audit! task %1 %2)}))
