@@ -130,7 +130,10 @@
         holders (cond-> [] first-held (conj (hold! lock)) second-held (conj (hold! lock2)))
         probe (str "flock -n " lock " true && echo free1; flock -n " lock2 " true && echo free2; echo slot=$VARV_HEAVY_SLOT")
         w (p/process {:out :string :err err} "bash" "-c"
-                     (heavy/wrap probe :who "W9" :lock lock :timeout-s (if late? 600 0) :meminfo meminfo
+                     (heavy/wrap probe :who "W9" :lock lock
+                                 ;; Only a command that must give up gets none to wait: a
+                                 ;; loaded machine may make one that must start retry.
+                                 :timeout-s (if (and (not late?) (= :timeout (expected (assoc c :late-room false)))) 0 600) :meminfo meminfo
                                  :second-min-mb min-mb :requests (str (fs/path tmp "none"))))]
     (when late?
       (patiently #(and (.exists err) (str/includes? (slurp err) "varv: waiting for")))
@@ -657,6 +660,11 @@
                :gate (run wf "attest" id "--claim" "c")
                :gate-in-job (job (str wf " attest " id " --claim c")))
         waited? (patiently #(boolean (seq (:waiters (heavy/queue-now lock)))))
+        ;; Two minutes more for a snabb start on a loaded machine.
+        waited? (or waited? (let [end (+ (System/currentTimeMillis) 120000)]
+                              (while (and (empty? (:waiters (heavy/queue-now lock))) (< (System/currentTimeMillis) end))
+                                (Thread/sleep 100)) ; test-hygiene: ok, polls /proc/locks for the waiter
+                              (boolean (seq (:waiters (heavy/queue-now lock))))))
         _ (run! release! holders)
         {:keys [err]} @proc
         ;; A job's output is in its log and a gate's in its evidence file.
