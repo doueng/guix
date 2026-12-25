@@ -19,6 +19,7 @@ const kitty_gfx_core = @import("kitty_gfx_core_malm");
 const edit_scrollback = @import("edit_scrollback.zig");
 const kaj_main = @import("main.zig");
 const lifecycle = @import("lifecycle_core_malm");
+const respawn = @import("respawn.zig");
 const sys = @import("sys");
 
 /// Runs a property over fresh seeds: at least `min` cases, then on until every label of
@@ -5159,4 +5160,43 @@ test "window.new property: a standalone window is no tab, lives as long as its p
     const d = try gpa.create(kaj_main.Daemon);
     defer gpa.destroy(d);
     try runSwarm(AloneReach, 40, .{ d, &seg, lfd, sock, rdir }, aloneCase);
+}
+
+const RespawnReach = enum { backed_off, fell_back, recovered };
+
+fn respawnCase(rand: std.Random, reach: *std.EnumArray(RespawnReach, bool)) !void {
+    var g: respawn.Guard = .{};
+    var run: u32 = 0; // quick deaths since the last long run
+    for (0..rand.intRangeAtMost(usize, 1, 60)) |_| {
+        const lived: i64 = if (rand.boolean()) rand.intRangeLessThan(i64, 0, respawn.quick_ms) else rand.intRangeAtMost(i64, respawn.quick_ms, 600_000);
+        const act = g.onExit(lived);
+        if (lived >= respawn.quick_ms) {
+            // A long run is never punished and forgives earlier crashes.
+            try std.testing.expect(act == .again and act.again == 0);
+            try std.testing.expectEqual(@as(u8, 0), g.quick);
+            if (run > 0) reach.set(.recovered, true);
+            run = 0;
+            continue;
+        }
+        run += 1;
+        switch (act) {
+            .fallback => {
+                try std.testing.expectEqual(@as(u32, respawn.quick_deaths_max), run);
+                reach.set(.fell_back, true);
+                run = 0;
+            },
+            .again => |d| {
+                try std.testing.expect(run < respawn.quick_deaths_max);
+                try std.testing.expect(d >= respawn.backoff_first_ms and d <= respawn.backoff_max_ms);
+                try std.testing.expectEqual(@min(respawn.backoff_first_ms << @intCast(run - 1), respawn.backoff_max_ms), d);
+                reach.set(.backed_off, true);
+            },
+        }
+    }
+}
+
+test "respawn: pinned names are skal, utkik and jjui; quick deaths back off, then fall back to skal" {
+    try runSwarm(RespawnReach, 200, .{}, respawnCase);
+    for ([_][]const u8{ "", "skal", "/usr/bin/jjui", "utkik" }) |n| try std.testing.expect(respawn.pinned(n));
+    for ([_][]const u8{ "tern", "bash", "jjuix" }) |n| try std.testing.expect(!respawn.pinned(n));
 }

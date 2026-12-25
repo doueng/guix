@@ -14,6 +14,7 @@ const limits = @import("limits");
 const osc7577 = @import("osc7577.zig");
 const vt = @import("vt_malm");
 const pty = @import("pty.zig");
+const respawn = @import("respawn.zig");
 const checkpoint = @import("checkpoint.zig");
 const ctl_args = @import("ctl_args.zig");
 const segel_ipc = @import("segel_ipc.zig");
@@ -501,6 +502,13 @@ pub const Pane = struct {
     resume_rec: osc7577.ResumeRecord = .{},
     /// Set when a verified OSC 7577 record changes resume_rec; the daemon checkpoints and clears it.
     resume_dirty: bool = false,
+    /// What the tab runs, NUL-separated, so a pinned program can be started again.
+    spawn_argv: [384]u8 = @splat(0),
+    spawn_argv_len: usize = 0,
+    spawned_ms: i64 = 0,
+    /// When a pinned program that exited starts again; 0 while none is waiting.
+    respawn_at_ms: i64 = 0,
+    respawn_guard: respawn.Guard = .{},
     last_value_edn: ?[]u8 = null,
     laptop_mapped: bool = true,
     /// The keyboard is here. False until the compositor says so: a pair pane opens beside
@@ -736,6 +744,18 @@ pub const Pane = struct {
             @memcpy(self.cwd_buf[0..cn], cwd[0..cn]);
             self.cwd_len = cn;
         }
+        self.spawn_argv_len = 0;
+        var w: usize = 0;
+        for (argv_in) |a| {
+            if (w + a.len + 1 > self.spawn_argv.len) {
+                w = 0;
+                break;
+            }
+            @memcpy(self.spawn_argv[w..][0..a.len], a);
+            self.spawn_argv[w + a.len] = 0;
+            w += a.len + 1;
+        }
+        self.spawn_argv_len = w;
         const res = try pty.spawnPty(self.cols, self.rows, cwd, argv_in, extra_env, self.id, &self.osc7577_token);
         if (self.native_ctrl_fd >= 0) _ = linux.close(self.native_ctrl_fd);
         self.pty_master_fd = res.master_fd;
@@ -1678,6 +1698,40 @@ pub const Pane = struct {
             }
         }
         return false;
+    }
+
+    /// The tab's program, as spawned; empty argv when it was the default shell.
+    pub fn spawnArgv0(self: *const Pane) []const u8 {
+        const s = self.spawn_argv[0..self.spawn_argv_len];
+        return s[0 .. std.mem.indexOfScalar(u8, s, 0) orelse 0];
+    }
+
+    /// Start the same argv again in the same cwd on this pane, keeping its screen and id.
+    /// `skal` instead when `fallback`.
+    pub fn respawnInPlace(self: *Pane, now_ms: i64, fallback: bool) void {
+        var argv_store: [8][]const u8 = undefined;
+        var argc: usize = 0;
+        if (fallback) {
+            argv_store[0] = "skal";
+            argc = 1;
+        } else {
+            var it = std.mem.splitScalar(u8, self.spawn_argv[0..self.spawn_argv_len], 0);
+            while (it.next()) |a| {
+                if (a.len == 0 or argc == argv_store.len) break;
+                argv_store[argc] = a;
+                argc += 1;
+            }
+        }
+        var cwd: [512]u8 = undefined;
+        const n = self.cwd_len;
+        @memcpy(cwd[0..n], self.cwd_buf[0..n]);
+        if (self.pty_master_fd >= 0) _ = linux.close(self.pty_master_fd);
+        self.pty_master_fd = -1;
+        self.exit_code = null;
+        self.pty_hung_up = false;
+        self.respawn_at_ms = 0;
+        self.spawned_ms = now_ms;
+        self.spawnPty(cwd[0..n], argv_store[0..argc], &.{}) catch {};
     }
 
     pub fn pollExited(self: *Pane) bool {

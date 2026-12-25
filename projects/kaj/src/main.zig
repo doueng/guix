@@ -15,6 +15,7 @@ const sgtg2 = @import("sgtg2");
 const limits = @import("limits");
 const tabs = @import("tabs_malm");
 const vt_pane = @import("vt_pane.zig");
+const respawn = @import("respawn.zig");
 const checkpoint = @import("checkpoint.zig");
 const hints = @import("hints.zig");
 const phone = @import("phone.zig");
@@ -596,6 +597,7 @@ pub const Daemon = struct {
                 }
                 // Spawn real shell/program on a POSIX PTY
                 p.spawnPty(cwd, argv, extra_env) catch {};
+                p.spawned_ms = nowMs();
                 self.mapPane(p);
                 _ = tabs.strip_open(&self.strip, id, p.closeGuard());
                 self.publishWindowsAndScheduleReconcile(true);
@@ -2046,6 +2048,19 @@ pub const Daemon = struct {
                 for (&self.panes) |*p| {
                     if (!p.used or p.closing_by_ms != 0) continue;
                     if (!p.standalone and p.pollExited()) {
+                        if (p.pair_owner_id == 0 and respawn.pinned(p.spawnArgv0())) {
+                            if (p.respawn_at_ms == 0) {
+                                switch (p.respawn_guard.onExit(t_ms - p.spawned_ms)) {
+                                    .again => |d| p.respawn_at_ms = t_ms + d,
+                                    .fallback => {
+                                        p.respawnInPlace(t_ms, true);
+                                        continue;
+                                    },
+                                }
+                            }
+                            if (t_ms >= p.respawn_at_ms) p.respawnInPlace(t_ms, false);
+                            continue;
+                        }
                         dead_ids[dead_n] = p.id;
                         dead_n += 1;
                         continue;
