@@ -1,12 +1,17 @@
 {:counts
- {:proved 8,
+ {:proved 11,
   :failed 0,
   :unknown 0,
   :skipped 1,
-  :total-flagged 8,
-  :proved-unconditional 3},
+  :total-flagged 11,
+  :proved-unconditional 6},
  :proved-unconditional
- #{"insetBox" "isVideoFormat" "planeColourMatches"},
+ #{"holds-flipped"
+   "holds-held"
+   "holds-queue"
+   "insetBox"
+   "isVideoFormat"
+   "planeColourMatches"},
  :assumptions
  [{:kind :opaque-call,
    :fn "box-intersect",
@@ -58,6 +63,18 @@
    #{":len-mono (>= (. self :len) (. (old self) :len))"
      ":overflow-mono (or (not (. (old self) :overflow)) (. self :overflow))"}},
   "above-meets" {:invariant #{"(<= i (. self :len))"}},
+  "holds-flipped"
+  {:ensures
+   #{":idle (not (. self :queued))"
+     ":shown (or (not (. (old self) :queued)) (and (= (. self :front-primary) (. (old self) :next-primary)) (= (. self :front-overlay) (. (old self) :next-overlay))))"}},
+  "holds-held"
+  {:ensures
+   #{":exact (= % (and (not= serial 0u64) (or (= serial (. self :front-primary)) (or (= serial (. self :front-overlay)) (and (. self :queued) (or (= serial (. self :next-primary)) (= serial (. self :next-overlay))))))))"}},
+  "holds-queue"
+  {:ensures
+   #{":front-kept (and (= (. self :front-primary) (. (old self) :front-primary)) (= (. self :front-overlay) (. (old self) :front-overlay)))"
+     ":next (and (= (. self :next-primary) primary) (= (. self :next-overlay) overlay))"
+     ":queued (. self :queued)"}},
   "insetBox"
   {:ensures
    #{":inside-far (and (<= (+ (. % :x) (. % :w)) (+ (. r :x) (. r :w))) (<= (+ (. % :y) (. % :h)) (+ (. r :y) (. r :h))))"
@@ -86,6 +103,9 @@
   "above-meets" :proved,
   "configKey" :skipped,
   "cropToOutput" :proved,
+  "holds-flipped" :proved,
+  "holds-held" :proved,
+  "holds-queue" :proved,
   "insetBox" :proved,
   "insideRim" :proved,
   "isVideoFormat" :proved,

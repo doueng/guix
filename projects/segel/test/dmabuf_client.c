@@ -4,7 +4,8 @@
  * the format and modifier of the first scanout tranche (else the main one),
  * and sets a 64x64 ARGB8888 LINEAR dma-buf cursor when the pointer enters,
  * so segel can scan the window out directly and put the cursor on an overlay
- * plane.
+ * plane.  Buffers are in the display's own pixels at any fractional scale, as
+ * Chrome's and mpv's are: vkms planes cannot scale.
  *
  * Usage: dmabuf_client [hex_rrggbb]
  *
@@ -33,6 +34,8 @@
 #include <drm_fourcc.h>
 #include "xdg-shell-client-protocol.h"
 #include "linux-dmabuf-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
+#include "fractional-scale-v1-client-protocol.h"
 
 #define MAX_MODS 64
 
@@ -52,6 +55,10 @@ struct app {
     struct wl_seat *seat;
     struct wl_pointer *pointer;
     struct wl_surface *surface, *cursor_surface;
+    struct wp_viewporter *viewporter;
+    struct wp_viewport *viewport;
+    struct wp_fractional_scale_manager_v1 *scales;
+    uint32_t scale120;
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
     struct gbm_device *gbm;
@@ -176,7 +183,8 @@ static const struct wl_callback_listener frame_listener = { .done = frame_done }
 
 static void draw(struct app *a) {
     if (!a->configured || !a->gbm || a->frame_pending) return;
-    int w = a->width > 0 ? a->width : 1024, h = a->height > 0 ? a->height : 768;
+    int lw = a->width > 0 ? a->width : 1024, lh = a->height > 0 ? a->height : 768;
+    int w = (lw * a->scale120 + 60) / 120, h = (lh * a->scale120 + 60) / 120;
     if (a->realloc || w != a->alloc_w || h != a->alloc_h) {
         uint64_t linear = DRM_FORMAT_MOD_LINEAR;
         const uint64_t *mods = a->nmods ? a->mods : &linear;
@@ -202,6 +210,7 @@ static void draw(struct app *a) {
     if (b) {
         b->busy = true;
         wl_surface_attach(a->surface, b->wl, 0, 0);
+        wp_viewport_set_destination(a->viewport, lw, lh);
         wl_surface_damage_buffer(a->surface, 0, 0, w, h);
     }
     wl_surface_commit(a->surface);
@@ -305,6 +314,8 @@ static void ptr_enter(void *data, struct wl_pointer *p, uint32_t serial, struct 
             return;
         }
         a->cursor_surface = wl_compositor_create_surface(a->compositor);
+        int side = (64 * 120 + a->scale120 / 2) / a->scale120;
+        wp_viewport_set_destination(wp_viewporter_get_viewport(a->viewporter, a->cursor_surface), side, side);
     }
     wl_surface_attach(a->cursor_surface, a->cursor.wl, 0, 0);
     wl_surface_damage_buffer(a->cursor_surface, 0, 0, 64, 64);
@@ -329,6 +340,12 @@ static void seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
 static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = seat_name };
+
+static void preferred_scale(void *data, struct wp_fractional_scale_v1 *f, uint32_t scale120) {
+    (void)f;
+    ((struct app *)data)->scale120 = scale120;
+}
+static const struct wp_fractional_scale_v1_listener scale_listener = { .preferred_scale = preferred_scale };
 
 /* xdg-shell */
 
@@ -365,6 +382,10 @@ static void reg_global(void *data, struct wl_registry *reg, uint32_t name, const
         xdg_wm_base_add_listener(a->wm_base, &wm_listener, a);
     } else if (strcmp(iface, zwp_linux_dmabuf_v1_interface.name) == 0 && ver >= 4) {
         a->dmabuf = wl_registry_bind(reg, name, &zwp_linux_dmabuf_v1_interface, 4);
+    } else if (strcmp(iface, wp_viewporter_interface.name) == 0) {
+        a->viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+    } else if (strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0) {
+        a->scales = wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1);
     } else if (strcmp(iface, wl_seat_interface.name) == 0 && !a->seat) {
         a->seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 4 ? ver : 4);
         wl_seat_add_listener(a->seat, &seat_listener, a);
@@ -374,7 +395,7 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t n) { (void)d; (v
 static const struct wl_registry_listener reg_listener = { .global = reg_global, .global_remove = reg_remove };
 
 int main(int argc, char **argv) {
-    struct app a = { .color = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 16) : 0x89b4fa, .running = true };
+    struct app a = { .color = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 16) : 0x89b4fa, .running = true, .scale120 = 120 };
     a.display = wl_display_connect(NULL);
     if (!a.display) { say("error no Wayland display"); return 2; }
     struct wl_registry *reg = wl_display_get_registry(a.display);
@@ -382,8 +403,11 @@ int main(int argc, char **argv) {
     wl_display_roundtrip(a.display);
     if (!a.compositor || !a.wm_base) { say("error no wl_compositor or xdg_wm_base"); return 3; }
     if (!a.dmabuf) { say("error no zwp_linux_dmabuf_v1 version 4"); return 4; }
+    if (!a.viewporter || !a.scales) { say("error no wp_viewporter or wp_fractional_scale_manager_v1"); return 5; }
 
     a.surface = wl_compositor_create_surface(a.compositor);
+    a.viewport = wp_viewporter_get_viewport(a.viewporter, a.surface);
+    wp_fractional_scale_v1_add_listener(wp_fractional_scale_manager_v1_get_fractional_scale(a.scales, a.surface), &scale_listener, &a);
     struct zwp_linux_dmabuf_feedback_v1 *fb = zwp_linux_dmabuf_v1_get_surface_feedback(a.dmabuf, a.surface);
     zwp_linux_dmabuf_feedback_v1_add_listener(fb, &feedback_listener, &a);
     a.xdg_surface = xdg_wm_base_get_xdg_surface(a.wm_base, a.surface);

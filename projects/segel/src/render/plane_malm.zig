@@ -59,65 +59,102 @@ inline fn inv_Above(inv_s: *const Above) void {
         if (!((len <= rt(usize, 64)))) @panic("struct invariant failed");
     }
 }
+pub const Holds = struct {
+    front_primary: u64 = 0,
+    front_overlay: u64 = 0,
+    next_primary: u64 = 0,
+    next_overlay: u64 = 0,
+    queued: bool = false,
+
+    pub const queue = m_holds_queue_80;
+
+    pub const flipped = m_holds_flipped_81;
+
+    pub const held = m_holds_held_82;
+};
 pub const AboveBoxes = [64]clip.Box;
-fn m_isVideoFormat_71(fourcc_80: u32) bool {
-    const ret_81: bool = blk1: { break :blk1 ((fourcc_80 == rt(u32, 842094158)) or (fourcc_80 == rt(u32, 808530000))); };
+fn m_isVideoFormat_71(fourcc_83: u32) bool {
+    const ret_84: bool = blk1: { break :blk1 ((fourcc_83 == rt(u32, 842094158)) or (fourcc_83 == rt(u32, 808530000))); };
     if (comptime safe_mode) {
-        if (!((ret_81 == ((fourcc_80 == rt(u32, 842094158)) or (fourcc_80 == rt(u32, 808530000)))))) @panic("postcondition failed");
-    }
-    return ret_81;
-}
-fn m_planeColourMatches_72(coefficients_82: u32, range_83: u32) bool {
-    const ret_84: bool = blk2: { break :blk2 (((coefficients_82 == rt(u32, 0)) or (coefficients_82 == rt(u32, 2))) and ((range_83 == rt(u32, 0)) or (range_83 == rt(u32, 2)))); };
-    if (comptime safe_mode) {
-        if (!((ret_84 == (((coefficients_82 == rt(u32, 0)) or (coefficients_82 == rt(u32, 2))) and ((range_83 == rt(u32, 0)) or (range_83 == rt(u32, 2))))))) @panic("postcondition failed");
+        if (!((ret_84 == ((fourcc_83 == rt(u32, 842094158)) or (fourcc_83 == rt(u32, 808530000)))))) @panic("postcondition failed");
     }
     return ret_84;
 }
-fn m_cropToOutput_73(dst_85: clip.Box, src_86: FBox, out_87: clip.Box) ?Cropped {
-    { const vis_89: clip.Box = clip.box_intersect(dst_85, out_87); if ((clip.box_empty(vis_89) or (((dst_85).w <= rt(i32, 0)) or ((dst_85).h <= rt(i32, 0))))) { return @as(?Cropped, null); } else { { const kx_90: f64 = ((src_86).w / @as(f64, @floatFromInt((dst_85).w))); const ky_91: f64 = ((src_86).h / @as(f64, @floatFromInt((dst_85).h))); const dx_92: i64 = (@as(i64, @intCast((vis_89).x)) - @as(i64, @intCast((dst_85).x))); const dy_93: i64 = (@as(i64, @intCast((vis_89).y)) - @as(i64, @intCast((dst_85).y))); return @as(?Cropped, Cropped{ .dst = vis_89, .src = FBox{ .x = ((src_86).x + (@as(f64, @floatFromInt(dx_92)) * kx_90)), .y = ((src_86).y + (@as(f64, @floatFromInt(dy_93)) * ky_91)), .w = (@as(f64, @floatFromInt((vis_89).w)) * kx_90), .h = (@as(f64, @floatFromInt((vis_89).h)) * ky_91) } }); } } }
-}
-fn m_above_add_74(self_94: *Above, b_95: clip.Box) void {
-    const old_self_97: Above = if (comptime safe_mode) self_94.* else undefined; _ = &old_self_97;
-    defer { if (comptime safe_mode) { mdeep(self_94); } }
-    _ = blk3: { if (clip.box_empty(b_95)) { break :blk3 rt(bool, false); } else { if (((self_94.*).len == rt(usize, 64))) { break :blk3 blk4: { const vblk4: bool = rt(bool, true); self_94.*.overflow = vblk4; break :blk4 vblk4; }; } else { { const iblk5_1: usize = (self_94.*).len; const vblk5: clip.Box = b_95; if (comptime safe_mode) { if (mneg(iblk5_1) or iblk5_1 >= 64) @panic("index out of bounds"); } self_94.*.boxes[@as(usize, @intCast(iblk5_1))] = vblk5; } { const vblk6: usize = ((self_94.*).len + rt(usize, 1)); self_94.*.len = vblk6; } break :blk3 rt(bool, false); } } };
+fn m_planeColourMatches_72(coefficients_85: u32, range_86: u32) bool {
+    const ret_87: bool = blk2: { break :blk2 (((coefficients_85 == rt(u32, 0)) or (coefficients_85 == rt(u32, 2))) and ((range_86 == rt(u32, 0)) or (range_86 == rt(u32, 2)))); };
     if (comptime safe_mode) {
-        if (!(((self_94.*).len >= (old_self_97).len))) @panic("postcondition failed");
-        if (!((!(old_self_97).overflow or (self_94.*).overflow))) @panic("postcondition failed");
+        if (!((ret_87 == (((coefficients_85 == rt(u32, 0)) or (coefficients_85 == rt(u32, 2))) and ((range_86 == rt(u32, 0)) or (range_86 == rt(u32, 2))))))) @panic("postcondition failed");
+    }
+    return ret_87;
+}
+fn m_cropToOutput_73(dst_88: clip.Box, src_89: FBox, out_90: clip.Box) ?Cropped {
+    { const vis_92: clip.Box = clip.box_intersect(dst_88, out_90); if ((clip.box_empty(vis_92) or (((dst_88).w <= rt(i32, 0)) or ((dst_88).h <= rt(i32, 0))))) { return @as(?Cropped, null); } else { { const kx_93: f64 = ((src_89).w / @as(f64, @floatFromInt((dst_88).w))); const ky_94: f64 = ((src_89).h / @as(f64, @floatFromInt((dst_88).h))); const dx_95: i64 = (@as(i64, @intCast((vis_92).x)) - @as(i64, @intCast((dst_88).x))); const dy_96: i64 = (@as(i64, @intCast((vis_92).y)) - @as(i64, @intCast((dst_88).y))); return @as(?Cropped, Cropped{ .dst = vis_92, .src = FBox{ .x = ((src_89).x + (@as(f64, @floatFromInt(dx_95)) * kx_93)), .y = ((src_89).y + (@as(f64, @floatFromInt(dy_96)) * ky_94)), .w = (@as(f64, @floatFromInt((vis_92).w)) * kx_93), .h = (@as(f64, @floatFromInt((vis_92).h)) * ky_94) } }); } } }
+}
+fn m_above_add_74(self_97: *Above, b_98: clip.Box) void {
+    const old_self_100: Above = if (comptime safe_mode) self_97.* else undefined; _ = &old_self_100;
+    defer { if (comptime safe_mode) { mdeep(self_97); } }
+    _ = blk3: { if (clip.box_empty(b_98)) { break :blk3 rt(bool, false); } else { if (((self_97.*).len == rt(usize, 64))) { break :blk3 blk4: { const vblk4: bool = rt(bool, true); self_97.*.overflow = vblk4; break :blk4 vblk4; }; } else { { const iblk5_1: usize = (self_97.*).len; const vblk5: clip.Box = b_98; if (comptime safe_mode) { if (mneg(iblk5_1) or iblk5_1 >= 64) @panic("index out of bounds"); } self_97.*.boxes[@as(usize, @intCast(iblk5_1))] = vblk5; } { const vblk6: usize = ((self_97.*).len + rt(usize, 1)); self_97.*.len = vblk6; } break :blk3 rt(bool, false); } } };
+    if (comptime safe_mode) {
+        if (!(((self_97.*).len >= (old_self_100).len))) @panic("postcondition failed");
+        if (!((!(old_self_100).overflow or (self_97.*).overflow))) @panic("postcondition failed");
     }
 }
-fn m_above_add_corners_75(self_98: *Above, r_99: clip.Box, radius_100: f32) void {
-    defer { if (comptime safe_mode) { mdeep(self_98); } }
-    _ = blk7: { if ((!(radius_100 > rt(f32, 0.0)) or clip.box_empty(r_99))) { break :blk7 rt(bool, false); } else { { const half_103: i32 = @divTrunc(@min((r_99).w, (r_99).h), rt(i32, 2)); const s_104: i32 = (if ((radius_100 >= rt(f32, 1000000.0))) half_103 else @min(@as(i32, @intFromFloat(@ceil(radius_100))), half_103)); const rx2_105: i64 = ((@as(i64, @intCast((r_99).x)) + @as(i64, @intCast((r_99).w))) - @as(i64, @intCast(s_104))); const ry2_106: i64 = ((@as(i64, @intCast((r_99).y)) + @as(i64, @intCast((r_99).h))) - @as(i64, @intCast(s_104))); if (((s_104 > rt(i32, 0)) and ((rx2_105 <= rt(i64, 2147483647)) and (ry2_106 <= rt(i64, 2147483647))))) { _ = m_above_add_74(mchkp(self_98), clip.Box{ .x = (r_99).x, .y = (r_99).y, .w = s_104, .h = s_104 }); _ = m_above_add_74(mchkp(self_98), clip.Box{ .x = @as(i32, @intCast(rx2_105)), .y = (r_99).y, .w = s_104, .h = s_104 }); _ = m_above_add_74(mchkp(self_98), clip.Box{ .x = (r_99).x, .y = @as(i32, @intCast(ry2_106)), .w = s_104, .h = s_104 }); _ = m_above_add_74(mchkp(self_98), clip.Box{ .x = @as(i32, @intCast(rx2_105)), .y = @as(i32, @intCast(ry2_106)), .w = s_104, .h = s_104 }); break :blk7 rt(bool, false); } else { break :blk7 rt(bool, false); } } } };
+fn m_above_add_corners_75(self_101: *Above, r_102: clip.Box, radius_103: f32) void {
+    defer { if (comptime safe_mode) { mdeep(self_101); } }
+    _ = blk7: { if ((!(radius_103 > rt(f32, 0.0)) or clip.box_empty(r_102))) { break :blk7 rt(bool, false); } else { { const half_106: i32 = @divTrunc(@min((r_102).w, (r_102).h), rt(i32, 2)); const s_107: i32 = (if ((radius_103 >= rt(f32, 1000000.0))) half_106 else @min(@as(i32, @intFromFloat(@ceil(radius_103))), half_106)); const rx2_108: i64 = ((@as(i64, @intCast((r_102).x)) + @as(i64, @intCast((r_102).w))) - @as(i64, @intCast(s_107))); const ry2_109: i64 = ((@as(i64, @intCast((r_102).y)) + @as(i64, @intCast((r_102).h))) - @as(i64, @intCast(s_107))); if (((s_107 > rt(i32, 0)) and ((rx2_108 <= rt(i64, 2147483647)) and (ry2_109 <= rt(i64, 2147483647))))) { _ = m_above_add_74(mchkp(self_101), clip.Box{ .x = (r_102).x, .y = (r_102).y, .w = s_107, .h = s_107 }); _ = m_above_add_74(mchkp(self_101), clip.Box{ .x = @as(i32, @intCast(rx2_108)), .y = (r_102).y, .w = s_107, .h = s_107 }); _ = m_above_add_74(mchkp(self_101), clip.Box{ .x = (r_102).x, .y = @as(i32, @intCast(ry2_109)), .w = s_107, .h = s_107 }); _ = m_above_add_74(mchkp(self_101), clip.Box{ .x = @as(i32, @intCast(rx2_108)), .y = @as(i32, @intCast(ry2_109)), .w = s_107, .h = s_107 }); break :blk7 rt(bool, false); } else { break :blk7 rt(bool, false); } } } };
 }
-fn m_above_meets_76(self_107: *const Above, r_108: clip.Box) bool {
-    if ((self_107.*).overflow) { return rt(bool, true); } else { { var i_110: usize = rt(usize, 0); _ = &i_110; if (comptime safe_mode) { if (!((i_110 <= (self_107.*).len))) @panic("loop invariant failed"); } var _bd111: usize = if (comptime safe_mode) ((self_107.*).len - i_110) else 0; _ = &_bd111; if (comptime safe_mode) { if (mneg(_bd111)) @panic("loop bound exceeded"); } lp111: while (true) { if ((i_110 < (self_107.*).len)) { if (!clip.box_empty(clip.box_intersect(maget(&((self_107.*).boxes), i_110), r_108))) { return rt(bool, true); } else { { const t111_0 = (i_110 + rt(usize, 1)); i_110 = t111_0; if (comptime safe_mode) { if (!((i_110 <= (self_107.*).len))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb111 = ((self_107.*).len - i_110); if (mneg(_nb111) or _nb111 >= _bd111) @panic("loop bound exceeded"); _bd111 = _nb111; } continue :lp111; } } } else { return rt(bool, false); } } } }
+fn m_above_meets_76(self_110: *const Above, r_111: clip.Box) bool {
+    if ((self_110.*).overflow) { return rt(bool, true); } else { { var i_113: usize = rt(usize, 0); _ = &i_113; if (comptime safe_mode) { if (!((i_113 <= (self_110.*).len))) @panic("loop invariant failed"); } var _bd114: usize = if (comptime safe_mode) ((self_110.*).len - i_113) else 0; _ = &_bd114; if (comptime safe_mode) { if (mneg(_bd114)) @panic("loop bound exceeded"); } lp114: while (true) { if ((i_113 < (self_110.*).len)) { if (!clip.box_empty(clip.box_intersect(maget(&((self_110.*).boxes), i_113), r_111))) { return rt(bool, true); } else { { const t114_0 = (i_113 + rt(usize, 1)); i_113 = t114_0; if (comptime safe_mode) { if (!((i_113 <= (self_110.*).len))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb114 = ((self_110.*).len - i_113); if (mneg(_nb114) or _nb114 >= _bd114) @panic("loop bound exceeded"); _bd114 = _nb114; } continue :lp114; } } } else { return rt(bool, false); } } } }
 }
-fn m_insetBox_77(r_112: clip.Box, px_113: i32) clip.Box {
+fn m_insetBox_77(r_115: clip.Box, px_116: i32) clip.Box {
     if (comptime safe_mode) {
-        if (!(((r_112).w >= rt(i32, 0)))) @panic("precondition failed");
-        if (!(((r_112).h >= rt(i32, 0)))) @panic("precondition failed");
-        if (!((px_113 >= rt(i32, 0)))) @panic("precondition failed");
-        if (!(((r_112).x <= rt(i32, 1000000)))) @panic("precondition failed");
-        if (!(((r_112).x >= rt(i32, -1000000)))) @panic("precondition failed");
-        if (!(((r_112).y <= rt(i32, 1000000)))) @panic("precondition failed");
-        if (!(((r_112).y >= rt(i32, -1000000)))) @panic("precondition failed");
-        if (!(((r_112).w <= rt(i32, 1000000)))) @panic("precondition failed");
-        if (!(((r_112).h <= rt(i32, 1000000)))) @panic("precondition failed");
+        if (!(((r_115).w >= rt(i32, 0)))) @panic("precondition failed");
+        if (!(((r_115).h >= rt(i32, 0)))) @panic("precondition failed");
+        if (!((px_116 >= rt(i32, 0)))) @panic("precondition failed");
+        if (!(((r_115).x <= rt(i32, 1000000)))) @panic("precondition failed");
+        if (!(((r_115).x >= rt(i32, -1000000)))) @panic("precondition failed");
+        if (!(((r_115).y <= rt(i32, 1000000)))) @panic("precondition failed");
+        if (!(((r_115).y >= rt(i32, -1000000)))) @panic("precondition failed");
+        if (!(((r_115).w <= rt(i32, 1000000)))) @panic("precondition failed");
+        if (!(((r_115).h <= rt(i32, 1000000)))) @panic("precondition failed");
     }
-    const ret_114: clip.Box = blk8: { { const b_115: i32 = @min(px_113, @divTrunc(@min((r_112).w, (r_112).h), rt(i32, 2))); break :blk8 clip.Box{ .x = ((r_112).x + b_115), .y = ((r_112).y + b_115), .w = ((r_112).w - (rt(i32, 2) * b_115)), .h = ((r_112).h - (rt(i32, 2) * b_115)) }; } };
+    const ret_117: clip.Box = blk8: { { const b_118: i32 = @min(px_116, @divTrunc(@min((r_115).w, (r_115).h), rt(i32, 2))); break :blk8 clip.Box{ .x = ((r_115).x + b_118), .y = ((r_115).y + b_118), .w = ((r_115).w - (rt(i32, 2) * b_118)), .h = ((r_115).h - (rt(i32, 2) * b_118)) }; } };
     if (comptime safe_mode) {
-        if (!((((ret_114).w >= rt(i32, 0)) and ((ret_114).h >= rt(i32, 0))))) @panic("postcondition failed");
-        if (!((((ret_114).x >= (r_112).x) and ((ret_114).y >= (r_112).y)))) @panic("postcondition failed");
-        if (!(((((ret_114).x + (ret_114).w) <= ((r_112).x + (r_112).w)) and (((ret_114).y + (ret_114).h) <= ((r_112).y + (r_112).h))))) @panic("postcondition failed");
+        if (!((((ret_117).w >= rt(i32, 0)) and ((ret_117).h >= rt(i32, 0))))) @panic("postcondition failed");
+        if (!((((ret_117).x >= (r_115).x) and ((ret_117).y >= (r_115).y)))) @panic("postcondition failed");
+        if (!(((((ret_117).x + (ret_117).w) <= ((r_115).x + (r_115).w)) and (((ret_117).y + (ret_117).h) <= ((r_115).y + (r_115).h))))) @panic("postcondition failed");
     }
-    return ret_114;
+    return ret_117;
 }
-fn m_insideRim_78(r_116: clip.Box, scale_117: f32) clip.Box {
-    if ((clip.box_empty(r_116) or !(scale_117 > rt(f32, 0.0)))) { return r_116; } else { { const half_119: i32 = @divTrunc(@min((r_116).w, (r_116).h), rt(i32, 2)); const px_120: i32 = (if ((scale_117 >= rt(f32, 1000000.0))) half_119 else @as(i32, @intFromFloat(@ceil((rt(f32, 4.0) * scale_117))))); const b_121: i32 = @max(rt(i32, 0), @min(px_120, half_119)); const nx_122: i64 = (@as(i64, @intCast((r_116).x)) + @as(i64, @intCast(b_121))); const ny_123: i64 = (@as(i64, @intCast((r_116).y)) + @as(i64, @intCast(b_121))); if (((nx_122 <= rt(i64, 2147483647)) and (ny_123 <= rt(i64, 2147483647)))) { return clip.Box{ .x = @as(i32, @intCast(nx_122)), .y = @as(i32, @intCast(ny_123)), .w = ((r_116).w - (rt(i32, 2) * b_121)), .h = ((r_116).h - (rt(i32, 2) * b_121)) }; } else { return r_116; } } }
+fn m_insideRim_78(r_119: clip.Box, scale_120: f32) clip.Box {
+    if ((clip.box_empty(r_119) or !(scale_120 > rt(f32, 0.0)))) { return r_119; } else { { const half_122: i32 = @divTrunc(@min((r_119).w, (r_119).h), rt(i32, 2)); const px_123: i32 = (if ((scale_120 >= rt(f32, 1000000.0))) half_122 else @as(i32, @intFromFloat(@ceil((rt(f32, 4.0) * scale_120))))); const b_124: i32 = @max(rt(i32, 0), @min(px_123, half_122)); const nx_125: i64 = (@as(i64, @intCast((r_119).x)) + @as(i64, @intCast(b_124))); const ny_126: i64 = (@as(i64, @intCast((r_119).y)) + @as(i64, @intCast(b_124))); if (((nx_125 <= rt(i64, 2147483647)) and (ny_126 <= rt(i64, 2147483647)))) { return clip.Box{ .x = @as(i32, @intCast(nx_125)), .y = @as(i32, @intCast(ny_126)), .w = ((r_119).w - (rt(i32, 2) * b_124)), .h = ((r_119).h - (rt(i32, 2) * b_124)) }; } else { return r_119; } } }
 }
-fn m_configKey_79(buf_w_124: i32, buf_h_125: i32, fourcc_126: u32, modifier_127: u64, dst_128: clip.Box) u64 {
-    return blk_h: { var h = std.hash.Wyhash.init(0x7477); h.update(std.mem.asBytes(&[_]i64{ buf_w_124, buf_h_125, fourcc_126, @bitCast(modifier_127), (dst_128).w, (dst_128).h })); break :blk_h h.final(); };
+fn m_configKey_79(buf_w_127: i32, buf_h_128: i32, fourcc_129: u32, modifier_130: u64, dst_131: clip.Box) u64 {
+    return blk_h: { var h = std.hash.Wyhash.init(0x7477); h.update(std.mem.asBytes(&[_]i64{ buf_w_127, buf_h_128, fourcc_129, @bitCast(modifier_130), (dst_131).w, (dst_131).h })); break :blk_h h.final(); };
+}
+fn m_holds_queue_80(self_133: *Holds, primary_134: u64, overlay_135: u64) void {
+    const old_self_137: Holds = if (comptime safe_mode) self_133.* else undefined; _ = &old_self_137;
+    _ = blk9: { { const vblk10: u64 = primary_134; self_133.*.next_primary = vblk10; } { const vblk11: u64 = overlay_135; self_133.*.next_overlay = vblk11; } break :blk9 blk12: { const vblk12: bool = rt(bool, true); self_133.*.queued = vblk12; break :blk12 vblk12; }; };
+    if (comptime safe_mode) {
+        if (!((self_133.*).queued)) @panic("postcondition failed");
+        if (!((((self_133.*).next_primary == primary_134) and ((self_133.*).next_overlay == overlay_135)))) @panic("postcondition failed");
+        if (!((((self_133.*).front_primary == (old_self_137).front_primary) and ((self_133.*).front_overlay == (old_self_137).front_overlay)))) @panic("postcondition failed");
+    }
+}
+fn m_holds_flipped_81(self_138: *Holds) void {
+    const old_self_140: Holds = if (comptime safe_mode) self_138.* else undefined; _ = &old_self_140;
+    _ = blk13: { if ((self_138.*).queued) { { const vblk14: u64 = (self_138.*).next_primary; self_138.*.front_primary = vblk14; } { const vblk15: u64 = (self_138.*).next_overlay; self_138.*.front_overlay = vblk15; } break :blk13 blk16: { const vblk16: bool = rt(bool, false); self_138.*.queued = vblk16; break :blk16 vblk16; }; } else { break :blk13 rt(bool, false); } };
+    if (comptime safe_mode) {
+        if (!(!(self_138.*).queued)) @panic("postcondition failed");
+        if (!((!(old_self_140).queued or (((self_138.*).front_primary == (old_self_140).next_primary) and ((self_138.*).front_overlay == (old_self_140).next_overlay))))) @panic("postcondition failed");
+    }
+}
+fn m_holds_held_82(self_141: *const Holds, serial_142: u64) bool {
+    const ret_143: bool = blk17: { break :blk17 ((serial_142 != rt(u64, 0)) and ((serial_142 == (self_141.*).front_primary) or ((serial_142 == (self_141.*).front_overlay) or ((self_141.*).queued and ((serial_142 == (self_141.*).next_primary) or (serial_142 == (self_141.*).next_overlay)))))); };
+    if (comptime safe_mode) {
+        if (!((ret_143 == ((serial_142 != rt(u64, 0)) and ((serial_142 == (self_141.*).front_primary) or ((serial_142 == (self_141.*).front_overlay) or ((self_141.*).queued and ((serial_142 == (self_141.*).next_primary) or (serial_142 == (self_141.*).next_overlay))))))))) @panic("postcondition failed");
+    }
+    return ret_143;
 }
 pub const isVideoFormat = m_isVideoFormat_71;
 pub const planeColourMatches = m_planeColourMatches_72;

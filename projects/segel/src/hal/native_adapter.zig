@@ -268,6 +268,8 @@ pub const Compositor = struct {
     /// Hash of the drawn cursor's visual identity (shape or surface+commit) so
     /// changing shapes in place still triggers a top-damage repaint.
     cursor_drawn_sig: u64 = 0,
+    /// The scene's damage_marks when the last frame was planned.
+    damage_marks_seen: u64 = 0,
     dbus_wanted: bool = false,
     windows: [limits.windows_max]Window = @splat(.{}),
     idle_inhibited: bool = false,
@@ -1237,6 +1239,9 @@ pub const Compositor = struct {
         self.composeAnnotations(&self.nc.out, self.scale);
         self.composeCursor(&self.nc.out.list, self.scale);
         self.nc.out.composeSao(&self.nc.sao, self.scale, look.cards);
+        self.nc.out.video_plane_off = self.gpu.video_plane_off;
+        self.nc.out.shot_due = self.gpu.shot_len > 0 or self.gpu.audit.enabled;
+        sc.perf.dmabuf_feedback_sent += self.nc.wl.setScanoutSurface(if (self.nc.out.sao_active) null else self.nc.out.fullscreen_surface);
         if (!rectEql(cursor, self.cursor_drawn) or cursor_sig != self.cursor_drawn_sig) {
             // Above every glass pane: repaint, but no backdrop changed.
             if (self.cursor_drawn) |old| sc.addTopDamage(old);
@@ -1322,6 +1327,10 @@ pub const Compositor = struct {
         const sc = &self.scene;
         out.cache_glass = true;
         out.damage_check = self.gpu.damage_check;
+        // By count: a commit's damage stays in the scene when its frame could
+        // not be drawn yet, and must not pass for a change of its own then.
+        if (sc.damage_marks != self.damage_marks_seen) out.unhashed_change = true;
+        defer self.damage_marks_seen = sc.damage_marks;
         self.damageCommits();
         const sao_active = self.nc.sao.blocksUntrustedIo();
         if (self.gliding or self.was_gliding or out.locked or out.locked != self.was_locked or sao_active or sao_active != self.was_sao) sc.markFullDamage();
@@ -1673,12 +1682,15 @@ pub const Compositor = struct {
 
     fn afterFrame(self: *Compositor, rep: nc_mod.FrameReport) void {
         const dt: i64 = self.nowUs() - self.frame_start_us;
-        self.scene.perf.recordFrame(@intCast(std.math.clamp(dt, 0, std.math.maxInt(u32))), false);
+        self.scene.perf.recordFrame(@intCast(std.math.clamp(dt, 0, std.math.maxInt(u32))), rep.direct);
         self.emitFrameFact(@intCast(std.math.clamp(dt, 0, std.math.maxInt(u32))));
         const p = &self.scene.perf;
         if (rep.partial) p.partial_damage_frames += 1 else p.full_damage_frames += 1;
         p.repaint_px += rep.repaint_px;
         if (rep.bg_built) p.glass_bg_builds += 1;
+        if (rep.overlay) p.overlay_frames += 1;
+        if (rep.video) p.video_plane_frames += 1;
+        if (rep.planes_refused) p.video_plane_rejected += 1;
         if (rep.gpu_us) |us| p.recordGpu(us);
         for (self.nc.out.list.items()) |cmd| switch (cmd) {
             .glass => |gc| if (!gc.rim and !gc.bg and gc.key != 0) {

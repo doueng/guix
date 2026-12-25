@@ -126,3 +126,43 @@
 (defn ^u64 configKey [^i32 buf_w ^i32 buf_h ^u32 fourcc ^u64 modifier ^clip/Box dst]
   (zig-expr u64 "blk_h: { var h = std.hash.Wyhash.init(0x7477); h.update(std.mem.asBytes(&[_]i64{ $0, $1, $2, @bitCast($3), $4, $5 })); break :blk_h h.final(); }"
             buf_w buf_h fourcc modifier (. dst :w) (. dst :h)))
+
+;; The client buffers one output's planes read, by their serials (0: none).
+;; A flip can be queued but not shown yet, so the buffers of both the shown
+;; and the queued frame are held: releasing either to its client, or removing
+;; its framebuffer, would change what is on screen.
+(defstruct Holds [^u64 front-primary ^u64 front-overlay ^u64 next-primary ^u64 next-overlay ^bool queued]
+  {:defaults {:front-primary 0u64 :front-overlay 0u64 :next-primary 0u64 :next-overlay 0u64 :queued false}
+   :methods {:queue holds-queue :flipped holds-flipped :held holds-held}})
+
+;; A commit with these client buffers was accepted (0: a buffer of segel's own).
+(defn- ^:total ^void holds-queue [^(&mut Holds) self ^u64 primary ^u64 overlay]
+  {:ensures {:queued (. self :queued)
+             :next (and (= (. self :next-primary) primary) (= (. self :next-overlay) overlay))
+             :front-kept (and (= (. self :front-primary) (. (old self) :front-primary))
+                              (= (. self :front-overlay) (. (old self) :front-overlay)))}}
+  (set! (. self :next-primary) primary)
+  (set! (. self :next-overlay) overlay)
+  (set! (. self :queued) true))
+
+;; The queued frame is on screen: what it replaced is free.
+(defn- ^:total ^void holds-flipped [^(&mut Holds) self]
+  {:ensures {:idle (not (. self :queued))
+             :shown (or (not (. (old self) :queued))
+                        (and (= (. self :front-primary) (. (old self) :next-primary))
+                             (= (. self :front-overlay) (. (old self) :next-overlay))))}}
+  (if (. self :queued)
+    (do (set! (. self :front-primary) (. self :next-primary))
+        (set! (. self :front-overlay) (. self :next-overlay))
+        (set! (. self :queued) false))
+    false))
+
+(defn- ^:total ^bool holds-held [^(& Holds) self ^u64 serial]
+  {:ensures {:exact (= % (and (not= serial 0u64)
+                              (or (= serial (. self :front-primary)) (= serial (. self :front-overlay))
+                                  (and (. self :queued)
+                                       (or (= serial (. self :next-primary)) (= serial (. self :next-overlay)))))))}}
+  (and (not= serial 0u64)
+       (or (= serial (. self :front-primary)) (= serial (. self :front-overlay))
+           (and (. self :queued)
+                (or (= serial (. self :next-primary)) (= serial (. self :next-overlay)))))))

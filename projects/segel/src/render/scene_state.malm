@@ -72,7 +72,7 @@
                   ^PlacedWinArr pending-wins ^usize pending-len ^bool has-pending
                   ^BarrierArr barrier ^usize barrier-len
                   ^i64 barrier-deadline-ms ^i64 barrier-timeout-ms
-                  ^geo/Rect damage ^bool full-damage
+                  ^geo/Rect damage ^bool full-damage ^u64 damage-marks
                   ^ui/UiTree ui-tree ^uim/UiMotion ui-motion
                   ^bool blur-enabled ^u8 blur-passes ^f32 blur-offset
                   ^f32 corner-radius ^bool wallpaper-loaded
@@ -87,7 +87,7 @@
               :pending-wins (uninit PlacedWinArr) :pending-len 0usize :has-pending false
               :barrier (uninit BarrierArr) :barrier-len 0usize
               :barrier-deadline-ms 0i64 :barrier-timeout-ms limits/barrier-timeout-ms
-              :damage (geo/Rect 0i32 0i32 0i32 0i32) :full-damage true
+              :damage (geo/Rect 0i32 0i32 0i32 0i32) :full-damage true :damage-marks 0u64
               :ui-tree (zeroes ui/UiTree) :ui-motion (zeroes uim/UiMotion)
               :blur-enabled true :blur-passes 2u8 :blur-offset 2.0f32
               :corner-radius 11.0f32 :wallpaper-loaded false
@@ -136,21 +136,29 @@
   (set! (. self :glass-enabled) true)
   (set! (. self :glass-layers) false)
   (set! (. self :motion-ms) 0u32)
-  (set! (. self :full-damage) true)
-  (set! (. self :backdrop-full) true)
+  (scene-mark-full-damage self)
+  false)
+
+;; Counts every damage call: damage outlives a frame that could not be drawn,
+;; so the rects alone do not tell old damage from new.
+(defn- ^void scene-note-mark [^(&mut Scene) self]
+  (set! (. self :damage-marks) (+% (. self :damage-marks) 1u64))
   false)
 
 (defn- ^void scene-mark-full-damage [^(&mut Scene) self]
+  (scene-note-mark self)
   (set! (. self :full-damage) true)
   (set! (. self :backdrop-full) true)
   false)
 
 (defn- ^void scene-add-damage [^(&mut Scene) self ^geo/Rect phys-rect]
+  (scene-note-mark self)
   (set! (. self :damage) (geo/rect-union (. self :damage) phys-rect))
   (set! (. self :backdrop-damage) (geo/rect-union (. self :backdrop-damage) phys-rect))
   false)
 
 (defn- ^void scene-add-own-damage [^(&mut Scene) self ^u64 win-id ^geo/Rect phys-rect]
+  (scene-note-mark self)
   (set! (. self :damage) (geo/rect-union (. self :damage) phys-rect))
   (let [found (loop [^usize i 0usize]
                 (if (< i (. self :own-len))
@@ -170,6 +178,7 @@
             false)))))
 
 (defn- ^void scene-add-top-damage [^(&mut Scene) self ^geo/Rect phys-rect]
+  (scene-note-mark self)
   (set! (. self :damage) (geo/rect-union (. self :damage) phys-rect))
   false)
 

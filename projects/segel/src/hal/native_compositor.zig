@@ -31,6 +31,8 @@ const ui = @import("../render/ui.zig");
 const sao_mod = @import("../native/sao.zig");
 const frame_facts = @import("frame_facts.zig");
 const limits = @import("limits");
+const plane = @import("../render/plane.zig");
+const sp = @import("../native/scanout_plan.zig");
 
 pub const Config = struct {
     output_w: i32 = 2560,
@@ -145,9 +147,87 @@ pub const FrameReport = struct {
     in_fence: bool = false,
     /// The kernel returned an OUT_FENCE_PTR sync_file for the committed frame.
     out_fence: bool = false,
+    /// Client buffers went on planes: nothing was drawn for this frame.
+    direct: bool = false,
+    /// A client's buffer is on the overlay plane.
+    overlay: bool = false,
+    /// It is a video over the drawn frame.
+    video: bool = false,
+    /// The kernel refused the planes this frame wanted.
+    planes_refused: bool = false,
     /// Draw plus glFinish, in us, on a sampled frame (GL_TIME_ELAPSED is
     /// wrong on AGX, T405): perf's :gpu-p50-us and :gpu-p99-us.
     gpu_us: ?u32 = null,
+};
+
+/// Clients' dma-bufs on the display's planes: their framebuffers, which of
+/// them the planes read, and what the kernel said of each arrangement.
+pub const ClientPlanes = struct {
+    const Fb = struct { serial: u64 = 0, fb_id: u32 = 0 };
+    const Reject = struct { key: u64 = 0, until: u64 = 0 };
+    /// Frames before asking the kernel again about what it refused: the
+    /// refusal may have been for want of memory bandwidth.
+    const reject_frames = 600;
+
+    /// Where the framebuffers live (DrmDevice.openSibling).
+    dev: drm_dcp.DrmDevice = .{},
+    fbs: [32]Fb = @splat(.{}),
+    holds: plane.Holds = .{},
+    accepted: u64 = 0,
+    rejects: [8]Reject = @splat(.{}),
+    reject_next: usize = 0,
+    /// What the drawn frame on screen shows, but for a video's own picture.
+    base_hash: u64 = 0,
+    /// Frames went by undrawn, so no cached glass blur can be trusted.
+    glass_stale: bool = false,
+
+    /// `keep` is another buffer of the same frame (0: none). A full table
+    /// drops one that is off screen: live clients can own more buffers than fit.
+    fn fbFor(self: *ClientPlanes, buf: *const wl_server.Buffer, keep: u64) ?u32 {
+        var free: ?*Fb = null;
+        for (&self.fbs) |*f| {
+            if (f.serial == buf.serial) return f.fb_id;
+            if (f.serial == 0) {
+                if (free == null or free.?.serial != 0) free = f;
+            } else if (free == null and f.serial != keep and !self.holds.held(f.serial)) free = f;
+        }
+        const slot = free orelse return null;
+        const id = self.dev.addClientFb(&dmabufDesc(buf)) orelse return null;
+        if (slot.serial != 0) _ = self.dev.rmFb(slot.fb_id);
+        slot.* = .{ .serial = buf.serial, .fb_id = id };
+        return id;
+    }
+
+    /// Drop the framebuffers of buffers their clients destroyed. Removing one
+    /// still on a plane would turn the plane off.
+    pub fn purge(self: *ClientPlanes, wl: *const wl_server.NativeWaylandServer) void {
+        for (&self.fbs) |*f| {
+            if (f.serial == 0 or self.holds.held(f.serial)) continue;
+            const alive = for (&wl.buffers) |*b| {
+                if (b.used and b.serial == f.serial) break true;
+            } else false;
+            if (alive) continue;
+            _ = self.dev.rmFb(f.fb_id);
+            f.* = .{};
+        }
+    }
+
+    fn rejected(self: *const ClientPlanes, key: u64, frame: u64) bool {
+        for (self.rejects) |r| if (r.key == key and frame < r.until) return true;
+        return false;
+    }
+
+    fn reject(self: *ClientPlanes, key: u64, frame: u64) void {
+        if (self.accepted == key) self.accepted = 0;
+        self.rejects[self.reject_next] = .{ .key = key, .until = frame + reject_frames };
+        self.reject_next = (self.reject_next + 1) % self.rejects.len;
+    }
+
+    /// Something other than the drawn frame is on screen or about to be.
+    pub fn active(self: *const ClientPlanes) bool {
+        const h = &self.holds;
+        return h.front_primary != 0 or h.front_overlay != 0 or (h.queued and (h.next_primary != 0 or h.next_overlay != 0));
+    }
 };
 
 /// Composes one output: builds a DrawList from mapped surfaces and SGTG v2
@@ -199,8 +279,18 @@ pub const OutputRenderer = struct {
     out_fences: [drm_dcp.ScanoutState.SLOTS]i32 = @splat(-1),
     out_fence_slot: i32 = -1,
     state: drm_dcp.ScanoutState = .{},
-    /// The overlay plane's content for scanout commits (off by default).
-    plan: drm_dcp.DcpPlanePlan = .{},
+    /// Whose buffers the display's planes may show by themselves; null
+    /// (a mirror, a test) draws everything.
+    wl: ?*const wl_server.NativeWaylandServer = null,
+    planes: ClientPlanes = .{},
+    /// Every pixel is to be drawn: a screencopy waits for the drawn frame.
+    draw_all: bool = false,
+    /// The same for the adapter's own screenshots.
+    shot_due: bool = false,
+    /// No video on the overlay plane.
+    video_plane_off: bool = false,
+    /// The window on top of the last compose, when it is fullscreen.
+    fullscreen_surface: ?u16 = null,
     /// The last compose was of a locked session: nothing but the lock
     /// surface reaches the screen, not even a video on the overlay plane.
     locked: bool = false,
@@ -214,6 +304,9 @@ pub const OutputRenderer = struct {
     /// Damage-limited redraws (the adapter's plan): repaint only this
     /// physical-px region next render; null repaints the whole output.
     damage: ?dl.Rect = null,
+    /// Something but a surface commit changed since the last drawn frame: the
+    /// list's hash shows every commit, but not an upload (a new pointer image).
+    unhashed_change: bool = true,
     /// Keep glass blurs across frames (the wallpaper's and live ones by
     /// key); mirrors and the standalone compositor rebuild them each frame.
     cache_glass: bool = false,
@@ -302,6 +395,7 @@ pub const OutputRenderer = struct {
         if (self.soft_fb.len > 0) gpa.free(self.soft_fb);
         self.soft_fb = &.{};
         for (&self.out_fences) |*f| closeFd(f);
+        self.planes.dev.close();
         if (self.gpu_ready) {
             for (&self.scanout, &self.fb_ids) |*sb, *fb| {
                 if (fb.* != 0) if (drm) |d| {
@@ -521,6 +615,7 @@ pub const OutputRenderer = struct {
     /// and Liquid Glass under what `glass` says.
     pub fn composeWith(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, pool: *sgtg2_pool.Sgtg2Pool, wins: []const scene_mod.PlacedWindow, scale: f32, radius: f32, surface_of: SurfaceOf, ui_tree: ?*const ui.UiTree, glass: GlassLook) void {
         self.locked = wl.seat.locked;
+        self.fullscreen_surface = null;
         self.drawn_len = 0;
         if (self.locked) {
             self.list.reset(self.width, self.height, lock_clear);
@@ -543,6 +638,7 @@ pub const OutputRenderer = struct {
         // Layer shells: background and bottom under the windows.
         self.addLayers(wl, s, 1);
         for (wins) |w| {
+            self.fullscreen_surface = null;
             const rect: dl.Rect = .{
                 .x = @as(f32, @floatFromInt(w.x)) * s,
                 .y = @as(f32, @floatFromInt(w.y)) * s,
@@ -574,6 +670,7 @@ pub const OutputRenderer = struct {
             // shadow a client draws around it (Chrome, GTK) stays outside,
             // as pointer input maps it (native_adapter updatePointerFocus).
             const surf = &wl.surfaces[sidx];
+            if (w.fullscreen) self.fullscreen_surface = sidx;
             const view = wl_server.windowView(surf.current, surf.buf_w, surf.buf_h);
             // On whole output pixels, so a buffer drawn 1:1 at a fractional
             // scale samples texel centres (1-px stripes stay sharp, as wlroots).
@@ -581,12 +678,12 @@ pub const OutputRenderer = struct {
             const f = surfaceFrame(rect, view, s);
             var tree: [48]wl_server.TreeSurface = undefined;
             const tn = wl.surfaceTree(sidx, &tree);
-            for (tree[0..tn]) |t| if (t.below) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = treeRect(f, t), .uv = t.uv, .has_alpha = true, .clip = rect });
+            for (tree[0..tn]) |t| if (t.below) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = videoSnap(wl, t, treeRect(f, t)), .uv = t.uv, .has_alpha = true, .clip = rect });
             self.list.addTexture(.{ .src = .{ .surface = sidx }, .rect = px, .uv = if (view) |v| v.uv() else .{ 0, 0, 1, 1 }, .has_alpha = true, .radius = r, .clip = rect });
             // Its subsurfaces (video, Chrome's bubbles), inside its box.
             // Subsurfaces keep the exact frame: each is its own buffer, and
             // the slot's rounding would shift or stretch a small one.
-            for (tree[0..tn]) |t| if (!t.popup and !t.below) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = treeRect(f, t), .uv = t.uv, .has_alpha = true, .clip = rect });
+            for (tree[0..tn]) |t| if (!t.popup and !t.below) self.list.addTexture(.{ .src = .{ .surface = t.surface_idx }, .rect = videoSnap(wl, t, treeRect(f, t)), .uv = t.uv, .has_alpha = true, .clip = rect });
         }
         self.drawn_end = self.list.len;
         // Popups (menus, dropdowns) above every window, clipped to the output.
@@ -635,6 +732,18 @@ pub const OutputRenderer = struct {
     /// pixel wider, and the 1-texel drift greys 1-px detail.
     fn pixelSnap(r: dl.Rect) dl.Rect {
         return .{ .x = @round(r.x), .y = @round(r.y), .w = @round(r.w), .h = @round(r.h) };
+    }
+
+    /// Where to draw tree surface `t`, which belongs at `r`: a video shown 1:1
+    /// goes on whole pixels, since a plane that cannot scale (vkms) takes it
+    /// only there. Its size is whole, so no edge drifts by more than half one.
+    fn videoSnap(wl: *const wl_server.NativeWaylandServer, t: wl_server.TreeSurface, r: dl.Rect) dl.Rect {
+        const buf = &wl.buffers[wl.surfaceDmabuf(t.surface_idx) orelse return r];
+        if (!plane.isVideoFormat(buf.format)) return r;
+        const w = (t.uv[2] - t.uv[0]) * @as(f32, @floatFromInt(buf.width));
+        const h = (t.uv[3] - t.uv[1]) * @as(f32, @floatFromInt(buf.height));
+        const near = 1.0 / 64.0;
+        return if (@abs(w - r.w) < near and @abs(h - r.h) < near) pixelSnap(r) else r;
     }
 
     /// Draw the configured layer surfaces of zwlr layer LAYER (0 background,
@@ -782,6 +891,111 @@ pub const OutputRenderer = struct {
         }
     }
 
+    /// The planes this frame's list can use, their framebuffers made and the
+    /// arrangement known to the kernel; an empty plan draws everything.
+    fn planPlanes(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, rep: *FrameReport) struct { sp.Plan, drm_dcp.FrameCommit } {
+        const none: drm_dcp.FrameCommit = .{ .primary_fb_id = 0 };
+        const wl = self.wl orelse return .{ .{}, none };
+        const pipe = &self.pipe.?;
+        if (self.planes.dev.fd < 0 or self.locked or self.sao_active or self.draw_all or self.shot_due or self.state.needs_modeset) return .{ .{}, none };
+        const plan = sp.planFrame(&self.list, .{ .ctx = @ptrCast(wl), .func = clientBuffer }, &pipe.primary.formats, if (pipe.overlay) |*o| &o.formats else null);
+        if (plan.primary == null and (plan.overlay == null or self.video_plane_off)) return .{ .{}, none };
+        const key = plan.key();
+        if (self.planes.rejected(key, self.frames)) return .{ .{}, none };
+        // The drawn frame's buffers are all alike, so any of them can stand in
+        // for the one this frame will use.
+        var frame: drm_dcp.FrameCommit = .{ .primary_fb_id = self.fb_ids[0] };
+        const ok = blk: {
+            if (plan.primary) |u| {
+                frame.primary_fb_id = self.planes.fbFor(&wl.buffers[u.buf.slot], 0) orelse break :blk false;
+                frame.primary_src = u.src;
+            }
+            if (plan.overlay) |u| frame.plan = .{
+                .overlay_active = true,
+                .overlay_fb_id = self.planes.fbFor(&wl.buffers[u.buf.slot], if (plan.primary) |p| p.buf.serial else 0) orelse break :blk false,
+                .overlay_dst = u.dst,
+                .overlay_src = u.src,
+            };
+            if (self.planes.accepted == key) break :blk true;
+            var batch: drm_dcp.AtomicBatch = .{};
+            if (!drm_dcp.buildPageFlip(&batch, pipe, frame)) break :blk false;
+            break :blk drm.commitBatch(&batch, drm_dcp.DRM_MODE_ATOMIC_TEST_ONLY);
+        };
+        if (!ok) {
+            self.planes.reject(key, self.frames);
+            rep.planes_refused = true;
+            return .{ .{}, none };
+        }
+        self.planes.accepted = key;
+        return .{ plan, frame };
+    }
+
+    fn clientBuffer(ctx: *const anyopaque, si: u16) ?sp.ClientBuffer {
+        const wl: *const wl_server.NativeWaylandServer = @ptrCast(@alignCast(ctx));
+        const slot = wl.surfaceDmabuf(si) orelse return null;
+        const b = &wl.buffers[slot];
+        if (b.width <= 0 or b.height <= 0) return null;
+        return .{ .serial = b.serial, .slot = slot, .width = @intCast(b.width), .height = @intCast(b.height), .format = b.format, .modifier = b.dmabuf_planes[0].modifier };
+    }
+
+    /// What the list draws, except the picture of the video at `video`.
+    fn baseHash(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, video: ?usize) u64 {
+        const Commits = struct {
+            wl: *const wl_server.NativeWaylandServer,
+            pub fn of(c: @This(), i: u16) u64 {
+                return c.wl.surfaces[i].commit_count;
+            }
+        };
+        const i = video orelse return self.list.contentHash(self.list.len, Commits{ .wl = wl });
+        const src = self.list.cmds[i].texture.src;
+        defer self.list.cmds[i].texture.src = src;
+        self.list.cmds[i].texture.src = .{ .gl = .{ .name = 0 } };
+        return self.list.contentHash(self.list.len, Commits{ .wl = wl });
+    }
+
+    /// Put a frame on screen that needs no drawing: `slot` is DIRECT, or the
+    /// drawn frame already there with a new video picture over it.
+    fn commitPlanes(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, plan: *const sp.Plan, frame: drm_dcp.FrameCommit, slot: u8, rep: *FrameReport) bool {
+        var batch: drm_dcp.AtomicBatch = .{};
+        var out_fence: i32 = -1;
+        var f = frame;
+        f.out_fence = &out_fence;
+        if (!drm_dcp.buildPageFlip(&batch, &self.pipe.?, f) or !drm.commitBatchUser(&batch, self.state.commitFlags(), slot)) {
+            closeFd(&out_fence);
+            self.state.commitFailed();
+            self.planes.reject(plan.key(), self.frames);
+            rep.planes_refused = true;
+            return false;
+        }
+        rep.out_fence = out_fence >= 0;
+        self.leaveFront(slot, &out_fence);
+        self.state.committed(slot);
+        self.holdPlanes(plan, rep);
+        rep.rendered = true;
+        rep.committed = true;
+        rep.direct = true;
+        self.frames += 1;
+        self.dirty = false;
+        return true;
+    }
+
+    /// The drawn frame on screen leaves it when the commit behind
+    /// `out_fence` shows, unless that commit shows it again.
+    fn leaveFront(self: *OutputRenderer, next: u8, out_fence: *i32) void {
+        if (self.state.front) |f| if (f != drm_dcp.ScanoutState.DIRECT and f != next) {
+            closeFd(&self.out_fences[f]);
+            self.out_fences[f] = out_fence.*;
+            return;
+        };
+        closeFd(out_fence);
+    }
+
+    fn holdPlanes(self: *OutputRenderer, plan: *const sp.Plan, rep: *FrameReport) void {
+        self.planes.holds.queue(if (plan.primary) |u| u.buf.serial else 0, if (plan.overlay) |u| u.buf.serial else 0);
+        rep.overlay = plan.overlay != null;
+        rep.video = rep.overlay and plan.primary == null;
+    }
+
     fn renderScanout(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, rep_in: FrameReport) FrameReport {
         var rep = rep_in;
         const pipe = &self.pipe.?;
@@ -789,11 +1003,35 @@ pub const OutputRenderer = struct {
         // The buffer may still be on screen until its out-fence signals.
         if (!drm_dcp.fenceSignaled(self.out_fences[slot])) return rep;
         closeFd(&self.out_fences[slot]);
+        var plan, const planes = self.planPlanes(drm, &rep);
         // This buffer last showed some frames ago: repaint what changed since.
         for (&self.slot_damage, &self.slot_full) |*sd, *sf| {
             if (self.damage) |d| sd.* = sd.unite(d) else sf.* = true;
         }
         self.damage = null;
+        const base = if (self.wl) |wl| self.baseHash(wl, if (plan.direct()) null else if (plan.overlay) |u| u.cmd else null) else 0;
+        if (plan.direct()) {
+            if (self.commitPlanes(drm, &plan, planes, drm_dcp.ScanoutState.DIRECT, &rep)) {
+                self.slot_full = @splat(true);
+                self.planes.glass_stale = true;
+                return rep;
+            }
+            plan = .{};
+        } else if (plan.overlay != null and !self.unhashed_change and base == self.planes.base_hash) if (self.state.front) |f| if (f != drm_dcp.ScanoutState.DIRECT) {
+            var again = planes;
+            again.primary_fb_id = self.fb_ids[f];
+            if (self.commitPlanes(drm, &plan, again, f, &rep)) {
+                for (self.list.items()) |c| if (c == .glass and c.glass.rebuild) {
+                    self.planes.glass_stale = true;
+                };
+                return rep;
+            }
+            plan = .{};
+        };
+        if (self.planes.glass_stale) for (self.list.cmds[0..self.list.len]) |*c| if (c.* == .glass) {
+            c.glass.rebuild = true;
+        };
+        self.planes.glass_stale = false;
         self.limitList(if (self.slot_full[slot]) null else self.slot_damage[slot], &rep);
         self.slot_full[slot] = false;
         self.slot_damage[slot] = .{};
@@ -811,25 +1049,31 @@ pub const OutputRenderer = struct {
         defer closeFd(&in_fence);
         if (in_fence < 0) self.gpu.finish();
         var out_fence: i32 = -1;
-        const frame: drm_dcp.FrameCommit = .{ .primary_fb_id = self.fb_ids[slot], .plan = if (self.locked or self.sao_active) .{} else self.plan, .in_fence_fd = in_fence, .out_fence = &out_fence };
+        const frame: drm_dcp.FrameCommit = .{ .primary_fb_id = self.fb_ids[slot], .plan = if (plan.overlay != null) planes.plan else .{}, .in_fence_fd = in_fence, .out_fence = &out_fence };
         var batch: drm_dcp.AtomicBatch = .{};
         const built = if (self.state.needs_modeset)
             drm_dcp.buildModeset(&batch, pipe, self.mode_blob, frame)
         else
             drm_dcp.buildPageFlip(&batch, pipe, frame);
         if (built and drm.commitBatchUser(&batch, self.state.commitFlags(), slot)) {
-            self.state.committed(slot);
             rep.in_fence = in_fence >= 0;
             rep.out_fence = out_fence >= 0;
-            // The previous front leaves the screen when this frame's out-fence signals.
-            if (self.state.front) |f| {
-                closeFd(&self.out_fences[f]);
-                self.out_fences[f] = out_fence;
-            } else closeFd(&out_fence);
+            self.leaveFront(slot, &out_fence);
+            self.state.committed(slot);
+            self.holdPlanes(&plan, &rep);
+            self.planes.base_hash = base;
+            self.unhashed_change = false;
             rep.committed = true;
         } else {
             closeFd(&out_fence);
             self.state.commitFailed();
+            self.slot_full[slot] = true;
+            if (plan.overlay != null) {
+                // Without the plane the same frame can still be shown.
+                self.planes.reject(plan.key(), self.frames);
+                rep.planes_refused = true;
+                return rep;
+            }
         }
         self.frames += 1;
         self.dirty = false;
@@ -868,7 +1112,8 @@ pub const OutputRenderer = struct {
                 @memcpy(out[0..self.soft_fb.len], self.soft_fb);
                 break :blk true;
             },
-            .gpu => self.res().gpu_ready and self.res().gpu.readPixels(if (self.pipe != null) &self.scanout[self.state.front orelse 0].target else &self.offscreen, out),
+            // Behind a client's buffer there is no drawn frame to read.
+            .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixels(if (self.pipe != null) &self.scanout[self.state.front orelse 0].target else &self.offscreen, out),
         };
     }
 };
@@ -1059,9 +1304,41 @@ pub const NativeCompositor = struct {
         self.sao_watched_fd = want;
     }
 
+    /// Let clients' dma-bufs onto `pipe`'s planes, and learn the layouts to
+    /// offer the window covering the output. A card that cannot be opened
+    /// again leaves everything drawn.
+    fn offerPlanes(self: *NativeCompositor, pipe: *const drm_dcp.OutputPipe) void {
+        self.out.planes.dev = self.drm.openSibling();
+        if (self.out.planes.dev.fd < 0) return;
+        self.out.wl = &self.wl;
+        self.wl.scanout_hook = .{ .ctx = @ptrCast(&self.out), .func = onPlane };
+        const f = &self.wl.scanout_formats;
+        f.device = self.drm.deviceNumber();
+        for ([_]u32{ egl.DRM_FORMAT_XRGB8888, egl.DRM_FORMAT_XBGR8888, egl.DRM_FORMAT_XRGB2101010 }) |fmt| {
+            var entries: [f.entries.len]drm_dcp.PlaneFormats.Entry = undefined;
+            for (entries[0..pipe.primary.formats.append(fmt, &entries, 0)]) |e| {
+                if (f.len == f.entries.len) break;
+                f.entries[f.len] = .{ .format = e.format, .modifier = e.modifier };
+                f.len += 1;
+            }
+        }
+    }
+
+    fn onPlane(ctx: *anyopaque, serial: u64) bool {
+        const out: *const OutputRenderer = @ptrCast(@alignCast(ctx));
+        return out.planes.holds.held(serial);
+    }
+
     /// Fill the screencopy frames waiting in copy() (grim, Cmd+Shift+I's
-    /// capture) from the output as it was last shown.
+    /// capture) from the output as it was last shown. What planes show was
+    /// never drawn, so a drawn frame goes on screen first.
     fn serviceScreencopy(self: *NativeCompositor) void {
+        if (self.out.planes.active() and self.session_active and self.wl.outputPowerMode(0) != 0) {
+            if (!self.out.draw_all) self.out.dirty = true;
+            self.out.draw_all = true;
+            return;
+        }
+        self.out.draw_all = false;
         const w: u32 = self.out.width;
         const h: u32 = self.out.height;
         const px = std.heap.page_allocator.alloc(u32, @as(usize, w) * h) catch
@@ -1210,6 +1487,7 @@ pub const NativeCompositor = struct {
         if (cfg.render == .gpu) {
             const pipe = drm_dcp.selectOutputPipe(&topo) orelse return error.NoOutputPipe;
             try self.out.setupScanout(&self.drm, pipe);
+            self.offerPlanes(&pipe);
         }
 
         if (session.HotplugMonitor.open()) |hp| {
@@ -1811,7 +2089,7 @@ pub const NativeCompositor = struct {
         // The wait may have been long: a new idle notification counts from now.
         self.wl.now_ms = monoMs();
         self.wl.step();
-        if (self.wl.screencopyPending()) self.serviceScreencopy();
+        if (self.wl.screencopyPending()) self.serviceScreencopy() else self.out.draw_all = false;
         self.syncClientEpoll();
         self.applyProtocolRequests();
 
@@ -1831,6 +2109,10 @@ pub const NativeCompositor = struct {
                 .flip_complete => |fc| {
                     self.last_page_flip_seq = fc.sequence;
                     _ = self.out.state.flipComplete(fc.sequence);
+                    self.out.planes.holds.flipped();
+                    self.wl.releaseRetired();
+                    self.out.planes.purge(&self.wl);
+                    if (self.wl.screencopyPending()) self.serviceScreencopy();
                     if (self.present.presented(monoNs())) |us| stats.present_lat_us = us;
                     // VSYNC | HW_COMPLETION: shown at this flip (our clock, not the hardware's).
                     _ = self.wl.presentFeedback(monoNs(), 16_666_666, fc.sequence, 0x1 | 0x4);

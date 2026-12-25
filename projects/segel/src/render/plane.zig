@@ -27,6 +27,7 @@ pub const cropToOutput = m.cropToOutput;
 pub const Above = m.Above;
 pub const insideRim = m.insideRim;
 pub const configKey = m.configKey;
+pub const Holds = m.Holds;
 
 /// State kept per output (its overlay plane), N outputs at most. Each output
 /// has its own overlay layer, and a layer keeps its buffer until a commit to

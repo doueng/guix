@@ -24,6 +24,9 @@ pub const DRM_IOCTL_MODE_GETPLANE: u32 = 0xC020_64B6;
 pub const DRM_IOCTL_MODE_ADDFB2: u32 = 0xC068_64B8;
 pub const DRM_IOCTL_MODE_OBJ_GETPROPERTIES: u32 = 0xC020_64B9;
 pub const DRM_IOCTL_MODE_ATOMIC: u32 = 0xC038_64BC;
+pub const DRM_IOCTL_MODE_GETPROPBLOB: u32 = 0xC010_64AC;
+pub const DRM_IOCTL_GEM_CLOSE: u32 = 0x4008_6409;
+pub const DRM_IOCTL_DROP_MASTER: u32 = 0x641F;
 pub const DRM_IOCTL_MODE_CREATEPROPBLOB: u32 = 0xC010_64BD;
 pub const DRM_IOCTL_MODE_DESTROYPROPBLOB: u32 = 0xC004_64BE;
 pub const DRM_IOCTL_SYNCOBJ_CREATE: u32 = 0xC008_64BF;
@@ -364,8 +367,93 @@ pub const DrmCreateBlob = extern struct {
     blob_id: u32 = 0,
 };
 
+pub const DrmGetBlob = extern struct {
+    blob_id: u32 = 0,
+    length: u32 = 0,
+    data: u64 = 0,
+};
+
+pub const DrmGemClose = extern struct {
+    handle: u32,
+    pad: u32 = 0,
+};
+
+/// What a plane can scan out: its formats and, for each modifier, a bit per
+/// format it takes in that layout. Entries past the capacity are left out,
+/// which only means composing what a plane could have shown.
+pub const PlaneFormats = struct {
+    formats: [64]u32 = @splat(0),
+    format_len: usize = 0,
+    modifiers: [16]u64 = @splat(0),
+    masks: [16]u64 = @splat(0),
+    modifier_len: usize = 0,
+
+    pub const Entry = struct { format: u32, modifier: u64 };
+
+    pub fn supports(self: *const PlaneFormats, format: u32, modifier: u64) bool {
+        for (self.formats[0..self.format_len], 0..) |f, fi| {
+            if (f != format) continue;
+            for (self.modifiers[0..self.modifier_len], self.masks[0..self.modifier_len]) |m, mask| {
+                if (m == modifier and mask & (@as(u64, 1) << @intCast(fi)) != 0) return true;
+            }
+        }
+        return false;
+    }
+
+    /// The layouts it takes `format` in, as (format, modifier) pairs from
+    /// `n` on; how many are in `out` afterwards.
+    pub fn append(self: *const PlaneFormats, format: u32, out: []Entry, n: usize) usize {
+        var len = n;
+        for (self.modifiers[0..self.modifier_len]) |m| {
+            if (len < out.len and self.supports(format, m)) {
+                out[len] = .{ .format = format, .modifier = m };
+                len += 1;
+            }
+        }
+        return len;
+    }
+
+    /// A plane without IN_FORMATS takes its listed formats in LINEAR.
+    pub fn linear(list: []const u32) PlaneFormats {
+        var r: PlaneFormats = .{ .modifier_len = 1 };
+        r.modifiers[0] = egl.DRM_FORMAT_MOD_LINEAR;
+        r.format_len = @min(list.len, r.formats.len);
+        @memcpy(r.formats[0..r.format_len], list[0..r.format_len]);
+        r.masks[0] = std.math.maxInt(u64);
+        return r;
+    }
+
+    /// Parse an IN_FORMATS blob (struct drm_format_modifier_blob); null when
+    /// its counts or offsets do not fit in it.
+    pub fn parse(blob: []const u8) ?PlaneFormats {
+        const Header = extern struct { version: u32, flags: u32, count_formats: u32, formats_offset: u32, count_modifiers: u32, modifiers_offset: u32 };
+        const Mod = extern struct { formats: u64 align(4), offset: u32, pad: u32, modifier: u64 align(4) };
+        if (blob.len < @sizeOf(Header)) return null;
+        const hdr = std.mem.bytesToValue(Header, blob[0..@sizeOf(Header)]);
+        if (hdr.version != 1) return null;
+        const f_end = @as(u64, hdr.formats_offset) + @as(u64, hdr.count_formats) * 4;
+        const m_end = @as(u64, hdr.modifiers_offset) + @as(u64, hdr.count_modifiers) * @sizeOf(Mod);
+        if (f_end > blob.len or m_end > blob.len) return null;
+        var r: PlaneFormats = .{};
+        r.format_len = @min(hdr.count_formats, r.formats.len);
+        for (r.formats[0..r.format_len], 0..) |*f, i| f.* = std.mem.bytesToValue(u32, blob[hdr.formats_offset + i * 4 ..][0..4]);
+        for (0..hdr.count_modifiers) |i| {
+            const m = std.mem.bytesToValue(Mod, blob[hdr.modifiers_offset + i * @sizeOf(Mod) ..][0..@sizeOf(Mod)]);
+            // `offset` is the format its bit 0 stands for; the kernel splits
+            // a modifier into one record per 64 formats.
+            if (m.offset != 0) continue;
+            if (r.modifier_len == r.modifiers.len) break;
+            r.modifiers[r.modifier_len] = m.modifier;
+            r.masks[r.modifier_len] = m.formats;
+            r.modifier_len += 1;
+        }
+        return r;
+    }
+};
+
 pub const DrmPlaneInfo = struct {
     plane_id: u32 = 0,
+    formats: PlaneFormats = .{},
     crtc_id: u32 = 0,
     possible_crtcs: u32 = 0,
     plane_type: u64 = DRM_PLANE_TYPE_OVERLAY,
@@ -620,9 +708,12 @@ pub fn selectOutputPipe(topo: *const DrmTopology) ?OutputPipe {
 }
 
 /// What one frame puts on screen: the composed primary buffer, optionally a
-/// video buffer on the overlay plane (planAppleDcpPlanes), and its fences.
+/// client's buffer on the overlay plane, and its fences.
 pub const FrameCommit = struct {
     primary_fb_id: u32,
+    /// The part of the primary buffer the output shows; null for all of a
+    /// composed one. A client's buffer may have another size than the mode.
+    primary_src: ?plane.FBox = null,
     plan: DcpPlanePlan = .{},
     /// A sync_file that signals when the GPU finished drawing the primary
     /// buffer (egl_gles.Gpu.createFenceFd), or -1 to scan out without waiting.
@@ -674,7 +765,7 @@ fn addFramePlanes(batch: *AtomicBatch, pipe: *const OutputPipe, frame: FrameComm
     }
     const full_src: plane.FBox = .{ .x = 0, .y = 0, .w = @floatFromInt(w), .h = @floatFromInt(h) };
     const full_dst: clip.Box = .{ .w = @intCast(w), .h = @intCast(h) };
-    if (!addPlaneState(batch, pipe.primary, pipe.crtc.crtc_id, frame.primary_fb_id, full_src, full_dst, frame.in_fence_fd)) return false;
+    if (!addPlaneState(batch, pipe.primary, pipe.crtc.crtc_id, frame.primary_fb_id, frame.primary_src orelse full_src, full_dst, frame.in_fence_fd)) return false;
     if (pipe.overlay) |ov| {
         if (frame.plan.overlay_active) {
             return addPlaneState(batch, ov, pipe.crtc.crtc_id, frame.plan.overlay_fb_id, frame.plan.overlay_src, frame.plan.overlay_dst, -1);
@@ -729,6 +820,9 @@ pub fn buildCrtcPower(batch: *AtomicBatch, pipe: *const OutputPipe, on: bool, mo
 /// DRM flip events and seatd enable/disable.
 pub const ScanoutState = struct {
     pub const SLOTS = 3;
+    /// Stands in for a slot while a client's buffer is on the primary plane:
+    /// none of segel's own buffers is on screen.
+    pub const DIRECT: u8 = SLOTS;
 
     slot_count: u8 = 2,
     front: ?u8 = null,
@@ -765,7 +859,7 @@ pub const ScanoutState = struct {
 
     /// The commit carrying `slot` was accepted: it shows at the next vblank.
     pub fn committed(self: *ScanoutState, slot: u8) void {
-        std.debug.assert(self.pending == null and slot < self.slot_count);
+        std.debug.assert(self.pending == null and (slot < self.slot_count or slot == DIRECT));
         self.pending = slot;
         self.needs_modeset = false;
         self.submitted += 1;
@@ -824,6 +918,8 @@ pub const ScanoutState = struct {
 
 pub const DrmDevice = struct {
     fd: i32 = -1,
+    /// The kernel, or a test's stand-in for it.
+    ioctl: *const fn (fd: i32, request: u32, arg: usize) usize = linux.ioctl,
     atomic_enabled: bool = false,
     topology: DrmTopology = .{},
 
@@ -856,11 +952,11 @@ pub const DrmDevice = struct {
             .obj_id = obj_id,
             .obj_type = obj_type,
         };
-        if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, @intFromPtr(&req)))) < 0) return null;
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, @intFromPtr(&req)))) < 0) return null;
         const count = @min(@as(usize, req.count_props), prop_ids.len);
         for (0..count) |i| {
             var gp: DrmModeGetProperty = .{ .prop_id = prop_ids[i] };
-            if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_MODE_GETPROPERTY, @intFromPtr(&gp)))) < 0) continue;
+            if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETPROPERTY, @intFromPtr(&gp)))) < 0) continue;
             const pname = std.mem.sliceTo(&gp.name, 0);
             if (std.mem.eql(u8, pname, target_name)) {
                 return .{ .prop_id = prop_ids[i], .value = prop_vals[i] };
@@ -883,11 +979,11 @@ pub const DrmDevice = struct {
             .count_crtcs = crtc_ids.len,
             .count_connectors = conn_ids.len,
         };
-        if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_MODE_GETRESOURCES, @intFromPtr(&res)))) >= 0) {
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETRESOURCES, @intFromPtr(&res)))) >= 0) {
             const n_crtcs = @min(@as(usize, res.count_crtcs), topo.crtcs.len);
             for (0..n_crtcs) |i| {
                 var crtc: DrmModeCrtc = .{ .crtc_id = crtc_ids[i] };
-                if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_MODE_GETCRTC, @intFromPtr(&crtc)))) < 0) continue;
+                if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETCRTC, @intFromPtr(&crtc)))) < 0) continue;
                 var ci: DrmCrtcInfo = .{
                     .crtc_id = crtc.crtc_id,
                     .gamma_size = crtc.gamma_size,
@@ -913,7 +1009,7 @@ pub const DrmDevice = struct {
                     .modes_ptr = @intFromPtr(&modes),
                     .count_modes = modes.len,
                 };
-                if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_MODE_GETCONNECTOR, @intFromPtr(&conn)))) < 0) continue;
+                if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETCONNECTOR, @intFromPtr(&conn)))) < 0) continue;
                 var info: DrmConnectorInfo = .{
                     .connector_id = conn.connector_id,
                     .connector_type = conn.connector_type,
@@ -939,11 +1035,11 @@ pub const DrmDevice = struct {
             .plane_id_ptr = @intFromPtr(&plane_ids),
             .count_planes = plane_ids.len,
         };
-        if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_MODE_GETPLANERESOURCES, @intFromPtr(&pres)))) >= 0) {
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETPLANERESOURCES, @intFromPtr(&pres)))) >= 0) {
             const n_planes = @min(@as(usize, pres.count_planes), topo.planes.len);
             for (0..n_planes) |i| {
                 var pl: DrmModeGetPlane = .{ .plane_id = plane_ids[i] };
-                if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_MODE_GETPLANE, @intFromPtr(&pl)))) < 0) continue;
+                if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETPLANE, @intFromPtr(&pl)))) < 0) continue;
                 var pi: DrmPlaneInfo = .{
                     .plane_id = pl.plane_id,
                     .crtc_id = pl.crtc_id,
@@ -961,6 +1057,7 @@ pub const DrmDevice = struct {
                 if (self.findObjProp(pl.plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_W")) |p| pi.prop_crtc_w = p.prop_id;
                 if (self.findObjProp(pl.plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_H")) |p| pi.prop_crtc_h = p.prop_id;
                 if (self.findObjProp(pl.plane_id, DRM_MODE_OBJECT_PLANE, "IN_FENCE_FD")) |p| pi.prop_in_fence_fd = p.prop_id;
+                pi.formats = self.planeFormats(pl.plane_id);
 
                 const idx = topo.plane_count;
                 topo.planes[idx] = pi;
@@ -973,10 +1070,80 @@ pub const DrmDevice = struct {
         return topo;
     }
 
+    /// What plane `plane_id` scans out: IN_FORMATS, else GETPLANE's list.
+    fn planeFormats(self: *const DrmDevice, plane_id: u32) PlaneFormats {
+        if (self.findObjProp(plane_id, DRM_MODE_OBJECT_PLANE, "IN_FORMATS")) |p| {
+            var blob: [4096]u8 align(8) = undefined;
+            var req: DrmGetBlob = .{ .blob_id = @truncate(p.value), .length = blob.len, .data = @intFromPtr(&blob) };
+            const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_GETPROPBLOB, @intFromPtr(&req));
+            // The kernel copies nothing when the blob's size is not the one
+            // asked for, so ask again with the size it answered.
+            if (@as(isize, @bitCast(rc)) >= 0 and req.length <= blob.len) {
+                const again = self.ioctl(self.fd, DRM_IOCTL_MODE_GETPROPBLOB, @intFromPtr(&req));
+                if (@as(isize, @bitCast(again)) >= 0) if (PlaneFormats.parse(blob[0..req.length])) |f| return f;
+            }
+        }
+        var list: [64]u32 = @splat(0);
+        var pl: DrmModeGetPlane = .{ .plane_id = plane_id, .count_format_types = list.len, .format_type_ptr = @intFromPtr(&list) };
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETPLANE, @intFromPtr(&pl)))) < 0) return .{};
+        if (pl.count_format_types > list.len) return .{};
+        return PlaneFormats.linear(list[0..pl.count_format_types]);
+    }
+
+    /// The card's dev_t (glibc's makedev), as clients name devices; 0 when unknown.
+    pub fn deviceNumber(self: *const DrmDevice) u64 {
+        var st: linux.Statx = undefined;
+        if (linux.errno(linux.statx(self.fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true }, &st)) != .SUCCESS) return 0;
+        const ma: u64 = st.rdev_major;
+        const mi: u64 = st.rdev_minor;
+        return ((ma & 0xfffff000) << 32) | ((ma & 0xfff) << 8) | ((mi & 0xffffff00) << 12) | (mi & 0xff);
+    }
+
+    /// The same card on a file of its own, so handles imported here never
+    /// meet the ones Mesa keeps on `fd` (importing a buffer twice on one file
+    /// gives the same handle, and closing it would take it from Mesa).
+    pub fn openSibling(self: *const DrmDevice) DrmDevice {
+        if (self.fd < 0) return .{};
+        var buf: [32]u8 = undefined;
+        const path = std.fmt.bufPrintSentinel(&buf, "/proc/self/fd/{d}", .{self.fd}, 0) catch return .{};
+        const rc = linux.open(path.ptr, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
+        if (linux.errno(rc) != .SUCCESS) return .{};
+        const fd: i32 = @intCast(rc);
+        // Opening a card that has no master makes this file its master, and
+        // the seat's file could then not commit.
+        _ = linux.ioctl(fd, DRM_IOCTL_DROP_MASTER, 0);
+        return .{ .fd = fd };
+    }
+
+    /// A framebuffer over a client's dma-buf. It keeps the memory alive, so
+    /// the handles are closed again at once. For openSibling's device only.
+    pub fn addClientFb(self: *const DrmDevice, d: *const egl.DmabufDesc) ?u32 {
+        if (self.fd < 0 or d.plane_count == 0 or d.plane_count > 4 or d.width == 0 or d.height == 0) return null;
+        const mod = d.planes[0].modifier;
+        if (mod == egl.DRM_FORMAT_MOD_INVALID) return null;
+        const explicit = (self.getCap(DRM_CAP_ADDFB2_MODIFIERS) orelse 0) != 0;
+        if (!explicit and mod != egl.DRM_FORMAT_MOD_LINEAR) return null;
+        var req: DrmModeFbCmd2 = .{ .width = d.width, .height = d.height, .pixel_format = d.format, .flags = if (explicit) DRM_MODE_FB_MODIFIERS else 0 };
+        defer for (req.handles, 0..) |h, i| {
+            // Two planes of one dma-buf share a handle.
+            if (h == 0 or std.mem.indexOfScalar(u32, req.handles[0..i], h) != null) continue;
+            var gc: DrmGemClose = .{ .handle = h };
+            _ = self.ioctl(self.fd, DRM_IOCTL_GEM_CLOSE, @intFromPtr(&gc));
+        };
+        for (d.planes[0..d.plane_count], 0..) |p, i| {
+            req.handles[i] = self.primeFdToHandle(p.fd) orelse return null;
+            req.pitches[i] = p.pitch;
+            req.offsets[i] = p.offset;
+            req.modifier[i] = if (explicit) mod else 0;
+        }
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_ADDFB2, @intFromPtr(&req));
+        return if (@as(isize, @bitCast(rc)) < 0) null else req.fb_id;
+    }
+
     pub fn primeFdToHandle(self: *const DrmDevice, dmabuf_fd: i32) ?u32 {
         if (self.fd < 0 or dmabuf_fd < 0) return null;
         var req: DrmPrimeHandle = .{ .fd = dmabuf_fd };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;
         return req.handle;
     }
@@ -1007,7 +1174,7 @@ pub const DrmDevice = struct {
             .offsets = .{ offset, 0, 0, 0 },
             .modifier = .{ if (explicit) modifier else 0, 0, 0, 0 },
         };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_ADDFB2, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_ADDFB2, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;
         return req.fb_id;
     }
@@ -1015,14 +1182,14 @@ pub const DrmDevice = struct {
     pub fn rmFb(self: *const DrmDevice, fb_id: u32) bool {
         if (self.fd < 0 or fb_id == 0) return false;
         var id: u32 = fb_id;
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_RMFB, @intFromPtr(&id));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_RMFB, @intFromPtr(&id));
         return @as(isize, @bitCast(rc)) >= 0;
     }
 
     pub fn syncobjCreate(self: *const DrmDevice, flags: u32) ?u32 {
         if (self.fd < 0) return null;
         var req: DrmSyncobjCreate = .{ .flags = flags };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_CREATE, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_CREATE, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;
         return req.handle;
     }
@@ -1030,14 +1197,14 @@ pub const DrmDevice = struct {
     pub fn syncobjDestroy(self: *const DrmDevice, handle: u32) bool {
         if (self.fd < 0 or handle == 0) return false;
         var req: DrmSyncobjDestroy = .{ .handle = handle };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_DESTROY, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_DESTROY, @intFromPtr(&req));
         return @as(isize, @bitCast(rc)) >= 0;
     }
 
     pub fn syncobjFdToHandle(self: *const DrmDevice, sync_fd: i32, flags: u32) ?u32 {
         if (self.fd < 0 or sync_fd < 0) return null;
         var req: DrmSyncobjHandle = .{ .fd = sync_fd, .flags = flags };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;
         return req.handle;
     }
@@ -1045,7 +1212,7 @@ pub const DrmDevice = struct {
     pub fn syncobjHandleToFd(self: *const DrmDevice, handle: u32, flags: u32) ?i32 {
         if (self.fd < 0 or handle == 0) return null;
         var req: DrmSyncobjHandle = .{ .handle = handle, .flags = flags };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;
         return req.fd;
     }
@@ -1056,7 +1223,7 @@ pub const DrmDevice = struct {
             .data = @intFromPtr(lut.ptr),
             .length = @intCast(lut.len * @sizeOf(DrmColorLut)),
         };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_CREATEPROPBLOB, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_CREATEPROPBLOB, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;
         return req.blob_id;
     }
@@ -1064,7 +1231,7 @@ pub const DrmDevice = struct {
     pub fn destroyPropBlob(self: *const DrmDevice, blob_id: u32) bool {
         if (self.fd < 0 or blob_id == 0) return false;
         var id: u32 = blob_id;
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, @intFromPtr(&id));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, @intFromPtr(&id));
         return @as(isize, @bitCast(rc)) >= 0;
     }
 
@@ -1085,7 +1252,7 @@ pub const DrmDevice = struct {
             .props_ptr = @intFromPtr(props.ptr),
             .prop_values_ptr = @intFromPtr(values.ptr),
         };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_ATOMIC, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_ATOMIC, @intFromPtr(&req));
         return @as(isize, @bitCast(rc)) >= 0;
     }
 
@@ -1101,7 +1268,7 @@ pub const DrmDevice = struct {
             .prop_values_ptr = @intFromPtr(&batch.values),
             .user_data = user_data,
         };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_ATOMIC, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_ATOMIC, @intFromPtr(&req));
         return @as(isize, @bitCast(rc)) >= 0;
     }
 
@@ -1109,7 +1276,7 @@ pub const DrmDevice = struct {
     pub fn createModeBlob(self: *const DrmDevice, mode: *const DrmModeModeInfo) ?u32 {
         if (self.fd < 0) return null;
         var req: DrmCreateBlob = .{ .data = @intFromPtr(mode), .length = @sizeOf(DrmModeModeInfo) };
-        const rc = linux.ioctl(self.fd, DRM_IOCTL_MODE_CREATEPROPBLOB, @intFromPtr(&req));
+        const rc = self.ioctl(self.fd, DRM_IOCTL_MODE_CREATEPROPBLOB, @intFromPtr(&req));
         if (@as(isize, @bitCast(rc)) < 0) return null;
         return req.blob_id;
     }
@@ -1118,7 +1285,7 @@ pub const DrmDevice = struct {
     pub fn syncobjImportSyncFile(self: *const DrmDevice, handle: u32, sync_fd: i32) bool {
         if (self.fd < 0 or handle == 0 or sync_fd < 0) return false;
         var req: DrmSyncobjHandle = .{ .handle = handle, .flags = DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE, .fd = sync_fd };
-        return @as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, @intFromPtr(&req)))) >= 0;
+        return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, @intFromPtr(&req)))) >= 0;
     }
 
     /// A sync_file for the fence syncobj `handle` holds now (explicit sync export).
@@ -1140,7 +1307,7 @@ pub const DrmDevice = struct {
     pub fn getCap(self: *const DrmDevice, cap: u64) ?u64 {
         if (self.fd < 0) return null;
         var req: DrmGetCap = .{ .capability = cap };
-        if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_GET_CAP, @intFromPtr(&req)))) < 0) return null;
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_GET_CAP, @intFromPtr(&req)))) < 0) return null;
         return req.value;
     }
 
@@ -1163,7 +1330,7 @@ pub const DrmDevice = struct {
             .count_handles = 1,
             .flags = flags | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
         };
-        return @as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, @intFromPtr(&req)))) >= 0;
+        return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, @intFromPtr(&req)))) >= 0;
     }
 
     /// Signal `point` on timeline `handle` (a release point).
@@ -1172,7 +1339,7 @@ pub const DrmDevice = struct {
         var h = handle;
         var p = point;
         var req: DrmSyncobjTimelineArray = .{ .handles = @intFromPtr(&h), .points = @intFromPtr(&p), .count_handles = 1 };
-        return @as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, @intFromPtr(&req)))) >= 0;
+        return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, @intFromPtr(&req)))) >= 0;
     }
 
     /// Has `point` on timeline `handle` signalled? Never blocks (a zero deadline);
@@ -1185,7 +1352,7 @@ pub const DrmDevice = struct {
     pub fn syncobjEventfd(self: *const DrmDevice, handle: u32, point: u64, event_fd: i32) bool {
         if (self.fd < 0 or handle == 0 or event_fd < 0) return false;
         var req: DrmSyncobjEventfd = .{ .handle = handle, .point = point, .fd = event_fd };
-        return @as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_EVENTFD, @intFromPtr(&req)))) >= 0;
+        return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_EVENTFD, @intFromPtr(&req)))) >= 0;
     }
 
     /// The last signalled point on timeline `handle`.
@@ -1194,7 +1361,7 @@ pub const DrmDevice = struct {
         var h = handle;
         var p: u64 = 0;
         var req: DrmSyncobjTimelineArray = .{ .handles = @intFromPtr(&h), .points = @intFromPtr(&p), .count_handles = 1 };
-        if (@as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_QUERY, @intFromPtr(&req)))) < 0) return null;
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_QUERY, @intFromPtr(&req)))) < 0) return null;
         return p;
     }
 
@@ -1202,7 +1369,7 @@ pub const DrmDevice = struct {
     pub fn syncobjTransfer(self: *const DrmDevice, src: u32, src_point: u64, dst: u32, dst_point: u64) bool {
         if (self.fd < 0 or src == 0 or dst == 0) return false;
         var req: DrmSyncobjTransfer = .{ .src_handle = src, .dst_handle = dst, .src_point = src_point, .dst_point = dst_point };
-        return @as(isize, @bitCast(linux.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TRANSFER, @intFromPtr(&req)))) >= 0;
+        return @as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_SYNCOBJ_TRANSFER, @intFromPtr(&req)))) >= 0;
     }
 
     /// Non-blocking read of pending DRM page-flip / vblank completion events from `self.fd`.

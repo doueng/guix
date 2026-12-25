@@ -260,6 +260,39 @@ pub fn eventSince(kind: ObjKind, opcode: u16) u32 {
 /// XRGB8888, ARGB8888 and NV12, each with the linear modifier only.
 const dmabuf_formats = [_]u32{ 0x34325258, 0x34325241, 0x3231564E };
 
+pub const FormatModifier = struct { format: u32, modifier: u64 };
+
+/// What the display can show without segel drawing it, for the surface that
+/// covers the output (setScanoutSurface).
+pub const ScanoutFormats = struct {
+    entries: [32]FormatModifier = undefined,
+    len: usize = 0,
+    /// The display's device (dev_t).
+    device: u64 = 0,
+};
+
+/// The id of the dma-buf a display plane reads, asked before its release.
+pub const ScanoutHook = struct {
+    ctx: *anyopaque = undefined,
+    func: ?*const fn (ctx: *anyopaque, serial: u64) bool = null,
+
+    fn onPlane(self: ScanoutHook, serial: u64) bool {
+        const f = self.func orelse return false;
+        return serial != 0 and f(self.ctx, serial);
+    }
+};
+
+/// A buffer its surface no longer shows but a display plane still reads:
+/// its client hears of the release once the plane has moved on.
+const Retired = struct {
+    /// 0: the entry is free.
+    serial: u64 = 0,
+    client_idx: u16 = 0,
+    /// Its wl_buffer, 0 when only `point` is owed.
+    buffer: u32 = 0,
+    point: ?SyncPoint = null,
+};
+
 pub const ObjEntry = struct {
     used: bool = false,
     id: u32 = 0,
@@ -344,6 +377,8 @@ pub const Buffer = struct {
     format: u32 = 0,
     dmabuf_planes: [4]DmabufPlane = @splat(.{}),
     dmabuf_plane_count: u8 = 0,
+    /// Names this dma-buf and no other, before or after it; 0 for shm.
+    serial: u64 = 0,
 
     pub fn deinit(self: *Buffer) void {
         if (self.kind == .dmabuf) {
@@ -674,6 +709,8 @@ pub const Surface = struct {
     /// The buffer shown and not yet released (a dmabuf; shm is copied on
     /// commit), 0 if none.
     held_buffer: u32 = 0,
+    /// Its Buffer.serial, known even after the client destroys the wl_buffer.
+    held_serial: u64 = 0,
     buf_w: i32 = 0,
     buf_h: i32 = 0,
     commit_count: u64 = 0,
@@ -1802,6 +1839,11 @@ pub const NativeWaylandServer = struct {
     pointer_focus: ?SurfaceHandle = null,
     /// zwp_linux_dmabuf_feedback_v1's main device (dev_t); 0 until first asked.
     dmabuf_device: u64 = 0,
+    scanout_formats: ScanoutFormats = .{},
+    scanout_surface: ?u16 = null,
+    scanout_hook: ScanoutHook = .{},
+    buffer_serial: u64 = 0,
+    retired: [16]Retired = @splat(.{}),
 
     sync_timelines: [MAX_SYNC_TIMELINES]SyncTimeline = @splat(.{}),
     sync_surfaces: [MAX_SYNC_SURFACES]SyncSurface = @splat(.{}),
@@ -1986,6 +2028,10 @@ pub const NativeWaylandServer = struct {
         };
         for (&self.surfaces, 0..) |*s, si| if (s.used and s.client_idx == ci16) {
             self.freeSurface(@intCast(si));
+        };
+        for (&self.retired) |*r| if (r.serial != 0 and r.client_idx == ci16) {
+            if (r.point) |sp| self.signalRelease(sp);
+            r.* = .{};
         };
         for (&self.buffers) |*b| if (b.used and b.client_idx == ci16) b.deinit();
         for (&self.dmabuf_params) |*dp| if (dp.used and dp.client_idx == ci16) dp.deinit();
@@ -2183,43 +2229,76 @@ pub const NativeWaylandServer = struct {
     }
 
     /// zwp_linux_dmabuf_feedback_v1's whole state for `fid`: the format table
-    /// (memfd of {format, pad, modifier}), the render node as main and target
-    /// device, one tranche of every entry, then done.
-    fn sendDmabufFeedback(self: *NativeWaylandServer, cl: *Client, fid: u32) void {
+    /// (memfd of {format, pad, modifier}), the render node as main device, for
+    /// `scanout` first a tranche of what the display shows by itself, then one
+    /// of what segel can draw, then done.
+    fn sendDmabufFeedback(self: *NativeWaylandServer, cl: *Client, fid: u32, scanout: bool) void {
         const Entry = extern struct { format: u32, pad: u32 = 0, modifier: u64 = 0 };
-        var table: [dmabuf_formats.len]Entry = undefined;
+        const direct = if (scanout) self.scanout_formats.entries[0..self.scanout_formats.len] else &.{};
+        var table: [dmabuf_formats.len + @typeInfo(@FieldType(ScanoutFormats, "entries")).array.len]Entry = undefined;
         for (dmabuf_formats, 0..) |f, i| table[i] = .{ .format = f };
-        const bytes = std.mem.sliceAsBytes(&table);
+        for (direct, dmabuf_formats.len..) |e, i| table[i] = .{ .format = e.format, .modifier = e.modifier };
+        const bytes = std.mem.sliceAsBytes(table[0 .. dmabuf_formats.len + direct.len]);
         const tfd = sgtg2.createSealedMemfd("segel-dmabuf-formats", bytes.len) catch return;
         defer _ = linux.close(tfd);
         _ = linux.write(tfd, bytes.ptr, bytes.len);
         var tw: WlWriter = .{};
         tw.putU32(@intCast(bytes.len));
         _ = cl.sendEventWithFd(tw.finish(fid, 1), tfd); // format_table(fd, size)
-        const dev = std.mem.asBytes(&self.dmabufDevice());
+        const dev = self.dmabufDevice();
         var mw: WlWriter = .{};
-        mw.putArray(dev);
+        mw.putArray(std.mem.asBytes(&dev));
         cl.queueTx(mw.finish(fid, 2)); // main_device
-        var dw: WlWriter = .{};
-        dw.putArray(dev);
-        cl.queueTx(dw.finish(fid, 4)); // tranche_target_device
-        var idx: [dmabuf_formats.len]u16 = undefined;
+        var idx: [table.len]u16 = undefined;
         for (&idx, 0..) |*x, i| x.* = @intCast(i);
-        var fw: WlWriter = .{};
-        fw.putArray(std.mem.sliceAsBytes(&idx));
-        cl.queueTx(fw.finish(fid, 5)); // tranche_formats
-        var flw: WlWriter = .{};
-        flw.putU32(0);
-        cl.queueTx(flw.finish(fid, 6)); // tranche_flags
-        var tdw: WlWriter = .{};
-        cl.queueTx(tdw.finish(fid, 3)); // tranche_done
+        if (direct.len > 0) sendTranche(cl, fid, self.scanout_formats.device, idx[dmabuf_formats.len..][0..direct.len], tranche_flag_scanout);
+        sendTranche(cl, fid, dev, idx[0..dmabuf_formats.len], 0);
         var dnw: WlWriter = .{};
         cl.queueTx(dnw.finish(fid, 0)); // done
         _ = cl.flushTx();
     }
 
+    const tranche_flag_scanout: u32 = 1;
+
+    fn sendTranche(cl: *Client, fid: u32, device: u64, formats: []const u16, flags: u32) void {
+        var dw: WlWriter = .{};
+        dw.putArray(std.mem.asBytes(&device));
+        cl.queueTx(dw.finish(fid, 4)); // tranche_target_device
+        var fw: WlWriter = .{};
+        fw.putArray(std.mem.sliceAsBytes(formats));
+        cl.queueTx(fw.finish(fid, 5)); // tranche_formats
+        var flw: WlWriter = .{};
+        flw.putU32(flags);
+        cl.queueTx(flw.finish(fid, 6)); // tranche_flags
+        var tdw: WlWriter = .{};
+        cl.queueTx(tdw.finish(fid, 3)); // tranche_done
+    }
+
+    /// Surface `si` covers the output (null: none does). It is told which
+    /// buffers the display shows by itself, and the one before it that it no
+    /// longer matters. How many feedback objects heard of it.
+    pub fn setScanoutSurface(self: *NativeWaylandServer, si: ?u16) usize {
+        const was = self.scanout_surface;
+        if (was == si) return 0;
+        self.scanout_surface = si;
+        if (self.scanout_formats.len == 0) return 0;
+        var n: usize = 0;
+        for ([_]?u16{ was, si }) |which| {
+            const i = which orelse continue;
+            const s = &self.surfaces[i];
+            if (!s.used) continue;
+            const cl = &self.clients[s.client_idx];
+            for (cl.objects) |o| if (o.used and o.kind == .dmabuf_feedback and o.slot_idx == i and o.surface_gen == s.gen) {
+                self.sendDmabufFeedback(cl, o.id, which == si);
+                n += 1;
+            };
+        }
+        return n;
+    }
+
     /// The dev_t (glibc's makedev) of the render node clients allocate dma-bufs
-    /// on: the first render node, which is the GPU's (asahi) on the M1.
+    /// on: the first render node, which is the GPU's (asahi) on the M1. Without
+    /// one (vkms, no GPU driver) Mesa allocates on the display card itself.
     fn dmabufDevice(self: *NativeWaylandServer) u64 {
         if (self.dmabuf_device == 0) {
             var st: linux.Statx = undefined;
@@ -2229,7 +2308,12 @@ pub const NativeWaylandServer = struct {
                 self.dmabuf_device = ((ma & 0xfffff000) << 32) | ((ma & 0xfff) << 8) | ((mi & 0xffffff00) << 12) | (mi & 0xff);
             }
         }
-        return self.dmabuf_device;
+        return if (self.dmabuf_device != 0) self.dmabuf_device else self.scanout_formats.device;
+    }
+
+    fn bufferSerial(self: *const NativeWaylandServer, cl: *Client, buffer_obj_id: u32) u64 {
+        const o = cl.findObj(buffer_obj_id) orelse return 0;
+        return if (o.kind == .buffer and o.slot_idx < self.buffers.len) self.buffers[o.slot_idx].serial else 0;
     }
 
     fn isShmBuffer(self: *const NativeWaylandServer, cl: *Client, buffer_obj_id: u32) bool {
@@ -2245,11 +2329,57 @@ pub const NativeWaylandServer = struct {
             if (s.held_buffer == buffer_obj_id) s.held_buffer = 0;
             if (s.pending.buffer_obj_id == buffer_obj_id) s.pending.attached = false;
         }
+        self.oweNoRelease(ci, buffer_obj_id);
         for (&self.sync_surfaces) |*ss| {
             if (!ss.used or ss.client_idx != ci) continue;
             if (ss.held_commit) |*h| if (h.state.buffer_obj_id == buffer_obj_id) {
                 h.state.attached = false;
             };
+        }
+    }
+
+    /// wl_buffer `buffer_obj_id` is destroyed or attached again: what a plane
+    /// still reads of it is no longer its client's to hear about.
+    fn oweNoRelease(self: *NativeWaylandServer, ci: usize, buffer_obj_id: u32) void {
+        for (&self.retired) |*r| if (r.serial != 0 and r.client_idx == ci and r.buffer == buffer_obj_id) {
+            r.buffer = 0;
+            if (r.point == null) r.* = .{};
+        };
+    }
+
+    /// The dma-buf surface `si` shows; null for shm, nothing, or one whose
+    /// wl_buffer is gone.
+    pub fn surfaceDmabuf(self: *const NativeWaylandServer, si: u16) ?u16 {
+        if (si >= self.surfaces.len or !self.surfaces[si].used) return null;
+        const s = &self.surfaces[si];
+        if (s.held_buffer == 0 or s.held_serial == 0) return null;
+        for (&self.buffers, 0..) |*b, i| if (b.used and b.serial == s.held_serial) return @intCast(i);
+        return null;
+    }
+
+    /// Give a buffer back to its client: wl_buffer.release for `buffer_obj_id`
+    /// (0: none) and its release point, later when a plane still reads it.
+    fn retireBuffer(self: *NativeWaylandServer, ci: usize, serial: u64, buffer_obj_id: u32, point: ?SyncPoint) void {
+        if (buffer_obj_id == 0 and point == null) return;
+        if (self.scanout_hook.onPlane(serial)) for (&self.retired) |*r| if (r.serial == 0) {
+            r.* = .{ .serial = serial, .client_idx = @intCast(ci), .buffer = buffer_obj_id, .point = point };
+            return;
+        };
+        // With the list full too: a torn frame beats a client that waits for good.
+        self.sendBufferRelease(ci, buffer_obj_id);
+        if (point) |sp| self.signalRelease(sp);
+    }
+
+    /// The planes changed: release what they no longer read.
+    pub fn releaseRetired(self: *NativeWaylandServer) void {
+        for (&self.retired) |*r| {
+            if (r.serial == 0 or self.scanout_hook.onPlane(r.serial)) continue;
+            const was = r.*;
+            r.* = .{};
+            self.sendBufferRelease(was.client_idx, was.buffer);
+            // The client may be waiting for this buffer and nothing else.
+            _ = self.clients[was.client_idx].flushTx();
+            if (was.point) |sp| self.signalRelease(sp);
         }
     }
 
@@ -3537,7 +3667,8 @@ pub const NativeWaylandServer = struct {
     /// A sync surface going away: release what it holds.
     fn resetSyncSurface(self: *NativeWaylandServer, ss: *SyncSurface) void {
         self.dropHeld(ss);
-        if (ss.held_release) |sp| self.signalRelease(sp);
+        const serial = if (ss.surface_idx < self.surfaces.len) self.surfaces[ss.surface_idx].held_serial else 0;
+        if (ss.held_release) |sp| self.retireBuffer(ss.client_idx, serial, 0, sp);
         ss.* = .{};
     }
 
@@ -3631,6 +3762,10 @@ pub const NativeWaylandServer = struct {
     /// and notify `commit_hook` (.none) so GPU/CPU buffers are freed and outputs dirty.
     fn freeSurface(self: *NativeWaylandServer, si: u16) void {
         if (si >= self.surfaces.len or !self.surfaces[si].used) return;
+        if (self.syncSurfaceFor(si)) |ss| if (ss.held_release) |sp| {
+            ss.held_release = null;
+            self.retireBuffer(ss.client_idx, self.surfaces[si].held_serial, 0, sp);
+        };
         self.surfaces[si] = .{};
         self.forgetSurface(si);
         self.commit_hook.call(si, .none);
@@ -3639,6 +3774,7 @@ pub const NativeWaylandServer = struct {
     /// A destroyed wl_surface takes its sync surface, feedback, inhibitors
     /// and lock surfaces with it.
     fn forgetSurface(self: *NativeWaylandServer, surface_idx: u16) void {
+        if (self.scanout_surface == surface_idx) self.scanout_surface = null;
         // A role object whose surface or parent goes is inert until it is
         // destroyed: it must not hang off whatever surface reuses the slot.
         for (&self.subsurfaces) |*ss| if (ss.used and (ss.surface_idx == surface_idx or ss.parent_surface_idx == surface_idx)) {
@@ -3748,10 +3884,13 @@ pub const NativeWaylandServer = struct {
     fn applyCommit(self: *NativeWaylandServer, ci: usize, slot_idx: u16, state: SurfaceState, release: ?SyncPoint) void {
         const cl = &self.clients[ci];
         const surf = &self.surfaces[slot_idx];
-        if (release) |rel| if (self.syncSurfaceFor(slot_idx)) |ss| {
-            if (ss.held_release) |old| self.signalRelease(old);
-            ss.held_release = rel;
-        };
+        var old_point: ?SyncPoint = null;
+        if (state.attached) {
+            if (self.syncSurfaceFor(slot_idx)) |ss| {
+                old_point = ss.held_release;
+                ss.held_release = release;
+            }
+        } else if (release) |rel| self.signalRelease(rel); // its buffer was destroyed while the commit waited
         self.latchFeedback(slot_idx);
         self.latchConstraint(slot_idx);
         surf.current = state;
@@ -3761,8 +3900,11 @@ pub const NativeWaylandServer = struct {
         // another replaces it.
         if (state.attached) {
             self.reportCommit(cl, slot_idx, state.buffer_obj_id);
-            if (surf.held_buffer != state.buffer_obj_id) self.sendBufferRelease(ci, surf.held_buffer);
+            const replaced = if (surf.held_buffer != state.buffer_obj_id) surf.held_buffer else 0;
+            self.retireBuffer(ci, surf.held_serial, replaced, old_point);
+            self.oweNoRelease(ci, state.buffer_obj_id);
             surf.held_buffer = state.buffer_obj_id;
+            surf.held_serial = self.bufferSerial(cl, state.buffer_obj_id);
             if (self.isShmBuffer(cl, state.buffer_obj_id)) {
                 self.sendBufferRelease(ci, state.buffer_obj_id);
                 surf.held_buffer = 0;
@@ -4792,7 +4934,7 @@ pub const NativeWaylandServer = struct {
                 const surf = &self.surfaces[si];
                 switch (opcode) {
                     0 => { // destroy
-                        self.sendBufferRelease(ci, surf.held_buffer);
+                        self.retireBuffer(ci, surf.held_serial, surf.held_buffer, null);
                         self.freeSurface(si);
                         destroyObj(cl, obj_id);
                     },
@@ -5321,12 +5463,13 @@ pub const NativeWaylandServer = struct {
                         }
                     }
                 },
-                // get_default_feedback(id), get_surface_feedback(id, surface): one
-                // tranche of the formats above on the render node, for either.
+                // get_default_feedback(id), get_surface_feedback(id, surface)
                 2, 3 => {
                     const fid = readU32(body, &pos) orelse return;
-                    if (!cl.addObj(fid, .dmabuf_feedback, obj_ver, 0)) return;
-                    self.sendDmabufFeedback(cl, fid);
+                    const si: ?u16 = if (opcode == 3) self.resolveSurface(ci, readU32(body, &pos) orelse return, .surface) else null;
+                    const gen = if (si) |i| self.surfaces[i].gen else 0;
+                    if (!cl.addObjGen(fid, .dmabuf_feedback, obj_ver, si orelse INERT_SURFACE, gen)) return;
+                    self.sendDmabufFeedback(cl, fid, si != null and si == self.scanout_surface);
                 },
                 else => {},
             },
@@ -5368,11 +5511,13 @@ pub const NativeWaylandServer = struct {
                         _ = readU32(body, &pos) orelse return; // flags
                         for (&self.buffers, 0..) |*b, bi| {
                             if (!b.used) {
+                                self.buffer_serial += 1;
                                 b.* = .{
                                     .used = true,
                                     .client_idx = @intCast(ci),
                                     .obj_id = bid,
                                     .kind = .dmabuf,
+                                    .serial = self.buffer_serial,
                                     .width = bw,
                                     .height = bh,
                                     .stride = @intCast(dp.planes[0].stride),
@@ -5538,6 +5683,9 @@ pub const NativeWaylandServer = struct {
                         if (ss.held_release) |sp| if (sp.timeline_idx == slot_idx) {
                             referenced = true;
                         };
+                    };
+                    for (self.retired) |r| if (r.point) |sp| if (sp.timeline_idx == slot_idx) {
+                        referenced = true;
                     };
                     if (!referenced) {
                         if (self.syncobj_ops.destroy_timeline) |f| f(self.syncobj_ops.ctx, self.sync_timelines[slot_idx].handle);

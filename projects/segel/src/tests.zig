@@ -54,6 +54,8 @@ const TestCfg = struct {
 
 test {
     _ = @import("input/landing_test.zig");
+    _ = @import("native/scanout_test.zig");
+    _ = @import("hal/planes_test.zig");
 }
 
 test "hold-to-talk releases exactly once on key or modifier up" {
@@ -5409,7 +5411,7 @@ const WlT = struct {
         const o = cl.findObj(m.obj) orelse return false;
         return switch (o.kind) {
             .keyboard => m.op == 0,
-            .data_source => m.op == 1,
+            .data_source, .dmabuf_feedback => m.op == 1,
             .primary_selection_source, .data_control_source, .ext_data_control_source => m.op == 0,
             else => false,
         };
@@ -6828,7 +6830,7 @@ const FakeSync = struct {
     reached: u64 = 0,
     watches: usize = 0,
     unwatches: usize = 0,
-    signals: [8][2]u64 = undefined,
+    signals: [32][2]u64 = undefined,
     n_signals: usize = 0,
     destroyed: usize = 0,
 
@@ -10411,19 +10413,23 @@ test "virtual keyboard keymaps: every key a wtype-style keymap names reads back 
     try std.testing.expect(reach_named > 0 and reach_char > 0 and reach_unicode > 0 and reach_latin1 > 0 and reach_astral > 0 and reach_big > 0);
 }
 
-test "wl_buffer: each attached buffer is released once, and a reused id never stands for the buffer it named before" {
+test "wl_buffer: each attached buffer and its sync point are released once, never while a display plane reads it, and a reused id never stands for the buffer it named before" {
     const cfg = TestCfg.init("buffer-release", "SEGEL_BUFFER_RELEASE_SEED", 0x719, "SEGEL_BUFFER_RELEASE_CASES", 150);
     var prng = std.Random.DefaultPrng.init(cfg.seed);
     const rnd = prng.random();
     // A buffer is known by its width: every one a client makes has its own.
-    const Buf = struct { live: bool = false, w: i32 = 0, dmabuf: bool = false };
-    const Surf = struct { pending: ?i32 = null, shown: i32 = 0, held: i32 = 0 };
+    const Buf = struct { live: bool = false, w: i32 = 0, dmabuf: bool = false, serial: u64 = 0, owed: usize = 0 };
+    const Surf = struct { pending: ?i32 = null, shown: i32 = 0, held: i32 = 0, serial: u64 = 0, point: u64 = 0 };
+    const Point = struct { serial: u64, point: u64 };
     const buf_id0: u32 = 50;
     var reach_reused: usize = 0;
     var reach_bare: usize = 0;
     var reach_bare_reused: usize = 0;
     var reach_held: usize = 0;
     var reach_destroyed_pending: usize = 0;
+    var reach_on_plane: usize = 0;
+    var reach_point_on_plane: usize = 0;
+    var reach_taken_back: usize = 0;
     for (0..cfg.cases) |case| {
         errdefer cfg.noteFail(case);
         var t = try WlT.init();
@@ -10436,40 +10442,77 @@ test "wl_buffer: each attached buffer is released once, and a reused id never st
         t.step();
         var msgs: [128]WlT.Msg = undefined;
         _ = t.drain(k, &msgs);
+        // The planes: which buffers a frame on screen or queued reads.
+        var holds: @import("render/plane.zig").Holds = .{};
+        t.srv.scanout_hook = .{ .ctx = @ptrCast(&holds), .func = struct {
+            fn f(ctx: *anyopaque, serial: u64) bool {
+                const h: *@TypeOf(holds) = @ptrCast(@alignCast(ctx));
+                return h.held(serial);
+            }
+        }.f };
+        var fake: FakeSync = .{ .reached = std.math.maxInt(u64) };
+        t.srv.syncobj_ops = fake.ops();
+        const explicit = rnd.boolean();
+        if (explicit) {
+            t.bind(k, WlT.wl_server.GlobalId.syncobj_manager, "wp_linux_drm_syncobj_manager_v1", 1, 20);
+            const efd: i32 = @intCast(std.os.linux.eventfd(0, std.os.linux.EFD.CLOEXEC));
+            defer _ = std.os.linux.close(efd);
+            var w: WlT.W = .{};
+            w.putU32(21);
+            t.sendFd(k, w.finish(20, 2), efd); // import_timeline(21, fd)
+            for (0..2) |i| t.req(k, 20, 1, &.{ 30 + @as(u32, @intCast(i)), 10 + @as(u32, @intCast(i)) });
+            t.step();
+        }
+        var next_point: u64 = 2;
+        var owed_points: std.ArrayList(Point) = .empty;
+        defer owed_points.deinit(std.testing.allocator);
         var bufs: [4]Buf = @splat(.{});
         var surfs: [2]Surf = @splat(.{});
         var last_shown_id: [2]?usize = @splat(null);
         var next_w: i32 = 1;
         // Swarm: per case, how often each command comes, how many ids there are and how many commands.
-        var weight: [5]u32 = undefined;
+        var weight: [7]u32 = undefined;
         for (&weight) |*x| x.* = ([_]u32{ 0, 1, 3, 9 })[rnd.uintLessThan(usize, 4)];
-        weight[0] += 1;
+        for (weight[0..3]) |*x| x.* += 1; // without all three nothing is ever shown
+        for (weight[3..5]) |*x| x.* /= 3; // what goes away early never reaches a plane
         const n_ids = 1 + rnd.uintLessThan(usize, bufs.len);
-        for (0..([_]usize{ 5, 40, 300 })[rnd.uintLessThan(usize, 3)]) |_| {
+        for (0..([_]usize{ 5, 40, 300, 300 })[rnd.uintLessThan(usize, 4)]) |_| {
             const si = rnd.uintLessThan(usize, 2);
-            const bi = rnd.uintLessThan(usize, n_ids);
+            var bi = rnd.uintLessThan(usize, n_ids);
+            // Half the time a buffer that a plane keeps from its client, if there is one.
+            if (rnd.boolean()) for (bufs, 0..) |x, i| if (x.owed > 0) {
+                bi = i;
+            };
             const sid: u32 = 10 + @as(u32, @intCast(si));
             const bid: u32 = buf_id0 + @as(u32, @intCast(bi));
             const s = &surfs[si];
             const b = &bufs[bi];
             var want: [4]usize = @splat(0); // releases by id
             const release = struct {
-                fn f(all: []const Buf, out: *[4]usize, w: i32) void {
-                    if (w != 0) for (all, 0..) |x, i| if (x.live and x.w == w) {
-                        out[i] += 1;
+                fn f(all: []Buf, out: *[4]usize, w: i32, h: *const @TypeOf(holds)) void {
+                    if (w != 0) for (all, 0..) |*x, i| if (x.live and x.w == w) {
+                        if (h.held(x.serial)) x.owed += 1 else out[i] += 1;
                     };
                 }
             }.f;
-            switch (rnd.weightedIndex(u32, &weight)) {
+            fake.n_signals = 0;
+            var want_points: std.ArrayList(u64) = .empty;
+            defer want_points.deinit(std.testing.allocator);
+            // The server has room for 16 releases that wait: more is a client
+            // that attaches buffers it was never given back.
+            switch (if (owed_points.items.len >= 8) 6 else rnd.weightedIndex(u32, &weight)) {
                 0 => if (!b.live) { // create_buffer
                     if (b.w != 0) reach_reused += 1;
-                    b.* = .{ .live = true, .w = next_w, .dmabuf = rnd.boolean() };
+                    b.* = .{ .live = true, .w = next_w, .dmabuf = rnd.uintLessThan(u8, 4) != 0 };
                     next_w += 1;
                     t.req(k, 41, 0, &.{ bid, 0, @intCast(b.w), 1, 4000, 0 });
                     t.step();
                     // A dmabuf needs a GPU to make: its lifetime is all that matters here.
                     if (b.dmabuf) for (&t.srv.buffers) |*x| if (x.used and x.width == b.w) {
                         x.kind = .dmabuf;
+                        t.srv.buffer_serial += 1;
+                        x.serial = t.srv.buffer_serial;
+                        b.serial = x.serial;
                     };
                 },
                 1 => { // attach (sometimes nothing, which hides the surface)
@@ -10479,17 +10522,29 @@ test "wl_buffer: each attached buffer is released once, and a reused id never st
                 },
                 2 => { // commit, damaged or not
                     if (rnd.boolean()) t.req(k, sid, 2, &.{ 0, 0, 1, 1 });
+                    const point = if (explicit and (s.pending orelse 0) != 0) next_point else 0;
+                    if (point != 0) {
+                        next_point += 2;
+                        t.req(k, 30 + @as(u32, @intCast(si)), 1, &.{ 21, 0, @intCast(point - 1) });
+                        t.req(k, 30 + @as(u32, @intCast(si)), 2, &.{ 21, 0, @intCast(point) });
+                    }
                     t.req(k, sid, 6, &.{});
                     if (s.pending) |w| {
-                        if (s.held != w) release(&bufs, &want, s.held);
+                        if (s.held != w) release(&bufs, &want, s.held, &holds);
+                        if (s.point != 0) try owed_points.append(std.testing.allocator, .{ .serial = s.serial, .point = s.point });
                         s.held = 0;
                         s.shown = w;
+                        s.point = point;
+                        s.serial = 0;
                         for (bufs, 0..) |x, i| if (x.live and x.w == w) {
                             last_shown_id[si] = i;
                             if (x.dmabuf) {
                                 s.held = w;
+                                s.serial = x.serial;
                                 reach_held += 1;
-                            } else release(&bufs, &want, w);
+                                if (x.owed > 0) reach_taken_back += 1;
+                                bufs[i].owed = 0;
+                            } else release(&bufs, &want, w, &holds);
                         };
                     } else if (s.shown != 0) {
                         reach_bare += 1;
@@ -10508,17 +10563,57 @@ test "wl_buffer: each attached buffer is released once, and a reused id never st
                         if (x.held == b.w) x.held = 0;
                     }
                     b.live = false;
+                    b.owed = 0;
                     t.req(k, bid, 0, &.{});
                 },
-                else => { // the surface goes and another takes its id
-                    release(&bufs, &want, s.held);
+                4 => { // the surface goes and another takes its id
+                    release(&bufs, &want, s.held, &holds);
+                    if (s.point != 0) try owed_points.append(std.testing.allocator, .{ .serial = s.serial, .point = s.point });
                     s.* = .{};
                     last_shown_id[si] = null;
+                    const sync_id = 30 + @as(u32, @intCast(si));
+                    const sync_first = rnd.boolean();
+                    if (explicit and sync_first) t.req(k, sync_id, 0, &.{});
                     t.req(k, sid, 0, &.{});
+                    if (explicit and !sync_first) t.req(k, sync_id, 0, &.{});
                     t.req(k, 3, 0, &.{sid});
+                    if (explicit) t.req(k, 20, 1, &.{ sync_id, sid });
+                },
+                5 => if (!holds.queued) { // a frame with what the surfaces show on planes, or drawn
+                    var on: [2]u64 = @splat(0);
+                    for (&on, 0..) |*x, i| if (rnd.uintLessThan(u8, 4) != 0) if (t.srv.surfaceDmabuf(@intCast(i))) |slot| {
+                        x.* = t.srv.buffers[slot].serial;
+                    };
+                    holds.queue(on[0], on[1]);
+                },
+                else => { // it is on screen
+                    if (!holds.queued) holds.queue(0, 0);
+                    holds.flipped();
+                    t.srv.releaseRetired();
+                    for (&bufs, 0..) |*x, i| if (x.owed > 0 and !holds.held(x.serial)) {
+                        reach_on_plane += x.owed;
+                        want[i] += x.owed;
+                        x.owed = 0;
+                    };
                 },
             }
+            var pi: usize = 0;
+            while (pi < owed_points.items.len) {
+                const p = owed_points.items[pi];
+                if (holds.held(p.serial)) {
+                    reach_point_on_plane += 1;
+                    pi += 1;
+                } else {
+                    try want_points.append(std.testing.allocator, p.point);
+                    _ = owed_points.swapRemove(pi);
+                }
+            }
             t.step();
+            var got_points: [32]u64 = undefined;
+            for (fake.signals[0..fake.n_signals], 0..) |sig, i| got_points[i] = sig[1];
+            std.mem.sort(u64, got_points[0..fake.n_signals], {}, std.sort.asc(u64));
+            std.mem.sort(u64, want_points.items, {}, std.sort.asc(u64));
+            try std.testing.expectEqualSlices(u64, want_points.items, got_points[0..fake.n_signals]);
             const n = t.drain(k, &msgs);
             for (0..bufs.len) |i| try std.testing.expectEqual(want[i], WlT.count(msgs[0..n], buf_id0 + @as(u32, @intCast(i)), 0));
             for (t.srv.surfaces) |x| if (x.used and x.obj_id >= 10 and x.obj_id <= 11) {
@@ -10526,7 +10621,167 @@ test "wl_buffer: each attached buffer is released once, and a reused id never st
             };
         }
     }
-    try std.testing.expect(reach_reused > 0 and reach_bare > 0 and reach_bare_reused > 0 and reach_held > 0 and reach_destroyed_pending > 0);
+    const reach = .{ .reused = reach_reused, .bare = reach_bare, .bare_reused = reach_bare_reused, .held = reach_held, .destroyed_pending = reach_destroyed_pending, .on_plane = reach_on_plane, .point_on_plane = reach_point_on_plane, .taken_back = reach_taken_back };
+    inline for (@typeInfo(@TypeOf(reach)).@"struct".field_names) |f| if (@field(reach, f) == 0) {
+        std.debug.print("reach {s}: {any}\n", .{ f, reach });
+        return error.NotReached;
+    };
+}
+
+test "dma-buf feedback: a surface is told of the display's own formats while it covers the output and only then, in tranches that name what the table lists" {
+    const cfg = TestCfg.init("dmabuf-feedback", "SEGEL_DMABUF_FEEDBACK_SEED", 0x923, "SEGEL_DMABUF_FEEDBACK_CASES", 150);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const FormatModifier = WlT.wl_server.FormatModifier;
+    const Tranche = struct { device: u64 = 0, flags: u32 = 0, formats: [40]FormatModifier = undefined, len: usize = 0 };
+    // What a client knows after an object's last done.
+    const View = struct { main: u64 = 0, tranches: [3]Tranche = @splat(.{}), n: usize = 0 };
+    const Fb = struct { live: bool = false, surface: ?usize = null, orphan: bool = false, direct: bool = false, view: View = .{} };
+    const drawn = [_]u32{ 0x34325258, 0x34325241, 0x3231564E };
+    var reach: std.EnumArray(enum { entered, left, moved, asked_while_direct, destroyed_while_direct, orphan_silent, plain_default, no_formats }, usize) = .initFill(0);
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        var t = try WlT.init();
+        defer t.deinit();
+        t.srv.dmabuf_device = 1 + rnd.int(u32);
+        const own = &t.srv.scanout_formats;
+        own.device = 1 + rnd.int(u32);
+        own.len = ([_]usize{ 0, 1, 5, own.entries.len })[rnd.uintLessThan(usize, 4)];
+        for (own.entries[0..own.len]) |*e| e.* = .{ .format = rnd.int(u32), .modifier = rnd.int(u64) };
+        for (0..2) |_| {
+            const k = try t.connect();
+            t.bind(k, WlT.wl_server.GlobalId.compositor, "wl_compositor", 6, 3);
+            t.bind(k, WlT.wl_server.GlobalId.linux_dmabuf, "zwp_linux_dmabuf_v1", 4, 4);
+            for (0..2) |i| t.req(k, 3, 0, &.{10 + @as(u32, @intCast(i))});
+        }
+        t.step();
+        var msgs: [256]WlT.Msg = undefined;
+        for (0..2) |k| WlT.closeFds(msgs[0..t.drain(k, &msgs)]);
+        var fbs: [2][4]Fb = @splat(@splat(.{}));
+        // Surface s is client s / 2's wl_surface 10 + s % 2.
+        var top: ?usize = null;
+        const slotOf = struct {
+            fn f(x: *const WlT, s: usize) ?u16 {
+                for (x.srv.surfaces, 0..) |sf, i| if (sf.used and sf.client_idx == x.cis[s / 2] and sf.obj_id == 10 + s % 2) return @intCast(i);
+                return null;
+            }
+        }.f;
+        var weight: [4]u32 = undefined;
+        for (&weight) |*x| x.* = ([_]u32{ 0, 1, 3, 9 })[rnd.uintLessThan(usize, 4)];
+        weight[0] += 1;
+        weight[1] += 1;
+        for (0..([_]usize{ 5, 40, 150 })[rnd.uintLessThan(usize, 3)]) |_| {
+            const k = rnd.uintLessThan(usize, 2);
+            const f = rnd.uintLessThan(usize, 4);
+            const s = rnd.uintLessThan(usize, 4);
+            const fid: u32 = 20 + @as(u32, @intCast(f));
+            var want: [2][4]usize = @splat(@splat(0)); // dones
+            switch (rnd.weightedIndex(u32, &weight)) {
+                0 => { // another surface covers the output, or none
+                    const next: ?usize = if (rnd.uintLessThan(u8, 3) == 0) null else s;
+                    var told: usize = 0;
+                    if (next != top and own.len > 0) for (&fbs, 0..) |*row, i| for (row, 0..) |*b, j| {
+                        const on = b.surface orelse continue;
+                        if (!b.live or b.orphan or (on != next and on != top)) continue;
+                        b.direct = on == next;
+                        want[i][j] = 1;
+                        told += 1;
+                        reach.getPtr(if (b.direct) .entered else if (next == null) .left else .moved).* += 1;
+                    };
+                    const slot = if (next) |x| slotOf(&t, x).? else null;
+                    try std.testing.expectEqual(told, t.srv.setScanoutSurface(slot));
+                    top = next;
+                },
+                1 => { // a feedback object comes, for a surface or for none
+                    const b = &fbs[k][f];
+                    if (b.live) t.req(k, fid, 0, &.{});
+                    const on: ?usize = if (rnd.uintLessThan(u8, 4) == 0) null else k * 2 + s % 2;
+                    b.* = .{ .live = true, .surface = on, .direct = on != null and on == top and own.len > 0 };
+                    want[k][f] = 1;
+                    if (b.direct) reach.getPtr(.asked_while_direct).* += 1;
+                    if (on == null and top != null) reach.getPtr(.plain_default).* += 1;
+                    if (on != null and on == top and own.len == 0) reach.getPtr(.no_formats).* += 1;
+                    if (on) |x| t.req(k, 4, 3, &.{ fid, 10 + @as(u32, @intCast(x % 2)) }) else t.req(k, 4, 2, &.{fid});
+                },
+                2 => {
+                    if (fbs[k][f].live) t.req(k, fid, 0, &.{});
+                    fbs[k][f] = .{};
+                },
+                else => { // the surface goes and another takes its id
+                    for (&fbs) |*row| for (row) |*b| if (b.live and b.surface == s) {
+                        b.orphan = true;
+                        if (s == top) reach.getPtr(.destroyed_while_direct).* += 1;
+                    };
+                    if (s == top) top = null;
+                    const sid = 10 + @as(u32, @intCast(s % 2));
+                    t.req(s / 2, sid, 0, &.{});
+                    t.req(s / 2, 3, 0, &.{sid});
+                },
+            }
+            t.step();
+            for (&fbs, 0..) |*row, i| {
+                const n = t.drain(i, &msgs);
+                defer WlT.closeFds(msgs[0..n]);
+                for (row, 0..) |*b, j| {
+                    const id = 20 + @as(u32, @intCast(j));
+                    var table: [64]extern struct { format: u32, pad: u32, modifier: u64 } = undefined;
+                    var listed: usize = 0;
+                    var next: View = .{};
+                    var cur: Tranche = .{};
+                    var dones: usize = 0;
+                    for (msgs[0..n]) |*m| if (m.obj == id) switch (m.op) {
+                        0 => {
+                            dones += 1;
+                            b.view = next;
+                            next = .{};
+                        },
+                        1 => {
+                            const size = WlT.u32At(m, 0);
+                            try std.testing.expectEqual(size, std.os.linux.pread(m.fd, @ptrCast(&table), size, 0));
+                            listed = size / @sizeOf(@TypeOf(table[0]));
+                        },
+                        2 => next.main = std.mem.readInt(u64, m.body[4..12], .little),
+                        3 => {
+                            next.tranches[next.n] = cur;
+                            next.n += 1;
+                            cur = .{};
+                        },
+                        4 => cur.device = std.mem.readInt(u64, m.body[4..12], .little),
+                        5 => for (0..WlT.u32At(m, 0) / 2) |x| {
+                            const at = std.mem.readInt(u16, m.body[4 + x * 2 ..][0..2], .little);
+                            try std.testing.expect(at < listed);
+                            cur.formats[cur.len] = .{ .format = table[at].format, .modifier = table[at].modifier };
+                            cur.len += 1;
+                        },
+                        6 => cur.flags = WlT.u32At(m, 0),
+                        else => return error.UnknownEvent,
+                    };
+                    try std.testing.expectEqual(want[i][j], dones);
+                    if (!b.live) continue;
+                    if (b.orphan) reach.getPtr(.orphan_silent).* += 1;
+                    const v = &b.view;
+                    try std.testing.expectEqual(t.srv.dmabuf_device, v.main);
+                    try std.testing.expectEqual(@as(usize, if (b.direct) 2 else 1), v.n);
+                    if (b.direct) {
+                        const d = &v.tranches[0];
+                        try std.testing.expectEqual(own.device, d.device);
+                        try std.testing.expectEqual(1, d.flags); // scanout
+                        try std.testing.expectEqualSlices(FormatModifier, own.entries[0..own.len], d.formats[0..d.len]);
+                    }
+                    const main = &v.tranches[v.n - 1];
+                    try std.testing.expectEqual(t.srv.dmabuf_device, main.device);
+                    try std.testing.expectEqual(0, main.flags);
+                    try std.testing.expectEqual(drawn.len, main.len);
+                    for (drawn, main.formats[0..main.len]) |x, e| try std.testing.expectEqual(FormatModifier{ .format = x, .modifier = 0 }, e);
+                }
+            }
+        }
+    }
+    var it = reach.iterator();
+    while (it.next()) |e| if (e.value.* == 0) {
+        std.debug.print("reach {s}\n", .{@tagName(e.key)});
+        return error.NotReached;
+    };
 }
 
 test "wl_subsurface: place_above and place_below move a subsurface next to the sibling (or parent) named, and nothing else" {
