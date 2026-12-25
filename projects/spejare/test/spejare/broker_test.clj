@@ -78,6 +78,26 @@
     (cond-> world
       (:own-repaint world) (repaint (if keys (focus world) (under world (:cursor world)))))))
 
+(defn- landing
+  "What ACTION does to the desktop in WORLD: [:click place] or each [:key k]."
+  [world {:keys [click keys]}]
+  (cond click [[:click (:cursor world)]]
+        keys (mapv #(vector :key %) keys)))
+
+(defn- misbehave
+  "A segel that breaks its word on the input action its :fault [kind n] counts
+  down to: it loses the input and says :ok, delivers it elsewhere, or delivers
+  it and says it did not."
+  [{[kind n] :fault :as world} action]
+  (let [lands (landing world action)
+        hit (zero? n)
+        world (if hit (dissoc world :fault) (assoc world :fault [kind (dec n)]))]
+    (note world (merge {:action action :answer (if (and hit (= :lost-answer kind)) :dropped :ok)}
+                       (cond (not hit) {:landed lands}
+                             (= :silent-drop kind) {}
+                             (= :misdelivery kind) {:landed [[:click [1 1]]]}
+                             :else {:landed lands})))))
+
 (defn- sim-port [world]
   (let [call! (fn [call & [f]]
                 (swap! world (fn [w] (let [w (tick w call)] (if f (f w) w)))))]
@@ -96,8 +116,15 @@
      :disarm! (fn [] (call! :arm #(-> % (assoc :seat {:active false :preempted false}) (note {:on false}))) {:active false})
      :act! (fn [planned action]
              (:answer (peek (:log (call! :act #(let [a (answer % planned)]
-                                                 (cond-> (note % {:action action :answer a})
-                                                   (= :ok a) (obey action))))))))
+                                                 (if (and (:fault %) (= :ok a) (not (:move action)))
+                                                   (misbehave % action)
+                                                   (cond-> (note % {:action action :answer a})
+                                                     (= :ok a) (-> (note {:landed (landing % action)}) (obey action))))))))))
+     :second-opinion (when (:opinions @world)
+                       (fn [context]
+                         (:opinion (peek (:log (call! :opinion (fn [w]
+                                                                 (let [[o & more] (or (seq (:opinions w)) [:ordinary])]
+                                                                   (-> w (assoc :opinions more) (note {:opinion o :context context})))))))))) 
      :approve! (fn [rule payload]
                  (let [answer (atom nil)]
                    (call! :approve (fn [w]
@@ -298,3 +325,135 @@
                                   (and (<= 0 (or x x2) 1599) (<= 0 (or y y2) 999)
                                        (or (nil? w) (and (pos? w) (pos? h) (<= (+ x w) 1600) (<= (+ y h) 1000)))))
                                 ops))))))
+
+(defn- inputs [log] (map :action (filter #(and (= :act (:call %)) (not (:move (:action %)))) log)))
+
+(defn- approvals [log] (filter #(and (= :approve (:call %)) (not= :cua.live_control (:rule %))) log))
+
+(defn- unheeded
+  "The first doubt in LOG after which the next input ran without the person's
+  approval of that very screen, or nil."
+  [log]
+  (some (fn [i]
+          (when (and (= :opinion (:call (nth log i))) (not= :ordinary (:opinion (nth log i))))
+            (let [[between [act]] (split-with #(not= :act (:call %)) (subvec log (inc i)))
+                  ok (some #(when (and (= :approve (:call %)) (:ok %)) %) between)]
+              (when (and act (not (and ok (= (get-in ok [:payload :state-hash]) (shown (last (filter #(= :observe (:call %)) between))
+                                                                                       (aimed-at act (:action act)))))))
+                i))))
+        (range (count log))))
+
+(def gen-opinion (gen/frequency [[3 (gen/return :ordinary)] [2 (gen/return :risky)] [1 (gen/elements [nil "no" :ok true])]]))
+
+(deftest a-second-opinion-only-ever-asks-for-more
+  (props/check "second opinion" 200 #{:escalated :denied :all-ordinary :raced}
+               (prop/for-all [s (gen/one-of [gen-session
+                                             ;; The session is approved, the first doubt is not.
+                                             (gen/fmap #(assoc % :answers [:ok :no]) gen-session)])
+                              opinions (gen/one-of [(gen/vector gen-opinion 0 12) (gen/return [])])]
+                 (let [{:keys [log]} (run-session (assoc s :opinions opinions))
+                       doubts (remove #(= :ordinary %) (map :opinion (filter #(= :opinion (:call %)) log)))
+                       ;; These end a session whatever anyone thinks of them.
+                       calm (-> s (assoc :events {} :answers []) (update :steps (partial remove #{"click pay invoice" "click nowhere" "click 1600,20"})))
+                       without (:log (run-session calm))
+                       with (:log (run-session (assoc calm :opinions opinions)))
+                       doubted (count (remove #(= :ordinary (:opinion %)) (filter #(= :opinion (:call %)) with)))
+                       ordinary (count (remove #(or (risky %) (str/starts-with? % "move")) (:steps calm)))]
+                   (when (seq doubts) (props/reached! :escalated))
+                   (when (and (seq doubts) (some (complement :ok) (approvals log))) (props/reached! :denied))
+                   (when (and (pos? ordinary) (zero? doubted)) (props/reached! :all-ordinary))
+                   (when (some #(and (= :opinion (:call %)) (:raced %)) log) (props/reached! :raced))
+                   (cond
+                     (broken-promise log) (throw (ex-info (pr-str (broken-promise log)) {}))
+                     (unheeded log) (throw (ex-info "ran a doubted step unapproved" {}))
+                     ;; Undisturbed, the same input runs, and each doubt adds one approval to those the rules ask for.
+                     (not= (inputs without) (inputs with)) (throw (ex-info "changed what was done" {}))
+                     (not= (count (approvals with)) (+ doubted (count (approvals without))))
+                     (throw (ex-info "lost or added an approval" {}))
+                     ;; The model is told the whole step, not just what it is on.
+                     (not-every? (fn [{:keys [call] {:keys [step]} :context}]
+                                   (or (not= :opinion call) (re-find #"^(type|press) " step) (some #{step} (:steps s))))
+                                 log)
+                     (throw (ex-info "told the model something else" {}))
+                     :else (= ordinary (count (filter #(= :opinion (:call %)) with))))))))
+
+(deftest click-this-clicks-where-the-cursor-is
+  (props/check "click this" 150 #{:on-a-window :on-nothing}
+               (prop/for-all [x (gen/one-of [(gen/elements [0 8 9 788 789 799 800 1499 1500 1599]) (gen/choose 0 1599)])
+                              y (gen/one-of [(gen/elements [0 8 9 408 409 488 489 899 900 999]) (gen/choose 0 999)])
+                              target (gen/elements ["this" "here" "under the cursor" "this window" "where I pointed"])]
+                 (let [{:keys [result log]} (run-session {:steps [(str "click " target)] :events {} :answers [] :cursor [x y]})]
+                   (props/reached! (if (under {:windows windows} [x y]) :on-a-window :on-nothing))
+                   (and (= :done (:status result))
+                        (= [[:click [x y]]] (mapcat :landed log)))))))
+
+(def wanted
+  "What each step should do to the desktop."
+  {"click budget" [[:click [399 249]]]
+   "click submit claim" [[:click [1150 209]]]
+   "press enter" [[:key [0 28]]]
+   "press ctrl+s" [[:key [2 31]]]
+   "type abc" [[:key [0 30]] [:key [0 48]] [:key [0 46]]]})
+
+(defn- within?
+  "Whether XS is WANT with some left out, in order."
+  [xs want]
+  (empty? (reduce (fn [left w] (if (= w (first left)) (rest left) left)) xs want)))
+
+(defn- outcome
+  "How a turn ended: what it claims, in RESULT, against what LANDED of WANT."
+  [{:keys [status refusal]} want landed]
+  (cond
+    (not (within? landed want)) :wrong-action
+    (= :done status) (if (= want landed) :done :false-done)
+    (= want landed) :unnoticed
+    (= :human-preempted refusal) :preempted
+    (= :approval-required refusal) :unconfirmed
+    :else :gave-up))
+
+(def gen-turn
+  "One prompt, and the one thing that goes wrong during it: an event, a denied
+  approval, a segel that breaks its word, or nothing."
+  (gen/let [steps (gen/not-empty (gen/vector (gen/elements (keys wanted)) 1 3))
+            tick (gen/choose 4 30)
+            n (gen/choose 0 (dec (count steps)))
+            denied (gen/choose 0 2)
+            trouble (gen/elements [:none :none :person :repaint :deny :silent-drop :misdelivery :lost-answer])]
+    {:steps steps :trouble trouble
+     :events (case trouble :person {tick [:person]} :repaint {tick [[:repaint nil] [:repaint 0] [:repaint 1]]} {})
+     :answers (if (= :deny trouble) (concat (repeat denied :ok) [:no]) [])
+     :fault (when (#{:silent-drop :misdelivery :lost-answer} trouble) [trouble n])}))
+
+(defn- take-turn!
+  "Runs TURN on the desktop the turns before it left; its outcome and its log."
+  [world i {:keys [steps events answers fault]}]
+  (swap! world (fn [w] (-> (dissoc w :fault)
+                           (assoc :log [] :answers answers :events (update-keys events #(+ % (:tick w))))
+                           (cond-> fault (assoc :fault fault)))))
+  (let [result (broker/control! (sim-port world) (str "turn" i) (local/steps (str/join " then " steps)))
+        {:keys [log]} @world]
+    {:outcome (outcome result (mapcat wanted steps) (mapcat :landed log)) :log log}))
+
+(deftest every-turn-ends-as-its-trouble-explains
+  (props/check "conversations" 300 #{:done :gave-up :unnoticed :false-done :wrong-action :unconfirmed :preempted :recovered}
+               (prop/for-all [turns (gen/not-empty (gen/vector gen-turn 1 6))]
+                 (let [world (atom {:tick 0 :t 1000000 :frame 1 :seat {:active false :preempted false} :windows windows :cursor [0 0]})]
+                   (loop [[{:keys [steps trouble] :as turn} & more] turns i 0 before nil]
+                     (if-not turn
+                       true
+                       (let [{:keys [outcome log]} (take-turn! world i turn)
+                             last? (= (second (:fault turn)) (dec (count steps)))
+                             denied (some #(and (= :approve (:call %)) (not (:ok %))) log)]
+                         (props/reached! outcome)
+                         (when (and before (not= :done before) (= :done outcome)) (props/reached! :recovered))
+                         (if (case trouble
+                               :none (= :done outcome)
+                               :person (#{:done :preempted :gave-up} outcome)
+                               :repaint (#{:done :gave-up} outcome)
+                               :deny (= outcome (if denied :unconfirmed :done))
+                               ;; Only a segel that breaks its word gives these three.
+                               :silent-drop (= :false-done outcome)
+                               :misdelivery (= :wrong-action outcome)
+                               :lost-answer (= outcome (if last? :unnoticed :gave-up)))
+                           (recur more (inc i) outcome)
+                           (throw (ex-info (pr-str i trouble outcome) {}))))))))))

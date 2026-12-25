@@ -14,6 +14,7 @@
             [spejare.keys :as keys]
             [spejare.local :as local]
             [spejare.main :as main]
+            [spejare.ocr :as ocr]
             [spejare.paths :as paths]
             [spejare.perceive :as perceive]
             [spejare.props :as props]
@@ -139,27 +140,33 @@
           (when (pos? k) (recur (+ off k))))))
     (String. body "UTF-8")))
 
+(defn- with-server
+  "Runs (F URL) beside an HTTP server that answers a request's body with what
+  ANSWER makes of it: {:status :body :location}."
+  [answer f]
+  (with-open [ss (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
+    (let [serving (future
+                    (try
+                      (while true
+                        (with-open [s (.accept ss)]
+                          (let [{:keys [status body location]} (answer (read-request (io/input-stream (.getInputStream s))))
+                                b (.getBytes ^String body "UTF-8")
+                                out (.getOutputStream s)]
+                            (.write out (.getBytes (str "HTTP/1.1 " status " X\r\n" (when location (str "Location: " location "\r\n")) "Content-Type: application/json\r\nContent-Length: "
+                                                        (alength b) "\r\nConnection: close\r\n\r\n") "UTF-8"))
+                            (.write out b)
+                            (.flush out))))
+                      (catch java.io.IOException _ nil)))
+          r (f (str "http://127.0.0.1:" (.getLocalPort ss) "/"))]
+      (.close ss)
+      @serving
+      r)))
+
 (defn- with-api
-  "Runs (F URL BODIES) beside an HTTP server that answers REPLY to all."
-  [status ^String reply f]
+  "`with-server` that answers REPLY to all, with the bodies it got as F's second."
+  [status reply f]
   (let [bodies (atom [])]
-    (with-open [ss (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
-      (let [serving (future
-                      (try
-                        (while true
-                          (with-open [s (.accept ss)]
-                            (swap! bodies conj (read-request (io/input-stream (.getInputStream s))))
-                            (let [b (.getBytes reply "UTF-8")
-                                  out (.getOutputStream s)]
-                              (.write out (.getBytes (str "HTTP/1.1 " status " X\r\nContent-Type: application/json\r\nContent-Length: "
-                                                          (alength b) "\r\nConnection: close\r\n\r\n") "UTF-8"))
-                              (.write out b)
-                              (.flush out))))
-                        (catch java.io.IOException _ nil)))
-            r (f (str "http://127.0.0.1:" (.getLocalPort ss) "/") bodies)]
-        (.close ss)
-        @serving
-        r))))
+    (with-server (fn [body] (swap! bodies conj body) {:status status :body reply}) #(f % bodies))))
 
 (def gen-secret (gen/fmap #(str "Zq" (apply str %)) (gen/vector gen/char-alphanumeric 10 40)))
 
@@ -353,3 +360,409 @@
                                                     (= (boolean (parts "shift")) (bit-test mods 0))
                                                     (= (boolean (parts "alt")) (bit-test mods 2)))))))
                                      steps got)))))))
+
+(defn- picture
+  "What a camera of this world gives: bytes that say what is in REGION."
+  [content region]
+  (.getBytes (pr-str [content region]) "UTF-8"))
+
+(defn- box-for
+  "The box the model of this world sees for a request BODY: another one for
+  each picture, but the same for one picture."
+  [body]
+  (let [[_ png] (re-find #"base64,([A-Za-z0-9+/=]+)" body)
+        n (mod (hash png) 900)]
+    (json/generate-string {:choices [{:message {:content (json/generate-string {:boxes [{:x n :y 1 :w 10 :h 10}]})}}]})))
+
+(def gen-look
+  "A change of the desktop, or a prompt at it."
+  (gen/frequency
+   [[4 (gen/tuple (gen/return :ask) (gen/elements ["the red dot" " The  red DOT " "the blue dot"]))]
+    ;; The screen repaints as it is photographed.
+    [1 (gen/tuple (gen/return :ask-racing) (gen/elements ["the red dot" "the blue dot"]))]
+    [2 (gen/tuple (gen/return :show) (gen/choose 0 2))]
+    [1 (gen/tuple (gen/return :slide) (gen/elements [9 40]))]
+    [1 (gen/tuple (gen/return :hashes) (gen/elements [:window :frame :none]))]
+    [1 (gen/tuple (gen/return :model) (gen/elements [200 200 500]))]]))
+
+(deftest a-remembered-picture-is-the-one-on-the-screen
+  (props/check "vision cache" 80 #{:hit :miss :no-hash :raced :failed}
+               (prop/for-all [looks (gen/vector gen-look 1 25)]
+                 (let [status (atom 200)
+                       asked (atom 0)]
+                   (with-server (fn [body] (swap! asked inc) {:status @status :body (box-for body)})
+                     (fn [url]
+                       (let [world (atom {:content 0 :x 9 :hashes :window})
+                             observe (fn []
+                                       (let [{:keys [content x hashes]} @world]
+                                         {:output [1600 1000] :display "test" :hash (when (not= :none hashes) (str "f" content x))
+                                          :elements [{:id "w1" :window 1 :focused true :x x :y 9 :w 700 :h 500 :label "Notes" :class "term"
+                                                      ;; As segel's, it does not tell where the window is.
+                                                      :hash (when (= :window hashes) (str "w" content))}]}))
+                             racing (atom false)
+                             tiers {:secrets [] :vlm {:provider :openai :key "k" :model "m" :endpoint url} :observe! observe
+                                    :photograph (fn [_ region]
+                                                  (when @racing (swap! world update :content #(mod (inc %) 3)))
+                                                  (picture (:content @world) region))}
+                             cache (atom [])]
+                         ;; KEPT is what a twin remembers: the still pictures a working model answered for.
+                         (loop [[[op arg] & more] looks kept #{}]
+                           (let [{:keys [content x hashes]} @world
+                                 seen [hashes content x (str/lower-case (str/join " " (re-seq #"\w+" (str arg))))]]
+                             (case op
+                               nil true
+                               :show (do (swap! world assoc :content arg) (recur more kept))
+                               :slide (do (swap! world assoc :x arg) (recur more kept))
+                               :hashes (do (swap! world assoc :hashes arg) (recur more kept))
+                               :model (do (reset! status arg) (recur more kept))
+                               (let [obs (observe)
+                                     race (= :ask-racing op)
+                                     hit (contains? kept seen)
+                                     before @asked
+                                     got (do (reset! racing race) (perceive/locate (assoc tiers :cache cache) arg obs nil))
+                                     requests (- @asked before)
+                                     works (= 200 @status)
+                                     _ (reset! racing false)
+                                     _ (swap! world assoc :content content)
+                                     truth (when (and works (or hit (not race))) (perceive/locate tiers arg obs nil))]
+                                 (props/reached! (cond hit :hit (= :none hashes) :no-hash :else :miss))
+                                 (when race (props/reached! :raced))
+                                 (when-not works (props/reached! :failed))
+                                 (cond
+                                   (not= requests (if hit 0 1)) (throw (ex-info (str requests " requests, hit " hit) {}))
+                                   (and truth (not= truth got)) (throw (ex-info (pr-str :stale got truth) {}))
+                                   :else (recur more (cond-> kept (and works (not race) (not= :none hashes)) (conj seen)))))))))))))))
+
+(deftest the-cache-keeps-the-newest-and-no-more
+  (props/check "cache cap" 60 #{:full :evicted :kept}
+               (prop/for-all [n (gen/frequency [[1 (gen/elements [1 63 64 65])] [2 (gen/return 200)]])
+                              keys-used (gen/elements [3 64 65 90 90])
+                              draws (gen/vector (gen/tuple (gen/frequency [[3 (gen/return :put)] [1 (gen/return :get)]]) gen/nat) 200)]
+                 (let [cache (atom [])]
+                   (loop [[[op i] & more] (take n draws) t 0 last-use {} seen #{}]
+                     (if-not op
+                       true
+                       (let [k (mod (* 37 (+ t i)) keys-used)
+                             got (perceive/cached cache k)
+                             live (contains? last-use k)]
+                         (when (and (seen k) (not live)) (props/reached! :evicted))
+                         (when live (props/reached! :kept))
+                         (when (= 64 (count last-use)) (props/reached! :full))
+                         (when (= :put op) (perceive/remember! cache k [k t]))
+                         (if (or (not= live (some? got)) (and got (not= k (first got))) (> (count @cache) 64))
+                           (throw (ex-info (pr-str op k got live) {}))
+                           (let [used (cond-> last-use (or live (= :put op)) (assoc k t))
+                                 oldest (when (> (count used) 64) (key (apply min-key val used)))]
+                             (recur more (inc t) (dissoc used oldest) (conj seen k)))))))))))
+
+(deftest a-model-that-picks-by-place-picks-nothing
+  (props/check "shuffled choice" 80 #{:agreed :by-place :single :silent-second :unsure}
+               (prop/for-all [n (gen/one-of [(gen/elements [1 2 8 9]) (gen/choose 1 14)])
+                              at gen/nat
+                              habit (gen/elements [:meaning :meaning :place :silent-second :unsure])]
+                 (let [ids (mapv #(str "w" %) (range 1 (inc n)))
+                       target (nth ids (mod at n))
+                       orders (atom [])]
+                   (with-server
+                     (fn [body]
+                       (let [order (map second (re-seq #"\"(w\d+)\":" body))
+                             _ (swap! orders conj order)
+                             choice (if (= :place habit) (nth order (mod at n)) target)]
+                         {:status (if (and (= :silent-second habit) (= 2 (count @orders))) 500 200)
+                          :body (json/generate-string {:answers {:task {:choice choice :probabilities {choice (if (= :unsure habit) 0.74 0.75)}}}})}))
+                     (fn [url]
+                       (let [obs {:output [1600 1000]
+                                  :elements (mapv (fn [id] {:id id :label (str "L" id) :class "c" :x 1 :y 1 :w 9 :h 9}) ids)}
+                             {:keys [tier rects]} (perceive/locate {:secrets [] :jev {:key "k" :endpoint url}} "box the zebra" obs nil)
+                             trusted (and (not= :unsure habit) (or (= 1 n) (= :meaning habit)))]
+                         (props/reached! (cond (= 1 n) :single (= :meaning habit) :agreed (= :place habit) :by-place :else habit))
+                         (and (= trusted (= :jev tier))
+                              (or (not trusted) (= [target] (map :id rects)))
+                              (= (first @orders) ids)
+                              (every? #(= (set ids) (set %)) @orders)
+                              (= (count @orders) (if (or (= 1 n) (= :unsure habit)) 1 2))))))))))
+
+(def gen-ocr-word (gen/elements ["save" "Save" "draft" "2026" "Årlig" "as," "quit"]))
+
+(def gen-page
+  "A picture W x H, the region of the screen it shows, and lines of words."
+  (gen/let [[w h] (gen/tuple (gen/choose 700 1600) (gen/choose 400 1000))
+            [x y] (gen/tuple (gen/choose 0 500) (gen/choose 0 500))
+            scale (gen/elements [1 2 3/4])
+            lines (gen/vector (gen/vector (gen/tuple gen-ocr-word (gen/choose 1 60) (gen/choose 1 30)) 1 6) 0 6)]
+    {:size [w h] :region {:x x :y y :w (long (* scale w)) :h (long (* scale h))}
+     :lines (vec (map-indexed (fn [row line]
+                                (vec (map-indexed (fn [i [text ww wh]] {:text text :x (+ 5 (* i 100)) :y (+ 3 (* row 60)) :w ww :h wh}) line)))
+                              lines))}))
+
+(defn- tsv-of
+  "PAGE as tesseract prints it, with JUNK rows between."
+  [{:keys [size lines]} junk]
+  (let [row (fn [& cells] (str/join "\t" cells))]
+    (str/join "\n"
+              (concat ["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
+                       (row 1 1 0 0 0 0 0 0 (first size) (second size) -1 "")]
+                      (mapcat (fn [n line]
+                                (concat [(row 4 1 1 1 n 0 0 0 9 9 -1 "")]
+                                        (map-indexed (fn [i {:keys [text x y w h]}] (row 5 1 1 1 n (inc i) x y w h 91.5 text)) line)
+                                        junk))
+                              (range 1 100) lines)))))
+
+(def gen-junk
+  "Rows that are no word: cut short, blank, not a number, or off the page."
+  (gen/vector (gen/elements ["" "5\t1" "5\t1\t1\t1\t1\t9\t1\t1\t9\t9\t95\t " "5\t1\t1\t1\t1\t9\tx\t1\t9\t9\t95\tsave"
+                             "5\t1\t1\t1\t1\t9\t1\t1\t0\t9\t95\tsave" "5\t1\t1\t1\t1\t9\t-4\t1\t9\t9\t95\tsave"
+                             "5\t1\t1\t1\t1\t9\t1\t1\t9000\t9\t95\tsave"])
+              0 3))
+
+(def gen-asked
+  "[prompt words]: a prompt, and the words it wants found."
+  (gen/let [ws (gen/not-empty (gen/vector gen-ocr-word 1 2))
+            [before after] (gen/elements [["" ""] ["arrow to the " " button"] ["click on " " link please"] ["circle \"" "\""]])]
+    [(str before (str/join " " ws) after) (map #(str/replace (str/lower-case %) "," "") ws)]))
+
+(deftest ocr-finds-the-only-place-that-reads-so
+  (props/check "ocr" 400 #{:unique :several :absent :two-words}
+               (prop/for-all [{:keys [size region lines] :as page} gen-page
+                              junk gen-junk
+                              [prompt wanted] gen-asked]
+                 (let [plain #(str/replace (str/lower-case %) "," "")
+                       places (for [line lines, i (range (count line))
+                                    :let [boxes (take (count wanted) (drop i line))]
+                                    :when (= wanted (map (comp plain :text) boxes))]
+                                boxes)
+                       got (ocr/find-text (ocr/parse-tsv (tsv-of page junk)) prompt region)
+                       ;; Within a pixel of the exact place, never smaller than it.
+                       near (fn [exact edge up] (<= 0 (* up (- edge exact)) 1))
+                       sx (/ (:w region) (first size)) sy (/ (:h region) (second size))]
+                   (props/reached! (case (count places) 0 :absent 1 :unique :several))
+                   (when (and got (= 2 (count wanted))) (props/reached! :two-words))
+                   (if (= 1 (count places))
+                     (let [[a z] ((juxt first last) (first places))
+                           bottom (apply max (map #(+ (:y %) (:h %)) (first places)))]
+                       (and got
+                            (near (+ (:x region) (* sx (:x a))) (:x got) -1)
+                            (near (+ (:y region) (* sy (:y a))) (:y got) -1)
+                            (near (+ (:x region) (* sx (+ (:x z) (:w z)))) (+ (:x got) (:w got)) 1)
+                            (near (+ (:y region) (* sy bottom)) (+ (:y got) (:h got)) 1)))
+                     (nil? got))))))
+
+(deftest ocr-answers-before-the-cloud-or-steps-aside
+  (props/check "ocr tier" 40 #{:read :fell-through}
+               (prop/for-all [program (gen/elements [:reads :reads :fails :garbage :absent :other-text])]
+                 (with-dir
+                   (fn [dir]
+                     (let [bin (str dir "/reader")
+                           image (str dir "/screen.png")
+                           page {:size [800 500] :lines [[{:text (if (= :reads program) "Save" "Load") :x 80 :y 50 :w 40 :h 10}]]}
+                           cloud (atom 0)]
+                       (spit image "a picture")
+                       (when (not= :absent program)
+                         (spit bin (str "#!/bin/sh\n[ \"$*\" = 'stdin stdout --psm 6 tsv' ] || exit 9\nread -r x\n[ \"$x\" = 'a picture' ] || exit 8\n"
+                                        (case program :fails "exit 1" :garbage "echo '{'" (str "echo '" (tsv-of page []) "'")) "\n"))
+                         (fs/set-posix-file-permissions bin "rwx------"))
+                       (with-server
+                         (fn [body] (swap! cloud inc) {:status 200 :body (box-for body)})
+                         (fn [url]
+                           (let [config (-> (perceive/config {"SPEJARE_OCR_BIN" bin "OPENAI_API_KEY" "key-of-the-tier"})
+                                            (assoc :cache nil) (assoc-in [:vlm :endpoint] url))
+                                 {:keys [tier rects]} (perceive/locate config "arrow to the save button" {:output [1600 1000] :elements []} image)]
+                             (props/reached! (if (= :reads program) :read :fell-through))
+                             (if (= :reads program)
+                               (and (= :ocr tier) (zero? @cloud)
+                                    (= [{:x 160 :y 100 :w 80 :h 20 :label "Save"}] rects))
+                               (and (= :vlm tier) (= 1 @cloud))))))))))))
+
+(def gen-url
+  "[here? url], where HERE? says whether the host is this one."
+  (gen/let [scheme (gen/elements ["http" "https" "HTTP"])
+            [here host] (gen/elements [[true "127.0.0.1"] [true "localhost"] [true "[::1]"] [true "LOCALHOST"]
+                                       [false "evil.example"] [false "localhost.evil.example"] [false "127.0.0.1.evil.example"]
+                                       [false "127.0.0.1@evil.example"] [false "localhost:80@evil.example"] [false "evil.example#localhost"]
+                                       [false "evil.example/127.0.0.1"] [false "evil.example\\@localhost"] [false "0.0.0.0"]
+                                       [false "192.168.1.4"] [false "[::ffff:10.0.0.1]"] [false "[::2]"] [false ""]])
+            port (if (re-find #"[@#/]" host) (gen/return "") (gen/elements ["" ":8080"]))]
+    [here (str scheme "://" host port "/v1/chat/completions")]))
+
+(deftest only-this-host-is-local
+  (props/check "local url" 200 #{:here :elsewhere}
+               (prop/for-all [[here url] (gen/one-of [gen-url (gen/fmap #(vector false %) (gen/elements ["localhost:8080" "file:///etc/passwd" "//localhost" " "]))])]
+                 (let [config (try (perceive/config {"SPEJARE_LOCAL_VLM_URL" url "OPENAI_API_KEY" "key-of-the-tier"})
+                                   (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+                   (props/reached! (if here :here :elsewhere))
+                   ;; An error, and not a config without the local model: the cloud's key is there to be used.
+                   (if here (= url (get-in config [:local-vlm :endpoint])) (= {:error :usage} config))))))
+
+(deftest the-local-model-comes-first-and-sends-nothing-on
+  (props/check "local model" 60 #{:local :cloud :redirect}
+               (prop/for-all [local (gen/elements [:finds :finds :nothing :error :redirect])
+                              redirect (gen/elements [301 302 307 308])
+                              secret gen-secret]
+                 (with-dir
+                   (fn [dir]
+                     (let [image (str dir "/screen.png")
+                           cloud (atom 0) elsewhere (atom 0) bodies (atom [])]
+                       (spit image "a picture")
+                       (with-server (fn [body] (swap! elsewhere inc) {:status 200 :body (box-for body)})
+                         (fn [away]
+                           (with-server (fn [body] (swap! cloud inc) {:status 200 :body (box-for body)})
+                             (fn [cloud-url]
+                               (with-server (fn [body]
+                                              (swap! bodies conj body)
+                                              (case local
+                                                :finds {:status 200 :body (box-for body)}
+                                                :nothing {:status 200 :body "{\"choices\":[{\"message\":{\"content\":\"{\\\"boxes\\\":[]}\"}}]}"}
+                                                :error {:status 500 :body ""}
+                                                :redirect {:status redirect :body "" :location away}))
+                                 (fn [url]
+                                   (let [config (-> (perceive/config {"SPEJARE_LOCAL_VLM_URL" url "OPENAI_API_KEY" "key-of-the-tier" "MY_TOKEN" secret})
+                                                    (assoc :cache nil) (assoc-in [:vlm :endpoint] cloud-url))
+                                         {:keys [tier]} (perceive/locate config (str "circle the dot " secret) {:output [1600 1000] :elements []} image)]
+                                     (props/reached! (if (= :finds local) :local :cloud))
+                                     (when (= :redirect local) (props/reached! :redirect))
+                                     (and (= 1 (count @bodies)) (zero? @elsewhere)
+                                          (not (str/includes? (first @bodies) secret))
+                                          (if (= :finds local)
+                                            (and (= :local-vlm tier) (zero? @cloud))
+                                            (and (= :vlm tier) (= 1 @cloud)))))))))))))))))
+
+(deftest only-a-plain-no-is-reassuring
+  (props/check "opinion replies" 120 #{:ordinary :risky}
+               (prop/for-all [[calm text] (gen/one-of [(gen/fmap #(vector true %) (gen/elements ["no" "No." " NO\n" "no!"]))
+                                                       (gen/fmap #(vector false %) (gen/elements ["yes" "Yes." "" "no, but it pays" "not sure" "yes\nno" nil 0 ["no"]]))])
+                              shape (gen/elements [:chat :chat :chat :bare :not-json])
+                              status (gen/elements [200 200 200 500])
+                              secret gen-secret]
+                 (let [body (atom nil)]
+                   (with-server
+                     (fn [b] (reset! body b)
+                       {:status status :body (case shape
+                                               :chat (json/generate-string {:choices [{:message {:content text}}]})
+                                               :bare (json/generate-string text)
+                                               :not-json "no")})
+                     (fn [url]
+                       (let [answer (perceive/second-opinion (perceive/config {"SPEJARE_LOCAL_VLM_URL" url "MY_TOKEN" secret})
+                                                             {:app "term" :window (str "Notes " secret) :step "type \"ls\"" :nearby [secret "Budget"]})
+                             reassured (and calm (= :chat shape) (= 200 status))]
+                         (props/reached! answer)
+                         (and (= answer (if reassured :ordinary :risky))
+                              (every? #(str/includes? @body %) ["term" "Notes" "Budget" "ls"])
+                              (not (str/includes? @body secret))))))))))
+
+(def gen-span
+  "Where a window begins and how far it goes; half of them span the middle."
+  (gen/one-of [(gen/tuple (gen/choose 0 60) (gen/choose 1 40))
+               (gen/tuple (gen/choose 0 40) (gen/choose 21 60))]))
+
+(deftest this-is-the-topmost-window-under-the-cursor
+  (props/check "pointing" 300 #{:one :stacked :none :named}
+               (prop/for-all [spans (gen/vector (gen/tuple gen-span gen-span) 0 5)
+                              cursor (gen/one-of [(gen/tuple (gen/choose 0 100) (gen/choose 0 100))
+                                                  (gen/tuple (gen/choose 40 60) (gen/choose 40 60))])
+                              [points prompt] (gen/elements [[true "circle this"] [true "here"] [true "box this window please"] [true "arrow under the cursor"]
+                                                             [true "label what I'm pointing at"] [true "the thing I pointed at"]
+                                                             [false "circle this zebra"] [false "circle the zebra"] [false "box \"this\""] [false "every window here"]])]
+                 (let [windows (vec (map-indexed (fn [i [[x w] [y h]]] {:id (str "w" i) :label "L" :class "c" :x x :y y :w w :h h}) spans))
+                       [cx cy] cursor
+                       inside (filter (fn [{:keys [x y w h]}] (and (contains? (set (range x (+ x w))) cx) (contains? (set (range y (+ y h))) cy))) windows)
+                       {:keys [tier rects]} (perceive/locate {:secrets []} prompt {:output [100 100] :cursor cursor :elements windows} nil)]
+                   (props/reached! (cond (not points) :named (empty? inside) :none (next inside) :stacked :else :one))
+                   (if points
+                     (and (= :local tier)
+                          (= rects (if (seq inside) [(assoc (last inside) :at cursor)] [{:x cx :y cy}])))
+                     (not-any? :at rects))))))
+
+(def gen-said
+  "[kind said meant]: one step as spoken, and what it should come out as."
+  ;; A name that opens with `no wait` would be a slip of its own after another.
+  (let [target (gen/elements ["budget" "\"X, actually Y\"" "what I actually said" "“um, I mean it”" "the no wait times" "Jo's notes"])
+        change (gen/elements [", actually " ", no wait " ", no, wait, " ", I mean " ". Actually, " ", no wait, actually " "… I mean, um, "])]
+    (gen/let [filler (gen/elements ["" "" "okay " "OK, " "um, " "uh " "hey spejare, " "Hey Spejare um " "Okay. Uh, "])
+              control gen/boolean
+              verbs (gen/vector (gen/elements (if control ["click " "Move " "press "] ["circle " "draw a box around " "arrow to " "label "])) 3)
+              ;; Whoever corrects a step seldom says the verb again.
+              again (gen/vector gen/boolean 2)
+              ;; Names that begin like the other sort of step.
+              targets (gen/vector (gen/one-of [target (gen/return (if control "box office" "press room"))]) 3)
+              changes (gen/vector change 0 2)
+              payload (gen/elements ["hello" "um, hello" "a, actually b" "ok" "\"x\", I mean y" "hey spejare" "x, no wait, type y" "type , actually"])
+              types (if control gen/boolean (gen/return false))]
+      (let [n (count changes)
+            given (cons (first verbs) (map #(when %1 %2) again (rest verbs)))
+            meant (if types (str "type " payload) (str (last (remove nil? (take (inc n) given))) (nth targets n)))]
+        [(cond types :typed (= 2 n) :corrected-twice (and (= 1 n) (second given)) :corrected (= 1 n) :verb-once (seq filler) :filled :else :plain)
+         (str filler
+              (str/join (map str given targets changes))
+              (if types meant (str (nth given n) (nth targets n))))
+         meant]))))
+
+(deftest speech-loses-its-slips-and-nothing-else
+  (props/check "speech" 400 #{:typed :corrected :verb-once :corrected-twice :filled :plain :several :steps}
+               (prop/for-all [parts (gen/not-empty (gen/vector gen-said 1 4))
+                              glue (gen/elements ["; " " ; " ";"])]
+                 (doseq [[kind] parts] (props/reached! kind))
+                 (when (next parts) (props/reached! :several))
+                 (let [meant (str/join (str/trim glue) (map last parts))
+                       heard (local/spoken (str/join glue (map second parts)))]
+                   (when (local/steps meant) (props/reached! :steps))
+                   (and (= meant (str/replace heard #" *; *" ";"))
+                        (= (local/steps meant) (local/steps heard)))))))
+
+(deftest speech-never-touches-typed-text
+  (props/check "dictated text" 300 #{:slip-inside :typed}
+               (prop/for-all [bits (gen/not-empty (gen/vector (gen/one-of [(gen/elements [", actually " ", I mean " "um " "ok" "\"" "'" "“" " "])
+                                                                           (gen/fmap str (gen/such-that #(not= \; %) gen-printable))])
+                                                              1 12))
+                              filler (gen/elements ["" "um, " "okay "])]
+                 (let [typed (str "type " (str/join bits))]
+                   (when (some #{", actually " ", I mean "} bits) (props/reached! :slip-inside))
+                   (when (local/steps typed) (props/reached! :typed))
+                   (= typed (local/spoken (str filler typed)))))))
+
+(deftest a-snapshot-is-private-and-used-once
+  (props/check "snapshot" 100 #{:same :moved-on :no-hash :planted}
+               (prop/for-all [cursor (gen/tuple (gen/choose 0 30) (gen/choose 0 30))
+                              change (gen/elements [:none :none :other-window :repaint :slide :closed :no-hash])
+                              planted (gen/elements [nil nil :link :garbage :wrong-shape])
+                              title gen-secret]
+                 (with-dir
+                   (fn [dir]
+                     (let [env {"XDG_RUNTIME_DIR" dir}
+                           file (str dir "/spejare-voice.edn")
+                           hashed #(when (not= :no-hash change) %)
+                           then {:cursor cursor :hash (hashed "f1") :output [40 40] :seat {:active false}
+                                 :elements [{:id "w1" :label title :hash (hashed "a") :x 0 :y 0 :w 20 :h 31}
+                                            {:id "w2" :label title :hash (hashed "b") :x 20 :y 0 :w 5 :h 31}]}
+                           now (-> (assoc then :cursor [39 39])
+                                   (cond-> (not (#{:none :no-hash} change)) (assoc :hash "f2"))
+                                   (update :elements (fn [[a b]]
+                                                       (case change
+                                                         :other-window [a (assoc b :hash "b2")]
+                                                         :repaint [(assoc a :hash "a2") b]
+                                                         :slide [(update a :x inc) b]
+                                                         :closed [b]
+                                                         [a b]))))
+                           ;; Which windows still show as they were, by hand.
+                           spot (cond (< (first cursor) 20) :w1 (< (first cursor) 25) :w2 :else :nothing)
+                           same (case change
+                                  :none true
+                                  :other-window (= :w1 spot)
+                                  (:repaint :slide :closed) (= :w2 spot)
+                                  :no-hash false)]
+                       (main/save-snapshot! env then)
+                       (let [mode (str (fs/posix->str (fs/posix-file-permissions file)))
+                             text (slurp file)
+                             kept (main/take-snapshot! env)]
+                         (when planted
+                           (props/reached! :planted)
+                           (case planted
+                             :link (do (spit (str dir "/other") (pr-str then)) (fs/create-sym-link file (str dir "/other")))
+                             :garbage (spit file "{:cursor [")
+                             :wrong-shape (spit file "{:cursor [1 :b] :elements []}")))
+                         (props/reached! (cond (= :no-hash change) :no-hash same :same :else :moved-on))
+                         (and (= "rw-------" mode)
+                              (not (str/includes? text title))
+                              (nil? (main/take-snapshot! env))
+                              (not (fs/exists? file {:nofollow-links true}))
+                              (= (main/as-pointed kept now) (cond-> now same (assoc :cursor cursor)))
+                              (= (main/as-pointed nil now) now)))))))))

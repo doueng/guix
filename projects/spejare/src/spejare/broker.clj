@@ -10,6 +10,8 @@
     :disarm!    -> segel's answer
     :act!       {:window :hash} action -> :ok, :stale or :dropped (segel/act!)
     :approve!   rule payload -> {:ok bool :token hex :reason str}
+    :second-opinion  optional: {:app :window :step :nearby} -> :ordinary, or
+                anything else to have an ordinary step approved first
     :now-ms     -> monotonic milliseconds
     :pause!     waits a moment for the screen to settle
     :audit!     n facts -> nil"
@@ -106,11 +108,6 @@
   [{:keys [seat]}]
   (not (and (true? (:active seat)) (false? (:preempted seat)))))
 
-(defn- window-at
-  "The topmost element at X Y, or nil."
-  [{:keys [elements]} [px py]]
-  (last (filter (fn [{:keys [x y w h]}] (and (<= x px (+ x w -1)) (<= y py (+ y h -1)))) elements)))
-
 (defn- focused [{:keys [elements]}] (some #(when (:focused %) %) elements))
 
 (defn- same-window [obs {:keys [id]}] (when id (some #(when (= id (:id %)) %) (:elements obs))))
@@ -145,10 +142,28 @@
 (def ^:private rule-of
   {:form-submit :cua.submit :payment-confirm :cua.payment :credential-inject :cua.credential})
 
+(defn- vet
+  "STEP on element ON of OBS as `attempt!` takes it. One the second opinion does
+  not call ordinary becomes a :form-submit, which the gate lets through only
+  with an approval of its own; one the rules already hold back is not asked
+  about, so no answer can loosen anything."
+  [{:keys [second-opinion]} obs on {:keys [kind label] :as step}]
+  (if (and second-opinion
+           (#{:pointer-click :key-type :key-chord} kind)
+           (not= :ordinary (second-opinion {:app (:class on) :window (:label on) :step (if (= :pointer-click kind) (str "click " label) label)
+                                            :nearby (vec (take 8 (keep :label (remove #(= (:id on) (:id %)) (:elements obs)))))})))
+    (assoc step :kind :form-submit :escalated true)
+    step))
+
+(defn- clip
+  "LABEL at a length that fits an approval request."
+  [label]
+  (if (< 80 (count label)) (str (subs label 0 79) "…") label))
+
 (defn- attempt!
   "Runs one ACTION planned on PLANNED (scope), if the gate allows it on the
   screen as it is now. Throws the refusal otherwise."
-  [{:keys [observe! act! approve! now-ms audit!]} {:keys [task deadline n]} planned {:keys [kind action label amount]}]
+  [{:keys [observe! act! approve! now-ms audit!]} {:keys [task deadline n]} planned {:keys [kind action label amount escalated]}]
   (let [t0 (now-ms)
         ask (fn [cap]
               (let [now (observe!)
@@ -160,13 +175,14 @@
                   session)))
         first-answer (ask false)
         approval (when (and (= :approval-required first-answer) (rule-of kind) (< (now-ms) deadline))
-                   (approve! (rule-of kind) {:task-id task :host "desktop" :action-label label
+                   (approve! (rule-of kind) {:task-id task :host "desktop" :action-label (clip label)
                                              :state-hash (:hash planned) :amount amount}))
         decision (if (:ok approval) (ask true) first-answer)
         i (swap! n inc)]
     (audit! i {:spejare/mode :assisted-control :spejare/kind kind
                :spejare/refusal (when (not= :ok decision) decision)
                :spejare/approved (:ok approval)
+               :spejare/escalated escalated
                :spejare/step-ms (- (now-ms) t0)})
     (when (not= :ok decision) (refuse! decision (:reason approval)))
     (case (act! planned action)
@@ -177,42 +193,56 @@
 (defn- place [element] (select-keys element [:id :x :y :w :h]))
 
 (defn- reach!
-  "Moves the pointer onto TARGET and returns the scope of a click there."
+  "Moves the pointer onto TARGET and returns what a click there is planned on:
+  the observation :obs, the element :on there and their :scope."
   [{:keys [locate] :as port} session target]
   (let [start (settle port (constantly nil))
         {:keys [rects tier]} (locate target start)
         _ (when (not= 1 (count rects)) (refuse! :target-unclear (str (count rects) " places match: " target)))
-        {:keys [x y w h]} (first rects)
+        {:keys [x y w h at]} (first rects)
         [out-w out-h] (:output start)
-        tx (+ x (quot (or w 0) 2))
-        ty (+ y (quot (or h 0) 2))
-        under (window-at start [tx ty])]
+        ;; Whoever says "click this" means the spot, not the window's middle.
+        [tx ty] (or at [(+ x (quot (or w 0) 2)) (+ y (quot (or h 0) 2))])
+        under (local/window-at start [tx ty])]
     (when-not (and (< -1 tx out-w) (< -1 ty out-h)) (refuse! :invalid-action "the target is off the screen"))
     ((:audit! port) @(:n session) {:spejare/tier tier})
     (attempt! port session (scope start under) {:kind :pointer-move :action {:move [tx ty]}})
     (let [there (settle port #(same-window % under))
-          now-under (window-at there [tx ty])]
+          now-under (local/window-at there [tx ty])]
       ;; Our own move may change the hash, so compare what the target was found by.
       (when (if under
               (not= (place under) (place now-under))
               (not= (map place (:elements start)) (map place (:elements there))))
         (refuse! :stale-version))
-      (scope there now-under))))
+      {:obs there :on now-under :scope (scope there now-under)})))
 
-(defn- type-scope
-  "The scope of keys, which go to the focused window."
+(defn- key-aim
+  "As `reach!` returns, for keys, which go to the focused window."
   [port]
-  (let [obs (settle port focused)]
-    (scope obs (focused obs))))
+  (let [obs (settle port focused)
+        on (focused obs)]
+    {:obs obs :on on :scope (scope obs on)}))
+
+(defn- type!
+  "Types KEYS in chunks. The second opinion and the approval it may ask for are
+  on the whole text, so once is enough, until the focus goes elsewhere."
+  [port session keys label]
+  (reduce (fn [vetted chunk]
+            (let [{:keys [obs on scope]} (key-aim port)
+                  step {:kind :key-type :action {:keys chunk} :label label}]
+              (attempt! port session scope
+                        (if (and vetted (= vetted (:id on))) step (vet port obs on step)))
+              (:id on)))
+          nil (partition-all type-chunk keys)))
 
 (defn- run-step! [port session {:keys [do target keys label kind amount]}]
-  (case do
-    :move (reach! port session target)
-    :click (attempt! port session (reach! port session target)
-                     {:kind kind :action {:click left-button} :label target :amount amount})
-    :type (doseq [chunk (partition-all type-chunk keys)]
-            (attempt! port session (type-scope port) {:kind :key-type :action {:keys chunk}}))
-    :press (attempt! port session (type-scope port) {:kind kind :action {:keys keys} :label label})))
+  (let [go! (fn [{:keys [obs on scope]} step] (attempt! port session scope (vet port obs on step)))]
+    (case do
+      :move (reach! port session target)
+      :click (go! (reach! port session target)
+                  {:kind kind :action {:click left-button} :label target :amount amount})
+      :type (type! port session keys label)
+      :press (go! (key-aim port) {:kind kind :action {:keys keys} :label label}))))
 
 (defn control!
   "Runs STEPS (spejare.local/steps) as TASK, one approved session long. The

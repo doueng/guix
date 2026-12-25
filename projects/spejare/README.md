@@ -74,15 +74,59 @@ click on `900,400` is an ordinary click, whatever is there.
 
 | tier | when | sees |
 |---|---|---|
-| local | the prompt gives numbers, or no other tier answers | window names |
+| local | the prompt gives numbers or points with the cursor, or no other tier answers | window names |
 | jev | TYPESAFE_API_KEY is set, and no `--image` | window names |
+| ocr | `tesseract` is on PATH, or SPEJARE_OCR_BIN names it | one cropped picture, on this machine |
+| local-vlm | SPEJARE_LOCAL_VLM_URL is set | one cropped picture, on this machine |
 | vlm | OPENROUTER_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY is set | one cropped picture |
 
-Without a key everything stays on this machine, and `--image` is not used. With a VLM key, a picture of
-the screen goes to that provider when the first two tiers do not answer. Keys
+Without a key everything stays on this machine. With a VLM key, a picture of
+the screen goes to that provider when no tier above it answers, also when the
+local model is set but fails. `--image` needs one of the last three tiers. Keys
 are read from the environment. Values that look like secrets are cut from
 prompts, window names and error text, but not from pictures.
 SPEJARE_VLM_MODEL picks another model.
+
+- **This, here.** "click this", "circle what is under the cursor" and the like
+  mean the topmost window under the cursor, or the cursor's place where no
+  window is. `click this` clicks at the cursor, not in the window's middle.
+- **Jev is asked twice** when there are two windows or more, the second time
+  with the list in another order. If it then picks another window, it went by
+  place in the list, and the next tier is asked.
+- **OCR** answers only when the words you name, or quote, are at exactly one
+  place in the picture. No tesseract, or a failing one, is skipped.
+- **The local model** is any server that speaks OpenAI's chat completions, such
+  as llama-server: `SPEJARE_LOCAL_VLM_URL=http://127.0.0.1:8080/v1/chat/completions`.
+  SPEJARE_LOCAL_VLM_MODEL names the model, else `gemma-4-E2B-it`. Only
+  127.0.0.1, localhost and [::1] are accepted; another host is a usage error,
+  and a redirect is not followed.
+- **The same picture is not looked at twice.** What the last three tiers find
+  is kept for the last 64 pairs of picture and prompt, as long as the process
+  runs. A window that segel gives no hash is always looked at anew.
+
+## A second opinion
+
+With SPEJARE_LOCAL_VLM_URL set, `control` also asks that model about each
+ordinary click, text and chord: could this send, buy, delete, run or reveal
+something? It gets the app, the window names and the step, with the text to
+type, and no picture. Only a plain `no` lets the step run as before. Any other
+answer, or none, asks you through biogate for that step, as for a submit. It
+can only add questions: what the rules hold back is not put to it. So a local
+server that is down makes `control` ask about every step.
+
+## Speech
+
+`voice` drops the fillers a step opens with (okay, um, uh, hey spejare) and
+takes the last of a self-correction: "click budget, actually notes" clicks
+notes, as the verb need not be said again. The pause has to be there as punctuation, so a window called
+"What I actually said" keeps its name. Quoted text and what a `type` step types
+stay as you said them.
+
+With `--toggle`, the first press notes where the cursor is and the hashes of
+what is there, without window names, in spejare-voice.edn in XDG_RUNTIME_DIR
+(else in /tmp), readable by you alone. The second press reads and removes it.
+If what you pointed at still looks the same, "this" means that, wherever the
+cursor went as you spoke; else it means where the cursor is now.
 
 ## Parts
 
@@ -94,9 +138,9 @@ SPEJARE_VLM_MODEL picks another model.
 - src/spejare/paths.clj: where the programs it runs are.
 - src/spejare/broker.clj: runs a prompt, and asks the gate before every mark
   and every action.
-- src/spejare/perceive.clj, local.clj: the tiers. keys.clj: text as key codes.
-  segel.clj, biogate.clj,
-  wire.clj: the sockets. redact.clj: secrets.
+- src/spejare/perceive.clj, local.clj, ocr.clj: the tiers. keys.clj: text as
+  key codes. segel.clj, biogate.clj, wire.clj: the sockets. redact.clj:
+  secrets.
 - src/spejare/facts.clj: records mode, tier, refusal, approval and step time
   in virke's fact store, never prompts or typed text. VIRKE_FACTS_DISABLE=1
   turns it off.
