@@ -301,22 +301,22 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
 
     var fbuf: [16384]u8 = undefined;
     pc.onPaneUpdated(1, @splat(1), true);
-    const f1 = pc.buildNextFrame(pane.slab_ro.?, false, &fbuf) orelse return error.TestUnexpectedResult;
+    const f1 = pc.buildNextFrame(pane.slab_ro.?, .{}, &fbuf) orelse return error.TestUnexpectedResult;
     const h1 = try sgtg2.readPhoneHeader(f1);
     try std.testing.expectEqual(@as(u64, 1), h1.gen);
     try std.testing.expect((h1.flags & sgtg2.PHONE_FLAG_KEYFRAME) != 0);
 
     // Publish gen 2 -> in-flight = 2
     pc.onPaneUpdated(2, @splat(1), false);
-    _ = pc.buildNextFrame(pane.slab_ro.?, false, &fbuf) orelse return error.TestUnexpectedResult;
+    _ = pc.buildNextFrame(pane.slab_ro.?, .{}, &fbuf) orelse return error.TestUnexpectedResult;
     // Publish gen 3 & 4 while 2 unacked -> MUST hold (coalesce)!
     pc.onPaneUpdated(3, @splat(1), false);
     pc.onPaneUpdated(4, @splat(2), false);
-    try std.testing.expect(pc.buildNextFrame(pane.slab_ro.?, false, &fbuf) == null);
+    try std.testing.expect(pc.buildNextFrame(pane.slab_ro.?, .{}, &fbuf) == null);
 
     // ACK gen 1 -> sends single coalesced delta at gen 4
     pc.onAck(1);
-    const f4 = pc.buildNextFrame(pane.slab_ro.?, true, &fbuf) orelse return error.TestUnexpectedResult;
+    const f4 = pc.buildNextFrame(pane.slab_ro.?, .{ .has_structured_val = true }, &fbuf) orelse return error.TestUnexpectedResult;
     const h4 = try sgtg2.readPhoneHeader(f4);
     try std.testing.expectEqual(@as(u64, 4), h4.gen);
     try std.testing.expect((h4.flags & sgtg2.PHONE_FLAG_HAS_STRUCTURED_VAL) != 0);
@@ -5199,4 +5199,372 @@ test "respawn: pinned names are skal, utkik and jjui; quick deaths back off, the
     try runSwarm(RespawnReach, 200, .{}, respawnCase);
     for ([_][]const u8{ "", "skal", "/usr/bin/jjui", "utkik" }) |n| try std.testing.expect(respawn.pinned(n));
     for ([_][]const u8{ "tern", "bash", "jjuix" }) |n| try std.testing.expect(!respawn.pinned(n));
+}
+
+// The phone stream (`kaj.sock` phone.sub) on a Daemon with a real tty. The promise: a phone
+// that applies every frame it gets (1) sees what a phone connecting now would see, header
+// included, as soon as the 2-frame window has room, and (2) has each input typed once, in
+// order, and confirmed only after it was typed.
+const PhReach = enum { state_only, skipped_publish, slab_swap, window_full, retransmit_unseen, foreign_pane, split_message, pasted, raw, confirmed };
+
+const ph_kinds = [_]struct { name: []const u8, kind: sgtg2.AppKind }{
+    .{ .name = "", .kind = .unknown },
+    .{ .name = "skal", .kind = .skal },
+    .{ .name = "/gnu/store/abc/bin/antigravity", .kind = .agy },
+    .{ .name = "claude", .kind = .claude },
+    .{ .name = "pi-sci", .kind = .pi },
+    .{ .name = "less", .kind = .unknown },
+};
+
+const PhPhone = struct {
+    fd: i32,
+    rows: [16][4096]u8 = undefined,
+    row_lens: [16]usize = @splat(0),
+    hdr: sgtg2.PhoneDeltaHeader = .{},
+    confirmed: u32 = 0,
+    unacked: [2]u64 = @splat(0),
+    unacked_n: usize = 0,
+
+    /// Take in every frame waiting on the socket; returns how many.
+    fn drain(self: *PhPhone, applied: u32) !usize {
+        const linux = std.os.linux;
+        var buf: [65536]u8 = undefined;
+        const rc: isize = @bitCast(linux.read(self.fd, &buf, buf.len));
+        if (rc <= 0) return 0;
+        const got = buf[0..@intCast(rc)];
+        var pos: usize = 0;
+        var n: usize = 0;
+        while (pos < got.len) : (n += 1) {
+            var mh: sgtg2.MsgHeader = undefined;
+            @memcpy(std.mem.asBytes(&mh), got[pos..][0..@sizeOf(sgtg2.MsgHeader)]);
+            try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.phone_delta), mh.opcode);
+            const frame = got[pos + @sizeOf(sgtg2.MsgHeader) ..][0..mh.payload_len];
+            pos += @sizeOf(sgtg2.MsgHeader) + frame.len;
+            try std.testing.expect(mh.req_id >= self.confirmed and mh.req_id <= applied);
+            self.confirmed = @intCast(mh.req_id);
+            const h = try sgtg2.readPhoneHeader(frame);
+            try std.testing.expect(h.gen > self.hdr.gen);
+            self.hdr = h;
+            try std.testing.expect(self.unacked_n < 2);
+            self.unacked[self.unacked_n] = h.gen;
+            self.unacked_n += 1;
+            try self.takeRows(frame);
+        }
+        return n;
+    }
+
+    fn takeRows(self: *PhPhone, frame: []const u8) !void {
+        var p: usize = sgtg2.PHONE_HEADER_LEN;
+        const h = try sgtg2.readPhoneHeader(frame);
+        for (0..h.changed_rows) |_| {
+            const start = p;
+            const row = std.mem.readInt(u16, frame[p..][0..2], .little);
+            const runs = std.mem.readInt(u16, frame[p + 2 ..][0..2], .little);
+            p += 4;
+            for (0..runs) |_| p += 12 + @as(usize, std.mem.readInt(u16, frame[p + 10 ..][0..2], .little));
+            self.row_lens[row] = p - start;
+            @memcpy(self.rows[row][0 .. p - start], frame[start..p]);
+        }
+        try std.testing.expectEqual(frame.len, p);
+    }
+
+    fn ackOldest(self: *PhPhone) !void {
+        if (self.unacked_n == 0) return;
+        try sgtg2.sendMsgWithFds(self.fd, .{ .opcode = @intFromEnum(sgtg2.KajOp.phone_sub), .payload_len = 0, .req_id = self.unacked[0] }, &.{}, &.{});
+        self.unacked[0] = self.unacked[1];
+        self.unacked_n -= 1;
+    }
+
+    fn expectSees(self: *const PhPhone, slab: *const sgtg2.Sgtg2Slab, want: phone.PaneState) !void {
+        var fresh: phone.PhoneClient = .{ .pane_id = self.hdr.pane_id };
+        fresh.onPaneUpdated(1, @splat(0), true);
+        var buf: [32768]u8 = undefined;
+        const frame = fresh.buildNextFrame(slab, .{}, &buf) orelse return error.TestUnexpectedResult;
+        var now: PhPhone = .{ .fd = -1 };
+        try now.takeRows(frame);
+        const h = try sgtg2.readPhoneHeader(frame);
+        for (0..h.rows) |r| try std.testing.expectEqualSlices(u8, now.rows[r][0..now.row_lens[r]], self.rows[r][0..self.row_lens[r]]);
+        try std.testing.expectEqual(h.cursor_x, self.hdr.cursor_x);
+        try std.testing.expectEqual(h.cursor_y, self.hdr.cursor_y);
+        const f = self.hdr.flags;
+        try std.testing.expectEqual((h.flags & sgtg2.PHONE_FLAG_CURSOR_VIS) != 0, (f & sgtg2.PHONE_FLAG_CURSOR_VIS) != 0);
+        try std.testing.expectEqual(want.alt_screen, (f & 0x10) != 0);
+        try std.testing.expectEqual(want.predict_echo_ok, (f & 0x20) != 0);
+        try std.testing.expectEqual(want.has_structured_val, (f & 0x08) != 0);
+        try std.testing.expectEqual(@intFromEnum(want.app_kind), self.hdr.app_kind);
+    }
+};
+
+/// The program's end of a tty nobody runs in: what is typed into the pane, byte for byte.
+const PhTty = struct {
+    fd: i32,
+
+    fn open(master: i32) !PhTty {
+        const linux = std.os.linux;
+        var unlock: c_int = 0;
+        _ = linux.ioctl(master, 0x40045431, @intFromPtr(&unlock)); // TIOCSPTLCK
+        const rc: isize = @bitCast(linux.ioctl(master, 0x5441, 0o402)); // TIOCGPTPEER, O_RDWR | O_NOCTTY
+        if (rc < 0) return error.OpenPtsFailed;
+        return .{ .fd = @intCast(rc) };
+    }
+
+    fn setModes(self: PhTty, icanon: bool, echo: bool) !void {
+        const linux = std.os.linux;
+        var t: linux.termios = undefined;
+        if (linux.tcgetattr(self.fd, &t) != 0) return error.TcgetattrFailed;
+        t.iflag = .{};
+        t.lflag = .{ .ICANON = icanon, .ECHO = echo };
+        t.cc[@intFromEnum(linux.V.MIN)] = 0;
+        t.cc[@intFromEnum(linux.V.TIME)] = 0;
+        if (linux.tcsetattr(self.fd, .NOW, &t) != 0) return error.TcsetattrFailed;
+    }
+
+    /// Reads until `len` bytes came. The kernel hands typed bytes over from a worker of its
+    /// own, so an extra one may show up only in a later read.
+    fn typed(self: PhTty, out: []u8, len: usize) []const u8 {
+        var n: usize = 0;
+        while (n < len) {
+            var pfd = [_]std.os.linux.pollfd{.{ .fd = self.fd, .events = std.os.linux.POLL.IN, .revents = 0 }};
+            _ = std.os.linux.poll(&pfd, 1, 5000);
+            const rc: isize = @bitCast(std.os.linux.read(self.fd, out[n..].ptr, out.len - n));
+            if (rc <= 0) break;
+            n += @intCast(rc);
+        }
+        return out[0..n];
+    }
+};
+
+fn phoneStreamCase(gpa: std.mem.Allocator, d: *kaj_main.Daemon, r: std.Random, reach: *std.EnumArray(PhReach, bool)) !void {
+    const linux = std.os.linux;
+    const expect = std.testing.expect;
+    d.* = .{ .gpa = gpa };
+    const p = &d.panes[0];
+    const cols = r.intRangeAtMost(u16, 20, 60);
+    try p.initPtyVt(gpa, 7, cols, r.intRangeAtMost(u16, 2, 8));
+    defer p.deinit(gpa);
+    // A program that draws the pane itself hands over a slab with its own generations.
+    const native = &d.panes[1];
+    try native.initPtyVt(gpa, 8, cols, p.rows);
+    defer native.deinit(gpa);
+    const own_slab = p.slab_ro;
+    defer p.slab_ro = own_slab;
+    const m_rc: isize = @bitCast(linux.openat(linux.AT.FDCWD, "/dev/ptmx", .{ .ACCMODE = .RDWR, .NOCTTY = true, .CLOEXEC = true, .NONBLOCK = true }, 0));
+    if (m_rc < 0) return error.OpenPtmxFailed;
+    p.pty_master_fd = @intCast(m_rc);
+    const tty = try PhTty.open(p.pty_master_fd);
+    defer _ = linux.close(tty.fd);
+    var icanon = r.boolean();
+    var echo = r.boolean();
+    try tty.setModes(icanon, echo);
+    var want: phone.PaneState = .{ .predict_echo_ok = icanon and echo };
+    var paste_mode = false;
+    var now_ms: i64 = 1;
+    _ = p.publishIfDue(now_ms);
+    _ = native.publishIfDue(now_ms);
+
+    const sv = try pty.nativeSocketpair();
+    for (sv) |fd| {
+        const fl = linux.fcntl(fd, linux.F.GETFL, 0);
+        _ = linux.fcntl(fd, linux.F.SETFL, fl | @as(u32, @bitCast(linux.O{ .NONBLOCK = true })));
+    }
+    defer _ = linux.close(sv[1]);
+    try expect(d.addPhoneSubscriber(sv[0], 7));
+    const sub = &d.phone_subs[0];
+    defer if (sub.used) {
+        _ = linux.close(sv[0]);
+    };
+    var ph: PhPhone = .{ .fd = sv[1] };
+    var applied: u32 = 0;
+    try expect(try ph.drain(applied) == 1);
+    try ph.expectSees(p.slab_ro.?, want);
+
+    const Op = enum { draw, alt, kind, termios, structured, swap, paste_mode, input, raw_input, ack };
+    var weights: [std.enums.values(Op).len]u8 = undefined;
+    for (&weights) |*w| w.* = if (r.uintLessThan(u8, 4) == 0) 0 else r.intRangeAtMost(u8, 1, 10);
+    weights[@intFromEnum(Op.ack)] += 1;
+    const steps = ([_]usize{ 4, 30, 150 })[r.uintLessThan(usize, 3)];
+    for (0..steps) |_| {
+        now_ms += 1000;
+        const before = p.slab_ro.?;
+        const before_gen = @atomicLoad(u64, &before.hdr.pub_gen, .acquire);
+        const kept = ph.unacked_n;
+        const op: Op = @enumFromInt(r.weightedIndex(u8, &weights));
+        switch (op) {
+            .draw => for (0..r.intRangeAtMost(usize, 1, 3)) |_| {
+                const target = if (p.slab_ro == own_slab) p else native;
+                var out: [96]u8 = undefined;
+                target.feedVt(switch (r.uintLessThan(u8, 5)) {
+                    0 => "\x1b[2J",
+                    1 => "\r\nλ",
+                    2 => if (r.boolean()) "\x1b[?25l" else "\x1b[?25h",
+                    else => try std.fmt.bufPrint(&out, "\x1b[{d};{d}H\x1b[3{d}m{d}", .{ r.intRangeAtMost(u16, 1, p.rows), r.intRangeAtMost(u16, 1, cols), r.uintLessThan(u8, 8), r.int(u16) }),
+                }, now_ms);
+                _ = target.publishIfDue(now_ms);
+            },
+            .alt => {
+                want.alt_screen = !want.alt_screen;
+                p.feedVt(if (want.alt_screen) "\x1b[?1049h" else "\x1b[?1049l", now_ms);
+                _ = p.publishIfDue(now_ms);
+            },
+            .kind => {
+                const k = ph_kinds[r.uintLessThan(usize, ph_kinds.len)];
+                p.resume_rec = osc7577.recordFromArgv(&.{k.name}, "");
+                want.app_kind = k.kind;
+            },
+            .termios => {
+                icanon = r.boolean();
+                echo = r.boolean();
+                try tty.setModes(icanon, echo);
+            },
+            .structured => {
+                want.has_structured_val = !want.has_structured_val;
+                if (p.last_value_edn) |v| gpa.free(v);
+                p.last_value_edn = if (want.has_structured_val) try gpa.dupe(u8, "[]") else null;
+            },
+            .swap => {
+                p.slab_ro = if (p.slab_ro == own_slab) native.slab_ro else own_slab;
+                reach.set(.slab_swap, true);
+            },
+            .paste_mode => {
+                paste_mode = !paste_mode;
+                p.feedVt(if (paste_mode) "\x1b[?2004h" else "\x1b[?2004l", now_ms);
+            },
+            .ack => for (0..r.intRangeAtMost(usize, 1, 2)) |_| {
+                try ph.ackOldest();
+                d.handlePhoneSubInput(sub);
+                _ = try ph.drain(applied);
+            },
+            .raw_input, .input => {
+                try tty.setModes(false, false);
+                var text: [4071]u8 = undefined;
+                const len = ([_]usize{ 0, 1, 1, 20, text.len })[r.uintLessThan(usize, 5)];
+                for (text[0..len]) |*c| c.* = r.intRangeAtMost(u8, 'a', 'z');
+                var msg: [4096]u8 = undefined;
+                var mh: sgtg2.MsgHeader = .{ .opcode = @intFromEnum(sgtg2.KajOp.phone_input), .payload_len = undefined, .req_id = 0 };
+                var body: usize = @sizeOf(sgtg2.MsgHeader);
+                var types = true;
+                var pastes = false;
+                var retransmit = false;
+                if (op == .input) {
+                    mh.req_id = 1;
+                    const next: u32 = applied +| ([_]u32{ 1, 1, 1, 9, 1 << 31 })[r.uintLessThan(usize, 5)];
+                    const seq = if (r.uintLessThan(u8, 3) == 0) r.uintAtMost(u32, applied) else next;
+                    const pane: u16 = if (r.uintLessThan(u8, 5) == 0) 8 else 7;
+                    const cut = len > 0 and r.uintLessThan(u8, 8) == 0; // claims more bytes than it brings
+                    pastes = r.boolean();
+                    std.mem.writeInt(u16, msg[body..][0..2], pane, .little);
+                    std.mem.writeInt(u32, msg[body + 2 ..][0..4], seq, .little);
+                    msg[body + 6] = @intFromBool(pastes);
+                    std.mem.writeInt(u16, msg[body + 7 ..][0..2], @intCast(len + @intFromBool(cut)), .little);
+                    body += 9;
+                    types = pane == 7 and !cut and seq > applied;
+                    retransmit = pane == 7 and !cut and seq <= applied;
+                    if (pane != 7) reach.set(.foreign_pane, true);
+                    if (types) applied = seq;
+                } else reach.set(.raw, true);
+                @memcpy(msg[body..][0..len], text[0..len]);
+                mh.payload_len = @intCast(body + len - @sizeOf(sgtg2.MsgHeader));
+                @memcpy(msg[0..@sizeOf(sgtg2.MsgHeader)], std.mem.asBytes(&mh));
+                const total = body + len;
+                const split = if (r.boolean()) r.uintLessThan(usize, total) else 0;
+                if (split > 0) {
+                    try expect(linux.write(ph.fd, &msg, split) == split);
+                    d.handlePhoneSubInput(sub);
+                    reach.set(.split_message, true);
+                }
+                try expect(linux.write(ph.fd, msg[split..].ptr, total - split) == total - split);
+                d.handlePhoneSubInput(sub);
+
+                const wrapped = types and pastes and paste_mode and len > 0;
+                if (wrapped) reach.set(.pasted, true);
+                var exp_buf: [8192]u8 = undefined;
+                const exp = try std.fmt.bufPrint(&exp_buf, "{s}{s}{s}", .{ if (wrapped) "\x1b[200~" else "", if (types) text[0..len] else "", if (wrapped) "\x1b[201~" else "" });
+                var got_buf: [8192]u8 = undefined;
+                try std.testing.expectEqualStrings(exp, tty.typed(&got_buf, exp.len));
+                try tty.setModes(icanon, echo);
+                want.predict_echo_ok = false;
+                const seen = try ph.drain(applied);
+                if (retransmit and kept == 0 and applied > 0) {
+                    if (ph.confirmed < applied) return error.RetransmitNotConfirmed;
+                    if (seen > 0) reach.set(.retransmit_unseen, true);
+                }
+            },
+        }
+        want.predict_echo_ok = icanon and echo and !want.alt_screen;
+        const room = ph.unacked_n < 2;
+        if (!room) reach.set(.window_full, true);
+        const was_state = ph.hdr;
+        d.streamPhoneSubs();
+        const frames = try ph.drain(applied);
+        try expect(sub.used);
+        if (room) try ph.expectSees(p.slab_ro.?, want);
+        const gen = @atomicLoad(u64, &p.slab_ro.?.hdr.pub_gen, .acquire);
+        if (p.slab_ro.? == before and gen > before_gen + 1) reach.set(.skipped_publish, true);
+        if (frames > 0 and p.slab_ro.? == before and gen == before_gen and ph.hdr.app_kind != was_state.app_kind) reach.set(.state_only, true);
+        if (ph.confirmed > 0 and ph.confirmed == applied) reach.set(.confirmed, true);
+    }
+    // Nothing more was typed than what was read above.
+    try tty.setModes(false, false);
+    p.writeInput("!");
+    var rest: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("!", tty.typed(&rest, 1));
+}
+
+test "phone stream property: a phone sees what the pane shows, and its input is typed once and confirmed" {
+    const gpa = std.testing.allocator;
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    try runSwarm(PhReach, 200, .{ gpa, d }, phoneStreamCase);
+}
+
+test "phone app kind of processes as /proc describes them" {
+    const cases = [_]struct { cmdline: []const u8, comm: []const u8, want: sgtg2.AppKind }{
+        .{ .cmdline = "skal\x00-cp\x00/x/src\x00", .comm = "bb\n", .want = .skal },
+        .{ .cmdline = "/home/u/.local/bin/agy\x00", .comm = "agy\n", .want = .agy },
+        .{ .cmdline = "antigravity\x00", .comm = "antigravity\n", .want = .agy },
+        // claude's foreign binary under the loader
+        .{ .cmdline = "/gnu/store/g/lib/ld-linux-aarch64.so.1\x00--argv0\x00claude\x00/x/claude\x00", .comm = "ld-linux-aarch6\n", .want = .claude },
+        .{ .cmdline = "claude-code\x00", .comm = "node\n", .want = .claude },
+        .{ .cmdline = "pi-sci\x00", .comm = "node\n", .want = .pi },
+        .{ .cmdline = "tern\x00a.zig\x00", .comm = "tern\n", .want = .tern },
+        .{ .cmdline = "jjui\x00", .comm = "jjui\n", .want = .jjui },
+        .{ .cmdline = "/bin/sh\x00/x/bin/varv\x00", .comm = "varv\n", .want = .varv },
+        .{ .cmdline = "vi\x00", .comm = "nvim\n", .want = .nvim },
+        .{ .cmdline = "-bash\x00", .comm = "bash\n", .want = .shell },
+        .{ .cmdline = "/usr/bin/ninja\x00", .comm = "ninja\n", .want = .build },
+        .{ .cmdline = "", .comm = "cargo\n", .want = .build },
+        .{ .cmdline = "ternary\x00", .comm = "ternary\n", .want = .unknown },
+        .{ .cmdline = "ld-linux-aarch64.so.1\x00", .comm = "", .want = .unknown },
+        .{ .cmdline = "", .comm = "", .want = .unknown },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.want, phone.appKindOfProcess(c.cmdline, c.comm));
+}
+
+test "phone app kind follows the tty's foreground job, and a report holds while its program is in front" {
+    const gpa = std.testing.allocator;
+    const p = try gpa.create(vt_pane.Pane);
+    defer gpa.destroy(p);
+    try p.initPtyVt(gpa, 9, 80, 24);
+    defer p.deinit(gpa);
+    const script = "set -m; echo front1; read x; sh -c 'exec -a tern sh -c \"echo job; read x\"'; echo front2; read x";
+    try p.spawnPty("", &.{ "/bin/sh", "-c", "exec -a skal sh -c \"$1\"", "sh", script }, &.{});
+    defer {
+        pty.sendHup(p.pid);
+        var st: i32 = 0;
+        _ = std.os.linux.wait4(p.pid, &st, 0, null);
+        p.pid = 0;
+    }
+    var out: [256]u8 = undefined;
+    _ = readUntil(p.pty_master_fd, &out, "front1");
+    try std.testing.expectEqual(sgtg2.AppKind.skal, p.phoneState().app_kind);
+    try std.testing.expect(p.phoneState().predict_echo_ok);
+    p.resume_rec = osc7577.recordFromArgv(&.{"agy"}, "");
+    p.resume_rec.pid = p.pid;
+    try std.testing.expectEqual(sgtg2.AppKind.agy, p.phoneState().app_kind);
+    p.writeInput("\n");
+    _ = readUntil(p.pty_master_fd, &out, "job");
+    try std.testing.expectEqual(sgtg2.AppKind.tern, p.phoneState().app_kind);
+    p.writeInput("\n");
+    _ = readUntil(p.pty_master_fd, &out, "front2");
+    try std.testing.expectEqual(sgtg2.AppKind.agy, p.phoneState().app_kind);
 }

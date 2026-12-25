@@ -1,14 +1,15 @@
 {:counts
- {:proved 5,
+ {:proved 6,
   :failed 0,
   :unknown 0,
   :skipped 0,
-  :total-flagged 0,
-  :proved-unconditional 5},
+  :total-flagged 1,
+  :proved-unconditional 6},
  :proved-unconditional
  #{"can-send"
    "mark-sent"
    "on-ack"
+   "on-input-applied"
    "on-server-publish"
    "phone-may-resize-pty"},
  :assumptions [],
@@ -17,11 +18,18 @@
   {:invariant
    #{"(<= ack-gen sent-gen)"
      "(<= in-flight max-in-flight)"
-     "(<= sent-gen server-gen)"}}},
+     "(<= sent-gen server-gen)"}},
+  "on-input-applied"
+  {:ensures
+   #{":confirms (= (. st :last-input-seq) (if % seq (. (old st) :last-input-seq)))"
+     ":fresh-only (= % (> seq (. (old st) :last-input-seq)))"
+     ":monotonic (>= (. st :last-input-seq) (. (old st) :last-input-seq))"
+     ":window-unchanged (and (= (. st :server-gen) (. (old st) :server-gen)) (and (= (. st :sent-gen) (. (old st) :sent-gen)) (and (= (. st :ack-gen) (. (old st) :ack-gen)) (and (= (. st :in-flight) (. (old st) :in-flight)) (= (. st :dirty-pending) (. (old st) :dirty-pending))))))"}}},
  :rlimit 40000000,
  :verdicts
  {"can-send" :proved,
   "mark-sent" :proved,
   "on-ack" :proved,
+  "on-input-applied" :proved,
   "on-server-publish" :proved,
   "phone-may-resize-pty" :proved}}

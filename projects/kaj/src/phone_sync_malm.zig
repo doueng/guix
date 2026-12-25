@@ -28,6 +28,7 @@ pub const PhoneSync = struct {
     ack_gen: u64 = 0,
     in_flight: u32 = 0,
     dirty_pending: bool = false,
+    last_input_seq: u32 = 0,
     pub const malm_inv = inv_PhoneSync;
 };
 fn check_PhoneSync(inv_s: PhoneSync) PhoneSync {
@@ -45,26 +46,39 @@ inline fn inv_PhoneSync(inv_s: *const PhoneSync) void {
         if (!((in_flight <= rt(u32, 2)))) @panic("struct invariant failed");
     }
 }
-fn m_on_server_publish_1(st_6: *PhoneSync, new_gen_7: u64) bool {
-    defer { if (comptime safe_mode) { mdeep(st_6); } }
-    if ((new_gen_7 > (st_6.*).server_gen)) { { const vblk1: u64 = new_gen_7; st_6.*.server_gen = vblk1; } { const vblk2: bool = rt(bool, true); st_6.*.dirty_pending = vblk2; } return rt(bool, true); } else { return rt(bool, false); }
+fn m_on_server_publish_1(st_7: *PhoneSync, new_gen_8: u64) bool {
+    defer { if (comptime safe_mode) { mdeep(st_7); } }
+    if ((new_gen_8 > (st_7.*).server_gen)) { { const vblk1: u64 = new_gen_8; st_7.*.server_gen = vblk1; } { const vblk2: bool = rt(bool, true); st_7.*.dirty_pending = vblk2; } return rt(bool, true); } else { return rt(bool, false); }
 }
-fn m_can_send_2(st_10: *const PhoneSync) bool {
-    return ((st_10.*).dirty_pending and (((st_10.*).server_gen > (st_10.*).sent_gen) and ((st_10.*).in_flight < rt(u32, 2))));
+fn m_can_send_2(st_11: *const PhoneSync) bool {
+    return ((st_11.*).dirty_pending and (((st_11.*).server_gen > (st_11.*).sent_gen) and ((st_11.*).in_flight < rt(u32, 2))));
 }
-fn m_mark_sent_3(st_12: *PhoneSync) u64 {
-    defer { if (comptime safe_mode) { mdeep(st_12); } }
-    if (m_can_send_2(mchkp(st_12))) { { const vblk3: u64 = (st_12.*).server_gen; st_12.*.sent_gen = vblk3; } { const vblk4: u32 = ((st_12.*).in_flight + rt(u32, 1)); st_12.*.in_flight = vblk4; } { const vblk5: bool = rt(bool, false); st_12.*.dirty_pending = vblk5; } return (st_12.*).sent_gen; } else { return rt(u64, 0); }
+fn m_mark_sent_3(st_13: *PhoneSync) u64 {
+    defer { if (comptime safe_mode) { mdeep(st_13); } }
+    if (m_can_send_2(mchkp(st_13))) { { const vblk3: u64 = (st_13.*).server_gen; st_13.*.sent_gen = vblk3; } { const vblk4: u32 = ((st_13.*).in_flight + rt(u32, 1)); st_13.*.in_flight = vblk4; } { const vblk5: bool = rt(bool, false); st_13.*.dirty_pending = vblk5; } return (st_13.*).sent_gen; } else { return rt(u64, 0); }
 }
-fn m_on_ack_4(st_15: *PhoneSync, acked_16: u64) bool {
-    defer { if (comptime safe_mode) { mdeep(st_15); } }
-    if (((acked_16 > (st_15.*).ack_gen) and (acked_16 <= (st_15.*).sent_gen))) { { const vblk6: u64 = acked_16; st_15.*.ack_gen = vblk6; } _ = (if (((st_15.*).in_flight > rt(u32, 0))) blk7: { const vblk7: u32 = ((st_15.*).in_flight - rt(u32, 1)); st_15.*.in_flight = vblk7; break :blk7 vblk7; } else blk8: { const vblk8: u32 = rt(u32, 0); st_15.*.in_flight = vblk8; break :blk8 vblk8; }); return rt(bool, true); } else { return rt(bool, false); }
+fn m_on_ack_4(st_16: *PhoneSync, acked_17: u64) bool {
+    defer { if (comptime safe_mode) { mdeep(st_16); } }
+    if (((acked_17 > (st_16.*).ack_gen) and (acked_17 <= (st_16.*).sent_gen))) { { const vblk6: u64 = acked_17; st_16.*.ack_gen = vblk6; } _ = (if (((st_16.*).in_flight > rt(u32, 0))) blk7: { const vblk7: u32 = ((st_16.*).in_flight - rt(u32, 1)); st_16.*.in_flight = vblk7; break :blk7 vblk7; } else blk8: { const vblk8: u32 = rt(u32, 0); st_16.*.in_flight = vblk8; break :blk8 vblk8; }); return rt(bool, true); } else { return rt(bool, false); }
 }
-fn m_phone_may_resize_pty_5(laptop_mapped_19: bool, fit_to_phone_20: bool) bool {
-    return (!laptop_mapped_19 and fit_to_phone_20);
+fn m_on_input_applied_5(st_20: *PhoneSync, seq_21: u32) bool {
+    const old_st_23: PhoneSync = if (comptime safe_mode) st_20.* else undefined; _ = &old_st_23;
+    defer { if (comptime safe_mode) { mdeep(st_20); } }
+    const ret_22: bool = blk9: { if ((seq_21 > (st_20.*).last_input_seq)) { { const vblk10: u32 = seq_21; st_20.*.last_input_seq = vblk10; } break :blk9 rt(bool, true); } else { break :blk9 rt(bool, false); } };
+    if (comptime safe_mode) {
+        if (!(((st_20.*).last_input_seq >= (old_st_23).last_input_seq))) @panic("postcondition failed");
+        if (!((ret_22 == (seq_21 > (old_st_23).last_input_seq)))) @panic("postcondition failed");
+        if (!(((st_20.*).last_input_seq == (if (ret_22) seq_21 else (old_st_23).last_input_seq)))) @panic("postcondition failed");
+        if (!((((st_20.*).server_gen == (old_st_23).server_gen) and (((st_20.*).sent_gen == (old_st_23).sent_gen) and (((st_20.*).ack_gen == (old_st_23).ack_gen) and (((st_20.*).in_flight == (old_st_23).in_flight) and ((st_20.*).dirty_pending == (old_st_23).dirty_pending))))))) @panic("postcondition failed");
+    }
+    return ret_22;
+}
+fn m_phone_may_resize_pty_6(laptop_mapped_24: bool, fit_to_phone_25: bool) bool {
+    return (!laptop_mapped_24 and fit_to_phone_25);
 }
 pub const on_server_publish = m_on_server_publish_1;
 pub const can_send = m_can_send_2;
 pub const mark_sent = m_mark_sent_3;
 pub const on_ack = m_on_ack_4;
-pub const phone_may_resize_pty = m_phone_may_resize_pty_5;
+pub const on_input_applied = m_on_input_applied_5;
+pub const phone_may_resize_pty = m_phone_may_resize_pty_6;

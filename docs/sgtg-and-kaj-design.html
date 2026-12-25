@@ -564,7 +564,7 @@ pub const KajOp = enum(u16) {
     // Phone PWA &lt;-&gt; varv.web &lt;-&gt; Kaj
     phone_sub        = 0x0301, // subscribe to pane_id with phone's independent (cols, rows)
     phone_delta      = 0x0302, // compact binary cell-grid delta or structured TableChunk
-    phone_input      = 0x0303, // UTF-8 bytes, structured key, or table sort/drill action
+    phone_input      = 0x0303, // req_id bit0 = 0: raw PTY bytes; bit0 = 1: [pane_id u16][input_seq u32][flags u8, bit0=paste][len u16][bytes]
     // Multiplexer control (replacing rex -C brygga do)
     cmd_exec         = 0x0401, // text/EDN command dispatch
     hints_query      = 0x0402, // returns tiny-finger targets + physical pixel rects directly
@@ -597,8 +597,9 @@ pub const KajOp = enum(u16) {
 // [12..13] u16  rows
 // [14..15] i16  cursor_x
 // [16..17] i16  cursor_y
-// [18]     u8   flags          (bit0=KEYFRAME, bit1=CURSOR_VIS, bit2=DEFLATE[reserved], bit3=HAS_STRUCTURED_VAL)
-// [19]     u8   _pad           (always 0; aligns changed_rows to 2 bytes)
+// [18]     u8   flags          (bit0=KEYFRAME, bit1=CURSOR_VIS, bit2=DEFLATE[reserved], bit3=HAS_STRUCTURED_VAL,
+//                               bit4=ALT_SCREEN, bit5=PREDICT_ECHO_OK: the tty echoes lines itself)
+// [19]     u8   app_kind       (foreground program, sgtg2.AppKind; 0 = unknown)
 // [20..21] u16  changed_rows   (0..512 RowDelta records following; 0 = cursor-only update)
 //
 // Repeated `changed_rows` times starting at byte offset 22

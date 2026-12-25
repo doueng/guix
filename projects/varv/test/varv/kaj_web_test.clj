@@ -4,8 +4,11 @@
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [org.httpkit.server :as server]
             [varv.kaj :as kaj]
+            [varv.props :as props]
             [varv.web :as web])
   (:import [java.nio ByteBuffer]
            [java.util Base64]
@@ -91,6 +94,34 @@
         (is (= 200 (:status idx)))
         (is (str/includes? csp "connect-src 'self' wss:;"))
         (is (str/includes? (body-str idx) "data-name=\"term\"")))))))
+
+(def ^:private gen-delta-header
+  "A header with some of the later fields left out, as older callers do."
+  (gen/let [base (gen/hash-map :pane-id (gen/one-of [(gen/elements [0 1 32767 32768 65535]) (gen/choose 0 65535)])
+                               :gen (gen/one-of [(gen/elements [1 4294967295 4294967296 Long/MAX_VALUE]) gen/nat])
+                               :cols (gen/choose 1 1024) :rows (gen/choose 1 512)
+                               :cursor-x (gen/choose -32768 32767) :cursor-y (gen/choose -32768 32767))
+            later (gen/hash-map :keyframe? gen/boolean :cursor-vis? gen/boolean :has-structured-val? gen/boolean
+                                :alt-screen? gen/boolean :predict-echo-ok? gen/boolean
+                                :app-kind (gen/one-of [(gen/choose 0 10) (gen/elements [127 128 255])]))
+            omitted (gen/set (gen/elements (keys later)))]
+    (apply dissoc (merge base later) omitted)))
+
+(deftest kaj-delta-header-property
+  (props/check
+   "every header field survives the wire, an omitted one as 0 or false, at the bytes sgtg2.zig puts it" 200
+   (prop/for-all [m gen-delta-header]
+     (let [raw (kaj/encode-delta-frame m)
+           hdr (kaj/parse-delta-header raw)
+           want (merge {:keyframe? false :cursor-vis? false :has-structured-val? false
+                        :alt-screen? false :predict-echo-ok? false :app-kind 0} m)
+           bit (fn [n] (bit-test (aget ^bytes raw 18) n))]
+       (props/reached! (if (contains? m :app-kind) (if (> (:app-kind m) 126) :high-kind :kind) :no-kind))
+       (and (= want (select-keys hdr (keys want)))
+            (= 22 (alength ^bytes raw))
+            (= (:app-kind want) (bit-and 0xFF (aget ^bytes raw 19)))
+            (= [(:alt-screen? want) (:predict-echo-ok? want)] [(bit 4) (bit 5)]))))
+   :reach #{:high-kind :kind :no-kind}))
 
 (deftest kaj-binary-delta-encode-decode-roundtrip
   (let [raw (kaj/encode-delta-frame

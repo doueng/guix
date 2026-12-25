@@ -577,6 +577,30 @@ pub const PHONE_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const PHONE_FLAG_CURSOR_VIS: u8 = 1 << 1;
 pub const PHONE_FLAG_DEFLATE: u8 = 1 << 2;
 pub const PHONE_FLAG_HAS_STRUCTURED_VAL: u8 = 1 << 3;
+pub const PHONE_FLAG_ALT_SCREEN: u8 = 1 << 4;
+/// The phone may draw typed text before Kaj confirms it.
+pub const PHONE_FLAG_PREDICT_ECHO_OK: u8 = 1 << 5;
+
+/// `phone_input` has no other use for `MsgHeader.req_id`, so it carries that op's flags:
+/// 0 is raw PTY bytes, this bit a `PhoneInputSeq` payload.
+pub const KAJ_INPUT_WITH_SEQ: u64 = 1 << 0;
+pub const PHONE_INPUT_BRACKETED_PASTE: u8 = 1 << 0;
+pub const PHONE_INPUT_SEQ_LEN: usize = 9;
+
+/// The foreground program a pane shows. The values are wire format: append, never renumber.
+pub const AppKind = enum(u8) {
+    unknown = 0,
+    skal = 1,
+    agy = 2,
+    claude = 3,
+    pi = 4,
+    tern = 5,
+    jjui = 6,
+    varv = 7,
+    nvim = 8,
+    shell = 9,
+    build = 10,
+};
 
 pub const PHONE_HEADER_LEN: usize = 22;
 
@@ -588,7 +612,8 @@ pub const PhoneDeltaHeader = extern struct {
     cursor_x: i16 = 0,
     cursor_y: i16 = 0,
     flags: u8 = 0,
-    _pad: u8 = 0,
+    /// An `AppKind`, kept raw so a reader older than the writer still decodes the frame.
+    app_kind: u8 = 0,
     changed_rows: u16 = 0,
 };
 
@@ -667,7 +692,7 @@ pub fn writePhoneHeader(out: []u8, hdr: PhoneDeltaHeader) error{NoSpaceLeft}!usi
     std.mem.writeInt(i16, out[14..16], hdr.cursor_x, .little);
     std.mem.writeInt(i16, out[16..18], hdr.cursor_y, .little);
     out[18] = hdr.flags;
-    out[19] = 0;
+    out[19] = hdr.app_kind;
     std.mem.writeInt(u16, out[20..22], hdr.changed_rows, .little);
     return PHONE_HEADER_LEN;
 }
@@ -682,8 +707,29 @@ pub fn readPhoneHeader(in: []const u8) error{Truncated}!PhoneDeltaHeader {
         .cursor_x = std.mem.readInt(i16, in[14..16], .little),
         .cursor_y = std.mem.readInt(i16, in[16..18], .little),
         .flags = in[18],
-        ._pad = in[19],
+        .app_kind = in[19],
         .changed_rows = std.mem.readInt(u16, in[20..22], .little),
+    };
+}
+
+/// Payload of a `phone_input` whose flags hold `KAJ_INPUT_WITH_SEQ`:
+/// `[pane_id: u16][seq: u32][flags: u8][len: u16][bytes...]`.
+pub const PhoneInputSeq = struct {
+    pane_id: u16,
+    seq: u32,
+    flags: u8,
+    bytes: []const u8,
+};
+
+pub fn readPhoneInputSeq(in: []const u8) error{Truncated}!PhoneInputSeq {
+    if (in.len < PHONE_INPUT_SEQ_LEN) return error.Truncated;
+    const len: usize = std.mem.readInt(u16, in[7..9], .little);
+    if (in.len - PHONE_INPUT_SEQ_LEN < len) return error.Truncated;
+    return .{
+        .pane_id = std.mem.readInt(u16, in[0..2], .little),
+        .seq = std.mem.readInt(u32, in[2..6], .little),
+        .flags = in[6],
+        .bytes = in[PHONE_INPUT_SEQ_LEN..][0..len],
     };
 }
 

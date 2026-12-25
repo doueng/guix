@@ -4,6 +4,8 @@
 ;;   2. Intermediate dirty generations coalesce into one merged delta on ACK.
 ;;   3. Laptop always owns PTY size when mapped; phone only resizes if
 ;;      laptop is unmapped AND explicit fit-to-phone is enabled.
+;;   4. Each phone input is applied once: a sequence number at or below the last
+;;      applied one is a retransmit, and the confirmed number never goes back.
 
 (defconst ^u32 max-in-flight 2)
 
@@ -12,7 +14,8 @@
    ^u64 sent-gen
    ^u64 ack-gen
    ^u32 in-flight
-   ^bool dirty-pending]
+   ^bool dirty-pending
+   ^u32 last-input-seq]
   {:invariant [(<= ack-gen sent-gen)
                (<= sent-gen server-gen)
                (<= in-flight max-in-flight)]
@@ -20,7 +23,8 @@
               :sent-gen 0
               :ack-gen 0
               :in-flight 0
-              :dirty-pending false}})
+              :dirty-pending false
+              :last-input-seq 0}})
 
 ;; Record that the pane advanced to a newer generation on the server.
 (defn ^bool on-server-publish [^(&mut PhoneSync) st ^u64 new-gen]
@@ -53,6 +57,22 @@
         (if (> (. st :in-flight) 0)
           (set! (. st :in-flight) (- (. st :in-flight) 1))
           (set! (. st :in-flight) 0))
+        true)
+    false))
+
+;; Claim input `seq` for the PTY. False means it was applied before, so its
+;; bytes must not be written again. Numbering starts at 1.
+(defn ^:total ^bool on-input-applied [^(&mut PhoneSync) st ^u32 seq]
+  {:ensures {:monotonic (>= (. st :last-input-seq) (. (old st) :last-input-seq))
+             :fresh-only (= % (> seq (. (old st) :last-input-seq)))
+             :confirms (= (. st :last-input-seq) (if % seq (. (old st) :last-input-seq)))
+             :window-unchanged (and (= (. st :server-gen) (. (old st) :server-gen))
+                                    (= (. st :sent-gen) (. (old st) :sent-gen))
+                                    (= (. st :ack-gen) (. (old st) :ack-gen))
+                                    (= (. st :in-flight) (. (old st) :in-flight))
+                                    (= (. st :dirty-pending) (. (old st) :dirty-pending)))}}
+  (if (> seq (. st :last-input-seq))
+    (do (set! (. st :last-input-seq) seq)
         true)
     false))
 

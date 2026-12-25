@@ -400,19 +400,49 @@ pub fn processName(cmdline: []const u8, comm: []const u8) []const u8 {
     return if (name.len == 0) comm_t else name;
 }
 
+/// The tty's foreground process group.
+pub fn foregroundGroup(master_fd: i32) ?i32 {
+    if (master_fd < 0) return null;
+    var pgrp: i32 = 0;
+    if (@as(isize, @bitCast(linux.ioctl(master_fd, TIOCGPGRP, @intFromPtr(&pgrp)))) < 0 or pgrp <= 0) return null;
+    return pgrp;
+}
+
+/// Whether `pid` is alive in a group other than `pgrp`; false when it has ended or is unknown.
+pub fn runsOutsideGroup(pid: i32, pgrp: i32) bool {
+    if (pid <= 0) return false;
+    const rc: isize = @bitCast(linux.syscall1(.getpgid, @intCast(pid)));
+    return rc > 0 and rc != pgrp;
+}
+
+/// A process's raw `/proc/<pid>/cmdline` and `comm`, "" for what cannot be read.
+pub const ProcIdentity = struct {
+    cmdline: []const u8 = "",
+    comm: []const u8 = "",
+    cmd_buf: [1024]u8 = undefined,
+    comm_buf: [64]u8 = undefined,
+
+    pub fn read(self: *ProcIdentity, pid: i32) void {
+        self.cmdline = readProcFile(pid, "cmdline", &self.cmd_buf) orelse "";
+        self.comm = readProcFile(pid, "comm", &self.comm_buf) orelse "";
+    }
+};
+
+/// Whether the tty itself edits lines and echoes typed text (`ICANON` and `ECHO`).
+pub fn echoesLines(master_fd: i32) bool {
+    if (master_fd < 0) return false;
+    var t: linux.termios = undefined;
+    if (@as(isize, @bitCast(linux.tcgetattr(master_fd, &t))) < 0) return false;
+    return t.lflag.ICANON and t.lflag.ECHO;
+}
+
 /// Name the tty's foreground process group for tab auto-naming (returns null if unavailable).
 /// See `processName` for how argv[0] and `/proc/<pgrp>/comm` are combined.
 pub fn foregroundName(master_fd: i32, out_buf: *[64]u8) ?[]const u8 {
-    if (master_fd < 0) return null;
-    var pgrp: i32 = 0;
-    if (@as(isize, @bitCast(linux.ioctl(master_fd, TIOCGPGRP, @intFromPtr(&pgrp)))) < 0 or pgrp <= 0) {
-        return null;
-    }
-    var comm_buf: [64]u8 = undefined;
-    const comm = readProcFile(pgrp, "comm", &comm_buf) orelse "";
-    var cmd_buf: [1024]u8 = undefined;
-    const cmdline = readProcFile(pgrp, "cmdline", &cmd_buf) orelse "";
-    const name = processName(cmdline, comm);
+    const pgrp = foregroundGroup(master_fd) orelse return null;
+    var id: ProcIdentity = .{};
+    id.read(pgrp);
+    const name = processName(id.cmdline, id.comm);
     if (name.len == 0) return null;
     const n = @min(name.len, out_buf.len);
     @memcpy(out_buf[0..n], name[0..n]);

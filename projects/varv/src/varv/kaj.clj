@@ -15,6 +15,8 @@
 (def phone-flag-cursor-vis 2)
 (def phone-flag-deflate 4)
 (def phone-flag-has-structured-val 8)
+(def phone-flag-alt-screen 16)
+(def phone-flag-predict-echo-ok 32)
 
 (defn socket-path []
   (or (not-empty (System/getenv "KAJ_SOCKET"))
@@ -105,6 +107,7 @@
           cursor-x (int (.getShort bb 14))
           cursor-y (int (.getShort bb 16))
           flags (bit-and 0xFF (.get bb 18))
+          app-kind (bit-and 0xFF (.get bb 19))
           changed-rows (bit-and 0xFFFF (.getShort bb 20))]
       {:pane-id pane-id
        :gen gen
@@ -113,11 +116,14 @@
        :cursor-x cursor-x
        :cursor-y cursor-y
        :flags flags
+       :app-kind app-kind
        :changed-rows changed-rows
        :keyframe? (not (zero? (bit-and flags phone-flag-keyframe)))
        :cursor-vis? (not (zero? (bit-and flags phone-flag-cursor-vis)))
        :deflate? (not (zero? (bit-and flags phone-flag-deflate)))
-       :has-structured-val? (not (zero? (bit-and flags phone-flag-has-structured-val)))})))
+       :has-structured-val? (not (zero? (bit-and flags phone-flag-has-structured-val)))
+       :alt-screen? (not (zero? (bit-and flags phone-flag-alt-screen)))
+       :predict-echo-ok? (not (zero? (bit-and flags phone-flag-predict-echo-ok)))})))
 
 (defn decode-delta-frame
   "Decode a full binary PhoneDeltaHeader + RLE RowDelta frame from BYTES."
@@ -149,12 +155,15 @@
 (defn encode-delta-frame
   "Encode a PhoneDeltaHeader + RLE RowDelta rows into Kaj's Section 5.2 binary wire format.
   ROWS-MAP maps row-idx -> seq of {:fg :bg :attrs :text}."
-  ^bytes [{:keys [pane-id gen cols rows cursor-x cursor-y flags keyframe? cursor-vis? has-structured-val? rows-map]
-           :or {pane-id 1 gen 1 cols 80 rows 24 cursor-x 0 cursor-y 0 rows-map {}}}]
+  ^bytes [{:keys [pane-id gen cols rows cursor-x cursor-y flags keyframe? cursor-vis? has-structured-val?
+                  alt-screen? predict-echo-ok? app-kind rows-map]
+           :or {pane-id 1 gen 1 cols 80 rows 24 cursor-x 0 cursor-y 0 app-kind 0 rows-map {}}}]
   (let [flags (or flags
                   (bit-or (if keyframe? phone-flag-keyframe 0)
                           (if cursor-vis? phone-flag-cursor-vis 0)
-                          (if has-structured-val? phone-flag-has-structured-val 0)))
+                          (if has-structured-val? phone-flag-has-structured-val 0)
+                          (if alt-screen? phone-flag-alt-screen 0)
+                          (if predict-echo-ok? phone-flag-predict-echo-ok 0)))
         ordered (take 512 (sort-by key rows-map))
         out (ByteArrayOutputStream.)
         hdr-buf (.order (ByteBuffer/allocate phone-header-len) ByteOrder/LITTLE_ENDIAN)]
@@ -165,7 +174,7 @@
     (.putShort hdr-buf 14 (unchecked-short cursor-x))
     (.putShort hdr-buf 16 (unchecked-short cursor-y))
     (.put hdr-buf 18 (unchecked-byte flags))
-    (.put hdr-buf 19 (byte 0))
+    (.put hdr-buf 19 (unchecked-byte app-kind))
     (.putShort hdr-buf 20 (unchecked-short (count ordered)))
     (.write out (.array hdr-buf))
     (doseq [[row-idx runs] ordered]

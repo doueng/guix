@@ -311,6 +311,56 @@ test "sgtg2 phone binary delta roundtrip" {
     try std.testing.expectEqual(@as(u16, 2), run_count);
 }
 
+/// The frozen little-endian layout, written out apart from the codec: every offset is a promise
+/// to phones already in use.
+fn phoneHeaderBytes(h: sgtg2.PhoneDeltaHeader) [22]u8 {
+    var b: [22]u8 = undefined;
+    const fields = .{ .{ 0, 2, h.pane_id }, .{ 2, 8, h.gen }, .{ 10, 2, h.cols }, .{ 12, 2, h.rows }, .{ 14, 2, @as(u16, @bitCast(h.cursor_x)) }, .{ 16, 2, @as(u16, @bitCast(h.cursor_y)) }, .{ 18, 1, h.flags }, .{ 19, 1, h.app_kind }, .{ 20, 2, h.changed_rows } };
+    inline for (fields) |f| {
+        for (0..f[1]) |i| b[f[0] + i] = @truncate(@as(u64, f[2]) >> @intCast(8 * i));
+    }
+    return b;
+}
+
+test "sgtg2 phone wire property: header and sequenced input keep their bytes, and a cut one is refused" {
+    const seed = std.testing.random_seed;
+    errdefer std.debug.print("replay with --seed {d}\n", .{seed});
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    try std.testing.expectEqual(@as(u8, 0), (sgtg2.PhoneDeltaHeader{}).app_kind);
+    for (0..500) |_| {
+        const h: sgtg2.PhoneDeltaHeader = .{
+            .pane_id = r.int(u16),
+            .gen = r.int(u64),
+            .cols = r.int(u16),
+            .rows = r.int(u16),
+            .cursor_x = r.int(i16),
+            .cursor_y = r.int(i16),
+            .flags = r.int(u8),
+            .app_kind = if (r.boolean()) @intFromEnum(r.enumValue(sgtg2.AppKind)) else r.int(u8),
+            .changed_rows = r.int(u16),
+        };
+        var out: [22]u8 = undefined;
+        try std.testing.expectEqual(22, try sgtg2.writePhoneHeader(&out, h));
+        try std.testing.expectEqualSlices(u8, &phoneHeaderBytes(h), &out);
+        try std.testing.expectEqual(h, try sgtg2.readPhoneHeader(&out));
+        try std.testing.expectError(error.Truncated, sgtg2.readPhoneHeader(out[0..r.uintLessThan(usize, 22)]));
+
+        var msg: [9 + 300]u8 = undefined;
+        r.bytes(&msg);
+        const len = ([_]u16{ 0, 1, 255, 256, 300 })[r.uintLessThan(usize, 5)];
+        msg[7] = @truncate(len);
+        msg[8] = @truncate(len >> 8);
+        const whole = msg[0 .. 9 + @as(usize, len)];
+        const in = try sgtg2.readPhoneInputSeq(whole);
+        try std.testing.expectEqual(@as(u16, msg[0]) | @as(u16, msg[1]) << 8, in.pane_id);
+        try std.testing.expectEqual(@as(u32, msg[2]) | @as(u32, msg[3]) << 8 | @as(u32, msg[4]) << 16 | @as(u32, msg[5]) << 24, in.seq);
+        try std.testing.expectEqual(msg[6], in.flags);
+        try std.testing.expectEqualSlices(u8, whole[9..], in.bytes);
+        try std.testing.expectError(error.Truncated, sgtg2.readPhoneInputSeq(whole[0..r.uintLessThan(usize, whole.len)]));
+    }
+}
+
 test "sgtg2 FrameMeta per-frame metrics and legacy header fallback" {
     const slab = try std.testing.allocator.create(sgtg2.Sgtg2Slab);
     defer std.testing.allocator.destroy(slab);

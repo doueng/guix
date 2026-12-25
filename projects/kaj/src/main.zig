@@ -125,7 +125,10 @@ const PhoneSub = struct {
     pane_id: u32 = 0,
     client: phone.PhoneClient = .{},
     last_seen_gen: u64 = 0,
-    rx_buf: [512]u8 = @splat(0),
+    last_slab: ?*const sgtg2.Sgtg2Slab = null,
+    last_state: phone.PaneState = .{},
+    /// The longest message accepted; a longer paste is split by the sender.
+    rx_buf: [4096]u8 = @splat(0),
     rx_len: usize = 0,
 
     fn close(self: *PhoneSub) void {
@@ -1429,7 +1432,7 @@ pub const Daemon = struct {
                 if (cur_gen > p.phone_client.sync.server_gen) {
                     p.phone_client.onPaneUpdated(cur_gen, @splat(std.math.maxInt(u64)), p.phone_client.sync.server_gen == 0);
                 }
-                const frame = p.phone_client.buildNextFrame(sl, p.last_value_edn != null, &bin_buf) orelse {
+                const frame = p.phone_client.buildNextFrame(sl, p.phoneState(), &bin_buf) orelse {
                     return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"held\":true}}\n", .{p.id}) catch "{\"ok\":true,\"held\":true}\n";
                 };
                 var b64_buf: [49152]u8 = undefined;
@@ -1439,7 +1442,7 @@ pub const Daemon = struct {
             // Stateless caller: emit full keyframe snapshot for backwards compatibility
             var pc: phone.PhoneClient = .{ .pane_id = @intCast(p.id) };
             pc.onPaneUpdated(cur_gen, @splat(std.math.maxInt(u64)), true);
-            const frame = pc.buildNextFrame(sl, p.last_value_edn != null, &bin_buf) orelse return "{\"ok\":false,\"error\":\"empty\"}\n";
+            const frame = pc.buildNextFrame(sl, p.phoneState(), &bin_buf) orelse return "{\"ok\":false,\"error\":\"empty\"}\n";
             var b64_buf: [49152]u8 = undefined;
             const b64 = std.base64.standard.Encoder.encode(&b64_buf, frame);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"delta_b64\":\"{s}\"}}\n", .{ p.id, b64 }) catch "{\"ok\":false}\n";
@@ -1514,7 +1517,7 @@ pub const Daemon = struct {
         }
     }
 
-    fn addPhoneSubscriber(self: *Daemon, cfd: i32, pane_id: u32) bool {
+    pub fn addPhoneSubscriber(self: *Daemon, cfd: i32, pane_id: u32) bool {
         const p = self.findPane(pane_id) orelse return false;
         for (&self.phone_subs) |*sub| {
             if (!sub.used) {
@@ -1534,30 +1537,48 @@ pub const Daemon = struct {
     fn pushPhoneSubFrame(self: *Daemon, sub: *PhoneSub, p: *vt_pane.Pane, force_keyframe: bool) void {
         _ = self;
         const sl = p.slab_ro orelse return;
+        const state = p.phoneState();
         const cur_gen = @max(@atomicLoad(u64, &sl.hdr.pub_gen, .acquire), 1);
-        if (force_keyframe or cur_gen > sub.last_seen_gen) {
-            var row_dirty: [8]u64 = @splat(std.math.maxInt(u64));
-            var full = force_keyframe or sub.last_seen_gen == 0;
-            if (sgtg2.beginRead(sl)) |snap| {
-                row_dirty = snap.meta.row_dirty;
-                if ((snap.meta.flags & sgtg2.FLAG_FULL_DAMAGE) != 0) full = true;
+        const new_grid = force_keyframe or sl != sub.last_slab or cur_gen != sub.last_seen_gen;
+        if (new_grid or sub.client.owes_confirm or !std.meta.eql(state, sub.last_state)) {
+            var row_dirty: [8]u64 = @splat(0);
+            var full = new_grid;
+            // A slab records the rows of its last publish only, so they are the whole
+            // difference only when that publish directly follows the one sent before.
+            if (new_grid and !force_keyframe and sl == sub.last_slab and cur_gen == sub.last_seen_gen +% 1) {
+                if (sgtg2.beginRead(sl)) |snap| if (snap.meta.frame_gen == cur_gen) {
+                    row_dirty = snap.meta.row_dirty;
+                    full = (snap.meta.flags & sgtg2.FLAG_FULL_DAMAGE) != 0;
+                };
             }
-            sub.client.onPaneUpdated(cur_gen, row_dirty, full);
+            // A native program's slab counts from its own start, and a state change has no
+            // publish at all, while the phone takes only rising generations.
+            sub.client.onPaneUpdated(@max(cur_gen, sub.client.sync.server_gen + 1), row_dirty, full);
             sub.last_seen_gen = cur_gen;
+            sub.last_slab = sl;
+            sub.last_state = state;
         }
         var bin_buf: [32768]u8 = undefined;
-        const frame = sub.client.buildNextFrame(sl, p.last_value_edn != null, &bin_buf) orelse return;
+        const frame = sub.client.buildNextFrame(sl, state, &bin_buf) orelse return;
         const hdr: sgtg2.MsgHeader = .{
             .opcode = @intFromEnum(sgtg2.KajOp.phone_delta),
             .payload_len = @intCast(frame.len),
-            .req_id = sub.last_seen_gen,
+            .req_id = sub.client.sync.last_input_seq,
         };
         sgtg2.sendMsgWithFds(sub.fd, hdr, frame, &.{}) catch |err| {
             if (err != error.WouldBlock) sub.close();
         };
     }
 
-    fn handlePhoneSubInput(self: *Daemon, sub: *PhoneSub) void {
+    /// Send every subscriber what changed on its pane since its last frame.
+    pub fn streamPhoneSubs(self: *Daemon) void {
+        for (&self.phone_subs) |*sub| {
+            if (!sub.used) continue;
+            if (self.findPane(sub.pane_id)) |p| self.pushPhoneSubFrame(sub, p, false) else sub.close();
+        }
+    }
+
+    pub fn handlePhoneSubInput(self: *Daemon, sub: *PhoneSub) void {
         if (sub.fd < 0) return;
         const avail = sub.rx_buf.len - sub.rx_len;
         if (avail == 0) {
@@ -1581,7 +1602,14 @@ pub const Daemon = struct {
         var consumed: usize = 0;
         while (consumed < sub.rx_len) {
             const rem = sub.rx_buf[consumed..sub.rx_len];
-            if (rem.len >= @sizeOf(sgtg2.MsgHeader) and std.mem.readInt(u16, rem[0..2], .little) == sgtg2.MSG_MAGIC) {
+            // A header can hold '\n' (a payload of 10 bytes: one typed character), so a cut one
+            // is told from a line by its first byte, which no line starts with.
+            if (rem[0] == sgtg2.MSG_MAGIC & 0xFF) {
+                if (rem.len < @sizeOf(sgtg2.MsgHeader)) break;
+                if (std.mem.readInt(u16, rem[0..2], .little) != sgtg2.MSG_MAGIC) {
+                    sub.close();
+                    return;
+                }
                 var hdr: sgtg2.MsgHeader = undefined;
                 @memcpy(std.mem.asBytes(&hdr), rem[0..@sizeOf(sgtg2.MsgHeader)]);
                 const total = @sizeOf(sgtg2.MsgHeader) + hdr.payload_len;
@@ -1594,7 +1622,13 @@ pub const Daemon = struct {
                 if (hdr.opcode == @intFromEnum(sgtg2.KajOp.phone_sub)) {
                     sub.client.onAck(hdr.req_id);
                 } else if (hdr.opcode == @intFromEnum(sgtg2.KajOp.phone_input)) {
-                    if (self.findPane(sub.pane_id)) |p| p.writeInput(payload);
+                    if (self.findPane(sub.pane_id)) |p| {
+                        if ((hdr.req_id & sgtg2.KAJ_INPUT_WITH_SEQ) == 0) {
+                            p.writeInput(payload);
+                        } else if (sgtg2.readPhoneInputSeq(payload)) |in| {
+                            sub.client.applyInput(p, in);
+                        } else |_| {}
+                    }
                 }
                 consumed += total;
             } else if (std.mem.indexOfScalar(u8, rem, '\n')) |nl| {
@@ -1995,14 +2029,7 @@ pub const Daemon = struct {
                     self.handlePhoneSubInput(sub);
                 }
             }
-            for (&self.phone_subs) |*sub| {
-                if (!sub.used) continue;
-                if (self.findPane(sub.pane_id)) |p| {
-                    self.pushPhoneSubFrame(sub, p, false);
-                } else {
-                    sub.close();
-                }
-            }
+            self.streamPhoneSubs();
 
             // 4. Control socket requests (SO_PEERCRED uid-verified, non-blocking)
             for (&self.ctl_clients, 0..) |*c, ci| {

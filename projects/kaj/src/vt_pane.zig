@@ -1700,6 +1700,31 @@ pub const Pane = struct {
         return false;
     }
 
+    /// What the phone is told besides the grid.
+    pub fn phoneState(self: *const Pane) phone.PaneState {
+        const alt = self.cur.alt_screen;
+        return .{
+            .app_kind = self.appKind(),
+            .alt_screen = alt,
+            .predict_echo_ok = !alt and pty.echoesLines(self.pty_master_fd),
+            .has_structured_val = self.last_value_edn != null,
+        };
+    }
+
+    /// The foreground program: what it reported over OSC 7577, else its process. skal's report
+    /// stands while the programs it starts run, so a reporter outside the foreground group
+    /// does not count.
+    fn appKind(self: *const Pane) sgtg2.AppKind {
+        const pgrp = pty.foregroundGroup(self.pty_master_fd);
+        if (pgrp == null or !pty.runsOutsideGroup(self.resume_rec.pid, pgrp.?)) {
+            const reported = phone.appKindOf(self.resume_rec.arg(0));
+            if (reported != .unknown) return reported;
+        }
+        var id: pty.ProcIdentity = .{};
+        id.read(pgrp orelse return .unknown);
+        return phone.appKindOfProcess(id.cmdline, id.comm);
+    }
+
     /// The tab's program, as spawned; empty argv when it was the default shell.
     pub fn spawnArgv0(self: *const Pane) []const u8 {
         const s = self.spawn_argv[0..self.spawn_argv_len];
