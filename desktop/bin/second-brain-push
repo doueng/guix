@@ -173,8 +173,11 @@
     (when-not (zero? exit)
       (die "second-brain-push:" (if (= 255 exit) "builder unreachable;" "the import failed on the builder;") kind "not stored"))))
 
+(def ^:private brain-cp
+  (delay (classpath/add-classpath (str root "/projects/second-brain/src"))))
+
 (defn brain-fn [sym]
-  (classpath/add-classpath (str root "/projects/second-brain/src"))
+  @brain-cp
   @(requiring-resolve sym))
 
 (defn need-key! []
@@ -187,7 +190,8 @@
         _ (need-key!)
         {:keys [items tags]} (get-api (str "api/pending-summaries?limit=" limit))
         summarize-item (brain-fn 'brain.summarize/summarize-item)
-        records (vec (keep #(summarize-item (brain-fn 'brain.summarize/ask-model) tags %) items))]
+        ask-model (brain-fn 'brain.summarize/ask-model)
+        records (vec (keep #(summarize-item ask-model tags %) items))]
     (cond
       (empty? items) (println "second-brain-push: nothing to summarize")
       (empty? records) (die "second-brain-push: none of" (count items) "items could be summarized")
