@@ -9,18 +9,27 @@ Two R2 buckets back `guix-builder` (`cax21`) at ~$0–$2/mo with $0 egress:
 
 ```sh
 cd infra/cloudflare/guix-substitutes
+npm install   # local cf + wrangler, needed to evaluate cloudflare.config.ts
 
-# 1. Create the two R2 buckets and automatic expiration rules
-wrangler r2 bucket create guix-substitutes
-wrangler r2 bucket create bazel-remote-cache
-wrangler r2 bucket lifecycle add guix-substitutes expire-45d --expire-days 45
-wrangler r2 bucket lifecycle add bazel-remote-cache expire-30d --expire-days 30
+# 1. Log in, then create the two R2 buckets and automatic expiration rules
+#    (maxAge is in seconds: 45d = 3888000, 30d = 2592000)
+npx cf auth login
+npx cf r2 buckets create --name guix-substitutes
+npx cf r2 buckets create --name bazel-remote-cache
+npx cf r2 buckets lifecycle replace guix-substitutes --rules '[{"id":"expire-45d","enabled":true,"conditions":{"prefix":""},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":3888000}}}]'
+npx cf r2 buckets lifecycle replace bazel-remote-cache --rules '[{"id":"expire-30d","enabled":true,"conditions":{"prefix":""},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":2592000}}}]'
 
-# 2. Generate a secret path token and deploy the read-only Worker
-SECRET=$(openssl rand -hex 32)
-printf '%s' "$SECRET" | wrangler secret put SUBSTITUTE_SECRET
-wrangler deploy
+# 2. Deploy the read-only Worker, then set a secret path token
+#    (openssl is not in PATH on Guix; use node)
+npx cf deploy
+SECRET=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')
+npx cf workers secrets update SUBSTITUTE_SECRET --worker guix-substitutes --type secret_text --text "$SECRET"
 ```
+
+The Worker config is `cloudflare.config.ts`; `package.json` lists `cf` and the
+`wrangler` build tool that `cf build`/`cf deploy` delegate to (`npx` installs
+them on first use; `node_modules/` is gitignored). Use `npx cf`, not `bunx`,
+which fails on Guix. Check rule JSON with `--dry-run` before applying.
 
 ## Wiring credentials (never committed)
 
