@@ -92,6 +92,29 @@
       (check "X on ws1 offers delete" (wait-for pane "Remove workspace ws1\\s*│"))
       (press pane "enter")
       (check "X removes ws1" (wait-for pane "ws1: forgot\\+deleted"))
+      ;; Monorepo projects/ subfolder picker via 'w'.
+      (fs/create-dirs (str repo "/projects/alpha"))
+      (fs/create-dirs (str repo "/projects/beta"))
+      (spit (str repo "/projects/alpha/a.txt") "alpha")
+      (sh! repo "jj" "commit" "-m" "alpha-only-change")
+      (spit (str repo "/projects/beta/b.txt") "beta")
+      (sh! repo "jj" "commit" "-m" "beta-only-change")
+      (press pane "w")
+      (check "w lists monorepo projects/ subfolders"
+             (and (wait-for pane "Project \\(monorepo\\)")
+                  (wait-for pane "projects/alpha")
+                  (wait-for pane "projects/beta")))
+      ;; Row 1 is guix (all), row 2 is projects/alpha.
+      (press pane "j" "enter")
+      (check "picking projects/alpha filters log to alpha changes"
+             (and (wait-for pane "alpha-only-change")
+                  (wait-gone pane "beta-only-change")))
+      (press pane "w")
+      (wait-for pane "guix \\(all\\)")
+      (press pane "enter")
+      (check "picking guix (all) resets revset to show both projects"
+             (and (wait-for pane "beta-only-change")
+                  (wait-for pane "alpha-only-change")))
       (press pane "q")
       (check "ws1's folder is gone and ws2's work stays" (and (not (fs/exists? (str tmp "/ws1"))) (fs/exists? (str tmp "/ws2/b"))))
       (check "jj keeps default and ws2"

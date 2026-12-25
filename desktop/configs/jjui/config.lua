@@ -1,19 +1,74 @@
 local function fail(err) flash({ text = tostring(err), error = true }) end
 
-local function show(dir)
+local function trim(s)
+  return s and (s:gsub("%s+$", "")) or ""
+end
+
+local function show(dir, rs)
   if not dir or dir == "" then return end
-  local ok, err = change_workspace(dir)
-  if not ok then return fail(err) end
+  local cur = trim(jj("--ignore-working-copy", "workspace", "root") or "")
+  if dir ~= cur then
+    local ok, err = change_workspace(dir)
+    if not ok then return fail(err) end
+  end
+  if rs and rs ~= "" then
+    revset.set(rs)
+  else
+    revset.reset()
+  end
   revisions.refresh()
 end
 
 local function go(spec)
   local out, err = jj("util", "exec", "--", "repos", "to", spec)
   if not out then return fail(err) end
-  show((out:gsub("%s+$", "")))
+  show(trim(out))
+end
+
+local function list_monorepo_projects(root)
+  if not root or root == "" then return nil end
+  local out = jj("util", "exec", "--", "ls", "-1", root .. "/projects")
+  if not out then return nil end
+  local names = {}
+  for _, l in ipairs(split_lines(out)) do
+    local n = trim(l)
+    if n ~= "" then table.insert(names, n) end
+  end
+  if #names == 0 then return nil end
+  table.sort(names)
+  return names
 end
 
 local function pick()
+  local cur = trim(jj("--ignore-working-copy", "workspace", "root") or "")
+  local mono_root = cur
+  local subs = list_monorepo_projects(mono_root)
+  if not subs and os and os.getenv then
+    local home = os.getenv("HOME")
+    if home and home ~= "" then
+      mono_root = home .. "/guix"
+      subs = list_monorepo_projects(mono_root)
+    end
+  end
+  if subs then
+    local labels, targets = {}, {}
+    local function add(label, target)
+      -- jjui choose(ordered=true) only numbers rows 1-9.
+      if #labels >= 9 then label = "   " .. label end
+      table.insert(labels, label)
+      targets[label] = target
+    end
+    add("guix (all)", { dir = mono_root, revset = nil })
+    for _, name in ipairs(subs) do
+      add("projects/" .. name, { dir = mono_root, revset = 'present(@) | files("projects/' .. name .. '")' })
+    end
+    local choice = choose({ options = labels, title = "Project (monorepo)", ordered = true })
+    if choice and targets[choice] then
+      show(targets[choice].dir, targets[choice].revset)
+    end
+    return
+  end
+
   local out, err = jj("util", "exec", "--", "repos", "ls", "--tsv")
   if not out then return fail(err) end
   local labels, dirs, title = {}, {}, "Repo"
