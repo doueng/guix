@@ -8,7 +8,9 @@
   and --watchfs state across all threads.
 
   Handles the four runner-pool invariants:
-  1. Forces a jj snapshot in the Worker workspace before reading @'s commit_id.
+  1. Forces a jj snapshot in the Worker workspace before reading @'s commit_id,
+     once it holds the slot: a commit read before the wait may be rewritten by
+     then, and `jj new` on the old version brings it back as a divergent change.
   2. Holds an OS flock per slot across BOTH `jj new <commit_id>` and `bazel`.
   3. Uses sticky slot affinity per Worker workspace to avoid checkout thrashing.
   4. Rewrites runner workspace paths back to the Worker workspace path in output."
@@ -124,9 +126,12 @@
       (throw (ex-info (str "jj " (str/join " " args) ": " (str/trim err)) {:error :jj :exit exit})))))
 
 (defn snapshot-worker!
-  "Force a jj snapshot of WORKER-DIR and return its exact @ commit_id."
+  "Force a jj snapshot of WORKER-DIR and return the commit_id with its tree: @,
+  or its parent when @ is empty. jj drops an empty working copy its workspace
+  leaves only while nothing is on top of it, so a runner there would leak it."
   [worker-dir]
-  (let [cid (jj-out worker-dir "log" "--no-graph" "-r" "@" "-T" "commit_id")]
+  (let [cid (jj-out worker-dir "log" "--no-graph" "-r" "@" "-T"
+                    "if(empty && parents.len() == 1, parents.map(|p| p.commit_id()).join(''), commit_id)")]
     (when (str/blank? cid)
       (throw (ex-info (str "bazel-runner: empty commit_id in " worker-dir) {:error :jj})))
     cid))
@@ -139,12 +144,15 @@
   points at an empty working copy on top of COMMIT-ID."
   [repo-root ws-name runner-dir commit-id]
   (if (fs/exists? (fs/path runner-dir ".jj"))
-    (let [{:keys [exit err]} (jj-shell runner-dir "new" commit-id)]
+    (let [left (jj-out runner-dir "--ignore-working-copy" "log" "--no-graph" "-r" "@" "-T" "change_id")
+          {:keys [exit err]} (jj-shell runner-dir "new" commit-id)]
       (when-not (zero? exit)
         (if (stale-wc-error? err)
           (do (jj-out runner-dir "workspace" "update-stale")
               (jj-out runner-dir "new" commit-id))
-          (throw (ex-info (str "jj new " commit-id ": " (str/trim err)) {:error :jj})))))
+          (throw (ex-info (str "jj new " commit-id ": " (str/trim err)) {:error :jj}))))
+      ;; jj keeps a working copy with changes, such as a MODULE.bazel.lock Bazel updated, and nobody wants that one.
+      (jj-shell runner-dir "--ignore-working-copy" "abandon" "-r" (str "change_id(" left ") ~ working_copies()")))
     (do
       (fs/create-dirs (fs/parent runner-dir))
       ;; Forget any stale jj registration with the same name if its directory was deleted.
@@ -199,7 +207,7 @@
           (recur))))))
 
 (defn run-in-pool!
-  "Snapshot WORKER-DIR, acquire a sticky runner slot under flock, switch the
+  "Acquire a sticky runner slot under flock, snapshot WORKER-DIR, switch the
   slot's jj workspace to the snapshotted commit_id, run BAZEL-BIN with
   BAZEL-ARGS while rewriting output paths back to WORKER-DIR, and return the
   process exit code."
@@ -217,14 +225,10 @@
     (if bypass?
       (:exit (apply p/shell {:dir worker-dir :continue true :out :inherit :err :inherit}
                     bazel-bin bazel-args))
-      ;; 1. Force jj snapshot in worker workspace BEFORE acquiring a slot.
-      (let [commit-id (snapshot-worker! worker-dir)
-            slug (repo-slug repo-root)
-            slot (acquire-slot! pool-dir slug worker-dir num-slots)]
+      (let [slot (acquire-slot! pool-dir (repo-slug repo-root) worker-dir num-slots)]
         (try
-          ;; 2. Under the slot's flock, switch runner workspace to exact commit_id.
-          (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) commit-id)
-          ;; 3. Run bazel inside the fixed-path runner workspace with path rewriting.
+          (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) (snapshot-worker! worker-dir))
+          ;; Run bazel inside the fixed-path runner workspace with path rewriting.
           (let [proc (apply p/process {:dir (:dir slot) :in :inherit}
                             bazel-bin bazel-args)
                 out-f (pump-rewritten! (:out proc) System/out (:dir slot) worker-dir)

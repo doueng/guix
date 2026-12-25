@@ -16,8 +16,12 @@
 (defn varv-ws-dirs [& [env]]
   (vec (for [d (data-dirs env) app ["varv" "bbh"]] (str d "/" app "/super/workspaces"))))
 
-(defn- train-dirs [env]
-  (for [d (data-dirs env) app ["varv" "bbh"]] (str d "/" app "/super/train")))
+(defn- pool-dirs
+  "[dir why] of the workspaces varv reuses, so an idle one is still wanted."
+  [env]
+  (for [d (data-dirs env) app ["varv" "bbh"]
+        [sub why] [["train" "varv's merge train"] ["bazel-runners" "a Bazel runner slot"]]]
+    [(str d "/" app "/super/" sub) why]))
 
 (defn jj! [env dir & args]
   (apply proc/sh {:dir (str dir) :env (env-map env) :continue true} "jj" "--no-pager" "--color=never" args))
@@ -78,14 +82,14 @@
         base (str (fs/file-name p))
         varv-dir (some #(under? p (canon %)) (varv-ws-dirs env))
         thread (re-find #"^T\d+" base)
-        worker (when live (get-in live [:workers thread]))]
+        worker (when live (get-in live [:workers thread]))
+        pool (when (fs/directory? p) (some (fn [[d why]] (when (under? p (canon d)) why)) (pool-dirs env)))]
     (cond (= "default" name) ["default workspace" nil]
           (= p main) ["main checkout" nil]
           (= p here) ["the workspace you are in" nil]
           (and (agy-workspace? (assoc ws :repo main)) (agy-active? modified now))
           [(str "agy's, active " (subs (str modified) 0 10)) nil]
-          ;; varv reuses it for every landing, so an idle one is still wanted.
-          (and (fs/directory? p) (some #(under? p (canon %)) (train-dirs env))) ["varv's merge train" nil]
+          pool [pool nil]
           (and (nil? live) (or varv-dir (re-find #"^T\d+-\d+" base))) ["varv super did not answer" nil]
           worker [(str "live Worker " worker) worker]
           (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))

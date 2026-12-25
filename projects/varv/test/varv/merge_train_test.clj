@@ -223,6 +223,49 @@
         (fs/delete-tree (ws/warm-cache-dir repo))
         (fs/delete-tree tmp)))))
 
+(defn- killed-landing!
+  "Land WORKSPACE from a hub process of its own that dies while its merge check runs, as a restart of varv-super does."
+  [{:keys [super-dir repo workspace thread tmp]}]
+  (let [started (str (fs/path tmp (str "started-" (random-uuid))))
+        hub (p/process {:out :string :err :string}
+                       "snabb" "-cp" (str (fs/path hermetic/varv-dir "src")) "-e"
+                       (str "(require 'varv.super.merge-train) (varv.super.merge-train/enqueue-and-land! "
+                            (pr-str {:super-dir super-dir :repo repo :workspace workspace :landed [] :thread thread :coalesce-ms 0
+                                     :merge-check (str "echo $$ > " started ".tmp; mv " started ".tmp " started "; exec sleep 300")}) ")"))]
+    (is (some true? (repeatedly 15 #(hermetic/wait-for (fn [] (fs/exists? started))))) "the merge check started")
+    (p/shell "kill" "-9" (str (.pid ^Process (:proc hub))) (str/trim (slurp started)))
+    @hub))
+
+(deftest ^:prop property-a-hub-killed-while-it-checks-leaves-no-copies-once-the-train-runs-again
+  (props/check
+   "merge train restart" 3
+   (prop/for-all [stack (gen/choose 1 3) kills (gen/choose 1 2)]
+     (let [tmp (str (fs/create-temp-dir {:prefix "mt-killed"}))
+           repo (str (fs/path tmp "repo"))
+           super-dir (str (fs/path tmp "super"))]
+       (try
+         (fs/create-dirs repo)
+         (jj! repo "git" "init")
+         (spit (str (fs/path repo "base.txt")) "base\n")
+         (jj! repo "commit" "-m" "init")
+         (jj! repo "bookmark" "create" "main" "-r" "@-")
+         (let [workspace (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "killed"})
+               landing {:super-dir super-dir :repo repo :workspace workspace :thread "T1" :tmp tmp}
+               names (mapv #(str "[T1] step " %) (range stack))]
+           (doseq [n names]
+             (spit (str (fs/path workspace (str (last n) ".txt"))) n)
+             (jj! workspace "commit" "-m" n))
+           (dotimes [_ kills] (killed-landing! landing))
+           (props/reached! :copies-left-behind (= 2 (get (all-described-commits repo) (first names))))
+           (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace workspace :landed [] :thread "T1"
+                                  :merge-check "true" :coalesce-ms 0})
+           (= (zipmap names (repeat 1))
+              (select-keys (all-described-commits repo) names)))
+         (finally
+           (fs/delete-tree (ws/warm-cache-dir repo))
+           (fs/delete-tree tmp)))))
+   :reach #{:copies-left-behind}))
+
 (deftest merge-train-recertifies-when-trunk-moves-and-recovers-stale-train-workspace
   (let [tmp (str (fs/create-temp-dir {:prefix "mt-trunk-move"}))
         repo (str (fs/path tmp "repo"))

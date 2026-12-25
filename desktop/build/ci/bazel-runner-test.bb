@@ -8,14 +8,20 @@
 ;;      - OS flock serialization across 2 slots covering both `jj new` and bazel
 ;;      - sticky affinity + fallback to secondary slot when preferred is locked
 ;;      - stdout/stderr path rewriting back to the Worker workspace
+;;   3. Property test over real jj repositories: whatever Workers and Bazel do,
+;;      the pool leaves no commit behind, also when a run waits for its slot
 (ns bazel-runner-test
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is run-tests testing]]))
+            [clojure.test :refer [deftest is run-tests testing]]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]))
 
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
+(def repo-dir repo)
 (classpath/add-classpath (str repo "/desktop/lib"))
 (require '[bazel-runner :as br])
 
@@ -107,6 +113,111 @@
               (br/release-slot! held)))))
       (finally
         (fs/delete-tree tmp)))))
+
+(defn- jj! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir dir :out :string :err :string :continue true} "jj" args)]
+    (when-not (zero? exit) (throw (ex-info (str "jj failed: " err out) {:args args})))
+    (str/trim out)))
+
+(defn- script! [path & lines]
+  (spit path (str/join "\n" (cons "#!/bin/sh" lines)))
+  (fs/set-posix-file-permissions path "rwxr-xr-x")
+  path)
+
+(defn- with-repo
+  "Call F with a fresh repository on main, Worker workspaces :a and :b on it, and an empty pool dir."
+  [f]
+  (let [tmp (str (fs/create-temp-dir {:prefix "bazel-runner-leak"}))
+        at #(str (fs/path tmp %))]
+    (try
+      (fs/create-dirs (at "repo"))
+      (jj! (at "repo") "git" "init")
+      (spit (at "repo/MODULE.bazel") "module(name = \"t\")\n")
+      (spit (at "repo/val.txt") "0\n")
+      (jj! (at "repo") "commit" "-m" "init")
+      (jj! (at "repo") "bookmark" "create" "main" "-r" "@-")
+      (doseq [w ["a" "b"]] (jj! (at "repo") "workspace" "add" "--name" w "-r" "main" (at w)))
+      (f {:tmp tmp :at at :repo (at "repo") :pool (at "pool")})
+      (finally (fs/delete-tree tmp)))))
+
+(defn- leaked
+  "Commits nobody owns: a Worker describes what it keeps, so an undescribed
+  commit is some workspace's working copy, and no change has two versions."
+  [repo]
+  (jj! repo "--ignore-working-copy" "log" "--no-graph"
+       "-r" "(description(exact:'') ~ root() ~ working_copies()) | divergent()"
+       "-T" "change_id.shortest(8) ++ if(empty, ' empty') ++ if(divergent, ' divergent') ++ '\n'"))
+
+(def ^:private gen-steps
+  "Steps of two Workers sharing the pool. :park moves a clean workspace back to
+  main, as the merge train does between landings, and each case ends by running
+  from a parked workspace that then moves on, the state a leak needs."
+  (let [who (gen/elements ["a" "b"])
+        step (gen/tuple (gen/elements [:edit :commit :park :run :run :run-writes]) who)]
+    (gen/let [steps (gen/vector step 0 8) w who]
+      (into steps [[:edit w] [:run w] [:commit w] [:park w] [:run-writes w] [:park w] [:run w]]))))
+
+(deftest property-the-pool-leaves-no-commit-behind
+  (let [reached (atom #{})
+        run-case
+        (fn [steps]
+          (with-repo
+            (fn [{:keys [at repo pool]}]
+              (let [reads (script! (at "reads") (str "cat val.txt > " (at "seen")))
+                    ;; Bazel rewrites MODULE.bazel.lock the same way: a tracked file in the runner's tree.
+                    writes (script! (at "writes") (str "cat val.txt > " (at "seen")) "echo locked >> MODULE.bazel")
+                    n (atom 0)
+                    dirty? #(not= "true" (jj! (at %) "log" "--no-graph" "-r" "@" "-T" "empty"))]
+                (every?
+                 (fn [[op w]]
+                   (let [val (at (str w "/val.txt"))
+                         ran (case op
+                               :edit (do (spit val (str (swap! n inc) "\n")) true)
+                               :commit (do (when (dirty? w) (jj! (at w) "commit" "-m" (str "work " (swap! n inc)))) true)
+                               :park (do (when-not (dirty? w) (jj! (at w) "new" "main")) true)
+                               (do (swap! reached conj op (if (dirty? w) :on-edits :on-empty-copy))
+                                   (br/run-in-pool! {:worker-dir (at w) :pool-dir pool :bazel-args ["test" "//..."]
+                                                     :bazel-bin (if (= op :run) reads writes)})
+                                   (= (slurp val) (slurp (at "seen")))))]
+                     (and ran (str/blank? (leaked repo)))))
+                 steps)))))
+        res (tc/quick-check 40 (prop/for-all [steps gen-steps] (run-case steps))
+                            :seed (or (some-> (System/getenv "BAZEL_RUNNER_SEED") parse-long) (System/currentTimeMillis)))]
+    (is (:pass? res) (str "seed " (:seed res) " shrunk to " (pr-str (get-in res [:shrunk :smallest]))))
+    (is (= #{:run :run-writes :on-edits :on-empty-copy} @reached))))
+
+(defn- wait-for [what pred]
+  (let [deadline (+ (System/currentTimeMillis) 60000)]
+    (loop []
+      (cond (pred) true
+            (> (System/currentTimeMillis) deadline) (throw (ex-info (str "timed out waiting for " what) {}))
+            :else (do (p/shell "sleep" "0.05") (recur))))))
+
+(deftest a-run-that-waited-for-its-slot-uses-the-workers-latest-commit
+  (with-repo
+    (fn [{:keys [at repo pool]}]
+      (let [holds (script! (at "holds") (str "touch " (at "held")) (str "while [ ! -e " (at "go") " ]; do sleep 0.05; done"))
+            reads (script! (at "reads") (str "cat val.txt > " (at "seen")))
+            run (fn [w bazel]
+                  (p/process {:dir (at w) :out :string :err :string
+                              :extra-env {"BAZEL" bazel "BAZEL_RUNNER_DIR" pool}}
+                             "snabb" (str repo-dir "/desktop/bin/bazel-runner") "--slots" "1" "test" "//..."))
+            holder (run "a" holds)
+            _ (wait-for "the holder" #(fs/exists? (at "held")))
+            _ (spit (at "b/val.txt") "before\n")
+            waiter (run "b" reads)
+            lock (str (first (fs/glob pool "*.lock")))
+            inode (str/trim (:out (p/shell {:out :string} "stat" "-c" "%i" lock)))]
+        (wait-for "the second run to queue"
+                  #(some (fn [l] (and (str/includes? l "->") (str/includes? l (str ":" inode " "))))
+                         (str/split-lines (slurp "/proc/locks"))))
+        (spit (at "b/val.txt") "after\n")
+        (jj! (at "b") "status")
+        (spit (at "go") "")
+        (is (zero? (:exit @holder)) (:err @holder))
+        (is (zero? (:exit @waiter)) (:err @waiter))
+        (is (= "after\n" (slurp (at "seen"))))
+        (is (= "" (leaked repo)))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

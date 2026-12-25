@@ -93,6 +93,25 @@
          (ws/seed-caches! repo ws-path)))
      ws-path)))
 
+(defn- copies-file
+  "Where TRAIN-WS lists the change ids of its copies of Workers' commits. On
+  disk, since a hub restarted during a merge check runs no `finally`, and the
+  copies would stay in the person's log for good."
+  [train-ws]
+  (str (fs/path train-ws ".jj" "train-copies")))
+
+(defn- abandon-copies!
+  "Move TRAIN-WS to TIP and abandon the copies it lists. The list stays when that fails, so the next run tries again."
+  [repo train-ws tip]
+  (let [file (copies-file train-ws)]
+    (when (fs/exists? file)
+      (try (train-new! train-ws tip) (catch Exception _ nil))
+      (try
+        (ws/jj-out repo "--ignore-working-copy" "abandon" "-r"
+                   (str/join " | " (map #(str "change_id(" % ")") (str/split-lines (slurp file)))))
+        (fs/delete file)
+        (catch Exception _ nil)))))
+
 (defn- run-check [train-ws wrapped]
   (let [{:keys [exit out err]} (p/shell {:dir train-ws :out :string :err :string :continue true}
                                         "bash" "-c" wrapped)]
@@ -280,14 +299,8 @@
         todo (todo-now)
         tip (tip-now)
         train-ws (ensure-train-workspace! super-dir repo lane tip)
-        created-dups (atom [])
-        abandon-dups! (fn []
-                        (let [dups @created-dups]
-                          (when (seq dups)
-                            (reset! created-dups [])
-                            (try (train-new! train-ws tip) (catch Exception _ nil))
-                            (try (apply ws/jj-out repo "--ignore-working-copy" "abandon" dups)
-                                 (catch Exception _ nil)))))]
+        abandon-dups! #(abandon-copies! repo train-ws tip)]
+    (abandon-dups!)
     (try
       ;; Duplicate each Worker's commits sequentially onto cur-tip so failed batches
       ;; never corrupt Worker workspaces or trunk, and ALL created dups are tracked
@@ -301,7 +314,7 @@
                     (let [{:keys [exit out err]} (ws/jj-shell workspace "duplicate" mine "--onto" cur-tip)
                           dups (mapv second (re-seq #"(?m)^Duplicated \S+ as (\S+)" (str err)))]
                       (when (seq dups)
-                        (swap! created-dups into dups))
+                        (spit (copies-file train-ws) (str (str/join "\n" dups) "\n") :append true))
                       (cond
                         (not (zero? exit))
                         {:conflicts {:item it :onto cur-tip :revs [(str/trim (str out err))]}}
