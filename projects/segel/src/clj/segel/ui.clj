@@ -569,7 +569,8 @@
                             (button act-vis-idx
                                     (merge glass
                                            {:kind :box
-                                            :bg (hex-alpha (color :current) (alpha :card))
+                                            ;; :current itself glares as a disc on the bare wallpaper.
+                                            :bg (hex-alpha (mix (color :current) (color :text-faint) 0.35) (alpha :card))
                                             :anim-id 9001})))
                 divider (when show-sep?
                           {:kind :box
