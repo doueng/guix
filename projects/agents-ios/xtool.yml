@@ -1,0 +1,9 @@
+version: 1
+bundleID: dev.engstrand.agents
+product: AgentsApp
+infoPath: Sources/AgentsApp/Resources/Info.plist
+resources:
+  - Sources/AgentsApp/Resources/Fonts/JetBrainsMono-Regular.ttf
+  - Sources/AgentsApp/Resources/Fonts/JetBrainsMono-Bold.ttf
+  - Sources/AgentsApp/Resources/Fonts/JetBrainsMono-Italic.ttf
+  - Sources/AgentsApp/Resources/Fonts/JetBrainsMono-BoldItalic.ttf

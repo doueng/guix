@@ -1,0 +1,9 @@
+.build/
+.cache/
+.local/
+.swiftpm/
+.typecheck/
+xtool/
+*.ipa
+__pycache__/
+Sources/CSQLite/vendor/

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>Agents</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Face ID unlocks the key that signs a privileged command on your laptop.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Agents talks to your laptop over Tailscale or the local network.</string>
+    <key>UIAppFonts</key>
+    <array>
+        <string>JetBrainsMono-Regular.ttf</string>
+        <string>JetBrainsMono-Bold.ttf</string>
+        <string>JetBrainsMono-Italic.ttf</string>
+        <string>JetBrainsMono-BoldItalic.ttf</string>
+    </array>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key>
+        <false/>
+    </dict>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+    </array>
+</dict>
+</plist>

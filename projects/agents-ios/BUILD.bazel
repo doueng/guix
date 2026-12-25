@@ -1,0 +1,41 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Bazel cannot build the app: that needs Apple's iOS SDK (README.md). The test checks what Linux
+# can, and runs the Swift tests when swift is on PATH.
+write_file(
+    name = "check_sh",
+    out = "check.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "export PYTHONDONTWRITEBYTECODE=1 ZIG_GLOBAL_CACHE_DIR=\"$TEST_TMPDIR/zig\"",
+        "export CXX='{} c++'".format(GUIX_PATHS["zig"]),
+        "exec {} projects/agents-ios/tools/check_contract.py".format(GUIX_PATHS["python3"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "contract_test",
+    size = "small",
+    srcs = [":check_sh"],
+    data = [
+        "Package.swift",
+        "xtool.yml",
+    ] + glob(
+        [
+            "Sources/**",
+            "Tests/**",
+            "docs/**",
+            "tools/**",
+        ],
+        exclude = [
+            "Sources/CSQLite/vendor/**",
+            "**/__pycache__/**",
+        ],
+    ),
+)
