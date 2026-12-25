@@ -368,8 +368,11 @@
   "createDirectory" (fn [p & attrs] (with-perms (create-directory p) attrs))
   "createDirectories" (fn [p & attrs] (with-perms (create-directories p) attrs))
   "createTempFile" (fn [& args]
-                       (let [[dir prefix suffix] (if (string? (first args)) (cons nil args) args)]
-                         (.toPath (snabb.host/make-temp-file* (or prefix "") (or suffix ".tmp") dir))))
+                       (let [[dir prefix suffix & attrs] (if (string? (first args)) (cons nil args) args)
+                             p (.toPath (snabb.host/make-temp-file* (or prefix "") (or suffix ".tmp") dir))]
+                         ;; Java creates temp files 0600 unless attributes say otherwise.
+                         (snabb.impl/file-chmod* (abs p) 0600)
+                         (with-perms p attrs)))
   "createTempDirectory" (fn [& args]
                             (let [[dir prefix] (if (or (string? (first args)) (nil? (first args))) [nil (first args)] args)
                                   base (if dir (pstr dir) (or (System/getProperty "java.io.tmpdir") "/tmp"))]

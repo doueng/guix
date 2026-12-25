@@ -58,7 +58,7 @@
   [{:keys [state-dir] :as cfg} file data]
   (fs/create-dirs state-dir {:posix-file-permissions "rwx------"})
   (let [tmp (fs/create-file (state-file cfg (str file "." (random-uuid)))
-                            ;; Not create-temp-file: snabb's ignores the permissions.
+                            ;; Not create-temp-file until the deployed snabb has the 0600 fix.
                             {:posix-file-permissions "rw-------"})]
     (spit (str tmp) (json/generate-string data))
     (fs/move tmp (state-file cfg file) {:replace-existing true :atomic-move true})))

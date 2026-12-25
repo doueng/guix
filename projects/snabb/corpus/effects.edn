@@ -198,6 +198,11 @@
   :tags #{:fs},
   :program
   "(require '[babashka.fs :as fs]) (fs/create-file \"q\" {:posix-file-permissions \"rw-------\"}) (fs/create-dirs \"dd\" {:posix-file-permissions \"rwx------\"}) [(fs/posix->str (fs/posix-file-permissions \"q\")) (fs/posix->str (fs/posix-file-permissions \"dd\"))]"}
+ {:id :effects-fs-perms-temp-file,
+  :layer :effects,
+  :tags #{:fs},
+  :program
+  "(require '[babashka.fs :as fs]) (let [m #(fs/posix->str (fs/posix-file-permissions %))] [(m (fs/create-temp-file)) (m (fs/create-temp-file {:posix-file-permissions \"rw-r-----\"})) (m (fs/create-temp-file {:dir (fs/create-temp-dir) :prefix \"p\" :posix-file-permissions \"rw-------\"}))])"}
  {:id :effects-fs-executable,
   :layer :effects,
   :tags #{:fs},
