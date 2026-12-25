@@ -16,7 +16,7 @@
 
 (defn- fake-varv-host [log]
   (let [n (atom 0)]
-    (fn [command args]
+    (fn [command args & _]
       (when-not (#{:sections :cursor :wait :events} command)
         (swap! log conj [command args]))
       (case command

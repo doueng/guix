@@ -23,11 +23,11 @@
 
 (defn open
   "Opens or creates the database at PATH (nil for memory) in WAL mode with
-  synchronous=full, migrating to the current schema version. Returns the
-  connection."
-  [path]
+  synchronous=full, migrating to the current schema version. SQLITE-OPTS go to
+  utkik.sqlite/open. Returns the connection."
+  [path & [sqlite-opts]]
   (when path (fs/create-dirs (fs/parent (fs/absolutize path))))
-  (let [db (sq/open path)]
+  (let [db (sq/open path sqlite-opts)]
     (doseq [pragma ["pragma journal_mode=wal" "pragma synchronous=full"]]
       (sq/query db pragma))
     (let [ver (long (:user_version (first (sq/query db "pragma user_version"))))]
@@ -108,10 +108,12 @@
   against STATE in one transaction under command ID. If ID ran before,
   returns its stored result and writes nothing. Any :outbound decisions are
   inserted into the outbox table in the same transaction. Returns
-  {:state :result :events :repeat? :outbox ...}. A refusal rolls back and
-  rethrows."
-  [db state id now-iso decide]
+  {:state :result :events :repeat? :outbox ...}. SETTLE (fn [db]) writes more
+  in the same transaction, also for an ID that ran before. A refusal rolls
+  back and rethrows."
+  [db state id now-iso decide & [settle]]
   (sq/with-transaction db
+    (when settle (settle db))
     (if-let [row (first (sq/query db ["select result from commands where id = ?" id]))]
       {:state state :result (edn/read-string (:result row)) :events [] :outbox [] :repeat? true}
       (let [{:keys [events result outbound] :as answer} (decide state)

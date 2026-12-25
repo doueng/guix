@@ -117,7 +117,7 @@
 (defn- varv-call
   "varv super's wire on the twin of RUN."
   [{:keys [twin model] :as run}]
-  (fn [command {:keys [thread id title]}]
+  (fn [command {:keys [thread id title]} & _]
     (let [workers (filter #(= :varv (:source (val %))) (:sessions @twin))]
       (case command
         :sections {:ok {:sections [{:section :quiet :threads (mapv varv-row (sort workers))}] :backlog []}}

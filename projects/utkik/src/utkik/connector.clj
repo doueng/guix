@@ -12,7 +12,10 @@
     :stop       (fn [handle]) stops it
 
   A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:archive|:open
-  :thread id :card card :text str :draft map :jump map}. It reaches a
+  :thread id :card card :text str :draft map :jump map :request-id str}. A
+  decision whose outcome utkik does not know, after a crash or a timeout, is
+  dispatched again with the same :request-id, by which a source can tell that
+  it carried it out before. It reaches a
   connector only after utkik.core validated it and the store committed it.
   :dispatch and :new-thread return inbound commands, such as
   {:command :resolve-card! :args {...}}, which the daemon runs. ctx is

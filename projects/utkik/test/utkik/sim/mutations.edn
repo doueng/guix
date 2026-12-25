@@ -1,0 +1,33 @@
+;; Bugs planted one at a time in utkik's own source by utkik.sim-mutations-test, which
+;; requires the simulation to report each as :caught-as. Each [from to] of
+;; :edits must find its text once in :file.
+[{:name "wal-synchronous-normal" :file "utkik/store.clj"
+  :edits [["pragma synchronous=full\"]"
+           "pragma synchronous=normal\"]"]]
+  :caught-as #{:lost-commit}}
+ {:name "commit-without-transaction" :file "utkik/store.clj"
+  :edits [["(sq/with-transaction db\n    (when settle"
+           "(do\n    (when settle"]]
+  :caught-as #{:torn-commit}}
+ {:name "command-id-not-remembered" :file "utkik/store.clj"
+  ;; The lookup and the primary keys of both tables each keep an id from running twice.
+  :edits [["from commands where id = ?\"" "from commands where id = ? and 0\""]
+          ["insert into commands" "insert or replace into commands"]
+          ["insert into outbox" "insert or replace into outbox"]]
+  :caught-as #{:command-ran-twice}}
+ {:name "outbox-newest-first" :file "utkik/store.clj"
+  :edits [["next_at <= ? order by seq, id"
+           "next_at <= ? order by seq desc, id"]]
+  :caught-as #{:out-of-order}}
+ {:name "request-id-not-sent" :file "utkik/conn/varv.clj"
+  :edits [["(ok! command (call command args id))"
+           "(ok! command (call command args))"]]
+  :caught-as #{:carried-out-twice}}
+ {:name "done-before-its-reply" :file "utkik/server.clj"
+  :edits [["(run-commands! ctx (str id \"/reply\") (constantly cmds) done)"
+           "(do (locking (:lock ctx) (done (:db ctx))) (run-commands! ctx (str id \"/reply\") (constantly cmds)))"]]
+  :caught-as #{:reply-lost}}
+ {:name "disk-error-blamed-on-the-row" :file "utkik/server.clj"
+  :edits [["(contains? (ex-data e) :sql)"
+           "(do e false)"]]
+  :caught-as #{:reply-lost :failure-untold}}]

@@ -100,75 +100,112 @@
   [ctx {:keys [action assignment]}]
   (and (= :assign action) (model/assignment-superseded? @(:state ctx) assignment)))
 
+(defn- storage-error?
+  "Whether E is SQLite failing, so nothing is known against the row at hand."
+  [e]
+  (contains? (ex-data e) :sql))
+
+(defn- settle-failure!
+  "Records in one commit that row ROW failed with E, for a retry or for good,
+  and the trouble it is in. Returns :retried or :dead."
+  [ctx {:keys [id thread payload attempts]} e]
+  (let [now (now-ms ctx)
+        attempts (inc (long attempts))
+        retry? (and (transient-error? e) (< attempts (long (or (:outbox-max-attempts ctx) 5))))
+        mark (fn [db] (if retry?
+                        (store/mark-outbox-retry! db id attempts (+ now (outbox-backoff-ms ctx attempts)) (ex-message e) (model/iso now))
+                        (store/mark-outbox-dead! db id attempts (ex-message e) (model/iso now))))]
+    (binding [*out* *err*]
+      (println "utkik: dispatching" (:action payload) "on" thread "failed:" (ex-message e)))
+    ;; A ticket's executor thread clears its own trouble, so the owner is told on the ticket.
+    (if (superseded-assign? ctx payload)
+      (locking (:lock ctx) (mark (:db ctx)))
+      (try (run-commands! ctx (str id "/failed-" attempts)
+                          (constantly [{:command :upsert-thread!
+                                        :args {:id (if-let [t (:ticket payload)] (str "ticket:" t) thread)
+                                               :trouble (str (name (:action payload)) " failed: " (ex-message e))}}])
+                          mark)
+           (catch Exception e
+             (when (storage-error? e) (throw e))
+             (locking (:lock ctx) (mark (:db ctx))))))
+    (if retry? :retried :dead)))
+
+(defn- deliver-row!
+  "Carries ROW out and settles it: its reply and its :done are one commit, so a
+  crash leaves the row due with nothing of the reply. The next attempt sends
+  the same :request-id. Returns :done, :retried or :dead. A storage failure is
+  thrown and leaves the row due, and what the connector answered is kept in
+  :delivered so that this process settles it later without sending again."
+  [ctx {:keys [id source payload] :as row}]
+  (let [done (fn [db] (store/mark-outbox-done! db id (model/iso (now-ms ctx))))
+        sent? (contains? @(:delivered ctx) id)]
+    (if (and (not sent?) (or (not (:dispatch (connector/connector source))) (withdrawn-assign? ctx payload)))
+      (do (locking (:lock ctx) (done (:db ctx))) :done)
+      (let [error (when-not sent?
+                    (try (let [cmds (connector/dispatch! source (:conn-ctx ctx) (assoc payload :request-id id))]
+                           (swap! (:delivered ctx) assoc id cmds)
+                           nil)
+                         (catch Exception e e)))
+            error (or error
+                      (try (if-let [cmds (seq (get @(:delivered ctx) id))]
+                             (run-commands! ctx (str id "/reply") (constantly cmds) done)
+                             (locking (:lock ctx) (done (:db ctx))))
+                           nil
+                           (catch Exception e
+                             (when (storage-error? e) (throw e))
+                             e)))
+            outcome (if error (settle-failure! ctx row error) :done)]
+        (swap! (:delivered ctx) dissoc id)
+        outcome))))
+
 (defn- drain-pass!
   "Delivers the outbox rows due now, counting into atom STATS."
   [ctx stats]
-  (let [now (now-ms ctx)
-        rows (locking (:lock ctx) (store/due-outbox (:db ctx) now 64))
+  (let [rows (locking (:lock ctx) (store/due-outbox (:db ctx) (now-ms ctx) 64))
         rows (filter #(or (nil? (:enabled ctx)) (contains? (:enabled ctx) (:source %))) rows)
         ;; A reply that drained here would deliver the rest of ROWS, and then this pass would again.
         reply-ctx (assoc ctx :drain-on-commit false)]
-    (doseq [{:keys [id thread source payload attempts]} rows]
-      (let [now (now-ms ctx)
-            now-iso (model/iso now)
-            conn (connector/connector source)]
-        (if (or (not (:dispatch conn)) (withdrawn-assign? ctx payload))
-          (do (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
-              (swap! stats update :done inc))
-          (try
-            (let [cmds (connector/dispatch! source (:conn-ctx ctx) payload)]
-              (locking (:lock ctx) (store/mark-outbox-done! (:db ctx) id now-iso))
-              (swap! stats update :done inc)
-              (when (seq cmds) (run-commands! reply-ctx (str id "/reply") (constantly cmds))))
-            (catch Exception e
-              (let [attempts' (inc (long attempts))
-                    max-attempts (long (or (:outbox-max-attempts ctx) 5))
-                    retry? (and (transient-error? e) (< attempts' max-attempts))]
-                (binding [*out* *err*]
-                  (println "utkik: dispatching" (:action payload) "on" thread "failed:" (ex-message e)))
-                (if retry?
-                  (do (locking (:lock ctx)
-                        (store/mark-outbox-retry! (:db ctx) id attempts' (+ now (outbox-backoff-ms ctx attempts')) (ex-message e) now-iso))
-                      (swap! stats update :retried inc))
-                  (do (locking (:lock ctx)
-                        (store/mark-outbox-dead! (:db ctx) id attempts' (ex-message e) now-iso))
-                      (swap! stats update :dead inc)))
-                ;; A ticket's executor thread clears its own trouble, so the owner is told on the ticket.
-                (when-not (superseded-assign? ctx payload)
-                  (try (run-commands! reply-ctx (str id "/failed-" attempts')
-                                      (constantly [{:command :upsert-thread!
-                                                    :args {:id (if-let [t (:ticket payload)] (str "ticket:" t) thread)
-                                                           :trouble (str (name (:action payload)) " failed: " (ex-message e))}}]))
-                       (catch Exception _ nil)))))))))
+    (doseq [row rows]
+      (swap! stats update (deliver-row! reply-ctx row) inc))
     (boolean (seq rows))))
 
 (defn drain-outbox!
   "Drains due outbox rows through their connectors, and the rows their replies
   enqueue, marking each :done on success, :pending with backoff on transient
   failure, or :dead on permanent failure / exhausted attempts. Returns
-  {:done n :retried n :dead n}."
+  {:done n :retried n :dead n}. Throws when SQLite fails, and the rows left
+  stay due."
   [ctx]
   (locking (:outbox-lock ctx)
     (let [stats (atom {:done 0 :retried 0 :dead 0})]
       (while (drain-pass! ctx stats))
       @stats)))
 
+(defn- drain-or-log!
+  "drain-outbox!, reporting a failure: the rows stay due for a later pass."
+  [ctx]
+  (try (drain-outbox! ctx)
+       (catch Exception e
+         (binding [*out* *err*] (println "utkik: outbox pass failed:" (ex-message e))))))
+
 (defn run-commands!
   "Commits the commands (COMMANDS-OF state) return as one transaction under
-  command id ID, then wakes views and drains due outbox rows. Returns the
-  first command's result."
-  [ctx id commands-of]
+  command id ID, with SETTLE (fn [db]) in it when given, then wakes views and
+  drains due outbox rows. Returns the first command's result."
+  [ctx id commands-of & [settle]]
   (let [r (locking (:lock ctx)
             (let [now (now-ms ctx)
                   r (store/commit! (:db ctx) @(:state ctx) id (model/iso now)
-                                   #(model/decide-all % now (commands-of %)))]
+                                   #(model/decide-all % now (commands-of %))
+                                   settle)]
               (reset! (:state ctx) (:state r))
               r))]
     (when (seq (:events r)) (changed! ctx))
     (when (seq (:outbox r))
       (wake-outbox! ctx)
       (when (:drain-on-commit ctx true)
-        (drain-outbox! ctx)))
+        ;; The command is committed, so its caller must not hear that it failed.
+        (drain-or-log! ctx)))
     (:result r)))
 
 ;; ---------------------------------------------------------------- reads
@@ -282,7 +319,7 @@
       (let [command (keyword command)
             args (or args {})
             read (read-command ctx command args)
-            id (or id (client/new-id))]
+            id (or id ((:new-id ctx)))]
         (if (not= ::none read)
           {:ok read}
           {:ok (case command
@@ -339,16 +376,17 @@
   (the sources whose connectors start and dispatch: a collection or a
   comma-separated string; default UTKIK_CONNECTORS, else every registered
   one), :connector-opts ({source options}, handed to connectors as ctx
-  :options), :connectors? (default true; false starts none)."
+  :options), :connectors? (default true; false starts none), :sqlite-opts (for
+  utkik.sqlite/open), :new-id (fn [] id) for requests that carry none."
   ([] (start! {}))
   ([{:keys [dir port now notify connectors? connectors connector-opts
             policy policy-path jev-classify
-            outbox-worker? drain-on-commit outbox-tick-ms outbox-backoff-ms outbox-max-attempts]
+            outbox-worker? drain-on-commit outbox-tick-ms outbox-backoff-ms outbox-max-attempts sqlite-opts new-id]
      :or {connectors? true drain-on-commit true outbox-tick-ms 2000 outbox-backoff-ms 1000 outbox-max-attempts 5}}]
    (let [dir (str (or dir (client/data-dir)))
          _ (fs/create-dirs dir)
          _ (when (running-elsewhere? dir) (throw (ex-info (str "utkik is already serving " dir) {:error :running})))
-         db (store/open (str (fs/path dir "utkik.db")))
+         db (store/open (str (fs/path dir "utkik.db")) sqlite-opts)
          tf (fs/path dir "token")
          known (when (fs/exists? tf) (str/trim (slurp (str tf))))
          token (if (and known (re-matches #"[0-9a-f]{64}" known)) known (new-token))
@@ -363,6 +401,8 @@
               :lock (Object.)
               :outbox-lock (Object.)
               :outbox-wake (atom (promise))
+              :delivered (atom {})
+              :new-id (or new-id client/new-id)
               :drain-on-commit drain-on-commit
               :outbox-backoff-ms outbox-backoff-ms
               :outbox-max-attempts outbox-max-attempts
@@ -387,9 +427,7 @@
            pass-thread (when outbox-worker?
                          (daemon-thread "utkik-outbox"
                                         #(while (not @(:stopped ctx))
-                                           (try (drain-outbox! ctx)
-                                                (catch Exception e
-                                                  (binding [*out* *err*] (println "utkik: outbox pass failed:" (ex-message e)))))
+                                           (drain-or-log! ctx)
                                            (when-not @(:stopped ctx)
                                              (deref @(:outbox-wake ctx) (long outbox-tick-ms) nil)))))]
        (assoc ctx :port (.getLocalPort server) :connectors handles :outbox-thread pass-thread)))))

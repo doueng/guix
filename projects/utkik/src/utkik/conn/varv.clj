@@ -14,7 +14,7 @@
   :cancel! or :archive!.
 
   Options (ctx :options :varv): :dir (default super-dir), :call (fn [command
-  args] response) in place of the socket, :timeout-s for :wait (30),
+  args & [id]] response) in place of the socket, :timeout-s for :wait (30),
   :poll-ms (2000), :min-sync-ms between full syncs (1000), :backoff-ms
   [first max] while varv is down ([1000 30000])."
   (:require [babashka.fs :as fs]
@@ -42,8 +42,8 @@
   "Sends {:command COMMAND :args ARGS} to varv super under DIR and returns its
   response map. The token is DIR's owner token, else VARV_SUPER_TOKEN. Throws
   {:error :down} when varv is not running or does not answer within
-  TIMEOUT-MS."
-  [dir command args & {:keys [timeout-ms] :or {timeout-ms 10000}}]
+  TIMEOUT-MS. varv runs an ID once and answers a repeat with the first result."
+  [dir command args & {:keys [timeout-ms id] :or {timeout-ms 10000}}]
   (let [pf (fs/path dir "port")
         tf (fs/path dir "token")
         _ (when-not (fs/exists? pf) (down! dir (str "no " pf)))
@@ -56,7 +56,7 @@
                   out (io/writer (.getOutputStream sock))
                   in (io/reader (.getInputStream sock))]
         (.write out (pr-str {:command command :args args :token token
-                             :id (format "utkik-%d-%08x" (System/currentTimeMillis) (rand-int Integer/MAX_VALUE))}))
+                             :id (or id (format "utkik-%d-%08x" (System/currentTimeMillis) (rand-int Integer/MAX_VALUE)))}))
         (.write out "\n")
         (.flush out)
         (if-let [line (.readLine in)]
@@ -65,13 +65,14 @@
       (catch java.io.IOException e (down! dir (ex-message e))))))
 
 (defn caller
-  "The (fn [command args] response) OPTS name: its :call, else socket-call on
+  "The (fn [command args & [id]] response) OPTS name: its :call, else socket-call on
   its :dir (default super-dir)."
   [opts]
   (or (:call opts)
       (let [dir (or (:dir opts) (super-dir))]
-        (fn [command args]
+        (fn [command args & [id]]
           (socket-call dir command args
+                       :id id
                        :timeout-ms (if (= :wait command) (* 1000 (+ 10 (:timeout-s args 30))) 10000))))))
 
 (defn- ok!
@@ -82,7 +83,7 @@
     (throw (ex-info (str "varv " (name command) ": " (some-> (:error response) name) " " (or (:message response) ""))
                     (assoc response :varv-command command)))))
 
-(defn- varv! [call command args] (ok! command (call command args)))
+(defn- varv! [call command args & [id]] (ok! command (call command args id)))
 
 ;; ---------------------------------------------------------------- projection
 
@@ -360,12 +361,13 @@
     (if (map? o) (:id o) o)))
 
 (defn- message!
-  "TEXT to varv thread T: a reply note when it has open asks, else :steer!."
-  [call t text]
+  "TEXT to varv thread T under request ID: a reply note when it has open asks,
+  else :steer!."
+  [call t text id]
   (let [vt (varv! call :thread {:id t})]
     (if (seq (filter #(= :open (:state %)) (:asks vt)))
-      (varv! call :reply! {:thread t :asks-version (:asks-version vt) :picks {} :note text})
-      (varv! call :steer! {:thread t :text text}))))
+      (varv! call :reply! {:thread t :asks-version (:asks-version vt) :picks {} :note text} id)
+      (varv! call :steer! {:thread t :text text} id))))
 
 (defn implementer-brief
   "Structured Worker brief for an Opus assignment dispatched to varv."
@@ -382,14 +384,15 @@
        "If you hit an architectural contradiction or missing design invariant, do NOT improvise — "
        "escalate to Gemini Neon with: utkik escalate " (or parent ticket) " \"<reason>\""))
 
-(defn- assign-varv! [call {:keys [ticket assignment project workflow model text] :as decision}]
+(defn- assign-varv! [call {:keys [ticket assignment project workflow model text request-id] :as decision}]
   (let [title (str "[" ticket "] " (or (first-line text) ticket))
-        vt (varv! call :thread! {:title title})
+        vt (varv! call :thread! {:title title} (some-> request-id (str "/thread")))
         wf (or workflow :change)
         brief (implementer-brief decision)]
     (varv! call :start-worker! (cond-> {:thread vt :workflow wf :brief brief}
                                  project (assoc :project project)
-                                 model (assoc :model model)))
+                                 model (assoc :model model))
+           (some-> request-id (str "/worker")))
     [{:command :assignment-started!
       :args {:assignment assignment
              :external-session vt
@@ -397,8 +400,10 @@
 
 (defn outbound
   "Carries DECISION to varv with CALL. Returns the utkik commands that
-  follow: the card it settled, resolved, or :assignment-started! for :assign."
-  [call {:keys [action thread card text draft] :as decision}]
+  follow: the card it settled, resolved, or :assignment-started! for :assign.
+  Each write goes under an id made from DECISION's :request-id, so sending the
+  decision again does nothing twice."
+  [call {:keys [action thread card text draft request-id] :as decision}]
   (if (= :assign action)
     (assign-varv! call decision)
     (let [t (or (varv-id thread) (throw (ex-info (str "not a varv thread: " thread) {:error :invalid})))
@@ -406,7 +411,8 @@
           meta (:stale-meta card)
           triage? (= :triage (:kind card))
           resolved [{:command :resolve-card! :args {:thread thread :card sid :state :resolved}}]
-          reply (fn [extra] (varv! call :reply! (merge {:thread t :asks-version (:asks-version meta) :picks {} :note ""} extra)))]
+          write! (fn [command args] (varv! call command args request-id))
+          reply (fn [extra] (write! :reply! (merge {:thread t :asks-version (:asks-version meta) :picks {} :note ""} extra)))]
       (case action
         :send
         (if card
@@ -414,23 +420,23 @@
                            (not (str/blank? (:text draft))) {:answers {sid (:text draft)}}
                            :else (throw (ex-info (str sid " has nothing to send") {:error :invalid}))))
               resolved)
-          (do (message! call t text) []))
+          (do (message! call t text request-id) []))
 
-        :note (do (message! call t text) [])
+        :note (do (message! call t text request-id) [])
 
         :approve
         (do (if (:revision meta)
-              (varv! call :approve! {:thread t :ask sid :revision (:revision meta) :evidence-sha (:evidence-sha meta)})
+              (write! :approve! {:thread t :ask sid :revision (:revision meta) :evidence-sha (:evidence-sha meta)})
               (reply {:answers {sid "Approved"}}))
             resolved)
 
         :accept
         (do (when-not triage? (throw (ex-info "accept takes a follow-up" {:error :invalid})))
-            (varv! call :accept-followups! {:ids [sid]})
+            (write! :accept-followups! {:ids [sid]})
             resolved)
 
         :defer
-        (do (varv! call :triage-followups!
+        (do (write! :triage-followups!
                    (merge {:ids [sid] :to :deferred}
                           (if (:after decision)
                             {:after (:after decision)}
@@ -438,13 +444,13 @@
             [])
 
         :dismiss
-        (do (cond triage? (varv! call :triage-followups! {:ids [sid] :to :dismissed})
+        (do (cond triage? (write! :triage-followups! {:ids [sid] :to :dismissed})
                   card (reply {:dismiss [sid]})
-                  :else (varv! call :dismiss! {:thread t}))
+                  :else (write! :dismiss! {:thread t}))
             [])
 
         :cancel
-        (let [r (call :cancel! {:thread t :reason (or (:reason decision) "Cancelled from utkik")})]
+        (let [r (call :cancel! {:thread t :reason (or (:reason decision) "Cancelled from utkik")} request-id)]
           ;; A stopped ticket's Worker may have ended by itself, which is what the stop wants.
           (when-not (and (:ticket decision) (#{:not-running :no-worker} (:error r)))
             (ok! :cancel! r))
@@ -452,7 +458,7 @@
 
         :archive
         (do (when-not (:resolved-at (varv! call :thread {:id t}))
-              (varv! call :archive! {:thread t}))
+              (write! :archive! {:thread t}))
             [])
 
         []))))

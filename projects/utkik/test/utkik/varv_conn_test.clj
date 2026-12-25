@@ -110,7 +110,7 @@
   "The varv wire for the twin in atom VARV: reads answer from it, writes
   change it (or fail once after a :fault) and are logged in :requests."
   [varv]
-  (fn [command args]
+  (fn [command args & _]
     (let [v @varv]
       (case command
         :sections {:ok (twin-sections v)}
