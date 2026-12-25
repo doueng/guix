@@ -1,3 +1,2 @@
 #!/bin/sh
-# Called as wtype is: fake-typer -- TEXT
 [ "$1" = -- ] && printf '%s\n' "$2" >> "$FAKE_DIR/typed"

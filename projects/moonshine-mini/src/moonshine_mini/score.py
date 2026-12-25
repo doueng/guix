@@ -1,9 +1,3 @@
-"""Word error rate and percentiles.
-
-`words` splits exactly as eko-voice's voice.bb does, so a WER printed here can
-be compared with the one `bb voice.bb score` prints.
-"""
-
 import math
 import re
 
@@ -14,7 +8,6 @@ def words(text):
 
 
 def edits(ref, hyp):
-    """Fewest insertions, deletions and substitutions from one word list to another."""
     row = list(range(len(hyp) + 1))
     for i, r in enumerate(ref, 1):
         diagonal, row[0] = row[0], i
@@ -34,6 +27,5 @@ def wer(pairs):
 
 
 def percentile(values, p):
-    """Nearest-rank percentile: always one of the measured values."""
     ordered = sorted(values)
     return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]

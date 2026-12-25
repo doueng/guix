@@ -1,8 +1,3 @@
-"""The command line without a model, numpy or ONNX Runtime: any Python 3.12 runs it.
-
-python3 tests/boundary.py   (Bazel's boundary_test; properties.py runs it too)
-"""
-
 import os
 import subprocess
 import sys
@@ -20,7 +15,6 @@ def cli(*args, **env):
 
 
 def check_exits(table, **env):
-    """Rows are (arguments, exit status, stdout). A failure gives its reason, not a traceback."""
     for args, status, out in table:
         got = cli(*args, **env)
         assert got[:2] == (status, out), (args, got)
@@ -29,7 +23,6 @@ def check_exits(table, **env):
 
 
 def exit_codes():
-    """What scripts such as spejare branch on, up to where a model is needed."""
     table = [
         ([], 2, ""),
         (["transcribe"], 2, ""),

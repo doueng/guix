@@ -1,14 +1,11 @@
 line-length = 100
-# Generated from colab/build_notebook.py and src/, which are checked instead.
 extend-exclude = ["*.ipynb"]
 
 [lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "PTH", "RUF"]
 ignore = [
-  "PTH123", # open(path) is fine
-  "SIM115", # files here are closed by `with` a few lines later
+  "PTH123",
 ]
 
 [lint.per-file-ignores]
-# The notebook's cells are strings with their own line length.
 "colab/build_notebook.py" = ["E501"]

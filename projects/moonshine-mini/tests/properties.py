@@ -1,8 +1,3 @@
-"""Properties of the runtime, on real ONNX Runtime sessions, processes and sockets.
-
-python3 tests/properties.py [NAME...]   (see props.py for seeds and the soak)
-"""
-
 import concurrent.futures
 import contextlib
 import functools
@@ -42,14 +37,11 @@ def wav_bytes(samples):
     return out.getvalue()
 
 
-# --- WAV ---------------------------------------------------------------------
-
 chunk = st.tuples(st.sampled_from([b"LIST", b"fact", b"JUNK", b"bext"]), st.binary(max_size=9))
 
 
 @st.composite
 def wav_files(draw):
-    """(bytes, samples or None when it must be refused), as real recorders write them."""
     samples = draw(st.lists(st.integers(-32768, 32767), max_size=40))
     raw = struct.pack(f"<{len(samples)}h", *samples)
     fields = [1, 1, wav.RATE, 32000, 2, 16]
@@ -57,7 +49,6 @@ def wav_files(draw):
     if draw(st.booleans()):
         reached("extensible")
         fields[0], tail = 0xFFFE, struct.pack("<HHI", 22, 16, 4) + bytes(16)
-    # Which field, if any, makes this a file the model cannot take.
     wrong = [(0, 3), (1, 2), (2, 44100), (2, 8000), (5, 24)]
     broken = draw(st.sampled_from([None, None, None, *wrong]))
     if broken:
@@ -85,7 +76,6 @@ def wav_files(draw):
     if ending == "whole":
         parts += [pack(*c) for c in draw(st.lists(chunk, max_size=2))]
     body = b"WAVE" + b"".join(parts)
-    # A header that was never finished counts none of the samples, or nothing at all.
     riff = draw(st.sampled_from([0, len(body) - len(raw)])) if ending == "size 0" else len(body)
     if ending == "size 0" and raw:
         reached("unfinished header")
@@ -123,14 +113,11 @@ def damaged_wav_gives_samples_or_badwav(samples, pokes, cut):
         reached("refused")
 
 
-# --- Scoring -----------------------------------------------------------------
-
 word_lists = st.lists(st.sampled_from(["a", "b", "c", "don't"]), max_size=7)
 
 
 @functools.cache
 def distance(a, b):
-    """Edit distance as it is defined, without the table."""
     if not a or not b:
         return len(a) + len(b)
     if a[0] == b[0]:
@@ -145,7 +132,6 @@ def distance(a, b):
 def wer_is_the_edit_distance_over_the_reference(pairs, separator):
     errors = sum(distance(tuple(r), tuple(h)) for r, h in pairs)
     total = sum(len(r) for r, _ in pairs)
-    # Case and punctuation are the engine's style, not errors.
     texts = [(" ".join(r), separator.join(h).upper() + ".") for r, h in pairs]
     got = score.wer(texts)
     if any(len(r) != len(h) for r, h in pairs):
@@ -167,8 +153,6 @@ def a_percentile_is_the_least_value_covering_that_share(values, p):
     covers = [v for v in values if sum(x <= v for x in values) * 100 >= p * len(values)]
     assert got == min(covers)
 
-
-# --- Tokenizer and segments --------------------------------------------------
 
 sizes = st.sampled_from([0, 1, 2, 126, 127, 128, 129, 255, 256, 300])
 
@@ -217,8 +201,6 @@ def long_audio_is_split_without_losing_a_sample(longest, times, extra, seed):
         assert len(parts[0]) == quiet, "cut through speech instead of the pause"
 
 
-# --- Decoding on ONNX Runtime --------------------------------------------------
-
 BUILT = {
     "streaming": graphs.streaming(TMP / "share/moonshine-mini/streaming"),
     "merged": graphs.merged(TMP / "share/moonshine-mini/merged", masks=False),
@@ -228,7 +210,6 @@ LOADED = {name: model.Model(path) for name, path in BUILT.items()}
 
 
 def speech(heard, length):
-    """s16 samples whose value at each hop is `heard`, with sound in between."""
     audio = np.full(length, 1000, np.int16)
     at = np.arange(0, length, graphs.HOP)
     audio[at] = np.resize(heard, len(at))
@@ -251,7 +232,6 @@ lengths = st.sampled_from([640, 1279, 1280, 1281, 2560, 16000, 16001, 48000, 100
 )
 def greedy_decoding_follows_the_models_recurrence(kind, heard, length):
     audio = speech(heard, length)
-    # 6.5 tokens a second, rounded up.
     limit = -(-length * 13 // 32000)
     ids = graphs.expected(audio.tolist(), limit)
     reached(kind)
@@ -265,7 +245,6 @@ def greedy_decoding_follows_the_models_recurrence(kind, heard, length):
     st.integers(0, 60), st.sampled_from([0, 1, 300, 1280, 20000]), st.sampled_from(sorted(BUILT))
 )
 def silence_gives_no_text(level, length, kind):
-    # -60 dBFS is an RMS of 32.8 in s16 steps; these graphs give text for any sound.
     audio = np.full(length, level, np.float32) / 32768
     got = LOADED[kind].transcribe(audio)
     if not length:
@@ -275,9 +254,6 @@ def silence_gives_no_text(level, length, kind):
         assert (got.text, got.encode_ms) == ("", 0), "ran the model on silence"
     elif level > 33 and length >= 320:
         assert got.encode_ms > 0, "threw sound away"
-
-
-# --- Download ------------------------------------------------------------------
 
 
 SERVED = {}
@@ -361,13 +337,8 @@ def a_download_installs_the_pinned_files_or_changes_nothing(old, new, damage, da
     raise AssertionError("installed files that are not the pinned ones")
 
 
-# --- The command line, as processes ----------------------------------------------
-
-
 def exit_codes():
-    """What scripts such as spejare branch on once there is a model; the rest is in boundary.py."""
     good, silent, stereo = (TMP / n for n in ("good.wav", "silent.wav", "stereo.wav"))
-    # Hears 7, then 7 + 4 * BOS = 11, and so on: any text will do here.
     good.write_bytes(wav_bytes(speech([7], 16000)))
     silent.write_bytes(wav_bytes([0] * 16000))
     data = bytearray(wav_bytes([1, 2]))
@@ -379,7 +350,6 @@ def exit_codes():
         (["transcribe", "--model", "streaming", TMP / "absent.wav"], 1, ""),
         (["transcribe", "--model", "streaming", good], 0, text),
         (["transcribe", "--model-dir", BUILT["merged"], good, silent], 0, text + "\n"),
-        # One bad file does not lose the others.
         (["transcribe", "--model", "streaming", stereo, good], 1, text),
         (["bench", TMP / "absent", "--models", "streaming"], 1, ""),
     ]
@@ -393,7 +363,6 @@ wrong_words = st.integers(0, 3)
 @prop(4)
 @given(st.lists(wrong_words, min_size=1, max_size=3), st.lists(wrong_words, max_size=3))
 def bench_scores_the_held_out_clips(held_out, trained_on):
-    """Each reference is what the model says plus some more words, so the WER is known."""
     directory = Path(tempfile.mkdtemp(dir=TMP))
     (directory / "wav").mkdir()
     said = spoken(graphs.expected(speech([7], 16000).tolist(), 7))
@@ -435,8 +404,6 @@ def wait_for(condition):
 
 
 class Dictation:
-    """One user's sessions, with a file for the microphone and one for the keyboard."""
-
     def __init__(self):
         self.dir = Path(tempfile.mkdtemp(dir=TMP))
         self.typed, self.heard = self.dir / "typed", self.dir / "heard"
@@ -454,18 +421,15 @@ class Dictation:
         }
 
     def run(self, *args):
-        # The session outlives `start`, so it must not hold the caller's pipes.
         return cli("dictation", *args, "--model", "streaming", **self.env)[:2]
 
     def say(self, audio):
         (self.dir / "pcm").write_bytes(np.asarray(audio, "<i2").tobytes())
 
     def wait_until_heard(self):
-        """Blocks until the recorder has handed over all its audio."""
         self.heard.read_bytes()
 
     def unplug(self):
-        """Ends the recorder; returns once a new session may start, with the old one still busy."""
         os.kill(int(self.recordings.read_text().split()[-1]), signal.SIGTERM)
         wait_for(lambda: not (self.dir / "socket").exists())
 
@@ -478,13 +442,11 @@ class Dictation:
     st.sampled_from([b"s", b"p"]),
 )
 def a_stop_frees_the_key_before_the_tail_is_recorded(before, after, checks, command):
-    """A press right after a release finds no session, and the tail is still in the audio."""
     path = tempfile.mktemp(dir=TMP)
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(path)
     listener.listen(8)
     source, microphone = os.pipe()
-    # A tail that outlives the test: the recording ends when the microphone closes.
     with concurrent.futures.ThreadPoolExecutor() as pool:
         recording = pool.submit(dictation.record, listener, path, source, tail=3600)
         for _ in range(checks):
@@ -511,7 +473,6 @@ def a_stop_frees_the_key_before_the_tail_is_recorded(before, after, checks, comm
 
 @st.composite
 def key_presses(draw):
-    """(command, what the microphone hears) pairs: whole dictations in any order, with strays."""
     sound = st.sampled_from(["speech", "silence"])
     blocks = [
         [("start", "speech"), ("stop", None)],
@@ -528,17 +489,12 @@ def key_presses(draw):
     stray = st.tuples(st.sampled_from(["start", "stop", "print", "toggle", "unplug"]), sound)
     for at, press in draw(st.lists(st.tuples(st.integers(0, len(presses)), stray), max_size=3)):
         presses.insert(at, press)
-    # Ends idle, so that no session outlives its case.
     return [*presses, ("print", None)]
 
 
 @prop(6, ["typed", "printed", "silence", "second start", "stop while idle", "after an ending"])
 @given(key_presses())
 def dictation_keeps_ekos_contract(presses):
-    """start and toggle record once however often they come; stop types, --print prints.
-
-    A session whose recorder ends by itself types what it heard, and leaves the next one alone.
-    """
     sounds = {"speech": speech([7], 16000), "silence": np.zeros(16000, np.int16)}
     text = spoken(graphs.expected(sounds["speech"].tolist(), 7))
     user = Dictation()
@@ -592,7 +548,6 @@ def dictation_keeps_ekos_contract(presses):
 
 
 def end_sessions():
-    """A failed case leaves its sessions recording; each ends with its recorder."""
     for pid in " ".join(p.read_text() for p in TMP.glob("*/recordings")).split():
         with contextlib.suppress(OSError):
             if str(TMP).encode() in Path(f"/proc/{pid}/environ").read_bytes():

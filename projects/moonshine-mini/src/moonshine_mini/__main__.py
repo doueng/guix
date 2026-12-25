@@ -95,7 +95,6 @@ def main(argv=None):
     if args.command == "dictation":
         from . import dictation
 
-        # Only a session needs the model, so a stop works without one.
         needs_model = args.action != "stop"
         directory = models.directory(args.model_dir or args.model) if needs_model else None
         return dictation.run(args.action, args.printing, directory)

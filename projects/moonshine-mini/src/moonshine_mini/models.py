@@ -1,10 +1,3 @@
-"""Where models live, and how the published ones get there.
-
-~/.local/share/moonshine-mini/NAME holds one model: `tiny`, `base` and `small`
-are the int8 files, `NAME-fp32` the float ones, and any other name is a model you
-put there yourself, such as a fine-tuned `tiny-voice`.
-"""
-
 import hashlib
 import json
 import os
@@ -17,12 +10,9 @@ from typing import NamedTuple
 
 class Published(NamedTuple):
     url: str
-    files: dict  # name -> (bytes, sha256)
+    files: dict[str, tuple[int, str]]
 
 
-# Moonshine's own files. The int8 streaming ones are the November 2026 export:
-# the older `quantized/` directory loses 3 points of WER on tiny. Each size was
-# checked against the metadata in Moonshine's repository.
 PUBLISHED = {
     "tiny": Published(
         "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_11_02/",
@@ -178,7 +168,6 @@ def root():
 
 
 def directory(name):
-    """The directory of an installed model, by name or by path."""
     path = Path(name) if "/" in str(name) else root() / name
     if not path.is_dir():
         hint = f"; run: moonshine-mini download {name}" if name in PUBLISHED else ""
@@ -196,7 +185,6 @@ def sha256_of(path):
 
 
 def fetch(url, target, size, sha256):
-    """Downloads one file and refuses it unless its size and hash are the pinned ones."""
     digest, got = hashlib.sha256(), 0
     # Moonshine's server answers 403 to urllib's own name.
     request = urllib.request.Request(url, headers={"User-Agent": "moonshine-mini"})

@@ -1,8 +1,3 @@
-"""Moonshine's own weights, where installed: near-perfect text on two clips of clean speech.
-
-The bound is loose on purpose: a wrong cache, mask or tokenizer gives garbage, not a few errors.
-"""
-
 import sys
 from pathlib import Path
 

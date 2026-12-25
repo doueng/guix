@@ -1,12 +1,3 @@
-"""Writes moonshine-voice-finetune.ipynb.
-
-The notebook carries copies of the runtime's own modules, so the WER it reports
-is that of the code and files the laptop will run. Edit here, never the .ipynb:
-check.sh fails when the two differ.
-
-    python3 colab/build_notebook.py [--check]
-"""
-
 import json
 import sys
 from pathlib import Path
@@ -198,7 +189,6 @@ def notebook():
 
 
 def check(cells):
-    """Compiles every code cell, with IPython's two extensions taken out."""
     for cell in cells:
         if cell["cell_type"] == "code":
             kept = [s for s in cell["source"] if not s.startswith(("!", "%%writefile "))]

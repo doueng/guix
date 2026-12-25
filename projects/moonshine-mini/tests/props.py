@@ -1,9 +1,3 @@
-"""Runs properties from a printed seed and fails when a claimed state was never reached.
-
-PROPS_SEED=N    replays a run
-PROPS_SCALE=20  is the soak: that many times the examples
-"""
-
 import collections
 import os
 import random
@@ -23,8 +17,6 @@ def reached(label):
 
 
 def prop(examples, reach=()):
-    """Registers a hypothesis test; `reach` names states that it must have visited."""
-
     def register(test):
         settings = hypothesis.settings(
             max_examples=examples * SCALE,

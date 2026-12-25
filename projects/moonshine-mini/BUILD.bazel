@@ -32,8 +32,6 @@ sh_test(
     tags = ["python"],
 )
 
-# tests/properties.py also needs numpy, hypothesis and ONNX Runtime, which are
-# not in guix-tools.lock.json; check.sh runs it in manifest.scm's environment.
 write_file(
     name = "boundary_sh",
     out = "boundary.sh",

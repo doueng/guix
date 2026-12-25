@@ -1,11 +1,3 @@
-"""Moonshine and eko over the same clips: WER, latency, disk and memory.
-
-Every engine runs as its own process, in the form `ENGINE transcribe FILE...`,
-and is read through what that prints: transcripts on stdout, one line of timings
-per clip on stderr. So both are timed by the same rule (samples in, text out,
-model already loaded) and neither pays for the other's memory.
-"""
-
 import json
 import os
 import re
@@ -42,11 +34,6 @@ class BenchError(Exception):
 
 
 def clips(directory, everything=False):
-    """The clips of an eko-voice directory, or every WAV of a plain one.
-
-    A manifest with held-out clips gives only those: a model tuned on the
-    others would look better than it is.
-    """
     directory = Path(directory)
     manifest = directory / "manifest.jsonl"
     if manifest.exists():
@@ -64,7 +51,6 @@ def clips(directory, everything=False):
 
 
 def timings(stderr, paths):
-    """Each path's total in ms, from its `PATH: ... total Nms` line, in order."""
     found = []
     for path in paths:
         line = re.search(rf"^{re.escape(str(path))}: .*\btotal (\d+)ms", stderr, re.MULTILINE)
@@ -75,7 +61,6 @@ def timings(stderr, paths):
 
 
 def measure(name, command, found, disk, env=None):
-    """One engine over all clips."""
     paths = [str(c.path) for c in found]
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
         child = subprocess.Popen([*command, *paths], stdout=out, stderr=err, env=env)
@@ -126,7 +111,6 @@ def table(rows):
 def run(directory, names, with_eko=False, everything=False):
     found = clips(directory, everything)
     rows = []
-    # All looked up first: a missing model should not surface after minutes of work.
     for name, path in [(name, models.directory(name)) for name in names]:
         command = [sys.executable, "-m", "moonshine_mini", "transcribe", "--model-dir", str(path)]
         rows.append(measure(name, command, found, models.disk_bytes(path)))

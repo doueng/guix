@@ -1,5 +1,3 @@
-"""16 kHz mono s16 audio, from WAV files or raw recorder bytes."""
-
 import struct
 from pathlib import Path
 
@@ -20,7 +18,6 @@ def from_pcm(raw):
 
 
 def decode(data):
-    """WAV bytes to float32 samples."""
     if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise BadWav("not a WAV file")
     at, fmt = 12, None

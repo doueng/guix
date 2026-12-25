@@ -1,11 +1,3 @@
-"""Push-to-talk dictation with eko's contract: start, stop [--print], toggle.
-
-`start` forks a session that records at once and loads the model while you
-speak. `stop` asks it, over a Unix socket, for the text. The session then
-exits, so nothing stays resident. This module imports only the standard library
-up front: numpy and ONNX Runtime load in the session, after the microphone opens.
-"""
-
 import contextlib
 import fcntl
 import os
@@ -23,7 +15,6 @@ MAX_BYTES = 300 * 16000 * 2
 # PipeWire hands audio over about 20 ms late; eko measured that 80 ms holds
 # the words said as the key goes up.
 TAIL_S = 0.08
-# On a quick tap the release's `stop` can overtake the press's `start`.
 STOP_WAIT_S = 0.5
 RECORDER = [
     *["pw-record", "--raw", "--rate", "16000", "--channels", "1"],
@@ -54,14 +45,12 @@ def connect():
 
 @contextlib.contextmanager
 def locked(path):
-    """Serialises looking for a session with creating or ending one."""
     with open(path + ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
 
 def start(model_dir):
-    """Starts a session, unless one is already recording."""
     path = socket_path()
     with locked(path):
         if running := connect():
@@ -71,7 +60,6 @@ def start(model_dir):
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(path)
         listener.listen(8)
-        # Bound before the fork, so a `stop` that follows always finds it.
         if os.fork():
             return OK
     status = ERROR
@@ -98,7 +86,6 @@ def redirect_to_log():
 
 
 def command_from(listener):
-    """The next client's command, or None from one that only checks for a session."""
     client, _ = listener.accept()
     client.settimeout(0.2)
     try:
@@ -113,11 +100,9 @@ def command_from(listener):
 
 
 def record(listener, path, source, tail=TAIL_S):
-    """Audio until a stop, the recorder's end or the limit, plus the tail after a stop."""
     audio, client, command, deadline = bytearray(), None, b"s", None
 
     def close():
-        # Exactly once: from here a new `start` may put its own socket at this path.
         Path(path).unlink(missing_ok=True)
         listener.close()
 
@@ -128,8 +113,6 @@ def record(listener, path, source, tail=TAIL_S):
         if deadline is not None and not ready:
             break
         if listener in ready:
-            # Under the lock, a `start` comes before this stop or after it,
-            # and never takes a session that is ending for one that records.
             with locked(path):
                 client, command_seen = command_from(listener)
                 if client:
@@ -200,7 +183,6 @@ def session(listener, path, model_dir):
 
 
 def stop(printing):
-    """Ends the session. Returns (exit status, text); the text is the error on status 1."""
     deadline = time.monotonic() + STOP_WAIT_S
     while not (client := connect()):
         if time.monotonic() >= deadline:
@@ -218,7 +200,6 @@ def stop(printing):
 
 
 def run(action, printing, model_dir):
-    """One `dictation` command; returns its exit status."""
     if action == "toggle":
         running = connect()
         action = "stop" if running else "start"

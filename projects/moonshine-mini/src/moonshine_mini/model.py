@@ -1,14 +1,3 @@
-"""Moonshine on ONNX Runtime: audio in, text out, greedy decoding with a KV cache.
-
-Two published shapes, told apart by the files in the model directory:
-
-- Streaming (Moonshine v2: tiny 34M, small 123M): frontend, encoder, adapter,
-  cross_kv and decoder_kv graphs plus streaming_config.json.
-- Merged (Moonshine v1: base 58M): encoder_model and decoder_model_merged.
-
-Both carry tokenizer.bin. Graphs may be .ort or .onnx.
-"""
-
 import json
 import math
 import time
@@ -21,8 +10,6 @@ import onnxruntime as ort
 from . import wav
 
 BOS, EOS = 1, 2
-# The runtime's own caps: speech never needs more, and a decoder stuck in a
-# loop would otherwise run to the end of its context.
 TOKENS_PER_SECOND = 6.5
 MAX_TOKENS = 448
 # The frontend reads silence in place of audio when a chunk is not a multiple
@@ -30,8 +17,6 @@ MAX_TOKENS = 448
 CHUNK = 1280
 # Moonshine was trained on short utterances and drops words in longer ones.
 MAX_SECONDS = 30
-# Below this level (dBFS, loudest 20 ms) there is no speech to hear, and the
-# model would make some up.
 SILENCE_DB = -60
 
 
@@ -67,14 +52,12 @@ def read_tokenizer(data):
 
 
 def detokenize(tokens, ids):
-    """Token ids to text. Control tokens such as </s> and <<ST_1>> are not speech."""
     pieces = (tokens[i] for i in ids if 0 <= i < len(tokens))
     spoken = b"".join(p for p in pieces if not (p[:1] == b"<" and p[-1:] == b">" and len(p) > 2))
     return spoken.decode("utf-8", "replace").replace("\u2581", " ").strip()
 
 
 def frames_rms(audio, size=320):
-    """RMS of each 20 ms frame; the last one may be padded."""
     padded = np.pad(audio, (0, -len(audio) % size))
     return np.sqrt(np.mean(padded.reshape(-1, size) ** 2, axis=1))
 
@@ -84,7 +67,6 @@ def is_silent(audio):
 
 
 def segments(audio, longest=MAX_SECONDS * wav.RATE):
-    """Splits long audio at its quietest 20 ms in the second half of each window."""
     while len(audio) > longest:
         half = longest // 2
         window = audio[half:longest]
@@ -95,7 +77,6 @@ def segments(audio, longest=MAX_SECONDS * wav.RATE):
 
 
 def greedy(step, limit, eos=EOS):
-    """Feeds each best token back to `step(token) -> logits` until eos or `limit` tokens."""
     out, token = [], BOS
     while len(out) < limit:
         token = int(np.argmax(step(token)))
@@ -142,7 +123,6 @@ class Model:
         raise BadModel(f"{self.dir}: no {name}.ort or {name}.onnx")
 
     def _load_frontend(self):
-        """The int8 frontend ships its weights as a second graph whose outputs feed the first."""
         self.frontend_weights = {}
         if (self.dir / "frontend.model.ort").exists():
             weights = self._session("frontend.weights")

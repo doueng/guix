@@ -1,14 +1,3 @@
-"""Small but real ONNX models in both of Moonshine's published shapes.
-
-They compute a recurrence instead of speech: the token at step n is
-
-    (audio[n * 1280] + sum over the tokens fed so far of (4 * token + position)) mod V
-
-`expected` states that in plain Python. A runtime that drops, reorders or
-repeats a cache entry, feeds back the wrong token, stops late or reads the wrong
-input decodes something else.
-"""
-
 import json
 
 import numpy as np
@@ -20,7 +9,6 @@ from onnx import numpy_helper
 HOP = 1280
 VOCAB = 23
 BOS, EOS = 1, 2
-# Entries are multi-byte, longer than 127 bytes and control tokens as well as words.
 TOKENS = [
     b"<unk>",
     b"<s>",
@@ -44,7 +32,6 @@ def tokenizer_bytes(tokens):
 
 
 def expected(audio, limit):
-    """The token ids that greedy decoding must give for s16 samples."""
     padded = list(audio) + [0] * (-len(audio) % HOP)
     source = padded[::HOP]
     fed, out = [BOS], []
@@ -73,7 +60,6 @@ def save(path, nodes, inputs, outputs, constants=()):
     onnx.save(model, path)
 
 
-# Samples arrive as s16 / 32768, so this gives back the integer at each hop.
 PICK = [
     h.make_node("Slice", ["audio", "zero", "end", "axis1", "hop"], ["picked"]),
     h.make_node("Mul", ["picked", "scale"], ["scaled"]),
@@ -88,9 +74,6 @@ PICK_CONSTANTS = [
     const("scale", np.array(32768, np.float32)),
 ]
 
-# From cross (T values), the key and value caches (L each) and the token: the
-# grown caches and the logits. The key cache holds 4 * token, the value cache
-# the position, taken from the cache's own length.
 STEP = [
     h.make_node("Shape", ["past_k"], ["past_len"], start=3, end=4),
     h.make_node("Cast", ["past_len"], ["past_len_f"], to=T.FLOAT),
@@ -123,7 +106,6 @@ STEP_CONSTANTS = [
 
 
 def streaming(directory):
-    """Moonshine v2: frontend, encoder, adapter, cross_kv, decoder_kv."""
     directory.mkdir(parents=True)
     state = {"sample_buffer": [1, 79], "sample_len": [1], "frame_count": [1]}
     kinds = {"sample_buffer": T.FLOAT, "sample_len": T.INT64, "frame_count": T.INT64}
@@ -171,7 +153,6 @@ def streaming(directory):
         [
             h.make_node("Identity", ["k_self"], ["past_k"]),
             h.make_node("Identity", ["v_self"], ["past_v"]),
-            # v_cross is -k_cross, so the sum is zero and swapping the two shows.
             h.make_node("Add", ["out_k_cross", "out_v_cross"], ["nothing"]),
             h.make_node("Add", ["out_k_cross", "nothing"], ["cross"]),
             *STEP,
@@ -199,7 +180,6 @@ def streaming(directory):
 
 
 def merged(directory, masks):
-    """Moonshine v1: encoder_model and decoder_model_merged, with or without masks."""
     directory.mkdir(parents=True)
     save(
         directory / "encoder_model.onnx",
@@ -225,7 +205,6 @@ def merged(directory, masks):
         [],
         [value(n, T.FLOAT, None) for n in ("first_k", "first_v", "first_cross")],
     )
-    # As Optimum's merged decoders do: the cached branch returns no cross entries.
     cached = h.make_graph(
         [
             h.make_node("Identity", ["no_entries"], ["cached_k"]),
@@ -246,7 +225,6 @@ def merged(directory, masks):
             h.make_node("Identity", [past[0]], ["past_k"]),
             h.make_node("Identity", [past[1]], ["past_v"]),
             h.make_node("Identity", ["input_ids"], ["token"]),
-            # This shape keeps its cache in 4 dimensions, with length third.
             h.make_node("Shape", ["past_k"], ["past_len"], start=2, end=3),
             *STEP[1:6],
             h.make_node("Concat", ["past_k", "new_k"], ["next_k"], axis=2),

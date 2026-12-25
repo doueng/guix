@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Runs moonshine-mini in the Guix environment of manifest.scm, kept in .env: a
-# `guix shell` for every key press would open the microphone 0.2 s later, and the
-# link keeps `guix gc` from deleting an ONNX Runtime that takes an hour to compile.
 set -euo pipefail
 root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 export PYTHONPATH=$root/src PYTHONDONTWRITEBYTECODE=1
-# check.sh is already inside the environment.
 if [ -n "${MOONSHINE_MINI_ENV:-}" ]; then exec python3 -m moonshine_mini "$@"; fi
 if ! cmp -s "$root/manifest.scm" "$root/.env/manifest.scm"; then
   mkdir -p "$root/.env"

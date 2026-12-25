@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Every check, inside the Guix environment of manifest.scm. The first run
-# compiles ONNX Runtime; after that it takes about a minute.
-#   PROPS_SEED=N replays the properties, PROPS_SCALE=20 soaks them.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 if [ -z "${MOONSHINE_MINI_ENV:-}" ]; then

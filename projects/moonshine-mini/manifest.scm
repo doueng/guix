@@ -1,14 +1,8 @@
-;; Everything moonshine-mini runs or checks with. No pip, no venv.
-;;   guix shell -m manifest.scm -- python3 ...
 (use-modules (guix gexp)
              (guix packages)
              (guix utils)
              (gnu packages machine-learning))
 
-;; Guix's onnxruntime has no aarch64 substitute, and its Python tests need
-;; PyTorch, which would then be compiled too: hours on this laptop. Without
-;; the tests only ONNX Runtime itself is built, once. python-onnx-asr is left
-;; out for the same reason (its closure holds PyTorch as well).
 (define onnxruntime-without-pytorch
   (package
     (inherit onnxruntime)
@@ -33,7 +27,6 @@
   (specifications->manifest
    '("python"
      "python-numpy"
-     ;; Checks only: builds the small graphs the runtime is tested on.
      "onnx"
      "python-hypothesis"
      "ruff"))))
