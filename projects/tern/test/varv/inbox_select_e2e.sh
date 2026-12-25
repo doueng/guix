@@ -11,4 +11,6 @@ export KAJ_BIN="${KAJ_BIN:-$(command -v kaj)}" TERN_BIN="${TERN_BIN:-$here/../..
 KAJ_BIN=$(readlink -f "$KAJ_BIN") TERN_BIN=$(readlink -f "$TERN_BIN")
 out=$(cd "$scratch" && XDG_RUNTIME_DIR="$scratch" timeout 170 "${SEGEL:-segel}" --headless-eval "(load-file \"$here/inbox_select_e2e.clj\")" 2>&1 | tail -40)
 echo "$out"
-echo "$out" | grep -q '^INBOX-SELECT-E2E OK'
+echo "$out" | grep -q '^INBOX-SELECT-E2E OK' && exit 0
+echo "$out" | grep -q '^INBOX-SELECT-E2E FAILED' || echo 'INBOX-SELECT-E2E FAILED: no verdict (timed out or segel died; pointer steps are slow on segel_soft)'
+exit 1
