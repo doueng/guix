@@ -3615,6 +3615,288 @@ test "Pure Zig PNG encoder round-trips through decodePngRgba across sizes and pa
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, scaled[3..6]);
 }
 
+const image_mod = @import("render/image.zig");
+const image_fixtures = @import("render/image_fixtures.zig");
+
+fn fixtureBytes(b64: []const u8) ![]u8 {
+    const gpa = std.testing.allocator;
+    const dec = std.base64.standard.Decoder;
+    const out = try gpa.alloc(u8, try dec.calcSizeForSlice(b64));
+    errdefer gpa.free(out);
+    try dec.decode(out, b64);
+    return out;
+}
+
+test "WebP and PNG decode to the very pixels libwebp reads" {
+    const gpa = std.testing.allocator;
+    for (image_fixtures.exact) |f| {
+        errdefer std.debug.print("fixture: {s} {s}\n", .{ @tagName(f.kind), f.made_by });
+        const bytes = try fixtureBytes(f.b64);
+        defer gpa.free(bytes);
+        var rgba = try image_mod.decodeRgba(gpa, bytes);
+        defer rgba.deinit(gpa);
+        try std.testing.expectEqual([2]u32{ f.w, f.h }, [2]u32{ rgba.width, rgba.height });
+        var sum: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(rgba.pixels, &sum, .{});
+        try std.testing.expectEqualStrings(f.sha, &std.fmt.bytesToHex(sum, .lower));
+        var rgb = try image_mod.decodeRgb(gpa, bytes);
+        defer rgb.deinit(gpa);
+        try std.testing.expectEqual([2]u32{ f.w, f.h }, [2]u32{ rgb.width, rgb.height });
+        for (0..f.w * f.h) |i| try std.testing.expectEqualSlices(u8, rgba.pixels[i * 4 ..][0..3], rgb.pixels[i * 3 ..][0..3]);
+    }
+}
+
+test "JPEG decodes close to the picture it was made from" {
+    const gpa = std.testing.allocator;
+    for (image_fixtures.jpeg_ramps) |f| {
+        errdefer std.debug.print("fixture: {s}\n", .{f.made_by});
+        const bytes = try fixtureBytes(f.b64);
+        defer gpa.free(bytes);
+        var got = try image_mod.decodeRgba(gpa, bytes);
+        defer got.deinit(gpa);
+        try std.testing.expectEqual([2]u32{ f.w, f.h }, [2]u32{ got.width, got.height });
+        var off: usize = 0;
+        for (0..f.h) |y| for (0..f.w) |x| {
+            const px = got.pixels[(y * f.w + x) * 4 ..][0..4];
+            var want = [3]usize{ @min(255, 4 * x), @min(255, 4 * y), @min(255, 40 + x + y) };
+            if (f.grey) want = @splat((299 * want[0] + 587 * want[1] + 114 * want[2]) / 1000);
+            for (want, px[0..3]) |w, g| off += @max(w, g) - @min(w, g);
+            try std.testing.expectEqual(@as(u8, 255), px[3]);
+        };
+        try std.testing.expect(off <= 4 * 3 * f.w * f.h);
+    }
+}
+
+test "a cut-off WebP is an error at every length" {
+    const gpa = std.testing.allocator;
+    for (image_fixtures.exact) |f| {
+        if (f.kind != .webp) continue;
+        const bytes = try fixtureBytes(f.b64);
+        defer gpa.free(bytes);
+        for (0..bytes.len) |n| {
+            errdefer std.debug.print("fixture: {s}, first {d} of {d} bytes\n", .{ f.made_by, n, bytes.len });
+            var got = image_mod.decodeRgba(gpa, bytes[0..n]) catch continue;
+            got.deinit(gpa);
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "a WebP whose picture data stops early is an error though its lengths agree" {
+    const gpa = std.testing.allocator;
+    var cut = std.EnumArray(enum { lossless, lossy }, usize).initFill(0);
+    for (image_fixtures.exact) |f| {
+        if (f.kind != .webp) continue;
+        const bytes = try fixtureBytes(f.b64);
+        defer gpa.free(bytes);
+        const lossless = std.mem.eql(u8, bytes[12..16], "VP8L");
+        if (!lossless and !std.mem.eql(u8, bytes[12..16], "VP8 ")) continue;
+        const whole = std.mem.readInt(u32, bytes[16..20], .little);
+        var n: usize = 0;
+        while (n + 8 <= whole) : (n += 2) {
+            errdefer std.debug.print("fixture: {s}, first {d} of {d} data bytes\n", .{ f.made_by, n, whole });
+            std.mem.writeInt(u32, bytes[4..8], @intCast(12 + n), .little);
+            std.mem.writeInt(u32, bytes[16..20], @intCast(n), .little);
+            cut.getPtr(if (lossless) .lossless else .lossy).* += 1;
+            var got = image_mod.decodeRgba(gpa, bytes[0 .. 20 + n]) catch continue;
+            got.deinit(gpa);
+            return error.TestUnexpectedResult;
+        }
+    }
+    for (cut.values) |n| try std.testing.expect(n > 0);
+}
+
+test "a damaged image or a full memory gives an error or a whole image, and leaks nothing" {
+    const cfg = TestCfg.init("image-damage", "SEGEL_IMAGE_SEED", 0x985, "SEGEL_IMAGE_CASES", 1500);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const Capped = std.heap.DebugAllocator(.{ .enable_memory_limit = true });
+    const n_exact = image_fixtures.exact.len;
+    var shown: usize = 0;
+    var refused = std.EnumArray(enum { corrupt, unsupported, dims, memory, header }, usize).initFill(0);
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        const pick = rnd.uintLessThan(usize, n_exact + image_fixtures.jpeg_ramps.len);
+        const bytes = try fixtureBytes(if (pick < n_exact) image_fixtures.exact[pick].b64 else image_fixtures.jpeg_ramps[pick - n_exact].b64);
+        defer std.testing.allocator.free(bytes);
+        const flips = ([_]usize{ 0, 1, 2, 8, 64 })[rnd.uintLessThan(usize, 5)];
+        const near_start = rnd.boolean();
+        for (0..flips) |_| {
+            const at = rnd.uintLessThan(usize, if (near_start) @min(48, bytes.len) else bytes.len);
+            bytes[at] = switch (rnd.uintLessThan(u8, 4)) {
+                0 => 0,
+                1 => 0xFF,
+                2 => bytes[at] ^ (@as(u8, 1) << rnd.int(u3)),
+                else => rnd.int(u8),
+            };
+        }
+        const len = if (rnd.uintLessThan(u8, 4) == 0) rnd.uintAtMost(usize, bytes.len) else bytes.len;
+        var capped: Capped = .{ .requested_memory_limit = ([_]usize{ 1 << 10, 16 << 10, 64 << 10, 4 << 20 })[rnd.uintLessThan(usize, 4)] };
+        const gpa = capped.allocator();
+        if (image_mod.decodeRgba(gpa, bytes[0..len])) |ok| {
+            var got = ok;
+            defer got.deinit(gpa);
+            shown += 1;
+            try std.testing.expect(got.width > 0 and got.width <= image_mod.MAX_DIM and got.height > 0 and got.height <= image_mod.MAX_DIM);
+            try std.testing.expectEqual(@as(usize, got.width) * got.height * 4, got.pixels.len);
+        } else |e| refused.getPtr(switch (e) {
+            error.CorruptData => .corrupt,
+            error.UnsupportedFormat => .unsupported,
+            error.DimensionsOutOfRange => .dims,
+            error.OutOfMemory => .memory,
+            error.InvalidHeader => .header,
+        }).* += 1;
+        try std.testing.expectEqual(@as(usize, 0), capped.total_requested_bytes);
+        _ = capped.deinit();
+    }
+    try std.testing.expect(shown > 0);
+    for (refused.values) |n| try std.testing.expect(n > 0);
+}
+
+test "premultiply scales colour by alpha and spots a see-through pixel" {
+    const cfg = TestCfg.init("premultiply", null, 0x985, null, 200);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    var seen = [2]usize{ 0, 0 };
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        var buf: [16 * 4]u8 = undefined;
+        rnd.bytes(&buf);
+        const solid = rnd.boolean();
+        var clear = false;
+        for (0..16) |i| {
+            if (solid or rnd.boolean()) buf[i * 4 + 3] = 255;
+            clear = clear or buf[i * 4 + 3] != 255;
+        }
+        const src = buf;
+        try std.testing.expectEqual(clear, image_mod.premultiply(&buf));
+        seen[@intFromBool(clear)] += 1;
+        for (0..64) |i| {
+            const a: f64 = @floatFromInt(src[i | 3]);
+            const c: f64 = @floatFromInt(src[i]);
+            const want: f64 = if (i % 4 == 3) a else @round(c * a / 255);
+            try std.testing.expectEqual(want, @as(f64, @floatFromInt(buf[i])));
+        }
+    }
+    try std.testing.expect(seen[0] > 0 and seen[1] > 0);
+}
+
+test "the image viewer keeps its picture whole, in the card and gapless through zoom and pan" {
+    const vw = @import("render/viewer.zig");
+    const cfg = TestCfg.init("image-viewer", "SEGEL_VIEWER_SEED", 0x985, "SEGEL_VIEWER_CASES", 2000);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const Reach = enum { fit_shrinks, fit_native, over_one_axis, over_both, at_max, stops_at_one, pan_moves, pan_stops, zoom_holds_off_middle, zoom_meets_edge, between_pixels };
+    var reach = std.EnumArray(Reach, usize).initFill(0);
+    const menu = [_]u32{ 1, 2, 7, 64, 1000, 1001, 4000, 8192 };
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        var im: vw.Image = .{
+            .w = if (rnd.boolean()) menu[rnd.uintLessThan(usize, menu.len)] else rnd.intRangeAtMost(u32, 1, 8192),
+            .h = if (rnd.boolean()) menu[rnd.uintLessThan(usize, menu.len)] else rnd.intRangeAtMost(u32, 1, 8192),
+            .has_alpha = false,
+            .gen = 1,
+        };
+        // Quarters, for the edges a fractional output scale gives.
+        const part: f32 = if (rnd.boolean()) 1 else 0.25;
+        const area: vw.Rect = .{
+            .x = part * @as(f32, @floatFromInt(rnd.uintAtMost(u32, 1600))),
+            .y = part * @as(f32, @floatFromInt(rnd.uintAtMost(u32, 1600))),
+            .w = part * @as(f32, @floatFromInt(rnd.intRangeAtMost(u32, 160, 3000))),
+            .h = part * @as(f32, @floatFromInt(rnd.intRangeAtMost(u32, 160, 2000))),
+        };
+        const box = vw.snap(area);
+        for ([_][2]f32{ .{ box.x, area.x }, .{ box.y, area.y }, .{ box.x + box.w, area.x + area.w }, .{ box.y + box.h, area.y + area.h } }) |edge| {
+            try std.testing.expect(edge[0] == @round(edge[0]) and @abs(edge[0] - edge[1]) <= 0.5);
+        }
+        if (!std.meta.eql(box, area)) reach.getPtr(.between_pixels).* += 1;
+        const iw: f32 = @floatFromInt(im.w);
+        const ih: f32 = @floatFromInt(im.h);
+        const steps = ([_]usize{ 1, 4, 40 })[rnd.uintLessThan(usize, 3)];
+        const zoomy = rnd.boolean();
+        for (0..steps) |_| {
+            const op: vw.Op = if (zoomy and rnd.boolean()) .in else rnd.enumValue(vw.Op);
+            errdefer std.debug.print("{any} in {any}, after {s}\n", .{ im, area, @tagName(op) });
+            const old = vw.place(&im, area);
+            im.view = vw.act(&im, area, op);
+            const now = vw.place(&im, area);
+            const r = now.rect;
+            try std.testing.expect(r.w == @round(r.w) and r.h == @round(r.h) and r.x == @round(r.x) and r.y == @round(r.y));
+            try std.testing.expect(@abs(r.w - iw * now.scale) <= 1 and @abs(r.h - ih * now.scale) <= 1);
+            const axes = .{ .{ r.x, r.w, box.x, box.w, now.over_x }, .{ r.y, r.h, box.y, box.h, now.over_y } };
+            inline for (axes) |a| {
+                const at, const side, const lo, const room, const over = a;
+                try std.testing.expectEqual(side > room, over);
+                if (over) {
+                    try std.testing.expect(at <= lo and at + side >= lo + room);
+                } else {
+                    try std.testing.expect(@abs((at + side / 2) - (lo + room / 2)) <= 0.5);
+                    try std.testing.expect(at >= lo and at + side <= lo + room);
+                }
+            }
+            if (op == .in or op == .out or op == .actual) inline for (.{ .{ old.rect.x, old.rect.w, old.over_x }, .{ old.rect.y, old.rect.h, old.over_y } }, axes) |was, a| {
+                const at, const side, const lo, const room, const over = a;
+                if (over) {
+                    // What was in the middle of the card stays there, unless that would open a gap at an edge.
+                    const middle = lo + room / 2;
+                    const held = if (was[2]) (middle - was[0]) / was[1] else 0.5;
+                    const free = middle - held * side;
+                    const want = std.math.clamp(free, lo + room - side, lo);
+                    try std.testing.expect(@abs(at - want) <= 1 + side / was[1] / 2);
+                    if (free != want) {
+                        reach.getPtr(.zoom_meets_edge).* += 1;
+                    } else if (@abs(held - 0.5) * side > 0.1 * room) reach.getPtr(.zoom_holds_off_middle).* += 1;
+                }
+            };
+            if (now.over_x and now.over_y) reach.getPtr(.over_both).* += 1;
+            if (now.over_x != now.over_y) reach.getPtr(.over_one_axis).* += 1;
+            switch (op) {
+                .keep => try std.testing.expectEqual(old.rect, r),
+                .fit => {
+                    try std.testing.expect(!now.over_x and !now.over_y and now.scale <= 1);
+                    if (now.scale < 1) {
+                        try std.testing.expect(@abs(r.w - box.w) <= 1 or @abs(r.h - box.h) <= 1);
+                        reach.getPtr(.fit_shrinks).* += 1;
+                    } else reach.getPtr(.fit_native).* += 1;
+                },
+                .actual => try std.testing.expectEqual([2]f32{ iw, ih }, [2]f32{ r.w, r.h }),
+                .in, .out => {
+                    try std.testing.expect(if (op == .in) now.scale >= old.scale else now.scale <= old.scale);
+                    try std.testing.expect((old.scale < 1) != (now.scale > 1) or old.scale == 1 or now.scale == 1);
+                    if (now.scale == old.scale) try std.testing.expect(if (op == .in) now.scale == vw.MAX_ZOOM else now.scale <= vw.MIN_ZOOM);
+                    if (now.scale == vw.MAX_ZOOM) reach.getPtr(.at_max).* += 1;
+                    if (now.scale == 1 and old.scale != 1) reach.getPtr(.stops_at_one).* += 1;
+                },
+                .left, .right, .up, .down => {
+                    try std.testing.expectEqual([3]f32{ old.scale, old.rect.w, old.rect.h }, [3]f32{ now.scale, r.w, r.h });
+                    const dx = r.x - old.rect.x;
+                    const dy = r.y - old.rect.y;
+                    try std.testing.expect(switch (op) {
+                        .left => dx >= 0 and dy == 0,
+                        .right => dx <= 0 and dy == 0,
+                        .up => dy >= 0 and dx == 0,
+                        else => dy <= 0 and dx == 0,
+                    });
+                    const along_x = op == .left or op == .right;
+                    if (if (along_x) now.over_x else now.over_y) {
+                        const at = if (along_x) r.x else r.y;
+                        const far = if (along_x) r.x + r.w - box.x - box.w else r.y + r.h - box.y - box.h;
+                        const edge = if (along_x) box.x else box.y;
+                        if (dx == 0 and dy == 0) {
+                            try std.testing.expect(if (op == .left or op == .up) at == edge else far == 0);
+                            reach.getPtr(.pan_stops).* += 1;
+                        } else reach.getPtr(.pan_moves).* += 1;
+                    }
+                },
+            }
+        }
+    }
+    for (std.enums.values(Reach)) |k| {
+        errdefer std.debug.print("never reached: {s}\n", .{@tagName(k)});
+        try std.testing.expect(reach.get(k) > 0);
+    }
+}
+
 test "font fallback scan finds a face for a glyph the primary font lacks in symlinked Guix font dirs" {
     const scan = @import("render/font_scan.zig");
     const paths = @import("paths.zig");

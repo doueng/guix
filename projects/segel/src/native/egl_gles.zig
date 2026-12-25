@@ -315,6 +315,13 @@ const NoGpu = struct {
     pub fn setUiIcon(_: *NoGpu, _: u16, _: []const u32, _: u32, _: u32) bool {
         return false;
     }
+    pub fn setViewer(_: *NoGpu, _: []const u8, _: u32, _: u32) bool {
+        return false;
+    }
+    pub fn clearViewer(_: *NoGpu) void {}
+    pub fn viewerHeld(_: *const NoGpu) bool {
+        return false;
+    }
     pub fn createFenceFd(_: *NoGpu) i32 {
         return -1;
     }
@@ -336,6 +343,8 @@ const GlApi = struct {
     pub const GL_TEXTURE_WRAP_S = 0x2802;
     pub const GL_TEXTURE_WRAP_T = 0x2803;
     pub const GL_LINEAR = 0x2601;
+    pub const GL_MAX_TEXTURE_SIZE = 0x0D33;
+    pub const GL_LINEAR_MIPMAP_LINEAR = 0x2703;
     pub const GL_NEAREST = 0x2600;
     pub const GL_CLAMP_TO_EDGE = 0x812F;
     pub const GL_RGBA = 0x1908;
@@ -378,6 +387,7 @@ const GlApi = struct {
     pub extern fn glDeleteTextures(n: i32, textures: *const u32) callconv(.c) void;
     pub extern fn glBindTexture(target: u32, texture: u32) callconv(.c) void;
     pub extern fn glActiveTexture(texture: u32) callconv(.c) void;
+    pub extern fn glGenerateMipmap(target: u32) callconv(.c) void;
     pub extern fn glTexParameteri(target: u32, pname: u32, param: i32) callconv(.c) void;
     pub extern fn glTexImage2D(target: u32, level: i32, internalformat: i32, width: i32, height: i32, border: i32, format: u32, type: u32, pixels: ?*const anyopaque) callconv(.c) void;
     pub extern fn glTexSubImage2D(target: u32, level: i32, xoffset: i32, yoffset: i32, width: i32, height: i32, format: u32, type: u32, pixels: ?*const anyopaque) callconv(.c) void;
@@ -590,6 +600,8 @@ const RealGpu = struct {
     cursor_tex: u32 = 0,
     cursor_atlas_tex: u32 = 0,
     ui_icon_tex: [dl.MAX_UI_ICONS]u32 = @splat(0),
+    viewer_tex: u32 = 0,
+    has_npot_mipmap: bool = false,
     surfaces: [MAX_SURFACES]SurfTex = @splat(.{}),
     glyph_verts: [GLYPH_BATCH * 6 * 8]f32 = undefined,
     scratch: ?[]u8 = null,
@@ -642,6 +654,7 @@ const RealGpu = struct {
         const gl_exts = std.mem.span(G.glGetString(G.GL_EXTENSIONS) orelse "");
         const version = std.mem.span(G.glGetString(G.GL_VERSION) orelse "");
         self.has_bgra = hasExtension(gl_exts, "GL_EXT_texture_format_BGRA8888");
+        self.has_npot_mipmap = hasExtension(gl_exts, "GL_OES_texture_npot") or std.mem.startsWith(u8, version, "OpenGL ES 3");
         self.has_row_length = hasExtension(gl_exts, "GL_EXT_unpack_subimage") or std.mem.startsWith(u8, version, "OpenGL ES 3");
         if (hasExtension(gl_exts, "GL_OES_EGL_image")) {
             self.procs.imageTargetTexture = loadProc(OptChild(@FieldType(Procs, "imageTargetTexture")), "glEGLImageTargetTexture2DOES");
@@ -671,6 +684,7 @@ const RealGpu = struct {
                 if (t.* != 0) GlApi.glDeleteTextures(1, t);
                 t.* = 0;
             }
+            self.clearViewer();
             self.wp_tex = 0;
             if (self.cursor_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_tex);
             self.cursor_tex = 0;
@@ -1028,6 +1042,7 @@ const RealGpu = struct {
                         if (slot == 0 or slot > dl.MAX_UI_ICONS) return false;
                         name = self.ui_icon_tex[slot - 1];
                     },
+                    .viewer => name = self.viewer_tex,
                 }
                 if (name == 0) return false;
                 const p = if (external) &self.p_ext else &self.p_tex;
@@ -1342,6 +1357,31 @@ const RealGpu = struct {
         if (t.* != 0) GlApi.glDeleteTextures(1, t);
         t.* = uploadRgbaTex(width, height, rgba.ptr);
         return t.* != 0;
+    }
+
+    pub fn setViewer(self: *RealGpu, rgba: []const u8, width: u32, height: u32) bool {
+        const G = GlApi;
+        self.clearViewer();
+        const n = @as(usize, width) * height;
+        if (n == 0 or rgba.len < n * 4) return false;
+        var max: i32 = 0;
+        G.glGetIntegerv(G.GL_MAX_TEXTURE_SIZE, &max);
+        if (width > max or height > max) return false;
+        self.viewer_tex = uploadRgbaTex(width, height, rgba.ptr);
+        if (self.viewer_tex != 0 and self.has_npot_mipmap) {
+            G.glGenerateMipmap(G.GL_TEXTURE_2D);
+            G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER, G.GL_LINEAR_MIPMAP_LINEAR);
+        }
+        return self.viewer_tex != 0;
+    }
+
+    pub fn clearViewer(self: *RealGpu) void {
+        if (self.viewer_tex != 0) GlApi.glDeleteTextures(1, &self.viewer_tex);
+        self.viewer_tex = 0;
+    }
+
+    pub fn viewerHeld(self: *const RealGpu) bool {
+        return self.viewer_tex != 0;
     }
 
     fn ensureCursorAtlas(self: *RealGpu) void {

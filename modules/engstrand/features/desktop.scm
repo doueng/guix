@@ -24,8 +24,7 @@
   (append (list eko
                 ane-d)
           (map specification->package
-               '("imv"
-                 "foot"
+               '("foot"
                  "xdg-utils"
                  "xdg-desktop-portal"
                  "xdg-desktop-portal-gtk"
@@ -76,10 +75,25 @@ Categories=Utility;
 MimeType=text/markdown;text/x-markdown;
 "))
 
+(define %imgview-desktop-file
+  (plain-file "imgview.desktop"
+              "[Desktop Entry]
+Type=Application
+Name=Image Viewer
+Comment=Show images in segel's glass viewer
+Exec=/home/engstrand/.local/bin/imgview %F
+Icon=image-x-generic
+Terminal=false
+NoDisplay=true
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/webp;
+"))
+
 (define %home-desktop-entries
   (simple-service 'familiar-desktop-entries home-xdg-data-files-service-type
                   `(("applications/oilfm.desktop" ,%oilfm-desktop-file)
-                    ("applications/view.desktop" ,%view-desktop-file))))
+                    ("applications/view.desktop" ,%view-desktop-file)
+                    ("applications/imgview.desktop" ,%imgview-desktop-file))))
 
 (define %home-mime-service
   (service home-xdg-mime-applications-service-type
@@ -90,9 +104,9 @@ MimeType=text/markdown;text/x-markdown;
                  ("inode/directory" . "oilfm.desktop")
                  ("text/markdown" . "view.desktop")
                  ("text/x-markdown" . "view.desktop")
-                 ("image/jpeg" . "imv.desktop")
-                 ("image/png" . "imv.desktop")
-                 ("image/webp" . "imv.desktop"))))))
+                 ("image/jpeg" . "imgview.desktop")
+                 ("image/png" . "imgview.desktop")
+                 ("image/webp" . "imgview.desktop"))))))
 
 (define %home-user-dirs-service
   (service home-xdg-user-directories-service-type

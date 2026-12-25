@@ -18,6 +18,7 @@ const annotations_mod = @import("../render/annotations.zig");
 const db_mod = @import("db.zig");
 const greetd_mod = @import("greetd.zig");
 const codecs = @import("codecs_malm");
+const draw_list = @import("../native/draw_list.zig");
 const hotswap = @import("../hotswap.zig");
 
 var comp_bytes: [@sizeOf(comp_mod.Compositor)]u8 align(@alignOf(comp_mod.Compositor)) = @splat(0);
@@ -1112,6 +1113,8 @@ fn buildUiNode(tree: *ui_mod.UiTree, parent: i16, m: Value, depth: usize) E!void
     const icon_v = try mapGet(m, "icon");
     if (icon_v != .nil) node.icon_id = @intCast(std.math.clamp(try asInt(icon_v, "commit-ui!"), 0, 64));
 
+    if (asBool(try mapGet(m, "viewer"))) node.icon_id = draw_list.VIEWER_ICON;
+
     const idx = tree.addNode(parent, node) catch return;
 
     const children_v = try mapGet(m, "children");
@@ -1255,6 +1258,53 @@ fn uploadIconF(args: []Value) E!Value {
     defer std.heap.page_allocator.free(buf);
     dec.decode(buf, b64) catch return .false;
     return if (comp.setUiIcon(@intCast(slot_i), buf)) .true else .false;
+}
+
+fn viewerProblem(e: comp_mod.Compositor.ViewerError) []const u8 {
+    return switch (e) {
+        error.Unreadable => "the file cannot be read",
+        error.FileTooLarge => "the file is larger than 64 MB",
+        error.InvalidHeader => "not a PNG, JPEG or WebP image",
+        error.UnsupportedFormat => "this kind of PNG, JPEG or WebP is not supported",
+        error.CorruptData => "the image is damaged",
+        error.DimensionsOutOfRange => "the image is larger than 8192 pixels a side",
+        error.OutOfMemory => "not enough memory for the image",
+        error.UploadFailed => "the graphics driver refused the image",
+    };
+}
+
+fn viewerLoadF(args: []Value) E!Value {
+    try arity(args, 2, "viewer-load!");
+    const path = try asBytes(args[0], "viewer-load!");
+    const view: draw_list.viewer.View = if (asBool(args[1])) (if (comp.nc.out.viewer) |v| v.view else .{}) else .{};
+    const im = comp.loadViewer(path, view) catch |e| return api.coll.mapFromKvs(&.{ try kwV("error"), try strV(viewerProblem(e)) }, false);
+    return api.coll.mapFromKvs(&.{
+        try kwV("w"),     Value.makeFix(@intCast(im.w)),
+        try kwV("h"),     Value.makeFix(@intCast(im.h)),
+        try kwV("alpha"), if (im.has_alpha) Value.true else Value.false,
+    }, false);
+}
+
+fn viewerClearF(args: []Value) E!Value {
+    try arity(args, 0, "viewer-clear!");
+    comp.clearViewer();
+    return .nil;
+}
+
+fn viewerActF(args: []Value) E!Value {
+    try arity(args, 3, "viewer-act!");
+    const op = std.meta.stringToEnum(draw_list.viewer.Op, try asBytes(args[0], "viewer-act!")) orelse return .nil;
+    const p = comp.actViewer(op, try asFloat(args[1], "viewer-act!"), try asFloat(args[2], "viewer-act!")) orelse return .nil;
+    return api.coll.mapFromKvs(&.{
+        try kwV("percent"), Value.makeFix(@intFromFloat(@round(p.scale * 100))),
+        try kwV("over-x"),  if (p.over_x) Value.true else Value.false,
+        try kwV("over-y"),  if (p.over_y) Value.true else Value.false,
+    }, false);
+}
+
+fn viewerHeldF(args: []Value) E!Value {
+    try arity(args, 0, "viewer-held?");
+    return if (comp.nc.out.viewerHeld()) .true else .false;
 }
 
 fn setDamageCheckF(args: []Value) E!Value {
@@ -1577,6 +1627,10 @@ pub fn define() !void {
     try defN(n, "set-visuals!", setVisualsF);
     try defN(n, "load-wallpaper!", loadWallpaperF);
     try defN(n, "upload-icon!", uploadIconF);
+    try defN(n, "viewer-load!", viewerLoadF);
+    try defN(n, "viewer-clear!", viewerClearF);
+    try defN(n, "viewer-act!", viewerActF);
+    try defN(n, "viewer-held?", viewerHeldF);
     try defN(n, "screenshot!", screenshotF);
     try defN(n, "capture!", captureF);
     try defN(n, "last-pixel-hash", lastPixelHashF);

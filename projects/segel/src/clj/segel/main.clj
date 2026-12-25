@@ -491,8 +491,16 @@
     (when-let [client-idx (:ipc-reply old)]
       (core/ipc-reply! client-idx (pr-str {:ok true :value val})))))
 
-(defn close-overlays! []
+(defn- end-overlay!
+  "Answer whoever waits on the open overlay, and free the image viewer's
+  picture, which can hold hundreds of megabytes."
+  []
   (finish-ipc-reply! nil)
+  (when (:viewer (first (swap-vals! ui-state assoc :viewer nil)))
+    (core/viewer-clear!)))
+
+(defn close-overlays! []
+  (end-overlay!)
   (swap! ui-state assoc :launcher nil :winhints nil :region-picker nil :leader-panel nil :hud nil)
   (core/set-overlay-grab! false)
   (core/set-overlay-pointer-grab! false)
@@ -522,7 +530,7 @@
   ([] (open-palette! (vec (default-palette-entries)) "Command Palette" nil))
   ([items prompt] (open-palette! items prompt nil))
   ([items prompt opts]
-   (finish-ipc-reply! nil)
+   (end-overlay!)
    (let [items (vec items)]
      (swap! ui-state assoc
             :launcher {:items items
@@ -603,6 +611,7 @@
         data (merge {:title (or (:title opts) "HUD") :sections []}
                     (:data @hud-session)
                     (when-not (:data @hud-session) {:note "gathering…"}))]
+    (end-overlay!)
     (swap! ui-state assoc :hud data :launcher nil :winhints nil :region-picker nil :leader-panel nil)
     (core/set-overlay-grab! true)
     (core/set-overlay-pointer-grab! false)
@@ -646,6 +655,63 @@
                                (core/clipboard-clear!))})
       hits)))
 
+(defn- act-viewer!
+  "Do OP (:keep, :in, :out, :fit, :actual, :left, :right, :up or :down) to the
+  viewer's image."
+  [op]
+  (let [[w h] (:image (ui/viewer-size (:output @wm)))]
+    (swap! ui-state update :viewer merge (core/viewer-act! (name op) w h))
+    (sync-scene!)))
+
+(defn- show-viewer-image!
+  "Load the image at INDEX of the viewer's paths, keeping the zoom and pan
+  when KEEP?."
+  [index keep?]
+  (let [{:keys [error] :as image} (core/viewer-load! (nth (:paths (:viewer @ui-state)) index) keep?)]
+    (swap! ui-state update :viewer
+           #(assoc (select-keys % [:paths :title]) :index index :error error :image (when-not error image)))
+    (act-viewer! :keep)
+    error))
+
+(defn open-image!
+  "Open the image viewer on IMAGE: a path, or {:paths [...] :index 0 :title
+  ...}, where :title takes the file name's place and :ipc-reply is the IPC
+  client to answer when the viewer closes. Returns {:ok true}, or
+  {:ok false :error ...} with nothing opened when that image cannot load."
+  [image]
+  (let [{:keys [paths index title ipc-reply]} (if (string? image) {:paths [image]} image)
+        paths (vec paths)
+        index (or index 0)]
+    (if-not (and (seq paths) (every? string? paths) (contains? paths index))
+      {:ok false :error "no such image in :paths"}
+      (do
+        (close-overlays!)
+        (swap! ui-state assoc :viewer {:paths paths :index index :title title})
+        (if-let [error (show-viewer-image! index false)]
+          (do (close-overlays!)
+              {:ok false :error (str (nth paths index) ": " error)})
+          (do (swap! ui-state assoc :ipc-reply ipc-reply)
+              (core/set-overlay-grab! true)
+              {:ok true}))))))
+
+(defn- handle-viewer-key! [{:keys [key char ctrl? alt? super?]}]
+  (let [{:keys [paths index over-x]} (:viewer @ui-state)
+        step! (fn [d] (when (next paths) (show-viewer-image! (mod (+ index d) (count paths)) false)))]
+    (cond
+      (or ctrl? alt? super?) nil
+      (or (= key "escape") (= char "q")) (close-overlays!)
+      (#{"+" "="} char) (act-viewer! :in)
+      (= char "-") (act-viewer! :out)
+      (= char "0") (act-viewer! :fit)
+      (= char "1") (act-viewer! :actual)
+      (= char "r") (show-viewer-image! index true)
+      (or (= char "n") (= key "space") (and (= key "right") (not over-x))) (step! 1)
+      (or (= char "p") (= key "backspace") (and (= key "left") (not over-x))) (step! -1)
+      (or (= char "h") (= key "left")) (act-viewer! :left)
+      (or (= char "l") (= key "right")) (act-viewer! :right)
+      (or (= char "k") (= key "up")) (act-viewer! :up)
+      (or (= char "j") (= key "down")) (act-viewer! :down))))
+
 (defn open-clipboard! []
   (open-palette! (clipboard-entries "") "Clipboard (FTS5)"
                  {:on-query clipboard-entries}))
@@ -673,7 +739,7 @@
      (when (seq targets)
        (open-winhints! targets nil))))
   ([targets opts]
-   (finish-ipc-reply! nil)
+   (end-overlay!)
    (let [targets (vec targets)]
      (if (seq targets)
        (do (swap! ui-state assoc
@@ -702,7 +768,7 @@
         :ipc-reply client-idx."
   ([] (open-region-picker! nil))
   ([opts]
-   (finish-ipc-reply! nil)
+   (end-overlay!)
    (let [boxes (vec (if (contains? opts :boxes) (:boxes opts) (default-picker-boxes)))]
      (swap! ui-state assoc
             :region-picker {:dragging? false
@@ -1122,6 +1188,10 @@
                                       :on-pick #(finish-ipc-reply! %)}
                                (some? boxes) (assoc :boxes boxes))))
 
+      :image-view
+      (let [r (open-image! (assoc (select-keys args [:paths :index :title]) :ipc-reply client-idx))]
+        (when-not (:ok r) (core/ipc-reply! client-idx (pr-str r))))
+
       (core/ipc-reply! client-idx (pr-str {:ok false :error (str "unknown request: " req-name)})))))
 
 (defn- handle-ipc-eval! [client-idx expr-str]
@@ -1254,6 +1324,7 @@
             (:launcher @ui-state) (handle-launcher-key! k)
             (:winhints @ui-state) (handle-winhints-key! k)
             (:region-picker @ui-state) (handle-region-picker-key! k)
+            (:viewer @ui-state) (handle-viewer-key! k)
             (:hud @ui-state) (handle-hud-key! k))))
 
       :overlay-pointer

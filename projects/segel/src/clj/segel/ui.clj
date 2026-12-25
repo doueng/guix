@@ -432,8 +432,8 @@
       {:kind :box :width 100 :height 6})
     {:kind :text :width 170 :text (str note) :font-size (size :xs) :color (color :text-dim)}]})
 
-(defn- hud-key-chip [i [k label]]
-  {:kind :row :height 24 :gap (space :3) :align :center :click-id (click-id :hud-key i)
+(defn- key-chip [[k label]]
+  {:kind :row :height 24 :gap (space :3) :align :center
    :children [{:kind :row :height 20 :padding [0 (space :4)] :radius 10.0 :align :center :justify :center
                :blur (tok :glass :lens :pill) :bg (hex-alpha (color :raised) (alpha :card))
                :children [{:kind :text :text (str k) :font-size (size :xs) :bold true :color (color :accent)}]}
@@ -466,7 +466,50 @@
                                     (map hud-row rows))}))
            (cond-> (seq keys)
              (conj {:kind :row :width :full :height 24 :gap (space :8) :align :center
-                    :children (vec (map-indexed hud-key-chip keys))})))})))
+                    :children (vec (map-indexed (fn [i k] (assoc (key-chip k) :click-id (click-id :hud-key i))) keys))})))})))
+
+(def viewer-keys
+  [["+ -" "zoom"] ["0" "fit"] ["1" "100%"] ["h j k l" "pan"]
+   ["n p" "next, previous"] ["r" "reload"] ["Esc" "close"]])
+
+(defn viewer-size
+  "The logical size of the image viewer's card on a VW by VH output, and of
+  the box its image fits: :image, which segel.main also zooms and pans in."
+  [[vw vh]]
+  (let [pad (space :overlay)
+        w (quot (* 88 vw) 100)
+        h (quot (* 88 vh) 100)]
+    {:card [w h]
+     :image [(max 1 (- w (* 2 pad))) (max 1 (- h (* 2 pad) 26 24 (* 2 (space :6))))]}))
+
+(defn viewer-node
+  "The image viewer VIEWER on glass, as segel.main keeps it. Zig draws the
+  image it holds in the :viewer box."
+  [viewer vw vh]
+  (when-let [{:keys [paths index title image error percent]} viewer]
+    (let [{[w h] :card [iw ih] :image} (viewer-size [vw vh])
+          note (str/join "   " (keep identity
+                                     [(when image (str (:w image) "×" (:h image)))
+                                      (when percent (str percent "%"))
+                                      (str (inc index) "/" (count paths))]))]
+      {:kind :column
+       :position :absolute
+       :left (quot (- vw w) 2) :top (quot (- vh h) 2)
+       :width w :height h :padding (space :overlay) :gap (space :6)
+       :radius (* 2 (rad :lg)) :blur true :shadow :lg
+       :bg (hex-alpha (color :bg) (alpha :pane))
+       :border (tok :border :card) :border-color (hex-alpha (color :outline) 0.6)
+       :children
+       [{:kind :row :width :full :height 26 :align :center :gap (space :card)
+         :children [{:kind :text :grow true :text (or title (last (str/split (nth paths index) #"/")))
+                     :font-size (size :lg) :bold true :color (color :text)}
+                    {:kind :text :text note :font-size (size :xs) :color (color :text-dim)}]}
+        (if error
+          {:kind :column :width iw :height ih :align :center :justify :center
+           :children [{:kind :text :text (str "Cannot show this image: " error) :font-size (size :md) :color (color :danger)}]}
+          {:kind :box :width iw :height ih :viewer true})
+        {:kind :row :width :full :height 24 :gap (space :8) :align :center
+         :children (mapv key-chip viewer-keys)}]})))
 
 (defn token-hint-nodes
   "Tiny fingers' look for one token at X Y (its first cell) of W by H, CW a
@@ -667,7 +710,7 @@
 (defn build-ui-tree
   "Assemble the single unified declarative UI tree for the current frame.
   Returns nil when no UI element is visible (so direct scanout can engage!)."
-  [{:keys [tab-bars chrome-rails chrome-tabs windows notifications osd launcher leader-panel winhints region-picker error-msg hud]} [vw vh]]
+  [{:keys [tab-bars chrome-rails chrome-tabs windows notifications osd launcher leader-panel winhints region-picker error-msg hud viewer]} [vw vh]]
   (let [children (vec (concat
                        (tab-bars-nodes tab-bars windows)
                        (chrome-rail-nodes chrome-rails chrome-tabs)
@@ -675,6 +718,7 @@
                              [(notifications-node notifications vw (top-clear tab-bars (- vw notification-width (space :overlay)) vw))
                               (osd-node osd vw vh (top-clear tab-bars (quot (- vw (first osd-size)) 2) (quot (+ vw (first osd-size)) 2)) (not (str/blank? error-msg)) (boolean (or launcher (seq (:rows leader-panel)))))
                               (hud-node hud vw vh)
+                              (viewer-node viewer vw vh)
                               (leader-panel-node leader-panel vw vh)
                               (launcher-node launcher vw vh)
                               (error-banner-node error-msg vw)])

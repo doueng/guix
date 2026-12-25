@@ -9,6 +9,7 @@ const limits = @import("limits");
 const math = @import("draw_list_math_malm");
 const shaders = @import("shaders_malm");
 pub const cursor_atlas = @import("cursor_atlas.zig");
+pub const viewer = @import("../render/viewer.zig");
 
 pub const GlassParams = geo.GlassParams;
 pub const GLASS_SLOTS = math.GLASS_SLOTS;
@@ -19,6 +20,9 @@ pub const Color = math.Color;
 
 pub const Rect = math.Rect;
 pub const MAX_UI_ICONS: usize = 64;
+/// The icon id of the node that shows the image viewer's picture.
+pub const VIEWER_ICON: u16 = MAX_UI_ICONS + 1;
+const viewer_backing: Color = .{ .r = 0.5, .g = 0.5, .b = 0.5, .a = 0.28 };
 
 pub const TexSource = union(enum) {
     surface: u16,
@@ -27,6 +31,7 @@ pub const TexSource = union(enum) {
     cursor,
     cursor_atlas,
     ui_icon: u16,
+    viewer: u32,
 };
 
 pub const RectCmd = struct {
@@ -160,6 +165,7 @@ pub const DrawList = struct {
     damage: ?Rect = null,
     ui_shift: usize = 0,
     wallpaper: ?TexCmd = null,
+    viewer: ?viewer.Image = null,
 
     pub fn init(buf: []Cmd, width: u32, height: u32, clear: Color) DrawList {
         return .{ .width = width, .height = height, .clear = clear, .cmds = buf };
@@ -485,6 +491,7 @@ pub const DrawList = struct {
                     .clip = r,
                 });
             }
+            if (q.icon_id == VIEWER_ICON) self.addViewer(r, q.opacity);
             self.addGlassRim(pane);
         }
         const a = atlas orelse return;
@@ -500,6 +507,14 @@ pub const DrawList = struct {
                 self.addGlyphInfo(p.g, @round(box.x + p.pen_x), base_y, color, box);
             }
         }
+    }
+
+    fn addViewer(self: *DrawList, area: Rect, opacity: f32) void {
+        const im = self.viewer orelse return;
+        const box = viewer.snap(area);
+        const p = viewer.place(&im, box);
+        if (im.has_alpha) self.addRect(.{ .rect = p.rect, .fill = .{ .r = viewer_backing.r, .g = viewer_backing.g, .b = viewer_backing.b, .a = viewer_backing.a * opacity }, .clip = box });
+        self.addTexture(.{ .src = .{ .viewer = im.gen }, .rect = p.rect, .opacity = opacity, .has_alpha = im.has_alpha, .clip = box });
     }
 
     fn addGlyphInfo(self: *DrawList, g: font.GlyphInfo, pen_x: f32, base_y: f32, color: Color, clip: Rect) void {
@@ -636,6 +651,7 @@ pub const DrawList = struct {
                         .cursor => .{ 1, 1 << 63 },
                         .cursor_atlas => .{ 2, 1 << 63 },
                         .ui_icon => |slot| .{ 4, slot },
+                        .viewer => |gen| .{ 5, gen },
                     };
                     h.update(std.mem.asBytes(&src));
                 },

@@ -22,6 +22,7 @@ const keymap = @import("keymap_malm");
 const nc_mod = @import("native_compositor.zig");
 const drm_dcp = @import("../native/drm_dcp.zig");
 const dl = @import("../native/draw_list.zig");
+const viewer = dl.viewer;
 const annotations_mod = @import("../render/annotations.zig");
 const sao_mod = @import("../native/sao.zig");
 const xcursor = @import("../native/xcursor.zig");
@@ -114,21 +115,32 @@ pub const Gpu = struct {
         self.shot_len = n;
     }
 
-    pub fn loadWallpaperJpeg(self: *Gpu, path: []const u8) bool {
-        const fd = sys.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return false;
+    const FileError = error{ Unreadable, FileTooLarge, OutOfMemory };
+
+    /// NONBLOCK, since opening a pipe nobody writes to would stop the compositor.
+    fn readImageFile(path: []const u8) FileError![]u8 {
+        const gpa = std.heap.page_allocator;
+        const fd = sys.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NONBLOCK = true }, 0) catch return error.Unreadable;
         defer sys.close(fd);
-        const st = sys.fstat(fd) catch return false;
-        if (st.size <= 0 or st.size > 64 * 1024 * 1024) return false;
+        const st = sys.fstat(fd) catch return error.Unreadable;
+        if (st.size <= 0) return error.Unreadable;
+        if (st.size > 64 * 1024 * 1024) return error.FileTooLarge;
         const size: usize = @intCast(st.size);
-        const bytes = std.heap.page_allocator.alloc(u8, size) catch return false;
-        defer std.heap.page_allocator.free(bytes);
+        const bytes = try gpa.alloc(u8, size);
+        errdefer gpa.free(bytes);
         var off: usize = 0;
         while (off < size) {
-            const n = sys.pread(fd, bytes[off..], off) catch return false;
-            if (n == 0) break;
+            const n = sys.pread(fd, bytes[off..], off) catch return error.Unreadable;
+            if (n == 0) return error.Unreadable;
             off += n;
         }
-        const decoded = image.decodeRgb(std.heap.page_allocator, bytes[0..off]) catch return false;
+        return bytes;
+    }
+
+    pub fn loadWallpaperJpeg(self: *Gpu, path: []const u8) bool {
+        const bytes = readImageFile(path) catch return false;
+        defer std.heap.page_allocator.free(bytes);
+        const decoded = image.decodeRgb(std.heap.page_allocator, bytes) catch return false;
         if (self.wp_rgb) |old| std.heap.page_allocator.free(old);
         self.wp_rgb = decoded.pixels;
         self.wp_w = @intCast(decoded.width);
@@ -917,6 +929,37 @@ pub const Compositor = struct {
             self.scheduleAllOutputs();
         }
         return ok;
+    }
+
+    pub const ViewerError = Gpu.FileError || image.DecodeError || error{UploadFailed};
+
+    pub fn loadViewer(self: *Compositor, path: []const u8, view: viewer.View) ViewerError!viewer.Image {
+        const gpa = std.heap.page_allocator;
+        self.clearViewer();
+        var decoded = blk: {
+            const bytes = try Gpu.readImageFile(path);
+            defer gpa.free(bytes);
+            break :blk try image.decodeRgba(gpa, bytes);
+        };
+        defer decoded.deinit(gpa);
+        const has_alpha = image.premultiply(decoded.pixels);
+        if (!self.nc.out.setViewer(decoded.pixels, decoded.width, decoded.height, has_alpha, view)) return error.UploadFailed;
+        return self.nc.out.viewer.?;
+    }
+
+    pub fn clearViewer(self: *Compositor) void {
+        self.nc.out.clearViewer();
+        self.scene.markFullDamage();
+        self.scheduleAllOutputs();
+    }
+
+    pub fn actViewer(self: *Compositor, op: viewer.Op, w: f32, h: f32) ?viewer.Placed {
+        const im = if (self.nc.out.viewer) |*v| v else return null;
+        const box: viewer.Rect = .{ .w = w * self.scale, .h = h * self.scale };
+        im.view = viewer.act(im, box, op);
+        self.scene.markFullDamage();
+        self.scheduleAllOutputs();
+        return viewer.place(im, box);
     }
 
     pub fn commitLayout(self: *Compositor, placed: []const scene_mod.PlacedWindow) void {

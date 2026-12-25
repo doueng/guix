@@ -202,6 +202,9 @@ pub const OutputRenderer = struct {
     has_wallpaper: bool = false,
     cursor: SoftSurface = .{},
     ui_icons: [dl.MAX_UI_ICONS]SoftSurface = @splat(.{}),
+    viewer_px: SoftSurface = .{},
+    viewer: ?dl.viewer.Image = null,
+    viewer_gen: u32 = 0,
 
     gpu: egl.Gpu = .{},
     gpu_ready: bool = false,
@@ -297,6 +300,7 @@ pub const OutputRenderer = struct {
         self.has_wallpaper = false;
         self.dropSoft(&self.cursor);
         for (&self.ui_icons) |*ic| self.dropSoft(ic);
+        self.clearViewer();
         self.soft_glass.deinit();
         if (self.check_fb.len > 0) gpa.free(self.check_fb);
         if (self.check_px.len > 0) gpa.free(self.check_px);
@@ -410,6 +414,11 @@ pub const OutputRenderer = struct {
                 if (s.pixels.len == 0) break :blk null;
                 break :blk .{ .pixels = s.pixels, .width = s.width, .height = s.height, .stride_px = s.width, .has_alpha = true };
             },
+            .viewer => blk: {
+                const s = &self.viewer_px;
+                if (s.pixels.len == 0) break :blk null;
+                break :blk .{ .pixels = s.pixels, .width = s.width, .height = s.height, .stride_px = s.width, .has_alpha = s.has_alpha };
+            },
         };
     }
 
@@ -454,6 +463,39 @@ pub const OutputRenderer = struct {
         dst.has_alpha = true;
         self.dirty = true;
         return true;
+    }
+
+    /// Takes premultiplied RGBA. The old image goes first, so two large ones
+    /// never share memory, and a failed load shows nothing rather than the
+    /// wrong picture under the new name.
+    pub fn setViewer(self: *OutputRenderer, rgba: []const u8, width: u32, height: u32, has_alpha: bool, view: dl.viewer.View) bool {
+        self.clearViewer();
+        const n = @as(usize, width) * height;
+        if (n == 0 or rgba.len < n * 4) return false;
+        switch (self.mode) {
+            .none => {},
+            .soft => {
+                const px = gpa.alloc(u32, n) catch return false;
+                for (px, 0..) |*p, i| p.* = (@as(u32, rgba[i * 4 + 3]) << 24) | (@as(u32, rgba[i * 4]) << 16) | (@as(u32, rgba[i * 4 + 1]) << 8) | rgba[i * 4 + 2];
+                self.viewer_px = .{ .pixels = px, .width = width, .height = height, .has_alpha = has_alpha };
+            },
+            .gpu => if (!self.gpu_ready or !self.gpu.setViewer(rgba, width, height)) return false,
+        }
+        self.viewer_gen +%= 1;
+        self.viewer = .{ .w = width, .h = height, .has_alpha = has_alpha, .gen = self.viewer_gen, .view = view };
+        self.dirty = true;
+        return true;
+    }
+
+    pub fn clearViewer(self: *OutputRenderer) void {
+        self.dropSoft(&self.viewer_px);
+        if (self.gpu_ready) self.gpu.clearViewer();
+        self.viewer = null;
+        self.dirty = true;
+    }
+
+    pub fn viewerHeld(self: *const OutputRenderer) bool {
+        return self.viewer_px.pixels.len > 0 or (self.gpu_ready and self.gpu.viewerHeld());
     }
 
     pub fn setWallpaper(self: *OutputRenderer, rgb: []const u8, width: u32, height: u32) bool {
@@ -576,6 +618,7 @@ pub const OutputRenderer = struct {
         }
         self.addLayers(wl, s, 2);
         self.list.ui_shift = glass.ui_shift;
+        self.list.viewer = self.res().viewer;
         if (ui_tree) |t| self.list.addUiTree(t, s, self.atlas, glass.cards);
         self.addLayers(wl, s, 3);
     }

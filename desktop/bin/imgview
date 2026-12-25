@@ -1,0 +1,35 @@
+#!/usr/bin/env snabb
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[clojure.edn :as edn])
+(classpath/add-classpath (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "lib"))))
+(require '[imgview :as iv] '[segel-ipc])
+
+(defn- fail! [code & lines]
+  (binding [*out* *err*]
+    (println (str "imgview: " (first lines)))
+    (run! println (rest lines)))
+  (System/exit code))
+
+(defn- ask-segel [form]
+  (let [reply (try (segel-ipc/ctl form)
+                   (catch java.io.IOException _
+                     (fail! 1 (str "segel does not answer at " (segel-ipc/socket)))))]
+    (try (edn/read-string reply)
+         (catch Exception _ {:error reply}))))
+
+(let [{:keys [help? error] :as opts} (iv/parse-args *command-line-args*)]
+  (cond
+    help? (println iv/usage)
+    error (fail! 2 error "" iv/usage)
+    :else
+    (let [{:keys [error] :as images} (iv/resolve-images opts (fs/cwd))
+          _ (when error (fail! 1 error))
+          sent (iv/fit-request images iv/request-bytes)
+          [some-of all] (map (comp count :paths) [sent images])
+          _ (when (< some-of all)
+              (binding [*out* *err*]
+                (println (str "imgview: showing the " some-of " images around this one, of " all))))
+          reply (ask-segel (iv/request sent opts))]
+      (when-not (:ok reply)
+        (fail! 1 (or (:error reply) "segel closed the connection"))))))
