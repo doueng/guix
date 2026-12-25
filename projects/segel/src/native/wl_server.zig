@@ -1,5 +1,6 @@
 const std = @import("std");
 const linux = std.os.linux;
+const limits = @import("limits");
 const sgtg2 = @import("sgtg2");
 const wire = @import("wl_wire_malm");
 const clip = @import("clip_malm");
@@ -23,7 +24,27 @@ pub const MAX_BUFFERS = 128;
 pub const MAX_POOLS = 64;
 pub const MAX_DATA_SOURCES = 16;
 pub const MAX_DATA_OFFERS = 128;
+pub const INTERNAL_CLIPBOARD_SOURCE: u16 = std.math.maxInt(u16) - 1;
+const internal_clip_mimes = [_][]const u8{
+    "text/plain;charset=utf-8",
+    "text/plain",
+    "UTF8_STRING",
+    "STRING",
+    "TEXT",
+};
 const inert_slot: u16 = std.math.maxInt(u16);
+
+pub const ClipEvent = union(enum) {
+    none,
+    cleared,
+    text: []u8,
+};
+
+const ClipWrite = struct {
+    fd: i32 = -1,
+    data: ?[]u8 = null,
+    offset: usize = 0,
+};
 pub const MAX_DMABUF_PARAMS = 32;
 pub const MAX_SCREENCOPY_FRAMES = 16;
 pub const MAX_SYNC_TIMELINES = 32;
@@ -1583,6 +1604,15 @@ pub const NativeWaylandServer = struct {
 
     selection_source_idx: ?u16 = null,
     primary_source_idx: ?u16 = null,
+    capture_clipboard: bool = false,
+    internal_clip_buf: ?[]u8 = null,
+    clip_writes: [4]ClipWrite = @splat(.{}),
+    clip_read_fd: i32 = -1,
+    clip_read_buf: std.ArrayListUnmanaged(u8) = .empty,
+    clip_read_overflow: bool = false,
+    clip_read_start_ms: i64 = 0,
+    clip_ready_buf: ?[]u8 = null,
+    clip_cleared: bool = false,
     seat: seat_mod.Seat = .{},
     release_hook: ReleaseHook = .{},
     mods_depressed: u32 = 0,
@@ -1649,6 +1679,17 @@ pub const NativeWaylandServer = struct {
         };
         if (self.listen_fd >= 0) _ = linux.close(self.listen_fd);
         self.listen_fd = -1;
+        self.cancelClipRead();
+        self.freeInternalClipboard();
+        if (self.clip_ready_buf) |b| {
+            std.heap.c_allocator.free(b);
+            self.clip_ready_buf = null;
+        }
+        for (&self.clip_writes) |*cw| {
+            if (cw.fd >= 0) _ = linux.close(cw.fd);
+            if (cw.data) |d| std.heap.c_allocator.free(d);
+            cw.* = .{};
+        }
     }
 
     pub fn bindSocket(self: *NativeWaylandServer, path: []const u8) !void {
@@ -2978,10 +3019,196 @@ pub const NativeWaylandServer = struct {
     pub fn setSelection(self: *NativeWaylandServer, which: Selection, src_idx: ?u16) void {
         const slot = self.selectionPtr(which);
         if (slot.*) |old| {
-            if (src_idx == null or old != src_idx.?) self.sendSourceCancelled(old);
+            if (src_idx == null or old != src_idx.?) {
+                if (old == INTERNAL_CLIPBOARD_SOURCE) {
+                    self.freeInternalClipboard();
+                } else {
+                    self.sendSourceCancelled(old);
+                }
+            }
         }
         slot.* = src_idx;
         self.broadcastSelection(which);
+        if (which == .clipboard) self.onClipboardSelectionChanged(src_idx);
+    }
+
+    fn freeInternalClipboard(self: *NativeWaylandServer) void {
+        if (self.internal_clip_buf) |b| {
+            std.heap.c_allocator.free(b);
+            self.internal_clip_buf = null;
+        }
+    }
+
+    pub fn setInternalClipboard(self: *NativeWaylandServer, text: []const u8) bool {
+        if (text.len > limits.clipboard_bytes_max) return false;
+        const copy = std.heap.c_allocator.dupe(u8, text) catch return false;
+        self.cancelClipRead();
+        if (self.selection_source_idx) |old| {
+            if (old != INTERNAL_CLIPBOARD_SOURCE) self.sendSourceCancelled(old);
+        }
+        self.freeInternalClipboard();
+        self.internal_clip_buf = copy;
+        self.selection_source_idx = INTERNAL_CLIPBOARD_SOURCE;
+        self.broadcastSelection(.clipboard);
+        return true;
+    }
+
+    pub fn clearClipboard(self: *NativeWaylandServer) void {
+        self.setSelection(.clipboard, null);
+    }
+
+    pub fn clipReadActive(self: *const NativeWaylandServer) bool {
+        if (self.clip_read_fd >= 0) return true;
+        for (self.clip_writes) |cw| if (cw.fd >= 0) return true;
+        return false;
+    }
+
+    /// Returns the latest completed clipboard capture or clear event.
+    /// When `.text` is returned, caller owns the slice and must free it with `std.heap.c_allocator.free`.
+    pub fn takeClipEvent(self: *NativeWaylandServer) ClipEvent {
+        if (self.clip_ready_buf) |b| {
+            self.clip_ready_buf = null;
+            self.clip_cleared = false;
+            return .{ .text = b };
+        }
+        if (self.clip_cleared) {
+            self.clip_cleared = false;
+            return .cleared;
+        }
+        return .none;
+    }
+
+    fn cancelClipRead(self: *NativeWaylandServer) void {
+        if (self.clip_read_fd >= 0) {
+            _ = linux.close(self.clip_read_fd);
+            self.clip_read_fd = -1;
+        }
+        self.clip_read_buf.deinit(std.heap.c_allocator);
+        self.clip_read_buf = .empty;
+        self.clip_read_overflow = false;
+        self.clip_read_start_ms = 0;
+    }
+
+    fn pickTextMime(src: *const DataSource) ?[]const u8 {
+        for (0..src.mime_count) |i| {
+            if (std.ascii.eqlIgnoreCase(src.mimeAt(i), "x-kde-passwordManagerHint")) return null;
+        }
+        const preferred = [_][]const u8{
+            "text/plain;charset=utf-8",
+            "UTF8_STRING",
+            "text/plain",
+            "TEXT",
+            "STRING",
+        };
+        for (preferred) |want| {
+            for (0..src.mime_count) |i| {
+                if (std.mem.eql(u8, src.mimeAt(i), want)) return src.mimeAt(i);
+            }
+        }
+        return null;
+    }
+
+    fn onClipboardSelectionChanged(self: *NativeWaylandServer, src_idx: ?u16) void {
+        if (!self.capture_clipboard) return;
+        self.cancelClipRead();
+        const si = src_idx orelse {
+            if (self.clip_ready_buf) |b| {
+                std.heap.c_allocator.free(b);
+                self.clip_ready_buf = null;
+            }
+            self.clip_cleared = true;
+            return;
+        };
+        if (si == INTERNAL_CLIPBOARD_SOURCE) return;
+        if (si >= self.data_sources.len or !self.data_sources[si].used) return;
+        const src = &self.data_sources[si];
+        const mime = pickTextMime(src) orelse return;
+        const owner = &self.clients[src.client_idx];
+        if (!owner.used) return;
+        var fds: [2]i32 = .{ -1, -1 };
+        if (@as(isize, @bitCast(linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true }))) < 0) return;
+        var sw: WlWriter = .{};
+        sw.putString(mime);
+        const sent = owner.sendEventWithFd(sw.finish(src.obj_id, src.family.sendOpcode()), fds[1]);
+        _ = linux.close(fds[1]);
+        if (!sent) {
+            _ = linux.close(fds[0]);
+            return;
+        }
+        _ = owner.flushTx();
+        self.clip_read_fd = fds[0];
+        self.clip_read_overflow = false;
+        self.clip_read_start_ms = self.now_ms;
+    }
+
+    fn pumpClipRead(self: *NativeWaylandServer) void {
+        if (self.clip_read_fd < 0) return;
+        var tmp: [8192]u8 = undefined;
+        while (true) {
+            const rc = linux.read(self.clip_read_fd, &tmp, tmp.len);
+            const err = linux.errno(rc);
+            if (err == .INTR) continue;
+            if (err == .AGAIN) {
+                if (self.now_ms > 0 and self.clip_read_start_ms > 0 and self.now_ms - self.clip_read_start_ms > 2000) {
+                    self.cancelClipRead();
+                }
+                return;
+            }
+            if (err != .SUCCESS) {
+                self.cancelClipRead();
+                return;
+            }
+            if (rc == 0) {
+                _ = linux.close(self.clip_read_fd);
+                self.clip_read_fd = -1;
+                if (!self.clip_read_overflow and self.clip_read_buf.items.len > 0 and std.unicode.utf8ValidateSlice(self.clip_read_buf.items)) {
+                    if (self.clip_ready_buf) |old| std.heap.c_allocator.free(old);
+                    self.clip_ready_buf = self.clip_read_buf.toOwnedSlice(std.heap.c_allocator) catch null;
+                    self.clip_cleared = false;
+                }
+                self.clip_read_buf.deinit(std.heap.c_allocator);
+                self.clip_read_buf = .empty;
+                self.clip_read_overflow = false;
+                self.clip_read_start_ms = 0;
+                return;
+            }
+            if (self.clip_read_buf.items.len + rc > limits.clipboard_bytes_max) {
+                self.clip_read_overflow = true;
+                self.cancelClipRead();
+                return;
+            }
+            self.clip_read_buf.appendSlice(std.heap.c_allocator, tmp[0..rc]) catch {
+                self.cancelClipRead();
+                return;
+            };
+        }
+    }
+
+    fn pumpClipWrites(self: *NativeWaylandServer) void {
+        for (&self.clip_writes) |*cw| {
+            if (cw.fd < 0) continue;
+            const data = cw.data orelse {
+                _ = linux.close(cw.fd);
+                cw.* = .{};
+                continue;
+            };
+            while (cw.offset < data.len) {
+                const rc = linux.write(cw.fd, data.ptr + cw.offset, data.len - cw.offset);
+                const err = linux.errno(rc);
+                if (err == .INTR) continue;
+                if (err == .AGAIN) break;
+                if (err != .SUCCESS or rc == 0) {
+                    cw.offset = data.len;
+                    break;
+                }
+                cw.offset += rc;
+            }
+            if (cw.offset >= data.len) {
+                _ = linux.close(cw.fd);
+                std.heap.c_allocator.free(data);
+                cw.* = .{};
+            }
+        }
     }
 
     fn sendSourceCancelled(self: *NativeWaylandServer, idx: u16) void {
@@ -3030,8 +3257,9 @@ pub const NativeWaylandServer = struct {
         const cl = &self.clients[ci];
         self.retireOffers(ci, dev_id, which);
         const src_idx = self.selectionPtr(which).*;
-        const src: ?*DataSource = if (src_idx) |si| (if (self.data_sources[si].used) &self.data_sources[si] else null) else null;
-        if (src == null) return sendNullSelection(cl, dev_id, sel_opcode);
+        const is_internal = (which == .clipboard and src_idx == INTERNAL_CLIPBOARD_SOURCE and self.internal_clip_buf != null);
+        const src: ?*DataSource = if (is_internal) null else if (src_idx) |si| (if (si < self.data_sources.len and self.data_sources[si].used) &self.data_sources[si] else null) else null;
+        if (!is_internal and src == null) return sendNullSelection(cl, dev_id, sel_opcode);
         const offer_id = cl.allocServerId();
         var offer_slot: ?u16 = null;
         for (&self.data_offers, 0..) |*do, oi| {
@@ -3050,10 +3278,18 @@ pub const NativeWaylandServer = struct {
         var dw: WlWriter = .{};
         dw.putU32(offer_id);
         cl.queueTx(dw.finish(dev_id, 0));
-        for (0..src.?.mime_count) |mi| {
-            var ow: WlWriter = .{};
-            ow.putString(src.?.mimeAt(mi));
-            cl.queueTx(ow.finish(offer_id, 0));
+        if (is_internal) {
+            for (internal_clip_mimes) |mime| {
+                var ow: WlWriter = .{};
+                ow.putString(mime);
+                cl.queueTx(ow.finish(offer_id, 0));
+            }
+        } else {
+            for (0..src.?.mime_count) |mi| {
+                var ow: WlWriter = .{};
+                ow.putString(src.?.mimeAt(mi));
+                cl.queueTx(ow.finish(offer_id, 0));
+            }
         }
         var sw: WlWriter = .{};
         sw.putU32(offer_id);
@@ -3151,15 +3387,43 @@ pub const NativeWaylandServer = struct {
         return true;
     }
 
-    fn forwardReceive(self: *NativeWaylandServer, offer_idx: u16, mime: []const u8, fd: i32) void {
+    fn forwardReceive(self: *NativeWaylandServer, offer_idx: u16, mime: []const u8, fd: i32) bool {
         const do = &self.data_offers[offer_idx];
-        if (do.source_idx >= self.data_sources.len or !self.data_sources[do.source_idx].used) return;
+        if (do.source_idx == INTERNAL_CLIPBOARD_SOURCE) {
+            const data = self.internal_clip_buf orelse return false;
+            const fl = linux.fcntl(fd, linux.F.GETFL, 0);
+            if (linux.errno(fl) == .SUCCESS) {
+                const nb: usize = @as(u32, @bitCast(linux.O{ .NONBLOCK = true }));
+                _ = linux.fcntl(fd, linux.F.SETFL, fl | nb);
+            }
+            var off: usize = 0;
+            while (off < data.len) {
+                const rc = linux.write(fd, data.ptr + off, data.len - off);
+                const err = linux.errno(rc);
+                if (err == .INTR) continue;
+                if (err == .AGAIN) {
+                    for (&self.clip_writes) |*cw| {
+                        if (cw.fd < 0) {
+                            const rem = std.heap.c_allocator.dupe(u8, data[off..]) catch return false;
+                            cw.* = .{ .fd = fd, .data = rem, .offset = 0 };
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                if (err != .SUCCESS or rc == 0) return false;
+                off += rc;
+            }
+            return false;
+        }
+        if (do.source_idx >= self.data_sources.len or !self.data_sources[do.source_idx].used) return false;
         const src = &self.data_sources[do.source_idx];
         const owner = &self.clients[src.client_idx];
-        if (!owner.used) return;
+        if (!owner.used) return false;
         var sw: WlWriter = .{};
         sw.putString(mime);
         _ = owner.sendEventWithFd(sw.finish(src.obj_id, src.family.sendOpcode()), fd);
+        return false;
     }
 
     fn createSource(self: *NativeWaylandServer, cl: *Client, ci: usize, id: u32, version: u32, family: SelectionFamily) void {
@@ -3929,6 +4193,8 @@ pub const NativeWaylandServer = struct {
             }
         }
         self.applyReadyCommits();
+        self.pumpClipRead();
+        self.pumpClipWrites();
         for (&self.clients, 0..) |*cl, ci| {
             if (!cl.used) continue;
             if (!cl.pumpRx()) {
@@ -4945,8 +5211,7 @@ pub const NativeWaylandServer = struct {
                     1 => {
                         const mime = readString(body, &pos) orelse return;
                         const fd = cl.takeRxFd() orelse return;
-                        defer _ = linux.close(fd);
-                        self.forwardReceive(slot_idx, mime, fd);
+                        if (!self.forwardReceive(slot_idx, mime, fd)) _ = linux.close(fd);
                     },
                     2 => {
                         do.* = .{};
@@ -5333,8 +5598,7 @@ pub const NativeWaylandServer = struct {
                     0 => {
                         const mime = readString(body, &pos) orelse return;
                         const fd = cl.takeRxFd() orelse return;
-                        defer _ = linux.close(fd);
-                        self.forwardReceive(slot_idx, mime, fd);
+                        if (!self.forwardReceive(slot_idx, mime, fd)) _ = linux.close(fd);
                     },
                     1 => {
                         self.data_offers[slot_idx] = .{};

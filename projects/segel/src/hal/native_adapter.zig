@@ -379,6 +379,7 @@ pub const Compositor = struct {
         if (self.gpu.atlas.isReady()) self.nc.out.atlas = &self.gpu.atlas;
         self.nc.wl.defer_initial_configure = true;
         self.nc.wl.presence_managed = true;
+        self.nc.wl.capture_clipboard = !self.greeter;
         self.nc.wl.popup_bounds = .{ .ctx = @ptrCast(self), .func = popupBounds };
         self.nc.wl.release_hook = .{ .ctx = @ptrCast(self), .func = releaseForwardedKeys };
         self.nc.policy = .{ .ctx = @ptrCast(self), .input = onInput, .compose = onCompose };
@@ -481,6 +482,7 @@ pub const Compositor = struct {
         var wait: i32 = if (self.events.len() > 0 or self.ipc.busy) 0 else timeout_ms;
         if (self.scene.msUntilDeadline(self.nowMs())) |left| wait = @min(wait, @as(i32, @intCast(@min(left + 1, 1000))));
         if (self.animating) wait = @min(wait, 8);
+        if (self.nc.wl.clipReadActive()) wait = @min(wait, 4);
         if (self.nc.sao.state == .settling) wait = @min(wait, 50);
         for (self.windows) |w| {
             if (w.used and w.awaiting_initial) wait = @min(wait, @as(i32, @intCast(limits.initial_configure_ms)));
@@ -1906,6 +1908,18 @@ pub const Compositor = struct {
         wl.sendKeyboardKey(ci, t, keycode, true);
         wl.sendKeyboardKey(ci, t, keycode, false);
         wl.sendKeyboardModifiers(ci, wl.mods_depressed, 0, wl.mods_locked, 0);
+    }
+
+    pub fn setClipboard(self: *Compositor, text: []const u8) bool {
+        return self.nc.wl.setInternalClipboard(text);
+    }
+
+    pub fn clearClipboard(self: *Compositor) void {
+        self.nc.wl.clearClipboard();
+    }
+
+    pub fn takeClipEvent(self: *Compositor) @import("../native/wl_server.zig").ClipEvent {
+        return self.nc.wl.takeClipEvent();
     }
 
     pub fn setOverlayGrab(self: *Compositor, on: bool) void {

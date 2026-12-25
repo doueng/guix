@@ -347,9 +347,6 @@
   {:name "session display pick"
    :paths ["desktop/lib/session.clj" "desktop/build/session/test.bb"]
    :checks ["snabb desktop/build/session/test.bb"]}
-  {:name "clipboard history"
-   :paths ["desktop/bin/clipboard-history" "desktop/lib/session.clj" "desktop/build/clipboard/history-test.bb"]
-   :checks ["snabb desktop/build/clipboard/history-test.bb"]}
   {:name "dns-fallback"
    :paths ["desktop/bin/dns-fallback" "desktop/build/dns-fallback/**"]
    :checks ["snabb desktop/build/dns-fallback/test.bb"]}

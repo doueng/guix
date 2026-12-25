@@ -535,7 +535,8 @@
                        :secret (boolean (:secret opts))
                        :glass (boolean (:glass opts))
                        :id (:id opts)
-                       :on-pick (:on-pick opts)}
+                       :on-pick (:on-pick opts)
+                       :on-query (:on-query opts)}
             :winhints nil :region-picker nil :leader-panel nil :hud nil
             :ipc-reply (:ipc-reply opts))
      (core/set-overlay-grab! true)
@@ -629,11 +630,38 @@
       (or (= key "escape") (chord-of? chord k)) (close-hud!)
       (and on-key (or char key)) (on-key (str/lower-case (or char key))))))
 
+(defn- clipboard-entries [query]
+  (let [hits (mapv (fn [e]
+                     (assoc e :on-select
+                            (fn []
+                              (core/clipboard-set! (:value e))
+                              ;; Shift+Insert (Shift=1, KEY_INSERT=110) delivered on the focused
+                              ;; client's Wayland socket right after wl_data_device.selection.
+                              (core/send-key! 1 110))))
+                   (clip/search query))]
+    (if (str/blank? query)
+      (conj hits {:label "Clear clipboard history"
+                  :value ::wipe
+                  :source "clip"
+                  :on-select (fn []
+                               (clip/wipe!)
+                               (core/clipboard-clear!))})
+      hits)))
+
 (defn open-clipboard! []
-  (let [entries (mapv (fn [e]
-                        (assoc e :on-select #(defaults/spawn! "wl-copy" (:value e))))
-                      (clip/search ""))]
-    (open-palette! entries "Clipboard (FTS5)")))
+  (open-palette! (clipboard-entries "") "Clipboard (FTS5)"
+                 {:on-query clipboard-entries}))
+
+(defn poll-clipboard!
+  "Drain any completed Wayland clipboard capture or clear event and update
+  segel.clipboard using the in-process focused window (no IPC round-trip)."
+  []
+  (when-let [{:keys [kind text]} (core/clipboard-poll!)]
+    (case kind
+      :text (let [win (get-in @wm [:windows (:focused @wm)])]
+              (clip/handle-copy! text win))
+      :clear (clip/forget-latest!)
+      nil)))
 
 (def ^:private hint-chars ["a" "s" "d" "f" "g" "h" "j" "k" "l" "q" "w" "e" "r" "u" "i" "o" "p"])
 
@@ -745,7 +773,7 @@
           (finish-region-picker! region))))))
 
 (defn- handle-launcher-key! [{:keys [key char ctrl? shift?]}]
-  (let [{:keys [items query matches selected free on-pick]} (:launcher @ui-state)]
+  (let [{:keys [items query matches selected free on-pick on-query]} (:launcher @ui-state)]
     (cond
       (= key "escape") (close-overlays!)
       (= key "enter")
@@ -765,15 +793,17 @@
         (swap! ui-state update-in [:launcher :selected] #(mod (dec %) (count matches)))
         (sync-scene!))
       (= key "backspace")
-      (let [q' (if (pos? (count query)) (subs query 0 (dec (count query))) "")]
+      (let [q' (if (pos? (count query)) (subs query 0 (dec (count query))) "")
+            matches' (if on-query (vec (on-query q')) (ui/rank-entries items q'))]
         (swap! ui-state assoc-in [:launcher :query] q')
-        (swap! ui-state assoc-in [:launcher :matches] (ui/rank-entries items q'))
+        (swap! ui-state assoc-in [:launcher :matches] matches')
         (swap! ui-state assoc-in [:launcher :selected] 0)
         (sync-scene!))
       (and char (not ctrl?))
-      (let [q' (str query char)]
+      (let [q' (str query char)
+            matches' (if on-query (vec (on-query q')) (ui/rank-entries items q'))]
         (swap! ui-state assoc-in [:launcher :query] q')
-        (swap! ui-state assoc-in [:launcher :matches] (ui/rank-entries items q'))
+        (swap! ui-state assoc-in [:launcher :matches] matches')
         (swap! ui-state assoc-in [:launcher :selected] 0)
         (sync-scene!)))))
 
@@ -1285,6 +1315,7 @@
       (let [events (core/step! 16)]
         (doseq [ev events]
           (handle-event! ev))
+        (poll-clipboard!)
         (let [now (System/currentTimeMillis)
               {:keys [osd osd-until notifications]} @ui-state
               osd-expired? (and osd (>= now osd-until))

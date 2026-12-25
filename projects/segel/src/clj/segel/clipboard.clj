@@ -4,6 +4,22 @@
   (:require [clojure.string :as str]
             [segel.core :as core]))
 
+(def max-items 500)
+(def max-bytes (* 1024 1024))
+
+(def secret-class-re
+  #"1password|bitwarden|keepass|enpass|proton.?pass|passwordsafe|org\.gnome\.world\.secrets|seahorse|pinentry|gcr-prompter|polkit")
+
+(def secret-title-re
+  #"1password|bitwarden|keepassxc|proton pass|password manager")
+
+(defn secret-window?
+  "True when the focused window looks like a password manager or secret prompt."
+  [win]
+  (boolean (and (map? win)
+                (or (re-find secret-class-re (str/lower-case (str (:class win))))
+                    (re-find secret-title-re (str/lower-case (str (:title win))))))))
+
 (def ^:private schema-sql
   "CREATE TABLE IF NOT EXISTS clipboard (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,15 +43,42 @@
   (when (core/db-open! db-path)
     (core/db-exec! schema-sql)))
 
+(defn- rebuild-fts! []
+  (core/db-exec! "INSERT INTO clipboard_fts(clipboard_fts) VALUES('rebuild')"))
+
 (defn record!
-  "Store a clipboard entry (deduplicated, newest first) and update FTS5 index."
+  "Store a clipboard entry (deduplicated, newest first, capped at max-bytes)
+  and update the FTS5 index. Returns true if stored."
   [text]
-  (when (and (string? text) (not (str/blank? text)))
+  (if (and (string? text)
+           (not (str/blank? text))
+           (<= (alength (.getBytes text "UTF-8")) max-bytes))
     (let [now (quot (System/currentTimeMillis) 1000)]
       (core/db-exec! "DELETE FROM clipboard WHERE content = ?" [text])
       (core/db-exec! "INSERT INTO clipboard (ts, content) VALUES (?, ?)" [now text])
-      (core/db-exec! "INSERT INTO clipboard_fts(clipboard_fts) VALUES('rebuild')")
-      (core/db-exec! "DELETE FROM clipboard WHERE id NOT IN (SELECT id FROM clipboard ORDER BY id DESC LIMIT 500)"))))
+      (core/db-exec! "DELETE FROM clipboard WHERE id NOT IN (SELECT id FROM clipboard ORDER BY id DESC LIMIT ?)" [max-items])
+      (rebuild-fts!)
+      true)
+    false))
+
+(defn handle-copy!
+  "Record TEXT from the Wayland selection unless FOCUSED-WIN is a secret window."
+  [text focused-win]
+  (if (secret-window? focused-win)
+    false
+    (record! text)))
+
+(defn forget-latest!
+  "Forget the newest clipboard entry (called when a client clears the selection)."
+  []
+  (core/db-exec! "DELETE FROM clipboard WHERE id = (SELECT id FROM clipboard ORDER BY id DESC LIMIT 1)")
+  (rebuild-fts!))
+
+(defn wipe!
+  "Clear the entire clipboard history."
+  []
+  (core/db-exec! "DELETE FROM clipboard")
+  (rebuild-fts!))
 
 (defn search
   "Full-text search clipboard history using SQLite FTS5, or latest 50 when query is blank."

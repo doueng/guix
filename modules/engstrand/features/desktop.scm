@@ -31,9 +31,7 @@
                  "xdg-desktop-portal-gtk"
                  "xdg-desktop-portal-wlr"
                  "wlr-randr"
-                 "wl-clipboard"
-                 "cliphist"
-                 "wtype"))))
+                 "wl-clipboard"))))
 
 (define %desktop-system-packages
   (cons segel
@@ -114,14 +112,6 @@ MimeType=text/markdown;text/x-markdown;
            "Serve the M1 Neural Engine to eko (ane-d)."
            #:respawn-delay 5))))
 
-(define %clipboard-history-service
-  (simple-service 'familiar-clipboard-history home-shepherd-service-type
-    (list (home-forkexec-service
-           'clipboard-history
-           '("~/.local/bin/clipboard-history" "watch")
-           "Record the Wayland clipboard history with cliphist."
-           #:respawn-delay 5))))
-
 ;; The home service takes SXML or directories, not a file, so splice the rules
 ;; in from the file Chrome's copy also comes from.
 (define %fontconfig-service
@@ -162,7 +152,6 @@ MimeType=text/markdown;text/x-markdown;
                           %home-mime-service
                           %home-desktop-entries
                           %home-user-dirs-service
-                          %clipboard-history-service
                           %ane-d-service
                           %fontconfig-service
                           %chrome-fontconfig-service)

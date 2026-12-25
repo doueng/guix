@@ -5462,6 +5462,106 @@ test "wl_server: clipboard and primary selection cross wl_data_device, primary-s
     try std.testing.expectEqual(@as(u32, 0), WlT.u32At(cleared, 0));
 }
 
+test "wl_server: in-process clipboard capture, sensitive filter, clear, and internal serving" {
+    var t = try WlT.init();
+    defer t.deinit();
+    t.srv.capture_clipboard = true;
+    const linux = std.os.linux;
+    const G = WlT.wl_server.GlobalId;
+    const app = try t.connect();
+    const reader = try t.connect();
+    var msgs: [64]WlT.Msg = undefined;
+
+    for ([_]usize{ app, reader }) |k| {
+        t.bind(k, G.seat, "wl_seat", 9, 3);
+        t.bind(k, G.data_device_manager, "wl_data_device_manager", 3, 4);
+        t.req(k, 4, 1, &.{ 5, 3 });
+    }
+    t.step();
+    for ([_]usize{ app, reader }) |k| _ = t.drain(k, &msgs);
+
+    // 1. Ordinary text copy is captured asynchronously over the pipe.
+    t.req(app, 4, 0, &.{20});
+    var w: WlT.W = .{};
+    w.putString("text/plain;charset=utf-8");
+    t.send(app, w.finish(20, 0));
+    t.req(app, 5, 1, &.{ 20, 1 });
+    t.step();
+    var n = t.drain(app, &msgs);
+    const send_ev = WlT.find(msgs[0..n], 20, 1) orelse return error.NoCaptureSend;
+    try std.testing.expect(send_ev.fd >= 0);
+    _ = linux.write(send_ev.fd, "copied-from-app", 15);
+    WlT.closeFds(msgs[0..n]);
+    t.step();
+    switch (t.srv.takeClipEvent()) {
+        .text => |buf| {
+            defer std.heap.c_allocator.free(buf);
+            try std.testing.expectEqualStrings("copied-from-app", buf);
+        },
+        else => return error.ExpectedClipText,
+    }
+    try std.testing.expect(t.srv.takeClipEvent() == .none);
+
+    // 2. Sensitive clipboard (x-kde-passwordManagerHint) is NOT captured.
+    t.req(app, 4, 0, &.{21});
+    w = .{};
+    w.putString("text/plain;charset=utf-8");
+    t.send(app, w.finish(21, 0));
+    w = .{};
+    w.putString("x-kde-passwordManagerHint");
+    t.send(app, w.finish(21, 0));
+    t.req(app, 5, 1, &.{ 21, 2 });
+    t.step();
+    n = t.drain(app, &msgs);
+    try std.testing.expect(WlT.find(msgs[0..n], 21, 1) == null);
+    WlT.closeFds(msgs[0..n]);
+    try std.testing.expect(t.srv.takeClipEvent() == .none);
+
+    // 3. Explicit clear emits .cleared.
+    t.req(app, 5, 1, &.{ 0, 3 });
+    t.step();
+    try std.testing.expect(t.srv.takeClipEvent() == .cleared);
+
+    // 4. Internal clipboard serving delivers payload to clients without self-capture.
+    _ = t.drain(reader, &msgs);
+    var big: [128 * 1024]u8 = undefined; // 128 KiB > Linux pipe buffer (exercises async clip_writes)
+    for (&big, 0..) |*b, bi| b.* = "0123456789abcdef"[bi & 15];
+    try std.testing.expect(t.srv.setInternalClipboard(&big));
+    try std.testing.expect(t.srv.takeClipEvent() == .none);
+    n = t.drain(reader, &msgs);
+    const sel = WlT.find(msgs[0..n], 5, 5) orelse return error.NoInternalSelection;
+    const offer = WlT.u32At(sel, 0);
+    try std.testing.expect(offer != 0);
+    try std.testing.expectEqualStrings("text/plain;charset=utf-8", WlT.str(WlT.find(msgs[0..n], offer, 0) orelse return error.NoInternalMime, 0));
+
+    var pipe: [2]i32 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.pipe2(&pipe, .{ .NONBLOCK = true, .CLOEXEC = true }));
+    defer _ = linux.close(pipe[0]);
+    w = .{};
+    w.putString("text/plain;charset=utf-8");
+    t.sendFd(reader, w.finish(offer, 1), pipe[1]);
+    _ = linux.close(pipe[1]);
+    t.step();
+
+    var got = std.ArrayListUnmanaged(u8).empty;
+    defer got.deinit(std.testing.allocator);
+    var rb: [4096]u8 = undefined;
+    var rounds: usize = 0;
+    while (rounds < 256) : (rounds += 1) {
+        const rc = linux.read(pipe[0], &rb, rb.len);
+        const err = linux.errno(rc);
+        if (err == .AGAIN) {
+            t.step();
+            continue;
+        }
+        try std.testing.expectEqual(linux.E.SUCCESS, err);
+        if (rc == 0) break;
+        try got.appendSlice(std.testing.allocator, rb[0..rc]);
+        t.step();
+    }
+    try std.testing.expectEqualStrings(&big, got.items);
+}
+
 const SelFam = enum(u2) { core, primary, wlr, ext };
 
 const SelDev = struct {

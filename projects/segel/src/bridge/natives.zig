@@ -516,6 +516,35 @@ fn sendKeyF(args: []Value) E!Value {
     return .nil;
 }
 
+fn clipboardSetF(args: []Value) E!Value {
+    try arity(args, 1, "clipboard-set!");
+    const text = try asBytes(args[0], "clipboard-set!");
+    return if (comp.setClipboard(text)) .true else .false;
+}
+
+fn clipboardClearF(args: []Value) E!Value {
+    try arity(args, 0, "clipboard-clear!");
+    comp.clearClipboard();
+    return .nil;
+}
+
+fn clipboardPollF(args: []Value) E!Value {
+    try arity(args, 0, "clipboard-poll!");
+    switch (comp.takeClipEvent()) {
+        .none => return .nil,
+        .cleared => return api.coll.mapFromKvs(&.{
+            try kwV("kind"), try kwV("clear"),
+        }, false),
+        .text => |buf| {
+            defer std.heap.c_allocator.free(buf);
+            return api.coll.mapFromKvs(&.{
+                try kwV("kind"), try kwV("text"),
+                try kwV("text"), try strV(buf),
+            }, false);
+        },
+    }
+}
+
 fn injectPointerF(args: []Value) E!Value {
     try arity(args, 2, "inject-pointer!");
     const lx: f64 = @floatCast(try asFloat(args[0], "inject-pointer!"));
@@ -1521,6 +1550,9 @@ pub fn define() !void {
     try defN(n, "set-leader-active!", setLeaderActiveF);
     try defN(n, "inject-key!", injectKeyF);
     try defN(n, "send-key!", sendKeyF);
+    try defN(n, "clipboard-set!", clipboardSetF);
+    try defN(n, "clipboard-clear!", clipboardClearF);
+    try defN(n, "clipboard-poll!", clipboardPollF);
     try defN(n, "inject-pointer!", injectPointerF);
     try defN(n, "inject-button!", injectButtonF);
     try defN(n, "set-annotations!", setAnnotationsF);

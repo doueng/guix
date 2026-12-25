@@ -571,13 +571,31 @@
         tmp-db (str dir "/clip.db")]
     (try
       (clip/init! tmp-db)
-      (clip/record! "guix home reconfigure desktop/home.scm")
-      (clip/record! "zig build -p build --release")
-      (clip/record! "clojure snabb wayland compositor")
+      (is (true? (clip/secret-window? {:class "1Password" :title "Vault"})))
+      (is (true? (clip/secret-window? {:class "pinentry-gtk" :title ""})))
+      (is (true? (clip/secret-window? {:class "google-chrome" :title "Bitwarden — Password Manager"})))
+      (is (false? (clip/secret-window? {:class "dev.engstrand.KajPane" :title "shell"})))
+      (is (false? (clip/secret-window? nil)))
+
+      (is (true? (clip/handle-copy! "guix home reconfigure desktop/home.scm" {:class "foot" :title "sh"})))
+      (is (false? (clip/handle-copy! "hunter2" {:class "1Password" :title "Login"})))
+      (is (false? (clip/record! (apply str (repeat (inc clip/max-bytes) "x")))))
+      (is (true? (clip/record! "zig build -p build --release")))
+      (is (true? (clip/record! "clojure snabb wayland compositor")))
       (is (= 3 (count (clip/search ""))))
+      (is (= "clojure snabb wayland compositor" (:value (first (clip/search "")))))
       (let [hits (clip/search "wayland")]
         (is (= 1 (count hits)))
         (is (= "clojure snabb wayland compositor" (:value (first hits)))))
+
+      (clip/forget-latest!)
+      (is (= 2 (count (clip/search ""))))
+      (is (empty? (clip/search "wayland")))
+
+      (clip/wipe!)
+      (is (empty? (clip/search "")))
+      (is (empty? (clip/search "guix")))
+
       (clip/log-key! :action "SUPER+SPACE" "Command Palette")
       (let [rows (segel.core/db-query "SELECT kind, keys, effect FROM keylog")]
         (is (= [["action" "SUPER+SPACE" "Command Palette"]] rows)))
