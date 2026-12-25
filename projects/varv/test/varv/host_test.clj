@@ -77,7 +77,8 @@
   "The PATH process PID started with, nil while the kernel is still loading its
   program, when environ reads as empty."
   [pid]
-  (some #(second (re-matches #"(?s)PATH=(.*)" %)) (str/split (slurp (str "/proc/" pid "/environ")) #"\x00")))
+  (try (some #(second (re-matches #"(?s)PATH=(.*)" %)) (str/split (slurp (str "/proc/" pid "/environ")) #"\x00"))
+       (catch java.io.IOException _ nil)))
 
 (deftest a-hosted-session-gets-the-login-path-and-a-failed-turn-is-logged
   ;; The varv-host service runs the host with only the Guix profiles on PATH.
