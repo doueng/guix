@@ -80,3 +80,9 @@ After you edit the .malm, regenerate the Zig:
 
 check.sh finds Zig, Z3 and malm the way /home/engstrand/projects/malm/check.sh
 does. You can override them with MALM_ZIG, MALM_Z3 and MALM.
+
+## Dogfooding log
+
+- **2026-12-25 (U1)** — Exercised the `#neon` ticket pipeline end-to-end on
+  `utkik` itself: ingested request, proposed design spec via `utkik
+  propose-plan`, gated on owner approval, and handed off implementation.
