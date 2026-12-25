@@ -1,10 +1,3 @@
-;; Verification ladder gates:
-;;   Tier 0/1: structs, fixed arrays, shl/shr/min/max, contracts & bounded loops
-;;             agree between malm.interp, ReleaseSafe and ReleaseFast.
-;;   Tier 2:   Z3 QF_BV SROA proves trap-freedom & postconditions on segel_clip
-;;             and segel_router, catches counterexamples, and solves :reach.
-;;   Tier 3:   defmachine exports to Quint (typecheck + run), passes Z3 1-step
-;;             inductive proof, and passes stateful PBT (and catches broken invs).
 (ns malm.verify-test
   (:require [malm.core :as m]
             [malm.pbt :as pbt]
@@ -52,8 +45,6 @@
         r-bug (smt/verify-fn chk "buggy-quot")
         r-pbt (pbt/test-fn chk "narrow-target" {:trials 40 :solve-reach? true})
         clip-chk (m/checked (slurp "examples/segel_clip.malm"))
-        ;; 30 s: on a busy machine (load 7 on 8 cores) subtract-one took 6.7 s
-        ;; and the default 5 s gave :unknown (T514)
         r-clip-int (smt/verify-fn clip-chk "box-intersect")
         r-clip-sub (smt/verify-fn clip-chk "subtract-one")
         r-clip-pbt (pbt/test-fn clip-chk "box-intersect" {:trials 60 :solve-reach? true})
@@ -72,12 +63,7 @@
       (do (println "ok   SMT & hybrid PBT: proved safe-rem, box-intersect, subtract-one; caught buggy-quot (-128/-1); solved :reach") true)
       (do (println "FAIL SMT & hybrid PBT:" {:safe r-safe :bug r-bug :pbt r-pbt :clip-int r-clip-int :clip-sub r-clip-sub :clip-pbt r-clip-pbt}) false))))
 
-(defn test-smt-m3
-  "T505: Z3 encodes enums (a byte index, below the variant count) and
-  optionals (a flag and a payload); a counterexample decodes back to a
-  variant and a value or nil, and the interpreter replays it. A slice
-  parameter (T510) is proved for lengths up to :slice-max."
-  []
+(defn test-smt-m3 []
   (let [src "
 (defenum C [:a :b :c])
 (defn ^u8 pick [^(? u8) x ^C c] (match c :a (or-else x 0) :b (+ (or-else x 0) 1) :c 7))
@@ -100,15 +86,7 @@
       (do (println "ok   SMT enums and optionals: proved 4 and the slice's length, caught pick (:b, 255)") true)
       (do (println "FAIL SMT enums and optionals:" r) false))))
 
-(defn test-smt-break
-  "T512: a break out of an expression. What follows it runs only on the
-  paths that did not leave, so a trap there is no counterexample when the
-  break guards it (f, s), and still one when it does not (g, s3); the
-  value a block gives is the break's on the paths that left (h2). u breaks
-  from an expression in each of 64 unrolled iterations: as text each break's
-  path condition held all the earlier ones (out of memory), now each is a
-  named Bool."
-  []
+(defn test-smt-break []
   (let [src "
 (defn ^i8 f [^i8 x] (block :b (do (if (= x 127i8) (break :b 0i8) 0i8) (+ x 1i8))))
 (defn ^i8 g [^i8 x] (block :b (do (if (= x 126i8) (break :b 0i8) 0i8) (+ x 1i8))))
@@ -132,11 +110,7 @@
       (do (println "ok   SMT break out of an expression: proved f, h, s, u; caught g, h2, s3") true)
       (do (println "FAIL SMT break out of an expression:" r) false))))
 
-(defn test-smt-max-const
-  "T717: a loop's :max may name a defconst, so a module's loops unroll to the
-  sizes its limits module gives (verify/small in roder). The claim is K, not
-  a literal: n <= K proves, and n up to K + 1 breaks the claim once."
-  []
+(defn test-smt-max-const []
   (let [src "
 (defconst ^usize K 3usize)
 (defn ^usize ok [^usize n] {:requires [(<= n K)] :ensures [(= % n)]}
@@ -151,12 +125,7 @@
       (do (println "ok   SMT :max names a defconst: proved ok, caught over (n 4 > K)") true)
       (do (println "FAIL SMT :max names a defconst:" r) false))))
 
-(defn test-smt-unions
-  "T513: Z3 encodes a union as its tag and a payload per variant (SROA) and
-  an error union as a flag, a value and an error index; counterexamples
-  decode back to [variant payload] and {:ok v} / {:err e}, which the
-  interpreter replays. try! is skipped, not proved."
-  []
+(defn test-smt-unions []
   (let [src "
 (deferror Err [:Full :Gone])
 (defunion D [:fwd] [:fire u32] [:vt u8])
@@ -201,14 +170,7 @@
 (defn ^i32 after-loop [^i32 n] {:requires [(= n 0)] :ensures [(= % 15)]} (+ 10 (loop [^i32 i n] (if (< i 5) (recur (+ i 1)) i))))
 ")
 
-(defn test-smt-m4
-  "T510: Z3 encodes let-mut, set! through fields and elements, &mut (the
-  caller's variable, decoded and replayed as one), slices (a length up to
-  :slice-max and that many elements), f32 (QF_FP), and loops without :max
-  (unrolled; unknown when one may run past :unroll). A loop cut at the
-  unroll ends its path: after-loop, unrolled 3 times without folding, is
-  unknown, not a counterexample made of the cut path's values."
-  []
+(defn test-smt-m4 []
   (let [chk (m/checked-library m4-src)
         r (into {} (map (juxt :fn identity) (smt/verify-program chk)))
         st #(get-in r [% :status])
@@ -230,7 +192,6 @@
         qr (q/run-quint r-chk {:samples 400 :steps 20})
         sr (q/verify-machine-smt r-chk)
         pr (q/test-machine-pbt r-chk {:trials 80 :max-steps 20})
-        ;; Negative test: broken machine invariant must be caught by Z3 induction AND Quint
         bad-src "
 (defstruct C [^u8 x])
 (defn ^C c-init [] (C 0))
@@ -249,11 +210,7 @@
       (do (println "ok   defmachine: SegelRouter proved (Quint + Z3 induction + stateful PBT); broken invariant caught") true)
       (do (println "FAIL defmachine:" {:qr (select-keys qr [:ok? :stage :err]) :sr sr :pr pr :b-sr b-sr :b-qr (:ok? b-qr)}) false))))
 
-(defn test-mut-machines
-  "Stage 0: &mut defmachine actions (returning void/bool/union) lower to Z3
-  post-state cells, Quint pure record steps (.r0), and stateful PBT via
-  call-fn-with-refs; broken &mut invariants are caught by all three."
-  []
+(defn test-mut-machines []
   (let [good-src "
 (defenum Mode u8 [:idle :active])
 (defstruct MutCounter [^u32 n ^Mode mode] {:extern true :invariant [(<= n 10u32)]})
@@ -280,7 +237,6 @@
         g-qr (q/run-quint g-chk {:samples 200 :steps 15})
         g-sr (q/verify-machine-smt g-chk)
         g-pr (q/test-machine-pbt g-chk {:trials 60 :max-steps 15})
-        ;; Negative test: &mut action violates invariant
         bad-src "
 (defstruct BadMut [^u8 x])
 (defn ^BadMut bm-init [] (BadMut 0u8))
@@ -292,7 +248,6 @@
         b-qr (q/run-quint b-chk {:samples 50 :steps 10})
         b-sr (q/verify-machine-smt b-chk)
         b-pr (q/test-machine-pbt b-chk {:trials 30 :max-steps 10})
-        ;; Abstract-floats Q16.16 machine
         flt-src "
 (defstruct Damper [^f32 pos])
 (defn ^Damper d-init [] (Damper 0.0f32))

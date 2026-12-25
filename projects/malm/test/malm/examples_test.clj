@@ -1,5 +1,3 @@
-;; Each examples/*.malm names its result on the first line (Expect: 42, or
-;; Expect: trap overflow); the interpreter and the ReleaseSafe binary give it.
 (ns malm.examples-test
   (:require [babashka.fs :as fs]
             [clojure.string :as str]

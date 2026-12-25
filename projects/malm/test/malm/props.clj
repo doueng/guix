@@ -1,7 +1,3 @@
-;; The trial budget, reach claims and failure report every property shares
-;; (after varv's test/varv/props.clj). MALM_PROPS=full runs PROPS_SCALE
-;; (default 20) times the trials; MALM_PROP_SEED replays one seed;
-;; MALM_PROP_ONLY filters properties by substring for fast single-property replay.
 (ns malm.props
   (:require [clojure.set :as set]
             [clojure.string :as str]

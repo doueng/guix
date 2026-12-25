@@ -1,8 +1,3 @@
-;; guix-builder's status page (site/): build.clj compiles builder.malm to
-;; wasm32 inside one index.html; that page, run by node as a browser would run
-;; it, takes the builder's facts (status.json) and says what they mean. Each
-;; fixture is a builder in one state; the page's verdicts must be malm's.
-;; Needs MALM_ZIG (or zig) and node; without node the page is built, not read.
 (ns malm.site-test
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -17,7 +12,6 @@
     (:out r)))
 
 (def calm
-  "A builder with nothing to report."
   {:host "guix-builder" :now 1797500000 :uptime_s 864000 :cores 4 :load [0.2 0.4 0.5]
    :mem_mb {:total 7740 :available 6000} :store_mb {:free 41000 :size 76000}
    :services {"guix-daemon" true "guix-publish" true "tailscaled" true}
@@ -27,7 +21,6 @@
    :projects [{:name "segel" :commit "bef3ea63c03b" :log_age_s 4000 :named_in_error false}]})
 
 (def fixtures
-  "[name status lines-the-page-must-show]"
   [["calm" calm
     ["ok All good: the daemon is up, the store has room and the last prebuild passed."
      "Store ok 40.0 GB free of 74.2 GB"
@@ -65,9 +58,7 @@ vm.createContext(ctx);
 vm.runInContext(js + ';globalThis.out = builderPage(Uint8Array.from(atob(WASM), (c) => c.charCodeAt(0)), status);', ctx);
 ctx.out.then((h) => process.stdout.write(h), (e) => { console.error(e); process.exit(1); });")
 
-(defn text
-  "The page's words, one table row or block per line."
-  [html]
+(defn text [html]
   (-> html
       (str/replace #"</(tr|p|h2|div)>" "\n")
       (str/replace #"<[^>]+>" " ")

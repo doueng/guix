@@ -1,7 +1,3 @@
-//! The wasm32 face of builder.malm: each export is a builder function, with
-//! Level and Project as their u8 ranks and a cstr as a pointer to its
-//! NUL-terminated bytes in memory. The script in page.html calls these alone:
-//! it writes level ranks into `ranks` (ranks_ptr) and asks for their worst.
 const b = @import("builder_malm.zig");
 
 var ranks: [64]u8 = undefined;

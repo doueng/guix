@@ -1,9 +1,3 @@
-;; The one place tests write files. Loading this namespace points
-;; java.io.tmpdir, and so every fs/create-temp-dir and every default cache
-;; path in malm itself, at a directory of this process's own, deleted when it
-;; exits: a fixed file name in a test cannot meet another Worker's run of the
-;; same test, which used to fail one of the two. Load it
-;; before the malm namespaces, whose load may read the property.
 (ns malm.scratch
   (:require [babashka.fs :as fs]))
 

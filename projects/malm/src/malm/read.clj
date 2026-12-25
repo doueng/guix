@@ -1,9 +1,3 @@
-;; The Malm reader: text to nodes that remember where they came from.
-;; A node is a map {:k kind, :span [start end] ...}; kinds are :list :vec :map
-;; :sym :kw :int :bool. ^T before a form sets the form's :tag, ^:flag adds to
-;; its :flags (^:alloc ^u8 f is both). Integers may
-;; carry a type suffix (42u32, -7i16). The design doc's dot-chain sugar
-;; (a.b.c) is rejected: a dot inside a symbol is error E101 (see the report).
 (ns malm.read
   (:require [clojure.string :as str]))
 
@@ -71,8 +65,6 @@
         (let [{:keys [v text ty]} (parse-float tok)]
           (cond-> {:k :float :v v :text text :span span} ty (assoc :ty ty)))
         (re-matches #"[-+]?[0-9].*" tok) (fail :E103 (str "unsupported number " tok) span)
-        ;; a namespace name (seg.input.router) reads, for ns and :require;
-        ;; malm.expand refuses it anywhere else (E101)
         (re-matches #"[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+(/[a-zA-Z0-9_!?-]+)?" tok)
         {:k :sym :v tok :span span :ns-name true}
         (re-matches #"\.[xyzw]{1,4}|\.[rgba]{1,4}" tok)
@@ -157,8 +149,6 @@
         (\) \] \}) (fail :E105 (str "unexpected " c) [i (inc i)])
         \' (let [[n j] (read-form s (inc i))]
              [{:k :list :items [{:k :sym :v "quote" :span [i (inc i)]} n] :span [i (second (:span n))]} j])
-        ;; syntax-quote, unquote and unquote-splicing, for defmacro bodies
-        ;; (malm.expand turns them into list-building code)
         \` (let [[n j] (read-form s (inc i))]
              [{:k :list :items [{:k :sym :v "syntax-quote" :span [i (inc i)]} n] :span [i (second (:span n))]} j])
         \~ (let [splice? (and (< (inc i) (count s)) (= \@ (.charAt s (inc i))))
@@ -167,11 +157,8 @@
              [{:k :list :items [{:k :sym :v (if splice? "unquote-splicing" "unquote") :span [i k]} n] :span [i (second (:span n))]} j])
         \^ (let [[tag j] (read-form s (inc i))]
              (if (= :kw (:k tag))
-               ;; ^:flag (as ^:alloc on a defn name): a flag, beside any tag
                (let [[n k] (read-form s j)]
                  [(-> n (update :flags #(into [(:v tag)] %)) (assoc :span [i (second (:span n))])) k])
-               ;; a type name, or a compound type such as (&mut Boxes),
-               ;; kept as its printed text
                (let [tv (or (type-text tag) (fail :E106 "^ wants a type name" (:span tag)))
                      [n k] (read-form s j)]
                  (when (:tag n) (fail :E106 (str "two type tags, ^" tv " and ^" (:tag n) ": give one") [i (second (:span n))]))
@@ -180,7 +167,6 @@
           (fail :E107 (str "unsupported syntax " c " in this prototype") [i (inc i)])
           (let [j (token-end s i)
                 n (atom-node (subs s i j) [i j])]
-            ;; name# in a syntax-quote: a fresh symbol per expansion
             (if (and (= :sym (:k n)) (< j (count s)) (= \# (.charAt s j)))
               [(assoc n :v (str (:v n) "#") :span [i (inc j)]) (inc j)]
               [n j])))))))

@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# malm's checks. Each step is a gate the prototype is held to:
-#   1. snabb only: no Python, no bb (snabb-only, from ~/guix's desktop/bin)
-#   2. the reader: print/read round trip, honest spans, no crash on any text
-#   3. error messages: codes, positions and macro provenance
-#   4. the examples: interpreter and ReleaseSafe binary give each Expect line
-#   5. the differential property: 12 batches of up to 40 random programs;
-#      every accepted one compiles, and its ReleaseSafe and ReleaseFast
-#      binaries agree with the reference interpreter (malm.interp)
-#   6. Lisp files stay parinfer-stable
-# Timings are not gated (a loaded machine fails them, T436). By hand, on a
-# quiet machine: snabb bench   (results/bench.edn).
-# Soak: MALM_PROPS=full PROPS_SCALE=20 ./check.sh. Replay: MALM_PROP_SEED=n.
-# Zig 0.17.1: MALM_ZIG=path, else zig on PATH, else snabb's zig.scm
-# (SNABB_DIR, default ../snabb, else ~/projects/snabb) through guix shell.
 set -euo pipefail
 cd "$(dirname "$0")"
 

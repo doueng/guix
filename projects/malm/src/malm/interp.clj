@@ -1,13 +1,3 @@
-;; The reference interpreter: what a checked Malm program means, written
-;; from the language rules and not from the Zig it lowers to. The
-;; differential test and SMT counterexample replayer hold every compiled
-;; program to it.
-;; Traps: {:trap :overflow|:div-zero|:cast|:bounds|:precondition|:postcondition|:contract|:bound|:uninit|:freed}.
-;; :uninit is undefined behaviour that only the interpreter catches: a read of
-;; an (uninit A) element before any write. Compiled code does not check it.
-;; :freed is too: a buf's elements used, or freed again, after free!.
-;; A buf is a reference, as Zig's []T: {::buf (atom elements)}, which every
-;; copy shares; free! swaps in ::freed. Allocation never fails here.
 (ns malm.interp
   (:require [malm.check :as c]))
 
@@ -86,7 +76,6 @@
           (Double/isNaN b) a
           (better? a b) a
           (better? b a) b
-          ;; equal: they differ only in a zero's sign
           (= (neg-zero? a) (= better? <)) a
           :else b)))
 
@@ -94,11 +83,7 @@
   "IEEE arithmetic in t: f64 is the host's double, f32 rounds each result."
   [f t a b]
   (let [r (case f "+" (+ a b) "-" (- a b) "*" (* a b)
-                ;; the host divides doubles as IEEE does: x/0.0 is an infinity, 0.0/0.0 NaN
                 "/" (/ (double a) (double b))
-                ;; Zig's @min and @max are IEEE minNum and maxNum: a NaN
-                ;; operand gives the other one; -0.0 is below 0.0 (as aarch64's
-                ;; fminnm and Java's Math/min have it)
                 "min" (fmin-max a b <)
                 "max" (fmin-max a b >))]
     (if (= t :f32) (c/f32-round r) (double r))))
@@ -233,8 +218,6 @@
                                     (long i))
                                   (:field step))))
                      [] (map vector (:path e) idxs))
-        ;; a field of an element not yet written: the rest of it would
-        ;; stay undefined, so it is the uninit trap too
         _ (doseq [k (range 1 (count keys))]
             (when (= ::uninit (get-through @cell (subvec keys 0 k))) (trap :uninit)))
         new (put-through @cell keys v)]
@@ -319,7 +302,6 @@
     :consume (do (ev prog env (:e e)) nil)
     :let-mut (ev prog (reduce (fn [env [z _ init]] (assoc env z {::cell (atom (ev prog env init))})) env (:binds e)) (:body e))
     :set (set-place! prog env e)
-    ;; a &mut argument: the variable's cell itself, which the callee shares
     :ref (let [c (get env (:z e))] (assert (cell? c) (:z e)) c)
     :let (ev prog (reduce (fn [env [z _ init]] (assoc env z (ev prog env init))) env (:binds e)) (:body e))
     :if (if (ev prog env (:c e)) (ev prog env (:a e)) (ev prog env (:b e)))
@@ -387,9 +369,7 @@
               to (:ty e)
               from (:ty (:e e))]
           (cond
-            ;; int or float to float: the nearest value, ties to even
             (c/float-type? to) (if (= to :f32) (c/f32-round (double v)) (double v))
-            ;; float to int: toward zero, a trap when NaN or out of range
             (c/float-type? from)
             ;; past 2^65 no integer type holds it, and snabb's big integers
             ;; stop at 128 bits (an f64 reaches 2^1024)
@@ -412,8 +392,6 @@
     :arr-repeat (vec (repeat (:len e) (ev prog env (:v e))))
     :arr-lit (mapv #(ev prog env %) (:args e))
     :uninit (vec (repeat (:len e) ::uninit))
-    ;; an enum value is its variant's name; nil is no value, and a value
-    ;; is itself (no optional holds another, so nil is never ambiguous)
     :enum-lit (:v e)
     :none nil
     :some (ev prog env (:v e))
@@ -423,13 +401,10 @@
     :if-some (let [v (ev prog env (:e e))]
                (when *observe* (*observe* "if-some" (:ty e) v nil))
                (if (nil? v) (ev prog env (:b e)) (ev prog (assoc env (:z e) v) (:a e))))
-    ;; a union value is [variant payload]; an error union {::ok v} or
-    ;; {::err variant}
     :union-lit [(:tag e) nil]
     :union-val [(:tag e) (ev prog env (:v e))]
     :ok {::ok (when (:v e) (ev prog env (:v e)))}
     :err {::err (ev prog env (:v e))}
-    ;; a failed try! leaves its function with the error (invoke-fn)
     :try (let [v (ev prog env (:e e))]
            (if (contains? v ::err) (throw (ex-info "try!" {::propagate v})) (::ok v)))
     :match (let [v (ev prog env (:e e))
@@ -442,7 +417,6 @@
     :len (count (elems (ev prog env (:e e))))
     :cparam (let [v (get env (:z e))] (assert (some? v) (:z e)) v)
     :empty-buf {::buf (atom [])}
-    ;; allocation never fails in the interpreter
     :alloc (let [n (ev prog env (:n e))]
              (when *observe* (*observe* "alloc" nil n nil))
              {::buf (atom (vec (repeat n ::uninit)))})
@@ -472,8 +446,6 @@
             (when (or (< i 0) (>= i (:len e))) (trap :bounds))
             (assoc a (long i) v))
     :call (let [f (get (:by-z prog) (:fn e))
-                ;; each argument in turn, then its struct invariants when
-                ;; check marked it (:inv-args)
                 args (vec (map-indexed (fn [i a]
                                          (let [v (ev prog env a)]
                                            (when (contains? (:inv-args e) i)
@@ -481,7 +453,6 @@
                                            v))
                                        (:args e)))]
             (when (and *observe* (:owner e)) (*observe* "call" nil (:name e) nil))
-            ;; a generic's defn sees the instance's value parameters
             (invoke-fn prog f args (into {} (for [[z a] (:cbind e)] [z (cparam-val env a)]))))
     :prim (let [f (:f e)]
             (case f
@@ -497,7 +468,6 @@
                     t (:ty (first (:args e)))]
                 (case f
                   "<" (< a b) "<=" (<= a b) ">" (> a b) ">=" (>= a b)
-                  ;; IEEE: NaN is unequal to itself, -0.0 equals 0.0 (including in composites)
                   "=" (val-eql a b)
                   "not=" (not (val-eql a b))
                   (cond
@@ -524,12 +494,6 @@
     (let [res (try (ev prog env (:body f))
                    (catch clojure.lang.ExceptionInfo x
                      (if-let [v (::propagate (ex-data x))] {::propagated v} (throw x))))]
-      ;; a try! that failed returns its error as is: Zig's try skips the
-      ;; :ensures check too
-      ;; struct invariants hold again when the function returns
-      ;; (malm.check :inv-ret, :inv-refs): the value before :ensures, and
-      ;; the &mut parameters as it leaves them last, on every path (Zig's
-      ;; defer)
       (let [out (if (and (map? res) (contains? res ::propagated))
                   (::propagated res)
                   (let [ens-env (cond-> (assoc env (:ret-z f) res)

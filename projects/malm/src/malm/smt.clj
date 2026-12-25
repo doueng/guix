@@ -1,9 +1,3 @@
-;; Tier 2 formal verification: bit-exact pure QF_BV SMT-LIB2 encoder and Z3
-;; runner using Scalar Replacement of Aggregates (SROA).
-;;
-;; Non-recursive value structs and bounded fixed arrays are lowered directly to
-;; flat scalar BitVec / Bool variables — zero SMT datatype or array theories —
-;; unlocking Z3's full QF_BV bit-blaster for 20-100x faster proofs.
 (ns malm.smt
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -25,8 +19,6 @@
 ;; examples/ takes 15M.
 (def default-rlimit 40000000)
 
-;; Only a hang guard: a query that hits it is reported unknown with that
-;; reason, which --fail-on-unknown still catches.
 (def default-cap-ms 300000)
 
 (defn z3-budget
@@ -120,8 +112,6 @@
   (let [gone (map second @(:left st))]
     (if (or (empty? gone) (= "false" pc))
       pc
-      ;; a named Bool: the next break's pc holds this one, and as text
-      ;; each would hold all the earlier ones
       (define-var! st "live" "Bool" (smt-and [pc (str "(not " (smt-or gone) ")")])))))
 
 (defn add-trap!
@@ -134,10 +124,6 @@
 
 (declare coerce-bv* cast-oob-pred* idx-oob-pred* enc-arith* enc-arith** enc-if*)
 
-;; Constant folding: an operation on literals is done here, so a loop's
-;; counter stays a literal, indices into arrays pick their element, and
-;; conditions known false end paths (a loop stops unrolling where no path
-;; recurs).
 (def ^:dynamic *fold*
   "Fold literals and use ranges. The tests also verify with it off, so
   that closed programs, which folding computes outright, go through the
@@ -154,16 +140,10 @@
 
 (defn bool-lit [b] (if b "true" "false"))
 
-;; Ranges: what the encoder knows of an int var's value, [lo hi]. A widened
-;; value keeps its narrower type's range, and sums and products of ranged
-;; values that cannot overflow get no overflow check (Z3 found 41 64-bit
-;; products of 32-bit values too hard to prove safe).
 (defn range-of [st t x]
   (if-let [v (lit-val t x)]
     [v v]
     (if-not *fold* (c/int-range t)
-    ;; keyed by signedness too: trunc and as between u64 and i64 keep the
-    ;; same bits, which mean other numbers
      (or (get @(:ranges st) [x (c/signed? t)]) (c/int-range t)))))
 
 (defn note-range! [st t x r]
@@ -259,10 +239,6 @@
 (defn bv-gt [t a b] (bv-cmp > "bvsgt" "bvugt" t a b))
 (defn bv-ge [t a b] (bv-cmp >= "bvsge" "bvuge" t a b))
 
-;; SROA value helpers: structs are {fz sym-val}, arrays are [sym-val ...],
-;; an optional is {::some flag ::v payload}, a slice {::len usize ::elems
-;; [sym-val ...]} whose elements past ::len mean nothing, a float an SMT-LIB
-;; FloatingPoint term.
 (def enum-sort
   "An enum value is its variant's index, a byte."
   "(_ BitVec 8)")
@@ -283,12 +259,8 @@
         (c/float-type? t) (fp-const t 0.0)
         (#{:void :never} t) nil
         (contains? (:enum-map prog) t) (bv-lit 8 0)
-        ;; an optional is a flag and a payload, which means nothing when the
-        ;; flag is false
         (c/opt? t) {::some "false" ::v (dummy-val prog (second t))}
         (c/slice? t) {::len (bv-lit 64 0) ::elems []}
-        ;; a union is its tag and a payload per variant that has one (SROA);
-        ;; an error union a flag, its value and its error's index
         (contains? (:union-map prog) t)
         {::tag (bv-lit 8 0)
          ::p (into {} (for [[v pt] (:payload (get (:union-map prog) t))] [v (dummy-val prog pt)]))}
@@ -354,12 +326,10 @@
         (and (c/int-type? t) (lit-val t a) (lit-val t b)) "false"
         (and (#{"true" "false"} a) (#{"true" "false"} b)) "false"
         (or (= t :bool) (c/int-type? t) (contains? (:enum-map prog) t)) (str "(= " a " " b ")")
-        ;; IEEE: NaN is unequal to itself, -0.0 equals 0.0 (malm.interp)
         (c/float-type? t) (str "(fp.eq " a " " b ")")
         (c/opt? t)
         (smt-or [(smt-and [(str "(not " (::some a) ")") (str "(not " (::some b) ")")])
                  (smt-and [(::some a) (::some b) (smt-eq prog (second t) (::v a) (::v b))])])
-        ;; equal tags, and equal payloads where the tag has one
         (contains? (:union-map prog) t)
         (let [un (get (:union-map prog) t)]
           (smt-and (cons (str "(= " (::tag a) " " (::tag b) ")")
@@ -375,12 +345,6 @@
           (smt-and (map #(smt-eq prog elem %1 %2) a b)))
         :else (throw (ex-info (str "eq unsupported for " (c/tname t)) {:type t}))))
 
-;; The store: a let-mut variable is a cell {::cell (atom sym-val) ::ty T}
-;; in env, as in malm.interp, and a &mut argument is the caller's cell
-;; itself. Encoding runs every path in turn, so where paths join (if,
-;; match, and/or, or-else, block, loop) each path's snapshot of the live
-;; cells is taken and the cells are set to their values merged under the
-;; paths' conditions: SSA over the places set! writes.
 (defn cell? [v] (and (map? v) (contains? v ::cell)))
 
 (defn new-cell! [st t v]
@@ -411,7 +375,6 @@
 
 (defn deref-local [v] (if (cell? v) @(::cell v) v))
 
-;; Indices against a length known only symbolically: both widened to w bits.
 (defn widen [w t x]
   (let [b (c/int-bits t)]
     (if (= w b) x
@@ -566,9 +529,7 @@
 
 (declare enc-expr enc-tail enc-call fresh-val assume-type-invs!)
 
-(defn- mutated-roots
-  "Set of cell root names written by :set or passed as :ref inside e."
-  [e]
+(defn- mutated-roots [e]
   (into #{}
         (keep (fn [x]
                 (when (map? x)
@@ -578,10 +539,7 @@
                     nil))))
         (tree-seq coll? seq e)))
 
-(defn- enc-expr-no-traps
-  "Encodes e for an assumed invariant/variant premise without adding trap obligations
-  (those traps are checked separately in the base case and inductive step)."
-  [st prog env pc e]
+(defn- enc-expr-no-traps [st prog env pc e]
   (enc-expr (assoc st :traps (atom [])) prog env pc e))
 
 (defn enc-loop-inductive
@@ -596,7 +554,6 @@
   (let [invs (:invariant e)
         bd (or (:variant e) (:bound e))
         env0 (reduce (fn [en [z _ init]] (assoc en z (enc-expr st prog en pc init))) env (:binds e))]
-    ;; 1. Base case (short-circuit pc across invariant conjunctions)
     (loop [[iv & more] invs cur-pc pc]
       (when iv
         (let [v (enc-expr st prog env0 cur-pc iv)]
@@ -607,7 +564,6 @@
             bt (:ty bd)]
         (when (c/signed? bt)
           (add-trap! st :bound pc (str "(bvslt " b0 " " (bv-lit (c/int-bits bt) 0) ")") {:phase :base}))))
-    ;; 2. Inductive step (havoc loop bindings + mutated cells)
     (let [muts (mutated-roots (:body e))
           havoc-env (reduce (fn [en [z ty _]]
                               (let [fv (fresh-val st prog ty)]
@@ -630,7 +586,6 @@
           exits (if (not= exit-pc "false") [[exit-pc val (snap st)]] [])
           my-recurs (filter #(= (:id e) (:id %)) recurs)
           other-recurs (remove #(= (:id e) (:id %)) recurs)]
-      ;; 3. Check preservation + variant decrease on each recur
       (doseq [r my-recurs]
         (restore! st (:store r))
         (let [rec-env (reduce (fn [en [idx [z _ _]]] (assoc en z (nth (:args r) idx)))
@@ -646,9 +601,6 @@
               (when (c/signed? bt)
                 (add-trap! st :bound (:pc r) (str "(bvslt " b-next " " (bv-lit (c/int-bits bt) 0) ")") {:phase :step}))
               (add-trap! st :bound (:pc r) (bv-ge bt b-next b-pre) {:phase :step})))))
-      ;; 4. Post-loop exit state: for statement-position loops inside :do,
-      ;;    assert inv-ok on the fresh havoc state under pc (sound because
-      ;;    base case + inductive step above verify inv holds at every exit).
       (when (seq exits)
         (emit-decl! st (if (= pc "true")
                          (str "(assert " inv-ok ")")
@@ -841,12 +793,10 @@
         (reset! (:inductive st) true)
         (let [invs (:invariant e)
               muts (mutated-roots (:body e))
-              ;; Base case at i = lo
               base-env (assoc env (:z e) lo)
               _ (doseq [iv invs]
                   (add-trap! st :invariant pc (str "(not " (enc-expr st prog base-env pc iv) ")")
                              {:clause-name (:clause-name iv) :phase :base}))
-              ;; Inductive step at arbitrary i with lo <= i < hi
               iv-sym (fresh-val st prog t)
               _ (doseq [cl @(:cells st)
                         :let [rz (some (fn [[k v]] (when (and (cell? v) (= (::cell v) (::cell cl))) k)) env)]
@@ -864,7 +814,6 @@
           (doseq [iv invs]
             (add-trap! st :invariant step-pc (str "(not " (enc-expr st prog next-env step-pc iv) ")")
                        {:clause-name (:clause-name iv) :phase :step}))
-          ;; Post-loop state: havoc mutated cells with invariant holding at i = max(lo, hi)
           (let [end-i (define-var! st "fend" (scalar-sort t) (str "(ite " (bv-lt t lo hi) " " hi " " lo ")"))]
             (doseq [cl @(:cells st)
                     :let [rz (some (fn [[k v]] (when (and (cell? v) (= (::cell v) (::cell cl))) k)) env)]
@@ -947,8 +896,6 @@
                (enc-if st prog pc (::some ov) (:ty e)
                        #(enc-tail st prog (assoc env (:z e) (::v ov)) % (:a e))
                        #(enc-tail st prog env % (:b e))))
-    ;; a match is a chain of ifs on the variant, the last case the else;
-    ;; a bound payload is the variant's own (union) or the value or error
     :match (let [v (enc-expr st prog env pc (:e e))
                  et (:ty (:e e))
                  [tag-of payload-of]
@@ -972,7 +919,6 @@
              {:val nil :exit-pc "false"
               :recurs [{:id (:id e) :pc (live st pc) :args args :store (snap st)}]
               :breaks {}})
-    ;; breaks to this block from inside an expression come back here
     :block (let [n0 (count @(:left st))
                  {:keys [val exit-pc recurs breaks]} (enc-tail st prog env pc (:body e))
                  lbl (:label e)
@@ -1020,7 +966,6 @@
       (let [[lo hi] (c/int-range tt)
             tz (define-var! st "tz" (scalar-sort ft) (str "(fp.roundToIntegral RTZ " av ")"))]
         (reset! (:fp st) true)
-        ;; lo and hi + 1 are 0 or powers of two, exact in any float type
         (add-trap! st :cast pc (str "(or (fp.isNaN " av ") (fp.isInfinite " av ") (fp.lt " tz " " (fp-const ft (double lo))
                                     ") (fp.geq " tz " " (fp-const ft (double (inc' hi))) "))"))
         (define-var! st "as" (scalar-sort tt)
@@ -1037,7 +982,6 @@
   (case (:op e)
     :set (enc-set st prog env pc e)
     :for (enc-for st prog env pc e)
-    ;; a &mut argument: the variable's cell, which the callee shares
     :ref (let [cl (get env (:z e))] (assert (cell? cl) (:z e)) cl)
     :uninit (fresh-val st prog (:ty e))
     :len (::len (as-slice prog (:ty (:e e)) (enc-expr st prog env pc (:e e))))
@@ -1079,7 +1023,6 @@
     :enum-lit (bv-lit 8 (enum-idx prog (:ty e) (:v e)))
     :none (dummy-val prog (:ty e))
     :some {::some "true" ::v (enc-expr st prog env pc (:v e))}
-    ;; the fallback runs, and can trap, only when e is nil
     :or-else (let [ov (enc-expr st prog env pc (:e e))
                    fb (enc-branch st prog pc (str "(not " (::some ov) ")") #(enc-expr st prog env % (:v e)))]
                (smt-ite st prog (:ty e) (::some ov) (::v ov) fb))
@@ -1148,8 +1091,6 @@
               "or" (let [a (enc-expr st prog env pc a-node)
                          b (enc-branch st prog pc (str "(not " a ")") #(enc-expr st prog env % b-node))]
                      (define-bool st "or" (smt-or [a b])))
-              ;; exact in IEEE, as malm.interp has them: round halves away
-              ;; from zero (Zig's @round); sqrt rounds once to t
               ("floor" "ceil" "round" "abs" "sqrt")
               (let [a (enc-expr st prog env pc a-node)]
                 (reset! (:fp st) true)
@@ -1187,8 +1128,6 @@
                                   (enc-arith st f et x y pc)))
                               a b))
                       (enc-arith st f t a b pc)))))))
-    ;; a form with a tail inside an expression: a break in it to a block
-    ;; outside leaves the expression too, with the store it has there
     (:let :let-mut :do :if :if-some :match :loop :recur :block :break)
     (let [r (enc-tail st prog env pc e)]
       (swap! (:left st) into (for [[l ps] (:breaks r) [p v s] ps] [l p v s]))
@@ -1215,7 +1154,6 @@
       (let [rv (enc-expr st prog cenv pc req)]
         (add-trap! st :precondition pc (str "(not " rv ")") {:callee (:name callee) :clause-name (:clause-name req)})))
     (let [guard (live st pc)]
-      ;; Havoc any &mut cells passed to callee and assume their struct invariants
       (doseq [i (:refs callee)
               :let [[z ty] (nth (:params callee) i)
                     cl (get cenv z)
@@ -1273,8 +1211,6 @@
       (emit-decl! st (str "(declare-const " sv " " (scalar-sort t) ")"))
       (swap! leaves conj [sv t])
       sv)
-    ;; a slice parameter: a length up to :slice-max and that many elements,
-    ;; so what is proved holds for slices that long
     (c/slice? t)
     (let [n (declare-param-val st prog (str prefix "_len") :usize leaves)]
       (reset! (:slices st) true)
@@ -1367,7 +1303,6 @@
                          {:z z :ty t :name nm :smt sv}))
                      (:params f))
         refs (or (:refs f) #{})
-        ;; a &mut parameter is a cell the body writes
         env (into {} (map-indexed (fn [i {:keys [z ty smt]}] [z (if (refs i) (new-cell! st ty smt) smt)]) pnames))]
     (doseq [{:keys [ty smt]} pnames]
       (assume-type-invs! st prog ty smt))
@@ -1398,7 +1333,6 @@
                   (and (vector? sexp) (= (first sexp) "_") (str/starts-with? (second sexp) "bv"))
                   (r/digits->int (subs (second sexp) 2) 10)
                   :else (throw (ex-info (str "cannot decode bv " (pr-str sexp)) {:sexp sexp})))]
-      ;; a long when it fits: malm.interp indexes vectors with it (set!)
       (let [v (interp/wrap t u)] (if (c/fits? :i64 v) (long v) v)))))
 
 (defn decode-bits [s]
@@ -1436,7 +1370,6 @@
     (contains? (:enum-map prog) t) (nth (:variants (get (:enum-map prog) t)) (decode-scalar :u8 (get by-name sym-val)))
     (c/opt? t) (when (materialize-sym prog :bool (::some sym-val) by-name)
                  (materialize-sym prog (second t) (::v sym-val) by-name))
-    ;; as malm.interp has them: [variant payload], {::ok v} or {::err e}
     (contains? (:union-map prog) t)
     (let [un (get (:union-map prog) t)
           v (nth (:variants un) (decode-scalar :u8 (get by-name (::tag sym-val))))]
@@ -1516,10 +1449,6 @@
             (let [ev (enc-expr st prog ens-env exit-pc ens)]
               (add-trap! st :postcondition exit-pc (str "(not " ev ")") {:clause-name (:clause-name ens)})))
         _ (exit-invs! st prog f env val exit-pc)
-        ;; a path cut at :unroll goes on with values that mean nothing, so
-        ;; a trap counts only where no loop was cut: under the inputs Z3
-        ;; finds, the encoding is then exact (each cut is on a real path or
-        ;; follows one), and the replay agrees
         traps @(:traps st)
         goal (smt-and (cons (smt-or (map second traps)) (map smt-not @(:caps st))))
         assumptions (vec (distinct @(:assumptions st)))
@@ -1706,7 +1635,6 @@
          st (new-state opts)
          {:keys [pnames env leaves]} (build-param-setup st prog f)
          rv (enc-expr st prog env "true" r)
-         ;; a witness only aims PBT, so a smaller budget than a proof's
          out (run-z3 (z3-script prog st rv leaves) (merge {:rlimit 5000000} opts))]
      (case (first-line out)
        "sat" (let [args (parse-model-args prog pnames out)]

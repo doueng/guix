@@ -1,7 +1,3 @@
-;; The malm command's argument handling: anything but the usage line's
-;; shapes gets the usage message and exit 2, never a host exception (T500:
-;; 'malm build f.malm --mode' threw). And the agent-facing output (T519):
-;; --edn results, every broken defn in one check, expand, map.
 (ns malm.cli-test
   (:require [clojure.edn :as edn]
             [clojure.java.shell :as sh]
@@ -26,9 +22,7 @@
 (defn tmp [name src]
   (let [f (str (System/getProperty "java.io.tmpdir") "/" name)] (spit f src) f))
 
-(defn run-main
-  "[exit-code stdout] of malm args, or [:threw message]."
-  [& args]
+(defn run-main [& args]
   (try (let [o (java.io.StringWriter.)
              e (java.io.StringWriter.)
              c (binding [*out* o *err* e] (apply main/-main args))]
@@ -41,7 +35,6 @@
   (when-not ok? (swap! fails conj (str "  " label ": " (pr-str detail)))))
 
 (def broken
-  ;; two broken defns, a good one between, and a macro error
   "(defmacro twice [x] `(+ ~x ~x))
 (defn ^i32 f [] (+ 1i32 true))
 (defn ^i32 g [] 3i32)
@@ -62,7 +55,6 @@
         [c out err] (run-main "check" bf)
         [ce oute] (run-main "check" bf "--edn")
         es (:errors (edn/read-string oute))]
-    ;; every broken defn, in source order, text and data alike
     (check! "check reports each broken defn" (and (= 1 c) (= 3 (count (str/split-lines err))) (= "" out)) [c out err])
     (check! "check --edn: one map, the same errors as data"
             (and (= 1 ce) (= ["f" "h" "main"] (map :fn es)) (= [:E203 :E203 :E301] (map :code es))
@@ -73,7 +65,6 @@
       (check! "run --edn" (and (= 0 c) (= {:file pf :value "4"} (edn/read-string o))) [c o]))
     (let [[c o] (run-main "check" pf "--edn")]
       (check! "check --edn ok" (and (= 0 c) (= {:file pf :ok true} (edn/read-string o))) [c o]))
-    ;; expand prints core forms that check and run as the source does
     (let [[c o] (run-main "expand" pf)
           [ce oe] (run-main "expand" pf "--edn")]
       (check! "expand: no macros or sugar left, same value"
@@ -81,7 +72,6 @@
                    (= {:value 4} (m/interpret o))
                    (= (str/split-lines o) (:forms (edn/read-string oe))))
               [c o]))
-    ;; map: the ledger
     (let [[c o] (run-main "map" pf)
           l (edn/read-string o)
           fns (into {} (map (juxt :name identity) (:fns l)))]
@@ -96,7 +86,6 @@
                    (not (contains? (fns "main") :verify))
                    (= o (second (run-main "map" pf))))
               o))
-    ;; -I adds a root for (ns ... (:require ...)), after the file's own
     (let [d (str (System/getProperty "java.io.tmpdir") "/malm-cli-ns")
           _ (.mkdirs (java.io.File. (str d "/app")))
           _ (.mkdirs (java.io.File. (str d "/lib/util")))
@@ -111,9 +100,6 @@
                    (= [0 "42\n"] [c2 o2])
                    (= 0 c3) (= [{:alias "ex" :path "../lib/util/extra.malm"}] (:uses (edn/read-string o3))))
               [c1 e1 c2 o2 o3]))
-    ;; two modules that require one third agree on its types (the review's
-    ;; case: clip takes a lim/Box, router builds an l/Box and passes it), in
-    ;; run, verify and build; and an error inside a module points into it
     (let [d (str (System/getProperty "java.io.tmpdir") "/malm-cli-shared")
           put! (fn [f s] (.mkdirs (.getParentFile (java.io.File. (str d "/" f)))) (spit (str d "/" f) s) (str d "/" f))
           _ (put! "src/limits.malm" "(ns seg.limits)\n(defstruct Box [^i32 x ^i32 w])\n(defn ^i32 right [^Box b] (+ (. b :x) (. b :w)))\n")
@@ -130,7 +116,6 @@
           r3 (when zig? (run-main "build" f "-o" bin))
           r4 (when zig? (:out (sh/sh bin)))
           [c5 _ e5] (run-main "check" fb)
-          ;; a bare file name, run from the file's own directory
           r6 (sh/sh (.getAbsolutePath (java.io.File. "bin/malm")) "run" "router.malm" :dir (str d "/src/input"))]
       (check! "shared module: run, verify and build agree on one type"
               (and (= [0 "15\n"] (take 2 r1))
@@ -141,7 +126,6 @@
       (check! "an error inside a required module points into it"
               (and (= 1 c5) (re-find #"(^|/)bad\.malm:3:1: error E207" e5))
               e5))
-    ;; --fmt only lays out: the same Zig once whitespace is dropped
     (let [[c plain] (run-main "emit" pf)
           [cf fmt err] (run-main "emit" pf "--fmt")
           squash #(str/replace % #"\s+" "")]

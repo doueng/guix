@@ -1,4 +1,3 @@
-;; The pipeline: text -> nodes -> expanded nodes -> typed tree -> Zig.
 (ns malm.core
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
@@ -23,7 +22,6 @@
               c/*load-module* load-imported-module
               c/*loading-paths* (conj c/*loading-paths* p)]
       (try (-> s r/read-all x/expand-all (c/check-program {:require-main? false :module? true :counter counter}))
-           ;; an error inside the module points into the module, not at its importer
            (catch clojure.lang.ExceptionInfo x
              (let [d (ex-data x)]
                (throw (if (and (:malm/error d) (not (:malm/file d)))

@@ -1,21 +1,3 @@
-;; Promises of the proof gates:
-;; 1. A Z3 verdict depends on the query and its rlimit, not on machine load:
-;;    the same rlimit gives the same verdict with busy cores, and a verdict
-;;    reached at rlimit R stays at a larger R (Z3 retraces the same steps).
-;; 2. malm verify --fail-on-unknown exits 1 exactly when some function is not
-;;    PROVED (a plain run of the same rlimit is the oracle), and
-;;    --expect-manifest exits 1 exactly when a verdict recorded by
-;;    --manifest-out got weaker; a run against its own manifest passes. It
-;;    also exits 1 when functions that stay PROVED promise less: an :ensures or
-;;    :invariant clause is gone or a :requires is new (the model: set
-;;    difference over the clauses the program was built from).
-;; 3. malm quint runs at once on machines of the same name each check their
-;;    own spec: the result is the invariant's truth over the reachable
-;;    states (a model: a counter wrapping at w meets x < t iff w <= t).
-;; 4. Quint export of any generated program yields Quint or an explicit
-;;    unsupported error, never a host exception; a machine with such
-;;    a form reports :stage :export and an SMT reason instead of throwing.
-;; Soak: MALM_PROPS=full snabb test.
 (ns malm.gates-test
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -31,15 +13,11 @@
             [malm.verify-diff-test :as vd]))
 
 (def hog-query
-  "A 64-bit factoring query Z3 cannot finish soon: each hog burns one core."
   (str "(declare-const x (_ BitVec 64))(declare-const y (_ BitVec 64))"
        "(assert (and (= (bvmul x y) #x1d6329f1c35ca4bf) (bvugt x #x0000000000000001) (bvugt y #x0000000000000001)"
        " (bvult x #x00000000ffffffff) (bvult y #x00000000ffffffff)))(check-sat)"))
 
-(defn with-hogs
-  "(f) while n Z3 processes keep n cores busy; they are killed and reaped
-  after (snabb holds a pidfd for a child until then: a soak ran out of them)."
-  [n f]
+(defn with-hogs [n f]
   (let [ps (vec (for [_ (range n)]
                   (let [p (.start (doto (ProcessBuilder. [(smt/z3-bin) "-T:600" "-in"])
                                     (.redirectErrorStream true)
@@ -53,13 +31,9 @@
   (binding [smt/*cache?* false]
     (into {} (map (juxt :fn :status) (smt/verify-program chk {:rlimit rlimit})))))
 
-;; Spans 1 step (nothing decided) to well past what these programs need.
 (def rlimit-menu [1 2000 20000 200000 2000000])
 
 (def gen-provable-program
-  "A generated program whose functions have real Z3 overflow/postcondition
-  obligations that hold for all valid inputs: unknown at rlimit 1, proved
-  well before rlimit 200000."
   (gen/let [bound (gen/elements [100 500 1000 4000 10000])
             c (gen/elements [-50 -7 -1 0 1 7 25 50])
             scale (gen/elements [2 3 5 7])
@@ -97,8 +71,6 @@
   (prop/for-all [text (gen/frequency [[5 gen-provable-program]
                                       [2 (gen/scale #(+ 8 %) g/gen-clean-encodable-program)]
                                       [1 vd/gen-mut-program]])
-                 ;; each program on a budget that leaves work undecided and
-                 ;; on one that mostly decides it
                  tight (gen/elements [1 2000])
                  ample (gen/frequency [[3 (gen/elements [20000 200000])]
                                        [1 (gen/elements rlimit-menu)]])
@@ -115,20 +87,15 @@
       (and (= quiet loaded)
            (every? (fn [[f s]] (or (= :unknown s) (= s (raised f)))) (mapcat seq quiet))))))
 
-(defn run-cli
-  "[exit edn-result] of malm args with --edn."
-  [& args]
+(defn run-cli [& args]
   (let [o (java.io.StringWriter.)
         c (binding [*out* o *err* (java.io.StringWriter.)] (apply main/-main (concat args ["--edn"])))]
     [c (edn/read-string (str o))]))
 
 (def prop-strict-exit
-  ;; quick-check's first sizes give programs Z3 decides in no steps at all
   (prop/for-all [text (gen/frequency [[5 gen-provable-program]
                                       [2 (gen/scale #(+ 8 %) g/gen-clean-encodable-program)]
                                       [1 vd/gen-mut-program]])
-                 ;; budgets held against the manifest: one that leaves
-                 ;; obligations unknown, and one that mostly proves them
                  lows (gen/tuple (gen/return 1) (gen/elements [2000 20000 200000 2000000]))
                  high (gen/elements [200000 2000000])]
     (let [dir (str (fs/create-temp-dir {:prefix "malm-gates-"}))
@@ -157,16 +124,12 @@
            (every? true? ok)))))
 
 (def clause-pool
-  "Clauses that hold in contract-program in any combination, by place."
   {:requires ["(>= x 0i32)" "(<= x 100i32)" "(not= x 7i32)"]
    :ensures ["(>= % 1i32)" "(<= % 2i32)" "(not= % 0i32)"]
    :loop ["(>= i 0i32)" "(<= i 3i32)" "(< i 100i32)"]
    :struct ["(>= a 0i32)" "(<= a 10i32)" "(not= a 7i32)"]})
 
-(defn contract-program
-  "A program Z3 proves whatever clauses it has: {place #{[label text]}}, a nil
-  label for a clause of a vector. moved? changes where clauses stand only."
-  [clauses moved?]
+(defn contract-program [clauses moved?]
   (let [opt (fn [kind place]
               (let [cs (cond-> (vec (sort-by second (clauses place))) moved? rseq)]
                 (cond (empty? cs) ""
@@ -180,8 +143,6 @@
          "    (if (< x n) 1i32 2i32)))\n")))
 
 (def gen-contract-edit
-  "{place [before after]}, under a policy per case: every place keeps its
-  clauses, places only gain some, or each may get any subset or other labels."
   (gen/let [policy (gen/frequency [[1 (gen/return :same)] [1 (gen/return :grow)] [4 (gen/return :mixed)]])
             ps (gen/vector
                 (gen/let [before (gen/vector gen/boolean 3)
@@ -223,11 +184,7 @@
            (= vs-before (if (seq weaker) 1 0))
            (= weaker (set (map :fn regressed)))))))
 
-(defn counter-machine
-  "Machine Cnt: x counts up from 0 and wraps to 0 at w; the invariant is
-  x < t. :break steps through a block, :alloc calls a helper Quint does not
-  export."
-  [[w t body]]
+(defn counter-machine [[w t body]]
   (str "(defstruct C [^u8 x])\n"
        "(defn ^:alloc ^u8 one [^u8 v] (if-some [b (alloc u8 1usize)] (do (free! b) v) v))\n"
        "(defn ^C c-init [] (C 0u8))\n"
@@ -238,7 +195,6 @@
          :alloc (str "(defn ^:alloc ^C c-inc [^C c] (if (< (+ (. c :x) (one 1u8)) " w "u8) (C (+ (. c :x) 1u8)) (C 0u8)))\n"))
        "(defmachine Cnt {:state C :init c-init :invariant c-inv :actions {:inc c-inc}})\n"))
 
-;; balanced between w <= t (held) and w > t (violated), including exact boundaries
 (defn gen-machine [gen-held? gen-body]
   (gen/let [w (gen/elements [2 3 5 7 8])
             held? gen-held?
@@ -249,8 +205,6 @@
     [w t body]))
 
 (def gen-machines
-  "What runs at once: a held and a violated machine, one that does not
-  export, in any order, and sometimes one more."
   (let [exported (gen/elements [:plain :break])]
     (gen/let [trio (gen/tuple (gen-machine (gen/return true) exported)
                               (gen-machine (gen/return false) exported)
@@ -274,7 +228,6 @@
       (props/reached! :held (some (fn [[w t b]] (and (not= :alloc b) (<= w t))) ms))
       (props/reached! :block-break (some #(= :break (nth % 2)) ms))
       (props/reached! :unsupported-machine (seq smts))
-      ;; only run-quint's own scratch directories, never a shared parent
       (doseq [r runs
               :let [d (some-> (:qnt r) fs/parent)]
               :when (and d (str/starts-with? (str (fs/file-name d)) "malm-quint-"))]
@@ -283,10 +236,7 @@
            (apply distinct? nil (keep :qnt runs))
            (every? #(and (false? (:proved? %)) (string? (:reason %))) smts)))))
 
-(defn export-outcome
-  "What Quint export of text gives: :ok, :unsupported, :rejected (the
-  checker's error) or [:crash class message]."
-  [text]
+(defn export-outcome [text]
   (if-let [chk (try (m/checked text) (catch clojure.lang.ExceptionInfo _ nil))]
     (try (q/emit-quint-fns chk "P") :ok
          (catch clojure.lang.ExceptionInfo x
@@ -295,8 +245,6 @@
     :rejected))
 
 (def gen-break-program
-  "A small program with a break. gen-program's breaks mostly stand in programs
-  that Quint export does not support for some other reason."
   (gen/let [t (gen/elements ["i32" "u8" "i64"])
             [k v w] (gen/vector (gen/choose 0 100) 3)
             shape (gen/elements ["(do (if (< x K) (break :b V) W) W)"

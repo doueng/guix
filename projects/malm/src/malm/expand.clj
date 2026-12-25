@@ -1,9 +1,3 @@
-;; Phase 1: macros. A top-level (defmacro name [args] body...) is Clojure,
-;; compiled by snabb's eval into a function on plain data. A call to it gets
-;; its arguments as data (lists, vectors, symbols, keywords, integers; a
-;; suffixed integer such as 42u32 arrives as the symbol 42u32) and returns data,
-;; which becomes nodes again. Each node the macro made keeps the call site's
-;; span and names the macro in :from, so errors point at both.
 (ns malm.expand
   (:require [clojure.string :as str]
             [malm.read :as r]))
@@ -47,12 +41,7 @@
             (boolean? d) (assoc base :k :bool :v d)
             (integer? d) (assoc base :k :int :v d)
             (string? d) (assoc base :k :str :v d)
-            ;; a double a macro computed: its shortest printed form, which
-            ;; reads back to the same double
             (and (double? d) (r/parse-float (str d))) (assoc base :k :float :v d :text (str d))
-            ;; symbols and keywords a macro builds pass the reader's checks
-            ;; (E101 dots, E102 bad keywords, E103 numbers), so a macro can
-            ;; produce nothing the reader would refuse (T500)
             (or (keyword? d) (symbol? d))
             (let [tok (if (keyword? d) (str ":" (subs (str d) 1)) (str d))
                   end (r/token-end tok 0)
@@ -115,7 +104,6 @@
                             :else d)
                      m (dissoc (meta d) :line :column :end-line :end-column)]
                  (cond (empty? m) code
-                       ;; ^i32 ~name: the tag goes on the name's value
                        (sq-form? d 'unquote) (list 'vary-meta code 'merge (list 'quote m))
                        :else (list 'with-meta code (list 'quote m)))))
         body (walk d)]
@@ -158,15 +146,12 @@
   (when (and (= :list (:k n)) (= :sym (:k (first (:items n)))))
     (:v (first (:items n)))))
 
-(defn define-macro
-  "The function a defmacro node defines."
-  [n]
+(defn define-macro [n]
   (let [[_ nm args & body] (:items n)]
     (when-not (and (= :sym (:k nm)) (= :vec (:k args)))
       (r/fail :E109 "defmacro wants a name and an argument vector" (:span n)))
     {:name (:v nm)
      :span (:span n)
-     ;; a body the host cannot compile is the macro's error, at its span (T500)
      :f (try (eval (list* 'fn (node->data args) (map (comp compile-sq node->data) body)))
              (catch clojure.lang.ExceptionInfo e
                (if (:malm/error (ex-data e))
@@ -175,26 +160,19 @@
              (catch Exception e
                (r/fail :E109 (str "defmacro " (:v nm) " does not compile: " (ex-message e)) (:span n))))}))
 
-(defn- mk
-  "A list node of items at n's span, as if the person had written it there."
-  [n items]
+(defn- mk [n items]
   (cond-> {:k :list :items (vec items) :span (:span n)} (:from n) (assoc :from (:from n))))
 
 (defn- sym-node [n s] (cond-> {:k :sym :v s :span (:span n)} (:from n) (assoc :from (:from n))))
 
 (defn- kw? [n v] (and (= :kw (:k n)) (= v (:v n))))
 
-(defn- binding-vec
-  "The [name expr] vector of a :some or :let clause, or E112."
-  [what clause-kw b]
+(defn- binding-vec [what clause-kw b]
   (when-not (and (= :vec (:k b)) (= 2 (count (:items b))) (= :sym (:k (first (:items b)))))
     (r/fail :E112 (str what " :" clause-kw " wants [name expr]") (:span b)))
   b)
 
-(defn- clauses
-  "The clauses of cond's or guard!'s items: {:test n :then n} | {:some vec
-  :then n} | {:let vec} | {:else n}; E112 for a malformed one."
-  [what items]
+(defn- clauses [what items]
   (loop [xs items out []]
     (if-let [[a & more] (seq xs)]
       (cond
@@ -211,17 +189,12 @@
                 (recur more (conj out {:test a :then t}))))
       out)))
 
-(defn- sugar-andor
-  "(and a b c ...) as (and a (and b c ...)): Malm's and and or take two."
-  [n]
+(defn- sugar-andor [n]
   (let [[h & args] (:items n)]
     (when (> (count args) 2)
       (mk n [h (first args) (mk n (cons h (rest args)))]))))
 
-(defn- sugar-cond
-  "(cond test v ... :else d): nested ifs. A :some [x e] v clause is if-some,
-  a :let [x e] clause binds x for the clauses after it. An :else comes last."
-  [n]
+(defn- sugar-cond [n]
   (let [cs (clauses "cond" (rest (:items n)))]
     (when-not (:else (last cs))
       (r/fail :E112 "cond wants an :else clause last (Malm's if has two branches)" (:span n)))
@@ -233,12 +206,7 @@
             (:else (last cs))
             (reverse (butlast cs)))))
 
-(defn- sugar-guard
-  "(guard! [test else ...] body...): each test must hold, else the guard! is
-  that clause's else value; a :some [x e] else clause binds x to e's value
-  when e is some, and a :let [x e] clause binds x. Then the body, flat,
-  instead of nested ifs and if-somes."
-  [n]
+(defn- sugar-guard [n]
   (let [[_ cv & body] (:items n)]
     (when-not (and cv (= :vec (:k cv)) (seq body))
       (r/fail :E112 "guard! wants a clause vector and a body" (:span n)))
@@ -252,10 +220,7 @@
               tail
               (reverse cs)))))
 
-(defn- sugar-arith
-  "(+ a b c ...) as (+ (+ a b) c) ...: the operations run left to right, each
-  checked for overflow at its own type, as two-operand calls would."
-  [n]
+(defn- sugar-arith [n]
   (let [[h & args] (:items n)]
     (when (> (count args) 2)
       (mk n [h (mk n (cons h (butlast args))) (last args)]))))

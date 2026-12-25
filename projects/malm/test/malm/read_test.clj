@@ -1,15 +1,3 @@
-;; Promises of the reader:
-;; 1. Round trip: printing a form (including strings with escapes, floats,
-;;    usize, maps, compound tags, multiple flags, auto-gensyms, and reader
-;;    sugar ' ` ~ ~@) and reading it back gives the same stripped form.
-;; 2. Honest spans: the text under any printed node's span reads back to that
-;;    node, so an error message points at the code it is about.
-;; 3. Total & well-typed error contract: any text either reads with valid spans
-;;    or fails with a Malm error (E1xx) and valid span bounds, never a crash.
-;; 4. Reject-direction: every malformed syntax class is rejected with E1xx and
-;;    a valid span, never silently accepted.
-;; 5. line-col: 1-based, monotonic, and matches exact newline/column counts.
-;; 6. Scale probe: large and deeply nested forms read/print without SOE.
 (ns malm.read-test
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
@@ -17,7 +5,6 @@
             [malm.props :as props]
             [malm.read :as r]))
 
-;; No symbol menu entry reads as a number, a boolean or a keyword.
 (def sym-menu ["a" "foo-bar" "x?" "+" "-" "*" "->>" "<=" "q!" "é" "λx" "+%" "not=" "_" "x1" "x#" "tmp#"])
 (def kw-menu ["a" "foo-bar" "x?" "alloc" "else" "let" "some" "k1"])
 (def tag-menu ["u8" "i64" "usize" "bool" "T" "(&mut Boxes)" "(slice (? Box))" "(Ring u32 4 64)" "(! i32 Err)"])
@@ -84,9 +71,7 @@
 
 (def sugar-prefix {"quote" "'" "syntax-quote" "`" "unquote" "~" "unquote-splicing" "~@"})
 
-(defn print-with-sugar
-  "Prints n using reader sugar (' ` ~ ~@) for bare quote/syntax-quote/unquote lists."
-  [n]
+(defn print-with-sugar [n]
   (if (and (= :list (:k n))
            (= 2 (count (:items n)))
            (nil? (:tag n))
@@ -190,7 +175,6 @@
       {:status :crash :error (str t)})))
 
 (def gen-malformed
-  "Guaranteed-invalid Malm syntax classes, each paired with its class label."
   (gen/one-of
    [(gen/let [open (gen/elements ["(" "[" "{"])
               inner (gen/elements ["" "a" "1 2" "(a b)"])]
@@ -249,7 +233,6 @@
       (props/reached! :empty-line (some empty? lines))
       (props/reached! :past-end (pos? extra))
       (and (= [1 1] (first coords))
-           ;; stepping through characters matches exact line/col transitions
            (every? (fn [i]
                      (let [[l1 c1] (nth coords i)
                            [l2 c2] (nth coords (inc i))]
@@ -257,14 +240,10 @@
                          (and (= l2 (inc l1)) (= c2 1))
                          (and (= l2 l1) (= c2 (inc c1))))))
                    (range n))
-           ;; offsets past end clamp to end
            (every? #(= (nth coords n) (nth coords %)) (range n (count coords)))
-           ;; monotonic
            (every? (fn [[a b]] (<= (compare a b) 0)) (partition 2 1 coords))))))
 
-(defn scale-probe-ok?
-  "Reads, prints, and span-checks large and deeply nested forms without SOE."
-  []
+(defn scale-probe-ok? []
   (let [depth 180
         deep-src (str (apply str (repeat depth "(")) "x" (apply str (repeat depth ")")))
         wide-src (str "[" (str/join " " (map #(str % "i32") (range 800))) "]")

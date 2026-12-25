@@ -1,9 +1,3 @@
-;; Stage 1: Live native hot-swap pipeline (malm emit-dylib, malm swap, malm watch).
-;; Verifies exported functions with Z3 (allowing ^:verify-pbt fallback for
-;; transcendentals), builds a self-contained .so via `zig build-lib -dynamic`,
-;; gates it in an out-of-process pre-flight child (ABI schema_hash, magic,
-;; 1 s CPU watchdog, zero-alloc check, dlclose /proc/self/maps check), and
-;; dispatches the swap to a running segel or tern host over IPC.
 (ns malm.hotswap
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -170,9 +164,7 @@ int main(int argc, char **argv) {
 
 (defn- fn-nodes [e] (filter map? (tree-seq coll? seq e)))
 
-(defn- reachable-local-fns
-  "Local functions reachable from export names."
-  [chk root-names]
+(defn- reachable-local-fns [chk root-names]
   (let [by-name (into {} (map (juxt :name identity) (:fns chk)))
         by-z (into {} (map (juxt :z identity) (:fns chk)))
         roots (keep #(some-> (by-name %) :z) root-names)]
@@ -251,10 +243,7 @@ int main(int argc, char **argv) {
                              [zf {:zig zt :out-name (last (str/split zf #"/"))}]))))))
       seen)))
 
-(defn- stage-dylib-root
-  "Stages dylib zig + all imported .malm/.zig modules into a temp dir with a top-level
-  root.zig so relative ../ imports stay inside Zig's module root."
-  [file dylib-zig imports]
+(defn- stage-dylib-root [file dylib-zig imports]
   (let [main (str (fs/normalize (fs/absolutize file)))
         mods (merge (into {} (for [[zf zt] (zig-files main imports)]
                                [zf {:zig zt :out-name (last (str/split zf #"/"))}]))

@@ -1,20 +1,10 @@
 ;; Migration of segel/src/render/clip.zig (Box, Clip, Boxes) to Malm. Expect: 642500
-;; Demonstrates:
-;;   - Clojure macros for readable multi-arg and/or and cond
-;;   - Value structs (Box, Boxes) with executable invariants
-;;   - Bounded loops ({:max 32 :bound ...}) verified by Z3 SMT
-;;   - Exact geometric contracts proved across ALL valid boxes by `malm verify`:
-;;     commutativity of intersect, containment, area conservation of subtract
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
 
 (defmacro any [& xs]
   (if (= 1 (count xs)) (first xs) (list 'or (first xs) (cons 'any (rest xs)))))
 
-;; Display coordinates: every corner [x, x+w] x [y, y+h] lies in [-32768, 32768].
-;; (Z3 first caught that unconstrained i32 overflows `x + w` in segel's clip.zig,
-;; and then caught that bounding only `x <= 32768, w <= 32768` lets `i.x + i.w`
-;; exceed 32768 when building `rgt` in subtract-one!)
 (defstruct Box [^i32 x ^i32 y ^i32 w ^i32 h]
   {:invariant [(>= x -32768) (<= x 32768)
                (>= y -32768) (<= y 32768)
@@ -54,7 +44,6 @@
       (Box 0 0 0 0)
       (Box x0 y0 w h))))
 
-;; Proved by Z3: intersection is commutative on all display-bounded boxes.
 (defn ^bool intersect-commutative [^Box a ^Box b]
   {:ensures [%]}
   (= (box-intersect a b) (box-intersect b a)))
@@ -66,7 +55,6 @@
             (>= (+ (. a :x) (. a :w)) (+ (. b :x) (. b :w)))
             (>= (+ (. a :y) (. a :h)) (+ (. b :y) (. b :h))))))
 
-;; Proved by Z3: both operands contain their intersection.
 (defn ^bool intersect-contained [^Box a ^Box b]
   {:ensures [%]}
   (let [i (box-intersect a b)]
@@ -89,9 +77,6 @@
     bs
     (Boxes (aset (. bs :items) (. bs :len) b) (+ (. bs :len) 1))))
 
-;; Subtract `cut` from a single box `a`, yielding 0..4 disjoint pieces.
-;; Proved by Z3: exact geometric area conservation:
-;;   area(subtract_one(a, cut)) == area(a) - area(intersect(a, cut))!
 (defn ^i64 boxes-area [^Boxes bs]
   {:ensures [(>= % 0)]}
   (loop [^u32 i 0 ^i64 acc 0]
@@ -115,8 +100,6 @@
             b3 (boxes-push-if-nonempty b2 lft)]
         (boxes-push-if-nonempty b3 rgt)))))
 
-;; Full Boxes.subtract matching segel/src/render/clip.zig (lines 97-117):
-;; past capacity 32 it stops cutting and returns `self` unchanged.
 (defn ^Boxes boxes-subtract [^Boxes bs ^Box cut]
   {:ensures [(<= (. % :len) 32)]}
   (if (box-empty cut)
@@ -146,10 +129,6 @@
                     (recur (+ idx 1) o4))))))
           out)))))
 
-;; 1000x800 output minus two glass windows (400x300 and 250x250 overlapping by 50x50):
-;; 800000 - 120000 - 62500 + 2500 (overlap? wait: windows at (100,100,400,300) and (450,350,250,250) overlap 50x50)
-;; = 800000 - (120000 + 62500 - 2500) = 620000; plus another 150x150 cut inside -> 642500? Let's compute exact:
-;; (0,0,1000,800) - (100,100,400,300) - (450,350,250,250) = 620000, + (150*150) = 642500!
 (defn ^i64 main []
   (let [screen (boxes-of (Box 0 0 1000 800))
         w1 (Box 100 100 400 300)

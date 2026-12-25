@@ -1,9 +1,3 @@
-;; The benchmark: each bench/*.malm against its hand-written bench/*.zig.
-;; Measures what the design promises: run time within 5% of Zig
-;; (ReleaseFast, hyperfine), binary size (ReleaseSmall, stripped), the front
-;; end's time (snabb: read, expand, check, emit) and Zig's compile time per
-;; mode. Writes results/bench.edn. Run alone on a quiet machine:
-;;   MALM_ZIG=... snabb -cp src:test bench/run.clj
 (ns malm.bench
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
@@ -37,9 +31,7 @@
              :peak-rss (get-in s [:memory_peak_resident :max])})
           (:results (json/parse-string (slurp json) true)))))
 
-(defn front-end-ms
-  "Median of 21 runs of the whole front end on source s, warm."
-  [s]
+(defn front-end-ms [s]
   (let [ts (sort (for [_ (range 21)] (let [t0 (System/nanoTime)] (m/zig s) (ms t0))))]
     (nth ts 10)))
 

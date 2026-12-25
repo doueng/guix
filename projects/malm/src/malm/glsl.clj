@@ -1,6 +1,3 @@
-;; Stage 2: Typed Malm AST -> GLSL ES 1.00 / 3.00 emitter for Apple M1 AGX.
-;; Lowers defuniform (std140), ^:dual math functions, and defshader bodies
-;; directly from the type-checked core AST with zero raw GLSL strings.
 (ns malm.glsl
   (:require [clojure.string :as str]
             [malm.check :as c]))
@@ -140,9 +137,7 @@
 
 (defn- ast-nodes [e] (filter map? (tree-seq coll? seq e)))
 
-(defn- reachable-dual-fns
-  "Collects all ^:dual functions called transitively by shader body, in callee-first order."
-  [all-fns root-body]
+(defn- reachable-dual-fns [all-fns root-body]
   (let [by-z (into {} (map (juxt :z identity) all-fns))
         direct-calls (fn [body] (distinct (keep #(when (= :call (:op %)) (:fn %)) (ast-nodes body))))]
     (loop [todo (vec (direct-calls root-body)) seen #{} order []]
@@ -182,20 +177,17 @@
                "#extension GL_OES_EGL_image_external_essl3 : require\n"
                "#extension GL_OES_EGL_image_external : require\n"))
            "precision " prec " float;\n"
-           ;; Inputs (attributes for vertex, varyings/in for fragment)
            (apply str
                   (for [[_ sz sty] (:in sh)]
                     (str (cond gles3? "in "
                                (= stage :vertex) "attribute "
                                :else "varying ")
                          (gty sty) " " sz ";\n")))
-           ;; Outputs (varyings/out for vertex, frag_color out for gles300 fragment)
            (apply str
                   (for [[_ sz sty] (:out sh)]
                     (str (if gles3? "out " "varying ") (gty sty) " " sz ";\n")))
            (when (and gles3? (= stage :fragment))
              "out vec4 frag_color;\n")
-           ;; Uniforms: individual uniforms in GLES 1.00, std140 UBO block in GLES 3.00 (when defuniform used)
            (if (and gles3? (:uniform-block sh))
              (let [ub (:uniform-block sh)]
                (str "layout(std140) uniform " (:z ub) " {\n"
@@ -206,7 +198,6 @@
              (apply str
                     (for [[_ sz sty] (:uniforms sh)]
                       (str "uniform " (when-let [p (get prec-ov sz)] (str (name p) " ")) (gty sty) " " sz ";\n"))))
-           ;; Samplers
            (apply str
                   (for [[_ sz sty] (:samplers sh)]
                     (str "uniform " (gty sty) " " sz ";\n")))

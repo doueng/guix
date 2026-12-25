@@ -1,6 +1,3 @@
-;; Stage 2 gate: typed unified AGX shaders (defuniform std140, ^:dual CPU+GPU
-;; math, defshader -> GLSL ES 1.00 & 3.00 UBO, Zig comptime @offsetOf/@sizeOf
-;; verification, CPU vs interpreter differential test for sd-round-box).
 (ns malm.glsl-test
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
@@ -74,7 +71,6 @@
         by-z (into {} (map (juxt :z identity) (:entries u)))
         g100 (glsl/emit-shader chk (first (:shaders chk)))
         g300 (glsl/emit-shader chk (second (:shaders chk)))
-        ;; Compile generated Zig module + run CPU test of sd-round-box and std140 comptime asserts
         tmp (str (fs/create-temp-dir {:prefix "malm-glsl-test-"}))
         mod-zig (e/emit-module chk "shader.malm")
         _ (spit (str tmp "/shader_malm.zig") mod-zig)
@@ -94,12 +90,9 @@ test \"std140 and dual CPU sd_round_box\" {
 ")
         zr (sh/sh (zig-cmd) "test" (str tmp "/test_main.zig"))
         _ (fs/delete-tree tmp)
-        ;; Reference interpreter check of ^:dual sd-round-box
         d-in (:value (interp/call-fn chk "sd-round-box" [[0.0 0.0] [50.0 25.0] 8.0]))
         d-out (:value (interp/call-fn chk "sd-round-box" [[60.0 0.0] [50.0 25.0] 8.0]))
-        ;; Type safety: bad swizzle (.z on vec2) must fail at compile time
         bad-swiz? (try (m/checked-module "(defn ^f32 bad [^vec2 p] (.z p))") false (catch clojure.lang.ExceptionInfo x (= :E201 (:malm/error (ex-data x)))))
-        ;; Shader calling non-^:dual fn must fail GLSL emit
         non-dual-err? (try
                         (let [c (m/checked-module "(defn ^f32 helper [^f32 x] x) (defshader s {:stage :fragment} (frag-color! (vec4 (helper 1.0f32))))")]
                           (glsl/emit-shader c (first (:shaders c)))

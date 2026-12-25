@@ -1,6 +1,3 @@
-;; Stage 3 gate: declarative malm.snabb defcodec + defnative bridge,
-;; pre-interned keyword cache, bidirectional EDN decode/encode codegen,
-;; registerAll() emission, and typed .clj stub generation.
 (ns malm.snabb-bridge-test
   (:require [clojure.string :as str]
             [malm.core :as m]

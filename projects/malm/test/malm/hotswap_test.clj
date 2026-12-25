@@ -1,7 +1,3 @@
-;; Stage 1 gate: schema-hash reflection, defhotswap POD & zero-alloc checks,
-;; C-ABI lowering (? T out-param & slice ptr+len), Z3 + ^:verify-pbt gate,
-;; real zig build-lib -dynamic .so compilation, out-of-process pre-flight
-;; (magic, schema_hash mismatch rejection + manifest diff, dlclose /proc/self/maps).
 (ns malm.hotswap-test
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
@@ -39,15 +35,11 @@
 (defn test-schema-and-checks []
   (let [chk1 (m/checked-module sample-src)
         hs1 (first (:hotswaps chk1))
-        ;; Reordering or renaming a field changes schema_hash
         changed-src (str/replace sample-src "[^i32 x ^Mode mode]" "[^Mode mode ^i32 x]")
         chk2 (m/checked-module changed-src)
         hs2 (first (:hotswaps chk2))
-        ;; Non-extern struct rejected
         bad-pod "(defstruct S [^i32 x]) (defn ^i32 f [^(& S) s] (. s :x)) (defhotswap V {:state [S] :exports {:f f}})"
-        ;; ^:alloc export rejected
         bad-alloc "(defstruct S [^i32 x] {:extern true}) (defn ^:alloc ^i32 f [^(& S) s] (. s :x)) (defhotswap V {:state [S] :exports {:f f}})"
-        ;; type-info includes :schema-hash and :extern
         ct-src "(defstruct P [^i32 a] {:extern true})
 (defcomptime check-ti [] (let [ti (type-info :P)] (if (and (:extern ti) (= 16 (count (:schema-hash ti)))) `(defconst ^i32 ok-hash 1i32) `(defconst ^i32 ok-hash 0i32))))
 (comptime (check-ti))"
@@ -69,17 +61,13 @@
         f (str tmp "/sample.malm")
         _ (spit f sample-src)
         r1 (hs/build-dylib! f {:out (str tmp "/v1.so") :build-seq 1})
-        ;; Second warm build measures cached incremental latency
         r2 (hs/build-dylib! f {:out (str tmp "/v2.so") :build-seq 2 :expect-hash (:schema-hash r1)})
-        ;; Schema mismatch must be cleanly refused by preflight
         r-bad-hash (hs/build-dylib! f {:out (str tmp "/v3.so") :build-seq 3 :expect-hash "deadbeefcafebabe" :skip-verify? true})
-        ;; Planted overflow bug must be rejected by Z3 verification gate
         f-bug (str tmp "/bug.malm")
         _ (spit f-bug "(defstruct S [^i8 x] {:extern true})
 (defn ^i8 boom [^(&mut S) s] (set! (. s :x) (+ (. s :x) 1i8)) (. s :x))
 (defhotswap BugV {:state [S] :exports {:boom boom}})")
         r-bug (hs/build-dylib! f-bug {:out (str tmp "/bug.so")})
-        ;; Unannotated transcendental rejected unless ^:verify-pbt
         f-exp (str tmp "/exp_no_pbt.malm")
         _ (spit f-exp "(defstruct S [^f32 x] {:extern true})
 (defn ^f32 g [^(& S) s] (exp (. s :x)))
@@ -101,12 +89,7 @@
       (do (println (format "ok   hotswap dylib + preflight: .so built (warm %.0f ms), unmapped:true, ^:verify-pbt ok, schema-mismatch & Z3 bug rejected" (:ms r2))) true)
       (do (println "FAIL hotswap build/preflight:" {:r1 r1 :r2 r2 :r-bad-hash r-bad-hash :r-bug r-bug :r-exp r-exp}) false))))
 
-(defn test-watchdog
-  "The preflight limit is on CPU time: a module whose load spins is stopped,
-  and one whose load takes longer than the limit without computing, as when a
-  busy machine keeps it waiting, is not. Loading it is all this asks, so the
-  module has no Malm entry and stops at :dlsym."
-  []
+(defn test-watchdog []
   (let [dir (str (fs/create-temp-dir {:prefix "malm-hs-watchdog-"}))
         load-taking (fn [nm body]
                       (spit (str dir "/" nm ".c")

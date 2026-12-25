@@ -1,7 +1,3 @@
-;; Building and running emitted Zig for the tests and the benchmark.
-;; MALM_ZIG names the compiler (check.sh sets it). Each process builds in its
-;; own directory (malm.scratch), so two test runs at once do not overwrite each
-;; other's binaries, and all share the .zig-cache beside it.
 (ns malm.zig
   (:require [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -45,9 +41,6 @@
 (defn outcome
   "What running bin with args gave: {:value text}, {:trap kind} or {:other ...}."
   [bin & args]
-  ;; A hang is an outcome too (rem MIN -1 once spun forever). The limit is
-  ;; CPU time, which a busy machine does not use up while the program waits its
-  ;; turn; timeout only ends a program that sleeps.
   (let [{:keys [exit out err]} (apply sh/sh "timeout" "300" "sh" "-c" "ulimit -t 10; exec \"$0\" \"$@\"" bin args)]
     (cond (zero? exit) {:value (str/trim out)}
           (= 70 exit) (if-let [k (some (fn [[msg k]] (when (str/includes? err msg) k)) trap-kinds)]

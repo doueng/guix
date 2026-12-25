@@ -1,13 +1,3 @@
-;; Property tests for previously uncovered compiler surfaces and scale probes:
-;; 1. malm.expand: node->data / data->node roundtrip, reject-direction on
-;;    tagged non-IObj literals & duplicate map keys (E108), built-in sugar
-;;    equivalence (cond, guard!, variadic +/-/*/and/or), and runaway macro E110.
-;; 2. malm.pbt: gen-for-type across f32/f64/u64-large-bounds/empty-struct/
-;;    contradictory-bounds/composites, deterministic :seed replay, and failing
-;;    vacuous 0-tested runs.
-;; 3. malm.core/expanded + source-str roundtrip (including u64 BigInts, flags,
-;;    tags, strings with escapes, macros, and sugar).
-;; 4. Scale probe: deep and wide forms through read -> expand -> check -> interp.
 (ns malm.surface-test
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
@@ -19,8 +9,6 @@
             [malm.pbt :as pbt]
             [malm.props :as props]
             [malm.read :as r]))
-
-;; --- 1. malm.expand ---
 
 (def gen-iobj-node
   (let [syms ["a" "foo" "x1" "+" "bar#"]
@@ -46,7 +34,6 @@
                               [2 (gen/let [k (gen/elements [:list :vec])
                                            xs (gen/vector (gn (dec d)) 0 4)]
                                    {:k k :items xs})]
-                              ;; distinct keys (<= 5 entries so array-map keeps insertion order)
                               [2 (gen/let [ks (gen/fmap #(vec (distinct %)) (gen/vector (gen/elements kws) 0 5))
                                            vs (gen/vector (gn (dec d)) (count ks))]
                                    {:k :map :items (vec (mapcat (fn [k v] [{:k :kw :v k} v]) ks vs))})]]))
@@ -99,10 +86,8 @@
          (catch Throwable t {:class cls :src src :threw (str t) :data (ex-data t)}))))
 
 (def gen-sugar-pair
-  "Generates [kind sugar-src core-src] pairs whose interpreter outcomes must match."
   (gen/one-of
-   [;; cond with :let, :some, tests, and :else
-    (gen/let [x (gen/elements [-5 0 1 3 7 12])
+   [(gen/let [x (gen/elements [-5 0 1 3 7 12])
               has-opt? gen/boolean
               opt-v (gen/elements [-2 0 4 9])
               k1 (gen/elements [-3 0 5])
@@ -120,7 +105,6 @@
               "(let [y (+% x " k2 "i32)] "
               "(if (> y 8i32) y "
               "(if-some [v o] (+% v y) (+% x 100i32)))))))")]))
-    ;; guard! with tests, :some, :let, and multi-form body
     (gen/let [x (gen/elements [-2 0 1 5 20])
               has-opt? gen/boolean
               opt-v (gen/elements [0 3 10])]
@@ -134,7 +118,6 @@
               "(if-some [v o] "
               "(let [w (+% v x)] "
               "(if (< w 25i32) (let-mut [r w] (set! r (+% r 10i32)) r) -3i32)) -2i32) -1i32)))")]))
-    ;; variadic +, -, * (left-associative, checked per step)
     (gen/let [op (gen/elements ["+" "-" "*"])
               xs (gen/vector (gen/elements [-100 -3 -1 0 1 2 5 100 2147483647 -2147483648]) 3 5)]
       (let [lits (map #(str % "i32") xs)
@@ -142,7 +125,6 @@
         [:variadic-arith
          (str "(defn ^i32 main [] (" op " " (str/join " " lits) "))")
          (str "(defn ^i32 main [] " desugared ")")]))
-    ;; variadic and, or (right-nested short-circuiting with side effect!)
     (gen/let [op (gen/elements ["and" "or"])
               bs (gen/vector gen/boolean 3 5)]
       (let [terms (map-indexed (fn [i b] (str "(do (set! c (+ c " (inc i) "i32)) " b ")")) bs)
@@ -172,8 +154,6 @@
     (if (empty? bad)
       (do (println (str "ok   recursive macros hit E110 without SOE: " (count cases) " cases")) true)
       (do (println "FAIL recursive macros:" (vec bad)) false))))
-
-;; --- 2. malm.pbt ---
 
 (def pbt-test-src
   "(defenum E [:a :b :c])
@@ -218,7 +198,6 @@
         bug1 (pbt/test-fn chk "buggy-fn" {:trials 100 :solve-reach? false})
         bug2 (pbt/test-fn chk "buggy-fn" {:trials 100 :solve-reach? false :seed (:seed bug1)})
         vac (pbt/test-fn chk "vacuous-fn" {:trials 20 :solve-reach? false})
-        ;; contradictory struct bounds must NOT crash gen-for-type construction with AssertionError
         contra-gen (pbt/gen-for-type chk :Contra)
         contra-sample (try (doall (gen/sample contra-gen 1)) :sampled
                            (catch clojure.lang.ExceptionInfo _ :clean-such-that-fail)
@@ -231,8 +210,6 @@
     (if ok?
       (do (println "ok   malm.pbt engine: f32/f64/u64-large/Empty/Contra, deterministic :seed, vacuous check") true)
       (do (println "FAIL malm.pbt engine:" {:ok ok-r :bug1 bug1 :bug2 bug2 :vac vac :contra contra-sample}) false))))
-
-;; --- 3. malm.core/expanded + source-str roundtrip ---
 
 (def gen-expandable-program
   (gen/let [u64-v (gen/elements [0 1 9223372036854775807 9223372036854775808N 18446744073709551615N])
@@ -266,12 +243,7 @@
      :want (m/interpret src)
      :got (try (m/interpret printed) (catch Throwable t (str t)))}))
 
-;; --- 4. Scale probes ---
-
-(defn scale-probe-ok?
-  "Exercises deep nesting (depth 120) and wide flat forms (width 300) through
-  read -> expand -> check -> interp without StackOverflowError."
-  []
+(defn scale-probe-ok? []
   (let [depth 120
         deep-body (reduce (fn [acc _] (str "(+% 1i32 " acc ")")) "0i32" (range depth))
         deep-src (str "(defn ^i32 main [] " deep-body ")")

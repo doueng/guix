@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Run Blood (anomalyco/blood release) on Guix/Asahi inside a container:
 # no network, /home hidden, FHS loader (/lib/ld-linux-aarch64.so.1, needed because the sealed std-store
 # checks the binary's identity, so it cannot be run through ld.so or patchelf'd), clang 23 (the CI's version).
-# usage: blood-sh <dir-to-share-rw> blood-args...      env BLOOD_REL=<unpacked release dir> (default $D/rel/x)
 D=$(dirname "$(readlink -f "$0")")
 SH=$1; shift
 R=${BLOOD_REL:-$D/rel/x}

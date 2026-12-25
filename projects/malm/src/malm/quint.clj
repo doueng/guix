@@ -1,8 +1,3 @@
-;; Tier 3 formal verification: exports Malm defmachine specifications (and
-;; their state structs, arrays, invariants, and actions) directly into valid
-;; Quint (.qnt) modules — plus a stateful PBT trace runner and Z3 1-step
-;; inductive invariant prover. One source of truth: native code, PBT, SMT,
-;; and Quint share the exact same AST with zero model drift.
 (ns malm.quint
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
@@ -466,7 +461,6 @@
                          (k env (qval prog env (assoc e :s {:op :qraw :s sv :ty (:ty (:s e))}
                                                         :lo {:op :qraw :s lv :ty (:ty (:lo e))}
                                                         :hi {:op :qraw :s hv :ty (:ty (:hi e))})))))
-      ;; operands in order, then the node over their values
       (cond
         (and (= :prim (:op e)) (#{"and" "or"} (:f e)))
         (let [[a b] (:args e)
@@ -568,7 +562,6 @@
               (let [op (subs f 0 1)
                     m (interp/pow2 (c/int-bits t))]
                 (if (c/signed? t)
-                  ;; back into the signed range, as Malm's wrapping ops land
                   (str "{ val _u = ((((" a " " op " " b ") % " m ") + " m ") % " m "); if (_u >= " (quot m 2) ") _u - " m " else _u }")
                   (str "((((" a " " op " " b ") % " m ") + " m ") % " m ")")))
               "quot" (str "m_quot(" a ", " b ")")
@@ -807,7 +800,6 @@
          prog (interp/prepare checked)
          by-name (into {} (map (juxt :name identity) (:fns prog)))
          inv-fns (mapv by-name (:invariants m))
-         ;; 1. Base case: init() satisfies every invariant
          init-fn (by-name (:init m))
          base-st (smt/new-state opts)
          s0 (smt/enc-call base-st prog init-fn [] "true")
@@ -817,7 +809,6 @@
          base-goal (smt/smt-and (cons (smt/smt-or (map second @(:traps base-st))) (map smt/smt-not @(:caps base-st))))
          base-out (smt/first-line (smt/run-z3 (smt/z3-script prog base-st base-goal nil) opts))
          base-res {:step :init :status (case base-out "unsat" :proved "sat" :counterexample :unknown)}
-         ;; 2. Inductive step for every action
          step-results
          (mapv (fn [{:keys [action mut?] act-fn :fn}]
                  (let [t0 (System/nanoTime)
@@ -825,19 +816,14 @@
                        st (smt/new-state opts)
                        {:keys [pnames env leaves]} (smt/build-param-setup st prog afn)
                        s-var (:smt (first pnames))
-                       ;; Assume all machine invariants hold on pre-state s
                        _ (doseq [iv inv-fns]
                            (let [ok (smt/enc-call st prog iv [s-var] "true")]
                              (smt/emit-decl! st (str "(assert " ok ")"))))
-                       ;; Run action body
                        {:keys [val exit-pc]} (smt/enc-tail st prog env "true" (:body afn))
-                       ;; Check struct invariants on return / &mut post-state
                        _ (smt/exit-invs! st prog afn env val exit-pc)
-                       ;; Post-state: param 0's mutated cell for &mut actions, else return val
                        post-st (if (or mut? (contains? (:refs afn) 0))
                                  (smt/deref-local (get env (:z (first pnames))))
                                  val)
-                       ;; Assert all machine invariants hold on post-state
                        _ (doseq [iv inv-fns]
                            (let [ok (smt/enc-call st prog iv [post-st] exit-pc)]
                              (smt/add-trap! st :invariant exit-pc (str "(not " ok ")"))))

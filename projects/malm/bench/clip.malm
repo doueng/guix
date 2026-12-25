@@ -1,9 +1,3 @@
-;; Benchmark: 50,000 rounds of segel's Boxes.subtract (5 glass windows cut from
-;; a 2560x1600 M1 screen), head to head with bench/clip.zig (segel's
-;; src/render/clip.zig). Written as the Zig is: one Boxes updated in place
-;; through a &mut parameter, pieces pushed into a let-mut buffer whose slots
-;; start uninit. No struct invariants or loop bounds, which the Zig lacks too;
-;; examples/segel_clip.malm is the contract-checked, Z3-proved version.
 (defstruct Box [^i32 x ^i32 y ^i32 w ^i32 h])
 
 (defarray BoxSlots 32 Box)

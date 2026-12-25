@@ -1,12 +1,3 @@
-;; Plan P2.2: malm.quint exports modern Malm (let-mut, set! on variables,
-;; fields and elements, &mut calls, writes under if, if-some, match,
-;; for-range and loop, enums, unions, optionals, array literals, bitwise/shift
-;; ops at full bit width, truncating quot/rem with negative divisors, inner
-;; let-mut under branches, and :require).
-;; Promise: the exported Quint function computes what the interpreter computes.
-;; Oracle: malm.interp, on programs that do not trap (Quint has no traps).
-;; Fixed programs run once outside prop/for-all; reach claims track generated
-;; programs only.
 (ns malm.quint-export-test
   (:require [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -25,11 +16,6 @@
     (.getAbsolutePath d)))
 
 (def fixed
-  "Programs whose main reads every export feature: an enum, a union with and
-  without payloads, optionals (or-else, if-some with a write), a match with
-  writes, a &mut call under an if, for-range, array literals, inner let-mut,
-  a loop that writes outer variables, full 32/64-bit bitops, error unions +
-  try!, bounded slices, and block/break."
   ["(defenum Dir [:up :down])
 (defunion Shape [:dot i32] [:line i32] [:none])
 (defstruct P [^i32 x ^i32 y])
@@ -46,7 +32,6 @@
     (loop [^i32 k 0i32] {:max 5} (if (< k 3i32) (do (set! acc (+ acc k)) (recur (+ k 1i32))) acc))
     (+ acc (. p :x) (or-else o 0i32))))
 (defn ^i32 main [] (+ (f 3i32 :down (some 4i32) [:dot 5i32]) (* 100i32 (f 0i32 :up nil [:line 2i32])) (* 10000i32 (f 2i32 :up nil :none))))"
-   ;; Stage 0: full 32/64-bit bitops (no 16-bit clamp), error unions + try!, bounded slices, block + break
    "(deferror E [:Bad :Empty])
 (defarray Buf 5 i32)
 (defn ^(! i32 E) check-pos [^i32 x] (if (< x 0i32) (err :Bad) (ok (+ x 10i32))))
@@ -78,9 +63,7 @@
         b64 (bit64-test)]
     (+ s1 (* 1000i32 s2) (* 100i32 idx) (* 10i32 b64))))"])
 
-(defn make-fixed-req
-  "Builds a unique temp workspace for a program requiring two modules."
-  []
+(defn make-fixed-req []
   (let [d (make-temp-dir "malm-quint-req")
         put! (fn [f s] (.mkdirs (.getParentFile (java.io.File. (str d "/" f)))) (spit (str d "/" f) s))]
     (put! "limits.malm" "(ns seg.limits)\n(defenum Side [:l :r])\n(defstruct Box [^i32 x ^i32 w])\n(defn ^i32 right [^Box b] (+ (. b :x) (. b :w)))\n")
@@ -89,21 +72,13 @@
 (defn ^i32 main [] (let-mut [b (l/Box 2i32 7i32)] (set! (. b :w) (+ (. b :w) 1i32)) (+ (clip/wid b :r) (* 100i32 (clip/wid b :l)) (l/right b))))"
      (str d "/input")]))
 
-(defn chk
-  "A program: source text, or [text dir] for one that requires modules."
-  [p]
+(defn chk [p]
   (if (string? p) (m/checked p) (m/checked (first p) (second p))))
 
-(defn interp-run
-  "Runs p in malm.interp without swallowing host/check errors: returns
-  {:value v} or {:trap kind}."
-  [p]
+(defn interp-run [p]
   (interp/run (chk p)))
 
-(defn quint-values
-  "main's value in Quint for each program, from one quint REPL in a unique
-  temp dir: a list of numbers, or {:error text}."
-  [srcs]
+(defn quint-values [srcs]
   (let [dir (make-temp-dir "malm-quint-diff")
         chks (mapv chk srcs)
         mods (map-indexed (fn [i c] (q/emit-quint-fns c (str "P" i))) chks)
@@ -119,12 +94,8 @@
       {:error (str (:out r) (:err r))})))
 
 (def gen-arith-bit-program
-  "Generates programs exercising 32/64-bit bit-and/bit-or/bit-xor/shl/shr,
-  truncating quot/rem with negative divisors, array literals, and inner
-  let-mut inside branches."
   (gen/one-of
-   [;; 32-bit and 64-bit bitwise & shift operations (signed and unsigned)
-    (gen/let [t (gen/elements [:i32 :u32 :i64 :u64])
+   [(gen/let [t (gen/elements [:i32 :u32 :i64 :u64])
               op (gen/elements ["bit-and" "bit-or" "bit-xor" "shl" "shr"])
               [a b] (if (#{"shl" "shr"} op)
                       (let [hi (if (#{:i64 :u64} t) 63 31)]
@@ -134,14 +105,12 @@
                                  (gen/elements (if (#{:i32 :i64} t) [-1 -131072 0 131072 2147483647] [1 65535 131072 4294967295]))))]
       (let [tn (name t)]
         (str "(defn ^" tn " main [] (" op " " a tn " " b tn "))")))
-    ;; quot and rem with negative dividends and negative divisors
     (gen/let [t (gen/elements [:i32 :i64])
               op (gen/elements ["quot" "rem"])
               a (gen/elements [-100000 -7 -5 -1 0 1 5 7 100000])
               b (gen/frequency [[3 (gen/elements [-7 -3 -2 -1])] [1 (gen/elements [1 2 3 7])]])]
       (let [tn (name t)]
         (str "(defn ^" tn " main [] (" op " " a tn " " b tn "))")))
-    ;; array literal + inner let-mut under if/for-range/loop
     (gen/let [v0 (gen/elements [-10 0 7 70000])
               v1 (gen/elements [-5 1 13 100000])
               v2 (gen/elements [-1 2 29 -70000])
@@ -158,15 +127,12 @@
            "    acc))"))]))
 
 (def gen-programs
-  "A batch of generated write programs (mutated state, &mut, loops) and
-  bit/quot/arr-lit/inner-let-mut programs."
   (gen/let [n-mut (gen/choose 2 5)
             mut-ps (gen/vector vd/gen-mut-program n-mut)
             n-ext (gen/choose 2 5)
             ext-ps (gen/vector gen-arith-bit-program n-ext)]
     (into (vec (for [p mut-ps
                      :let [k (vd/pinned p)]]
-                 ;; Quint folds a loop up to its claim; the generator's run at most 6 times
                  (str (str/replace p "(loop [^i32 i 0i32] (if" "(loop [^i32 i 0i32] {:max 8} (if")
                       "\n(defn ^i32 main [] (go " k "i32))")))
           ext-ps)))
@@ -182,9 +148,7 @@
   (props/reached! :arr-lit (str/includes? src "(array A "))
   (props/reached! :inner-let-mut (boolean (re-find #"\(let-mut \[tmp " src))))
 
-(defn fixed-ok?
-  "Runs the fixed and :require programs once outside prop/for-all."
-  []
+(defn fixed-ok? []
   (let [srcs (conj (vec fixed) (make-fixed-req))
         runs (mapv interp-run srcs)
         want (mapv :value runs)

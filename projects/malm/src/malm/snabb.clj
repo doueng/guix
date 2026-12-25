@@ -1,7 +1,3 @@
-;; Stage 3: First-class Snabb <-> Malm FFI bridge emitter.
-;; Emits bidirectional EDN <-> Malm struct/enum/union/array codecs with a
-;; pre-interned keyword cache (zero per-call keyword hashing), `defnative`
-;; trampolines + `registerAll()`, and typed Clojure `.clj` interface stubs.
 (ns malm.snabb
   (:require [clojure.string :as str]
             [malm.check :as c]))
@@ -32,9 +28,7 @@
         (contains? (:array-map prog) t) (:z (get (:array-map prog) t))
         :else (name t)))
 
-(defn- emit-decode-expr
-  "Emits a Zig expression decoding snabb Value `v-expr` into Malm type `t`."
-  [prog kw-atom t v-expr err-enum & [{:keys [clamp enum-err]}]]
+(defn- emit-decode-expr [prog kw-atom t v-expr err-enum & [{:keys [clamp enum-err]}]]
   (cond
     (= t :bool)
     (str "(" v-expr " != .nil and " v-expr " != .false)")
@@ -82,9 +76,7 @@
 
     :else (str "return " err-enum ".ApiError")))
 
-(defn- emit-encode-expr
-  "Emits a Zig expression encoding Malm value `v-expr` of type `t` into snabb Value."
-  [prog kw-atom t v-expr err-enum]
+(defn- emit-encode-expr [prog kw-atom t v-expr err-enum]
   (cond
     (= t :bool)
     (str "snabb.api.value.Value.makeBool(" v-expr ")")
@@ -128,7 +120,6 @@
   (let [sd (get (:struct-map prog) ty)
         sz (:z sd)
         ee (or err-enum "CodecError")
-        ;; Track custom keys whose sub-fields are handled by a custom parser (e.g. :tint -> tint-r/g/b)
         custom-prefixes (set (map #(str (name %) "-") (keys custom)))
         skip-field? (fn [fnm] (some #(and (str/starts-with? fnm %) (not= fnm (str % "a"))) custom-prefixes))]
     (str "pub fn " decode-z "(m: snabb.api.value.Value) " ee "!" sz " {\n"
@@ -158,7 +149,6 @@
                        "            out." fz " = " (emit-decode-expr prog kw-atom fty "_v" ee {:clamp clamp :enum-err e-err}) ";\n"
                        "        }\n"
                        "    }\n")))
-         ;; Custom compound field decoders (e.g. :tint -> ui.color_parse_hex -> tint_r/g/b)
          (apply str
                 (for [[ckey custom-fn] custom
                       :let [kname (name ckey)

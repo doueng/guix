@@ -1,6 +1,3 @@
-;; malm emit-module (T503): the Zig module segel imports. Its structs are pub
-;; with plain field names, :defaults and :methods; a Zig test that imports
-;; it compiles and passes in ReleaseSafe, using each as Zig code would.
 (ns malm.module-test
   (:require [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -46,7 +43,6 @@ test \"the module's structs are Zig structs with defaults and methods\" {
 ")
 
 (def source-m3
-  "T505 (M3): what segel's touchpad and presence modules use."
   "(defconst ^u32 BTN_LEFT 0x110)
 (defenum Map [:lrm :lmr])
 (defstruct Config [^bool tap ^Map map] {:defaults {:tap true :map :lrm} :methods {:button button}})
@@ -76,7 +72,6 @@ test \"enums, optionals, slices, constants and public defns from Zig\" {
 ")
 
 (def source-m3-rest
-  "T513 (M3 rest): what segel's router module uses."
   "(deferror TableError [:TableFull])
 (defenum Kind u8 [:press :hold])
 (defstruct Hit [^u8 mods ^u32 code])
@@ -139,7 +134,6 @@ test \"unions, error sets, error unions and enum(u8) from Zig\" {
       (not (zero? exit)) (conj (str "zig test (M3) failed:\n" err)))))
 
 (def source-generic
-  "T511: a generic and an ^:alloc defn, as segel's ring.malm has them."
   "(defgeneric Ring [T ^usize initial ^usize max]\n  {:requires [(> initial 0) (<= initial max)]}\n  (defstruct Ring [^(buf T) items ^usize head ^usize count ^u64 dropped]\n    {:invariant [(<= count (len items)) (<= (len items) max) (or (= (len items) 0) (< head (len items)))]\n     :defaults {:items (empty-buf T) :head 0 :count 0 :dropped 0}})\n  (defn- ^:alloc ^bool grow [^(&mut Ring) self]\n    (let [^usize old (len (. self :items))]\n      (if (>= old max)\n        false\n        (if-some [fresh (alloc T (if (= old 0) initial (min (* old 2) max)))]\n          (let-mut [items fresh]\n            (loop [^usize i 0] {:bound (- (. self :count) i)}\n              (if (< i (. self :count))\n                (do (set! (aget items i) (aget (. self :items) (rem (+ (. self :head) i) old)))\n                    (recur (+ i 1)))\n                true))\n            (free! (. self :items))\n            (set! (. self :items) items)\n            (set! (. self :head) 0)\n            true)\n          false))))\n  (defn ^:alloc ^bool push [^(&mut Ring) self ^T item]\n    (if (and (= (. self :count) (len (. self :items))) (not (grow self)))\n      (do (set! (. self :dropped) (+ (. self :dropped) 1))\n          false)\n      (do (set! (aget (. self :items) (rem (+ (. self :head) (. self :count)) (len (. self :items)))) item)\n          (set! (. self :count) (+ (. self :count) 1))\n          true)))\n  (defn ^(? T) pop [^(&mut Ring) self]\n    (if (= (. self :count) 0)\n      nil\n      (let [item (aget (. self :items) (. self :head))]\n        (set! (. self :head) (rem (+ (. self :head) 1) (len (. self :items))))\n        (set! (. self :count) (- (. self :count) 1))\n        (some item))))\n  (defn ^:alloc ^void deinit [^(&mut Ring) self]\n    (free! (. self :items))\n    (set! self (Ring (empty-buf T) 0 0 0))))\n")
 
 (def zig-test-generic
@@ -180,12 +174,7 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
       (str/includes? mod "pub const grow") (conj "a defn- is public")
       (not (zero? exit)) (conj (str "zig test (generic) failed:\n" err)))))
 
-(defn shared-rt-problems
-  "The four modules above, emitted with --rt, share one malm_rt.zig and pass
-  their Zig tests together in one ReleaseSafe build. Also checks that the
-  canonical lib/malm_rt.zig matches emit-rt and works as a named Zig module
-  via --shared-rt malm_rt."
-  []
+(defn shared-rt-problems []
   (let [dir (z/work-dir)
         mods {"stack" source "cfg" source-m3 "rt" source-m3-rest "ring" source-generic}
         zs (into {} (for [[stem src] mods] [stem (m/zig-module src (str stem ".malm") "." {:rt "malm_rt.zig"})]))
@@ -197,7 +186,6 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
             (spit (str dir "/" f) t))
         _ (spit (str dir "/all_test.zig") "test {\n    _ = @import(\"stack_test.zig\");\n    _ = @import(\"cfg_test.zig\");\n    _ = @import(\"rt_test.zig\");\n    _ = @import(\"ring_test.zig\");\n}\n")
         {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["all_test.zig" :dir dir]))
-        ;; --shared-rt <module-name> with a named Zig module backed by lib/malm_rt.zig
         src-file (str dir "/shared_stack.malm")
         mod-file (str dir "/shared_stack_malm.zig")
         _ (spit src-file source)
@@ -225,11 +213,7 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
       (not (zero? (:exit named-res)))
       (conj (str "zig test (--shared-rt malm_rt via lib/malm_rt.zig) failed:\n" (:err named-res))))))
 
-(defn ns-require-problems
-  "(ns segel.input.router (:require [segel.limits :as lim])) in src/input
-  finds src/limits.malm, and the two emitted modules work from Zig code
-  rooted in src, as segel's build roots them."
-  []
+(defn ns-require-problems []
   (let [dir (z/work-dir)
         limits "(ns segel.limits)\n(defconst ^u32 MAX 8)\n(defstruct Box [^i32 x ^i32 w])\n(defn ^i32 right [^Box b] (+ (. b :x) (. b :w)))\n"
         router "(ns segel.input.router (:require [segel.limits :as lim]))\n(defn ^i32 edge [^lim/Box b ^u32 n] (if (< n lim/MAX) (lim/right b) 0i32))\n"
@@ -254,7 +238,6 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
                    (not (str/includes? mod "pub const Stack = struct")) (conj "Stack is not pub")
                    (not (str/includes? mod "len: u32 = 0,")) (conj "len has no plain name and default")
                    (str/includes? mod "pub fn main") (conj "a module has a main")
-                   ;; malm verify takes a module too: no E304 for its missing main
                    (not= #{"stack-of" "stack-push" "stack-sum" "stack-scaled"}
                          (set (map :fn (smt/verify-program (m/checked-library source)))))
                    (conj "malm verify does not see the module's functions"))

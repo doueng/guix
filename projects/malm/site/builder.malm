@@ -1,11 +1,5 @@
-;; The builder: guix-builder, the Hetzner machine that the laptop offloads
-;; Guix builds to and that prebuilds the system, Home and the Zig projects.
-;; This module is its status page's logic, compiled to wasm32 (site/build.clj):
-;; the page fetches the builder's facts (/status.json, served on the builder)
-;; and every verdict on them is made here.
 (ns builder)
 
-;; How a part of the builder stands, best first: the builder is its worst part.
 (defenum Level u8 [:ok :busy :warn :down])
 
 (defn ^Level level-of [^u8 code]
@@ -20,17 +14,14 @@
 (defn ^Level worse [^Level a ^Level b]
   (if (< (rank a) (rank b)) b a))
 
-;; The worst of levels, given as ranks.
 (defn ^Level worst [^(slice u8) ranks]
   (let-mut [^Level l :ok]
     (for-range [i 0 (len ranks)] {:max 64}
       (set! l (worse l (level-of (aget ranks i)))))
     l))
 
-;; A prebuild needs 25 GB of store; under 5 GB builds of any size fail.
 (defconst ^u32 PREBUILD-MB 25600)
 (defconst ^u32 FULL-MB 5120)
-;; A build whose log was written this recently is still running.
 (defconst ^u32 ACTIVE-S 120)
 
 (defn ^Level daemon-level [^bool up]
@@ -47,7 +38,6 @@
 (defn ^Level load-level [^u32 load-centi ^u32 cores]
   (if (>= load-centi (* 100 (max cores 1))) :busy :ok))
 
-;; The last prebuild, as the server codes it.
 (defenum Prebuild u8 [:passed :running :failed :none])
 
 (defn ^Prebuild prebuild-of [^u8 code]
@@ -63,7 +53,6 @@
     :failed :warn
     :none :warn))
 
-;; A project the builder builds (a checkout in live-checkouts.lock).
 (defenum Project u8 [:built :building :failed :unbuilt])
 
 (defn ^Project project-state [^bool has-log ^u32 log-age-s ^u8 prebuild ^bool named]

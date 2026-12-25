@@ -8,8 +8,6 @@ pub fn mix(z0: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Facts-store-like hot loop: generate records, push to power-of-two ring,
-/// drain into an open-addressing last-value-wins table, return a checksum.
 @overflow(wrap)
 pub fn kernel(n: u64, keyspace: u64, ring_log: u64, tab_log: u64) -> u64 {
     let rmask: u64 = (1 << ring_log) - 1

@@ -1,32 +1,3 @@
-;; The malm command.
-;;   malm check FILE              type-check; errors as file:line:col
-;;   malm emit FILE               the Zig source
-;;   malm emit-module FILE [-o OUT]
-;;                                a Zig module of FILE's structs (pub, with
-;;                                their :defaults and :methods) and functions
-;;   malm run FILE                interpret main (the reference semantics)
-;;   malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown]
-;;          [--manifest] [--manifest-out OUT] [--expect-manifest IN]
-;;                                prove contracts & trap-freedom with Z3 (SMT);
-;;                                N Z3 steps per query (MALM_Z3_RLIMIT); exit 1
-;;                                on a counterexample, on any verdict short of
-;;                                PROVED under --fail-on-unknown, and on a
-;;                                verdict weaker than IN's :verdicts
-;;   malm pbt FILE                auto-derived PBT + Z3 reach solving
-;;   malm quint FILE              export defmachine to Quint (.qnt) and check it
-;;   malm build FILE [-o OUT] [--mode safe|fast|small]
-;;                                compile with Zig (MALM_ZIG or zig on PATH)
-;;   malm emit-module FILE [-o OUT] [--rt|--shared-rt IMPORT]
-;;                                the module imports the shared runtime (path or
-;;                                Zig build module name, e.g. malm_rt / malm_rt.zig)
-;;   malm emit-rt [-o OUT]        that runtime, lib/malm_rt.zig
-;;   malm expand FILE             the macro-expanded core forms, one per line
-;;   malm map FILE [--with-verify]
-;;                                an EDN ledger: types, fns (signatures,
-;;                                effects, calls), machines
-;; -I DIR after FILE (repeatable): a root (ns ... (:require ...)) looks in.
-;; --edn after FILE, on any command: one EDN map on stdout instead of text,
-;; compile errors included (shape: the T519 evidence shape.md, README).
 (ns malm.main
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -70,9 +41,7 @@
   "True under --edn: a command returns its result as data, printed once."
   false)
 
-(defn out!
-  "Prints text lines unless *edn*."
-  [& lines]
+(defn out! [& lines]
   (when-not *edn* (doseq [l lines] (println l))))
 
 (defn zig-cmd [] (or (System/getenv "MALM_ZIG") "zig"))
@@ -301,9 +270,7 @@
       (when (and (every? allowed (map first pairs)) (apply distinct? "" (map first pairs)))
         (into {} (map vec pairs))))))
 
-(defn only-options
-  "pbt's flags (--only PREFIX) as a map, or nil."
-  [args]
+(defn only-options [args]
   (pair-options #{"--only"} args))
 
 (defn verify-options
@@ -346,9 +313,7 @@
     "pbt" (some? (only-options more))
     (empty? more)))
 
-(defn command
-  "Runs cmd on file: [exit-code result-map]."
-  [cmd file s dir more flags]
+(defn command [cmd file s dir more flags]
   (case cmd
     "check" (do (m/checked s dir) (out! (str file ": ok")) [0 {:ok true}])
     "emit" (let [z (cond-> (m/zig s dir) (flags "--fmt") fmt!)] (when-not *edn* (print z) (flush)) [0 {:zig z}])

@@ -1,12 +1,3 @@
-;; Promise: a program the checker accepts compiles under Zig, and the native
-;; binary computes what the reference interpreter says the program means:
-;; the same value, or the same trap (overflow, division by zero, a cast that
-;; does not fit) in Zig's safe mode. In fast mode a program that does not trap
-;; gives the same value. A program the checker rejects gets a Malm error,
-;; never a crash.
-;; Oracle: malm.interp, written from the language rules (differential).
-;; One trial is a batch of programs compiled into one binary per mode, and
-;; each case runs in its own process. Soak: MALM_PROPS=full snabb test.
 (ns malm.diff-test
   (:require [clojure.java.shell :as sh]
             [clojure.string :as str]
@@ -20,13 +11,7 @@
             [malm.props :as props]
             [malm.zig :as z]))
 
-(defn observe
-  "Reach claims at the arithmetic boundaries where Malm's meaning and Zig's
-  lowering can part (T500), at the optional and slice steps where they
-  branch or trap (M3), at a break out of an expression (T512), and at
-  allocation, a write to a buf, free! and a call of a generic's defn from
-  outside it (T518): each marks the precondition, never the bug."
-  [f t a b]
+(defn observe [f t a b]
   (case f
     ("as" "trunc")
     (let [[lo hi] (c/int-range b)]
@@ -36,14 +21,10 @@
     "if-some" (props/reached! (if (nil? a) :if-some-nil :if-some-bound))
     "subslice" (let [[lo hi] a] (props/reached! :subslice-bounds-trap (not (<= 0 lo hi b))))
     "sget" (props/reached! (if (< -1 a b) :slice-read :slice-index-trap))
-    ;; a break that leaves an expression, not only a block, ran
     "break" (props/reached! :break-in-expression a)
-    ;; G/f from outside G: its parameters inferred from expected types
     "call" (props/reached! :generic-call (str/includes? a "/"))
-    ;; the interpreter's alloc never gives nil: the native one must not either
     "alloc" (props/reached! (if (pos? a) :alloc-nil-never :alloc-empty))
     "buf-set" (props/reached! :buf-write)
-    ;; freeing no elements does nothing, as Zig's Allocator.free
     "free!" (props/reached! (if (zero? a) :free-empty :free-full))
     (let [[lo hi] (c/int-range t)
           s? (c/signed? t)
@@ -56,9 +37,7 @@
       (props/reached! :sub-min-1 (and (#{"-" "-%"} f) (= a lo) (= b 1)))
       (props/reached! :bit-op-extremes (and (#{"bit-and" "bit-or" "bit-xor"} f) (#{lo hi} a) (#{lo hi} b))))))
 
-(defn classify
-  "{:rejected code}, {:checked typed :expect outcome}, or {:crash msg}."
-  [text]
+(defn classify [text]
   (try
     (let [t (m/checked text)]
       {:checked t :expect (let [r (binding [malm.interp/*observe* observe] (malm.interp/run t))]
@@ -76,24 +55,18 @@
 
 (defn nodes [e] (cons e (mapcat nodes (malm.emit/children e))))
 
-(defn break-out-of-loop?
-  "Some loop in the tree breaks to a block outside it."
-  [t]
+(defn break-out-of-loop? [t]
   (some (fn [f]
           (some (fn [lp] (let [inner (set (keep :label (filter #(= :block (:op %)) (nodes lp))))]
                            (some #(and (= :break (:op %)) (not (inner (:label %)))) (nodes lp))))
                 (filter #(= :loop (:op %)) (nodes (:body f)))))
         (:fns t)))
 
-(defn case-at-line
-  "Index of the case whose struct holds line n of the batch source."
-  [src n]
+(defn case-at-line [src n]
   (let [starts (keep-indexed (fn [i l] (when (str/starts-with? l "const c") i)) (str/split-lines src))]
     (dec (count (filter #(< % n) starts)))))
 
-(defn run-batch
-  "nil when every case agrees, else a map saying what broke."
-  [texts]
+(defn run-batch [texts]
   (let [cs (mapv classify texts)
         crash (first (filter :crash cs))
         ok (vec (keep-indexed (fn [i c] (when (:checked c) (assoc c :text (texts i)))) cs))]
@@ -103,7 +76,6 @@
       (when (:checked c)
         (props/reached! :break-out-of-loop (break-out-of-loop? (:checked c)))
         (props/reached! :set (some #(= :set (:op %)) (mapcat (comp nodes :body) (:fns (:checked c)))))
-        ;; a write in a later operand: the case emit/hoist exists for
         (props/reached! :set-in-later-operand
                         (some #(and (#{:prim :call :aget :aset :struct-lit} (:op %))
                                     (some malm.emit/mutates? (rest (malm.emit/children %))))
@@ -111,14 +83,10 @@
         (props/reached! :set-in-loop
                         (some #(and (= :loop (:op %)) (some (fn [x] (= :set (:op x))) (nodes (:body %))))
                               (mapcat (comp nodes :body) (:fns (:checked c)))))
-        ;; M3: a recur or break as a match arm; a slice of a slice; a slice
-        ;; passed to a function
         (let [ns (mapcat (comp nodes :body) (:fns (:checked c)))]
           (props/reached! :match-in-tail (some #(and (= :match (:op %)) (some (fn [[_ b]] (#{:recur :break} (:op b))) (:cases %))) ns))
           (props/reached! :subslice-of-slice (some #(and (= :subslice (:op %)) (not (:array? %))) ns))
           (props/reached! :slice-param (some #(and (= :call (:op %)) (some (fn [x] (c/slice? (:ty x))) (:args %))) ns))
-          ;; a break out of an expression through a block it does not
-          ;; target: the emitter must jump past that block's Zig label
           (props/reached! :break-across-block
                           (some (fn [b] (and (= :block (:op b))
                                              (some #(and (= :break (:op %)) (:escape %) (not= (:label b) (:label %))) (nodes (:body b)))))
@@ -138,8 +106,6 @@
                              :program (when (and i (>= i 0)) (:text (ok i)))})
                           (first
                            (for [[i c] (map-indexed vector ok)
-                                 ;; reading an uninit element, or a freed buf's, is undefined
-                                 ;; behaviour that only the interpreter sees: nothing to compare
                                  :when (not (#{:uninit :freed} (:trap (:expect c))))
                                  :when (or (= mode "ReleaseSafe") (:value (:expect c)))
                                  :let [got (z/outcome bin (str i))]
@@ -152,9 +118,6 @@
 (def batch-size 40)
 
 (def gen-edge-programs
-  "One small program at each boundary that gen-program meets too seldom for
-  every run to see it: * at MIN and -1, a cast of MIN, a u64 past i64, a
-  subslice and an index out of bounds, and a free! of no elements."
   (let [lit (fn [v t] (str v (name t)))
         signed (gen/elements [:i8 :i16 :i32 :i64])
         slice-main (fn [body] (str "(defarray A 3 i32)\n(defn ^i32 f [^(& A) a] " body ")\n"
@@ -197,13 +160,11 @@
     :generic-call :buf-write :alloc-nil-never :free-empty})
 
 (def gen-invalid-program
-  "Systematically invalid Malm programs across 11 checker-rejection classes."
   (gen/one-of
    [(gen/let [[t v] (gen/elements [[:u8 256] [:u8 -1] [:i8 128] [:i8 -129] [:u16 65536] [:i16 32768] [:u32 4294967296]])]
       [:bad-literal-fit (str "(defn ^" (name t) " main [] " v ")")])
     (gen/let [[a b] (gen/elements [["1i32" "1i64"] ["1u8" "1i8"] ["true" "1i32"] ["1.0f32" "1.0f64"]])
               [cls form] (gen/elements [[:type-mismatch "(+ A B)"]
-                                        ;; a break whose value breaks to the same block
                                         [:nested-break-mismatch "(let [x (block :b (break :b (if true (break :b A) B)))] 0i32)"]])]
       [cls (str "(defn ^i32 main [] " (str/replace form #"[AB]" {"A" a "B" b}) ")")])
     (gen/let [shape (gen/elements
@@ -272,17 +233,13 @@
       {:class cls :text text :crash (str t)})))
 
 (def gen-focused-case
-  "Focused differential cases for floats, SIMD, wrapping-vs-checked, for-range
-  i64 bounds, loop :bound-only params, and subslice of ^(& Arr)."
   (gen/one-of
-   [;; round including -0.0 and -0.4 (returns sign-encoded int so -0.0 vs +0.0 is observed)
-    (gen/let [ft (gen/elements [:f32 :f64])
+   [(gen/let [ft (gen/elements [:f32 :f64])
               v (gen/elements ["-0.0" "0.0" "-0.4" "0.4" "-0.5" "0.5" "-1.5" "1.5" "-2.5" "2.5"])]
       (let [t (name ft)]
         [:round-neg0
          (str "(defn ^i32 main [] (let [r (round " v t ")] "
               "(if (= r 0.0" t ") (if (< (/ 1.0" t " r) 0.0" t ") -99i32 99i32) (as i32 r))))")]))
-    ;; fmin-max with NaN and -0.0/+0.0
     (gen/let [ft (gen/elements [:f32 :f64])
               op (gen/elements ["min" "max"])
               [a b] (gen/elements [["(nan FT)" "0.0FT"] ["0.0FT" "(nan FT)"] ["-0.0FT" "0.0FT"] ["0.0FT" "-0.0FT"] ["-1.5FT" "2.5FT"]])]
@@ -291,7 +248,6 @@
         [:fmin-max
          (str "(defn ^i32 main [] (let [r (" op " " (fix a) " " (fix b) ")] "
               "(if (nan? r) 77i32 (if (= r 0.0" t ") (if (< (/ 1.0" t " r) 0.0" t ") -1i32 1i32) (as i32 r)))))")]))
-    ;; composite float = and not= (struct, array, optional, SIMD vec)
     (gen/let [ft (gen/elements [:f32 :f64])
               op (gen/elements ["=" "not="])
               [a b] (gen/elements [["-0.0FT" "0.0FT"] ["(nan FT)" "(nan FT)"] ["1.5FT" "1.5FT"] ["1.5FT" "-1.5FT"]])
@@ -305,7 +261,6 @@
            :array (str "(defarray FA 2 " t ") (defn ^i32 main [] (if (" op " (array FA " fa " 1.0" t ") (array FA " fb " 1.0" t ")) 1i32 0i32))")
            :opt (str "(defn ^i32 main [] (let [^(? " t ") x (some " fa ") ^(? " t ") y (some " fb ")] (if (" op " x y) 1i32 0i32)))")
            :simd (str "(defn ^i32 main [] (if (" op " (simd-vec " t " " fa " 1.0" t ") (simd-vec " t " " fb " 1.0" t ")) 1i32 0i32))"))]))
-    ;; SIMD hadd (int and float) and simd-fma (exact dyadic values)
     (gen/let [kind (gen/elements [:hadd-i32 :hadd-f32 :hadd-f64 :fma-f32 :fma-f64])
               vs (gen/vector (gen/elements [-4 -2 -1 0 1 2 3 4]) 4)]
       (let [[a b c d] vs]
@@ -316,7 +271,6 @@
            :hadd-f64 (str "(defn ^i32 main [] (as i32 (simd-hadd (simd-vec f64 " a ".5f64 " b ".0f64 " c ".5f64 " d ".0f64))))")
            :fma-f32 (str "(defn ^i32 main [] (as i32 (simd-hadd (simd-fma (simd-vec f32 " a ".0f32 " b ".0f32) (simd-vec f32 " c ".0f32 " d ".0f32) (simd-vec f32 1.0f32 -1.0f32)))))")
            :fma-f64 (str "(defn ^i32 main [] (as i32 (simd-hadd (simd-fma (simd-vec f64 " a ".0f64 " b ".0f64) (simd-vec f64 " c ".0f64 " d ".0f64) (simd-vec f64 1.0f64 -1.0f64)))))"))]))
-    ;; for-range with i64 bounds (tagged binding + huge range :max trap + extreme small range)
     (gen/let [shape (gen/elements [:huge-trap :near-min :near-max :tagged])]
       [:for-range-i64
        (case shape
@@ -324,18 +278,15 @@
          :near-min "(defn ^i64 main [] (let-mut [c 0i64] (for-range [^i64 i -9223372036854775808i64 -9223372036854775805i64] {:max 4} (set! c (+ c 1i64))) c))"
          :near-max "(defn ^i64 main [] (let-mut [c 0i64] (for-range [^i64 i 9223372036854775804i64 9223372036854775807i64] {:max 4} (set! c (+ c 1i64))) c))"
          :tagged "(defn ^i64 main [] (let-mut [s 0i64] (for-range [^i64 i -3 4] {:max 8} (set! s (+ s i))) s))")])
-    ;; loop {:bound ...} referencing a param used ONLY in :bound
     (gen/let [k (gen/choose 0 6)
               n (gen/choose 0 6)]
       [:loop-bound
        (str "(defn ^i32 f [^i32 n] (loop [^i32 i 0i32] {:bound (- n i)} (if (< i " k "i32) (recur (+ i 1i32)) i))) (defn ^i32 main [] (f " n "i32))")])
-    ;; subslice of ^(& Arr)
     (gen/let [lo (gen/choose 0 3)
               hi (gen/choose 0 4)
               idx (gen/choose 0 2)]
       [:subslice-cref
        (str "(defarray A 3 i32) (defn ^i32 f [^(& A) a] (let [s (subslice a " lo " " hi ")] (if (< " idx "usize (len s)) (aget s " idx "usize) (as i32 (len s))))) (defn ^i32 main [] (f (array A 10i32 20i32 30i32)))")])
-    ;; wrapping vs checked arithmetic at boundaries
     (gen/let [t (gen/elements [:i8 :i16 :i32 :u8 :u16 :u32])
               [op a b] (gen/elements [["+" "hi" "1"] ["+%" "hi" "1"] ["-" "lo" "1"] ["-%" "lo" "1"] ["*" "hi" "2"] ["*%" "hi" "2"]])]
       (let [[lo hi] (c/int-range t)
@@ -359,10 +310,7 @@
 
 (defn explain-focused [cases] (run-focused-batch cases))
 
-(defn emit-module-probe-ok?
-  "Verifies m/zig-module emits valid Zig for generated modules with structs,
-  &Arr subslices, floats, SIMD, and loop :bound."
-  []
+(defn emit-module-probe-ok? []
   (let [mod-src "(defarray A 3 i32)
 (defstruct F [^f64 x ^f32 y])
 (defn ^i32 sub-cref [^(& A) a ^usize lo ^usize hi] (as i32 (len (subslice a lo hi))))
@@ -389,10 +337,7 @@
       (do (println "ok   emit-module differential probe: &Arr subslice, loop :bound, float =, SIMD hadd") true)
       (do (println "FAIL emit-module probe:" {:build-exit exit :err err :run run-res}) false))))
 
-(defn corpus-ok?
-  "The seed corpus (test/malm/corpus.clj), the bugs found so far, agrees
-  first and on every run."
-  []
+(defn corpus-ok? []
   (if-let [why (run-batch corpus/programs)]
     (do (println "FAIL seed corpus:" (pr-str why)) false)
     (do (println (str "ok   seed corpus: " (count corpus/programs) " programs, safe and fast")) true)))

@@ -1,4 +1,3 @@
-// Hand-written Zig benchmark using segel/src/render/clip.zig's exact Box & Boxes.
 const std = @import("std");
 pub const panic = std.debug.FullPanic(trap);
 pub const std_options: std.Options = .{ .enable_segfault_handler = false, .allow_stack_tracing = false };

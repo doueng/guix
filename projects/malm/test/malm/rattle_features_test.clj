@@ -1,12 +1,3 @@
-;; Rattle-inspired verification & language features:
-;;   1. (old x) in :ensures for &mut parameters (interp, Zig ReleaseSafe, Z3)
-;;   2. (prove! expr) and (prove! :label expr) mid-function cuts
-;;   3. Named contract clauses {:requires {:k ...} :ensures {:k ...}}
-;;   4. ^:opaque modular contract verification + verdict-manifest
-;;   5. Inductive loop :invariant + :variant on loop and for-range (unbounded trip counts)
-;;   6. ^:total effect checking (E235)
-;;   7. {:linear true} structs (E236)
-;;   8. Z3 declaration cache, --only, --manifest, and --proved-elide
 (ns malm.rattle-features-test
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -200,13 +191,11 @@
   (+ x 1))
 (defn ^u32 unsafe-add [^u32 x] (+ x 1))
 ")
-    ;; Cache miss then hit
     (binding [smt/*cache-dir* cdir smt/*cache?* true]
       (let [chk (m/checked-library (slurp f) tmp-dir)
             r1 (smt/verify-fn chk "safe-add")
             r2 (smt/verify-fn chk "safe-add")]
         (check! "cache miss then hit" (and (= :proved (:status r1)) (not (:cached r1)) (:cached r2)) [r1 r2])))
-    ;; CLI --only and --manifest
     (let [o (java.io.StringWriter.)
           c (binding [*out* o smt/*cache-dir* cdir]
               (main/-main "verify" f "--only" "safe-add" "--manifest" "--edn"))
@@ -215,7 +204,6 @@
               (and (= 0 c) (= 1 (count (:results d))) (= "safe-add" (:fn (first (:results d))))
                    (= #{"safe-add"} (get-in d [:manifest :proved-unconditional])))
               d))
-    ;; CLI emit-module --proved-elide
     (let [o (java.io.StringWriter.)
           c (binding [*out* o smt/*cache-dir* cdir]
               (main/-main "emit-module" f "-o" zout "--proved-elide" "--edn"))

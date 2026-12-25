@@ -1,13 +1,7 @@
-;; malm map: a deterministic EDN ledger of a checked program, for agents
-;; that want the shape of a module without reading it: types, functions
-;; with their signatures, effects and calls, machines. Source order
-;; throughout; names are Malm names, types Malm type text.
 (ns malm.ledger
   (:require [malm.check :as c]))
 
-(defn- calls
-  "The functions body calls, sorted, each once."
-  [body]
+(defn- calls [body]
   (->> (tree-seq coll? seq body)
        (keep #(when (and (map? %) (= :call (:op %))) (:name %)))
        distinct sort vec))

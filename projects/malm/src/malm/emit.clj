@@ -1,8 +1,3 @@
-;; Lowering: the typed tree to Zig source. Zig is the backend: it brings
-;; LLVM, the safety modes, C import and the toolchain this setup already
-;; packages. Contracts (:requires, :ensures, :invariant) and loop bounds
-;; (:max, :bound) are checked under safe_mode (Debug / ReleaseSafe) and
-;; completely elided in ReleaseFast / ReleaseSmall.
 (ns malm.emit
   (:require [clojure.string :as str]
             [malm.check :as c]
@@ -455,7 +450,6 @@
                                        (if *elide-checks*
                                          (str "(" a ")[@as(usize, @intCast(" i "))]")
                                          (str "msget(" a ", " i ")"))))
-    ;; the array is a local or its fields (malm.check), a place to point into
     :aget-ref (let [g (:e e)] (hoist [(:idx g)] (fn [[i]]
                                                   (if *elide-checks*
                                                     (str "&(&(" (expr (:arr g)) "))[@as(usize, @intCast(" i "))]")
@@ -490,10 +484,6 @@
     :err (str "@as(" (zty (:ty e)) ", " (expr (:v e)) ")")
     :try (str "(try " (expr (:e e)) ")")
     :aset (hoist [(:arr e) (:idx e) (:v e)] (fn [[a i v]] (str "maset(" a ", " i ", " v ")")))
-    ;; a generic's defn is a declaration of its instance's struct; an
-    ;; ^:alloc one takes the caller's allocator last
-    ;; an argument check marked (:inv-args) has its struct invariants
-    ;; checked as it is passed (mchk, mchkp in helpers)
     :inv-chk (str (if (#{:ref :cref} (:op (:e e))) "mchkp(" "mchk(") (expr (:e e)) ")")
     :call (hoist (vec (map-indexed (fn [i a] (if (contains? (:inv-args e) i) {:op :inv-chk :e a :ty (:ty a)} a)) (:args e)))
                  (fn [as] (str (when-let [o (:owner e)] (str (zty o) ".")) (or (:zig-fn e) (:fn e))
@@ -506,7 +496,6 @@
     :block (let [l (:label e)]
              (binding [*blocks* (assoc *blocks* l {:break l})]
                (str l ": { " (tail (:body e) {:break l}) " }")))
-    ;; a break inside an expression, as a branch of an if or match
     :break (jump (get *blocks* (:label e)) (expr (:v e)))
     ;; a branch that always jumps away gives its block no value: Zig wants
     ;; no label then, and the block is noreturn
@@ -605,8 +594,6 @@
   [nm zt fields invariant]
   (let [used-f (apply merge-with + (map use-counts invariant))]
     (binding [*uses* used-f]
-      ;; inv_ reads through a pointer, so a set! inside a big
-      ;; struct checks it without copying it
       (str "fn check_" nm "(inv_s: " zt ") " zt " {\n"
            "    inv_" nm "(&inv_s);\n"
            "    return inv_s;\n}\n"
@@ -631,8 +618,6 @@
             (str (when *module?* "pub ") "const " z " = union(enum) { "
                  (str/join ", " (map #(str (vz %) (when-let [t (payload %)] (str ": " (zty t)))) variants))
                  " };\n")))
-   ;; a module names its constants for the Zig that imports it; Malm code
-   ;; has each one's value inlined
    (when *module?*
      (apply str (for [k consts :when (not (:shader-const k))] (str "pub const " (:const k) ": " (zty (:ty k)) " = " (const-expr k) ";\n"))))
    (apply str
@@ -642,7 +627,6 @@
                  (apply str (for [[_ fz fty] fields]
                               (str "    " fz ": " (zty fty) (when-let [d (dflt fz)] (str " = " (const-expr d))) ",\n")))
                  (apply str (for [[mz fz] methods] (str "\n    pub const " mz " = " fz ";\n")))
-                 ;; what mdeep (helpers) checks of a value of this type
                  (when (seq invariant) (str "    pub const malm_inv = inv_" z ";\n"))
                  "};\n"
                  (when (seq invariant) (inv-fns z z fields invariant)))))
@@ -668,9 +652,6 @@
                        (apply str (for [[i oz] (sort-by key old-refs)
                                         :let [[pz ty] (nth params i)]]
                                     (str "const " oz ": " (zty ty) " = if (comptime safe_mode) " pz ".* else undefined; _ = &" oz ";\n    "))))
-            ;; struct invariants hold again on return (malm.interp/invoke-fn):
-            ;; the value before :ensures, the &mut parameters last, as a defer
-            ;; runs them on every path
             inv-code (when (and (seq inv-refs) (not elide?))
                        (str "defer { if (comptime safe_mode) { "
                             (apply str (for [i (sort inv-refs)] (str "mdeep(" (first (nth params i)) "); ")))
@@ -964,10 +945,7 @@ fn out(m__v: anytype) void {
   (str "const std = @import(\"std\");\nconst builtin = @import(\"builtin\");\nconst _rt = @import(\"" rt-path "\");\n"
        (apply str (for [n rt-names] (str "const " n " = _rt." n ";\n")))))
 
-(defn- hs-c-sig
-  "C-ABI signature parts for one defhotswap export:
-  returns {:c-params [[name zty] ...] :c-ret zty :call-args [expr ...] :opt-ret? bool}."
-  [{:keys [params refs crefs ret]}]
+(defn- hs-c-sig [{:keys [params refs crefs ret]}]
   (let [p-parts (vec (mapcat (fn [i t]
                                (cond (refs i) [[(str "a" i) (str "*" (zty t)) (str "a" i)]]
                                      (crefs i) [[(str "a" i) (str "*const " (zty t)) (str "a" i)]]

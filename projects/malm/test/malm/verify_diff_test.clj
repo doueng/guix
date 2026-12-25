@@ -1,15 +1,3 @@
-;; Promise: malm verify's verdict is what the program does. A function
-;; with no inputs that traps gets a counterexample whose replay is that
-;; trap; one that returns v is proved to return v (main is given
-;; {:ensures [(= % v)]}) AND is NOT proved when :ensures is perturbed to
-;; a wrong value (reject-direction soundness check). A function with inputs
-;; that Z3 finds a counterexample for traps (excluding :precondition) on it,
-;; and one it proves does not trap on random inputs (malm.pbt, deterministic
-;; seed, slices up to Z3's :slice-max). Z3 may answer unknown (its rlimit, or
-;; a loop that may run past :unroll), bounded in rate, never the wrong
-;; verdict, and never :skipped on generated encodable programs.
-;; Oracle: malm.interp (differential), which the diff test holds Zig to.
-;; Soak: MALM_PROPS=full snabb test.
 (ns malm.verify-diff-test
   (:require [clojure.string :as str]
             [clojure.test.check.generators :as gen]
@@ -24,8 +12,6 @@
             [malm.smt :as smt]))
 
 (def float-menu
-  "Exact f32 values at the edges of what the float operations and casts
-  do; f64 gets the same, and its own extremes."
   [0.0 -0.0 1.0 -1.0 0.5 -0.5 0.75 -0.75 1.25 -1.25 1.5 -2.5 2.25 3.0 -3.0 100.75 -100.75 255.5 256.0 -129.0 8388607.5 -8388607.5])
 
 (def float-extremes
@@ -46,13 +32,9 @@
 
 (defn flit [v t] (str (double v) (name t)))
 
-(defn gen-float
-  "A float expression of type t (:f32 or :f64), depth levels deep, covering
-  +, -, *, /, min, max, floor, ceil, round, abs, sqrt, and int/float casts."
-  [t depth]
+(defn gen-float [t depth]
   (let [imenu (if (= t :f32) int-menu-32 int-menu-64)
         leaf (gen/frequency [[4 (gen/fmap #(flit % t) (gen/elements float-menu))]
-                             ;; the extremes a quarter as often: most casts of them trap
                              [1 (gen/fmap #(flit % t) (gen/elements (cond-> float-extremes (= t :f64) (into f64-only))))]
                              [2 (gen/fmap (fn [[v it]] (str "(as " (name t) " " v (name it) ")")) (gen/elements imenu))]])]
     (if (zero? depth)
@@ -66,14 +48,10 @@
           [1 (gen/fmap #(str "(as " (name t) " " % ")") (gen-float other (dec depth)))]])))))
 
 (def gen-float-program
-  "A main that casts a float expression to any Malm integer type (traps :cast
-  on NaN, an infinity or a value out of range) or compares two (IEEE: NaN is
-  unequal to itself, -0.0 equals 0.0)."
   (gen/let [t (gen/elements [:f32 :f64])
             depth (gen/choose 0 3)
             a (gen-float t depth)
             b (gen-float t depth)
-            ;; all int types, weighted toward narrow targets where menu values overflow
             it (gen/frequency [[2 (gen/elements [:u8 :i8 :i16 :u16])]
                                [2 (gen/elements g/int-types)]])
             cmp (gen/elements ["<" "<=" ">" ">=" "=" "not="])
@@ -83,26 +61,19 @@
     (case shape
       :cast (str "(defn ^" (name it) " main [] (as " (name it) " " a "))")
       :round (str "(defn ^" (name it) " main [] (as " (name it) " (" uop " (* " a " " (flit -1.0 t) "))))")
-      ;; a's fraction (of either sign) scaled by 2^32 (f32) or 2^60 (f64),
-      ;; exactly: its low bits, where rounding shows
       :frac (str "(defn ^i64 main [] (let [x " (if neg (str "(* " a " " (flit -1.0 t) ")") a) "] (as i64 (* (- x (floor x)) "
                  (flit (if (= t :f32) 4.294967296E9 1.152921504606846976E18) t) "))))")
       :compare (str "(defn ^i32 main [] (if (" cmp " " a " " b ") 1i32 0i32))"))))
 
 (def mut-prelude
-  "P's invariant makes a write to :a a contract check; bump takes Q as
-  &mut, so its writes land in main's variable; put writes at an index its
-  caller (a counterexample's replay) gives."
   (str "(defstruct P [^i32 a ^i32 b] {:invariant [(<= a 100i32)]})\n"
        "(defarray Q 3 i32)\n"
        "(defn ^void bump [^(&mut Q) q ^usize i ^i32 v] (set! (aget q i) (+ (aget q i) v)))\n"
-       ;; a write at an index the counterexample gives (decoded, then replayed)
        "(defn ^i32 put [^usize i ^i32 v] {:requires [(< i 3usize)]} (let-mut [q (array-repeat Q 0i32)] (set! (aget q i) v) (+ (aget q i) 1i32)))\n"))
 
 (def fixed-prelude-fns #{"bump" "put"})
 
 (def gen-idx
-  "An index into Q: in range, one past it (:bounds), or computed."
   (gen/frequency [[12 (gen/elements ["0usize" "1usize" "2usize"])] [1 (gen/return "3usize")]
                   [3 (gen/elements ["(as usize (bit-and x 1i32))" "(as usize (bit-and (. p :b) 1i32))" "(as usize (bit-and x 3i32))"])]]))
 
@@ -117,23 +88,16 @@
                       [2 (gen/let [op (gen/elements ["+" "-" "*" "+%"]) a (gen-mexpr (dec depth)) b (gen-mexpr (dec depth))]
                            (str "(" op " " a " " b ")"))]]))))
 
-(defn gen-stmt
-  "A statement on main's let-mut x, p and q: a write to a variable, a
-  field or an element, a call that writes through &mut, or an if, loop or
-  and around more of them."
-  [depth]
+(defn gen-stmt [depth]
   (let [e (gen-mexpr 1)
         write (gen/one-of [(gen/fmap #(str "(set! x " % ")") e)
                            (gen/fmap #(str "(set! (. p :a) " % ")") e)
-                           ;; past P's invariant on a second pass of a loop
                            (gen/return "(set! (. p :a) (+ (. p :a) 51i32))")
                            (gen/fmap #(str "(set! (. p :b) " % ")") e)
                            (gen/let [i gen-idx v e] (str "(set! (aget q " i ") " v ")"))
                            (gen/let [a e b e] (str "(set! p (P " a " " b "))"))
-                           ;; bump's other arguments may not read q (E225)
                            (gen/let [i gen-idx v (gen/elements ["x" "1i32" "2147483647i32" "(. p :b)"])]
                              (str "(bump q " i " " v ")"))])
-        ;; every statement an i32, so ifs and loops take any of them
         write (gen/fmap #(str "(do " % " 0i32)") write)]
     (if (zero? depth)
       write
@@ -142,17 +106,11 @@
         (gen/frequency
          [[3 write]
           [4 (gen/let [c cnd a sub b sub] (str "(if " c " " a " " b ")"))]
-          ;; loops past verify's unroll in the unfolded trials (3): their
-          ;; paths are cut there
           [2 (gen/let [n (gen/elements [0 1 2 4 6]) s sub]
                (str "(loop [^i32 i 0i32] (if (< i " n "i32) (do " s " (recur (+ i 1))) 0i32))"))]
           [1 (gen/let [c cnd s sub] (str "(do (and " c " (do " s " true)) 0i32)"))]])))))
 
 (def gen-mut-program
-  "go writes x, p and q in 1 to 6 statements, then sums them. Its input
-  n, which x starts as, is pinned by :requires: what Z3 sees of it is that
-  assumption, not a literal, so its ifs and loops branch symbolically even
-  with folding on."
   (gen/let [stmts (gen/vector (gen-stmt 2) 1 6)
             k (gen/elements [0 1 -1 7 100 101 2147483647 -2147483648])]
     (str mut-prelude
@@ -161,8 +119,6 @@
          " (+% x (+% (. p :a) (+% (. p :b) (+% (aget q 0) (+% (aget q 1) (aget q 2))))))))")))
 
 (def gen-soundness-program
-  "Focused SMT soundness cases: non-tail let-mut with break, guarded
-  assume-type-invs! on (? S)/(slice S)/union/(! S E), and float SIMD."
   (gen/one-of
    [(gen/let [v (gen/elements [0 1 7 -5 42])
               take-break? gen/boolean]
@@ -178,9 +134,6 @@
       (str "(defn ^i32 main [] (as i32 (simd-hadd (+ (simd-vec f32 " a ".0f32 " b ".0f32) (simd-vec f32 1.0f32 2.0f32)))))"))]))
 
 (def gen-trap-program
-  "A small main that traps: a cast of a float past an integer type's range,
-  an overflow, or an index out of bounds. A random program seldom ends in a
-  given one of them with Z3 deciding it."
   (gen/one-of
    [(gen/let [[it v] (gen/elements [[:u8 256.0] [:u8 -1.0] [:i8 128.0] [:i8 -129.0] [:u16 65536.0] [:u16 -1.0]
                                     [:i16 32768.0] [:i16 -32769.0] [:i32 2.147483648E9] [:u32 4.294967296E9] [:u32 -1.0]])
@@ -197,57 +150,34 @@
               past (gen/choose 0 3)]
       (str "(defarray A " (inc i) " i32) (defn ^i32 main [] (let [a (array-repeat A 7i32)] (aget a " (+ 1 i past) "usize)))"))]))
 
-(defn pinned
-  "go's input when :requires pins it (the write programs, whose entry is
-  go: a main takes no input, E304), else nil."
-  [text]
+(defn pinned [text]
   (some-> (re-find #"go \[\^i32 n\] \{:requires \[\(= n (-?\d+)i32\)\]\}" text) second parse-long))
 
-(defn with-ensures
-  "text with main promising to return v."
-  [text v]
+(defn with-ensures [text v]
   (if-let [[whole t] (re-find #"\(defn \^(\S+) main \[\]" text)]
     (str/replace-first text whole (str whole " {:ensures [(= % " v t ")]}"))
     (str/replace-first text #"(\{:requires \[\(= n -?\d+i32\)\])\}" (str "$1 :ensures [(= % " v "i32)]}"))))
 
-(defn perturb-value
-  "A value of the same type guaranteed unequal to v and still in range:
-  even integers increment, odd integers decrement (always inside [lo, hi])."
-  [v]
+(defn perturb-value [v]
   (cond (boolean? v) (not v)
         (even? v) (inc' v)
         :else (dec' v)))
 
 (defn nodes [e] (cons e (mapcat nodes (malm.emit/children e))))
 
-(def ^:dynamic *opts*
-  "verify-fn's options. Without folding, loops unroll 3 times: the
-  generated programs nest loops of up to 17 iterations, which unrolled
-  symbolically 40 times each did not fit in memory."
-  {})
+(def ^:dynamic *opts* {})
 
-(def ^:dynamic *may-skip*
-  "Whether Z3 may decline a function. The seed corpus uses every form, some
-  with no Z3 model (libm's exp, generics, allocation, try!); the
-  generated programs use only forms it encodes, so a skip there is a bug."
-  false)
+(def ^:dynamic *may-skip* false)
 
-(def ^:dynamic *pbt-seed*
-  "Deterministic seed forwarded to pbt/test-fn so MALM_PROP_SEED replays identically."
-  nil)
+(def ^:dynamic *pbt-seed* nil)
 
-(def ^:dynamic *unknown-stats*
-  "Optional atom {:total n :unknown m} bounding the :unknown verdict rate."
-  nil)
+(def ^:dynamic *unknown-stats* nil)
 
 (defn record-verdict! [status]
   (when *unknown-stats*
     (swap! *unknown-stats* (fn [s] (cond-> (update s :total inc) (= :unknown status) (update :unknown inc))))))
 
-(defn main-disagrees
-  "nil when Z3's verdict on main matches the interpreter (and rejects a
-  perturbed :ensures when proved), else why."
-  [text chk]
+(defn main-disagrees [text chk]
   (let [k (pinned text)
         entry (if k "go" "main")
         check (if k m/checked-library m/checked)
@@ -274,7 +204,6 @@
           (not ok)
           {:main want :z3 (select-keys z [:status :replay :reason])}
 
-          ;; Reject-direction check: a proved main MUST NOT also be proved for a wrong :ensures
           (and (= :proved (:status z)) (contains? want :value) (not *may-skip*))
           (let [wrong-v (perturb-value (:value want))
                 zw (smt/verify-fn (check (with-ensures text wrong-v)) entry *opts*)]
@@ -284,12 +213,7 @@
 
           :else nil)))))
 
-(defn helper-disagrees
-  "nil when Z3's verdict on f, which takes inputs, holds up: a
-  counterexample's replay traps (never :precondition), a proof meets no trap
-  in deterministic random trials up to :slice-max, and :skipped is rejected
-  unless *may-skip*."
-  [chk f]
+(defn helper-disagrees [chk f]
   (let [z (smt/verify-fn chk (:name f) *opts*)
         gen-fn? (not (fixed-prelude-fns (:name f)))]
     (record-verdict! (:status z))
@@ -311,10 +235,7 @@
                    (when-not *may-skip*
                      {:fn (:name f) :z3 :skipped :reason (:reason z)})))))
 
-(defn disagrees
-  "nil when every verdict on text holds up, else what broke. Never swallows
-  check errors on generated programs."
-  [text]
+(defn disagrees [text]
   (let [chk-res (try {:chk ((if (pinned text) m/checked-library m/checked) text)}
                      (catch clojure.lang.ExceptionInfo x
                        (if (and *may-skip* (:malm/error (ex-data x)))
@@ -332,11 +253,7 @@
         (or (main-disagrees text chk)
             (first (keep #(when (and (seq (:params %)) (not= "go" (:name %))) (helper-disagrees chk %)) (:fns chk))))))))
 
-(defn opts-for
-  "verify-fn's options for a trial: varies :slice-max; unfolded, the diff
-  test's programs unroll 3 times, and the write programs 3 (their loops of 4
-  and 6 are cut) or 8 (none is)."
-  [fold kind long? slice-max]
+(defn opts-for [fold kind long? slice-max]
   (cond-> {:slice-max slice-max}
     (and (not fold) (= kind :mut) long?) (assoc :unroll 8)
     (and (not fold) (not (and (= kind :mut) long?))) (assoc :unroll 3)))
@@ -345,7 +262,6 @@
   (binding [smt/*fold* fold
             *opts* (opts-for fold kind long? slice-max)
             *pbt-seed* pbt-seed
-            ;; Z3 decides every aimed trap: counted, they would hide unknowns
             *unknown-stats* (when-not (= kind :trap) *unknown-stats*)]
     (disagrees text)))
 
@@ -354,7 +270,6 @@
                  long? gen/boolean
                  slice-max (gen/elements [2 4 8])
                  pbt-seed gen/large-integer
-                 ;; a random program, and a small one aimed at one case
                  cases (gen/tuple
                         (gen/frequency [[3 (gen/tuple (gen/return :diff) g/gen-clean-encodable-program)]
                                         [2 (gen/tuple (gen/return :float) gen-float-program)]
@@ -378,9 +293,7 @@
     :helper-counterexample :helper-proved :set :slice
     :slice-max-2 :slice-max-4 :slice-max-8 :soundness-case})
 
-(defn corpus-ok?
-  "The seed corpus agrees first and on every run."
-  []
+(defn corpus-ok? []
   (if-let [why (binding [*may-skip* true *pbt-seed* 42]
                  (first (keep #(when-let [w (disagrees %)] (assoc w :program %)) corpus/programs)))]
     (do (println "FAIL Z3 verdicts on the seed corpus:" (pr-str why)) false)

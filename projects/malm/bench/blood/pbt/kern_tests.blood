@@ -1,6 +1,5 @@
 namespace verify.kern_tests
 
-/// Property: the checksum does not depend on the ring size (drain batching is invisible).
 test "kernel checksum is independent of ring size" {
     verify.property(name: "ring_indep", seed: 11u64, trials: 64u64) { mut t =>
         let n: u64 = t.uint_span(1u64, 3000u64)
@@ -10,12 +9,10 @@ test "kernel checksum is independent of ring size" {
     }
 }
 
-/// Deliberately false property to show shrinking: 'fewer than 40 distinct keys'.
 test "seeded failure shrinks and prints a replay token" {
     verify.property(name: "too_few", seed: 5u64, trials: 64u64) { mut t =>
         let n: u64 = t.uint_span(1u64, 3000u64)
         let ks: u64 = t.uint_span(1u64, 700u64)
-        // checksum low bits carry the distinct count only when the table xor sum is 0; use a weak claim:
         verify.kern.kernel(n, ks, 9u64, 11u64) % 7u64 != 3u64
     }
 }
