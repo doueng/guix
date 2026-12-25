@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="Design spec for U1: adding a concise Dogfooding log section to projects/utkik/README.md to record end-to-end utkik dogfooding runs.">
+<title>U1: Dogfooding Log Section for utkik README</title>
+<link rel="stylesheet" href="assets/tufte-fonts.css">
+<style>
+:root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--paper:#fff1e5;
+ --serif:'Source Serif 4',Georgia,'Noto Serif','DejaVu Serif',serif;
+ --display:'Newsreader Display','Source Serif 4',Georgia,serif;
+ --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+html{font-size:15px;-webkit-text-size-adjust:100%}
+body{margin:0 auto;max-width:1400px;width:87.5%;padding:0 0 4rem 12.5%;background:var(--paper);color:var(--ink);
+ font-family:var(--serif);counter-reset:sn;font-variant-numeric:oldstyle-nums}
+h1{font-family:var(--display);font-weight:400;font-size:3rem;line-height:1.05;margin:3rem 0 .8rem}
+h2{font-weight:400;font-style:italic;font-size:2rem;line-height:1.1;margin:2.4rem 0 .5rem}
+h3{font-weight:400;font-style:italic;font-size:1.45rem;line-height:1.2;margin:1.6rem 0 .35rem}
+h1,h2,h3{text-wrap:balance}
+.subtitle{font-style:italic;font-size:1.5rem;line-height:1.25;margin:0 0 1.5rem;width:55%;color:var(--soft)}
+p,ul,ol,.so{width:55%}
+p,li,.so{font-size:1.22rem;line-height:1.42}
+p{margin:.7em 0}ul,ol{margin:.7em 0;padding-left:1.4rem}li{margin:.3em 0}
+a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.05em}a:hover{color:var(--ink)}
+code{font-family:var(--mono);font-size:.85em;overflow-wrap:break-word}
+pre{font-family:var(--mono);font-size:.92rem;line-height:1.38;margin:.8rem 0;padding:.2rem 0 .2rem 1rem;border-left:1px solid var(--ink);overflow-x:auto;max-width:72%}
+pre code{font-size:inherit}
+table{border-collapse:collapse;font-size:1.02rem;line-height:1.35;margin:1rem 0;max-width:65%}
+th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.25rem 1rem .25rem 0}
+td{padding:.3rem 1rem .3rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
+.sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1rem;line-height:1.28;color:var(--soft)}
+@media (max-width:760px){
+ body{width:100%;padding:0 1.1rem 3rem}
+ .subtitle,p,ul,ol,.so{width:100%}table{max-width:100%}
+ .sidenote,.marginnote{display:block;float:none;width:auto;margin:.5rem 0 .5rem 1rem;padding-left:.7rem;border-left:1px solid var(--rule)}
+ pre{max-width:100%;white-space:pre-wrap}}
+</style></head><body><article>
+<h1>U1: Dogfooding Log for utkik</h1>
+<p class=subtitle>Add a short, factual <code>Dogfooding log</code> section to <code>projects/utkik/README.md</code> to record verified end-to-end runs of the utkik ticket and design-approval workflow.</p>
+
+<h2>Goal &amp; Scope</h2>
+<p><span class=marginnote>Ticket <code>U1</code> is itself the first dogfooding run exercising the <code>#neon</code> architect &rarr; owner approval &rarr; Opus implementation loop.</span>
+Append a compact <code>## Dogfooding log</code> section to <code>projects/utkik/README.md</code> so readers and contributors can see when and how <code>utkik</code> has been exercised on itself.</p>
+<ul>
+<li><strong>In scope:</strong> Adding the <code>## Dogfooding log</code> section and its initial <code>U1</code> entry to <code>projects/utkik/README.md</code>.</li>
+<li><strong>Out of scope:</strong> Any changes to <code>projects/utkik/src/</code>, <code>malm/</code>, <code>zig/</code>, CLI commands, event schema, or <code>docs/index.html</code>.</li>
+</ul>
+
+<h2>Design Decision: Placement &amp; Format</h2>
+<p>Place <code>## Dogfooding log</code> at the end of <code>projects/utkik/README.md</code>, immediately following <code>## Build and check</code>. Keeping it last preserves the existing reading order (architecture overview &rarr; daemon/store/CLI &rarr; build commands) while giving dogfooding notes a predictable home.</p>
+<p>Each entry is a single reverse-chronological Markdown bullet:</p>
+<pre><code>## Dogfooding log
+
+- **2026-12-25 (U1)** — Exercised the `#neon` ticket pipeline end-to-end on
+  `utkik` itself: ingested request, proposed design spec via `utkik
+  propose-plan`, gated on owner approval, and handed off implementation.</code></pre>
+
+<h2>Invariants</h2>
+<table>
+<thead><tr><th>Invariant</th><th>Requirement</th></tr></thead>
+<tbody>
+<tr><td><strong>Conciseness</strong></td><td>One short bullet (1&ndash;3 wrapped lines) per dogfooding milestone; no raw logs or multi-paragraph narratives.</td></tr>
+<tr><td><strong>Factual grounding</strong></td><td>Every entry cites a real ticket ID and date for a completed run; no speculative or planned entries.</td></tr>
+<tr><td><strong>Style parity</strong></td><td>Matches <code>projects/utkik/README.md</code>: plain Markdown, ~78-character line wrapping, no HTML tags or badges.</td></tr>
+<tr><td><strong>Zero build impact</strong></td><td>Documentation-only change; <code>projects/utkik</code> tests and <code>monorepo-check</code> stay green with no code or schema changes.</td></tr>
+</tbody>
+</table>
+
+<h2>Implementation &amp; Verification Plan</h2>
+<ol>
+<li>After owner approval of <code>U1</code>, append the <code>## Dogfooding log</code> section with the <code>U1</code> bullet to <code>projects/utkik/README.md</code>.</li>
+<li>Verify line wrapping and Markdown formatting match the rest of <code>projects/utkik/README.md</code>.</li>
+<li>Run Tier 1 verification (<code>desktop/bin/monorepo-check</code> or <code>bazel test --config=fast //projects/utkik/...</code>) and confirm clean diff.</li>
+</ol>
+</article></body></html>
