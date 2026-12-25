@@ -7,6 +7,7 @@ const peer = @import("peer.zig");
 const kaj = @import("bridges/kaj.zig");
 const helper = @import("bridges/helper.zig");
 const biogate = @import("bridges/biogate.zig");
+const Follows = @import("follow.zig").Follows;
 
 const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
@@ -48,6 +49,7 @@ const Upload = struct { frame: amp.Frame, sizes: []usize, total: usize };
 const Near = struct {
     kaj: kaj.Sub = .{},
     uploads: std.ArrayList(Upload) = .empty,
+    follows: Follows = .{},
 };
 
 /// Who asked the helper or Kaj something.
@@ -196,6 +198,7 @@ pub const Gateway = struct {
         for (g.near) |*n| {
             g.dropUploads(n);
             n.uploads.deinit(g.gpa);
+            n.follows.forget(g.gpa);
             n.kaj.deinit(g.gpa);
         }
         for (g.peers) |*p| p.deinit();
@@ -304,6 +307,7 @@ pub const Gateway = struct {
         // Without it a connected phone would hear of nothing new until it asks.
         if (g.wantsHelper(now)) g.startHelper() catch {};
         if (g.help.running() and !g.anyNear(now)) g.stopHelper();
+        g.catchUp(now);
         for (g.watches.items) |*w| if (w.due) |due| if (now >= due) {
             w.due = null;
             g.help.send(helper.changed, 0, w.path) catch {};
@@ -344,7 +348,8 @@ pub const Gateway = struct {
                 if (h.fresh) {
                     g.dropUploads(n);
                     g.challenges.forget(i);
-                }
+                    n.follows.forget(g.gpa);
+                } else n.follows.resumed(h.inbox_rev);
                 g.startHelper() catch {};
                 if (h.pane != 0 and h.pane != n.kaj.pane) g.follow(p, n, h.pane);
                 g.tellChallenges(i);
@@ -434,9 +439,9 @@ pub const Gateway = struct {
         g.tell(i, replyOf(f.msg), amp.flag_error | amp.flag_final, f.req, "{\"error\":\"" ++ why ++ "\"}");
     }
 
-    /// A phone too far behind loses the frame; it asks again when it returns.
+    /// A phone too far behind loses the frame; what it follows is made up for later.
     fn tell(g: *Gateway, i: u8, msg: amp.Msg, flags: u8, req: u16, body: []const u8) void {
-        g.peers[i].link.send(msg.stream(), msg, flags, req, body) catch {};
+        g.peers[i].link.send(msg.stream(), msg, flags, req, body) catch |e| if (e == error.Congested) g.near[i].follows.missed(msg);
     }
 
     fn take(g: *Gateway, i: u8, f: amp.Frame, for_us: u64) ?*Ticket {
@@ -464,6 +469,7 @@ pub const Gateway = struct {
     /// Sends one frame of an answer to whoever waits for it now.
     fn answer(g: *Gateway, t: *Ticket, msg: amp.Msg, flags: u8, body: []const u8) !void {
         if (flags & amp.flag_final != 0) t.used = false;
+        if (flags & amp.flag_error != 0) g.near[t.phone].follows.missed(t.msg);
         const p = &g.peers[t.phone];
         if (t.slot) |slot| {
             const d = p.commands.get(slot);
@@ -519,6 +525,7 @@ pub const Gateway = struct {
         t.slot = slot;
         if (slot) |s| g.peers[i].commands.get(s).ticket = t.id;
         g.startHelper() catch {};
+        try g.near[i].follows.asks(g.gpa, f.msg, body);
         g.help.send(@intFromEnum(f.msg), t.id, body) catch {
             try g.answer(t, replyOf(f.msg), amp.flag_error | amp.flag_final, "{\"error\":\"varv does not answer on the laptop\"}");
         };
@@ -682,6 +689,21 @@ pub const Gateway = struct {
         try g.poll(g.help.out, .helper_out, 0, linux.EPOLL.IN);
         // Edge-triggered: a pipe with room is not news until it was full.
         try g.poll(g.help.in, .helper_in, 0, linux.EPOLL.OUT | linux.EPOLL.ET);
+        for (g.near) |*n| n.follows.newHelper();
+    }
+
+    /// Ticket 0, so that what the helper answers goes out as pushes do.
+    fn catchUp(g: *Gateway, now: u64) void {
+        if (!g.help.running()) return;
+        for (g.peers, g.near) |*p, *n| {
+            if (!p.live(now)) continue;
+            var queued: [4]usize = undefined;
+            for (&queued, 0..) |*q, stream| q.* = p.link.queued(@intCast(stream));
+            var buf: [40]u8 = undefined;
+            while (n.follows.next(&buf, queued)) |ask| {
+                g.help.send(@intFromEnum(ask.msg), 0, ask.body) catch return g.helperGone();
+            }
+        }
     }
 
     fn stopHelper(g: *Gateway) void {
@@ -720,7 +742,7 @@ pub const Gateway = struct {
                         g.challenges.add(g.gpa, f.body) catch {};
                         for (0..g.peers.len) |i| g.tellChallenges(@intCast(i));
                     } else for (g.peers, 0..) |*p, i| {
-                        if (p.live(nowUs())) g.tell(@intCast(i), f.msg, f.flags, 0, f.body);
+                        if (p.live(nowUs())) g.tell(@intCast(i), f.msg, f.flags, 0, f.body) else g.near[i].follows.missed(f.msg);
                     }
                 },
             };

@@ -12,8 +12,9 @@ test "only a signature over the request shown approves it" {
     var rng: std.Random.DefaultPrng = .init(61);
     const r = rng.random();
     var reach: std.EnumArray(Wrong, u32) = .initFill(0);
-    for (0..1500) |_| {
+    for (0..1500) |n| {
         const wrong = r.enumValue(Wrong);
+        errdefer std.debug.print("case {d}: {t}\n", .{ n, wrong });
         reach.getPtr(wrong).* += 1;
         const keys = try Ed25519.KeyPair.generateDeterministic(@splat(r.intRangeAtMost(u8, 1, 200)));
         const stranger = try Ed25519.KeyPair.generateDeterministic(@splat(201));

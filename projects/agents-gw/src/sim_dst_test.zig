@@ -598,12 +598,13 @@ test "a stream is delivered whole however the sender cuts, repeats and reorders 
         const text = try gpa.alloc(u8, r.intRangeAtMost(usize, 1, 40_000));
         defer gpa.free(text);
         r.bytes(text);
-        const have = try gpa.alloc(bool, text.len);
+        const have = try gpa.alloc(u8, text.len);
         defer gpa.free(have);
-        @memset(have, false);
+        @memset(have, 0);
         var link: Link = .{ .gpa = gpa };
         defer link.deinit();
         const x = &link.streams[1].rx;
+        var checked: usize = 0;
         const reach_ahead = r.intRangeAtMost(usize, 1, 70_000);
         const longest = r.intRangeAtMost(usize, 1, amp.max_segment);
         while (x.span.nxt < text.len) {
@@ -613,15 +614,17 @@ test "a stream is delivered whole however the sender cuts, repeats and reorders 
             const nxt = x.span.nxt;
             if (off < nxt and off + len > nxt) straddled += 1;
             try link.onData(.{ .stream = 1, .off = @intCast(off), .bytes = text[off..][0..len] });
-            @memset(have[off..][0..len], true);
+            @memset(have[off..][0..len], 1);
             const ack = link.poll(0).?.stream_ack;
-            try std.testing.expectEqualSlices(u8, text[0..ack.cum], x.ready.items);
+            try std.testing.expectEqual(ack.cum, x.ready.items.len);
+            try std.testing.expectEqualSlices(u8, text[checked..ack.cum], x.ready.items[checked..]);
             // The ACK claims nothing that never arrived.
-            for (have[0..ack.cum]) |h| try std.testing.expect(h);
+            try std.testing.expect(std.mem.indexOfScalar(u8, have[checked..ack.cum], 0) == null);
+            checked = ack.cum;
             for (0..64) |bit| if (ack.sack >> @intCast(bit) & 1 != 0) {
                 sacked += 1;
                 const from = ack.cum + bit * amp.max_segment;
-                for (have[from..][0..amp.max_segment]) |h| try std.testing.expect(h);
+                try std.testing.expect(std.mem.indexOfScalar(u8, have[from..][0..amp.max_segment], 0) == null);
             };
         }
     }

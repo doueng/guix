@@ -137,26 +137,33 @@
 ;; {:rev :threads :vents :followups}; rev follows the clock, so it also rises across restarts.
 (def ^:private inbox (atom nil))
 
+;; Whether some phone needs the whole inbox. It stays owed while utkik is down.
+(def ^:private snapshot-owed (atom false))
+
+(defn- patch [old next]
+  (let [before (into {} (map (juxt :id identity)) (:threads old))
+        ids (mapv :id (:threads next))]
+    (cond-> {:from (:rev old) :rev (:rev next)
+             :threads (filterv #(not= % (before (:id %))) (:threads next))
+             :gone (vec (remove (set ids) (keys before)))
+             :order ids}
+      (not= (:vents old) (:vents next)) (assoc :vents (:vents next))
+      (not= (:followups old) (:followups next)) (assoc :followups (:followups next)))))
+
 (defn- refresh!
-  "Reads the inbox and pushes what changed. Returns the inbox."
+  "Reads the inbox and pushes all of it when that is owed, else what changed.
+  Returns the inbox."
   []
   (locking inbox
     (let [now (read-inbox)
-          old @inbox]
-      (if (= now (dissoc old :rev))
-        old
-        (let [next (assoc now :rev (max (System/currentTimeMillis) (inc (:rev old 0))))
-              before (into {} (map (juxt :id identity)) (:threads old))
-              ids (mapv :id (:threads now))]
-          (when old
-            (push! :inbox-patch
-                   (cond-> {:from (:rev old) :rev (:rev next)
-                            :threads (filterv #(not= % (before (:id %))) (:threads now))
-                            :gone (vec (remove (set ids) (keys before)))
-                            :order ids}
-                     (not= (:vents old) (:vents now)) (assoc :vents (:vents now))
-                     (not= (:followups old) (:followups now)) (assoc :followups (:followups now)))))
-          (reset! inbox next))))))
+          old @inbox
+          next (if (= now (dissoc old :rev))
+                 old
+                 (assoc now :rev (max (System/currentTimeMillis) (inc (:rev old 0)))))]
+      (cond @snapshot-owed (push! :inbox-snapshot next)
+            (and old (not= old next)) (push! :inbox-patch (patch old next)))
+      (reset! snapshot-owed false)
+      (reset! inbox next))))
 
 (defn- follow-inbox!
   "Refreshes after each utkik commit. A wait that runs out refreshes too: a
@@ -171,6 +178,20 @@
       (recur (or (:cursor ok) (:seq ok))))))
 
 (def ^:private following (delay (doto (Thread. ^Runnable follow-inbox! "inbox") (.setDaemon true) (.start))))
+
+;; Both write under the lock, or a patch could overtake the snapshot it follows.
+
+(defn- inbox! [ticket]
+  @following
+  (locking inbox
+    (send! :inbox-snapshot 0 ticket (bytes-of (or @inbox (refresh!))))))
+
+(defn- inbox-since! [since]
+  (locking inbox
+    (when-not (and @inbox (= since (:rev @inbox))) (reset! snapshot-owed true))
+    ;; It tries again when the refresh here fails.
+    @following
+    (refresh!)))
 
 ;; What the gateway watches for this process: {path {:id transcript} or {:repos names}}
 
@@ -281,8 +302,6 @@
   "[opcode body] for request OP."
   [op {:keys [id cmd_id verb] :as body}]
   (case op
-    :inbox-sub (do @following
-                   [:inbox-snapshot (or @inbox (refresh!))])
     :thread-get [:thread-data (let [{:keys [ok message]} (utkik/thread utkik-dir id)]
                                 (or ok (refuse! (or message "No such thread"))))]
     :decide-cmd [:decide-ack (decide! body)]
@@ -309,7 +328,15 @@
     :biogate-response [op (biogate-answer! body)]
     (refuse! "Not something this laptop answers")))
 
-(defn- reply-op [op] ({:thread-get :thread-data :decide-cmd :decide-ack :transcript-get :transcript-delta
+(defn- catch-up!
+  "Pushes what a phone may have missed of what OP follows."
+  [op {:keys [id from since]}]
+  (case op
+    :inbox-sub (inbox-since! since)
+    :transcript-get (push! :transcript-delta (transcript id from))
+    :jj-repos (doseq [repo (keys (repos))] (push! :jj-oplog {:repo repo :changed true}))))
+
+(defn- reply-op [op] ({:inbox-sub :inbox-snapshot :thread-get :thread-data :decide-cmd :decide-ack :transcript-get :transcript-delta
                        :kaj-history-get :kaj-history-data :doc-get :doc-chunk} op op))
 
 (defn- handle [op ticket ^bytes raw]
@@ -317,11 +344,12 @@
     (if (= :changed op)
       (changed! (String. raw "UTF-8"))
       (let [body (if (zero? (alength raw)) {} (parsed raw))]
-        (if (= :jj-diff-chunk op)
-          (jj-diff! ticket body)
-          (let [[reply x] (answer op body)] (send! reply 0 ticket (bytes-of x))))))
+        (cond (zero? ticket) (catch-up! op body)
+              (= :jj-diff-chunk op) (jj-diff! ticket body)
+              (= :inbox-sub op) (inbox! ticket)
+              :else (let [[reply x] (answer op body)] (send! reply 0 ticket (bytes-of x))))))
     (catch Throwable e
-      (when-not (= :changed op)
+      (when-not (zero? ticket)
         (when-not (or (::refused (ex-data e)) (:error (ex-data e)))
           (binding [*out* *err*] (println "agents-gw helper:" op (str e))))
         (send! (reply-op op) error ticket

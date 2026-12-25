@@ -16,9 +16,10 @@ Keys are in `~/.config/agents-gw` (`AGENTS_GW_CONFIG`): `server.key`, and `phone
 - `src/amp.zig` bytes, `transport.zig` reliable streams, `screen.zig` terminal frames, `peer.zig` one phone's session, `gateway.zig` the epoll loop.
 - `src/bridges/kaj.zig`: one connection per watched pane, on which Kaj pushes, and one per question.
 - `src/bridges/helper.clj`: everything varv already knows (inbox, decisions, sessions, jj, docs, heavy, machine, biogate). It calls varv's web handler in process, so varv's rules, such as which working copies jj may rewrite, hold here without a second copy. It runs only while a phone was heard in the last ten minutes, and is a separate process of a few hundred MB; the daemon stays under 5 MB.
+- `src/follow.zig`: what each phone follows, and which pushes are owed to it.
 - `src/client.zig`: the phone's end, for the tests.
 
-The gateway and helper talk over two pipes in AMP/1 application frames. `req_id` is the gateway's ticket; 0 is a push to every phone. Three types exist only there: `0xF0` watch this directory, `0xF1` stop, `0xF2` it changed.
+The gateway and helper talk over two pipes in AMP/1 application frames. `req_id` is the gateway's ticket; 0 is a push to every phone, and from the gateway a request to be answered with pushes. The gateway sends those for what a phone followed (`src/follow.zig`) and may have missed: after silence, a full queue, a new helper, or a resuming HELLO whose `resume_inbox_rev` is old. Three types exist only there: `0xF0` watch this directory, `0xF1` stop, `0xF2` it changed.
 
 ## What the wire contract leaves open
 - HELLO and WELCOME signatures cover the payload fields before `sig`.

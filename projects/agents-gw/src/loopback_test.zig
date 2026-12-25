@@ -149,6 +149,18 @@ const Phone = struct {
         return error.NoAnswer;
     }
 
+    fn untilPushed(p: *Phone, body: []const u8) !void {
+        const until = nowUs() + 15_000 * ms;
+        while (nowUs() < until) {
+            try p.turn();
+            while (try p.client.link.receive(amp.Msg.inbox_sub.stream())) |f| {
+                defer gpa.free(f.body);
+                if (f.req == 0 and f.msg == .inbox_sub) return std.testing.expectEqualStrings(body, f.body);
+            }
+        }
+        return error.NeverPushed;
+    }
+
     fn shows(p: *Phone, text: []const u8) bool {
         const c = &p.client;
         return c.rows.items.len == 2 and std.mem.endsWith(u8, c.rows.items[0], text);
@@ -262,6 +274,16 @@ test "a key typed on the phone is on its screen within 2 ms, also from a new add
     const echoed = try phone.ask(.docs_list, 2, long);
     defer gpa.free(echoed.body);
     try std.testing.expectEqualSlices(u8, long, echoed.body);
+
+    // `cat` pushes back what the gateway asks on the phone's behalf.
+    const asked = try phone.ask(.inbox_sub, 3, "{}");
+    gpa.free(asked.body);
+    phone.client.inbox_rev = 41;
+    phone.client.hello(@intCast(@divFloor(sys.nanoTimestamp(), std.time.ns_per_ms)), @splat(200));
+    try phone.untilPushed("{\"since\":41}");
+    try std.testing.expectEqual(conn, phone.client.conn);
+    _ = linux.kill(g.help.pid, .KILL);
+    try phone.untilPushed("{\"since\":41}");
     try std.testing.expectEqual(null, failed);
     try std.testing.expectEqual(null, fake.failed);
 }
