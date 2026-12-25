@@ -475,17 +475,21 @@
   would lose."
   (gen/let [targets (gen/vector-distinct (gen/elements ["//a/..." "//b:b_test" "//desktop/build/c/..."]) {:min-elements 1 :max-elements 3})
             config (gen/elements ["fast" "verify"])
-            tool (gen/elements ["bazel" "bazel-runner" "monorepo-check"])
+            tool (gen/elements ["bazel" "bazel-runner" "monorepo-check" "make"])
             place (gen/elements ["" "desktop/bin/" "TMP/desktop/bin/"])
-            before (gen/elements ["" "timeout 60 " "cd . && " "cd '.' && timeout 60 "])
+            before (gen/elements ["" "timeout 60 " "cd . && " "cd '.' && time timeout 60 "])
             extra (gen/elements ["" " --test_output=errors" " --keep_going --test_output=errors"])
-            after (gen/elements ["" " 2>&1" " > log 2>&1" " 2>&1 | tail -n 5" " | tail -5"])
+            after (gen/elements ["" " 2>&1" " > log 2>&1" " 2>&1 | tail -n 5" " | tail -5" " 2>&1 | grep -vE '^x|y$' | head -c 900"])
             bound (gen/frequency [[3 (gen/return nil)] [1 (gen/elements [:env :then :option :other-verb])]])]
-    (let [check? (= "monorepo-check" tool)
-          option (when (= :option bound) (if check? " --local" " --nocache_test_results"))
-          verb (if (and (= :other-verb bound) (not check?)) "build" "test")]
+    (let [make? (= "make" tool)
+          check? (= "monorepo-check" tool)
+          [targets config place] (if make? [[] "fast" ""] [targets config place])
+          option (when (= :option bound) (cond make? " -k" check? " --local" :else " --nocache_test_results"))
+          verb (cond make? (if (= :other-verb bound) "test" "check") (and (= :other-verb bound) (not check?)) "build" :else "test")]
       {:line (str (when (= :env bound) "SEED=1 ") before place tool
-                  (if check? (when (= "verify" config) " --verify") (str " " verb " --config=" config extra))
+                  (cond make? (str " " verb)
+                        check? (str (when (= "verify" config) " --verify") (when (seq extra) " --builder-first"))
+                        :else (str " " verb " --config=" config extra))
                   option " " (str/join " " targets) after (when (= :then bound) "; exit $?"))
        :targets targets :config config
        :portable? (or (nil? bound) (and check? (= :other-verb bound)))
@@ -503,12 +507,12 @@
                (spit (file (str "desktop/bin/" tool)) (str "#!/usr/bin/env bash\n" text))
                (fs/set-posix-file-permissions (file (str "desktop/bin/" tool)) "rwxr-xr-x"))
         _ (fs/create-dirs (file "desktop/bin"))
-        _ (doseq [tool ["bazel" "bazel-runner" "monorepo-check"]]
-            (stub tool (str "place=laptop config=fast targets=\n"
-                            "for a; do case $a in --builder) place=builder ;; --verify|--config=verify) config=verify ;; //*) targets=\"$targets $a\" ;; esac; done\n"
-                            "slot=held; flock -n " lock " true && slot=free\n"
+        _ (doseq [tool ["bazel" "bazel-runner" "monorepo-check" "make"]]
+            (stub tool (str "echo ran; place=laptop config=fast targets=\n"
+                            "for a; do case $a in --builder) place=builder ;; --builder-first) place=\"$place-first\" ;; --verify|--config=verify) config=verify ;; //*) targets=\"$targets $a\" ;; esac; done\n"
+                            "[ $place = laptop-first ] && place=laptop\nslot=held; flock -n " lock " true && slot=free\n"
                             "echo \"$place $slot $config$targets\" >> " (file "ran") "\n"
-                            "[ $place = laptop ] && exit " laptop "\n"
+                            "[ \"${place%-first}\" = laptop ] && exit " laptop "\n"
                             (if (= :stopped builder) "exec sleep 600\n" (str "exit " builder "\n")))))
         _ (stub "jj" (str "echo " tmp "\n"))
         _ (spit (file "ran") "")
@@ -522,7 +526,7 @@
             stopped? (and tried? (= :stopped builder))
             _ (when (and stopped? (patiently #(seq (ran)))) (heavy/stop! there (:id (first (heavy/running there)))))
             exit (exit-of proc)
-            asks (str config " " (str/join " " targets))
+            asks (str/trim (str config " " (str/join " " targets)))
             here (if piped? 0 laptop)
             want (cond stopped? {:exit 75 :ran [["builder" "free" asks]]}
                        (and tried? (= 0 builder)) {:exit 0 :ran [["builder" "free" asks]]}
@@ -547,14 +551,14 @@
 (deftest property-tests-run-on-the-builder-first-and-here-when-it-is-busy-or-does-not-pass-them
   (let [failures (atom {})]
     (props/check
-     "heavy builder first" 80
+     "heavy builder first" 120
      (prop/for-all [c (gen/hash-map :test gen-test-line
-                                    :builder (gen/frequency [[3 (gen/return 0)] [3 (gen/elements [1 3 75 124])] [1 (gen/return :stopped)]])
-                                    :laptop (gen/elements [0 1])
+                                    :builder (gen/frequency [[2 (gen/return 0)] [3 (gen/elements [1 3 75 124])] [1 (gen/return :stopped)]])
+                                    :laptop (gen/elements [0 1 1])
                                     :busy (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]]))]
        (fault-free? failures #(builder-first-faults c)))
      :full 200
-     :fast 80
+     :fast 120
      :reach #{:passed-there :failed-there-passed-here :failed-in-both :builder-busy :only-here :stopped-there}
      :explain (fn [_] (dissoc @failures :at)))))
 

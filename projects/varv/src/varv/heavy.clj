@@ -930,24 +930,26 @@
           (apply wrap cmd wrap-opts))))))
 
 (def ^:private builder-cmd-re
-  "A command line that is one Bazel test or monorepo-check and nothing else, but
-  for a cd or timeout before it and a redirect or tail after it. Groups: what
+  "A command line that is one Bazel test, monorepo-check or make check and nothing
+  else, but for a cd, time or timeout before it and a redirect or a filter such as tail
+  or grep after it. Groups: what
   comes before, the tool's directory, the tool, its arguments, what comes after."
   (let [word "(?:[\\w@:/.=+,-]+|'[^']*')"]
-    (re-pattern (str "\\s*((?:cd " word " && )?(?:timeout \\d+ )?)([\\w./-]*/)?(bazel-runner|bazel|monorepo-check)"
+    (re-pattern (str "\\s*((?:cd " word " && )?(?:time )?(?:timeout \\d+ )?)([\\w./-]*/)?(bazel-runner|bazel|monorepo-check|make check)"
                      "((?: +" word ")*)"
-                     "((?: *> *[\\w./-]+)?(?: +2>&1)?(?: *\\| *tail(?: +-?\\w+)*)?)\\s*"))))
+                     "((?: *> *[\\w./-]+)?(?: +2>&1)?(?: *\\| *(?:tail|head|grep|cut)(?: +" word ")*)*)\\s*"))))
 
 (defn on-builder
   "The command that tries shell command CMD's tests on guix-builder, or nil when
-  only the laptop can run it: monorepo-check --builder for a plain monorepo-check
-  or bazel test. That fails when the builder leaves out a test the laptop runs. A bazel flag it cannot pass on, --local or an
+  only the laptop can run it: monorepo-check --builder for a plain monorepo-check,
+  make check or bazel test. That fails when the builder leaves out a test the laptop runs. A bazel flag it cannot pass on, --local or an
   environment variable set in front keeps CMD here."
   [cmd]
   (when-let [[_ before dir tool args after] (re-matches builder-cmd-re (str cmd))]
     (let [words (remove str/blank? (re-seq #"'[^']*'|\S+" args))
-          args (if (= "monorepo-check" tool)
-                 (when-not (some #{"--builder" "--local" "--no-runner" "--dry-run" "--help" "-h"} words) words)
+          args (case tool
+                 "make check" (when (and (empty? words) (nil? dir)) [])
+                 "monorepo-check" (when-not (some #{"--builder" "--local" "--no-runner" "--dry-run" "--help" "-h"} words) (remove #{"--builder-first"} words))
                  (let [[sub & more] (remove #{"--"} words)
                        {targets true flags false} (group-by #(str/starts-with? % "//") more)
                        tier (remove #{"--test_output=errors" "--keep_going"} flags)]

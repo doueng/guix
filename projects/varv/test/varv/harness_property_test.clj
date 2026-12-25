@@ -30,8 +30,11 @@
 (defn- passes [trials property & opts]
   (apply props/check (str (first t/*testing-vars*)) trials property opts))
 
+(def ^:private attest-step
+  (gen/tuple (gen/return :attest) (gen/elements [{:pass? true} {:pass? false} {:pending? true}]) gen/string))
+
 (def ^:private journal-step
-  (gen/one-of [(gen/tuple (gen/return :attest) (gen/elements [{:pass? true} {:pass? false} {:pending? true}]) gen/string)
+  (gen/one-of [attest-step
                (gen/tuple (gen/return :set) gen/string)
                (gen/tuple (gen/return :verdict) (gen/elements [:pass :fail]) gen/string)
                (gen/tuple (gen/return :abandon) gen/string)]))
@@ -71,9 +74,9 @@
 (def ^:private workflows [:bug-fix :change :investigation :quick :skill-review])
 
 (deftest property-a-wf-run-read-back-is-the-fold-of-what-was-written
-  (passes 80
+  (passes 240
           (prop/for-all [w (gen/elements workflows)
-                         steps (gen/vector journal-step 0 25)]
+                         steps (gen/one-of [(gen/vector journal-step 0 25) (gen/vector attest-step 6 25)])]
             (with-wf-state
               (fn [cwd]
                 (let [same (atom true)

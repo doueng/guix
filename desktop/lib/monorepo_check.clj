@@ -189,6 +189,27 @@
   [{:keys [local?]} probe]
   (if (and (not local?) (probe)) "remote" "local"))
 
+(defn pass-file
+  "The file whose presence says that guix-builder passed TARGETS under CONFIG at
+  jj commit COMMIT. A commit id covers every tracked file, so nothing can have
+  changed under a pass."
+  [commit config targets]
+  (str (fs/path (or (System/getenv "XDG_CACHE_HOME") (str (System/getProperty "user.home") "/.cache"))
+                "monorepo-check"
+                (str commit "-" config "-" (format "%08x" (hash (vec (sort targets))))))))
+
+(def ^:private keep-passes-ms (* 7 24 3600 1000))
+
+(defn record-pass!
+  "Create pass FILE and drop the ones too old to be asked for again."
+  [file]
+  (let [dir (fs/create-dirs (fs/parent file))
+        cutoff (- (System/currentTimeMillis) keep-passes-ms)]
+    (doseq [old (fs/list-dir dir)
+            :when (< (try (.toMillis (fs/last-modified-time old)) (catch Exception _ cutoff)) cutoff)]
+      (fs/delete-if-exists old))
+    (spit file "")))
+
 (defn parse-args
   "Parse CLI arguments for desktop/bin/monorepo-check."
   [args]

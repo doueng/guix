@@ -128,6 +128,87 @@
       (.close server)
       (is (= "local" (choose ["--no-lint"]))))))
 
+(deftest property-the-laptop-tests-only-what-the-builder-did-not-pass-and-does-all-the-lint
+  (let [seed (or (some-> (System/getenv "PBT_SEED") parse-long) (System/nanoTime))
+        rng (java.util.Random. seed)
+        pick #(nth % (.nextInt rng (count %)))
+        reached (atom #{})
+        tmp (str (fs/create-temp-dir {:prefix "monorepo-check-lanes"}))
+        log (str tmp "/.jj/ran")
+        jj! (fn [& args] (apply p/shell {:dir tmp :out :string :err :string} "jj" args))
+        script! (fn [path text]
+                  (fs/create-dirs (fs/parent (str tmp "/" path)))
+                  (spit (str tmp "/" path) text)
+                  (fs/set-posix-file-permissions (str tmp "/" path) "rwxr-xr-x"))
+        check (fn [slot builder-exit laptop-exit & args]
+                (spit log "")
+                (let [{:keys [exit]} (apply p/shell {:dir tmp :out :string :err :string :continue true
+                                                     :extra-env {"XDG_CACHE_HOME" (str tmp "/.jj/cache")
+                                                                 "VARV_HEAVY_SLOT" slot
+                                                                 "RAN" log "BUILDER_EXIT" builder-exit "LAPTOP_EXIT" laptop-exit}}
+                                            "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp args)]
+                  {:exit exit :ran (vec (fs/read-all-lines log))}))]
+    (try
+      (jj! "git" "init")
+      (spit (str tmp "/MODULE.bazel") "module(name = \"t\")\n")
+      (fs/copy (str repo "/.bazelrc") (str tmp "/.bazelrc"))
+      (fs/create-dirs (str tmp "/projects/a"))
+      (spit (str tmp "/projects/a/BUILD.bazel") "# pkg a\n")
+      (script! "desktop/bin/builder-ci" "#!/bin/sh\necho builder >> $RAN\nexit $BUILDER_EXIT\n")
+      (script! "desktop/bin/bazel-runner" "#!/bin/sh\necho laptop >> $RAN\nexit $LAPTOP_EXIT\n")
+      (script! "desktop/build/checks/lint.bb" "(spit (System/getenv \"RAN\") \"lint\\n\" :append true)\n")
+      (jj! "commit" "-m" "init")
+      (jj! "bookmark" "create" "master" "-r" "@-")
+      ;; The script visits every lane state once, whatever the seed; random steps follow.
+      (loop [n 0 code 0 docs 0 passed #{} trace []]
+        (when (< n 40)
+          (let [[scripted scripted-exit] (get [[:code] [:there 0] [:here] [:there] [:docs] [:here] [:there 75] [:there 0] [:here]
+                                               [:local] [:first] [:first-in-slot] [:code] [:first-in-slot] [:first 75] [:first 1] [:first 0]]
+                                              n)
+                op (or scripted (pick [:code :docs :there :there :here :here :local :first :first :first-in-slot]))
+                builder-exit (or scripted-exit (pick [0 0 1 75]))
+                laptop-exit (pick [0 0 1])
+                code (if (= :code op) (inc n) code)
+                docs (if (= :docs op) (inc n) docs)
+                state [code docs]
+                lint? (pos? docs)
+                trace (conj trace [op builder-exit laptop-exit])
+                known? (contains? passed state)
+                want (case op
+                       :there (cond (not (or known? (zero? builder-exit))) {:exit builder-exit :ran ["builder"]}
+                                    :else {:exit (if lint? 75 0) :ran (if known? [] ["builder"])})
+                       :first (cond
+                                known? {:exit 0 :ran (if lint? ["lint"] [])}
+                                (zero? builder-exit) {:exit 0 :ran (cond-> ["builder"] lint? (conj "lint"))}
+                                (not= 75 builder-exit) {:exit builder-exit :ran ["builder"]}
+                                :else {:exit laptop-exit :ran (cond-> ["builder" "laptop"] (and lint? (zero? laptop-exit)) (conj "lint"))})
+                       (:here :local :first-in-slot) (let [tests? (or (= :local op) (not known?))
+                                                           ok? (or (not tests?) (zero? laptop-exit))]
+                                                      {:exit (if ok? 0 laptop-exit)
+                                                       :ran (cond-> [] tests? (conj "laptop") (and ok? lint?) (conj "lint"))})
+                       nil)]
+            (case op
+              :code (spit (str tmp "/projects/a/x.zig") (str "pub const x = " code ";\n"))
+              :docs (spit (str tmp "/desktop/notes.txt") (str docs "\n"))
+              (is (= want (apply check (if (= :first-in-slot op) "1" "") builder-exit laptop-exit
+                                  (case op :there ["--builder"] :local ["--local"] (:first :first-in-slot) ["--builder-first"] nil)))
+                  (str "PBT_SEED=" seed " " trace)))
+            (swap! reached conj (cond (and known? (= :here op)) (if lint? :only-lint-here :nothing-here)
+                                      (and known? (= :there op)) :already-passed
+                                      (and (= :here op) (seq passed)) :edited-since
+                                      (and known? (#{:first :first-in-slot} op)) (if lint? [op :only-lint] [op :nothing])
+                                      (= :first op) [op (case builder-exit 0 :passes-there 75 :falls-back :fails-there)]
+                                      :else op))
+            (recur (inc n) code docs
+                   (cond-> passed (and (#{:there :first} op) (zero? builder-exit)) (conj state))
+                   trace))))
+      (is (set/subset? #{:nothing-here :only-lint-here :already-passed :edited-since :there :local :first-in-slot
+                         [:first :only-lint] [:first-in-slot :only-lint] [:first :passes-there] [:first :falls-back] [:first :fails-there]}
+                       @reached)
+          (str "PBT_SEED=" seed))
+      (println "lanes reached" (sort-by str @reached) "seed" seed)
+      (finally (fs/delete-tree tmp)))))
+
 (deftest real-jj-repo-dry-run-boundary
   (let [tmp (str (fs/create-temp-dir {:prefix "monorepo-check-jj"}))
         jj! (fn [& args]
@@ -157,7 +238,8 @@
             "#!/bin/sh\nexec jj --ignore-working-copy file show -r \"$2\" projects/a/x.zig\n")
       (fs/set-posix-file-permissions (str tmp "/desktop/bin/builder-ci") "rwxr-xr-x")
       (spit (str tmp "/projects/a/x.zig") "pub const x = 2;\n")
-      (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
+      (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true
+                                             :extra-env {"XDG_CACHE_HOME" (str tmp "/.jj/cache")}}
                                             "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp
                                             "--builder" "--rev" "@-" "//projects/a/...")]
         (is (zero? exit) (str out err))

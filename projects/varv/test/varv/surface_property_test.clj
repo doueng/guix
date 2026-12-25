@@ -355,10 +355,16 @@
 (def ^:private gen-shell-line
   "A command line of 1 to 4 wrapped commands, with the slot it needs: heavy
   when any command needs it, else light when any does. Which wrappers can
-  occur is drawn per case."
+  occur is drawn per case. One line in five opens with a check script and another
+  heavy command: when the script takes the slot itself, the line still needs one."
   (gen/let [active (gen/not-empty (gen/set (gen/elements (keys shell-wrappers))))
-            parts (gen/vector (gen/tuple gen-shell-core (gen/vector (gen/elements (vec active)) 0 3)) 1 4)
-            seps (gen/vector (gen/elements [" && " "; " " || " "\n" " | "]) 3)]
+            lead (gen/frequency [[4 (gen/return [])]
+                                 [1 (gen/fmap (fn [cs] (mapv #(vector [% :heavy] []) cs))
+                                              (gen/tuple (gen/elements ["./check.sh" "dev/check.sh"])
+                                                         (gen/elements (remove #(str/includes? % "check.sh") heavy-cores))))]])
+            tail (gen/vector (gen/tuple gen-shell-core (gen/vector (gen/elements (vec active)) 0 3)) 1 4)
+            parts (gen/return (into lead tail))
+            seps (gen/vector (gen/elements [" && " "; " " || " "\n" " | "]) 5)]
     (let [texts (map (fn [[[c _] ws]] (reduce #((shell-wrappers %2) %1) c ws)) parts)
           kinds (set (map (comp second first) parts))
           self-kinds (loop [[[[c k] ws] & more] parts, cd? false, acc #{}]
@@ -387,7 +393,7 @@
                         [k d])))))
 
 (deftest property-heavy-slot-kind-and-estimate-safety
-  (props/check "heavy slot-kind and estimate" 300
+  (props/check "heavy slot-kind and estimate" 600
                (prop/for-all [{:keys [cmd want want-self self-skip? wrapped reader tags]} (gen/frequency [[9 gen-shell-line] [1 (gen/return {:cmd nil :want nil})]])
                               self? gen/boolean
                               durations (gen/vector (gen/one-of [(gen/choose -1000 100000) (gen/return Long/MAX_VALUE)]) 0 6)

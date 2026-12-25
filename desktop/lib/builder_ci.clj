@@ -64,14 +64,15 @@
 (defn no-room
   "Why the builder should not take a run now, or nil when it has room, from the
   CI STATUS and its /proc/loadavg and /proc/meminfo as one TEXT (nil when it did
-  not answer). The limits are builder-run's."
+  not answer). A run leaves the one-minute load of its four jobs behind for minutes,
+  so the limit is above that: a shared builder still beats the laptop."
   [status text]
   (let [load (some-> (re-find #"^\s*([0-9.]+) " (str text)) second parse-double)
         avail-mb (some-> (re-find #"(?m)^MemAvailable:\s+(\d+)" (str text)) second parse-long (quot 1024))]
     (cond
       (not (and load avail-mb)) "it did not answer"
       (= :running (:state status)) (str "it runs CI for " (:rev status))
-      (> load 2.5) (str "load " load)
+      (> load 8.0) (str "load " load)
       (< avail-mb 5000) (str avail-mb " MB memory available"))))
 
 (defn- hours-since [^Instant now t]

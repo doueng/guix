@@ -8,6 +8,7 @@
 (load-file (str c/root "/desktop/build/checks/live_paths.clj"))
 (load-file (str c/root "/desktop/build/checks/test_hygiene.clj"))
 (load-file (str c/root "/desktop/lib/snabb_only.clj"))
+(load-file (str c/root "/desktop/lib/builder.clj"))
 
 (when (= "--hazards" (first *command-line-args*))
   (let [hits (for [f (rest *command-line-args*) [n why] (chrome-guard/hazards (slurp f))] (str f ":" n ": " why))]
@@ -63,6 +64,43 @@
                (mapv (fn [dir] (let [f (fs/path dir "guix.scm")]
                                  [dir (when (fs/exists? f) (c/sha256 (fs/read-all-bytes f)))])))))))
 
+(def scheme-args ["repl" "-L" "modules" "--" "desktop/build/checks/scheme.scm"])
+
+(def builder-scheme-script
+  "Run by the builder's bash with the guix binary and then its arguments, the
+  tracked files as a tar.gz on stdin."
+  "guix=$1; shift
+[ -x \"$guix\" ] || { echo 'no such guix on the builder' >&2; exit 75; }
+avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+[ \"$avail\" -ge 2000 ] || { echo \"$avail MB memory available\" >&2; exit 75; }
+dir=$(mktemp -d /tmp/lint-scheme.XXXXXX) || exit 75
+trap 'rm -rf \"$dir\"' EXIT
+tar -xz -C \"$dir\" && cd \"$dir\" && TMPDIR=\"$dir\" timeout 300 nice -n 10 \"$guix\" \"$@\"")
+
+(defn scheme-passes-on-builder?
+  "True when guix-builder compiled SCM, the same files with the same guix, without a
+  problem. Anything else is for the laptop to judge, as are recipes from checkouts
+  the environment names, which only it has."
+  [scm]
+  (let [profile (fs/path (fs/home) ".config/guix/current")
+        same-guix (when (and (nil? (System/getenv "GUIX")) (fs/exists? profile) (empty? (drop 2 (checkout-recipes))))
+                    (str (fs/real-path profile) "/bin/guix"))]
+    (boolean
+     (when same-guix
+       (let [quoted (str/join " " (map #(str "'" (str/replace % "'" "'\\''") "'")
+                                       (concat ["bash" "--norc" "-c" builder-scheme-script "lint-scheme" same-guix] scheme-args scm)))
+             tracked (filter #(fs/exists? (str c/root "/" %) {:nofollow-links true}) (c/tracked-files))
+             {:keys [exit out err]} (apply c/sh {:in (str/join "\n" tracked)}
+                                           "bash" "-o" "pipefail" "-c"
+                                           "tar -cz --no-recursion -T - | timeout 420 \"$@\"" "lint-scheme"
+                                           (builder/ssh builder/deploy-key "root" quoted))
+             passed? (and (zero? exit) (str/includes? out (str "compiled " (count scm) " file(s), 0 with problems")))]
+         (when-not passed?
+           (binding [*out* *err*]
+             (println (str "lint: no Scheme pass from guix-builder (exit " exit "), so the laptop compiles it: "
+                           (or (last (c/lines (str out "\n" err))) "no answer")))))
+         passed?)))))
+
 (defn scheme-problems []
   (when (any-changed? #(or (str/ends-with? % ".scm")
                            (str/starts-with? % "modules/")
@@ -75,7 +113,9 @@
           name (str "scheme-" key)
           stamp (c/stamp-path name)]
       (when-not (fs/exists? stamp)
-        (let [{:keys [exit out err]} (apply c/sh guix "repl" "-L" "modules" "--" "desktop/build/checks/scheme.scm" scm)]
+        (let [{:keys [exit out err]} (if (scheme-passes-on-builder? scm)
+                                       {:exit 0}
+                                       (apply c/sh guix (concat scheme-args scm)))]
           (if (zero? exit)
             (do (c/write-stamp! name "scheme-" 20) nil)
             [(str/trim (str err out))]))))))

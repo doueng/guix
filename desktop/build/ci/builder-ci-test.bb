@@ -59,9 +59,9 @@
 (deftest no-room-reads-the-builders-answer
   (let [proc (fn [load mb] (str load " 1.00 0.50 2/300 999\nMemTotal:  8000000 kB\nMemAvailable:  " (* mb 1024) " kB\n"))]
     (doseq [[room? status text] [[true nil (proc "0.10" 6000)]
-                                 [true {:state :failed} (proc "2.50" 5000)]
+                                 [true {:state :failed} (proc "8.00" 5000)]
                                  [false {:state :running :rev "aaaa"} (proc "0.10" 6000)]
-                                 [false nil (proc "2.51" 6000)]
+                                 [false nil (proc "8.01" 6000)]
                                  [false nil (proc "28.43" 6000)]
                                  [false nil (proc "0.10" 4999)]
                                  [false nil nil]
