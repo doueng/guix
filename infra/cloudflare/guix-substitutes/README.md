@@ -7,29 +7,29 @@ Two R2 buckets back `guix-builder` (`cax21`) at ~$0–$2/mo with $0 egress:
 
 ## One-time Cloudflare setup
 
-```sh
-cd infra/cloudflare/guix-substitutes
-npm install   # local cf + wrangler, needed to evaluate cloudflare.config.ts
+`cf` comes from Guix Home (`modules/engstrand/packages/cloudflare-cf.scm`), so
+nothing here needs `npm install`. Run from the repository root:
 
+```sh
 # 1. Log in, then create the two R2 buckets and automatic expiration rules
 #    (maxAge is in seconds: 45d = 3888000, 30d = 2592000)
-npx cf auth login
-npx cf r2 buckets create --name guix-substitutes
-npx cf r2 buckets create --name bazel-remote-cache
-npx cf r2 buckets lifecycle replace guix-substitutes --rules '[{"id":"expire-45d","enabled":true,"conditions":{"prefix":""},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":3888000}}}]'
-npx cf r2 buckets lifecycle replace bazel-remote-cache --rules '[{"id":"expire-30d","enabled":true,"conditions":{"prefix":""},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":2592000}}}]'
+cf auth login
+cf r2 buckets create --name guix-substitutes
+cf r2 buckets create --name bazel-remote-cache
+cf r2 buckets lifecycle replace guix-substitutes --rules '[{"id":"expire-45d","enabled":true,"conditions":{"prefix":""},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":3888000}}}]'
+cf r2 buckets lifecycle replace bazel-remote-cache --rules '[{"id":"expire-30d","enabled":true,"conditions":{"prefix":""},"deleteObjectsTransition":{"condition":{"type":"Age","maxAge":2592000}}}]'
 
 # 2. Deploy the read-only Worker, then set a secret path token
 #    (openssl is not in PATH on Guix; use node)
-npx cf deploy
+infra/cloudflare/guix-substitutes/deploy.bb
 SECRET=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')
-npx cf workers secrets update SUBSTITUTE_SECRET --worker guix-substitutes --type secret_text --text "$SECRET"
+cf workers secrets update SUBSTITUTE_SECRET --worker guix-substitutes --type secret_text --text "$SECRET"
 ```
 
-The Worker config is `cloudflare.config.ts`; `package.json` lists `cf` and the
-`wrangler` build tool that `cf build`/`cf deploy` delegate to (`npx` installs
-them on first use; `node_modules/` is gitignored). Use `npx cf`, not `bunx`,
-which fails on Guix. Check rule JSON with `--dry-run` before applying.
+Every command above except `cf auth login` takes `--dry-run`. `deploy.bb` holds
+the Worker's name, compatibility date and R2 binding. It runs
+`cf deploy --prebuilt` on `src/index.mjs`, because a plain `cf deploy` needs
+wrangler or Vite in `node_modules`. A later deploy keeps the secret.
 
 ## Wiring credentials (never committed)
 

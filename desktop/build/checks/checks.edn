@@ -375,6 +375,10 @@
    :paths ["desktop/build/quint/**" "modules/engstrand/packages/{quint,quint-language-server}.scm"]
    :checks ["cd desktop/build/quint && snabb test"]
    :slow ["snabb desktop/build/quint/lsp/test.bb"]}
+  {:name "cloudflare cf"
+   :paths ["modules/engstrand/packages/cloudflare-cf*.scm" "desktop/build/cloudflare-cf/**" "infra/cloudflare/guix-substitutes/deploy.bb"]
+   :checks ["guix build -d -L modules -e '(@ (engstrand packages cloudflare-cf) cloudflare-cf)'"]
+   :slow ["PATH=$(guix build -L modules -e '(@ (engstrand packages cloudflare-cf) cloudflare-cf)' | tail -1)/bin:$PATH snabb infra/cloudflare/guix-substitutes/deploy.bb --dry-run"]}
   {:name "varv tern frontend"
    :paths ["modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
    :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e"]

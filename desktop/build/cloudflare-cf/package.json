@@ -1,0 +1,7 @@
+{
+  "name": "cloudflare-cf-lock",
+  "private": true,
+  "dependencies": {
+    "cf": "1.4.0"
+  }
+}
