@@ -1,7 +1,8 @@
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_test")
-load("//tools/snabb:defs.bzl", "snabb_image_binary")
+load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -86,6 +87,26 @@ zig_test(
     extra_srcs = TERN_EXTRA_SRCS,
     deps = TERN_DEPS,
 )
+
+snabb_library(
+    name = "tern_clj",
+    srcs = glob(["src/clj/**/*.clj"]),
+    classpath_roots = ["src/clj"],
+)
+
+[
+    snabb_test(
+        name = name,
+        size = size,
+        env = {"PATH": GUIX_PATHS["sqlite3"].rsplit("/", 1)[0] + ":/run/current-system/profile/bin:/bin:/usr/bin"},
+        main = main,
+        deps = [":tern_clj"],
+    )
+    for name, size, main in [
+        ("utkik_agy_test", "small", "test/utkik/agy_test.clj"),
+        ("utkik_view_test", "medium", "test/utkik/view_test.clj"),
+    ]
+]
 
 quint_test(
     name = "quint_modal_test",

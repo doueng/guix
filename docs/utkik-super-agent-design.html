@@ -96,7 +96,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 
 <h2 id=surfaces>6. Unified Surfaces &amp; Retiring varv's Router</h2>
 <ul>
-<li><b>Tern (<code>tern.mod.utkik</code>):</b> displays <code>[NEON]</code> / <code>[OPUS]</code> executor badges, ticket phase &amp; parent lineage, and policy <code>accept-mode</code>; adds <code>g m</code> (cycle mode), <code>g i</code> (ingest trigger), and <code>X</code> (withdraw ticket mandate).</li>
+<li><b>Tern (<code>tern.mod.utkik</code>):</b> displays <code>[NEON]</code> / <code>[OPUS]</code> executor badges, ticket phase &amp; parent lineage, and policy <code>accept-mode</code>; tails an agy thread's transcript (<code>T</code>), forks it (<code>C</code>), attaches files to what it is sent (<code>C-c C-a</code>) and searches agy's full-text index with <code>F</code>; adds <code>g m</code> (cycle mode), <code>g i</code> (ingest trigger), and <code>X</code> (withdraw ticket mandate).</li>
 <li><b>Phone (<code>varv.web</code>):</b> exposes Tailscale-authenticated <code>/api/utkik/{sections,thread,tickets,policy,cmd}</code> bridged to <code>utkik serve</code>.</li>
 <li><b>varv Worker Host mode:</b> setting <code>:router-enabled false</code> in <code>desktop/configs/varv/policy.edn</code> disables <code>varv</code>'s Sonnet Router while keeping Workers, <code>wf</code>, <code>jj</code> workspaces, heavy queue, and <code>biogate</code> active underneath Utkik.</li>
 </ul>

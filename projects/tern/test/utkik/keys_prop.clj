@@ -15,18 +15,28 @@
 ;;   - q closes the views and the Kaj pane they opened (never another view's)
 ;;     and stops listening, and a read then under way brings nothing back;
 ;;     started as `utkik inbox` (TERN_UTKIK), q quits Tern
+;;   - T shows an agy thread's transcript in the thread's place, with all of
+;;     it that agy has written, stays at its end as it grows and through a
+;;     push, and q gives the view back as it was
+;;   - C asks utkik to fork an agy thread, and only that; a utkik that cannot
+;;     says so and leaves the inbox as it was
+;;   - C-c C-a puts files on what an agy thread is sent, only files that
+;;     exist, by absolute path; what is sent names them in its text too
+;;   - F also shows the agy conversations whose text holds the word, those
+;;     utkik does not have included; f brings the inbox back, and with no
+;;     index the search still finds utkik's own
 ;;   - TERN_UTKIK_PANES is read from the environment Tern runs in, not the one
 ;;     its heap image was built in, and (panes! ...) wins over it
 ;; Run it once in each environment (check.sh does); it makes its own data dir:
-;;   d=$(mktemp -d); UTKIK_DATA_DIR=$d TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/utkik/keys_prop.clj")'
+;;   d=$(mktemp -d); UTKIK_DATA_DIR=$d AGY_BRAIN_DIR=$d/brain AGY_SUMMARIES_DB=$d/summaries.db TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/utkik/keys_prop.clj")'
 ;;   the same with TERN_UTKIK=inbox TERN_UTKIK_PANES=0
 ;; PROP_SEED replays a failure; TERN_PBT_SCALE multiplies the trials.
 (require '[clojure.edn :as edn] '[clojure.java.io :as io] '[clojure.string :as str]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop]
          '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.utkik :as u] '[tern.pair :as pair] '[tern.utkik.client :as client])
 
-(when (str/blank? (System/getenv "UTKIK_DATA_DIR"))
-  (println "FAIL: set UTKIK_DATA_DIR to an empty directory, so this never talks to your utkik")
+(when (some #(str/blank? (System/getenv %)) ["UTKIK_DATA_DIR" "AGY_BRAIN_DIR" "AGY_SUMMARIES_DB"])
+  (println "FAIL: set UTKIK_DATA_DIR, AGY_BRAIN_DIR and AGY_SUMMARIES_DB to paths in an empty directory, so this never talks to your utkik or reads your agy")
   (System/exit 1))
 
 (tern.default/init!)
@@ -41,6 +51,8 @@
 
 (def threads (atom []))
 (def requests (atom []))
+
+(def can-fork "Whether this utkik knows :fork-thread!." (atom true))
 
 (def late
   "nil, or {:taken :go}, promises: the next :thread read takes its answer now
@@ -60,6 +72,7 @@
               (when go (deliver taken true) (deref go 5000 nil))
               r)
     :policy {:ok {:accept-mode :observe}}
+    :fork-thread! (if @can-fork {:ok {:thread (:thread args)}} {:error :unknown-command :message "unknown command :fork-thread!"})
     {:ok {}}))
 
 (let [ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))]
@@ -150,10 +163,11 @@
                                                                            {:kind :choice :state :open :text "Q" :options ["a" "b"]}])]) n)]
                                   [1 (gen/return (vec (repeat n [{:kind :approval :state :open :text "Q" :options ["a"]}])))]])
             buckets (gen/vector (gen/elements [:needs-decision :active :quiet :archived]) n)
+            sources (gen/vector (gen/elements [:varv :agy]) n)
             word (gen/elements ["alpha" "beta" "gamma"])
             mark gen-mark]
     (vec (for [i (range n)]
-           {:id (str "varv:T" i) :handle (str "T" i) :source :varv :status :working :unread false
+           {:id (str (name (sources i)) ":T" i) :external-id (str "T" i) :handle (str "T" i) :source (sources i) :status :working :unread false
             ;; One live thread at least, so the list always has a row.
             :bucket (if (zero? i) :active (buckets i))
             :title (str word " " i) :messages [] :updated-at "2026-12-21T12:00:00Z"
@@ -170,6 +184,10 @@
                (gen/tuple (gen/return :pick) (gen/elements ["1" "2" "9" "."]))
                (gen/tuple (gen/return :key) (gen/elements ["o" "j" "k" "n" "p" "TAB" "S-TAB"]))
                (gen/tuple (gen/return :view))
+               (gen/tuple (gen/return :transcript) (gen/vector (gen/tuple gen-mark gen/boolean) 0 3) (gen/vector (gen/tuple gen-mark gen/boolean) 1 3) (gen/one-of [(gen/return nil) gen-threads]))
+               (gen/tuple (gen/return :fork) gen/boolean)
+               (gen/tuple (gen/return :attach) (gen/vector (gen/elements ["a.png" "b c.txt" "none.txt"]) 1 3))
+               (gen/tuple (gen/return :search) (gen/elements [:index :index :no-index]))
                (gen/tuple (gen/return :late) gen-threads)
                (gen/tuple (gen/return :push) gen-threads)]))
 
@@ -182,7 +200,7 @@
   "N quiet threads: with four thousand a redraw outlasts a hook's deadline."
   [n]
   (for [i (range n)]
-    {:id (str "varv:Q" i) :handle (str "Q" i) :source :varv :status :working :unread false :bucket :quiet
+    {:id (str "varv:Q" i) :external-id (str "Q" i) :handle (str "Q" i) :source :varv :status :working :unread false :bucket :quiet
      :title (str "quiet " i) :messages [] :updated-at "2026-12-20T12:00:00Z" :cards []}))
 
 (def reach (atom {}))
@@ -210,6 +228,44 @@
     (when-not (if outline? (and (every? got want) (every? live got)) (= want got)) [:details outline? {:want want :got got}])))
 
 (defn pickable [t] (set (for [c (open t) :when (and (#{:choice :draft} (:kind c)) (seq (:options c)))] (:short-id c))))
+
+;;; agy's files, in the directories the environment names.
+
+(def brain (System/getenv "AGY_BRAIN_DIR"))
+(def summaries (System/getenv "AGY_SUMMARIES_DB"))
+
+(defn write-steps!
+  "Appends [mark input?] ENTRIES to EXTERNAL-ID's transcript, as agy does."
+  [external-id entries]
+  (let [f (io/file brain external-id ".system_generated/logs/transcript.jsonl")]
+    (io/make-parents f)
+    (spit f (str/join (for [[mark input?] entries]
+                        (str (if input?
+                               (str "{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>said-" mark "</USER_REQUEST>\"}")
+                               (str "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"content\":\"said-" mark "\"}"))
+                             "\n")))
+          :append true)))
+
+(defn index!
+  "An index where conversation T0 and one utkik does not have hold the word
+  walrus; when utkik has no agy T0, only agy has that one too."
+  []
+  (io/delete-file summaries true)
+  (t/sh "/" "sqlite3" "-init" "/dev/null" summaries
+        (str "create table conversation_summaries (conversation_id text, title text, preview text, last_modified_time text, workspace_uris text);"
+             "create virtual table conversations_fts using fts5(conversation_id unindexed, title, user_body);"
+             "insert into conversation_summaries values ('elsewhere', 'only-agy-has-this', '', '2026-12-20 12:00:00+00:00', '[]');"
+             "insert into conversations_fts values ('T0', '', 'a walrus'), ('elsewhere', '', 'walruses');")))
+
+(defn typing-at-prompts!
+  "Runs F with LINES typed at the prompts it opens, one each."
+  [lines f]
+  (let [ks (atom (mapcat #(concat (map str %) ["RET"]) lines))]
+    ;; test-hygiene: ok, a prompt reads the terminal itself, and this Tern has none
+    (with-redefs [tern.core/read-key (fn [_] (let [[k] (first (swap-vals! ks rest))] (first (t/parse-keys (if (= " " k) "SPC" (or k "ESC"))))))]
+      (f))))
+
+(defn said [] (second (tern.core/message-state)))
 
 (defn step!
   "Runs one step; nil when its promise held, else what broke."
@@ -275,6 +331,89 @@
               (saw! :outline outline?)
               (saw! :gv-without-a-read (not slim?))
               (when (not= (asked :sections) (if slim? (inc n) n)) [:view-reads (- (asked :sections) n) slim?])))
+    :transcript
+    (when-let [th (some #(when (= (:thread (u/here)) (:id %)) %) @threads)]
+      (let [before (do (u/redraw!) (settle!) (screen))
+            file (io/file brain (:external-id th) ".system_generated/logs/transcript.jsonl")
+            marks (fn [entries] (map #(str "said-" (first %)) entries))]
+        (io/delete-file file true)
+        (when (seq a) (write-steps! (:external-id th) a))
+        (press! "T")
+        (settle!)
+        (if (not= :agy (:source th))
+          (cond (u/handle-of u/transcript-buf) [:transcript-of (:source th)]
+                (not= before (screen)) [:transcript-moved before (screen)])
+          (let [first-text (str (text-of u/transcript-buf))
+                here? (u/current? u/transcript-buf)]
+            (write-steps! (:external-id th) b)
+            (u/tail-transcript!)
+            ;; The same threads, so q can be held to the very same screen.
+            (when c (push! (mapv #(assoc %1 :status (if (= :working (:status %1)) :done :working)) @threads)))
+            (let [text (str (text-of u/transcript-buf))
+                  at-end? (= (first (tern.core/line-col)) (dec (tern.core/line-count)))]
+              (press! "q")
+              (settle!)
+              (saw! :transcript (seq a))
+              (saw! :transcript-from-nothing (empty? a))
+              (saw! :transcript-under-push c)
+              (cond (not here?) [:no-transcript (screen)]
+                    (not-every? #(str/includes? first-text %) (marks a)) [:transcript-start-lost a first-text]
+                    (not= (marks (concat a b)) (re-seq #"said-\d+" text)) [:transcript-lost a b text]
+                    (not at-end?) [:transcript-left-behind text]
+                    (u/handle-of u/transcript-buf) [:transcript-stays]
+                    (not= (dissoc before :line) (dissoc (screen) :line)) [:transcript-moved before (screen)]))))))
+    :fork
+    (when-let [th (some #(when (= (:thread (u/here)) (:id %)) %) @threads)]
+      (reset! can-fork a)
+      (let [before (screen) n (count @requests)]
+        (press! "C")
+        (work! #(and (or (not= :agy (:source th)) (not (str/starts-with? (str (said)) "forking"))) (idle?)))
+        (let [asked (filter #(= :fork-thread! (first %)) (drop n @requests))]
+          (saw! [:fork (:source th) a] true)
+          (cond (not= (vec asked) (if (= :agy (:source th)) [[:fork-thread! {:thread (:id th)}]] [])) [:fork-asked asked th]
+                (not (str/includes? (str (said)) (cond (not= :agy (:source th)) "only an agy thread" a (str "forked " (:id th)) :else "cannot fork"))) [:fork-said (said)]
+                (and (not a) (not= before (screen))) [:fork-moved before (screen)]))))
+    :attach
+    (when-let [th (some #(when (= (:thread (u/here)) (:id %)) %) @threads)]
+      (let [dir (str (System/getenv "UTKIK_DATA_DIR") "/files")
+            paths (map #(str dir "/" %) a)
+            n (count @requests)]
+        (doseq [f ["a.png" "b c.txt"]] (io/make-parents (io/file dir f)) (spit (io/file dir f) "x"))
+        (press! "i")
+        (when (= u/compose-buf (:name (t/buffer)))
+          (tern.core/feed-keys "see")
+          (typing-at-prompts! paths #(doseq [_ paths] (press! "C-c C-a")))
+          (press! "C-n")
+          (settle! (if (some #{:note!} (map first (drop n @requests))) :note! :sections) n)
+          (work! #(some (comp #{:note! :send!} first) (drop n @requests)))
+          (settle!)
+          (let [new (drop n @requests)
+                sent (some (fn [[cmd args]] (when (#{:note! :send!} cmd) args)) new)
+                text (str (some (fn [[cmd args]] (when (#{:note! :answer!} cmd) (:text args))) new))
+                want (when (= :agy (:source th)) (seq (distinct (remove #(str/ends-with? % "none.txt") paths))))]
+            (saw! :attached want)
+            (saw! :attached-to-an-answer (and want (some (comp #{:send!} first) new)))
+            (saw! :attach-refused (not= (count want) (count (distinct paths))))
+            (cond (not= want (seq (:attachments sent))) [:attached want sent]
+                  (not (str/starts-with? text "see")) [:attach-text text]
+                  (not= (set want) (set (filter #(str/includes? text %) paths))) [:attach-unnamed want text])))))
+    :search
+    (do (if (= :index a) (index!) (io/delete-file summaries true))
+        (typing-at-prompts! ["walrus"] #(press! "F"))
+        (settle!)
+        (let [shown (set (map :id (tern.utkik.view/rows (u/shown-data))))
+              want (if (= :index a) #{"agy:elsewhere" "agy:T0"} #{})
+              text (str (text-of u/list-buf) (text-of u/outline-buf))
+              told (said)]
+          (saw! [:search a] true)
+          (press! "f")
+          (dotimes [_ 4] (when (:filter @u/inbox) (press! "f")))
+          (settle!)
+          (cond (not= want shown) [:search a want shown]
+                (and (= :index a) (not (str/includes? text "only-agy-has-this"))) [:hit-not-drawn text]
+                (not= (= :no-index a) (str/includes? (str told) "cannot be read")) [:search-said a told]
+                (or (:query @u/inbox) (:filter @u/inbox)) [:search-stays (screen) (select-keys @u/inbox [:query :filter])]
+                (not= (set (map :id @threads)) (set (map :id (tern.utkik.view/rows (u/shown-data))))) [:inbox-lost])))
     ;; The selected thread's read is answered from before a push and comes after it.
     :late (when (= :split (:view @u/inbox))
             (let [{:keys [taken go] :as l} {:taken (promise) :go (promise)}]
@@ -290,7 +429,7 @@
                   (when-not (and took? reloaded?) [:late-read-stuck took? reloaded?])))))
     :push (do (push! a) nil)))
 
-(def views [u/list-buf u/thread-buf u/outline-buf u/compose-buf u/help-buf])
+(def views [u/list-buf u/thread-buf u/outline-buf u/compose-buf u/help-buf u/transcript-buf])
 
 (defn quit-broke
   "q in the inbox of an editing Tern, with a read under way when READING and
@@ -329,7 +468,9 @@
                   {:seed (or (some-> (System/getenv "PROP_SEED") parse-long) 837)}))
 
 (def missed (remove @reach (into [:reload-under-help :typed-under-push :goto-under-composer :crowd-under-composer :approval-first :nothing-to-pick :outline
-                                  :gv-without-a-read :late-read :approval-in-split :approval-in-outline]
+                                  :gv-without-a-read :late-read :approval-in-split :approval-in-outline
+                                  :transcript :transcript-from-nothing :transcript-under-push [:fork :agy true] [:fork :agy false] [:fork :varv true]
+                                  :attached :attached-to-an-answer :attach-refused [:search :index] [:search :no-index]]
                                  (when-not standalone [:next-without-a-list [:pane-at-quit :utkik] [:pane-at-quit :varv]]))))
 
 (def panes-broke
@@ -348,6 +489,7 @@
 (if (and (:pass? result) (empty? missed) (nil? panes-broke) (nil? quit-missed))
   (do (println "utkik keys:" trials "runs pass" (pr-str @reach)) (System/exit 0))
   (do (println "FAIL utkik keys seed" (:seed result) "shrunk" (pr-str (get-in result [:shrunk :smallest]))
+               "threw" (some-> result :shrunk :result-data :clojure.test.check.properties/error Throwable->map (select-keys [:cause :trace]) (update :trace #(vec (take 8 %))) pr-str)
                "reach missed" (pr-str missed) "panes" (pr-str panes-broke) "quit" (pr-str quit-missed)
                "replay: PROP_SEED=" (:seed result))
       (System/exit 1)))

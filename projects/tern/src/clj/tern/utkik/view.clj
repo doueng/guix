@@ -173,14 +173,25 @@
                                        :when (seq ts)]
                                    (assoc sec :threads ts)))))))
 
+(defn with-hits
+  "DATA with a section of the search HITS (tern.utkik.agy/search) it has no
+  thread for."
+  [data hits]
+  (let [known (set (for [sec (:sections data) t (:threads sec) :when (= :agy (kw (:source t)))] (str (:external-id t))))
+        new (vec (remove (comp known :external-id) hits))]
+    (cond-> data (seq new) (update :sections #(conj (vec %) {:bucket :quiet :threads new})))))
+
 (defn filter-text
   "DATA with only the threads whose handle, title or project holds QUERY,
-  case aside (all when QUERY is blank); sections left empty go."
-  [data query]
-  (let [q (str/lower-case (one-line query))]
+  case aside, or that are among the search HITS (all when QUERY is blank);
+  sections left empty go."
+  [data query & [hits]]
+  (let [q (str/lower-case (one-line query))
+        found (set (map :external-id hits))]
     (if (= "" q)
       data
-      (let [hit? (fn [t] (some #(str/includes? (str/lower-case (one-line %)) q) [(handle-of t) (:title t) (:project t)]))]
+      (let [hit? (fn [t] (or (and (= :agy (kw (:source t))) (contains? found (str (:external-id t))))
+                             (some #(str/includes? (str/lower-case (one-line %)) q) [(handle-of t) (:title t) (:project t)])))]
         (assoc data :sections (vec (for [sec (:sections data)
                                          :let [ts (filterv hit? (:threads sec))]
                                          :when (seq ts)]
@@ -364,8 +375,8 @@
                  (when-not (str/blank? (str note)) (cons "** Draft note" (map #(str "   " %) (str/split-lines note))))
                  (when-not (str/blank? (str text))
                    (cons (str "** Last message" (when-not (str/blank? (str from)) (str " from " from))) (body-lines text 2 cols)))
-                 ["** Progress"]
-                 (or (progress-lines t progress) ["   …"])))))
+                 ;; utkik has no messages of a conversation only the search found.
+                 (when-not (:unlisted t) (cons "** Progress" (or (progress-lines t progress) ["   …"])))))))
 
 (def outline-page
   "How many threads of one group the outline shows at first, and how many

@@ -45,6 +45,7 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.mod.varv", .src = @embedFile("clj/tern/mod/varv.clj") },
     .{ .name = "tern.mod.notify", .src = @embedFile("clj/tern/mod/notify.clj") },
     .{ .name = "tern.utkik.client", .src = @embedFile("clj/tern/utkik/client.clj") },
+    .{ .name = "tern.utkik.agy", .src = @embedFile("clj/tern/utkik/agy.clj") },
     .{ .name = "tern.utkik.view", .src = @embedFile("clj/tern/utkik/view.clj") },
     .{ .name = "tern.mod.utkik", .src = @embedFile("clj/tern/mod/utkik.clj") },
 };
