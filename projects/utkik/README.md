@@ -63,6 +63,10 @@ unchanged, and the Clojure API uses the brief's names.
 - Policy comes from policy.edn (UTKIK_POLICY_PATH). Its :neon-model is the
   model agy designs with. `utkik mode` is recorded in the log, so from then on
   it overrides the file's :accept-mode.
+- src/utkik/conn/agy_server.clj: a standalone client for the
+  ConversationService of the shared `agy server` (the agy-server Shepherd
+  service), and `usage!`, which reads the Gemini and Claude/GPT quota left from
+  `agy usage --json`. No connector uses it yet.
 - `utkik help` lists the subcommands. A thread can be named by its canonical
   id (local:L1) or by a handle that matches one thread (L1).
 

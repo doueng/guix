@@ -3,6 +3,7 @@
 ;; Antigravity hooks call only commands stow provides, the policy names its
 ;; checkout, and the hook stays silent with no daemon. Before the first stow
 ;; ~/.local/bin/utkik may be absent; once present it must point into the checkout.
+;; agy must have the `server run` its Shepherd service starts.
 ;; agy acp must take the flags utkik starts it with (agy-acp-live.bb, under
 ;; make verify, runs the real handshake).
 (require '[babashka.classpath :as classpath]
@@ -75,6 +76,10 @@
     (check "agy acp takes the flags utkik's :agy connector starts it with"
            ;; agy prints its help on stderr
            (every? #(str/includes? (str (:out h) (:err h)) %) ["Usage: agy acp" "--process-per-session" "--dangerously-skip-permissions"])
+           (str "exit " (:exit h))))
+  (let [h (p/shell {:continue true :out :string :err :string} "agy" "server" "--help")]
+    (check "agy has the server run command the agy-server Shepherd service runs"
+           (re-find #"(?m)^\s+run\s.*foreground" (str (:out h) (:err h)))
            (str "exit " (:exit h))))
   (check "utkik has the serve command the Shepherd service runs"
          (str/includes? (:out (run "" (str utkik "/bin/utkik") "help")) "serve"))

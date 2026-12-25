@@ -1,6 +1,7 @@
 (define-module (engstrand features utkik)
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
+  #:use-module (engstrand packages antigravity-cli)
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
@@ -17,4 +18,13 @@
                   '("~/.local/bin/utkik" "serve")
                   "The Utkik decision inbox daemon and its SQLite event log."
                   #:respawn-delay 5
-                  #:respawn-limit #~'(20 . 60)))))))
+                  #:respawn-limit #~'(20 . 60))
+                 ;; agy exits at once when it is signed out or another shared
+                 ;; server holds its lock. Both pass, so 30 s between tries
+                 ;; keeps it under the respawn limit that would disable it.
+                 (home-forkexec-service
+                  'agy-server
+                  (list (file-append antigravity-cli "/bin/agy") "server" "run")
+                  "The shared local Antigravity CLI server and its ConversationService."
+                  #:respawn-delay 30
+                  #:extra-path '("~/.local/bin")))))))
