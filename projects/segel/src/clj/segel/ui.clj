@@ -101,6 +101,33 @@
     (assoc launcher :items items :matches matches'
            :selected (or same (max 0 (min selected (dec (count matches'))))))))
 
+(def click-band-size
+  "How many targets one click band holds."
+  10000)
+
+(def ^:private click-bands
+  "The first click id of every clickable surface's band. The bases follow from
+  the order, so two bands can't overlap. Band 0 stays free: Zig reads click id
+  0 as 'not clickable', and the greeter uses 1 to 4."
+  (into {} (map-indexed (fn [i band] [band (* click-band-size (inc i))]))
+        [:pane :notification :choice :window :hint :hud-key :chrome-tab]))
+
+(defn click-id
+  "The click id of target n (a pane, window or notification id, or an index)
+  in band. Nil, which draws the node unclickable, when n is outside the band:
+  its sum would be another surface's id."
+  [band n]
+  (when (and (int? n) (< -1 n click-band-size))
+    (+ (click-bands band) n)))
+
+(defn click-target
+  "[band n] for a click id that click-id made, else nil."
+  [id]
+  (some (fn [[band base]]
+          (when (< (dec base) id (+ base click-band-size))
+            [band (- id base)]))
+        click-bands))
+
 (def tab-gap
   "Logical px between two tab pills (the :tab space token's default; the
   layout keeps the same distance above the window)."
@@ -136,7 +163,7 @@
                    (cond-> {:kind :row
                             :width pill-w :height h :padding [0 (quot h 2)] :radius (/ h 2.0) :align :center :justify :center
                             :bg (if act? "#00000000" (hex-alpha (color :bg) (alpha :wash)))
-                            :click-id (+ 10000 mid)
+                            :click-id (click-id :pane mid)
                             :anim-id (+ 100 mid)
                             :children [{:kind :text
                                         :text title
@@ -191,7 +218,7 @@
         (card {:kind :column
                :width :full :padding (space :card) :gap (space :2) :shadow :md
                :border-color (if (= urgency 2) (color :danger) (color :outline))
-               :click-id (+ 20000 id)
+               :click-id (click-id :notification id)
                :children line-nodes})))}))
 
 (def banner-height
@@ -344,7 +371,7 @@
                 {:kind :row
                  :width :full :height 28 :padding [0 (space :card)] :gap (space :card) :radius (rad :md) :align :center
                  :bg (if chosen? (color :accent) "#00000000")
-                 :click-id (+ 30000 i)
+                 :click-id (click-id :choice i)
                  :children (vec (keep identity
                                       [{:kind :text :grow true :text (or label "") :font-size (size :sm) :color fg}
                                        (when keys {:kind :text :width 110 :text keys :font-size (size :xs) :color dim})
@@ -400,7 +427,7 @@
     {:kind :text :width 170 :text (str note) :font-size (size :xs) :color (color :text-dim)}]})
 
 (defn- hud-key-chip [i [k label]]
-  {:kind :row :height 24 :gap (space :3) :align :center :click-id (+ 60000 i)
+  {:kind :row :height 24 :gap (space :3) :align :center :click-id (click-id :hud-key i)
    :children [{:kind :row :height 20 :padding [0 (space :4)] :radius 10.0 :align :center :justify :center
                :blur (tok :glass :lens :pill) :bg (hex-alpha (color :raised) (alpha :card))
                :children [{:kind :text :text (str k) :font-size (size :xs) :bold true :color (color :accent)}]}
@@ -451,7 +478,7 @@
      {:kind :row :position :absolute
       :left x :top y :width (long (Math/ceil (* n cw))) :height h :align :center
       :radius (rad :sm) :bg (hex-alpha (color :accent) (alpha :solid))
-      :click-id (+ 50000 idx)
+      :click-id (click-id :hint idx)
       :children (vec (keep identity
                            [(when (pos? k)
                               {:kind :text :text (subs label 0 k) :font-size (/ cw 0.6) :bold true
@@ -470,7 +497,7 @@
            :left x :top y :width w :height h :align :center :justify :center
            :radius (rad :lg) :border (tok :border :focus) :border-color (color :accent)
            :bg (hex-alpha (color :bg) (alpha :wash))
-           :click-id (if id (+ 40000 id) (+ 50000 idx))
+           :click-id (if id (click-id :window id) (click-id :hint idx))
            :children
            [(card {:kind :row :padding [(space :4) (space :8)] :shadow :lg :blur false
                    :children [{:kind :text :text label :font-size (size :display) :bold true :color (color :accent)}]}
@@ -570,7 +597,7 @@
                                (cond-> (button i {:kind :row
                                                   :align :center :justify :center
                                                   :bg (if act? "#00000000" (hex-alpha (color :text) (alpha :tint)))
-                                                  :click-id (+ 70000 orig-idx)})
+                                                  :click-id (click-id :chrome-tab orig-idx)})
                                  (not act?) (merge glass)
                                  (and ic (pos? ic)) (assoc :icon ic)
                                  (not (and ic (pos? ic)))

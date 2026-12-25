@@ -459,7 +459,7 @@
 (defonce ^:private local-notif-id (atom 4999))
 
 (defn- next-local-notif-id []
-  (swap! local-notif-id #(let [n (inc %)] (if (>= n 10000) 5000 n))))
+  (swap! local-notif-id #(let [n (inc %)] (if (>= n ui/click-band-size) 5000 n))))
 
 (defn notify! [summary body & {:keys [id urgency timeout-ms] :or {urgency 1 timeout-ms -1}}]
   (let [nid (or id (next-local-notif-id))
@@ -809,42 +809,42 @@
     (apply defaults/spawn! bin args)))
 
 (defn- handle-ui-click! [click-id button]
-  (cond
-    (and (>= click-id 70000) (< click-id 80000))
-    (when-let [tab (get (:tabs @chrome-tabs) (- click-id 70000))]
-      (if (= button 274)
-        (chrome-rail-cmd! "tab" "close" (str (:id tab)))
-        (chrome-rail-cmd! "tab" "activate" (str (:id tab)))))
-    (and (>= click-id 10000) (< click-id 20000))
-    (focus-tab-pane! (- click-id 10000))
-    (and (>= click-id 20000) (< click-id 30000))
-    (dismiss-notification! (- click-id 20000))
-    (and (>= click-id 30000) (< click-id 40000))
-    (let [{:keys [matches on-pick]} (:launcher @ui-state)
-          choice (get matches (- click-id 30000))]
-      (if on-pick
-        (do (on-pick (:value choice))
-            (close-overlays!))
-        (do (close-overlays!)
-            (when-let [f (:on-select choice)] (f)))))
-    (and (>= click-id 40000) (< click-id 50000))
-    (do (close-overlays!)
-        (focus! (- click-id 40000)))
-    (>= click-id 60000)
-    (let [[k] (get (:keys (:hud @ui-state)) (- click-id 60000))
-          k (some-> k str str/lower-case)
-          {:keys [on-key]} (:opts @hud-session)]
-      (cond (#{"esc" "escape"} k) (close-hud!)
-            (and k on-key) (on-key k)))
-    (>= click-id 50000)
-    (let [{:keys [targets typed on-pick]} (:winhints @ui-state)
-          vis (vec (filter (fn [{:keys [label x]}] (and x (str/starts-with? label typed))) targets))
-          target (get vis (- click-id 50000))]
-      (if (and target on-pick)
-        (do (on-pick target)
-            (close-overlays!))
-        (do (close-overlays!)
-            (when-let [id (:id target)] (focus! id)))))))
+  (let [[band n] (ui/click-target click-id)]
+    (case band
+      :chrome-tab
+      (when-let [tab (get (:tabs @chrome-tabs) n)]
+        (if (= button 274)
+          (chrome-rail-cmd! "tab" "close" (str (:id tab)))
+          (chrome-rail-cmd! "tab" "activate" (str (:id tab)))))
+      :pane (focus-tab-pane! n)
+      :notification (dismiss-notification! n)
+      :choice
+      (let [{:keys [matches on-pick]} (:launcher @ui-state)
+            choice (get matches n)]
+        (if on-pick
+          (do (on-pick (:value choice))
+              (close-overlays!))
+          (do (close-overlays!)
+              (when-let [f (:on-select choice)] (f)))))
+      :window
+      (do (close-overlays!)
+          (focus! n))
+      :hud-key
+      (let [[k] (get (:keys (:hud @ui-state)) n)
+            k (some-> k str str/lower-case)
+            {:keys [on-key]} (:opts @hud-session)]
+        (cond (#{"esc" "escape"} k) (close-hud!)
+              (and k on-key) (on-key k)))
+      :hint
+      (let [{:keys [targets typed on-pick]} (:winhints @ui-state)
+            vis (vec (filter (fn [{:keys [label x]}] (and x (str/starts-with? label typed))) targets))
+            target (get vis n)]
+        (if (and target on-pick)
+          (do (on-pick target)
+              (close-overlays!))
+          (do (close-overlays!)
+              (when-let [id (:id target)] (focus! id)))))
+      nil)))
 
 (defn reload-config!
   "Load defaults + optional ~/.config/segel/init.clj inside an error boundary.

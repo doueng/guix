@@ -39,6 +39,7 @@ KAJ_COMMON_SRCS = glob(
         "src/tests.zig",
         "src/ghostty_vt_tests.zig",
         "src/limits.zig",
+        "src/reconcile_form.zig",
         "src/*_malm.zig",
     ],
 )
@@ -52,6 +53,14 @@ KAJ_DEPS = [":limits"] + [":" + name for name in MALM_MODULES] + [
 zig_binary(
     name = "kaj",
     main = "src/main.zig",
+    srcs = KAJ_COMMON_SRCS,
+    deps = KAJ_DEPS,
+)
+
+zig_binary(
+    name = "reconcile_form",
+    testonly = True,
+    main = "src/reconcile_form.zig",
     srcs = KAJ_COMMON_SRCS,
     deps = KAJ_DEPS,
 )

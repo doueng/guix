@@ -1,6 +1,7 @@
 const std = @import("std");
 const test_seed = @import("../core/test_seed.zig");
 const sys = @import("sys");
+const input_wait = @import("input_wait.zig");
 const posix = std.posix;
 const keys = @import("../keys.zig");
 const Key = keys.Key;
@@ -35,6 +36,7 @@ const gpa = std.heap.page_allocator;
 
 fn onWinch(_: posix.SIG) callconv(.c) void {
     resized.store(true, .release);
+    input_wait.global.ringBell();
 }
 
 fn rawOf(t: posix.termios) posix.termios {

@@ -14,6 +14,7 @@ const lisp = @import("lisp/lisp.zig");
 const term = @import("ui/term.zig");
 const draw = @import("ui/draw.zig");
 const sgtg2_backend = @import("ui/sgtg2.zig");
+const input_wait = @import("ui/input_wait.zig");
 const pair = @import("ui/pair.zig");
 const org = @import("syntax/org.zig");
 const doc = @import("ui/doc.zig");
@@ -86,13 +87,13 @@ fn pasteText(s: []const u8) void {
 }
 
 var loop_wait: u8 = 0;
-const ring_poll_ms: i64 = 16;
+const surfaces = [_]*sgtg2_backend.Backend{ &sgtg2_backend.global, &sgtg2_backend.pair };
 
 fn ringKey() ?Value {
     if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
     if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
     var drew = false;
-    for ([_]*sgtg2_backend.Backend{ &sgtg2_backend.global, &sgtg2_backend.pair }) |b| {
+    for (surfaces) |b| {
         const did = b.takePointer() orelse continue;
         drew = true;
         if (did == .copy) if (b.selectedText(&copy_buf)) |s| engine.clipboardCopy(.char, s);
@@ -107,21 +108,24 @@ fn readKey(args: []Value) E!Value {
     if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
     if (!term.pending()) {
         if (ringKey()) |k| return k;
-        const native = sgtg2_backend.global.active or sgtg2_backend.pair.active;
         const until: i64 = if (ms < 0) -1 else sys.milliTimestamp() + ms;
         while (true) {
             const left: i64 = if (until < 0) -1 else @max(until - sys.milliTimestamp(), 0);
-            const slice: i64 = if (!native) ms else if (left < 0) ring_poll_ms else @min(left, ring_poll_ms);
-            const w = try api.fiber.park(@intFromPtr(&loop_wait), std.posix.STDIN_FILENO, std.posix.POLL.IN, slice);
+            const wait = input_wait.global.plan(std.posix.STDIN_FILENO, &surfaces, left);
+            const w = try api.fiber.park(@intFromPtr(&loop_wait), wait.fd, std.posix.POLL.IN, wait.ms);
+            const rang = input_wait.global.drain(&surfaces);
             if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
-            if (native and w == .timeout) {
-                if (ringKey()) |k| return k;
-                if (left >= 0 and left <= ring_poll_ms) return .nil;
+            if (rang or w == .timeout) if (ringKey()) |k| return k;
+            if (w == .timeout) {
+                if (wait.ms == left) return .nil;
                 continue;
             }
             if (w == .unparked) {
                 if (!term.pending()) return .nil;
-            } else if (!term.fillFrom(0) and !term.pending()) return .nil;
+            } else if (!term.fillFrom(0) and !term.pending()) {
+                if (rang) continue;
+                return .nil;
+            }
             break;
         }
     }

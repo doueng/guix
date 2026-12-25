@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 gate3_clj_tests() {
   echo "== 3. Clojure unit, layout, FTS5 & compat tests"
-  run_in_env ./build/segel --eval '(load-file "test/clj_tests.clj")'
+  run_in_env env KAJ_RECONCILE_FORM="${KAJ_RECONCILE_FORM:-../../bazel-bin/projects/kaj/reconcile_form}" ./build/segel --eval '(load-file "test/clj_tests.clj")'
 }
 gate5_headless() {
   echo "== 5. Headless real-Wayland E2E & performance gates (2560x1600 @ 1.6x)"

@@ -51,6 +51,7 @@ pub const SurfaceEntry = struct {
     slab_fd: i32 = -1,
     wake_efd: i32 = -1,
     input_fd: i32 = -1,
+    input_wake_fd: i32 = -1,
     slab: ?*const sgtg2.Sgtg2Slab = null,
     input_ring: ?*sgtg2.InputRing = null,
     wake_watch: WatchHandle = null,
@@ -216,6 +217,7 @@ pub const Sgtg2Pool = struct {
         if (s.slab_fd >= 0) _ = linux.close(s.slab_fd);
         if (s.wake_efd >= 0) _ = linux.close(s.wake_efd);
         if (s.input_fd >= 0) _ = linux.close(s.input_fd);
+        if (s.input_wake_fd >= 0) _ = linux.close(s.input_wake_fd);
         s.* = .{};
         for (&self.images, 0..) |*im, ii| {
             if (im.used and im.surface_id == sid) {
@@ -363,6 +365,7 @@ pub const Sgtg2Pool = struct {
                     .slab_fd = slab_fd,
                     .wake_efd = wake_efd,
                     .input_fd = input_fd,
+                    .input_wake_fd = if (fds.len >= 4) fds[3] else -1,
                     .slab = slab,
                     .input_ring = input_ring,
                     .needs_repaint = true,
@@ -370,6 +373,7 @@ pub const Sgtg2Pool = struct {
                 if (self.watcher) |w| {
                     s.wake_watch = w.addFd(w.ctx, wake_efd);
                 }
+                if (s.input_ring) |ring| ring.setWakes(s.input_wake_fd, true);
                 keep_fds = true;
                 return true;
             },
@@ -573,7 +577,7 @@ pub const Sgtg2Pool = struct {
     pub fn forwardInput(self: *Sgtg2Pool, win_id: u64, ev: sgtg2.InputEvent) bool {
         for (self.surfaces) |s| {
             if (s.used and s.win_id == win_id) {
-                if (s.input_ring) |ring| return ring.push(ev);
+                if (s.input_ring) |ring| return ring.pushWaking(s.input_wake_fd, ev);
                 return false;
             }
         }

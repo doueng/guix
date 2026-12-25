@@ -403,7 +403,10 @@ pub const InputRing = extern struct {
     capacity: u32 = INPUT_RING_CAP,
     _pad0: u32 = 0,
     reserve: u64 = 0,
-    _pad: [96]u8 = @splat(0),
+    /// 1 while the producer signals the attach's fourth fd after each push. A producer built
+    /// before that fd ignores it, so the consumer may block on the fd only while this is set.
+    wakes: u32 = 0,
+    _pad: [92]u8 = @splat(0),
     events: [INPUT_RING_CAP]InputEvent = @splat(InputEvent{}),
 
     /// Push from any number of threads or processes. Returns false when
@@ -440,6 +443,25 @@ pub const InputRing = extern struct {
         const next: u32 = @intCast((@as(usize, head) + 1) % INPUT_RING_CAP);
         @atomicStore(u32, &self.head, next, .release);
         return ev;
+    }
+
+    /// Push, then ring the consumer. A full ring rings too, so the consumer comes to empty it.
+    pub fn pushWaking(self: *InputRing, wake_fd: i32, ev: InputEvent) bool {
+        const ok = self.push(ev);
+        if (wake_fd >= 0) signalWake(wake_fd);
+        return ok;
+    }
+
+    /// Both ways end in a signal: the consumer must look again at events pushed before the
+    /// promise began, and must stop blocking once it ends.
+    pub fn setWakes(self: *InputRing, wake_fd: i32, on: bool) void {
+        if (wake_fd < 0) return;
+        @atomicStore(u32, &self.wakes, @intFromBool(on), .release);
+        signalWake(wake_fd);
+    }
+
+    pub fn wakesConsumer(self: *const InputRing) bool {
+        return @atomicLoad(u32, &self.wakes, .acquire) == 1;
     }
 };
 

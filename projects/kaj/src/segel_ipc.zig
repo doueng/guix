@@ -16,12 +16,12 @@ pub const TabSnapshot = struct {
     pair_wl_bound: bool = false,
 };
 
-pub fn ownedTabs(active_idx: usize, tabs: []const TabSnapshot, out: []TabSnapshot) struct { tabs: []TabSnapshot, active: usize } {
+pub fn ownedTabs(active_idx: usize, tabs: []const TabSnapshot, out: []TabSnapshot) struct { tabs: []TabSnapshot, active_pane: u32 } {
     var n: usize = 0;
-    var active: usize = 0;
+    var active_pane: u32 = 0;
     for (tabs, 0..) |t, i| {
         if (!t.wl_bound or n >= out.len) continue;
-        if (i == active_idx) active = n;
+        if (i == active_idx) active_pane = t.pane_id;
         out[n] = t;
         if (!t.pair_wl_bound) {
             out[n].pair_pane_id = 0;
@@ -29,7 +29,51 @@ pub fn ownedTabs(active_idx: usize, tabs: []const TabSnapshot, out: []TabSnapsho
         }
         n += 1;
     }
-    return .{ .tabs = out[0..n], .active = active };
+    return .{ .tabs = out[0..n], .active_pane = active_pane };
+}
+
+/// One EDN form that names every tab by its panes' tags and resolves them inside segel.
+/// `active_pane` is 0 while the active tab has no window. Segel then keeps the tab it shows:
+/// naming any other tab here would switch the user to it.
+/// Two windows can carry one tag while Kaj replaces a pane's window, so the newest id wins.
+pub fn writeReconcileForm(w: *checkpoint.BufWriter, tabs: []const TabSnapshot, active_pane: u32, raise: bool, focus_pane_override: u32) error{NoSpaceLeft}!void {
+    try w.writeAll("(let [by-tag (into {} (keep (fn [[id w]] (when-let [t (:tag w)] [t id])) (sort-by key (:windows @segel.main/wm)))) ");
+    try w.writeAll("tags [");
+    for (tabs, 0..) |t, i| {
+        if (i > 0) try w.writeByte(' ');
+        try w.print("\"kaj-pane-{d}\"", .{t.pane_id});
+    }
+    try w.writeAll("] ids (vec (keep by-tag tags)) labels (into {} (keep (fn [[tg lbl]] (when-let [id (by-tag tg)] [id lbl])) [");
+    for (tabs, 0..) |t, i| {
+        if (i > 0) try w.writeByte(' ');
+        try w.print("[\"kaj-pane-{d}\" ", .{t.pane_id});
+        try checkpoint.writeEscapedEdnString(w, t.title);
+        try w.writeByte(']');
+    }
+    try w.writeAll("])) pair-specs [");
+    var n_pairs: usize = 0;
+    for (tabs) |t| {
+        if (t.pair_pane_id != 0) {
+            if (n_pairs > 0) try w.writeByte(' ');
+            try w.print("[\"kaj-pane-{d}\" \"kaj-pane-{d}\" {d}]", .{ t.pane_id, t.pair_pane_id, t.pair_px });
+            n_pairs += 1;
+        }
+    }
+    try w.writeAll("] tlayouts (into (into {} (for [id ids] [id {:tiled []}])) (keep (fn [[ot pt px]] (when-let [oid (by-tag ot)] (when-let [pid (by-tag pt)] [oid {:tiled [pid] :below {:window pid :px px}}]))) pair-specs)) ");
+    try w.writeAll("pair-owner (into {} (keep (fn [[ot pt _]] (when-let [oid (by-tag ot)] (when-let [pid (by-tag pt)] [pid oid]))) pair-specs)) ");
+    try w.writeAll("pair-ids (vec (keys pair-owner)) all-ids (into ids pair-ids) ");
+
+    if (focus_pane_override != 0) {
+        try w.print("fov (by-tag \"kaj-pane-{d}\") act (or (pair-owner fov) (when (some #{{fov}} ids) fov) (by-tag \"kaj-pane-{d}\")) foc (or fov act) ", .{ focus_pane_override, active_pane });
+    } else if (raise) {
+        try w.print("cur (:focused @segel.main/wm) new (by-tag \"kaj-pane-{d}\") act (cond new new (some #{{cur}} ids) cur :else (pair-owner cur)) foc (cond new new (some #{{cur}} all-ids) cur :else act) ", .{active_pane});
+    } else {
+        try w.print("cur (:focused @segel.main/wm) act (cond (some #{{cur}} ids) cur (pair-owner cur) (pair-owner cur) :else (by-tag \"kaj-pane-{d}\")) foc (cond (some #{{cur}} all-ids) cur :else act) ", .{active_pane});
+    }
+    try w.writeAll("act-layout (get tlayouts act) tiled (vec (:tiled act-layout)) below (:below act-layout) ");
+    try w.writeAll("hidden (vec (remove (set tiled) pair-ids)) ");
+    try w.print("spec (cond-> {{:tabs ids :active act :focus foc :tiled tiled :hidden hidden :tab-layouts tlayouts :known all-ids :ours all-ids :labels labels :raise? {s}}} below (assoc :below below))] ", .{if (raise) "true" else "false"});
+    try w.print("(when (seq ids) (segel.main/reconcile-kaj-auto! spec)) (if (= (count all-ids) {d}) :settled :unmapped))\n", .{tabs.len + n_pairs});
 }
 
 pub const ReconcileReply = enum { pending, settled, unsettled };
@@ -234,7 +278,7 @@ pub const SegelIpc = struct {
         var owned_buf: [64]TabSnapshot = undefined;
         const owned = ownedTabs(active_idx_all, all_tabs, &owned_buf);
         const tabs = owned.tabs;
-        const active_idx = owned.active;
+        const active_pane = owned.active_pane;
         if (tabs.len == 0) return false;
         const fd = connectUnix(self.ctl_path[0..self.ctl_path_len]) orelse return false;
         errdefer _ = linux.close(fd);
@@ -242,45 +286,7 @@ pub const SegelIpc = struct {
 
         var cmd_buf: [16384]u8 = undefined;
         var w: checkpoint.BufWriter = .{ .buf = &cmd_buf };
-        const active_pane: u32 = if (active_idx < tabs.len) tabs[active_idx].pane_id else tabs[0].pane_id;
-
-        w.writeAll("(let [by-tag (into {} (keep (fn [[id w]] (when-let [t (:tag w)] [t id])) (:windows @segel.main/wm))) ") catch return false;
-        w.writeAll("tags [") catch return false;
-        for (tabs, 0..) |t, i| {
-            if (i > 0) w.writeByte(' ') catch return false;
-            w.print("\"kaj-pane-{d}\"", .{t.pane_id}) catch return false;
-        }
-        w.writeAll("] ids (vec (keep by-tag tags)) labels (into {} (keep (fn [[tg lbl]] (when-let [id (by-tag tg)] [id lbl])) [") catch return false;
-        for (tabs, 0..) |t, i| {
-            if (i > 0) w.writeByte(' ') catch return false;
-            w.print("[\"kaj-pane-{d}\" ", .{t.pane_id}) catch return false;
-            checkpoint.writeEscapedEdnString(&w, t.title) catch return false;
-            w.writeByte(']') catch return false;
-        }
-        w.writeAll("])) pair-specs [") catch return false;
-        var n_pairs: usize = 0;
-        for (tabs) |t| {
-            if (t.pair_pane_id != 0) {
-                if (n_pairs > 0) w.writeByte(' ') catch return false;
-                w.print("[\"kaj-pane-{d}\" \"kaj-pane-{d}\" {d}]", .{ t.pane_id, t.pair_pane_id, t.pair_px }) catch return false;
-                n_pairs += 1;
-            }
-        }
-        w.writeAll("] tlayouts (into (into {} (for [id ids] [id {:tiled []}])) (keep (fn [[ot pt px]] (when-let [oid (by-tag ot)] (when-let [pid (by-tag pt)] [oid {:tiled [pid] :below {:window pid :px px}}]))) pair-specs)) ") catch return false;
-        w.writeAll("pair-owner (into {} (keep (fn [[ot pt _]] (when-let [oid (by-tag ot)] (when-let [pid (by-tag pt)] [pid oid]))) pair-specs)) ") catch return false;
-        w.writeAll("pair-ids (vec (keys pair-owner)) all-ids (into ids pair-ids) ") catch return false;
-
-        if (focus_pane_override != 0) {
-            w.print("fov (by-tag \"kaj-pane-{d}\") act (or (pair-owner fov) (when (some #{{fov}} ids) fov) (by-tag \"kaj-pane-{d}\") (first ids)) foc (or fov act) ", .{ focus_pane_override, active_pane }) catch return false;
-        } else if (raise) {
-            w.print("cur (:focused @segel.main/wm) new (by-tag \"kaj-pane-{d}\") act (cond new new (some #{{cur}} ids) cur (pair-owner cur) (pair-owner cur) :else (first ids)) foc (cond new new (some #{{cur}} all-ids) cur :else act) ", .{active_pane}) catch return false;
-        } else {
-            w.print("cur (:focused @segel.main/wm) act (cond (some #{{cur}} ids) cur (pair-owner cur) (pair-owner cur) :else (or (by-tag \"kaj-pane-{d}\") (first ids))) foc (cond (some #{{cur}} all-ids) cur :else act) ", .{active_pane}) catch return false;
-        }
-        w.writeAll("act-layout (get tlayouts act) tiled (vec (:tiled act-layout)) below (:below act-layout) ") catch return false;
-        w.writeAll("hidden (vec (remove (set tiled) pair-ids)) ") catch return false;
-        w.print("spec (cond-> {{:tabs ids :active act :focus foc :tiled tiled :hidden hidden :tab-layouts tlayouts :known all-ids :ours all-ids :labels labels :raise? {s}}} below (assoc :below below))] ", .{if (raise) "true" else "false"}) catch return false;
-        w.print("(when (seq ids) (segel.main/reconcile-kaj-auto! spec)) (if (= (count all-ids) {d}) :settled :unmapped))\n", .{tabs.len + n_pairs}) catch return false;
+        writeReconcileForm(&w, tabs, active_pane, raise, focus_pane_override) catch return false;
 
         const msg = w.written();
         var off: usize = 0;

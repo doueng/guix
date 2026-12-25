@@ -18,6 +18,8 @@ pub const Backend = struct {
     input_fd: i32 = -1,
     slab: ?*proto.Sgtg2Slab = null,
     input_ring: ?*proto.InputRing = null,
+    input_wake_fd: i32 = -1,
+    watched_by: i32 = -1,
     writer: proto.SlabWriter = undefined,
     surface_id: u64 = 0,
     sid_hi: u64 = 0x5445524E_00000000,
@@ -104,6 +106,14 @@ pub const Backend = struct {
             return false;
         };
         ring.* = .{};
+        const input_wake_fd = proto.createWakeEventfd() catch {
+            proto.munmapInputRing(ring);
+            proto.munmapSlab(slab);
+            _ = linux.close(slab_fd);
+            _ = linux.close(wake_fd);
+            _ = linux.close(input_fd);
+            return false;
+        };
 
         const pid: u64 = @intCast(@max(linux.getpid(), 1));
         const sid: u64 = self.sid_hi | pid;
@@ -123,7 +133,8 @@ pub const Backend = struct {
         const tag = std.fmt.bufPrint(&payload.tag, "sgtg2-tern-{d}", .{pid}) catch "";
         _ = tag;
         const op: proto.KajOp = if (via_kaj) .native_bind else .attach_surface;
-        proto.sendMsgWithFds(ctrl_fd, .{ .opcode = @intFromEnum(op), .req_id = self.req_seq }, std.mem.asBytes(&payload), &.{ slab_fd, wake_fd, input_fd }) catch {
+        proto.sendMsgWithFds(ctrl_fd, .{ .opcode = @intFromEnum(op), .req_id = self.req_seq }, std.mem.asBytes(&payload), &.{ slab_fd, wake_fd, input_fd, input_wake_fd }) catch {
+            _ = linux.close(input_wake_fd);
             proto.munmapInputRing(ring);
             proto.munmapSlab(slab);
             _ = linux.close(slab_fd);
@@ -137,6 +148,7 @@ pub const Backend = struct {
         self.slab_fd = slab_fd;
         self.wake_fd = wake_fd;
         self.input_fd = input_fd;
+        self.input_wake_fd = input_wake_fd;
         self.slab = slab;
         self.input_ring = ring;
         self.surface_id = sid;
@@ -162,6 +174,9 @@ pub const Backend = struct {
         if (self.slab_fd >= 0) _ = linux.close(self.slab_fd);
         if (self.wake_fd >= 0) _ = linux.close(self.wake_fd);
         if (self.input_fd >= 0) _ = linux.close(self.input_fd);
+        // Kaj holds the same eventfd, so closing ours alone would leave it in the epoll set.
+        if (self.watched_by >= 0) _ = linux.epoll_ctl(self.watched_by, linux.EPOLL.CTL_DEL, self.input_wake_fd, null);
+        if (self.input_wake_fd >= 0) _ = linux.close(self.input_wake_fd);
         if (self.ctrl_fd >= 0) _ = linux.close(self.ctrl_fd);
         const hi = self.sid_hi;
         const p = self.peer;

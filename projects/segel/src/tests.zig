@@ -9469,6 +9469,19 @@ test "property: an attached SGTG v2 surface stays on its own window, at its late
         _ = linux.close(slab_fds[i]);
         _ = linux.close(wakes[i]);
     };
+    var ring_fds: [PANES]i32 = undefined;
+    var input_wakes: [PANES]i32 = undefined;
+    var rings: [PANES]*sgtg2.InputRing = undefined;
+    for (0..PANES) |i| {
+        ring_fds[i] = try sgtg2.createSealedMemfd("bind-ring", @sizeOf(sgtg2.InputRing));
+        input_wakes[i] = try sgtg2.createWakeEventfd();
+        rings[i] = try sgtg2.mmapInputRing(ring_fds[i], true);
+    }
+    defer for (0..PANES) |i| {
+        sgtg2.munmapInputRing(rings[i]);
+        _ = linux.close(ring_fds[i]);
+        _ = linux.close(input_wakes[i]);
+    };
 
     const Win = struct {
         id: u64 = 0,
@@ -9486,7 +9499,7 @@ test "property: an attached SGTG v2 surface stays on its own window, at its late
     const other_pids = [_]u32{ 0, 1, me - 1, me + 1 };
     const sizes = [_]u16{ 1, 2, 39, 80, 208, sgtg2.MAX_CELLS / 80 };
     const Op = enum { open_pane, open_other, retitle, close, attach, detach, resize };
-    var reach: struct { stolen_id: usize = 0, stolen_title: usize = 0, resized: usize = 0, by_id: usize = 0, late_window: usize = 0 } = .{};
+    var reach: struct { stolen_id: usize = 0, stolen_title: usize = 0, resized: usize = 0, by_id: usize = 0, late_window: usize = 0, input_woke: usize = 0, input_unwoken: usize = 0 } = .{};
     var next_id: u64 = 1;
     for (0..cfg.cases) |case| {
         errdefer cfg.noteFail(case);
@@ -9502,6 +9515,7 @@ test "property: an attached SGTG v2 surface stays on its own window, at its late
         for (&writers, slabs, 1..) |*w, s, sid| w.* = sgtg2.SlabWriter.init(s, sid);
         var wins: [WINS]Win = @splat(.{});
         var attached: [PANES]bool = @splat(false);
+        var sent_fds: [PANES]usize = @splat(0);
         var size: [PANES]?[2]u16 = @splat(null);
         const tagged = rnd.boolean();
         var weights: [std.enums.values(Op).len]u32 = undefined;
@@ -9541,7 +9555,11 @@ test "property: an attached SGTG v2 surface stays on its own window, at its late
                 .attach => {
                     var p: sgtg2.AttachSurfacePayload = .{ .surface_id = k + 1, .wl_surface_id = @intCast(11 + k) };
                     @memcpy(p.tag[0..tags[k].len], tags[k]);
-                    try sgtg2.sendMsgWithFds(sock, .{ .opcode = @intFromEnum(sgtg2.KajOp.attach_surface) }, std.mem.asBytes(&p), &.{ slab_fds[k], wakes[k] });
+                    const n_fds = rnd.intRangeAtMost(usize, 2, 4);
+                    sent_fds[k] = n_fds;
+                    rings[k].* = .{};
+                    _ = sgtg2.drainWake(input_wakes[k]);
+                    try sgtg2.sendMsgWithFds(sock, .{ .opcode = @intFromEnum(sgtg2.KajOp.attach_surface) }, std.mem.asBytes(&p), (&[_]i32{ slab_fds[k], wakes[k], ring_fds[k], input_wakes[k] })[0..n_fds]);
                     attached[k] = true;
                 },
                 .detach => {
@@ -9573,6 +9591,13 @@ test "property: an attached SGTG v2 surface stays on its own window, at its late
                     try std.testing.expectEqual(@as(u64, i + 1), g.surface_id);
                     try std.testing.expectEqual(size[i].?, [2]u16{ g.res.meta.rows, g.res.meta.cols });
                     if (!tagged) reach.by_id += 1;
+                    try std.testing.expectEqual(sent_fds[i] == 4, rings[i].wakesConsumer());
+                    _ = sgtg2.drainWake(input_wakes[i]);
+                    try std.testing.expectEqual(sent_fds[i] >= 3, pool.forwardInput(w.id, .{ .keycode = 30, .state = 1 }));
+                    try std.testing.expectEqual(sent_fds[i] == 4, sgtg2.drainWake(input_wakes[i]) > 0);
+                    try std.testing.expectEqual(sent_fds[i] >= 3, rings[i].pop() != null);
+                    if (sent_fds[i] == 4) reach.input_woke += 1;
+                    if (sent_fds[i] == 3) reach.input_unwoken += 1;
                 } else if (got != null) return error.WindowShowsAnothersSurface;
             }
         }
@@ -9582,6 +9607,8 @@ test "property: an attached SGTG v2 surface stays on its own window, at its late
     try std.testing.expect(reach.resized > cfg.cases / 4);
     try std.testing.expect(reach.by_id > cfg.cases / 4);
     try std.testing.expect(reach.late_window > cfg.cases / 20);
+    try std.testing.expect(reach.input_woke > cfg.cases / 4);
+    try std.testing.expect(reach.input_unwoken > cfg.cases / 4);
 }
 
 test "virtual keyboard keymaps: every key a wtype-style keymap names reads back as its keysym, and typed characters as their own codepoint" {

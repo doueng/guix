@@ -363,6 +363,7 @@ pub const Pane = struct {
     wake_fd: i32 = -1,
     input_fd: i32 = -1,
     input_ring: ?*sgtg2.InputRing = null,
+    input_wake_fd: i32 = -1,
     slab_rw: ?*sgtg2.Sgtg2Slab = null,
     slab_ro: ?*const sgtg2.Sgtg2Slab = null,
     writer: sgtg2.SlabWriter = undefined,
@@ -1677,9 +1678,13 @@ pub const Pane = struct {
         self.pushNativePlacement();
     }
 
+    pub fn setInputWakes(self: *Pane, on: bool) void {
+        if (self.input_ring) |ring| ring.setWakes(self.input_wake_fd, on);
+    }
+
     pub fn pushNativePlacement(self: *Pane) void {
         const ring = self.input_ring orelse return;
-        _ = ring.push(.{
+        _ = ring.pushWaking(self.input_wake_fd, .{
             .kind = @intFromEnum(sgtg2.InputKind.resize),
             .x_px = @floatFromInt(self.pad_x),
             .y_px = @floatFromInt(self.pad_y),
@@ -1693,6 +1698,8 @@ pub const Pane = struct {
     fn releaseInputRing(self: *Pane) void {
         if (self.input_ring) |r| sgtg2.munmapInputRing(r);
         self.input_ring = null;
+        if (self.input_wake_fd >= 0) _ = linux.close(self.input_wake_fd);
+        self.input_wake_fd = -1;
     }
 
     fn surface256ToPhysPx(self: *const Pane, coord_256: i32) f32 {
@@ -1704,7 +1711,7 @@ pub const Pane = struct {
         const ring = self.input_ring orelse return;
         if (self.mode != .native_sgtg2 or lines == 0) return;
         const ch: f32 = @floatFromInt(@max(self.cell_h, 1));
-        _ = ring.push(.{
+        _ = ring.pushWaking(self.input_wake_fd, .{
             .kind = @intFromEnum(sgtg2.InputKind.pointer_scroll),
             .x_px = self.surface256ToPhysPx(x_256),
             .y_px = self.surface256ToPhysPx(y_256),
@@ -1715,7 +1722,7 @@ pub const Pane = struct {
     pub fn pushNativePointer(self: *Pane, kind: enum { press, drag, release }, x_256: i32, y_256: i32, clicks: u8) bool {
         if (self.mode != .native_sgtg2) return false;
         const ring = self.input_ring orelse return true;
-        _ = ring.push(.{
+        _ = ring.pushWaking(self.input_wake_fd, .{
             .kind = @intFromEnum(if (kind == .drag) sgtg2.InputKind.pointer_motion else sgtg2.InputKind.pointer_button),
             .state = @intFromBool(kind != .release),
             .button = 0x110,
@@ -1728,17 +1735,19 @@ pub const Pane = struct {
 
     pub fn pushNativeCopy(self: *Pane) bool {
         if (self.mode != .native_sgtg2) return false;
-        if (self.input_ring) |ring| _ = ring.push(.{ .kind = @intFromEnum(sgtg2.InputKind.key), .state = 1, .keysym = 0x1008FF57 });
+        if (self.input_ring) |ring| _ = ring.pushWaking(self.input_wake_fd, .{ .kind = @intFromEnum(sgtg2.InputKind.key), .state = 1, .keysym = 0x1008FF57 });
         return true;
     }
 
-    fn bindFrom(self: *Pane, pid: i32, slab_fd: i32, wake_fd: i32, input_fd: i32) !void {
+    fn bindFrom(self: *Pane, pid: i32, slab_fd: i32, wake_fd: i32, input_fd: i32, input_wake_fd: i32) !void {
         const pidfd = try openPidfd(pid);
         errdefer if (pidfd >= 0) {
             _ = linux.close(pidfd);
         };
         if (pidfdEnded(pidfd)) return error.ProcessEnded;
         try self.bindNativeSgtg2(slab_fd, wake_fd, input_fd);
+        self.input_wake_fd = input_wake_fd;
+        self.setInputWakes(true);
         self.watchBinder(pidfd, pid);
     }
 
@@ -1866,11 +1875,12 @@ pub const Pane = struct {
                         const s_fd = fds[0];
                         const w_fd = fds[1];
                         const i_fd: i32 = if (res.fd_count >= 3) fds[2] else -1;
-                        for (fds[@min(3, res.fd_count)..res.fd_count]) |fd| _ = linux.close(fd);
-                        self.bindFrom(sender, s_fd, w_fd, i_fd) catch {
+                        const iw_fd: i32 = if (res.fd_count >= 4) fds[3] else -1;
+                        self.bindFrom(sender, s_fd, w_fd, i_fd, iw_fd) catch {
                             _ = linux.close(s_fd);
                             _ = linux.close(w_fd);
                             if (i_fd >= 0) _ = linux.close(i_fd);
+                            if (iw_fd >= 0) _ = linux.close(iw_fd);
                             continue;
                         };
                         _ = segel.attachPaneWithInput(self.id, self.wl_surface_id, self.slab_fd, self.wake_fd, self.input_fd);

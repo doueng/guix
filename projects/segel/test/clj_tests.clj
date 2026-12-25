@@ -5,12 +5,14 @@
   declarative Kaj tab groups, key chord parser, Dusk UI ranking, SQLite FTS5
   clipboard/keylog, and hyprctl JSON compatibility."
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [clojure.walk :as walk]
             [segel.clipboard :as clip]
             [segel.compat :as compat]
             [segel.keys :as keys]
@@ -408,6 +410,161 @@
                 [1600 1000])]
       (is (= 2 (count (:children tree))))
       (is (= ["a" "s"] (map :text (:children (second (:children tree)))))))))
+
+(deftest clicks-reach-what-was-drawn-test
+  ;; Every target is drawn with its own band and number as its text, so the text
+  ;; under a click id says what that click must resolve to.
+  (let [seed (or (some-> (System/getenv "SEGEL_PROPS_SEED") parse-long) (System/currentTimeMillis))
+        reached (atom #{})
+        mark (fn [band n] (str "<" (name band) "/" n ">"))
+        ;; A rail button shows its tab's icon, or one letter that can't hold a mark.
+        icon-mark (fn [node] (when-let [icon (:icon node)] (mark :chrome-tab (dec icon))))
+        marks (fn marks [node]
+                (concat (for [[_ band n] (re-seq #"<([a-z-]+)/(\d+)>" (str (:text node) (icon-mark node)))] [(keyword band) (parse-long n)])
+                        (mapcat marks (:children node))))
+        gen-id (gen/one-of [(gen/choose 0 40) (gen/choose 0 9999)
+                            (gen/elements [9998 9999 10000 10001 19999 20000 65535 2147483647 4294967295])])
+        gen-ids (fn [n] (gen/fmap (comp vec distinct) (gen/vector gen-id 0 n)))
+        some-of (fn [g] (gen/frequency [[1 (gen/return [])] [3 g]]))
+        gen-ui (gen/let [panes (some-of (gen-ids 6))
+                         notifs (some-of (gen-ids 5))
+                         windows (some-of (gen-ids 5))
+                         hint-on (some-of (gen/vector gen/boolean 0 6))
+                         tokens? gen/boolean
+                         choices (gen/elements [0 1 8 40])
+                         selected (gen/choose 0 39)
+                         hud-keys (gen/choose 0 5)
+                         rail (gen/choose 0 12)]
+                 (gen/return
+                  {:tab-bars (if (seq panes) [{:x 0 :y 0 :w 1600 :h 24 :members panes :active (first panes)}] [])
+                   :windows (into {} (for [p panes] [p {:title (mark :pane p)}]))
+                   :chrome-rails [{:x 9 :y 40 :w 40 :h 900 :win-id 1}]
+                   :chrome-tabs {:tabs (mapv (fn [i] {:id (+ 500 i) :title "t" :icon (inc i)}) (range rail))}
+                   :notifications (mapv (fn [n] {:id n :summary (mark :notification n) :body "" :urgency 1}) notifs)
+                   :launcher (when (pos? choices)
+                               {:query "" :selected (min selected (dec choices))
+                                :matches (mapv (fn [i] {:label (mark :choice i)}) (range choices))})
+                   :hud {:title "t" :sections [] :keys (mapv (fn [i] ["k" (mark :hud-key i)]) (range hud-keys))}
+                   :winhints (if tokens?
+                               {:style :token :typed "<"
+                                :targets (first (reduce (fn [[out i] on?]
+                                                          [(conj out {:label (if on? (mark :hint i) "zz") :x 10 :y 20 :w 90 :h 16})
+                                                           (if on? (inc i) i)])
+                                                        [[] 0] hint-on))}
+                               {:typed "" :targets (mapv (fn [w] {:id w :label (mark :window w) :x 10 :y 20 :w 90 :h 90}) windows)})}))
+        p (prop/for-all [state gen-ui]
+            (let [tree (ui/build-ui-tree state [1600 1000])
+                  clickable (filter :click-id (tree-seq map? :children tree))
+                  drawn (set (concat (marks tree)
+                                     (when (= :token (get-in state [:winhints :style]))
+                                       (mapcat #(marks {:text (apply str (map :text (:children %)))}) (:children tree)))))
+                  text-of (fn text-of [node] (apply str (:text node) (icon-mark node) (map text-of (:children node))))
+                  meant (map #(vec (marks {:text (text-of %)})) clickable)
+                  fits (set (filter #(< (second %) 10000) drawn))]
+              (swap! reached into (map first fits))
+              (when (not= fits drawn) (swap! reached conj :too-big))
+              (and (= meant (map #(vec (keep identity [(ui/click-target (:click-id %))])) clickable))
+                   (= (count clickable) (count (set (map :click-id clickable))) (count fits))
+                   (= fits (set (mapcat identity meant))))))
+        r (tc/quick-check 300 p :seed seed)]
+    (is (:pass? r) (pr-str (-> (select-keys r [:seed :shrunk :result]) (update :shrunk :smallest))))
+    (is (= #{:pane :notification :choice :window :hint :hud-key :chrome-tab :too-big} @reached) (str "seed " seed))
+    (is (every? nil? (map ui/click-target [0 1 4 9999 80000 4294967295])) "ids outside every band, the greeter's among them, name no target")))
+
+(def reconcile-wm (atom nil))
+(def reconcile-spec (atom nil))
+
+(defn- run-kaj-form
+  "What segel does with the bytes Kaj sends for a case: [spec reply], with the
+  live state and the reconcile call swapped for this file's own atoms."
+  [st {:keys [tabs active raise? fov]}]
+  (let [line (str/join " " (concat [(if raise? 1 0) fov active]
+                                   (mapcat (fn [{:keys [pane bound? pair pair-bound?]}]
+                                             [pane (if bound? 1 0) pair (if pair-bound? 1 0) (if (pos? pair) 200 0)])
+                                           tabs)))
+        {:keys [exit out err]} (p/sh {:in (str line "\n")} (System/getenv "KAJ_RECONCILE_FORM"))
+        _ (when-not (zero? exit) (throw (ex-info "reconcile_form failed" {:line line :err err})))
+        form (walk/postwalk #(get '{segel.main/wm clj-tests/reconcile-wm} % %) (read-string out))
+        form (walk/postwalk #(if (and (seq? %) (= 'segel.main/reconcile-kaj-auto! (first %)))
+                               (list 'reset! 'clj-tests/reconcile-spec (second %))
+                               %)
+                            form)]
+    (reset! reconcile-wm st)
+    (reset! reconcile-spec nil)
+    (let [reply (eval form)]
+      [@reconcile-spec reply])))
+
+(deftest kaj-tabs-reconcile-by-identity-test
+  (let [seed (or (some-> (System/getenv "SEGEL_PROPS_SEED") parse-long) (System/currentTimeMillis))
+        reached (atom #{})
+        reach! (fn [k v] (when v (swap! reached conj k)) true)
+        tag #(str "kaj-pane-" %)
+        often (gen/frequency [[4 (gen/return true)] [1 (gen/return false)]])
+        gen-case (gen/let [n (gen/choose 1 5)
+                           panes (gen/shuffle (range 1 13))
+                           flags (gen/vector (gen/hash-map :bound? often :paired? gen/boolean :pair-bound? often) n)
+                           active (gen/choose 0 (dec n))
+                           tab-of-fov (gen/choose 0 (dec n))
+                           fov-kind (gen/elements [:none :none :tab :pair])
+                           raise? gen/boolean
+                           ;; Windows in the order they mapped: a pane may have none yet, or two.
+                           mapped (gen/vector (gen/elements panes) 0 24)
+                           shown (gen/choose 0 9)
+                           cur-kind (gen/elements [:none :any :pair :pair])
+                           any-window (gen/choose 0 30)]
+                   (let [tabs (vec (map-indexed (fn [i {:keys [bound? paired? pair-bound?]}]
+                                                  {:pane (nth panes i) :bound? bound?
+                                                   :pair (if paired? (nth panes (+ 6 i)) 0) :pair-bound? pair-bound?})
+                                                flags))
+                         {:keys [pane pair]} (tabs tab-of-fov)
+                         ids (zipmap mapped (rest (range)))
+                         pair-window (some (fn [{:keys [pane bound? pair pair-bound?]}]
+                                             (when (and bound? pair-bound? (ids pane)) (ids pair)))
+                                           tabs)
+                         cur (case cur-kind :none nil :any any-window :pair (or pair-window any-window))]
+                     (gen/return {:tabs tabs :active active :raise? raise? :mapped mapped :shown shown :cur cur
+                                  :fov (case fov-kind :none 0 :tab pane :pair pair)})))
+        p (prop/for-all [{:keys [tabs active raise? fov mapped shown cur] :as c} gen-case]
+            (let [windows (map-indexed (fn [i pane] [(inc i) pane]) mapped)
+                  win (into {} (map (fn [[id pane]] [pane id])) windows)
+                  st (reduce (fn [s [id pane]] (state/map-window s {:id id :class "kaj" :title "k" :tag (tag pane)}))
+                             (state/map-window (state/initial-state) {:id 100 :class "other" :title "o"})
+                             windows)
+                  owned (filter :bound? tabs)
+                  ids (vec (keep (comp win :pane) owned))
+                  pairs (for [{:keys [pane pair pair-bound?]} owned :when (and pair-bound? (pos? pair))] [(win pane) (win pair)])
+                  owner (into (zipmap ids ids) (for [[o w] pairs :when (and o w)] [w o]))
+                  st (if (seq ids)
+                       (state/reconcile-kaj-tabs st {:workspace 1 :tabs ids :active (nth ids (mod shown (count ids)))
+                                                     :focus (nth ids (mod shown (count ids))) :raise? true})
+                       st)
+                  st (if cur (state/focus-window st (if (contains? (:windows st) cur) cur 100)) st)
+                  focused (:focused st)
+                  want (when (:bound? (tabs active)) (win (:pane (tabs active))))
+                  [spec reply] (run-kaj-form st c)
+                  [flipped _] (run-kaj-form st (assoc c :tabs (vec (rseq tabs)) :active (- (count tabs) 1 active)))
+                  tab-shown #(@#'state/shown-kaj-tab % 1)
+                  after (when spec (state/reconcile-kaj-tabs st (assoc spec :workspace 1 :ours? (or raise? (contains? owner focused)))))]
+              (reach! :active-unbound (and spec (not (:bound? (tabs active)))))
+              (reach! :active-unmapped (and spec (:bound? (tabs active)) (nil? want)))
+              (reach! :kept-shown (and spec (nil? (:active spec)) (not= (first ids) (tab-shown st))))
+              (reach! :two-windows-one-tag (some (fn [{:keys [pane]}] (< 1 (count (filter #{pane} mapped)))) owned))
+              (reach! :pair-focused (and spec (contains? owner focused) (not= focused (owner focused))))
+              (reach! :fov (and spec (pos? fov) (owner (win fov))))
+              (reach! :none-mapped (nil? spec))
+              (and (= (boolean (seq ids)) (some? spec))
+                   (= reply (if (and (every? (comp win :pane) owned) (every? second pairs)) :settled :unmapped))
+                   (or (nil? spec)
+                       (and (= ids (:tabs spec))
+                            (= (into {} (for [{:keys [pane]} owned :when (win pane)] [(win pane) (str "t" pane)])) (:labels spec))
+                            (= (select-keys spec [:active :focus :tiled :below]) (select-keys flipped [:active :focus :tiled :below]))
+                            (= (set ids) (set (:tabs flipped)))
+                            (contains? (set [want (owner focused) (owner (win fov))]) (:active spec))
+                            (or (not raise?) (pos? fov) (nil? want) (= want (:active spec)))
+                            (or (some? (:active spec)) (= (tab-shown st) (tab-shown after))))))))
+        r (tc/quick-check 300 p :seed seed)]
+    (is (:pass? r) (pr-str (-> (select-keys r [:seed :shrunk :result]) (update :shrunk :smallest))))
+    (is (= #{:active-unbound :active-unmapped :kept-shown :two-windows-one-tag :pair-focused :fov :none-mapped} @reached) (str "seed " seed))))
 
 (deftest sqlite-fts5-clipboard-and-keylog-test
   (let [dir (fs/create-temp-dir {:prefix "segel-test-db-"})

@@ -390,6 +390,8 @@ pub const Daemon = struct {
         };
         reload.setCloexec(state_fd, false);
         reload.setFdsCloexec(self.listen_fd, self.lock_fd, &self.panes, false);
+        // The build that takes over may be one that never signals, so the promise ends here.
+        for (&self.panes) |*p| p.setInputWakes(false);
 
         self.copy.cancel();
         for (&self.phone_subs) |*sub| {
@@ -432,7 +434,10 @@ pub const Daemon = struct {
     fn reloadFallback(self: *Daemon) void {
         reload.setFdsCloexec(self.listen_fd, self.lock_fd, &self.panes, true);
         self.life = lifecycle.reload_fallback(self.life);
-        for (&self.panes) |*p| p.wl_surface_id = 0;
+        for (&self.panes) |*p| {
+            p.wl_surface_id = 0;
+            p.setInputWakes(true);
+        }
         if (self.life.wl == .connecting) _ = self.connectDesktop();
         self.segel = self.desktop.open_segel();
         self.attachAllPanes();

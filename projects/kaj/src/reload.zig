@@ -207,7 +207,19 @@ pub const ReloadPaneRecord = extern struct {
     app_id_buf: [ctl_args.class_max]u8 = @splat(0),
     app_id_len: u32 = 0,
     standalone: u8 = 0,
+    /// The pane's input_wake_fd, or 0 for none: see inputWakeFd.
     _pad2: [3]u8 = @splat(0),
+
+    /// A field of its own would change ABI, and Kaj then refuses to reload onto the build, so
+    /// every shell would have to restart. A build that does not know these bytes writes 0.
+    pub fn inputWakeFd(self: *const ReloadPaneRecord) i32 {
+        const fd = std.mem.readInt(u24, &self._pad2, .little);
+        return if (fd == 0) -1 else fd;
+    }
+
+    pub fn setInputWakeFd(self: *ReloadPaneRecord, fd: i32) void {
+        std.mem.writeInt(u24, &self._pad2, std.math.cast(u24, fd) orelse 0, .little);
+    }
 };
 
 pub const ReloadResult = struct {
@@ -265,6 +277,7 @@ pub fn setFdsCloexec(listen_fd: i32, lock_fd: i32, panes: []const vt_pane.Pane, 
         setCloexec(p.slab_fd, enable);
         setCloexec(p.wake_fd, enable);
         setCloexec(p.input_fd, enable);
+        setCloexec(p.input_wake_fd, enable);
         setCloexec(p.vt_slab_fd, enable);
         setCloexec(p.vt_wake_fd, enable);
         setCloexec(p.exit_fd, enable);
@@ -323,7 +336,7 @@ pub fn serializeToMemfd(
         const sb_n = p.sbCount();
         const val_len: usize = if (p.last_value_edn) |v| v.len else 0;
 
-        const rec: ReloadPaneRecord = .{
+        var rec: ReloadPaneRecord = .{
             .id = p.id,
             .mode = @intFromEnum(p.mode),
             .agent_status = @intFromEnum(p.agent_status),
@@ -378,6 +391,7 @@ pub fn serializeToMemfd(
             .app_id_len = @intCast(p.app_id_len),
             .standalone = @intFromBool(p.standalone),
         };
+        rec.setInputWakeFd(p.input_wake_fd);
         try writeAllFd(fd, std.mem.asBytes(&rec));
 
         if (p.cells.len > 0) try writeAllFd(fd, std.mem.sliceAsBytes(p.cells));
@@ -448,6 +462,7 @@ pub fn deserializeFromFd(
             .slab_fd = rec.slab_fd,
             .wake_fd = rec.wake_fd,
             .input_fd = rec.input_fd,
+            .input_wake_fd = rec.inputWakeFd(),
             .vt_slab_fd = rec.vt_slab_fd,
             .vt_wake_fd = rec.vt_wake_fd,
             .cols = rec.cols,
@@ -558,6 +573,7 @@ pub fn deserializeFromFd(
                 p.slab_rw = null;
                 if (p.input_fd >= 0) p.input_ring = sgtg2.mmapInputRing(p.input_fd, true) catch null;
                 p.pushNativePlacement();
+                p.setInputWakes(true);
             } else {
                 p.slab_rw = p.vt_slab_rw;
                 p.slab_ro = p.vt_slab_rw;

@@ -3707,7 +3707,7 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     try std.testing.expectEqual(@as(u32, 0), d.refocus_pane);
 }
 
-const ShownReach = enum { cells, spans, spans_only_frame, scrolled, clipped_span, fixed_span, combining_in_span, wide_in_span, broken_span, bound_without_frame, blank_frame, owner_native, pair_native, back_to_vt, child_hung_up, child_killed, killed_unreaped, killed_before_read, old_child_gone, killed_after_reload };
+const ShownReach = enum { cells, spans, spans_only_frame, scrolled, clipped_span, fixed_span, combining_in_span, wide_in_span, broken_span, bound_without_frame, blank_frame, owner_native, pair_native, back_to_vt, child_hung_up, child_killed, killed_unreaped, killed_before_read, old_child_gone, killed_after_reload, input_woke, input_woke_after_reload, input_without_wake_fd };
 
 const Shown = struct {
     text: std.ArrayListUnmanaged(u8) = .empty,
@@ -3729,6 +3729,8 @@ const TestChild = struct {
     ctrl: i32 = -1,
     pid: i32 = -1,
     slab: ?*sgtg2.Sgtg2Slab = null,
+    ring: ?*sgtg2.InputRing = null,
+    input_wake_fd: i32 = -1,
     writer: sgtg2.SlabWriter = undefined,
     bound: bool = false,
     reloaded: bool = false,
@@ -3740,7 +3742,7 @@ const TestChild = struct {
         p.native_ctrl_fd = sv[0];
         c.ctrl = sv[1];
     }
-    fn spawnBinder(c: *TestChild, slab_fd: i32, wake_fd: i32) !i32 {
+    fn spawnBinder(c: *TestChild, fds: []const i32) !i32 {
         const linux = std.os.linux;
         var sent: [2]i32 = undefined;
         if (linux.errno(linux.pipe2(&sent, .{ .CLOEXEC = true })) != .SUCCESS) return error.PipeFailed;
@@ -3752,7 +3754,7 @@ const TestChild = struct {
         }
         if (rc == 0) {
             _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
-            sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.native_bind) }, &.{}, &.{ slab_fd, wake_fd }) catch linux.exit_group(1);
+            sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.native_bind) }, &.{}, fds) catch linux.exit_group(1);
             _ = linux.close_range(0, sent[1] - 1, .{ .UNSHARE = false, .CLOEXEC = false });
             _ = linux.close_range(sent[1] + 1, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = false });
             _ = linux.write(sent[1], "s", 1);
@@ -3777,17 +3779,23 @@ const TestChild = struct {
         if (c.pid > 0) endProcess(c.pid, true);
         c.pid = -1;
     }
-    fn bind(c: *TestChild) !i32 {
+    /// `n_fds` cuts the list short because an older Tern sends two or three fds.
+    fn bind(c: *TestChild, n_fds: usize) !i32 {
         const linux = std.os.linux;
         const slab_fd = try sgtg2.createSealedMemfd("test-shown", @sizeOf(sgtg2.Sgtg2Slab));
         defer _ = linux.close(slab_fd);
         const wake_fd = try sgtg2.createWakeEventfd();
         defer _ = linux.close(wake_fd);
+        const input_fd = try sgtg2.createSealedMemfd("test-shown-in", @sizeOf(sgtg2.InputRing));
+        defer _ = linux.close(input_fd);
         c.dropSlab();
         c.slab = try sgtg2.mmapSlabReadWrite(slab_fd);
+        c.ring = try sgtg2.mmapInputRing(input_fd, true);
+        c.ring.?.* = .{};
+        c.input_wake_fd = try sgtg2.createWakeEventfd();
         c.writer = sgtg2.SlabWriter.init(c.slab.?, 1);
         const old = c.pid;
-        c.pid = try c.spawnBinder(slab_fd, wake_fd);
+        c.pid = try c.spawnBinder((&[_]i32{ slab_fd, wake_fd, input_fd, c.input_wake_fd })[0..n_fds]);
         c.bound = true;
         c.reloaded = false;
         c.native.clear();
@@ -3798,13 +3806,24 @@ const TestChild = struct {
         defer _ = std.os.linux.close(slab_fd);
         const wake_fd = try sgtg2.createWakeEventfd();
         defer _ = std.os.linux.close(wake_fd);
-        const pid = try c.spawnBinder(slab_fd, wake_fd);
+        const pid = try c.spawnBinder(&.{ slab_fd, wake_fd });
         endProcess(pid, false);
         return pid;
     }
     fn dropSlab(c: *TestChild) void {
         if (c.slab) |s| sgtg2.munmapSlab(s);
         c.slab = null;
+        if (c.ring) |r| sgtg2.munmapInputRing(r);
+        c.ring = null;
+        if (c.input_wake_fd >= 0) _ = std.os.linux.close(c.input_wake_fd);
+        c.input_wake_fd = -1;
+    }
+    /// What a child that sleeps on the wake fd sees: how many events came, and whether it woke.
+    fn takeInput(c: *TestChild) struct { events: usize, woke: bool } {
+        const woke = sgtg2.drainWake(c.input_wake_fd) > 0;
+        var n: usize = 0;
+        while (c.ring.?.pop()) |_| n += 1;
+        return .{ .events = n, .woke = woke };
     }
     fn deinit(c: *TestChild, gpa: std.mem.Allocator) void {
         c.endBinder();
@@ -3995,7 +4014,7 @@ fn reloadPanes(gpa: std.mem.Allocator, d: *kaj_main.Daemon) !void {
         if (!p.used) continue;
         n.phys_w = p.phys_w;
         n.phys_h = p.phys_h;
-        inline for (.{ "pty_master_fd", "native_ctrl_fd", "slab_fd", "wake_fd", "input_fd", "vt_slab_fd", "vt_wake_fd" }) |f| @field(p, f) = -1;
+        inline for (.{ "pty_master_fd", "native_ctrl_fd", "slab_fd", "wake_fd", "input_fd", "input_wake_fd", "vt_slab_fd", "vt_wake_fd" }) |f| @field(p, f) = -1;
         p.deinit(gpa);
         p.* = n.*;
     }
@@ -4024,7 +4043,8 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
     d.panes[1].pair_owner_id = ids[0];
     _ = tabs.strip_open(&d.strip, ids[0], 0);
 
-    const Op = enum { terminal, bind, frame, detach, hang_up, kill, bind_and_die, reload };
+    const Op = enum { terminal, bind, frame, input, detach, hang_up, kill, bind_and_die, reload };
+    var sent_fds = [2]usize{ 0, 0 };
     var weights: [std.enums.values(Op).len]u8 = undefined;
     for (&weights) |*w| w.* = rnd.uintAtMost(u8, 3);
     weights[@intFromEnum(Op.bind)] += 1;
@@ -4038,7 +4058,8 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
         switch (@as(Op, @enumFromInt(rnd.weightedIndex(u8, &weights)))) {
             .terminal => try c.feedTerminal(gpa, p, rnd),
             .bind => {
-                const old = try c.bind();
+                sent_fds[i] = rnd.intRangeAtMost(usize, 2, 4);
+                const old = try c.bind(sent_fds[i]);
                 const old_ends_first = rnd.boolean();
                 if (old > 0 and old_ends_first) TestChild.endProcess(old, true);
                 _ = p.handleNativeControl(gpa, &d.segel, "", 0);
@@ -4052,6 +4073,20 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
             .frame => if (c.bound) {
                 try c.drawFrame(gpa, p, rnd, reach);
                 reach.set(if (i == 0) .owner_native else .pair_native, true);
+            },
+            .input => if (c.bound) {
+                _ = c.takeInput();
+                switch (rnd.uintLessThan(u8, 4)) {
+                    0 => p.pushNativeScroll(rnd.intRangeAtMost(i32, 1, 9), 0, 0),
+                    1 => _ = p.pushNativePointer(.press, 0, 0, 1),
+                    2 => _ = p.pushNativeCopy(),
+                    else => p.pushNativePlacement(),
+                }
+                const got = c.takeInput();
+                try std.testing.expectEqual(@as(usize, if (sent_fds[i] >= 3) 1 else 0), got.events);
+                try std.testing.expectEqual(sent_fds[i] == 4, got.woke);
+                if (sent_fds[i] == 4) reach.set(if (c.reloaded) .input_woke_after_reload else .input_woke, true);
+                if (sent_fds[i] == 3) reach.set(.input_without_wake_fd, true);
             },
             .detach => {
                 try sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.detach_surface) }, &.{}, &.{});
@@ -4090,6 +4125,9 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
                 try reloadPanes(gpa, d);
                 for (&kids) |*kid| kid.reloaded = kid.bound;
             },
+        }
+        for (&kids, sent_fds) |*kid, n_fds| {
+            if (kid.bound) try std.testing.expectEqual(n_fds == 4, kid.ring.?.wakesConsumer());
         }
         for (ids, &kids) |id, *kid| {
             const want = if (kid.bound) &kid.native else &kid.vt;
@@ -4215,7 +4253,7 @@ fn checkHandBack(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(
 
     const native = rnd.boolean();
     if (native) {
-        _ = try child.bind();
+        _ = try child.bind(4);
         const slot = child.writer.beginFrame();
         slot.meta.flags = sgtg2.FLAG_READY;
         slot.meta.cols = 40;
