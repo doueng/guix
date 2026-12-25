@@ -22,7 +22,8 @@ whatever the user has focused.
 One-shot runs (`-- CMD`) also isolate in a rootless Linux user+PID+mount namespace
 (`unshare`) with a private XDG_RUNTIME_DIR so tests cannot see or signal the user's
 processes and every child process and socket is reaped atomically on exit (--no-unshare
-opts out).
+opts out). Use --no-unshare for flatpak apps such as Chrome: the portal resolves the
+caller by host PID, which a private PID namespace hides ('Could not find requesting pid'), so no window opens.
 Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 
 (defn die [& msg] (binding [*out* *err*] (println (apply str msg))) (System/exit 2))
