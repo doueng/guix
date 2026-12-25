@@ -63,7 +63,7 @@
         (if (file-exists? r2-cfg)
             ;; bazel-remote ignores every CLI flag when --config_file is given,
             ;; so merge the non-secret keys and the R2 secrets into one 0600 file.
-            (let ((merged (string-append #$%bazel-cache-dir "/.config.yaml"))
+            (let ((merged (string-append (dirname r2-cfg) "/.config.yaml"))
                   (gib #$%bazel-cache-r2-local-gib))
               (umask #o077)
               (call-with-output-file merged
