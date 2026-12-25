@@ -48,8 +48,14 @@
   "A flock(1) process that holds LOCK until its stdin closes, returned once
   /proc/locks shows the lock held."
   [lock]
-  (let [proc (p/process {:err :string} "flock" lock "cat")]
-    (patiently #(:holder (heavy/queue-now lock)))
+  (let [proc (p/process {:err :string} "flock" lock "cat")
+        ;; Two minutes, like exit-of: a slow flock start on a loaded machine
+        ;; must not leave the lane free for the command under test.
+        deadline (+ (System/currentTimeMillis) 120000)]
+    (while (and (not (:holder (heavy/queue-now lock))) (< (System/currentTimeMillis) deadline))
+      (Thread/sleep 20)) ; test-hygiene: ok, polls /proc/locks until flock holds
+    (when-not (:holder (heavy/queue-now lock))
+      (throw (ex-info "flock never took the lock" {:lock lock})))
     proc))
 
 (defn- release! [proc]
