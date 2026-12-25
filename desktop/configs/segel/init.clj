@@ -397,6 +397,11 @@
       :shortcut "wifi"
       :source "app"
       :on-select #(defaults/spawn! (executable "wifi"))}
+     {:label "Bluetooth: connect a device"
+      :keys "bluetooth"
+      :shortcut "bluetooth"
+      :source "app"
+      :on-select #(defaults/spawn! (executable "bluetooth"))}
      {:label "Open oilfm"
       :keys "oilfm"
       :shortcut "oilfm"

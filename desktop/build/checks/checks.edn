@@ -281,6 +281,12 @@
   {:name "wifi popup"
    :paths ["desktop/bin/wifi" "desktop/build/wifi/popup-e2e.bb" "desktop/lib/{nested_segel,picker,segel_ipc,wifi}.clj" "desktop/configs/segel/init.clj"]
    :slow ["snabb desktop/build/wifi/popup-e2e.bb"]}
+  {:name "bluetooth"
+   :paths ["desktop/bin/bluetooth" "desktop/lib/bluetooth.clj" "desktop/build/bluetooth/test.bb"]
+   :checks ["snabb desktop/build/bluetooth/test.bb"]}
+  {:name "bluetooth popup"
+   :paths ["desktop/bin/bluetooth" "desktop/build/bluetooth/popup-e2e.bb" "desktop/lib/{nested_segel,picker,segel_ipc,bluetooth}.clj" "desktop/configs/segel/init.clj"]
+   :slow ["snabb desktop/build/bluetooth/popup-e2e.bb"]}
   {:name "wifi vm"
    :paths ["desktop/bin/wifi" "desktop/lib/wifi.clj" "desktop/build/wifi/{vm.scm,vm-aps.bb,vm-client.bb,vm-test.bb}"]
    :slow ["snabb desktop/build/wifi/vm-test.bb"]}

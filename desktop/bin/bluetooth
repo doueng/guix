@@ -1,0 +1,127 @@
+#!/usr/bin/env snabb
+(ns bluetooth-popup
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(def bin-dir (str (fs/parent (fs/real-path *file*))))
+(classpath/add-classpath (str (fs/path bin-dir "../lib")))
+(require '[bluetooth] '[picker])
+
+(def bluetoothctl-bin
+  (or (some-> (fs/which "bluetoothctl") str) "/run/current-system/profile/bin/bluetoothctl"))
+
+(defn- stop! [proc]
+  (p/destroy-tree proc)
+  (deref proc 2000 nil))
+
+(defn bluetoothctl
+  "{:ok? :out} of one command. Without bluetoothd it waits for ever, hence MS.
+  Its own --timeout would make every command last that long."
+  [ms & args]
+  (let [proc (apply p/process {:in "" :out :string :err :string} bluetoothctl-bin args)
+        {:keys [exit out err]} (deref proc ms nil)]
+    (when-not exit (stop! proc))
+    {:ok? (= 0 exit) :out (str out err)}))
+
+(def query (partial bluetoothctl 3000))
+(def command (partial bluetoothctl 60000))
+
+(defn tell! [title body]
+  (println (str title (when-not (str/blank? body) (str ": " body))))
+  (try (p/sh (str bin-dir "/notify-replace") "bluetooth" "-a" "Bluetooth" title body)
+       (catch Exception _ nil)))
+
+(defn snapshot []
+  (let [controller (bluetooth/parse-controller (:out (query "show")))]
+    (assoc controller :devices
+           (when (:powered? controller)
+             (mapv #(bluetooth/parse-info % (:out (query "info" (:mac %))))
+                   (bluetooth/parse-devices (:out (query "devices"))))))))
+
+(defn attempt!
+  "Run STEPS, each the arguments of one command, until one fails; whether none did."
+  [{:keys [doing done failed]} steps]
+  (when doing (tell! doing ""))
+  (let [{:keys [ok? out]} (reduce (fn [_ step] (let [r (apply command step)] (if (:ok? r) r (reduced r)))) nil steps)]
+    (if ok? (tell! done "") (tell! failed (bluetooth/failure out)))
+    ok?))
+
+(defn act! [action {:keys [mac name]}]
+  (case action
+    :connect (attempt! {:doing (str "Connecting to " name "…") :done (str "Connected to " name)
+                        :failed (str "Could not connect to " name)}
+                       [["connect" mac]])
+    ;; Trusted, it may reconnect by itself.
+    :pair (attempt! {:doing (str "Pairing with " name "…") :done (str "Connected to " name)
+                     :failed (str "Could not pair and connect to " name)}
+                    [["pair" mac] ["trust" mac] ["connect" mac]])
+    :disconnect (attempt! {:done (str "Disconnected from " name) :failed (str "Could not disconnect from " name)}
+                          [["disconnect" mac]])
+    :remove (attempt! {:done (str "Forgot " name) :failed (str "Could not forget " name)}
+                      [["remove" mac]])))
+
+(defn power! [state]
+  (attempt! {:done (str "Bluetooth is " state) :failed (str "Could not turn Bluetooth " state)}
+            [["power" state]]))
+
+(defn discover!
+  "Scan until the process is stopped: BlueZ ends a scan when its client goes."
+  []
+  (p/process {:in "" :out :discard :err :discard :shutdown p/destroy-tree} bluetoothctl-bin "scan" "on"))
+
+(defn popup! []
+  (loop []
+    (let [id (str "bluetooth-" (random-uuid))
+          shown (snapshot)
+          by-mac (fn [{:keys [devices]}] (into {} (map (juxt :mac identity)) devices))
+          seen (atom (by-mac shown))
+          open? (atom true)
+          scan (when (:powered? shown) (discover!))
+          refresher (when scan
+                      (future
+                        (try
+                          (while (and @open? (not (Thread/interrupted)))
+                            (let [fresh (snapshot)]
+                              (when @open?
+                                (swap! seen merge (by-mac fresh))
+                                (picker/update! id (bluetooth/rows fresh))))
+                            (when @open?
+                              (Thread/sleep 1000)))
+                          (catch InterruptedException _ nil))))
+          [action arg] (try
+                         (picker/pick! "Bluetooth" (bluetooth/rows shown) {:id id :glass true})
+                         (finally
+                           (reset! open? false)
+                           (when refresher (future-cancel refresher))
+                           (when scan (stop! scan))))
+          device (get @seen arg)]
+      (case action
+        nil nil
+        :device (act! (bluetooth/action device) device)
+        :remove (act! :remove device)
+        :power (when (and (power! arg) (= "on" arg))
+                 (recur))))))
+
+(defn named [s]
+  (or (bluetooth/find-device (:devices (snapshot)) s)
+      (do (println "bluetooth: no device" s "(a new one must be in the popup's list first)")
+          (System/exit 1))))
+
+(defn exit! [ok?]
+  (shutdown-agents)
+  (System/exit (if ok? 0 1)))
+
+(let [[cmd arg :as args] *command-line-args*]
+  (cond
+    (empty? args) (popup!)
+    (= ["list"] args) (run! prn (bluetooth/sort-devices (:devices (snapshot))))
+    (and (= "connect" cmd) (= 2 (count args)))
+    (let [{:keys [connected?] :as device} (named arg)]
+      (exit! (or connected? (act! (bluetooth/action device) device))))
+    (and (= "disconnect" cmd) (= 2 (count args))) (exit! (act! :disconnect (named arg)))
+    (contains? #{["power" "on"] ["power" "off"]} args) (exit! (power! arg))
+    :else (do (println "usage: bluetooth | bluetooth list | bluetooth connect NAME|MAC | bluetooth disconnect NAME|MAC | bluetooth power on|off")
+              (System/exit 2))))
+(shutdown-agents)

@@ -61,13 +61,6 @@
   (rebuild "home" "system"))
 
 (package
-  (name "bluetui")
-  (version "0.8.3")
-  (hash "14czgzx8kw9rybs2fgvm7l06h6g14j0c5l7p45pwr9cjymkg5c2i")
-  (check (github-release (repo "pythops/bluetui") (prefix "v")))
-  (rebuild "home"))
-
-(package
   (name "bombadil")
   (version "0.9.0")
   (hash "19wbpnzm3800akvkw5qb582n1548vbbfd1xhfdil6wnh1nv06clf")

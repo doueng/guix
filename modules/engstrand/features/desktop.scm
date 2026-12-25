@@ -4,7 +4,6 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
   #:use-module (engstrand packages ane-d)
-  #:use-module (engstrand packages bluetui)
   #:use-module (engstrand packages eko)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages fonts)
@@ -22,8 +21,7 @@
   #:export (feature-familiar-desktop))
 
 (define %desktop-home-packages
-  (append (list bluetui
-                eko
+  (append (list eko
                 ane-d)
           (map specification->package
                '("imv"
