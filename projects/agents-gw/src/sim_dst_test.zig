@@ -22,6 +22,7 @@ const Reach = struct {
     early_data: u64 = 0,
     welcome_repeated: u64 = 0,
     copies_refused: u64 = 0,
+    forgeries_refused: u64 = 0,
     retransmits: u64 = 0,
     fragments: u64 = 0,
     compressed_frames: u64 = 0,
@@ -106,6 +107,21 @@ const Sim = struct {
     next_hello: u64 = 0,
 
     const evil: peer.Addr = addr(999);
+    const forged_seq = 0xFFFF_FFFF;
+
+    /// A HELLO naming the phone's public key, newer than any it signed.
+    fn forge(s: *Sim) !void {
+        var forger = s.client;
+        forger.keys = try peer.Ed25519.KeyPair.generateDeterministic(@splat(9));
+        var buf: [amp.max_packet]u8 = undefined;
+        forger.ts_ms = s.wall() + 50;
+        forger.hello_due = true;
+        forger.next_seq = forged_seq - 1;
+        const bytes = (try forger.poll(s.now, &buf)).?;
+        bytes[12..16].* = @splat(0xFF);
+        bytes[amp.header_len..][0..32].* = s.client.keys.public_key.toBytes();
+        try s.enqueue(true, evil, true, bytes, s.cfg.latency);
+    }
 
     fn addr(n: u16) peer.Addr {
         var a: peer.Addr = .{ .len = 16 };
@@ -298,7 +314,9 @@ const Sim = struct {
         if (d.copy) {
             try std.testing.expectEqual(conn_before, p.session.conn_id);
             try std.testing.expectEqual(addr_before, p.addr);
-            s.reach.copies_refused += 1;
+            if (pkt.payload == .hello and pkt.seq == forged_seq) {
+                s.reach.forgeries_refused += 1;
+            } else s.reach.copies_refused += 1;
             return;
         }
         if (addr_before) |a| if (!a.eql(p.addr.?) and conn_before == p.session.conn_id) {
@@ -504,11 +522,16 @@ const Sim = struct {
         try s.peersWatch();
         for (0..s.cfg.steps) |_| {
             try s.act();
+            if (s.chance(s.cfg.copy)) try s.forge();
             try s.advance(s.now + s.random().uintAtMost(u64, 120 * ms));
         }
         // The network heals: everything promised arrives, and soon.
         s.cfg.drop = 0;
         const healed = s.now;
+        errdefer std.debug.print("gen {d}/{d} pushes {d}/{d} uploads {d}/{d} keys {d}/{d} connected {} window {any}\n", .{
+            s.client.gen,     s.gen,        s.pushes_seen,    s.pushed, s.uploads_seen,
+            s.uploaded,       s.client.applied, s.key,        s.client.connected, s.peers[0].screen.window,
+        });
         while (!s.settled()) {
             if (s.now - healed > 30_000 * ms) return error.TestNeverSettled;
             try s.advance(s.now + 100 * ms);

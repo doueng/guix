@@ -33,6 +33,9 @@ pub const Screen = struct {
     /// The last frame built, applied_seq included, and its next chunk to send.
     frame: std.ArrayList(u8) = .empty,
     frame_gen: u64 = 0,
+    /// frag_gen on the wire: new for every build, as the phone joins chunks of
+    /// equal frag_gen and one generation can be built twice (delta, then keyframe).
+    frame_id: u64,
     next_chunk: usize = 0,
     chunks: usize = 0,
     /// Set after a loss: that frame's ACK says nothing about the round trip.
@@ -122,6 +125,11 @@ pub const Screen = struct {
         row.* = .{ .gen = gen, .bytes = copy };
     }
 
+    /// The phone sends a key again when its confirmation was lost.
+    pub fn onInput(s: *Screen, seq: u32) void {
+        if (seq <= s.applied) s.applied_sent = 0;
+    }
+
     pub fn acked(s: *Screen, now: u64, gen: u64) ?u64 {
         const newest = gen == s.window.newer and s.window.in_flight > 0;
         if (!core.term_acked(&s.window, gen)) return null;
@@ -173,7 +181,7 @@ pub const Screen = struct {
         if (s.chunks == 1) return .{ .term_delta = .{ .applied = s.applied, .frame = s.frame.items[4..] } };
         const from = i * amp.max_frag;
         return .{ .term_delta_frag = .{
-            .gen = s.frame_gen,
+            .gen = s.frame_id,
             .idx = @intCast(i),
             .total = @intCast(s.chunks),
             .chunk = s.frame.items[from..@min(from + amp.max_frag, s.frame.items.len)],
@@ -220,6 +228,7 @@ pub const Screen = struct {
             return false;
         }
         s.frame_gen = s.head.gen;
+        s.frame_id += 1;
         return true;
     }
 };

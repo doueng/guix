@@ -99,7 +99,8 @@ pub const Peer = struct {
             .key = key,
             .session = .{ .last_ts = boot_ms },
             .link = .{ .gpa = gpa },
-            .screen = .{ .gpa = gpa },
+            // Microseconds outrun frames, so the count grows across restarts too.
+            .screen = .{ .gpa = gpa, .frame_id = boot_ms * 1000 },
         };
     }
 
@@ -145,7 +146,10 @@ pub const Peer = struct {
         p.hear(now);
         switch (pkt.payload) {
             .ping => |us| p.pong = us,
-            .term_input => |i| return .{ .input = i },
+            .term_input => |i| {
+                if (p.screen.pane == i.pane) p.screen.onInput(i.seq);
+                return .{ .input = i };
+            },
             .term_sub => |s| return .{ .sub = .{ .pane = s.pane, .keyframe = s.keyframe } },
             .term_ack => |a| if (p.screen.pane == a.pane) {
                 if (p.screen.acked(now, a.gen)) |us| p.link.rtt.sample(us);
