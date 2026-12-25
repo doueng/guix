@@ -139,7 +139,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 
   <rect x="135" y="172" width="330" height="40" rx="4" fill="#fff1e5" stroke="#66605c" stroke-width="1.2"/>
   <text x="300" y="190" text-anchor="middle" font-size="12" font-weight="600">Shared Cache: guix-builder.tailbf68ad.ts.net:9090</text>
-  <text x="300" y="205" text-anchor="middle" font-size="11" fill="#66605c">bazel-remote (15 GB LRU, tailscale0 only) + local disk_cache</text>
+  <text x="300" y="205" text-anchor="middle" font-size="11" fill="#66605c">bazel-remote (6 GiB LRU, tailscale0 only) + local disk_cache</text>
 
   <line x1="180" y1="150" x2="180" y2="170" stroke="#66605c" stroke-width="1.2"/>
   <line x1="420" y1="150" x2="420" y2="170" stroke="#66605c" stroke-width="1.2"/>
@@ -201,7 +201,7 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 <p>Instead of rebuilding Z3, Quint, Apalache, Babashka, Mesa, or Wayland protocols inside Bzlmod, a tiny repository rule reads a checked-in <code>guix-tools.lock.json</code> mapping tool names to immutable <code>/gnu/store/&lt;hash&gt;-...</code> paths. Because <code>guix-builder</code> builds the exact same Guix system/home derivations, tool paths and cache keys match bit-for-bit across machines.</p>
 
 <h3>Shared Cache on <code>guix-builder.tailbf68ad.ts.net:9090</code> (Decision 3)</h3>
-<p><code>modules/engstrand/system/bazel-cache.scm</code> runs <code>bazel-remote</code> as an unprivileged Shepherd service (user <code>bazel-cache</code>, storage <code>/var/cache/bazel-remote</code>, <code>--max_size=6</code>&nbsp;GiB LRU, <code>--http_address=0.0.0.0:9090</code>, <code>--grpc_address=0.0.0.0:9092</code>), admitted solely on <code>tailscale0</code> in <code>modules/engstrand/builder/nftables.conf</code>:<span class=sn></span><span class=sidenote><code>guix-builder</code> (Hetzner <code>cax21</code>) has 75&nbsp;GB disk (42&nbsp;GB used) and 20&nbsp;TB/month traffic. The 6&nbsp;GiB cap leaves room for the 25&nbsp;GB a prebuild needs, which <code>guix gc</code> cannot reclaim from this cache.</span></p>
+<p><code>modules/engstrand/system/bazel-cache.scm</code> runs <code>bazel-remote</code> as an unprivileged Shepherd service (user <code>bazel-cache</code>, storage <code>/var/cache/bazel-remote</code>, <code>--max_size=6</code>&nbsp;GiB LRU, <code>--http_address=0.0.0.0:9090</code>, <code>--grpc_address=0.0.0.0:9092</code>), admitted solely on <code>tailscale0</code> in <code>modules/engstrand/builder/nftables.conf</code>:<span class=sn></span><span class=sidenote><code>guix-builder</code> (Hetzner <code>cax21</code>) has 75&nbsp;GB disk (48&nbsp;GB used on 25 December 2026) and 20&nbsp;TB/month traffic. The 6&nbsp;GiB cap leaves 27&nbsp;GB free, just over the 25&nbsp;GB a prebuild needs, which <code>guix gc</code> cannot reclaim from this cache. A warm LRU is always nearly full, so <code>builder-ci cache</code> warns only when it evicts entries used within the last 24 hours.</span></p>
 <pre><code># .bazelrc (laptop + every varv Worker .jj-workspace)
 build --disk_cache=~/.cache/bazel-cas
 build --remote_cache=grpc://guix-builder.tailbf68ad.ts.net:9092

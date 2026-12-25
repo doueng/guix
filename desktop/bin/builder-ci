@@ -30,7 +30,7 @@
 
 (def home (System/getProperty "user.home"))
 (def default-builder-state "/var/lib/prebuild")
-(def cache-status-url (str "http://" builder/host ":9090/status"))
+(def cache-url (str "http://" builder/host ":9090"))
 
 (defn- die [& msg]
   (binding [*out* *err*] (apply println msg))
@@ -139,11 +139,17 @@
     (System/exit exit)))
 
 (defn- cmd-cache []
-  (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string}
-                                        "curl" "-fsS" "--max-time" "5" cache-status-url)]
-    (if (zero? exit)
-      (println (ci/format-cache-status (json/parse-string out true)))
-      (die (str "bazel-remote unreachable at " cache-status-url ": " (str/trim err))))))
+  (let [fetch (fn [path] (p/shell {:continue true :out :string :err :string}
+                                  "curl" "-fsS" "--max-time" "5" (str cache-url path)))
+        {:keys [exit out err]} (fetch "/status")]
+    (when-not (zero? exit)
+      (die (str "bazel-remote unreachable at " cache-url "/status: " (str/trim err))))
+    (println (ci/format-cache-status (json/parse-string out true)))
+    (let [{:keys [exit out err]} (fetch "/metrics")]
+      ;; A server without the metrics flag answers 404, which curl -f reports as 22.
+      (println (if (#{0 22} exit)
+                 (ci/format-cache-verdict (ci/parse-cache-metrics out))
+                 (str "lru: unknown, could not read " cache-url "/metrics: " (str/trim err)))))))
 
 ;;; ---- Builder-side commands ----
 

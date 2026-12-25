@@ -84,6 +84,34 @@
     (is (str/includes? s "420 items"))
     (is (str/includes? s "3.0x zstd"))))
 
+;; What bazel-remote 2.6.4 serves at /metrics, cut to the series around the ones read.
+(defn metrics-text [{:keys [evicted idle hits misses]}]
+  (str "# TYPE bazel_remote_disk_cache_evicted_bytes_total counter\n"
+       "bazel_remote_disk_cache_evicted_bytes_total " evicted "\n"
+       "bazel_remote_disk_cache_longest_item_idle_time_seconds " idle "\n"
+       "bazel_remote_disk_cache_size_bytes 1.0201088e+09\n"
+       "bazel_remote_incoming_requests_total{kind=\"ac\",method=\"get\",status=\"hit\"} " hits "\n"
+       "bazel_remote_incoming_requests_total{kind=\"ac\",method=\"get\",status=\"miss\"} " misses "\n"
+       "bazel_remote_incoming_requests_total{kind=\"cas\",method=\"get\",status=\"hit\"} 7777\n"))
+
+;; A table of what the cache server can answer.
+(deftest cache-verdict-reads-the-servers-metrics
+  (doseq [[verdict shown text]
+          [[:unknown "no eviction metrics" nil]
+           [:unknown "no eviction metrics" ""]
+           [:unknown "no eviction metrics" "Endpoint metrics are not enabled on this server.\n"]
+           [:no-evictions "no action cache lookups" (metrics-text {:evicted "0" :idle "0" :hits "0" :misses "0"})]
+           [:no-evictions "hits 0% of 9" (metrics-text {:evicted "0" :idle "60.5" :hits "0" :misses "9"})]
+           [:thrashing "evicted 6.00 GB" (metrics-text {:evicted "6.442450944e+09" :idle "3600.25" :hits "1" :misses "3"})]
+           [:thrashing "hits 25% of 4" (metrics-text {:evicted "1" :idle "86399.9" :hits "1" :misses "3"})]
+           [:healthy "idle 24.0 h" (metrics-text {:evicted "1" :idle "86400" :hits "1" :misses "3"})]
+           [:healthy "hits 75% of 1600000" (metrics-text {:evicted "6e+10" :idle "2.592e+05" :hits "1.2e+06" :misses "400000"})]]]
+    (let [metrics (ci/parse-cache-metrics text)
+          line (ci/format-cache-verdict metrics)]
+      (is (= verdict (ci/cache-verdict metrics)) (pr-str text))
+      (is (str/includes? line shown))
+      (is (= (= :thrashing verdict) (str/starts-with? line "WARNING")) line))))
+
 (def stand-in-bazel
   "Records what a Bazel run sees, then leaves the litter that broke later runs: a
   fixed-name cache and a directory without write permission."

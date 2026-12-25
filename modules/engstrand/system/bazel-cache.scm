@@ -18,7 +18,20 @@
 ;; with --remote_local_fallback so every .jj-workspace shares one warm cache.
 (define %bazel-cache-http-port 9090)
 (define %bazel-cache-grpc-port 9092)
-;; A prebuild needs 25 GB free on this 75 GB disk, and guix gc cannot reclaim the cache for it.
+;; The cap stays at 6 GiB because the disk has no room for more.  A prebuild
+;; refuses to start under 25 GB free, and guix gc cannot reclaim the cache for it.
+;; Measured 2026-12-25, in GB (1e9):
+;;
+;;   75.7  usable (79.8 less ext4's 4.1 root reserve)
+;;  -21.0  /gnu/store: all live, so gc frees nothing (old generations hold 1.4)
+;;   -9.5  guix publish nars, kept for as long as their store items live
+;;   -8.5  /var/lib/prebuild
+;;   -3.0  homes, logs and the rest
+;;   -6.4  this cache at its cap
+;;  =27.3  free: 2.3 above the floor, which one day's /tmp litter already uses up
+;;
+;; 10 GiB would leave 23.0 and 12 GiB 20.8, so raise it only after freeing that much
+;; elsewhere, and only when `builder-ci cache` says that the LRU is thrashing.
 (define %bazel-cache-max-size-gib 6)
 (define %bazel-cache-dir "/var/cache/bazel-remote")
 
@@ -60,6 +73,8 @@
                     "--storage_mode" "zstd"
                     "--http_address" #$(format #f "0.0.0.0:~a" %bazel-cache-http-port)
                     "--grpc_address" #$(format #f "0.0.0.0:~a" %bazel-cache-grpc-port)
+                    ;; Only these counters tell a full LRU from a thrashing one.
+                    "--enable_endpoint_metrics"
                     "--access_log_level" "none")
               #:user "bazel-cache"
               #:group "bazel-cache"

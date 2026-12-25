@@ -10,6 +10,9 @@
 (def stuck-hours 4)
 (def cache-stale-hours 3)
 (def min-free-gb 5)
+;; The nightly run is the longest gap between scheduled readers of the cache, so an
+;; entry evicted sooner than this is gone before the run that would reuse it.
+(def min-cache-idle-hours 24)
 
 (defn status-cache-path
   "Local cache of guix-builder's last Tier 2 CI status, written by
@@ -165,6 +168,51 @@
         ratio (if (pos? curr) (/ (double uncomp) curr) 1.0)]
     (str (format "bazel-remote: %s / %s (%.1f%%), %d items, uncompressed %s (%.1fx zstd)"
                  (mb curr) (gb max-b) pct (long (or (:NumFiles m) 0)) (mb uncomp) ratio))))
+
+(defn parse-cache-metrics
+  "The LRU facts in bazel-remote's /metrics TEXT, or nil when the server does not
+  export them. Counters start at zero when the server starts."
+  [text]
+  (let [value (fn [series]
+                (some-> (re-find (re-pattern (str "(?m)^" (java.util.regex.Pattern/quote series) " (\\S+)$")) (str text))
+                        second parse-double))
+        ac (fn [status] (or (value (str "bazel_remote_incoming_requests_total{kind=\"ac\",method=\"get\",status=\"" status "\"}")) 0.0))
+        evicted (value "bazel_remote_disk_cache_evicted_bytes_total")
+        idle (value "bazel_remote_disk_cache_longest_item_idle_time_seconds")]
+    (when (and evicted idle)
+      {:evicted-bytes evicted :oldest-idle-s idle :ac-hits (ac "hit") :ac-misses (ac "miss")})))
+
+(defn cache-verdict
+  "How the LRU is doing, from parse-cache-metrics. A warm LRU is always nearly
+  full, so fullness says nothing: it thrashes when it evicts entries that were
+  used within min-cache-idle-hours. File times can miss recent uses (relatime,
+  existence checks), so :oldest-idle-s may be too long but never too short, and
+  thrashing may be reported late. Evictions count from the server's start, not today."
+  [{:keys [evicted-bytes oldest-idle-s] :as metrics}]
+  (cond
+    (nil? metrics) :unknown
+    (zero? evicted-bytes) :no-evictions
+    (< oldest-idle-s (* 3600 min-cache-idle-hours)) :thrashing
+    :else :healthy))
+
+(defn format-cache-verdict
+  "One line on evictions, retention and Action Cache hits, starting with WARNING
+  only when the cache thrashes."
+  [{:keys [evicted-bytes oldest-idle-s ac-hits ac-misses] :as metrics}]
+  (let [verdict (cache-verdict metrics)
+        gb (fn [] (format "%.2f GB" (/ evicted-bytes 1024.0 1024.0 1024.0)))
+        idle (fn [] (format "%.1f h" (/ oldest-idle-s 3600.0)))
+        lookups (+ (or ac-hits 0) (or ac-misses 0))
+        hits (if (pos? lookups)
+               (format "; action cache hits %.0f%% of %d" (* 100.0 (/ ac-hits lookups)) (long lookups))
+               "; no action cache lookups yet")]
+    (case verdict
+      :unknown "lru: unknown, the server exports no eviction metrics (they need --enable_endpoint_metrics, so deploy the builder)"
+      :no-evictions (str "lru: ok, nothing evicted since the server started" hits)
+      :healthy (str "lru: ok, evicted " (gb) " since the server started, oldest entry idle " (idle) hits)
+      :thrashing (str "WARNING lru: thrashing, evicted " (gb) " since the server started and the oldest entry was used only "
+                      (idle) " ago (want " min-cache-idle-hours " h)" hits
+                      "; see the disk budget in modules/engstrand/system/bazel-cache.scm before raising the cap"))))
 
 (defn parse-args
   "Parse CLI flags for builder-ci subcommands."
