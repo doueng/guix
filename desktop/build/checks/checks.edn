@@ -211,6 +211,10 @@
            "desktop/bin/{mux-terminal,mux-tab}" "desktop/lib/mux.clj" "desktop/lib/nested_segel.clj"]
    :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages kaj) kaj)'"]}
+  {:name "agents-gw"
+   :paths ["modules/engstrand/{packages,features}/agents-gw.scm"]
+   :checks ["make lint"]
+   :slow ["guix build -L modules -e '(@ (engstrand packages agents-gw) agents-gw)'"]}
   {:name "alt+w closes the window"
    :paths ["desktop/build/kaj/close{-window-e2e.bb,_window_scenario.clj}" "desktop/configs/segel/init.clj"
            "modules/engstrand/packages/{kaj,segel}.scm"]

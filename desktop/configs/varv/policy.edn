@@ -29,6 +29,10 @@
                               :about "moonshine-mini, local Moonshine speech recognition on ONNX Runtime: the eko-compatible CLI, the bench against eko, and the Colab tuning notebook"}
             "ane-d" {:repo "~/guix" :subdir "projects/ane-d" :check "desktop/bin/bazel-runner test --config=fast //projects/ane-d/..." :merge-check "desktop/bin/monorepo-check"
                      :about "ane-d, the Apple Neural Engine daemon in Zig and Malm: ANE2 protocol, slab streaming, priority scheduler and thermal governor"}
+            "agents-gw" {:repo "~/guix" :subdir "projects/agents-gw" :check "desktop/bin/bazel-runner test --config=fast //projects/agents-gw/..." :merge-check "desktop/bin/monorepo-check"
+                         :about "agents-gw, the laptop's gateway for the Agents iPhone app in Zig and Malm: the AMP/1 UDP server, the Kaj bridge and the snabb helper for varv, utkik, jj and docs"}
+            "agents-ios" {:repo "~/guix" :subdir "projects/agents-ios" :check "desktop/bin/bazel-runner test --config=fast //projects/agents-ios/..." :merge-check "desktop/bin/monorepo-check"
+                          :about "agents-ios, the Agents iPhone app in Swift: AMP/1 client, Metal terminal, varv inbox, jj, docs and Face ID approvals, built on Linux with xtool"}
             "malm" {:repo "~/guix" :subdir "projects/malm" :check "desktop/bin/bazel-runner test --config=fast //projects/malm/..." :merge-check "desktop/bin/monorepo-check"
                     :about "malm, the Z3-verified state machine compiler to Zig and C"}
             "second-brain" {:repo "~/guix" :subdir "projects/second-brain" :check "desktop/bin/bazel-runner test --config=fast //projects/second-brain/..." :merge-check "desktop/bin/monorepo-check"
