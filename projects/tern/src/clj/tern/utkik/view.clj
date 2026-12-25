@@ -471,21 +471,57 @@
 
 (defn sh-quote [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
-(defn- tab-slot
-  "The 1-based slot of the Kaj tab in TABS (kaj ctl status's :tabs) whose
+(defn agy-tab?
+  "Whether Kaj tab T runs Antigravity CLI (bare `agy`, `agy <id>`, or its
+  window title `Antigravity CLI · ...`)."
+  [t]
+  (let [title (str (:title t))]
+    (or (= "agy" title)
+        (str/starts-with? title "agy ")
+        (str/includes? title "Antigravity CLI"))))
+
+(defn agy-screen-state
+  "What an agy pane's visible screen text (`kaj ctl read`) shows:
+  :agent-view-search, :agent-view-chat, :agent-view-list, :chat, or :other."
+  [screen]
+  (let [s (str screen)]
+    (cond
+      (str/includes? s "◆ Agent View")
+      (cond
+        (or (str/includes? s "Search:") (str/includes? s "esc clear")) :agent-view-search
+        (str/includes? s "alt+[ list") :agent-view-chat
+        :else :agent-view-list)
+
+      (or (str/includes? s "? for shortcuts")
+          (str/includes? s "esc to cancel")
+          (str/includes? s "Antigravity CLI"))
+      :chat
+
+      :else :other)))
+
+(defn- tab-match
+  "1-based [slot tab] of the Kaj tab in TABS (kaj ctl status's :tabs) whose
   id (or paired pane) is PANE, else whose title holds NEEDLE."
   [tabs pane needle]
   (let [ix (map-indexed vector tabs)]
     (or (when-not (str/blank? (str pane))
-          (some (fn [[i t]] (when (some #(= (str pane) (str %)) [(:id t) (:pair_id t)]) (inc i))) ix))
+          (some (fn [[i t]] (when (some #(= (str pane) (str %)) [(:id t) (:pair_id t)]) [(inc i) t])) ix))
         (when-not (str/blank? (str needle))
-          (some (fn [[i t]] (when (str/includes? (str (:title t)) (str needle)) (inc i))) ix)))))
+          (some (fn [[i t]] (when (str/includes? (str (:title t)) (str needle)) [(inc i) t])) ix)))))
+
+(defn- agy-tab-match
+  "1-based [slot tab] of the first Kaj tab running agy, else nil."
+  [tabs]
+  (some (fn [[i t]] (when (agy-tab? t) [(inc i) t])) (map-indexed vector tabs)))
 
 (defn jump-action
   "What opening a thread does with its JUMP: [:varv thread] (its Worker in
-  tern.mod.varv, when VARV?), [:kaj-select slot] (a live Kaj tab), [:kaj-new
-  cwd command] (a new Kaj tab), [:url url] or [:message text]. TABS is kaj
-  ctl status's :tabs; EXT is the thread's external id."
+  tern.mod.varv, when VARV?), [:kaj-select slot] (a live Kaj tab),
+  [:kaj-agy slot pane conversation] (select an agy Kaj tab and switch it to
+  CONVERSATION in Agent View), [:kaj-agy-new cwd conversation] (open a new
+  agy Kaj tab on CONVERSATION in Agent View), [:kaj-new cwd command],
+  [:url url] or [:message text]. TABS is kaj ctl status's :tabs; EXT is the
+  thread's external id."
   [jump {:keys [tabs varv? ext]}]
   (let [kind (kw (:kind jump))]
     (case kind
@@ -495,15 +531,26 @@
 
       :agy
       (let [conv (str (or (:conversation jump) (:conversation-id jump) (:id jump) ext))
-            short (subs conv 0 (min 8 (count conv)))]
-        ;; :kaj-pane is the pane utkik-agy-hook saw the agy in, so it names
-        ;; a bare agy too, whose tab title has no conversation id.
-        (if-let [slot (or (tab-slot tabs (:kaj-pane jump) nil) (tab-slot tabs (:pane jump) short))]
+            short (subs conv 0 (min 8 (count conv)))
+            pane-hit (or (tab-match tabs (:kaj-pane jump) nil) (tab-match tabs (:pane jump) nil))
+            title-hit (tab-match tabs nil short)
+            agy-hit (agy-tab-match tabs)
+            [slot tab] (or (when (and pane-hit (agy-tab? (second pane-hit))) pane-hit)
+                           title-hit
+                           agy-hit
+                           pane-hit)]
+        (cond
+          (and slot (agy-tab? tab) (not (str/blank? conv)))
+          [:kaj-agy slot (:id tab) conv]
+
+          slot
           [:kaj-select slot]
-          [:kaj-new (:cwd jump) (str "agy --conversation " (sh-quote conv))]))
+
+          :else
+          [:kaj-agy-new (:cwd jump) conv]))
 
       :kaj-pane
-      (if-let [slot (tab-slot tabs (:pane jump) nil)]
+      (if-let [[slot _] (tab-match tabs (:pane jump) nil)]
         [:kaj-select slot]
         [:message (str "Kaj pane " (:pane jump) " is gone")])
 

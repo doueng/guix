@@ -445,19 +445,40 @@
 ;; RET's plan for a jump (a pure data table of utkik's :jump kinds).
 
 (deftest jump-plans
-  (let [tabs [{:id 7 :title "agy af1f477c"} {:id 9 :title "zsh"}]]
+  (let [tabs [{:id 7 :title "agy af1f477c"} {:id 9 :title "zsh"}]
+        no-agy [{:id 1 :title "skal"} {:id 2 :title "utkik"}]
+        av-tabs [{:id 1 :title "skal"} {:id 6 :title "Antigravity CLI · Old Chat"} {:id 9 :title "zsh"}]]
     (is (= [:varv "T5"] (v/jump-action {:kind :varv-thread :thread "T5"} {:varv? true})))
     (is (= :message (first (v/jump-action {:kind :varv-thread :thread "T5"} {:varv? false}))))
-    (is (= [:kaj-select 1] (v/jump-action {:kind :agy :conversation "af1f477c-71e2"} {:tabs tabs})))
-    (is (= [:kaj-select 2] (v/jump-action {:kind :agy :pane 9 :conversation "zz"} {:tabs tabs})))
-    (is (= [:kaj-new "/w" "agy --conversation 'b0x'"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs tabs})))
+    (is (= [:kaj-agy 1 7 "af1f477c-71e2"] (v/jump-action {:kind :agy :conversation "af1f477c-71e2"} {:tabs tabs})))
+    ;; Any existing agy tab is reused and switched to the requested conversation.
+    (is (= [:kaj-agy 1 7 "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs tabs})))
+    (is (= [:kaj-agy 2 6 "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs av-tabs})))
+    ;; When no agy tab exists, open a new agy tab in Agent View.
+    (is (= [:kaj-agy-new "/w" "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs no-agy})))
     (is (= [:url "https://x"] (v/jump-action {:kind :url :url "https://x"} {})))
     (is (= :message (first (v/jump-action nil {}))))
-    ;; the hook's pane wins over a title match, also as a pair's lower pane;
-    ;; a pane Kaj no longer has falls back to the title
-    (is (= [:kaj-select 2] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "af1f477c"} {:tabs tabs})))
-    (is (= [:kaj-select 1] (v/jump-action {:kind :agy :kaj-pane "8" :conversation "zz"} {:tabs (assoc-in tabs [0 :pair_id] 8)})))
-    (is (= [:kaj-select 1] (v/jump-action {:kind :agy :kaj-pane "4" :conversation "af1f477c"} {:tabs tabs})))))
+    ;; A matching agy pane wins; a non-agy :kaj-pane falls back to a live agy tab
+    ;; when one exists, or :kaj-select when no agy tab exists (never typing into zsh).
+    (is (= [:kaj-agy 1 7 "af1f477c"] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "af1f477c"} {:tabs tabs})))
+    (is (= [:kaj-select 2] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "zz"} {:tabs [{:id 1 :title "skal"} {:id 9 :title "zsh"}]})))
+    (is (= [:kaj-agy 1 7 "zz"] (v/jump-action {:kind :agy :kaj-pane "8" :conversation "zz"} {:tabs (assoc-in tabs [0 :pair_id] 8)})))
+    (is (= [:kaj-agy 1 7 "af1f477c"] (v/jump-action {:kind :agy :kaj-pane "4" :conversation "af1f477c"} {:tabs tabs})))
+    (is (= [:kaj-agy 2 6 "zz"] (v/jump-action {:kind :agy :kaj-pane "6" :conversation "zz"} {:tabs av-tabs})))))
+
+(deftest agy-tab-and-screen-classification
+  (is (v/agy-tab? {:title "agy"}))
+  (is (v/agy-tab? {:title "agy af1f477c"}))
+  (is (v/agy-tab? {:title "Antigravity CLI · Bazel"}))
+  (is (v/agy-tab? {:title "⚑ 2 · Antigravity CLI · Bazel"}))
+  (is (not (v/agy-tab? {:title "skal"})))
+  (is (not (v/agy-tab? {:title "agym"})))
+  (is (= :agent-view-list (v/agy-screen-state " ◆ Agent View  · ● server\n ? all keys · alt+] chat")))
+  (is (= :agent-view-chat (v/agy-screen-state " ◆ Agent View  · ● server\n ? all keys · alt+[ list")))
+  (is (= :agent-view-search (v/agy-screen-state " ◆ Agent View  · ● server\n Search: Type to search…\n ↑/↓ move · esc clear")))
+  (is (= :chat (v/agy-screen-state "? for shortcuts   Gemini Neon · high")))
+  (is (= :chat (v/agy-screen-state "esc to cancel   auto · Gemini Neon · high")))
+  (is (= :other (v/agy-screen-state "λ guix\n"))))
 
 ;; The agy tag and where a new agy thread starts.
 

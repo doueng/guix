@@ -804,14 +804,80 @@
 
 (defn- b64 [s] (.encodeToString (java.util.Base64/getEncoder) (.getBytes (str s) "UTF-8")))
 
-(defn- run-action! [[verb a b]]
+(def ^:private agy-alt-left "\u001b[91;3u")
+(def ^:private agy-alt-right "\u001b[93;3u")
+
+(defn- kaj-input! [pane s]
+  (kaj "input" (str pane) (b64 s)))
+
+(defn- kaj-read [pane]
+  (try (kaj "read" (str pane)) (catch Throwable _ "")))
+
+(defn- wait-agy-state [pane wanted timeout-ms]
+  (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
+    (loop []
+      (let [st (v/agy-screen-state (kaj-read pane))]
+        (cond
+          (contains? wanted st) st
+          (>= (System/currentTimeMillis) deadline) st
+          :else (do (Thread/sleep 40) (recur)))))))
+
+(defn- kaj-agy-open-agent-view!
+  "Bring an agy pane into Agent View split layout with the conversation list
+  on the left and the chat pane focused on the right."
+  [pane]
+  (let [st (v/agy-screen-state (kaj-read pane))
+        st (if (= :chat st)
+             (do (kaj-input! pane agy-alt-left)
+                 (wait-agy-state pane #{:agent-view-list :agent-view-chat} 2000))
+             st)]
+    (when (= :agent-view-list st)
+      (kaj-input! pane agy-alt-right))))
+
+(defn- kaj-agy-switch!
+  "Select Kaj tab SLOT and switch its running agy in PANE to CONVERSATION,
+  leaving Agent View open on the left and the conversation focused on the right."
+  [slot pane conv]
+  (kaj "tab.select" (str slot))
+  (when (re-matches #"[A-Za-z0-9_-]{1,64}" (str conv))
+    (let [st0 (v/agy-screen-state (kaj-read pane))]
+      (when (not= :other st0)
+        (let [st1 (if (#{:chat :agent-view-chat} st0)
+                    (do (kaj-input! pane agy-alt-left)
+                        (wait-agy-state pane #{:agent-view-list :agent-view-search} 1500))
+                    st0)
+              st2 (if (= :agent-view-search st1)
+                    (do (kaj-input! pane "\u001b")
+                        (wait-agy-state pane #{:agent-view-list} 1000))
+                    st1)]
+          (when (= :agent-view-list st2)
+            (kaj-input! pane "/")
+            (when (= :agent-view-search (wait-agy-state pane #{:agent-view-search} 1000))
+              (kaj-input! pane (str "/resume " conv "\r"))
+              (when (= :chat (wait-agy-state pane #{:chat} 2500))
+                (kaj-agy-open-agent-view! pane)))))))))
+
+(defn- kaj-agy-new!
+  "Open a new Kaj tab in CWD running `agy --conversation CONV` and open
+  Agent View on the left once agy is ready."
+  [cwd conv]
+  (let [out (str/trim (kaj "tab.new"))
+        pane (or (some->> out (re-find #"\d+")) (throw (ex-info "kaj tab.new gave no pane" {})))
+        cmd (str "agy --conversation " (v/sh-quote conv))]
+    (kaj-input! pane (str (when-not (str/blank? (str cwd)) (str "cd " (v/sh-quote cwd) " && ")) cmd "\r"))
+    (when (= :chat (wait-agy-state pane #{:chat :agent-view-list :agent-view-chat} 8000))
+      (kaj-agy-open-agent-view! pane))))
+
+(defn- run-action! [[verb a b c]]
   (case verb
     :varv ((resolve 'tern.mod.varv/open-worker!) a)
     :url (async! #(t/sh (System/getenv "HOME") "xdg-open" a))
     :kaj-select (async! #(kaj "tab.select" (str a)))
+    :kaj-agy (async! #(kaj-agy-switch! a b c))
+    :kaj-agy-new (async! #(kaj-agy-new! a b))
     :kaj-new (async! #(let [out (str/trim (kaj "tab.new"))
                             pane (or (some->> out (re-find #"\d+")) (throw (ex-info "kaj tab.new gave no pane" {})))]
-                        (kaj "input" pane (b64 (str (when-not (str/blank? (str a)) (str "cd " (v/sh-quote a) " && ")) b "\r")))))
+                        (kaj-input! pane (str (when-not (str/blank? (str a)) (str "cd " (v/sh-quote a) " && ")) b "\r"))))
     :message (t/message a)))
 
 (defn open-thread!
