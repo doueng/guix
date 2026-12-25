@@ -1,11 +1,4 @@
 (ns tern.mod.tree
-  "SPC e: the project as a tree at the screen's left edge, as Doom's
-  treemacs, that you edit as oil.nvim: rename by changing a line, create
-  by adding one (a name ending in / is a directory, a/b/c makes the
-  parents), delete by deleting one, move by cutting and pasting it under
-  another directory. :w (or SPC f s) shows the operations and applies them
-  when you agree; deletes go to the Trash; SPC m u undoes the last apply.
-  tern.tree.plan turns the edit into operations, tern.tree.fs runs them."
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.tree.plan :as plan]
@@ -16,8 +9,6 @@
 (def buf-name "*tree*")
 (def width 30)
 
-;; {:root "/abs" :open #{paths} :hidden? bool :entries [...] :main window
-;;  :journals [journal ...]}; :entries is the tree as last drawn from disk.
 (defonce state (atom {:open #{""} :hidden? false :journals []}))
 
 (defn- root-name [] (.getName (java.io.File. (str (:root @state)))))
@@ -27,8 +18,6 @@
 (defn- tree-window [] (when-let [h (handle)] (some #(when (= h (:buffer %)) (:index %)) (tern.core/windows))))
 
 (defn- in-window
-  "f run with window i current; the current window after is the one
-  before, unless f closed it."
   [i f]
   (let [before (tern.core/window)]
     (tern.core/select-window! i :raw)
@@ -50,25 +39,17 @@
 (defn- cur-line [] (first (tern.core/line-col)))
 
 (defn- ids
-  "For each line of the tree buffer (current), the index of the entry it
-  is, or nil for a new line."
   []
   (let [ls (buffer-lines)]
     (plan/identify (plan/render (root-name) (:entries @state)) (mapv :dir? (:entries @state)) ls (mapv plan/parse-line ls))))
 
 (defn- entry-here
-  "The entry on the cursor's line of the tree buffer (current), or nil."
   []
   (when-let [i (get (ids) (cur-line))] ((:entries @state) i)))
 
 (defn- utf8-len [s] (count (.getBytes ^String s "UTF-8")))
 
 (defn paints
-  "set-paints! entries for the tree of root drawn from es: each line's
-  name (not its indent or the / after a directory) in the colour GNU ls
-  shows it in. Lines of one text that ls colours differently (run.sh in
-  two folders, one executable) carry their line number, as the text
-  alone cannot tell them apart."
   [root root-name es]
   (let [tbl (ls/table)
         ps (vec (map-indexed
@@ -86,8 +67,6 @@
            (cond-> [line col end c bold?] (mixed line) (conj i))))))
 
 (defn- draw!
-  "The tree buffer (current) drawn again from the disk, the cursor on
-  path (else where it was); no undo back past it."
   ([] (draw! (:path (entry-here))))
   ([path]
    (let [{:keys [root open hidden?]} @state
@@ -99,10 +78,7 @@
        (tern.core/reset-undo! h)
        (goto-line! (or (some-> path line-of-path) (min l (dec (count es)))))))))
 
-;; Showing it.
-
 (defn- show-tree!
-  "The tree buffer in the current window, drawn."
   []
   (tern.core/scratch! buf-name "")
   (t/line-numbers! :off :local)
@@ -112,7 +88,6 @@
 (declare reveal!)
 
 (defn- open-tree!
-  "A window at the left edge on the tree of root, the cursor on path."
   [root path]
   (when (not= root (:root @state))
     (swap! state assoc :root root :open #{""} :journals []))
@@ -126,8 +101,6 @@
     (when (and p (str/starts-with? p (str root "/"))) (subs p (inc (count root))))))
 
 (defn reveal!
-  "In the tree buffer (current): path's directories opened, unless edits
-  are waiting, and the cursor on its line."
   [path]
   (let [anc (take-while #(not= "" %) (rest (iterate plan/parent-path path)))]
     (when (and (not (dirty?)) (not-every? (:open @state) anc))
@@ -136,7 +109,6 @@
     (when-let [l (and (not (dirty?)) (line-of-path path))] (goto-line! l))))
 
 (defn- follow!
-  "The tree, when shown, follows the file in the current window."
   []
   (when-let [i (tree-window)]
     (when (not= i (tern.core/window))
@@ -154,10 +126,7 @@
 (defcommand file-tree-close "Close the file tree's window." []
   (when-let [i (tree-window)] (in-window i #(t/ex! "close"))))
 
-;; Moving about.
-
 (defn- main-window
-  "The window a file opens in: the last one beside the tree, else a new one."
   []
   (let [tw (tree-window)
         others (remove #(= tw (:index %)) (tern.core/windows))]
@@ -168,7 +137,6 @@
   (let [abs (str (:root @state) "/" path)]
     (if-let [w (main-window)]
       (do (tern.core/select-window! w) (tern.core/open! abs))
-      ;; The tree alone: the file takes its window and the tree comes back beside it.
       (do (tern.core/open! abs)
           (let [fw (tern.core/window)]
             (tern.core/split-left-edge! width)
@@ -178,12 +146,10 @@
     (swap! state assoc :main (tern.core/window))))
 
 (defn- dir-line-here?
-  "Whether the cursor's line names a directory."
   []
   (:dir? (plan/parse-line (or (tern.core/line-text (cur-line)) ""))))
 
 (defn- subtree-end
-  "The line after line l's subtree in the tree buffer."
   [ls l]
   (let [ind (:indent (plan/parse-line (ls l)))]
     (or (first (filter #(let [p (plan/parse-line (ls %))] (and p (<= (:indent p) ind))) (range (inc l) (count ls))))
@@ -195,9 +161,6 @@
     (and (empty? (:errors a)) (= (set (:ops a)) (set (:ops b))))))
 
 (defn- set-open!
-  "Directory e open (or shut): drawn again when nothing waits; with edits
-  waiting, its lines go in (or out) as an edit, only when that changes
-  nothing a save would do."
   [e open?]
   (let [path (:path e)]
     (if-not (dirty?)
@@ -268,11 +231,7 @@
         (draw!)
         (t/message (if (:hidden? @state) "hidden files shown" "hidden files hidden")))))
 
-;; Saving: the plan, its confirmation, the disk.
-
 (defn- confirm
-  "Shows the plan's ops and waits: true to apply. With a delete only y
-  applies; RET does too when nothing is deleted."
   [ops]
   (let [root (:root @state)
         dels (filter #(= :delete (:op %)) ops)
@@ -306,7 +265,6 @@
   (tern.core/popup! nil [] nil false))
 
 (defn- touched
-  "The open buffers with a file the ops move or delete: [buffer new-path-or-nil]."
   [ops]
   (let [root (str (:root @state))]
     (for [b (tern.core/buffers)
@@ -318,7 +276,6 @@
       [b (when (:to op) (str root "/" (:to op) (subs p (count from))))])))
 
 (defn- follow-buffers!
-  "Buffers on moved files show them at their new paths; on deleted ones close."
   [moved]
   (doseq [[b new] moved]
     (let [wins (filter #(= (:handle b) (:buffer %)) (tern.core/windows))]
@@ -328,8 +285,6 @@
       (tern.core/kill-buffer! (:handle b)))))
 
 (defn save!
-  "The tree buffer's edits: planned, checked against the disk, confirmed,
-  applied."
   []
   (let [{:keys [root entries]} @state
         {:keys [ops errors]} (plan/plan (root-name) entries (buffer-lines))]

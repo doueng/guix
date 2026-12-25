@@ -1,13 +1,3 @@
-//! Soft wrap: a line drawn as visual rows
-//! no wider than the window's text area, broken after the last blank that
-//! fits, as Emacs's visual-line-mode, or at the cell when one word is wider
-//! than the row. Display only: the text never changes.
-//!
-//! A line is laid out in blocks of "block" bytes, each edge a forced row
-//! break, so the row holding any position is found by reading one block:
-//! j, k and drawing stay inside the keystroke budget on a line of any
-//! length, and the layout depends on nothing but the text, the width and
-//! the tabstop. Lines under a block, nearly all, are one block.
 const std = @import("std");
 const text = @import("text.zig");
 const Buffer = @import("buffer.zig").Buffer;
@@ -24,8 +14,6 @@ fn decode(s: []const u8, i: usize) Char {
     return .{ .cp = cp, .len = n };
 }
 
-/// Bytes a mode hides when drawing (bit 4, as draw.zig's hl_buf: Org's
-/// link markup) take no cells.
 fn hidden_at(hide: []const u8, i: usize) bool {
     return i < hide.len and hide[i] & 4 != 0;
 }
@@ -34,10 +22,6 @@ fn blank(cp: u21) bool {
     return cp == ' ' or cp == '\t';
 }
 
-/// Where the row that starts at s[from] ends: the index the next row
-/// starts at, or s.len when the rest fits. Columns count from the row's
-/// start, as draw.zig draws it. A blank that would cross the edge stays
-/// on this row, hanging past it unseen, as Emacs leaves it.
 pub fn rowEnd(s: []const u8, hide: []const u8, from: usize, width: u64, ts: u64) usize {
     const wd = @max(width, 1);
     var i = from;
@@ -61,29 +45,21 @@ pub fn rowEnd(s: []const u8, hide: []const u8, from: usize, width: u64, ts: u64)
     return s.len;
 }
 
-/// A cursor over the visual rows of a buffer: the current row and the
-/// block holding it. Moving costs a block read at most.
 pub const Rows = struct {
     b: *const Buffer,
     width: u64,
     ts: u64,
     a: std.mem.Allocator,
-    /// Lines folds hide: next and prev step over them.
     hidden: []const fold.Range = &.{},
     line: u64 = 0,
     ls: u64 = 0,
     nul: u64 = 0,
     k: u64 = 0,
-    /// The block [bs, be) of line: its bytes and its rows' starts.
     bs: u64 = 0,
     be: u64 = 0,
     bytes: std.ArrayList(u8) = .empty,
     starts: std.ArrayList(u64) = .empty,
     i: usize = 0,
-    /// Marks what drawing hides on a line (org.concealLinks), so rows are
-    /// laid out by what shows; not on line reveal, where drawing shows it
-    /// all. Applied to lines of one block, as drawing applies it to lines
-    /// it lexes.
     conceal: ?*const fn ([]const u8, []u8) void = null,
     reveal: u64 = std.math.maxInt(u64),
     hide: std.ArrayList(u8) = .empty,
@@ -98,7 +74,6 @@ pub const Rows = struct {
         r.hide.deinit(r.a);
     }
 
-    /// Reuses r's memory for another buffer or width.
     pub fn reset(r: *Rows, b: *const Buffer, width: u64, ts: u64) void {
         r.b = b;
         r.hidden = &.{};
@@ -148,7 +123,6 @@ pub const Rows = struct {
         }
     }
 
-    /// Moves to the row holding pos (a line's NUL is on its last row).
     pub fn at(r: *Rows, pos: u64) !void {
         const p = @min(pos, r.b.len());
         const line = text.lineOf(r.b, p);
@@ -164,8 +138,6 @@ pub const Rows = struct {
         return r.starts.items[r.i];
     }
 
-    /// Where the next row starts; on a line's last row, its NUL, which
-    /// the row also holds.
     pub fn end(r: *const Rows) u64 {
         return if (r.i + 1 < r.starts.items.len) r.starts.items[r.i + 1] else r.be;
     }
@@ -178,17 +150,14 @@ pub const Rows = struct {
         return r.i + 1 == r.starts.items.len and r.be == r.nul;
     }
 
-    /// Whether pos is drawn on this row.
     pub fn holds(r: *const Rows, pos: u64) bool {
         return pos >= r.start() and (pos < r.end() or (r.lastOfLine() and pos == r.nul));
     }
 
-    /// The current row's bytes.
     pub fn bytesOf(r: *const Rows) []const u8 {
         return r.bytes.items[@intCast(r.start() - r.bs)..@intCast(r.end() - r.bs)];
     }
 
-    /// The hidden marks of the current row's bytes, or none.
     fn hideOf(r: *const Rows) []const u8 {
         if (r.hide.items.len == 0) return &.{};
         return r.hide.items[@intCast(r.start() - r.bs)..@intCast(r.end() - r.bs)];
@@ -226,7 +195,6 @@ pub const Rows = struct {
         return true;
     }
 
-    /// The display column of pos on the current row.
     pub fn colOf(r: *const Rows, pos: u64) u64 {
         const s = r.bytesOf();
         const hide = r.hideOf();
@@ -241,9 +209,6 @@ pub const Rows = struct {
         return col;
     }
 
-    /// The position on the current row nearest display column want: on
-    /// its last character at most, or the NUL of an empty line, or the
-    /// NUL itself when past_end (Insert mode, Visual mode after $).
     pub fn atCol(r: *const Rows, want: u64, past_end: bool) u64 {
         const s = r.bytesOf();
         const hide = r.hideOf();
@@ -306,7 +271,6 @@ test "property: Rows partitions every visible line, next/prev are exact inverses
         const ts = tabstops[rnd.uintLessThan(usize, tabstops.len)];
         const nlines = text.lines(b);
 
-        // Build random normalized hidden ranges (sometimes hiding line 0, leaving at least 1 visible line).
         hidden_list.clearRetainingCapacity();
         if (nlines > 1 and rnd.boolean()) {
             const nfolds = 1 + rnd.uintLessThan(usize, 3);
@@ -317,7 +281,6 @@ test "property: Rows partitions every visible line, next/prev are exact inverses
             }
             fold.normalize(&hidden_list);
         }
-        // Find first visible line (if all lines ended up hidden, clear folds).
         var first_vis: ?u64 = null;
         for (0..nlines) |ln| {
             if (fold.at(hidden_list.items, ln) == null) {
@@ -334,7 +297,6 @@ test "property: Rows partitions every visible line, next/prev are exact inverses
         defer rows.deinit();
         rows.hidden = hidden_list.items;
 
-        // 1. Forward walk from first visible line -> records every visual row; verify partition per line.
         fwd.clearRetainingCapacity();
         try rows.at(text.start(b, first_vis.?));
         var cur_line: u64 = rows.line;
@@ -351,7 +313,6 @@ test "property: Rows partitions every visible line, next/prev are exact inverses
             try reassembled.appendSlice(a, rows.bytesOf());
             try fwd.append(a, .{ .line = rows.line, .start = rows.start(), .end = rows.end() });
 
-            // colOf / atCol roundtrip on this row
             const s = rows.bytesOf();
             var off: usize = 0;
             while (off < s.len) {
@@ -367,14 +328,12 @@ test "property: Rows partitions every visible line, next/prev are exact inverses
             }
             if (!try rows.next()) break;
         }
-        // Check last visited line's reassembled bytes
         {
             const want = try text.dupe(a, b, text.start(b, cur_line), text.nul(b, cur_line));
             defer a.free(want);
             try testing.expectEqualStrings(want, reassembled.items);
         }
 
-        // 2. Backward walk via prev() must visit the exact reverse of fwd!
         bwd.clearRetainingCapacity();
         while (true) {
             try bwd.append(a, .{ .line = rows.line, .start = rows.start(), .end = rows.end() });
@@ -383,7 +342,6 @@ test "property: Rows partitions every visible line, next/prev are exact inverses
         std.mem.reverse(Span, bwd.items);
         try testing.expectEqualSlices(Span, fwd.items, bwd.items);
 
-        // 3. Random r.at(pos) lands on a row holding pos.
         for (0..8) |_| {
             const p = rnd.uintAtMost(u64, b.len());
             try rows.at(p);
@@ -396,12 +354,10 @@ test "property: Rows partitions every visible line, next/prev are exact inverses
 
 test "scale probe: wrap.block (16 KiB) UTF-8 multi-byte boundaries never split codepoints" {
     const a = testing.allocator;
-    // Construct a single line > 3 * block filled with 3-byte (日) and 4-byte (😀) UTF-8 so
-    // block boundaries (16384, 32768, 49152) fall mid-codepoint.
     var line: std.ArrayList(u8) = .empty;
     defer line.deinit(a);
-    const pat = "\xe6\x97\xa5\xf0\x9f\x98\x80x"; // 3 + 4 + 1 = 8 bytes (and shift by 1 at start!)
-    try line.append(a, 'Z'); // offset by 1 so 16384 falls inside a multi-byte sequence
+    const pat = "\xe6\x97\xa5\xf0\x9f\x98\x80x";
+    try line.append(a, 'Z');
     while (line.items.len < block * 3 + 500) try line.appendSlice(a, pat);
 
     var pool = piece.Pool{};
@@ -416,19 +372,16 @@ test "scale probe: wrap.block (16 KiB) UTF-8 multi-byte boundaries never split c
     var count_rows: usize = 0;
     while (true) {
         const s = rows.bytesOf();
-        // Every row slice must be valid UTF-8 (no split code points at block boundaries!)
         try testing.expect(std.unicode.utf8ValidateSlice(s));
         try reassembled.appendSlice(a, s);
         count_rows += 1;
         if (!try rows.next()) break;
     }
     try testing.expectEqualStrings(line.items, reassembled.items);
-    // Walk back to start via prev() and verify exact row count.
     var back_rows: usize = 1;
     while (try rows.prev()) back_rows += 1;
     try testing.expectEqual(count_rows, back_rows);
     try testing.expectEqual(@as(u64, 0), rows.start());
-    // Probe r.at() directly at every block edge +/- 4 bytes.
     for ([_]u64{ block, block * 2, block * 3 }) |edge| {
         var delta: i64 = -4;
         while (delta <= 4) : (delta += 1) {
@@ -473,11 +426,11 @@ test "rows move both ways across lines and find the row of a position" {
     defer b.deinit();
     var r = Rows.init(testing.allocator, b, 4, 8);
     defer r.deinit();
-    try r.at(9); // the second c
+    try r.at(9);
     try testing.expectEqual(@as(u64, 8), r.start());
     try testing.expectEqual(@as(u64, 1), r.colOf(9));
     try testing.expect(r.lastOfLine());
-    try testing.expect(r.holds(11)); // the NUL
+    try testing.expect(r.holds(11));
     try testing.expect(try r.next());
     try testing.expectEqualStrings("xy", r.bytesOf());
     try testing.expectEqual(@as(u64, 13), r.atCol(5, false));

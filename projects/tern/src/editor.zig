@@ -1,6 +1,3 @@
-//! The editor's state: fixed tables of buffers and windows addressed by
-//! generational handles, the window layout, registers,
-//! options and the message line. One thread writes all of it.
 const std = @import("std");
 const sys = @import("sys");
 const assert = std.debug.assert;
@@ -15,8 +12,6 @@ pub const bufs_max = 256;
 pub const wins_max = 64;
 pub const gpa = std.heap.page_allocator;
 
-/// A slot number and the slot's generation when the handle was made: a
-/// handle to a closed buffer fails instead of reading freed memory.
 pub const Handle = packed struct(u32) {
     slot: u16,
     gen: u16,
@@ -47,9 +42,6 @@ pub fn langOf(path: []const u8) Lang {
     return .text;
 }
 
-/// The languages of the interpreters a shebang names, by the name without
-/// its version (python3.12 is python): the one table for scripts with no
-/// extension. snabb, bb and skal run Clojure.
 const interpreters = .{
     .{ "snabb", Lang.clojure }, .{ "bb", Lang.clojure },     .{ "skal", Lang.clojure },   .{ "clojure", Lang.clojure }, .{ "clj", Lang.clojure },
     .{ "guile", Lang.scheme },  .{ "scheme", Lang.scheme },  .{ "emacs", Lang.elisp },    .{ "python", Lang.python },   .{ "pypy", Lang.python },
@@ -57,9 +49,6 @@ const interpreters = .{
     .{ "fish", Lang.sh },       .{ "node", Lang.js },        .{ "deno", Lang.js },        .{ "bun", Lang.js },
 };
 
-/// The language a first line's shebang names: #!/path/to/NAME [args], or
-/// #!/usr/bin/env [-S] [VAR=value] NAME [args]; null for none or an
-/// interpreter the table does not know.
 pub fn langOfShebang(line: []const u8) ?Lang {
     if (!std.mem.startsWith(u8, line, "#!")) return null;
     const end = std.mem.indexOfScalar(u8, line, '\n') orelse line.len;
@@ -67,9 +56,7 @@ pub fn langOfShebang(line: []const u8) ?Lang {
     var name = std.fs.path.basename(args.next() orelse return null);
     if (std.mem.eql(u8, name, "env")) {
         name = while (args.next()) |a| {
-            // -S splits the rest into words; glued on, -Sbb names bb.
             if (std.mem.startsWith(u8, a, "-S") and a.len > 2) break std.fs.path.basename(a[2..]);
-            // -u VAR and -C DIR take the next word.
             if (std.mem.eql(u8, a, "-u") or std.mem.eql(u8, a, "--unset") or std.mem.eql(u8, a, "-C") or std.mem.eql(u8, a, "--chdir")) {
                 _ = args.next();
                 continue;
@@ -83,15 +70,10 @@ pub fn langOfShebang(line: []const u8) ?Lang {
     return null;
 }
 
-/// Whether a buffer named path takes its language from its first line:
-/// its name has no extension and names no language itself.
 pub fn sniffs(path: []const u8) bool {
     return std.fs.path.extension(std.fs.path.basename(path)).len == 0 and langOf(path) == .text;
 }
 
-/// The language of buffer b named path: the extension's, else, with
-/// none, the shebang's. Reads the first 256 bytes only: room for a long
-/// store path.
 pub fn langOfBuffer(path: []const u8, b: *const Buffer) Lang {
     if (!sniffs(path)) return langOf(path);
     var line: [256]u8 = undefined;
@@ -142,63 +124,35 @@ pub const BufSlot = struct {
     buf: ?*Buffer = null,
     gen: u16 = 0,
     lang: Lang = .text,
-    /// The language comes from the first line's shebang (langOfBuffer):
-    /// the name has no extension and nothing set the language since. After
-    /// an edit the next draw reads it again (sniffAgain).
     sniff: bool = false,
-    /// The buffer's edit count when the first line was last read.
     sniff_edits: u64 = 0,
-    /// A view the editor or config made (a list, a jj status): no file.
     scratch: bool = false,
     name: [128]u8 = undefined,
     name_len: u8 = 0,
-    /// Diagnostics from a language server: line, column range, severity.
     diags: std.ArrayList(Diag) = .empty,
-    /// Lines changed against the jj parent: the gutter (step 5).
     gutter: std.ArrayList(GutterMark) = .empty,
-    /// Colours set by (set-paints! ...): a file listing's names.
     paints: Paints = .{},
-    /// Lexer states at each line's start, valid below lex_valid.
     lex: std.ArrayList(u8) = .empty,
     lex_valid: u64 = 0,
     lex_edits: u64 = std.math.maxInt(u64),
     last_cursor: u64 = 0,
-    /// The first line, and with wrap the byte offset in it, of the window
-    /// that last showed this buffer: shown again, it scrolls back to them,
-    /// so a view swapped out and back (varv's Inbox, T426) has not moved.
     last_top: u64 = 0,
     last_skip: u64 = 0,
-    /// Whether that window was bottom-anchored (Window.anchored).
     last_anchored: bool = false,
-    /// Lines drawn as part of a picture: their Kitty placeholder cells
-    /// (U+10EEEE) get the image id as colour and row diacritics.
     images: std.ArrayList(ImageMark) = .empty,
-    /// This buffer's own number and relativenumber (:setlocal); null
-    /// follows the global option, as Vim's global-local options do.
     number: ?bool = null,
     relativenumber: ?bool = null,
-    /// The lines the buffer's folds hide, for the edit count and fold
-    /// generation in hidden_key.
     hidden: std.ArrayList(fold.Range) = .empty,
     hidden_key: [2]u64 = .{ std.math.maxInt(u64), 0 },
-    /// This buffer's own soft wrap (:setlocal wrap, SPC t w); null follows
-    /// the global option.
     wrap: ?bool = null,
-    /// This buffer's own status, eob, glass, cursor, echo and cursorline
-    /// (Options); null follows the global option.
     status: ?bool = null,
     eob: ?bool = null,
     glass: ?bool = null,
     cursor: ?bool = null,
     echo: ?bool = null,
     cursorline: ?bool = null,
-    /// What its lines are, as blocks, from (set-doc! ...): SGTG v2 lays a
-    /// window of it out from these instead of from its cells.
     doc: doc.Doc = .{},
 
-    /// A script with no extension, edited since its first line was read:
-    /// read it again, and a new interpreter there is a new language.
-    /// Every draw of the buffer calls it; it reads at most 256 bytes.
     pub fn sniffAgain(s: *BufSlot) void {
         const b = s.buf orelse return;
         if (!s.sniff or s.sniff_edits == b.edits) return;
@@ -211,33 +165,18 @@ pub const BufSlot = struct {
     }
 };
 
-/// The line numbers a buffer shows: its own setting, else the global one.
 pub const Numbers = struct { number: bool, relative: bool };
 
-/// Line `line` shows row `row` of Kitty image `id`, placed by the
-/// terminal from a virtual placement made with (tern.core/term-write! ...).
 pub const ImageMark = struct { line: u32, id: u32, row: u16 };
 
 pub const Diag = struct { line: u32, col: u32, end_line: u32, end_col: u32, severity: u8, msg: []u8 };
 pub const GutterMark = struct { line: u32, kind: u8 };
 
-/// Bytes [col, end) of a line whose whole text is the paint's key, in a
-/// colour: a file listing's names coloured from what the disk says
-/// (LS_COLORS), which the text alone cannot tell a lexer. Keyed by text,
-/// not line number, so a paint follows its line when lines above it are
-/// added or deleted, and leaves a line whose text was edited. A text that
-/// stands for files of different colours (run.sh in two folders, one
-/// executable) is keyed by line number as well, as its text cannot say
-/// which file it is.
 pub const Paint = struct { col: u32, end: u32, rgb: u24 = 0, face: ?u8 = null, bold: bool = false };
 
-/// A buffer's paints: keys are slices of `text`, one allocation for all of
-/// them, as page_allocator would give each key a page of its own.
 pub const Paints = struct {
     text: std.ArrayList(u8) = .empty,
     map: std.StringHashMapUnmanaged(Paint) = .empty,
-    /// Line-keyed paints, each with the text its line had: a line moved
-    /// by an edit shows none rather than another file's colour.
     lines: std.AutoHashMapUnmanaged(u64, struct { key: []const u8, paint: Paint }) = .empty,
 
     pub fn clear(p: *Paints) void {
@@ -258,22 +197,15 @@ pub const Window = struct {
     gen: u16 = 0,
     buf: Handle = .{ .slot = 0, .gen = 0 },
     cursor: u64 = 0,
-    /// The display column j and k aim for; maxInt after $.
     curswant: u64 = 0,
     top: u64 = 0,
     left: u64 = 0,
-    /// With wrap on: the byte offset in line top of the first row drawn,
-    /// valid while skip_line == top (code that sets top alone resets it).
     top_skip: u64 = 0,
     skip_line: u64 = 0,
-    /// With wrap on: the column j and k aim for on a visual row, while
-    /// the cursor stays at vwant_at, where the last of them left it.
     vwant: u64 = 0,
     vwant_at: u64 = std.math.maxInt(u64),
-    /// The cursor's cell, set by drawing when wrap is on.
     cell_y: u16 = 0,
     cell_x: u16 = 0,
-    // Set by layout before each draw.
     x: u16 = 0,
     y: u16 = 0,
     w: u16 = 80,
@@ -282,14 +214,7 @@ pub const Window = struct {
     jump_n: u8 = 0,
     jump_at: u8 = 0,
     alt_buf: ?Handle = null,
-    /// Bottom-anchored (T442): after the last draw the window showed its
-    /// buffer's end with no blank row it could fill (the end on its bottom
-    /// row, or all of the text from its first row). When its rows change
-    /// under it, by a resize, a split opened or closed, new text or folds,
-    /// drawing puts its end back on its bottom row (draw.layout).
     anchored: bool = false,
-    /// What its rows depended on at that draw: its size, buffer and wrap
-    /// (draw.geometryKey), and its text (draw.textKey).
     layout_key: u64 = 0,
     text_key: u64 = 0,
 };
@@ -304,13 +229,7 @@ pub const LayoutNode = struct {
     b: u16 = 0,
     parent: u16 = none16,
     used: bool = false,
-    /// Rows split: b keeps this many rows (its mode line included) and a
-    /// takes the rest, as a chat's input under its conversation;
-    /// 0 halves them. Cols split: the columns of a, the left window, when
-    /// fixed_top (a file tree's sidebar).
     fixed: u16 = 0,
-    /// With fixed: a, the window above, keeps the rows instead, as varv's
-    /// thread list over the selected thread.
     fixed_top: bool = false,
 };
 pub const none16 = std.math.maxInt(u16);
@@ -319,13 +238,10 @@ pub const RegKind = enum { char, line, block };
 pub const Reg = struct {
     kind: RegKind = .char,
     text: []u8 = &.{},
-    /// A block register's width in display columns.
     width: u64 = 0,
 };
 
 pub const Options = struct {
-    /// Off by default, as in Doom with display-line-numbers-type nil;
-    /// SPC t l turns them on in a buffer.
     number: bool = false,
     relativenumber: bool = false,
     ignorecase: bool = true,
@@ -340,51 +256,26 @@ pub const Options = struct {
     cursorline: bool = true,
     list: bool = false,
     parinfer: bool = true,
-    /// The unnamed register is the system clipboard (Vim's
-    /// clipboard=unnamedplus): yanks and deletes copy to it, p reads it.
-    /// Off here, so tests and --batch never touch it; tern turns it on
-    /// (main.zig), and :set noclipboard turns it off.
     clipboard: bool = false,
     wrapscan: bool = true,
     signcolumn: bool = true,
-    /// Soft wrap at the window's edge on word boundaries, display only
-    /// (core/wrap.zig). Off by default.
     wrap: bool = false,
-    /// A window's last row is its status line (mode line). Off, the window
-    /// shows text there instead, as varv's Inbox does (T426).
     status: bool = true,
-    /// Rows past the buffer's end show `~`, as Vim's fillchars eob.
     eob: bool = true,
-    /// Cells on the plain background (face bg) are written with the
-    /// terminal's default background, so a translucent terminal (Rex under
-    /// segel, background-opacity) shows the desktop through them. Off
-    /// here, so tests and --batch keep the theme's colours; tern turns it
-    /// on (main.zig), and :set noglass turns it off.
     glass: bool = false,
-    /// The terminal's cursor shows in the current window. Off, as in a
-    /// list read with j and k (varv's Inbox), the cursor line alone marks
-    /// the place.
     cursor: bool = true,
-    /// The command line shows messages. Off, while this buffer is current
-    /// it shows only errors and the : line being typed, so a varv surface
-    /// has no echo line, yet a failure still shows (T426).
     echo: bool = true,
 };
 
 pub const Popup = struct {
     title: []u8 = &.{},
     lines: std.ArrayList([]u8) = .empty,
-    /// Each line's colour, when popup! got it as [text color bold?]: a
-    /// file picker's paths in their LS_COLORS colours. col and end unused.
     paints: std.ArrayList(?Paint) = .empty,
     selected: i32 = -1,
-    /// Where it sits: 0 above the command line (which-key, minibuffer),
-    /// 1 at the cursor (completion, hover).
     at_cursor: bool = false,
     visible: bool = false,
     top: u32 = 0,
 
-    /// The rows of lines it shows at most, in a screen of rows.
     pub fn room(p: *const Popup, rows: u16) u16 {
         const r: u16 = @max(1, rows -| 6);
         return if (p.at_cursor) @min(r, 10) else r;
@@ -403,32 +294,21 @@ pub const Editor = struct {
     msg: [512]u8 = undefined,
     msg_len: usize = 0,
     msg_error: bool = false,
-    /// Bumped by every message, so the loop (tern.main) can tell a new one
-    /// from the one it has shown and expire it: on the next key, or after
-    /// its time (T455).
     msg_gen: u64 = 0,
-    /// A prompt (recording @q, an avy jump's char 1:) stays while its state
-    /// lasts; the engine clears it when that ends.
     msg_sticky: bool = false,
     quit: bool = false,
     rows: u16 = 24,
     cols: u16 = 80,
-    /// With a pair (T415): the rows of Tern's own terminal, the top of a
-    /// screen whose rest is the pair's terminal. The layout's root split
-    /// into rows is cut there, so each terminal shows its own windows.
     pair_split: u16 = 0,
     popup: Popup = .{},
-    /// The mode line's right side and other text config sets.
     status_extra: [128]u8 = undefined,
     status_extra_len: usize = 0,
     search: [256]u8 = undefined,
     search_len: usize = 0,
     search_back: bool = false,
     hl_off: bool = false,
-    /// Keys the engine has queued to run as if typed (macros, dot).
     queue: std.ArrayList(QKey) = .empty,
     queue_at: usize = 0,
-    /// An ex command the core does not know, for config to run.
     request: std.ArrayList(u8) = .empty,
     has_request: bool = false,
     cwd: [std.fs.max_path_bytes]u8 = undefined,
@@ -454,7 +334,6 @@ pub const Editor = struct {
         ed.msg_gen +%= 1;
     }
 
-    /// A message that stays while the state it prompts for lasts.
     pub fn prompt(ed: *Editor, comptime fmt: []const u8, args: anytype) void {
         ed.message(fmt, args);
         ed.msg_sticky = true;
@@ -464,8 +343,6 @@ pub const Editor = struct {
         ed.message(fmt, args);
         ed.msg_error = true;
     }
-
-    // Buffers.
 
     fn freeBufSlot(ed: *Editor) !u16 {
         for (ed.bufs[1..], 1..) |*s, i| if (s.buf == null) return @intCast(i);
@@ -529,7 +406,6 @@ pub const Editor = struct {
         return s.name[0..s.name_len];
     }
 
-    /// The buffer visiting path, opening it when none does.
     pub fn visit(ed: *Editor, path: []const u8) !Handle {
         var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
         const abs = ed.absolute(&abs_buf, path);
@@ -556,8 +432,6 @@ pub const Editor = struct {
         return abs;
     }
 
-    /// Closes a buffer: its handle and every copy of it go stale. Windows
-    /// showing it switch to another buffer.
     pub fn closeBuffer(ed: *Editor, h: Handle) !void {
         const s = ed.slot(h) orelse return error.StaleHandle;
         const b = s.buf.?;
@@ -592,8 +466,6 @@ pub const Editor = struct {
         return out[0..n];
     }
 
-    // Windows.
-
     pub fn win(ed: *Editor) *Window {
         return &ed.wins[ed.cur];
     }
@@ -602,21 +474,14 @@ pub const Editor = struct {
         return .{ .number = s.number orelse ed.opts.number, .relative = s.relativenumber orelse ed.opts.relativenumber };
     }
 
-    /// Columns of a window showing s taken by line numbers, a space after
-    /// them, and the sign column, before the text starts.
-    /// Whether a buffer's lines wrap: its own setting, else the global one.
     pub fn wraps(ed: *const Editor, s: *const BufSlot) bool {
         return s.wrap orelse ed.opts.wrap;
     }
 
-    /// A buffer-local option (status, eob, glass, cursor, echo, cursorline): the buffer's own value,
-    /// else the global one.
     pub fn local(ed: *const Editor, s: *const BufSlot, comptime name: []const u8) bool {
         return @field(s, name) orelse @field(ed.opts, name);
     }
 
-    /// The rows of window w that show text: all of them but its status
-    /// line, when its buffer has one.
     pub fn textRows(ed: *Editor, w: *const Window) u16 {
         const s = ed.slot(w.buf) orelse return w.h -| 1;
         return if (ed.local(s, "status")) w.h -| 1 else w.h;
@@ -641,17 +506,11 @@ pub const Editor = struct {
     pub fn curBuf(ed: *Editor) *Buffer {
         const w = ed.win();
         if (ed.buffer(w.buf)) |b| return b;
-        // A window always shows a live buffer; repair a stale one.
         w.buf = ed.anyBuffer() orelse (ed.scratch("*scratch*", "") catch unreachable);
         w.cursor = 0;
         return ed.buffer(w.buf).?;
     }
 
-    // Folds: kept by the buffer, hidden lines worked out here.
-
-    /// The lines hidden in the buffer of h: sorted, disjoint, and empty
-    /// when it has no folds. Worked out again only after an edit or a
-    /// change to its folds.
     pub fn hidden(ed: *Editor, h: Handle) []const fold.Range {
         const s = ed.slot(h) orelse return &.{};
         const b = s.buf orelse return &.{};
@@ -667,8 +526,6 @@ pub const Editor = struct {
         return s.hidden.items;
     }
 
-    /// Closes a fold of kind at line l, replacing any fold there; false,
-    /// and nothing closed, when it would hide nothing.
     pub fn foldClose(ed: *Editor, h: Handle, l: u64, kind: org.FoldKind) !bool {
         const b = ed.buffer(h) orelse return false;
         if (l > text.lastLine(b)) return false;
@@ -679,7 +536,6 @@ pub const Editor = struct {
         return true;
     }
 
-    /// Opens the folds that hang on line l; whether there were any.
     pub fn foldOpen(ed: *Editor, h: Handle, l: u64) bool {
         const b = ed.buffer(h) orelse return false;
         var kept: usize = 0;
@@ -694,11 +550,8 @@ pub const Editor = struct {
         return any;
     }
 
-    /// Opens every fold whose lines hold line l, as org-reveal does when
-    /// the cursor lands inside one.
     pub fn foldReveal(ed: *Editor, h: Handle, l: u64) void {
         const b = ed.buffer(h) orelse return;
-        // The cached ranges answer the common case, a visible cursor.
         if (fold.at(ed.hidden(h), l) == null) return;
         var kept: usize = 0;
         for (b.folds.items) |f| {
@@ -740,8 +593,6 @@ pub const Editor = struct {
         w.top_skip = if (w.top == s.last_top and s.last_skip < text.lineLen(s.buf.?, w.top)) s.last_skip else 0;
         w.left = 0;
         w.curswant = 0;
-        // Shown again, a view that showed its end shows it again, whatever
-        // the window's size now (layout_key 0: the next draw lays it out).
         w.anchored = s.last_anchored;
         w.layout_key = 0;
     }
@@ -756,8 +607,6 @@ pub const Editor = struct {
         unreachable;
     }
 
-    /// Splits the current window: rows puts the new one above (:split),
-    /// cols to the left (:vsplit), as Vim does. The new window is current.
     pub fn split(ed: *Editor, kind: Split) !void {
         var wi: u16 = 0;
         while (wi < wins_max and ed.wins[wi].used) wi += 1;
@@ -781,9 +630,6 @@ pub const Editor = struct {
         ed.cur = wi;
     }
 
-    /// Splits the current window into rows with the new one below it,
-    /// `rows` high (mode line included) however the screen resizes; the
-    /// window above keeps the rest. The new window is current.
     pub fn splitBelow(ed: *Editor, rows: u16) !void {
         try ed.split(.rows);
         const leaf = ed.layout[ed.leafOf(ed.cur)].parent;
@@ -794,9 +640,6 @@ pub const Editor = struct {
         p.fixed = @max(rows, 2);
     }
 
-    /// Splits the current window into rows with the new one above it,
-    /// `rows` high (mode line included) however the screen resizes; the
-    /// window below keeps the rest. The new window is current.
     pub fn splitAbove(ed: *Editor, rows: u16) !void {
         try ed.split(.rows);
         const p = &ed.layout[ed.layout[ed.leafOf(ed.cur)].parent];
@@ -804,10 +647,6 @@ pub const Editor = struct {
         p.fixed_top = true;
     }
 
-    /// Splits the whole screen into columns with a new window at its left
-    /// edge, `cols` wide (its separator aside) however the screen resizes,
-    /// beside every window there was: a file tree's sidebar. The new window
-    /// is current and shows the same buffer.
     pub fn splitLeftEdge(ed: *Editor, cols: u16) !void {
         var wi: u16 = 0;
         while (wi < wins_max and ed.wins[wi].used) wi += 1;
@@ -836,7 +675,6 @@ pub const Editor = struct {
         return n;
     }
 
-    /// Closes the current window; false when it is the last.
     pub fn closeWindow(ed: *Editor) bool {
         if (ed.windowCount() <= 1) return false;
         const leaf = ed.leafOf(ed.cur);
@@ -857,7 +695,6 @@ pub const Editor = struct {
             ed.layout[s.b].parent = parent;
         }
         ed.wins[ed.cur].used = false;
-        // The new current window: the first leaf of the sibling.
         var n = parent;
         while (ed.layout[n].kind != .leaf) n = ed.layout[n].a;
         ed.cur = ed.layout[n].win;
@@ -873,9 +710,6 @@ pub const Editor = struct {
         ed.layout_root = 0;
     }
 
-    /// Sets every window's rectangle from the layout tree; the screen's
-    /// last row is the command line, and each window's last row its
-    /// mode line.
     pub fn arrange(ed: *Editor) void {
         ed.place(ed.layout_root, 0, 0, ed.cols, ed.rows -| 1, 0);
     }
@@ -899,8 +733,6 @@ pub const Editor = struct {
                 ed.place(node.b, x, y + top, w, h - top, depth + 1);
             },
             .cols => {
-                // With fixed: the left window keeps that many columns (fixed_top)
-                // or the right one does, the separator aside.
                 const left = if (node.fixed == 0) w / 2 else if (node.fixed_top) @min(node.fixed + 1, w -| 2) else w -| @min(node.fixed, w -| 2);
                 ed.place(node.a, x, y, left -| 1, h, depth + 1);
                 ed.place(node.b, x + left, y, w - left, h, depth + 1);
@@ -910,8 +742,6 @@ pub const Editor = struct {
 
     pub const Dir = enum { left, down, up, right };
 
-    /// The window next to the current one in dir, by geometry: the one
-    /// whose edge touches and whose span holds the cursor's row or column.
     pub fn neighbour(ed: *Editor, dir: Dir) ?u16 {
         ed.arrange();
         const c = ed.wins[ed.cur];
@@ -945,8 +775,6 @@ pub const Editor = struct {
         const b = ed.curBuf();
         return text.lineOf(b, w.cursor) -| w.top;
     }
-
-    // Registers: " 0-9 a-z - _ + * / : . by index.
 
     pub fn regIndex(c: u21) ?usize {
         return switch (c) {
@@ -987,11 +815,7 @@ pub const Editor = struct {
         return &ed.regs[i];
     }
 
-    // The key queue.
-
     pub fn pushKeys(ed: *Editor, keys: []const u32, dot: bool) !void {
-        // Queued keys run before what is left of the queue, as Vim's
-        // stuff buffer does for a macro inside a macro.
         const rest = ed.queue.items[ed.queue_at..];
         var tmp: std.ArrayList(QKey) = .empty;
         defer tmp.deinit(gpa);

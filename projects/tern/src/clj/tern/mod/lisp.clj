@@ -1,8 +1,4 @@
 (ns tern.mod.lisp
-  "Lisp buffers: structural editing keys, as vim-sexp's mappings for
-  regular people (the keys Doom users of lispyville know: >) <) >( <(),
-  plus M-r raise, M-s splice and the wrap and drag keys. Parinfer itself
-  runs in Zig after every edit (src/lisp)."
   (:require [tern.api :as t]))
 
 (def lisps [:clojure :scheme :elisp])

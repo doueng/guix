@@ -1,10 +1,3 @@
-;; The Utkik inbox in a real Tern against a real `utkik serve`: the list
-;; over the thread with source tags and cards, j/k and n, picking an option
-;; and approving go to utkik, f filters by source, gv shows the outline, and
-;; a change made outside Tern reloads the inbox by push (no gr, no polling).
-;; UTKIK_DATA_DIR must name a running daemon seeded by the caller (see
-;; the verify evidence of T599); run it as
-;;   UTKIK_DATA_DIR=... TERN_LEADER=/dev/null build/tern --eval '(load-file "test/utkik/inbox_e2e.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org]
          '[tern.mod.utkik :as u] '[tern.utkik.client :as client])
 (tern.default/init!)
@@ -18,13 +11,10 @@
 (defn press [s] (doseq [k (t/parse-keys s)] (tern.main/handle-key k)))
 
 (def posted
-  "A signal each time work is posted to the main loop (t/inbox), so the
-  harness waits on events instead of sleeping."
   (java.util.concurrent.LinkedBlockingQueue.))
 (add-watch t/inbox ::posted (fn [_ _ _ q] (when (seq q) (.offer posted true))))
 
 (defn settle
-  "Runs the main loop's posted work until nothing is posted for QUIET-MS."
   ([] (settle 150))
   ([quiet-ms]
    (loop [n 0]
@@ -49,7 +39,6 @@
 
 (def dump (atom {}))
 
-;; Open the inbox: the list over the thread.
 (t/run-command "utkik-inbox")
 (check "the inbox loads utkik's threads" (until #(seq (:data @u/inbox))))
 (until #(some (fn [l] (str/includes? l "T542")) (lines u/list-buf)))
@@ -77,24 +66,20 @@
   (check "the recommended option is marked" (some #(str/includes? % "1. Yes  (recommended)") tl) tl)
   (check "the Last message renders Markdown as Org" (some #(str/includes? % "*renderer*") tl) tl))
 
-;; j moves one row and the thread follows.
 (press "j")
 (check "j selects the next row's thread" (until #(= "agy:af1f477c" (:selected @u/inbox))) (:selected @u/inbox))
 (press "k")
 (check "k comes back" (until #(= "varv:T542" (:selected @u/inbox))) (:selected @u/inbox))
 
-;; 1 picks option 1 of T542's choice card: utkik drafts it.
 (press "1")
 (check "1 drafts option 1 in utkik" (until #(= 1 (get-in (card "varv:T542" "a1") [:draft :option]))) (card "varv:T542" "a1"))
 (check "the thread pane marks the pick" (until #(some (fn [l] (str/includes? l "<- picked")) (lines u/thread-buf))) (lines u/thread-buf))
 
-;; A approves the approval card.
 (press "A")
 (check "A approves the approval card in utkik"
        (until #(not (contains? #{:open :drafted :deferred} (keyword (name (:state (card "varv:T542" "a2")))))))
        (card "varv:T542" "a2"))
 
-;; f cycles the source filter: varv only.
 (press "f")
 (until #(= :varv (:filter @u/inbox)))
 (let [ls (lines u/list-buf)]
@@ -102,20 +87,17 @@
 (dotimes [_ 3] (press "f") (settle))
 (check "f cycles back to every source" (nil? (:filter @u/inbox)) (:filter @u/inbox))
 
-;; Push: a thread made outside Tern appears without gr.
 (client/request! :new-thread! {:title "Pushed from outside" :body "hello"})
 (check "a change outside Tern reloads the list by push"
        (until #(some (fn [l] (str/includes? l "Pushed from outside")) (lines u/list-buf)))
        (lines u/list-buf))
 
-;; gv: every thread in one outline.
 (press "g v")
 (check "gv opens the outline view" (until #(seq (lines u/outline-buf))))
 (let [ol (lines u/outline-buf)]
   (swap! dump assoc :outline ol)
   (check "the outline holds each source's thread heading"
          (every? (fn [tag] (some #(and (str/starts-with? % "* ") (str/includes? % tag)) ol)) ["[varv]" "[agy]" "[local]"]) ol))
-;; A approves from here, so nothing the decision rests on may be missing.
 (let [whole (for [s (:sections (client/request! :sections {:full true})) th (:threads s)] th)
       n (count (filter #(not (str/blank? (str (:details %)))) (mapcat :cards whole)))]
   (check "gv has the Details of every open card that has any"

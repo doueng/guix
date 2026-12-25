@@ -1,12 +1,4 @@
-//! Parinfer, ported line for line from parinfer.js 3.13 (Shaun Lebron,
-//! MIT): Indent Mode, Paren Mode and Smart Mode. The port keeps the
-//! JS structure and names so the two can be read side by side; the only
-//! changes are Zig's: errors are an error union instead of throws, the
-//! result's arrays live in one arena, and a column counts code points
-//! (JS counts UTF-16 units; they differ only outside the BMP).
-//! returnParens is not ported: Tern's structural editing reads the paren
-//! tree from its own lexer.
-//! Tests: parinfer.js's 154 cases (test/parinfer/*.json), run by zig build test.
+//! Parinfer (Indent, Paren, and Smart modes), ported from parinfer.js 3.13 (Shaun Lebron, MIT).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -93,8 +85,6 @@ pub const Answer = struct {
 
 const Fail = error{ ExitToParenMode, Parinfer, OutOfMemory };
 
-/// result.ch: '' (n 0), one code point (n 1), or the two spaces a tab
-/// becomes (n 2).
 const Ch = struct {
     n: u2 = 0,
     c: u21 = 0,
@@ -240,7 +230,6 @@ fn decode(a: Allocator, s: []const u8) ![]u21 {
     return out.items;
 }
 
-/// text.split(/\r?\n/), decoded.
 fn splitLines(a: Allocator, text: []const u8) ![]const []const u21 {
     var out: std.ArrayList([]const u21) = .empty;
     var start: usize = 0;
@@ -345,7 +334,6 @@ fn shiftCursorOnEdit(r: *R, line_no: i32, start: i32, end: i32, replace_len: i32
 
 fn replaceWithinLine(r: *R, line_no: i32, start: i32, end: i32, replace: []const u21) !void {
     const line = &r.lines.items[@intCast(line_no)];
-    // JS's substring clamps; the newline a line ends with is not stored.
     const n: i32 = @intCast(line.items.len);
     const s = std.math.clamp(start, 0, n);
     const e = std.math.clamp(end, s, n);
@@ -374,7 +362,6 @@ fn commitChar(r: *R, orig_ch: Ch) !void {
     const ch = r.ch;
     if (!orig_ch.eql(ch)) {
         try replaceWithinLine(r, r.line_no, r.x, r.x + orig_ch.len(), ch.slice());
-        // As parinfer.js (it subtracts both lengths).
         r.indent_delta = r.indent_delta - orig_ch.len() - ch.len();
     }
     r.x += ch.len();
@@ -555,7 +542,6 @@ fn isCursorInComment(r: *R, cursor_x: i32, cursor_line: i32) bool {
 
 fn handleChangeDelta(r: *R) void {
     if (r.changes.len != 0 and (r.smart or r.mode == .paren)) {
-        // The last change at a spot wins, as JS's object assignment.
         var i = r.changes.len;
         while (i > 0) {
             i -= 1;
@@ -943,8 +929,6 @@ fn publicResult(r: *R) !Answer {
     return .{ .text = r.orig_text, .success = false, .err = r.err, .cursor_x = r.orig_cursor_x, .cursor_line = r.orig_cursor_line };
 }
 
-/// Runs parinfer over text. Everything the answer points at lives in a,
-/// so pass an arena and free it after reading the answer.
 pub fn process(a: Allocator, text: []const u8, mode: Mode, o: Options) !Answer {
     var r = switch (mode) {
         .indent => try processText(a, text, o, .indent, false),

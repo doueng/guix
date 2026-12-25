@@ -1,8 +1,3 @@
-;; A read-only buffer (*hover*, varv's views) refuses every edit, as Vim's
-;; E21 does, and the engine stays usable; append! and show-text! still
-;; write it; q typed in Insert mode in a *buffer* is text. Bombadil found
-;; dd and typing changing *hover*, and q killing *scratch*.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/readonly.clj")'
 (require '[tern.api :as t] '[tern.main] '[tern.default])
 (tern.default/init!)
 (def fails (atom []))

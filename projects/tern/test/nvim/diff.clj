@@ -1,18 +1,4 @@
 (ns nvim-diff
-  "The Vim gate: generated key sequences run in headless Neovim and in
-  Tern, compared on lines and cursor (the goal: 99% of 2,000 sequences
-  agree).
-
-    bb test/nvim/diff.clj [N] [SEED]      N cases (2000), seed (1)
-    TERN=build/tern                       the binary under test
-    NVIM_DIFF_MIN=0.95                    the share that must agree (0.99)
-
-  Neovim runs each case fresh (--clean, the options below), so no
-  register, search or dot state leaks between cases. Tern runs every case
-  in one --batch process. Mismatches go to test/nvim/out/mismatches.edn.
-  With no nvim on PATH it exits 2 and writes nothing, so no caller reads
-  an earlier run's summary as this one's (check.sh brings nvim through
-  test/nvim/manifest.scm)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -20,7 +6,6 @@
             [clojure.walk :as walk]))
 
 (def opts
-  "The same options on both sides: Doom-like defaults Tern starts with."
   "set ignorecase smartcase startofline shiftwidth=2 expandtab autoindent nojoinspaces wrapscan nohlsearch noswapfile")
 
 (def vocab
@@ -52,8 +37,6 @@
 
 (defn command [r]
   (case (.nextInt r 22)
-    ;; % right after an operator with an f or t motion acts oddly in Neovim
-    ;; 0.12 (it deletes from the line's start); 0% avoids that adjacency.
     (0 1 2 3) (let [m (motion r)] (if (= m "%") "0%" m))
     (4 5) (str (count-prefix r) (pick r ops) (if (< (.nextInt r 2) 1) (motion r) (pick r objects)) (if false "" ""))
     6 (let [o (pick r ops)] (str (count-prefix r) o (if (str/starts-with? o "g") (subs o 1) o)))

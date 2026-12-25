@@ -1,17 +1,14 @@
-// Tern's undo history (src/core/buffer.zig): versions form a tree, each
-// with its parent and the child redo returns to. Edits since the last
-// commit are pending; undo and redo commit them first, as Buffer does.
 module undo {
   const MAX_EDITS: int
 
   type Buf = {
-    text: List[int],   // each version's text, named by an int
-    parent: List[int], // -1 for the first version
-    redo: List[int],   // -1 when there is nothing to redo
+    text: List[int],
+    parent: List[int],
+    redo: List[int],
     head: int,
-    cur: int,          // the text now, committed or not
+    cur: int,
     pending: bool,
-    fresh: int,        // the next new text an edit makes
+    fresh: int,
   }
 
   var b: Buf
@@ -44,8 +41,6 @@ module undo {
 
   action init = b' = { text: [0], parent: [-1], redo: [-1], head: 0, cur: 0, pending: false, fresh: 1 }
 
-  // An edit makes a new text, or (an edit undone by hand) returns to the
-  // committed one.
   action edit = all {
     b.fresh <= MAX_EDITS,
     b' = { ...b, cur: b.fresh, pending: true, fresh: b.fresh + 1 },
@@ -59,13 +54,9 @@ module undo {
 
   val headInRange = 0 <= b.head and b.head < b.text.length()
   val sameLengths = b.parent.length() == b.text.length() and b.redo.length() == b.text.length()
-  // Parents come before children, so the history is a tree rooted at 0.
   val isTree = b.parent[0] == -1 and b.text.indices().forall(i => i == 0 or (0 <= b.parent[i] and b.parent[i] < i))
-  // Committed, the text is the head version's.
   val committedIsHead = b.pending or b.cur == b.text[b.head]
-  // Redo goes to a child.
   val redoIsChild = b.text.indices().forall(i => b.redo[i] == -1 or b.parent[b.redo[i]] == i)
-  // No two versions in a row are equal: commit skips an empty step.
   val noEmptyStep = b.text.indices().forall(i => i == 0 or b.text[i] != b.text[b.parent[i]])
 
   val inv = headInRange and sameLengths and isTree and committedIsHead and redoIsChild and noEmptyStep

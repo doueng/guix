@@ -1,36 +1,11 @@
-;; Scrolling frames (T407): Tern in a pty, read by a small terminal model
-;; that may show the screen at any byte, as Ghostty and Rex do, except while
-;; a frame is inside synchronized output (DEC mode 2026). k and j walk a
-;; plain file and an Org transcript up and down, in one window and in two
-;; stacked windows, and for every key:
-;;
-;;   - every screen a terminal could show is the frame before or the frame
-;;     after: never half drawn or half shifted;
-;;   - the frame after equals a full redraw (F12 here invalidates and
-;;     redraws), so scroll regions and damage tracking leave nothing stale;
-;;   - a key that scrolls the view by one line writes at most BUDGET bytes,
-;;     not the whole window again.
-;;
-;; Run: snabb test/scroll_frames.clj rel/tern [--real 'worker T402']
-;; (--real opens a varv view through TERN_VARV instead, with your own state).
-;; Exits 1 on a failure.
 (require '[babashka.fs :as fs] '[clojure.string :as str] '[snabb.pty :as pty])
 
 (def cols 100)
 (def rows 30)
-;; Bytes for one key that scrolls a full-width window one line: the
-;; terminal scrolls it (DECSTBM, SD/SU), and Tern writes the new line, the
-;; cursor line's old and new rows and the status line, with their colours
-;; (about 530 for the plain file, 920 for the transcript at 100 columns,
-;; where the whole window was 2,300 to 3,800). Side by side windows cannot
-;; be scrolled alone, so each rewrites its half.
 (def budget 1200)
 (def budget-side 2500)
 
 (defn- width
-  "Columns CP takes: 0 for a combining mark or variation selector, 2 for an
-  East Asian wide or fullwidth character (the ranges of Unicode's EAW W and
-  F that text uses), else 1."
   [cp]
   (cond (or (<= 0x300 cp 0x36f) (<= 0x1ab0 cp 0x1aff) (<= 0x1dc0 cp 0x1dff) (<= 0x20d0 cp 0x20ff)
             (<= 0xfe20 cp 0xfe2f) (<= 0xfe00 cp 0xfe0f)) 0
@@ -40,9 +15,6 @@
             (<= 0x1f900 cp 0x1f9ff) (<= 0x20000 cp 0x3fffd)) 2
         :else 1))
 
-;; The terminal: cells of [char fg bg]; CUP, SGR, EL, ED, DECSTBM, SU, SD,
-;; IL, DL, IND, RI, and mode 2026. Erases fill with the current background,
-;; as Ghostty's do.
 (defn term [] {:fg nil :bg nil :cells (vec (repeat rows (vec (repeat cols [" " nil nil])))) :y 0 :x 0 :top 0 :bot (dec rows) :sync false})
 (defn- blank [t] [" " nil (:bg t)])
 (defn- shift [t dir n top bot]
@@ -62,7 +34,6 @@
 (def ^:private csi-rx #"^\[([0-9;:?<=>]*)([ -/]*)([@-~])")
 
 (defn tokens
-  "BYTES split into escape sequences and characters, each a byte vector."
   [^bytes bs]
   (let [n (alength bs) b #(bit-and (aget bs %) 0xff) s (String. bs "ISO-8859-1")]
     (loop [i 0 out (transient [])]
@@ -160,7 +131,6 @@
   {:term (atom (term)) :p (pty/spawn (into [tern] argv) {:rows rows :cols cols :extra-env env :dir *dir*})})
 
 (defn read-out
-  "What Tern writes until QUIET seconds pass with nothing, for at most MOST."
   ([s quiet] (read-out s quiet 5.0))
   ([s quiet most]
    (let [end (+ (now) most) out (java.io.ByteArrayOutputStream.)]
@@ -173,7 +143,6 @@
      (.toByteArray out))))
 
 (defn key!
-  "Sends K; returns [bytes, the screens a terminal could show]."
   ([s k] (key! s k 0.08))
   ([s k quiet]
    (when (seq k) (pty/write (:p s) k))
@@ -196,7 +165,6 @@
 (defn- text-of [snap] (str/join "\n" (text snap)))
 
 (defn walk
-  "G, then k PRESSES times, then j as many; checks each key's frames."
   [name tern argv env & {:keys [setup presses wait budget] :or {setup "" presses 60 wait "" budget budget}}]
   (let [t (start tern argv env)]
     (try
@@ -227,8 +195,6 @@
                 (if-let [[k a f] (:first-stale r)] (format "after %s:\n%s\na full redraw:\n%s" (pr-str k) (text-of a) (text-of f)) ""))
         (report (str name ": the view scrolled") (> (count sizes) (quot presses 2)))
         (report (format "%s: a one-line scroll writes at most %d bytes (max %d)" name budget mx) (and (seq sizes) (<= mx budget)))
-        ;; Idle, a Tern whose screen did not change writes nothing (the varv
-        ;; views redraw on a timer: no cursor hide, show or reshape).
         (read-out t 0.3 0.5)
         (let [idle (read-out t 1.2 1.2)]
           (report (format "%s: idle for a second, it writes nothing (%d bytes)" name (alength ^bytes idle)) (zero? (alength ^bytes idle))
@@ -236,8 +202,6 @@
       (finally (pty/close (:p t))))))
 
 (defn transcript
-  "An Org transcript as varv's views draw one: headings, prose, links,
-  frames, a table and wide characters."
   []
   (str (str/join "\n"
                  (into ["W566 transcript   i or C-n write  TAB result  RET open path  gr reload  q close"]
@@ -272,10 +236,7 @@
         (let [view (args (inc real-i))
               home (System/getenv "HOME")
               real (assoc env "HOME" home "XDG_STATE_HOME" (or (System/getenv "XDG_STATE_HOME") (str home "/.local/state")) "TERN_VARV" view)]
-          ;; Your own transcripts run wider than these: the budget is the
-          ;; side by side one.
           (walk (str "varv " view) tern [] real :presses 80 :wait "NORMAL" :budget budget-side))
-        ;; Tern runs in the temp dir, as the Python harness did after chdir.
         (binding [*dir* d]
           (walk "plain file" tern ["plain.txt"] env)
           (walk "Org transcript" tern ["transcript.org"] env)

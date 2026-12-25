@@ -1,14 +1,3 @@
-;; Distinct ESC vs Alt+<key> handling (Kitty keyboard protocol CSI > 1 u):
-;;   1. With Kitty keyboard protocol active in term.zig (tested in term.zig's
-;;      CSI u unit/property tests), lone ESC arrives as CSI 27 u and Alt+<key>
-;;      as CSI code;3 u, so ESC and M-<c> are distinct events.
-;;   2. Unbound Alt+<key> events (M-d, M-x, M-:, M-i, etc.) MUST NOT be split
-;;      into ESC + destructive commands: injecting them in Normal, Insert, or
-;;      Visual mode leaves text, cursor, and mode unchanged.
-;;   3. Distinct ESC followed by a key leaves Insert/Visual mode and executes
-;;      the following key cleanly.
-;;   4. A bound Alt key runs its binding without touching the buffer.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/esc_alt_prop.clj")' [seed]
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default])
 (tern.default/init!)
 (def fails (atom []))
@@ -18,8 +7,6 @@
 (defn key! [k] (tern.main/handle-key k))
 (def esc (tern.core/parse-key "ESC"))
 
-;; Characters whose M-<c> must be unbound and therefore completely inert.
-;; (M-x is bound to execute-command; M-X, M-d, M-:, etc. are unbound.)
 (def unbound-alts [":" "i" "a" "o" "d" "X" "w" "h" "l" "u" "0" "A"])
 
 (doseq [c unbound-alts]
@@ -42,11 +29,6 @@
 (def runs (atom 0))
 
 (defn run-keys
-  "Run SCRIPT in a fresh buffer holding TEXT; when inject-alt? is true, type
-  each [:unbound-alt c] as M-c whenever the engine is :idle (Normal, Insert,
-  or Visual mode — not mid-operator like d or f where any key cancels the
-  pending command). Since unbound M-c is inert, both runs must produce the
-  exact same text, cursor, and mode."
   [text sc inject-alt?]
   (key! esc) (key! esc)
   (doseq [r (map str "\"0123456789-.")] (tern.core/set-register! r ""))
@@ -73,8 +55,6 @@
     (when (and (< (count @fails) 3) (not= without-alt with-alt))
       (swap! fails conj [:unbound-alt-not-inert i :script sc :without without-alt :with with-alt]))))
 
-;; Direct check: unbound M-d / M-X / M-: inside Insert mode neither leaves Insert
-;; nor runs destructive Normal commands; distinct ESC followed by : does.
 (let [h (tern.core/scratch! "esc-alt-insert" "hello world")]
   (key! (tern.core/parse-key "i"))
   (doseq [c ["d" "X" ":"]]
@@ -92,7 +72,6 @@
 (when (< @alt-seen cases) (swap! fails conj [:reach :alt-seen @alt-seen]))
 (when (< @alt-in-insert 3) (swap! fails conj [:reach :alt-in-insert @alt-in-insert]))
 
-;; A bound Alt key runs its binding and does not touch the buffer.
 (let [ran (atom 0)]
   (tern.core/scratch! "esc-alt-bound" "abc")
   (t/bind! :global "M-y" (fn [] (swap! ran inc)))

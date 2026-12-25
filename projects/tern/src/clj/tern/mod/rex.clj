@@ -1,7 +1,4 @@
 (ns tern.mod.rex
-  "Terminals stay Rex panes (the design's choice over a terminal emulator
-  inside Tern): a shell or jjui opens in a pane beside Tern's, through
-  rexctl. Outside Rex these say so."
   (:require [clojure.string :as str]
             [cheshire.core :as json]
             [tern.api :as t :refer [defcommand]]))

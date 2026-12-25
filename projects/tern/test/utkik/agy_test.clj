@@ -1,8 +1,4 @@
 (ns utkik-agy-test
-  "tern.utkik.agy over real files: transcripts that grow while they are read,
-  and a full-text index made by sqlite3 with agy's own schema. Plain snabb
-  runs it: snabb -cp src/clj test/utkik/agy_test.clj (PROP_SEED replays,
-  TERN_PBT_SCALE multiplies the trials)."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -30,8 +26,6 @@
   `(let [~d (str (fs/create-temp-dir {:prefix "tern-agy-test"}))]
      (try ~@body (finally (fs/delete-tree ~d)))))
 
-;;; Transcripts.
-
 (def gen-line (gen/fmap #(str/join " " %) (gen/vector (gen/elements ["plain" "* star" "#+end_example" "ünï" "日本" "\"q\"" "\\" "<b>"]) 1 4)))
 (def gen-body (gen/fmap #(str/join "\n" %) (gen/vector gen-line 1 14)))
 
@@ -50,10 +44,6 @@
   (with-open [o (FileOutputStream. (str file) true)] (.write o b (int from) (int (- to from)))))
 
 (deftest tail-reads-each-step-once
-  ;; Promise: however agy's writes are cut (inside a line, inside a character),
-  ;; reads between them give each complete step once and in order, a line that
-  ;; is no JSON object is passed over, and a file that got shorter is read
-  ;; again from its start.
   (holds? 80
           (prop/for-all [entries (gen/vector (gen/frequency [[8 gen-step] [1 (gen/elements ["" "{\"broken" "[1]"])]]) 1 8)
                          cuts (gen/vector (gen/double* {:min 0 :max 1 :NaN? false}) 0 8)
@@ -87,9 +77,6 @@
           930 [:inside-a-line :inside-a-character :passed-over :shorter]))
 
 (deftest steps-render-as-one-outline
-  ;; Promise: only what the person wrote is a level-1 heading, and all of it
-  ;; shows; each frame closes; a command shows whole; agy's metadata never
-  ;; shows; a long result is cut and says by how much; failures are named.
   (holds? 200
           (prop/for-all [{:keys [type content status exit_code tool_calls] :as s} gen-step cols (gen/elements [30 80])]
             (let [ls (agy/step-lines s cols)
@@ -110,8 +97,6 @@
                    (or (not (and (= "GENERIC" type) (= 2 exit_code))) (str/includes? text "exit 2"))
                    (or (not= ["PLANNER_RESPONSE" "ERROR"] [type status]) (str/includes? text "the reply failed")))))
           931 [:cut :failed]))
-
-;;; Search.
 
 (def ^:private schema
   "What agy 1.6 makes, less the columns the search leaves alone."
@@ -144,8 +129,6 @@
                                          :chunks (gen/vector (gen/tuple (gen/elements ["user_body" "agent_body"]) gen-words) 0 3)) n)]
     (vec (map-indexed (fn [i c] (assoc c :id (format "%08d-aaaa" i) :age (nth ages i))) cs))))
 
-;; A word as typed: all of one, its start, or one with characters that mean
-;; something to FTS5 or SQL.
 (def gen-query
   (gen/fmap #(str/join " " %)
             (gen/vector (gen/one-of [gen-word
@@ -153,21 +136,15 @@
                                      (gen/elements ["--" "\"tern" "tern*" "(utkik" "' OR 1=1" "title:tern" "NOT" "cafe"])]) 0 3)))
 
 (defn- tokens
-  "TEXT's words as unicode61 indexes them."
   [text]
   (re-seq #"[a-z0-9]+" (str/replace (str/lower-case (str text)) "é" "e")))
 
 (defn- holds-phrase?
-  "Whether TEXT has WORDS in a row, the last as a word's start."
   [text words]
   (some (fn [run] (and (= (butlast words) (butlast run)) (str/starts-with? (last run) (last words))))
         (partition (count words) 1 (tokens text))))
 
 (deftest search-finds-each-conversation-with-every-word
-  ;; Promise: the hits are exactly the conversations that hold every word
-  ;; typed, each as a word's start and in any chunk or the title, newest
-  ;; first, whatever characters are typed; searching leaves the index as it
-  ;; was. The oracle reads the generated texts, not the index.
   (holds? 60
           (prop/for-all [cs gen-conversations queries (gen/vector gen-query 1 4)]
             (with-dir [d]
@@ -193,8 +170,6 @@
           932 [:found :left-out :across-chunks :no-word]))
 
 (deftest search-without-a-usable-index
-  ;; Boundary: no file, a file that is no database, and a database without the
-  ;; index are nil, not an exception, and none is created.
   (with-dir [d]
     (let [missing (str d "/none.db") junk (str d "/junk.db") bare (str d "/bare.db")]
       (spit junk (str/join (repeat 200 "not a database ")))

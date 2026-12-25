@@ -1,8 +1,3 @@
-;; Tern against Neovim and Doom Emacs on the same file, each in a pty of
-;; 100x30: time until the file's marker line is on screen, the time from a
-;; typed key to its echo (median of 30), and resident memory after that.
-;; Prints one EDN map. Args: FILE TERN-BINARY. Helix is measured when hx is
-;; on PATH.
 (require '[babashka.fs :as fs]
          '[clojure.string :as str]
          '[snabb.pty :as pty])
@@ -10,7 +5,6 @@
 (defn- now [] (/ (System/nanoTime) 1e9))
 
 (defn rss-mb
-  "The editor and its children (Emacs may start helpers)."
   [pid]
   (loop [pids [pid] total 0]
     (if-let [p (peek pids)]
@@ -24,7 +18,6 @@
       (/ (Math/round (* 10.0 (/ total 1024.0))) 10.0))))
 
 (defn read-until
-  "What the editor writes until NEEDLE shows, or nil after TIMEOUT s."
   [p ^String needle timeout]
   (let [end (+ (now) timeout) buf (StringBuilder.)]
     (loop []
@@ -36,8 +29,6 @@
                           (if (str/includes? (str buf) needle) (str buf) (recur)))))))))
 
 (defn drain
-  "Reads until the screen is quiet, or for at most MOST seconds, since an
-  editor may redraw on a timer."
   ([p quiet] (drain p quiet 1.0))
   ([p quiet most]
    (let [end (+ (now) most)]
@@ -73,13 +64,11 @@
     (let [mem (rss-mb (:pid p))]
       (pty/close p)
       {:startup-ms (when ok (round startup 1))
-       ;; nil when a typed key never showed: insert mode did not open.
        :key-echo-ms-p50 (when (zero? missed) (round (median lat) 3))
        :rss-mb mem})))
 
 (defn measure [argv env marker insert-key]
   (if-let [p (try (pty/spawn argv {:rows 30 :cols 100 :extra-env env})
-                  ;; Not installed: nothing to measure.
                   (catch java.io.IOException _ nil))]
     (measure* p marker insert-key)
     {:startup-ms nil :key-echo-ms-p50 nil :rss-mb 0.0}))

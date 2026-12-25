@@ -1,8 +1,4 @@
 (ns doc-test
-  "tern.doc, property tests: the blocks SGTG v2 lays out say what each line
-  of the Inbox's views is. Plain snabb runs them:
-  snabb -cp src/clj test/doc_test.clj [trials] (PROP_SEED replays,
-  TERN_PBT_SCALE multiplies the trials)."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is run-tests]]
             [clojure.test.check :as tc]
@@ -24,21 +20,15 @@
     r))
 
 (defn- covers?
-  "Blocks BS stand for lines [0, N) once each, in order: what set-doc!
-  needs to map a cursor line to its block (doc.zig's Doc.finish)."
   [bs n]
   (and (= (map #(nth % 1) bs) (reductions + 0 (map #(nth % 2) (butlast bs))))
        (= n (reduce + (map #(nth % 2) bs)))
        (every? #(pos? (nth % 2)) bs)))
 
-;; Round trip: an outline as items, written as the views write them, read
-;; back as the same items. Swarm: each case draws which kinds it has.
-
 (def gen-word (gen/fmap str/join (gen/vector (gen/elements (conj (mapv str "abcdefxyzABC019漢字é/:._") "🎉")) 1 10)))
 (def gen-text (gen/fmap #(str/join " " %) (gen/vector gen-word 1 8)))
 
 (def gen-mark
-  "Org text and what it reads as, to follow an item's own text."
   (gen/let [w (gen/fmap #(str "b" % "e") gen-text) m (gen/elements ["*" "~" "=" :link nil]) after (gen/elements ["" "," " x"])]
     (case m nil ["" ""] :link [(str " [[https://x.org/a][" w "]]" after) (str " " w after)] [(str " " m w m after) (str " " w after)])))
 
@@ -63,8 +53,6 @@
     :progress (gen/hash-map :mark gen-mark :kind (gen/return :progress) :time (gen/elements ["12-21 13:04" "13:04" "--"])
                             :who (gen/elements ["W1" "you" "them"]) :text gen-text)
     :prose (gen/hash-map :mark gen-mark :kind (gen/return :prose) :rows (gen/vector gen-text 1 3))
-    ;; A row such as "3. x" under a bullet is a list inside it, not its text;
-    ;; one such as "Note: x" is its text, not a key and value.
     :bullet (gen/hash-map :mark gen-mark :kind (gen/return :bullet)
                           :subs (gen/one-of [(gen/return []) (gen/vector gen-text 1 2)])
                           :rows (gen/fmap (fn [[r & more]] (into [r] (map #(if (re-find #"^\d+[.)] " %) (str "(" %) %)) more))
@@ -80,9 +68,6 @@
     (into [{:kind :heading :bucket "WAITING" :src nil :id "T1" :title "t" :tail "" :folded false}] items)))
 
 (defn- write-items
-  "ITEMS as the views write them: each item's lines, and the item as the
-  reader is to read it back (its context decides an option, kv or progress
-  row; elsewhere such a line is prose)."
   [items]
   (loop [[it & more] items ctx nil level 1 cards [] out []]
     (if (nil? it)
@@ -121,9 +106,6 @@
                       (let [{:keys [time who text]} it]
                         (recur more ctx level cards (conj out [[(str (format "%s%s  %-9s %s" ind time who text) org)] {:kind "progress" :s [time who (str text reads)] :depth (count cards)}])))
                       (recur more ctx level cards out))
-          ;; A paragraph after prose would join it: a blank parts them. The
-          ;; "(" keeps a line from reading as an option, a list item or a
-          ;; "key: value", which the text alone cannot tell from prose.
           :prose (recur more ctx level cards
                         (conj out [[""] {:kind "blank"}] [(marked (map #(str ind "(" %) (:rows it))) {:kind "prose" :s [(str (str/join " " (map #(str "(" %) (:rows it))) reads) ""] :depth (count cards)}]))
           :bullet (recur more ctx level cards
@@ -137,7 +119,6 @@
           :blank (recur more ctx level cards (conj out [[""] {:kind "blank"}])))))))
 
 (defn- seen
-  "Block B as the model's item says it."
   [b want]
   (let [[kind _ _ depth _ flags _ & strs] b]
     (cond-> {:kind kind}
@@ -146,9 +127,6 @@
       (contains? want :flags) (assoc :flags flags))))
 
 (deftest round-trip
-  ;; Promise: each item an Inbox view writes comes back as one block of
-  ;; its kind, with its strings, its nesting in cards and its marks.
-  ;; Oracle: the items the lines were written from.
   (holds? trials
           (prop/for-all [items gen-items]
             (let [written (write-items items)
@@ -161,7 +139,6 @@
           712))
 
 (def gen-piece
-  "A stretch of Org text as [marked text style], as a Worker's message has it."
   (gen/let [w (gen/fmap #(str "b" % "e") gen-text) style (gen/elements [nil "b" "c" "l" :bare]) code (gen/elements ["~" "=" "`"])]
     (case style
       nil [w w nil]
@@ -171,14 +148,10 @@
       (let [path (str (if (= "~" code) "~/guix/" "/home/") (str/replace w " " "-"))] [path path "l"]))))
 
 (deftest runs-name-the-marked-text
-  ;; Promise: no mark shows, and each run covers exactly the text that was
-  ;; marked, in bytes, with its style. Oracle: the pieces the text was
-  ;; written from.
   (let [bytes-of #(.getBytes ^String % "UTF-8")
         home-then-code (atom 0)]
     (holds? (* 5 trials)
             (prop/for-all [ps (gen/vector gen-piece 1 6)]
-              ;; gen-word can spell a path of its own, which is a link too.
               (let [ps (map (fn [[org text style :as p]] (if-not (contains? #{nil "b"} style) p (let [t (str/replace text "/" "-")] [(if style (str "*" t "*") t) t style]))) ps)
                     [text runs] (doc/styled (str/join ", " (map first ps)))
                     bs (vec (bytes-of text))]
@@ -192,11 +165,6 @@
     (is (> @home-then-code (quot trials 20)) "reach: ~code~ after a path under ~")))
 
 (deftest wrapped-pane
-  ;; Promise: the varv thread pane, wrapped to its window for the cell grid
-  ;; and folded, lays out as the whole lines it was wrapped from. Oracle
-  ;; (metamorphic): the unwrapped pane's own blocks, but for the blanks the
-  ;; wrap puts above cards. Only headings with a body fold.
-  ;; The items are varv's: no source badge, cards a12 and f3.
   (let [rests (atom 0)]
     (holds? trials
             (prop/for-all [items gen-items cols (gen/choose 40 120) fold-seed (gen/vector gen/boolean 40)]
@@ -218,8 +186,6 @@
                      (= (said (doc/org-blocks (:lines (vv/fold-view lines folds)))) (said bs)))))
             715)
     (is (> @rests trials) "reach: rows wrapped")))
-
-;; The real views: utkik's thread outline and both thread lists.
 
 (def gen-card
   (gen/let [kind (gen/elements [:choice :approval :triage :draft])
@@ -244,9 +210,6 @@
      :updated-at "2026-12-21T12:00:00Z"}))
 
 (deftest utkik-thread
-  ;; Promise: a thread's outline shows each open card as a card block with
-  ;; its id, its kind's accent and its options, the recommended one marked.
-  ;; Oracle: the thread's cards.
   (holds? trials
           (prop/for-all [t gen-thread cols (gen/choose 20 200)]
             (let [lines (uv/thread-lines t {:now 1800000000000 :cols cols})
@@ -267,10 +230,6 @@
           713))
 
 (deftest thread-lists
-  ;; Promise: a list's doc has one block per line, and each thread's row
-  ;; names that thread, in the list's order, with its status as its tone
-  ;; and its unread mark.
-  ;; Oracle: the list's own :ids and the threads.
   (holds? trials
           (prop/for-all [ts (gen/vector gen-thread 0 12) width (gen/choose 30 200) archived gen/boolean]
             (let [ts (vec (vals (into {} (map (juxt :id identity)) ts)))
@@ -347,10 +306,6 @@
        :fold-seed fold-seed})))
 
 (deftest varv-direct-thread-blocks
-  ;; Promise: varv's direct structured thread-doc-page + thread-blocks covers
-  ;; every visible line consecutively under any width and fold set, preserves
-  ;; every open ask/follow-up card, option flags, folded flags, and progress rows
-  ;; without round-tripping through Org text or regex reparsing.
   (let [folded-seen (atom 0)
         cards-seen (atom 0)
         prog-seen (atom 0)]
@@ -368,7 +323,6 @@
                 (swap! prog-seen + (count vis-progs))
                 (and (covers? bs (count vl))
                      (= "heading" (first (first bs)))
-                     ;; When top heading is not folded, every ask & follow-up card appears with exact id and depth 1.
                      (if (contains? folds "T42")
                        (pos? (bit-and (nth (first bs) 5) doc/flag-folded))
                        (and (= (concat (map :id (:asks row)) (map :id (:followups row)))

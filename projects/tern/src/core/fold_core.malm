@@ -1,7 +1,3 @@
-;; Verified fold range helpers for Tern (src/core/fold.zig).
-;; Pure binary search and visible-line navigation over sorted, disjoint hidden
-;; ranges. Z3 proves trap-freedom, loop termination, and bounds inductively.
-
 (defconst ^u64 U64-MAX 0xffffffffffffffffu64)
 
 (defstruct Range [^u64 a ^u64 z])

@@ -1,14 +1,3 @@
-//! tern: the editor. snabb boots in this process (its embed hook), the
-//! core's natives and Tern's Clojure go into the image, and the main
-//! loop runs in Clojure (src/clj/tern/main.clj) on snabb's evaluator
-//! thread.
-//!
-//!   tern [FILE...]                 edit
-//!   tern --resume FILE             edit FILE's session again (tern.resume)
-//!   tern --batch [EX]              headless: cases on stdin (headless.zig)
-//!   tern --eval EXPR               evaluate Clojure inside Tern, print it
-//!   tern --attach SOCKET           this terminal becomes the bottom of the
-//!                                  Tern listening at SOCKET (ui/pair.zig)
 const std = @import("std");
 const sys = @import("sys");
 const snabb = @import("snabb");
@@ -50,14 +39,9 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.mod.utkik", .src = @embedFile("clj/tern/mod/utkik.clj") },
 };
 
-/// At the end of a boot from source: the natives, so the image has them.
 fn init() anyerror!void {
     try natives.define();
-    // tern.core already exists as a namespace from natives.define(), so load
-    // its Clojure wrapper explicitly before requiring the rest of Tern.
     _ = try eval(libs[0].src);
-    // Tern's namespaces are read and compiled here, once, so the image
-    // holds them and a start only maps it.
     _ = try eval("(require 'tern.api 'tern.reload 'tern.resume 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv 'tern.mod.notify 'tern.utkik.client 'tern.utkik.view 'tern.mod.utkik)");
 }
 
@@ -69,11 +53,7 @@ fn setupEditor() !void {
     const ed = &natives.ed;
     ed.* = .{};
     try ed.init();
-    // One clipboard: y and p meet Cmd+V and other programs' copies.
     ed.opts.clipboard = true;
-    // Glass: plain cells take the terminal's own background, so Tern is as
-    // translucent as the terminal around it (ghostty's background-opacity,
-    // Rex under segel). :set noglass paints the theme's opaque one.
     ed.opts.glass = true;
     natives.vim = .{ .ed = ed };
     lisp.install(&natives.vim);
@@ -95,7 +75,6 @@ fn entry(args: []const [:0]const u8) anyerror!void {
         _ = v;
         return;
     }
-    // The files go to Clojure as a vector of strings.
     var vs: [256]api.value.Value = undefined;
     var n: usize = 0;
     for (args) |a| {
@@ -114,13 +93,7 @@ fn entry(args: []const [:0]const u8) anyerror!void {
 }
 
 pub fn main(init_: std.process.Init.Minimal) !void {
-    // sys (virke's) runs wl-copy and the rest through its threaded Io with
-    // this environment, PATH included. snabb.main sets it again when
-    // snabb shares this sys.
     sys.setEnviron(init_.environ);
-    // TERN_AS_FBB=1: this binary is snabb's command line, with Tern's
-    // natives and namespaces in its image, so snabb's corpus can check
-    // that embedding left the runtime unchanged.
     if (sys.getenv("TERN_AS_FBB") != null) return snabb.main(init_);
     snabb.embed = .{ .init = init, .main = entry, .libs = &libs };
     return snabb.main(init_);

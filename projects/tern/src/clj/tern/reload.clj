@@ -1,16 +1,7 @@
 (ns tern.reload
-  "init.clj loads at start, again when saved (t/reload-on-save!, on by
-  default) and on SPC h r r. A load that fails puts the keys, commands,
-  hooks, timers and modules back as they were and says where it failed.
-  Each Tern registers in $XDG_RUNTIME_DIR/tern/PID.edn and watches
-  request.edn beside it, so SPC h r r reaches every Tern and another program
-  (a deploy script, say) can ask each to reload, or to restart on a new build in place
-  (SPC q r), keeping its files."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [tern.api :as t]))
-
-;; Config: ~/.config/tern/init.clj, and files it lists in (t/watch!).
 
 (defn config-dir []
   (str (or (System/getenv "XDG_CONFIG_HOME") (str (System/getenv "HOME") "/.config")) "/tern"))
@@ -24,8 +15,6 @@
     (if (and h (str/starts-with? p (str h "/"))) (str "~" (subs p (count h))) p)))
 
 (defn- skip-blank!
-  "Reads past whitespace, commas and ; comments, so the reader's line is
-  the line the next form starts on."
   [r]
   (loop []
     (let [c (.read r)]
@@ -35,8 +24,6 @@
             :else (.unread r c)))))
 
 (defn load-forms!
-  "Evaluates the file p form by form, as load-file does, knowing the line
-  each form starts on: an error throws ex-info with {:file p :line n}."
   [p]
   (let [r (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. (slurp p)))]
     (binding [*ns* (create-ns 'user)
@@ -55,21 +42,16 @@
   [t/commands t/keymaps t/labels t/hooks t/timers t/module-table t/enabled t/settings])
 
 (defonce status
-  ;; The last load: {:at ms :ok? bool :error "file:line: msg" :ms took}.
   (atom nil))
 
 (declare register! others)
 
 (defn load-config!
-  "Loads init.clj; how says why, for the message: :start, :saved, :key (SPC
-  h r r here) or :request (another Tern, or a script's refresh). On an error the
-  config before it stays, and the message names the file and line."
   ([] (load-config! :start true))
   ([how] (load-config! how true))
   ([how register?]
    (let [p (init-file)
          m (mtime p)]
-     ;; Watched even while missing, so the first one loads once saved.
      (swap! t/watched assoc p m)
      (cond
        (nil? m)
@@ -99,8 +81,6 @@
          (:ok? @status))))))
 
 (defn check-reload!
-  "init.clj, when saved, loads again (unless t/reload-on-save! turned that
-  off); a watched file runs the :file-changed hook."
   []
   (doseq [[p m] @t/watched]
     (let [now (mtime p)]
@@ -110,9 +90,6 @@
               (nil? now) nil
               (:reload-on-save @t/settings) (load-config! :saved)
               :else (t/message (str (short-path p) " changed: SPC h r r reloads the config")))))))
-
-;; Every running Tern: PID.edn says what each runs and how its last load
-;; and restart went; request.edn asks them all to reload or refresh.
 
 (defn run-dir []
   (str (or (System/getenv "XDG_RUNTIME_DIR") (str "/tmp/tern-" (System/getProperty "user.name"))) "/tern"))
@@ -128,10 +105,6 @@
         (str/split (or (System/getenv "PATH") "") #":")))
 
 (defn- launcher
-  "The path this Tern was started by, links kept, so a restart runs what
-  it names now: TERN_EXE, else argv[0] (by its path, or on PATH) when it
-  leads to the running binary, else tern on PATH. Rex runs the Inbox's
-  Tern with argv[0] varv, which on PATH is varv's CLI, not Tern."
   [argv0 cwd exe]
   (let [path-of (fn [a] (when a
                           (if (str/includes? a "/")
@@ -143,19 +116,17 @@
         exe)))
 
 (defonce me
-  ;; {:pid :exe :exe-mtime :launcher :argv0 :started}, set by start!.
   (atom nil))
 
 (defonce restart-status (atom nil))
 (defonce handled (atom nil))
 
 (defonce due
-  ;; True when a refresh found this Tern busy: it restarts once it is idle.
   (atom false))
 
 (defonce last-key (atom 0))
 
-(def quiet-ms "How long without a key before a due restart." 2000)
+(def quiet-ms 2000)
 
 (defn key-seen! [] (reset! last-key (System/currentTimeMillis)))
 
@@ -165,7 +136,6 @@
     (.renameTo tmp (java.io.File. (str path)))))
 
 (defn register!
-  "Writes PID.edn: what this Tern runs and how its last load went."
   []
   (when-let [{:keys [pid] :as m} @me]
     (try (.mkdirs (java.io.File. (run-dir)))
@@ -182,7 +152,6 @@
 (defn- alive? [pid] (.exists (java.io.File. (str "/proc/" pid))))
 
 (defn others
-  "The other running Terns' PID.edn maps."
   []
   (let [mine (:pid @me)]
     (for [f (or (.listFiles (java.io.File. (run-dir))) [])
@@ -197,8 +166,6 @@
   (try (edn/read-string (slurp (request-file))) (catch Throwable _ nil)))
 
 (defn request!
-  "Asks every running Tern to :reload its config, or to :refresh (reload,
-  and restart on a new build when idle). Returns the request's id."
   [op]
   (let [id (str (System/currentTimeMillis) "-" (or (:pid @me) 0))]
     (.mkdirs (java.io.File. (run-dir)))
@@ -208,20 +175,13 @@
     id))
 
 (defn new-build
-  "The build a restart would run, when it is not the one running: the
-  launcher resolves to another file, or the same file changed."
   []
   (let [{:keys [launcher exe exe-mtime]} @me
         now (real launcher)]
     (when (and now (or (not= now exe) (not= (mtime now) exe-mtime)))
       now)))
 
-;; Restart in place: exec the launcher with --restore FILE, which reopens
-;; the file buffers at their cursors. Text typed in a buffer without a file
-;; would be lost, so that refuses.
-
 (defn session
-  "The file buffers, each with its cursor, and the current one."
   []
   (let [cur (t/buffer)
         files (vec (for [b (tern.core/buffers) :when (:path b)]
@@ -231,7 +191,6 @@
     {:files files :current (:path cur)}))
 
 (defn restore!
-  "Opens the session file f wrote, then deletes it."
   [f]
   (when-let [{:keys [files current]} (try (edn/read-string (slurp f)) (catch Throwable _ nil))]
     (.delete (java.io.File. (str f)))
@@ -245,8 +204,6 @@
     (t/message (str "restarted on the new build, " (count files) " file" (when (not= 1 (count files)) "s") " back"))))
 
 (defn refusal
-  "Why this Tern should not restart now, or nil. auto? (asked by make
-  refresh, not by you) also waits for Normal mode with no keys pending."
   [auto? pending?]
   (let [unsaved (seq (filter :dirty (tern.core/buffers)))
         {:keys [launcher]} @me]
@@ -256,9 +213,6 @@
           (not (executable? launcher)) (str "no Tern at " launcher))))
 
 (defn restart!
-  "Restarts this Tern on the build its launcher names now, in place (same
-  pid and terminal), reopening its file buffers at their cursors. Saves
-  file buffers first; refuses while a buffer without a file has typed text."
   [& {:keys [auto? pending? register?] :or {register? true}}]
   (when (and (some #(and (:dirty %) (:path %)) (tern.core/buffers))
              (not (and auto? (refusal auto? pending?))))
@@ -272,8 +226,6 @@
           (t/message (str "restart: " why "; it restarts on the new build once idle, SPC q r does now"))
           (t/error-message (str "restart: " why)))
         nil)
-    ;; A Tern the terminal can resume (tern.resume) restarts on its own
-    ;; state file, so the terminal's record still names the right file.
     (let [resume-file ((requiring-resolve 'tern.resume/file))
           f (or resume-file (str (run-dir) "/restore-" (:pid @me) ".edn"))
           {:keys [launcher argv0]} @me]
@@ -293,8 +245,6 @@
   (register!))
 
 (defn- check-due!
-  "The restart a refresh asked for while this Tern was busy, now that it is
-  idle and no key came for quiet-ms. Keeps @due true if restart! refuses."
   [pending?]
   (when (and @due (>= (- (System/currentTimeMillis) @last-key) quiet-ms) (not (refusal true pending?)))
     (if (new-build)
@@ -305,8 +255,6 @@
 (defonce request-mtime (atom nil))
 
 (defn check-requests!
-  "A new request.edn from another Tern or a script: act on it once. A
-  restart it asked for in vain is tried again when this Tern is idle."
   [pending?]
   (let [m (mtime (request-file))]
     (when (not= m @request-mtime)
@@ -317,8 +265,6 @@
   (check-due! pending?))
 
 (defn start!
-  "At start: who this Tern is, registered; requests made before it
-  started are not its."
   []
   (let [cmdline (try (slurp "/proc/self/cmdline") (catch Throwable _ ""))
         argv0 (first (str/split cmdline #"\x00"))

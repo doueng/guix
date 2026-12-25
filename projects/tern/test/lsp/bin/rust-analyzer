@@ -1,3 +1,2 @@
 #!/bin/sh
-# Tern's tests put this first on PATH: the fake server stands in for Rust's.
 exec snabb "$(dirname "$0")/../fake_server.clj"

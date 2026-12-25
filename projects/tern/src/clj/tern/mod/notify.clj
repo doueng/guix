@@ -1,22 +1,11 @@
 (ns tern.mod.notify
-  "Desktop notifications in Tern: SPC n lists what segel (the notification
-  daemon, org.freedesktop.Notifications) has shown, newest first, in
-  *notifications*. RET acts on the item (a varv one opens its thread in the
-  Inbox), d dismisses it, c clears them all, r refreshes, q quits.
-
-  segel answers over its control socket (segel ctl): its history when it
-  keeps one (segel.main/notification-history), else the toasts on screen."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]))
 
 (def buffer-name "*notifications*")
 
-;;; The view: pure, over items {:id :summary :body :urgency :app :at}.
-
 (defn newest-first
-  "ITEMS ordered newest first: by :at when each has one, else as given
-  (segel's own list is newest first)."
   [items]
   (if (every? :at items) (vec (sort-by :at > items)) (vec items)))
 
@@ -29,7 +18,6 @@
   (str/trim (str/replace (str s) #"\s*\n\s*" " · ")))
 
 (defn item-line
-  "One row: time, app, summary and the body on one line; ! when critical."
   [{:keys [summary body urgency app at]}]
   (str (if (= 2 urgency) "! " "  ")
        (str/join "  " (remove str/blank? [(clock at) (when app (str "[" app "]"))
@@ -38,8 +26,6 @@
 (def help "RET open  d dismiss  c clear all  r refresh  q quit")
 
 (defn render
-  "{:text :rows}: the buffer's text, and the item on each line (0-based)
-  that has one."
   [items]
   (let [items (newest-first items)
         head [(str "Notifications (" (count items) ")") help ""]]
@@ -47,21 +33,12 @@
      :rows (into {} (map-indexed (fn [i it] [(+ (count head) i) it]) items))}))
 
 (defn action
-  "What RET does for ITEM: [:goto thread] for varv's (\"T12 needs you: …\"),
-  else [:show text]."
   [{:keys [summary body app]}]
   (if-let [[_ thread] (and (or (nil? app) (= "varv" app)) (re-find #"^(T\d+)\b" (str summary)))]
     [:goto thread]
     [:show (str summary "\n\n" body "\n")]))
 
-;;; The source: segel, through segel ctl. Tests swap it.
-
 (defn segel-sockets
-  "The segel sockets to ask, in order: SEGEL_SOCKET alone when set (segel
-  sets it for what it starts; tests point it nowhere), else the one for
-  WAYLAND_DISPLAY, then the rest by name, so the login segel (wayland-0,
-  which owns the notification bus name) comes before nested ones. A stale
-  socket refuses and the next is tried."
   ([] (segel-sockets (System/getenv "SEGEL_SOCKET") (System/getenv "WAYLAND_DISPLAY")
                      (or (System/getenv "XDG_RUNTIME_DIR") "/run/user/1000")))
   ([env-sock display rt]
@@ -73,7 +50,6 @@
        (vec (distinct (concat (when display [(str rt "/segel-" display ".sock")]) found)))))))
 
 (defn- segel-ctl
-  "FORM evaluated in segel, read back; nil when no segel answers."
   [form]
   (some (fn [sock]
           (let [r (try ((requiring-resolve 'babashka.process/shell)
@@ -95,8 +71,6 @@
                          (doseq [n (:notifications @ui-state)] (dismiss-notification! (:id n)))))})
 
 (defonce source (atom segel-source))
-
-;;; The buffer.
 
 (defonce rows (atom {}))
 

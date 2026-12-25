@@ -1,7 +1,3 @@
-; Tern's gates, measured inside Tern: tern --eval '(load-file "test/bench.clj")'
-; Writes EDN to $TERN_BENCH_OUT (default /tmp/tern-bench.edn). With
-; TERN_BENCH_TTY=1 it draws to the terminal, so key-to-screen includes
-; drawing; run it in a terminal then.
 (require '[tern.api :as t] '[tern.main] '[tern.default])
 (defn now [] (System/nanoTime))
 (defn ms [t0 t1] (/ (- t1 t0) 1e6))
@@ -19,7 +15,6 @@
 (def cfg "/tmp/tern-bench-init.clj")
 (spit cfg "(ns user.config (:require [tern.api :as t]))\n(t/bind! :normal \"SPC z z\" \"save-buffer\")\n(t/command! \"hello\" \"Say hello.\" #(t/message \"hello\"))\n(tern.core/ex \"set relativenumber\")\n")
 (def t-config (let [t0 (now)] (load-file cfg) (ms t0 (now))))
-; Memory with 21 files open, before the key loops add their garbage.
 (doseq [i (range 20)]
   (let [p (str "/tmp/tern-bench-" i ".clj")]
     (spit p (apply str (repeat 200 "(defn f [x] (+ x 1))\n")))
@@ -42,8 +37,6 @@
                (tern.core/redraw)
                (ms t0 (now)))))))
 (tern.core/feed-keys "<Esc>")
-; s and S: each key of s, two characters and a label, drawn, with a screen
-; full of matches (s a d labels every add on screen; a lands on the first).
 (spit "/tmp/tern-bench-jump.clj" (apply str (repeat 400 "(defn add [a b] (+ a b)) (def x (add 1 2))\n")))
 (tern.core/open! "/tmp/tern-bench-jump.clj")
 (def jump-lat
@@ -58,8 +51,6 @@
                      (ms t0 (now)))))
                (range 500))))
 (def jump-landed (tern.core/cursor))
-; Soft wrap: j and k by visual rows, each drawn, over a 1 MB line of words
-; (from its start, middle and end) and prose lines around it.
 (spit "/tmp/tern-bench-wrap.txt"
       (str (apply str (repeat 200 "a line of prose that is long enough to wrap twice at eighty columns, or so it seems\n"))
            (apply str (repeat 200000 "word ")) "\n"
@@ -77,10 +68,6 @@
                      (tern.core/redraw)
                      (ms t0 (now)))))
                ["gg" "201G" "201G$" "201G500000|" "G"])))
-; k and j over a 2,000-line Org file, each drawn: the view scrolls a line
-; a key past the first screen, which the terminal scrolls (DECSTBM, SD/SU)
-; while Tern writes only the rows that came in, the cursor line and the
-; status line (T407). Bytes are what reached the terminal (tty only).
 (spit "/tmp/tern-bench-scroll.org"
       (apply str (for [i (range 2000)]
                    (str (if (zero? (mod i 9)) (str "* Heading " i "\n") "")
@@ -96,11 +83,8 @@
                (tern.main/handle-key k)
                (tern.core/redraw)
                [(ms t0 (now)) (- (tern.core/bytes-written) b0)])))))
-; Only keys past the first screen up, and back down, scroll the view.
 (def scroll-lat (mapv first scroll-runs))
 (def scroll-bytes (mapv second (concat (subvec scroll-runs 40 300) (subvec scroll-runs 340 600))))
-; Colours on a large file: a 200,000-line C file, typing in its middle
-; with each letter drawn; /* opens a comment that colours every line below.
 (spit "/tmp/tern-bench-big.c" (apply str (repeat 200000 "int add(int a, int b) { return a + b; } /* sum */ \"s\"\n")))
 (tern.core/open! "/tmp/tern-bench-big.c")
 (def t-hl-mid (let [t0 (now)] (tern.core/feed-keys "100000G") (tern.core/redraw) (ms t0 (now))))
@@ -112,9 +96,6 @@
                (tern.core/redraw)
                (ms t0 (now)))))))
 (tern.core/feed-keys "<Esc>")
-; Typing with a language server attached (test/lsp/fake_server.clj as
-; rust-analyzer, when test/lsp/bin is on PATH) in a 1.2 MB file: each change
-; is sent as the lines it touched, not the whole text.
 (require '[tern.mod.lsp :as lsp])
 (def lsp-typing
   (when (lsp/server-cmds :rust)
@@ -136,7 +117,6 @@
                       (let [t (ms t0 (now))] (Thread/sleep 5) t))))]
       (tern.core/feed-keys "<Esc>")
       (when (seq (get @lsp/servers [:rust "/tmp/tern-bench-lsp"])) ts))))
-; A runaway hook is stopped by the 50 ms deadline.
 (t/add-hook! :bench ::runaway (fn [] (loop [i 0] (recur (inc i)))))
 (def t-hook (let [t0 (now)] (t/run-hook :bench) (ms t0 (now))))
 (def t-open (let [t0 (now)] (tern.core/open! big) (ms t0 (now))))

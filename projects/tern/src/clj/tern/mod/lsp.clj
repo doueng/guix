@@ -1,8 +1,4 @@
 (ns tern.mod.lsp
-  "A small LSP client: one server per language and project root, JSON-RPC
-  over the server's stdin and stdout. A fiber reads each server and posts
-  what it reads to the main loop, which is the only writer of editor
-  state. Full-text sync (the copy at this edge)."
   (:require [clojure.string :as str]
             [cheshire.core :as json]
             [tern.api :as t :refer [defcommand]]))
@@ -26,9 +22,7 @@
   (some #(.canExecute (java.io.File. (str % "/" exe)))
         (str/split (or (System/getenv "PATH") "") #":")))
 
-;; servers: {[lang root] {:proc :in :next-id :pending {id f} :ready :queue}}
 (defonce servers (atom {}))
-;; diagnostics by uri, kept for buffers not shown yet.
 (defonce diags (atom {}))
 (defonce synced (atom {}))
 
@@ -36,8 +30,6 @@
 (defn path-of [u] (when (and u (str/starts-with? u "file://")) (java.net.URLDecoder/decode (subs u 7) "UTF-8")))
 
 (defn- write-msg!
-  "Sends msg on a fiber of its own, after the one before it, so a server
-  slow to read its stdin does not stall the main loop."
   [srv msg]
   (let [prev @(:last-write srv)]
     (reset! (:last-write srv)
@@ -52,7 +44,6 @@
                      (catch Throwable _ nil)))))))
 
 (defn- read-msg
-  "One message from the server's stdout, or nil at its end."
   [in]
   (loop [len nil line (StringBuilder.)]
     (let [b (.read in)]
@@ -89,8 +80,6 @@
       srv)))
 
 (defn request!
-  "Sends method with params; on-result runs on the main loop with the
-  result."
   [srv method params on-result]
   (let [id (swap! (:next-id srv) inc)]
     (swap! (:pending srv) assoc id on-result)
@@ -99,10 +88,6 @@
 (defn- here [] [(t/buffer-path) (tern.core/cursor) (tern.core/edits) (tern.core/mode) (tern.core/state)])
 
 (defn ask!
-  "request! for a command at the cursor: the answer is dropped when the
-  cursor, the text, the mode or a pending key (an s jump's prompt) changed
-  while it was on its way, so a late picker, edit or message never lands
-  on what you went on to do."
   [srv method params on-result]
   (let [at (here)]
     (request! srv method params (fn [r] (when (= at (here)) (on-result r))))))
@@ -132,7 +117,6 @@
               (reset! (:queue srv) []))))
 
 (defn server-for
-  "The running server for the current buffer, started when needed."
   []
   (let [b (t/buffer)
         lang (:lang b)]
@@ -144,18 +128,13 @@
               (initialize! srv root)
               srv))))))
 
-;; Diagnostics.
-
 (defn- diag-vec
-  "A diagnostic as set-diags! takes it; columns are UTF-16 units, made
-  bytes when its buffer is the current one."
   [d current?]
   (let [{:keys [start end]} (:range d)
         col (fn [{:keys [line character]}] (if current? (tern.core/byte-col line character) character))]
     [(:line start) (col start) (:line end) (col end) (or (:severity d) 1) (str/replace (or (:message d) "") #"\n" " ")]))
 
 (defn apply-diags!
-  "Sets the current buffer's diagnostics from what its server sent."
   []
   (let [b (t/buffer)]
     (when-let [p (:path b)]
@@ -179,13 +158,10 @@
 
       (= "window/showMessage" (:method m)) (t/message (get-in m [:params :message]))
 
-      ;; A request from the server: answer so it does not wait.
       (and (:id m) (:method m))
       (write-msg! srv {:id (:id m) :result (when (= "workspace/configuration" (:method m))
                                              (vec (repeat (count (get-in m [:params :items])) nil)))})
       :else nil)))
-
-;; Sync.
 
 (defn- doc-id [] {:uri (uri (t/buffer-path))})
 
@@ -194,15 +170,11 @@
     {:textDocument (doc-id) :position {:line l :character (tern.core/utf16-col l c)}}))
 
 (defn- incremental?
-  "Whether srv takes changed ranges (TextDocumentSyncKind 2)."
   [srv]
   (let [s (:textDocumentSync @(:caps srv))]
     (= 2 (if (map? s) (:change s) s))))
 
 (defn- change
-  "What changed since the last sync: the lines replaced, as an LSP range
-  over the text the server has (its lines), or the whole text. Only the
-  changed lines are copied out of the buffer and encoded."
   [srv lines]
   (let [ch (tern.core/take-change!)]
     (when ch
@@ -213,7 +185,6 @@
           {:text (tern.core/text 0 (tern.core/buf-len))})))))
 
 (defn sync!
-  "Opens or updates the current buffer at its server."
   []
   (when-let [srv (server-for)]
     (let [p (t/buffer-path)
@@ -234,8 +205,6 @@
           (swap! synced assoc u [(:name srv) e (if c ver (dec ver)) (tern.core/line-count)])
           (when c
             (when-ready! srv #(notify! srv "textDocument/didChange" {:textDocument {:uri u :version ver} :contentChanges [c]}))))))))
-
-;; Commands.
 
 (defn- with-server [f]
   (if-let [srv (server-for)]
@@ -267,7 +236,6 @@
                                              (goto-location! loc)))))))
 
 (defn- apply-text-edits!
-  "Applies LSP TextEdits to the current buffer, last first."
   [edits]
   (doseq [{:keys [range newText]} (sort-by (fn [e] [(- (get-in e [:range :start :line])) (- (get-in e [:range :start :character]))]) edits)]
     (let [{s :start e :end} range
@@ -315,10 +283,6 @@
 (defcommand lsp-hover-buffer "Show the documentation of the symbol at the cursor in *hover*." []
   (hover! #(t/show-text! "*hover*" %)))
 
-;; Signature help, in the echo area as Doom's eldoc shows it: asked for
-;; when a trigger character is typed in Insert mode, and shown even when
-;; typing went on (only a message, it cannot take keys).
-
 (defn- signature-text [{:keys [signatures activeSignature]}]
   (when (seq signatures)
     (:label (nth signatures (min (or activeSignature 0) (dec (count signatures)))))))
@@ -331,7 +295,6 @@
   (set (or (get-in @(:caps srv) [:signatureHelpProvider :triggerCharacters]) ["(" ","])))
 
 (defn on-insert-char
-  "After a typed character: signature help when it is a trigger."
   [k]
   (when-let [srv (and (server-cmds (t/lang)) (get @servers [(t/lang) (t/project-root)]))]
     (when (and @(:caps srv) (get-in @(:caps srv) [:signatureHelpProvider])
@@ -370,10 +333,6 @@
     (tern.core/set-cursor! (+ (tern.core/pos l start) (count (.getBytes txt "UTF-8"))))))
 
 (defn completing!
-  "Doom's company popup at the cursor: the items whose label holds what was
-  typed after start. Letters typed go into the buffer and narrow the list;
-  C-n and C-p choose, TAB or RET takes one; any other key closes it and goes
-  on to the editor, as does a list narrowed to nothing."
   [items l start]
   (let [{nxt :next prv :prev take :take del :del} @complete-keys
         handle-key (requiring-resolve 'tern.main/handle-key)
@@ -416,9 +375,6 @@
       (when-let [d (t/select "Diagnostics: " ds :display (fn [d] (str (path-of (:uri d)) ":" (diag-line d))))]
         (goto-location! d)))))
 
-;; The message of the diagnostic under the cursor, echoed once the cursor
-;; rests on it in Normal mode (flycheck's display at point); while typing,
-;; the echo area is signature help's.
 (defonce echoed (atom nil))
 
 (defn echo-diag! []

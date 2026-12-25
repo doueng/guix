@@ -1,23 +1,6 @@
-
-;; T633: the Inbox list stays put after r. Reading a new thread whose work
-;; is done moves it, in the controller, from New to Quiet, so before T633
-;; every row under it shifted, the cursor (T390) landed on the next thread
-;; and the list scrolled. Now r, m, U and M hold the order the list shows
-;; (the controller's varv.super.model/hold, as the web page does while j and
-;; k step) until g r, the Inbox opened again, or a thread it has not shown.
-;;
-;; A stateful property: random Inboxes and random runs of r, m, U, M, j, k,
-;; g r, pushes that change a thread and new threads, pressed into the real
-;; Tern module. A small model of the list (the rows, the hold, the cursor's
-;; thread) is the oracle, checked after every step. The fake controller
-;; answers over the client's transport seam with sections built by a section
-;; rule like varv's (waiting, new while unread, working, quiet), ordered by
-;; varv.super.model/section-order and held by varv.super.model/hold itself.
-;;   XDG_DATA_HOME=$(mktemp -d) TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_hold_prop.clj")'
-;; TERN_PROP_SEED replays a seed and TERN_PROP_TRIALS sets the count.
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop])
-(load-file "src/clj/tern/mod/varv.clj") ; this checkout's module, not the build's
+(load-file "src/clj/tern/mod/varv.clj")
 (require '[tern.mod.varv :as varv])
 (tern.default/init!)
 (t/modules! :org)
@@ -28,17 +11,12 @@
   (println "set XDG_DATA_HOME to a scratch directory, so the Inbox's client state stays out of yours")
   (System/exit 2))
 (def inbox0 @varv/inbox)
-;; No frame is drawn here, so the window's scroll is not observed directly:
-;; a frame scrolls from the text and the cursor line, so the same rows and
-;; the same cursor line after r give the same scroll.
 (defn finish! [code & lines]
   (doseq [l lines] (println l))
   (System/exit code))
 
-;;; The fake controller: {:threads {id {:exec :waiting|:working|:done :read bool}}}.
-
 (def ctl (atom {:threads {}}))
-(def fetched (atom 0)) ; the Inbox's fetches (:sections with :final) answered
+(def fetched (atom 0))
 
 (defn num-of [id] (parse-long (subs id 1)))
 (defn section-of [{:keys [exec read]}]
@@ -67,11 +45,7 @@
 ;; test-hygiene: ok, controller transport: the socket call to varv's controller, answered by the fake above.
 (alter-var-root #'varv.super.client/call! (constantly (fn ([r] (serve r)) ([_ r] (serve r)))))
 
-;;; Settling: run what the fibers post to the main loop, waiting on the posts
-;;; themselves, until no fetch, detail load or selection write is in flight.
-
 (defn posted
-  "Wait for something on the main loop's queue, at most MS; whether it came."
   [ms]
   (let [p (promise)]
     (add-watch t/inbox ::settle (fn [_ _ _ q] (when (seq q) (deliver p true))))
@@ -90,8 +64,6 @@
       (:running @@#'varv/detail-loader) (:running @@#'varv/tell-state)))
 
 (defn settle!
-  "Until quiet, having seen at least FETCHES more Inbox fetches answered;
-  "
   [fetches]
   (let [goal (+ @fetched fetches)]
     (loop [n 0]
@@ -105,9 +77,6 @@
 (defn here-id [] (:thread (varv/here)))
 (defn row-ids [] (filterv string? (:list-ids @varv/inbox)))
 
-;;; The model: the rows the list shows, the order held (or nil) and the
-;;; cursor's thread.
-
 (defn shown [{:keys [held]}] (or held (ctl-order)))
 (defn release [m] (assoc m :held nil))
 (defn hold [m] (update m :held #(or % (ctl-order))))
@@ -116,7 +85,6 @@
 (defn reached! [k] (swap! reach conj k))
 
 (defn step!
-  "Command C in Tern and in model M; the model after it."
   [m [kind arg]]
   (let [cur (:cur m)]
     (case kind
@@ -178,8 +146,6 @@
             (do (press k) (settle! (if (#{:j :k} (first c)) 0 1)))
             (do (varv/refresh!) (settle! 1)))
           (if (check-step m' c before) (recur m' more) false))))))
-
-;;; Generators, swarm style: each case draws its commands and their weights.
 
 (def gen-thread
   (gen/let [exec (gen/frequency [[1 (gen/return :waiting)] [2 (gen/return :working)] [4 (gen/return :done)]])

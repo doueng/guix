@@ -1,7 +1,3 @@
-// Bombadil over a Rust buffer with test/lsp/fake_server.clj as its
-// language server: tern.ts's rules and keys, plus the LSP keys (gd,
-// gr, K, SPC c a/r/f/x/X/k, C-SPC and ( in Insert mode), whose pickers and
-// prompts Bombadil's next keys answer. run.sh 60 lsp runs it.
 import { always } from "@antithesishq/bombadil";
 import { actions, extract, weighted } from "@antithesishq/bombadil/terminal";
 export * from "./tern.ts";
@@ -17,8 +13,6 @@ const screen = extract((s) => {
   return { mode: m ? m[1] : null, bottom: lines[n - 1] ?? "" };
 });
 
-// The server stays up and every request finds its handler (*hover*, from
-// SPC c k, rightly has no server).
 export const serverAlive = always(() => !/rust-analyzer exited|nothing handles/.test(screen.current.bottom));
 
 export const inLsp = weighted([

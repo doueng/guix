@@ -1,7 +1,3 @@
-//! tern.core: the natives Clojure config and modules call. They take and
-//! return numbers, strings, keywords, vectors and nil; a buffer or window
-//! crosses as an integer handle, never a pointer. The editor is one static value, so the collector, which scans the
-//! binary's writable segments, needs no roots declared for it.
 const std = @import("std");
 const sys = @import("sys");
 const snabb = @import("snabb");
@@ -65,7 +61,6 @@ fn engineError(e: anyerror) void {
     ed.errorMsg("error: {s}", .{@errorName(e)});
 }
 
-/// Runs what a macro or . queued, after a typed key.
 fn drain() void {
     var guard: usize = 0;
     while (ed.nextQueued()) |q| : (guard += 1) {
@@ -86,21 +81,13 @@ fn pasteText(s: []const u8) void {
         vim.cmd_at += s.len;
         return;
     }
-    // Normal and Visual: as p, with the pasted text as the clipboard.
     vim.pasteNormal(s) catch |e| return engineError(e);
     drain();
 }
 
-// Keys and the loop.
-
-/// What the loop parks on while it waits for a key: wake! unparks it.
 var loop_wait: u8 = 0;
-/// How often read-key looks at the SGTG v2 InputRing while it waits.
 const ring_poll_ms: i64 = 16;
 
-/// The next key from the SGTG v2 InputRings; nil when the pointer only
-/// selected text there, so the loop draws it; null when they are empty.
-/// The copy key is Kaj's to notice and ours to answer: the text is here.
 fn ringKey() ?Value {
     if (sgtg2_backend.global.nextKey()) |k| return fixV(term.fromSurface(k));
     if (sgtg2_backend.pair.nextKey()) |k| return fixV(term.fromSurfaceOf(1, k));
@@ -114,19 +101,12 @@ fn ringKey() ?Value {
 }
 var copy_buf: [65536]u8 = undefined;
 
-/// (read-key ms): the next key, or nil after ms (negative: wait) or a
-/// wake!. Waits by parking this fiber on stdin, so other fibers (LSP,
-/// processes) run.
 fn readKey(args: []Value) E!Value {
     try arity(args, 1, "read-key");
     const ms = try int(args[0], "read-key");
     if (term.resized.swap(false, .acq_rel)) return fixV(keys.resize);
     if (!term.pending()) {
         if (ringKey()) |k| return k;
-        // An SGTG v2 surface's InputRing (scroll; keys too on a standalone
-        // segel surface, under Kaj the PTY carries them: T602) has no
-        // descriptor to wait on: wait on stdin (the pane's PTY) in slices of
-        // ring_poll_ms and look at the ring between.
         const native = sgtg2_backend.global.active or sgtg2_backend.pair.active;
         const until: i64 = if (ms < 0) -1 else sys.milliTimestamp() + ms;
         while (true) {
@@ -139,9 +119,6 @@ fn readKey(args: []Value) E!Value {
                 if (left >= 0 and left <= ring_poll_ms) return .nil;
                 continue;
             }
-            // A pair's keys come in on its fiber (pair-input!), which reads them
-            // and wakes this. Woken, stdin may have nothing: reading it would
-            // block on a pipe, so only stdin's readiness reads it.
             if (w == .unparked) {
                 if (!term.pending()) return .nil;
             } else if (!term.fillFrom(0) and !term.pending()) return .nil;
@@ -151,13 +128,11 @@ fn readKey(args: []Value) E!Value {
     const k = term.next();
     draw.syncFocus(&ed, &vim);
     if (k == keys.none) return .nil;
-    // Typing lets a selection go, as in a terminal.
     sgtg2_backend.global.sel = .{};
     sgtg2_backend.pair.sel = .{};
     return fixV(k);
 }
 
-/// (feed k): one key to the Vim engine, then whatever it queued.
 fn feed(args: []Value) E!Value {
     try arity(args, 1, "feed");
     const k: keys.Key = @intCast(try uint(args[0], "feed"));
@@ -174,7 +149,6 @@ fn feed(args: []Value) E!Value {
     return .nil;
 }
 
-/// (feed-keys "ihello<Esc>"): keys in Vim notation, as typed.
 fn feedKeys(args: []Value) E!Value {
     try arity(args, 1, "feed-keys");
     var ks: std.ArrayList(keys.Key) = .empty;
@@ -189,7 +163,6 @@ fn feedKeys(args: []Value) E!Value {
 
 fn redraw(args: []Value) E!Value {
     try arity(args, 0, "redraw");
-    // A cursor moved into a fold opens it, drawn or not (org-reveal).
     const w = ed.win();
     const b = ed.curBuf();
     ed.foldReveal(w.buf, text.lineOf(b, @min(w.cursor, b.len())));
@@ -197,8 +170,6 @@ fn redraw(args: []Value) E!Value {
     return .nil;
 }
 
-/// (bytes-written): bytes Tern has written to the terminal, for the
-/// gates that hold a key's frame to a budget (test/bench.clj).
 fn bytesWritten(args: []Value) E!Value {
     try arity(args, 0, "bytes-written");
     return fixV(term.written);
@@ -215,9 +186,6 @@ fn mode(args: []Value) E!Value {
     return api.ns.kw(@tagName(vim.mode));
 }
 
-/// (state): what the engine waits for, for keymaps: :idle when a key
-/// starts a new command, :pending inside one (an operator, a count, a
-/// register), so config keymaps apply only at :idle.
 fn state(args: []Value) E!Value {
     try arity(args, 0, "state");
     return api.ns.kw(if (vim.idle()) "idle" else "pending");
@@ -247,13 +215,11 @@ fn errorMessage(args: []Value) E!Value {
     return .nil;
 }
 
-/// [gen text error? sticky?]: the message the command line holds, "" when none.
 fn messageState(args: []Value) E!Value {
     try arity(args, 0, "message-state");
     return api.coll.vectorFrom(&.{ fixV(ed.msg_gen), try strV(ed.msg[0..ed.msg_len]), Value.bool_(ed.msg_error), Value.bool_(ed.msg_sticky) });
 }
 
-/// Clears the message numbered GEN, unless a newer one replaced it.
 fn clearMessage(args: []Value) E!Value {
     try arity(args, 1, "clear-message!");
     if (ed.msg_gen != try uint(args[0], "clear-message!")) return Value.bool_(false);
@@ -300,8 +266,6 @@ fn sexpCommands(args: []Value) E!Value {
     return api.coll.vectorFrom(&vs);
 }
 
-// The buffer.
-
 fn cursor(args: []Value) E!Value {
     try arity(args, 0, "cursor");
     return fixV(ed.win().cursor);
@@ -340,7 +304,6 @@ fn textRange(args: []Value) E!Value {
     return strV(s);
 }
 
-/// (edits): the current buffer's edit counter; changes when its text does.
 fn editCount(args: []Value) E!Value {
     try arity(args, 0, "edits");
     return fixV(ed.curBuf().edits);
@@ -351,17 +314,10 @@ fn bufLen(args: []Value) E!Value {
     return fixV(ed.curBuf().len());
 }
 
-/// (take-change!): the current buffer's lines changed since the last call,
-/// for a language server's incremental sync: [from to count], where the
-/// lines from from were replaced by the lines now there up to to, and
-/// count is the line count now (to = count: the change reaches the end);
-/// nil when nothing changed.
 fn takeChange(args: []Value) E!Value {
     try arity(args, 0, "take-change!");
     const b = ed.curBuf();
     const c = b.takeChange() orelse return .nil;
-    // Line to starts after the newline that ends the change's last line;
-    // that newline is unchanged, so it starts a line in the old text too.
     const from = text.lineOf(b, c[0]);
     const to = text.lineOf(b, c[1]) + 1;
     return api.coll.vectorFrom(&.{ fixV(from), fixV(to), fixV(text.lines(b)) });
@@ -407,7 +363,6 @@ fn commit(args: []Value) E!Value {
     return .nil;
 }
 
-/// The line numbers a buffer shows, as current-buffer's :line-numbers.
 fn lineNumbers(n: ed_mod.Numbers) []const u8 {
     return if (n.relative) "relative" else if (n.number) "absolute" else "off";
 }
@@ -463,8 +418,6 @@ fn openFile(args: []Value) E!Value {
     return fixV(h.int());
 }
 
-/// (scratch! name contents): a buffer with no file, shown; or, when one
-/// with that name exists, its text replaced. Its handle.
 fn scratchBuf(args: []Value) E!Value {
     try arity(args, 2, "scratch!");
     const name = try bytes(args[0], "scratch!");
@@ -501,8 +454,6 @@ fn killBuffer(args: []Value) E!Value {
     return .nil;
 }
 
-/// (wake!): the loop, waiting for a key, runs now, so work another fiber
-/// posted (tern.api/post!) does not wait for a key or the wait's end.
 fn wake(args: []Value) E!Value {
     try arity(args, 0, "wake!");
     _ = api.fiber.unpark(@intFromPtr(&loop_wait));
@@ -514,20 +465,12 @@ fn window(args: []Value) E!Value {
     return fixV(ed.cur);
 }
 
-// A pair (ui/pair.zig): a second terminal shows the bottom of the screen.
-
-/// (pair-listen! path): a socket at path that `tern --attach path` hands its
-/// terminal to; its descriptor.
 fn pairListen(args: []Value) E!Value {
     try arity(args, 1, "pair-listen!");
     const fd = pair.listen(try bytes(args[0], "pair-listen!")) catch |e| return fail("pair-listen!: {s}", .{@errorName(e)});
     return fixV(@intCast(fd));
 }
 
-/// (pair-accept! fd): waits (parked, so the editor runs) for one `tern
-/// --attach` on listening socket fd, makes its terminal the screen's
-/// bottom, and returns the connection's descriptor. A second attach
-/// replaces the first.
 fn pairAccept(args: []Value) E!Value {
     try arity(args, 1, "pair-accept!");
     const l: std.posix.fd_t = @intCast(try int(args[0], "pair-accept!"));
@@ -555,8 +498,6 @@ fn pairAccept(args: []Value) E!Value {
     return fixV(@intCast(c.conn));
 }
 
-/// (pair-input!): waits (parked) for keys from the pair's terminal, reads
-/// them and wakes the loop; false once no pair is attached.
 fn pairInput(args: []Value) E!Value {
     try arity(args, 0, "pair-input!");
     const fd = term.fd_in[1];
@@ -568,12 +509,9 @@ fn pairInput(args: []Value) E!Value {
         _ = api.fiber.unpark(@intFromPtr(&loop_wait));
         return Value.bool_(true);
     }
-    // Ready with nothing to read: the pane hung up.
     return Value.bool_(false);
 }
 
-/// (pair-conn! fd): waits (parked) on the attach's connection fd: true on a
-/// resize (the loop wakes to draw again), false once it closed.
 fn pairConn(args: []Value) E!Value {
     try arity(args, 1, "pair-conn!");
     const c: std.posix.fd_t = @intCast(try int(args[0], "pair-conn!"));
@@ -583,15 +521,12 @@ fn pairConn(args: []Value) E!Value {
     return Value.bool_(live);
 }
 
-/// (pair-detach! fd): the pair's terminal goes back as it was, and its
-/// connection fd (nil: none) closes, which ends its `tern --attach`.
 fn pairDetach(args: []Value) E!Value {
     try arity(args, 1, "pair-detach!");
     sgtg2_backend.pair.deinit();
     term.detach();
     if (args[0].isFix()) {
         const c: std.posix.fd_t = @intCast(args[0].fix());
-        // pair-conn! still polls C, which keeps the socket open past close.
         _ = std.os.linux.shutdown(c, std.os.linux.SHUT.RDWR);
         _ = std.os.linux.close(c);
     }
@@ -599,16 +534,12 @@ fn pairDetach(args: []Value) E!Value {
     return .nil;
 }
 
-/// (pair-close! fd): closes a pair's listening socket fd.
 fn pairClose(args: []Value) E!Value {
     try arity(args, 1, "pair-close!");
     _ = std.os.linux.close(@intCast(try int(args[0], "pair-close!")));
     return .nil;
 }
 
-/// (pair): nil without a pair, else {:rows the pair's terminal's rows
-/// :split the screen row it starts at :screen 0 or 1, the terminal the
-/// current window is on :key-from 0 or 1, the terminal of the last key}.
 fn pairInfo(args: []Value) E!Value {
     try arity(args, 0, "pair");
     const sz = term.sizeOf(1) orelse return .nil;
@@ -627,11 +558,6 @@ fn cwd(args: []Value) E!Value {
     return strV(ed.cwd[0..ed.cwd_len]);
 }
 
-// Views.
-
-/// (popup! title lines selected at-cursor?): which-key, the minibuffer,
-/// completion. lines is a vector of strings, or of [text color bold?] for
-/// a line in a colour (a face name or an RGB integer); nil title hides it.
 fn popup(args: []Value) E!Value {
     try arity(args, 4, "popup!");
     const p = &ed.popup;
@@ -659,7 +585,6 @@ fn popup(args: []Value) E!Value {
     }
     p.selected = if (args[2].isFix()) @intCast(args[2].fix()) else -1;
     p.at_cursor = args[3].truthy();
-    // Keep the selection in view.
     const room: u32 = p.room(ed.rows);
     if (p.selected >= 0) {
         const s: u32 = @intCast(p.selected);
@@ -670,8 +595,6 @@ fn popup(args: []Value) E!Value {
     return .nil;
 }
 
-/// A popup line's colour from [text color bold?], or null when color is
-/// neither an RGB integer nor a face's name.
 fn linePaint(l: Value, len: usize) ?ed_mod.Paint {
     const color = api.coll.vecNth(l, 1);
     var p: ed_mod.Paint = .{ .col = 0, .end = @intCast(@min(len, std.math.maxInt(u32))), .bold = api.coll.vecCount(l) >= 3 and api.coll.vecNth(l, 2).truthy() };
@@ -705,7 +628,6 @@ fn termSize(args: []Value) E!Value {
     return api.coll.vectorFrom(&.{ fixV(ed.rows), fixV(ed.cols) });
 }
 
-/// (set-diags! handle [[line col end-line end-col severity msg] ...])
 fn setDiags(args: []Value) E!Value {
     try arity(args, 2, "set-diags!");
     const s = ed.slot(try handleArg(args[0], "set-diags!")).?;
@@ -734,7 +656,6 @@ fn setDiags(args: []Value) E!Value {
     return .nil;
 }
 
-/// (set-gutter! handle [[line kind] ...]), kind \+ \~ or \-.
 fn setGutter(args: []Value) E!Value {
     try arity(args, 2, "set-gutter!");
     const s = ed.slot(try handleArg(args[0], "set-gutter!")).?;
@@ -752,10 +673,6 @@ fn setGutter(args: []Value) E!Value {
     return .nil;
 }
 
-/// (append! handle text): text added at the end of any buffer, read-only
-/// or not, without an undo step: how a transcript or log grows. A
-/// window on that buffer whose cursor was on its last line follows the
-/// end, as a terminal does; one scrolled back stays put. The new length.
 fn appendText(args: []Value) E!Value {
     try arity(args, 2, "append!");
     const h = try handleArg(args[0], "append!");
@@ -775,10 +692,6 @@ fn appendText(args: []Value) E!Value {
     return fixV(b.len());
 }
 
-/// (set-text! handle text): buffer handle's whole text replaced, read-only
-/// or not, without showing it: how a view redraws in a window that is not
-/// the current one. Cursors in windows on it stay where they were,
-/// clamped to the new end.
 fn setText(args: []Value) E!Value {
     try arity(args, 2, "set-text!");
     const h = try handleArg(args[0], "set-text!");
@@ -790,16 +703,12 @@ fn setText(args: []Value) E!Value {
     b.delete(0, b.len()) catch |e| engineError(e);
     b.insert(0, s) catch |e| engineError(e);
     b.markClean();
-    // No undo step: a view redrawn every few seconds would grow its
-    // version list forever.
     for (&ed.wins) |*w| if (w.used and w.buf.int() == h.int()) {
         w.cursor = @min(w.cursor, b.len());
     };
     return .nil;
 }
 
-/// (set-images! handle [[line id row] ...]): which lines draw a row of a
-/// Kitty image; their U+10EEEE cells become the picture.
 fn setImages(args: []Value) E!Value {
     try arity(args, 2, "set-images!");
     const s = ed.slot(try handleArg(args[0], "set-images!")).?;
@@ -819,18 +728,12 @@ fn setImages(args: []Value) E!Value {
     return .nil;
 }
 
-/// (set-paints! handle [[text col end color bold? line] ...]): each line whose
-/// whole text is text shows bytes [col, end) in color, a face name or an
-/// RGB integer, bold when bold? is true. With line (0-based), only that
-/// line does, while its text is still text. Replaces the buffer's paints.
 fn setPaints(args: []Value) E!Value {
     try arity(args, 2, "set-paints!");
     const s = ed.slot(try handleArg(args[0], "set-paints!")).?;
     const p = &s.paints;
     p.clear();
     const n = @min(api.coll.vecCount(args[1]), 100_000);
-    // Every key's bytes first, so the map's keys are slices of a buffer
-    // that no longer grows.
     var total: usize = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -871,21 +774,17 @@ fn setPaints(args: []Value) E!Value {
     return .nil;
 }
 
-/// (term-write! s): bytes straight to the terminal with the next frame,
-/// such as a Kitty graphics command. Only escape sequences belong here.
 fn termWrite(args: []Value) E!Value {
     try arity(args, 1, "term-write!");
     term.write(try bytes(args[0], "term-write!"));
     return .nil;
 }
 
-/// (sgtg2-active?): true when Tern is publishing directly over SGTG v2 SHM.
 fn sgtg2Active(args: []Value) E!Value {
     try arity(args, 0, "sgtg2-active?");
     return Value.bool_(sgtg2_backend.global.isActive());
 }
 
-/// (sgtg2-prose! on?): enable proportional Org heading/prose spans on SGTG v2.
 fn sgtg2Prose(args: []Value) E!Value {
     try arity(args, 1, "sgtg2-prose!");
     sgtg2_backend.global.prose_mode = args[0].truthy();
@@ -893,12 +792,6 @@ fn sgtg2Prose(args: []Value) E!Value {
     return .nil;
 }
 
-/// (set-doc! handle [[kind line lines depth tone flags indent s0 s1 s2 s3] ...]):
-/// what the buffer's lines are, as doc.zig's blocks (kind and tone their
-/// names as strings), for SGTG v2 to lay out in place of its cells. Inline
-/// style runs in s3 are parsed once here into Doc.runs (doc.Doc.add). Set
-/// after the text: an edit since makes the doc stale until it is set again.
-/// An empty vector or nil takes the doc away.
 fn setDoc(args: []Value) E!Value {
     try arity(args, 2, "set-doc!");
     const s = ed.slot(try handleArg(args[0], "set-doc!")).?;
@@ -941,7 +834,6 @@ fn setDoc(args: []Value) E!Value {
     return .nil;
 }
 
-/// (sgtg2-attach-image! id w h rgba-bytes): upload decoded RGBA image via sealed memfd.
 fn sgtg2AttachImage(args: []Value) E!Value {
     try arity(args, 4, "sgtg2-attach-image!");
     const id = std.math.cast(u32, try uint(args[0], "sgtg2-attach-image!")) orelse return fail("tern.core/sgtg2-attach-image!: id out of range", .{});
@@ -951,10 +843,6 @@ fn sgtg2AttachImage(args: []Value) E!Value {
     return Value.bool_(sgtg2_backend.global.attachImageRgba(id, w, h, rgba));
 }
 
-/// (windows): each window as {:index :buffer :cursor :x :w :h :y :top :line
-/// :last}, in slot order: :top its first line shown, :line the cursor's,
-/// :last its buffer's last line (0-based), so a test can tell whether it
-/// shows the end.
 fn windowList(args: []Value) E!Value {
     try arity(args, 0, "windows");
     var vs: [ed_mod.wins_max]Value = undefined;
@@ -977,9 +865,6 @@ fn windowList(args: []Value) E!Value {
     return api.coll.vectorFrom(vs[0..n]);
 }
 
-/// (split-below! rows): the current window split with a new one under
-/// it, rows high (mode line included) as the screen resizes; the new one is
-/// current and shows the same buffer. A chat's input box.
 fn splitBelow(args: []Value) E!Value {
     try arity(args, 1, "split-below!");
     const rows = try uint(args[0], "split-below!");
@@ -987,9 +872,6 @@ fn splitBelow(args: []Value) E!Value {
     return .nil;
 }
 
-/// (split-above! rows): the current window split with a new one over
-/// it, rows high (mode line included) as the screen resizes; the new one is
-/// current and shows the same buffer. varv's thread list.
 fn splitAbove(args: []Value) E!Value {
     try arity(args, 1, "split-above!");
     const rows = try uint(args[0], "split-above!");
@@ -997,10 +879,6 @@ fn splitAbove(args: []Value) E!Value {
     return .nil;
 }
 
-/// (split-left-edge! cols): the whole screen split with a new window at
-/// its left edge, cols wide as the screen resizes, beside every window
-/// there was; the new one is current and shows the same buffer. A file
-/// tree's sidebar.
 fn splitLeftEdge(args: []Value) E!Value {
     try arity(args, 1, "split-left-edge!");
     const cols = try uint(args[0], "split-left-edge!");
@@ -1008,9 +886,6 @@ fn splitLeftEdge(args: []Value) E!Value {
     return .nil;
 }
 
-/// (reset-undo! handle): buffer handle's undo history dropped; its text
-/// now is the only version and counts as saved. A view drawn afresh from
-/// the disk (a file tree) cannot be undone into an older drawing.
 fn resetUndo(args: []Value) E!Value {
     try arity(args, 1, "reset-undo!");
     const b = ed.buffer(try handleArg(args[0], "reset-undo!")).?;
@@ -1018,12 +893,6 @@ fn resetUndo(args: []Value) E!Value {
     return .nil;
 }
 
-/// (scroll-window! i pages): window i paged down (pages > 0) or up, as
-/// C-f and C-b page it, whatever the mode and without making it current:
-/// two lines stay in view and the cursor moves only as far as it must to
-/// stay on screen. Paging down stops with the buffer's last line on the
-/// bottom row and the cursor on it, so a view that follows its end (a varv
-/// transcript) follows again. The new top line.
 fn scrollWindow(args: []Value) E!Value {
     try arity(args, 2, "scroll-window!");
     const i = try uint(args[0], "scroll-window!");
@@ -1055,7 +924,6 @@ fn scrollWindow(args: []Value) E!Value {
     return fixV(w.top);
 }
 
-/// (select-window! i): window i becomes the current one.
 fn selectWindow(args: []Value) E!Value {
     try arity(args, 1, "select-window!");
     const i = try uint(args[0], "select-window!");
@@ -1064,7 +932,6 @@ fn selectWindow(args: []Value) E!Value {
     return .nil;
 }
 
-/// (set-lang! "org"): the current buffer's language, by name.
 fn setLang(args: []Value) E!Value {
     try arity(args, 1, "set-lang!");
     const name = try bytes(args[0], "set-lang!");
@@ -1095,7 +962,6 @@ fn diagsAt(args: []Value) E!Value {
     return api.coll.vectorFrom(vs[0..n]);
 }
 
-/// (deadline! ms): the running code is stopped ms from now (0: no limit).
 fn deadline(args: []Value) E!Value {
     try arity(args, 1, "deadline!");
     const ms = try int(args[0], "deadline!");
@@ -1121,8 +987,6 @@ const AsyncWriter = struct {
 
         mu.lock();
         defer mu.unlock();
-        // Coalesce latest-wins per path so rapid typing while disk is busy
-        // never queues redundant writes.
         for (queue.items) |*j| {
             if (std.mem.eql(u8, j.path, path_copy)) {
                 if (j.data) |old| gpa.free(old);
@@ -1222,9 +1086,6 @@ const AsyncWriter = struct {
     }
 };
 
-/// (write-file-async! path text): atomically write text to path (or delete
-/// path when text is nil) on a dedicated background OS thread so typing never
-/// stalls on disk I/O. Repeated calls for the same path coalesce latest-wins.
 fn writeFileAsync(args: []Value) E!Value {
     try arity(args, 2, "write-file-async!");
     const path = try bytes(args[0], "write-file-async!");
@@ -1233,8 +1094,6 @@ fn writeFileAsync(args: []Value) E!Value {
     return .nil;
 }
 
-/// (flush-writes! timeout-ms): wait up to timeout-ms for queued async disk
-/// writes to finish; returns true when drained, false on timeout.
 fn flushWrites(args: []Value) E!Value {
     try arity(args, 1, "flush-writes!");
     const ms = try uint(args[0], "flush-writes!");
@@ -1246,7 +1105,6 @@ fn leaveTerminal(args: []Value) E!Value {
     _ = AsyncWriter.flush(1000);
     if (in_terminal) term.leave();
     in_terminal = false;
-    // Every clean exit comes here: give kaj panes back their terminals.
     sgtg2_backend.pair.deinit();
     sgtg2_backend.global.deinit();
     return .nil;
@@ -1260,12 +1118,6 @@ fn enterTerminal(args: []Value) E!Value {
     return .nil;
 }
 
-/// (exec! path argv): this process becomes the program at path, run with
-/// argv (a vector of strings, argv[0] first) and this environment: Tern's
-/// restart in place (SPC q r), same pid and terminal. The terminal is left
-/// first, and every descriptor past stdio closes on exec, so sockets and
-/// language servers' pipes do not leak into the new Tern. Returns only when
-/// exec fails, with the terminal entered again.
 fn execBang(args: []Value) E!Value {
     try arity(args, 2, "exec!");
     const path = try bytes(args[0], "exec!");
@@ -1288,8 +1140,6 @@ fn execBang(args: []Value) E!Value {
     const was = in_terminal;
     if (in_terminal) term.leave();
     in_terminal = false;
-    // The new Tern cannot bind KAJ_NATIVE_FD again (closed on exec): detach
-    // so its panes draw the terminals they will write to.
     sgtg2_backend.pair.deinit();
     sgtg2_backend.global.deinit();
     // CLOSE_RANGE_CLOEXEC (4): mark, not close, so a failed exec loses nothing.
@@ -1312,15 +1162,11 @@ fn register(args: []Value) E!Value {
     return strV(ed.reg(i).text);
 }
 
-/// (paste-text): the last bracketed paste's text, for a reader that got
-/// the <paste> key (a popup's line).
 fn pasteTextV(args: []Value) E!Value {
     try arity(args, 0, "paste-text");
     return strV(term.paste.items);
 }
 
-/// (paste! s): s becomes the last bracketed paste's text, so a <paste>
-/// key fed after it pastes s, as Cmd+V would (tests, scripts).
 fn setPaste(args: []Value) E!Value {
     try arity(args, 1, "paste!");
     const s = try bytes(args[0], "paste!");
@@ -1352,7 +1198,6 @@ fn option(args: []Value) E!Value {
 }
 
 fn lsp(args: []Value) E!Value {
-    // (utf16-col line byte-col): a byte column as UTF-16 units, for LSP.
     try arity(args, 2, "utf16-col");
     const b = ed.curBuf();
     const l = @min(try uint(args[0], "utf16-col"), text.lastLine(b));
@@ -1369,7 +1214,6 @@ fn lsp(args: []Value) E!Value {
 }
 
 fn byteCol(args: []Value) E!Value {
-    // (byte-col line utf16-col): the inverse of utf16-col.
     try arity(args, 2, "byte-col");
     const b = ed.curBuf();
     const l = @min(try uint(args[0], "byte-col"), text.lastLine(b));
@@ -1386,10 +1230,6 @@ fn byteCol(args: []Value) E!Value {
     return fixV(p - s);
 }
 
-// Org: the parser, its edits and folds, for tern.mod.org.
-
-/// (org-line s): s parsed, {:kind :heading :level 2 :todo "TODO" ...},
-/// every part a string that print joins back into s.
 fn orgLine(args: []Value) E!Value {
     try arity(args, 1, "org-line");
     const l = org.parse(try bytes(args[0], "org-line"));
@@ -1407,9 +1247,6 @@ fn orgLine(args: []Value) E!Value {
     return api.coll.mapFromKvs(kvs[0..n], false);
 }
 
-/// (org-edit s op arg): s with one part changed and the rest kept, byte
-/// for byte: op "level" (a number), "todo" (a keyword or checkbox, ""
-/// for none), "tags" (":a:b:"), "lead" (an item's indent).
 fn orgEdit(args: []Value) E!Value {
     try arity(args, 3, "org-edit");
     const s = try bytes(args[0], "org-edit");
@@ -1430,14 +1267,11 @@ fn orgEdit(args: []Value) E!Value {
     return strV(out);
 }
 
-/// (org-next-todo kw back?): the keyword after kw in its sequence ("" for
-/// none), or before it.
 fn orgNextTodo(args: []Value) E!Value {
     try arity(args, 2, "org-next-todo");
     return strV(org.nextTodo(try bytes(args[0], "org-next-todo"), args[1].truthy()));
 }
 
-/// (org-align-table [row ...]): the rows as org-table-align leaves them.
 fn orgAlignTable(args: []Value) E!Value {
     try arity(args, 1, "org-align-table");
     const n = api.coll.vecCount(args[0]);
@@ -1456,7 +1290,6 @@ fn orgAlignTable(args: []Value) E!Value {
     return api.coll.vectorFrom(vs);
 }
 
-/// (org-headings): the current buffer's headings, [[line level] ...].
 fn orgHeadings(args: []Value) E!Value {
     try arity(args, 0, "org-headings");
     var hs: std.ArrayList([2]u64) = .empty;
@@ -1473,15 +1306,12 @@ fn foldKind(v: Value, name: []const u8) E!org.FoldKind {
     return std.meta.stringToEnum(org.FoldKind, k) orelse fail("{s}: kind is subtree, body or block, not {s}", .{ name, k });
 }
 
-/// (fold! line kind): closes a fold of kind ("subtree", "body",
-/// "block") at line in the current buffer; false when it would hide nothing.
 fn foldBang(args: []Value) E!Value {
     try arity(args, 2, "fold!");
     const ok = ed.foldClose(ed.win().buf, try uint(args[0], "fold!"), try foldKind(args[1], "fold!")) catch return api.err.outOfMemory();
     return Value.bool_(ok);
 }
 
-/// (unfold! line): opens the folds on line; whether there were any.
 fn unfoldBang(args: []Value) E!Value {
     try arity(args, 1, "unfold!");
     return Value.bool_(ed.foldOpen(ed.win().buf, try uint(args[0], "unfold!")));
@@ -1493,7 +1323,6 @@ fn unfoldAll(args: []Value) E!Value {
     return .nil;
 }
 
-/// (folds): the current buffer's closed folds, [[line kind] ...].
 fn foldList(args: []Value) E!Value {
     try arity(args, 0, "folds");
     const b = ed.curBuf();
@@ -1506,8 +1335,6 @@ fn foldList(args: []Value) E!Value {
     return api.coll.vectorFrom(vs);
 }
 
-/// (fold-range line kind): [first last], the lines a fold of kind at line
-/// would hide, or nil.
 fn foldRange(args: []Value) E!Value {
     try arity(args, 2, "fold-range");
     const r = org.foldRange(ed.curBuf(), try uint(args[0], "fold-range"), try foldKind(args[1], "fold-range")) orelse return .nil;

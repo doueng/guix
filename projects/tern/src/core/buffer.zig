@@ -1,9 +1,3 @@
-//! A buffer: a file's text as a piece tree, its undo tree of versions,
-//! and its marks.
-//!
-//! Edits between two commits make one undo step, as an insert-mode visit
-//! or one Vim command does. A version is a root; undo moves to the parent
-//! and redo to the child visited last, so no branch is ever lost.
 const std = @import("std");
 const sys = @import("sys");
 const assert = std.debug.assert;
@@ -13,19 +7,14 @@ const Node = piece.Node;
 pub const marks_max = 64;
 pub const versions_max = 100_000;
 pub const file_bytes_max: u64 = std.math.maxInt(u32);
-/// Files this big or bigger are mapped instead of read.
 pub const mmap_min_bytes: u64 = 4 << 20;
 const none = std.math.maxInt(u32);
 
 pub const Version = struct {
     root: *Node,
     parent: u32,
-    /// The child redo goes to: the one made or visited last.
     redo: u32 = none,
-    /// Where the change began, which undo and redo put the cursor near.
     at: u64,
-    /// The cursor's line and byte column when the change began: undo and
-    /// redo return there when it is on the first changed line, as Vim.
     cursor_line: u64 = 0,
     cursor_col: u64 = 0,
     seq: u32,
@@ -34,8 +23,6 @@ pub const Version = struct {
 
 pub const Mark = struct { pos: u64 = 0, set: bool = false };
 
-/// A fold: the start of the line it hangs on, moved by edits like a mark,
-/// and its kind (org.FoldKind); the lines it hides come from the text.
 pub const Fold = struct { pos: u64, kind: u8 };
 
 pub const Buffer = struct {
@@ -44,32 +31,20 @@ pub const Buffer = struct {
     root: *Node,
     versions: std.ArrayList(Version) = .empty,
     head: u32 = 0,
-    /// The smallest position an uncommitted edit touched.
     pending_at: ?u64 = null,
-    /// The cursor (line, column) the editor says a change starts from;
-    /// kept for the version when the first edit of a step comes.
     cursor_hint: [2]u64 = .{ 0, 0 },
     pending_cursor: [2]u64 = .{ 0, 0 },
     saved_root: *Node,
     path: ?[]u8 = null,
     marks: [marks_max]Mark = @splat(.{}),
-    /// Counts every edit, so views and lexers know what changed.
     edits: u64 = 0,
-    /// The lowest line changed since the lexer last caught up.
     dirty_line: u64 = 0,
-    /// What changed since a language server last took it (takeChange):
-    /// bytes before change_lo and the last change_tail bytes are as it
-    /// was sent. A new buffer has all of it changed.
     change_lo: u64 = 0,
     change_tail: u64 = 0,
     mtime_ns: i128 = 0,
     readonly: bool = false,
-    /// Line anchors for :g, moved by edits like marks; a deleted line's
-    /// anchor becomes gone.
     anchors: std.ArrayList(u64) = .empty,
-    /// Closed folds. A fold whose line is deleted goes with it.
     folds: std.ArrayList(Fold) = .empty,
-    /// Counts changes to folds, so views know to work out the lines again.
     fold_gen: u64 = 0,
     pub const gone = std.math.maxInt(u64);
 
@@ -88,9 +63,6 @@ pub const Buffer = struct {
         return b;
     }
 
-    /// Reads the file once into a block the buffer owns (not a mapping:
-    /// a truncated mapped file would kill the editor). A
-    /// missing file is an empty buffer that will create it on save.
     pub fn open(pool: *piece.Pool, path: []const u8) !*Buffer {
         var mtime: i128 = 0;
         const bytes: []u8 = blk: {
@@ -141,7 +113,6 @@ pub const Buffer = struct {
     pub fn lineStart(b: *const Buffer, k: u64) u64 {
         return b.tree().lineStart(b.root, k);
     }
-    /// The position of line k's newline, or the end of the text.
     pub fn lineEnd(b: *const Buffer, k: u64) u64 {
         if (k + 1 >= b.lines()) return b.len();
         return b.lineStart(k + 1) - 1;
@@ -162,8 +133,6 @@ pub const Buffer = struct {
         return b.root != b.saved_root;
     }
 
-    /// The text as it is now counts as saved: a view the editor redraws is
-    /// never dirty. The saved root is held, as on a save.
     pub fn markClean(b: *Buffer) void {
         b.pool.release(b.saved_root);
         b.saved_root = b.pool.retain(b.root);
@@ -176,21 +145,16 @@ pub const Buffer = struct {
         b.dirty_line = @min(b.dirty_line, b.lineOf(@min(pos, b.len())));
     }
 
-    /// A read-only buffer refuses edits, undo and redo (Vim's E21); the
-    /// views that write one (append!, set-text!) lift it for their write.
     pub fn insert(b: *Buffer, pos: u64, text: []const u8) !void {
         if (text.len == 0) return;
         if (b.readonly) return error.ReadOnly;
         assert(pos <= b.len());
-        // An insert that starts with a newline changes the lines after it.
         b.touch(if (text[0] == '\n') pos + 1 else pos);
         const r = try b.tree().insert(b.root, pos, text);
         b.pool.release(b.root);
         b.root = r;
         b.change_lo = @min(b.change_lo, pos);
         b.change_tail = @min(b.change_tail, b.len() - (pos + text.len));
-        // A mark at pos moves when the text inserted there ends a line:
-        // the mark's line moved down.
         const nl_end = text[text.len - 1] == '\n';
         for (&b.marks) |*m| {
             if (m.set and (m.pos > pos or (m.pos == pos and nl_end))) m.pos += text.len;
@@ -207,8 +171,6 @@ pub const Buffer = struct {
         if (n == 0) return;
         if (b.readonly) return error.ReadOnly;
         assert(pos + n <= b.len());
-        // Deleting line l's newline joins the next line to it: the state at
-        // the next line's start changes too, so the dirty line is l.
         b.touch(pos);
         const r = try b.tree().delete(b.root, pos, n);
         b.pool.release(b.root);
@@ -233,8 +195,6 @@ pub const Buffer = struct {
         b.folds.shrinkRetainingCapacity(kept);
     }
 
-    /// Ends an undo step: the edits since the last commit become one
-    /// version. Nothing happens when nothing changed.
     pub fn commit(b: *Buffer) !void {
         const at = b.pending_at orelse return;
         b.pending_at = null;
@@ -257,8 +217,6 @@ pub const Buffer = struct {
         b.change_tail = 0;
     }
 
-    /// The changed bytes since the last call, [lo, len - tail), or null;
-    /// then nothing counts as changed.
     pub fn takeChange(b: *Buffer) ?[2]u64 {
         if (b.change_lo == std.math.maxInt(u64)) return null;
         const lo = @min(b.change_lo, b.len());
@@ -268,9 +226,6 @@ pub const Buffer = struct {
         return .{ lo, hi };
     }
 
-    /// Drops every version but the text now, which becomes the only one and
-    /// counts as saved: a view drawn afresh from the disk cannot be undone
-    /// into an older drawing.
     pub fn forgetHistory(b: *Buffer) !void {
         b.pending_at = null;
         for (b.versions.items) |v| b.pool.release(v.root);
@@ -282,8 +237,6 @@ pub const Buffer = struct {
 
     pub const Step = struct { at: u64, line: u64, col: u64 };
 
-    /// Back one version; where the undone change began and the cursor it
-    /// started from, or null at the oldest version.
     pub fn undo(b: *Buffer) !?Step {
         if (b.readonly) return error.ReadOnly;
         try b.commit();
@@ -304,8 +257,6 @@ pub const Buffer = struct {
         return .{ .at = v.at, .line = v.cursor_line, .col = v.cursor_col };
     }
 
-    /// Writes the pieces where they lie with writev into a temporary file
-    /// beside the target, syncs it and renames it over (precious save).
     pub fn save(b: *Buffer, path_opt: ?[]const u8) !void {
         const path = path_opt orelse b.path orelse return error.NoFileName;
         var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -334,8 +285,6 @@ pub const Buffer = struct {
             };
             var w = W{ .f = f };
             try b.tree().each(b.root, &w, W.add);
-            // 'fixeol', as Vim: a text that does not end its last line
-            // gets a newline on disk.
             const n = b.len();
             if (n > 0 and b.byteAt(n - 1) != '\n') try w.add("\n");
             try w.flush();
@@ -346,15 +295,12 @@ pub const Buffer = struct {
             if (b.path) |old| gpa.free(old);
             b.path = try gpa.dupe(u8, p);
         }
-        // The saved root is held, so its address cannot be reused by a
-        // later root and compare equal by accident.
         b.pool.release(b.saved_root);
         b.saved_root = b.pool.retain(b.root);
         const st = std.Io.Dir.cwd().statFile(sys.io(), path, .{}) catch return;
         b.mtime_ns = st.mtime.toNanoseconds();
     }
 
-    /// The whole text, for tests and the language-server edge only.
     pub fn contents(b: *const Buffer, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
         out.clearRetainingCapacity();
         try out.resize(a, @intCast(b.len()));
@@ -392,7 +338,6 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
 
         var server: std.ArrayList(u8) = .empty;
         defer server.deinit(a);
-        // Sync initial state via takeChange
         const init_chg = b.takeChange().?;
         try testing.expectEqual(@as(u64, 0), init_chg[0]);
         try testing.expectEqual(@as(u64, init_bytes.len), init_chg[1]);
@@ -408,7 +353,6 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
         var mhead: u32 = 0;
         var mpending = false;
 
-        // Seed marks & folds
         var mmarks: [4]Mark = @splat(.{});
         for (0..4) |mi| {
             const mp = r.uintAtMost(u64, cur.items.len);
@@ -429,7 +373,7 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
         for (0..80) |_| {
             const op = r.uintLessThan(u8, 8);
             switch (op) {
-                0, 1 => { // insert
+                0, 1 => {
                     const pos = r.uintAtMost(u64, cur.items.len);
                     const snip = snippets[r.uintLessThan(usize, snippets.len)];
                     try b.insert(pos, snip);
@@ -443,7 +387,7 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
                         f.pos += snip.len;
                     };
                 },
-                2 => { // delete
+                2 => {
                     if (cur.items.len == 0) continue;
                     const pos = r.uintLessThan(u64, cur.items.len);
                     const n = 1 + r.uintLessThan(u64, @min(cur.items.len - pos, 8));
@@ -462,18 +406,17 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
                     }
                     mfolds.shrinkRetainingCapacity(kept);
                 },
-                3 => { // commit
+                3 => {
                     try b.commit();
                     if (mpending) {
                         mpending = false;
-                        // Buffer commits iff root != versions[head].root; edits always allocate a new root.
                         const idx: u32 = @intCast(mvers.items.len);
                         try mvers.append(a, .{ .text = try a.dupe(u8, cur.items), .parent = mhead, .redo = none });
                         mvers.items[mhead].redo = idx;
                         mhead = idx;
                     }
                 },
-                4 => { // undo
+                4 => {
                     if (mpending) {
                         mpending = false;
                         const idx: u32 = @intCast(mvers.items.len);
@@ -493,7 +436,7 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
                         try cur.appendSlice(a, mvers.items[mhead].text);
                     }
                 },
-                5 => { // redo
+                5 => {
                     if (mpending) {
                         mpending = false;
                         const idx: u32 = @intCast(mvers.items.len);
@@ -512,11 +455,11 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
                         try cur.appendSlice(a, mvers.items[mhead].text);
                     }
                 },
-                6 => { // markClean
+                6 => {
                     b.markClean();
                     try testing.expect(!b.dirty());
                 },
-                else => { // takeChange: verify unchanged prefix & suffix vs server snapshot
+                else => {
                     if (b.takeChange()) |chg| {
                         const lo = chg[0];
                         const hi = chg[1];
@@ -534,16 +477,13 @@ test "property: stateful buffer undo/redo tree, markClean, takeChange, and mark/
                 },
             }
 
-            // Check text & model equality
             try b.contents(&got, a);
             try testing.expectEqualStrings(cur.items, got.items);
 
-            // Check marks & folds match model
             for (0..4) |mi| try testing.expectEqual(mmarks[mi], b.marks[mi]);
             try testing.expectEqual(mfolds.items.len, b.folds.items.len);
             for (mfolds.items, b.folds.items) |mf, bf| try testing.expectEqual(mf, bf);
 
-            // Check undo.qnt invariants directly on b.versions
             try testing.expect(b.head < b.versions.items.len);
             try testing.expectEqual(mhead, b.head);
             try testing.expectEqual(mvers.items.len, b.versions.items.len);
@@ -583,7 +523,6 @@ test "undo tree keeps every branch" {
     try b.delete(0, 1);
     try b.commit();
     try testing.expectEqual(@as(u64, 0), (try b.undo()).?.at);
-    // Redo goes to the branch visited last.
     _ = try b.redo();
     try b.contents(&out, testing.allocator);
     try testing.expectEqualStrings("bc\n", out.items);

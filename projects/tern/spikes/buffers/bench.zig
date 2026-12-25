@@ -1,25 +1,10 @@
-//! Buffer spike: three text buffers under one
-//! workload. Not editor code: no rebalancing on delete, no UTF-8 handling,
-//! one thread. Each run is one process, so peak RSS is per structure.
-//!
-//!   zig build-exe -OReleaseFast bench.zig
-//!   ./bench gen DIR                 write 1mb.txt, 100mb.txt, line10mb.txt
-//!   ./bench gap|piece|rope FILE     time the phases, print one EDN map
-//!   ./bench gap|piece|rope FILE verify   check against a plain array
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-/// Fanout of the B-trees: 16 children or items per node.
 const B = 16;
-/// Rope chunk capacity; loads fill chunks to 3/4 so typing seldom splits.
 const chunk_cap = 1024;
-/// Original-file pieces are cut at this size, so a line lookup scans at most
-/// one piece (VS Code keeps a line-start array per buffer instead).
 const piece_cut = 4096;
-/// Each timed phase stops at this many ns or its op count, whichever first.
 var phase_budget_ns: u64 = 3 * std.time.ns_per_s;
-
-// ------------------------------------------------------------ newline scans
 
 const V = @Vector(16, u8);
 
@@ -35,7 +20,6 @@ fn countNl(s: []const u8) u64 {
     return n;
 }
 
-/// The index just past the k-th newline of s, k >= 1; s must hold k.
 fn nthNl(s: []const u8, k: u64) usize {
     std.debug.assert(k >= 1);
     var left = k;
@@ -56,11 +40,6 @@ fn nthNl(s: []const u8, k: u64) usize {
     unreachable;
 }
 
-// ------------------------------------------------------------ gap buffer
-
-/// Emacs's structure: one array with a hole at the last edit. Undo is a log
-/// of inverse edits, as Emacs's buffer-undo-list. Line lookup counts newlines
-/// from the nearer of the start and the last answer, as Emacs's newline cache.
 const Gap = struct {
     gpa: Allocator,
     buf: []u8,
@@ -141,7 +120,6 @@ const Gap = struct {
         }
         return true;
     }
-    /// The two halves around the gap, as logical slices.
     fn halves(g: *const Gap) [2][]const u8 {
         return .{ g.buf[0..g.gs], g.buf[g.ge..] };
     }
@@ -186,8 +164,6 @@ const Gap = struct {
         }
         return sum;
     }
-    /// What a second reader (renderer thread, syntax, LSP) needs to see a
-    /// stable version: a full copy.
     fn snapshot(g: *const Gap, out: []u8) void {
         const h = g.halves();
         @memcpy(out[0..h[0].len], h[0]);
@@ -204,11 +180,6 @@ fn checksum(s: []const u8) u64 {
     return x;
 }
 
-// ------------------------------------------------------------ persistent B-tree
-
-/// A persistent B+tree of items with byte and newline counts cached per child
-/// (the summary of Zed's SumTree). Every edit copies only the path it walks,
-/// so a version is a root, a snapshot is O(1) and undo is popping a root.
 fn Tree(comptime Ctx: type) type {
     const Item = Ctx.Item;
     return struct {
@@ -330,7 +301,6 @@ fn Tree(comptime Ctx: type) type {
             return t.splice(p, i, i + 1, &.{sub});
         }
 
-        /// p's kids with [from, to) replaced by the nodes of subs.
         fn splice(t: *Self, p: *const Inner, from: usize, to: usize, subs: []const Out) !Out {
             var kids: [2 * B]*anyopaque = undefined;
             var kb: [2 * B]u64 = undefined;
@@ -357,7 +327,6 @@ fn Tree(comptime Ctx: type) type {
             return t.packInner(kids[0..n], kb[0..n], kn[0..n]);
         }
 
-        /// Delete [a, b) of the subtree at node.
         fn del(t: *Self, node: *anyopaque, h: u32, a: u64, b: u64) !Out {
             std.debug.assert(a < b);
             if (h == 0) {
@@ -486,8 +455,6 @@ fn Tree(comptime Ctx: type) type {
                 acc += p.kb[i];
             }
         }
-        /// Reads the bytes in place: the slices point into chunks, the file
-        /// mapping or the add buffer. Nothing is copied.
         fn visit(t: *const Self, off: u64, n: u64) u64 {
             var sum: u64 = 0;
             if (n > 0) t.visitRec(t.cur.root, t.cur.h, off, off + n, &sum);
@@ -534,10 +501,6 @@ fn Tree(comptime Ctx: type) type {
     };
 }
 
-// ------------------------------------------------------------ rope leaves
-
-/// Ropey's and crop's leaves: text copied into chunks of at most chunk_cap
-/// bytes. Persistent here, so an edit copies its chunk.
 const RopeCtx = struct {
     arena: Allocator,
     chunk_bytes: u64 = 0,
@@ -601,10 +564,6 @@ const RopeCtx = struct {
     }
 };
 
-// ------------------------------------------------------------ piece leaves
-
-/// VS Code's piece tree: pieces point into the original file, mapped and
-/// never copied, or into an append-only add buffer.
 const PieceCtx = struct {
     orig: []const u8,
     add: std.ArrayList(u8),
@@ -639,7 +598,6 @@ const PieceCtx = struct {
         return 1;
     }
     fn insertAt(c: *PieceCtx, it: Item, off: u64, text: []const u8, out: *[3]Item) !usize {
-        // Typing at the end of the newest piece extends it in place.
         if (off == it.len and it.off & add_bit != 0 and
             (it.off & ~add_bit) + it.len == c.add.items.len)
         {
@@ -686,8 +644,6 @@ const PieceCtx = struct {
     }
 };
 
-// ------------------------------------------------------------ workload
-
 const Phase = struct { ops: u64 = 0, ns: u64 = 0 };
 
 const Report = struct {
@@ -714,15 +670,12 @@ fn randText(r: std.Random, buf: []u8) []u8 {
     return buf[0..n];
 }
 
-/// Runs the phases on any buffer with insert, delete, undo, len, lineStart,
-/// visit. ref, when given, is a plain array checked after every phase.
 fn run(buf: anytype, gpa: Allocator, ref: ?*std.ArrayList(u8), rep: *Report, scale: u64, contents: anytype) !void {
     var prng = std.Random.DefaultPrng.init(42);
     const r = prng.random();
     var tb: [16]u8 = undefined;
     var timer = try std.time.Timer.start();
 
-    // typing: one byte at a cursor that jumps every 100 keys
     {
         timer.reset();
         var cur: u64 = buf.len() / 2;
@@ -905,7 +858,6 @@ fn gen(dir: []const u8) !void {
         defer gpa.free(b);
         var i: usize = 0;
         while (i < s.size) {
-            // A code-like line: indent, words, then a newline; mean ~40 bytes.
             const n = @min(s.size - i, r.uintLessThan(usize, 80));
             for (b[i .. i + n], 0..) |*c, j| c.* = if (j % 7 == 6) ' ' else 'a' + r.uintLessThan(u8, 26);
             i += n;

@@ -1,14 +1,5 @@
-;; The file tree's planner: the tree as it was drawn and the buffer as it
-;; was edited in, the file operations that make the disk match out. Pure,
-;; so it runs the same in Tern and in bb's property tests
-;; (test/tree/plan_test.clj). The rules are oilfm's (plan.rs), for a tree
-;; whose lines carry no hidden ids: a line's identity comes from the text.
 (ns tern.tree.plan
   (:require [clojure.string :as str]))
-
-;; A tree: entries in drawing order, the root first as {:path "" :dir? true};
-;; a path is relative to the root, "src/a.clj". Each depth indents two
-;; spaces and a directory's name ends in /.
 
 (def indent-width 2)
 
@@ -21,12 +12,10 @@
 (defn join-path [dir name] (if (= "" dir) name (str dir "/" name)))
 
 (defn under?
-  "Whether path is dir or inside it."
   [path dir]
   (or (= "" dir) (= path dir) (str/starts-with? path (str dir "/"))))
 
 (defn line-of
-  "An entry's line; root-name names the root line."
   [root-name {:keys [path dir?]}]
   (if (= "" path)
     (str root-name "/")
@@ -35,8 +24,6 @@
 (defn render [root-name entries] (mapv #(line-of root-name %) entries))
 
 (defn parse-line
-  "A buffer line as {:indent :name :dir?}; nil for a blank one. A name
-  ending in / is a directory; spaces around it do not count."
   [s]
   (let [s (str/trimr s)]
     (when-not (str/blank? s)
@@ -45,14 +32,9 @@
             dir? (str/ends-with? t "/")]
         {:indent indent :name (if dir? (str/replace t #"/+$" "") t) :dir? dir?}))))
 
-;; Line identity: which old line, if any, each new line is.
-
 (defn- lcs-pairs
-  "Index pairs [i j] of a longest common subsequence of a and b (equal
-  strings), by dynamic programming: for the small middle of a diff."
   [a b]
   (let [n (count a) m (count b)
-        ;; t[i][j]: the LCS length of a[i..] and b[j..].
         t (reduce (fn [t i]
                     (assoc t i (reduce (fn [row j]
                                          (assoc row j (if (= (a i) (b j))
@@ -69,13 +51,11 @@
             :else (recur i (inc j) acc)))))
 
 (defn- lis-by-second
-  "The longest run of pairs, already sorted by first, whose seconds rise."
   [pairs]
   (let [pairs (vec pairs)
         n (count pairs)]
     (if (zero? n)
       []
-      ;; Patience sorting: tails[k] the index ending the best run of k+1.
       (let [[tails prev]
             (reduce (fn [[tails prev] idx]
                       (let [y (second (pairs idx))
@@ -93,9 +73,6 @@
 (def ^:private dp-cells-max 40000)
 
 (defn diff-pairs
-  "Index pairs [i j] of equal lines of a and b, in order: a patience diff
-  (common ends, then lines unique to both as anchors, recursively), with a
-  dynamic-programming LCS for a small middle."
   [a b]
   (let [a (vec a) b (vec b)]
     (letfn [(go [a0 a1 b0 b1]
@@ -129,9 +106,6 @@
       (go 0 (count a) 0 (count b)))))
 
 (defn line-paths
-  "Each line's path from the root line by indent (a/b names kept whole),
-  dirs ending in /; nil for a blank line. Only identity uses it: plan
-  checks the indents."
   [parsed]
   (loop [ps (map-indexed vector parsed) stack [] acc []]
     (if-let [[_ p] (first ps)]
@@ -144,12 +118,6 @@
       acc)))
 
 (defn identify
-  "For each new line, the index of the old line it is, or nil for a new
-  entry. Lines with the same path in diff order first; then a gone line and a new line
-  with the same name and kind anywhere (dd then p, or a changed indent:
-  a move); then the rest, in order and of the same kind, within the stretch
-  between two equal lines (cw on a name: a rename). Doubt keeps an entry,
-  never deletes one."
   [old-lines old-kinds new-lines new-parsed]
   (let [pairs (diff-pairs (line-paths (mapv parse-line old-lines)) (line-paths new-parsed))
         ids (reduce (fn [m [i j]] (assoc m j i)) {} pairs)
@@ -158,7 +126,6 @@
         key-of-old (fn [i] (let [p (parse-line (old-lines i))] [(:name p) (old-kinds i)]))
         key-of-new (fn [j] (let [p (new-parsed j)] [(:name p) (:dir? p)]))
         candidates (fn [ids] (remove #(or (contains? ids %) (nil? (new-parsed %))) (range (count new-lines))))
-        ;; Same name and kind, anywhere.
         [ids taken] (let [pool (group-by key-of-old (free-old taken))]
                       (loop [js (candidates ids) pool pool ids ids taken taken]
                         (if-let [j (first js)]
@@ -167,7 +134,6 @@
                               (recur (rest js) (update pool k rest) (assoc ids j i) (conj taken i))
                               (recur (rest js) pool ids taken)))
                           [ids taken])))
-        ;; Within a stretch: the equal pairs bound it.
         bounds (concat [[-1 -1]] pairs [[(count old-lines) (count new-lines)]])
         ids (reduce (fn [ids [[i0 j0] [i1 j1]]]
                       (let [olds (filter #(and (< i0 % i1) (not (taken %))) (range (inc i0) i1))
@@ -186,21 +152,12 @@
                     (partition 2 1 bounds))]
     (mapv #(get ids %) (range (count new-lines)))))
 
-;; The plan.
-
 (defn- bad-name [name]
   (cond (= "" name) "an empty name"
         (#{"." ".."} name) (str "'" name "' is not a usable name")
         (str/includes? name "\u0000") "a name with NUL"))
 
 (defn plan
-  "The operations that turn the tree of old entries, drawn with root-name,
-  into the edited buffer's lines (strings):
-  {:ops [{:op :move :from :to :dir?} {:op :delete :path :dir?}
-         {:op :create :path :dir?}] :errors [{:line n :msg s}]}
-  with paths relative to the root and n 1-based. With errors there are no
-  ops. Deletes come first in the list, then moves, then creates; tern.tree.fs
-  orders them for the disk."
   [root-name old-entries new-lines]
   (let [old-entries (vec old-entries)
         old-lines (render root-name old-entries)
@@ -217,7 +174,6 @@
       (not= 0 (ids root-j)) {:ops [] :errors [{:line (inc root-j) :msg (str "the first line must stay the root, " (old-lines 0))}]}
       :else
       (let [root-indent (:indent (parsed root-j))
-            ;; Each line's parent line and final path, by indent.
             [paths parent-of]
             (loop [js (rest live) stack [[root-indent root-j]] paths {root-j ""} parent-of {}]
               (if-let [j (first js)]
@@ -240,7 +196,6 @@
             (when-let [m (some bad-name (str/split name #"/" -1))] (err! j m))))
         (when (not= (new-lines root-j) (old-lines 0))
           (err! root-j "the root line cannot change"))
-        ;; Each final path once; a directory a new a/b line makes may be shared.
         (let [claims (for [j (rest live)
                            :let [p (paths j) {:keys [dir? name]} (parsed j)
                                  parts (str/split name #"/")
@@ -260,8 +215,6 @@
                 old-index (into {} (map-indexed (fn [k e] [(:path e) k]) old-entries))
                 deleted (remove kept (range 1 (count old-entries)))
                 deleted-set (set deleted)
-                ;; A delete whose directory is deleted too goes with it (a
-                ;; directory moved out of a deleted one takes its own).
                 deletes (for [i deleted
                               :let [p (:path (old-entries i))]
                               :when (not (deleted-set (old-index (parent-path p))))]
@@ -281,9 +234,6 @@
                      (for [{:keys [from to dir?]} moves
                            :when (and dir? (under? to from))]
                        {:line 0 :msg (str "cannot put '" from "' inside itself")})
-                     ;; A file turned into a directory, or back, by a / at
-                     ;; the end of its line or a nested create under it:
-                     ;; never by deleting it in passing.
                      (for [j (rest live)
                            :when (nil? (ids j))
                            :let [p (paths j)
@@ -297,7 +247,6 @@
               {:ops (vec (concat deletes moves creates)) :errors []})))))))
 
 (defn op-line
-  "An operation as the confirmation shows it."
   [{:keys [op path from to dir?]}]
   (let [d (when dir? "/")]
     (case op

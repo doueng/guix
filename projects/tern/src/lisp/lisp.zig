@@ -1,11 +1,3 @@
-//! Lisp buffers: parinfer after every edit, the = operator's indentation,
-//! and structural editing (slurp, barf, raise, splice, wrap, drag,
-//! convolute's smaller cousins). Everything works on the top-level form
-//! around the cursor, so nothing scans more than one form.
-//!
-//! The paren tree comes from scan(), a small reader that knows strings,
-//! comments, character literals (\( is not a paren) and reader prefixes
-//! ('  `  ~  @  #  ^), so an element's start includes them.
 const std = @import("std");
 const test_seed = @import("../core/test_seed.zig");
 const engine = @import("../vim/engine.zig");
@@ -16,8 +8,6 @@ const parinfer = @import("parinfer.zig");
 
 const gpa = std.heap.page_allocator;
 
-/// The most lines parinfer and the structural commands look at; a form
-/// longer than this is left alone (a limit on everything: TIGER_STYLE).
 pub const region_lines_max: u64 = 5000;
 
 pub fn install(v: *Vim) void {
@@ -26,12 +16,8 @@ pub fn install(v: *Vim) void {
     v.newline_indent_fn = newlineIndent;
 }
 
-// The region: the top-level forms around the cursor.
-
 pub const Region = struct { l1: u64, l2: u64, from: u64, to: u64 };
 
-/// A top-level form starts at column 0 with something other than a
-/// closer, a blank or a comment.
 fn isTopStart(b: *const Buffer, l: u64) bool {
     if (text.empty(b, l)) return false;
     const c = b.byteAt(text.start(b, l));
@@ -52,16 +38,11 @@ pub fn regionAround(b: *const Buffer, line: u64) ?Region {
         if (n > region_lines_max) return null;
         l2 += 1;
     }
-    // l2 is the first line after the region.
     const from = text.start(b, l1);
     const to = if (l2 <= last) text.start(b, l2) else b.len();
     return .{ .l1 = l1, .l2 = l2, .from = from, .to = to };
 }
 
-/// The forms that hold lines l1..l2 by their parens, not their
-/// indentation: from the nearest line at or above l1 that opens a form at
-/// column 0, to the line where the depth returns to zero at or after l2.
-/// For = and the structural commands, where indentation may be wrong.
 pub fn regionFor(b: *const Buffer, l1_: u64, l2_: u64) ?Region {
     const last = text.lastLine(b);
     var l1 = @min(l1_, last);
@@ -106,7 +87,6 @@ pub fn regionFor(b: *const Buffer, l1_: u64, l2_: u64) ?Region {
     return .{ .l1 = l1, .l2 = last + 1, .from = from, .to = b.len() };
 }
 
-/// (line, code point) of a byte position inside s.
 fn lineX(s: []const u8, pos: usize) struct { line: i32, x: i32 } {
     var line: i32 = 0;
     var x: i32 = 0;
@@ -136,8 +116,6 @@ fn byteOf(s: []const u8, line: i32, x: i32) usize {
     return @min(i, s.len);
 }
 
-/// Replaces b's bytes from..to (holding old) with new, touching only the
-/// part that differs, so marks and undo see the smallest edit.
 fn replace(b: *Buffer, from: u64, old: []const u8, new: []const u8) !void {
     var p: usize = 0;
     while (p < old.len and p < new.len and old[p] == new[p]) p += 1;
@@ -147,9 +125,6 @@ fn replace(b: *Buffer, from: u64, old: []const u8, new: []const u8) !void {
     if (new.len - p - s > 0) try b.insert(from + p, new[p .. new.len - s]);
 }
 
-/// Runs parinfer over the cursor's top-level form and writes back what
-/// it changed. Smart mode while typing; paren mode after a structural
-/// command or =, which moves indentation to follow the parens.
 pub fn infer(v: *Vim, mode: parinfer.Mode) !void {
     const b = v.buf();
     if (b.len() == 0) return;
@@ -186,16 +161,11 @@ fn afterEdit(v: *Vim) anyerror!void {
     try infer(v, .smart);
 }
 
-// The reader.
-
 pub const Kind = enum { list, atom, string, comment };
 pub const Node = struct {
     kind: Kind,
-    /// First byte, with reader prefixes.
     start: u32,
-    /// The opener's byte for a list; start otherwise.
     open: u32,
-    /// One past the last byte (after the closer of a list).
     end: u32,
     parent: u32,
     closed: bool = true,
@@ -216,8 +186,6 @@ fn isSpace(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == ',';
 }
 
-/// Reads s into nodes, in order of their starts. Comments are nodes too,
-/// so commands can step over them.
 pub fn scan(a: std.mem.Allocator, s: []const u8) ![]Node {
     var out: std.ArrayList(Node) = .empty;
     var stack: std.ArrayList(u32) = .empty;
@@ -241,7 +209,6 @@ pub fn scan(a: std.mem.Allocator, s: []const u8) ![]Node {
         } else {
             const st = i;
             while (i < s.len and isPrefix(s[i])) i += 1;
-            // #_ and #? stay prefixes; #"..." is a regex string.
             if (i < s.len and s[i] == '_' and i > st and s[i - 1] == '#') i += 1;
             if (i < s.len and s[i] == '?' and i > st and s[i - 1] == '#') i += 1;
             if (i >= s.len) break;
@@ -257,7 +224,6 @@ pub fn scan(a: std.mem.Allocator, s: []const u8) ![]Node {
                 i = @min(i + 1, s.len);
                 try out.append(a, .{ .kind = .string, .start = @intCast(st), .open = @intCast(st), .end = @intCast(i), .parent = parent });
             } else if (isClose(s[i])) {
-                // Prefixes before a closer: skip them.
                 continue;
             } else {
                 while (i < s.len) {
@@ -277,7 +243,6 @@ pub fn scan(a: std.mem.Allocator, s: []const u8) ![]Node {
     return out.items;
 }
 
-/// The innermost list whose inside holds pos.
 fn enclosing(ns: []const Node, pos: usize) u32 {
     var best: u32 = none;
     for (ns, 0..) |n, i| {
@@ -287,8 +252,6 @@ fn enclosing(ns: []const Node, pos: usize) u32 {
     return best;
 }
 
-/// The element at pos: the innermost node that covers it, else the next
-/// one in the same list.
 fn elementAt(ns: []const Node, pos: usize) u32 {
     var best: u32 = none;
     for (ns, 0..) |n, i| {
@@ -297,7 +260,6 @@ fn elementAt(ns: []const Node, pos: usize) u32 {
         if (n.start > pos) break;
     }
     if (best != none) {
-        // On a list's own paren: the list, not a child.
         return best;
     }
     const p = enclosing(ns, pos);
@@ -314,9 +276,6 @@ fn children(a: std.mem.Allocator, ns: []const Node, p: u32) ![]u32 {
 fn indexIn(xs: []const u32, x: u32) ?usize {
     return std.mem.indexOfScalar(u32, xs, x);
 }
-
-// Indentation: Clojure's community style, with a table of forms that
-// take a body. Config extends it with (tern.lisp/indent! sym n).
 
 const body_forms = [_][]const u8{
     "def",       "defn",      "defn-",       "defmacro",  "defmethod", "defmulti",   "defonce",  "defprotocol",
@@ -365,8 +324,6 @@ fn lineStartOf(s: []const u8, pos: usize) usize {
     return i;
 }
 
-/// The indent a line starting at byte ls should have, from the nodes
-/// that end before it.
 fn wantIndent(a: std.mem.Allocator, s: []const u8, ns: []const Node, ls: usize) !usize {
     const p = enclosing(ns, ls);
     if (p == none) return 0;
@@ -381,7 +338,6 @@ fn wantIndent(a: std.mem.Allocator, s: []const u8, ns: []const Node, ls: usize) 
     const sym = s[head.start..head.end];
     if (isBodyForm(sym)) return ocol + 2;
     if (sym.len > 0 and sym[0] == ':') return ocol + 1;
-    // A second element on the head's line: align with it.
     if (kids.len > 1) {
         const second = ns[kids[1]];
         if (second.start < ls and lineStartOf(s, second.start) == lineStartOf(s, head.start)) return colOf(s, second.start);
@@ -389,8 +345,6 @@ fn wantIndent(a: std.mem.Allocator, s: []const u8, ns: []const Node, ls: usize) 
     return ocol + 1;
 }
 
-/// The indent of a new line whose text follows byte pos (o, O and Enter),
-/// from the forms before it; null in a string or with parinfer off.
 pub fn newlineIndent(v: *Vim, pos: u64) anyerror!?u64 {
     if (!v.ed.opts.parinfer) return null;
     const b = v.buf();
@@ -408,7 +362,6 @@ pub fn newlineIndent(v: *Vim, pos: u64) anyerror!?u64 {
     return try wantIndent(a, s, ns, s.len);
 }
 
-/// = on lines l1..l2: re-indent, then let paren mode put the parens back.
 pub fn indentLines(v: *Vim, l1: u64, l2: u64) anyerror!void {
     const b = v.buf();
     var l = l1;
@@ -420,7 +373,6 @@ pub fn indentLines(v: *Vim, l1: u64, l2: u64) anyerror!void {
         const s = try text.dupe(a, b, r.from, r.to);
         const ns = try scan(a, s);
         const ls = text.start(b, l) - r.from;
-        // Inside a string: leave the line alone.
         var in_str = false;
         for (ns) |n| if (n.kind == .string and n.start < ls and ls < n.end) {
             in_str = true;
@@ -431,9 +383,6 @@ pub fn indentLines(v: *Vim, l1: u64, l2: u64) anyerror!void {
     }
     if (regionFor(b, l1, l2)) |r| try inferIn(v, .paren, r);
 }
-
-// Structural commands. Each reads the top-level form, edits the buffer,
-// and runs paren mode so indentation follows.
 
 pub const Command = enum {
     slurp_forward,
@@ -480,7 +429,6 @@ pub fn byName(name: []const u8) ?Command {
     return null;
 }
 
-/// Applies edits (from, to, replacement) in s's coordinates, last first.
 const Edit = struct { from: usize, to: usize, with: []const u8 };
 
 fn apply(v: *Vim, r: Region, s: []const u8, edits: []Edit, a: std.mem.Allocator) !void {
@@ -500,7 +448,6 @@ fn apply(v: *Vim, r: Region, s: []const u8, edits: []Edit, a: std.mem.Allocator)
     try replace(v.buf(), r.from, s, out.items);
 }
 
-/// Where a position in s lands after edits that start before it.
 fn shifted(pos: usize, edits: []const Edit) usize {
     var p: isize = @intCast(pos);
     for (edits) |e| {
@@ -640,7 +587,6 @@ pub fn run(v: *Vim, cmd: Command) !void {
             const y = ns[sibs[@max(i, j)]];
             try edits.append(a, .{ .from = x.start, .to = x.end, .with = s[y.start..y.end] });
             try edits.append(a, .{ .from = y.start, .to = y.end, .with = s[x.start..x.end] });
-            // The cursor follows the dragged element.
             new_cur = if (cmd == .drag_forward)
                 y.start + (y.end - y.start) - (x.end - x.start) + (pos -| x.start)
             else
@@ -654,7 +600,6 @@ pub fn run(v: *Vim, cmd: Command) !void {
             new_cur = pos + 1;
         },
         .join => {
-            // The lists that end just before and start just after point.
             var left: u32 = none;
             var right: u32 = none;
             const kids = try children(a, ns, p);
@@ -746,7 +691,6 @@ test "property: every Lisp Command is crash-free at every cursor position on ran
         src.clearRetainingCapacity();
         const nt = r.uintLessThan(usize, 24);
         for (0..nt) |_| try src.appendSlice(a, toks[r.uintLessThan(usize, toks.len)]);
-        // Test every Command at every cursor position 0..src.len (sampled when long).
         const step: usize = if (src.items.len > 20) 3 else 1;
         var pos: usize = 0;
         while (pos <= src.items.len) : (pos += step) {

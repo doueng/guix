@@ -1,6 +1,4 @@
 (ns view-test
-  "tern.varv.view, unit and property tests; plain snabb runs them:
-  snabb -cp src/clj test/varv/view_test.clj"
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]
             [clojure.test.check :as tc]
@@ -66,8 +64,6 @@
               0 40))
 
 (defn- expected-fold-view
-  "Independent reference model of fold-view: exact visible :lines (with \" …\"
-  on folded headings that hide at least one line) and exact :src indices."
   [lines folded]
   (let [hs (v/outline lines)
         by-line (into {} (map (juxt :line identity)) hs)
@@ -158,8 +154,6 @@
 (def gen-path-seg (gen/not-empty gen/string-alphanumeric))
 
 (def paths-and-urls-whole
-  ;; Paths (/..., ~/...), URLs (http/https), wrapped in sentence punctuation,
-  ;; and Org links [[target][desc]] are found whole from any column inside them.
   (prop/for-all [pre (gen/fmap #(str/replace % #"\S" "x") gen/string-ascii)
                  segs (gen/vector gen-path-seg 1 4)
                  kind (gen/elements [:abs :home :http :https :org-path :org-url])
@@ -183,7 +177,6 @@
       (= want (v/thing-at line col)))))
 
 (def thing-at-rejects-plain-words
-  ;; Plain alphanumeric words and whitespace never parse as a path or URL.
   (prop/for-all [words (gen/vector gen/string-alphanumeric 1 8)
                  k gen/nat]
     (let [line (str "  " (str/join " " words) "  ")
@@ -199,7 +192,7 @@
   (is (<= 1 (v/image-id "/a.png 1") 0xfffffe))
   (is (= "\u001b_Ga=T,U=1,q=2,f=100,t=f,i=7,c=2,r=1;L2EucG5n\u001b\\" (v/image-command "/a.png" 7 2 1)))
   (is (= 2 (count (v/image-lines 3 2))))
-  (is (= 3 (count (re-seq #"(?s)." (first (v/image-lines 3 2)))))) ; code points: bb 1.13 has no String.codePointCount
+  (is (= 3 (count (re-seq #"(?s)." (first (v/image-lines 3 2))))))
   (is (= ["/x/y.png"] (v/png-paths "saved /x/y.png and /x/z.jpg"))))
 
 (deftest thread-list
@@ -227,7 +220,6 @@
       (is (not-any? #(re-find #"(?i)needs you|in progress|fyi" %) lines)))))
 
 (deftest a-follow-up-is-found-at-point
-  ;; varv.super.pane/org-followup writes "** f12 title  [follow-up · high]" under its thread (T495).
   (let [ls ["* FOLLOWUPS T5 Fix things  done · 1h"
             "** a3 Keep?"
             "** f12 Bombadil flake  [follow-up · high]"
@@ -244,7 +236,6 @@
     (is (not (contains? (v/default-folds ls false) "T5")) "a thread with follow-ups stays open, as one with asks")))
 
 (deftest each-status-has-the-websites-mark
-  ;; varv's statuses (varv.super.model/status) and the marks its website draws (app.cljs glyphs), T395
   (is (= {:on-you "●" :working "◐" :stuck "✖" :done "✓" :archived "▪" :quiet "·"}
          (into {} (for [s [:on-you :working :stuck :done :archived :quiet]]
                     [s (subs (v/row-line {:id "T1" :title "t" :status s :asks []} 40) 1 2)]))))
@@ -276,7 +267,6 @@
     (is (nil? (v/choose nil [] [] #{})))))
 
 (def choose-exact-property
-  ;; Pins exact expected selection across all 4 cases, including selected=nil with non-empty before.
   (prop/for-all [before (gen/vector-distinct (gen/elements (map #(str "T" %) (range 12))))
                  now (gen/vector-distinct (gen/elements (map #(str "T" %) (range 12))))
                  sel-mode (gen/elements [:nil :from-before :unknown])
@@ -299,9 +289,6 @@
   (holds? 400 choose-exact-property 258))
 
 (def workers-walk-property
-  ;; Any Workers (including empty ws and queued/cancelled Workers with nil :conversation),
-  ;; listed in any order: latest-worker picks running transcribed one else newest transcribed,
-  ;; and ]w / [w walk all transcribed Workers in exact numeric id order.
   (prop/for-all [[ns listed has-conv pick]
                  (gen/let [ns (gen/vector-distinct (gen/choose 1 999) {:max-elements 15})
                            listed (gen/shuffle ns)
@@ -338,10 +325,6 @@
     (is (re-find #"^Workers  W9 done · \[W10\] working \w+ \d+$" (v/workers-line ws "W10"))))
   (holds? 300 workers-walk-property 409))
 
-;; The thread pane's wrap: rows of every kind the pane shows, with
-;; words, long paths and code spans with blanks, at widths from a phone's
-;; to a wide window's.
-
 (def ^:private gen-word
   (gen/frequency [[8 (gen/elements ["a" "make" "segel" "restart" "T697" "·" "→" "ok," "(sudo)."])]
                   [2 (gen/fmap #(apply str "/home/u/" (repeat % "dir/")) (gen/choose 1 30))]
@@ -365,14 +348,9 @@
 (def ^:private gen-pane
   (gen/fmap #(vec (mapcat str/split-lines %)) (gen/vector gen-pane-line 1 25)))
 
-;; The spec's own number, not v/wide-cols: a pane from 64 columns is a
-;; desktop's, where a progress row's rest belongs under its text.
 (def ^:private desktop-cols 64)
 
 (defn- hang-at
-  "Where the rest of a row like LINE starts in a pane COLS wide: under its
-  own text, so a wide pane keeps a progress row's text column, except a
-  narrow pane's progress row, under its kind."
   [line cols]
   (cond (re-find #"^\*" line) v/head-hang
         (re-find #"^   \d\d-\d\d " line) (if (< cols desktop-cols)
@@ -383,14 +361,7 @@
 (defn- chars-of [rows] (frequencies (remove #(Character/isWhitespace (char %)) (apply str rows))))
 
 (def wrap-thread-property
-  ;; Oracle, per row of the pane wrapped alone: the same characters in the
-  ;; same row's group; no row past COLS unless it is one unbroken span; the
-  ;; rest of a row hangs under its own text (hang-at) and starts no
-  ;; heading. The whole pane is those groups, with a blank
-  ;; before an ask's heading that follows text; a pane that fits is itself.
   (prop/for-all [lines gen-pane
-                 ;; From 30 columns: a progress row's timestamp and kind take 26.
-                 ;; Half the draws sit at desktop-cols' edge, where the hang moves.
                  cols (gen/one-of [(gen/choose 30 120) (gen/choose (dec desktop-cols) (inc desktop-cols))])]
     (let [framed (loop [[l & more] lines in false out []]
                    (if (nil? l) out (recur more (and (not (str/starts-with? l "╰─")) (or in (str/starts-with? l "╭─")))
@@ -413,12 +384,9 @@
                                        (rest g))))
                         lines groups framed))
            (let [fits (every? #(<= (tern.varv.md/width %) cols) lines)]
-             ;; Only a pane that fits, with no blank row or card heading to
-             ;; add a spacer around, must come back as it went in.
              (or (not fits) (some str/blank? lines) (some card? lines) (= lines whole)))))))
 
 (def gen-page
-  "A thread as varv sends it, each text in it a word of its own."
   (gen/let [section (gen/elements [:waiting :stopped :needs-attention :working :quiet])
             asks (gen/vector (gen/hash-map :kind (gen/elements [:question :review :action]) :options (gen/choose 0 3) :answer gen/boolean) 0 3)
             followups (gen/vector (gen/hash-map :evidence gen/boolean) 0 3)
@@ -431,7 +399,6 @@
      :final final :landed landed :reason reason :noted noted :draft draft :worker worker :events (when-not loading events) :finished finished}))
 
 (defn- page-input
-  "Thread T as thread-page takes it: varv's subtree (varv.super.pane/org-thread) and the row it comes from."
   [{:keys [section asks followups final landed reason noted draft worker events finished]}]
   (let [line (if finished
                (str "W9 " finished (when landed ", landed abc123") (when reason ": thereason") (when noted ". Last note: thenote"))
@@ -467,19 +434,15 @@
           times (fn [w] (count (re-seq (re-pattern (str "(?<![\\w-])" w "(?![\\w-])")) (str/join "\n" lines))))
           said? (pos? final)]
       (and
-       ;; What it needs is the first row, and it counts what is open.
        (str/starts-with? (nth lines 1) "  Needs you: ")
        (= (+ (count asks) (count followups)) (reduce + 0 (map parse-long (re-seq #"\d+" needs))))
        (= (= "nothing" needs) (not (or waits? (= :needs-attention section))))
-       ;; Your note, every line of it, is in that first part, so never folded.
        (= (map #(str "draft-" %) (range draft))
           (vec (re-seq #"draft-\d+" (str/join "\n" (take-while #(not (str/starts-with? % "** ")) lines)))))
-       ;; Then the last message, the open cards, and the history last, folded.
        (= (concat ["T5"] (when said? ["Last message"]) (map :id asks) (map :id followups) ["History" "Worker"])
           (map #(last (str/split (:key %) #"/")) (remove #(> (:level %) 2) heads)))
        (every? (v/default-folds lines true) ["T5/History" "T5/Worker"])
        (= (+ (count asks) (count followups) (if (seq asks) 0 1)) (count (filter #(re-find #"^ +Keys: " %) lines)))
-       ;; Each thing the thread says is on the page once.
        (every? #(= 1 (times %))
                (concat ["thetitle"] (for [i (range draft)] (str "draft-" i))
                        (for [i (range final)] (str "final-" i))
@@ -493,7 +456,6 @@
                        (when (and finished (empty? asks)) (concat (when landed ["abc123"]) (when reason ["thereason"])))
                        (when (and finished noted (empty? asks) (not said?)) ["thenote"])
                        (when-not (or finished waits?) ["thenews"])))
-       ;; The last message says what the Worker's last note said.
        (or (not said?) (zero? (times "thenote")))))))
 
 (deftest thread-page-says-each-thing-once

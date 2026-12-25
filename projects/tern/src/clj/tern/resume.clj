@@ -1,26 +1,12 @@
 (ns tern.resume
-  "Program resume (OSC 7577, https://www.superlogical.com/rex/docs/build/program-resume):
-  a Tern in a terminal that supports it (Rex puts a token in OSC7577_TOKEN)
-  reports `tern --resume FILE` with its directory, so after the terminal or
-  the machine restarts the terminal can run it again and the same files open
-  at the same places. FILE is this Tern's own state file under
-  $XDG_STATE_HOME/tern/resume, in tern --restore's shape ({:files [{:path
-  :cursor}] :current}); Tern rewrites it when its files, current file or
-  cursor change, and deletes it and sends clear when you quit. A Tern that
-  dies with its terminal (SIGHUP) sends nothing, so it comes back.
-
-  Nothing happens without a well-formed token, in a pair's bottom pane
-  (tern --attach) or in varv's or utkik's views (TERN_VARV, TERN_UTKIK:
-  they report for them)."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [tern.api :as t]))
 
 (def token-var "OSC7577_TOKEN")
-(def max-age-ms "State files untouched this long go (the spec's 30 days)." (* 30 24 3600 1000))
+(def max-age-ms (* 30 24 3600 1000))
 
 (defn token
-  "The terminal's token in ENV, or nil when missing or malformed."
   [env]
   (let [s (get env token-var)]
     (when (and s (re-matches #"[A-Za-z0-9_-]{22,64}" s)) s)))
@@ -34,9 +20,6 @@
 (defn- reportable? [s] (and (string? s) (not (re-find #"[\x00-\x1f\x7f-\x9f]" s))))
 
 (defn sequence-for
-  "The OSC 7577 sequence for REPORT ({:pid :time :argv [..] :cwd dir} or
-  {:pid :time :clear true}) signed with TOKEN; nil when it cannot travel
-  (a control character, a relative cwd, past 2048 bytes)."
   [{:keys [pid time argv cwd clear]} token]
   (let [body (cond
                clear (str "pid=" pid ":time=" time ":clear=1")
@@ -51,8 +34,6 @@
   (str (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state")) "/tern/resume"))
 
 (defonce state
-  ;; nil, or {:file this Tern's state file :token :saved what it last wrote
-  ;; :cursors {path cursor} seen while each was current}.
   (atom nil))
 
 (defn file [] (:file @state))
@@ -78,13 +59,10 @@
     (.renameTo tmp (java.io.File. (str path)))))
 
 (defn read-session
-  "FILE's session, or nil when it is missing or unreadable."
   [f]
   (try (let [m (edn/read-string (slurp (str f)))] (when (map? m) m)) (catch Throwable _ nil)))
 
 (defn session
-  "The files to bring back: each file buffer with the cursor it had when
-  last current (the current one's now), and the current file."
   []
   (let [cur (t/buffer)
         cursors (cond-> (:cursors @state) (:path cur) (assoc (abs (:path cur)) (tern.core/cursor)))]
@@ -117,7 +95,6 @@
                             (str "pid-" (pid))))))
 
 (defn emit-facts-session!
-  "Emit tern session/cursor keyframe to virke.facts SPSC ring alongside resume/*.edn."
   [s]
   (when-let [rh (ensure-facts-ring!)]
     (when-let [push! (facts-fn 'ring-push!)]
@@ -132,7 +109,6 @@
           (catch Throwable _ nil))))))
 
 (defn save!
-  "Writes the session when it changed since the last write."
   []
   (when-let [f (file)]
     (let [cur (t/buffer)]
@@ -144,8 +120,6 @@
         (swap! state assoc :saved s)))))
 
 (defn open-session!
-  "Opens SESSION's files that still exist at their cursors, the current one
-  last. Returns how many opened."
   [{:keys [files current]}]
   (let [n (count (for [{:keys [path cursor]} files
                        :when (.exists (java.io.File. (str path)))]
@@ -157,7 +131,6 @@
     n))
 
 (defn report!
-  "Tells the terminal how to bring this Tern back."
   []
   (when-let [{:keys [file token]} @state]
     (when-let [s (sequence-for {:pid (pid) :time (now-s) :argv ["tern" "--resume" file]
@@ -166,7 +139,6 @@
       (tern.core/term-write! s))))
 
 (defn quit!
-  "You quit: the terminal forgets this Tern and its state file goes."
   []
   (when-let [{:keys [file token]} @state]
     (when-let [s (sequence-for {:pid (pid) :time (now-s) :clear true} token)]
@@ -175,7 +147,6 @@
     (reset! state nil)))
 
 (defn- prune!
-  "State files no Tern has saved or loaded for max-age-ms."
   [keep]
   (let [old (- (System/currentTimeMillis) max-age-ms)]
     (doseq [f (or (.listFiles (java.io.File. (dir))) [])
@@ -187,9 +158,6 @@
     (str (dir) "/" (apply str (repeatedly 16 #(Integer/toHexString (.nextInt r 16)))) ".edn")))
 
 (defn start!
-  "At start, with FILE from tern --resume FILE (or nil): when the terminal
-  supports resume, take FILE (or a new one) as this Tern's state file,
-  report, and save the session every second it changes."
   [f]
   (when-let [tok (and (not (System/getenv "TERN_VARV")) (not (System/getenv "TERN_BBH")) (not (System/getenv "TERN_UTKIK"))
                       (token (System/getenv)))]
@@ -202,8 +170,6 @@
       (t/every! ::save 1000 save!))))
 
 (defn resume!
-  "tern --resume FILE: FILE's files back (a missing FILE opens nothing),
-  then FILE is this Tern's state file."
   [f]
   (let [s (read-session f)
         n (if s (open-session! s) 0)]
@@ -212,7 +178,6 @@
     n))
 
 (defn resume-fact!
-  "Restore tern buffers/cursors from a virke.facts keyframe at T-NS (nil = latest)."
   ([pane-key] (resume-fact! pane-key nil))
   ([pane-key t-ns]
    (when-let [open-f (facts-fn 'open)]

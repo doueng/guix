@@ -1,15 +1,5 @@
-;; Verified Vim motion & soft-wrap kernel for Tern (Stage 1). Z3 proves
-;; trap-freedom and scroll/wrap bounds; compiles to motion_kernel_malm.zig.
-;; Tern is static and libc-free, so it loads no .so: a new kernel goes live
-;; by rebuilding Tern, which restarts in place (tern.reload, tern.resume).
-
 (defenum WordClass u8 [:space :word :punct])
 
-;; One window's scroll, as ui/draw.zig scroll gathers it in visible lines
-;; (a closed fold is one line): top, the line scrolloff above the cursor (up),
-;; the top that keeps scrolloff below it (down), the highest top that still
-;; fills the window to the last line shown (cap), the buffer's last line, and
-;; the cursor's column against the window's left column and text width.
 (defstruct ScrollState [^u64 top ^u64 up ^u64 down ^u64 cap ^u64 last
                         ^u64 col ^u64 left ^u64 width]
   {:extern true
@@ -33,9 +23,6 @@
     1u32
     (+ (quot (- line-cols 1u32) win-cols) 1u32)))
 
-;; Keeps the cursor on screen: top moves up to up or down to down (no
-;; further than cap, so the view stops at the last line, as in Vim), never
-;; past last; left follows the column so it stays inside width.
 (defn ^void clamp-scroll [^(&mut ScrollState) s]
   {:requires [(< (. s :width) 65536u64)
               (< (. s :col) 4611686018427387904u64) (< (. s :left) 4611686018427387904u64)]}

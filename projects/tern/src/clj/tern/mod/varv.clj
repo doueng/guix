@@ -1,9 +1,3 @@
-;; varv super's frontend in Tern: the Inbox (the selected thread over the
-;; thread list, or every thread in one outline), the Router's and each
-;; Worker's transcript as it grows, a composer that sends with C-n, the Docs
-;; list and generated images. varv's own code runs in this process (its
-;; Inbox text, drafts and replies are varv.super.pane's), so this file only
-;; draws and binds keys; tern.varv.view holds the pure parts.
 (ns tern.mod.varv
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
@@ -16,12 +10,7 @@
 
 (declare transcript-keys! open-worker! draw-list! refresh! compose! composer! compose-buf goto! select! jump! tell-selection! redraw! other-pane! ensure-detail! here)
 
-;;; varv's code, loaded from its checkout the first time it is needed.
-
 (defn varv-src
-  "varv's source directory: TERN_VARV_SRC, else beside the varv on PATH or in
-  ~/.local/bin (a link to desktop/bin/varv in varv's checkout, so
-  ../build/varv/src)."
   []
   (or (System/getenv "TERN_VARV_SRC") (System/getenv "TERN_BBH_SRC")
       (let [bin (some #(let [f (java.io.File. (str % "/varv"))] (when (.exists f) f))
@@ -32,8 +21,6 @@
       (throw (ex-info "varv's source not found: set TERN_VARV_SRC, or put varv on PATH" {}))))
 
 (defn- app-dir
-  "BASE/varv, or BASE/bbh while only that exists: bbh is varv's old
-  name, and its folders move only when the stopped migration runs."
   [base]
   (let [new (java.io.File. (str base "/varv")) old (java.io.File. (str base "/bbh"))]
     (str (if (and (not (.exists new)) (.exists old)) old new))))
@@ -41,7 +28,6 @@
 (defonce loaded (atom false))
 
 (defn load-varv! []
-  ;; The popup loads it ahead on another fiber, which a send may race.
   (locking loaded
     (when-not @loaded
       ((requiring-resolve 'babashka.classpath/add-classpath) (varv-src))
@@ -49,13 +35,11 @@
       (reset! loaded true))))
 
 (defn pane
-  "The varv.super.pane function named S, which the Emacs Inbox's verbs call."
   [s]
   (load-varv!)
   (requiring-resolve (symbol "varv.super.pane" (name s))))
 
 (defn call!
-  "REQUEST to the controller: its :ok, or an exception naming the refusal."
   [request]
   (load-varv!)
   (let [{:keys [ok error message data]} ((requiring-resolve 'varv.super.client/call!) request)]
@@ -64,8 +48,6 @@
       ok)))
 
 (defn async!
-  "F on another fiber, then (DONE result) on the main loop; a failure is a
-  message, not a stopped editor, after (FAILED exception) when given."
   ([f] (async! f (fn [_])))
   ([f done] (async! f done nil))
   ([f done failed]
@@ -76,57 +58,36 @@
                           (t/error-message (str "varv: " (or (ex-message e) e))))))))))
 
 (defn act!
-  "F, a call to varv, then MSG and a reload of the Inbox."
   [f & [msg]]
   (async! f (fn [r] (when msg (t/message (if (fn? msg) (msg r) msg))) ((resolve 'tern.mod.varv/refresh!)))))
-
-;;; Buffers.
 
 (defn handle-of [name] (:handle (some #(when (= name (:name %)) %) (tern.core/buffers))))
 
 (defn window-of
-  "The window showing buffer NAME, or nil."
   [name]
   (when-let [h (handle-of name)] (some #(when (= h (:buffer %)) %) (tern.core/windows))))
 
 (defn current? [name] (= name (:name (t/buffer))))
 
 (defn in-window
-  "(F) with window W current, then the one that was."
   [w f]
   (let [back (tern.core/window)]
     (tern.core/select-window! (:index w) :raw)
     (try (f) (finally (tern.core/select-window! back :raw)))))
 
 (def glass-style
-  "varv's look, on every surface (T426): no mode line and no ~ after the end
-  (a page's first line says what the mode line did), see-through where
-  nothing is drawn, and no echo line, the command line showing only errors
-  and the : line. One setting, so the Inbox, its pages, their input box and
-  the Cmd+I popup look alike."
   "nostatus noeob glass noecho")
 
 (defn glass!
-  "This buffer in glass-style. A pane you read has no cursor, the cursor line
-  marking the place; a box you type in, :cursor true, keeps the cursor and
-  has no cursor line, as an input field."
   [& {:keys [cursor]}]
   (t/ex! (str "setlocal " glass-style (if cursor " cursor nocursorline" " nocursor cursorline"))))
 
 (defn- buf-text
-  "The text currently in buffer NAME when it is shown in a window, else nil."
   [name]
   (cond (current? name) (tern.core/text 0 (tern.core/buf-len))
         (window-of name) (in-window (window-of name) #(tern.core/text 0 (tern.core/buf-len)))))
 
 (defn show!
-  "Buffer NAME with TEXT, read-only, in language LANG: redrawn in place when
-  a window shows it, else shown in this window. With :wrap, a new buffer
-  soft-wraps its lines at the window's edge on word boundaries, so
-  long text fits the window and wraps again when it resizes. With :glass,
-  a new buffer is in varv's glass-style, with no cursor. DOC is its
-  blocks (tern.doc) for SGTG v2 to lay out, set even when the text stays:
-  a list row's line cuts a title its block has whole."
   [name text lang & {:keys [wrap glass doc]}]
   (if-let [h (handle-of name)]
     (when (not= text (buf-text name))
@@ -140,48 +101,38 @@
   (handle-of name))
 
 (defn display!
-  "Buffer NAME, which exists, in this window."
   [name]
   (tern.core/show-buffer! (handle-of name)))
 
 (defn cursor-line
-  "The line the cursor of buffer NAME's window is on, or 0."
   [name]
   (if (current? name)
     (first (tern.core/line-col))
     (if-let [w (window-of name)] (in-window w #(first (tern.core/line-col))) 0)))
 
 (defn goto-line!
-  "The cursor of NAME's window (or this one's) to line L."
   [name l]
   (let [f #(tern.core/set-cursor! (tern.core/pos l 0))]
     (if (or (current? name) (nil? (window-of name))) (f) (in-window (window-of name) f))))
 
 (defn line-text [l] (tern.core/line-text l))
 
-;;; The Inbox's data.
-
 (def list-buf "*varv threads*")
 (def thread-buf "*varv thread*")
 (def outline-buf "*varv inbox*")
 
 (defonce config
-  ;; :list-rows, the thread list's height under the selected thread (it has
-  ;; no mode line); list-rows! sets it from init.clj. :panes, whether the
-  ;; views' bottom part (the list, the input box) shows in a pane of its own
-  ;; under Rex (tern.pair, T415): TERN_VARV_PANES=0 or (panes! false) turns
-  ;; that off.
   (atom {:list-rows 10 :panes (not= "0" (System/getenv "TERN_VARV_PANES"))}))
 
 (defonce inbox
-  (atom {:view :split      ; or :outline, as gv switches
-         :folds nil        ; heading keys folded, from Emacs's defaults
-         :seen-keys #{}    ; headings already given their default fold
+  (atom {:view :split
+         :folds nil
+         :seen-keys #{}
          :selected nil
          :show-archived false
          :progress {}
-         :details {}       ; {id {:final :final-from :stamp :loaded? :stale?}}
-         :threads-by-id {} ; {id {:section :row :latest :stamp}}
+         :details {}
+         :threads-by-id {}
          :loaded? false}))
 
 (defn- thread-stamp [t]
@@ -194,7 +145,6 @@
           [id {:section section :row t :latest (or worker (last history)) :stamp (thread-stamp t)}])))
 
 (defn rows
-  "The threads of SECTIONS as list rows."
   [{:keys [sections]}]
   (load-varv!)
   (let [unread? (requiring-resolve 'varv.super.model/unread?)]
@@ -211,19 +161,10 @@
       (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
 
 (defn- stale-names
-  "The varv processes running older code than the checkout. varv hashes its
-  source again only when a file changed, so this costs a stat of each file."
   []
   ((requiring-resolve 'varv.version/stale) ((requiring-resolve 'varv.super.client/data-dir))))
 
 (defn fetch
-  "What the Inbox shows, from the controller: {:sections :header :lines}.
-  In split view, fetches lightweight :sections without every thread's full
-  last message (:final :none, :lines nil), so only the selected thread is
-  fetched and Markdown-rendered. In outline view, fetches the full outline.
-  While the list is :held ([[id section] ...]), the controller keeps each
-  shown thread in its place (varv.super.model/hold) and counts new ones in
-  :fresh."
   []
   (let [{:keys [view held]} @inbox
         outline? (= :outline view)
@@ -243,8 +184,6 @@
     (format-progress id (call! {:command :events :args {:thread id}}))))
 
 (defn fetch-detail
-  "Fetch thread ID's full detail (:final, :final-from) and recent :progress
-  in one controller round-trip."
   [id]
   (when id
     (let [t (call! {:command :thread :args {:id id :events true}})
@@ -252,32 +191,21 @@
           progress (if (some? events) (format-progress id events) (fetch-progress id))]
       {:id id :final (:final t) :final-from (:final-from t) :progress progress})))
 
-;;; Drawing.
-
 (defn text-cols-of
-  "The columns Workers' Markdown wraps to (tern.varv.md) in a window W
-  wide: its text area (less the sign column and line numbers, as draw.zig
-  lays it out), capped at 86 columns for a comfortable reading measure."
   [w]
   (let [gutter (+ (if (tern.core/option "signcolumn") 2 0)
                   (if (or (tern.core/option "number") (tern.core/option "relativenumber")) 5 0))]
     (max 20 (min 86 (- w gutter 1)))))
 
 (defn text-cols
-  "text-cols-of the window showing the Inbox's text, else the widest."
   []
   (text-cols-of (or (some #(some-> (window-of %) :w) [thread-buf outline-buf]) (apply max 81 (map :w (tern.core/windows))))))
 
 (defn- with-markdown
-  "Inbox state ST with its outline's Workers' Markdown drawn as Org for COLS
-  columns: RENDERED is (md/render (:raw-lines st) COLS), made on a fiber,
-  since thousands of lines take longer than a timer may run. :raw-lines
-  keeps varv's text, :lines is what shows."
   [st cols rendered]
   (assoc st :lines rendered :cols cols))
 
 (defn- with-default-folds-for
-  "FOLDS with the default fold of each heading in LINES not seen before."
   [st lines]
   (if (seq lines)
     (let [keys (set (map :key (v/outline lines)))
@@ -291,13 +219,10 @@
     st))
 
 (defn- with-default-folds
-  "FOLDS with the default fold of each heading not seen before."
   [{:keys [lines] :as st}]
   (with-default-folds-for st lines))
 
 (defn- merged-thread-row
-  "Thread ID's structured {:section :row :latest} merged with any loaded detail,
-  keeping :final :loading while its detail is in flight."
   [{:keys [threads-by-id details]} id]
   (when-let [{:keys [section row latest]} (get threads-by-id id)]
     (let [d (get details id)
@@ -311,9 +236,6 @@
       {:section section :row merged :latest latest})))
 
 (defn- thread-page-data
-  "The right side for thread ID as {:lines [...] :items [...]}. Builds directly
-  from the structured thread map when present (no Org round-trip or regex
-  reparsing), falling back to outline lines only when no thread map exists."
   [{:keys [lines progress loaded? cols] :as st} id]
   (let [c (or cols (text-cols))]
     (cond
@@ -337,28 +259,20 @@
           {:lines tl :items nil})))))
 
 (defn thread-lines
-  "The right side for thread ID: plain-text Org lines wrapped to the pane."
   [st id]
   (:lines (thread-page-data st id)))
 
 (defn header-status
-  "varv's Inbox header as a quiet status for g?, the Inbox showing no header
-  line: what needs you, a paused Router, the processes on older code (a
-  restart is due). The header is \"varv inbox · \", that status, three spaces,
-  then the keys (varv.super.pane/header)."
   [header]
   (-> (first (str/split (str header) #"   " 2)) (str/replace #"^varv inbox( · )?" "") str/trim))
 
 (defn- place
-  "Where the cursor is in a view drawn from SRC: the heading key above it
-  and how many lines below that heading."
   [lines src l]
   (when-let [i (get src l)]
     (let [h (last (filter #(<= (:line %) i) (v/outline lines)))]
       {:key (:key h) :off (- i (:line h 0))})))
 
 (defn- land
-  "The view line PLACE lands on in a view drawn from SRC."
   [lines src {:keys [key off]}]
   (if-let [h (some #(when (= key (:key %)) %) (v/outline lines))]
     (let [target (+ (:line h) off)]
@@ -367,7 +281,6 @@
     0))
 
 (defn draw-thread!
-  "The selected thread, folded, in *varv thread*; the cursor keeps its place."
   []
   (let [{:keys [selected] :as st} @inbox
         {tl :lines items :items} (thread-page-data st selected)
@@ -419,10 +332,6 @@
   (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!)))
 
 (defn rewrap!
-  "Once the Inbox's window changes width, its Workers' text wraps again
-  (to COLS, else the window's). In split mode without full :raw-lines, only
-  the selected thread wraps immediately; with :raw-lines (outline or tests),
-  the wrap runs on a fiber and lands on the main loop."
   ([] (when (or (window-of thread-buf) (window-of outline-buf)) (rewrap! (text-cols))))
   ([cols]
    (let [{raw :raw-lines :as st} @inbox]
@@ -445,7 +354,6 @@
                                     (redraw!))))))))))))
 
 (defn- shown-ids
-  "The threads Inbox state ST lists, in order: the archived only when shown."
   [st]
   (vec (for [r (rows (:sections st)) :when (or (:show-archived st) (not= :archived (:section r)))] (:id r))))
 
@@ -453,20 +361,12 @@
   (vec (for [r (rows (:sections st)) :when (or (= :on-you (:status r)) (seq (:asks r)))] (:id r))))
 
 (defonce ^:private refreshing
-  ;; :idle, :running, or :again when asked while running. Only the main loop
-  ;; touches it.
   (atom :idle))
 
 (defonce ^:private fetches
-  ;; How many fetches have started: a row kept by act-in-place! is cleared
-  ;; only by a fetch started after its action, so a stale one cannot win.
   (atom 0))
 
 (defn- selection
-  "The thread to select in Inbox state ST' fetched after ST at generation GEN:
-  a goto's thread once the fetch shows it; after an action at the cursor, the
-  thread now on the row it was on (act-in-place!), only once a fetch started
-  after the action; else as v/choose."
   [st st' gen]
   (let [now (shown-ids st')
         {:keys [pos] anchor-gen :gen} (:anchor st)]
@@ -475,7 +375,6 @@
         (v/choose (:selected st) (shown-ids st) now (set (waiting-ids-of st'))))))
 
 (defn- detail-needed?
-  "Whether thread ID in Inbox state ST needs a detail/progress fetch."
   [{:keys [raw-lines details progress threads-by-id]} id]
   (when id
     (if (nil? raw-lines)
@@ -485,8 +384,6 @@
       (nil? (get progress id)))))
 
 (defn- mark-stale-details
-  "Keep cached details whose thread stamp still matches BY-ID; mark changed
-  ones stale so the viewed thread does not flicker while refreshing."
   [details by-id]
   (into {}
         (for [[id d] details
@@ -495,8 +392,6 @@
           [id (if (= stamp (:stamp d)) d (assoc d :stale? true))])))
 
 (defn- store-detail!
-  "Record fetched DETAIL for its own thread ID (never another selected thread)
-  and redraw if ID is still selected."
   [id {:keys [final final-from progress]} stamp]
   (swap! inbox (fn [st]
                  (let [stamp (or stamp (get-in st [:threads-by-id id :stamp]))]
@@ -508,12 +403,9 @@
     (draw-thread!)))
 
 (defonce ^:private detail-loader
-  ;; Single-flight latest-wins detail fetcher: {:running bool :wanted id}.
-  ;; Rapid j/k skips intermediate threads and fetches the landed one at once.
   (atom {:running false :wanted nil}))
 
 (defn- neighbor-to-prefetch
-  "An uncached thread beside :selected in :list-ids to prefetch quietly."
   [{:keys [raw-lines selected list-ids] :as st}]
   (when (and (nil? raw-lines) selected (seq list-ids))
     (when-let [i (some (fn [[idx x]] (when (= x selected) idx)) (map-indexed vector list-ids))]
@@ -545,17 +437,12 @@
                 (when (:wanted @detail-loader) (run-detail-loader!)))))))
 
 (defn ensure-detail!
-  "Ensure thread ID's detail and progress are fetched, coalescing rapid moves."
   [id & {:keys [force]}]
   (when (and id (or force (detail-needed? @inbox id)))
     (swap! detail-loader assoc :wanted id)
     (run-detail-loader!)))
 
 (defn refresh!
-  "Fetch the Inbox from the controller, then redraw what shows it. One fetch
-  at a time: asks while one runs make one more after it, so a burst of
-  pushes costs two fetches, not one each. Futures are fibers here, and a
-  pile of fetches would keep the keys waiting."
   []
   (if (not= :idle @refreshing)
     (reset! refreshing :again)
@@ -585,7 +472,6 @@
                     (if failed
                       (t/error-message (str "varv: " (or (ex-message failed) failed)))
                       (do
-                        ;; Sync selection from list cursor first if the user moved while refresh ran.
                         (when (current? list-buf)
                           (let [{:keys [thread]} (here)]
                             (when (and thread (not= thread (:selected @inbox)))
@@ -618,16 +504,10 @@
                             (when (and now (or (not= now was) (detail-needed? @inbox now)))
                               (ensure-detail! now)))
                           (jump! again)
-                          ;; A thread the held list has not shown: let the
-                          ;; list take its current order, so new work shows.
                           (when (and (:held @inbox) (pos? (get-in @inbox [:sections :fresh] 0)))
                             (swap! inbox dissoc :held)
                             (vreset! release true)))))
                     (when (or again @release) (refresh!))))))))
-
-;;; Push: the controller connects to a registered port after each commit
-;;; that changes what views show. The same port takes "goto T12 a3" from a
-;;; notification's click.
 
 (defonce listener (atom nil))
 
@@ -645,9 +525,6 @@
       (t/post! refresh!))))
 
 (defn listen!
-  "Listen for the controller's pushes on a loopback port and register it, as
-  the Emacs Inbox does; also leave it, with this terminal, where a click on
-  a notification finds a running Tern."
   []
   (when-not @listener
     (load-varv!)
@@ -677,10 +554,7 @@
     (.delete (java.io.File. (state-dir) (str (.getLocalPort s))))
     (reset! listener nil)))
 
-;;; Where the cursor is, for the keys and for voice.
-
 (defn here
-  "{:thread :ask :followup :line :src-line} under the cursor in an Inbox buffer."
   []
   (let [n (:name (t/buffer))
         [l _] (tern.core/line-col)
@@ -711,9 +585,6 @@
             (fn [_] (swap! tell-state assoc :running false) (flush-selection!)))))
 
 (defn tell-selection!
-  "After a command in the Inbox: tell varv which thread and ask the cursor is
-  on, as the Emacs Inbox does, so voice answers there. Coalesced so rapid
-  navigation writes only the latest place."
   []
   (when (#{list-buf thread-buf outline-buf} (:name (t/buffer)))
     (let [{:keys [thread ask]} (here)]
@@ -723,9 +594,6 @@
         (flush-selection!)))))
 
 (defn select!
-  "Thread ID becomes the selected one: the list's cursor goes to it and the
-  pane above the list shows it immediately (with a placeholder while detail
-  loads), then fetches its detail and progress."
   [id]
   (swap! inbox #(-> % (assoc :selected id) (dissoc :anchor)))
   (when-let [ids (:list-ids @inbox)]
@@ -736,21 +604,13 @@
   (ensure-detail! id))
 
 (defn follow-list!
-  "In the thread list: whatever moved its cursor (j, k, gg, G, a search,
-  C-d), the thread it lands on shows under the list. Bound keys run it
-  after their command; the engine's own motions (gg, a search) run no
-  hook, so a timer runs it too, and tells varv the selection for voice."
   []
   (when (current? list-buf)
     (let [{:keys [thread]} (here)]
       (when (and thread (not= thread (:selected @inbox)))
         (select! thread)))))
 
-;;; Views.
-
 (defn- stacked
-  "The view's two windows, [top bottom], one over the other: nil when the
-  layout is another."
   []
   (let [ws (tern.core/windows)]
     (when (= 2 (count ws))
@@ -758,12 +618,6 @@
         (when (and (= (:x a) (:x b)) (= (:w a) (:w b))) [a b])))))
 
 (defn two-panes!
-  "The view as two panes, buffer TOP over buffer BOTTOM (both exist). The
-  Inbox and the pages under it share the two windows: when they are there,
-  each only changes what it shows, so going from the Inbox to a page and
-  back moves no split and redraws in one frame (o7507). Else the layout is
-  made, the bottom list-rows high whatever the screen's size (with a pair,
-  the bottom pane's). The bottom pane is current after."
   [top bottom]
   (if-let [[a b] (stacked)]
     (do (tern.core/select-window! (:index a))
@@ -772,13 +626,10 @@
         (display! bottom))
     (do (t/ex! "only")
         (display! top)
-        ;; split-below! puts the new window under, and it is current.
         (tern.core/split-below! (:list-rows @config))
         (display! bottom))))
 
 (defn layout-split!
-  "The selected thread on top, and the thread list under it, which is
-  current."
   []
   (when-not (handle-of thread-buf) (show! thread-buf "" "org" :wrap true :glass true))
   (when-not (handle-of list-buf) (show! list-buf "" "org" :glass true))
@@ -794,16 +645,12 @@
   (refresh!))
 
 (defn list-rows!
-  "The thread list's height in the Inbox, in rows (it has no mode line): 10 by
-  default, so about nine threads show and the selected one gets the rest.
-  In init.clj, (tern.mod.varv/list-rows! 14). A shown Inbox lays out again."
   [n]
   (when-not (and (int? n) (<= 3 n 200))
     (throw (ex-info (str "list-rows!: " (pr-str n) " is not a whole number of rows from 3 to 200") {:rows n})))
   (swap! config assoc :list-rows n)
   (when (and (= :split (:view @inbox)) (window-of list-buf))
     (let [in-list (current? list-buf)]
-      ;; A new height: the panes are made again.
       (t/ex! "only")
       (layout-split!)
       (redraw!)
@@ -818,17 +665,10 @@
   (refresh!))
 
 (defn- shown-order
-  "The order Inbox state ST's list shows, as [[id section] ...]."
   [st]
   (vec (for [{:keys [section threads]} (get-in st [:sections :sections]) t threads] [(:id t) section])))
 
 (defn- act-in-place!
-  "As act!, for a verb that may move its thread in the list (read, approve,
-  dismiss): the refresh after it selects the thread now on the selected
-  one's row, clamped to the last, so the cursor stays where it was. With
-  :hold (r, m, U, M), the list keeps the order it shows until g r, the Inbox
-  opened again, or a thread it has not shown (T633): a read thread keeps its
-  row instead of moving to another section, so nothing under it shifts."
   [f & [msg & {:keys [hold]}]]
   (let [st @inbox
         pos (first (keep-indexed #(when (= %2 (:selected st)) %1) (shown-ids st)))]
@@ -890,8 +730,6 @@
                        all (set (map :key (v/outline (or src []))))]
                    (assoc st :folds (if (seq folds) #{} (set (filter #(str/includes? % "/") all)))))))
   (redraw!))
-
-;;; Acting on threads and asks: varv.super.pane's verbs, as the Emacs keys.
 
 (defn- open-ask-ids [id]
   (vec (for [{:keys [id state]} (sort-by :seq (:asks (call! {:command :thread :args {:id id}}))) :when (= :open state)] id)))
@@ -961,10 +799,6 @@
 (defcommand varv-inbox-read-all "Mark every unread thread read." []
   (act-in-place! #((pane 'read!) ["all"] true) "all read" :hold true))
 
-;; On a follow-up (T495), a, d and x triage it: accept starts the Worker
-;; that takes it, defer snoozes it until a date or a thread's Worker
-;; finishes, dismiss keeps a reason. Elsewhere a archives and x cancels.
-
 (defn- accept-followup! [id]
   (when (t/yes? (str "Accept " id ": start a Worker on it?"))
     (act! #((pane 'accept!) [id]) #(str "accepted " id " into " (:thread %) " (" (:id %) ")"))))
@@ -1027,13 +861,10 @@
 
 (defcommand varv-inbox-jjui-close "Close the jjui layer varv-inbox-jjui opened." [] (rex-jjui "--close"))
 
-;;; Transcripts: a conversation's messages.jsonl, read as it grows.
-
 (defn conversations-dir []
   (str (app-dir (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share"))) "/conversations"))
 
 (defn chain-end
-  "The newest conversation of ID's rollover chain."
   [id]
   (loop [id id n 0]
     (let [f (java.io.File. (str (conversations-dir) "/" id "/continued-in"))]
@@ -1042,16 +873,12 @@
 (defonce transcripts (atom {}))
 
 (def first-messages
-  "How many of a transcript's newest messages a view starts with."
   300)
 
 (def first-bytes
-  "How much of a transcript's end a view starts from: older messages stay
-  unread, so opening the Router's long conversation is quick."
   (* 4 1024 1024))
 
 (defn read-tail
-  "The last first-bytes of FILE from a line's start, and the offset after it."
   [file]
   (let [f (java.io.File. file)
         n (.length f)
@@ -1066,8 +893,6 @@
             [(if (pos? from) (subs s (inc (or (str/index-of s "\n") -1))) s) n]))))))
 
 (defn read-new
-  "The bytes of FILE past OFFSET, as text, and the new offset. Only what
-  was added is read: a long transcript is never read again."
   [file offset]
   (let [f (java.io.File. file)
         n (.length f)]
@@ -1097,8 +922,6 @@
 (defn expand-home [p] (if (str/starts-with? p "~/") (str (System/getenv "HOME") (subs p 1)) p))
 
 (defn with-images
-  "LINES with a picture under each line naming a PNG that exists:
-  {:lines :images [[line id row]] :commands}."
   [lines start]
   (let [{:keys [width ratio]} (image-config)]
     (loop [ls lines out [] marks [] cmds []]
@@ -1125,8 +948,6 @@
     (tern.core/term-write! c)))
 
 (defn- render-messages
-  "MSGS as transcript lines from line START, replies wrapped to the
-  window: the one showing buffer NAME, else this one."
   [name msgs open start]
   (let [cols (text-cols-of (or (:w (window-of name)) (:w (some #(when (= (:index %) (tern.core/window)) %) (tern.core/windows))) 100))]
     (with-images (vec (mapcat #(v/message-lines % open cols) msgs)) start)))
@@ -1134,8 +955,6 @@
 (defn transcript-name [label] (str "*varv " label "*"))
 
 (defn draw-transcript!
-  "Buffer NAME drawn whole from its messages, as when it opens or TAB opens
-  a result."
   [name]
   (let [{:keys [msgs open title workers worker]} (get @transcripts name)
         head (cond-> [(str title)]
@@ -1148,14 +967,12 @@
     h))
 
 (defn tail!
-  "Read what transcript NAME's file gained and append it, rendered."
   [name]
   (when-let [{:keys [conv file offset rest] :as tr} (get @transcripts name)]
     (if-not (handle-of name)
       (swap! transcripts dissoc name)
       (let [newest (chain-end conv)]
         (if (not= newest (:current tr))
-          ;; A rollover: the chain went on in a new conversation.
           (do (swap! transcripts update name assoc :current newest :file (str (conversations-dir) "/" newest "/messages.jsonl") :offset 0 :rest "")
               (tern.core/append! (handle-of name) (str "\n* [varv] continued in " newest)))
           (let [[s off] (read-new file offset)]
@@ -1176,9 +993,6 @@
 (defn tail-all! [] (doseq [n (keys @transcripts)] (tail! n)))
 
 (defn open-transcript!
-  "Conversation CONV's transcript in buffer \"*varv LABEL*\", following it
-  as it grows. TARGET is where what you write goes: :router, or a thread.
-  A Worker's names its thread's WORKERS and itself, WORKER, for its header."
   [conv label target & [{:keys [workers worker]}]]
   (let [name (transcript-name label)
         current (chain-end conv)
@@ -1190,14 +1004,9 @@
                                    :open #{} :target target :title label :workers workers :worker worker})
     (transcript-keys! name)
     (draw-transcript! name)
-    ;; The page over its input box, as a chat's (i, a or C-n go there), in
-    ;; the Inbox's two panes: the thread becomes the page and the list the
-    ;; box, in one frame, the split where it was.
     (composer! {:kind :say :to target})
     (two-panes! name compose-buf)
     (tern.core/select-window! (:index (window-of name)))
-    ;; At the end, so it follows what comes (append! keeps a window there
-    ;; at the end, and leaves one scrolled up where it is).
     (tern.core/set-cursor! (tern.core/buf-len))
     (t/every! ::tail 500 tail-all!)
     name))
@@ -1216,10 +1025,6 @@
   (open-transcript! "router" "Router" :router))
 
 (defn open-worker!
-  "THREAD's Worker transcript: its current Worker, else its latest. With
-  :from and :step, the Worker STEP places from Worker FROM, in the order they
-  started, in place of the transcript showing FROM; with :id, Worker ID's
-  again, its thread's Workers fetched anew."
   [thread & [{:keys [from step id]}]]
   (async! #(call! {:command :thread :args {:id thread}})
           (fn [{:keys [workers] :as t}]
@@ -1284,19 +1089,14 @@
     (cond (and (string? target) worker) (open-worker! target {:id worker})
           conv (open-transcript! conv title target))))
 
-;;; The composer: a box of compose-rows under the view, as a chat's input
-;;;; C-n sends.
-
 (def compose-buf "*varv write*")
-(def compose-rows "The composer's height under the Inbox's thread, in rows." 6)
+(def compose-rows 6)
 (defonce composing (atom nil))
 
 (defn- same-target? [a b]
   (= (select-keys a [:kind :to :thread :ask]) (select-keys b [:kind :to :thread :ask])))
 
 (defn composer!
-  "The box for TARGET in this window, in glass-style with its cursor: what it
-  holds stays while the target does, unless TARGET has :text."
   [{:keys [text] :as target}]
   (let [keep? (and (nil? text) (handle-of compose-buf) (same-target? target @composing))]
     (reset! composing target)
@@ -1308,13 +1108,7 @@
     (glass! :cursor true)))
 
 (defn compose!
-  "Write to TARGET: {:kind :say} to the Router or a thread's Worker,
-  {:kind :answer :thread :ask}, {:kind :note :thread}. The composer is a
-  box at the bottom of the current window, as a chat's input; what it holds
-  stays while the target does. With :focus false it shows without taking
-  the cursor, as when a transcript opens."
   [{:keys [kind thread ask text] :as target} & [{:keys [focus] :or {focus true}}]]
-  ;; From the list, the box opens under the selected thread, so the list keeps its rows.
   (when-let [w (and (current? list-buf) (not (window-of compose-buf)) (window-of thread-buf))]
     (tern.core/select-window! (:index w)))
   (let [back (tern.core/window)]
@@ -1349,18 +1143,13 @@
     (tern.core/kill-buffer! h)))
 
 (defn- chat?
-  "A transcript shows, so the composer is its input box and stays."
   []
   (some window-of (keys @transcripts)))
 
 (defn say!
-  "TEXT to the Router, or about thread TO to its Worker (the controller
-  routes \"T12 ...\" there), from ORIGIN, :tern unless given, with the
-  pictures at the absolute paths IMAGES."
   [text to & [origin images]]
   (let [text (if (string? to) (str to " " text) text)
         go (fn [origin] (call! {:command :say! :args (cond-> {:text text :origin origin} (seq images) (assoc :images (vec images)))}))
-        ;; A controller on code from before an origin existed refuses it.
         old? (fn [e] (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e)))))]
     (loop [[o & more] (distinct [(or origin :tern) :tern :rex])]
       (let [r (try (go o) (catch clojure.lang.ExceptionInfo e (if (and (seq more) (old? e)) ::old (throw e))))]
@@ -1380,11 +1169,9 @@
       (and (= :say kind) (str/blank? text)) (t/message "write something first")
       :else
       (do (if (and (= :say kind) (chat?))
-            ;; As a chat: the box empties and keeps the cursor for what comes next.
             (tern.core/scratch! compose-buf "")
             (close-composer!))
           (case kind
-            ;; A refused message goes back into the box, unless something was typed since.
             :say (async! #(say! text to) #(t/message (sent-message %))
                          (fn [_] (when-let [h (handle-of compose-buf)]
                                    (when (str/blank? (composed-text)) (tern.core/set-text! h text)))))
@@ -1419,35 +1206,21 @@
 (defcommand varv-say "Say something to varv's Router (name a thread as T12 to aim it)." []
   (compose! {:kind :say :to :router}))
 
-;;; The popup: Cmd+I, anywhere, opens a small window on Tern with
-;;; TERN_VARV=popup, a box to write to the Router and nothing else. C-n, or
-;;; RET in Normal state, sends it as [popup] and closes; ESC in Normal state
-;;; or C-c C-c closes and keeps the draft for next time; C-c C-k discards.
-;;; The draft is written directly to disk asynchronously on a background OS
-;;; thread (tern.core/write-file-async!), so typing never stalls on a busy
-;;; disk and drafts survive crashes or power loss; exit flushes cleanly.
-;;; With TERN_VARV_POPUP_IMAGE, a screenshot's path (Cmd+Shift+I, T353), the
-;;; picture shows above the box and goes with what you send, which may then
-;;; be empty; closing without sending deletes it.
-
 (def popup-buf "*varv popup*")
 
 (defn popup-draft-file []
   (str (app-dir (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state"))) "/popup-draft.md"))
 
-(defonce popup (atom nil)) ; {:saved text :sending bool :done bool :image path :sent bool}, while this Tern is the popup
+(defonce popup (atom nil))
 
 (def popup-shot-buf "*varv popup shot*")
 
 (defn popup-image
-  "The screenshot to send with the popup's words: TERN_VARV_POPUP_IMAGE, when the file is there."
   []
   (some-> (System/getenv "TERN_VARV_POPUP_IMAGE") not-empty (#(when (.exists (java.io.File. %)) %))))
-(def popup-box-rows "The box's height under a screenshot, in rows." 6)
+(def popup-box-rows 6)
 
 (defn- drop-shot!
-  "Delete the popup's screenshot unless it was sent: it stays only where a
-  message took it."
   []
   (let [{:keys [image sent]} @popup]
     (when (and image (not sent))
@@ -1455,18 +1228,13 @@
       (swap! popup dissoc :image))))
 
 (defn- fit
-  "S cut to N characters, ending in … when cut."
   [s n]
   (if (<= (count s) n) s (str (subs s 0 (max 0 (dec n))) "…")))
 
 (defn- draw-shot!
-  "Buffer popup-shot-buf: the screenshot IMAGE as large as fits a terminal of
-  ROWS and COLS above the box, under a line that says what it is. With SEND?,
-  also the picture itself to the terminal."
   [image [rows cols] send?]
   (let [[pw ph] (or (png-size image) [16 10])
         {:keys [ratio]} (image-config)
-        ;; The window: its rows less the heading (it has no mode line).
         room (max 2 (- rows popup-box-rows 1 1))
         width (max 4 (min (- cols 2) (long (/ room (* ratio (/ (double ph) (max 1 pw))))) 128))
         [icols irows] (v/image-size [pw ph] width ratio)
@@ -1477,10 +1245,6 @@
     (when send? (send-images! [[id (v/image-command image id icols irows)]]))))
 
 (defn- show-shot!
-  "The screenshot IMAGE in this window above the box, drawn again whenever
-  the terminal's size changes: at startup Tern does not know it yet, and the
-  terminal keeps the alternate screen's images apart, so the picture itself
-  goes once the editor runs."
   [image]
   (draw-shot! image (tern.core/size) false)
   (let [drawn (atom nil)]
@@ -1498,22 +1262,17 @@
     ""))
 
 (defn- persist-draft!
-  "Write TEXT to the durable disk draft asynchronously (deleting it when
-  blank) via Tern's background OS-thread writer so typing never stalls."
   [text]
   (when (not= text (:saved @popup))
     (tern.core/write-file-async! (popup-draft-file) (when-not (str/blank? text) text))
     (swap! popup assoc :saved text)))
 
 (defn- save-draft!
-  "Keep what the box holds as the durable draft while the popup is open."
   []
   (when (and (handle-of popup-buf) (not (:done @popup)))
     (persist-draft! (popup-text))))
 
 (defn- notify!
-  "A desktop notification, which Dusk shows; it outlives this Tern. Only a
-  failed send raises one, and the popup stays open then."
   [summary body]
   (try
     ((requiring-resolve 'babashka.process/process) {:out :discard :err :discard :in ""}
@@ -1521,9 +1280,6 @@
     (catch Throwable _ nil)))
 
 (defn- popup-quit!
-  "Quit. KEEP false: what the box holds is sent or discarded, so it is no
-  draft, and the :quit hook must not save it again. A screenshot not sent is
-  deleted either way."
   [keep]
   (persist-draft! (if keep (popup-text) ""))
   (tern.core/flush-writes! 1000)
@@ -1532,11 +1288,6 @@
   (t/ex! "qa!"))
 
 (defn popup-send!
-  "Send the box to the Router as [popup], then close; closing is the only
-  confirmation (T382: no desktop notification on success). A refusal keeps
-  the popup open with the text and raises a notification saying why. If the
-  user edited the box while sending, keep the popup open with the new edits
-  instead of discarding them."
   []
   (let [raw (popup-text)
         text (str/trim raw)
@@ -1562,20 +1313,16 @@
                     (notify! "varv: not sent" (str (or (ex-message e) e) "\nThe popup kept your text."))))))))
 
 (defn popup-close!
-  "Close the popup and keep what it holds as the draft."
   []
   (popup-quit! true))
 
 (defn popup-discard! [] (popup-quit! false))
 
 (defn- in-normal
-  "A key's action: F in Normal state, else the key for the Vim engine, so
-  RET still breaks a line and ESC still leaves Insert."
   [key f]
   (fn [] (if (= :normal (tern.core/mode)) (f) (tern.core/feed (tern.core/parse-key key)))))
 
 (defn open-popup!
-  "The popup: the box as the whole window, holding the last draft, in Insert."
   []
   (let [f (java.io.File. (popup-draft-file))
         draft (if (.exists f) (slurp f) "")
@@ -1588,10 +1335,7 @@
     (tern.core/scratch! popup-buf draft)
     (tern.core/readonly! false)
     (tern.core/set-lang! "markdown")
-    ;; The Inbox's glass, with a cursor, as it is for typing.
     (glass! :cursor true)
-    ;; Long lines wrap at the window's edge, on screen only: the text sent
-    ;; keeps its own line breaks, and j and k move by visual row.
     (t/wrap! true :local)
     (tern.core/set-cursor! (tern.core/buf-len))
     (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
@@ -1604,13 +1348,10 @@
                                         (persist-draft! (popup-text))
                                         (tern.core/flush-writes! 1000))
                                       (drop-shot!)))
-  ;; varv's code loads now, not on the first send.
   (future (try (load-varv!) (catch Throwable _ nil)))
   (t/message (if (:image @popup)
                 "C-n sends with the shot; ESC drops it"
                 "To the Router: C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards")))
-
-;;; Docs and images.
 
 (defonce docs (atom []))
 
@@ -1653,13 +1394,7 @@
   (tern.core/invalidate)
   (t/message "images sent again on the next draw"))
 
-;;; Going to a thread: from a notification's click or TERN_VARV.
-
 (defn jump!
-  "After a fetch, the cursor to the thread and ask goto! asked for, in the
-  window showing them, which becomes current, as eng/varv-inbox--jump does.
-  While another fetch follows (AGAIN) and the ask is not drawn yet, it waits
-  for that one."
   [again]
   (when-let [{:keys [thread ask]} (:jump @inbox)]
     (let [st @inbox
@@ -1676,8 +1411,6 @@
           (tell-selection!))))))
 
 (defn goto!
-  "Show the Inbox at THREAD with the cursor on its ASK, once the fetch
-  varv-inbox starts has drawn it."
   [thread ask]
   (when thread
     (swap! inbox #(-> % (assoc :selected thread :jump {:thread thread :ask ask}) (dissoc :anchor)))
@@ -1685,7 +1418,6 @@
     (select! thread)))
 
 (defn open-view!
-  "View S: inbox, router, docs, images, \"goto T12 a3\" or \"worker T12\"."
   [s]
   (let [[verb a b] (str/split (str/trim (str s)) #"\s+")]
     (case verb
@@ -1698,12 +1430,7 @@
       "popup" (open-popup!)
       (t/error-message "varv: no view" s))))
 
-;;; The desktop's colours (T447): varv's panes sit on the terminal's glass
-;;; beside skal and jjui, so they take the design tokens' colour roles
-;;; (~/.config/design/tokens.edn) over Tern's Doom One.
-
 (def token-faces
-  "Each Tern face a design token colour role draws."
   {"text" :text "message" :text "linenr_cur" :text
    "strong" :text "emph" :text "under" :text
    "comment" :text-faint "nontext" :text-faint "linenr" :text-faint
@@ -1717,7 +1444,6 @@
    "bg" :bg "hide" :bg "cursorline" :raised "visual" :raised})
 
 (defn token-face-values
-  "The faces COLORS (the tokens' :color map) sets, as [face rgb]."
   [colors]
   (for [[face role] (sort token-faces)
         :let [hex (get colors role)]
@@ -1725,8 +1451,6 @@
     [face (Long/parseLong (subs hex 1) 16)]))
 
 (defn design-faces!
-  "Tern's faces in the design tokens' colours, from FILE (default
-  ~/.config/design/tokens.edn); without the file, Doom One stays."
   ([] (design-faces! (str (System/getenv "HOME") "/.config/design/tokens.edn")))
   ([file]
    (when (.exists (java.io.File. ^String file))
@@ -1734,27 +1458,20 @@
        (tern.core/set-face! face rgb)))))
 
 (defn start-from-env!
-  "TERN_VARV, a view as open-view! takes it: what `varv inbox` and a click on
-  a notification open Tern on, in the desktop's colours."
   []
   (when-let [s (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH"))]
     (try (design-faces!) (catch Exception e (t/error-message "varv: design tokens:" (ex-message e))))
     (t/post! #(open-view! s))))
 
 (defn frontend?
-  "Whether this Tern shows varv: started on a view, or its Inbox listens."
   []
   (boolean (or (and (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH")) (not= "popup" (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH")))) @listener)))
 
 (defn views
-  "The views a window chooser offers (tern.control) in the Tern that shows
-  varv; the chooser adds each working thread's \"worker T12\"."
   []
   (when (frontend?)
     [{:id "inbox" :title "Inbox"} {:id "router" :title "Router"}
      {:id "docs" :title "Docs"} {:id "images" :title "Images"}]))
-
-;;; Keys: the Emacs Inbox's, so the hands need nothing new.
 
 (def inbox-keys
   [["RET" "varv-inbox-ret"] ["." "varv-inbox-pick-recommended"] ["i" "varv-inbox-answer"] ["r" "varv-inbox-read"]
@@ -1768,7 +1485,6 @@
    ["S-TAB" "varv-inbox-fold-all"] ["n" "varv-inbox-note"] ["q" "varv-inbox-quit"]])
 
 (def list-keys
-  ;; g? names 1-9, . and s in the list, so they act on the selected thread's newest ask here too.
   [["." "varv-inbox-pick-recommended"] ["s" "varv-inbox-send"]
    ["j" "varv-threads-next"] ["k" "varv-threads-previous"] ["n" "varv-threads-next"] ["p" "varv-threads-previous"]
    ["<down>" "varv-threads-next"] ["<up>" "varv-threads-previous"]
@@ -1788,8 +1504,6 @@
    ["<paste>" "varv-write-paste"] ["q" "varv-transcript-quit"] ["g ?" "varv-inbox-help"]])
 
 (defn- page-window
-  "The window M-j and M-k page: from the composer, the view above it; from
-  the thread list, the thread under it; else this one."
   []
   (let [here (tern.core/window)
         me (some #(when (= here (:index %)) %) (tern.core/windows))]
@@ -1811,12 +1525,10 @@
   (page! -1))
 
 (def page-list-keys
-  "Docs' and images' keys, which g? lists (q closes, as any *special* buffer)."
   {"*varv docs*" [["RET" "varv-open-at-point"] ["g r" "varv-docs"] ["g ?" "varv-inbox-help"]]
    "*varv images*" [["RET" "varv-open-at-point"] ["g r" "varv-images"] ["g ?" "varv-inbox-help"]]})
 
 (def page-keys
-  "In every varv buffer, normal state and insert, as in the Emacs composer."
   [["M-j" "varv-page-down"] ["M-k" "varv-page-up"]])
 
 (defcommand varv-inbox-help "The varv keys of this buffer." []
@@ -1855,36 +1567,23 @@
 (defn transcript-keys! [name]
   (doseq [[k c] (concat transcript-keys page-keys)] (t/bind! [:buffer name] k c)))
 
-;;; Panes (T415): under Rex, the view's bottom part, the thread list or
-;;; the input box, shows in a Rex pane of its own under this one
-;;; (tern.pair), which segel stacks with a gap, each pane its own glass.
-
 (defn pane-rows
-  "The rows the bottom pane wants for what shows now, the command line
-  included: list-rows and the command line under both the Inbox's thread
-  list and a page's input box, so going between them moves no split
-  (o7507); nil for a view of one window."
   []
   (when (or (and (window-of compose-buf) (chat?)) (and (window-of list-buf) (window-of thread-buf)))
     (inc (:list-rows @config))))
 
 (defn sync-pane!
-  "The bottom pane as the view wants it: made, sized, or closed. Only in
-  the Tern that shows varv (not the popup), when :panes is on."
   []
   (when (and (:panes @config) (frontend?) (pair/available?))
     (pair/sync! :varv (pane-rows))))
 
 (defn panes!
-  "Whether the views' bottom part shows in a Rex pane of its own: true by
-  default under Rex. In init.clj, (tern.mod.varv/panes! false)."
   [on]
   (swap! config assoc :panes (boolean on))
   (when-not on (pair/sync! :varv nil)))
 
 (defn init! []
   (bind-keys!)
-  ;; Closing the bottom pane closes the view, as closing its window would.
   (t/add-hook! :pair-closed ::panes (fn [owner] (when (and (= :varv owner) (frontend?)) (t/ex! "qa!"))))
   (t/every! ::panes 200 sync-pane!)
   (t/add-hook! :after-command ::follow follow-list!)

@@ -1,8 +1,3 @@
-;; Tern's LSP client through the keymaps, against test/lsp/fake_server.clj
-;; standing in for rust-analyzer (test/lsp/bin first on PATH): diagnostics
-;; inline and listed, gd, K, gr, rename, code action, format, completion
-;; at the cursor and signature help.
-;;   PATH=test/lsp/bin:$PATH TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/lsp.clj")'
 (require '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.lsp :as lsp] '[clojure.string :as str])
 (tern.default/init!)
 (lsp/init!)
@@ -11,7 +6,6 @@
   (when-not (= want got) (swap! fails conj [what :want want :got got])))
 (defn keys! [s] (doseq [k (t/parse-keys s)] (tern.main/handle-key k)))
 (defn pump
-  "Runs the main loop's posted work and timers until (done?) or ms pass."
   [ms done?]
   (let [end (+ (System/currentTimeMillis) ms)]
     (loop []
@@ -103,7 +97,6 @@
   (pump 3000 #(not (str/includes? (text) "}   ")))
   (check "SPC c f trims the trailing spaces" "fn sum(a: i32, b: i32) -> i32 { a + b }" (tern.core/line-text 0))
 
-  ;; Completion reads its keys itself, as Doom's company popup does.
   (goto! 1 0)
   (keys! "o a l")
   (reset! popups [])
@@ -133,9 +126,6 @@
   (check "( shows the signature" ["fn sum(a: i32, b: i32)"] @messages)
   (keys! "ESC")
 
-  ;; Incremental sync: after random edits (including multi-byte UTF-8 and 4-byte
-  ;; emoji / UTF-16 surrogate pairs on valid char boundaries), undos and redos,
-  ;; synced in between, the server's text is the buffer's.
   (let [srv (get @lsp/servers [:rust dir])
         seed (or (some-> (System/getenv "PROP_SEED") parse-long)
                  (some-> (System/getenv "TERN_TEST_SEED") parse-long)
@@ -143,7 +133,6 @@
         rnd (java.util.Random. (long seed))
         snippets ["x" "\n" "ab\ncd" "\n\n" "" "é" "日本語" "😀\n" "a😀b"]
         utf8-boundaries (fn [^String s]
-                          ;; Byte offsets of every UTF-8 codepoint boundary in s, including end.
                           (let [bs (.getBytes s "UTF-8")
                                 n (alength bs)]
                             (loop [i 0 acc []]

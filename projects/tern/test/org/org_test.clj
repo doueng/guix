@@ -1,7 +1,3 @@
-; tern.mod.org through Tern's own keymaps, on a scratch copy of
-; test/org/sample.org: rel/tern --eval '(load-file "test/org/org_test.clj")'
-; Writes {:pass n :fail [...]} to $TERN_ORG_OUT (default /tmp/tern-org-test.edn)
-; and exits 1 on a failure. check.sh runs it.
 (require '[tern.api :as t] '[tern.main] '[tern.default] '[clojure.string :as str])
 (tern.default/init!)
 (def out (or (System/getenv "TERN_ORG_OUT") "/tmp/tern-org-test.edn"))
@@ -25,7 +21,6 @@
 (defn cur-text [] (nth (lines) (cur)))
 (defn folded [] (set (map first (tern.core/folds))))
 
-; Tables: align as org-table-align, links counted by their description.
 (at! "| Tern")
 (press "SPC m b a")
 (check :table-aligned (= ["| Name  | Link    |"
@@ -37,15 +32,12 @@
 (check :table-align-idempotent (do (press "SPC m b a") (= aligned (text))))
 (check :link-at (= "https://example.org" (tern.mod.org/link-at (nth (lines) 5) 12)))
 (check :link-at-file (= "file:sample.org::*Lists" (tern.mod.org/link-at (nth (lines) 6) 12)))
-; TAB moves by field in Insert mode.
 (at! "| Tern")
 (press "i" "TAB")
 (check :table-tab (= 2 (count (re-seq #"\|" (subs (cur-text) 0 (inc (second (tern.core/line-col))))))))
 (press "ESC")
 
-; org-cycle: FOLDED, CHILDREN, SUBTREE.
 (def h1 (line-of "* TODO First"))
-; The file opened with its drawer folded (on-visit!, as org-startup).
 (def props (line-of ":PROPERTIES:"))
 (check :drawer-folded-at-open (= #{props} (folded)))
 (at! "* TODO First")
@@ -59,16 +51,12 @@
 (press "TAB")
 (check :children (= #{(line-of "** Child one") (line-of "** Child two") props} (folded)))
 (press "TAB")
-; SUBTREE shows everything but the drawer, as org-cycle-hide-drawers.
 (check :subtree (= #{props} (folded)))
-; A cursor moved into a fold opens it when drawn, as org-reveal.
 (press "TAB")
 (tern.core/set-cursor! (tern.core/pos (line-of "Text under child one") 0))
 (tern.core/redraw)
 (check :reveal (not (contains? (folded) h1)))
 
-; org-global-cycle: OVERVIEW, CONTENTS, SHOW ALL. From inside a subtree,
-; the cursor moves to its heading and the fold stays closed.
 (at! "Text under child one")
 (press "S-TAB")
 (tern.core/redraw)
@@ -89,7 +77,6 @@
 (press "z R")
 (check :zR (empty? (folded)))
 
-; Motion by heading.
 (at! "* TODO First")
 (press "g j")
 (check :gj (= (line-of "* Lists") (cur)))
@@ -102,7 +89,6 @@
 (press "g h")
 (check :gh (= h1 (cur)))
 
-; Promote, demote, move: each undone by its inverse, byte for byte.
 (def before (text))
 (at! "** Child one")
 (press "M-l")
@@ -131,15 +117,12 @@
 (press "M-h")
 (check :item-outdent-back (= before (text)))
 
-; M-h on a table row's closing bar, past its last cell, moves nothing and
-; does not throw (Bombadil found it reading a cell past the end).
 (at! "| Tern")
 (press "$")
 (let [before (text) errs (atom [])]
   (with-redefs [tern.core/error-message #(swap! errs conj %)] (press "M-h"))
   (check :metaleft-past-last-cell (and (empty? @errs) (= before (text)))))
 
-; TODO keywords and checkboxes.
 (at! "* TODO First")
 (press "S-<right>")
 (check :shiftright (= "* PROJ First heading :work:" (cur-text)))
@@ -159,7 +142,6 @@
 (press "C-r")
 (check :redo (= before (text)))
 
-; Insert a heading after the subtree, in Insert mode.
 (at! "** Child one")
 (press "M-RET")
 (doseq [c "New"] (tern.core/feed (int c)))
@@ -168,7 +150,6 @@
 (press "d d")
 (check :insert-heading-gone (= before (text)))
 
-; A fold stays on its heading while lines above it change.
 (at! "* Lists")
 (press "TAB")
 (at! "# A file")
@@ -177,12 +158,10 @@
 (press "u")
 (press "z R")
 
-; An Org file opens with its drawers folded.
 (tern.mod.org/on-visit! {:lang :org :path tmp :handle -1})
 (check :drawers-at-open (= #{props} (folded)))
 (press "z R")
 
-; Export offers make where a Makefile names the file (the CV's way).
 (check :export-make (let [d "/tmp/tern-org-export"]
                       (.mkdirs (java.io.File. d))
                       (spit (str d "/Makefile") "cv.pdf: cv.org\n\tpandoc cv.org -o cv.pdf\n")

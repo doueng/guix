@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Pointer selection in varv's Inbox on a headless segel (inbox_select_e2e.clj).
-# SEGEL, KAJ_BIN and TERN_BIN pick the binaries (segel and kaj on PATH, rel/tern).
 set -uo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 scratch=$(mktemp -d -t tern-inbox-select.XXXXXX)

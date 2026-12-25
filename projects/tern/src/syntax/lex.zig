@@ -1,12 +1,6 @@
-//! Colours: a lexer per language that reads one line given the state at
-//! its start (inside a string or a block comment), so drawing a screen
-//! lexes only the lines shown plus the states above them, cached per
-//! buffer. Tree-sitter is not used.
 const std = @import("std");
 const Lang = @import("../editor.zig").Lang;
 
-/// The first 16 share their Face's number; the rest, Org's, are
-/// mapped to the Face of the same name.
 pub const Class = enum(u8) { text, comment, string, number, keyword, constant, def, type_, builtin, punct, paren1, paren2, paren3, heading, link, code, h2, h3, h4, todo, done, tag, date, strong, emph, under, strike, verbatim, orgcode, table, meta, hide };
 
 pub const State = u8;
@@ -16,7 +10,6 @@ pub const st_block: State = 2;
 pub const st_triple: State = 3;
 pub const st_triple1: State = 4;
 pub const st_fence: State = 5;
-/// HTML: inside a tag, where attributes run on to the next line.
 pub const st_tag: State = 6;
 
 const kw = struct {
@@ -79,8 +72,6 @@ fn member(w: []const u8, list: []const []const u8) bool {
     return false;
 }
 
-/// Colours line (without its newline) into cls, one class a byte, and
-/// returns the state at the next line's start.
 pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
     @memset(cls[0..s.len], .text);
     if (lang == .markdown) return markdown(s, start_state, cls);
@@ -150,7 +141,6 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
             continue;
         }
         if (lang == .rust and c == '\'' and !(i + 2 < s.len and (s[i + 1] == '\\' or s[i + 2] == '\''))) {
-            // A lifetime ('a), not a character.
             const b = i;
             i += 1;
             while (i < s.len and isWord(s[i])) i += 1;
@@ -158,7 +148,6 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
             continue;
         }
         if (lang == .rust and c == '#' and i + 1 < s.len and (s[i + 1] == '[' or s[i + 1] == '!')) {
-            // An attribute, #[derive(Debug)], to its closing bracket.
             const e = std.mem.indexOfScalarPos(u8, s, i, ']') orelse s.len - 1;
             @memset(cls[i .. e + 1], .builtin);
             i = e + 1;
@@ -172,7 +161,6 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
             continue;
         }
         if (c == '\'' and !lisp and lang != .zig and lang != .nix and lang != .toml) {
-            // A character or single-quoted string, on this line only.
             const b = i;
             i += 1;
             while (i < s.len and s[i] != '\'') : (i += 1) {
@@ -276,12 +264,10 @@ pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {
         if (std.mem.indexOfScalar(u8, "{}[]()", c) != null) cls[i] = .punct;
         i += 1;
     }
-    // A string runs on in Lisps, shell, Nix and Go raw; elsewhere it ends.
     if (st == st_string and !(lisp or lang == .sh or lang == .nix or lang == .toml or lang == .python or lang == .rust)) st = st_normal;
     return st;
 }
 
-/// A CSS property: the first word of a declaration, before its colon.
 fn cssProperty(s: []const u8, b: usize, e: usize) bool {
     var k = b;
     while (k > 0 and (s[k - 1] == ' ' or s[k - 1] == '\t')) k -= 1;
@@ -291,7 +277,6 @@ fn cssProperty(s: []const u8, b: usize, e: usize) bool {
     return j < s.len and s[j] == ':';
 }
 
-/// JSON: a string before a colon is a key.
 fn jsonKeys(s: []const u8, cls: []Class) void {
     var i: usize = 0;
     while (i < s.len) : (i += 1) {
@@ -305,8 +290,6 @@ fn jsonKeys(s: []const u8, cls: []Class) void {
     }
 }
 
-/// HTML: tag names, attribute names and values, entities and comments.
-/// A comment (st_block) or a tag (st_tag) runs on to later lines.
 fn html(s: []const u8, start_state: State, cls: []Class) State {
     var st = start_state;
     var i: usize = 0;
@@ -402,8 +385,6 @@ fn markdown(s: []const u8, start_state: State, cls: []Class) State {
     return st_normal;
 }
 
-/// Org: org.zig parses each line and colours it; inside a src block the
-/// block's language colours it.
 fn org(s: []const u8, start_state: State, cls: []Class) State {
     return @import("org.zig").colour(s, start_state, cls);
 }
@@ -432,7 +413,6 @@ test "org" {
     try std.testing.expectEqual(Class.text, cls[18]);
     try std.testing.expectEqual(Class.link, cls[34]);
     try std.testing.expectEqual(Class.constant, cls[46]);
-    // A src block is coloured by its language: defn is a Clojure keyword.
     const in = line(.org, "#+begin_src clojure", st_normal, &cls);
     try std.testing.expect(in != st_normal);
     try std.testing.expectEqual(in, line(.org, "(defn f [])", in, &cls));
@@ -441,9 +421,6 @@ test "org" {
     const res = line(.org, "#+begin_result done 1", st_normal, &cls);
     _ = line(.org, "=> 1", res, &cls);
     try std.testing.expectEqual(Class.code, cls[0]);
-    // varv transcripts frame a call and its result instead: a frame line is
-    // meta, a call's lines are Clojure, a result's are code, and only the
-    // closing frame line ends one.
     const fr = line(.org, "╭─ clojure", st_normal, &cls);
     try std.testing.expect(fr != st_normal);
     try std.testing.expectEqual(Class.meta, cls[0]);
@@ -455,7 +432,6 @@ test "org" {
     try std.testing.expectEqual(rr, line(.org, "  * not a heading", rr, &cls));
     try std.testing.expectEqual(Class.code, cls[2]);
     try std.testing.expectEqual(st_normal, line(.org, "╰─", rr, &cls));
-    // In an org block of a file, a frame line is just text.
     try std.testing.expectEqual(in, line(.org, "╰─", in, &cls));
 }
 
@@ -475,7 +451,6 @@ test "lexers" {
     try std.testing.expectEqual(Class.comment, cls[15]);
     try std.testing.expectEqual(st_string, line(.clojure, "(def s \"abc", st_normal, &cls));
     try std.testing.expectEqual(st_block, line(.c, "x /* y", st_normal, &cls));
-    // Rust: a lifetime is not a character; macros and attributes.
     const r = "fn f<'a>(x: &'a str) -> char { println!(\"{}\", 'c'); }";
     _ = line(.rust, r, st_normal, &cls);
     try std.testing.expectEqual(Class.keyword, cls[0]);
@@ -487,7 +462,6 @@ test "lexers" {
     _ = line(.rust, "#[derive(Debug)] struct S;", st_normal, &cls);
     try std.testing.expectEqual(Class.builtin, cls[8]);
     try std.testing.expectEqual(Class.keyword, cls[17]);
-    // HTML: a tag's attributes run on to the next line; comments too.
     const h = line(.html, "<a href=\"x\" &amp; <!-- c", st_normal, &cls);
     try std.testing.expectEqual(Class.keyword, cls[1]);
     try std.testing.expectEqual(Class.type_, cls[3]);
@@ -500,13 +474,11 @@ test "lexers" {
     try std.testing.expectEqual(st_normal, line(.html, "c --> <br/>", st_block, &cls));
     try std.testing.expectEqual(Class.comment, cls[0]);
     try std.testing.expectEqual(Class.keyword, cls[7]);
-    // CSS: properties, hex colours, comments.
     _ = line(.css, "a { background-color: #fff; } /* c */", st_normal, &cls);
     try std.testing.expectEqual(Class.builtin, cls[4]);
     try std.testing.expectEqual(Class.builtin, cls[15]);
     try std.testing.expectEqual(Class.number, cls[22]);
     try std.testing.expectEqual(Class.comment, cls[32]);
-    // JSON: keys apart from values.
     _ = line(.json, "{\"k\": \"v\", \"n\" : 1}", st_normal, &cls);
     try std.testing.expectEqual(Class.keyword, cls[2]);
     try std.testing.expectEqual(Class.string, cls[7]);

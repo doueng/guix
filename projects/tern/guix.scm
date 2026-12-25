@@ -1,9 +1,3 @@
-;; Tern for Guix: guix build -f guix.scm builds bin/tern from this checkout
-;; and a snabb checkout (one with its embed hook, snabb.embed). A static
-;; libc-free aarch64 binary for baseline aarch64 (the build runs it to dump
-;; its image, and the offload builder is not an Apple M1, so -Dcpu=apple_m1
-;; would fault there). Installing it puts tern on PATH and changes nothing
-;; else: no EDITOR, no keybinding, no service.
 (use-modules (guix packages)
              (guix gexp)
              (guix git-download)
@@ -12,8 +6,6 @@
              (ice-9 match))
 
 (define %source-dir (dirname (current-filename)))
-;; snabb: deps/snabb when the checkout links one, else SNABB_DIR,
-;; else a snabb checkout beside this one (../snabb).
 (define %snabb-dir
   (canonicalize-path
    (let ((linked (string-append %source-dir "/deps/snabb")))
@@ -21,12 +13,9 @@
            ((getenv "SNABB_DIR") => identity)
            (else (string-append (dirname %source-dir) "/snabb"))))))
 
-;; Zig 0.17.1, which Guix does not package yet: snabb's zig.scm, and its
-;; build runner compiled once (snabb's zig-cache.scm).
 (define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
 (define zig-cache (primitive-load (string-append %snabb-dir "/zig-cache.scm")))
 
-;; virke: deps/virke when the checkout links one, else VIRKE_DIR, else ../virke.
 (define %virke-dir
   (canonicalize-path
    (let ((linked (string-append %source-dir "/deps/virke")))
@@ -45,8 +34,6 @@
 (define virke-src
   (local-file %virke-dir "virke-checkout" #:recursive? #t #:select? virke-file?))
 
-;; What the build reads from a checkout, and nothing else, so a commit to
-;; the docs, tests, specs or spikes rebuilds nothing.
 (define (checkout-files dir names)
   (lambda (file stat)
     (or (string=? file dir)
@@ -73,7 +60,6 @@
       #:install-source? #f
       #:zig-build-flags
       #~(list "-Dstrip=true")
-      ;; check.sh runs zig build test, and more, before a commit lands.
       #:tests? #f
       #:phases
       #~(modify-phases %standard-phases

@@ -1,16 +1,3 @@
-;; The file tree's planner and disk side, as properties (test.check) over
-;; random trees on disk and random edits of the drawn buffer:
-;;   1. apply, then read the disk again: it is the edited buffer (and what
-;;      shut/hidden directories held moved with them);
-;;   2. per-path content conservation: every surviving file keeps its exact
-;;      content at its relocated path, and every deleted file is in the Trash;
-;;   3. undo puts back the tree as it was, every file's text with it;
-;;   4. a plan with errors has no ops; when tfs/check passes, tfs/apply!
-;;      succeeds with (nil? error);
-;;   5. reject-direction property: invalid names/duplicates/cycles/kind-flips
-;;      are always refused;
-;;   6. pure diff-pairs & plan properties + scale probe near dp-cells-max.
-;;   snabb -cp src/clj test/tree/plan_test.clj [trials] [seed]
 (require '[clojure.string :as str]
          '[clojure.test.check :as tc]
          '[clojure.test.check.generators :as gen]
@@ -21,8 +8,6 @@
 
 (def names ["a" "b" "c" "d.txt" "e.md" "f g" ".env" ".hidden" "café.txt" "日本"])
 
-;; Decoupled tree representation: {:type :file} or {:type :dir :children {name node}}.
-;; Dir vs file is independent of filename length!
 (def gen-node
   (gen/recursive-gen
    (fn [inner]
@@ -36,8 +21,6 @@
   (gen/map (gen/elements names) gen-node {:max-elements 4}))
 
 (defn write-tree!
-  "Writes tree under dir: {:type :dir :children m} is a directory, {:type :file}
-  a file whose text is unique (its path)."
   [dir tree depth]
   (doseq [[n {:keys [type children]}] tree]
     (let [p (str dir "/" n)]
@@ -49,25 +32,21 @@
           (spit p (str "text of " p)))))))
 
 (defn walk
-  "Every entry under root: {path [dir? text]}."
   [root]
   (into {} (for [f (fs/glob root "**" {:hidden true})
                  :let [rel (str (fs/relativize root f))]]
              [rel (if (fs/directory? f) [true nil] [false (slurp (str f))])])))
 
-;; Edits of the drawn lines, as a person makes them in the buffer.
-
 (defn indent-of [s] (- (count s) (count (str/triml s))))
 
 (defn subtree-end
-  "The line after line i's subtree."
   [lines i]
   (let [ind (indent-of (lines i))]
     (or (first (filter #(<= (indent-of (lines %)) ind) (range (inc i) (count lines)))) (count lines))))
 
 (defn edit [lines [kind a b k]]
   (let [n (count lines)
-        i (inc (mod a (max 1 (dec n))))       ; never the root line
+        i (inc (mod a (max 1 (dec n))))
         name (str (names (mod k (count names))) (when (odd? k) "2"))]
     (if (< n 2)
       (case kind (:create :mkdir) (conj lines (str "  " name (when (= kind :mkdir) "/"))) lines)
@@ -99,7 +78,6 @@
                          gen/nat gen/nat gen/nat))
 
 (defn buffer-tree
-  "The edited buffer read on its own: {path dir?}, by indent."
   [lines]
   (loop [ls (rest lines) stack [[(indent-of (first lines)) ""]] acc {}]
     (if-let [s (first ls)]
@@ -143,19 +121,15 @@
                 relocate (fn [p] (or (some (fn [[from to]] (when (plan/under? p from) (str to (subs p (count from)))))
                                            (sort-by #(- (count (key %))) new-of))
                                      p))
-                ;; Nearest ancestor (or self) that has a move/delete op determines fate.
                 fate (fn [p] (some (fn [q] (some #(when (and (#{:move :delete} (:op %)) (= q (or (:from %) (:path %)))) (:op %)) ops))
                                    (take-while #(not= "" %) (iterate plan/parent-path p))))
                 bt (buffer-tree edited)
-                ;; Entries not shown (inside shut directories, or dotfiles when hidden? is false)
-                ;; survive unless deleted with an ancestor.
                 unshown-kept (into {} (for [[p [dir? _]] before
                                             :when (not (shown-paths p))
                                             :when (not= :delete (fate p))]
                                         [(relocate p) dir?]))
                 want (merge bt unshown-kept)
                 got (into {} (for [[p [dir? _]] after] [p dir?]))
-                ;; Per-path content conservation: every non-deleted original file keeps its exact text at (relocate p).
                 per-path-ok? (every? (fn [[p [dir? txt]]]
                                        (if (or dir? (= :delete (fate p)))
                                          true
@@ -183,7 +157,6 @@
                  edits (gen/vector gen-edit 1 6)]
     (trial tree open-bits hidden? edits)))
 
-;; Dedicated reject-direction property: invalid edits MUST be refused with empty ops.
 (def prop-reject
   (prop/for-all [bad-kind (gen/elements [:dot :dotdot :nul :dup :dir-into-self :file-to-dir-nested :dir-to-file :root-gone :root-changed :under-file :unindented])
                  nm (gen/elements ["a" "file.txt" "dir1" "café"])]
@@ -208,7 +181,6 @@
           {:keys [ops errors]} (plan/plan "proj" es edited)]
       (and (seq errors) (empty? ops)))))
 
-;; Pure diff-pairs property + scale probe near dp-cells-max (40000).
 (def prop-diff-pairs
   (prop/for-all [a (gen/vector (gen/elements ["a" "b" "c" "d" "e" "f"]) 0 40)
                  b (gen/vector (gen/elements ["a" "b" "c" "d" "e" "f"]) 0 40)]
@@ -220,13 +192,11 @@
            (= (mapv vector (range (count a)) (range (count a))) same)))))
 
 (defn check-diff-scale-probe! []
-  ;; Above dp-cells-max (220 * 220 = 48400 > 40000) with no unique anchors: returns [] cleanly without blowing up.
   (let [a (vec (mapcat identity (repeat 110 ["x" "y"])))
         b (vec (mapcat identity (repeat 110 ["y" "x"])))
         ps (plan/diff-pairs a b)]
     (assert (vector? ps))
     (assert (every? (fn [[i j]] (= (a i) (b j))) ps)))
-  ;; Just under dp-cells-max (160 * 160 = 25600 <= 40000) with repeated lines: finds valid rising equal pairs.
   (let [a (vec (mapcat identity (repeat 80 ["x" "y"])))
         b (vec (mapcat identity (repeat 80 ["y" "x"])))
         ps (plan/diff-pairs a b)]
@@ -252,7 +222,6 @@
       (println "FAIL" label "shrunk:" (pr-str (get-in res [:shrunk :smallest]))
                "replay:" (str "snabb -cp src/clj test/tree/plan_test.clj " base-n " " (:seed res)))
       (System/exit 1)))
-  ;; Reach minimums so no branch can quietly turn vacuous.
   (when (>= n 50)
     (doseq [k [:applied :ops :refused :hidden-off]]
       (when-not (pos? (get @stats k 0))

@@ -1,8 +1,3 @@
-//! Keys: a code point or a special key, with modifier bits. Named as
-//! Doom names them ("C-h", "M-x", "SPC", "RET", "<left>"), so a
-//! keymap written in config reads like a Doom one. Kept in a macro
-//! register as bytes: UTF-8 for text, control bytes for C-a..C-z, ESC,
-//! RET, TAB and DEL, and 0xFF plus four bytes for anything else.
 const std = @import("std");
 
 pub const Key = u32;
@@ -26,14 +21,10 @@ pub const end: Key = special + 11;
 pub const page_up: Key = special + 12;
 pub const page_down: Key = special + 13;
 pub const insert: Key = special + 14;
-pub const f1: Key = special + 20; // to f12 = special + 31
-/// No key: a read that timed out.
+pub const f1: Key = special + 20;
 pub const none: Key = 0;
-/// The terminal was resized.
 pub const resize: Key = special + 40;
-/// Bracketed paste text follows in the paste buffer.
 pub const paste: Key = special + 41;
-/// Something outside the input woke the loop (a process, a timer).
 pub const wake: Key = special + 42;
 
 pub fn cp(k: Key) u32 {
@@ -57,7 +48,6 @@ const names = [_]struct { k: Key, n: []const u8 }{
     .{ .k = paste, .n = "<paste>" },
 };
 
-/// The key's Doom name into out.
 pub fn name(k: Key, out: []u8) []const u8 {
     var n: usize = 0;
     const add = struct {
@@ -87,7 +77,6 @@ pub fn name(k: Key, out: []u8) []const u8 {
     return out[0..n];
 }
 
-/// Parses one Doom key name ("C-x", "SPC", "a"); null when unknown.
 pub fn parse(s: []const u8) ?Key {
     var m: Key = 0;
     var rest = s;
@@ -116,7 +105,6 @@ pub fn parse(s: []const u8) ?Key {
     return @as(Key, c) | m;
 }
 
-/// Parses a sequence of names separated by spaces ("SPC w j").
 pub fn parseSeq(s: []const u8, out: []Key) ?[]Key {
     var n: usize = 0;
     var it = std.mem.tokenizeScalar(u8, s, ' ');
@@ -128,7 +116,6 @@ pub fn parseSeq(s: []const u8, out: []Key) ?[]Key {
     return out[0..n];
 }
 
-/// Appends k to a macro register's bytes.
 pub fn encode(k: Key, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
     const c = cp(k);
     if (k & mods == ctrl and c >= 'a' and c <= 'z' and c != 'h' and c != 'i' and c != 'j' and c != 'm') {
@@ -147,7 +134,6 @@ pub fn encode(k: Key, out: *std.ArrayList(u8), a: std.mem.Allocator) !void {
     try out.appendSlice(a, &std.mem.toBytes(k));
 }
 
-/// The keys of a register's bytes.
 pub fn decode(bytes: []const u8, out: *std.ArrayList(Key), a: std.mem.Allocator) !void {
     var i: usize = 0;
     while (i < bytes.len) {
@@ -181,8 +167,6 @@ pub fn decode(bytes: []const u8, out: *std.ArrayList(Key), a: std.mem.Allocator)
     }
 }
 
-/// Parses Vim notation ("ihello<Esc>", "<C-r>", "<CR>") into keys,
-/// for tests, :normal and the headless driver.
 pub fn parseVim(s: []const u8, out: *std.ArrayList(Key), a: std.mem.Allocator) !void {
     var i: usize = 0;
     while (i < s.len) {
@@ -196,7 +180,6 @@ pub fn parseVim(s: []const u8, out: *std.ArrayList(Key), a: std.mem.Allocator) !
                 }
             }
         }
-        // A sequence cut by the end is its lead byte: utf8Decode asserts on a short one.
         const n: usize = if (std.unicode.utf8ByteSequenceLength(s[i])) |m| (if (i + m <= s.len) m else 1) else |_| 1;
         const v = if (n == 1) s[i] else std.unicode.utf8Decode(s[i .. i + n]) catch s[i];
         try out.append(a, v);
@@ -253,7 +236,6 @@ test "property: keys parse/name and encode/decode roundtrip + malformed parse re
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
 
-    // Base keys that have canonical Doom names: printable ASCII, UTF-8, specials, F1..F12.
     var pool_keys: std.ArrayList(Key) = .empty;
     defer pool_keys.deinit(a);
     for (names) |e| try pool_keys.append(a, e.k);
@@ -263,7 +245,6 @@ test "property: keys parse/name and encode/decode roundtrip + malformed parse re
     const mod_combos = [_]u32{ 0, ctrl, alt, shift, ctrl | alt, ctrl | shift, alt | shift, ctrl | alt | shift };
     var name_buf: [32]u8 = undefined;
 
-    // 1. Exhaustive parse(name(k)) == k across every key x modifier combination.
     for (pool_keys.items) |base| {
         for (mod_combos) |m| {
             const k = base | m;
@@ -273,7 +254,6 @@ test "property: keys parse/name and encode/decode roundtrip + malformed parse re
         }
     }
 
-    // 2. Random encode/decode stream roundtrip (including C-h, C-i, C-j, C-m, 0x7f).
     var enc_pool: std.ArrayList(Key) = .empty;
     defer enc_pool.deinit(a);
     try enc_pool.appendSlice(a, pool_keys.items);
@@ -303,7 +283,6 @@ test "property: keys parse/name and encode/decode roundtrip + malformed parse re
         try std.testing.expectEqualSlices(Key, seq.items, decoded.items);
     }
 
-    // 3. Reject direction: malformed key names must return null.
     for ([_][]const u8{
         "",         "C-",       "M-",       "S-",       "C-M-",
         "<f0>",     "<f13>",    "<f1X",     "<f12X",    "<f>",

@@ -1,12 +1,5 @@
-
-;; Enter on a thread opens its current Worker's transcript, else its latest,
-;; whatever order varv lists the Workers in, and [w and ]w in a transcript
-;; walk the thread's Workers in the order they started, each replacing the
-;; last. A fake controller stands in for varv's, with three Workers of one
-;; generation (as replacements get) listed out of order.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/workers_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org])
-(load-file "src/clj/tern/varv/md.clj")     ; this checkout's module, not the build's
+(load-file "src/clj/tern/varv/md.clj")
 (load-file "src/clj/tern/varv/view.clj")
 (load-file "src/clj/tern/mod/varv.clj")
 (require '[tern.mod.varv :as varv])
@@ -19,7 +12,6 @@
   (if ok (swap! passes inc) (swap! fails conj [what info])))
 (defn press [s] (doseq [k (t/parse-keys s)] (tern.main/handle-key k)))
 
-;; Each Worker's conversation says who it is.
 (def dir (str (java.nio.file.Files/createTempDirectory "varv-workers" (make-array java.nio.file.attribute.FileAttribute 0))))
 (doseq [w ["W3" "W9" "W12"]]
   (let [d (java.io.File. (str dir "/super-" w))]
@@ -27,15 +19,13 @@
     (spit (java.io.File. d "messages.jsonl") (str "{\"role\":\"assistant\",\"content\":\"I am " w "\"}\n"))))
 (alter-var-root #'varv/conversations-dir (constantly (fn [] dir)))
 
-(def running (atom nil)) ; the thread's current Worker, or nil
-(def queued (atom false)) ; whether W13, a replacement, waits for a slot
+(def running (atom nil))
+(def queued (atom false))
 (defn worker [id state day] {:id id :thread "T7" :generation 1 :state state :conversation (str "super-" id)
                              :started-at (+ 1796860800000 (* day 86400000))})
 (defn thread-record []
   {:id "T7" :title "glass" :worker @running :history (vec (remove #{@running} ["W3" "W9" "W12"]))
-   ;; Out of start order, as a tie in :generation may leave them.
    :workers (cond-> [(worker "W9" :done 1) (worker "W12" (if @running :working :done) 2) (worker "W3" :done 0)
-                     ;; Cancelled before it ran: listed, but with no transcript to walk to.
                      {:id "W5" :thread "T7" :generation 1 :state :cancelled :conversation nil}]
               @queued (conj {:id "W13" :thread "T7" :generation 1 :state :queued :conversation nil}))})
 (alter-var-root #'varv/call! (constantly (fn [{:keys [command]}] (case command :thread (thread-record) nil))))
@@ -44,7 +34,6 @@
 (alter-var-root #'varv/pane (let [real varv/pane] (constantly (fn [s] (if (= 'read! s) (fn [& _]) (real s))))))
 
 (defn settle
-  "Run what the fibers post to the main loop until the Inbox is quiet."
   []
   (loop [quiet 0 n 0]
     (when (and (< quiet 5) (< n 200))
@@ -72,7 +61,6 @@
   (varv/follow-list!)
   (settle))
 
-;; No Worker running: the latest to start, W12.
 (open-inbox!)
 (check "the details name the latest Worker" (str/includes? (details) "W12's transcript") (details))
 (press "RET")
@@ -82,7 +70,6 @@
        (re-find #"Workers  W3 done \w+ \d+ · W5 cancelled · W9 done \w+ \d+ · \[W12\] done \w+ \d+$" (second (str/split-lines (text))))
        (second (str/split-lines (text))))
 
-;; [w walks back to the first, ]w forward to the latest; each replaces the last.
 (doseq [w ["W9" "W3"]]
   (press "[ w") (settle)
   (check (str "[w steps back to " w ", past W5 with no transcript") (shows w) [(buf) (clip (text) 200)])
@@ -98,14 +85,12 @@
        (do (t/run-command "varv-inbox-help")
            (let [h (text)] (and (str/includes? h "varv-transcript-previous-worker") (str/includes? h "varv-transcript-next-worker")))))
 
-;; A newer Worker still queued has no transcript: Enter opens the last that has one.
 (reset! queued true)
 (open-inbox!)
 (press "RET")
 (settle)
 (check "Enter passes over the queued W13 to W12" (shows "W12") (buf))
 
-;; The running Worker wins.
 (reset! running "W12")
 (open-inbox!)
 (check "the details name the running Worker" (str/includes? (details) "W12's transcript") (details))

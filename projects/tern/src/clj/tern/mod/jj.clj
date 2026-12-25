@@ -1,8 +1,4 @@
 (ns tern.mod.jj
-  "jj in place of magit: a status buffer with keys, log, diff, annotate,
-  describe, new, commit, squash, undo, and the gutter of changed lines
-  against the working copy's parent (Doom's vc-gutter). jjui stays in a
-  Rex pane (tern.mod.rex)."
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]))
 
@@ -69,11 +65,7 @@
     (when-let [[_ f] (re-find #"^[MAD] (.+)$" (str/trim s))]
       (tern.core/open! (str (t/project-root) "/" f)))))
 
-;; The gutter: hunks of jj diff --git --context 0 against @-.
-
 (defn parse-hunks
-  "[[line kind] ...] from a unified diff with no context: + added,
-  ~ changed, - deleted below the line."
   [diff]
   (vec (mapcat (fn [[_ _ old-n new-start new-n]]
                  (let [old-n (if (str/blank? old-n) 1 (parse-long old-n))
@@ -87,7 +79,6 @@
 (defonce gutter-state (atom {}))
 
 (defn update-gutter!
-  "Recomputes the current file's gutter on a fiber; the main loop sets it."
   []
   (let [b (t/buffer)
         p (rel-path)]

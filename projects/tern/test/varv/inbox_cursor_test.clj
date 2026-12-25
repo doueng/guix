@@ -1,14 +1,5 @@
-
-;; The Inbox's cursor stays on its row after an action that re-sorts the
-;; list: r on an unread thread moves it out of the new section, and the
-;; cursor lands on the thread that now holds the row, not on the moved one.
-;; Pressing r again and again reads consecutive rows. A fake controller
-;; stands in for varv's; it ignores :shown, so this checks the row anchor an
-;; action falls back on when the list is not held (since T633 r, m, U and M
-;; hold it: test/varv/inbox_hold_prop.clj).
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_cursor_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org])
-(load-file "src/clj/tern/mod/varv.clj") ; this checkout's module, not the build's
+(load-file "src/clj/tern/mod/varv.clj")
 (require '[tern.mod.varv :as varv])
 (tern.default/init!)
 (t/modules! :org)
@@ -19,7 +10,6 @@
   (if ok (swap! passes inc) (swap! fails conj [what info])))
 (defn press [s] (doseq [k (t/parse-keys s)] (tern.main/handle-key k)))
 
-;; The fake controller: unread threads in :new on top, read ones under them.
 (def ids ["T1" "T2" "T3" "T4" "T5" "T6"])
 (def read (atom #{}))
 (def approved (atom #{}))
@@ -35,7 +25,6 @@
                                                     (real-pane s)))))
 
 (defn settle
-  "Run what the fibers post to the main loop until the Inbox is quiet."
   []
   (loop [quiet 0 n 0]
     (when (and (< quiet 5) (< n 200))
@@ -68,7 +57,6 @@
            [(here-id) (:selected @varv/inbox)])))
 (check "after the last, the cursor stays on the first row too, on the first read thread" (and (= 0 (line)) (= "T1" (here-id))) [(line) (here-id)])
 
-;; At the end of the list the row clamps to the last thread.
 (reset! read #{})
 (varv/refresh!)
 (settle)
@@ -80,7 +68,6 @@
 (settle)
 (check "r on the last row keeps the cursor there" (= (dec (count ids)) (line)) (line))
 
-;; M (all read) keeps the row too.
 (reset! read #{})
 (varv/refresh!)
 (settle)
@@ -92,7 +79,6 @@
 (check "M keeps the cursor on its row" (= 2 (line)) (line))
 (check "the selection is the thread on that row" (= (here-id) (:selected @varv/inbox)) [(here-id) (:selected @varv/inbox)])
 
-;; j and k still move the selection, and a refresh with no action keeps the thread.
 (reset! read #{})
 (varv/refresh!)
 (settle)

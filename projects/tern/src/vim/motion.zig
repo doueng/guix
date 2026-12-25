@@ -1,7 +1,3 @@
-//! Vim's motions and text objects over a buffer, ported from Vim's
-//! search.c and textobject.c (fwd_word, bck_word, end_word, bckend_word,
-//! findpar, current_word, current_block, current_quote). Each returns a
-//! position or a range and never edits.
 const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
@@ -23,8 +19,6 @@ fn lineEmptyAt(b: *const Buffer, pos: u64) bool {
     return text.start(b, l) == pos and text.empty(b, l);
 }
 
-/// w and W. eol: an operator is pending, so the last word stops at its
-/// line's end. False when it could not move at all.
 pub fn fwdWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, eol: bool) bool {
     var count = count_;
     while (count > 0) {
@@ -48,7 +42,6 @@ pub fn fwdWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, eol: bool) b
     return true;
 }
 
-/// b and B.
 pub fn bckWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, stop_: bool) bool {
     var count = count_;
     var stop = stop_;
@@ -73,7 +66,6 @@ pub fn bckWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, stop_: bool)
     return true;
 }
 
-/// e and E.
 pub fn endWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, stop_: bool, empty: bool) bool {
     var count = count_;
     var stop = stop_;
@@ -100,7 +92,6 @@ pub fn endWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, stop_: bool,
     return true;
 }
 
-/// ge and gE.
 pub fn bckendWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, eol: bool) bool {
     var count = count_;
     while (count > 0) {
@@ -124,8 +115,6 @@ pub fn bckendWord(b: *const Buffer, pos: *u64, count_: u64, big: bool, eol: bool
     return true;
 }
 
-/// { and }: to the count'th empty line (or the text's start or end).
-/// Sets inclusive when it ended on the last character of the text.
 pub fn findPar(b: *const Buffer, pos: *u64, fwd: bool, count_: u64, inclusive: *bool) bool {
     var line = text.lineOf(b, pos.*);
     const last = text.lastLine(b);
@@ -139,7 +128,6 @@ pub fn findPar(b: *const Buffer, pos: *u64, fwd: bool, count_: u64, inclusive: *
             if (fwd) {
                 if (line >= last) {
                     if (count > 1) return false;
-                    // To the end of the last line.
                     pos.* = text.nul(b, last);
                     if (pos.* > text.start(b, last)) {
                         pos.* = text.lastChar(b, last);
@@ -163,8 +151,6 @@ pub fn findPar(b: *const Buffer, pos: *u64, fwd: bool, count_: u64, inclusive: *
     return true;
 }
 
-/// f, F, t and T within the line: the count'th c. For t, skip a match
-/// right next to the cursor when repeating (Vim's cpo without ';').
 pub fn findChar(b: *const Buffer, pos: u64, c: u21, fwd: bool, till: bool, count: u64, repeat: bool) ?u64 {
     const line = text.lineOf(b, pos);
     const s = text.start(b, line);
@@ -213,8 +199,6 @@ fn closer(c: u8) u8 {
     };
 }
 
-/// %: the bracket under or after the cursor on its line, and its match.
-/// Quotes and comments are not considered, as Vim's default.
 pub fn matchPair(b: *const Buffer, pos: u64) ?u64 {
     const line = text.lineOf(b, pos);
     const n = text.nul(b, line);
@@ -251,14 +235,12 @@ pub fn matchPair(b: *const Buffer, pos: u64) ?u64 {
 
 pub const Obj = struct { from: u64, to: u64, linewise: bool = false };
 
-/// iw, aw, iW, aW (count words, Vim's current_word without Visual).
 pub fn word(b: *const Buffer, pos: u64, count_: u64, around: bool, big: bool) ?Obj {
     var start = pos;
     var include = around;
     var count = count_;
     const line = text.lineOf(b, pos);
     const ls = text.start(b, line);
-    // Back to the start of the word or white run the cursor is in.
     const cls0 = text.class(b, start, big);
     while (start > ls) {
         const pp = text.prevChar(b, start);
@@ -268,7 +250,6 @@ pub fn word(b: *const Buffer, pos: u64, count_: u64, around: bool, big: bool) ?O
     var end = start;
     const n = text.nul(b, line);
     if (cls0 == 0 and include) {
-        // aw on white space: the white space and the word after it.
         end = skipClass(b, end, n, 0, big);
         include = false;
         end = skipClass(b, end, n, text.class(b, end, big), big);
@@ -287,13 +268,10 @@ pub fn word(b: *const Buffer, pos: u64, count_: u64, around: bool, big: bool) ?O
         include_white = false;
     }
     if (include) {
-        // Trailing white space; else leading when there is none.
         const after = skipClass(b, end, n, 0, big);
         if (after > end and text.class(b, end, big) == 0) {
             end = after;
         } else {
-            // As Vim's current_word: not the white space that is the
-            // line's indent.
             var s = start;
             while (s > ls) {
                 const pp = text.prevChar(b, s);
@@ -313,15 +291,11 @@ fn skipClass(b: *const Buffer, from: u64, n: u64, cls: u2, big: bool) u64 {
     return p;
 }
 
-/// i( a( i{ a{ i[ a[ i< a<: the count'th enclosing pair. Inner of a pair
-/// spanning lines excludes the newline after the opener and the indent
-/// before the closer, as Vim does.
 pub fn block(b: *const Buffer, pos: u64, open: u8, close: u8, count: u64, around: bool) ?Obj {
     var depth: u64 = 0;
     var p = pos;
     var found: u64 = 0;
     var o: u64 = undefined;
-    // On the opener or closer itself counts as inside.
     if (b.byteAt(p) == close) {
         p = p;
     } else if (b.byteAt(p) == open) {
@@ -329,7 +303,6 @@ pub fn block(b: *const Buffer, pos: u64, open: u8, close: u8, count: u64, around
     }
     while (found < count) {
         if (p == 0) {
-            // Not inside one: the next pair after the cursor, as Neovim.
             if (found > 0) return null;
             var f = pos;
             const len0 = b.len();
@@ -368,7 +341,6 @@ pub fn block(b: *const Buffer, pos: u64, open: u8, close: u8, count: u64, around
     var to = q;
     if (b.byteAt(from) == '\n') {
         from += 1;
-        // Closer alone on its line: stop before that line's indent.
         const cl = text.lineOf(b, q);
         if (text.firstNonBlank(b, cl) == q and text.lineOf(b, from) <= cl) {
             to = text.start(b, cl);
@@ -380,8 +352,6 @@ pub fn block(b: *const Buffer, pos: u64, open: u8, close: u8, count: u64, around
     return .{ .from = from, .to = to };
 }
 
-/// i" a" i' a' i` a` within the line, as Vim's current_quote: quotes
-/// are paired from the line's start.
 pub fn quote(b: *const Buffer, pos: u64, q: u8, around: bool) ?Obj {
     const line = text.lineOf(b, pos);
     const s = text.start(b, line);
@@ -411,7 +381,6 @@ pub fn quote(b: *const Buffer, pos: u64, q: u8, around: bool) ?Obj {
         }
     }
     if (open == null) {
-        // Not inside: the first pair after the cursor.
         i = 0;
         while (i + 1 < nq) : (i += 2) {
             if (qs[i] > pos) {
@@ -433,8 +402,6 @@ pub fn quote(b: *const Buffer, pos: u64, q: u8, around: bool) ?Obj {
     return .{ .from = from, .to = to };
 }
 
-/// ip and ap: count paragraphs (runs of non-empty or of empty lines),
-/// linewise.
 pub fn paragraph(b: *const Buffer, pos: u64, count: u64, around: bool) ?Obj {
     var l1 = text.lineOf(b, pos);
     const last = text.lastLine(b);
@@ -467,9 +434,6 @@ pub fn paragraph(b: *const Buffer, pos: u64, count: u64, around: bool) ?Obj {
     return .{ .from = l1, .to = l2, .linewise = true };
 }
 
-/// ( and ): sentence starts, simplified: a sentence ends at . ! or ?
-/// followed by white space or a line end, and an empty line is a
-/// sentence too.
 pub fn sentence(b: *const Buffer, pos: u64, fwd: bool, count: u64) u64 {
     var p = pos;
     var k: u64 = 0;

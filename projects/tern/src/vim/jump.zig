@@ -1,9 +1,3 @@
-//! Avy jumps, as Doom with evil-snipe off binds them on s and S
-//! (evil-avy-goto-char-2-below and -above, desktop/configs/doom/
-//! keybindings.el): two characters, then a home-row label drawn at each
-//! visible match; typing a label lands there. Pure over a buffer and a
-//! view, so the engine, the drawing and the tests share one definition of
-//! a candidate and of the labels.
 const std = @import("std");
 const test_seed = @import("../core/test_seed.zig");
 const text = @import("../core/text.zig");
@@ -11,22 +5,13 @@ const Buffer = @import("../core/buffer.zig").Buffer;
 const folds = @import("../core/fold.zig");
 const wrap = @import("../core/wrap.zig");
 
-/// avy-keys' default, in avy's order.
 pub const label_keys = "asdfghjkl";
-/// Nine keys reach 9^8 matches in 8 keys; a screen holds under 9^6.
 pub const depth_max = 8;
 
-/// What a window draws: text rows from line top, display columns from
-/// left (bytes on a line longer than text.long_line_bytes, as draw.zig).
-/// Lines in hidden are folded away and take no row. With wrap,
-/// rows are visual rows (core/wrap.zig) from the one at byte skip of line
-/// top, and left is 0.
 pub const View = struct { top: u64, rows: u64, left: u64, cols: u64, tabstop: u64, hidden: []const folds.Range = &.{}, wrap: bool = false, skip: u64 = 0 };
 
-/// A match: where it starts, and the cell it is drawn at in the view.
 pub const Cand = struct { pos: u64, row: u32, col: u32 };
 
-/// A label: indices into label_keys, the first key first.
 pub const Label = struct {
     k: [depth_max]u8 = undefined,
     n: u8 = 0,
@@ -38,24 +23,17 @@ pub const Label = struct {
         return r;
     }
 
-    /// Whether l starts with prefix p.
     pub fn startsWith(l: Label, p: Label) bool {
         return l.n >= p.n and std.mem.eql(u8, l.k[0..p.n], p.k[0..p.n]);
     }
 };
 
-/// avy-case-fold-search is t: matches ignore case (ASCII and Latin-1 here).
 fn fold(c: u21) u21 {
     if (c >= 'A' and c <= 'Z') return c + 32;
     if (c >= 0xC0 and c <= 0xDE and c != 0xD7) return c + 32;
     return c;
 }
 
-/// The visible matches of c1 followed by c2: from the cursor to the
-/// view's end (s), or from its start to the cursor, ending at or before it
-/// (S), in buffer order. A match counts when its first character is drawn;
-/// a newline counts when its line's end is on screen. Reads only what the
-/// view shows, so the cost is the screen's, not the file's.
 pub fn candidates(b: *const Buffer, view: View, cursor: u64, c1: u21, c2: u21, back: bool, out: *std.ArrayList(Cand), scratch: *std.ArrayList(u8), a: std.mem.Allocator) !void {
     out.clearRetainingCapacity();
     const f1 = fold(c1);
@@ -77,7 +55,6 @@ pub fn candidates(b: *const Buffer, view: View, cursor: u64, c1: u21, c2: u21, b
         const n = @min(llen - from, if (long) view.cols * 4 + 8 else llen);
         try scratch.resize(a, n);
         const s = b.read(ls + from, scratch.items[0..n]);
-        // The line's newline, when it has one and the read reached it.
         const nl = from + s.len == llen and ls + llen < b.len();
         var col: u64 = if (long) view.left else 0;
         var i: usize = 0;
@@ -104,8 +81,6 @@ pub fn candidates(b: *const Buffer, view: View, cursor: u64, c1: u21, c2: u21, b
     }
 }
 
-/// candidates over visual rows: a row's characters from column 0, a
-/// line's newline on its last row.
 fn candidatesWrapped(b: *const Buffer, view: View, cursor: u64, f1: u21, f2: u21, back: bool, out: *std.ArrayList(Cand), a: std.mem.Allocator) !void {
     var r = wrap.Rows.init(a, b, view.cols, view.tabstop);
     defer r.deinit();
@@ -152,15 +127,12 @@ fn decode(s: []const u8, i: usize) Char {
     return .{ .cp = cp, .len = n };
 }
 
-/// The character at pos, the start of the line after a newline.
 fn firstOfNext(b: *const Buffer, pos: u64) ?Char {
     if (pos >= b.len()) return null;
     const c = text.charAt(b, pos);
     return .{ .cp = c.cp, .len = c.len };
 }
 
-/// avy-subdiv: n leaves spread over k keys, as evenly as a tree of
-/// minimal depth allows.
 fn subdiv(n: usize, k: usize, out: []usize) []usize {
     var x1: usize = 1;
     var x2: usize = k;
@@ -178,7 +150,6 @@ fn subdiv(n: usize, k: usize, out: []usize) []usize {
     return out[0..k];
 }
 
-/// avy-tree's labels for n candidates in order, into out[0..n].
 pub fn labels(out: []Label) void {
     tree(out, .{});
 }
@@ -200,8 +171,6 @@ fn tree(ls: []Label, prefix: Label) void {
 
 pub const Step = union(enum) { narrowed, land: usize, miss };
 
-/// Key c typed with typed already chosen: lands on the candidate whose
-/// label it completes, narrows to the labels it continues, or misses.
 pub fn step(ls: []const Label, typed: *Label, c: u21) Step {
     const idx = std.mem.indexOfScalar(u8, label_keys, if (c < 128) @intCast(c) else 0) orelse return .miss;
     if (typed.n >= depth_max) return .miss;
@@ -216,14 +185,10 @@ pub fn step(ls: []const Label, typed: *Label, c: u21) Step {
     return .narrowed;
 }
 
-// Tests: the label tree against avy's own output, and properties of
-// candidates and labels over random buffers and views.
-
 const Editor = @import("../editor.zig").Editor;
 const gpa = std.heap.page_allocator;
 
 test "labels: avy-tree's paths, as Emacs prints them" {
-    // emacs --batch: avy-traverse over (avy-tree (number-sequence 1 n) avy-keys).
     const cases = [_]struct { n: usize, want: []const u8 }{
         .{ .n = 3, .want = "a s d" },
         .{ .n = 9, .want = "a s d f g h j k l" },
@@ -263,23 +228,18 @@ test "candidates: below, above, case, newline, what shows" {
     var sc: std.ArrayList(u8) = .empty;
     defer sc.deinit(gpa);
     const all: View = .{ .top = 0, .rows = 10, .left = 0, .cols = 80, .tabstop = 8 };
-    // Below from 0 includes the match under the cursor; AB matches ab.
     try candidates(b, all, 0, 'a', 'b', false, &out, &sc, gpa);
     try std.testing.expectEqual(@as(usize, 5), out.items.len);
     try std.testing.expectEqual(@as(u64, 4), out.items[1].pos);
-    // The tab draws 8 columns, so its ab is at column 8.
     try std.testing.expectEqual(@as(u32, 8), out.items[4].col);
     try std.testing.expectEqual(@as(u32, 2), out.items[4].row);
-    // Above from 7 (the ab at 7 ends at 9, past it): 0 and 4 only.
     try candidates(b, all, 7, 'A', 'b', true, &out, &sc, gpa);
     try std.testing.expectEqual(@as(usize, 2), out.items.len);
-    // b then newline, and the newline then z.
     try candidates(b, all, 0, 'b', '\n', false, &out, &sc, gpa);
     try std.testing.expectEqual(@as(usize, 3), out.items.len);
     try candidates(b, all, 0, '\n', 'z', false, &out, &sc, gpa);
     try std.testing.expectEqual(@as(usize, 1), out.items.len);
     try std.testing.expectEqual(@as(u64, 9), out.items[0].pos);
-    // Scrolled four columns right and one row down: only what is drawn.
     const part: View = .{ .top = 1, .rows = 1, .left = 2, .cols = 2, .tabstop = 8 };
     try candidates(b, part, 0, 'a', 'b', false, &out, &sc, gpa);
     try std.testing.expectEqual(@as(usize, 0), out.items.len);
@@ -289,9 +249,6 @@ test "candidates: below, above, case, newline, what shows" {
     try std.testing.expectEqual(@as(u32, 0), out.items[0].col);
 }
 
-/// Brute force over UTF-8 code points: every match in the buffer, filtered by
-/// the same rules stated plainly (on a shown row, start column inside the view,
-/// on the cursor's side).
 fn naive(contents: []const u8, view: View, cursor: u64, c1: u21, c2: u21, back: bool, out: *std.ArrayList(u64), a: std.mem.Allocator) !void {
     out.clearRetainingCapacity();
     const f1 = fold(c1);
@@ -363,17 +320,13 @@ test "property: candidates are exactly the shown matches (UTF-8/CJK/Latin-1); la
         try std.testing.expectEqual(want.items.len, out.items.len);
         for (want.items, out.items) |w, c| try std.testing.expectEqual(w, c.pos);
         if (out.items.len == 0) zero_hits += 1 else if (out.items.len == 1) one_hits += 1 else multi_hits += 1;
-        // Labels: one per candidate, home-row keys only, none a prefix of
-        // another, typing one lands on its own candidate, and invalid keys miss.
         try ls.resize(a, out.items.len);
         labels(ls.items);
-        // Reject direction: non-label keys always return .miss without mutating typed.
         for ([_]u21{ 'z', 'q', '1', ' ', 0xe9, 0x65e5 }) |bad_key| {
             var typed: Label = .{};
             try std.testing.expectEqual(Step.miss, step(ls.items, &typed, bad_key));
             try std.testing.expectEqual(@as(u8, 0), typed.n);
         }
-        // Reject direction: empty candidate list misses even valid label keys.
         if (ls.items.len == 0) {
             var typed: Label = .{};
             try std.testing.expectEqual(Step.miss, step(ls.items, &typed, 'a'));
@@ -388,14 +341,12 @@ test "property: candidates are exactly the shown matches (UTF-8/CJK/Latin-1); la
                 const s = step(ls.items, &typed, label_keys[l.k[t]]);
                 if (t + 1 < l.n) try std.testing.expect(s == .narrowed) else try std.testing.expectEqual(Step{ .land = i }, s);
             }
-            // Any prefix that matches no label returns .miss.
             if (ls.items.len < label_keys.len) {
                 var typed_u: Label = .{};
                 try std.testing.expectEqual(Step.miss, step(ls.items, &typed_u, label_keys[ls.items.len]));
                 try std.testing.expectEqual(@as(u8, 0), typed_u.n);
             }
         }
-        // Up to nine candidates take one key each, as avy.
         if (ls.items.len <= label_keys.len) for (ls.items) |l| try std.testing.expectEqual(@as(u8, 1), l.n);
     }
     try std.testing.expect(zero_hits > 0 and one_hits > 0 and multi_hits > 0);
@@ -403,7 +354,6 @@ test "property: candidates are exactly the shown matches (UTF-8/CJK/Latin-1); la
 
 test "jump labels and subdiv at power-of-9 boundaries (9, 81, 729, 531440)" {
     const a = std.testing.allocator;
-    // Direct subdiv boundary checks up to 9^6 - 1 = 531440 and 9^6 = 531441.
     for ([_]usize{ 9, 10, 80, 81, 82, 728, 729, 730, 531440, 531441 }) |n| {
         var sizes: [label_keys.len]usize = undefined;
         const sub = subdiv(n, label_keys.len, &sizes);
@@ -414,7 +364,6 @@ test "jump labels and subdiv at power-of-9 boundaries (9, 81, 729, 531440)" {
         }
         try std.testing.expectEqual(n, total);
     }
-    // Full label tree verification on 0, 1, 9, 10, 80, 81, 82, 729.
     for ([_]usize{ 0, 1, 9, 10, 80, 81, 82, 729 }) |n| {
         const ls = try a.alloc(Label, n);
         defer a.free(ls);
@@ -469,7 +418,6 @@ test "property: candidatesWrapped matches visual rows over UTF-8 and varied widt
         const c1 = targets[r.uintLessThan(usize, targets.len)];
         const c2 = targets[r.uintLessThan(usize, targets.len)];
         try candidates(b, view, cursor, c1, c2, back, &out, &sc, a);
-        // Every returned candidate is in bounds, strictly ordered, matches (c1, c2) on cursor's side, and fits view.
         var prev_pos: ?u64 = null;
         for (out.items) |cand| {
             try std.testing.expect(cand.row < view.rows and cand.col < view.cols);

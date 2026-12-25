@@ -1,46 +1,4 @@
 #!/usr/bin/env bash
-# Tern's checks, each a gate the design holds Tern to:
-#   1. unit, model and parinfer tests (zig build test), the
-#      microbenchmarks' allocation check (bench/main.zig), and the Malm
-#      modules: fresh against their sources, Z3 finds no counterexample
-#   2. the release build, the Guix build linking against deps/snabb
-#      (test/guix_link.sh), no libc names exported (snabb's
-#      test/libc_exports.bb)
-#   3. the Neovim differential gate on 300 seeded cases (FULL=1: 2,000)
-#   4. the Quint specs for modes and undo: tests, a seeded run, TLC
-#   5. Bombadil's random keys against rel/tern for 60 s (test/bombadil),
-#      and resizes, splits and the file tree around a view at its end (T442)
-#   6. Lisp files stay parinfer-stable
-#   7. Org: the parser's round trip on your own Org files (read only,
-#      TERN_ORG_FILES, when local.env names them) in gate 1, tern.mod.org's commands through the keymaps, and
-#      Bombadil's Org keys over test/org/sample.org
-#   8. LSP: test/lsp.clj against a fake server, and colours while
-#      typing in a large file
-# Timings are not gated here: a machine loaded by other work fails them
-# (T436). ./check.sh --perf runs them alone, by hand, on a quiet machine:
-#   zig build perf      the microbenchmarks against bench/baseline.json
-#   test/bench.clj      key latency, open, config load and RSS budgets
-#                       (best of three on a pty), after a release build
-#   COMPARE=1           also times Tern against Neovim and Doom Emacs
-#                       (test/compare.clj)
-# Gate 3 wants 99%; it stands at 96.9% on 2,000, so this holds it at 95%
-# until the residuals are fixed.
-#
-# local.env (ignored by git), when present, is sourced first. It is where a
-# machine's own settings go:
-#   TERN_ORG_FILES=a.org:b.org   your Org files for the round-trip test
-#   TERN_ORG_ALIGNED=cv.org      files whose tables Emacs aligned
-#   QUINT_SRC=DIR                quint.checks' source: runs specs/quint
-#   KAJ_BIN=FILE                 a kaj that forwards the pointer to native panes;
-#                                one without this fails the Inbox selection gate
-#   PARINFER_BB=FILE             parinfer.bb: checks Lisp files are stable
-# A gate whose tool is not named says SKIPPED instead of failing.
-# --fast (Tier 1): snabb-only, desktop guard, zig build test (Debug), Malm
-#   freshness + cached malm-verify, and parinfer-stable.
-# --fresh / FRESH=1: bypass tool and Malm proof caches.
-# Zig 0.17.1: ZIG=path, else cached from snabb's zig.scm via guix shell, else zig.
-# TERN_BIN=path tests that Tern instead of building one here, such as
-# guix build -f guix.scm's bin/tern, whose build ran the unit tests (gate 1).
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ -f local.env ]; then . ./local.env; fi
@@ -60,7 +18,6 @@ for arg in "$@"; do
   esac
 done
 
-# deps/{snabb,virke} link sibling checkouts (also from .jj-workspaces/*).
 for dep in snabb virke; do
   if [ ! -e "deps/$dep" ]; then
     for d in "../$dep" "../../../$dep" "$HOME/projects/$dep"; do
@@ -70,13 +27,8 @@ for dep in snabb virke; do
 done
 
 echo '== snabb only (snabb-only: no Python, no bb)'
-# snabb-only comes from ~/guix (desktop/bin); elsewhere this step is skipped.
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
-# Tern's unnamed register is the Wayland clipboard: no test may touch yours.
 unset WAYLAND_DISPLAY
-# Nor your desktop (T382): the session bus is a dead end, so a notification a
-# test raises reaches no daemon, and window keys at Tern's edge do not fall
-# through to your keyleader. The guard fails the run if a daemon is reachable.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t tern-check-no-bus.XXXXXX)" TERN_KEYLEADER=
 unset SEGEL_SOCKET OSC7577_TOKEN REX_BLOCK REX_SERVER KAJ_NATIVE_FD KAJ_PANE KAJ_FOCUS
 echo '== no desktop: no notification daemon on the session bus, no keyleader'
@@ -255,18 +207,12 @@ run_parinfer_check() {
   else echo 'SKIPPED: set PARINFER_BB in local.env'; fi
 }
 
-# The timed gates, run only by ./check.sh --perf.
 perf_gates() {
-  # bench/main.zig on a P-core: no case regresses against bench/baseline.json
-  # (~1 s). A deliberate change: zig build bench -- --save-baseline.
   echo '== microbenchmarks (zig build perf)'
   zig build perf
   if [ -n "${TERN_BIN:-}" ]; then mkdir -p rel && ln -sfn "$(realpath "$TERN_BIN")" rel/tern
   else echo '== release build'; zig build -p rel --release -Dstrip=true; fi
   echo '== gates (test/bench.clj)'
-  # Timings are the best of three runs. They run on a pty (script) with
-  # TERN_BENCH_TTY=1, so each key is drawn; the fake server stands in for
-  # rust-analyzer in the LSP typing gate.
   for i in 1 2 3; do
     PATH="$PWD/test/lsp/bin:$PATH" script -qec "stty cols 100 rows 30; TERN_BENCH_TTY=1 TERN_LEADER=/dev/null TERN_BENCH_OUT=/tmp/tern-check-bench-$i.edn rel/tern --eval '(load-file \"test/bench.clj\")'" /dev/null >/dev/null
   done
@@ -309,21 +255,16 @@ if [ -n "${TERN_BIN:-}" ]; then
 else
   echo '== tests'
   zig build test
-  # bench/main.zig: reads allocate no node pages (counts, not times).
   echo '== microbenchmarks allocate nothing (zig build check-allocations)'
   zig build check-allocations
   echo '== release build'
   zig build -p rel --release -Dstrip=true
-  # Guix's build: aarch64-linux-musl, only the files guix.scm selects,
-  # snabb copied in. T400: memchr exported by both repos broke only this.
   echo '== guix link (test/guix_link.sh)'
   test/guix_link.sh "$snabb_dir"
 fi
 
 run_malm_checks
 
-# Zig's bundled musl defines these names; a second strong one breaks the
-# link. snabb's lint, over Tern and the snabb runtime it embeds.
 echo '== no libc names exported (src, bench, snabb runtime)'
 libc_s=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/musl/libc.S
 snabb "$snabb_dir/test/libc_exports.bb" "$libc_s" src bench "$snabb_dir/runtime"
@@ -346,7 +287,6 @@ unset AGY_BRAIN_DIR AGY_SUMMARIES_DB
 echo '== pair owner (T607: neither the varv Inbox nor utkik closes or resizes a pane the other opened; no flapping)'
 snabb -cp src/clj test/pair_owner_test.clj 500
 
-# After the release build, so these test this checkout's varv module, not the last build's.
 echo '== varv keys (M-j and M-k page the views, from the composer and the list too, in normal and insert; Cmd+V in a transcript pastes into its composer; r in the Inbox marks the thread read; C-j and C-k between a transcript and its box)'
 TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/keys_test.clj")'
 echo '== ESC then a key in one read (T725: ESC c typed as M-c, M-c unbound, is ESC and c; a bound Alt key stays whole)'
@@ -440,8 +380,6 @@ snabb test/screen.clj filecolor rel/tern
 snabb -cp src/clj test/lscolors_test.clj 100
 
 echo '== Kaj pane: the wrap walk (goldens in test/kaj/golden), Ctrl+j and Ctrl+k move focus, not Enter, the file tree (SPC e, rename, delete to the Trash, open, Ctrl+h into it and Ctrl+l back to the file), and k and j typed fast, scrolled by the Kaj emulator (DECSTBM, SD/SU) to the right screen'
-# Tern in panes of throwaway headless Kaj daemons, as kajdrive scenarios (kaj's
-# drive/kajdrive.clj). Exit 2 means no kajdrive was found: skipped.
 status=0; snabb test/kaj_screen.clj rel/tern || status=$?
 if [ $status = 2 ]; then echo 'skip: no kajdrive (KAJDRIVE)'; elif [ $status != 0 ]; then exit $status; fi
 
@@ -471,8 +409,6 @@ PATH="$PWD/test/lsp/bin:$PATH" TERN_LEADER=/dev/null rel/tern --eval '(load-file
 echo '== neovim differential'
 n=300; seed=1
 if [ "${FULL:-}" = 1 ]; then n=2000; seed=7; fi
-# Neovim from test/nvim/manifest.scm when it is not on PATH; with neither,
-# diff.clj fails (exit 2) rather than leave an old summary to read.
 with_nvim=; if ! command -v nvim >/dev/null && command -v guix >/dev/null; then with_nvim='guix shell -m test/nvim/manifest.scm --'; fi
 TERN=rel/tern NVIM_DIFF_MIN=0.95 $with_nvim snabb test/nvim/diff.clj "$n" "$seed"
 

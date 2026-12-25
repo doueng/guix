@@ -1,7 +1,4 @@
 (ns tern.main
-  "The loop: read a key, look it up in the keymaps (which-key after a
-  pause on a prefix), else hand it to the Vim engine; run what the engine
-  asked for, timers, posted work and config reloads; draw."
   (:require [clojure.string :as str]
             [tern.api :as t]
             [tern.control :as control]
@@ -12,11 +9,6 @@
 (def which-key-ms 400)
 (def timeout-ms 600)
 
-;; The echo line forgets a message, as Vim and Emacs do (T455): on the next
-;; key, or after message-ms (an error: error-ms). An error outlasts keys
-;; typed in its first error-read-ms, so it can be read; :messages (SPC h e)
-;; keeps them all. A prompt (recording @q, a jump's char 1:) stays while
-;; its state lasts.
 (def message-ms 4000)
 (def error-ms 10000)
 (def error-read-ms 1500)
@@ -24,8 +16,6 @@
 (defonce shown (atom nil))
 
 (defn- note-message!
-  "The message the command line holds: {:gen :at :text :error :sticky}, a
-  new one logged."
   []
   (let [[gen text error sticky] (tern.core/message-state)]
     (when (not= gen (:gen @shown))
@@ -40,14 +30,12 @@
   (swap! shown assoc :text ""))
 
 (defn- expire-message!
-  "The message goes once it has been shown its time."
   []
   (let [{:keys [at error] :as s} (note-message!)]
     (when (and (expires? s) (>= (- (System/currentTimeMillis) at) (if error error-ms message-ms)))
       (clear-message! s))))
 
 (defn- mode-keys
-  "The keymaps to try for the current mode, most specific first."
   []
   (let [m (tern.core/mode)
         b (t/buffer)
@@ -58,8 +46,6 @@
                [:normal :motion])]
     (concat (map (fn [x] [:buffer-mode (:name b) x]) base)
             [[:buffer (:name b)]]
-            ;; q and the like for every *buffer*, as Emacs's special-mode:
-            ;; not while typing in one (*scratch*).
             (when (and (str/starts-with? (str (:name b)) "*") (not (#{:insert :replace} m))) [[:buffer "*"]])
             (map (fn [x] [:lang-mode (:lang b) x]) base)
             [[:lang (:lang b)]]
@@ -69,7 +55,6 @@
 (defn- km-get [k] (get @t/keymaps k))
 
 (defn lookup
-  "For the keys typed so far: {:exact target :prefix? bool}."
   [ks]
   (let [maps (keep km-get (mode-keys))
         n (count ks)]
@@ -84,7 +69,6 @@
             :else "+prefix")))
 
 (defn which-key
-  "The popup of what can follow the prefix ks."
   [ks]
   (let [maps (keep km-get (mode-keys))
         n (count ks)
@@ -118,8 +102,6 @@
   (doseq [k ks] (tern.core/feed k)))
 
 (defn handle-key
-  "One key typed: keymaps apply when the engine waits for a new command
-  (or in Insert mode); otherwise the key is the engine's."
   [k]
   (when @t/tip
     (reset! t/tip false)
@@ -147,7 +129,6 @@
                       (t/run-hook :after-command))))))))
 
 (defn- timeout-pending!
-  "A prefix waited long enough: an exact binding on it runs."
   []
   (let [ks @pending
         {:keys [exact]} (lookup ks)]
@@ -155,8 +136,6 @@
       (reset! pending [])
       (tern.core/popup! nil [] nil false)
       (run-target exact))))
-
-;; Requests from the engine: an ex command it does not know, LSP keys.
 
 (defn handle-request [r]
   (cond
@@ -190,7 +169,6 @@
         (try (f) (catch Throwable e (t/error-message (ex-message e))))))))
 
 (defn step!
-  "One turn of the loop."
   []
   (tern.core/redraw)
   (let [before (note-message!)
@@ -207,27 +185,22 @@
             (pair/after-key!))
         (handle-key k))
       (when (seq @pending)
-        ;; A pause on a prefix: which-key; a longer one runs an exact match.
         (if (:exact (lookup @pending))
           (timeout-pending!)
           (which-key @pending))))
     (when-let [r (tern.core/take-request)] (handle-request r))
-    ;; A key clears the message it found, unless that key set a new one
-    ;; (clear-message! keeps a newer one) or it is an error still being read.
     (when (and k (expires? before)
                (or (not (:error before)) (>= (- (System/currentTimeMillis) (:at before)) error-read-ms)))
       (clear-message! before))
     (run-posted!)
     (run-timers!)
     (expire-message!)
-    ;; Config: init.clj when saved, and requests from other Terns (tern.reload).
     (reload/check-reload!)
     (reload/check-requests! (seq @pending))))
 
 (declare run)
 
 (defn main
-  "From Zig: run, and print what killed it after the terminal is back."
   [files]
   (try (run files)
        (catch Throwable e
@@ -237,7 +210,6 @@
            (println (pr-str e))))))
 
 (defn run
-  "The editor, until :q."
   [files]
   (tern.core/enter-terminal!)
   (try
@@ -246,17 +218,12 @@
     (reload/start!)
     (control/start!)
     (reload/load-config!)
-    ;; tern --restore FILE: a restart in place (SPC q r) reopens its files.
-    ;; tern --resume FILE: the terminal brings this Tern back (OSC 7577).
     (case (first files)
       "--restore" (reload/restore! (second files))
       "--resume" (resume/resume! (second files))
       (doseq [f files] (tern.core/open! f)))
     (resume/start! (when (= "--resume" (first files)) (second files)))
     (t/run-hook :startup)
-    ;; What startup posted (TERN_VARV's view, T426) runs before the first
-    ;; frame, so that frame is already the view in its own style: no
-    ;; flash of the empty buffer's ~ rows, mode line and cursor line.
     (run-posted!)
     (loop []
       (try (step!)
@@ -265,8 +232,6 @@
              (reset! pending [])
              (t/error-message (str "error: " (or (ex-message e) e)))))
       (when-not (tern.core/quit?) (recur)))
-    ;; Only :q and its kin end the loop; a closed terminal kills Tern
-    ;; (SIGHUP), which leaves the record for the restart.
     (resume/quit!)
     (t/run-hook :quit)
     (finally (pair/stop!) (tern.core/leave-terminal!))))

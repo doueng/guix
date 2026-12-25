@@ -1,11 +1,3 @@
-; The file tree (tern.mod.tree) through its keys, in a real Tern:
-; SPC e opens it at the left edge on the project, following the file; l
-; opens a directory; RET on a file opens it beside the tree; cw renames,
-; dd deletes, dd and p move, o creates; :w shows the plan and y applies it
-; (n keeps the edits); a delete needs y, not RET; SPC m u undoes the save;
-; h shuts a directory; .gitignore'd and dot files show only after g.; a
-; tree with edits waiting refuses to shut a directory that would change them.
-;   TERN_LEADER=/dev/null XDG_DATA_HOME=$(mktemp -d) rel/tern --eval '(load-file "test/tree/tree_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.tree :as tree])
 (tern.default/init!)
 (def fails (atom []))
@@ -30,7 +22,6 @@
 (defn typed! [s] (tern.core/feed-keys s))
 (defn lines [] (mapv tern.core/line-text (range (tern.core/line-count))))
 (defn with-keys
-  "f with the popup's read-key answering ks."
   [ks f]
   (let [q (atom (t/parse-keys ks))]
     (with-redefs [tern.core/read-key (fn [_] (let [k (first @q)] (swap! q rest) k))]
@@ -68,11 +59,9 @@
 (keys! "C-l")
 (check "C-l: the file again, insert resumed" [(str root "/src/b.clj") :insert] [(t/buffer-path) (tern.core/mode)])
 (keys! "ESC C-h")
-;; In a prompt C-h still deletes, as DEL does (Vim's prompts; a terminal whose Backspace sends BS).
 (check "read-line*: C-h and DEL delete" "x" (with-keys "x y z C-h DEL RET" #(t/read-line* "> ")))
 (check "select: C-h deletes from the query" "beta" (with-keys "a l C-h C-h b RET" #(t/select "> " ["alpha" "beta"])))
 
-;; Rename, delete, move, create in one save.
 (goto! "    a.clj")
 (typed! "wcwalpha<Esc>")
 (goto! "  README.md")
@@ -104,7 +93,6 @@
 (check "SPC m u: all back" ["A" "B" "R" false false]
        [(slurp (f "src/a.clj")) (slurp (f "src/b.clj")) (slurp (f "README.md")) (.exists (f "src/notes")) (.exists (f "docs/b.clj"))])
 
-;; Refusals touch nothing.
 (goto! "    a.clj")
 (typed! "ccb.clj<Esc>")
 (write! "ESC")
@@ -112,7 +100,6 @@
 (typed! "u")
 (check "u undoes the line" false (:dirty (t/buffer)))
 
-;; With edits waiting, shutting src/ would drop them: refused.
 (goto! "    b.clj")
 (typed! "wcwbeta<Esc>")
 (goto! "  src/")
@@ -126,13 +113,11 @@
 (with-keys "y RET" #(keys! "g r"))
 (check "g r drops the edits after you agree" [false false] [(:dirty (t/buffer)) (boolean (some #{"    beta.clj"} (lines)))])
 
-;; Hidden: g. shows dot files and build/.
 (keys! "g .")
 (check "g. shows .gitignore and build/" [true true] [(boolean (some #{"  build/"} (lines))) (boolean (some #{"  .gitignore"} (lines)))])
 (keys! "g .")
 (check "g. again hides them" false (boolean (some #{"  build/"} (lines))))
 
-;; u after a fresh drawing has nothing to undo into.
 (typed! "u")
 (check "u after drawing: the tree stays" false (:dirty (t/buffer)))
 

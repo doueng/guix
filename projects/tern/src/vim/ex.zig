@@ -1,6 +1,3 @@
-//! Ex commands: ranges, :s, :g, :normal, :set, files, buffers and
-//! windows. A command the core does not know goes to config as a
-//! request (Editor.request), so modules add their own.
 const std = @import("std");
 const sys = @import("sys");
 const keys = @import("../keys.zig");
@@ -37,7 +34,6 @@ const P = struct {
     }
 };
 
-/// One address, as a line number from 0; null when there is none.
 fn address(v: *Vim, p: *P, cur_line: u64) !?u64 {
     const b = v.buf();
     const last = text.lastLine(b);
@@ -87,7 +83,6 @@ fn address(v: *Vim, p: *P, cur_line: u64) !?u64 {
         const m = (try v.searchFrom(v.ed.search[0..v.ed.search_len], from, delim == '?', 1)) orelse return error.PatternNotFound;
         base = @intCast(text.lineOf(b, m));
     }
-    // Offsets: +N -N + -.
     while (true) {
         p.skipWhite();
         const o = p.peek();
@@ -125,7 +120,6 @@ fn range(v: *Vim, p: *P) !Range {
 }
 
 const Cmd = struct { name: []const u8, min: usize };
-/// Commands and the shortest abbreviation Vim accepts.
 const cmds = [_]Cmd{
     .{ .name = "write", .min = 1 },      .{ .name = "quit", .min = 1 },      .{ .name = "wq", .min = 2 },      .{ .name = "xit", .min = 1 },
     .{ .name = "exit", .min = 3 },       .{ .name = "qall", .min = 2 },      .{ .name = "wall", .min = 2 },    .{ .name = "wqall", .min = 3 },
@@ -152,11 +146,9 @@ fn lookup(name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Runs one command line (several when separated by |).
 pub fn run(v: *Vim, line_: []const u8) anyerror!void {
     var line = std.mem.trimStart(u8, line_, " \t:");
     if (line.len == 0) return;
-    // A bar ends a command, except within :g, :normal and a pattern.
     if (!startsWithAny(line, &.{ "g/", "g!", "v/", "global", "norm", "s/" })) {
         if (std.mem.indexOf(u8, line, "|")) |bar| {
             if (bar > 0 and line[bar - 1] != '\\') {
@@ -192,7 +184,6 @@ fn runOne(v: *Vim, line: []const u8) !void {
     const r = try range(v, &p);
     p.skipWhite();
     const b = v.buf();
-    // A bare range: go to its last line.
     if (p.i >= line.len) {
         if (!r.given) return;
         v.pushJump();
@@ -203,16 +194,12 @@ fn runOne(v: *Vim, line: []const u8) !void {
     const name_start = p.i;
     if (std.ascii.isAlphabetic(p.peek())) {
         while (p.i < line.len and std.ascii.isAlphabetic(line[p.i])) p.i += 1;
-        // :s, :g and friends take a delimiter right after the name.
     } else {
         p.i += 1;
         if (p.i < line.len and line[p.i] == '&' and line[name_start] == '&') p.i += 1;
     }
     if (lisp.byName(std.mem.trim(u8, line[name_start..], " \t"))) |c| return lisp.run(v, c);
     var name = line[name_start..p.i];
-    // :s/x/y/ and :g/x/ parse as s and g. A name that goes on with - is a
-    // named command, such as :varv-router or :segel-reload, not :v
-    // with the delimiter a.
     const named = p.i < line.len and line[p.i] == '-';
     if (!named and name.len > 1 and (name[0] == 's' or name[0] == 'g' or name[0] == 'v') and lookup(name) == null) {
         p.i = name_start + 1;
@@ -225,7 +212,6 @@ fn runOne(v: *Vim, line: []const u8) !void {
     }
     const arg = p.rest();
     const full = lookup(name) orelse {
-        // Unknown: config's (Editor.request "ex <line>").
         var rq: std.ArrayList(u8) = .empty;
         defer rq.deinit(gpa);
         try rq.appendSlice(gpa, "ex ");
@@ -427,7 +413,6 @@ fn exRegion(v: *Vim, l1: u64, l2: u64) !void {
     v.ed.win().cursor = text.start(b, l1);
     const op = v.op;
     _ = op;
-    // Through the operator machinery, so registers behave as dd and yy.
     v.count = l2 - l1 + 1;
     const k: keys.Key = if (v.op == .delete) 'd' else 'y';
     v.op = .none;
@@ -441,8 +426,6 @@ fn save(v: *Vim, path: ?[]const u8) !void {
     var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
     const abs = if (path) |p| ed.absolute(&abs_buf, p) else null;
     if (abs == null and b.path == null) {
-        // A buffer with no file: config may save it, as a file tree applies
-        // its edits (tern.main's "write" request); else E32.
         if (ed.curSlot().scratch) return v.request("write");
         return error.NoFileName;
     }
@@ -492,7 +475,6 @@ fn reload(v: *Vim) !void {
     const nb = try Buffer.open(&ed.pool, path);
     s.buf = nb;
     b.deinit();
-    // The first line on disk may name another interpreter.
     s.sniff_edits = std.math.maxInt(u64);
     s.sniffAgain();
     ed.win().cursor = @min(ed.win().cursor, nb.len());
@@ -573,7 +555,6 @@ fn moveCopy(v: *Vim, l1: u64, l2: u64, dest: i64, mv: bool) !void {
     try t.append(gpa, '\n');
     const n = l2 - l1 + 1;
     const last = text.lastLine(b);
-    // Insert after dest (dest -1: before line 0).
     const insertAfter = struct {
         fn f(vv: *Vim, d: i64, txt: []const u8) !u64 {
             const bb = vv.buf();
@@ -602,7 +583,6 @@ fn moveCopy(v: *Vim, l1: u64, l2: u64, dest: i64, mv: bool) !void {
         v.ed.win().cursor = text.firstNonBlank(b, first + n - 1);
         return;
     }
-    // Delete first when the destination is below, so it moves up.
     const below = dest > @as(i64, @intCast(l2));
     if (below) {
         try deleteLines(b, l1, l2);
@@ -633,9 +613,6 @@ var last_sub_rep_len: usize = 0;
 var last_sub_flags: [8]u8 = undefined;
 var last_sub_flags_len: usize = 0;
 
-/// :s/pat/rep/flags with Vim's replacement syntax: & and \0 the match,
-/// \1 to \9 groups, \r and \n a line break, \u \l \U \L \E case, ~ the
-/// previous replacement. Flags g, i, I, n, e and & (c is not built).
 fn substitute(v: *Vim, r: Range, args: []const u8, keep_flags: bool) !void {
     const ed = v.ed;
     const b = v.buf();
@@ -674,7 +651,6 @@ fn substitute(v: *Vim, r: Range, args: []const u8, keep_flags: bool) !void {
         flags = std.mem.trim(u8, parts[2], " ");
         a = "";
     } else {
-        // :s with flags only repeats the last substitute.
         if (a.len > 0 and a[0] == '&') {
             flags = last_sub_flags[0..last_sub_flags_len];
             a = a[1..];
@@ -746,7 +722,6 @@ fn substitute(v: *Vim, r: Range, args: []const u8, keep_flags: bool) !void {
             if (!global_) break;
             from = if (m[1] > m[0]) m[1] else m[1] + 1;
             if (m[1] == m[0] and m[0] < t.len) {
-                // An empty match: keep the next character and go on.
                 const n = text.seqLen(t[m[0]]);
                 try out.appendSlice(gpa, t[m[0]..@min(t.len, m[0] + n)]);
                 copied = @min(t.len, m[0] + n);
@@ -776,8 +751,8 @@ fn substitute(v: *Vim, r: Range, args: []const u8, keep_flags: bool) !void {
 }
 
 fn expand(out: *std.ArrayList(u8), rep: []const u8, t: []const u8, re: *const search.Regex) !void {
-    var case_one: u8 = 0; // 'u' or 'l' for the next character
-    var case_all: u8 = 0; // 'U' or 'L' until \E
+    var case_one: u8 = 0;
+    var case_all: u8 = 0;
     var i: usize = 0;
     const put = struct {
         fn f(o: *std.ArrayList(u8), s: []const u8, one: *u8, all: u8) !void {
@@ -824,8 +799,6 @@ fn expand(out: *std.ArrayList(u8), rep: []const u8, t: []const u8, re: *const se
     }
 }
 
-/// :g/pat/cmd (and :g! and :v): marks the matching lines first, then runs
-/// cmd on each line still there, as Vim does.
 fn global(v: *Vim, r_: Range, args: []const u8, invert: bool) !void {
     const ed = v.ed;
     const b = v.buf();
@@ -871,8 +844,6 @@ fn global(v: *Vim, r_: Range, args: []const u8, invert: bool) !void {
 fn normal(v: *Vim, r: Range, arg: []const u8) !void {
     var ks: std.ArrayList(keys.Key) = .empty;
     defer ks.deinit(gpa);
-    // :normal takes keys literally; <Esc> notation is a tern addition for
-    // tests and scripts.
     try keys.parseVim(arg, &ks, gpa);
     const b = v.buf();
     var l = r.l1;
@@ -952,8 +923,6 @@ fn set(v: *Vim, arg: []const u8) !void {
     }
 }
 
-/// :setlocal: number, relativenumber, wrap, status, eob, glass, cursor and echo for this buffer only (name<
-/// returns it to the global value); other options are global, as :set.
 fn setlocal(v: *Vim, arg: []const u8) !void {
     const s = v.ed.curSlot();
     var it = std.mem.tokenizeScalar(u8, arg, ' ');
@@ -1083,7 +1052,6 @@ fn readCmd(v: *Vim, r: Range, arg: []const u8) !void {
     v.ed.win().cursor = text.firstNonBlank(b, r.l2 + 1);
 }
 
-/// Tab on the command line: a command name, or a path after a space.
 pub fn complete(v: *Vim) !void {
     const line = v.cmd.items;
     if (std.mem.lastIndexOfScalar(u8, line, ' ')) |sp| {

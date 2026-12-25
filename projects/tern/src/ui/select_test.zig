@@ -1,5 +1,3 @@
-//! Pointer selection in a native surface, through the InputRing Kaj writes
-//! and the frames Tern publishes (select.zig, sgtg2.zig).
 const std = @import("std");
 const linux = std.os.linux;
 const test_seed = @import("../core/test_seed.zig");
@@ -16,19 +14,16 @@ const cols = 90;
 const cw = 11;
 const ch = 23;
 
-/// Kaj's word on where the grid goes, in b's cells, on a surface of SIZE pixels.
 fn place(b: *Backend, pad: [2]u16, size: [2]u32) !void {
     try t.expect(b.input_ring.?.push(.{ .kind = @backingInt(proto.InputKind.resize), .x_px = @floatFromInt(pad[0]), .y_px = @floatFromInt(pad[1]), .dx_px = cw, .dy_px = ch, .width = size[0], .height = size[1] }));
     try t.expect(b.nextKey() == null);
 }
 
-/// What the frame was made from: each character once, where it starts.
 const Char = struct { col: u16, w: u16, bytes: []const u8, word: u32 };
 const Row = struct {
     chars: [cols]Char = undefined,
     n: usize = 0,
 
-    /// S from COL: a code point of no width joins the character before it.
     fn add(r: *Row, col: u16, s: []const u8, word: u32) u16 {
         var c = col;
         var it = (std.unicode.Utf8View.init(s) catch unreachable).iterator();
@@ -52,8 +47,6 @@ const Row = struct {
     }
 };
 
-/// The text of the characters that touch columns [from, to] of R, blanks
-/// between them, none at the end.
 fn rowText(r: *const Row, from: u16, to: u16, w: *std.Io.Writer) !void {
     var col = from;
     for (r.chars[0..r.n]) |c| {
@@ -79,11 +72,6 @@ fn send(b: *Backend, pad: [2]u16, kind: proto.InputKind, down: bool, clicks: u32
 }
 
 test "property: what the pointer is dragged over is highlighted and copied, in cells and in docs (T763)" {
-    // Oracle (model): the characters each row was built from, by column. A
-    // drag between two cells, whichever way and through whatever cells, copies
-    // the characters from one to the other; a double-click its word; a triple
-    // its row; a click alone, or a key typed after, nothing. The highlighted
-    // cells of the published frame are the ones the copied text stands on.
     const seed = test_seed.get(763);
     errdefer test_seed.report(seed);
     var prng = std.Random.DefaultPrng.init(seed);
@@ -110,7 +98,6 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
     for (0..test_seed.scale(1500)) |_| {
         for (grid[0..rows]) |*row| row.* = @splat(.{});
         model.* = @splat(.{});
-        // Half a cell and more, so a pointer read from the wrong corner lands a cell off.
         if (r.uintLessThan(u8, 4) == 0) {
             pad = .{ r.uintLessThan(u16, 3 * cw), r.uintLessThan(u16, 3 * ch) };
             try place(&b, pad, .{ 0, 0 });
@@ -122,7 +109,6 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
             const lines = try doc.genDoc(r, &d, t.allocator);
             const top = r.uintLessThan(u64, lines);
             doc.layout(&d, .{ .w = cols, .h = rows, .top = top }, out);
-            // In column order, as the row's text reads.
             std.mem.sort(doc.Text, out.texts[0..out.n_text], {}, struct {
                 fn lt(_: void, x: doc.Text, y: doc.Text) bool {
                     return x.col < y.col;
@@ -134,7 +120,6 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
             reach.doc += 1;
         } else {
             var id: u32 = 1;
-            // Swarm: how full the rows are, and whether words touch marks.
             const gap = r.uintLessThan(u16, 12);
             const mark = r.boolean();
             for (model) |*row| {
@@ -145,7 +130,6 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
                     id += 1;
                 }
             }
-            // The grid keeps one code point a cell, so a combining mark is not in it.
             for (model, grid[0..rows]) |*row, *cells| for (row.chars[0..row.n]) |*x| {
                 x.bytes = x.bytes[0..try std.unicode.utf8ByteSequenceLength(x.bytes[0])];
                 cells[x.col].cp = try std.unicode.utf8Decode(x.bytes);
@@ -162,17 +146,14 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
         try send(&b, pad, .pointer_button, true, clicks, a.col, a.row, r);
         if (drags) {
             for (0..r.uintAtMost(usize, 4)) |_| try send(&b, pad, .pointer_motion, true, 1, r.uintLessThan(u16, cols), r.uintLessThan(u16, rows), r);
-            // Off the first character, so there is a drag to speak of.
             try send(&b, pad, .pointer_motion, true, 1, if (a.col < cols / 2) cols - 1 else 0, a.row, r);
             try send(&b, pad, .pointer_motion, true, 1, z.col, z.row, r);
         }
         try send(&b, pad, .pointer_button, false, clicks, z.col, z.row, r);
-        // The button is up: motion is nothing to it.
         try send(&b, pad, .pointer_motion, true, 1, r.uintLessThan(u16, cols), r.uintLessThan(u16, rows), r);
         try t.expect(b.nextKey() == null);
         try t.expectEqual(@as(?Backend.Pointer, .selected), b.takePointer());
 
-        // The model's selection: whole characters, first to last.
         const backwards = drags and (z.row < a.row or (z.row == a.row and z.col < a.col));
         var lo = if (backwards) z else a;
         var hi = if (!drags) a else if (backwards) a else z;
@@ -182,11 +163,9 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
         }
         const first = model[lo.row].at(lo.col);
         const last = model[hi.row].at(hi.col);
-        // A word in a doc is not the generator's to know: skip that check.
         const known = clicks != 2 or (!as_doc and first != null and first.?.word != 0);
         if (clicks == 2 and known) {
             const row = &model[lo.row];
-            // Words that touch have a mark between them, so the id is the word.
             for (row.chars[0..row.n]) |x| if (x.word == first.?.word) {
                 lo.col = @min(lo.col, x.col);
                 hi.col = @max(hi.col, x.col + x.w - 1);
@@ -213,7 +192,6 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
             reach.unlit += 1;
         }
 
-        // Drawn again, the frame shows it.
         var pv = true;
         const view = [_]doc_sgtg2.View{.{ .d = &d, .x = 0, .y = 0, .w = cols, .h = rows }};
         const gen = b.slab.?.hdr.pub_gen;
@@ -231,7 +209,6 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
         reach.back += @intFromBool(backwards);
         reach.many_rows += @intFromBool(drags and hi.row > lo.row);
 
-        // Kaj's copy key asks for the copy, once, and a scroll lets go.
         try t.expect(b.input_ring.?.push(.{ .kind = @backingInt(proto.InputKind.key), .state = 1, .keysym = 0x1008FF57 }));
         try t.expect(b.nextKey() == null);
         try t.expectEqual(@as(?Backend.Pointer, .copy), b.takePointer());
@@ -245,10 +222,6 @@ test "property: what the pointer is dragged over is highlighted and copied, in c
 }
 
 test "property: a placed frame is the unplaced one moved in by the padding, and all of it stays on the surface (T889)" {
-    // Oracle (metamorphic): the same grid, doc and cursor published to a
-    // surface Kaj has not placed. The line round the focused window is the one
-    // thing that also grows: to the surface's edge, on the sides where it ends with the
-    // grid. A Kaj that does not say the size leaves as much after the grid as before.
     const seed = test_seed.get(889);
     errdefer test_seed.report(seed);
     var prng = std.Random.DefaultPrng.init(seed);
@@ -285,13 +258,10 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
         if (r.boolean()) @memcpy(grid[r.uintLessThan(usize, rows)][0..2], &[_]draw.Cell{ .{ .cp = '*' }, .{ .cp = ' ' } });
         if (r.boolean()) grid[r.uintLessThan(usize, rows)][r.uintLessThan(usize, cols)] = .{ .cp = draw.img_placeholder, .fg = 7, .img_row = 1 };
         const lines = try doc.genDoc(r, &d, t.allocator);
-        // Half are the Inbox's shape, one window over the whole surface.
         const whole = r.boolean();
-        // Most of the rest sit clear of the surface's top and left edges.
         const inner = !whole and r.uintLessThan(u8, 4) != 0;
         const x = if (whole or (!inner and r.boolean())) 0 else if (inner) r.intRangeAtMost(u16, 1, cols - doc.min_cols - 1) else r.uintLessThan(u16, cols - doc.min_cols);
         const y = if (whole or (!inner and r.boolean())) 0 else if (inner) r.intRangeAtMost(u16, 1, rows - 3) else r.uintLessThan(u16, rows - 2);
-        // A row under the window that its line takes in.
         const foot = if (whole) r.uintLessThan(u8, 3) != 0 else r.boolean();
         const view = [_]doc_sgtg2.View{.{
             .d = &d,
@@ -312,11 +282,9 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
         const was_size = size;
         if (move) {
             if (r.boolean()) pad = .{ r.uintAtMost(u16, 40), r.uintAtMost(u16, 40) };
-            // Kaj fits as many cells as it can, so less than one is left over each way.
             size = if (r.uintLessThan(u8, 3) == 0) .{ 0, 0 } else .{ 2 * @as(u32, pad[0]) + cols * cw + r.uintLessThan(u32, cw), 2 * @as(u32, pad[1]) + rows * ch + r.uintLessThan(u32, ch) };
             try place(&bs[1], pad, size);
         }
-        // Not a placement: the frame stays where it is.
         if (r.boolean()) {
             const wild = [_]f32{ std.math.nan(f32), std.math.inf(f32), -1, 1e30 };
             var at: [4]f32 = .{ 3, 3, cw, ch };
@@ -325,7 +293,6 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
             try t.expect(bs[1].nextKey() == null);
             reach.garbage += 1;
         }
-        // The winsize guess counts the padding as cells: Kaj's word stands over it.
         if (bs[1].pad != null) bs[1].syncMetrics(cw + 3, ch + 2);
         for (&bs, 0..) |*b, i| {
             b.prose_mode = prose;
@@ -344,7 +311,6 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
         try t.expectEqual(base.meta.cursor_y_px + dy, m.cursor_y_px);
         if (!std.meta.eql(was, pad) or !std.meta.eql(was_size, size)) {
             reach.resized_only += @intFromBool(std.meta.eql(was, pad));
-            // Rows the grid did not change move too.
             try t.expect(m.flags & proto.FLAG_FULL_DAMAGE != 0);
             reach.moved += 1;
         }
@@ -383,7 +349,6 @@ test "property: a placed frame is the unplaced one moved in by the padding, and 
                 want.w_px = x1 - want.x_px;
                 want.h_px = y1 - want.y_px;
                 if (v.x == 0 and v.y == 0 and v.x + v.w == cols and end == rows) {
-                    // As the Inbox's two panes are: one window, the whole surface.
                     try t.expectEqual([4]f32{ 0, 0, wide, high }, [4]f32{ b.x_px, b.y_px, b.x_px + b.w_px, b.y_px + b.h_px });
                     if (v.h < rows) reach.foot += 1;
                     if (size[0] != 0) reach.all_edges += 1;
@@ -427,7 +392,6 @@ test "select.Screen caches per pub_gen, clamps out-of-range span coords, and cle
     b0.publishGridSlice(grid, prev, &pv0, 0, rows, cols, 0, 0, 2, false, &.{});
     b1.publishGridSlice(grid, prev, &pv1, 0, rows, cols, 0, 0, 2, false, &.{});
 
-    // 1. Out-of-range / NaN / Inf span coordinates never panic.
     const slot = &b0.slab.?.slots[b0.slab.?.hdr.published_slot];
     const orig_spans = slot.meta.span_count;
     const orig_utf8 = slot.meta.utf8_len;
@@ -454,7 +418,6 @@ test "select.Screen caches per pub_gen, clamps out-of-range span coords, and cle
     slot.meta.span_count = orig_spans;
     slot.meta.utf8_len = orig_utf8;
 
-    // 2. Repeated pointer_motion events on the same pub_gen rebuild Screen only once.
     var prng = std.Random.DefaultPrng.init(42);
     const rnd = prng.random();
     const reads0 = sgtg2.screen_reads;
@@ -468,7 +431,6 @@ test "select.Screen caches per pub_gen, clamps out-of-range span coords, and cle
     try t.expectEqualStrings("hello", b0.selectedText(&buf).?);
     try t.expectEqual(reads0 + 1, sgtg2.screen_reads);
 
-    // 3. Starting a selection in peer b1 clears b0's selection immediately.
     try send(&b1, .{ 0, 0 }, .pointer_button, true, 2, 6, 0, rnd);
     try send(&b1, .{ 0, 0 }, .pointer_button, false, 2, 6, 0, rnd);
     try t.expect(b1.nextKey() == null);

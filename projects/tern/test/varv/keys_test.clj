@@ -1,12 +1,3 @@
-
-;; varv's views in Tern: M-j and M-k page the view down and up, as the Emacs
-;; composer's eng/varv-output-page-down and -up did, in normal and
-;; insert state. From the composer they page the view above it and leave the
-;; cursor in the composer; in a view or the Inbox's panes, that window.
-;; Cmd+V (a bracketed paste) in a transcript goes into its composer.
-;; C-j and C-k move between a transcript and its input box, in
-;; normal and insert; the box returns to insert as it was left.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/keys_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.varv :as varv])
 (tern.default/init!)
 (t/modules! :org)
@@ -20,7 +11,6 @@
 (defn top [name] (:top (win name)))
 (def body (str/join "\n" (for [i (range 400)] (str "line " i))))
 
-;; A transcript with the composer under it, as varv-router shows one.
 (varv/show! "*varv Router*" body "org")
 (varv/display! "*varv Router*")
 (swap! varv/transcripts assoc "*varv Router*" {:target :router})
@@ -48,7 +38,6 @@
   (check "M-k in normal pages it back" (= t0 (top "*varv Router*")) [t0 (top "*varv Router*")])
   (check "normal M-j/M-k keep the composer current" (varv/current? varv/compose-buf)))
 
-;; In the transcript itself.
 (tern.core/select-window! (:index (win "*varv Router*")))
 (let [t0 (top "*varv Router*")]
   (press "M-j")
@@ -58,7 +47,6 @@
   (check "M-k in the view pages it up" (= t0 (top "*varv Router*")) [t0 (top "*varv Router*")])
   (check "the view is unchanged" (= body (tern.core/text 0 (tern.core/buf-len)))))
 
-;; Cmd+V (a bracketed paste) in the transcript: into its composer, at the end.
 (tern.core/select-window! (:index (win varv/compose-buf)))
 (tern.core/scratch! varv/compose-buf "draft ")
 (tern.core/select-window! (:index (win "*varv Router*")))
@@ -73,10 +61,6 @@
 (check "Cmd+V in the composer, in insert, types at the cursor" (= "draft pasted text more" (tern.core/text 0 (tern.core/buf-len))) (tern.core/text 0 (tern.core/buf-len)))
 (press "<escape>")
 
-;; C-j and C-k move between a transcript and its input box, in normal and
-;; insert state, for the Router and for a Worker's steer box. A
-;; terminal sends Ctrl+j as LF, which Tern reads as C-j, not RET
-;; (test/screen.clj ctrlj and test/ctrlj_e2e.sh check that byte).
 (defn transcript-with-box [name target]
   (t/ex! "only")
   (varv/show! name body "org")
@@ -105,13 +89,10 @@
   (check (str name ": the box is in insert again, as it was left") (= :insert (tern.core/mode)) (tern.core/mode))
   (press "!")
   (check (str name ": typing goes on where it stopped") (= "hi!" (tern.core/text 0 (tern.core/buf-len))) (tern.core/text 0 (tern.core/buf-len)))
-  ;; No C-j in the box: at the bottom edge it would run keyleader nav on this desktop.
   (when (= :insert (tern.core/mode)) (press "<escape>"))
   (tern.core/scratch! varv/compose-buf "")
-  ;; The next part's "only" keeps the current window: the transcript's, not the 6-row box.
   (tern.core/select-window! (:index (win name))))
 
-;; The Inbox's thread pane, as its other buffers.
 (t/ex! "only")
 (varv/show! varv/thread-buf body "org")
 (varv/display! varv/thread-buf)
@@ -121,7 +102,6 @@
   (check "M-j in the Inbox's thread pane pages it down" (> (top varv/thread-buf) t0) [t0 (top varv/thread-buf)])
   (press "M-k")
   (check "M-k pages it up" (= t0 (top varv/thread-buf)) [t0 (top varv/thread-buf)]))
-;; From the thread list over it, M-j pages the thread and leaves the list current.
 (tern.core/split-above! 8)
 (varv/show! varv/list-buf "T1\nT2\nT3" "org")
 (check "the list is current" (varv/current? varv/list-buf))
@@ -131,7 +111,6 @@
   (check "the list stays current, on its row" (and (varv/current? varv/list-buf) (zero? (tern.core/cursor))))
   (press "M-k")
   (check "M-k in the list pages the thread back" (= t0 (top varv/thread-buf)) [t0 (top varv/thread-buf)]))
-;; Paged to the end, the last line is on the bottom row with the cursor on it.
 (tern.core/select-window! (:index (win varv/thread-buf)))
 (dotimes [_ 40] (press "M-j"))
 (let [{:keys [top line last h]} (win varv/thread-buf)]
@@ -139,8 +118,6 @@
 (t/run-command "varv-inbox-help")
 (check "g ? lists M-j" (re-find #"M-j +varv-page-down" (tern.core/text 0 (tern.core/buf-len))))
 
-;; r marks the selected thread read, through varv's read! (the :thread-read
-;; event), from the thread list and from the thread under it.
 (def reads (atom []))
 (def real-pane varv/pane)
 (try
@@ -167,7 +144,6 @@
 (t/run-command "varv-inbox-help")
 (check "g ? in the list shows r read" (re-find #"(?m)^r +varv-inbox-read +Mark the thread read" (tern.core/text 0 (tern.core/buf-len))))
 
-;; Other buffers keep their M-j: Org's metadown in an Org file.
 (spit "/tmp/tern-varv-keys.org" "* a\n* b\n")
 (tern.core/open! "/tmp/tern-varv-keys.org")
 (tern.core/set-cursor! 0)

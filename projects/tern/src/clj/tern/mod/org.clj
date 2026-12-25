@@ -1,13 +1,6 @@
 (ns tern.mod.org
-  "Org buffers: the everyday parts of Org mode, on Doom's and
-  evil-org's keys. The parser, its edits and folds are Zig
-  (src/syntax/org.zig, tern.core/org-line, org-edit, fold!); this module
-  reads lines, asks for one part changed, and writes the line back, so
-  every byte an edit does not name is kept."
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]))
-
-;; Lines of the current buffer.
 
 (defn- cur-line [] (first (tern.core/line-col)))
 (defn- cur-col [] (second (tern.core/line-col)))
@@ -19,7 +12,6 @@
 (defn- goto! [l col] (tern.core/set-cursor! (tern.core/pos l col)))
 
 (defn- replace-lines!
-  "Lines a..b (inclusive) become new-lines, one undo step."
   [a b new-lines]
   (let [from (tern.core/pos a 0)
         to (tern.core/pos b eol)]
@@ -31,8 +23,6 @@
   (when (not= s (line l)) (replace-lines! l l [s])))
 
 (defn- edit-line!
-  "Line l with one part changed (tern.core/org-edit); the cursor keeps
-  its place in the text after the change."
   [l op arg]
   (let [old (line l)
         new (tern.core/org-edit old op arg)
@@ -40,18 +30,13 @@
     (set-line! l new)
     (when (= l (cur-line)) (goto! l (max 0 (+ col (- (count new) (count old))))))))
 
-;; The outline.
-
 (defn- headings [] (tern.core/org-headings))
 
 (defn- heading-at
-  "The heading at or above line l: [line level], or nil."
   [l]
   (last (take-while #(<= (first %) l) (headings))))
 
 (defn- subtree-end
-  "The last line of the subtree of the heading [h lv]: before the next
-  heading of level lv or less, else the buffer's last line."
   [[h lv] hs]
   (if-let [[n] (first (filter (fn [[l v]] (and (> l h) (<= v lv))) hs))]
     (dec n)
@@ -66,20 +51,13 @@
 (defn- folded? [l] (some #(= l (first %)) (tern.core/folds)))
 
 (defn- show-cursor!
-  "After folding: a cursor on a hidden line goes to the line of the
-  outermost fold hiding it, as org moves point out of what it folds
-  (else drawing would reveal it again)."
   []
   (let [l (cur-line)]
     (when-let [h (first (sort (keep (fn [[f kind]] (when-let [[a z] (tern.core/fold-range f kind)] (when (<= a l z) f)))
                                     (tern.core/folds))))]
       (goto! h 0))))
 
-;; Folding: org-cycle and org-global-cycle (TAB, S-TAB), and evil's z keys.
-
 (defn hide-drawers!
-  "Folds the drawers (:PROPERTIES: ... :END:) in lines a..z, as
-  org-cycle-hide-drawers does on opening a file and after cycling."
   ([] (hide-drawers! 0 (dec (nlines))))
   ([a z]
    (doseq [l (range a (inc z))
@@ -93,7 +71,6 @@
 (defn- recalled [k] (let [{k' :k :keys [state edits]} @cycle-state] (when (and (= k k') (= edits (tern.core/edits))) state)))
 
 (defn cycle-heading!
-  "FOLDED, then CHILDREN, then SUBTREE, as org-cycle."
   [[h _ :as hd]]
   (let [hs (headings)
         e (subtree-end hd hs)
@@ -155,8 +132,6 @@
         :else (do (overview!) (remember! k :overview) (t/message "OVERVIEW"))))))
 
 (defn- fold-target
-  "The line and kind a z key acts on: the block or drawer here, else the
-  heading at or above the cursor."
   []
   (let [l (cur-line) p (parse l)]
     (cond (block-line? p) [l "block"]
@@ -171,8 +146,6 @@
     (when-not (tern.core/unfold! l) (tern.core/fold! l k) (goto! l 0))))
 (defcommand org-fold-open-all "zR: open every fold." [] (tern.core/unfold-all!))
 (defcommand org-fold-close-all "zM: show only the top headings." [] (overview!))
-
-;; Motion by heading (evil-org's gj gk gh gl, and ]h [h).
 
 (defn- jump-heading! [l] (when l (goto! l 0)))
 
@@ -205,10 +178,7 @@
 (defcommand org-previous-visible-heading "[h: the previous heading." []
   (let [l (cur-line)] (jump-heading! (ffirst (filter #(< (first %) l) (reverse (headings)))))))
 
-;; Structure: promote, demote, move (org-metaleft/right/up/down).
-
 (defn- set-levels!
-  "Each heading in lines a..b changes level by d (never below 1)."
   [a b d]
   (let [ls (mapv line (range a (inc b)))
         new (mapv (fn [s] (let [p (tern.core/org-line s)]
@@ -220,8 +190,6 @@
         (goto! l (max 0 (+ col (- (count (line l)) (count old)))))))))
 
 (defn- item-end
-  "The last line of the item at l with its children: lines indented
-  deeper, or blank, below it."
   [l]
   (let [ind (count (:lead (parse l)))
         n (nlines)]
@@ -288,8 +256,6 @@
   (when-let [hd (heading-at (cur-line))] (set-levels! (first hd) (subtree-end hd (headings)) 1)))
 
 (defn- swap-blocks!
-  "Lines a..m and m+1..z trade places; the cursor goes with the line it
-  was on, which is in the block starting at a."
   [a m z up?]
   (let [x (mapv line (range a (inc m)))
         y (mapv line (range (inc m) (inc z)))
@@ -361,8 +327,6 @@
       (set-line! l (subs s (count (re-find #"^\*+ *" s))))
       (let [[_ lv] (heading-at l)] (set-line! l (str (apply str (repeat (or lv 1) "*")) " " (str/triml s)))))))
 
-;; TODO keywords and checkboxes.
-
 (def keywords ["TODO" "PROJ" "LOOP" "STRT" "WAIT" "HOLD" "IDEA" "DONE" "KILL" "[ ]" "[-]" "[?]" "[X]" "OKAY" "YES" "NO"])
 
 (defn- heading-line [] (first (heading-at (cur-line))))
@@ -385,8 +349,6 @@
   (let [l (cur-line) p (parse l)]
     (when (= :item (:kind p))
       (edit-line! l "todo" (if (#{"[X]" "[x]"} (:todo p)) "[ ]" "[X]")))))
-
-;; Tags, planning, properties.
 
 (defcommand org-set-tags "SPC m q: set the heading's tags (a:b or :a:b:)." []
   (when-let [h (heading-line)]
@@ -443,8 +405,6 @@
                     end (insert-at! end entry)))
             (do (insert-at! after ":END:") (insert-at! after entry) (insert-at! after ":PROPERTIES:"))))))))
 
-;; Tables: TAB and S-TAB move by field and align, RET goes down a row.
-
 (defn- table-bounds [l]
   (let [in? #(and (< -1 % (nlines)) (table-line? (parse %)))]
     [(loop [a l] (if (in? (dec a)) (recur (dec a)) a))
@@ -453,7 +413,6 @@
 (defn- bar-positions [s] (keep-indexed (fn [i c] (when (= c \|) i)) s))
 
 (defn- table-col
-  "The field the cursor is in: 0 for the first."
   []
   (let [s (line (cur-line)) c (cur-col)]
     (max 0 (dec (count (filter #(<= % c) (bar-positions (subs s 0 (min (count s) (inc c))))))))))
@@ -464,7 +423,6 @@
       (goto! l (min (+ 2 (bars c)) (max 0 (dec (count s))))))))
 
 (defn align-table!
-  "Aligns the table at line l; one undo step, nothing when aligned."
   [l]
   (let [[a b] (table-bounds l)
         rows (mapv line (range a (inc b)))
@@ -535,11 +493,7 @@
 (defcommand org-insert-ret "RET in Insert: the next table row, else a newline." []
   (if (= :table (:kind (parse (cur-line)))) (t/run-command "org-table-next-row") (tern.core/feed (tern.core/parse-key "RET"))))
 
-;; Links: [[target][description]], [[target]], and bare URLs and paths.
-
 (defn link-at
-  "The link at column c of s: a bracket link's target, or a bare URL or
-  path; nil when there is none."
   [s c]
   (or (loop [from 0]
         (when-let [a (str/index-of s "[[" from)]
@@ -576,9 +530,6 @@
 (defn- async! [f] (future (try (f) (catch Throwable e (t/error-message (ex-message e))))))
 
 (defn follow!
-  "Opens target as org-open-at-point: a URL in the browser, a file in
-  Tern (at ::line, ::*heading or ::text), an id: by its :ID: property in
-  the project's Org files, *heading in this buffer."
   [target]
   (cond
     (re-find #"^(https?|mailto):" target) (do (async! #(t/sh (System/getenv "HOME") "xdg-open" target)) (t/message "Opening" target))
@@ -609,8 +560,6 @@
       (tern.core/insert! (tern.core/cursor) s)
       (tern.core/commit!))))
 
-;; RET: Doom's +org/dwim-at-point.
-
 (defcommand org-dwim-at-point "RET: follow a link, tick a checkbox, toggle DONE, or align a table." []
   (let [l (cur-line) p (parse l) s (line l)]
     (cond
@@ -621,8 +570,6 @@
       (= :heading (:kind p)) (cycle-heading! [l (:level p)])
       :else (tern.core/feed (tern.core/parse-key "RET")))))
 
-;; Export and preview: delegated.
-
 (defn- run-export! [label dir argv]
   (t/message (str "Exporting: " label "..."))
   (async! (fn []
@@ -632,9 +579,6 @@
                 (t/error-message (str label " failed: " (last (str/split-lines (str err out))))))))))
 
 (defn exporters
-  "What can export this file: make when a Makefile beside it names the
-  file (the CV's way), pandoc to HTML, PDF (typst) and Markdown, and Emacs
-  in batch for org's own HTML."
   [path]
   (let [f (java.io.File. path)
         dir (.getParent f)
@@ -661,8 +605,6 @@
     (do (t/ex! "w")
         (async! #(t/sh (System/getenv "HOME") (str (System/getenv "HOME") "/.local/bin/view") p)))
     (t/error-message "view needs a file")))
-
-;; Keys.
 
 (def normal-keys
   [["TAB" "org-cycle"] ["S-TAB" "org-global-cycle"] ["RET" "org-dwim-at-point"]
@@ -693,7 +635,6 @@
 (defonce ^:private visited (atom #{}))
 
 (defn on-visit!
-  "An Org file opens with its drawers folded, as org-startup does."
   [b]
   (when (and (= :org (:lang b)) (:path b) (not (contains? @visited (:handle b))))
     (swap! visited conj (:handle b))

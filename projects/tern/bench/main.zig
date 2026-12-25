@@ -1,15 +1,3 @@
-//! Tern's microbenchmarks: the piece table's hot operations, on a P-core,
-//! with counters (virke's bench harness; docs/zig-perf-tooling.html in
-//! ~/guix). test/bench.clj stays the whole-editor gates (start, keys to
-//! screen, memory).
-//!
-//!   zig build bench [-- --filter tree --long]
-//!   zig build perf                 the gate check.sh runs, vs bench/baseline.json
-//!   zig build check-allocations    reads that must take no node pages
-//!   zig build profile -- --filter count
-//!
-//! Allocations here are the node pool's: a page of 64 nodes taken from the
-//! system (piece.Pool, which never mallocs per edit).
 const std = @import("std");
 const bench = @import("bench");
 const piece = @import("piece");
@@ -21,7 +9,6 @@ fn poolProbe() bench.Probe {
     return .{ .allocs = chunks, .bytes = pool.reserved * @sizeOf(piece.Node) };
 }
 
-/// A text as an editor holds code: lines of 20 to 100 bytes.
 fn makeText(gpa: std.mem.Allocator, len: usize) ![]u8 {
     const out = try gpa.alloc(u8, len);
     var prng = std.Random.DefaultPrng.init(42);
@@ -53,7 +40,6 @@ const Doc = struct {
     typed: u64 = 0,
     buf: []u8,
     fn lineStart(d: *Doc) void {
-        // Lines spread over the text, as a scroll or a jump visits them.
         d.k = (d.k + 7919) % d.lines;
         bench.keep(d.t.lineStart(d.root, d.k));
     }
@@ -64,7 +50,6 @@ const Doc = struct {
     fn read(d: *Doc) void {
         bench.keep(d.t.read(d.root, 0, d.buf));
     }
-    /// Typing: insert a character after the last, the old version released.
     fn typeChar(d: *Doc) !void {
         const pos = d.t.length(d.root) / 2 + d.typed;
         d.typed += 1;
@@ -91,7 +76,6 @@ pub fn main(init: std.process.Init) !u8 {
     const text = try makeText(gpa, mb);
     defer gpa.free(text);
 
-    // Newline and UTF-16 counting, every piece's sums (T392's SIMD case).
     var count: Count = .{ .bytes = text };
     try h.run("piece/count-1mb", .{ .max_allocs = 0, .bytes = mb }, &count, Count.op);
 

@@ -1,36 +1,3 @@
-;; The Utkik inbox's keys in a real Tern, as a property over random runs of
-;; them, against a loopback stand-in for `utkik serve` (the one-line EDN
-;; protocol, the external transport seam). Promises, each checked at its step:
-;;   - g? then q gives back the windows, buffers and cursor there were, also
-;;     when the inbox reloads while the help shows
-;;   - while the composer is typed in, a push from utkik changes neither the
-;;     current window, the mode, the text nor the cursor, nor does a goto; what
-;;     it brought shows once the composer closes
-;;   - 1-9 only ever ask utkik to pick on a choice or draft card with options
-;;   - in gv, moving and folding keys stay in the outline
-;;   - gv reads the inbox again only to get whole threads for the outline
-;;   - the split view's thread, and in gv each thread that decides or works,
-;;     shows the details of its open cards as utkik has them now and the
-;;     evidence of its approvals, though a :sections row has neither
-;;   - q closes the views and the Kaj pane they opened (never another view's)
-;;     and stops listening, and a read then under way brings nothing back;
-;;     started as `utkik inbox` (TERN_UTKIK), q quits Tern
-;;   - T shows an agy thread's transcript in the thread's place, with all of
-;;     it that agy has written, stays at its end as it grows and through a
-;;     push, and q gives the view back as it was
-;;   - C asks utkik to fork an agy thread, and only that; a utkik that cannot
-;;     says so and leaves the inbox as it was
-;;   - C-c C-a puts files on what an agy thread is sent, only files that
-;;     exist, by absolute path; what is sent names them in its text too
-;;   - F also shows the agy conversations whose text holds the word, those
-;;     utkik does not have included; f brings the inbox back, and with no
-;;     index the search still finds utkik's own
-;;   - TERN_UTKIK_PANES is read from the environment Tern runs in, not the one
-;;     its heap image was built in, and (panes! ...) wins over it
-;; Run it once in each environment (check.sh does); it makes its own data dir:
-;;   d=$(mktemp -d); UTKIK_DATA_DIR=$d AGY_BRAIN_DIR=$d/brain AGY_SUMMARIES_DB=$d/summaries.db TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/utkik/keys_prop.clj")'
-;;   the same with TERN_UTKIK=inbox TERN_UTKIK_PANES=0
-;; PROP_SEED replays a failure; TERN_PBT_SCALE multiplies the trials.
 (require '[clojure.edn :as edn] '[clojure.java.io :as io] '[clojure.string :as str]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop]
          '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.utkik :as u] '[tern.pair :as pair] '[tern.utkik.client :as client])
@@ -46,17 +13,12 @@
 (def env-panes (System/getenv "TERN_UTKIK_PANES"))
 (def standalone (not (str/blank? (System/getenv "TERN_UTKIK"))))
 
-;;; The stand-in: answers from @threads and logs each request. As in utkik,
-;;; a :sections row lacks each card's :details and :evidence unless asked :full.
-
 (def threads (atom []))
 (def requests (atom []))
 
-(def can-fork "Whether this utkik knows :fork-thread!." (atom true))
+(def can-fork (atom true))
 
 (def late
-  "nil, or {:taken :go}, promises: the next :thread read takes its answer now
-  and sends it once :go is delivered."
   (atom nil))
 
 (defn row [t]
@@ -89,13 +51,10 @@
             (.flush out))))
       (recur))))
 
-;;; Driving Tern: its keys, and its main loop's posted work.
-
 (def posted (java.util.concurrent.LinkedBlockingQueue.))
 (add-watch t/inbox ::posted (fn [_ _ _ q] (when (seq q) (.offer posted true))))
 
 (defn work!
-  "Runs what is posted until PRED holds; false when nothing comes for 5 s."
   [pred]
   (loop []
     (let [q @t/inbox]
@@ -109,18 +68,14 @@
 (defn asked [command] (count (filter #(= command (first %)) @requests)))
 
 (defn idle?
-  "Whether every request Tern sent was answered and drawn."
   []
   (and (= :idle @@#'u/refreshing) (not (:running @@#'u/loader)) (nil? (:wanted @@#'u/loader))))
 
 (defn settle!
-  "Until Tern is idle; with COMMAND, until it has also asked that since the
-  first N requests and read the inbox after, as every owner action does."
   ([] (work! idle?))
   ([command n]
    (work! #(and (some #{:sections} (drop-while (complement #{command}) (map first (drop n @requests)))) (idle?)))))
 (defn press!
-  "Types S, with the hook Tern runs after a command, under its deadline."
   [s]
   (doseq [k (t/parse-keys s)] (tern.main/handle-key k))
   (t/run-hook :after-command))
@@ -128,8 +83,6 @@
 (defn text-of [name] (when-let [w (u/window-of name)] (u/in-window w #(tern.core/text 0 (tern.core/buf-len)))))
 
 (defn screen
-  "What the person sees and where they are: each window's buffer, the current
-  one and its cursor's line."
   []
   (let [name-of (into {} (map (juxt :handle :name)) (tern.core/buffers))]
     {:windows (mapv (comp name-of :buffer) (sort-by :index (tern.core/windows)))
@@ -139,13 +92,10 @@
 (defn typing [] {:screen (screen) :mode (tern.core/mode) :cursor (tern.core/cursor) :text (tern.core/text 0 (tern.core/buf-len))})
 
 (defn push!
-  "utkik's threads are TS now, and it pushes that."
   [ts]
   (reset! threads ts)
   (u/refresh!)
   (settle!))
-
-;;; Runs.
 
 (def gen-card
   (gen/let [kind (gen/elements [:approval :choice :draft :triage]) n (gen/choose 0 3)
@@ -156,8 +106,6 @@
 
 (def gen-threads
   (gen/let [n (gen/choose 1 6)
-            ;; Half the threads open with an approval above a card to pick on;
-            ;; in one inbox of six no thread has a card to pick on.
             cards (gen/frequency [[5 (gen/vector (gen/one-of [(gen/vector gen-card 0 3)
                                                               (gen/return [{:kind :approval :state :open :text "Q" :options []}
                                                                            {:kind :choice :state :open :text "Q" :options ["a" "b"]}])]) n)]
@@ -168,7 +116,6 @@
             mark gen-mark]
     (vec (for [i (range n)]
            {:id (str (name (sources i)) ":T" i) :external-id (str "T" i) :handle (str "T" i) :source (sources i) :status :working :unread false
-            ;; One live thread at least, so the list always has a row.
             :bucket (if (zero? i) :active (buckets i))
             :title (str word " " i) :messages [] :updated-at "2026-12-21T12:00:00Z"
             :cards (vec (map-indexed (fn [j c]
@@ -191,13 +138,11 @@
                (gen/tuple (gen/return :late) gen-threads)
                (gen/tuple (gen/return :push) gen-threads)]))
 
-;; Half the runs start with n, which in the outline is pressed before there is a list.
 (def gen-steps
   (gen/let [n? gen/boolean steps (gen/vector gen-step 1 12)]
     (cond->> steps n? (into [[:key "n"]]))))
 
 (defn crowd
-  "N quiet threads: with four thousand a redraw outlasts a hook's deadline."
   [n]
   (for [i (range n)]
     {:id (str "varv:Q" i) :external-id (str "Q" i) :handle (str "Q" i) :source :varv :status :working :unread false :bucket :quiet
@@ -209,8 +154,6 @@
 (defn open [t] (filter #(= :open (:state %)) (:cards t)))
 
 (defn details-broke
-  "nil when the view shows the card details and evidence it should, else what
-  it shows and what it should."
   []
   (let [outline? (= :outline (:view @u/inbox))
         shows (if outline?
@@ -224,18 +167,14 @@
         approval? (some #(= :approval (:kind %)) (mapcat open shows))]
     (saw! :approval-in-split (and approval? (not outline?)))
     (saw! :approval-in-outline (and approval? outline?))
-    ;; The outline also shows quiet threads that are waiting or selected.
     (when-not (if outline? (and (every? got want) (every? live got)) (= want got)) [:details outline? {:want want :got got}])))
 
 (defn pickable [t] (set (for [c (open t) :when (and (#{:choice :draft} (:kind c)) (seq (:options c)))] (:short-id c))))
-
-;;; agy's files, in the directories the environment names.
 
 (def brain (System/getenv "AGY_BRAIN_DIR"))
 (def summaries (System/getenv "AGY_SUMMARIES_DB"))
 
 (defn write-steps!
-  "Appends [mark input?] ENTRIES to EXTERNAL-ID's transcript, as agy does."
   [external-id entries]
   (let [f (io/file brain external-id ".system_generated/logs/transcript.jsonl")]
     (io/make-parents f)
@@ -247,8 +186,6 @@
           :append true)))
 
 (defn index!
-  "An index where conversation T0 and one utkik does not have hold the word
-  walrus; when utkik has no agy T0, only agy has that one too."
   []
   (io/delete-file summaries true)
   (t/sh "/" "sqlite3" "-init" "/dev/null" summaries
@@ -258,7 +195,6 @@
              "insert into conversations_fts values ('T0', '', 'a walrus'), ('elsewhere', '', 'walruses');")))
 
 (defn typing-at-prompts!
-  "Runs F with LINES typed at the prompts it opens, one each."
   [lines f]
   (let [ks (atom (mapcat #(concat (map str %) ["RET"]) lines))]
     ;; test-hygiene: ok, a prompt reads the terminal itself, and this Tern has none
@@ -268,10 +204,8 @@
 (defn said [] (second (tern.core/message-state)))
 
 (defn step!
-  "Runs one step; nil when its promise held, else what broke."
   [[op a b c goto crowded]]
   (case op
-    ;; Drawn first: any redraw puts the list's cursor on the selected thread.
     :help (let [before (do (u/redraw!) (screen))]
             (press! "g ?")
             (let [help? (u/current? u/help-buf) wraps (:wrap (t/buffer))
@@ -288,7 +222,6 @@
                (tern.core/feed-keys b)
                (let [before (typing)
                      command (if (= :answer (:kind (:composing @u/inbox))) :answer! (if (= "C-n" c) :note! :answer!))]
-                 ;; `utkik goto` from another program lays the views out anew.
                  (when goto (u/goto! (:id (first a))))
                  (push! (into a (crowd crowded)))
                  (let [after (typing)
@@ -297,7 +230,6 @@
                    (press! c)
                    (cond (= "C-c C-k" c) nil
                          (seq b) (settle! command n)
-                         ;; C-n sends no empty text; the box stays for more.
                          (= "C-n" c) (press! "C-c C-k"))
                    (settle!)
                    (saw! :typed-under-push (seq b))
@@ -347,7 +279,6 @@
                 here? (u/current? u/transcript-buf)]
             (write-steps! (:external-id th) b)
             (u/tail-transcript!)
-            ;; The same threads, so q can be held to the very same screen.
             (when c (push! (mapv #(assoc %1 :status (if (= :working (:status %1)) :done :working)) @threads)))
             (let [text (str (text-of u/transcript-buf))
                   at-end? (= (first (tern.core/line-col)) (dec (tern.core/line-count)))]
@@ -414,7 +345,6 @@
                 (not= (= :no-index a) (str/includes? (str told) "cannot be read")) [:search-said a told]
                 (or (:query @u/inbox) (:filter @u/inbox)) [:search-stays (screen) (select-keys @u/inbox [:query :filter])]
                 (not= (set (map :id @threads)) (set (map :id (tern.utkik.view/rows (u/shown-data))))) [:inbox-lost])))
-    ;; The selected thread's read is answered from before a push and comes after it.
     :late (when (= :split (:view @u/inbox))
             (let [{:keys [taken go] :as l} {:taken (promise) :go (promise)}]
               (reset! late l)
@@ -432,8 +362,6 @@
 (def views [u/list-buf u/thread-buf u/outline-buf u/compose-buf u/help-buf u/transcript-buf])
 
 (defn quit-broke
-  "q in the inbox of an editing Tern, with a read under way when READING and
-  a Kaj pane that view OWNER opened (nil: none): nil, or what it left behind."
   [reading owner]
   (when reading (u/refresh!))
   (reset! pair/state (when owner {:owner owner :rows 11 :focused 0 :backend :kaj}))

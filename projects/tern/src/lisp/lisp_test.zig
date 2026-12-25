@@ -1,5 +1,3 @@
-//! Lisp buffers end to end: keys typed into a .clj buffer, with
-//! parinfer and the structural commands on.
 const std = @import("std");
 const headless = @import("../headless.zig");
 const Editor = @import("../editor.zig").Editor;
@@ -24,18 +22,13 @@ fn check(contents: []const u8, ks: []const u8, want: []const u8) !void {
 
 test "parinfer closes what you type" {
     try check("", "i(defn f [x<Esc>", "{\"lines\":[\"(defn f [x])\"],\"line\":1,\"col\":9,\"mode\":\"normal\"}");
-    // Indenting a line pulls it into the form above.
     try check("(let [a 1])\nb\n", "jI  <Esc>", "{\"lines\":[\"(let [a 1]\",\"  b)\"],\"line\":2,\"col\":1,\"mode\":\"normal\"}");
-    // dd of a line keeps the parens balanced.
     try check("(defn f []\n  (g x)\n  (h y))\n", "Gdd", "{\"lines\":[\"(defn f []\",\"  (g x))\"],\"line\":2,\"col\":2,\"mode\":\"normal\"}");
 }
 
 test "a new line takes the indent its parens give it" {
-    // o after a closed top-level form opens a sibling at column 0, not inside it.
     try check("(defn add [a b]\n  (+ a b))\n", "jo(defn sq [x]<Esc>", "{\"lines\":[\"(defn add [a b]\",\"  (+ a b))\",\"(defn sq [x])\"],\"line\":3,\"col\":11,\"mode\":\"normal\"}");
-    // Enter inside a defn indents its body by two.
     try check("", "i(defn f [x]<CR>x<Esc>", "{\"lines\":[\"(defn f [x]\",\"  x)\"],\"line\":2,\"col\":2,\"mode\":\"normal\"}");
-    // o on a line inside a let opens one more binding-level line under its body.
     try check("(let [a 1]\n  a)\n", "o(inc a)<Esc>", "{\"lines\":[\"(let [a 1]\",\"  (inc a)\",\"  a)\"],\"line\":2,\"col\":8,\"mode\":\"normal\"}");
 }
 

@@ -1,7 +1,4 @@
 (ns utkik-view-test
-  "tern.utkik.view and tern.utkik.client, property tests; plain snabb runs
-  them: snabb -cp src/clj test/utkik/view_test.clj (PROP_SEED replays,
-  TERN_PBT_SCALE multiplies the trials)."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -25,11 +22,6 @@
         (str "seed=" (:seed r) " shrunk=" (pr-str (get-in r [:shrunk :smallest]))
              " replay: PROP_SEED=" (:seed r) " snabb -cp src/clj test/utkik/view_test.clj"))
     r))
-
-;; Generators: utkik serve's :sections read, swarm style. Each case draws
-;; its own mix of sources (some longer than the five-letter tag), buckets,
-;; card kinds and states, so a case can be all-agy, all-archived, card-free
-;; or full of triage.
 
 (def now-ms 1800000000000)
 
@@ -61,7 +53,6 @@
       (= kind :triage) (assoc :why text :severity :low))))
 
 (def gen-policy
-  "One case's mix: which sources, buckets and card kinds exist at all."
   (gen/let [sources (gen/not-empty (gen/set gen-source))
             buckets (gen/not-empty (gen/set gen-bucket))
             kinds (gen/not-empty (gen/set (gen/elements [:choice :approval :triage :draft])))
@@ -89,7 +80,6 @@
                                (cond-> {} owner (assoc :owner owner) model (assoc :model model) effort (assoc :effort effort)
                                        mode (assoc :mode mode) usage (assoc :usage usage)))])
             cwd (gen/one-of [(gen/return nil) (gen/elements ["/w/a" "/w/b"]) (gen/fmap #(str "/w/" %) gen-word) gen-word])
-            ;; obs names a thread kind:project, longer than the list's field.
             obs (gen/one-of [(gen/return nil) (gen/elements ["recurring:varv-super" "crash:utkik"])])
             project (gen/one-of [(gen/return nil) gen-word])]
     (cond-> {:id (str (name source) ":h" i) :handle (str (or obs (str/upper-case (subs (name source) 0 1))) i) :project project
@@ -105,8 +95,6 @@
             n (gen/choose 0 12)
             threads (apply gen/tuple (map #(gen-thread policy %) (range n)))
             cuts (gen/vector (gen/choose 0 12) 0 3)]
-    ;; utkik's sections, with threads put in arbitrary sections: the view
-    ;; groups by each thread's own bucket.
     (let [ts (vec threads)
           bounds (sort (distinct (concat [0 (count ts)] (map #(min % (count ts)) cuts))))]
       {:badge 0
@@ -117,7 +105,6 @@
 (defn- all-threads [data] (mapcat :threads (:sections data)))
 
 (def reach
-  "How often each rare case came up across the runs, for the reach claims."
   (atom {}))
 
 (defn- saw! [k hit] (when hit (swap! reach update k (fnil inc 0))) true)
@@ -125,12 +112,7 @@
 (defn- reached? [ks]
   (doseq [k ks] (is (pos? (get @reach k 0)) (str "reach claim missed: " k " in " (pr-str @reach)))))
 
-;; The list.
-
 (deftest list-shows-each-thread-once-in-group-order
-  ;; Promise: the list shows every thread exactly once (archived ones only
-  ;; when expanded), in needs-decision, active, snoozed, quiet, archived
-  ;; order, each row exactly WIDTH columns wide; a blank line parts groups.
   (holds? 150
           (prop/for-all [data gen-data width (gen/choose 60 140) show gen/boolean]
             (let [{:keys [lines ids]} (v/list-lines data width now-ms show)
@@ -145,7 +127,6 @@
                    (= shown (v/shown-ids data show))
                    (apply <= 0 (map v/group-order groups))
                    (every? (fn [[l id]] (or (not (string? id)) (= width (count l)))) (map vector lines ids))
-                   ;; a group change among live rows has a blank line before it
                    (every? (fn [[[_ a] [l b]]]
                              (or (not (string? a)) (not (string? b))
                                  (= (v/group (:bucket (by-id a))) (v/group (:bucket (by-id b))))))
@@ -154,8 +135,6 @@
           20261219))
 
 (deftest row-carries-the-thread's-marks
-  ;; Promise: a row shows the unseen dot, the status glyph, the source tag,
-  ;; the handle and the open card counts.
   (holds? 150
           (prop/for-all [data gen-data]
             (every? (fn [t]
@@ -173,9 +152,6 @@
           7))
 
 (deftest filter-partitions-the-threads
-  ;; Promise: the source filter only ever hides threads; the four filter
-  ;; positions cover every varv, agy and local thread, and f comes back to
-  ;; all after a full cycle.
   (holds? 120
           (prop/for-all [data gen-data]
             (let [ids (fn [d] (set (map :id (all-threads d))))
@@ -190,9 +166,6 @@
           11))
 
 (deftest long-handles-stay-distinguishable
-  ;; Promise: two obs threads never look the same in the list, however
-  ;; narrow its pane: the handle keeps what kind of trouble it is and where.
-  ;; The vocabulary is fixed: obs's kinds and this repo's projects.
   (holds? 150
           (prop/for-all [hs (gen/set (gen/fmap (fn [[k p]] (str k ":" p))
                                                (gen/tuple (gen/elements ["recurring" "crash" "oom" "failed-unit"])
@@ -208,10 +181,6 @@
   (reached? [:handle-cut]))
 
 (deftest search-keeps-exactly-the-matches
-  ;; Promise: searching for part of a thread's handle, title or project
-  ;; shows that thread in any case; everything shown matches; typing more
-  ;; never brings a thread back; an empty search shows all. Oracle: the text
-  ;; is cut from a thread that must then be found.
   (holds? 200
           (prop/for-all [data gen-data which gen/nat field (gen/elements [:handle :title :project])
                          from gen/nat len (gen/choose 1 6) upper gen/boolean other gen-text]
@@ -234,12 +203,7 @@
           14)
   (reached? [[:searched :handle] [:searched :title] [:searched :project] :search-hides]))
 
-;; Cards.
-
 (deftest picking-means-a-card-with-options
-  ;; Promise: 1-9 and . go to a card utkik lets you pick on (a choice or
-  ;; draft with options): the one under the cursor, else the thread's
-  ;; first. An approval above it does not take the key.
   (holds? 200
           (prop/for-all [data gen-data at gen/nat]
             (every? (fn [t]
@@ -258,8 +222,6 @@
   (reached? [:approval-first :no-options-first :pick-under-cursor]))
 
 (deftest due-is-a-date-or-absent
-  ;; Promise: a triage card says when it is due only when it knows: cards
-  ;; stored with the old boolean :due show no due, or their :due-at's day.
   (holds? 150
           (prop/for-all [due (gen/elements [::none nil true true false "" "  " "tomorrow" "2027-01-02"])
                          day (gen/one-of [(gen/return nil) (gen/choose 0 20000)])
@@ -275,13 +237,9 @@
           16)
   (reached? [:legacy-due :legacy-due-dated]))
 
-;; The outline of a large inbox.
-
 (def groups-order [:needs-decision :active :snoozed :quiet :archived])
 
 (def gen-crowd
-  "An inbox of up to 1000 bare threads: a share of buckets, unread and
-  on-you threads per case, sizes around the outline's page and large."
   (gen/let [n (gen/frequency [[2 (gen/elements [0 1 (dec v/outline-page) v/outline-page (inc v/outline-page)])]
                               [1 (gen/choose 0 400)] [3 (gen/return 1000)]])
             buckets (gen/one-of [(gen/return groups-order) (gen/vector (gen/elements groups-order) 1 5)])
@@ -296,7 +254,6 @@
                                   :status (if (zero? (mod (quot k 5) on-you-in)) :on-you :quiet)}))}]}))
 
 (defn- outline-shows
-  "The outline's thread ids and {group threads-left-out}, read back from its lines."
   [groups limits]
   (let [lines (v/outline-lines groups {:now now-ms :cols 80 :limits limits})
         ki (v/key-index (mapcat :threads groups))
@@ -308,10 +265,6 @@
      :headings (count tops)}))
 
 (deftest outline-stays-small-and-hides-nothing-silently
-  ;; Promise: gv lays out at most a page of threads per group, however many
-  ;; there are; what may need you comes first, each group says how many it
-  ;; leaves out, the selected thread always shows, and RET on that heading
-  ;; reaches every thread a page at a time, then folds them away again.
   (holds? 25
           (prop/for-all [data gen-crowd pick (gen/choose 0 999)]
             (let [ts (all-threads data)
@@ -346,8 +299,6 @@
   (reached? [:thousand :page-overflows :quiet-hidden :pin-past-page]))
 
 (deftest rest-headings-collapse-again
-  ;; Promise: RET on a rest heading with nothing left to show puts the
-  ;; group back as it was first.
   (holds? 25
           (prop/for-all [data gen-crowd g (gen/elements [:decide :active :snoozed :quiet :archived])]
             (let [look #(outline-shows (v/outline-groups data {:limits %}) %)
@@ -362,26 +313,18 @@
           18)
   (reached? [:opened]))
 
-;; A thread's outline, read back.
-
-(def all-limits "Every group whole." (zipmap [:decide :active :snoozed :quiet :archived] (repeat 100000)))
+(def all-limits (zipmap [:decide :active :snoozed :quiet :archived] (repeat 100000)))
 
 (defn- whole-outline
-  "[threads lines]: every thread of DATA in the outline's order, and the outline."
   [data cols]
   (let [groups (v/outline-groups data {:limits all-limits})]
     [(mapcat :threads groups) (v/outline-lines groups {:now now-ms :cols cols})]))
 
 (defn- card-lines-of
-  "[short-id kind first-line end] of each open card, by reading the outline."
   [lines]
   (for [h (v/outline lines) :when (:card h)] [(first (:card h)) (second (:card h)) (:line h) (:end h)]))
 
 (deftest outline-reads-back-the-thread
-  ;; Promise: every line of a thread's outline leads back to that thread,
-  ;; each line under a card leads to that card, its options number 1..N with
-  ;; the recommended and picked marks on the right ones, and the outline
-  ;; shows exactly the live cards. Round trip: data -> lines -> outline.
   (holds? 150
           (prop/for-all [data gen-data cols (gen/choose 40 100)]
             (let [[ts lines] (whole-outline data cols)
@@ -394,7 +337,6 @@
               (saw! :hidden-card (some #(#{:resolved :dismissed} (:state %)) (mapcat :cards ts)))
               (and (= (set (map :id (all-threads data))) (set (map :id ts)))
                    (= (count lines) (count thread-of-line))
-                   ;; distinct threads keep distinct keys, so headings lead back
                    (= (count ts) (count ki))
                    (every? (fn [i] (= (thread-of-line i) (ki (v/thread-at lines i)))) (range (count lines)))
                    (every? (fn [t]
@@ -423,9 +365,6 @@
   (reached? [:long-source :picked-is-recommended :every-card-kind :hidden-card]))
 
 (deftest folds-hide-whole-subtrees
-  ;; Promise: folding hides exactly the subtrees of the folded headings and
-  ;; nothing else; no fold is the identity; every visible line maps to its
-  ;; source line in order.
   (holds? 120
           (prop/for-all [data gen-data split gen/boolean pick (gen/vector gen/boolean 0 40)]
             (let [[_ lines] (whole-outline data 72)
@@ -442,8 +381,6 @@
                    (every? #(str/ends-with? % "/Details") (v/default-folds lines true)))))
           5))
 
-;; RET's plan for a jump (a pure data table of utkik's :jump kinds).
-
 (deftest jump-plans
   (let [tabs [{:id 7 :title "agy af1f477c"} {:id 9 :title "zsh"}]
         no-agy [{:id 1 :title "skal"} {:id 2 :title "utkik"}]
@@ -451,15 +388,11 @@
     (is (= [:varv "T5"] (v/jump-action {:kind :varv-thread :thread "T5"} {:varv? true})))
     (is (= :message (first (v/jump-action {:kind :varv-thread :thread "T5"} {:varv? false}))))
     (is (= [:kaj-agy 1 7 "af1f477c-71e2"] (v/jump-action {:kind :agy :conversation "af1f477c-71e2"} {:tabs tabs})))
-    ;; Any existing agy tab is reused and switched to the requested conversation.
     (is (= [:kaj-agy 1 7 "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs tabs})))
     (is (= [:kaj-agy 2 6 "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs av-tabs})))
-    ;; When no agy tab exists, open a new agy tab in Agent View.
     (is (= [:kaj-agy-new "/w" "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs no-agy})))
     (is (= [:url "https://x"] (v/jump-action {:kind :url :url "https://x"} {})))
     (is (= :message (first (v/jump-action nil {}))))
-    ;; A matching agy pane wins; a non-agy :kaj-pane falls back to a live agy tab
-    ;; when one exists, or :kaj-select when no agy tab exists (never typing into zsh).
     (is (= [:kaj-agy 1 7 "af1f477c"] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "af1f477c"} {:tabs tabs})))
     (is (= [:kaj-select 2] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "zz"} {:tabs [{:id 1 :title "skal"} {:id 9 :title "zsh"}]})))
     (is (= [:kaj-agy 1 7 "zz"] (v/jump-action {:kind :agy :kaj-pane "8" :conversation "zz"} {:tabs (assoc-in tabs [0 :pair_id] 8)})))
@@ -488,13 +421,7 @@
     (is (some #(= "** Live output from agy" %) ls))
     (is (some #(str/includes? % "hello") ls))))
 
-;; The agy tag and where a new agy thread starts.
-
-;; What a and x do to a thread that is not a triage card.
-
 (deftest leaving-asks-before-it-costs-someone
-  ;; Promise: a key press alone never stops work or drops a decision someone
-  ;; waits on; an alert always leaves at once; cancel reaches only running work.
   (reset! reach {})
   (holds? 200
           (prop/for-all [source (gen/elements [:varv :agy :local :ticket :obs])
@@ -516,9 +443,6 @@
   (reached? [:stops :drops :alert]))
 
 (deftest agy-tag-names-who-drives-the-thread
-  ;; Promise: an agy thread's heading shows who drives it and its model,
-  ;; on one line, while its handle and title stay where they were; a
-  ;; thread with no :meta :agy has no tag.
   (holds? 200
           (prop/for-all [data gen-data]
             (every? (fn [t]
@@ -538,9 +462,6 @@
   (reached? [:tagged :tokens]))
 
 (deftest agy-dirs-offer-here-then-each-thread-dir-once
-  ;; Promise: the directory choice for a new agy thread starts with where
-  ;; Tern runs, then offers every absolute directory a thread ran in, newest
-  ;; first, never twice and never a relative one.
   (holds? 150
           (prop/for-all [data gen-data here (gen/elements ["/home/me" "/w/a" "rel"])]
             (let [ds (v/agy-dirs data here)
@@ -557,12 +478,7 @@
           12)
   (reached? [:relative :repeated]))
 
-;; The client, against a loopback stand-in for utkik serve: a real socket
-;; speaking the one-line EDN protocol (the external transport seam).
-
 (defn- stand-in!
-  "Serves one connection on a free loopback port and answers its request
-  with (RESPOND request). Returns [port seen-atom]."
   [respond]
   (let [ss (ServerSocket. 0 50 (InetAddress/getLoopbackAddress))
         seen (atom [])]
@@ -578,8 +494,6 @@
     [(.getLocalPort ss) seen]))
 
 (deftest client-round-trips-requests
-  ;; Promise: call! sends exactly {:command :args :token :id} on one line,
-  ;; using the dir's token, and returns the daemon's reply unchanged.
   (let [dir (str (java.nio.file.Files/createTempDirectory "utkik-client" (make-array java.nio.file.attribute.FileAttribute 0)))]
     (holds? 25
             (prop/for-all [cmd (gen/elements [:sections :read :answer! :register-view! :new-thread!])

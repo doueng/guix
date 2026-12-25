@@ -1,6 +1,3 @@
-//! Search: Vim patterns translated to snabb's pure-Zig regex engine,
-//! matched a line at a time, so a match never spans lines. 'ignorecase'
-//! and 'smartcase' as Vim, and \c or \C in the pattern override them.
 const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
@@ -9,9 +6,6 @@ const engine = @import("regex_engine");
 const gpa = std.heap.page_allocator;
 const reg_alloc = std.heap.smp_allocator;
 
-/// Vim's magic syntax to PCRE2's: \( \) \| \+ \= \? \{ group and
-/// repeat, \< \> are word edges, ~ is literal, and ( ) | + ? { are
-/// literal unless very magic (\v).
 pub fn translate(src: []const u8, out: *std.ArrayList(u8), icase: *?bool) !void {
     var very = false;
     var i: usize = 0;
@@ -81,8 +75,6 @@ pub fn translate(src: []const u8, out: *std.ArrayList(u8), icase: *?bool) !void 
     }
 }
 
-/// Vim's word edges follow 'iskeyword' (letters, digits, _ and every
-/// letter past ASCII), not PCRE's \b.
 const kw = "[\\p{L}\\p{N}_]";
 const kw_start = "(?<!" ++ kw ++ ")(?=" ++ kw ++ ")";
 const kw_end = "(?<=" ++ kw ++ ")(?!" ++ kw ++ ")";
@@ -96,7 +88,6 @@ pub const Regex = struct {
         r.prog.deinit(reg_alloc);
     }
 
-    /// The first match in s at or after from: start and end.
     pub fn find(r: *const Regex, s: []const u8, from: usize) ?[2]usize {
         if (from > s.len) return null;
         const ok = r.prog.match(s, from, .find, r.ov, 2_000_000) catch return null;
@@ -134,8 +125,6 @@ pub fn compile(pattern: []const u8, ignorecase: bool, smartcase: bool) !Regex {
     return .{ .prog = prog, .ov = ov };
 }
 
-/// Reads line into buf (grown as needed): the line's text without its
-/// newline.
 pub fn lineText(b: *const Buffer, line: u64, buf: *std.ArrayList(u8)) ![]const u8 {
     const s = text.start(b, line);
     const n = text.nul(b, line);
@@ -145,13 +134,9 @@ pub fn lineText(b: *const Buffer, line: u64, buf: *std.ArrayList(u8)) ![]const u
 
 pub const Match = struct { from: u64, to: u64 };
 
-/// The next match after pos (before it when back), wrapping around the
-/// text when wrap. Reads one line at a time.
 pub fn next(b: *const Buffer, r: *const Regex, pos: u64, back: bool, wrap: bool, buf: *std.ArrayList(u8)) !?Match {
     const lines = text.lines(b);
     const l0 = text.lineOf(b, pos);
-    // Going forward, line k+1 starts one past line k's newline: reuse it
-    // instead of finding the start again from the root.
     var prev: ?struct { line: u64, nul: u64 } = null;
     var k: u64 = 0;
     while (k <= lines) : (k += 1) {
@@ -169,13 +154,11 @@ pub fn next(b: *const Buffer, r: *const Regex, pos: u64, back: bool, wrap: bool,
             var from: usize = 0;
             if (k == 0) from = @intCast(pos - s + 1);
             if (k == lines) {
-                // Wrapped back to the start line: matches before pos.
                 if (r.find(t, 0)) |m| if (s + m[0] <= pos) return .{ .from = s + m[0], .to = s + m[1] };
                 return null;
             }
             if (from <= t.len) if (r.find(t, from)) |m| return .{ .from = s + m[0], .to = s + m[1] };
         } else {
-            // The last match starting before pos on this line.
             const limit: u64 = if (k == 0) pos - s else if (k == lines) std.math.maxInt(u64) else std.math.maxInt(u64);
             var best: ?[2]usize = null;
             var from: usize = 0;

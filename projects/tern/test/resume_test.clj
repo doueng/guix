@@ -1,11 +1,3 @@
-;; Program resume (OSC 7577, tern.resume) on a pty, as a terminal that
-;; supports it runs Tern: with a token Tern reports `tern --resume FILE` and
-;; its directory, signed as the spec says; FILE follows its files and cursor;
-;; a hang-up (the terminal ending) sends no clear and keeps FILE; tern
-;; --resume FILE brings the files back at their cursors and reports FILE
-;; again; :q sends clear and deletes FILE. Without a token nothing is sent.
-;; Also the spec's own examples, through tern.resume/sequence-for.
-;;     snabb test/resume_test.clj rel/tern
 (ns resume-test
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -25,8 +17,6 @@
 (defn- unb64 [s] (String. (.decode (java.util.Base64/getDecoder) ^String s) "UTF-8"))
 
 (defn- reports
-  "Each OSC 7577 report in OUT whose mac TOKEN signed, parsed:
-  {:pid :argv :cwd :clear}; :bad-mac for one it did not."
   [out token]
   (for [[_ body mac] (re-seq #"\u001b\]7577;([^\u001b\u0007]*):mac=([0-9a-f]{64})\u001b\\" out)
         :let [kv (into {} (map #(vec (str/split % #"=" 2)) (str/split body #":")))]]
@@ -84,7 +74,6 @@
     (spit (str proj "/a.txt") (str/join "\n" (map #(str "alpha" %) (range 1 10))))
     (spit (str proj "/b.txt") (str/join "\n" (map #(str "beta" %) (range 1 10))))
     (try
-      ;; 1. Report and save.
       (let [t (run root token ["a.txt" "b.txt"])
             rep (until t 10000 #(first (filter :argv (reports @(:out t) token))))
             f (get-in rep [:argv 2])]
@@ -103,12 +92,10 @@
                                                                (pos? (:cursor (first (filter (fn [x] (= (:current s) (:path x))) (:files s))) 0)))
                                                        s)))]
           (check! "moving in b.txt updates the state file's current file and cursor" s (session f))
-          ;; 2. The terminal ends: SIGHUP, no clear, the file stays.
           (pty/hangup (:p t))
           (pty/wait (:p t) {:timeout-ms 5000})
           (check! "a hang-up sends no clear and keeps the state file"
                   (and (not-any? :clear (reports @(:out t) token)) (fs/exists? f)))
-          ;; 3. The terminal resumes it, with a new token.
           (let [tok2 "second-token-for-the-resumed-tern-xyz"
                 t2 (run root tok2 ["--resume" f])
                 rep2 (until t2 10000 #(first (filter :argv (reports @(:out t2) tok2))))]
@@ -121,7 +108,6 @@
               (check! "its cursor came back where it was (j moves on from there)"
                       (and after (= after (+ before (count "beta3\n")))) {:before before :after after}))
             (check! "both files are open again" (= 2 (count (:files (session f)))) (session f))
-            ;; 4. :q: clear, and the file goes.
             (type! t2 "\u001b")
             (pump! t2 300)
             (type! t2 ":qa!\r")
@@ -130,7 +116,6 @@
             (check! ":q sends clear" (some :clear (reports @(:out t2) tok2)))
             (check! ":q deletes the state file" (not (fs/exists? f)))
             (pty/close (:p t2)))))
-      ;; 5. No token: nothing.
       (let [t (run root nil ["a.txt"])]
         (pump! t 1500)
         (type! t ":q\r")

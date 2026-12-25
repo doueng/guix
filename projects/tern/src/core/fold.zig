@@ -1,34 +1,21 @@
-//! Folds: ranges of lines a window skips.
-//! A buffer keeps each fold as the position of the line it hangs on,
-//! moved by edits (buffer.zig); which lines it hides is worked out from the
-//! text when the text changes (org.foldRange), so a fold never holds a stale
-//! range. These are pure helpers over the sorted, disjoint hidden ranges.
 const std = @import("std");
 const test_seed = @import("test_seed.zig");
 const core = @import("fold_core_malm");
 
-/// Lines a..z, both hidden.
 pub const Range = core.Range;
 
-/// The hidden range holding line l, if any.
 pub const at = core.at;
 
-/// The first visible line after l (l + 1 when nothing is hidden).
 pub const next = core.next;
 
-/// The last visible line before l, or l if no visible line precedes it.
 pub const prev = core.prev;
 
-/// The visible line n visible lines above l (stopping at the topmost visible line).
 pub const back = core.back;
 
-/// The visible line n visible lines below l, at most last.
 pub const forward = core.forward;
 
-/// How many visible lines lie in [a, b).
 pub const count = core.count;
 
-/// Sorts ranges and merges the ones that overlap or nest, in place.
 pub fn normalize(rs: *std.ArrayList(Range)) void {
     std.mem.sort(Range, rs.items, {}, struct {
         fn lt(_: void, x: Range, y: Range) bool {
@@ -79,7 +66,6 @@ test "fold helpers agree with a walk over a bitmap" {
         const bits = try a.alloc(bool, len);
         defer a.free(bits);
         for (bits) |*b| b.* = r.uintLessThan(u8, density) == 0;
-        // Explicitly allow bits[0] == true on half the trials to test line-0 hidden!
         if (t % 2 == 0) bits[0] = true;
         var rs: std.ArrayList(Range) = .empty;
         defer rs.deinit(a);
@@ -93,11 +79,9 @@ test "fold helpers agree with a walk over a bitmap" {
         const last: u64 = bits.len - 1;
         for (0..bits.len) |l| {
             try std.testing.expectEqual(bits[l], at(rs.items, l) != null);
-            // next
             var want_next: u64 = l + 1;
             while (want_next < bits.len and bits[want_next]) want_next += 1;
             try std.testing.expectEqual(want_next, next(rs.items, l));
-            // prev: last visible line < l, or l if none exists
             var want_prev: u64 = l;
             var p: usize = l;
             while (p > 0) {
@@ -108,7 +92,6 @@ test "fold helpers agree with a walk over a bitmap" {
                 }
             }
             try std.testing.expectEqual(want_prev, prev(rs.items, l));
-            // back(l, step) and forward(l, step, last)
             const steps = r.uintLessThan(u64, bits.len + 2);
             var want_back: u64 = l;
             var kb: u64 = 0;
@@ -137,7 +120,6 @@ test "fold helpers agree with a walk over a bitmap" {
             }
             try std.testing.expectEqual(want_fwd, forward(rs.items, l, steps, last));
         }
-        // count(rs, lo, hi) for a > 0, a == b, a > b
         for (0..12) |_| {
             const lo = r.uintAtMost(u64, bits.len);
             const hi = r.uintAtMost(u64, bits.len);
@@ -173,14 +155,12 @@ test "fold normalize handles unsorted, overlapping, adjacent, inverted, and u64 
             }
         }
         normalize(&rs);
-        // Sorted, disjoint, non-adjacent, valid a <= z
         for (rs.items, 0..) |rng, idx| {
             try std.testing.expect(rng.a <= rng.z);
             if (idx > 0) try std.testing.expect(rs.items[idx - 1].z + 1 < rng.a);
         }
         for (0..bits.len) |l| try std.testing.expectEqual(bits[l], at(rs.items, l) != null);
     }
-    // u64 max boundary: no overflow in next/forward/normalize/count
     const max_u64 = std.math.maxInt(u64);
     var edge: std.ArrayList(Range) = .empty;
     defer edge.deinit(a);

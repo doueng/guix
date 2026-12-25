@@ -1,24 +1,5 @@
-;; Markdown, as Workers write it, drawn as Org: Tern's Org colouring, folds
-;; and tables then read it (src/syntax/org.zig). Display only: varv keeps
-;; the message as it was written. Plain functions of text, so plain bb tests
-;; them (test/varv/md_test.clj).
-;;
-;; What changes:
-;;   a line that is only **bold**   a heading one level below its section,
-;;                                  its trailing colon dropped
-;;   # Heading                      a heading, the shallowest one level down
-;;   **bold** ~~strike~~            *bold* +strike+
-;;   `code`                         ~code~ (=code= when it holds a ~), and a
-;;                                  bare path or URL, which opens whole
-;;   [text](url) <url> ![a](p.png)  [[url][text]], url, p.png
-;;   pipe tables                    aligned Org tables, cells wrapped to fit
-;;   ``` fences                     a frame (╭─ lang … ╰─), no #+begin_ line
-;;   - and * lists                  - lists, long items wrapped under their text
-;; Its own output comes back unchanged, so drawing it again is safe.
 (ns tern.varv.md
   (:require [clojure.string :as str]))
-
-;; Widths, in cells, as Tern draws them: a link shows only its description.
 
 (defn- char-width [^long cp]
   (cond (or (<= 0x300 cp 0x36f) (<= 0x200b cp 0x200f) (<= 0xfe00 cp 0xfe0f) (<= 0x1f3fb cp 0x1f3ff)) 0
@@ -28,7 +9,6 @@
         :else 1))
 
 (defn width
-  "The cells S takes as drawn, an Org link as its description."
   [s]
   (let [s (str s)
         s (if (str/includes? s "[[")
@@ -46,8 +26,6 @@
 
 (defn- lead [s] (count (re-find #"^ *" s)))
 
-;; Inline: code spans, Org verbatim and links are kept from the rest.
-
 (def ^:private pre-chars " \t-('\"{")
 (def ^:private post-chars " \t-.,;:!?')}[\"\\")
 
@@ -55,11 +33,9 @@
   (or (neg? i) (>= i (count s)) (str/includes? chars (str (.charAt ^String s i)))))
 
 (def ^:private span-re
-  ;; 1-2 a code span; Org ~code~ or =verbatim= (allowing the other delimiter inside); an Org link.
   #"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|(?<=^|[\s\-('\"{])(?:~(?:[^\s~/|]|[^\s~/|][^|~]*?[^\s|~])~|=(?:[^\s=/|]|[^\s=/|][^|=]*?[^\s|=])=)(?=$|[\s\-.,;:!?')}\[\"\\])|\[\[[^\]]*\](?:\[[^\]]*\])?\]")
 
 (defn- code-span
-  "Code span C (its content) found at [A Z) of S, as Org."
   [s a z raw c cell?]
   (let [c (if (re-matches #" .*\S.* " c) (subs c 1 (dec (count c))) c)]
     (cond (re-matches #"(?:/|~/|https?://)\S+" c) c
@@ -80,8 +56,6 @@
       (str/replace #"~~(?=\S)(.+?)(?<=\S)~~" "+$1+")))
 
 (defn inline
-  "Line S's Markdown spans as Org. CELL?: S is a table cell, where a code
-  span holding | keeps its backticks, so the row still splits there."
   ([s] (inline s false))
   ([s cell?]
    (let [s (str/replace (str s) "\u0000" "")
@@ -97,18 +71,13 @@
                          [(str (.append out (subs s at))) kept]))]
      (str/replace (links-and-emphasis text) #"\u0000(\d+)\u0000" (fn [[_ k]] (kept (parse-long k)))))))
 
-;; Wrapping a line to COLS: never inside a word or a link, and never so a
-;; new line starts with what would read as a heading, item, table or fence.
-
 (defn- span-test
-  "A test of whether index I of S lies inside a span inline keeps."
   [s]
   (let [m (re-matcher span-re s)
         spans (loop [out []] (if (.find m) (recur (conj out [(.start m) (.end m)])) out))]
     (if (empty? spans) (constantly false) (fn [i] (some (fn [[a z]] (< a i z)) spans)))))
 
 (defn tokens
-  "S's words, split at blanks outside code spans, verbatim and links."
   [s]
   (if-not (re-find span-re s)
     (vec (re-seq #"\S+" s))
@@ -136,7 +105,6 @@
         (str/starts-with? t frame-close))))
 
 (defn wrap
-  "LINE as lines no wider than COLS, the rest under HANG cells."
   [line hang cols]
   (if (or (nil? cols) (<= (width line) cols))
     [line]
@@ -151,14 +119,9 @@
               (recur more (str cur " " t) (+ cw 1 tw) out)
               (recur more (str pad t) (+ hang tw) (conj out cur)))))))))
 
-;; Tables.
-
 (def ^:private rule-re #"\s*\|?\s*:?-+:?\s*(?:[|+]\s*:?-+:?\s*)*\|?\s*")
 
 (defn- row-cells
-  "The cells of table row S, trimmed: | splits outside the spans inline
-  keeps (code, verbatim, links) and after no backslash, so a cell's spans
-  are the ones inline sees."
   [s]
   (let [s (str/trim s)
         s (if (str/starts-with? s "|") (subs s 1) s)
@@ -171,8 +134,6 @@
             :else (recur (inc i) start out)))))
 
 (defn- fit
-  "Column widths for natural widths WS (at least MINS) so a table of them
-  takes at most AVAIL cells: the widest columns give way first."
   [ws mins avail]
   (let [over (+ 1 (* 3 (count ws)))
         total #(+ over (reduce + %))]
@@ -186,9 +147,6 @@
   (if (str/blank? s) [""] (mapv str/triml (wrap s 0 w))))
 
 (defn table
-  "Table ROWS (Markdown or Org, each a line) as aligned Org rows at INDENT,
-  COLS cells wide at most when it can be: a cell too wide wraps onto more
-  rows, its other cells blank, as Org writes a long cell."
   [rows indent cols]
   (let [parsed (mapv #(if (re-matches rule-re %) :rule (mapv (fn [c] (inline c true)) (row-cells %))) rows)
         n (apply max 1 (map count (remove #{:rule} parsed)))
@@ -209,18 +167,13 @@
                        (str pad "| " (str/join " | " (map #(str %1 (spaces (- %2 (width %1)))) line ws)) " |"))))
                  split))))
 
-;; Blocks.
-
 (def frame-open
-  "A frame's first line, then its label: fenced code, drawn as Tern's
-  transcripts draw a tool call (tern.varv.view/frame, src/syntax/org.zig)."
   "╭─ ")
-(def frame-close "The line that closes a frame." "╰─")
+(def frame-close "╰─")
 
 (defn- md-heading [s] (re-matches #" {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*" s))
 
 (defn- bold-line
-  "The title of S when it is only bold text, its trailing colon dropped."
   [s]
   (when-let [[_ t] (re-matches #" {0,3}\*\*([^*\s](?:.*?[^*\s])?)\*\*\s*:?\s*" s)]
     (when-not (str/includes? t "**")
@@ -233,7 +186,6 @@
 (defn- item [s] (re-matches #"( *)([-*+]|\d{1,9}[.)])(\s+)(.*)" s))
 
 (defn- top-heading-depth
-  "Minimum Markdown heading depth outside fenced code blocks and frames."
   [lines]
   (loop [i 0 best nil]
     (if (>= i (count lines))
@@ -257,10 +209,6 @@
             (recur (inc i) best)))))))
 
 (defn convert-items
-  "Markdown TEXT (a string, or its lines) under a heading of LEVEL, as
-  structured items [{:lines [org-lines...] :kind :code|:blank|:section|:prose ...}]
-  so a doc view builds both its plain-text Org lines (wrapped to COLS when
-  given) and its doc blocks in one pass without reparsing Org."
   [text {:keys [level cols] :or {level 1}}]
   (let [lines (vec (if (string? text) (str/split-lines text) text))
         top (top-heading-depth lines)]
@@ -270,7 +218,6 @@
         (let [s (lines i)
               ind (spaces (inc cur))]
           (cond
-            ;; A frame, ours: as it is.
             (str/starts-with? s frame-open)
             (let [end (or (some #(when (str/starts-with? (lines %) frame-close) %) (range (inc i) (count lines))) (count lines))
                   body (subvec lines (inc i) end)
@@ -351,27 +298,18 @@
                 (recur (inc i) cur md (conj out {:lines ls :kind :prose :indent sp :s [trimmed ""]}))))))))))
 
 (defn convert
-  "Markdown TEXT (a string, or its lines) under a heading of LEVEL, as Org
-  lines: its body indented LEVEL+1, under a subheading one more; lines
-  wrapped to COLS cells when given."
   [text opts]
   (vec (mapcat :lines (convert-items text opts))))
-
-;; The Inbox: the bodies under some headings, and every heading under those.
 
 (defn heading [line] (when-let [[_ stars title] (re-matches #"(\*+) (.*)" line)] [(count stars) title]))
 
 (defn worker-text?
-  "Whether a heading titled TITLE holds a Worker's Markdown: a Last
-  message, or an ask's Details."
   [title]
   (or (str/starts-with? title "Last message") (= "Details" title)))
 
 (defn- frame-line? [s] (or (str/starts-with? s frame-open) (str/starts-with? s frame-close)))
 
 (defn- dedent
-  "BODY, lines under a heading, less the indent K varv gave them (and
-  convert gives them back)."
   [body k]
   (mapv #(if (frame-line? %) % (subs % (min k (lead %)))) body))
 
@@ -394,9 +332,6 @@
           v))))
 
 (defn render
-  "Inbox LINES (varv's Org outline) with the text under the headings
-  WORKER-TEXT? picks as Org (convert), lines wrapped to COLS cells when
-  given. Each body converts once per width."
   ([lines] (render lines nil))
   ([lines cols]
    (let [lines (vec lines)

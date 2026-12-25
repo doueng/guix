@@ -1,6 +1,3 @@
-;; Talking to `utkik serve` from Tern, with no varv and no utkik code on the
-;; classpath: the same data dir, port and token files and the same one-line
-;; EDN request and response as utkik.client (~/projects/utkik).
 (ns tern.utkik.client
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -8,7 +5,6 @@
   (:import [java.net Socket]))
 
 (defn data-dir
-  "UTKIK_DATA_DIR, else $XDG_DATA_HOME/utkik, else ~/.local/share/utkik."
   ([] (data-dir (System/getenv)))
   ([env]
    (or (not-empty (get env "UTKIK_DATA_DIR"))
@@ -17,7 +13,6 @@
             "/utkik"))))
 
 (defn new-id
-  "A fresh command id: utkik answers a repeated id with its first result."
   []
   (format "c-%d-%08x" (System/currentTimeMillis) (rand-int Integer/MAX_VALUE)))
 
@@ -25,9 +20,6 @@
   (let [f (io/file dir name)] (when (.exists f) (str/trim (slurp f)))))
 
 (defn call!
-  "Sends {:command :args :token :id} to the utkik under DIR and returns its
-  response, {:ok value} or {:error kw :message str}. The token is
-  UTKIK_TOKEN, else DIR/token. Throws {:error :down} with no daemon."
   ([command args] (call! (data-dir) command args))
   ([dir command args] (call! dir command args {}))
   ([dir command args {:keys [timeout-ms id token]}]
@@ -49,7 +41,6 @@
          (throw (ex-info (str "utkik is not running on port " port ": " (ex-message e)) {:error :down :dir dir})))))))
 
 (defn request!
-  "call! COMMAND with ARGS: its :ok value, or the refusal thrown as ex-info."
   ([command args] (request! (data-dir) command args))
   ([dir command args]
    (let [r (call! dir command args)]

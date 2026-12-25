@@ -1,7 +1,4 @@
-//! parinfer.js's own cases (src/lisp/cases, copied from parinfer.js 3.13,
-//! MIT), checked the way its test.js does: text, success, cursor, the
-//! error's name and position, tab stops and paren trails, then the
-//! idempotence and cross-mode checks.
+//! Test cases from parinfer.js 3.13 (Shaun Lebron, MIT).
 const std = @import("std");
 const sys = @import("sys");
 const parinfer = @import("parinfer.zig");
@@ -69,7 +66,6 @@ fn opt(x: i32) ?i32 {
     return if (x == NULL) null else x;
 }
 
-/// Compares an answer with an expected one; returns a reason or null.
 fn differ(got: parinfer.Answer, want: JResult) ?[]const u8 {
     if (!std.mem.eql(u8, got.text, want.text)) return "text";
     if (got.success != want.success) return "success";

@@ -1,9 +1,3 @@
-; Config reload: ~/.config/tern/init.clj loads when it changes,
-; the first one too, made after Tern started (as M-x open-config makes it); a
-; config that fails keeps the one before it and says file:line; reload-on-save
-; can be off; watch! adds files; requests reach every Tern; restarts refuse
-; to lose typed text.
-;   XDG_RUNTIME_DIR=$(mktemp -d) XDG_CONFIG_HOME=$(mktemp -d) TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/config_reload.clj")'
 (require '[tern.api :as t] '[tern.reload :as reload])
 (def fails (atom []))
 (def n-checks (atom 0))
@@ -15,7 +9,6 @@
 (when-not (System/getenv "XDG_RUNTIME_DIR") (println "FAIL: run with XDG_RUNTIME_DIR a temporary directory") (System/exit 2))
 (def stamp (atom 0))
 (defn touch! [f]
-  ;; A later mtime than the last write, however fast the two come.
   (.setLastModified f (+ (System/currentTimeMillis) (* (swap! stamp inc) 1000))))
 (defn write-init! [s]
   (.mkdirs (.getParentFile init))
@@ -34,7 +27,6 @@
 (reload/check-reload!)
 (check "a change loads again" 2 (loaded))
 
-;; A config that fails at line 5 keeps the keys and commands before it.
 (write-init! "(ns user.config (:require [tern.api :as t]))\n(t/command! \"test-hi\" \"\" #(identity 1))\n(t/bind! :normal \"SPC z z\" \"test-hi\")\n\n(nope-not-defined)\n")
 (reload/check-reload!)
 (check "a failing config leaves no command it added" nil (get @t/commands "test-hi"))
@@ -49,7 +41,6 @@
 (check "an unclosed form fails at its line, and the key it rebound comes back" ["test-hi" true]
        [(get-in @t/keymaps [:normal (t/parse-keys "SPC z z")]) (boolean (re-find #"init\.clj:4: " (str (:error @reload/status))))])
 
-;; reload-on-save off: a save waits for SPC h r r.
 (write-init! "(ns user.config (:require [tern.api :as t]))\n(t/reload-on-save! false)\n(def loaded 3)\n")
 (reload/check-reload!)
 (check "loaded, with reload-on-save off" [3 false] [(loaded) (:reload-on-save @t/settings)])
@@ -60,7 +51,6 @@
 (check "SPC h r r loads it" 4 (loaded))
 (check "and the config that set it off is gone: on again" true (:reload-on-save @t/settings))
 
-;; watch!: a file init.clj loads reloads the config when saved.
 (def extra (java.io.File. (.getParentFile init) "keys.clj"))
 (spit extra "(def user.config/extra 1)")
 (write-init! (str "(ns user.config (:require [tern.api :as t]))\n(load-file (t/watch! " (pr-str (str extra)) "))\n"))
@@ -71,7 +61,6 @@
 (reload/check-reload!)
 (check "saving the watched file reloads the config" 2 @(resolve 'user.config/extra))
 
-;; Every Tern: this one is registered; a request from another reloads it once.
 (def reg (java.io.File. (reload/run-dir) (str (:pid @reload/me) ".edn")))
 (check "registered in XDG_RUNTIME_DIR/tern" true (.exists reg))
 (check "the registry says the last load went well" true (get-in (read-string (slurp reg)) [:config :ok?]))
@@ -89,7 +78,6 @@
 (def id (reload/request! :reload))
 (check "SPC h r r's own request is not handled again here" [id 5] [(do (reload/check-requests! nil) @reload/handled) (loaded)])
 
-;; Restart refuses to lose typed text, and a refresh request waits for Normal mode.
 (tern.core/scratch! "*typed*" "")
 (tern.core/feed-keys "ihello")
 (check "typed text in a buffer without a file refuses a restart" true

@@ -1,7 +1,3 @@
-; SPC n through Tern's keymaps, over a fake segel: the list newest first,
-; RET opens a varv thread or shows the item, d dismisses, c clears, and
-; which-key names SPC n.
-;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/notify_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.notify :as n])
 (tern.default/init!)
 (def fails (atom []))
@@ -11,7 +7,6 @@
 (defn lines [] (mapv tern.core/line-text (range (tern.core/line-count))))
 (defn row [] (first (tern.core/line-col)))
 
-;; A fake segel: three items, the newest in the middle.
 (def store (atom [{:id 1 :summary "Build done" :body "guix home" :urgency 1 :app "notify-send" :at 1000}
                   {:id 3 :summary "T428 needs you: SPC n" :body "pick one" :urgency 2 :app "varv" :at 3000}
                   {:id 2 :summary "Battery low" :body "10%\nplug in" :urgency 1 :app "obs" :at 2000}]))
@@ -49,7 +44,6 @@
 (press "d")
 (check "d on no item does nothing" [2] @gone)
 
-;; The pure view, directly.
 (check "no :at keeps segel's order" [5 4] (mapv :id (n/newest-first [{:id 5} {:id 4}])))
 (let [d (str (System/getProperty "java.io.tmpdir") "/tern-notify-socks")]
   (.mkdirs (java.io.File. d))

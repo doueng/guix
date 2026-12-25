@@ -1,12 +1,3 @@
-//! Native SGTG v2 GPU surface backend for Tern.
-//!
-//! Activates when `KAJ_NATIVE_FD` is passed by `kaj` or when explicitly opted in
-//! with `TERN_SGTG2=1` + `SGTG2_SOCKET` (unless `TERN_VT=1`), replacing ANSI SGR
-//! serialization, DECSTBM scroll bands, DEC 2026 sync markers, and Kitty U+10EEEE
-//! image placeholders with direct triple-buffered sealed-memfd publishing.
-//! Never auto-attaches solely from inherited `SGTG2_SOCKET` (which `segel` exports
-//! to all session children), so Ghostty/PTY launches like `varv-popup` (`Cmd+I`)
-//! and `Cmd+,` always render to their terminal PTY.
 const std = @import("std");
 const test_seed = @import("../core/test_seed.zig");
 const linux = std.os.linux;
@@ -34,42 +25,21 @@ pub const Backend = struct {
     cell_h: u16 = 24,
     base_font_px: u16 = 20,
     asc: u16 = 19,
-    /// Where Kaj puts the grid's corner (its resize event); null until it says,
-    /// and then the grid starts at the surface's own corner.
     pad: ?[2]u16 = null,
-    /// The surface's pixels, as Kaj says with the pad; 0 when it did not.
     size: [2]u32 = .{ 0, 0 },
     scroll_y_px: f32 = 0,
     prose_mode: bool = false,
     req_seq: u64 = 1,
-    /// Whole lines of InputRing scroll not yet handed out as keys (nextKey).
     scroll_lines: i32 = 0,
-    /// Glass (Tern's :glass): frames are not opaque, and a clear cell shows
-    /// the host's translucent background, as a terminal pane under Kaj does.
     glass: bool = false,
-    /// Whether key events in the InputRing are keys to take (T602). Under Kaj
-    /// they are not: segel copies every key it sends Kaj into the pane's ring,
-    /// and Kaj writes the same key to the PTY, the one key channel it promises
-    /// (kaj T544/T550), so taking both typed each key twice. A standalone
-    /// segel surface has no terminal in front of it and takes them.
     ring_keys: bool = true,
-    /// frameSig of the last frame published: Tern draws every loop turn
-    /// (100 ms while timers run), and publishing an unchanged frame woke the
-    /// host to repaint it, ~12 frames/s on an idle inbox. Null: none yet.
     last_sig: ?u64 = null,
-    /// Text selected with the pointer, over the last frame published.
     sel: select.Selection = .{},
-    /// Rows and columns of that frame: a selection does not outlive them.
     shape: [2]u16 = .{ 0, 0 },
-    /// Whether that frame shows a selection.
     painted_sel: bool = false,
-    /// The pointer or the copy key did something (takePointer).
     pointer: ?Pointer = null,
-    /// Peer pane in a pair (global <-> pair): starting a selection here clears
-    /// the peer's selection so two simultaneous highlights cannot exist.
     peer: ?*Backend = null,
 
-    /// placed: Kaj moved the grid, so a frame is due.
     pub const Pointer = enum { selected, copy, placed };
 
     pub fn probe(self: *Backend) bool {
@@ -78,15 +48,10 @@ pub const Backend = struct {
         if (sys.getenv("TERN_VT")) |v| {
             if (std.mem.eql(u8, v, "1")) return false;
         }
-        // 1. Prefer KAJ_NATIVE_FD (inherited socketpair from kaj daemon)
         if (sys.getenv("KAJ_NATIVE_FD")) |fd_str| {
             const fd = std.fmt.parseInt(i32, fd_str, 10) catch return false;
             return self.attachSocket(fd, true);
         }
-        // 2. Standalone SGTG2_SOCKET only when explicitly opted in (TERN_SGTG2=1):
-        // segel exports SGTG2_SOCKET to all session children, so PTY hosts like
-        // Ghostty (`varv-popup` Cmd+I, `Cmd+,`) must not hijack output to an
-        // unbound wl_surface_id=0 SGTG2 surface.
         if (sys.getenv("TERN_SGTG2")) |opt_in| {
             if (std.mem.eql(u8, opt_in, "1")) {
                 if (sys.getenv("SGTG2_SOCKET")) |sock_path| {
@@ -181,12 +146,6 @@ pub const Backend = struct {
         return true;
     }
 
-    /// Tells the host the surface is gone, then closes everything. Under kaj
-    /// the parent shell still holds KAJ_NATIVE_FD, so closing our copy is no
-    /// EOF: without detach_surface the pane stays native_sgtg2 rather than
-    /// going back to pty_vt. Standalone, segel drops the surface on the same
-    /// message (kaj rewrites surface_id to its pane, segel takes ours as is).
-    /// probed stays set, so nothing drawn afterwards attaches again.
     pub fn deinit(self: *Backend) void {
         if (self.active and self.ctrl_fd >= 0) {
             const payload: proto.DetachSurfacePayload = .{ .surface_id = self.surface_id };
@@ -222,18 +181,12 @@ pub const Backend = struct {
         };
     }
 
-    /// Match the host Kaj pane's physical cell size from TIOCGWINSZ so native
-    /// text matches adjacent VT panes (skal, jjui) pixel-for-pixel.
-    /// Published inside the seqlock window via FrameMeta (never mutating slab.hdr).
-    /// Only a guess, as those pixels include the padding: Kaj's own word stands.
     pub fn syncMetrics(self: *Backend, cw: u16, ch: u16) void {
         if (self.pad != null or cw < 6 or ch < 10) return;
         self.setCells(cw, ch);
     }
 
-    /// Kaj's resize event: the grid's corner, its cells and the surface's size.
     fn place(self: *Backend, ev: proto.InputEvent) void {
-        // The ring is shared memory: a wild float would trap in the casts.
         for ([_]f32{ ev.x_px, ev.y_px, ev.dx_px, ev.dy_px }) |v| if (!(v >= 0 and v <= 1024)) return;
         const pad = [2]u16{ @intFromFloat(ev.x_px), @intFromFloat(ev.y_px) };
         const cw: u16 = @intFromFloat(ev.dx_px);
@@ -244,14 +197,11 @@ pub const Backend = struct {
         self.pad = pad;
         self.size = size;
         self.setCells(cw, ch);
-        // What was left of a scroll was measured in the old cells.
         self.scroll_y_px = 0;
         self.last_sig = null;
         if (self.pointer == null) self.pointer = .placed;
     }
 
-    /// What the surface has around a grid of ROWS by COLS. Past the grid that is
-    /// the padding and what is left over of a cell.
     fn room(self: *const Backend, rows: u16, cols: u16) doc_sgtg2.Room {
         const pad = self.pad orelse return .{};
         var past: [2]f32 = undefined;
@@ -276,7 +226,6 @@ pub const Backend = struct {
         return self.active;
     }
 
-    /// Accumulate fractional touchpad pixel scroll delta and return whole-line delta.
     pub fn applyScrollDelta(self: *Backend, dy_px: f32) i32 {
         if (!std.math.isFinite(self.scroll_y_px)) self.scroll_y_px = 0.0;
         if (!std.math.isFinite(dy_px)) return 0;
@@ -308,7 +257,6 @@ pub const Backend = struct {
         return lines;
     }
 
-    /// Upload an RGBA8888 image via sealed memfd + OP_ATTACH_IMAGE (retiring Kitty U+10EEEE).
     pub fn attachImageRgba(self: *Backend, image_id: u32, w: u32, h: u32, rgba: []const u8) bool {
         if (!self.active or self.ctrl_fd < 0 or w == 0 or h == 0) return false;
         const stride = std.math.mul(u32, w, 4) catch return false;
@@ -341,11 +289,6 @@ pub const Backend = struct {
         return ring.pop();
     }
 
-    /// The next Tern key from the InputRing, or null when it is empty: a key
-    /// press or repeat as keyOf reads it (unless ring_keys is off: under Kaj
-    /// keys come through the PTY), a scroll as one C-e (down) or C-y (up) per
-    /// whole line. Releases and focus are drained and give no key; nor do a
-    /// resize, the pointer's selecting and the copy key, which takePointer tells of.
     pub fn nextKey(self: *Backend) ?keys.Key {
         while (true) {
             if (self.scroll_lines != 0) self.sel = .{};
@@ -365,7 +308,6 @@ pub const Backend = struct {
                     if (keyOf(ev)) |k| return k;
                 },
                 @intFromEnum(proto.InputKind.pointer_scroll) => {
-                    // A flung touchpad must not queue minutes of scrolling.
                     self.scroll_lines = std.math.clamp(self.applyScrollDelta(ev.dy_px), -scroll_lines_max, scroll_lines_max);
                 },
                 @intFromEnum(proto.InputKind.pointer_button) => self.point(ev, if (ev.state == 0) .release else .press),
@@ -376,8 +318,6 @@ pub const Backend = struct {
         }
     }
 
-    /// A step of the selecting Kaj forwards: the left button (its click count
-    /// in keycode), and motion while it is held, in the surface's pixels.
     fn point(self: *Backend, ev: proto.InputEvent, step: enum { press, drag, release }) void {
         if (step == .release) self.sel.held = false;
         if (step == .release or (step == .drag and !self.sel.held)) return;
@@ -392,9 +332,6 @@ pub const Backend = struct {
         if (self.pointer == null) self.pointer = .selected;
     }
 
-    /// The last frame published, by cell; null before the first. Cached per
-    /// (slab, pub_gen) so pointer_motion only rebuilds Screen when the frame
-    /// actually changed.
     fn shown(self: *Backend) ?*const select.Screen {
         const s = self.slab orelse return null;
         const gen = s.hdr.pub_gen;
@@ -408,14 +345,11 @@ pub const Backend = struct {
         return if (screen.rows == 0 or screen.cols == 0) null else &screen;
     }
 
-    /// Whether the pointer selected something, so a frame is due, or the copy
-    /// key came, since the last call.
     pub fn takePointer(self: *Backend) ?Pointer {
         defer self.pointer = null;
         return self.pointer;
     }
 
-    /// The selected text into OUT, or null when nothing is selected.
     pub fn selectedText(self: *Backend, out: []u8) ?[]const u8 {
         const r = self.sel.range() orelse return null;
         const t = self.shown() orelse return null;
@@ -423,8 +357,6 @@ pub const Backend = struct {
         return if (s.len == 0) null else s;
     }
 
-    /// Translate rows [row_offset .. row_offset + rows) of Tern's 128-bit Cell
-    /// grid directly into an SGTG v2 FrameSlot (zero ANSI escapes).
     pub fn publishGridSlice(
         self: *Backend,
         grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
@@ -443,26 +375,20 @@ pub const Backend = struct {
         if (!std.meta.eql(self.shape, .{ rows, cols })) self.sel = .{};
         self.shape = .{ rows, cols };
         const sig = self.frameSig(grid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, views);
-        // Every row moves with the grid, changed or not.
         if (self.last_sig == null) prev_valid.* = false;
-        // Invalidated (prev_valid false) still publishes: the host is owed a full frame.
         if (prev_valid.* and self.last_sig == sig) return;
         self.last_sig = sig;
         const slot = self.writer.beginFrame();
-        // Prose headings come from cells, so not where a doc draws.
         translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode and views.len == 0, self.glass);
         if (views.len > 0) doc_sgtg2.paint(slot, views, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.glass, self.room(slot.meta.rows, slot.meta.cols));
         if (self.sel.range()) |r| select.paint(slot, r);
         if (self.pad) |pad| inset(slot, pad);
-        // Rows a selection left or took have cells the grid did not change.
         if (self.sel.on or self.painted_sel) slot.meta.markAllRowsDirty();
         self.painted_sel = self.sel.on;
         _ = self.writer.commitFrame();
         if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
     }
 
-    /// Everything a published frame is made of: the slice's cells and the
-    /// state the translators read besides them.
     fn frameSig(
         self: *const Backend,
         grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
@@ -503,8 +429,6 @@ pub const Backend = struct {
     }
 };
 
-/// Moves a frame painted from the surface's corner in by PAD. The host moves
-/// the cells itself, by pad_x and pad_y; the rest it takes as the surface's pixels.
 fn inset(slot: *proto.FrameSlot, pad: [2]u16) void {
     const m = &slot.meta;
     m.pad_x = pad[0];
@@ -534,7 +458,6 @@ pub var pair: Backend = .{ .probed = true, .sid_hi = 0x54455250_00000000, .peer 
 
 const scroll_lines_max: i32 = 200;
 
-/// XF86Copy: the key Kaj sends for its copy shortcut, whichever keys that is.
 const keysym_copy: u32 = 0x1008FF57;
 
 var screen: select.Screen = .{};
@@ -542,10 +465,6 @@ var screen_slab: ?*const proto.Sgtg2Slab = null;
 var screen_gen: u64 = 0;
 pub var screen_reads: u64 = 0;
 
-/// A key InputEvent as the Tern key a terminal would have sent for it:
-/// text from utf8 (else the keysym, which the host has already shifted),
-/// Ctrl+letter as C-<lower>, Alt as M-. Null for releases and keysyms with
-/// no key (modifiers alone). Mods: bit0 shift, bit1 ctrl, bit2 alt.
 pub fn keyOf(ev: proto.InputEvent) ?keys.Key {
     if (ev.kind != @intFromEnum(proto.InputKind.key) or ev.state == 0) return null;
     var m: keys.Key = 0;
@@ -587,16 +506,12 @@ pub fn keyOf(ev: proto.InputEvent) ?keys.Key {
     };
     if (cp < 0x20 or cp == 0x7f) return null;
     if (m & keys.ctrl != 0 and cp < 0x80) {
-        // A terminal sends Ctrl+A and Ctrl+a as the same byte: C-a.
         const lower: u8 = std.ascii.toLower(@intCast(cp));
         return keys.ctrlKey(lower) | (m & keys.alt);
     }
     return cp | m;
 }
 
-/// The background a glass frame shows under clear cells: Kaj's own pane
-/// background, Catppuccin Mocha #1e1e2e at 55% (kaj vt_pane.mocha_bg_rgba),
-/// so a native Tern pane is as translucent as the terminal panes beside it.
 pub const glass_bg_rgba: u32 = 0x8C2E1E1E;
 
 pub fn rgbToRgba(rgb: draw.Rgb, alpha: u8) u32 {
@@ -606,10 +521,6 @@ pub fn rgbToRgba(rgb: draw.Rgb, alpha: u8) u32 {
     return r | (g << 8) | (b << 16) | (@as(u32, alpha) << 24);
 }
 
-/// Pure translation from Tern's packed 128-bit Cell grid into an SGTG v2 FrameSlot:
-/// - Translates changed rows directly with per-row dirty bitmask
-/// - Converts Kitty image placeholder spans (cell.img_row > 0) into ImagePlacement rects
-/// - Optionally promotes Org headings (`* ...`) into proportional prose TextSpans
 pub fn translateGridToSlot(
     slot: *proto.FrameSlot,
     grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
@@ -687,7 +598,6 @@ pub fn translateGridSliceToSlot(
         const changed = !prev_valid.* or !std.mem.eql(u8, std.mem.sliceAsBytes(grid[gr][0..max_c]), std.mem.sliceAsBytes(prev[gr][0..max_c]));
         if (changed) slot.meta.markRowDirty(r);
 
-        // Detect Org heading rows for proportional prose rendering when prose_mode is enabled
         var emitted_prose = false;
         if (prose_mode and max_c > 2 and grid[gr][0].cp == '*' and (grid[gr][1].cp == ' ' or grid[gr][1].cp == '*')) {
             if (span_n < proto.MAX_SPANS) {
@@ -726,7 +636,6 @@ pub fn translateGridSliceToSlot(
                 slot.cells[base + c] = .{ .cp = ' ', .fg_rgba = slot.meta.fg_rgba, .bg_rgba = slot.meta.bg_rgba, .attrs = 0 };
                 continue;
             }
-            // Convert Kitty U+10EEEE image placeholder runs into direct GPU ImagePlacement
             if (cell.img_row == 1 and cell.img_col == 0 and cell.cp == draw.img_placeholder and img_n < proto.MAX_IMAGES) {
                 var run_cols: usize = 1;
                 while (c + run_cols < max_c and grid[gr][c + run_cols].cp == draw.img_placeholder and grid[gr][c + run_cols].img_row == 1) : (run_cols += 1) {}
@@ -786,12 +695,9 @@ test "tern SGTG v2 translates packed 128-bit cells, prose headings, image placeh
     }
     slot.meta = .{};
 
-    // Row 0: Org heading -> proportional prose span
     const heading = "* Inbox";
     for (heading, 0..) |ch, i| grid[0][i] = .{ .cp = ch, .fg = 0x51afef, .bold = true };
-    // Row 1: regular code cell
     grid[1][0] = .{ .cp = 'x', .fg = 0x98be65, .italic = true };
-    // Row 2-3: 2x2 image placeholder with id 0x123456
     for (0..2) |dr| {
         for (0..2) |dc| {
             grid[2 + dr][dc] = .{ .cp = draw.img_placeholder, .fg = 0x123456, .img_row = @intCast(dr + 1), .img_col = @intCast(dc) };
@@ -835,7 +741,6 @@ test "property: applyScrollDelta terminates with bounded finite scroll_y_px on f
         const ch = cell_heights[r.uintLessThan(usize, cell_heights.len)];
         const ch_f: f32 = @floatFromInt(@max(ch, 1));
         var b: Backend = .{ .cell_h = ch };
-        // 1. Exact conservation on integer pixel deltas.
         var total_px: i64 = 0;
         var total_lines: i64 = 0;
         for (0..40) |_| {
@@ -849,20 +754,17 @@ test "property: applyScrollDelta terminates with bounded finite scroll_y_px on f
         const reconstructed: i64 = total_lines * eff_ch + @as(i64, @intFromFloat(@round(b.scroll_y_px)));
         try std.testing.expectEqual(total_px, reconstructed);
 
-        // 2. Hostile / non-finite / huge deltas always terminate and keep scroll_y_px finite & in [0, ch).
         for (hostile) |d| {
             _ = b.applyScrollDelta(d);
             try std.testing.expect(std.math.isFinite(b.scroll_y_px));
             try std.testing.expect(b.scroll_y_px >= 0.0 and b.scroll_y_px < ch_f);
         }
-        // Corrupted initial scroll_y_px self-heals.
         b.scroll_y_px = std.math.nan(f32);
         _ = b.applyScrollDelta(5.0);
         try std.testing.expect(std.math.isFinite(b.scroll_y_px));
         try std.testing.expect(b.scroll_y_px >= 0.0 and b.scroll_y_px < ch_f);
     }
 
-    // attachImageRgba overflow guard (stride = w * 4 must not overflow u32)
     var img_b: Backend = .{ .active = true, .ctrl_fd = 0 };
     try std.testing.expect(!img_b.attachImageRgba(1, 0x4000_0001, 1, &.{ 1, 2, 3, 4 }));
     try std.testing.expect(!img_b.attachImageRgba(1, 0, 10, &.{}));
@@ -882,7 +784,6 @@ test "property: translateGridToSlot respects draw.rows_max/cols_max and proto sl
     defer std.heap.page_allocator.destroy(slot);
     @memset(std.mem.sliceAsBytes(grid), 0);
     @memset(std.mem.sliceAsBytes(prev), 0);
-    // Seed a few Org headings and image placeholders in row 0..3.
     const h = "* Heading";
     for (h, 0..) |ch, i| grid[0][i] = .{ .cp = ch, .fg = 0x51afef };
     grid[1][0] = .{ .cp = draw.img_placeholder, .fg = 42, .img_row = 1, .img_col = 0 };
@@ -926,13 +827,11 @@ test "a glass frame is translucent: no FLAG_OPAQUE, Kaj's glass under clear cell
             try std.testing.expectEqual(glass_bg_rgba, slot.meta.bg_rgba);
             try std.testing.expect(alpha < 255);
         } else try std.testing.expectEqual(@as(u32, 255), alpha);
-        // A clear cell carries no colour of its own: the frame's background shows.
         try std.testing.expectEqual(@as(u32, 0), slot.cells[0].bg_rgba);
         try std.testing.expectEqual(@as(u32, 0), slot.cells[0].attrs & proto.ATTR_BG_CUSTOM);
     }
 }
 
-/// Drain B's keys into OUT; how many.
 fn drainKeys(b: *Backend, out: []keys.Key) usize {
     var n: usize = 0;
     while (b.nextKey()) |k| : (n += 1) out[n] = k;
@@ -940,10 +839,6 @@ fn drainKeys(b: *Backend, out: []keys.Key) usize {
 }
 
 test "property: under Kaj the InputRing gives no keys, only scroll, so a typed key lands once (T602)" {
-    // segel copies each key it sends Kaj into the pane's ring while Kaj writes
-    // it to the PTY. Oracle (metamorphic): a Kaj-bound backend's keys from a
-    // stream are a standalone backend's keys from the same stream with its key
-    // events removed; standalone, key events still give keys.
     const seed = test_seed.get(703);
     errdefer test_seed.report(seed);
     var prng = std.Random.DefaultPrng.init(seed);
@@ -953,7 +848,6 @@ test "property: under Kaj the InputRing gives no keys, only scroll, so a typed k
     const kinds = [_]u8{ key, @intFromEnum(proto.InputKind.pointer_scroll), @intFromEnum(proto.InputKind.pointer_motion), @intFromEnum(proto.InputKind.pointer_button) };
     var ends: [3][2]i32 = undefined;
     var bs: [3]Backend = .{ .{}, .{}, .{} };
-    // 0: under Kaj, 1: standalone, 2: standalone fed the stream without keys.
     for (&bs, &ends, [_]bool{ true, false, false }) |*b, *sv, via_kaj| {
         try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, sv));
         try std.testing.expect(b.attachSocket(sv[0], via_kaj));
@@ -968,7 +862,6 @@ test "property: under Kaj the InputRing gives no keys, only scroll, so a typed k
     var took: usize = 0;
     var scrolled: usize = 0;
     for (0..test_seed.scale(300)) |_| {
-        // Swarm: each case draws which kinds it sends and how many events.
         var active: [kinds.len]bool = undefined;
         for (&active) |*a| a.* = r.boolean();
         active[r.uintLessThan(usize, kinds.len)] = true;
@@ -996,17 +889,12 @@ test "property: under Kaj the InputRing gives no keys, only scroll, so a typed k
         if (n[1] > n[2]) took += 1;
         if (n[0] > 0) scrolled += 1;
     }
-    // Reach: cases typed keys the standalone backend took, and scrolled under Kaj.
     try std.testing.expect(typed > 0);
     try std.testing.expect(took > 0);
     try std.testing.expect(scrolled > 0);
 }
 
 test "property: a redraw wakes the host exactly when the frame it publishes changed" {
-    // Tern redraws every loop turn; an unchanged frame must not wake the host
-    // (segel repainted on each wake). Oracle (model): the inputs of the last
-    // published frame; a redraw wakes once iff its inputs differ from them or
-    // the frame was invalidated, and the slab's published generation agrees.
     const seed = test_seed.get(680);
     errdefer test_seed.report(seed);
     var prng = std.Random.DefaultPrng.init(seed);
@@ -1023,8 +911,6 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
     defer std.testing.allocator.destroy(prev);
     for (grid) |*row| row.* = @splat(.{});
     var prev_valid = false;
-    // A window showing a doc (doc.zig): what it draws is its doc's hash, its
-    // rect, its top line and its cursor line.
     var d: doc.Doc = .{};
     defer d.deinit(std.testing.allocator);
     var doc_lines = try doc.genDoc(r, &d, std.testing.allocator);
@@ -1037,8 +923,6 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
     var woke: usize = 0;
     var quiet: usize = 0;
     for (0..test_seed.scale(2000)) |step| {
-        // Swarm: every 40 redraws a fresh subset of inputs may change; the
-        // rest are idle redraws, as the loop does.
         if (step % 40 == 0) for (&ops) |*o| {
             o.* = r.boolean();
         };
@@ -1085,7 +969,6 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
         const views = [_]doc_sgtg2.View{.{ .d = &d, .x = in.vx, .y = 0, .w = in.vw, .h = in.rows, .top = in.top, .cursor = in.cur }};
         b.publishGridSlice(grid, prev, &prev_valid, 0, in.rows, in.cols, in.cy, in.cx, in.style, in.vis, if (in.view) &views else &.{});
         prev_valid = true;
-        // A hidden view's fields draw nothing.
         var seen = in;
         if (!seen.view) {
             seen.dh = 0;
@@ -1104,13 +987,11 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
             woke += 1;
         } else quiet += 1;
     }
-    // Reach: both kinds of redraw happened, many times.
     try std.testing.expect(woke > 50);
     try std.testing.expect(quiet > 50);
 }
 
 test "deinit sends detach_surface for its surface, then closes the socket" {
-    // Under kaj (native_bind) and standalone (attach_surface) alike.
     for ([_]bool{ true, false }) |via_kaj| {
         var sv: [2]i32 = undefined;
         try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv));
@@ -1138,10 +1019,8 @@ test "deinit sends detach_surface for its surface, then closes the socket" {
         var payload: proto.DetachSurfacePayload = undefined;
         @memcpy(std.mem.asBytes(&payload), buf[0..det.payload_len]);
         try std.testing.expectEqual(sid, payload.surface_id);
-        // Our end is closed: the next read is EOF, not another message.
         try std.testing.expectError(error.Eof, proto.recvMsgWithFds(peer, &buf, &fds));
 
-        // A second deinit (an exit path after exec! failed) sends nothing.
         b.deinit();
     }
 }
@@ -1156,9 +1035,9 @@ test "nextKey drains the InputRing into Tern keys: text, specials, Ctrl/Alt, scr
     @memcpy(e_utf8.utf8[0..2], "é");
     const evs = [_]proto.InputEvent{
         .{ .kind = key, .state = 1, .keysym = ':' },
-        .{ .kind = key, .state = 0, .keysym = ':' }, // release: no key
-        .{ .kind = key, .state = 1, .keysym = 0xffe1 }, // Shift_L alone: no key
-        .{ .kind = key, .state = 2, .keysym = 'q' }, // repeat counts
+        .{ .kind = key, .state = 0, .keysym = ':' },
+        .{ .kind = key, .state = 1, .keysym = 0xffe1 },
+        .{ .kind = key, .state = 2, .keysym = 'q' },
         .{ .kind = key, .state = 1, .keysym = '!' },
         .{ .kind = key, .state = 1, .keysym = 0xff0d },
         .{ .kind = key, .state = 1, .keysym = 0xff1b },
@@ -1168,8 +1047,8 @@ test "nextKey drains the InputRing into Tern keys: text, specials, Ctrl/Alt, scr
         .{ .kind = key, .state = 1, .keysym = 0xffc2 },
         e_utf8,
         .{ .kind = @intFromEnum(proto.InputKind.pointer_motion), .x_px = 5 },
-        .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = 50 }, // 2.5 lines down
-        .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = -30 }, // 0.5 + -1.5: 1 up
+        .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = 50 },
+        .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = -30 },
         .{ .kind = @intFromEnum(proto.InputKind.pointer_scroll), .dy_px = 1e9 },
     };
     for (evs) |ev| try std.testing.expect(ring.push(ev));
@@ -1179,7 +1058,6 @@ test "nextKey drains the InputRing into Tern keys: text, specials, Ctrl/Alt, scr
         keys.ctrlKey('e'),         keys.ctrlKey('e'),     keys.ctrlKey('y'),
     };
     for (want) |k| try std.testing.expectEqual(@as(?keys.Key, k), b.nextKey());
-    // A flung scroll is capped, then the ring is empty.
     var n: usize = 0;
     while (b.nextKey()) |k| : (n += 1) try std.testing.expectEqual(keys.ctrlKey('e'), k);
     try std.testing.expectEqual(@as(usize, scroll_lines_max), n);

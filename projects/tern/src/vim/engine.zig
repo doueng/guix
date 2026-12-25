@@ -1,9 +1,3 @@
-//! The Vim engine: one key at a time, a state machine over Normal,
-//! Insert, Replace, Visual (char, line, block) and the command line, with
-//! counts, registers, operators, motions, text objects, dot repeat and
-//! macros. It follows Vim's normal.c and ops.c closely enough that
-//! headless Neovim, fed the same keys, leaves the same text and cursor
-//! (test/nvim).
 const std = @import("std");
 const sys = @import("sys");
 const assert = std.debug.assert;
@@ -39,10 +33,8 @@ pub const Region = struct {
     c2: u64 = 0,
 };
 
-/// What Insert mode was entered with, for its count and for '.'.
 const InsertKind = enum { insert, append, open_below, open_above, change, block_insert, block_append };
 
-/// An avy jump (s and S, jump.zig) while v.pending is .jump.
 pub const Jump = struct {
     phase: enum { char1, char2, label } = .char1,
     back: bool = false,
@@ -50,8 +42,6 @@ pub const Jump = struct {
     cands: std.ArrayList(jump.Cand) = .empty,
     labels: std.ArrayList(jump.Label) = .empty,
     typed: jump.Label = .{},
-    /// The command landed by a jump, so '.' does not repeat it (evil's
-    /// avy motions are :repeat abort).
     used: bool = false,
 };
 
@@ -65,23 +55,19 @@ pub const Vim = struct {
     op_key: Key = 0,
     pending: Pend = .none,
     pend_key: Key = 0,
-    /// A Visual or command-line mode entered from operator-pending ...
     vis_anchor: u64 = 0,
     last_vis: struct { mode: Mode = .visual, anchor: u64 = 0, cursor: u64 = 0, set: bool = false } = .{},
-    // Insert.
     ins_start: u64 = 0,
     ins_count: u64 = 1,
     ins_kind: InsertKind = .insert,
     ins_keys: std.ArrayList(Key) = .empty,
     ins_block: struct { l1: u64 = 0, l2: u64 = 0, col: u64 = 0, left: u64 = 0, dollar: bool = false } = .{},
-    /// The line whose only text is an automatic indent nobody typed after.
     ai_line: ?u64 = null,
     one_cmd: bool = false,
     replaced: std.ArrayList(u8) = .empty,
     ins_repeating: bool = false,
     last_insert: std.ArrayList(u8) = .empty,
     last_ins_pos: ?u64 = null,
-    // Dot repeat.
     cmd_keys: std.ArrayList(Key) = .empty,
     dot_keys: std.ArrayList(Key) = .empty,
     dot_count: u64 = 0,
@@ -89,13 +75,10 @@ pub const Vim = struct {
     dot_wait_insert: bool = false,
     is_change: bool = false,
     from_dot: bool = false,
-    // Macros.
     rec_reg: ?usize = null,
     rec_bytes: std.ArrayList(u8) = .empty,
     last_play: ?u21 = null,
-    // f t F T.
     last_find: struct { c: u21 = 0, fwd: bool = true, till: bool = false, set: bool = false } = .{},
-    // Command line.
     cmd: std.ArrayList(u8) = .empty,
     cmd_at: usize = 0,
     cmd_kind: u8 = ':',
@@ -104,28 +87,18 @@ pub const Vim = struct {
     cmd_hist: std.ArrayList([]u8) = .empty,
     search_hist: std.ArrayList([]u8) = .empty,
     hist_at: usize = 0,
-    /// The cursor before the key being handled: parinfer's prevCursor.
     cursor_before: u64 = 0,
-    /// Called after every edit of a Lisp buffer (parinfer, lisp.zig).
     after_edit: ?*const fn (*Vim) anyerror!void = null,
     edited: bool = false,
     scratch: std.ArrayList(u8) = .empty,
-    /// Set when the last command failed (Vim beeps).
     failed: bool = false,
-    /// The search a / or ? motion used, for an operator.
     startofline: bool = true,
     op_g: bool = false,
-    /// Re-indents lines (the = operator); lisp.zig sets it for Lisps.
     indent_fn: ?*const fn (*Vim, u64, u64) anyerror!void = null,
-    /// The indent of a new line whose text follows byte pos, or null for
-    /// autoindent's copy; lisp.zig sets it so o and Enter follow the parens.
     newline_indent_fn: ?*const fn (*Vim, u64) anyerror!?u64 = null,
     textwidth: u64 = 80,
     visual_op: bool = false,
-    /// s or S under way: its characters, then its candidates and labels.
     jmp: Jump = .{},
-    /// A bracketed paste's text while its p runs: the clipboard's bytes,
-    /// already read by the terminal.
     paste_text: ?[]const u8 = null,
 
     pub fn buf(v: *Vim) *Buffer {
@@ -144,7 +117,6 @@ pub const Vim = struct {
         v.ed.win().curswant = text.column(v.buf(), v.cur(), v.ts());
     }
 
-    /// Normal mode keeps the cursor on a character, not on a line's NUL.
     fn clamp(v: *Vim) void {
         const b = v.buf();
         var p = @min(v.cur(), b.len());
@@ -154,7 +126,6 @@ pub const Vim = struct {
         if (p > n) p = n;
         if (p < s) p = s;
         if (p == n and n > s) p = text.prevChar(b, n);
-        // On a character's start, not inside it.
         while (p > s and b.byteAt(p) & 0xC0 == 0x80) p -= 1;
         v.setCur(p);
     }
@@ -163,10 +134,6 @@ pub const Vim = struct {
         return (v.mode == .normal or v.mode == .visual or v.mode == .visual_line or v.mode == .visual_block) and v.pending == .none and v.op == .none and v.count == 0 and v.reg == null;
     }
 
-    /// A bracketed paste (Cmd+V, Ghostty's paste_from_clipboard) in
-    /// Normal or Visual: the text goes into the unnamed register as the
-    /// clipboard would, and p puts it, so Cmd+V and p paste the same.
-    /// Elsewhere (a pending operator, a count) it is dropped.
     pub fn pasteNormal(v: *Vim, s: []const u8) !void {
         if (!v.idle() or s.len == 0) return;
         v.paste_text = s;
@@ -177,9 +144,6 @@ pub const Vim = struct {
     pub fn isVisual(v: *const Vim) bool {
         return v.mode == .visual or v.mode == .visual_line or v.mode == .visual_block;
     }
-
-    // Edits: every change goes through these, so parinfer and the dirty
-    // flag see it.
 
     fn ins(v: *Vim, pos: u64, s: []const u8) !void {
         if (s.len == 0) return;
@@ -203,10 +167,8 @@ pub const Vim = struct {
         b.cursor_hint = .{ l, c - text.start(b, l) };
     }
 
-    /// One key. typed: it came from the keyboard, not a macro or '.'.
     pub fn feed(v: *Vim, k: Key, typed: bool, dot: bool) !void {
         if (typed and v.rec_reg != null) {
-            // The q that ends a recording is not recorded.
             const stops = v.mode == .normal and v.pending == .none and k == 'q' and v.op == .none;
             if (!stops) try keys.encode(k, &v.rec_bytes, gpa);
         }
@@ -224,7 +186,6 @@ pub const Vim = struct {
             .cmdline => v.cmdlineKey(k),
             else => v.normalKey(k),
         };
-        // An edit a read-only buffer refused ends the command, as a beep.
         r catch |e| {
             if (e == error.ReadOnly) v.fail();
             return e;
@@ -248,7 +209,6 @@ pub const Vim = struct {
         if (!v.from_dot) try v.cmd_keys.append(gpa, k);
     }
 
-    /// The command that just finished changed text: it is what '.' repeats.
     fn changed(v: *Vim) !void {
         if (v.from_dot or v.jmp.used) return;
         if (v.mode == .insert or v.mode == .replace) {
@@ -281,16 +241,12 @@ pub const Vim = struct {
         v.pending = .none;
     }
 
-    /// A failed command beeps, ends any pending operator and, as Vim's
-    /// beep_flush, drops the keys a macro or '.' still had queued.
     fn fail(v: *Vim) void {
         v.failed = true;
         v.reset();
         v.ed.queue.clearRetainingCapacity();
         v.ed.queue_at = 0;
     }
-
-    // Normal and Visual mode.
 
     fn normalKey(v: *Vim, k: Key) !void {
         if (v.pending != .none) return v.pendingKey(k);
@@ -403,7 +359,7 @@ pub const Vim = struct {
             .obj_i, .obj_a => return v.textObject(k, p == .obj_a),
             .bracket_open, .bracket_close => {
                 v.reset();
-                if (k == 'p' or k == 'P') return; // ]p: not built
+                if (k == 'p' or k == 'P') return;
             },
             else => v.reset(),
         }
@@ -599,14 +555,8 @@ pub const Vim = struct {
             v.ed.message("\"{s}\" {d} lines", .{ s.name[0..s.name_len], text.lines(b) });
             return;
         }
-        // A motion.
         return v.doMotion(k, k, 0);
     }
-
-    // s and S: Doom's evil-avy-goto-char-2-below and -above (jump.zig).
-    // Two characters, then a label; landing is an inclusive motion, so it
-    // moves the cursor, extends a selection or ends an operator's range.
-    // A count is ignored, as evil's avy motions ignore theirs.
 
     fn startJump(v: *Vim, back: bool) !void {
         v.jmp.phase = .char1;
@@ -616,7 +566,6 @@ pub const Vim = struct {
         v.ed.prompt("char 1: ", .{});
     }
 
-    /// What the current window shows, as draw.zig lays it out.
     fn jumpView(v: *Vim) jump.View {
         const w = v.ed.win();
         const skip = if (w.skip_line == w.top) w.top_skip else 0;
@@ -625,8 +574,6 @@ pub const Vim = struct {
 
     fn jumpKey(v: *Vim, k: Key) !void {
         const j = &v.jmp;
-        // avy-escape-chars: ESC and C-g end the jump (and any operator);
-        // a selection stays.
         if (k == keys.esc or k == keys.ctrlKey('g')) {
             v.ed.msg_len = 0;
             return v.reset();
@@ -634,7 +581,6 @@ pub const Vim = struct {
         const c: ?u21 = if (k == keys.enter) '\n' else if (k == keys.tab) '\t' else if (keys.isChar(k)) @intCast(keys.cp(k)) else null;
         switch (j.phase) {
             .char1, .char2 => {
-                // read-char refuses a key that is no character.
                 const ch = c orelse {
                     v.ed.msg_len = 0;
                     return v.fail();
@@ -653,7 +599,6 @@ pub const Vim = struct {
                         v.ed.message("zero candidates", .{});
                         return v.reset();
                     },
-                    // avy-single-candidate-jump.
                     1 => return v.land(j.cands.items[0].pos),
                     else => {},
                 }
@@ -671,7 +616,6 @@ pub const Vim = struct {
                     .land => |i| return v.land(j.cands.items[i].pos),
                     .miss => {
                         var nb: [32]u8 = undefined;
-                        // Prefixed with jump: so the prompt stays while labels show.
                         v.ed.prompt("jump: No such candidate: {s}, hit `C-g' to quit.", .{keys.name(k, &nb)});
                     },
                 }
@@ -687,7 +631,6 @@ pub const Vim = struct {
     }
 
     fn shortcut(v: *Vim, s: []const u8) !void {
-        // Run as the operator and motion it stands for, with the count.
         v.op = v.opFor(s[0]).?;
         v.op_key = s[0];
         return v.operatorKey(s[1]);
@@ -705,13 +648,11 @@ pub const Vim = struct {
                     else => .format,
                 };
                 if (v.op != .none) {
-                    // g~g~, gugu, gUgU, gcgc: the line.
                     if (v.op == op) return v.lineOperator();
                     return v.fail();
                 }
                 if (v.isVisual()) return v.visualOperator(op, k);
                 v.op = op;
-                // gUU, guu, g~~, gcc, gqq: the second key repeats the op.
                 v.op_key = k;
                 v.op_g = true;
                 return;
@@ -740,7 +681,6 @@ pub const Vim = struct {
                 return;
             },
             'd', 'D', 'r', 'R' => {
-                // Language-server lookups: config runs them.
                 v.reset();
                 const name: []const u8 = switch (k) {
                     'd' => "lsp-definition",
@@ -810,12 +750,8 @@ pub const Vim = struct {
         }
     }
 
-    // Motions.
-
     pub const Mot = struct { pos: u64, kind: motion.Kind, want: ?u64 = null, keep_want: bool = false, jump: bool = false, special: bool = false };
 
-    /// The motion for key k (prefix: 'g', 'f' and its kind, or marks),
-    /// with the count; null when it fails.
     fn motionFor(v: *Vim, k: Key, prefix: Key, c: u21) !?Mot {
         const b = v.buf();
         const p = v.cur();
@@ -870,7 +806,6 @@ pub const Vim = struct {
             'h', keys.left, keys.backspace, keys.ctrlKey('h') => {
                 const s = text.start(b, line);
                 if (k == keys.backspace or k == keys.ctrlKey('h')) {
-                    // 'whichwrap' b: backspace goes to the previous line.
                     var q = p;
                     var t: u64 = 0;
                     while (t < n) : (t += 1) {
@@ -880,9 +815,6 @@ pub const Vim = struct {
                     if (q == p) return if (op_pending) .{ .pos = p, .kind = .exclusive } else null;
                     return .{ .pos = q, .kind = .exclusive };
                 }
-                // With an operator, h that cannot move still runs it on
-                // nothing (Vim beeps but keeps the operator: c enters
-                // Insert mode).
                 if (p <= s) return if (op_pending) .{ .pos = p, .kind = .exclusive } else null;
                 var q = p;
                 var t: u64 = 0;
@@ -898,7 +830,6 @@ pub const Vim = struct {
                         const r = text.inc(b, &q);
                         if (r == -1) break;
                         if (r == 2 and !op_pending) {
-                            // Onto the next line, as 'whichwrap' s.
                             if (text.inc(b, &q) == -1) {
                                 q = text.prevChar(b, q);
                                 break;
@@ -927,8 +858,6 @@ pub const Vim = struct {
                 return .{ .pos = if (op_pending) text.lastChar(b, l) else q, .kind = .inclusive, .want = std.math.maxInt(u64) };
             },
             '|' => return .{ .pos = text.atColumn(b, line, n - 1, v.ts(), false), .kind = .exclusive, .want = n - 1 },
-            // With wrap on, bare j and k move by visual rows; an operator
-            // keeps Vim's linewise j (dj deletes two lines).
             'j', keys.down, keys.ctrlKey('n'), keys.ctrlKey('j') => return v.vertical(@intCast(n), !op_pending),
             'k', keys.up, keys.ctrlKey('p') => return v.vertical(-@as(i64, @intCast(n)), !op_pending),
             '+', keys.enter, keys.ctrlKey('m') => {
@@ -947,7 +876,6 @@ pub const Vim = struct {
             'w', 'W' => {
                 var q = p;
                 const big = k == 'W';
-                // cw on a word is ce (Vim's special case).
                 if (v.op == .change and text.class(b, p, big) != 0) {
                     if (!motion.endWord(b, &q, n, big, true, false)) return null;
                     return .{ .pos = q, .kind = .inclusive };
@@ -956,7 +884,6 @@ pub const Vim = struct {
                     if (q == p) return null;
                 }
                 if (op_pending) {
-                    // Do not end on a NUL past the line's text.
                     const ql = text.lineOf(b, q);
                     if (q == text.nul(b, ql) and q > text.start(b, ql) and q > p and ql == text.lineOf(b, p)) {
                         return .{ .pos = text.prevChar(b, q), .kind = .inclusive };
@@ -988,7 +915,6 @@ pub const Vim = struct {
                     return v.lineJump(@max(l, 1) - 1);
                 }
                 const q = motion.matchPair(b, p) orelse {
-                    // Neovim clears the operator but keeps a macro going.
                     v.reset();
                     return error.QuietFail;
                 };
@@ -1020,8 +946,6 @@ pub const Vim = struct {
                 return .{ .pos = m, .kind = .exclusive, .jump = true, .special = true };
             },
             '*', '#' => {
-                // The keyword under or after the cursor on its line, else
-                // the non-blank run there (without word edges), as Vim.
                 const nul_ = text.nul(b, line);
                 var q = p;
                 while (q < nul_ and text.class(b, q, false) != 2) q = text.nextChar(b, q);
@@ -1044,7 +968,6 @@ pub const Vim = struct {
                 }
                 if (is_kw) try pat.appendSlice(gpa, "\\>");
                 v.setSearch(pat.items, k == '#');
-                // * ignores 'smartcase'.
                 const m = try v.searchFromOpts(pat.items, if (k == '*') wd.from else wd.from, k == '#', n, false) orelse return null;
                 v.ed.hl_off = false;
                 return .{ .pos = m, .kind = .exclusive, .jump = true, .special = true };
@@ -1064,7 +987,6 @@ pub const Vim = struct {
         const b = v.buf();
         const line = text.lineOf(b, v.cur());
         const last = text.lastLine(b);
-        // A closed fold counts as one line, as in Vim.
         const hid = v.ed.hidden(v.ed.win().buf);
         var l: u64 = undefined;
         if (delta > 0) {
@@ -1080,16 +1002,12 @@ pub const Vim = struct {
         return .{ .pos = text.atColumn(b, l, v.ed.win().curswant, v.ts(), past), .kind = .linewise, .keep_want = true };
     }
 
-    /// j and k on visual rows when wrap is on (evil-respect-visual-line-mode
-    /// in a common Doom config): the column on the row is kept across
-    /// a run of them, as curswant is across lines.
     fn verticalRows(v: *Vim, delta: i64) ?Mot {
         const b = v.buf();
         const w = v.ed.win();
         var r = wrap.Rows.init(gpa, b, w.w -| v.ed.gutter(v.ed.curSlot()), v.ts());
         defer r.deinit();
         r.hidden = v.ed.hidden(w.buf);
-        // Rows as drawn: Org links concealed off the cursor's line.
         if (v.ed.curSlot().lang == .org) {
             r.conceal = org.concealLinks;
             r.reveal = text.lineOf(b, v.cur());
@@ -1173,7 +1091,6 @@ pub const Vim = struct {
         return v.moveTo(m);
     }
 
-    /// A motion's end: the operator's range, else the cursor's new place.
     fn moveTo(v: *Vim, m: Mot) !void {
         if (v.op != .none) return v.applyOperator(m);
         if (m.jump) v.pushJump();
@@ -1184,8 +1101,6 @@ pub const Vim = struct {
         v.count = 0;
         v.reg = null;
     }
-
-    // Operators.
 
     fn operatorKey(v: *Vim, k: Key) !void {
         if (k == v.op_key) return v.lineOperator();
@@ -1222,7 +1137,6 @@ pub const Vim = struct {
         }
     }
 
-    /// dd, cc, yy, >>, g~~ and the like: count lines from the cursor.
     fn lineOperator(v: *Vim) !void {
         const b = v.buf();
         const n = v.total();
@@ -1230,8 +1144,6 @@ pub const Vim = struct {
         const line = text.lineOf(b, v.cur());
         const last = text.lastLine(b);
         if (line + n - 1 > last) {
-            // Vim fails dd with a count past the end, except for the
-            // last line itself.
             if (line + n - 1 > last and n > 1 and line + n - 2 >= last + 0 and false) return v.fail();
         }
         const l2 = @min(line + n - 1, last);
@@ -1250,9 +1162,6 @@ pub const Vim = struct {
             return v.runOperator(.{ .kind = .line, .from = text.start(b, la), .to = text.nul(b, lz), .l1 = la, .l2 = lz }, a, m.special);
         }
         var inclusive = m.kind == .inclusive;
-        // :h exclusive: an exclusive motion ending in column 0 of a later
-        // line ends at the end of the line before, inclusive, or becomes
-        // linewise when it started in the indent.
         if (!inclusive and lz > la and z == text.start(b, lz)) {
             lz -= 1;
             const in_indent = a <= text.firstNonBlank(b, la);
@@ -1269,8 +1178,6 @@ pub const Vim = struct {
         if (inclusive and z < b.len() and b.byteAt(z) != '\n') to = text.nextChar(b, z);
         if (inclusive and z < b.len() and b.byteAt(z) == '\n' and false) to = z + 1;
         if (to < a) a = to;
-        // A charwise delete over several lines whose ends are blank
-        // becomes linewise (ops.c, op_delete).
         if (v.op == .delete and lz > la) {
             var q = to;
             const n2 = text.nul(b, lz);
@@ -1352,10 +1259,6 @@ pub const Vim = struct {
         }
     }
 
-    /// Stores text an operator took: the named register, else "0 for a
-    /// yank, "1 (shifting the others) for a delete of lines or over a
-    /// special motion, "- for a small delete. The unnamed register
-    /// always holds the last.
     fn store(v: *Vim, kind: ed_mod.RegKind, s: []const u8, width: u64, is_delete: bool, special: bool) !void {
         const r = v.reg orelse '"';
         if (r == '_') return;
@@ -1372,7 +1275,6 @@ pub const Vim = struct {
         if (!is_delete) {
             try ed.setReg(1, kind, s, width, false);
         } else if (kind == .line or special or std.mem.indexOfScalar(u8, s, '\n') != null) {
-            // Shift "1.."8 to "2.."9.
             const last = &ed.regs[10];
             if (last.text.len > 0) gpa.free(last.text);
             var i: usize = 10;
@@ -1385,8 +1287,6 @@ pub const Vim = struct {
         if (ed.opts.clipboard) clipboardCopy(kind, s);
     }
 
-    /// Deletes the region's text; for lines, keeps Vim's line model (the
-    /// last line's newline stays the text's final newline).
     fn deleteRegion(v: *Vim, r: Region) !void {
         const b = v.buf();
         switch (r.kind) {
@@ -1400,7 +1300,6 @@ pub const Vim = struct {
                     const s = text.nul(b, r.l1 - 1);
                     try v.del(s, text.nul(b, r.l2) - s);
                 } else {
-                    // Every line: the buffer becomes one empty line.
                     try v.del(0, b.len());
                 }
             },
@@ -1464,7 +1363,6 @@ pub const Vim = struct {
                 v.reset();
                 switch (r.kind) {
                     .line => {
-                        // Keep the first line's indent (autoindent).
                         const ind_len = text.indentLen(b, r.l1);
                         const ind = try text.dupe(gpa, b, text.start(b, r.l1), text.start(b, r.l1) + ind_len);
                         defer gpa.free(ind);
@@ -1501,10 +1399,6 @@ pub const Vim = struct {
             .tilde, .lower, .upper => {
                 const keep = v.cur();
                 try v.caseRegion(r, op);
-                // Where Neovim leaves the cursor: Visual lines at the first
-                // column; g~~ with no count no further right than the first
-                // non-blank, with a count where it was; other line motions
-                // at the motion's start.
                 if (r.kind == .line) {
                     if (v.visual_op) {
                         v.setCur(text.start(b, r.l1));
@@ -1678,8 +1572,6 @@ pub const Vim = struct {
     }
 
     fn formatLines(v: *Vim, l1: u64, l2: u64) !void {
-        // gq: join the lines and wrap at 'textwidth', keeping the first
-        // line's indent.
         const b = v.buf();
         const s = text.start(b, l1);
         const e = text.nul(b, l2);
@@ -1710,18 +1602,12 @@ pub const Vim = struct {
         v.setCur(text.firstNonBlank(b, text.lineOf(b, s + out.items.len)));
     }
 
-    // Put, join, replace, increment.
-
-    /// Puts a register: the clipboard first when it is the register's
-    /// source ("+ and "*, or the unnamed one with 'clipboard').
     fn put(v: *Vim, before: bool, gp: bool, count: u64) !void {
         const ri = Editor.regIndex(v.reg orelse '"') orelse return v.fail();
         v.syncClipboard(ri);
         return v.putReg(ri, before, gp, count);
     }
 
-    /// Brings the clipboard into register i when it is i's source. A
-    /// bracketed paste's bytes (paste_text) stand in for wl-paste.
     pub fn syncClipboard(v: *Vim, i: usize) void {
         const plus = Editor.regIndex('+').?;
         const star = Editor.regIndex('*').?;
@@ -1741,8 +1627,6 @@ pub const Vim = struct {
         const line = text.lineOf(b, p);
         switch (kind) {
             .char => {
-                // At the line's end (a visual p that took its last word), after
-                // is where the cursor is, not past the newline.
                 const at = if (before or text.empty(b, line) or p >= text.nul(b, line)) p else text.nextChar(b, p);
                 var all: std.ArrayList(u8) = .empty;
                 defer all.deinit(gpa);
@@ -1884,7 +1768,6 @@ pub const Vim = struct {
         try v.changed();
     }
 
-    /// r in Visual mode: every character of the selection becomes k.
     fn replaceSelection(v: *Vim, k: Key) !void {
         const b = v.buf();
         var r = v.selection();
@@ -1935,7 +1818,6 @@ pub const Vim = struct {
         const s = text.start(b, line);
         const nul = text.nul(b, line);
         var p = v.cur();
-        // Back to the start of a number under the cursor.
         while (p > s and std.ascii.isDigit(b.byteAt(p - 1)) and std.ascii.isDigit(b.byteAt(p))) p -= 1;
         while (p < nul and !std.ascii.isDigit(b.byteAt(p))) p += 1;
         if (p >= nul) return v.fail();
@@ -2005,8 +1887,6 @@ pub const Vim = struct {
         v.setCur(text.firstNonBlank(b, line));
     }
 
-    // Visual mode.
-
     fn enterVisual(v: *Vim, m: Mode) !void {
         const n = v.count;
         v.reset();
@@ -2029,7 +1909,6 @@ pub const Vim = struct {
         v.clamp();
     }
 
-    /// The selection as a region.
     pub fn selection(v: *Vim) Region {
         const b = v.buf();
         const a = @min(v.vis_anchor, v.cur());
@@ -2057,7 +1936,6 @@ pub const Vim = struct {
         }
     }
 
-    /// Keys only Visual mode has; true when handled.
     fn visualKey(v: *Vim, k: Key) !bool {
         const b = v.buf();
         switch (k) {
@@ -2152,7 +2030,6 @@ pub const Vim = struct {
                 v.reg = @intCast(0);
                 v.setCur(if (r.kind == .line) text.start(b, @min(r.l1, text.lastLine(b))) else r.from);
                 _ = keep_reg;
-                // Put the saved text where the selection was.
                 const ri2 = tmp;
                 const save0 = v.ed.regs[0];
                 v.ed.regs[0] = v.ed.regs[ri2];
@@ -2163,7 +2040,6 @@ pub const Vim = struct {
                 } else if (r.kind == .line and saved.kind == .line and r.l2 >= text.lastLine(b) + 1) {
                     try v.putReg(0, false, false, 1);
                 } else if (r.kind == .char and saved.kind == .line) {
-                    // Lines into a charwise selection: split the line.
                     try v.ins(v.cur(), "\n");
                     v.setCur(v.cur() + 1);
                     try v.putReg(0, true, false, 1);
@@ -2185,7 +2061,6 @@ pub const Vim = struct {
                     const dollar = r.c2 == std.math.maxInt(u64);
                     v.ins_block = .{ .l1 = r.l1, .l2 = r.l2, .col = col, .left = r.c1, .dollar = dollar and k == 'A' };
                     var p = if (dollar and k == 'A') text.nul(b, r.l1) else text.atColumn(b, r.l1, col, v.ts(), true);
-                    // A appends past a short line's end: pad it to the block.
                     const have = text.column(b, p, v.ts());
                     if (k == 'A' and !dollar and have < col) {
                         var sp: std.ArrayList(u8) = .empty;
@@ -2227,8 +2102,6 @@ pub const Vim = struct {
         v.count = n;
         v.visual_op = true;
         defer v.visual_op = false;
-        // '.' after a Visual operator repeats it over as many lines and
-        // characters, from the cursor (a simplification of Vim's).
         if (!v.from_dot and op != .yank) {
             v.cmd_keys.clearRetainingCapacity();
             const lines_n = r.l2 - r.l1;
@@ -2288,8 +2161,6 @@ pub const Vim = struct {
         };
     }
 
-    // Insert and Replace mode.
-
     fn startInsert(v: *Vim, kind: InsertKind, at: u64, n: u64) !void {
         v.setCur(at);
         v.dot_count = if (v.hasCount()) n else 0;
@@ -2314,8 +2185,6 @@ pub const Vim = struct {
         if (kind != .open_below and kind != .open_above and kind != .change) v.ai_line = null;
     }
 
-    /// The indent for a new line after byte pos: a Lisp's from its parens
-    /// (newline_indent_fn), else autoindent's copy of LINE's up to col max.
     fn newIndent(v: *Vim, line: u64, pos: u64, max: u64) ![]u8 {
         const b = v.buf();
         if (!v.ed.opts.autoindent) return gpa.alloc(u8, 0);
@@ -2327,7 +2196,6 @@ pub const Vim = struct {
         return text.dupe(gpa, b, text.start(b, line), text.start(b, line) + @min(text.indentLen(b, line), max));
     }
 
-    /// o and O: a new line below or above with the current line's indent.
     fn openLine(v: *Vim, above: bool) !void {
         const b = v.buf();
         const line = text.lineOf(b, v.cur());
@@ -2380,15 +2248,12 @@ pub const Vim = struct {
             if (v.mode == .replace) try v.replaced.append(gpa, 0);
             const ind = try v.newIndent(line, p, p - text.start(b, line));
             defer gpa.free(ind);
-            // An indent nobody typed after is removed on leaving the line.
             if (v.ai_line) |al| if (al == line and text.firstNonBlank(b, line) == text.nul(b, line)) {
                 const s = text.start(b, line);
                 const n = text.nul(b, line) - s;
                 try v.del(s, n);
                 v.setCur(s);
             };
-            // Trailing blanks before the cursor stay; blanks after it go
-            // with the new line's autoindent.
             var q = v.cur();
             const nul = text.nul(b, line);
             var rm: u64 = 0;
@@ -2531,7 +2396,6 @@ pub const Vim = struct {
 
     fn leaveInsert(v: *Vim) !void {
         const b = v.buf();
-        // A count repeats what was typed.
         if (v.ins_count > 1 and !v.ins_repeating) {
             v.ins_repeating = true;
             defer v.ins_repeating = false;
@@ -2539,7 +2403,6 @@ pub const Vim = struct {
             const ks = try gpa.dupe(Key, v.ins_keys.items);
             defer gpa.free(ks);
             while (t < v.ins_count) : (t += 1) {
-                // Each repeat opens its line below the last, as Vim's.
                 if (v.ins_kind == .open_below or v.ins_kind == .open_above) try v.openLine(false);
                 for (ks) |k| try v.insertKey(k);
             }
@@ -2554,7 +2417,6 @@ pub const Vim = struct {
             }
             v.ai_line = null;
         }
-        // The '.' register: what was typed, as text.
         v.last_insert.clearRetainingCapacity();
         for (v.ins_keys.items) |k| {
             var tb: [4]u8 = undefined;
@@ -2603,12 +2465,8 @@ pub const Vim = struct {
             try v.ins(p, typed);
         }
         _ = keep;
-        // The cursor goes to the block's top left, as Vim's (leaveInsert
-        // then moves back one).
         v.setCur(text.nextChar(b, text.atColumn(b, blk.l1, blk.left, v.ts(), true)));
     }
-
-    // The command line.
 
     fn openCmdline(v: *Vim, kind: u8) !void {
         v.cmd_from = if (v.isVisual()) .visual else .normal;
@@ -2745,14 +2603,12 @@ pub const Vim = struct {
             try ex.run(v, line);
             return;
         }
-        // A search: a motion, for an operator when one is pending.
         try addHistory(&v.search_hist, line);
         var pat = line;
         if (pat.len == 0) {
             if (v.ed.search_len == 0) return v.fail();
             pat = v.ed.search[0..v.ed.search_len];
         } else {
-            // A trailing /e or /+n offset is not supported: cut it.
             if (std.mem.lastIndexOfScalar(u8, pat, v.cmd_kind)) |i| {
                 if (i > 0 and pat[i - 1] != '\\') pat = pat[0..i];
             }
@@ -2810,7 +2666,6 @@ pub const Vim = struct {
     }
 };
 
-/// The count of the line operator (g~~) now running, 0 for others.
 var line_op_count: u64 = 0;
 
 fn countChars(b: *const Buffer, from: u64, to: u64) u64 {
@@ -2820,8 +2675,6 @@ fn countChars(b: *const Buffer, from: u64, to: u64) u64 {
     return n;
 }
 
-/// The end (exclusive) of a block's columns on line: the first position
-/// at or past display column c2.
 fn blockEnd(b: *const Buffer, line: u64, c2: u64, tabstop: u64) u64 {
     const s = text.start(b, line);
     const n = text.nul(b, line);
@@ -2850,7 +2703,6 @@ fn caseMap(cp: u21, upper: bool) u21 {
         const c: u8 = @intCast(cp);
         return if (upper) std.ascii.toUpper(c) else std.ascii.toLower(c);
     }
-    // Latin-1 and Latin Extended-A, Greek and Cyrillic basics.
     if (upper) {
         if ((cp >= 0xE0 and cp <= 0xFE and cp != 0xF7)) return cp - 32;
         if (cp >= 0x3B1 and cp <= 0x3C9 and cp != 0x3C2) return cp - 32;
@@ -2865,7 +2717,6 @@ fn caseMap(cp: u21, upper: bool) u21 {
     return cp;
 }
 
-/// The UTF-8 of a key that types text, or null.
 pub fn keyChar(k: Key, out: *[4]u8) ?[]const u8 {
     if (!keys.isChar(k)) return null;
     const n = std.unicode.utf8Encode(@intCast(keys.cp(k)), out) catch return null;
@@ -2887,9 +2738,6 @@ fn keyText(k: Key, scratch: *std.ArrayList(u8)) ?[]const u8 {
     return scratch.items;
 }
 
-/// Sends text to the Wayland clipboard (wl-copy), the one copy that
-/// leaves the process. Best effort. Lines end in a newline there, as
-/// Vim's do, so another program or Tern reads them back as lines.
 pub fn clipboardCopy(kind: ed_mod.RegKind, s: []const u8) void {
     if (sys.getenv("WAYLAND_DISPLAY") == null) return;
     const io = sys.threadedIo();
@@ -2901,7 +2749,6 @@ pub fn clipboardCopy(kind: ed_mod.RegKind, s: []const u8) void {
     _ = child.wait(io) catch {};
 }
 
-/// Reads the Wayland clipboard into register i.
 pub fn clipboardPaste(ed: *Editor, i: usize) void {
     if (sys.getenv("WAYLAND_DISPLAY") == null) return;
     const r = std.process.run(gpa, sys.threadedIo(), .{ .argv = &.{ "wl-paste", "--no-newline" } }) catch return;
@@ -2911,10 +2758,6 @@ pub fn clipboardPaste(ed: *Editor, i: usize) void {
     adoptClipboard(ed, i, r.stdout);
 }
 
-/// Clipboard bytes into register i, where the kind is decided: the
-/// register's own text come back keeps its kind (a yy pastes as lines);
-/// other text is lines when it ends in a newline, else characters, as
-/// Neovim's clipboard provider decides.
 pub fn adoptClipboard(ed: *Editor, i: usize, s: []const u8) void {
     if (s.len == 0) return;
     const r = ed.reg(i);

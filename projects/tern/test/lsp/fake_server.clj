@@ -1,12 +1,3 @@
-;; A fake language server for Tern's LSP tests: JSON-RPC on stdio with
-;; answers worked out from the text it was sent. Each line holding BAD gets
-;; an error; definition is the line that starts with "fn <word>"; hover
-;; and signature help name the word; references and rename cover every
-;; occurrence; the code action turns BAD into GOOD; format trims trailing
-;; spaces; completion offers alpha, alphabet and beta. FAKE_LSP_LOG, when
-;; set, gets each method it receives, one a line. It takes changed ranges
-;; (incremental sync), so a test can compare its text with the buffer's
-;; (the custom request fake/text).
 (require '[cheshire.core :as json] '[clojure.string :as str])
 
 (def in (java.io.BufferedInputStream. System/in))
@@ -49,7 +40,6 @@
     (rng i m (+ m (count w)))))
 
 (defn offset
-  "The index of an LSP position in s (UTF-16 columns are chars here)."
   [s {:keys [line character]}]
   (loop [i 0 l 0]
     (cond (= l line) (min (count s) (+ i character))

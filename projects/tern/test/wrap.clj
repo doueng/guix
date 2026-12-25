@@ -1,8 +1,3 @@
-;; Soft wrap through Tern's Clojure layer: off at
-;; start, SPC t w toggles one buffer's, the -global command and (t/wrap! ...)
-;; set every buffer's; with it on, j moves by visual rows and the text is
-;; never changed.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/wrap.clj")'
 (require '[tern.api :as t] '[tern.main] '[tern.default])
 (tern.default/init!)
 (def fails (atom []))

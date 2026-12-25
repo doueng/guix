@@ -4,8 +4,6 @@
   describe-* can show it and a reload replaces it."
   (:require [clojure.string :as str]))
 
-;; Commands: a name, a doc string, a function of no arguments.
-
 (defonce commands (atom (sorted-map)))
 
 (defn command!
@@ -36,8 +34,6 @@
            (error-message (str name ": " (or (ex-message e) (str e))))))
     (error-message (str "no command " name))))
 
-;; Keys: Doom notation ("SPC f s", "C-x C-s", "M-x", "<left>").
-
 (defn parse-keys [s]
   (if (vector? s)
     s
@@ -47,14 +43,6 @@
           (remove str/blank? (str/split s #" ")))))
 
 (defn key-names [ks] (str/join " " (map tern.core/key-name ks)))
-
-;; Keymaps: {mode {[k1 k2 ...] target}}. A mode is :normal, :visual,
-;; :insert, :motion (normal and visual), or [:lang :clojure],
-;; [:buffer "*jj*"] for the keys of one language or buffer, which come
-;; first; {:lang :clojure :mode :normal} is one language's keys in one
-;; mode, and {:buffer "*tree*" :mode :normal} one buffer's, before all.
-;; A target is a command name, a function, or a key string for the Vim
-;; engine ("keys:dd").
 
 (defonce keymaps (atom {}))
 (defonce labels (atom {}))
@@ -83,9 +71,6 @@
   [ks label]
   (swap! labels assoc [:group (parse-keys ks)] label))
 
-;; Hooks: {hook [f ...]}. A hook runs with a 50 ms deadline (TIGER_STYLE:
-;; a limit on everything), so a runaway hook is stopped, not the editor.
-
 (defonce hooks (atom {}))
 (def hook-ms 50)
 
@@ -100,21 +85,12 @@
            (error-message (str "hook " hook " " id ": " (or (ex-message e) (str e)))))
          (finally (tern.core/deadline! 0)))))
 
-;; Timers: run f every ms, on the main loop (never on another fiber, so
-;; the editor has one writer).
-
 (defonce timers (atom {}))
 (defn every! [id ms f] (swap! timers assoc id {:ms ms :f f :next 0}))
 (defn cancel! [id] (swap! timers dissoc id))
 
-;; Work from other fibers (a process's output, a language server) waits
-;; here for the main loop, which wakes to run it.
-
 (defonce inbox (atom clojure.lang.PersistentQueue/EMPTY))
 (defn post! [f] (swap! inbox conj f) (tern.core/wake!))
-
-;; Modules: Doom's idea, a name with an init function; config picks the
-;; ones it wants with (modules! ...).
 
 (defonce module-table (atom (sorted-map)))
 (defonce enabled (atom #{}))
@@ -131,13 +107,8 @@
         (try (init)
              (catch Throwable e (error-message (str "module " k ": " (ex-message e)))))))))
 
-;; Config reload (tern.reload): settings a config sets, and the files
-;; whose save loads init.clj again.
-
 (def default-settings {:reload-on-save true})
 
-;; Each load of init.clj starts from the defaults, so a line taken out of it
-;; stops counting.
 (defonce settings (atom default-settings))
 
 (defn reload-on-save!
@@ -158,8 +129,6 @@
     (swap! watched update p #(or % (let [f (java.io.File. p)] (when (.exists f) (.lastModified f)))))
     p))
 
-;; Messages.
-
 (defn message [& xs] (tern.core/message (str/join " " xs)))
 
 (defonce ^{:doc "Every message shown, oldest first, at most message-log-max:
@@ -174,16 +143,11 @@
                         (if (> (count v) message-log-max) (subvec v (- (count v) message-log-max)) v))))
 (defn error-message [& xs] (tern.core/error-message (str/join " " xs)))
 
-;; Buffers.
-
 (defn buffer [] (tern.core/current-buffer))
 (defn buffer-path [] (:path (buffer)))
 (defn lang [] (:lang (buffer)))
 (defn ex! [s] (tern.core/ex s))
 (defn keys! [s] (tern.core/feed-keys s))
-
-;; Saving a buffer with no file: :w and SPC f s in one asks its writer,
-;; by buffer name, as a file tree applies its edits (else E32).
 
 (defonce writers (atom {}))
 
@@ -219,10 +183,6 @@
            (or (.exists (java.io.File. d ".jj")) (.exists (java.io.File. d ".git"))) (.getPath d)
            :else (recur (.getParentFile d))))))
 
-;; The minibuffer: one loop that reads keys until a choice, drawing the
-;; candidates in the popup. Matching is orderless: every word of the
-;; query must appear, in any order; !word excludes.
-
 (defn matches? [words s]
   (let [s (str/lower-case s)]
     (every? (fn [w] (if (str/starts-with? w "!")
@@ -236,7 +196,6 @@
 
 (def ^:private k-enter (tern.core/parse-key "RET"))
 (def ^:private k-esc (tern.core/parse-key "ESC"))
-;; C-h deletes too, as in Vim's prompts: a terminal whose Backspace sends BS sends C-h.
 (def ^:private k-del #{(tern.core/parse-key "DEL") (tern.core/parse-key "C-h")})
 (def ^:private k-tab (tern.core/parse-key "TAB"))
 (def ^:private nav-keys
@@ -249,12 +208,10 @@
 (def ^:private k-paste (tern.core/parse-key "<paste>"))
 
 (defn- one-line
-  "Text pasted into a prompt, as one line: a newline becomes a space."
   [s]
   (str/replace (or s "") #"\r?\n" " "))
 
 (defn- pasted
-  "A bracketed paste (Cmd+V) as one line of a prompt's text."
   []
   (one-line (tern.core/paste-text)))
 
@@ -319,8 +276,6 @@
          (char-key? k) (recur (str s (key-char k)) s)
          :else (recur s s))))))
 
-;; A tip: up to 10 lines at the cursor (hover), gone at the next key.
-
 (defonce tip (atom false))
 
 (defn tip!
@@ -331,8 +286,6 @@
 
 (defn yes? [prompt]
   (= "yes" (select (str prompt " ") ["yes" "no"])))
-
-;; Showing text: a read-only scratch buffer, as Emacs's *Help*.
 
 (defn show-text!
   "Shows s in the scratch buffer name, read-only; its handle."

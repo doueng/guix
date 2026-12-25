@@ -1,8 +1,4 @@
 (ns tern.default
-  "Doom's defaults as Tern commands and keys: the leader (read from
-  leader.edn when there is one), which-key groups, M-x, describe, files,
-  buffers, windows, projects, search, auto-save, save-place, and the
-  modules."
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
             [tern.api :as t :refer [defcommand]]
@@ -20,8 +16,6 @@
     (if (.exists f) (try (edn/read-string (slurp f)) (catch Throwable _ default)) default)))
 
 (defn- write-state! [file v] (spit (str (state-dir) "/" file) (pr-str v)))
-
-;; M-x and describe.
 
 (defcommand execute-command "Run a command by name (M-x)." []
   (when-let [c (t/select "M-x " (keys @t/commands)
@@ -84,8 +78,6 @@
     (.mkdirs (java.io.File. d))
     (tern.core/open! (str d "/init.clj"))))
 
-;; Files and buffers.
-
 (defonce recent (atom nil))
 
 (defn- remember-file! [p]
@@ -98,8 +90,6 @@
         (write-state! "projects.edn" (vec (take 50 (distinct (cons root ps)))))))))
 
 (defn file-paint
-  "A :paint for t/select over paths, path-of making each one a file
-  name: its colour in GNU ls, read from LS_COLORS once per picker."
   [path-of]
   (let [tbl (tern.lscolors/table)]
     (fn [p] (let [f (path-of p)] (tern.filecolor/of-file tbl f (.getName (java.io.File. ^String f)))))))
@@ -177,19 +167,10 @@
   (when-let [q (t/read-line* "Search directory: ")]
     (grep-in (or (some-> (t/buffer-path) java.io.File. .getParent) (tern.core/cwd)) q)))
 
-;; Windows: inside Tern first, then Kaj panes and segel windows at the
-;; edge, through keyleader when it is installed.
-
-;; Insert/Replace state lives centrally in tern.core so select-window!,
-;; pair clicks, navigate, and window/buffer commands all share one path.
 (def left-in-insert tern.core/left-in-insert)
 (def switch-window! tern.core/switch-window!)
 
 (defn keyleader
-  "The desktop's keyleader, which Tern's window keys fall through to at its
-  edge: TERN_KEYLEADER, where empty turns it off (check.sh, so no test moves
-  your windows or raises a notification), else ~/.local/bin/keyleader; nil when
-  there is none."
   []
   (let [p (or (System/getenv "TERN_KEYLEADER") (str (System/getenv "HOME") "/.local/bin/keyleader"))]
     (when (and (seq p) (.exists (java.io.File. ^String p))) p)))
@@ -214,10 +195,6 @@
 (defcommand next-window "The next window." [] (tern.core/switch-window! #(tern.core/feed-keys "<C-w>w") {:save? false :restore? false}))
 (defcommand balance-windows "Make the windows the same size (they always are)." [] (t/message "windows split evenly"))
 
-;; Line numbers start off. SPC t l cycles this
-;; buffer's, as Doom's doom/toggle-line-numbers does; the -global command
-;; and (t/line-numbers! ...) in init.clj set the default for every buffer.
-
 (def ^:private next-numbers {:off :absolute :absolute :relative :relative :off})
 
 (defcommand toggle-line-numbers "This buffer's line numbers: absolute, relative, off." []
@@ -230,10 +207,6 @@
         m (next-numbers now)]
     (t/line-numbers! m)
     (t/message "line numbers everywhere:" (name m) "(buffers with their own keep it)")))
-
-;; Soft wrap starts off. SPC t w toggles this
-;; buffer's, as Doom's visual-line-mode; the -global command and
-;; (t/wrap! true) in init.clj set the default for every buffer.
 
 (defcommand toggle-wrap "Soft-wrap this buffer's lines at the window edge (visual-line-mode)." []
   (let [on (not (:wrap (t/buffer)))]
@@ -251,8 +224,6 @@
   (let [ds (tern.core/diags-here)]
     (if (seq ds) (t/message (str/join " | " ds)) (t/message "no diagnostics here"))))
 
-;; Auto-save (Doom's auto-save-visited), auto-revert, save-place.
-
 (defonce places (atom nil))
 
 (defn- save-place! []
@@ -269,8 +240,6 @@
 
 (defn- buffer-changed! []
   (let [b (t/buffer)]
-    ;; If focus reached this buffer in Normal mode by any path other than
-    ;; navigate (e.g. :b, o, <C-w>w), drop any stale saved insert state.
     (when (= :normal (tern.core/mode))
       (swap! left-in-insert dissoc (:handle b)))
     (when (not= (:handle b) @last-buffer)
@@ -279,8 +248,6 @@
         (remember-file! (:path b))
         (restore-place!)
         (t/run-hook :buffer-visited b)))))
-
-;; Leader: leader.edn's bindings, by the Doom command each names.
 
 (def doom->tern
   {"+vertico/switch-workspace-buffer" "switch-buffer"
@@ -318,9 +285,6 @@
    :agent/pick "varv-inbox"})
 
 (defn leader-file
-  "The leader map: TERN_LEADER, else tern/leader.edn in the config dir, else
-  keybindings/leader.edn there (keyleader's, so one map serves every
-  program). None: Doom's defaults."
   []
   (let [config (or (System/getenv "XDG_CONFIG_HOME") (str (System/getenv "HOME") "/.config"))]
     (if-let [p (System/getenv "TERN_LEADER")]
@@ -367,7 +331,6 @@
                     ["SPC t w" "toggle-wrap"] ["SPC t W" "toggle-wrap-global"]
                     ["SPC t p" "toggle-parinfer"] ["SPC q q" "quit"] ["SPC q Q" "quit-force"] ["SPC q r" "restart"] ["SPC c x" "show-diagnostic"]]]
     (t/bind! [:normal :visual] ks cmd))
-  ;; C-h C-j C-k C-l move between windows in every mode, and on into Kaj panes and segel windows at the edge.
   (doseq [[k d] [["C-h" "left"] ["C-j" "down"] ["C-k" "up"] ["C-l" "right"]]]
     (t/bind! [:normal :visual :insert] k (str "focus-" d)))
   (t/bind! :global "M-x" "execute-command"))
@@ -375,14 +338,12 @@
 (defn init! []
   (default-keys!)
   (load-leader!)
-  ;; q closes any *special* buffer, as in Doom's popups.
   (t/bind! [:buffer "*"] "q" "kill-buffer")
   (t/add-hook! :after-command ::visit buffer-changed!)
   (t/add-hook! :file-changed ::leader #(when (= % (leader-file)) (load-leader!) (t/message "leader.edn reloaded")))
   (t/every! ::visit 250 buffer-changed!)
   (t/every! ::places 5000 #(do (save-place!) (when @places (write-state! "places.edn" @places))))
   (t/add-hook! :quit ::places #(do (save-place!) (when @places (write-state! "places.edn" @places))))
-  ;; Doom's auto-save-visited: changed file buffers are written after 5 s.
   (t/every! ::auto-save 5000 #(when (some (fn [b] (and (:dirty b) (:path b))) (tern.core/buffers))
                                 (when (= :normal (tern.core/mode)) (t/ex! "wa"))))
   (doseq [m '[tern.mod.lisp tern.mod.org tern.mod.jj tern.mod.lsp tern.mod.rex tern.mod.varv tern.mod.utkik tern.mod.notify]]

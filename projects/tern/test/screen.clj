@@ -1,10 +1,3 @@
-;; Tern in a pty, read back as a screen: a small terminal emulator over
-;; what Tern writes (cursor moves, SGR colours, text), so tests can check the
-;; cells, their colours and the cursor. Run a named check (wrap, reload,
-;; clipboard, popup); test/kaj_screen.clj has the wrap walk and Ctrl+j in a
-;; real Kaj pane:
-;;     snabb test/screen.clj wrap rel/tern
-;; Each check prints what it saw and exits 1 on a failure.
 (ns screen
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -18,8 +11,6 @@
 (defn- blank [cols rows v] (vec (repeat rows (vec (repeat cols v)))))
 
 (defn- which
-  "PROG as the child's PATH finds it, as execvp does after the environment
-  is set."
   [prog env]
   (if (str/includes? prog "/")
     prog
@@ -28,7 +19,6 @@
         prog)))
 
 (defn screen
-  "CMD on a COLS x ROWS terminal, with ENV added to this process's and in CWD."
   ([cmd] (screen cmd 60 16 nil nil))
   ([cmd cols rows env cwd]
    (let [env (merge (into {} (System/getenv)) env)
@@ -47,7 +37,6 @@
       "H" (assoc st
                  :y (dec (max (if (seq args) (args 0) 1) 1))
                  :x (dec (max (if (> (count args) 1) (args 1) 1) 1)))
-      ;; A cell's colours: hex RGB, or nil for the terminal's default.
       "m" (let [st (if (empty? args) (assoc st :cur-fg nil :cur-bg nil) st)]
             (loop [st st k 0]
               (cond (>= k (count args)) st
@@ -56,14 +45,10 @@
                     (recur (assoc st (if (= 38 (args k)) :cur-fg :cur-bg) (apply format "%02x%02x%02x" (subvec args (+ k 2) (+ k 5)))) (+ k 5))
                     (= 49 (args k)) (recur (assoc st :cur-bg nil) (inc k))
                     :else (recur st (inc k)))))
-      ;; DECTCEM: whether the cursor shows.
-      ;; With :frames (a vector), each completed synchronized frame (DEC
-      ;; 2026's end) is kept, so a test can see every frame of a change.
       ("h" "l") (cond (= p "?25") (assoc st :cursor-visible (= f "h"))
                       (and (= p "?2026") (= f "l") (:frames st)) (update st :frames conj (select-keys st [:cells :fg :bg]))
                       :else st)
       "J" (if (= 2 (first args)) (assoc st :cells (blank (:cols st) (:rows st) " ")) st)
-      ;; DECSTBM: the band SU and SD scroll (Tern's one-line scrolls).
       "r" (assoc st
                  :top (dec (max (if (seq args) (args 0) 1) 1))
                  :bot (dec (min (if (and (> (count args) 1) (pos? (args 1))) (args 1) (:rows st)) (:rows st)))
@@ -83,7 +68,6 @@
 (defn- index-of [^String s ^String sub from] (let [i (.indexOf s sub (int from))] (if (neg? i) -1 i)))
 
 (defn feed
-  "ST after DATA, bytes as a string of one char per byte."
   [st data]
   (let [s (str (:pend st) data)
         n (count s)]
@@ -130,7 +114,6 @@
                            (+ i w))))))))))))
 
 (defn pump
-  "Reads until the terminal is QUIET seconds, for at most MOST."
   ([scr] (pump scr 0.15 3.0))
   ([scr quiet] (pump scr quiet 3.0))
   ([scr quiet most]
@@ -143,8 +126,6 @@
              (recur))))))))
 
 (defn send!
-  "Types KEYS, a string (one key per character) or a seq of strings, GAP
-  seconds apart."
   ([scr keys] (send! scr keys 0.03))
   ([scr keys gap]
    (doseq [k (if (string? keys) (re-seq #"[\s\S]" keys) keys)]
@@ -155,11 +136,9 @@
 
 (defn text [scr y] (apply str (get-in @scr [:cells y])))
 (defn fg
-  "Cell (y, x)'s foreground: hex RGB, or nil for the terminal's default."
   [scr y x]
   (get-in @scr [:fg y x]))
 (defn bg
-  "Cell (y, x)'s background: hex RGB, or nil for the terminal's default."
   [scr y x]
   (get-in @scr [:bg y x]))
 (defn rows [scr] (:rows @scr))
@@ -176,7 +155,6 @@
   (when-let [[_ l c] (re-find #"(\d+):(\d+)\s*$" (status scr))] [(parse-long l) (parse-long c)]))
 
 (defn resize!
-  "TIOCSWINSZ on the pty sends Tern SIGWINCH, as a window resize does."
   [scr cols rows]
   (swap! scr assoc :cols cols :rows rows :cells (blank cols rows " ") :fg (blank cols rows nil) :bg (blank cols rows nil) :y 0 :x 0)
   (pty/resize (:p @scr) rows cols)
@@ -212,8 +190,6 @@
 (defn- strip [s] (str/trim s))
 
 (defn wrap-org-check
-  "Org hides link markup off the cursor's line; wrapped rows are laid out
-  by what shows, so a table row with a link stays one row."
   [tern]
   (let [d (tmpdir "tern-screen.")]
     (fs/copy "test/org/sample.org" (path d "s.org"))
@@ -228,17 +204,12 @@
         (finally (close! scr))))))
 
 (defn reload-check
-  "Two Terns share one XDG_RUNTIME_DIR: SPC h r r in one reloads both, a
-  broken config keeps the old one and says file:line, and a refresh request
-  restarts a Tern on a new build in place, same pid, its file reopened at
-  its cursor, while a busy one refuses."
   [tern]
   (let [d (tmpdir "tern-reload.")
         [run cfg home bin] (map #(path d %) ["run" "cfg" "home" "bin"])]
     (doseq [x [run (path cfg "tern") home bin]] (fs/create-dirs x))
     (fs/copy (abs tern) (path bin "tern"))
     (fs/set-posix-file-permissions (path bin "tern") "rwxr-xr-x")
-    ;; Rex runs the Inbox's Tern as argv[0] varv, which on PATH is varv's CLI.
     (exe! (path bin "varv") "#!/bin/sh\necho NOT-TERN; sleep 30\n")
     (let [init (path cfg "tern" "init.clj")
           write-init (fn [v & [extra]]
@@ -275,7 +246,6 @@
         (send! a " zz")
         (check "the old config still runs" (str/includes? (msg a) "hi-v2") a)
         (write-init "v4")
-        ;; A new build: a new file where the launcher (tern on PATH) points.
         (fs/delete (path bin "tern"))
         (fs/copy (abs tern) (path bin "tern"))
        (fs/set-posix-file-permissions (path bin "tern") "rwxr-xr-x")
@@ -317,10 +287,6 @@
          (fs/delete-tree d))))))
 
 (defn clipboard-check
-  "The unnamed register is the clipboard: y and d copy to it, p reads it,
-  and a bracketed paste (Cmd+V: roder's Shift+Insert, Ghostty's
-  paste_from_clipboard) puts what p would. A fake wl-copy and wl-paste keep
-  the clipboard in a file, so the test never touches the real one."
   [tern]
   (let [d (tmpdir "tern-clip.")
         [bin home clip] (map #(path d %) ["bin" "home" "clip"])]
@@ -394,11 +360,6 @@
 (declare tildes)
 
 (defn popup-stall-check
-  "The popup answers keys while its durable disk draft target blocks: the .tmp
-  file on disk is a FIFO nobody reads, so the background OS writer blocks in
-  open() while typing continues without stalling. No tmpfs shadow file is
-  created; once the FIFO unblocks, the latest coalesced text lands directly on
-  the durable draft file and survives into the next popup."
   [tern]
   (let [d (tmpdir "tern-popup-stall.")
         [cfg home state src] (map #(path d %) ["cfg" "home" "state" "varv-src"])
@@ -414,16 +375,12 @@
     (try
       (let [scr (start)]
         (try
-          ;; Each word waits out the 300 ms draft timer, so a save falls between them.
           (doseq [[word so-far] [["one " "one"] ["two " "one two"] ["three" "one two three"]]]
             (send! scr word)
             (check (str "popup: with its disk hung, " (pr-str word) " shows") (shows? scr so-far) scr)
             (pump scr 0.7 0.7))
           (check "popup: no tmpfs shadow draft file is created"
                  (empty? (fs/glob (path d "tern") "popup-draft-*.md")) scr)
-          ;; Rename the FIFO out of the way BEFORE opening its read end so the
-          ;; worker wakes up on the old inode and immediately writes the latest
-          ;; coalesced draft to a fresh regular .tmp file -> durable draft path.
           (let [old (str fifo ".old")]
             (fs/move fifo old)
             (p/check (p/sh "sh" "-c" "cat \"$1\" >/dev/null && rm -f \"$1\"" "_" old)))
@@ -437,10 +394,6 @@
       (finally (fs/delete-tree d)))))
 
 (defn popup-check
-  "Cmd+I's popup (TERN_VARV=popup): a message longer than the window wraps
-  on word boundaries within its width, wraps again when the window resizes,
-  j and k move by visual row, and C-n sends the text exactly as typed, its
-  own line break kept and no wrap breaks added."
   [tern]
   (let [d (tmpdir "tern-popup.")
         [cfg home state src] (map #(path d %) ["cfg" "home" "state" "varv-src"])]
@@ -460,8 +413,6 @@
         (pump scr 0.15 5)
         (let [fs (:frames @scr)]
           (swap! scr dissoc :frames)
-          ;; Every cell plain: a ~ row, a mode line or a cursor line would
-          ;; have a colour of its own, or the empty buffer's unglassed rows.
           (check "popup: from its first frame (o7635), no ~, no mode line, no cursor line: every cell the terminal's background"
                  (and (seq fs) (every? (fn [f] (and (every? #(every? nil? %) (:bg f))
                                                     (not-any? #(= "~" (str/trim (apply str %))) (:cells f)))) fs))
@@ -477,7 +428,6 @@
         (pump scr 0.3)
         (check "popup: it keeps its cursor, for typing" (cursor-visible? scr) scr)
         (check "popup: no cursor line in Normal state either, as an input field" (every? nil? (get-in @scr [:bg (first (cursor scr))])) scr)
-        ;; Line 1 fills rows 0 to 3: three j stay in it, one visual row each.
         (check "popup: j moves by visual row within line 1" (= (cursor scr) [3 2]) scr)
         (send! scr ["kkk"])
         (pump scr 0.3)
@@ -499,14 +449,6 @@
 (defn- tildes [scr] (count (filter #(= "~" (strip (text scr %))) (range (rows scr)))))
 
 (defn glass-check
-  "Glass by default (T535), and buffer-local status, eob and glass (T426):
-  tern's plain cells take the terminal's default background (SGR 49), so it
-  is as translucent as the terminal; :set noglass paints the theme's
-  opaque one. Then :setlocal nostatus noeob glass
-  takes a window's mode line and its ~ rows away and writes its plain
-  cells with the terminal's default background (SGR 49), which a
-  translucent terminal shows the desktop through; the cursor line keeps
-  its colour, another buffer keeps the defaults, and name< restores them."
   [tern]
   (let [d (tmpdir "tern-glass.")]
     (spit (path d "a.txt") "one\ntwo\nthree\n")
@@ -542,11 +484,6 @@
           (fs/delete-tree d))))))
 
 (defn latin1-check
-  "Text that is not UTF-8 (a Latin-1 file, a 0xFF byte, a sequence cut at a
-  line's end) never crashes Tern: drawn, yanked and
-  put on the command line with C-r, drawn there and in the buffer, its case
-  toggled with ~. Before T437 the command line's draw panicked on the
-  invalid byte (Utf8InvalidStartByte) and Tern exited."
   [tern]
   (let [d (tmpdir "tern-latin1.")]
     (fs/write-bytes (path d "l.txt") (byte-array (map unchecked-byte [0x63 0x61 0x66 0xE9 0x20 0x80 0x78 0x0A 0xFF 0x79 0x0A 0x7A 0xE2 0x97 0x0A])))
@@ -568,11 +505,6 @@
           (fs/delete-tree d))))))
 
 (defn varv-glass-check
-  "varv's Inbox, the selected thread over the thread list, with a fake
-  controller: neither window shows a mode line, ~ or a text cursor, the
-  empty cells are the terminal's background, and no header line shows:
-  neither a status nor the keys in the list, nor a line of only the
-  thread's id over the details (o7562, o7564). g? says the status."
   [tern]
   (let [d (tmpdir "tern-varv-glass.")
         [cfg home state] (map #(path d %) ["cfg" "home" "state"])]
@@ -611,12 +543,6 @@
           (fs/delete-tree d))))))
 
 (defn messages-check
-  "No message stays stuck on the bottom row (T455, o7759). In varv's Inbox,
-  . on a thread with no open ask is no error: nothing red shows. In a file,
-  an error (E492) shows, stays through a key typed at once, and is gone
-  after the next key once it had time to be read; a routine message goes
-  on the next key; either goes by itself after its time. :messages lists
-  them all afterwards."
   [tern]
   (let [d (tmpdir "tern-messages.")
         [cfg home state] (map #(path d %) ["cfg" "home" "state"])]
@@ -673,8 +599,6 @@
 (defn- grid [scr] (select-keys @scr [:cells :fg :bg]))
 
 (defn- frames-of
-  "Type KEYS and wait for WANT on the screen: every synchronized frame
-  Tern drew meanwhile."
   [scr keys want]
   (swap! scr assoc :frames [])
   (send! scr keys)
@@ -683,12 +607,6 @@
   (let [fs (:frames @scr)] (swap! scr dissoc :frames) fs))
 
 (defn varv-pages-check
-  "varv's pages under the Inbox (T426, o7507): RET on a thread shows its
-  Worker's transcript where the thread was and the input box where the
-  list was, the split where it was, in one frame with no blank one between;
-  q goes back the same way. The page and the box are glass like the Inbox:
-  no mode line, no ~, no echo line, the box keeps its cursor, and an error
-  still shows on the bottom row."
   [tern]
   (let [d (tmpdir "tern-varv-pages.")
         [cfg home state conv] (map #(path d %) ["cfg" "home" "state" "conv"])]
@@ -708,7 +626,7 @@
           scr (screen [(abs tern)] 60 h {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
                                          "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"} d)
           _ (swap! scr assoc :frames [])
-          split (fn [g] (last (filter #(str/includes? (apply str (get-in g [:cells %])) "first") (range h)))) ; the list's top row, T1's
+          split (fn [g] (last (filter #(str/includes? (apply str (get-in g [:cells %])) "first") (range h))))
           blank? (fn [g] (every? (fn [row] (str/blank? (apply str row))) (:cells g)))]
       (try
         (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
@@ -745,11 +663,6 @@
           (fs/delete-tree d))))))
 
 (defn anchor-check
-  "A view that shows its end (a varv transcript or detail pane, T442) keeps
-  its last line on the bottom row whatever its window does: narrowed by a
-  side split (oilfm in a Rex pane beside it, or :vsplit) its long lines wrap
-  onto more rows and the view scrolls down; widened again they take fewer,
-  and the view scrolls back up rather than leave blank rows under the end."
   [tern]
   (let [d (tmpdir "tern-anchor.")]
     (fs/create-dirs (path d "home"))
@@ -757,7 +670,6 @@
                                           (str "line " i " " (str/join " " (repeat (if (odd? i) 14 2) "wrapped words")) "\n"))))
     (let [h 20
           scr (screen [(abs tern) "t.txt"] 100 h {"HOME" (path d "home") "TERN_LEADER" "/dev/null"} d)
-          ;; The text rows: all but the mode line and the command line.
           body (fn [] (vec (for [y (range (- (rows scr) 2))] (strip (text scr y)))))
           anchored? (fn [] (let [b (body)] (and (str/includes? (str/join " " b) "line 30")
                                                 (not (str/blank? (peek b))) (not= "~" (peek b)))))]
@@ -781,10 +693,6 @@
           (fs/delete-tree d))))))
 
 (defn shebang-check
-  "A script with no extension takes its language from its first line's
-  shebang (T493): opened, typed into a new file and changed there, saved;
-  a name with an extension keeps the extension's. The status line names
-  the buffer's language."
   [tern]
   (let [d (tmpdir "tern-shebang.")
         env {"HOME" (path d "home") "TERN_LEADER" "/dev/null"}
@@ -811,13 +719,6 @@
       (finally (fs/delete-tree d)))))
 
 (defn filecolor-check
-  "Names in the file tree (SPC e) and the file picker (SPC SPC) take GNU
-  ls's colours, as skal's ls draws them, each hue in the theme's shade:
-  a directory blue, a link cyan, an executable green, an archive red, a
-  picture magenta, a plain file the text's own. LS_COLORS is empty, so
-  both read dircolors' default table whatever the caller's environment
-  sets. Two open folders' run.sh, one executable, have one line text but
-  each its own colour."
   [tern]
   (let [d (tmpdir "tern-filecolor.")
         hues {"sub" "51afef" "link" "46d9ff" "run.sh" "98be65" "a.tar.gz" "ff6c6b" "pic.png" "c678dd" "notes.txt" "bbc2cf"}
@@ -857,7 +758,6 @@
           (send! scr " e")
           (send! scr "  ")
           (wait-for #(name-at scr "pic.png") 5.0 [scr])
-          ;; fd lists files only: the picker shows no directory or link.
           (let [want (select-keys hues ["run.sh" "a.tar.gz" "pic.png"])
                 seen (colours scr (keys want))]
             (check (str "picker: every file in its ls colour " (pr-str seen)) (= want seen) scr))

@@ -1,26 +1,17 @@
-;; Utkik's inbox as data: plain functions of utkik serve's maps, with no
-;; editor in them, so plain snabb tests them (test/utkik/view_test.clj) and
-;; tern.mod.utkik draws what they return. A thread comes from any source
-;; (varv, agy, local, ...); its open decision cards are the level-2 headings.
 (ns tern.utkik.view
   (:require [clojure.string :as str]
             [tern.varv.md :as md]
             [tern.varv.view :as vv]))
 
-;; Threads and cards.
-
 (def glyphs
-  "Each status's mark in the list (utkik.core's :status)."
   {:on-you "●" :stuck "✖" :working "◐" :done "✓" :snoozed "◷" :quiet "·" :archived "▪"})
 
 (def card-kinds #{:choice :approval :triage :draft})
 
 (def filters
-  "The source filter f cycles through: every source, then one each."
   [nil :ticket :varv :agy :obs :local])
 
 (defn next-filter
-  "The filter after F in `filters`; one not in it goes back to all."
   [f]
   (let [i (.indexOf ^java.util.List filters f)]
     (if (neg? i) nil (get filters (mod (inc i) (count filters))))))
@@ -28,9 +19,6 @@
 (defn- kw [x] (when (some? x) (keyword (name x))))
 
 (defn source-tag
-  "The compact tag of SOURCE: [varv], [agy], [local], or the first five
-  letters of another source's name. A thread T with :meta :ticket shows
-  [NEON] or [OPUS] for its active executor."
   ([source]
    (let [n (if (some? source) (name source) "?")]
      (str "[" (subs n 0 (min 5 (count n))) "]")))
@@ -43,8 +31,6 @@
      (source-tag source))))
 
 (defn handle-of
-  "Thread T's short display handle: :handle, else the external id, else what
-  follows the source in its id."
   [t]
   (str (or (not-empty (str (:handle t "")))
            (not-empty (str (:external-id t "")))
@@ -54,13 +40,10 @@
 (declare title-line heading-name)
 
 (defn thread-key
-  "The name of thread T's heading in an outline, tag:handle (varv:T12),
-  read back from its title line so it matches what `outline` finds there."
   [t]
   (heading-name 1 (subs (title-line t 0) 2)))
 
 (defn key-index
-  "{thread-key id} of THREADS, so a heading leads back to its thread."
   [threads]
   (into {} (map (juxt thread-key :id)) threads))
 
@@ -71,18 +54,12 @@
 (defn- card-order [c] [(or (some-> (:short-id c) str parse-long) Long/MAX_VALUE) (str (:short-id c))])
 
 (defn open-cards
-  "Thread T's live cards in short-id order."
   [t]
   (vec (sort-by card-order (filter live-card? (:cards t)))))
 
 (defn decisions [n] (str n " open decision" (when (not= 1 n) "s")))
 
 (defn way-out
-  "How thread T leaves the inbox when the owner wants to :archive or :cancel
-  it: {:command :args :said}, with :ask when that would stop work or dismiss
-  a decision. Only running work can be cancelled, and a ticket's only by
-  stopping the ticket; any other thread is archived. An alert (:obs) has
-  nobody waiting, so it goes without a question."
   [{:keys [id source work-state badge]} want]
   (let [running? (contains? #{:queued :working :waiting} (kw work-state))
         n (or badge 0)]
@@ -103,8 +80,6 @@
 (defn card-by-id [t short-id] (some #(when (= (str short-id) (str (:short-id %))) %) (:cards t)))
 
 (defn counts
-  "[decisions triage]: thread T's open choice, approval and draft cards, and
-  its open triage cards."
   [t]
   (let [cs (open-cards t)
         tri (count (filter #(= :triage (kw (:kind %))) cs))]
@@ -116,7 +91,6 @@
         :else (try (.toEpochMilli (java.time.Instant/parse (str iso))) (catch Exception _ nil))))
 
 (defn age
-  "How long ago ISO was at NOW-MS: now, 5m, 3h, 2d; \"\" without a time."
   [iso now-ms]
   (if-let [t (epoch-ms iso)]
     (let [s (max 0 (quot (- now-ms t) 1000))]
@@ -128,33 +102,23 @@
 (defn- cut [s n] (let [s (str s)] (if (> (count s) n) (str (subs s 0 (max 0 (dec n))) "…") s)))
 
 (defn- cut-middle
-  "S in N columns with both its ends: crash:utkik and crash:varv-super
-  start alike, recurring:utkik and crash:utkik end alike."
   [s n]
   (if (<= (count s) n)
     s
     (let [tail (quot (dec n) 2)]
       (str (subs s 0 (- n 1 tail)) "…" (subs s (- (count s) tail))))))
 
-;; The thread list.
-
 (defn row-right
-  "Thread T's right column at NOW-MS: open cards (2? decisions, 1t triage), age."
   [t now-ms]
   (let [[n f] (counts t)]
     (str/trim (str (if (pos? n) (str n "?") "") (if (pos? f) (str " " f "t") "") " " (age (:updated-at t) now-ms)))))
 
 (defn row-doc
-  "Thread T at NOW-MS as the list doc row row-line's line stands for (tern.doc/list-blocks)."
   [t now-ms]
   {:id (handle-of t) :title (one-line (:title t)) :right (row-right t now-ms)
    :source (some-> (:source t) name) :status (kw (:status t)) :unseen (:unread t)})
 
 (defn row-line
-  "Thread T as one list line of WIDTH columns at NOW-MS: unseen dot, status,
-  source/executor tag, handle, title, open cards (2? decisions, 1t triage) and age.
-  A handle longer than the 8-column field (obs's crash:varv-super) takes up
-  to a quarter of WIDTH in its own row only."
   [t width now-ms]
   (let [right (row-right t now-ms)
         rw (max 4 (count right))
@@ -164,8 +128,6 @@
     (str prefix (format (str "%-" tw "s") (cut (one-line (:title t)) tw)) " " (format (str "%" rw "s") right))))
 
 (defn group
-  "The list group of a thread in BUCKET: :decide, :active, :snoozed, :quiet
-  or :archived."
   [bucket]
   (case (kw bucket)
     :needs-decision :decide
@@ -177,9 +139,6 @@
 (def group-order {:decide 0 :active 1 :snoozed 2 :quiet 3 :archived 4})
 
 (defn rows
-  "The threads of DATA (utkik's :sections read) in list order, each with
-  its :bucket: grouped (needs a decision, active, snoozed, quiet, archived),
-  utkik's order kept within a group."
   [data]
   (->> (for [{:keys [bucket threads]} (:sections data) t threads] (assoc t :bucket (or (kw (:bucket t)) (kw bucket))))
        (map-indexed vector)
@@ -187,8 +146,6 @@
        (mapv second)))
 
 (defn filter-source
-  "DATA with only SOURCE's threads (all when SOURCE is nil); sections left
-  empty go."
   [data source]
   (if (nil? source)
     data
@@ -199,17 +156,12 @@
                                    (assoc sec :threads ts)))))))
 
 (defn with-hits
-  "DATA with a section of the search HITS (tern.utkik.agy/search) it has no
-  thread for."
   [data hits]
   (let [known (set (for [sec (:sections data) t (:threads sec) :when (= :agy (kw (:source t)))] (str (:external-id t))))
         new (vec (remove (comp known :external-id) hits))]
     (cond-> data (seq new) (update :sections #(conj (vec %) {:bucket :quiet :threads new})))))
 
 (defn filter-text
-  "DATA with only the threads whose handle, title or project holds QUERY,
-  case aside, or that are among the search HITS (all when QUERY is blank);
-  sections left empty go."
   [data query & [hits]]
   (let [q (str/lower-case (one-line query))
         found (set (map :external-id hits))]
@@ -225,10 +177,6 @@
 (def legend "● you  ◐ working  ✖ stuck  ✓ done  ◷ snoozed  · quiet  • new")
 
 (defn list-lines
-  "The thread list of DATA at WIDTH and NOW-MS, archived ones as one row
-  unless SHOW-ARCHIVED: {:lines :ids :doc}, IDS the thread id on each line
-  (or :archived, or nil). A blank line parts the groups. Optional POLICY
-  appends the inferred accept-mode to the legend."
   ([data width now-ms show-archived] (list-lines data width now-ms show-archived nil))
   ([data width now-ms show-archived policy]
    (let [rs (rows data)
@@ -245,7 +193,6 @@
      {:lines (mapv first shown) :ids (mapv second shown) :doc (mapv #(nth % 2) shown)})))
 
 (defn shown-ids
-  "The thread ids the list of DATA shows, in order."
   [data show-archived]
   (vec (for [t (rows data) :when (or show-archived (not= :archived (group (:bucket t))))] (:id t))))
 
@@ -253,15 +200,11 @@
   (or (= :needs-decision (:bucket t)) (= :on-you (kw (:status t))) (pos? (first (counts t)))))
 
 (defn waiting-ids
-  "The threads of DATA that wait on a decision, in list order."
   [data]
   (vec (for [t (rows data) :when (waiting? t)] (:id t))))
 
 (def choose
-  "The thread to select after a reload (tern.varv.view/choose)."
   vv/choose)
-
-;; A thread as an Org outline.
 
 (defn- time-of [iso]
   (when-let [ms (epoch-ms iso)]
@@ -271,7 +214,6 @@
 (defn- option-label [o] (one-line (if (map? o) (or (:label o) (:text o) (pr-str o)) o)))
 
 (defn recommended-index
-  "The 1-based option CARD recommends, or nil."
   [card]
   (let [r (:recommended card)
         opts (vec (:options card))]
@@ -280,30 +222,21 @@
           :else nil)))
 
 (defn pick-card
-  "The short id of the card that picking an option in thread T means: the
-  card AT ([short-id kind], under the cursor) when it can be picked on,
-  else T's first that can, or nil. utkik refuses a pick on an approval or
-  triage card, and a card without options has nothing to pick."
   [t at]
   (let [ids (for [c (open-cards t) :when (and (#{:choice :draft} (or (kw (:kind c)) :choice)) (seq (:options c)))]
               (str (:short-id c)))]
     (or (some #{(first at)} ids) (first ids))))
 
 (defn- due-text
-  "When triage CARD is due, or nil. Cards from before :due was a date hold
-  :due true, which says nothing to a reader."
   [{:keys [due due-at]}]
   (cond (and (string? due) (not (str/blank? due))) (one-line due)
         (number? due-at) (subs (str (java.time.Instant/ofEpochMilli due-at)) 0 10)))
 
 (defn- body-lines
-  "Markdown TEXT under a heading of LEVEL, as Org lines wrapped to COLS."
   [text level cols]
   (if (str/blank? (str text)) [] (md/convert (str text) {:level level :cols cols})))
 
 (defn card-lines
-  "Open CARD as a level-2 subtree: its heading, options, meta, Details and
-  Answer."
   [card cols]
   (let [kind (or (kw (:kind card)) :choice)
         [first-line & more] (str/split-lines (str (:text card)))
@@ -333,8 +266,6 @@
 (defn- tokens [n] (if (>= n 1000) (format "%.1fk" (/ n 1000.0)) (str n)))
 
 (defn agy-tag
-  "The compact tag of thread T's :meta :agy, or nil: who drives it (acp,
-  kaj, detached), its model-effort and mode, and its last turn's tokens."
   [t]
   (when-let [{:keys [owner model effort mode usage]} (get-in t [:meta :agy])]
     (let [{:keys [inputTokens outputTokens totalTokens]} usage
@@ -348,8 +279,6 @@
       (when-not (str/blank? s) (cut s 40)))))
 
 (defn ticket-tag
-  "Compact tag of thread T's :meta :ticket, or nil: executor (NEON/OPUS),
-  phase, parent link, and short spec SHA."
   [t]
   (when-let [{:keys [phase executor parent spec-sha]} (get-in t [:meta :ticket])]
     (let [who (case (kw executor) :agy "NEON" :varv "OPUS" nil)
@@ -361,16 +290,12 @@
       (when-not (str/blank? s) (cut s 44)))))
 
 (defn title-line
-  "Thread T's level-1 heading at NOW-MS: bucket, source, handle, title,
-  then status, ticket/agy tag, project and age."
   [t now-ms]
   (let [bucket (str/upper-case (name (or (kw (:bucket t)) :quiet)))
         tail (str/join " · " (remove str/blank? [(some-> (:status t) name) (ticket-tag t) (agy-tag t) (cut (one-line (:project t)) 16) (age (:updated-at t) now-ms)]))]
     (str "* " bucket " " (source-tag (:source t) (:meta t)) " " (handle-of t) " " (one-line (:title t)) (when-not (str/blank? tail) (str "  " tail)))))
 
 (defn last-message
-  "[from text] of thread T's latest word: its :final, else its last message,
-  else its preview."
   [t]
   (let [m (last (:messages t))]
     (cond (not (str/blank? (str (:final t)))) [(:final-from t) (:final t)]
@@ -378,8 +303,6 @@
           (not (str/blank? (str (:preview t)))) [nil (:preview t)])))
 
 (defn progress-lines
-  "The last N of thread T's messages as timeline lines, or nil when T came
-  without its messages."
   [t n]
   (when (contains? t :messages)
     (let [ms (take-last n (:messages t))]
@@ -389,8 +312,6 @@
                (format "   %s  %-9s %s" (or (time-of at) "--") (name (or from :them)) (cut (one-line text) 120))))))))
 
 (defn thread-lines
-  "Thread T as an Org outline at NOW-MS, Markdown wrapped to COLS: its
-  heading, trouble, open cards, draft note, last message and progress."
   [t {:keys [now cols progress] :or {progress 8}}]
   (let [[from text] (last-message t)
         note (get-in t [:draft :text])]
@@ -403,25 +324,14 @@
                            "** Live output from agy"
                            (str "** Last message" (when-not (str/blank? (str from)) (str " from " from))))
                          (body-lines text 2 cols)))
-                 ;; utkik has no messages of a conversation only the search found.
                  (when-not (:unlisted t) (cons "** Progress" (or (progress-lines t progress) ["   …"])))))))
 
 (def outline-page
-  "How many threads of one group the outline shows at first, and how many
-  more each RET on the group's rest heading adds: a thread costs about a
-  millisecond to lay out, and an inbox holds a thousand."
   50)
 
 (defn- group-title [g] (if (= :decide g) "NEEDS-DECISION" (str/upper-case (name g))))
 
 (defn outline-groups
-  "What the outline of DATA shows: a {:group :threads :hidden :limit} for
-  each list group, THREADS the first LIMIT with the waiting and unread ones
-  first, HIDDEN how many it leaves out. LIMITS {group n} is what RET asked
-  for; without it a group shows up to a page of what may need you: every
-  decision and active thread, the waiting and unread of the snoozed and
-  quiet, of the archived none unless SHOW-ARCHIVED. With ALL? (a search is
-  on) every group but the archived counts as such. The thread PIN always shows."
   [data {:keys [limits pin show-archived all?]}]
   (vec (for [ts (partition-by (comp group :bucket) (rows data))
              :let [g (group (:bucket (first ts)))
@@ -436,14 +346,11 @@
          {:group g :threads shown :hidden (- (count ts) (count shown)) :limit limit})))
 
 (defn- rest-line
-  "The heading that stands for a group's threads the outline leaves out."
   [g hidden]
   (str "* " (group-title g) " " hidden " more threads  "
        (if (pos? hidden) (str "RET shows " (min outline-page hidden)) "RET hides them again")))
 
 (defn outline-lines
-  "GROUPS (outline-groups) as one outline (gv): each group's threads, then a
-  heading for the rest when some are hidden, or were until LIMITS asked."
   [groups {:keys [limits] :as opts}]
   (vec (mapcat (fn [{:keys [group threads hidden]}]
                  (concat (mapcat #(thread-lines % opts) threads)
@@ -451,16 +358,11 @@
                groups)))
 
 (defn more-limits
-  "LIMITS after RET on GROUP's rest heading: a page more, or back to the
-  start once nothing is hidden."
   [limits groups group]
   (let [{:keys [hidden limit]} (some #(when (= group (:group %)) %) groups)]
     (if (pos? (or hidden 0)) (assoc limits group (+ limit outline-page)) (dissoc limits group))))
 
-;; RET: where a thread's :jump leads.
-
 (def agy-models
-  "Model choices for starting a new agy thread in Tern: [label acp-id]."
   [["Gemini Neon" "gemini-4-neon"]
    ["Gemini Carbon" "gemini-4-carbon"]
    ["Gemini Hydrogen" "gemini-4-hydrogen"]
@@ -469,19 +371,14 @@
    ["Claude Sonnet 5.5" "claude-sonnet-5-5"]])
 
 (def agy-efforts
-  "Thinking-level choices for starting a new agy thread in Tern (ACP thought_level)."
   ["medium" "high" "xhigh" "low"])
 
 (defn agy-model-id
-  "The ACP model id for a choice LABEL from `agy-models`, or LABEL itself
-  when custom, or nil for \"default\"."
   [label]
   (when-not (or (str/blank? (str label)) (= "default" label))
     (or (some (fn [[l id]] (when (= l label) id)) agy-models) label)))
 
 (defn agy-dirs
-  "Where a new agy thread may start, likeliest first: HERE, then the
-  directories DATA's threads ran in, most recently updated first, each once."
   [data here]
   (->> (rows data)
        (sort-by #(str (:updated-at %)) #(compare %2 %1))
@@ -495,8 +392,6 @@
 (defn sh-quote [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
 (defn agy-tab?
-  "Whether Kaj tab T runs Antigravity CLI (bare `agy`, `agy <id>`, or its
-  window title `Antigravity CLI · ...`)."
   [t]
   (let [title (str (:title t))]
     (or (= "agy" title)
@@ -504,8 +399,6 @@
         (str/includes? title "Antigravity CLI"))))
 
 (defn agy-screen-state
-  "What an agy pane's visible screen text (`kaj ctl read`) shows:
-  :agent-view-search, :agent-view-chat, :agent-view-list, :chat, or :other."
   [screen]
   (let [s (str screen)]
     (cond
@@ -523,8 +416,6 @@
       :else :other)))
 
 (defn- tab-match
-  "1-based [slot tab] of the Kaj tab in TABS (kaj ctl status's :tabs) whose
-  id (or paired pane) is PANE, else whose title holds NEEDLE."
   [tabs pane needle]
   (let [ix (map-indexed vector tabs)]
     (or (when-not (str/blank? (str pane))
@@ -533,18 +424,10 @@
           (some (fn [[i t]] (when (str/includes? (str (:title t)) (str needle)) [(inc i) t])) ix)))))
 
 (defn- agy-tab-match
-  "1-based [slot tab] of the first Kaj tab running agy, else nil."
   [tabs]
   (some (fn [[i t]] (when (agy-tab? t) [(inc i) t])) (map-indexed vector tabs)))
 
 (defn jump-action
-  "What opening a thread does with its JUMP: [:varv thread] (its Worker in
-  tern.mod.varv, when VARV?), [:kaj-select slot] (a live Kaj tab),
-  [:kaj-agy slot pane conversation] (select an agy Kaj tab and switch it to
-  CONVERSATION in Agent View), [:kaj-agy-new cwd conversation] (open a new
-  agy Kaj tab on CONVERSATION in Agent View), [:kaj-new cwd command],
-  [:url url] or [:message text]. TABS is kaj ctl status's :tabs; EXT is the
-  thread's external id."
   [jump {:keys [tabs varv? ext]}]
   (let [kind (kw (:kind jump))]
     (case kind
@@ -586,37 +469,27 @@
 
       [:message (if (nil? jump) "nothing to open" (str "cannot open a " (pr-str (:kind jump)) " jump"))])))
 
-;; Outlines: headings, keys, folds and where the cursor is.
-
 (def heading vv/heading)
 
 (def option-at
-  "The 1-based option number of a card's option line, or nil."
   vv/option-at)
 
 (defn card-heading
-  "[short-id kind] of a level-2 heading TITLE that is a card, or nil."
   [title]
   (when-let [[_ sid kind] (re-matches #"(\S+) .*  \[(choice|approval|triage|draft)\](?: …)?" (str title))]
     [sid (keyword kind)]))
 
 (defn heading-name
-  "The part of a heading that names it under its parent: a thread's
-  source:handle, a card's short id, else its words."
   [level title]
   (let [title (str/replace (str title) #" …$" "")]
     (cond (= 1 level) (if-let [[_ src h] (re-find #"^[A-Z-]+ \[([^\]]+)\] (\S+)" title)]
                         (str src ":" h)
-                        ;; Without its count, so the heading keeps its name as threads come and go.
                         (str/replace title #"^([A-Z-]+) \d+ more threads.*" "$1 more threads"))
           (and (= 2 level) (card-heading title)) (first (card-heading title))
           (str/starts-with? title "Last message") "Last message"
           :else title)))
 
 (defn outline
-  "Each heading of LINES as {:line :level :key :end :card}: KEY is the path
-  of names from the top (\"varv:T12/3/Details\"), END the line after its
-  subtree, CARD [short-id kind] on a card heading."
   [lines]
   (let [lines (vec lines)
         hs (loop [i 0 stack [] out []]
@@ -631,9 +504,6 @@
            (assoc h :end (or (some #(when (<= (:level %) (:level h)) (:line %)) (subvec hs (inc k))) (count lines)))))))
 
 (defn fold-view
-  "LINES with the subtrees of the headings whose keys are in FOLDED hidden:
-  {:lines the visible lines, :src the source line of each}. A folded heading
-  that hides anything ends in \" …\"."
   [lines folded]
   (let [lines (vec lines)
         by-line (into {} (map (juxt :line identity)) (outline lines))]
@@ -646,9 +516,6 @@
             (recur (inc i) (conj out (lines i)) (conj src i))))))))
 
 (defn default-folds
-  "The headings folded when first seen: every Details; outside the split
-  view also each Last message and Progress, archived threads and threads
-  with no open card."
   [lines split?]
   (let [o (outline lines)
         carded (set (keep #(when (:card %) (first (str/split (:key %) #"/"))) o))]
@@ -661,32 +528,26 @@
            key))))
 
 (defn rest-group
-  "The group whose rest heading KEY names, or nil."
   [key]
   (some #(when (= key (str (group-title %) " more threads")) %) (keys group-order)))
 
 (defn key-at
-  "The key of the heading at or above source line I."
   [lines i]
   (:key (last (filter #(<= (:line %) i) (outline lines)))))
 
 (defn thread-at
-  "The thread key (source:handle) whose subtree holds source line I."
   [lines i]
   (some-> (key-at lines i) (str/split #"/") first))
 
 (defn card-at
-  "[short-id kind] of the card whose subtree holds source line I, or nil."
   [lines i]
   (:card (last (filter #(and (= 2 (:level %)) (<= (:line %) i) (< i (:end %))) (outline lines)))))
 
 (defn subtree
-  "The subtree of the heading KEY in LINES, or nil."
   [lines key]
   (when-let [h (some #(when (= key (:key %)) %) (outline lines))]
     (subvec (vec lines) (:line h) (:end h))))
 
 (defn first-card-line
-  "The index of the first card heading among view lines VL, or nil."
   [vl]
   (some (fn [[i l]] (when (and (str/starts-with? l "** ") (card-heading (subs l 3))) i)) (map-indexed vector vl)))

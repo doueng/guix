@@ -1,16 +1,4 @@
 (ns pair-e2e
-  "A pair (T415) in real Kaj panes of a throwaway headless Kaj (kajdrive's,
-  never your own): :pair 8 opens a pane under Tern's with `kaj ctl
-  pair.open`, `tern --attach` hands it over, and Tern draws its top window in
-  its own pane and the bottom window and the command line in the new one.
-  Checked through Kaj: the tab's pair pane and the rows it asked for, each
-  pane's screen, keys typed in either pane going to that pane's window, C-j
-  and C-k moving Kaj's focus between the panes (pair.focus, the tab's
-  pair_focus), and closing the bottom pane, or the pair from Tern (:pair-stop), making Tern one
-  pane again.
-
-  Run: snabb test/pair_e2e.clj [rel/tern]; exits 2 without kajdrive (KAJDRIVE,
-  else ~/projects/kaj/drive). KAJ_BIN picks kaj."
   (:require [babashka.classpath :as cp]
             [babashka.fs :as fs]
             [clojure.string :as str]))
@@ -50,12 +38,10 @@
           (check "it asked for 8 rows" (= 8 (:pair_rows (tab))) (tab))
           (wait "the bottom pane shows a.txt and the command line" #(str/includes? (screen bottom) "a.txt"))
           (check "the top pane shows b.txt only" (and (str/includes? (screen top) "beta 1") (not (str/includes? (screen top) "alpha 1"))) (screen top))
-          ;; C-j: Tern's focus moves to a.txt, so Kaj focuses the bottom pane.
           (send top "\n")
           (wait "C-j focuses the bottom pane" #(= bottom (:pair_focus (tab))))
           (send bottom "\u000b")
           (wait "C-k focuses the top pane" #(= 0 (:pair_focus (tab))))
-          ;; Keys typed in a pane edit that pane's window, wherever Tern's focus was.
           (send bottom "Ix")
           (wait "insert mode from the bottom pane" #(str/includes? (str (screen top) (screen bottom)) "INSERT"))
           (send bottom "\u001b")
@@ -68,8 +54,6 @@
           (wait "normal mode again" #(not (str/includes? (str (screen top) (screen bottom)) "INSERT")))
           (send top ":w\r")
           (wait "keys from the top pane edit b.txt" #(= "ybeta 1\nbeta 2\n" (slurp (str d "/b.txt"))))
-          ;; Insert is the buffer's: a box left open for typing in one pane
-          ;; must not swallow the other's keys, and typing goes on where it was.
           (send top "iQ")
           (wait "insert mode from the top pane" #(str/includes? (str (screen top) (screen bottom)) "INSERT"))
           (send bottom "x:w\r")

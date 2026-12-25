@@ -1,15 +1,7 @@
-//! Selecting text in a native surface with the pointer.
-//!
-//! Under Kaj a native pane's text is only in the frames Tern publishes, so
-//! Kaj forwards the gesture (sgtg2.zig nextKey) and Tern selects over the
-//! last published frame: what the person sees, whether it was drawn as cells
-//! or as a doc's spans. A selection is linear, as a terminal's.
 const std = @import("std");
 const proto = @import("sgtg2");
 const doc = @import("doc.zig");
 
-/// Catppuccin Mocha's surface2: it shows on a doc's cards, whose own fill is
-/// the colour Kaj selects with.
 pub const bg_rgba: u32 = 0xFF705B58;
 
 pub const Pos = struct {
@@ -21,38 +13,29 @@ pub const Pos = struct {
     }
 };
 
-/// From lo to hi, both included.
 pub const Range = struct { lo: Pos, hi: Pos };
 
-/// One cell: its character's bytes (with any combining marks) as an offset
-/// into the arena, or as cp when len is 0. A wide character's second cell is
-/// its tail, with the same cp.
 const Glyph = struct { cp: u21 = ' ', tail: bool = false, len: u16 = 0, off: u32 = 0 };
 
 fn isWord(cp: u21) bool {
     return switch (cp) {
-        // As Kaj's text panes: a path or a URL is one word.
         'a'...'z', 'A'...'Z', '0'...'9', '_', '-', '.', '/', ':', '~', '@', '+', '%', '=', '?', '&' => true,
         else => cp >= 0x80,
     };
 }
 
-/// Whether a double-click on A takes B beside it: a word, or a run of blanks.
 fn joined(a: u21, b: u21) bool {
     return if (a == ' ') b == ' ' else isWord(a) and isWord(b);
 }
 
-/// A published frame's text by cell.
 pub const Screen = struct {
     rows: u16 = 0,
     cols: u16 = 0,
     cell_w: f32 = 1,
     cell_h: f32 = 1,
-    /// The grid's corner in the surface.
     x0: f32 = 0,
     y0: f32 = 0,
     scroll_y: f32 = 0,
-    /// The frame's own, so good until the next one is published.
     arena: []const u8 = &.{},
     glyphs: [proto.MAX_CELLS]Glyph = undefined,
 
@@ -105,7 +88,6 @@ pub const Screen = struct {
         }
     }
 
-    /// The cell at a pixel of the surface; one past an edge is at that edge.
     pub fn at(s: *const Screen, x_px: f32, y_px: f32) Pos {
         const f = struct {
             fn cell(px: f32, size: f32, n: u16) u16 {
@@ -121,7 +103,6 @@ pub const Screen = struct {
         return s.glyphs[@as(usize, r) * s.cols ..][0..s.cols];
     }
 
-    /// What one press at P takes: a character, a word or a row.
     fn unitAt(s: *const Screen, p: Pos, unit: Unit) Range {
         const line = s.row(p.row);
         if (unit == .line) return .{ .lo = .{ .row = p.row }, .hi = .{ .row = p.row, .col = s.cols -| 1 } };
@@ -137,8 +118,6 @@ pub const Screen = struct {
         return .{ .lo = .{ .row = p.row, .col = @intCast(a) }, .hi = .{ .row = p.row, .col = @intCast(z - 1) } };
     }
 
-    /// R's text into OUT, as a terminal copies it: a newline between rows,
-    /// no blanks at a row's end.
     pub fn text(s: *const Screen, r: Range, out: []u8) []const u8 {
         var w: std.Io.Writer = .fixed(out);
         var y = r.lo.row;
@@ -163,7 +142,6 @@ const Unit = enum(u8) { char, word, line };
 pub const Selection = struct {
     unit: Unit = .char,
     held: bool = false,
-    /// A plain click selects nothing until it is dragged off its character.
     on: bool = false,
     anchor: Range = .{ .lo = .{}, .hi = .{} },
     head: Range = .{ .lo = .{}, .hi = .{} },
@@ -189,8 +167,6 @@ pub const Selection = struct {
     }
 };
 
-/// R's cells highlighted in SLOT. The host draws cell backgrounds over a
-/// doc's cards and under its text, so this marks both kinds of window.
 pub fn paint(slot: *proto.FrameSlot, r: Range) void {
     const cols: usize = slot.meta.cols;
     const a = @as(usize, r.lo.row) * cols + r.lo.col;

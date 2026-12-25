@@ -1,7 +1,3 @@
-;; varv's panes take the desktop's design tokens (T447): each colour role in
-;; ~/.config/design/tokens.edn sets the Tern faces that draw it, so the Inbox
-;; text is the terminal's; without the file Doom One stays.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/design_faces_test.clj")'
 (require '[tern.mod.varv :as varv])
 (def fails (atom []))
 (def passes (atom 0))

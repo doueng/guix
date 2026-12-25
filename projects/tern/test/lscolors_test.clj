@@ -1,12 +1,3 @@
-;; tern.lscolors against GNU ls itself: random directories of files,
-;; executables, setuid and setgid files, directories (sticky, other-writable),
-;; links (to files, to directories, orphans) and fifos, named with random
-;; suffixes in random case, listed under a random LS_COLORS (GNU's default,
-;; empty, or random kinds and suffixes, some differing only in case or
-;; given twice). The property: for every name, the code tern.lscolors/code
-;; gives the entry tern.lscolors/entry reads is the code `ls --color=always`
-;; prints it in. test/screen.clj filecolor checks the shade each hue draws in.
-;;   snabb -cp src/clj test/lscolors_test.clj [trials] [seed]
 (require '[clojure.string :as str]
          '[clojure.test.check :as tc]
          '[clojure.test.check.generators :as gen]
@@ -20,7 +11,6 @@
 (def stems ["a" "b c" "x.y" "café" "tar" ""])
 (def suffixes [".tar" ".TAR" ".tar.gz" ".gz" ".png" ".Png" "~" "#" ".c" ".md" ""])
 
-;; Suffixes that interact: one ends another, or they differ only in case.
 (def families [[".gz" ".tar.gz" ".tar" ""] [".png" ".Png" ".PNG" ""] ["~" "#" ".c" ".md" ""] suffixes])
 
 (defn gen-entry [pool]
@@ -63,11 +53,7 @@
       :fifo (sh "mkfifo" p))))
 
 (defn gnu-codes
-  "name -> the SGR code GNU ls prints it in (nil for none), over dir."
   [dir ls-colors]
-  ;; Unset or empty, tern.lscolors takes dircolors' database, not ls's
-  ;; built-in table (no suffixes): GNU ls is asked with that database
-  ;; spelled out.
   (let [env (assoc (into {} (System/getenv)) "LS_COLORS" (if (str/blank? ls-colors) ls/gnu-default ls-colors))
         {:keys [out]} @(process/process ["ls" "--color=always" "-1" "-U" "-A" "--quoting-style=literal"]
                                         {:dir dir :env env :out :string :err :string})]
@@ -76,13 +62,9 @@
                          [_ code name] (re-matches #"\u001b\[([0-9;]*)m(.*)\u001b\[0?m" line)]]
                (if name
                  [name (when-not (re-matches #"0*" code) code)]
-                 ;; A code of 0 prints as a reset, which the line lost above.
                  [(str/replace line #"\u001b\[0?m$" "") nil])))))
 
 (def prop-gnu
-  ;; Swarm: each trial draws names and LS_COLORS suffixes from a small pool
-  ;; of its own, so names often end with suffixes the table names, and
-  ;; two suffixes that overlap (.gz, .tar.gz) or differ only in case meet.
   (prop/for-all [[ls-colors entries] (gen/bind (gen/elements families)
                                                (fn [pool] (gen/tuple (gen-ls-colors pool) (gen/vector (gen-entry pool) 1 10))))]
     (let [dir (str (fs/create-temp-dir {:prefix "tern-lscolors"}))
@@ -95,8 +77,6 @@
           (doseq [{:keys [kind]} entries] (swap! stats update kind (fnil inc 0)))
           (when (some some? (vals ours)) (swap! stats update :colored (fnil inc 0)))
           (when (some #(re-find #"[A-Z]" %) (keys ours)) (swap! stats update :upper (fnil inc 0)))
-          ;; The suffix rules the oracle must have judged: two suffixes one
-          ;; name ends with (the later wins), two differing only in case.
           (let [s (str ls-colors)]
             (when (and (str/includes? s "*.gz=") (str/includes? s "*.tar.gz=")
                        (some #(str/ends-with? (str/lower-case %) ".tar.gz") (keys ours)))
@@ -117,8 +97,6 @@
     (println "FAIL shrunk:" (pr-str (get-in r [:shrunk :smallest]))
              "replay: snabb -cp src/clj test/lscolors_test.clj" n (:seed r))
     (System/exit 1))
-  ;; Every kind and a coloured, upper-case listing must have been tried, so
-  ;; no branch of the oracle comparison passes vacuously.
   (when (>= n 50)
     (doseq [k (concat kinds [:colored :upper :overlap :case-pair])]
       (when-not (pos? (get @stats k 0))

@@ -1,12 +1,3 @@
-//! A pair (T415): one Tern drawing to two terminals, so one view can show
-//! as two windows, each in its own pane (and its own glass, under segel).
-//!
-//! The second pane runs `tern --attach SOCKET`. It connects to the Tern
-//! listening there, hands over its terminal (stdin and stdout, as one
-//! SCM_RIGHTS message) and then only waits: a `w` byte on the socket each
-//! time its terminal resizes (its SIGWINCH), and it exits when the socket
-//! closes, so the pane closes with the Tern that drew it. When the pane
-//! goes first, its process dies and Tern reads EOF on the socket.
 const std = @import("std");
 const linux = std.os.linux;
 const posix = std.posix;
@@ -25,7 +16,6 @@ fn addrOf(path: []const u8) Error!linux.sockaddr.un {
     return a;
 }
 
-/// A socket listening at PATH (a stale one there is replaced).
 pub fn listen(path: []const u8) Error!posix.fd_t {
     const a = try addrOf(path);
     const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
@@ -40,8 +30,6 @@ pub fn listen(path: []const u8) Error!posix.fd_t {
 
 pub const Conn = struct { conn: posix.fd_t, in: posix.fd_t, out: posix.fd_t, native_fd: ?posix.fd_t = null };
 
-/// One `tern --attach` from listening socket L: its connection, the two
-/// terminal descriptors it sent, and optionally its Kaj SGTG v2 control fd.
 pub fn accept(l: posix.fd_t) Error!Conn {
     const rc = linux.accept4(l, null, null, linux.SOCK.CLOEXEC);
     if (!ok(rc)) return error.Accept;
@@ -62,8 +50,6 @@ pub fn accept(l: posix.fd_t) Error!Conn {
     return .{ .conn = c, .in = fds_ptr[0], .out = fds_ptr[1], .native_fd = native_fd };
 }
 
-/// What the connection C says, without waiting past what is there: true
-/// while it lives (a resize, or nothing), false once it closed.
 pub fn alive(c: posix.fd_t) bool {
     var buf: [64]u8 = undefined;
     const rc = linux.read(c, &buf, buf.len);
@@ -77,8 +63,6 @@ fn onWinch(_: posix.SIG) callconv(.c) void {
     winched.store(true, .release);
 }
 
-/// `tern --attach PATH`: hand this terminal to the Tern listening at PATH,
-/// then wait for it to end. Returns the exit status.
 pub fn attachMain(path: []const u8) u8 {
     run(path) catch |e| {
         const m = switch (e) {
@@ -99,7 +83,6 @@ fn run(path: []const u8) Error!void {
     if (!ok(rc)) return error.Socket;
     const fd: posix.fd_t = @intCast(rc);
     defer _ = linux.close(fd);
-    // The Tern may still be starting: try for a few seconds.
     var tries: usize = 0;
     while (!ok(linux.connect(fd, @ptrCast(&a), @sizeOf(linux.sockaddr.un)))) : (tries += 1) {
         if (tries >= 50) return error.Connect;
@@ -130,9 +113,7 @@ fn run(path: []const u8) Error!void {
     if (native_fd) |nfd| fds[2] = nfd;
     const msg = linux.msghdr_const{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &ctl, .controllen = used_space, .flags = 0 };
     if (!ok(linux.sendmsg(fd, &msg, 0))) return error.Send;
-    // Drop our copy of KAJ_NATIVE_FD once handed over, so only the main Tern holds it.
     if (native_fd) |nfd| _ = linux.close(nfd);
-    // Wait: a resize goes on to Tern; the socket's end is ours.
     while (true) {
         var p = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
         const r = linux.poll(&p, 1, -1);

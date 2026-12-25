@@ -1,15 +1,7 @@
-//! Vim's view of a buffer: lines without the final newline, the cursor's
-//! NUL position at each line's end, characters and their classes, and
-//! display columns. Positions are byte offsets into the piece tree.
-//!
-//! A buffer whose text ends in a newline has no empty line after it, as
-//! in Vim: "a\nb\n" is two lines, and the last newline is line 2's NUL.
 const std = @import("std");
 const assert = std.debug.assert;
 const Buffer = @import("buffer.zig").Buffer;
 
-/// Lines longer than this are shown and moved in by bytes, never measured
-/// from their start.
 pub const long_line_bytes: u64 = 64 * 1024;
 
 pub fn lines(b: *const Buffer) u64 {
@@ -27,7 +19,6 @@ pub fn start(b: *const Buffer, line: u64) u64 {
     return b.lineStart(line);
 }
 
-/// The NUL of line: its newline, or the end of the text.
 pub fn nul(b: *const Buffer, line: u64) u64 {
     return b.lineEnd(line);
 }
@@ -45,9 +36,6 @@ pub fn empty(b: *const Buffer, line: u64) bool {
     return lineLen(b, line) == 0;
 }
 
-/// The length of the UTF-8 sequence lead byte c starts: 1 for ASCII and for
-/// a byte that starts none (a continuation byte, 0xF8 to 0xFF), so a slice of
-/// this length never trips utf8Decode's assert on its lead byte.
 pub fn seqLen(c: u8) u3 {
     if (c < 0x80) return 1;
     if (c < 0xC0) return 1;
@@ -57,9 +45,6 @@ pub fn seqLen(c: u8) u3 {
     return 1;
 }
 
-/// The code point at byte i of s and its length; a byte that starts no valid
-/// sequence (Latin-1 text, a cut sequence) is one code point of its own, so
-/// text that is not UTF-8 never panics std's unchecked iterator.
 pub fn decodeAt(s: []const u8, i: usize) struct { cp: u21, len: usize } {
     const n: usize = seqLen(s[i]);
     if (n == 1 or i + n > s.len) return .{ .cp = s[i], .len = 1 };
@@ -67,7 +52,6 @@ pub fn decodeAt(s: []const u8, i: usize) struct { cp: u21, len: usize } {
     return .{ .cp = cp, .len = n };
 }
 
-/// The code point at pos, and its length in bytes.
 pub fn charAt(b: *const Buffer, pos: u64) struct { cp: u21, len: u3 } {
     const c = b.byteAt(pos);
     const n = seqLen(c);
@@ -104,8 +88,6 @@ fn isUnicodePunct(cp: u21) bool {
     return (cp >= 0x2000 and cp <= 0x206F) or (cp >= 0x3000 and cp <= 0x303F) or cp == 0xD7 or cp == 0xF7 or (cp >= 0xFF00 and cp <= 0xFF0F);
 }
 
-/// Vim's cls(): 0 blank (including NUL), 1 punctuation, 2 keyword; a
-/// WORD (big) has only 0 and 1.
 pub fn class(b: *const Buffer, pos: u64, big: bool) u2 {
     const c = b.byteAt(pos);
     if (pos >= b.len() or c == '\n' or c == ' ' or c == '\t') return 0;
@@ -115,9 +97,6 @@ pub fn class(b: *const Buffer, pos: u64, big: bool) u2 {
     return if (isKeyword(ch.cp)) 2 else 1;
 }
 
-/// Vim's inc(): to the next position, through each line's NUL. 0 moved
-/// within the line, 2 moved onto the NUL, 1 moved to the next line, -1 at
-/// the end (not moved).
 pub fn inc(b: *const Buffer, pos: *u64) i8 {
     const line = lineOf(b, pos.*);
     const n = nul(b, line);
@@ -132,8 +111,6 @@ pub fn inc(b: *const Buffer, pos: *u64) i8 {
     return -1;
 }
 
-/// Vim's dec(): back one position; from a line's start to the previous
-/// line's NUL (1), -1 at the start of the text.
 pub fn dec(b: *const Buffer, pos: *u64) i8 {
     const line = lineOf(b, pos.*);
     const s = start(b, line);
@@ -148,7 +125,6 @@ pub fn dec(b: *const Buffer, pos: *u64) i8 {
     return -1;
 }
 
-/// The first non-blank of line, or its NUL.
 pub fn firstNonBlank(b: *const Buffer, line: u64) u64 {
     var p = start(b, line);
     const n = nul(b, line);
@@ -159,8 +135,6 @@ pub fn firstNonBlank(b: *const Buffer, line: u64) u64 {
     return p;
 }
 
-/// The last character of line, or its start when empty: where Normal
-/// mode's cursor may go at most.
 pub fn lastChar(b: *const Buffer, line: u64) u64 {
     const s = start(b, line);
     const n = nul(b, line);
@@ -168,9 +142,6 @@ pub fn lastChar(b: *const Buffer, line: u64) u64 {
     return prevChar(b, n);
 }
 
-/// Display width of a code point: 0 for combining marks, 2 for East Asian
-/// wide and emoji, 1 otherwise. Tabs and control characters are handled
-/// by the caller.
 pub fn width(cp: u21) u2 {
     if (cp < 0x300) return 1;
     if ((cp >= 0x300 and cp <= 0x36F) or (cp >= 0x200B and cp <= 0x200F) or (cp >= 0xFE00 and cp <= 0xFE0F) or (cp >= 0x1AB0 and cp <= 0x1AFF) or (cp >= 0x20D0 and cp <= 0x20FF) or (cp >= 0xE0100 and cp <= 0xE01EF) or cp == 0x200D) return 0;
@@ -180,22 +151,17 @@ pub fn width(cp: u21) u2 {
     return 1;
 }
 
-/// Cells a character takes at display column col.
 pub fn cells(cp: u21, col: u64, tabstop: u64) u64 {
     if (cp == '\t') return tabstop - col % tabstop;
     if (cp < 0x20 or cp == 0x7F) return 2;
     return width(cp);
 }
 
-/// Columns the screen advances for cp at column col: a tab to the next
-/// stop, a wide character 2, anything else (a control character drawn as
-/// ?, a combining mark) 1. draw.zig and jump.zig lay lines out by it.
 pub fn drawCells(cp: u21, col: u64, tabstop: u64) u64 {
     if (cp == '\t') return tabstop - col % tabstop;
     return @max(width(cp), 1);
 }
 
-/// The display column of pos within its line. A long line counts bytes.
 pub fn column(b: *const Buffer, pos: u64, tabstop: u64) u64 {
     const line = lineOf(b, pos);
     const s = start(b, line);
@@ -210,8 +176,6 @@ pub fn column(b: *const Buffer, pos: u64, tabstop: u64) u64 {
     return col;
 }
 
-/// The position on line nearest display column want, never past its last
-/// character unless past_end (Insert mode and NUL allowed).
 pub fn atColumn(b: *const Buffer, line: u64, want: u64, tabstop: u64, past_end: bool) u64 {
     const s = start(b, line);
     const n = nul(b, line);
@@ -233,17 +197,14 @@ pub fn atColumn(b: *const Buffer, line: u64, want: u64, tabstop: u64, past_end: 
     return p;
 }
 
-/// The leading blanks of line, as bytes.
 pub fn indentLen(b: *const Buffer, line: u64) u64 {
     return firstNonBlank(b, line) - start(b, line);
 }
 
-/// The display width of line's indent.
 pub fn indentWidth(b: *const Buffer, line: u64, tabstop: u64) u64 {
     return column(b, firstNonBlank(b, line), tabstop);
 }
 
-/// Text of [from, to) into a new allocation.
 pub fn dupe(a: std.mem.Allocator, b: *const Buffer, from: u64, to: u64) ![]u8 {
     assert(from <= to);
     const out = try a.alloc(u8, @intCast(to - from));
@@ -295,10 +256,10 @@ test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/a
     const r = prng.random();
     const valid_toks = [_][]const u8{
         "a", "z", " ", "\t", "\n", "\x01", "\x7f",
-        "\xc3\xa9", // é (2-byte, w=1)
-        "\xcc\x81", // combining acute (2-byte, w=0)
-        "\xe6\x97\xa5", // 日 (3-byte, w=2)
-        "\xf0\x9f\x98\x80", // 😀 (4-byte, w=2)
+        "\xc3\xa9",
+        "\xcc\x81",
+        "\xe6\x97\xa5",
+        "\xf0\x9f\x98\x80",
     };
     const tabstops = [_]u64{ 1, 2, 4, 8 };
     const trials = test_seed.scale(200);
@@ -309,7 +270,6 @@ test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/a
     var bwd: std.ArrayList(u64) = .empty;
     defer bwd.deinit(a);
 
-    // 1. Valid UTF-8 buffers: decodeAt == charAt, nextChar/prevChar inverse, inc/dec inverse, column/atColumn.
     for (0..trials) |_| {
         buf.clearRetainingCapacity();
         const nt = r.uintLessThan(usize, 40);
@@ -318,7 +278,6 @@ test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/a
         const b = try Buffer.initBytes(&pool, buf.items, false);
         defer b.deinit();
 
-        // decodeAt == charAt at every byte offset, and nextChar/prevChar inverse at every char boundary
         var i: usize = 0;
         while (i < buf.items.len) {
             const d = decodeAt(buf.items, i);
@@ -334,7 +293,6 @@ test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/a
         try std.testing.expectEqual(@as(u64, 0), prevChar(b, 0));
         try std.testing.expectEqual(b.len(), nextChar(b, b.len()));
 
-        // inc / dec exact inverse across the entire buffer
         fwd.clearRetainingCapacity();
         bwd.clearRetainingCapacity();
         var p: u64 = 0;
@@ -345,7 +303,6 @@ test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/a
         std.mem.reverse(u64, bwd.items);
         try std.testing.expectEqualSlices(u64, fwd.items, bwd.items);
 
-        // column / atColumn roundtrip for every line and tabstop
         const ts = tabstops[r.uintLessThan(usize, tabstops.len)];
         const nl = lines(b);
         for (0..nl) |ln| {
@@ -361,13 +318,11 @@ test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/a
                 if (q == n) break;
                 q = nextChar(b, q);
             }
-            // Huge want column clamps to nul (past_end=true) or lastChar (past_end=false)
             try std.testing.expectEqual(n, atColumn(b, ln, 100_000, ts, true));
             try std.testing.expectEqual(lastChar(b, ln), atColumn(b, ln, 100_000, ts, false));
         }
     }
 
-    // 2. Hostile / invalid UTF-8 byte streams: never panic, decodeAt == charAt, strict progress.
     for (0..trials) |_| {
         const len = 1 + r.uintLessThan(usize, 64);
         var raw: [64]u8 = undefined;
@@ -384,7 +339,6 @@ test "property: decodeAt/charAt/nextChar/prevChar, inc/dec inverse, and column/a
             try std.testing.expect(nextChar(b, idx) > idx);
             if (idx > 0) try std.testing.expect(prevChar(b, idx) < idx);
         }
-        // Walking forward by nextChar terminates at len; walking back by prevChar terminates at 0.
         var p: u64 = 0;
         var steps: usize = 0;
         while (p < b.len()) : (steps += 1) {

@@ -1,11 +1,3 @@
-//! Org: one line parsed into its parts with no copy (every part is a
-//! slice of the line, or of a constant after an edit), printed back from
-//! them, and the edits Tern makes (level, TODO keyword, checkbox, tags,
-//! indent, table alignment) as changes to one part. print(parse(s)) is s
-//! byte for byte, so an edit keeps every byte it does not mean to change;
-//! the property tests below check it on random lines and on your
-//! own files (TERN_ORG_FILES). Also the colours (lex.zig calls colour)
-//! and the line ranges a fold hides.
 const std = @import("std");
 const test_seed = @import("../core/test_seed.zig");
 const sys = @import("sys");
@@ -17,11 +9,6 @@ const text = @import("../core/text.zig");
 
 pub const Kind = enum { blank, heading, item, table, rule, keyword, block_begin, block_end, drawer_begin, drawer_end, property, planning, comment, fixed, hrule, paragraph };
 
-/// A line's parts, in print order: the stars (a heading's level) or the
-/// leading whitespace, then mark .. trail. Which parts a kind uses:
-///   heading  level sep1 todo sep2 prio sep3 body gap tags trail
-///   item     lead mark(bullet) sep1 todo(checkbox) sep2 body
-///   others   lead body
 pub const Line = struct {
     kind: Kind = .paragraph,
     level: u32 = 0,
@@ -38,7 +25,6 @@ pub const Line = struct {
     trail: []const u8 = "",
 };
 
-/// Doom's org-todo-keywords: three sequences, open before done.
 pub const sequences = [_][]const []const u8{
     &.{ "TODO", "PROJ", "LOOP", "STRT", "WAIT", "HOLD", "IDEA", "DONE", "KILL" },
     &.{ "[ ]", "[-]", "[?]", "[X]" },
@@ -72,9 +58,6 @@ fn isTagChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '@' or c == '#' or c == '%' or c == ':' or c >= 0x80;
 }
 
-/// The heading's level, or 0: stars at column 0 then a space. Org reads
-/// these as headings anywhere, even inside a block, so the outline needs
-/// no state.
 pub fn headingLevel(s: []const u8) u32 {
     var n: usize = 0;
     while (n < s.len and s[n] == '*') n += 1;
@@ -128,7 +111,6 @@ fn isHrule(r: []const u8) bool {
     return n >= 5 and wsRun(r, n) == r.len;
 }
 
-/// :NAME: alone opens a drawer (:END: closes one); :NAME: value is a property.
 fn drawerKind(r: []const u8) ?Kind {
     var i: usize = 1;
     while (i < r.len and (std.ascii.isAlphanumeric(r[i]) or r[i] == '_' or r[i] == '-' or r[i] == '+')) i += 1;
@@ -177,7 +159,6 @@ fn parseItem(s: []const u8, li: usize, n: usize) Line {
 fn parseHeading(s: []const u8, lv: u32) Line {
     var l: Line = .{ .kind = .heading, .level = lv };
     const r = s[lv..];
-    // Trailing whitespace, then tags at the end after whitespace.
     var e = r.len;
     while (e > 0 and isWs(r[e - 1])) e -= 1;
     l.trail = r[e..];
@@ -185,7 +166,6 @@ fn parseHeading(s: []const u8, lv: u32) Line {
     if (core.len >= 3 and core[core.len - 1] == ':') {
         var k = core.len;
         while (k > 0 and isTagChar(core[k - 1])) k -= 1;
-        // The tags start at a colon, after whitespace, with no empty tag.
         while (k < core.len and core[k] != ':') k += 1;
         const tg = core[k..];
         if (k > 0 and isWs(core[k - 1]) and tg.len >= 3 and std.mem.indexOf(u8, tg, "::") == null) {
@@ -236,7 +216,6 @@ pub fn printAlloc(a: std.mem.Allocator, l: Line) ![]u8 {
     return out.toOwnedSlice();
 }
 
-/// Two parses mean the same line: every part equal, byte for byte.
 pub fn eql(a: Line, b: Line) bool {
     if (a.kind != b.kind or a.level != b.level) return false;
     inline for (.{ "lead", "mark", "sep1", "todo", "sep2", "prio", "sep3", "body", "gap", "tags", "trail" }) |f| {
@@ -245,15 +224,12 @@ pub fn eql(a: Line, b: Line) bool {
     return true;
 }
 
-// Edits: each changes one part and keeps the rest.
-
 pub fn setLevel(l: Line, n: u32) Line {
     var r = l;
     if (l.kind == .heading) r.level = @max(n, 1);
     return r;
 }
 
-/// A heading's TODO keyword, or an item's checkbox; "" removes it.
 pub fn setTodo(l: Line, kw: []const u8) Line {
     var r = l;
     if (l.kind != .heading and l.kind != .item) return r;
@@ -270,8 +246,6 @@ pub fn setTodo(l: Line, kw: []const u8) Line {
     return r;
 }
 
-/// The keyword after (or before) kw in its sequence; none after the
-/// last, and the first of Doom's sequence after none, as org-shiftright.
 pub fn nextTodo(kw: []const u8, back: bool) []const u8 {
     for (sequences) |seq| for (seq, 0..) |k, i| {
         if (!std.mem.eql(u8, k, kw)) continue;
@@ -291,17 +265,12 @@ pub fn setTags(l: Line, tags: []const u8) Line {
     return r;
 }
 
-/// The line with its leading whitespace replaced (an item's indent).
 pub fn setLead(l: Line, lead: []const u8) Line {
     var r = l;
     if (l.kind != .heading) r.lead = lead;
     return r;
 }
 
-// Tables.
-
-/// A cell's width as org-table-align counts it: a link shows only its
-/// description (or its target), org-link-descriptive's view.
 pub fn cellWidth(s: []const u8) usize {
     var w: usize = 0;
     var i: usize = 0;
@@ -331,7 +300,6 @@ fn textWidth(s: []const u8) usize {
     return w;
 }
 
-/// org-table-number-regexp, roughly: a number, a date or a percentage.
 fn isNumber(s: []const u8) bool {
     if (s.len == 0) return false;
     var i: usize = 0;
@@ -345,7 +313,6 @@ fn isNumber(s: []const u8) bool {
     return i == s.len;
 }
 
-/// The cells of a table row ("| a | b |"), trimmed; "" for a rule.
 pub fn cells(row: []const u8, out: *std.ArrayList([]const u8), a: std.mem.Allocator) !void {
     out.clearRetainingCapacity();
     const t = std.mem.trim(u8, row, " \t");
@@ -362,10 +329,6 @@ pub fn cells(row: []const u8, out: *std.ArrayList([]const u8), a: std.mem.Alloca
     }
 }
 
-/// org-table-align over a table's rows: every column as wide as its
-/// widest cell, numbers on the right when most of a column is numbers,
-/// rules redrawn to fit. Each row keeps the first row's indent. Rows that
-/// are already aligned come back unchanged.
 pub fn alignTable(a: std.mem.Allocator, rows: []const []const u8) ![][]u8 {
     var widths: std.ArrayList(usize) = .empty;
     defer widths.deinit(a);
@@ -392,7 +355,6 @@ pub fn alignTable(a: std.mem.Allocator, rows: []const []const u8) ![][]u8 {
             }
         }
     }
-    // A table with no cells at all is one empty column.
     if (widths.items.len == 0) {
         try widths.append(a, 0);
         try nums.append(a, 0);
@@ -433,12 +395,8 @@ fn isRule(r: []const u8) bool {
     return t.len > 1 and t[0] == '|' and t[1] == '-';
 }
 
-// Colours (lex.zig's org). The state is 0 outside a block, else
-// block_base + 8 * the block's language + that language's own lexer state.
-
 pub const block_base: lex.State = 8;
 const lang_count = @typeInfo(Lang).@"enum".field_names.len;
-/// A comment block: shown as a comment, not lexed.
 const comment_slot = lang_count;
 
 fn blockState(slot: usize, inner: lex.State) lex.State {
@@ -460,14 +418,12 @@ pub fn srcLang(name: []const u8) Lang {
     return .text;
 }
 
-/// A block's name and parameters: "src", "clojure :results" for #+begin_src clojure.
 pub fn blockName(body: []const u8) struct { name: []const u8, params: []const u8 } {
     const r = body[@min(body.len, "#+begin_".len)..];
     const e = std.mem.indexOfAny(u8, r, " \t") orelse r.len;
     return .{ .name = r[0..e], .params = std.mem.trim(u8, r[e..], " \t") };
 }
 
-/// The state inside the block that line l opens.
 fn openBlock(l: Line) lex.State {
     const bn = blockName(l.body);
     if (std.ascii.eqlIgnoreCase(bn.name, "quote") or std.ascii.eqlIgnoreCase(bn.name, "verse") or std.ascii.eqlIgnoreCase(bn.name, "center")) return 0;
@@ -489,12 +445,6 @@ fn levelClass(lv: u32) lex.Class {
     };
 }
 
-/// Tern's varv transcripts (tern.varv.view) frame each tool call and its
-/// result between lines of their own at column 0 rather than #+begin_ and
-/// #+end_ lines: "╭─ clojure" opens one (its word names the language; any
-/// other word, as result, is plain code) and "╰─" closes it. The lines
-/// inside are indented, so only a frame line closes one: an indented
-/// #+end_src a result quotes is text.
 pub const frame_open = "╭─ ";
 pub const frame_close = "╰─";
 const frame_clojure = comment_slot + 1;
@@ -506,8 +456,6 @@ fn frameSlot(st: lex.State) ?usize {
     return if (slot == frame_clojure or slot == frame_code) slot else null;
 }
 
-/// A frame line's colours and the state after it, or null when s is not
-/// one where state st could hold it.
 fn frame(s: []const u8, st: lex.State, cls: []lex.Class) ?lex.State {
     const in = frameSlot(st);
     if (st >= block_base and in == null) return null;
@@ -554,7 +502,6 @@ pub fn colour(s: []const u8, st: lex.State, cls: []lex.Class) lex.State {
         .heading => {
             const c = levelClass(l.level);
             @memset(cls[0..s.len], c);
-            // org-hide-leading-stars, as Doom sets it.
             if (l.level > 1) @memset(cls[0 .. l.level - 1], .hide);
             var i: usize = l.level + l.sep1.len;
             if (l.todo.len > 0) @memset(cls[i .. i + l.todo.len], if (isDone(l.todo)) .done else .todo);
@@ -619,8 +566,6 @@ fn glyphPrefix(s: []const u8) ?struct { len: usize, class: lex.Class, quiet: boo
     return null;
 }
 
-/// Semantic colouring for varv's `*varv threads*` rows and legend on VT/PTY
-/// fallback, where no doc (ui/doc.zig) is laid out (its Mocha roles).
 fn colourVarvList(s: []const u8, cls: []lex.Class) bool {
     const tr = std.mem.trimStart(u8, s, " ");
     if ((std.mem.startsWith(u8, tr, "▸ ") or std.mem.startsWith(u8, tr, "▾ ")) and std.mem.indexOf(u8, tr, " archived") != null) {
@@ -689,7 +634,6 @@ fn emphasisClass(c: u8) ?lex.Class {
     };
 }
 
-/// Links, timestamps, emphasis, cookies and bare paths and URLs within s[a..z].
 fn inline_(s: []const u8, a: usize, z: usize, cls: []lex.Class) void {
     var i = a;
     while (i < z) {
@@ -734,8 +678,6 @@ fn inline_(s: []const u8, a: usize, z: usize, cls: []lex.Class) void {
     }
 }
 
-/// The closing marker of emphasis opened at i: contents that neither
-/// start nor end with whitespace, then a marker followed by a post char.
 fn emphasisEnd(s: []const u8, i: usize) ?usize {
     const m = s[i];
     if (i + 1 >= s.len or isWs(s[i + 1])) return null;
@@ -753,8 +695,6 @@ fn isDate(s: []const u8) bool {
     return s.len == 10 and std.ascii.isDigit(s[0]) and std.ascii.isDigit(s[3]) and s[4] == '-' and s[7] == '-' and std.ascii.isDigit(s[9]);
 }
 
-/// Marks (bit 4 of mask) the bytes a link hides when only its
-/// description shows: [[target][ and ]], or [[ and ]] around a bare target.
 pub fn concealLinks(s: []const u8, mask: []u8) void {
     var i: usize = 0;
     while (std.mem.indexOfPos(u8, s, i, "[[")) |a| {
@@ -777,8 +717,6 @@ test "org conceals link markup" {
     try testing.expectEqualStrings("a desc b t", shown.items);
 }
 
-// Folds: the lines a fold at a line hides.
-
 pub const FoldKind = enum(u8) { subtree = 0, body = 1, block = 2 };
 
 pub const Range = @import("../core/fold.zig").Range;
@@ -790,8 +728,6 @@ fn peek(b: *const Buffer, l: u64, buf: *[peek_bytes]u8) []const u8 {
     return b.read(text.start(b, l), buf[0..n]);
 }
 
-/// org-cycle-separator-lines = 2: a fold leaves two or more blank lines
-/// before the next heading showing, and hides one.
 fn trimBlanks(b: *const Buffer, a: u64, z: u64) u64 {
     var buf: [peek_bytes]u8 = undefined;
     var e = z;
@@ -803,8 +739,6 @@ fn trimBlanks(b: *const Buffer, a: u64, z: u64) u64 {
     return if (n >= 2) z - n else z;
 }
 
-/// The lines hidden by a fold of kind at line l, or null when l is not a
-/// heading (subtree, body), a block's or a drawer's first line (block).
 pub fn foldRange(b: *const Buffer, l: u64, kind: FoldKind) ?Range {
     var buf: [peek_bytes]u8 = undefined;
     const last = text.lastLine(b);
@@ -837,7 +771,6 @@ pub fn foldRange(b: *const Buffer, l: u64, kind: FoldKind) ?Range {
     }
 }
 
-/// The headings of a buffer: (line, level) pairs, in order.
 pub fn headings(b: *const Buffer, out: *std.ArrayList([2]u64), a: std.mem.Allocator) !void {
     out.clearRetainingCapacity();
     var buf: [peek_bytes]u8 = undefined;
@@ -848,8 +781,6 @@ pub fn headings(b: *const Buffer, out: *std.ArrayList([2]u64), a: std.mem.Alloca
         if (lv > 0) try out.append(a, .{ l, lv });
     }
 }
-
-// Tests.
 
 const testing = std.testing;
 
@@ -915,15 +846,12 @@ test "org table align" {
         for (out) |r| a.free(r);
         a.free(out);
     }
-    // The link counts as its description, x: one cell wide.
     try testing.expectEqualStrings("| a  | bb |", out[0]);
     try testing.expectEqualStrings("|----+----|", out[1]);
     try testing.expectEqualStrings("| 10 | [[https://x.org][x]]  |", out[2]);
     try testing.expectEqualStrings("|  7 |    |", out[3]);
 }
 
-/// Random lines from org's pieces and arbitrary non-newline bytes (control bytes,
-/// uppercase, \r, 0x80..0xFF), so the parts meet in every order.
 fn randomLine(r: std.Random, buf: []u8) []u8 {
     const pieces = [_][]const u8{ "*", "**", " ", "  ", "\t", "\r", "TODO", "DONE", "KILL", "[ ]", "[X]", "[x]", "[-]", "[#A]", "[#", ":a:", ":b:c:", "::", ":", "-", "+", "1.", "2)", "|", "|-", "#+", "#+begin_src clojure", "#+end_src", "#", ":PROPERTIES:", ":END:", ":ROLE:", "word", "Write", "[[https://x.org][x]]", "<2026-12-01 Tue>", "SCHEDULED:", "-----", "é", "日本", "/it/", "=v=", "x", "]", "[" };
     var n: usize = 0;
@@ -955,8 +883,6 @@ fn checkLine(a: std.mem.Allocator, s: []const u8) !void {
     defer a.free(out);
     try testing.expectEqualStrings(s, out);
     try testing.expect(eql(p, parse(out)));
-    // Every edit changes only what it names: the edited line reads back
-    // with that part changed and every meaning-bearing part kept.
     if (p.kind == .heading) {
         for ([_]u32{ 1, p.level + 1, if (p.level > 1) p.level - 1 else 1 }) |lv| {
             const e = try printAlloc(a, setLevel(p, lv));
@@ -969,8 +895,6 @@ fn checkLine(a: std.mem.Allocator, s: []const u8) !void {
             try testing.expectEqualStrings(e[lv..], s[p.level..]);
         }
         const kw = nextTodo(p.todo, false);
-        // Removing a keyword before a title that starts with one makes
-        // that word the keyword, in org as here; skip that case.
         if (!(kw.len == 0 and keywordAt(p.body) != null) and !(p.body.len == 0 and p.prio.len == 0 and kw.len == 0 and p.tags.len > 0)) {
             const e = try printAlloc(a, setTodo(p, kw));
             defer a.free(e);
@@ -993,8 +917,6 @@ fn checkLine(a: std.mem.Allocator, s: []const u8) !void {
     }
 }
 
-/// Display column offsets of every column separator ('|', or '+' on a rule row)
-/// in an aligned Org table row, respecting link concealment as cellWidth does.
 fn separatorOffsets(row: []const u8, rule: bool, out: *std.ArrayList(usize), a: std.mem.Allocator) !void {
     out.clearRetainingCapacity();
     var w: usize = 0;
@@ -1107,7 +1029,6 @@ test "org property: setTags, setLead, nextTodo reverse, foldRange and headings" 
     const r = prng.random();
     const piece = @import("../core/piece.zig");
 
-    // 1. nextTodo forward & backward are exact inverses across every sequence.
     for (sequences) |seq| {
         for (seq, 0..) |kw, idx| {
             const fwd = nextTodo(kw, false);
@@ -1129,7 +1050,6 @@ test "org property: setTags, setLead, nextTodo reverse, foldRange and headings" 
     try testing.expectEqualStrings(sequences[0][sequences[0].len - 1], nextTodo("", true));
     try testing.expectEqualStrings(sequences[0][0], nextTodo("", false));
 
-    // 2. setTags & setLead preserve untouched parts.
     const bodies = [_][]const u8{ "Write docs", "Task 42", "日本語 title", "plain" };
     const tag_opts = [_][]const u8{ "", ":a:", ":work:urgent:", ":é:x_1:" };
     const leads = [_][]const u8{ "", "  ", "    ", "\t" };
@@ -1161,7 +1081,6 @@ test "org property: setTags, setLead, nextTodo reverse, foldRange and headings" 
         try testing.expectEqualStrings(p.body, q.body);
         try testing.expectEqualStrings(new_tags, q.tags);
 
-        // setLead on items & paragraphs keeps everything after lead identical
         const old_lead = leads[r.uintLessThan(usize, leads.len)];
         const new_lead = leads[r.uintLessThan(usize, leads.len)];
         const stem = if (r.boolean()) "- [ ] item text" else "plain paragraph";
@@ -1175,7 +1094,6 @@ test "org property: setTags, setLead, nextTodo reverse, foldRange and headings" 
         try testing.expectEqual(lp.kind, parse(le).kind);
     }
 
-    // 3. foldRange & headings on random multi-line Org buffers.
     const templates = [_][]const u8{
         "* h1",
         "** h2",
@@ -1251,11 +1169,6 @@ test "org property: setTags, setLead, nextTodo reverse, foldRange and headings" 
     }
 }
 
-// Your own Org files, read only: every line round-trips and
-// colouring a whole file leaves no block open at its end. Files come from
-// TERN_ORG_FILES (colon-separated; check.sh reads it from local.env); none named, nothing
-// to do. In the files of TERN_ORG_ALIGNED, which Emacs saved,
-// every table is also already aligned as org-table-align left it.
 test "org round trip: your own files" {
     const a = testing.allocator;
     for ([_][]const u8{ "TERN_ORG_FILES", "TERN_ORG_ALIGNED" }) |v| try personsFiles(a, v);

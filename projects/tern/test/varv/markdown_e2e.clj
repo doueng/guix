@@ -1,12 +1,7 @@
-;; Workers' Markdown in the Inbox, its outline and a transcript, drawn as
-;; Org (tern.varv.md) in a real Tern: the message that asked for it (T402,
-;; W552's, test/varv/w552.md) through varv's own org-view and a fake
-;; controller.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/markdown_e2e.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org])
 (load-file "src/clj/tern/varv/md.clj")
 (load-file "src/clj/tern/varv/view.clj")
-(load-file "src/clj/tern/mod/varv.clj") ; this checkout's module, not the build's
+(load-file "src/clj/tern/mod/varv.clj")
 (require '[tern.mod.varv :as varv] '[tern.varv.md :as md])
 (tern.default/init!)
 (t/modules! :org)
@@ -65,7 +60,6 @@
                   (str/includes? s "/home/u/skal/docs/width.html")))
            body)))
 
-;; The split view: the list over the thread.
 (varv/layout-split!)
 (varv/refresh!)
 (settle)
@@ -79,7 +73,6 @@
        (some #(str/starts-with? % "T401/Last message/Speed") (map :key (tern.varv.view/outline (:lines @varv/inbox))))
        (map :key (tern.varv.view/outline (:lines @varv/inbox))))
 
-;; TAB on a subheading folds it, as Org's.
 (let [w (varv/window-of varv/thread-buf)]
   (tern.core/select-window! (:index w))
   (let [i (first (keep-indexed #(when (str/starts-with? %2 "*** Speed") %1) thread))]
@@ -95,28 +88,23 @@
     (t/run-command "varv-inbox-fold")
     (settle)))
 
-;; RET's thing under the cursor: a link opens whole from its description.
 (let [ls (buffer-lines varv/thread-buf)
       i (first (keep-indexed #(when (str/includes? %2 "[[https://example.com/bench]") %1) ls))
       col (+ 4 (str/index-of (nth ls i) "][the bench]]"))]
   (tern.core/set-cursor! (tern.core/pos i col))
   (check "the link under the cursor is its URL" (= {:url "https://example.com/bench"} (varv/thing-here)) (varv/thing-here)))
 
-;; A narrower window wraps it again. (At 40 the table cannot fit: a
-;; column is never narrower than its longest word, so it stays wide.)
 (varv/rewrap! 64)
 (settle)
 (shows-markdown-as-org "thread pane at 64 columns" (buffer-lines varv/thread-buf) 64)
 (varv/rewrap! cols)
 
-;; gv: the one-buffer outline.
 (t/run-command "varv-inbox-toggle-view")
 (settle)
 (swap! varv/inbox update :folds disj "T401/Last message" "T401")
 (varv/redraw!)
 (shows-markdown-as-org "outline" (buffer-lines varv/outline-buf) cols)
 
-;; A Worker's transcript: the reply is Org too.
 (swap! varv/transcripts assoc "*varv T401 W552*" {:msgs [{:role "user" :content "how fast is it now?"} {:role "assistant" :content message}]
                                                   :open #{} :title "T401 W552"})
 (varv/draw-transcript! "*varv T401 W552*")

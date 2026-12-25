@@ -1,10 +1,3 @@
-
-;; The popup, Cmd+I's window to write to varv's Router: Tern on
-;; TERN_VARV=popup opens the box as the whole window, in insert, with the last
-;; draft. RET breaks a line in insert and sends in normal; C-n sends from
-;; either; ESC leaves insert, then closes and keeps the draft; C-c C-k
-;; discards; a refused send keeps the popup open with the text.
-;;   XDG_STATE_HOME=$(mktemp -d) TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/popup_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.varv :as varv])
 (tern.default/init!)
 (t/modules! :org)
@@ -17,7 +10,6 @@
 (defn text [] (tern.core/text 0 (tern.core/buf-len)))
 (def draft (java.io.File. (varv/popup-draft-file)))
 (defn draft-text
-  "The durable draft on disk, flushed."
   []
   (tern.core/flush-writes! 1000)
   (when (.exists draft) (slurp draft)))
@@ -26,12 +18,9 @@
 (def sent (atom []))
 (def refuse (atom false))
 (def ex0 t/ex!)
-;; Desktop notifications (T382): a send that gets through raises none, the
-;; popup closing is enough; a refused one raises one that says why.
 (def notes (atom []))
 (alter-var-root #'tern.mod.varv/notify! (constantly (fn [summary body] (swap! notes conj [summary body]))))
 (defn settle!
-  "Wait for the send's fiber and run what it posted, as the main loop would."
   []
   (Thread/sleep 300)
   (let [q @t/inbox]
@@ -98,7 +87,6 @@
   (check "sending again works" (and (= 5 @quits) (= ["kept" :router :popup] (last @sent))) [@quits @sent])
   (check "and raises no further notification" (= 1 (count @notes)) @notes)
 
-  ;; Edits typed while a send is in flight are kept instead of silently discarded.
   (let [gate (promise)]
     (with-redefs [varv/say! (fn [text to origin]
                              @gate
@@ -113,8 +101,6 @@
       (check "edits during send stay in buffer" (= "first more" (text)) (text))
       (check "edits during send saved as draft" (= "first more" (draft-text)) (draft-text)))))
 
-;; With a screenshot (Cmd+Shift+I, T353): it shows above the box, goes with
-;; the words, which may be none, and ESC deletes it without sending.
 (.delete draft)
 (def shots (atom []))
 (defn shot-file []

@@ -1,6 +1,4 @@
 (ns md-test
-  "tern.varv.md: Markdown drawn as Org. Plain snabb runs them:
-  snabb -cp src/clj test/varv/md_test.clj"
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing run-tests]]
             [clojure.test.check :as tc]
@@ -24,8 +22,6 @@
              " shrunk=" (pr-str (get-in r [:shrunk :smallest]))
              " replay: PROP_SEED=" (:seed r) " snabb -cp src/clj test/varv/md_test.clj"))))
 
-;; The message that asked for this (T402), as W552 wrote it, with a link and
-;; a path added: test/varv/w552.md, which the e2e shows in Tern too.
 (def w552 (str/split-lines (slurp "test/varv/w552.md")))
 
 (def inbox
@@ -75,8 +71,6 @@
   (is (= 2 (md/width "日")))
   (is (= 4 (md/width "[[https://x][docs]]"))))
 
-;; Properties over Markdown as Workers write it, and as they get it wrong.
-
 (def gen-word
   (gen/frequency [[6 (gen/fmap str/join (gen/vector gen/char-alphanumeric 1 8))]
                   [1 (gen/elements ["µs" "λ" "日本語" "👍" "/home/u/a.html" "https://x.org/p?q=1" "~/notes.org" "x:" "a|b" "(1)" "0.2-0.4" "foo\tbar"])]
@@ -120,7 +114,6 @@
 
 (def gen-message (gen/fmap #(str/join "\n" %) (gen/vector gen-block 1 10)))
 
-;; Structured inbox: tracks exact non-worker lines so we verify EVERY non-worker line stays verbatim.
 (def gen-inbox-data
   (gen/fmap (fn [msgs]
               (let [parts (map-indexed
@@ -146,7 +139,6 @@
 (defn words [lines] (frequencies (mapcat #(re-seq #"[\p{L}\p{N}]+" %) lines)))
 
 (defn- unbreakable-boundary?
-  "True only when wrapping right before TOK with prefix CUR is forbidden by md/wrap's rules."
   [cur tok]
   (let [trimmed (str/trim cur)]
     (or (boolean (re-find #"^(?:#|\||```|~~~|>|╭|╰|[-*+]$|\d+[.)]$|\*\*|[-*_]{3,}$)" tok))
@@ -160,9 +152,6 @@
         (str/starts-with? trimmed md/frame-close))))
 
 (defn- ok-width?
-  "Tightened width oracle (no blanket glue escape hatch): if LINE exceeds COLS
-  (and is not a heading, table row, or frame delimiter), every token that pushes
-  the line past COLS must sit on an unbreakable boundary."
   [line cols]
   (or (<= (md/width line) cols)
       (re-find #"^\*|^ *\||^╭|^╰" line)
@@ -183,15 +172,12 @@
   (set (mapcat (fn [[a b]] (range a (inc b)))
                (partition 2 (keep-indexed #(when (or (str/starts-with? %2 "╭─ ") (= "╰─" %2)) %1) ls)))))
 
-;; 1. Idempotence property: rendering twice produces identical output.
 (def render-idempotence-prop
   (prop/for-all [{:keys [lines]} gen-inbox-data
                  cols gen-cols]
     (let [out (md/render lines cols)]
       (= out (md/render out cols)))))
 
-;; 2. Non-worker preservation + exact word conservation (no words lost or invented).
-;; Uses a clean message without image alt drops or synthetic empty-fence labels for exact =.
 (def gen-clean-block
   (gen/one-of
    [(gen/fmap #(str/join " " %) (gen/vector (gen/fmap str/join (gen/vector gen/char-alphanumeric 1 8)) 1 10))
@@ -214,9 +200,8 @@
   (prop/for-all [{:keys [lines non-worker]} gen-clean-inbox
                  cols gen-cols]
     (let [out (md/render lines cols)]
-      (and ;; exact word multiplicity conservation (=, not >=)
+      (and
            (= (words lines) (words out))
-           ;; every non-worker line appears verbatim at the top before the worker body
            (= non-worker (vec (take (count non-worker) out)))))))
 
 (def render-non-worker-lines-verbatim-prop
@@ -230,24 +215,20 @@
                                 :else (recur want (rest rest-out))))]
       kept-in-order)))
 
-;; 3. Structural invariants + tightened width compliance (no blanket glue escape hatch).
 (def render-structure-and-width-prop
   (prop/for-all [{:keys [lines non-worker]} gen-inbox-data
                  cols gen-cols]
     (let [out (md/render lines cols)
           frame-lines (in-frame-indices out)
           non-worker-set (set non-worker)]
-      (and ;; no converted line reads as a heading unless made one
+      (and
            (every? #(or (str/blank? %) (str/starts-with? % " ") (str/starts-with? % "*") (str/starts-with? % "╭─ ") (= % "╰─")) out)
-           ;; inside a frame, every line is indented, so only ╰─ closes it
            (every? #(let [l (nth out %)] (or (str/starts-with? l "╭─ ") (= l "╰─") (str/blank? l) (str/starts-with? l "  "))) frame-lines)
-           ;; tightened width compliance on converted worker lines
            (or (nil? cols)
                (every? #(let [l (nth out %)]
                           (or (frame-lines %) (non-worker-set l) (ok-width? l cols)))
                        (range (count out))))))))
 
-;; 4. Fenced # headings never shift real headings' Org level.
 (def fenced-hash-depth-prop
   (prop/for-all [fence-marks (gen/elements ["```" "~~~"])
                  real-depth (gen/choose 2 6)

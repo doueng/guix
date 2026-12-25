@@ -1,19 +1,3 @@
-;; Split-view Inbox speed, selection sync, race safety and detail placeholders:
-;;   1. Startup shows a Loading… placeholder before the first fetch returns.
-;;   2. In split mode (:lines nil), selecting a thread with :final-from shows
-;;      the new thread immediately with a placeholder under Last message and
-;;      History (never leaving the previous thread's detail), then fills in
-;;      the Markdown-rendered detail and progress once fetched.
-;;   3. Moving while a slow refresh! is in flight never attaches the old
-;;      thread's progress/detail to the newly selected thread, and never yanks
-;;      the list cursor back after an engine motion (G, gg).
-;;   4. Moving after an act-in-place! (r) cancels its anchor, and a refresh
-;;      started before the action never applies the anchor.
-;;   5. Rapid j stepping coalesces detail fetches (latest-wins) and prefetches
-;;      the next thread so stepping into it shows full detail immediately.
-;;   6. A live refresh with a changed stamp keeps the shown detail visible (no
-;;      flicker back to …) while refetching.
-;;   TERN_LEADER=/dev/null rel/tern --eval '(load-file "test/varv/inbox_sync_test.clj")'
 (require '[clojure.string :as str] '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org])
 (load-file "src/clj/tern/varv/md.clj")
 (load-file "src/clj/tern/varv/view.clj")
@@ -48,13 +32,12 @@
       (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
       (doseq [f q] (f)))))
 
-;; Controlled fake backend in real split mode (:lines nil).
 (def ids ["T1" "T2" "T3" "T4" "T5"])
 (def stamps (atom (into {} (for [id ids] [id "2026-12-18T17:00:00Z"]))))
 (def read-set (atom #{}))
-(def fetch-gate (atom nil))     ; optional promise blocking fetch
-(def detail-gate (atom {}))     ; {id promise} blocking fetch-detail for id
-(def detail-calls (atom []))    ; log of ids fetched
+(def fetch-gate (atom nil))
+(def detail-gate (atom {}))
+(def detail-calls (atom []))
 (def detail-text (atom (into {} (for [id ids] [id (str "Report for **" id "** with `code-" id "`")]))))
 
 (defn make-sections []
@@ -78,7 +61,6 @@
                               {:id id :final (get @detail-text id) :final-from (str "W" (subs id 1))
                                :progress [(str "   12-18 17:00  finished  " id " done")]})))
 (alter-var-root #'varv/tell-selection! (constantly (fn [])))
-;; A thread's History starts folded; open, the buffer shows whose progress it has.
 ; test-hygiene: ok, a real fold default, less one heading
 (alter-var-root #'tern.varv.view/default-folds (fn [f] (fn [lines split?] (set (remove #(str/ends-with? % "/History") (f lines split?))))))
 (def real-pane varv/pane)
@@ -86,7 +68,6 @@
                                                   read! (fn [ts r] (swap! read-set (if r into #(apply disj %1 %2)) ts))
                                                   (real-pane s)))))
 
-;; 1. Startup shows a Loading… placeholder before first fetch completes.
 (varv/layout-split!)
 (varv/redraw!)
 (check "startup shows Loading… placeholder in thread pane"
@@ -94,11 +75,9 @@
 (check "startup shows Loading… placeholder in list pane"
        (= "Loading…" (buf-text varv/list-buf)) (buf-text varv/list-buf))
 
-;; 2. Initial refresh + detail placeholder before detail arrives.
 (let [g (promise)]
   (reset! detail-gate {"T1" g "T2" (promise)})
   (varv/refresh!)
-  ;; Wait until sections landed (T1 selected), while T1's detail is still blocked.
   (loop [i 0]
     (when (and (< i 100) (not= "T1" (:selected @varv/inbox)))
       (Thread/sleep 10) (drain-once) (recur (inc i))))
@@ -118,7 +97,6 @@
                 (str/includes? txt "finished  T1 done"))
            txt)))
 
-;; 3. Neighbor prefetch: T2 was prefetched after T1 settled, so j shows T2 instantly with no new fetch.
 (let [before (count @detail-calls)]
   (press "j")
   (let [txt (buf-text varv/thread-buf)]
@@ -133,8 +111,6 @@
            (drop before @detail-calls)))
   (settle))
 
-;; 4. Wrong-progress/wrong-detail race: slow refresh starts while on T1, user moves to T4 via j;
-;;    when refresh finishes, T4 MUST keep T4's detail & progress, NEVER T1's.
 (varv/select! "T1")
 (settle)
 (let [fg (promise)
@@ -143,16 +119,13 @@
   (reset! detail-gate {"T4" dg4})
   (varv/refresh!)
   (Thread/sleep 30)
-  ;; Move to T4 while refresh (which captured sel0=T1) is blocked.
   (varv/select! "T4")
-  ;; While T4's detail is blocked, T4 MUST show T4 with placeholder, NEVER T1's report.
   (let [mid (buf-text varv/thread-buf)]
     (check "switching to uncached T4 immediately clears T1 and shows T4 placeholder"
            (and (str/includes? mid "T4 Thread T4")
                 (str/includes? mid "** Last message from W4\n   …")
                 (not (str/includes? mid "Report for *T1*")))
            mid))
-  ;; Release slow refresh (which fetches detail for T1) BEFORE T4's detail resolves.
   (reset! fetch-gate nil)
   (deliver fg true)
   (loop [i 0]
@@ -167,7 +140,6 @@
                 (not (str/includes? after-refresh "Report for *T1*"))
                 (str/includes? after-refresh "T4 Thread T4"))
            after-refresh))
-  ;; Now let T4's detail finish.
   (reset! detail-gate {})
   (deliver dg4 true)
   (settle)
@@ -177,7 +149,6 @@
                 (str/includes? final-txt "finished  T4 done"))
            final-txt)))
 
-;; 5. Engine motion (gg) immediately follows selection and refresh never yanks it back.
 (let [fg (promise)]
   (reset! fetch-gate fg)
   (varv/refresh!)
@@ -193,7 +164,6 @@
          (and (= 0 (list-line)) (= "T1" (:selected @varv/inbox)))
          [(list-line) (:selected @varv/inbox)]))
 
-;; 6. Moving after act-in-place! (r) cancels the anchor so refresh does not yank back.
 (reset! read-set #{})
 (varv/refresh!)
 (settle)
@@ -204,7 +174,6 @@
   (press "r")
   (Thread/sleep 40)
   (drain-once)
-  ;; User moves to T4 before refresh finishes.
   (varv/select! "T4")
   (reset! fetch-gate nil)
   (deliver fg true)
@@ -213,7 +182,6 @@
          (= "T4" (:selected @varv/inbox) (:thread (varv/here)))
          [(:selected @varv/inbox) (:thread (varv/here))]))
 
-;; 7. Live refresh with changed stamp keeps shown detail visible while refetching (no flicker to …).
 (reset! read-set #{})
 (varv/refresh!)
 (settle)
@@ -223,15 +191,12 @@
   (swap! stamps assoc "T1" "2026-12-18T17:05:00Z")
   (swap! detail-text assoc "T1" "Updated report for **T1**")
   (reset! detail-gate {"T1" dg})
-  ;; Start refresh without blocking sections; detail fetch for T1 blocks inside refresh.
-  ;; Wait: refresh fetches T1's detail inline; test ensure-detail! path by changing stamp after refresh-selected is different:
   (varv/select! "T2")
   (settle)
   (reset! detail-gate {})
   (deliver dg true)
   (varv/refresh!)
   (settle)
-  ;; T1's cached detail is now marked :stale? true, still holds old text.
   (let [dg2 (promise)]
     (reset! detail-gate {"T1" dg2})
     (varv/select! "T1")
