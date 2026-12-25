@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# ane-d's checks:
-#   1. zig build test: ioctl numbers against the driver's uapi, the
-#      templates, weight packing byte-identical to mil-hwx-compiler's,
-#      Q8_0 dequantisation; virke-guard
-#   1b. Malm: each checked-in emitted module (build.zig malm_modules) equals
-#      a fresh malm emit-module; malm verify proves every contract (Z3) and
-#      malm quint checks GovernorMachine (Quint, Z3 inductive step, stateful PBT);
-#      malm pbt runs random trials of each function with :reach cases and
-#      fails unless every case is reached (Z3 finds inputs the trials miss)
-#   2. ane-d probe: every template on the engine, in process, against an
-#      f64 reference (SKIPPED without /dev/accel/accel0)
-#   3. the daemon: serve on a temporary socket, probe through it (fd
-#      passing, buffers mapped by the client), status, idle unload
-#   4. Stage 0 adaptive residency: a P0 slab request is pinned fully resident
-#      while memory is comfortable and its pass is within 10 ms of a resident
-#      model (probe --adaptive); with --resident-cap-mb 0 it streams in two
-#      group slabs (probe --slab)
 set -euo pipefail
 cd "$(dirname "$0")"
 if command -v guix >/dev/null; then zig() { guix shell -e '(load "zig.scm")' -- zig "$@"; }; fi
@@ -40,8 +23,6 @@ if [ -n "$malm" ]; then
       echo "  ok   $gen matches $src"
       "$malm" verify "$src" --fail-on-unknown
       "$malm" quint "$src"
-      # Functions taking a Policy or Gm are left to malm quint's stateful PBT:
-      # pbt's generators cannot build their invariant-laden structs.
       awk '/^\(defn /{for (i = 2; i <= NF; i++) if ($i !~ /^\^/) { n = $i; break }} /:reach \[/{print n}' "$src" |
         while read -r fn; do
           res=$("$malm" pbt "$src" --only "$fn")
@@ -68,11 +49,10 @@ build/bin/ane-d probe
 
 echo '== ane-d serve, ANE1/ANE2/adaptive/slab/preempt probes, status, idle unload'
 dir=$(mktemp -d)
-# The daemons and the probes that write their models share this directory.
 export ANE_ALLOW_DIR=$dir
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null; rm -rf "$dir"' EXIT
-serve() { # serve NAME [ARGS...]: a daemon on $dir/NAME.sock, logging to $dir/NAME.log
+serve() {
   local name=$1; shift
   build/bin/ane-d serve --socket "$dir/$name.sock" --idle-s 2 --cache-dir "$dir/cache-$name" "$@" 2>"$dir/$name.log" &
   pids+=($!)

@@ -1,14 +1,7 @@
-//! ANE2 multi-client wire protocol: fixed-size little-endian records over
-//! SOCK_SEQPACKET (same socket as ANE1, distinguished by header.magic).
-//!
-//! Supports up to 8 resident model slots, 16 clients, 1024 matrices per model,
-//! 4-tier priority scheduling, slab streaming hints, explicit eviction, and
-//! per-client I/O buffers (dma-buf fds where the driver lets a client map them,
-//! the device fd elsewhere).
 const std = @import("std");
 const assert = std.debug.assert;
 
-pub const magic_v2: u32 = 0x32454e41; // "ANE2"
+pub const magic_v2: u32 = 0x32454e41;
 pub const max_models = 8;
 pub const max_clients = 16;
 pub const max_mats_per_model = 1024;
@@ -19,20 +12,17 @@ pub const key_bytes = 32;
 
 pub const evict_all: u16 = 0xffff;
 
-/// Header.flags bits
 pub const flag_non_blocking_load: u8 = 1 << 0;
 pub const flag_yield_after_4_steps: u8 = 1 << 1;
 
-/// Reply.reply_flags bits
 pub const reply_flag_dmabuf_io: u32 = 1 << 0;
 
 pub const Priority = enum(u8) {
-    realtime = 0, // eko live dictation, active audio
-    interactive = 1, // palette query, screen OCR
-    foreground = 2, // local classifier, distiller, triage
-    background = 3, // background indexer
+    realtime = 0,
+    interactive = 1,
+    foreground = 2,
+    background = 3,
 
-    /// Steps executed before re-checking higher-priority arrivals.
     pub fn quantum(p: Priority) u16 {
         return switch (p) {
             .realtime => max_steps,
@@ -44,9 +34,9 @@ pub const Priority = enum(u8) {
 };
 
 pub const Residency = enum(u8) {
-    resident = 0, // keep all BOs pinned until idle TTL or PSI eviction
-    slab_stream = 1, // keep 2x layer slab pinned; stream weights from .anep / source
-    ephemeral = 2, // drop immediately after last client closes
+    resident = 0,
+    slab_stream = 1,
+    ephemeral = 2,
 };
 
 pub const WeightKind = enum(u8) {
@@ -106,7 +96,6 @@ pub const RegisterModel = extern struct {
     path: [path_bytes]u8,
     residency: Residency = .slab_stream,
     pad0: [3]u8 = .{ 0, 0, 0 },
-    /// For slab_stream: matrices per layer/group (0 = auto-detect repeating shape group).
     group_size: u16 = 0,
     n_mats: u16 = 0,
     n_bufs: u16 = 0,
@@ -167,6 +156,14 @@ pub const SlotInfo = extern struct {
     key: [key_bytes]u8 = @splat(0),
 };
 
+pub const StatusFlags = packed struct(u16) {
+    mem_pressure: bool = false,
+    p3_paused: bool = false,
+    on_battery: bool = false,
+    slab_stream_enabled: bool = false,
+    _pad: u12 = 0,
+};
+
 pub const StatusReply = extern struct {
     magic: u32 = magic_v2,
     status: Status = .ok,
@@ -174,7 +171,7 @@ pub const StatusReply = extern struct {
     n_models: u16 = 0,
     queue_depth: u16 = 0,
     abi_minor: u16 = 0,
-    flags: u16 = 0, // bit 0: mem_pressure, bit 1: p3_paused, bit 2: on_battery, bit 3: slab_stream_enabled
+    flags: StatusFlags = .{},
     pinned_bytes_total: u64 = 0,
     pinned_cap_bytes: u64 = 0,
     mem_available_bytes: u64 = 0,
@@ -194,6 +191,11 @@ comptime {
     assert(@sizeOf(Run) == 16 + 8 + max_steps * 8);
     assert(@sizeOf(Reply) == 48 + max_bufs_per_client * 16);
     assert(@sizeOf(SlotInfo) == 56);
+    assert(@sizeOf(StatusFlags) == @sizeOf(u16));
+    assert(@as(u16, @bitCast(StatusFlags{ .mem_pressure = true })) == 1 << 0);
+    assert(@as(u16, @bitCast(StatusFlags{ .p3_paused = true })) == 1 << 1);
+    assert(@as(u16, @bitCast(StatusFlags{ .on_battery = true })) == 1 << 2);
+    assert(@as(u16, @bitCast(StatusFlags{ .slab_stream_enabled = true })) == 1 << 3);
     assert(@sizeOf(RegisterModel) < 64 * 1024);
 }
 

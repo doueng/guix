@@ -1,9 +1,6 @@
-//! Weights into the engine's layout. The H13 matmul reads W [N,K] as
-//! planes of `group` output columns, each plane K rows of `group` fp16
-//! lanes, and orders the planes by a fixed permutation (mil-hwx-compiler
-//! packMatvecInterleave, rows > 128 branch). Source rows are fp16 or GGML
-//! Q8_0 (32 int8 per block, one fp16 scale), read in place from a mapped
-//! file.
+//! The H13 matmul reads W [N,K] as planes of `group` output columns, each
+//! plane K rows of `group` fp16 lanes, ordered by a fixed permutation
+//! (mil-hwx-compiler packMatvecInterleave, rows > 128 branch).
 const std = @import("std");
 const assert = std.debug.assert;
 const template = @import("template.zig");
@@ -16,15 +13,12 @@ comptime {
     assert(@sizeOf(BlockQ8) == 34);
 }
 
-/// Where a weight matrix lives: row n of W starts at base + n * row_bytes,
-/// and the matrix's K columns start at column col0 of that row.
 pub const Source = struct {
     kind: Kind,
     base: [*]const u8,
     row_bytes: u64,
     col0: u32,
 
-    /// Bytes of the source a [n, k] matrix reads, from base.
     pub fn span(s: Source, n: u32, k: u32) u64 {
         const end_col = @as(u64, s.col0) + k;
         const row_used = switch (s.kind) {
@@ -69,7 +63,6 @@ pub const Geometry = struct {
         return .{ .k = k, .n = n, .group = group, .groups = n / group, .sub_planes = sub };
     }
 
-    /// The plane slot that output column plane `plane` occupies.
     pub fn slot(g: Geometry, plane: u32) u32 {
         const tile_planes = 16 * g.sub_planes;
         if (g.sub_planes > 1 and g.groups % tile_planes == 0) {
@@ -80,8 +73,6 @@ pub const Geometry = struct {
     }
 };
 
-/// Packs planes [p0, p1) of W into dst (the program's weight region, as
-/// fp16 lanes). Planes are disjoint, so threads can split them.
 pub fn packPlanes(g: Geometry, src: Source, dst: []f16, p0: u32, p1: u32) void {
     assert(dst.len == @as(u64, g.k) * g.n);
     assert(p1 <= g.groups);
@@ -108,8 +99,6 @@ fn testPattern(n: u32, k: u32, out: []u16) void {
 }
 
 test "packing matches the compiler's bytes for every template" {
-    // sha256 of mil-hwx-compiler's packed weights for the pattern above
-    // (tools/mint-templates.sh prints them).
     const want = [_][]const u8{
         "ecf140d5214ce6554c7afa2bf8876d7c51aa01872253c301ed50da84337ef3db",
         "7998d1d37b4a361a57ee614a65af4492b8d2763369b0ae79291416de7166fa4a",
@@ -144,7 +133,7 @@ test "Q8_0 rows dequantize from a column offset" {
     const s: Source = .{ .kind = .q8_0, .base = @ptrCast(&blocks), .row_bytes = @sizeOf(@TypeOf(blocks)), .col0 = 32 };
     var out: [64]f16 = undefined;
     s.row(0, 64, &out);
-    try std.testing.expectEqual(@as(f16, -32), out[0]); // block 1: d = 2, q = -16
-    try std.testing.expectEqual(@as(f16, 45), out[63]); // block 2: d = 3, q = 15
+    try std.testing.expectEqual(@as(f16, -32), out[0]);
+    try std.testing.expectEqual(@as(f16, 45), out[63]);
     try std.testing.expectEqual(@as(u64, 3 * 34), s.span(1, 64));
 }

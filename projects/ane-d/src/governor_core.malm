@@ -1,16 +1,3 @@
-;; GovernorMachine: ane-d's governor policy as one verified state machine.
-;; governor.zig samples telemetry and steps Policy through policy-sample;
-;; model.zig asks promote-to-resident, victim-better, pressure-evictable and
-;; idle-ttl-ns. The machine composes those same functions with a model of the
-;; manager's slots so Z3 (malm verify, malm quint's inductive step), Quint
-;; simulation and the interpreter's stateful PBT check the whole policy:
-;;   - the pinned total never exceeds the resident cap (or the slab cap, if larger)
-;;   - thermal and PSI pauses never chatter: a flip waits dwell-min samples
-;;   - P0's idle TTL is never halved on AC (only battery halves it)
-;;   - P3 is paused exactly while memory, heat, PSI or a low battery says so
-;; Regenerate src/governor_core_malm.zig with zig build malm -Dmalm=PATH.
-
-;; Telemetry is clamped here so every sum below fits its type.
 (defconst ^u32 heat-max-mw 200000)
 (defconst ^u32 psi-max-pct100 10000)
 ;; The baseline heatpipe on AC under a busy desktop sits at 12.4-12.9 W (the
@@ -29,7 +16,6 @@
 (defconst ^u32 mem-clear-mib 2456)
 (defconst ^u8 batt-low-on-pct 20)
 (defconst ^u8 batt-low-off-pct 22)
-;; Samples (2 s apart) a thermal or PSI state holds before it may flip back.
 (defconst ^u16 dwell-min 5)
 (defconst ^u16 dwell-sat 1000)
 (defconst ^u64 ttl-min-ns 1000000000)
@@ -64,8 +50,6 @@
   (Policy 0u32 false false dwell-min dwell-min false dwell-min dwell-min
           false false false 4294967295u32 false false false))
 
-;; Sustained average: an exponential moving average with weight 1/8, about
-;; 16 s at the 2 s poll, so one spike neither trips nor clears the throttle.
 (defn ^u32 heat-ema [^u32 avg ^u32 sample]
   {:requires [(<= avg heat-max-mw) (<= sample heat-max-mw)]
    :ensures {:bounded (<= % heat-max-mw)
@@ -77,8 +61,6 @@
    :ensures {:bounded (<= % dwell-sat)}}
   (if flip 0u16 (if (< d dwell-sat) (+ d 1u16) d)))
 
-;; Hysteresis with a dwell: on above on-level, off below off-level, and never
-;; a flip sooner than dwell-min samples after the last one.
 (defn ^bool hyst-want [^bool cur ^u32 v ^u32 on-level ^u32 off-level]
   {:requires [(<= off-level on-level)]
    :ensures {:on-above (if (and % (not cur)) (> v on-level) true)
@@ -102,8 +84,6 @@
         p-want (hyst-want (. s :psi-hot) psi-some psi-some-on-pct100 psi-some-off-pct100)
         p-flip (and (not= p-want (. s :psi-hot)) (>= (. s :psi-dwell) dwell-min))
         psi (if p-flip p-want (. s :psi-hot))
-        ;; Memory pressure evicts, so it trips at once; the band only stops
-        ;; it clearing on the next sample after a reload.
         mem (if (. s :mem-pressure)
               (or (< avail-mib mem-clear-mib) (> psi-full psi-full-off-pct100))
               (or (< avail-mib mem-floor-mib) (> psi-full psi-full-on-pct100)))
@@ -120,8 +100,6 @@
             on-batt
             (or on-batt thermal))))
 
-;; Idle TTL per tier from the P0 base (60 s by default): AC P0=base,
-;; P1=3x, P2=1.5x, P3=base/4; P0 halves only on battery, P1-P3 also when hot.
 (defn ^:opaque ^u64 idle-ttl-ns [^u8 prio ^u64 base ^bool p0-halved ^bool tier-halved]
   {:requires [(<= base ttl-base-max-ns)]
    :ensures {:floor (>= % ttl-min-ns)
@@ -139,9 +117,6 @@
                 (if tier-halved (quot base 12u64) (quot base 4u64)))))]
     (if (< t ttl-min-ns) ttl-min-ns t)))
 
-;; Stage 0 adaptive residency: a P0 slab-stream model of `full` loads fully
-;; resident only when it fits under the cap and leaves `headroom` available,
-;; so promoting never itself causes memory pressure.
 (defn ^:opaque ^bool promote-to-resident [^u64 avail ^bool pressure ^u64 pinned ^u64 full ^u64 cap ^u64 headroom]
   {:ensures {:calm (if % (not pressure) true)
              :under-cap (if % (and (<= full cap) (<= pinned (- cap full))) true)
@@ -154,8 +129,6 @@
        (>= avail full)
        (>= (- avail full) headroom)))
 
-;; Eviction order: an idle promoted model goes first (it reloads streaming),
-;; then the lowest priority (P3 before P0), then the least recently used.
 (defn ^bool victim-better [^bool c-promoted ^u8 c-prio ^u64 c-last ^bool v-promoted ^u8 v-prio ^u64 v-last]
   {:ensures {:promoted-first (if (and c-promoted (not v-promoted)) % true)
              :never-over-promoted (if (and v-promoted (not c-promoted)) (not %) true)
@@ -169,24 +142,16 @@
       (> c-prio v-prio)
       (< c-last v-last))))
 
-;; Who a request of priority req may evict to make room: an idle promoted
-;; model always, else one of equal or lower priority (only P0 evicts P0).
 (defn ^bool may-evict [^bool promoted ^u8 prio ^u8 req]
   {:ensures {:p0-safe (if (and (= prio 0u8) (not promoted) (not= req 0u8)) (not %) true)}
    :reach [(and promoted (= prio 0u8) (not= req 0u8))
            (and (not promoted) (= prio 0u8) (not= req 0u8))]}
   (or promoted (>= prio req)))
 
-;; Under memory pressure every idle model but a streaming P0 goes.
 (defn ^bool pressure-evictable [^bool promoted ^u8 prio]
   {:ensures {:keeps-p0 (if (and (= prio 0u8) (not promoted)) (not %) true)}
    :reach [(and (= prio 0u8) promoted) (and (= prio 0u8) (not promoted))]}
   (or promoted (> prio 0u8)))
-
-;; ---- the machine: Policy plus a model of the manager's slots ----
-;; Four slots in MiB, not model.zig's eight in bytes: every rule below is per
-;; slot or per victim, so four show each interleaving (promoted, busy, P0, P3)
-;; and keep Z3's inductive step under malm quint's 5 s per action.
 
 (defconst ^u16 slot-mib-max 8191)
 (defconst ^u8 no-slot 4)
@@ -219,8 +184,6 @@
 
 (defn ^u16 max-u16 [^u16 a ^u16 b] (if (> a b) a b))
 
-;; The pinned budget a load must fit: the slab cap, raised to the resident
-;; cap while a promoted model is loaded or being loaded (model.zig pinnedCap).
 (defn ^u16 budget [^Gm m ^bool promoting]
   (if (or promoting (any-promoted (. m :slots)))
     (max-u16 (. m :slab-cap) (. m :resident-cap))
@@ -273,8 +236,6 @@
       (if (= i 1u8) (put-s1 ss s)
           (if (= i 2u8) (put-s2 ss s) (put-s3 ss s)))))
 
-;; The best idle victim for a request of priority req (no-slot when none):
-;; makeRoom's order when promoted-first, findFreeSlot's otherwise.
 (defn ^:opaque ^u8 best-victim [^Slots ss ^u8 req ^bool promoted-first]
   {:ensures {:idle (if (< % no-slot) (and (. (slot-at ss %) :active) (= (. (slot-at ss %) :refs) 0u8)) true)
              :allowed (if (< % no-slot) (may-evict (. (slot-at ss %) :promoted) (. (slot-at ss %) :prio) req) true)
@@ -303,9 +264,6 @@
   (Gm (policy-sample (. m :policy) heat psi-some psi-full avail batt on-batt)
       (. m :slots) (. m :slab-cap) (. m :resident-cap) (. m :clock)))
 
-;; One registration: decide resident vs slab and load into a free slot when
-;; the request fits its budget, else refuse; model.zig's makeRoom and
-;; findFreeSlot first evict (gm-make-room) until it fits.
 (defn ^Gm gm-register [^Gm m ^u8 prio-raw ^u16 full-raw ^u16 ring-raw ^bool slab]
   (let [prio (if (> prio-raw 3u8) 3u8 prio-raw)
         full (if (> full-raw slot-mib-max) slot-mib-max full-raw)
@@ -324,8 +282,6 @@
           (. m :slab-cap) (. m :resident-cap) (+% (. m :clock) 1u64))
       m)))
 
-;; One eviction step for a request of priority req: makeRoom's (an idle
-;; promoted model first) or, when every slot is taken, findFreeSlot's.
 (defn ^Gm gm-make-room [^Gm m ^u8 req ^bool for-slot]
   (let [ss (. m :slots)
         v (best-victim ss (if (> req 3u8) 3u8 req) (not for-slot))]
@@ -344,8 +300,6 @@
             (slots-put (. m :slots) i (Slot true (. s :prio) (. s :promoted) (. s :pinned) (. m :clock) refs))
             (. m :slab-cap) (. m :resident-cap) (+% (. m :clock) 1u64))))))
 
-;; Under memory pressure, evict one idle pressure-evictable model, the best
-;; victim first (promoted, then P3 -> P1, oldest first).
 (defn ^Gm gm-pressure [^Gm m]
   (if (not (. (. m :policy) :mem-pressure))
     m

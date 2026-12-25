@@ -1,9 +1,3 @@
-//! Multi-slot ANE model manager with shared bootstrap/scratch BOs,
-//! double-buffered ping-pong slab streaming backed by evictable .anep page
-//! cache, overlapped background prefetch, and a hard pinned-memory budget.
-//!
-//! Static fixed tables, zero heap allocation in the daemon loop; all pages
-//! belong to the kernel (DRM shmem BOs + evictable .anep mmap).
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -18,12 +12,9 @@ const template = @import("template.zig");
 pub const pack_threads = 4;
 pub const max_slab_group = 64;
 pub const default_max_pinned_bytes: u64 = 480 * 1024 * 1024;
-/// Total pinned bytes allowed while a P0 slab-stream model is promoted to full
-/// residency (eko's encoder is 1152 MiB); 0 always streams.
+pub const default_full_resident_max_pinned_bytes: u64 = 2048 * 1024 * 1024;
 pub const default_resident_cap_bytes: u64 = 1536 * 1024 * 1024;
 
-/// Which idle TTLs apply now: GovernorMachine's tier table scaled from the
-/// P0 base (--idle-s), halved for P0 on battery and for P1-P3 on battery or heat.
 pub const Ttl = struct {
     base_ns: u64,
     p0_halved: bool = false,
@@ -36,7 +27,6 @@ pub const Ttl = struct {
 
 pub const IdleEviction = struct { priority: proto2.Priority, ttl_ns: u64 };
 
-/// Latest governor view of system memory, refreshed by the server before loads.
 pub const Memory = struct {
     available_bytes: u64 = std.math.maxInt(u64),
     pressure: bool = false,
@@ -50,7 +40,6 @@ pub const Config = struct {
     cache_enabled: bool = true,
 };
 
-/// One client's I/O buffers (freed on release_model or disconnect).
 pub const IoSet = struct {
     n_bufs: u16 = 0,
     bufs: [proto2.max_bufs_per_client]drm.Bo = @splat(.{}),
@@ -70,7 +59,6 @@ pub const IoSet = struct {
 /// another client's buffer.
 pub const HandleRefs = struct {
     const Entry = struct { handle: u32 = 0, refs: u16 = 0 };
-    /// One per slot, and one for a buffer about to replace a slot's.
     entries: [proto2.max_clients * proto2.max_bufs_per_client + 1]Entry = @splat(.{}),
 
     pub fn retain(h: *HandleRefs, handle: u32) void {
@@ -87,7 +75,6 @@ pub const HandleRefs = struct {
         free.?.* = .{ .handle = handle, .refs = 1 };
     }
 
-    /// True when no slot uses the handle any more, so it must be freed.
     pub fn release(h: *HandleRefs, handle: u32) bool {
         for (&h.entries) |*e| {
             if (e.refs == 0 or e.handle != handle) continue;
@@ -111,12 +98,8 @@ const SlabSlot = struct {
     written_shape: [max_slab_group]?template.Shape = @splat(null),
 };
 
-/// Where model files may live. Any same-UID client names the path to load, so
-/// without this a sandboxed one could have the daemon read whatever the user can.
-/// Paths are compared as the kernel resolved them, so a symlink counts as its target.
 const Allowlist = struct {
     home: ?[]const u8 = null,
-    /// ANE_ALLOW_DIR: one more directory, for isolated tests and probes.
     extra: ?[]const u8 = null,
 
     const store = "/gnu/store";
@@ -146,9 +129,7 @@ const Allowlist = struct {
         return false;
     }
 
-    /// The directory may itself be a symlink, so it is resolved like the file.
     fn insideDir(dir: [:0]const u8, file: []const u8) bool {
-        // A relative one would depend on where the daemon was started.
         if (!std.mem.startsWith(u8, dir, "/")) return false;
         const rc = linux.open(dir, .{ .PATH = true, .DIRECTORY = true, .CLOEXEC = true }, 0);
         if (linux.errno(rc) != .SUCCESS) return false;
@@ -166,13 +147,11 @@ const Allowlist = struct {
         var link_buf: [32]u8 = undefined;
         const link = std.fmt.bufPrintSentinel(&link_buf, "/proc/self/fd/{d}", .{fd}, 0) catch unreachable;
         const n = linux.readlink(link, buf.ptr, buf.len);
-        // A full buffer may be a cut-off path.
         if (linux.errno(n) != .SUCCESS or n == buf.len) return null;
         return buf[0..n];
     }
 };
 
-/// Under $HOME: where the probes write the models they load.
 pub const probe_dir = ".cache/ane-d";
 
 const MappedFile = struct {
@@ -180,7 +159,6 @@ const MappedFile = struct {
     valid: bool = false,
 
     fn open(path: [*:0]const u8, allowed: Allowlist) ?MappedFile {
-        // Reject path traversal components ("..").
         const span = std.mem.span(path);
         if (span.len == 0) return null;
         var it = std.mem.splitScalar(u8, span, '/');
@@ -217,8 +195,6 @@ pub const ModelSlot = struct {
     key: [proto2.key_bytes]u8 = @splat(0),
     priority: proto2.Priority = .realtime,
     residency: proto2.Residency = .resident,
-    /// Requested slab_stream but loaded fully resident because memory was
-    /// comfortable; evicted first when pressure or the pinned cap needs room.
     promoted: bool = false,
     refcount: u16 = 0,
     last_use_ns: u64 = 0,
@@ -226,18 +202,12 @@ pub const ModelSlot = struct {
     group_size: u16 = 0,
     n_groups: u16 = 0,
     pinned_bytes: u64 = 0,
-    /// Full-resident programs (when residency != .slab_stream).
     programs: [proto2.max_mats_per_model]ResidentProgram = @splat(.{}),
-    /// Double-buffered ping-pong slab ring (when residency == .slab_stream).
     slabs: [2]SlabSlot = .{ .{}, .{} },
     last_slab_used: u1 = 0,
-    /// Matrix metadata kept for slab streaming and shape validation.
     mats: [proto2.max_mats_per_model]proto2.Mat = undefined,
-    /// Evictable pre-packed .anep cache (page cache, 0 pinned bytes).
     anep: cache.MappedCache = .{},
-    /// Fallback read-only source file mmap when .anep is unavailable.
     src_file: MappedFile = .{},
-    /// Legacy ANE1 shared I/O buffers (only used by ANE1 clients).
     v1_io: IoSet = .{},
 
     fn isSlab(s: *const ModelSlot) bool {
@@ -254,7 +224,6 @@ pub const ModelSlot = struct {
         return @enumFromInt(s.mats[mat_idx].shape);
     }
 
-    /// Fills `slabs[slot_idx]` with all matrices of `group`.
     fn fillSlabSlot(s: *ModelSlot, slot_idx: u1, group: u16) void {
         const slab = &s.slabs[slot_idx];
         const len = s.groupLen(group);
@@ -315,8 +284,6 @@ pub const ModelSlot = struct {
     }
 };
 
-/// Single persistent background prefetcher thread for ping-pong slab rings.
-/// Sleeps on a Linux futex when idle (zero wakeups, zero allocations).
 const Prefetcher = struct {
     const State = enum(u32) { idle = 0, pending = 1, running = 2, stop = 3 };
 
@@ -382,7 +349,6 @@ const Prefetcher = struct {
         }
     }
 
-    /// Enqueues a non-blocking prefetch if the worker is idle (and running).
     fn tryEnqueue(p: *Prefetcher, s: *ModelSlot, slab_idx: u1, group: u16) void {
         if (p.thread == null) return;
         if (!p.isIdle()) return;
@@ -395,8 +361,6 @@ const Prefetcher = struct {
     }
 };
 
-/// Shared device-wide BOs: one scratch tile (1 MiB) and up to 4 shared
-/// bootstrap BOs (16 KiB each, 64 KiB total instead of 360 * 16 KiB = 5.6 MiB).
 const SharedBos = struct {
     scratch: drm.Bo = .{},
     btsp: [template.all.len]drm.Bo = @splat(.{}),
@@ -446,7 +410,6 @@ pub const Manager = struct {
     prefetcher: Prefetcher = .{},
     cache_dir_buf: [256]u8 = @splat(0),
     cache_dir_len: usize = 0,
-    /// Temporary mappings used while packing a full-resident model.
     pack_maps: [proto2.max_mats_per_model][]align(drm.page) u8 = undefined,
 
     pub fn init(dev: drm.Device, cfg: Config) Manager {
@@ -533,8 +496,6 @@ pub const Manager = struct {
         m.shared.freeAll(m.dev);
     }
 
-    /// Evicts one idle model whose tier TTL has expired and says which tier
-    /// and TTL, so the log names the TTL that applied; null when none has.
     pub fn evictOneIdle(m: *Manager, now_ns: u64, ttl: Ttl) ?IdleEviction {
         for (&m.slots) |*s| {
             if (!s.active or s.refcount > 0) continue;
@@ -548,7 +509,6 @@ pub const Manager = struct {
         return null;
     }
 
-    /// Returns milliseconds until the soonest idle model TTL expires, or null if none.
     pub fn nextIdleDeadlineMs(m: *const Manager, now_ns: u64, ttl: Ttl) ?i32 {
         var min_left: u64 = std.math.maxInt(u64);
         var any = false;
@@ -564,8 +524,6 @@ pub const Manager = struct {
         return @intCast(@min(min_left / std.time.ns_per_ms + 1, std.math.maxInt(i32)));
     }
 
-    /// Evicts every idle model GovernorMachine lets go under memory pressure
-    /// (promoted ones, then P3 -> P2 -> P1; a streaming P0 stays).
     pub fn evictUnderPressure(m: *Manager) u32 {
         var evicted: u32 = 0;
         while (m.bestVictim(.interactive, true)) |v| {
@@ -576,9 +534,6 @@ pub const Manager = struct {
         return evicted;
     }
 
-    /// The idle slot GovernorMachine's best_victim picks for a request of
-    /// priority req: makeRoom's order (an idle promoted model first) when
-    /// promoted_first, findFreeSlot's (priority, then age) otherwise.
     fn bestVictim(m: *Manager, req: proto2.Priority, promoted_first: bool) ?*ModelSlot {
         const core = governor.core;
         var victim: ?*ModelSlot = null;
@@ -600,8 +555,6 @@ pub const Manager = struct {
         return victim;
     }
 
-    /// The pinned budget: the resident cap while a promoted model is loaded
-    /// (so its own I/O buffers and small models still fit), else the slab cap.
     fn pinnedCap(m: *const Manager) u64 {
         for (&m.slots) |*s| {
             if (s.active and s.promoted) return @max(m.cfg.max_pinned_bytes, m.cfg.resident_cap_bytes);
@@ -609,9 +562,6 @@ pub const Manager = struct {
         return m.cfg.max_pinned_bytes;
     }
 
-    /// Makes room for `needed_bytes` by evicting idle models of lower or equal
-    /// priority (lowest priority first, oldest idle first).
-    /// An idle promoted model is evicted first, whatever the requester's priority.
     fn makeRoom(m: *Manager, needed_bytes: u64, req_prio: proto2.Priority, cap: u64) bool {
         while (m.totalPinnedBytes() + needed_bytes > @max(cap, m.pinnedCap())) {
             const v = m.bestVictim(req_prio, true) orelse return false;
@@ -622,7 +572,6 @@ pub const Manager = struct {
 
     fn findFreeSlot(m: *Manager, req_prio: proto2.Priority) ?*ModelSlot {
         for (&m.slots) |*s| if (!s.active) return s;
-        // All 8 slots full: evict the lowest-priority oldest idle slot.
         const v = m.bestVictim(req_prio, false) orelse return null;
         m.evictSlot(v);
         return v;
@@ -688,7 +637,6 @@ pub const Manager = struct {
         return .ok;
     }
 
-    /// Registers or attaches to a model (ANE2).
     pub fn registerModel(
         m: *Manager,
         req: *const proto2.RegisterModel,
@@ -701,7 +649,6 @@ pub const Manager = struct {
         const path_len = std.mem.indexOfScalar(u8, &req.path, 0) orelse return .bad_request;
         if (path_len == 0) return .bad_request;
 
-        // Reuse existing resident/streaming model with same key.
         if (m.findByKey(&req.key)) |existing| {
             if (@intFromEnum(req.header.priority) < @intFromEnum(existing.priority)) {
                 existing.priority = req.header.priority;
@@ -720,7 +667,6 @@ pub const Manager = struct {
             if (!validMat(mat, file.bytes.len)) return .bad_request;
         }
 
-        // Resolve effective residency mode and group size.
         var residency = req.residency;
         var group_size: u16 = 0;
         if (residency == .slab_stream and m.cfg.slab_stream) {
@@ -732,9 +678,6 @@ pub const Manager = struct {
 
         const shared_bytes: u64 = if (m.shared.scratch.handle == 0) template.max_scratch + template.all.len * drm.page else 0;
 
-        // Stage 0 adaptive residency: streaming copies every weight on every
-        // pass (+~60 ms per eko dictation), so P0 loads fully resident while
-        // memory is comfortable and streams only under pressure.
         var promoted = false;
         var cap = m.cfg.max_pinned_bytes;
         if (residency == .slab_stream and req.header.priority == .realtime) {
@@ -784,7 +727,6 @@ pub const Manager = struct {
             m.releaseSharedIfEmpty();
             return .no_memory;
         };
-        // Ensure shared bootstrap BO for every used template shape (at most 4 BOs = 64 KiB total).
         for (mats) |mat| {
             _ = m.shared.ensureBootstrap(m.dev, @enumFromInt(mat.shape)) catch {
                 m.releaseSharedIfEmpty();
@@ -795,19 +737,16 @@ pub const Manager = struct {
         if (residency == .slab_stream and group_size > 0) {
             slot.group_size = group_size;
             slot.n_groups = @intCast((mats.len + group_size - 1) / group_size);
-            // Open or atomically build evictable .anep cache (page cache, 0 pinned bytes).
             if (m.cache_dir_len > 0) {
                 if (cache.openOrBuild(m.cache_dir_buf[0..m.cache_dir_len], key, file.bytes, mats)) |c| {
                     slot.anep = c;
                 }
             }
             if (!slot.anep.valid) {
-                // Keep source file mapped read-only as fallback if .anep unavailable.
                 slot.src_file = file.*;
                 keep_file.* = true;
             }
 
-            // Compute max code BO size for each position within a group across all groups.
             var pos_max_bytes: [max_slab_group]u64 = @splat(0);
             for (mats, 0..) |mat, idx| {
                 const pos = idx % group_size;
@@ -815,7 +754,6 @@ pub const Manager = struct {
                 pos_max_bytes[pos] = @max(pos_max_bytes[pos], t.codeBytes());
             }
 
-            // Allocate 2x ping-pong slab BOs and keep them mapped for zero-syscall memcpy fills.
             for (&slot.slabs) |*slab| {
                 for (0..group_size) |j| {
                     var bo = m.dev.boInit(pos_max_bytes[j]) catch {
@@ -836,7 +774,6 @@ pub const Manager = struct {
                 }
             }
             slot.active = true;
-            // Synchronously fill group 0 into slab 0, then prefetch group 1 into slab 1!
             slot.fillSlabSlot(0, 0);
             slot.last_slab_used = 0;
             if (slot.n_groups > 1) {
@@ -845,7 +782,6 @@ pub const Manager = struct {
             return .ok;
         }
 
-        // Full-resident mode (small models or --slab-stream=false).
         var mapped: usize = 0;
         defer for (m.pack_maps[0..mapped]) |mp| drm.unmap(mp);
 
@@ -868,8 +804,6 @@ pub const Manager = struct {
             mapped = i + 1;
         }
 
-        // A promoted model copies its pre-packed weights from the .anep cache
-        // (one memcpy per load instead of one per pass) rather than re-packing.
         var anep: cache.MappedCache = .{};
         defer anep.close();
         if (promoted and m.cache_dir_len > 0) {
@@ -899,12 +833,8 @@ pub const Manager = struct {
         }
     }
 
-    /// Ensures `group` is resident in one of `s`'s ping-pong slab slots,
-    /// triggers overlapped prefetch of `(group + 1) % n_groups` into the other
-    /// slot, and returns the active slab slot index (0 or 1).
     fn ensureSlabGroup(m: *Manager, s: *ModelSlot, group: u16) u1 {
         assert(s.isSlab() and group < s.n_groups);
-        // Fast path: already resident in one of the two slots.
         if (!m.prefetcher.isBusyOn(s, 0) and s.slabs[0].group == @as(i32, group)) {
             s.last_slab_used = 0;
             if (s.n_groups > 1) {
@@ -926,7 +856,6 @@ pub const Manager = struct {
             return 1;
         }
 
-        // Wait for any in-flight prefetch (it may be filling `group` right now!).
         m.prefetcher.waitIdle();
         if (s.slabs[0].group == @as(i32, group)) {
             s.last_slab_used = 0;
@@ -945,7 +874,6 @@ pub const Manager = struct {
             return 1;
         }
 
-        // Miss: fill the least-recently-used slot synchronously, then prefetch next.
         const target: u1 = 1 - s.last_slab_used;
         s.fillSlabSlot(target, group);
         s.last_slab_used = target;
@@ -974,7 +902,6 @@ pub const Manager = struct {
         return .ok;
     }
 
-    /// Runs a slice of validated steps on the engine (used per scheduler quantum).
     pub fn runSteps(
         m: *Manager,
         model_id: u16,
@@ -987,14 +914,11 @@ pub const Manager = struct {
         s.last_use_ns = now_ns;
         if (steps.len == 0) return .ok;
 
-        // If client gave a slab_group hint matching the steps, ensure it upfront.
         if (s.isSlab() and slab_group_hint < s.n_groups) {
             const first_g: u16 = steps[0].mat / s.group_size;
             if (first_g == slab_group_hint) _ = m.ensureSlabGroup(s, slab_group_hint);
         }
 
-        // A resident model's code stays put, so its steps go in one call. A slab model may
-        // have to swap a group in between two steps.
         if (m.dev.hasAbi11() and steps.len > 1 and !s.isSlab()) {
             var subs: [proto2.max_steps]drm.Submit = undefined;
             for (steps, 0..) |st, i| {
@@ -1042,8 +966,6 @@ pub const Manager = struct {
         return .ok;
     }
 
-    /// Legacy ANE1 load adapter: auto-uses slab streaming on large periodic models
-    /// when `--slab-stream=true`, keeping 100% wire compatibility with ANE1 clients.
     pub fn loadV1(m: *Manager, req: *const proto.Load, now_ns: u64, out_slot: **ModelSlot) proto.Status {
         if (req.n_mats == 0 or req.n_mats > proto.max_mats or req.n_bufs > proto.max_bufs) return .bad_request;
         var v2: proto2.RegisterModel = std.mem.zeroes(proto2.RegisterModel);
@@ -1051,7 +973,7 @@ pub const Manager = struct {
         v2.key = req.key;
         v2.path = req.path;
         v2.residency = if (m.cfg.slab_stream) .slab_stream else .resident;
-        v2.group_size = 0; // auto-detect periodic shape group
+        v2.group_size = 0;
         v2.n_mats = @intCast(req.n_mats);
         v2.n_bufs = @intCast(req.n_bufs);
         @memcpy(v2.buf_bytes[0..req.n_bufs], req.buf_bytes[0..req.n_bufs]);
@@ -1067,7 +989,6 @@ pub const Manager = struct {
         var slot: *ModelSlot = undefined;
         const st = m.registerModel(&v2, now_ns, &slot);
         if (st != .ok) return v2ToV1Status(st);
-        // Allocate or verify legacy ANE1 shared I/O buffers on the model slot.
         if (slot.v1_io.n_bufs != req.n_bufs or !ioSizesMatch(&slot.v1_io, req.buf_bytes[0..req.n_bufs])) {
             slot.v1_io.freeAll(m.dev);
             for (req.buf_bytes[0..req.n_bufs], 0..) |b, i| {
@@ -1121,10 +1042,12 @@ pub const Manager = struct {
             .n_models = m.activeModelCount(),
             .queue_depth = queue_depth,
             .abi_minor = @intCast(@max(0, m.dev.abi_minor)),
-            .flags = (@as(u16, @intFromBool(gov.policy.mem_pressure)) << 0) |
-                (@as(u16, @intFromBool(gov.policy.p3_paused)) << 1) |
-                (@as(u16, @intFromBool(gov.telemetry.on_battery)) << 2) |
-                (@as(u16, @intFromBool(m.cfg.slab_stream)) << 3),
+            .flags = .{
+                .mem_pressure = gov.policy.mem_pressure,
+                .p3_paused = gov.policy.p3_paused,
+                .on_battery = gov.telemetry.on_battery,
+                .slab_stream_enabled = m.cfg.slab_stream,
+            },
             .pinned_bytes_total = m.totalPinnedBytes(),
             .pinned_cap_bytes = m.cfg.max_pinned_bytes,
             .mem_available_bytes = gov.telemetry.mem_available_bytes,
@@ -1182,16 +1105,12 @@ fn validMat(mat: proto2.Mat, file_len: u64) bool {
     return mat.offset <= file_len and span <= file_len - mat.offset;
 }
 
-/// Resolves the slab group size for a model requesting slab streaming.
-/// Returns 0 if the model is small enough to stay full-resident.
 pub fn resolveGroupSize(mats: []const proto2.Mat, requested: u16) u16 {
     if (requested > 0) {
         if (requested > max_slab_group or mats.len <= requested * 2) return 0;
         return requested;
     }
-    // Small models (<= 32 matrices) stay full-resident (no benefit from 2x slab ring).
     if (mats.len <= 32) return 0;
-    // Detect smallest repeating shape period p in [4 .. max_slab_group] with >= 3 groups.
     const max_p = @min(max_slab_group, mats.len / 3);
     var p: usize = 4;
     while (p <= max_p) : (p += 1) {
@@ -1276,19 +1195,14 @@ test "resolveGroupSize detects Parakeet's 24x15 repeating blocks and estimates <
 
     const slab_bytes = estimatePinnedBytes(&mats, .slab_stream, g);
     const full_bytes = estimatePinnedBytes(&mats, .resident, 0);
-    // Full resident is > 1150 MiB; slab streaming is ~97 MiB (< 105 MiB).
     try std.testing.expect(full_bytes > 1150 * 1024 * 1024);
     try std.testing.expect(slab_bytes < 105 * 1024 * 1024);
     try std.testing.expect(slab_bytes > 90 * 1024 * 1024);
 
-    // Small 4-matrix model (like probe) stays full-resident.
     try std.testing.expectEqual(@as(u16, 0), resolveGroupSize(mats[0..4], 0));
 }
 
 test "HandleRefs frees a GEM handle exactly when its last buffer slot lets go" {
-    // The model is the kernel's side: a buffer keeps one handle while it is
-    // open, BO_FREE closes it, and the lowest closed number is reused first.
-    // Replay a failure with `bazel test --test_arg=--seed=N //projects/ane-d:ane_d_test`.
     const seed: u64 = std.testing.random_seed;
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
@@ -1302,22 +1216,16 @@ test "HandleRefs frees a GEM handle exactly when its last buffer slot lets go" {
     var full: u32 = 0;
     for (0..300) |_| {
         var refs: HandleRefs = .{};
-        // slot -> buffer, buffer -> handle, handle -> buffer; 0 is none.
         var slots: [n_slots]u16 = @splat(0);
         var handle_of: [n_slots + 2]u16 = @splat(0);
         var owner: [n_slots + 2]u16 = @splat(0);
         var ever: [n_slots + 2]bool = @splat(false);
 
-        // Swarm: how many slots and distinct buffers are in play, and how
-        // often a slot is emptied rather than filled. A crowded run first
-        // gives every slot its own buffer and then replaces one with another,
-        // the most handles ever open; random picks practically never get there.
         const crowded = r.uintLessThan(u8, 8) == 0;
         const slots_used = if (!crowded and r.boolean()) r.intRangeAtMost(u16, 1, 6) else n_slots;
         const bufs = if (crowded) n_slots + 1 else if (r.boolean()) r.intRangeAtMost(u16, 1, 4) else r.intRangeAtMost(u16, 1, n_slots + 1);
         const drop_pct = r.uintAtMost(u8, 60);
         const len: u32 = (if (crowded) @as(u32, n_slots + 1) else 0) + r.uintAtMost(u32, 60);
-        // The last pass empties every slot.
         for (0..len + slots_used) |step| {
             const closing = step >= len;
             const filling = crowded and step <= n_slots;
@@ -1356,12 +1264,10 @@ test "HandleRefs frees a GEM handle exactly when its last buffer slot lets go" {
 }
 
 test "MappedFile maps a file only when the directory it really lies in is allowed" {
-    // Where a file may be put, below the test's own root, and what allows it there.
     const Place = struct { dir: []const u8, by: enum { home, extra, nobody } };
     const places = [_]Place{
         .{ .dir = "home/.local/share/eko", .by = .home },
         .{ .dir = "home/.local/share/eko/sub", .by = .home },
-        // ane-models is a symlink to here, as a model directory on another disk would be.
         .{ .dir = "disk/models", .by = .home },
         .{ .dir = "home/.cache/ane-d", .by = .home },
         .{ .dir = "extra", .by = .extra },
@@ -1475,7 +1381,6 @@ test "MappedFile maps a file only when the directory it really lies in is allowe
         if (got) |g| try std.testing.expectEqualSlices(u8, content, g.bytes);
         if (want) mapped.getPtr(route).* += 1 else if (kind == .file) refused.getPtr(route).* += 1;
     }
-    // The seeds are fixed, so these cannot miss at random.
     for (std.enums.values(Route)) |route| {
         try std.testing.expect(refused.get(route) > 0);
         if (route != .dotdot) try std.testing.expect(mapped.get(route) > 0);

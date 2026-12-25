@@ -1,7 +1,3 @@
-//! The socket & priority-scheduler loop: one SOCK_SEQPACKET listener,
-//! SO_PEERCRED UID verification, dual ANE1/ANE2 protocol handling, 4-tier
-//! priority scheduling with step-boundary preemption, and PSI/thermal/battery
-//! governor polling (zero wakeups when idle).
 const std = @import("std");
 const Client = @import("client.zig");
 const linux = std.os.linux;
@@ -41,14 +37,10 @@ const PendingRun = struct {
 const ClientConn = struct {
     fd: linux.fd_t = -1,
     is_v2: bool = false,
-    /// Attached model id (refcounted when is_v2 == true).
     model_id: u16 = 0,
-    /// Isolated per-client I/O buffers (ANE2).
     io: model.IoSet = .{},
     job: PendingRun = .{},
 
-    /// Lets go of the ANE2 model and every buffer slot. A slot can be in use
-    /// without a model: import_io_buf does not ask for one.
     fn detach(c: *ClientConn, m: *model.Manager, now_ns: u64) void {
         if (c.is_v2 and c.model_id != 0) m.releaseModel(c.model_id, now_ns);
         c.model_id = 0;
@@ -112,7 +104,6 @@ fn verifyPeerUid(cfd: linux.fd_t) bool {
     return len >= @sizeOf(Ucred) and cred.uid == linux.getuid();
 }
 
-/// Sends `payload` with 0..max_bufs_per_client fds via SCM_RIGHTS.
 fn sendBytesWithFds(fd: linux.fd_t, payload: []const u8, fds: []const linux.fd_t) void {
     assert(fds.len <= proto2.max_bufs_per_client);
     var iov = [_]std.posix.iovec_const{.{ .base = payload.ptr, .len = payload.len }};
@@ -185,7 +176,6 @@ fn recvReq(fd: linux.fd_t, out_fd: *linux.fd_t) ?usize {
         out_fd.* = cmsg.fd;
     }
     if (rc == 0) {
-        // The peer hung up, or sent nothing but an fd.
         if (out_fd.* >= 0) _ = linux.close(out_fd.*);
         out_fd.* = -1;
         return null;
@@ -227,7 +217,6 @@ fn handleV1(m: *model.Manager, c: *ClientConn, n: usize, now_ns: u64) void {
                     const was_resident = for (&m.slots) |*s| {
                         if (s.active and std.mem.eql(u8, &s.key, &load_v1_req.key)) break true;
                     } else false;
-                    // Before the load, which may find the slot this frees.
                     if (c.is_v2) c.detach(m, now_ns);
                     var slot: *model.ModelSlot = undefined;
                     r.status = m.loadV1(&load_v1_req, now_ns, &slot);
@@ -332,7 +321,6 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 replyV2(c.fd, &r, &.{});
                 return;
             }
-            // Reject new P2/P3 loads under memory pressure.
             if (gov.policy.mem_pressure and
                 (h.priority == .foreground or h.priority == .background))
             {
@@ -341,7 +329,6 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 replyV2(c.fd, &r, &.{});
                 return;
             }
-            // Release any prior attachment on this connection.
             if (c.is_v2 and c.model_id != 0) {
                 m.releaseModel(c.model_id, now_ns);
                 c.model_id = 0;
@@ -395,8 +382,6 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 });
             }
 
-            // Where a client can map its own dma-bufs it never sees the device fd,
-            // through which it could reach every client's buffers.
             if (m.dev.dmabuf_io and c.io.n_bufs > 0) {
                 var dmabufs: [proto2.max_bufs_per_client]linux.fd_t = @splat(-1);
                 var exported: usize = 0;
@@ -405,8 +390,6 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 };
                 for (c.io.bufs[0..c.io.n_bufs], 0..) |b, i| {
                     dmabufs[i] = m.dev.boExportDmabuf(b.handle) catch {
-                        // Not the device fd instead: a client could get it by
-                        // using up the daemon's fds.
                         log("ANE2 register_model refused: cannot export buffer {d}", .{i});
                         c.detach(m, now_ns);
                         const refused: proto2.Reply = .{ .status = .device, .seq = h.seq, .pinned_bytes_total = m.totalPinnedBytes() };
@@ -420,7 +403,6 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
                 replyV2(c.fd, &r, dmabufs[0..exported]);
                 return;
             }
-            // Otherwise the device fd and an offset per buffer.
             const fds = [_]linux.fd_t{m.dev.fd};
             replyV2(c.fd, &r, if (c.io.n_bufs > 0) &fds else &.{});
         },
@@ -491,7 +473,6 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
             };
         },
         .status => {
-            // Refresh governor on demand so `ane-d status` always shows fresh telemetry.
             gov.sample(now_ns);
             var sr: proto2.StatusReply = undefined;
             m.fillStatus(now_ns, gov, countQueueDepth(), &sr);
@@ -529,8 +510,6 @@ fn handleV2(m: *model.Manager, gov: *governor.Governor, c: *ClientConn, n: usize
     }
 }
 
-/// Refreshes the governor (at most every 2 s) and hands its memory view to the
-/// manager, which decides per load whether a P0 model streams or stays resident.
 fn syncMemory(m: *model.Manager, gov: *governor.Governor, now_ns: u64) void {
     _ = gov.pollIfDue(now_ns);
     m.mem = .{ .available_bytes = gov.telemetry.mem_available_bytes, .pressure = gov.policy.mem_pressure };
@@ -561,7 +540,6 @@ fn serveClientMessage(m: *model.Manager, gov: *governor.Governor, c: *ClientConn
     return true;
 }
 
-/// Picks the highest-priority runnable job (lowest Priority enum, FIFO tie-break).
 fn pickNextJob() ?*ClientConn {
     var best: ?*ClientConn = null;
     for (&clients) |*c| {
@@ -603,6 +581,12 @@ fn finishJob(m: *const model.Manager, c: *ClientConn, status: proto2.Status) voi
     j.active = false;
 }
 
+fn effectiveQuantum(priority: proto2.Priority, yield_after_4: bool, multiple_clients: bool) u16 {
+    if (priority == .background and multiple_clients) return 1;
+    const base = priority.quantum();
+    return if (yield_after_4) @min(base, 4) else base;
+}
+
 fn stepScheduler(m: *model.Manager, gov: *const governor.Governor) void {
     const c = pickNextJob() orelse return;
     const j = &c.job;
@@ -627,11 +611,7 @@ fn stepScheduler(m: *model.Manager, gov: *const governor.Governor) void {
         j.started = true;
     }
 
-    var quantum = j.priority.quantum();
-    if (j.yield_after_4 and quantum > 4) quantum = 4;
-    // When multiple clients are connected, slice P3 background work to 1 step
-    // (~0.11-0.28 ms) so P0 realtime preempts at single-step boundary (<=0.3 ms).
-    if (j.priority == .background and countConnected() > 1) quantum = 1;
+    const quantum = effectiveQuantum(j.priority, j.yield_after_4, countConnected() > 1);
 
     const rem = j.n_steps - j.next_step;
     const take: u16 = @min(rem, quantum);
@@ -655,8 +635,6 @@ fn stepScheduler(m: *model.Manager, gov: *const governor.Governor) void {
     }
 }
 
-/// The idle TTLs the governor's policy sets now. An explicit --idle-s (a test's
-/// short value) is taken as given: no halving on battery or heat.
 fn idleTtl(gov: *const governor.Governor, idle_ns: u64, explicit_idle_override: bool) model.Ttl {
     return .{
         .base_ns = idle_ns,
@@ -674,7 +652,6 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
 
     while (true) {
         for (&clients, 0..) |*c, i| {
-            // Do not read another message from a client while its previous Run is still queued.
             fds[1 + i] = .{
                 .fd = if (c.fd >= 0 and !c.job.active) c.fd else -1,
                 .events = linux.POLL.IN,
@@ -691,7 +668,6 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
         if (queued > 0) {
             timeout = 0;
         } else if (active_models > 0) {
-            // Zero wakeups when idle; every 2 s (or sooner for idle TTL) while models are resident.
             timeout = @intCast(governor.poll_interval_ns / std.time.ns_per_ms);
             if (m.nextIdleDeadlineMs(t_now, ttl)) |dl| {
                 timeout = @min(timeout, dl);
@@ -727,11 +703,8 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
             }
         }
 
-        // Governor & idle eviction (only runs while models are resident).
         if (m.activeModelCount() > 0) {
             const t_gov = now();
-            // Client messages also poll the governor, so act on the latest
-            // policy rather than only on a fresh sample here.
             syncMemory(m, &gov, t_gov);
             if (gov.policy.mem_pressure) {
                 const n_ev = m.evictUnderPressure();
@@ -745,7 +718,6 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
                 }
             }
             while (m.evictOneIdle(t_gov, idleTtl(&gov, idle_ns, explicit_idle_override))) |e| {
-                // The TTL that applied, not the base: P1-P3 halve when hot, P0 on battery.
                 if (e.ttl_ns % std.time.ns_per_s == 0) {
                     log("unloaded after {d} s idle (P{d})", .{ e.ttl_ns / std.time.ns_per_s, @intFromEnum(e.priority) });
                 } else {
@@ -754,12 +726,10 @@ pub fn serve(m: *model.Manager, listener: linux.fd_t, idle_ns: u64, explicit_idl
             }
         }
 
-        // Execute one priority-scheduled quantum.
         stepScheduler(m, &gov);
     }
 }
 
-/// The process's open fds below 256, as a set.
 fn openFds() std.StaticBitSet(256) {
     var s = std.StaticBitSet(256).empty;
     for (0..256) |i| {
@@ -769,9 +739,6 @@ fn openFds() std.StaticBitSet(256) {
 }
 
 test "an fd sent either way over the socket is held where the protocol says and nowhere else" {
-    // The model is which files each side should hold after every message. A
-    // file's size tells which one an fd is. Replay a failure with
-    // `bazel test --test_arg=--seed=N //projects/ane-d:ane_d_test`.
     const seed: u64 = std.testing.random_seed;
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
@@ -810,7 +777,7 @@ test "an fd sent either way over the socket is held where the protocol says and 
                 w.* = r.uintLessThan(usize, max);
                 f.* = files[w.*];
             }
-            if (r.boolean()) { // The daemon answers a load, or a call that passes no fds.
+            if (r.boolean()) {
                 const wanted = r.boolean();
                 replyV2(pair[0], &.{ .status = if (r.boolean()) .ok else .device }, sent[0..k]);
                 var rep: proto2.Reply = undefined;
@@ -826,7 +793,7 @@ test "an fd sent either way over the socket is held where the protocol says and 
                     held = which;
                     n_held = k;
                 } else if (k > 0) unwanted += 1;
-            } else { // A client sends the daemon a request, with more fds than it may.
+            } else {
                 const len = if (r.boolean()) r.intRangeAtMost(usize, 1, 64) else 0;
                 const bytes: [64]u8 = @splat(0);
                 sendBytesWithFds(pair[1], bytes[0..len], sent[0..k]);

@@ -1,22 +1,12 @@
-//! The M1 ANE's DRM accel interface (omarchy-ane's `ane` module, ABI 1):
-//! buffer objects and synchronous SUBMIT, plus what minor 1 adds: PRIME
-//! dma-buf sharing and SUBMIT_BATCH. Upstream's ABI 2 is the M2 driver, which
-//! reuses command numbers 4-7 for other calls, so `open` refuses it.
-//! A buffer object (BO) is shmem the driver pins and maps into the engine's
-//! 32-bit address space; the CPU maps its pages through the device fd.
+//! Upstream ABI 2 is the M2 driver, which reuses command numbers 4-7 for other calls.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
 
 pub const tile_count = 32;
-/// The engine queue that runs submitted programs (ane_accel.h).
 pub const fifo_nid = 0x40;
-/// SUBMIT guarantees terminal completion and CPU-visible outputs.
 pub const abi_major = 1;
-/// BOs are 16 KiB pages (the M1's page size under Asahi).
 pub const page = 16 * 1024;
-
-/// The most programs one SUBMIT_BATCH takes (DRM_ANE_SUBMIT_BATCH_MAX).
 pub const max_batch = 64;
 
 pub const Error = error{ NoDevice, WrongDriver, Unsupported, Ioctl, Mmap };
@@ -50,7 +40,6 @@ pub const Submit = extern struct {
     pad: u32 = 0,
 };
 
-/// struct drm_prime_handle (drm.h), for both PRIME calls.
 const PrimeHandle = extern struct { handle: u32 = 0, flags: u32 = 0, fd: i32 = -1 };
 
 const SubmitBatch = extern struct { submits_ptr: u64, count: u32, flags: u32 = 0 };
@@ -77,18 +66,14 @@ const prime_flags: u32 = @bitCast(linux.O{ .ACCMODE = .RDWR, .CLOEXEC = true });
 pub const Bo = struct {
     handle: u32 = 0,
     size: u64 = 0,
-    /// The fake offset that maps this BO through the device fd (0 when imported).
     offset: u64 = 0,
 };
 
 pub const Device = struct {
     fd: linux.fd_t,
     abi_minor: i32 = 0,
-    /// A client can map a BO through its exported dma-buf alone.
     dmabuf_io: bool = false,
 
-    /// Opens /dev/accel/accel0 (or `path`) and checks it is the M1 `ane`
-    /// driver at ABI 1.x.
     pub fn open(path: [*:0]const u8) Error!Device {
         const rc = linux.open(path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
         if (linux.errno(rc) != .SUCCESS) return error.NoDevice;
@@ -104,7 +89,6 @@ pub const Device = struct {
         return d;
     }
 
-    /// PRIME sharing and SUBMIT_BATCH exist.
     pub fn hasAbi11(d: Device) bool {
         return d.abi_minor >= 1;
     }
@@ -129,7 +113,6 @@ pub const Device = struct {
         _ = linux.close(d.fd);
     }
 
-    /// A zeroed BO of at least `size` bytes, mapped into the engine.
     pub fn boInit(d: Device, size: u64) Error!Bo {
         assert(size > 0);
         const rounded = std.mem.alignForward(u64, size, page);
@@ -162,7 +145,6 @@ pub const Device = struct {
         return .{ .handle = a.handle, .size = size };
     }
 
-    /// A BO as a dma-buf fd that carries no access to the device (ABI 1.1).
     pub fn boExportDmabuf(d: Device, handle: u32) Error!linux.fd_t {
         if (!d.hasAbi11()) return error.Unsupported;
         var a: PrimeHandle = .{ .handle = handle, .flags = prime_flags };
@@ -177,7 +159,6 @@ pub const Device = struct {
         return p[0..bo.size];
     }
 
-    /// Runs one program to completion; the outputs are CPU-visible on return.
     pub fn submit(d: Device, s: *const Submit) Error!void {
         while (true) {
             switch (linux.errno(linux.ioctl(d.fd, ioctl_submit, @intFromPtr(s)))) {
@@ -204,12 +185,10 @@ pub fn unmap(m: []align(page) u8) void {
 }
 
 test "ioctl numbers match the driver's uapi header" {
-    // DRM_IOWR(DRM_COMMAND_BASE + n, ...) as the C macros compute them.
     try std.testing.expectEqual(@as(u32, 0xc0186441), ioctl_bo_init);
     try std.testing.expectEqual(@as(u32, 0xc0086442), ioctl_bo_free);
     try std.testing.expectEqual(@as(u32, 0xc0986443), ioctl_submit);
     try std.testing.expectEqual(@as(u32, 0xc0406400), ioctl_version);
-    // Minor 1: the core PRIME pair (drm.h) and the driver's SUBMIT_BATCH.
     try std.testing.expectEqual(@as(u32, 0xc00c642d), ioctl_prime_handle_to_fd);
     try std.testing.expectEqual(@as(u32, 0xc00c642e), ioctl_prime_fd_to_handle);
     try std.testing.expectEqual(@as(u32, 0xc010644c), ioctl_submit_batch);

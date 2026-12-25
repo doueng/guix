@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# Power, CPU time and temperature of eko's transcription on the CPU and on
-# the Neural Engine (ane-d), against idle.
-#   bench/power.sh EKO WAV [CYCLES] [BLOCK_S]
-# Starts its own ane-d (build/bin/ane-d, or $ANE_D) on a private socket.
-# Each cycle runs three blocks of BLOCK_S seconds (default 20) in rotating
-# order: idle, eko transcribing WAV back to back on the CPU (EKO_ANE=0), and
-# the same through ane-d. The SMC is sampled every 100 ms; each block's first
-# 3 s are dropped (the SMC lags). Background load drifts, so many short
-# interleaved blocks and medians over the cycles, not one long run.
-# Reported per clip: wall time, CPU time (eko + ane-d), and energy above the
-# cycle's idle block from Total System Power and from Heatpipe Power (the
-# heat the SoC puts into the heatpipe; the SMC has no SoC or ANE rail); and
-# per block the mean of each temperature sensor above idle.
-# First, one cold load: ane-d packing the model from the GGUF.
 set -euo pipefail
 eko=${1:?usage: bench/power.sh EKO WAV [CYCLES] [BLOCK_S]}
 wav=${2:?usage: bench/power.sh EKO WAV [CYCLES] [BLOCK_S]}
@@ -23,7 +9,6 @@ ane_d=${ANE_D:-$here/build/bin/ane-d}
 smc=$(grep -l macsmc_hwmon /sys/class/hwmon/hwmon*/name | head -1 | xargs dirname)
 tmp=$(mktemp -d)
 export ANE_D_SOCKET=$tmp/ane-d.sock
-# eko runs on the CPU when ane-d refuses its model file, so allow a model anywhere.
 ANE_ALLOW_DIR=${EKO_MODEL:+$(dirname "$(realpath "$EKO_MODEL")")} \
   "$ane_d" serve --socket "$ANE_D_SOCKET" --idle-s 3600 2>"$tmp/ane-d.log" &
 ane_pid=$!
@@ -31,10 +16,8 @@ trap 'kill $ane_pid 2>/dev/null; rm -rf "$tmp"' EXIT
 for _ in $(seq 50); do [ -S "$ANE_D_SOCKET" ] && break; sleep 0.1; done
 
 hz=$(getconf CLK_TCK)
-# CPU seconds (user+sys) of process PID and its reaped children.
 cpu_s() { awk -v hz="$hz" '{printf "%.3f", ($14+$15+$16+$17)/hz}' "/proc/$1/stat"; }
 now_s() { date +%s.%N; }
-# One line per 100 ms: time, power and heatpipe (uW), temperatures (m°C).
 sample() {
   while :; do
     printf '%s %s %s' "$(now_s)" "$(cat "$smc/power1_input")" "$(cat "$smc/power3_input")"
@@ -43,12 +26,11 @@ sample() {
     sleep 0.1
   done
 }
-# Means of a block's samples after its first 3 s: power W, heatpipe W, temps °C.
 means() {
   awk 'NR == 1 {t0 = $1} $1 - t0 >= 3 {n++; for (i = 2; i <= NF; i++) s[i] += $i; nf = NF}
        END {printf "%.3f %.3f", s[2]/n/1e6, s[3]/n/1e6; for (i = 4; i <= nf; i++) printf " %.2f", s[i]/n/1e3; print ""}' "$1"
 }
-block() { # ARM (idle, cpu, ane) -> "arm clips cpu_s means..." in $tmp/rec
+block() {
   sample >"$tmp/s" & local s=$!
   local end; end=$(awk -v t="$(now_s)" -v b="$block_s" 'BEGIN{printf "%.3f", t + b}')
   local clips=0 c0; c0=$(awk -v a="$(cpu_s $$)" -v b="$(cpu_s $ane_pid)" 'BEGIN{print a + b}')

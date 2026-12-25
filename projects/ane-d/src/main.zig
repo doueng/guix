@@ -1,11 +1,3 @@
-//! ane-d: a small multi-client inference daemon for the Apple M1 Neural Engine.
-//!
-//!   ane-d serve [--socket PATH] [--idle-s N] [--device PATH]
-//!               [--slab-stream=true|false] [--max-pinned-mb N] [--resident-cap-mb N]
-//!               [--cache-dir PATH | --no-cache]
-//!   ane-d probe [--device PATH | --socket PATH [--keep] [--v2] [--slab] [--preempt] [--adaptive]]
-//!   ane-d status [--socket PATH]
-//!   ane-d evict [--socket PATH] [--model ID]
 const std = @import("std");
 const linux = std.os.linux;
 const cache = @import("cache.zig");
@@ -61,6 +53,11 @@ pub fn socketPath() [:0]const u8 {
     return s[0 .. s.len - 1 :0];
 }
 
+fn resolveMaxPinnedBytes(slab_stream: bool, explicit_mb: ?u64) u64 {
+    if (explicit_mb) |mb| return mb * 1024 * 1024;
+    return if (slab_stream) model.default_max_pinned_bytes else model.default_full_resident_max_pinned_bytes;
+}
+
 pub fn main(init: std.process.Init.Minimal) !void {
     var args = init.args.iterate();
     _ = args.next();
@@ -80,7 +77,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var test_adaptive = false;
     var evict_id: u16 = proto2.evict_all;
     var cfg: model.Config = .{};
-    var explicit_pinned_cap = false;
+    var explicit_max_pinned_mb: ?u64 = null;
 
     while (args.next()) |a| {
         if (std.mem.eql(u8, a, "--device")) {
@@ -112,9 +109,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else if (std.mem.eql(u8, a, "--slab-stream=true") or std.mem.eql(u8, a, "--slab-stream")) {
             cfg.slab_stream = true;
         } else if (std.mem.eql(u8, a, "--max-pinned-mb")) {
-            const mb = std.fmt.parseInt(u64, args.next() orelse "", 10) catch fail("--max-pinned-mb needs MiB", .{});
-            cfg.max_pinned_bytes = mb * 1024 * 1024;
-            explicit_pinned_cap = true;
+            explicit_max_pinned_mb = std.fmt.parseInt(u64, args.next() orelse "", 10) catch fail("--max-pinned-mb needs MiB", .{});
         } else if (std.mem.eql(u8, a, "--cache-dir")) {
             cfg.cache_dir = args.next() orelse fail("--cache-dir needs a path", .{});
             cfg.cache_enabled = true;
@@ -125,10 +120,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         } else fail("unknown argument {s}", .{a});
     }
 
-    // Rollback flag --slab-stream=false lifts default 480 MiB cap unless explicitly set.
-    if (!cfg.slab_stream and !explicit_pinned_cap) {
-        cfg.max_pinned_bytes = 2048 * 1024 * 1024;
-    }
+    cfg.max_pinned_bytes = resolveMaxPinnedBytes(cfg.slab_stream, explicit_max_pinned_mb);
 
     if (std.mem.eql(u8, cmd, "status")) {
         var c = Client.connect(socket) catch fail("no ane-d at {s}", .{socket});
@@ -174,13 +166,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 sr.heatpipe_mw / 1000,
                 (sr.heatpipe_mw % 1000) / 100,
                 sr.battery_pct,
-                if ((sr.flags & 4) != 0) " (discharging)" else " (AC)",
-                @intFromBool((sr.flags & 2) != 0),
+                if (sr.flags.on_battery) " (discharging)" else " (AC)",
+                @intFromBool(sr.flags.p3_paused),
                 sr.abi_minor,
             });
             std.c._exit(0);
         } else |_| {}
-        // Fallback to ANE1 status if talking to an older daemon.
         var r: proto.Reply = .{ .status = .ok };
         c.simple(.status, &r) catch {};
         if (r.status == .ok) {
@@ -232,9 +223,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
 }
 
-// --- probe -----------------------------------------------------------------
-
-/// A file for a probe's weights, in a directory the daemon loads models from.
 fn probePath(buf: []u8, name: []const u8) [:0]const u8 {
     var dir_buf: [proto2.path_bytes]u8 = undefined;
     const dir = if (std.c.getenv("ANE_ALLOW_DIR")) |d|
@@ -306,7 +294,6 @@ fn checkAccuracy(t: *const template.Template, xin: []const f16, w: []const f16, 
     return @sqrt(num / den);
 }
 
-/// The fastest of 50 Runs of `steps`, in ns.
 fn bestRunV1(steps: []const proto.Step, slot: ?*model.ModelSlot) u64 {
     var req: proto.Run = std.mem.zeroes(proto.Run);
     req.header = .{ .op = .run };
@@ -322,8 +309,6 @@ fn bestRunV1(steps: []const proto.Step, slot: ?*model.ModelSlot) u64 {
     return best;
 }
 
-/// Loads one matrix per template via ANE1, runs each alone and all in one Run
-/// on random input, and checks 16 rows against an f64 reference.
 fn probeV1() u8 {
     var rng = std.Random.DefaultPrng.init(0x5eed);
     const r = rng.random();
@@ -350,7 +335,6 @@ fn probeV1() u8 {
         offset += bytes.len;
     }
     load_req.n_mats = template.all.len;
-    // One input, and an output for each program so that one Run can hold them all.
     load_req.n_bufs = 1 + template.all.len;
     load_req.buf_bytes[0] = template.rows * max_k * 2;
     for (template.all, 1..) |t, b| load_req.buf_bytes[b] = @as(u64, template.rows) * t.n * 2;
@@ -366,14 +350,12 @@ fn probeV1() u8 {
     for (&youts, reply.bufs[1..][0..template.all.len]) |*y, b| y.* = @alignCast(std.mem.bytesAsSlice(f16, mapBufV1(b)));
     for (xin) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
 
-    // Every run comes before the slow CPU checks, during which an idle daemon may unload the model.
     var best: [template.all.len]u64 = undefined;
     for (&best, youts, 0..) |*ns, y, i| {
         ns.* = bestRunV1(&.{.{ .mat = @intCast(i), .in = 0, .out = @intCast(1 + i) }}, slot);
         @memcpy(single_out[i][0..y.len], y);
         @memset(y, 0);
     }
-    // Several steps in one Run are what an ABI 1.1 driver gets as one SUBMIT_BATCH.
     var all_steps: [template.all.len]proto.Step = undefined;
     for (&all_steps, 0..) |*s, i| s.* = .{ .mat = @intCast(i), .in = 0, .out = @intCast(1 + i) };
     const all_ns = bestRunV1(&all_steps, slot);
@@ -406,7 +388,6 @@ fn probeV1() u8 {
     return 0;
 }
 
-/// Probes ANE2 register_model + run + release_model + evict through the socket.
 fn probeV2() u8 {
     var c = &(client orelse fail("probe --v2 requires --socket", .{}));
     defer c.close();
@@ -470,17 +451,13 @@ fn probeV2() u8 {
     return 0;
 }
 
-/// Verifies double-buffered ping-pong slab streaming + .anep cache end to end:
-/// loads 4 groups x 4 matrices (16 total) with DISTINCT random weights in every
-/// group, pins only 2x4 slab BOs (half!), runs all 4 groups sequentially (twice,
-/// testing wraparound prefetch 3 -> 0), and checks every single matrix against f64.
 fn probeSlab(socket: [:0]const u8) u8 {
     var c = Client.connect(socket) catch fail("no ane-d at {s}", .{socket});
     defer c.close();
     var rng = std.Random.DefaultPrng.init(0x51ab);
     const r = rng.random();
     const n_groups = 4;
-    const g_size = 4; // 4 x k1024_n1024 = 8 MiB/group -> 16 MiB slab ring vs 32 MiB full!
+    const g_size = 4;
     const t = template.get(.k1024_n1024);
     const mat_elems = @as(usize, t.n) * t.k;
 
@@ -495,7 +472,6 @@ fn probeSlab(socket: [:0]const u8) u8 {
         _ = linux.unlink(tmp_z);
     }
 
-    // Store one reference weight matrix per group (we reuse weights[g] for checking mat g*4 + (g%4)).
     reg_req = std.mem.zeroes(proto2.RegisterModel);
     reg_req.header = .{ .op = .register_model, .priority = .realtime, .seq = 1 };
     reg_req.residency = .slab_stream;
@@ -522,8 +498,6 @@ fn probeSlab(socket: [:0]const u8) u8 {
         }
     }
     reg_req.n_mats = n_groups * g_size;
-    // Keyed by content, not pid: the daemon's .anep cache keys on it, so every
-    // run reuses one 32 MiB file instead of leaving a new one behind.
     _ = std.fmt.bufPrint(&reg_req.key, "slabprobe {x:0>16}", .{content.final()}) catch unreachable;
     reg_req.n_bufs = 2;
     reg_req.buf_bytes[0] = template.rows * t.k * 2;
@@ -533,14 +507,12 @@ fn probeSlab(socket: [:0]const u8) u8 {
     var rep: proto2.Reply = undefined;
     c.registerModelV2(&reg_req, &rep) catch fail("slab register_model failed", .{});
     const pinned_mb = rep.pinned_bytes_total >> 20;
-    // 2x4x2 MiB slab = 16 MiB + 1 MiB scratch + 1 MiB IO + 16 KiB btsp <= 24 MiB (full would be ~35 MiB).
     if (pinned_mb > 24) fail("slab pinned too large: {d} MiB", .{pinned_mb});
 
     const xin: []f16 = @alignCast(std.mem.bytesAsSlice(f16, c.mapV2(&rep, 0) catch fail("mmap in failed", .{})));
     const yout: []f16 = @alignCast(std.mem.bytesAsSlice(f16, c.mapV2(&rep, 1) catch fail("mmap out failed", .{})));
     for (xin[0 .. template.rows * t.k]) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
 
-    // Run 2 full passes over groups 0..3 and verify EVERY matrix against the file weights!
     var worst: f64 = 0;
     for (0..2) |_| {
         for (0..n_groups) |g| {
@@ -554,7 +526,6 @@ fn probeSlab(socket: [:0]const u8) u8 {
                 var rr: proto2.Reply = undefined;
                 c.runV2(&run_r, &rr) catch fail("slab run failed", .{});
 
-                // Read back exact source weights for matrix `idx` from tmp file and check accuracy.
                 const w = weights[0][0..mat_elems];
                 const bytes = std.mem.sliceAsBytes(w);
                 _ = linux.pread(mfd, bytes.ptr, bytes.len, @intCast(reg_req.mats[idx].offset));
@@ -575,13 +546,6 @@ fn probeSlab(socket: [:0]const u8) u8 {
     return 0;
 }
 
-/// Stage 0 adaptive residency gates on one daemon, with a 12x4 model of
-/// distinct k1024_n1024 weights (96 MiB) registered three times:
-///   A: P0 slab_stream (eko's request), B: P0 resident (baseline),
-///   C: P1 slab_stream (never promoted, so it always streams).
-/// Pinned gate: A is fully resident when the governor rule says memory is
-/// comfortable, and streams in two group slabs otherwise; C always streams.
-/// Latency gate: A's best pass is within 10 ms of B's (the Stage 0 <10 ms bar).
 fn probeAdaptive(socket: [:0]const u8) u8 {
     var rng = std.Random.DefaultPrng.init(0xada9);
     const r = rng.random();
@@ -621,12 +585,10 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
         reg_req.mats[idx] = .{ .offset = off, .row_bytes = @as(u64, t.k) * 2, .kind = @intFromEnum(pack.Kind.f16), .shape = @intFromEnum(template.Shape.k1024_n1024), .col0 = 0 };
     }
 
-    // What the daemon's governor should decide (fresh daemon: nothing else pinned).
     var gov = governor.Governor.init();
     gov.sample(server.now());
     const full_bytes = n_mats * mat_bytes + template.max_scratch + template.all.len * drm.page;
     const expect_promote = governor.promoteToResident(gov.telemetry.mem_available_bytes, gov.policy.mem_pressure, 0, full_bytes, model.default_resident_cap_bytes);
-    // Within 512 MiB of the headroom line the daemon's own sample may disagree.
     const near_line = @max(gov.telemetry.mem_available_bytes, full_bytes + governor.promote_headroom_bytes) -
         @min(gov.telemetry.mem_available_bytes, full_bytes + governor.promote_headroom_bytes) < 512 * 1024 * 1024;
 
@@ -636,7 +598,6 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
         .{ .name = "B", .prio = .realtime, .res = .resident },
         .{ .name = "C", .prio = .interactive, .res = .slab_stream },
     };
-    // Content keys, as in probeSlab: A and C reuse their .anep files run to run.
     const content_key = content.final();
     var conns: [cases.len]Client = undefined;
     var reps: [cases.len]proto2.Reply = undefined;
@@ -652,7 +613,6 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
         const xin: []f16 = @alignCast(std.mem.bytesAsSlice(f16, conns[ci].mapV2(&reps[ci], 0) catch fail("mmap in failed", .{})));
         const yout: []f16 = @alignCast(std.mem.bytesAsSlice(f16, conns[ci].mapV2(&reps[ci], 1) catch fail("mmap out failed", .{})));
         for (xin[0 .. template.rows * t.k]) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
-        // Pass 0 warms up and checks every matrix; the best of passes 1..5 is timed.
         for (0..6) |pass| {
             const p0 = server.now();
             for (0..n_mats) |idx| {
@@ -739,9 +699,6 @@ fn probeAdaptive(socket: [:0]const u8) u8 {
     return 0;
 }
 
-/// Synthetic preemption gate (Section 6): a P3 background thread saturates the
-/// engine with 64-step batches while a P0 realtime client sends 1-step runs;
-/// asserts P0 p99 queue wait <= 2.0 ms.
 fn probePreempt(socket: [:0]const u8) u8 {
     var tmp_buf: [proto2.path_bytes]u8 = undefined;
     const tmp = probePath(&tmp_buf, "preempt");
@@ -797,7 +754,6 @@ fn probePreempt(socket: [:0]const u8) u8 {
             while (!bg.stop.load(.acquire)) {
                 var rr: proto2.Reply = undefined;
                 bg.c.runV2(&req, &rr) catch break;
-                // A throttled or refused run never reached the engine.
                 if (rr.status == .ok) {
                     _ = bg.batches.fetchAdd(1, .monotonic);
                 } else {
@@ -810,7 +766,6 @@ fn probePreempt(socket: [:0]const u8) u8 {
     var bg: Bg = .{ .c = &p3, .model_id = rep3.model_id };
     const th = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, Bg.run, .{&bg}) catch fail("spawn bg failed", .{});
 
-    // Give P3 a moment to saturate the engine.
     var ts_sleep: linux.timespec = .{ .sec = 0, .nsec = 5 * std.time.ns_per_ms };
     _ = linux.nanosleep(&ts_sleep, null);
 
@@ -851,7 +806,6 @@ fn probePreempt(socket: [:0]const u8) u8 {
         bg.batches.load(.monotonic),
     });
     if (bg.batches.load(.monotonic) == 0) {
-        // Without P3 work on the engine the latency above measures nothing.
         out("FAIL (preempt): no P3 batch ran ({d} refused, e.g. P3 paused by the governor), so P0 never competed with P3\n", .{bg.refused.load(.monotonic)});
         return 1;
     }

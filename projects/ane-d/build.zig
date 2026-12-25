@@ -1,7 +1,5 @@
 const std = @import("std");
 
-/// ane-d: a small inference daemon for the Apple M1 Neural Engine.
-/// One static aarch64 binary, build/bin/ane-d (zig build install --prefix build).
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .cpu_model = .native } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseSafe });
@@ -31,7 +29,6 @@ pub fn build(b: *std.Build) void {
     }
 }
 
-/// Checked-in Zig emitted from Malm; check.sh fails when one is stale.
 pub const malm_modules = [_][2][]const u8{
     .{ "src/governor_core.malm", "src/governor_core_malm.zig" },
 };

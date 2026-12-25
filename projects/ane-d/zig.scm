@@ -1,7 +1,3 @@
-;; Zig 0.17.1 for Guix (packages Zig only up to 0.16): upstream static aarch64
-;; release, the same file as snabb/zig.scm. check.sh runs Zig from it:
-;;   guix shell -e '(load "zig.scm")' -- zig build
-;; The file's value is the package.
 (use-modules (guix packages)
              (guix download)
              (guix gexp)
@@ -16,8 +12,6 @@
             (method url-fetch)
             (uri (string-append "https://ziglang.org/download/" version
                                 "/zig-aarch64-linux-" version ".tar.xz"))
-            ;; sha256 a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
-            ;; in https://ziglang.org/download/index.json
             (sha256 (base32 "15bpzv9iwypf43vww2dcks40wakndg53arldj4vl867b8rb6sm51"))))
   (build-system copy-build-system)
   (supported-systems '("aarch64-linux"))
@@ -31,8 +25,6 @@
           (lambda _
             (mkdir-p (string-append #$output "/bin"))
             (symlink "../lib/zig/zig" (string-append #$output "/bin/zig")))))))
-  ;; As Guix's zig: C headers and libraries of the profile, and Zig
-  ;; packages for zig-build-system.
   (native-search-paths
    (list $C_INCLUDE_PATH
          $CPLUS_INCLUDE_PATH

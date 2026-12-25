@@ -1,10 +1,3 @@
-//! Evictable pre-packed H13 weight cache (.anep).
-//!
-//! Stores packed H13 fp16 weight payloads in $XDG_CACHE_HOME/ane-d/<hash>.anep
-//! (ordinary Linux page cache, freely evicted by the kernel before zram or
-//! earlyoom ever activate). Written atomically via temp file + rename(2) using
-//! 4 packer threads, and mmap'd read-only for ~25 GB/s ping-pong slab fills.
-//! Zero heap allocations.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -15,7 +8,7 @@ const template = @import("template.zig");
 
 pub const file_magic: [8]u8 = "ANEP0001".*;
 pub const format_version: u32 = 1;
-pub const header_bytes: u64 = drm.page; // 16 KiB
+pub const header_bytes: u64 = drm.page;
 pub const pack_threads = 4;
 
 pub const Header = extern struct {
@@ -54,8 +47,6 @@ pub const MappedCache = struct {
 
 var tmp_seq: std.atomic.Value(u32) = .init(0);
 
-/// Computes a 128-bit content/layout hash over the model key, source size, and
-/// every matrix descriptor so stale or mismatched .anep files are never reused.
 pub fn computeLayoutHash(key: *const [proto2.key_bytes]u8, file_len: u64, mats: []const proto2.Mat) [16]u8 {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(&file_magic);
@@ -75,7 +66,6 @@ pub fn computeLayoutHash(key: *const [proto2.key_bytes]u8, file_len: u64, mats: 
     return digest[0..16].*;
 }
 
-/// Resolves the cache directory into `out`, or null if caching is disabled.
 pub fn resolveDir(override: ?[]const u8, out: []u8) ?[]const u8 {
     if (override) |dir| {
         if (dir.len == 0 or dir.len >= out.len) return null;
@@ -183,9 +173,6 @@ const BuildJob = struct {
     }
 };
 
-/// Opens a validated .anep cache for `mats` or atomically packs and builds one
-/// on 4 threads. Returns null (without failing the load) if caching is disabled
-/// or the filesystem rejects the write.
 pub fn openOrBuild(
     cache_dir: []const u8,
     key: *const [proto2.key_bytes]u8,
@@ -249,7 +236,6 @@ pub fn openOrBuild(
     job.work();
     for (threads) |th| if (th) |t| t.join();
 
-    // Commit header only after all weight pages are written.
     @memset(dst[0..header_bytes], 0);
     const hdr: *Header = @ptrCast(dst);
     hdr.version = format_version;
@@ -298,17 +284,14 @@ test "anep cache builds, hits, and matches direct packPlanes bytes" {
         .col0 = 0,
     }};
 
-    // Miss -> builds .anep
     var c1 = openOrBuild(dir, &key, std.mem.sliceAsBytes(src_f16), &mats) orelse return error.CacheFailed;
     defer c1.close();
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(direct), c1.matWeights(0, n_elems * 2));
 
-    // Hit -> opens existing .anep with identical packed payload
     var c2 = openOrBuild(dir, &key, std.mem.sliceAsBytes(src_f16), &mats) orelse return error.CacheFailed;
     defer c2.close();
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(direct), c2.matWeights(0, n_elems * 2));
 
-    // Clean up test file & dir
     const hash = computeLayoutHash(&key, n_elems * 2, &mats);
     var hex: [32]u8 = undefined;
     const alphabet = "0123456789abcdef";

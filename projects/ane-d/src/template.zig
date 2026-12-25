@@ -1,16 +1,8 @@
-//! The programs ane-d runs: constant-weight matmuls y[256,N] = x[256,K] W^T
-//! for K, N in {1024, 2048}, the four shapes Parakeet-class encoders need.
-//! Each template is an H13 ANEC container minted once by mil-hwx-compiler
-//! (templates/README.md) with zero weights, cut where the weights begin:
-//! the 4 KiB header and the task stream. ane-d appends packed weights at
-//! load, so any weight matrix of a template's shape becomes a program
-//! without a compiler on the machine.
 const std = @import("std");
 const assert = std.debug.assert;
 const drm = @import("drm.zig");
 
 pub const rows = 256;
-/// Tile channels of the templates' task streams (checked at comptime).
 pub const ch_code = 0;
 pub const ch_scratch = 3;
 pub const ch_out = 4;
@@ -29,12 +21,10 @@ pub const Shape = enum(u32) {
 pub const Template = struct {
     k: u32,
     n: u32,
-    /// The ANEC payload before the weights: the task stream, padded to 16.
     stream: []const u8,
     tsk_size: u64,
     td_count: u32,
     td_size: u32,
-    /// Bytes each tile channel needs (0 when the program does not use it).
     tiles: [drm.tile_count]u64,
 
     pub fn weightBytes(t: *const Template) u64 {
@@ -46,7 +36,6 @@ pub const Template = struct {
     pub fn outBytes(t: *const Template) u64 {
         return @as(u64, rows) * t.n * 2;
     }
-    /// The program BO: stream then weights, at least the code tile.
     pub fn codeBytes(t: *const Template) u64 {
         return @max(t.tiles[ch_code], t.stream.len + t.weightBytes());
     }

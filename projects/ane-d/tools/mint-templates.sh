@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Re-mints src/templates/*.anec with mil-hwx-compiler
-# (https://github.com/joshuaswarren/mil-hwx-compiler, MIT, built with its
-# scripts/verify-linux-compiler.sh) and prints the packed-weight hashes
-# src/pack.zig's test expects. ane-d itself never runs a compiler.
-#   MIL_HWXC=/path/to/mil-hwxc tools/mint-templates.sh
-# Needs python3 with NumPy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 hwxc=${MIL_HWXC:?set MIL_HWXC to a built mil-hwxc}

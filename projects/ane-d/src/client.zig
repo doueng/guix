@@ -1,5 +1,3 @@
-//! Reference client of ane-d's socket (supports both ANE1 and ANE2):
-//! used by `ane-d status`, `ane-d evict`, and `ane-d probe --socket`.
 const std = @import("std");
 const linux = std.os.linux;
 const proto = @import("proto.zig");
@@ -8,8 +6,6 @@ const proto2 = @import("proto2.zig");
 pub const Error = error{ NoDaemon, Io, Refused };
 
 fd: linux.fd_t,
-/// What the last load passed: a dma-buf per buffer, or the device fd alone
-/// where the driver's dma-bufs cannot be mapped.
 buf_fds: [proto2.max_bufs_per_client]linux.fd_t = @splat(-1),
 n_buf_fds: u16 = 0,
 
@@ -94,33 +90,27 @@ fn callV1(c: *Client, req: []const u8, r: *proto.Reply, expect_fd: bool) Error!v
     if (r.status != .ok) return error.Refused;
 }
 
-/// ANE1 load.
 pub fn load(c: *Client, req: *const proto.Load, r: *proto.Reply) Error!void {
     const n = @offsetOf(proto.Load, "mats") + req.n_mats * @sizeOf(proto.Mat);
     return c.callV1(std.mem.asBytes(req)[0..n], r, true);
 }
 
-/// ANE1 run.
 pub fn run(c: *Client, req: *const proto.Run, r: *proto.Reply) Error!void {
     const n = @offsetOf(proto.Run, "steps") + req.n_steps * @sizeOf(proto.Step);
     return c.callV1(std.mem.asBytes(req)[0..n], r, false);
 }
 
-/// ANE1 simple op (status / unload).
 pub fn simple(c: *Client, op: proto.Op, r: *proto.Reply) Error!void {
     const h: proto.Header = .{ .op = op };
     return c.callV1(std.mem.asBytes(&h), r, false);
 }
 
-/// Maps an ANE1 buffer through the passed device fd.
 pub fn map(c: *const Client, b: proto.Buf) Error![]align(16384) u8 {
     const rc = linux.mmap(null, b.bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, c.buf_fds[0], @intCast(b.offset));
     if (linux.errno(rc) != .SUCCESS) return error.Io;
     const p: [*]align(16384) u8 = @ptrFromInt(rc);
     return p[0..b.bytes];
 }
-
-// --- ANE2 calls ------------------------------------------------------------
 
 fn callV2(c: *Client, req: []const u8, r: *proto2.Reply, expect_fds: bool) Error!void {
     if (linux.errno(linux.sendto(c.fd, req.ptr, req.len, linux.MSG.NOSIGNAL, null, 0)) != .SUCCESS) return error.Io;
@@ -157,8 +147,6 @@ pub fn statusV2(c: *Client, sr: *proto2.StatusReply) Error!void {
     if (sr.status != .ok) return error.Refused;
 }
 
-/// Maps buffer `idx` from an ANE2 register_model reply: its own dma-buf fd, or
-/// the device fd at the buffer's offset.
 pub fn mapV2(c: *const Client, r: *const proto2.Reply, idx: usize) Error![]align(16384) u8 {
     if (idx >= r.n_bufs) return error.Io;
     const is_dmabuf = (r.reply_flags & proto2.reply_flag_dmabuf_io) != 0;

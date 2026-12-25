@@ -1,18 +1,3 @@
-//! Memory pressure (PSI + MemAvailable), battery, and SMC heatpipe governor.
-//!
-//! Zero heap allocations, zero wakeups while idle (polled by server.zig every
-//! 2 s only while at least one model is resident). This file reads the
-//! telemetry; the policy is GovernorMachine in governor_core.malm (Z3 and
-//! Quint verified, emitted as governor_core_malm.zig), stepped once per sample:
-//!   - MemAvailable < 2.2 GiB or PSI full avg10 > 10%: memory pressure, evict
-//!     idle P3->P2->P1 (and promoted) models before earlyoom (1.5 GiB) fires;
-//!     it clears at >= 2.4 GiB and <= 5%.
-//!   - heatpipe moving average > 15 W on AC (12 W on battery), PSI some avg10
-//!     > 5%, or discharging < 20% battery: pause P3; thermal and PSI hold each
-//!     state at least 10 s, so they never chatter.
-//!   - P1-P3 idle TTLs halve on battery or heat; P0's only on battery, never on AC.
-//!   - promote_to_resident: a P0 slab-stream model loads fully resident while
-//!     MemAvailable stays >= 4.4 GiB after pinning it.
 const std = @import("std");
 const linux = std.os.linux;
 pub const core = @import("governor_core_malm");
@@ -20,14 +5,8 @@ pub const core = @import("governor_core_malm");
 pub const poll_interval_ns: u64 = 2 * std.time.ns_per_s;
 
 pub const mem_available_floor_bytes: u64 = @as(u64, core.mem_floor_mib) * 1024 * 1024;
-
-/// Stage 0 adaptive residency: pinning a promoted model must leave at least
-/// twice the pressure floor available, so the promotion itself never pushes the
-/// governor into memory pressure.
 pub const promote_headroom_bytes: u64 = 2 * mem_available_floor_bytes;
 
-/// Whether a P0 slab-stream model of `full_bytes` should load fully resident
-/// (no per-pass weight copies) instead of streaming through the 2-slab ring.
 pub fn promoteToResident(mem_available_bytes: u64, mem_pressure: bool, pinned_total: u64, full_bytes: u64, resident_cap: u64) bool {
     return core.promote_to_resident(mem_available_bytes, mem_pressure, pinned_total, full_bytes, resident_cap, promote_headroom_bytes);
 }
@@ -43,7 +22,6 @@ pub const Telemetry = struct {
 
 pub const Policy = core.Policy;
 
-/// One GovernorMachine policy step on a telemetry sample.
 pub fn step(p: Policy, t: Telemetry) Policy {
     const avail_mib: u32 = @intCast(@min(t.mem_available_bytes >> 20, std.math.maxInt(u32)));
     return core.policy_sample(p, t.heatpipe_mw, t.psi_some_avg10_pct100, t.psi_full_avg10_pct100, avail_mib, t.battery_pct, t.on_battery);
@@ -99,7 +77,6 @@ pub const Governor = struct {
         if (g.heatpipe_path_len > 0) {
             if (readSmallFile(@ptrCast(&g.heatpipe_path), &buf)) |s| {
                 const trimmed = std.mem.trim(u8, s, " \t\r\n");
-                // hwmon power*_input is in microwatts; convert to milliwatts.
                 const uw = std.fmt.parseInt(i64, trimmed, 10) catch 0;
                 t.heatpipe_mw = if (uw > 0) @intCast(@min(@divTrunc(uw, 1000), std.math.maxInt(u32))) else 0;
             }
@@ -184,7 +161,6 @@ pub fn parsePsi(text: []const u8) struct { some: u32, full: u32 } {
 }
 
 test "promoteToResident never pins past the cap or into pressure, and is monotone in free memory" {
-    // Replay a failure with `bazel test --test_arg=--seed=N //projects/ane-d:ane_d_test`.
     const seed: u64 = std.testing.random_seed;
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
@@ -193,7 +169,6 @@ test "promoteToResident never pins past the cap or into pressure, and is monoton
     var promoted: u32 = 0;
     var streamed_while_calm: u32 = 0;
     for (0..20_000) |_| {
-        // Swarm: each case picks which dimension is near a boundary.
         const avail = if (r.boolean()) r.uintAtMost(u64, 16 * gib) else promote_headroom_bytes + r.uintAtMost(u64, 2 * gib);
         const full = r.uintAtMost(u64, 2 * gib);
         const cap = if (r.uintLessThan(u8, 4) == 0) 0 else r.uintAtMost(u64, 3 * gib);
@@ -206,14 +181,11 @@ test "promoteToResident never pins past the cap or into pressure, and is monoton
             promoted += 1;
             try std.testing.expect(!pressure);
             try std.testing.expect(pinned + full <= cap);
-            // After pinning, the governor must still see no memory pressure.
             try std.testing.expect(!step(core.policy_init(), .{ .mem_available_bytes = avail - full, .psi_full_avg10_pct100 = psi_full }).mem_pressure);
-            // More free memory or fewer pinned bytes never turns promotion off.
             try std.testing.expect(promoteToResident(avail +| r.uintAtMost(u64, gib), false, pinned, full, cap));
             try std.testing.expect(promoteToResident(avail, false, pinned - r.uintAtMost(u64, pinned), full, cap));
         }
     }
-    // Reach: both outcomes occur without pressure (cap and headroom both bind).
     try std.testing.expect(promoted > 1000 and streamed_while_calm > 1000);
 }
 

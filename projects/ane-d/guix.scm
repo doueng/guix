@@ -1,6 +1,3 @@
-;; ane-d for Guix: guix build -f guix.scm builds bin/ane-d from this
-;; checkout, a static aarch64 musl binary for the M1. Running it needs the
-;; omarchy-ane `ane` module bound (/dev/accel/accel0).
 (use-modules (guix packages)
              (guix gexp)
              (guix git-download)
@@ -9,11 +6,8 @@
 
 (define %source-dir (dirname (current-filename)))
 
-;; Zig 0.17.1, which Guix does not package yet (zig.scm).
 (define zig-0.17 (primitive-load (string-append %source-dir "/zig.scm")))
 
-;; virke (github.com/doueng/virke) at the commit build.zig.zon pins, for
-;; virke-guard in the tests; zig-build-system finds it under src/zig.
 (define virke
   (let ((commit "c6329026d0fa8f0aec6c1a96422534fced71a9c0"))
     (package
@@ -49,7 +43,6 @@
     #:zig-release-type "safe"
     #:install-source? #f
     #:zig-build-flags #~(list "-Dcpu=apple_m1")
-    ;; check.sh runs the tests (the device steps need the ANE).
     #:tests? #f
     #:phases
     #~(modify-phases %standard-phases
