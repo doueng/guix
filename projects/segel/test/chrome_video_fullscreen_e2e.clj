@@ -41,8 +41,9 @@
 (def profile (System/getenv "CHROME_PROFILE"))
 
 (def kb (p/process [vkbd] {:extra-env env :err :inherit}))
-(def kb-ready (future (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out kb))))))
-(patience/until step! #(realized? kb-ready))
+(def kb-ready (delay (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out kb))))))
+;; a future starves while this loop never sleeps, so poll the pipe instead
+(patience/until step! #(pos? (.available (:out kb))))
 
 ;; The hub writes to segel's socket, so it starts here, where that is known.
 (def hub (p/process ["snabb" (System/getenv "EXT_RELOAD_BIN") "serve"]

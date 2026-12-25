@@ -29,18 +29,19 @@
        "onclick='document.documentElement.requestFullscreen()'></body>"))
 
 (def kb (p/process [vkbd] {:extra-env env :err :inherit}))
-(def kb-ready (future (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out kb))))))
-(patience/until step! #(realized? kb-ready))
+(def kb-ready (delay (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out kb))))))
+;; a future starves while this loop never sleeps, so poll the pipe instead
+(patience/until step! #(pos? (.available (:out kb))))
 
 (def chrome
   (p/process ["flatpak" "run" "--env=WAYLAND_DEBUG=1" "com.google.Chrome"
-              "--ozone-platform=wayland" (str "--user-data-dir=" profile)
+              "--ozone-platform=wayland" "--disable-gpu" (str "--user-data-dir=" profile)
               "--no-first-run" "--no-default-browser-check" "--disable-features=Translate" page]
              {:extra-env env :out (str out "/chrome.out") :err wl-log}))
 
 (defn wl-lines [] (if (fs/exists? wl-log) (count (str/split-lines (slurp wl-log))) 0))
 
-(def facts (atom {:steps [] :keyboard (deref kb-ready 10 :timeout)}))
+(def facts (atom {:steps [] :keyboard @kb-ready}))
 (defn record! [what]
   (let [path (str out "/" (name what) ".ppm")]
     (core/screenshot! path) (core/render-now!) (pump! 200)

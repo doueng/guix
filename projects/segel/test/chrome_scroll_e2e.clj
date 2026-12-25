@@ -94,7 +94,7 @@
 
 (def chrome
   (p/process ["flatpak" "run" "--env=WAYLAND_DEBUG=1" "com.google.Chrome"
-              "--ozone-platform=wayland"
+              "--ozone-platform=wayland" "--disable-gpu"
               "--enable-features=TouchpadOverscrollHistoryNavigation"
               (str "--user-data-dir=" profile)
               "--no-first-run" "--no-default-browser-check" "--disable-features=Translate" page]

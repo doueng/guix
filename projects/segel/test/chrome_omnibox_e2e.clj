@@ -27,7 +27,7 @@
 
 (def chrome
   (p/process ["flatpak" "run" "--env=WAYLAND_DEBUG=1" "com.google.Chrome"
-              "--ozone-platform=wayland" (str "--user-data-dir=" profile)
+              "--ozone-platform=wayland" "--disable-gpu" (str "--user-data-dir=" profile)
               "--no-first-run" "--no-default-browser-check" "--disable-features=Translate"
               "data:text/html,<body style='background:white'></body>"]
              {:extra-env env :out (str out "/chrome.out") :err wl-log}))
