@@ -38,6 +38,13 @@
   [thread]
   (str "[" thread "] "))
 
+(defn op-user
+  "What a Worker runs jj as (JJ_OP_USERNAME), so jj's operation log says whose
+  each workspace is, one it added itself in /tmp too. desktop/lib/jjws.clj
+  reads it back."
+  [thread worker]
+  (str thread "/" worker))
+
 (defn wip
   "The description a new Worker workspace's working-copy change gets, so jj log
   and jjui show whose it is. The Worker replaces it when it commits; land!
@@ -329,6 +336,61 @@
     (catch Exception e
       (binding [*out* *err*] (println "varv super: deleting the Bazel output base of" (str workspace) "failed:" (ex-message e))))))
 
+(defn- repo-of
+  "The repository a jj workspace directory DIR belongs to, from its .jj/repo pointer."
+  [dir]
+  (let [ptr (fs/path dir ".jj" "repo")]
+    (when (fs/regular-file? ptr)
+      (str (fs/parent (fs/parent (fs/normalize (fs/path dir ".jj" (str/trim (slurp (str ptr)))))))))))
+
+(defn- under? [path dir] (str/starts-with? (str path) (str dir "/")))
+
+(defn scratch
+  "The workspaces of REPO that Worker ID of THREAD added under a temporary
+  directory, as {:name :workspace}. One elsewhere, such as the Bazel runner slot
+  its build made first, is not scratch, and neither is a folder that now holds
+  something else. A name used twice is its last user's. TMPS, the temporary
+  directories, is for tests."
+  [repo {:keys [id thread tmps] :or {tmps ["/tmp" (System/getProperty "java.io.tmpdir")]}}]
+  (let [canon #(str (fs/canonicalize %))
+        tmps (map canon tmps)
+        listed (vec (for [line (str/split-lines (jj-out repo "--ignore-working-copy" "workspace" "list" "-T" "name ++ \"\\t\" ++ root ++ \"\\n\""))
+                          :let [[name root] (str/split line #"\t")
+                                dir (some-> root canon)]
+                          :when (and dir (some #(under? dir %) tmps)
+                                     (or (not (fs/exists? dir)) (= (canon repo) (some-> (repo-of dir) canon))))]
+                      {:name name :workspace dir}))
+        ;; Newest first in the log, so the reverse leaves the last addition of a name.
+        added (when (seq listed)
+                (reverse (str/split-lines (jj-out repo "--ignore-working-copy" "op" "log" "--no-graph" "-T"
+                                                  "if(description.starts_with(\"add workspace '\"), user ++ \"\\t\" ++ description.first_line() ++ \"\\n\")"))))
+        maker (into {} (keep #(when-let [[_ user name] (re-matches #"(.*)@[^@\t]*\tadd workspace '(.*)'" %)] [name user])) added)]
+    (filterv #(= (op-user thread id) (maker (:name %))) listed)))
+
+(defn- in-use?
+  "Whether a process works in DIR."
+  [dir]
+  (boolean (some #(when (parse-long (str (fs/file-name %)))
+                    (when-let [cwd (try (str (fs/read-link (fs/path % "cwd"))) (catch Exception _ nil))]
+                      (or (= dir cwd) (under? cwd dir))))
+                 (fs/list-dir "/proc"))))
+
+(declare retire!)
+
+(defn retire-scratch!
+  "Retire what `scratch` says Worker W left in each of REPOS. Its unlanded work
+  gets the bookmark super/<worker>-<workspace name>, unless a bookmark or another
+  workspace already reaches it. One a process still works in is left and thrown
+  about at the end, so the controller tries again on its next health pass."
+  [w repos opts]
+  (let [rows (vec (for [repo repos :when (fs/directory? (fs/path repo ".jj")) row (scratch repo w)] (assoc row :repo repo)))
+        {busy true free false} (group-by (comp in-use? :workspace) rows)]
+    (doseq [{:keys [name] :as row} free]
+      (retire! (merge opts row {:keep? true :bookmark (str "super/" (:id w) "-" name)
+                                :found (str "(default@ | bookmarks() | (working_copies() ~ " (pr-str name) "@))")})))
+    (when (seq busy)
+      (throw (ex-info (str "a process still works in " (str/join ", " (map :workspace busy))) {:error :scratch-in-use})))))
+
 (defn retire!
   "Forget the jj workspace of a finished Worker, so its empty working-copy
   change does not dangle, and delete its directory and its Bazel output base. Idempotent: a workspace jj already
@@ -337,17 +399,24 @@
   commits off the user's line get the bookmark super/<workspace name>, so they
   stay findable. A done finish was refused while the working copy had
   uncommitted changes, so it needs no KEEP?. Runs in REPO without a snapshot,
-  so the user's working copy is untouched. BAZEL and BAZEL-ROOT, the command and
-  the directory of output bases, are for tests. Returns the bookmark, or nil."
-  [{:keys [repo workspace keep? bazel bazel-root] :or {bazel "bazel" bazel-root (bazel-root)}}]
-  (let [name (str (fs/file-name workspace))
+  so the user's working copy is untouched. NAME and BOOKMARK are for a workspace
+  not named after its directory, and work that the revset FOUND reaches needs no
+  bookmark. The Worker's `scratch` in SCRATCH-REPOS goes last. BAZEL and
+  BAZEL-ROOT, the command and the directory of output bases, are for tests.
+  Returns the bookmark, or nil."
+  [{:keys [repo workspace keep? found scratch-repos bazel bazel-root] :as w :or {found "default@" bazel "bazel" bazel-root (bazel-root)}}]
+  (let [name (or (:name w) (str (fs/file-name workspace)))
+        at (str (pr-str name) "@")
         known? (and repo (fs/directory? (fs/path repo ".jj"))
                     (contains? (set (str/split-lines (jj-out repo "--ignore-working-copy" "workspace" "list" "-T" "name ++ \"\\n\""))) name))
         bookmark (when (and known? keep?)
-                   (when (fs/directory? workspace) (jj-out workspace "status"))
-                   (let [work (str "heads((::" name "@ ~ ::default@) ~ " placeholder ")")]
+                   ;; A landing may have rewritten the commit it sits on, and a stale workspace does not snapshot.
+                   ;; jj then saves its edits in a second commit of the same change, beside the new working copy.
+                   (when (fs/directory? workspace) (jj-out workspace "--config" "snapshot.auto-update-stale=true" "status"))
+                   (let [change (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" at "-T" "change_id")
+                         work (str "heads((::change_id(" (str/trim change) ") ~ ::" found ") ~ " placeholder ")")]
                      (when-not (str/blank? (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" work "-T" "commit_id"))
-                       (let [b (str "super/" name)]
+                       (let [b (or (:bookmark w) (str "super/" name))]
                          (jj-out repo "--ignore-working-copy" "bookmark" "set" "--allow-backwards" b "-r" (str "latest(" work ")"))
                          b))))]
     ;; Shut down any workspace-scoped Bazel JVM before deleting the workspace so retired Workers
@@ -356,11 +425,12 @@
       (try (p/shell {:dir workspace :out :discard :err :discard :continue true} bazel "shutdown")
            (catch Exception _ nil)))
     ;; jj discards only an undescribed empty working copy on forget, so a wip one goes explicitly.
-    (when known? (jj-out repo "--ignore-working-copy" "abandon" "-r" (str name "@ & " placeholder " & ~::default@")))
+    (when known? (jj-out repo "--ignore-working-copy" "abandon" "-r" (str at " & " placeholder " & ~::default@")))
     (when known? (jj-out repo "--ignore-working-copy" "workspace" "forget" name))
     ;; Before the workspace, whose directory is what sweep! finds again after a crash.
     (delete-output-base! bazel-root workspace)
     (when (fs/exists? workspace) (fs/delete-tree workspace))
+    (when (seq scratch-repos) (retire-scratch! w scratch-repos {:bazel bazel :bazel-root bazel-root}))
     bookmark))
 
 (defn retirable?
@@ -397,13 +467,6 @@
                       ", the commit your working copy edits (jj edit), so it stays there. To work on the tip: jj new "
                       short " in " repo ".")
         (str worker " landed " short ", but moving your working copy failed: " (:message r) " " how)))))
-
-(defn- repo-of
-  "The repository a jj workspace directory DIR belongs to, from its .jj/repo pointer."
-  [dir]
-  (let [ptr (fs/path dir ".jj" "repo")]
-    (when (fs/regular-file? ptr)
-      (str (fs/parent (fs/parent (fs/normalize (fs/path dir ".jj" (str/trim (slurp (str ptr)))))))))))
 
 (defn orphans
   "The workspace directories under DIR/workspaces that no live Worker of ST

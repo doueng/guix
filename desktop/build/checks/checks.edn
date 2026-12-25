@@ -59,8 +59,8 @@
    :slow ["snabb desktop/build/home/newt-colors-test.bb --live"]}
   {:name "skal jjws"
    :paths ["desktop/configs/skal/init.clj" "desktop/lib/jjws.clj" "desktop/build/home/skal-jjws-test.bb"
-           "desktop/build/home/jjws-agy-test.bb"]
-   :checks ["snabb desktop/build/home/skal-jjws-test.bb" "snabb desktop/build/home/jjws-agy-test.bb"]}
+           "desktop/build/home/jjws-agy-test.bb" "desktop/build/home/jjws-owner-test.bb"]
+   :checks ["snabb desktop/build/home/skal-jjws-test.bb" "snabb desktop/build/home/jjws-agy-test.bb" "snabb desktop/build/home/jjws-owner-test.bb"]}
   {:name "jjui workspaces"
    :paths ["desktop/configs/jjui/**" "desktop/configs/jj/config.toml" "desktop/configs/skal/init.clj"
            "desktop/build/home/jjui-workspaces-test.bb"]

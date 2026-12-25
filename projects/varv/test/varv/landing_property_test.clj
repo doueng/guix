@@ -341,6 +341,118 @@
                :fast 40
                :reach #{:read-only-base :no-base :base-outlived-its-workspace :symlink-to-main :bazel-missing}))
 
+(defn- add-scratch!
+  "Workspace N of REPO at PATH on REV, added by WHO as varv runs a Worker's jj, holding WORK."
+  [repo path n rev who work]
+  (p/shell {:dir repo :out :string :err :string :extra-env {"JJ_OP_USERNAME" (case who :mine "T1/W1" :other "T1/W11" :person "someone")}}
+           "jj" "workspace" "add" "--name" n "-r" rev path)
+  (when (not= :none work) (write! path (str n ".txt") n))
+  (case work
+    :commit (jj path "commit" "-m" (str "try " n))
+    :empty-after (do (jj path "status") (fs/delete (fs/path path (str n ".txt"))))
+    nil))
+
+(defn- scratch-problems
+  "What retiring Worker W1 of T1 does wrong with the workspaces SPECS that it,
+  another Worker and the person added to two repositories, or nil. Its own in the
+  temporary directory go, one a process works in only once that ended; every other
+  stays; and no file written in one is lost."
+  [{:keys [specs rewrite?]}]
+  (let [root (str (fs/canonicalize (fs/create-temp-dir {:prefix "varv-scratch"})))
+        dir #(str (fs/create-dirs (fs/path root %)))
+        repos (vec (for [r ["a" "b"]] (:repo (start (dir r) "main"))))
+        [tmp pool super] (map dir ["tmp" "pool" "super"])
+        w {:id "W1" :thread "T1" :title "t" :generation 1 :repo (repos 0)}
+        ws (workspace/workspace! super w)
+        holders (atom [])
+        spaces (doall (for [[i s] (map-indexed vector specs)
+                            :let [n (str "s" i)]]
+                        (assoc s :n n :repo (repos (:repo s)) :path (str (fs/path (if (= :tmp (:where s)) tmp pool) n)))))
+        listed (fn [{:keys [repo n]}] (contains? (set (str/split-lines (jj repo "--ignore-working-copy" "workspace" "list" "-T" "name ++ \"\\n\""))) n))
+        there? (fn [s] (and (listed s) (fs/exists? (:path s))))
+        safe? (fn [{:keys [repo n work]}]
+                (or (#{:none :empty-after} work) (seq (lines repo (str "bookmarks() & files(\"" n ".txt\")") "commit_id"))))
+        mine? #(and (= :mine (:who %)) (= :tmp (:where %)))
+        retire! #(try (workspace/retire! (assoc w :workspace ws :scratch-repos repos :tmps [tmp] :bazel "true" :bazel-root (str root "/bazel")))
+                      nil
+                      (catch clojure.lang.ExceptionInfo e (or (:error (ex-data e)) (ex-message e))))]
+    (try
+      (write! ws "mine" "1")
+      (jj ws "commit" "-m" "[T1] mine")
+      (doseq [{:keys [n repo path who work busy? reused?]} spaces
+              :let [rev (if (= repo (repos 0)) "T1-1@-" "main")]]
+        (when reused?
+          (add-scratch! repo path n rev (if (= :mine who) :person :mine) :none)
+          (jj repo "--ignore-working-copy" "workspace" "forget" n)
+          (fs/delete-tree path))
+        (add-scratch! repo path n rev who work)
+        (when busy? (swap! holders conj (p/process {:dir path} "sleep" "600"))))
+      ;; A landing that rebases the Worker's commit gives the scratch workspaces on it other files, which leaves them stale.
+      (when rewrite? (write! ws "mine" "2") (jj ws "squash"))
+      (jj (repos 0) "--ignore-working-copy" "bookmark" "set" "main" "-r" "T1-1@-")
+      (let [others (remove mine? spaces)
+            held (filter #(and (mine? %) (:busy? %)) spaces)
+            free (filter #(and (mine? %) (not (:busy? %))) spaces)
+            first-try (retire!)
+            after (fn [label ss pred] (when-let [bad (seq (remove pred ss))] [label (mapv :n bad)]))
+            first-problems [(after :left-behind free (complement #(or (listed %) (fs/exists? (:path %)))))
+                            (after :removed-under-a-process held there?)
+                            (after :removed-anothers others there?)
+                            (when (not= first-try (when (seq held) :scratch-in-use)) [:first-try first-try])]]
+        (doseq [h @holders] (p/destroy h) (deref h))
+        (let [again (retire!)
+              marks (set (mapcat #(lines % "bookmarks()" "local_bookmarks.map(|b| b.name()).join(',')") repos))]
+          (props/reached! :busy (seq held))
+          (props/reached! :stale-edit (and rewrite? (some #(and (mine? %) (= :edit (:work %)) (= (repos 0) (:repo %))) spaces)))
+          (props/reached! :second-repo (some #(and (mine? %) (= (repos 1) (:repo %))) spaces))
+          (props/reached! :pool (some #(and (= :mine (:who %)) (= :pool (:where %))) spaces))
+          (props/reached! :name-reused (some #(and (:reused? %) (not= :mine (:who %)) (= :tmp (:where %))) spaces))
+          (seq (keep identity
+                     (concat first-problems
+                             [(when again [:second-try again])
+                              (after :never-removed (filter mine? spaces) (complement #(or (listed %) (fs/exists? (:path %)))))
+                              (after :removed-anothers-later others there?)
+                              (after :lost-work (filter mine? spaces) safe?)
+                              (let [want (into #{"main"} (keep #(when (and (mine? %) (#{:edit :commit} (:work %))) (str "super/W1-" (:n %)))) spaces)]
+                                ;; jj may keep a stale workspace's last snapshot, so a file deleted since can still get a bookmark.
+                                (let [spare (set (keep #(when (and rewrite? (mine? %) (= :empty-after (:work %)) (= (repos 0) (:repo %))) (str "super/W1-" (:n %))) spaces))]
+                                  (when (not= want (reduce disj marks spare)) [:bookmarks marks :not want])))
+                              (when (fs/exists? ws) [:workspace-left])])))))
+      (finally
+        (doseq [h @holders] (p/destroy h))
+        (fs/delete-tree root)))))
+
+(def ^:private gen-scratch
+  (gen/hash-map
+   :who (gen/frequency [[3 (gen/return :mine)] [1 (gen/return :other)] [1 (gen/return :person)]])
+   :repo (gen/elements [0 0 1])
+   :where (gen/frequency [[3 (gen/return :tmp)] [1 (gen/return :pool)]])
+   :work (gen/elements [:none :edit :edit :commit :empty-after])
+   :busy? (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
+   :reused? (gen/frequency [[2 (gen/return false)] [1 (gen/return true)]])))
+
+(def ^:private gen-scratch-world
+  "Free worlds, aimed ones that hold each case the reach claims name, and ones where
+  only a bookmark reaches the landed commit under the Worker's untouched workspaces."
+  (gen/frequency
+   [[3 (gen/hash-map :rewrite? gen/boolean :specs (gen/vector gen-scratch 2 6))]
+    [2 (gen/hash-map :rewrite? gen/boolean :specs (gen/vector (gen/return {:who :mine :repo 0 :where :tmp :work :none}) 1 2))]
+    [4 (gen/let [specs (gen/vector gen-scratch 4)
+              others (gen/elements [:other :person])
+              order (gen/shuffle [{:who :mine :repo 0 :where :tmp :work :edit}
+                                  {:who :mine :repo 1 :where :tmp :busy? true}
+                                  {:who :mine :where :pool}
+                                  {:who others :where :tmp :reused? true}])]
+      {:rewrite? true :specs (mapv merge specs order)})]]))
+
+(deftest property-retiring-takes-the-workers-scratch-workspaces-and-only-those
+  (props/check "retire scratch" 12
+               (prop/for-all [world gen-scratch-world]
+                 (nil? (scratch-problems world)))
+               :explain scratch-problems
+               :fast 12
+               :reach #{:busy :stale-edit :second-repo :pool :name-reused}))
+
 (deftest landing-regressions-the-property-found
   (doseq [[why ops] {:stack-left-behind [[:commit 0 0] [:edit 0 0] [:start 0 0] [:commit 46 0] [:land 16 0] [:land 0 0]]
                      :checkout-left-the-persons-commit [[:commit 0 0] [:person-edit 0 0] [:start 0 0] [:commit 46 0] [:land 0 0] [:person-commit 0 0] [:land 0 0]]

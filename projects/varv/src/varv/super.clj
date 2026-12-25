@@ -155,11 +155,12 @@
   session's environment, named after the thread, its MODEL as VARV_MODEL, and
   low effort for :quick/:investigation workflows unless EFFORT overrides it.
   Returns the session's name."
-  [{:keys [workspace thread title conversation token wf-run model workflow effort]}]
+  [{:keys [workspace thread worker title conversation token wf-run model workflow effort]}]
   (let [eff (or effort (when (#{:investigation :quick} (some-> workflow keyword)) "low"))]
     (host/call! :open
                 {:conversation conversation :dir workspace :title (str thread " " title)
                  :env (cond-> {"VARV_SUPER_TOKEN" token "WF_RUN" wf-run "VARV_ROLE" "worker"
+                               "JJ_OP_USERNAME" (workspace/op-user thread worker)
                                "ZIG_GLOBAL_CACHE_DIR" (or (sysenv/getenv "ZIG_GLOBAL_CACHE_DIR")
                                                           (str (fs/path (or (sysenv/getenv "XDG_CACHE_HOME")
                                                                             (fs/path (fs/home) ".cache"))
@@ -189,7 +190,7 @@
     ;; Cancelled or finished while the workspace was made: its end owes the
     ;; cleanup now, and no session opens for it.
     (when (= :starting (get-in @state [:workers (:id w) :state]))
-      (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :title (:title t) :model (:model w)
+      (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :worker (:id w) :title (:title t) :model (:model w)
                            :workflow (:workflow w) :effort (:effort w)
                            :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
         (when (= :starting (get-in @state [:workers (:id w) :state]))
@@ -370,7 +371,7 @@
   error, and the Worker shows as ended again on the next health pass."
   [{:keys [state launch] :as c} worker token id]
   (let [w (get-in @state [:workers worker])
-        buffer ((:open! launch) {:repo (:repo w) :workspace (:workspace w) :thread (:thread w) :model (:model w)
+        buffer ((:open! launch) {:repo (:repo w) :workspace (:workspace w) :thread (:thread w) :worker (:id w) :model (:model w)
                                  :title (get-in @state [:threads (:thread w) :title])
                                  :conversation (:conversation w) :token token :wf-run (:wf-run w)})]
     (run! c :controller {:id (str "resumed-" id) :command :worker-prepared! :args {:worker worker :buffer buffer}})))
@@ -614,9 +615,16 @@
                               :dir (str (if (some-> (:repo w) fs/directory?) (:repo w) (fs/home)))})
          (catch Exception e (binding [*out* *err*] (println "varv super: releasing" (:id w) "failed:" (ex-message e)))))))
 
+(defn- known-repos
+  "The checkouts Worker W may have added a workspace to: its own and each project's in the policy."
+  [c w]
+  (->> (cons (:repo w) (map :repo (vals (:projects (policy c)))))
+       (keep #(when % (let [p (fs/expand-home %)] (when (fs/exists? p) (str (fs/real-path p))))))
+       distinct vec))
+
 (defn- retire-worker!
-  "Remove Worker WORKER's workspace when it is retirable?, keeping work that
-  did not land under a bookmark. When the Worker finished :done, promote its
+  "Remove Worker WORKER's workspace, and the scratch ones it added in /tmp, when
+  it is retirable?, keeping work that did not land under a bookmark. When the Worker finished :done, promote its
   warm build caches into the rolling Btrfs cache pool before removing it."
   [{:keys [state launch] :as c} worker]
   (let [st @state
@@ -625,7 +633,7 @@
       (release-session! c w)
       (when (= :done (:state w))
         (workspace/save-warm-cache! (:repo w) (:workspace w)))
-      ((:retire! launch) (assoc w :keep? (not= :done (:state w)))))))
+      ((:retire! launch) (assoc w :keep? (not= :done (:state w)) :scratch-repos (known-repos c w))))))
 
 (defn- effect!
   "Run effect KIND that finished Worker W owes. Each can run again after a
@@ -1130,7 +1138,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
             (run! c :controller {:id (next-id c) :command :issue-token! :token-hash (sha256 token) :args {:principal [:worker (:id w)]}})
             (try
               (let [buffer ((get-in c [:launch :open!])
-                            {:repo (:repo w) :workspace (:workspace w) :thread (:thread w) :model (:model w)
+                            {:repo (:repo w) :workspace (:workspace w) :thread (:thread w) :worker (:id w) :model (:model w)
                              :title (get-in @state [:threads (:thread w) :title])
                              :conversation (:conversation w) :token token :wf-run (:wf-run w)})]
                 (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!

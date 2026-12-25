@@ -126,6 +126,17 @@
     (classpath/add-classpath lib-dir)))
 (require '[jjws])
 
+;; A shell lives for days, so jjws.clj is loaded again once it changed under it.
+(def ^:private jjws-file (str (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "lib" "jjws.clj")))
+(defn- jjws-stamp [] (when (fs/exists? jjws-file) (str (fs/last-modified-time jjws-file))))
+(def ^:private jjws-loaded (atom (jjws-stamp)))
+
+(defn- refresh-jjws! []
+  (let [now (jjws-stamp)]
+    (when (not= now (first (reset-vals! jjws-loaded now)))
+      (try (require 'jjws :reload)
+           (catch Exception e (binding [*out* *err*] (println "jjws: kept the loaded version:" (ex-message e))))))))
+
 (defn varv-live [] (jjws/varv-live (getenv)))
 
 (defn jj-workspaces [repos]
@@ -183,6 +194,7 @@
     (mapv #(rows (parse-long (first (str/split % #"\t" 2)))) picked)))
 
 (defcmd "jjws" (fn [& args]
+                 (refresh-jjws!)
                  (let [all? (some #{"-a" "--all"} args)
                        [sub ws answer] (remove #{"-a" "--all"} args)]
                    (cond (and (= "plan" sub) ws)

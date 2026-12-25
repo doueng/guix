@@ -43,6 +43,7 @@
                                    (call data "sweep!"))]
                 (when-let [threads (call data "threads")]
                   {:orphans (set (map (comp canon :workspace) orphans))
+                   :unfinished (set (keep #(when (and (not (:resolved-at %)) (#{:failed :cancelled} (:execution %))) (:id %)) threads))
                    :workers (into {} (keep #(when (:worker %) [(:id %) (:worker %)])) threads)})))
             (data-dirs e)))))
 
@@ -77,13 +78,44 @@
 (defn- agy-active? [modified now]
   (and modified (.isAfter ^java.time.Instant modified (.minus ^java.time.Instant now (java.time.Duration/ofDays agy-idle-days)))))
 
-(defn- keep-why [{:keys [name path modified] :as ws} main here live env now]
+;; varv runs a Worker's jj with JJ_OP_USERNAME=<thread>/<worker> (varv.super.workspace/op-user), so
+;; the op log says whose a workspace outside varv's own folder is, such as a scratch copy in /tmp.
+(def ^:private added-template
+  "if(description.starts_with(\"add workspace '\"), user ++ \"\\t\" ++ description.first_line() ++ \"\\n\")")
+
+(defn- makers
+  "The thread whose Worker last added each workspace of REPO, by workspace name."
+  [env repo]
+  (into {} (keep (fn [line]
+                   (when-let [[_ user name] (re-matches #"(.*?)\tadd workspace '(.*)'" line)]
+                     [name (second (re-find #"^(T\d+)/W\d+@" user))])))
+        ;; Newest first in the log, so the last addition of a reused name wins.
+        (reverse (str/split-lines (:out (jj! env repo "--ignore-working-copy" "op" "log" "--no-graph" "-T" added-template))))))
+
+(defn- cwds
+  "[pid directory] of each process whose directory we may read."
+  []
+  (vec (for [d (fs/list-dir "/proc")
+             :let [pid (parse-long (str (fs/file-name d)))
+                   cwd (when pid (try (str (fs/read-link (fs/path d "cwd"))) (catch Exception _ nil)))]
+             :when cwd]
+         [pid cwd])))
+
+(defn- busy [p cwds]
+  (when-let [pid (some (fn [[pid cwd]] (when (or (= p cwd) (under? cwd p)) pid)) cwds)]
+    (str "in use by " (try (str/trim (slurp (str "/proc/" pid "/comm"))) (catch Exception _ "a process")) " (pid " pid ")")))
+
+(defn- keep-why [{:keys [name path modified] :as ws} main here live env now makers cwds]
   (let [p (canon path)
         base (str (fs/file-name p))
         varv-dir (some #(under? p (canon %)) (varv-ws-dirs env))
         thread (re-find #"^T\d+" base)
         worker (when live (get-in live [:workers thread]))
-        pool (when (fs/directory? p) (some (fn [[d why]] (when (under? p (canon d)) why)) (pool-dirs env)))]
+        pool (when (fs/directory? p) (some (fn [[d why]] (when (under? p (canon d)) why)) (pool-dirs env)))
+        ;; Workers started before JJ_OP_USERNAME name theirs after the thread.
+        maker (delay (when-not varv-dir
+                       (or (@makers name) (some->> (re-find #"(?i)^t(\d+)-" name) second (str "T")))))
+        maker-worker (delay (when live (get-in live [:workers @maker])))]
     (cond (= "default" name) ["default workspace" nil]
           (= p main) ["main checkout" nil]
           (= p here) ["the workspace you are in" nil]
@@ -92,7 +124,11 @@
           pool [pool nil]
           (and (nil? live) (or varv-dir (re-find #"^T\d+-\d+" base))) ["varv super did not answer" nil]
           worker [(str "live Worker " worker) worker]
-          (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil])))
+          (and varv-dir (fs/directory? p) (not ((:orphans live) p))) ["varv keeps it" nil]
+          (and @maker (nil? live)) ["varv super did not answer" nil]
+          @maker-worker [(str "live Worker " @maker-worker) @maker-worker]
+          (and @maker ((:unfinished live) @maker)) ["varv keeps it" nil]
+          :else (when-let [why (busy p @cwds)] [why nil]))))
 
 (defn workspaces
   ([repos] (workspaces repos {}))
@@ -100,16 +136,18 @@
    (let [e (env-map env)
          now (or now (java.time.Instant/now))
          live (varv-live e)
+         cwds (delay (cwds))
          here (when cwd (some-> (jj! e cwd "--ignore-working-copy" "root") :out str/trim not-empty canon))]
      (vec (for [repo repos
-                :let [r (jj! e repo "--ignore-working-copy" "workspace" "list" "-T" ws-template)]
+                :let [makers (delay (makers e repo))
+                      r (jj! e repo "--ignore-working-copy" "workspace" "list" "-T" ws-template)]
                 :when (zero? (:exit r))
                 line (str/split-lines (:out r))
                 :when (not (str/blank? line))
                 :let [[name path change empty secs desc] (str/split line #"\t" 6)]
                 :when (not (or (= "default" name) (= (canon path) repo)))
                  :let [modified (java.time.Instant/ofEpochSecond (parse-long secs))
-                       [why worker] (keep-why {:name name :path path :modified modified} repo here live e now)]]
+                       [why worker] (keep-why {:name name :path path :modified modified} repo here live e now makers cwds)]]
             (array-map :name name :worker worker :keep why :exists (fs/directory? path)
                        :empty (= "true" empty) :change change :desc (or desc "")
                        :modified modified :path path :repo repo))))))
