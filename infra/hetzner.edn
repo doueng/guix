@@ -1,17 +1,10 @@
-;; Declarative Hetzner Cloud infrastructure for guix-builder.
-;; Reconciled by `desktop/bin/hetzner-infra` (plan/apply/check-sync/status).
-;; OS configuration and services stay in modules/engstrand/system/builder.scm (`guix deploy`).
-;; Never put secrets or API tokens here; read HCLOUD_TOKEN from ~/.config/guix-builder/hcloud-token.
 {:schema-version 1
  :managed-label ["managed-by" "guix-infra"]
 
- ;; Public SSH keys registered in Hetzner Cloud (for rescue/bootstrap).
  :ssh-keys
  [{:name "guix-builder"
    :public-key-file "modules/engstrand/builder/deploy.pub"}]
 
- ;; Cloud firewalls enforced at the Hetzner hypervisor before nftables.
- ;; `hetzner-infra check-sync` verifies public ports match modules/engstrand/builder/nftables.conf.
  :firewalls
  [{:name "guix-builder"
    :rules [{:direction "in"
@@ -21,13 +14,10 @@
             :description "Tailscale WireGuard"}]
    :apply-to-servers ["guix-builder"]}]
 
- ;; Servers created via `make builder ACTION=create` (guix deploy).
- ;; hetzner-infra reconciles their labels, delete_protection, and firewall/volume attachments.
  :servers
  [{:name "guix-builder"
    :server-type "cax21"
    :location "hel1"
    :protect? true}]
 
- ;; Optional persistent block volumes (empty by default: cold caches live on Cloudflare R2).
  :volumes []}

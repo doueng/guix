@@ -1,5 +1,3 @@
-"""C libraries compiled once by the resolved Zig toolchain and linked into Zig targets."""
-
 load("@bazel_skylib//lib:paths.bzl", "paths")
 load("@rules_cc//cc:action_names.bzl", "C_COMPILE_ACTION_NAME")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
@@ -95,7 +93,6 @@ zig_cc_library = rule(
 )
 
 def _zig_shared_compiler_rt_impl(ctx):
-    """Build Zig's compiler_rt once per target platform via Zig raw bitcode + hermetic-llvm Clang."""
     zig = ctx.toolchains["@rules_zig//zig:toolchain_type"].zigtoolchaininfo
     target = ctx.toolchains["@rules_zig//zig/target:toolchain_type"].zigtargetinfo
     cc_toolchain = find_cc_toolchain(ctx)

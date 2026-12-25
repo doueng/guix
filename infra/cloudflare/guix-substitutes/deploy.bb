@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Deploys src/index.mjs with its R2 binding, passing its arguments on to
-;; `cf deploy` (such as --dry-run).
-;;
 ;; `cf deploy` alone hands the build to wrangler or Vite from node_modules. The
 ;; Worker is one ES module with nothing to bundle, so this writes the Build Output
 ;; Specification tree a build would produce and deploys that with --prebuilt.

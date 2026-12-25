@@ -1,3 +1,1 @@
-# Never auto-detect a host gcc toolchain; all C/C++ and Zig LLVM codegen uses
-# the hermetic @llvm//toolchain:all (static linux-arm64-musl LLVM 22.1.8).
 common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1

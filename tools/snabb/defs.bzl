@@ -1,5 +1,3 @@
-"""Bazel rules for Snabb (Clojure/Babashka libraries, cached tests, and 64K-aligned core-image binaries)."""
-
 SnabbInfo = provider(
     doc = "Transitive Clojure/Snabb source files and classpath directories.",
     fields = {
@@ -136,7 +134,6 @@ snabb_test = rule(
 )
 
 def _snabb_image_binary_impl(ctx):
-    """Appends a 64 KiB-aligned pre-booted snabb core image to a raw executable (snabb, tern, skal, segel)."""
     raw = ctx.executable.raw_binary
     img = ctx.actions.declare_file(ctx.label.name + ".img")
     out = ctx.actions.declare_file(ctx.label.name)

@@ -1,14 +1,3 @@
-//! bc_split: Zero-decode parallel LLVM 22 bitcode module splitter in pure Zig.
-//!
-//! Reads a monolithic LLVM bitcode file (such as Zig 0.17.1 `-fllvm -fno-libllvm`
-//! output) and splits it into N valid, independent bitcode shards in parallel.
-//!
-//! Because LLVM bitcode subblocks are 32-bit word-aligned, TYPE_BLOCK,
-//! PARAMATTR_*, CONSTANTS_BLOCK, BLOCKINFO, and every FUNCTION_BLOCK payload are
-//! copied verbatim via word-aligned memcpy without decoding instructions.
-//!
-//! Usage:
-//!   bc_split [--stats] <input.bc> <shard_0.bc> [shard_1.bc ...]
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Blake3 = std.crypto.hash.Blake3;
@@ -43,6 +32,15 @@ const BuiltinAbbrev = struct {
     const ENTER_SUBBLOCK: u32 = 1;
     const DEFINE_ABBREV: u32 = 2;
     const UNABBREV_RECORD: u32 = 3;
+    const FIRST_APPLICATION: u32 = 4;
+};
+
+const AbbrevEncoding = struct {
+    const FIXED: u64 = 1;
+    const VBR: u64 = 2;
+    const ARRAY: u64 = 3;
+    const CHAR6: u64 = 4;
+    const BLOB: u64 = 5;
 };
 
 const ModuleCode = struct {
@@ -50,6 +48,43 @@ const ModuleCode = struct {
     const GLOBALVAR: u32 = 7;
     const FUNCTION: u32 = 8;
     const ALIAS: u32 = 14;
+};
+
+const GlobalVarOp = struct {
+    const STRTAB_OFFSET: usize = 0;
+    const STRTAB_SIZE: usize = 1;
+    const TYPE: usize = 2;
+    const ISCONST_FLAGS: usize = 3;
+    const INIT_ID: usize = 4;
+    const LINKAGE: usize = 5;
+    const VISIBILITY: usize = 8;
+    const COMDAT: usize = 13;
+    const PREEMPTION: usize = 15;
+};
+
+const FunctionOp = struct {
+    const STRTAB_OFFSET: usize = 0;
+    const STRTAB_SIZE: usize = 1;
+    const TYPE: usize = 2;
+    const IS_PROTO: usize = 4;
+    const LINKAGE: usize = 5;
+    const VISIBILITY: usize = 9;
+    const COMDAT: usize = 14;
+    const PREEMPTION: usize = 17;
+};
+
+const AliasOp = struct {
+    const STRTAB_OFFSET: usize = 0;
+    const STRTAB_SIZE: usize = 1;
+    const TYPE: usize = 2;
+    const ADDR_SPACE: usize = 3;
+    const ALIASEE: usize = 4;
+    const LINKAGE: usize = 5;
+    const VISIBILITY: usize = 6;
+    const DLL_STORAGE: usize = 7;
+    const THREAD_LOCAL: usize = 8;
+    const UNNAMED_ADDR: usize = 9;
+    const PREEMPTION: usize = 10;
 };
 
 const MetadataCode = struct {
@@ -71,10 +106,6 @@ const Visibility = struct {
 const Preemption = struct {
     const DSO_LOCAL: u64 = 1;
 };
-
-// ---------------------------------------------------------------------------
-// Low-level LLVM Bitstream Reader
-// ---------------------------------------------------------------------------
 
 const AbbrevOp = union(enum) {
     literal: u64,
@@ -170,9 +201,9 @@ const BitReader = struct {
             } else {
                 const enc = try self.readBits(3);
                 switch (enc) {
-                    1 => try ops.append(allocator, .{ .fixed = @intCast(try self.readVbr(5)) }),
-                    2 => try ops.append(allocator, .{ .vbr = @intCast(try self.readVbr(5)) }),
-                    3 => {
+                    AbbrevEncoding.FIXED => try ops.append(allocator, .{ .fixed = @intCast(try self.readVbr(5)) }),
+                    AbbrevEncoding.VBR => try ops.append(allocator, .{ .vbr = @intCast(try self.readVbr(5)) }),
+                    AbbrevEncoding.ARRAY => {
                         // Array consumes the next operand as its element encoding.
                         i += 1;
                         if (i >= num_ops) return error.InvalidAbbrev;
@@ -180,14 +211,14 @@ const BitReader = struct {
                         if (elem_lit != 0) return error.InvalidAbbrev;
                         const elem_enc = try self.readBits(3);
                         switch (elem_enc) {
-                            1 => try ops.append(allocator, .{ .array_fixed = @intCast(try self.readVbr(5)) }),
-                            2 => try ops.append(allocator, .{ .array_vbr = @intCast(try self.readVbr(5)) }),
-                            4 => try ops.append(allocator, .array_char6),
+                            AbbrevEncoding.FIXED => try ops.append(allocator, .{ .array_fixed = @intCast(try self.readVbr(5)) }),
+                            AbbrevEncoding.VBR => try ops.append(allocator, .{ .array_vbr = @intCast(try self.readVbr(5)) }),
+                            AbbrevEncoding.CHAR6 => try ops.append(allocator, .array_char6),
                             else => return error.InvalidAbbrev,
                         }
                     },
-                    4 => try ops.append(allocator, .char6),
-                    5 => try ops.append(allocator, .blob),
+                    AbbrevEncoding.CHAR6 => try ops.append(allocator, .char6),
+                    AbbrevEncoding.BLOB => try ops.append(allocator, .blob),
                     else => return error.InvalidAbbrev,
                 }
             }
@@ -257,10 +288,6 @@ const BitReader = struct {
     }
 };
 
-// ---------------------------------------------------------------------------
-// Low-level LLVM Bitstream Writer (supports word-aligned raw subblock memcpy)
-// ---------------------------------------------------------------------------
-
 const BitWriter = struct {
     allocator: Allocator,
     words: std.ArrayListUnmanaged(u32) = .empty,
@@ -318,7 +345,6 @@ const BitWriter = struct {
         }
     }
 
-    /// Write a raw pre-encoded subblock payload via direct word-aligned memcpy.
     fn writeRawSubblock(self: *BitWriter, parent_abbrev_len: u6, subblock_id: u32, new_abbrev_len: u6, payload: []const u8) !void {
         std.debug.assert((payload.len & 3) == 0);
         try self.writeBits(BuiltinAbbrev.ENTER_SUBBLOCK, parent_abbrev_len);
@@ -339,7 +365,7 @@ const BitWriter = struct {
         try self.writeVbr(new_abbrev_len, 4);
         try self.alignTo32();
         const len_word_idx = self.words.items.len;
-        try self.words.append(self.allocator, 0); // placeholder for word_len
+        try self.words.append(self.allocator, 0);
         return len_word_idx;
     }
 
@@ -376,32 +402,24 @@ const BitWriter = struct {
         }
     }
 
-    /// Define a single blob abbrev for [lit(code), vbr(6) x num_vbr_ops, blob].
     fn defineBlobAbbrev(self: *BitWriter, abbrev_len: u6, code: u32, num_vbr_ops: usize) !void {
         try self.writeBits(BuiltinAbbrev.DEFINE_ABBREV, abbrev_len);
         try self.writeVbr(2 + num_vbr_ops, 5);
-        // op 0: literal(code)
         try self.writeBits(1, 1);
         try self.writeVbr(code, 8);
-        // ops 1..num_vbr_ops: vbr(6)
         for (0..num_vbr_ops) |_| {
             try self.writeBits(0, 1);
-            try self.writeBits(2, 3); // VBR encoding
+            try self.writeBits(AbbrevEncoding.VBR, 3);
             try self.writeVbr(6, 5);
         }
-        // last op: blob
         try self.writeBits(0, 1);
-        try self.writeBits(5, 3); // Blob encoding
+        try self.writeBits(AbbrevEncoding.BLOB, 3);
     }
 
     fn asBytes(self: *const BitWriter) []const u8 {
         return std.mem.sliceAsBytes(self.words.items);
     }
 };
-
-// ---------------------------------------------------------------------------
-// Parsed Module Representation
-// ---------------------------------------------------------------------------
 
 const RawSubblock = struct {
     id: u32,
@@ -427,14 +445,13 @@ const GlobalEntry = struct {
     is_appending: bool = false,
     renamed_off: ?u64 = null,
     renamed_len: ?u64 = null,
-    /// For non-owning shard externalization of an ALIAS: true if aliasee is a function.
     alias_is_func: bool = false,
     alias_addr_space: u64 = 0,
 };
 
 const ModuleItem = union(enum) {
     other_record: BitReader.DecodedRecord,
-    global_entry: usize, // index into ParsedModule.globals
+    global_entry: usize,
     raw_subblock: RawSubblock,
     constants_block: RawSubblock,
     metadata_block: void,
@@ -450,13 +467,11 @@ const ParsedModule = struct {
     func_blocks: std.ArrayListUnmanaged(RawSubblock) = .empty,
     constants_records: std.ArrayListUnmanaged(BitReader.DecodedRecord) = .empty,
     has_blockaddress: bool = false,
-    /// Constant value_id -> owning function value_id if it transitively references a BLOCKADDRESS.
     const_blockaddr_fn: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     metadata_items: std.ArrayListUnmanaged(MetadataItem) = .empty,
     has_metadata_block: bool = false,
     strtab: []const u8 = &.{},
     extra_strtab: std.ArrayListUnmanaged(u8) = .empty,
-    /// For appending globals renamed in non-owning shards: value_id -> (off, len)
     appending_dummy_names: std.AutoHashMapUnmanaged(u32, struct { off: u64, len: u64 }) = .empty,
 
     fn getName(self: *const ParsedModule, entry: *const GlobalEntry) []const u8 {
@@ -522,7 +537,7 @@ fn parseConstantsBlock(
             },
             BuiltinAbbrev.UNABBREV_RECORD => try sub.readUnabbrevRecord(allocator),
             else => blk: {
-                const idx = id - 4;
+                const idx = id - BuiltinAbbrev.FIRST_APPLICATION;
                 if (idx >= abbrevs.items.len) return error.InvalidAbbrevId;
                 break :blk try sub.readAbbrevRecord(allocator, abbrevs.items[idx]);
             },
@@ -537,7 +552,6 @@ fn parseConstantsBlock(
             parsed.has_blockaddress = true;
             try parsed.const_blockaddr_fn.put(allocator, vid, @intCast(rec.ops[1]));
         } else if (parsed.has_blockaddress) {
-            // Propagate blockaddress function dependency through constant aggregates/casts/geps.
             var found_fn: ?u32 = null;
             switch (rec.code) {
                 ConstantsCode.AGGREGATE => {
@@ -603,7 +617,7 @@ fn parseMetadataBlock(payload: []const u8, abbrev_len: u6, allocator: Allocator,
                 try out.append(allocator, .{ .record = try sub.readUnabbrevRecord(allocator) });
             },
             else => {
-                const idx = id - 4;
+                const idx = id - BuiltinAbbrev.FIRST_APPLICATION;
                 if (idx >= abbrevs.items.len) return error.InvalidAbbrevId;
                 try out.append(allocator, .{ .record = try sub.readAbbrevRecord(allocator, abbrevs.items[idx]) });
             },
@@ -628,7 +642,7 @@ fn parseStrtabBlock(payload: []const u8, abbrev_len: u6, allocator: Allocator) !
                 }
             },
             else => {
-                const idx = id - 4;
+                const idx = id - BuiltinAbbrev.FIRST_APPLICATION;
                 if (idx >= abbrevs.items.len) return error.InvalidAbbrevId;
                 const rec = try sub.readAbbrevRecord(allocator, abbrevs.items[idx]);
                 if (rec.code == 1) {
@@ -764,7 +778,7 @@ fn parseModuleBlock(
                 try handleModuleRecord(allocator, parsed, rec, &next_value_id, &next_func_def_idx);
             },
             else => {
-                const idx = id - 4;
+                const idx = id - BuiltinAbbrev.FIRST_APPLICATION;
                 if (idx >= abbrevs.items.len) return error.InvalidAbbrevId;
                 const rec = try r.readAbbrevRecord(allocator, abbrevs.items[idx]);
                 try handleModuleRecord(allocator, parsed, rec, &next_value_id, &next_func_def_idx);
@@ -787,8 +801,8 @@ fn handleModuleRecord(
     switch (rec.code) {
         ModuleCode.GLOBALVAR => {
             if (rec.ops.len < 6) return error.InvalidGlobalVarRecord;
-            const is_def = rec.ops[4] != 0;
-            const is_appending = rec.ops[5] == Linkage.APPEND;
+            const is_def = rec.ops[GlobalVarOp.INIT_ID] != 0;
+            const is_appending = rec.ops[GlobalVarOp.LINKAGE] == Linkage.APPEND;
             const entry_idx = parsed.globals.items.len;
             try parsed.globals.append(allocator, .{
                 .value_id = next_value_id.*,
@@ -802,7 +816,7 @@ fn handleModuleRecord(
         },
         ModuleCode.FUNCTION => {
             if (rec.ops.len < 6) return error.InvalidFunctionRecord;
-            const is_def = rec.ops[4] == 0;
+            const is_def = rec.ops[FunctionOp.IS_PROTO] == 0;
             const fb_idx: ?usize = if (is_def) blk: {
                 const i = next_func_def_idx.*;
                 next_func_def_idx.* += 1;
@@ -827,7 +841,7 @@ fn handleModuleRecord(
                 .kind = .alias,
                 .ops = rec.ops,
                 .is_defined = true,
-                .alias_addr_space = rec.ops[3],
+                .alias_addr_space = rec.ops[AliasOp.ADDR_SPACE],
             });
             next_value_id.* += 1;
             try parsed.module_items.append(allocator, .{ .global_entry = entry_idx });
@@ -837,10 +851,6 @@ fn handleModuleRecord(
         },
     }
 }
-
-// ---------------------------------------------------------------------------
-// Deterministic Namespace + Weight-Balanced Shard Assignment
-// ---------------------------------------------------------------------------
 
 fn hashName(name: []const u8) u64 {
     var digest: [32]u8 = undefined;
@@ -853,7 +863,6 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
     const shard_weights = try allocator.alloc(usize, num_shards);
     @memset(shard_weights, 0);
 
-    // 1. Check for duplicate or empty names among symbols we will promote.
     var name_counts: std.StringHashMapUnmanaged(u32) = .empty;
     for (parsed.globals.items) |*g| {
         const name = parsed.getName(g);
@@ -864,7 +873,6 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
         }
     }
 
-    // 2. Collect defined functions to balance the heaviest functions across shards.
     const HeavyFn = struct {
         entry_idx: usize,
         size: usize,
@@ -878,7 +886,6 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
         }
     }
 
-    // Sort deterministically by (size DESC, name ASC).
     std.mem.sort(HeavyFn, defs.items, {}, struct {
         fn lessThan(_: void, a: HeavyFn, b: HeavyFn) bool {
             if (a.size != b.size) return a.size > b.size;
@@ -886,8 +893,6 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
         }
     }.lessThan);
 
-    // Greedily balance the top 4*N largest functions (eliminates stragglers like vm.eval),
-    // and Blake3-hash the remaining functions for stable locality.
     const heavy_limit = @min(defs.items.len, num_shards * 4);
     for (defs.items[0..heavy_limit]) |hf| {
         var best_shard: usize = 0;
@@ -907,9 +912,8 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
         shard_weights[s] += hf.size;
     }
 
-    // 3. Assign variables + promote internal/private symbols + handle appending globals.
     for (parsed.globals.items) |*g| {
-        const linkage = g.ops[5];
+        const linkage = g.ops[GlobalVarOp.LINKAGE];
         if (g.kind == .variable) {
             if (g.is_appending) {
                 g.owner = 0;
@@ -922,14 +926,12 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
             }
         }
 
-        // Comdat pinning (comdat index is ops[13] for GLOBALVAR, ops[14] for FUNCTION).
-        if (g.kind == .variable and g.ops.len > 13 and g.ops[13] != 0) {
-            g.owner = @intCast(g.ops[13] % num_shards);
-        } else if (g.kind == .function and g.ops.len > 14 and g.ops[14] != 0) {
-            g.owner = @intCast(g.ops[14] % num_shards);
+        if (g.kind == .variable and g.ops.len > GlobalVarOp.COMDAT and g.ops[GlobalVarOp.COMDAT] != 0) {
+            g.owner = @intCast(g.ops[GlobalVarOp.COMDAT] % num_shards);
+        } else if (g.kind == .function and g.ops.len > FunctionOp.COMDAT and g.ops[FunctionOp.COMDAT] != 0) {
+            g.owner = @intCast(g.ops[FunctionOp.COMDAT] % num_shards);
         }
 
-        // Promote internal/private definitions so cross-shard references link cleanly.
         if (g.is_defined and !g.is_appending and (linkage == Linkage.INTERNAL or linkage == Linkage.PRIVATE)) {
             g.promoted = true;
             const name = parsed.getName(g);
@@ -943,12 +945,10 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
         }
     }
 
-    // 4. Pin any GLOBALVAR whose initializer references BLOCKADDRESS(@fn, ...) to @fn's shard,
-    // and pin every ALIAS to its aliasee's shard.
     if (parsed.has_blockaddress) {
         for (parsed.globals.items) |*g| {
             if (g.kind == .variable and g.is_defined and !g.is_appending) {
-                const init_vid: u32 = @intCast(g.ops[4] - 1);
+                const init_vid: u32 = @intCast(g.ops[GlobalVarOp.INIT_ID] - 1);
                 if (parsed.const_blockaddr_fn.get(init_vid)) |fn_vid| {
                     if (fn_vid < parsed.globals.items.len) {
                         g.owner = parsed.globals.items[fn_vid].owner;
@@ -959,7 +959,7 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
     }
     for (parsed.globals.items) |*g| {
         if (g.kind == .alias) {
-            const aliasee_id: usize = @intCast(g.ops[4]);
+            const aliasee_id: usize = @intCast(g.ops[AliasOp.ALIASEE]);
             if (aliasee_id < parsed.globals.items.len) {
                 const target = &parsed.globals.items[aliasee_id];
                 g.owner = target.owner;
@@ -973,24 +973,17 @@ fn assignShards(parsed: *ParsedModule, num_shards: usize) ![]usize {
     return shard_weights;
 }
 
-// ---------------------------------------------------------------------------
-// Single Shard Bitcode Emitter
-// ---------------------------------------------------------------------------
-
 fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator) ![]u8 {
     var w = BitWriter{ .allocator = allocator };
     errdefer w.deinit();
 
-    // Magic
     try w.words.append(allocator, MAGIC);
     const top_al: u6 = 2;
 
-    // Top-level blocks before MODULE_BLOCK (e.g. IDENTIFICATION_BLOCK)
     for (parsed.top_before_module.items) |sb| {
         try w.writeRawSubblock(top_al, sb.id, sb.abbrev_len, sb.payload);
     }
 
-    // MODULE_BLOCK
     const mod_al: u6 = 4;
     const mod_len_idx = try w.enterSubblock(top_al, BlockId.MODULE, mod_al);
 
@@ -999,7 +992,6 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
     for (parsed.module_items.items) |item| {
         switch (item) {
             .other_record => |rec| {
-                // Module-level inline asm (comptime asm) defines symbols; emit only in shard 0.
                 if (rec.code == ModuleCode.ASM and shard_idx != 0) continue;
                 try w.writeUnabbrevRecord(mod_al, rec.code, rec.ops);
             },
@@ -1016,7 +1008,6 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
                         if (rec.code == ConstantsCode.BLOCKADDRESS and rec.ops.len >= 2) {
                             const fn_vid: usize = @intCast(rec.ops[1]);
                             if (fn_vid < parsed.globals.items.len and parsed.globals.items[fn_vid].owner != shard_idx) {
-                                // Replace cross-shard blockaddress with null ptr (preserving Constant Value ID).
                                 try w.writeUnabbrevRecord(cb_al, ConstantsCode.NULL, &.{});
                                 continue;
                             }
@@ -1034,29 +1025,27 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
                         const n = g.ops.len;
                         @memcpy(scratch_ops[0..n], g.ops);
                         if (g.is_appending and !is_owner) {
-                            // External dummy declaration in non-owning shards preserves Value IDs.
                             const dummy = parsed.appending_dummy_names.get(g.value_id).?;
-                            scratch_ops[0] = dummy.off;
-                            scratch_ops[1] = dummy.len;
-                            scratch_ops[4] = 0; // initid = 0 (declaration)
-                            scratch_ops[5] = Linkage.EXTERNAL;
-                            if (n > 8) scratch_ops[8] = Visibility.HIDDEN;
-                            if (n > 15) scratch_ops[15] = Preemption.DSO_LOCAL;
+                            scratch_ops[GlobalVarOp.STRTAB_OFFSET] = dummy.off;
+                            scratch_ops[GlobalVarOp.STRTAB_SIZE] = dummy.len;
+                            scratch_ops[GlobalVarOp.INIT_ID] = 0;
+                            scratch_ops[GlobalVarOp.LINKAGE] = Linkage.EXTERNAL;
+                            if (n > GlobalVarOp.VISIBILITY) scratch_ops[GlobalVarOp.VISIBILITY] = Visibility.HIDDEN;
+                            if (n > GlobalVarOp.PREEMPTION) scratch_ops[GlobalVarOp.PREEMPTION] = Preemption.DSO_LOCAL;
                         } else {
                             if (g.renamed_off) |ro| {
-                                scratch_ops[0] = ro;
-                                scratch_ops[1] = g.renamed_len.?;
+                                scratch_ops[GlobalVarOp.STRTAB_OFFSET] = ro;
+                                scratch_ops[GlobalVarOp.STRTAB_SIZE] = g.renamed_len.?;
                             }
                             if (g.promoted) {
-                                scratch_ops[5] = Linkage.EXTERNAL;
-                                if (n > 8) scratch_ops[8] = Visibility.HIDDEN;
-                                if (n > 15) scratch_ops[15] = Preemption.DSO_LOCAL;
+                                scratch_ops[GlobalVarOp.LINKAGE] = Linkage.EXTERNAL;
+                                if (n > GlobalVarOp.VISIBILITY) scratch_ops[GlobalVarOp.VISIBILITY] = Visibility.HIDDEN;
+                                if (n > GlobalVarOp.PREEMPTION) scratch_ops[GlobalVarOp.PREEMPTION] = Preemption.DSO_LOCAL;
                             }
                             if (g.is_defined and !is_owner) {
-                                scratch_ops[4] = 0; // initid = 0 -> external declaration
-                                if (scratch_ops[5] != Linkage.EXTERNAL) {
-                                    // weak/linkonce/common definitions become external declarations elsewhere
-                                    scratch_ops[5] = Linkage.EXTERNAL;
+                                scratch_ops[GlobalVarOp.INIT_ID] = 0;
+                                if (scratch_ops[GlobalVarOp.LINKAGE] != Linkage.EXTERNAL) {
+                                    scratch_ops[GlobalVarOp.LINKAGE] = Linkage.EXTERNAL;
                                 }
                             }
                         }
@@ -1066,17 +1055,17 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
                         const n = g.ops.len;
                         @memcpy(scratch_ops[0..n], g.ops);
                         if (g.renamed_off) |ro| {
-                            scratch_ops[0] = ro;
-                            scratch_ops[1] = g.renamed_len.?;
+                            scratch_ops[FunctionOp.STRTAB_OFFSET] = ro;
+                            scratch_ops[FunctionOp.STRTAB_SIZE] = g.renamed_len.?;
                         }
                         if (g.promoted) {
-                            scratch_ops[5] = Linkage.EXTERNAL;
-                            if (n > 9) scratch_ops[9] = Visibility.HIDDEN;
-                            if (n > 17) scratch_ops[17] = Preemption.DSO_LOCAL;
+                            scratch_ops[FunctionOp.LINKAGE] = Linkage.EXTERNAL;
+                            if (n > FunctionOp.VISIBILITY) scratch_ops[FunctionOp.VISIBILITY] = Visibility.HIDDEN;
+                            if (n > FunctionOp.PREEMPTION) scratch_ops[FunctionOp.PREEMPTION] = Preemption.DSO_LOCAL;
                         }
                         if (g.is_defined and !is_owner) {
-                            scratch_ops[4] = 1; // is_proto = 1 -> declaration
-                            scratch_ops[5] = Linkage.EXTERNAL;
+                            scratch_ops[FunctionOp.IS_PROTO] = 1;
+                            scratch_ops[FunctionOp.LINKAGE] = Linkage.EXTERNAL;
                         }
                         try w.writeUnabbrevRecord(mod_al, ModuleCode.FUNCTION, scratch_ops[0..n]);
                     },
@@ -1085,34 +1074,32 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
                             const n = g.ops.len;
                             @memcpy(scratch_ops[0..n], g.ops);
                             if (g.renamed_off) |ro| {
-                                scratch_ops[0] = ro;
-                                scratch_ops[1] = g.renamed_len.?;
+                                scratch_ops[AliasOp.STRTAB_OFFSET] = ro;
+                                scratch_ops[AliasOp.STRTAB_SIZE] = g.renamed_len.?;
                             }
                             if (g.promoted) {
-                                scratch_ops[5] = Linkage.EXTERNAL;
-                                if (n > 6) scratch_ops[6] = Visibility.HIDDEN;
-                                if (n > 10) scratch_ops[10] = Preemption.DSO_LOCAL;
+                                scratch_ops[AliasOp.LINKAGE] = Linkage.EXTERNAL;
+                                if (n > AliasOp.VISIBILITY) scratch_ops[AliasOp.VISIBILITY] = Visibility.HIDDEN;
+                                if (n > AliasOp.PREEMPTION) scratch_ops[AliasOp.PREEMPTION] = Preemption.DSO_LOCAL;
                             }
                             try w.writeUnabbrevRecord(mod_al, ModuleCode.ALIAS, scratch_ops[0..n]);
                         } else if (g.alias_is_func) {
-                            // Emit external FUNCTION declaration preserving Value ID.
-                            const name_off = g.renamed_off orelse g.ops[0];
-                            const name_len = g.renamed_len orelse g.ops[1];
-                            const vis: u64 = if (g.promoted) Visibility.HIDDEN else g.ops[6];
+                            const name_off = g.renamed_off orelse g.ops[AliasOp.STRTAB_OFFSET];
+                            const name_len = g.renamed_len orelse g.ops[AliasOp.STRTAB_SIZE];
+                            const vis: u64 = if (g.promoted) Visibility.HIDDEN else g.ops[AliasOp.VISIBILITY];
                             const fn_ops = [_]u64{
-                                name_off, name_len, g.ops[2], 0, 1, Linkage.EXTERNAL,
-                                0, 0, 0, vis, 0, g.ops[9], 0, g.ops[7], 0, 0, 0, Preemption.DSO_LOCAL, g.alias_addr_space,
+                                name_off, name_len, g.ops[AliasOp.TYPE], 0, 1, Linkage.EXTERNAL,
+                                0, 0, 0, vis, 0, g.ops[AliasOp.UNNAMED_ADDR], 0, g.ops[AliasOp.DLL_STORAGE], 0, 0, 0, Preemption.DSO_LOCAL, g.alias_addr_space,
                             };
                             try w.writeUnabbrevRecord(mod_al, ModuleCode.FUNCTION, &fn_ops);
                         } else {
-                            // Emit external GLOBALVAR declaration preserving Value ID.
-                            const name_off = g.renamed_off orelse g.ops[0];
-                            const name_len = g.renamed_len orelse g.ops[1];
-                            const vis: u64 = if (g.promoted) Visibility.HIDDEN else g.ops[6];
+                            const name_off = g.renamed_off orelse g.ops[AliasOp.STRTAB_OFFSET];
+                            const name_len = g.renamed_len orelse g.ops[AliasOp.STRTAB_SIZE];
+                            const vis: u64 = if (g.promoted) Visibility.HIDDEN else g.ops[AliasOp.VISIBILITY];
                             const isconst_flags: u64 = 0b10 | (g.alias_addr_space << 2);
                             const var_ops = [_]u64{
-                                name_off, name_len, g.ops[2], isconst_flags, 0, Linkage.EXTERNAL,
-                                0, 0, vis, g.ops[8], g.ops[9], 0, g.ops[7], 0, 0, Preemption.DSO_LOCAL,
+                                name_off, name_len, g.ops[AliasOp.TYPE], isconst_flags, 0, Linkage.EXTERNAL,
+                                0, 0, vis, g.ops[AliasOp.THREAD_LOCAL], g.ops[AliasOp.UNNAMED_ADDR], 0, g.ops[AliasOp.DLL_STORAGE], 0, 0, Preemption.DSO_LOCAL,
                             };
                             try w.writeUnabbrevRecord(mod_al, ModuleCode.GLOBALVAR, &var_ops);
                         }
@@ -1122,7 +1109,6 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
             .metadata_block => {
                 const md_al: u6 = 4;
                 const md_len_idx = try w.enterSubblock(mod_al, BlockId.METADATA, md_al);
-                // Abbrev ID 4: METADATA_STRINGS = [lit(35), vbr(6), vbr(6), blob]
                 try w.defineBlobAbbrev(md_al, MetadataCode.STRINGS, 2);
 
                 for (parsed.metadata_items.items) |md_item| {
@@ -1140,7 +1126,7 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
                                 }
                             }
                             if (rec.code == MetadataCode.STRINGS and rec.blob != null and rec.ops.len == 2) {
-                                try w.writeBits(4, md_al);
+                                try w.writeBits(BuiltinAbbrev.FIRST_APPLICATION, md_al);
                                 try w.writeVbr(rec.ops[0], 6);
                                 try w.writeVbr(rec.ops[1], 6);
                                 try w.writeBlob(rec.blob.?);
@@ -1153,7 +1139,6 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
                 try w.endSubblock(md_al, md_len_idx);
             },
             .func_blocks_anchor => {
-                // Copy ONLY this shard's FUNCTION_BLOCKs via direct word-aligned memcpy!
                 for (parsed.globals.items) |*g| {
                     if (g.kind == .function and g.is_defined and g.owner == shard_idx) {
                         const fb = parsed.func_blocks.items[g.func_block_idx.?];
@@ -1166,17 +1151,15 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
 
     try w.endSubblock(mod_al, mod_len_idx);
 
-    // Top-level blocks after MODULE_BLOCK
     for (parsed.top_after_module.items) |sb| {
         try w.writeRawSubblock(top_al, sb.id, sb.abbrev_len, sb.payload);
     }
 
-    // STRTAB_BLOCK (original strtab + any extra unique names)
     {
         const st_al: u6 = 4;
         const st_len_idx = try w.enterSubblock(top_al, BlockId.STRTAB, st_al);
         try w.defineBlobAbbrev(st_al, 1, 0);
-        try w.writeBits(4, st_al);
+        try w.writeBits(BuiltinAbbrev.FIRST_APPLICATION, st_al);
         if (parsed.extra_strtab.items.len == 0) {
             try w.writeBlob(parsed.strtab);
         } else {
@@ -1193,10 +1176,6 @@ fn emitShard(parsed: *const ParsedModule, shard_idx: usize, allocator: Allocator
     w.deinit();
     return out_bytes;
 }
-
-// ---------------------------------------------------------------------------
-// Parallel Worker Driver & CLI Entrypoint
-// ---------------------------------------------------------------------------
 
 const WorkerCtx = struct {
     io: std.Io,
@@ -1251,7 +1230,6 @@ pub fn main(init: std.process.Init) !void {
 
     const input_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, in_path, arena, .unlimited);
 
-    // Fast path: 1 shard -> direct copy
     if (num_shards == 1) {
         try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = out_paths[0], .data = input_bytes });
         return;
@@ -1295,10 +1273,6 @@ pub fn main(init: std.process.Init) !void {
         );
     }
 }
-
-// ---------------------------------------------------------------------------
-// Codec & Partition Invariant Tests (pure bitstream roundtrip + determinism)
-// ---------------------------------------------------------------------------
 
 test "BitWriter/BitReader VBR and word-aligned raw subblock roundtrip" {
     const gpa = std.testing.allocator;

@@ -1,9 +1,4 @@
-"""Bazel rules to build a stripped libLLVM-free Zig 0.17.1 compiler and minimal SDK."""
-
 def _nollvm_split_build_transition_impl(_settings, _attr):
-    # Compile zig_nollvm itself using the bootstrap Zig frontend + our 16-shard
-    # bc_split + hermetic-llvm distributed ThinLTO parallel backend (parallel
-    # compilation across all cores + full cross-shard inlining at -O3).
     thin_lto_features = [
         "thin_lto",
         "-thin_lto_all_linkstatic_use_shared_nonlto_backends",

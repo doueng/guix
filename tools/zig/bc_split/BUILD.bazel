@@ -8,7 +8,6 @@ zig_binary(
     main = "main.zig",
 )
 
-# Always build bc_split ReleaseFast with splitting disabled to avoid a self-cycle.
 unsplit_zig_tool(
     name = "bc_split",
     actual = ":bc_split_raw",

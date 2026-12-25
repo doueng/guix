@@ -1,5 +1,3 @@
-"""Bazel rules for Wayland protocol C headers and sources, and for C clients built on them."""
-
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 
 def _wayland_protocol_impl(ctx):
@@ -68,7 +66,6 @@ def wayland_client_binary(name, srcs, protocols = [], xkbcommon = False, linkopt
         name = name,
         srcs = srcs + protocols + ["@guix_tools//:wayland_client"] + (["@guix_tools//:xkbcommon"] if xkbcommon else []),
         outs = [name + ".bin/" + name],
-        # A protocol target is a header and a source.
         cmd = " ".join(
             ["for f in"] + ["$(locations %s)" % s for s in srcs + protocols] +
             ["; do case $$f in *.c) c=\"$${c:-} $$f\" ;; esac; done;"] +

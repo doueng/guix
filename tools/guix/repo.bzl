@@ -1,10 +1,7 @@
-"""Repository rule binding immutable /gnu/store tools from guix-tools.lock.json."""
-
 def _guix_tools_repo_impl(rctx):
     lock_path = rctx.path(rctx.attr.lock)
     data = json.decode(rctx.read(lock_path))
 
-    # Symlink individual binaries
     bins = [
         ("snabb", "bin/snabb"),
         ("quint", "bin/quint"),
@@ -20,7 +17,6 @@ def _guix_tools_repo_impl(rctx):
         if path:
             rctx.symlink(path, dst)
 
-    # Symlink directories (protocol XML trees, native library prefixes)
     dirs = [
         ("wayland_protocols", "wayland-protocols"),
         ("wlr_protocols", "wlr-protocols"),
@@ -33,7 +29,6 @@ def _guix_tools_repo_impl(rctx):
         if path:
             rctx.symlink(path, dst)
 
-    # Export exact immutable /gnu/store paths as Starlark constants (never workspace-local paths).
     paths_bzl = "GUIX_PATHS = " + json.encode(data) + "\n"
     rctx.file("paths.bzl", paths_bzl)
 

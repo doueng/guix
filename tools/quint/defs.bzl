@@ -1,5 +1,3 @@
-"""Bazel rules for Quint formal specs (typecheck, quint test, quint run, ITF trace generation)."""
-
 QuintInfo = provider(
     doc = "Transitive .qnt spec files.",
     fields = {

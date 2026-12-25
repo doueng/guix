@@ -35,8 +35,6 @@ zig_library(
     main = ":build_options_zig",
 )
 
-# Pure-Zig 0.17.1 compiler with have_llvm = false (zero libLLVM, zero libclang, zero lld).
-# Built via our own bc_split + hermetic-llvm 16-shard parallel pipeline!
 zig_binary(
     name = "zig_nollvm_raw",
     main = "src/main.zig",
@@ -54,8 +52,6 @@ zig_binary(
     deps = [":build_options"],
 )
 
-# Stripped lib/ tree: keeps std, compiler_rt, compiler, c, zig.h, and include (drops 171 MB multi-OS lib/libc and 13 MB libcxx
-# since hermetic-llvm supplies musl/glibc/libc++).
 filegroup(
     name = "stripped_lib_srcs",
     srcs = glob(

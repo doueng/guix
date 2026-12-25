@@ -144,9 +144,6 @@ status:
 refresh:
 	@$(OBS) run make-refresh -- $(STALE) refresh
 
-# One command for a new segel or Kaj build without logging out: segel reload when
-# only its Clojure changed, kaj reload (same daemon, shells and scrollback kept); what
-# cannot go live is listed with its restart.
 reload:
 	@$(OBS) run make-reload -- $(STALE) refresh segel kaj
 

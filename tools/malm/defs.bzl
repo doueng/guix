@@ -1,5 +1,3 @@
-"""Bazel rules for Malm (.malm -> Zig codegen, Z3 verification, Quint machine proofs)."""
-
 load("@rules_zig//zig:defs.bzl", "zig_library")
 
 MalmInfo = provider(
@@ -129,8 +127,6 @@ def _malm_check_test_impl(ctx):
     manifest = getattr(ctx.file, "expect_manifest", None)
     extra_args = list(ctx.attr.extra_args)
     if ctx.attr.subcmd == "verify" and not manifest:
-        # malm verify exits 0 on UNKNOWN and SKIPPED; with no record of which
-        # functions those are, a lost proof would pass.
         extra_args.append("--fail-on-unknown")
     extra_flags = " ".join(extra_args)
     files = [ctx.file.src]
@@ -142,8 +138,6 @@ exec "{malm}" {subcmd} "{src}" {inc_flags} {extra_flags}
     if manifest:
         files.append(manifest)
 
-        # --expect-manifest passes a function the manifest lacks and a proof that
-        # came to lean on an assumption: unrecorded, either could rot unseen.
         script = """#!/bin/sh
 set -eu
 got="$TEST_TMPDIR/manifest.edn"

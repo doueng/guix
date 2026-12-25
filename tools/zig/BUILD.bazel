@@ -3,12 +3,10 @@ load(":defs.bzl", "zig_shared_compiler_rt")
 
 package(default_visibility = ["//visibility:public"])
 
-# Compiled once per target platform and reused by every Zig target under --config=llvm-codegen / --config=split.
 zig_shared_compiler_rt(
     name = "shared_compiler_rt",
 )
 
-# `bazel run //tools/zig:zls` is a ZLS that takes its modules from Bazel; an editor uses it as its zls command.
 zls_completion(
     name = "zls",
     deps = [

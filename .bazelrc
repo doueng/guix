@@ -1,11 +1,4 @@
-# Guix Monorepo Bazel 9 configuration
-
-# Protect the 16 GiB M1 laptop from earlyoom while keeping warm builds snappy.
 startup --host_jvm_args=-Xmx1536m
-
-# G1 collects and uncommits heap only when something triggers it, so an idle
-# server would keep its peak heap. The periodic GC and low free ratios hand that
-# memory back to Linux, which is what makes a warm idle server affordable.
 startup --host_jvm_args=-XX:G1PeriodicGCInterval=30000
 startup --host_jvm_args=-XX:G1PeriodicGCSystemLoadThreshold=0
 startup --host_jvm_args=-XX:MinHeapFreeRatio=10
@@ -16,43 +9,28 @@ startup --host_jvm_args=-XX:ConcGCThreads=2
 startup --host_jvm_args=-XX:+UseCompactObjectHeaders
 startup --host_jvm_args=-XX:+UseStringDeduplication
 startup --host_jvm_args=-XX:-UsePerfData
-# Stop idle per-workspace Bazel JVMs after 3 minutes so concurrent Workers do
-# not accumulate 3+ GiB of idle heap and starve heavy Lane 2's 5 GiB floor.
 startup --max_idle_secs=180
 
-# Learn about changed files from inotify instead of scanning the tree each build.
 # common, not build: a query without the flag would switch the watcher off again.
 common --watchfs
 
-# Always show errors on test failure.
 test --test_output=errors
 
-# Target static aarch64-linux-musl by default (matches virke/snabb/kaj/tern/skal/roder/factd).
 build --platforms=//platforms:aarch64_linux_musl
 
-# Keep actions clean of ambient terminal / session env vars (replaces hermetic-env),
-# while exposing Guix System's standard POSIX profile (/run/current-system/profile/bin)
-# so Bazel's own test-setup.sh / generate-xml.sh and sh_binary find bash and coreutils.
 build --incompatible_strict_action_env
 build --shell_executable=/run/current-system/profile/bin/bash
 build --action_env=PATH=/run/current-system/profile/bin:/bin:/usr/bin
 test --test_env=PATH=/run/current-system/profile/bin:/bin:/usr/bin
 
-# Content-addressed local disk cache (shared across workspaces and branches).
-# Bazel collects it in the background once the server has been idle for 5 minutes.
 build --disk_cache=~/.cache/bazel-cas
 build --experimental_disk_cache_gc_max_size=10G
 build --experimental_disk_cache_gc_max_age=14d
 
-# Reused sandboxes keep their file list in memory instead of re-reading the disk.
 build --experimental_inmemory_sandbox_stashes=true
-# An action that needs the network must say so with the requires-network tag.
-# Only linux-sandbox enforces this; processwrapper-sandbox ignores it.
 build --sandbox_default_allow_network=false
-# Tests and `bazel run` still get their runfiles trees; plain builds skip them.
 build --nobuild_runfile_links
 
-# Shared REAPI remote cache on guix-builder (Tailscale-only, 6 GiB LRU).
 # HTTP shares the same bazel-remote CAS/AC store as gRPC while falling back
 # cleanly to local cache/execution when offline (unlike gRPC GetCapabilities).
 build --remote_cache=http://guix-builder.tailbf68ad.ts.net:9090
@@ -60,10 +38,8 @@ build --remote_local_fallback
 build --remote_retries=0
 build --remote_timeout=5s
 
-# Explicit gRPC remote cache, local-only override, and builder-local CI config.
 build:remote --remote_cache=grpc://guix-builder.tailbf68ad.ts.net:9092
 build:remote --remote_timeout=10s
-# zstd pays off over Tailscale; the builder's own loopback config leaves it off.
 build:remote --remote_cache_compression
 build:local --remote_cache=
 build:builder --remote_cache=grpc://127.0.0.1:9092
@@ -73,10 +49,8 @@ build:builder --jobs=4
 build:builder --@rules_zig//zig/settings:split_shards=4
 test:builder --keep_going
 
-# Optional private overrides (e.g. disabling remote cache or changing host).
 try-import %workspace%/local/bazelrc
 
-# Short names for the rules_zig settings: --zig_mode=debug, --zig_worker=true, --zig_cc_codegen=true.
 common --flag_alias=zig_mode=@rules_zig//zig/settings:mode
 common --flag_alias=zig_worker=@rules_zig//zig/settings:use_worker
 common --flag_alias=zig_cc_codegen=@rules_zig//zig/settings:use_cc_toolchain_codegen
@@ -85,38 +59,30 @@ common --flag_alias=zig_split_shards=@rules_zig//zig/settings:split_shards
 
 try-import %workspace%/tools/zig.bazelrc
 
-# Default Zig pipeline: pure-Zig unoptimized LLVM bitcode emission (-fllvm -fno-libllvm -fno-lld)
-# -> pure-Zig parallel bc_split (8 shards) -> hermetic-llvm Clang 22.1.8 + shared compiler_rt.
 build --@rules_zig//zig/settings:use_cc_toolchain_codegen=true
 build --@rules_zig//zig/settings:shared_compiler_rt=//tools/zig:shared_compiler_rt
 build --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
 build --@rules_zig//zig/settings:split_shards=8
 
-# Escape hatch to fall back to monolithic Zig libLLVM codegen for A/B benchmarking.
 build:zig-mono --@rules_zig//zig/settings:use_cc_toolchain_codegen=false
 build:zig-mono --@rules_zig//zig/settings:shared_compiler_rt=@rules_zig//zig/settings:no_shared_compiler_rt
 build:zig-mono --@rules_zig//zig/settings:bc_splitter=@rules_zig//zig/settings:no_bc_splitter
 build:zig-mono --@rules_zig//zig/settings:split_shards=1
 
-# Zig compilation modes via rules_zig settings.
 build:fast --@rules_zig//zig/settings:mode=debug
 build:release --@rules_zig//zig/settings:mode=release_safe
 build:release-fast --@rules_zig//zig/settings:mode=release_fast
 
-# Delegate Zig machine-code generation to hermetic-llvm (Clang 22.1.8) instead of Zig's libLLVM,
-# reusing one cached Zig compiler_rt across all targets (unsharded single-TU Clang codegen).
 build:llvm-codegen --@rules_zig//zig/settings:use_cc_toolchain_codegen=true
 build:llvm-codegen --@rules_zig//zig/settings:shared_compiler_rt=//tools/zig:shared_compiler_rt
 build:llvm-codegen --@rules_zig//zig/settings:bc_splitter=@rules_zig//zig/settings:no_bc_splitter
 build:llvm-codegen --@rules_zig//zig/settings:split_shards=1
 
-# Explicit alias for the default 8-shard split-LLVM pipeline.
 build:split --@rules_zig//zig/settings:use_cc_toolchain_codegen=true
 build:split --@rules_zig//zig/settings:shared_compiler_rt=//tools/zig:shared_compiler_rt
 build:split --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
 build:split --@rules_zig//zig/settings:split_shards=8
 
-# Use the stripped libLLVM-free Zig 0.17.1 SDK (38 MB ThinLTO binary, content-hashed __anon globals) + split hermetic-llvm!
 build:zig-nollvm --config=llvm-codegen
 build:zig-nollvm --@rules_zig//zig/settings:bootstrapped=true
 build:zig-nollvm --@rules_zig//zig/settings:use_standalone_translate_c=true
@@ -124,12 +90,10 @@ build:split-nollvm --config=split
 build:split-nollvm --@rules_zig//zig/settings:bootstrapped=true
 build:split-nollvm --@rules_zig//zig/settings:use_standalone_translate_c=true
 
-# Incremental warm Zig worker (rules_zig#759) + split parallel Clang codegen!
 build:incremental-split --config=split
 build:incremental-split --@rules_zig//zig/settings:incremental=true
 build:incremental-split --strategy=ZigIncrementalCompile=worker
 
-# Cross-language distributed ThinLTO across Zig (sharded!) and C/C++ (e.g., snabb + sqlite3).
 build:thinlto --config=llvm-codegen
 build:thinlto --features=thin_lto
 build:thinlto --features=-thin_lto_all_linkstatic_use_shared_nonlto_backends
@@ -138,13 +102,10 @@ build:split-thinlto --config=thinlto
 build:split-thinlto --@rules_zig//zig/settings:bc_splitter=//tools/zig/bc_split:bc_split
 build:split-thinlto --@rules_zig//zig/settings:split_shards=8
 
-# BOLT post-link binary optimization (requires dynamically linked GNU/Linux target + exec platform).
 build:bolt --config=split
 build:bolt --platforms=//platforms:aarch64_linux_gnu
 build:bolt --extra_execution_platforms=//platforms:aarch64_linux_gnu
 
-# Tag-based verification tiers (replaces ./check.sh --fast vs full vs perf).
-# Quint model checks and slow/large suites run post-land in --config=verify on guix-builder.
 test:fast --test_tag_filters=-slow,-e2e,-perf,-quint,-quint-tlc
 test:verify --test_tag_filters=-perf
 test:slow --test_tag_filters=slow

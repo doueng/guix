@@ -1,6 +1,4 @@
 (ns snabb-test.runner-test
-  "Sharding a suite must not change what it tests: over all shards each test
-  runs once, with its fixtures, and the results add up to clojure.test's own."
   (:require [clojure.test :as t :refer [deftest is]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
@@ -8,7 +6,6 @@
             [snabb-test.runner :as runner]))
 
 (def ^:private gen-suite
-  "Namespaces as {test-name outcome}, some empty, some sharing test names, and a shard count."
   (gen/let [size (gen/elements [1 3 40])
             suite (gen/vector (gen/map (gen/fmap #(symbol (str "t" %)) (gen/choose 0 size))
                                        (gen/elements [:pass :fail :error]))
@@ -17,7 +14,6 @@
     {:suite suite :total total}))
 
 (defn- plant!
-  "Intern SUITE as real namespaces whose tests and fixtures log to LOG. Returns their names."
   [suite log]
   (vec (map-indexed
         (fn [i tests]

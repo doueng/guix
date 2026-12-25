@@ -14,7 +14,6 @@
         {:index index :total total}))))
 
 (defn- test-vars-of [ns-sym]
-  ;; A hook decides itself which tests run, so its namespace cannot be divided.
   (when (ns-resolve ns-sym 'test-ns-hook)
     (throw (ex-info (str ns-sym " defines test-ns-hook and cannot be sharded") {:ns ns-sym})))
   (filter (comp :test meta) (vals (ns-interns ns-sym))))

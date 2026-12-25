@@ -1,8 +1,5 @@
 package(default_visibility = ["//visibility:public"])
 
-# The one SQLite every Bazel binary links, compiled once by hermetic-llvm so an
-# edit to Zig code never recompiles the amalgamation and ThinLTO/FDO can optimize
-# across the Zig <-> SQLite boundary.
 alias(
     name = "sqlite3",
     actual = "@sqlite_autoconf//:sqlite3",

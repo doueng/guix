@@ -1,6 +1,3 @@
-// Read-only Cloudflare Worker serving Guix substitutes from R2 behind a
-// secret URL path prefix (`/<SUBSTITUTE_SECRET>/<key>`).
-//
 // Why a secret path? `guix substitute` does not natively send HTTP Authorization
 // headers, while every `.narinfo` is still cryptographically Ed25519-verified
 // against `/etc/guix/acl`. Constant-time comparison on SHA-256 digests avoids

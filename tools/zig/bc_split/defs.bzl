@@ -1,5 +1,3 @@
-"""Transition wrapper that builds bc_split without depending on bc_splitter (breaks Bazel cycle)."""
-
 def _unsplit_tool_transition_impl(_settings, _attr):
     return {
         "@rules_zig//zig/settings:bootstrapped": False,

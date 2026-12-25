@@ -6,7 +6,6 @@ __pycache__/
 # ~/.config/git/ignore on purpose: a test or agent that runs jj here with a
 # temporary HOME or XDG_CONFIG_HOME never sees that file, and jj then snapshots
 # whatever build output lies around (T393: a stale desktop/build/pi-sci/dist).
-# make lint's build-output step fails when a tracked file matches these.
 .zig-cache/
 zig-cache/
 zig-out/
@@ -28,14 +27,11 @@ dist/
 /bazel-*
 .DS_Store
 
-# Antigravity jj workspaces (created inside repos to stay within the sandbox)
 .jj-workspaces/
 
 .nrepl-port
 _apalache-out/
 
-# Core dumps, which land in the crashing process's cwd (core_pattern is core).
-# Files only: the negations keep any directory named core visible.
 core
 core.[0-9]*
 !core/

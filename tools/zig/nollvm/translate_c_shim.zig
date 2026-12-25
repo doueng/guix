@@ -1,10 +1,3 @@
-//! Standalone translate-c shim for zig_nollvm builds.
-//!
-//! Translates rules_zig's standalone translate-c CLI:
-//!   translate_c -fmodule-libs -o=<out.zig> --zig-lib=<lib> --target=<triple> -- <hdr> <c_flags...>
-//! into a prebuilt `zig translate-c` invocation writing to `<out.zig>`, so that all
-//! Zig compilation actions can run on our stripped libLLVM-free Zig 0.17.1 binary
-//! while C header translation (e.g., sqlite3.h) stays 100% hermetic.
 const std = @import("std");
 const linux = std.os.linux;
 
@@ -81,7 +74,6 @@ pub fn main(init: std.process.Init) !void {
             try cmd.append(arena, a);
             continue;
         }
-        // Skip two-argument flags we don't forward so their value isn't mistaken for the header.
         if (std.mem.eql(u8, a, "-o") or std.mem.eql(u8, a, "-MF") or std.mem.eql(u8, a, "-MT") or
             std.mem.eql(u8, a, "-target") or std.mem.eql(u8, a, "-resource-dir") or
             std.mem.eql(u8, a, "--sysroot") or std.mem.eql(u8, a, "-include") or

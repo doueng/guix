@@ -1,5 +1,3 @@
-"""Bzlmod module extension for @guix_tools."""
-
 load("//tools/guix:repo.bzl", "guix_tools_repo")
 
 _from_lock = tag_class(
