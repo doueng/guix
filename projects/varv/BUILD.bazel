@@ -143,6 +143,7 @@ VARV_LAYERS = {
         [
             "src/varv/jj.clj",
             "src/varv/machine.clj",
+            "src/varv/utkik.clj",
             "src/varv/web.clj",
             "src/varv/web_assets.clj",
         ] + glob(
@@ -357,6 +358,25 @@ VARV_TEST_TAGS = {
     )
     for name, (deps, data) in VARV_TESTS.items()
 ]
+
+# Apart from VARV_TESTS because it starts a real utkik daemon.
+snabb_test(
+    name = "utkik_web_test",
+    size = "medium",
+    chdir = "projects/varv",
+    data = [
+        "bb.edn",
+        "test/varv/utkik_web_test.clj",
+        "//projects/utkik:utkik_core",
+        "//projects/utkik:utkik_lib",
+    ],
+    env = VARV_ENV | {"UTKIK_CORE_BIN": "$RUNFILES_ROOT/$(rootpath //projects/utkik:utkik_core)"},
+    test_namespaces = ["varv.utkik-web-test"],
+    deps = [
+        ":test_helpers",
+        ":varv_web",
+    ],
+)
 
 # Quint formal specs matching projects/varv/verify/quint/checks.edn
 quint_library(

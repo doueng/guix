@@ -584,7 +584,10 @@
                            :needs-you (model/needs-you sections)
                            :backlog (model/backlog-followups st now)
                            :fresh (or fresh 0)
-                           :router (model/router-view st)}
+                           ;; The page must tell a Router that is off for good from one that is only down.
+                           :router (if (false? (:router-enabled (policy c)))
+                                     {:enabled false}
+                                     (model/router-view st))}
                     (not compact?) (assoc :machine @(:machine c) :order (model/order sections))
                     compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))

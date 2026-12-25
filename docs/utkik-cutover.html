@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="The exact toggles, in order, that make utkik the inbox on the phone and laptop, how to check each, and how to go back (T920)">
+<meta name="varv-doc" content="T920">
+<title>Switching from varv&#39;s Router to utkik</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>Switching from varv&#39;s Router to utkik</h1>
+<p><b>Two settings make the switch, and neither is changed yet.</b> <code>:router-enabled false</code> stops varv's Router and leaves varv running Workers. utkik's accept-mode <code>:auto</code> lets utkik start work it inferred by itself. The phone's Utkik tab works before either, so you can use both inboxes side by side first.</p>
+<h2>Before you start</h2>
+<ol>
+<li>Run <code>make status</code> in ~/guix. <code>varv-super</code>, which serves the page, must run the current code; <code>make refresh</code> brings it up to date.</li>
+<li>Open the Utkik tab on the phone. It should say <i>live</i>. Decide one card there and see that it leaves Needs you.</li>
+<li>Let the Router finish what it is handling, and answer the varv asks only it can act on.</li>
+</ol>
+<h2>1. Turn varv's Router off</h2>
+<p>In <code>/home/engstrand/guix/desktop/configs/varv/policy.edn</code>, add to the top-level map:</p>
+<pre><code>:router-enabled false</code></pre>
+<p>The controller reads the file on every pass, so nothing needs a restart for it to stop starting or reopening a Router. A Router session that is already open is not ended: it lives in <code>varv-host</code> until that restarts. When no Worker is in the middle of a turn, run:</p>
+<pre><code>herd restart varv-host</code></pre>
+<p><b>Check:</b> open the page without an address after the #. It opens on Utkik, the dock has no Router tab, and varv's Inbox has no round button for writing to the Router. The Inbox tab still lists varv's threads and Workers. If the page was already open, reload it.</p>
+<h2>2. Let utkik start inferred work</h2>
+<p>In <code>/home/engstrand/guix/desktop/configs/utkik/policy.edn</code>, change <code>:accept-mode :observe</code> to:</p>
+<pre><code>:accept-mode :auto</code></pre>
+<p>The utkik daemon reads this file when it starts, so then run:</p>
+<pre><code>herd restart utkik
+utkik policy</code></pre>
+<p><b>Check:</b> the line says <code>accept-mode=auto</code>. If it does not, a mode set earlier with <code>utkik mode</code> is in force: that one outlives restarts and wins over the file. Run <code>utkik mode auto</code>.</p>
+<p>This step can wait. With <code>:observe</code>, utkik still shows everything and does what you decide, but starts nothing on its own.</p>
+<h2>Going back</h2>
+<ol>
+<li><code>utkik mode observe</code> stops inferred work at once. Change the file back too.</li>
+<li>Remove <code>:router-enabled false</code>. The controller starts a Router on its next pass, within about half a minute.</li>
+</ol>
+<p>Threads, asks and tickets stay where they are in both directions; neither toggle moves or deletes any.</p>
+<h2>What to know</h2>
+<ul>
+<li>A pick, answer, approval or acceptance is refused when the card changed after the phone showed it. utkik itself checks no version when a card is deferred or dismissed, so a change in the last few milliseconds before one of those goes unnoticed.</li>
+<li>Every tap waits four seconds for Undo before it is sent. Leaving the page sends it.</li>
+</ul>
+</main></body></html>

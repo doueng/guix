@@ -105,16 +105,16 @@
 
 (def ^:private views
   "Each view's name in the dock or its sheet, and the address it opens."
-  {"Inbox" #"#inbox" "Term" #"#term" "Router" #"#router" "Docs" #"#docs" "jj" #"#jj" "Heavy" #"#heavy" "Laptop" #"#laptop"})
+  {"Inbox" #"#inbox" "Term" #"#term" "Router" #"#router" "Utkik" #"#utkik" "Docs" #"#docs" "jj" #"#jj" "Heavy" #"#heavy" "Laptop" #"#laptop"})
 
 (def ^:private starts
   "Where the page opens: a notification or a kept tab can open any view, with
   no history behind it."
-  ["#inbox" "#T1" "#s/20261222-100000-000" "#router" "#docs" "#jj" "#heavy" "#laptop" "#term"])
+  ["#inbox" "#T1" "#s/20261222-100000-000" "#router" "#utkik" "#docs" "#jj" "#heavy" "#laptop" "#term"])
 
 (def ^:private dock-links
   "The dock's tabs in order, with the address each names; More opens the sheet."
-  [["Inbox" "#inbox"] ["Term" "#term"] ["Router" "#router"] ["Docs" "#docs"] ["More" nil]])
+  [["Inbox" "#inbox"] ["Term" "#term"] ["Router" "#router"] ["Utkik" "#utkik"] ["Docs" "#docs"] ["More" nil]])
 
 (def ^:private in-sheet #{"jj" "Heavy" "Laptop"})
 
@@ -132,6 +132,10 @@
 (defn- same? [want hash]
   (if (string? want) (= want hash) (boolean (re-matches want hash))))
 
+(def ^:private roots
+  "The two inboxes: the dock leads out of them, so they have no way back."
+  #{"#inbox" "#utkik"})
+
 (defn- choices
   "What a thumb can do at STACK. A message to the Router is sent, dropped by
   a tap beside its sheet, or lost on the way. The Inbox and its messages come
@@ -139,7 +143,7 @@
   [stack]
   (cond-> (into [[:peek] [:open "Inbox"] [:open "Inbox"]] (map (fn [v] [:open v])) (keys views))
     (= "#inbox" (peek stack)) (into (into [[:thread] [:thread] [:scroll 1] [:scroll 60] [:scroll 9999] [:scroll -9999]] (mapcat #(repeat 8 [:tell %])) [:send :drop :lose]))
-    (not= "#inbox" (peek stack)) (into [[:back] [:back]])))
+    (not (roots (str (peek stack)))) (into [[:back] [:back]])))
 
 (def ^:private texts
   "What the person writes: to the Router, to a thread by its handle, nothing
@@ -345,7 +349,7 @@
         (hermetic/wait-for #(= 1 (streams)))
         (concat (for [{:keys [name fault]} walks]
                   [(str name ": every tap leads where it says, and the view ends at a dock in reach") (nil? fault) fault])
-                [["the walks reached every view" (= #{"#inbox" "#T" "#s" "#router" "#docs" "#jj" "#heavy" "#laptop" "#term"} (set (keys reached))) reached]
+                [["the walks reached every view" (= #{"#inbox" "#T" "#s" "#router" "#utkik" "#docs" "#jj" "#heavy" "#laptop" "#term"} (set (keys reached))) reached]
                  ["the walks met the filters over a scrolled list" (some :scrolled walks) (mapv :scrolled walks)]
                  [(str "the walks sent, dropped and lost messages, new and drafted: " (pr-str told))
                   (every? told (for [from [:new :drafted] end [:send :drop :lose]] [from end])) told]
@@ -354,7 +358,7 @@
                  ["a page left behind holds no stream" (= 1 (streams)) (streams)]
                  ["a laptop has no dock" (false? dock) dock]
                  ["nor the round button, but the field in the list" (= [false true] [tell field]) [tell field]]
-                 ["and keeps its links" (= ["Term" "Router" "Docs" "jj" "Heavy" "Laptop"] links) links]]))
+                 ["and keeps its links" (= ["Term" "Router" "Utkik" "Docs" "jj" "Heavy" "Laptop"] links) links]]))
       (finally (stop) (super/stop! c)))))
 
 (defn -main [& _]

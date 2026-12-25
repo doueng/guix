@@ -1,12 +1,12 @@
 (ns varv.utkik-host-test
   "Thin real-boundary tests for varv's utkik Worker-Host mode (:router-enabled
-  false) and /api/utkik/* Tailscale proxy in varv.web."
+  false) and the loopback client behind /api/utkik/* (varv.utkik)."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
-            [varv.web :as web])
+            [varv.utkik :as utkik])
   (:import [java.net InetAddress ServerSocket]))
 
 (defn- start-fake-utkik! [respond]
@@ -37,11 +37,11 @@
                                      (fn [{:keys [command args]}]
                                        {:ok {:echo command :args args}}))]
     (try
-      (is (= {:ok {:echo :policy :args {}}} (web/utkik-call dir :policy {})))
+      (is (= {:ok {:echo :policy :args {}}} (utkik/call dir :policy {})))
       (is (= token (:token (first @seen))))
       (is (= {:ok {:echo :set-accept-mode! :args {:mode :auto}}}
-             (web/utkik-call dir :set-accept-mode! {:mode :auto})))
+             (utkik/call dir :set-accept-mode! {:mode :auto})))
       (finally
         (.close ss)
         (fs/delete-tree dir))))
-  (is (= :down (:error (web/utkik-call "/nonexistent-utkik-dir-for-test" :policy {})))))
+  (is (= :down (:error (utkik/call "/nonexistent-utkik-dir-for-test" :policy {})))))

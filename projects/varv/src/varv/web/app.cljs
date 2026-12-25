@@ -1,6 +1,7 @@
 (ns app
   (:require [varv.web.conversation :as conversation]
             [varv.web.markdown :as md]
+            [varv.web.utkik :as utkik]
             [clojure.string :as str]
             [replicant.dom :as r]))
 
@@ -46,7 +47,7 @@
 
 (def ^:private markdown-memo (memoize (fn [text _] (md/render text highlighted))))
 
-(defn- markdown [text]
+(defn markdown [text]
   (markdown-memo text (boolean (.-highlightCode js/window))))
 
 (defn- parse-json
@@ -358,7 +359,7 @@
 (def undo-ms 4000)
 
 (defn- route
-  "The view a location HASH names: the inbox, a thread, a session, the docs or a doc."
+  "The view a location HASH names: the inbox, a thread, a session, utkik, the docs or a doc."
   [hash]
   (let [h (str/replace (str hash) #"^#" "")]
     (cond (re-matches #"T\d+" h) [:thread h]
@@ -366,6 +367,7 @@
           (str/starts-with? h "s/") [:session (not-empty (subs h 2))]
           (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
           (re-matches #"term(/.*)?" h) [:term (subs h 4)]
+          (re-matches #"utkik(/.*)?" h) [:utkik (subs h 5)]
           (= h "docs") [:docs]
           (= h "heavy") [:heavy]
           (= h "laptop") [:laptop]
@@ -789,7 +791,7 @@
       (and (nil? es) (nil? timer) (not (false? (.-onLine js/navigator))))
       (kick!))))
 
-(defn- live-view
+(defn live-view
   "Whether the page hears the controller: live, or, keeping what it shows,
   reconnecting, or offline while the phone has no network."
   [live]
@@ -1041,17 +1043,25 @@
       (if (pos? step) (first v) (peek v))
       (get v (+ i step)))))
 
-(def places
-  "The views besides the Inbox, in order: the desktop links them from the
-  Inbox's header, the phone from its dock, those with a :note under More."
+(def ^:private all-places
   [{:view :term :label "Term" :icon [[:path {:d "M4 17l6-5-6-5M12 19h8"}]]}
    {:view :router :label "Router" :icon [[:rect {:x 3 :y 4 :width 18 :height 16}] [:path {:d "M12 4v16"}]]}
+   {:view :utkik :label "Utkik" :icon [[:path {:d "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"}] [:circle {:cx 12 :cy 12 :r 3}]]}
    {:view :docs :label "Docs" :icon [[:path {:d "M4 6h16M4 12h16M4 18h10"}]]}
    {:view :jj :label "jj" :note "Changes in every repo"}
    {:view :heavy :label "Heavy" :note "Heavy jobs running and waiting, here and on the builder"}
    {:view :laptop :label "Laptop" :note "Uptime and reboot"}])
 
-(defn- place-link
+(defn places
+  "The views besides varv's Inbox, in order: the desktop links them from the
+  Inbox's header, the phone from its dock, those with a :note under More.
+  With the Router off utkik is the inbox, so it comes first."
+  [{:keys [inbox]}]
+  (if (utkik/router-off? inbox)
+    (sort-by #(not= :utkik (:view %)) (remove #(= :router (:view %)) all-places))
+    all-places))
+
+(defn place-link
   "The attributes of a link to VIEW."
   [view]
   (let [hash (str "#" (name view))]
@@ -1067,7 +1077,7 @@
   their tab climbs out of them."
   [{:keys [view sheet say-error] :as s}]
   (let [here ({:thread :inbox :session :inbox :doc :docs} (first view) (first view))
-        {main false extra true} (group-by #(contains? % :note) places)
+        {main false extra true} (group-by #(contains? % :note) (places s))
         tab (fn [v label shapes]
               [:a.dock-tab (cond-> (assoc (place-link v) :replicant/key label)
                              (= v here) (assoc :aria-current "page"))
@@ -1101,7 +1111,7 @@
     [:section.list
      [:header.lh
       [:h1 "varv"]
-      (for [{:keys [view label]} places]
+      (for [{:keys [view label]} (places s)]
         [:a.link (merge {:replicant/key label} (place-link view)) label])
       (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")
@@ -1123,9 +1133,10 @@
           [:button.more-rows {:type "button" :replicant/key (str "more-" section)
                               :on {:click load-more!}}
            "Show more"])])
-     [:button.tell {:type "button" :replicant/key "tell" :aria-label "Tell the Router" :on {:click #(swap! state assoc :sheet :say)}}
-      (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])]
-     (say-view s)]))
+     (when-not (utkik/router-off? inbox)
+       (list [:button.tell {:type "button" :replicant/key "tell" :aria-label "Tell the Router" :on {:click #(swap! state assoc :sheet :say)}}
+              (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])]
+             (say-view s)))]))
 
 (defonce timers (atom {}))
 
@@ -1344,7 +1355,7 @@
       (.then (fn [docs] (swap! state assoc :docs docs :docs-error nil)))
       (.catch (fn [e] (swap! state assoc :docs-error (.-message e))))))
 
-(defn- doc-hash [path]
+(defn doc-hash [path]
   (str "#doc/" (js/encodeURIComponent path)))
 
 (defn- home-path [path]
@@ -1606,6 +1617,7 @@
     :router (router-view s)
     :jj (lazy-view s :jj "jj")
     :term (lazy-view s :term "Term")
+    :utkik (lazy-view s :utkik "Utkik")
     :docs (docs-view s)
     :doc (doc-view s (second view))
     :heavy (heavy-view s)
@@ -1718,8 +1730,9 @@
 (declare paint-now!)
 
 (defn- on-route! []
-  (let [view (route (.. js/location -hash))]
-    (when (= [:inbox] view) (reset! depth 0))
+  (let [hash (.. js/location -hash)
+        view (utkik/landing (route hash) hash (:inbox @state))]
+    (when (#{[:inbox] [:utkik ""]} view) (reset! depth 0))
     ;; Any way but j or k lets the list take its current order again.
     (cond @stepping (reset! stepping false)
           (:held @state) (do (swap! state dissoc :held) (sync-inbox! {:force? true})))
@@ -1741,6 +1754,7 @@
       :doc (when-not (:docs @state) (sync-docs!))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
       :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
+      :utkik (if-let [f (get-in @lazy [:utkik :route!])] (f (second view)) (load-lazy! :utkik))
       nil)))
 
 (defn- step-key!
@@ -1789,7 +1803,8 @@
   (do
     (let [inbox (held-inbox)
           f (or (.getItem js/localStorage "inbox-filter") "all")
-          view (route (.. js/location -hash))]
+          hash (.. js/location -hash)
+          view (utkik/landing (route hash) hash inbox)]
       ;; One atomic boot state + synchronous initial paint avoids 4+ redundant renders on launch.
       (swap! state (fn [s]
                      (cond-> (assoc s :filter f :reboot (held-reboot) :view view)
@@ -1798,6 +1813,11 @@
       (when inbox (show-badge! inbox))
       (paint-now!))
     (add-watch state :paint schedule-paint!)
+    ;; The page may open before it has heard that the Router is off, or stay
+    ;; open while it is switched.
+    (add-watch state :router (fn [_ _ old new]
+                               (when (not= (utkik/router-off? (:inbox old)) (utkik/router-off? (:inbox new)))
+                                 (on-route!))))
     (on-route!)
     (.addEventListener js/window "hashchange" on-route!)
     (.addEventListener js/document "keydown" step-key!)

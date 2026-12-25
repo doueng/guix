@@ -915,3 +915,15 @@ button:disabled { opacity: 0.5; }
 .kaj-table td { padding: 8px 12px; white-space: nowrap; border-bottom: 1px solid var(--rule); }
 .kaj-table tbody tr:nth-child(even) { background: #fdf7f0; }
 .kaj-table-empty { text-align: center; color: var(--muted); font-style: italic; padding: 18px 12px; }
+
+/* The Utkik tab borrows the Inbox's list, rows and cards. */
+.uk-section h2 { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 16px 14px 6px; color: var(--muted); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; }
+.uk-section h2 small { font: inherit; }
+.list > .conflict { margin: 8px 14px; }
+.uk-text { max-height: 50vh; margin: 0 0 12px; padding: 10px; overflow: auto; color: var(--ink); background: #fdf7f0; border: 1px solid var(--rule); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.uk-draft { margin: 0 0 12px; }
+.uk-msg { margin: 0 0 16px; }
+.uk-msg .kind { color: var(--muted); font: 13px/1.4 var(--sans); }
+.uk-msg.owner { padding-left: 10px; border-left: 3px solid var(--teal); }
+.uk-msg .md { color: var(--black); font: 16px/1.5 var(--serif); overflow-wrap: anywhere; }
+.uk-settled summary { padding: 15px 0; color: var(--teal); font: 600 14px/1 var(--sans); cursor: pointer; }

@@ -23,6 +23,8 @@
    "/sw.js" ["sw.js" "text/javascript"]
    "/app.cljs" ["app.cljs" "text/plain"]
    "/jj.cljs" ["jj.cljs" "text/plain"]
+   "/utkik.cljs" ["utkik.cljs" "text/plain"]
+   "/utkik.cljc" ["utkik.cljc" "text/plain"]
    "/term.cljs" ["term.cljs" "text/plain"]
    "/termgrid.cljc" ["termgrid.cljc" "text/plain"]
    "/conversation.cljc" ["conversation.cljc" "text/plain"]
@@ -36,7 +38,7 @@
   "The Scittle sources index.html carries, in load order. Scittle fetches a
   src one after another, a round trip each. jj.cljs is not one: the page
   fetches it the first time the jj tab opens (T260)."
-  ["conversation.cljc" "markdown.cljc" "app.cljs"])
+  ["conversation.cljc" "markdown.cljc" "utkik.cljc" "app.cljs"])
 
 (defn- sha256 ^bytes [^bytes b]
   (.digest (MessageDigest/getInstance "SHA-256") b))
@@ -72,7 +74,7 @@
        "if(!location.hash||location.hash==='#inbox'){"
        "var raw=localStorage.getItem('varv-inbox');"
        "if(raw){var d=JSON.parse(raw),app=document.getElementById('app');"
-       "if(d&&d.sections&&app){"
+       "if(d&&d.sections&&app&&(location.hash||!(d.router&&d.router.enabled===false))){"
        "var g={'on-you':'●','working':'◐','stuck':'✖','done':'✓','archived':'▪','quiet':'·'};"
        "var esc=function(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');};"
        "var h='<div class=\"frame docked\"><div class=\"app\"><section class=\"list\"><header class=\"lh\"><h1>varv</h1><span class=\"live off\">syncing</span></header>';"
