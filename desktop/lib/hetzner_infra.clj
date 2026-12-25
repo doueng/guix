@@ -73,12 +73,12 @@
             (mapv (fn [k]
                     (if-let [f (:public-key-file k)]
                       (let [p (fs/path root f)
-                            line (when (fs/exists? p)
+                            lines (when (fs/exists? p)
                                    (->> (str/split-lines (slurp (str p)))
                                         (map str/trim)
                                         (remove #(or (str/blank? %) (str/starts-with? % "#")))
-                                        first))]
-                        (cond-> k line (assoc :public-key line)))
+                                        seq))]
+                        (cond-> k lines (assoc :public-key (first lines) :public-keys (vec lines))))
                       k))
                   ks))))
 
@@ -120,7 +120,8 @@
                        :public-key (:public-key dk) :labels label-map}))
 
          (and (:public-key dk)
-              (not= (ssh-key-body (:public-key dk)) (ssh-key-body (:public-key lk))))
+              (not (some #(= (ssh-key-body %) (ssh-key-body (:public-key lk)))
+                         (or (:public-keys dk) [(:public-key dk)]))))
          (conj! ops {:op :warn-ssh-key-drift :kind :ssh-key :name (:name dk)
                      :reason "live Hetzner SSH key differs from spec; rotate explicitly"})))
 
@@ -414,19 +415,24 @@
   (let [out (apply hcloud! token (concat args ["-o" "json"]))]
     (if (str/blank? out) [] (json/parse-string out true))))
 
+(defn- lbls
+  "Labels with string keys (hcloud JSON is parsed with keywordized keys)."
+  [x]
+  (into {} (map (fn [[k v]] [(name k) (str v)])) (:labels x)))
+
 (defn decode-live
   "Convert raw `hcloud ... -o json` lists into the normalized LIVE map expected by `plan`."
   [{:keys [ssh-keys firewalls servers volumes]}]
   (let [srv-name-by-id (into {} (map (juxt :id :name)) servers)]
     {:ssh-keys
      (mapv (fn [k] {:id (:id k) :name (:name k) :public-key (:public_key k)
-                    :labels (or (:labels k) {})})
+                    :labels (lbls k)})
            ssh-keys)
      :firewalls
      (mapv (fn [fw]
              {:id (:id fw)
               :name (:name fw)
-              :labels (or (:labels fw) {})
+              :labels (lbls fw)
               :rules (mapv (fn [r]
                              (cond-> {:direction (:direction r) :protocol (:protocol r)}
                                (:port r) (assoc :port (str (:port r)))
@@ -446,9 +452,9 @@
              {:id (:id s)
               :name (:name s)
               :server-type (get-in s [:server_type :name])
-              :location (get-in s [:datacenter :location :name])
+              :location (or (get-in s [:location :name]) (get-in s [:datacenter :location :name]))
               :delete-protection (boolean (get-in s [:protection :delete]))
-              :labels (or (:labels s) {})})
+              :labels (lbls s)})
            servers)
      :volumes
      (mapv (fn [v]
@@ -458,7 +464,7 @@
               :location (get-in v [:location :name])
               :server-name (get srv-name-by-id (:server v))
               :delete-protection (boolean (get-in v [:protection :delete]))
-              :labels (or (:labels v) {})})
+              :labels (lbls v)})
            volumes)}))
 
 (defn fetch-live! [token]

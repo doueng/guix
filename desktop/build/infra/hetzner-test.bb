@@ -164,5 +164,27 @@
     (is (= "guix-builder" (get-in live [:firewalls 0 :applied-to 0 :server-name])))
     (is (empty? (hi/actionable-ops (hi/plan (assoc spec :ssh-keys []) live))))))
 
+(deftest decode-live-hcloud-171-shapes
+  (let [raw {:ssh-keys [{:id 1 :name "guix-builder" :public_key "ssh-ed25519 BBBB k2"
+                         :labels {:managed-by "guix-infra"}}]
+             :servers [{:id 42 :name "guix-builder" :server_type {:name "cax21"}
+                        :location {:name "hel1"} :datacenter nil
+                        :protection {:delete true} :labels {:managed-by "guix-infra"}}]
+             :firewalls [{:id 7 :name "guix-builder" :rules []
+                          :applied_to [{:type "server" :server {:id 42}}]
+                          :labels {:managed-by "guix-infra"}}]
+             :volumes []}
+        live (hi/decode-live raw)
+        spec (-> (hi/read-spec root hi/default-spec-path)
+                 (assoc :ssh-keys [{:name "guix-builder"
+                                    :public-key "ssh-ed25519 AAAA k1"
+                                    :public-keys ["ssh-ed25519 AAAA k1" "ssh-ed25519 BBBB k2"]}])
+                 (update :firewalls (fn [fws] (mapv #(assoc % :rules []) fws))))
+        ops (hi/plan spec live)]
+    (is (= "hel1" (get-in live [:servers 0 :location])))
+    (is (= {"managed-by" "guix-infra"} (get-in live [:firewalls 0 :labels])))
+    (is (empty? (filter #(= :warn-ssh-key-drift (:op %)) ops)))
+    (is (empty? (hi/actionable-ops ops)) (pr-str ops))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
