@@ -395,6 +395,22 @@ pub const Link = struct {
         return false;
     }
 
+    /// Bytes of a stream that carries no frames, once n of them are here.
+    pub fn takeRaw(l: *Link, stream: u2, n: usize) Allocator.Error!?[]u8 {
+        const ready = &l.streams[stream].rx.ready;
+        if (ready.items.len < n) return null;
+        const raw = try l.gpa.dupe(u8, ready.items[0..n]);
+        const rest = ready.items.len - n;
+        std.mem.copyForwards(u8, ready.items[0..rest], ready.items[n..]);
+        ready.shrinkRetainingCapacity(rest);
+        if (rest == 0) ready.clearAndFree(l.gpa);
+        return raw;
+    }
+
+    pub fn arrived(l: *const Link, stream: u2) usize {
+        return l.streams[stream].rx.ready.items.len;
+    }
+
     /// The next whole frame of a stream. The body is the caller's to free.
     pub fn receive(l: *Link, stream: u2) !?amp.Frame {
         const x = &l.streams[stream].rx;

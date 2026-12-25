@@ -18,7 +18,7 @@
             [varv.super.client :as super]
             [varv.utkik :as utkik]
             [varv.web :as web])
-  (:import [java.io BufferedInputStream BufferedOutputStream ByteArrayInputStream DataInputStream InputStream]
+  (:import [java.io BufferedInputStream BufferedOutputStream ByteArrayInputStream FileOutputStream InputStream]
            [java.net HttpURLConnection URI URLEncoder]
            [java.nio ByteBuffer ByteOrder]
            [java.util Base64]
@@ -40,7 +40,8 @@
 (def ^:private error 4)
 (def ^:private chunk (* 48 1024))
 
-(def ^:private out (BufferedOutputStream. System/out 65536))
+;; snabb's System/out takes text and spoils bytes above 127.
+(def ^:private out (BufferedOutputStream. (FileOutputStream. "/dev/stdout") 65536))
 
 (defn- write-frame! [op flags ticket ^bytes body from n]
   (let [head (doto (.order (ByteBuffer/allocate 8) ByteOrder/LITTLE_ENDIAN)
@@ -212,11 +213,10 @@
 
 (defn- jj-diff! [ticket {:keys [repo commit path]}]
   (let [dir (or (get (web/jj-repos super-dir) repo) (refuse! (str "No jj repo " repo)))
-        proc (jj/diff-process dir commit path)
-        buf (byte-array chunk)]
+        proc (jj/diff-process dir commit path)]
     (try
       (loop [sent 0]
-        (let [n (.readNBytes ^InputStream (:out proc) buf 0 chunk)]
+        (let [buf (.readNBytes ^InputStream (:out proc) chunk) n (alength buf)]
           (cond (zero? n) (write-frame! :jj-diff-chunk final ticket buf 0 0)
                 (>= sent jj/diff-cap) (send! :jj-diff-chunk 0 ticket (bytes-of "\n[the rest of this diff is not shown]\n"))
                 :else (do (write-frame! :jj-diff-chunk 0 ticket buf 0 n) (recur (+ sent n))))))
@@ -329,16 +329,18 @@
 
 (defn -main []
   (doto (Thread. ^Runnable follow-biogate! "biogate") (.setDaemon true) (.start))
-  (let [in (DataInputStream. (BufferedInputStream. System/in 65536))
-        head (byte-array 8)
+  (let [in (BufferedInputStream. System/in 65536)
         ^ExecutorService pool (Executors/newFixedThreadPool 8)]
     ;; The gateway closes the pipe to stop this process.
-    (while (= 8 (.readNBytes in head 0 8))
-      (let [b (.order (ByteBuffer/wrap head) ByteOrder/LITTLE_ENDIAN)
-            op (names (bit-and 0xFF (.get b 0)))
-            ticket (bit-and 0xFFFF (.getShort b 2))
-            raw (.readNBytes in (.getInt b 4))]
-        (.execute pool #(binding [*out* *err*] (handle op ticket raw)))))
+    (loop []
+      (let [head (.readNBytes in 8)]
+        (when (= 8 (alength head))
+          (let [b (.order (ByteBuffer/wrap head) ByteOrder/LITTLE_ENDIAN)
+                op (names (bit-and 0xFF (.get b 0)))
+                ticket (bit-and 0xFFFF (.getShort b 2))
+                raw (.readNBytes in (.getInt b 4))]
+            (.execute pool #(binding [*out* *err*] (handle op ticket raw)))
+            (recur)))))
     (System/exit 0)))
 
 (when (= *file* (System/getProperty "babashka.file")) (-main))

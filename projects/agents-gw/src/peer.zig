@@ -36,8 +36,11 @@ const Done = struct {
     msg: amp.Msg = .decide_ack,
     flags: u8 = 0,
     body: ?[]u8 = null,
-    /// The request to answer once the command ends.
+    /// The request to answer once the command ends, and the session it came in.
     req: u16 = 0,
+    conn: u64 = 0,
+    /// Who runs it, so that a late answer cannot land on the slot's next command.
+    ticket: u16 = 0,
 };
 
 pub const Commands = struct {
@@ -162,6 +165,12 @@ pub const Peer = struct {
             .hello, .welcome, .pong, .term_delta, .term_delta_frag => {},
         }
         return null;
+    }
+
+    /// Ends the session: the phone hears nothing and starts another.
+    pub fn hangUp(p: *Peer) void {
+        p.session.authed = false;
+        p.addr = null;
     }
 
     fn hear(p: *Peer, now: u64) void {

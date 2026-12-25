@@ -1,4 +1,4 @@
-load("@rules_zig//zig:defs.bzl", "zig_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -15,12 +15,40 @@ GW_SRCS = glob(
     exclude = [
         "src/main.zig",
         "src/tests.zig",
+        "src/*_test.zig",
     ],
 )
 
-zig_test(
-    name = "agents_gw_test",
-    main = "src/tests.zig",
+GW_DEPS = [
+    ":amp_session",
+    "//projects/virke:sys",
+]
+
+zig_binary(
+    name = "agents-gw",
     srcs = GW_SRCS,
-    deps = [":amp_session"],
+    main = "src/main.zig",
+    deps = GW_DEPS,
+)
+
+zig_configure_binary(
+    name = "agents-gw_release",
+    actual = ":agents-gw",
+    mode = "release_safe",
+)
+
+zig_test(
+    name = "agents_gw_debug_test",
+    srcs = GW_SRCS + glob(["src/*_test.zig"]),
+    main = "src/tests.zig",
+    tags = ["manual"],
+    deps = GW_DEPS,
+)
+
+# 400 simulated sessions take minutes in Debug and seconds in ReleaseSafe, which
+# keeps every safety check.
+zig_configure_test(
+    name = "agents_gw_test",
+    actual = ":agents_gw_debug_test",
+    mode = "release_safe",
 )
