@@ -234,9 +234,36 @@ async function pushTabsState() {
   } catch {}
 }
 
+function pushFullscreen(tab, fullscreen) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ op: 'page-fullscreen', windowId: tab.windowId, title: tab.title || '', fullscreen }));
+}
+
+// segel keeps Chrome in a fullscreen state to hide its toolbar, so Chrome asks segel for nothing when a
+// page goes fullscreen. fullscreen.js in the page says so instead.
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg?.op === 'fullscreen' && sender.tab?.active) pushFullscreen(sender.tab, msg.on === true);
+});
+
+// A page that navigates, crashes or closes while fullscreen sends no event; one that cannot answer is not fullscreen.
+async function recheckFullscreen() {
+  for (const t of await chrome.tabs.query({ active: true })) {
+    chrome.tabs.sendMessage(t.id, { op: 'fullscreen?' }, { frameId: 0 })
+      .then((on) => on === true, () => false)
+      .then((on) => pushFullscreen(t, on));
+  }
+}
+
+// Chrome runs content scripts only in pages loaded after the extension.
+async function injectFullscreenScript() {
+  for (const t of await chrome.tabs.query({ discarded: false })) {
+    chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['fullscreen.js'], injectImmediately: true }).catch(() => {});
+  }
+}
+
 function scheduleTabPush() {
   if (pushTimer) clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => { pushTimer = null; pushTabsState(); }, 40);
+  pushTimer = setTimeout(() => { pushTimer = null; pushTabsState(); recheckFullscreen(); }, 40);
 }
 
 for (const ev of ['onCreated', 'onRemoved', 'onUpdated', 'onActivated', 'onMoved', 'onAttached', 'onDetached']) {
@@ -247,5 +274,5 @@ chrome.windows.onFocusChanged.addListener(scheduleTabPush);
 chrome.alarms.create('hub', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
+chrome.runtime.onInstalled.addListener(() => { injectFullscreenScript(); connect(); });
 connect();

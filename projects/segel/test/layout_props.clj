@@ -620,6 +620,62 @@
       (and (= (set (map place windows)) (set (map place (vals (:windows after)))))
            (empty? (:restore after))))))
 
+(def page-reach (atom {:over-user-fullscreen 0 :unfocused 0 :user-ended 0 :two-pages 0 :retitled 0}))
+
+(def gen-page-cmds
+  (gen/vector (gen/tuple (gen/elements [:focus :enter :enter :enter-unfocused :retitled-enter :leave :leave :repeat :toggle])
+                         (gen/choose 1 3))
+              1 25))
+
+(defn page-step
+  "One command on [state model]. The model: which windows' pages are
+  fullscreen, whose fullscreen each page began, and the fullscreen window."
+  [[st {:keys [pages began fs] :as m}] [op id]]
+  (let [report (fn [st on? title] (state/set-page-fullscreen st {:browser-window-id (+ 900 id) :title title :fullscreen on?}))
+        title (str "page " id " ")
+        focused #(assoc % :fs (when (= id fs) fs))
+        entered #(-> % (update :pages conj id)
+                     (update :began (if (= id (:fs %)) disj conj) id)
+                     (assoc :fs id))]
+    (case op
+      :focus [(state/focus-window st id) (focused m)]
+      (:enter :retitled-enter)
+      (if (pages id)
+        [st m]
+        (do (when (= id fs) (swap! page-reach update :over-user-fullscreen inc))
+            (when (= op :retitled-enter) (swap! page-reach update :retitled inc))
+            (when (seq pages) (swap! page-reach update :two-pages inc))
+            [(report (state/focus-window st id) true (if (= op :enter) title "new title")) (entered (focused m))]))
+      :enter-unfocused
+      (if (pages id)
+        [st m]
+        (do (when (not= id (:focused st)) (swap! page-reach update :unfocused inc))
+            [(report st true title) (entered m)]))
+      :leave
+      (do (when (and (began id) (not= id fs)) (swap! page-reach update :user-ended inc))
+          [(report st false title)
+           (cond-> (-> m (update :pages disj id) (update :began disj id))
+             (and (began id) (= id fs)) (assoc :fs nil))])
+      :repeat [(report st (contains? pages id) title) m]
+      :toggle [(state/set-fullscreen st id (not= id fs)) (assoc m :fs (when (not= id fs) id))])))
+
+(def prop-page-fullscreen
+  ;; A browser page's fullscreen, as the browser's extension reports it: its
+  ;; window alone covers the output, without a rail, until the page leaves or
+  ;; the user ends it, and leaving never ends a fullscreen the user made.
+  (prop/for-all [cmds gen-page-cmds]
+    (let [start (reduce (fn [st id] (state/map-window st {:id id :class "google-chrome" :title (str "page " id " - Google Chrome")}))
+                        (state/set-rule (state/initial-state [1600 1000])
+                                        {:name "chromeless" :class #"^google-chrome$" :chromeless true :chrome-rail-width 40})
+                        [1 2 3])]
+      (every? (fn [[st {:keys [fs]}]]
+                (let [{:keys [windows chrome-rails]} (state/solve-active st)
+                      covering (filter #(= [0 0 1600 1000] ((juxt :x :y :w :h) %)) windows)]
+                  (if fs
+                    (and (= [fs] (map :id covering)) (empty? chrome-rails))
+                    (and (empty? covering) (= 3 (count chrome-rails))))))
+              (reductions page-step [start {:pages #{} :began #{} :fs nil}] cmds)))))
+
 (defn check [idx k p & {:keys [cases] :or {cases n-tests}}]
   (let [s (+ seed idx)
         r (tc/quick-check cases p :seed s :max-size 40)]
@@ -647,9 +703,12 @@
          [:restore-by-tag prop-restore-by-tag n-tests]]
         (for [[k holds?] laws] [k (prop/for-all [run gen-run] (holds? run)) n-tests])))
 
+;; Last, which keeps every other property's seed.
+(def page-props [[:page-fullscreen prop-page-fullscreen n-tests]])
+
 (def results
   (do (println "layout properties: base seed" seed "cases" n-tests)
-      (vec (map-indexed (fn [i [k p c]] (check i k p :cases c)) all-props))))
+      (vec (map-indexed (fn [i [k p c]] (check i k p :cases c)) (into all-props page-props)))))
 
 (let [r @reach
       reach-ok (and (pos? (:fullscreen r)) (pos? (:floating r)) (pos? (:tabs r))
@@ -659,11 +718,12 @@
                     (pos? (:stashed r)) (pos? (:stashed-over-fullscreen r))
                     (every? pos? (vals @dialog-reach))
                     (every? pos? (vals @focus-tab-reach))
-                    (every? pos? (vals @restore-tag-reach)))
+                    (every? pos? (vals @restore-tag-reach))
+                    (every? pos? (vals @page-reach)))
       bad (remove :pass? results)]
-  (println "  reach:" (update r :workspaces count) "dialogs:" @dialog-reach "focus-tab:" @focus-tab-reach "restore-by-tag:" @restore-tag-reach)
+  (println "  reach:" (update r :workspaces count) "dialogs:" @dialog-reach "focus-tab:" @focus-tab-reach "restore-by-tag:" @restore-tag-reach "page-fullscreen:" @page-reach)
   (when-not reach-ok
-    (println "  FAIL reach assertion:" r @dialog-reach @restore-tag-reach))
+    (println "  FAIL reach assertion:" r @dialog-reach @restore-tag-reach @page-reach))
   (doseq [[k p] broken-shrunk-runs]
     (println "  FAIL shrunk run" k "breaks" p))
   (doseq [res bad :when (= :invariants (:name res))]

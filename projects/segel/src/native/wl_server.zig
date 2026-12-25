@@ -655,6 +655,9 @@ pub const Toplevel = struct {
     app_id_buf: [128]u8 = @splat(0),
     app_id_len: usize = 0,
     last_configure_serial: u32 = 0,
+    /// The size its last configure gave it, which one that answers a request repeats.
+    last_configure_w: i32 = 0,
+    last_configure_h: i32 = 0,
     acked_serial: u32 = 0,
     configured: bool = false,
     fullscreen: bool = false,
@@ -4014,6 +4017,14 @@ pub const NativeWaylandServer = struct {
         return tl.last_configure_serial;
     }
 
+    /// The protocol owes a state request a configure. Only the layout sizes a
+    /// window: it sends nothing more when its own state already matches, so any
+    /// other size given here would stay.
+    fn answerStateRequest(self: *NativeWaylandServer, cl: *Client, tl: *Toplevel, first_w: i32, first_h: i32) void {
+        const sized = tl.last_configure_w > 0;
+        self.sendXdgConfigure(cl, tl, if (sized) tl.last_configure_w else first_w, if (sized) tl.last_configure_h else first_h);
+    }
+
     fn sendXdgConfigure(self: *NativeWaylandServer, cl: *Client, tl: *Toplevel, width: i32, height: i32) void {
         var states_buf: [9]u32 = undefined;
         var states_len: usize = 0;
@@ -4047,6 +4058,10 @@ pub const NativeWaylandServer = struct {
 
         const ser = self.nextSerial();
         tl.last_configure_serial = ser;
+        if (width > 0 and height > 0) {
+            tl.last_configure_w = width;
+            tl.last_configure_h = height;
+        }
         tl.configured = true;
         var sw: WlWriter = .{};
         sw.putU32(ser);
@@ -4629,19 +4644,19 @@ pub const NativeWaylandServer = struct {
                     },
                     9 => {
                         tl.maximized = true;
-                        self.sendXdgConfigure(cl, tl, log_w, log_h);
+                        self.answerStateRequest(cl, tl, log_w, log_h);
                     },
                     10 => {
                         tl.maximized = false;
-                        self.sendXdgConfigure(cl, tl, log_w, log_h);
+                        self.answerStateRequest(cl, tl, log_w, log_h);
                     },
                     11 => {
                         tl.fullscreen = true;
-                        self.sendXdgConfigure(cl, tl, log_w, log_h);
+                        self.answerStateRequest(cl, tl, log_w, log_h);
                     },
                     12 => {
                         tl.fullscreen = false;
-                        self.sendXdgConfigure(cl, tl, log_w, log_h);
+                        self.answerStateRequest(cl, tl, log_w, log_h);
                     },
                     else => {},
                 }

@@ -46,7 +46,7 @@ writeFileSync(join(proj, 'ext/bg.js'), `self.MARK = 'one';\n${hook}`);
 writeFileSync(join(proj, 'ext/cs.js'), '');
 writeFileSync(join(proj, 'build.json'), JSON.stringify({
   'ext/bg.js': `self.MARK = 'two';\n${hook}`,
-  'ext/manifest.json': manifest('1.1', { incognito: 'split', commands: { go: { description: 'go', suggested_key: { default: 'Ctrl+Shift+Y' } } } }),
+  'ext/manifest.json': manifest('1.1', { incognito: 'split', permissions: ['storage', 'scripting'], host_permissions: ['<all_urls>'], commands: { go: { description: 'go', suggested_key: { default: 'Ctrl+Shift+Y' } } } }),
 }));
 const config = join(tmp, 'extensions.edn');
 writeFileSync(config, `{"target" {:dir "${proj}" :ext "ext" :build ["snabb" "-e" "(doseq [[f s] (cheshire.core/parse-string (slurp \\"build.json\\"))] (spit f s))"]}
@@ -133,6 +133,9 @@ try {
   let now;
   await eventually(async () => (now = await mark(manifestNow).catch(() => null)) === '1.1 go=Ctrl+Shift+Y');
   assert.equal(now, '1.1 go=Ctrl+Shift+Y', 'the rebuilt manifest is in, and the command it added has its suggested key');
+  // Chrome turns off a store extension that asks for more; the helper's own update may ask for more too.
+  assert.equal(await mark(`chrome.permissions.contains({ permissions: ['scripting'], origins: ['<all_urls>'] }).then(String)`), 'true',
+               'a rebuilt manifest that asks for more permissions has them without a click');
   await eventually(() => loads > before);
   assert.equal(loads, before + 1, 'the matching tab was reloaded');
 

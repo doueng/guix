@@ -142,11 +142,22 @@
         (reset! uploaded-site-icons #{})
         (log "tabs-state -> segel failed:" (.getMessage e))))))
 
+(defn- push-fullscreen-to-segel!
+  "Runs on the socket's own thread, so leaving never overtakes entering."
+  [{:keys [windowId title fullscreen]}]
+  (when (segel/running?)
+    (try
+      (segel/ctl (list 'when-let ['f '(resolve 'segel.main/set-page-fullscreen!)]
+                       (list 'f {:browser-window-id windowId :title (or title "") :fullscreen (boolean fullscreen)})))
+      (catch Exception e
+        (log "page-fullscreen -> segel failed:" (.getMessage e))))))
+
 (defn on-message [ch text]
   (let [{:keys [id op version] :as msg} (json/parse-string text true)]
     (cond
       id (when-let [p (get @pending id)] (deliver p msg))
       (= op "tabs-state") (future (push-tabs-to-segel! msg))
+      (= op "page-fullscreen") (push-fullscreen-to-segel! msg)
       (= op "hello") (do (reset! uploaded-site-icons #{})
                          (log "helper connected, version" version)
                          (when (and version (not= version (helper-version reloader-dir)))

@@ -90,6 +90,15 @@
     (sync-scene!)
     (count mapped)))
 
+(defn set-page-fullscreen!
+  "Give a chromeless Chrome window the whole output while its page is
+  fullscreen (state/set-page-fullscreen). Called over IPC by ext-reload."
+  [report]
+  (let [before @wm]
+    (when (not= before (swap! wm state/set-page-fullscreen report))
+      (sync-scene!)))
+  nil)
+
 (defn toggle-chrome-shell!
   "Toggle tiled-fullscreen chromeless Chrome mode and its vertical glass rail."
   []
@@ -1075,6 +1084,9 @@
 
       :window-fullscreen-req
       (do (swap! wm state/set-fullscreen id (= 1 a))
+          ;; The client left the state it was given, so even an unchanged layout
+          ;; has to tell it again: a :chromeless one would keep its toolbar.
+          (swap! last-sync dissoc :layout)
           (sync-scene!))
 
       :window-focus

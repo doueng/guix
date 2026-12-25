@@ -651,11 +651,12 @@ write_file(
         "#!/bin/sh",
         "set -eu",
         'segel_bin="$PWD/$1"',
+        'vkbd="$PWD/$2"',
         'dir=$(dirname "$(readlink -f projects/segel/test/gates.sh)")/..',
         'cd "$dir"',
-        'export SEGEL_BIN="$segel_bin"',
+        'export SEGEL_BIN="$segel_bin" VKBD="$vkbd"',
         'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
-        'for s in test/chrome_scroll_e2e.bb test/chrome_click_e2e.bb test/chrome_omnibox_e2e.bb test/chrome_popup_e2e.bb test/chrome_fullscreen_e2e.bb; do',
+        'for s in test/chrome_scroll_e2e.bb test/chrome_click_e2e.bb test/chrome_omnibox_e2e.bb test/chrome_popup_e2e.bb test/chrome_fullscreen_e2e.bb test/chrome_video_fullscreen_e2e.bb; do',
         '  rc=0; "{snabb}" "$s" || rc=$?'.format(snabb = GUIX_PATHS["snabb"]),
         '  [ "$rc" = 0 ] || [ "$rc" = 77 ] || exit "$rc"',
         "done",
@@ -667,9 +668,9 @@ write_file(
 sh_test(
     name = "segel_hw_chrome_e2e_test",
     srcs = [":segel_hw_chrome_e2e_sh"],
-    args = ["$(location :segel_soft)"],
-    data = [":segel_soft", "test/gates.sh"],
-    env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
+    args = ["$(location :segel_soft)", "$(location :vkbd_hold)"],
+    data = [":segel_soft", ":vkbd_hold", "test/gates.sh"],
+    env_inherit = ["DBUS_SESSION_BUS_ADDRESS", "HOME", "XDG_RUNTIME_DIR"],
     tags = ["apple-m1", "e2e", "exclusive", "local", "manual", "slow"],
 )
 

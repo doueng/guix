@@ -5,7 +5,8 @@
 
   Mirrors specs/quint/segel.qnt so every transition preserves focus and
   membership invariants."
-  (:require [segel.layout :as layout]))
+  (:require [clojure.string :as str]
+            [segel.layout :as layout]))
 
 (def default-rules
   "Rules every session starts with; init.clj adds its own with
@@ -878,6 +879,46 @@
         (= id (get-in st [:ws-fullscreen ws])) (-> st (update :ws-fullscreen dissoc ws) (focus-fullscreen id))
         :else st))
     st))
+
+(defn- browser-window
+  "The chromeless window the browser tab titled TITLE is in, the focused one
+  if several are. A title that has just changed matches none: then the focused
+  one, as a page goes fullscreen on a click or a key."
+  [st title]
+  (let [ids (keep (fn [[id w]] (when (and (:chromeless w) (not (:page-fullscreen w))) id)) (:windows st))
+        focused (some #{(:focused st)} ids)
+        titled? #(and (not (str/blank? title))
+                      (str/starts-with? (get-in st [:windows % :title] "") title))]
+    (if (and focused (titled? focused))
+      focused
+      (or (some #(when (titled? %) %) ids) focused))))
+
+(defn set-page-fullscreen
+  "Follow a browser page in and out of fullscreen, as the browser's extension
+  reports it: a :chromeless window is already told it is fullscreen, so its
+  client asks for nothing when a video in it goes fullscreen. BROWSER-WINDOW-ID
+  is the browser's own id. A repeated report changes nothing, so a fullscreen
+  ended here stays ended until the page goes fullscreen again; leaving ends
+  only the fullscreen the page began."
+  [st {:keys [browser-window-id title fullscreen]}]
+  (let [held (some (fn [[id w]] (when (= browser-window-id (get-in w [:page-fullscreen :by])) id))
+                   (:windows st))]
+    (cond
+      (nil? browser-window-id) st
+
+      (and fullscreen (not held))
+      (if-let [id (browser-window st title)]
+        (let [began? (not= id (get-in st [:ws-fullscreen (get-in st [:windows id :ws])]))]
+          (cond-> (assoc-in st [:windows id :page-fullscreen] {:by browser-window-id :began? began?})
+            began? (set-fullscreen id true)))
+        st)
+
+      (and held (not fullscreen))
+      (let [began? (get-in st [:windows held :page-fullscreen :began?])]
+        (cond-> (update-in st [:windows held] dissoc :page-fullscreen)
+          began? (set-fullscreen held false)))
+
+      :else st)))
 
 (defn focus-direction [st dir]
   (let [solved (solve-active st)]
