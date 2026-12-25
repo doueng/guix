@@ -21,7 +21,12 @@
 (defn- jj [dir & args]
   (when-not (str/starts-with? (str dir) (System/getProperty "java.io.tmpdir"))
     (throw (ex-info (str "jj outside the temporary directory: " dir) {})))
-  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} "jj" args)]
+  ;; A jj that never returns (v140 hung the whole test to Bazel's 300 s) fails here, naming the command.
+  (let [proc (apply p/process {:dir (str dir) :out :string :err :string} "jj" args)
+        {:keys [exit out err]} (deref proc 60000 nil)]
+    (when-not exit
+      (p/destroy-tree proc)
+      (throw (ex-info (str "jj " (str/join " " args) " timed out after 60 s in " dir) {:jj args})))
     (when-not (zero? exit) (throw (ex-info (str "jj " (str/join " " args) ": " err) {:jj args})))
     (str/trim out)))
 
