@@ -37,7 +37,6 @@ def renamed(name, new_index):
 
 
 def write(path, tensors, metadata):
-    """tensors: (name, array of file bytes or floats, type)."""
     w = GGUFWriter(path, 'parakeet')
     for key, val, vtype, sub in metadata:
         w.add_key_value(key, val, vtype, sub)
@@ -59,7 +58,6 @@ def raw(t):
 
 
 def check_packed(orig, out, kept):
-    """OUT is ORIG's layers `kept`, byte for byte, and everything else."""
     want = {}
     for t in orig.tensors:
         layer = pack.layer_of(t.name)
@@ -146,8 +144,6 @@ def one_case(r, d, reached):
         student = [(renamed(s[0], pack.layer_of(s[0]) + 1), *s[1:]) if (pack.layer_of(s[0]) or -1) == n - 1 or
                    (n == 1 and pack.layer_of(s[0]) == 0) else s for s in student]
     elif fault == 'gap in ORIGINAL':
-        # Its layer 0 is numbered `depth`, so the count still agrees. Written
-        # beside and moved, as `orig` still maps the old file.
         write(f'{d}/gap.gguf', [(renamed(t[0], depth) if pack.layer_of(t[0]) == 0 else t[0], *t[1:])
                                 for t in tensors], metadata)
         os.replace(f'{d}/gap.gguf', orig_path)

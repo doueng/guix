@@ -1,10 +1,3 @@
-//! NEON compute kernels for the M1 (ARMv8.4 with dotprod and FHM).
-//!
-//! Matrices are row-major with the reduced dimension contiguous, as the
-//! GGUF stores them: a weight W is [out][in], an activation X is [T][in],
-//! and Y = X W^T is [T][out]. Q8_0 weights are dotted against activations
-//! quantized to Q8_0 per row (as ggml's CPU backend does) with SDOT; F16
-//! weights against F16 activations with FMLAL into f32 accumulators.
 const std = @import("std");
 const assert = std.debug.assert;
 const Pool = @import("pool.zig");
@@ -53,7 +46,6 @@ inline fn load(comptime V: type, p: anytype) V {
     return @as(*align(1) const V, @ptrCast(p)).*;
 }
 
-/// Quantizes one row to Q8_0 (32 values per block, one f16 scale).
 pub fn quantizeRow(x: []const f32, out: []BlockQ8) void {
     assert(x.len == out.len * 32);
     for (out, 0..) |*b, i| {
@@ -68,7 +60,6 @@ pub fn quantizeRow(x: []const f32, out: []BlockQ8) void {
 }
 
 pub const Q8Weight = struct {
-    /// [rows][cols/32] blocks.
     blocks: []const BlockQ8,
     rows: usize,
     cols: usize,
@@ -91,10 +82,6 @@ inline fn pairAdd(a: I4, b: I4) I4 {
     return ev + od;
 }
 
-/// Four weight rows against C activation rows over nb blocks; out[c] holds
-/// the four rows' dots. The 4x4-lane SDOT sums fold into one vector per
-/// activation row (ADDP), so each block costs one convert and one FMA per
-/// row of x, with the four weight scales as a vector.
 inline fn microQ8(comptime C: usize, w: [4][*]const BlockQ8, x: [C][*]const BlockQ8, nb: usize) [C]V4 {
     var acc: [C]V4 = @splat(@splat(0));
     var b: usize = 0;
@@ -118,7 +105,6 @@ inline fn microQ8(comptime C: usize, w: [4][*]const BlockQ8, x: [C][*]const Bloc
     return acc;
 }
 
-/// One weight row against one activation row.
 inline fn dotQ8(w: [*]const BlockQ8, x: [*]const BlockQ8, nb: usize) f32 {
     var acc: V4 = @splat(0);
     var b: usize = 0;
@@ -147,16 +133,14 @@ inline fn microF16(comptime R: usize, comptime C: usize, w: [R][*]const f16, x: 
     return out;
 }
 
-/// Output rows per task: 16 Q8_0 rows of 1024 are 17 KB, so a task's
-/// weights stay in L1 while every activation row streams past them.
 pub const rows_per_task = 16;
 
 pub const MatmulQ8 = struct {
     w: Q8Weight,
     bias: ?[]const f32,
-    x: []const BlockQ8, // [t][cols/32]
+    x: []const BlockQ8,
     t: usize,
-    y: []f32, // [t][ldy], written at column offset y_off
+    y: []f32,
     ldy: usize,
 
     fn task(m: *const MatmulQ8, index: usize) void {
@@ -203,8 +187,6 @@ pub const MatmulQ8 = struct {
     }
 };
 
-/// y[t][r] = x[t] . w[r] + bias[r] for t < T, r < rows; x already
-/// quantized (quantizeRows).
 pub fn matmulQ8(pool: *Pool, w: Q8Weight, bias: ?[]const f32, xq: []const BlockQ8, t: usize, y: []f32, ldy: usize) void {
     assert(w.cols % 32 == 0 and xq.len >= t * w.cols / 32);
     assert(ldy >= w.rows and y.len >= (t - 1) * ldy + w.rows);
@@ -285,10 +267,6 @@ pub fn toF16(x: []const f32, out: []f16) void {
     for (x, out[0..x.len]) |v, *o| o.* = @floatCast(v);
 }
 
-// ---- elementwise ----
-
-/// exp on four lanes: Cephes-style range reduction and a degree-6
-/// polynomial, about 1 ulp over the range the model reaches.
 pub inline fn exp4(x_in: V4) V4 {
     const x = @min(@max(x_in, @as(V4, @splat(-87.3))), @as(V4, @splat(88.3)));
     const n = @round(x * @as(V4, @splat(1.44269504088896341)));
@@ -331,7 +309,6 @@ pub fn tanh(x: f32) f32 {
     return 2.0 * sigmoid(2.0 * x) - 1.0;
 }
 
-/// y = (x - mean) / sqrt(var + 1e-5) * g + b over one row.
 pub fn layerNorm(x: []const f32, g: []const f32, b: []const f32, y: []f32) void {
     assert(x.len % 4 == 0 and g.len == x.len and b.len == x.len and y.len >= x.len);
     var s: V4 = @splat(0);
@@ -352,7 +329,6 @@ pub fn layerNorm(x: []const f32, g: []const f32, b: []const f32, y: []f32) void 
     }
 }
 
-/// x += s * y
 pub fn axpy(x: []f32, s: f32, y: []const f32) void {
     assert(x.len == y.len and x.len % 4 == 0);
     var i: usize = 0;
@@ -376,8 +352,6 @@ pub fn dot(a: []const f32, b: []const f32) f32 {
     }
     return @reduce(.Add, (s0 + s1) + (s2 + s3));
 }
-
-// ---- tests: the NEON paths against plain loops ----
 
 const testing = std.testing;
 

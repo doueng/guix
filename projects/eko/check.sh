@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# eko's checks, functional only (timings are not gated here: a machine
-# loaded by other work fails them, T436):
-#   1. zig build test: unit tests (GGUF, mel, kernels, pool, processes),
-#      and virke-guard (no reach into another project)
-#   2. the transcripts: eko transcribe of test/samples matches test/golden
-#   3. test/dictation.sh: start, stop, --print, toggle, silence, quick
-#      taps and a dying microphone, with a fake recorder and typer
-#   4. test/hud.sh: the recording pill over a headless segel (SKIPPED
-#      without segel on PATH)
-#   5. test/voice.sh: tools/voice, and a 12-layer model packed from the
-#      real one run on the CPU and the Neural Engine
-#   2b. the same with the encoder on the Neural Engine through ane-d
-#      (SKIPPED without ane-d or the ANE)
-# Steps 2 and 3 need the Parakeet model ($EKO_MODEL, else
-# ~/.local/share/eko); without it they are SKIPPED, loudly.
-#
-# ./check.sh --perf, by hand on a quiet machine: transcription times
-# against bench/budgets (best of 5 per sample).
 set -euo pipefail
 cd "$(dirname "$0")"
 if command -v guix >/dev/null; then zig() { guix shell -e '(load "zig.scm")' -- zig "$@"; }; fi
@@ -57,12 +39,8 @@ for wav in test/samples/*.wav; do
   echo "ok: $name"
 done
 
-# The same through ane-d (the encoder's linears on the Neural Engine), when
-# an ane-d binary is on PATH or at $ANE_D and the M1's ANE is there.
 ane_d=${ANE_D:-$(command -v ane-d || true)}
 if [ -n "$ane_d" ] && [ -e /dev/accel/accel0 ]; then
-  # ane-d by default pins the whole model when memory is free and streams it
-  # when not; with no room for a resident model it always streams.
   for mode in default stream; do
     echo "== transcripts match test/golden (Neural Engine, ane-d, $mode)"
     adir=$(mktemp -d)
@@ -90,7 +68,6 @@ if [ -n "$ane_d" ] && [ -e /dev/accel/accel0 ]; then
       cat "$adir/log"
       exit 1
     fi
-    # Global kill switch ANE_DISABLE=1 forces CPU even while ane-d is serving.
     ANE_DISABLE=1 EKO_MODEL=$model build/bin/eko transcribe test/samples/jfk.wav >/dev/null 2>"$adir/err_off"
     grep -q ', cpu)' "$adir/err_off" || { echo "FAIL: ANE_DISABLE=1 did not disable ANE"; cat "$adir/err_off"; exit 1; }
     kill $ane_pid; wait $ane_pid 2>/dev/null || true

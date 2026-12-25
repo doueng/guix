@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# tools/voice against the real model: the packers' properties, a 12-layer
-# model packed from eko's own weights and run on the CPU and the Neural
-# Engine, a capture directory taken through voice.bb, and the notebook.
-# Usage: EKO_MODEL=... test/voice.sh build/bin/eko. Writes about 800 MB to
-# $TMPDIR. Needs guix (for the gguf Python library), bb and jq.
 set -euo pipefail
 eko=$(realpath "$1")
 here=$(cd "$(dirname "$0")" && pwd)
@@ -16,7 +11,6 @@ trap '[ -z "$ane_pid" ] || kill $ane_pid 2>/dev/null; rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 py() { guix shell -e "(load \"$tools/python-gguf.scm\")" python python-numpy -- env PYTHONDONTWRITEBYTECODE=1 python3 "$@"; }
 
-# 1. Random small GGUFs, and the notebook: valid, and every cell compiles.
 py "$tools/test_patch.py" props
 jq -e '.nbformat == 4 and (.cells | length > 0) and all(.cells[]; .cell_type == "markdown" or .outputs == [])' \
   "$tools/eko-distill-pruned.ipynb" >/dev/null || fail 'the notebook is not a clean nbformat 4 file'
@@ -24,14 +18,12 @@ jq -c '.cells[] | select(.cell_type == "code") | .source | add' "$tools/eko-dist
   py -c 'import json, sys; [compile(json.loads(l), "cell", "exec") for l in sys.stdin]' || fail 'a notebook cell does not compile'
 echo 'ok: the notebook is valid and its cells compile'
 
-# 2. Twelve of the real model's layers, packed: byte for byte those layers,
-#    and eko runs them. The text is poor, as nothing trained them together.
 py "$tools/test_patch.py" student "$model" "$tmp/student.gguf" 12
 py "$tools/gguf_prune_pack.py" "$model" "$tmp/student.gguf" "$tmp/pruned.gguf" 12
 rm "$tmp/student.gguf"
 py "$tools/test_patch.py" same-layers "$model" "$tmp/pruned.gguf"
 [ "$(stat -c %s "$tmp/pruned.gguf")" -lt $(($(stat -Lc %s "$model") * 6 / 10)) ] || fail 'the pruned file is not smaller'
-runs() { # WHERE: transcribes both samples with the pruned model
+runs() {
   EKO_MODEL=$tmp/pruned.gguf "$eko" transcribe "$here"/samples/*.wav >"$tmp/$1.txt" 2>"$tmp/$1.err" || { cat "$tmp/$1.err"; fail "12 layers crashed ($1)"; }
   [ "$(grep -c ", $1)" "$tmp/$1.err")" = "$(ls "$here"/samples/*.wav | wc -l)" ] || { cat "$tmp/$1.err"; fail "12 layers did not run on the $1"; }
   echo "ok: 12 layers run on the $1"
@@ -50,8 +42,6 @@ else
   echo 'SKIPPED 12 layers on the Neural Engine: no ane-d (PATH or $ANE_D) or no /dev/accel/accel0'
 fi
 
-# 3. Clips from a capture directory, imported, corrected, scored side by
-#    side and packed. EKO_ANE=0 because the daemon above is gone.
 export EKO=$eko EKO_ANE=0 EKO_SOCKET=$tmp/eko.sock EKO_RECORDER=$here/fake-recorder EKO_TYPER=$here/fake-typer
 export EKO_TYPED=$tmp/typed XDG_STATE_HOME=$tmp/state WAYLAND_DISPLAY= EKO_CAPTURE_DIR=$tmp/capture
 for name in jfk fleurs-en; do
@@ -74,7 +64,6 @@ bb "$tools/voice.bb" pack "$tmp/voice" >/dev/null
 mkdir "$tmp/unpacked"; tar xzf "$tmp/voice/voice.tar.gz" -C "$tmp/unpacked"
 jq -r .audio_filepath "$tmp/unpacked/manifest.jsonl" | while read -r w; do [ -s "$tmp/unpacked/$w" ] || fail "the pack lacks $w"; done
 for f in train.py gguf_patch.py gguf_prune_pack.py nemo-constraints.txt; do cmp "$tools/$f" "$tmp/unpacked/$f"; done
-# Two models of one name keep a result file each.
 mkdir "$tmp/other"
 ln -s "$model" "$tmp/other/pruned.gguf"
 bb "$tools/voice.bb" score "$tmp/voice" "$tmp/pruned.gguf" "$tmp/other/pruned.gguf" >"$tmp/score"

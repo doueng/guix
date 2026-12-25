@@ -1,7 +1,3 @@
-//! A Wayland client just big enough for the HUD: one connection, one
-//! layer-shell surface and its shm buffers, written straight to the wire.
-//! No libwayland: messages are built in a fixed buffer and sent with
-//! sendmsg (file descriptors as SCM_RIGHTS); events are parsed in place.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -30,7 +26,6 @@ pub const Event = struct {
         return std.mem.readInt(u32, e.args[i * 4 ..][0..4], .little);
     }
 
-    /// The string argument starting at word i (length word, then bytes).
     pub fn string(e: Event, i: usize) []const u8 {
         const len = e.uint(i);
         if (len == 0) return "";
@@ -69,8 +64,6 @@ pub const Conn = struct {
         c.fd = -1;
     }
 
-    /// Starts a request; the arguments follow with put*, then end().
-    /// The id for the next object the client creates.
     pub fn newId(c: *Conn) u32 {
         defer c.next_id += 1;
         return c.next_id;
@@ -107,7 +100,6 @@ pub const Conn = struct {
         c.out_len += padded;
     }
 
-    /// A request of u32/i32 arguments.
     pub fn req(c: *Conn, object: u32, opcode: u16, args: anytype) void {
         const at = c.begin(object, opcode);
         inline for (args) |a| {
@@ -116,7 +108,6 @@ pub const Conn = struct {
         c.end(at);
     }
 
-    /// wl_registry.bind with the interface spelled out.
     pub fn bind(c: *Conn, registry: u32, name: u32, interface: []const u8, version: u32) u32 {
         const id = c.newId();
         const at = c.begin(registry, 0);
@@ -128,7 +119,6 @@ pub const Conn = struct {
         return id;
     }
 
-    /// zwlr_layer_shell_v1.get_layer_surface(id, surface, output=nil, layer, namespace).
     pub fn getLayerSurface(c: *Conn, shell: u32, surface: u32, layer: u32, namespace: []const u8) u32 {
         const id = c.newId();
         const at = c.begin(shell, 0);
@@ -141,7 +131,6 @@ pub const Conn = struct {
         return id;
     }
 
-    /// wl_shm.create_pool(id, fd, size): the fd goes with this flush.
     pub fn createPool(c: *Conn, shm: u32, fd: proc.fd_t, size: u32) !u32 {
         try c.flush();
         const id = c.newId();
@@ -171,8 +160,6 @@ pub const Conn = struct {
         c.out_fd = -1;
     }
 
-    /// The next whole event, reading more when `block`; null when none is
-    /// buffered (and, not blocking, none is waiting).
     pub fn next(c: *Conn, block: bool) !?Event {
         while (true) {
             const have = c.in_len - c.in_pos;
@@ -189,7 +176,6 @@ pub const Conn = struct {
                     return e;
                 }
             }
-            // Compact, then read more.
             std.mem.copyForwards(u8, c.in[0..have], c.in[c.in_pos..c.in_len]);
             c.in_len = have;
             c.in_pos = 0;
@@ -202,7 +188,6 @@ pub const Conn = struct {
             var msg: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
             const n = try proc.ok(linux.recvmsg(c.fd, &msg, linux.MSG.CMSG_CLOEXEC));
             if (n == 0) return error.Disconnected;
-            // eko binds nothing that sends file descriptors; close any.
             if (msg.controllen >= 20) {
                 const fd = std.mem.readInt(i32, control[16..20], .little);
                 if (fd >= 0) proc.close(fd);
@@ -216,7 +201,6 @@ test "requests are framed as the wire wants: id, size<<16|opcode, padded strings
     var c: Conn = .{};
     try std.testing.expectEqual(@as(u32, 2), c.newId());
     try std.testing.expectEqual(@as(u32, 3), c.bind(2, 7, "wl_shm", 1));
-    // header 8 + name 4 + string (4 + "wl_shm\0" padded to 8) + version 4 + id 4
     try std.testing.expectEqual(@as(usize, 32), c.out_len);
     try std.testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, c.out[0..4], .little));
     try std.testing.expectEqual(@as(u32, 32 << 16 | 0), std.mem.readInt(u32, c.out[4..8], .little));
@@ -228,7 +212,6 @@ test "requests are framed as the wire wants: id, size<<16|opcode, padded strings
 
 test "events parse from the read buffer" {
     var c: Conn = .{};
-    // registry.global(name 9, "wl_compositor", 4)
     var buf: [40]u8 = undefined;
     std.mem.writeInt(u32, buf[0..4], 2, .little);
     std.mem.writeInt(u32, buf[4..8], 36 << 16, .little);

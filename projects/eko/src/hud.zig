@@ -1,9 +1,3 @@
-//! The recording indicator: a pill at the bottom centre of the screen
-//! with live microphone bars while eko listens, and three dots while it
-//! transcribes. It is a layer-shell surface on an shm buffer the CPU
-//! draws (a few hundred pixels across): no GPU device, no swapchain, and
-//! it exists only during a session, so an idle eko draws and holds
-//! nothing. Without a Wayland display (tests, a TTY) there is no HUD.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -11,18 +5,79 @@ const wl = @import("wayland.zig");
 const proc = @import("proc.zig");
 const tokens = @import("tokens.zig");
 
-/// Logical size and place: the pill sits :overlay (12 px) above the
-/// bottom edge, where segel's OSD also sits (T447).
 pub const width = 76;
 pub const height = 26;
 pub const margin = 12;
 pub const n_bars = 9;
-/// The largest scale buffers are laid out for.
 const max_scale = 3;
 const max_pixels = width * max_scale * height * max_scale;
 const pool_bytes = 2 * max_pixels * 4;
-/// Redraws while listening, at most.
 const frame_ns = 33 * std.time.ns_per_ms;
+
+const proto = struct {
+    const display = struct {
+        const sync: u16 = 0;
+        const get_registry: u16 = 1;
+        const ev_error: u16 = 0;
+    };
+    const callback = struct {
+        const ev_done: u16 = 0;
+    };
+    const registry = struct {
+        const ev_global: u16 = 0;
+    };
+    const compositor = struct {
+        const create_surface: u16 = 0;
+        const create_region: u16 = 1;
+    };
+    const region = struct {
+        const destroy: u16 = 0;
+    };
+    const shm = struct {
+        const format_argb8888: u32 = 0;
+    };
+    const shm_pool = struct {
+        const create_buffer: u16 = 0;
+    };
+    const buffer = struct {
+        const destroy: u16 = 0;
+        const ev_release: u16 = 0;
+    };
+    const surface = struct {
+        const attach: u16 = 1;
+        const frame: u16 = 3;
+        const set_input_region: u16 = 5;
+        const commit: u16 = 6;
+        const set_buffer_scale: u16 = 8;
+        const damage_buffer: u16 = 9;
+    };
+    const viewporter = struct {
+        const get_viewport: u16 = 1;
+    };
+    const viewport = struct {
+        const set_destination: u16 = 2;
+    };
+    const fractional_manager = struct {
+        const get_fractional_scale: u16 = 1;
+    };
+    const fractional_scale = struct {
+        const ev_preferred_scale: u16 = 0;
+    };
+    const layer_shell = struct {
+        const layer_overlay: u32 = 3;
+    };
+    const layer_surface = struct {
+        const set_size: u16 = 0;
+        const set_anchor: u16 = 1;
+        const set_margin: u16 = 3;
+        const set_keyboard_interactivity: u16 = 4;
+        const ack_configure: u16 = 6;
+        const ev_configure: u16 = 0;
+        const ev_closed: u16 = 1;
+        const anchor_bottom: u32 = 2;
+        const keyboard_none: u32 = 0;
+    };
+};
 
 pub const State = enum { listening, transcribing };
 
@@ -35,7 +90,6 @@ const Buffer = struct {
 
 conn: wl.Conn = .{},
 globals: wl.Globals = .{},
-/// Object ids, 0 until created.
 ids: struct {
     registry: u32 = 0,
     sync: u32 = 0,
@@ -59,19 +113,15 @@ scale120: u32 = 240,
 fractional: bool = false,
 configured: bool = false,
 frame_pending: bool = false,
-/// The pending frame callback's id.
 frame: u32 = 0,
 shown: bool = false,
 last_draw: u64 = 0,
 levels: [n_bars]f32 = @splat(0),
-/// The bar being filled: sum of squares and samples so far.
 acc_sq: f32 = 0,
 acc_n: usize = 0,
 
 const Hud = @This();
 
-/// Connects and maps the surface. Any failure leaves no HUD (a log line,
-/// the dictation goes on).
 pub fn show(h: *Hud) !void {
     h.colors = tokens.load();
     try h.conn.connect();
@@ -79,7 +129,7 @@ pub fn show(h: *Hud) !void {
     const c = &h.conn;
     const ids = &h.ids;
     ids.registry = c.newId();
-    c.req(wl.display, 1, .{ids.registry}); // get_registry
+    c.req(wl.display, proto.display.get_registry, .{ids.registry});
     try h.roundtrip();
     if (h.globals.compositor == 0 or h.globals.shm == 0 or h.globals.layer_shell == 0) return error.MissingGlobal;
     ids.compositor = c.bind(ids.registry, h.globals.compositor, "wl_compositor", 4);
@@ -91,24 +141,24 @@ pub fn show(h: *Hud) !void {
         ids.fractional_manager = c.bind(ids.registry, h.globals.fractional_manager, "wp_fractional_scale_manager_v1", 1);
     }
     ids.surface = c.newId();
-    c.req(ids.compositor, 0, .{ids.surface}); // create_surface
+    c.req(ids.compositor, proto.compositor.create_surface, .{ids.surface});
     const region = c.newId();
-    c.req(ids.compositor, 1, .{region}); // create_region: empty, so clicks pass through
-    c.req(ids.surface, 5, .{region}); // set_input_region
-    c.req(region, 0, .{}); // destroy
+    c.req(ids.compositor, proto.compositor.create_region, .{region});
+    c.req(ids.surface, proto.surface.set_input_region, .{region});
+    c.req(region, proto.region.destroy, .{});
     if (h.fractional) {
         ids.viewport = c.newId();
-        c.req(ids.viewporter, 1, .{ ids.viewport, ids.surface }); // get_viewport
+        c.req(ids.viewporter, proto.viewporter.get_viewport, .{ ids.viewport, ids.surface });
         ids.fractional = c.newId();
-        c.req(ids.fractional_manager, 1, .{ ids.fractional, ids.surface }); // get_fractional_scale
-        c.req(ids.viewport, 2, .{ @as(i32, width), @as(i32, height) }); // set_destination
+        c.req(ids.fractional_manager, proto.fractional_manager.get_fractional_scale, .{ ids.fractional, ids.surface });
+        c.req(ids.viewport, proto.viewport.set_destination, .{ @as(i32, width), @as(i32, height) });
     }
-    ids.layer_surface = c.getLayerSurface(ids.layer_shell, ids.surface, 3, "eko"); // overlay
-    c.req(ids.layer_surface, 0, .{ @as(u32, width), @as(u32, height) }); // set_size
-    c.req(ids.layer_surface, 1, .{@as(u32, 2)}); // set_anchor: bottom
-    c.req(ids.layer_surface, 3, .{ @as(i32, 0), @as(i32, 0), @as(i32, margin), @as(i32, 0) }); // set_margin
-    c.req(ids.layer_surface, 4, .{@as(u32, 0)}); // keyboard: none
-    c.req(ids.surface, 6, .{}); // commit, no buffer: asks for a configure
+    ids.layer_surface = c.getLayerSurface(ids.layer_shell, ids.surface, proto.layer_shell.layer_overlay, "eko");
+    c.req(ids.layer_surface, proto.layer_surface.set_size, .{ @as(u32, width), @as(u32, height) });
+    c.req(ids.layer_surface, proto.layer_surface.set_anchor, .{proto.layer_surface.anchor_bottom});
+    c.req(ids.layer_surface, proto.layer_surface.set_margin, .{ @as(i32, 0), @as(i32, 0), @as(i32, margin), @as(i32, 0) });
+    c.req(ids.layer_surface, proto.layer_surface.set_keyboard_interactivity, .{proto.layer_surface.keyboard_none});
+    c.req(ids.surface, proto.surface.commit, .{});
     try h.roundtrip();
     if (!h.configured) return error.Protocol;
 
@@ -126,20 +176,18 @@ pub fn fd(h: *const Hud) proc.fd_t {
     return if (h.shown) h.conn.fd else -1;
 }
 
-/// wl_display.sync, then handles events until its callback is done.
 fn roundtrip(h: *Hud) !void {
     const c = &h.conn;
     h.ids.sync = c.newId();
-    c.req(wl.display, 0, .{h.ids.sync});
+    c.req(wl.display, proto.display.sync, .{h.ids.sync});
     try c.flush();
     while (true) {
         const e = (try c.next(true)).?;
-        if (e.object == h.ids.sync and e.opcode == 0) return;
+        if (e.object == h.ids.sync and e.opcode == proto.callback.ev_done) return;
         try h.handle(e);
     }
 }
 
-/// Handles what the compositor sent, without blocking.
 pub fn dispatch(h: *Hud) void {
     if (!h.shown) return;
     while (true) {
@@ -157,12 +205,12 @@ fn handle(h: *Hud, e: wl.Event) !void {
     const c = &h.conn;
     const ids = &h.ids;
     if (e.object == wl.display) {
-        if (e.opcode == 0) {
+        if (e.opcode == proto.display.ev_error) {
             std.log.err("wayland error on object {d}: code {d}: {s}", .{ e.uint(0), e.uint(1), e.string(2) });
             return error.Protocol;
         }
     } else if (e.object == ids.registry) {
-        if (e.opcode != 0) return;
+        if (e.opcode != proto.registry.ev_global) return;
         const name = e.uint(0);
         const iface = e.string(1);
         inline for (.{ "wl_compositor", "wl_shm", "zwlr_layer_shell_v1", "wp_viewporter", "wp_fractional_scale_manager_v1" }, .{ "compositor", "shm", "layer_shell", "viewporter", "fractional_manager" }) |want, field| {
@@ -170,34 +218,31 @@ fn handle(h: *Hud, e: wl.Event) !void {
         }
     } else if (e.object == ids.layer_surface and ids.layer_surface != 0) {
         switch (e.opcode) {
-            0 => {
-                c.req(ids.layer_surface, 6, .{e.uint(0)}); // ack_configure
+            proto.layer_surface.ev_configure => {
+                c.req(ids.layer_surface, proto.layer_surface.ack_configure, .{e.uint(0)});
                 h.configured = true;
             },
-            1 => h.lost(), // closed
+            proto.layer_surface.ev_closed => h.lost(),
             else => {},
         }
     } else if (e.object == ids.fractional and ids.fractional != 0) {
-        if (e.opcode != 0) return;
+        if (e.opcode != proto.fractional_scale.ev_preferred_scale) return;
         const s = std.math.clamp(e.uint(0), 120, max_scale * 120);
         if (s != h.scale120) {
             h.scale120 = s;
             h.last_draw = 0;
         }
     } else if (e.object == h.frame) {
-        h.frame_pending = false; // done: the compositor showed the last draw
+        h.frame_pending = false;
     } else {
-        for (&h.buffers) |*b| if (e.object == b.id and b.id != 0 and e.opcode == 0) {
-            b.busy = false; // release
+        for (&h.buffers) |*b| if (e.object == b.id and b.id != 0 and e.opcode == proto.buffer.ev_release) {
+            b.busy = false;
         };
     }
 }
 
-/// Samples per bar: 60 ms, so the nine bars show the last half second.
 const bar_samples = 960;
 
-/// Adds the latest audio; each 60 ms becomes a bar (its RMS level), and
-/// the bars scroll left.
 pub fn level(h: *Hud, samples: []const i16) void {
     for (samples) |s| {
         const x: f32 = @floatFromInt(s);
@@ -215,8 +260,6 @@ pub fn level(h: *Hud, samples: []const i16) void {
     h.levels[n_bars - 1] = v;
 }
 
-/// Redraws while listening, at most every frame_ns and once the last
-/// frame was shown.
 pub fn tick(h: *Hud) void {
     if (!h.shown or h.frame_pending) return;
     if (proc.now() -% h.last_draw < frame_ns) return;
@@ -232,20 +275,19 @@ pub fn draw(h: *Hud, state: State) void {
     const slot: usize = if (!h.buffers[0].busy) 0 else if (!h.buffers[1].busy) 1 else return;
     const b = &h.buffers[slot];
     if (b.w != w or b.h != ht) {
-        if (b.id != 0) c.req(b.id, 0, .{}); // wl_buffer.destroy
+        if (b.id != 0) c.req(b.id, proto.buffer.destroy, .{});
         b.* = .{ .id = c.newId(), .w = w, .h = ht };
-        // wl_shm_pool.create_buffer(id, offset, w, h, stride, argb8888)
-        c.req(h.ids.pool, 0, .{ b.id, @as(i32, @intCast(slot * max_pixels * 4)), @as(i32, @intCast(w)), @as(i32, @intCast(ht)), @as(i32, @intCast(w * 4)), @as(u32, 0) });
+        c.req(h.ids.pool, proto.shm_pool.create_buffer, .{ b.id, @as(i32, @intCast(slot * max_pixels * 4)), @as(i32, @intCast(w)), @as(i32, @intCast(ht)), @as(i32, @intCast(w * 4)), proto.shm.format_argb8888 });
     }
     const px: []u32 = @as([*]u32, @ptrCast(h.pixels.ptr))[slot * max_pixels ..][0 .. w * ht];
     render(px, w, ht, scale, h.colors, state, &h.levels);
     const s = h.ids.surface;
-    c.req(s, 1, .{ b.id, @as(i32, 0), @as(i32, 0) }); // attach
-    if (!h.fractional) c.req(s, 8, .{@as(i32, 2)}); // set_buffer_scale
-    c.req(s, 9, .{ @as(i32, 0), @as(i32, 0), @as(i32, @intCast(w)), @as(i32, @intCast(ht)) }); // damage_buffer
+    c.req(s, proto.surface.attach, .{ b.id, @as(i32, 0), @as(i32, 0) });
+    if (!h.fractional) c.req(s, proto.surface.set_buffer_scale, .{@as(i32, 2)});
+    c.req(s, proto.surface.damage_buffer, .{ @as(i32, 0), @as(i32, 0), @as(i32, @intCast(w)), @as(i32, @intCast(ht)) });
     h.frame = c.newId();
-    c.req(s, 3, .{h.frame}); // frame
-    c.req(s, 6, .{}); // commit
+    c.req(s, proto.surface.frame, .{h.frame});
+    c.req(s, proto.surface.commit, .{});
     b.busy = true;
     h.frame_pending = true;
     h.last_draw = proc.now();
@@ -257,8 +299,6 @@ pub fn hide(h: *Hud) void {
     h.lost();
 }
 
-// ---------------------------------------------------------------- drawing
-
 fn premul(rgb: u32, a: f32) u32 {
     const A: u32 = @intFromFloat(@round(std.math.clamp(a, 0, 1) * 255));
     const r = ((rgb >> 16) & 0xff) * A / 255;
@@ -267,7 +307,6 @@ fn premul(rgb: u32, a: f32) u32 {
     return (A << 24) | (r << 16) | (g << 8) | bl;
 }
 
-/// src over dst, both premultiplied ARGB.
 fn over(dst: u32, src: u32) u32 {
     const sa = src >> 24;
     var out: u32 = 0;
@@ -281,8 +320,6 @@ fn over(dst: u32, src: u32) u32 {
     return out;
 }
 
-/// Signed distance from p to a rounded box centred at (cx, cy) with half
-/// extents (hx, hy) and corner radius r. Negative inside.
 fn sdRoundBox(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) f32 {
     const qx = @abs(px - cx) - (hx - r);
     const qy = @abs(py - cy) - (hy - r);
@@ -295,15 +332,14 @@ fn coverage(d: f32) f32 {
     return std.math.clamp(0.5 - d, 0, 1);
 }
 
-/// Draws the HUD into px (w × h pixels at `scale` pixels per logical px).
 pub fn render(px: []u32, w: u32, h: u32, scale: f32, colors: tokens.Colors, state: State, levels: *const [n_bars]f32) void {
     assert(px.len == w * h);
     const fw: f32 = @floatFromInt(w);
     const fh: f32 = @floatFromInt(h);
     const cx = fw / 2;
     const cy = fh / 2;
-    const r = fh / 2; // a pill: fully round ends
-    const line = @max(1.0, scale); // the 1 px card border
+    const r = fh / 2;
+    const line = @max(1.0, scale);
     const bar_w = 3.0 * scale;
     const gap = 3.0 * scale;
     const span = @as(f32, n_bars) * bar_w + @as(f32, n_bars - 1) * gap;
@@ -353,10 +389,10 @@ test "the pill: clear corners, card glass inside, accent bars, dots when transcr
     var levels: [n_bars]f32 = @splat(1);
     const colors: tokens.Colors = .{};
     render(&px, w, h, s, colors, .listening, &levels);
-    try std.testing.expectEqual(@as(u32, 0), px[0]); // corner: outside the pill
-    try std.testing.expectEqual(premul(colors.accent, 1), px[(h / 2) * w + w / 2 - 1]); // the middle bar
-    const glass = px[(h / 2) * w + 6 * 2 + 1]; // left end, inside the border
+    try std.testing.expectEqual(@as(u32, 0), px[0]);
+    try std.testing.expectEqual(premul(colors.accent, 1), px[(h / 2) * w + w / 2 - 1]);
+    const glass = px[(h / 2) * w + 6 * 2 + 1];
     try std.testing.expectEqual(@as(u32, @intFromFloat(@round(0.85 * 255))), glass >> 24);
     render(&px, w, h, s, colors, .transcribing, &levels);
-    try std.testing.expectEqual(premul(colors.current, 1), px[(h / 2) * w + w / 2]); // the middle dot
+    try std.testing.expectEqual(premul(colors.current, 1), px[(h / 2) * w + w / 2]);
 }

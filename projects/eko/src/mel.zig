@@ -1,9 +1,3 @@
-//! NeMo's log-mel front end for Parakeet, as transcribe.cpp computes it:
-//! pre-emphasis 0.97, zero padding of n_fft/2 on each side, a symmetric
-//! Hann window of 400 centred in a 512-point FFT (fp64), power spectrum,
-//! 128 Slaney mel bands to 8 kHz, log(x + 2^-24), then per-band
-//! normalisation over all but the last frame (unbiased std + 1e-5), the
-//! last frame zeroed as NeMo masks it.
 const std = @import("std");
 const assert = std.debug.assert;
 const limits = @import("limits.zig");
@@ -16,7 +10,6 @@ const pad = n_fft / 2;
 
 pub const Frontend = struct {
     window: [n_fft]f64,
-    /// [mel][freq]; each band is non-zero only in [lo, hi).
     fb: [n_mels][n_freq]f32,
     lo: [n_mels]u16,
     hi: [n_mels]u16,
@@ -68,8 +61,6 @@ pub const Frontend = struct {
         return n_samples / hop + 1;
     }
 
-    /// Writes [frames][n_mels] into out and returns the frame count.
-    /// pcm is 16 kHz mono in [-1, 1].
     pub fn compute(f: *const Frontend, pcm: []const f32, out: []f32) usize {
         assert(pcm.len >= pad + 1 and pcm.len <= limits.max_samples);
         const n = frames(pcm.len);
@@ -79,7 +70,6 @@ pub const Frontend = struct {
         return n;
     }
 
-    /// The pre-emphasised, zero-padded signal at padded index i.
     inline fn sample(pcm: []const f32, i: usize) f64 {
         if (i < pad or i - pad >= pcm.len) return 0;
         const j = i - pad;
@@ -182,5 +172,5 @@ test "a 1 kHz tone peaks in the band holding 1 kHz" {
     for (row, 0..) |v, m| {
         if (v > row[best]) best = m;
     }
-    try std.testing.expect(f.lo[best] <= 32 and f.hi[best] > 32); // bin 32 = 1000 Hz
+    try std.testing.expect(f.lo[best] <= 32 and f.hi[best] > 32);
 }

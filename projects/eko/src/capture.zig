@@ -1,12 +1,3 @@
-//! Opt-in training data: with EKO_CAPTURE_DIR (or --capture-dir DIR) each
-//! dictation that heard words leaves
-//!
-//!   DIR/wav/<UTC time>-<pid>.wav   what the recorder gave, 16 kHz mono s16
-//!   DIR/manifest.jsonl             a line {audio_filepath, duration, text,
-//!                                  timestamp, model}, paths relative to DIR
-//!
-//! the layout tools/voice/voice.bb imports. Unset, nothing is ever written.
-//! Files are private to the user (0600, directories 0700): this is speech.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -15,7 +6,6 @@ const wav = @import("wav.zig");
 
 pub const max_dir_bytes = 3072;
 
-/// An absolute directory path; empty is off.
 pub const Dir = struct {
     buf: [max_dir_bytes]u8 = undefined,
     len: usize = 0,
@@ -24,8 +14,6 @@ pub const Dir = struct {
         return d.buf[0..d.len];
     }
 
-    /// From a flag or environment value. A relative path is resolved here,
-    /// in the client, because the session that writes was started elsewhere.
     pub fn from(path: []const u8) error{ CaptureDirTooLong, NoCwd }!Dir {
         var d: Dir = .{};
         if (path.len == 0) return d;
@@ -43,19 +31,15 @@ pub const Dir = struct {
 };
 
 const name_bytes = 64;
-/// A transcript byte takes at most six in JSON (a \u00xx escape).
 var line_buf: [limits.max_text_bytes * 6 + 8192]u8 = undefined;
 
 pub const Entry = struct {
     samples: []const i16,
     text: []const u8,
-    /// Which model heard it, so clips a weak model labelled can be told apart.
     model: []const u8,
-    /// When, in nanoseconds since the epoch.
     unix_ns: i128,
 };
 
-/// The clip is complete on disk before the manifest names it.
 pub fn save(dir: []const u8, e: Entry) !void {
     var path: [max_dir_bytes + name_bytes + 16]u8 = undefined;
     _ = try std.fmt.bufPrint(&path, "{s}/wav\x00", .{dir});
@@ -103,13 +87,10 @@ fn writeWav(path: [:0]const u8, samples: []const i16) !void {
     try writeAll(fd, std.mem.sliceAsBytes(samples));
 }
 
-/// Two dictations can end at once (a new start is allowed while the last one
-/// transcribes), so the append is under a lock, and a full disk takes the
-/// half-written line back.
 fn appendLine(path: [:0]const u8, line: []const u8) !void {
     const fd = try sys.openZ(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600);
     defer sys.close(fd);
-    try sys.flock(fd, 2); // LOCK_EX
+    try sys.flock(fd, std.posix.LOCK.EX);
     const before: u64 = @intCast((try sys.fstat(fd)).size);
     errdefer sys.ftruncate(fd, before) catch {};
     try writeAll(fd, line);
@@ -129,9 +110,6 @@ fn manifestLine(buf: []u8, name: []const u8, stamp: []const u8, e: Entry) ![]con
     return w.buffered();
 }
 
-/// A JSON string of any bytes: file names and a transcript cut at
-/// max_text_bytes need not be UTF-8, and one bad byte would make the whole
-/// line unreadable, so each becomes U+FFFD.
 fn jsonString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
     var i: usize = 0;
@@ -152,7 +130,6 @@ fn jsonString(w: *std.Io.Writer, s: []const u8) !void {
     try w.writeByte('"');
 }
 
-/// UTC: 2026-12-23T23:01:12.345Z, or without the colons in a file name.
 fn timestamp(buf: *[32]u8, unix_ns: i128, style: enum { json, file }) []const u8 {
     const ms: u64 = @intCast(@divFloor(unix_ns, std.time.ns_per_ms));
     const secs: std.time.epoch.EpochSeconds = .{ .secs = ms / 1000 };
@@ -169,8 +146,6 @@ fn timestamp(buf: *[32]u8, unix_ns: i128, style: enum { json, file }) []const u8
 test "a manifest line is one line of JSON that reads back as what was said" {
     const prop = @import("prop.zig");
     const Reach = enum { quote_or_backslash, control_byte, multibyte, invalid_utf8, empty, beyond_a_page };
-    // One menu per kind of byte jsonString treats differently, and the
-    // UTF-8 lengths with their cut-off, overlong and surrogate forms.
     const pieces = [_][]const u8{
         "word",         " ",            "\"",           "\\",       "\\u0041",
         "\n",           "\r",           "\x00",         "\x1f",     "\x7f",
@@ -190,7 +165,6 @@ test "a manifest line is one line of JSON that reads back as what was said" {
     var reached: std.enums.EnumArray(Reach, usize) = .initFill(0);
     for (0..1000) |case| {
         errdefer prop.report("manifestLine", seed, case);
-        // A few pieces per case, so some cases are all valid and some all bad.
         var active: [4][]const u8 = undefined;
         for (&active) |*a| a.* = pieces[r.uintLessThan(usize, pieces.len)];
         const count = switch (r.uintLessThan(u8, 10)) {
@@ -237,7 +211,6 @@ test "a timestamp is the instant it was made from, in both styles" {
     var reached: std.enums.EnumArray(Reach, usize) = .initFill(0);
     for (0..20_000) |case| {
         errdefer prop.report("timestamp", seed, case);
-        // Any day from 1970 to 2106, half the time at one of its two ends.
         const in_day = switch (r.uintLessThan(u8, 4)) {
             0 => 0,
             1 => day_ms - 1,
@@ -258,8 +231,6 @@ test "a timestamp is the instant it was made from, in both styles" {
         const y = try field(json, 0, 4);
         const m = try field(json, 5, 2);
         const d = try field(json, 8, 2);
-        // The days since 1970 by the March-based count, which shares nothing
-        // with std's walk through the years and months.
         const years = if (m <= 2) y - 1 else y;
         const month = if (m <= 2) m + 9 else m - 3;
         const days = years * 365 + years / 4 - years / 100 + years / 400 + (153 * month + 2) / 5 + d - 1 - 719_468;

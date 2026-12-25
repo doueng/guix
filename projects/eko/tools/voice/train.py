@@ -27,34 +27,26 @@ import re
 import subprocess
 import sys
 
-# How much worse than the base model general English may get, in points of WER.
 MAX_LIBRISPEECH_LOSS = 0.5
-# Your clips' share of each epoch, repeated at most MAX_REPEATS times to reach it.
 VOICE_SHARE = 0.25
 MAX_REPEATS = 8
 DISTILL_WEIGHT = 10.0
 
 
 def kept_layers(depth, n):
-    """Which N of DEPTH layers a pruned model starts from."""
     if not 1 <= n <= depth:
         sys.exit(f'cannot keep {n} of {depth} encoder layers')
     return [round(i * (depth - 1) / max(n - 1, 1)) for i in range(n)]
 
 
 def teacher_targets(kept, depth):
-    """For each kept layer the teacher layer whose output it should give: the
-    last one before the next kept layer, so it also learns the work of the
-    layers dropped after it."""
     return [nxt - 1 for nxt in kept[1:]] + [depth - 1]
 
 
 def verdict(base, new, mode):
-    """Why NEW should not replace BASE; empty when it should."""
     why = []
     if mode == 'finetune' and new['you'] >= base['you']:
         why.append(f"your clips did not improve: {base['you']} -> {new['you']}% WER")
-    # A smaller model is worth having for its speed alone.
     if mode == 'distill' and new['you'] > base['you']:
         why.append(f"your clips got worse: {base['you']} -> {new['you']}% WER")
     if new['librispeech'] > base['librispeech'] + MAX_LIBRISPEECH_LOSS:
@@ -69,7 +61,6 @@ def read_manifest(path):
 
 
 def write_manifest(path, rows):
-    # Complete or absent: a rerun skips the steps whose manifest exists.
     with open(f'{path}.tmp', 'w') as f:
         for r in rows:
             f.write(json.dumps({k: r[k] for k in ('audio_filepath', 'duration', 'text')}) + '\n')
@@ -78,7 +69,6 @@ def write_manifest(path, rows):
 
 
 def spread(items, n):
-    """At most N of ITEMS, evenly spaced, so they cover every speaker."""
     return items if n >= len(items) else [items[i * len(items) // n] for i in range(n)]
 
 
@@ -114,7 +104,6 @@ def data(voice, work, hours):
         write_manifest(f'{work}/librispeech.json', spread(librispeech(work, 'test-clean'), 200))
     replay = f'{work}/replay-unlabelled.json'
     if not os.path.exists(replay):
-        # dev-clean is 5.4 h in 340 MB; train-clean-100 is 100 h in 6.3 GB.
         rows = [r for r in librispeech(work, 'dev-clean' if hours <= 5 else 'train-clean-100') if r['duration'] <= 20]
         mean = sum(r['duration'] for r in rows) / len(rows)
         write_manifest(replay, spread(rows, int(hours * 3600 / mean)) if hours > 0 else [])
@@ -155,7 +144,6 @@ def score(nemo, work, out):
     model = restore(nemo)
     result = {}
     for key, name in (('you', 'test'), ('librispeech', 'librispeech')):
-        # A clip with no words left after norm has no WER.
         rows = [r for r in read_manifest(f'{work}/{name}.json') if norm(r['text'])]
         heard = transcribe(model, rows)
         result[key] = round(100 * jiwer.wer([norm(r['text']) for r in rows], [norm(h) for h in heard]), 2)
@@ -181,7 +169,6 @@ def prune(model, kept):
 
 
 def distill_from(model, teacher, targets):
-    """Adds the distance to TEACHER to the loss of MODEL's own training step."""
     import torch
     seen = {'student': {}, 'teacher': {}}
 
@@ -193,8 +180,6 @@ def distill_from(model, teacher, targets):
     for i, (layer, t) in enumerate(zip(model.encoder.layers, targets)):
         layer.register_forward_hook(keep('student', i))
         teacher.encoder.layers[t].register_forward_hook(keep('teacher', i))
-    # The features before SpecAugment: the student learns to hear through the
-    # masking what the teacher hears without it.
     model.preprocessor.register_forward_hook(keep('student', 'features'))
     teacher.requires_grad_(False)
     rnnt_only = model.add_auxiliary_losses

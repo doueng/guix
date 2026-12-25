@@ -1,12 +1,9 @@
 const std = @import("std");
 
-/// eko: push-to-talk dictation for the M1 under Asahi Linux.
-/// One static aarch64 binary, build/eko (zig build install --prefix build).
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = .{ .cpu_model = .native } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
-    // The programs eko runs; the Guix package passes store paths.
     const options = b.addOptions();
     options.addOption([]const u8, "pw_record", b.option([]const u8, "pw-record", "pw-record to capture with") orelse "pw-record");
     options.addOption([]const u8, "wtype", b.option([]const u8, "wtype", "wtype to type with") orelse "wtype");

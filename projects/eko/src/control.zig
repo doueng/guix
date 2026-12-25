@@ -1,7 +1,3 @@
-//! The `eko dictation` commands, Hex's shape: start, stop [--print],
-//! toggle. They talk to the session (session.zig) over a Unix socket at
-//! $EKO_SOCKET, else $XDG_RUNTIME_DIR/eko.sock. No session means no
-//! dictation: there is no daemon.
 const std = @import("std");
 const linux = std.os.linux;
 const proc = @import("proc.zig");
@@ -31,7 +27,6 @@ fn socket() !proc.fd_t {
     return @intCast(try proc.ok(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
 }
 
-/// A connection to the running session, or null when there is none.
 fn connect(path: [:0]const u8) ?proc.fd_t {
     const fd = socket() catch return null;
     const a = address(path);
@@ -40,19 +35,16 @@ fn connect(path: [:0]const u8) ?proc.fd_t {
     return null;
 }
 
-/// Starts a session unless one is recording: binds the socket, then forks
-/// the session and returns, so a `stop` that follows finds it.
 pub fn start(model: [*:0]const u8, capture_dir: *const CaptureDir) !void {
     const path = socketPath();
-    // Two starts at once: the lock lets one of them bind.
     var lock_path: [112]u8 = undefined;
     const lp = try printZ(&lock_path, "{s}.lock", .{path});
     const lock: proc.fd_t = @intCast(try proc.ok(linux.open(lp, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600)));
     defer proc.close(lock);
-    _ = linux.flock(lock, 2); // LOCK_EX
+    _ = linux.flock(lock, std.posix.LOCK.EX);
 
     if (connect(path)) |fd| {
-        proc.close(fd); // Already recording: repeating changes nothing.
+        proc.close(fd);
         return;
     }
     _ = linux.unlink(path);
@@ -66,15 +58,12 @@ pub fn start(model: [*:0]const u8, capture_dir: *const CaptureDir) !void {
         proc.close(listener);
         return;
     }
-    // The session: its own process group, stdio to the log.
     _ = linux.setsid();
     proc.close(lock);
     redirectToLog();
     std.c._exit(session.run(listener, path.ptr, model, capture_dir));
 }
 
-/// Session logs: $XDG_STATE_HOME/eko/eko.log (one line per dictation),
-/// truncated once past 1 MiB.
 fn redirectToLog() void {
     var buf: [4096]u8 = undefined;
     const state = if (std.c.getenv("XDG_STATE_HOME")) |s| std.mem.span(s) else blk: {
@@ -82,7 +71,6 @@ fn redirectToLog() void {
         break :blk std.fmt.bufPrint(buf[2048..], "{s}/.local/state", .{home}) catch "/tmp";
     };
     const dir = printZ(&buf, "{s}/eko", .{state}) catch return;
-    // mkdir -p
     for (dir[1..], 1..) |c, i| if (c == '/') {
         buf[i] = 0;
         _ = linux.mkdir(@ptrCast(&buf), 0o700);
@@ -100,16 +88,12 @@ fn redirectToLog() void {
 }
 
 pub const StopResult = struct {
-    /// 0, 1 (error) or 4 (nothing said), as `hex dictation stop` exits.
     exit: u8,
     text: []const u8,
 };
 
 var reply_buf: [@import("limits.zig").max_text_bytes + 1]u8 = undefined;
 
-/// Stops the session and waits for its answer. A press and its release
-/// run as two processes; on a quick tap the release may come first, so
-/// this waits up to 500 ms for a session to appear.
 pub fn stop(cmd: session.Command, capture_dir: *const CaptureDir) StopResult {
     const path = socketPath();
     var waited: u32 = 0;
@@ -138,7 +122,6 @@ pub fn stop(cmd: session.Command, capture_dir: *const CaptureDir) StopResult {
     }, .text = reply_buf[1..n] };
 }
 
-/// Stops a recording session, else starts one.
 pub fn toggle(model: [*:0]const u8, capture_dir: *const CaptureDir) !?StopResult {
     if (connect(socketPath())) |fd| {
         proc.close(fd);

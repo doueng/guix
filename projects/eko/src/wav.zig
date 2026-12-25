@@ -1,12 +1,8 @@
-//! Reads and writes 16 kHz mono 16-bit PCM WAV files (what pw-record and the test
-//! corpus write) into f32 samples. Other formats are refused, not
-//! converted: eko captures 16 kHz itself.
 const std = @import("std");
 const limits = @import("limits.zig");
 
 pub const Error = error{ NotWav, UnsupportedFormat, TooLong };
 
-/// The 44 bytes before n samples of 16 kHz mono s16.
 pub fn header(n: usize) [44]u8 {
     const data: u32 = @intCast(n * 2);
     var h: [44]u8 = undefined;
@@ -14,7 +10,7 @@ pub fn header(n: usize) [44]u8 {
     std.mem.writeInt(u32, h[4..8], 36 + data, .little);
     @memcpy(h[8..16], "WAVEfmt ");
     std.mem.writeInt(u32, h[16..20], 16, .little);
-    std.mem.writeInt(u16, h[20..22], 1, .little); // PCM
+    std.mem.writeInt(u16, h[20..22], 1, .little);
     std.mem.writeInt(u16, h[22..24], 1, .little);
     std.mem.writeInt(u32, h[24..28], limits.sample_rate, .little);
     std.mem.writeInt(u32, h[28..32], limits.sample_rate * 2, .little);

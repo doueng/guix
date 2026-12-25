@@ -27,7 +27,6 @@ fn err(comptime fmt: []const u8, args: anytype) void {
 
 var path_buf: [4096]u8 = undefined;
 
-/// $EKO_MODEL, else ~/.local/share/eko/parakeet-unified-en-0.6b-Q8_0.gguf.
 fn modelPath() [*:0]const u8 {
     if (sys.getenv("EKO_MODEL")) |p| if (p.len > 0) return p.ptr;
     const home = sys.getenv("HOME") orelse "/";
@@ -95,7 +94,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 if (capture_path.len == 0) return usage();
             } else return usage();
         }
-        // A bad directory must not cost the dictation: it runs uncaptured.
         const dir = capture.Dir.from(capture_path) catch |e| bad: {
             err("eko: not capturing: {t}\n", .{e});
             break :bad capture.Dir{};

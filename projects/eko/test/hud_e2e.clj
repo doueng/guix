@@ -1,8 +1,3 @@
-;; The HUD over a headless segel: runs inside `segel --headless-eval`
-;; (test/hud.sh drives it). A dictation's pill must be on screen at the
-;; bottom centre while eko listens (accent bars), show the transcribing
-;; dots after the stop, and be gone with the session. Writes
-;; $EKO_HUD_OUT/facts.edn.
 (ns hud-e2e
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -43,14 +38,12 @@
     (mapv #(bit-and 0xff (aget px (+ i %))) [0 1 2])))
 
 (defn count-in-band
-  "Pixels in the bottom-centre band (where the pill sits) that PRED takes."
   [img pred]
   (let [{:keys [w h]} img]
     (count (for [y (range (- h (quot h 10)) h 2) x (range (- (quot w 2) 150) (+ (quot w 2) 150) 2)
                  :when (pred (rgb img x y))]
              1))))
 
-;; Catppuccin accent #cba6f7 and current #89b4fa, within a margin.
 (defn near [[r g b] [r0 g0 b0]] (every? #(< (abs %) 24) [(- r r0) (- g g0) (- b b0)]))
 (def accent? #(near % [0xcb 0xa6 0xf7]))
 (def current? #(near % [0x89 0xb4 0xfa]))
@@ -65,8 +58,6 @@
 (def start (run "start"))
 (pump! 1500)
 (def listening (read-ppm (shot! "listening")))
-;; The fake recorder stays open: the stop's tail and the transcription
-;; take a few hundred ms, the dots show meanwhile.
 (def stop (run "stop" "--print"))
 (pump! 60)
 (def transcribing (read-ppm (shot! "transcribing")))

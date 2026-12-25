@@ -1,15 +1,3 @@
-//! One dictation, from `eko dictation start` to the typed text, in a
-//! process of its own: eko keeps nothing resident between dictations.
-//!
-//! The start command binds the control socket and forks the session,
-//! which at once starts the recorder (pw-record, raw 16 kHz mono s16 on
-//! a pipe), then maps the model and faults its pages in on another thread
-//! while the person speaks. A stop (or reaching limits.max_seconds) reads
-//! on for a short tail, so the words said as the key went up arrive,
-//! stops the recorder, transcribes, and types the text (wtype) or hands
-//! it to the client that asked to print it. Then the process exits and
-//! the kernel takes back everything; the model's pages stay in the page
-//! cache for the next dictation.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -38,8 +26,6 @@ fn countWords(text: []const u8) u64 {
     return count;
 }
 
-/// Emit dictation metadata ONLY (:eko/span-ms, :eko/ane-active?, :eko/word-count).
-/// Strictly zero audio samples and zero transcript text go to the fact ring.
 fn emitEkoFacts(span_ms: u64, ane_active: bool, word_count: u64) void {
     if (std.c.getenv("VIRKE_FACTS_DISABLE")) |v| {
         if (std.mem.eql(u8, std.mem.span(v), "1")) return;
@@ -63,21 +49,14 @@ fn cstr(comptime s: []const u8) [*:0]const u8 {
 const pw_record = cstr(options.pw_record);
 const wtype = cstr(options.wtype);
 
-/// The control protocol: the client sends one command byte and a capture
-/// directory ended by a NUL (nothing before it: whatever the start chose);
-/// the session answers with one status byte and, for `print`, the text,
-/// then closes.
 pub const Command = enum(u8) {
-    /// Stop and type the text into the focused window.
     stop = 's',
-    /// Stop and send the text back instead of typing it.
     print = 'p',
 };
 
 pub const Status = enum(u8) {
     ok = '0',
     error_ = '1',
-    /// Nothing was said: the transcript is empty.
     silence = '4',
 };
 
@@ -108,7 +87,6 @@ const Loader = struct {
             l.err = e;
             return;
         };
-        // ane-d packs the encoder from the same file while it prefaults.
         engine.accelBegin(l.model);
         engine.prefault();
         l.ns = proc.now() - t0;
@@ -133,8 +111,6 @@ fn recorderArgv() [*:null]const ?[*:0]const u8 {
     return &S.default;
 }
 
-/// Types text into the focused window: wtype, or $EKO_TYPER (tests), as
-/// TYPER -- TEXT.
 fn typeText(text: []const u8) !void {
     @memcpy(argv_text[0..text.len], text);
     argv_text[text.len] = 0;
@@ -145,7 +121,6 @@ fn typeText(text: []const u8) !void {
     if (status != 0) return error.TyperFailed;
 }
 
-/// The bytes up to a NUL, or null when they do not come within 200 ms.
 fn readDir(client: proc.fd_t) ?training.Dir {
     var d: training.Dir = .{};
     const deadline = proc.now() + 200 * std.time.ns_per_ms;
@@ -165,9 +140,6 @@ fn readDir(client: proc.fd_t) ?training.Dir {
     return null;
 }
 
-/// The session: `listener` is the bound, listening control socket.
-/// `start_dir` is where to keep the clip, unless the stop names another.
-/// Returns the process exit status.
 pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8, start_dir: *const training.Dir) u8 {
     const t_start = proc.now();
     const recorder = proc.spawn(recorderArgv(), true) catch |e| {
@@ -183,7 +155,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     if (std.c.getenv("EKO_NO_HUD") == null) hud.show() catch |e| log("eko: no HUD: {t}", .{e});
 
     const bytes: []u8 = std.mem.sliceAsBytes(&capture);
-    var got: usize = 0; // bytes captured
+    var got: usize = 0;
     var t_first: u64 = 0;
     var client: proc.fd_t = -1;
     var command: Command = .stop;
@@ -191,7 +163,6 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     var t_stop: u64 = 0;
     var recorder_open = true;
 
-    // Record until a stop arrives, the recorder ends or the buffer fills.
     while (t_stop == 0 and recorder_open and got < bytes.len) {
         var fds = [_]linux.pollfd{
             .{ .fd = recorder.out, .events = linux.POLL.IN },
@@ -211,8 +182,6 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         if (fds[1].revents != 0) {
             const c: proc.fd_t = @intCast(linux.accept4(listener, null, null, linux.SOCK.CLOEXEC));
             if (c >= 0) {
-                // A client that connects and says nothing (a start or
-                // toggle checking for a session) is dropped after 200 ms.
                 var b: [1]u8 = .{0};
                 var cfd = [_]linux.pollfd{.{ .fd = c, .events = linux.POLL.IN }};
                 const ready = linux.poll(&cfd, 1, 200) == 1;
@@ -228,11 +197,9 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     if (t_stop == 0) t_stop = proc.now();
     hud.dispatch();
     hud.draw(.transcribing);
-    // A new `start` from here on begins a new session.
     _ = linux.unlink(socket_path);
     proc.close(listener);
 
-    // The tail: what was said as the key went up.
     const tail_end = t_stop + tail_ms * std.time.ns_per_ms;
     while (recorder_open and got < bytes.len) {
         const t = proc.now();
@@ -263,7 +230,6 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         return 1;
     }
     Pool.pin(limits.p_core_first);
-    // A cold ane-d still loading: the CPU this time, the engine next time.
     _ = engine.accelReady(0);
     defer engine.accelClose();
     const text = engine.transcribe(pcm[0..samples]);

@@ -1,9 +1,3 @@
-//! A fixed pool of compute threads pinned to the M1's P-cores.
-//!
-//! Spawned once at startup; a parallel op hands every thread the same
-//! function and an atomic task counter. Between the ops of one
-//! transcription the workers spin briefly (the next op follows within
-//! microseconds), then sleep on a futex, so an idle eko has no wakeups.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -41,7 +35,6 @@ fn waitWhile(addr: *const std.atomic.Value(u32), value: u32) void {
     }
 }
 
-/// Pins the calling thread to one CPU.
 pub fn pin(cpu: usize) void {
     var set: linux.cpu_set_t = @splat(0);
     set[cpu / @bitSizeOf(usize)] |= @as(usize, 1) << @intCast(cpu % @bitSizeOf(usize));
@@ -55,8 +48,6 @@ pub fn start(p: *Pool) !void {
     }
 }
 
-/// The calling thread's slot in [0, limits.threads): workers 0..n-2, and
-/// the thread that calls run is the last.
 pub threadlocal var slot: usize = n_workers;
 
 fn worker(p: *Pool, index: usize) void {
@@ -80,8 +71,6 @@ fn work(p: *Pool) void {
     }
 }
 
-/// Runs func(ctx, t) for every t in [0, n_tasks) across the pool and the
-/// calling thread, returning when all are done.
 pub fn run(p: *Pool, func: Fn, ctx: *const anyopaque, n_tasks: usize) void {
     assert(p.pending.load(.acquire) == 0);
     if (n_tasks == 0) return;
@@ -101,7 +90,6 @@ pub fn run(p: *Pool, func: Fn, ctx: *const anyopaque, n_tasks: usize) void {
     }
 }
 
-/// Typed convenience: calls f(ctx, task) with ctx's real type.
 pub fn each(p: *Pool, comptime T: type, comptime f: fn (*const T, usize) void, ctx: *const T, n_tasks: usize) void {
     const Thunk = struct {
         fn call(c: *const anyopaque, t: usize) void {

@@ -1,8 +1,3 @@
-;; eko for Guix: guix build -f guix.scm builds bin/eko from this checkout,
-;; a static aarch64 musl binary for the M1 (-Dcpu=apple_m1: its kernels
-;; use the M1's dot-product and fp16 instructions; the build never runs
-;; it). pw-record and wtype are compiled in as store paths. Installing it
-;; puts eko on PATH and changes nothing else: ~/guix binds the key.
 (use-modules (guix packages)
              (guix gexp)
              (guix git-download)
@@ -13,16 +8,12 @@
 
 (define %source-dir (dirname (current-filename)))
 
-;; Zig 0.17.1, which Guix does not package yet (zig.scm), and, when a snabb
-;; checkout is beside this one or at SNABB_DIR, its build runner compiled
-;; once (snabb's zig-cache.scm: 150 s less per build).
 (define zig-0.17 (primitive-load (string-append %source-dir "/zig.scm")))
 (define %snabb-dir (or (getenv "SNABB_DIR") (string-append (dirname %source-dir) "/snabb")))
 (define zig-cache
   (let ((f (string-append %snabb-dir "/zig-cache.scm")))
     (and (file-exists? f) (primitive-load f))))
 
-;; virke: deps/virke when the checkout links one, else VIRKE_DIR, else ../virke.
 (define %virke-dir
   (let ((linked (string-append %source-dir "/deps/virke")))
     (cond ((file-exists? linked) (canonicalize-path linked))
@@ -40,7 +31,6 @@
   (and %virke-dir
        (local-file %virke-dir "virke-checkout" #:recursive? #t #:select? virke-file?)))
 
-;; What the build reads, so a commit to tests or docs rebuilds nothing.
 (define (source-file? file stat)
   (or (string=? file %source-dir)
       (let ((rel (string-drop file (+ 1 (string-length %source-dir)))))
@@ -62,7 +52,6 @@
     #~(list "-Dcpu=apple_m1"
             (string-append "-Dpw-record=" #$(file-append pipewire "/bin/pw-record"))
             (string-append "-Dwtype=" #$(file-append wtype "/bin/wtype")))
-    ;; check.sh runs the tests (they need the model and segel).
     #:tests? #f
     #:phases
     #~(modify-phases %standard-phases

@@ -1,11 +1,3 @@
-//! GGUF (v3) reader over a read-only shared mapping.
-//!
-//! Nothing is copied: keys, strings and tensor data are slices into the
-//! mapping, so the weights stay in the page cache, shared with every
-//! process that maps the same file, and the kernel pages them in on first
-//! touch and may drop them again under pressure (they are clean).
-//! The tables are fixed arrays sized by the limits below (TigerBeetle
-//! style: no allocation, a model larger than the limits is refused).
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -32,7 +24,6 @@ pub const ValueType = enum(u32) {
     _,
 };
 
-/// The ggml tensor types eko reads.
 pub const TensorType = enum(u32) {
     f32 = 0,
     f16 = 1,
@@ -58,9 +49,7 @@ pub const TensorType = enum(u32) {
 
 pub const Value = struct {
     type: ValueType,
-    /// The raw bytes of the value (for arrays: of the elements).
     bytes: []const u8,
-    /// Arrays: the element type and count.
     elem: ValueType = .u8,
     len: u64 = 0,
 
@@ -88,7 +77,6 @@ pub const Value = struct {
     pub fn string(v: Value) ?[]const u8 {
         return if (v.type == .string) v.bytes else null;
     }
-    /// The i-th element of an integer array.
     pub fn intAt(v: Value, i: usize) i64 {
         assert(v.type == .array and i < v.len);
         const w = scalarSize(v.elem).?;
@@ -101,7 +89,6 @@ pub const Value = struct {
         const one: Value = .{ .type = v.elem, .bytes = v.bytes[i * w ..][0..w] };
         return one.float().?;
     }
-    /// Iterates the strings of a string array.
     pub fn strings(v: Value) StringIter {
         assert(v.type == .array and v.elem == .string);
         return .{ .rest = v.bytes, .left = v.len };
@@ -144,7 +131,6 @@ pub const Error = error{ NotGguf, UnsupportedVersion, TooManyKv, TooManyTensors,
 
 pub const File = struct {
     map: []align(std.heap.page_size_min) const u8,
-    /// When the file was last written: a retrained model keeps its path and size.
     mtime_ns: i128 = 0,
     kv_keys: [max_kv][]const u8 = undefined,
     kv_vals: [max_kv]Value = undefined,
@@ -187,7 +173,6 @@ const Reader = struct {
         const n = try r.int(u64);
         return r.take(@intCast(n));
     }
-    /// Skips one value of type t, returning its bytes.
     fn value(r: *Reader, t: ValueType) Error!Value {
         if (scalarSize(t)) |n| return .{ .type = t, .bytes = try r.take(n) };
         switch (t) {
@@ -209,7 +194,6 @@ const Reader = struct {
     }
 };
 
-/// Parses a GGUF image already in memory (the mapping, or a test buffer).
 pub fn parse(f: *File, bytes: []align(std.heap.page_size_min) const u8) Error!void {
     f.* = .{ .map = bytes };
     var r: Reader = .{ .b = bytes };
@@ -247,7 +231,6 @@ pub fn parse(f: *File, bytes: []align(std.heap.page_size_min) const u8) Error!vo
         const be = t.type.blockElems();
         const n = t.elems();
         if (bb == 0) {
-            // A type eko does not compute with: keep the name, no data.
             t.data = &.{};
             continue;
         }
@@ -259,8 +242,6 @@ pub fn parse(f: *File, bytes: []align(std.heap.page_size_min) const u8) Error!vo
     }
 }
 
-/// Maps path read-only and shared, and parses it. The mapping lives until
-/// unmap; nothing else is allocated.
 pub fn open(f: *File, path: [*:0]const u8) !void {
     const fd = try sys.openZ(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     defer sys.close(fd);
@@ -269,8 +250,6 @@ pub fn open(f: *File, path: [*:0]const u8) !void {
     const rc = linux.mmap(null, len, .{ .READ = true }, .{ .TYPE = .SHARED }, fd, 0);
     if (linux.errno(rc) != .SUCCESS) return error.Mmap;
     const map: [*]align(std.heap.page_size_min) const u8 = @ptrFromInt(rc);
-    // Tell the kernel the access is random: no readahead of the 700 MB
-    // file when the header is read, only the pages a layer touches.
     _ = linux.madvise(@ptrFromInt(rc), len, linux.MADV.RANDOM);
     errdefer _ = linux.munmap(map, len);
     try parse(f, map[0..len]);

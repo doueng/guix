@@ -1,17 +1,12 @@
-//! The desktop's design tokens (T447), read from ~/.config/design/tokens.edn
-//! at the start of a session: the HUD's colours. Missing or unreadable,
-//! the defaults below are the same values.
 const std = @import("std");
 const linux = std.os.linux;
 
-/// 0xRRGGBB.
 pub const Colors = struct {
     bg: u32 = 0x1e1e2e,
     outline: u32 = 0x45475a,
     accent: u32 = 0xcba6f7,
     current: u32 = 0x89b4fa,
     text_faint: u32 = 0x6c7086,
-    /// :glass :card :alpha
     card_alpha: f32 = 0.85,
 };
 
@@ -38,7 +33,6 @@ pub fn load() Colors {
     return parse(file_buf[0..n]);
 }
 
-/// Reads the colours by role from the EDN text: `:accent "#cba6f7"`.
 pub fn parse(edn: []const u8) Colors {
     var c: Colors = .{};
     const color_at = std.mem.indexOf(u8, edn, ":color") orelse return c;

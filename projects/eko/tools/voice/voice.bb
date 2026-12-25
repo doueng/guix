@@ -1,19 +1,4 @@
 #!/usr/bin/env bb
-;; Your voice data for a personal eko model, made and scored on the laptop.
-;;
-;;   voice.bb prompts DIR [N]          write DIR/prompts.txt: N (default 420) sentences from
-;;                                     varv thread titles and jj commit subjects
-;;   voice.bb record DIR               read each prompt aloud; Enter starts, Enter stops
-;;   voice.bb import DIR CAPTURE [--all]
-;;                                     take dictations eko kept in CAPTURE (EKO_CAPTURE_DIR),
-;;                                     correcting each transcript; --all takes them unread,
-;;                                     for training only
-;;   voice.bb score DIR [MODEL...]     WER and speed of each model on the held-out clips,
-;;                                     side by side (no MODEL: the one eko runs)
-;;   voice.bb pack DIR                 DIR/voice.tar.gz to upload to Google Drive
-;;
-;; Every 8th clip whose text you read is held out as the test set and never
-;; trained on.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str]
          '[clojure.edn :as edn] '[cheshire.core :as json])
 
@@ -51,7 +36,6 @@
 (defn- split-of [i] (if (zero? (mod i 8)) "test" "train"))
 
 (defn- transcribe
-  "What MODEL (nil: eko's own) hears in each of WAVS, and the milliseconds it took."
   [wavs model]
   (if (empty? wavs)
     []
@@ -102,7 +86,6 @@
 (defn- words [s] (->> (str/split (str/lower-case s) #"[^a-z0-9'+.-]+") (map #(str/replace % #"^[.'-]+|[.'-]+$" "")) (remove str/blank?) vec))
 
 (defn- edit-ops
-  "Word-level edit distance and the reference words that were missed."
   [ref hyp]
   (let [r (words ref) h (words hyp) n (count r) m (count h)
         d (reduce (fn [d [i j]] (assoc-in d [i j] (cond (zero? i) j (zero? j) i
@@ -112,8 +95,6 @@
                   (for [i (range (inc n)) j (range (inc m))] [i j]))]
     {:errors (get-in d [n m]) :words n :missed (remove (set h) r)}))
 
-;; Under half a second is a slip of the key; over 40 s is more than the
-;; notebook trains on.
 (defn- usable? [{:keys [duration text]}] (and (<= 0.5 duration 40) (not (str/blank? text))))
 
 (defn import-captures [dir capture all?]
@@ -131,8 +112,6 @@
     (when (empty? rows) (throw (ex-info (str "no manifest.jsonl with dictations in " capture) {})))
     (fs/create-dirs (str dir "/wav"))
     (if all?
-      ;; An unread transcript is eko's own guess: held out, it would score eko
-      ;; against itself.
       (run! #(take! % (:text %) "train") fresh)
       (do
         (println "What did you say? Enter: as shown; p plays it; s skips; q quits; anything else is the right text.")
@@ -170,7 +149,6 @@
         short (mapv #(str (fs/file-name (:model %))) results)
         names (if (apply distinct? short) short (mapv :model results))]
     (doseq [r results]
-      ;; By the whole path: models in two directories may share a file name.
       (spit (str dir "/score" (str/replace (str "/" (:model r)) #"/+" "-") ".edn") (pr-str (dissoc r :heard))))
     (println (format "%d held-out clips, %d words" (count clips) (:words (first results))))
     (println "   WER  exact  median  model")
@@ -187,8 +165,6 @@
 (def tools (str (fs/parent (fs/absolutize *file*))))
 
 (defn pack [dir]
-  ;; The notebook's scripts travel with the clips, so it runs the very files
-  ;; tested here.
   (p/shell {:dir dir} "tar" "czf" "voice.tar.gz" "manifest.jsonl" "wav"
            "-C" tools "gguf_patch.py" "gguf_prune_pack.py" "train.py"
            "nemo-constraints.txt")

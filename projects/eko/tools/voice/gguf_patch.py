@@ -28,9 +28,6 @@ def as_f32(t):
 
 
 def encode_like(t, new):
-    """NEW's values as bytes of tensor t's type and row length."""
-    # Dimensions of 1 do not move a value; any other difference, a transpose
-    # included, would scramble the tensor even with the same number of values.
     if [int(n) for n in new.shape if n != 1] != [int(n) for n in t.shape if n != 1]:
         sys.exit(f'{t.name}: NEW has {list(new.shape)}, eko has {list(t.shape)}')
     vals = as_f32(new).reshape(-1, int(t.shape[0]))

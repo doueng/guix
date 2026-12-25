@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# The HUD end to end over a headless segel (test/hud_e2e.clj): the pill is
-# drawn while eko listens, shows the dots while it transcribes, and is
-# gone after. Usage: test/hud.sh build/bin/eko. Needs segel on PATH
-# (SEGEL_BIN overrides); without it, SKIPPED.
 set -euo pipefail
 eko=$(realpath "$1")
 here=$(cd "$(dirname "$0")" && pwd)

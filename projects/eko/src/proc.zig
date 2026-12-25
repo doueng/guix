@@ -1,5 +1,3 @@
-//! Child processes and the few system calls eko's dictation needs, over
-//! raw Linux calls: no allocation, every buffer static or on the stack.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
@@ -48,7 +46,6 @@ pub fn sleepMs(ms: u64) void {
     _ = linux.nanosleep(&ts, null);
 }
 
-/// Monotonic nanoseconds.
 pub fn now() u64 {
     var ts: linux.timespec = undefined;
     _ = linux.clock_gettime(.MONOTONIC, &ts);
@@ -64,8 +61,6 @@ pub fn fork() !pid_t {
 
 var exe_buf: [4096]u8 = undefined;
 
-/// The first PATH entry holding an executable NAME, or NAME itself when it
-/// has a slash. The result lives until the next call.
 pub fn which(name: [:0]const u8) ?[*:0]const u8 {
     if (std.mem.indexOfScalar(u8, name, '/') != null) return name.ptr;
     const path = std.mem.sliceTo(std.c.getenv("PATH") orelse return null, 0);
@@ -84,13 +79,9 @@ pub fn which(name: [:0]const u8) ?[*:0]const u8 {
 
 pub const Child = struct {
     pid: pid_t,
-    /// The read end of the child's stdout, when piped.
     out: fd_t = -1,
 };
 
-/// Runs argv[0] (looked up on PATH) with stdin from /dev/null, stdout to a
-/// pipe when `pipe_out`, stderr inherited. Only exec-safe calls run in the
-/// child between fork and exec.
 pub fn spawn(argv: [*:null]const ?[*:0]const u8, pipe_out: bool) !Child {
     const exe = which(std.mem.span(argv[0].?)) orelse return error.FileNotFound;
     var fds: [2]fd_t = .{ -1, -1 };
@@ -107,7 +98,6 @@ pub fn spawn(argv: [*:null]const ?[*:0]const u8, pipe_out: bool) !Child {
     return .{ .pid = pid, .out = fds[0] };
 }
 
-/// Waits for pid; its exit status, or 128 + the signal that ended it.
 pub fn wait(pid: pid_t) u8 {
     var status: c_int = 0;
     while (std.c.waitpid(pid, &status, 0) < 0) {

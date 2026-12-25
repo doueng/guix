@@ -33,7 +33,6 @@ def layer_of(name):
 
 
 def layer_count(reader, path):
-    """The file's depth; its metadata, when it has any, must agree."""
     present = {layer_of(t.name) for t in reader.tensors} - {None}
     n = len(present)
     if present != set(range(n)):

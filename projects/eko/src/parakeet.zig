@@ -1,11 +1,3 @@
-//! Parakeet Unified EN 0.6B: a FastConformer encoder (dw-striding x8
-//! subsampling, up to 24 macaron blocks with relative-position attention) and an
-//! RNN-T head (2-layer LSTM predictor, joint), computed offline over the
-//! whole recording with full attention, as Hex does without live text.
-//!
-//! Weights are views into the mapped GGUF; the only derived data are the
-//! small transposed pre-encode kernels and the fused BatchNorm, in fixed
-//! arrays. Activations live in the Work arena, laid out once from limits.
 const std = @import("std");
 const assert = std.debug.assert;
 const limits = @import("limits.zig");
@@ -45,7 +37,7 @@ pub const Block = struct {
     norm_conv: [2][]const f32,
     pw1: k.F16Weight,
     pw1_b: []const f32,
-    dw: []const f32, // [D][9]
+    dw: []const f32,
     dw_b: []const f32,
     bn_scale: [D]f32,
     bn_shift: [D]f32,
@@ -61,12 +53,11 @@ pub const Block = struct {
 
 pub const Model = struct {
     file: *const gguf.File,
-    // pre-encode, kernels transposed to [tap][channel] for channel vectors
     conv0: [9][C]f32,
     conv0_b: []const f32,
     conv2: [9][C]f32,
     conv2_b: []const f32,
-    conv3: []const f32, // [C][C]
+    conv3: []const f32,
     conv3_b: []const f32,
     conv5: [9][C]f32,
     conv5_b: []const f32,
@@ -74,7 +65,6 @@ pub const Model = struct {
     conv6_b: []const f32,
     pre_out: k.Q8Weight,
     pre_out_b: []const f32,
-    /// blocks[0..n_layers] are bound; the rest are undefined.
     n_layers: usize,
     blocks: [L]Block,
     embed: k.Q8Weight,
@@ -128,11 +118,6 @@ fn expectInt(f: *const gguf.File, key: []const u8, want: i64) LoadError!void {
     if (v.int() != want) return error.WrongModel;
 }
 
-/// How many encoder blocks the file holds. `parakeet.encoder.layers` is
-/// what tools/voice/gguf_prune_pack.py writes and
-/// `stt.parakeet.encoder.n_layers` what transcribe.cpp's converter does; a
-/// file where the two disagree was half edited, so it is refused. Without
-/// either, the blocks themselves are counted.
 fn layerCount(f: *const gguf.File) LoadError!usize {
     const ours = f.get("parakeet.encoder.layers");
     const converter = f.get("stt.parakeet.encoder.n_layers");
@@ -140,7 +125,6 @@ fn layerCount(f: *const gguf.File) LoadError!usize {
         v.int() orelse return error.WrongModel
     else blk: {
         var i: usize = 0;
-        // One past the limit, so a deeper model is refused, not cut short.
         while (i <= L) : (i += 1) _ = tensor(f, "enc.blocks.{d}.norm_ff1.weight", .{i}) catch break;
         break :blk @intCast(i);
     };
@@ -149,8 +133,6 @@ fn layerCount(f: *const gguf.File) LoadError!usize {
     return @intCast(n);
 }
 
-/// Binds every weight of the mapped file, checking the architecture is
-/// the one eko computes. Touches only the small tensors it derives from.
 pub fn load(m: *Model, f: *const gguf.File) LoadError!void {
     const arch = (f.get("general.architecture") orelse return error.WrongModel).string() orelse return error.WrongModel;
     if (!std.mem.eql(u8, arch, "parakeet")) return error.WrongModel;
@@ -249,36 +231,31 @@ pub fn load(m: *Model, f: *const gguf.File) LoadError!void {
     while (it.next()) |s| : (i += 1) m.tokens[i] = s;
 }
 
-// ---------------------------------------------------------------------------
-// Work arena: every activation, sized for limits.max_seconds.
-
 pub const Work = struct {
-    mel: []f32, // [mel frames][128]
-    x: []f32, // [T][D] residual
-    xn: []f32, // [T][D]
-    xq: []k.BlockQ8, // [max(T, 2T-1)][FF/32]
-    h: []f32, // [T][FF]
+    mel: []f32,
+    x: []f32,
+    xn: []f32,
+    xq: []k.BlockQ8,
+    h: []f32,
     q: []f32,
     kk: []f32,
     v: []f32,
     qu: []f32,
     qv: []f32,
     att: []f32,
-    pos: []f32, // [2T-1][D]
-    p: []f32, // [2T-1][D]
-    kt: []f32, // [H][DH][T]
-    pt: []f32, // [H][DH][2T-1]
-    x16: []f16, // [T][D]
-    scores: []f32, // [threads][attn_block][T + 4]
-    // pre-encode tile
+    pos: []f32,
+    p: []f32,
+    kt: []f32,
+    pt: []f32,
+    x16: []f16,
+    scores: []f32,
     s1: []f32,
     s2a: []f32,
     s2b: []f32,
     s3a: []f32,
     s3b: []f32,
-    flat: []f32, // [sub_tile][C*16]
-    // decoder
-    enc_proj: []f32, // [T][JH]
+    flat: []f32,
+    enc_proj: []f32,
     tokens: []u16,
 
     pub fn bytes() usize {
@@ -286,8 +263,6 @@ pub const Work = struct {
         return w.carve(null);
     }
 
-    /// Lays the buffers out over mem (or only sums their size), each on
-    /// its own page so a short recording touches few pages of each.
     pub fn carve(w: *Work, mem: ?[]align(limits.page) u8) usize {
         const T = limits.max_enc_frames;
         const P = 2 * T - 1;
@@ -333,9 +308,6 @@ pub const Work = struct {
     }
 };
 
-// ---------------------------------------------------------------------------
-// Encoder
-
 pub fn encFrames(mel_frames: usize) usize {
     var n = mel_frames;
     for (0..3) |_| n = (n - 1) / 2 + 1;
@@ -346,10 +318,6 @@ fn rowsOf(n_in: usize) usize {
     return (n_in - 1) / 2 + 1;
 }
 
-/// A 3x3 stride-2 pad-1 convolution stage over channel vectors in
-/// [time][freq][C] layout. Input rows [in_lo, in_lo + in_rows) of a
-/// tensor with in_total rows (others are the zero padding); writes output
-/// rows [out_lo, out_lo + out_rows).
 const DwStage = struct {
     in: []const f32,
     in_lo: isize,
@@ -361,7 +329,7 @@ const DwStage = struct {
     out_w: usize,
     w: *const [9][C]f32,
     b: []const f32,
-    single_channel: bool, // conv0: one input channel (mel), C outputs
+    single_channel: bool,
 
     fn task(s: *const DwStage, r: usize) void {
         const V4 = @Vector(4, f32);
@@ -394,11 +362,10 @@ const DwStage = struct {
     }
 };
 
-/// Pointwise (1x1) conv C->C with ReLU over n positions: f32 GEMM.
 const Pointwise = struct {
     x: []const f32,
     y: []f32,
-    w: []const f32, // [C][C]
+    w: []const f32,
     b: []const f32,
     n: usize,
 
@@ -426,32 +393,26 @@ const Pointwise = struct {
     }
 };
 
-/// Pre-encode for encoder frames [e0, e1) into w.x rows.
 fn preEncodeTile(m: *const Model, w: *Work, pool: *Pool, n_mel: usize, e0: usize, e1: usize) void {
     const h1 = rowsOf(n_mel);
     const h2 = rowsOf(h1);
-    // stage-2 rows feeding [e0, e1), stage-1 rows feeding those
     const r2_lo = if (e0 == 0) 0 else 2 * e0 - 1;
     const r2_hi = @min(h2, 2 * (e1 - 1) + 2);
     const r1_lo = if (r2_lo == 0) 0 else 2 * r2_lo - 1;
     const r1_hi = @min(h1, 2 * (r2_hi - 1) + 2);
 
-    // conv0 + ReLU: mel [n_mel][128] (1 channel) -> s1 [r1][64][C]
     const c0: DwStage = .{ .in = w.mel, .in_lo = 0, .in_rows = n_mel, .in_total = n_mel, .in_w = 128, .out = w.s1, .out_lo = r1_lo, .out_w = 64, .w = &m.conv0, .b = m.conv0_b, .single_channel = true };
     pool.each(DwStage, DwStage.task, &c0, r1_hi - r1_lo);
-    // conv2 depthwise -> s2a, conv3 pointwise + ReLU -> s2b
     const c2: DwStage = .{ .in = w.s1, .in_lo = @intCast(r1_lo), .in_rows = r1_hi - r1_lo, .in_total = h1, .in_w = 64, .out = w.s2a, .out_lo = r2_lo, .out_w = 32, .w = &m.conv2, .b = m.conv2_b, .single_channel = false };
     pool.each(DwStage, DwStage.task, &c2, r2_hi - r2_lo);
     const n2 = (r2_hi - r2_lo) * 32;
     const c3: Pointwise = .{ .x = w.s2a, .y = w.s2b, .w = m.conv3, .b = m.conv3_b, .n = n2 };
     pool.each(Pointwise, Pointwise.task, &c3, (n2 + Pointwise.per_task - 1) / Pointwise.per_task);
-    // conv5 depthwise -> s3a, conv6 pointwise + ReLU -> s3b
     const c5: DwStage = .{ .in = w.s2b, .in_lo = @intCast(r2_lo), .in_rows = r2_hi - r2_lo, .in_total = h2, .in_w = 32, .out = w.s3a, .out_lo = e0, .out_w = 16, .w = &m.conv5, .b = m.conv5_b, .single_channel = false };
     pool.each(DwStage, DwStage.task, &c5, e1 - e0);
     const n3 = (e1 - e0) * 16;
     const c6: Pointwise = .{ .x = w.s3a, .y = w.s3b, .w = m.conv6, .b = m.conv6_b, .n = n3 };
     pool.each(Pointwise, Pointwise.task, &c6, (n3 + Pointwise.per_task - 1) / Pointwise.per_task);
-    // flatten [t][f][c] -> [t][c*16 + f], then the linear to D
     const nt = e1 - e0;
     for (0..nt) |t| for (0..16) |f| for (0..C) |c| {
         w.flat[t * C * 16 + c * 16 + f] = w.s3b[(t * 16 + f) * C + c];
@@ -498,8 +459,6 @@ fn eachRow(pool: *Pool, ctx: RowsCtx, n: usize) void {
     pool.each(RowsCtx, RowsCtx.task, &ctx, n);
 }
 
-/// GLU over pointwise1's [T][2D] output in w.h: u = a * sigmoid(g), into
-/// w.att as [T][D] (att is free during the conv module).
 fn glu(w: *Work, t: usize) void {
     const V4 = @Vector(4, f32);
     const src = w.h[t * 2 * D ..][0 .. 2 * D];
@@ -538,8 +497,6 @@ const DwTime = struct {
     }
 };
 
-/// Transposes K [T][D] and P [P][D] to per-head [H][DH][len] so a query's
-/// scores are axpys along contiguous key rows.
 const Transpose = struct {
     w: *Work,
     t: usize,
@@ -556,13 +513,8 @@ const Transpose = struct {
     }
 };
 
-/// Queries per attention task: their key, position and value rows are
-/// read once from L2 for the whole block, then reused from L1.
 pub const attn_block = 8;
 
-/// Relative-position attention, a head and attn_block queries per task:
-/// softmax((q+u).k_j + (q+v).p[T-1-i+j]) / sqrt(DH)) . v, the shifted
-/// position row read directly instead of NeMo's pad-and-reshape skew.
 const Attn = struct {
     w: *Work,
     t: usize,
@@ -637,7 +589,6 @@ fn ffModule(pool: *Pool, w: *Work, T: usize, w1: k.Q8Weight, b1: []const f32, w2
     for (0..T * D) |i| w.x[i] += 0.5 * w.att[i];
 }
 
-/// Where the encoder's time goes, per phase (eko transcribe --profile).
 pub const Phase = enum { pre, ff, qkv, pos, attn, out, conv_pw, conv_dw, norm };
 pub var profile: [@typeInfo(Phase).@"enum".field_names.len]u64 = @splat(0);
 var mark: u64 = 0;
@@ -713,9 +664,6 @@ fn fillPos(w: *Work, T: usize) void {
     }
 }
 
-/// Runs the encoder over w.mel (n_mel frames); the output is w.x [T][D].
-/// The linears run on the Neural Engine when ane-d is up; a failed run or
-/// an fp16 overflow there sends this and every later encode to the CPU.
 pub fn encode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize) usize {
     const T = encFrames(n_mel);
     assert(T <= limits.max_enc_frames);
@@ -740,10 +688,6 @@ fn preEncode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize, T: usize) voi
     fillPos(w, T);
 }
 
-// ---------------------------------------------------------------------------
-// The encoder's linears on the Neural Engine (ane.zig), 256 rows a run.
-
-/// The programs of one block, in ane-d's matrix table at block * per_block.
 const AneMat = enum(u16) { ff1_up0, ff1_up1, ff1_dn0, ff1_dn1, q, k, v, o, pos, pw1, pw2, ff2_up0, ff2_up1, ff2_dn0, ff2_dn1 };
 pub const ane_per_block = @typeInfo(AneMat).@"enum".field_names.len;
 pub const max_ane_mats = L * ane_per_block;
@@ -752,10 +696,6 @@ fn aneId(block_index: usize, mat: AneMat) u16 {
     return @intCast(block_index * ane_per_block + @intFromEnum(mat));
 }
 
-/// Where each encoder matrix lives in the mapped GGUF, for ane-d: the
-/// d_ff-wide ones split in two (column halves of W for the up
-/// projections, row halves for the down ones, which eko sums).
-/// Fills and returns the n_layers * ane_per_block entries of `out` in use.
 pub fn aneMats(m: *const Model, out: *[max_ane_mats]ane.Mat) []const ane.Mat {
     const base = @intFromPtr(m.file.map.ptr);
     const Src = struct {
@@ -788,8 +728,6 @@ pub fn aneMats(m: *const Model, out: *[max_ane_mats]ane.Mat) []const ane.Mat {
     return out[0 .. m.n_layers * ane_per_block];
 }
 
-/// One output of a run: program `mat` into buffer `out` (n wide), then
-/// rows of y at column `col` get it (+ bias), replacing or adding.
 const Target = struct {
     mat: u16,
     out: ane.Buf,
@@ -830,8 +768,6 @@ const AneRows = struct {
     }
 };
 
-/// y = x[:, x_col .. x_col + kk] W^T for each target, all reading the same
-/// input, 256 rows per engine run. False when ane-d fails.
 fn aneLinear(pool: *Pool, x: []const f32, ldx: usize, x_col: usize, kk: usize, rows: usize, slab_group: u16, targets: []const Target) bool {
     var steps: [4]ane.Step = undefined;
     for (targets, 0..) |t, i| steps[i] = .{ .mat = t.mat, .in = @intFromEnum(ane.inBuf(kk)), .out = @intFromEnum(t.out) };
@@ -918,9 +854,6 @@ fn encodeAne(m: *const Model, w: *Work, pool: *Pool, T: usize) bool {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// RNN-T greedy decode
-
 const Lstm = struct {
     h: [limits.pred_layers][PH]f32,
     c: [limits.pred_layers][PH]f32,
@@ -938,7 +871,6 @@ fn dequantRow(wt: k.Q8Weight, r: usize, out: []f32) void {
     }
 }
 
-/// One predictor step from state `from` with input token tok (or none).
 fn predict(m: *const Model, pool: *Pool, tok: ?usize, from: *const Lstm, to: *Lstm) void {
     var x: [PH]f32 = @splat(0);
     if (tok) |t| dequantRow(m.embed, t, &x);
@@ -960,7 +892,6 @@ fn predict(m: *const Model, pool: *Pool, tok: ?usize, from: *const Lstm, to: *Ls
     }
 }
 
-/// Greedy RNN-T over the encoder output in w.x; token ids into w.tokens.
 pub fn decode(m: *const Model, w: *Work, pool: *Pool, T: usize) usize {
     k.quantizeRows(pool, w.x, T, D, w.xq);
     k.matmulQ8(pool, m.joint_enc, m.joint_enc_b, w.xq, T, w.enc_proj, JH);
@@ -1002,7 +933,6 @@ pub fn decode(m: *const Model, w: *Work, pool: *Pool, T: usize) usize {
     return n_tok;
 }
 
-/// SentencePiece pieces to text: U+2581 starts a word.
 pub fn detokenize(m: *const Model, ids: []const u16, out: []u8) []const u8 {
     var n: usize = 0;
     for (ids) |id| {
@@ -1027,8 +957,6 @@ pub fn detokenize(m: *const Model, ids: []const u16, out: []u8) []const u8 {
     return out[0..n];
 }
 
-/// A GGUF image with only what layerCount reads, written by hand so the
-/// parser under test is not also the oracle.
 const TestGguf = struct {
     buf: [16 * 1024]u8 align(std.heap.page_size_min) = undefined,
     len: usize = 0,
@@ -1044,7 +972,6 @@ const TestGguf = struct {
         g.int(u64, s.len);
         g.put(s);
     }
-    /// Key KEY of a type drawn from those a writer may choose for a count.
     fn key(g: *TestGguf, r: std.Random, name: []const u8, v: u64) void {
         g.str(name);
         if (v > std.math.maxInt(u32) or r.boolean()) {
@@ -1076,7 +1003,6 @@ test "a file's depth is what it was written with, or the file is refused" {
         const kind = r.enumValue(Kind);
         const counted = kind == .no_key or kind == .no_key_gap;
         const depth: u64 = if (r.uintLessThan(u8, 4) == 0) r.uintAtMost(u64, L + 2) else depths[r.uintLessThan(usize, if (counted) 9 else depths.len)];
-        // With a key the blocks play no part here (load binds them next).
         const blocks: u64 = if (counted) depth else r.uintAtMost(u64, L + 1);
         const strays: u64 = if (kind == .no_key_gap) r.intRangeAtMost(u64, 1, 4) else 0;
 

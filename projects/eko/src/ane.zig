@@ -1,30 +1,18 @@
-//! eko's client of ane-d, the Neural Engine daemon
-//! (/home/engstrand/projects/ane-d): the encoder's linears run there when it
-//! is up, on the NEON kernels otherwise.
-//!
-//! Speaks protocol ANE2 (P0 realtime priority, double-buffered slab streaming
-//! with per-block prefetch hints, I/O buffers mapped through their own dma-buf
-//! fds or, where the driver's cannot be mapped, the device fd), with automatic
-//! fallback to ANE1 if connected to an older ane-d daemon.
-//!
-//! Disable via ANE_DISABLE=1 or EKO_ANE=0.
 const std = @import("std");
 const linux = std.os.linux;
 const assert = std.debug.assert;
 
-pub const magic_v1: u32 = 0x31454e41; // "ANE1"
-pub const magic_v2: u32 = 0x32454e41; // "ANE2"
+pub const magic_v1: u32 = 0x31454e41;
+pub const magic_v2: u32 = 0x32454e41;
 pub const max_mats = 512;
 const max_mats_v2 = 1024;
 const max_bufs = 16;
 const max_steps = 64;
 const reply_flag_dmabuf_io: u32 = 1 << 0;
 
-/// Every program takes 256 input rows (fewer are padding).
 pub const rows = 256;
 
 pub const Kind = enum(u32) { f16 = 0, q8_0 = 1 };
-/// (K, N) of a program: y[256, N] = x[256, K] W^T.
 pub const Shape = enum(u32) { k1024_n1024 = 0, k1024_n2048 = 1, k2048_n1024 = 2, k2048_n2048 = 3 };
 
 pub const Mat = extern struct {
@@ -37,8 +25,6 @@ pub const Mat = extern struct {
 };
 
 pub const Step = extern struct { mat: u16, in: u16, out: u16, flags: u16 = 0 };
-
-// --- ANE2 wire records (matching ane-d/src/proto2.zig) ---------------------
 
 const Priority = enum(u8) { realtime = 0, interactive = 1, foreground = 2, background = 3 };
 const Residency = enum(u8) { resident = 0, slab_stream = 1, ephemeral = 2 };
@@ -103,8 +89,6 @@ const ReplyV2 = extern struct {
     buf_offsets: [max_bufs]u64,
 };
 
-// --- ANE1 fallback wire records (matching ane-d/src/proto.zig) -------------
-
 const OpV1 = enum(u32) { load = 1, run = 2, status = 3, unload = 4 };
 const StatusV1 = enum(i32) { ok = 0, _ };
 const HeaderV1 = extern struct { magic: u32 = magic_v1, op: OpV1 };
@@ -144,7 +128,6 @@ comptime {
     assert(@sizeOf(ReplyV2) == 48 + 16 * 16);
 }
 
-/// eko's I/O buffers: one input per K, outputs per N.
 pub const Buf = enum(u16) { x1024, x2048, o0, o1, o2, u0, u1 };
 const buf_bytes = [_]u64{ rows * 1024 * 2, rows * 2048 * 2, rows * 1024 * 2, rows * 1024 * 2, rows * 1024 * 2, rows * 2048 * 2, rows * 2048 * 2 };
 
@@ -153,7 +136,6 @@ pub fn inBuf(k: usize) Buf {
 }
 
 var sock: linux.fd_t = -1;
-/// What the load passed: a dma-buf per buffer, or the device fd alone.
 var buf_fds: [max_bufs]linux.fd_t = @splat(-1);
 var n_buf_fds: usize = 0;
 var pending = false;
@@ -167,14 +149,12 @@ var load_v1_req: LoadV1 = undefined;
 var run_v2_req: RunV2 = undefined;
 var run_v1_req: RunV1 = undefined;
 var path_buf: [108]u8 = undefined;
-/// How long ane-d took to make the model resident (0 when it already was).
 pub var load_ns: u64 = 0;
 
 pub fn active() bool {
     return on;
 }
 
-/// Stops using ane-d for the rest of this process.
 pub fn disable() void {
     on = false;
 }
@@ -191,7 +171,6 @@ fn closeFds() void {
     n_buf_fds = 0;
 }
 
-/// Cleanly releases the ANE2 model attachment and closes I/O mappings.
 pub fn close() void {
     if (on and use_v2 and sock >= 0 and model_id != 0) {
         const h: HeaderV2 = .{ .op = .release_model, .priority = .realtime, .seq = nextSeq(), .model_id = model_id };
@@ -227,10 +206,6 @@ fn isDisabled() bool {
     return false;
 }
 
-/// Asks ane-d to register/load `mats` from `path` (size `file_bytes`, with
-/// `group_size` matrices per repeating slab block) without waiting for it;
-/// `ready` collects the answer. False when there is no ane-d, ANE_DISABLE=1,
-/// or EKO_ANE=0.
 pub fn begin(path: [*:0]const u8, file_bytes: u64, mtime_ns: i128, mats: []const Mat, group_size: u16) bool {
     if (isDisabled()) return false;
     const rc = linux.socket(linux.AF.UNIX, linux.SOCK.SEQPACKET | linux.SOCK.CLOEXEC, 0);
@@ -241,7 +216,6 @@ pub fn begin(path: [*:0]const u8, file_bytes: u64, mtime_ns: i128, mats: []const
     if (sp.len >= a.path.len) return fail();
     @memcpy(a.path[0..sp.len], sp);
     if (linux.errno(linux.connect(sock, &a, @sizeOf(linux.sockaddr.un))) != .SUCCESS) return fail();
-    // A daemon that hangs fails a run after 10 s, and the CPU takes over.
     const tv: linux.timeval = .{ .sec = 10, .usec = 0 };
     _ = linux.setsockopt(sock, linux.SOL.SOCKET, linux.SO.RCVTIMEO, @ptrCast(&tv), @sizeOf(linux.timeval));
 
@@ -249,9 +223,6 @@ pub fn begin(path: [*:0]const u8, file_bytes: u64, mtime_ns: i128, mats: []const
     const p = std.mem.span(path);
     if (p.len >= reg_v2_req.path.len) return fail();
 
-    // The key: eko's matrix layout, the file, its size and when it was
-    // written. ane-d keeps packed weights on disk under this key, so without
-    // the time a model retrained in place would run with its old weights.
     var h = std.hash.Wyhash.init(1);
     h.update(p);
     h.update(std.mem.asBytes(&file_bytes));
@@ -260,7 +231,6 @@ pub fn begin(path: [*:0]const u8, file_bytes: u64, mtime_ns: i128, mats: []const
     var key: [32]u8 = @splat(0);
     _ = std.fmt.bufPrint(&key, "eko1 {x:0>16}", .{h.final()}) catch unreachable;
 
-    // Prepare ANE1 fallback request in case an older ANE1-only daemon replies.
     load_v1_req = std.mem.zeroes(LoadV1);
     load_v1_req.header = .{ .op = .load };
     load_v1_req.key = key;
@@ -270,7 +240,6 @@ pub fn begin(path: [*:0]const u8, file_bytes: u64, mtime_ns: i128, mats: []const
     load_v1_req.n_bufs = buf_bytes.len;
     @memcpy(load_v1_req.buf_bytes[0..buf_bytes.len], &buf_bytes);
 
-    // Send ANE2 register_model (P0 realtime, double-buffered slab streaming).
     reg_v2_req = std.mem.zeroes(RegisterModelV2);
     reg_v2_req.header = .{ .op = .register_model, .priority = .realtime, .seq = nextSeq() };
     reg_v2_req.key = key;
@@ -348,13 +317,11 @@ fn recvRaw(out_buf: []u8, expect_fds: bool) ?usize {
     }
 }
 
-/// Waits up to `timeout_ms` (-1: as long as it takes) for the load begun
-/// by `begin`, then maps the buffers. True when the engine is ready.
 pub fn ready(timeout_ms: i32) bool {
     if (on) return true;
     if (!pending) return false;
     var fds = [_]linux.pollfd{.{ .fd = sock, .events = linux.POLL.IN, .revents = 0 }};
-    if (linux.poll(&fds, 1, timeout_ms) != 1) return false; // still loading: CPU this time
+    if (linux.poll(&fds, 1, timeout_ms) != 1) return false;
     pending = false;
 
     var raw: [@max(@sizeOf(ReplyV1), @sizeOf(ReplyV2))]u8 align(8) = undefined;
@@ -383,8 +350,6 @@ pub fn ready(timeout_ms: i32) bool {
         return true;
     }
 
-    // Backwards compatibility: an older ANE1-only daemon rejects ANE2 with
-    // ANE1 Reply(.bad_request). Retry once with ANE1 load.
     if (got_magic == magic_v1 and n == @sizeOf(ReplyV1)) {
         const n1 = @offsetOf(LoadV1, "mats") + load_v1_req.n_mats * @sizeOf(Mat);
         if (linux.errno(linux.sendto(sock, @ptrCast(&load_v1_req), n1, linux.MSG.NOSIGNAL, null, 0)) != .SUCCESS) return fail();
@@ -415,8 +380,6 @@ pub fn out(b: Buf, n: usize) []const f16 {
     return @alignCast(std.mem.bytesAsSlice(f16, maps[@intFromEnum(b)][0 .. rows * n * 2]));
 }
 
-/// Runs the steps in order on the engine with `slab_group` prefetch hint;
-/// false on any failure.
 pub fn run(steps: []const Step, slab_group: u16) bool {
     assert(on and steps.len <= max_steps);
     if (use_v2) {
