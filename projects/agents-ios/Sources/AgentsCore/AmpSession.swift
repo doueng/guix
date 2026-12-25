@@ -216,7 +216,7 @@ public struct AmpSession: Sendable {
             let i = Int(d.stream)
             guard i < receivers.count else { return [] }
             acksDue.insert(d.stream)
-            guard let plain = try? receivers[i].receive(d), let frames = try? parsers[i].push(plain) else { return [] }
+            guard let frames = try? parsers[i].push(receivers[i].receive(d)) else { return [] }
             return frames.map { take($0) }
         case .streamAck(let a):
             if Int(a.stream) < senders.count { senders[Int(a.stream)].onAck(a) }

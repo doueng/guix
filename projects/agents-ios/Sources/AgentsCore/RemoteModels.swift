@@ -147,7 +147,6 @@ public struct SystemState: Equatable, Sendable {
     public var freeMemoryMB: Double?
     public var builderLoad: [Double] = []
     public var builderDisk = ""
-    public var cacheHit: Double?
     public var bootID = ""
     public var bootedMs = 0.0
     public var canReboot = false
@@ -159,14 +158,8 @@ public struct SystemState: Equatable, Sendable {
         nowMs = Time.ms(j["now"])
         freeMemoryMB = j["mem-available-mb"].double
         builderDisk = j["builder"]["disk"].text
-        cacheHit = j["builder"]["cache-hit"].double
-        let history = j["builder"]["load-history"].array.compactMap(\.double)
-        if !history.isEmpty {
-            builderLoad = history
-        } else if let now = j["builder"]["load"].double ?? j["builder"]["load"].array.first?.double {
-            // The laptop sends one reading at a time, so the line grows while the tab is open.
-            builderLoad = (builderLoad + [now]).suffix(60)
-        }
+        // Guix's own text for the load. One reading comes at a time, so the line grows while the tab is open.
+        if let now = j["builder"]["load"].string.flatMap(Double.init) { builderLoad = (builderLoad + [now]).suffix(60) }
     }
 
     public mutating func take(machine j: JSON) {

@@ -42,7 +42,7 @@ zig_test(
     srcs = GW_SRCS + glob(["src/*_test.zig"]),
     main = "src/tests.zig",
     tags = ["manual"],
-    deps = GW_DEPS,
+    deps = GW_DEPS + ["//projects/agents-ios:amp1_golden"],
 )
 
 # 400 simulated sessions take minutes in Debug and seconds in ReleaseSafe, which

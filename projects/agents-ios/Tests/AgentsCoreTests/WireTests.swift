@@ -2,14 +2,23 @@ import XCTest
 
 @testable import AgentsCore
 
-/// The bytes on the wire. The golden file is written by tools/check_contract.py from the frozen
-/// contract, by an encoder that shares nothing with this one.
+/// The bytes on the wire. The golden file is written by tools/check_contract.py from the
+/// contract, by an encoder that shares nothing with this one; agents-gw is tested against the same file.
 final class WireTests: XCTestCase {
     static let packets: [String: AmpPayload] = {
-        let key = (0..<32).map { UInt8($0) }, nonce = (0..<16).map { UInt8(0xA0 + $0) }, sig = (0..<64).map { UInt8(0x40 + $0) }
+        let nonce = (0..<16).map { UInt8($0) }
         var hello = AmpHello(
-            clientKey: key, timestampMs: 1_766_700_000_123, nonce: nonce, resumeInboxRev: 77, resumePane: 3, resumePaneGen: 1 << 40)
-        hello.signature = sig
+            clientKey: hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"), timestampMs: 1_766_690_000_123,
+            nonce: nonce, resumeInboxRev: 77, resumePane: 3, resumePaneGen: 1 << 40)
+        hello.signature = hex(
+            "58e3371d7888b2d3f4c1b72006a1e8838680eb15ec65a77f49377a80387bf01c"
+                + "03fe25e0928b1086b352ec6aa93d2c942f1022f1c3eb9139fa9ea3cc022ccb00")
+        let welcome = AmpWelcome(
+            serverKey: hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"), connID: 0x1122_3344_5566_7788, nonce: nonce,
+            signature: hex(
+                "c3c49bb6f53c9fa700ec0ffe05d4f3a3ce05be8b8482ee62026189682427cf07"
+                    + "47762cebdde1643df23188023437b373a60252eaebfd10d36ee31a0b8fb3d108"),
+            serverTimeMs: 1_766_690_000_456)
         let header = PhoneDeltaHeader(
             pane: 81, gen: 0x0102_0304_0506_0708, cols: 120, rows: 40, cursorX: -1, cursorY: 39,
             flags: [.keyframe, .cursorVisible, .predictEchoOK], appKindRaw: AppKind.agy.rawValue, changedRows: 1)
@@ -18,7 +27,7 @@ final class WireTests: XCTestCase {
             rows: [RowDelta(row: 7, runs: [RowRun(fg: 0xFF3D_0F99, bg: 0, attrs: [.bold, .customBackground], text: Array("é/plan".utf8))])])
         return [
             "hello": .hello(hello),
-            "welcome": .welcome(AmpWelcome(serverKey: key, connID: 0xDEAD_BEEF_0000_0001, nonce: nonce, signature: sig, serverTimeMs: 1_766_700_000_200)),
+            "welcome": .welcome(welcome),
             "ping": .ping(123_456_789),
             "pong": .pong(123_456_789),
             "term_input": .termInput(TermInput(pane: 81, seq: 1, flags: 1, bytes: Array("ls\r".utf8))),
@@ -26,14 +35,59 @@ final class WireTests: XCTestCase {
             "term_delta": .termDelta(appliedSeq: 5, frame: frame),
             "term_delta_frag": .termDeltaFrag(TermFragment(gen: 99, index: 1, total: 3, chunk: [1, 2, 3])),
             "term_sub": .termSub(pane: 81, wantKeyframe: true),
-            "stream_data": .streamData(StreamData(stream: 1, offset: 1024, flags: 1, payload: AmpFrame(type: 0x31, flags: [.finalChunk], reqID: 9, body: Array("{}".utf8)).encoded())),
+            "stream_data": .streamData(StreamData(stream: 1, offset: 1175, payload: AmpFrame(type: 0x31, flags: [.finalChunk], reqID: 9, body: Array("{}".utf8)).encoded())),
             "stream_ack": .streamAck(StreamAck(stream: 3, cumulative: 4096, sack: 0x8000_0000_0000_0005)),
         ]
     }()
 
-    func testGoldenVectors() throws {
+    static func hex(_ s: String) -> [UInt8] {
+        let digits = s.utf8.map { UInt8($0 < 58 ? $0 - 48 : $0 - 87) }
+        return stride(from: 0, to: digits.count, by: 2).map { digits[$0] << 4 | digits[$0 + 1] }
+    }
+
+    static func golden() throws -> JSON {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "Fixtures/amp1-golden", withExtension: "json"))
-        let golden = try XCTUnwrap(JSON([UInt8](Data(contentsOf: url))))["packets"].array
+        return try XCTUnwrap(JSON([UInt8](Data(contentsOf: url))))
+    }
+
+    func testGoldenFrames() throws {
+        let frames = try Self.golden()["frames"].array
+        XCTAssertFalse(frames.isEmpty)
+        for g in frames {
+            let name = g["name"].text, wire = Self.hex(g["hex"].text), flags = FrameFlags(rawValue: UInt8(try XCTUnwrap(g["flags"].int)))
+            let want = AmpFrame(
+                type: UInt8(try XCTUnwrap(g["type"].int)), flags: flags.subtracting(.compressed), reqID: UInt16(try XCTUnwrap(g["req"].int)),
+                body: Self.hex(g["body"].text))
+            var parser = AmpFrameParser()
+            XCTAssertEqual(try parser.push(wire), [want], name)
+            if !flags.contains(.compressed) { XCTAssertEqual(want.encoded(), wire, name) }
+        }
+    }
+
+    func testGoldenAcks() throws {
+        let acks = try Self.golden()["acks"].array
+        XCTAssertFalse(acks.isEmpty)
+        for g in acks {
+            var receiver = StreamReceiver(stream: 2)
+            for a in g["arrivals"].array.map({ $0.array.compactMap(\.int) }) {
+                _ = receiver.receive(StreamData(stream: 2, offset: UInt32(a[0]), payload: [UInt8](repeating: 0, count: a[1])))
+            }
+            let want = StreamAck(stream: 2, cumulative: UInt32(try XCTUnwrap(g["cum"].int)), sack: try XCTUnwrap(UInt64(g["sack"].text, radix: 16)))
+            XCTAssertEqual(receiver.ack, want)
+        }
+    }
+
+    func testGoldenBiogate() throws {
+        let g = try Self.golden()["biogate"]
+        let challenge = try XCTUnwrap(BiogateChallenge(g["challenge"]))
+        XCTAssertEqual(challenge.expiresMs, 1_766_690_060_000)
+        XCTAssertEqual(challenge.signedBytes(approve: true), Self.hex(g["signed"].text))
+        let answer = AmpRequest.biogate(challenge, approve: true, signature: Self.hex(g["answer"]["signature"].text))
+        XCTAssertEqual(answer.body, g["answer"])
+    }
+
+    func testGoldenPackets() throws {
+        let golden = try Self.golden()["packets"].array
         XCTAssertEqual(Set(golden.map { $0["name"].text }), Set(Self.packets.keys))
         XCTAssertEqual(Set(Self.packets.values.map(\.type)), Set(AmpPacketType.allCases))
         for g in golden {
@@ -41,6 +95,12 @@ final class WireTests: XCTestCase {
             XCTAssertEqual(packet.encoded().map { String(format: "%02x", $0) }.joined(), g["hex"].text, g["name"].text)
             XCTAssertEqual(try packet.encoded().withUnsafeBytes { try AmpPacket(decoding: $0) }, packet)
         }
+    }
+
+    func testGoldenDroppedPacketsThrow() throws {
+        let dropped = try Self.golden()["dropped"].array
+        XCTAssertFalse(dropped.isEmpty)
+        for g in dropped { XCTAssertThrowsError(try Self.hex(g.text).withUnsafeBytes { try AmpPacket(decoding: $0) }) }
     }
 
     /// Damaged datagrams throw; they never trap or read outside the packet.

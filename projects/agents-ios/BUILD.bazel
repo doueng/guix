@@ -1,8 +1,15 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_zig//zig:defs.bzl", "zig_library")
 
 package(default_visibility = ["//visibility:public"])
+
+zig_library(
+    name = "amp1_golden",
+    main = "Tests/amp1_golden.zig",
+    extra_srcs = ["Tests/AgentsCoreTests/Fixtures/amp1-golden.json"],
+)
 
 # Bazel cannot build the app: that needs Apple's iOS SDK (README.md). The test checks what Linux
 # can, and runs the Swift tests when swift is on PATH.

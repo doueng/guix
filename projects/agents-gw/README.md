@@ -21,15 +21,8 @@ Keys are in `~/.config/agents-gw` (`AGENTS_GW_CONFIG`): `server.key`, and `phone
 
 The gateway and helper talk over two pipes in AMP/1 application frames. `req_id` is the gateway's ticket; 0 is a push to every phone, and from the gateway a request to be answered with pushes. The gateway sends those for what a phone followed (`src/follow.zig`) and may have missed: after silence, a full queue, a new helper, or a resuming HELLO whose `resume_inbox_rev` is old. Three types exist only there: `0xF0` watch this directory, `0xF1` stop, `0xF2` it changed.
 
-## What the wire contract leaves open
-- HELLO and WELCOME signatures cover the payload fields before `sig`.
-- A HELLO must be newer than the last one and than the daemon's start. The phone sends another when no WELCOME comes.
-- The header `conn_id` of a HELLO resumes that session; anything else starts one with empty streams.
-- Bit i of a SACK bitmap covers bytes `[cum + 1175 i, cum + 1175 (i + 1))` and is set only when all of them are held.
-- `STREAM_DATA` with the LZ4 flag is dropped. Compression is per application frame, as a raw LZ4 block after which nothing says the unpacked size; the limit is 16 MiB.
-- `frag_gen` counts frames built, not pane generations. TERM_ACK carries the `gen` of the frame's header.
-- A biogate approval signs `agents-biogate-v1`, `approve`, id, nonce, host and command, each behind its u32 length.
-- `SESSION_SEND` names its images' sizes; the bytes follow on stream 2 in that order.
+## The wire
+`../agents-ios/docs/amp1-wire-contract.md` says what every byte and JSON field means. `src/golden_test.zig` and the app's `WireTests.swift` read the same golden file, which `../agents-ios/tools/check_contract.py` lays out from the contract.
 
 ## Limits
 - After HELLO, `conn_id` is what proves a packet: the contract has no MAC per packet. Anyone who can read the traffic could forge packets, so serve only inside Tailscale.

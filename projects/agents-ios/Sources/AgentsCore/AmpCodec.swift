@@ -143,18 +143,13 @@ public struct TermFragment: Equatable, Sendable {
 }
 
 public struct StreamData: Equatable, Sendable {
-    public static let fin: UInt8 = 1
-    public static let lz4: UInt8 = 2
-
     public var stream: UInt16
     public var offset: UInt32
-    public var flags: UInt8
     public var payload: [UInt8]
 
-    public init(stream: UInt16, offset: UInt32, flags: UInt8 = 0, payload: [UInt8]) {
+    public init(stream: UInt16, offset: UInt32, payload: [UInt8]) {
         self.stream = stream
         self.offset = offset
-        self.flags = flags
         self.payload = payload
     }
 }
@@ -242,10 +237,12 @@ public struct AmpPacket: Equatable, Sendable {
             payload = .termDeltaFrag(TermFragment(gen: gen, index: index, total: total, chunk: [UInt8](r.rest())))
         case .termSub: payload = .termSub(pane: try r.read(), wantKeyframe: try r.read(UInt8.self) & 1 != 0)
         case .streamData:
-            let stream = try r.read(UInt16.self), offset = try r.read(UInt32.self), flags = try r.read(UInt8.self)
+            let stream = try r.read(UInt16.self), offset = try r.read(UInt32.self)
+            // An LZ4 packet has no defined offset space; frames carry their own compression.
+            guard try r.read(UInt8.self) & 2 == 0 else { throw WireError.badValue }
             let count = Int(try r.read(UInt16.self))
             payload = .streamData(StreamData(
-                stream: stream, offset: offset, flags: flags, payload: try r.takeArray(count)))
+                stream: stream, offset: offset, payload: try r.takeArray(count)))
         case .streamAck:
             payload = .streamAck(StreamAck(stream: try r.read(), cumulative: try r.read(), sack: try r.read()))
         }
@@ -289,7 +286,7 @@ public struct AmpPacket: Equatable, Sendable {
         case .streamData(let d):
             w.write(d.stream)
             w.write(d.offset)
-            w.write(d.flags)
+            w.write(UInt8(0))
             w.write(UInt16(d.payload.count))
             w.write(contentsOf: d.payload)
         case .streamAck(let a):
@@ -480,8 +477,8 @@ public enum PhoneFrame {
     }
 }
 
-/// Joins TERM_DELTA_FRAG chunks. A fragment names no pane and generations restart per pane, so
-/// this keeps the few most recent sets and never ranks one generation over another.
+/// Joins TERM_DELTA_FRAG chunks. `frag_gen` numbers the frames a connection built, not a
+/// pane's generations, so this keeps the few most recent sets and never compares it with a `gen`.
 public struct FragmentAssembler: Sendable {
     private static let keep = 4
     private var sets: [(gen: UInt64, chunks: [[UInt8]?])] = []

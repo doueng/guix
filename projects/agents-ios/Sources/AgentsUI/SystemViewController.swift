@@ -187,9 +187,8 @@ final class SystemViewController: UIViewController, DockPage {
             l.setContentCompressionResistancePriority(.required, for: .horizontal)
             parts.append(l)
         }
-        if let load = s.builderLoad.last { reading("load", String(format: "%.1f", load)) }
+        if let load = s.builderLoad.last { reading("load", String(format: "%.2f", load)) }
         if !s.builderDisk.isEmpty { reading("disk", s.builderDisk) }
-        if let hit = s.cacheHit { reading("cache", String(format: "%.0f%%", hit <= 1 ? hit * 100 : hit), Ink.teal) }
         let strip = Make.stack(.horizontal, 9, align: .center, parts)
         let box = UIView()
         box.backgroundColor = Ink.ivory

@@ -1,72 +1,144 @@
-//! Datagrams laid out by hand from the tables of amp1-wire-contract.md, not by
-//! amp.zig. OpenSSL signed them with the keys of RFC 8032, 7.1, tests 1 and 2.
+//! The vectors agents-ios is held to: its tools/check_contract.py lays them out
+//! from amp1-wire-contract.md, sharing no code with amp.zig or the app. OpenSSL
+//! signed them with the keys of RFC 8032, 7.1, tests 1 and 2.
 const std = @import("std");
 const amp = @import("amp.zig");
+const biogate = @import("bridges/biogate.zig");
 const peer = @import("peer.zig");
+const Link = @import("transport.zig").Link;
 
-fn hex(comptime text: []const u8) [text.len / 2]u8 {
-    @setEvalBranchQuota(10_000);
-    var out: [text.len / 2]u8 = undefined;
-    _ = std.fmt.hexToBytes(&out, text) catch unreachable;
-    return out;
-}
+const gpa = std.testing.allocator;
 
-const phone_key = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
-const laptop_key = hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
-const nonce: [16]u8 = .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
-const conn = 0x1122334455667788;
-
-const hello = hex("4d410101887766554433221101000000d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511afb0c" ++
-        "ee569b010000000102030405060708090a0b0c0d0e0f58e3371d7888b2d3f4c1b72006a1e8838680eb15ec65a77f49377a80" ++
-        "387bf01c03fe25e0928b1086b352ec6aa93d2c942f1022f1c3eb9139fa9ea3cc022ccb002900000000000000070063000000" ++
-        "00000000");
-const welcome = hex("4d4101028877665544332211020000003d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c8877" ++
-        "665544332211000102030405060708090a0b0c0d0e0fc3c49bb6f53c9fa700ec0ffe05d4f3a3ce05be8b8482ee6202618968" ++
-        "2427cf0747762cebdde1643df23188023437b373a60252eaebfd10d36ee31a0b8fb3d108480eee569b010000");
-
-const plain = [_]struct { amp.Payload, []const u8 }{
-    .{ .{ .ping = 1000001 }, "4d41010388776655443322110300000041420f0000000000" },
-    .{ .{ .pong = 1000001 }, "4d41010488776655443322110400000041420f0000000000" },
-    .{ .{ .term_input = .{ .pane = 7, .seq = 258, .flags = 1, .bytes = "ls\n" } }, "4d4101108877665544332211050000000700020100000103006c730a" },
-    .{ .{ .term_ack = .{ .pane = 7, .gen = 77 } }, "4d41011188776655443322110600000007004d00000000000000" },
-    .{ .{ .term_delta = .{ .applied = 258, .frame = "frame" } }, "4d410112887766554433221107000000020100006672616d65" },
-    .{ .{ .term_delta_frag = .{ .gen = 77, .idx = 2, .total = 3, .chunk = "piece" } }, "4d4101138877665544332211080000004d0000000000000002037069656365" },
-    .{ .{ .term_sub = .{ .pane = 7, .keyframe = true } }, "4d410114887766554433221109000000070001" },
-    .{ .{ .stream_data = .{ .stream = 3, .off = 65536, .bytes = "body" } }, "4d41012088776655443322110a000000030000000100000400626f6479" },
-    .{ .{ .stream_ack = .{ .stream = 1, .cum = 2350, .sack = 5 } }, "4d41012188776655443322110b00000001002e0900000500000000000000" },
+const Golden = struct {
+    dropped: []const []const u8,
+    packets: []const struct { name: []const u8, type: u8, hex: []const u8 },
+    frames: []const struct { name: []const u8, type: u8, flags: u8, req: u16, body: []const u8, hex: []const u8 },
+    acks: []const struct { arrivals: []const [2]u32, cum: u32, sack: []const u8 },
+    biogate: struct {
+        challenge: biogate.Challenge,
+        signed: []const u8,
+        key: []const u8,
+        answer: struct { id: []const u8, approve: bool, signature: []const u8 },
+    },
 };
 
-fn expectBoth(want: amp.Packet, golden: []const u8) !void {
-    var buf: [amp.max_packet]u8 = undefined;
-    try std.testing.expectEqualSlices(u8, golden, amp.encode(&buf, want));
-    try std.testing.expectEqualDeep(want, try amp.decode(golden));
+fn load(arena: std.mem.Allocator) !Golden {
+    return std.json.parseFromSliceLeaky(Golden, arena, @import("amp1_golden").json, .{});
 }
 
-test "every packet type has the contract's bytes" {
-    try expectBoth(.{ .conn = conn, .seq = 1, .payload = .{ .hello = .{
-        .key = &phone_key,
-        .ts_ms = 1766690000123,
-        .nonce = &nonce,
-        .signed = hello[16..][0..56],
-        .sig = hello[72..][0..64],
-        .inbox_rev = 41,
-        .pane = 7,
-        .pane_gen = 99,
-    } } }, &hello);
-    try expectBoth(.{ .conn = conn, .seq = 2, .payload = .{ .welcome = .{
-        .key = &laptop_key,
-        .conn = conn,
-        .nonce = &nonce,
-        .signed = welcome[16..][0..56],
-        .sig = welcome[72..][0..64],
-        .server_ms = 1766690000456,
-    } } }, &welcome);
-    inline for (plain, 3..) |row, seq| try expectBoth(.{ .conn = conn, .seq = seq, .payload = row[0] }, &hex(row[1]));
+fn unhex(arena: std.mem.Allocator, text: []const u8) ![]u8 {
+    return std.fmt.hexToBytes(try arena.alloc(u8, text.len / 2), text);
 }
 
-test "the signatures another implementation made are taken" {
-    const h = (try amp.decode(&hello)).payload.hello;
-    try std.testing.expect(peer.verify(h.key, h.sig, h.signed));
-    const w = (try amp.decode(&welcome)).payload.welcome;
-    try std.testing.expect(peer.verify(w.key, w.sig, w.signed));
+const conn = 0x1122334455667788;
+const nonce: [16]u8 = .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+
+/// What the contract's values are for a packet type. The bytes that no reader
+/// here can know (keys, signatures, Kaj's frame) come out of the packet itself,
+/// at the contract's offsets.
+fn wanted(kind: amp.PacketType, p: []const u8) amp.Payload {
+    return switch (kind) {
+        .hello => .{ .hello = .{
+            .key = p[16..][0..32],
+            .ts_ms = 1766690000123,
+            .nonce = &nonce,
+            .signed = p[16..][0..56],
+            .sig = p[72..][0..64],
+            .inbox_rev = 77,
+            .pane = 3,
+            .pane_gen = 1 << 40,
+        } },
+        .welcome => .{ .welcome = .{
+            .key = p[16..][0..32],
+            .conn = conn,
+            .nonce = &nonce,
+            .signed = p[16..][0..56],
+            .sig = p[72..][0..64],
+            .server_ms = 1766690000456,
+        } },
+        .ping => .{ .ping = 123456789 },
+        .pong => .{ .pong = 123456789 },
+        .term_input => .{ .term_input = .{ .pane = 81, .seq = 1, .flags = 1, .bytes = "ls\r" } },
+        .term_ack => .{ .term_ack = .{ .pane = 81, .gen = 99 } },
+        .term_delta => .{ .term_delta = .{ .applied = 5, .frame = p[20..] } },
+        .term_delta_frag => .{ .term_delta_frag = .{ .gen = 99, .idx = 1, .total = 3, .chunk = &.{ 1, 2, 3 } } },
+        .term_sub => .{ .term_sub = .{ .pane = 81, .keyframe = true } },
+        .stream_data => .{ .stream_data = .{ .stream = 1, .off = amp.max_segment, .bytes = "\x31\x02\x09\x00\x02\x00\x00\x00{}" } },
+        .stream_ack => .{ .stream_ack = .{ .stream = 3, .cum = 4096, .sack = 0x8000000000000005 } },
+    };
+}
+
+test "every packet type has the contract's bytes, and its signatures hold" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var met: std.EnumSet(amp.PacketType) = .{};
+    for ((try load(arena.allocator())).packets) |g| {
+        errdefer std.debug.print("packet {s}\n", .{g.name});
+        const bytes = try unhex(arena.allocator(), g.hex);
+        const kind: amp.PacketType = @enumFromInt(g.type);
+        const want: amp.Packet = .{ .conn = conn, .seq = 42, .payload = wanted(kind, bytes) };
+        var buf: [amp.max_packet]u8 = undefined;
+        try std.testing.expectEqualSlices(u8, bytes, amp.encode(&buf, want));
+        const got = try amp.decode(bytes);
+        try std.testing.expectEqualDeep(want, got);
+        switch (got.payload) {
+            inline .hello, .welcome => |h| try std.testing.expect(peer.verify(h.key, h.sig, h.signed)),
+            else => {},
+        }
+        met.insert(kind);
+    }
+    try std.testing.expectEqual(@TypeOf(met).len, met.count());
+}
+
+test "packets the contract drops do not decode" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const dropped = (try load(arena.allocator())).dropped;
+    try std.testing.expect(dropped.len > 0);
+    for (dropped) |hex| try std.testing.expectError(error.BadValue, amp.decode(try unhex(arena.allocator(), hex)));
+}
+
+test "application frames unpack to the contract's bodies" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for ((try load(arena.allocator())).frames) |g| {
+        errdefer std.debug.print("frame {s}\n", .{g.name});
+        const bytes = try unhex(arena.allocator(), g.hex);
+        const body = try unhex(arena.allocator(), g.body);
+        const msg: amp.Msg = @enumFromInt(g.type);
+        try std.testing.expectEqualSlices(u8, bytes[0..amp.Frame.head_len], &amp.Frame.head(msg, g.flags, g.req, bytes.len - amp.Frame.head_len));
+        var link: Link = .{ .gpa = gpa };
+        defer link.deinit();
+        try link.onData(.{ .stream = 1, .off = 0, .bytes = bytes });
+        const f = (try link.receive(1)).?;
+        defer gpa.free(f.body);
+        try std.testing.expectEqualDeep(amp.Frame{ .msg = msg, .flags = g.flags & ~amp.flag_lz4, .req = g.req, .body = body }, f);
+    }
+}
+
+test "a SACK bit covers the contract's stride" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for ((try load(arena.allocator())).acks) |g| {
+        var link: Link = .{ .gpa = gpa };
+        defer link.deinit();
+        for (g.arrivals) |a| try link.onData(.{ .stream = 2, .off = a[0], .bytes = try arena.allocator().alloc(u8, a[1]) });
+        const want: amp.Ack = .{ .stream = 2, .cum = g.cum, .sack = try std.fmt.parseInt(u64, g.sack, 16) };
+        try std.testing.expectEqualDeep(amp.Payload{ .stream_ack = want }, link.poll(0).?);
+    }
+}
+
+test "the phone's approval of a challenge is taken" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const g = (try load(arena.allocator())).biogate;
+    try std.testing.expectEqualSlices(u8, try unhex(arena.allocator(), g.signed), try biogate.signedBytes(arena.allocator(), g.challenge, true));
+    var held: biogate.Challenges = .{};
+    defer held.deinit(gpa);
+    try held.add(gpa, try std.json.Stringify.valueAlloc(arena.allocator(), g.challenge, .{}));
+    const answer = try std.json.Stringify.valueAlloc(arena.allocator(), g.answer, .{});
+    const key = (try unhex(arena.allocator(), g.key))[0..32].*;
+    const passed = try held.judge(gpa, key, g.challenge.expires - 1, answer);
+    defer gpa.free(passed);
+    try std.testing.expectEqualStrings(answer, passed);
 }

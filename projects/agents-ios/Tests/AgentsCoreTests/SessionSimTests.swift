@@ -93,7 +93,7 @@ private struct Laptop {
             lastSeq = i.seq
             i.bytes.forEach { shell.put($0) }
         case .streamData(let d) where d.stream == 0:
-            for f in try parser.push(try receiver.receive(d)) {
+            for f in try parser.push(receiver.receive(d)) {
                 commands.append(String(decoding: f.body, as: UTF8.self))
                 sender.send(AmpFrame(type: AmpMessage.decideAck.rawValue, reqID: f.reqID, body: f.body).encoded())
             }

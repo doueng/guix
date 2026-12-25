@@ -1,9 +1,8 @@
 /// Reliable, ordered bytes over datagrams: one sender and one receiver per direction of a stream.
-/// Offsets count plain stream bytes; a payload's LZ4 flag changes only how those bytes travel.
 public struct StreamSender: Sendable {
     /// Every segment but a flush's last is this long and starts on a multiple of it, so a SACK bit
     /// names one segment.
-    public static let segment = 1024
+    public static let segment = Amp.maxStreamPayload
     public static let window = 64 * segment
 
     public struct Timing: Sendable {
@@ -97,9 +96,8 @@ public struct StreamReceiver: Sendable {
 
     /// Takes one packet and gives the bytes that are now in order. The caller acknowledges every packet,
     /// repeats included, because a repeat means an acknowledgement was lost.
-    public mutating func receive(_ d: StreamData) throws -> [UInt8] {
-        let bytes = d.flags & StreamData.lz4 == 0
-            ? d.payload : try d.payload.withUnsafeBytes { try LZ4.decompress($0, limit: 1 << 20) }
+    public mutating func receive(_ d: StreamData) -> [UInt8] {
+        let bytes = d.payload
         let offset = Int(d.offset)
         guard !bytes.isEmpty, offset + bytes.count > delivered, offset + bytes.count <= delivered + Self.window else {
             return []
@@ -120,7 +118,7 @@ public struct StreamReceiver: Sendable {
         return out
     }
 
-    /// Bit i is set only when all of the i-th kilobyte after the cumulative offset is here.
+    /// Bit i is set only when all of the i-th `segment` bytes after the cumulative offset are here.
     public var ack: StreamAck {
         var sack: UInt64 = 0
         var covered = delivered, i = ahead.startIndex

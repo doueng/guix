@@ -213,6 +213,22 @@ final class ModelTests: XCTestCase {
         }
     }
 
+    /// varv passes on Guix's text for the load, and nothing when the builder did not answer.
+    func testBuilderLoadGrowsByWhatWasRead() {
+        property("builder load", trials: 200, reaches: ["no answer", "line full"]) { rng -> [Int?] in
+            (0..<rng.int(0...90)).map { _ in rng.chance(0.2) ? nil : rng.int(0...400) }
+        } check: { readings, _, reach in
+            var s = SystemState()
+            for r in readings {
+                reach("no answer", if: r == nil)
+                s.take(heavy: ["builder": r.map { ["load": .string("\($0 / 100).\($0 / 10 % 10)\($0 % 10)"), "disk": "9 MiB"] } ?? ["error": "exit 1"]])
+            }
+            let want = readings.compactMap { $0 }.suffix(60).map { Double($0) / 100 }
+            reach("line full", if: want.count == 60)
+            try require(s.builderLoad.count == want.count && zip(s.builderLoad, want).allSatisfy { abs($0 - $1) < 1e-9 }, "\(s.builderLoad)")
+        }
+    }
+
     /// What was stored is there after the app is killed and opened again.
     func testStoreSurvivesReopening() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
