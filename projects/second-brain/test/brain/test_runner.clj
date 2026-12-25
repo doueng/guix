@@ -1,9 +1,9 @@
 (ns brain.test-runner
   (:require [clojure.test :as t]))
 
-(def namespaces '[brain.url-test brain.db-test brain.chrome-test brain.html-test
-                  brain.x-test brain.x-api-test brain.enrich-test brain.summarize-test brain.export-test
-                  brain.web-test])
+(def namespaces '[brain.url-test brain.db-test brain.index-test brain.chrome-test brain.html-test brain.folder-tags-test
+                  brain.x-test brain.x-api-test brain.github-test brain.enrich-test brain.retry-test brain.summarize-test brain.export-test
+                  brain.web-test brain.api-test])
 
 (defn run [& _]
   (apply require namespaces)

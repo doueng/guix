@@ -12,6 +12,7 @@
 (def max-bytes (* 2 1024 1024))
 (def max-text 200000)
 (def ^:dynamic *allow-private* false)
+(def ^:dynamic *timeout-ms* 30000)
 
 ;; --- extraction
 
@@ -103,7 +104,7 @@
   (loop [link link hops 0]
     (if-not (allowed? link)
       :refused
-      (let [r (http/get link {:client @client :as :stream :throw false :timeout 20000
+      (let [r (http/get link {:client @client :as :stream :throw false
                               :headers {"User-Agent" "Mozilla/5.0 (X11; Linux) second-brain/1 (personal bookmark archiver)"
                                         "Accept" "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"}})
             location (get-in r [:headers "location"])]
@@ -112,10 +113,7 @@
               (recur (str (.resolve (java.net.URI. link) (str/replace location " " "%20"))) (inc hops)))
           r)))))
 
-(defn fetch
-  "Fetch URL and return {:status ok|dead|skipped|error ...} with :title
-  :description :body when the page is HTML."
-  [link]
+(defn- fetch-now [link]
   (if-not (allowed? link)
     {:status "skipped"}
     (try
@@ -139,39 +137,71 @@
           {:status "dead"}
           {:status (str "error " (.getSimpleName (class e)))})))))
 
+(defn fetch
+  "Fetch LINK within *timeout-ms*, redirects and body included, and return
+  {:status ok|dead|skipped|error ...} with :title :description :body when the
+  page is HTML."
+  [link]
+  ;; snabb's HTTP client ignores :timeout, and one silent site would stop the whole run.
+  (let [page (future (fetch-now link))
+        result (deref page *timeout-ms* nil)]
+    (or result
+        (do (future-cancel page) {:status "error Timeout"}))))
+
 ;; --- applying
 
-(defn result-sql [id {:keys [status title description body]}]
+(def max-tries 5)
+
+;; The nightly run is the usual caller, so waits shorter than a night would all mean the next night.
+(def first-wait (* 6 3600))
+
+(defn- transient?
+  "True for a failure the site may recover from: it was busy or too slow."
+  [status]
+  (boolean (re-matches #"error (429|503|522|\w*Timeout\w*)" (str status))))
+
+(defn- result-sql [id {:keys [status title description body]} now]
   (str "UPDATE items SET fetch_status = " (db/lit status)
-       ", fetched_at = " (quot (System/currentTimeMillis) 1000)
+       ", fetched_at = " now
+       (if (transient? status)
+         (str ", retry_count = coalesce(retry_count, 0) + 1"
+              ", retry_after = " now " + (" first-wait " << coalesce(retry_count, 0))")
+         ", retry_after = NULL")
        ", title = coalesce(nullif(title, ''), " (db/lit title) ")"
        ", description = coalesce(" (db/lit description) ", description)"
        ", body = coalesce(" (db/lit body) ", body)"
        " WHERE id = " id ";\n"))
 
 (defn pending
-  "Up to LIMIT items never fetched. Posts on X need a login to read and
-  already carry their text, so they are left alone."
-  [limit]
-  (db/query (str "SELECT id, url, site FROM items WHERE fetched_at IS NULL AND coalesce(site, '') <> 'x.com'"
-                 " ORDER BY id LIMIT " limit)))
+  "Up to LIMIT items to fetch at NOW: those never fetched, then those whose
+  transient failure has waited long enough. Posts on X need a login to read,
+  and they and starred repos already carry their text, so both are left alone."
+  [limit now]
+  (->> (db/query (str "SELECT id, url, site, fetch_status FROM items"
+                      " WHERE coalesce(site, '') <> 'x.com'"
+                      " AND id NOT IN (SELECT item_id FROM saves WHERE source = 'github-star')"
+                      " AND (fetched_at IS NULL OR (fetch_status LIKE 'error %'"
+                      " AND coalesce(retry_count, 0) < " max-tries
+                      " AND coalesce(retry_after, 0) <= " now "))"
+                      " ORDER BY fetched_at IS NOT NULL, id"))
+       (filter #(or (nil? (:fetch_status %)) (transient? (:fetch_status %))))
+       (take limit)))
 
 (defn enrich!
   "Fetch pending items, one host at a time per worker with DELAY-MS between
-  its requests, and return a count per outcome."
-  [{:keys [limit workers delay-ms] :or {limit 100000 workers 4 delay-ms 500}}]
+  its requests, and return a count per outcome. CLOCK gives epoch seconds."
+  [{:keys [limit workers delay-ms clock]
+    :or {limit 100000 workers 4 delay-ms 500 clock #(quot (System/currentTimeMillis) 1000)}}]
   (db/init!)
   (let [lock (Object.)
-        lanes (vals (group-by #(mod (hash (:site %)) workers) (pending limit)))
+        lanes (vals (group-by #(mod (hash (:site %)) workers) (pending limit (clock))))
         run (fn [lane]
               (doall (for [{:keys [id url]} lane]
                        (let [r (fetch url)]
-                         (locking lock (db/exec! (result-sql id r)))
+                         (locking lock (db/reindex-items! [id] (result-sql id r (clock))))
                          (Thread/sleep delay-ms)
-                         (first (str/split (:status r) #" "))))))
-        outcomes (frequencies (mapcat deref (mapv #(future (run %)) lanes)))]
-    (db/reindex!)
-    outcomes))
+                         (first (str/split (:status r) #" "))))))]
+    (frequencies (mapcat deref (mapv #(future (run %)) lanes)))))
 
 (defn main [& _]
   (let [args (apply hash-map *command-line-args*)]

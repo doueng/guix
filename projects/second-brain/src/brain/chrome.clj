@@ -28,6 +28,15 @@
   [folder]
   (-> folder str/trim str/lower-case (str/replace #"\s+" "-")))
 
+;; Browsers make these folders themselves, so their names say nothing about a save.
+(def ^:private boilerplate-tags
+  #{"bokmärkesfältet" "imported" "bookmarks-bar" "other-bookmarks" "mobile-bookmarks"})
+
+(defn folder-tags
+  "The tags for a save under the folders PATH."
+  [path]
+  (->> path (map tag) (remove str/blank?) (remove boilerplate-tags)))
+
 (defn- walk [source path node]
   (case (:type node)
     "url" (when-let [norm (url/normalize (:url node))]
@@ -35,7 +44,7 @@
               :site (url/site (:url node)) :kind (url/kind (:url node))
               :source source :folder (str/join "/" path)
               :saved-at (epoch (:date_added node))
-              :tags (remove str/blank? (map tag path))}])
+              :tags (folder-tags path)}])
     "folder" (mapcat #(walk source (conj path (:name node)) %) (:children node))
     nil))
 

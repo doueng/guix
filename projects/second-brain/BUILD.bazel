@@ -24,14 +24,19 @@ BRAIN_ENV = {
 BRAIN_TEST_NAMESPACES = [
     "url_test",
     "db_test",
+    "index_test",
     "chrome_test",
     "html_test",
+    "folder_tags_test",
     "x_test",
     "x_api_test",
+    "github_test",
     "enrich_test",
+    "retry_test",
     "summarize_test",
     "export_test",
     "web_test",
+    "api_test",
 ]
 
 [

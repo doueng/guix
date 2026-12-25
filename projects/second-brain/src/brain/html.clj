@@ -44,7 +44,7 @@
                              :site (url/site href) :kind (url/kind href)
                              :source source :folder (str/join "/" path)
                              :saved-at (some-> (attr attrs "ADD_DATE") parse-long (#(when (pos? %) %)))
-                             :tags (remove str/blank? (map chrome/tag path))})))))))
+                             :tags (chrome/folder-tags path)})))))))
 
 (defn import!
   [source path]

@@ -3,6 +3,7 @@
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
             [babashka.process :as p]
+            [cheshire.core :as json]
             [clojure.string :as str]))
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
@@ -28,6 +29,13 @@
   (:exit @(p/process (ssh push-key "second-brain" kind)
                      {:in (java.io.ByteArrayInputStream. bytes) :out :inherit :err :inherit})))
 
+(defn write-state!
+  "Write VALUE as JSON to FILE at once, so a run cut short leaves no half file."
+  [file value]
+  (fs/create-dirs (fs/parent file))
+  (spit (str file ".new") (json/generate-string value))
+  (fs/move (str file ".new") file {:replace-existing true :atomic-move true}))
+
 ;; Chrome stores synced bookmarks in AccountBookmarks and local ones in Bookmarks.
 (defn chrome-file []
   (first (filter fs/exists? [(str profile "AccountBookmarks") (str profile "Bookmarks")])))
@@ -42,6 +50,68 @@
       (let [exit (push! "chrome" bytes)]
         (cond
           (zero? exit) (do (fs/create-dirs state-dir) (spit stamp sum))
+          (= 255 exit) (println "second-brain-push: builder unreachable; will retry")
+          :else (die "second-brain-push: the import failed on the builder"))))))
+
+;; Offline is normal for a laptop on a timer, so it is not a failure.
+(defn gh-failed [err]
+  (when (str/includes? err "error connecting")
+    (println "second-brain-push: GitHub unreachable; will retry")
+    (System/exit 0))
+  (die "second-brain-push: gh failed:" (str/trim err)))
+
+(defn starred []
+  (let [r (p/sh "gh" "api" "--paginate" "-H" "Accept:application/vnd.github.star+json"
+                "user/starred?per_page=100")]
+    (when-not (zero? (:exit r)) (gh-failed (:err r)))
+    (json/parse-string (:out r))))
+
+(def repo-keys ["id" "full_name" "html_url" "description" "homepage" "language" "topics"
+                "archived" "stargazers_count" "pushed_at"])
+
+(defn readme
+  "The README text of REPO, or nil. It is fetched again only after a push to the
+  repo; when that fails, the last text stands in and the next run tries again."
+  [{:strs [id full_name pushed_at]}]
+  (let [file (str state-dir "/readmes/" id ".json")
+        cached (when (fs/exists? file) (json/parse-string (slurp file)))
+        save! (fn [text]
+                (write-state! file {"pushed_at" pushed_at "readme" text})
+                text)]
+    (if (and cached (= pushed_at (cached "pushed_at")))
+      (cached "readme")
+      (let [r (p/sh "gh" "api" "-H" "Accept:application/vnd.github.raw" (str "repos/" full_name "/readme"))]
+        (cond
+          (zero? (:exit r)) (save! (:out r))
+          (str/includes? (:err r) "HTTP 404") (save! nil)
+          :else (do (println "second-brain-push: no README yet for" full_name)
+                    (get cached "readme")))))))
+
+(defn star [{:strs [starred_at repo]}]
+  (let [text (readme repo)]
+    (cond-> {"starred_at" starred_at "repo" (select-keys repo repo-keys)}
+      text (assoc "readme" text))))
+
+;; Among many repos some star count or push date moves every hour. Alone, that
+;; is worth one push a day, not a new raw copy on the builder every run.
+(defn stable [stars]
+  (mapv #(update % "repo" dissoc "stargazers_count" "pushed_at") stars))
+
+(defn github []
+  (let [stars (mapv star (starred))
+        payload (.getBytes (json/generate-string stars) "UTF-8")
+        now (quot (System/currentTimeMillis) 1000)
+        stamp {"full" (sha256 payload)
+               "stable" (sha256 (.getBytes (json/generate-string (stable stars)) "UTF-8"))
+               "at" now}
+        file (str state-dir "/github.json")
+        pushed (when (fs/exists? file) (json/parse-string (slurp file)))]
+    (if (or (= (stamp "full") (get pushed "full"))
+            (and (= (stamp "stable") (get pushed "stable")) (< (- now (pushed "at")) 86400)))
+      (println "second-brain-push: starred repos unchanged")
+      (let [exit (push! "github" payload)]
+        (cond
+          (zero? exit) (write-state! file stamp)
           (= 255 exit) (println "second-brain-push: builder unreachable; will retry")
           :else (die "second-brain-push: the import failed on the builder"))))))
 
@@ -90,7 +160,7 @@
                                 "tail -3 /var/lib/second-brain/logs/nightly.log 2>/dev/null; "
                                 "tailscale serve status | grep -A1 8443; "
                                 "sqlite3 -readonly /var/lib/second-brain/data/brain.db "
-                                "'SELECT count(*), sum(fetched_at IS NOT NULL), sum(fetch_status = \"dead\") FROM items' "
+                                "\"SELECT count(*), sum(fetched_at IS NOT NULL), sum(fetch_status = 'dead') FROM items\" "
                                 "| tr '|' ' ' | (read n f d; echo \"Items: $n, fetched: $f, dead: $d\")"))
                       {:out :inherit :err :inherit})]
     (when-not (zero? (:exit r)) (die "second-brain-push: status failed on the builder")))
@@ -108,5 +178,6 @@
     "x-export" (import-file "x-export" a)
     "x-api" (x-api a)
     "x-linear" (import-file "x-linear" a)
+    "github" (github)
     "status" (status)
-    (die "usage: second-brain-push chrome | html FILE [SRC] | x-likes FILE | x-export FILE | x-api [--full] | x-linear FILE | status")))
+    (die "usage: second-brain-push chrome | html FILE [SRC] | x-likes FILE | x-export FILE | x-api [--full] | x-linear FILE | github | status")))

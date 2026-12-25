@@ -1,0 +1,83 @@
+#!/usr/bin/env snabb
+(ns brain-cli
+  (:require [babashka.http-client :as http]
+            [cheshire.core :as json]
+            [clojure.string :as str])
+  (:import (java.net URLEncoder)
+           (java.time Instant ZoneId)))
+
+(def base (str/replace (or (System/getenv "BRAIN_URL") "https://guix-builder.tailbf68ad.ts.net:8443") #"/+$" ""))
+
+(def usage "usage: brain search QUERY [--tag T] [--source S] [--limit N]
+       brain recent [--limit N]
+       brain show ID
+       brain topics
+Add --json for the server's JSON. BRAIN_URL names another server.")
+
+(defn die [code & msg] (binding [*out* *err*] (apply println msg)) (System/exit code))
+
+(defn parse-args
+  "ARGS as {:words [...] :opts {...}}, or nil when an option is unknown or lacks its value."
+  [args]
+  (loop [[arg & more] args words [] opts {}]
+    (cond
+      (nil? arg) {:words words :opts opts}
+      (= "--" arg) {:words (into words more) :opts opts}
+      (= "--json" arg) (recur more words (assoc opts :json true))
+      (#{"--tag" "--source" "--limit"} arg)
+      (when (seq more) (recur (rest more) words (assoc opts (keyword (subs arg 2)) (first more))))
+      (str/starts-with? arg "--") nil
+      :else (recur more (conj words arg) opts))))
+
+(defn request
+  "The API path and parameters for the command, or nil when it is not one."
+  [[cmd & words] {:keys [limit] :as opts}]
+  (when (or (nil? limit) (re-matches #"[1-9]\d{0,5}" limit))
+    (let [only (fn [& allowed] (empty? (apply dissoc opts :json allowed)))]
+      (case cmd
+        "search" (when (and (seq words) (only :tag :source :limit))
+                   ["/api/search" (assoc (dissoc opts :json) :q (str/join " " words))])
+        "recent" (when (and (empty? words) (only :limit)) ["/api/recent" (dissoc opts :json)])
+        "show" (when (and (= 1 (count words)) (re-matches #"\d+" (first words)) (only))
+                 [(str "/api/item/" (first words)) {}])
+        "topics" (when (and (empty? words) (only)) ["/api/topics" {}])
+        nil))))
+
+(defn fetch [[path params]]
+  (let [query (str/join "&" (for [[k v] params] (str (name k) "=" (URLEncoder/encode v "UTF-8"))))
+        r (try (http/get (str base path (when (seq query) (str "?" query))) {:throw false :timeout 20000})
+               (catch Exception e (die 1 "brain: cannot reach" base "-" (or (ex-message e) (class e)))))]
+    (case (long (:status r))
+      200 (:body r)
+      403 (die 1 "brain:" base "refused this login")
+      404 (die 1 (if (str/starts-with? path "/api/item/") "brain: no such item" "brain: the server has no") path)
+      (die 1 "brain:" base "answered" (:status r)))))
+
+;; Saved pages are untrusted, and a raw escape sequence would drive the terminal.
+(defn printable [s] (str/replace (str s) #"[\p{Cntrl}\u0080-\u009f&&[^\n\t]]" ""))
+
+(defn date [epoch]
+  (if epoch (str (.toLocalDate (.atZone (Instant/ofEpochSecond epoch) (ZoneId/systemDefault)))) "undated"))
+
+(defn line [s] (str/replace (str s) #"\s+" " "))
+
+(defn item-text [{:keys [id title url summary added_at sources tags fetch_status]}]
+  (str id "  " (if (str/blank? title) url (line title)) "\n"
+       "    " url "\n"
+       "    " (str/join " " (concat [(date added_at) (str/join "," sources)]
+                                  (when (= "dead" fetch_status) ["dead"])
+                                  (map #(str "#" %) tags)))
+       (when-not (str/blank? summary) (str "\n    " (line summary)))))
+
+(defn text [cmd data]
+  (case cmd
+    "show" (str (item-text data) (when-not (str/blank? (:body data)) (str "\n\n" (:body data))))
+    "topics" (str/join "\n" (for [{:keys [tag n]} (:topics data)] (str n "  " tag)))
+    (if (seq (:items data))
+      (str (str/join "\n" (map item-text (:items data)))
+           (when (:more data) "\n(more; raise --limit)"))
+      "Nothing found.")))
+
+(let [{:keys [words opts]} (parse-args *command-line-args*)
+      body (fetch (or (request words opts) (die 2 usage)))]
+  (println (if (:json opts) body (printable (text (first words) (json/parse-string body true))))))

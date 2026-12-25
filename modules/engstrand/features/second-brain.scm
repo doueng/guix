@@ -18,7 +18,13 @@
            "23 */4 * * *"
            '("~/.local/bin/second-brain-push" "x-api")
            "Push new X bookmarks to the builder's second brain once X is set up."
-           #:max-duration 600))))
+           #:max-duration 600)
+          (home-timer-service
+           'second-brain-push-github
+           "17 */2 * * *"
+           '("~/.local/bin/second-brain-push" "github")
+           "Push starred GitHub repos and their READMEs to the builder's second brain when they change."
+           #:max-duration 900))))
 
 (define (feature-familiar-second-brain)
   (feature-package-set

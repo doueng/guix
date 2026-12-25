@@ -9,6 +9,8 @@
                :task (exec 'brain.html/main)}
   import-x {:doc "Import X saves: snabb import-x likes <like.js|archive.zip> or snabb import-x export|api <json> or snabb import-x linear <txt>"
             :task (exec 'brain.x/main)}
+  import-github {:doc "Import starred GitHub repos: snabb import-github <starred.json>"
+                 :task (exec 'brain.github/main)}
   enrich {:doc "Fetch pages not yet fetched and keep their text: snabb enrich [--limit N]"
           :task (exec 'brain.enrich/main)}
   summarize {:doc "Summarize and tag fetched items with a model (sends text to OpenRouter): snabb summarize [--limit 20]"

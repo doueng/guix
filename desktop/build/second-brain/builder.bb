@@ -38,7 +38,8 @@
    "x-likes" {:file "like.js" :args ["import-x" "likes"]}
    "x-export" {:file "x-export.json" :args ["import-x" "export"]}
    "x-api" {:file "x-api.json" :args ["import-x" "api"]}
-   "x-linear" {:file "x-linear.txt" :args ["import-x" "linear"]}})
+   "x-linear" {:file "x-linear.txt" :args ["import-x" "linear"]}
+   "github" {:file "github.json" :args ["import-github"]}})
 
 (defn parse-command
   [command]
@@ -60,7 +61,7 @@
 
 (defn receive []
   (let [{:keys [file args]} (or (parse-command (System/getenv "SSH_ORIGINAL_COMMAND"))
-                                (die "usage: ssh second-brain@builder chrome | html SOURCE | x-likes | x-export | x-api | x-linear < FILE"))
+                                (die "usage: ssh second-brain@builder chrome | html SOURCE | x-likes | x-export | x-api | x-linear | github < FILE"))
         bytes (read-capped System/in)]
     (when (zero? (count bytes)) (die "second-brain: empty export"))
     (fs/create-dirs (fs/parent file))

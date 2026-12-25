@@ -1,8 +1,9 @@
 (ns brain.web
   "The phone page: search, recent saves, topics and one item. Server-rendered,
-  no script, bound to loopback."
+  no script, bound to loopback. The same reads answer as JSON under /api/."
   (:require [brain.db :as db]
             [brain.url :as url]
+            [cheshire.core :as json]
             [clojure.string :as str]
             [hiccup2.core :as h]
             [org.httpkit.server :as http])
@@ -31,8 +32,9 @@
    (SELECT group_concat(tag, ' ') FROM tags t WHERE t.item_id = i.id) AS tags")
 
 (defn items
-  "One page of items for the filters, newest first, or best match first when searching."
-  [{:keys [q tag source site page]}]
+  "One page of items for the filters, newest first, or best match first when
+  searching, with one item more than SIZE when there is a next page."
+  [{:keys [q tag source site page size] :or {size page-size}}]
   (let [match (fts-query q)
         page (page-number {:page page})
         where (cond-> []
@@ -45,10 +47,10 @@
           (when match " JOIN items_fts ON items_fts.rowid = i.id")
           (when (seq where) (str " WHERE " (str/join " AND " where)))
           " ORDER BY " (if match "bm25(items_fts, 10.0, 6.0, 4.0, 2.0, 1.0)" "i.added_at DESC NULLS LAST, i.id DESC")
-          " LIMIT " (inc page-size) " OFFSET " (* page page-size)))))
+          " LIMIT " (inc size) " OFFSET " (* page size)))))
 
 (defn item [id]
-  (when-let [it (first (db/query (str "SELECT " item-columns ", i.body FROM items i WHERE i.id = " (db/lit id))))]
+  (when-let [it (first (db/query (str "SELECT " item-columns ", i.body, i.meta_json FROM items i WHERE i.id = " (db/lit id))))]
     (assoc it :saves (db/query (str "SELECT source, folder, title, saved_at FROM saves WHERE item_id = "
                                     (db/lit id) " ORDER BY saved_at")))))
 
@@ -197,6 +199,35 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
              [:dd (date (:saved_at s)) " · " (:source s) (when (seq (:folder s)) (str " · " (:folder s)))])]
           (when-not (str/blank? (:body it)) [:div.body (:body it)])))
 
+;; --- api
+
+(defn- api-item [it]
+  (-> it
+      (update :sources #(if % (str/split % #",") []))
+      (update :tags #(if % (str/split % #" ") []))))
+
+(defn- api-items
+  "The items for the request's PARAMS. An absent or unreadable limit is 20."
+  [params]
+  (let [size (-> (or (some-> (:limit params) parse-long) 20) (max 1) (min 200))
+        rows (items (assoc (select-keys params [:q :tag :source :site]) :size size))]
+    {:items (map api-item (take size rows)) :more (> (count rows) size)}))
+
+(defn- api-item-by-id [id]
+  (when-let [it (some-> id parse-long item)]
+    (-> (api-item it)
+        (assoc :meta (some-> (:meta_json it) json/parse-string))
+        (dissoc :meta_json))))
+
+(defn- api-answer
+  "The data for an /api/ address, or nil when there is none."
+  [uri params]
+  (case uri
+    "/api/search" (api-items params)
+    "/api/recent" (api-items (select-keys params [:limit]))
+    "/api/topics" {:topics (topics)}
+    (api-item-by-id (second (re-matches #"/api/item/(\d+)" uri)))))
+
 ;; --- http
 
 (defn parse-params [query-string]
@@ -214,6 +245,13 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
              "Content-Security-Policy" "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
              "X-Content-Type-Options" "nosniff"}
    :body body})
+
+(defn- api [uri params]
+  (let [answer (api-answer uri params)]
+    {:status (if answer 200 404)
+     :headers {"Content-Type" "application/json; charset=utf-8"
+               "X-Content-Type-Options" "nosniff"}
+     :body (json/generate-string (or answer {:error "no such item or address"}))}))
 
 (def owner
   "When set, the tailnet login that may use the page. tailscale serve names
@@ -246,6 +284,7 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
                   {:status 303 :headers {"Location" (str "/item/" id)} :body ""}
                   (html 400 (add-page "That is not a web address.")))))
       (not= :get request-method) (html 405 "Method not allowed")
+      (str/starts-with? uri "/api/") (api uri params)
       (= uri "/add") (html 200 (add-page nil))
       (= uri "/") (html 200 (list-page params))
       (= uri "/topics") (html 200 (topics-page))

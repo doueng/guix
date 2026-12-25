@@ -87,9 +87,8 @@
                                     (catch Exception e
                                       (binding [*out* *err*] (println "summarize:" (:id it) (ex-message e)))
                                       nil))]
-                      (do (db/exec! (result-sql (:id it) r)) :done)
+                      (do (db/reindex-items! [(:id it)] (result-sql (:id it) r)) :done)
                       :failed)))]
-    (db/reindex!)
     (merge {:done 0 :failed 0} (frequencies outcomes))))
 
 (defn main [& _]
