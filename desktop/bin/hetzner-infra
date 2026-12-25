@@ -1,0 +1,114 @@
+#!/usr/bin/env snabb
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(def root (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str root "/desktop/lib"))
+(require '[clojure.string :as str]
+         '[hetzner-infra :as hi])
+
+(defn usage []
+  (println "usage: hetzner-infra [plan|apply|status|check-sync] [--spec PATH] [--allow-destroy NAME] [--exit-code]")
+  (System/exit 2))
+
+(defn parse-args [args]
+  (loop [args args
+         opts {:cmd nil :spec hi/default-spec-path :allow-destroy #{} :exit-code? false}]
+    (if (empty? args)
+      (update opts :cmd #(or % "plan"))
+      (let [[a & more] args]
+        (case a
+          ("--spec" "-f") (recur (rest more) (assoc opts :spec (first more)))
+          "--allow-destroy" (recur (rest more) (update opts :allow-destroy conj (first more)))
+          "--exit-code" (recur more (assoc opts :exit-code? true))
+          ("-h" "--help") (usage)
+          (if (or (:cmd opts) (str/starts-with? a "-"))
+            (usage)
+            (recur more (assoc opts :cmd a))))))))
+
+(defn cmd-check-sync [{:keys [spec]}]
+  (let [s (hi/read-spec root spec)
+        nft (slurp (str (fs/path root "modules/engstrand/builder/nftables.conf")))
+        topo (slurp (str (fs/path root "modules/engstrand/topology.scm")))
+        bscm (slurp (str (fs/path root "modules/engstrand/system/builder.scm")))
+        probs (hi/check-sync-problems s nft topo bscm)]
+    (if (seq probs)
+      (do (doseq [p probs] (binding [*out* *err*] (println "hetzner-infra:" p)))
+          (System/exit 1))
+      (println "hetzner-infra: sync ok"))))
+
+(defn cmd-status [{:keys [spec]}]
+  (let [token (hi/read-token)
+        s (hi/read-spec root spec)
+        live (hi/fetch-live! token)
+        ops (hi/plan s live)]
+    (println (format "servers: %d  firewalls: %d  volumes: %d  ssh-keys: %d"
+                     (count (:servers live)) (count (:firewalls live))
+                     (count (:volumes live)) (count (:ssh-keys live))))
+    (doseq [srv (:servers live)]
+      (println (format "  server %-16s %s %s protect=%s labels=%s"
+                       (:name srv) (:server-type srv) (:location srv)
+                       (:delete-protection srv) (pr-str (:labels srv)))))
+    (doseq [fw (:firewalls live)]
+      (println (format "  fw     %-16s rules=%d attached=%s labels=%s"
+                       (:name fw) (count (:rules fw))
+                       (pr-str (mapv :server-name (:applied-to fw)))
+                       (pr-str (:labels fw)))))
+    (doseq [v (:volumes live)]
+      (println (format "  vol    %-16s %dGB %s server=%s protect=%s"
+                       (:name v) (:size v) (:location v) (or (:server-name v) "detached")
+                       (:delete-protection v))))
+    (println (format "drift: %d actionable, %d warning(s), %d blocking"
+                     (count (hi/actionable-ops ops))
+                     (count (filter #(hi/warning-ops (:op %)) ops))
+                     (count (hi/blocking-errors ops))))))
+
+(defn cmd-plan [{:keys [spec allow-destroy exit-code?]}]
+  (let [token (hi/read-token)
+        s (hi/read-spec root spec)
+        live (hi/fetch-live! token)
+        ops (hi/plan s live {:allow-destroy allow-destroy})
+        blocks (hi/blocking-errors ops)
+        actions (hi/actionable-ops ops)]
+    (if (empty? ops)
+      (println "hetzner-infra: no changes (in sync)")
+      (doseq [op ops] (println (hi/format-op op))))
+    (cond
+      (seq blocks) (System/exit 1)
+      (and exit-code? (seq actions)) (System/exit 2)
+      :else (System/exit 0))))
+
+(defn cmd-apply [{:keys [spec allow-destroy]}]
+  (let [token (hi/read-token)
+        s (hi/read-spec root spec)
+        live (hi/fetch-live! token)
+        ops (hi/plan s live {:allow-destroy allow-destroy})
+        blocks (hi/blocking-errors ops)
+        actions (hi/actionable-ops ops)]
+    (doseq [op ops] (println (hi/format-op op)))
+    (when (seq blocks)
+      (binding [*out* *err*] (println "hetzner-infra: refusing to apply due to blocking errors"))
+      (System/exit 1))
+    (if (empty? actions)
+      (println "hetzner-infra: nothing to apply")
+      (do
+        (doseq [op actions]
+          (println "applying:" (hi/format-op op))
+          (hi/execute-op! token op))
+        (let [after (hi/plan s (hi/fetch-live! token) {:allow-destroy allow-destroy})
+              leftover (hi/actionable-ops after)]
+          (if (empty? leftover)
+            (println "hetzner-infra: applied and verified clean")
+            (do
+              (binding [*out* *err*]
+                (println "hetzner-infra: residual drift after apply:")
+                (doseq [op leftover] (println (hi/format-op op))))
+              (System/exit 1))))))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (let [opts (parse-args *command-line-args*)]
+    (case (:cmd opts)
+      "check-sync" (cmd-check-sync opts)
+      "status" (cmd-status opts)
+      "plan" (cmd-plan opts)
+      "apply" (cmd-apply opts)
+      (usage))))
