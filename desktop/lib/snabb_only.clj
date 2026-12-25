@@ -15,7 +15,7 @@
    :bad-allow "an .snabb-only entry without a reason or with an unknown rule"})
 
 (defn tracked [dir]
-  (let [r (p/sh {:dir (str dir) :continue true} "jj" "--no-pager" "file" "list")
+  (let [r (p/sh {:dir (str dir) :continue true} "jj" "--no-pager" "file" "list" ".")
         r (if (zero? (:exit r)) r (p/sh {:dir (str dir) :continue true} "git" "ls-files"))]
     (when-not (zero? (:exit r)) (throw (ex-info (str "not a jj or git repo: " dir) {:dir dir})))
     (vec (remove str/blank? (str/split-lines (:out r))))))
