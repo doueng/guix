@@ -17,8 +17,7 @@
           "git"
           "direnv"
           "jq"
-          "bat"
-          "btop"))))
+          "bat"))))
 
 (define (feature-familiar-shell)
   (feature-package-set

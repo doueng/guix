@@ -11,7 +11,7 @@
   (some-> (fs/path (fs/home) ".local/bin/varv") (#(when (fs/exists? %) (fs/real-path %)))
           fs/parent fs/parent (fs/path "src") str))
 (classpath/add-classpath (str here "/desktop/lib" (some->> varv-src (str ":"))))
-(require '[system-hud :as hud] '[segel-ipc])
+(require '[system-hud :as hud] '[obs.facts :as facts] '[obs.silicon :as silicon] '[segel-ipc])
 
 (def home (System/getProperty "user.home"))
 (def obs-db (or (System/getenv "SYSTEM_HUD_OBS_DB")
@@ -58,12 +58,34 @@
                  (try ((requiring-resolve 'varv.sqlite/open) obs-db {:read-only true})
                       (catch Exception _ nil)))))
 
-(defn host []
+(def facts?
+  "Whether to ask the fact store: not when a test names its own obs.db and no
+  fact store of its own, or the live machine's facts would cover the test's."
+  (boolean (or (nil? (System/getenv "SYSTEM_HUD_OBS_DB")) (System/getenv "VIRKE_FACTS_RUNTIME_DIR"))))
+
+(defn- db-rows [sql]
   (when-let [c @db]
-    (try (some-> ((requiring-resolve 'varv.sqlite/query) c "select * from host order by at desc limit 1")
-                 first
-                 (update-keys #(keyword (str/replace (name %) "_" "-"))))
+    (try (mapv (fn [row] (update-keys row #(keyword (str/replace (name %) "_" "-"))))
+               ((requiring-resolve 'varv.sqlite/query) c sql))
          (catch Exception _ nil))))
+
+(defn host
+  "The newest sample. obs.db has columns the fact store lacks (total memory,
+  zram's contents), so the facts go over its row, unless they are older."
+  [now]
+  (let [[row before] (db-rows "select * from host order by at desc limit 2")
+        row (when row (assoc row :psi-window-ms (facts/psi-window-ms (keep :at [before row]))))
+        fresh (when facts? (facts/host-latest now))]
+    (if (and fresh (>= (:at fresh) (:at row 0))) (merge row fresh) row)))
+
+(defn top [now]
+  (or (when facts? (facts/procs-latest now))
+      (db-rows "select label, count(*) as count, sum(coalesce(pss_kb, rss_kb)) as pss_kb from proc
+                where at = (select max(at) from proc) group by label order by pss_kb desc limit 5")))
+
+(defn silicon-state [now]
+  (let [ane (future (silicon/ane))]
+    {:sched (silicon/sched) :facts (when facts? (facts/sched-latest now)) :ane @ane}))
 
 (defn- run-edn [argv]
   (try
@@ -118,7 +140,9 @@
              (catch Exception _ nil))
         pools))))
 
-(defn live [] {:now (System/currentTimeMillis) :host (host) :bat (bat) :disks (disks)})
+(defn live []
+  (let [now (System/currentTimeMillis)]
+    {:now now :host (host now) :bat (bat) :disks (disks) :silicon (silicon-state now) :top (top now)}))
 
 (defn push! [gen data]
   (= "true" (try (segel-ipc/ctl (list 'segel.main/hud-update! gen data))
@@ -136,7 +160,7 @@
                          (let [v (f)]
                            (swap! slow assoc k v)
                            (swap! due assoc k (+ (System/currentTimeMillis) every-ms))
-                           (when @open? (reset! open? (push! gen (hud/hud-data (assoc (live) k v))))))))))]
+                           (when @open? (reset! open? (push! gen (hud/hud-data (merge (live) @slow))))))))))]
     (loop []
       (refresh! :usage usage-pools usage-max-age-ms)
       (refresh! :varv varv-sections 10000)

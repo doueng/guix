@@ -198,6 +198,7 @@ Pss:   48653 kB</code></pre>
 <p>An agent learns a tool from a <b>skill</b>: a short file it reads when a task matches. The obs skill (/<wbr>home/<wbr>engstrand/<wbr>guix/<wbr>desktop/<wbr>pi/<wbr>agent/<wbr>skills/<wbr>obs/<wbr>SKILL.md) maps questions to commands:</p>
 <table><tr><th>question</th><th>command</th></tr>
 <tr><td>what used memory today</td><td><code>obs mem --since today --by group</code></td></tr>
+<tr><td>what is running right now</td><td><code>obs top</code>, or <code>obs top --once --plain</code> for one frame</td></tr>
 <tr><td>was the machine swapping or hot</td><td><code>obs host --since 1d --bucket 1h</code></td></tr>
 <tr><td>what did a service log</td><td><code>obs logs --source NAME --since 1h</code></td></tr>
 <tr><td>why was that turn slow</td><td><code>obs trace --name varv.turn</code>, then <code>--id</code></td></tr>

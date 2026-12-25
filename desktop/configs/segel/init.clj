@@ -525,7 +525,12 @@
 (when (resolve 'segel.main/toggle-hud!)
   (let [bin (str (System/getenv "HOME") "/.local/bin/system-hud")
         hud {:title "System" :chord "SUPER+D" :feed [bin "feed"]
-             :on-key (fn [k] (when (= k "c") (defaults/spawn! bin "cap" "toggle")))}]
+             :on-key (fn [k]
+                       (case k
+                         "c" (defaults/spawn! bin "cap" "toggle")
+                         "t" (do ((resolve 'segel.main/close-hud!))
+                                 (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal tab.new -- ~/.local/bin/obs top"))
+                         nil))}]
     (swap! vm/keyreg keys/register-bind "SUPER+D"
            {:label "System HUD" :on-press #((resolve 'segel.main/toggle-hud!) hud)})))
 

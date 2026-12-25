@@ -5,7 +5,10 @@
          '[cheshire.core :as json]
          '[clojure.edn :as edn]
          '[clojure.set :as set]
-         '[clojure.string :as str])
+         '[clojure.string :as str]
+         '[clojure.test.check :as tc]
+         '[clojure.test.check.generators :as gen]
+         '[clojure.test.check.properties :as prop])
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
 (classpath/add-classpath (str repo "/desktop/lib"))
 (require '[system-hud :as hud] '[test-env :as te])
@@ -103,6 +106,78 @@
        (= "…" (:value (first (:rows (section (hud/hud-data {:now 0 :usage nil}) :usage))))))
 (check "the toggle: 100 -> 80, 80 -> 100" (= [80 100 80] (mapv hud/next-cap [100 80 nil])))
 
+(def seed (or (some-> (System/getenv "HUD_SEED") parse-long) (System/currentTimeMillis)))
+(defn property
+  "Run PROP over 200 cases of GEN, then require that they reached every one of
+  WANTED, the situations SITUATIONS names in a case."
+  [name gen situations wanted prop]
+  (let [reached (atom #{})
+        r (tc/quick-check 200 (prop/for-all* [gen] (fn [x] (swap! reached into (situations x)) (prop x))) :seed seed)]
+    (check (str name " (HUD_SEED=" seed ")") (true? (:pass? r)) (or (get-in r [:shrunk :smallest]) (:fail r)))
+    (check (str name ": the cases reach " (count wanted) " situations") (set/subset? wanted @reached)
+           (set/difference wanted @reached))))
+(defn held [& pairs] (set (keep (fn [[on? situation]] (when on? situation)) (partition 2 pairs))))
+
+(property "Top processes: the five largest, largest first"
+          (gen/fmap (fn [m] (mapv (fn [[l [n kb]]] {:label l :count n :pss-kb kb}) m))
+                    (gen/map (gen/fmap #(str "p" %) (gen/choose 0 30)) (gen/tuple (gen/choose 1 4) (gen/choose 0 3000000)) {:max-elements 12}))
+          (fn [ps] (held (empty? ps) :none (<= 1 (count ps) 5) :all-fit (> (count ps) 5) :some-left-out
+                         (some #(> (:count %) 1) ps) :shared-label))
+          #{:none :all-fit :some-left-out :shared-label}
+          (fn [ps]
+            (let [rows (:rows (hud/top-section ps 16000000))
+                  kb (into {} (map (juxt :label :pss-kb)) ps)
+                  shown (map (comp kb :value) rows)]
+              (and (= (count rows) (min 5 (count ps)))
+                   (or (empty? shown) (apply >= shown))
+                   (every? #(<= (kb %) (last shown)) (remove (set (map :value rows)) (keys kb)))))))
+
+(property "Apple Silicon: schedctl's word goes before the fact store's, and silence shows as a warning"
+          (gen/let [regime (gen/elements ["cool" "warm" "hot-stress"])
+                    spill gen/boolean
+                    sched? gen/boolean
+                    facts (gen/one-of [(gen/return nil)
+                                       (gen/hash-map :regime (gen/elements [:cool :warm :hot-stress]) :allow-p-spill? gen/boolean)])
+                    ane (gen/elements [{:error "no socket"} {:models [] :pinned-mib 0} {:models [{:key "kws"}] :pinned-mib 3}])]
+            {:sched (if sched? {:state "enabled" :regime regime :p-spill? spill} {:error "no scheduler"}) :facts facts :ane ane})
+          (fn [{:keys [sched facts ane]}]
+            (held (and (:error sched) facts) :facts-stand-in (and (:error sched) (nil? facts)) :silent
+                  (and (:regime sched) facts (not= (:regime sched) (name (:regime facts)))) :disagree
+                  (:error ane) :ane-silent (seq (:models ane)) :ane-resident))
+          #{:facts-stand-in :silent :disagree :ane-silent :ane-resident}
+          (fn [{:keys [sched facts ane] :as s}]
+            (let [sec (hud/silicon-section s)
+                  sched-row (row sec "Scheduler") ane-row (row sec "Neural Engine")
+                  [regime spill] (cond (:regime sched) [(:regime sched) (:p-spill? sched)]
+                                       facts [(name (:regime facts)) (:allow-p-spill? facts)])]
+              (and (if regime
+                     (and (= regime (:value sched-row)) (= (str "P-spill " (if spill "on" "off")) (:note sched-row)))
+                     (= ["no answer" :warn "no scheduler"] ((juxt :value :tone :note) sched-row)))
+                   (= (= :warn (:tone ane-row)) (some? (:error ane)))
+                   (every? #(str/includes? (:value ane-row) (:key %)) (:models ane))))))
+
+(property "rows past the panel's room: only named components and threads go, the last first"
+          (gen/vector (gen/fmap (fn [[named detail]]
+                                  {:rows (into (mapv #(hash-map :label (str "row " %)) (range named))
+                                               (map #(hash-map :label (str "  detail " %)) (range detail)))})
+                                (gen/tuple (gen/choose 1 6) (gen/choose 0 8)))
+                      1 9)
+          (fn [ss] (let [n (reduce + (map (comp count :rows) ss))
+                         fixed (count (remove #(str/starts-with? (:label %) "  ") (mapcat :rows ss)))]
+                     (held (<= n hud/max-rows) :fits (and (> n hud/max-rows) (<= fixed hud/max-rows)) :cut (> fixed hud/max-rows) :cannot-fit)))
+          #{:fits :cut :cannot-fit}
+          (fn [ss]
+            (let [out (hud/fit-rows ss)
+                  indented? #(str/starts-with? (:label %) "  ")
+                  size (fn [xs] (reduce + (map (comp count :rows) xs)))
+                  fixed (count (remove indented? (mapcat :rows ss)))]
+              (and (= (count ss) (count out))
+                   (every? true? (map (fn [a b] (= (:rows b) (take (count (:rows b)) (:rows a)))) ss out))
+                   (= (remove indented? (mapcat :rows ss)) (remove indented? (mapcat :rows out)))
+                   (let [i (first (keep-indexed (fn [i [a b]] (when (not= a b) i)) (map (juxt (comp count :rows first) (comp count :rows second)) (map vector ss out))))]
+                     (or (nil? i) (not-any? indented? (mapcat :rows (drop (inc i) out)))))
+                   (= (size out) (min (size ss) (max fixed hud/max-rows)))))))
+
 (defn serve!
   "Stand in for segel at PATH: answer true until (DONE? forms), then false."
   [path done?]
@@ -141,14 +216,19 @@
   (spit (str bin "/varv") (str "#!/bin/sh\necho '" (pr-str {:ok {:sections varv-sections}}) "'\n"))
   (spit (str bin "/stale") (str "#!/bin/sh\necho '" (pr-str {:rows stale-rows}) "'\n"))
   (spit (str bin "/agy") (str "#!/bin/sh\ncat <<'EOF'\n" (json/generate-string {:command {:data agy-data}}) "\nEOF\n"))
-  (doseq [f ["varv" "stale" "agy"]] (fs/set-posix-file-permissions (str bin "/" f) "rwx------"))
+  (spit (str bin "/schedctl") "#!/bin/sh\necho '{:state \"enabled\" :policy {:regime :warm :batch-slice-us 3000 :allow-p-spill? true}}'\n")
+  (spit (str bin "/ane") "#!/bin/sh\necho 'no model resident'\n")
+  (doseq [f ["varv" "stale" "agy" "schedctl" "ane"]] (fs/set-posix-file-permissions (str bin "/" f) "rwx------"))
   (p/sh "sqlite3" db (str "create table host (at integer primary key, mem_total_kb integer, mem_avail_kb integer, swap_used_kb integer, cpu_pct real, psi_some_ms integer, psi_full_ms integer);"
                          "insert into host values (1, 16000000, 9000000, 0, 10.0, 0, 0);"
-                         "insert into host values (" (System/currentTimeMillis) ", 16000000, 4000000, 0, 42.0, 600, 0);"))
+                         "insert into host values (" (System/currentTimeMillis) ", 16000000, 4000000, 0, 42.0, 600, 0);"
+                         "create table proc (at integer, label text, rss_kb integer, pss_kb integer);"
+                         "insert into proc values (1, 'gone', 9000000, 9000000), (2, 'java', 900000, 800000), (2, 'java', 500000, null), (2, 'tern', 1000, 900);"))
   (let [proc (p/process {:env (merge (into {} (System/getenv))
                                      {"SEGEL_SOCKET" sock "SYSTEM_HUD_OBS_DB" db "SYSTEM_HUD_BATTERY" bat
                                       "SYSTEM_HUD_BIN_DIR" bin "SYSTEM_HUD_REQUESTS" (str dir "/requests")
-                                      "SYSTEM_HUD_AGY" (str bin "/agy") "SYSTEM_HUD_USAGE_CACHE" (str dir "/usage.edn")
+                                      "SYSTEM_HUD_AGY" (str bin "/agy") "OBS_J313_CTL" (str bin "/schedctl") "OBS_ANE_CTL" (str bin "/ane")
+                                      "SYSTEM_HUD_USAGE_CACHE" (str dir "/usage.edn")
                                       "SYSTEM_HUD_CLAUDE_CREDENTIALS" (str dir "/no-credentials.json")})
                          :out :string :err :string}
                         (str repo "/desktop/bin/system-hud") "feed" "--gen" "7")
@@ -160,6 +240,13 @@
     (check "every push is hud-update! for its generation"
            (and (seq pushes) (every? #(= ['segel.main/hud-update! 7] (take 2 %)) pushes)) (first @forms))
     (check "it reads obs.db's latest row" (some #(= "42 %" (:value (row (section % :machine) "CPU"))) datas))
+    (check "it reads the scheduler and ane-d"
+           (some #(= ["warm, 3.0 ms slices" "no model resident"] (map :value (:rows (section % :silicon)))) datas)
+           (map #(section % :silicon) datas))
+    (check "top processes come from the newest sample, one row a label"
+           (some #(= [["2 ×" "java"] ["1" "tern"]] (map (juxt :label :value) (:rows (section % :top)))) datas)
+           (map #(section % :top) datas))
+    (check "T offers obs top" (every? #(some #{["T" "obs top"]} (:keys %)) datas))
     (check "it reads the battery" (some #(= "12.0 W" (:value (row (section % :power) "Draw"))) datas))
     (check "varv and make status arrive" (and (ids :varv) (ids :stale)
                                                (some #(= "3 of 4" (:value (row (section % :stale) "Stale"))) datas)) ids)

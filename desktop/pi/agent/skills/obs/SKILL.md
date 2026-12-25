@@ -30,6 +30,7 @@ Producers: `obs-sampler` (`:obs/*`, `:proc/*`), `segel` (`:segel/*`), `roder` (`
 `obs` (`~/.local/bin/obs`) outputs EDN (`--json` for JSON), UTC timestamps. Ages: `30s`, `10m`, `2h`, `1d`, `1w`, `today`.
 ```bash
 obs now                                             # live snapshot
+obs top --once --plain --width 120 --height 40      # host, sched, ANE and processes as text (without --once: interactive)
 obs mem --since today --by group                    # group totals (PSS; RSS for root)
 obs mem --since today --top 10                      # per-label peak/mean/now/swap
 obs cpu --since 1h --by group

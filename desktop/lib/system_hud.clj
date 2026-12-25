@@ -39,10 +39,10 @@
                                   :tone (when capped? :ok)
                                   :note "C toggles 80 %"}))}))
 
-(defn memory-section [{:keys [mem-total-kb mem-avail-kb swap-used-kb zram-orig-kb zram-used-kb psi-some-ms psi-full-ms] :as host}]
+(defn memory-section [{:keys [mem-total-kb mem-avail-kb swap-used-kb zram-orig-kb zram-used-kb psi-some-ms psi-full-ms psi-window-ms] :as host}]
   (when host
     (let [used (when (and mem-total-kb mem-avail-kb) (/ (double (- mem-total-kb mem-avail-kb)) mem-total-kb))
-          pct #(when % (/ (double %) 600.0))
+          pct #(when % (/ (* 100.0 %) (or psi-window-ms 60000)))
           some-p (pct psi-some-ms) full-p (pct psi-full-ms)]
       {:id :memory :title "Memory"
        :rows (cond-> []
@@ -70,6 +70,36 @@
                             :note (when load1 (fmt "load %.2f" (double load1)))})
              temp-max-c (conj {:label "Temperature" :value (fmt "%.0f °C" (double temp-max-c))
                                :tone (tone temp-max-c 75 90)}))}))
+
+(defn silicon-section
+  "SCHED is obs.silicon's parse of j313-schedctl or {:error}, FACTS what the
+  sampler last told the scheduler (it stands in for a silent schedctl), ANE its
+  parse of ane-d."
+  [{:keys [sched facts ane]}]
+  (let [regime (or (:regime sched) (some-> (:regime facts) name))
+        spill (if (some? (:p-spill? sched)) (:p-spill? sched) (:allow-p-spill? facts))
+        heat-w (or (get-in ane [:governor :heatpipe-w]) (some-> (:heatpipe-ewma-mw facts) (/ 1000.0)))]
+    {:id :silicon :title "Apple Silicon"
+     :rows [{:label "Scheduler"
+             :value (cond regime (str regime (when-let [us (:slice-us sched)] (fmt ", %.1f ms slices" (/ us 1000.0))))
+                          (:state sched) (:state sched)
+                          :else "no answer")
+             :tone (cond (= "hot-stress" regime) :warn regime :ok :else :warn)
+             :note (if (some? spill) (str "P-spill " (if spill "on" "off")) (:error sched))}
+            {:label "Neural Engine"
+             :value (cond (:error ane) "no answer"
+                          (seq (:models ane)) (str (str/join ", " (map :key (:models ane))) ", " (:pinned-mib ane) " MiB")
+                          :else "no model resident")
+             :tone (when (:error ane) :warn)
+             :note (or (:error ane) (when heat-w (fmt "heatpipe %.1f W" (double heat-w))))}]}))
+
+(defn top-section [procs mem-total-kb]
+  (when (seq procs)
+    {:id :top :title "Top processes"
+     :rows (vec (for [{:keys [label count pss-kb]} (take 5 (sort-by (comp - :pss-kb) procs))]
+                  {:label (if (> count 1) (str count " ×") "1") :value label
+                   :meter (when mem-total-kb (/ (double pss-kb) mem-total-kb))
+                   :note (if (< pss-kb 1048576) (fmt "%d MiB" (quot pss-kb 1024)) (fmt "%.1f GiB" (/ pss-kb 1048576.0)))}))}))
 
 (defn disk-section [disks]
   (when (seq disks)
@@ -182,19 +212,34 @@
            [{:label "Models" :value "…"}]
            (vec (for [p pools :when (or (:error p) (seq (:windows p)))] (pool-row now p))))})
 
+(def max-rows
+  "What segel's panel has room for on this 1000 px high screen under nine section titles."
+  28)
+
+(defn fit-rows
+  "SECTIONS within max-rows. The indented rows name single stale components and
+  waiting threads, whose counts stay in the row above, so the last of those go."
+  [sections]
+  (loop [sections (vec sections), over (- (reduce + (map (comp count :rows) sections)) max-rows)]
+    (let [i (when (pos? over)
+              (last (keep-indexed (fn [i s] (when (str/starts-with? (str (:label (peek (vec (:rows s))))) "  ") i)) sections)))]
+      (if i (recur (update-in sections [i :rows] (comp pop vec)) (dec over)) sections))))
+
 (defn hud-data [{:keys [now host bat disks] :as r}]
   (let [cap? (some-> bat :end-threshold (< 100))]
     {:title "System"
      :note (str "obs " (age (when (:at host) (- now (:at host)))))
-     :sections (vec (keep identity
+     :sections (fit-rows (keep identity
                           [(when bat (power-section bat))
                            (memory-section host)
                            (machine-section host)
+                           (when (contains? r :silicon) (silicon-section (:silicon r)))
+                           (when (contains? r :top) (top-section (:top r) (:mem-total-kb host)))
                            (disk-section disks)
                            (when (contains? r :usage) (usage-section now (:usage r)))
                            (when (contains? r :varv) (varv-section (:varv r)))
                            (when (contains? r :stale) (stale-section (:stale r)))]))
-     :keys [["C" (if cap? "Charge to 100 %" "Cap at 80 %")] ["Esc" "Close"]]}))
+     :keys [["C" (if cap? "Charge to 100 %" "Cap at 80 %")] ["T" "obs top"] ["Esc" "Close"]]}))
 
 (defn next-cap [end-threshold]
   (if (and end-threshold (< end-threshold 100)) 100 80))

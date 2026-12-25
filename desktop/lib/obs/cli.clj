@@ -8,6 +8,7 @@
             [clojure.string :as str]
             [obs.facts :as facts]
             [obs.logs :as logs]
+            [obs.silicon :as silicon]
             [obs.span :as span]
             [obs.trace :as trace]))
 
@@ -66,11 +67,8 @@
 (defn- n-of [opts default] (or (some-> (:n opts) str parse-long) (some-> (:top opts) str parse-long)
                                (some-> (:last opts) str parse-long) default))
 
-(defn sampler []
-  (or (System/getenv "OBS_SAMPLER") "obs-sampler"))
-
 (defn cmd-now [opts]
-  (let [{:keys [exit out err]} (p/sh (sampler) "--now")]
+  (let [{:keys [exit out err]} (p/sh (silicon/sampler) "--now")]
     (if (zero? exit)
       (update (json/parse-string out true) :procs #(vec (take (n-of opts 15) %)))
       {:error (str "obs-sampler --now: " (str/trim err))})))
@@ -258,9 +256,15 @@
 
 (defn cmd-collect []
   (fs/create-dirs (fs/parent (db-path)))
-  (:exit @(p/process [(sampler) "--once" "--db" (db-path) "--state" (prev-file)] {:inherit true})))
+  (:exit @(p/process [(silicon/sampler) "--once" "--db" (db-path) "--state" (prev-file)] {:inherit true})))
 
 (defn- attrs [opts] (into {} (for [a (:attr opts) :let [[k v] (str/split a #"=" 2)]] [k v])))
+
+(defn cmd-top [opts]
+  (require 'obs.top)
+  (if (some opts [:once :plain :width :height])
+    ((resolve 'obs.top/once!) opts)
+    ((resolve 'obs.top/run!))))
 
 (defn cmd-run [[name] opts]
   (let [start (System/currentTimeMillis)
@@ -275,6 +279,7 @@
     (try
       (case cmd
         "now" (out! opts (cmd-now opts))
+        "top" (System/exit (cmd-top opts))
         "mem" (out! opts (cmd-mem opts now))
         "cpu" (out! opts (cmd-cpu opts now))
         "host" (out! opts (cmd-host opts now))
@@ -292,7 +297,7 @@
         "begin" (span/begin! (first pos))
         "end" (span/end! (first pos) (or (:status opts) "ok") (attrs opts))
         "run" (System/exit (cmd-run pos opts))
-        (do (println "usage: obs now|mem|cpu|host|pressure|cmdline|logs|events|trace|kills|crashes|alert|triage|status|collect|begin|end|run; see the header of desktop/bin/obs")
+        (do (println "usage: obs now|top|mem|cpu|host|pressure|cmdline|logs|events|trace|kills|crashes|alert|triage|status|collect|begin|end|run; see the header of desktop/bin/obs")
             (System/exit (if (#{nil "help" "--help" "-h"} cmd) 0 2))))
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*] (println (str "obs: " (ex-message e))))

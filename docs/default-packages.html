@@ -58,7 +58,8 @@ tr.safe td:last-child, tr.safe td:first-child{} tr.safe{background:#eef8ee} tr.p
 <h2>Already removed</h2>
 <ul><li><b>T294</b> (Slim the system and Home): Neovim (Home and system), Emacs and Doom, bbh's Emacs frontend, bb-switch, kanata, ydotoold, fish, River and the IdeaVim config.</li>
 <li><b>T341</b>: Hyprland, Dusk, xdg-desktop-portal-hyprland, the hyprctl shim, hyprkan and the Lua generators. sway replaced hyprland as the fallback session.</li>
-<li><b>T370</b>: SDDM and its Xorg server were replaced by greetd with segel's greeter.</li></ul>
+<li><b>T370</b>: SDDM and its Xorg server were replaced by greetd with segel's greeter.</li>
+<li><b>T986</b>: btop. <code>obs top</code> is the process viewer, and the system HUD (Cmd+D, then T opens <code>obs top</code>) the overview.</li></ul>
 <h2>Where the system's packages come from</h2>
 <p>The config uses Guix's <code>%base-packages</code> unchanged. modules/engstrand/system/asahi.scm lines 204 to 206 add flatpak, ncurses, git, brightnessctl, alsa-utils and network-manager. Features add segel, sway, fonts and the rest through profile-service-type. Services are hand-picked, with no <code>%desktop-services</code>: %base-services, NetworkManager on iwd, elogind, dbus, polkit, udisks, upower, ntp, bluetooth, rtkit, the asahi alsa service, speakersafetyd, earlyoom, zram, btrfs-scrub, greetd, tailscaled, ssh-daemon, roder and rex-save. There is no CUPS, Avahi, GDM, SDDM, ModemManager or %desktop-services.</p>
 <p>Services also keep these alive outside the profile (1.36 GB): <b>rust-1.93.0 and llvm-21 (946 MB, through the kernel Image; see 2b)</b>, glibc and locales (163 MB), the initrd and Guile (100 MB), the kernel itself (37 MB), ntp, tuigreet and greetd.</p>
@@ -184,7 +185,7 @@ tr.safe td:last-child, tr.safe td:first-child{} tr.safe{background:#eef8ee} tr.p
 <tr class='keep'><td>cliphist</td><td>0.7.0</td><td>desktop</td><td class=n>4</td><td class=n>2</td><td class=n>0/0</td><td>keep</td><td></td></tr>
 <tr class='safe'><td>lua</td><td>5.5.0</td><td>development</td><td class=n>139</td><td class=n>1</td><td class=n>0/0</td><td>safe</td><td>Rex, jjui and pandoc embed their own Lua; the lua binary runs nothing.</td></tr>
 <tr class='keep'><td>make</td><td>4.4.1</td><td>development</td><td class=n>204</td><td class=n>1</td><td class=n>83/0</td><td>keep</td><td></td></tr>
-<tr class='keep'><td>btop</td><td>1.4.8</td><td>shell</td><td class=n>405</td><td class=n>1</td><td class=n>0/0</td><td>keep</td><td></td></tr>
+<tr class='safe'><td>btop</td><td>1.4.8</td><td>shell</td><td class=n>405</td><td class=n>1</td><td class=n>0/0</td><td>removed</td><td>Retired in T986: <code>obs top</code> and the system HUD (Cmd+D) replace it.</td></tr>
 <tr class='keep'><td>parinfer-rust-emacs</td><td>0.4.7</td><td>editor</td><td class=n>138</td><td class=n>1</td><td class=n>0/0</td><td>keep</td><td></td></tr>
 <tr class='keep'><td>hyperfine</td><td>2.0.0</td><td>development</td><td class=n>1</td><td class=n>1</td><td class=n>0/0</td><td>keep</td><td></td></tr>
 <tr class='keep'><td>zoxide</td><td>0.10.0</td><td>shell</td><td class=n>1</td><td class=n>1</td><td class=n>64/0</td><td>keep</td><td></td></tr>
