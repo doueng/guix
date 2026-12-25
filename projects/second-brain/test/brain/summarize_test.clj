@@ -13,6 +13,11 @@
       "malformed tags are dropped")
   (is (= 5 (count (:tags (s/parse-reply "{\"summary\": \"S\", \"tags\": [\"aa\",\"bb\",\"cc\",\"dd\",\"ee\",\"ff\"]}")))))
   (is (= 500 (count (:summary (s/parse-reply (str "{\"summary\": \"" (apply str (repeat 900 "x")) "\"}"))))))
+  (is (= {:summary "S" :tags [] :actionability "project-idea" :related_projects ["kaj" "second-brain" "tern"]}
+         (s/parse-reply "{\"summary\": \"S\", \"actionability\": \"project-idea\", \"related_projects\": [\"Kaj\", \"second brain\", \"../etc\", \"tern\", \"skal\"]}")))
+  (doseq [odd ["\"URGENT\"" "null" "[7]" "{\"a\": 1}"]]
+    (is (= {:summary "S" :tags []} (s/parse-reply (str "{\"summary\": \"S\", \"actionability\": " odd ", \"related_projects\": " odd "}")))
+        "anything but the four words is left out"))
   (is (nil? (s/parse-reply "I cannot help with that")))
   (is (nil? (s/parse-reply "{\"tags\": [\"aa\"]}")))
   (is (nil? (s/parse-reply nil))))

@@ -7,7 +7,8 @@
             [clojure.string :as str]))
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[builder])
+(require '[babashka.http-client :as http]
+         '[builder])
 
 (def host builder/host)
 (def home (System/getProperty "user.home"))
@@ -15,7 +16,8 @@
 (def deploy-key builder/deploy-key)
 (def state-dir (str home "/.local/state/second-brain-push"))
 (def profile (str home "/.var/app/com.google.Chrome/config/google-chrome/Default/"))
-(def url (str "https://" host ":8443/"))
+(def url (str (str/replace (or (System/getenv "BRAIN_URL") (str "https://" host ":8443")) #"/+$" "") "/"))
+(def root (str (fs/path (fs/parent (fs/real-path *file*)) "../..")))
 
 (defn die [& msg] (binding [*out* *err*] (apply println msg)) (System/exit 1))
 
@@ -132,7 +134,7 @@
 ;; Loaded here so that the other commands do not pay for it.
 (defn x-api [flag]
   (when-not (contains? #{nil "--full"} flag) (die "usage: second-brain-push x-api [--full]"))
-  (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../../projects/second-brain/src")))
+  (classpath/add-classpath (str root "/projects/second-brain/src"))
   (require 'brain.x-api)
   (let [api #(deref (ns-resolve 'brain.x-api %))
         exit (atom nil)
@@ -154,6 +156,69 @@
             (later (ex-message e))
             (die "second-brain-push:" (ex-message e))))))))
 
+;; --- jobs that ask a model, here because the OpenRouter key stays on the laptop
+
+(defn number-flag
+  "The value of the only flag these commands take, or OTHERWISE when absent."
+  [flag otherwise args]
+  (let [[given n & more] args]
+    (cond (nil? given) otherwise
+          (and (= flag given) n (re-matches #"[1-9]\d{0,3}" n) (empty? more)) n
+          :else (die "second-brain-push: the only option here is" flag "N"))))
+
+(defn get-api [path]
+  (let [r (try (http/get (str url path) {:throw false :timeout 30000})
+               (catch java.io.IOException _
+                 (println "second-brain-push: builder unreachable; will retry")
+                 (System/exit 0)))]
+    (when-not (= 200 (:status r)) (die "second-brain-push:" (str url path) "answered" (:status r)))
+    (json/parse-string (:body r) true)))
+
+(defn push-records! [kind records]
+  (let [exit (push! kind (.getBytes (json/generate-string records) "UTF-8"))]
+    (when-not (zero? exit)
+      (die "second-brain-push:" (if (= 255 exit) "builder unreachable;" "the import failed on the builder;") kind "not stored"))))
+
+(defn brain-fn [sym]
+  (classpath/add-classpath (str root "/projects/second-brain/src"))
+  @(requiring-resolve sym))
+
+(defn need-key! []
+  (when-not ((brain-fn 'brain.summarize/api-key))
+    (println "second-brain-push: no OpenRouter key in ~/.env/open_router; nothing to do")
+    (System/exit 0)))
+
+(defn summarize [args]
+  (let [limit (number-flag "--limit" "30" args)
+        _ (need-key!)
+        {:keys [items tags]} (get-api (str "api/pending-summaries?limit=" limit))
+        summarize-item (brain-fn 'brain.summarize/summarize-item)
+        records (vec (keep #(summarize-item (brain-fn 'brain.summarize/ask-model) tags %) items))]
+    (cond
+      (empty? items) (println "second-brain-push: nothing to summarize")
+      (empty? records) (die "second-brain-push: none of" (count items) "items could be summarized")
+      :else (do (push-records! "summaries" records)
+                (println "second-brain-push: summarized" (count records) "of" (count items) "items")))))
+
+(defn radar [args]
+  (let [days (number-flag "--days" "14" args)
+        _ (need-key!)
+        input (get-api (str "api/radar-input?days=" days "&limit=60"))]
+    (if (empty? (:items input))
+      (println "second-brain-push: nothing recent to work from")
+      (let [profile ((brain-fn 'brain.radar/system-profile) root ((brain-fn 'brain.radar/focus-file)))
+            proposals (try ((brain-fn 'brain.radar/synthesize) (brain-fn 'brain.radar/ask) input profile)
+                           (catch Exception e (die "second-brain-push:" (ex-message e))))]
+        (if (empty? proposals)
+          (println "second-brain-push: no new ideas")
+          (push-records! "proposals" proposals))
+        (doseq [{:keys [kind title]} proposals] (println (str kind ": " title)))))))
+
+(defn proposal-status [[id status thread & more]]
+  (when-not (and id (re-matches #"\d{1,9}" id) status (empty? more))
+    (die "usage: second-brain-push proposal-status ID new|saved|dismissed|promoted [THREAD]"))
+  (push-records! "proposal-status" [(cond-> {:id (parse-long id) :status status} thread (assoc :varv_thread thread))]))
+
 (defn status []
   (let [r @(p/process (ssh deploy-key "root"
                            (str "herd status second-brain | head -3; "
@@ -168,7 +233,7 @@
                                    "--max-time" "20" url)))]
     (println "Page" url "answers" code)))
 
-(let [[cmd a b] *command-line-args*]
+(let [[cmd a b :as args] *command-line-args*]
   (case cmd
     "chrome" (chrome)
     "html" (do (when b (when-not (re-matches #"[a-z0-9][a-z0-9-]{0,31}" b)
@@ -179,5 +244,8 @@
     "x-api" (x-api a)
     "x-linear" (import-file "x-linear" a)
     "github" (github)
+    "summarize" (summarize (rest args))
+    "radar" (radar (rest args))
+    "proposal-status" (proposal-status (rest args))
     "status" (status)
-    (die "usage: second-brain-push chrome | html FILE [SRC] | x-likes FILE | x-export FILE | x-api [--full] | x-linear FILE | github | status")))
+    (die "usage: second-brain-push chrome | html FILE [SRC] | x-likes FILE | x-export FILE | x-api [--full] | x-linear FILE | github | summarize [--limit N] | radar [--days N] | proposal-status ID STATUS [THREAD] | status")))

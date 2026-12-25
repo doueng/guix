@@ -34,6 +34,7 @@ BRAIN_TEST_NAMESPACES = [
     "enrich_test",
     "retry_test",
     "summarize_test",
+    "radar_test",
     "export_test",
     "web_test",
     "api_test",

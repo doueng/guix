@@ -15,7 +15,15 @@
           :task (exec 'brain.enrich/main)}
   summarize {:doc "Summarize and tag fetched items with a model (sends text to OpenRouter): snabb summarize [--limit 20]"
              :task (exec 'brain.summarize/main)}
-  export {:doc "Write the markdown tree (BRAIN.md, maps/, log/) under data/brain"
+  import-summaries {:doc "Store summaries written on another machine: snabb import-summaries FILE"
+                    :task (exec 'brain.summarize/import-main)}
+  radar {:doc "Propose improvements and projects from recent saves (sends summaries and a profile of ~/guix to OpenRouter): snabb radar [--days 14] [--limit 60] [--repo DIR]"
+         :task (exec 'brain.radar/main)}
+  import-proposals {:doc "Store proposals written on another machine: snabb import-proposals FILE"
+                    :task (exec 'brain.radar/import-main)}
+  proposal-status {:doc "Set the status of proposals from a JSON array of {id, status, varv_thread}: snabb proposal-status FILE"
+                   :task (exec 'brain.radar/status-main)}
+  export {:doc "Write the markdown tree (BRAIN.md, ideas/, maps/, log/) under data/brain"
           :task (exec 'brain.export/main)}
   nightly {:doc "Import Chrome when its file is here, fetch what is new, rewrite the markdown tree"
            :task (do (when-let [path (chrome/default-path)] (prn (chrome/import! path)))

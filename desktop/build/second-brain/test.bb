@@ -28,11 +28,15 @@
   (is (= ["import-x" "linear" "/var/lib/second-brain/inbox/x-linear.txt"]
          (:args (b/parse-command "x-linear"))))
   (is (= ["import-github" "/var/lib/second-brain/inbox/github.json"]
-         (:args (b/parse-command "github")))))
+         (:args (b/parse-command "github"))))
+  (is (= [["import-summaries" "/var/lib/second-brain/inbox/summaries.json"]
+          ["import-proposals" "/var/lib/second-brain/inbox/proposals.json"]
+          ["proposal-status" "/var/lib/second-brain/inbox/proposal-status.json"]]
+         (map (comp :args b/parse-command) ["summaries" "proposals" "proposal-status"]))))
 
 (deftest refuses-everything-else
   (doseq [c [nil "" "sh" "chrome extra" "html" "html ../../etc" "html Safari"
-             "html safari more" "x-likes /etc/passwd" "x-api --full" "x-linear ../x" "rm -rf /" "chrome; id"]]
+             "html safari more" "x-likes /etc/passwd" "x-api --full" "x-linear ../x" "summaries x" "proposals ;id" "proposal-status 1 saved" "rm -rf /" "chrome; id"]]
     (is (nil? (b/parse-command c)) (pr-str c))))
 
 (deftest owner-from-status
@@ -203,6 +207,104 @@ exit \"$(cat \"$FAKE/ssh-exit\")\"
                         ["topics" "--tag" "a"] ["search" "a" "--nope"] ["drop"]]]
             (is (= 2 (:exit (apply brain proxy args))) (pr-str args)))
           (finally (stop) (p/destroy-tree serve)))))))
+
+;; --- from a save to a varv thread: the real server, builder script and commands,
+;; with stand-ins for the model, ssh, varv and tailscale serve
+
+(def builder-ssh "#!/bin/sh
+[ -e \"$FAKE/offline\" ] && exit 255
+for last; do :; done
+SSH_ORIGINAL_COMMAND=\"$last\" BRAIN_HOME=\"$FAKE/builder\" exec snabb \"$REPO/desktop/build/second-brain/builder.bb\" receive
+")
+
+(def fake-varv "#!/bin/sh
+echo \"$@\" >> \"$FAKE/varv.log\"
+echo '{:ok \"T77\"}'
+")
+
+(defn model
+  "Answers as the model API would: a summary of a page, or proposals for the saves in the prompt."
+  [asked]
+  (fn [{:keys [body headers]}]
+    (let [{:keys [messages]} (json/parse-string (slurp body) true)
+          [system user] (map :content messages)
+          reply (if (str/includes? system "JSON array")
+                  [{:kind "improvement" :title "Don't poll; use alpha" :rationale "Alpha pushes. Kaj polls."
+                    :target_project "kaj" :source_item_ids [1]}
+                   {:kind "project" :title "Invented" :rationale "No such save." :source_item_ids [99]}]
+                  {:summary "A push library. Worth trying." :tags ["push"] :actionability "setup-improvement"
+                   :related_projects ["kaj"]})]
+      (swap! asked conj {:key (get headers "authorization") :user user})
+      {:status 200 :body (json/generate-string {:choices [{:message {:content (json/generate-string reply)}}]})})))
+
+(deftest a-save-becomes-a-thread
+  (fs/with-temp-dir [tmp {}]
+    (let [project (str repo "/projects/second-brain")
+          db (str tmp "/builder/data/brain.db")
+          opts {:dir project :extra-env {"BRAIN_DB" db "BRAIN_OWNER" "me@example.com"}}
+          port (free-port)
+          asked (atom [])]
+      (script! (str tmp "/bin/ssh") builder-ssh)
+      (script! (str tmp "/bin/varv") fake-varv)
+      (script! (str tmp "/bin/second-brain") (str "#!/bin/sh\nexec snabb --config '" project "/bb.edn' \"$@\"\n"))
+      (spit (str tmp "/stars.json") (json/generate-string
+                                     [{:starred_at (str (java.time.Instant/now)) :readme "alpha pushes"
+                                       :repo {:full_name "o/alpha" :html_url "https://github.com/o/alpha" :stargazers_count 5
+                                              :description "Push, not poll"}}]))
+      (is (zero? (:exit (p/sh opts "snabb" "import-github" (str tmp "/stars.json")))))
+      (let [serve (p/process (merge opts {:out :pipe :err :inherit}) "snabb" "serve" "--port" (str port))
+            stop (server/run-server (login-proxy port) {:ip "127.0.0.1" :port 0})
+            stop-model (server/run-server (model asked) {:ip "127.0.0.1" :port 0})
+            env {"PATH" (str tmp "/bin:" (System/getenv "PATH")) "FAKE" (str tmp) "REPO" repo
+                 "XDG_RUNTIME_DIR" (str tmp "/run") "XDG_CONFIG_HOME" (str tmp "/config")
+                 "BRAIN_URL" (str "http://127.0.0.1:" (:local-port (meta stop)))
+                 "OPENROUTER_BASE_URL" (str "http://127.0.0.1:" (:local-port (meta stop-model)))
+                 "OPENROUTER_API_KEY" "laptop-key"}
+            run (fn [bin & args] (apply p/sh {:extra-env env} (str repo "/desktop/bin/" bin) args))
+            ideas #(:ideas (json/parse-string (:out (run "brain" "ideas" "--status" "all" "--json")) true))]
+        (try
+          (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out serve))))
+          (let [keyless (p/sh {:extra-env (assoc env "OPENROUTER_API_KEY" "")}
+                              (str repo "/desktop/bin/second-brain-push") "summarize")]
+            (is (zero? (:exit keyless)) (:err keyless))
+            (is (str/includes? (:out keyless) "no OpenRouter key")))
+          (let [r (run "second-brain-push" "summarize" "--limit" "5")]
+            (is (zero? (:exit r)) (:err r)))
+          (is (str/includes? (:out (run "second-brain-push" "summarize")) "nothing to summarize"))
+          (let [item (json/parse-string (:out (run "brain" "show" "1" "--json")) true)]
+            (is (= ["A push library. Worth trying." 5 "setup-improvement" ["kaj"]]
+                   [(:summary item) (get-in item [:meta :stars]) (get-in item [:meta :actionability]) (get-in item [:meta :related_projects])])))
+          (let [r (run "second-brain-push" "radar")]
+            (is (= [0 "improvement: Don't poll; use alpha"] [(:exit r) (last (str/split-lines (:out r)))]) (:err r)))
+          (is (str/includes? (:user (last @asked)) "- segel: ") "the model sees this checkout's projects")
+          (is (every? #(= "Bearer laptop-key" (:key %)) @asked))
+          (is (= [[1 "new" nil]] (map (juxt :id :status :varv_thread) (ideas))) "the invented source was refused")
+          (spit (str tmp "/offline") "")
+          (is (= 1 (:exit (run "brain" "promote" "1"))) "the builder is away after the thread was made")
+          (fs/delete (str tmp "/offline"))
+          (let [{:keys [exit out err]} (run "brain" "promote" "1")
+                [thread command] (str/split out #"\n" 2)
+                shown (p/sh "sh" "-c" (str "varv() { shift 2; printf %s \"$1\"; }; " command))
+                worker (clojure.edn/read-string (:out shown))]
+            (is (= [0 "T77"] [exit thread]) err)
+            (is (= "T77" (:thread worker)))
+            (is (str/includes? (:brief worker) "Don't poll; use alpha") "the printed command survives a shell"))
+          (is (= 1 (count (distinct (str/split-lines (slurp (str tmp "/varv.log")))))) "both tries carry one id")
+          (is (= [[1 "promoted" "T77"]] (map (juxt :id :status :varv_thread) (ideas))))
+          (is (= "Already promoted: T77\n" (:out (run "brain" "promote" "1"))))
+          (is (= 1 (:exit (run "brain" "promote" "9"))))
+          (let [dir (str tmp "/md")
+                mine (str dir "/atoms/mine.md")]
+            (fs/create-dirs (str dir "/atoms"))
+            (spit mine "mine")
+            (is (zero? (:exit (run "brain" "sync-md" dir))))
+            (is (= "mine" (slurp mine)))
+            (is (str/includes? (slurp (str dir "/ideas/don-t-poll-use-alpha.md")) "[o/alpha: Push, not poll](<https://github.com/o/alpha>)"))
+            (is (str/includes? (slurp (str dir "/BRAIN.md")) "ideas/INDEX.md"))
+            (is (str/includes? (slurp (str dir "/log/" (java.time.LocalDate/now) ".md")) "Worth trying")))
+          (doseq [args [["promote"] ["promote" "x"] ["promote" "1" "2"] ["ideas" "--status" "gone"] ["sync-md" "a" "b"]]]
+            (is (= 2 (:exit (apply run "brain" args))) (pr-str args)))
+          (finally (stop) (stop-model) (p/destroy-tree serve)))))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

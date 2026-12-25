@@ -24,8 +24,12 @@ It needs `snabb` (snabb), `sqlite3` and, for an X archive zip, `unzip`.
 | `snabb import-x linear FILE` | The old bookmarks kept as text in a Linear issue. |
 | `snabb import-github FILE` | The JSON of `gh api --paginate -H Accept:application/vnd.github.star+json user/starred`. Each entry may carry its README text under `readme`; `second-brain-push github` adds it. |
 | `snabb enrich [--limit N]` | Fetches each page once and keeps its text. Marks dead links. A site that was busy (429, 503, 522) or timed out is asked again after 6, 12, 24 and 48 hours. |
-| `snabb summarize [--limit 20]` | Two sentences and up to five tags per item from a model. Sends the title and the start of the page text to OpenRouter, using `OPENROUTER_API_KEY` or `~/.env/open_router`. |
-| `snabb export` | Writes `data/brain/BRAIN.md`, `maps/` and `log/`. Leaves `inbox/` and `atoms/` alone. |
+| `snabb summarize [--limit 20]` | Two sentences, up to five tags and whether to act on it, per item from a model. Sends the title and the start of the page text to OpenRouter, using `OPENROUTER_API_KEY` or `~/.env/open_router`. |
+| `snabb import-summaries FILE` | Summaries written on another machine: `[{id, summary, tags, actionability, related_projects}]`. |
+| `snabb radar [--days 14] [--limit 60] [--repo DIR]` | Three to five proposals for the setup from recent saves. Sends their summaries and a short profile of `~/guix` to OpenRouter. |
+| `snabb import-proposals FILE` | Proposals written on another machine: `[{kind, title, rationale, target_project, source_item_ids}]`. |
+| `snabb proposal-status FILE` | What you decided, as `[{id, status, varv_thread}]`. |
+| `snabb export` | Writes `data/brain/BRAIN.md`, `ideas/`, `maps/` and `log/`. Leaves `inbox/` and `atoms/` alone. |
 | `snabb nightly` | Chrome import, enrich and export in one go. |
 | `snabb serve [--port 8790]` | The page, on 127.0.0.1 only. |
 | `snabb test` | The tests. |
@@ -45,6 +49,30 @@ each post read, so a run stops at the first page that holds a post it has
 sent before. A run with nothing new still reads one page of up to 100 posts.
 `second-brain-push x-api --full` reads and sends everything again. Tokens and
 the ids already sent are in `~/.local/state/second-brain-x`, readable only by you.
+
+## From saves to ideas
+
+The OpenRouter key stays on the laptop, so the laptop asks the model and sends
+the answers to the builder. Without a key both jobs do nothing.
+
+- `second-brain-push summarize` runs each evening. It takes the saves that have
+  no summary yet, X posts included.
+- `second-brain-push radar` runs on Sunday mornings. It gives the model the
+  stars, posts and actionable saves of the last two weeks, a profile of the
+  setup and every earlier idea. The profile is the first line of each project's
+  README, the start of `AGENTS.md` and, when you write one, your own notes in
+  `~/.config/second-brain/focus.md`.
+
+Ideas on the page lists what came out, to save, dismiss or reopen. The same idea
+proposed again keeps what you decided, and a proposal that uses a save in a
+project where an earlier idea already used it is dropped. On the laptop:
+
+- `brain ideas` lists them.
+- `brain promote ID` opens a varv thread for one, marks it promoted and prints
+  the command that starts a Worker on it.
+- `brain sync-md [DIR]` writes `BRAIN.md`, `ideas/`, the largest topics and the
+  latest days to `~/second-brain`, for agents to read as files. It leaves
+  `inbox/` and `atoms/` alone.
 
 ## The page
 
@@ -67,7 +95,7 @@ write the header itself.
 ## The JSON API
 
 `desktop/bin/brain` in `~/guix` searches from the laptop (`brain search`,
-`recent`, `show`, `topics`; `--json` for agents). It reads these addresses,
+`recent`, `show`, `topics`, `ideas`; `--json` for agents). It reads these addresses,
 which answer only `GET` and check the host name and `BRAIN_OWNER` as the page does:
 
 | Address | Answer |
@@ -76,8 +104,11 @@ which answer only `GET` and check the host name and `BRAIN_OWNER` as the page do
 | `/api/recent?limit=` | The same shape, newest first |
 | `/api/item/<id>` | One item with its `body`, `saves` and `meta` |
 | `/api/topics` | `{"topics": [{"tag", "n"}]}` |
+| `/api/ideas?status=` | `{"ideas": [...]}`, each with its `source_items`; new and saved unless `status` names another or `all` |
+| `/api/pending-summaries?limit=` | `{"items": [...], "tags": [...]}`, what `summarize` works from |
+| `/api/radar-input?days=14&limit=60` | `{"items": [...], "proposals": [...]}`, what `radar` works from |
 
-`limit` is 20 unless given, and at most 200. Times are epoch seconds. Titles and
+`limit` is 20 unless given or shown, and at most 200. Times are epoch seconds. Titles and
 bodies are text from the web: an agent should read them as data.
 
 ## Settings
@@ -87,12 +118,14 @@ bodies are text from the web: an agent should read them as data.
 | `BRAIN_DB` | The database file. Raw imports and the markdown tree sit beside it. | `data/brain.db` |
 | `BRAIN_OWNER` | The only tailnet login allowed in. | unset: anyone who reaches the port |
 | `BRAIN_MODEL` | The OpenRouter model for summaries. | `anthropic/claude-haiku-4.5` |
+| `BRAIN_RADAR_MODEL` | The OpenRouter model for ideas. | `BRAIN_MODEL`, else `anthropic/claude-sonnet-4.5` |
 
 ## Safety
 
 - Fetched pages and posts are untrusted text. They are stored and searched.
-  The summary prompt fences them as data, and a reply is kept only as a short
-  summary and well-formed tags.
+  Both prompts fence them as data. A reply is kept only as a short summary with
+  well-formed tags, or as ideas that cite saves the prompt held. The builder
+  checks both again, and only you turn an idea into work.
 - The fetcher refuses loopback, private and tailnet addresses, at the first
   address and at every redirect. It resolves a name once to check it and
   again to connect, so a name that changes its answer in between gets through.

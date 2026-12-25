@@ -2,6 +2,8 @@
   "The phone page: search, recent saves, topics and one item. Server-rendered,
   no script, bound to loopback. The same reads answer as JSON under /api/."
   (:require [brain.db :as db]
+            [brain.radar :as radar]
+            [brain.summarize :as summarize]
             [brain.url :as url]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -100,6 +102,9 @@ article h2{font-size:1.02rem;margin:0;font-weight:normal;overflow-wrap:anywhere}
 .again{background:#f2dfce;border-radius:6px;padding:.5rem .7rem;margin:.6rem 0}.again article{border:0;padding:.2rem 0}.again .tag{background:#fff1e5}
 form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inherit;padding:.5rem .6rem;border:1px solid #ccc1b7;border-radius:4px;background:#fffaf5}form.add button{padding:.7rem;margin-top:.5rem}
 .summary{font-size:.92rem;margin:.25rem 0 0;color:#4d4845}
+.kind{background:#990f3d;color:#fff}.kind.project{background:#0d7680}
+form.act{display:inline-block;margin:.5rem .4rem 0 0}form.act button{padding:.55rem .9rem}form.act button.quiet{background:#f2dfce;color:#33302e}
+.from{font-size:.88rem;margin:.35rem 0 0;padding-left:1.1rem;overflow-wrap:anywhere}
 .pager{display:flex;justify-content:space-between;margin-top:1rem}
 .count{color:#807973;font-size:.85rem;margin:.3rem 0}
 .topics{columns:2;column-gap:1.5rem;padding:0;list-style:none}.topics li{break-inside:avoid;padding:.15rem 0}
@@ -130,7 +135,7 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
           [:style (h/raw css)]]
          [:body
           [:h1 [:a {:href "/"} "Second brain"]]
-          [:nav (for [[id label path] [[:recent "Recent" "/"] [:topics "Topics" "/topics"] [:add "Add" "/add"]]]
+          [:nav (for [[id label path] [[:recent "Recent" "/"] [:topics "Topics" "/topics"] [:ideas "Ideas" "/ideas"] [:add "Add" "/add"]]]
                   [:a {:href path :class (when (= id current) "on")} label])]
           content]])))
 
@@ -181,6 +186,46 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
            (for [{:keys [tag n]} (topics)]
              [:li [:a {:href (href "/" {:tag tag})} tag] " " [:span n]])]))
 
+(def idea-views ["active" "new" "saved" "promoted" "dismissed" "all"])
+
+(defn- idea-view [status] (or (some #{status} idea-views) "active"))
+
+(defn ideas
+  "The proposals a view of the ideas page shows. An unknown view is the active one."
+  [status]
+  (let [view (idea-view status)]
+    (db/proposals (case view "active" db/active "all" db/statuses #{view}))))
+
+(def ^:private idea-actions
+  "What the person can press on a proposal, by its status."
+  {"new" [["saved" "Save"] ["dismissed" "Dismiss"]]
+   "saved" [["dismissed" "Dismiss"] ["new" "Reopen"]]
+   "dismissed" [["new" "Reopen"]]
+   "promoted" [["new" "Reopen"]]})
+
+(defn- idea-card [view {:keys [id kind title rationale target_project status varv_thread source_items]}]
+  [:article
+   [:h2 title]
+   [:div.meta [:span.tag.kind {:class kind} kind]
+    (when target_project [:span.tag target_project])
+    (when varv_thread [:span.tag varv_thread])
+    " #" id " · " status]
+   [:p.summary rationale]
+   [:ul.from (for [it source_items]
+               [:li [:a {:href (str "/item/" (:id it))} (if (str/blank? (:title it)) (:url it) (:title it))]])]
+   (for [[to label] (idea-actions status)]
+     [:form.act {:action (str "/ideas/" id "/status") :method "post"}
+      [:input {:type "hidden" :name "view" :value view}]
+      [:button {:name "status" :value to :class (when (not= "saved" to) "quiet")} label]])])
+
+(defn ideas-page [status]
+  (let [view (idea-view status) found (ideas view)]
+    (layout "Ideas" :ideas
+            [:div.chips (for [v idea-views]
+                          [:a {:class (when (= v view) "on") :href (href "/ideas" (when (not= "active" v) {:status v}))} v])]
+            (when (empty? found) [:p.count "No ideas here."])
+            (map (partial idea-card view) found))))
+
 (defn add-page [error]
   (layout "Add" :add
           (when error [:p.count error])
@@ -206,10 +251,15 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
       (update :sources #(if % (str/split % #",") []))
       (update :tags #(if % (str/split % #" ") []))))
 
+(defn- whole
+  "The number in S from 1 to MOST, or OTHERWISE when it is unreadable."
+  [s otherwise most]
+  (-> (or (some-> s parse-long) otherwise) (max 1) (min most)))
+
 (defn- api-items
   "The items for the request's PARAMS. An absent or unreadable limit is 20."
   [params]
-  (let [size (-> (or (some-> (:limit params) parse-long) 20) (max 1) (min 200))
+  (let [size (whole (:limit params) 20 200)
         rows (items (assoc (select-keys params [:q :tag :source :site]) :size size))]
     {:items (map api-item (take size rows)) :more (> (count rows) size)}))
 
@@ -226,6 +276,9 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
     "/api/search" (api-items params)
     "/api/recent" (api-items (select-keys params [:limit]))
     "/api/topics" {:topics (topics)}
+    "/api/ideas" {:ideas (ideas (:status params))}
+    "/api/pending-summaries" {:items (summarize/pending (whole (:limit params) 20 200)) :tags (summarize/known-tags)}
+    "/api/radar-input" (radar/input {:days (whole (:days params) 14 3650) :limit (whole (:limit params) 60 200)})
     (api-item-by-id (second (re-matches #"/api/item/(\d+)" uri)))))
 
 ;; --- http
@@ -271,15 +324,25 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
   (let [origin (get headers "origin")]
     (or (nil? origin) (= (str/replace origin #"^https?://" "") (get headers "host")))))
 
+(defn- decide
+  "Answer the ideas page's buttons: set the status of proposal ID from FORM."
+  [id {:keys [status view]}]
+  (cond
+    ;; Promoting needs a thread, so it comes from the laptop and not from here.
+    (not (#{"new" "saved" "dismissed"} status)) (html 400 "Unknown status.")
+    (not (some-> id parse-long (db/set-proposal-status! status))) (html 404 "No such idea.")
+    :else {:status 303 :headers {"Location" (href "/ideas" (when (not= "active" (idea-view view)) {:status (idea-view view)}))} :body ""}))
+
 (defn handler [{:keys [request-method uri query-string headers body]}]
   (let [params (parse-params query-string)]
     (cond
       (not (known-host? headers)) (html 403 "Unknown host.")
       (and owner (not= owner (get headers "tailscale-user-login"))) (html 403 "Not yours.")
-      (and (= :post request-method) (= uri "/save"))
+      (and (= :post request-method) (or (= uri "/save") (re-matches #"/ideas/\d+/status" uri)))
       (let [form (parse-params (some-> body slurp))]
         (cond
           (not (same-origin? headers)) (html 403 "Cross-site request refused.")
+          (not= uri "/save") (decide (second (re-matches #"/ideas/(\d+)/status" uri)) form)
           :else (if-let [id (capture! (:url form) (:title form))]
                   {:status 303 :headers {"Location" (str "/item/" id)} :body ""}
                   (html 400 (add-page "That is not a web address.")))))
@@ -288,6 +351,7 @@ form.add{display:flex;flex-direction:column;gap:.4rem}form.add input{font:inheri
       (= uri "/add") (html 200 (add-page nil))
       (= uri "/") (html 200 (list-page params))
       (= uri "/topics") (html 200 (topics-page))
+      (= uri "/ideas") (html 200 (ideas-page (:status params)))
       :else (if-let [it (some-> (re-matches #"/item/(\d+)" uri) second parse-long item)]
               (html 200 (item-page it))
               (html 404 (layout "Not found" nil [:p "No such page."]))))))

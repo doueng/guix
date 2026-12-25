@@ -44,6 +44,19 @@ CREATE TABLE IF NOT EXISTS item_links (
   relation TEXT NOT NULL DEFAULT 'links',
   PRIMARY KEY (from_item_id, to_item_id, relation)
 );
+CREATE TABLE IF NOT EXISTS proposals (
+  id INTEGER PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  rationale TEXT NOT NULL,
+  target_project TEXT,
+  source_item_ids TEXT,
+  status TEXT NOT NULL DEFAULT 'new',
+  varv_thread TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS tags_tag ON tags(tag);
 CREATE INDEX IF NOT EXISTS items_added ON items(added_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
@@ -128,6 +141,83 @@ FROM items i")
   ([ids sql]
    (exec! (str "BEGIN;\n" sql (reindex-sql (str/join ", " (map lit ids))) "COMMIT;\n"))))
 
+(defn now [] (quot (System/currentTimeMillis) 1000))
+
+(defn- id-list [ids] (str/join ", " (map lit ids)))
+
+(defn known-ids
+  "The IDS that name an item, as a set."
+  [ids]
+  (into #{} (map :id) (when (seq ids) (query (str "SELECT id FROM items WHERE id IN (" (id-list ids) ")")))))
+
+(def ^:private meta-object
+  "CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END")
+
+(defn- summary-sql [{:keys [id summary tags actionability related_projects]}]
+  (let [judged (cond-> {}
+                 actionability (assoc :actionability actionability)
+                 (seq related_projects) (assoc :related_projects related_projects))]
+    (str "UPDATE items SET summary = " (lit summary) ", summarized_at = " (now)
+         (when (seq judged)
+           (str ", meta_json = json_patch(" meta-object ", " (lit (json/generate-string judged)) ")"))
+         " WHERE id = " (lit id) ";\n"
+         (str/join (for [t tags]
+                     (str "INSERT OR IGNORE INTO tags (item_id, tag, origin) VALUES (" (lit id) ", " (lit t) ", 'model');\n"))))))
+
+(defn apply-summaries!
+  "Store well-formed summary RECORDS, each {:id :summary :tags} with an optional
+  :actionability and :related_projects, in one transaction with their index
+  rows. A record for an item that does not exist is skipped. Returns counts."
+  [records]
+  (let [known (known-ids (map :id records))
+        found (filter (comp known :id) records)]
+    (when (seq found)
+      (reindex-items! (distinct (map :id found)) (str/join (map summary-sql found))))
+    {:applied (count found) :skipped (- (count records) (count found))}))
+
+;; --- proposals
+
+(def statuses #{"new" "saved" "dismissed" "promoted"})
+(def active #{"new" "saved"})
+
+(defn upsert-proposals!
+  "Store PROPOSALS by slug. A proposal made again takes the new wording and
+  sources, but its status and thread are the person's and stay as they are."
+  [proposals]
+  (let [t (now)]
+    (exec! (str "BEGIN;\n"
+                (str/join
+                 (for [{:keys [slug kind title rationale target_project source_item_ids]} proposals]
+                   (str "INSERT INTO proposals (slug, kind, title, rationale, target_project, source_item_ids, created_at, updated_at) VALUES ("
+                        (str/join ", " (map lit [slug kind title rationale target_project
+                                                 (json/generate-string source_item_ids) t t]))
+                        ") ON CONFLICT (slug) DO UPDATE SET kind = excluded.kind, title = excluded.title,"
+                        " rationale = excluded.rationale, target_project = excluded.target_project,"
+                        " source_item_ids = excluded.source_item_ids, updated_at = excluded.updated_at;\n")))
+                "COMMIT;\n"))))
+
+(defn proposals
+  "The proposals whose status is in STATUSES, newest first, each with
+  :source_items, the {:id :title :url} of the saves it came from."
+  [statuses]
+  (let [rows (map #(update % :source_item_ids json/parse-string)
+                  (query (str "SELECT * FROM proposals WHERE status IN (" (id-list statuses) ") ORDER BY created_at DESC, id DESC")))
+        ids (distinct (mapcat :source_item_ids rows))
+        items (when (seq ids)
+                (into {} (map (juxt :id identity))
+                      (query (str "SELECT id, title, url FROM items WHERE id IN (" (id-list ids) ")"))))]
+    (mapv #(assoc % :source_items (vec (keep items (:source_item_ids %)))) rows)))
+
+(defn set-proposal-status!
+  "Set the status of proposal ID, and its thread when VARV-THREAD is given.
+  True when there is such a proposal."
+  ([id status] (set-proposal-status! id status nil))
+  ([id status varv-thread]
+   (= [{:n 1}]
+      (query (str "UPDATE proposals SET status = " (lit status) ", updated_at = " (now)
+                  (when varv-thread (str ", varv_thread = " (lit varv-thread)))
+                  " WHERE id = " (lit id) ";\nSELECT changes() AS n;")))))
+
 (defn- item-id-sql [norm-url]
   (str "(SELECT id FROM items WHERE norm_url = " (lit norm-url) ")"))
 
@@ -151,7 +241,12 @@ FROM items i")
        " body = coalesce(excluded.body, items.body),"
        " body = coalesce(items.body, excluded.body),")
      " description = coalesce(excluded.description, items.description),"
-     " meta_json = coalesce(excluded.meta_json, items.meta_json),"
+     ;; The model's two keys outlive a new import; json_patch drops the ones that are null.
+     " meta_json = CASE WHEN excluded.meta_json IS NULL THEN items.meta_json"
+     " WHEN json_valid(items.meta_json) THEN json_patch(excluded.meta_json, json_object("
+     "'actionability', json_extract(items.meta_json, '$.actionability'),"
+     " 'related_projects', json(json_extract(items.meta_json, '$.related_projects'))))"
+     " ELSE excluded.meta_json END,"
      " added_at = min(coalesce(items.added_at, excluded.added_at), coalesce(excluded.added_at, items.added_at));\n"
      "INSERT INTO saves (item_id, source, folder, title, saved_at) VALUES ("
      item ", " (str/join ", " (map lit [source folder title saved-at]))

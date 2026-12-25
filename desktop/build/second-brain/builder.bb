@@ -39,7 +39,10 @@
    "x-export" {:file "x-export.json" :args ["import-x" "export"]}
    "x-api" {:file "x-api.json" :args ["import-x" "api"]}
    "x-linear" {:file "x-linear.txt" :args ["import-x" "linear"]}
-   "github" {:file "github.json" :args ["import-github"]}})
+   "github" {:file "github.json" :args ["import-github"]}
+   "summaries" {:file "summaries.json" :args ["import-summaries"]}
+   "proposals" {:file "proposals.json" :args ["import-proposals"]}
+   "proposal-status" {:file "proposal-status.json" :args ["proposal-status"]}})
 
 (defn parse-command
   [command]
@@ -61,7 +64,7 @@
 
 (defn receive []
   (let [{:keys [file args]} (or (parse-command (System/getenv "SSH_ORIGINAL_COMMAND"))
-                                (die "usage: ssh second-brain@builder chrome | html SOURCE | x-likes | x-export | x-api | x-linear | github < FILE"))
+                                (die "usage: ssh second-brain@builder chrome | html SOURCE | x-likes | x-export | x-api | x-linear | github | summaries | proposals | proposal-status < FILE"))
         bytes (read-capped System/in)]
     (when (zero? (count bytes)) (die "second-brain: empty export"))
     (fs/create-dirs (fs/parent file))
