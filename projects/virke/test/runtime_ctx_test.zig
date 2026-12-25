@@ -1,5 +1,3 @@
-//! Properties of runtime_ctx: an isolated Ctx never resolves outside its
-//! sandbox, and a live one resolves under the system root it names.
 const std = @import("std");
 const runtime_ctx = @import("runtime_ctx");
 const sys = @import("sys");
@@ -13,8 +11,6 @@ fn seed() u64 {
     return std.mem.readInt(u64, &rnd, .little);
 }
 
-/// Lexical normalization (. and .. folded, repeated / collapsed), the
-/// oracle's view of where a path points, written without runtime_ctx's code.
 fn normalize(buf: []u8, p: []const u8) []const u8 {
     var parts: [64][]const u8 = undefined;
     var n: usize = 0;
@@ -74,10 +70,9 @@ test "PBT: isolated paths stay inside the sandbox, live paths under their system
     errdefer std.debug.print("runtime_ctx PBT seed: VIRKE_PBT_SEED={d}\n", .{s});
     var prng = std.Random.DefaultPrng.init(s);
     const r = prng.random();
-    // "/tmp/..", "/." and "." name "/" or the working directory to the kernel.
     const sandboxes = [_][]const u8{ "/tmp/sbx", "/tmp/sbx/", "rel/sbx", "", "/", "//", "/tmp/a/../b", "/tmp/..", "/tmp/../", "/.", ".", "./", "/tmp/./sbx", "/a/../.." };
     const xdgs = [_]?[]const u8{ null, "/run/user/1000", "/run/user/1000/", "/home/u/rt" };
-    var reach: [5]usize = @splat(0); // ok isolated mutable, ok live, escape refused, no sandbox, ok isolated system_profile
+    var reach: [5]usize = @splat(0);
     for (0..5000) |_| {
         var rb: [128]u8 = undefined;
         const rel = drawRel(r, &rb);
@@ -93,7 +88,6 @@ test "PBT: isolated paths stay inside the sandbox, live paths under their system
 
         const sbx = sandboxes[r.uintLessThan(usize, sandboxes.len)];
         const iso = Ctx.isolatedAt(sbx);
-        // Refused: what normalizes to the root or nothing, and any dotted part.
         const no_sbx = blk: {
             const n = normalize(&nb, sbx);
             if (n.len == 0 or std.mem.eql(u8, n, "/")) break :blk true;
@@ -114,8 +108,6 @@ test "PBT: isolated paths stay inside the sandbox, live paths under their system
                 try std.testing.expect(under(np, ns));
                 reach[0] += 1;
             }
-            // pathZ is path plus a NUL, and a buffer too small is an error,
-            // never a cut path a daemon would then open.
             var zb: [256]u8 = undefined;
             const cap = r.uintLessThan(usize, p.len + 3);
             if (iso.pathZ(zb[0..cap], root, rel)) |z| {
@@ -139,8 +131,6 @@ test "PBT: isolated paths stay inside the sandbox, live paths under their system
         }
 
         const xdg = xdgs[r.uintLessThan(usize, xdgs.len)];
-        // Whatever the environment holds, a set sandbox variable wins, so a
-        // test that sets it never gets a live Ctx.
         const env_sbx: ?[]const u8 = if (r.boolean()) null else sbx;
         const picked = Ctx.select(env_sbx, xdg, 1000);
         try std.testing.expectEqual(env_sbx == null or env_sbx.?.len == 0, picked.isLive());

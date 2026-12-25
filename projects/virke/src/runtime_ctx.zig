@@ -112,8 +112,6 @@ fn trimmedSandbox(s: []const u8) []const u8 {
     return std.mem.trimEnd(u8, s, "/");
 }
 
-/// Judged on the text alone, since the sandbox need not exist yet; dot parts
-/// are refused outright because they are what lets a non-empty text name "/".
 fn sandboxUsable(s: []const u8) bool {
     const t = trimmedSandbox(s);
     if (t.len == 0) return false;
@@ -122,7 +120,6 @@ fn sandboxUsable(s: []const u8) bool {
     return true;
 }
 
-/// Rejects what could leave the root: an absolute path or a ".." part.
 fn checkRelative(rel: []const u8) Error!void {
     if (rel.len > 0 and rel[0] == '/') return error.EscapesRoot;
     var it = std.mem.splitScalar(u8, rel, '/');

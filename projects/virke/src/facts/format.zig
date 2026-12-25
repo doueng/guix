@@ -10,7 +10,7 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const SEG_MAGIC: [8]u8 = "FBBFACT1".*;
 pub const MANIFEST_MAGIC: [8]u8 = "FBBMNF01".*;
 pub const RING_MAGIC: [8]u8 = "FBBRNG01".*;
-pub const BATCH_MAGIC: u32 = 0x54424246; // "FBBT"
+pub const BATCH_MAGIC: u32 = 0x54424246;
 
 pub const SEG_STATE_HOT: u32 = 0;
 pub const SEG_STATE_SEALED: u32 = 1;
@@ -120,7 +120,7 @@ comptime {
     std.debug.assert(@sizeOf(FenceEntry) == 24);
 }
 
-pub const FENCE_STRIDE: usize = PAGE_SIZE / @sizeOf(EavtEntry); // 682 entries per 16 KB page
+pub const FENCE_STRIDE: usize = PAGE_SIZE / @sizeOf(EavtEntry);
 
 /// Per-attribute zone map for O(1) segment pruning without faulting cold pages.
 pub const ZoneEntry = extern struct {
@@ -162,7 +162,7 @@ pub const MAX_ZONES: usize = 256;
 pub const SegmentHeader = extern struct {
     magic: [8]u8,
     version: u32,
-    state: u32, // SEG_STATE_HOT or SEG_STATE_SEALED
+    state: u32,
     seg_id: u64,
     /// Atomic seqlock / publish watermark (odd while metadata updates; readers acquire).
     commit_seq: u64,
@@ -174,7 +174,6 @@ pub const SegmentHeader = extern struct {
     max_tx_ns: i64,
     min_tx_seq: u64,
     max_tx_seq: u64,
-    // Page-aligned section byte offsets (all multiples of PAGE_SIZE):
     tlog_off: u64,
     arena_off: u64,
     dict_off: u64,
@@ -205,10 +204,6 @@ pub const SegmentHeader = extern struct {
 };
 comptime {
     std.debug.assert(@sizeOf(SegmentHeader) == PAGE_SIZE);
-    // Pin every FORMAT_VERSION 1 SegmentHeader field offset. A field put
-    // before the bloom filter moves it, and every entity lookup in an older
-    // segment then finds nothing, without an error. New fields go after
-    // src_off in _page_pad, where older segments hold zeros.
     std.debug.assert(@offsetOf(SegmentHeader, "magic") == 0);
     std.debug.assert(@offsetOf(SegmentHeader, "version") == 8);
     std.debug.assert(@offsetOf(SegmentHeader, "state") == 12);
@@ -284,7 +279,6 @@ pub fn segmentSrcOff(hdr: *const SegmentHeader) u64 {
         if (hdr.src_off >= PAGE_SIZE and (hdr.src_off % PAGE_SIZE) == 0) {
             return hdr.src_off;
         }
-        // Legacy T709 shifted layout: src_off lived at offset 184.
         const raw: [*]const u8 = @ptrCast(hdr);
         const legacy_off = std.mem.readInt(u64, raw[184..192], .little);
         if (legacy_off >= PAGE_SIZE and (legacy_off % PAGE_SIZE) == 0) {
@@ -399,10 +393,6 @@ pub fn readWatermark(hdr: *const SegmentHeader) Watermark {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Hardware-accelerated CRC32C (Castagnoli / iSCSI)
-// ---------------------------------------------------------------------------
-
 pub const Crc32c = std.hash.crc.@"CRC-32/ISCSI";
 
 pub fn crc32c(bytes: []const u8) u32 {
@@ -418,12 +408,8 @@ pub fn manifestSlotCrc(slot: *const ManifestSlot) u32 {
     return crc32c(raw[0 .. PAGE_SIZE - 4]);
 }
 
-// ---------------------------------------------------------------------------
-// Deterministic 64-bit Entity IDs & 2 KB Bloom Filter
-// ---------------------------------------------------------------------------
-
 pub fn entityId(ns: []const u8, key: []const u8) u64 {
-    var h = std.hash.Wyhash.init(0x5649_524B_4546_4143); // "VIRKEFAC"
+    var h = std.hash.Wyhash.init(0x5649_524B_4546_4143);
     h.update(ns);
     h.update(&.{0});
     h.update(key);
@@ -458,10 +444,6 @@ pub fn bloomMayContain(bloom: *const [BLOOM_BYTES]u8, entity: u64) bool {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Order-preserving 64-bit val_key for AVET range scans & Zone Maps
-// ---------------------------------------------------------------------------
-
 pub inline fn valKeySigned(v: i64) u64 {
     return @as(u64, @bitCast(v)) ^ (@as(u64, 1) << 63);
 }
@@ -479,11 +461,6 @@ pub inline fn valKeyBytes(s: []const u8) u64 {
     @memcpy(buf[0..n], s[0..n]);
     return std.mem.readInt(u64, &buf, .big);
 }
-
-// ---------------------------------------------------------------------------
-// snabb-compatible binary layout & exact Clojure hashes (zero-deserialization!)
-// Verified against snabb/runtime/value.zig, hash.zig, eq.zig, num.zig.
-// ---------------------------------------------------------------------------
 
 pub const SNABB_TAG_LONG: u8 = 0;
 pub const SNABB_TAG_DOUBLE: u8 = 1;
@@ -557,8 +534,6 @@ pub const SnabbStr = extern struct {
 comptime {
     std.debug.assert(@sizeOf(SnabbStr) == 16);
 }
-
-// Exact Clojure Murmur3 / Java String.hashCode matching snabb/runtime/hash.zig & eq.zig.
 
 const murmur_c1: u32 = 0xcc9e2d51;
 const murmur_c2: u32 = 0x1b873593;

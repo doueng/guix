@@ -1,5 +1,3 @@
-//! sys through its public calls: errno becomes the named error, files and
-//! sockets round-trip bytes, and the clocks move forward.
 const std = @import("std");
 const builtin = @import("builtin");
 const sys = @import("sys");

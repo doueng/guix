@@ -151,8 +151,6 @@ pub fn fail(e: E) Error {
     };
 }
 
-/// rc as a usize, or its errno's error; EINTR is retried by the callers
-/// that loop on `.INTR`.
 fn check(rc: anytype) Error!usize {
     return switch (posix.errno(rc)) {
         .SUCCESS => @intCast(rc),
@@ -628,8 +626,6 @@ pub fn readToEndAlloc(f: std.Io.File, gpa: std.mem.Allocator, max: usize) ![]u8 
     return r.interface.allocRemaining(gpa, .limited(max));
 }
 
-// Clocks and sleep.
-
 fn clock(id: posix.clockid_t) i128 {
     var t: posix.timespec = undefined;
     _ = system.clock_gettime(id, &t);
@@ -662,7 +658,6 @@ pub fn monotonicNs() u64 {
     return @intCast(clock(.MONOTONIC));
 }
 
-/// std.Thread.sleep in 0.15.
 pub fn sleep(ns: u64) void {
     if (comptime sim_enabled) {
         if (active_sim_hooks) |h| {

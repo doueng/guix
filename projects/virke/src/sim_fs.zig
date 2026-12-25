@@ -39,7 +39,6 @@ pub const Error = error{ FileNotFound, NoSpaceLeft, Io, Crashed };
 pub const OpenMode = enum { read, read_write, create, create_trunc };
 
 const File = struct {
-    /// Owns buf, which starts MAP_ALIGN into it.
     raw: []align(PAGE) u8,
     buf: []align(MAP_ALIGN) u8,
     len: usize = 0,
@@ -127,7 +126,6 @@ pub const SimFs = struct {
         self.destroy(f);
     }
 
-    /// Every call that can change state passes here first.
     fn step(self: *SimFs) Error!bool {
         if (self.crashed) return error.Crashed;
         const n = self.crash_in orelse return false;
@@ -171,7 +169,6 @@ pub const SimFs = struct {
         return true;
     }
 
-    /// Grows or shrinks a file's live length, within capacity.
     fn resize(self: *SimFs, f: *File, new_len: usize) Error!void {
         if (new_len > f.len) {
             if (self.used + (new_len - f.len) > self.capacity) {
@@ -179,8 +176,6 @@ pub const SimFs = struct {
                 return error.NoSpaceLeft;
             }
             if (new_len > f.buf.len) {
-                // A mapping aliases buf; moving it would leave the mapper
-                // writing to freed memory, which no real file allows.
                 if (f.maps > 0) return error.Io;
                 const cap = std.mem.alignForward(usize, @max(new_len, f.buf.len * 2), PAGE);
                 const raw = self.gpa.alignedAlloc(u8, .fromByteUnits(PAGE), MAP_ALIGN + cap) catch return error.Io;
@@ -220,7 +215,6 @@ pub const SimFs = struct {
 
     /// Works after a crash too: the kernel closes a dead process's files.
     pub fn close(self: *SimFs, h: i32) void {
-        // A real fd closed twice may by then be another file's.
         const kv = self.handles.fetchRemove(h) orelse std.debug.panic("SimFs: handle {d} closed twice", .{h});
         kv.value.opens -= 1;
         self.release(kv.value);
@@ -284,7 +278,6 @@ pub const SimFs = struct {
                 return error.Io;
             }
         }
-        // Every mapping of a file starts at buf, so the address finds it.
         self.mappings.put(self.gpa, @intFromPtr(f.buf.ptr), f) catch return error.Io;
         f.maps += 1;
         return f.buf[0..len];
@@ -301,7 +294,7 @@ pub const SimFs = struct {
         const dies = try self.step();
         if (dies and self.rng.chance(500_000)) return error.Crashed;
         const f = self.live.get(old) orelse return if (dies) error.Crashed else error.FileNotFound;
-        f.live_names += 1; // held across dropName so it survives
+        f.live_names += 1;
         _ = self.dropName(&self.live, old, true);
         f.live_names -= 1;
         try self.setName(&self.live, new, f, true);
@@ -365,14 +358,23 @@ pub const SimFs = struct {
     pub fn powerLoss(self: *SimFs) void {
         self.crash();
         self.stats.power_losses += 1;
-        // Tear in name order, not address order, so a seed replays exactly.
         var seen: std.AutoHashMapUnmanaged(*File, void) = .{};
         defer seen.deinit(self.gpa);
+        var keys: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer keys.deinit(self.gpa);
         for ([_]*Names{ &self.live, &self.disk }) |names| {
-            var it = names.valueIterator();
-            while (it.next()) |f| {
-                const gop = seen.getOrPut(self.gpa, f.*) catch @panic("SimFs: out of memory");
-                if (!gop.found_existing) self.tear(f.*);
+            keys.clearRetainingCapacity();
+            var it = names.keyIterator();
+            while (it.next()) |k| keys.append(self.gpa, k.*) catch @panic("SimFs: out of memory");
+            std.mem.sort([]const u8, keys.items, {}, struct {
+                fn lt(_: void, a: []const u8, b: []const u8) bool {
+                    return std.mem.order(u8, a, b) == .lt;
+                }
+            }.lt);
+            for (keys.items) |k| {
+                const f = names.get(k).?;
+                const gop = seen.getOrPut(self.gpa, f) catch @panic("SimFs: out of memory");
+                if (!gop.found_existing) self.tear(f);
             }
         }
         if (self.rng.chance(500_000)) {
@@ -389,13 +391,9 @@ pub const SimFs = struct {
         }
     }
 
-    /// Each page that differs from disk comes back as either version, and
-    /// the length as either length; the result is what is now on disk.
     fn tear(self: *SimFs, f: *File) void {
         const new_len = if (f.len == f.disk_len or self.rng.chance(500_000)) f.len else f.disk_len;
         if (new_len > f.len) {
-            // The file shrank after its last sync and the old length won; buf
-            // was at least that long when it synced, so it has the room.
             const old = f.len;
             @memcpy(f.buf[old..new_len], f.disk[old..new_len]);
             self.used += new_len - old;

@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# virke's checks: formatting, then every module's tests in Debug and in
-# ReleaseSafe (the mode the Guix builds use), with and without libc.
-# --fast (Tier 1): fmt + Debug tests (-Dsim=false, -Dsim=true) only.
-# Zig 0.17.1: ZIG=path, else cached from zig.scm via guix shell, else zig.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -20,7 +16,6 @@ for arg in "$@"; do
 done
 
 echo '== snabb only (snabb-only: no Python, no bb)'
-# snabb-only comes from ~/guix (desktop/bin); elsewhere this step is skipped.
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
 
 resolve_zig() {

@@ -3,13 +3,11 @@ load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_test", "zig_librar
 
 package(default_visibility = ["//visibility:public"])
 
-# What segel hashes into its core id.
 filegroup(
     name = "core_srcs",
     srcs = glob(["src/**/*.zig"]),
 )
 
-# Equivalent of b.addOptions() in projects/virke/build.zig
 write_file(
     name = "virke_sim_options_false_zig",
     out = "virke_sim_options_false.zig",
@@ -46,7 +44,6 @@ zig_library(
     main = ":virke_trace_options_false_zig",
 )
 
-# Core virke Zig modules (1:1 with projects/virke/build.zig)
 zig_library(
     name = "sys",
     main = "src/sys.zig",
@@ -150,7 +147,6 @@ zig_library(
     main = "src/malm_rt.zig",
 )
 
-# Unit tests for virke modules
 zig_test(
     name = "sys_test",
     main = "test/sys_test.zig",
@@ -207,7 +203,6 @@ zig_test(
 
 zig_test(
     name = "facts_dst_test",
-    # Its Debug run takes 727 s alone on guix-builder, near the 900 s of "long".
     timeout = "eternal",
     main = "test/facts_dst_test.zig",
     deps = [":facts", ":sys", ":sim"],
@@ -232,7 +227,6 @@ zig_test(
     deps = [":malm_rt", ":sys"],
 )
 
-# Multi-mode ReleaseSafe checks (replaces virke/check.sh running Debug then ReleaseSafe)
 zig_configure_test(
     name = "sgtg2_test_release_safe",
     actual = ":sgtg2_test",

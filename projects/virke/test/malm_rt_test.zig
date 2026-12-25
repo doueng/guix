@@ -1,6 +1,3 @@
-//! Properties of the shared Malm runtime against i128 arithmetic: what the
-//! modules that import it compute must not depend on whether they carry a
-//! copy of the helpers or import this one.
 const std = @import("std");
 const rt = @import("malm_rt");
 const sys = @import("sys");
@@ -13,7 +10,6 @@ fn seed() u64 {
     return std.mem.readInt(u64, &rnd, .little);
 }
 
-/// Edges first: MIN, -1 and 0 are where Zig's @rem and Malm's rem differ.
 fn draw(r: std.Random, comptime T: type) T {
     const edges = [_]T{ std.math.minInt(T), std.math.maxInt(T), 0, 1, if (@typeInfo(T).int.signedness == .signed) -1 else 2 };
     return if (r.uintLessThan(u8, 4) == 0) edges[r.uintLessThan(usize, edges.len)] else r.int(T);
@@ -50,7 +46,6 @@ test "PBT: mrem matches truncated remainder and gives 0 for a -1 divisor; shifts
         try checkShift(r, i16);
         try checkShift(r, u64);
     }
-    // The case that once hung (MIN rem -1) must be drawn, or the property says nothing about it.
     try std.testing.expect(reach_min_neg1 > 0);
 }
 

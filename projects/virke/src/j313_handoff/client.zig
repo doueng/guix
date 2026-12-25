@@ -81,17 +81,12 @@ pub const Client = struct {
             if (!proto.readable(self.conn, 0)) return .none;
             self.reset();
             ev = .lost;
-            // A respawn may already be listening, so try it now.
             self.last_probe_ns = null;
         }
         if (self.conn >= 0) {
-            // A Hello still owed from an earlier tick: never wait for it again,
-            // or a holder calling refresh per update would stall on each.
             switch (self.receive(0)) {
                 .wait => return ev,
                 .ok => return self.accepted(),
-                // That daemon refused us or died before answering; a respawn
-                // is tried once the probe interval since that connect has passed.
                 .fail => self.reset(),
             }
         }
@@ -161,8 +156,6 @@ pub const Client = struct {
             hello.magic == proto.magic and hello.version == proto.version and hello.generation != 0 and
             hello.slots & ~proto.all_slots == 0 and @popCount(hello.slots) == n and
             hello.slots & self.want == self.want;
-        // Bytes or a hangup after Hello mean the daemon already exited, its
-        // Hello still queued: those fds are a dead run's.
         if (!valid or proto.readable(self.conn, 0)) {
             for (got[0..n]) |f| proto.closeFd(f);
             return .fail;

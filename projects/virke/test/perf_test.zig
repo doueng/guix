@@ -33,7 +33,6 @@ test "counters count instructions of a loop, roughly in proportion" {
         sums[i] = v.instructions orelse return error.SkipZigTest;
         try testing.expect((v.cycles orelse 1) > 0);
     }
-    // Ten times the loop is about ten times the instructions.
     const ratio = @as(f64, @floatFromInt(sums[1])) / @as(f64, @floatFromInt(sums[0]));
     try testing.expect(ratio > 8 and ratio < 12);
 }

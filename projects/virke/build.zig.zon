@@ -7,8 +7,6 @@
         .ztracy = .{
             .url = "git+https://github.com/zig-gamedev/ztracy#bdfdda4a26efa0313b2a946ea6e20b17ca662610",
             .hash = "ztracy-0.14.0-dev-zHJSq9z8HABbd1ox7CLCQ3TnAI732qPPAjkY1PyaMibf",
-            // Only with -Dtracy=true (the trace module), so a build without
-            // Tracy, a Guix one included, never fetches it.
             .lazy = true,
         },
     },

@@ -35,13 +35,11 @@ pub const RingHeader = extern struct {
     data_size: u64,
     _pad_cl0: [128 - 24]u8,
 
-    // Cache line 1: written exclusively by producer, read by factd.
     tail: u64,
     dropped: u64,
     rejected_privacy: u64,
     _pad_cl1: [128 - 24]u8,
 
-    // Cache line 2: written exclusively by factd, read by producer.
     head: u64,
     /// Bytes drain discarded at a torn or corrupt entry. Zero while the ring
     /// keeps one producer, so any rise means records were lost unseen.
@@ -99,8 +97,6 @@ pub const RingError = error{
     RingBusy,
 };
 
-/// How many `<name>-<pid>[-k].ring` names one process may hold for a single
-/// producer name (several handles in one process each need their own ring).
 const MAX_PID_RINGS: usize = 8;
 
 /// True for rings named `<name>-<pid>.ring` or `<name>-<pid>-<k>.ring`.
@@ -171,9 +167,6 @@ pub const SpscRing = struct {
         return error.RingBusy;
     }
 
-    /// Opens `path` and takes its producer lock. factd may unlink a reaped ring
-    /// between our open and our lock; the lock would then guard a file nobody
-    /// drains, so the inode is checked against the path and the open retried.
     fn claim(path: []const u8, producer: fmt.Producer) RingError!SpscRing {
         for (0..4) |_| {
             if (try claimOnce(path, producer)) |r| return r;
@@ -183,7 +176,6 @@ pub const SpscRing = struct {
 
     fn claimOnce(path: []const u8, producer: fmt.Producer) RingError!?SpscRing {
         if (path.len == 0 or path.len >= sys.max_path_bytes) return error.PathTooLong;
-        // Ensure parent directory exists with mode 0700.
         if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
             if (slash > 0) try ensureDir0700(path[0..slash]);
         }
@@ -392,7 +384,6 @@ pub const SpscRing = struct {
         }
         const raw_len: usize = @sizeOf(RingMsg) + rec.attr_ns.len + rec.attr_name.len + rec.payload.len;
         const rec_len: usize = fmt.align8(raw_len);
-        // Leave room for wrap sentinel and prevent single record >= half ring.
         if (rec_len > RING_DATA_SIZE / 2) {
             _ = @atomicRmw(u64, &self.hdr.dropped, .Add, 1, .monotonic);
             return false;
@@ -406,14 +397,12 @@ pub const SpscRing = struct {
         const off: usize = @intCast(tail & RING_DATA_MASK);
         const rem_to_end = RING_DATA_SIZE - off;
 
-        // If record does not fit contiguously before end of buffer, emit wrap sentinel.
         var write_off = off;
         if (rec_len + @sizeOf(RingMsg) > rem_to_end) {
             if (avail < rem_to_end + rec_len) {
                 _ = @atomicRmw(u64, &self.hdr.dropped, .Add, 1, .monotonic);
                 return false;
             }
-            // Write 0-length wrap sentinel at `off` (at least 4 bytes always available since aligned to 8).
             const sentinel: *u32 = @ptrCast(@alignCast(self.data + off));
             sentinel.* = 0;
             tail +%= rem_to_end;
@@ -611,8 +600,6 @@ pub const SpscRing = struct {
                 continue;
             }
             if (total_len < @sizeOf(RingMsg) or total_len > rem_to_end or head +% total_len > tail) {
-                // Corrupt or truncated ring entry: skip to tail to stay live,
-                // and count what was skipped so the loss shows up somewhere.
                 _ = @atomicRmw(u64, &self.hdr.torn_bytes, .Add, tail -% head, .monotonic);
                 head = tail;
                 @atomicStore(u64, &self.hdr.head, head, .release);

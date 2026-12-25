@@ -9,6 +9,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
+const fmt = @import("format.zig");
 
 /// The alignment a mapping is sure to have: the smallest page a kernel for this
 /// target can run with (4 KB on aarch64), so it holds on Asahi's 16 KB pages and
@@ -195,7 +196,7 @@ fn realMap(_: ?*anyopaque, h: Handle, len: usize, writable: bool) Error![]align(
     if (linux.errno(rc) != .SUCCESS) return error.Io;
     const base: [*]align(PAGE_SIZE) u8 = @ptrFromInt(rc);
     // 16 KB pages: transparent huge pages would turn each small segment into 32 MB.
-    _ = linux.madvise(base, len, 15);
+    _ = linux.madvise(base, len, fmt.MADV_NOHUGEPAGE);
     return base[0..len];
 }
 

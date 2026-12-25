@@ -13,7 +13,7 @@ const runtime_ctx = @import("runtime_ctx");
 
 /// The daemon's socket, relative to runtime_ctx.Root.run (/run or sandbox/run).
 pub const socket_run_path = "j313-sched/maps.sock";
-pub const magic: u32 = 0x3133_334a; // "J313" little-endian
+pub const magic: u32 = 0x3133_334a;
 pub const version: u32 = 1;
 
 pub const Slot = enum(u5) {

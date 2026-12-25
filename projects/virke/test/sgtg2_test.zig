@@ -21,7 +21,6 @@ test "sgtg2 sealed memfd creation, rejection of unsealed fds, and triple-buffer 
     const sz = try sgtg2.verifySealedMemfd(fd, @sizeOf(sgtg2.Sgtg2Slab));
     try std.testing.expectEqual(@sizeOf(sgtg2.Sgtg2Slab), sz);
 
-    // Unsealed memfd must be rejected with UnsealedMemfd (zero SIGBUS surface)
     const raw_rc = linux.syscall2(.memfd_create, @intFromPtr("unsealed"), sgtg2.MFD_CLOEXEC | sgtg2.MFD_ALLOW_SEALING);
     try std.testing.expect(@as(isize, @bitCast(raw_rc)) >= 0);
     const raw_fd: i32 = @intCast(raw_rc);
@@ -35,10 +34,8 @@ test "sgtg2 sealed memfd creation, rejection of unsealed fds, and triple-buffer 
     defer sgtg2.munmapSlab(r_slab);
 
     var writer = sgtg2.SlabWriter.init(w_slab, 42);
-    // Before first publish, beginRead returns null
     try std.testing.expect(sgtg2.beginRead(r_slab) == null);
 
-    // Frame 1
     {
         const slot = writer.beginFrame();
         slot.meta.flags = sgtg2.FLAG_READY | sgtg2.FLAG_FOCUSED;
@@ -74,7 +71,6 @@ test "sgtg2 sealed memfd creation, rejection of unsealed fds, and triple-buffer 
     try std.testing.expectEqualStrings("Hello SGTG v2", txt);
     try std.testing.expect(sgtg2.validateSeq(r_slab, snap.slot_idx, snap.seq));
 
-    // Begin frame 2 without committing (leaves a second slot odd); reader must STILL read frame 1 cleanly!
     const slot2 = writer.beginFrame();
     slot2.meta.flags = sgtg2.FLAG_READY;
     const snap_during_write = sgtg2.beginRead(r_slab) orelse return error.TestUnexpectedResult;
@@ -115,18 +111,15 @@ test "sgtg2 table hitTest O(1)" {
     tbl.col_x_px[1] = 200;
     tbl.col_x_px[2] = 300;
 
-    // Header col 1
     const h = tbl.hitTest(120, 30) orelse return error.TestUnexpectedResult;
     try std.testing.expect(h.in_header);
     try std.testing.expectEqual(@as(u16, 1), h.col);
 
-    // Row 1 visible -> logical row 2 + 1 = 3, col 2
     const r = tbl.hitTest(250, 20 + 28 + 30) orelse return error.TestUnexpectedResult;
     try std.testing.expect(!r.in_header);
     try std.testing.expectEqual(@as(u16, 2), r.col);
     try std.testing.expectEqual(@as(u32, 3), r.row);
 
-    // Outside table
     try std.testing.expect(tbl.hitTest(5, 30) == null);
 }
 
@@ -159,9 +152,6 @@ test "sgtg2 InputRing reports full at capacity - 1 and keeps every queued event"
     }
 }
 
-/// An event whose every field is derived from (producer, seq), so the
-/// consumer can rebuild it and compare all 64 bytes: a torn or mixed slot
-/// differs somewhere.
 fn tagged(producer: u32, seq: u32) sgtg2.InputEvent {
     const h = (producer +% 1) *% 0x9E3779B1 ^ seq *% 0x85EBCA77;
     var ev: sgtg2.InputEvent = .{
@@ -189,7 +179,6 @@ fn tagged(producer: u32, seq: u32) sgtg2.InputEvent {
 const mpsc_producers = 4;
 const mpsc_per_producer = 25_000;
 
-/// go: 0 = wait, 1 = run, 2 = stop (the consumer failed; quit so join returns).
 fn mpscProduce(ring: *sgtg2.InputRing, producer: u32, go: *const std.atomic.Value(u8)) void {
     while (go.load(.acquire) == 0) std.atomic.spinLoopHint();
     for (0..mpsc_per_producer) |seq| {
@@ -202,14 +191,12 @@ fn mpscProduce(ring: *sgtg2.InputRing, producer: u32, go: *const std.atomic.Valu
 }
 
 test "sgtg2 MPSC InputRing: concurrent producers lose, tear, duplicate or reorder nothing" {
-    // 64 KiB on the heap, not the test stack, so it is shared like the memfd.
     const ring = try std.testing.allocator.create(sgtg2.InputRing);
     defer std.testing.allocator.destroy(ring);
     ring.* = .{};
     var go = std.atomic.Value(u8).init(0);
     var threads: [mpsc_producers]std.Thread = undefined;
     var spawned: usize = 0;
-    // On any failure, stop and join the producers before the ring is freed.
     defer {
         go.store(2, .release);
         for (threads[0..spawned]) |t| t.join();
@@ -220,9 +207,6 @@ test "sgtg2 MPSC InputRing: concurrent producers lose, tear, duplicate or reorde
     }
     go.store(1, .release);
 
-    // This thread is the single consumer. Per producer, sequence numbers
-    // must arrive exactly 0, 1, 2, ...: a loss, duplicate or reorder breaks
-    // that, and a torn slot breaks the byte comparison.
     var next_seq: [mpsc_producers]u32 = @splat(0);
     var received: usize = 0;
     while (received < mpsc_producers * mpsc_per_producer) {
@@ -237,8 +221,6 @@ test "sgtg2 MPSC InputRing: concurrent producers lose, tear, duplicate or reorde
         next_seq[p] += 1;
         received += 1;
     }
-    // Every event arrived, so every producer has returned; the deferred
-    // join cannot block, and nothing is left behind them.
     try std.testing.expect(ring.pop() == null);
     for (next_seq) |n| try std.testing.expectEqual(@as(u32, mpsc_per_producer), n);
 }
@@ -311,8 +293,6 @@ test "sgtg2 phone binary delta roundtrip" {
     try std.testing.expectEqual(@as(u16, 2), run_count);
 }
 
-/// The frozen little-endian layout, written out apart from the codec: every offset is a promise
-/// to phones already in use.
 fn phoneHeaderBytes(h: sgtg2.PhoneDeltaHeader) [22]u8 {
     var b: [22]u8 = undefined;
     const fields = .{ .{ 0, 2, h.pane_id }, .{ 2, 8, h.gen }, .{ 10, 2, h.cols }, .{ 12, 2, h.rows }, .{ 14, 2, @as(u16, @bitCast(h.cursor_x)) }, .{ 16, 2, @as(u16, @bitCast(h.cursor_y)) }, .{ 18, 1, h.flags }, .{ 19, 1, h.app_kind }, .{ 20, 2, h.changed_rows } };
@@ -372,7 +352,6 @@ test "sgtg2 FrameMeta per-frame metrics and legacy header fallback" {
     slab.hdr.base_font_px = 20;
     slab.hdr.asc = 19;
 
-    // Frame 1 without setMetrics: resolveMetrics falls back to slab.hdr
     {
         const slot = writer.beginFrame();
         slot.meta.flags = sgtg2.FLAG_READY;
@@ -383,7 +362,6 @@ test "sgtg2 FrameMeta per-frame metrics and legacy header fallback" {
     try std.testing.expectEqual(@as(u16, 12), m1.cell_w);
     try std.testing.expectEqual(@as(u16, 24), m1.cell_h);
 
-    // Frame 2 with setMetrics: resolveMetrics reads seqlock-protected meta fields
     writer.setMetrics(.{
         .phys_w = 2560,
         .phys_h = 1600,
@@ -409,7 +387,6 @@ test "sgtg2 FrameMeta per-frame metrics and legacy header fallback" {
     try std.testing.expectEqual(@as(u16, 17), m2.cell_w);
     try std.testing.expectEqual(@as(u16, 36), m2.cell_h);
     try std.testing.expectEqual(@as(u16, 28), m2.base_font_px);
-    // Header remained untouched (no unsynchronized header mutation)
     try std.testing.expectEqual(@as(u16, 12), slab.hdr.cell_w);
 }
 
@@ -475,7 +452,6 @@ test "sgtg2 concurrent seqlock reader never observes a torn frame or metric mism
         @memcpy(&copy, snap.slot.cells[0..64]);
         if (!sgtg2.validateSeq(slab, snap.slot_idx, snap.seq)) continue;
 
-        // Every validated read MUST be 100% consistent across all 64 cells and metrics
         const expected_gen = copy[0].cp;
         try std.testing.expectEqual(m.cell_w * 2, m.cell_h);
         try std.testing.expectEqual(@as(u32, m.cell_w) * 80, m.phys_w);

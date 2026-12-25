@@ -173,7 +173,6 @@ pub const Pmu = struct {
     }
 };
 
-/// The core the calling thread runs on now.
 pub fn currentCpu() ?u32 {
     var cpu: u32 = 0;
     const rc = linux.syscall3(.getcpu, @intFromPtr(&cpu), 0, 0);
@@ -257,13 +256,11 @@ pub fn pinFast() ?u32 {
     var one: CpuSet = .{};
     one.add(want);
     linux.sched_setaffinity(0, &one.bits) catch return null;
-    // The move happens at the next schedule; yield so it has.
     _ = linux.sched_yield();
     return want;
 }
 
 fn getenv(key: []const u8) ?[]const u8 {
-    // std.c.getenv needs libc; read /proc/self/environ instead.
     var buf: [32 * 1024]u8 = undefined;
     const env = readFile("/proc/self/environ", &buf) orelse return null;
     var it = std.mem.splitScalar(u8, env, 0);

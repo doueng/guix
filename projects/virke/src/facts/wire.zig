@@ -12,17 +12,17 @@ const fmt = @import("format.zig");
 const store = @import("store.zig");
 const ring = @import("ring.zig");
 
-pub const WIRE_MAGIC: u32 = 0x57464246; // "FBFW"
+pub const WIRE_MAGIC: u32 = 0x57464246;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 pub const WireOp = enum(u16) {
     ping = 1,
-    commit_batch = 2, // synchronous durable append + fdatasync -> returns tx_seq
-    status = 3, // returns WireStatusReply
-    seal = 4, // force seal current hot segment
-    forget_entity = 5, // payload: u64 entity_id -> returns removed_count
-    prune_older = 6, // payload: i64 cutoff_ns -> returns pruned_segments
-    subscribe = 7, // keep socket open; server pushes WireNotify on new commits
+    commit_batch = 2,
+    status = 3,
+    seal = 4,
+    forget_entity = 5,
+    prune_older = 6,
+    subscribe = 7,
     /// payload: u16 producer -> WireReply carrying a memfd ring in SCM_RIGHTS.
     /// The connection stays open for the ring's life; its close is the
     /// producer's goodbye, so factd can drain and drop the ring.
@@ -42,9 +42,9 @@ comptime {
 
 pub const WireReply = extern struct {
     magic: u32,
-    status: u32, // 0 = ok, non-zero = error code
-    val0: u64, // e.g. assigned tx_seq or count
-    val1: u64, // secondary metric
+    status: u32,
+    val0: u64,
+    val1: u64,
 };
 comptime {
     std.debug.assert(@sizeOf(WireReply) == 24);
@@ -146,7 +146,6 @@ pub fn readExactSock(fd: sys.fd_t, out: []u8) WireError!void {
     }
 }
 
-/// Like readExactSock, but EOF after `min` bytes ends the read early.
 fn readAtLeastSock(fd: sys.fd_t, out: []u8, min: usize) WireError!void {
     var done: usize = 0;
     while (done < out.len) {
@@ -166,7 +165,7 @@ fn readAtLeastSock(fd: sys.fd_t, out: []u8, min: usize) WireError!void {
 }
 
 pub fn encodeBatch(gpa: std.mem.Allocator, items: []const store.InputDatom) WireError![]u8 {
-    var total: usize = 4; // u32 count
+    var total: usize = 4;
     for (items) |it| {
         total += @sizeOf(WireDatomHdr) + it.attr_ns.len + it.attr_name.len + it.payload.len;
     }
@@ -300,8 +299,6 @@ pub fn clientStatus(sock_path: []const u8) WireError!WireStatusReply {
     const fd = try connectUnix(sock_path);
     defer sys.close(fd);
     try sendFrame(fd, .status, 0, &.{});
-    // A daemon built before failed_ring_batches sends the shorter reply and
-    // closes; until it restarts, a rebuilt client reads that field as 0.
     var rep = std.mem.zeroes(WireStatusReply);
     try readAtLeastSock(fd, std.mem.asBytes(&rep), @offsetOf(WireStatusReply, "failed_ring_batches"));
     if (rep.magic != WIRE_MAGIC) return error.BadMagic;
@@ -320,7 +317,6 @@ pub fn clientSeal(sock_path: []const u8) WireError!void {
     if (rep.status != 0) return error.ServerError;
 }
 
-/// One fd in the control message: header, then the fd padded to cmsg_align.
 const FdCmsg = extern struct {
     hdr: linux.cmsghdr,
     fd: sys.fd_t,
@@ -330,7 +326,6 @@ comptime {
     std.debug.assert(@sizeOf(FdCmsg) == @sizeOf(linux.cmsghdr) + std.mem.alignForward(usize, @sizeOf(sys.fd_t), linux.cmsg_align));
 }
 
-/// Sends `bytes` with `fd` riding on their first byte.
 fn sendWithFd(sock: sys.socket_t, bytes: []const u8, fd: sys.fd_t) WireError!void {
     var iov = [1]posix.iovec_const{.{ .base = bytes.ptr, .len = bytes.len }};
     var cm: FdCmsg = .{
@@ -346,12 +341,9 @@ fn sendWithFd(sock: sys.socket_t, bytes: []const u8, fd: sys.fd_t) WireError!voi
             else => return error.IoFailed,
         }
     };
-    // A short send already carried the fd; only the rest of the bytes remain.
     if (sent < bytes.len) try writeAllSock(sock, bytes[sent..]);
 }
 
-/// Fills `out`, returning the fd that arrived with it, if any. Extra fds a
-/// peer stuffs in are closed rather than leaked into this process.
 fn recvWithFd(sock: sys.socket_t, out: []u8) WireError!?sys.fd_t {
     var iov = [1]posix.iovec{.{ .base = out.ptr, .len = out.len }};
     var ctl: [4]FdCmsg align(@alignOf(linux.cmsghdr)) = undefined;
@@ -432,9 +424,6 @@ pub const RingPeer = struct {
         if (linux.errno(rc) != .SUCCESS) return true;
         if (rc == 0) return false;
         if (pfd[0].revents & (linux.POLL.HUP | linux.POLL.ERR | linux.POLL.NVAL) != 0) return true;
-        // Readable with no hangup is EOF, or bytes from a producer speaking
-        // out of turn on a channel that carries no more frames; factd hangs
-        // up on both.
         var b: [1]u8 = undefined;
         const n = linux.recvfrom(self.conn, &b, 1, linux.MSG.PEEK | linux.MSG.DONTWAIT, null, null);
         return linux.errno(n) != .AGAIN;

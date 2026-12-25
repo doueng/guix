@@ -1,6 +1,3 @@
-//! virke's own benchmarks: the harness on small known work, so
-//! `zig build bench` here shows what a project's output looks like and
-//! `zig build check-allocations` passes on a case that allocates nothing.
 const std = @import("std");
 const bench = @import("bench");
 

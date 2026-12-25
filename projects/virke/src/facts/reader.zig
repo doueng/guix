@@ -401,7 +401,6 @@ pub const StoreReader = struct {
 
         if (loaded.slot.gen == self.manifest_gen and self.hot != null) return;
 
-        // Rebuild segment list cleanly, reusing existing mappings by seg_id.
         var next_sealed: std.ArrayListUnmanaged(MappedSegment) = .empty;
         errdefer {
             for (next_sealed.items) |*s| s.unmap();
@@ -413,7 +412,7 @@ pub const StoreReader = struct {
             for (self.sealed.items) |*old| {
                 if (old.seg_id == me.seg_id and old.len > 0) {
                     reused = old.*;
-                    old.len = 0; // ownership transferred
+                    old.len = 0;
                     break;
                 }
             }
@@ -427,12 +426,10 @@ pub const StoreReader = struct {
             }
         }
 
-        // Unmap any sealed segments no longer in the manifest (compacted/pruned).
         for (self.sealed.items) |*old| old.unmap();
         self.sealed.deinit(self.gpa);
         self.sealed = next_sealed;
 
-        // Map hot segment if seg_id changed or not yet mapped.
         if (self.hot == null or self.hot.?.seg_id != loaded.slot.hot_seg_id) {
             if (self.hot) |*h| {
                 h.unmap();
@@ -462,7 +459,6 @@ pub const StoreReader = struct {
 
     /// Returns true if a tombstone for `entity` exists at or before `as_of_ns`.
     pub fn isTombstoned(self: *const StoreReader, entity: u64, as_of_ns: i64) bool {
-        // Check hot segment first (reverse scan).
         if (self.hot) |*h| {
             const wm = h.watermark();
             if (wm.datom_count > 0 and fmt.bloomMayContain(fmt.segmentBloom(h.hdr), entity)) {
@@ -475,7 +471,6 @@ pub const StoreReader = struct {
                 }
             }
         }
-        // Check sealed segments in reverse order.
         var si = self.sealed.items.len;
         while (si > 0) {
             si -= 1;
@@ -507,7 +502,6 @@ pub const StoreReader = struct {
         const limit_ns = as_of_ns orelse std.math.maxInt(i64);
         if (self.isTombstoned(entity, limit_ns)) return;
 
-        // 1. Sealed segments (in chronological order).
         for (self.sealed.items) |*s| {
             if (s.hdr.min_tx_ns > limit_ns) continue;
             if (!fmt.bloomMayContain(fmt.segmentBloom(s.hdr), entity)) continue;
@@ -530,7 +524,6 @@ pub const StoreReader = struct {
             }
         }
 
-        // 2. Active hot segment.
         if (self.hot) |*h| {
             const wm = h.watermark();
             if (wm.datom_count == 0) return;
@@ -564,7 +557,6 @@ pub const StoreReader = struct {
 
         var best: ?ResolvedDatom = null;
 
-        // Search hot segment backwards first for fast recent hits.
         if (self.hot) |*h| {
             const wm = h.watermark();
             if (wm.datom_count > 0 and fmt.bloomMayContain(fmt.segmentBloom(h.hdr), entity)) {
@@ -583,7 +575,6 @@ pub const StoreReader = struct {
             }
         }
 
-        // Search sealed segments backwards.
         var si = self.sealed.items.len;
         while (si > 0) {
             si -= 1;
@@ -602,7 +593,7 @@ pub const StoreReader = struct {
                     best = .{ .seg = s, .datom = d };
                 }
             }
-            if (best != null) break; // sealed segments are chronological; newer segment wins
+            if (best != null) break;
         }
 
         if (best) |b| {
@@ -625,7 +616,6 @@ pub const StoreReader = struct {
         ctx: anytype,
         comptime cb: fn (@TypeOf(ctx), ResolvedDatom) bool,
     ) void {
-        // 1. Sealed segments (zone-map pruned + fence binary search).
         for (self.sealed.items) |*s| {
             if (s.hdr.max_tx_ns < since_ns or s.hdr.min_tx_ns > until_ns) continue;
             const aid = s.findAttrId(attr_ns, attr_name) orelse continue;
@@ -643,7 +633,6 @@ pub const StoreReader = struct {
             }
         }
 
-        // 2. Active hot segment.
         if (self.hot) |*h| {
             const wm = h.watermark();
             if (wm.datom_count == 0) return;
@@ -706,8 +695,6 @@ pub const StoreReader = struct {
                 h.findAttrId(attr_ns.?, attr_name.?) orelse return
             else
                 null;
-            // Hot T-logs are in arrival order, which producers' clocks do not
-            // follow, so the whole log is tested.
             for (h.tlogSlice(wm.datom_count)) |d| {
                 if (d.tx_ns < since_ns or d.tx_ns > until_ns) continue;
                 if (wanted_attr) |aid| {

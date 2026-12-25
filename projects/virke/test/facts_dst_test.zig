@@ -1,32 +1,3 @@
-//! Deterministic simulation of factd's store over five years of hourly
-//! seals on SimFs: several producers stamp records with their own clocks
-//! (CLOCK_MONOTONIC, wall, none, far future) into SPSC rings, a factd loop
-//! drains them into batches, seals every hour and rolls days and months up,
-//! forgets an entity now and then (retried until it succeeds, sometimes with
-//! a segment that cannot be mapped), while the disk fills, the wall clock steps back, the process is killed
-//! (also right after a sealed file is installed and before the manifest
-//! names it) and power is cut with pages torn.
-//!
-//! After every restart the store must hold exactly the records the oracle
-//! says it may: every record a durable append or seal acknowledged (and,
-//! after a mere process kill, every acknowledged record), nothing that
-//! failed with a disk error, survivors of uncertain batches only as a
-//! prefix, each with the tx_ns the server clock gave it and the producer's
-//! own stamp beside it. A forget, done or failed, takes no record but the
-//! forgotten entity's, and a done one leaves nothing of that. A time-range scan over random ranges must return
-//! exactly what a linear filter over the oracle returns, and no segment
-//! file may exist that the manifest does not name.
-//!
-//! Bursts of telemetry run beside the ring producers. Once warm (48 h) a
-//! sample may go, but only while its hour still holds a sample at least as
-//! low, one at least as high and a newer one; user state, retractions and
-//! durable commits never go. The bytes of warm segments must stay within a
-//! budget counted in hours of telemetry, not in samples.
-//!
-//! Seeds: VIRKE_PBT_SEED=<n> replays one; the seed in use is printed on failure.
-//! guix's sim-hunter nightly sweeps the VIRKE_SIM_SEEDS seeds after
-//! VIRKE_SIM_SEED_BASE, starting none past VIRKE_SIM_BUDGET_SEC: zig build
-//! sim-test --release=safe -Dsim-seed-base=B -Dsim-seeds=N, or --test_env in Bazel.
 const std = @import("std");
 const facts = @import("facts");
 const sim = @import("sim");
@@ -45,7 +16,6 @@ const attr_names = [_][]const u8{ "p0", "p1", "p2", "p3" };
 
 const Shape = enum { int, float, boolean, blob };
 
-/// What bursts write; `rolls` is the promise of which attributes may be thinned.
 const burst_attrs = [_]struct { ns: []const u8, name: []const u8, shape: Shape, rolls: bool }{
     .{ .ns = "proc", .name = "pss-kb", .shape = .int, .rolls = true },
     .{ .ns = "segel", .name = "frame-draw-us", .shape = .float, .rolls = true },
@@ -57,7 +27,6 @@ const burst_attrs = [_]struct { ns: []const u8, name: []const u8, shape: Shape, 
 const burst_producer = 100;
 const max_blob = 64;
 
-/// What a burst wrote beside its entity and times.
 const Sample = struct {
     attr: u8,
     op: fmt.OpKind,
@@ -68,7 +37,6 @@ const Sample = struct {
         return burst_attrs[t.attr].rolls and t.op != .retract and !t.durable;
     }
 
-    /// Bytes only `val` decides, so a blob mixed up in a rewrite shows.
     fn blob(t: Sample, buf: *[max_blob]u8) []u8 {
         const n: usize = @intCast(@mod(t.val, max_blob + 1));
         for (buf[0..n], 0..) |*c, i| c.* = @truncate(@as(u64, @bitCast(t.val)) +% i *% 31);
@@ -89,19 +57,14 @@ fn dstSeed() u64 {
 
 fn envInt(comptime T: type, key: []const u8) ?T {
     const s = sys.getenv(key) orelse return null;
-    // A mistyped sweep must not pass as a run of some other seeds.
     return std.fmt.parseInt(T, s, 10) catch std.debug.panic("{s}={s} is not a number", .{ key, s });
 }
 
-/// How a producer stamps tx_ns: the clocks producers were found using in the wild.
 const Stamp = enum { monotonic, wall, none, future };
 
 const Status = enum {
-    /// On disk: a durable append or a seal returned, or a power cut kept it.
     durable,
-    /// Appended into the page cache; a power cut may take it (and what follows).
     acked,
-    /// Its append failed by a crash; the restart decides.
     maybe,
 };
 
@@ -111,16 +74,13 @@ const Rec = struct {
     producer_ns: i64,
     tx_ns: i64,
     status: Status,
-    /// Null for a ring producer's record.
     sample: ?Sample = null,
-    /// A forget of its entity succeeded; it must be gone.
     forgotten: bool = false,
 };
 
 const Model = struct {
     gpa: std.mem.Allocator,
     recs: std.ArrayListUnmanaged(Rec) = .empty,
-    /// The server clock never repeats a tx_ns, so it names a record.
     by_tx: std.AutoHashMapUnmanaged(i64, usize) = .{},
     last_tx_ns: i64 = 0,
 
@@ -151,21 +111,16 @@ const Stats = struct {
     torn_pages: u64 = 0,
     crashes_after_install: u64 = 0,
     sync_errors: u64 = 0,
-    /// Seals whose manifest (or sealed file) sync failed and the writer went on.
     seal_sync_errors: u64 = 0,
     batch_limit_changes: u64 = 0,
     rollups_after_sync_error: u64 = 0,
     power_cuts_after_unsynced: u64 = 0,
-    /// Restarts on a disk too full for the hot segment the manifest names.
     opens_without_hot: u64 = 0,
     forgets: u64 = 0,
     forget_map_errors: u64 = 0,
-    /// Forgets that succeeded after a mapping fault failed them.
     forgets_after_map_error: u64 = 0,
     samples: u64 = 0,
-    /// Samples a roll-up dropped, each with its hour's lowest, highest and newest still there.
     rolled_up: u64 = 0,
-    /// Samples left in warm segments, and those segments' bytes, at the last budget check.
     warm_samples: u64 = 0,
     warm_bytes: u64 = 0,
     warm_months: u64 = 0,
@@ -198,15 +153,10 @@ const Sim = struct {
     n_producers: usize,
     pending: std.ArrayListUnmanaged(store.InputDatom) = .empty,
     last_failure_power: bool = false,
-    /// A seal's sync failed and the process died before the retry.
     died_unsynced: bool = false,
-    /// The next crash takes the power with it.
     power_next: bool = false,
-    /// The entity of a forget not yet done; a failure or crash part way may
-    /// leave its record and tombstones or not.
     forgetting: ?u64 = null,
     forget_map_failed: bool = false,
-    /// No compaction so far may have rolled up anything stamped at or after this.
     warm_before: i64 = 0,
 
     fn wall(s: *Sim) i64 {
@@ -217,7 +167,6 @@ const Sim = struct {
         return &s.w.?;
     }
 
-    /// Producers push what they observed since the last tick.
     fn produce(s: *Sim) void {
         for (0..s.n_producers) |p| {
             const n = s.rng.range(0, 4);
@@ -263,7 +212,6 @@ const Sim = struct {
         }) catch @panic("oom");
     }
 
-    /// factd's loop: drain the rings in a random order into one batch.
     fn drainAndAppend(s: *Sim) !void {
         s.pending.clearRetainingCapacity();
         const start = s.rng.range(0, s.n_producers);
@@ -276,12 +224,10 @@ const Sim = struct {
         try s.append(s.pending.items, null, durable);
     }
 
-    /// Telemetry in bursts with user state, alerts and retractions among it.
     fn burst(s: *Sim) !void {
         if (!s.rng.chance(40_000)) return;
         const len_menu = [_]usize{ 1, 2, 24, 120 };
         var left = len_menu[@intCast(s.rng.range(0, len_menu.len))];
-        // A new set of entities every 20 days, so forgetting one leaves the rest of the history.
         const era = s.stats.hours / (20 * 24);
         const n_entities = s.rng.range(1, 4);
         const spread_menu = [_]i64{ 1, 1000, fmt.SNABB_FIX_MAX };
@@ -310,7 +256,6 @@ const Sim = struct {
                     .producer = burst_producer,
                 };
                 switch (a.shape) {
-                    // Some as leaves, as integers too wide for a fixnum are.
                     .int => if (s.rng.chance(300_000)) {
                         it.val_kind = .snabb_leaf;
                         it.val_raw = fmt.SNABB_TAG_LONG;
@@ -341,7 +286,6 @@ const Sim = struct {
     fn append(s: *Sim, items: []const store.InputDatom, samples: ?[]const Sample, durable: bool) !void {
         const w = s.writer();
         const hot_before = w.manifest.hot_seg_id;
-        // The server clock the oracle expects: strictly increasing wall time.
         const now = s.wall();
         const first = s.model.recs.items.len;
         var last = s.model.last_tx_ns;
@@ -360,8 +304,6 @@ const Sim = struct {
             });
         }
         const result = w.appendBatch(items, durable);
-        // A seal inside appendBatch made everything before this batch durable,
-        // unless its manifest never synced: that sync failed or a crash cut it off.
         if (w.manifest.hot_seg_id != hot_before and !w.manifest_sync_pending) {
             for (s.model.recs.items[0..first]) |*r| r.status = .durable;
         }
@@ -376,13 +318,10 @@ const Sim = struct {
         } else |e| {
             switch (e) {
                 error.Crashed => return e,
-                // Strict: a disk error must leave none of the batch behind.
                 error.NoSpaceLeft => {
                     s.stats.enospc_errors += 1;
                     s.forgetFrom(first);
                 },
-                // A durable write that failed to sync may or may not be on
-                // disk; factd treats that as fatal and restarts.
                 error.SyncFailed => {
                     s.stats.sync_errors += 1;
                     s.fsim.crash();
@@ -399,30 +338,21 @@ const Sim = struct {
     }
 
     fn seal(s: *Sim) !void {
-        // A seal syncs the sealed file, then the manifest: either may fail.
         if (s.rng.chance(20_000)) s.fsim.sync_fail_in = s.rng.range(1, 3);
-        // Room for the sealed file but not for the next hot segment.
         if (s.rng.chance(1_000)) s.fsim.full_after_rename_to = ".sealed";
         defer s.fsim.full_after_rename_to = null;
         s.writer().sealCurrentHot() catch |e| switch (e) {
             error.NoSpaceLeft => {
                 s.stats.enospc_errors += 1;
-                // Die with the disk still full and no hot segment; the store
-                // must open all the same.
                 if (s.writer().hot_hdr == null and s.rng.chance(500_000)) {
                     s.fsim.crash();
                     return error.Crashed;
                 }
                 return;
             },
-            // Nothing is acknowledged by a seal, so the writer goes on; what
-            // it held must stay readable and later appends must not vanish.
             error.SyncFailed => {
                 s.stats.sync_errors += 1;
                 s.stats.seal_sync_errors += 1;
-                // A roll-up next, perhaps cut short, must not write over the
-                // one slot that is durable while this one's sync is pending.
-                // Or the process dies with the slot in the page cache only.
                 if (s.rng.chance(100_000)) {
                     s.died_unsynced = true;
                     s.fsim.crash();
@@ -445,7 +375,6 @@ const Sim = struct {
     }
 
     fn compactAt(s: *Sim, now: i64) store.StoreError!usize {
-        // Set before the call: one that fails part way has rolled some up.
         s.warm_before = @max(s.warm_before, now - 48 * @as(i64, hour));
         return s.writer().compactFinishedDays(now);
     }
@@ -470,8 +399,6 @@ const Sim = struct {
         if (s.rng.chance(30_000)) try s.checkBudget(now);
     }
 
-    /// After a compaction at `now` that succeeded: each finished month is one
-    /// manifest entry, and so is each finished day of the month under way.
     fn checkRolledUp(s: *Sim, now: i64) !void {
         const tierKey = store.StoreWriter.tierKey;
         const segs = s.writer().manifest.segments[0..s.writer().manifest.seg_count];
@@ -483,11 +410,6 @@ const Sim = struct {
         }
     }
 
-    /// After a compaction at `now` that succeeded: no warm segment holds more
-    /// than an hour's lowest, highest and newest sample of an entity and
-    /// attribute, and all of them together fit a budget that grows with the
-    /// hours that had telemetry and the facts that must stay, however many
-    /// samples were taken.
     fn checkBudget(s: *Sim, now: i64) !void {
         const gpa = s.gpa;
         const Bucket = struct { entity: u64, attr: u8, hour: i64 };
@@ -527,13 +449,8 @@ const Sim = struct {
             };
             must_stay += 1;
         }
-        // An hour cut by a segment's end is thinned on both sides of it; an
-        // hour of telemetry has at most 3 entities.
         const cut_hours = warm_segs * 3 * burst_attrs.len;
         const datoms = must_stay + 3 * (counts.count() + cut_hours);
-        // Datom, two index entries, producer time, fences, and the value's
-        // bytes; per segment the header, seven sections rounded up to a page,
-        // and the attribute names.
         const budget = datoms * (48 + 24 + 24 + 8 + 1 + max_blob) + warm_segs * 9 * fmt.PAGE_SIZE;
         if (bytes > budget) {
             std.debug.print("warm segments take {d} bytes, budget {d}\n", .{ bytes, budget });
@@ -544,7 +461,6 @@ const Sim = struct {
         s.stats.budget_checks += 1;
     }
 
-    /// Reads a burst's datom back as what the burst wrote; null for a ring producer's.
     fn sampleOf(sg: *const reader.MappedSegment, d: fmt.Datom) ?Sample {
         const an = sg.attrName(d.attr_id) orelse return null;
         const attr: u8 = for (burst_attrs, 0..) |a, i| {
@@ -571,7 +487,6 @@ const Sim = struct {
                 try std.testing.expectEqualSlices(u8, want.blob(&buf), sg.arenaSlice(@intCast(d.val_raw), d.val_len).?[0..d.val_len]);
                 got.val = want.val;
             },
-            // The largest values round on their way through a double.
             .float => {
                 try std.testing.expectEqual(@as(f64, @floatFromInt(want.val)), @as(f64, @bitCast(d.val_raw)));
                 got.val = want.val;
@@ -581,9 +496,6 @@ const Sim = struct {
         try std.testing.expectEqual(want, got);
     }
 
-    /// Whether what is on disk still answers for the missing sample
-    /// `recs[i]`: its hour holds one at least as low, one at least as high
-    /// (blobs have no order) and a newer one.
     fn answeredFor(recs: []const Rec, present: []const bool, i: usize) bool {
         const r = recs[i];
         const t = r.sample.?;
@@ -604,15 +516,14 @@ const Sim = struct {
         return low and high and newer;
     }
 
-    /// `facts forget`: starts one now and then, or retries the unfinished one.
     fn forget(s: *Sim) !void {
         const recs = s.model.recs.items;
         const entity = s.forgetting orelse blk: {
             if (recs.len == 0 or !s.rng.chance(2_000)) return;
             break :blk switch (s.rng.range(0, 5)) {
-                0 => recs[recs.len - 1].entity, // most likely in the hot segment
-                1 => std.math.maxInt(u64), // never recorded
-                2 => for (0..recs.len) |k| { // many samples, some rolled up
+                0 => recs[recs.len - 1].entity,
+                1 => std.math.maxInt(u64),
+                2 => for (0..recs.len) |k| {
                     const r = recs[recs.len - 1 - k];
                     if (r.sample != null) break r.entity;
                 } else return,
@@ -625,7 +536,6 @@ const Sim = struct {
         const last = s.model.last_tx_ns;
         const tomb_ns = @max(s.wall(), last + 1);
         const map_errors = f.stats.map_errors;
-        // Any one map call: the fresh hot segment's or a sealed segment's.
         if (s.rng.chance(500_000)) f.map_fail_in = s.rng.range(1, w.manifest.seg_count + 3);
         const result = w.forgetEntity(entity);
         f.map_fail_in = null;
@@ -650,18 +560,15 @@ const Sim = struct {
             switch (e) {
                 error.NoSpaceLeft => s.stats.enospc_errors += 1,
                 error.MmapFailed => {},
-                // As for a durable append: fatal to factd.
                 error.SyncFailed => {
                     s.stats.sync_errors += 1;
                     f.crash();
                 },
                 else => return e,
             }
-            // The tombstone was stamped or it was not.
             if (w.last_tx_ns != last) try std.testing.expectEqual(tomb_ns, w.last_tx_ns);
             s.model.last_tx_ns = w.last_tx_ns;
         }
-        // The unlinks after a forget swallow a crash.
         if (f.crashed) return error.Crashed;
         const crash_in = f.crash_in;
         f.crash_in = null;
@@ -669,8 +576,6 @@ const Sim = struct {
         try s.verify(false);
     }
 
-    /// The process died (and maybe the power): restart until open succeeds,
-    /// then hold the store to the oracle.
     fn restart(s: *Sim, power: bool) !void {
         if (s.w) |*w| w.close();
         s.w = null;
@@ -680,12 +585,8 @@ const Sim = struct {
             s.stats.power_losses += 1;
         } else s.fsim.crash();
         s.last_failure_power = power;
-        // factd dies with its rings: what producers had not handed over is gone
-        // (memfd rings die with the connection; producers reconnect).
         for (0..s.n_producers) |p| s.rings[p] = ring.SpscRing.initInMemory(s.ring_bufs[p], @fromBackingInt(@intCast(p + 1)));
         var limit_changed = false;
-        // An upgrade may come back with another batch limit than the hot
-        // segment on disk was made with; around the dict log's page size.
         if (s.rng.chance(150_000)) {
             const menu = [_]u32{ 8, 64, 4096, 4097, 16384 };
             const next = menu[@intCast(s.rng.range(0, menu.len))];
@@ -698,13 +599,11 @@ const Sim = struct {
         while (true) {
             s.fsim.reboot();
             s.stats.restarts += 1;
-            // Sometimes die again during recovery.
             if (s.rng.chance(100_000)) s.fsim.crash_in = s.rng.range(1, 12);
             if (store.StoreWriter.open(s.gpa, dir, s.cfg)) |w| {
                 s.w = w;
                 s.fsim.crash_in = null;
                 if (!s.fsim.crashed) break;
-                // open swallowed the crash (an unlink it may skip); still dead.
                 s.w.?.close();
                 s.w = null;
             } else |e| switch (e) {
@@ -714,8 +613,6 @@ const Sim = struct {
         }
         if (s.w.?.hot_hdr == null) s.stats.opens_without_hot += 1;
         try s.verify(true);
-        // Die again soon, while appends still go to the hot segment made
-        // under the old limit, so recovery reads what the new one wrote.
         if (limit_changed) s.fsim.crash_in = s.rng.range(30, 400);
     }
 
@@ -724,7 +621,6 @@ const Sim = struct {
         got: std.ArrayListUnmanaged(i64) = .empty,
         fail: ?anyerror = null,
         fn cb(self: *Seen, d: reader.ResolvedDatom) bool {
-            // Hidden by its tombstone or not, depending on how far the forget got.
             if (self.sim.forgetting == d.datom.entity) return true;
             self.got.append(self.sim.gpa, d.datom.tx_ns) catch {
                 self.fail = error.OutOfMemory;
@@ -742,7 +638,6 @@ const Sim = struct {
         try std.testing.expectEqual(@as(usize, w.manifest.seg_count), rd.sealed.items.len);
         s.stats.max_segs = @max(s.stats.max_segs, w.manifest.seg_count);
 
-        // Walk every T-log once: which records survived, with what stamps.
         const present = try gpa.alloc(bool, s.model.recs.items.len);
         defer gpa.free(present);
         @memset(present, false);
@@ -756,7 +651,6 @@ const Sim = struct {
             for (tl, 0..) |d, i| {
                 if (s.forgetting == d.entity and d.op == .tombstone) continue;
                 const idx = s.model.by_tx.get(d.tx_ns) orelse {
-                    // Left by a forget not yet done.
                     if (s.forgetting == d.entity) continue;
                     return error.PhantomRecord;
                 };
@@ -767,14 +661,10 @@ const Sim = struct {
                 if (r.sample) |t| try expectSample(t, sg, d);
                 try std.testing.expectEqual(r.producer_ns, sg.producerNs(i));
                 try std.testing.expectEqual(r.producer, d.producer);
-                // Segments are in tx order and each T-log is sorted by
-                // (tx_ns, tx_seq), which the server clock makes arrival order.
                 if (d.tx_seq <= last_seq) return error.TxSeqOrder;
                 last_seq = d.tx_seq;
             }
         }
-        // Survivors of what was not durable form a prefix of it, and what the
-        // failure could not take is there.
         var kept: usize = 0;
         var gone = false;
         const rolled = try gpa.alloc(bool, present.len);
@@ -797,7 +687,6 @@ const Sim = struct {
             if (here and gone) return error.SurvivorsNotAPrefix;
             if (!here) gone = true;
         }
-        // Settle the oracle on what the disk now holds.
         var out: usize = 0;
         for (s.model.recs.items, present, rolled) |r, here, rolled_up| {
             if (!here) {
@@ -854,8 +743,6 @@ const Sim = struct {
         try std.testing.expectEqual(@as(usize, 0), c.bad);
     }
 
-    /// Random ranges, many cut at a stored tx_ns or beside one, against a
-    /// linear filter over the oracle.
     fn checkTimeScans(s: *Sim, rd: *const reader.StoreReader) !void {
         const recs = s.model.recs.items;
         if (recs.len == 0) return;
@@ -894,8 +781,6 @@ const Sim = struct {
         }
     }
 
-    /// Point-in-time and value-range reads of burst attributes. As of the end
-    /// of an hour a rolled-up segment must answer what the raw one did.
     fn checkSampleReads(s: *Sim, rd: *const reader.StoreReader) !void {
         const recs = s.model.recs.items;
         if (recs.len == 0) return;
@@ -945,8 +830,6 @@ const Sim = struct {
         }
     }
 
-    /// One simulated hour: ticks of ingest, faults, then the hourly seal and,
-    /// at midnight, the roll-ups factd runs.
     fn runHour(s: *Sim) !void {
         const ticks = s.rng.range(1, 5);
         for (0..ticks) |_| {
@@ -962,7 +845,6 @@ const Sim = struct {
         if (s.stats.hours % 24 == 0) try s.compact();
     }
 
-    /// Faults armed for the coming hour.
     fn armFaults(s: *Sim) void {
         const f = s.fsim;
         if (f.capacity != std.math.maxInt(u64) and s.rng.chance(300_000)) f.capacity = std.math.maxInt(u64);
@@ -989,8 +871,6 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
         .clock = &clock,
         .fsim = &fsim,
         .cfg = .{
-            // Small hot segments so five years stay in memory and the
-            // SegmentFull seal path inside appendBatch is reached too.
             .hot_max_datoms = 48,
             .hot_max_arena = 16 * 1024,
             .hot_max_dict = 16,
@@ -1010,7 +890,6 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
     for (0..s.n_producers) |p| {
         s.ring_bufs[p] = try gpa.alignedAlloc(u8, .fromByteUnits(fmt.PAGE_SIZE), ring.RING_TOTAL_SIZE);
         s.rings[p] = ring.SpscRing.initInMemory(s.ring_bufs[p], @fromBackingInt(@intCast(p + 1)));
-        // Producer 0 always stamps CLOCK_MONOTONIC, the clock that poisoned scans.
         s.stamps[p] = if (p == 0) .monotonic else @fromBackingInt(@intCast(s.rng.range(0, 4)));
         s.boot_ns[p] = @intCast(s.rng.range(0, 1 << 40));
     }
@@ -1019,7 +898,6 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
     s.w = try store.StoreWriter.open(gpa, dir, s.cfg);
     var h: u64 = 0;
     while (h < hours) : (h += 1) {
-        // Counted before the hour runs: a crash cuts the hour short, not the clock.
         s.stats.hours += 1;
         s.armFaults();
         s.runHour() catch |e| switch (e) {
@@ -1027,8 +905,6 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
             else => return e,
         };
         if (s.died_unsynced) {
-            // The next process reads a slot the disk may not hold; the power
-            // goes soon after, so what it did on that slot's word is tested.
             s.died_unsynced = false;
             try s.restart(false);
             fsim.crash_in = s.rng.range(2, 40);
@@ -1039,7 +915,6 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
             s.power_next = false;
             try s.restart(power);
         } else if (s.rng.chance(1_000)) {
-            // Killed between calls, or the power cut while idle.
             try s.restart(s.rng.chance(500_000));
         }
     }
@@ -1047,8 +922,6 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
     fsim.crash_in = null;
     fsim.sync_fail_in = null;
     fsim.crash_after_rename_to = null;
-    // Not s.seal(), which arms faults of its own: one it left pending would
-    // fail the roll-up below.
     try s.writer().sealCurrentHot();
     s.stats.seals += 1;
     s.model.markAllDurable();
@@ -1057,7 +930,6 @@ fn runDst(gpa: std.mem.Allocator, seed: u64, hours: u64) !Stats {
     _ = try s.compactAt(all_warm);
     try s.checkBudget(all_warm);
     try s.restart(true);
-    // Entries spanning more than three weeks are month roll-ups.
     for (s.writer().manifest.segments[0..s.writer().manifest.seg_count]) |sg| {
         if (sg.max_tx_ns - sg.min_tx_ns > 21 * 24 * @as(i64, hour)) s.stats.month_rollups += 1;
     }
@@ -1076,8 +948,6 @@ const five_years: u64 = 5 * 365 * 24;
 
 fn runFiveYears(seed: u64) !Stats {
     const st = try runDst(std.testing.allocator, seed, five_years);
-    // Months roll up, so five years stay under half the 384-entry slot, also
-    // when faults cost a few midnights their roll-up as a month ends.
     if (st.max_segs >= 192) return error.ManifestNearlyFull;
     return st;
 }
@@ -1092,14 +962,12 @@ test "DST: five years of hourly seals from concurrent producers survive crashes,
     while (ran < seeds and (ran == 0 or sys.monotonicNs() - t0 < budget_ns)) : (ran += 1) {
         const seed = base +% 1 +% ran;
         st.add(runFiveYears(seed) catch |e| {
-            // sim-hunter's parse-failure reads this line's shape.
             std.debug.print("sim-hunter: virke-facts seed {d} (seed-base {d}) failed: {s}\n", .{ seed, base, @errorName(e) });
             std.debug.print("facts DST seed: VIRKE_PBT_SEED={d}\n", .{seed});
             return e;
         });
     }
     errdefer std.debug.print("facts DST seeds: the {d} after VIRKE_SIM_SEED_BASE={d}\n", .{ ran, base });
-    // Reach: the runs met what they claim to cover.
     try std.testing.expect(st.hours == ran * five_years);
     try std.testing.expect(st.restarts >= 20);
     try std.testing.expect(st.power_losses >= 5);
@@ -1122,7 +990,6 @@ test "DST: five years of hourly seals from concurrent producers survive crashes,
     try std.testing.expect(st.as_of_reads > 0);
     try std.testing.expect(st.value_scans > 0);
     try std.testing.expect(st.sample_forgets > 0);
-    // Most samples were surplus, so keeping them would have broken the budget.
     try std.testing.expect(st.samples > 4 * st.warm_samples);
 }
 

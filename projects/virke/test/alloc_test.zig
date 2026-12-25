@@ -67,7 +67,6 @@ test "growth in place counts as a resize, a move as an allocation" {
     var buf = try a.alloc(u8, 16);
     buf = try a.realloc(buf, 4096);
     const s = t.snapshot();
-    // In place: alloc and resize. Moved: two allocs (and a free if copied).
     try testing.expectEqual(2, s.allocs + s.resizes);
     try testing.expectEqual(4096, s.live);
     a.free(buf);

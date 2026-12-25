@@ -126,8 +126,6 @@ pub const Server = struct {
             .flags = 0,
         };
         if (!proto.ok(linux.sendmsg(c, &msg, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT))) return proto.closeFd(c);
-        // Holding the connection is what tells the holder we are alive: our
-        // exit, however abrupt, closes it.
         free.?.* = c;
     }
 

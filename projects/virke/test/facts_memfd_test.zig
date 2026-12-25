@@ -1,12 +1,3 @@
-//! The connect-time memfd ring handoff, end to end between processes:
-//! forked producers attach over a real Unix socket, all under one producer
-//! name (the case that lost 4691 of 12000 records to a shared ring
-//! file), push past the ring's capacity while factd drains, and then close
-//! or simply die. factd must see each one's records exactly once, in order,
-//! on a ring no other producer touched, and nothing may outlive them: no
-//! ring file in the runtime dir, no fd and no mapping left in factd.
-//!
-//! Seeds: VIRKE_PBT_SEED=<n> replays one; the seed in use is printed on failure.
 const std = @import("std");
 const facts = @import("facts");
 const sys = @import("sys");
@@ -34,14 +25,11 @@ fn nowNs() i64 {
 }
 
 const MAX_PRODUCERS = 16;
-/// About 3600 records fill the 256 KB ring, so the largest counts only fit
-/// because factd drains while they push.
 const MAX_RECS = 20_000;
 const deadline_ns: i64 = 60 * std.time.ns_per_s;
 
 const Exit = enum { close, die };
 
-/// A forked producer. It never returns into the test runner.
 fn produce(sock_path: []const u8, id: u64, n: usize, exit: Exit) noreturn {
     var a = wire.clientAttachRing(sock_path, .segel) catch linux.exit_group(2);
     const until = nowNs() + deadline_ns;
@@ -51,7 +39,6 @@ fn produce(sock_path: []const u8, id: u64, n: usize, exit: Exit) noreturn {
             _ = linux.sched_yield();
         }
     }
-    // Dying hands the kernel the teardown factd must notice on its own.
     if (exit == .close) a.close();
     linux.exit_group(0);
 }
@@ -141,8 +128,6 @@ test "PBT: producers of one name attached over SCM_RIGHTS each get their own mem
         const n_prod = pick(r, usize, &.{ 1, 2, 3, 8, MAX_PRODUCERS });
         var counts: [MAX_PRODUCERS]usize = undefined;
         var pids: [MAX_PRODUCERS]sys.pid_t = undefined;
-        // Every producer forks before factd holds any ring, so none inherits
-        // another's fd and keeps it alive past its own producer's exit.
         for (0..n_prod) |i| {
             counts[i] = pick(r, usize, &.{ 0, 1, 100, 3000, MAX_RECS, MAX_RECS });
             const exit: Exit = if (r.boolean()) .close else .die;
@@ -177,8 +162,6 @@ test "PBT: producers of one name attached over SCM_RIGHTS each get their own mem
             var k: usize = 0;
             while (k < n_live) {
                 const pe = &peers[k];
-                // Gone is read before the drain, so the drain that follows
-                // sees every byte the producer wrote before it went.
                 const gone = pe.p.peerGone();
                 while (pe.p.ring.drain(4096, pe, Peer.onRec) > 0) {}
                 if (gone) {
@@ -197,7 +180,6 @@ test "PBT: producers of one name attached over SCM_RIGHTS each get their own mem
             try std.testing.expectEqual(@as(u32, 0), w.status);
         }
 
-        // Each producer's records came on a ring of its own, whole and in order.
         var seen: [MAX_PRODUCERS + 1]bool = @splat(false);
         for (done[0..n_done]) |pe| {
             try std.testing.expectEqual(@as(usize, 0), pe.mixed);
@@ -212,8 +194,6 @@ test "PBT: producers of one name attached over SCM_RIGHTS each get their own mem
         }
         for (0..n_prod) |i| try std.testing.expect(seen[i + 1] or counts[i] == 0);
 
-        // Nothing outlives the producers: the socket is the only file, and
-        // factd holds no ring fd or mapping once the listener closes.
         var names: [8][64]u8 = undefined;
         var lens: [8]usize = undefined;
         const n_files = try listDir(dir, &names, &lens);
@@ -224,7 +204,6 @@ test "PBT: producers of one name attached over SCM_RIGHTS each get their own mem
         try std.testing.expectEqual(fds_before, try countFds());
         try std.testing.expectEqual(maps_before, try countRingMaps(gpa));
     }
-    // Reach: the cases met what the test claims to cover.
     try std.testing.expect(reach_shared_name > 0);
     try std.testing.expect(reach_died > 0);
     try std.testing.expect(reach_wrapped > 0);
@@ -236,7 +215,6 @@ test "PBT: a ring handed over without its seals is refused, so neither side can 
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     for (0..16) |_| {
-        // Every subset of the three seals but the full one must be refused.
         const seals: usize = r.uintLessThan(usize, 8);
         const want_ok = seals == 7;
         const rc = linux.memfd_create("virke-facts-ring", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING);
@@ -244,7 +222,6 @@ test "PBT: a ring handed over without its seals is refused, so neither side can 
         const fd: sys.fd_t = @intCast(rc);
         var ok_ring = try ring.SpscRing.createMemfd(.segel);
         defer ok_ring.close();
-        // A copy of a good ring's bytes in a file carrying only `seals`.
         try sys.ftruncate(fd, ring.RING_TOTAL_SIZE);
         const hdr_bytes: [*]const u8 = @ptrCast(ok_ring.hdr);
         _ = linux.pwrite(fd, hdr_bytes, fmt.PAGE_SIZE, 0);

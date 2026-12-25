@@ -62,7 +62,6 @@ pub const Stats = struct {
 };
 
 pub const Freeze = enum {
-    /// Allocations go through.
     open,
     /// An allocation or growth returns error.OutOfMemory and counts as failed.
     fail,
@@ -98,7 +97,6 @@ pub const Tracking = struct {
         t.frozen = how;
     }
 
-    /// Starts a new peak at the live bytes now.
     pub fn resetPeak(t: *Tracking) void {
         t.acquire();
         defer t.release();
@@ -114,8 +112,7 @@ pub const Tracking = struct {
         t.lock.store(false, .release);
     }
 
-    /// Whether `grow` more bytes may be taken; counts a refusal.
-    fn admit(t: *Tracking, grow: usize) bool {
+    pub fn tryAdmit(t: *Tracking, grow: usize) bool {
         t.acquire();
         defer t.release();
         switch (t.frozen) {
@@ -131,6 +128,24 @@ pub const Tracking = struct {
             return false;
         };
         return true;
+    }
+
+    pub fn recordAlloc(t: *Tracking, len: usize) void {
+        t.counted(true, 0, len);
+    }
+
+    pub fn recordFree(t: *Tracking, len: usize) void {
+        t.acquire();
+        defer t.release();
+        t.stats.frees += 1;
+        std.debug.assert(t.stats.live >= len);
+        t.stats.live -= len;
+    }
+
+    pub fn recordFailure(t: *Tracking) void {
+        t.acquire();
+        defer t.release();
+        t.stats.failed += 1;
     }
 
     fn counted(t: *Tracking, new_block: bool, old_len: usize, new_len: usize) void {
@@ -153,7 +168,7 @@ pub const Tracking = struct {
 
     fn alloc(ctx: *anyopaque, len: usize, a: Alignment, ra: usize) ?[*]u8 {
         const t: *Tracking = @ptrCast(@alignCast(ctx));
-        if (!t.admit(len)) return null;
+        if (!t.tryAdmit(len)) return null;
         const p = t.parent.rawAlloc(len, a, ra) orelse return t.refused();
         t.counted(true, 0, len);
         return p;
@@ -161,7 +176,7 @@ pub const Tracking = struct {
 
     fn resize(ctx: *anyopaque, mem: []u8, a: Alignment, new_len: usize, ra: usize) bool {
         const t: *Tracking = @ptrCast(@alignCast(ctx));
-        if (new_len > mem.len and !t.admit(new_len - mem.len)) return false;
+        if (new_len > mem.len and !t.tryAdmit(new_len - mem.len)) return false;
         if (!t.parent.rawResize(mem, a, new_len, ra)) return false;
         t.counted(false, mem.len, new_len);
         return true;
@@ -169,7 +184,7 @@ pub const Tracking = struct {
 
     fn remap(ctx: *anyopaque, mem: []u8, a: Alignment, new_len: usize, ra: usize) ?[*]u8 {
         const t: *Tracking = @ptrCast(@alignCast(ctx));
-        if (new_len > mem.len and !t.admit(new_len - mem.len)) return null;
+        if (new_len > mem.len and !t.tryAdmit(new_len - mem.len)) return null;
         const p = t.parent.rawRemap(mem, a, new_len, ra) orelse return null;
         t.counted(p != mem.ptr, mem.len, new_len);
         return p;
@@ -178,17 +193,11 @@ pub const Tracking = struct {
     fn free(ctx: *anyopaque, mem: []u8, a: Alignment, ra: usize) void {
         const t: *Tracking = @ptrCast(@alignCast(ctx));
         t.parent.rawFree(mem, a, ra);
-        t.acquire();
-        defer t.release();
-        t.stats.frees += 1;
-        std.debug.assert(t.stats.live >= mem.len);
-        t.stats.live -= mem.len;
+        t.recordFree(mem.len);
     }
 
     fn refused(t: *Tracking) ?[*]u8 {
-        t.acquire();
-        defer t.release();
-        t.stats.failed += 1;
+        t.recordFailure();
         return null;
     }
 };

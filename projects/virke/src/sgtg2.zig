@@ -8,8 +8,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
 
-/// Store-store barrier for seqlock writers: prevents payload writes from
-/// hoisting above the odd `slot_seq` store on weakly ordered CPUs (AArch64/M1).
 inline fn smpWriteBarrier() void {
     switch (builtin.cpu.arch) {
         .aarch64, .aarch64_be => asm volatile ("dmb ishst" ::: .{ .memory = true }),
@@ -17,9 +15,6 @@ inline fn smpWriteBarrier() void {
     }
 }
 
-/// Load-load barrier for seqlock readers: prevents prior non-atomic reads of
-/// slot metadata/payload from sinking below the closing `slot_seq` load on
-/// weakly ordered CPUs (AArch64/M1).
 inline fn smpReadBarrier() void {
     switch (builtin.cpu.arch) {
         .aarch64, .aarch64_be => asm volatile ("dmb ishld" ::: .{ .memory = true }),
@@ -27,41 +22,34 @@ inline fn smpReadBarrier() void {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Constants & TigerStyle static bounds
-// ---------------------------------------------------------------------------
-
-pub const MAGIC: u32 = 0x32544753; // "SGT2" little-endian
+pub const MAGIC: u32 = 0x32544753;
 pub const VERSION: u32 = 2;
 pub const SLOTS: usize = 3;
-pub const MAX_CELLS: usize = 32768; // up to 256x128 or 320x102 cells
-pub const MAX_ROWS: usize = 512; // 512 bits = [8]u64 row-dirty bitset
-pub const MAX_SPANS: usize = 4096; // proportional/styled text spans per frame
-pub const MAX_UTF8_BYTES: usize = 131072; // 128 KiB UTF-8 arena for prose/table text
-pub const MAX_IMAGES: usize = 64; // direct GPU image placements per frame
-pub const MAX_RECTS: usize = 128; // SDF panels, borders, dividers, table headers
-pub const MAX_TABLES: usize = 16; // interactive structured tables per frame
+pub const MAX_CELLS: usize = 32768;
+pub const MAX_ROWS: usize = 512;
+pub const MAX_SPANS: usize = 4096;
+pub const MAX_UTF8_BYTES: usize = 131072;
+pub const MAX_IMAGES: usize = 64;
+pub const MAX_RECTS: usize = 128;
+pub const MAX_TABLES: usize = 16;
 pub const MAX_TABLE_COLS: usize = 32;
 pub const MAX_DAMAGE_RECTS: usize = 8;
 pub const MAX_SURFACES: usize = 64;
 pub const MAX_GLOBAL_IMAGES: usize = 256;
-pub const MAX_MSG_PAYLOAD: usize = 4 * 1024 * 1024; // 4 MiB TigerStyle bound
+pub const MAX_MSG_PAYLOAD: usize = 4 * 1024 * 1024;
 pub const MAX_CTRL_FDS: usize = 4;
 
-// Capability bits in Sgtg2SlabHeader.caps
 pub const CAP_GRID: u32 = 1 << 0;
 pub const CAP_PROSE_SPANS: u32 = 1 << 1;
 pub const CAP_GPU_IMAGES: u32 = 1 << 2;
 pub const CAP_TABLES: u32 = 1 << 3;
 
-// FrameMeta.flags
 pub const FLAG_READY: u32 = 1 << 0;
 pub const FLAG_FOCUSED: u32 = 1 << 1;
 pub const FLAG_OPAQUE: u32 = 1 << 2;
 pub const FLAG_CURSOR_VIS: u32 = 1 << 3;
 pub const FLAG_FULL_DAMAGE: u32 = 1 << 4;
 
-// TermCell.attrs (100% compatible with SGTG v1)
 pub const ATTR_BOLD: u32 = 1 << 0;
 pub const ATTR_ITALIC: u32 = 1 << 1;
 pub const ATTR_WIDE: u32 = 1 << 2;
@@ -72,39 +60,29 @@ pub const ATTR_OVERLINE: u32 = 1 << 6;
 pub const ATTR_UNDERLINE_SHIFT: u5 = 8;
 pub const ATTR_UNDERLINE_MASK: u32 = 0x7 << 8;
 
-// Cursor styles
 pub const CURSOR_BLOCK: u8 = 0;
 pub const CURSOR_BAR: u8 = 1;
 pub const CURSOR_UNDERLINE: u8 = 2;
 pub const CURSOR_BLOCK_HOLLOW: u8 = 3;
 
-// TextSpan.decor bits
 pub const DECOR_UNDERLINE: u8 = 1 << 0;
 pub const DECOR_CURLY: u8 = 1 << 1;
 pub const DECOR_STRIKE: u8 = 1 << 2;
 pub const DECOR_OVERLINE: u8 = 1 << 3;
 
-// TextSpan.flags bits
 pub const SPAN_APPLY_SCROLL: u8 = 1 << 0;
 pub const SPAN_HARFBUZZ_SHAPE: u8 = 1 << 1;
 pub const SPAN_ELLIPSIS_CLIP: u8 = 1 << 2;
 
-// ImagePlacement.flags bits
 pub const IMG_APPLY_SCROLL: u8 = 1 << 0;
 pub const IMG_ROUNDED_CLIP: u8 = 1 << 1;
 pub const IMG_NEAREST: u8 = 1 << 2;
 
-// TableDesc.flags bits
 pub const TABLE_STICKY_HEADER: u8 = 1 << 0;
 pub const TABLE_ZEBRA: u8 = 1 << 1;
 pub const TABLE_BORDERED: u8 = 1 << 2;
 
-// LayerRect.flags bits
 pub const RECT_APPLY_SCROLL: u8 = 1 << 0;
-
-// ---------------------------------------------------------------------------
-// Core SHM ABI structs
-// ---------------------------------------------------------------------------
 
 pub const FontFaceId = enum(u8) {
     mono_regular = 0,
@@ -126,16 +104,14 @@ pub const TermCell = extern struct {
 };
 
 pub const Sgtg2SlabHeader = extern struct {
-    // --- Cache line 0 (0..127): atomics ---
     magic: u32 = MAGIC,
     version: u32 = VERSION,
     caps: u32 = CAP_GRID | CAP_PROSE_SPANS | CAP_GPU_IMAGES | CAP_TABLES,
-    published_slot: u32 = 0, // atomic u32 in {0, 1, 2}
-    pub_gen: u64 = 0, // monotonic global frame counter (atomic u64)
-    slot_seq: [SLOTS]u64 = .{ 0, 0, 0 }, // seqlock per slot: odd = writing, even = stable
+    published_slot: u32 = 0,
+    pub_gen: u64 = 0,
+    slot_seq: [SLOTS]u64 = .{ 0, 0, 0 },
     _pad_cl0: [80]u8 = @splat(0),
 
-    // --- Cache line 1 (128..255): immutable geometry & layout ---
     surface_id: u64 = 0,
     slot_stride: u32 = @sizeOf(FrameSlot),
     phys_w: u32 = 0,
@@ -196,8 +172,6 @@ pub const FrameMeta = extern struct {
     row_dirty: [8]u64 = @splat(0),
     damage_rect_count: u32 = 0,
     damage_rects: [MAX_DAMAGE_RECTS][4]i16 = @splat(.{ 0, 0, 0, 0 }),
-    // Per-frame seqlock-protected geometry & font metrics (replaces unsynchronized
-    // in-place mutations to Sgtg2SlabHeader on resize / output scale / font zoom).
     phys_w: u32 = 0,
     phys_h: u32 = 0,
     scale_num: u16 = 0,
@@ -268,7 +242,7 @@ pub const TextSpan = extern struct {
     y_px: f32 = 0,
     clip_x: i16 = 0,
     clip_y: i16 = 0,
-    clip_w: u16 = 0, // 0 = unclipped (full surface)
+    clip_w: u16 = 0,
     clip_h: u16 = 0,
     utf8_off: u32 = 0,
     utf8_len: u16 = 0,
@@ -284,7 +258,7 @@ pub const TextSpan = extern struct {
 
 pub const ImagePlacement = extern struct {
     image_id: u32 = 0,
-    layer: u8 = 1, // 0=below_bg, 1=below_text, 2=above_text
+    layer: u8 = 1,
     flags: u8 = IMG_APPLY_SCROLL,
     _pad0: u16 = 0,
     z_index: i32 = 0,
@@ -319,7 +293,7 @@ pub const LayerRect = extern struct {
 pub const TableHit = struct {
     in_header: bool,
     col: u16,
-    row: u32, // logical row index (scroll_row + vis_row) if !in_header
+    row: u32,
 };
 
 pub const TableDesc = extern struct {
@@ -370,8 +344,6 @@ pub const TableDesc = extern struct {
     }
 };
 
-// FrameSlot raw size before 128-byte alignment padding:
-// 256 + 524288 + 163840 + 131072 + 3584 + 5120 + 3072 = 831232 (already divisible by 128: 831232 / 128 = 6494)
 pub const FrameSlot = extern struct {
     meta: FrameMeta = .{},
     cells: [MAX_CELLS]TermCell = @splat(TermCell{}),
@@ -387,21 +359,7 @@ pub const Sgtg2Slab = extern struct {
     slots: [SLOTS]FrameSlot = .{ FrameSlot{}, FrameSlot{}, FrameSlot{} },
 };
 
-// ---------------------------------------------------------------------------
-// MPSC Input Ring (optional 64 KiB sealed memfd for native SGTG v2 clients)
-//
-// Several producers (segel for keyboard/pointer, kaj for scroll/ctl) push;
-// one consumer pops. A producer claims a slot by advancing `reserve`, a
-// 64-bit ticket that never wraps (so a compare-and-swap cannot succeed on a
-// stale value), writes the slot, then waits for every earlier ticket to
-// commit and publishes its own by storing `tail`. `head`, `tail` and the
-// slots keep their SPSC layout, so pop() is unchanged: every slot below
-// `tail` is fully written. A producer that dies between reserving and
-// committing stalls later producers; the ring is per-session shared memory,
-// so this is the same failure as losing that producer's socket.
-// ---------------------------------------------------------------------------
-
-pub const INPUT_MAGIC: u32 = 0x32494753; // "SGI2"
+pub const INPUT_MAGIC: u32 = 0x32494753;
 pub const INPUT_RING_CAP: usize = 1022;
 
 pub const InputKind = enum(u8) {
@@ -419,8 +377,8 @@ pub const InputKind = enum(u8) {
 
 pub const InputEvent = extern struct {
     kind: u8 = 0,
-    mods: u8 = 0, // bit0=shift, bit1=ctrl, bit2=alt, bit3=super
-    state: u8 = 0, // 0=release/unfocus, 1=press/focus, 2=repeat
+    mods: u8 = 0,
+    state: u8 = 0,
     utf8_len: u8 = 0,
     keysym: u32 = 0,
     keycode: u32 = 0,
@@ -440,31 +398,21 @@ pub const InputEvent = extern struct {
 pub const InputRing = extern struct {
     magic: u32 = INPUT_MAGIC,
     version: u32 = VERSION,
-    head: u32 = 0, // atomic consumer index (slot)
-    tail: u32 = 0, // atomic committed index (slot)
+    head: u32 = 0,
+    tail: u32 = 0,
     capacity: u32 = INPUT_RING_CAP,
     _pad0: u32 = 0,
-    reserve: u64 = 0, // atomic producer ticket; slot = reserve % capacity
+    reserve: u64 = 0,
     _pad: [96]u8 = @splat(0),
     events: [INPUT_RING_CAP]InputEvent = @splat(InputEvent{}),
 
     /// Push from any number of threads or processes. Returns false when
     /// the ring is full (the event is not queued).
     pub fn push(self: *InputRing, ev: InputEvent) bool {
-        // Tickets are acquired and the CAS is acq_rel so each producer
-        // reads a head at least as new as the one the previous ticket's
-        // owner checked. With a monotonic ticket a head more than a lap
-        // stale could pass the modular full check and overwrite unread
-        // slots (the MPSC test catches this in ReleaseSafe).
         var ticket = @atomicLoad(u64, &self.reserve, .acquire);
         const slot: u32, const next: u32 = while (true) {
             const s: u32 = @intCast(ticket % INPUT_RING_CAP);
             const n: u32 = @intCast((@as(usize, s) + 1) % INPUT_RING_CAP);
-            // The ticket CAS rules out a lap of reserve between here and
-            // the claim; head only moves toward tail, so a newer head only
-            // frees space. A
-            // stale ticket can look full against a newer head, so report
-            // full only when the ticket was current when head was read.
             if (n == @atomicLoad(u32, &self.head, .acquire)) {
                 const cur = @atomicLoad(u64, &self.reserve, .acquire);
                 if (cur == ticket) return false;
@@ -475,8 +423,6 @@ pub const InputRing = extern struct {
                 break .{ s, n };
         };
         self.events[slot] = ev;
-        // Commit in ticket order. Acquire chains earlier producers' slot
-        // writes into our release, so the consumer sees all of them.
         var spins: u32 = 0;
         while (@atomicLoad(u32, &self.tail, .acquire) != slot) {
             spins +%= 1;
@@ -497,11 +443,7 @@ pub const InputRing = extern struct {
     }
 };
 
-// ---------------------------------------------------------------------------
-// Local Control & Binary Wire Framing (Kaj <-> Segel, Native <-> Kaj)
-// ---------------------------------------------------------------------------
-
-pub const MSG_MAGIC: u16 = 0x4B4A; // "KJ"
+pub const MSG_MAGIC: u16 = 0x4B4A;
 
 pub const MsgHeader = extern struct {
     magic: u16 = MSG_MAGIC,
@@ -511,20 +453,16 @@ pub const MsgHeader = extern struct {
 };
 
 pub const KajOp = enum(u16) {
-    // Segel <-> Kaj SGTG v2 handoff (with SCM_RIGHTS fds)
     attach_surface = 0x0101,
     detach_surface = 0x0102,
     attach_image = 0x0103,
     drop_image = 0x0104,
-    // Native app (tern/skal) <-> Kaj
     native_bind = 0x0201,
     native_resume = 0x0202,
     native_value_put = 0x0203,
-    // Phone PWA <-> varv.web <-> Kaj
     phone_sub = 0x0301,
     phone_delta = 0x0302,
     phone_input = 0x0303,
-    // Multiplexer control (replacing rex -C brygga do)
     cmd_exec = 0x0401,
     hints_query = 0x0402,
     cmd_reply = 0x0403,
@@ -542,10 +480,10 @@ pub const ImageFdKind = enum(u8) {
 };
 
 pub const AttachSurfacePayload = extern struct {
-    surface_id: u64 = 0, // pane_id or standalone surface id
-    wl_surface_id: u32 = 0, // optional Wayland object id (0 if matched by app_id/tag)
-    flags: u32 = 0, // bit0 = has_input_fd
-    tag: [32]u8 = @splat(0), // e.g. "kaj-pane-1" or "sgtg2-tern-1234"
+    surface_id: u64 = 0,
+    wl_surface_id: u32 = 0,
+    flags: u32 = 0,
+    tag: [32]u8 = @splat(0),
 };
 
 pub const DetachSurfacePayload = extern struct {
@@ -568,10 +506,6 @@ pub const DropImagePayload = extern struct {
     image_id: u32 = 0,
     _pad: u32 = 0,
 };
-
-// ---------------------------------------------------------------------------
-// Phone Binary Cell-Grid Delta Wire Format (Section 5.2)
-// ---------------------------------------------------------------------------
 
 pub const PHONE_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const PHONE_FLAG_CURSOR_VIS: u8 = 1 << 1;
@@ -644,7 +578,6 @@ pub fn encodePhoneRow(out: []u8, row_idx: u16, cells: []const TermCell) error{No
         const bg = c0.bg_rgba;
         const attrs: u16 = @truncate(c0.attrs);
 
-        // Reserve run header: 12 bytes
         if (pos + 12 > out.len) return error.NoSpaceLeft;
         const run_hdr_pos = pos;
         pos += 12;
@@ -733,10 +666,6 @@ pub fn readPhoneInputSeq(in: []const u8) error{Truncated}!PhoneInputSeq {
     };
 }
 
-// ---------------------------------------------------------------------------
-// Triple-Buffer Writer & Optimistic Seqlock Reader
-// ---------------------------------------------------------------------------
-
 pub const SlabWriter = struct {
     slab: *Sgtg2Slab,
     next_slot: u32 = 0,
@@ -774,7 +703,6 @@ pub const SlabWriter = struct {
         const seq = @atomicLoad(u64, &self.slab.hdr.slot_seq[w], .monotonic);
         const odd_seq = (seq & ~@as(u64, 1)) + 1;
         @atomicStore(u64, &self.slab.hdr.slot_seq[w], odd_seq, .release);
-        // Order odd `slot_seq` visibly before any subsequent payload stores on AArch64.
         smpWriteBarrier();
         self.writing_slot = w;
         const slot = &self.slab.slots[w];
@@ -813,7 +741,6 @@ pub fn beginRead(slab: *const Sgtg2Slab) ?ReadResult {
     if (slab.hdr.slot_stride != @sizeOf(FrameSlot)) return null;
 
     const pub_slot: u32 = @intCast(@as(usize, @atomicLoad(u32, &slab.hdr.published_slot, .acquire)) % SLOTS);
-    // Try published slot first; if mid-write (odd seq), try previous slot once.
     const prev_slot: u32 = @intCast((@as(usize, pub_slot) + SLOTS - 1) % SLOTS);
     const candidates = [2]u32{ pub_slot, prev_slot };
     for (candidates) |idx| {
@@ -821,7 +748,6 @@ pub fn beginRead(slab: *const Sgtg2Slab) ?ReadResult {
         if ((seq0 & 1) != 0 or seq0 == 0) continue;
         const slot = &slab.slots[idx];
         const meta = slot.meta;
-        // Order `slot.meta` reads before the closing `slot_seq` load on AArch64.
         smpReadBarrier();
         const seq1 = @atomicLoad(u64, &slab.hdr.slot_seq[idx], .acquire);
         if (seq1 != seq0) continue;
@@ -838,7 +764,6 @@ pub fn beginRead(slab: *const Sgtg2Slab) ?ReadResult {
 
 pub fn validateSeq(slab: *const Sgtg2Slab, slot_idx: u32, seq0: u64) bool {
     if (slot_idx >= SLOTS) return false;
-    // Order all prior payload reads before the closing `slot_seq` load on AArch64.
     smpReadBarrier();
     const seq1 = @atomicLoad(u64, &slab.hdr.slot_seq[slot_idx], .acquire);
     return seq1 == seq0 and (seq1 & 1) == 0;
@@ -865,10 +790,6 @@ pub fn spanText(slot: *const FrameSlot, meta: *const FrameMeta, span: *const Tex
     if (end > meta.utf8_len or end > MAX_UTF8_BYTES) return null;
     return slot.utf8_arena[span.utf8_off..@intCast(end)];
 }
-
-// ---------------------------------------------------------------------------
-// Linux Sealed memfd, eventfd, and SCM_RIGHTS Capability Helpers
-// ---------------------------------------------------------------------------
 
 pub const F_ADD_SEALS: u32 = 1033;
 pub const F_GET_SEALS: u32 = 1034;
@@ -994,8 +915,6 @@ pub fn verifyPeerUid(sock_fd: i32) SyscallError!void {
     if (cred.uid != linux.getuid()) return error.UidMismatch;
 }
 
-// SCM_RIGHTS framing over AF_UNIX SOCK_STREAM / SOCK_SEQPACKET
-
 const SCM_RIGHTS: i32 = 1;
 const CmsgHdr = extern struct {
     len: usize,
@@ -1053,7 +972,6 @@ pub fn sendMsgWithFds(sock_fd: i32, hdr: MsgHeader, payload: []const u8, fds: []
         return error.SendMsgFailed;
     }
     if (rc < total) {
-        // Send remaining bytes without ancillary data
         var sent: usize = rc;
         while (sent < total) {
             const rem_slice = if (sent < @sizeOf(MsgHeader))
@@ -1235,10 +1153,6 @@ pub fn recvMsgWithFdsAlloc(
         .fd_count = fd_count,
     };
 }
-
-// ---------------------------------------------------------------------------
-// Compile-time ABI assertions
-// ---------------------------------------------------------------------------
 
 comptime {
     if (@sizeOf(TermCell) != 16) @compileError("TermCell != 16");

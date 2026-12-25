@@ -2,7 +2,6 @@
 //! Enforced both at producer emit time and in factd ingest validation.
 const std = @import("std");
 
-/// Attributes that are strictly forbidden from ever entering the append-only fact store.
 const forbidden_attrs = [_]struct { ns: []const u8, name: []const u8 }{
     .{ .ns = "roder", .name = "raw-key" },
     .{ .ns = "roder", .name = "keystroke" },
@@ -17,7 +16,6 @@ const forbidden_attrs = [_]struct { ns: []const u8, name: []const u8 }{
     .{ .ns = "eko", .name = "transcript" },
 };
 
-/// Case-insensitive secret markers rejected in attribute names or environment keys.
 const secret_substrings = [_][]const u8{
     "token",
     "secret",
@@ -34,7 +32,6 @@ const secret_substrings = [_][]const u8{
     "osc7577",
 };
 
-/// Explicit environment allowlist for skal checkpoints.
 const allowed_env_keys = [_][]const u8{
     "PWD",
     "GUIX_ENVIRONMENT",

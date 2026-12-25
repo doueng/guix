@@ -23,8 +23,8 @@ pub const SimFsStats = sim_fs.Stats;
 /// Wall clock tracks monotonic + fixed epoch offset, with optional NTP step/slew faults.
 pub const SimClock = struct {
     now_ns: u64 = 0,
-    wall_epoch_ns: i128 = 1_765_843_200_000_000_000, // 2025-12-16T00:00:00Z
-    wall_skew_ns: i64 = 0, // injected backward/forward clock jump to test timer safety
+    wall_epoch_ns: i128 = 1_765_843_200_000_000_000,
+    wall_skew_ns: i64 = 0,
 
     pub fn monotonicNs(self: *const SimClock) u64 {
         return self.now_ns;
@@ -136,23 +136,20 @@ pub const RngTree = struct {
 /// half draw a combined chaos profile.
 pub const FaultProfile = struct {
     name: [24]u8 = @splat(0),
-    // I/O & transport
     ipc_delay_us_mean: u32 = 200,
-    ipc_spike_ppm: u32 = 5_000, // 0.5% chance of 50ms-2000ms tail stall
-    partial_write_ppm: u32 = 40_000, // 4% short write (1..len-1 bytes)
-    would_block_ppm: u32 = 30_000, // EAGAIN on non-blocking sockets
-    broken_pipe_ppm: u32 = 2_000, // EPIPE / ECONNRESET mid-stream
-    // Storage & crash
-    sqlite_enospc_ppm: u32 = 1_000, // SQLITE_FULL on WAL write
-    sqlite_busy_ppm: u32 = 15_000, // transient lock contention
-    crash_before_fsync_ppm: u32 = 1_500, // SIGKILL discarding unsynced WAL frames
-    actor_sigkill_ppm: u32 = 2_000, // kill controller / host / worker process
-    oom_budget_bytes: ?u64 = null, // passed to virke.alloc.Tracking.budget
-    // Clock & external APIs
-    wall_clock_jump_ppm: u32 = 500, // +/- 60s NTP step (tests monotonic vs wall)
-    llm_429_529_ppm: u32 = 25_000, // transient overload/rate-limit
-    llm_5h_limit_ppm: u32 = 4_000, // Claude 5-hour/Opus window exhaustion
-    jj_conflict_ppm: u32 = 80_000, // concurrent edit on shared file at land
+    ipc_spike_ppm: u32 = 5_000,
+    partial_write_ppm: u32 = 40_000,
+    would_block_ppm: u32 = 30_000,
+    broken_pipe_ppm: u32 = 2_000,
+    sqlite_enospc_ppm: u32 = 1_000,
+    sqlite_busy_ppm: u32 = 15_000,
+    crash_before_fsync_ppm: u32 = 1_500,
+    actor_sigkill_ppm: u32 = 2_000,
+    oom_budget_bytes: ?u64 = null,
+    wall_clock_jump_ppm: u32 = 500,
+    llm_429_529_ppm: u32 = 25_000,
+    llm_5h_limit_ppm: u32 = 4_000,
+    jj_conflict_ppm: u32 = 80_000,
 
     pub fn clean() FaultProfile {
         var p: FaultProfile = .{
@@ -207,7 +204,6 @@ pub const FaultProfile = struct {
     pub fn swarmDraw(rng: *RngTree) FaultProfile {
         var p = FaultProfile.clean();
         if (rng.range(0, 2) == 0) {
-            // Sparse high-intensity profile
             switch (rng.range(0, 4)) {
                 0 => {
                     p.setName("sparse-io");
@@ -236,7 +232,6 @@ pub const FaultProfile = struct {
                 },
             }
         } else {
-            // Combined randomized chaos profile
             p.setName("swarm-chaos");
             p.ipc_delay_us_mean = @intCast(rng.range(50, 2_000));
             p.ipc_spike_ppm = @intCast(rng.range(0, 40_000));
@@ -341,7 +336,6 @@ pub const FaultMask = struct {
     }
 };
 
-/// Generic binary min-heap keyed deterministically without stdlib API churn.
 fn MinHeap(comptime T: type, comptime lessThanFn: fn (a: T, b: T) bool) type {
     return struct {
         const Self = @This();
@@ -528,7 +522,7 @@ pub const SimTransport = struct {
         seq: u64,
         dst_fd: sys.fd_t,
         len: u32,
-        offset: u32, // offset into payload slab
+        offset: u32,
         kind: DeliveryKind,
 
         fn lessThan(a: Delivery, b: Delivery) bool {
@@ -672,7 +666,6 @@ pub const SimTransport = struct {
 
     pub fn bindPath(self: *SimTransport, fd: sys.fd_t, path: []const u8) sys.Error!void {
         if (path.len == 0 or path.len > max_path_len) return error.NameTooLong;
-        // Check address collision among active bound/listening sockets.
         for (self.endpoints.items) |*other| {
             if ((other.state == .bound or other.state == .listening) and
                 std.mem.eql(u8, other.pathSlice(), path))
@@ -714,7 +707,6 @@ pub const SimTransport = struct {
         if (client_check.state == .closed or client_check.state == .connected) return error.InvalidArgument;
 
         const server_fd = (try self.allocEndpoint(listener_actor, listener_domain, listener_stype, false)).fd;
-        // Re-fetch pointers after potential ArrayList growth.
         const client = self.endpointPtr(fd).?;
         const server = self.endpointPtr(server_fd).?;
         const listener = self.endpointPtr(lfd).?;
@@ -752,25 +744,21 @@ pub const SimTransport = struct {
         const peer = self.endpointPtr(peer_fd) orelse return error.BrokenPipe;
         if (peer.state == .closed or peer.recv_shutdown) return error.BrokenPipe;
 
-        // Fault injection: transient WouldBlock on nonblocking endpoints.
         if (ep.nonblocking and self.rollFault(self.profile.would_block_ppm)) {
             return error.WouldBlock;
         }
-        // Fault injection: mid-stream BrokenPipe / peer reset.
         if (self.rollFault(self.profile.broken_pipe_ppm)) {
             ep.send_shutdown = true;
             try self.enqueueDelivery(peer_fd, &.{}, .reset);
             return error.BrokenPipe;
         }
 
-        // Backpressure against peer receive buffer cap.
         const used = peer.recv_buf.items.len + peer.inflight_bytes;
         if (used >= peer.max_recv_buf) {
             return error.WouldBlock;
         }
         var to_send = @min(bytes.len, peer.max_recv_buf - used);
 
-        // Fault injection: partial write (1..to_send-1 bytes).
         if (to_send > 1 and self.rollFault(self.profile.partial_write_ppm)) {
             to_send = @intCast(self.rng.range(1, to_send));
             std.debug.assert(to_send >= 1 and to_send < bytes.len);
@@ -915,7 +903,6 @@ pub const SimTransport = struct {
         const delay_us = self.rng.sampleDelayUs(self.profile.ipc_delay_us_mean, self.profile.ipc_spike_ppm);
         var due_ns = self.clock.now_ns + delay_us * std.time.ns_per_us;
         if (self.endpointPtr(dst_fd)) |dst| {
-            // Preserve strict FIFO ordering on stream sockets/pipes.
             if (due_ns < dst.last_delivery_ns) due_ns = dst.last_delivery_ns;
             dst.last_delivery_ns = due_ns;
         }
@@ -948,8 +935,6 @@ pub const SimTransport = struct {
     }
 };
 
-// Binary .vsim format (little-endian, zero-copy mmap-able)
-
 pub const trace_flag_shrunk: u16 = 1 << 0;
 pub const trace_flag_determinism_verified: u16 = 1 << 1;
 
@@ -961,10 +946,10 @@ pub const event_flag_invariant_fail: u8 = 1 << 2;
 pub const TraceHeader = extern struct {
     magic: [4]u8 = "VSIM".*,
     version: u16 = 1,
-    flags: u16 = 0, // bit 0: shrunk, bit 1: determinism_verified
+    flags: u16 = 0,
     root_seed: u64 = 0,
-    git_rev_prefix: [8]u8 = @splat(0), // first 8 raw bytes of checkouts.lock super-rev
-    final_state_hash: u64 = 0, // rolling xxHash64 across all ticks
+    git_rev_prefix: [8]u8 = @splat(0),
+    final_state_hash: u64 = 0,
 
     comptime {
         std.debug.assert(@sizeOf(TraceHeader) == 32);
@@ -973,13 +958,13 @@ pub const TraceHeader = extern struct {
 
 /// Event record: 16 bytes fixed
 pub const TraceEvent = extern struct {
-    delta_us: u32, // microseconds since previous event (caps at ~71m; 0xFFFFFFFF = ext)
-    seq: u32, // monotonic event index
-    actor_id: u16, // 0=kernel, 1=roder, 2=segel, 3=varv, 4=host, 5=sqlite, 6=llm, ...
-    kind: u8, // key_in, wl_commit, ipc_send, fault_eagain, sigkill, fsync_drop, ...
-    flags: u8, // bit 0: fault_injected, bit 1: reach_hit, bit 2: invariant_fail
-    arg0: u16, // fd / keycode / worker_id / http_status
-    arg1: u16, // byte_len / payload_idx / errno
+    delta_us: u32,
+    seq: u32,
+    actor_id: u16,
+    kind: u8,
+    flags: u8,
+    arg0: u16,
+    arg1: u16,
 
     comptime {
         std.debug.assert(@sizeOf(TraceEvent) == 16);
@@ -988,7 +973,7 @@ pub const TraceEvent = extern struct {
 
 /// Fixed-capacity ring buffer of 16-byte TraceEvent records, flushed only on failure.
 pub const TraceRing = struct {
-    pub const default_capacity: usize = 65_536; // 1 MB ring
+    pub const default_capacity: usize = 65_536;
 
     buf: []TraceEvent,
     head: usize = 0,
@@ -1204,7 +1189,6 @@ pub const SimAllocator = struct {
     }
 
     pub fn deinit(self: *SimAllocator) void {
-        // Every padded allocation must have been freed before deinit.
         std.debug.assert(self.padded.count() == 0);
         self.padded.deinit(self.backing);
     }
@@ -1239,27 +1223,12 @@ pub const SimAllocator = struct {
             if (self.poison and len > 0) @memset(p[0..len], alloc_poison_byte);
             return p;
         }
-        // Check user-visible budget/freeze via tracking on a 0-overhead gate:
-        // allocate user len through tracking? No: check budget/freeze identically
-        // without double-allocating by reserving in tracking stats via a small check.
-        const snap = self.tracking.snapshot();
-        switch (self.tracking.frozen) {
-            .open => {},
-            .fail => {
-                self.tracking.stats.failed += 1;
-                return null;
-            },
-            .panic => std.debug.panic("allocation of {d} bytes after freeze", .{len}),
-        }
-        if (self.tracking.budget) |b| if (snap.live + len > b) {
-            self.tracking.stats.failed += 1;
-            return null;
-        };
+        if (!self.tracking.tryAdmit(len)) return null;
 
         const pad = self.alignedPad(alignment);
         const total = pad + len;
         const base = self.backing.rawAlloc(total, alignment, ra) orelse {
-            self.tracking.stats.failed += 1;
+            self.tracking.recordFailure();
             return null;
         };
         const user_ptr = base + pad;
@@ -1270,14 +1239,10 @@ pub const SimAllocator = struct {
             .alignment = alignment,
         }) catch {
             self.backing.rawFree(base[0..total], alignment, ra);
-            self.tracking.stats.failed += 1;
+            self.tracking.recordFailure();
             return null;
         };
-        self.tracking.stats.allocs += 1;
-        self.tracking.stats.bytes += len;
-        self.tracking.stats.live += len;
-        self.tracking.stats.peak = @max(self.tracking.stats.peak, self.tracking.stats.live);
-        self.tracking.stats.histogram[alloc.bucket(len)] += 1;
+        self.tracking.recordAlloc(len);
         if (self.poison) {
             @memset(base[0..total], alloc_poison_byte);
         }
@@ -1287,7 +1252,6 @@ pub const SimAllocator = struct {
     fn simResize(ctx: *anyopaque, mem: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) bool {
         const self: *SimAllocator = @ptrCast(@alignCast(ctx));
         if (self.pad_allocs) {
-            // Returning false forces callers to remap/move, maximizing address perturbation.
             return false;
         }
         const old_len = mem.len;
@@ -1327,9 +1291,7 @@ pub const SimAllocator = struct {
         std.debug.assert(b.total_len == b.pad + mem.len);
         if (self.poison and b.total_len > 0) @memset(b.base[0..b.total_len], free_poison_byte);
         self.backing.rawFree(b.base[0..b.total_len], b.alignment, ra);
-        self.tracking.stats.frees += 1;
-        std.debug.assert(self.tracking.stats.live >= mem.len);
-        self.tracking.stats.live -= mem.len;
+        self.tracking.recordFree(mem.len);
     }
 };
 
@@ -1536,8 +1498,6 @@ pub const SimKernel = struct {
         return fromCtx(ctx).transport.recv(fd, out);
     }
 
-    /// Simulated fds only (a mixed set goes to the real poll); never waits,
-    /// since virtual time moves only when the harness steps it.
     fn hookPoll(ctx: *anyopaque, fds: []std.posix.pollfd, timeout_ms: i32) ?(sys.Error!usize) {
         _ = timeout_ms;
         for (fds) |f| if (!SimTransport.isSimFd(f.fd)) return null;
@@ -1603,8 +1563,6 @@ pub const SimKernel = struct {
     }
 };
 
-// Double-run determinism verification & divergence bisection
-
 pub const RunOptions = struct {
     pad_allocs: bool = false,
     fault_mask: ?*const FaultMask = null,
@@ -1634,7 +1592,6 @@ pub const DeterminismReport = struct {
 pub fn bisectFirstDivergentTick(a: []const Checkpoint, b: []const Checkpoint) u64 {
     const shared = @min(a.len, b.len);
     if (shared == 0) return 0;
-    // Binary search for the earliest index where seq or hash differs.
     var lo: usize = 0;
     var hi: usize = shared;
     while (lo < hi) {
@@ -1711,11 +1668,9 @@ pub fn ddminShrink(
         var drops: usize = 0;
         var zoomed = false;
 
-        // Fast binary zoom-in when splitting into 2 halves.
         if (chunk_size * 2 >= active.items.len) {
             const cur_len = active.items.len;
             const mid = cur_len / 2;
-            // Try first half.
             @memset(mask.bits, 0);
             for (active.items[0..mid]) |idx| mask.set(idx, true);
             attempts += 1;
@@ -1724,7 +1679,6 @@ pub fn ddminShrink(
                 chunk_size = active.items.len / 2;
                 zoomed = true;
             } else if (attempts < max_attempts) {
-                // Try second half.
                 @memset(mask.bits, 0);
                 for (active.items[mid..cur_len]) |idx| mask.set(idx, true);
                 attempts += 1;
@@ -1741,7 +1695,6 @@ pub fn ddminShrink(
             continue;
         }
 
-        // Batch complement sweep: test dropping each chunk of size `chunk_size`.
         var start: usize = 0;
         while (start < active.items.len and active.items.len >= 2 and attempts < max_attempts) {
             const len_now = active.items.len;
@@ -1767,7 +1720,6 @@ pub fn ddminShrink(
         }
     }
 
-    // Reconstruct final minimal mask from `active`.
     @memset(mask.bits, 0);
     for (active.items) |idx| mask.set(idx, true);
     return mask;

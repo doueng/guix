@@ -1,8 +1,3 @@
-;; virke for Guix: guix build -f guix.scm builds and tests this checkout in
-;; ReleaseSafe and installs its source under src/zig/virke, where
-;; zig-build-system finds a Zig dependency: a package that lists virke in its
-;; native-inputs gets it through GUIX_ZIG_PACKAGE_PATH, and the
-;; unpack-dependencies phase points its build.zig.zon at the store copy.
 (use-modules (guix packages)
              (guix gexp)
              (guix build-system zig)
@@ -10,7 +5,6 @@
 
 (define %source-dir (dirname (current-filename)))
 
-;; Zig 0.17.1, which Guix does not package yet (zig.scm).
 (define zig-0.17 (primitive-load (string-append %source-dir "/zig.scm")))
 
 (define (source-file? file stat)
@@ -26,8 +20,6 @@
     #:zig zig-0.17
     #:zig-release-type "safe"
     #:zig-test-flags #~(list "--release=safe")
-    ;; A library: the build installs nothing, the check runs its tests,
-    ;; and the source is the output.
     #:install-source? #t
     #:phases
     #~(modify-phases %standard-phases

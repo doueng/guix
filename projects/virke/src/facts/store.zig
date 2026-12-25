@@ -48,9 +48,9 @@ pub const TxClock = enum {
 
 pub const StoreConfig = struct {
     /// Maximum datoms in a hot segment before sealing (~16 MB default total).
-    hot_max_datoms: u32 = 131072, // 131072 * 48 B = 6 MB
+    hot_max_datoms: u32 = 131072,
     /// Maximum leaf/blob arena bytes in a hot segment.
-    hot_max_arena: u64 = 8 * 1024 * 1024, // 8 MB
+    hot_max_arena: u64 = 8 * 1024 * 1024,
     /// Maximum interned attributes per segment.
     hot_max_dict: u32 = 4096,
     /// Maximum batch check entries in a hot segment.
@@ -85,8 +85,6 @@ pub const InputDatom = struct {
     flags: u32 = 0,
 };
 
-/// Full disk and a simulated crash keep their names; anything else is
-/// reported as the step that failed.
 fn ioErr(e: fsmod.Error, step: StoreError) StoreError {
     return switch (e) {
         error.NoSpaceLeft => error.NoSpaceLeft,
@@ -157,7 +155,6 @@ pub const StoreWriter = struct {
     manifest: fmt.ManifestSlot,
     active_slot_idx: u1,
 
-    // Currently mapped hot segment
     hot_fd: fsmod.Handle = -1,
     hot_map: ?[]align(std.heap.page_size_min) u8 = null,
     hot_hdr: ?*fmt.SegmentHeader = null,
@@ -174,11 +171,9 @@ pub const StoreWriter = struct {
     /// in the page cache while its fsync failed; unlinked once durable.
     superseded_sealed: std.ArrayListUnmanaged(u64) = .empty,
 
-    // In-memory attr lookup for the current hot segment: "ns\x00name" -> attr_id
     attr_map: std.StringHashMapUnmanaged(u32) = .{},
     attr_keys: std.ArrayListUnmanaged([]u8) = .empty,
 
-    // Stats
     rejected_privacy: u64 = 0,
     recovered_dropped_batches: u64 = 0,
 
@@ -215,20 +210,14 @@ pub const StoreWriter = struct {
                 self.attr_keys.deinit(gpa);
                 self.superseded_sealed.deinit(gpa);
             }
-            // The last process may have died between writing this slot and
-            // syncing it; orphans go and appends start only once it is durable.
             if (cfg.fsync_enabled) try self.settleSlot(&l.slot);
             self.openOrRecoverHotSegment(self.manifest.hot_seg_id) catch |e| switch (e) {
-                // Only a missing hot segment needs room; readers still work and
-                // the next append makes it, as after a seal on a full disk.
                 error.NoSpaceLeft => {},
                 else => return e,
             };
             if (self.manifest.last_server_tx_ns > 0) {
                 self.last_tx_ns = @max(self.last_tx_ns, self.manifest.last_server_tx_ns);
             } else if (self.manifest.seg_count > 0) {
-                // Pre-existing manifest written before last_server_tx_ns existed:
-                // inspect segment flags via 4-byte pread without mapping sealed files.
                 var sealed_server_tx_ns: i64 = 0;
                 for (self.manifest.segments[0..self.manifest.seg_count]) |entry| {
                     if (entry.max_tx_ns <= sealed_server_tx_ns) continue;
@@ -336,8 +325,6 @@ pub const StoreWriter = struct {
         const layout = hotTotalBytes(self.cfg);
         self.fs.truncate(fd, layout.total_len) catch |e| return ioErr(e, error.TruncateFailed);
 
-        // fdatasync on the file keeps its bytes, not its name: without this a
-        // power cut could drop the new hot file and every batch synced into it.
         if (self.cfg.fsync_enabled) self.fs.syncDir(self.dir) catch |e| return ioErr(e, error.SyncFailed);
         const base = (self.fs.map(fd, layout.total_len, true) catch |e| return ioErr(e, error.MmapFailed)).ptr;
 
@@ -351,7 +338,7 @@ pub const StoreWriter = struct {
         hdr.tlog_off = layout.tlog_off;
         hdr.arena_off = layout.arena_off;
         hdr.dict_off = layout.dict_off;
-        hdr.eavt_off = layout.checks_off; // BatchCheck log while hot
+        hdr.eavt_off = layout.checks_off;
         hdr.src_off = layout.src_off;
         hdr.flags = fmt.SEG_FLAG_PRODUCER_NS_V2 | (if (self.cfg.tx_clock == .server) fmt.SEG_FLAG_SERVER_TX_NS else 0);
         hdr.max_datoms = self.cfg.hot_max_datoms;
@@ -368,7 +355,6 @@ pub const StoreWriter = struct {
         self.hot_created_ns = self.fs.nowNs();
     }
 
-    /// Maps a sealed segment read-only. The mapping outlives the handle.
     fn mapSealed(self: *StoreWriter, path: []const u8) StoreError![]align(std.heap.page_size_min) u8 {
         const fd = self.fs.open(path, .read) catch |e| return ioErr(e, error.OpenFailed);
         defer self.fs.close(fd);
@@ -377,10 +363,6 @@ pub const StoreWriter = struct {
         return self.fs.map(fd, @intCast(size), false) catch |e| ioErr(e, error.MmapFailed);
     }
 
-    /// Deletes segment files the manifest does not name: a sealed.tmp a
-    /// crash cut short, a sealed file or next hot file a crash wrote before
-    /// the manifest slot that would name it landed, and files a merge,
-    /// prune or forget replaced before a crash stopped it unlinking them.
     fn removeOrphans(self: *StoreWriter) StoreError!void {
         const Collect = struct {
             gpa: std.mem.Allocator,
@@ -425,11 +407,7 @@ pub const StoreWriter = struct {
         }
     }
 
-    /// Maps the hot segment the manifest names when an earlier failure left
-    /// none mapped.
     fn ensureHot(self: *StoreWriter) StoreError!void {
-        // A slot written but not synced may name a hot segment that recovery
-        // would not open; nothing is written there until the slot is durable.
         if (self.manifest_sync_pending) {
             try self.settleSlot(&self.manifest);
             try self.dropSupersededHot();
@@ -437,10 +415,6 @@ pub const StoreWriter = struct {
         if (self.hot_hdr == null) try self.createFreshHotSegment(self.manifest.hot_seg_id);
     }
 
-    /// Makes the active slot durable. After a failed fsync the kernel may
-    /// have dropped the dirty page, so the slot is written again rather than
-    /// only synced again. The CRC is taken anew: counters move in memory
-    /// (a merge takes a segment id) after the slot was last written.
     fn settleSlot(self: *StoreWriter, slot: *const fmt.ManifestSlot) StoreError!void {
         var out = slot.*;
         out.crc32 = fmt.manifestSlotCrc(&out);
@@ -450,8 +424,6 @@ pub const StoreWriter = struct {
         self.manifest_sync_pending = false;
     }
 
-    /// Once a durable manifest no longer names them, superseded hot and sealed
-    /// segment files go.
     fn dropSupersededHot(self: *StoreWriter) StoreError!void {
         if (self.superseded_hot) |id| {
             var buf: [sys.max_path_bytes]u8 = undefined;
@@ -466,8 +438,6 @@ pub const StoreWriter = struct {
         }
     }
 
-    /// Re-opens an existing hot segment after restart or crash, verifying the
-    /// BatchCheck CRC32C chain and truncating any torn/corrupted trailing batch.
     fn openOrRecoverHotSegment(self: *StoreWriter, seg_id: u64) StoreError!void {
         var pbuf: [sys.max_path_bytes]u8 = undefined;
         const path = try formatSegPath(&pbuf, self.dir, seg_id, "hot");
@@ -503,11 +473,9 @@ pub const StoreWriter = struct {
         const dict_base: [*]const fmt.DictSlot = @ptrCast(@alignCast(base + @as(usize, @intCast(hdr.dict_off))));
         var logged_dict: u32 = 0;
 
-        // Walk BatchCheck chain from batch 0 to recover exact last valid batch boundary.
         const tlog_base: [*]const fmt.Datom = @ptrCast(@alignCast(base + @as(usize, @intCast(hdr.tlog_off))));
         const arena_base: [*]const u8 = base + @as(usize, @intCast(hdr.arena_off));
         const checks_off: usize = @intCast(hdr.eavt_off);
-        // The bound appends use, so slots past the BatchCheck array are never read as checks.
         const max_checks = hotBatchCap(hdr, base, total_len);
         const checks: [*]const fmt.BatchCheck = @ptrCast(@alignCast(base + checks_off));
 
@@ -559,13 +527,11 @@ pub const StoreWriter = struct {
             logged_dict = dict_after;
         }
 
-        // Zero any trailing invalid batch slot so future recovery stops cleanly.
         if (bi < max_checks) {
             const bad_check: *fmt.BatchCheck = @ptrCast(@alignCast(base + checks_off + bi * @sizeOf(fmt.BatchCheck)));
             bad_check.* = std.mem.zeroes(fmt.BatchCheck);
         }
 
-        // Reconcile header atomically (ensure commit_seq is even).
         var seq = @atomicLoad(u64, &hdr.commit_seq, .monotonic);
         if ((seq & 1) != 0) seq += 1;
         @atomicStore(u64, &hdr.commit_seq, seq + 1, .release);
@@ -573,7 +539,6 @@ pub const StoreWriter = struct {
         hdr.arena_used = valid_arena;
         hdr.batch_count = valid_batches;
         if (dict_log != null) hdr.dict_count = logged_dict else if (hdr.dict_count > hdr.max_dict) hdr.dict_count = max_attr_plus_1;
-        // Validate dict_count bounds against valid_arena.
         const dict_slots: [*]const fmt.DictSlot = @ptrCast(@alignCast(base + @as(usize, @intCast(hdr.dict_off))));
         var valid_dict: u32 = 0;
         while (valid_dict < hdr.dict_count and valid_dict < hdr.max_dict) : (valid_dict += 1) {
@@ -597,11 +562,8 @@ pub const StoreWriter = struct {
         map_open = false;
         self.hot_hdr = hdr;
         self.hot_created_ns = if (valid_datoms > 0) min_ns else self.fs.nowNs();
-        // A producer-stamped tx_ns can lie far in the future; resuming from it
-        // would push every later server stamp past it.
         if (valid_datoms > 0 and hdr.flags & fmt.SEG_FLAG_SERVER_TX_NS != 0) self.last_tx_ns = @max(self.last_tx_ns, max_ns);
 
-        // Rebuild in-memory attr_map from recovered dict slots.
         self.clearAttrMap();
         var ai: u32 = 0;
         while (ai < valid_dict) : (ai += 1) {
@@ -612,8 +574,6 @@ pub const StoreWriter = struct {
         }
     }
 
-    /// The producer-time column of a hot segment that has one: an i64 per
-    /// datom slot, written with the datom and covered by its batch CRC.
     fn hotSrcColumn(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_size_min) u8, len: usize) ?[]i64 {
         const src_off = fmt.segmentSrcOff(hdr);
         if (src_off < fmt.PAGE_SIZE) return null;
@@ -623,12 +583,6 @@ pub const StoreWriter = struct {
         return @as([*]i64, @ptrCast(@alignCast(base + off)))[0..n];
     }
 
-    /// Dict slots are not in the arena the batch CRC covers, so a torn dict
-    /// page would pass recovery and orphan attr ids. Segments with the
-    /// producer column also log each batch's dict_count after it, one u32
-    /// per batch slot just past the column, and hash the slots it added.
-    /// Sized from the file, not the config: a restart with another
-    /// hot_max_batches must hash the same slots recovery does.
     fn hotDictLog(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_size_min) u8, len: usize) ?[]u32 {
         const src_off = fmt.segmentSrcOff(hdr);
         if (src_off < fmt.PAGE_SIZE) return null;
@@ -640,8 +594,6 @@ pub const StoreWriter = struct {
         return @as([*]u32, @ptrCast(@alignCast(base + off)))[0 .. (len - off) / @sizeOf(u32)];
     }
 
-    /// How many batches this hot file has room for, whatever the config now
-    /// says: its BatchCheck array (and dict log) were sized when it was made.
     fn hotBatchCap(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_size_min) u8, len: usize) usize {
         const checks: usize = @intCast(hdr.eavt_off);
         const src_off = fmt.segmentSrcOff(hdr);
@@ -657,17 +609,12 @@ pub const StoreWriter = struct {
         @memcpy(key[0..ns.len], ns);
         key[ns.len] = 0;
         @memcpy(key[ns.len + 1 ..], name);
-        // Reserve both first: a put that failed after the append would leave
-        // attr_keys owning a key the errdefer already freed.
         self.attr_keys.ensureUnusedCapacity(self.gpa, 1) catch return error.OutOfMemory;
         self.attr_map.ensureUnusedCapacity(self.gpa, 1) catch return error.OutOfMemory;
         self.attr_keys.appendAssumeCapacity(key);
         self.attr_map.putAssumeCapacity(key, id);
     }
 
-    /// Drops the attr ids at or past `committed`: a batch that failed half way
-    /// interned them, but the header never published them, so the next batch
-    /// would hand the same id to a different attribute.
     fn forgetAttrsFrom(self: *StoreWriter, committed: u32) void {
         while (self.attr_keys.items.len > committed) {
             const key = self.attr_keys.pop().?;
@@ -800,7 +747,6 @@ pub const StoreWriter = struct {
         if (items.len == 0) return 0;
         try self.ensureHot();
 
-        // Estimate needed space; seal current hot segment if it wouldn't fit or aged out.
         const hdr_check = self.hot_hdr.?;
         var est_arena: u64 = 0;
         for (items) |it| {
@@ -848,7 +794,6 @@ pub const StoreWriter = struct {
         var last_tx_seq: u64 = 0;
 
         for (items) |it| {
-            // Layer 2 privacy gate (factd ingest validator).
             if ((it.flags & fmt.FLAG_REDACTION_EXEMPT) == 0 and !privacy.isAttrAllowed(it.attr_ns, it.attr_name)) {
                 self.rejected_privacy += 1;
                 continue;
@@ -870,14 +815,9 @@ pub const StoreWriter = struct {
 
             switch (it.val_kind) {
                 .snabb_imm, .entity_ref => {},
-                .f64_inline => {
-                    // Store as pre-hashed SnabbDouble leaf when reader wants zero-alloc Value,
-                    // OR keep inline f64 (we support both; inline f64 is 0 arena bytes!).
-                    // Keep .f64_inline as requested so scalar scans stay tiny.
-                },
+                .f64_inline => {},
                 .kw_id => {
                     if (it.payload.len > 0) {
-                        // payload is "ns\x00name"
                         if (std.mem.indexOfScalar(u8, it.payload, 0)) |z| {
                             val_raw = try self.internAttr(
                                 it.payload[0..z],
@@ -924,8 +864,6 @@ pub const StoreWriter = struct {
             last_tx_seq = tx_seq;
 
             const tx_ns = switch (self.cfg.tx_clock) {
-                // Strictly increasing, so (tx_ns, tx_seq) order is arrival order
-                // and a range scan over sealed T-logs is one binary search.
                 .server => blk: {
                     self.last_tx_ns = @max(now_ns, self.last_tx_ns + 1);
                     break :blk self.last_tx_ns;
@@ -957,7 +895,6 @@ pub const StoreWriter = struct {
         const written = datom_cursor - start_datom;
         if (written == 0) return 0;
 
-        // Write BatchCheck CRC32C record before advancing commit_seq.
         const arena_delta: u32 = @intCast(arena_cursor - start_arena);
         var crc_state = fmt.Crc32c.init();
         crc_state.update(std.mem.sliceAsBytes(tlog_base[start_datom..datom_cursor]));
@@ -980,9 +917,8 @@ pub const StoreWriter = struct {
             self.fs.sync(self.hot_fd) catch |e| return ioErr(e, error.SyncFailed);
         }
 
-        // Release fence + seqlock bump on SegmentHeader.
         const seq = @atomicLoad(u64, &hdr.commit_seq, .monotonic);
-        @atomicStore(u64, &hdr.commit_seq, seq + 1, .release); // odd: updating
+        @atomicStore(u64, &hdr.commit_seq, seq + 1, .release);
         hdr.arena_used = arena_cursor;
         hdr.dict_count = dict_cursor;
         hdr.datom_count = @intCast(datom_cursor);
@@ -991,7 +927,7 @@ pub const StoreWriter = struct {
         hdr.max_tx_ns = max_ns;
         hdr.min_tx_seq = min_seq;
         hdr.max_tx_seq = max_seq;
-        @atomicStore(u64, &hdr.commit_seq, seq + 2, .release); // even: stable
+        @atomicStore(u64, &hdr.commit_seq, seq + 2, .release);
 
         return last_tx_seq;
     }
@@ -1032,9 +968,6 @@ pub const StoreWriter = struct {
         const src: ?[]const i64 = if (hotSrcColumn(hdr, map.ptr, map.len)) |s| s[0..n] else null;
         try self.writeSealedFile(sealed_id, tlog, src, hdr.flags & fmt.SEG_FLAG_SERVER_TX_NS, arena, dict, hdr.min_tx_ns, hdr.max_tx_ns, hdr.min_tx_seq, hdr.max_tx_seq);
 
-        // The manifest names the sealed segment and the next hot one before
-        // that file exists (open creates a missing hot segment), so until the
-        // slot lands the current hot segment is still the one recovery reads.
         const before = self.manifest;
         const new_hot_id = self.manifest.next_seg_id;
         self.manifest.next_seg_id += 1;
@@ -1054,13 +987,10 @@ pub const StoreWriter = struct {
         }
 
         self.persistManifest(&before) catch |e| {
-            // The slot is written (only its sync failed), so the old hot
-            // segment is sealed: appends must go to the new one, never here.
             if (self.manifest.hot_seg_id == new_hot_id) {
                 self.unmapHot();
                 self.superseded_hot = sealed_id;
             } else {
-                // Manifest did not advance; remove the uncommitted sealed file.
                 var ubuf: [sys.max_path_bytes]u8 = undefined;
                 if (formatSegPath(&ubuf, self.dir, sealed_id, "sealed")) |upath| {
                     self.fs.unlink(upath) catch {};
@@ -1068,12 +998,9 @@ pub const StoreWriter = struct {
             }
             return e;
         };
-        // The manifest names .sealed and the new .hot, so the old .hot goes
-        // first: a full disk may have no room for the new one beside it.
         self.unmapHot();
         self.superseded_hot = sealed_id;
         try self.dropSupersededHot();
-        // A failure here leaves no hot segment; the next append makes it.
         try self.createFreshHotSegment(new_hot_id);
     }
 
@@ -1081,11 +1008,7 @@ pub const StoreWriter = struct {
         self: *StoreWriter,
         seg_id: u64,
         tlog_in: []const fmt.Datom,
-        /// What each producer stamped, beside tlog_in; null when the
-        /// segments it came from predate the column (read back as 0).
         src_in: ?[]const i64,
-        /// SEG_FLAG_SERVER_TX_NS when every tx_ns came from the server clock,
-        /// SEG_FLAG_ROLLED_UP when the telemetry in tlog_in is rolled up.
         origin_flags: u32,
         arena: []const u8,
         dict: []const fmt.DictSlot,
@@ -1101,7 +1024,6 @@ pub const StoreWriter = struct {
         defer self.gpa.free(src);
         if (src_in) |s| @memcpy(src, s) else @memset(src, 0);
         if (self.cfg.sort_tlog_at_seal) {
-            // Sort datom and producer time together; they are parallel columns.
             const pairs = self.gpa.alloc(TimedDatom, n) catch return error.OutOfMemory;
             defer self.gpa.free(pairs);
             for (pairs, tlog, src) |*p, d, s| p.* = .{ .d = d, .src = s };
@@ -1111,7 +1033,6 @@ pub const StoreWriter = struct {
                 s.* = p.src;
             }
         }
-        // Build sorted EAVT and AVET index arrays.
         const eavt = self.gpa.alloc(fmt.EavtEntry, n) catch return error.OutOfMemory;
         defer self.gpa.free(eavt);
         const avet = self.gpa.alloc(fmt.AvetEntry, n) catch return error.OutOfMemory;
@@ -1127,7 +1048,6 @@ pub const StoreWriter = struct {
             avet[i] = .{ .val_key = vk, .tx_ns = d.tx_ns, .attr_id = d.attr_id, .datom_idx = @intCast(i) };
             fmt.bloomAdd(&bloom, d.entity);
 
-            // Update per-attribute zone map.
             var found_zone = false;
             for (zones[0..zone_count]) |*z| {
                 if (z.attr_id == d.attr_id) {
@@ -1152,7 +1072,6 @@ pub const StoreWriter = struct {
         std.mem.sort(fmt.EavtEntry, eavt, {}, eavtLess);
         std.mem.sort(fmt.AvetEntry, avet, {}, avetLess);
 
-        // Build 16 KB fence pointer tables.
         const eavt_fence_count: usize = if (n == 0) 0 else (n + fmt.FENCE_STRIDE - 1) / fmt.FENCE_STRIDE;
         const avet_fence_count: usize = if (n == 0) 0 else (n + fmt.FENCE_STRIDE - 1) / fmt.FENCE_STRIDE;
         const fences = self.gpa.alloc(fmt.FenceEntry, eavt_fence_count + avet_fence_count) catch return error.OutOfMemory;
@@ -1175,7 +1094,6 @@ pub const StoreWriter = struct {
             };
         }
 
-        // Compute 16 KB page-aligned offsets.
         const tlog_off: usize = fmt.PAGE_SIZE;
         const tlog_raw = std.mem.sliceAsBytes(tlog);
         const arena_off = tlog_off + fmt.alignPage(tlog_raw.len);
@@ -1191,7 +1109,6 @@ pub const StoreWriter = struct {
         const src_raw = std.mem.sliceAsBytes(src);
         const total_len = src_off + fmt.alignPage(src_raw.len);
 
-        // Compute whole-file payload CRC32C over sections (zero-padded to page boundaries).
         var file_crc = fmt.Crc32c.init();
         var zero_page: [fmt.PAGE_SIZE]u8 = @splat(0);
         const sections = [_][]const u8{ tlog_raw, arena, dict_raw, eavt_raw, avet_raw, fence_raw, src_raw };
@@ -1206,7 +1123,7 @@ pub const StoreWriter = struct {
         hdr.version = fmt.FORMAT_VERSION;
         hdr.state = fmt.SEG_STATE_SEALED;
         hdr.seg_id = seg_id;
-        hdr.commit_seq = 2; // even, immutable
+        hdr.commit_seq = 2;
         hdr.datom_count = n;
         hdr.arena_used = arena.len;
         hdr.dict_count = @intCast(dict.len);
@@ -1233,7 +1150,6 @@ pub const StoreWriter = struct {
         hdr.header_crc32 = 0;
         hdr.header_crc32 = fmt.crc32c(std.mem.asBytes(&hdr));
 
-        // Write tmp file -> fdatasync -> atomic rename.
         var tmp_buf: [sys.max_path_bytes]u8 = undefined;
         var final_buf: [sys.max_path_bytes]u8 = undefined;
         const tmp_path = try formatSegPath(&tmp_buf, self.dir, seg_id, "sealed.tmp");
@@ -1269,17 +1185,10 @@ pub const StoreWriter = struct {
 
         fs.rename(tmp_path, final_path) catch |e| return ioErr(e, error.RenameFailed);
         renamed = true;
-        // The manifest about to name this file must not outlive its name.
         if (self.cfg.fsync_enabled) fs.syncDir(self.dir) catch |e| return ioErr(e, error.SyncFailed);
     }
 
-    /// Writes self.manifest to the inactive slot. Once the write lands it is
-    /// the store's state (a killed process leaves it in the page cache), so
-    /// only a failed write puts `before`, the state the disk still holds,
-    /// back in memory; a failed sync after it does not.
     fn persistManifest(self: *StoreWriter, before: *const fmt.ManifestSlot) StoreError!void {
-        // The other slot is the only durable one while this one's sync is
-        // pending; make this one durable before writing over that.
         if (self.manifest_sync_pending) {
             self.settleSlot(before) catch |e| {
                 self.manifest = before.*;
@@ -1311,7 +1220,6 @@ pub const StoreWriter = struct {
     /// On an error before the swap (a segment that cannot be read, a full disk) every sealed
     /// segment stays as it was, `entity` stays hidden by its tombstone, and the caller may retry.
     pub fn forgetEntity(self: *StoreWriter, entity: u64) StoreError!usize {
-        // 1. Emit immediate tombstone for live readers.
         _ = try self.appendBatch(&.{.{
             .tx_ns = self.fs.nowNs(),
             .entity = entity,
@@ -1324,10 +1232,8 @@ pub const StoreWriter = struct {
             .flags = fmt.FLAG_REDACTION_EXEMPT,
         }}, true);
 
-        // 2. Seal current hot segment so all traces of `entity` live in sealed segments.
         try self.sealCurrentHot();
 
-        // 3. Rewrite sealed segments containing `entity`, filtering its datoms out completely.
         var removed_total: usize = 0;
         var old_to_unlink: std.ArrayListUnmanaged(u64) = .empty;
         defer old_to_unlink.deinit(self.gpa);
@@ -1349,7 +1255,6 @@ pub const StoreWriter = struct {
         for (self.manifest.segments[0..self.manifest.seg_count]) |seg_entry| {
             var pbuf: [sys.max_path_bytes]u8 = undefined;
             const path = try formatSegPath(&pbuf, self.dir, seg_entry.seg_id, "sealed");
-            // Skipping a segment here would drop it from the new manifest.
             const m = try self.mapSealed(path);
             defer self.fs.unmap(m);
             const base = m.ptr;
@@ -1390,7 +1295,6 @@ pub const StoreWriter = struct {
             old_to_unlink.append(self.gpa, seg_entry.seg_id) catch return error.OutOfMemory;
 
             if (kept.items.len > 0) {
-                // Rebuild arena cleanly with only referenced dict + leaf/blob bytes so scrubbed strings vanish physically!
                 var new_arena: std.ArrayListUnmanaged(u8) = .empty;
                 defer new_arena.deinit(self.gpa);
                 const new_dict = self.gpa.alloc(fmt.DictSlot, dict.len) catch return error.OutOfMemory;
@@ -1448,8 +1352,6 @@ pub const StoreWriter = struct {
             self.manifest.seg_count = new_seg_count;
             self.manifest.next_seg_id = next_seg_id;
             self.persistManifest(&before) catch |e| {
-                // If pwrite landed (only sync failed), the new manifest names
-                // new_written; keep them and defer unlinking old_to_unlink until settle.
                 if (self.manifest.gen != before.gen) {
                     committed = true;
                     self.superseded_sealed.appendSlice(self.gpa, old_to_unlink.items) catch {};
@@ -1514,8 +1416,6 @@ pub const StoreWriter = struct {
         return freed + try self.rollUp(.month, now_ns);
     }
 
-    /// A day merges as soon as it ends, before it is warm, so warm segments
-    /// need a rewrite of their own.
     fn thinWarmSegments(self: *StoreWriter, now_ns: i64) StoreError!void {
         for (0..self.manifest.seg_count) |i| {
             const entry = self.manifest.segments[i];
@@ -1525,7 +1425,6 @@ pub const StoreWriter = struct {
         }
     }
 
-    /// Reads a sealed segment's flags without mapping the file.
     fn sealedFlags(self: *StoreWriter, seg_id: u64) StoreError!u32 {
         var pbuf: [sys.max_path_bytes]u8 = undefined;
         const path = try formatSegPath(&pbuf, self.dir, seg_id, "sealed");
@@ -1573,11 +1472,6 @@ pub const StoreWriter = struct {
         return freed;
     }
 
-    /// Frees at least one manifest entry so a seal never fails on a full
-    /// manifest. Day roll-ups come first; when every segment belongs to one
-    /// day (forced seals, bursts that fill hot segments), it merges the
-    /// adjacent pair spanning the fewest tx_seqs, so repeated calls stay
-    /// balanced instead of rewriting one ever-growing segment.
     fn makeRoomInManifest(self: *StoreWriter) StoreError!void {
         const now_ns = self.fs.nowNs();
         if (try self.compactFinishedDays(now_ns) > 0) return;
@@ -1595,12 +1489,6 @@ pub const StoreWriter = struct {
         try self.mergeSegments(best, best + 2, now_ns);
     }
 
-    /// Replaces manifest entries [start, end) with one sealed segment holding
-    /// all their datoms, less the telemetry a roll-up drops when all of them
-    /// are warm at `now_ns`. Dict ids are per segment, so attr ids and interned
-    /// keyword values are remapped onto a merged dict, and leaf/blob bytes are
-    /// copied into a fresh arena. writeSealedFile puts the T-log in time
-    /// order, so merging also upgrades segments sealed before the time flag.
     fn mergeSegments(self: *StoreWriter, start: usize, end: usize, now_ns: i64) StoreError!void {
         std.debug.assert(end > start and end <= self.manifest.seg_count);
         const gpa = self.gpa;
@@ -1655,7 +1543,6 @@ pub const StoreWriter = struct {
                 const s_len = @as(usize, ds.ns_len) + ds.name_len;
                 if (@as(usize, ds.str_off) + s_len > s_arena.len) return error.CorruptSegment;
                 const bytes = s_arena[ds.str_off .. ds.str_off + s_len];
-                // Key on ns + NUL + name: ns "a" name "bc" and ns "ab" name "c" share bytes.
                 const key = gpa.alloc(u8, s_len + 1) catch return error.OutOfMemory;
                 @memcpy(key[0..ds.ns_len], bytes[0..ds.ns_len]);
                 key[ds.ns_len] = 0;
@@ -1680,8 +1567,6 @@ pub const StoreWriter = struct {
                 var d = d0;
                 d.attr_id = if (d.attr_id < remap.items.len) remap.items[d.attr_id] else std.math.maxInt(u32);
                 switch (d.val_kind) {
-                    // Readers resolve a keyword value through the segment dict;
-                    // an id past this segment's dict already read as nil, so keep it nil.
                     .kw_id => d.val_raw = if (d.val_raw < remap.items.len) remap.items[@intCast(d.val_raw)] else std.math.maxInt(u32),
                     .snabb_leaf, .flat_blob => {
                         const off: usize = @intCast(d.val_raw);
@@ -1699,8 +1584,6 @@ pub const StoreWriter = struct {
             max_seq = @max(max_seq, shdr.max_tx_seq);
         }
 
-        // The entry keeps the span and tx_seqs of all it stands for: pruning
-        // and roll-up tiers go by them, dropped samples or not.
         if (rollup.isWarm(max_ns, now_ns)) {
             try dropRolledUp(gpa, &tlog, &src, &arena, dict.items);
             origin_flags |= fmt.SEG_FLAG_ROLLED_UP;
@@ -1751,8 +1634,6 @@ pub const StoreWriter = struct {
 
 const ns_per_day: i64 = 86400 * std.time.ns_per_s;
 
-/// Appends `bytes` at the next 8-aligned offset (leaf headers are read through
-/// aligned pointers) and returns that offset.
 fn appendAligned(gpa: std.mem.Allocator, arena: *std.ArrayListUnmanaged(u8), bytes: []const u8) StoreError!u64 {
     const old_len = arena.items.len;
     const off = fmt.align8(old_len);
@@ -1762,8 +1643,6 @@ fn appendAligned(gpa: std.mem.Allocator, arena: *std.ArrayListUnmanaged(u8), byt
     return off;
 }
 
-/// Removes the datoms rollup.select drops, with their producer times, and
-/// their bytes from the arena.
 fn dropRolledUp(
     gpa: std.mem.Allocator,
     tlog: *std.ArrayListUnmanaged(fmt.Datom),

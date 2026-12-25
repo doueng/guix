@@ -13,9 +13,6 @@ const fmt = @import("format.zig");
 
 pub const warm_after_ns: i64 = 48 * std.time.ns_per_hour;
 
-/// Attributes sampled so often that an hour of them says little more than its
-/// extremes. Dropping datoms cannot be undone, so an attribute missing here is
-/// kept whole; a null name takes the whole namespace, a trailing `*` a prefix.
 const telemetry = [_]struct { ns: []const u8, name: ?[]const u8 }{
     .{ .ns = "proc", .name = null },
     .{ .ns = "segel", .name = "frame-*" },
@@ -37,7 +34,6 @@ pub fn isWarm(max_tx_ns: i64, now_ns: i64) bool {
     return max_tx_ns < now_ns -| warm_after_ns;
 }
 
-/// Val keys order values only within one of these.
 const ValClass = enum(u8) {
     int,
     float,
@@ -45,7 +41,6 @@ const ValClass = enum(u8) {
     immediate,
     unordered,
 
-    /// Whether lowest and highest mean anything here.
     fn ordered(c: ValClass) bool {
         return c != .nan and c != .unordered;
     }
@@ -72,8 +67,6 @@ fn valClass(d: fmt.Datom, arena: []const u8) ValClass {
     };
 }
 
-/// A NaN's key lies beyond every number's, so among them it would take the
-/// place of the hour's real extreme.
 fn floatClass(v: f64) ValClass {
     return if (std.math.isNan(v)) .nan else .float;
 }
@@ -102,10 +95,7 @@ pub fn select(
     defer buckets.deinit(gpa);
     for (tlog, keep, 0..) |d, *k, i| {
         k.* = !(d.attr_id < rolls.len and rolls[d.attr_id]) or
-            // A retraction or tombstone changes what an as-of query answers.
             (d.op != .assert and d.op != .keyframe) or
-            // Someone waited for this one to reach the disk (segel's
-            // checkpoint before a restart); rings never set the flag.
             d.flags & fmt.FLAG_DURABLE_SYNC != 0;
         if (k.*) continue;
         const slot = try buckets.getOrPut(gpa, .{
@@ -121,8 +111,6 @@ pub fn select(
         const s = slot.value_ptr;
         if (d.tx_seq > tlog[s.newest].tx_seq) s.newest = i;
         if (!slot.key_ptr.class.ordered()) continue;
-        // Equal values go to the newer datom, so an hour of one steady value
-        // keeps a single datom.
         const vk = fmt.datomValKey(d, arena);
         if (beats(vk, d.tx_seq, tlog[s.low], arena, .lt)) s.low = i;
         if (beats(vk, d.tx_seq, tlog[s.high], arena, .gt)) s.high = i;

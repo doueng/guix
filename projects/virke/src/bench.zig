@@ -136,7 +136,6 @@ pub const Comparison = struct {
         return c.reason_buf[0..c.reason_len];
     }
     fn set(c: *Comparison, v: Verdict, comptime fmt: []const u8, args: anytype) void {
-        // A regression outranks a warning, which outranks the rest.
         if (@backingInt(v) < @backingInt(c.verdict)) return;
         c.verdict = v;
         const s: []const u8 = std.fmt.bufPrint(&c.reason_buf, fmt, args) catch "";
@@ -178,10 +177,6 @@ pub fn compare(cur: Result, base: ?Result, mode: Mode, same_machine: bool, th: T
             c.set(.regression, "instructions/op +{d:.1}%", .{c.insn_delta.? * 100});
     };
     if (b.median > 0) c.time_delta = cur.median / b.median - 1;
-    // Speed: cycles per op where both runs counted them, since the M1's
-    // P-core clock moves between 0.6 and 3.2 GHz with load and heat and
-    // time moves with it while cycles do not; time where there are no
-    // counters. Either only on the machine and PMU of the baseline.
     const by_cycles = cur.cycle_samples.len >= 3 and b.cycle_samples.len >= 3 and (b.cycles orelse 0) > 0;
     const xs = if (by_cycles) cur.cycle_samples else cur.samples;
     const ys = if (by_cycles) b.cycle_samples else b.samples;
@@ -191,7 +186,6 @@ pub fn compare(cur: Result, base: ?Result, mode: Mode, same_machine: bool, th: T
         c.by_cycles = by_cycles;
         const p = mannWhitneyP(xs, ys);
         c.p = p;
-        // As for instructions: past the case's own spread too, three MADs each side.
         const spread = if (by_cycles)
             3 * ((b.cycles_mad orelse 0) / b.cycles.? + (cur.cycles_mad orelse 0) / @max(cur.cycles.?, 1))
         else
@@ -230,7 +224,6 @@ pub const Harness = struct {
     /// heap only grows, so one case's garbage does not slow the next.
     isolate: bool = false,
 
-    // Options from the command line.
     filter: ?[]const u8 = null,
     check: bool = false,
     allocations: bool = false,
@@ -277,7 +270,6 @@ pub const Harness = struct {
                 }
             }.next;
             if (eql(arg, "--filter")) h.filter = try val(args, &i) else if (eql(arg, "--long")) h.report.mode = .long else if (eql(arg, "--check")) h.check = true else if (eql(arg, "--allocations")) h.allocations = true else if (eql(arg, "--save-baseline")) h.save_baseline = true else if (eql(arg, "--baseline")) h.baseline_path = try val(args, &i) else if (eql(arg, "--json")) h.json_path = try val(args, &i) else if (eql(arg, "--project")) h.report.project = try val(args, &i) else if (eql(arg, "--no-record")) h.record = false else if (eql(arg, "--pmu-event")) {
-                // For perf record: the cycles event of the PMU the run will use.
                 _ = perf.pinFast();
                 const p = perf.Pmu.forCurrentCpu();
                 if (p.type == 0) std.debug.print("cycles:u\n", .{}) else std.debug.print("{s}/cycles/u\n", .{p.name()});
@@ -287,8 +279,6 @@ pub const Harness = struct {
                 return error.InvalidArgument;
             }
         }
-        // A long run has its own baseline (bench/baseline-long.json): runs
-        // of a different length amortize collections and caches differently.
         if (h.report.mode == .long) if (h.baseline_path) |p| {
             const stem = if (std.mem.endsWith(u8, p, ".json")) p[0 .. p.len - 5] else p;
             h.baseline_path = try std.fmt.allocPrint(a, "{s}-long.json", .{stem});
@@ -336,9 +326,6 @@ pub const Harness = struct {
         try h.results.append(h.gpa, try h.measure(name, case, context, op));
     }
 
-    /// Measures a case in a forked child, so what it leaves behind (a grown
-    /// heap, warm caches, garbage) cannot change the cases after it, and
-    /// what earlier cases left is the same in every run.
     fn runIsolated(h: *Harness, name: []const u8, case: Case, context: anytype, comptime op: anytype) !void {
         var fds: [2]i32 = undefined;
         if (linux.errno(linux.pipe2(&fds, .{ .CLOEXEC = true })) != .SUCCESS) return error.Unexpected;
@@ -346,7 +333,6 @@ pub const Harness = struct {
         if (linux.errno(rc) != .SUCCESS) return error.Unexpected;
         if (rc == 0) {
             _ = linux.close(fds[0]);
-            // The parent's counters count the parent: open the child's own.
             if (h.counters) |*c| c.close();
             h.counters = perf.Counters.open(&perf.all_events) catch null;
             const r = h.measure(name, case, context, op) catch linux.exit_group(2);
@@ -384,8 +370,6 @@ pub const Harness = struct {
         const sample_ns: u64 = if (long) 10 * std.time.ns_per_ms else 2 * std.time.ns_per_ms;
         const n_samples: usize = if (long) 31 else 11;
 
-        // The baseline's iterations, else calibrate: double until a batch
-        // takes a tenth of a sample, then scale.
         var iters: u64 = 1;
         const base_iters: u64 = if (h.baseline) |b| if (findResult(b, name)) |r| r.iters else 0 else 0;
         if (base_iters > 0) iters = base_iters else while (true) {
@@ -398,7 +382,6 @@ pub const Harness = struct {
             }
             iters *= 2;
         }
-        // One sample untimed: caches, branch predictors and the core's clock settle.
         for (0..iters) |_| try call(op, context);
 
         const a = h.arena.allocator();
@@ -449,7 +432,6 @@ pub const Harness = struct {
 
     fn runAllocations(h: *Harness, name: []const u8, case: Case, context: anytype, comptime op: anytype) !void {
         const max = case.max_allocs orelse return;
-        // The first calls may fill caches and pools; count the ones after.
         for (0..4) |_| try call(op, context);
         const n = 32;
         const before = h.tracking.snapshot();
@@ -665,7 +647,6 @@ fn fmtNs(buf: []u8, ns: f64) []const u8 {
         std.fmt.bufPrint(buf, "{d:.1} ns", .{ns})) catch "";
 }
 
-/// The median; sorts a copy.
 pub fn median(a: std.mem.Allocator, xs: []const f64) f64 {
     if (xs.len == 0) return 0;
     const s = a.dupe(f64, xs) catch return xs[0];
@@ -674,7 +655,6 @@ pub fn median(a: std.mem.Allocator, xs: []const f64) f64 {
     return if (s.len % 2 == 1) s[m] else (s[m - 1] + s[m]) / 2;
 }
 
-/// The median absolute deviation from the median.
 pub fn mad(a: std.mem.Allocator, xs: []const f64) f64 {
     const m = median(a, xs);
     const d = a.alloc(f64, xs.len) catch return 0;
@@ -689,7 +669,6 @@ pub fn mannWhitneyP(xs: []const f64, ys: []const f64) f64 {
     const n1 = xs.len;
     const n2 = ys.len;
     if (n1 < 3 or n2 < 3 or n1 + n2 > 4096) return 1;
-    // Rank the pooled samples, ties sharing their average rank.
     var pooled: [4096]struct { v: f64, x: bool } = undefined;
     for (xs, 0..) |v, i| pooled[i] = .{ .v = v, .x = true };
     for (ys, 0..) |v, i| pooled[n1 + i] = .{ .v = v, .x = false };
@@ -725,7 +704,6 @@ pub fn mannWhitneyP(xs: []const f64, ys: []const f64) f64 {
     return erfc(z / std.math.sqrt2);
 }
 
-/// erfc by Abramowitz and Stegun 7.1.26 (error under 1.5e-7).
 fn erfc(x: f64) f64 {
     const t = 1 / (1 + 0.3275911 * x);
     const poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));

@@ -1,7 +1,3 @@
-//! Tests for virke's non-blocking j313_handoff module:
-//! - runtime_ctx sandbox path resolution (Client.initCtx / Server.initCtx)
-//! - SOCK_NONBLOCK + default wait_ms == 0 + epoll_fd zero-syscall steady state
-//! - Seeded DST over real AF_UNIX SOCK_SEQPACKET sockets, SCM_RIGHTS, and files
 const std = @import("std");
 const linux = std.os.linux;
 const handoff = @import("j313_handoff");
@@ -159,17 +155,14 @@ test "runtime_ctx path resolution and non-blocking epoll steady state" {
 
     var cli = try Client.initCtx(ctx, handoff.user_slots);
     defer cli.reset();
-    // Non-blocking by default.
     try t.expectEqual(@as(i32, 0), cli.wait_ms);
     try t.expectEqual(@as(i32, -1), cli.fd());
 
-    // First refresh connects non-blocking; server has not pumped yet, so pending.
     try t.expectEqual(Client.Event.none, cli.refresh(1_000_000_000));
     try t.expect(cli.fd() >= 0);
     try t.expect(cli.isPending());
     try t.expect(!cli.held());
 
-    // Register cli.fd() on a real epoll_fd.
     const ep_rc = linux.epoll_create1(linux.EPOLL.CLOEXEC);
     try t.expect(handoff.ok(ep_rc));
     const ep_fd: i32 = @intCast(ep_rc);
@@ -178,11 +171,9 @@ test "runtime_ctx path resolution and non-blocking epoll steady state" {
     var ev = linux.epoll_event{ .events = linux.EPOLL.IN, .data = .{ .fd = cli.fd() } };
     try t.expect(handoff.ok(linux.epoll_ctl(ep_fd, linux.EPOLL.CTL_ADD, cli.fd(), &ev)));
 
-    // Before pump: epoll_wait(0) sees no event.
     var out_ev: [1]linux.epoll_event = undefined;
     try t.expectEqual(@as(usize, 0), linux.epoll_wait(ep_fd, &out_ev, 1, 0));
 
-    // Server pumps -> sends Hello -> epoll_wait wakes immediately!
     srv.pump();
     try t.expectEqual(@as(usize, 1), linux.epoll_wait(ep_fd, &out_ev, 1, 100));
     try t.expectEqual(Client.Event.new_generation, cli.refresh(1_000_000_000));
@@ -192,10 +183,8 @@ test "runtime_ctx path resolution and non-blocking epoll steady state" {
     try t.expect(cli.mapFd(.policy_map) >= 0);
     try t.expectEqual(@as(i32, -1), cli.mapFd(.class_map));
 
-    // Steady state: zero epoll wakeups while daemon stays alive.
     try t.expectEqual(@as(usize, 0), linux.epoll_wait(ep_fd, &out_ev, 1, 0));
 
-    // Daemon stops -> epoll_wait wakes with HUP/IN -> refresh reports .lost!
     srv.stop();
     try t.expectEqual(@as(usize, 1), linux.epoll_wait(ep_fd, &out_ev, 1, 100));
     try t.expectEqual(Client.Event.lost, cli.refresh(2_000_000_000));
@@ -203,12 +192,6 @@ test "runtime_ctx path resolution and non-blocking epoll steady state" {
     try t.expectEqual(@as(i32, -1), cli.fd());
 }
 
-// Handoff DST over a real socket, real SCM_RIGHTS and real files.
-// Promise: after every refresh a holder's fds are exactly the live daemon
-// run's (never a dead run's, never half of one), a run it has not seen is
-// reported once as new_generation even when the new maps reuse the old
-// identity, a daemon exit is noticed at the next refresh, and a live daemon
-// is reattached within one probe interval.
 test "DST: non-blocking holders follow daemon respawns by generation, not by inode" {
     const t = std.testing;
     const want = Slot.focus_map.bit() | Slot.policy_map.bit();
@@ -227,7 +210,6 @@ test "DST: non-blocking holders follow daemon respawns by generation, not by ino
         try d.init("virke-j313", seed);
         defer d.deinit();
         if (r.boolean()) d.startFresh();
-        // Default wait_ms == 0 (non-blocking).
         var c = Client{ .path = &d.sock, .want = want };
         defer c.reset();
         var w: [9]u32 = undefined;

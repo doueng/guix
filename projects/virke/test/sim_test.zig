@@ -1,8 +1,3 @@
-//! Tests for virke.sim: virtual clock, domain-separated PRNG tree, Swarm fault
-//! profiles, discrete-event scheduler, SimTransport, .vsim binary traces,
-//! SimAllocator poisoning + padding, ddmin shrinking, double-run determinism
-//! verification (including an intentional pointer-order bug), and -Dsim=true
-//! virke.sys hook interception.
 const std = @import("std");
 const sim = @import("sim");
 const sys = @import("sys");
@@ -19,7 +14,6 @@ test "SimClock advances monotonically and isolates NTP wall jumps" {
     try testing.expectEqual(@as(u64, 5 * std.time.ns_per_s), clk.monotonicNs());
     try testing.expectEqual(w0 + 5 * std.time.ns_per_s, clk.nanoTimestamp());
 
-    // Inject backward 60s NTP jump: wall clock moves backward, monotonic does not.
     clk.applyWallJump(-60 * std.time.ns_per_s);
     try testing.expectEqual(@as(u64, 5 * std.time.ns_per_s), clk.monotonicNs());
     try testing.expectEqual(w0 - 55 * std.time.ns_per_s, clk.nanoTimestamp());
@@ -36,18 +30,15 @@ test "RngTree domain forks are deterministic and mutually independent" {
     var varv_a = root_a.fork("varv");
     var varv_b = root_b.fork("varv");
 
-    // Burn 100 draws in roder_a; varv_a must remain identical to varv_b.
     for (0..100) |_| _ = roder_a.nextU64();
     for (0..32) |_| {
         try testing.expectEqual(varv_a.nextU64(), varv_b.nextU64());
     }
 
-    // Distinct domains produce distinct streams.
     var segel = root_a.fork("segel");
     var varv_c = root_a.fork("varv");
     try testing.expect(segel.nextU64() != varv_c.nextU64());
 
-    // Range and chance bounds.
     for (0..256) |_| {
         const v = segel.range(10, 20);
         try testing.expect(v >= 10 and v < 20);
@@ -83,7 +74,6 @@ test "Scheduler pops in (due_ns, seq_id) order and cancels killed actors" {
     _ = try sched.scheduleAt(testing.allocator, 0, 300, 2, 4, 0, 0, 0, null, null);
     _ = try sched.scheduleAt(testing.allocator, 0, 200, 3, 5, 0, 0, 0, null, null);
 
-    // Same timestamp (100ns) must tie-break strictly by seq_id.
     const e1 = sched.pop().?;
     try testing.expectEqual(@as(u64, 100), e1.due_ns);
     try testing.expectEqual(s2, e1.seq_id);
@@ -91,7 +81,6 @@ test "Scheduler pops in (due_ns, seq_id) order and cancels killed actors" {
     try testing.expectEqual(@as(u64, 100), e2.due_ns);
     try testing.expectEqual(s3, e2.seq_id);
 
-    // Cancel actor 2 (removes the 300ns event).
     try testing.expectEqual(@as(usize, 1), sched.cancelActor(2));
     try testing.expectEqual(@as(usize, 2), sched.len());
 
@@ -120,7 +109,6 @@ test "SimTransport round-trips AF_UNIX streams, injects partial/EAGAIN/EPIPE, an
     try tr.connectPath(cli, "/run/roder.sock");
     const peer = try tr.accept(srv, true);
 
-    // Send with clean profile -> delivers after virtual clock reaches nextDeliveryNs.
     try testing.expectEqual(@as(usize, 11), try tr.send(cli, "focus kitty"));
     var buf: [32]u8 = undefined;
     if (tr.nextDeliveryNs()) |due| {
@@ -132,17 +120,14 @@ test "SimTransport round-trips AF_UNIX streams, injects partial/EAGAIN/EPIPE, an
     const n = try tr.recv(peer, &buf);
     try testing.expectEqualStrings("focus kitty", buf[0..n]);
 
-    // Inject guaranteed partial writes.
     prof.partial_write_ppm = 1_000_000;
     const part = try tr.send(cli, "abcdefghij");
     try testing.expect(part >= 1 and part < 10);
 
-    // Inject guaranteed WouldBlock on non-blocking socket.
     prof.partial_write_ppm = 0;
     prof.would_block_ppm = 1_000_000;
     try testing.expectError(error.WouldBlock, tr.send(cli, "blocked"));
 
-    // Kill actor 2 -> closes cli and emits reset to peer.
     prof.would_block_ppm = 0;
     tr.killActor(2);
     try testing.expectEqual(@as(usize, 0), tr.openFdCount(2));
@@ -150,7 +135,6 @@ test "SimTransport round-trips AF_UNIX streams, injects partial/EAGAIN/EPIPE, an
         if (due > clk.now_ns) clk.advanceTo(due);
         try tr.deliverDue(clk.now_ns);
     }
-    // Drain the earlier partial write first, then observe ConnectionResetByPeer.
     const drained = try tr.recv(peer, &buf);
     try testing.expectEqual(part, drained);
     try testing.expectError(error.ConnectionResetByPeer, tr.recv(peer, &buf));
@@ -184,7 +168,6 @@ test "TraceRing wraps cleanly and round-trips binary .vsim format" {
     try testing.expectEqual(@as(u32, 2), parsed.events[0].seq);
     try testing.expectEqual(@as(u32, 5), parsed.events[3].seq);
 
-    // Bad magic rejected.
     var bad = try testing.allocator.dupe(u8, bytes);
     defer testing.allocator.free(bad);
     bad[0] = 'X';
@@ -202,13 +185,11 @@ test "SimAllocator poisons memory, perturbs addresses under pad_allocs, and pres
     try testing.expectEqual(sim.SimAllocator.alloc_poison_byte, p1[0]);
     try testing.expectEqual(sim.SimAllocator.alloc_poison_byte, p2[63]);
 
-    // Both hit the exact same 128-byte budget despite pad_allocs prefix padding.
     try testing.expectError(error.OutOfMemory, a_norm.allocator().alloc(u8, 65));
     try testing.expectError(error.OutOfMemory, a_pad.allocator().alloc(u8, 65));
     const q1 = try a_norm.allocator().alloc(u8, 64);
     const q2 = try a_pad.allocator().alloc(u8, 64);
 
-    // Relative pointer stride differs when pad_allocs is active.
     const diff_norm = @abs(@as(isize, @intCast(@intFromPtr(q1.ptr))) - @as(isize, @intCast(@intFromPtr(p1.ptr))));
     const diff_pad = @abs(@as(isize, @intCast(@intFromPtr(q2.ptr))) - @as(isize, @intCast(@intFromPtr(p2.ptr))));
     try testing.expect(diff_norm != diff_pad or @intFromPtr(p1.ptr) != @intFromPtr(p2.ptr));
@@ -233,12 +214,6 @@ test "ReachTracker enforces mandatory sometimes coverage" {
     try reach.assertAllReached(&.{ "partial-write", "sigkill-recovery" });
     try testing.expectError(error.ReachAssertionFailed, reach.assertAllReached(&.{ "partial-write", "never-hit" }));
 }
-
-// Synthetic simulations for the Stage 0 double-run determinism gate:
-// 1. Clean ID-ordered simulation: must pass verifyDeterminism across seeds.
-// 2. Buggy pointer-ordered simulation: sorts heap nodes by @intFromPtr(ptr)
-//    at tick 25 -> must fail verifyDeterminism with DeterminismViolation and
-//    bisectFirstDivergentTick must pinpoint tick 25.
 
 const SimNode = struct {
     id: u32,
@@ -265,7 +240,6 @@ fn runSyntheticSim(
     var actor_rng = k.forkRng("actors");
     const a = k.allocator();
 
-    // Allocate 8 heap nodes (addresses shift under pad_allocs=true).
     var nodes: [8]*SimNode = undefined;
     for (&nodes, 0..) |*slot, i| {
         const n = try a.create(SimNode);
@@ -281,13 +255,11 @@ fn runSyntheticSim(
 
         if (comptime inject_ptr_bug) {
             if (step_i == 25) {
-                // Intentional nondeterminism bug: sort nodes by heap pointer address!
                 std.mem.sort(*SimNode, &nodes, {}, struct {
                     fn lt(_: void, lhs: *SimNode, rhs: *SimNode) bool {
                         return @intFromPtr(lhs) < @intFromPtr(rhs);
                     }
                 }.lt);
-                // Fold pointer-dependent order into state hash.
                 for (nodes) |n| {
                     var buf: [8]u8 = undefined;
                     std.mem.writeInt(u64, &buf, n.value ^ @as(u64, @intFromPtr(n)), .little);
@@ -296,7 +268,6 @@ fn runSyntheticSim(
             }
         }
 
-        // Canonical ID-ordered update.
         const pick: usize = @intCast(actor_rng.range(0, nodes.len));
         nodes[pick].value +%= actor_rng.nextU64();
         _ = k.recordEvent(@intCast(nodes[pick].id), 1, 0, @intCast(step_i), @truncate(nodes[pick].value));
@@ -380,13 +351,11 @@ test "virke.sys routes clocks, sleep, and AF_UNIX IPC through SimKernel under -D
     defer k.unbind();
     try testing.expect(sys.simHooksBound());
 
-    // Virtual 10-hour sleep finishes in zero wall time.
     const t0 = sys.monotonicNs();
     const ten_hours_ns: u64 = 10 * 3600 * std.time.ns_per_s;
     sys.sleep(ten_hours_ns);
     try testing.expectEqual(t0 + ten_hours_ns, sys.monotonicNs());
 
-    // AF_UNIX bind / listen / connect / poll / accept / send / read routed through SimTransport.
     var addr: std.os.linux.sockaddr.un = .{ .path = @splat(0) };
     const path = "/run/sim-test.sock";
     @memcpy(addr.path[0..path.len], path);
@@ -412,13 +381,11 @@ test "virke.sys routes clocks, sleep, and AF_UNIX IPC through SimKernel under -D
     };
     try sys.writevAll(cli, &iov);
 
-    // Advance virtual clock via sys.sleep so delayed packet arrives.
     sys.sleep(5 * std.time.ns_per_ms);
     var out: [32]u8 = undefined;
     const n = try sys.read(acc, &out);
     try testing.expectEqualStrings("hello sim", out[0..n]);
 
-    // Pipe via sys.pipe2 routes through SimTransport too.
     const pfds = try sys.pipe2(.{ .NONBLOCK = true });
     defer sys.close(pfds[0]);
     defer sys.close(pfds[1]);

@@ -18,7 +18,6 @@ fn makeTempDir(buf: []u8, tag: []const u8) ![]const u8 {
 }
 
 fn cleanupDir(path: []const u8) void {
-    // Best-effort unlink known test files and rmdir.
     var pbuf: [512]u8 = undefined;
     if (std.fmt.bufPrintSentinel(&pbuf, "{s}/manifest.bin", .{path}, 0)) |p| _ = linux.unlink(p) else |_| {}
     for (1..20) |id| {
@@ -40,17 +39,15 @@ test "format sizes and snabb pre-hash parity" {
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(fmt.SnabbDouble));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(fmt.SnabbStr));
 
-    // Exact Clojure Murmur3 hashes verified in snabb/runtime/hash.zig:143.
     try std.testing.expectEqual(@as(u32, 1392991556), fmt.snabbHashLong(1));
     try std.testing.expectEqual(@as(u32, 0), fmt.snabbHashLong(0));
     try std.testing.expectEqual(@as(u32, 0), fmt.snabbHashDouble(0.0));
     try std.testing.expectEqual(@as(u32, 0), fmt.snabbHashDouble(-0.0));
 
-    // UTF-16 units for ASCII vs surrogate pair emoji.
     const ascii = fmt.utf8JavaHashAndUnits("chrome renderer");
     try std.testing.expectEqual(@as(u32, 15), ascii.units);
     const emoji = fmt.utf8JavaHashAndUnits("a🚀b");
-    try std.testing.expectEqual(@as(u32, 4), emoji.units); // 'a' + 2 surrogates + 'b'
+    try std.testing.expectEqual(@as(u32, 4), emoji.units);
 }
 
 test "valKey order-preserving encoding" {
@@ -96,11 +93,9 @@ test "SPSC ring push/drain wrap-around, overflow, and privacy rejection" {
 
     var r = ring.SpscRing.initInMemory(buf, .segel);
 
-    // Privacy gate at producer level rejects raw keystrokes.
     try std.testing.expect(!r.pushStr(100, 1, "roder", "raw-key", "hunter2", .assert));
     try std.testing.expectEqual(@as(u64, 1), r.rejectedPrivacyCount());
 
-    // Push enough records to wrap around the 256 KB ring multiple times.
     var total_drained: usize = 0;
     const Ctx = struct {
         count: *usize,
@@ -132,7 +127,6 @@ test "store append, seal, EAVT/AVET/T-log/as-of, and pre-hashed leaf read" {
     defer cleanupDir(dir);
 
     const cfg = store.StoreConfig{
-        // These histories are producer-stamped; tx_ns must stay theirs.
         .tx_clock = .producer,
         .hot_max_datoms = 256,
         .hot_max_arena = 64 * 1024,
@@ -148,22 +142,18 @@ test "store append, seal, EAVT/AVET/T-log/as-of, and pre-hashed leaf read" {
     const e_proc = fmt.entityId("proc/label", "chrome renderer");
     const e_frame = fmt.entityId("segel/frame", "main");
 
-    // Batch 1: assert initial state + string leaf + float + int.
     const seq1 = try w.appendBatch(&.{
         .{ .tx_ns = 1000, .entity = e_ws2, .attr_ns = "segel", .attr_name = "ws-layout", .val_kind = .snabb_leaf, .val_raw = fmt.SNABB_TAG_STRING, .payload = "[:hsplit 0.5]" },
         .{ .tx_ns = 1000, .entity = e_proc, .attr_ns = "proc", .attr_name = "label", .val_kind = .snabb_leaf, .val_raw = fmt.SNABB_TAG_STRING, .payload = "chrome renderer" },
         .{ .tx_ns = 1000, .entity = e_frame, .attr_ns = "segel", .attr_name = "frame-draw-us", .val_kind = .snabb_imm, .val_raw = fmt.snabbMakeFix(4200) },
         .{ .tx_ns = 1500, .entity = e_frame, .attr_ns = "segel", .attr_name = "frame-draw-us", .val_kind = .snabb_imm, .val_raw = fmt.snabbMakeFix(28410) },
-        // Privacy violation must be silently dropped by Layer 2 ingest gate.
         .{ .tx_ns = 1500, .entity = e_proc, .attr_ns = "proc", .attr_name = "cmdline", .val_kind = .snabb_leaf, .val_raw = fmt.SNABB_TAG_STRING, .payload = "secret-bridge-token" },
     }, true);
     try std.testing.expectEqual(@as(u64, 4), seq1);
     try std.testing.expectEqual(@as(u64, 1), w.rejected_privacy);
 
-    // Seal segment 1 -> immutable .sealed with EAVT + AVET + fences + CRC32C.
     try w.sealCurrentHot();
 
-    // Batch 2 in fresh hot segment: update layout at t=2000, retract at t=3000.
     _ = try w.appendBatch(&.{
         .{ .tx_ns = 2000, .entity = e_ws2, .attr_ns = "segel", .attr_name = "ws-layout", .val_kind = .snabb_leaf, .val_raw = fmt.SNABB_TAG_STRING, .payload = "[:vsplit 0.65]" },
     }, true);
@@ -175,11 +165,9 @@ test "store append, seal, EAVT/AVET/T-log/as-of, and pre-hashed leaf read" {
     try std.testing.expectEqual(@as(usize, 1), rd.sealed.items.len);
     try std.testing.expectEqual(@as(u64, 5), rd.totalDatoms());
 
-    // Time-travel as-of t=1200 vs t=2500.
     const at_1200 = rd.latestAttrAsOf(e_ws2, "segel", "ws-layout", 1200).?;
     try std.testing.expectEqualStrings("[:hsplit 0.5]", at_1200.strBytes().?);
 
-    // Verify pre-hashed SnabbStr header in read-only PROT_READ memory!
     const leaf_str: *const fmt.SnabbStr = @ptrCast(@alignCast(at_1200.leafPtr().?));
     try std.testing.expectEqual(fmt.SNABB_TAG_STRING, leaf_str.h.tag);
     try std.testing.expectEqual(fmt.SNABB_FLAG_HASHED, leaf_str.h.flags);
@@ -188,7 +176,6 @@ test "store append, seal, EAVT/AVET/T-log/as-of, and pre-hashed leaf read" {
     const at_2500 = rd.latestAttrAsOf(e_ws2, "segel", "ws-layout", 2500).?;
     try std.testing.expectEqualStrings("[:vsplit 0.65]", at_2500.strBytes().?);
 
-    // AVET range scan: frame-draw-us > 16600 must find only the 28410 drop!
     var hits: usize = 0;
     var hit_val: i64 = 0;
     const AvCtx = struct {
@@ -212,7 +199,6 @@ test "crash recovery: corrupt hot batch tail and corrupt A/B manifest slot fallb
     defer cleanupDir(dir);
 
     const cfg = store.StoreConfig{
-        // These histories are producer-stamped; tx_ns must stay theirs.
         .tx_clock = .producer,
         .hot_max_datoms = 128,
         .hot_max_arena = 32 * 1024,
@@ -232,14 +218,11 @@ test "crash recovery: corrupt hot batch tail and corrupt A/B manifest slot fallb
             .{ .tx_ns = 200, .entity = e1, .attr_ns = "k", .attr_name = "v", .val_kind = .snabb_imm, .val_raw = fmt.snabbMakeFix(20) },
         }, true);
 
-        // Simulate torn crash: corrupt the 2nd BatchCheck's CRC32C in the hot segment!
         const hdr = w.hot_hdr.?;
         const checks: [*]fmt.BatchCheck = @ptrCast(@alignCast(w.hot_map.?.ptr + @as(usize, @intCast(hdr.eavt_off))));
         checks[1].crc32 ^= 0xDEADBEEF;
 
-        // Also simulate a torn A/B manifest write by corrupting slot A after sealing once.
         try w.sealCurrentHot();
-        // Append one good batch and one corrupted batch to new hot segment 2.
         _ = try w.appendBatch(&.{
             .{ .tx_ns = 300, .entity = e1, .attr_ns = "k", .attr_name = "v", .val_kind = .snabb_imm, .val_raw = fmt.snabbMakeFix(30) },
         }, true);
@@ -250,14 +233,11 @@ test "crash recovery: corrupt hot batch tail and corrupt A/B manifest slot fallb
         const checks2: [*]fmt.BatchCheck = @ptrCast(@alignCast(w.hot_map.?.ptr + @as(usize, @intCast(hdr2.eavt_off))));
         checks2[1].crc32 ^= 0xCAFEBABE;
 
-        // Corrupt the inactive manifest slot? Corrupt whichever slot is NOT active and verify valid peer wins,
-        // AND verify corrupting a slot falls back to valid peer.
         var bad_bytes: [64]u8 = @splat(0xFF);
         const bad_slot_off: i64 = @intCast(@as(usize, 1 - w.active_slot_idx) * fmt.PAGE_SIZE);
         _ = linux.pwrite(w.manifest_fd, &bad_bytes, bad_bytes.len, bad_slot_off);
     }
 
-    // Reopen: writer must recover cleanly, dropping the corrupted 2nd hot batch (v=40) while keeping v=30!
     var w2 = try store.StoreWriter.open(std.testing.allocator, dir, cfg);
     defer w2.close();
     try std.testing.expectEqual(@as(u64, 1), w2.recovered_dropped_batches);
@@ -275,7 +255,6 @@ test "physical privacy redaction: forgetEntity removes bytes from disk" {
     defer cleanupDir(dir);
 
     const cfg = store.StoreConfig{
-        // These histories are producer-stamped; tx_ns must stay theirs.
         .tx_clock = .producer,
         .hot_max_datoms = 128,
         .hot_max_arena = 32 * 1024,
@@ -305,7 +284,6 @@ test "physical privacy redaction: forgetEntity removes bytes from disk" {
     try std.testing.expect(rd.latestAttrAsOf(e_drop, "app", "title", 1000) == null);
     try std.testing.expectEqualStrings("keep me", rd.latestAttrAsOf(e_keep, "app", "title", 1000).?.strBytes().?);
 
-    // Verify secret_marker bytes are physically absent from every mapped segment!
     for (rd.sealed.items) |*s| {
         const raw = s.base[0..s.len];
         try std.testing.expect(std.mem.indexOf(u8, raw, secret_marker) == null);
@@ -347,7 +325,6 @@ test "concurrent writer + 4 readers seqlock stress test" {
                         const tlog = h.tlogSlice(wm.datom_count);
                         const last = tlog[tlog.len - 1];
                         if (last.tx_seq < prev_seq and h.seg_id == rd.hot.?.seg_id) {
-                            // Watermark must never go backwards within a segment.
                             _ = errs.fetchAdd(1, .monotonic);
                         }
                         if (last.tx_seq > prev_seq) prev_seq = last.tx_seq;
@@ -390,8 +367,6 @@ test "wire batch encode/decode round-trip" {
     try std.testing.expectEqualStrings("kaj", decoded[1].payload);
 }
 
-// Seeds: VIRKE_PBT_SEED=<n> replays one; the seed in use is printed on failure.
-
 const sys = @import("sys");
 
 fn pbtSeed() u64 {
@@ -405,7 +380,6 @@ fn pick(r: std.Random, comptime T: type, menu: []const T) T {
     return menu[r.uintLessThan(usize, menu.len)];
 }
 
-/// Every path a producer may be handed for `name` in `dir` (base + this pid's siblings).
 fn ringCandidates(dir: []const u8, name: []const u8, out: *[9][256]u8, lens: *[9]usize) void {
     const pid = linux.getpid();
     for (0..9) |k| {
@@ -419,7 +393,6 @@ fn ringCandidates(dir: []const u8, name: []const u8, out: *[9][256]u8, lens: *[9
     }
 }
 
-/// 6000 records of 72 bytes overrun the 256 KB ring when no consumer runs.
 const MAX_RECS: usize = 6000;
 
 const ProducerThread = struct {
@@ -462,7 +435,6 @@ const Consumer = struct {
         c.got[p][@intCast(v)] +|= 1;
     }
 
-    /// One factd step: discover ring files, drain each.
     fn step(c: *Consumer) void {
         for (0..9) |k| {
             if (c.rings[k] == null) {
@@ -506,10 +478,6 @@ test "PBT: concurrent producers of one ring name each get a ring of their own; e
             _ = linux.rmdir(@ptrCast(&z));
         }
 
-        // Boundary menu around the 1 + MAX_PID_RINGS names a process may hold.
-        // Weighted so 24 cases all but surely reach a busy name (10) and a full
-        // ring (MAX_RECS with no consumer running): seed 14547336564964333957
-        // drew neither full-ring case under uniform weights.
         const want = pick(r, usize, &.{ 1, 2, 3, 9, 10, 10 });
         const n = pick(r, usize, &.{ 0, 1, 64, 1500, MAX_RECS, MAX_RECS, MAX_RECS, MAX_RECS });
         const concurrent_consumer = case % 3 == 0;
@@ -527,10 +495,8 @@ test "PBT: concurrent producers of one ring name each get a ring of their own; e
             }
         }
         defer for (producers[0..opened]) |*p| p.r.close();
-        // Never: more claims succeed than there are names, or a name is refused early.
         try std.testing.expectEqual(@min(want, 9), opened);
         if (opened > 1) reach_shared_name += 1;
-        // Safety: no two producers write to the same file.
         for (producers[0..opened], 0..) |*a, i| for (producers[i + 1 .. opened]) |*b| {
             const sa = try sys.fstat(a.r.fd);
             const sb = try sys.fstat(b.r.fd);
@@ -558,15 +524,12 @@ test "PBT: concurrent producers of one ring name each get a ring of their own; e
         for (cons.rings) |o| if (o) |h| try std.testing.expectEqual(@as(u64, 0), h.tornBytes());
         for (producers[0..opened]) |*p| {
             if (p.refused > 0) reach_refused += 1;
-            // Every refusal is counted where factd can see it.
             try std.testing.expectEqual(@as(u64, p.refused), p.r.droppedCount());
             for (0..n) |i| {
                 try std.testing.expectEqual(@as(u8, if (p.accepted[i]) 1 else 0), got[p.id - 1][i]);
             }
         }
 
-        // Reap: close a drawn subset of producers; factd may reap only rings
-        // that are per-process, unheld and drained.
         var closed: [9]bool = @splat(false);
         for (producers[0..opened], 0..) |*p, i| if (r.boolean()) {
             p.r.close();
@@ -593,7 +556,6 @@ test "PBT: concurrent producers of one ring name each get a ring of their own; e
                 cons.rings[k] = null;
             }
         }
-        // After a reap, a producer asking again still gets a ring the consumer finds.
         var again = try ring.SpscRing.openOrCreate(paths[0][0..lens[0]], .segel);
         defer again.close();
         try std.testing.expect(again.pushInt(1, 1, "segel", "frame-draw-us", 0, .assert));
@@ -605,7 +567,6 @@ test "PBT: concurrent producers of one ring name each get a ring of their own; e
         }
         try std.testing.expect(seen_again);
     }
-    // Reach: the generator hit sharing, the busy boundary, full rings and reaping.
     try std.testing.expect(reach_shared_name > 0);
     try std.testing.expect(reach_busy > 0);
     try std.testing.expect(reach_refused > 0);
@@ -621,7 +582,6 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
 
     var reach_unsorted_sealed: usize = 0;
     var reach_nonempty_hit: usize = 0;
-    // Segments sealed by older stores keep arrival order and no flag.
     var reach_legacy_out_of_order: usize = 0;
     var reach_future_history: usize = 0;
 
@@ -631,9 +591,6 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
         defer cleanupDir(dir);
 
         const n = pick(r, usize, &.{ 0, 1, 2, 255, 256, 257, 900 });
-        // Per-case clock shape: what a monotonic producer, a wall-clock one,
-        // a test fixture and a mix of them stamp. tx_ns 0 is the store's
-        // "stamp it now" value, so the oracle cannot know it and it is not drawn.
         const shape = r.uintLessThan(u8, 7);
         const now: i64 = 1_766_000_000 * std.time.ns_per_s;
         const tx = try gpa.alloc(i64, n);
@@ -648,7 +605,6 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
                 2 => r.intRangeAtMost(i64, 1, 50_000) * std.time.ns_per_s,
                 3 => if (r.boolean()) now + r.intRangeAtMost(i64, 0, 3600) * std.time.ns_per_s else r.intRangeAtMost(i64, 1, 3000) * std.time.ns_per_s,
                 4 => now + r.intRangeAtMost(i64, 0, 3) * 1000,
-                // A producer clock centuries ahead, as a bad RTC reports.
                 6 => std.math.maxInt(i64) - r.intRangeAtMost(i64, 0, 1 << 60),
                 else => pick(r, i64, &.{ 1, 2, 1000, now - 1, now, now + 1, std.math.maxInt(i64) - 1 }),
             };
@@ -659,7 +615,6 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
         const legacy = r.uintLessThan(u8, 3) == 0;
         {
             var w = try store.StoreWriter.open(gpa, dir, .{
-                // These histories are producer-stamped; tx_ns must stay theirs.
                 .tx_clock = .producer,
                 .hot_max_datoms = 256,
                 .hot_max_arena = 64 * 1024,
@@ -740,8 +695,6 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
             }
         }
 
-        // The same store reopened with the server clock: its stamps follow the
-        // wall clock, however far ahead the producer-stamped history ran.
         {
             var w = try store.StoreWriter.open(gpa, dir, .{
                 .hot_max_datoms = 256,
@@ -765,9 +718,6 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
     try std.testing.expect(reach_legacy_out_of_order > 0);
 }
 
-// Property: whatever hot_max_batches a restart brings, every durable record
-// written before or after it reads back. Limits are drawn around the dict
-// log's page size, where the hot file's own capacity and the config differ.
 test "PBT: a restart with another hot_max_batches keeps every durable record" {
     const seed = pbtSeed();
     errdefer std.debug.print("batch-limit PBT seed: VIRKE_PBT_SEED={d}\n", .{seed});
@@ -804,15 +754,6 @@ test "PBT: a restart with another hot_max_batches keeps every durable record" {
     try std.testing.expect(reach_past_file > 0);
 }
 
-// Property: compaction and the manifest cap never change what a reader sees.
-// Oracle: a model list of every datom the writer acknowledged. Each case draws
-// its own policy (swarm): value kinds, attr and entity pools, how many
-// segments (a boundary menu around MAX_MANIFEST_SEGS), how far time jumps
-// between batches, and whether poison batches (that fail half way after
-// interning a new attr) appear. After building, the store is read back
-// through the reader and compared with the model, then a day roll-up runs at
-// a drawn `now` and the comparison repeats. Replay one case by setting
-// `compact_replay_seed` to the seed a failure prints.
 const compact_replay_seed: ?u64 = null;
 const compact_cases: usize = 48;
 
@@ -936,8 +877,6 @@ fn expectSameDatom(want: ModelDatom, got: ModelDatom) !void {
     }
 }
 
-/// Every read the reader offers agrees with the model: the full T-log, a
-/// drawn time window, and as-of lookups for every (entity, attr).
 fn checkReads(gpa: std.mem.Allocator, dir: []const u8, model: []const ModelDatom, rng: std.Random, n_ent: u8, n_attr: u8) !void {
     var rd = try reader.StoreReader.open(gpa, dir);
     defer rd.close();
@@ -1002,7 +941,6 @@ fn runCompactCase(gpa: std.mem.Allocator, seed: u64, reach: *CompactReach) !void
     try ring.ensureDir0700(dir);
 
     const cfg = store.StoreConfig{
-        // These histories are producer-stamped; tx_ns must stay theirs.
         .tx_clock = .producer,
         .hot_max_datoms = 64,
         .hot_max_arena = 16 * 1024,
@@ -1045,8 +983,6 @@ fn runCompactCase(gpa: std.mem.Allocator, seed: u64, reach: *CompactReach) !void
         const per = 1 + rng.uintLessThan(usize, 6);
         var items: [6]store.InputDatom = undefined;
         var pending: [6]ModelDatom = undefined;
-        // A late producer: a ring drained after the seal, so this segment
-        // starts before the previous one ended.
         const late = max_jump > 0 and rng.uintLessThan(u8, 3) == 0;
         for (0..per) |i| {
             if (max_jump > 0) now += rng.intRangeAtMost(i64, 0, max_jump);
@@ -1108,8 +1044,6 @@ fn runCompactCase(gpa: std.mem.Allocator, seed: u64, reach: *CompactReach) !void
         }
 
         if (poison_rate > 0 and rng.uintLessThan(u8, 4) < poison_rate) {
-            // A fresh attr interned first, then a leaf no hot segment can hold:
-            // the batch must fail and leave no trace, including its attr id.
             var pname: [16]u8 = undefined;
             const pn = try std.fmt.bufPrint(&pname, "poison-{d}", .{si});
             const bad = [_]store.InputDatom{
@@ -1150,7 +1084,6 @@ fn runCompactCase(gpa: std.mem.Allocator, seed: u64, reach: *CompactReach) !void
     }
     try checkReads(gpa, dir, model.items, rng, n_ent, n_attr);
 
-    // The merged files must survive a writer restart (manifest + recovery path).
     w.close();
     closed = true;
     w = try store.StoreWriter.open(gpa, dir, cfg);
@@ -1172,16 +1105,12 @@ test "property: compaction and the manifest cap preserve every read" {
             return e;
         };
     }
-    // Reach: a green run must have exercised the paths the property is about.
     try std.testing.expect(reach.hit_cap > 0);
     try std.testing.expect(reach.merged_days > 0);
     try std.testing.expect(reach.poison > 0);
     try std.testing.expect(reach.kw_across_segments > 0);
 }
 
-// Roll-up of warm segments, against a model that keeps, straight from the
-// promise, each hour's lowest, highest and newest sample. Set
-// `rollup_replay_seed` to the seed a failure prints. Soak: raise rollup_cases.
 const rollup_replay_seed: ?u64 = null;
 const rollup_cases: usize = 64;
 
@@ -1195,7 +1124,6 @@ const RollDatom = struct {
     durable: bool,
     val: RollValue,
 
-    /// null when the two are not ordered against each other.
     fn order(a: RollDatom, b: RollDatom) ?std.math.Order {
         if (std.meta.activeTag(a.val) != std.meta.activeTag(b.val)) return null;
         return switch (a.val) {
@@ -1211,7 +1139,6 @@ const roll_attrs = [_]struct { ns: []const u8, name: []const u8, rolls: bool }{
     .{ .ns = "proc", .name = "pss-kb", .rolls = true },
     .{ .ns = "segel", .name = "frame-draw-us", .rolls = true },
     .{ .ns = "segel", .name = "checkpoint", .rolls = true },
-    // Names next to the ones that roll up.
     .{ .ns = "segel", .name = "frame", .rolls = false },
     .{ .ns = "segel", .name = "checkpoint-note", .rolls = false },
     .{ .ns = "process", .name = "pss-kb", .rolls = false },
@@ -1285,8 +1212,6 @@ fn rollText(buf: *[32]u8, c: u8) []u8 {
     return buf[0..n];
 }
 
-/// Holds every sealed segment to the model (tx_seq i + 1 is model[i]), warm
-/// ones exactly. `rolled_before` is the latest cutoff any compaction had.
 fn checkRolledUp(gpa: std.mem.Allocator, dir: []const u8, model: []const RollDatom, now: i64, rolled_before: i64, reach: *RollReach) !void {
     var rd = try reader.StoreReader.open(gpa, dir);
     defer rd.close();
@@ -1324,7 +1249,6 @@ fn checkRolledUp(gpa: std.mem.Allocator, dir: []const u8, model: []const RollDat
     }
     try std.testing.expectEqual(model.len, next);
 
-    // As of the end of an hour, nothing a roll-up drops may show.
     for (model) |probe| {
         const end = (@divFloor(probe.tx_ns, roll_hour) + 1) * roll_hour - 1;
         var best: ?usize = null;
@@ -1348,7 +1272,6 @@ fn runRollupCase(gpa: std.mem.Allocator, seed: u64, reach: *RollReach) !void {
     const dir = try std.fmt.bufPrint(&dbuf, "/tmp/virke-facts-test-rollup-{x}", .{seed ^ @as(u64, @bitCast(@as(i64, @intCast(linux.getpid()))))});
     try ring.ensureDir0700(dir);
     var w = try store.StoreWriter.open(gpa, dir, .{
-        // Histories are producer-stamped so that they can span months.
         .tx_clock = .producer,
         .hot_max_datoms = 64,
         .hot_max_arena = 16 * 1024,
@@ -1363,8 +1286,6 @@ fn runRollupCase(gpa: std.mem.Allocator, seed: u64, reach: *RollReach) !void {
     }
 
     const size_menu = [_]usize{ 0, 1, 2, 3, 40, 300 };
-    // Days rolled up one by one and then merged as a month need weeks of
-    // history with compactions along the way; free draws seldom line that up.
     const months = rng.uintLessThan(u8, 4) == 0;
     const n = if (months) 300 else size_menu[rng.uintLessThan(usize, size_menu.len)];
     const gap_menu = [_]i64{ 0, 1, std.time.ns_per_min, 10 * std.time.ns_per_min, roll_hour, 9 * roll_hour };
@@ -1381,13 +1302,11 @@ fn runRollupCase(gpa: std.mem.Allocator, seed: u64, reach: *RollReach) !void {
     var model: std.ArrayListUnmanaged(RollDatom) = .empty;
     defer model.deinit(gpa);
     const start_hour = @divFloor(@as(i64, 1_700_000_000) * std.time.ns_per_s, roll_hour);
-    // On, just before and just after the start of an hour, and anywhere.
     const start_menu = [_]i64{ 0, -1, 1, rng.intRangeLessThan(i64, 0, 40 * 24 * roll_hour) };
     var now = start_hour * roll_hour + start_menu[rng.uintLessThan(usize, start_menu.len)];
     var rolled_before: i64 = std.math.minInt(i64);
     while (model.items.len < n) {
         if (max_gap > 0) now += rng.intRangeAtMost(i64, 0, max_gap);
-        // A ring drained late delivers samples older than the ones before.
         const late = max_gap > 0 and rng.uintLessThan(u8, 8) == 0;
         const durable = rng.uintLessThan(u8, 10) == 0;
         const attr = rng.uintLessThan(usize, n_attr);
@@ -1421,7 +1340,6 @@ fn runRollupCase(gpa: std.mem.Allocator, seed: u64, reach: *RollReach) !void {
         var b8: [8]u8 = undefined;
         var text: [32]u8 = undefined;
         const as_leaf = rng.boolean();
-        // Either sign: one keys above every number, the other below.
         const nan = std.math.copysign(std.math.nan(f64), if (rng.boolean()) @as(f64, 1) else -1);
         const float: f64 = if (d.val == .float) d.val.float else nan;
         if (d.val == .text or (as_leaf and d.val != .boolean)) it.val_kind = .snabb_leaf;
@@ -1456,7 +1374,6 @@ fn runRollupCase(gpa: std.mem.Allocator, seed: u64, reach: *RollReach) !void {
         }
     }
     try w.sealCurrentHot();
-    // Around the moment the newest sample turns warm, and long after.
     const age_menu = [_]i64{ 0, 48 * roll_hour, 48 * roll_hour + 1, 60 * 24 * roll_hour };
     now += if (months) 60 * 24 * roll_hour else age_menu[rng.uintLessThan(usize, age_menu.len)];
     var rolled_segs: usize = 0;
@@ -1468,7 +1385,6 @@ fn runRollupCase(gpa: std.mem.Allocator, seed: u64, reach: *RollReach) !void {
     rolled_before = @max(rolled_before, now - 48 * roll_hour);
     try checkRolledUp(gpa, dir, model.items, now, rolled_before, reach);
 
-    // Nothing is left to do, so a second pass must not write a file.
     const settled = w.manifest.next_seg_id;
     try std.testing.expectEqual(@as(usize, 0), try w.compactFinishedDays(now));
     try std.testing.expectEqual(settled, w.manifest.next_seg_id);
@@ -1517,9 +1433,6 @@ test "property: a warm roll-up keeps each hour's lowest, highest and newest samp
     }
 }
 
-// Real Unix socket, real client: every reply length an old (56-byte) or new
-// (64-byte) daemon could send, plus every short one. Old daemons read as
-// failed_ring_batches = 0, so a rebuilt client works until factd restarts.
 test "clientStatus reads old short and new full status replies" {
     var dbuf: [256]u8 = undefined;
     const dir = try makeTempDir(&dbuf, "status-compat");
@@ -1605,7 +1518,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
                 .flags = fmt.FLAG_REDACTION_EXEMPT,
             },
         }, true);
-        // Verify V2 flag on hot segment.
         const hhdr = w.hot_hdr.?;
         try std.testing.expect((hhdr.flags & fmt.SEG_FLAG_PRODUCER_NS_V2) != 0);
         try std.testing.expect((hhdr.flags & fmt.SEG_FLAG_PRODUCER_NS) == 0);
@@ -1616,7 +1528,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
     var spbuf: [512]u8 = undefined;
     const seg_path = try store.formatSegPath(&spbuf, dir, 1, "sealed");
 
-    // 1. V2 sealed segment: exact binary layout and producer_ns decode.
     var orig_hdr: fmt.SegmentHeader = undefined;
     {
         var rd = try reader.StoreReader.open(gpa, dir);
@@ -1635,7 +1546,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
 
     const writeHeader = struct {
         fn run(path: []const u8, raw_hdr: *[fmt.PAGE_SIZE]u8) !void {
-            // Recompute header_crc32 at offset 172.
             @memset(raw_hdr[172..176], 0);
             const crc = fmt.crc32c(raw_hdr);
             std.mem.writeInt(u32, raw_hdr[172..176], crc, .little);
@@ -1650,7 +1560,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
         }
     }.run;
 
-    // 2. Legacy pre-T709 v1 header bytes (no producer_ns flag, src_off == 0, bloom@184, zones@2232).
     {
         var raw: [fmt.PAGE_SIZE]u8 align(fmt.PAGE_SIZE) = std.mem.asBytes(&orig_hdr).*;
         const h: *fmt.SegmentHeader = @ptrCast(&raw);
@@ -1671,13 +1580,10 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
         try std.testing.expect(s.zoneForAttr(0) != null);
     }
 
-    // 3. T709-window shifted header bytes (legacy 1<<1 flag, src_off@184, bloom@192, zones@2240, offset 8376 == 0).
     {
         var raw: [fmt.PAGE_SIZE]u8 align(fmt.PAGE_SIZE) = std.mem.asBytes(&orig_hdr).*;
-        // Set legacy flag without V2.
         const legacy_flags: u32 = (orig_hdr.flags & ~fmt.SEG_FLAG_PRODUCER_NS_V2) | fmt.SEG_FLAG_PRODUCER_NS;
         std.mem.writeInt(u32, raw[180..184], legacy_flags, .little);
-        // Place src_off at 184, bloom at 192, zones at 2240 (T709 layout).
         @memset(raw[184..], 0);
         std.mem.writeInt(u64, raw[184..192], orig_hdr.src_off, .little);
         @memcpy(raw[192 .. 192 + fmt.BLOOM_BYTES], &orig_hdr.bloom);
@@ -1690,7 +1596,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
         rd.verify_crc_on_open = true;
         const s = &rd.sealed.items[0];
         try std.testing.expect(fmt.isLegacyShiftedHeader(s.hdr));
-        // Must read real producer_ns (never page 0 "FBBFACT1") and find entity + zone!
         try std.testing.expectEqual(prod_ns, s.producerNs(0));
         try std.testing.expectEqual(prod_ns, store.sealedSrc(s.hdr, s.base, s.len).?[0]);
         try std.testing.expectEqual(@as(i64, 777), rd.latestAttrAsOf(ent, "abi", "metric", std.math.maxInt(i64)).?.intVal().?);
@@ -1699,7 +1604,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
         try std.testing.expectEqual(fmt.valKeySigned(777), z.max_val_key);
     }
 
-    // 4. Corrupt zero src_off with V2 flag must NEVER read page 0 ("FBBFACT1") as a timestamp.
     {
         var raw: [fmt.PAGE_SIZE]u8 align(fmt.PAGE_SIZE) = std.mem.asBytes(&orig_hdr).*;
         const h: *fmt.SegmentHeader = @ptrCast(&raw);
@@ -1717,8 +1621,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
         try std.testing.expect(store.sealedSrc(s.hdr, s.base, s.len) == null);
     }
 
-    // 5. Hot segment with src_off == 0 (e.g. legacy pre-src_off layout with V2 flag corrupted on):
-    //    recovery must NOT drop batches (hotBatchCap must not return 0) and must NOT clobber page 0.
     {
         var hdir_buf: [256]u8 = undefined;
         const hdir = try makeTempDir(&hdir_buf, "hot-zero-src");
@@ -1726,8 +1628,6 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
         {
             var w = try store.StoreWriter.open(gpa, hdir, cfg);
             defer w.close();
-            // Strip src_off from the fresh hot segment BEFORE appending so the batch CRC
-            // matches a segment without a producer_ns column while V2 flag is still set.
             w.hot_hdr.?.src_off = 0;
             _ = try w.appendBatch(&.{
                 .{
@@ -1740,10 +1640,8 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
                     .flags = fmt.FLAG_REDACTION_EXEMPT,
                 },
             }, true);
-            // Page 0 magic must remain untouched!
             try std.testing.expectEqualSlices(u8, &fmt.SEG_MAGIC, &w.hot_hdr.?.magic);
         }
-        // Reopen: recovery must preserve the batch instead of dropping 100% of batches.
         var w2 = try store.StoreWriter.open(gpa, hdir, cfg);
         defer w2.close();
         try std.testing.expectEqual(@as(u64, 1), w2.hot_hdr.?.datom_count);
@@ -1790,7 +1688,6 @@ test "ManifestSlot.last_server_tx_ns persists across restarts and falls back cle
         try std.testing.expectEqual(sealed_tx, w.last_tx_ns);
     }
 
-    // Reopen: resumes last_tx_ns directly from ManifestSlot.last_server_tx_ns.
     {
         var w = try store.StoreWriter.open(gpa, dir, cfg);
         defer w.close();
@@ -1798,7 +1695,6 @@ test "ManifestSlot.last_server_tx_ns persists across restarts and falls back cle
         try std.testing.expectEqual(sealed_tx, w.manifest.last_server_tx_ns);
     }
 
-    // Simulate pre-existing manifest with last_server_tx_ns == 0: must fall back cleanly.
     {
         var mpath_buf: [512]u8 = undefined;
         const mpath = try store.formatManifestPath(&mpath_buf, dir);
@@ -1817,12 +1713,10 @@ test "ManifestSlot.last_server_tx_ns persists across restarts and falls back cle
         try std.testing.expectEqual(sealed_tx, w.manifest.last_server_tx_ns);
     }
 
-    // Truncated & bad-magic hot files must be replaced cleanly without double-close.
     {
         var hbuf: [512]u8 = undefined;
         const loaded = (try store.loadManifestSlot(dir)).?;
         const hpath = try store.formatSegPath(&hbuf, dir, loaded.slot.hot_seg_id, "hot");
-        // Case 1: truncated (< PAGE_SIZE)
         {
             const fd = try sys.open(hpath, .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o600);
             defer sys.close(fd);
@@ -1834,7 +1728,6 @@ test "ManifestSlot.last_server_tx_ns persists across restarts and falls back cle
             try std.testing.expect(w.hot_hdr != null);
             try std.testing.expectEqualSlices(u8, &fmt.SEG_MAGIC, &w.hot_hdr.?.magic);
         }
-        // Case 2: full size, corrupt magic
         {
             const fd = try sys.open(hpath, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
             defer sys.close(fd);

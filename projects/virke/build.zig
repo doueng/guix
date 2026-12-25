@@ -1,61 +1,18 @@
 const std = @import("std");
 
-// virke: the Zig code the boatyard's projects share (snabb, tern, segel,
-// skal, roder). One package, one module per body of code:
-//
-//   sys    the std.posix wrappers Zig 0.16 removed, clocks, sleep and Io
-//   alloc  an allocator wrapper: counts, live and peak bytes, sizes, a
-//          budget, and a freeze that fails or panics on any allocation
-//   perf   hardware counters on the P-core's PMU, and pinning to a P-core
-//   bench  microbenchmarks against a stored baseline (benchSteps below)
-//   trace  Tracy zones and frames, empty unless -Dtracy=true
-//   sim    deterministic simulation substrate (clock, PRNG, transport, trace,
-//          double-run determinism gate, ddmin shrinker); routes sys with -Dsim=true
-//
-//   runtime_ctx   live vs sandboxed system paths (/run, BPF fs, user runtime dir)
-//   j313_handoff  non-blocking SCM_RIGHTS BPF map handoff client & server
-//   malm_rt       the shared Malm runtime (malm emit-rt), for --rt malm_rt
-//
-// and virke-guard, which fails a project that reaches into another
-// project's source or spells out a live system path (tools/guard.zig).
-// A consumer adds virke to build.zig.zon (zig fetch --save
-// git+https://...#<commit>), imports a module and runs the guard with its
-// tests (guardWith for --allow-live files):
-//
-//   const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
-//   mod.addImport("sys", virke.module("sys"));
-//   test_step.dependOn(@import("virke").guard(b, virke, &.{}));
-//
-//   zig build test     every module's tests, with and without libc, and the guard's
-//
-// A project with benchmarks adds the standard steps (bench, perf,
-// check-allocations, profile) with benchSteps, and honours -Dprofile with
-// profileOption; both are below.
 pub fn build(b: *std.Build) void {
-    // Static musl, as snabb, Tern and roder ship: the tests run anywhere,
-    // in a Guix build container too.
     const target = b.standardTargetOptions(.{ .default_target = .{ .abi = .musl } });
-    // A plain -Doptimize, so a consumer's b.dependency passes its own.
     const optimize = b.standardOptimizeOption(.{});
 
-    // Tracy, for the trace module: off unless the consumer passes .tracy = true,
-    // and then ztracy is fetched (a lazy dependency) and linked.
     const tracy = b.option(bool, "tracy", "Tracy zones in the trace module (default false)") orelse false;
     const trace_options = b.addOptions();
     trace_options.addOption(bool, "tracy", tracy);
 
-    // Deterministic simulation hooks for sys + sim: off unless -Dsim=true,
-    // keeping production builds free of branches and thread-local state.
     const sim = b.option(bool, "sim", "Deterministic simulation hooks in sys and sim (default false)") orelse false;
     const sim_options = b.addOptions();
     sim_options.addOption(bool, "sim", sim);
-    // Tier 1 (--fast) skips the multi-minute 5-year unoptimized Debug DST soak
-    // (test/facts_dst_test.zig); default `zig build test` and full `./check.sh` keep it.
     const fast = b.option(bool, "fast", "Skip multi-minute 5-year Debug DST soak (used by check.sh --fast)") orelse false;
 
-    // A module joins only when two or more projects use it.
-    // `tests` are the test files beyond test/<name>_test.zig, and
-    // `test_deps` what tests import that the module itself does not.
     const modules = [_]struct {
         name: []const u8,
         root: []const u8,
@@ -71,11 +28,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "sgtg2", .root = "src/sgtg2.zig" },
         .{ .name = "sim", .root = "src/sim.zig", .deps = &.{ "sys", "alloc" } },
         .{ .name = "facts", .root = "src/facts.zig", .deps = &.{"sys"}, .tests = &.{ "test/facts_dst_test.zig", "test/facts_memfd_test.zig" }, .test_deps = &.{"sim"} },
-        // Explicit live vs sandboxed system paths (/run, BPF fs, the user runtime dir).
         .{ .name = "runtime_ctx", .root = "src/runtime_ctx.zig", .deps = &.{"sys"} },
-        // Non-blocking j313-schedd SCM_RIGHTS map handoff (Client and Server separated).
         .{ .name = "j313_handoff", .root = "src/j313_handoff.zig", .deps = &.{"runtime_ctx"} },
-        // malm emit-rt's output: the helpers Malm modules import with --rt malm_rt.
         .{ .name = "malm_rt", .root = "src/malm_rt.zig", .test_deps = &.{"sys"} },
     };
 
@@ -97,9 +51,6 @@ pub fn build(b: *std.Build) void {
                 mod.linkLibrary(zt.artifact("tracy"));
             };
         }
-        // Each module's tests, as a consumer links it: with libc (segel,
-        // tern, snabb) and without (a static musl tool like roder). Tracy
-        // needs libc and C++, so its tests link libc only.
         for ([_]bool{ true, false }) |libc| {
             if (tracy and !libc and std.mem.eql(u8, m.name, "trace")) continue;
             const main_test = b.fmt("test/{s}_test.zig", .{m.name});
@@ -121,9 +72,6 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // guix's sim-hunter nightly sweeps fresh seeds: -Dsim-seed-base=<dated offset> -Dsim-seeds=N.
-    // They reach the test as environment variables, not build options, so the same
-    // knobs work from Bazel's --test_env, whose target has no options module.
     const sim_test_mod = b.createModule(.{
         .root_source_file = b.path("test/facts_dst_test.zig"),
         .target = target,
@@ -142,8 +90,6 @@ pub fn build(b: *std.Build) void {
     sim_run.setEnvironmentVariable("VIRKE_SIM_BUDGET_SEC", b.fmt("{d}", .{b.option(u32, "sim-budget-sec", "sim-test starts no seed after this many seconds (default 3000)") orelse 3000}));
     b.step("sim-test", "the five-year facts DST over -Dsim-seeds fresh seeds").dependOn(&sim_run.step);
 
-    // The harness on itself: test/bench_demo.zig through benchSteps, as a
-    // project would wire it, so `zig build bench` here shows the output.
     benchStepsWith(b, .{
         .src = b.path("src"),
         .project = "virke",
@@ -151,7 +97,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
     });
 
-    // The guard runs on the build machine, whatever the consumer targets.
     const guard_mod = b.createModule(.{
         .root_source_file = b.path("tools/guard.zig"),
         .target = b.graph.host,
@@ -160,7 +105,6 @@ pub fn build(b: *std.Build) void {
     const guard_exe = b.addExecutable(.{ .name = "virke-guard", .root_module = guard_mod });
     b.installArtifact(guard_exe);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = guard_mod })).step);
-    // test/guard/clean passes; test/guard/reaching breaks each rule once.
     const clean = b.addRunArtifact(guard_exe);
     clean.addDirectoryArg(b.path("test/guard/clean"));
     clean.addDirectoryArg(b.path("src"));
@@ -199,7 +143,6 @@ pub const GuardOptions = struct {
     allow_live: []const []const u8 = &.{},
 };
 
-/// guard with every option.
 pub fn guardWith(b: *std.Build, virke: *std.Build.Dependency, o: GuardOptions) *std.Build.Step {
     const run = b.addRunArtifact(virke.artifact("virke-guard"));
     run.setName("virke-guard");
@@ -207,7 +150,6 @@ pub fn guardWith(b: *std.Build, virke: *std.Build.Dependency, o: GuardOptions) *
     run.addDirectoryArg(virke.path("src"));
     for (o.allow_paths) |p| run.addArgs(&.{ "--allow-path", p });
     for (o.allow_live) |p| run.addArgs(&.{ "--allow-live", p });
-    // Its input is the whole tree, so it runs every time; it takes milliseconds.
     run.has_side_effects = true;
     return &run.step;
 }
@@ -281,7 +223,6 @@ pub fn benchSteps(b: *std.Build, virke: *std.Build.Dependency, o: BenchOptions) 
 }
 
 const BenchWith = struct {
-    /// virke's src, to build the harness in the bench's own mode.
     src: std.Build.LazyPath,
     project: []const u8,
     root_source_file: std.Build.LazyPath,
@@ -295,8 +236,6 @@ const BenchWith = struct {
 };
 
 fn benchStepsWith(b: *std.Build, o: BenchWith) void {
-    // The harness's timing loop and the tracking allocator are compiled in
-    // the bench's mode too, not the project's (Debug would time the loop).
     const opts: std.Build.Module.CreateOptions = .{
         .target = o.target,
         .optimize = o.optimize,
@@ -322,8 +261,6 @@ fn benchStepsWith(b: *std.Build, o: BenchWith) void {
     mod.addImport("perf", perf_mod);
     for (o.imports) |i| mod.addImport(i.name, i.module);
     const exe = b.addExecutable(.{ .name = b.fmt("{s}-bench", .{o.project}), .root_module = mod });
-    // Relative to the project root, the runs' working directory: the
-    // baseline need not exist yet (--save-baseline writes it).
     const baseline = o.baseline;
 
     const Step = struct { name: []const u8, desc: []const u8, flags: []const []const u8, sizes: bool };
@@ -347,8 +284,6 @@ fn benchStepsWith(b: *std.Build, o: BenchWith) void {
         b.step(s.name, s.desc).dependOn(&run.step);
     }
 
-    // profile: perf record over a --long run, then a report of the hot
-    // symbols and perf script's text, which profiler.firefox.com opens.
     const out = "zig-out/profile";
     const rec = b.addSystemCommand(&.{
         "sh", "-c",

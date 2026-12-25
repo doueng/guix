@@ -1,29 +1,8 @@
-//! virke-guard ROOT VIRKE_SRC [--allow-path PATH]... [--allow-live FILE]...
-//!
-//! Fails (exit 1) when the project at ROOT reaches into another project's
-//! source instead of depending on a package:
-//!
-//!   zon       a build.zig.zon dependency by .path (other than an allowed
-//!             one) or by a file:// URL, rather than a pinned .url and .hash
-//!   import    an @import or @embedFile whose path leaves ROOT
-//!   build     a build.zig string that names another checkout: "../..."
-//!             or ".../projects/..."
-//!   copy      a .zig file that repeats most of a virke module (VIRKE_SRC)
-//!             instead of importing it
-//!   live      a string literal naming a live system path (/run, /sys/fs/bpf)
-//!             outside a path module (runtime_ctx.zig, paths.zig, or a FILE
-//!             given with --allow-live): a test or sandbox then cannot move
-//!             it, and a headless run reaches the running system's sockets
-//!             and pinned maps
-//!
-//! Build products, caches and fetched packages are skipped.
 const std = @import("std");
 
 const skipped_dirs = [_][]const u8{ ".zig-cache", "zig-out", "zig-pkg", "deps", ".jj", ".jj-workspaces", ".git", "build", "rel", "node_modules" };
 
-/// A module line counts toward a copy when it is this long and not a comment.
 const min_line = 20;
-/// A file is a copy when it holds this share of a module's lines.
 const copy_share = 0.5;
 
 const Module = struct { name: []const u8, lines: std.StringHashMapUnmanaged(void) };
@@ -79,7 +58,6 @@ pub fn checkZon(file: []const u8, text: []const u8, allowed: []const []const u8)
     }
 }
 
-/// @import and @embedFile paths that leave ROOT.
 pub fn checkImports(file: []const u8, text: []const u8) void {
     for ([_][]const u8{ "@import(\"", "@embedFile(\"" }) |call| {
         var i: usize = 0;
@@ -94,7 +72,6 @@ pub fn checkImports(file: []const u8, text: []const u8) void {
     }
 }
 
-/// build.zig strings that name another checkout.
 pub fn checkBuild(file: []const u8, text: []const u8) void {
     var it = std.mem.splitScalar(u8, text, '"');
     var inside = false;
@@ -105,12 +82,8 @@ pub fn checkBuild(file: []const u8, text: []const u8) void {
     }
 }
 
-/// The files that may spell out live system paths: where a project resolves
-/// them (virke's runtime_ctx, or a project's own paths module).
 const live_path_modules = [_][]const u8{ "runtime_ctx.zig", "paths.zig" };
 
-/// Immutable Guix OS paths under /run: read-only system generations (fonts,
-/// icons, binaries, locales), not mutable daemon sockets or runtime state.
 const immutable_run_prefixes = [_][]const u8{
     "/run/current-system",
 };
@@ -174,7 +147,6 @@ fn reportLive(_: void, file: []const u8, s: []const u8) void {
     fail("live", file, "\"{s}\" is a live system path; resolve it through virke's runtime_ctx (or the project's paths.zig)", .{s});
 }
 
-/// Whether `text` repeats most of `module`'s distinct lines.
 pub fn isCopy(gpa: std.mem.Allocator, module: *const Module, text: []const u8) !bool {
     const total = module.lines.count();
     if (total == 0) return false;
@@ -251,7 +223,6 @@ pub fn main(init: std.process.Init) !void {
         for (modules.items) |*m| if (try isCopy(gpa, m, text))
             fail("copy", path, "repeats virke's {s}; import virke's module instead", .{m.name});
     }
-    // Silent when clean, as a build step should be.
     if (failures > 0) {
         std.debug.print("virke-guard: {d} problems in {d} files\n", .{ failures, files });
         std.process.exit(1);
@@ -272,11 +243,9 @@ test "copy: most of a module's lines is a copy, a few shared lines are not" {
     defer m.lines.deinit(gpa);
     try std.testing.expect(try isCopy(gpa, &m, "pub fn close(fd: fd_t) void {\npub fn write(fd: fd_t, bytes: []const u8) Error!usize {\n"));
     try std.testing.expect(!try isCopy(gpa, &m, "pub fn close(fd: fd_t) void {\nconst other_line_here = 1234567;\n"));
-    // Repeating one boilerplate line many times must not trip isCopy.
     try std.testing.expect(!try isCopy(gpa, &m, "pub fn close(fd: fd_t) void {\npub fn close(fd: fd_t) void {\npub fn close(fd: fd_t) void {\npub fn close(fd: fd_t) void {\n"));
 }
 
-/// Replay a failing scanLive case by setting this to the seed it printed.
 const guard_replay_seed: ?u64 = null;
 
 test "PBT: scanLive reports exactly the live-path string literals in code, not in comments or char literals" {
@@ -289,8 +258,6 @@ test "PBT: scanLive reports exactly the live-path string literals in code, not i
     var prng = std.Random.DefaultPrng.init(seed);
     const r = prng.random();
     const gpa = std.testing.allocator;
-    // Literal contents: live ones, near misses that are not live, and
-    // escapes that a naive scan would end a literal at.
     const live = [_][]const u8{ "/run", "/run/", "/run/user/1000/x.sock", "/run/current-system-evil/sock", "/sys/fs/bpf", "/sys/fs/bpf/virke/map" };
     const not_live = [_][]const u8{ "/runner", "/tmp/run/x", "run/x", "/run/current-system", "/run/current-system/profile/share/fonts", "/run/current-system/profile/bin", "/sys/fs/bpfx", "/sys/fs", "", "a\\\"/run/b", "//run" };
     const Found = struct {
