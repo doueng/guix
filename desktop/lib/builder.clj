@@ -12,8 +12,17 @@
 
 (def publish (or (System/getenv "BUILDER_PUBLISH") (str "http://" host ":8080")))
 
+(defn- r2-substitute-url []
+  (or (not-empty (System/getenv "R2_SUBSTITUTE_URL"))
+      (when (and *file* (fs/exists? *file*))
+        (let [f (fs/path (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))) "local" "r2-substitutes-url")]
+          (when (fs/exists? f)
+            (not-empty (str/replace (str/trim (slurp (str f))) #"/+$" "")))))))
+
 (def substitute-urls
-  (str publish " https://bordeaux.guix.gnu.org https://ci.guix.gnu.org"))
+  (str/join " "
+            (remove str/blank?
+                    [(r2-substitute-url) publish "https://bordeaux.guix.gnu.org" "https://ci.guix.gnu.org"])))
 
 (defn- control-path [key]
   (let [dir (or (System/getenv "XDG_RUNTIME_DIR")

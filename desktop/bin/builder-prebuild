@@ -8,7 +8,7 @@
             [clojure.string :as str]))
 
 (classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[builder] '[builder-ci] '[control-loops])
+(require '[builder] '[builder-ci] '[control-loops] '[r2-s3])
 
 (def host builder/host)
 (def home (System/getProperty "user.home"))
@@ -644,7 +644,16 @@
                      (http/get (str "http://localhost:8080/" (subs base 0 32) ".narinfo")
                                {:timeout 15000 :throw false})
                      (catch Exception _ nil)))))
-             batch)))))
+             batch)))
+    (r2-s3/sync-store-items! items)))
+
+(defn r2-sync-all! []
+  (let [items-file (str state "/items")
+        items (when (fs/exists? items-file)
+                (warm-candidates [] (str/split-lines (slurp items-file))))]
+    (if (seq items)
+      (prn (r2-s3/sync-store-items! items))
+      (println "r2-sync: no tracked store items in" items-file))))
 
 (defn manifests [work]
   (sort (concat (map #(fs/relativize work %) (fs/glob work "manifests/*.scm"))
@@ -910,7 +919,8 @@
       "nightly" (try (nightly) (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
       "green-train" (try (green-train) (catch clojure.lang.ExceptionInfo e (die (ex-message e))))
       "green-train-read" (println (if (fs/exists? green-train-file) (slurp green-train-file) "{}"))
+      "r2-sync" (r2-sync-all!)
       "built-pins" (when (fs/exists? built-pins-file) (print (slurp built-pins-file)) (flush))
       "restart" (restart-services args)
       "status" (prn (if (first args) (rev-status (first args)) (read-status)))
-      (die "usage: builder-prebuild build [REVSET]|check|alert [--notify]|ci-push|watch|green-train-status|restart SERVICE... (laptop) or run REV|ci|nightly|green-train|green-train-read|built-pins|status [REV] (builder)"))))
+      (die "usage: builder-prebuild build [REVSET]|check|alert [--notify]|ci-push|watch|green-train-status|restart SERVICE... (laptop) or run REV|ci|nightly|green-train|green-train-read|r2-sync|built-pins|status [REV] (builder)"))))

@@ -83,6 +83,7 @@
 (define %builder-signing-key (builder-key-file "builder-signing.pub"))
 (define %builder-host-key (builder-key-string "host-key.pub"))
 (define %builder? (and %builder-signing-key %builder-host-key #t))
+(define %r2-substitute-url (r2-substitute-url))
 
 (define %builder-machines
   (if %builder?
@@ -408,7 +409,8 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                       (channels channels)
                       (authorized-keys (append (if %builder? (list %builder-signing-key) '())
                                                (guix-configuration-authorized-keys config)))
-                      (substitute-urls (append (if %builder? (list %builder-publish-url) '())
+                      (substitute-urls (append (if %r2-substitute-url (list %r2-substitute-url) '())
+                                               (if %builder? (list %builder-publish-url) '())
                                                %upstream-substitute-urls))
                       (build-machines (append %builder-machines
                                               (guix-configuration-build-machines config)))

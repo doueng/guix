@@ -53,6 +53,9 @@
 
 (define %builder-server-type "cax21")
 (define %prebuild-home "/var/lib/prebuild")
+;; Local guix-publish disk cache TTL.  Once /var/lib/prebuild/r2.edn mirrors
+;; prebuilt NARs to Cloudflare R2, drop this to (* 2 3600) to reclaim ~8-9 GB.
+(define %publish-cache-ttl (* 3 24 3600))
 
 (define (authorized users+files)
   (filter-map (lambda (entry)
@@ -65,7 +68,8 @@
               `(("builder.clj" ,(package-asset "desktop/lib/builder.clj"))
                 ("builder_ci.clj" ,(package-asset "desktop/lib/builder_ci.clj"))
                 ("checkouts.clj" ,(package-asset "desktop/lib/checkouts.clj"))
-                ("control_loops.clj" ,(package-asset "desktop/lib/control_loops.clj")))))
+                ("control_loops.clj" ,(package-asset "desktop/lib/control_loops.clj"))
+                ("r2_s3.clj" ,(package-asset "desktop/lib/r2_s3.clj")))))
 
 (define %prebuild-command
   (program-file "prebuild"
@@ -317,7 +321,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                         (compression '(("zstd" 3)))
                         (cache "/var/cache/guix/publish")
                         (cache-bypass-threshold (* 100 1024 1024))
-                        (ttl (* 3 24 3600))
+                        (ttl %publish-cache-ttl)
                         (negative-ttl 60)))
               (service zram-device-service-type
                        (zram-device-configuration

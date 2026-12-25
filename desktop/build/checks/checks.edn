@@ -76,11 +76,19 @@
    :slow ["make build NAME=home"]}
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
-           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/bin/builder-reap" "desktop/bin/builder-run" "desktop/lib/builder.clj" "desktop/lib/control_loops.clj" "desktop/build/builder/**"
+           "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/bin/builder-reap" "desktop/bin/builder-run" "desktop/lib/builder.clj" "desktop/lib/control_loops.clj" "desktop/lib/r2_s3.clj" "desktop/build/builder/**"
            "modules/engstrand/features/builder-alert.scm" "modules/engstrand/system/reader.scm"
            "desktop/bin/reader-push"]
-   :checks ["snabb desktop/build/builder/test.bb" "snabb desktop/build/builder/reap-test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
+   :checks ["snabb desktop/build/builder/test.bb" "snabb desktop/build/builder/reap-test.bb" "snabb desktop/build/builder/r2-s3-test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
    :slow ["make builder"]}
+  {:name "hetzner and r2 infra"
+   :paths ["infra/**" "desktop/bin/hetzner-infra" "desktop/lib/hetzner_infra.clj"
+           "desktop/lib/r2_s3.clj" "desktop/build/infra/**" "desktop/build/builder/r2-s3-test.bb"]
+   :lint ["snabb desktop/bin/hetzner-infra check-sync"]
+   :checks ["snabb desktop/build/infra/hetzner-test.bb"
+            "snabb desktop/build/builder/r2-s3-test.bb"
+            "node --test infra/cloudflare/guix-substitutes/test.mjs"]
+   :slow ["snabb desktop/bin/hetzner-infra plan"]}
   {:name "post-quantum"
    :paths ["desktop/build/pq/**" "modules/engstrand/packages/tailscale.scm" "modules/engstrand/features/tailscale.scm"
            "modules/engstrand/features/remote-access.scm" "modules/engstrand/system/builder.scm"

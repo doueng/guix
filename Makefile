@@ -17,7 +17,7 @@ CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
 REV ?= @
 
-.PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder ci ci-status bazel-test bazel-lock bazel-aot
+.PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder infra ci ci-status bazel-test bazel-lock bazel-aot
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
@@ -38,6 +38,7 @@ help:
 	@echo 'gc            delete generations older than $(GC_AGE) but the $(GC_KEEP) newest, rewrite the boot menu, then collect garbage; DRY=1 shows what it would delete and builds the menu, without sudo'
 	@echo 'prebuild      push @ to the builder and build system, Home and pull there'
 	@echo 'builder       the Hetzner builder: ACTION=check (default: reachable, last prebuild, nothing to build here), deploy, or create (spends money)'
+	@echo 'infra         Hetzner Cloud IaC (infra/hetzner.edn): INFRA_ACTION=plan (default), apply, status, or check-sync'
 	@echo 'ci            run full Tier 2 Bazel --config=verify remotely on guix-builder (REV=master, TARGETS=//..., CONFIG_BAZEL=verify, WAIT=1)'
 	@echo 'ci-status     show guix-builder Tier 2 CI status and shared bazel-remote cache metrics'
 	@echo 'bazel-test    run Bazel tests across the monorepo (TARGETS=//..., CONFIG_BAZEL=fast|verify|perf)'
@@ -185,6 +186,11 @@ else ifeq ($(ACTION),create)
 else
 	@echo 'usage: make builder ACTION=check|deploy|create' >&2; exit 2
 endif
+
+INFRA_ACTION ?= plan
+
+infra:
+	$(BB) desktop/bin/hetzner-infra $(INFRA_ACTION)
 
 BAZEL ?= bazel
 TARGETS ?= //...
