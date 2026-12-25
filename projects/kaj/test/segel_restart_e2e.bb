@@ -1,13 +1,3 @@
-;; Kaj outlives a segel restart with its windows back. A segel restart closes
-;; every Wayland connection, Kaj's too, while Kaj's shells keep running; Kaj then
-;; reconnects to the next segel on the same display and opens a window per pane again.
-;; Headless segels and a kaj in a scratch runtime dir; never the user's session.
-;;
-;; Promises: after segel A stops and segel B listens on the same display, `kaj status`
-;; says wayland:true again, B lists a dev.engstrand.KajPane window for each pane, each
-;; pane is the same shell process, and its scrollback reads back unchanged.
-;;
-;; Usage: KAJ_BIN=zig-out/bin/kaj [SEGEL_BIN=segel] snabb test/segel_restart_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -36,10 +26,7 @@
 (doseq [d [rt (str tmp "/cfg") (str tmp "/state") (str tmp "/home")]] (fs/create-dirs d))
 (fs/set-posix-file-permissions rt "rwx------")
 
-(defn start-segel!
-  "Starts a headless segel and returns once it prints its ready line (its ctl socket
-  listens by then), subscribed to its events so a wait sees every window it maps."
-  []
+(defn start-segel! []
   (let [proc (p/process [segel "--headless"] {:env base :out :pipe :err :pipe})
         out (line-watch (:out proc))
         err (line-watch (:err proc))
@@ -62,23 +49,17 @@
     (when (zero? (:exit r)) (json/parse-string (:out r) true))))
 (defn read-pane [id] (:out (p/sh {:env kenv :continue true} kaj "ctl" "read" (str id) "5000")))
 (defn b64 [^String s] (.encodeToString (Base64/getEncoder) (.getBytes s "UTF-8")))
-(defn await-text
-  "Blocks until pane ID shows S (kaj holds the reply until it does), then reads it."
-  [id s]
+(defn await-text [id s]
   (when (:ok (kctl "wait" (str hang-ms) "text" (str id) (b64 s)))
     (read-pane id)))
 (defn await-wayland [up?] (:ok (kctl "wait" (str hang-ms) "wayland" (if up? "1" "0"))))
-(defn shell-pid
-  "Asks the pane's shell for its pid; the $((1+1)) keeps the answer apart from the echoed command."
-  [id tag]
+(defn shell-pid [id tag]
   (kctl "input" (str id) (b64 (prompt-cmd (str "echo " tag "=$((1+1))=$$=") tag)))
   (some->> (await-text id (str "<" tag ">")) (re-find (re-pattern (str tag "=2=(\\d+)="))) second))
 (defn kaj-windows []
   (->> (json/parse-string (:out (p/sh {:env kenv :continue true} segel "ctl" "[:hyprctl \"clients\"]")) true)
        (filter #(= "dev.engstrand.KajPane" (:class %)))))
-(defn await-windows
-  "Checks segel's window list now and after each event it sends, until it shows N Kaj panes."
-  [sg n]
+(defn await-windows [sg n]
   (await-check (:events sg) #(= n (count (kaj-windows))) hang-ms))
 
 (def kp (p/process [kaj "server"] {:env kenv :out :inherit :err :pipe}))
@@ -90,8 +71,6 @@
   (gate! (and (await-line kaj-log #"kaj: listening" hang-ms) (await-wayland true)) "kaj connects to segel A" (lines-text kaj-log))
   (let [p1 (-> (kctl "status") :tabs first :id)
         p2 (:pane_id (kctl "tab.new"))
-        ;; A window resizes its pane as it maps, and the shell redraws its prompt for that:
-        ;; take the text to compare only after both have.
         shown (await-windows segel-a 2)
         _ (kctl "wait" (str hang-ms) "settled")
         _ (kctl "input" (str p1) (b64 "i=0; while [ $i -lt 90 ]; do echo row-$i; i=$((i+1)); done\r"))

@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# kaj verification gates:
-#   0. snabb-only check (no Python, no raw bb), and no test that depends on the machine's speed
-#   1. Zig unit, Malm differential, OSC 7577, hints, phone sync tests + virke-guard (zig build test)
-#   2. Malm freshness (malm emit-module matches checked-in Zig), Z3 proof verification (malm verify),
-#      and for a module with a defmachine (lifecycle_core.malm) malm quint: Quint simulation,
-#      Z3 1-step induction and Malm's stateful PBT of the machine
-#   3. Isolated throwaway-daemon cross-process E2E (test/e2e.bb)
-#   4. Tern pair focus after a tab switch, on a headless segel (test/pair_focus_e2e.clj, T639)
-#   5. Pointer selection on a headless segel: drag, double-click word, triple-click line,
-#      touchpad click-drag (test/select_e2e.clj)
-#   6. kaj reload onto another build keeps shells and scrollback (test/reload_e2e.bb)
-#   7. Kaj reconnects to a restarted segel with its windows back (test/segel_restart_e2e.bb)
-#
-# --fast (Tier 1): gates 0, 0b, 1 (Debug), and 2 (Malm freshness + cached Z3/Quint proofs).
-# --fresh / FRESH=1: bypass tool and Malm proof caches.
-# Zig 0.17.1: ZIG=path, else cached from deps/virke/zig.scm via guix shell, else zig.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -34,13 +18,10 @@ done
 echo '== 0. snabb only (snabb-only: no Python, no bb)'
 if command -v snabb-only >/dev/null; then snabb-only; else echo 'SKIPPED: no snabb-only on PATH'; fi
 
-# Never touch the user's live kaj, segel, Wayland session, or D-Bus!
 unset WAYLAND_DISPLAY SEGEL_SOCKET SGTG2_SOCKET KAJ_SOCKET KAJ_PANE KAJ_NATIVE_FD OSC7577_TOKEN HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$(mktemp -u -t kaj-check-no-bus.XXXXXX)"
 
 echo '== 0b. No test waits a fixed time or shares a path'
-# Each of these made this suite fail on a loaded machine with nothing wrong in kaj.
-# Wait for the event itself, with hang-ms as the only deadline; see test/events.clj.
 flaky=$(
   grep -nE 'Thread/sleep +[0-9]{3,}|constantly false|\((pump-until!|poll-until|wait-pane-contains|await-[a-z]+|deref|k?ctl "wait") .*[ "][0-9]{3,}"?\)' test/*.bb test/*.clj /dev/null
   grep -nE 'getpid|"/tmp/kaj|nanosleep|linux\.poll\(.*, *[1-9][0-9]*\)|monoMs|Thread\.spawn' src/*tests.zig /dev/null
@@ -48,8 +29,6 @@ flaky=$(
 ) || true
 if [ -n "$flaky" ]; then echo "$flaky"; echo 'FAIL: tests that depend on timing or on a shared path'; exit 1; fi
 
-# Build against the virke commit in virke.rev, never the sibling's working copy: someone
-# else's change there turned this check red. VIRKE=dir builds against that directory.
 virke_rev=$(cat virke.rev)
 if [ -n "${VIRKE:-}" ]; then
   virke_dir=$(realpath "$VIRKE")
@@ -61,7 +40,7 @@ else
       git -C "$d" cat-file -e "$virke_rev^{commit}" 2>/dev/null || continue
       fresh=$(mktemp -d deps/tmp.XXXXXX)
       git -C "$d" archive "$virke_rev" | tar -x -C "$fresh"
-      mv -T "$fresh" "$virke_dir" 2>/dev/null || rm -rf "$fresh" # another check got there first
+      mv -T "$fresh" "$virke_dir" 2>/dev/null || rm -rf "$fresh"
       break
     done
   fi
@@ -251,7 +230,6 @@ if command -v segel >/dev/null && command -v tern >/dev/null; then
     timeout 400 segel --headless-eval "(load-file \"$root/test/pair_focus_e2e.clj\")" 2>&1 | tail -20 || true)
   echo "$pf_out"
   echo "$pf_out" | grep -q '^PAIR-FOCUS-E2E OK' || { echo 'FAIL: pair focus e2e'; exit 1; }
-  # And after kaj reload, from either pane.
   [ "$(echo "$pf_out" | grep -c '^RELOAD-FOCUS-E2E OK')" = 2 ] || { echo 'FAIL: the keyboard after kaj reload'; exit 1; }
 else
   echo 'SKIPPED: needs segel and tern on PATH'

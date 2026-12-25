@@ -1,17 +1,3 @@
-;; One kaj server per session (kaj.lock), in throwaway runtime dirs; never the user's kaj.
-;;
-;; Promises:
-;;   1. Of any number of `kaj server`s started at once, exactly one serves. The others touch
-;;      nothing, exit 0 and name it; kaj.pid and `kaj status` name it too.
-;;   2. That holds from every state a server leaves behind: none, killed (stale pid file and
-;;      socket on disk), or just told to stop and still saving its tabs.
-;;   3. A server that finds another's socket in $KAJ_SOCKET leaves it alone, though its own
-;;      runtime dir has no lock.
-;;
-;; Swarm: rounds of 1 to 6 starts, the last server ended by KILL or TERM with no wait for it
-;; to be gone. Both endings must happen. Replay with KAJ_PROP_SEED=<seed>.
-;;
-;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/lock_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -45,9 +31,7 @@
 
 (def started (atom []))
 
-(defn start!
-  "Starts a server; :fate is delivered :serving once it listens, or its exit code."
-  [env]
+(defn start! [env]
   (let [proc (p/process {:env env :out :string :err :pipe} kaj-bin "server")
         fate (promise)
         log (line-watch (:err proc))]

@@ -1,17 +1,8 @@
-;; Pure verified tab ordering, MRU focus, close-heir semantics (right neighbour
-;; else left), and close-confirmation guard for kaj.
-;; Mirrors brygga/verify/quint/tabs.qnt natively in Malm.
-
 (defconst ^usize max-tabs 64)
 
-;; Agent/editor protection state for close-confirmation guards:
-;; 0 = idle (safe to close), 1 = live editor, 2 = working agent, 3 = blocked agent.
 (defn ^bool needs-close-confirm [^u8 guard-state]
   (> guard-state 0))
 
-;; Given a list of `count` tabs and closing index `idx`, returns the heir index
-;; in the post-close list (count - 1): right neighbour (same index `idx`) if one
-;; exists, else left neighbour (`idx - 1`), or 0 when the list becomes empty.
 (defn ^usize close-heir-index [^usize count ^usize idx]
   (if (<= count 1)
     0
@@ -19,7 +10,6 @@
       idx
       (- count 2))))
 
-;; Next tab index wrapping around [0, count).
 (defn ^usize next-tab-index [^usize count ^usize cur]
   (if (<= count 1)
     0
@@ -27,7 +17,6 @@
       0
       (+ cur 1))))
 
-;; Previous tab index wrapping around [0, count).
 (defn ^usize prev-tab-index [^usize count ^usize cur]
   (if (<= count 1)
     0
@@ -35,7 +24,6 @@
       (- count 1)
       (- cur 1))))
 
-;; Clamp a 1-based user shortcut (Ctrl+1..9) to a 0-based tab index, or count if out of range.
 (defn ^usize select-slot-index [^usize count ^usize one-based]
   (if (or (= one-based 0) (> one-based count))
     count
@@ -44,7 +32,6 @@
 (defarray PaneIdArr max-tabs u32)
 (defarray GuardArr max-tabs u8)
 
-;; Pure fixed-capacity tab strip state with invariant checks.
 (defstruct TabStrip
   [^PaneIdArr pane-ids
    ^GuardArr guards

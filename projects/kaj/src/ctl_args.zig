@@ -1,24 +1,16 @@
-//! The argv that `tab.new` and `window.new` carry over the ctl socket's one-line requests.
-//!
-//! Tokens are separated by blanks, and a token that holds one spells it with an escape
-//! (`\s` space, `\t`, `\n`, `\r`, `\\`; `\0` alone is the empty token). A token without
-//! blanks or backslashes is written as itself, so plain text typed at the socket still works.
 const std = @import("std");
 
 pub const tokens_max = 128;
 pub const env_max = 64;
-/// Well inside the 512-byte Wayland request the class travels in.
 pub const class_max = 128;
 
 const verbs = [_][]const u8{ "tab.new", "window.new" };
 
-/// Whether the daemon reads this command's arguments as escaped tokens.
 pub fn framed(verb: []const u8) bool {
     for (verbs) |v| if (std.mem.eql(u8, verb, v)) return true;
     return false;
 }
 
-/// What follows `verb` when `line` is that command.
 pub fn after(line: []const u8, verb: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, line, verb)) return null;
     const rest = line[verb.len..];
@@ -51,7 +43,6 @@ fn put(out: []u8, n: *usize, s: []const u8) error{TooLong}!void {
 
 pub const DecodeError = error{ BadEscape, TooManyArgs };
 
-/// The tokens of `line`, unescaped into `store`, which must be as long as `line`.
 pub fn decode(line: []const u8, store: []u8, out: *[tokens_max][]const u8) DecodeError![]const []const u8 {
     std.debug.assert(store.len >= line.len);
     var n: usize = 0;
@@ -91,7 +82,6 @@ pub const Launch = struct {
     wait: bool = false,
     env_buf: [env_max][]const u8 = undefined,
     env_n: usize = 0,
-    /// Empty: the default shell.
     argv: []const []const u8 = &.{},
 
     pub fn env(self: *const Launch) []const []const u8 {
@@ -101,7 +91,6 @@ pub const Launch = struct {
 
 pub const LaunchError = error{ UnknownOption, MissingValue, BadEnv, ReservedEnv, TooManyEnv, ClassTooLong, MissingCmd };
 
-/// The pane's own link to Kaj: a value from the caller would break its native bridge.
 const reserved_env = [_][]const u8{ "KAJ_PANE", "KAJ_NATIVE_FD", "OSC7577_TOKEN" };
 
 pub fn envKey(pair: []const u8) []const u8 {

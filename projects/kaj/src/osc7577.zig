@@ -1,5 +1,3 @@
-//! Wire-compatible OSC 7577 program-resume parser, SHA-256 MAC verifier,
-//! and trusted binary allowlist enforcement (matching tern/resume.clj & skal/resume.clj).
 const std = @import("std");
 const linux = std.os.linux;
 const limits = @import("limits");
@@ -38,7 +36,6 @@ pub const default_allowlist = [_][]const u8{
     "agy",
 };
 
-/// Same program, arguments and cwd (pid and time do not matter for resuming).
 pub fn sameResume(a: *const ResumeRecord, b: *const ResumeRecord) bool {
     if (a.argv_count != b.argv_count or !std.mem.eql(u8, a.cwd(), b.cwd())) return false;
     for (0..a.argv_count) |i| {
@@ -47,9 +44,6 @@ pub fn sameResume(a: *const ResumeRecord, b: *const ResumeRecord) bool {
     return true;
 }
 
-/// Build the record a restored pane starts with, from the argv and cwd kaj
-/// read back from its checkpoint, so the pane is still resumable after the
-/// next restart even if its program never reports again.
 pub fn recordFromArgv(argv: []const []const u8, cwd: []const u8) ResumeRecord {
     var rec: ResumeRecord = .{};
     var off: usize = 0;
@@ -68,14 +62,12 @@ pub fn recordFromArgv(argv: []const []const u8, cwd: []const u8) ResumeRecord {
     return rec;
 }
 
-/// Generate a 256-bit base64url token (43 ASCII chars) for OSC7577_TOKEN.
 pub fn generateToken(out: *[43]u8) void {
     var raw: [32]u8 = @splat(0);
     _ = linux.getrandom(&raw, raw.len, 0);
     _ = std.base64.url_safe_no_pad.Encoder.encode(out, &raw);
 }
 
-/// Check whether `prog` (basename of argv[0]) is on the trusted resume allowlist.
 pub fn isTrustedBinary(argv0: []const u8, allowlist: []const []const u8) bool {
     if (argv0.len == 0) return false;
     const base = if (std.mem.lastIndexOfScalar(u8, argv0, '/')) |idx| argv0[idx + 1 ..] else argv0;
@@ -93,7 +85,6 @@ fn hasControlChars(s: []const u8) bool {
     return false;
 }
 
-/// Compute lowercase hex SHA-256 of `body + ":" + token` (matching tern & skal).
 pub fn computeMacHex(body: []const u8, token: []const u8, out: *[64]u8) void {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(body);
@@ -108,8 +99,6 @@ pub fn computeMacHex(body: []const u8, token: []const u8, out: *[64]u8) void {
     }
 }
 
-/// Parse and cryptographically verify an OSC 7577 payload (the text between
-/// `\x1b]7577;` and `\x1b\\` or `\x07`).
 pub fn parseAndVerify(payload: []const u8, token: []const u8, allowlist: []const []const u8) ?ResumeRecord {
     if (payload.len == 0 or payload.len > limits.osc7577_max_bytes) return null;
     if (token.len < 22 or hasControlChars(payload)) return null;
@@ -163,7 +152,6 @@ pub fn parseAndVerify(payload: []const u8, token: []const u8, allowlist: []const
 }
 
 fn decodeB64(encoded: []const u8, out: []u8) ?usize {
-    // Accept both standard (with/without padding) and url-safe base64
     var norm: [1024]u8 = undefined;
     if (encoded.len > norm.len) return null;
     var n: usize = 0;

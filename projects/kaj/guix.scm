@@ -1,4 +1,3 @@
-;; Guix package recipe for kaj (Zig + Malm SGTG v2 session multiplexer daemon).
 (use-modules (guix build-system gnu)
              (guix gexp)
              ((guix licenses) #:prefix license:)

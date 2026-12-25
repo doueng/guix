@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Pointer selection in Kaj on a headless segel (test/select_e2e.clj).
-# SEGEL and KAJ_BIN pick the binaries (segel and kaj on PATH by default).
 set -uo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 scratch=$(mktemp -d -t kaj-select-e2e.XXXXXX)

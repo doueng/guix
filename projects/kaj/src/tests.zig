@@ -22,10 +22,6 @@ const lifecycle = @import("lifecycle_core_malm");
 const respawn = @import("respawn.zig");
 const sys = @import("sys");
 
-/// Runs a property over fresh seeds: at least `min` cases, then on until every label of
-/// `Reach` has been set. A fixed count under a random seed misses a rare label now and then
-/// with nothing wrong; the cap of 50 x `min` is past any label the generator can reach.
-/// Case i is seeded with base + i, so the seed a failure prints replays it as case 0.
 fn runSwarm(comptime Reach: type, min: usize, ctx: anytype, case_fn: anytype) !void {
     const base: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
     var reach = std.EnumArray(Reach, bool).initFill(false);
@@ -44,7 +40,6 @@ fn runSwarm(comptime Reach: type, min: usize, ctx: anytype, case_fn: anytype) !v
     };
 }
 
-/// A directory of this test's own, so runs beside each other share no socket or file.
 const TestDir = struct {
     tmp: std.testing.TmpDir,
 
@@ -54,19 +49,14 @@ const TestDir = struct {
     fn deinit(self: *TestDir) void {
         self.tmp.cleanup();
     }
-    /// The path of `leaf` in it ("" for the directory itself), NUL-terminated in `buf`.
     fn path(self: *const TestDir, buf: []u8, leaf: []const u8) ![:0]const u8 {
         return std.fmt.bufPrintSentinel(buf, ".zig-cache/tmp/{s}{s}{s}", .{ self.tmp.sub_path, if (leaf.len > 0) "/" else "", leaf }, 0);
     }
 };
 
-/// Time for the clipboard deadlines: it moves only when the code under test waits. Each
-/// `arrivals` entry is when the child's next pipe event counts as happening; a wait that
-/// covers it blocks until the real event, however long this machine takes to run the child.
 const TestClock = struct {
     ms: i64 = 0,
     arrivals: []const i64 = &.{},
-    /// After the last arrival the child still answers everything at once.
     responsive: bool = false,
 
     pub fn now(self: *TestClock) i64 {
@@ -92,7 +82,6 @@ const TestClock = struct {
     }
 };
 
-/// Reads the PTY until `needle` shows or the child is gone; no deadline of its own.
 fn readUntil(fd: i32, buf: []u8, needle: []const u8) []const u8 {
     const linux = std.os.linux;
     var n: usize = 0;
@@ -111,29 +100,25 @@ fn readUntil(fd: i32, buf: []u8, needle: []const u8) []const u8 {
 test "Malm tabs: close-heir right else left, close confirmation guard, and move" {
     var s: tabs.TabStrip = .{};
     try std.testing.expect(tabs.strip_open(&s, 10, 0));
-    try std.testing.expect(tabs.strip_open(&s, 20, 2)); // working agent guard
+    try std.testing.expect(tabs.strip_open(&s, 20, 2));
     try std.testing.expect(tabs.strip_open(&s, 30, 0));
     try std.testing.expectEqual(@as(usize, 3), s.count);
     try std.testing.expectEqual(@as(usize, 2), s.active);
 
-    // Closing guarded pane without force is refused
     try std.testing.expect(!tabs.strip_close(&s, 1, false));
     try std.testing.expectEqual(@as(usize, 3), s.count);
 
-    // Select tab 0, close tab 0 -> heir is right neighbour (now at index 0, pane 20)
     s.active = 0;
     try std.testing.expect(tabs.strip_close(&s, 0, false));
     try std.testing.expectEqual(@as(usize, 2), s.count);
     try std.testing.expectEqual(@as(usize, 0), s.active);
     try std.testing.expectEqual(@as(u32, 20), s.pane_ids[0]);
 
-    // Closing last tab (index 1, pane 30) while active -> heir is left neighbour (index 0)
     s.active = 1;
     try std.testing.expect(tabs.strip_close(&s, 1, false));
     try std.testing.expectEqual(@as(usize, 1), s.count);
     try std.testing.expectEqual(@as(usize, 0), s.active);
 
-    // Force-close remaining guarded tab
     try std.testing.expect(tabs.strip_close(&s, 0, true));
     try std.testing.expectEqual(@as(usize, 0), s.count);
 }
@@ -142,7 +127,6 @@ test "OSC 7577 MAC verification, control-char/relative-cwd rejection, and binary
     var token: [43]u8 = undefined;
     osc7577.generateToken(&token);
 
-    // Build valid record: argv=["tern", "--resume", "/tmp/s.edn"], cwd="/home/engstrand/guix"
     var b64_arg0: [32]u8 = undefined;
     var b64_arg1: [32]u8 = undefined;
     var b64_cwd: [64]u8 = undefined;
@@ -163,13 +147,11 @@ test "OSC 7577 MAC verification, control-char/relative-cwd rejection, and binary
     try std.testing.expectEqualStrings("--resume", rec.arg(1));
     try std.testing.expectEqualStrings("/home/engstrand/guix", rec.cwd());
 
-    // Tampered MAC rejected
     var bad_full: [640]u8 = undefined;
     @memcpy(bad_full[0..full.len], full);
     bad_full[full.len - 1] = if (bad_full[full.len - 1] == 'a') 'b' else 'a';
     try std.testing.expect(osc7577.parseAndVerify(bad_full[0..full.len], &token, &osc7577.default_allowlist) == null);
 
-    // Untrusted binary (e.g. rm) rejected even with valid MAC!
     var b64_rm: [32]u8 = undefined;
     const rm_b64 = std.base64.standard.Encoder.encode(&b64_rm, "rm");
     const bad_body = try std.fmt.bufPrint(&body_buf, "pid=99:time=1:argv={s}:cwd={s}", .{ rm_b64, cwd });
@@ -213,12 +195,10 @@ test "agy reports its conversation over OSC 7577; the pane keeps it across a che
     try std.testing.expectEqualStrings("--conversation", pane.resume_rec.arg(1));
     try std.testing.expectEqualStrings(conv, pane.resume_rec.arg(2));
 
-    // The same record again (say a new prompt) is not a change.
     pane.resume_dirty = false;
     pane.feedVt(seq, 15);
     try std.testing.expect(!pane.resume_dirty);
 
-    // A record signed with another pane's token changes nothing.
     var other: [43]u8 = undefined;
     osc7577.generateToken(&other);
     const forged = try signedResume(&other, &.{ "agy", "--conversation", "x" }, "/tmp", &seq_buf);
@@ -226,8 +206,6 @@ test "agy reports its conversation over OSC 7577; the pane keeps it across a che
     try std.testing.expect(!pane.resume_dirty);
     try std.testing.expectEqualStrings(conv, pane.resume_rec.arg(2));
 
-    // Checkpoint, parse back, and seed the restored pane the way restore does:
-    // a second checkpoint without any new report still names the conversation.
     var edn_buf: [4096]u8 = undefined;
     const edn = try checkpoint.formatCheckpointEdn(0, &.{.{
         .pane_id = 3,
@@ -255,17 +233,14 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     try pane.initPtyVt(gpa, 1, 80, 24);
     defer pane.deinit(gpa);
 
-    // DEC 2026 sync hold suppresses publish until end marker or 1000 ms timeout
     pane.feedVt("\x1b[?2026hhello https://example.org/docs/sgtg deadbeef42\x1b]7501;working\x1b\\", 1000);
     try std.testing.expectEqual(vt_pane.AgentStatus.working, pane.agent_status);
     try std.testing.expectEqual(@as(u8, 2), pane.closeGuard());
-    try std.testing.expect(pane.publishIfDue(1200) == null); // held at 200ms
+    try std.testing.expect(pane.publishIfDue(1200) == null);
 
-    // After 1000 ms timeout, force-release publishes frame 1 cleanly
     const gen1 = pane.publishIfDue(2050) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u64, 1), gen1);
 
-    // Tiny-finger hints extract URL and hex hash with pixel rects from the shown frame
     var surface: vt_pane.SurfaceText = undefined;
     try std.testing.expect(pane.readSurface(&surface));
     var matches: [limits.hints_max]hints.HintMatch = undefined;
@@ -275,8 +250,6 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     try std.testing.expectEqualStrings("https://example.org/docs/sgtg", matches[0].text);
     try std.testing.expectEqualStrings("deadbeef42", matches[1].text);
 
-    // `kaj ctl hints` reply: parseable JSON with each match's pixel rect, and
-    // still parseable (with fewer matches) when the reply buffer is too small.
     const Reply = struct { ok: bool, pane_id: u32, hints: []const struct { row: u16, col: u16, x: f32, y: f32, w: f32, h: f32, text: []const u8 } };
     var rbuf: [4096]u8 = undefined;
     const full = try std.json.parseFromSlice(Reply, gpa, hints.writeReply(&rbuf, 7, matches[0..n_hints]), .{});
@@ -292,12 +265,11 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     defer cut.deinit();
     try std.testing.expectEqual(@as(usize, 1), cut.value.hints.len);
 
-    // Phone delta-sync: laptop owns PTY size; <= 2 frames in flight; coalescing on slow ACK
     var pc: phone.PhoneClient = .{ .pane_id = 1 };
     try std.testing.expect(!pc.mayResizePty(true));
     pc.fit_to_phone = true;
-    try std.testing.expect(!pc.mayResizePty(true)); // still false while laptop mapped!
-    try std.testing.expect(pc.mayResizePty(false)); // allowed only when laptop unmapped + fit_to_phone
+    try std.testing.expect(!pc.mayResizePty(true));
+    try std.testing.expect(pc.mayResizePty(false));
 
     var fbuf: [16384]u8 = undefined;
     pc.onPaneUpdated(1, @splat(1), true);
@@ -306,15 +278,12 @@ test "VT pane DEC 2026 sync hold + timeout, OSC 7501 status, hints, and phone de
     try std.testing.expectEqual(@as(u64, 1), h1.gen);
     try std.testing.expect((h1.flags & sgtg2.PHONE_FLAG_KEYFRAME) != 0);
 
-    // Publish gen 2 -> in-flight = 2
     pc.onPaneUpdated(2, @splat(1), false);
     _ = pc.buildNextFrame(pane.slab_ro.?, .{}, &fbuf) orelse return error.TestUnexpectedResult;
-    // Publish gen 3 & 4 while 2 unacked -> MUST hold (coalesce)!
     pc.onPaneUpdated(3, @splat(1), false);
     pc.onPaneUpdated(4, @splat(2), false);
     try std.testing.expect(pc.buildNextFrame(pane.slab_ro.?, .{}, &fbuf) == null);
 
-    // ACK gen 1 -> sends single coalesced delta at gen 4
     pc.onAck(1);
     const f4 = pc.buildNextFrame(pane.slab_ro.?, .{ .has_structured_val = true }, &fbuf) orelse return error.TestUnexpectedResult;
     const h4 = try sgtg2.readPhoneHeader(f4);
@@ -337,18 +306,16 @@ test "Verified Malm VT500: UTF-8, 256/truecolor SGR, scroll regions, alt-screen,
     try pane.initPtyVt(gpa, 7, 40, 10);
     defer pane.deinit(gpa);
 
-    // UTF-8 multi-byte + 24-bit truecolor fg + 256-color bg + bold/italic
     pane.feedVt("\x1b[1;3;38;2;17;34;51;48;5;196mÅÄÖ🚀", 100);
-    try std.testing.expectEqual(@as(u32, 0x00C5), pane.cells[0].cp); // Å
-    try std.testing.expectEqual(@as(u32, 0x00C4), pane.cells[1].cp); // Ä
-    try std.testing.expectEqual(@as(u32, 0x00D6), pane.cells[2].cp); // Ö
-    try std.testing.expectEqual(@as(u32, 0x1F680), pane.cells[3].cp); // 🚀
+    try std.testing.expectEqual(@as(u32, 0x00C5), pane.cells[0].cp);
+    try std.testing.expectEqual(@as(u32, 0x00C4), pane.cells[1].cp);
+    try std.testing.expectEqual(@as(u32, 0x00D6), pane.cells[2].cp);
+    try std.testing.expectEqual(@as(u32, 0x1F680), pane.cells[3].cp);
     try std.testing.expectEqual(@as(u32, 0xFF112233), pane.cells[0].fg_rgba);
     try std.testing.expectEqual(@as(u32, 0xFFFF0000), pane.cells[0].bg_rgba);
     try std.testing.expect((pane.cells[0].attrs & sgtg2.ATTR_BOLD) != 0);
     try std.testing.expect((pane.cells[0].attrs & sgtg2.ATTR_ITALIC) != 0);
 
-    // Alt-screen isolates main screen content and restores cleanly
     pane.feedVt("\x1b[?1049hALT", 110);
     try std.testing.expect(pane.cur.alt_screen);
     try std.testing.expectEqual(@as(u32, 'A'), pane.alt_cells[0].cp);
@@ -356,14 +323,12 @@ test "Verified Malm VT500: UTF-8, 256/truecolor SGR, scroll regions, alt-screen,
     try std.testing.expect(!pane.cur.alt_screen);
     try std.testing.expectEqual(@as(u32, 0x00C5), pane.cells[0].cp);
 
-    // Scroll region DECSTBM (rows 2..4) preserves row 1 and row 5
     pane.feedVt("\x1b[0m\x1b[1;1HTOP\x1b[5;1HBOT\x1b[2;4r\x1b[4;1HL4\nL5", 130);
     try std.testing.expectEqual(@as(u32, 'T'), pane.cells[0].cp);
     try std.testing.expectEqual(@as(u32, 'B'), pane.cells[4 * 40].cp);
     try std.testing.expectEqual(@as(u32, 'L'), pane.cells[2 * 40].cp);
     try std.testing.expectEqual(@as(u32, '4'), pane.cells[2 * 40 + 1].cp);
 
-    // Adversarial garbage / huge CSI params never panic or break invariants
     pane.feedVt("\x1b[9999999;9999999H\x1b[65535A\x1b[65535B\xff\xfe\xc0\xaf\xed\xa0\x80OK", 140);
     try std.testing.expect(pane.cur.cx < pane.cur.cols);
     try std.testing.expect(pane.cur.cy < pane.cur.rows);
@@ -389,34 +354,28 @@ test "Checkpoint EDN format + parse round-trip" {
 }
 
 test "Wayland US evdev key translation (VT sequences, Ctrl/Alt/Super, shortcuts)" {
-    // Plain 'a' and Shift+'a'
     const a = wayland.translateKey(wayland.KEY_A, .{}, 0, false);
     try std.testing.expectEqualStrings("a", a.bytes.buf[0..a.bytes.len]);
     const cap_a = wayland.translateKey(wayland.KEY_A, .{ .shift = true }, 0, false);
     try std.testing.expectEqualStrings("A", cap_a.bytes.buf[0..cap_a.bytes.len]);
 
-    // Ctrl+C -> 0x03
     const ctrl_c = wayland.translateKey(wayland.KEY_C, .{ .ctrl = true }, 0, false);
     try std.testing.expectEqual(@as(u8, 0x03), ctrl_c.bytes.buf[0]);
 
-    // Ctrl+Up -> \x1b[1;5A
     const ctrl_up = wayland.translateKey(wayland.KEY_UP, .{ .ctrl = true }, 0, false);
     try std.testing.expectEqualStrings("\x1b[1;5A", ctrl_up.bytes.buf[0..ctrl_up.bytes.len]);
 
-    // Super+Left / Super+Right -> Ctrl-A / Ctrl-E (matching ghostty/config)
     const s_left = wayland.translateKey(wayland.KEY_LEFT, .{ .super = true }, 0, false);
     try std.testing.expectEqual(@as(u8, 0x01), s_left.bytes.buf[0]);
     const s_right = wayland.translateKey(wayland.KEY_RIGHT, .{ .super = true }, 0, false);
     try std.testing.expectEqual(@as(u8, 0x05), s_right.bytes.buf[0]);
 
-    // Shortcuts
     try std.testing.expectEqual(wayland.ActionKind.paste, wayland.translateKey(wayland.KEY_V, .{ .ctrl = true, .shift = true }, 0, false).action);
     try std.testing.expectEqual(wayland.ActionKind.tab_new, wayland.translateKey(wayland.KEY_T, .{ .ctrl = true, .shift = true }, 0, false).action);
     try std.testing.expectEqual(@as(i32, 10), wayland.translateKey(wayland.KEY_PAGEUP, .{ .shift = true }, 0, false).scroll);
 }
 
 test "ARGB->RGBA packing, resizeFromPixels metrics, and real POSIX PTY drain" {
-    // ARGB 0xFF112233 (R=0x11, G=0x22, B=0x33) -> segel RGBA 0xFF332211
     try std.testing.expectEqual(@as(u32, 0xFF332211), vt_pane.argbToRgba(0xFF112233));
 
     const gpa = std.testing.allocator;
@@ -432,7 +391,6 @@ test "ARGB->RGBA packing, resizeFromPixels metrics, and real POSIX PTY drain" {
     try std.testing.expect(pane.slab_ro.?.hdr.cell_w > 0);
     try std.testing.expect(pane.slab_ro.?.hdr.cell_h > 0);
 
-    // Spawn a real shell on a POSIX PTY and verify output lands in SGTG v2 slab
     try pane.spawnPty("/tmp", &.{ "/bin/sh", "-c", "printf KAJ_PTY_OK" }, &.{});
     var found = false;
     var tries: usize = 0;
@@ -462,40 +420,30 @@ test "Catppuccin Mocha palette, SGR 2 dim blend, private CSI guard, cursor-only 
     try pane.initPtyVt(gpa, 11, 80, 24);
     defer pane.deinit(gpa);
 
-    // 1. Catppuccin Mocha 16-color palette (red #f38ba8, yellow #f9e2af, blue #89b4fa, bright black #585b70)
-    //    and private CSI >4;2m / >5u must NOT leak into SGR underline/dim or cursor restore!
     pane.feedVt("\x1b[>4;2m\x1b[>5u\x1b[31mR\x1b[33mY\x1b[94mB\x1b[90mG\x1b[0;2mD\x1b[0m", 100);
     _ = pane.publishIfDue(100) orelse return error.TestUnexpectedResult;
     const snap = sgtg2.beginRead(pane.slab_ro.?).?;
 
-    // 'R' has Mocha red (#f38ba8 -> RGBA 0xFFA88BF3) and NO underline from >4;2m
     try std.testing.expectEqual(@as(u32, 'R'), snap.slot.cells[0].cp);
     try std.testing.expectEqual(@as(u32, 0xFFA88BF3), snap.slot.cells[0].fg_rgba);
     try std.testing.expectEqual(@as(u32, 0), snap.slot.cells[0].attrs & sgtg2.ATTR_UNDERLINE_MASK);
-    // 'Y' has Mocha yellow (#f9e2af -> RGBA 0xFFAFE2F9)
     try std.testing.expectEqual(@as(u32, 0xFFAFE2F9), snap.slot.cells[1].fg_rgba);
-    // 'B' has Mocha blue (#89b4fa -> RGBA 0xFFFAB489)
     try std.testing.expectEqual(@as(u32, 0xFFFAB489), snap.slot.cells[2].fg_rgba);
-    // 'G' has Mocha surface2 (#585b70 -> RGBA 0xFF705B58)
     try std.testing.expectEqual(@as(u32, 0xFF705B58), snap.slot.cells[3].fg_rgba);
-    // 'D' has SGR 2 dim applied: noticeably dimmer than full mocha_fg_rgba (#cdd6f4)
     const dim_r = snap.slot.cells[4].fg_rgba & 0xFF;
     const full_r = vt_pane.mocha_fg_rgba & 0xFF;
     try std.testing.expect(dim_r < full_r - 30 and dim_r > 80);
 
-    // 2. Cursor-only movement (e.g. agy Space: \x1b[?25l\x1b[C\x1b[?25h) MUST trigger publish!
-    try std.testing.expect(pane.publishIfDue(110) == null); // nothing changed
+    try std.testing.expect(pane.publishIfDue(110) == null);
     pane.feedVt("\x1b[?25l\x1b[C\x1b[?25h", 120);
     const gen_sp = pane.publishIfDue(120) orelse return error.TestUnexpectedResult;
     try std.testing.expect(gen_sp > 1);
     const snap2 = sgtg2.beginRead(pane.slab_ro.?).?;
     try std.testing.expectEqual(@as(f32, @floatFromInt(@as(u32, pane.pad_x) + 6 * @as(u32, pane.cell_w))), snap2.meta.cursor_x_px);
 
-    // 3. Colon-separated ISO-8613-3 truecolor: 38:2::17:34:51m
     pane.feedVt("\x1b[38:2::17:34:51mC", 130);
     try std.testing.expectEqual(@as(u32, 0xFF112233), pane.cells[6].fg_rgba);
 
-    // 4. Capability queries write proper replies back to PTY master fd
     var fds: [2]i32 = .{ -1, -1 };
     const prc = std.os.linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true });
     try std.testing.expect(@as(isize, @bitCast(prc)) == 0);
@@ -528,12 +476,10 @@ test "no-op resize and focus toggle avoid full-damage republish storms" {
     const gen1 = pane.publishIfDue(100) orelse return error.TestUnexpectedResult;
     try std.testing.expect(gen1 >= 1);
 
-    // Repeating resize with identical dimensions/scale must not mark full_dirty or republish.
     try pane.resizeFromPixels(gpa, 1280, 800, 192);
     try std.testing.expect(!pane.full_dirty);
     try std.testing.expect(pane.publishIfDue(110) == null);
 
-    // Focus change updates FLAG_FOCUSED without FLAG_FULL_DAMAGE.
     pane.setFocused(true);
     try std.testing.expect(!pane.full_dirty);
     const gen2 = pane.publishIfDue(120) orelse return error.TestUnexpectedResult;
@@ -548,7 +494,7 @@ test "mouse selection drag, double-click word, triple-click line, highlight, and
     var pane: vt_pane.Pane = .{};
     try pane.initPtyVt(gpa, 12, 40, 6);
     defer pane.deinit(gpa);
-    pane.scale_120 = 120; // 1x scale: 1 logical px == 1 physical px
+    pane.scale_120 = 120;
     pane.pad_x = 10;
     pane.pad_y = 8;
     pane.cell_w = 10;
@@ -556,7 +502,6 @@ test "mouse selection drag, double-click word, triple-click line, highlight, and
     pane.feedVt("hello world_123 foo\r\nsecond line   \r\nthird", 100);
     _ = pane.publishIfDue(100);
 
-    // Helper: logical 24.8 fixed coordinate for center of (col, row) at 1x scale
     const cx = struct {
         fn f(col: i32) i32 {
             return (10 + col * 10 + 5) * 256;
@@ -568,7 +513,6 @@ test "mouse selection drag, double-click word, triple-click line, highlight, and
         }
     }.f;
 
-    // 1. Char drag selection across 2 lines (backward drag too)
     pane.selectionBegin(cx(6), cy(0), 1);
     try std.testing.expect(!pane.sel_has_range);
     pane.selectionDrag(cx(5), cy(1));
@@ -576,65 +520,52 @@ test "mouse selection drag, double-click word, triple-click line, highlight, and
     try std.testing.expect(pane.sel_has_range);
     _ = pane.publishIfDue(110);
     const snap = sgtg2.beginRead(pane.slab_ro.?).?;
-    // Row 0 col 6 ('w') highlighted with mocha_sel_bg_rgba + ATTR_BG_CUSTOM
     try std.testing.expectEqual(vt_pane.mocha_sel_bg_rgba, snap.slot.cells[6].bg_rgba);
     try std.testing.expect((snap.slot.cells[6].attrs & sgtg2.ATTR_BG_CUSTOM) != 0);
-    // Row 0 col 5 (' ') not highlighted
     try std.testing.expectEqual(vt_pane.mocha_bg_rgba, snap.slot.cells[5].bg_rgba);
 
     var buf: [256]u8 = undefined;
     const n1 = pane.extractSelection(&buf);
     try std.testing.expectEqualStrings("world_123 foo\nsecond", buf[0..n1]);
 
-    // 2. Double-click selects whole word "world_123"
     pane.selectionBegin(cx(8), cy(0), 2);
     pane.selectionRelease();
     const n2 = pane.extractSelection(&buf);
     try std.testing.expectEqualStrings("world_123", buf[0..n2]);
 
-    // 3. Triple-click selects whole line with trailing spaces trimmed
     pane.selectionBegin(cx(2), cy(1), 3);
     pane.selectionRelease();
     const n3 = pane.extractSelection(&buf);
     try std.testing.expectEqualStrings("second line", buf[0..n3]);
 
-    // 4. Bare single-click clears selection
     pane.selectionBegin(cx(0), cy(0), 1);
     pane.selectionRelease();
     try std.testing.expectEqual(@as(usize, 0), pane.extractSelection(&buf));
 
-    // 5. Copy shortcuts: Ctrl+Shift+C, Ctrl+Insert (roder Cmd+C), Super+C
     try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .ctrl = true, .shift = true }, 0, false));
     try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_INSERT, .{ .ctrl = true }, 0, false));
     try std.testing.expectEqual(wayland.KeyTranslation{ .action = .copy }, wayland.translateKey(wayland.KEY_C, .{ .super = true }, 0, false));
 }
 
 test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and bracketed paste" {
-    // 1. Touchpad smooth scroll: sub-pixel events must accumulate instead of jumping 3 lines each
     var sa: wayland.ScrollAccumulator = .{};
-    sa.onAxisSource(1); // WL_POINTER_AXIS_SOURCE_FINGER
-    // 4 small upward events of 4.0 logical px each (cell_h = 17.0) -> 16 px < 17 px => 0 lines!
+    sa.onAxisSource(1);
     for (0..4) |_| {
         try std.testing.expectEqual(@as(i32, 0), sa.onAxis(-4 * 256, 17.0));
     }
-    // One more 4.0 px event -> 20 px >= 17 px => +1 line (up into scrollback), remainder ~3/17
     try std.testing.expectEqual(@as(i32, 1), sa.onAxis(-4 * 256, 17.0));
-    // Direction reversal discards stale positive remainder and starts fresh downward
     try std.testing.expectEqual(@as(i32, 0), sa.onAxis(8 * 256, 17.0));
     try std.testing.expectEqual(@as(i32, -1), sa.onAxis(10 * 256, 17.0));
-    // axis_stop clears fractional remainder
     try std.testing.expectEqual(@as(i32, 0), sa.onAxis(-12 * 256, 17.0));
     sa.onStop();
     try std.testing.expectEqual(@as(i32, 0), sa.onAxis(-12 * 256, 17.0));
 
-    // 2. Discrete mouse wheel: 1 detent (v120 = -120) -> +3 lines
     sa.onStop();
-    sa.onAxisSource(0); // WL_POINTER_AXIS_SOURCE_WHEEL
+    sa.onAxisSource(0);
     sa.onAxisValue120(-120);
     try std.testing.expectEqual(@as(i32, 3), sa.onAxis(-15 * 256, 17.0));
     sa.onFrame();
 
-    // 3. Bracketed paste (?2004h), paste-end neutralization, and alt-screen/SGR wheel routing
     const gpa = std.testing.allocator;
     var fds: [2]i32 = .{ -1, -1 };
     const prc = std.os.linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true });
@@ -657,34 +588,27 @@ test "smooth touchpad scroll accumulator, wheel detents, alt-screen scroll, and 
     }.drain;
 
     var rbuf: [256]u8 = undefined;
-    // Enable bracketed paste (?2004h) -> atomic wrapped paste with CR normalization & spoof strip
     pane.feedVt("\x1b[?2004h", 0);
     pane.pasteInput("line1\r\nline2\x1b[201~evil\nline3");
     try std.testing.expectEqualStrings("\x1b[200~line1\rline2evil\rline3\x1b[201~", readPipe(fds[0], &rbuf));
 
-    // Disable bracketed paste (?2004l) -> direct normalized paste
     pane.feedVt("\x1b[?2004l", 0);
     pane.pasteInput("hello\nworld");
     try std.testing.expectEqualStrings("hello\rworld", readPipe(fds[0], &rbuf));
 
-    // Alt-screen alternate scroll (?1049h, default ?1007 on) sends Up/Down arrow keys
     pane.feedVt("\x1b[?1049h", 0);
     pane.handleWheel(2, 0, 0);
     try std.testing.expectEqualStrings("\x1b[A\x1b[A", readPipe(fds[0], &rbuf));
-    // SGR mouse wheel (?1000h + ?1006h)
     pane.feedVt("\x1b[?1000h\x1b[?1006h", 0);
     pane.handleWheel(-1, 0, 0);
     try std.testing.expectEqualStrings("\x1b[<65;1;1M", readPipe(fds[0], &rbuf));
 
-    // readPlainText extracts visible lines cleanly
     pane.feedVt("\x1b[?1049l\x1b[2J\x1b[Hrow1\r\nrow2 中", 0);
     var txt: [256]u8 = undefined;
     const tn = pane.readPlainText(0, &txt);
     try std.testing.expectEqualStrings("row1\nrow2 中\n", txt[0..tn]);
 }
 
-/// Asked in a pane the compositor has not spoken of, asked after the focus came, changes
-/// and repeats while on, changes while off, and a reset while on.
 const FocusReach = enum { new_pane, asked_late, changed, same, silent, reset_on };
 
 fn focusReportCase(gpa: std.mem.Allocator, r: std.Random, reach: *std.EnumArray(FocusReach, bool)) !void {
@@ -700,10 +624,9 @@ fn focusReportCase(gpa: std.mem.Allocator, r: std.Random, reach: *std.EnumArray(
     pane.pty_master_fd = fds[1];
     defer pane.pty_master_fd = -1;
 
-    var has = false; // the compositor's word; it has given none for a new pane
-    var told = false; // the compositor has said something
+    var has = false;
+    var told = false;
     var on = false;
-    // Swarm: each case leaves some ops out, never asking.
     var active: [@typeInfo(Op).@"enum".field_names.len]bool = undefined;
     for (&active) |*a| a.* = r.uintLessThan(u32, 4) != 0;
     active[@backingInt(Op.ask)] = true;
@@ -752,8 +675,6 @@ fn focusReportCase(gpa: std.mem.Allocator, r: std.Random, reach: *std.EnumArray(
 }
 
 test "focus reports (?1004) property: a program that turns them on always knows whether its pane has the keyboard" {
-    // jjui refreshes its log on focus-in, and a Tern pair frames the pane the keys
-    // go to, also when the focus arrived before the program asked.
     try runSwarm(FocusReach, 200, .{std.testing.allocator}, focusReportCase);
 }
 
@@ -777,7 +698,6 @@ test "pty.spawn strips SGTG2_SOCKET and provides fresh KAJ_NATIVE_FD socketpair"
 
 test "pty.processName prefers argv[0] basename and falls back to comm" {
     const cases = [_]struct { cmdline: []const u8, comm: []const u8, want: []const u8 }{
-        // skal's wrapper: exec -a skal …/bin/bb -cp … -m skal.main
         .{ .cmdline = "skal\x00-cp\x00/x/src\x00-m\x00skal.main\x00", .comm = "bb\n", .want = "skal" },
         .{ .cmdline = "/gnu/store/abc-nvim/bin/nvim\x00file\x00", .comm = "nvim\n", .want = "nvim" },
         .{ .cmdline = "-bash\x00", .comm = "bash\n", .want = "bash" },
@@ -801,18 +721,15 @@ test "pty.foregroundName reports exec -a name of the foreground process, not the
     }
     var buf: [64]u8 = undefined;
     var out: [64]u8 = undefined;
-    _ = readUntil(spawned.master_fd, &out, "ready"); // printed after the exec
+    _ = readUntil(spawned.master_fd, &out, "ready");
     try std.testing.expectEqualStrings("skal", pty.foregroundName(spawned.master_fd, &buf) orelse "");
 }
 
 test "pty.runCapture never blocks past its deadline when the child hangs (wl-paste freeze regression)" {
-    // Reproduces the 2026-12-19 freeze: wl-paste wrote nothing and never exited
-    // because the clipboard owner never answered; kaj sat in a blocking wait4.
-    // The hung children never exit, so a wait that skips the clock hangs the test.
     const cases = [_]struct { script: [*:0]const u8, arrivals: []const i64, want: []const u8 }{
-        .{ .script = "exec sleep infinity", .arrivals = &.{}, .want = "" }, // silent and hung
-        .{ .script = "printf hi; exec sleep infinity", .arrivals = &.{0}, .want = "hi" }, // partial output, then hung
-        .{ .script = "sleep 2 & printf gc", .arrivals = &.{0}, .want = "gc" }, // exits, but a grandchild keeps stdout open
+        .{ .script = "exec sleep infinity", .arrivals = &.{}, .want = "" },
+        .{ .script = "printf hi; exec sleep infinity", .arrivals = &.{0}, .want = "hi" },
+        .{ .script = "sleep 2 & printf gc", .arrivals = &.{0}, .want = "gc" },
     };
     for (cases) |c| {
         const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", c.script };
@@ -825,7 +742,6 @@ test "pty.runCapture never blocks past its deadline when the child hangs (wl-pas
 }
 
 test "pty.runCapture waits for slow-but-finite output until EOF" {
-    // The old 20 ms idle cutoff returned an empty paste for owners slower than that.
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", "printf ok" };
     var out: [64]u8 = undefined;
     var clock: TestClock = .{ .arrivals = &.{ 1990, 1999 }, .responsive = true };
@@ -835,7 +751,6 @@ test "pty.runCapture waits for slow-but-finite output until EOF" {
 
 const CopyReach = enum { over_a_pipe, replaced_unread, last_unread, last_published };
 
-/// Copies in a row, each to a program that publishes its text or one that never reads it.
 fn copyCase(gpa: std.mem.Allocator, rand: std.Random, reach: *std.EnumArray(CopyReach, bool)) !void {
     var dir = TestDir.init();
     defer dir.deinit();
@@ -844,7 +759,7 @@ fn copyCase(gpa: std.mem.Allocator, rand: std.Random, reach: *std.EnumArray(Copy
     var writer: pty.ClipboardWriter = .{};
     defer writer.cancel();
 
-    const max_text = 200 * 1024; // three pipe buffers
+    const max_text = 200 * 1024;
     const text = try gpa.alloc(u8, max_text);
     defer gpa.free(text);
     const n = rand.intRangeAtMost(usize, 1, 4);
@@ -853,7 +768,6 @@ fn copyCase(gpa: std.mem.Allocator, rand: std.Random, reach: *std.EnumArray(Copy
         rand.bytes(text[0..len]);
         const stuck = rand.boolean();
         const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", if (stuck) "exec sleep infinity" else "exec cat >\"$0\"", path };
-        // A start that waited for the program would hang here on a stuck one.
         try std.testing.expect(writer.start(&argv, text[0..len]));
         if (len > 64 * 1024) reach.set(.over_a_pipe, true);
         if (stuck and k + 1 < n) reach.set(.replaced_unread, true);
@@ -864,7 +778,7 @@ fn copyCase(gpa: std.mem.Allocator, rand: std.Random, reach: *std.EnumArray(Copy
             var clock: TestClock = .{};
             writer.settle(&clock, 200);
             try std.testing.expectEqual(@as(i64, 200), clock.ms);
-            try std.testing.expect(writer.running()); // a slow copy is late, never lost
+            try std.testing.expect(writer.running());
         } else {
             reach.set(.last_published, true);
             var clock: TestClock = .{ .responsive = true };
@@ -888,7 +802,6 @@ test "Primary-screen scrollback records scrolled lines, pins viewport on PTY out
     defer pane.deinit(gpa);
     pane.enableScrollback(gpa);
 
-    // Emit 12 lines into a 5-row screen -> at least 7 lines pushed into scrollback
     for (1..13) |i| {
         var line: [32]u8 = undefined;
         const s = try std.fmt.bufPrint(&line, "line-{d}\r\n", .{i});
@@ -897,19 +810,15 @@ test "Primary-screen scrollback records scrolled lines, pins viewport on PTY out
     try std.testing.expect(pane.sbCount() >= 7);
     try std.testing.expectEqual(@as(usize, 0), pane.scroll_offset);
 
-    // Wheel up scrolls viewport into scrollback
     pane.handleWheel(4, 0, 0);
     try std.testing.expectEqual(@as(usize, 4), pane.scroll_offset);
 
-    // New PTY output arriving via scroll keeps scrolled-up viewport pinned instead of snapping to 0
     pane.feedVt("line-13\r\n", 0);
     try std.testing.expectEqual(@as(usize, 5), pane.scroll_offset);
 
-    // User typing snaps back to bottom
     pane.writeInput("a");
     try std.testing.expectEqual(@as(usize, 0), pane.scroll_offset);
 
-    // CSI 3 J clears scrollback
     pane.feedVt("\x1b[3J", 0);
     try std.testing.expectEqual(@as(usize, 0), pane.sbCount());
 }
@@ -920,22 +829,19 @@ test "Mouse tracking modes ?1000/?1002/?1003 are independent bits and ScrollAccu
     try pane.initPtyVt(gpa, 12, 40, 10);
     defer pane.deinit(gpa);
 
-    // Enabling ?1002 and then clearing ?1003 must NOT disable ?1002
     pane.feedVt("\x1b[?1002h\x1b[?1003l\x1b[?1006h", 0);
     try std.testing.expect(pane.modeMouseTrack());
     try std.testing.expect(pane.mode_mouse_sgr);
     pane.feedVt("\x1b[?1002l", 0);
     try std.testing.expect(!pane.modeMouseTrack());
 
-    // Wayland v5+ frame commit: axis queued BEFORE axis_source/value120 commits cleanly on frame
     var acc: wayland.ScrollAccumulator = .{};
     acc.queueAxis(-15 * 256);
-    acc.onAxisSource(0); // wheel
+    acc.onAxisSource(0);
     acc.onAxisValue120(-120);
     try std.testing.expectEqual(@as(i32, 3), acc.commitFrame(12.0));
     try std.testing.expectEqual(@as(i32, 0), acc.commitFrame(12.0));
 
-    // pairLogicalPx yields enough height for requested rows across 1x, 1.5x, 2x scales
     for ([_]u32{ 120, 180, 240 }) |sc| {
         try pane.resizeFromPixels(gpa, 960, 640, sc);
         const px = pane.pairLogicalPx(11);
@@ -956,14 +862,12 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     defer pane.deinit(gpa);
     pane.wl_surface_id = 77;
 
-    // Mock segel SGTG v2 socketpair
     var segel_sv: [2]i32 = .{ -1, -1 };
     try std.testing.expect(@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &segel_sv))) == 0);
     defer _ = linux.close(segel_sv[1]);
     var segel: segel_ipc.SegelIpc = .{ .sgtg_fd = segel_sv[0] };
     defer segel.deinit();
 
-    // Native child control socketpair (KAJ_NATIVE_FD)
     var native_sv: [2]i32 = .{ -1, -1 };
     try std.testing.expect(@as(isize, @bitCast(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0, &native_sv))) == 0);
     pane.native_ctrl_fd = native_sv[0];
@@ -972,13 +876,11 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
         _ = linux.close(child_fd);
     };
 
-    // Temp state dir for values/<pane-id>.edn
     var tmp = TestDir.init();
     defer tmp.deinit();
     var state_dir_buf: [128]u8 = undefined;
     const state_dir = try tmp.path(&state_dir_buf, "");
 
-    // 1. Native child sends KajOp.native_bind with [slab_fd, wake_fd, input_fd]
     const n_slab = try sgtg2.createSealedMemfd("test-native-slab", @sizeOf(sgtg2.Sgtg2Slab));
     defer _ = linux.close(n_slab);
     const n_wake = try sgtg2.createWakeEventfd();
@@ -996,7 +898,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     try std.testing.expect(pane.vt_slab_rw != null);
     try std.testing.expect(pane.input_fd >= 0);
 
-    // Verify segel received attach_surface with pane_id=42, flags=1, tag="kaj-pane-42", and 3 fds
     var r_fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
     const msg1 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
     defer gpa.free(msg1.payload);
@@ -1012,7 +913,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     try std.testing.expectEqual(@as(u32, 1), att.flags);
     try std.testing.expectEqualStrings("kaj-pane-42", std.mem.sliceTo(&att.tag, 0));
 
-    // 2. Native child sends attach_image with spoofed surface_id=9999 -> must be rewritten to 42!
     const img_fd = try kitty_gfx.createSealedRgbaMemfd(&[_]u8{ 255, 0, 0, 255 });
     defer _ = linux.close(img_fd);
     const img_req: sgtg2.AttachImagePayload = .{
@@ -1027,14 +927,12 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
         .payload_len = @sizeOf(sgtg2.AttachImagePayload),
     }, std.mem.asBytes(&img_req), &.{img_fd});
 
-    // 3. Native child sends drop_image with spoofed surface_id=9999 -> must be rewritten to 42!
     const drop_req: sgtg2.DropImagePayload = .{ .surface_id = 9999, .image_id = 7 };
     try sgtg2.sendMsgWithFds(child_fd, .{
         .opcode = @intFromEnum(sgtg2.KajOp.drop_image),
         .payload_len = @sizeOf(sgtg2.DropImagePayload),
     }, std.mem.asBytes(&drop_req), &.{});
 
-    // 4. Native child sends native_value_put EDN
     const val_edn = "{:op :ls :count 3}\n";
     try sgtg2.sendMsgWithFds(child_fd, .{
         .opcode = @intFromEnum(sgtg2.KajOp.native_value_put),
@@ -1043,7 +941,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
 
     try std.testing.expect(pane.handleNativeControl(gpa, &segel, state_dir, 110));
 
-    // Check forwarded attach_image
     r_fds = @splat(-1);
     const msg2 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
     defer gpa.free(msg2.payload);
@@ -1057,7 +954,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     try std.testing.expectEqual(@as(u64, 42), att_img.surface_id);
     try std.testing.expectEqual(@as(u32, 7), att_img.image_id);
 
-    // Check forwarded drop_image
     r_fds = @splat(-1);
     const msg3 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
     defer gpa.free(msg3.payload);
@@ -1067,7 +963,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     try std.testing.expectEqual(@as(u64, 42), drop_img.surface_id);
     try std.testing.expectEqual(@as(u32, 7), drop_img.image_id);
 
-    // Check persisted value EDN
     try std.testing.expectEqualStrings(val_edn, pane.last_value_edn.?);
     var vpath_buf: [200]u8 = undefined;
     const vpath = try std.fmt.bufPrint(&vpath_buf, "{s}/values/42.edn", .{state_dir});
@@ -1075,8 +970,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
     const vdisk = checkpoint.readFileToBuf(vpath, &vread_buf) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings(val_edn, vdisk);
 
-    // 5. Native child closes socket -> kaj reverts cleanly to .pty_vt and, once the hand-back is
-    // over, re-attaches VT slab to segel
     _ = linux.close(child_fd);
     child_fd = -1;
     try std.testing.expect(pane.handleNativeControl(gpa, &segel, state_dir, 120));
@@ -1100,8 +993,6 @@ test "KAJ_NATIVE_FD socketpair native_bind, attach/drop_image surface_id rewrite
 }
 
 test "property: a native child is told the padding and cells the pane's own text has, whatever its size (T889)" {
-    // Oracle: the pane's own frame, which segel draws at pad_x, pad_y in cells of cell_w x cell_h,
-    // and the window's pixels, worked out here from its logical size and scale.
     const gpa = std.testing.allocator;
     const linux = std.os.linux;
     const seed: u64 = 889;
@@ -1119,7 +1010,6 @@ test "property: a native child is told the padding and cells the pane's own text
         const ring = try sgtg2.mmapInputRing(input, true);
         defer sgtg2.munmapInputRing(ring);
         ring.* = .{};
-        // The pane owns the three once bound.
         var bound = false;
         defer if (!bound) for ([_]i32{ slab, wake, input }) |fd| {
             _ = linux.close(fd);
@@ -1141,7 +1031,6 @@ test "property: a native child is told the padding and cells the pane's own text
                 },
             }
             try pane.resizeFromPixels(gpa, w, h, sc);
-            // The frame the pane itself would show here: a native child leaves it unpublished.
             if (!bound) {
                 _ = pane.publishIfDue(@intCast(step * 10_000));
                 const sl = pane.slab_rw.?;
@@ -1174,9 +1063,7 @@ test "property: a native child is told the padding and cells the pane's own text
             try std.testing.expectEqual(@as(f32, @floatFromInt(own.cell_w)), ev.dx_px);
             try std.testing.expectEqual(@as(f32, @floatFromInt(own.cell_h)), ev.dy_px);
             try std.testing.expect(ev.x_px > 0 and ev.y_px > 0);
-            // The whole pane, padding and part cells too.
             try std.testing.expectEqual([2]u32{ (w * sc + 60) / 120, (h * sc + 60) / 120 }, [2]u32{ ev.width, ev.height });
-            // Below 8 by 4 cells the grid stops shrinking with the window.
             if (pane.cols == 8 or pane.rows == 4) {
                 reach.tiny += 1;
                 continue;
@@ -1198,7 +1085,6 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try pane.initPtyVt(gpa, 43, 80, 24);
     defer pane.deinit(gpa);
 
-    // PTY stand-in: kaj writes the master side; the native child reads the other end.
     var pty_pipe: [2]i32 = .{ -1, -1 };
     try std.testing.expect(@as(isize, @bitCast(linux.pipe2(&pty_pipe, .{ .NONBLOCK = true, .CLOEXEC = true }))) == 0);
     defer _ = linux.close(pty_pipe[0]);
@@ -1238,8 +1124,6 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     for (0..bind_msg.fd_count) |k| _ = linux.close(r_fds[k]);
     try std.testing.expectEqual(@as(usize, 3), bind_msg.fd_count);
 
-    // kaj ctl / phone / Wayland keys: the PTY is the one byte channel tern and skal read, so
-    // the bytes arrive there exactly once and nothing is mirrored into the ring (T550).
     const text = ":q!\r";
     pane.writeInput(text);
     var pty_buf: [64]u8 = undefined;
@@ -1247,8 +1131,6 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqualStrings(text, pty_buf[0..@intCast(got)]);
     try std.testing.expect(child_ring.pop() == null);
 
-    // Wheel up two lines -> one pointer_scroll event in physical pixels (default scale_120 = 240 -> 2x)
-    // with Wayland sign (negative = up).
     pane.pushNativeScroll(2, 10 * 256, 5 * 256);
     const sc = child_ring.pop() orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@intFromEnum(sgtg2.InputKind.pointer_scroll), sc.kind);
@@ -1256,8 +1138,6 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqual(@as(f32, 20), sc.x_px);
     try std.testing.expectEqual(@as(f32, 10), sc.y_px);
 
-    // Selection, scroll, and copy all use physical pixels at every scale, and our own cells,
-    // which the native child never drew, select nothing (T763).
     var sel_prng = std.Random.DefaultPrng.init(763);
     const sr = sel_prng.random();
     for ([_]u16{ 60, 120, 150, 180, 240, 600 }) |scale| for (0..50) |_| {
@@ -1295,7 +1175,6 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
         try std.testing.expect(pane.normalizedSelection() == null);
     };
 
-    // detach_surface: back to .pty_vt, ring unmapped, VT slab re-attached to segel without input fd.
     try sgtg2.sendMsgWithFds(native_sv[1], .{ .opcode = @intFromEnum(sgtg2.KajOp.detach_surface) }, &.{}, &.{});
     try std.testing.expect(pane.handleNativeControl(gpa, &segel, "", 110));
     try std.testing.expectEqual(vt_pane.PaneMode.pty_vt, pane.mode);
@@ -1315,7 +1194,6 @@ test "native_bind maps input_fd; kaj-originated input reaches PTY and InputRing 
     try std.testing.expectEqual(@intFromEnum(sgtg2.KajOp.attach_surface), det_msg.hdr.opcode);
     try std.testing.expectEqual(@as(usize, 2), det_msg.fd_count);
 
-    // After detach, input still reaches the PTY, and the selection is ours again.
     try std.testing.expect(!pane.pushNativePointer(.press, 0, 0, 1));
     try std.testing.expect(!pane.pushNativeCopy());
     pane.writeInput("y");
@@ -1367,7 +1245,6 @@ test "Edit scrollback: text spans scrollback and screen, file is private and exc
     @memcpy(pz[0..path.len], path);
 
     try edit_scrollback.writePrivateFile(path, text);
-    // A second write to the same path must fail rather than clobber or follow a planted file.
     try std.testing.expectError(error.OpenFailed, edit_scrollback.writePrivateFile(path, "x"));
 
     var st: linux.Statx = undefined;
@@ -1396,16 +1273,13 @@ test "Scrollback read-only sealed memfd export" {
     defer _ = linux.close(exp.fd);
     try std.testing.expect(exp.len > 0);
 
-    // Verify all 4 seals are present: WRITE | SHRINK | GROW | SEAL
     const seals_rc = linux.syscall3(.fcntl, @bitCast(@as(isize, exp.fd)), sgtg2.F_GET_SEALS, 0);
     const want_seals = kitty_gfx.F_SEAL_WRITE | sgtg2.F_SEAL_SHRINK | sgtg2.F_SEAL_GROW | sgtg2.F_SEAL_SEAL;
     try std.testing.expectEqual(want_seals, seals_rc & want_seals);
 
-    // Attempting to write to the read-only sealed memfd MUST fail (EPERM)
     const wrc = linux.write(exp.fd, "x", 1);
     try std.testing.expect(@as(isize, @bitCast(wrc)) < 0);
 
-    // Reading returns all scrollback + screen UTF-8 lines
     var read_buf: [512]u8 = undefined;
     const rrc = linux.read(exp.fd, &read_buf, read_buf.len);
     const rs: isize = @bitCast(rrc);
@@ -1449,7 +1323,6 @@ test "--exec-reload state serialization and deserialization round-trip" {
 
     var dst_strip: tabs.TabStrip = .{};
     var dst_panes: [limits.panes_max]vt_pane.Pane = @splat(.{});
-    // Zero out borrowed fds on dst_panes before deinit so src_panes owns closing them cleanly
     defer for (&dst_panes) |*p| {
         if (p.used) {
             p.pty_master_fd = -1;
@@ -1473,7 +1346,6 @@ test "--exec-reload state serialization and deserialization round-trip" {
     try std.testing.expectEqual(@as(u32, 1), dst_strip.pane_ids[0]);
     try std.testing.expectEqual(@as(u32, 2), dst_strip.pane_ids[1]);
 
-    // Pane 0 restored accurately (screen, scrollback, wrapped flag, modes, kitty kb, value EDN, remapped slab)
     try std.testing.expectEqual(vt_pane.PaneMode.pty_vt, dst_panes[0].mode);
     try std.testing.expectEqualStrings("work", dst_panes[0].title());
     try std.testing.expect(dst_panes[0].mode_bracketed_paste);
@@ -1491,7 +1363,6 @@ test "--exec-reload state serialization and deserialization round-trip" {
     const nd = dst_panes[0].readPlainText(10, &txt_dst);
     try std.testing.expectEqualStrings(txt_src[0..ns], txt_dst[0..nd]);
 
-    // Pane 1 restored in native mode with both native slab_ro and intact vt_slab_rw
     try std.testing.expectEqual(vt_pane.PaneMode.native_sgtg2, dst_panes[1].mode);
     try std.testing.expectEqualStrings("tern-native", dst_panes[1].title());
     try std.testing.expect(dst_panes[1].slab_ro != null);
@@ -1507,14 +1378,12 @@ test "VT resize reflow unwraps and re-wraps soft-wrapped lines across screen & s
     defer pane.deinit(gpa);
     pane.enableScrollback(gpa);
 
-    // 16 chars on 10-col screen -> row 0 "0123456789" (wrapped=true), row 1 "ABCDEF" (wrapped=false), cursor at (6, 1)
     pane.feedVt("0123456789ABCDEF", 0);
     try std.testing.expect(pane.row_wrapped[0]);
     try std.testing.expect(!pane.row_wrapped[1]);
     try std.testing.expectEqual(@as(u16, 6), pane.cur.cx);
     try std.testing.expectEqual(@as(u16, 1), pane.cur.cy);
 
-    // Widen to 20x5 -> unwraps into 1 single row, cursor moves to (16, 0)
     try pane.resizeGrid(gpa, 20, 5);
     try std.testing.expect(!pane.row_wrapped[0]);
     try std.testing.expectEqual(@as(u16, 16), pane.cur.cx);
@@ -1523,7 +1392,6 @@ test "VT resize reflow unwraps and re-wraps soft-wrapped lines across screen & s
     const n1 = pane.readPlainText(0, &txt);
     try std.testing.expectEqualStrings("0123456789ABCDEF\n", txt[0..n1]);
 
-    // Narrow to 6x3 -> wraps into 3 rows ("012345", "6789AB", "CDEF"), cursor at (4, 2)
     try pane.resizeGrid(gpa, 6, 3);
     try std.testing.expect(pane.row_wrapped[0]);
     try std.testing.expect(pane.row_wrapped[1]);
@@ -1533,7 +1401,6 @@ test "VT resize reflow unwraps and re-wraps soft-wrapped lines across screen & s
     const n2 = pane.readPlainText(0, &txt);
     try std.testing.expectEqualStrings("012345\n6789AB\nCDEF\n", txt[0..n2]);
 
-    // Narrow to 4x3 -> overflows top row into scrollback, then widen back to 20x5 -> restores full single line!
     try pane.resizeGrid(gpa, 4, 3);
     try std.testing.expect(pane.sbCount() >= 1);
     try pane.resizeGrid(gpa, 20, 5);
@@ -1554,7 +1421,6 @@ test "VT OSC 8 hyperlinks bind URIs to cells without leaking into slab attrs" {
     try std.testing.expect(pane.cellHyperlink(0, 4) == null);
     try std.testing.expect(pane.cellHyperlink(0, 5) == null);
 
-    // Ensure internal cell_link_mask bits never leak into published SGTG v2 TermCell.attrs
     _ = pane.publishIfDue(10) orelse return error.TestUnexpectedResult;
     const snap = sgtg2.beginRead(pane.slab_ro.?).?;
     try std.testing.expectEqual(@as(u32, 0), snap.slot.cells[0].attrs & vt_pane.cell_link_mask);
@@ -1577,16 +1443,13 @@ test "VT Kitty keyboard protocol stack (push/pop/set/query, per-screen) and DECC
         _ = linux.close(fds[1]);
     }
 
-    // Default flags = 0
     try std.testing.expectEqual(@as(u8, 0), pane.kittyKbFlags());
-    // Push 1, then push 5, query CSI ? u -> \x1b[?5u
     pane.feedVt("\x1b[>1u\x1b[>5u\x1b[?u", 0);
     try std.testing.expectEqual(@as(u8, 5), pane.kittyKbFlags());
     var rbuf: [64]u8 = undefined;
     const n1: usize = @intCast(linux.read(fds[0], &rbuf, rbuf.len));
     try std.testing.expectEqualStrings("\x1b[?5u", rbuf[0..n1]);
 
-    // Mode 2 (OR 8 -> 13), Mode 3 (AND NOT 4 -> 9), Mode 1 (SET 3 -> 3)
     pane.feedVt("\x1b[=8;2u", 0);
     try std.testing.expectEqual(@as(u8, 13), pane.kittyKbFlags());
     pane.feedVt("\x1b[=4;3u", 0);
@@ -1594,7 +1457,6 @@ test "VT Kitty keyboard protocol stack (push/pop/set/query, per-screen) and DECC
     pane.feedVt("\x1b[=3;1u", 0);
     try std.testing.expectEqual(@as(u8, 3), pane.kittyKbFlags());
 
-    // Alt screen has an independent stack
     pane.feedVt("\x1b[?1049h", 0);
     try std.testing.expectEqual(@as(u8, 0), pane.kittyKbFlags());
     pane.feedVt("\x1b[>7u", 0);
@@ -1602,19 +1464,16 @@ test "VT Kitty keyboard protocol stack (push/pop/set/query, per-screen) and DECC
     pane.feedVt("\x1b[?1049l", 0);
     try std.testing.expectEqual(@as(u8, 3), pane.kittyKbFlags());
 
-    // Pop 1 -> returns to 1; pop 1 -> returns to 0
     pane.feedVt("\x1b[<1u", 0);
     try std.testing.expectEqual(@as(u8, 1), pane.kittyKbFlags());
     pane.feedVt("\x1b[<1u", 0);
     try std.testing.expectEqual(@as(u8, 0), pane.kittyKbFlags());
 
-    // DECCKM (?1h) arrow keys emit SS3 (\x1bOA) when unmodified and Kitty disambiguate is off
     const up_app = wayland.translateKey(wayland.KEY_UP, .{}, 0, true);
     try std.testing.expectEqualStrings("\x1bOA", up_app.bytes.buf[0..up_app.bytes.len]);
     const up_norm = wayland.translateKey(wayland.KEY_UP, .{}, 0, false);
     try std.testing.expectEqualStrings("\x1b[A", up_norm.bytes.buf[0..up_norm.bytes.len]);
 
-    // Kitty keyboard CSI-u encoding
     const k_esc = wayland.translateKey(wayland.KEY_ESC, .{}, 1, false);
     try std.testing.expectEqualStrings("\x1b[27u", k_esc.bytes.buf[0..k_esc.bytes.len]);
     const k_s_enter = wayland.translateKey(wayland.KEY_ENTER, .{ .shift = true }, 1, false);
@@ -1655,7 +1514,6 @@ test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, Im
     var segel: segel_ipc.SegelIpc = .{ .sgtg_fd = segel_sv[0] };
     defer segel.deinit();
 
-    // 1. Chunked 2x1 RGBA transmission + display (f=32, s=2, v=1, i=7, m=1 then m=0)
     const rgba_2x1 = [_]u8{ 0x11, 0x22, 0x33, 0xFF, 0x44, 0x55, 0x66, 0x80 };
     var b64_buf: [32]u8 = undefined;
     const b64_full = std.base64.standard.Encoder.encode(&b64_buf, &rgba_2x1);
@@ -1667,7 +1525,6 @@ test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, Im
     pane.feedVt(seq1, 100);
     pane.flushPendingImages(&segel);
 
-    // Verify segel received attach_image with sealed RGBA memfd containing exact bytes
     var r_fds: [sgtg2.MAX_CTRL_FDS]i32 = @splat(-1);
     const up1 = try sgtg2.recvMsgWithFdsAlloc(segel_sv[1], gpa, 4096, &r_fds);
     defer gpa.free(up1.payload);
@@ -1687,7 +1544,6 @@ test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, Im
     try std.testing.expectEqual(@as(usize, rgba_2x1.len), pr);
     try std.testing.expectEqualSlices(u8, &rgba_2x1, px_read[0..pr]);
 
-    // Publish slab and verify ImagePlacement emitted
     _ = pane.publishIfDue(100) orelse return error.TestUnexpectedResult;
     const snap1 = sgtg2.beginRead(pane.slab_ro.?).?;
     try std.testing.expectEqual(@as(u32, 1), snap1.meta.image_count);
@@ -1695,21 +1551,20 @@ test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, Im
     try std.testing.expectEqual(@as(f32, @floatFromInt(4 * pane.cell_w)), snap1.slot.images[0].dst_w);
     try std.testing.expectEqual(@as(f32, @floatFromInt(2 * pane.cell_h)), snap1.slot.images[0].dst_h);
 
-    // 2. Construct a valid 1x1 RGBA PNG (filter=0, pixel=[0xAA, 0xBB, 0xCC, 0xDD]) with stored zlib stream
     var png: std.ArrayListUnmanaged(u8) = .empty;
     defer png.deinit(gpa);
     try png.appendSlice(gpa, &[_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' });
-    const ihdr = [_]u8{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0 }; // 1x1, 8-bit RGBA
+    const ihdr = [_]u8{ 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0 };
     try appendPngChunk(gpa, &png, "IHDR", &ihdr);
-    const raw_scan = [_]u8{ 0, 0xAA, 0xBB, 0xCC, 0xDD }; // filter=None + 1 RGBA pixel
+    const raw_scan = [_]u8{ 0, 0xAA, 0xBB, 0xCC, 0xDD };
     var adler: std.hash.Adler32 = .{};
     adler.update(&raw_scan);
     const adler_val = adler.adler;
     const zlib_stored = [_]u8{
-        0x78, 0x01, // zlib header (deflate, 32K window)
-        0x01, // final stored block
-        5, 0, // len = 5
-        0xFA, 0xFF, // ~len
+        0x78, 0x01,
+        0x01,
+        5, 0,
+        0xFA, 0xFF,
         0, 0xAA, 0xBB, 0xCC, 0xDD,
         @truncate(adler_val >> 24),
         @truncate(adler_val >> 16),
@@ -1747,7 +1602,6 @@ test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, Im
     try std.testing.expectEqual(@as(usize, 4), pr2);
     try std.testing.expectEqualSlices(u8, &[_]u8{ 0xAA, 0xBB, 0xCC, 0xDD }, px_read[0..pr2]);
 
-    // 3. Delete image 7 (a=d,d=I,i=7) -> removes placement and queues drop_image to segel
     pane.feedVt("\x1b_Ga=d,d=I,i=7\x1b\\", 120);
     pane.flushPendingImages(&segel);
     r_fds = @splat(-1);
@@ -1765,7 +1619,6 @@ test "VT Kitty graphics APC: chunked RGBA, pure-Zig PNG decode, segel upload, Im
     try std.testing.expectEqual(@as(u32, 8), snap2.slot.images[0].image_id);
 }
 
-/// A PNG of `rgba` in stored deflate blocks.
 fn pngOf(gpa: std.mem.Allocator, w: u32, h: u32, rgba: []const u8) ![]u8 {
     var scan: std.ArrayListUnmanaged(u8) = .empty;
     defer scan.deinit(gpa);
@@ -1824,7 +1677,6 @@ fn fileImageCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(
             defer _ = linux.close(fd);
             const bytes: []const u8 = if (named == .raw) rgba else png;
             try std.testing.expectEqual(bytes.len, linux.write(fd, bytes.ptr, bytes.len));
-            // Bytes past IEND are no error in a PNG, so only its size can refuse this one.
             if (named == .oversized) try std.testing.expectEqual(@as(usize, 0), linux.ftruncate(fd, kitty_gfx.MAX_IMAGE_BYTES + 1));
         },
     }
@@ -1870,9 +1722,6 @@ fn fileImageCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(
     try std.testing.expectEqual(@as(u32, @intFromBool(shown and !virtual)), snap.meta.image_count);
 }
 
-// t=f: the pixels of the regular file named reach segel whole, whichever way the path is cut
-// into chunks; anything else named is refused without waiting on it. U=1 draws nothing at the
-// cursor. Replay a failure with KAJ_PROP_SEED=<seed>.
 test "property: an image named by path uploads that file's pixels, and only a regular file's" {
     try runSwarm(FileImageReach, 60, .{std.testing.allocator}, fileImageCase);
 }
@@ -1881,8 +1730,6 @@ comptime {
     _ = @import("ghostty_vt_tests.zig");
 }
 
-
-/// Writes one Wayland event (`obj`, `opcode`, u32 args) into the compositor end of a socketpair.
 fn wlTestEvent(fd: i32, obj: u32, opcode: u16, words: []const u32) void {
     var buf: [16]u32 = undefined;
     const n = 2 + words.len;
@@ -1892,8 +1739,6 @@ fn wlTestEvent(fd: i32, obj: u32, opcode: u16, words: []const u32) void {
     _ = std.os.linux.write(fd, std.mem.sliceAsBytes(buf[0..n]).ptr, n * 4);
 }
 
-/// Reads every pending request the client sent and returns how many were `obj`.`opcode`,
-/// storing the first u32 argument of the last match in `arg0`.
 fn wlTestCountRequests(fd: i32, obj: u32, opcode: u16, arg0: *u32) usize {
     var buf: [4096]u8 align(4) = undefined;
     const rc = std.os.linux.recvfrom(fd, &buf, buf.len, std.os.linux.MSG.DONTWAIT, null, null);
@@ -1928,16 +1773,12 @@ test "wayland: keys reach the pane again after the seat drops and regains its ke
     wl.wins[0] = .{ .used = true, .pane_id = 3, .surface_id = 11 };
     var arg: u32 = 0;
 
-    // Seat offers pointer + keyboard: kaj asks for a wl_keyboard.
     wlTestEvent(sv[1], 7, 0, &.{3});
     wl.dispatch();
     try std.testing.expectEqual(@as(usize, 1), wlTestCountRequests(sv[1], 7, 1, &arg));
     const kb1 = arg;
     try std.testing.expect(kb1 != 0);
 
-    // VT switch: segel removes every keyboard, so the seat offers only a pointer and
-    // wlroots destroys that wl_keyboard. When the keyboards come back kaj must ask
-    // for a fresh one...
     wlTestEvent(sv[1], 7, 0, &.{1});
     wl.dispatch();
     var released_arg: u32 = 0;
@@ -1947,13 +1788,11 @@ test "wayland: keys reach the pane again after the seat drops and regains its ke
     try std.testing.expectEqual(@as(usize, 1), wlTestCountRequests(sv[1], 7, 1, &arg));
     const kb2 = arg;
     try std.testing.expect(kb2 != 0 and kb2 != kb1);
-    // ...after releasing the dead one (wl_keyboard.release, seat v3+).
     try std.testing.expectEqual(@as(usize, 1), released);
 
-    // Typing on the new keyboard reaches the focused pane.
     while (wl.popEvent()) |_| {}
-    wlTestEvent(sv[1], kb2, 1, &.{ 1, 11, 0 }); // enter(serial, surface, keys=[])
-    wlTestEvent(sv[1], kb2, 3, &.{ 2, 0, wayland.KEY_A, 1 }); // key(serial, time, a, pressed)
+    wlTestEvent(sv[1], kb2, 1, &.{ 1, 11, 0 });
+    wlTestEvent(sv[1], kb2, 3, &.{ 2, 0, wayland.KEY_A, 1 });
     wl.dispatch();
     var typed = false;
     while (wl.popEvent()) |ev| switch (ev) {
@@ -1962,7 +1801,6 @@ test "wayland: keys reach the pane again after the seat drops and regains its ke
     };
     try std.testing.expect(typed);
 }
-
 
 test "segel reconcile: nothing is sent without a live Wayland connection or for panes this daemon has no window for" {
     const linux = std.os.linux;
@@ -1981,15 +1819,12 @@ test "segel reconcile: nothing is sent without a live Wayland connection or for 
     const stranger: segel_ipc.TabSnapshot = .{ .pane_id = 2, .title = "b", .cwd = "/", .guard = 0 };
     var buf: [16384]u8 = undefined;
 
-    // Headless (no Wayland): even a daemon whose panes all have windows sends nothing.
     try std.testing.expect(!ipc.reconcileTabs(false, 0, &.{ours}, true, 0));
     try std.testing.expectEqual(@as(usize, 0), testAcceptRead(lfd, &buf).len);
 
-    // Live Wayland but no pane of ours has a window: nothing to claim.
     try std.testing.expect(!ipc.reconcileTabs(true, 0, &.{stranger}, true, 0));
     try std.testing.expectEqual(@as(usize, 0), testAcceptRead(lfd, &buf).len);
 
-    // Live Wayland: only the window-bound tab is named, and the active tab maps onto it.
     try std.testing.expect(ipc.reconcileTabs(true, 1, &.{ stranger, ours }, true, 0));
     const msg = testAcceptRead(lfd, &buf);
     try std.testing.expect(std.mem.indexOf(u8, msg, "segel.main/reconcile-kaj-auto!") != null);
@@ -2007,7 +1842,6 @@ fn testListen(path: []const u8) !i32 {
     return fd;
 }
 
-/// Accepts one pending connection (if any) and returns everything it wrote.
 fn testAcceptRead(lfd: i32, buf: []u8) []const u8 {
     const linux = std.os.linux;
     const rc = linux.accept4(lfd, null, null, linux.SOCK.CLOEXEC);
@@ -2049,12 +1883,11 @@ test "kaj ctl redraw republishes every pane with full damage, reasserts its wind
     defer p.deinit(gpa);
     _ = tabs.strip_open(&d.strip, 5, p.closeGuard());
     const gen0 = p.publishIfDue(100) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(p.publishIfDue(110) == null); // nothing dirty any more
+    try std.testing.expect(p.publishIfDue(110) == null);
 
     var reply: [512]u8 = undefined;
     var buf: [16384]u8 = undefined;
 
-    // Headless daemon: redraw still republishes and answers ok, but never touches segel's tabs.
     const r1 = d.handleCtlCommand("redraw", &reply);
     try std.testing.expect(std.mem.indexOf(u8, r1, "\"ok\":true") != null);
     try std.testing.expect(std.mem.indexOf(u8, r1, "\"published\":1") != null);
@@ -2064,8 +1897,6 @@ test "kaj ctl redraw republishes every pane with full damage, reasserts its wind
     try std.testing.expect(snap1.meta.frame_gen > gen0);
     try std.testing.expect((snap1.meta.flags & sgtg2.FLAG_FULL_DAMAGE) != 0);
 
-    // With a live Wayland window for the pane: the alias republishes again, reasserts the
-    // window tag (+ commit) and reconciles that tab into segel.
     var sv: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv));
     defer _ = linux.close(sv[1]);
@@ -2081,7 +1912,7 @@ test "kaj ctl redraw republishes every pane with full damage, reasserts its wind
     const snap2 = sgtg2.beginRead(p.slab_ro.?).?;
     try std.testing.expect(snap2.meta.frame_gen > snap1.meta.frame_gen);
     var arg: u32 = 0;
-    try std.testing.expectEqual(@as(usize, 1), wlTestCountRequests(sv[1], 11, 6, &arg)); // wl_surface.commit
+    try std.testing.expectEqual(@as(usize, 1), wlTestCountRequests(sv[1], 11, 6, &arg));
     const msg = testAcceptRead(lfd, &buf);
     try std.testing.expect(std.mem.indexOf(u8, msg, "reconcile-kaj-auto!") != null);
     try std.testing.expect(std.mem.indexOf(u8, msg, "\"kaj-pane-5\"") != null);
@@ -2100,29 +1931,25 @@ test "wayland: a burst far past 64 events drops no key and keeps the latest conf
     wl.wins[0] = .{ .used = true, .pane_id = 3, .surface_id = 11, .xdg_surface_id = 13, .toplevel_id = 12 };
     wl.wins[1] = .{ .used = true, .pane_id = 4, .surface_id = 21, .xdg_surface_id = 23, .toplevel_id = 22 };
 
-    // The compositor's side of the burst, as one byte stream.
     var burst: std.ArrayList(u32) = .empty;
     defer burst.deinit(gpa);
-    // First map both panes, then focus pane 3.
     try wlTestAppend(&burst, gpa, 13, 0, &.{1});
     try wlTestAppend(&burst, gpa, 23, 0, &.{2});
-    try wlTestAppend(&burst, gpa, 30, 1, &.{ 3, 11, 0 }); // keyboard enter(serial, surface, keys=[])
-    // 3000 key presses (well past the ring) with resizes of both panes mixed in.
+    try wlTestAppend(&burst, gpa, 30, 1, &.{ 3, 11, 0 });
     const keys: u32 = 3000;
     var serial: u32 = 10;
     for (0..keys) |i| {
         if (i % 100 == 0) {
             const w: u32 = 800 + @as(u32, @intCast(i));
-            try wlTestAppend(&burst, gpa, 12, 0, &.{ w, 600, 0 }); // xdg_toplevel.configure(w, h, states=[])
-            try wlTestAppend(&burst, gpa, 13, 0, &.{serial}); // xdg_surface.configure(serial)
+            try wlTestAppend(&burst, gpa, 12, 0, &.{ w, 600, 0 });
+            try wlTestAppend(&burst, gpa, 13, 0, &.{serial});
             try wlTestAppend(&burst, gpa, 22, 0, &.{ w + 1, 500, 0 });
             try wlTestAppend(&burst, gpa, 23, 0, &.{serial + 1});
             serial += 2;
         }
-        try wlTestAppend(&burst, gpa, 30, 3, &.{ serial, 0, wayland.KEY_A, 1 }); // key pressed
+        try wlTestAppend(&burst, gpa, 30, 3, &.{ serial, 0, wayland.KEY_A, 1 });
         serial += 1;
     }
-    // Final sizes, after every key.
     try wlTestAppend(&burst, gpa, 12, 0, &.{ 1234, 777, 0 });
     try wlTestAppend(&burst, gpa, 13, 0, &.{serial});
     try wlTestAppend(&burst, gpa, 22, 0, &.{ 4321, 555, 0 });
@@ -2163,7 +1990,7 @@ test "wayland: a burst far past 64 events drops no key and keeps the latest conf
         idle_rounds = if (got or sent < bytes.len) 0 else idle_rounds + 1;
     }
     try std.testing.expectEqual(@as(usize, keys), typed);
-    try std.testing.expect(max_pending > 64); // more than the old 64-slot ring could hold
+    try std.testing.expect(max_pending > 64);
     try std.testing.expect(focused);
     try std.testing.expectEqual(@as(usize, 2), first_maps);
     try std.testing.expectEqual([2]u32{ 1234, 777 }, last3);
@@ -2177,11 +2004,10 @@ fn wlTestAppend(list: *std.ArrayList(u32), gpa: std.mem.Allocator, obj: u32, opc
 }
 
 test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and PlacementTable" {
-    // 1. Untrusted k=v,... parsing (defaults, negative z, invalid f preserving default, overflow -> 0)
     const p = kitty_gfx.parseParams("a=T,f=100,f=bogus,s=64,v=32,i=7,p=3,z=-5,c=4,r=2,C=1,q=2,bad,x=99999999999999,=1,k=");
     try std.testing.expectEqual(@as(u8, 'T'), p.action);
     try std.testing.expect(p.has_action);
-    try std.testing.expectEqual(@as(u32, 100), p.fmt); // invalid f=bogus kept previous 100
+    try std.testing.expectEqual(@as(u32, 100), p.fmt);
     try std.testing.expectEqual(@as(u32, 64), p.width);
     try std.testing.expectEqual(@as(u32, 32), p.height);
     try std.testing.expectEqual(@as(u32, 7), p.image_id);
@@ -2191,20 +2017,18 @@ test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and
     try std.testing.expectEqual(@as(u32, 2), p.rows);
     try std.testing.expectEqual(@as(u8, 1), p.cursor_policy);
     try std.testing.expectEqual(@as(u8, 2), p.quiet);
-    try std.testing.expectEqual(@as(u32, 0), p.src_x); // overflow -> 0
+    try std.testing.expectEqual(@as(u32, 0), p.src_x);
 
-    // 2. Dimension & byte-cap validation (4096 max dim, 16 MiB RGBA cap)
     try std.testing.expect(kitty_gfx_core.validate_dimensions(1, 1));
-    try std.testing.expect(kitty_gfx_core.validate_dimensions(2048, 2048)); // 16 MiB exact
+    try std.testing.expect(kitty_gfx_core.validate_dimensions(2048, 2048));
     try std.testing.expect(!kitty_gfx_core.validate_dimensions(0, 10));
     try std.testing.expect(!kitty_gfx_core.validate_dimensions(4097, 1));
-    try std.testing.expect(!kitty_gfx_core.validate_dimensions(4096, 4096)); // 64 MiB > 16 MiB
+    try std.testing.expect(!kitty_gfx_core.validate_dimensions(4096, 4096));
     try std.testing.expectEqual(@as(?u64, 16), kitty_gfx_core.expected_payload_bytes(32, 2, 2));
     try std.testing.expectEqual(@as(?u64, 12), kitty_gfx_core.expected_payload_bytes(24, 2, 2));
     try std.testing.expectEqual(@as(?u64, null), kitty_gfx_core.expected_payload_bytes(32, 4096, 4096));
     try std.testing.expectEqual(@as(?u64, null), kitty_gfx_core.expected_payload_bytes(99, 2, 2));
 
-    // 3. ImageTable 32-slot insert, lookup, eviction at capacity, and delete
     var imgs: kitty_gfx_core.ImageTable = .{};
     for (1..33) |i| {
         const res = kitty_gfx_core.image_table_put(&imgs, @intCast(i), 10, 10);
@@ -2219,7 +2043,6 @@ test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and
     try std.testing.expect(kitty_gfx_core.image_table_delete(&imgs, 99));
     try std.testing.expect(!kitty_gfx_core.image_table_delete(&imgs, 99));
 
-    // 4. PlacementTable upsert, replace by (image_id, placement_id), and remove_for_image
     var pls: kitty_gfx_core.PlacementTable = .{};
     const s1 = kitty_gfx_core.placement_table_upsert(&pls, 7, &p, 1, 2);
     const s2 = kitty_gfx_core.placement_table_upsert(&pls, 7, &p, 5, 6);
@@ -2228,11 +2051,10 @@ test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and
     try std.testing.expectEqual(@as(usize, 1), kitty_gfx_core.placement_table_remove_for_image(&pls, 7));
     try std.testing.expectEqual(@as(usize, 0), kitty_gfx_core.placement_table_remove_for_image(&pls, 7));
 
-    // 5. End-to-end KittyGfxState RGBA transmit+display+delete via Malm core
     const gpa = std.testing.allocator;
     var st: kitty_gfx.KittyGfxState = .{};
     defer st.deinit(gpa);
-    const apc = "Ga=T,f=32,s=1,v=1,i=42;/wAA/w=="; // 1x1 red pixel RGBA
+    const apc = "Ga=T,f=32,s=1,v=1,i=42;/wAA/w==";
     st.apcStart();
     for (apc) |b| st.apcPut(gpa, b);
     const r = st.handleApcEnd(gpa, 0, 0, 10, 20);
@@ -2241,7 +2063,6 @@ test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and
     try std.testing.expectEqual(@as(usize, 1), st.pending_upload_count);
     try std.testing.expect(kitty_gfx_core.image_table_find(&st.image_table, 42) != null);
 
-    // Delete image + placements (d=I)
     const del = "Ga=d,d=I,i=42";
     st.apcStart();
     for (del) |b| st.apcPut(gpa, b);
@@ -2254,9 +2075,8 @@ test "Malm kitty_gfx_core: parseParams, dimension caps, ImageTable eviction, and
 
 test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay and cancels instantly on hold/stop" {
     var acc: wayland.ScrollAccumulator = .{};
-    acc.onAxisSource(1); // finger
+    acc.onAxisSource(1);
 
-    // Simulate a brisk 3-frame finger flick upward into scrollback (negative axis -> positive lines)
     var lines_active: i32 = 0;
     acc.queueAxisTimed(1000, -18 * 256);
     lines_active += acc.commitFrame(12.0);
@@ -2267,11 +2087,9 @@ test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay 
     try std.testing.expect(lines_active > 0);
     try std.testing.expect(acc.vel_px_s < -500.0);
 
-    // Finger lifts (axis_stop) -> coasting starts
     try std.testing.expect(acc.onFingerStop());
     try std.testing.expect(acc.coasting);
 
-    // Tick 60Hz frames until coast stops naturally; lines must keep scrolling upward and stop finitely
     var coast_lines: i32 = 0;
     var ticks: usize = 0;
     while (acc.coasting and ticks < 240) : (ticks += 1) {
@@ -2283,7 +2101,6 @@ test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay 
     try std.testing.expect(coast_lines >= 10);
     try std.testing.expect(ticks > 10 and ticks < 200);
 
-    // Gentle slow scroll does NOT coast on lift
     acc.onAxisSource(1);
     acc.queueAxisTimed(2000, -1 * 256);
     _ = acc.commitFrame(12.0);
@@ -2292,7 +2109,6 @@ test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay 
     try std.testing.expect(!acc.onFingerStop());
     try std.testing.expect(!acc.coasting);
 
-    // Touch-down cancel (hold.begin) stops an active coast immediately
     acc.onAxisSource(1);
     acc.queueAxisTimed(3000, -24 * 256);
     _ = acc.commitFrame(12.0);
@@ -2304,17 +2120,8 @@ test "macOS kinetic scroll: finger flick coasts smoothly with exponential decay 
     try std.testing.expectEqual(@as(i32, 0), acc.tickCoast(0.0166667, 12.0));
 }
 
-// Cmd+Y thread ids (T635): a varv thread id (`T` and digits) is a hint exactly
-// when it stands alone as a word, and a path token stays one hint with no ids
-// picked out of it. The oracle is the generator: it plants each id and slash and
-// knows the characters it glued on either side, so it never asks the extractor
-// what a word is. Swarm: each case draws its own segment weights, pane size and
-// row lengths. Replay a failure with KAJ_PROP_SEED=<seed>.
-// Kaj once kept only a token's first 128 cells; the *_128 reach claims keep long
-// ids, paths and slashes past that edge in the swarm.
 const IdReach = enum { at_row_start, at_row_end, glued_left, glued_right, id_past_cell_128, at_hints_max, id_over_128_cells, id_in_path, path_over_128_cells, slash_past_cell_128 };
 
-/// TEXT_OFF/TEXT_LEN index the typed bytes.
 const IdExpect = struct { row: u16, col_start: u16, col_end: u16, text_off: usize, text_len: usize };
 
 const SegKind = enum { id, word, sep_space, sep_token, underscore, symbol, slash };
@@ -2333,16 +2140,14 @@ const IdRow = struct {
     tok_byte: usize = 0,
     tok_slash: bool = false,
     tok_ids: std.ArrayListUnmanaged(IdExpect) = .empty,
-    pending: ?IdExpect = null, // planted id whose right neighbour is not drawn yet
+    pending: ?IdExpect = null,
 
-    /// The planted id's right neighbour is a boundary (or the row edge).
     fn keepPending(self: *IdRow) !void {
         const p = self.pending orelse return;
         self.pending = null;
         try self.tok_ids.append(self.gpa, p);
     }
 
-    /// The token ends at END_COL: a path of 4+ cells is one hint, else its ids.
     fn endToken(self: *IdRow, bytes: []const u8, end_col: u16) !void {
         try self.keepPending();
         if (self.tok_slash and end_col - self.tok_col >= 4) {
@@ -2364,10 +2169,6 @@ const IdRow = struct {
 fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(IdReach, bool)) !void {
     const col_menu = [_]u16{ 1, 2, 4, 12, 40, 80, 127, 128, 129, 200, 256 };
     const row_menu = [_]u16{ 1, 2, 5, 24, 60 };
-    // Dense cases (full rows of short ids and spaces on a big pane) plant more
-    // than hints_max ids; other cases rarely do.
-    // Deep cases (no spaces, rare slashes, 256 cols) make row-long tokens whose
-    // first slash lies past cell 128.
     const mode = rnd.uintLessThan(u8, 8);
     const dense = mode == 0;
     const deep = mode == 1;
@@ -2386,11 +2187,9 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
         weights.set(.symbol, 0);
         weights.set(.slash, 1);
     }
-    if (rnd.boolean()) weights.set(.slash, 0); // paths swallow ids; leave half the cases without
+    if (rnd.boolean()) weights.set(.slash, 0);
     var total: u32 = 0;
     for (weights.values) |w| total += w;
-    // Long ids and separator runs reach past 128 cells; without them rows
-    // pack enough ids to reach hints_max.
     const long_runs = deep or (!dense and rnd.boolean());
 
     var bytes: std.ArrayListUnmanaged(u8) = .empty;
@@ -2405,7 +2204,7 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
         var row: IdRow = .{ .gpa = gpa, .reach = reach, .expect = &expect, .row = @intCast(r), .cols = cols, .tok_byte = bytes.items.len };
         defer row.tok_ids.deinit(gpa);
         var col: u16 = 0;
-        var last: u8 = ' '; // the row edge is a boundary
+        var last: u8 = ' ';
         while (true) {
             var pick = rnd.uintLessThan(u32, total);
             var kind: SegKind = .id;
@@ -2417,7 +2216,7 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
                 pick -= w;
             }
             var seg: [160]u8 = undefined;
-            var seg_len: usize = 0; // bytes
+            var seg_len: usize = 0;
             var seg_cols: u16 = 0;
             switch (kind) {
                 .id => {
@@ -2429,7 +2228,7 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
                     seg_cols = @intCast(seg_len);
                 },
                 .word => {
-                    const letters = "ghijkmnpqrsuvwxyzGHIJKLMNOPQRSUVWXYZ"; // no hex letter, no T
+                    const letters = "ghijkmnpqrsuvwxyzGHIJKLMNOPQRSUVWXYZ";
                     const rest = "ghijkmnpqrsuvwxyzGHIJKLMNOPQRSUVWXYZ0123456789_";
                     const n = rnd.intRangeAtMost(usize, 1, 6);
                     const first = rnd.uintLessThan(usize, n);
@@ -2467,7 +2266,6 @@ fn checkThreadIdCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumAr
                 } else try row.keepPending();
             }
             if (kind == .slash) {
-                // The token's first slash past cell 128 still makes it a path.
                 if (!row.tok_slash and col - row.tok_col >= 128) reach.set(.slash_past_cell_128, true);
                 row.tok_slash = true;
             }
@@ -2515,8 +2313,6 @@ test "hints: a varv thread id is a Cmd+Y hint exactly when it stands alone as a 
     try runSwarm(IdReach, 400, .{gpa}, checkThreadIdCase);
 }
 
-/// T639 model: the pane of each tab that last had the keyboard. A raise of the active
-/// tab focuses that pane while it is still the tab's pair, else the tab's own (0).
 const FocusModel = struct {
     owners: [16]u32 = @splat(0),
     last: [16]u32 = @splat(0),
@@ -2542,24 +2338,23 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
     const gpa = std.testing.allocator;
     const d = try gpa.create(kaj_main.Daemon);
     defer gpa.destroy(d);
-    var reach_pair: usize = 0; // raises that must focus the pair
-    var reach_gone: usize = 0; // the pair had the keyboard, then closed or was replaced
+    var reach_pair: usize = 0;
+    var reach_gone: usize = 0;
     var seed: u64 = 0;
     while (seed < 400) : (seed += 1) {
         d.* = .{ .gpa = gpa };
         var m: FocusModel = .{};
         var prng = std.Random.DefaultPrng.init(seed);
         const r = prng.random();
-        // Swarm: each case draws its own weights, some ops off entirely.
         var w: [6]u32 = undefined;
         for (&w) |*x| x.* = if (r.uintLessThan(u32, 4) == 0) 0 else r.intRangeAtMost(u32, 1, 10);
-        w[4] = @max(w[4], 1); // focus always runs
+        w[4] = @max(w[4], 1);
         const steps = switch (r.uintLessThan(u32, 3)) {
             0 => r.intRangeAtMost(usize, 1, 8),
             1 => r.intRangeAtMost(usize, 9, 60),
             else => r.intRangeAtMost(usize, 61, 300),
         };
-        var gone: [16]bool = @splat(false); // the slot's last pair closed while it had the keyboard
+        var gone: [16]bool = @splat(false);
         for (0..steps) |_| {
             var total: u32 = 0;
             for (w) |x| total += x;
@@ -2567,7 +2362,7 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
             var op: usize = 0;
             while (pick >= w[op]) : (op += 1) pick -= w[op];
             switch (op) {
-                0 => if (m.n < m.owners.len) { // a new tab
+                0 => if (m.n < m.owners.len) {
                     const p = testFreePane(d) orelse continue;
                     const id = d.next_pane_id;
                     d.next_pane_id += 1;
@@ -2577,7 +2372,7 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
                     m.last[m.n] = id;
                     m.n += 1;
                 },
-                1 => if (m.n > 0) { // a pair opens under a tab, replacing its old one
+                1 => if (m.n > 0) {
                     const i = r.uintLessThan(usize, m.n);
                     const old = testPairOf(d, m.owners[i]);
                     if (old != 0) d.findPane(old).?.* = .{};
@@ -2587,7 +2382,7 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
                     p.* = .{ .used = true, .id = id, .pair_owner_id = m.owners[i] };
                     if (old != 0 and m.last[i] == old) gone[i] = true;
                 },
-                2 => if (m.n > 0) { // a pair closes
+                2 => if (m.n > 0) {
                     const i = r.uintLessThan(usize, m.n);
                     const old = testPairOf(d, m.owners[i]);
                     if (old != 0) {
@@ -2595,7 +2390,7 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
                         if (m.last[i] == old) gone[i] = true;
                     }
                 },
-                3 => if (m.n > 1) { // a tab closes with its pair
+                3 => if (m.n > 1) {
                     const i = r.uintLessThan(usize, m.n);
                     const owner = m.owners[i];
                     const pair = testPairOf(d, owner);
@@ -2610,7 +2405,7 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
                     gone[i] = gone[m.n - 1];
                     m.n -= 1;
                 },
-                4 => { // keyboard focus: a tab's pane, its pair, an unknown id, or a leave
+                4 => {
                     const focused = r.uintLessThan(u32, 5) != 0;
                     const id: u32 = if (m.n == 0 or r.uintLessThan(u32, 8) == 0)
                         r.intRangeAtMost(u32, 0, d.next_pane_id + 2)
@@ -2629,11 +2424,10 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
                         }
                     }
                 },
-                else => if (m.n > 0) { // a tab is raised
+                else => if (m.n > 0) {
                     d.strip.active = r.uintLessThan(usize, d.strip.count);
                 },
             }
-            // After every step: what a raise of the active tab would focus.
             if (d.strip.count == 0) continue;
             const owner = d.strip.pane_ids[d.strip.active];
             const i = m.slot(owner).?;
@@ -2648,20 +2442,10 @@ test "T639 property: a raised tab focuses the pane that had the keyboard last, i
             if (gone[i]) reach_gone += 1;
         }
     }
-    // Reach: the property saw both raises that must go to the pair and ones whose pair is gone.
     try std.testing.expect(reach_pair > 100);
     try std.testing.expect(reach_gone > 20);
 }
 
-// Exec-reload hands a running daemon's panes to another build through a memfd. The
-// promise: that build takes the state whole (every pane's screen and scrollback
-// text, cursor and DEC modes, the tabs, the reload count) or refuses it with an error, which is what lets
-// `kaj server --exec-reload` hand it back instead of running on a misread state.
-// Oracle: the source panes (round trip). Mutations stand for what a different or
-// broken build sees: another ABI in the header, a truncated memfd, a flipped byte.
-// Swarm: pane count, sizes, line count (under a screen, past it, past the 4096-line
-// scrollback ring), line widths and alt-screen use are drawn per case.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 const ReloadReach = enum { whole, standalone_closing, scrollback_full, alt_screen, three_panes, abi_refused, truncated_refused, flip_taken, flip_refused };
 const ReloadMutation = enum { none, other_abi, truncate, flip };
 
@@ -2717,7 +2501,6 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
     if (n_panes == 3) reach.set(.three_panes, true);
 
     const generation = rnd.int(u32);
-    // Numbers no fd here has: taking the state sets CLOEXEC on them.
     const listen_fd = rnd.intRangeAtMost(i32, 1 << 20, 1 << 21);
     const lock_fd = rnd.intRangeAtMost(i32, 1 << 20, 1 << 21);
     const fd = try reload.serializeToMemfd(listen_fd, lock_fd, 50, generation, &src_strip, &src);
@@ -2732,10 +2515,6 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
         },
         .truncate => _ = linux.ftruncate(fd, @intCast(rnd.uintLessThan(usize, size))),
         .flip => {
-            // Most bytes are cells, where any value is a valid cell; aim a third of the
-            // flips at the header's fixed fields (magic, version, ABI, counts), where
-            // most refusals live, and a third at the header and first pane record. With
-            // only the latter, 160 cases missed flip_refused on most seeds.
             const meta = @sizeOf(reload.ReloadHeader) + @sizeOf(reload.ReloadPaneRecord);
             const fixed = @offsetOf(reload.ReloadHeader, "strip_pane_ids");
             const off = rnd.uintLessThan(usize, switch (rnd.uintLessThan(u8, 3)) {
@@ -2752,7 +2531,6 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
 
     var dst_strip: tabs.TabStrip = .{};
     var dst: [limits.panes_max]vt_pane.Pane = @splat(.{});
-    // The restored fds are the source panes' own (or flipped garbage): never close them here.
     defer for (&dst) |*p| {
         if (p.used) {
             p.exit_fd = -1;
@@ -2814,7 +2592,6 @@ fn reloadCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Rel
         const got = try dst[i].scrollbackText(gpa);
         defer gpa.free(got);
         try std.testing.expectEqualStrings(want, got);
-        // Leaving the alt screen in the new build puts the cursor where the old one would.
         for ([_]*vt_pane.Pane{ &src[i], &dst[i] }) |p| {
             p.pty_master_fd = -1;
             p.feedVt("\x1b[?1049l", 0);
@@ -2828,12 +2605,6 @@ test "exec-reload state is taken whole or refused" {
     try runSwarm(ReloadReach, 160, .{std.testing.allocator}, reloadCase);
 }
 
-// The scrollback stores rows packed. The promise: whatever was pushed reads back cell for
-// cell, oldest rows leave first once the ring is full, and a popped row is the newest one.
-// Oracle: a plain list of the unpacked rows. The allocator checks that nothing leaks.
-// Swarm: each case draws its op weights, its length (up to past the 4096-row ring) and how
-// cells repeat: long runs, short runs, or every field new in every cell (the largest packed
-// row), with values from the varint boundaries as well as the whole u32 range.
 const SbReach = enum { ring_full, pop_after_full, widest_row, empty_row, all_fields_change, clear_nonempty };
 
 fn sbValue(rnd: std.Random) u32 {
@@ -2869,7 +2640,6 @@ fn scrollbackCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
         for (model.items) |r| gpa.free(r.cells);
         model.deinit(gpa);
     }
-    // Rows the ring has dropped stay at the front of the list until the case ends.
     var gone: usize = 0;
     const change_of_8 = ([_]u8{ 0, 1, 4, 8 })[rnd.uintLessThan(usize, 4)];
     const weights = [_]u32{ 200, rnd.uintAtMost(u32, 100), rnd.uintAtMost(u32, 1) };
@@ -2936,8 +2706,6 @@ test "scrollback rows read back as they were pushed" {
     try runSwarm(SbReach, 60, .{std.testing.allocator}, scrollbackCase);
 }
 
-/// Counts live bytes as the daemon's smp_allocator spends them: it rounds each allocation up
-/// to a power of two.
 const LiveBytes = struct {
     child: std.mem.Allocator,
     live: usize = 0,
@@ -2969,8 +2737,6 @@ const LiveBytes = struct {
 
 const LineKind = enum { log, code, listing, box, cjk, blank };
 
-/// One line of what a shell, compiler or agent prints, styled the way they style it and
-/// ending in a reset, no wider than `cols`.
 fn termLine(rnd: std.Random, kind: LineKind, cols: usize, out: *std.ArrayListUnmanaged(u8), gpa: std.mem.Allocator) !void {
     const words = [_][]const u8{ "src/main.zig", "error:", "expected", "const", "return", "the", "of", "0x7f3a", "->", "build", "(ok)", "scrollback" };
     var tmp: [64]u8 = undefined;
@@ -3013,9 +2779,6 @@ fn termLine(rnd: std.Random, kind: LineKind, cols: usize, out: *std.ArrayListUnm
     try out.appendSlice(gpa, "\x1b[0m\r\n");
 }
 
-// The promise: eight tabs with full histories of ordinary output fit in 16 MiB, where a
-// flat cell array took 128 MiB, and closing them gives all of it back.
-// Swarm: each pane draws its width, up to the widest, and its mix of line kinds.
 const BudgetReach = enum { wide_pane, narrow_pane, eight_full };
 
 fn scrollbackBudgetCase(rnd: std.Random, reach: *std.EnumArray(BudgetReach, bool)) !void {
@@ -3056,9 +2819,6 @@ test "eight full scrollbacks fit their memory budget" {
     try runSwarm(BudgetReach, 4, .{}, scrollbackBudgetCase);
 }
 
-// The promise: a line scrolled off the screen looks and copies the same when scrolled back
-// to. Oracle: a pane tall enough that nothing scrolls, fed the same bytes; its published
-// frame has the same cells on the rows that show the same lines.
 const ViewReach = enum { all_history, part_history, copied };
 
 fn scrolledViewCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(ViewReach, bool)) !void {
@@ -3087,7 +2847,6 @@ fn scrolledViewCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
     const top = history - offset;
     const want = publishedCells(&tall);
     const got = publishedCells(&pane);
-    // Rows the tall pane shares with the view, all of it but the cursor's own.
     for (0..rows) |r| {
         try std.testing.expectEqualSlices(sgtg2.TermCell, want[(top + r) * cols ..][0..cols], got[r * cols ..][0..cols]);
     }
@@ -3109,7 +2868,6 @@ fn publishedCells(p: *vt_pane.Pane) []const sgtg2.TermCell {
     return &slab.slots[slot].cells;
 }
 
-/// Triple-clicks view row `row` and returns the length of the text it copies.
 fn selectLine(p: *vt_pane.Pane, row: u16, out: []u8) usize {
     const y = @as(i32, p.pad_y) + @as(i32, row) * p.cell_h + 1;
     p.selectionBegin(0, @divTrunc(y * 256 * 120, p.scale_120) + 256, 3);
@@ -3121,16 +2879,6 @@ test "lines scrolled back to look and copy as they did on screen" {
     try runSwarm(ViewReach, 60, .{std.testing.allocator}, scrolledViewCase);
 }
 
-// A window is configured several times on the way to its real size: after a kaj reload
-// segel maps each one two rows taller than its tab, then shortens it, and a pair pane
-// opening takes rows from its owner. The promise: no resize loses, repeats or reorders
-// what a pane printed, new output lands after the old, and a scrolled view stays as far
-// from the bottom as it was (or as near as the shorter history allows).
-// Oracle: the printed characters, in order. Rows wrap and blank differently at each
-// size, so spaces and newlines are dropped from both sides.
-// Swarm: each case draws which steps run and how often, sizes from the boundary menu
-// (1, 2, one or two off the current size, MAX_ROWS) or the whole range, and its length.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 const ResizeReach = enum { shrink_full_screen, grow_full_screen, grow_part_screen, reflow, on_alt_screen, while_scrolled, scrolled_past_history, print_after_shrink };
 const ResizeStep = enum { print, height, width, both, same, alt, scroll };
 
@@ -3174,8 +2922,6 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
         switch (step) {
             .print => {
                 if (shrunk) reach.set(.print_after_shrink, true);
-                // A 1-column grid spends a row per character: keep the case under the
-                // 4096-row history, which drops its oldest rows by design.
                 const lines = rnd.uintLessThan(usize, 70);
                 for (0..lines) |_| {
                     if (printed.items.len > 3000) break;
@@ -3183,7 +2929,6 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
                     const at = printed.items.len;
                     for (0..w) |k| try printed.append(gpa, 'a' + @as(u8, @intCast((at * 7 + k) % 26)));
                     pane.feedVt(printed.items[at..], 0);
-                    // The last line is sometimes left open, as a prompt is.
                     if (rnd.uintLessThan(u8, 10) != 0) pane.feedVt("\r\n", 0);
                 }
             },
@@ -3279,7 +3024,6 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
     defer pane.deinit(gpa);
     if (with_sb) pane.enableScrollback(gpa);
 
-    // Populate scrollback (if enabled) plus a screen of distinct tagged rows.
     const sb_lines: usize = if (with_sb) rnd.intRangeAtMost(usize, 0, 12) else 0;
     const screen_lines: usize = rnd.intRangeAtMost(usize, 3, rows);
     var line_buf: [32]u8 = undefined;
@@ -3289,7 +3033,6 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
         if (i + 1 < sb_lines + screen_lines) pane.feedVt("\r\n", 0);
     }
 
-    // Move cursor strictly above at least one non-blank lower row.
     const used_before = @min(screen_lines, @as(usize, rows));
     const target_cy: u16 = @intCast(rnd.uintLessThan(usize, used_before - 1));
     const target_cx: u16 = rnd.uintLessThan(u16, cols);
@@ -3329,7 +3072,6 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
         if (used_before -| new_rows > target_cy) reach.set(.cursor_above_content_width_shrink, true);
     }
 
-    // Height-only grow vs width+height grow consistency on partial screens with scrollback.
     if (with_sb and sb_lines > 0 and rnd.uintLessThan(u8, 4) == 0) {
         var p_h: vt_pane.Pane = .{};
         var p_wh: vt_pane.Pane = .{};
@@ -3344,7 +3086,6 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
             p_h.feedVt(s, 0);
             p_wh.feedVt(s, 0);
         }
-        // Clear screen and print a partial screen (< rows) while scrollback stays non-empty.
         p_h.feedVt("\x1b[2J\x1b[Htop\r\nmid", 0);
         p_wh.feedVt("\x1b[2J\x1b[Htop\r\nmid", 0);
         const grow_rows: u16 = rows + rnd.intRangeAtMost(u16, 1, 10);
@@ -3361,7 +3102,6 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
         reach.set(.grow_consistency_partial_screen, true);
     }
 
-    // 1-row scrollRegionDown: CSI T / ESC M on a 1-row pane, and CSI L (IL) at scroll_bottom.
     if (!reach.get(.scroll_down_one_row)) {
         var one: vt_pane.Pane = .{};
         try one.initPtyVt(gpa, 4, 10, 1);
@@ -3375,7 +3115,6 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
         var reg: vt_pane.Pane = .{};
         try reg.initPtyVt(gpa, 5, 10, 4);
         defer reg.deinit(gpa);
-        // Set scroll region rows 1..3 (1-based: 1;3), put cursor on scroll_bottom (row 3), CSI L inserts 1 line on that 1-row slice.
         reg.feedVt("r0\r\nr1\r\nr2\r\nr3\x1b[1;3r\x1b[3;1H\x1b[L", 0);
         try std.testing.expectEqualStrings("r0", trimRowText(&reg, 0, &one_buf));
         try std.testing.expectEqualStrings("r1", trimRowText(&reg, 1, &one_buf));
@@ -3389,20 +3128,6 @@ test "resize cursor safety above content, height/width pull consistency, and 1-r
     try runSwarm(ResizeCursorReach, 200, .{std.testing.allocator}, resizeCursorCase);
 }
 
-// Kaj's session lifecycle across segel restarts, seat changes, pair focus and failed
-// exec-reloads (T711; lifecycle_core.malm proves the transitions, this drives the
-// Daemon that runs them). The promise: kaj (1) sends segel no reconcile without a
-// live compositor connection, and one for every reconcile with it; (2) holds a
-// wl_keyboard and wl_pointer exactly while the seat offers them, asking for a fresh
-// one each time a capability comes back; (3) a raise focuses the tab's pair when
-// that pane had the keyboard last and is still open, else the tab's own pane; and
-// (4) a reload whose exec fails keeps every pane, focus record and the generation,
-// and comes back to the desktop it left with a window for every pane.
-// Oracle: LcModel, written from that promise. The compositor and segel are socket
-// ends this test holds (the Desktop seam), so it never touches the live session.
-// Swarm: per-case op weights (some off), runs of 1 to 300 steps, caps drawn over
-// every seat combination, the compositor up or down at each reconnect and reload.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 var lc_up: bool = false;
 var lc_peer: i32 = -1;
 var lc_segel_path: [108]u8 = @splat(0);
@@ -3426,20 +3151,15 @@ fn lcOpenSegel() segel_ipc.SegelIpc {
     return ipc;
 }
 
-/// segel's ctl socket, read after kaj has sent and closed: the kernel holds the whole
-/// request in the listener's backlog, so nothing here depends on scheduling.
 const LcSegel = struct {
     lfd: i32,
     last: [16384]u8 = undefined,
 
-    /// What the last reconcile sent, or empty when it sent nothing.
     fn take(self: *LcSegel) []const u8 {
         return testAcceptRead(self.lfd, &self.last);
     }
 };
 
-/// Reads every request kaj sent the compositor; counts wl_seat.get_keyboard and
-/// get_pointer on seat 7.
 fn lcDrain(fd: i32, get_kb: *usize, get_ptr: *usize) void {
     var buf: [65536]u8 align(4) = undefined;
     var len: usize = 0;
@@ -3470,7 +3190,7 @@ const LcModel = struct {
     conns: usize = 0,
     generation: u32 = 0,
     owners: [12]u32 = @splat(0),
-    last: [12]u32 = @splat(0), // the pane that had the keyboard last: the owner or its pair
+    last: [12]u32 = @splat(0),
     n: usize = 0,
 
     fn slot(m: *const LcModel, owner: u32) ?usize {
@@ -3537,7 +3257,6 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
         1 => r.intRangeAtMost(usize, 9, 60),
         else => r.intRangeAtMost(usize, 61, 300),
     };
-    // One tab to start, as a daemon always has.
     const first = lcNewPane(d, 0).?;
     _ = tabs.strip_open(&d.strip, first, 0);
     m.owners[0] = first;
@@ -3551,25 +3270,25 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
         var op: usize = 0;
         while (pick >= w[op]) : (op += 1) pick -= w[op];
         switch (op) {
-            0 => if (m.n < m.owners.len) { // a new tab
+            0 => if (m.n < m.owners.len) {
                 const id = lcNewPane(d, 0) orelse continue;
                 _ = tabs.strip_open(&d.strip, id, 0);
                 m.owners[m.n] = id;
                 m.last[m.n] = id;
                 m.n += 1;
             },
-            1 => { // a pair opens under a tab, replacing its old one
+            1 => {
                 const i = r.uintLessThan(usize, m.n);
                 const old = testPairOf(d, m.owners[i]);
                 if (old != 0) lcDropPane(d, old);
                 _ = lcNewPane(d, m.owners[i]) orelse continue;
             },
-            2 => { // a pair closes
+            2 => {
                 const i = r.uintLessThan(usize, m.n);
                 const old = testPairOf(d, m.owners[i]);
                 if (old != 0) lcDropPane(d, old);
             },
-            3 => if (m.n > 1) { // a tab closes with its pair
+            3 => if (m.n > 1) {
                 const i = r.uintLessThan(usize, m.n);
                 const owner = m.owners[i];
                 const pair = testPairOf(d, owner);
@@ -3583,14 +3302,14 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                 m.last[i] = m.last[m.n - 1];
                 m.n -= 1;
             },
-            4 => { // keyboard focus moves to a tab's pane or its pair
+            4 => {
                 const i = r.uintLessThan(usize, m.n);
                 const pair = testPairOf(d, m.owners[i]);
                 const id = if (pair != 0 and r.boolean()) pair else m.owners[i];
                 d.noteFocus(id, true);
                 m.last[i] = id;
             },
-            5 => { // a tab is raised: segel is told which pane gets the keyboard
+            5 => {
                 d.strip.active = r.uintLessThan(usize, d.strip.count);
                 const owner = d.strip.pane_ids[d.strip.active];
                 const pair = testPairOf(d, owner);
@@ -3609,12 +3328,12 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                     } else try std.testing.expect(std.mem.indexOf(u8, msg, "fov ") == null);
                 }
             },
-            6 => { // a passive reconcile (a title changed)
+            6 => {
                 d.reconcileNow(false);
                 try std.testing.expectEqual(m.live, seg.take().len > 0);
                 if (!m.live) reach.set(.reconcile_refused_offline, true);
             },
-            7 => if (m.live) { // segel goes away (restart, crash)
+            7 => if (m.live) {
                 _ = linux.close(lc_peer);
                 lc_peer = -1;
                 d.wl.?.dispatch();
@@ -3624,7 +3343,7 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                 m.ptr = false;
                 lc_up = r.boolean();
             },
-            8 => { // the once-a-second reconnect, to a compositor that may be up
+            8 => {
                 if (r.uintLessThan(u32, 3) != 0) lc_up = true;
                 t_ms += 1000;
                 d.reconnectDesktop(t_ms);
@@ -3637,7 +3356,7 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                     fell_offline = false;
                 }
             },
-            9 => if (m.live) { // the seat announces its capabilities (a VT switch drops them)
+            9 => if (m.live) {
                 const caps = r.uintLessThan(u32, 4);
                 get_kb = 0;
                 get_ptr = 0;
@@ -3656,7 +3375,7 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                 m.kb = want_kb;
                 m.ptr = want_ptr;
             },
-            10 => { // a reload whose exec fails, to a compositor that may be down meanwhile
+            10 => {
                 var before: [limits.panes_max]LcPane = undefined;
                 const nb = lcSnapshot(d, &before);
                 const strip_before = d.strip;
@@ -3686,18 +3405,16 @@ fn lcCase(d: *kaj_main.Daemon, seg: *LcSegel, r: std.Random, reach: *std.EnumArr
                     fell_offline = true;
                 }
             },
-            else => { // the active tab changes without a raise
+            else => {
                 d.strip.active = r.uintLessThan(usize, d.strip.count);
             },
         }
-        // After every step: the connection, the seat objects and every window.
         try std.testing.expectEqual(m.live, d.waylandLive());
         if (m.live) {
             try std.testing.expectEqual(m.kb, d.wl.?.keyboard_id != 0);
             try std.testing.expectEqual(m.ptr, d.wl.?.pointer_id != 0);
             for (&d.panes) |*p| if (p.used) try std.testing.expect(p.wl_surface_id != 0);
         }
-        // ...and what a raise of the active tab would focus.
         const owner = d.strip.pane_ids[d.strip.active];
         const pair = testPairOf(d, owner);
         const want: u32 = if (pair != 0 and m.last[m.slot(owner).?] == pair) pair else 0;
@@ -3749,8 +3466,6 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
     const lfd = try testListen(sock_path);
     defer _ = linux.close(lfd);
 
-    // Shrink socket send buffer on the listener so accepted sockets inherit small buffers
-    // and a >32 KiB reply deterministically hits EAGAIN and exercises POLL.OUT draining.
     const small_buf: c_int = 4096;
     _ = linux.setsockopt(lfd, linux.SOL.SOCKET, linux.SO.SNDBUF, std.mem.asBytes(&small_buf), @sizeOf(c_int));
 
@@ -3766,7 +3481,6 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
     d.panes[0].enableScrollback(gpa);
     _ = tabs.strip_open(&d.strip, 1, 0);
 
-    // Populate >45 KiB of scrollback + screen text (950 lines x 50 bytes = ~47.5 KiB).
     var line_buf: [64]u8 = undefined;
     for (0..950) |i| {
         const line = std.fmt.bufPrint(&line_buf, "line-{d:0>4}-0123456789abcdefghijklmnopqrstuvwxyz!\r\n", .{i}) catch unreachable;
@@ -3779,7 +3493,6 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
 
     var reply_buf: [65536]u8 = undefined;
 
-    // 1. Multi-chunk request framing: command arrives in 3 chunks before '\n'.
     const c1 = try testConnectUnix(sock_path);
     defer _ = linux.close(c1);
     _ = linux.write(c1, "sta", 3);
@@ -3813,7 +3526,6 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
     try std.testing.expectEqual(@as(i32, -1), d.ctl_clients[0].fd);
     try std.testing.expect(std.mem.indexOf(u8, st_reply[0..st_got], "\"ok\":true") != null);
 
-    // 2. Large (>32 KiB) non-blocking reply draining over POLL.OUT without truncation.
     // Send command without '\n' first so we can shrink SO_SNDBUF directly on the accepted
     // server fd (Linux AF_UNIX accepted sockets default to sysctl wmem_default, not listener's).
     const c2 = try testConnectUnix(sock_path);
@@ -3826,7 +3538,6 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
     _ = linux.setsockopt(d.ctl_clients[0].fd, linux.SOL.SOCKET, linux.SO.SNDBUF, std.mem.asBytes(&small_buf), @sizeOf(c_int));
     _ = linux.write(c2, "\n", 1);
     d.stepCtlClient(&d.ctl_clients[0], &reply_buf, 2005, linux.POLL.IN);
-    // Must have buffered the unwritten tail and switched to POLL.OUT.
     try std.testing.expect(d.ctl_clients[0].fd >= 0);
     try std.testing.expect(d.ctl_clients[0].hasPendingTx());
 
@@ -3856,7 +3567,6 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
     try std.testing.expectEqual(expected.len, got_len);
     try std.testing.expectEqualStrings(expected, got_buf[0..got_len]);
 
-    // 3. acceptCtl drains multiple queued clients in one tick, stopping immediately on `reload`.
     const c3 = try testConnectUnix(sock_path);
     defer _ = linux.close(c3);
     const c4 = try testConnectUnix(sock_path);
@@ -3868,7 +3578,6 @@ test "ctl socket: multi-chunk request framing, >32 KiB non-blocking POLL.OUT rep
     _ = linux.write(c5, "status\n", 7);
     d.acceptCtl(&reply_buf, 3000);
     try std.testing.expectEqual(lifecycle.Reload.requested, d.life.reload);
-    // c3 and c4 were answered; c5 stayed in the listen backlog for the new build.
     var b3: [4096]u8 = undefined;
     var b4: [256]u8 = undefined;
     var b5: [256]u8 = undefined;
@@ -3901,7 +3610,6 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     @memcpy(d.segel.ctl_path[0..seg_path.len], seg_path);
     d.segel.ctl_path_len = seg_path.len;
 
-    // Two panes with ?1004 focus reporting enabled and pipes as their PTY masters so we can observe focus bytes.
     var p1_pipe: [2]i32 = undefined;
     var p2_pipe: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.pipe2(&p1_pipe, .{ .NONBLOCK = true, .CLOEXEC = true }));
@@ -3935,11 +3643,9 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     d.strip.active = 1;
     d.refocus_pane = 2;
 
-    // 1. Offline reconcile (sent == false) must NOT clear refocus_pane.
     d.reconcileNow(false);
     try std.testing.expectEqual(@as(u32, 2), d.refocus_pane);
 
-    // 2. Connect Wayland; transient focus enter+leave on non-target pane 1 must NOT send ?1004 bytes or toggle focused.
     var sv: [2]i32 = undefined;
     try std.testing.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.NONBLOCK, 0, &sv));
     defer _ = linux.close(sv[1]);
@@ -3951,9 +3657,9 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     d.panes[1].wl_surface_id = 21;
     d.life = lifecycle.connect_ok(lifecycle.connect_begin(lifecycle.session_new(true, 0)));
 
-    wlTestEvent(sv[1], 30, 1, &.{ 1, 11, 0 }); // enter pane 1 (non-target)
-    wlTestEvent(sv[1], 30, 2, &.{ 2, 11 }); // leave pane 1 (non-target)
-    wlTestEvent(sv[1], 30, 1, &.{ 3, 21, 0 }); // enter pane 2 (target)
+    wlTestEvent(sv[1], 30, 1, &.{ 1, 11, 0 });
+    wlTestEvent(sv[1], 30, 2, &.{ 2, 11 });
+    wlTestEvent(sv[1], 30, 1, &.{ 3, 21, 0 });
     d.wl.?.dispatch();
     d.handleWaylandEvents();
 
@@ -3968,7 +3674,6 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     try std.testing.expectEqualStrings("\x1b[I", p2_out[0..@intCast(r2)]);
     try std.testing.expect(d.panes[1].focused);
 
-    // 3. Passive reload reconcile sends fov = refocus_pane WITH `:raise? false`, and awaits reply non-blockingly.
     d.reconcileNow(false);
     try std.testing.expect(d.segel.reconcile_fd >= 0);
     try std.testing.expect(d.segel.unsettled);
@@ -3989,7 +3694,6 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     try std.testing.expect(std.mem.indexOf(u8, msg, "fov (by-tag \"kaj-pane-2\")") != null);
     try std.testing.expect(std.mem.indexOf(u8, msg, ":raise? false") != null);
 
-    // Reply `:unmapped\n` -> non-blocking poll marks unsettled and schedules retry while keeping refocus_pane.
     _ = linux.write(scfd, ":unmapped\n", 10);
     try std.testing.expectEqual(segel_ipc.ReconcileReply.unsettled, d.segel.pollReconcileReply(1000, true));
     d.finishReconcileAttempt(1000);
@@ -3997,7 +3701,6 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
     try std.testing.expectEqual(@as(u32, 2), d.refocus_pane);
     try std.testing.expectEqual(@as(u8, 1), d.reconcile_retries);
 
-    // 4. Exhausting retries (>= 30) clears both segel.unsettled (preventing `wait settled` hang) and refocus_pane.
     d.reconcile_retries = 30;
     d.finishReconcileAttempt(5000);
     try std.testing.expect(!d.segel.unsettled);
@@ -4006,7 +3709,6 @@ test "reload focus: suppresses non-target ?1004 storms, keeps refocus_pane when 
 
 const ShownReach = enum { cells, spans, spans_only_frame, scrolled, clipped_span, fixed_span, combining_in_span, wide_in_span, broken_span, bound_without_frame, blank_frame, owner_native, pair_native, back_to_vt, child_hung_up, child_killed, killed_unreaped, killed_before_read, old_child_gone, killed_after_reload };
 
-/// What one pane shows, as the test drew it: the `read` reply and the `hints` matches.
 const Shown = struct {
     text: std.ArrayListUnmanaged(u8) = .empty,
     hints: std.ArrayListUnmanaged(Hint) = .empty,
@@ -4023,16 +3725,12 @@ const Shown = struct {
     }
 };
 
-/// A stand-in for Tern: the far end of a pane's KAJ_NATIVE_FD and the slab it draws in. The
-/// bind comes from a process of its own, which then waits to be killed; the test, like the shell
-/// that runs Tern, keeps its copy of the far end.
 const TestChild = struct {
     ctrl: i32 = -1,
     pid: i32 = -1,
     slab: ?*sgtg2.Sgtg2Slab = null,
     writer: sgtg2.SlabWriter = undefined,
     bound: bool = false,
-    /// Kaj has reloaded since the bind.
     reloaded: bool = false,
     vt: Shown = .{},
     native: Shown = .{},
@@ -4042,7 +3740,6 @@ const TestChild = struct {
         p.native_ctrl_fd = sv[0];
         c.ctrl = sv[1];
     }
-    /// A process that sends the bind; back once it has.
     fn spawnBinder(c: *TestChild, slab_fd: i32, wake_fd: i32) !i32 {
         const linux = std.os.linux;
         var sent: [2]i32 = undefined;
@@ -4056,7 +3753,6 @@ const TestChild = struct {
         if (rc == 0) {
             _ = linux.prctl(@intFromEnum(linux.PR.SET_PDEATHSIG), @intFromEnum(linux.SIG.KILL), 0, 0, 0);
             sgtg2.sendMsgWithFds(c.ctrl, .{ .opcode = @intFromEnum(sgtg2.KajOp.native_bind) }, &.{}, &.{ slab_fd, wake_fd }) catch linux.exit_group(1);
-            // Holds nothing of the test's when it says so, so a hang-up still reaches Kaj.
             _ = linux.close_range(0, sent[1] - 1, .{ .UNSHARE = false, .CLOEXEC = false });
             _ = linux.close_range(sent[1] + 1, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = false });
             _ = linux.write(sent[1], "s", 1);
@@ -4071,7 +3767,6 @@ const TestChild = struct {
         }
         return pid;
     }
-    /// Kills PID and waits until it has ended; unless REAP it stays a zombie.
     fn endProcess(pid: i32, reap: bool) void {
         const linux = std.os.linux;
         _ = linux.kill(pid, .KILL);
@@ -4082,7 +3777,6 @@ const TestChild = struct {
         if (c.pid > 0) endProcess(c.pid, true);
         c.pid = -1;
     }
-    /// Binds from a new process. Returns the one it takes over from, -1 for none.
     fn bind(c: *TestChild) !i32 {
         const linux = std.os.linux;
         const slab_fd = try sgtg2.createSealedMemfd("test-shown", @sizeOf(sgtg2.Sgtg2Slab));
@@ -4099,7 +3793,6 @@ const TestChild = struct {
         c.native.clear();
         return old;
     }
-    /// Sends a bind from a process killed before Kaj reads it. Returns its pid, a zombie.
     fn bindAndDie(c: *TestChild) !i32 {
         const slab_fd = try sgtg2.createSealedMemfd("test-shown", @sizeOf(sgtg2.Sgtg2Slab));
         defer _ = std.os.linux.close(slab_fd);
@@ -4121,8 +3814,6 @@ const TestChild = struct {
         c.native.deinit(gpa);
     }
 
-    /// Publishes a frame made of words, wide characters and hint tokens, at least a blank apart,
-    /// each drawn as cells or as a span, and writes down in `native` what a person then sees.
     fn drawFrame(c: *TestChild, gpa: std.mem.Allocator, p: *vt_pane.Pane, rnd: std.Random, reach: *std.EnumArray(ShownReach, bool)) !void {
         const shown = &c.native;
         shown.clear();
@@ -4131,7 +3822,7 @@ const TestChild = struct {
         const cw: u16 = ([_]u16{ 6, 15, 24 })[rnd.uintLessThan(usize, 3)];
         const ch: u16 = ([_]u16{ 12, 34, 60 })[rnd.uintLessThan(usize, 3)];
         const has_grid = rnd.uintLessThan(u8, 4) != 0;
-        const span_share = rnd.uintAtMost(u8, 4); // of 4: 0 is Tern's editor, 4 is its Inbox
+        const span_share = rnd.uintAtMost(u8, 4);
         const row_share = rnd.uintAtMost(u8, 4);
         const pad: u16 = if (has_grid and rnd.boolean()) 20 else 0;
         const scroll: u16 = if (rnd.boolean()) rnd.uintLessThan(u16, ch) else 0;
@@ -4172,7 +3863,7 @@ const TestChild = struct {
         var end: usize = 0;
         for (0..rows) |r| {
             var col: u16 = rnd.uintLessThan(u16, 4);
-            var at: u16 = 0; // columns already in the expected line
+            var at: u16 = 0;
             while (rnd.uintLessThan(u8, 4) < row_share) {
                 const Kind = enum { word, wide, url, path, id };
                 const kind: Kind = if (shown.hints.items.len >= 200) .word else rnd.enumValue(Kind);
@@ -4195,7 +3886,6 @@ const TestChild = struct {
                         len += s.len;
                         width += 2;
                     } else {
-                        // g to z: a word is never a hash, so only the tokens are hints.
                         seg[len] = if (kind == .id) rnd.intRangeAtMost(u8, '0', '9') else rnd.intRangeAtMost(u8, 'g', 'z');
                         len += 1;
                         width += 1;
@@ -4218,7 +3908,6 @@ const TestChild = struct {
                     const x = x0 + @as(i32, col) * cw;
                     const y = y0 + @as(i32, @intCast(r)) * ch;
                     var sp: sgtg2.TextSpan = .{ .x_px = @floatFromInt(x), .utf8_off = m.utf8_len };
-                    // Layer 0 with the flag scrolls with the page; either one off pins it.
                     const pinned = rnd.uintLessThan(u8, 4) == 0;
                     if (pinned) {
                         if (rnd.boolean()) sp.flags = 0 else sp.layer = 1;
@@ -4240,7 +3929,6 @@ const TestChild = struct {
                     var out: usize = m.utf8_len;
                     slot.utf8_arena[out] = seg[0];
                     if (kind == .word and rnd.uintLessThan(u8, 4) == 0) {
-                        // An accent of its own takes no column, and one cell keeps one character.
                         @memcpy(slot.utf8_arena[out + 1 ..][0..2], "\u{301}");
                         out += 2;
                         reach.set(.combining_in_span, true);
@@ -4276,7 +3964,6 @@ const TestChild = struct {
         _ = c.writer.commitFrame();
     }
 
-    /// Types a line, or nothing, on a cleared terminal screen: what is behind a native child.
     fn feedTerminal(c: *TestChild, gpa: std.mem.Allocator, p: *vt_pane.Pane, rnd: std.Random) !void {
         c.vt.clear();
         p.feedVt("\x1b[2J\x1b[H", 0);
@@ -4298,7 +3985,6 @@ const TestChild = struct {
     }
 };
 
-/// `kaj reload`: the panes pass to a new daemon through the reload state, their descriptors as they are.
 fn reloadPanes(gpa: std.mem.Allocator, d: *kaj_main.Daemon) !void {
     const fd = try reload.serializeToMemfd(-1, -1, 50, 0, &d.strip, &d.panes);
     defer _ = std.os.linux.close(fd);
@@ -4307,7 +3993,6 @@ fn reloadPanes(gpa: std.mem.Allocator, d: *kaj_main.Daemon) !void {
     _ = try reload.deserializeFromFd(fd, gpa, &d.strip, next, true);
     for (&d.panes, next) |*p, *n| {
         if (!p.used) continue;
-        // The next configure of its window tells the new daemon the size.
         n.phys_w = p.phys_w;
         n.phys_h = p.phys_h;
         inline for (.{ "pty_master_fd", "native_ctrl_fd", "slab_fd", "wake_fd", "input_fd", "vt_slab_fd", "vt_wake_fd" }) |f| @field(p, f) = -1;
@@ -4321,7 +4006,7 @@ fn checkShownCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray
     defer gpa.destroy(d);
     d.* = .{ .gpa = gpa };
     defer d.segel.deinit();
-    const ids = [2]u32{ 5, 6 }; // a tab's own pane, and the pair under it
+    const ids = [2]u32{ 5, 6 };
     var kids = [2]TestChild{ .{}, .{} };
     var made: usize = 0;
     defer for (0..made) |i| {
@@ -4430,21 +4115,8 @@ test "T838 property: ctl read and hints answer what each pane of a pair shows, d
     try runSwarm(ShownReach, 200, .{std.testing.allocator}, checkShownCase);
 }
 
-// A full-screen program that starts or ends never shows a half-made screen (closing the
-// Cmd+I popup flashed a bare block cursor). The promise, whoever draws the frame (the program's
-// escapes here, or a native child in its own slab) and however the bytes and Kaj's turns fall:
-//   - a start wrapped in ?2026 goes from the screen before to the first frame, nothing between,
-//     and an end wrapped in it shows nothing until the wrap closes;
-//   - after the program hands the terminal back, its last frame stays until something is
-//     printed, or hand_back_max_ms passes, and then the terminal shows; a program that ends
-//     first never shows it.
-// Oracle: `Screen`, which follows what segel would draw: the slab Kaj last attached, and the
-// frame published there. Swarm: who draws, cuts in the bytes, the gaps between turns, how a
-// native child goes and whether its escapes come before it, the cursor it leaves behind.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 const HandBackReach = enum { cut_start, by_escapes, detached, hung_up, killed, escapes_last, prompt, silence, ended, block_cursor, wrapped_end };
 
-/// What a person sees of one pane, as segel draws it.
 const Screen = struct {
     sock: i32,
     slab: ?*const sgtg2.Sgtg2Slab = null,
@@ -4509,7 +4181,6 @@ fn checkHandBack(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(
         gpa: std.mem.Allocator,
         now: i64 = 1_000,
 
-        /// One turn of Kaj's loop, in its order, and what is on the screen after it.
         fn take(t: *@This(), bytes: []const u8) !Screen.Sight {
             t.pane.feedVt(bytes, t.now);
             _ = t.pane.publishIfDue(t.now);
@@ -4562,7 +4233,6 @@ fn checkHandBack(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(
     const wrapped = rnd.boolean();
     if (wrapped) reach.set(.wrapped_end, true);
     const leave = try std.fmt.bufPrint(&leave_buf, "{s}\x1b[0m\x1b[?25h\x1b[{d} q\x1b[?1049l", .{ if (wrapped) "\x1b[?2026h" else "", style });
-    // Its escapes and its going reach Kaj in one turn, or in two in either order.
     const Order = enum { together, escapes_first, escapes_last };
     const order: Order = if (native) rnd.enumValue(Order) else .together;
     if (order == .escapes_first) try eq(frame, try turn.take(leave));
@@ -4625,14 +4295,6 @@ test "T902 property: a program that starts or ends shows no half-made screen, on
     try runSwarm(HandBackReach, 200, .{std.testing.allocator}, checkHandBack);
 }
 
-// `kaj ctl tab.new` and `window.new` hand a program's argv, title and environment to the
-// daemon over a one-line text protocol. The promise: whatever bytes the caller's shell
-// passed arrive as the same arguments, or the CLI refuses the command as too long; and a
-// plain line typed at the socket still splits at its blanks.
-// Oracle: round trip against the drawn launch, and for plain lines the words they were
-// built from. Swarm: per case a size class for the tokens, bytes biased to the separators
-// and the escape character, options in any order, repeated env keys.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 const CtlArgsReach = enum { blank_inside, newline, backslash, empty_token, dashes_after_end, bare_argv, repeated_env, refused_too_long, garbage_refused, garbage_taken };
 
 fn ctlToken(rnd: std.Random, buf: []u8, max: usize) []u8 {
@@ -4729,7 +4391,6 @@ fn ctlArgsCase(rnd: std.Random, reach: *std.EnumArray(CtlArgsReach, bool)) !void
         reach.set(.refused_too_long, true);
     }
 
-    // A raw client's plain words, however many blanks are between them.
     const words = [_][]const u8{ "tern", "-c", "a=b", "x", "/tmp/f" };
     var plain: std.ArrayListUnmanaged(u8) = .empty;
     var want: [12][]const u8 = undefined;
@@ -4743,7 +4404,6 @@ fn ctlArgsCase(rnd: std.Random, reach: *std.EnumArray(CtlArgsReach, bool)) !void
     try std.testing.expectEqual(want_n, split.len);
     for (want[0..want_n], split) |a, b| try eqs(a, b);
 
-    // Any other line is refused, or means the tokens its canonical spelling does.
     const junk = ctlToken(rnd, try arena.alloc(u8, 60), 60);
     if (ctl_args.decode(junk, &store, &toks)) |tokens| {
         const again = try ctl_args.encode(tokens, &out);
@@ -4760,13 +4420,6 @@ test "ctl launch property: argv, title and env cross the socket whole, and plain
     try runSwarm(CtlArgsReach, 400, .{}, ctlArgsCase);
 }
 
-// A program sets the clipboard with OSC 52. The promise: a write to the clipboard selection
-// of up to 1 MiB arrives byte for byte, however the PTY cuts it up; a query, another
-// selection, bad base64, an aborted sequence or too much text publishes nothing at all (no
-// cut-off copy); and what the program prints next still shows.
-// Oracle: the bytes that were encoded, or nothing. Sizes come from the boundaries: base64's
-// padding, the 2048-byte OSC buffer the text outgrows, and the 1 MiB limit.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 const Osc52Kind = enum { good, query, other_selection, bad_byte, cut_short, aborted };
 const Osc52Reach = enum { copied_short, copied_past_osc_buf, copied_at_limit, over_limit, query, other_selection, bad_byte, cut_short, aborted };
 
@@ -4840,12 +4493,6 @@ test "OSC 52 property: a clipboard write arrives whole or not at all, and a quer
     try runSwarm(Osc52Reach, 60, .{std.testing.allocator}, osc52Case);
 }
 
-// The promise: a program started with `--env` pairs sees each of them (the last of a repeated
-// key), everything else as Kaj's shells do, and exactly the argv asked for; and no pair
-// reaches a program started later. Oracle: a map built from the pairs over this process's
-// own environment; the leak shows because later cases leave drawn keys out.
-// Sizes go past the buffers a fixed-size argv copy would be cut to.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 const SpawnReach = enum { set, unset_after_set, inherited_replaced, kaj_default_replaced, repeated, many_args, long_arg };
 const spawn_keys = [_][:0]const u8{ "KP_A", "KP_B", "HOME", "TERM", "KAJ_PROFILE" };
 
@@ -4907,7 +4554,6 @@ fn spawnEnvCase(was_set: *[spawn_keys.len]bool, rnd: std.Random, reach: *std.Enu
     }
     const buf = try arena.alloc(u8, 65536);
     try std.testing.expectEqualStrings(expect.items, readUntil(spawned.master_fd, buf, "pane=9."));
-    // A shell takes the last of two entries for a key and getenv the first: there may be one only.
     var path_buf: [40]u8 = undefined;
     const fd: i32 = @intCast(linux.open(try std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/environ", .{spawned.child_pid}, 0), .{ .CLOEXEC = true }, 0));
     defer _ = linux.close(fd);
@@ -4930,14 +4576,6 @@ test "spawn property: a program gets its whole argv and its own env pairs, and l
     try runSwarm(SpawnReach, 60, .{&was_set}, spawnEnvCase);
 }
 
-// `kaj ctl window.new` in a Daemon with real programs. The promise: each standalone window
-// carries its --class and --title and is no tab (the strip, `status`'s tabs and segel's tab
-// group never change for it); it lives exactly as long as its program, or until its window
-// is closed; and a --wait caller hears the program's exit code (128+signal when killed),
-// once, after it ended, even from one that ignores the hangup.
-// Oracle: how each program was told to end. Programs are ended in a random order beside
-// each other; a pidfd says when one is dead, so nothing here waits on a clock.
-// Replay a failure with KAJ_PROP_SEED=<seed>.
 const AloneEnd = enum { exits, signalled, closed, stubborn };
 const AloneReach = enum { exits, signalled, closed, stubborn, waited, not_waited, own_class, group_class, no_tabs, beside_tabs, several };
 
@@ -4951,7 +4589,6 @@ const AloneWin = struct {
     pidfd: i32,
 };
 
-/// The last string argument sent with `obj`.`opcode` among `msgs`, or null.
 fn wlTestString(msgs: []const u8, obj: u32, opcode: u16) ?[]const u8 {
     var off: usize = 0;
     var last: ?[]const u8 = null;
@@ -4994,7 +4631,6 @@ fn aloneCase(d: *kaj_main.Daemon, seg: *LcSegel, lfd: i32, sock: []const u8, rdi
     lc_up = true;
     d.reconnectDesktop(1000);
     try holds(d.waylandLive(), "kaj is on the compositor");
-    // As segel does. A compositor without it gets the pane's tag for a title instead.
     d.wl.?.tag_mgr_id = 5;
     defer {
         d.wl.?.deinit();
@@ -5012,7 +4648,6 @@ fn aloneCase(d: *kaj_main.Daemon, seg: *LcSegel, lfd: i32, sock: []const u8, rdi
     reach.set(if (n_tabs == 0) .no_tabs else .beside_tabs, true);
     d.reconcileNow(false);
     _ = seg.take();
-    // Nobody answers for segel here, so Kaj means to name its tabs again; that is not the windows' doing.
     d.life = lifecycle.reconcile_done(d.life);
     const strip = d.strip;
 
@@ -5068,7 +4703,6 @@ fn aloneCase(d: *kaj_main.Daemon, seg: *LcSegel, lfd: i32, sock: []const u8, rdi
         const pidfd: isize = @bitCast(linux.pidfd_open(p.pid, 0));
         try holds(pidfd >= 0, "the program runs");
         w.* = .{ .id = id, .client = c, .wait = wait, .end = end, .code = code, .toplevel = toplevel, .pidfd = @intCast(pidfd) };
-        // Its traps are set once it says so.
         var screen: [64]u8 = undefined;
         while (!std.mem.startsWith(u8, screen[0..p.readPlainText(0, &screen)], "up")) {
             var pfd = [_]linux.pollfd{.{ .fd = p.pty_master_fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -5108,7 +4742,6 @@ fn aloneCase(d: *kaj_main.Daemon, seg: *LcSegel, lfd: i32, sock: []const u8, rdi
                 wlTestEvent(lc_peer, w.toplevel, 1, &.{});
                 d.wl.?.dispatch();
                 d.handleWaylandEvents();
-                // The window is gone at once, whatever its program does.
                 try holds(wlTestString(wlTestRead(&wire), w.toplevel, 0) != null, "a closed window is gone at once");
             },
         }
@@ -5133,7 +4766,6 @@ fn aloneCase(d: *kaj_main.Daemon, seg: *LcSegel, lfd: i32, sock: []const u8, rdi
         switch (w.end) {
             inline else => |e| reach.set(@field(AloneReach, @tagName(e)), true),
         }
-        // Nothing about the tabs moved, and segel was not asked to rearrange them.
         try t.expectEqual(strip.count, d.strip.count);
         try t.expectEqual(strip.active, d.strip.active);
         try t.expectEqualSlices(u32, strip.pane_ids[0..strip.count], d.strip.pane_ids[0..d.strip.count]);
@@ -5166,12 +4798,11 @@ const RespawnReach = enum { backed_off, fell_back, recovered };
 
 fn respawnCase(rand: std.Random, reach: *std.EnumArray(RespawnReach, bool)) !void {
     var g: respawn.Guard = .{};
-    var run: u32 = 0; // quick deaths since the last long run
+    var run: u32 = 0;
     for (0..rand.intRangeAtMost(usize, 1, 60)) |_| {
         const lived: i64 = if (rand.boolean()) rand.intRangeLessThan(i64, 0, respawn.quick_ms) else rand.intRangeAtMost(i64, respawn.quick_ms, 600_000);
         const act = g.onExit(lived);
         if (lived >= respawn.quick_ms) {
-            // A long run is never punished and forgives earlier crashes.
             try std.testing.expect(act == .again and act.again == 0);
             try std.testing.expectEqual(@as(u8, 0), g.quick);
             if (run > 0) reach.set(.recovered, true);
@@ -5201,10 +4832,6 @@ test "respawn: pinned names are skal, utkik and jjui; quick deaths back off, the
     for ([_][]const u8{ "tern", "bash", "jjuix" }) |n| try std.testing.expect(!respawn.pinned(n));
 }
 
-// The phone stream (`kaj.sock` phone.sub) on a Daemon with a real tty. The promise: a phone
-// that applies every frame it gets (1) sees what a phone connecting now would see, header
-// included, as soon as the 2-frame window has room, and (2) has each input typed once, in
-// order, and confirmed only after it was typed.
 const PhReach = enum { state_only, skipped_publish, slab_swap, window_full, retransmit_unseen, foreign_pane, split_message, pasted, raw, confirmed };
 
 const ph_kinds = [_]struct { name: []const u8, kind: sgtg2.AppKind }{
@@ -5225,7 +4852,6 @@ const PhPhone = struct {
     unacked: [2]u64 = @splat(0),
     unacked_n: usize = 0,
 
-    /// Take in every frame waiting on the socket; returns how many.
     fn drain(self: *PhPhone, applied: u32) !usize {
         const linux = std.os.linux;
         var buf: [65536]u8 = undefined;
@@ -5295,15 +4921,14 @@ const PhPhone = struct {
     }
 };
 
-/// The program's end of a tty nobody runs in: what is typed into the pane, byte for byte.
 const PhTty = struct {
     fd: i32,
 
     fn open(master: i32) !PhTty {
         const linux = std.os.linux;
         var unlock: c_int = 0;
-        _ = linux.ioctl(master, 0x40045431, @intFromPtr(&unlock)); // TIOCSPTLCK
-        const rc: isize = @bitCast(linux.ioctl(master, 0x5441, 0o402)); // TIOCGPTPEER, O_RDWR | O_NOCTTY
+        _ = linux.ioctl(master, 0x40045431, @intFromPtr(&unlock));
+        const rc: isize = @bitCast(linux.ioctl(master, 0x5441, 0o402));
         if (rc < 0) return error.OpenPtsFailed;
         return .{ .fd = @intCast(rc) };
     }
@@ -5319,8 +4944,6 @@ const PhTty = struct {
         if (linux.tcsetattr(self.fd, .NOW, &t) != 0) return error.TcsetattrFailed;
     }
 
-    /// Reads until `len` bytes came. The kernel hands typed bytes over from a worker of its
-    /// own, so an extra one may show up only in a later read.
     fn typed(self: PhTty, out: []u8, len: usize) []const u8 {
         var n: usize = 0;
         while (n < len) {
@@ -5342,7 +4965,6 @@ fn phoneStreamCase(gpa: std.mem.Allocator, d: *kaj_main.Daemon, r: std.Random, r
     const cols = r.intRangeAtMost(u16, 20, 60);
     try p.initPtyVt(gpa, 7, cols, r.intRangeAtMost(u16, 2, 8));
     defer p.deinit(gpa);
-    // A program that draws the pane itself hands over a slab with its own generations.
     const native = &d.panes[1];
     try native.initPtyVt(gpa, 8, cols, p.rows);
     defer native.deinit(gpa);
@@ -5450,7 +5072,7 @@ fn phoneStreamCase(gpa: std.mem.Allocator, d: *kaj_main.Daemon, r: std.Random, r
                     const next: u32 = applied +| ([_]u32{ 1, 1, 1, 9, 1 << 31 })[r.uintLessThan(usize, 5)];
                     const seq = if (r.uintLessThan(u8, 3) == 0) r.uintAtMost(u32, applied) else next;
                     const pane: u16 = if (r.uintLessThan(u8, 5) == 0) 8 else 7;
-                    const cut = len > 0 and r.uintLessThan(u8, 8) == 0; // claims more bytes than it brings
+                    const cut = len > 0 and r.uintLessThan(u8, 8) == 0;
                     pastes = r.boolean();
                     std.mem.writeInt(u16, msg[body..][0..2], pane, .little);
                     std.mem.writeInt(u32, msg[body + 2 ..][0..4], seq, .little);
@@ -5503,7 +5125,6 @@ fn phoneStreamCase(gpa: std.mem.Allocator, d: *kaj_main.Daemon, r: std.Random, r
         if (frames > 0 and p.slab_ro.? == before and gen == before_gen and ph.hdr.app_kind != was_state.app_kind) reach.set(.state_only, true);
         if (ph.confirmed > 0 and ph.confirmed == applied) reach.set(.confirmed, true);
     }
-    // Nothing more was typed than what was read above.
     try tty.setModes(false, false);
     p.writeInput("!");
     var rest: [64]u8 = undefined;
@@ -5522,7 +5143,6 @@ test "phone app kind of processes as /proc describes them" {
         .{ .cmdline = "skal\x00-cp\x00/x/src\x00", .comm = "bb\n", .want = .skal },
         .{ .cmdline = "/home/u/.local/bin/agy\x00", .comm = "agy\n", .want = .agy },
         .{ .cmdline = "antigravity\x00", .comm = "antigravity\n", .want = .agy },
-        // claude's foreign binary under the loader
         .{ .cmdline = "/gnu/store/g/lib/ld-linux-aarch64.so.1\x00--argv0\x00claude\x00/x/claude\x00", .comm = "ld-linux-aarch6\n", .want = .claude },
         .{ .cmdline = "claude-code\x00", .comm = "node\n", .want = .claude },
         .{ .cmdline = "pi-sci\x00", .comm = "node\n", .want = .pi },

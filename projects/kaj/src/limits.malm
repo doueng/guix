@@ -1,4 +1,3 @@
-;; TigerStyle static resource bounds for kaj (Zig/Malm session multiplexer).
 (defconst ^usize sessions-max 16)
 (defconst ^usize panes-max 128)
 (defconst ^usize tabs-max 64)

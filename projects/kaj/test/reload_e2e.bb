@@ -1,20 +1,3 @@
-;; `kaj reload` moves a running daemon onto another build without dropping a shell
-;; Throwaway headless daemon in a scratch runtime dir; never the user's kaj.
-;;
-;; Promises:
-;;   1. Handoff: after `<new>/kaj reload` the same daemon pid runs <new>, its tabs keep
-;;      their ids, each pane's shell is the same process, and screen plus scrollback
-;;      (more lines than the screen holds) read back as before.
-;;   2. The panes still work: input typed after the reload reaches the same shells.
-;;   3. Refusal keeps everything: a target that is not kaj, or a kaj whose state layout
-;;      differs, is refused before exec; the daemon keeps its build, pid and panes.
-;;   4. Hand back: a build that passes the probe but still refuses the state after exec
-;;      gives it back to the build that wrote it, with the same pid, shells and scrollback.
-;;
-;;   4b. A `window.new --wait` caller hears its program's exit code across the handoffs.
-;;   5. The server lock goes with the daemon: held in every build it runs, by no shell.
-;;
-;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/reload_e2e.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -34,7 +17,6 @@
       (merge {"XDG_RUNTIME_DIR" rt "HOME" (str rt "/home")
               "XDG_CONFIG_HOME" (str rt "/config") "XDG_STATE_HOME" (str rt "/state")
               "KAJ_SOCKET" (str rt "/kaj/kaj.sock") "KAJ_SHELL" "/bin/sh"
-              ;; Empty: a headless daemon that never looks for the user's compositor.
               "WAYLAND_DISPLAY" "" "SGTG2_SOCKET" "" "SEGEL_SOCKET" (str rt "/no-segel.sock")
               "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" rt "/no-bus")})))
 
@@ -48,30 +30,21 @@
 
 (load-file (str (fs/parent *file*) "/events.clj"))
 
-(defn await-text
-  "Blocks until pane ID shows S (the daemon holds the reply until it does), then reads it."
-  [id s]
+(defn await-text [id s]
   (when (:ok (ctl "wait" (str hang-ms) "text" (str id) (b64 s)))
     (read-pane id)))
 
-(defn shell-pid
-  "Asks the pane's shell for its pid; TAG keeps answers apart. The $((1+1)) makes the
-  answer differ from the typed command, which the pane echoes first."
-  [id tag]
+(defn shell-pid [id tag]
   (ctl "input" (str id) (b64 (prompt-cmd (str "echo " tag "=$((1+1))=$$=") tag)))
   (some->> (await-text id (str "<" tag ">")) (re-find (re-pattern (str tag "=2=(\\d+)="))) second))
 
-(defn fake-kaj
-  "An executable that answers `reload-abi` like a kaj build would, with ABI."
-  [name abi]
+(defn fake-kaj [name abi]
   (let [f (str rt "/" name)]
     (spit f (str "#!/bin/sh\nif [ \"$1\" = reload-abi ]; then echo " abi "; exit 0; fi\nexit 1\n"))
     (fs/set-posix-file-permissions f "rwx------")
     f))
 
-(defn lock-held-by
-  "Pids the kernel lists as holding kaj.lock."
-  []
+(defn lock-held-by []
   (let [ino (str/trim (:out (p/shell {:out :string} "stat" "-c" "%i" (str rt "/kaj/kaj.lock"))))]
     (vec (for [l (str/split-lines (slurp "/proc/locks"))
                :let [[_ kind _ _ pid file] (str/split (str/trim l) #"\s+")]
@@ -90,7 +63,6 @@
   (let [st0 (when (await-line server-log #"kaj: listening" hang-ms) (status))
         p1 (-> st0 :tabs first :id)
         p2 (:pane_id (ctl "tab.new"))
-        ;; 120 lines: more than the 40-row screen, so most of them sit in scrollback.
         _ (ctl "input" (str p1) (b64 "i=0; while [ $i -lt 120 ]; do echo line-$i-of-p1; i=$((i+1)); done\r"))
         _ (ctl "input" (str p2) (b64 "echo only-in-$((1+1))-p2\r"))
         _ (await-text p1 "line-119-of-p1")
@@ -99,9 +71,7 @@
         sh2 (shell-pid p2 "before2")
         waiter (future (ctl "window.new" "--class" "dev.test.Kept" "--title" "kept window" "--wait" "--"
                             "/bin/sh" "-c" "echo win-$((1+1))-up; read x; exit 37"))
-        ;; Pane ids count up, so the window's is the one after the last tab's.
         win (inc p2)
-        ;; Asked again until the pane is there to wait on.
         _ (some identity (repeatedly 200 #(await-text win "win-2-up")))
         before (status)
         text1 (read-pane p1)
@@ -116,7 +86,6 @@
     (gate! (and sh1 sh2) "both panes run a shell")
     (gate! (< 40 (count (re-seq #"line-\d+-of-p1" text1))) "pane 1 holds more lines than its screen")
 
-    ;; 3. Refusals, before any handoff.
     (let [r (ctl "reload" "/bin/true")
           st (status)]
       (gate! (= "not-kaj" (:error r)) (str "a target that is not kaj is refused: " r))
@@ -125,7 +94,6 @@
       (gate! (= "abi-mismatch" (:error r)) (str "a kaj with another state layout is refused: " r)))
     (gate! (= text1 (read-pane p1)) "pane 1 reads the same after both refusals")
 
-    ;; 1. Handoff to a copy at another path: a different build with the same layout.
     (fs/create-dirs new-dir)
     (fs/copy kaj-bin new-kaj)
     (let [r (run new-kaj "reload")
@@ -134,7 +102,6 @@
       (gate! (= new-kaj (:exe after)) (str "the daemon now runs the new build: " (:exe after)))
       (gate! (= 1 (:reloads after)) "the reload count moved by one")
       (gate! (= daemon-pid (.pid (:proc server)) (:pid after)) "same daemon process")
-      ;; Both are read off the kernel's clocks, which NTP may nudge apart in between.
       (gate! (< (abs (- (:started_ms after) (:started_ms st0))) 1000) "started_ms is still when the process started")
       (gate! (= [daemon-pid] (lock-held-by)) "the daemon still holds kaj.lock")
       (gate! (= new-kaj (str (fs/read-link (str "/proc/" daemon-pid "/exe")))) "the daemon's /proc exe is the new build")
@@ -145,7 +112,6 @@
       (gate! (= text1 (read-pane p1)) "pane 1 screen and scrollback read back unchanged")
       (gate! (= text2 (read-pane p2)) "pane 2 screen and scrollback read back unchanged"))
 
-    ;; 2. Same shells, still answering.
     (gate! (= sh1 (shell-pid p1 "after1")) "pane 1 is the same shell process")
     (gate! (= sh2 (shell-pid p2 "after2")) "pane 2 is the same shell process")
 
@@ -155,14 +121,9 @@
              "a shell started after the reload does not hold the lock open")
       (ctl "tab.close" (str p3) "--force"))
 
-    ;; Asking the running build to reload onto itself execs nothing.
     (let [r (run new-kaj "reload")]
       (gate! (and (zero? (:exit r)) (= 1 (:reloads (status)))) "reloading onto the running build is a no-op"))
 
-    ;; 4. The probe cannot see every refusal (a header the new build reads differently, a
-    ;; record it rejects), so this target answers the probe like the real build, then breaks
-    ;; the state's magic before exec'ing it. Its fallback is a shim that puts the bytes back
-    ;; and execs the build the daemon named, so the hand-back must carry fd and old exe.
     (let [dir (str rt "/refusing")
           shim (str dir "/give-back")
           script (fn [f body] (spit f (str "#!/bin/sh\n" body)) (fs/set-posix-file-permissions f "rwx------") f)
@@ -180,7 +141,6 @@
           text-before (read-pane p1)
           m (mark server-log)
           r (ctl "reload" target)
-          ;; The build that takes the state back prints its listening line again.
           after (when (await-line server-log #"kaj: listening" hang-ms :after m) (status))]
       (gate! (:reloading r) (str "the probe passes the refusing build: " r))
       (gate! (fs/exists? (str dir "/handed-back")) "the new build refused the state and exec'd its fallback")
@@ -190,13 +150,12 @@
       (gate! (= text-before (read-pane p1)) "pane 1 screen and scrollback read back unchanged after the hand-back")
       (gate! (= sh1 (shell-pid p1 "back1")) "pane 1 is the same shell after the hand-back"))
 
-    ;; 5. A client the daemon has accepted is answered before the exec closes its socket.
     (let [next-kaj (str rt "/next-kaj")
           sock (get env "KAJ_SOCKET")
           _ (fs/copy kaj-bin next-kaj)
           m (mark server-log)
           ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of ^String sock))
-          _ (status) ; answered after CH was accepted
+          _ (status)
           [rch replies] (unix-lines sock (str "reload " next-kaj))
           _ (await-line replies #"reloading" hang-ms)
           late (try (.write ch (java.nio.ByteBuffer/wrap (.getBytes "status\n")))

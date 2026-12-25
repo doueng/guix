@@ -1,13 +1,3 @@
-//! kaj — Zig/Malm Session Multiplexer Daemon & CLI (`kaj server`, `kaj ctl`, `kaj status`).
-//!
-//! Pure-Zig zero-libc static musl binary replacing closed-source Rex + brygga hub
-//! + brygga-panes with a single MIT-licensed daemon:
-//!   - POSIX PTY + Z3-verified Malm VT500/UTF-8 engine (`vt.malm`)
-//!   - Pure-Zig Wayland `dev.engstrand.KajPane` xdg_toplevel windows + US evdev input
-//!   - Direct SGTG v2 triple-buffered sealed-memfd slabs + `segel` atomic tab reconciliation
-//!   - SO_PEERCRED uid-verified local Unix control socket (`$XDG_RUNTIME_DIR/kaj/kaj.sock`)
-//!   - Reboot-safe atomic checkpoint/restore (`~/.local/state/kaj/checkpoint.edn`) + `kaj-save`
-//!   - Binary cell-grid delta streaming & interactive input for `varv.web` phone PWA
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -62,12 +52,9 @@ fn nowMs() i64 {
     return @intCast(@divTrunc(sys.nanoTimestamp(), 1_000_000));
 }
 
-/// When this process started, in epoch ms. Read from the kernel because an exec-reload
-/// keeps the process but none of its memory.
 fn processStartMs() i64 {
     var buf: [1024]u8 = undefined;
     const stat = checkpoint.readFileToBuf("/proc/self/stat", &buf) orelse return 0;
-    // The command name may hold spaces and parentheses; the fields after it cannot.
     const name_end = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return 0;
     var fields = std.mem.tokenizeScalar(u8, stat[name_end + 1 ..], ' ');
     for (3..22) |_| _ = fields.next();
@@ -82,7 +69,6 @@ fn processStartMs() i64 {
 const writeJsonEscaped = checkpoint.writeJsonEscaped;
 
 const SCM_RIGHTS: i32 = 1;
-/// Resent reconciles while segel maps a new window: 30 x 100 ms.
 const reconcile_retries_max: u8 = 30;
 const CmsgHdr = extern struct {
     len: usize,
@@ -127,7 +113,6 @@ const PhoneSub = struct {
     last_seen_gen: u64 = 0,
     last_slab: ?*const sgtg2.Sgtg2Slab = null,
     last_state: phone.PaneState = .{},
-    /// The longest message accepted; a longer paste is split by the sender.
     rx_buf: [4096]u8 = @splat(0),
     rx_len: usize = 0,
 
@@ -137,8 +122,6 @@ const PhoneSub = struct {
     }
 };
 
-/// A `wait` request held open until its condition holds or its deadline passes, so a
-/// script or test blocks on the daemon's own state instead of polling it.
 const Waiter = struct {
     used: bool = false,
     fd: i32 = -1,
@@ -158,9 +141,6 @@ const Waiter = struct {
 
 const ctl_rx_cap = 8192;
 
-/// An accepted ctl client with per-client request framing (`rx_buf`/`rx_len`, reading until
-/// `\n`) and non-blocking reply draining (`tx_buf`/`tx_off`/`tx_len` over `POLL.OUT`).
-/// Buffers are heap-allocated on demand so idle slots stay tiny.
 pub const CtlClient = struct {
     fd: i32 = -1,
     deadline_ms: i64 = 0,
@@ -188,14 +168,9 @@ pub const CtlClient = struct {
 };
 const ctl_clients_max = 16;
 const ctl_request_ms = 30_000;
-/// A program told to hang up may still be saving its state; after this it is killed, so a
-/// `window.new --wait` caller always gets its answer.
 const hangup_grace_ms = 10_000;
-/// With a reload pending they get this long: `kaj reload` gives up on the daemon after 10 s.
 const ctl_reload_ms = 5_000;
 
-/// How kaj reaches the desktop: the compositor's socket and segel's. The tests hand
-/// in ends of their own, so a property never touches the session it runs in.
 pub const Desktop = struct {
     connect_wl: *const fn () ?wayland.WaylandClient = wayland.WaylandClient.connect,
     open_segel: *const fn () segel_ipc.SegelIpc = segel_ipc.SegelIpc.init,
@@ -211,8 +186,6 @@ pub const Daemon = struct {
     ctl_clients: [ctl_clients_max]CtlClient = @splat(.{}),
     next_pane_id: u32 = 1,
     listen_fd: i32 = -1,
-    /// Holds the flock on kaj.lock. Open until the process dies, reloads included: the lock is
-    /// what keeps a second server off kaj.pid and kaj.sock.
     lock_fd: i32 = -1,
     started_ms: i64 = 0,
     rdir_buf: [256]u8 = @splat(0),
@@ -222,25 +195,16 @@ pub const Daemon = struct {
     wl: ?wayland.WaylandClient = null,
     segel: segel_ipc.SegelIpc = .{},
     last_meta_ms: i64 = 0,
-    /// When the reconcile `life` holds due goes out (coalesces map/create bursts).
     reconcile_due_ms: i64 = 0,
     reconcile_focus_pane: u32 = 0,
-    /// After an exec-reload, the pane that had the keyboard: every window is new, and
-    /// segel focuses them as they map, so it gets the keyboard back once all have.
     refocus_pane: u32 = 0,
-    /// Passive reconciles resent since the last change because segel had not mapped
-    /// every window named yet (a pair pane maps after its first reconcile).
     reconcile_retries: u8 = 0,
-    /// Connection, reload and reconcile state, moved only by the transitions
-    /// lifecycle_core.malm proves (LifecycleMachine).
     life: lifecycle.Session = .{},
     desktop: Desktop = .{},
-    /// Binary the next exec-reload runs; empty means this one (/proc/self/exe).
     reload_target: [512]u8 = @splat(0),
     reload_target_len: usize = 0,
     wl_retry_ms: i64 = 0,
 
-    /// `default_tab`: open a shell when the checkpoint restored no tab.
     fn init(gpa: std.mem.Allocator, default_tab: bool) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
         d.next_pane_id = profile.firstPaneId(profile.name());
@@ -258,13 +222,11 @@ pub const Daemon = struct {
         d.started_ms = processStartMs();
         d.lock_fd = try claimServer(rdir);
 
-        // Write PID file for kaj-save Shepherd service
         const pid_s = std.fmt.bufPrint(&d.pid_path, "{s}/kaj.pid", .{rdir}) catch return error.PathTooLong;
         var pid_txt: [32]u8 = undefined;
         const pid_line = std.fmt.bufPrint(&pid_txt, "{d}\n", .{linux.getpid()}) catch return error.PathTooLong;
         try checkpoint.writeFileAtomic0600(pid_s, pid_line);
 
-        // Bind SO_PEERCRED-verified Unix control socket (0600)
         const sock_s = try resolveSocketPath(rdir, &d.sock_path);
         var sock_z: [300]u8 = @splat(0);
         @memcpy(sock_z[0..sock_s.len], sock_s);
@@ -290,12 +252,10 @@ pub const Daemon = struct {
         }
         d.listen_fd = sfd;
 
-        // Connect to desktop Wayland compositor and segel SGTG v2 / ctl sockets if present
         d.life = lifecycle.session_new(wantsWayland(), 0);
         _ = d.connectDesktop();
         d.segel = segel_ipc.SegelIpc.init();
 
-        // Restore saved tabs from checkpoint.edn if present, otherwise open 1 default shell pane
         const restored = d.restoreFromCheckpoint();
         if (restored == 0 and default_tab) {
             _ = try d.createPane(120, 40, "", &.{}, &.{}, null);
@@ -305,8 +265,6 @@ pub const Daemon = struct {
         return d;
     }
 
-    /// On error `state_fd` and every pane fd stay open and inheritable, so the caller can
-    /// hand the same state to the build that wrote it.
     fn initFromReload(gpa: std.mem.Allocator, state_fd: i32) !Daemon {
         var d: Daemon = .{ .gpa = gpa };
         const rdir = runtimeDir(&d.rdir_buf);
@@ -332,7 +290,6 @@ pub const Daemon = struct {
         d.listen_fd = res.listen_fd;
         d.lock_fd = res.lock_fd;
         d.next_pane_id = res.next_pane_id;
-        // A tab reconcile is what ends the refocus, and without tabs none is sent.
         d.refocus_pane = if (d.strip.count > 0) res.focused_pane_id else 0;
         d.life = lifecycle.session_new(wantsWayland(), res.generation);
         _ = d.connectDesktop();
@@ -342,11 +299,8 @@ pub const Daemon = struct {
         return d;
     }
 
-    /// Give every live pane a window and hand its slab to segel again: after an
-    /// exec-reload, and after segel restarts under panes whose shells kept running.
     fn attachAllPanes(self: *Daemon) void {
         const t_ms = nowMs();
-        // Standalone windows map last, so they end up in front and focused, as they were.
         for ([_]bool{ false, true }) |standalone| for (&self.panes) |*p| {
             if (!p.used or p.standalone != standalone or p.closing_by_ms != 0) continue;
             p.wl_surface_id = 0;
@@ -369,10 +323,8 @@ pub const Daemon = struct {
         return if (p.standalone) .{ .standalone = p.appId() } else .grouped;
     }
 
-    /// Show a pane just made: a first blank frame, its slab at segel, then its window.
     fn mapPane(self: *Daemon, p: *vt_pane.Pane) void {
         _ = p.publishIfDue(nowMs());
-        // The slab goes first, so segel binds it on the window's first set_tag.
         _ = self.segel.attachPane(p.id, 0, p.slab_fd, p.wake_fd);
         const wl = &(self.wl orelse return);
         const surf_id = wl.createWindow(p.id, p.title(), windowKind(p)) orelse return;
@@ -381,23 +333,18 @@ pub const Daemon = struct {
         wl.reassertTag(p.id);
     }
 
-    /// A segel restart drops kaj's Wayland connection but not its shells. Retry once a
-    /// second, since the new segel's socket appears only after it has started.
     pub fn reconnectDesktop(self: *Daemon, t_ms: i64) void {
         if (self.life.wl != .disconnected or t_ms < self.wl_retry_ms) return;
         if (!self.life.wanted) return;
         self.wl_retry_ms = t_ms + 1000;
         for (&self.panes) |*p| p.wl_surface_id = 0;
         if (!self.connectDesktop()) return;
-        // The old SGTG socket belonged to the segel that went away.
         self.segel.deinit();
         self.segel = self.desktop.open_segel();
         self.attachAllPanes();
         self.publishWindowsAndScheduleReconcile(false);
     }
 
-    /// Opens a compositor connection when the session wants one and holds none,
-    /// replacing a dead client. True when the session is live afterwards.
     fn connectDesktop(self: *Daemon) bool {
         self.life = lifecycle.connect_begin(self.life);
         if (self.life.wl != .connecting) return self.life.wl == .live;
@@ -407,15 +354,12 @@ pub const Daemon = struct {
         return self.life.wl == .live;
     }
 
-    /// WaylandClient closes its socket when the compositor hangs up; the session
-    /// learns it here, after the events read before the hangup are handled.
     pub fn noticeDesktopLoss(self: *Daemon) void {
         if (self.life.wl != .live) return;
         const wl = self.wl orelse return;
         if (wl.fd < 0) self.life = lifecycle.wl_lost(self.life);
     }
 
-    /// `reload <path>`: only exec a binary that says it reads this build's state.
     fn acceptReloadTarget(self: *Daemon, target: []const u8, reply_buf: []u8) ?[]const u8 {
         if (target.len == 0) {
             self.reload_target_len = 0;
@@ -451,7 +395,6 @@ pub const Daemon = struct {
         for (&self.phone_subs) |*sub| {
             if (sub.used) sub.close();
         }
-        // Their fds close at exec; telling them why lets a waiter ask the new build again.
         for (&self.waiters) |*w| if (w.used) w.finish("{\"ok\":false,\"error\":\"reloading\"}\n");
         self.life = lifecycle.reload_prepare(self.life);
         if (self.wl) |*wl| {
@@ -468,7 +411,6 @@ pub const Daemon = struct {
         };
         fd_buf[fd_s.len] = 0;
 
-        // The fallback is this build: if the new one refuses the state, it hands it back.
         var self_exe: [512]u8 = @splat(0);
         const self_len = readSelfExe(&self_exe);
         const argv = [_]?[*:0]const u8{
@@ -487,14 +429,10 @@ pub const Daemon = struct {
         self.reloadFallback();
     }
 
-    /// The exec failed: this build keeps every pane and comes back to the desktop it
-    /// left, windows included, the way a reconnect after a segel restart does.
     fn reloadFallback(self: *Daemon) void {
         reload.setFdsCloexec(self.listen_fd, self.lock_fd, &self.panes, true);
         self.life = lifecycle.reload_fallback(self.life);
         for (&self.panes) |*p| p.wl_surface_id = 0;
-        // Only a session that was connected reconnects now; one that was not keeps
-        // waiting for the once-a-second retry, as it did before the reload.
         if (self.life.wl == .connecting) _ = self.connectDesktop();
         self.segel = self.desktop.open_segel();
         self.attachAllPanes();
@@ -544,7 +482,6 @@ pub const Daemon = struct {
         for (items[0..parsed.count]) |*it| {
             var argv_arr: [3][]const u8 = .{ "", "", "" };
             var argc: usize = 0;
-            // Only honor checkpoint argv if binary is in the OSC 7577 allowlist
             const a0 = it.argv0();
             if (a0.len > 0 and isAllowedBinary(a0)) {
                 argv_arr[0] = a0;
@@ -558,9 +495,6 @@ pub const Daemon = struct {
                     }
                 }
             }
-            // The program reported this argv before; keep it so the pane stays
-            // resumable even if it never reports again before the next restart.
-            // Seed before the skal values override: that path names the old pane's file.
             const seed = if (argc > 0) osc7577.recordFromArgv(argv_arr[0..argc], it.cwd()) else osc7577.ResumeRecord{};
             const vp = it.valuesPath();
             if (vp.len > 0 and (argc == 0 or (argc == 1 and std.mem.eql(u8, argv_arr[0], "skal")))) {
@@ -598,7 +532,6 @@ pub const Daemon = struct {
                     p.setTitle(t);
                     p.explicit_title = false;
                 }
-                // Spawn real shell/program on a POSIX PTY
                 p.spawnPty(cwd, argv, extra_env) catch {};
                 p.spawned_ms = nowMs();
                 self.mapPane(p);
@@ -626,18 +559,14 @@ pub const Daemon = struct {
         return true;
     }
 
-    /// Create a bottom Tern pair pane (T415) stacked under `owner_id` via segel `:below`.
-    /// Not added to `TabStrip` and not persisted to `checkpoint.edn`.
     fn createPairPane(self: *Daemon, owner_id: u32, rows_in: u16, argv: []const []const u8) !u32 {
         const owner = self.findPane(owner_id) orelse return error.NoOwnerPane;
         if (owner.pair_owner_id != 0) return error.NestedPairNotAllowed;
-        // Only a tab's layout places a pair below its owner.
         if (owner.standalone) return error.StandaloneOwner;
         const init_cols = owner.cols;
         const cwd = owner.cwd_buf[0..owner.cwd_len];
         const rows: u16 = std.math.clamp(rows_in, 2, 64);
 
-        // Close any leftover pair for this owner before creating a new one
         if (self.findPairForOwner(owner_id)) |old| {
             _ = self.destroyPairPane(old.id);
         }
@@ -661,7 +590,6 @@ pub const Daemon = struct {
         return error.TooManyPanes;
     }
 
-    /// `window.new`: a pane with a window of its own and no tab.
     fn openStandalone(self: *Daemon, cwd: []const u8, launch: *const ctl_args.Launch) !*vt_pane.Pane {
         const p = for (&self.panes) |*p| {
             if (!p.used) break p;
@@ -679,8 +607,6 @@ pub const Daemon = struct {
         return p;
     }
 
-    /// Take the window away and tell the program to hang up. The pane stays until its
-    /// program is reaped, for the exit code a `--wait` caller is owed.
     fn closeStandalone(self: *Daemon, p: *vt_pane.Pane, t_ms: i64) void {
         if (p.closing_by_ms != 0) return;
         if (self.wl) |*wl| wl.destroyWindow(p.id);
@@ -697,8 +623,6 @@ pub const Daemon = struct {
         p.exit_fd = -1;
     }
 
-    /// Drop each standalone pane whose program has ended, and kill the ones that ignored
-    /// a hangup for too long.
     pub fn reapStandalone(self: *Daemon, t_ms: i64) void {
         for (&self.panes) |*p| {
             if (!p.used or !p.standalone) continue;
@@ -706,7 +630,6 @@ pub const Daemon = struct {
                 if (p.closing_by_ms != 0 and t_ms >= p.closing_by_ms) _ = linux.kill(p.pid, linux.SIG.KILL);
                 continue;
             }
-            // Its last output may still wait in the PTY, with an OSC 52 copy in it.
             var eof = false;
             _ = p.drainPty(t_ms, &eof);
             self.publishCopied(p);
@@ -714,13 +637,11 @@ pub const Daemon = struct {
             answerExit(p, std.fmt.bufPrint(&buf, "{{\"ok\":true,\"pane_id\":{d},\"exit\":{d}}}\n", .{ p.id, p.exit_code.? }) catch unreachable);
             if (self.wl) |*wl| wl.destroyWindow(p.id);
             self.segel.detachPane(p.id);
-            // Reaped: the number may already be another process's.
             p.pid = -1;
             p.deinit(self.gpa);
         }
     }
 
-    /// Put what `p`'s program copied with OSC 52 on the clipboard.
     fn publishCopied(self: *Daemon, p: *vt_pane.Pane) void {
         const text = p.copied orelse return;
         p.copied = null;
@@ -757,7 +678,6 @@ pub const Daemon = struct {
         return true;
     }
 
-    /// Open pane `pid`'s scrollback in the editor, in a tab right after the pane's own tab.
     fn editScrollback(self: *Daemon, pid: u32) !u32 {
         const src = self.findPane(pid) orelse return error.NoPane;
         const tab_owner = if (src.pair_owner_id != 0) src.pair_owner_id else pid;
@@ -778,7 +698,7 @@ pub const Daemon = struct {
         };
         if (self.findPane(id)) |np| {
             np.return_pane_id = tab_owner;
-            np.explicit_title = true; // keep "scrollback"; the foreground process is only sh
+            np.explicit_title = true;
         }
         if (self.findTabIndex(tab_owner)) |si| {
             const last = self.strip.count - 1;
@@ -842,7 +762,6 @@ pub const Daemon = struct {
         self.life = lifecycle.schedule_reconcile(self.life, raise);
     }
 
-    /// kaj holds a live compositor connection (not headless, not disconnected).
     pub fn waylandLive(self: *const Daemon) bool {
         return lifecycle.wl_live(self.life);
     }
@@ -852,8 +771,6 @@ pub const Daemon = struct {
         return if (self.waylandLive()) "connected" else "disconnected";
     }
 
-    /// `kaj ctl redraw`: full-damage republish of every pane's SGTG v2 slab, re-attach the
-    /// slab and reassert the window tag so segel rebinds, then a passive tab reconcile.
     fn redrawAll(self: *Daemon, reply_buf: []u8) []const u8 {
         const t_ms = nowMs();
         var panes_n: usize = 0;
@@ -882,21 +799,14 @@ pub const Daemon = struct {
         }) catch "{\"ok\":true}\n";
     }
 
-    /// Pane `pane_id` got (`focused`) or lost the keyboard: a tab remembers whether its
-    /// pair pane or its own pane had it last.
     pub fn noteFocus(self: *Daemon, pane_id: u32, focused: bool) void {
         if (!focused) return;
-        // Windows mapping after a reload take the keyboard in turn; nobody chose them.
         if (self.refocus_pane != 0 and pane_id != self.refocus_pane) return;
         const p = self.findPane(pane_id) orelse return;
         const owner = if (p.pair_owner_id != 0) (self.findPane(p.pair_owner_id) orelse return) else p;
         owner.pair_last = lifecycle.focus_record(p.id, p.pair_owner_id != 0);
     }
 
-    /// The pane a raise of the active tab focuses: its pair pane when that had the
-    /// keyboard last, else 0 (the tab's own pane). Without this, coming back to a Tern
-    /// pair (the varv or utkik Inbox: thread over list) focused the top pane, and the
-    /// next key typed in the list went to the thread (T639).
     pub fn raiseFocusPane(self: *Daemon) u32 {
         if (self.strip.count == 0 or self.strip.active >= self.strip.count) return 0;
         const owner = self.findPane(self.strip.pane_ids[self.strip.active]) orelse return 0;
@@ -910,15 +820,11 @@ pub const Daemon = struct {
             self.refocus_pane = 0;
             return;
         }
-        // A window segel had not mapped yet was left out (a Tern pair pane then tiles
-        // beside its owner instead of below it): name it again shortly, passively.
         if (self.reconcile_retries < reconcile_retries_max) {
             self.reconcile_retries += 1;
             self.reconcile_due_ms = t_ms + 100;
             self.life = lifecycle.schedule_reconcile(self.life, false);
         } else {
-            // Retries exhausted: clear unsettled so `wait settled` never hangs forever,
-            // and clear refocus_pane so normal focus handling resumes.
             self.segel.unsettled = false;
             self.refocus_pane = 0;
         }
@@ -933,7 +839,6 @@ pub const Daemon = struct {
         const sent = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, raise, fov);
         self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
-        // Do not clear refocus_pane when nothing was sent (e.g. offline/unmapped yet).
         if (!sent) return;
         const t_ms = nowMs();
         if (self.segel.reconcile_fd >= 0) {
@@ -986,7 +891,6 @@ pub const Daemon = struct {
                         p.resizeFromPixels(self.gpa, cfg.width, cfg.height, cfg.scale_120) catch {};
                         _ = p.publishIfDue(nowMs());
                         if (cfg.first_map) {
-                            // Re-attach + reassert tag on first map so segel binds reliably
                             _ = self.segel.attachPaneWithInput(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd, p.input_fd);
                             wl.reassertTag(p.id);
                             if (!p.standalone) self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise);
@@ -996,9 +900,6 @@ pub const Daemon = struct {
                 .close => |cl| self.dropPane(cl.pane_id),
                 .tags_synced => self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise),
                 .focus => |f| {
-                    // During reload (refocus_pane != 0), segel transiently focuses each
-                    // newly-mapped window in turn: suppress focus updates on non-target
-                    // panes so ?1004 focus-reporting apps do not receive spurious storms.
                     const is_transient = self.refocus_pane != 0 and f.pane_id != self.refocus_pane;
                     if (!is_transient) self.noteFocus(f.pane_id, f.focused);
                     var owner_for_tab: u32 = f.pane_id;
@@ -1022,7 +923,6 @@ pub const Daemon = struct {
                 },
                 .input => |inp| {
                     if (self.findPane(inp.pane_id)) |p| {
-                        // PTY only: segel already pushes these keys into a native InputRing.
                         p.writeInput(inp.data[0..inp.len]);
                     }
                 },
@@ -1060,8 +960,6 @@ pub const Daemon = struct {
                                 if (n > 0) p.pasteInput(clip[0..n]);
                             }
                         },
-                        // A standalone window has no tabs: its keys leave the strip, whose
-                        // windows are elsewhere, alone.
                         .tab_new => if (alone == null) {
                             var cwd: []const u8 = "";
                             if (self.findPane(act.pane_id)) |p| cwd = p.cwd_buf[0..p.cwd_len];
@@ -1088,7 +986,6 @@ pub const Daemon = struct {
         }
     }
 
-    /// Close pane `id` for good, whichever kind it is.
     fn dropPane(self: *Daemon, id: u32) void {
         if (self.findTabIndex(id)) |idx| {
             _ = self.closePaneByIndex(idx, true);
@@ -1102,7 +999,6 @@ pub const Daemon = struct {
         return p.cwd_buf[0..p.cwd_len];
     }
 
-    /// The program is there to run, so a typo is an error and not a default shell.
     fn launchable(launch: *const ctl_args.Launch) bool {
         var exe: [512]u8 = undefined;
         return launch.argv.len == 0 or pty.resolveExe(launch.argv[0], &exe) != null;
@@ -1155,7 +1051,6 @@ pub const Daemon = struct {
                 const pair = self.findPairForOwner(pid);
                 const pair_id: u32 = if (pair) |pr| pr.id else 0;
                 const pair_rows: u16 = if (pair) |pr| pr.pair_rows else 0;
-                // The pane of this tab that had the keyboard last: its pair's id, else 0.
                 const pair_focus: u32 = if (p) |pp| pp.pair_last else 0;
                 w.print("{{\"id\":{d},\"tag\":\"kaj-pane-{d}\",\"title\":\"", .{ pid, pid }) catch {};
                 writeJsonEscaped(&w, title) catch {};
@@ -1197,7 +1092,6 @@ pub const Daemon = struct {
                 const ok = self.closePaneByIndex(self.strip.active, true);
                 return std.fmt.bufPrint(reply_buf, "{{\"ok\":{s},\"active\":{d}}}\n", .{ if (ok) "true" else "false", self.strip.active }) catch "{\"ok\":true}\n";
             }
-            // `tab.close <pane_id> [--force]` closes a specific pane by ID without disturbing unrelated tabs
             var it = std.mem.tokenizeAny(u8, rest, " \t");
             const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const pid = std.fmt.parseInt(u32, id_s, 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
@@ -1267,7 +1161,6 @@ pub const Daemon = struct {
             self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"active\":{d}}}\n", .{self.strip.active}) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "input ")) {
-            // `input <pane_id> <base64>`
             const rest = trimmed["input ".len..];
             const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const pid = std.fmt.parseInt(u32, rest[0..sp], 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
@@ -1280,7 +1173,6 @@ pub const Daemon = struct {
             p.writeInput(dec_buf[0..dec_len]);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"bytes\":{d}}}\n", .{dec_len}) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "paste ")) {
-            // `paste <pane_id> <base64>` (honors DEC ?2004 bracketed paste atomically)
             const rest = trimmed["paste ".len..];
             const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const pid = std.fmt.parseInt(u32, rest[0..sp], 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
@@ -1293,8 +1185,6 @@ pub const Daemon = struct {
             p.pasteInput(dec_buf[0..dec_len]);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"bytes\":{d},\"bracketed\":{s}}}\n", .{ dec_len, if (p.mode_bracketed_paste) "true" else "false" }) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "pane.resize ")) {
-            // `pane.resize <pane_id> <cols> <rows>`: the grid and the PTY's winsize, as a
-            // configure would set them; for headless tests that need an exact size.
             var it = std.mem.tokenizeAny(u8, trimmed["pane.resize ".len..], " \t");
             const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const cols_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
@@ -1307,7 +1197,6 @@ pub const Daemon = struct {
             pty.setWinsize(p.pty_master_fd, p.cur.cols, p.cur.rows, @intCast(@min(@as(u32, p.cur.cols) * p.cell_w, 65535)), @intCast(@min(@as(u32, p.cur.rows) * p.cell_h, 65535)));
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"cols\":{d},\"rows\":{d}}}\n", .{ pid, p.cur.cols, p.cur.rows }) catch "{\"ok\":true}\n";
         } else if (std.mem.eql(u8, trimmed, "cursor") or std.mem.startsWith(u8, trimmed, "cursor ")) {
-            // `cursor [pane_id]` -> where the cursor is (0-based), whether it shows, and the grid's size.
             const pid: u32 = if (std.mem.startsWith(u8, trimmed, "cursor "))
                 (std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["cursor ".len..], " \t"), 10) catch 0)
             else
@@ -1317,7 +1206,6 @@ pub const Daemon = struct {
                 pid, p.cur.cy, p.cur.cx, if (p.cur.cursor_visible) "true" else "false", if (p.cur.alt_screen) "true" else "false", p.cur.cols, p.cur.rows,
             }) catch "{\"ok\":true}\n";
         } else if (std.mem.eql(u8, trimmed, "read") or std.mem.startsWith(u8, trimmed, "read ")) {
-            // `read [pane_id] [scrollback_lines]` -> plain UTF-8 screen text
             var pid: u32 = self.activePaneId() orelse 0;
             var sb_lines: usize = 0;
             if (std.mem.startsWith(u8, trimmed, "read ")) {
@@ -1327,7 +1215,6 @@ pub const Daemon = struct {
             }
             const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
             const n = p.readPlainText(sb_lines, reply_buf);
-            // An empty reply would reach the caller as a daemon that hung up (NoReply).
             return if (n == 0) "\n" else reply_buf[0..n];
         } else if (std.mem.startsWith(u8, trimmed, "hints ") or std.mem.eql(u8, trimmed, "hints")) {
             const pid: u32 = if (std.mem.startsWith(u8, trimmed, "hints "))
@@ -1342,7 +1229,6 @@ pub const Daemon = struct {
             const n = if (p.readSurface(&surface)) hints.extract(&surface, &matches, &text_buf) else 0;
             return hints.writeReply(reply_buf, p.id, matches[0..n]);
         } else if (std.mem.startsWith(u8, trimmed, "pair.open ")) {
-            // `pair.open <owner_id> <rows> [--] <exe> [args...]`
             var it = std.mem.tokenizeAny(u8, trimmed["pair.open ".len..], " \t");
             const owner_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const rows_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
@@ -1363,7 +1249,6 @@ pub const Daemon = struct {
             };
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"owner_id\":{d},\"rows\":{d}}}\n", .{ pair_id, owner_id, rows }) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "pair.rows ")) {
-            // `pair.rows <pair_id> <rows>`
             var it = std.mem.tokenizeAny(u8, trimmed["pair.rows ".len..], " \t");
             const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const rows_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
@@ -1375,7 +1260,6 @@ pub const Daemon = struct {
             self.reconcileNow(false);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"rows\":{d}}}\n", .{ pid, p.pair_rows }) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "pair.focus ")) {
-            // `pair.focus <pane_id>` (focuses either owner or its bottom pair pane)
             const pid = std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["pair.focus ".len..], " \t"), 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
             const p = self.findPane(pid) orelse return "{\"ok\":false,\"error\":\"no-pane\"}\n";
             const tab_owner = if (p.pair_owner_id != 0) p.pair_owner_id else pid;
@@ -1387,7 +1271,6 @@ pub const Daemon = struct {
             self.reconcileNow(true);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{pid}) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "pair.close ")) {
-            // `pair.close <pair_or_owner_id>`
             const pid = std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["pair.close ".len..], " \t"), 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n";
             if (self.destroyPairPane(pid)) {
                 return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d}}}\n", .{pid}) catch "{\"ok\":true}\n";
@@ -1399,7 +1282,6 @@ pub const Daemon = struct {
             }
             return "{\"ok\":false,\"error\":\"no-pair\"}\n";
         } else if (std.mem.startsWith(u8, trimmed, "phone.ack ")) {
-            // `phone.ack <pane_id> <gen>` -> feed PhoneClient.onAck
             var it = std.mem.tokenizeAny(u8, trimmed["phone.ack ".len..], " \t");
             const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const gen_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
@@ -1413,7 +1295,6 @@ pub const Daemon = struct {
             }
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"acked_gen\":{d}}}\n", .{ p.id, gen }) catch "{\"ok\":true}\n";
         } else if (std.mem.startsWith(u8, trimmed, "phone.frame ")) {
-            // `phone.frame <pane_id> [ack_gen]`
             var it = std.mem.tokenizeAny(u8, trimmed["phone.frame ".len..], " \t");
             const id_s = it.next() orelse return "{\"ok\":false,\"error\":\"usage\"}\n";
             const pid = std.fmt.parseInt(u32, id_s, 10) catch 0;
@@ -1439,7 +1320,6 @@ pub const Daemon = struct {
                 const b64 = std.base64.standard.Encoder.encode(&b64_buf, frame);
                 return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"delta_b64\":\"{s}\"}}\n", .{ p.id, b64 }) catch "{\"ok\":false}\n";
             }
-            // Stateless caller: emit full keyframe snapshot for backwards compatibility
             var pc: phone.PhoneClient = .{ .pane_id = @intCast(p.id) };
             pc.onPaneUpdated(cur_gen, @splat(std.math.maxInt(u64)), true);
             const frame = pc.buildNextFrame(sl, p.phoneState(), &bin_buf) orelse return "{\"ok\":false,\"error\":\"empty\"}\n";
@@ -1447,7 +1327,6 @@ pub const Daemon = struct {
             const b64 = std.base64.standard.Encoder.encode(&b64_buf, frame);
             return std.fmt.bufPrint(reply_buf, "{{\"ok\":true,\"pane_id\":{d},\"delta_b64\":\"{s}\"}}\n", .{ p.id, b64 }) catch "{\"ok\":false}\n";
         } else if (std.mem.eql(u8, trimmed, "pane.edit_scrollback") or std.mem.startsWith(u8, trimmed, "pane.edit_scrollback ") or std.mem.eql(u8, trimmed, "mx.leader.e")) {
-            // `pane.edit_scrollback [pane_id]` (Alt+Space e sends `mx.leader.e`)
             const pid: u32 = if (std.mem.startsWith(u8, trimmed, "pane.edit_scrollback "))
                 (std.fmt.parseInt(u32, std.mem.trim(u8, trimmed["pane.edit_scrollback ".len..], " \t"), 10) catch return "{\"ok\":false,\"error\":\"bad-id\"}\n")
             else
@@ -1506,7 +1385,6 @@ pub const Daemon = struct {
                 },
                 .wayland => self.waylandLive() == (w.arg != 0),
                 .reloads => self.life.generation >= w.arg,
-                // segel has a window for every pane and has applied the last reconcile.
                 .settled => self.waylandLive() and !self.life.reconcile_due and !self.segel.unsettled,
             };
             if (met) {
@@ -1543,16 +1421,12 @@ pub const Daemon = struct {
         if (new_grid or sub.client.owes_confirm or !std.meta.eql(state, sub.last_state)) {
             var row_dirty: [8]u64 = @splat(0);
             var full = new_grid;
-            // A slab records the rows of its last publish only, so they are the whole
-            // difference only when that publish directly follows the one sent before.
             if (new_grid and !force_keyframe and sl == sub.last_slab and cur_gen == sub.last_seen_gen +% 1) {
                 if (sgtg2.beginRead(sl)) |snap| if (snap.meta.frame_gen == cur_gen) {
                     row_dirty = snap.meta.row_dirty;
                     full = (snap.meta.flags & sgtg2.FLAG_FULL_DAMAGE) != 0;
                 };
             }
-            // A native program's slab counts from its own start, and a state change has no
-            // publish at all, while the phone takes only rising generations.
             sub.client.onPaneUpdated(@max(cur_gen, sub.client.sync.server_gen + 1), row_dirty, full);
             sub.last_seen_gen = cur_gen;
             sub.last_slab = sl;
@@ -1570,7 +1444,6 @@ pub const Daemon = struct {
         };
     }
 
-    /// Send every subscriber what changed on its pane since its last frame.
     pub fn streamPhoneSubs(self: *Daemon) void {
         for (&self.phone_subs) |*sub| {
             if (!sub.used) continue;
@@ -1597,13 +1470,9 @@ pub const Daemon = struct {
         }
         sub.rx_len += @intCast(s);
 
-        // Support both binary SGTG v2 frames (KajOp.phone_sub ACK / KajOp.phone_input)
-        // and line-based `ack <gen>\n` / `phone.ack <id> <gen>\n`.
         var consumed: usize = 0;
         while (consumed < sub.rx_len) {
             const rem = sub.rx_buf[consumed..sub.rx_len];
-            // A header can hold '\n' (a payload of 10 bytes: one typed character), so a cut one
-            // is told from a line by its first byte, which no line starts with.
             if (rem[0] == sgtg2.MSG_MAGIC & 0xFF) {
                 if (rem.len < @sizeOf(sgtg2.MsgHeader)) break;
                 if (std.mem.readInt(u16, rem[0..2], .little) != sgtg2.MSG_MAGIC) {
@@ -1779,7 +1648,6 @@ pub const Daemon = struct {
         }
     }
 
-    /// Drive one ctl client according to its poll readiness (`POLL.IN`/`POLL.OUT`/`POLL.HUP`/`POLL.ERR`).
     pub fn stepCtlClient(self: *Daemon, c: *CtlClient, reply_buf: []u8, t_ms: i64, revents: i16) void {
         if (c.fd < 0) return;
         if (c.hasPendingTx()) {
@@ -1842,12 +1710,9 @@ pub const Daemon = struct {
         sa.handler = .{ .handler = handleSignal };
         _ = linux.sigaction(linux.SIG.TERM, &sa, null);
         _ = linux.sigaction(linux.SIG.INT, &sa, null);
-        // Ignore SIGPIPE so closed client sockets never kill the daemon
         var ign = std.mem.zeroes(linux.Sigaction);
         ign.handler = .{ .handler = linux.SIG.IGN };
         _ = linux.sigaction(linux.SIG.PIPE, &ign, null);
-        // Scripts that start a server wait for this line instead of retrying ctl; a build
-        // that took over by exec-reload prints it again.
         std.debug.print("kaj: listening on {s}\n", .{std.mem.sliceTo(&self.sock_path, 0)});
 
         var sdir_buf: [256]u8 = undefined;
@@ -1861,8 +1726,6 @@ pub const Daemon = struct {
         while (!stop_requested.load(.acquire)) {
             var nfds: usize = 0;
 
-            // Slot 0: kaj.sock control listener
-            // A full table or a pending reload leaves new clients in the backlog.
             var ctl_slot: ?usize = null;
             if (self.life.reload != .requested and self.freeCtlClient() != .none) {
                 ctl_slot = nfds;
@@ -1882,7 +1745,6 @@ pub const Daemon = struct {
                 }
             }
 
-            // Pending non-blocking segel reconcile reply socket
             var reconcile_slot: ?usize = null;
             if (self.segel.reconcile_fd >= 0) {
                 reconcile_slot = nfds;
@@ -1890,7 +1752,6 @@ pub const Daemon = struct {
                 nfds += 1;
             }
 
-            // Optional Wayland display & repeat timer
             var wl_slot: ?usize = null;
             var rep_slot: ?usize = null;
             var coast_slot: ?usize = null;
@@ -1912,7 +1773,6 @@ pub const Daemon = struct {
                 }
             }
 
-            // Active pane PTY master fds
             const pty_start = nfds;
             for (&self.panes, 0..) |*p, pi| {
                 if (p.used and p.pty_master_fd >= 0 and !p.pty_hung_up and nfds < pfds.len) {
@@ -1923,7 +1783,6 @@ pub const Daemon = struct {
             }
             const pty_end = nfds;
 
-            // Active pane native_ctrl_fd (KAJ_NATIVE_FD) sockets, and the processes that bound a slab
             const native_start = nfds;
             for (&self.panes, 0..) |*p, pi| {
                 for ([_]i32{ p.native_ctrl_fd, p.binder_pidfd }) |fd| {
@@ -1936,7 +1795,6 @@ pub const Daemon = struct {
             }
             const native_end = nfds;
 
-            // Streaming phone subscribers
             const phone_start = nfds;
             for (&self.phone_subs, 0..) |*sub, si| {
                 if (sub.used and sub.fd >= 0 and nfds < pfds.len) {
@@ -1949,9 +1807,8 @@ pub const Daemon = struct {
 
             _ = linux.poll(&pfds, nfds, 30);
             const t_ms = nowMs();
-            _ = self.copy.running(); // reaps it
+            _ = self.copy.running();
 
-            // 1. Wayland display + repeat timer
             if (wl_slot) |ws| {
                 if ((pfds[ws].revents & (linux.POLL.IN | linux.POLL.HUP | linux.POLL.ERR)) != 0) {
                     if (self.wl) |*wl| wl.dispatch();
@@ -1970,7 +1827,6 @@ pub const Daemon = struct {
             self.handleWaylandEvents();
             self.noticeDesktopLoss();
 
-            // 2. PTY output drains -> Malm VT500 -> Kitty gfx uploads -> SGTG v2 publish
             var closed_panes: [limits.panes_max]u32 = undefined;
             var closed_n: usize = 0;
             for (pty_start..pty_end) |fi| {
@@ -1988,7 +1844,6 @@ pub const Daemon = struct {
                 }
                 _ = p.publishIfDue(t_ms);
                 if (p.standalone) {
-                    // Its window lasts as long as its program, which reapStandalone watches.
                     p.pty_hung_up = eof;
                     continue;
                 }
@@ -2000,7 +1855,6 @@ pub const Daemon = struct {
                 }
             }
 
-            // 2b. Native SGTG v2 control socketpair (KAJ_NATIVE_FD) messages
             for (native_start..native_end) |fi| {
                 const rev = pfds[fi].revents;
                 if (rev == 0) continue;
@@ -2012,7 +1866,6 @@ pub const Daemon = struct {
             for (closed_panes[0..closed_n]) |pid| self.dropPane(pid);
             self.reapStandalone(t_ms);
 
-            // 3. Flush DEC 2026 timed-out publishes & stream binary deltas to phone subscribers
             for (&self.panes) |*p| if (p.used) {
                 p.flushPendingImages(&self.segel);
                 p.reattachIfDue(&self.segel, t_ms);
@@ -2031,7 +1884,6 @@ pub const Daemon = struct {
             }
             self.streamPhoneSubs();
 
-            // 4. Control socket requests (SO_PEERCRED uid-verified, non-blocking)
             for (&self.ctl_clients, 0..) |*c, ci| {
                 if (c.fd < 0) continue;
                 if (self.life.reload == .requested) c.deadline_ms = @min(c.deadline_ms, t_ms + ctl_reload_ms);
@@ -2056,16 +1908,12 @@ pub const Daemon = struct {
 
             self.checkWaiters(t_ms);
 
-            // An accepted client would lose its answer at exec, so each is served first;
-            // later ones wait in the listener's backlog for the new build.
             if (self.life.reload == .requested and self.freeCtlClient() == .all) self.performExecReload();
 
-            // 5. Delayed atomic segel tab reconciliation (coalesces rapid map/create bursts)
             if (self.life.reconcile_due and t_ms >= self.reconcile_due_ms) {
                 self.reconcileNow(self.life.reconcile_raise);
             }
 
-            // 6. Periodic foreground process title/cwd sync & child reaping (every 500ms)
             if (t_ms - self.last_meta_ms >= 500) {
                 self.last_meta_ms = t_ms;
                 self.reconnectDesktop(t_ms);
@@ -2101,9 +1949,6 @@ pub const Daemon = struct {
                 if (any_title_changed) {
                     self.publishWindowsAndScheduleReconcile(false);
                 }
-                // Checkpoint as soon as a program reports a new way to resume it, so a
-                // crash or power loss still brings the tab back. Closing a tab does not
-                // checkpoint: at shutdown children die before kaj, and that would drop them.
                 var resume_changed = false;
                 for (&self.panes) |*p| {
                     if (p.used and p.resume_dirty) {
@@ -2117,14 +1962,11 @@ pub const Daemon = struct {
     }
 };
 
-/// Headless and test daemons run with WAYLAND_DISPLAY empty and must never go looking
-/// for the user's compositor.
 fn wantsWayland() bool {
     const v = sys.getenv("WAYLAND_DISPLAY") orelse return false;
     return v.len > 0;
 }
 
-/// The store path of the running build, NUL-terminated in `buf`; 0 when unknown.
 fn readSelfExe(buf: *[512]u8) usize {
     const rc = linux.readlinkat(linux.AT.FDCWD, "/proc/self/exe", buf, buf.len - 1);
     const s: isize = @bitCast(rc);
@@ -2150,12 +1992,6 @@ fn jsonField(s: []const u8, comptime key: []const u8) ?[]const u8 {
     return rest[0 .. std.mem.indexOfAny(u8, rest, ",}") orelse rest.len];
 }
 
-/// The new build can only take the state if it was the one asked: the old daemon is
-/// told which binary to exec, so `kaj reload` from a fresh profile moves it there.
-/// Exit 0: the daemon now runs this build, or none runs. 1: this build refused the
-/// state and the old one took it back. 2: no handoff is possible (the state layout
-/// differs, or the daemon predates live reload); only a restart picks the build up,
-/// and that brings tabs back from the checkpoint with fresh shells.
 fn cmdReload() u8 {
     var own_buf: [512]u8 = @splat(0);
     const own = own_buf[0..readSelfExe(&own_buf)];
@@ -2214,15 +2050,12 @@ fn cmdReload() u8 {
     return 1;
 }
 
-/// Exec the build that wrote `fd_s`'s state, which reads it by definition: the shells
-/// survive a new build that cannot. Returns only if that exec fails too.
 fn handBack(fallback: [:0]const u8, fd_s: [:0]const u8, err: anyerror) void {
     std.debug.print("kaj: this build cannot take the running state ({s}); handing it back to {s}\n", .{ @errorName(err), fallback });
     const argv = [_:null]?[*:0]const u8{ "kaj", "server", "--exec-reload", fd_s.ptr };
     _ = linux.execve(fallback.ptr, &argv, sys.environZ());
 }
 
-/// False when another server holds the lock.
 fn tryLock(fd: i32) !bool {
     const rc = linux.flock(fd, linux_lock_ex_nb);
     return switch (linux.errno(rc)) {
@@ -2232,15 +2065,9 @@ fn tryLock(fd: i32) !bool {
     };
 }
 
-/// A starved machine can take over 10 s to save the tabs and exit, or to answer.
 const claim_wait_ms = 60_000;
-const linux_lock_ex_nb = 2 | 4; // LOCK_EX | LOCK_NB, which std does not name
+const linux_lock_ex_nb = 2 | 4;
 
-/// Takes the server lock, once no server answers or still listens on the socket. The socket
-/// is asked as well because the lock does not cover all of them: a build older than the lock
-/// holds none, and $KAJ_SOCKET may name the socket of a server in another runtime directory.
-/// A server on its way out holds both for a moment, so a restart waits for it. The lock file
-/// is never unlinked: a second server could then lock a new file while the first holds the old.
 fn claimServer(rdir: []const u8) !i32 {
     var path_buf: [300]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&path_buf, "{s}/kaj.lock", .{rdir}, 0) catch return error.PathTooLong;
@@ -2276,7 +2103,6 @@ fn ctlRequest(cmd: []const u8, out: []u8) ![]const u8 {
     return ctlRequestWithin(0, cmd, out);
 }
 
-/// Each socket call gives up after `ms`; 0 waits for as long as the server takes.
 fn ctlRequestWithin(ms: u32, cmd: []const u8, out: []u8) ![]const u8 {
     var rdir_buf: [256]u8 = undefined;
     const rdir = runtimeDir(&rdir_buf);

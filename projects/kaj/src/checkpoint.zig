@@ -1,5 +1,3 @@
-//! Atomic checkpoint persistence for kaj (~/.local/state/kaj/checkpoint.edn
-//! and ~/.local/state/kaj/values/<pane-id>.edn, mode 0600, fsync + rename).
 const std = @import("std");
 const linux = std.os.linux;
 
@@ -13,7 +11,6 @@ pub const PaneCheckpoint = struct {
     values_path: []const u8 = "",
 };
 
-/// Atomically write `bytes` to `path` with mode 0600 using tmp + fsync + rename.
 pub fn writeFileAtomic0600(path: []const u8, bytes: []const u8) !void {
     var tmp_buf: [512]u8 = @splat(0);
     var path_z: [512]u8 = @splat(0);
@@ -50,7 +47,6 @@ pub fn ensureDir0700(path: []const u8) void {
     var z: [512]u8 = @splat(0);
     if (path.len == 0 or path.len >= z.len) return;
     @memcpy(z[0..path.len], path);
-    // Recursive mkdir -p for parent directories (e.g. ~/.local/state/kaj)
     var i: usize = 1;
     while (i < path.len) : (i += 1) {
         if (z[i] == '/') {
@@ -117,7 +113,6 @@ pub fn writeEscapedEdnString(w: *BufWriter, s: []const u8) !void {
     try w.writeByte('"');
 }
 
-/// Format a deterministic EDN checkpoint for the active tab strip and panes.
 pub fn formatCheckpointEdn(active_idx: usize, panes: []const PaneCheckpoint, out: []u8) ![]const u8 {
     var w: BufWriter = .{ .buf = out };
     try w.print("{{:version 1 :active {d} :panes [", .{active_idx});
@@ -220,7 +215,6 @@ fn readEdnQuoted(src: []const u8, pos: *usize, out: []u8) ?usize {
     return null;
 }
 
-/// Parse EDN checkpoint produced by `formatCheckpointEdn` back into `out`.
 pub fn parseCheckpointEdn(src: []const u8, out: []RestoredPane) ParsedCheckpoint {
     var res: ParsedCheckpoint = .{};
     if (std.mem.indexOf(u8, src, ":active ")) |ai| {
@@ -268,7 +262,6 @@ pub fn parseCheckpointEdn(src: []const u8, out: []RestoredPane) ParsedCheckpoint
                 }
                 if (pos < src.len and src[pos] == ']') pos += 1;
             } else {
-                // Skip unknown key/value token
                 if (src[pos] == '"') {
                     var skip_buf: [64]u8 = undefined;
                     _ = readEdnQuoted(src, &pos, &skip_buf) orelse {

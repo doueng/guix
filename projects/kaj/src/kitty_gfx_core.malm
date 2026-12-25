@@ -1,12 +1,28 @@
-;; Verified pure core of kaj's Kitty Graphics Protocol parser, dimension/byte-cap
-;; validation, and fixed-capacity image/placement state tables.
-;; Emitted to src/kitty_gfx_core_malm.zig and delegated from src/kitty_gfx.zig.
-
 (defconst ^usize max-images-stored 32usize)
 (defconst ^usize max-placements 64usize)
 (defconst ^u32 max-image-dim 4096u32)
 (defconst ^usize max-image-bytes 16777216usize)
 (defconst ^usize max-apc-bytes 25165824usize)
+
+(defconst ^u8 key-action 97u8)
+(defconst ^u8 key-format 102u8)
+(defconst ^u8 key-width 115u8)
+(defconst ^u8 key-height 118u8)
+(defconst ^u8 key-image-id 105u8)
+(defconst ^u8 key-placement-id 112u8)
+(defconst ^u8 key-more 109u8)
+(defconst ^u8 key-cols 99u8)
+(defconst ^u8 key-rows 114u8)
+(defconst ^u8 key-src-x 120u8)
+(defconst ^u8 key-src-y 121u8)
+(defconst ^u8 key-src-w 119u8)
+(defconst ^u8 key-src-h 104u8)
+(defconst ^u8 key-z-index 122u8)
+(defconst ^u8 key-cursor-policy 67u8)
+(defconst ^u8 key-quiet 113u8)
+(defconst ^u8 key-delete-sel 100u8)
+(defconst ^u8 key-medium 116u8)
+(defconst ^u8 key-virtual-placement 85u8)
 
 (defstruct KittyParams
   [^u8 action
@@ -122,7 +138,6 @@
   {:defaults {:slots (array-repeat PlacementSlots
                                    (KittyPlacement false 0u32 0u32 0u16 0u16 0u16 0u16 0u32 0u32 0u32 0u32 0i32))}})
 
-;; Validate image dimensions and RGBA 16 MiB byte cap without u64 overflow.
 (defn ^:total ^:opaque ^bool validate-dimensions [^u32 width ^u32 height]
   {:ensures {:dims-ok (or (not %)
                           (and (> width 0u32)
@@ -138,8 +153,6 @@
        (<= (* (* (as u64 width) (as u64 height)) 4u64)
            (as u64 max-image-bytes))))
 
-;; Expected raw payload byte count for uncompressed Kitty formats (32=RGBA, 24=RGB).
-;; Returns nil if format is unsupported or dimensions exceed 4096x4096 / 16 MiB RGBA.
 (defn ^:total ^:opaque ^(? u64) expected-payload-bytes [^u32 fmt ^u32 width ^u32 height]
   {:ensures {:bounded (if-some [n %]
                         (and (> n 0u64) (<= n (as u64 max-image-bytes)))
@@ -152,7 +165,6 @@
         (= fmt 24u32) (some (* px 3u64))
         :else nil))))
 
-;; Bytes per pixel for supported 8-bit PNG color types (0, 2, 3, 4, 6).
 (defn ^:total ^:opaque ^(? usize) png-bpp [^u8 color-type]
   {:ensures {:range (if-some [b %]
                       (and (>= b 1usize) (<= b 4usize))
@@ -164,8 +176,6 @@
     (= color-type 6u8) (some 4usize)
     :else nil))
 
-;; Expected inflated PNG scanline byte count: height * (1 + width * bpp),
-;; bounded by max-image-bytes + height and proved overflow-free.
 (defn ^:total ^(? usize) expected-png-raw-bytes [^u32 width ^u32 height ^u8 color-type]
   {:ensures {:bounded (if-some [n %]
                         (and (> n 0usize)
@@ -183,7 +193,6 @@
           (some expected)))
       nil)))
 
-;; Overflow-safe PNG Paeth filter predictor (RFC 2083).
 (defn ^:total ^u8 paeth-predictor [^u8 a ^u8 b ^u8 c]
   (let [^i32 ai (as i32 a)
         ^i32 bi (as i32 b)
@@ -200,7 +209,6 @@
       (<= pb pc) b
       :else c)))
 
-;; Capped cursor advancement after placing an image with cursor_policy == 0.
 (defn ^:total ^CursorAdvance cursor-advance
   [^u32 img-w ^u32 img-h ^u32 req-cols ^u32 req-rows ^u16 cell-w ^u16 cell-h ^u8 cursor-policy]
   {:requires {:valid-dims (and (<= img-w max-image-dim) (<= img-h max-image-dim))}
@@ -220,7 +228,6 @@
           ^u16 capped-rows (if (> eff-rows 512u32) 512u16 (as u16 eff-rows))]
       (CursorAdvance capped-cols capped-rows))))
 
-;; Parse an unsigned base-10 u32 from s[lo..hi), returning nil on invalid/overflow.
 (defn ^:total ^:opaque ^(? u32) parse-u32-range [^(slice u8) s ^usize lo ^usize hi]
   {:requires {:valid-range (and (< lo hi) (<= hi (len s)))}}
   (loop [^usize j lo
@@ -239,7 +246,6 @@
           nil))
       (some (as u32 acc)))))
 
-;; Parse an unsigned base-10 u8 from s[lo..hi), returning nil on invalid/overflow.
 (defn ^:total ^:opaque ^(? u8) parse-u8-range [^(slice u8) s ^usize lo ^usize hi]
   {:requires {:valid-range (and (< lo hi) (<= hi (len s)))}}
   (loop [^usize j lo
@@ -258,7 +264,6 @@
           nil))
       (some (as u8 acc)))))
 
-;; Parse a signed base-10 i32 from s[lo..hi), returning nil on invalid/overflow.
 (defn ^:total ^:opaque ^(? i32) parse-i32-range [^(slice u8) s ^usize lo ^usize hi]
   {:requires {:valid-range (and (< lo hi) (<= hi (len s)))}}
   (let [^u8 first (aget s lo)
@@ -288,112 +293,108 @@
               (some (- 0i32 (as i32 acc))))
             (some (as i32 acc))))))))
 
-;; Apply a single key=val pair from ctrl[val-lo..val-hi) onto KittyParams.
-;; Returns true if key was recognized, false otherwise.
 (defn ^:total ^:opaque ^bool apply-param
   [^(&mut KittyParams) p ^u8 key ^(slice u8) ctrl ^usize val-lo ^usize val-hi]
   {:requires {:valid-range (and (< val-lo val-hi) (<= val-hi (len ctrl)))}}
   (cond
-    (= key 97u8) ;; 'a'
+    (= key key-action)
     (do
       (set! (. p :action) (aget ctrl val-lo))
       (set! (. p :has-action) true)
       true)
 
-    (= key 102u8) ;; 'f'
+    (= key key-format)
     (do
       (set! (. p :fmt) (or-else (parse-u32-range ctrl val-lo val-hi) (. p :fmt)))
       true)
 
-    (= key 115u8) ;; 's'
+    (= key key-width)
     (do
       (set! (. p :width) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 118u8) ;; 'v'
+    (= key key-height)
     (do
       (set! (. p :height) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 105u8) ;; 'i'
+    (= key key-image-id)
     (do
       (set! (. p :image-id) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 112u8) ;; 'p'
+    (= key key-placement-id)
     (do
       (set! (. p :placement-id) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 109u8) ;; 'm'
+    (= key key-more)
     (do
       (set! (. p :more) (or-else (parse-u8-range ctrl val-lo val-hi) 0u8))
       true)
 
-    (= key 99u8) ;; 'c'
+    (= key key-cols)
     (do
       (set! (. p :cols) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 114u8) ;; 'r'
+    (= key key-rows)
     (do
       (set! (. p :rows) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 120u8) ;; 'x'
+    (= key key-src-x)
     (do
       (set! (. p :src-x) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 121u8) ;; 'y'
+    (= key key-src-y)
     (do
       (set! (. p :src-y) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 119u8) ;; 'w'
+    (= key key-src-w)
     (do
       (set! (. p :src-w) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 104u8) ;; 'h'
+    (= key key-src-h)
     (do
       (set! (. p :src-h) (or-else (parse-u32-range ctrl val-lo val-hi) 0u32))
       true)
 
-    (= key 122u8) ;; 'z'
+    (= key key-z-index)
     (do
       (set! (. p :z-index) (or-else (parse-i32-range ctrl val-lo val-hi) 0i32))
       true)
 
-    (= key 67u8) ;; 'C'
+    (= key key-cursor-policy)
     (do
       (set! (. p :cursor-policy) (or-else (parse-u8-range ctrl val-lo val-hi) 0u8))
       true)
 
-    (= key 113u8) ;; 'q'
+    (= key key-quiet)
     (do
       (set! (. p :quiet) (or-else (parse-u8-range ctrl val-lo val-hi) 0u8))
       true)
 
-    (= key 100u8) ;; 'd'
+    (= key key-delete-sel)
     (do
       (set! (. p :delete-sel) (aget ctrl val-lo))
       true)
 
-    (= key 116u8) ;; 't'
+    (= key key-medium)
     (do
       (set! (. p :medium) (aget ctrl val-lo))
       true)
 
-    (= key 85u8) ;; 'U'
+    (= key key-virtual-placement)
     (do
       (set! (. p :virtual-placement) (or-else (parse-u8-range ctrl val-lo val-hi) 0u8))
       true)
 
     :else false))
 
-;; Parse Kitty APC control string `k=v,...` over untrusted bytes.
-;; Proved total and bounds-safe by loop induction.
 (defn ^:total ^KittyParams parse-params [^(slice u8) ctrl]
   (let-mut [^KittyParams p (KittyParams 84u8 32u32 0u32 0u32 0u32 0u32 0u8 0u32 0u32 0u32 0u32 0u32 0u32 0i32 0u8 0u8 97u8 100u8 0u8 false)]
     (loop [^usize pos 0usize]
@@ -417,7 +418,6 @@
             p))
         p))))
 
-;; Allocate a nonzero image id: honors requested when nonzero, else increments next-auto-id (skipping 0).
 (defn ^:total ^u32 image-table-alloc-id [^(&mut ImageTable) tbl ^u32 requested]
   {:ensures {:nonzero (> % 0u32)
              :requested-honored (or (= requested 0u32) (= % requested))
@@ -431,7 +431,6 @@
       (set! (. tbl :next-auto-id) next-id)
       aid)))
 
-;; Find slot index of a stored image by id (returns nil if id == 0 or absent).
 (defn ^:total ^:opaque ^(? usize) image-table-find [^(& ImageTable) tbl ^u32 id]
   {:ensures {:in-bounds (if-some [idx %] (< idx max-images-stored) true)
              :zero-none (or (not= id 0u32) (if-some [_ %] false true))}}
@@ -447,7 +446,6 @@
             (recur (+ i 1usize))))
         nil))))
 
-;; Find first free slot in ImageTable, or nil if all 32 slots are occupied.
 (defn ^:total ^:opaque ^(? usize) image-table-find-free [^(& ImageTable) tbl]
   {:ensures {:in-bounds (if-some [idx %] (< idx max-images-stored) true)}}
   (loop [^usize i 0usize]
@@ -460,8 +458,6 @@
           (recur (+ i 1usize))))
       nil)))
 
-;; Insert or replace an image in the 32-slot table, evicting slot 0 if full.
-;; Returns slot index and evicted image id (0 if no eviction).
 (defn ^:total ^ImagePutResult image-table-put
   [^(&mut ImageTable) tbl ^u32 id ^u32 width ^u32 height]
   {:requires {:valid-id (> id 0u32)
@@ -482,7 +478,6 @@
           (set! (aget (. tbl :slots) 0usize) img)
           (ImagePutResult 0usize evicted))))))
 
-;; Delete image with matching id, returning true if an entry was cleared.
 (defn ^:total ^bool image-table-delete [^(&mut ImageTable) tbl ^u32 id]
   {:ensures {:preserves-auto (= (. tbl :next-auto-id) (. (old tbl) :next-auto-id))}}
   (if-some [idx (image-table-find tbl id)]
@@ -491,7 +486,6 @@
       true)
     false))
 
-;; Clear all slots in ImageTable while preserving next-auto-id.
 (defn ^:total ^void image-table-clear-all [^(&mut ImageTable) tbl]
   {:ensures {:preserves-auto (= (. tbl :next-auto-id) (. (old tbl) :next-auto-id))}}
   (let [^u32 saved-auto (. tbl :next-auto-id)]
@@ -500,7 +494,6 @@
                    :preserves-auto (= (. tbl :next-auto-id) saved-auto)}}
       (set! (aget (. tbl :slots) i) (KittyImage false 0u32 0u32 0u32)))))
 
-;; Find existing placement matching (image-id, placement-id) when placement-id > 0.
 (defn ^:total ^:opaque ^(? usize) placement-table-find [^(& PlacementTable) tbl ^u32 image-id ^u32 placement-id]
   {:ensures {:in-bounds (if-some [idx %] (< idx max-placements) true)
              :zero-none (or (not= placement-id 0u32) (if-some [_ %] false true))}}
@@ -518,7 +511,6 @@
             (recur (+ i 1usize))))
         nil))))
 
-;; Find first unused placement slot, or nil if all 64 slots are occupied.
 (defn ^:total ^:opaque ^(? usize) placement-table-find-free [^(& PlacementTable) tbl]
   {:ensures {:in-bounds (if-some [idx %] (< idx max-placements) true)}}
   (loop [^usize i 0usize]
@@ -531,8 +523,6 @@
           (recur (+ i 1usize))))
       nil)))
 
-;; Insert or update a placement (replacing matching (image-id, placement-id) if
-;; placement-id > 0, else first free slot, else overwriting slot 0).
 (defn ^:total ^usize placement-table-upsert
   [^(&mut PlacementTable) tbl ^u32 image-id ^(& KittyParams) params ^u16 cur-col ^u16 cur-row]
   {:requires {:valid-id (> image-id 0u32)}
@@ -559,7 +549,6 @@
     (set! (aget (. tbl :slots) slot) entry)
     slot))
 
-;; Clear all placements belonging to image-id, returning count cleared.
 (defn ^:total ^usize placement-table-remove-for-image [^(&mut PlacementTable) tbl ^u32 image-id]
   {:ensures {:bounded (<= % max-placements)}}
   (let-mut [^usize removed 0usize]
@@ -577,8 +566,6 @@
           false)))
     removed))
 
-;; Delete placements matching image-id (and optional placement-id when nonzero).
-;; Returns true if at least one placement was cleared.
 (defn ^:total ^bool placement-table-delete-by-image
   [^(&mut PlacementTable) tbl ^u32 image-id ^u32 placement-id]
   (if (= image-id 0u32)
@@ -599,7 +586,6 @@
             false)))
       dirty)))
 
-;; Delete placements matching placement-id (when nonzero).
 (defn ^:total ^bool placement-table-delete-by-placement-id
   [^(&mut PlacementTable) tbl ^u32 placement-id]
   (if (= placement-id 0u32)
@@ -618,7 +604,6 @@
             false)))
       dirty)))
 
-;; Clear all 64 placement slots.
 (defn ^:total ^void placement-table-clear-all [^(&mut PlacementTable) tbl]
   (for-range [^usize i 0usize max-placements]
     {:invariant {:ub (<= i max-placements)}}

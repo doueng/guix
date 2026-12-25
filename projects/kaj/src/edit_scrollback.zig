@@ -1,14 +1,6 @@
-//! Edit scrollback (`kaj ctl pane.edit_scrollback [PANE_ID]`, Alt+Space e via `mx.leader.e`):
-//! kaj writes a pane's scrollback + primary screen as plain UTF-8 to a private 0600 file
-//! and opens it in `$VISUAL`/`$EDITOR` (default nvim) in a tab next to the pane, as Rex's
-//! rexmux-scrollback float did. The tab closes with the editor, the shell trap deletes the
-//! file, and kaj returns focus to the source pane.
 const std = @import("std");
 const linux = std.os.linux;
 
-/// Runs as `sh -c script kaj-scrollback FILE`. nvim/vim open read-only at the last line,
-/// with no swap, shada or undo files; any other editor gets just the file.
-/// Must stay under pty.zig's 512-byte argument limit.
 pub const script =
     \\f=$1; trap 'rm -f "$f"' EXIT; trap 'exit 129' HUP TERM
     \\e=${VISUAL:-${EDITOR:-nvim}}
@@ -22,17 +14,14 @@ comptime {
     if (script.len >= 512) @compileError("edit-scrollback script exceeds pty argv limit");
 }
 
-/// The argv of the editor tab for `path`.
 pub fn argv(path: []const u8) [5][]const u8 {
     return .{ "sh", "-c", script, "kaj-scrollback", path };
 }
 
-/// `<dir>/scrollback-<pane>-<stamp>.txt`
 pub fn tempPath(buf: []u8, dir: []const u8, pane_id: u32, stamp: i64) ![]const u8 {
     return std.fmt.bufPrint(buf, "{s}/scrollback-{d}-{d}.txt", .{ dir, pane_id, stamp });
 }
 
-/// Create `path` exclusively with mode 0600 and write `bytes` to it.
 pub fn writePrivateFile(path: []const u8, bytes: []const u8) !void {
     var z: [512]u8 = @splat(0);
     if (path.len >= z.len) return error.PathTooLong;

@@ -1,24 +1,4 @@
 #!/usr/bin/env snabb
-;; Isolated cross-process E2E suite for kaj (throwaway daemon, zero contact with
-;; the user's live kaj, segel, Wayland display, or D-Bus session).
-;;
-;; Verifies:
-;;   1. Isolated startup (`status` reports wayland=false, 1 initial tab)
-;;   2. Single-delivery key input & paste (no doubled chars like :q! -> ::qq!!, T550)
-;;   3. Multi-tab lifecycle (tab.new, tab.rename, tab.select, tab.next, tab.prev,
-;;      tab.move_left, tab.move_right, per-pane PTY isolation, tab.close <id>, redraw)
-;;   4. Live session isolation (even with a real listening Unix socket at SEGEL_SOCKET,
-;;      a headless daemon with WAYLAND_DISPLAY="" NEVER connects to it, T558)
-;;   5. Clean shutdown (SIGTERM only to spawned kaj PID, zero leaked daemon process)
-;;   5b. pane.resize (grid and PTY size) and cursor
-;;   6. KAJ_PROFILE=drop beside it: own socket, pid and state dir, panes from
-;;      2^20, KAJ_PROFILE kept from its shells, the main daemon's tabs untouched
-;;   7. tab.new with a command, env and arguments that hold blanks; the tab goes with it
-;;   8. window.new: class, title, --wait's exit code, no tab and no change to windows.edn
-;;   9. OSC 52 from a program reaches wl-copy's stdin; a query reaches nothing
-;;  10. `kaj server --empty` starts without a tab
-;;
-;; Usage: KAJ_BIN=zig-out/bin/kaj snabb test/e2e.bb
 (import '[java.net UnixDomainSocketAddress StandardProtocolFamily]
         '[java.nio ByteBuffer]
         '[java.nio.channels Channels ServerSocketChannel SocketChannel]
@@ -38,8 +18,6 @@
 (def kaj-sock (str rt "/kaj/kaj.sock"))
 (def fake-segel-sock (str rt "/fake-segel.sock"))
 
-;; How long to wait for something that must happen: only a hang reaches it, so it is far
-;; past what a loaded machine needs and costs nothing when the check passes.
 (def hang-ms 120000)
 
 (def failures (atom []))
@@ -50,7 +28,6 @@
 (defn b64 [^String s]
   (.encodeToString (Base64/getEncoder) (.getBytes s "UTF-8")))
 
-;; The clipboard's edge: a wl-copy that keeps what Kaj hands it, one file per copy.
 (def clip-dir (str rt "/clips"))
 (def stub-bin (str rt "/bin"))
 
@@ -68,7 +45,6 @@
               "KAJ_SHELL" "/bin/sh"
               "WAYLAND_DISPLAY" ""
               "SGTG2_SOCKET" ""
-              ;; Honeypot socket for T558: headless kaj MUST NOT connect to SEGEL_SOCKET.
               "SEGEL_SOCKET" fake-segel-sock
               "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" rt "/no-bus")})))
 
@@ -118,7 +94,6 @@
 (fs/create-dirs (str rt "/config"))
 (fs/create-dirs (str rt "/state"))
 
-;; Bind honeypot Unix socket at SEGEL_SOCKET to verify T558 (headless kaj never touches segel).
 (def segel-hits (atom 0))
 (def honeypot-stop (atom false))
 (def honeypot-server (ServerSocketChannel/open StandardProtocolFamily/UNIX))
@@ -140,8 +115,6 @@
 (def server-pid (atom nil))
 (def profile-pid (atom nil))
 
-;; KAJ_PROFILE=drop: segel's drop-down terminal, a second Kaj beside the
-;; main one. It finds its socket through its own runtime dir, not KAJ_SOCKET.
 (defn profile-env []
   (-> (base-env) (dissoc "KAJ_SOCKET") (assoc "KAJ_PROFILE" "drop")))
 
@@ -159,7 +132,6 @@
     (reset! server-proc proc)
     (reset! server-pid (.pid (:proc proc))))
 
-  ;; Wait for isolated kaj.sock to answer `status`
   (let [st0 (poll-until hang-ms #(let [r (ctl-raw "status")]
                                 (when (zero? (:exit r))
                                   (json/parse-string (:out r) true))))]
@@ -169,12 +141,10 @@
 
     (when (and st0 (seq (:tabs st0)))
       (let [p1 (:id (first (:tabs st0)))]
-        ;; Wait for shell prompt/readiness by sending an echo probe
         (ctl-json "input" (str p1) (b64 "echo KAJ_READY_1\r"))
         (let [screen1 (wait-pane-contains p1 "KAJ_READY_1" hang-ms)]
           (gate! (boolean screen1) "initial shell pane accepts input and renders output"))
 
-        ;; T550: Single-delivery key input — verify `:q!` and command characters are NEVER doubled
         (let [r-in (ctl-json "input" (str p1) (b64 "printf 'T550=[%s]\\n' ':q!'\r"))]
           (gate! (true? (:ok r-in)) "kaj ctl input returns ok=true"))
         (let [screen-t550 (wait-pane-contains p1 "T550=[:q!]" hang-ms)]
@@ -182,13 +152,11 @@
           (gate! (and screen-t550 (not (str/includes? screen-t550 "::qq!!")))
                  "no doubled '::qq!!' artifact in pane screen (T550)"))
 
-        ;; Atomic paste delivery
         (let [r-paste (ctl-json "paste" (str p1) (b64 "echo PASTE_OK_42\r"))]
           (gate! (true? (:ok r-paste)) "kaj ctl paste returns ok=true"))
         (gate! (boolean (wait-pane-contains p1 "PASTE_OK_42" hang-ms))
                "paste delivers payload cleanly once")
 
-        ;; pane.resize sets the grid and the PTY's size; cursor reports where it is.
         (let [rs (ctl-json "pane.resize" (str p1) "50" "9")]
           (gate! (and (:ok rs) (= 50 (:cols rs)) (= 9 (:rows rs))) "pane.resize 50 9 answers the new size")
           (ctl-json "input" (str p1) (b64 "stty size | sed 's/^/SIZE=/'\r"))
@@ -199,7 +167,6 @@
                  "cursor reports row 3, column 11 (0-based) after CUP 4;9 and three cells")
           (ctl-json "input" (str p1) (b64 "\r")))
 
-        ;; Multi-tab lifecycle: open tab 2 & tab 3
         (let [t2 (ctl-json "tab.new")
               p2 (:pane_id t2)
               t3 (ctl-json "tab.new")
@@ -207,7 +174,6 @@
           (gate! (and (:ok t2) (pos? p2) (not= p1 p2)) (str "tab.new created pane 2 (id=" p2 ")"))
           (gate! (and (:ok t3) (pos? p3) (not= p2 p3)) (str "tab.new created pane 3 (id=" p3 ")"))
 
-          ;; Rename active tab (tab 3)
           (let [rn (ctl-json "tab.rename" "e2e-tab-three")
                 st (ctl-json "status")]
             (gate! (true? (:ok rn)) "tab.rename succeeded")
@@ -215,7 +181,6 @@
             (gate! (= 2 (:active st)) "active tab is index 2 (newest tab)")
             (gate! (= "e2e-tab-three" (:title (nth (:tabs st) 2))) "renamed title reflected in status"))
 
-          ;; Tab navigation: select 1, next, prev, select 3, out-of-range select 9, move_left, move_right
           (gate! (= 0 (:active (ctl-json "tab.select" "1"))) "tab.select 1 switches to index 0")
           (gate! (= 1 (:active (ctl-json "tab.next"))) "tab.next advances to index 1")
           (gate! (= 0 (:active (ctl-json "tab.prev"))) "tab.prev returns to index 0")
@@ -230,7 +195,6 @@
             (gate! (= 2 (:active mr)) "tab.move_right restores active tab from 1 to 2")
             (gate! (= [p1 p2 p3] (mapv :id (:tabs st-mr))) "tab order restored after tab.move_right"))
 
-          ;; Per-pane PTY isolation: send distinct markers to p2 and p3
           (ctl-json "input" (str p2) (b64 "echo PANE_TWO_ONLY\r"))
           (ctl-json "input" (str p3) (b64 "echo PANE_THREE_ONLY\r"))
           (let [s2 (wait-pane-contains p2 "PANE_TWO_ONLY" hang-ms)
@@ -240,28 +204,19 @@
             (gate! (and (boolean s3) (not (str/includes? s3 "PANE_TWO_ONLY")))
                    "pane 3 screen is isolated from pane 2"))
 
-          ;; Redraw in headless mode reports reconciled=false (T558)
           (let [rd (ctl-json "redraw")]
             (gate! (and (true? (:ok rd)) (= 3 (:panes rd)) (false? (:reconciled rd)))
                    "redraw succeeds for 3 panes and does not reconcile when headless (T558)"))
 
-          ;; Close specific pane p2 without disturbing p1 or p3
           (let [cl (ctl-json "tab.close" (str p2) "--force")
                 st-after (ctl-json "status")]
             (gate! (true? (:ok cl)) (str "tab.close " p2 " --force succeeded"))
             (gate! (= [p1 p3] (mapv :id (:tabs st-after)))
                    "closing pane 2 leaves panes 1 and 3 intact"))
 
-          ;; T558: Verify honeypot SEGEL_SOCKET received zero connections throughout entire lifecycle
           (gate! (zero? @segel-hits)
                  (str "live session isolation (T558): 0 connections to fake SEGEL_SOCKET (got " @segel-hits ")"))))))
 
-  ;; A client that is off the CPU between connect and write still gets its answer. Swarm:
-  ;; 1 to 40 raw clients (the daemon tables 16, the backlog holds the rest) connect, a
-  ;; status is served meanwhile, then each writes its request in a random order. That
-  ;; status is what makes a daemon that gives up on a silent client fail every time: it
-  ;; is answered only after the daemon has turned away from the clients before it.
-  ;; Replay with KAJ_PROP_SEED=<seed>.
   (let [seed (or (some-> (System/getenv "KAJ_PROP_SEED") parse-long) (System/nanoTime))
         rnd (java.util.Random. seed)
         addr (UnixDomainSocketAddress/of kaj-sock)
@@ -272,7 +227,6 @@
                       chs (into early (repeatedly (- n (count early)) open))
                       order (let [l (java.util.ArrayList. ^java.util.Collection (range n))] (java.util.Collections/shuffle l rnd) (vec l))
                       _ (doseq [i order]
-                          ;; A daemon that hung up already breaks the pipe: its reply is then missing.
                           (try (.write ^SocketChannel (chs i) (ByteBuffer/wrap (.getBytes "status\n"))) (catch java.io.IOException _ nil)))
                       replies (mapv (fn [^SocketChannel ch]
                                       (let [r (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch)))]
@@ -284,7 +238,6 @@
     (gate! (empty? bad) (str "clients that connect first and write later are all answered"
                              (when (seq bad) (str " (not with " (vec bad) " at once; KAJ_PROP_SEED=" seed ")")))))
 
-  ;; 7. A command tab: blanks, quotes and a newline survive the ctl line.
   (let [before (mapv :id (:tabs (ctl-json "status")))
         r (ctl-json "tab.new" "--env" "KP_E2E=goto  T12 a\"3" "--" "/bin/sh" "-c"
                     "printf 'ENV=[%s] ARGC=%s ARG=[%s]\\n' \"$KP_E2E\" $# \"$1\"; read x" "sh" "two  words\nand a line" "")
@@ -301,7 +254,6 @@
     (gate! (= "no-exe" (:error (ctl-json "tab.new" "kaj-e2e-no-such-program"))) "a program that is not there is refused")
     (gate! (= before (mapv :id (:tabs (ctl-json "status")))) "and opens no tab"))
 
-  ;; 8. A standalone window beside the tabs.
   (let [edn-file (str rt "/kaj/windows.edn")
         strip #(select-keys (ctl-json "status") [:active :tabs])
         before (strip)
@@ -322,7 +274,6 @@
       (gate! (= #{:ok :pane_id} (set (keys r))) "without --wait the reply comes at once"))
     (gate! (= 143 (:exit (ctl-json "window.new" "--wait" "/bin/sh" "-c" "kill -TERM $$"))) "a signal's exit is 128 + its number"))
 
-  ;; 9. OSC 52, from programs that end right after they print it.
   (let [clips #(set (map (comp slurp str) (fs/glob clip-dir "copy.*")))
         osc (fn [sel payload] (ctl-json "window.new" "--wait" "--" "/bin/sh" "-c" "printf '\\033]52;%s;%s\\007' \"$1\" \"$2\"" "sh" sel payload))
         long-text (apply str (repeat 400 "clip åäö "))]
@@ -335,7 +286,6 @@
     (gate! (boolean (poll-until hang-ms #(contains? (clips) "second"))) "and one with an empty selection")
     (gate! (= #{long-text "second"} (clips)) "a query, the primary selection and bad base64 copy nothing"))
 
-  ;; 10. A server for callers that bring their own windows.
   (let [rt2 (str rt "/empty")
         env (assoc (base-env) "XDG_RUNTIME_DIR" rt2 "XDG_STATE_HOME" (str rt2 "/state") "HOME" (str rt2 "/home")
                    "KAJ_SOCKET" (str rt2 "/kaj/kaj.sock"))
@@ -349,9 +299,6 @@
       (gate! (= [] (:tabs (ctl2 "status"))) "and still has no tab")
       (finally (p/destroy proc) @proc)))
 
-  ;; A profile Kaj beside the main one keeps its own socket, pid and
-  ;; state, numbers its panes from 2^20 (segel keys surfaces and kaj-pane-<id>
-  ;; tags by pane id), and does not hand KAJ_PROFILE to its shells.
   (let [main-before (ctl-json "status")
         proc (p/process {:env (profile-env) :out :inherit :err :inherit} kaj-bin "server")
         _ (reset! profile-pid (.pid (:proc proc)))
@@ -376,7 +323,6 @@
   (catch Exception e
     (gate! false (str "unexpected exception: " (ex-message e))))
   (finally
-    ;; Shut down ONLY our spawned kaj server PID cleanly
     (when-let [pid @server-pid]
       (p/shell {:out :string :err :string :continue true} "kill" "-TERM" (str pid))
       (let [dead? (poll-until hang-ms #(not (pid-alive? pid)))]

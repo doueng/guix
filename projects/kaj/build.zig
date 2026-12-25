@@ -57,7 +57,6 @@ pub fn build(b: *std.Build) void {
     }
 }
 
-/// Imports every malm_modules output under its file name, as BUILD.bazel names it.
 fn addMalmImports(b: *std.Build, mod: *std.Build.Module, malm_rt: *std.Build.Module) void {
     for (malm_modules) |m| {
         mod.addImport(std.fs.path.stem(m[1]), b.createModule(.{

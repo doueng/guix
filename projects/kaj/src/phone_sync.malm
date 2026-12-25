@@ -1,12 +1,3 @@
-;; Pure verified phone delta-sync backpressure & viewport ownership model.
-;; Enforces:
-;;   1. At most 2 unacked frames in flight per phone client.
-;;   2. Intermediate dirty generations coalesce into one merged delta on ACK.
-;;   3. Laptop always owns PTY size when mapped; phone only resizes if
-;;      laptop is unmapped AND explicit fit-to-phone is enabled.
-;;   4. Each phone input is applied once: a sequence number at or below the last
-;;      applied one is a retransmit, and the confirmed number never goes back.
-
 (defconst ^u32 max-in-flight 2)
 
 (defstruct PhoneSync
@@ -26,7 +17,6 @@
               :dirty-pending false
               :last-input-seq 0}})
 
-;; Record that the pane advanced to a newer generation on the server.
 (defn ^bool on-server-publish [^(&mut PhoneSync) st ^u64 new-gen]
   (if (> new-gen (. st :server-gen))
     (do (set! (. st :server-gen) new-gen)
@@ -34,14 +24,11 @@
         true)
     false))
 
-;; True iff we are allowed to transmit a delta right now without violating the
-;; 2-frame in-flight window.
 (defn ^bool can-send [^(& PhoneSync) st]
   (and (. st :dirty-pending)
        (> (. st :server-gen) (. st :sent-gen))
        (< (. st :in-flight) max-in-flight)))
 
-;; Mark one coalesced delta frame (up to current server-gen) as transmitted.
 (defn ^u64 mark-sent [^(&mut PhoneSync) st]
   (if (can-send st)
     (do (set! (. st :sent-gen) (. st :server-gen))
@@ -50,7 +37,6 @@
         (. st :sent-gen))
     0))
 
-;; Process an ACK from the phone for `acked`, freeing the backpressure window.
 (defn ^bool on-ack [^(&mut PhoneSync) st ^u64 acked]
   (if (and (> acked (. st :ack-gen)) (<= acked (. st :sent-gen)))
     (do (set! (. st :ack-gen) acked)
@@ -60,8 +46,6 @@
         true)
     false))
 
-;; Claim input `seq` for the PTY. False means it was applied before, so its
-;; bytes must not be written again. Numbering starts at 1.
 (defn ^:total ^bool on-input-applied [^(&mut PhoneSync) st ^u32 seq]
   {:ensures {:monotonic (>= (. st :last-input-seq) (. (old st) :last-input-seq))
              :fresh-only (= % (> seq (. (old st) :last-input-seq)))
@@ -76,6 +60,5 @@
         true)
     false))
 
-;; Laptop-always-owns-PTY-size invariant.
 (defn ^bool phone-may-resize-pty [^bool laptop-mapped ^bool fit-to-phone]
   (and (not laptop-mapped) fit-to-phone))

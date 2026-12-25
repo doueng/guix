@@ -1,4 +1,3 @@
-//! Pure-Zig POSIX PTY & child process lifecycle (zero libc, Linux syscalls only).
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -39,7 +38,6 @@ fn isExecutable(path_z: [*:0]const u8) bool {
     return @as(isize, @bitCast(rc)) == 0;
 }
 
-/// Resolve `cmd` (bare name or path) against `$PATH` into `out_buf` (NUL-terminated).
 pub fn resolveExe(cmd: []const u8, out_buf: *[512]u8) ?[*:0]const u8 {
     if (cmd.len == 0 or cmd.len >= out_buf.len) return null;
     if (std.mem.indexOfScalar(u8, cmd, '/') != null) {
@@ -48,7 +46,6 @@ pub fn resolveExe(cmd: []const u8, out_buf: *[512]u8) ?[*:0]const u8 {
         if (isExecutable(@ptrCast(out_buf))) return @ptrCast(out_buf);
         return null;
     }
-    // Immutable Guix system profile PATH fallback: never sandbox-prefix under $VIRKE_SANDBOX.
     const path_env = sys.getenv("PATH") orelse "/run/current-system/profile/bin:/usr/bin:/bin";
     var it = std.mem.splitScalar(u8, path_env, ':');
     while (it.next()) |dir| {
@@ -70,7 +67,6 @@ fn setNonblockCloexec(fd: i32) void {
     _ = linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC);
 }
 
-/// The socketpair behind KAJ_NATIVE_FD: Kaj's end, then the child's.
 pub fn nativeSocketpair() ![2]i32 {
     var sv: [2]i32 = undefined;
     const rc = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &sv);
@@ -87,7 +83,6 @@ pub fn passSenderPid(native_fd: i32) void {
     _ = linux.setsockopt(native_fd, linux.SOL.SOCKET, linux.SO.PASSCRED, std.mem.asBytes(&on), @sizeOf(c_int));
 }
 
-/// The pid that sent the next message on `native_fd`, which stays queued; 0 when unknown.
 pub fn nextSenderPid(native_fd: i32) i32 {
     // Room for the credentials alone: descriptors in the message are left for the real read.
     const Control = extern struct { len: usize, level: i32, type: i32, pid: i32, uid: u32, gid: u32 };
@@ -109,7 +104,6 @@ pub fn nextSenderPid(native_fd: i32) i32 {
     return control.pid;
 }
 
-/// NUL-terminated copies of a child's argv and environment, made before the fork.
 const ZText = struct {
     buf: [16384]u8 = undefined,
     n: usize = 0,
@@ -124,17 +118,12 @@ const ZText = struct {
     }
 };
 
-/// Whether one of `pairs` sets the variable that `pair` does.
 fn setsKey(pairs: []const []const u8, pair: []const u8) bool {
     const key = ctl_args.envKey(pair);
     for (pairs) |p| if (std.mem.eql(u8, ctl_args.envKey(p), key)) return true;
     return false;
 }
 
-/// Spawn a child process attached to a fresh PTY.
-/// An empty `argv_in`, or a program not on $PATH, gives `skal`, falling back to `$SHELL`, then
-/// `/bin/sh`. `extra_env` pairs (`K=V`, the last of a key wins) replace what the child would
-/// inherit or Kaj would set.
 pub fn spawnPty(
     cols: u16,
     rows: u16,
@@ -168,13 +157,11 @@ pub fn spawnPty(
     const pts_s = std.fmt.bufPrint(&pts_buf, "/dev/pts/{d}", .{ptn}) catch return error.PathTooLong;
     pts_buf[pts_s.len] = 0;
 
-    // Create AF_UNIX SOCK_STREAM socketpair for native SGTG v2 handoff (KAJ_NATIVE_FD)
     const sv = try nativeSocketpair();
     const parent_native_fd: i32 = sv[0];
     var child_native_fd: i32 = sv[1];
     errdefer _ = linux.close(parent_native_fd);
     errdefer _ = linux.close(child_native_fd);
-    // Guarantee child_native_fd > 2 so child dup3(slave, 0..2) cannot clobber it
     if (child_native_fd <= 2) {
         const dup_rc = linux.fcntl(child_native_fd, linux.F.DUPFD, 3);
         if (@as(isize, @bitCast(dup_rc)) >= 0) {
@@ -183,7 +170,6 @@ pub fn spawnPty(
         }
     }
 
-    // Resolve command & build argv + envp BEFORE fork so child does zero allocations
     var exe_buf: [512]u8 = @splat(0);
     var text: ZText = .{};
     var argv_ptrs: [129]?[*:0]const u8 = @splat(null);
@@ -199,7 +185,6 @@ pub fn spawnPty(
         }
     }
     if (resolved_exe == null) {
-        // Default shell preference: $KAJ_SHELL -> skal -> $SHELL -> /bin/sh
         if (sys.getenv("KAJ_SHELL")) |ks| resolved_exe = resolveExe(ks, &exe_buf);
         if (resolved_exe == null) resolved_exe = resolveExe("skal", &exe_buf);
         if (resolved_exe == null) {
@@ -212,10 +197,8 @@ pub fn spawnPty(
     }
     argv_ptrs[argc] = null;
 
-    // Build environment array (inheriting current environ minus overridden keys)
     var env_ptrs: [512]?[*:0]const u8 = @splat(null);
     var env_n: usize = 0;
-    // Kaj sets six of its own.
     if (extra_env.len > env_ptrs.len / 4) return error.ArgvTooLong;
     const inherit_max = env_ptrs.len - extra_env.len - 8;
     const overrides = [_][]const u8{
@@ -281,7 +264,6 @@ pub fn spawnPty(
     if (pid_s < 0) return error.ForkFailed;
 
     if (pid_s == 0) {
-        // Child process: detach session, acquire controlling PTY, exec shell
         _ = linux.close(master);
         _ = linux.close(parent_native_fd);
         _ = linux.setsid();
@@ -296,7 +278,6 @@ pub fn spawnPty(
         _ = linux.dup3(slave, 2, 0);
         if (slave > 2) _ = linux.close(slave);
 
-        // Reset SIGINT/SIGTERM/SIGPIPE/SIGHUP to default
         var dfl = std.mem.zeroes(linux.Sigaction);
         dfl.handler = .{ .handler = linux.SIG.DFL };
         _ = linux.sigaction(linux.SIG.INT, &dfl, null);
@@ -319,7 +300,6 @@ pub fn spawnPty(
     };
 }
 
-/// Non-blocking write of input bytes to PTY master fd (retries EINTR, bounded partial writes).
 pub fn writeAll(master_fd: i32, bytes: []const u8) void {
     if (master_fd < 0 or bytes.len == 0) return;
     var off: usize = 0;
@@ -342,11 +322,8 @@ pub fn writeAll(master_fd: i32, bytes: []const u8) void {
     }
 }
 
-/// `reap`'s answer for a child something else reaped, so its status is lost.
 pub const exit_unknown: u8 = 255;
 
-/// Reaps `pid` if it has ended (non-blocking wait4): its exit code, or 128 + the signal
-/// that killed it.
 pub fn reap(pid: i32) ?u8 {
     if (pid <= 0) return null;
     var status: i32 = 0;
@@ -370,7 +347,6 @@ pub fn sendHup(pid: i32) void {
     _ = linux.kill(pid, linux.SIG.HUP);
 }
 
-/// Read `/proc/<pid>/<leaf>` into `buf`; returns the bytes read or null.
 fn readProcFile(pid: i32, leaf: []const u8, buf: []u8) ?[]const u8 {
     var path_buf: [64]u8 = @splat(0);
     const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/{s}", .{ pid, leaf }) catch return null;
@@ -386,11 +362,6 @@ fn readProcFile(pid: i32, leaf: []const u8, buf: []u8) ?[]const u8 {
     return buf[0..@intCast(n_s)];
 }
 
-/// Pick a tab name for a process from its raw `/proc/<pid>/cmdline` and `comm`.
-/// Prefers the basename of argv[0], the name the program presents (`exec -a skal bb …`
-/// gives argv[0] `skal` while comm stays `bb`); strips a login shell's leading `-`.
-/// Falls back to comm when argv[0] is empty or looks like a rewritten status line
-/// (whitespace or `:`, e.g. `sshd: user@pts/0`).
 pub fn processName(cmdline: []const u8, comm: []const u8) []const u8 {
     const comm_t = std.mem.trim(u8, comm, " \t\r\n");
     const argv0 = cmdline[0 .. std.mem.indexOfScalar(u8, cmdline, 0) orelse cmdline.len];
@@ -400,7 +371,6 @@ pub fn processName(cmdline: []const u8, comm: []const u8) []const u8 {
     return if (name.len == 0) comm_t else name;
 }
 
-/// The tty's foreground process group.
 pub fn foregroundGroup(master_fd: i32) ?i32 {
     if (master_fd < 0) return null;
     var pgrp: i32 = 0;
@@ -408,14 +378,12 @@ pub fn foregroundGroup(master_fd: i32) ?i32 {
     return pgrp;
 }
 
-/// Whether `pid` is alive in a group other than `pgrp`; false when it has ended or is unknown.
 pub fn runsOutsideGroup(pid: i32, pgrp: i32) bool {
     if (pid <= 0) return false;
     const rc: isize = @bitCast(linux.syscall1(.getpgid, @intCast(pid)));
     return rc > 0 and rc != pgrp;
 }
 
-/// A process's raw `/proc/<pid>/cmdline` and `comm`, "" for what cannot be read.
 pub const ProcIdentity = struct {
     cmdline: []const u8 = "",
     comm: []const u8 = "",
@@ -428,7 +396,6 @@ pub const ProcIdentity = struct {
     }
 };
 
-/// Whether the tty itself edits lines and echoes typed text (`ICANON` and `ECHO`).
 pub fn echoesLines(master_fd: i32) bool {
     if (master_fd < 0) return false;
     var t: linux.termios = undefined;
@@ -436,8 +403,6 @@ pub fn echoesLines(master_fd: i32) bool {
     return t.lflag.ICANON and t.lflag.ECHO;
 }
 
-/// Name the tty's foreground process group for tab auto-naming (returns null if unavailable).
-/// See `processName` for how argv[0] and `/proc/<pgrp>/comm` are combined.
 pub fn foregroundName(master_fd: i32, out_buf: *[64]u8) ?[]const u8 {
     const pgrp = foregroundGroup(master_fd) orelse return null;
     var id: ProcIdentity = .{};
@@ -449,7 +414,6 @@ pub fn foregroundName(master_fd: i32, out_buf: *[64]u8) ?[]const u8 {
     return out_buf[0..n];
 }
 
-/// Read current working directory of foreground pgrp (or child pid) from `/proc/<pid>/cwd`.
 pub fn readProcessCwd(master_fd: i32, child_pid: i32, out_buf: *[512]u8) ?[]const u8 {
     var target: i32 = child_pid;
     if (master_fd >= 0) {
@@ -468,9 +432,6 @@ pub fn readProcessCwd(master_fd: i32, child_pid: i32, out_buf: *[512]u8) ?[]cons
     return out_buf[0..@intCast(s)];
 }
 
-/// Upper bound on how long a paste may wait for `wl-paste`.
-/// The daemon is single-threaded: an unbounded wait here freezes every pane
-/// (input, ctl, rendering) whenever the clipboard owner never answers.
 pub const clipboard_timeout_ms: i64 = 1000;
 
 pub fn monoMs() i64 {
@@ -479,9 +440,6 @@ pub fn monoMs() i64 {
     return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
 }
 
-/// Fork+exec `argv` (NULL-terminated, argv[0] an absolute path) with `end` dup'ed onto
-/// `child_fd` (0 = its stdin, 1 = its stdout); its other std streams go to /dev/null.
-/// `end` stays open here. Returns the child pid.
 fn spawnOn(argv: [*:null]const ?[*:0]const u8, end: i32, child_fd: i32) ?i32 {
     var env_ptrs: [256]?[*:0]const u8 = @splat(null);
     var env_n: usize = 0;
@@ -521,13 +479,10 @@ fn spawnOn(argv: [*:null]const ?[*:0]const u8, end: i32, child_fd: i32) ?i32 {
     return @intCast(pid);
 }
 
-/// What the clipboard deadlines run on. The tests hand in a virtual clock, so whether a
-/// child answers in time is a fact of the case and not of the machine's load.
 pub const RealClock = struct {
     pub fn now(_: RealClock) i64 {
         return monoMs();
     }
-    /// poll(2) for at most `ms`.
     pub fn wait(_: RealClock, pfd: *[1]linux.pollfd, ms: i64) usize {
         return linux.poll(pfd, 1, @intCast(ms));
     }
@@ -537,8 +492,6 @@ pub const RealClock = struct {
     }
 };
 
-/// Reap `pid` without blocking past `deadline` (monotonic ms); SIGKILL it once
-/// the deadline passes. Returns true if it exited on its own with status 0.
 fn reapBounded(clock: anytype, pid: i32, deadline: i64) bool {
     var st: i32 = 0;
     while (true) {
@@ -558,13 +511,10 @@ fn reapBounded(clock: anytype, pid: i32, deadline: i64) bool {
 
 fn killAndReap(pid: i32) void {
     _ = linux.kill(pid, linux.SIG.KILL);
-    // SIGKILL cannot be ignored, so this returns promptly.
     var st: i32 = 0;
     while (linux.errno(linux.wait4(pid, &st, 0, null)) == .INTR) {}
 }
 
-/// Run `argv` and capture up to `out_buf.len` bytes of its stdout, giving up
-/// (and SIGKILLing the child) after `timeout_ms` overall. Never blocks longer.
 pub fn runCapture(clock: anytype, argv: [*:null]const ?[*:0]const u8, out_buf: []u8, timeout_ms: i64) usize {
     const deadline = clock.now() + timeout_ms;
     var fds: [2]i32 = .{ -1, -1 };
@@ -572,7 +522,6 @@ pub fn runCapture(clock: anytype, argv: [*:null]const ?[*:0]const u8, out_buf: [
     const out_fd = fds[0];
     defer _ = linux.close(out_fd);
     const spawned = spawnOn(argv, fds[1], 1);
-    // Our copy of the write end would keep EOF from ever coming.
     _ = linux.close(fds[1]);
     const pid = spawned orelse return 0;
     setNonblockCloexec(out_fd);
@@ -589,21 +538,16 @@ pub fn runCapture(clock: anytype, argv: [*:null]const ?[*:0]const u8, out_buf: [
         const rrc = linux.read(out_fd, out_buf[total..].ptr, out_buf.len - total);
         const rs: isize = @bitCast(rrc);
         if (rs < 0 and (linux.errno(rrc) == .INTR or linux.errno(rrc) == .AGAIN)) continue;
-        if (rs <= 0) break; // EOF or error
+        if (rs <= 0) break;
         total += @intCast(rs);
     }
     _ = reapBounded(clock, pid, deadline);
     return total;
 }
 
-/// The program that publishes copied text. It gets the whole text as a file and nobody
-/// waits for it: a deadline here lost the copy whenever the machine was slow to run
-/// wl-copy, and the wait froze every pane.
 pub const ClipboardWriter = struct {
     pid: i32 = 0,
 
-    /// Starts `argv` with `bytes` as its stdin. A copy still running is dropped: finishing
-    /// after this one, it would put the older text back.
     pub fn start(self: *ClipboardWriter, argv: [*:null]const ?[*:0]const u8, bytes: []const u8) bool {
         const fd_rc = linux.memfd_create("kaj-copy", linux.MFD.CLOEXEC);
         if (linux.errno(fd_rc) != .SUCCESS) return false;
@@ -616,20 +560,17 @@ pub const ClipboardWriter = struct {
             if (linux.errno(rc) != .SUCCESS or rc == 0) return false;
             off += rc;
         }
-        // The child shares this offset.
         _ = linux.lseek(fd, 0, linux.SEEK.SET);
         self.cancel();
         self.pid = spawnOn(argv, fd, 0) orelse return false;
         return true;
     }
 
-    /// Whether the last copy is still being published. Reaps it once it is not.
     pub fn running(self: *ClipboardWriter) bool {
         if (self.pid > 0 and pollExited(self.pid)) self.pid = 0;
         return self.pid > 0;
     }
 
-    /// Waits up to `timeout_ms` for the last copy, and lets it run on after that.
     pub fn settle(self: *ClipboardWriter, clock: anytype, timeout_ms: i64) void {
         const deadline = clock.now() + timeout_ms;
         while (self.running() and clock.now() < deadline) clock.sleep(5);
@@ -642,8 +583,6 @@ pub const ClipboardWriter = struct {
     }
 };
 
-/// Read the Wayland clipboard via `wl-paste --no-newline` (bounded to `out_buf`
-/// and `clipboard_timeout_ms`), after `copy` so a paste right behind it gets its text.
 pub fn readClipboard(copy: *ClipboardWriter, out_buf: []u8) usize {
     var exe_buf: [512]u8 = @splat(0);
     const exe = resolveExe("wl-paste", &exe_buf) orelse return 0;
@@ -652,7 +591,6 @@ pub fn readClipboard(copy: *ClipboardWriter, out_buf: []u8) usize {
     return runCapture(RealClock{}, &argv, out_buf, clipboard_timeout_ms);
 }
 
-/// Publish `bytes` on the Wayland clipboard with `wl-copy`.
 pub fn writeClipboard(copy: *ClipboardWriter, bytes: []const u8) bool {
     if (bytes.len == 0) return false;
     var exe_buf: [512]u8 = @splat(0);

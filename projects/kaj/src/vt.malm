@@ -1,11 +1,6 @@
-;; Verified DEC VT500 / UTF-8 / SGR / Cursor / Scroll-Region state machine for kaj.
-;; Compiles via `malm emit-module src/vt.malm -o src/vt_malm.zig` and proves
-;; bounds, cursor-in-grid, scroll-region, and CSI-parameter invariants via Z3.
-
 (defconst ^usize max-csi-params 24usize)
 (defconst ^i64 sync-hold-timeout-ms 1000i64)
 
-;; SGTG v2 TermCell attribute bits (matching virke/src/sgtg2.zig)
 (defconst ^u32 attr-bold 1u32)
 (defconst ^u32 attr-italic 2u32)
 (defconst ^u32 attr-underline 4u32)
@@ -15,10 +10,23 @@
 (defconst ^u32 attr-invisible 64u32)
 (defconst ^u32 attr-overline 128u32)
 
-;; Catppuccin Mocha defaults (matching desktop/configs/ghostty/themes/catppuccin-mocha).
-;; Distinct from all 16 ANSI palette entries so default fg/bg never collide with SGR 30..37/40..47.
 (defconst ^u32 default-fg 0xFFCDD6F4u32)
 (defconst ^u32 default-bg 0xFF1E1E2Eu32)
+
+(defconst ^u8 byte-bel 0x07u8)
+(defconst ^u8 byte-can 0x18u8)
+(defconst ^u8 byte-sub 0x1Au8)
+(defconst ^u8 byte-esc 0x1Bu8)
+(defconst ^u8 byte-colon 0x3Au8)
+(defconst ^u8 byte-semicolon 0x3Bu8)
+(defconst ^u8 byte-dcs-intro 0x50u8)
+(defconst ^u8 byte-csi-intro 0x5Bu8)
+(defconst ^u8 byte-st-slash 0x5Cu8)
+(defconst ^u8 byte-osc-intro 0x5Du8)
+(defconst ^u8 byte-pm-intro 0x5Eu8)
+(defconst ^u8 byte-apc-intro 0x5Fu8)
+(defconst ^u8 byte-sgr-final 0x6Du8)
+(defconst ^u8 byte-del 0x7Fu8)
 
 (defenum VtState u8
   [:ground
@@ -132,11 +140,9 @@
     (aget (. p :params) idx)
     default-val))
 
-;; Feed one raw PTY byte into the VT500 + UTF-8 parser state machine.
 (defn ^StepOut vt-feed-byte [^(&mut VtParser) p ^u8 b]
   (set! (. p :utf8-replay) false)
-  ;; Global CAN (0x18) and SUB (0x1A) abort any escape, CSI, OSC, or DCS sequence
-  (if (or (= b 0x18u8) (= b 0x1au8))
+  (if (or (= b byte-can) (= b byte-sub))
     (do (set! (. p :state) :ground)
         (set! (. p :utf8-rem) 0u8)
         (set! (. p :utf8-cp) 0u32)
@@ -144,7 +150,6 @@
     (match (. p :state)
         :ground
         (if (> (. p :utf8-rem) 0u8)
-          ;; Expect UTF-8 continuation byte within [utf8-lo, utf8-hi] (RFC 3629 / WHATWG)
           (if (and (>= b (. p :utf8-lo)) (<= b (. p :utf8-hi)))
             (let [^u32 cp (bit-or (* (bit-and (. p :utf8-cp) 0x3FFFFu32) 64u32) (as u32 (bit-and b 0x3Fu8)))
                   ^u8 rem-next (- (. p :utf8-rem) 1u8)]
@@ -159,23 +164,21 @@
                       (StepOut :print cp)))
                 (do (set! (. p :utf8-cp) (if (> cp 0x10FFFFu32) 0x10FFFFu32 cp))
                     (StepOut :none 0u32))))
-            ;; Invalid/interrupting byte: emit U+FFFD and ask caller to replay `b`
             (do (set! (. p :utf8-rem) 0u8)
                 (set! (. p :utf8-cp) 0u32)
                 (set! (. p :utf8-lo) 0x80u8)
                 (set! (. p :utf8-hi) 0xBFu8)
                 (set! (. p :utf8-replay) true)
                 (StepOut :print 0xFFFDu32)))
-          ;; Ground byte (not inside multibyte UTF-8)
-          (if (= b 0x1Bu8)
+          (if (= b byte-esc)
             (do (set! (. p :state) :esc)
                 (set! (. p :intermediate) 0u8)
                 (StepOut :none 0u32))
             (if (< b 0x20u8)
               (StepOut :execute (as u32 b))
-              (if (< b 0x7Fu8)
+              (if (< b byte-del)
                 (StepOut :print (as u32 b))
-                (if (= b 0x7Fu8)
+                (if (= b byte-del)
                   (StepOut :none 0u32)
                   (if (and (>= b 0xC2u8) (<= b 0xDFu8))
                     (do (set! (. p :utf8-cp) (as u32 (bit-and b 0x1Fu8)))
@@ -198,17 +201,17 @@
                         (StepOut :print 0xFFFDu32)))))))))
 
         :esc
-        (if (= b 0x5Bu8) ;; '[' -> CSI
+        (if (= b byte-csi-intro)
           (do (csi-clear p)
               (set! (. p :state) :csi-entry)
               (StepOut :none 0u32))
-          (if (= b 0x5Du8) ;; ']' -> OSC
+          (if (= b byte-osc-intro)
             (do (set! (. p :state) :osc-string)
                 (StepOut :osc-start 0u32))
-            (if (= b 0x5Fu8) ;; '_' -> APC (Kitty graphics)
+            (if (= b byte-apc-intro)
               (do (set! (. p :state) :apc-string)
                   (StepOut :apc-start 0u32))
-              (if (or (= b 0x50u8) (= b 0x5Eu8)) ;; DCS / PM
+              (if (or (= b byte-dcs-intro) (= b byte-pm-intro))
                 (do (set! (. p :state) :dcs-ignore)
                     (StepOut :none 0u32))
                 (if (and (>= b 0x20u8) (<= b 0x2Fu8))
@@ -218,7 +221,7 @@
                   (if (and (>= b 0x30u8) (<= b 0x7Eu8))
                     (do (set! (. p :state) :ground)
                         (StepOut :esc-dispatch (as u32 b)))
-                    (if (= b 0x1Bu8)
+                    (if (= b byte-esc)
                       (do (set! (. p :intermediate) 0u8)
                           (StepOut :none 0u32))
                       (if (< b 0x20u8)
@@ -233,7 +236,7 @@
           (if (and (>= b 0x30u8) (<= b 0x7Eu8))
             (do (set! (. p :state) :ground)
                 (StepOut :esc-dispatch (as u32 b)))
-            (if (= b 0x1Bu8)
+            (if (= b byte-esc)
               (do (set! (. p :state) :esc)
                   (set! (. p :intermediate) 0u8)
                   (StepOut :none 0u32))
@@ -248,11 +251,11 @@
               (set! (. p :has-cur-param) true)
               (set! (. p :state) :csi-param)
               (StepOut :none 0u32))
-          (if (or (= b 0x3Bu8) (= b 0x3Au8)) ;; ';' or ':'
-            (do (csi-push-param p (= b 0x3Au8))
+          (if (or (= b byte-semicolon) (= b byte-colon))
+            (do (csi-push-param p (= b byte-colon))
                 (set! (. p :state) :csi-param)
                 (StepOut :none 0u32))
-            (if (and (>= b 0x3Cu8) (<= b 0x3Fu8)) ;; '<' '=' '>' '?'
+            (if (and (>= b 0x3Cu8) (<= b 0x3Fu8))
               (do (set! (. p :private-prefix) b)
                   (set! (. p :state) :csi-param)
                   (StepOut :none 0u32))
@@ -263,7 +266,7 @@
                 (if (and (>= b 0x40u8) (<= b 0x7Eu8))
                   (do (set! (. p :state) :ground)
                       (StepOut :csi-dispatch (as u32 b)))
-                  (if (= b 0x1Bu8)
+                  (if (= b byte-esc)
                     (do (set! (. p :state) :esc)
                         (set! (. p :intermediate) 0u8)
                         (StepOut :none 0u32))
@@ -278,8 +281,8 @@
             (set! (. p :cur-param) (if (> next-v 65535u32) 65535u16 (as u16 next-v)))
             (set! (. p :has-cur-param) true)
             (StepOut :none 0u32))
-          (if (or (= b 0x3Bu8) (= b 0x3Au8)) ;; ';' or ':' subparam separator
-            (do (csi-push-param p (= b 0x3Au8))
+          (if (or (= b byte-semicolon) (= b byte-colon))
+            (do (csi-push-param p (= b byte-colon))
                 (StepOut :none 0u32))
             (if (and (>= b 0x20u8) (<= b 0x2Fu8))
               (do (if (. p :has-cur-param) (csi-push-param p false) false)
@@ -289,10 +292,10 @@
               (if (and (>= b 0x40u8) (<= b 0x7Eu8))
                 (do (if (. p :has-cur-param) (csi-push-param p false) false)
                     (set! (. p :state) :ground)
-                    (if (or (. p :param-overflow) (and (. p :has-colon) (not (= b 0x6Du8))))
+                    (if (or (. p :param-overflow) (and (. p :has-colon) (not (= b byte-sgr-final))))
                       (StepOut :none 0u32)
                       (StepOut :csi-dispatch (as u32 b))))
-                (if (= b 0x1Bu8)
+                (if (= b byte-esc)
                   (do (set! (. p :state) :esc)
                       (set! (. p :intermediate) 0u8)
                       (StepOut :none 0u32))
@@ -307,10 +310,10 @@
               (StepOut :none 0u32))
           (if (and (>= b 0x40u8) (<= b 0x7Eu8))
             (do (set! (. p :state) :ground)
-                (if (or (. p :param-overflow) (and (. p :has-colon) (not (= b 0x6Du8))))
+                (if (or (. p :param-overflow) (and (. p :has-colon) (not (= b byte-sgr-final))))
                   (StepOut :none 0u32)
                   (StepOut :csi-dispatch (as u32 b))))
-            (if (= b 0x1Bu8)
+            (if (= b byte-esc)
               (do (set! (. p :state) :esc)
                   (set! (. p :intermediate) 0u8)
                   (StepOut :none 0u32))
@@ -323,66 +326,65 @@
         (if (and (>= b 0x40u8) (<= b 0x7Eu8))
           (do (set! (. p :state) :ground)
               (StepOut :none 0u32))
-          (if (= b 0x1Bu8)
+          (if (= b byte-esc)
             (do (set! (. p :state) :esc)
                 (set! (. p :intermediate) 0u8)
                 (StepOut :none 0u32))
             (StepOut :none 0u32)))
 
         :osc-string
-        (if (= b 0x07u8) ;; BEL terminates OSC
+        (if (= b byte-bel)
           (do (set! (. p :state) :ground)
               (StepOut :osc-end 0x07u32))
-          (if (= b 0x1Bu8) ;; ESC ends OSC; ST '\' is consumed in :osc-esc
+          (if (= b byte-esc)
             (do (set! (. p :state) :osc-esc)
                 (StepOut :osc-end 0x1Bu32))
             (StepOut :osc-put (as u32 b))))
 
         :osc-esc
-        (if (= b 0x5Cu8) ;; '\' completes ST
+        (if (= b byte-st-slash)
           (do (set! (. p :state) :ground)
               (StepOut :none 0u32))
-          (if (= b 0x5Bu8) ;; '[' starts new CSI
+          (if (= b byte-csi-intro)
             (do (csi-clear p)
                 (set! (. p :state) :csi-entry)
                 (StepOut :none 0u32))
-            (if (= b 0x5Du8) ;; ']' starts new OSC
+            (if (= b byte-osc-intro)
               (do (set! (. p :state) :osc-string)
                   (StepOut :osc-start 0u32))
               (do (set! (. p :state) :ground)
                   (StepOut :none 0u32)))))
 
         :dcs-ignore
-        (if (= b 0x1Bu8)
+        (if (= b byte-esc)
           (do (set! (. p :state) :dcs-esc)
               (StepOut :none 0u32))
           (StepOut :none 0u32))
 
         :dcs-esc
-        (if (= b 0x5Cu8) ;; '\' completes ST for DCS/PM without firing :osc-end
+        (if (= b byte-st-slash)
           (do (set! (. p :state) :ground)
               (StepOut :none 0u32))
-          (if (= b 0x1Bu8)
+          (if (= b byte-esc)
             (StepOut :none 0u32)
             (do (set! (. p :state) :dcs-ignore)
                 (StepOut :none 0u32))))
 
         :apc-string
-        (if (= b 0x1Bu8) ;; ESC starts ST check
+        (if (= b byte-esc)
           (do (set! (. p :state) :apc-esc)
               (StepOut :none 0u32))
           (StepOut :apc-put (as u32 b)))
 
         :apc-esc
-        (if (= b 0x5Cu8) ;; '\' completes ST for APC
+        (if (= b byte-st-slash)
           (do (set! (. p :state) :ground)
               (StepOut :apc-end 0x5Cu32))
-          (if (= b 0x1Bu8)
+          (if (= b byte-esc)
             (StepOut :none 0u32)
             (do (set! (. p :state) :apc-string)
                 (StepOut :apc-put (as u32 b))))))))
 
-;; Verified cursor & scroll-region geometry with Z3-proven bounds.
 (defstruct TermCursor
   [^u16 cols
    ^u16 rows
@@ -516,8 +518,6 @@
   (set! (. cur :cy) (. cur :saved-cy))
   (set! (. cur :pending-wrap) false))
 
-;; Advance cursor after writing a glyph. Returns true iff the caller must
-;; scroll the scroll region up by 1 line before printing the next glyph.
 (defn ^void cursor-advance-after-print [^(&mut TermCursor) cur]
   (if (< (+ (. cur :cx) 1u16) (. cur :cols))
     (do (set! (. cur :cx) (+ (. cur :cx) 1u16))
@@ -526,7 +526,6 @@
       (set! (. cur :pending-wrap) true)
       (set! (. cur :pending-wrap) false))))
 
-;; Line feed: returns true iff the scroll region must scroll up by 1 row.
 (defn ^bool cursor-linefeed [^(&mut TermCursor) cur]
   (set! (. cur :pending-wrap) false)
   (if (= (. cur :cy) (. cur :scroll-bottom))
@@ -534,7 +533,6 @@
     (do (set! (. cur :cy) (if (< (+ (. cur :cy) 1u16) (. cur :rows)) (+ (. cur :cy) 1u16) (. cur :cy)))
         false)))
 
-;; Reverse index (ESC M): returns true iff the scroll region must scroll down by 1 row.
 (defn ^bool cursor-reverse-index [^(&mut TermCursor) cur]
   (set! (. cur :pending-wrap) false)
   (if (= (. cur :cy) (. cur :scroll-top))
@@ -542,12 +540,10 @@
     (do (set! (. cur :cy) (if (> (. cur :cy) 0u16) (- (. cur :cy) 1u16) 0u16))
         false)))
 
-;; Exact cell offset into a flat cols * rows grid; Z3-proven strictly < cols * rows.
 (defn ^usize cursor-cell-index [^(& TermCursor) cur]
   {:ensures [(< % (* (as usize (. cur :cols)) (as usize (. cur :rows))))]}
   (as usize (+ (* (as u32 (. cur :cy)) (as u32 (. cur :cols))) (as u32 (. cur :cx)))))
 
-;; DEC 2026 synchronized output gate with 1000 ms TigerStyle force-release.
 (defn ^bool sync-may-publish [^(&mut TermCursor) cur ^i64 now-ms]
   {:requires [(>= now-ms 0i64)]}
   (if (not (. cur :sync-hold))
@@ -559,8 +555,6 @@
             true)
         false))))
 
-;; Map xterm 256-color index [0..255] to 0xAARRGGBB (alpha=0xFF).
-;; Indices 0..15 use Catppuccin Mocha (matching desktop/configs/ghostty/themes/catppuccin-mocha).
 (defn ^u32 xterm-color256 [^u8 idx]
   (if (< idx 16u8)
     (if (= idx 0u8) 0xFF45475Au32

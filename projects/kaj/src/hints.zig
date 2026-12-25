@@ -1,7 +1,3 @@
-//! Tiny-finger hint extractor for kaj (URLs, paths, hex hashes, varv thread ids
-//! such as T463). Returns physical
-//! pixel rects from the frame segel shows (vt_pane.SurfaceText); desktop/bin/kaj-hints in
-//! ~/guix labels them in segel's hint overlay (Cmd+Y) and copies the pick.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const limits = @import("limits");
@@ -16,7 +12,6 @@ pub const HintMatch = struct {
     y_px: f32 = 0,
     w_px: f32 = 0,
     h_px: f32 = 0,
-    /// The whole token (or id), however long; points into extract's text_buf.
     text: []const u8 = "",
 };
 
@@ -30,11 +25,8 @@ fn isTokenChar(c: u32) bool {
 
 fn isHintWorthy(tok: []const u8) bool {
     if (tok.len < 4) return false;
-    // URL
     if (std.mem.startsWith(u8, tok, "http://") or std.mem.startsWith(u8, tok, "https://")) return true;
-    // Path containing '/'
     if (std.mem.indexOfScalar(u8, tok, '/') != null and tok.len >= 4) return true;
-    // Hex hash / change id (>= 7 hex/lowercase chars)
     if (tok.len >= 7 and tok.len <= 40) {
         var all_hex = true;
         var has_digit = false;
@@ -55,9 +47,6 @@ fn isWordChar(c: u32) bool {
     return (c >= '0' and c <= '9') or (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or c == '_';
 }
 
-/// The end of the varv thread id (`T` and digits, such as T463) starting at
-/// `cells[i]`, or null. The id must stand alone as a word: the cells before and
-/// after it are not letters, digits or `_`, so ABT463, T12x and T1_2 are not ids.
 pub fn threadIdEnd(cells: []const sgtg2.TermCell, i: usize) ?usize {
     if (cells[i].cp != 'T' or (i > 0 and isWordChar(cells[i - 1].cp))) return null;
     var e = i + 1;
@@ -80,9 +69,6 @@ fn cellMatch(s: *const SurfaceText, r: usize, start: usize, end: usize, text: []
     };
 }
 
-/// The `kaj ctl hints` reply: one object per match, x/y/w/h in physical pixels
-/// from the pane surface's top-left corner. Matches that do not fit in `buf`
-/// are dropped whole, so the reply stays valid JSON.
 pub fn writeReply(buf: []u8, pane_id: u32, matches: []const HintMatch) []const u8 {
     const tail = "]}\n";
     var w: checkpoint.BufWriter = .{ .buf = buf[0 .. buf.len - tail.len] };
@@ -105,9 +91,6 @@ fn writeMatch(w: *checkpoint.BufWriter, m: *const HintMatch, comma: bool) !void 
     try w.writeAll("\"}");
 }
 
-/// Extract hint matches + pixel rects from a pane's shown frame (zero heap alloc).
-/// Each token's ASCII is mirrored into `text_buf` at its cell index, and the
-/// matches' text points there, so a token is never cut short.
 pub fn extract(
     surface: *const SurfaceText,
     out: *[limits.hints_max]HintMatch,
@@ -130,7 +113,6 @@ pub fn extract(
                 n += 1;
                 continue;
             }
-            // Not a whole-token hint: pick out the thread ids inside it, as in [T463]: or T463.
             const tok_cells = row_cells[0..c];
             var i = start;
             while (i < c and n < limits.hints_max) : (i += 1) {

@@ -1,12 +1,3 @@
-//! Dual-mode Kaj Pane:
-//!   - `.pty_vt`: POSIX PTY + bounded 4 MiB drain + Z3-verified Malm VT500/UTF-8
-//!     state machine (`vt.malm` -> `vt_malm.zig`) + DEC 2026 sync hold (1000 ms)
-//!     + SGR 16/256/24-bit truecolor + scroll regions + alt screen + OSC 7501
-//!     agent status + OSC 7577 verified resume publishing directly into a
-//!     triple-buffered sealed SGTG v2 slab (zero C dependencies, zero libc).
-//!   - `.native_sgtg2`: zero-copy SGTG v2 slab/wake_efd/input_fd received via
-//!     SCM_RIGHTS from native `tern` or `skal` and forwarded straight to `segel`,
-//!     while mapped read-only in `kaj` for hints, search, and phone delta-sync.
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
@@ -22,7 +13,6 @@ const phone = @import("phone.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
 const scrollback = @import("scrollback.zig");
 
-/// Convert Malm VT ARGB (`0xAARRGGBB`) to SGTG v2 / segel RGBA (`0xAABBGGRR`, little-endian `[R,G,B,A]`).
 pub fn argbToRgba(argb: u32) u32 {
     const a = (argb >> 24) & 0xFF;
     const r = (argb >> 16) & 0xFF;
@@ -31,22 +21,16 @@ pub fn argbToRgba(argb: u32) u32 {
     return (a << 24) | (b << 16) | (g << 8) | r;
 }
 
-/// The longest a program's last frame outlives it on screen. A shell prints its prompt, and a
-/// popup's program ends, well within this; only a program that says nothing takes all of it.
 pub const hand_back_max_ms: i64 = 500;
 
-/// Catppuccin Mocha defaults matching `desktop/configs/ghostty/{config,tokens.conf}`.
-pub const mocha_bg_rgba: u32 = 0x8C2E1E1E; // #1e1e2e @ 55% alpha (frosted glass)
-pub const mocha_bg_opaque_rgba: u32 = 0xFF2E1E1E; // #1e1e2e @ 100% alpha (for inverse/dim blend)
-pub const mocha_fg_rgba: u32 = 0xFFF4D6CD; // #cdd6f4
-pub const mocha_cursor_rgba: u32 = 0xFFF7A6CB; // #cba6f7
-pub const mocha_sel_bg_rgba: u32 = 0xFF443231; // #313244 (selection-background)
+pub const mocha_bg_rgba: u32 = 0x8C2E1E1E;
+pub const mocha_bg_opaque_rgba: u32 = 0xFF2E1E1E;
+pub const mocha_fg_rgba: u32 = 0xFFF4D6CD;
+pub const mocha_cursor_rgba: u32 = 0xFFF7A6CB;
+pub const mocha_sel_bg_rgba: u32 = 0xFF443231;
 
-/// Internal cell flags stored in `Pane.cells[i].attrs` (non-overlapping with `vt.attr_*` bits 0..7
-/// and `sgtg2.ATTR_UNDERLINE_MASK` bits 8..10) and translated in `mapAttrsToSgtg2`.
 pub const cell_attr_wide: u32 = 1 << 16;
 pub const cell_attr_spacer: u32 = 1 << 17;
-/// 9-bit OSC 8 hyperlink ID in bits 20..28 of internal `Pane.cells[i].attrs` (0 = none, 1..256 = slot id - 1).
 pub const cell_link_shift: u5 = 20;
 pub const cell_link_mask: u32 = 0x1FF << cell_link_shift;
 
@@ -86,8 +70,6 @@ fn faintChannel(f: u32, b: u32) u32 {
     return @intFromFloat(std.math.clamp(v, 0.0, 255.0));
 }
 
-/// Blend SGR 2 (dim/faint) foreground 50% toward background in approximate linear light,
-/// matching Ghostty / `brygga-panes` faint rendering.
 pub fn blendFaintRgba(fg_rgba: u32, bg_rgba: u32) u32 {
     const r = faintChannel(fg_rgba & 0xFF, bg_rgba & 0xFF);
     const g = faintChannel((fg_rgba >> 8) & 0xFF, (bg_rgba >> 8) & 0xFF);
@@ -114,51 +96,48 @@ fn mapAttrsToSgtg2(vt_attrs: u32, custom_bg: bool) u32 {
     return out;
 }
 
-/// DEC Special Graphics (VT100 line-drawing) mapping for 0x5F..0x7E.
 fn mapDecSpecialGraphics(cp: u32) u32 {
     return switch (cp) {
-        0x5F => 0x00A0, // NBSP
-        0x60 => 0x25C6, // ◆
-        0x61 => 0x2592, // ▒
-        0x62 => 0x2409, // ␉
-        0x63 => 0x240C, // ␌
-        0x64 => 0x240D, // ␍
-        0x65 => 0x240A, // ␊
-        0x66 => 0x00B0, // °
-        0x67 => 0x00B1, // ±
-        0x68 => 0x2424, // ␤
-        0x69 => 0x240B, // ␋
-        0x6A => 0x2518, // ┘
-        0x6B => 0x2510, // ┐
-        0x6C => 0x250C, // ┌
-        0x6D => 0x2514, // └
-        0x6E => 0x253C, // ┼
-        0x6F => 0x23BA, // ⎺
-        0x70 => 0x23BB, // ⎻
-        0x71 => 0x2500, // ─
-        0x72 => 0x23BC, // ⎼
-        0x73 => 0x23BD, // ⎽
-        0x74 => 0x251C, // ├
-        0x75 => 0x2524, // ┤
-        0x76 => 0x2534, // ┴
-        0x77 => 0x252C, // ┬
-        0x78 => 0x2502, // │
-        0x79 => 0x2264, // ≤
-        0x7A => 0x2265, // ≥
-        0x7B => 0x03C0, // π
-        0x7C => 0x2260, // ≠
-        0x7D => 0x00A3, // £
-        0x7E => 0x00B7, // ·
+        0x5F => 0x00A0,
+        0x60 => 0x25C6,
+        0x61 => 0x2592,
+        0x62 => 0x2409,
+        0x63 => 0x240C,
+        0x64 => 0x240D,
+        0x65 => 0x240A,
+        0x66 => 0x00B0,
+        0x67 => 0x00B1,
+        0x68 => 0x2424,
+        0x69 => 0x240B,
+        0x6A => 0x2518,
+        0x6B => 0x2510,
+        0x6C => 0x250C,
+        0x6D => 0x2514,
+        0x6E => 0x253C,
+        0x6F => 0x23BA,
+        0x70 => 0x23BB,
+        0x71 => 0x2500,
+        0x72 => 0x23BC,
+        0x73 => 0x23BD,
+        0x74 => 0x251C,
+        0x75 => 0x2524,
+        0x76 => 0x2534,
+        0x77 => 0x252C,
+        0x78 => 0x2502,
+        0x79 => 0x2264,
+        0x7A => 0x2265,
+        0x7B => 0x03C0,
+        0x7C => 0x2260,
+        0x7D => 0x00A3,
+        0x7E => 0x00B7,
         else => cp,
     };
 }
 
-/// Unicode cell width: 0 (combining/zero-width), 2 (East Asian Wide / Emoji), or 1.
 pub fn charWidth(cp: u32) u2 {
     if (cp == 0) return 0;
     if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) return 0;
     if (cp < 0x0300) return 1;
-    // Combining diacritical marks, variation selectors, ZWJ/ZWNJ, BOM
     if ((cp >= 0x0300 and cp <= 0x036F) or
         (cp >= 0x1AB0 and cp <= 0x1AFF) or
         (cp >= 0x1DC0 and cp <= 0x1DFF) or
@@ -168,7 +147,6 @@ pub fn charWidth(cp: u32) u2 {
         (cp >= 0xFE20 and cp <= 0xFE2F) or
         cp == 0xFEFF or
         (cp >= 0xE0100 and cp <= 0xE01EF)) return 0;
-    // East Asian Wide / Fullwidth / CJK / Emoji
     if ((cp >= 0x1100 and cp <= 0x115F) or
         cp == 0x2329 or cp == 0x232A or
         (cp >= 0x2E80 and cp <= 0x303E) or
@@ -184,24 +162,16 @@ pub fn charWidth(cp: u32) u2 {
     return 1;
 }
 
-/// What an SGTG v2 frame shows, as text on one cell grid: its cells with its spans laid over
-/// them. Tern's Inbox draws its text as spans over blank cells, so neither alone is the screen.
-/// About 512 KB, so callers keep it in a frame of their own.
 pub const SurfaceText = struct {
     cols: usize,
     rows: usize,
-    /// The grid's top-left corner and cell size, in physical pixels of the surface.
     x0: f32,
     y0: f32,
     cell_w: f32,
     cell_h: f32,
     cells: [sgtg2.MAX_CELLS]sgtg2.TermCell,
 
-    /// The frame `slab` shows now; false when its producer has not published one. A frame of
-    /// spans alone has no grid, so it gets one covering `phys_w` x `phys_h` pixels.
     pub fn read(self: *SurfaceText, slab: *const sgtg2.Sgtg2Slab, phys_w: u32, phys_h: u32) bool {
-        // The producer only comes back to the shown slot two frames on, so a second torn copy
-        // in a row is already unlikely.
         for (0..8) |_| {
             const snap = sgtg2.beginRead(slab) orelse continue;
             self.copyFrame(&slab.hdr, snap.slot, &snap.meta, phys_w, phys_h);
@@ -230,7 +200,6 @@ pub const SurfaceText = struct {
         const drawn = if (has_grid) @min(n, meta.cell_count) else 0;
         @memcpy(self.cells[0..drawn], slot.cells[0..drawn]);
         @memset(self.cells[drawn..n], .{ .cp = ' ' });
-        // Any process may be the producer: a control character would break the line it is on.
         for (self.cells[0..drawn]) |*cell| {
             if (cell.cp < 0x20 or (cell.cp >= 0x7F and cell.cp < 0xA0) or !std.unicode.utf8ValidCodepoint(std.math.cast(u21, cell.cp) orelse 0xD800)) cell.cp = ' ';
         }
@@ -239,11 +208,10 @@ pub const SurfaceText = struct {
 
     fn addSpan(self: *SurfaceText, slot: *const sgtg2.FrameSlot, meta: *const sgtg2.FrameMeta, sp: sgtg2.TextSpan) void {
         const bytes = sgtg2.spanText(slot, meta, &sp) orelse return;
-        // As segel draws it (draw_list.zig): only layer 0 scrolls, and the clip never does.
         const scrolls = sp.layer == 0 and (sp.flags & sgtg2.SPAN_APPLY_SCROLL) != 0;
         const x = sp.x_px - (if (scrolls) meta.scroll_x_px else 0);
         const y = sp.y_px - (if (scrolls) meta.scroll_y_px else 0);
-        const r = @floor((y - self.y0) / self.cell_h); // y is the baseline, inside its row
+        const r = @floor((y - self.y0) / self.cell_h);
         const c0 = @round((x - self.x0) / self.cell_w);
         if (!(r >= 0 and r < @as(f32, @floatFromInt(self.rows)))) return;
         if (!(@abs(c0) <= sgtg2.MAX_CELLS)) return;
@@ -285,14 +253,12 @@ fn decodeShared(bytes: []const u8) struct { cp: u21, len: usize } {
     return .{ .cp = cp, .len = len };
 }
 
-/// How many of `cells` are left once the blanks at the end are cut.
 fn textEnd(cells: []const sgtg2.TermCell) usize {
     var n = cells.len;
     while (n > 0 and (cells[n - 1].cp == 0 or cells[n - 1].cp == ' ')) n -= 1;
     return n;
 }
 
-/// A row as UTF-8 without the blanks at its end; `spacer` marks a wide character's second cell.
 fn writeRowText(cells: []const sgtg2.TermCell, spacer: u32, out: []u8) usize {
     var pos: usize = 0;
     for (cells[0..textEnd(cells)]) |cell| {
@@ -320,7 +286,6 @@ fn parseHexByte(s: []const u8) ?u8 {
     return (hi << 4) | lo;
 }
 
-/// Parse X11/OSC color spec (`rgb:RR/GG/BB`, `rgb:RRRR/GGGG/BBBB`, or `#RRGGBB`) -> ARGB `0xFFRRGGBB`.
 pub fn parseOscColor(spec: []const u8) ?u32 {
     if (std.mem.startsWith(u8, spec, "rgb:")) {
         const rest = spec[4..];
@@ -374,7 +339,6 @@ pub const AgentStatus = enum(u8) {
     done = 3,
 };
 
-/// The most text one OSC 52 may copy.
 pub const OSC52_MAX_BYTES = 1024 * 1024;
 
 pub const PaneMode = enum(u8) {
@@ -382,7 +346,6 @@ pub const PaneMode = enum(u8) {
     native_sgtg2 = 1,
 };
 
-// asm-generic/fcntl.h; std.os.linux.F (Zig 0.17.1) has these two swapped.
 const F_SETOWN = 8;
 const F_GETOWN = 9;
 
@@ -394,57 +357,49 @@ pub const Pane = struct {
     pid: i32 = -1,
     pty_master_fd: i32 = -1,
     native_ctrl_fd: i32 = -1,
-    /// The process that bound the native slab, readable once it has ended. Killed, it sends no
-    /// detach, and the shell that ran it keeps the socket open: nothing else tells Kaj.
     binder_pidfd: i32 = -1,
 
-    // SGTG v2 shared memory & wake notification (active surface)
     slab_fd: i32 = -1,
     wake_fd: i32 = -1,
     input_fd: i32 = -1,
-    /// RW mapping of `input_fd` while `.native_sgtg2`; kaj pushes only input segel never sees.
     input_ring: ?*sgtg2.InputRing = null,
     slab_rw: ?*sgtg2.Sgtg2Slab = null,
     slab_ro: ?*const sgtg2.Sgtg2Slab = null,
     writer: sgtg2.SlabWriter = undefined,
 
-    // Preserved PTY-VT slab/wake fds so native detach cleanly restores .pty_vt
     vt_slab_fd: i32 = -1,
     vt_wake_fd: i32 = -1,
     vt_slab_rw: ?*sgtg2.Sgtg2Slab = null,
 
-    // Verified Malm VT500 parser + cursor/scroll-region state
     parser: vt.VtParser = .{},
     cur: vt.TermCursor = .{},
     saved_main_cur: vt.TermCursor = .{},
     saved_state: SavedCursorState = .{},
     saved_main_state: SavedCursorState = .{},
 
-    // Terminal modes, charsets, tabstops, and dynamic palette overrides
     g0_charset: Charset = .ascii,
     g1_charset: Charset = .ascii,
     gl_is_g1: bool = false,
     last_printed_cp: u32 = 0,
-    mode_app_cursor: bool = false, // DECCKM ?1
-    mode_mouse_mask: u8 = 0, // bit 0=?1000, bit 1=?1002, bit 2=?1003
-    mode_mouse_sgr: bool = false, // ?1006
-    mode_alt_scroll: bool = true, // ?1007 (alternate scroll mode, Ghostty default on)
-    mode_bracketed_paste: bool = false, // ?2004
-    mode_focus_report: bool = false, // ?1004 (CSI I / CSI O on focus change)
-    mode_grapheme: bool = false, // ?2027
-    mode_report_visibility: bool = false, // ?2033
-    mode_inband_resize: bool = false, // ?2048
+    mode_app_cursor: bool = false,
+    mode_mouse_mask: u8 = 0,
+    mode_mouse_sgr: bool = false,
+    mode_alt_scroll: bool = true,
+    mode_bracketed_paste: bool = false,
+    mode_focus_report: bool = false,
+    mode_grapheme: bool = false,
+    mode_report_visibility: bool = false,
+    mode_inband_resize: bool = false,
     kitty_kb_main: [KITTY_KB_STACK_CAP]u8 = @splat(0),
     kitty_kb_main_len: u8 = 0,
     kitty_kb_alt: [KITTY_KB_STACK_CAP]u8 = @splat(0),
     kitty_kb_alt_len: u8 = 0,
-    tabstops: [16]u64 = @splat(0), // up to 1024 cols
-    dyn_fg: ?u32 = null, // ARGB 0xFFRRGGBB override (OSC 10)
-    dyn_bg: ?u32 = null, // ARGB 0xFFRRGGBB override (OSC 11)
-    dyn_cursor: ?u32 = null, // ARGB 0xFFRRGGBB override (OSC 12)
-    palette_override: [256]u32 = @splat(0), // non-zero = ARGB 0xFFRRGGBB override (OSC 4)
+    tabstops: [16]u64 = @splat(0),
+    dyn_fg: ?u32 = null,
+    dyn_bg: ?u32 = null,
+    dyn_cursor: ?u32 = null,
+    palette_override: [256]u32 = @splat(0),
 
-    // Terminal grid state (for .pty_vt mode)
     cols: u16 = 120,
     rows: u16 = 40,
     fg_rgba: u32 = vt.default_fg,
@@ -457,11 +412,7 @@ pub const Pane = struct {
     last_pub_cursor_vis: bool = true,
     last_pub_cursor_style: u8 = sgtg2.CURSOR_UNDERLINE,
     last_pub_focused: bool = false,
-    /// When the program gave the terminal back (left the alternate screen, or its own slab) and
-    /// has printed nothing since. What shows then is an empty screen that the program's end or
-    /// the next prompt replaces at once, so the program's last frame stays up instead.
     handed_back_ms: ?i64 = null,
-    /// The frame that stays up is in the native child's slab: segel still has to be given ours.
     reattach_due: bool = false,
     cells: []sgtg2.TermCell = &.{},
     alt_cells: []sgtg2.TermCell = &.{},
@@ -471,27 +422,21 @@ pub const Pane = struct {
 
     osc_buf: [limits.osc7577_max_bytes]u8 = @splat(0),
     osc_len: usize = 0,
-    /// An OSC 52 too long for `osc_buf`, whole; every other OSC is cut to fit there.
     osc52: std.ArrayListUnmanaged(u8) = .empty,
     osc52_refused: bool = false,
-    /// Text a program put on the clipboard with OSC 52, for the daemon to publish and free.
     copied: ?[]u8 = null,
 
-    // OSC 8 hyperlinks (lazily allocated bounded 256-entry URI table)
     cur_link_id: u16 = 0,
     hyperlinks: ?[]HyperlinkEntry = null,
     hyperlink_next: u16 = 0,
 
-    // Kitty graphics APC state (lazily allocated on first `ESC _ G`)
     kitty_gfx_state: ?*kitty_gfx.KittyGfxState = null,
     apc_ignoring: bool = false,
     apc_seen_first: bool = false,
 
-    // Persistent phone delta-sync controller for ctl phone.frame/phone.ack
     phone_client: phone.PhoneClient = .{},
     phone_ack_used: bool = false,
 
-    // Metadata, OSC 7501 status, OSC 7577 verified resume, & skal value store
     title_buf: [128]u8 = @splat(0),
     title_len: usize = 0,
     explicit_title: bool = false,
@@ -500,19 +445,14 @@ pub const Pane = struct {
     agent_status: AgentStatus = .idle,
     osc7577_token: [43]u8 = @splat(0),
     resume_rec: osc7577.ResumeRecord = .{},
-    /// Set when a verified OSC 7577 record changes resume_rec; the daemon checkpoints and clears it.
     resume_dirty: bool = false,
-    /// What the tab runs, NUL-separated, so a pinned program can be started again.
     spawn_argv: [384]u8 = @splat(0),
     spawn_argv_len: usize = 0,
     spawned_ms: i64 = 0,
-    /// When a pinned program that exited starts again; 0 while none is waiting.
     respawn_at_ms: i64 = 0,
     respawn_guard: respawn.Guard = .{},
     last_value_edn: ?[]u8 = null,
     laptop_mapped: bool = true,
-    /// The keyboard is here. False until the compositor says so: a pair pane opens beside
-    /// its owner, and only one of the two has it.
     focused: bool = false,
     wl_surface_id: u32 = 0,
     pad_x: u16 = 20,
@@ -525,39 +465,25 @@ pub const Pane = struct {
     cell_h: u16 = 34,
     asc: u16 = 26,
 
-    // Tern pair metadata (T415): when pair_owner_id != 0, this pane is a bottom
-    // glass window stacked under pair_owner_id (not its own tab in TabStrip).
     pair_owner_id: u32 = 0,
     pair_rows: u16 = 0,
-    // On a tab's own pane: the id of its pair pane when that, not this one, had the
-    // keyboard last, so a raise of the tab focuses the pair (T639); else 0. Set by
-    // Daemon.noteFocus. Ids are never reused, so a pair opened later is not it.
     pair_last: u32 = 0,
-    /// `window.new`: a window of its own, in no tab. The strip and all built from it
-    /// (windows.edn, the checkpoint, segel's tab group) never name this pane.
     standalone: bool = false,
     app_id_buf: [ctl_args.class_max]u8 = @splat(0),
     app_id_len: usize = 0,
-    /// The `window.new --wait` client, answered with the exit code; -1 when nobody waits.
     exit_fd: i32 = -1,
-    /// A standalone pane whose window is gone but whose program still has to end: when to
-    /// kill it (epoch ms), or 0.
     closing_by_ms: i64 = 0,
-    /// The program's exit code, once reaped.
     exit_code: ?u8 = null,
-    /// Nothing holds the terminal's other end any more; polling it would only spin.
     pty_hung_up: bool = false,
 
-    // Edit-scrollback tab: the pane whose scrollback it shows; focus returns there on close.
     return_pane_id: u32 = 0,
 
     scrollback: ?scrollback.Scrollback = null,
     scroll_offset: usize = 0,
 
-    // Mouse text selection state (visible-viewport cell coordinates)
     sel_active: bool = false,
     sel_has_range: bool = false,
-    sel_mode: u8 = 1, // 1=char, 2=word, 3=line
+    sel_mode: u8 = 1,
     sel_anchor_col: u16 = 0,
     sel_anchor_row: u16 = 0,
     sel_end_col: u16 = 0,
@@ -711,7 +637,6 @@ pub const Pane = struct {
         };
     }
 
-    /// Populate immutable initial header defaults once before handoff and seed writer metrics.
     fn initSlabHeaderMetrics(self: *Pane) void {
         const m = self.currentMetrics();
         if (self.slab_rw) |sl| {
@@ -731,8 +656,6 @@ pub const Pane = struct {
         self.writer.setMetrics(m);
     }
 
-    /// Update per-frame metrics via SlabWriter (published inside the seqlock window
-    /// in FrameMeta, never mutating Sgtg2SlabHeader unsynchronized).
     fn syncSlabMetrics(self: *Pane) void {
         if (self.slab_rw == null) return;
         self.writer.setMetrics(self.currentMetrics());
@@ -763,8 +686,6 @@ pub const Pane = struct {
         self.native_ctrl_fd = res.native_ctrl_fd;
     }
 
-    /// Non-blocking drain of PTY master output into the Z3-verified Malm VT500 engine.
-    /// Returns true if bytes were read, false on WouldBlock; sets `eof` if PTY closed.
     pub fn drainPty(self: *Pane, now_ms: i64, eof: *bool) bool {
         eof.* = false;
         if (self.pty_master_fd < 0) return false;
@@ -795,8 +716,6 @@ pub const Pane = struct {
         return self.mode_mouse_mask != 0;
     }
 
-    /// Logical pixel height for a Tern pair pane requesting `rows` visible rows
-    /// (matched to `resizeFromPixels` so the bottom window gets at least `rows` rows).
     pub fn pairLogicalPx(self: *const Pane, rows: u16) u32 {
         const r: u32 = @max(@as(u32, rows), 2);
         const sc: u32 = @max(@as(u32, self.scale_120), 60);
@@ -814,9 +733,6 @@ pub const Pane = struct {
         if (self.pty_master_fd >= 0) pty.writeAll(self.pty_master_fd, bytes);
     }
 
-    /// Paste clipboard text atomically: normalizes CR/LF -> CR, strips embedded `\x1b[201~`
-    /// end-of-paste spoofing, and wraps in DEC ?2004 bracketed paste (`\x1b[200~`...`\x1b[201~`)
-    /// when active so shells/TUIs (`skal`, `tern`, `bash`, `pi`) insert the entire paste at once.
     pub fn pasteInput(self: *Pane, bytes: []const u8) void {
         if (bytes.len == 0) return;
         self.clearSelection();
@@ -839,7 +755,6 @@ pub const Pane = struct {
         const cap = buf.len - reserve_end;
         var i: usize = 0;
         while (i < bytes.len and pos < cap) {
-            // Strip any embedded bracketed-paste end marker `\x1b[201~`
             if (self.mode_bracketed_paste and i + bp_end.len <= bytes.len and std.mem.eql(u8, bytes[i .. i + bp_end.len], bp_end)) {
                 i += bp_end.len;
                 continue;
@@ -867,10 +782,6 @@ pub const Pane = struct {
         pty.writeAll(self.pty_master_fd, buf[0..pos]);
     }
 
-    /// Route vertical pointer scroll (`lines > 0` = up into history, `lines < 0` = down):
-    /// - Mouse-tracking apps (?1000/?1002/?1003): send SGR/X10 wheel events.
-    /// - Alt-screen apps with ?1007 (default on): send Up/Down arrow keys (`tern`, `less`, `jjui`).
-    /// - Primary screen: scroll the scrollback viewport.
     pub fn handleWheel(self: *Pane, lines: i32, x_256: i32, y_256: i32) void {
         if (lines == 0) return;
         const up = lines > 0;
@@ -918,7 +829,6 @@ pub const Pane = struct {
         self.scrollBy(lines);
     }
 
-    /// The frame segel shows for this pane, whoever drew it; false before the first one.
     pub fn readSurface(self: *const Pane, out: *SurfaceText) bool {
         const slab = self.slab_ro orelse return false;
         const w = if (self.phys_w > 0) self.phys_w else @as(u32, self.cols) * self.cell_w;
@@ -942,10 +852,6 @@ pub const Pane = struct {
         return pos;
     }
 
-    /// Extract visible screen (plus up to `extra_scrollback` trailing scrollback rows on primary screen)
-    /// as plain UTF-8 lines with trailing spaces and blank bottom rows trimmed (for `kaj ctl read`).
-    /// While a native child draws the pane that is its frame alone: our cells and scrollback hold
-    /// what was there before it.
     pub fn readPlainText(self: *const Pane, extra_scrollback: usize, out_buf: []u8) usize {
         if (self.mode == .native_sgtg2) return self.readSurfaceText(out_buf);
         const cols: usize = self.cur.cols;
@@ -990,7 +896,6 @@ pub const Pane = struct {
         return pos;
     }
 
-    /// Full scrollback history + visible primary screen as UTF-8 lines (caller frees).
     pub fn scrollbackText(self: *const Pane, gpa: std.mem.Allocator) ![]u8 {
         var out: std.ArrayListUnmanaged(u8) = .empty;
         errdefer out.deinit(gpa);
@@ -1043,8 +948,6 @@ pub const Pane = struct {
         return out.toOwnedSlice(gpa);
     }
 
-    /// Export full scrollback history + visible primary screen as UTF-8 into a read-only
-    /// sealed memfd (`F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`).
     pub fn exportScrollbackMemfd(self: *const Pane, gpa: std.mem.Allocator) !ScrollbackExport {
         const text = try self.scrollbackText(gpa);
         defer gpa.free(text);
@@ -1076,7 +979,6 @@ pub const Pane = struct {
     pub fn setFocused(self: *Pane, f: bool) void {
         const changed = self.focused != f;
         self.focused = f;
-        // jjui and other bubbletea apps refresh on focus-in (?1004).
         if (changed and self.mode_focus_report) self.reportFocus();
     }
 
@@ -1265,7 +1167,6 @@ pub const Pane = struct {
         self.sel_active = false;
     }
 
-    /// Extract the currently selected text into `out_buf` as UTF-8, trimming trailing spaces per line.
     pub fn extractSelection(self: *const Pane, out_buf: []u8) usize {
         const sr = self.normalizedSelection() orelse return 0;
         var pos: usize = 0;
@@ -1282,7 +1183,6 @@ pub const Pane = struct {
             const c_end: usize = @min(c_end_raw, self.cur.cols -| 1);
             if (c_start > c_end) continue;
 
-            // Trim trailing blanks on each selected line (matches clipboard-trim-trailing-spaces)
             var last_non_blank: ?usize = null;
             var c: usize = c_start;
             while (c <= c_end) : (c += 1) {
@@ -1317,7 +1217,6 @@ pub const Pane = struct {
         }
     }
 
-    /// Primary-screen rows down to the last one with content or the cursor.
     fn usedRows(self: *const Pane, cy: usize) usize {
         const cols: usize = self.cols;
         const rows: usize = self.rows;
@@ -1336,19 +1235,15 @@ pub const Pane = struct {
         return @min(last + 1, rows);
     }
 
-    /// Resize primary/alt grids to `(new_cols, new_rows)`.
-    /// On primary-screen width change, unwraps soft-wrapped lines across scrollback + screen
-    /// and re-wraps to `new_cols` while preserving cursor position.
     pub fn resizeGrid(self: *Pane, gpa: std.mem.Allocator, new_cols_in: u16, new_rows_in: u16) !void {
         const new_cols: u16 = std.math.clamp(new_cols_in, 1, 256);
-        // A slab holds MAX_CELLS and segel refuses a frame that claims more.
         const new_rows: u16 = std.math.clamp(new_rows_in, 1, @as(u16, @intCast(@min(sgtg2.MAX_ROWS, sgtg2.MAX_CELLS / new_cols))));
         if (new_cols == self.cols and new_rows == self.rows) {
             self.cur.sync_hold = false;
             return;
         }
 
-        self.handed_back_ms = null; // a frame of the old size cannot stay
+        self.handed_back_ms = null;
 
         const new_count = @as(usize, new_cols) * @as(usize, new_rows);
         const new_cells = try gpa.alloc(sgtg2.TermCell, new_count);
@@ -1362,7 +1257,6 @@ pub const Pane = struct {
         self.clearSlice(new_alt);
         @memset(new_wrapped, false);
 
-        // Alt screen: simple crop/copy (no reflow)
         const copy_rows = @min(@as(usize, self.rows), @as(usize, new_rows));
         const copy_cols = @min(@as(usize, self.cols), @as(usize, new_cols));
         for (0..copy_rows) |r| {
@@ -1373,24 +1267,15 @@ pub const Pane = struct {
             }
         }
 
-        // pushScrollbackRow moves a scrolled view along with new output; rows that only
-        // change place here must not, or the view runs off to the top of history.
         const view_offset = self.scroll_offset;
         self.scroll_offset = 0;
         var row_buf: scrollback.RowBuf = undefined;
 
         var main_cx: u16 = if (self.cur.alt_screen) self.saved_main_cur.cx else self.cur.cx;
         var main_cy: u16 = if (self.cur.alt_screen) self.saved_main_cur.cy else self.cur.cy;
-        // Set while the cursor waits past a full row: the next character wraps. Dropped,
-        // that character would overwrite the row's last one.
         var main_wrap = if (self.cur.alt_screen) self.saved_main_cur.pending_wrap else self.cur.pending_wrap;
 
         if (new_cols == self.cols) {
-            // Windows get a short configure on the way to their real height (kaj reload,
-            // a segel restart, a pair pane opening), so a shrink must give its rows back:
-            // they go to scrollback, and a grow pulls them out again using the same rule
-            // as width+height reflow (up to new_rows total on screen). Never push the
-            // cursor's own row into scrollback when non-blank rows exist below it.
             const cols: usize = self.cols;
             const cy_clamped: usize = @min(@as(usize, main_cy), @as(usize, self.rows) -| 1);
             const used = self.usedRows(cy_clamped);
@@ -1412,7 +1297,6 @@ pub const Pane = struct {
             @memcpy(new_wrapped[pull..][0..keep], self.row_wrapped[push..][0..keep]);
             main_cy = @intCast(cy_clamped - push + pull);
         } else {
-            // Width change -> reflow primary screen + scrollback
             const old_cols: usize = self.cols;
             const sb_n = self.sbCount();
 
@@ -1443,7 +1327,6 @@ pub const Pane = struct {
                 para_cells.clearRetainingCapacity();
                 var cur_linear: ?usize = null;
 
-                // Collect one logical paragraph (consecutive rows where wrapped == true)
                 var p_end = ri;
                 while (p_end < total_in_rows) {
                     const is_wrapped: bool = if (p_end < sb_n) blk: {
@@ -1477,8 +1360,6 @@ pub const Pane = struct {
                         }
                         take_len = trim;
                     } else if (take_len > 0 and isBlankCellForTrim(row_slice[take_len - 1])) {
-                        // Wide char forced wrap leaves 1 trailing blank cell at end of wrapped row;
-                        // drop it if next row starts with a wide char
                         if (r + 1 <= p_end) {
                             const next_first: ?sgtg2.TermCell = if (r + 1 < sb_n) blk: {
                                 var next_buf: scrollback.RowBuf = undefined;
@@ -1501,7 +1382,6 @@ pub const Pane = struct {
                     try para_cells.appendSlice(gpa, row_slice[0..take_len]);
                 }
 
-                // Re-wrap `para_cells` to `new_cols`
                 const nc: usize = new_cols;
                 if (para_cells.items.len == 0) {
                     if (cur_linear != null) {
@@ -1565,7 +1445,6 @@ pub const Pane = struct {
                 ri = p_end + 1;
             }
 
-            // Write reflowed rows back into scrollback + primary screen
             if (self.scrollback) |*sb| sb.clear();
             const total_out = out_rows.items.len;
             const raw_overflow: usize = total_out -| @as(usize, new_rows);
@@ -1623,10 +1502,8 @@ pub const Pane = struct {
         self.full_dirty = true;
     }
 
-    /// Resize grid and PTY from Wayland logical dimensions + fractional scale (scale_120).
     pub fn resizeFromPixels(self: *Pane, gpa: std.mem.Allocator, logical_w: u32, logical_h: u32, scale_120: u32) !void {
         const sc: u32 = std.math.clamp(scale_120, 60, 600);
-        // 9.375 pt * 4/3 = 12.5 logical px -> scale by sc/120 (25 px at 2x Retina)
         const font_px: u16 = @intCast(std.math.clamp((125 * sc + 600) / 1200, 10, 64));
         const cell_w: u16 = @intCast(@max((@as(u32, font_px) * 60 + 50) / 100, 6));
         const cell_h: u16 = @intCast(@max((@as(u32, font_px) * 136 + 50) / 100, 12));
@@ -1669,18 +1546,14 @@ pub const Pane = struct {
                 } else |_| {}
             }
         } else {
-            // Ghostty conformance: resize clears DEC 2026 sync hold even on unchanged cell dimensions
             self.cur.sync_hold = false;
         }
         if (changed) {
             self.full_dirty = true;
-            // After the winsize, so the child reads the new rows and columns with it.
             self.pushNativePlacement();
         }
     }
 
-    /// Refresh tab title from foreground process name (argv[0], else `/proc/<pgrp>/comm`) and cwd from `/proc/<pgrp>/cwd`.
-    /// Returns true if title changed.
     pub fn refreshProcessMeta(self: *Pane) bool {
         var cwd_tmp: [512]u8 = undefined;
         if (pty.readProcessCwd(self.pty_master_fd, self.pid, &cwd_tmp)) |c| {
@@ -1700,7 +1573,6 @@ pub const Pane = struct {
         return false;
     }
 
-    /// What the phone is told besides the grid.
     pub fn phoneState(self: *const Pane) phone.PaneState {
         const alt = self.cur.alt_screen;
         return .{
@@ -1711,9 +1583,6 @@ pub const Pane = struct {
         };
     }
 
-    /// The foreground program: what it reported over OSC 7577, else its process. skal's report
-    /// stands while the programs it starts run, so a reporter outside the foreground group
-    /// does not count.
     fn appKind(self: *const Pane) sgtg2.AppKind {
         const pgrp = pty.foregroundGroup(self.pty_master_fd);
         if (pgrp == null or !pty.runsOutsideGroup(self.resume_rec.pid, pgrp.?)) {
@@ -1725,14 +1594,11 @@ pub const Pane = struct {
         return phone.appKindOfProcess(id.cmdline, id.comm);
     }
 
-    /// The tab's program, as spawned; empty argv when it was the default shell.
     pub fn spawnArgv0(self: *const Pane) []const u8 {
         const s = self.spawn_argv[0..self.spawn_argv_len];
         return s[0 .. std.mem.indexOfScalar(u8, s, 0) orelse 0];
     }
 
-    /// Start the same argv again in the same cwd on this pane, keeping its screen and id.
-    /// `skal` instead when `fallback`.
     pub fn respawnInPlace(self: *Pane, now_ms: i64, fallback: bool) void {
         var argv_store: [8][]const u8 = undefined;
         var argc: usize = 0;
@@ -1781,8 +1647,6 @@ pub const Pane = struct {
         return if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
     }
 
-    /// Attach a native SGTG v2 child (tern/skal) using the exact fds it sent via SCM_RIGHTS (zero copy).
-    /// Keeps `vt_slab_fd`/`vt_wake_fd`/`vt_slab_rw` intact so detaching cleanly restores `.pty_vt`.
     pub fn bindNativeSgtg2(self: *Pane, slab_fd: i32, wake_fd: i32, input_fd: i32) !void {
         const ro = try sgtg2.mmapSlabReadOnly(slab_fd);
         const ring: ?*sgtg2.InputRing = if (input_fd >= 0) sgtg2.mmapInputRing(input_fd, true) catch |err| {
@@ -1813,9 +1677,6 @@ pub const Pane = struct {
         self.pushNativePlacement();
     }
 
-    /// Give a native child the padding and cells our own grid has here, and the pane's size. Its
-    /// winsize cannot say: the pixels there include the padding and what is left over of a cell,
-    /// and are not sent again when only that changes.
     pub fn pushNativePlacement(self: *Pane) void {
         const ring = self.input_ring orelse return;
         _ = ring.push(.{
@@ -1834,16 +1695,11 @@ pub const Pane = struct {
         self.input_ring = null;
     }
 
-    /// Convert a Wayland surface-local 24.8 logical coordinate into physical pixels
-    /// (matching the coordinate space native SGTG v2 children draw in).
     fn surface256ToPhysPx(self: *const Pane, coord_256: i32) f32 {
         const px = @as(f32, @floatFromInt(self.scale_120)) / (256.0 * 120.0);
         return @as(f32, @floatFromInt(coord_256)) * px;
     }
 
-    /// Mirror a wheel step (`lines > 0` = up into history) as `.pointer_scroll`; segel only
-    /// forwards keys, so kaj is the sole source of scroll events for native children.
-    /// Surface-local 24.8 in, physical pixels out (`x_px`, `y_px`, `dy_px`; Wayland sign: positive = down).
     pub fn pushNativeScroll(self: *Pane, lines: i32, x_256: i32, y_256: i32) void {
         const ring = self.input_ring orelse return;
         if (self.mode != .native_sgtg2 or lines == 0) return;
@@ -1856,10 +1712,6 @@ pub const Pane = struct {
         });
     }
 
-    /// Hand a step of a left-button selection to a native child: only it knows the text its
-    /// frames show, our cells hold none of it. Surface-local 24.8 in, physical pixels out (what
-    /// the child draws in); a press carries its click count in `keycode`. False: not native, the
-    /// selection is ours to make.
     pub fn pushNativePointer(self: *Pane, kind: enum { press, drag, release }, x_256: i32, y_256: i32, clicks: u8) bool {
         if (self.mode != .native_sgtg2) return false;
         const ring = self.input_ring orelse return true;
@@ -1874,15 +1726,12 @@ pub const Pane = struct {
         return true;
     }
 
-    /// Ask a native child to copy its selection, as the XF86Copy key. segel's own copies of keys
-    /// in the ring are no help here: a remapped Cmd+C is not among them. False as above.
     pub fn pushNativeCopy(self: *Pane) bool {
         if (self.mode != .native_sgtg2) return false;
         if (self.input_ring) |ring| _ = ring.push(.{ .kind = @intFromEnum(sgtg2.InputKind.key), .state = 1, .keysym = 0x1008FF57 });
         return true;
     }
 
-    /// Bind for the process PID, unless it has ended: nobody would draw, or detach.
     fn bindFrom(self: *Pane, pid: i32, slab_fd: i32, wake_fd: i32, input_fd: i32) !void {
         const pidfd = try openPidfd(pid);
         errdefer if (pidfd >= 0) {
@@ -1893,18 +1742,15 @@ pub const Pane = struct {
         self.watchBinder(pidfd, pid);
     }
 
-    /// Watch the process that bound the native slab. The socket's owner carries its pid
-    /// across a reload, so the reload state (and its ABI) needs no field for it.
     fn watchBinder(self: *Pane, pidfd: i32, pid: i32) void {
         self.closeBinder();
         self.binder_pidfd = pidfd;
         _ = linux.fcntl(self.native_ctrl_fd, F_SETOWN, @intCast(pid));
     }
 
-    /// Watch the binder again after a reload.
     pub fn resumeBinderWatch(self: *Pane) void {
         if (self.native_ctrl_fd < 0) return;
-        pty.passSenderPid(self.native_ctrl_fd); // a pair made by an older build
+        pty.passSenderPid(self.native_ctrl_fd);
         if (self.mode != .native_sgtg2) return;
         const owner: isize = @bitCast(linux.fcntl(self.native_ctrl_fd, F_GETOWN, 0));
         if (owner > 0) self.binder_pidfd = openPidfd(@intCast(owner)) catch -1;
@@ -1915,7 +1761,6 @@ pub const Pane = struct {
         self.binder_pidfd = -1;
     }
 
-    /// A descriptor that turns readable when PID ends; -1 when it cannot be watched.
     fn openPidfd(pid: i32) error{ProcessEnded}!i32 {
         if (pid <= 0) return -1;
         const rc = linux.pidfd_open(pid, 0);
@@ -1931,8 +1776,6 @@ pub const Pane = struct {
         return pidfd >= 0 and linux.poll(&pfd, 1, 0) == 1;
     }
 
-    /// Leave native mode: here the terminal is current again now, for `kaj ctl read` and the
-    /// phone, and segel gets it from `reattachIfDue`.
     fn leaveNative(self: *Pane, now_ms: i64) bool {
         if (!self.detachNativeSgtg2()) return false;
         self.handed_back_ms = now_ms;
@@ -1941,8 +1784,6 @@ pub const Pane = struct {
         return true;
     }
 
-    /// Show the terminal in segel again after a native child left, once it has something to
-    /// show. Until then segel keeps its own mapping of the child's last frame.
     pub fn reattachIfDue(self: *Pane, segel: *segel_ipc.SegelIpc, now_ms: i64) void {
         if (!self.reattach_due or self.closing_by_ms != 0 or self.handBackHolds(now_ms)) return;
         if (!vt.sync_may_publish(&self.cur, @max(now_ms, 0))) return;
@@ -1958,7 +1799,6 @@ pub const Pane = struct {
         return false;
     }
 
-    /// Revert from `.native_sgtg2` back to `.pty_vt`, restoring the intact VT slab.
     pub fn detachNativeSgtg2(self: *Pane) bool {
         if (self.mode != .native_sgtg2) return false;
         self.closeBinder();
@@ -1982,8 +1822,6 @@ pub const Pane = struct {
         return true;
     }
 
-    /// Persist a structured value EDN blob from a native child (`KajOp.native_value_put`)
-    /// into memory and atomically to `<state_dir>/values/<pane_id>.edn` (mode 0600).
     pub fn storeNativeValue(self: *Pane, gpa: std.mem.Allocator, data: []const u8, state_dir: []const u8) !void {
         const copy = try gpa.dupe(u8, data);
         if (self.last_value_edn) |old| gpa.free(old);
@@ -1999,10 +1837,6 @@ pub const Pane = struct {
         }
     }
 
-    /// Drain incoming SGTG v2 messages on `self.native_ctrl_fd` (`KAJ_NATIVE_FD` socketpair)
-    /// and forward `attach_surface`/`attach_image`/`drop_image` to `segel` (rewriting `surface_id = self.id`).
-    /// On EOF or disconnect, closes `native_ctrl_fd` and cleanly reverts `.native_sgtg2` -> `.pty_vt`;
-    /// reverts too once the process that bound the slab has ended.
     pub fn handleNativeControl(
         self: *Pane,
         gpa: std.mem.Allocator,
@@ -2018,7 +1852,6 @@ pub const Pane = struct {
             const sender = pty.nextSenderPid(self.native_ctrl_fd);
             const res = sgtg2.recvMsgWithFdsAlloc(self.native_ctrl_fd, gpa, limits.value_blob_max_bytes, &fds) catch |err| {
                 if (err == error.WouldBlock) break;
-                // Peer closed or protocol error -> detach native mode and restore VT slab
                 _ = linux.close(self.native_ctrl_fd);
                 self.native_ctrl_fd = -1;
                 if (self.leaveNative(now_ms)) handled = true;
@@ -2126,17 +1959,14 @@ pub const Pane = struct {
         self.scrollback = scrollback.Scrollback.init(gpa) catch null;
     }
 
-    /// Rows of history held.
     pub fn sbCount(self: *const Pane) usize {
         return if (self.scrollback) |*sb| sb.count else 0;
     }
 
-    /// How many rows at the top of the view come from history.
     fn viewOffset(self: *const Pane) usize {
         return if (self.cur.alt_screen) 0 else @min(self.scroll_offset, self.sbCount());
     }
 
-    /// The history row shown at view row `row` when `sb_off` rows of history are in view.
     fn viewedHistoryRow(self: *const Pane, sb_off: usize, row: usize, buf: *scrollback.RowBuf) []const sgtg2.TermCell {
         const sb = &self.scrollback.?;
         return sb.read(sb.count - sb_off + row, buf).cells;
@@ -2210,7 +2040,6 @@ pub const Pane = struct {
         }
     }
 
-    /// Return the OSC 8 hyperlink URI attached to cell `(row, col)` on the active screen, if any.
     pub fn cellHyperlink(self: *const Pane, row: usize, col: usize) ?[]const u8 {
         const tbl = self.hyperlinks orelse return null;
         const c_usize: usize = self.cur.cols;
@@ -2225,7 +2054,6 @@ pub const Pane = struct {
         return entry.slice();
     }
 
-    /// Flush queued Kitty graphics GPU image uploads/drops to `segel`.
     pub fn flushPendingImages(self: *Pane, segel: *segel_ipc.SegelIpc) void {
         if (self.kitty_gfx_state) |kg| {
             kg.flushToSegel(segel, self.id);
@@ -2241,7 +2069,6 @@ pub const Pane = struct {
         return kg;
     }
 
-    /// Feed raw PTY bytes through the Z3-verified Malm VT500/UTF-8 parser.
     pub fn feedVt(self: *Pane, bytes: []const u8, now_ms: i64) void {
         const capped = bytes[0..@min(bytes.len, limits.drain_max_bytes)];
         for (capped) |b| {
@@ -2333,7 +2160,7 @@ pub const Pane = struct {
         else
             cp_in;
         const w = charWidth(cp);
-        if (w == 0) return; // combining/zero-width does not advance cursor
+        if (w == 0) return;
         self.handed_back_ms = null;
         self.last_printed_cp = cp;
 
@@ -2433,8 +2260,8 @@ pub const Pane = struct {
                 self.cur.cx = self.nextTabstop(self.cur.cx);
                 self.cur.pending_wrap = false;
             },
-            0x0E => self.gl_is_g1 = true, // SO: Shift Out (invoke G1)
-            0x0F => self.gl_is_g1 = false, // SI: Shift In (invoke G0)
+            0x0E => self.gl_is_g1 = true,
+            0x0F => self.gl_is_g1 = false,
             else => {},
         }
     }
@@ -2451,7 +2278,6 @@ pub const Pane = struct {
         }
         if (inter == '#') {
             if (final == '8') {
-                // DECALN: Screen Alignment Pattern — fill screen with 'E'
                 self.cur.scroll_top = 0;
                 self.cur.scroll_bottom = self.cur.rows -| 1;
                 self.cur.origin_mode = false;
@@ -2481,14 +2307,13 @@ pub const Pane = struct {
                     self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, 1);
                 }
             },
-            'H' => self.setTabstop(self.cur.cx, true), // HTS
+            'H' => self.setTabstop(self.cur.cx, true),
             'M' => {
                 if (vt.cursor_reverse_index(&self.cur)) {
                     self.scrollRegionDown(self.cur.scroll_top, self.cur.scroll_bottom, 1);
                 }
             },
             'c' => {
-                // RIS full reset
                 self.cur = vt.cursor_init(self.cols, self.rows);
                 self.fg_rgba = vt.default_fg;
                 self.bg_rgba = vt.default_bg;
@@ -2536,7 +2361,6 @@ pub const Pane = struct {
         const start = @as(usize, top) * c;
         const end = (@as(usize, bottom) + 1) * c;
         if (end > grid.len) return;
-        // Record scrolled-off primary-screen lines into scrollback history
         if (!self.cur.alt_screen and top == 0 and self.scrollback != null) {
             for (0..n) |ri| {
                 const roff = ri * c;
@@ -2597,7 +2421,6 @@ pub const Pane = struct {
         const p = &self.parser;
         if (p.private_prefix == '?') {
             if (p.intermediate == '$' and final == 'p') {
-                // DECRQM: Report DEC Private Mode status (1=set, 2=reset, 0=unsupported)
                 const mode = vt.parser_param_raw(p, 0, 0);
                 const status: u8 = switch (mode) {
                     1 => if (self.mode_app_cursor) 1 else 2,
@@ -2625,7 +2448,6 @@ pub const Pane = struct {
                 return;
             }
             if (p.intermediate == 0 and final == 'u') {
-                // Kitty keyboard protocol query: CSI ? u -> CSI ? <flags> u
                 var rbuf: [24]u8 = undefined;
                 if (std.fmt.bufPrint(&rbuf, "\x1b[?{d}u", .{self.kittyKbFlags()})) |s| {
                     self.writeReply(s);
@@ -2635,7 +2457,6 @@ pub const Pane = struct {
             if (p.intermediate == 0 and final == 'n') {
                 const op = vt.parser_param_raw(p, 0, 0);
                 if (op == 6) {
-                    // DECXCPR: Extended Cursor Position Report (CSI ? row ; col ; page R)
                     const rep_y: u16 = if (self.cur.origin_mode and self.cur.cy >= self.cur.scroll_top)
                         (self.cur.cy - self.cur.scroll_top) + 1
                     else
@@ -2645,10 +2466,8 @@ pub const Pane = struct {
                         self.writeReply(s);
                     } else |_| {}
                 } else if (op == 996) {
-                    // Color scheme query (Catppuccin Mocha = dark = 1)
                     self.writeReply("\x1b[?997;1n");
                 } else if (op == 998) {
-                    // Visibility one-shot query (1=visible, 2=occluded)
                     self.writeReply(if (self.laptop_mapped) "\x1b[?999;1n" else "\x1b[?999;2n");
                 }
                 return;
@@ -2674,9 +2493,6 @@ pub const Pane = struct {
                         },
                         1004 => {
                             self.mode_focus_report = enable;
-                            // As Ghostty does: a program that asks after the focus arrived would
-                            // otherwise not know until the next change (a Tern pair drew its focus frame
-                            // on the wrong pane).
                             if (enable) self.reportFocus();
                         },
                         1006 => self.mode_mouse_sgr = enable,
@@ -2710,7 +2526,6 @@ pub const Pane = struct {
                                 self.saved_main_state = self.saved_state;
                                 self.saved_main_cur = self.cur;
                                 self.cur = vt.cursor_init(self.cols, self.rows);
-                                // A program wraps its first frame, this switch included, in 2026.
                                 self.cur.sync_hold = self.saved_main_cur.sync_hold;
                                 self.cur.sync_hold_since_ms = self.saved_main_cur.sync_hold_since_ms;
                                 self.cur.alt_screen = true;
@@ -2727,8 +2542,6 @@ pub const Pane = struct {
                                 if (self.mode == .pty_vt and self.handed_back_ms == null) self.handed_back_ms = now_ms;
                                 self.saved_state = self.saved_main_state;
                                 self.restoreCursorState();
-                                // saved_state keeps where the cursor was before any resize, and
-                                // a reload drops it; saved_main_cur follows both.
                                 self.cur.cx = self.saved_main_cur.cx;
                                 self.cur.cy = self.saved_main_cur.cy;
                                 self.cur.pending_wrap = self.saved_main_cur.pending_wrap;
@@ -2758,15 +2571,12 @@ pub const Pane = struct {
         }
         if (p.private_prefix == '>') {
             if (p.intermediate == 0 and final == 'q') {
-                // XTVERSION query
                 self.writeReply("\x1bP>|kaj 0.1.0\x1b\\");
             } else if (p.intermediate == 0 and final == 'c') {
-                // DA2: Secondary Device Attributes
                 if (vt.parser_param_raw(p, 0, 0) == 0) {
                     self.writeReply("\x1b[>1;10;0c");
                 }
             } else if (p.intermediate == 0 and final == 'u') {
-                // Kitty keyboard protocol push: CSI > flags u
                 const flags: u8 = @truncate(vt.parser_param_raw(p, 0, 0));
                 self.kittyKbPush(flags);
             }
@@ -2774,19 +2584,16 @@ pub const Pane = struct {
         }
         if (p.private_prefix == '<') {
             if (p.intermediate == 0 and final == 'u') {
-                // Kitty keyboard protocol pop: CSI < n u
                 self.kittyKbPop(vt.parser_param(p, 0, 1));
             }
             return;
         }
         if (p.private_prefix == '=') {
             if (p.intermediate == 0 and final == 'c') {
-                // DA3: Tertiary Device Attributes
                 if (vt.parser_param_raw(p, 0, 0) == 0) {
                     self.writeReply("\x1bP!|00000000\x1b\\");
                 }
             } else if (p.intermediate == 0 and final == 'u') {
-                // Kitty keyboard protocol set/or/andnot: CSI = flags ; mode u
                 const flags: u8 = @truncate(vt.parser_param_raw(p, 0, 0));
                 const mode: u16 = vt.parser_param(p, 1, 1);
                 self.kittyKbSet(flags, mode);
@@ -2796,12 +2603,10 @@ pub const Pane = struct {
         if (p.private_prefix != 0) return;
 
         if (p.intermediate == '!' and final == 'p') {
-            // DECSTR: Soft Terminal Reset
             self.softReset();
             return;
         }
         if (p.intermediate == ' ' and final == 'q') {
-            // DECSCUSR: cursor style (0 resets to user default underline)
             const ps = vt.parser_param_raw(p, 0, 0);
             self.cursor_style = switch (ps) {
                 1, 2 => sgtg2.CURSOR_BLOCK,
@@ -2816,13 +2621,11 @@ pub const Pane = struct {
         const c: usize = self.cur.cols;
         switch (final) {
             'c' => {
-                // DA1: Primary Device Attributes
                 if (vt.parser_param_raw(p, 0, 0) == 0) {
                     self.writeReply("\x1b[?62;22c");
                 }
             },
             'n' => {
-                // DSR: Device Status Report
                 const mode = vt.parser_param_raw(p, 0, 0);
                 if (mode == 5) {
                     self.writeReply("\x1b[0n");
@@ -2838,7 +2641,6 @@ pub const Pane = struct {
                 }
             },
             't' => {
-                // XTWINOPS size reports (CSI 14/16/18/19 t)
                 const op = vt.parser_param_raw(p, 0, 0);
                 const pw: u32 = if (self.phys_w > 0) self.phys_w else @as(u32, self.cols) * @as(u32, self.cell_w);
                 const ph: u32 = if (self.phys_h > 0) self.phys_h else @as(u32, self.rows) * @as(u32, self.cell_h);
@@ -2872,19 +2674,16 @@ pub const Pane = struct {
             'd' => vt.cursor_move_to(&self.cur, vt.parser_param(p, 0, 1), self.cur.cx + 1),
             'H', 'f' => vt.cursor_move_to(&self.cur, vt.parser_param(p, 0, 1), vt.parser_param(p, 1, 1)),
             'I' => {
-                // CHT: forward tab stops
                 const n = vt.parser_param(p, 0, 1);
                 for (0..n) |_| self.cur.cx = self.nextTabstop(self.cur.cx);
                 self.cur.pending_wrap = false;
             },
             'Z' => {
-                // CBT: backward tab stops
                 const n = vt.parser_param(p, 0, 1);
                 for (0..n) |_| self.cur.cx = self.prevTabstop(self.cur.cx);
                 self.cur.pending_wrap = false;
             },
             'g' => {
-                // TBC: Tab Clear
                 const mode = vt.parser_param_raw(p, 0, 0);
                 if (mode == 0) {
                     self.setTabstop(self.cur.cx, false);
@@ -2893,7 +2692,6 @@ pub const Pane = struct {
                 }
             },
             'b' => {
-                // REP: Repeat preceding graphic character
                 if (self.last_printed_cp != 0) {
                     const n = @min(@as(usize, vt.parser_param(p, 0, 1)), @as(usize, self.cur.cols) * @as(usize, self.cur.rows));
                     const rep_cp = self.last_printed_cp;
@@ -2987,7 +2785,6 @@ pub const Pane = struct {
                 self.markRowDirty(self.cur.cy);
             },
             '@' => {
-                // ICH: insert blank characters
                 self.cur.pending_wrap = false;
                 const n: usize = @min(@as(usize, vt.parser_param(p, 0, 1)), c - self.cur.cx);
                 const row_off = @as(usize, self.cur.cy) * c;
@@ -3000,7 +2797,6 @@ pub const Pane = struct {
                 self.markRowDirty(self.cur.cy);
             },
             'P' => {
-                // DCH: delete characters
                 self.cur.pending_wrap = false;
                 const n: usize = @min(@as(usize, vt.parser_param(p, 0, 1)), c - self.cur.cx);
                 const row_off = @as(usize, self.cur.cy) * c;
@@ -3029,23 +2825,20 @@ pub const Pane = struct {
         if (has_colon) {
             const group_len = colon_group_end - i.* + 1;
             const kind = p.params[i.* + 1];
-            i.* = colon_group_end; // always consume the entire colon-linked subparam group
+            i.* = colon_group_end;
             if (kind == 5 and group_len >= 3) {
                 return self.paletteColor(@truncate(p.params[colon_group_end - (group_len - 3)]));
             }
             if (kind == 2) {
                 const start = colon_group_end + 1 - group_len;
                 if (group_len == 6) {
-                    // ISO-8613-3 colon form with colorspace: 38:2:<cs>:R:G:B
                     return vt.pack_rgba(@truncate(p.params[start + 3]), @truncate(p.params[start + 4]), @truncate(p.params[start + 5]));
                 } else if (group_len == 5) {
-                    // Optional colorspace omitted: 38:2:R:G:B
                     return vt.pack_rgba(@truncate(p.params[start + 2]), @truncate(p.params[start + 3]), @truncate(p.params[start + 4]));
                 }
             }
             return null;
         }
-        // Semicolon-separated extended color
         if (i.* + 2 < p.param_count and p.params[i.* + 1] == 5) {
             const col = self.paletteColor(@truncate(p.params[i.* + 2]));
             i.* += 2;
@@ -3069,7 +2862,6 @@ pub const Pane = struct {
         }
         var i: usize = 0;
         while (i < p.param_count) : (i += 1) {
-            // Find end of any colon-linked subparameter group starting at i
             var group_end = i;
             while (group_end + 1 < p.param_count and vt.parser_param_is_colon(p, group_end)) {
                 group_end += 1;
@@ -3080,7 +2872,6 @@ pub const Pane = struct {
             if (has_colon) {
                 switch (code) {
                     4 => {
-                        // 4:0..5 underline style; >2 params (e.g. 4:2:3) is unknown & skipped
                         if (group_end == i + 1) {
                             const st = p.params[i + 1];
                             if (st <= 5) self.setUnderlineStyle(st);
@@ -3094,11 +2885,9 @@ pub const Pane = struct {
                         if (self.parseExtendedColor(p, &i, group_end)) |col| self.bg_rgba = col;
                     },
                     58 => {
-                        // Underline color: consume colon-linked subparams cleanly
                         _ = self.parseExtendedColor(p, &i, group_end);
                     },
                     else => {
-                        // Unsupported parameter with colon subparams (e.g. 0:4): skip entire group
                         i = group_end;
                     },
                 }
@@ -3115,15 +2904,15 @@ pub const Pane = struct {
                 2 => self.cur_attrs |= vt.attr_dim,
                 3 => self.cur_attrs |= vt.attr_italic,
                 4 => self.setUnderlineStyle(1),
-                5, 6 => {}, // blink
+                5, 6 => {},
                 7 => self.cur_attrs |= vt.attr_inverse,
                 8 => self.cur_attrs |= vt.attr_invisible,
                 9 => self.cur_attrs |= vt.attr_strikethrough,
-                21 => self.setUnderlineStyle(2), // double underline
+                21 => self.setUnderlineStyle(2),
                 22 => self.cur_attrs &= ~(vt.attr_bold | vt.attr_dim),
                 23 => self.cur_attrs &= ~vt.attr_italic,
                 24 => self.setUnderlineStyle(0),
-                25 => {}, // reset blink
+                25 => {},
                 27 => self.cur_attrs &= ~vt.attr_inverse,
                 28 => self.cur_attrs &= ~vt.attr_invisible,
                 29 => self.cur_attrs &= ~vt.attr_strikethrough,
@@ -3140,7 +2929,7 @@ pub const Pane = struct {
                 53 => self.cur_attrs |= vt.attr_overline,
                 55 => self.cur_attrs &= ~vt.attr_overline,
                 58 => _ = self.parseExtendedColor(p, &i, i),
-                59 => {}, // reset underline color
+                59 => {},
                 90...97 => self.fg_rgba = self.paletteColor(@intCast(code - 90 + 8)),
                 100...107 => self.bg_rgba = self.paletteColor(@intCast(code - 100 + 8)),
                 else => {},
@@ -3189,7 +2978,6 @@ pub const Pane = struct {
         if (self.osc52.items.len == 0) self.osc52.appendSlice(gpa, &self.osc_buf) catch {
             self.osc52_refused = true;
         };
-        // Cut short, the text could still decode, so too much of it is none at all.
         if (self.osc52.items.len >= OSC52_MAX_BYTES / 3 * 4 + 64) self.osc52_refused = true;
         if (!self.osc52_refused) self.osc52.append(gpa, b) catch {
             self.osc52_refused = true;
@@ -3197,8 +2985,6 @@ pub const Pane = struct {
         if (self.osc52_refused) self.osc52.clearAndFree(gpa);
     }
 
-    /// OSC 52 ; selection ; base64. Only writes: answering `?` would hand the clipboard to
-    /// whatever the terminal shows, such as a remote host or a file it cats.
     fn handleClipboardOsc(self: *Pane, s: []const u8) void {
         if (self.osc52_refused) return;
         const semi = std.mem.indexOfScalar(u8, s, ';') orelse return;
@@ -3226,7 +3012,6 @@ pub const Pane = struct {
         if (std.mem.startsWith(u8, s, "2;") or std.mem.startsWith(u8, s, "0;")) {
             self.setTitle(s[2..]);
         } else if (std.mem.startsWith(u8, s, "4;")) {
-            // OSC 4;idx;spec[;idx;spec...] (set or query palette entries)
             var it = std.mem.splitScalar(u8, s[2..], ';');
             while (it.next()) |idx_s| {
                 const spec = it.next() orelse break;
@@ -3254,7 +3039,6 @@ pub const Pane = struct {
                 self.palette_override[idx] = 0;
             }
         } else if (std.mem.startsWith(u8, s, "8;")) {
-            // OSC 8;params;uri (hyperlinks)
             const rest = s[2..];
             const semi = std.mem.indexOfScalar(u8, rest, ';') orelse return;
             const params = rest[0..semi];
@@ -3291,7 +3075,6 @@ pub const Pane = struct {
             @memcpy(tbl[slot_idx].uri[0..capped_uri.len], capped_uri);
             self.cur_link_id = @intCast(slot_idx + 1);
         } else if (std.mem.startsWith(u8, s, "7;file://")) {
-            // OSC 7 CWD reporting: file://host/path
             const rest = s["7;file://".len..];
             if (std.mem.indexOfScalar(u8, rest, '/')) |slash| {
                 const path = rest[slash..];
@@ -3341,8 +3124,6 @@ pub const Pane = struct {
         }
     }
 
-    /// Publish dirty PTY/VT rows into the pane's triple-buffered SGTG v2 slab
-    /// (honoring DEC 2026 sync hold up to 1000 ms timeout) and signal wake_fd.
     pub fn publishIfDue(self: *Pane, now_ms: i64) ?u64 {
         if (self.mode != .pty_vt or self.slab_rw == null) return null;
         if (!vt.sync_may_publish(&self.cur, @max(now_ms, 0))) return null;
@@ -3396,7 +3177,6 @@ pub const Pane = struct {
         slot.meta.fg_rgba = eff_fg_rgba;
         slot.meta.row_dirty = if (self.full_dirty) @splat(std.math.maxInt(u64)) else self.dirty_rows;
 
-        // Publish rows (supporting scrollback view when scroll_offset > 0) with ARGB->RGBA + dim + attr conversion
         const sb_off = self.viewOffset();
         var row_buf: scrollback.RowBuf = undefined;
         for (0..r_usize) |row| {

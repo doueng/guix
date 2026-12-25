@@ -1,8 +1,3 @@
-//! Zero-downtime `kaj server --exec-reload` state serialization and restoration via memfd.
-//!
-//! Preserves `listen_fd`, `lock_fd`, tab strip, pane metadata, PTY/native/slab/wake/input fds,
-//! primary + alt screens, soft-wrap flags, scrollback history, and structured values
-//! across `execve("/proc/self/exe", ...)`.
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
@@ -15,14 +10,9 @@ const scrollback = @import("scrollback.zig");
 const osc7577 = @import("osc7577.zig");
 const lifecycle = @import("lifecycle_core_malm");
 
-pub const MAGIC: u32 = 0x31524A4B; // "KJR1"
+pub const MAGIC: u32 = 0x31524A4B;
 pub const VERSION: u32 = 2;
 
-/// The old daemon writes this state and a different build reads it, so both must
-/// agree on every type the memfd carries as raw bytes, the limits that bound it,
-/// and the slab layout the new process maps from the old one's fds. `kaj reload`
-/// and the daemon compare it before exec; the header carries it so a build that
-/// slipped past the probe still refuses the state instead of misreading it.
 pub const ABI: u64 = blk: {
     @setEvalBranchQuota(1_000_000);
     var h = std.hash.Fnv1a_64.init();
@@ -47,7 +37,7 @@ fn layoutHash(comptime T: type, h: *std.hash.Fnv1a_64) void {
     switch (@typeInfo(T)) {
         .@"struct" => |s| for (s.field_names, s.field_types) |name, ty| {
             h.update(name);
-            hashU64(h, @offsetOf(T, name));
+            hashU64(h, if (s.layout == .@"packed") @bitOffsetOf(T, name) else @offsetOf(T, name));
             layoutHash(ty, h);
         },
         .array => |a| {
@@ -62,8 +52,6 @@ fn layoutHash(comptime T: type, h: *std.hash.Fnv1a_64) void {
     }
 }
 
-/// Offsets 0 and 4 (magic, version) must never move: a newer build reads an older
-/// daemon's header to decide whether it can take the state at all.
 pub const ReloadHeader = extern struct {
     magic: u32 = MAGIC,
     version: u32 = VERSION,
@@ -80,6 +68,31 @@ pub const ReloadHeader = extern struct {
     strip_guards: [limits.tabs_max]u8 = @splat(0),
 };
 
+comptime {
+    if (@offsetOf(ReloadHeader, "magic") != 0) @compileError("ReloadHeader.magic must stay at offset 0");
+    if (@offsetOf(ReloadHeader, "version") != 4) @compileError("ReloadHeader.version must stay at offset 4");
+}
+
+pub const CursorFlags = packed struct(u8) {
+    pending_wrap: bool = false,
+    auto_wrap: bool = false,
+    origin_mode: bool = false,
+    cursor_visible: bool = false,
+    alt_screen: bool = false,
+    _pad: u3 = 0,
+};
+
+pub const PaneModeFlags = packed struct(u16) {
+    app_cursor: bool = false,
+    mouse_sgr: bool = false,
+    alt_scroll: bool = false,
+    bracketed_paste: bool = false,
+    grapheme: bool = false,
+    report_visibility: bool = false,
+    inband_resize: bool = false,
+    _pad: u9 = 0,
+};
+
 pub const ReloadCursor = extern struct {
     cols: u16 = 80,
     rows: u16 = 24,
@@ -89,16 +102,10 @@ pub const ReloadCursor = extern struct {
     scroll_bottom: u16 = 23,
     saved_cx: u16 = 0,
     saved_cy: u16 = 0,
-    flags: u8 = 0, // bit0=pending_wrap, 1=auto_wrap, 2=origin_mode, 3=cursor_visible, 4=alt_screen
+    flags: CursorFlags = .{},
     _pad: [3]u8 = @splat(0),
 
     fn fromVt(c: vt.TermCursor) ReloadCursor {
-        var f: u8 = 0;
-        if (c.pending_wrap) f |= 1 << 0;
-        if (c.auto_wrap) f |= 1 << 1;
-        if (c.origin_mode) f |= 1 << 2;
-        if (c.cursor_visible) f |= 1 << 3;
-        if (c.alt_screen) f |= 1 << 4;
         return .{
             .cols = c.cols,
             .rows = c.rows,
@@ -108,7 +115,13 @@ pub const ReloadCursor = extern struct {
             .scroll_bottom = c.scroll_bottom,
             .saved_cx = c.saved_cx,
             .saved_cy = c.saved_cy,
-            .flags = f,
+            .flags = .{
+                .pending_wrap = c.pending_wrap,
+                .auto_wrap = c.auto_wrap,
+                .origin_mode = c.origin_mode,
+                .cursor_visible = c.cursor_visible,
+                .alt_screen = c.alt_screen,
+            },
         };
     }
 
@@ -122,11 +135,11 @@ pub const ReloadCursor = extern struct {
         c.scroll_bottom = sb;
         c.saved_cx = @min(self.saved_cx, c.cols -| 1);
         c.saved_cy = @min(self.saved_cy, c.rows -| 1);
-        c.pending_wrap = (self.flags & (1 << 0)) != 0;
-        c.auto_wrap = (self.flags & (1 << 1)) != 0;
-        c.origin_mode = (self.flags & (1 << 2)) != 0;
-        c.cursor_visible = (self.flags & (1 << 3)) != 0;
-        c.alt_screen = (self.flags & (1 << 4)) != 0;
+        c.pending_wrap = self.flags.pending_wrap;
+        c.auto_wrap = self.flags.auto_wrap;
+        c.origin_mode = self.flags.origin_mode;
+        c.cursor_visible = self.flags.cursor_visible;
+        c.alt_screen = self.flags.alt_screen;
         return c;
     }
 };
@@ -167,7 +180,7 @@ pub const ReloadPaneRecord = extern struct {
     bg_rgba: u32 = vt.default_bg,
     cur_attrs: u32 = 0,
 
-    mode_bits: u16 = 0, // bit0=app_cursor,1=mouse_sgr,2=alt_scroll,3=bracketed_paste,4=grapheme,5=report_vis,6=inband_resize
+    mode_bits: PaneModeFlags = .{},
     mode_mouse_mask: u8 = 0,
     kitty_kb_main_len: u8 = 0,
     kitty_kb_alt_len: u8 = 0,
@@ -242,7 +255,6 @@ fn readExactFd(fd: i32, out: []u8) !void {
     }
 }
 
-/// Set or clear `FD_CLOEXEC` on `listen_fd`, `lock_fd` and all open pane descriptors.
 pub fn setFdsCloexec(listen_fd: i32, lock_fd: i32, panes: []const vt_pane.Pane, enable: bool) void {
     setCloexec(listen_fd, enable);
     setCloexec(lock_fd, enable);
@@ -259,8 +271,6 @@ pub fn setFdsCloexec(listen_fd: i32, lock_fd: i32, panes: []const vt_pane.Pane, 
     }
 }
 
-/// Serialize daemon tab strip, pane metadata, open fd numbers, screen grids, wrapped flags,
-/// scrollback history, and structured values into an anonymous memfd positioned at offset 0.
 pub fn serializeToMemfd(
     listen_fd: i32,
     lock_fd: i32,
@@ -300,14 +310,15 @@ pub fn serializeToMemfd(
 
     for (panes) |*p| {
         if (!p.used) continue;
-        var mode_bits: u16 = 0;
-        if (p.mode_app_cursor) mode_bits |= 1 << 0;
-        if (p.mode_mouse_sgr) mode_bits |= 1 << 1;
-        if (p.mode_alt_scroll) mode_bits |= 1 << 2;
-        if (p.mode_bracketed_paste) mode_bits |= 1 << 3;
-        if (p.mode_grapheme) mode_bits |= 1 << 4;
-        if (p.mode_report_visibility) mode_bits |= 1 << 5;
-        if (p.mode_inband_resize) mode_bits |= 1 << 6;
+        const mode_bits: PaneModeFlags = .{
+            .app_cursor = p.mode_app_cursor,
+            .mouse_sgr = p.mode_mouse_sgr,
+            .alt_scroll = p.mode_alt_scroll,
+            .bracketed_paste = p.mode_bracketed_paste,
+            .grapheme = p.mode_grapheme,
+            .report_visibility = p.mode_report_visibility,
+            .inband_resize = p.mode_inband_resize,
+        };
 
         const sb_n = p.sbCount();
         const val_len: usize = if (p.last_value_edn) |v| v.len else 0;
@@ -391,7 +402,6 @@ pub fn serializeToMemfd(
     return fd;
 }
 
-/// Deserialize daemon state from `state_fd`, re-apply `FD_CLOEXEC`, and optionally mmap slabs.
 pub fn deserializeFromFd(
     state_fd: i32,
     gpa: std.mem.Allocator,
@@ -465,13 +475,13 @@ pub fn deserializeFromFd(
                 else => .idle,
             },
             .explicit_title = rec.explicit_title != 0,
-            .mode_app_cursor = (rec.mode_bits & (1 << 0)) != 0,
-            .mode_mouse_sgr = (rec.mode_bits & (1 << 1)) != 0,
-            .mode_alt_scroll = (rec.mode_bits & (1 << 2)) != 0,
-            .mode_bracketed_paste = (rec.mode_bits & (1 << 3)) != 0,
-            .mode_grapheme = (rec.mode_bits & (1 << 4)) != 0,
-            .mode_report_visibility = (rec.mode_bits & (1 << 5)) != 0,
-            .mode_inband_resize = (rec.mode_bits & (1 << 6)) != 0,
+            .mode_app_cursor = rec.mode_bits.app_cursor,
+            .mode_mouse_sgr = rec.mode_bits.mouse_sgr,
+            .mode_alt_scroll = rec.mode_bits.alt_scroll,
+            .mode_bracketed_paste = rec.mode_bits.bracketed_paste,
+            .mode_grapheme = rec.mode_bits.grapheme,
+            .mode_report_visibility = rec.mode_bits.report_visibility,
+            .mode_inband_resize = rec.mode_bits.inband_resize,
             .mode_focus_report = rec.mode_focus_report != 0,
             .mode_mouse_mask = rec.mode_mouse_mask,
             .kitty_kb_main_len = @min(rec.kitty_kb_main_len, vt_pane.KITTY_KB_STACK_CAP),
@@ -547,7 +557,6 @@ pub fn deserializeFromFd(
                 p.slab_ro = sgtg2.mmapSlabReadOnly(p.slab_fd) catch null;
                 p.slab_rw = null;
                 if (p.input_fd >= 0) p.input_ring = sgtg2.mmapInputRing(p.input_fd, true) catch null;
-                // The build before this one may not have told the child.
                 p.pushNativePlacement();
             } else {
                 p.slab_rw = p.vt_slab_rw;

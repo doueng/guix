@@ -1,12 +1,3 @@
-//! A pane's scrollback history: a ring of rows, each packed into its own allocation.
-//!
-//! A row is a u16 (columns, top bit = soft-wrapped) and then runs of cells:
-//!   varint  (count - 1) << 4 | fill << 3 | attrs << 2 | bg << 1 | fg
-//!   [fg u32] [bg u32] [attrs varint]   the fields that differ from the run before
-//!   varint  code point: one for a fill run, else one per cell
-//! Any cell value survives unchanged. A terminal row is mostly one-byte characters in a few
-//! styles and a blank tail, so it takes about a byte per printed character instead of 16
-//! bytes per column.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const vt = @import("vt_malm");
@@ -16,7 +7,6 @@ const Cell = sgtg2.TermCell;
 pub const LINES: usize = 4096;
 pub const MAX_COLS: usize = 256;
 
-/// What a view shows right of a row's last stored cell.
 pub const blank: Cell = .{ .cp = ' ', .fg_rgba = vt.default_fg, .bg_rgba = vt.default_bg, .attrs = 0 };
 
 pub const RowBuf = [MAX_COLS]Cell;
@@ -27,14 +17,11 @@ const flag_fg: u32 = 1;
 const flag_bg: u32 = 2;
 const flag_attrs: u32 = 4;
 const flag_fill: u32 = 8;
-/// Below this, repeating the character costs no more than starting another run.
 const fill_min = 4;
-/// Every cell its own run: header, fg, bg, attrs, code point.
 const packed_max = 2 + MAX_COLS * (1 + 4 + 4 + 5 + 5);
 
 pub const Scrollback = struct {
     gpa: std.mem.Allocator,
-    /// Only the `count` slots before `head` (wrapping) hold a row.
     slots: [][]u8,
     head: usize = 0,
     count: usize = 0,
@@ -54,14 +41,11 @@ pub const Scrollback = struct {
         self.count = 0;
     }
 
-    /// Row `i` counts from the oldest.
     fn slot(self: *const Scrollback, i: usize) *[]u8 {
         std.debug.assert(i < self.count);
         return &self.slots[(self.head + LINES - self.count + i) % LINES];
     }
 
-    /// Appends a row, dropping the oldest from a full ring. False when memory ran out: that
-    /// row is then missing from history, which beats taking the shell down with it.
     pub fn push(self: *Scrollback, cells: []const Cell, wrapped: bool) bool {
         var buf: [packed_max]u8 = undefined;
         const row = self.gpa.dupe(u8, pack(&buf, cells[0..@min(cells.len, MAX_COLS)], wrapped)) catch return false;
@@ -71,7 +55,6 @@ pub const Scrollback = struct {
         return true;
     }
 
-    /// Takes the newest row back out.
     pub fn pop(self: *Scrollback, buf: *RowBuf) ?Row {
         if (self.count == 0) return null;
         const bytes = self.slot(self.count - 1).*;
@@ -94,7 +77,6 @@ fn sameStyle(a: Cell, b: Cell) bool {
     return a.fg_rgba == b.fg_rgba and a.bg_rgba == b.bg_rgba and a.attrs == b.attrs;
 }
 
-/// How many cells from `at` on equal the one there.
 fn repeats(cells: []const Cell, at: usize, limit: usize) usize {
     var n: usize = 1;
     while (n < limit and at + n < cells.len and cells[at + n].cp == cells[at].cp and sameStyle(cells[at + n], cells[at])) n += 1;

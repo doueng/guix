@@ -1,15 +1,8 @@
-//! Phone binary delta-sync encoder and backpressure controller for kaj.
-//!
-//! Uses Malm-verified `phone_sync_malm.zig` for the <= 2 in-flight frame window
-//! and coalescing law, and `virke.sgtg2`'s compact binary cell-grid delta wire
-//! format (Section 5.2).
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const ps = @import("phone_sync_malm");
 const pty = @import("pty.zig");
 
-/// What a pane runs and how its terminal is set: the part of a frame's header that can
-/// change while the grid does not.
 pub const PaneState = struct {
     app_kind: sgtg2.AppKind = .unknown,
     alt_screen: bool = false,
@@ -50,14 +43,10 @@ const app_names = std.StaticStringMap(sgtg2.AppKind).initComptime(.{
     .{ "ninja", .build },
 });
 
-/// The kind of the program called `name`, a bare name or a path.
 pub fn appKindOf(name: []const u8) sgtg2.AppKind {
     return app_names.get(std.fs.path.basename(name)) orelse .unknown;
 }
 
-/// The kind of a process from its raw `/proc/<pid>/cmdline` and `comm`. argv[0] is the name
-/// a program gives itself (skal runs as `exec -a skal bb`), but for a `#!/bin/sh` script it
-/// is the shell and only comm names the script.
 pub fn appKindOfProcess(cmdline: []const u8, comm: []const u8) sgtg2.AppKind {
     const by_argv = appKindOf(pty.processName(pastLoader(cmdline), comm));
     if (by_argv != .unknown and by_argv != .shell) return by_argv;
@@ -80,8 +69,6 @@ pub const PhoneClient = struct {
     pending_dirty: [8]u64 = @splat(0),
     need_keyframe: bool = true,
     fit_to_phone: bool = false,
-    /// A retransmit came, so its sender missed the confirmation: a frame is owed even when
-    /// nothing changed on the pane (a password prompt shows none of what is typed).
     owes_confirm: bool = false,
 
     pub fn onPaneUpdated(self: *PhoneClient, new_gen: u64, row_dirty: [8]u64, full_damage: bool) void {
@@ -94,9 +81,6 @@ pub const PhoneClient = struct {
         }
     }
 
-    /// Type sequenced input into `pane` unless it was typed before; the next frame confirms
-    /// it. Input for a pane this client does not show is dropped unconfirmed: no frame it
-    /// gets could show the result.
     pub fn applyInput(self: *PhoneClient, pane: anytype, in: sgtg2.PhoneInputSeq) void {
         if (in.pane_id != self.pane_id) return;
         if (!ps.on_input_applied(&self.sync, in.seq)) {
@@ -114,8 +98,6 @@ pub const PhoneClient = struct {
         return ps.phone_may_resize_pty(laptop_mapped, self.fit_to_phone);
     }
 
-    /// Encode the next coalesced binary delta frame from `slab` into `out` if the
-    /// 2-frame in-flight window permits it. Returns slice written, or null if held.
     pub fn buildNextFrame(self: *PhoneClient, slab: *const sgtg2.Sgtg2Slab, state: PaneState, out: []u8) ?[]const u8 {
         if (!ps.can_send(&self.sync)) return null;
         const snap = sgtg2.beginRead(slab) orelse return null;
@@ -129,7 +111,6 @@ pub const PhoneClient = struct {
         if (self.need_keyframe) flags |= sgtg2.PHONE_FLAG_KEYFRAME;
         if ((meta.flags & sgtg2.FLAG_CURSOR_VIS) != 0) flags |= sgtg2.PHONE_FLAG_CURSOR_VIS;
 
-        // Reserve 22-byte header (u16 changed_rows supports up to MAX_ROWS = 512)
         if (out.len < sgtg2.PHONE_HEADER_LEN) return null;
         var pos: usize = sgtg2.PHONE_HEADER_LEN;
         var changed_rows: u16 = 0;

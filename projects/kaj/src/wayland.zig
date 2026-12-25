@@ -1,11 +1,3 @@
-//! Pure-Zig Wayland wire client + US evdev VT key translator + timerfd key repeat
-//! (zero libwayland-client, zero libxkbcommon, zero libc).
-//!
-//! Creates `dev.engstrand.KajPane` xdg_toplevel windows with 1x1 dummy wl_shm
-//! buffers (actual terminal/prose/GPU-image rendering is drawn directly by `segel`
-//! from each pane's sealed SGTG v2 slab), binds `xdg_toplevel_tag_manager_v1`
-//! ("kaj-pane-<id>") and `wp_fractional_scale_manager_v1`, and routes keyboard &
-//! pointer events into Kaj's active pane.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -16,7 +8,6 @@ const lifecycle = @import("lifecycle_core_malm");
 
 const WL_DISPLAY_ID: u32 = 1;
 
-// Linux evdev modifier & special keycodes (from <linux/input-event-codes.h>)
 pub const KEY_ESC: u32 = 1;
 pub const KEY_1: u32 = 2;
 pub const KEY_2: u32 = 3;
@@ -126,7 +117,6 @@ pub const UiEvent = union(enum) {
     scroll: struct { pane_id: u32, lines: i32, x_256: i32 = 0, y_256: i32 = 0 },
     mouse_sel: struct { pane_id: u32, kind: MouseSelKind, x_256: i32, y_256: i32, clicks: u8 },
     action: struct { pane_id: u32, kind: ActionKind },
-    /// Segel has applied every tag sent so far: a reconcile now finds them by tag.
     tags_synced,
 };
 
@@ -139,11 +129,8 @@ pub const ActionKind = enum {
     tab_next,
 };
 
-/// Which windows a pane's window belongs with, and so what the compositor calls it.
 pub const WindowKind = union(enum) {
-    /// Kaj's tab group.
     grouped,
-    /// On its own, with this app_id (empty: the group's).
     standalone: []const u8,
 };
 
@@ -159,7 +146,7 @@ pub const PaneWin = struct {
     height: u32 = 640,
     pending_w: u32 = 0,
     pending_h: u32 = 0,
-    scale_120: u32 = 240, // default Retina 2x until compositor sends preferred_scale
+    scale_120: u32 = 240,
     mapped: bool = false,
     kitty_kb_flags: u8 = 0,
     mode_app_cursor: bool = false,
@@ -250,9 +237,7 @@ fn makeTilde(code: u8, mods: ModState, kitty_kb_flags: u8) KeyTranslation {
     return makeBytes(s);
 }
 
-/// Pure US-QWERTY Linux evdev keycode + modifier + Kitty keyboard flags + DECCKM -> VT sequence / Kaj UI action.
 pub fn translateKey(code: u32, mods: ModState, kitty_kb_flags: u8, mode_app_cursor: bool) KeyTranslation {
-    // High-level shortcuts
     if (mods.ctrl and mods.shift) {
         switch (code) {
             KEY_C => return .{ .action = .copy },
@@ -266,9 +251,9 @@ pub fn translateKey(code: u32, mods: ModState, kitty_kb_flags: u8, mode_app_curs
         switch (code) {
             KEY_C => return .{ .action = .copy },
             KEY_V => return .{ .action = .paste },
-            KEY_LEFT => return makeBytes("\x01"), // Home / Ctrl-A (ghostty/config)
-            KEY_RIGHT => return makeBytes("\x05"), // End / Ctrl-E (ghostty/config)
-            else => return .none, // Leave other Super chords to compositor
+            KEY_LEFT => return makeBytes("\x01"),
+            KEY_RIGHT => return makeBytes("\x05"),
+            else => return .none,
         }
     }
     if (mods.ctrl and !mods.shift and !mods.alt and code == KEY_INSERT) return .{ .action = .copy };
@@ -286,7 +271,6 @@ pub fn translateKey(code: u32, mods: ModState, kitty_kb_flags: u8, mode_app_curs
     const kitty_all = (kitty_kb_flags & 8) != 0;
     const any_mod = mods.shift or mods.ctrl or mods.alt or mods.super;
 
-    // Special / navigation / function keys
     switch (code) {
         KEY_ESC => {
             if (kitty_disambig or kitty_all) return makeKittyU(27, null, mods, kitty_kb_flags);
@@ -333,7 +317,6 @@ pub fn translateKey(code: u32, mods: ModState, kitty_kb_flags: u8, mode_app_curs
         else => {},
     }
 
-    // Printable US QWERTY base/shift pairs
     const pair: [2]u8 = switch (code) {
         KEY_1 => .{ '1', '!' },
         KEY_2 => .{ '2', '@' },
@@ -418,7 +401,6 @@ pub fn translateKey(code: u32, mods: ModState, kitty_kb_flags: u8, mode_app_curs
 }
 
 pub const ScrollAccumulator = struct {
-    /// 0 = WL_POINTER_AXIS_SOURCE_WHEEL, 1 = FINGER, 2 = CONTINUOUS, 3 = WHEEL_TILT
     axis_src: u32 = 1,
     axis_notches: i32 = 0,
     axis_v120: i32 = 0,
@@ -426,7 +408,6 @@ pub const ScrollAccumulator = struct {
     pending_time_ms: u32 = 0,
     has_pending_axis: bool = false,
     acc: f64 = 0.0,
-    /// Finger scroll velocity estimator (logical px/s) for macOS kinetic coasting.
     vel_px_s: f64 = 0.0,
     last_axis_ms: u32 = 0,
     has_last_axis_ms: bool = false,
@@ -444,7 +425,6 @@ pub const ScrollAccumulator = struct {
         self.axis_v120 +|= v120;
     }
 
-    /// Buffer a vertical `wl_pointer.axis` delta until `commitFrame` (Wayland v5+ pointer frame).
     pub fn queueAxis(self: *ScrollAccumulator, val_fixed: i32) void {
         if (val_fixed == 0) return;
         self.pending_axis_fixed +|= val_fixed;
@@ -458,7 +438,6 @@ pub const ScrollAccumulator = struct {
         self.has_pending_axis = true;
     }
 
-    /// Commit any axis/discrete/v120 events accumulated in this `wl_pointer.frame`.
     pub fn commitFrame(self: *ScrollAccumulator, step_px_logical: f64) i32 {
         const had_axis = self.has_pending_axis;
         const val_fixed = self.pending_axis_fixed;
@@ -488,7 +467,6 @@ pub const ScrollAccumulator = struct {
             const dt_ms = time_ms -% self.last_axis_ms;
             if (dt_ms >= 2 and dt_ms <= 120) {
                 const inst_v = val_px / (@as(f64, @floatFromInt(dt_ms)) / 1000.0);
-                // Reset EMA on direction reversal so velocity never lags backwards.
                 if ((self.vel_px_s > 0.0 and inst_v < 0.0) or (self.vel_px_s < 0.0 and inst_v > 0.0)) {
                     self.vel_px_s = inst_v;
                 } else {
@@ -511,8 +489,6 @@ pub const ScrollAccumulator = struct {
         self.axis_v120 = 0;
     }
 
-    /// Finger lifted (`wl_pointer.axis_stop`): launch kinetic coasting if finger speed exceeds threshold.
-    /// Returns true if kinetic coasting started.
     pub fn onFingerStop(self: *ScrollAccumulator) bool {
         self.pending_axis_fixed = 0;
         self.has_pending_axis = false;
@@ -530,7 +506,6 @@ pub const ScrollAccumulator = struct {
         return false;
     }
 
-    /// Advance kinetic coasting by `dt_s` seconds (e.g. 1/60 s) with macOS exponential decay.
     pub fn tickCoast(self: *ScrollAccumulator, dt_s: f64, cell_h_logical: f64) i32 {
         if (!self.coasting) return 0;
         const step_px: f64 = if (cell_h_logical >= 4.0) cell_h_logical else 12.0;
@@ -539,7 +514,6 @@ pub const ScrollAccumulator = struct {
         self.acc += delta_lines;
         const whole: i32 = @intFromFloat(@trunc(self.acc));
         if (whole != 0) self.acc -= @as(f64, @floatFromInt(whole));
-        // macOS NSScrollView-matched exponential decay (0.945 per 16.67ms frame)
         const decay = std.math.pow(f64, 0.945, dt_s / 0.0166667);
         self.vel_px_s *= decay;
         if (@abs(self.vel_px_s) < 24.0) {
@@ -565,15 +539,11 @@ pub const ScrollAccumulator = struct {
         self.axis_v120 = 0;
     }
 
-    /// Accumulate a vertical `wl_pointer.axis` event (`val_fixed` in 24.8 logical px,
-    /// negative = scroll up into history, positive = scroll down) and return signed
-    /// scroll lines (positive = up into history, negative = down toward bottom).
     pub fn onAxis(self: *ScrollAccumulator, val_fixed: i32, cell_h_logical: f64) i32 {
         if (val_fixed == 0) return 0;
         const step_px: f64 = if (cell_h_logical >= 4.0) cell_h_logical else 12.0;
         var delta_lines: f64 = 0.0;
         if (self.axis_src == 0) {
-            // Discrete mouse wheel: 3 lines per detent (120 v120 units or 1 discrete notch)
             if (self.axis_v120 != 0) {
                 delta_lines = -(@as(f64, @floatFromInt(self.axis_v120)) / 120.0) * 3.0;
                 self.axis_v120 = 0;
@@ -586,12 +556,10 @@ pub const ScrollAccumulator = struct {
                 delta_lines = -(val_px / 15.0) * 3.0;
             }
         } else {
-            // Touchpad / continuous scroll: smooth fractional line accumulator
             const val_px = @as(f64, @floatFromInt(val_fixed)) / 256.0;
             delta_lines = -(val_px / step_px);
         }
 
-        // Discard stale opposite-direction fractional remainder on direction reversal
         if ((self.acc > 0.0 and delta_lines < 0.0) or (self.acc < 0.0 and delta_lines > 0.0)) {
             self.acc = 0.0;
         }
@@ -603,6 +571,71 @@ pub const ScrollAccumulator = struct {
     }
 };
 
+const wl = struct {
+    const display_sync: u16 = 0;
+    const display_get_registry: u16 = 1;
+    const registry_bind: u16 = 0;
+    const registry_ev_global: u16 = 0;
+    const callback_ev_done: u16 = 0;
+    const compositor_create_surface: u16 = 0;
+    const shm_create_pool: u16 = 0;
+    const shm_format_argb8888: u32 = 0;
+    const shm_pool_create_buffer: u16 = 0;
+    const surface_destroy: u16 = 0;
+    const surface_attach: u16 = 1;
+    const surface_damage: u16 = 2;
+    const surface_commit: u16 = 6;
+    const xdg_wm_base_get_xdg_surface: u16 = 2;
+    const xdg_wm_base_pong: u16 = 3;
+    const xdg_wm_base_ev_ping: u16 = 0;
+    const xdg_surface_destroy: u16 = 0;
+    const xdg_surface_get_toplevel: u16 = 1;
+    const xdg_surface_ack_configure: u16 = 4;
+    const xdg_surface_ev_configure: u16 = 0;
+    const xdg_toplevel_destroy: u16 = 0;
+    const xdg_toplevel_set_title: u16 = 2;
+    const xdg_toplevel_set_app_id: u16 = 3;
+    const xdg_toplevel_ev_configure: u16 = 0;
+    const xdg_toplevel_ev_close: u16 = 1;
+    const tag_mgr_set_toplevel_tag: u16 = 1;
+    const frac_mgr_get_fractional_scale: u16 = 1;
+    const frac_scale_destroy: u16 = 0;
+    const frac_scale_ev_preferred_scale: u16 = 0;
+    const cursor_shape_mgr_get_pointer: u16 = 1;
+    const cursor_shape_dev_destroy: u16 = 0;
+    const cursor_shape_dev_set_shape: u16 = 1;
+    const cursor_shape_default: u32 = 1;
+    const cursor_shape_text: u32 = 9;
+    const ptr_gestures_get_hold_gesture: u16 = 3;
+    const gesture_hold_destroy: u16 = 0;
+    const gesture_hold_ev_begin: u16 = 0;
+    const seat_get_pointer: u16 = 0;
+    const seat_get_keyboard: u16 = 1;
+    const seat_ev_capabilities: u16 = 0;
+    const keyboard_release: u16 = 0;
+    const keyboard_ev_enter: u16 = 1;
+    const keyboard_ev_leave: u16 = 2;
+    const keyboard_ev_key: u16 = 3;
+    const keyboard_ev_modifiers: u16 = 4;
+    const keyboard_ev_repeat_info: u16 = 5;
+    const pointer_release: u16 = 1;
+    const pointer_ev_enter: u16 = 0;
+    const pointer_ev_leave: u16 = 1;
+    const pointer_ev_motion: u16 = 2;
+    const pointer_ev_button: u16 = 3;
+    const pointer_ev_axis: u16 = 4;
+    const pointer_ev_frame: u16 = 5;
+    const pointer_ev_axis_source: u16 = 6;
+    const pointer_ev_axis_stop: u16 = 7;
+    const pointer_ev_axis_discrete: u16 = 8;
+    const pointer_ev_axis_value120: u16 = 9;
+    const xkb_mod_shift: u32 = 1;
+    const xkb_mod_caps: u32 = 2;
+    const xkb_mod_ctrl: u32 = 4;
+    const xkb_mod_alt: u32 = 8;
+    const xkb_mod_super: u32 = 64;
+};
+
 pub const WaylandClient = struct {
     fd: i32 = -1,
     repeat_tfd: i32 = -1,
@@ -612,7 +645,6 @@ pub const WaylandClient = struct {
     registry_id: u32 = 0,
     sync_cb_id: u32 = 0,
     sync_done: bool = false,
-    /// The last tag request's wl_display.sync; its done means segel applied the tag.
     tag_sync_cb_id: u32 = 0,
 
     compositor_id: u32 = 0,
@@ -631,15 +663,12 @@ pub const WaylandClient = struct {
     keyboard_id: u32 = 0,
     pointer_id: u32 = 0,
 
-    // Shared 1x1 dummy wl_shm buffer
     shm_fd: i32 = -1,
     shm_pool_id: u32 = 0,
     shm_buf_id: u32 = 0,
 
-    // Active pane windows
     wins: [limits.panes_max]PaneWin = @splat(.{}),
 
-    // Input focus & keyboard state
     kb_focus_pane: u32 = 0,
     ptr_focus_pane: u32 = 0,
     ptr_x_256: i32 = 0,
@@ -665,13 +694,9 @@ pub const WaylandClient = struct {
     repeat_key: u32 = 0,
     repeat_pane: u32 = 0,
 
-    // RX framing buffer
     rx_buf: [16384]u8 = undefined,
     rx_len: usize = 0,
 
-    // Pending UI events ring. Never drops: configure/drag coalesce in place, and
-    // `processRxBuffer`/`dispatch` stop decoding while fewer than `ev_reserve` slots are
-    // free, leaving the rest in `rx_buf` or the socket until `popEvent` drains the ring.
     ev_queue: [ev_capacity]UiEvent = @splat(.none),
     ev_head: usize = 0,
     ev_len: usize = 0,
@@ -712,13 +737,11 @@ pub const WaylandClient = struct {
             self.coast_tfd = @intCast(cfd_rc);
         }
 
-        // Request registry + initial roundtrip sync
         self.registry_id = self.allocId();
-        self.sendWords(WL_DISPLAY_ID, 1, &.{self.registry_id}); // get_registry
+        self.sendWords(WL_DISPLAY_ID, wl.display_get_registry, &.{self.registry_id});
         self.sync_cb_id = self.allocId();
-        self.sendWords(WL_DISPLAY_ID, 0, &.{self.sync_cb_id}); // sync
+        self.sendWords(WL_DISPLAY_ID, wl.display_sync, &.{self.sync_cb_id});
 
-        // Pump for up to 500ms waiting for globals
         var tries: usize = 0;
         while (!self.sync_done and tries < 50) : (tries += 1) {
             var pfd = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -733,10 +756,9 @@ pub const WaylandClient = struct {
             return null;
         }
 
-        // Second short sync so wl_seat.capabilities arrives before window creation
         self.sync_done = false;
         self.sync_cb_id = self.allocId();
-        self.sendWords(WL_DISPLAY_ID, 0, &.{self.sync_cb_id});
+        self.sendWords(WL_DISPLAY_ID, wl.display_sync, &.{self.sync_cb_id});
         tries = 0;
         while (!self.sync_done and tries < 20) : (tries += 1) {
             var pfd = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
@@ -765,7 +787,6 @@ pub const WaylandClient = struct {
     }
 
     pub const ev_capacity = 1024;
-    /// Most events one Wayland message can queue (wl_keyboard.enter: leave + focus).
     const ev_reserve = 8;
 
     fn evSlot(self: *WaylandClient, i: usize) *UiEvent {
@@ -781,8 +802,6 @@ pub const WaylandClient = struct {
     }
 
     fn pushEvent(self: *WaylandClient, ev: UiEvent) void {
-        // Coalesce: a pane's newer size supersedes its queued one (keeping first_map);
-        // consecutive drags on one pane merge to the latest point.
         switch (ev) {
             .configure => |c| {
                 for (0..self.ev_len) |i| {
@@ -804,15 +823,12 @@ pub const WaylandClient = struct {
             },
             else => {},
         }
-        // Backpressure keeps `ev_reserve` slots free, so this only trips if one message
-        // queues more than that; never overwrite a queued event.
         if (self.ev_len >= ev_capacity) return;
         self.evSlot(self.ev_len).* = ev;
         self.ev_len += 1;
     }
 
     pub fn popEvent(self: *WaylandClient) ?UiEvent {
-        // Decode messages held back by backpressure once the ring has drained.
         if (self.ev_len == 0 and self.rx_len > 0) self.processRxBuffer();
         if (self.ev_len == 0) return null;
         const ev = self.ev_queue[self.ev_head];
@@ -830,8 +846,8 @@ pub const WaylandClient = struct {
             const data_len = @sizeOf(i32);
             const cmsg_len = hdr_len + data_len;
             const len_field: usize = cmsg_len;
-            const level_field: c_int = 1; // SOL_SOCKET
-            const type_field: c_int = 1; // SCM_RIGHTS
+            const level_field: c_int = 1;
+            const type_field: c_int = 1;
             @memcpy(cmsg_buf[0..@sizeOf(usize)], std.mem.asBytes(&len_field));
             @memcpy(cmsg_buf[@sizeOf(usize) .. @sizeOf(usize) + @sizeOf(c_int)], std.mem.asBytes(&level_field));
             @memcpy(cmsg_buf[@sizeOf(usize) + @sizeOf(c_int) .. hdr_len], std.mem.asBytes(&type_field));
@@ -908,7 +924,7 @@ pub const WaylandClient = struct {
         pos += 4;
         @memcpy(buf[pos .. pos + 4], std.mem.asBytes(&new_id));
         pos += 4;
-        const hdr_w1: u32 = (@as(u32, @intCast(pos)) << 16) | 0; // wl_registry.bind = 0
+        const hdr_w1: u32 = (@as(u32, @intCast(pos)) << 16) | wl.registry_bind;
         @memcpy(buf[0..4], std.mem.asBytes(&self.registry_id));
         @memcpy(buf[4..8], std.mem.asBytes(&hdr_w1));
         self.writeRaw(buf[0..pos], null);
@@ -941,14 +957,13 @@ pub const WaylandClient = struct {
         if (@as(isize, @bitCast(fd_rc)) < 0) return;
         self.shm_fd = @intCast(fd_rc);
         _ = linux.ftruncate(self.shm_fd, 4);
-        const px: u32 = 0x8C1E1E2E; // ARGB8888 Catppuccin Mocha 55% alpha
+        const px: u32 = 0x8C1E1E2E;
         _ = linux.pwrite(self.shm_fd, std.mem.asBytes(&px).ptr, 4, 0);
 
         self.shm_pool_id = self.allocId();
-        self.sendWordsWithFd(self.shm_id, 0, &.{ self.shm_pool_id, 4 }, self.shm_fd); // wl_shm.create_pool
+        self.sendWordsWithFd(self.shm_id, wl.shm_create_pool, &.{ self.shm_pool_id, 4 }, self.shm_fd);
         self.shm_buf_id = self.allocId();
-        // wl_shm_pool.create_buffer(id, offset=0, width=1, height=1, stride=4, format=ARGB8888(0))
-        self.sendWords(self.shm_pool_id, 0, &.{ self.shm_buf_id, 0, 1, 1, 4, 0 });
+        self.sendWords(self.shm_pool_id, wl.shm_pool_create_buffer, &.{ self.shm_buf_id, 0, 1, 1, 4, wl.shm_format_argb8888 });
     }
 
     pub fn createWindow(self: *WaylandClient, pane_id: u32, title: []const u8, kind: WindowKind) ?u32 {
@@ -970,26 +985,26 @@ pub const WaylandClient = struct {
                     .frac_scale_id = frac_id,
                 };
 
-                self.sendWords(self.compositor_id, 0, &.{surf_id}); // create_surface
-                self.sendWords(self.xdg_wm_base_id, 2, &.{ xdg_surf_id, surf_id }); // get_xdg_surface
-                self.sendWords(xdg_surf_id, 1, &.{top_id}); // get_toplevel
+                self.sendWords(self.compositor_id, wl.compositor_create_surface, &.{surf_id});
+                self.sendWords(self.xdg_wm_base_id, wl.xdg_wm_base_get_xdg_surface, &.{ xdg_surf_id, surf_id });
+                self.sendWords(xdg_surf_id, wl.xdg_surface_get_toplevel, &.{top_id});
                 if (frac_id != 0) {
-                    self.sendWords(self.frac_mgr_id, 1, &.{ frac_id, surf_id }); // get_fractional_scale
+                    self.sendWords(self.frac_mgr_id, wl.frac_mgr_get_fractional_scale, &.{ frac_id, surf_id });
                 }
                 var app_buf: [48]u8 = undefined;
                 const own_app_id = switch (kind) {
                     .grouped => "",
                     .standalone => |app_id| app_id,
                 };
-                self.sendObjString(top_id, 3, if (own_app_id.len > 0) own_app_id else profile.appId(&app_buf, profile.name()));
-                self.sendObjString(top_id, 2, if (title.len > 0) title else "kaj"); // set_title
+                self.sendObjString(top_id, wl.xdg_toplevel_set_app_id, if (own_app_id.len > 0) own_app_id else profile.appId(&app_buf, profile.name()));
+                self.sendObjString(top_id, wl.xdg_toplevel_set_title, if (title.len > 0) title else "kaj");
 
                 if (self.tag_mgr_id != 0) {
                     var tag_buf: [32]u8 = undefined;
                     const tag = std.fmt.bufPrint(&tag_buf, "kaj-pane-{d}", .{pane_id}) catch "kaj-pane-0";
-                    self.sendObjU32String(self.tag_mgr_id, 1, top_id, tag); // set_toplevel_tag
+                    self.sendObjU32String(self.tag_mgr_id, wl.tag_mgr_set_toplevel_tag, top_id, tag);
                 }
-                self.sendWords(surf_id, 6, &.{}); // wl_surface.commit (initial empty commit)
+                self.sendWords(surf_id, wl.surface_commit, &.{});
                 return surf_id;
             }
         }
@@ -1003,17 +1018,14 @@ pub const WaylandClient = struct {
                 var tag_buf: [32]u8 = undefined;
                 const tag = std.fmt.bufPrint(&tag_buf, "kaj-pane-{d}", .{pane_id}) catch return;
                 if (self.tag_mgr_id != 0) {
-                    self.sendObjU32String(self.tag_mgr_id, 1, w.toplevel_id, tag);
+                    self.sendObjU32String(self.tag_mgr_id, wl.tag_mgr_set_toplevel_tag, w.toplevel_id, tag);
                 } else {
-                    self.sendObjString(w.toplevel_id, 2, tag);
+                    self.sendObjString(w.toplevel_id, wl.xdg_toplevel_set_title, tag);
                 }
-                self.sendWords(w.surface_id, 6, &.{});
-                // The sync only tells Kaj when to reconcile the tab group.
+                self.sendWords(w.surface_id, wl.surface_commit, &.{});
                 if (!w.grouped) return;
-                // The reconcile goes over segel's ctl socket, unordered with this
-                // connection: without the sync a pair mapped under load was tiled beside.
                 self.tag_sync_cb_id = self.allocId();
-                self.sendWords(WL_DISPLAY_ID, 0, &.{self.tag_sync_cb_id});
+                self.sendWords(WL_DISPLAY_ID, wl.display_sync, &.{self.tag_sync_cb_id});
                 return;
             }
         }
@@ -1023,7 +1035,7 @@ pub const WaylandClient = struct {
         if (self.fd < 0 or title.len == 0) return;
         for (&self.wins) |*w| {
             if (w.used and w.pane_id == pane_id) {
-                self.sendObjString(w.toplevel_id, 2, title);
+                self.sendObjString(w.toplevel_id, wl.xdg_toplevel_set_title, title);
                 return;
             }
         }
@@ -1033,10 +1045,10 @@ pub const WaylandClient = struct {
         if (self.fd < 0) return;
         for (&self.wins) |*w| {
             if (w.used and w.pane_id == pane_id) {
-                if (w.frac_scale_id != 0) self.sendWords(w.frac_scale_id, 0, &.{});
-                self.sendWords(w.toplevel_id, 0, &.{}); // destroy
-                self.sendWords(w.xdg_surface_id, 0, &.{}); // destroy
-                self.sendWords(w.surface_id, 0, &.{}); // destroy
+                if (w.frac_scale_id != 0) self.sendWords(w.frac_scale_id, wl.frac_scale_destroy, &.{});
+                self.sendWords(w.toplevel_id, wl.xdg_toplevel_destroy, &.{});
+                self.sendWords(w.xdg_surface_id, wl.xdg_surface_destroy, &.{});
+                self.sendWords(w.surface_id, wl.surface_destroy, &.{});
                 if (self.kb_focus_pane == pane_id) {
                     self.kb_focus_pane = 0;
                     self.disarmRepeat();
@@ -1089,7 +1101,6 @@ pub const WaylandClient = struct {
 
     fn armCoast(self: *WaylandClient) void {
         if (self.coast_tfd < 0) return;
-        // 60 Hz kinetic coast tick (~16.67 ms)
         const its: linux.itimerspec = .{
             .it_value = .{ .sec = 0, .nsec = 16_666_667 },
             .it_interval = .{ .sec = 0, .nsec = 16_666_667 },
@@ -1142,8 +1153,6 @@ pub const WaylandClient = struct {
         }
     }
 
-    /// Sync TUI mouse-tracking state so the macOS cursor switches cleanly between
-    /// I-beam (`text` = 9) over terminal text and default arrow (`default` = 1) in mouse-reporting TUIs.
     pub fn syncPaneMouseMode(self: *WaylandClient, pane_id: u32, mouse_track: bool) void {
         for (&self.wins) |*w| {
             if (w.used and w.pane_id == pane_id) {
@@ -1160,23 +1169,20 @@ pub const WaylandClient = struct {
         if (self.pointer_id == 0) return;
         if (self.cursor_shape_mgr_id != 0 and self.cursor_shape_dev_id == 0) {
             self.cursor_shape_dev_id = self.allocId();
-            // wp_cursor_shape_manager_v1.get_pointer(cursor_shape_device, pointer) = opcode 1
-            self.sendWords(self.cursor_shape_mgr_id, 1, &.{ self.cursor_shape_dev_id, self.pointer_id });
+            self.sendWords(self.cursor_shape_mgr_id, wl.cursor_shape_mgr_get_pointer, &.{ self.cursor_shape_dev_id, self.pointer_id });
         }
         if (self.ptr_gestures_id != 0 and self.gesture_hold_id == 0) {
             self.gesture_hold_id = self.allocId();
-            // zwp_pointer_gestures_v1.get_hold_gesture(id, pointer) = opcode 3
-            self.sendWords(self.ptr_gestures_id, 3, &.{ self.gesture_hold_id, self.pointer_id });
+            self.sendWords(self.ptr_gestures_id, wl.ptr_gestures_get_hold_gesture, &.{ self.gesture_hold_id, self.pointer_id });
         }
     }
 
     fn applyCursorShape(self: *WaylandClient, mouse_track: bool) void {
         if (self.cursor_shape_dev_id == 0 or self.ptr_enter_serial == 0) return;
-        const shape: u32 = if (mouse_track) 1 else 9; // 1=default arrow, 9=text I-beam
+        const shape: u32 = if (mouse_track) wl.cursor_shape_default else wl.cursor_shape_text;
         if (shape == self.last_cursor_shape) return;
         self.last_cursor_shape = shape;
-        // wp_cursor_shape_device_v1.set_shape(serial, shape) = opcode 1
-        self.sendWords(self.cursor_shape_dev_id, 1, &.{ self.ptr_enter_serial, shape });
+        self.sendWords(self.cursor_shape_dev_id, wl.cursor_shape_dev_set_shape, &.{ self.ptr_enter_serial, shape });
     }
 
     fn emitKey(self: *WaylandClient, pane_id: u32, keycode: u32) void {
@@ -1199,13 +1205,10 @@ pub const WaylandClient = struct {
         }
     }
 
-    /// Non-blocking read & dispatch of all queued Wayland events (safely closing any SCM_RIGHTS fds).
     pub fn dispatch(self: *WaylandClient) void {
         if (self.fd < 0) return;
         var rounds: usize = 0;
         while (rounds < 16) : (rounds += 1) {
-            // Decode what is already buffered first; leave the rest in the socket while the
-            // ring is nearly full (poll stays readable, so the next loop picks it up).
             self.processRxBuffer();
             if (!self.evRoom()) break;
             if (self.rx_len >= self.rx_buf.len) break;
@@ -1224,12 +1227,10 @@ pub const WaylandClient = struct {
             const s: isize = @bitCast(rc);
             if (s <= 0) {
                 if (s == 0 or (s < 0 and linux.errno(rc) != .AGAIN and linux.errno(rc) != .INTR)) {
-                    // Compositor disconnected
                     self.deinit();
                 }
                 break;
             }
-            // Close any received fds (e.g. wl_keyboard.keymap fd) so we never leak descriptors
             self.closeReceivedFds(&cmsg_buf, msg.controllen);
             self.rx_len += @intCast(s);
             self.processRxBuffer();
@@ -1248,7 +1249,7 @@ pub const WaylandClient = struct {
             @memcpy(std.mem.asBytes(&level), cmsg_buf[off + @sizeOf(usize) .. off + @sizeOf(usize) + @sizeOf(c_int)]);
             @memcpy(std.mem.asBytes(&typ), cmsg_buf[off + @sizeOf(usize) + @sizeOf(c_int) .. off + hdr_len]);
             if (cmsg_len < hdr_len) break;
-            if (level == 1 and typ == 1) { // SOL_SOCKET, SCM_RIGHTS
+            if (level == 1 and typ == 1) {
                 var p = off + hdr_len;
                 const end = @min(off + cmsg_len, controllen);
                 while (p + 4 <= end) : (p += 4) {
@@ -1295,8 +1296,6 @@ pub const WaylandClient = struct {
         }
     }
 
-    /// Forget keyboard focus, held modifiers and key repeat (wl_keyboard.leave, or the
-    /// keyboard itself going away).
     fn dropKeyboardFocus(self: *WaylandClient) void {
         self.mods = .{};
         self.phys_lshift = false;
@@ -1321,18 +1320,17 @@ pub const WaylandClient = struct {
     }
 
     fn handleEvent(self: *WaylandClient, obj: u32, opcode: u16, body: []const u8) void {
-        if (obj == self.sync_cb_id and opcode == 0) {
+        if (obj == self.sync_cb_id and opcode == wl.callback_ev_done) {
             self.sync_done = true;
             self.sync_cb_id = 0;
             return;
         }
-        if (obj != 0 and obj == self.tag_sync_cb_id and opcode == 0) {
+        if (obj != 0 and obj == self.tag_sync_cb_id and opcode == wl.callback_ev_done) {
             self.tag_sync_cb_id = 0;
             self.pushEvent(.tags_synced);
             return;
         }
-        if (obj == self.registry_id and opcode == 0 and body.len >= 12) {
-            // wl_registry.global(name, interface_str, version)
+        if (obj == self.registry_id and opcode == wl.registry_ev_global and body.len >= 12) {
             const name = readU32(body, 0);
             const slen = readU32(body, 4);
             const padded = (slen + 3) & ~@as(u32, 3);
@@ -1370,44 +1368,40 @@ pub const WaylandClient = struct {
             }
             return;
         }
-        if (obj == self.xdg_wm_base_id and opcode == 0 and body.len >= 4) {
-            // xdg_wm_base.ping(serial) -> pong(serial)
+        if (obj == self.xdg_wm_base_id and opcode == wl.xdg_wm_base_ev_ping and body.len >= 4) {
             const serial = readU32(body, 0);
-            self.sendWords(self.xdg_wm_base_id, 3, &.{serial});
+            self.sendWords(self.xdg_wm_base_id, wl.xdg_wm_base_pong, &.{serial});
             return;
         }
-        if (obj == self.seat_id and opcode == 0 and body.len >= 4) {
-            // wl_seat.capabilities(caps)
+        if (obj == self.seat_id and opcode == wl.seat_ev_capabilities and body.len >= 4) {
             // A capability that goes away takes its object with it: wlroots destroys our
             // wl_keyboard when segel drops the last keyboard (e.g. across a VT switch), so
             // release it and ask for a fresh one when the capability returns.
-            // lifecycle_core.malm's seat-plan decides; LifecycleMachine proves a
-            // returning capability always ends with a bound object.
             const plan = lifecycle.seat_plan(self.keyboard_id != 0, self.pointer_id != 0, readU32(body, 0) & 3);
             if ((plan & lifecycle.seat_get_keyboard) != 0) {
                 self.keyboard_id = self.allocId();
-                self.sendWords(self.seat_id, 1, &.{self.keyboard_id}); // get_keyboard
+                self.sendWords(self.seat_id, wl.seat_get_keyboard, &.{self.keyboard_id});
             }
             if ((plan & lifecycle.seat_release_keyboard) != 0) {
-                if (self.seat_ver >= 3) self.sendWords(self.keyboard_id, 0, &.{}); // wl_keyboard.release
+                if (self.seat_ver >= 3) self.sendWords(self.keyboard_id, wl.keyboard_release, &.{});
                 self.keyboard_id = 0;
                 self.dropKeyboardFocus();
             }
             if ((plan & lifecycle.seat_get_pointer) != 0) {
                 self.pointer_id = self.allocId();
-                self.sendWords(self.seat_id, 0, &.{self.pointer_id}); // get_pointer
+                self.sendWords(self.seat_id, wl.seat_get_pointer, &.{self.pointer_id});
                 self.ensurePointerExtensions();
             }
             if ((plan & lifecycle.seat_release_pointer) != 0) {
                 if (self.cursor_shape_dev_id != 0) {
-                    self.sendWords(self.cursor_shape_dev_id, 0, &.{}); // destroy
+                    self.sendWords(self.cursor_shape_dev_id, wl.cursor_shape_dev_destroy, &.{});
                     self.cursor_shape_dev_id = 0;
                 }
                 if (self.gesture_hold_id != 0) {
-                    self.sendWords(self.gesture_hold_id, 0, &.{}); // destroy
+                    self.sendWords(self.gesture_hold_id, wl.gesture_hold_destroy, &.{});
                     self.gesture_hold_id = 0;
                 }
-                if (self.seat_ver >= 3) self.sendWords(self.pointer_id, 1, &.{}); // wl_pointer.release
+                if (self.seat_ver >= 3) self.sendWords(self.pointer_id, wl.pointer_release, &.{});
                 self.pointer_id = 0;
                 self.ptr_enter_serial = 0;
                 self.last_cursor_shape = 0;
@@ -1420,7 +1414,7 @@ pub const WaylandClient = struct {
         }
         if (obj == self.keyboard_id) {
             switch (opcode) {
-                1 => { // enter(serial, surface, keys)
+                wl.keyboard_ev_enter => {
                     if (body.len >= 8) {
                         const surf = readU32(body, 4);
                         if (self.findWinBySurface(surf)) |w| {
@@ -1429,11 +1423,11 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                2 => self.dropKeyboardFocus(), // leave(serial, surface)
-                3 => { // key(serial, time, key, state)
+                wl.keyboard_ev_leave => self.dropKeyboardFocus(),
+                wl.keyboard_ev_key => {
                     if (body.len >= 16) {
                         const keycode = readU32(body, 8);
-                        const state = readU32(body, 12); // 0=released, 1=pressed
+                        const state = readU32(body, 12);
                         const pressed = (state == 1);
                         self.updatePhysicalMod(keycode, pressed);
                         if (pressed) {
@@ -1447,19 +1441,18 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                4 => { // modifiers(serial, depressed, latched, locked, group)
+                wl.keyboard_ev_modifiers => {
                     if (body.len >= 16) {
                         const dep = readU32(body, 4);
                         const lock = readU32(body, 12);
-                        // Standard XKB mod bits: bit 0=Shift, 1=Lock/Caps, 2=Ctrl, 3=Alt/Mod1, 6=Super/Mod4
-                        self.mods.shift = ((dep & 1) != 0) or self.phys_lshift or self.phys_rshift;
-                        self.mods.caps = (lock & 2) != 0;
-                        self.mods.ctrl = ((dep & 4) != 0) or self.phys_lctrl or self.phys_rctrl;
-                        self.mods.alt = ((dep & 8) != 0) or self.phys_lalt or self.phys_ralt;
-                        self.mods.super = ((dep & 64) != 0) or self.phys_lsuper or self.phys_rsuper;
+                        self.mods.shift = ((dep & wl.xkb_mod_shift) != 0) or self.phys_lshift or self.phys_rshift;
+                        self.mods.caps = (lock & wl.xkb_mod_caps) != 0;
+                        self.mods.ctrl = ((dep & wl.xkb_mod_ctrl) != 0) or self.phys_lctrl or self.phys_rctrl;
+                        self.mods.alt = ((dep & wl.xkb_mod_alt) != 0) or self.phys_lalt or self.phys_ralt;
+                        self.mods.super = ((dep & wl.xkb_mod_super) != 0) or self.phys_lsuper or self.phys_rsuper;
                     }
                 },
-                5 => { // repeat_info(rate, delay)
+                wl.keyboard_ev_repeat_info => {
                     if (body.len >= 8) {
                         self.repeat_rate = readI32(body, 0);
                         self.repeat_delay_ms = readI32(body, 4);
@@ -1470,13 +1463,12 @@ pub const WaylandClient = struct {
             return;
         }
         if (obj == self.gesture_hold_id and self.gesture_hold_id != 0) {
-            // zwp_pointer_gesture_hold_v1.begin (opcode 0): fingers landed on trackpad -> cancel coast immediately!
-            if (opcode == 0) self.disarmCoast();
+            if (opcode == wl.gesture_hold_ev_begin) self.disarmCoast();
             return;
         }
         if (obj == self.pointer_id) {
             switch (opcode) {
-                0 => { // enter(serial, surface, sx, sy)
+                wl.pointer_ev_enter => {
                     if (body.len >= 8) {
                         self.ptr_enter_serial = readU32(body, 0);
                         self.last_cursor_shape = 0;
@@ -1490,14 +1482,14 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                1 => { // leave
+                wl.pointer_ev_leave => {
                     self.ptr_focus_pane = 0;
                     self.ptr_enter_serial = 0;
                     self.last_cursor_shape = 0;
                     self.disarmCoast();
                     self.ptr_scroll.onStop();
                 },
-                2 => { // motion(time, sx, sy)
+                wl.pointer_ev_motion => {
                     if (body.len >= 12) {
                         self.ptr_x_256 = readI32(body, 4);
                         self.ptr_y_256 = readI32(body, 8);
@@ -1512,7 +1504,7 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                3 => { // button(serial, time, button, state)
+                wl.pointer_ev_button => {
                     if (body.len >= 16) {
                         const time_ms = readU32(body, 4);
                         const button = readU32(body, 8);
@@ -1555,11 +1547,11 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                4 => { // axis(time, axis, value_fixed)
+                wl.pointer_ev_axis => {
                     if (body.len >= 12 and self.ptr_focus_pane != 0) {
                         const axis = readU32(body, 4);
                         const val_fixed = readI32(body, 8);
-                        if (axis == 0 and val_fixed != 0) { // vertical scroll
+                        if (axis == 0 and val_fixed != 0) {
                             if (self.ptr_scroll.coasting) self.disarmCoast();
                             const time_ms = readU32(body, 0);
                             if (self.seat_ver >= 5) {
@@ -1578,7 +1570,7 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                5 => { // frame: commit axis + axis_source + axis_discrete/value120 atomically
+                wl.pointer_ev_frame => {
                     const lines = self.ptr_scroll.commitFrame(12.0);
                     if (lines != 0 and self.ptr_focus_pane != 0) {
                         self.pushEvent(.{ .scroll = .{
@@ -1589,10 +1581,10 @@ pub const WaylandClient = struct {
                         } });
                     }
                 },
-                6 => { // axis_source(source)
+                wl.pointer_ev_axis_source => {
                     if (body.len >= 4) self.ptr_scroll.onAxisSource(readU32(body, 0));
                 },
-                7 => { // axis_stop(time, axis)
+                wl.pointer_ev_axis_stop => {
                     if (body.len >= 8 and readU32(body, 4) == 0) {
                         if (self.ptr_focus_pane != 0 and self.ptr_scroll.onFingerStop()) {
                             self.armCoast();
@@ -1601,10 +1593,10 @@ pub const WaylandClient = struct {
                         }
                     }
                 },
-                8 => { // axis_discrete(axis, discrete)
+                wl.pointer_ev_axis_discrete => {
                     if (body.len >= 8 and readU32(body, 0) == 0) self.ptr_scroll.onAxisDiscrete(readI32(body, 4));
                 },
-                9 => { // axis_value120(axis, value120)
+                wl.pointer_ev_axis_value120 => {
                     if (body.len >= 8 and readU32(body, 0) == 0) self.ptr_scroll.onAxisValue120(readI32(body, 4));
                 },
                 else => {},
@@ -1612,37 +1604,32 @@ pub const WaylandClient = struct {
             return;
         }
 
-        // Per-window events
         for (&self.wins) |*w| {
             if (!w.used) continue;
             if (obj == w.toplevel_id) {
-                if (opcode == 0 and body.len >= 8) { // xdg_toplevel.configure(w, h, states)
+                if (opcode == wl.xdg_toplevel_ev_configure and body.len >= 8) {
                     const cw = readI32(body, 0);
                     const ch = readI32(body, 4);
                     if (cw > 0) w.pending_w = @intCast(cw);
                     if (ch > 0) w.pending_h = @intCast(ch);
-                } else if (opcode == 1) { // xdg_toplevel.close
+                } else if (opcode == wl.xdg_toplevel_ev_close) {
                     self.pushEvent(.{ .close = .{ .pane_id = w.pane_id } });
                 }
                 return;
             }
-            if (obj == w.xdg_surface_id and opcode == 0 and body.len >= 4) {
-                // xdg_surface.configure(serial)
+            if (obj == w.xdg_surface_id and opcode == wl.xdg_surface_ev_configure and body.len >= 4) {
                 const serial = readU32(body, 0);
-                self.sendWords(w.xdg_surface_id, 4, &.{serial}); // ack_configure
+                self.sendWords(w.xdg_surface_id, wl.xdg_surface_ack_configure, &.{serial});
                 const was_mapped = w.mapped;
                 const prev_w = w.width;
                 const prev_h = w.height;
                 if (w.pending_w > 0) w.width = w.pending_w;
                 if (w.pending_h > 0) w.height = w.pending_h;
-                // Attach the 1x1 dummy wl_shm buffer on initial map only; subsequent
-                // state-only configures (suspend/unsuspend/activate) keep the mapped
-                // buffer and commit the ack without redundant surface damage.
                 if (!was_mapped and self.shm_buf_id != 0) {
-                    self.sendWords(w.surface_id, 1, &.{ self.shm_buf_id, 0, 0 }); // attach
-                    self.sendWords(w.surface_id, 2, &.{ 0, 0, 1, 1 }); // damage
+                    self.sendWords(w.surface_id, wl.surface_attach, &.{ self.shm_buf_id, 0, 0 });
+                    self.sendWords(w.surface_id, wl.surface_damage, &.{ 0, 0, 1, 1 });
                 }
-                self.sendWords(w.surface_id, 6, &.{}); // commit
+                self.sendWords(w.surface_id, wl.surface_commit, &.{});
                 w.mapped = true;
                 if (!was_mapped or w.width != prev_w or w.height != prev_h) {
                     self.pushEvent(.{ .configure = .{
@@ -1655,7 +1642,7 @@ pub const WaylandClient = struct {
                 }
                 return;
             }
-            if (obj == w.frac_scale_id and opcode == 0 and body.len >= 4) {
+            if (obj == w.frac_scale_id and opcode == wl.frac_scale_ev_preferred_scale and body.len >= 4) {
                 const sc = readU32(body, 0);
                 if (sc >= 60 and sc <= 600 and sc != w.scale_120) {
                     w.scale_120 = sc;

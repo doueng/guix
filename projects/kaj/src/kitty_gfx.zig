@@ -1,6 +1,3 @@
-//! Pure-Zig Kitty Graphics Protocol (APC `G<k=v,...>;<base64>`) parser,
-//! pure-Zig PNG decoder (via `std.compress.flate`), sealed RGBA memfd builder,
-//! and per-pane image/placement state for `kaj` -> `segel` SGTG v2 GPU rendering.
 const std = @import("std");
 const linux = std.os.linux;
 const sgtg2 = @import("sgtg2");
@@ -57,8 +54,6 @@ fn paethPredictor(a: u8, b: u8, c: u8) u8 {
     return core.paeth_predictor(a, b, c);
 }
 
-/// Pure-Zig PNG decoder supporting 8-bit grayscale (0), RGB (2), indexed PLTE (3),
-/// grayscale+alpha (4), and RGBA (6), non-interlaced, using `std.compress.flate`.
 pub fn decodePng(gpa: std.mem.Allocator, png: []const u8) !DecodedImage {
     const sig = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
     if (png.len < 8 or !std.mem.eql(u8, png[0..8], &sig)) return error.InvalidPng;
@@ -83,7 +78,7 @@ pub fn decodePng(gpa: std.mem.Allocator, png: []const u8) !DecodedImage {
         pos += 8;
         if (@as(u64, pos) + @as(u64, chunk_len) + 4 > png.len) return error.InvalidPng;
         const data = png[pos .. pos + chunk_len];
-        pos += chunk_len + 4; // skip CRC32
+        pos += chunk_len + 4;
 
         if (std.mem.eql(u8, chunk_type, "IHDR")) {
             if (data.len < 13) return error.InvalidPng;
@@ -162,20 +157,20 @@ pub fn decodePng(gpa: std.mem.Allocator, png: []const u8) !DecodedImage {
         for (0..width) |x| {
             const d = dst_row + x * 4;
             switch (color_type) {
-                0 => { // Grayscale
+                0 => {
                     const g = cur_row[x];
                     rgba[d] = g;
                     rgba[d + 1] = g;
                     rgba[d + 2] = g;
                     rgba[d + 3] = 0xFF;
                 },
-                2 => { // RGB
+                2 => {
                     rgba[d] = cur_row[x * 3];
                     rgba[d + 1] = cur_row[x * 3 + 1];
                     rgba[d + 2] = cur_row[x * 3 + 2];
                     rgba[d + 3] = 0xFF;
                 },
-                3 => { // Indexed PLTE
+                3 => {
                     const idx = cur_row[x];
                     const rgb = if (idx < plte_len) plte[idx] else [3]u8{ 0, 0, 0 };
                     rgba[d] = rgb[0];
@@ -183,14 +178,14 @@ pub fn decodePng(gpa: std.mem.Allocator, png: []const u8) !DecodedImage {
                     rgba[d + 2] = rgb[2];
                     rgba[d + 3] = trns[idx];
                 },
-                4 => { // Grayscale + Alpha
+                4 => {
                     const g = cur_row[x * 2];
                     rgba[d] = g;
                     rgba[d + 1] = g;
                     rgba[d + 2] = g;
                     rgba[d + 3] = cur_row[x * 2 + 1];
                 },
-                6 => { // RGBA
+                6 => {
                     @memcpy(rgba[d .. d + 4], cur_row[x * 4 .. x * 4 + 4]);
                 },
                 else => return error.UnsupportedPng,
@@ -303,7 +298,6 @@ pub const KittyGfxState = struct {
 
     fn queueUpload(self: *KittyGfxState, u: PendingUpload) void {
         if (self.pending_upload_count >= MAX_PENDING_OPS) {
-            // Close oldest queued fd if full
             if (self.pending_uploads[0].fd >= 0) _ = linux.close(self.pending_uploads[0].fd);
             std.mem.copyForwards(PendingUpload, self.pending_uploads[0 .. MAX_PENDING_OPS - 1], self.pending_uploads[1..MAX_PENDING_OPS]);
             self.pending_upload_count = MAX_PENDING_OPS - 1;
@@ -368,7 +362,6 @@ pub const KittyGfxState = struct {
             try clean.append(gpa, ch);
         }
         if (clean.items.len == 0) return gpa.alloc(u8, 0);
-        // Handle both padded and unpadded base64
         const unpadded_len = std.mem.trimEnd(u8, clean.items, "=").len;
         const dec_len = std.base64.standard_no_pad.Decoder.calcSizeForSlice(clean.items[0..unpadded_len]) catch return error.InvalidBase64;
         const out = try gpa.alloc(u8, dec_len);
@@ -445,7 +438,6 @@ pub const KittyGfxState = struct {
         const payload_b64 = if (semi) |s| body[s + 1 ..] else "";
         const params = parseParams(ctrl);
 
-        // Handle chunked transmission (m=1 continues, m=0 finishes)
         if (params.more == 1) {
             if (!self.chunk_active) {
                 self.chunk_active = true;
@@ -473,7 +465,6 @@ pub const KittyGfxState = struct {
 
         switch (eff_params.action) {
             'q' => {
-                // Query support: respond OK
                 const id = if (eff_params.image_id != 0) eff_params.image_id else 1;
                 formatReply(&res, id, eff_params.placement_id, true, "", eff_params.quiet);
                 return res;
@@ -516,7 +507,6 @@ pub const KittyGfxState = struct {
                     .fd = memfd,
                 });
 
-                // A virtual placement (U=1) shows where the program writes placeholder cells, not at the cursor.
                 if (eff_params.action == 'T' and eff_params.virtual_placement == 0) {
                     self.addPlacement(img_id, eff_params, cur_col, cur_row, cell_w, cell_h, &res);
                 }
@@ -585,7 +575,6 @@ pub const KittyGfxState = struct {
         }
     }
 
-    /// Flush queued GPU image uploads and drops to `segel` and close transferred memfds.
     pub fn flushToSegel(self: *KittyGfxState, segel: *segel_ipc.SegelIpc, surface_id: u32) void {
         for (self.pending_uploads[0..self.pending_upload_count]) |u| {
             const payload: sgtg2.AttachImagePayload = .{
@@ -611,7 +600,6 @@ pub const KittyGfxState = struct {
         self.pending_drop_count = 0;
     }
 
-    /// Populate SGTG v2 `FrameSlot.images` from active Kitty placements.
     pub fn emitPlacements(
         self: *const KittyGfxState,
         slot: *sgtg2.FrameSlot,

@@ -1,26 +1,3 @@
-;; kajdrive: run a program in a pane of its own throwaway Kaj daemon (never
-;; yours) and drive it with steps that are data, waiting on states, never on
-;; fixed sleeps. The successor of guix's rexdrive for skal's and Tern's
-;; terminal-level tests: each scenario gets its own headless daemon
-;; (WAYLAND_DISPLAY empty, its own KAJ_SOCKET, XDG_RUNTIME_DIR and HOME), its
-;; pane resized to the scenario's :size with `kaj ctl pane.resize` before the
-;; program starts, and keys sent as the bytes a terminal sends. The program
-;; gets no KAJ_NATIVE_FD, so it draws through the terminal (as in any other
-;; terminal), which Kaj's emulator turns into the screen `kaj ctl read` shows.
-;;
-;; A scenario: {:name :cmd [argv] :cwd :size [cols rows] :env {} :steps [...]}.
-;; Steps:
-;;   [:type "text"]            the text's bytes
-;;   [:key "ctrl+c"]           one key (enter, backspace, escape, tab, alt+space, ctrl+<c>, alt+<c>)
-;;   [:keys ["a" "b"]]         several keys
-;;   [:screen "text"]          wait until the screen (and 200 lines of scrollback) contains text
-;;   [:visible "text"]         wait until the visible screen contains text
-;;   [:fg "name"]              wait until the pane's foreground process is name
-;;   [:file path "text"]       wait until the file holds exactly text
-;;   [:expect name]            wait until the screen and cursor are exactly
-;;                             <:golden>/<scenario>.<name>.txt, then check they hold 30 ms
-;; KAJDRIVE_UPDATE=1 makes :expect write what it sees as the golden instead.
-;; KAJ_BIN picks the kaj binary (else this checkout's zig-out/bin/kaj, else kaj on PATH).
 (ns kajdrive
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -77,7 +54,6 @@
         go (str rt "/go")
         launcher (str rt "/launch.sh")
         env (base-env env rt)]
-    ;; The pane's shell waits for go, so the program starts at its size.
     (spit launcher (str "#!/bin/sh\nwhile [ ! -e " go " ]; do sleep 0.01; done\ncd "
                         (pr-str (str cwd)) " || exit 1\nunset KAJ_NATIVE_FD\nexec"
                         (apply str (map #(str " '" (str/replace (str %) "'" "'\\''") "'") cmd)) "\n"))

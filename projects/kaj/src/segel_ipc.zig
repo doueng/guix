@@ -1,8 +1,3 @@
-//! Pure-Zig IPC bridge to `segel`:
-//!   - SGTG v2 control socket (`$SGTG2_SOCKET` or `$XDG_RUNTIME_DIR/segel-sgtg2-<WAYLAND_DISPLAY>.sock`)
-//!     sending sealed memfd + wake eventfd via SCM_RIGHTS.
-//!   - `$SEGEL_SOCKET` atomic tab-group reconciliation (`segel.main/reconcile-kaj-auto!`).
-//!   - `$XDG_RUNTIME_DIR/kaj/windows.edn` atomic state file for `segel/init.clj` & `mux-tab`.
 const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
@@ -17,16 +12,10 @@ pub const TabSnapshot = struct {
     guard: u8,
     pair_pane_id: u32 = 0,
     pair_px: u32 = 0,
-    /// This daemon created (and still holds) the pane's Wayland window. Only such panes
-    /// are ours to reconcile: a tag like `kaj-pane-1` from a headless or secondary daemon
-    /// would otherwise resolve to the live daemon's window of the same tag.
     wl_bound: bool = false,
     pair_wl_bound: bool = false,
 };
 
-/// Copies the tabs this daemon owns on Wayland into `out` (dropping pair panes without a
-/// window) and returns them with the index of `active_idx`'s tab among them (0 if it is
-/// not owned).
 pub fn ownedTabs(active_idx: usize, tabs: []const TabSnapshot, out: []TabSnapshot) struct { tabs: []TabSnapshot, active: usize } {
     var n: usize = 0;
     var active: usize = 0;
@@ -52,13 +41,9 @@ pub const SegelIpc = struct {
     ctl_path: [256]u8 = @splat(0),
     ctl_path_len: usize = 0,
     reconcile_needed: bool = false,
-    /// The last reconcile sent named a window segel had not mapped yet, or got no answer.
     unsettled: bool = false,
-    /// Asynchronous deadline (ms) for segel's `:settled` / `:unmapped` reply in the main
-    /// poll loop (never blocks the event loop). Tests set 0 to close immediately after write.
     reply_wait_ms: i32 = 150,
     raise_on_reconcile: bool = false,
-    /// Pending non-blocking ctl socket awaiting segel's reconcile reply.
     reconcile_fd: i32 = -1,
     reconcile_deadline_ms: i64 = 0,
     reconcile_rx: [256]u8 = @splat(0),
@@ -86,7 +71,6 @@ pub const SegelIpc = struct {
             const p = std.fmt.bufPrint(&self.ctl_path, "{s}/segel-{s}.sock", .{ xdg, wl }) catch "";
             self.ctl_path_len = p.len;
         }
-        // A profile Kaj (the drop-down) is no tab group of segel's.
         if (profile.name() != null) self.ctl_path_len = 0;
 
         _ = self.ensureSgtgConnected();
@@ -212,8 +196,6 @@ pub const SegelIpc = struct {
         };
     }
 
-    /// Publish `$XDG_RUNTIME_DIR/kaj/windows.edn` so `segel/init.clj` and `mux-tab` can
-    /// read live Kaj tabs without polling or spawning extra shells.
     pub fn writeWindowsEdn(rdir: []const u8, active_idx: usize, tabs: []const TabSnapshot) void {
         var path_buf: [320]u8 = undefined;
         const path = std.fmt.bufPrint(&path_buf, "{s}/windows.edn", .{rdir}) catch return;
@@ -240,12 +222,6 @@ pub const SegelIpc = struct {
         checkpoint.writeFileAtomic0600(path, w.written()) catch {};
     }
 
-    /// Reconcile Kaj's tab strip (including optional per-tab Tern pair bottom panes) into
-    /// `segel`'s native tab bar & `:below` vsplit layout in a single atomic transaction
-    /// over `$SEGEL_SOCKET`. Resolves `kaj-pane-<id>` window tags directly inside `segel`.
-    /// Sends nothing unless `wayland_live` (kaj holds a live compositor connection), and
-    /// only names tabs whose windows this daemon created (`wl_bound`), so a headless or
-    /// test daemon pointed at the live `$SEGEL_SOCKET` cannot rearrange the live tabs.
     pub fn reconcileTabs(
         self: *SegelIpc,
         wayland_live: bool,
@@ -281,7 +257,6 @@ pub const SegelIpc = struct {
             checkpoint.writeEscapedEdnString(&w, t.title) catch return false;
             w.writeByte(']') catch return false;
         }
-        // Per-tab layouts + pair->owner lookup for Tern pair bottom panes (T415)
         w.writeAll("])) pair-specs [") catch return false;
         var n_pairs: usize = 0;
         for (tabs) |t| {
@@ -298,21 +273,13 @@ pub const SegelIpc = struct {
         if (focus_pane_override != 0) {
             w.print("fov (by-tag \"kaj-pane-{d}\") act (or (pair-owner fov) (when (some #{{fov}} ids) fov) (by-tag \"kaj-pane-{d}\") (first ids)) foc (or fov act) ", .{ focus_pane_override, active_pane }) catch return false;
         } else if (raise) {
-            // Until segel maps the active tab's window (just after tab.new) keep the
-            // current focus: falling back to the first tab focused its owner pane, and
-            // noteFocus then forgot that tab's focused pair pane.
             w.print("cur (:focused @segel.main/wm) new (by-tag \"kaj-pane-{d}\") act (cond new new (some #{{cur}} ids) cur (pair-owner cur) (pair-owner cur) :else (first ids)) foc (cond new new (some #{{cur}} all-ids) cur :else act) ", .{active_pane}) catch return false;
         } else {
-            // Passive reconcile (e.g. background title update, pair.open, pair.rows): preserve
-            // whichever Kaj tab or pair pane segel currently has focused.
             w.print("cur (:focused @segel.main/wm) act (cond (some #{{cur}} ids) cur (pair-owner cur) (pair-owner cur) :else (or (by-tag \"kaj-pane-{d}\") (first ids))) foc (cond (some #{{cur}} all-ids) cur :else act) ", .{active_pane}) catch return false;
         }
         w.writeAll("act-layout (get tlayouts act) tiled (vec (:tiled act-layout)) below (:below act-layout) ") catch return false;
         w.writeAll("hidden (vec (remove (set tiled) pair-ids)) ") catch return false;
         w.print("spec (cond-> {{:tabs ids :active act :focus foc :tiled tiled :hidden hidden :tab-layouts tlayouts :known all-ids :ours all-ids :labels labels :raise? {s}}} below (assoc :below below))] ", .{if (raise) "true" else "false"}) catch return false;
-        // The answer says whether segel had a window for every tag named: one it has
-        // not mapped yet (a pair pane just opened) is left out, so its :below is lost
-        // until a later reconcile names it again.
         w.print("(when (seq ids) (segel.main/reconcile-kaj-auto! spec)) (if (= (count all-ids) {d}) :settled :unmapped))\n", .{tabs.len + n_pairs}) catch return false;
 
         const msg = w.written();
@@ -329,7 +296,6 @@ pub const SegelIpc = struct {
         }
         _ = linux.shutdown(fd, linux.SHUT.WR);
 
-        // Supersede any older in-flight reconcile reply without blocking the event loop.
         self.closeReconcileFd();
         self.unsettled = true;
         if (self.reply_wait_ms <= 0) {
@@ -342,7 +308,6 @@ pub const SegelIpc = struct {
         return true;
     }
 
-    /// Non-blocking drain of segel's `:settled` / `:unmapped` reply on `reconcile_fd`.
     pub fn pollReconcileReply(self: *SegelIpc, t_ms: i64, check_deadline: bool) ReconcileReply {
         if (self.reconcile_fd < 0) return if (self.unsettled) .unsettled else .settled;
         var done = false;
