@@ -13,10 +13,10 @@
   (:import [java.time Duration Instant]))
 
 (def default-config
-  {:mode :digest        ;; :off | :digest | :file (Stage 4 default: :digest)
-   :max-per-day 3       ;; bounds Router + Worker token spend, matching obs.triage
-   :quiet-days 7        ;; same invariant signature never re-files inside 7 days
-   :auto-fix #{}})      ;; set of repo names opted into automatic :change Workers, e.g. #{"roder"}
+  {:mode :digest
+   :max-per-day 3
+   :quiet-days 7
+   :auto-fix #{}})
 
 (defn config-file []
   (str (fs/path (System/getProperty "user.home") ".config" "sim-hunter.edn")))

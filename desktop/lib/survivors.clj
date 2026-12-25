@@ -15,7 +15,7 @@
   (let [base (some-> (first argv) (str/replace #".*/" ""))
         id-arg (fn [] (second (drop-while #(not= "--id" %) argv)))]
     (cond (pair? argv "super" "serve") {:id "varv-super" :label "varv controller (varv-super)" :may-restart true}
-          (pair? argv "super" "host") ;; It restarts itself only once no Worker runs; a Worker it took along is a problem of its own.
+          (pair? argv "super" "host")
           {:id "varv-host" :label "varv host (varv-host: Router and Workers)" :may-restart true}
           (and (pair? argv "varv.main" "acp") (= "router" (id-arg))) {:id "router" :label "varv Router session" :may-restart true}
           (pair? argv "varv.main" "acp") {:id (str "acp:" (id-arg)) :label (str "varv session " (id-arg))}
@@ -54,7 +54,6 @@
   "The rows of QUERY in varv's DB, or nil, with a warning, when it cannot be read."
   [db query]
   (when (fs/exists? db)
-    ;; Loading varv.sqlite loads libsqlite3, whose lack must not stop a switch.
     (try (let [[open query* close!] (map requiring-resolve '[varv.sqlite/open varv.sqlite/query varv.sqlite/close!])
                c (open db {:read-only true})]
            (try (query* c query) (finally (close! c))))
@@ -108,7 +107,6 @@
   (let [deadline (+ (System/currentTimeMillis) (or ms 30000))]
     (loop []
       (let [after (snapshot)
-            ;; varv records a finish before it ends the session, so a record read after the processes explains each gone one.
             bad (problems before after (finished-sessions before))]
         (if (and (seq bad) (< (System/currentTimeMillis) deadline))
           (do (Thread/sleep 1000) (recur))

@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; Run Bazel builds/tests through a 2-slot fixed-path jj runner pool so all
-;; Worker threads share at most 2 warm Bazel JVMs instead of spawning one JVM
-;; per Worker workspace.
-;;
-;; Usage:
-;;   bazel-runner [--repo DIR] [--slots N] [--pool-dir DIR] [--] <bazel-args...>
 (ns bazel-runner-cli
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]

@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; facts-restore: Stage 4 Desktop Time Machine sub-2s parallel restore orchestrator.
-;; Reads the latest (or --as-of <ns>) keyframe from mmap'd virke.facts, pre-loads
-;; segel's declarative :restore layout rules, and launches kaj + tern/skal in parallel.
-;; Rollback: set VIRKE_FACTS_RESTORE=0 to bypass and use legacy restore.edn / kaj-save.
 (ns facts.restore
   (:require [babashka.process :as proc]
             [clojure.edn :as edn]

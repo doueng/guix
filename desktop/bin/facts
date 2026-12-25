@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; facts: CLI for virke.facts — status, Datalog queries, reactive watch,
-;; physical privacy redaction (forget), and Desktop Time Machine checkpoint/restore.
 (ns facts.cli
   (:require [clojure.edn :as edn]
             [clojure.pprint :as pp]

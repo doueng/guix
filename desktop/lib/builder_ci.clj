@@ -10,8 +10,6 @@
 (def stuck-hours 4)
 (def cache-stale-hours 3)
 (def min-free-gb 5)
-;; The nightly run is the longest gap between scheduled readers of the cache, so an
-;; entry evicted sooner than this is gone before the run that would reuse it.
 (def min-cache-idle-hours 24)
 
 (defn status-cache-path

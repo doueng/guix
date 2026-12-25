@@ -1,24 +1,4 @@
 #!/usr/bin/env snabb
-;; ext-reload: build an unpacked Chrome extension of yours, activate or reload it in the running
-;; Flatpak Chrome and reload the tabs its content scripts match. The extensions are the lines of
-;; desktop/build/chrome/extensions.edn. Your own Chrome keeps them loaded in its profile (ext-reload load,
-;; one click each). A Chrome chrome-unified starts on its own --user-data-dir with CHROME_DEVTOOLS_DIR gets
-;; its DevTools pipe on FIFOs (desktop/lib/chrome_devtools.clj) and autoload, which loads them all with no
-;; click; Chrome refuses the pipe on its default profile (T494).
-;;
-;;   ext-reload NAME [--no-build] [--tabs all|active|none]   build, reload, reload tabs
-;;   ext-reload load NAME...                                  load now from this repo, retire old copies
-;;   ext-reload autoload                                      load the helper and every extension (chrome-unified runs it);
-;;                                                            with EXT_RELOAD_PROFILE set, that profile's extensions and no helper;
-;;                                                            one whose service worker changed is reinstalled, storage kept (T532)
-;;   ext-reload list                                          the extensions and what Chrome has loaded
-;;   ext-reload serve                                         the hub (the ext-reload Home service)
-;;   ext-reload setup                                         put the helper extension in place
-;;   ext-reload open URL [--notify]                           open URL, chrome:// pages too, in a new tab
-;;   ext-reload do ACTION [--notify]                          a Chrome action: zoom-in, bookmark, reopen-tab (chrome-actions)
-;;   ext-reload windows                                       Chrome's windows and their tabs, as JSON
-;;   ext-reload window open [URL...] | close ID               open or close a Chrome window (T240)
-;;
 (ns ext-reload
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
@@ -150,7 +130,6 @@
                                   :icon-key ik}))
                              (or tabs []))
             all-icons (merge (into {} (for [[k v] icons] [(name k) (str v)])) @extra-icons)]
-        ;; Upload new favicons one per small IPC message so large icon batches never exceed IPC limits.
         (doseq [[k v] all-icons
                 :when (and v (not (str/blank? v)))]
           (segel/ctl (list 'when-let ['f '(resolve 'segel.main/set-chrome-tabs!)]

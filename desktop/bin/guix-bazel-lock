@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; Refresh guix-tools.lock.json with immutable /gnu/store paths for Bazel's @guix_tools repo.
-;; Usage: guix-bazel-lock [--out PATH] [--profile DIR]
 (ns guix-bazel-lock
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]

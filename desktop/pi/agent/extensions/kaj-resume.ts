@@ -1,4 +1,3 @@
-// Reports this session to Kaj (OSC 7577) so a restored pane resumes it; same protocol as desktop/lib/resume.clj.
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";

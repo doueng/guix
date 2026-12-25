@@ -1,4 +1,3 @@
-;; Program Resume Protocol (OSC 7577), as Kaj implements it (~/projects/kaj/src/osc7577.zig).
 (ns resume
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -81,7 +80,6 @@
 
 (defn- exe [pid] (try (str (fs/read-link (str "/proc/" pid "/exe"))) (catch Exception _ nil)))
 
-;; Kaj checks the program's argv[0] when OSC 7577 arrives, so report after exec.
 (defn report-after-exec! [pid exe0 tty report]
   (loop [n 0]
     (when (and (< n 100) (= exe0 (exe pid)))

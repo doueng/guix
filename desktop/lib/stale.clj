@@ -20,8 +20,6 @@
     :inputs ["/etc/roder"]
     :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}
    {:id "kaj" :label "kaj server" :argv0 #"^kaj$" :arg #"^server$" :profile-bin "kaj"
-    ;; kaj reload hands the daemon to the new build in place; a build whose state
-    ;; layout differs refuses it, and only then does Kaj need the restart.
     :fix {:cmd "kaj reload (tabs, shells and scrollback stay)" :run [:kaj-reload]}}
    {:id "tern" :label "Tern" :exe #"/bin/tern$" :profile-bin "tern" :own-rows true}])
 

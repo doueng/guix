@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; Launch agy in super-agent manager mode alongside a live agy-threads companion tab in Kaj.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]

@@ -67,7 +67,6 @@ prints its path, one per line. The entries form one quoted list."
                        (finally (fs/delete-if-exists script)))))
         fresh (str link "." (random-uuid))]
     (fs/create-dirs (fs/parent link))
-    ;; Two checks can link at once; a rename never leaves the link missing.
     (fs/create-sym-link fresh target)
     (fs/move fresh link {:replace-existing true :atomic-move true})
     target))
@@ -240,8 +239,6 @@ prints its path, one per line. The entries form one quoted list."
                   (doseq [b ["main" "master"]]
                     (when-not (str/blank? (q (str "present(bookmarks(exact:\"" b "\")) & ::" c)))
                       (jj repo "bookmark" "set" b "-r" c)))
-                  ;; Rebase default@ onto c when it sits directly on h (even if non-empty,
-                  ;; since we already verified default@ did not modify checkouts.lock).
                   (when (= wc-parent h)
                     (run repo "jj" "--no-pager" "rebase" "-r" "default@" "-d" c))
                   {:status :landed :commit c :message message :rebased? (= wc-parent h)}))

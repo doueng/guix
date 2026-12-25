@@ -141,7 +141,6 @@
                                     (catch Exception e {:exit 1 :err (ex-message e)}))]
     (if (zero? exit)
       nil
-      ;; Fall back to varv say if utkik is not serving yet.
       (or (file-varv! text) nil))))
 
 (defn file!

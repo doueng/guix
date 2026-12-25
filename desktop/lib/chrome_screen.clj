@@ -23,7 +23,6 @@
 
 (defn class? [screen c] (boolean (some #{c} (classes screen))))
 
-;; Any prefix counts, so a future rename is found and reported, not missed.
 (defn- window [{:keys [class]}]
   (first (filter #(let [c (str (:class %))] (or (= c class) (str/ends-with? c (str "." class)))) (segel/clients))))
 

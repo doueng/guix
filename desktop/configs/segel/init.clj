@@ -289,7 +289,6 @@
 (defn- open-kaj! [] (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- restart-segel! [] (sh! "segel restart"))
 (defn- restart-kaj! []
-  ;; mux/restart-kaj-server!: `kaj reload`, which keeps the shells, else a clean quit.
   (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal --restart"))
 
 (swap! vm/keyreg
@@ -330,7 +329,6 @@
              (keys/register-app-route {:class "google-chrome" :chord "CTRL+L" :remap "CTRL+SHIFT+H"})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+SPACE" :leader :local-kaj})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+W" :label "Close Kaj window" :fn close-kaj-window!})
-             ;; The < and > keys without Shift. Alt+. takes the shell's last argument in Kaj; M-< and M-> still reach the app.
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+COMMA" :label "Prev Kaj tab" :fn #(step-tab! -1 "mx.tab.prev")})
              (keys/register-app-route {:class kaj-pane-class :chord "ALT+PERIOD" :label "Next Kaj tab" :fn #(step-tab! 1 "mx.tab.next")})
              (as-> r (reduce (fn [r n] (keys/register-app-route r {:class kaj-pane-class :chord (str "CTRL+" n) :label (str "Kaj tab " n)
@@ -526,12 +524,6 @@
     (swap! vm/keyreg keys/register-bind "SUPER+D"
            {:label "System HUD" :on-press #((resolve 'segel.main/toggle-hud!) hud)})))
 
-;; The drop-down terminal: Cmd+P brings a Kaj down from the top edge
-;; over the top half of the screen, from anywhere, and sends it back up (only
-;; Cmd+P: Esc stays the terminal's, for vim and TUIs). It is its own Kaj
-;; (KAJ_PROFILE=drop: own session, apart from the Kaj tabs), so the shell in
-;; it lives on while it is up. With no window
-;; open, the first Cmd+P starts one (a new tab when its Kaj still runs).
 (when (resolve 'segel.main/set-dropdown!)
   ((resolve 'segel.main/set-dropdown!)
    {:class "^dev\\.engstrand\\.Kaj\\.drop$"

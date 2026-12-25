@@ -1,4 +1,3 @@
-// freePort, eventually, and portal-free D-Bus helpers from test_env.clj, for Node tests.
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';

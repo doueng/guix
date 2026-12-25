@@ -86,7 +86,6 @@
 (defn- crashed-service [k]
   (second (re-find #"^\[:crash \"([^\"]+)\"\]$" (str k))))
 
-;; Alerts about something that is over: nothing will resolve them, so reading one is the fix.
 (def event-alerts [:earlyoom])
 
 (defn alert-items [alerts since & [recovered]]

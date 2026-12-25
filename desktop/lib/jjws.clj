@@ -66,9 +66,6 @@
   (str "name ++ \"\\t\" ++ root ++ \"\\t\" ++ target.change_id().short(8) ++ \"\\t\" ++ target.empty()"
        " ++ \"\\t\" ++ target.committer().timestamp().format(\"%s\") ++ \"\\t\" ++ target.description().first_line() ++ \"\\n\""))
 
-;; agy (Antigravity) starts its own workspaces as <repo>/.jj-workspaces/agy-<slug>
-;; (desktop/configs/antigravity/AGENTS.md). Its sessions cannot be told apart from
-;; outside, so one counts as in use while its working copy moved recently.
 (def agy-idle-days 7)
 
 (defn agy-workspace? [{:keys [name path repo]}]
@@ -78,8 +75,6 @@
 (defn- agy-active? [modified now]
   (and modified (.isAfter ^java.time.Instant modified (.minus ^java.time.Instant now (java.time.Duration/ofDays agy-idle-days)))))
 
-;; varv runs a Worker's jj with JJ_OP_USERNAME=<thread>/<worker> (varv.super.workspace/op-user), so
-;; the op log says whose a workspace outside varv's own folder is, such as a scratch copy in /tmp.
 (def ^:private added-template
   "if(description.starts_with(\"add workspace '\"), user ++ \"\\t\" ++ description.first_line() ++ \"\\n\")")
 
@@ -89,7 +84,6 @@
   (into {} (keep (fn [line]
                    (when-let [[_ user name] (re-matches #"(.*?)\tadd workspace '(.*)'" line)]
                      [name (second (re-find #"^(T\d+)/W\d+@" user))])))
-        ;; Newest first in the log, so the last addition of a reused name wins.
         (reverse (str/split-lines (:out (jj! env repo "--ignore-working-copy" "op" "log" "--no-graph" "-T" added-template))))))
 
 (defn- cwds
@@ -112,7 +106,6 @@
         thread (re-find #"^T\d+" base)
         worker (when live (get-in live [:workers thread]))
         pool (when (fs/directory? p) (some (fn [[d why]] (when (under? p (canon d)) why)) (pool-dirs env)))
-        ;; Workers started before JJ_OP_USERNAME name theirs after the thread.
         maker (delay (when-not varv-dir
                        (or (@makers name) (some->> (re-find #"(?i)^t(\d+)-" name) second (str "T")))))
         maker-worker (delay (when live (get-in live [:workers @maker])))]

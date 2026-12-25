@@ -23,9 +23,6 @@
 
 (def title "varv: write to the Router")
 
-;; Cmd+I shows a popup started ahead: segel's varv-popup-warm rule holds
-;; a window with this title unseen until Cmd+I unstashes it, so it shows at
-;; once instead of after Tern's cold start.
 (def warm-title "varv: warm popup")
 
 (defn command

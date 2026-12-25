@@ -108,7 +108,6 @@
          desired-vol-names (set (map :name (:volumes desired)))
          ops (transient [])]
 
-     ;; 1. SSH keys (create if missing; warn on key mismatch rather than silent replace).
      (doseq [dk (:ssh-keys desired)
              :let [lk (get live-keys (:name dk))]]
        (cond
@@ -125,7 +124,6 @@
          (conj! ops {:op :warn-ssh-key-drift :kind :ssh-key :name (:name dk)
                      :reason "live Hetzner SSH key differs from spec; rotate explicitly"})))
 
-     ;; 2. Firewalls: create, update rules, label, and reconcile server attachments.
      (doseq [dfw (:firewalls desired)
              :let [lfw (get live-fws (:name dfw))
                    desired-srvs (set (:apply-to-servers dfw))
@@ -141,7 +139,6 @@
        (when (and lfw (not= mv (get (:labels lfw) mk)))
          (conj! ops {:op :set-firewall-labels :kind :firewall :name (:name dfw)
                      :labels (merge (:labels lfw) label-map)}))
-       ;; Attach only to servers that exist live (missing servers get a bootstrap warning below).
        (doseq [sname (sort (set/difference desired-srvs live-attached))]
          (when (contains? live-srvs sname)
            (conj! ops {:op :apply-firewall-to-server :kind :firewall
@@ -150,7 +147,6 @@
          (conj! ops {:op :remove-firewall-from-server :kind :firewall
                      :name (:name dfw) :server sname})))
 
-     ;; 3. Servers (owned by `guix deploy` for creation; we guard spec/labels/delete-protection).
      (doseq [ds (:servers desired)
              :let [ls (get live-srvs (:name ds))]]
        (cond
@@ -174,7 +170,6 @@
            (when (and (:protect? ds) (not (:delete-protection ls)))
              (conj! ops {:op :enable-server-protection :kind :server :name (:name ds)})))))
 
-     ;; 4. Volumes: create, grow-only resize, protect, attach/detach.
      (doseq [dv (:volumes desired)
              :let [lv (get live-vols (:name dv))]]
        (cond
@@ -214,7 +209,6 @@
              (when (and want-srv (not= cur-srv want-srv) (contains? live-srvs want-srv))
                (conj! ops {:op :attach-volume :kind :volume :name (:name dv) :server want-srv}))))))
 
-     ;; 5. Managed resources removed from spec (strictly scoped to managed-label + allow-destroy).
      (doseq [lfw (sort-by :name (:firewalls live))
              :when (and (managed? desired lfw) (not (contains? desired-fw-names (:name lfw))))]
        (if (contains? allow-destroy (:name lfw))
@@ -333,11 +327,8 @@
        :delete-volume
        (update st :volumes (fn [vs] (vec (remove #(= (:name %) (:name op)) vs))))
 
-       ;; Warnings and blocking errors do not mutate state.
        st))
    live ops))
-
-;; --- Offline repo consistency checks (nftables.conf + topology.scm) ---
 
 (defn parse-nftables-public-ports
   "Extract public (non-interface-scoped) accepted ports from nftables.conf as
@@ -391,8 +382,6 @@
     (when (and srv (not (:protect? srv)))
       (conj! problems "hetzner.edn server guix-builder must set :protect? true"))
     (persistent! problems)))
-
-;; --- Thin hcloud CLI boundary ---
 
 (defn read-token []
   (or (not-empty (System/getenv "HCLOUD_TOKEN"))

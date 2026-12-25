@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Train the JDK AOT cache that Guix's bazel wrapper loads to start its server faster.
-;; Usage: bazel-aot [--force]
-;; BAZEL picks another bazel; BAZEL_NO_AOT=1 makes the wrapper ignore the cache.
 (ns bazel-aot
   (:require [babashka.fs :as fs]
             [babashka.process :as p]

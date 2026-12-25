@@ -16,8 +16,6 @@
   (when (and (number? (get before k)) (number? (get after k)))
     (- (get after k) (get before k))))
 
-;;; segel: an idle desktop draws no full-screen frame
-
 (defn segel-idle-item
   "Judge two `segel.main/perf` samples taken MS apart. A window without a single
   client commit is idle; a full-damage frame then is a repaint nothing asked for.
@@ -46,8 +44,6 @@
 
       :else
       (item :ok (format "segel idle: %d frames, none full-screen, in %.0f s" frames secs)))))
-
-;;; factd: telemetry arrives and none of it is lost
 
 (def frame-fact-window-min 10)
 (def manifest-warn-ratio 0.8)
@@ -96,8 +92,6 @@
         [(item :ok (str "factd: no lost batches or torn bytes, manifest " (Math/round (* 100 ratio)) "% full"
                         (when (number? frame-age-s) (str ", newest frame fact " (long frame-age-s) " s old"))))]))))
 
-;;; j313-sched: the scheduler routes frame-critical tasks
-
 (def j313-max-age-ms 10000)
 
 (defn j313-item
@@ -129,8 +123,6 @@
 
       :else
       (item :ok (str "j313-sched: " compositor " compositor and " focused " focused dispatches")))))
-
-;;; sim-hunter: the nightly ran, recently, and passed
 
 (def sim-stale-hours 36)
 

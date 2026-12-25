@@ -198,6 +198,8 @@
           (get-in r [:config :ok?]) {:exit 0}
           :else {:exit 1 :err (str (get-in r [:config :error]) "; it kept the config before")})))
 
+(def ^:private kaj-reload-no-handoff-exit 2)
+
 (defn perform! [[op & args]]
   (case op
     :herd (let [[scope name] args]
@@ -216,10 +218,8 @@
     :tern-restart (tern-restart! (first args))
     :tern-reload (tern-reload! (first args))
     :segel-reload (run [segel-bin "reload"] {:extra-env env})
-    ;; Exit 2: no handoff is possible (another state layout, or a kaj from before live
-    ;; reload). Nothing is wrong and nothing ran, so this is a note, not a failure.
     :kaj-reload (let [r (run ["kaj" "reload"] {:extra-env env})]
-                  (if (= 2 (:exit r))
+                  (if (= kaj-reload-no-handoff-exit (:exit r))
                     {:exit 0 :scheduled (str (str/trim (str (:out r))) "; " stale/kaj-restart-manual)}
                     r))))
 

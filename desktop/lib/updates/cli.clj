@@ -53,8 +53,6 @@
             :warn! warn!}
            opts)))
 
-;; --- Selector parsing & strict validation ---
-
 (defn normalize-selector [sel]
   (let [[src item] (str/split sel #"/" 2)
         canonical (get source-aliases src src)]
@@ -89,8 +87,6 @@
                            (or (nil? (:name sel)) (= name (:name sel)))))
                     parsed-sels))
             items)))
-
-;; --- Inventory ---
 
 (defn- package-then [{:keys [rebuild]}]
   (let [r (set rebuild)]
@@ -207,8 +203,6 @@
                                       :when (not-any? :error xs)]
                                   [src (set (map :name xs))]))}))
 
-;; --- Checking / Refreshing ---
-
 (defn drop-pruned
   "Cached channel :prunable lists outlive `updates prune`; keep only overrides
   still in pins.lock."
@@ -301,8 +295,6 @@
        :cache final-cache
        :pins pins})))
 
-;; --- Outdated predicate & formatting ---
-
 (defn outdated? [{:keys [current latest build latest-build commit latest-commit error]}]
   (and (not error)
        (boolean (or (and latest (not= current latest))
@@ -370,8 +362,6 @@
                   "."
                   (when (seq shown) " Apply with: updates apply [SOURCE[/NAME] ...]")))
     (boolean (seq errored))))
-
-;; --- Apply & Diff ---
 
 (defn plan-apply [items parsed-sels]
   (let [explicit? (fn [{:keys [source name]}]
@@ -452,8 +442,6 @@
             (println (str "  " step (when (and (= prebuild :skipped) (#{"make pull" "make home" "make switch"} step))
                                       " JOBS=1")))))
         (boolean (or (seq all-failed) (= prebuild :failed)))))))
-
-;; --- Revision banner & CLI ---
 
 (defn revision [repo]
   (let [jj #(apply p/shell {:dir repo :out :string :err :string :continue true} "jj" "--ignore-working-copy" %&)

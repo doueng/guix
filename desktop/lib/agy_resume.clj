@@ -1,7 +1,3 @@
-;; agy (Antigravity CLI) PreInvocation hook: tell Kaj, over OSC 7577, to bring this
-;; tab back as `agy --conversation <id>` after a restart. agy runs hooks with its own
-;; environment (OSC7577_TOKEN) and controlling terminal, and passes the conversation
-;; on stdin; desktop/configs/antigravity/hooks.json wires it up.
 (ns agy-resume
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]

@@ -150,7 +150,6 @@ exit $rc
             (archive-to! drepo (commit-of drepo "@") nil (str stage "/" d)))))
       (when (= suite "varv")
         (fs/copy (str (fs/parent (fs/real-path *file*)) "/sim-hunter") (str stage "/sim-hunter")))
-      ;; zig deps are symlinks beside the project, as sim-hunter's extract-sources lays them out
       (doseq [d deps]
         (fs/create-dirs (str stage "/" dir "/deps"))
         (fs/create-sym-link (str stage "/" dir "/deps/" d) (str remote-root "/run-" id "/" d)))

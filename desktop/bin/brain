@@ -65,7 +65,6 @@ Add --json for the server's JSON. BRAIN_URL names another server.")
       404 (die 1 (if (str/starts-with? path "/api/item/") "brain: no such item" "brain: the server has no") path)
       (die 1 "brain:" base "answered" (:status r)))))
 
-;; Saved pages are untrusted, and a raw escape sequence would drive the terminal.
 (defn printable [s] (str/replace (str s) #"[\p{Cntrl}\u0080-\u009f&&[^\n\t]]" ""))
 
 (defn date [epoch]

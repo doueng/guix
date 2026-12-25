@@ -28,7 +28,6 @@
   [self-pkg text]
   (let [refs (for [[_ pkg] (re-seq #"\"//((?:projects|desktop/build)/[^\":]+):" (str text))]
                pkg)
-        ;; Any BUILD.bazel that loads //tools/malm:defs.bzl depends on //projects/malm.
         uses-malm? (boolean (re-find #"\"//tools/malm:defs\.bzl\"" (str text)))]
     (disj (cond-> (set refs)
             uses-malm? (conj "projects/malm"))

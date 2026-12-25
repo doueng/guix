@@ -9,8 +9,6 @@ input type:touchpad {
 exec dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP
 exec /run/current-system/profile/libexec/polkit-gnome-authentication-agent-1
 
-# Recovery must not depend on Kaj, snabb or stowed ~/.local/bin scripts, so
-# Cmd+Return opens the Guix-profile foot; Kaj stays one chord away.
 bindsym $mod+Return exec foot
 bindsym $mod+Shift+Return exec ~/.local/bin/mux-terminal
 bindsym $mod+t exec foot

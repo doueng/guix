@@ -49,8 +49,6 @@
           (finally
             (.shutdown pool)))))))
 
-;; --- Per-repo locked git checkout cache ---
-
 (def ^:private repo-locks (atom {}))
 (def ^:private fetched-repos (atom #{}))
 
@@ -77,8 +75,6 @@
               (sh "git" "clone" "-q" "--filter=blob:none" (str "https://github.com/" repo) dir)))
         (swap! fetched-repos conj dir)))
     dir))
-
-;; --- GitHub release picking (pure, tested independently) ---
 
 (defn pick-github-release
   "Choose the best release/tag from GitHub GraphQL repository data for item.
@@ -209,8 +205,6 @@
                 :else
                 (assoc item :error (str "GitHub repository not found: " repo)))))
           items)))
-
-;; --- Other Checkers ---
 
 (defn head-commit [url ref]
   (let [out (sh "git" "ls-remote" url ref)]
@@ -405,8 +399,6 @@
       (catch Exception e
         (assoc item :error (last-line (ex-message e))))
       (finally (fs/delete-tree tmp)))))
-
-;; --- Guile introspection for Guix channels & upstream releases ---
 
 (def guix-versions-script
   "(use-modules (gnu packages) (guix packages) (ice-9 match) (ice-9 rdelim))

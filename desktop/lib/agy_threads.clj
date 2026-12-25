@@ -375,7 +375,6 @@
   "Discover recent top-level parent conversations (excluding child subagents of those parents)."
   [data-dir cache-atom {:keys [limit] :or {limit 20}}]
   (let [convs (list-brain-conversations data-dir (* 3 limit))
-        ;; Build child ID set from transcripts that call invoke_subagent
         loaded (mapv (fn [{:keys [id mtime-ms]}]
                        (let [tp (transcript-path data-dir id)
                              steps (read-transcript tp cache-atom)
@@ -406,10 +405,6 @@
                                                     (<= (- newest-ms (:mtime-ms %)) 300000))
                                               parents))]
           (:id (or recent-with-subs (first parents))))))))
-
-;; ---------------------------------------------------------------------------
-;; Timeline formatting & wrapping (plain text -> ANSI styled lines)
-;; ---------------------------------------------------------------------------
 
 (defn clip
   "Truncate plain text to at most width chars (adding ellipsis when clipped)."
@@ -530,10 +525,6 @@
             nil)))
       steps))))
 
-;; ---------------------------------------------------------------------------
-;; Snapshot text & TUI frame rendering
-;; ---------------------------------------------------------------------------
-
 (defn render-snapshot-text
   "Render a plain-text summary of a session tree (for --once)."
   [{:keys [parent subagents]} now-ms]
@@ -633,7 +624,6 @@
              ansi-bold ansi-cyan header-plain ansi-reset "\r\n"
              (str/join "\r\n" lines) "\r\n"
              ansi-dim footer-plain ansi-reset))
-      ;; Stacked layout for narrow side panes
       (let [list-rows (min (max 4 (+ 2 (count threads))) (max 4 (quot (* body-rows 2) 5)))
             log-rows (max 2 (- body-rows list-rows 1))
             list-lines (for [r (range list-rows)]

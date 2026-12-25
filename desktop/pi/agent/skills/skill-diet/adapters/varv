@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; skill-diet eval adapter for varv. Copy it to <eval-dir>/adapter.
-;;   adapter <skill-dir> <prompt> <out-dir> <work-dir>
-;; Runs one `varv acp` session in <work-dir> that sees only <skill-dir> (or no
-;; skill when it is "") and no AGENTS.md, and writes
-;; <out-dir>/result.json as references/adapter.md describes. EVAL_MODEL picks
-;; the varv model (PROVIDER/MODEL); VARV_BIN and VARV_INIT override the varv
-;; launcher and the init file it starts from.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -23,8 +16,6 @@
 (def base-init (or (System/getenv "VARV_INIT") (str (fs/expand-home "~/.config/varv/init.clj"))))
 (def init (str (fs/path out-dir "init.clj")))
 
-;; The override loads after the user's init, so only the skill under test is
-;; listed and no instruction file reaches the prompt.
 (spit init (str (slurp base-init)
                 "\n(ns varv.env)\n"
                 "(def skill-roots " (pr-str (if skill? [(str (fs/parent (fs/absolutize skill-dir)))] [])) ")\n"
@@ -72,7 +63,6 @@
       (try (.close writer) (catch Exception _))
       (when (= ::timeout (deref proc 5000 ::timeout)) (p/destroy-tree proc)))))
 
-;; varv reports skill paths canonicalised; write them under <skill-dir> as given.
 (def unalias
   (if skill?
     (let [given (str (fs/absolutize skill-dir)) real (str (fs/canonicalize skill-dir))]
@@ -87,7 +77,6 @@
        {:answer (str/join (for [u updates :when (= "agent_message_chunk" (:sessionUpdate u))]
                             (get-in u [:content :text])))
         :tokens (when usage
-                  ;; varv's input counts cache reads and writes; its output already holds thinking.
                   {:input (- (:inputTokens usage) (:cachedReadTokens usage 0) (:cachedWriteTokens usage 0))
                    :output (:outputTokens usage)
                    :cacheRead (:cachedReadTokens usage 0)
@@ -95,7 +84,6 @@
         :turns (count (filter #(and (= "usage_update" (:sessionUpdate %)) (get-in % [:_meta :varv :request])) updates))
         :stopReason (get-in response [:result :stopReason])
         :calls (vec (for [u updates :when (= "tool_call" (:sessionUpdate u))]
-                      ;; The clojure tool is varv's only tool; reads and shell commands are in its code.
                       {:name "clojure" :command (unalias (str (get-in u [:rawInput :code])))}))}
        {:pretty true}))
 

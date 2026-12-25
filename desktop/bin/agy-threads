@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; Live side-pane thread viewer for agy subagents (super-agent / manager workflow).
-;; Tails ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]

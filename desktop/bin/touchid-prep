@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; Read-only Touch ID & SEP hardware preparation and status tool for J313 (M1 Air).
-;;
-;; Subcommands:
-;;   touchid-prep status            - Read-only check of kernel, DT, SEP, firmware, ptrace_scope, biogate
-;;   touchid-prep uuid <uuid>       - Split an APFS/EFI UUID into apple_sep.os_uuid_hi / os_uuid_lo
-;;   touchid-prep prep              - (Requires root/sudo) Read-only backup of iBootSystemContainer,
-;;                                    apfs-xart-inspect check, mesacal-j313.bin extraction to
-;;                                    local/ and /var/lib/touchid/ (never /gnu/store)
 (ns touchid-prep
   (:require [babashka.fs :as fs]
             [babashka.process :as p]

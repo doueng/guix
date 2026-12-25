@@ -126,7 +126,6 @@
     (classpath/add-classpath lib-dir)))
 (require '[jjws])
 
-;; A shell lives for days, so jjws.clj is loaded again once it changed under it.
 (def ^:private jjws-file (str (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "lib" "jjws.clj")))
 (defn- jjws-stamp [] (when (fs/exists? jjws-file) (str (fs/last-modified-time jjws-file))))
 (def ^:private jjws-loaded (atom (jjws-stamp)))

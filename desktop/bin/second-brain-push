@@ -55,7 +55,6 @@
           (= 255 exit) (println "second-brain-push: builder unreachable; will retry")
           :else (die "second-brain-push: the import failed on the builder"))))))
 
-;; Offline is normal for a laptop on a timer, so it is not a failure.
 (defn gh-failed [err]
   (when (str/includes? err "error connecting")
     (println "second-brain-push: GitHub unreachable; will retry")
@@ -94,8 +93,6 @@
     (cond-> {"starred_at" starred_at "repo" (select-keys repo repo-keys)}
       text (assoc "readme" text))))
 
-;; Among many repos some star count or push date moves every hour. Alone, that
-;; is worth one push a day, not a new raw copy on the builder every run.
 (defn stable [stars]
   (mapv #(update % "repo" dissoc "stargazers_count" "pushed_at") stars))
 
@@ -131,7 +128,6 @@
         (die "second-brain-push: the import failed on the builder")))
     (import-file "x-likes" file)))
 
-;; Loaded here so that the other commands do not pay for it.
 (defn x-api [flag]
   (when-not (contains? #{nil "--full"} flag) (die "usage: second-brain-push x-api [--full]"))
   (classpath/add-classpath (str root "/projects/second-brain/src"))
@@ -155,8 +151,6 @@
           (if (and status (or (= 429 status) (<= 500 status)))
             (later (ex-message e))
             (die "second-brain-push:" (ex-message e))))))))
-
-;; --- jobs that ask a model, here because the OpenRouter key stays on the laptop
 
 (defn number-flag
   "The value of the only flag these commands take, or OTHERWISE when absent."

@@ -51,7 +51,6 @@
   (let [h (str (fs/home))
         data (or (System/getenv "XDG_DATA_HOME") (str h "/.local/share"))
         repos (concat [(str h "/guix") here] (fs/glob (str h "/projects") "*"))
-        ;; Workspaces: varv's under its data dir, agy's (and any other) under <repo>/.jj-workspaces.
         dirs (concat [h "/tmp"] repos
                      (mapcat #(when (fs/directory? %) (fs/list-dir %))
                              (concat [(str data "/bbh/super/workspaces") (str data "/varv/super/workspaces")]
@@ -72,8 +71,6 @@
     (when (fs/exists? f)
       (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (slurp f))))))
 
-;; Each probe reads a loop's counters and never writes: a stopped service
-;; reads as nil, which the verdicts in control-loops treat as skipped or down.
 (defn- edn-sh [& argv]
   (try (let [{:keys [exit out]} (apply p/sh {:continue true :in ""} argv)]
          (when (zero? exit) (edn/read-string out)))

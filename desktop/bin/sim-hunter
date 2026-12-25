@@ -113,8 +113,6 @@
                   "}\n")]
     (spit (str path) line :append true)))
 
-;;; ---- varv run-tape sweep (run in its own process by the nightly) ----
-
 (def varv-sims
   "varv's simulations by the component their findings carry. Each has its own, so
   one's standing bug neither hides the other's nor shares its signature."
@@ -129,8 +127,6 @@
     (cp/add-classpath (str varv "/src:" varv "/test"))
     {:world (of 'varv.sim.world)
      :generate-tape ((of sim-ns) 'generate-tape)
-     ;; ddmin and older callers turn liveness off, but some violations only show
-     ;; once the tape settles, so the shrink and the replay settle as the hunt did.
      :run-tape (fn [opts] (((of sim-ns) 'run-tape) (assoc opts :check-liveness? true)))}))
 
 (defn varv-profile
@@ -174,8 +170,6 @@
                                         :active-indices (set shrunk-indices)}))
             name)))
 
-;;; ---- nightly ----
-
 (defn parse-failure
   "The first `sim-hunter: <component> seed N ... failed|violation K` line in LOG, as
   {:seed :invariant}, plus a varv :sim-hunter/finding map when the log has one."
@@ -196,9 +190,6 @@
                     {:component component :repo repo :dir dir :argv (zig-argv base seeds)})]
     (into [(zig-sweep "roder" "guix" (str src "/guix/desktop/build/roder"))
            (zig-sweep "segel" "segel" (str src "/segel"))
-           ;; One of its seeds is five simulated years, minutes of work. So time ends this
-           ;; sweep, not the count, and a rerun takes the failing seed alone: a whole
-           ;; second sweep might run out of time before it.
            (-> (zig-sweep "virke-facts" "virke" (str src "/virke"))
                (update :argv conj (str "-Dsim-budget-sec=" budget-sec))
                (assoc :argv-for-seed #(zig-argv (dec %) 1)))]

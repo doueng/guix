@@ -229,7 +229,6 @@
                                  port-file (some->> (re-find #"(?:^|\x00)VARV_PORT_FILE=([^\x00]+)" env) second)]
                            :when port-file]
                        [pid port-file]))
-     ;; A host that restarts itself when idle records its version; an older one does not.
      :host-follows (some-> (:super-dir ctx) fs/parent (fs/path "versions" "host.edn") str (slurp-or nil)
                            (#(try (:pid (clojure.edn/read-string %)) (catch Exception _ nil))))
      :router-request (some-> (:super-dir ctx) (fs/path "restart-router") str (slurp-or nil)

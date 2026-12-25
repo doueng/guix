@@ -15,8 +15,6 @@
 (def check-url (or (System/getenv "WIFI_CHECK_URL") "http://connectivitycheck.gstatic.com/generate_204"))
 (def browser (or (System/getenv "WIFI_BROWSER") (str bin-dir "/chrome-unified")))
 
-;; A portal that blocks outside DNS answers only once dns-fallback has switched
-;; to the network's own resolver, which takes it two 10 s ticks.
 (def check-ms 40000)
 
 (def nmcli-bin
@@ -49,7 +47,6 @@
                             (saved))})
 
 (defn check-once []
-  ;; Not http/get: snabb's resolver gives up when a portal's DNS refuses AAAA.
   (wifi/verdict (parse-long (:out (p/sh {:continue true} "curl" "-s" "-o" "/dev/null" "-m" "4" "-w" "%{http_code}" check-url)))))
 
 (defn check!
@@ -65,7 +62,6 @@
 (defn open-login! []
   ;; A Chrome that was not running stays the child, so do not wait for it to exit.
   (deref (p/process {:out :discard :err :discard} browser login-url) 3000 nil)
-  ;; segel only marks Chrome urgent when a script opens a page in it.
   (try (some->> (segel/clients) (filter #(= "google-chrome" (:class %))) (sort-by :focusHistoryID) first :address segel/focus!)
        (catch Exception _ nil)))
 
@@ -99,8 +95,6 @@
                   (when password ["passwd-file" "/dev/stdin"]))
 
            password
-           ;; Create a private user connection (so non-admins can modify/delete it),
-           ;; then activate it with the secret supplied on stdin via passwd-file.
            (let [added (nmcli {} "connection" "add"
                               "type" "wifi" "con-name" ssid "ssid" ssid
                               "wifi-sec.key-mgmt" (name (or key-mgmt :wpa-psk))

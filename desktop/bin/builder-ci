@@ -1,17 +1,4 @@
 #!/usr/bin/env snabb
-;; Tier 2 remote full Bazel CI runner for guix-builder.
-;;
-;; Laptop subcommands:
-;;   builder-ci run [REV] [--config verify|fast|slow] [--targets //...] [--wait] [--if-room]
-;;   builder-ci status [--edn|--json]
-;;   builder-ci logs [REV]
-;;   builder-ci cache
-;;
-;; Builder subcommands (exposed via git-shell-commands/builder-ci & mcron):
-;;   builder-ci worker [--rev SHA] [--config verify] [--targets //...] [--only-if-changed] [--trigger periodic|manual|nightly]
-;;   builder-ci trigger [worker args...]
-;;   builder-ci remote-status
-;;   builder-ci remote-log [REV]
 (ns builder-ci-cli
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
@@ -60,8 +47,6 @@
   (write-edn! (ci/status-cache-path home)
               {:fetched-at (str (Instant/now)) :status status}))
 
-;;; ---- Laptop commands ----
-
 (defn- resolve-rev [revset]
   (let [r (or revset
               "latest(heads(::present(bookmarks(exact:\"master\")) | ::present(bookmarks(exact:\"main\")) | ::@-))")]
@@ -83,6 +68,8 @@
       {:ok? true :status (ci/parse-status out)}
       {:ok? false :unreachable? true})))
 
+(def ^:private exit-no-room 75)
+
 (defn- require-room!
   "Exit 75, as builder-run does, when the builder has no room for a run."
   [cfg]
@@ -90,7 +77,7 @@
                                   (builder/ssh builder/deploy-key "root" "cat /proc/loadavg /proc/meminfo"))]
     (when-let [why (ci/no-room (:status (fetch-remote-status cfg)) (when (zero? exit) out))]
       (binding [*out* *err*] (println (str "builder-ci: no room on " builder/host ": " why)))
-      (System/exit 75))))
+      (System/exit exit-no-room))))
 
 (defn- cmd-run [{:keys [pos config targets wait? if-room?]}]
   (let [revset (first pos)
@@ -109,12 +96,11 @@
                                 (apply ssh-prebuild remote-cmd))]
       (when-not wait?
         (println (str "builder-ci: triggered remote " cfg " run for " short "; check with `builder-ci status` or `builder-ci logs`")))
-      ;; The worker also exits 0 when another run is in progress and it tested nothing.
       (when (and wait? (zero? exit)
                  (not (ci/skip-unchanged? (:status (fetch-remote-status cfg))
                                           {:rev sha :config cfg :targets tgts :only-if-changed? true})))
         (binding [*out* *err*] (println (str "builder-ci: no passing run of " short " is recorded, so this is not a pass")))
-        (System/exit 75))
+        (System/exit exit-no-room))
       (System/exit exit))))
 
 (defn- cmd-status [{:keys [edn? json?]}]
@@ -150,8 +136,6 @@
       (println (if (#{0 22} exit)
                  (ci/format-cache-verdict (ci/parse-cache-metrics out))
                  (str "lru: unknown, could not read " cache-url "/metrics: " (str/trim err)))))))
-
-;;; ---- Builder-side commands ----
 
 (defn- lock-paths-present? [lock-file]
   (try
@@ -247,8 +231,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                   (p/shell "git" "clone" "--quiet" git-dir work))
                 (p/shell {:dir work} "git" "fetch" "--quiet" "origin" "+refs/heads/*:refs/remotes/origin/*")
                 (p/shell {:dir work} "git" "checkout" "--quiet" "--force" "--detach" sha)
-                ;; Keep checked-in store paths whenever present on builder so Bazel cache keys match laptop;
-                ;; regenerate locally only if any tool path is absent (e.g., before a Guix sync).
                 (let [lock-file (str work "/guix-tools.lock.json")]
                   (when (and (fs/exists? lock-file) (not (lock-paths-present? lock-file)))
                     (let [args (cond-> [(or (some-> (fs/which "snabb") str) "snabb")
@@ -273,9 +255,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                                             "bash" bazel-args)]
                              (:exit res))
                            (finally
-                             ;; Keep the fast lane's Bazel JVM warm across back-to-back landings
-                             ;; (.bazelrc's 180s idle timeout reclaims it automatically); shut down
-                             ;; after long verify/slow runs so guix-daemon prebuilds stay uncontended.
                              (when-not fast?
                                (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown"))))
                       dur (/ (- (System/currentTimeMillis) t0) 1000.0)

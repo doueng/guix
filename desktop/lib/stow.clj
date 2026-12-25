@@ -8,15 +8,12 @@
 (def claude-skills ["explain" "kaj" "obs" "test-eval"])
 (def agy-skills ["kaj" "obs" "test-eval"])
 
-;; Monorepo or sibling checkouts whose directories are stowed into Home. Each
-;; maps a package directory in the checkout to the Home directory it lands in.
 (def externals
   [{:name :varv :env "VARV_CHECKOUT" :default "guix/projects/varv" :fallback "projects/varv"
     :links [["bin" ".local/bin"] ["config" ".config/varv"]]}
    {:name :utkik :env "UTKIK_CHECKOUT" :default "guix/projects/utkik" :fallback "projects/utkik"
     :links [["bin" ".local/bin"]]}])
 
-;; Projects of this repo whose bin/ is linked into ~/.local/bin.
 (def project-bins ["spejare"])
 
 (defn checkout

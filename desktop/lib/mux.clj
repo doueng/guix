@@ -92,8 +92,6 @@
   server quit; the next one brings the tabs back from the checkpoint with fresh shells."
   []
   (let [{:keys [exit]} @(p/process ["timeout" "15" "kaj" "reload"] {:out :inherit :err :inherit})]
-    ;; It also exits 0 when nothing answers on the socket, which a live server that lost
-    ;; its socket looks like.
     (when-not (and (zero? exit) (kaj-status)) (stop-kaj-server!))))
 
 (defn kaj-send!

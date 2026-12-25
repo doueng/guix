@@ -185,8 +185,6 @@
           (fn [vs]
             (mapv #(if (= dir (:dir %)) (f %) %) vs))))
 
-;; --- channels.scm s-exp parsing and scoped commit bumping ---
-
 (defn- line-offsets [text]
   (let [lines (str/split text #"\n" -1)]
     (vec (reductions (fn [off line] (+ off (count line) 1)) 0 lines))))

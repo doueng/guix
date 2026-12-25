@@ -98,8 +98,6 @@
     (when-not (zero? exit)
       (throw (ex-info (str name " does not build: " (check/build-failure-summary err)) {})))))
 
-;; --- Unified per-item apply runner ---
-
 (defn apply-each!
   "Apply f to each item independently, collecting {:updated :failed :skipped :conflicts}.
   Never drops partial progress when one item fails. Catches Throwable: snabb's
@@ -123,8 +121,6 @@
            (update acc :failed conj {:item item :error msg})))))
    {:updated [] :failed [] :skipped [] :conflicts []}
    items))
-
-;; --- Appliers ---
 
 (defn apply-channels! [{:keys [channels-file]} items]
   (let [before (slurp channels-file)
@@ -247,8 +243,6 @@
       (pins/write-pins! pins-file (pins/remove-overrides pins-data (map :name prunable))))
     prunable))
 
-;; --- Vendored 3-way merge (refuses to advance commit on conflict!) ---
-
 (defn merge-vendored!
   "Three-way merge upstream subtree into desktop/<dir>.
   Returns vector of conflicted relative paths (including modify/delete conflicts)."
@@ -277,19 +271,14 @@
                    mine? (fs/exists? mine)
                    rel (str "desktop/" dir "/" file)]
              :when (cond
-                     ;; Upstream deleted the file
                      (not (theirs file))
                      (if (and mine? (= (slurp mine) (slurp (show current file))))
                        (do (fs/delete mine) false)
-                       ;; Local copy was modified (modify/delete conflict)
                        mine?)
 
-                     ;; Local deleted or never had the file
                      (not mine?)
                      (if (base file)
-                       ;; Deleted locally: check if upstream modified it (delete/modify conflict)
                        (not= (slurp (show current file)) (slurp (show latest file)))
-                       ;; Newly added upstream
                        (do (fs/create-dirs (fs/parent mine))
                            (fs/copy (show latest file) mine)
                            false))
@@ -335,8 +324,6 @@
 (defn apply-skills! [{:keys [repo]} items]
   (apply p/shell {:dir repo} "bun" "x" "skills" "update" "-p" "-y" (map :name items))
   {:updated (vec items) :failed [] :skipped [] :conflicts []})
-
-;; --- Read-only builder status & prebuild ---
 
 (defn builder-reachable? []
   (zero? (:exit (p/shell {:continue true :out :string :err :string}

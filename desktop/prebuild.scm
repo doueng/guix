@@ -1,7 +1,3 @@
-;; Single-invocation Guix prebuild driver for guix-builder.
-;; Lowers system, bootloader, home, manifests/*.scm, and hot build inputs in one
-;; store session, skips builds when every output is already valid, and builds
-;; missing derivations in parallel with --fallback enabled.
 (use-modules (engstrand asahi kernel)
              (engstrand config)
              (engstrand packages zig)
@@ -75,8 +71,6 @@
   (let ((mod (resolve-interface `(engstrand packages ,(string->symbol name)))))
     (module-ref mod (string->symbol name))))
 
-;; A pin like virke is a library copied into other checkouts and has no package
-;; module of its own; the full targets rebuild what uses it.
 (define (checkout-package? name)
   (search-path %load-path (string-append "engstrand/packages/" name ".scm")))
 
@@ -125,7 +119,6 @@
   (set-build-options store
                      #:use-substitutes? #t
                      #:fallback? #t)
-  ;; 1. Fast path: build changed sibling package(s) first so they become available immediately.
   (let* ((fast-drvs (if (pair? fast-names)
                         (lower-pairs store
                                      (map (lambda (n)
@@ -157,7 +150,6 @@
                 fast-drvs)
       (format #t "PREBUILD_STATUS ~a~%" (if (null? fast-missing) "noop" "built"))
       (exit 0))
-    ;; 2. Full targets: system, bootloader, home, manifests/*.scm, optional builder OS.
     (let* ((target-specs
             (append
              `(("system" . ,(operating-system-derivation %familiar-os))

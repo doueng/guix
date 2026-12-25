@@ -1,7 +1,6 @@
 #!/usr/bin/env snabb
 (require '[babashka.fs :as fs])
 
-;; ROOT_HELPER_RUN lets desktop/build/desktop-scripts/test.bb stand in for root-helper.
 (def run-dir (or (System/getenv "ROOT_HELPER_RUN") "/run/root-helper"))
 (def request (str run-dir "/requests/dmabuf-snapshot"))
 (def snapshot (str run-dir "/out/dmabuf-snapshot.txt"))

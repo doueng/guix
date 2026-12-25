@@ -86,7 +86,6 @@
       (fs/regular-file? ptr)
       (let [target (str/trim (slurp (str ptr)))
             resolved (if (fs/absolute? target) target (str (fs/path (fs/parent ptr) target)))]
-        ;; resolved is <repo>/.jj/repo
         (canonical (fs/parent (fs/parent resolved))))
 
       (fs/directory? ptr)
@@ -155,7 +154,6 @@
       (jj-shell runner-dir "--ignore-working-copy" "abandon" "-r" (str "change_id(" left ") ~ working_copies()")))
     (do
       (fs/create-dirs (fs/parent runner-dir))
-      ;; Forget any stale jj registration with the same name if its directory was deleted.
       (jj-shell repo-root "--ignore-working-copy" "workspace" "forget" ws-name)
       (jj-out repo-root "workspace" "add" "--name" ws-name "-r" commit-id (str runner-dir)))))
 
@@ -228,7 +226,6 @@
       (let [slot (acquire-slot! pool-dir (repo-slug repo-root) worker-dir num-slots)]
         (try
           (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) (snapshot-worker! worker-dir))
-          ;; Run bazel inside the fixed-path runner workspace with path rewriting.
           (let [proc (apply p/process {:dir (:dir slot) :in :inherit}
                             bazel-bin bazel-args)
                 out-f (pump-rewritten! (:out proc) System/out (:dir slot) worker-dir)

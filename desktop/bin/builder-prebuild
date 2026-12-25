@@ -155,8 +155,6 @@
       (println "checkout" name (subs commit 0 12) "from" gdir)
       (push gdir (str commit ":refs/heads/checkout-" name)))
     (prune-remote-refs! (map first pin-pairs) (map first chans))
-    ;; sim-hunter's nightly sweeps varv's run-tape world. In the monorepo varv lives under
-    ;; projects/varv in guix.git; still mirror a legacy sibling checkout when present.
     (when (fs/directory? (sibling-dir "varv"))
       (let [gdir (sibling-git-dir jj "varv")
             main (some-> (p/shell {:out :string :err :string :continue true}
@@ -417,7 +415,6 @@
                  (str "builder ci: " short " failed: " (:error status) "; log " (:log status)))
          :notify? (or (= :failed state) (= :failed (second last)))}))))
 
-;; Kept for test/config compatibility even though ci-push no longer commits pins to master.
 (def pin-cooldown-minutes
   (or (some-> (System/getenv "BUILDER_CI_PIN_COOLDOWN_MINUTES") parse-long) 60))
 
@@ -573,7 +570,6 @@
 (declare rev-status)
 
 ;; By the links' own times: Guix store items all have epoch-0 mtimes.
-;; Non-revision roots (e.g. hot-linux-source) have no -<40-hex> suffix and are kept.
 (defn prune-roots
   ([] (prune-roots (str state "/roots") #(:ok? (rev-status %))))
   ([dir] (prune-roots dir (constantly false)))

@@ -7,17 +7,12 @@
 (def home (System/getProperty "user.home"))
 (def guix (or (System/getenv "GUIX") (str home "/.config/guix/current/bin/guix")))
 (def projects (or (System/getenv "CHECKOUTS_PROJECTS") (str home "/projects")))
-;; --repo DIR, anywhere on the command line, names the repo outright.
 (def repo-flag (second (drop-while #(not= "--repo" %) *command-line-args*)))
 (def cli-args (let [[a b] (split-with #(not= "--repo" %) *command-line-args*)] (concat a (drop 2 b))))
 (def main-repo (or repo-flag (System/getenv "CHECKOUTS_REPO")
                    (some-> (try (fs/real-path (fs/path home ".local/bin/checkouts")) (catch Exception _ nil))
                            fs/parent fs/parent fs/parent str)
                    here))
-;; The repo whose lock a plain bump or status reads and writes: the one the
-;; command runs in, not the checkout ~/.local/bin/checkouts links into. A bump
-;; outside any repo with a lock refuses rather than falling back to that
-;; checkout: run from a Worker's workspace, it once rewrote ~/guix's lock.
 (def repo (or repo-flag (System/getenv "CHECKOUTS_REPO")
               (let [{:keys [exit out]} (try @(p/process {:out :string :err :string} "jj" "root")
                                             (catch Exception _ nil))
