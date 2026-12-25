@@ -1262,10 +1262,7 @@ fn hashMapF(args: []Value) E!Value {
 }
 fn arrayMapF(args: []Value) E!Value {
     if (args.len % 2 != 0) return err.throwf(.IllegalArgumentException, "No value supplied for key: {s}", .{try showValue(args[args.len - 1])});
-    var m = coll.empty_map;
-    var i: usize = 0;
-    while (i < args.len) : (i += 2) m = try coll.mapAssoc(m, args[i], args[i + 1]);
-    return m;
+    return coll.arrayMapFromKvs(args);
 }
 fn hashSetF(args: []Value) E!Value {
     return coll.setFrom(args);

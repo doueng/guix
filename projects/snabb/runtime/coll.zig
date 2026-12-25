@@ -471,6 +471,32 @@ fn amIndex(m: *value.ArrayMap, k: Value) E!?usize {
     return null;
 }
 
+/// An array map of any size, in insertion order (array-map's contract);
+/// later duplicate keys overwrite the earlier value in place.
+pub fn arrayMapFromKvs(kvs: []const Value) E!Value {
+    const m = try heap.alloc(value.ArrayMap, kvs.len * 8);
+    m.len = @intCast(kvs.len);
+    m.meta = .nil;
+    const dst = m.kvs();
+    @memset(dst, .nil);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < kvs.len) : (i += 2) {
+        m.len = @intCast(n);
+        const found = try amIndex(m, kvs[i]);
+        m.len = @intCast(kvs.len);
+        if (found) |j| {
+            dst[j + 1] = kvs[i + 1];
+        } else {
+            dst[n] = kvs[i];
+            dst[n + 1] = kvs[i + 1];
+            n += 2;
+        }
+    }
+    m.len = @intCast(n);
+    return Value.fromObj(m);
+}
+
 fn amAssoc(v: Value, k: Value, x: Value) E!Value {
     const m = v.as(value.ArrayMap);
     if (try amIndex(m, k)) |i| {

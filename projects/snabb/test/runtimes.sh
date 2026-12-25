@@ -108,6 +108,7 @@ build/snabb test/runtime/pty.clj >/dev/null
 FBB_NO_URING=1 build/snabb test/runtime/pty.clj >/dev/null
 # snabb tasks lists bb.edn's tasks in the file's order, as bb does.
 build/snabb test/runtime/tasks_order.clj build/snabb
+build/snabb test/runtime/array_map_order.clj
 # A dead server's keep-alive connection is not handed out again.
 build/snabb test/runtime/http_pool.clj build/snabb
 # gzip and deflate responses of every shape, as Java inflates them.
