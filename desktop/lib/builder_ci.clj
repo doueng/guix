@@ -178,9 +178,12 @@
                         second parse-double))
         ac (fn [status] (or (value (str "bazel_remote_incoming_requests_total{kind=\"ac\",method=\"get\",status=\"" status "\"}")) 0.0))
         evicted (value "bazel_remote_disk_cache_evicted_bytes_total")
-        idle (value "bazel_remote_disk_cache_longest_item_idle_time_seconds")]
+        idle (value "bazel_remote_disk_cache_longest_item_idle_time_seconds")
+        s3-hits (value "bazel_remote_s3_cache_hits")
+        s3-misses (value "bazel_remote_s3_cache_misses")]
     (when (and evicted idle)
-      {:evicted-bytes evicted :oldest-idle-s idle :ac-hits (ac "hit") :ac-misses (ac "miss")})))
+      {:evicted-bytes evicted :oldest-idle-s idle :ac-hits (ac "hit") :ac-misses (ac "miss")
+       :s3-backed? (boolean (or s3-hits s3-misses)) :s3-hits (or s3-hits 0.0) :s3-misses (or s3-misses 0.0)})))
 
 (defn cache-verdict
   "How the LRU is doing, from parse-cache-metrics. A warm LRU is always nearly
@@ -188,28 +191,35 @@
   used within min-cache-idle-hours. File times can miss recent uses (relatime,
   existence checks), so :oldest-idle-s may be too long but never too short, and
   thrashing may be reported late. Evictions count from the server's start, not today."
-  [{:keys [evicted-bytes oldest-idle-s] :as metrics}]
+  [{:keys [evicted-bytes oldest-idle-s s3-backed?] :as metrics}]
   (cond
     (nil? metrics) :unknown
     (zero? evicted-bytes) :no-evictions
-    (< oldest-idle-s (* 3600 min-cache-idle-hours)) :thrashing
+    (< oldest-idle-s (* 3600 min-cache-idle-hours)) (if s3-backed? :spilling :thrashing)
     :else :healthy))
 
 (defn format-cache-verdict
   "One line on evictions, retention and Action Cache hits, starting with WARNING
   only when the cache thrashes."
-  [{:keys [evicted-bytes oldest-idle-s ac-hits ac-misses] :as metrics}]
+  [{:keys [evicted-bytes oldest-idle-s ac-hits ac-misses s3-backed? s3-hits s3-misses] :as metrics}]
   (let [verdict (cache-verdict metrics)
         gb (fn [] (format "%.2f GB" (/ evicted-bytes 1024.0 1024.0 1024.0)))
         idle (fn [] (format "%.1f h" (/ oldest-idle-s 3600.0)))
         lookups (+ (or ac-hits 0) (or ac-misses 0))
         hits (if (pos? lookups)
                (format "; action cache hits %.0f%% of %d" (* 100.0 (/ ac-hits lookups)) (long lookups))
-               "; no action cache lookups yet")]
+               "; no action cache lookups yet")
+        s3-lookups (+ (or s3-hits 0) (or s3-misses 0))
+        hits (if s3-backed?
+               (str hits (if (pos? s3-lookups)
+                           (format "; s3 cold tier hits %.0f/%.0f" (double s3-hits) (double s3-lookups))
+                           "; s3 cold tier active"))
+               hits)]
     (case verdict
       :unknown "lru: unknown, the server exports no eviction metrics (they need --enable_endpoint_metrics, so deploy the builder)"
       :no-evictions (str "lru: ok, nothing evicted since the server started" hits)
       :healthy (str "lru: ok, evicted " (gb) " since the server started, oldest entry idle " (idle) hits)
+      :spilling (str "lru: ok (s3-backed), evicted " (gb) " locally, oldest entry idle " (idle) hits)
       :thrashing (str "WARNING lru: thrashing, evicted " (gb) " since the server started and the oldest entry was used only "
                       (idle) " ago (want " min-cache-idle-hours " h)" hits
                       "; see the disk budget in modules/engstrand/system/bazel-cache.scm before raising the cap"))))

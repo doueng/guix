@@ -85,8 +85,10 @@
     (is (str/includes? s "3.0x zstd"))))
 
 ;; What bazel-remote 2.6.4 serves at /metrics, cut to the series around the ones read.
-(defn metrics-text [{:keys [evicted idle hits misses]}]
-  (str "# TYPE bazel_remote_disk_cache_evicted_bytes_total counter\n"
+(defn metrics-text [{:keys [evicted idle hits misses s3-hits s3-misses]}]
+  (str (when s3-hits (str "bazel_remote_s3_cache_hits " s3-hits "\n"
+                          "bazel_remote_s3_cache_misses " s3-misses "\n"))
+       "# TYPE bazel_remote_disk_cache_evicted_bytes_total counter\n"
        "bazel_remote_disk_cache_evicted_bytes_total " evicted "\n"
        "bazel_remote_disk_cache_longest_item_idle_time_seconds " idle "\n"
        "bazel_remote_disk_cache_size_bytes 1.0201088e+09\n"
@@ -104,6 +106,9 @@
            [:no-evictions "hits 0% of 9" (metrics-text {:evicted "0" :idle "60.5" :hits "0" :misses "9"})]
            [:thrashing "evicted 6.00 GB" (metrics-text {:evicted "6.442450944e+09" :idle "3600.25" :hits "1" :misses "3"})]
            [:thrashing "hits 25% of 4" (metrics-text {:evicted "1" :idle "86399.9" :hits "1" :misses "3"})]
+           [:spilling "s3 cold tier hits 30/40" (metrics-text {:evicted "6.442450944e+09" :idle "3600" :hits "1" :misses "3" :s3-hits "30" :s3-misses "10"})]
+           [:spilling "s3 cold tier active" (metrics-text {:evicted "1" :idle "60" :hits "1" :misses "3" :s3-hits "0" :s3-misses "0"})]
+           [:no-evictions "s3 cold tier hits 1/2" (metrics-text {:evicted "0" :idle "60" :hits "1" :misses "3" :s3-hits "1" :s3-misses "1"})]
            [:healthy "idle 24.0 h" (metrics-text {:evicted "1" :idle "86400" :hits "1" :misses "3"})]
            [:healthy "hits 75% of 1600000" (metrics-text {:evicted "6e+10" :idle "2.592e+05" :hits "1.2e+06" :misses "400000"})]]]
     (let [metrics (ci/parse-cache-metrics text)
