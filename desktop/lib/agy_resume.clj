@@ -10,9 +10,11 @@
   (:import [java.security MessageDigest]))
 
 (defn report-for
-  "The resume report for one hook payload, or nil when it names no conversation."
-  [{:strs [conversationId cwd]}]
-  (when (and (string? conversationId) (re-matches #"[A-Za-z0-9-]{1,64}" conversationId))
+  "The resume report for one hook payload, or nil when it names no conversation
+  or a subagent's: the tab comes back with the root conversation."
+  [{:strs [conversationId rootConversationId cwd]}]
+  (when (and (string? conversationId) (re-matches #"[A-Za-z0-9-]{1,64}" conversationId)
+             (or (str/blank? rootConversationId) (= rootConversationId conversationId)))
     (cond-> {:argv ["agy" "--conversation" conversationId]}
       (and (string? cwd) (str/starts-with? cwd "/")) (assoc :cwd cwd))))
 

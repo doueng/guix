@@ -100,6 +100,70 @@
   (if (= "session/request_permission" method) :permission :unsupported))
 
 
+(def max-inline
+  "The largest file, in bytes, whose content utkik sends inside a prompt. A
+  larger one goes as a link agy opens itself: base64 grows it by a third, and
+  a prompt is one line of the stream."
+  (* 8 1024 1024))
+
+(def ^:private media-types
+  {"png" "image/png" "jpg" "image/jpeg" "jpeg" "image/jpeg" "gif" "image/gif" "webp" "image/webp"
+   "wav" "audio/wav" "mp3" "audio/mpeg" "ogg" "audio/ogg" "flac" "audio/flac" "m4a" "audio/mp4"})
+
+(defn- utf-8
+  "BUF as text, or nil when it is not UTF-8 or holds a NUL, as a binary file
+  does."
+  [^bytes buf]
+  (try (let [s (str (.decode (.newDecoder java.nio.charset.StandardCharsets/UTF_8) (java.nio.ByteBuffer/wrap buf)))]
+         (when-not (str/includes? s "\u0000") s))
+       (catch java.nio.charset.CharacterCodingException _ nil)))
+
+(defn- file-uri
+  "The file URI of absolute PATH. By hand, as snabb's Path.toUri leaves spaces
+  and # unescaped."
+  [path]
+  (str "file://" (str/join "/" (map #(str/replace (java.net.URLEncoder/encode ^String % "UTF-8") "+" "%20")
+                                    (str/split path #"/" -1)))))
+
+(defn content-block
+  "The prompt block for the file at absolute PATH with content BUF (nil when it
+  could not be read, or is past max-inline), for an agy with
+  promptCapabilities CAPS: an image, audio or embedded text block when agy
+  takes that kind, else a resource_link, which every ACP agent takes."
+  [caps path buf]
+  (let [uri (file-uri path)
+        ext (some-> (re-find #"\.([^./]+)$" path) second str/lower-case)
+        media (media-types ext)
+        kind (some-> media (str/split #"/") first)
+        text (when (and buf (nil? media) (:embeddedContext caps)) (utf-8 buf))]
+    (cond (and buf media (get caps (keyword kind)))
+          {:type kind :mimeType media :data (.encodeToString (java.util.Base64/getEncoder) buf)}
+          text {:type "resource" :resource {:uri uri :mimeType "text/plain" :text text}}
+          :else {:type "resource_link" :uri uri :name (last (str/split path #"/"))})))
+
+(defn session-params
+  "What session/new, session/load and session/fork take besides the session
+  id: CWD, the absolute DIRS agy may work in as well, and SYSTEM-PROMPT, which
+  agy appends to its own. agy does not keep the last across a close, so
+  session/load gives it again."
+  [{:keys [cwd dirs system-prompt]}]
+  (cond-> {:cwd cwd :mcpServers []}
+    (seq dirs) (assoc :additionalDirectories (vec dirs))
+    (not (str/blank? system-prompt)) (assoc :_meta {:antigravity {:systemPrompt {:append system-prompt}}})))
+
+(defn turn-usage
+  "The tokens a session/prompt answer MSG says its turn took, or nil: agy
+  1.6.1 has them under usage, earlier ones under _meta.turnUsage."
+  [msg]
+  (or (get-in msg [:result :usage]) (get-in msg [:result :_meta :turnUsage])))
+
+(defn usage-tokens
+  "The tokens of USAGE that count towards the budget: input agy had not
+  cached, and output, which includes its thinking."
+  [usage]
+  (+ (long (or (:inputTokens usage) (:input_tokens usage) 0))
+     (long (or (:outputTokens usage) (:output_tokens usage) 0))))
+
 (def empty-rpc
   "The requests utkik sent and awaits ({id entry}), and the next id."
   {:next-id 1 :waiting {}})

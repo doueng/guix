@@ -339,6 +339,10 @@
                  (let [source (keyword (or (:source args) :local))
                        args (connector/prepare-thread source (:conn-ctx ctx) args)]
                    (run-commands! ctx id #(connector/new-thread source % args)))
+                 :fork-thread!
+                 (let [t (read-command ctx :thread args)
+                       args (connector/fork-thread (:conn-ctx ctx) t (dissoc args :id :thread))]
+                   (run-commands! ctx id #(connector/new-thread (:source t) % args)))
                  (run-commands! ctx id (constantly [{:command command :args args}])))})))
     (catch clojure.lang.ExceptionInfo e
       {:error (or (:error (ex-data e)) :failed) :message (ex-message e)})

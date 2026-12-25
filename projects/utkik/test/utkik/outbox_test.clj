@@ -90,7 +90,7 @@
   (props/check
    "outbox delivers every transient item once and never re-delivers on restart or duplicate cmd"
    40
-   #{:transient-retried :permanent-dead :recovered-after-restart :deduped}
+   #{:transient-retried :permanent-dead :recovered-after-restart :deduped :files-as-paths}
    (prop/for-all [steps (gen/vector
                          (gen/one-of
                           [(gen/tuple (gen/return :note) (gen/elements [:ok :down :perm]) gen/small-integer)
@@ -122,10 +122,13 @@
                  :note
                  (let [[_ mode k] step
                        cid (str "c-" (mod (Math/abs (long k)) 5))
-                       txt (str "msg-" cid)
+                       files (when (odd? (mod (Math/abs (long k)) 5)) ["/tmp/a.png" "/tmp/b.md"])
+                       ;; this connector takes only text, so files arrive as paths in it
+                       txt (cond-> (str "msg-" cid) files (str "\nAttached file: /tmp/a.png\nAttached file: /tmp/b.md"))
                        dup? (contains? @seen-cids cid)]
                    (swap! seen-cids conj cid)
-                   (u @ctx :note! {:thread "pbt:1" :text txt} cid)
+                   (when files (props/reached! :files-as-paths))
+                   (u @ctx :note! (cond-> {:thread "pbt:1" :text (str "msg-" cid)} files (assoc :attachments files)) cid)
                    (if dup?
                      (props/reached! :deduped)
                      (do

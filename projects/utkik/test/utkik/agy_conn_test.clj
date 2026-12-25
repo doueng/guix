@@ -15,7 +15,8 @@
             [utkik.conn.agy :as agy]
             [utkik.conn.agy-hook :as hook]
             [utkik.props :as props]
-            [utkik.server :as server]))
+            [utkik.server :as server]
+            [utkik.sqlite :as sq]))
 
 (def root (-> (fs/path *file*) fs/absolutize fs/parent fs/parent fs/parent))
 
@@ -26,7 +27,8 @@
 (defn fake-acp-opts
   "agy connector options that run the fake agy acp on state dir DIR."
   [dir]
-  {:acp-argv ["snabb" fake-server] :acp-env {"FAKE_ACP_DIR" dir} :backoff-base-ms 50 :backoff-max-ms 200})
+  {:summaries-db (str (fs/path dir "summaries.db"))
+   :acp-argv ["snabb" fake-server] :acp-env {"FAKE_ACP_DIR" dir} :backoff-base-ms 50 :backoff-max-ms 200})
 
 (defn fake-log
   "The messages the fake agy acp under DIR read, in order."
@@ -54,9 +56,9 @@
 
 (deftest user-request-stripping
   (is (= "Do a deep dive on the tests"
-         (agy/user-text "<USER_REQUEST>\n\nDo a deep dive on the tests\nsecond line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>")))
-  (is (= "plain prompt" (agy/user-text "<USER_SETTINGS_CHANGE>\nmodel\n</USER_SETTINGS_CHANGE>\nplain prompt")))
-  (is (nil? (agy/user-text "<USER_REQUEST>\n  \n</USER_REQUEST>"))))
+         (hook/user-text "<USER_REQUEST>\n\nDo a deep dive on the tests\nsecond line\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>")))
+  (is (= "plain prompt" (hook/user-text "<USER_SETTINGS_CHANGE>\nmodel\n</USER_SETTINGS_CHANGE>\nplain prompt")))
+  (is (nil? (hook/user-text "<USER_REQUEST>\n  \n</USER_REQUEST>"))))
 
 (defn await!
   "Waits, without polling, until (PRED) holds after a change to atom REF, or
@@ -277,7 +279,7 @@
                           (assoc-in [:title id] (model-title m id (cond-> s attached (dissoc :first-input))))
                           (update-in [:jump id] #(or % (cond-> {:kind :agy :conversation id}
                                                          (get-in m [:listed id :cwd]) (assoc :cwd (get-in m [:listed id :cwd]))))))
-                (not attached) (assoc-in [:work-state id] (if (:mid-turn s) :working :idle))
+                (not attached) (update-in [:work-state id] #(cond (not (:mid-turn s)) :idle (= :waiting %) :waiting :else :working))
                 (and (not attached) (:final s)) (assoc-in [:final id] (:final s)))))
           m (top m limit)))
 
@@ -328,6 +330,7 @@
   (let [brain (temp-dir "utkik-agy-brain")
         proc (temp-dir "utkik-agy-proc")
         fake (temp-dir "utkik-agy-fake")
+        hook-run (temp-dir "utkik-hook-run")
         m (atom {:listed {} :records {} :token {} :procs {} :kaj-down false :seen #{} :n 0
                  :jump {} :title {} :work-state {} :final {} :attached {} :acp []})
         pastes (atom [])
@@ -355,6 +358,13 @@
                 (let [moved? (not= (:polled @m) (select-keys @m [:listed :records]))]
                   (when-not (poll-writes-only-news! ctx h)
                     (when (and moved? (:polled @m)) (props/reached! :moved-without-news))))
+                (doseq [id (top @m limit)
+                        :when (not (get-in @m [:attached id]))
+                        :let [[was now] (map #(model-summary (get-in % [:records id])) [(:polled @m) @m])
+                              state (get-in @m [:work-state id])]]
+                  (when (and (= :waiting state) (:mid-turn now) (not (:mid-turn was))) (props/reached! :question-kept))
+                  (when (and (= :working state) (:final now) (= (:final was) (:final now)) (not (:mid-turn was)) (not (:mid-turn now)))
+                    (props/reached! :silent-turn-ended)))
                 (swap! m #(assoc % :polled (select-keys % [:listed :records])))
                 (when (some #(not ((top @m limit) %)) (keys (:listed @m))) (props/reached! :beyond-limit))
                 (swap! m polled)
@@ -383,6 +393,19 @@
                                 (nil? (get-in % [:title id])) (assoc-in [:title id] id)))
                     (when-not ((:seen @m) id) (props/reached! :hook-first)))
           :poll (poll!)
+          ;; agy's hook for an ask_* tool, which only runs inside a turn. It
+          ;; names no cwd, since :hook covers one that is not the listing's.
+          :ask (when-not (get-in @m [:attached id])
+                 (when-not (:mid-turn (model-summary (get-in @m [:records id])))
+                   (append-record! id [:user "ask me first" :tagged]))
+                 (let [token (get-in @m [:token id])]
+                   (hook/run ["tool"] (java.io.StringReader. (json/generate-string {:conversationId id}))
+                             {:dir dir :env (cond-> {"XDG_RUNTIME_DIR" hook-run} token (assoc "OSC7577_TOKEN" token)) :timeout-ms 5000})
+                   (when-not (= :waiting (:work-state (exists?)))
+                     (throw (ex-info "an asked question left its thread not waiting" {:thread (exists?)})))
+                   (swap! m #(cond-> (-> % (assoc-in [:work-state id] :waiting)
+                                         (assoc-in [:jump id] (cond-> {:kind :agy :conversation id} token (assoc :kaj-token token))))
+                               (nil? (get-in % [:title id])) (assoc-in [:title id] id)))))
           :spawn (spawn! id x)
           ;; agy resumed in a Kaj pane, and its hook told utkik the pane's token
           :attach (let [[pid token] x
@@ -473,6 +496,7 @@
    :exit (gen/tuple (gen/return :exit) g-id (gen/choose 100 104))
    :kaj (gen/tuple (gen/return :kaj) g-id gen/boolean)
    :poll (gen/return [:poll])
+   :ask (gen/tuple (gen/return :ask) g-id)
    :send (gen/tuple (gen/return :send) g-id (gen/elements ["and the tests?" "go on ✓"]))
    :open (gen/tuple (gen/return :open) g-id)})
 
@@ -485,23 +509,39 @@
             pid (gen/choose 100 104)]
     [[:append id [:reply text :done]] [:list id nil "/srv/listed"] [:poll] [:attach id [pid token]] [:send id "go on ✓"]]))
 
+(def ^:private g-turn-between-polls
+  "A pasted request whose whole turn passes between two polls without a new
+  reply: only the transcript's length tells its end from the last one's."
+  (gen/let [id g-id
+            token (gen/elements ["tok-4" "tok-5"])
+            pid (gen/choose 100 104)]
+    [[:open id] [:append id [:reply "text" :done]] [:list id nil "/srv/listed"] [:poll] [:kaj id false] [:attach id [pid token]] [:send id "go on ✓"] [:append id [:reply nil :done]] [:poll]]))
+
+(def ^:private g-question-while-polling
+  "A session polled idle whose next turn asks its owner something, and is
+  polled while the question is open, then maybe once the turn ended."
+  (gen/let [id g-id
+            answered gen/boolean]
+    (cond-> [[:open id] [:append id [:reply "text" :done]] [:list id nil "/srv/listed"] [:poll] [:ask id] [:poll]]
+      answered (into [[:append id [:reply "text" :done]] [:poll]]))))
+
 (def ^:private g-poll-case
   "Swarm: each case draws which commands it uses (always listing and
-  polling, without which nothing is seen) and their weights. One in four ends
-  with g-owner-speaks-last."
-  (gen/let [extra (gen/set (gen/elements [:append :hook :send :open :spawn :attach :exit :kaj]))
+  polling, without which nothing is seen) and their weights. Some end with
+  g-owner-speaks-last, g-turn-between-polls or g-question-while-polling."
+  (gen/let [extra (gen/set (gen/elements [:append :hook :ask :send :open :spawn :attach :exit :kaj]))
             weights (gen/vector (gen/choose 1 10) (+ 2 (count extra)))
             commands (let [active (into [:list :poll] (sort extra))
                            g (gen/frequency (mapv (fn [w a] [w (poll-command-gens a)]) weights active))]
                        (gen/frequency [[2 (gen/vector g 0 10)] [1 (gen/vector g 0 40)]]))
-            ending (gen/frequency [[3 (gen/return [])] [1 g-owner-speaks-last]])]
+            ending (gen/frequency [[6 (gen/return [])] [2 g-owner-speaks-last] [1 g-turn-between-polls] [1 g-question-while-polling]])]
     (into commands ending)))
 
 (deftest poller-and-dispatch-agree-with-agy
   (props/check "agy poller model" 300 #{:beyond-limit :title-from-request :title-kept :hook-first :sent :opened
                                           :pasted :kaj-down-refused :unowned-live-process :loaded :steered
                                           :closed-before-jump :moved-without-news :restarted
-                                          :restarted-after-owner-spoke}
+                                          :restarted-after-owner-spoke :question-kept :silent-turn-ended}
                (prop/for-all [commands g-poll-case]
                  (poll-case commands))))
 
@@ -532,6 +572,158 @@
   (is (nil? (hook/thread-args {"conversationId" "../../etc"} "pre" nil)) "an id that is not one is ignored")
   (is (= "pre" (hook/phase nil {"hookEventName" "PreInvocation"})))
   (is (= "post" (hook/phase nil {}))))
+
+(def ^:private g-hook-op
+  (gen/frequency
+   [[9 (gen/let [conv (gen/choose 0 1)
+                 phase (gen/frequency [[5 (gen/return "pre")] [1 (gen/return "start")] [2 (gen/return "tool")] [2 (gen/return "stop")]])
+                 n (gen/frequency [[1 (gen/return 0)] [3 (gen/choose 1 3)]])
+                 say (gen/elements [nil "" "Plan ✓" "<USER_REQUEST>\n\nFix it\nnow\n</USER_REQUEST>"])
+                 model (gen/elements [nil "gemini-a" "gemini-b"])
+                 sub (gen/frequency [[6 (gen/return nil)] [1 (gen/elements [:payload :env])]])]
+         [:hook conv {:phase phase :n n :say say :model model :sub sub}])]
+    [2 (gen/tuple (gen/return :settle) (gen/choose 0 1))]
+    [1 (gen/tuple (gen/return :age) (gen/choose 0 1))]]))
+
+(def ^:private g-stale-repeat
+  "A turn whose first report has grown too old, and whose thread was marked
+  idle, by its next model call: only then does a missing resend show, and the
+  ops above end this way too rarely for the reach claim."
+  (gen/let [conv (gen/choose 0 1)
+            n (gen/choose 1 3)]
+    (let [pre (fn [n] [:hook conv {:phase "pre" :n n}])]
+      [(pre 0) [:age conv] [:settle conv] (pre n)])))
+
+(def ^:private g-hook-ops
+  (gen/let [ops (gen/vector g-hook-op 1 14)
+            ending (gen/frequency [[3 (gen/return [])] [1 g-stale-repeat]])]
+    (into ops ending)))
+
+(defn- hook-model
+  "Thread model M after hook event E of a root conversation, and whether utkik
+  had to hear of it. :told is the work state the hook last reported in this
+  turn, nil once that is too old to rely on."
+  [m {:keys [phase n say model]}]
+  (let [state ({"start" :working "pre" :working "tool" :waiting "stop" :idle} phase)
+        title ({"Plan ✓" "Plan ✓" "<USER_REQUEST>\n\nFix it\nnow\n</USER_REQUEST>" "Fix it"} say)]
+    (if (and (= "pre" phase) (pos? n) (= :working (:told m)))
+      [m false]
+      [(cond-> (assoc m :state state :told (when-not (= :idle state) state))
+         (nil? (:title m)) (assoc :title title)
+         model (assoc :model model))
+       true])))
+
+(deftest hooks-report-each-change-once
+  (with-daemon [ctx {:connectors [:local]}]
+    (let [seq-now #(:seq (req! ctx :ping {}))]
+      (props/check "agy hook reports" 60 #{:repeat-unsent :subagent-ignored :waiting :titled :title-kept
+                                           :settled-then-corrected :stale-report-resent}
+        (prop/for-all [ops g-hook-ops]
+          (let [env {"XDG_RUNTIME_DIR" (temp-dir "utkik-hook-run")}
+                convs [(str (random-uuid)) (str (random-uuid))]]
+            (loop [[[op c e] & more] ops ms [{} {}]]
+              (if-not op
+                true
+                (let [id (convs c) tid (str "agy:" id) m (ms c)
+                      check! (fn [m]
+                               (let [t (:ok (u ctx :thread {:id tid}))
+                                     shown {:state (:work-state t)
+                                            :title (when-not (#{id (subs id 0 8)} (:title t)) (:title t))
+                                            :model (get-in t [:meta :agy :model-name])}
+                                     expected {:state (:state m) :title (:title m) :model (:model m)}]
+                                 (when-not (= expected shown)
+                                   (throw (ex-info (str "the thread is not what the hooks said: " (pr-str expected shown)) {:expected expected :shown shown})))
+                                 (assoc ms c m)))]
+                  (recur more
+                         (case op
+                           ;; what the reconciler does to a turn cancelled without its Stop hook
+                           :settle (if (:state m)
+                                     (do (req! ctx :upsert-thread! {:id tid :work-state :idle})
+                                         (check! (assoc m :state :idle :settled true)))
+                                     ms)
+                           :age (let [f (fs/file (hook/sent-file env id))]
+                                  (if (fs/exists? f)
+                                    (do (.setLastModified f (- (System/currentTimeMillis) hook/resend-ms 1000))
+                                        (assoc ms c (assoc m :aged (:told m) :told nil)))
+                                    ms))
+                           :hook
+                           (let [{:keys [phase n say model sub]} e
+                                 root (str (random-uuid))
+                                 payload (cond-> {:conversationId id :cwd "/home/me/guix" :invocationNum n :lastUserInput say :modelName model}
+                                           (= :payload sub) (assoc :rootConversationId root)
+                                           (nil? sub) (assoc :rootConversationId id))
+                                 env (cond-> env (= :env sub) (assoc "ANTIGRAVITY_ROOT_CONVERSATION_ID" root))
+                                 before (seq-now)
+                                 [m' heard] (if sub [m false] (hook-model m e))]
+                             (hook/run [phase] (java.io.StringReader. (json/generate-string payload)) {:dir (:dir ctx) :env env :timeout-ms 5000})
+                             (when-not (or heard (= before (seq-now)))
+                               (throw (ex-info "a hook with no news wrote to the log" {:event e})))
+                             (cond sub (props/reached! :subagent-ignored)
+                                   (not heard) (props/reached! :repeat-unsent)
+                                   :else (do (when (= :waiting (:state m')) (props/reached! :waiting))
+                                             (when (and (:title m') (not (:title m))) (props/reached! :titled))
+                                             (when (and (:title m) (#{"Plan ✓"} say) (not= say (:title m))) (props/reached! :title-kept))
+                                             (when (and (:settled m) (= "pre" phase)) (props/reached! :settled-then-corrected))
+                                             (when (and (= :working (:aged m)) (= "pre" phase) (pos? n)) (props/reached! :stale-report-resent))))
+                             (check! (cond-> m' heard (dissoc :settled :aged)))))))))))))))
+
+(def ^:private ages-ms {:now 0 :recent 90000 :old 3600000})
+
+(def ^:private g-stuck
+  "A working thread, and what agy's own list and session/list say of it."
+  (gen/let [place (gen/frequency [[5 (gen/return :past-the-list)] [1 (gen/return :listed)] [1 (gen/return :unknown)]])
+            status (gen/elements ["CASCADE_RUN_STATUS_IDLE" "CASCADE_RUN_STATUS_RUNNING" ""])
+            busy (gen/frequency [[3 (gen/return 0)] [1 (gen/return 1)]])
+            [news row] (gen/tuple (gen/elements [:now :recent :old :old]) (gen/elements [:now :recent :old :old :unreadable]))]
+    {:place place :status status :busy busy :news news :row row}))
+
+(deftest stale-working-threads-settle
+  (let [fake (temp-dir "utkik-agy-fake")
+        brain (temp-dir "utkik-agy-brain")
+        db (:summaries-db (fake-acp-opts fake))
+        iso-ago (fn [age] (str (.atOffset (java.time.Instant/ofEpochMilli (- (System/currentTimeMillis) (ages-ms age))) java.time.ZoneOffset/UTC)))]
+    (sq/with-conn [c db]
+      (sq/execute! c "create table conversation_summaries (conversation_id text primary key, status text not null default '', not_fully_idle integer not null default 0, last_modified_time datetime not null)"))
+    (with-daemon [ctx {:connectors [:agy] :connector-opts {:agy (merge (fake-acp-opts fake) {:background false :brain-dir brain :proc-dir (temp-dir "utkik-agy-proc")})}}]
+      (let [h (get-in ctx [:connectors :agy])]
+        (props/check "stale working threads" 60 #{:said-idle :quiet :too-fresh :still-running :listed-kept :unknown-kept}
+          (prop/for-all [cases (gen/vector g-stuck 1 6)]
+            (let [cases (mapv #(assoc % :id (str (random-uuid))) cases)]
+              (write-listing! fake (into {} (for [{:keys [id place]} cases :when (= :listed place)] [id {:modified 1}])))
+              (doseq [{:keys [id place status busy news row]} cases]
+                (when (= :listed place)
+                  (fs/create-dirs (fs/parent (transcript brain id)))
+                  (spit (str (transcript brain id)) (str (record-json [:user "still at it" :tagged] 0) "\n")))
+                (when-not (= :unknown place)
+                  (sq/with-conn [c db]
+                    (sq/execute! c ["insert into conversation_summaries values (?, ?, ?, ?)" id status busy
+                                    (if (= :unreadable row) "" (str/replace (iso-ago row) "T" " "))])))
+                (req! ctx :upsert-thread! {:id (str "agy:" id) :work-state :working :updated-at (iso-ago news)}))
+              (agy/poll-once! h)
+              (doseq [{:keys [id place status busy news row] :as c} cases
+                      :let [settles (and (= :past-the-list place) (= 0 busy)
+                                         (case status
+                                           "CASCADE_RUN_STATUS_IDLE" (not= :now news)
+                                           "CASCADE_RUN_STATUS_RUNNING" false
+                                           "" (= [:old :old] [news row])))
+                            shown (:work-state (thread ctx (str "agy:" id)))]]
+                (props/reached! (cond (= :listed place) :listed-kept
+                                      (= :unknown place) :unknown-kept
+                                      (and settles (= "" status)) :quiet
+                                      settles :said-idle
+                                      (= :now news) :too-fresh
+                                      :else :still-running))
+                (when-not (= (if settles :idle :working) shown)
+                  (throw (ex-info "a working thread settled wrongly" {:case c :shown shown}))))
+              true)))
+        (testing "a database agy left unreadable costs only the reconciliation"
+          (write-listing! fake {id-a {:modified 1}})
+          (req! ctx :upsert-thread! {:id (str "agy:" id-b) :work-state :working})
+          (doseq [suffix ["" "-wal" "-shm"]] (fs/delete-if-exists (str db suffix)))
+          (spit db (apply str (repeat 200 "not a database ")))
+          (is (= [id-a] (mapv :sessionId (agy/poll-once! h))))
+          (is (:summaries-error @(:status h)))
+          (is (= :working (:work-state (thread ctx (str "agy:" id-b))))))))))
 
 (defn- run-hook
   "bin/utkik-agy-hook ARGS with STDIN against utkik DIR: {:exit :out :ms}."

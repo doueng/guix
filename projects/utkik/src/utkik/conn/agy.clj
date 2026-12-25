@@ -15,7 +15,9 @@
 
   Options (ctx :options :agy): :acp-argv (agy-acp/default-argv), :acp-env,
   :brain-dir (default brain-dir), :proc-dir to find live agy in (/proc),
-  :paster (fn [pane text] truthy when pasted) for Kaj, :interval-ms between
+  :summaries-db, agy's own list of conversations (default summaries-db),
+  :quiet-ms before a conversation that list says nothing of counts as idle
+  (600000), :paster (fn [pane text] truthy when pasted) for Kaj, :interval-ms between
   session/list polls (5000), :limit sessions kept (30), :idle-ms before an
   idle session is closed (600000), :debounce-ms between streamed previews
   (750), :backoff-base-ms and :backoff-max-ms (1000, 30000), :background
@@ -27,7 +29,8 @@
             [utkik.acp :as acp]
             [utkik.conn.agy-acp :as agy-acp]
             [utkik.conn.agy-hook :as hook]
-            [utkik.connector :as connector])
+            [utkik.connector :as connector]
+            [utkik.sqlite :as sqlite])
   (:import [java.io RandomAccessFile]
            [java.util.concurrent Executors ScheduledExecutorService TimeUnit]))
 
@@ -37,6 +40,12 @@
   (or (System/getenv "AGY_BRAIN_DIR")
       (str (fs/path (System/getProperty "user.home") ".gemini" "antigravity-cli" "brain"))))
 
+(defn summaries-db
+  "AGY_SUMMARIES_DB, else ~/.gemini/antigravity-cli/conversation_summaries.db."
+  []
+  (or (System/getenv "AGY_SUMMARIES_DB")
+      (str (fs/path (System/getProperty "user.home") ".gemini" "antigravity-cli" "conversation_summaries.db"))))
+
 (defn transcript-file [brain id]
   (str (fs/path brain id ".system_generated" "logs" "transcript.jsonl")))
 
@@ -45,10 +54,6 @@
 (defn conversation-id [tid] (second (re-matches #"agy:(.+)" (str tid))))
 
 (defn short-handle [id] (subs id 0 (min 8 (count id))))
-
-(defn- clean-line [s n]
-  (when-let [l (some->> (str/split-lines (str s)) (map str/trim) (remove str/blank?) first)]
-    (if (> (count l) n) (str (subs l 0 (dec n)) "…") l)))
 
 (defn- now-ms [] (System/currentTimeMillis))
 
@@ -79,14 +84,6 @@
              :offset (+ start last-nl 1)
              :reset reset}))))))
 
-(defn user-text
-  "The first clean line of a USER_INPUT's CONTENT: what is inside
-  <USER_REQUEST> when it is there, with agy's other tagged blocks dropped."
-  [content]
-  (let [s (str content)
-        req (second (re-find #"(?s)<USER_REQUEST>(.*?)</USER_REQUEST>" s))]
-    (clean-line (or req (str/replace s #"(?s)<([A-Z_]+)>.*?</\1>" "")) 80)))
-
 (defn fold-record
   "Summary S after transcript record R (a parsed JSON map):
   {:first-input :final :mid-turn :updated-at}."
@@ -94,7 +91,7 @@
   (let [s (cond-> s created_at (assoc :updated-at created_at))]
     (case type
       "USER_INPUT" (cond-> (assoc s :mid-turn true)
-                     (nil? (:first-input s)) (assoc :first-input (user-text content)))
+                     (nil? (:first-input s)) (assoc :first-input (hook/user-text content)))
       "PLANNER_RESPONSE" (cond-> (assoc s :mid-turn (boolean (or (seq tool_calls) (= "RUNNING" status))))
                            (not (str/blank? content)) (assoc :final (str/trim content)))
       ("GENERIC" "SYSTEM_MESSAGE") (assoc s :mid-turn true)
@@ -115,6 +112,12 @@
         (assoc tails id {:offset offset
                          :summary (reduce fold-record (if reset {} summary) (keep parse-record lines))})))))
 
+(defn- fallback-titles
+  "The titles THREAD of session SID has only until agy names it: its id, its
+  handle, FIRST-INPUT, and the request the hook titled it with."
+  [sid thread first-input]
+  [sid (short-handle sid) first-input (get-in thread [:meta :agy :request-title])])
+
 (defn thread-args
   "utkik :upsert-thread! args for session S (session/list's {:sessionId
   :cwd :title :updatedAt}) whose thread is now THREAD (nil when new). An
@@ -124,15 +127,19 @@
   (let [h (short-handle sessionId)
         {:keys [final first-input]} (when-not attached summary)
         ;; A thread the hook made first is titled with its full id until agy names it.
-        t (acp/stable-title (:title thread) [sessionId h first-input] (or (not-empty title) first-input h))]
+        t (acp/stable-title (:title thread) (fallback-titles sessionId thread first-input) (or (not-empty title) first-input h))]
     (cond-> {:id (thread-id sessionId)
              :handle h
              :title t
              :updated-at (or (when-not attached (:updated-at summary)) updatedAt (:updated-at thread))}
       (project-of cwd) (assoc :project (project-of cwd))
       (nil? thread) (assoc :jump (cond-> {:kind :agy :conversation sessionId} (project-of cwd) (assoc :cwd cwd)))
-      (not attached) (assoc :work-state (if (:mid-turn summary) :working :idle))
-      (and final (not attached)) (assoc :preview (clean-line final 160) :final final :final-from "agy"))))
+      ;; The transcript does not say a question is open: only the hook does,
+      ;; and its next report, or the turn's end, says it was answered.
+      (not attached) (assoc :work-state (cond (not (:mid-turn summary)) :idle
+                                              (= :waiting (:work-state thread)) :waiting
+                                              :else :working))
+      (and final (not attached)) (assoc :preview (hook/clean-line final 160) :final final :final-from "agy"))))
 
 
 (defn- flag-value
@@ -268,7 +275,7 @@
               ;; The turn may have ended since the plan; its end is the newer news.
               (when (get-in @(:state h) [:attached sid :turn])
                 (let [t (thread-of h tid)
-                      title (acp/stable-title (:title t) [sid (short-handle sid)] (:title acc))]
+                      title (acp/stable-title (:title t) (fallback-titles sid t nil) (:title acc))]
                   (commit! h :upsert-thread! (cond-> {:id tid :work-state :working}
                                                (acp/preview acc) (assoc :preview (acp/preview acc))
                                                (not= title (:title t)) (assoc :title title))))))
@@ -299,7 +306,7 @@
         tid (thread-id sid)
         text (some-> (:text acc) str/trim not-empty)
         stop (get-in msg [:result :stopReason])
-        usage (get-in msg [:result :_meta :turnUsage])]
+        usage (acp/turn-usage msg)]
     (locking (:turn-lock h)
      (commit! h :upsert-thread!
               (cond (:error msg)
@@ -309,11 +316,10 @@
                                      (when-let [t (not-empty (agy-acp/stderr-tail client))] (str "\n" t))))}
                     :else
                     (cond-> {:id tid :work-state (if (= "cancelled" stop) :cancelled :idle) :trouble nil}
-                      text (assoc :preview (clean-line text 160) :final text :final-from "agy")
+                      text (assoc :preview (hook/clean-line text 160) :final text :final-from "agy")
                       usage (assoc :meta (meta-with h tid {:usage usage})))))
      (when usage
-       (let [tok (+ (long (or (:inputTokens usage) (:input_tokens usage) 0))
-                    (long (or (:outputTokens usage) (:output_tokens usage) 0)))]
+       (let [tok (acp/usage-tokens usage)]
          (when (pos? tok)
            (commit! h :record-usage! {:provider :agy :tokens tok :thread tid}))))
      (when-let [aid (:assignment att)]
@@ -354,30 +360,49 @@
     (log! "agy acp exited" (str "(" exit ")"))
     (sweep! h nil)))
 
+(defn- file-block [caps path]
+  (let [f (fs/file path)]
+    (acp/content-block caps path
+                       (try (when (<= (.length f) acp/max-inline) (fs/read-all-bytes f))
+                            (catch java.io.IOException _ nil)))))
+
+(defn- blocks
+  "The prompt blocks for TEXT and the files at ATTACHMENTS, as CLIENT's agy
+  takes them."
+  [client text attachments]
+  (let [caps (get-in client [:init :agentCapabilities :promptCapabilities])]
+    (into [{:type "text" :text text}] (map #(file-block caps %)) attachments)))
+
 (defn- prompt!
-  "Starts a turn in attached session SID with TEXT and returns at once: the
-  turn's stream and end arrive on the client's executor."
-  [h client sid text]
+  "Starts a turn in attached session SID with prompt BLOCKS and returns at
+  once: the turn's stream and end arrive on the client's executor."
+  [h client sid blocks]
   (swap! (:state h) #(-> % (update-in [:attached sid] assoc :turn true :acc (acp/begin-turn (now-ms)) :last (now-ms))
                           (update :sent dissoc sid)))
-  (agy-acp/request! client "session/prompt" {:sessionId sid :prompt [{:type "text" :text text}]}
+  (agy-acp/request! client "session/prompt" {:sessionId sid :prompt blocks}
                     #(turn-ended! h client sid %))
   nil)
 
 (defn- steer!
-  "Adds TEXT to session SID's running turn. agy answers promptRequired when
-  the turn ended meanwhile, and then TEXT starts the next turn."
-  [h client sid text]
+  "Adds prompt BLOCKS to session SID's running turn. agy answers
+  promptRequired when the turn ended meanwhile, and then BLOCKS start the next
+  turn."
+  [h client sid blocks]
   (let [r (agy-acp/call! client "_session/steering"
-                         {:sessionId sid :prompt [{:type "text" :text text}] :idleBehavior "promptRequired"} 10000)]
-    (when (= "promptRequired" (:outcome r)) (prompt! h client sid text))
+                         {:sessionId sid :prompt blocks :idleBehavior "promptRequired"} 10000)]
+    (when (= "promptRequired" (:outcome r)) (prompt! h client sid blocks))
     nil))
 
 (defn- load!
-  "Attaches session SID (in CWD) through session/load."
+  "Attaches session SID (in CWD) through session/load, with the directories
+  and system prompt its thread's :meta says it was started with."
   [h client sid cwd]
   (swap! (:state h) assoc-in [:attached sid] {:loading true :last (now-ms)})
-  (try (agy-acp/call! client "session/load" {:sessionId sid :cwd (or cwd (System/getProperty "user.home")) :mcpServers []} 60000)
+  (try (agy-acp/call! client "session/load"
+                      (assoc (acp/session-params (assoc (select-keys (get-in (thread-of h (thread-id sid)) [:meta :agy]) [:dirs :system-prompt])
+                                                        :cwd (or cwd (System/getProperty "user.home"))))
+                             :sessionId sid)
+                      60000)
        (swap! (:state h) update-in [:attached sid] dissoc :loading)
        (catch Exception e
          (swap! (:state h) update :attached dissoc sid)
@@ -441,8 +466,13 @@
   something new. A later :updated-at alone is not news: a working session's
   moves at every poll, and each write is an event kept forever."
   [{:keys [state] :as h} {:keys [sessionId] :as s} t attached]
-  (let [args (thread-args s (get-in @state [:tails sessionId :summary]) t attached)
-        news (dissoc args :updated-at)
+  (let [{:keys [summary offset]} (get-in @state [:tails sessionId])
+        args (thread-args s summary t attached)
+        ;; A whole turn can pass between two polls and end as the last one did.
+        ;; Where the transcript ended tells them apart, or the thread stays
+        ;; working.
+        news (cond-> (dissoc args :updated-at)
+               (= :idle (:work-state args)) (assoc :turn-end offset))
         ;; A reply T already has must not take the preview back from what the
         ;; owner has said since.
         fresh (cond-> args (= (:final args) (:final t)) (dissoc :preview))
@@ -454,10 +484,68 @@
                      (:error (commit! h :upsert-thread! fresh)))
         (swap! state assoc-in [:sent sessionId] news)))))
 
+(def settle-ms
+  "How long a thread's news must be old before agy's list may overrule it: the
+  hook reports a turn before agy writes its row."
+  60000)
+
+(defn- instant-ms
+  "S, an instant as utkik or agy's database writes it, in epoch ms, or nil."
+  [s]
+  (try (.toEpochMilli (.toInstant (java.time.OffsetDateTime/parse (str/replace-first (str s) " " "T"))))
+       (catch java.time.format.DateTimeParseException _ nil)))
+
+(defn settled?
+  "Whether agy's ROW for a conversation says no turn runs at NOW, for a
+  thread whose last news is from UPDATED (epoch ms). agy leaves :status empty
+  both after some turns and while a command runs, so an empty one counts only
+  once the conversation has been still for QUIET-MS."
+  [{:keys [status not_fully_idle last_modified_time]} updated now quiet-ms]
+  (let [older? (fn [t ms] (and t (<= ms (- now t))))]
+    (boolean (and (= 0 not_fully_idle)
+                  (older? updated settle-ms)
+                  (or (= "CASCADE_RUN_STATUS_IDLE" status)
+                      (and (= "" status) (older? updated quiet-ms)
+                           (older? (instant-ms last_modified_time) quiet-ms)))))))
+
+(defn- summary-rows
+  "agy's rows for conversations IDS, by id."
+  [db ids]
+  (let [conn (sqlite/open db {:read-only true :busy-timeout-ms 500})]
+    (try (into {} (map (juxt :conversation_id identity))
+               (sqlite/query conn (into [(str "select conversation_id, status, not_fully_idle, last_modified_time"
+                                              " from conversation_summaries where conversation_id in ("
+                                              (str/join "," (repeat (count ids) "?")) ")")]
+                                        ids)))
+         (finally (sqlite/close! conn)))))
+
+(defn- reconcile!
+  "Marks idle the working threads that neither SESSIONS (session/list's, only
+  the newest) nor an attached session speaks for, once agy's list says their
+  turn is over: the hook that would have said so never ran."
+  [{:keys [opts state status] :as h} sessions]
+  (let [seen (into (set (map :sessionId sessions)) (keys (:attached @state)))
+        working (for [s (:sections (:ok ((:call (:ctx h)) :sections {:source :agy :include-archived true})))
+                      t (:threads s)
+                      :let [id (conversation-id (:id t))]
+                      :when (and id (= :working (:work-state t)) (not (seen id)))]
+                  [id t])
+        db (or (:summaries-db opts) (summaries-db))]
+    (when (and (seq working) (fs/exists? db))
+      (try (let [rows (summary-rows db (map first working))]
+             (doseq [[id t] working
+                     :when (settled? (rows id) (instant-ms (:updated-at t)) (now-ms) (:quiet-ms opts 600000))]
+               (commit! h :upsert-thread! {:id (:id t) :work-state :idle}))
+             (swap! status dissoc :summaries-error))
+           (catch Exception e
+             (when-not (= (ex-message e) (:summaries-error @status))
+               (log! "reading" db "failed:" (ex-message e))
+               (swap! status assoc :summaries-error (ex-message e))))))))
+
 (defn poll-once!
   "One poll of connector handle H: list sessions through ACP, tail the
-  transcripts of those ACP does not hold, and upsert what changed. Returns
-  the sessions seen."
+  transcripts of those ACP does not hold, upsert what changed, and settle the
+  working threads the list left out. Returns the sessions seen."
   [h]
   (let [{:keys [opts state]} h
         brain (or (:brain-dir opts) (brain-dir))
@@ -472,6 +560,7 @@
         (if (contains? #{nil :not-found} error)
           (poll-session! h s ok attached)
           (log! "reading" (thread-id id) "failed:" message))))
+    (reconcile! h sessions)
     sessions))
 
 (defn start
@@ -528,21 +617,14 @@
   "utkik new's flags and the session/set_config_option ids agy names them."
   {:model "model" :effort "thought_level" :mode "mode"})
 
-(defn prepare-thread
-  "Starts the agy session a new thread is: session/new in :cwd (default
-  home; agy makes its own jj workspace there, as AGENTS.md asks), then
-  session/set_config_option for :model, :effort and :mode. Runs outside the
-  store lock. Returns ARGS with the session id as :external-id."
-  [ctx args]
-  (let [h (or (handle-of ctx) (throw (ex-info "the agy connector is not running" {:error :unavailable})))
-        cwd (str (or (not-empty (:cwd args)) (System/getProperty "user.home")))
-        _ (when-not (and (str/starts-with? cwd "/") (fs/directory? cwd))
-            (throw (ex-info (str "not a directory: " cwd) {:error :invalid})))
-        cwd (str (fs/canonicalize cwd))
-        client (client! h)
-        sid (:sessionId (agy-acp/call! client "session/new" {:cwd cwd :mcpServers []} 60000))]
-    (when-not (string? sid) (throw (ex-info "agy acp: session/new gave no sessionId" {:error :failed})))
-    (swap! (:state h) assoc-in [:attached sid] {:last (now-ms)})
+(defn- open-session!
+  "Starts a session through METHOD (session/new or session/fork) with PARAMS,
+  attaches it with state ATTACH, and sets the config-options in ARGS. Returns
+  its id. One that refuses an option is closed again."
+  [h client method params attach args]
+  (let [sid (:sessionId (agy-acp/call! client method params 60000))]
+    (when-not (string? sid) (throw (ex-info (str "agy acp: " method " gave no sessionId") {:error :failed})))
+    (swap! (:state h) assoc-in [:attached sid] (assoc attach :last (now-ms)))
     (try (doseq [[k id] config-options
                  :let [v (get args k)]
                  :when (not (str/blank? (str v)))]
@@ -550,13 +632,49 @@
          (catch Exception e
            (try (close! h sid 2000) (catch Exception _ nil))
            (throw e)))
-    (assoc args :external-id sid :cwd cwd)))
+    sid))
+
+(defn- running-handle [ctx]
+  (or (handle-of ctx) (throw (ex-info "the agy connector is not running" {:error :unavailable}))))
+
+(defn- existing-dir [dir]
+  (when-not (and (str/starts-with? (str dir) "/") (fs/directory? dir))
+    (throw (ex-info (str "not a directory: " dir) {:error :invalid})))
+  (str (fs/canonicalize dir)))
+
+(defn prepare-thread
+  "Starts the agy session a new thread is: session/new in :cwd (default
+  home; agy makes its own jj workspace there, as AGENTS.md asks) with :dirs
+  and :system-prompt (utkik.acp/session-params), then
+  session/set_config_option for :model, :effort and :mode. Runs outside the
+  store lock. Returns ARGS with the session id as :external-id."
+  [ctx args]
+  (let [h (running-handle ctx)
+        args (cond-> (assoc args :cwd (existing-dir (or (not-empty (:cwd args)) (System/getProperty "user.home"))))
+               (:dirs args) (update :dirs #(mapv existing-dir %)))]
+    (assoc args :external-id (open-session! h (client! h) "session/new" (acp/session-params args) {} args))))
+
+(defn fork-thread
+  "Copies thread T's session, history and all, through session/fork, with the
+  directory, prompt and options T was started with. The original goes on by
+  itself, in Kaj too: a fork only reads it. Returns prepare-thread's kind of
+  args, with ARGS' :title or T's marked as a fork."
+  [ctx t args]
+  (let [sid (or (conversation-id (:id t)) (throw (ex-info (str "not an agy thread: " (:id t)) {:error :invalid})))
+        h (running-handle ctx)
+        args (merge (select-keys (get-in t [:meta :agy]) [:dirs :system-prompt :model :effort :mode])
+                    {:cwd (or (get-in t [:jump :cwd]) (System/getProperty "user.home"))
+                     :title (str (:title t) " (fork)")
+                     :forked-from (:id t)}
+                    args)]
+    (assoc args :external-id (open-session! h (client! h) "session/fork"
+                                            (assoc (acp/session-params args) :sessionId sid) {} args))))
 
 (defn new-thread
   "The commands for a thread prepare-thread started: the thread, and when
   there is a BODY, the owner's note that becomes its first prompt once the
   thread is committed."
-  [_state {:keys [external-id title body cwd model effort mode]}]
+  [_state {:keys [external-id title body attachments cwd] :as args}]
   (when (str/blank? external-id) (throw (ex-info "an agy thread needs its session started first" {:error :invalid})))
   (let [tid (thread-id external-id)
         h (short-handle external-id)]
@@ -564,9 +682,10 @@
               :args (cond-> {:id tid :handle h :title (or (not-empty title) h)
                              :work-state (if (str/blank? body) :idle :working)
                              :jump {:kind :agy :conversation external-id :cwd cwd}
-                             :meta {:agy (cond-> {:owner :acp} model (assoc :model model) effort (assoc :effort effort) mode (assoc :mode mode))}}
+                             :meta {:agy (into {:owner :acp} (filter (comp some? val))
+                                          (select-keys args [:model :effort :mode :dirs :system-prompt :forked-from]))}}
                       (project-of cwd) (assoc :project (project-of cwd)))}]
-      (not (str/blank? body)) (conj {:command :note! :args {:thread tid :text body}})
+      (not (str/blank? body)) (conj {:command :note! :args (cond-> {:thread tid :text body} attachments (assoc :attachments attachments))})
       ;; the owner made it, so it is read
       true (conj {:command :read! :args {:thread tid}}))))
 
@@ -591,25 +710,31 @@
       (str (fs/canonicalize expanded))
       (System/getProperty "user.home"))))
 
-(defn architect-prompt
-  "Structured opening prompt for a Gemini Neon design/escalation assignment."
-  [{:keys [ticket project spec-path text reason evidence]}]
-  (str "Utkik Architect Assignment [" ticket "]"
-       (when project (str " (project: " project ")"))
-       "\n\n"
-       (if reason
-         (str "An Opus implementer escalated a design gap:\n" reason
-              (when evidence (str "\nEvidence: " evidence)))
-         (str "Request:\n" text))
-       "\n\nYour role is Gemini Neon (Architect). Own the design decision and invariants."
+(defn architect-instructions
+  "What a Gemini Neon assignment appends to agy's system prompt: the role, and
+  how its design gets to the owner. It holds for every turn of the session,
+  after a compaction too."
+  [{:keys [ticket spec-path]}]
+  (str "Your role is Gemini Neon (Architect) for Utkik ticket " ticket ". Own the design decision and invariants."
        (when spec-path
          (str "\nWrite the canonical design spec to: " spec-path
               "\nThen submit it for owner approval with:\n"
               "  utkik propose-plan " ticket " " spec-path " \"<one-line summary>\""))
        "\nDo not delegate unapproved architectural changes to Opus."))
 
+(defn architect-prompt
+  "The first prompt of a Gemini Neon design or escalation assignment."
+  [{:keys [ticket project text reason evidence]}]
+  (str "Utkik Architect Assignment [" ticket "]"
+       (when project (str " (project: " project ")"))
+       "\n\n"
+       (if reason
+         (str "An Opus implementer escalated a design gap:\n" reason
+              (when evidence (str "\nEvidence: " evidence)))
+         (str "Request:\n" text))))
+
 (defn- assign-neon! [ctx {:keys [ticket assignment project reason] :as decision}]
-  (let [h (or (handle-of ctx) (throw (ex-info "the agy connector is not running" {:error :unavailable})))
+  (let [h (running-handle ctx)
         pol (:ok ((:call ctx) :policy {}))
         model (or (get-in ctx [:options :agy :neon-model])
                   (:model decision)
@@ -618,21 +743,23 @@
                    (:effort decision)
                    (if reason (:escalation-effort pol) (:neon-effort pol)))
         cwd (resolve-project-cwd ctx project)
+        instructions (architect-instructions decision)
         client (client! h)
-        sid (:sessionId (agy-acp/call! client "session/new" {:cwd cwd :mcpServers []} 60000))]
-    (when-not (string? sid) (throw (ex-info "agy acp: session/new gave no sessionId" {:error :failed})))
-    (swap! (:state h) assoc-in [:attached sid] {:last (now-ms) :ticket ticket :assignment assignment})
-    (when-not (str/blank? (str model))
-      (agy-acp/call! client "session/set_config_option" {:sessionId sid :configId "model" :value (str model)} 20000))
-    (when-not (str/blank? (str effort))
-      (agy-acp/call! client "session/set_config_option" {:sessionId sid :configId "thought_level" :value (str effort)} 20000))
-    (prompt! h client sid (architect-prompt decision))
+        sid (open-session! h client "session/new" (acp/session-params {:cwd cwd :system-prompt instructions})
+                           {:ticket ticket :assignment assignment} {:model model :effort effort})
+        tid (thread-id sid)
+        jump {:kind :agy :conversation sid :cwd cwd}]
+    ;; Kept before the turn starts, because load! needs the instructions again
+    ;; once the idle session was closed.
+    (commit! h :upsert-thread! {:id tid :handle (short-handle sid) :jump jump
+                                :meta (meta-with h tid {:owner :acp :system-prompt instructions})})
+    (prompt! h client sid [{:type "text" :text (architect-prompt decision)}])
     [{:command :assignment-started!
       :args {:assignment assignment
              :external-session sid
-             :jump {:kind :agy :conversation sid :cwd cwd}}}]))
+             :jump jump}}]))
 
-(defn dispatch [ctx {:keys [action thread card text] :as decision}]
+(defn dispatch [ctx {:keys [action thread card text attachments] :as decision}]
   (if (= :assign action)
     (assign-neon! ctx decision)
     (let [id (or (conversation-id thread) (throw (ex-info (str "not an agy thread: " thread) {:error :invalid})))
@@ -656,15 +783,16 @@
                 how (acp/route {:kaj-pane pane :attached (some? attached) :turn (:turn attached)})]
             (if (= :paste how)
               ;; Never ACP here, even when Kaj is down: a second writer loses turns.
-              (do (when-not ((or (:paster opts) kaj-paste!) pane text)
+              (do (when-not ((or (:paster opts) kaj-paste!) pane (connector/text-with-paths text attachments))
                     (throw (ex-info (str "Kaj pane " pane " did not take the text; its agy holds the conversation") {:error :failed})))
                   (resolve [{:command :upsert-thread! :args {:id thread :work-state :working :meta (owner-meta :kaj)}}]))
-              (let [h (or h (throw (ex-info "the agy connector is not running" {:error :unavailable})))
-                    client (client! h)]
+              (let [h (or h (running-handle ctx))
+                    client (client! h)
+                    blocks (blocks client text attachments)]
                 (case how
-                  :steer (steer! h client id text)
-                  :prompt (prompt! h client id text)
-                  :load (do (load! h client id (:cwd j)) (prompt! h client id text)))
+                  :steer (steer! h client id blocks)
+                  :prompt (prompt! h client id blocks)
+                  :load (do (load! h client id (:cwd j)) (prompt! h client id blocks)))
                 (resolve [{:command :upsert-thread! :args {:id thread :work-state :working :trouble nil :meta (owner-meta :acp)}}])))))
 
         (:approve :dismiss)
@@ -680,4 +808,5 @@
         []))))
 
 (connector/register! {:source :agy :start start :stop stop :dispatch dispatch
-                      :prepare-thread prepare-thread :new-thread new-thread})
+                      :prepare-thread prepare-thread :new-thread new-thread
+                      :fork-thread fork-thread :attachments true})

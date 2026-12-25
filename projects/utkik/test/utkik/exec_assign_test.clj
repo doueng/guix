@@ -57,8 +57,8 @@
             (is (some #(and (= "session/set_config_option" (:method %))
                             (= "gemini-4-neon" (get-in % [:params :value])))
                       log))
-            (is (some #(and (= "session/prompt" (:method %))
-                            (str/includes? (get-in % [:params :prompt 0 :text]) "utkik propose-plan"))
+            (is (some #(and (= "session/new" (:method %))
+                            (str/includes? (str (get-in % [:params :_meta :antigravity :systemPrompt :append])) "utkik propose-plan"))
                       log)))
 
           (testing "2. Neon submits spec in guix/docs -> owner approves -> Opus child workers start in varv"

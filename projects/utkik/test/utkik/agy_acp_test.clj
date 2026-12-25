@@ -83,7 +83,7 @@
       (let [t (thread ctx tid)]
         (is (= "Hello world" (:final t)) "the streamed chunks are the final")
         (is (= "Owner title" (:title t)) "agy's session title does not replace the owner's")
-        (is (= {:owner :acp :model "gemini-x" :effort "high" :mode "auto" :usage {:inputTokens 3 :outputTokens 2}}
+        (is (= {:owner :acp :model "gemini-x" :effort "high" :mode "auto" :usage {:inputTokens 3 :outputTokens 2 :cachedReadTokens 100 :totalTokens 105}}
                (get-in t [:meta :agy])))
         (is (= ["hi"] (mapv :text (filter #(= :owner (:from %)) (:messages t)))) "the body is the owner's first message"))
       (is (= [(str (fs/canonicalize cwd))] (mapv #(get-in % [:params :cwd]) (calls fake "session/new"))))
@@ -165,6 +165,54 @@
             (is (= [:dismissed] (mapv :state (:cards (thread ctx2 again)))))
             (finally (server/stop! ctx2)))))
       (finally (try (server/stop! ctx) (catch Exception _ nil))))))
+
+(deftest a-crash-restarts-agy-when-no-backoff-is-configured
+  ;; kind 4: the connector passes its unset backoff options on as nil, and the
+  ;; supervisor thread died of a NullPointerException at its first wait, so agy
+  ;; acp never came back.
+  (with-fake [ctx _ {:backoff-base-ms nil :backoff-max-ms nil}]
+    (let [h (get-in ctx [:connectors :agy])]
+      (new-agy! ctx "CRASH")
+      (is (act/await! (:sup-status h) 10000 #(<= 2 (:starts @(:sup-status h))))))))
+
+(deftest a-turn-counts-towards-the-budget
+  (with-fake [ctx _ {}]
+    (let [tid (new-agy! ctx "hi")]
+      (is (wait-until ctx 10000 #(= :idle (:work-state (thread ctx tid)))))
+      (is (wait-until ctx 10000 #(= 5 (:agy-tokens (ok ctx :budget {})))) "input and output, without what agy had cached"))))
+
+(deftest files-directories-and-instructions-reach-agy-and-its-forks
+  (let [extra (str (fs/canonicalize (temp-dir "utkik-acp-dir")))
+        png (str (fs/path extra "shot.png"))
+        gone (str (fs/path extra "gone.txt"))
+        setup (fn [m] (-> (:params m) (select-keys [:additionalDirectories :_meta])))
+        expected {:additionalDirectories [extra] :_meta {:antigravity {:systemPrompt {:append "Be brief."}}}}]
+    (fs/write-bytes png (byte-array [1 2 -1]))
+    (with-fake [ctx fake {}]
+      (is (= :invalid (:error (u ctx :new-thread! {:source :agy :title "x" :dirs ["/no/such/dir"]}))))
+      (let [tid (new-agy! ctx "hi" :dirs [extra] :system-prompt "Be brief.")
+            sid (agy/conversation-id tid)]
+        (is (= [expected] (mapv setup (calls fake "session/new"))))
+        (is (wait-until ctx 10000 #(= :idle (:work-state (thread ctx tid)))))
+        (is (= :invalid (:error (u ctx :note! {:thread tid :text "look" :attachments ["shot.png"]}))) "a relative path names no file here")
+        (ok ctx :note! {:thread tid :text "look" :attachments [png gone]})
+        (is (= ["text" "image" "resource_link"] (mapv :type (get-in (last (calls fake "session/prompt")) [:params :prompt]))))
+        (is (= [png gone] (:attachments (last (filter #(= :owner (:from %)) (:messages (thread ctx tid)))))))
+        (is (wait-until ctx 10000 #(= :idle (:work-state (thread ctx tid)))))
+        (let [fork (ok ctx :fork-thread! {:thread tid})
+              fork (if (map? fork) (:thread fork) fork)
+              t (thread ctx fork)]
+          (is (= [sid] (mapv #(get-in % [:params :sessionId]) (calls fake "session/fork"))))
+          (is (= [expected] (mapv setup (calls fake "session/fork"))))
+          (is (not= tid fork))
+          (is (= ["Owner title (fork)" :idle tid] [(:title t) (:work-state t) (get-in t [:meta :agy :forked-from])]))
+          (ok ctx :note! {:thread fork :text "HOLD"})
+          (is (= (agy/conversation-id fork) (get-in (last (calls fake "session/prompt")) [:params :sessionId])))
+          (is (= :idle (:work-state (thread ctx tid))) "the original does not move with its fork"))
+        (testing "a closed session gets both again, since agy forgets them"
+          (ok ctx :open! {:thread tid})
+          (ok ctx :note! {:thread tid :text "back HOLD"})
+          (is (= [expected] (mapv setup (calls fake "session/load")))))))))
 
 (deftest a-bare-kaj-agy-keeps-acp-away
   (let [proc (temp-dir "utkik-acp-proc")

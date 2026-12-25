@@ -52,22 +52,30 @@
 
 (let [hooks (json/parse-string (slurp (str repo "/desktop/configs/antigravity/hooks.json")))
       flat #{"SessionStart" "PreInvocation" "PostInvocation" "Stop"}
-      handlers (for [[_ events] hooks [ev hs] events h hs] [ev h])
+      grouped #{"PreToolUse" "PostToolUse"}
+      ;; Tool events wrap their handlers in {matcher, hooks}; the others list them directly.
+      handlers (for [[_ events] hooks [ev hs] events h (if (grouped ev) (mapcat #(get % "hooks") hs) hs)] [ev h])
       cmds (map (comp #(get % "command") second) handlers)]
-  (check "every hook is a flat-event command handler with a timeout"
-         (every? (fn [[ev h]] (and (flat ev) (= "command" (get h "type")) (pos-int? (get h "timeout")))) handlers)
+  (check "every hook is a known event's command handler with a timeout"
+         (every? (fn [[ev h]] (and (or (flat ev) (grouped ev)) (= "command" (get h "type")) (pos-int? (get h "timeout")))) handlers)
          (vec handlers))
   (check "every hook command is a ~/.local/bin program stow provides"
          (every? #(when-let [[_ n] (re-find #"^~/\.local/bin/(\S+)" (str %))] ((provided bin) n)) cmds)
          (vec cmds))
-  (check "the utkik-inbox group marks a turn's start and end"
-         (= #{"~/.local/bin/utkik-agy-hook pre" "~/.local/bin/utkik-agy-hook stop"}
-            (set (for [[_ hs] (get hooks "utkik-inbox") h hs] (get h "command"))))))
+  (check "the utkik-inbox group marks a session's start, a turn's start and end, and a question to the owner"
+         (= {"SessionStart" ["~/.local/bin/utkik-agy-hook start"] "PreInvocation" ["~/.local/bin/utkik-agy-hook pre"]
+             "PreToolUse" ["~/.local/bin/utkik-agy-hook tool"] "Stop" ["~/.local/bin/utkik-agy-hook stop"]}
+            (into {} (for [[ev hs] (get hooks "utkik-inbox")]
+                       [ev (mapv #(get % "command") (if (grouped ev) (mapcat #(get % "hooks") hs) hs))]))))
+  ;; agy reads {} from PreToolUse as allow, so the hook may only meet tools that ask the owner.
+  (check "PreToolUse hooks match only the tools that ask the owner"
+         (every? #(re-matches #"ask_[a-z_]+(\|ask_[a-z_]+)*" (str (get % "matcher")))
+                 (for [[_ events] hooks g (get events "PreToolUse")] g))))
 
 (let [data (str (fs/create-temp-dir))
       env {"UTKIK_DATA_DIR" data "UTKIK_PORT" "1"}
       run (fn [in & argv] (apply p/shell {:continue true :in in :out :string :err :string :extra-env env} argv))]
-  (doseq [phase ["pre" "stop"]]
+  (doseq [phase ["start" "pre" "tool" "stop"]]
     (let [r (run "{\"conversationId\":\"c1\",\"cwd\":\"/tmp\"}" (str utkik "/bin/utkik-agy-hook") phase)]
       (check (str "utkik-agy-hook " phase " answers {} with no daemon")
              (and (zero? (:exit r)) (= "{}" (str/trim (:out r)))) r)))

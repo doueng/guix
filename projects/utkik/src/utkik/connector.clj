@@ -8,14 +8,18 @@
                 starting the session at its source, before :new-thread runs
                 under the store lock, and returns the args :new-thread gets
     :new-thread (fn [state args] commands) creates a thread of this source
+    :fork-thread (fn [ctx thread args] args') copies THREAD's session at its
+                source, and returns the args :new-thread gets for the copy
+    :attachments true when :dispatch takes a decision's :attachments itself;
+                any other connector gets their paths at the end of :text
     :start      (fn [ctx] handle) starts a background connector
     :stop       (fn [handle]) stops it
 
   A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:archive|:open
-  :thread id :card card :text str :draft map :jump map :request-id str}. A
-  decision whose outcome utkik does not know, after a crash or a timeout, is
-  dispatched again with the same :request-id, by which a source can tell that
-  it carried it out before. It reaches a
+  :thread id :card card :text str :attachments [absolute path] :draft map
+  :jump map :request-id str}. A decision whose outcome utkik does not know,
+  after a crash or a timeout, is dispatched again with the same :request-id, by
+  which a source can tell that it carried it out before. It reaches a
   connector only after utkik.core validated it and the store committed it.
   :dispatch and :new-thread return inbound commands, such as
   {:command :resolve-card! :args {...}}, which the daemon runs. ctx is
@@ -43,13 +47,22 @@
 
 (defn sources [] (sort (keys @registry)))
 
+(defn text-with-paths
+  "TEXT followed by the paths of ATTACHMENTS, for a reader that takes only
+  text."
+  [text attachments]
+  (str/join "\n" (cons text (map #(str "Attached file: " %) attachments))))
+
 (defn dispatch!
   "Carries DECISION out through the connector of SOURCE. Returns the inbound
   commands it answers with ([] when SOURCE has no :dispatch)."
-  [source ctx decision]
-  (if-let [f (:dispatch (connector source))]
-    (vec (f ctx decision))
-    []))
+  [source ctx {:keys [attachments] :as decision}]
+  (let [{f :dispatch takes-files :attachments} (connector source)]
+    (if f
+      (vec (f ctx (cond-> decision
+                    (and (seq attachments) (not takes-files))
+                    (-> (dissoc :attachments) (update :text text-with-paths attachments)))))
+      [])))
 
 (defn prepare-thread
   "ARGS for SOURCE's :new-thread after its :prepare-thread, or ARGS as they
@@ -67,6 +80,15 @@
   (if-let [f (:new-thread (connector source))]
     (vec (f state args))
     (throw (ex-info (str "source " (pr-str source) " cannot create threads here")
+                    {:error :unsupported :source source}))))
+
+(defn fork-thread
+  "The :new-thread args for a copy of THREAD (a :thread read), made at its
+  source with ARGS. Runs outside the store lock, as prepare-thread does."
+  [ctx {:keys [source] :as thread} args]
+  (if-let [f (:fork-thread (connector source))]
+    (f ctx thread args)
+    (throw (ex-info (str "source " (pr-str source) " cannot fork threads")
                     {:error :unsupported :source source}))))
 
 (defn parse-sources

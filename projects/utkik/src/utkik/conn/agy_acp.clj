@@ -220,8 +220,12 @@
   waits utkik.acp/backoff-ms (:backoff-base-ms 1000, :backoff-max-ms 30000)
   before the next; a process that stayed up a minute starts the count again.
   ON-UP (fn [client]) runs when one is up."
-  [run-base {:keys [backoff-base-ms backoff-max-ms on-up] :or {backoff-base-ms 1000 backoff-max-ms 30000} :as opts}]
-  (let [sup {:current (atom nil) :stop (promise) :status (atom {:starts 0 :error nil})}
+  [run-base {:keys [backoff-base-ms backoff-max-ms on-up] :as opts}]
+  ;; Not :or: a caller passes on options that may be nil, and :or keeps a nil,
+  ;; which ended this thread, and with it every restart, at the first wait.
+  (let [backoff-base-ms (or backoff-base-ms 1000)
+        backoff-max-ms (or backoff-max-ms 30000)
+        sup {:current (atom nil) :stop (promise) :status (atom {:starts 0 :error nil})}
         body (fn []
                (loop [gen 0 attempt 0]
                  (when-not (realized? (:stop sup))

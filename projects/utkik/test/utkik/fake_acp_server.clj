@@ -34,7 +34,7 @@
   (when-let [id (get-in @state [:turns sid])]
     (swap! state update :turns dissoc sid)
     (send! {:id id :result (cond-> {:stopReason reason}
-                             (= "end_turn" reason) (assoc :_meta {:turnUsage {:inputTokens 3 :outputTokens 2}}))})))
+                             (= "end_turn" reason) (assoc :usage {:inputTokens 3 :outputTokens 2 :cachedReadTokens 100 :totalTokens 105}))})))
 
 (defn ask! [method params k]
   (let [n (:next @state)]
@@ -81,14 +81,16 @@
       (do (when (.ready in) (swap! state assoc :pipelined true))
           (swap! state assoc :initialized true)
           (send! {:id id :result {:protocolVersion 1
-                                  :agentCapabilities {:loadSession true :sessionCapabilities {:list {} :close {} :load {}}}
+                                  :agentCapabilities {:loadSession true
+                                                      :promptCapabilities {:image true :audio true :embeddedContext true}
+                                                      :sessionCapabilities {:list {} :close {} :load {} :fork {}}}
                                   :agentInfo {:name "fake agy" :version "1.6.1"}}}))
 
       (and (str/starts-with? (str method) "session/") auth-fail (not= "session/cancel" method))
       (send! {:id id :error {:code -32000 :message "Authentication required"}})
 
       (= "session/list" method) (send! {:id id :result {:sessions (listed)}})
-      (= "session/new" method)
+      (#{"session/new" "session/fork"} method)
       (let [sid (str (random-uuid))]
         (swap! state update :sessions conj {:sessionId sid :cwd (:cwd params) :updatedAt "2026-12-20T12:00:00Z"})
         (send! {:id id :result {:sessionId sid}}))

@@ -1,5 +1,12 @@
 {
   "kaj-resume": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "~/.local/bin/agy-resume",
+        "timeout": 5
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",
@@ -9,6 +16,25 @@
     ]
   },
   "utkik-inbox": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "~/.local/bin/utkik-agy-hook start",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "ask_question|ask_permission|ask_user",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/utkik-agy-hook tool",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",

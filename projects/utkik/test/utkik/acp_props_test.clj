@@ -230,6 +230,36 @@
                                  (recur more acc now last-flush (str said text)))
                              :else (throw (ex-info "news with no plan" {:acc acc})))))))))
 
+(def ^:private g-file
+  (gen/tuple (gen/elements ["/tmp/shot.png" "/tmp/my photo.JPG" "/srv/å#1.webp" "/tmp/say.mp3" "/tmp/notes.md" "/tmp/Makefile" "/tmp/a.b/core"])
+             (gen/frequency [[3 (gen/fmap #(.getBytes ^String % "UTF-8") g-text)] [3 gen/bytes] [1 (gen/return nil)]])))
+
+(deftest attachments-arrive-whole-or-as-links
+  (props/check "prompt blocks for files" 300 #{:image :audio :text :binary-linked :unread-linked :not-offered}
+               (prop/for-all [[path ^bytes buf] g-file
+                              offered (gen/set (gen/elements [:image :audio :embeddedContext]))]
+                 (let [{:keys [type] :as b} (acp/content-block (zipmap offered (repeat true)) path buf)
+                       media (cond (re-find #"(?i)\.(png|jpg|webp)$" path) :image (str/ends-with? path ".mp3") :audio)
+                       same? (fn [^bytes x] (java.util.Arrays/equals x buf))
+                       uri->path #(when (re-matches #"file://[A-Za-z0-9/._~%*-]+" %) (java.net.URLDecoder/decode ^String (subs % 7) "UTF-8"))]
+                   (case type
+                     ("image" "audio")
+                     (do (props/reached! (keyword type))
+                         (and (= media (keyword type)) (offered media) (str/starts-with? (:mimeType b) (str type "/"))
+                              (same? (.decode (java.util.Base64/getDecoder) ^String (:data b)))))
+                     "resource"
+                     (do (props/reached! :text)
+                         (and (offered :embeddedContext) (nil? media) (= path (uri->path (get-in b [:resource :uri])))
+                              (same? (.getBytes ^String (get-in b [:resource :text]) "UTF-8"))))
+                     "resource_link"
+                     (let [wanted (or media :embeddedContext)
+                           round-trips (and buf (same? (.getBytes (String. buf "UTF-8") "UTF-8")))]
+                       (props/reached! (cond (nil? buf) :unread-linked (not (offered wanted)) :not-offered :else :binary-linked))
+                       (and (= path (uri->path (:uri b))) (str/ends-with? path (:name b))
+                            ;; a link only when the content could not go
+                            (or (nil? buf) (not (offered wanted))
+                                (and (nil? media) (or (not round-trips) (some zero? buf)))))))))))
+
 (deftest backoff-doubles-within-bounds
   (props/check "restart backoff" 100 #{:capped}
                (prop/for-all [n (gen/choose 0 70) base (gen/elements [1 50 1000]) cap (gen/elements [200 30000])]

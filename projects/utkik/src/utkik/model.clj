@@ -318,9 +318,19 @@
                [(event :thread-upserted tid {:thread-fields (merge {:updated-at (iso now-ms)} changed)
                                              :milestone (nil? old)})])}))
 
-(defn- message-event [now-ms tid {:keys [text from milestone]}]
+(defn- attachments-of
+  "The :attachments of ARGS, absolute paths as strings, or nil when there are
+  none."
+  [{:keys [attachments]}]
+  (when (some? attachments)
+    (when-not (and (sequential? attachments) (every? #(and (string? %) (str/starts-with? % "/")) attachments))
+      (refuse! :invalid ":attachments must be a list of absolute paths"))
+    (not-empty (vec attachments))))
+
+(defn- message-event [now-ms tid {:keys [text from milestone attachments]}]
   (when (str/blank? text) (refuse! :invalid "a message needs :text"))
-  (event :message-appended tid {:message {:from (or (kw from) :them) :text (str text) :at (iso now-ms)}
+  (event :message-appended tid {:message (cond-> {:from (or (kw from) :them) :text (str text) :at (iso now-ms)}
+                                           attachments (assoc :attachments attachments))
                                 :thread-fields {:preview (first-line text) :updated-at (iso now-ms)}
                                 :milestone (if (some? milestone) (boolean milestone) (not= :owner (kw from)))}))
 
@@ -386,8 +396,8 @@
       (refuse! :invalid (str (:id card) " has " (count opts) " options, not " (pr-str option))))
     [n (label-of n)]))
 
-(defn- owner-message [now-ms tid text]
-  (message-event now-ms tid {:text text :from :owner :milestone false}))
+(defn- owner-message [now-ms tid text & [attachments]]
+  (message-event now-ms tid {:text text :from :owner :milestone false :attachments attachments}))
 
 (defn- card-event [now-ms action card]
   (event :card-stepped (:thread card) {:action action :card card :thread-fields {:updated-at (iso now-ms)}}))
@@ -439,7 +449,8 @@
           :else (refuse! :not-found (str tid " has no draft"))))
 
       :send!
-      (let [drafted (filter #(and (= :drafted (:state %)) (:draft %)) (thread-cards state tid))
+      (let [files (attachments-of args)
+            drafted (filter #(and (= :drafted (:state %)) (:draft %)) (thread-cards state tid))
             card (cond (some? (:card args)) (pick-card state tid (:card args) any? "")
                        (seq drafted) (pick-card state tid nil #(some #{%} drafted) "drafted")
                        (:draft t) nil
@@ -450,14 +461,14 @@
                 _ (when-not draft (refuse! :no-draft (str (:id card) " has no answer to send; pick or answer first")))
                 card (stepped card :send s {})
                 text (or (:text draft) (str (:option draft) ". " (:label draft)))]
-            {:events [(card-event now-ms :send card) (owner-message now-ms tid text)]
+            {:events [(card-event now-ms :send card) (owner-message now-ms tid text files)]
              :result (card-result card)
-             :outbound (decision :send tid card :draft draft :text text)})
+             :outbound (merge (decision :send tid card :draft draft :text text) (when files {:attachments files}))})
           (let [text (get-in t [:draft :text])]
-            {:events [(owner-message now-ms tid text)
+            {:events [(owner-message now-ms tid text files)
                       (event :draft-sent tid {:thread-fields {:draft nil}})]
              :result {:thread tid}
-             :outbound (decision :send tid nil :text text)})))
+             :outbound (merge (decision :send tid nil :text text) (when files {:attachments files}))})))
 
       :approve!
       (let [card (pick-card state tid (:card args) #(and (= :approval (:kind %)) (live? %)) "approval")
@@ -547,9 +558,10 @@
 
       :note!
       (do (when (str/blank? (:text args)) (refuse! :invalid "note needs :text"))
-          {:events [(owner-message now-ms tid (:text args))]
+          {:events [(owner-message now-ms tid (:text args) (attachments-of args))]
            :result {:thread tid}
-           :outbound (decision :note tid nil :text (:text args))})
+           :outbound (merge (decision :note tid nil :text (:text args))
+                            (when-let [files (attachments-of args)] {:attachments files}))})
 
       :snooze!
       (let [until (parse-until (:until args) now-ms)]

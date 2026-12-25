@@ -6,6 +6,7 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [utkik.main :as main]
             [utkik.policy :as policy]))
 
 (def bin (str (fs/path (-> (fs/path *file*) fs/absolutize fs/parent fs/parent fs/parent) "bin" "utkik")))
@@ -37,6 +38,11 @@
   (p/shell "kill" "-9" (str (.pid ^Process (:proc proc))))
   @proc)
 
+(deftest new-takes-any-number-of-directories
+  ;; kind 1: pure argument parsing.
+  (is (= {:source :agy :dirs ["/srv/a" "/srv/b"] :title "Plan" :body "go"}
+         (main/new-args ["--source" "agy" "--add-dir" "/srv/a" "Plan" "--add-dir" "/srv/b" "go"]))))
+
 (deftest cli-end-to-end
   (let [dir (str (fs/create-temp-dir {:prefix "utkik-cli"}))
         docs (fs/create-dirs (fs/path dir "docs"))
@@ -63,6 +69,10 @@
       (is (str/includes? (out dir "pick" "oom" "." "1") ":drafted"))
       (is (str/includes? (out dir "send" "oom") ":dispatched"))
       (is (str/includes? (out dir "triage" "obs:oom" "3" "defer" "next" "week") ":deferred"))
+      (testing "only a source that can copy a session forks"
+        (let [{:keys [exit err]} (utkik dir "fork" "L1" "Another")]
+          (is (= 1 exit))
+          (is (str/includes? err "cannot fork"))))
       (out dir "note" "L1" "oat" "milk")
       (out dir "snooze" "L1" "next" "week")
       (is (str/includes? (out dir "list") "SNOOZED"))

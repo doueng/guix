@@ -58,6 +58,17 @@ unchanged, and the Clojure API uses the brief's names.
   :upsert-thread! / :upsert-card! accept any source keyword. A source with
   no connector still has its decisions recorded as events, which a script can
   follow with :wait.
+- src/utkik/conn/agy.clj: Antigravity (`agy`) sessions, through one `agy acp`
+  process. `utkik fork ID [TITLE]` (:fork-thread!) copies a session with its
+  history, and `utkik new --add-dir DIR` gives it more directories. :send! and
+  :note! take :attachments, absolute paths: agy gets their content as its
+  promptCapabilities allow, else a link; a connector that takes only text gets
+  the paths. A thread still :working that agy no longer lists is settled from
+  agy's conversation_summaries.db, which is only read.
+- src/utkik/conn/agy_hook.clj: `utkik-agy-hook start|pre|tool|stop`, run by
+  agy's hooks (desktop/configs/antigravity/hooks.json), reports the sessions
+  the person runs in a terminal. It ignores subagents and does not repeat an
+  unchanged report within a minute.
 - Tickets: an admitted request becomes a ticket, which an executor works on
   (agy designs, varv implements). A varv Worker that finishes takes its ticket
   through :verifying to :done, and a parent is :done once its parts are.

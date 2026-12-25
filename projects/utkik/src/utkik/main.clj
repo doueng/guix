@@ -15,10 +15,13 @@
   status                        whether it runs, and how many decisions wait
   list [--source S] [--all]     threads by bucket (--all adds archived and previews)
   show ID                       one thread: cards, options, messages
-  new [--source local|agy] [--cwd DIR] [--model M] [--effort E] [--mode M] TITLE [BODY]
+  new [--source local|agy] [--cwd DIR] [--add-dir DIR]... [--model M] [--effort E] [--mode M] TITLE [BODY]
                                 create a thread: local (L1, L2, ...), or an agy
-                                session in DIR (default home) whose first
-                                prompt is BODY
+                                session in DIR (default home), which may work
+                                in each --add-dir too, with BODY as its first
+                                prompt
+  fork ID [TITLE]               copy an agy session with its history into a new
+                                thread; prints the new id
   emit EDN                      send {:command :upsert-thread! :args {...}} (or a vector of them)
   pick ID N [CARD]              draft option N (1-9, or . for the recommended one)
   answer ID CARD TEXT           draft a free-text answer (CARD - for the thread itself)
@@ -141,17 +144,22 @@
 (defn new-args
   "The :new-thread! args of `utkik new ARGS`."
   [args]
-  (let [flags {"--source" :source "--cwd" :cwd "--model" :model "--effort" :effort "--mode" :mode}]
+  (let [flags {"--source" :source "--cwd" :cwd "--add-dir" :dirs "--model" :model "--effort" :effort "--mode" :mode}]
     (loop [[x & more] args o {} pos []]
       (cond (nil? x) (let [[title body & extra] pos]
                        (when (or (str/blank? title) (seq extra)) (fail! usage))
                        (cond-> (assoc o :title title)
                          body (assoc :body body)
                          (:source o) (update :source keyword)
+                         (:dirs o) (update :dirs (partial mapv #(str (fs/absolutize %))))
                          (:cwd o) (update :cwd #(str (fs/absolutize %)))))
             (flags x) (if (or (empty? more) (str/starts-with? (first more) "--"))
                         (fail! (str "utkik new: " x " needs a value"))
-                        (recur (rest more) (assoc o (flags x) (first more)) pos))
+                        (recur (rest more)
+                               (if (= "--add-dir" x)
+                                 (update o :dirs (fnil conj []) (first more))
+                                 (assoc o (flags x) (first more)))
+                               pos))
             (str/starts-with? x "--") (fail! (str "utkik new: unknown flag " x))
             :else (recur more o (conj pos x))))))
 
@@ -199,6 +207,8 @@
                (println (list-text (req! :sections {:source (:source opts) :include-archived (:all opts)}) (:all opts))))
       "show" (do (need 1) (println (show-text (req! :thread {:id a}))))
       "new" (do (need 1) (println (req! :new-thread! (new-args args))))
+      "fork" (do (need 1) (println (req! :fork-thread! (cond-> {:thread a}
+                                                           (next args) (assoc :title (str/join " " (rest args)))))))
       "emit" (do (need 1) (emit! a))
       "pick" (do (need 2) (prn (req! :pick! {:thread a :option (option-arg b) :card (card-arg c)})))
       "answer" (do (need 3) (prn (req! :answer! {:thread a :card (card-arg b) :text (str/join " " (drop 2 args))})))
