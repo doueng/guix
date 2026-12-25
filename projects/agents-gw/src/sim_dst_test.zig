@@ -177,8 +177,6 @@ const Sim = struct {
         s.client.deinit();
     }
 
-    // ---- The pane
-
     fn drawRow(s: *Sim, i: usize) !void {
         const r = s.random();
         var row: std.ArrayList(u8) = .empty;
@@ -250,8 +248,6 @@ const Sim = struct {
         s.gen += s.random().intRangeAtMost(u64, 1, 3);
         try s.publish(false, changed[0..s.grid.items.len]);
     }
-
-    // ---- The network
 
     fn transmit(s: *Sim, to_server: bool, bytes: []const u8) !void {
         const copies: usize = if (s.chance(s.cfg.dup)) 2 else 1;
@@ -351,8 +347,6 @@ const Sim = struct {
             },
         }
     }
-
-    // ---- The two applications
 
     fn run(s: *Sim, p: *peer.Peer, f: amp.Frame) !void {
         const id = std.mem.readInt(u32, f.body[0..4], .little);
@@ -477,8 +471,6 @@ const Sim = struct {
             else => unreachable,
         }
     }
-
-    // ---- Time
 
     fn advance(s: *Sim, until: u64) !void {
         var turns: u32 = 0;

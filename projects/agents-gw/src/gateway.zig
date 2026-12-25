@@ -18,7 +18,7 @@ const s_us = std.time.us_per_s;
 const idle_after = 600 * s_us;
 const kaj_retry = s_us / 2;
 const kaj_answers_in = 5 * s_us;
-const helper_retry = 2 * s_us;
+const helper_retry = 5 * s_us;
 const helper_answers_in = 120 * s_us;
 /// One write to a watched directory is several events.
 const settle = 20 * std.time.us_per_ms;
@@ -256,6 +256,20 @@ pub const Gateway = struct {
 
     // Time
 
+    fn recent(p: *const peer.Peer, now: u64) bool {
+        return p.heard != 0 and now - p.heard < idle_after;
+    }
+
+    fn anyNear(g: *const Gateway, now: u64) bool {
+        return for (g.peers) |*p| {
+            if (recent(p, now)) break true;
+        } else false;
+    }
+
+    fn wantsHelper(g: *const Gateway, now: u64) bool {
+        return !g.help.running() and g.anyNear(now);
+    }
+
     fn arm(g: *Gateway) void {
         const now = nowUs();
         var next: u64 = now + 60 * s_us;
@@ -263,6 +277,7 @@ pub const Gateway = struct {
             if (p.deadline(now)) |d| next = @min(next, d);
             if (n.kaj.pane != 0 and n.kaj.fd < 0) next = @min(next, n.kaj.retry_at);
         }
+        if (g.wantsHelper(now)) next = @min(next, g.help_after);
         for (g.watches.items) |w| next = @min(next, w.due orelse next);
         for (&g.tickets) |*t| if (t.used) {
             next = @min(next, t.until);
@@ -276,11 +291,8 @@ pub const Gateway = struct {
     }
 
     fn tick(g: *Gateway, now: u64) !void {
-        var any = false;
         for (g.peers, g.near) |*p, *n| {
-            const here = p.heard != 0 and now - p.heard < idle_after;
-            any = any or here;
-            if (!here and n.kaj.pane != 0) {
+            if (!recent(p, now) and n.kaj.pane != 0) {
                 n.kaj.close();
                 n.kaj.pane = 0;
                 p.screen.reset(null);
@@ -289,7 +301,9 @@ pub const Gateway = struct {
             // The phone starts over on its own when its pings go unanswered.
             if (p.session.authed and p.link.worn()) p.hangUp();
         }
-        if (!any and g.help.running()) g.stopHelper();
+        // Without it a connected phone would hear of nothing new until it asks.
+        if (g.wantsHelper(now)) g.startHelper() catch {};
+        if (g.help.running() and !g.anyNear(now)) g.stopHelper();
         for (g.watches.items) |*w| if (w.due) |due| if (now >= due) {
             w.due = null;
             g.help.send(helper.changed, 0, w.path) catch {};

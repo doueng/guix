@@ -1,5 +1,5 @@
-//! The phone's end of AMP/1: the simulation, the integration test and
-//! `agents-gw ping` drive the server through it.
+//! The phone's end of AMP/1: the simulation and the loopback test drive
+//! the server through it.
 const std = @import("std");
 const amp = @import("amp.zig");
 const lz4 = @import("lz4.zig");

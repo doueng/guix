@@ -172,7 +172,7 @@
 
 (def ^:private following (delay (doto (Thread. ^Runnable follow-inbox! "inbox") (.setDaemon true) (.start))))
 
-;; What the gateway watches for this process: {path {:id transcript} or {:repo name}}
+;; What the gateway watches for this process: {path {:id transcript} or {:repos names}}
 
 (def ^:private watched (atom {}))
 (def ^:private transcripts-followed 4)
@@ -201,13 +201,14 @@
 
 (defn- repos []
   (let [all (web/jj-repos super-dir)]
-    (doseq [[n path] all] (watch! (jj-heads path) {:repo n}))
+    ;; Several names may be one repository.
+    (doseq [[path named] (group-by val all)] (watch! (jj-heads path) {:repos (mapv key named)}))
     all))
 
 (defn- changed! [path]
-  (let [{:keys [id repo from]} (@watched path)]
+  (let [{:keys [id repos from]} (@watched path)]
     (cond id (push! :transcript-delta (transcript id from))
-          repo (push! :jj-oplog {:repo repo :changed true}))))
+          repos (doseq [repo repos] (push! :jj-oplog {:repo repo :changed true})))))
 
 ;; Requests
 
