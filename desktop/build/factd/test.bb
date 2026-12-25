@@ -24,7 +24,6 @@
         proc (p/process [bin "serve" "--dir" sdir "--runtime-dir" rdir] {:err :string})
         out (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc)))]
     (try
-      ;; serve prints one ready line once its socket listens; ping must answer right after it.
       (let [line (deref (future (.readLine out)) te/patience-ms ::timeout)]
         (assert (= "factd: ready" line) (str "expected factd's ready line, got " (pr-str line)))
         (assert (zero? (:exit (p/sh [bin "ping" "--runtime-dir" rdir]))) "ping failed right after ready"))
@@ -35,11 +34,8 @@
           (assert (zero? (:rejected-privacy m)))))
       (let [sl (p/sh [bin "seal" "--runtime-dir" rdir])]
         (assert (zero? (:exit sl)) (str "seal failed: " sl)))
-      ;; A second writer on the same dirs must refuse before touching the
-      ;; socket or the hot segment; `factd --help` once did exactly that.
       (let [gen-before (:manifest-gen (edn/read-string (:out (p/sh [bin "status" "--runtime-dir" rdir]))))
             second (let [pr (p/process [bin "serve" "--dir" sdir "--runtime-dir" rdir] {:out :string :err :string})
-                         ;; Bounded: without the lock the second serve runs on, and the test must fail rather than hang.
                          r (deref pr te/patience-ms nil)]
                      (or r (do (p/destroy-tree pr) {:exit :hung :err "second serve kept running"})))
             help (p/sh [bin "--help" "--dir" sdir "--runtime-dir" rdir])

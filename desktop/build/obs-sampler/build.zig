@@ -10,7 +10,6 @@ pub fn build(b: *std.Build) void {
     const sqlite = b.option([]const u8, "sqlite", "directory of sqlite3.c") orelse "sqlite";
     const flags = &.{ "-DSQLITE_THREADSAFE=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0" };
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
-    // j313-schedd's map handoff protocol, shared source rather than a copy; Guix passes its store path.
     const handoff_src: std.Build.LazyPath = if (b.option([]const u8, "handoff", "path to j313-sched's src/handoff.zig")) |p|
         .{ .cwd_relative = p }
     else

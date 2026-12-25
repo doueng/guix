@@ -1,5 +1,3 @@
-//! Standalone 192-byte Ed25519 CapTokenV1 verifier for root-helper.
-//! Wire-identical to desktop/build/biogate/src/cap.zig.
 const std = @import("std");
 const linux = std.os.linux;
 

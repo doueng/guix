@@ -181,8 +181,6 @@
 
 (deftest pins-of-reads-the-lock-at-a-revision
   (let [pins (into {} (bp/pins-of ["jj" "--ignore-working-copy"] "@-"))
-        ;; External pins may be empty after folding projects into the monorepo;
-        ;; verify pins-of agrees with checkouts.lock and every commit is 40-hex.
         lock (bp/lock-text-of ["jj" "--ignore-working-copy"] "@-")
         named (set (map second (re-seq #"\(checkout \(name \"([^\"]+)\"\)" (or lock ""))))]
     (is (string? lock))

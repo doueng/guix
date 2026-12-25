@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; guix-builder's live status page. Serves, on loopback (tailscale serve
-;; publishes it on the tailnet at :10000):
-;;   /             index.html: the page, built by malm (site/build.clj in
-;;                 ~/projects/malm, -o here); its verdicts are malm's, in wasm
-;;   /status.json  the builder's facts, read now, cached 5 s: no verdicts
-;; Reads only world-readable state: /proc, /etc/passwd, /var/log/guix/drvs
-;; and /var/lib/prebuild, so it runs as its own unprivileged user.
-;; Usage: status.bb serve [--port 8791] [--page index.html] | status.bb json
 (ns builder-site
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
@@ -21,8 +13,6 @@
    :prebuild "/var/lib/prebuild" :store "/gnu/store"})
 
 (defn- slurp-opt [f] (try (slurp (str f)) (catch Exception _ nil)))
-
-;; --- parsers: text in, data out
 
 (defn loadavg [text]
   (mapv parse-double (take 3 (str/split (str/trim text) #"\s+"))))
@@ -126,7 +116,6 @@
       {:state "none"}
       {:state (case (:state s) :ok "ok" :running "running" :failed "failed" "none")
        :rev (:rev s) :started (:started s) :finished (:finished s)
-       ;; the end says which derivation failed
        :error (some-> (:error s) (#(subs % (max 0 (- (count %) 300)))))})))
 
 (defn project
@@ -140,8 +129,6 @@
      :named_in_error (boolean (and (= "failed" (:state prebuild))
                                    (re-find (re-pattern (str "/[0-9a-z]{32}-" (java.util.regex.Pattern/quote name) "-\\d[^/]*\\.drv"))
                                             (str (:error prebuild)))))}))
-
-;; --- the facts
 
 (defn status
   ([] (status default-paths (System/currentTimeMillis)))
@@ -167,8 +154,6 @@
       :ci (ci-status (slurp-opt (fs/path prebuild "ci" "last-run.edn")))
       :projects (mapv #(project % logs pre now-ms)
                       (pins (slurp-opt (fs/path prebuild "live-checkouts.lock"))))})))
-
-;; --- the server
 
 (defn handler
   "Ring handler: the page, the facts (cached ttl-ms), else 404."

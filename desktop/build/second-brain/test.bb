@@ -46,8 +46,6 @@
                                  "7" {"LoginName" "other@example.com"}}})))
   (is (nil? (b/owner-login {"Self" {}}))))
 
-;; --- second-brain-push github, against stand-ins for gh and ssh on PATH
-
 (def fake-gh "#!/bin/sh
 for last; do :; done
 case \"$last\" in
@@ -157,8 +155,6 @@ exit \"$(cat \"$FAKE/ssh-exit\")\"
       (is (every? @seen [:nothing :stars :description :push :readme-fails :readme-gone :day :skipped :daily :sent])
           (str "reached only " @seen ", BRAIN_PROP_SEED=" (:seed r))))))
 
-;; --- desktop/bin/brain against the real server, with a stand-in for tailscale serve
-
 (defn free-port [] (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s)))
 
 (defn login-proxy
@@ -190,7 +186,6 @@ exit \"$(cat \"$FAKE/ssh-exit\")\"
             stop (server/run-server (login-proxy port) {:ip "127.0.0.1" :port 0})
             proxy (:local-port (meta stop))]
         (try
-          ;; The server prints one line once it listens.
           (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out serve))))
           (is (= [1 ""] ((juxt :exit :out) (brain port "topics"))) "without the login header")
           (is (= ["o/alpha: alpha notes"]
@@ -207,9 +202,6 @@ exit \"$(cat \"$FAKE/ssh-exit\")\"
                         ["topics" "--tag" "a"] ["search" "a" "--nope"] ["drop"]]]
             (is (= 2 (:exit (apply brain proxy args))) (pr-str args)))
           (finally (stop) (p/destroy-tree serve)))))))
-
-;; --- from a save to a varv thread: the real server, builder script and commands,
-;; with stand-ins for the model, ssh, varv and tailscale serve
 
 (def builder-ssh "#!/bin/sh
 [ -e \"$FAKE/offline\" ] && exit 255

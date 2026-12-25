@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; Closing the Cmd+I popup shows no screen but the popup and then the desktop
-;; without it: no bare terminal, no block cursor. A real segel, Kaj and
-;; Tern, isolated from the person's own, with every screen between recorded by
-;; desktop/lib/frame_recorder.clj.
-;; Usage: snabb desktop/build/varv-popup/exit-frames-e2e.bb [--keep]
-;; SEGEL_BIN, KAJ_BIN and TERN_BIN pick the binaries, else those on PATH.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (def here (fs/parent (fs/absolutize *file*)))

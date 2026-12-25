@@ -29,7 +29,6 @@
         (str "ane.ko vermagic matches kernel " kernel-release))
 (check! (str/includes? (out "modinfo" "-F" "alias" ko) "of:N*T*Capple,t8103-ane")
         "ane.ko binds apple,t8103-ane")
-;; The kernel only warns about an unknown module parameter in kernel-arguments.
 (check! (str/includes? (out "modinfo" "-F" "parm" ko) "tq_bar_cache:")
         "ane.ko takes the tq_bar_cache argument asahi.scm passes")
 

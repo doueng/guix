@@ -48,7 +48,6 @@
   without VARV_FAULTS. Returns its directory and the violation it causes."
   [tmp planted-fault]
   (let [dst (str tmp "/varv")]
-    ;; Without principles/ no workflow is valid, and no Worker would start.
     (doseq [d ["src" "test" "principles" "resources" "bb.edn" "deps.edn"] :let [s (str varv "/" d)] :when (fs/exists? s)]
       (if (fs/directory? s) (fs/copy-tree s (str dst "/" d)) (do (fs/create-dirs dst) (fs/copy s dst))))
     (let [fault (some #(when (= planted-fault (:name %)) %)
@@ -135,8 +134,6 @@
       (spit f (str/replace-first src roll-up "freed")))))
 
 (deftest planted-virke-bug-is-found-by-the-real-sim-test-step
-  ;; A broken store fails within its first simulated months, so this costs two
-  ;; compiles and not the minutes a clean five-year seed takes.
   (let [tmp (str (fs/create-temp-dir {:prefix "sim-hunter-virke"}))]
     (try
       (planted-virke! tmp)
@@ -233,7 +230,6 @@
         (is (str/starts-with? off-txt "[sim] roder:balanced:c failed on roder@1111222233"))
         (is (str/includes? off-txt "auto-fix: off"))
         (is (str/includes? on-txt "auto-fix: on"))))))
-
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

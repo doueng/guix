@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; Runs the real fontconfig over the packages and rules we ship: which file each
-;; family resolves to, and whether anything DejaVu could draw is now tofu.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (def conf (str root "/desktop/build/home/fonts.conf"))

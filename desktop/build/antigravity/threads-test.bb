@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; Contract, parse/boundary, regression, and temp-dir integration checks for
-;; desktop/configs/antigravity/agents/manager.md, agy-threads, and agy-super.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -21,7 +19,6 @@
   (fs/create-dirs (fs/parent path))
   (spit path (str (str/join "\n" (map json/generate-string maps)) "\n")))
 
-;; 1. Static config contract for manager.md
 (let [agent-file (str root "/desktop/configs/antigravity/agents/manager.md")
       body (when (fs/exists? agent-file) (slurp agent-file))]
   (check "manager.md exists" (some? body))
@@ -37,7 +34,6 @@
            (and (str/includes? body ".jj-workspaces/agy-")
                 (str/includes? body "Workspace: \"inherit\"")))))
 
-;; 2. Pure parse / boundary / regression checks
 (check "parse-jsonl-lines skips blank and half-written trailing lines"
        (= [{:step_index 0} {:step_index 1}]
           (at/parse-jsonl-lines "{\"step_index\":0}\n\n{\"step_index\":1}\n{\"step_index\":2,\"trun")))
@@ -55,8 +51,6 @@
 (check "subagent-handle formats @type:Role-With-Hyphens"
        (= "@research:Kaj-Scrollback-Audit" (at/subagent-handle "research" "Kaj Scrollback Audit")))
 
-;; Regression reproducer: stdout of run_command mentioning 'Created the following subagent:'
-;; without an actual invoke_subagent tool call must not fabricate a subagent.
 (let [steps [{:step_index 0 :type "PLANNER_RESPONSE" :status "DONE"
               :tool_calls [{:name "run_command" :args {:CommandLine "\"cat log\""}}]}
              {:step_index 1 :type "GENERIC" :status "DONE"
@@ -66,7 +60,6 @@
   (check "regression: run_command output does not create phantom subagents"
          (empty? (at/extract-subagents steps))))
 
-;; Parallel FIFO invoke_subagent matching, jj workspace badge, and kill tracking
 (let [cid1 "11111111-1111-1111-1111-111111111111"
       cid2 "22222222-2222-2222-2222-222222222222"
       steps [{:step_index 0 :type "PLANNER_RESPONSE" :status "DONE" :created_at "2026-12-19T18:00:00Z"
@@ -95,7 +88,6 @@
               (false? (:killed? (second subs)))
               (= "@self:Auth-Fix" (:handle (second subs))))))
 
-;; State derivation boundaries
 (check "derive-thread-state covers starting, running, idle, error, killed"
        (and (= :starting (:state (at/derive-thread-state [] {:killed? false})))
             (= :killed (:state (at/derive-thread-state [{:type "PLANNER_RESPONSE" :status "DONE"}] {:killed? true})))
@@ -105,7 +97,6 @@
                                                           :tool_calls [{:name "run_command" :args {:toolSummary "\"Tests\""}}]}]
                                                         {:killed? false})))))
 
-;; 3. Thin real-boundary integration using a temporary data-dir + real CLI binaries
 (let [tmp (str (fs/create-temp-dir {:prefix "agy-threads-test-"}))
       parent-id "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
       child-id "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"]
@@ -163,7 +154,6 @@
                     (str/includes? wide "│")
                     (str/includes? wide "[pinned]")))))
 
-    ;; agy-super dry-run planning inside and outside Kaj
     (let [in-kaj (p/sh {:continue true
                         :extra-env {"TERM_PROGRAM" "kaj" "KAJ_PANE" "9" "AGY_SUPER_DRY_RUN" "1"}}
                        (str root "/desktop/bin/agy-super") "--model" "pro")

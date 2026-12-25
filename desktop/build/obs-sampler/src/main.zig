@@ -20,9 +20,6 @@ fn ensureFactsRing() ?*facts.SpscRing {
     if (std.c.getenv("VIRKE_FACTS_DISABLE")) |v| {
         if (std.mem.eql(u8, std.mem.span(v), "1")) return null;
     }
-    // A fixture root or a forced --at is a test, not this host: its samples
-    // (t = 1 s, invented meminfo) must not reach the live store, only a
-    // factd the test started under its own VIRKE_FACTS_RUNTIME_DIR.
     if ((root.len > 0 or at_override != null) and std.c.getenv("VIRKE_FACTS_RUNTIME_DIR") == null) return null;
     var pbuf: [512]u8 = undefined;
     const rpath = facts.wire.defaultRingPath(&pbuf, "obs") catch return null;
@@ -75,7 +72,6 @@ fn emitSampleFacts(at_ms: i64, h: *const Host, kept: ?[]Proc) void {
         var args: [label.args_max][]const u8 = undefined;
         const argv = argvOf(row.pid, &ab, &args);
         var lb: [256]u8 = undefined;
-        // Strictly use label.label (never raw /proc/PID/cmdline).
         const l = label.label(&lb, argv, row.comm[0..row.comm_len]);
         const pe = facts.entityId("proc/label", l);
         _ = r.pushStr(tx_ns, pe, "proc", "label", l, .assert);

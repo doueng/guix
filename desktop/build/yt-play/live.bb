@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Read-only check of your running session: the Cmd+O YouTube window, whatever app id Chrome
-;; gives it (flatpak Chrome 159 prefixes com.google.Chrome.flextop., T585), is on workspace 5,
-;; page fullscreen and without glass. It only queries segel; it never focuses or moves anything.
-;;   snabb desktop/build/yt-play/live.bb   (exit 0 pass, 1 fail, 2 no YouTube window to check)
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[clojure.edn :as edn]

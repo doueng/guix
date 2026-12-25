@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+I over the Cmd+O YouTube workspace (T588): a nested segel on a test display with the repo's
-;; segel config. A foot window with the YouTube app's class goes fullscreen on workspace 5 by
-;; segel's rule; then a foot window with the varv popup's class (what Cmd+I opens) maps over it.
-;; The YouTube window must stay fullscreen while the popup shows and after it closes.
-;;   snabb desktop/build/yt-play/popup-e2e.bb [--shots DIR]
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -68,7 +63,7 @@
              (pr-str [(state) (ctl '(segel.main/focused))]))
       (deref popup 20000 nil)
       (wait-for 5000 #(nil? (by-class popup-class)))
-      (Thread/sleep 700) ;; past segel's close-ghost fade
+      (Thread/sleep 700)
       (shot! "3-closed")
       (check "the YouTube window is still fullscreen after the popup closes" (wait-for 2000 fs?) (pr-str (state))))
     (finally

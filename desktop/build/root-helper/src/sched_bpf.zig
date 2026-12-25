@@ -1,7 +1,3 @@
-// Zero-libbpf updater for j313_sched's class_map and cgroup_map, whose fds
-// j313-schedd hands over its map socket (handoff.zig).
-// Uses raw Linux bpf(2) syscalls so root-helper stays a static musl binary
-// with zero added capabilities.
 const std = @import("std");
 const linux = std.os.linux;
 const handoff = @import("j313_handoff");
@@ -29,12 +25,8 @@ fn monoNs() u64 {
     return @as(u64, @intCast(ts.sec)) * 1_000_000_000 + @as(u64, @intCast(ts.nsec));
 }
 
-/// class_map and cgroup_map from one daemon run: the handoff refuses a
-/// Hello lacking either, so pids and cgroups never land in different runs' maps.
 pub const Maps = struct {
     client: handoff.Client = .{ .path = "/run/" ++ handoff.socket_run_path, .want = handoff.Slot.class_map.bit() | handoff.Slot.cgroup_map.bit() },
-    /// Set when a daemon run not seen before handed its maps over; the caller
-    /// re-tags every process and cgroup, because that run's maps start empty.
     reopened: bool = false,
 
     pub fn ensureOpen(self: *Maps, now_ns: u64) void {
@@ -54,7 +46,6 @@ pub const Maps = struct {
         return self.reopened;
     }
 
-    /// Drops the fds after an update says they are unusable, and asks again at once.
     pub fn reset(self: *Maps) void {
         self.client.reset();
         self.client.last_probe_ns = null;
@@ -63,12 +54,10 @@ pub const Maps = struct {
 
 var maps: Maps = .{};
 
-/// Check for a respawned or vanished daemon (root-helper's periodic timer).
 pub fn refresh() void {
     maps.ensureOpen(monoNs());
 }
 
-/// True once after a new j313-schedd run handed its maps over: re-tag everything.
 pub fn takeReopened() bool {
     return maps.takeReopened();
 }
@@ -149,8 +138,6 @@ const rt_names = [_][]const u8{
     "ane-d",
 };
 
-/// Pure semantic classification for j313_sched's class_map.
-/// Returns null for tasks left in default CLS_NORMAL (or focus_map-boosted).
 pub fn classifyProcess(
     argv: []const u8,
     env: []const u8,
@@ -162,7 +149,6 @@ pub fn classifyProcess(
     for (rt_names) |name| {
         if (std.mem.eql(u8, base, name)) return cls_rt_interactive;
     }
-    // Check argv[1] for wrapped scripts/interpreters (e.g. guile/snabb wrapping eko)
     if (is_protected_varv) return cls_compositor;
     if (is_guixbuilder) return cls_batch_bg;
     if (hasEnv(env, "VARV_ROLE=worker")) return cls_batch_bg;
@@ -183,12 +169,6 @@ test "classifyProcess matches RT daemons, varv roles, Chrome renderers, and guix
     try t.expectEqual(@as(?u32, null), classifyProcess("/gnu/store/xxx/bin/nvim\x00file.zig\x00", "HOME=/home/u\x00", false, false));
 }
 
-// Map-following DST against a real handoff socket and real files.
-// Promise: whatever root-helper holds is class_map and cgroup_map of the live
-// j313-schedd run (both or neither, never a dead run's, even when the new
-// run's maps reuse the old inodes); takeReopened() is raised exactly once per
-// daemon run, so main.zig re-tags into the empty maps; and a live daemon is
-// reattached within one probe interval.
 test "class_map/cgroup_map follow j313-schedd respawns and signal a re-tag (seeded DST on a real handoff socket)" {
     const t = std.testing;
     const Fake = handoff.testing.FakeDaemon;
@@ -210,13 +190,10 @@ test "class_map/cgroup_map follow j313-schedd respawns and signal a re-tag (seed
         m.client.path = &d.sock;
         m.client.wait_ms = 0;
         defer m.client.reset();
-        // Swarm: per-seed weights over {fresh respawn, same-identity respawn, exit, pump, advance, ensureOpen,
-        // holder drop (updateElem's reset while the daemon lives on)}.
         var w: [7]u32 = undefined;
         for (&w) |*x| x.* = r.uintLessThan(u32, 6);
         w[3] += 1;
         w[5] += 1;
-        // A quarter of the seeds keep one daemon run alive throughout, so holder drops reattach to it.
         if (seed % 4 == 0) {
             if (!d.up()) d.startFresh();
             for ([_]usize{ 0, 1, 2 }) |k| w[k] = 0;
@@ -248,20 +225,16 @@ test "class_map/cgroup_map follow j313-schedd respawns and signal a re-tag (seed
                     const was_open = m.classFd() >= 0;
                     m.ensureOpen(now);
                     const open = m.classFd() >= 0;
-                    // Pair: both maps are held, or neither.
                     try t.expectEqual(open, m.cgroupFd() >= 0);
                     if (open) {
-                        // Safety: both fds are the live run's objects.
                         try t.expect(d.up());
                         try t.expectEqual(d.generation, Fake.markerOf(m.classFd()));
                         try t.expectEqual(d.generation, Fake.markerOf(m.cgroupFd()));
                     } else if (d.up()) {
-                        // Bounded latency: a live daemon is retried within one probe.
                         const c = &m.client;
                         try t.expect(c.pending or (c.last_probe_ns != null and now - c.last_probe_ns.? < c.probe_ns));
                     }
                     if (was_open and !open) reach_exit_closed += 1;
-                    // Re-tag signal: exactly once per daemon run that handed maps over.
                     const fresh = open and d.generation != signalled_gen;
                     try t.expectEqual(fresh, m.takeReopened());
                     if (fresh) {
@@ -275,7 +248,6 @@ test "class_map/cgroup_map follow j313-schedd respawns and signal a re-tag (seed
             }
         }
     }
-    // Reach: respawns of both kinds were followed, exits closed the pair, re-tags signalled.
     try t.expect(reach_respawn_followed > 0);
     try t.expect(reach_same_identity_followed > 0);
     try t.expect(reach_exit_closed > 0);

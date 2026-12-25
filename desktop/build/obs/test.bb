@@ -3,7 +3,7 @@
          '[cheshire.core :as json] '[clojure.edn :as edn] '[clojure.string :as str]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
-(def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
+(def varv-checkout (or (System/getenv "VARV_CHECKOUT") (str root "/projects/varv")))
 (classpath/add-classpath (str root "/desktop/lib:" varv-checkout "/src"))
 (require '[obs.store :as store] '[obs.span :as span]
          '[obs.logs :as logs] '[obs.trace :as trace] '[obs.cli :as cli] '[obs.incidents :as inc]

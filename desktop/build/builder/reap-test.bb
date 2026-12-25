@@ -45,7 +45,6 @@
 (def ^:private home "/home/engstrand")
 (def ^:private scratch "/var/lib/prebuild/builder-run")
 
-;; t8 and t88 share a prefix, so a process in one must not protect, or expose, the other.
 (def ^:private places
   (concat (for [n ["t8" "t88" "w450" "t821-reach-14123" "t9.old"]] [home n true])
           (for [n ["work" "t" "tmp" "t8x" ".cache" "guix"]] [home n false])

@@ -1,9 +1,3 @@
-;; sched_policy_core.malm — single source of truth for obs-sampler's J313
-;; sched_ext thermal, battery & PSI policy hysteresis FSM.
-;; Compiles to zero-alloc Zig (sched_policy_core_malm.zig), verified by Z3
-;; (total functions, (old self) hysteresis dwell postconditions, struct
-;; invariants) plus Quint + stateful PBT via defmachine.
-
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
 
@@ -88,9 +82,6 @@
               :on-ac false
               :ac-flip-since-ns nil
               :ac-changed-ns 0u64}
-   ;; The last two make the AC dwell inductive: a pending flip never starts
-   ;; before the last committed one, and the cool regimes always agree with
-   ;; the debounced AC state, so a cool-ac/cool-bat swap is an AC flip.
    :invariant [(or has-sample (if-some [_ cool-since-ns] false true))
                (or has-sample (if-some [_ ac-flip-since-ns] false true))
                (or (= regime :warm)
@@ -155,9 +146,6 @@
                                (= (. self :on-ac) (. (old self) :on-ac))
                                (and (= (. self :on-ac) (. s :on-ac))
                                     (ac-dwell-elapsed (. s :now-ns) (. (old self) :ac-flip-since-ns))))
-             ;; Anti-chatter, the temporal claim: debounced AC (and so a
-             ;; cool-ac/cool-bat swap) changes at most once per ac-dwell-ns,
-             ;; so 2-4 s macsmc-ac blips never flap the regime.
              :ac-flips-spaced (or (not (. (old self) :has-sample))
                                   (= (. self :on-ac) (. (old self) :on-ac))
                                   (and (>= (. s :now-ns) (. (old self) :ac-changed-ns))
@@ -211,7 +199,6 @@
                 (set! (. self :ac-flip-since-ns) nil)
                 0u32)
             0u32)
-          ;; Clamped so a clock read behind the last flip cannot shorten the next dwell.
           (do (set! (. self :ac-flip-since-ns) (some (if (>= now (. self :ac-changed-ns)) now (. self :ac-changed-ns))))
               0u32))))
     (set! (. self :last-ns) now)
@@ -289,7 +276,6 @@
    :invariant [fsm-inv]
    :abstract-floats true
    :actions {:tick fsm-tick}
-   ;; 2 s and 4 s ticks with on-ac toggling are the macsmc-ac blips that once flapped the regime.
    :domains {:tick [[2000000000 4000000000 10000000000 16000000000]
                     [true false]
                     [0 1 2 3]]}})

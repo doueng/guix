@@ -21,7 +21,6 @@
           (println "vm-test: Tailscale SSH wants a re-auth: open the link above, then run this again.")))
       (System/exit 1))
     text))
-;; Before the image, which takes minutes to build.
 (remote! 30 "ssh login" "ssh" host "true")
 
 (def image
@@ -69,8 +68,6 @@
 
 (def marker (atom 0))
 (defn sh-vm [cmd & [ms]]
-  ;; The end marker is computed by the shell, so the echoed command line never
-  ;; contains it.
   (let [n (+ 1000 (swap! marker inc)) tag (str "ZZ" (inc n) "ZZ")
         start (count (serial-text))
         o (.getOutputStream serial)]
@@ -146,12 +143,10 @@
     (log s)
     (check "right password: alice's session runs segel" (boolean (re-find #"segel" s))))
   (shot "05-session")
-  ;; A segel that panicked stays in ps while its core is written.
   (let [s (sh-vm "cat /home/alice/.local/state/segel/segel.log /home/alice/.local/state/segel/session.log")]
     (log s)
     (check "alice's segel is ready and has not crashed"
            (and (str/includes? s "segel ready") (not (re-find #"panic|fault|killed by|crashed" s)))))
-  ;; The wrapper, not segel: it restarts a segel that a signal killed.
   (sh-vm "pkill -TERM -u alice -f segel-session.scm")
   (check "logout returns to the greeter" (te/eventually #(re-find #"segel" (sh-vm "pgrep -u greeter -a segel")) 180000))
   (log "greeter.log after logout:" (sh-vm "tail -3 /var/lib/segel-greeter/greeter.log; cat /proc/uptime; tail -5 /home/alice/.local/state/segel/session.log"))

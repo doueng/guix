@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Runs as root in the VM before iwd: moves three of the simulated radios into
-;; network namespaces of their own, each an access point with DHCP, DNS and a
-;; web server that answers for every name, as a home, a café and a dead uplink do.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def self (str (fs/real-path *file*)))
@@ -61,8 +58,6 @@
     (spit conf (str "interface=" dev "\ndriver=nl80211\nhw_mode=g\nchannel=" (* phy 3) "\nssid2=" (hex ssid) "\nutf8_ssid=1\n"
                     (when password (str "wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=" password "\n"))))
     (hostapd! n)
-    ;; Turning Wi-Fi off blocks every simulated radio, these too; hostapd
-    ;; carries on once its interface is up again.
     (apply sh! (in-ns n "setsid" "-f" "sh" "-c" (str "exec >/dev/null 2>&1; while sleep 1; do ip link set " dev " up; done")))
     (apply sh! (concat (in-ns n "dnsmasq" "--conf-file=/dev/null" (str "--interface=" dev) "--bind-interfaces"
                               (str "--pid-file=/tmp/" n ".pid") "--no-resolv" "--no-hosts" "--user=root"
@@ -87,6 +82,5 @@
   (do (shared-connection! (networks "dead"))
       (sh! "env" "LINUX_MODULE_DIRECTORY=/run/booted-system/kernel/lib/modules" "modprobe" "mac80211_hwsim" "radios=4")
       (doseq [[n network] (sort networks)] (start! n network))
-      ;; The console log is all that is left of the VM when a check fails.
       (sh! "sh" "-c" "setsid -f tail -q -n +1 -F /var/log/messages /tmp/vm-client.bb.log > /dev/ttyAMA0 2>&1")
       (System/exit 0)))

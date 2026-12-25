@@ -2,7 +2,7 @@
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.test :refer [deftest is testing run-tests]]
          '[clojure.string :as str])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
-(classpath/add-classpath (str root "/desktop/lib:" (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")) "/src"))
+(classpath/add-classpath (str root "/desktop/lib:" (or (System/getenv "VARV_CHECKOUT") (str root "/projects/varv")) "/src"))
 (require '[obs.triage :as t] '[obs.incidents :as inc] '[obs.span :as span])
 
 (def today "2026-12-13")

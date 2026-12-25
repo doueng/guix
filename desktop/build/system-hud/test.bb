@@ -128,8 +128,6 @@
       bat (str dir "/battery")
       bin (str dir "/bin")
       db (str dir "/obs.db")
-      ;; Closing after a count of pushes instead lost the sections whose source
-      ;; was slower than that many.
       complete? (fn [forms]
                   (set/subset? #{:varv :stale :usage}
                                (set (for [f forms s (:sections (nth (edn/read-string f) 2)) :when (seq (:rows s))]
@@ -170,7 +168,6 @@
                      [(:note (row (section % :usage) "Claude")) (:value (row (section % :usage) "Gemini"))]) datas)
            (map #(section % :usage) datas))
     (check "usage is cached for the next open" (fs/exists? (str dir "/usage.edn")))
-    ;; Each of the three sources may have a push under way when the false arrives.
     (check "no push after the false but those under way"
            (<= (count (drop-while (complement complete?) (rest (reductions conj [] @forms)))) 4) (count @forms)))
   (.close server)

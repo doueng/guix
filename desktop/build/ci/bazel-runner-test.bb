@@ -1,15 +1,4 @@
 #!/usr/bin/env snabb
-;; Tests for desktop/lib/bazel_runner.clj and desktop/bin/bazel-runner:
-;;   1. Property test (with reach assertions) on sticky slot affinity, poolable
-;;      command classification, and path rewriting
-;;   2. Thin real-boundary integration test against a temporary jj repository
-;;      verifying all 4 runner-pool invariants:
-;;      - forced jj snapshot of uncommitted Worker edits before switching
-;;      - OS flock serialization across 2 slots covering both `jj new` and bazel
-;;      - sticky affinity + fallback to secondary slot when preferred is locked
-;;      - stdout/stderr path rewriting back to the Worker workspace
-;;   3. Property test over real jj repositories: whatever Workers and Bazel do,
-;;      the pool leaves no commit behind, also when a run waits for its slot
 (ns bazel-runner-test
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
@@ -36,12 +25,10 @@
         (is (= slots (count ord)))
         (is (= (set (range slots)) (set ord)))
         (is (= (first ord) (br/preferred-slot wdir slots)))
-        ;; Determinism: same worker always gets the same sticky slot order.
         (is (= ord (br/slot-order wdir slots)))
         (when (> slots 1) (swap! reached conj :multi-slot))
         (when (= 0 (first ord)) (swap! reached conj :slot-0))
         (when (= 1 (first ord)) (swap! reached conj :slot-1))
-        ;; Path rewriting replaces runner path with worker path cleanly.
         (let [err-line (str rdir "/projects/segel/src/main.zig:42: error: oops")
               rewritten (br/rewrite-line err-line rdir wdir)]
           (is (= (str wdir "/projects/segel/src/main.zig:42: error: oops") rewritten))
@@ -74,8 +61,6 @@
       (jj! repo-dir "commit" "-m" "init")
       (jj! repo-dir "workspace" "add" "--name" "w1" "-r" "@-" w1)
       (jj! repo-dir "workspace" "add" "--name" "w2" "-r" "@-" w2)
-      ;; Fake bazel script prints PWD (to test path rewriting) and contents of val.txt
-      ;; (to test forced jj snapshot of uncommitted edits).
       (spit fake-bazel
             (str "#!/usr/bin/env snabb\n"
                  "(println (str \"OUT: \" (babashka.fs/cwd) \"/src/a.zig:10: val=\" (clojure.string/trim (slurp \"val.txt\"))))\n"
@@ -164,7 +149,6 @@
           (with-repo
             (fn [{:keys [at repo pool]}]
               (let [reads (script! (at "reads") (str "cat val.txt > " (at "seen")))
-                    ;; Bazel rewrites MODULE.bazel.lock the same way: a tracked file in the runner's tree.
                     writes (script! (at "writes") (str "cat val.txt > " (at "seen")) "echo locked >> MODULE.bazel")
                     n (atom 0)
                     dirty? #(not= "true" (jj! (at %) "log" "--no-graph" "-r" "@" "-T" "empty"))]

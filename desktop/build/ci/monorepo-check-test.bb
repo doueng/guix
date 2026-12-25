@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Tests for desktop/lib/monorepo_check.clj and desktop/bin/monorepo-check:
-;;   1. Static graph invariant against the real monorepo BUILD.bazel files
-;;   2. Property-based tests (with reach assertions) on reverse-closure and planning
-;;   3. Thin real-boundary integration test against a temporary jj repository
 (ns monorepo-check-test
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
@@ -40,7 +36,6 @@
           (is (contains? aff p) (str "missing malm consumer " p)))))))
 
 (deftest property-plan-soundness-and-tier1-isolation
-  ;; Deterministic pseudo-random property sweep with reach assertions.
   (let [graph (mc/discover-graph repo)
         pkgs (vec (sort (:packages graph)))
         rev (mc/reverse-deps (:forward graph))
@@ -65,14 +60,11 @@
           (swap! reached conj :root-build-runs-all))
         (when (and (seq (:bazel-targets p)) (:run-lint? p))
           (swap! reached conj :mixed-runs-both))
-        ;; Invariant 1: default config is always fast (Tier 1).
         (is (= "fast" (:bazel-config p)))
-        ;; Invariant 2: every directly touched package and its reverse dependents are included.
         (doseq [d (:direct-packages p)
                 r (mc/reverse-closure rev #{d})]
           (is (or (= ["//..."] (:bazel-targets p))
                   (some #{(str "//" r "/...")} (:bazel-targets p)))))
-        ;; Invariant 3: pure projects/ edits NEVER run make lint.
         (when (and (seq changed) (every? #(str/starts-with? % "projects/") changed))
           (is (false? (:run-lint? p))))))
     (testing "property sweep reached every planning branch"
@@ -81,8 +73,6 @@
              @reached)))))
 
 (deftest property-builder-skips-names-each-laptop-only-package-a-target-covers
-  ;; Oracle: the tags and target shapes are generated, and a target covers a
-  ;; package by whole path segments.
   (let [rng (java.util.Random. 20261225)
         pick #(nth % (.nextInt rng (count %)))
         dirs ["projects/a" "projects/ab" "projects/b" "desktop/build/a" "desktop/build/a/n"]
@@ -122,8 +112,6 @@
     (is (= #{:skips :none :tagged-but-not-asked} @reached))))
 
 (deftest every-laptop-only-test-in-the-monorepo-is-found
-  ;; .bazelrc's builder filters add apple-m1. A tagged package outside the scanned
-  ;; places would let a builder pass hide its tests.
   (let [files (str/split-lines (:out (p/shell {:dir repo :out :string} "jj" "--ignore-working-copy" "file" "list" "glob:**/BUILD.bazel")))
         tagged (sort (for [f files :when (and (fs/exists? (fs/path repo f)) (str/includes? (slurp (str repo "/" f)) "\"apple-m1\""))]
                        (str (fs/parent f))))]
@@ -156,7 +144,6 @@
       (spit (str tmp "/projects/b/BUILD.bazel") "deps = [\"//projects/a:lib\"]\n")
       (jj! "commit" "-m" "init")
       (jj! "bookmark" "create" "master" "-r" "@-")
-      ;; Edit only projects/a: dry-run should target both //projects/a/... and //projects/b/..., lint=false.
       (spit (str tmp "/projects/a/x.zig") "pub const x = 1;\n")
       (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
                                             "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp "--dry-run")]
@@ -165,8 +152,6 @@
         (is (str/includes? out "lint=false"))
         (is (str/includes? out "//projects/a/..."))
         (is (str/includes? out "//projects/b/...")))
-      ;; builder-ci reads @ without a snapshot, so the commit it is handed must already hold
-      ;; the last edit, which nothing else has snapshotted when targets are given.
       (fs/create-dirs (str tmp "/desktop/bin"))
       (spit (str tmp "/desktop/bin/builder-ci")
             "#!/bin/sh\nexec jj --ignore-working-copy file show -r \"$2\" projects/a/x.zig\n")
@@ -177,7 +162,6 @@
                                             "--builder" "--rev" "@-" "//projects/a/...")]
         (is (zero? exit) (str out err))
         (is (str/includes? out "x = 2") (str out err)))
-      ;; The same pass is not one when it left out a test that only the laptop runs.
       (fs/create-dirs (str tmp "/projects/m"))
       (spit (str tmp "/projects/m/BUILD.bazel") "tags = [\"apple-m1\"]\n")
       (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
@@ -186,7 +170,6 @@
         (is (= 75 exit) (str out err))
         (is (str/includes? out "projects/m") (str out err)))
       (fs/delete-tree (str tmp "/projects/m"))
-      ;; Master moves past the fork point while the edit sits committed below an empty @.
       (jj! "commit" "-m" "edit a")
       (jj! "new" "master" "-m" "landed meanwhile")
       (spit (str tmp "/projects/b/y.zig") "pub const y = 1;\n")
@@ -195,14 +178,12 @@
       (let [{:keys [out]} (p/shell {:dir tmp :out :string :err :string :continue true}
                                    "snabb" (str repo "/desktop/bin/monorepo-check") "--repo" tmp "--dry-run")]
         (is (str/includes? out "//projects/a/...") out))
-      ;; A jj diff that fails must fail the gate, not read as 'no affected targets'.
       (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
                                             "snabb" (str repo "/desktop/bin/monorepo-check")
                                             "--repo" tmp "--rev" "nosuchrev" "--dry-run")]
         (is (pos? exit) (str out err))
         (is (not (str/includes? out "no affected targets")) out)
         (is (str/includes? err "nosuchrev") err))
-      ;; An empty but successful diff stays a no-op.
       (jj! "new" "-m" "empty")
       (let [{:keys [exit out err]} (p/shell {:dir tmp :out :string :err :string :continue true}
                                             "snabb" (str repo "/desktop/bin/monorepo-check")

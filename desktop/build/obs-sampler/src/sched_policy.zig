@@ -1,9 +1,3 @@
-// J313 sched_ext closed-loop thermal, battery & PSI policy FSM for obs-sampler.
-//
-// Reads 5+ pre-opened sysfs/procfs fds via pread(fd, ..., 0) every 2 s active
-// (10 s idle) with zero directory scans and zero SQLite I/O, and publishes
-// locklessly into j313-schedd's mmap'd policy_map, whose fd the daemon hands
-// over its map socket (handoff.zig).
 const std = @import("std");
 const linux = std.os.linux;
 const mem = std.mem;
@@ -90,7 +84,7 @@ pub const Sample = struct {
     mem_psi_some_avg10: f64,
 };
 
-pub const dwell_ns: u64 = core.dwell_ns; // 15 s hysteresis dwell before cooling down
+pub const dwell_ns: u64 = core.dwell_ns;
 pub const ewma_tau_s: f64 = core.ewma_tau_s;
 
 pub const Fsm = struct {
@@ -98,7 +92,6 @@ pub const Fsm = struct {
     heatpipe_ewma_w: f64 = 0.0,
 
     pub fn step(self: *Fsm, s: Sample) struct { regime: Regime, changed: bool, policy: PolicyMap } {
-        // 10 s EWMA of Heatpipe Power (kept outside Z3 hysteresis core)
         if (!self.core_state.has_sample) {
             self.heatpipe_ewma_w = s.heatpipe_w;
         } else if (s.now_ns > self.core_state.last_ns) {
@@ -127,8 +120,6 @@ pub const Fsm = struct {
         return .{ .regime = reg, .changed = out.changed, .policy = pol };
     }
 };
-
-// ---- Fast pre-opened sensor fds (zero directory scans per tick) ----
 
 pub fn parsePsiAvg10(text: []const u8) f64 {
     var lines = mem.splitScalar(u8, text, '\n');
@@ -164,8 +155,6 @@ pub const Loop = struct {
     temp_fds: [8]i32 = @splat(-1),
     temp_len: usize = 0,
     psi_mem_fd: i32 = -1,
-    /// Without j313-schedd (or its socket) this holds nothing and the loop
-    /// still runs; it only stops publishing.
     maps: handoff.Client = .{ .path = "/run/" ++ handoff.socket_run_path, .want = handoff.Slot.policy_map.bit() },
     map_ptr: ?*volatile PolicyMap = null,
     sensors_discovered: bool = false,
@@ -176,7 +165,6 @@ pub const Loop = struct {
         self.ac_fd = openRo("/sys/class/power_supply/macsmc-ac/online");
         self.psi_mem_fd = openRo("/proc/pressure/memory");
 
-        // Scan /sys/class/hwmon/hwmon* once to pre-open Heatpipe Power & temp/hotspot inputs.
         const hdir = linux.open("/sys/class/hwmon", .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
         if (linux.errno(hdir) != .SUCCESS) return;
         const hfd: i32 = @intCast(hdir);
@@ -246,15 +234,11 @@ pub const Loop = struct {
 
     fn ensureMap(self: *Loop, now_ns: u64) void {
         switch (self.maps.refresh(now_ns)) {
-            // Unchanged: keep the mapping, or retry an mmap that failed.
             .none => if (self.map_ptr != null or !self.maps.held()) return,
-            // A mapping outlives its fd and still takes writes the dead (or
-            // replaced) daemon's scheduler never reads, so drop it at once.
             .lost => return self.unmap(),
             .attached, .new_generation => self.unmap(),
         }
-        const prot: u32 = 0x1 | 0x2; // PROT_READ | PROT_WRITE
-        const mrc = linux.mmap(null, page_size, @bitCast(prot), .{ .TYPE = .SHARED }, self.maps.fd(.policy_map), 0);
+        const mrc = linux.mmap(null, page_size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, self.maps.fd(.policy_map), 0);
         if (linux.errno(mrc) != .SUCCESS) return;
         self.map_ptr = @ptrFromInt(mrc);
     }
@@ -325,52 +309,41 @@ test "FSM immediate escalation, 15s hysteresis dwell, and PSI instant brake" {
     const t = std.testing;
     var fsm = Fsm{};
 
-    // Start cool on AC -> COOL_AC with P-spill enabled
     var r = fsm.step(.{ .now_ns = 1_000_000_000, .on_ac = true, .heatpipe_w = 2.0, .temp_max_c = 35.0, .mem_psi_some_avg10 = 0.0 });
     try t.expectEqual(Regime.cool_ac, r.regime);
     try t.expectEqual(@as(u32, 1), r.policy.allow_p_spill);
     try t.expectEqual(@as(u32, 6000), r.policy.batch_slice_us);
 
-    // Unplug AC -> COOL_BAT only once macsmc-ac has read 0 for 10 s (no 2-4 s chatter)
     r = fsm.step(.{ .now_ns = 3_000_000_000, .on_ac = false, .heatpipe_w = 2.0, .temp_max_c = 35.0, .mem_psi_some_avg10 = 0.0 });
     try t.expectEqual(Regime.cool_ac, r.regime);
     r = fsm.step(.{ .now_ns = 13_000_000_000, .on_ac = false, .heatpipe_w = 2.0, .temp_max_c = 35.0, .mem_psi_some_avg10 = 0.0 });
     try t.expectEqual(Regime.cool_bat, r.regime);
     try t.expectEqual(@as(u32, 0), r.policy.allow_p_spill);
 
-    // Plug back in & spike temperature >= 60C -> immediate WARM (keeps P-spill on AC/warm)
     r = fsm.step(.{ .now_ns = 15_000_000_000, .on_ac = true, .heatpipe_w = 4.0, .temp_max_c = 61.0, .mem_psi_some_avg10 = 0.0 });
     try t.expectEqual(Regime.warm, r.regime);
     try t.expectEqual(@as(u32, 3000), r.policy.batch_slice_us);
     try t.expectEqual(@as(u32, 1), r.policy.allow_p_spill);
 
-    // Drop below 55C & <7.5W -> must stay WARM for 15s dwell (anti-chatter)
     r = fsm.step(.{ .now_ns = 17_000_000_000, .on_ac = true, .heatpipe_w = 2.0, .temp_max_c = 44.0, .mem_psi_some_avg10 = 0.0 });
     try t.expectEqual(Regime.warm, r.regime);
     r = fsm.step(.{ .now_ns = 30_000_000_000, .on_ac = true, .heatpipe_w = 2.0, .temp_max_c = 44.0, .mem_psi_some_avg10 = 0.0 });
-    try t.expectEqual(Regime.warm, r.regime); // 13s < 15s
+    try t.expectEqual(Regime.warm, r.regime);
     r = fsm.step(.{ .now_ns = 32_500_000_000, .on_ac = true, .heatpipe_w = 2.0, .temp_max_c = 44.0, .mem_psi_some_avg10 = 0.0 });
-    try t.expectEqual(Regime.cool_ac, r.regime); // 15.5s >= 15s -> cooled down!
+    try t.expectEqual(Regime.cool_ac, r.regime);
 
-    // Instant memory PSI > 10% jump straight to HOT_STRESS (earlyoom storm brake)
     r = fsm.step(.{ .now_ns = 34_000_000_000, .on_ac = true, .heatpipe_w = 3.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 14.5 });
     try t.expectEqual(Regime.hot_stress, r.regime);
     try t.expectEqual(@as(u32, 2000), r.policy.batch_slice_us);
     try t.expectEqual(@as(u32, 0), r.policy.allow_p_spill);
     try t.expect((r.policy.flags & policy_flag_psi_high) != 0);
 
-    // Cool down from HOT_STRESS requires PSI < 2% + <11W + <65C for 15s -> goes to WARM first
     r = fsm.step(.{ .now_ns = 36_000_000_000, .on_ac = true, .heatpipe_w = 3.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 0.5 });
     try t.expectEqual(Regime.hot_stress, r.regime);
     r = fsm.step(.{ .now_ns = 51_500_000_000, .on_ac = true, .heatpipe_w = 3.0, .temp_max_c = 40.0, .mem_psi_some_avg10 = 0.5 });
     try t.expectEqual(Regime.warm, r.regime);
 }
 
-// Promise: background work on the E-cores runs at full speed only in COOL_AC;
-// in every other regime the published hint keeps it off the 2064 MHz operating
-// point without dropping it below 1704 MHz.
-// Oracle: the kernel's own arithmetic, schedutil's 25% headroom rounded up to
-// an E-cluster operating point, applied to what a reader of the map sees.
 test "published E-core hint holds background work at 1704 MHz outside COOL_AC (seeded property)" {
     const t = std.testing;
     const e_opps_mhz = [_]u32{ 600, 972, 1332, 1704, 2064 };
@@ -383,8 +356,6 @@ test "published E-core hint holds background work at 1704 MHz outside COOL_AC (s
         const r = prng.random();
         var fsm = Fsm{};
         var page: PolicyMap = .{};
-        // Swarm: each seed picks how often each sensor moves, so some runs sit
-        // long enough in one state to serve the 15 s dwell.
         const flip = [_]u8{ 0, 2, 20, 60 };
         const p_ac = flip[r.uintLessThan(usize, 4)];
         const p_heat = flip[r.uintLessThan(usize, 4)];
@@ -426,11 +397,6 @@ test "parsePsiAvg10 extracts avg10 from /proc/pressure/memory" {
     try t.expectApproxEqAbs(@as(f64, 0.0), parsePsiAvg10(""), 0.001);
 }
 
-// Map-following DST against a real handoff socket and real files.
-// Promise: whenever obs-sampler has policy_map mapped, a publish lands in the
-// map the live j313-schedd run hands out (never a dead run's, even when the
-// new run's maps reuse the old inode); a daemon exit unmaps it at the next
-// tick; and a live daemon is remapped within one probe interval.
 test "policy_map writes follow j313-schedd respawns (seeded DST on a real handoff socket)" {
     const t = std.testing;
     const Fake = handoff.testing.FakeDaemon;
@@ -449,7 +415,6 @@ test "policy_map writes follow j313-schedd respawns (seeded DST on a real handof
         if (r.boolean()) d.startFresh();
         var loop = Loop{ .maps = .{ .path = &d.sock, .want = handoff.Slot.policy_map.bit(), .wait_ms = 0 } };
         defer loop.deinit();
-        // Swarm: per-seed weights over {fresh respawn, same-identity respawn, exit, pump, advance, tick}.
         var w: [6]u32 = undefined;
         for (&w) |*x| x.* = r.uintLessThan(u32, 6);
         w[3] += 1;
@@ -485,7 +450,6 @@ test "policy_map writes follow j313-schedd respawns (seeded DST on a real handof
                     const prev_gen = mapped_gen;
                     loop.ensureMap(now);
                     if (loop.map_ptr) |p| {
-                        // Safety: the write reaches the live run's map.
                         try t.expect(d.up());
                         marker += 1;
                         p.publish(.{ .updated_ns = marker });
@@ -500,7 +464,6 @@ test "policy_map writes follow j313-schedd respawns (seeded DST on a real handof
                     } else {
                         if (exited_while_mapped and !d.up()) reach_exit_unmapped += 1;
                         if (d.up()) {
-                            // Bounded latency: a live daemon is retried within one probe.
                             const c = &loop.maps;
                             try t.expect(c.pending or (c.last_probe_ns != null and now - c.last_probe_ns.? < c.probe_ns));
                             if (!c.pending) reach_probe_waited += 1;
@@ -511,7 +474,6 @@ test "policy_map writes follow j313-schedd respawns (seeded DST on a real handof
             }
         }
     }
-    // Reach: respawns were followed (with and without inode reuse), exits unmapped, probes waited.
     try t.expect(reach_respawn_followed > 0);
     try t.expect(reach_same_identity_followed > 0);
     try t.expect(reach_exit_unmapped > 0);

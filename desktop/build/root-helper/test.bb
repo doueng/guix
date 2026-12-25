@@ -28,7 +28,6 @@
 
 (defn adj [root pid] (str/trim (slurp (str root "/proc/" pid "/oom_score_adj"))))
 
-;; guix-daemon starts every builder at 1000, so earlyoom killed a 10 MB fetch before a 1 GB java.
 (let [root (str (fs/create-temp-dir {:prefix "root-helper-guixbuild-"}))
       gid (str/trim (:out (p/sh "id" "-g")))
       other-uid (str (inc (parse-long uid)))]
@@ -44,7 +43,6 @@
     (check "a Guix builder at 0 or below is left alone" (= ["0" "-500"] [(adj root 201) (adj root 202)])))
   (fs/delete-tree root))
 
-;; Outlives any run: when it ended first, the checks on its cgroup failed.
 (def job (p/process "sleep" "3600"))
 (def job-pid (str (.pid (:proc job))))
 
@@ -202,7 +200,6 @@
   (let [daemon (p/process {:err :string :out :string} bin "--root" root "--uid" uid "--heavy-max" "1000")]
     (try
       (check "the daemon listens on its socket" (te/eventually #(te/listening? (str root "/run/root-helper/socket"))))
-      ;; Whether the hang-up beats the answer is a race, so give it many chances.
       (dotimes [_ 50] (te/listening? (str root "/run/root-helper/socket")))
       (check "clients that hang up before their answer leave it running" (p/alive? daemon))
       (check "the socket answers a request with ok" (= "ok\n" (ask root "charge-limit-80")))

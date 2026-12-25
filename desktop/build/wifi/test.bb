@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; Pure parse/codec/boundary unit tests for desktop/lib/wifi.clj.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[clojure.test :refer [deftest is run-tests]])

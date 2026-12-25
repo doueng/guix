@@ -1,7 +1,3 @@
-;; root-helper verified request parser & privileged policy engine (Stage 4).
-;; Static formal verification only (Z3 + Quint + PBT) — no dynamic hot-swap
-;; in privileged daemons.
-
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
 
@@ -119,8 +115,6 @@
                       nil)
                     nil)
                   nil)))))))))
-
-;; ---- Single-source &mut policy state machine (Z3 induction + Quint + PBT) ----
 
 (defstruct PolicyState
   [^u32 allowed-uid

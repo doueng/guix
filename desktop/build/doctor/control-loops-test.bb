@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Properties of desktop/lib/control_loops.clj: each verdict is :bad exactly when
-;; the loop's own counters show it did not do its job, and never :bad when the
-;; service is absent (doctor must stay quiet on a desktop without j313 or segel).
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs]
          '[clojure.edn :as edn] '[clojure.string :as str]
          '[clojure.test :refer [deftest is run-tests]]
@@ -19,7 +16,6 @@
     (when-not (:pass? r) (println name "seed" seed (pr-str (:shrunk r))))
     (:pass? r)))
 
-;; Swarm: small counts collide on zero often, so idle and busy windows both occur.
 (def small (gen/frequency [[3 (gen/return 0)] [2 (gen/choose 1 3)] [1 (gen/choose 4 100000)]]))
 (def perf-keys [:client-commits :full-damage :frames])
 (defn perf-pair-gen []
@@ -64,8 +60,6 @@
                         (= warn? (contains? levels :warn))
                         (= (not (or lost? warn?)) (= #{:ok} levels)))))))))
 
-;; Weighted toward an active, mostly healthy scheduler so each dead-loop
-;; condition is often the only one, and pol-age clusters near the threshold.
 (def j313-gen
   (gen/let [state (gen/frequency [[4 (gen/return "enabled")] [1 (gen/elements ["disabled" nil])]])
             stats? (gen/frequency [[4 (gen/return true)] [1 (gen/return false)]])
@@ -108,8 +102,6 @@
                  (= (:level (cl/sim-hunter-item cache now))
                     (cond (not fresh?) :warn clean? :ok :else :bad)))))))
 
-;; What a remote command can print: a real last-run.edn, `nil`, prose that starts like
-;; EDN, scalars, cut-off maps and several forms. The oracle knows which it built.
 (def status-answer-gen
   (gen/let [run (gen/let [h (gen/choose 0 72) ok? gen/boolean e gen/string]
                   {:at (ago h) :ok? ok? :error e})

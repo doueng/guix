@@ -53,7 +53,6 @@
         _ (spit runs "")
         cmd (cond->> (cond-> ["snabb" script "sim-test" "segel" "--seeds" "1"] local? (conj "--local"))
               (not= :free slot) (into ["flock" lock])
-              ;; varv.heavy reads any value, even an empty one, as a held slot.
               true (into ["env" "-u" "BBH_HEAVY_SLOT" (if (= :mine slot) "VARV_HEAVY_SLOT=1" "--unset=VARV_HEAVY_SLOT")]))
         r (apply p/shell {:out :string :err :string :continue true
                           :extra-env {"HOME" tmp "PATH" (str tmp "/bin:" (System/getenv "PATH"))

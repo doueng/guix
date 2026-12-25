@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; alice's login shell in the VM: runs desktop/bin/wifi against the real nmcli,
-;; NetworkManager and iwd, answering its palettes on a stand-in segel socket and
-;; printing results, which reach vm-test.bb by the serial console.
 (require '[babashka.fs :as fs] '[babashka.process :as p]
          '[clojure.edn :as edn] '[clojure.string :as str])
 (import '[java.net StandardProtocolFamily UnixDomainSocketAddress]
@@ -118,7 +115,6 @@
 
   (let [r (popup (row #"Turn Wi-Fi off"))
         off (listed)
-        ;; It may have joined by itself before the pick.
         r2 (popup (row #"Turn Wi-Fi on") (row #"^(● )?Ho:me"))]
     (check "Wi-Fi turns off and on, and the list that follows has networks to join"
            (and (empty? off) (has? (:out r2) (str "Connected to " home))) [r off r2]))

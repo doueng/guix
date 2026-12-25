@@ -271,8 +271,6 @@
 
 (defn store-hash [path] (subs path 11 43))
 
-;; A cap-execd started before bound switch tokens refuses '<program> <system>' with this message;
-;; it keeps running across a switch until restarted, so the first switch after landing hits it.
 (def legacy-cap-execd-refusal "refused: invalid /gnu/store/...-(system|activate-system.scm) path")
 
 (defn activate-via-biogate!

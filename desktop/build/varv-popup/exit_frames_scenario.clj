@@ -49,7 +49,6 @@
                        {:extra-env env :out (str dir "/ctl.log") :err (str dir "/ctl.log")})]
     (pump-until! "the popup's window" 20000 popup)
     (rec/settled! 1500 20000)
-    ;; ESC closes from Normal state only.
     (tap! :a)
     (rec/settled! 300 5000)
     (tap! :esc)

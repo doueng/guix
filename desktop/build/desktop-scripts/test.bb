@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; State-handoff tests for desktop/bin scripts: notify-replace ID persistence and dmabuf-snapshot request handoff.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (def root (str (fs/canonicalize (fs/path (fs/parent (fs/real-path *file*)) "../../.."))))

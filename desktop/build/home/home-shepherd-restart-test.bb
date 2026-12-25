@@ -27,7 +27,6 @@
       (p/shell \"shepherd\" \"--silent\" \"--config\" " (pr-str conf) "))))
 "))
 (fs/set-posix-file-permissions first-login "rwx------")
-;; Isolate XDG dirs so Shepherd logs stay out of the real $XDG_STATE_HOME/shepherd.
 (def state-dir (str home "/.local/state"))
 (def env {"XDG_RUNTIME_DIR" run-dir "HOME" home "XDG_STATE_HOME" state-dir
           "XDG_CONFIG_HOME" (str home "/.config") "XDG_DATA_HOME" (str home "/.local/share")

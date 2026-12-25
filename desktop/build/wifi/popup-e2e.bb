@@ -1,6 +1,4 @@
 #!/usr/bin/env snabb
-;; The popup as you see it: desktop/bin/wifi in a nested segel, with an nmcli
-;; stand-in (joining for real is vm-test.bb's). Give a directory to keep the screenshots.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p]
          '[clojure.string :as str])
 (def root (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) "../../.."))))

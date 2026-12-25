@@ -383,7 +383,6 @@ fn protectPid(pid: u32) ProtectOutcome {
     const env = if (is_user) (readFile(at(&p_buf, "/proc/{d}/environ", .{pid}), &env_buf) orelse "") else "";
     const wanted = is_user and protectWanted(argv, env);
 
-    // Tag semantic lane in j313_sched's pinned class_map (no-op in test --root or when schedd stopped).
     if (cfg.root.len == 0) {
         if (sched_bpf.classifyProcess(argv, env, wanted, is_guixbuild)) |cls| {
             sched_bpf.tagPid(pid, cls);
@@ -1018,7 +1017,6 @@ fn serveConnection(c: i32) []const u8 {
     const line = std.mem.trimEnd(u8, buf[0..n], "\n");
     if (std.mem.indexOfScalar(u8, line, '\n') != null) return "refused: one request per connection\n";
 
-    // v2 capability-gated line: `cap <384-hex-CapTokenV1> <action>`
     if (std.mem.startsWith(u8, line, "cap ")) {
         const rest = line[4..];
         const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse return "refused: malformed cap line\n";
@@ -1068,8 +1066,6 @@ fn addEpoll(fd: i32, tag: u64) void {
 
 const Tag = enum(u64) { inotify, proc, listen };
 
-/// A fresh j313-schedd starts with empty class_map/cgroup_map, so every
-/// process and heavy leaf is tagged again as soon as the new pins are open.
 fn retagOnReopen() void {
     if (cfg.root.len != 0) return;
     sched_bpf.refresh();
@@ -1085,8 +1081,6 @@ fn loop() noreturn {
     addEpoll(listen_sock, @intFromEnum(Tag.listen));
     var events: [8]linux.epoll_event = undefined;
     while (true) {
-        // Wake at least every 5 s: a j313-schedd respawn re-pins empty maps
-        // without any event root-helper watches.
         const rc = linux.epoll_wait(epfd, &events, events.len, 5000);
         retagOnReopen();
         if (!ok(rc)) continue;

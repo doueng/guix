@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Pins the recovery path of the sway fallback session: Cmd+Return must open a
-;; terminal even when segel, Kaj and the stowed ~/.local/bin scripts are broken.
-;; It presses the chord in a headless sway that loads the real config, so a
-;; renamed $mod, a shadowing binding or a terminal that cannot start all fail.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -11,8 +7,6 @@
         '[java.nio ByteBuffer ByteOrder]
         '[java.nio.channels SocketChannel])
 
-;; Whatever the binding spawns (a terminal, or a Kaj server with restored panes
-;; in a regression) dies with this PID namespace instead of outliving the test.
 (when (and (not= "1" (System/getenv "SWAY_FALLBACK_NS")) (fs/which "unshare"))
   (System/exit (:exit @(p/process ["unshare" "--user" "--map-current-user" "--pid" "--fork"
                                    "--mount-proc" "--kill-child" "snabb" (str (fs/real-path *file*))]
@@ -35,7 +29,6 @@
     (into {} (keep #(when-let [[_ chord cmd] (re-matches #"bindsym\s+(\S+)\s+(.*)" %)]
                       [(reduce-kv str/replace chord vars) cmd]))
           lines)))
-
 
 (defn windows [env]
   (->> (json/parse-string (:out (p/sh ["swaymsg" "-t" "get_tree"] {:env env})) true)
@@ -68,27 +61,18 @@
   (deref (future (f)) ms nil))
 
 (defn live! []
-  ;; Own runtime, state dir and session bus: sway's socket, any D-Bus call and
-  ;; any checkpoint a spawned program writes can never reach the person's live
-  ;; session.
   (let [dir (str (fs/create-temp-dir {:prefix "sway-fallback-"}))
         rt (str dir "/run")
         cfg (str dir "/config")
-        ;; Startup execs (polkit agent, Kaj autostart) are dropped so any window
-        ;; that appears can only come from the key press.
         ready (str dir "/ready")
         _ (fs/create-dirs rt)
         _ (p/sh "mkfifo" ready)
-        ;; sway runs this exec once its sockets exist, so reading the FIFO is the
-        ;; readiness signal and names the sockets without guessing wayland-N.
         _ (spit cfg (str (str/join "\n" (remove #(re-find #"^exec\s" %) (str/split-lines (slurp config))))
                          "\nexec printf '%s %s\\n' \"$WAYLAND_DISPLAY\" \"$SWAYSOCK\" > " ready "\n"))
         _ (fs/set-posix-file-permissions rt "rwx------")
         base (-> (apply dissoc (into {} (System/getenv))
                         ["WAYLAND_DISPLAY" "SWAYSOCK" "DISPLAY" "SEGEL_SOCKET" "DBUS_SESSION_BUS_ADDRESS"])
                  (assoc "XDG_RUNTIME_DIR" rt "XDG_STATE_HOME" (str dir "/state") "WLR_BACKENDS" "headless" "WLR_LIBINPUT_NO_DEVICES" "1"))
-        ;; This bus activates nothing, so no second xdg-desktop-portal can take the
-        ;; person's document mount over.
         _ (spit (str dir "/bus.conf")
                 (str "<busconfig><type>session</type><listen>unix:tmpdir=" dir "</listen><auth>EXTERNAL</auth>"
                      "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>"
@@ -121,8 +105,6 @@
       cmd (get b "Mod4+Return")]
   (ok (= "Mod4" (get (variables lines) "$mod")) "$mod is Mod4, the Super key that Cmd sends")
   (ok (some-> cmd (str/starts-with? "exec ")) (str "Mod4+Return execs a command: " (pr-str cmd)))
-  ;; A bare name resolves on the Guix profile PATH; ~/ or kaj would make recovery
-  ;; depend on the stow links or the multiplexer that may be what broke.
   (ok (and cmd (not (re-find #"~|\$HOME|/\.local/|kaj|mux-terminal" cmd)))
       "Mod4+Return does not depend on ~/.local scripts or Kaj")
   (live!))

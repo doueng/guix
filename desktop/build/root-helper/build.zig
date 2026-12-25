@@ -7,7 +7,6 @@ pub fn build(b: *std.Build) void {
         .abi = .musl,
     } });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
-    // j313-schedd's map handoff protocol, shared source rather than a copy; Guix passes its store path.
     const handoff_src: std.Build.LazyPath = if (b.option([]const u8, "handoff", "path to j313-sched's src/handoff.zig")) |p|
         .{ .cwd_relative = p }
     else

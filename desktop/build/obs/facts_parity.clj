@@ -1,15 +1,3 @@
-;; obs cpu answers the same from the fact store as from obs.db.
-;;
-;; The real obs-sampler samples random process tables (labels shared by
-;; several processes, processes that end or restart, more of them than a sample
-;; keeps) into a scratch obs.db and, through its ring and a real factd, a
-;; scratch fact store. The rows of `obs cpu` from the one must equal those from
-;; the other, by label and by group; and obs must ask obs.db when the fact
-;; store is empty, or thinned by factd's roll-up.
-;;
-;;   snabb facts_parity.clj SNABB FACTD OBS_SAMPLER CLASSPATH [SEED [TRIALS]]
-;;
-;; The seed is fixed, so one commit gives one answer; a soak passes its own.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]

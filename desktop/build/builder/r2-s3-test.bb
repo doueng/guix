@@ -10,7 +10,6 @@
 (import '(java.time Instant))
 
 (deftest sigv4-matches-aws-reference-vector
-  ;; Official AWS SigV4 GET Object test vector (s3, us-east-1, empty payload).
   (let [res (r2/sign-request
              {:endpoint "https://examplebucket.s3.amazonaws.com"
               :bucket "test.txt"
@@ -24,7 +23,6 @@
     (is (str/starts-with? (get-in res [:headers "authorization"])
                           "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="))
     (is (= 64 (count (:signature res))))
-    ;; Deterministic signing for identical inputs.
     (is (= (:signature res)
            (:signature (r2/sign-request
                         {:endpoint "https://examplebucket.s3.amazonaws.com"
@@ -86,14 +84,11 @@
             r1 (with-out-str (r2/sync-store-items! cfg pub-url [item]))
             _ (is (str/includes? r1 "mirroring 1 store item(s)"))
             res1 (r2/sync-store-items! cfg pub-url [item])]
-        ;; First run uploaded nix-cache-info, then NAR, then .narinfo.
         (is (= ["/guix-substitutes/nix-cache-info"
                 (str "/guix-substitutes/" nar-key)
                 (str "/guix-substitutes/" narinfo-key)]
                @put-order))
-        ;; Second run skipped everything via HEAD (0 new PUTs).
         (is (= {:enabled? true :uploaded 0 :skipped 1 :failed 0} res1))
-        ;; Nil config cleanly no-ops.
         (is (= {:enabled? false :uploaded 0 :skipped 0 :failed 0}
                (r2/sync-store-items! nil pub-url [item]))))
       (finally

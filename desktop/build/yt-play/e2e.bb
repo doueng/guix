@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+O end to end: a nested segel on a test display with the repo's segel config, and the real
-;; flatpak Chrome that yt-play workspace starts through chrome-unified, on a scratch profile of its
-;; own (never yours). Needs the network: the window opens youtube.com.
-;;   snabb desktop/build/yt-play/e2e.bb [--shots DIR]
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -68,7 +64,6 @@
       call (fn [m params & opts] (apply devtools/call! pipe m params :timeout-ms 10000 opts))
       page (fn [] (first (filter #(and (= "page" (:type %)) (str/includes? (:url %) "youtube.com"))
                                  (get-in (call "Target.getTargets" {}) [:result :targetInfos]))))
-      ;; :userGesture stands in for the click on a thumbnail, which lets Chrome play with sound.
       js (fn [sid expr] (get-in (call "Runtime.evaluate" {:expression expr :returnByValue true :awaitPromise true :userGesture true}
                                       :session sid)
                                 [:result :result :value]))]
@@ -103,13 +98,10 @@
              (and (str/includes? args "--app=https://www.youtube.com") (not (str/includes? args "--mute-audio")))
              args))
     (check "its DevTools pipe answers" (wait-for 30000 #(call "Browser.getVersion" {} :timeout-ms 3000)))
-    ;; Each loaded extension shows as its service worker or pages; the ids come from the manifests' keys.
     (let [vimium "ceeiidnmpnfgpgccdchgcladeoldljem" quiet "ineeampodcgckgipojlepfmnahgkogej"
           urls (fn [] (map :url (get-in (call "Target.getTargets" {}) [:result :targetInfos])))
           has? (fn [id] (some #(str/starts-with? (str %) (str "chrome-extension://" id "/")) (urls)))
           alog #(try (slurp (str tmp "/xdg-state/chrome-unified/autoload.log")) (catch Exception _ ""))
-          ;; Flatpak Chrome reads only ~/guix/desktop/build/chrome (chrome-extensions.scm), so from a
-          ;; jj workspace the load itself fails; autoload must still try Vimium and not youtube-quiet.
           granted? (= root (str (fs/canonicalize (str home "/guix"))))]
       (check "autoload gives it Vimium and no youtube-quiet"
              (and (wait-for 30000 #(if granted? (has? vimium) (str/includes? (alog) "vimium-cljs")))

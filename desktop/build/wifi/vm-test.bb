@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; Boots vm.scm in QEMU and passes when every check vm-client.bb prints does.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def root (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) "../../.."))))

@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Promise: doctor removes exactly the Bazel output bases whose workspace is gone,
-;; keeps every other directory and everything outside the base, and removes nothing
-;; while a base's server is busy. Runs on real directories; `true` and `false` stand in for the
-;; exit status of `bazel shutdown`. PBT_SEED replays a run, PBT_TRIALS scales it.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process]
          '[clojure.test :refer [deftest is run-tests]]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
@@ -16,8 +12,6 @@
 (defn md5sum [s]
   (subs (:out (babashka.process/sh {:in s} "md5sum")) 0 32))
 
-;; :custom and :damaged point at a missing workspace on purpose: only the name or
-;; the README tells them apart from an orphan.
 (def kinds [:live :orphan :custom :damaged :no-readme :shared])
 (def gen-layout
   (gen/let [active (gen/not-empty (gen/set (gen/elements kinds)))

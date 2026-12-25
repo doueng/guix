@@ -5,8 +5,6 @@
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (load-file (str root "/desktop/lib/session.clj"))
 
-;; A runtime dir holds wayland-N sockets (some with .lock files); an arbitrary
-;; subset belongs to the login segel. Files get distinct, shuffled mtimes.
 (def gen-dir
   (gen/let [ns (gen/set (gen/choose 0 30) {:min-elements 1 :max-elements 8})
             order (gen/shuffle (vec ns))
@@ -26,7 +24,7 @@
   (prop/for-all [{:keys [order login] :as d} gen-dir]
     (let [dir (build! d)
           pick (session/pick-display dir login)
-          names (map #(str "wayland-" %) order)   ; oldest first
+          names (map #(str "wayland-" %) order)
           expect (last (or (seq (filter login names)) names))]
       (fs/delete-tree dir)
       (= expect pick))))

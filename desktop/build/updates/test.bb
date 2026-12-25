@@ -23,8 +23,6 @@
 (def fake-hash-0 (apply str (repeat 52 "0")))
 (def fake-hash-1 (apply str (repeat 52 "1")))
 
-;; --- updates.version ---
-
 (deftest version-comparison-handles-prereleases-calver-and-large-numbers
   (is (neg? (ver/version-compare "1.0.0-rc1" "1.0.0")) "prerelease sorts below final")
   (is (neg? (ver/version-compare "1.0-alpha.1" "1.0-beta.1")))
@@ -50,8 +48,6 @@
   (is (= "2026-12-01" (ver/tag->version "release-2026-12-01")))
   (is (= "1.2.3-rc1" (ver/tag->version "v1.2.3-rc1")))
   (is (= "1.2.3" (ver/tag->version "v1_2_3"))))
-
-;; --- updates.pins ---
 
 (deftest pins-lock-round-trips-cleanly
   (let [raw (slurp (str repo "/pins.lock"))
@@ -98,8 +94,6 @@
     (is (= sha-b (:commit (second (pins/parse-channels bumped)))) "beta bumped cleanly")
     (is (str/includes? bumped ";; header comment"))))
 
-;; --- updates.cache ---
-
 (deftest cache-tracks-per-item-staleness-and-prunes-dead-sources
   (let [items [{:source "package" :name "fd" :current "10.5.2"}
                {:source "package" :name "fzf" :current "0.75.0"}
@@ -135,8 +129,6 @@
       (spit f "{:schema 1 :latest {[\"old\" \"x\"] {:latest \"1\"}}}")
       (is (= (cache/empty-cache) (cache/read-cache f)) "old schema resets cleanly")
       (finally (fs/delete-if-exists f)))))
-
-;; --- updates.check ---
 
 (deftest github-picker-handles-monorepos-prereleases-tags-and-no-downgrade
   (let [monorepo {:latestRelease {:tagName "evaluator/v0.9.0" :url "https://gh/eval" :isDraft false :isPrerelease false}
@@ -186,8 +178,6 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unsupported json-manifest format: toml"
                           (check/parse-json-manifest {:format "toml" :url "https://example.org/stable"} {})))))
 
-;; --- updates.apply ---
-
 (deftest hash-url-verifies-sha256-and-sha512
   (let [tmp (fs/create-temp-file)
         payload "verified artifact bytes"]
@@ -208,8 +198,6 @@
       (finally (fs/delete-if-exists tmp)))))
 
 (deftest digest-hex-streams-multi-mb-files-under-small-heap
-  ;; Regression: snabb's MessageDigest buffers chunks and boxes bytes on .digest,
-  ;; hitting OutOfMemoryError on large artifacts (e.g. antigravity-cli ~120 MB).
   (let [tmp (fs/create-temp-file {:prefix "updates-digest-oom-" :suffix ".bin"})
         want "bd273bf4e10ed6e305ecb7b781cb065545fce9be9f1e2968df22c3a98f82d719855aafe5ff303d14ea623a5c55e51e924e10033a92a7a6b07725d7e9692b74f5"]
     (try
@@ -256,11 +244,6 @@
       (finally (fs/delete-tree dir)))))
 
 (deftest apply-survives-a-real-heap-oom-in-one-item
-  ;; Regression (T609): on 2026-12-19 an OutOfMemoryError in the first package
-  ;; escaped apply-each!'s (catch Exception), so `updates apply` aborted after
-  ;; bumping only channels.scm. snabb's OOM is a Throwable, not an Exception.
-  ;; Here a stand-in guix floods stderr, which apply-package! captures as a string,
-  ;; so the heap really runs out mid-item (after the placeholder-hash write).
   (let [dir (fs/create-temp-dir {:prefix "updates-oom-test-"})
         script (str (fs/path dir "run.clj"))
         prog (pr-str
@@ -316,7 +299,6 @@
         (git "add" "a.txt")
         (git "commit" "-q" "-m" "upstream")
         (let [c2 (git "rev-parse" "HEAD")]
-          ;; Local conflicting edit
           (spit (str local-sub "/a.txt") "line1\nlocal-change\n")
           (pins/write-pins! pf {:packages [] :overrides []
                                 :vendored [{:kind :vendored :dir "sub" :name "sub"
@@ -329,7 +311,6 @@
               (is (= ["desktop/sub/a.txt"] (:conflicts res)))
               (is (= c1 (:commit (first (:vendored (pins/read-pins pf)))))
                   "commit MUST NOT advance when conflicts exist"))
-            ;; Clean merge advances commit
             (spit (str local-sub "/a.txt") "line1\nline2\n")
             (let [res2 (ap/apply-vendored! {:home (str dir) :repo local-repo :pins-file pf}
                                            {:name "sub" :dir "sub" :repo "o/r"
@@ -338,8 +319,6 @@
               (is (= c2 (:commit (first (:vendored (pins/read-pins pf))))))
               (is (= "line1\nupstream-change\n" (slurp (str local-sub "/a.txt"))))))))
       (finally (fs/delete-tree dir)))))
-
-;; --- flatpak ---
 
 (deftest flatpak-outdated-means-remote-commit-differs-from-deployed-commit
   (let [installed [{:source "flatpak" :name "com.google.Chrome" :current "159.0.58-1"
@@ -376,8 +355,6 @@
         (is (cli/outdated? (by-name "a")))
         (is (= "Permission denied" (:error (by-name "b"))))
         (is (not (cli/outdated? (by-name "c"))))))))
-
-;; --- updates.cli ---
 
 (deftest pruned-overrides-leave-the-cached-prune-hint
   (let [pins-data {:overrides [{:name "xxd" :version "9.2"}]}

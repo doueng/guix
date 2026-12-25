@@ -1,9 +1,3 @@
-//! factd: Single-writer static Zig daemon (~2.5 MB RSS, zero-libc) for virke.facts.
-//!
-//! - Drains per-producer SPSC shared-memory rings in $XDG_RUNTIME_DIR/virke-facts/rings/*.ring every 50 ms
-//! - Serves Tier B synchronous durable commits & control ops over $XDG_RUNTIME_DIR/virke-facts/factd.sock
-//! - Publishes lock-free seqlock watermarks, seals immutable 16 KB-aligned segments with EAVT/AVET + CRC32C,
-//!   notifies reactive watchers, enforces privacy & retention, and handles physical entity redaction.
 const std = @import("std");
 const linux = std.os.linux;
 const posix = std.posix;
@@ -39,7 +33,6 @@ fn installSignalHandlers() void {
 const OpenRing = struct {
     name: []u8,
     ring: ring_mod.SpscRing,
-    /// torn_bytes already reported, so the log names each new loss once.
     torn_logged: u64 = 0,
 };
 
@@ -73,7 +66,6 @@ const Server = struct {
         var writer = try store_mod.StoreWriter.open(gpa, state_dir, cfg);
         errdefer writer.close();
 
-        // Remove stale socket and bind fresh 0600 Unix domain listener.
         sys.unlink(sock_path) catch {};
         const addr = try wire_mod.makeUnixAddr(sock_path);
         const lfd = sys.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC, 0) catch return error.SocketFailed;
@@ -125,7 +117,6 @@ const Server = struct {
         return false;
     }
 
-    /// Discovers any new `*.ring` files in `rings_dir` using raw Linux getdents64 (libc-free).
     pub fn scanRingsDir(self: *Server) void {
         const dfd = sys.open(self.rings_dir, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return;
         defer sys.close(dfd);
@@ -161,9 +152,6 @@ const Server = struct {
         }
     }
 
-    /// Removes `<name>-<pid>.ring` files whose producer has exited and whose
-    /// records are all drained; without this every short-lived producer
-    /// process (each varv or skal) would leave a ring behind for good.
     pub fn reapOrphanRings(self: *Server) void {
         var i: usize = 0;
         while (i < self.rings.items.len) {
@@ -201,7 +189,6 @@ const Server = struct {
         }
     }
 
-    /// Drains up to 2048 pending records per producer ring in one batched append.
     pub fn drainAllRings(self: *Server) usize {
         var total_drained: usize = 0;
         var batch: std.ArrayListUnmanaged(store_mod.InputDatom) = .empty;
@@ -258,9 +245,6 @@ const Server = struct {
         return total_drained;
     }
 
-    /// appendBatch seals first only when its own size estimate says the batch
-    /// will not fit; when the estimate is short it fails with SegmentFull or
-    /// DictFull and rolls back, so one retry into a fresh segment stores it.
     fn append(self: *Server, items: []const store_mod.InputDatom, durable: bool) store_mod.StoreError!u64 {
         return self.writer.appendBatch(items, durable) catch |e| switch (e) {
             error.SegmentFull, error.DictFull => {
@@ -271,8 +255,6 @@ const Server = struct {
         };
     }
 
-    /// At most one line a minute: a store that keeps failing would otherwise
-    /// write twenty lines a second into the Shepherd log.
     fn logFailure(self: *Server, comptime f: []const u8, args: anytype) void {
         const now: i64 = @intCast(sys.nanoTimestamp());
         if (self.last_fail_log_ns != 0 and now - self.last_fail_log_ns < 60 * std.time.ns_per_s) return;
@@ -376,15 +358,12 @@ const Server = struct {
                 wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
                 sys.close(cfd);
             },
-            // No memfd rings yet: reply with an explicit error status so
-            // virke's clientAttachRing falls back cleanly to a named ring.
             .ring_attach => {
                 const rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 6, .val0 = 0, .val1 = 0 };
                 wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
                 sys.close(cfd);
             },
             .subscribe => {
-                // Keep socket open for zero-polling WireNotify pushes.
                 var stored = false;
                 for (&self.subscribers) |*slot| {
                     if (slot.* < 0) {
@@ -406,7 +385,6 @@ const Server = struct {
             self.last_scan_ns = now_ns;
         }
 
-        // Wait up to poll_ms (50 ms) for incoming Tier B socket connections.
         var pfds = [_]posix.pollfd{
             .{ .fd = self.listen_fd, .events = posix.POLL.IN, .revents = 0 },
         };
@@ -419,10 +397,8 @@ const Server = struct {
             }
         }
 
-        // Drain Tier A SPSC producer rings.
         _ = self.drainAllRings();
 
-        // Hourly retention (default 90 days) and day roll-up.
         if (now_ns - self.last_prune_ns >= 3600 * std.time.ns_per_s) {
             self.maintain(now_ns);
             self.last_prune_ns = now_ns;
@@ -455,7 +431,6 @@ const usage =
     \\
 ;
 
-/// Positional arguments each command takes, or null for an unknown command.
 fn commandArity(name: []const u8) ?usize {
     const table = .{ .{ "serve", 0 }, .{ "status", 0 }, .{ "seal", 0 }, .{ "ping", 0 }, .{ "forget", 1 }, .{ "forget-key", 2 } };
     inline for (table) |entry| {
@@ -480,9 +455,6 @@ fn lockDir(dir: []const u8) !void {
     try sys.flock(fd, posix.LOCK.EX | posix.LOCK.NB);
 }
 
-/// Torn bytes summed over the `*.ring` headers in RINGS_DIR. It preads each
-/// header instead of mapping it, because `status` runs beside a live daemon and
-/// producers and must not hold a writable mapping of their rings.
 fn ringsTornBytes(rings_dir: []const u8) u64 {
     var pz: [sys.max_path_bytes]u8 = undefined;
     const dpath = std.fmt.bufPrintSentinel(&pz, "{s}", .{rings_dir}, 0) catch return 0;
@@ -529,10 +501,8 @@ pub fn main(init: std.process.Init) !u8 {
     const gpa = std.heap.page_allocator;
     var args_it = try init.minimal.args.iterateAllocator(gpa);
     defer args_it.deinit();
-    _ = args_it.next(); // argv[0]
+    _ = args_it.next();
 
-    // Anything unrecognised is an error rather than a fall-through to serve:
-    // `factd --help` once started a second writer on the live store.
     var cmd: ?[]const u8 = null;
     var state_dir_arg: ?[]const u8 = null;
     var runtime_dir_arg: ?[]const u8 = null;
@@ -646,10 +616,6 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
-    // Default: serve mode.
-    // The lock goes before Server.init, which unlinks and rebinds the socket
-    // and opens the hot segment for writing; a loser must touch neither.
-    // The kernel drops the lock when the process exits, so it never goes stale.
     ring_mod.ensureDir0700(state_dir) catch {};
     ring_mod.ensureDir0700(runtime_dir) catch {};
     lockDir(state_dir) catch |e| return lockFailed(state_dir, e);
@@ -661,17 +627,12 @@ pub fn main(init: std.process.Init) !u8 {
     };
     defer srv.deinit();
 
-    // A store that hit the manifest cap before day roll-ups existed shrinks
-    // here instead of waiting an hour.
     srv.maintain(@intCast(sys.nanoTimestamp()));
     srv.scanRingsDir();
-    // One line on stdout once the socket listens and startup work is done,
-    // so a supervisor or test can wait on it instead of polling the socket.
     printStdout("factd: ready\n", .{});
     while (!g_stop.load(.acquire)) {
         srv.step(50);
     }
-    // Final flush before graceful shutdown.
     _ = srv.drainAllRings();
     return 0;
 }
@@ -694,7 +655,6 @@ test "factd end-to-end ring ingest, Tier B durable commit, and physical forget" 
     }, 90);
     defer {
         srv.deinit();
-        // Best-effort cleanup of temp dirs.
         var pbuf: [256]u8 = undefined;
         if (std.fmt.bufPrintSentinel(&pbuf, "{s}/manifest.bin", .{sdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
         for (1..10) |id| {
@@ -707,7 +667,6 @@ test "factd end-to-end ring ingest, Tier B durable commit, and physical forget" 
         if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{sdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
     }
 
-    // Create a Tier A producer ring and emit an obs metric.
     var ring_path_buf: [256]u8 = undefined;
     const rpath = try std.fmt.bufPrint(&ring_path_buf, "{s}/rings/obs.ring", .{rdir});
     var prod_ring = try ring_mod.SpscRing.openOrCreate(rpath, .obs);
@@ -751,7 +710,6 @@ test "factd ingests every producer that shares a ring name, then reaps only the 
         if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{sdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
     }
 
-    // Three handles stand in for three varv processes asking for "varv".
     var a = try ring_mod.SpscRing.openOrCreate(base, .varv);
     var b = try ring_mod.SpscRing.openOrCreate(base, .varv);
     var c = try ring_mod.SpscRing.openOrCreate(base, .varv);
@@ -766,7 +724,6 @@ test "factd ingests every producer that shares a ring name, then reaps only the 
     try std.testing.expectEqual(@as(usize, 3), srv.drainAllRings());
     const after: i64 = @intCast(sys.nanoTimestamp());
 
-    // b and c exit; a (on the base name) lives on.
     b.close();
     c.close();
     srv.reapOrphanRings();

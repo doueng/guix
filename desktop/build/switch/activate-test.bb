@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; The activation's Shepherd step against throwaway shepherds, with real processes of an old and
-;; a new store item standing in for the system's services.
-;; Usage: activate-test.bb [SEED [CASES]]
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn]
          '[clojure.string :as str])
 
@@ -24,7 +21,6 @@
      :old-segel? (.nextBoolean r)
      :key? (.nextBoolean r)}))
 
-;; Every outcome the oracle tells apart, whatever the seed draws.
 (def pinned
   {:services (array-map "j313-schedd" {:before :old :mode :broken} "root-helper" {:before :current :mode :ok}
                         "biogate" {:before :old :mode :ok} "cap-execd" {:before :old :mode :ok}
@@ -73,7 +69,6 @@
       (try
         (let [before (te/eventually #(let [s (status)] (when (s "old") s)))
               pids-before (pids)
-              ;; The sh between them is the activation, whose exit the restarts wait for.
               run (p/shell {:continue true :out :string :err :string
                             :extra-env {"SHEPHERD_SOCKET" sock "SWITCH_RESTARTS_FILE" state-file "SWITCH_RESTARTS_ROOT" root}}
                            "sh" "-c" (str program "; exit $?"))

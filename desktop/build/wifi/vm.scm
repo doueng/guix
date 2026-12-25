@@ -1,5 +1,3 @@
-;; NetworkManager on iwd as modules/engstrand/system/asahi.scm sets it up, with
-;; simulated radios. The repo comes in at /repo, so editing the popup needs no new VM.
 (use-modules (gnu) (guix gexp) (gnu bootloader u-boot) (gnu services dbus) (gnu services desktop)
              (gnu services networking) (gnu services shepherd)
              (gnu packages admin) (gnu packages bash) (gnu packages curl)
@@ -10,7 +8,6 @@
 (define (repo-script name . args)
   (program-file (string-append "run-" name)
     #~(begin
-        ;; tty1 has no reader; vm-aps.bb copies these logs to the serial console.
         (let ((log (open-file #$(string-append "/tmp/" name ".log") "a0")))
           (dup2 (fileno log) 1)
           (dup2 (fileno log) 2))
@@ -30,15 +27,12 @@
   (host-name "wifivm")
   (timezone "Europe/Stockholm")
   (locale "en_US.utf8")
-  ;; QEMU starts the kernel itself, and the image has no EFI partition to install to.
   (bootloader (bootloader-configuration
                (bootloader u-boot-bootloader)
                (targets '("/dev/vda"))))
   (kernel-arguments '("console=ttyAMA0"))
   (file-systems (cons (file-system (device "/dev/vda1") (mount-point "/") (type "ext4"))
                       %base-file-systems))
-  ;; The test is alice's login shell on tty1, so polkit sees the active local
-  ;; session the popup has on the laptop, not root or a remote login.
   (users (cons (user-account (name "alice") (group "users")
                              (supplementary-groups '("netdev"))
                              (shell (repo-script "vm-client.bb")))

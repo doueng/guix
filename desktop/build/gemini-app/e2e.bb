@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+A opens the Gemini workspace, end to end: the physical chord goes through the real roder
-;; (`roder sim` on the repo's remap.edn), what it emits is injected into a nested segel with the
-;; repo's config, and that starts the real flatpak Chrome through gemini-app on a scratch profile
-;; (never yours). Needs the network: the window opens gemini.google.com.
-;;   snabb desktop/build/gemini-app/e2e.bb [--shots DIR]
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]

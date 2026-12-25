@@ -28,9 +28,6 @@
                            (recur (inc i) toks (.append cur ch)))))]
     {:w (parse-long (tokens 1)) :h (parse-long (tokens 2)) :px bs :off end}))
 
-;; The scenario rests the pointer at 400,300 (logical) before the picker
-;; opens; segel-native draws the cursor sprite there, over the overlay and
-;; undimmed, so that patch is the cursor's, not the picker's.
 (def ^:private cursor-at [400 300])
 
 (defn- cursor-patch? [w x y]

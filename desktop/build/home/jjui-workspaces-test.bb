@@ -61,7 +61,6 @@
     (fs/create-sym-link (str tmp "/cfg/skal/init.clj") (str root "/desktop/configs/skal/init.clj"))
     (sh! tmp "jj" "git" "init" "repo")
     (let [repo (str tmp "/repo")
-          ;; The preview pane shows the selected change's full id.
           selected (fn [ws] (str "Change ID: " (sh! repo "jj" "--ignore-working-copy" "log" "--no-graph" "-r" (str ws "@") "-T" "change_id")))]
       (spit (str repo "/a") "base")
       (sh! repo "jj" "commit" "-m" "base")
@@ -78,8 +77,6 @@
       (check "the log marks both workspaces" (and (wait-for pane "⌂ ws2") (str/includes? (screen pane) "⌂ ws1")))
       (press pane "X")
       (check "X on the default workspace's @ refuses" (wait-for pane "no other workspace has its working copy here"))
-      ;; Each key waits for what the last one did: a key sent while a dialog is
-      ;; closing goes to the dialog, and X acts on whatever row is selected then.
       (press pane "j")
       (check "j selects ws2" (wait-for pane (selected "ws2")))
       (press pane "X")
@@ -92,7 +89,6 @@
       (check "X on ws1 offers delete" (wait-for pane "Remove workspace ws1\\s*│"))
       (press pane "enter")
       (check "X removes ws1" (wait-for pane "ws1: forgot\\+deleted"))
-      ;; Monorepo projects/ subfolder picker via 'w'.
       (fs/create-dirs (str repo "/projects/alpha"))
       (fs/create-dirs (str repo "/projects/beta"))
       (spit (str repo "/projects/alpha/a.txt") "alpha")
@@ -104,7 +100,6 @@
              (and (wait-for pane "Project \\(monorepo\\)")
                   (wait-for pane "projects/alpha")
                   (wait-for pane "projects/beta")))
-      ;; Row 1 is guix (all), row 2 is projects/alpha.
       (press pane "j" "enter")
       (check "picking projects/alpha filters log to alpha changes"
              (and (wait-for pane "alpha-only-change")

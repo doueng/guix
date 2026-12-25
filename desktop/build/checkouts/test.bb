@@ -141,20 +141,16 @@
                     {:name "tern" :commit a :sha256 h2}
                     {:name "snabb" :commit d1 :sha256 h1}]
         merged (checkouts/merge-built-pins repo-pins built-pins (fn [n from to] (= [n from to] ["segel" a b])))
-        ;; land-for-switch! tests
         g (new-repo d "guix-switch-batch")
         _ (mk g "checkouts.lock" "old")
         _ (jj! g "commit" "-m" "base")
         _ (jj! g "bookmark" "set" "master" "-r" "@-")
-        ;; Non-empty default@ editing another file gets rebased cleanly onto the batched pin commit
         _ (mk g "notes.txt" "wip-notes")
         r1 (checkouts/land-for-switch! g (fn [ws] (spit (str ws "/checkouts.lock") "batched") "[checkouts] pin segel, tern"))
         r1-lock (slurp (str g "/checkouts.lock"))
         r1-notes (slurp (str g "/notes.txt"))
-        ;; Manual edit to checkouts.lock in default@ is never overwritten
         _ (mk g "checkouts.lock" "manual-pin")
         r2 (checkouts/land-for-switch! g (fn [ws] (spit (str ws "/checkouts.lock") "nope") "[checkouts] nope"))
-        ;; compute-live-pins caches hashes and skips bad repos
         s (new-repo d "live-segel")
         _ (mk s "a.zig" "v1")
         _ (jj! s "commit" "-m" "v1")
@@ -224,7 +220,6 @@
          :lock (let [t (str "manual " i " " b)] (mk g "checkouts.lock" t) (assoc-in w [:drafts "checkouts.lock"] t))
          :commit (do (jj! g "commit" "-m" "person") (assoc w :drafts {}))
          :bump (let [before (rev g "@-")
-                     ;; A person commit beside a kept copy gives the line two heads, which land! refuses by design.
                      c (try (checkouts/land! g (fn [ws] (spit (str ws "/checkouts.lock") (str "pin " i)) (str "[checkouts] pin " i)))
                             (catch clojure.lang.ExceptionInfo e (if (:heads (ex-data e)) ::two-heads (throw e))))
                      clash? (contains? drafts "checkouts.lock")
@@ -245,7 +240,6 @@
      (map-indexed vector ops))))
 
 (def property-results
-  ;; Swarm: each case draws its own weights, so some cases pile up drafts and others bump on a clean copy.
   (let [seed (or (some-> (System/getenv "CHECKOUTS_PROP_SEED") parse-long) (System/currentTimeMillis))
         r (java.util.Random. seed)
         cases (for [n (range 6)]

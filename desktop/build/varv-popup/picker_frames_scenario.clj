@@ -70,7 +70,6 @@
     (when (p/alive? proc) (p/destroy proc))
     (deref proc 2000 nil)))
 (def after-click (shot! "after-click"))
-;; Escape cancels a third: slurp exits non-zero and takes its overlay along.
 (def escape
   (let [proc (p/process argv {:in boxes :out :string :err :string
                               :extra-env {"WAYLAND_DISPLAY" (core/socket-name)}})]

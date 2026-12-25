@@ -13,7 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from netem import cases, relay
 from netem.shaper import CLEAN, KernelNetem, Profile, Shaper, _Pipe
 
-
 class TestCases(unittest.TestCase):
     def test_error_none_preserved(self):
         with tempfile.NamedTemporaryFile(suffix='.json', delete=False) as tf:
@@ -46,7 +45,6 @@ class TestCases(unittest.TestCase):
             self.assertIsInstance(loaded[1][2], tuple)
         finally:
             os.unlink(path)
-
 
 class TestShaper(unittest.TestCase):
     def test_reset_all_and_write_error_close_queued_fds(self):
@@ -102,7 +100,6 @@ class TestShaper(unittest.TestCase):
             shaper.partition(500)
             cli.sendall(b'held-during-partition')
             time.sleep(0.05)
-            # Measure select iterations over 80ms via monkeypatching select.select
             calls = [0]
             orig_select = __import__('select').select
 
@@ -151,7 +148,6 @@ class TestShaper(unittest.TestCase):
                 c2s = [p for p in shaper.pipes if p.bytes > 0]
                 self.assertEqual(len(c2s), 1)
                 queued = shaper._queued(c2s[0])
-            # Once the first chunk reaches cap, Shaper stops reading until queued drains below cap.
             self.assertGreaterEqual(queued, cap)
             self.assertLessEqual(queued, 65536)
             shaper.heal()
@@ -204,7 +200,6 @@ class TestShaper(unittest.TestCase):
         time.sleep(0.15)
         self.assertEqual(len(applied), count_before)
 
-
 class TestRelay(unittest.TestCase):
     def test_pump_closes_sockets_after_eof(self):
         a1, a2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -228,7 +223,6 @@ class TestRelay(unittest.TestCase):
         self.assertEqual(b1.fileno(), -1, 'relay socket b1 leaked after EOF')
         a1.close()
         b2.close()
-
 
 class TestNetemProperties(unittest.TestCase):
     def _rand_profile(self, rng):
@@ -303,7 +297,6 @@ class TestNetemProperties(unittest.TestCase):
             else:
                 self.assertEqual(p.short(), ' '.join(args[1:]))
         self.assertEqual(reached, {'jitter_only', 'reorder_suppressed', 'reorder_emitted', 'clean'})
-
 
 if __name__ == '__main__':
     unittest.main()

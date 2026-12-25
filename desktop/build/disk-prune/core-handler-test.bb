@@ -32,7 +32,6 @@
   (check "it is written whole and sparse" (and (= (* 3 1024 1024) (fs/size f))
                                                (< (parse-long (re-find #"^\d+" (:out (p/sh "du" "-B1" f)))) 1048576)))
   (check "only its owner reads it" (= "rw-------" (fs/posix->str (fs/posix-file-permissions f)))))
-;; The handler keeps the newest by mtime, so each dump is dated before the next.
 (defn date! [pid]
   (doseq [f (fs/glob dir (str "core.*." pid ".*"))]
     (fs/set-last-modified-time f (java.nio.file.attribute.FileTime/fromMillis (* pid 1000000)))))

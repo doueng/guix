@@ -57,8 +57,8 @@
           stamp-url (str origin "/stamp?path=" (java.net.URLEncoder/encode (str src) "UTF-8"))]
       (run {} "--no-open" (str src))
       (let [before (:body (GET stamp-url))]
-        (Thread/sleep 20) ; test-hygiene: ok, advance filesystem mtime before re-saving
         (spit (str src) "# Two\n")
+        (fs/set-last-modified-time src (+ (fs/file-time->millis (fs/last-modified-time src)) 1000))
         (is (not= before (:body (GET stamp-url))))
         (is (str/includes? (:body (GET (view src))) "Two"))))))
 
@@ -122,8 +122,8 @@
         (is (str/includes? page "<script>") "poller appended without </body>"))
       (let [stamp-url (str origin "/stamp?path=" (java.net.URLEncoder/encode (str src) "UTF-8"))
             before (:body (GET stamp-url))]
-        (Thread/sleep 20) ; test-hygiene: ok, advance filesystem mtime before re-saving
         (spit (str src) "<h1>Changed</h1>")
+        (fs/set-last-modified-time src (+ (fs/file-time->millis (fs/last-modified-time src)) 1000))
         (is (not= before (:body (GET stamp-url))))
         (is (str/includes? (:body (GET (view src))) "Changed"))))))
 

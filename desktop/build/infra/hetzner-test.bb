@@ -112,18 +112,12 @@
                      vol-after (first (filter #(= "cache-vol" (:name %)) (:volumes after)))]
                  (doseq [op ops] (swap! reached conj (:op op)))
                  (and
-                  ;; 1. Unmanaged firewalls are never deleted or mutated.
                   (= unmanaged-before unmanaged-after)
-                  ;; 2. No shrink op ever reduces a volume's size.
                   (or (nil? vol-before) (>= (:size vol-after) (:size vol-before)))
-                  ;; 3. If a volume shrink was attempted, a blocking error was emitted.
                   (or (nil? vol-before)
                       (>= (:size (first (:volumes desired))) (:size vol-before))
                       (some #(= :refuse-shrink-volume (:op %)) blocks))
-                  ;; 4. When there are no blocking errors, one apply converges completely
-                  ;;    and a second plan has zero actionable ops (idempotent).
                   (or (seq blocks) (empty? second-actions))
-                  ;; 5. After apply (without blocking errors), live firewall rules match desired set.
                   (or (seq blocks)
                       (hi/rules-equal?
                        (:rules (first (:firewalls desired)))
@@ -131,7 +125,6 @@
         seed (or (some-> (System/getenv "PROP_SEED") parse-long) 20261225)
         res (tc/quick-check 250 prop :seed seed)]
     (is (:pass? res) (pr-str (select-keys res [:seed :shrunk])))
-    ;; Reach assertions: verify all critical planner paths were exercised.
     (doseq [expected [:create-firewall :set-firewall-rules :apply-firewall-to-server
                       :enable-server-protection :create-volume :resize-volume
                       :refuse-shrink-volume :delete-firewall :refuse-delete-protected]]

@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Tests for desktop/lib/builder_ci.clj:
-;;   1. Bazel test summary parsing (passed, cached, failed, timeout, elapsed)
-;;   2. Skip-if-unchanged invariant, alert-line, ok-line, doctor-item, cache formatting
-;;   3. The real worker gives Bazel a private, writable /tmp under the same user (an OS contract)
 (ns builder-ci-test
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
@@ -60,7 +56,6 @@
       (is (= :bad (:level (ci/doctor-item {:fetched-at "2026-12-24T11:30:00Z" :status fail-rec} now))))
       (is (= :warn (:level (ci/doctor-item {:fetched-at "2026-12-24T01:00:00Z" :status ok-rec} now)))))))
 
-;; A table of what the builder's /proc files and CI record can say.
 (deftest no-room-reads-the-builders-answer
   (let [proc (fn [load mb] (str load " 1.00 0.50 2/300 999\nMemTotal:  8000000 kB\nMemAvailable:  " (* mb 1024) " kB\n"))]
     (doseq [[room? status text] [[true nil (proc "0.10" 6000)]
@@ -84,7 +79,6 @@
     (is (str/includes? s "420 items"))
     (is (str/includes? s "3.0x zstd"))))
 
-;; What bazel-remote 2.6.4 serves at /metrics, cut to the series around the ones read.
 (defn metrics-text [{:keys [evicted idle hits misses s3-hits s3-misses]}]
   (str (when s3-hits (str "bazel_remote_s3_cache_hits " s3-hits "\n"
                           "bazel_remote_s3_cache_misses " s3-misses "\n"))
@@ -96,7 +90,6 @@
        "bazel_remote_incoming_requests_total{kind=\"ac\",method=\"get\",status=\"miss\"} " misses "\n"
        "bazel_remote_incoming_requests_total{kind=\"cas\",method=\"get\",status=\"hit\"} 7777\n"))
 
-;; A table of what the cache server can answer.
 (deftest cache-verdict-reads-the-servers-metrics
   (doseq [[verdict shown text]
           [[:unknown "no eviction metrics" nil]
@@ -136,7 +129,6 @@ fi
 ")
 
 (deftest worker-runs-bazel-in-its-own-empty-tmp
-  ;; Not under /tmp: the worker mounts over it, and this Bazel must stay reachable.
   (let [root (str (fs/create-temp-dir {:dir "/var/tmp" :prefix "builder-ci-test"}))
         src (str root "/src")
         seen (str root "/seen.edn")
@@ -150,7 +142,6 @@ fi
       (fs/set-posix-file-permissions bazel "rwx------")
       (git "init" "-q" src)
       (git "-C" src "commit" "-q" "--allow-empty" "-m" "one")
-      ;; The second run starts from the first one's litter.
       (dotimes [n 2]
         (fs/delete-if-exists seen)
         (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string :extra-env {"SEEN" seen "SERVER" server}}

@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; The builder's status server: the facts it reads from a fake builder (a
-;; /proc, passwd, build logs and prebuild state laid out in a temp dir) and
-;; what it serves over HTTP.
 (require '[babashka.fs :as fs]
          '[babashka.http-client :as http]
          '[cheshire.core :as json]

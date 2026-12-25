@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; desktop/lib/test_env.clj: whatever env a test inherits, isolate leaves no
-;; variable naming a live socket, dir or display, and flatpak-env keeps the
-;; session runtime dir while pinning the test display absolutely. The socket
-;; check binds real unix sockets, since sun_path's limit only shows at bind.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str]
          '[clojure.test :refer [deftest is run-tests]]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
@@ -38,8 +34,6 @@
                       (every? #(str/starts-with? (env %) (str rt "/")) (concat (keys te/socket-vars) (keys te/dir-vars)))
                       (= (apply dissoc base managed) (apply dissoc env managed))))))))
 
-;; The scratch dir as XDG_RUNTIME_DIR would hide the document portal from
-;; Chrome, so flatpak-env refuses it however it is spelled.
 (deftest flatpak-env-is-session-dir-plus-absolute-test-display
   (is (check "flatpak-env"
              (prop/for-all [name (gen/fmap #(str "wayland-" %) gen/nat)
@@ -64,8 +58,6 @@
   (is (thrown? clojure.lang.ExceptionInfo (te/scratch! (apply str (repeat 120 "x"))))
       "a socket path past sun_path is refused at scratch!, not at the daemon's bind"))
 
-;; eventually returns F's own first truthy value and stops there; a bound that
-;; runs out still tries F once, however late the process is scheduled.
 (deftest eventually-returns-the-first-truthy-value
   (is (let [r (tc/quick-check 30
                 (prop/for-all [late (gen/choose 0 4) v gen/nat]
@@ -83,9 +75,6 @@
   (let [h (java.lang.ProcessHandle/of pid)]
     (and (.isPresent h) (.isAlive (.get h)))))
 
-;; A tree whose members write until killed: once stop! returns none of them is
-;; left, so the dir can be deleted at any size of the tree. The
-;; writers do end after a minute or so, in case stop! is broken.
 (deftest stop-ends-the-whole-tree-before-it-returns
   (is (let [r (tc/quick-check 8
                 (prop/for-all [writers (gen/choose 1 6) deaf? gen/boolean]

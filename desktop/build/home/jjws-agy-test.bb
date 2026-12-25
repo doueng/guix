@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; agy (Antigravity) workspaces, <repo>/.jj-workspaces/agy-<slug>: kept while recently
-;; active, tidied like varv's once idle and clean, asked about when unsaved. The repo
-;; lives outside /tmp, where every clean workspace would already count as safe.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs]
          '[babashka.process :as proc] '[clojure.string :as str])
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
@@ -18,7 +15,6 @@
     (when-not (zero? (:exit r)) (println "FAIL:" args (:err r)) (swap! failures inc))
     (:out r)))
 (defn check [what ok] (println (if ok "ok  " "FAIL") what) (when-not ok (swap! failures inc)))
-;; No varv controller: the test must not reach the person's super.
 (def env (assoc (into {} (System/getenv)) "PATH" (str (fs/parent (fs/which "jj"))) "XDG_DATA_HOME" (str tmp "/data")))
 (defn rows [now] (into {} (map (juxt :name identity)) (jjws/workspaces [(jjws/canon repo)] {:env env :now now})))
 

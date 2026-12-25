@@ -1,17 +1,10 @@
 #!/usr/bin/env snabb
-;; A workspace a Worker made outside varv's folder, such as a scratch copy of trunk in /tmp,
-;; is its Worker's: jjws, jj-tidy and doctor name the owner and leave it alone until that
-;; Worker is done and no process works in it. Every maker is tried with and without a live
-;; process, so the expected column is the whole contract. Also: a skal session that started
-;; before jjws.clj changed uses the new one.
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs]
          '[babashka.process :as proc] '[clojure.string :as str])
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
 (classpath/add-classpath (str root "/desktop/lib"))
 (require '[jjws])
 
-;; A program is looked up on this process's own PATH, so the test runs itself again with the
-;; stand-in varv first on it. The test must not reach the person's super.
 (when-not (System/getenv "JJWS_OWNER_TMP")
   (let [tmp (str (fs/canonicalize (fs/create-temp-dir {:dir "/tmp" :prefix "jjws-owner-"})))]
     (System/exit
@@ -30,7 +23,6 @@
     (when-not (zero? (:exit r)) (check args false (:err r)))
     (:out r)))
 
-;; The controller is a process of its own, so a script on PATH answers for it.
 (def threads [{:id "T1" :worker "W1" :execution :working}
               {:id "T2" :worker nil :execution :done}
               {:id "T3" :worker nil :execution :failed}
@@ -61,7 +53,6 @@
           :let [n (str name (when busy "-busy"))]]
     (run repo (if user {"JJ_OP_USERNAME" user} {"JJ_OP_USERNAME" "someone"}) "jj" "workspace" "add" "--name" n (str tmp "/scratch/" n))
     (when busy (swap! holders conj (proc/process {:dir (str tmp "/scratch/" n)} "sleep" "600"))))
-  ;; Whichever Worker's run first needed the slot made it; the pool still owns it.
   (run repo {"JJ_OP_USERNAME" "T2/W2"} "jj" "workspace" "add" "--name" "slot" (str data "/bbh/super/bazel-runners/slot"))
   (let [got (rows env)
         mute (rows (assoc env "XDG_DATA_HOME" (str tmp "/none")))]
@@ -78,7 +69,6 @@
            (every? #(= "varv super did not answer" (:keep (mute %))) ["trunk" "t1-unattributed" "done" "failed"]) mute)
     (check "without varv's answer the person's is still free" (nil? (:keep (mute "person"))) (mute "person")))
 
-  ;; A copy of the config, so the session's jjws.clj can change under it.
   (doseq [d ["desktop/configs/skal" "desktop/lib"]]
     (fs/create-dirs (fs/parent (str tmp "/cfg/" d)))
     (fs/copy-tree (str root "/" d) (str tmp "/cfg/" d)))

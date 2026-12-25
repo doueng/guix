@@ -254,7 +254,6 @@
                [entries (:err r)])
         (check "picking in it shows the pick in the jj tab" (and (zero? (:exit r)) (shows? "guix")) (:err r)))
       (press "q")
-      ;; The shell's prompt is how repos tells that jjui has quit.
       (te/eventually #(re-find #"(?m)^(λ[\s\u00a0]|.*[$#]\s*$)" (or (some-> (first (jj-tabs)) :id screen) "")))
       (let [r (repos "show" "alpha")]
         (check "repos show remakes a jj tab whose jjui quit" (and (zero? (:exit r)) (shows? "alpha") (= 1 (count (jj-tabs)))) [(:err r) (jj-tabs)])))
