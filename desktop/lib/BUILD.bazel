@@ -6,3 +6,8 @@ snabb_library(
     name = "obs",
     srcs = ["session.clj"] + glob(["obs/*.clj"]),
 )
+
+snabb_library(
+    name = "snabb_only",
+    srcs = ["snabb_only.clj"],
+)

@@ -205,6 +205,69 @@ malm_quint_test = rule(
     },
 )
 
+malm_pbt_test = rule(
+    implementation = _malm_check_test_impl,
+    test = True,
+    attrs = {
+        "src": attr.label(allow_single_file = [".malm"], mandatory = True),
+        "deps": attr.label_list(providers = [MalmInfo]),
+        "include_dirs": attr.string_list(default = []),
+        "subcmd": attr.string(default = "pbt"),
+        "extra_args": attr.string_list(default = []),
+        "_malm": attr.label(
+            default = Label("//tools/toolchains:malm"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def _malm_run_test_impl(ctx):
+    runner = ctx.actions.declare_file(ctx.label.name + "_runner.sh")
+    inc_dirs = depset(
+        [
+            (ctx.label.package + "/" + d if (ctx.label.package and not d.startswith("/")) else d)
+            for d in ctx.attr.include_dirs
+        ],
+        transitive = [d[MalmInfo].include_dirs for d in ctx.attr.deps],
+    )
+    inc_flags = " ".join(["-I " + d for d in inc_dirs.to_list()])
+    script = """#!/bin/sh
+set -eu
+out=$("{malm}" run "{src}" {inc_flags})
+if [ "$out" != "{expected}" ]; then
+  echo "FAIL: malm run {src} returned '$out', expected '{expected}'" >&2
+  exit 1
+fi
+""".format(
+        malm = ctx.executable._malm.short_path,
+        src = ctx.file.src.short_path,
+        inc_flags = inc_flags,
+        expected = ctx.attr.expected,
+    )
+    ctx.actions.write(output = runner, content = script, is_executable = True)
+    runfiles = ctx.runfiles(
+        files = [ctx.file.src],
+        transitive_files = depset(transitive = [d[MalmInfo].srcs for d in ctx.attr.deps]),
+    ).merge(ctx.attr._malm[DefaultInfo].default_runfiles)
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+malm_run_test = rule(
+    implementation = _malm_run_test_impl,
+    test = True,
+    attrs = {
+        "src": attr.label(allow_single_file = [".malm"], mandatory = True),
+        "deps": attr.label_list(providers = [MalmInfo]),
+        "include_dirs": attr.string_list(default = []),
+        "expected": attr.string(default = "0"),
+        "_malm": attr.label(
+            default = Label("//tools/toolchains:malm"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
 def malm_zig_module(
         name,
         src,
@@ -223,6 +286,8 @@ def malm_zig_module(
         verify_args = ["--manifest"],
         expect_manifest = None,
         quint = False,
+        pbt = False,
+        pbt_args = [],
         visibility = None):
     """Macro: emit .malm -> .zig, expose as zig_library, and attach Z3 + Quint tests.
 
@@ -276,4 +341,13 @@ def malm_zig_module(
             deps = v_deps,
             include_dirs = include_dirs,
             tags = ["malm", "quint", "z3"],
+        )
+    if pbt:
+        malm_pbt_test(
+            name = name + "_pbt_test",
+            src = src,
+            deps = v_deps,
+            include_dirs = include_dirs,
+            extra_args = pbt_args,
+            tags = ["malm", "pbt"],
         )
