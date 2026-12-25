@@ -107,10 +107,13 @@
             loaded (vec (keep (fn [{:keys [id hosts]}]
                                 (let [p (str (fs/path site-icons-dir "png" (str id ".png")))]
                                   (when (fs/exists? p)
-                                    {:id id
-                                     :hosts hosts
-                                     :b64 (.encodeToString (java.util.Base64/getEncoder)
-                                                           (fs/read-all-bytes p))})))
+                                    (let [bytes (fs/read-all-bytes p)
+                                          digest (.digest (java.security.MessageDigest/getInstance "SHA-256") bytes)
+                                          tag (apply str (map #(format "%02x" (bit-and % 0xff)) (take 4 digest)))]
+                                      {:id id
+                                       :key (str "site:" id ":" tag)
+                                       :hosts hosts
+                                       :b64 (.encodeToString (java.util.Base64/getEncoder) bytes)}))))
                               entries))]
         (reset! site-icon-cache loaded)
         loaded)))
@@ -132,7 +135,7 @@
                                (let [host (or (:host t) "")
                                      site (match-site-icon host)
                                      ik (if site
-                                          (let [k (str "site:" (:id site))]
+                                          (let [k (:key site)]
                                             (when-not (contains? @uploaded-site-icons k)
                                               (swap! extra-icons assoc k (:b64 site)))
                                             k)
