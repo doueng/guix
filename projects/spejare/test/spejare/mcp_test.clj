@@ -356,6 +356,16 @@
                         (not (str/includes? (json/generate-string result) "hunter2 entry"))
                         (not-any? #{:approve :arm :act} (map :call (:log @world))))))))
 
+(deftest a-private-window-leaves-no-pixel-reading-tier
+  (let [tiers {:ocr :o :local-vlm :l :vlm :v :secrets ["s"]}]
+    (is (= {:secrets ["s"]} (#'mcp/locate-tiers tiers true)))
+    (is (= tiers (#'mcp/locate-tiers tiers false)))))
+
+(deftest the-second-opinion-is-wired-only-with-a-local-vision-model
+  (let [port (fn [env] (#'mcp/live-port (merge {"SEGEL_SOCKET" "/nonexistent/segel.sock"} env) "t"))]
+    (is (fn? (:second-opinion (port {"SPEJARE_LOCAL_VLM_URL" "http://127.0.0.1:1/v1"}))))
+    (is (nil? (:second-opinion (port {}))))))
+
 (deftest the-program-speaks-only-the-protocol-on-stdout
   (let [{:keys [exit out]} (process/sh {:in (str (str/join "\n" [(json/generate-string {:jsonrpc "2.0" :id 1 :method "initialize"
                                                                                     :params {:protocolVersion "2025-06-18"}})

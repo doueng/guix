@@ -114,6 +114,16 @@ answer, or none, asks you through biogate for that step, as for a submit. It
 can only add questions: what the rules hold back is not put to it. So a local
 server that is down makes `control` ask about every step.
 
+## MCP server
+
+`bin/spejare-mcp` is a stdio JSON-RPC 2.0 MCP server, one message per line.
+Its tools are `look`, `annotate`, `clear`, `click`, `type`, `press` and
+`screenshot`. `screenshot` is off unless you start it with
+`SPEJARE_MCP_ALLOW_SCREENSHOT=1`, and it never shows a private window. Input
+is refused when any window in view is an off-limits app (a password manager or
+a system prompt), and every step in a code editor asks you through biogate
+first. A private window is also hidden from the OCR and vision tiers.
+
 ## Speech
 
 `voice` drops the fillers a step opens with (okay, um, uh, hey spejare) and

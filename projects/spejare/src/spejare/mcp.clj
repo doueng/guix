@@ -324,18 +324,26 @@
           (.flush out)))
       (recur))))
 
+(defn- locate-tiers
+  "TIERS as a locate may use them: with no pixel-reading tier when PRIVATE."
+  [tiers private]
+  (cond-> tiers private (dissoc :vlm :local-vlm :ocr)))
+
 (defn- live-port
   "Real segel and biogate for TASK. The CLI's --allow-test-cap has no
   counterpart here: an agent must not be able to approve itself."
   [env task]
   (let [socket (or (not-empty (get env "SEGEL_SOCKET")) "/tmp/segel.sock")
-        tiers (perceive/config env)]
-    {:observe! #(segel/observe socket (:secrets tiers))
+        tiers0 (perceive/config env)
+        observe! #(segel/observe socket (:secrets tiers0))
+        tiers (assoc tiers0 :observe! observe!)]
+    {:observe! observe!
+     :second-opinion (when (:local-vlm tiers) #(perceive/second-opinion tiers %))
      :locate (fn [prompt obs]
                ;; The vision tier sends a picture of the focused window, or of the whole output.
                (let [region (focused-region obs)
                      private (or (nil? region) (shows-private? obs region))]
-                 (perceive/locate (cond-> tiers private (dissoc :vlm)) prompt obs nil)))
+                 (perceive/locate (locate-tiers tiers private) prompt obs nil)))
      :annotate! #(segel/set-annotations! socket %)
      :clear! #(segel/clear-annotations! socket)
      :arm! #(segel/arm-agent-seat! socket %)
