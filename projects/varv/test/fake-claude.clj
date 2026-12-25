@@ -30,7 +30,6 @@
 (try
   (doseq [line (line-seq (io/reader System/in))]
     (let [{:keys [type message]} (json/parse-string line true)]
-      ;; FAKE_CLAUDE_INPUT names a file that gets every line read, for tests of what Claude Code is sent.
       (some-> (System/getenv "FAKE_CLAUDE_INPUT") (spit (str line "\n") :append true))
       (case type
         "user"
@@ -69,12 +68,9 @@
                                                            :usage {:input_tokens 2 :cache_read_input_tokens 900
                                                                    :cache_creation_input_tokens 98 :output_tokens 7}}})
                       (emit {:type "assistant" :message {:content [{:type "text" :text "done"}]}})
-                      ;; Like Claude Code, the cost covers the whole process so far.
                       (emit {:type "result" :total_cost_usd (* 0.001 (swap! turns inc))
                              :modelUsage {:fake {:contextWindow 200000}}})))))
         "control_request"
-        ;; Like Claude Code, an interrupted stream reports a user event without a
-        ;; tool result, then its usage so far.
         (when (compare-and-set! streaming true false)
           (emit {:type "user" :message {:content [{:type "text" :text "[Request interrupted by user]"}]}})
           (emit {:type "stream_event" :event {:type "message_delta" :usage {:input_tokens 5 :output_tokens 3}}})

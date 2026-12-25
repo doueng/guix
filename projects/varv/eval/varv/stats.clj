@@ -14,8 +14,6 @@
   (seq (filter #(and (= "turn" (:kind %)) (nil? (:parent %))) (runs/load-runs dir))))
 
 (defn conversation-stats
-  "One conversation's health. :cost and :wall-ms come from its turn runs, and stay nil for a conversation
-  without any, so missing data does not read as free."
   [{:keys [dir steps turns]}]
   {:id (str (fs/file-name dir))
    :cost (some->> (turn-roots dir) (keep #(get-in % [:usage :cost])) seq (reduce +))
@@ -46,7 +44,6 @@
           :reviews (vec (review-seconds d))})))
 
 (defn report
-  "Stats for the conversations under ROOTS whose ids fall in [SINCE, UNTIL], and for every workflow run."
   [{:keys [roots since until state-root]}]
   (let [convs (->> (traces/find-traces roots)
                    (filter #(in-range? (str (fs/file-name (:dir %))) since until))

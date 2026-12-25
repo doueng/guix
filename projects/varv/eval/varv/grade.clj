@@ -14,8 +14,6 @@
 (defn- jsonl [f] (if (fs/exists? f) (keep #(try (json/parse-string % true) (catch Exception _ nil)) (str/split-lines (slurp (str f)))) []))
 
 (defn metrics
-  "The cost and tool use of a conversation and those it rolled over into:
-  {:calls :sh :shell-share [n d] :errors :input :output :minutes :final}."
   [dir]
   (when (fs/exists? (fs/file dir "messages.jsonl"))
     (let [dirs (conversation/chain (str dir))
@@ -33,7 +31,6 @@
        :final (some #(when (and (= "assistant" (:role %)) (seq (:content %))) (:content %)) (reverse (mapcat :messages chain)))})))
 
 (defn wf-outcome
-  "\"done\", \"abandoned\" or \"<phase> (active)\" from a wf journal."
   [journal]
   (when (fs/exists? journal)
     (let [forms (map edn/read-string (remove str/blank? (str/split-lines (slurp (str journal)))))]
@@ -58,10 +55,6 @@
     raw))
 
 (defn judge
-  "Blinded pairwise comparison of ORIGINAL and REPLAY for BRIEF. Randomizes
-  Candidate A / Candidate B order (unless :order is passed) so the judge never
-  knows which run is original vs replay. VARV_REPLAY_JUDGE_MODEL (or
-  VARV_JUDGE_MODEL) selects the judge model, default opus."
   ([brief original replay] (judge brief original replay {}))
   ([brief original replay {:keys [order model]}]
    (let [order (or order (if (zero? (rand-int 2)) :original-first :replay-first))
@@ -87,7 +80,6 @@
             ["varv" "bbh"]))))
 
 (defn grade
-  "Grade a finished item's DATA against its recorded original. {:judge false} skips the judge."
   [{:keys [out scratch result trace prompt old-run blocked super]} {judge? :judge :or {judge? true} :as opts}]
   (let [replay (metrics (str out "/conversation"))
         original (metrics trace)
@@ -108,7 +100,6 @@
        " |\n"))
 
 (defn report
-  "Markdown: a row per original and per replay item, then a per-arm summary."
   [states]
   (let [items (sort-by key states)
         originals (distinct (keep (fn [[_ {:keys [data]}]] (when-let [g (:original data)] [(fs/file-name (:trace data)) g (:original-wf data)])) items))

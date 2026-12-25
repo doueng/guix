@@ -26,8 +26,6 @@
 
 (def spec (str (fs/path (fs/parent (fs/parent (fs/parent *file*))) "verify" "quint" "followups.qnt")))
 
-;; Time: day K is noon of D0 + K, in the zone model/followup-due? reads.
-
 (def d0 (java.time.LocalDate/of 2026 12 1))
 (defn- day-ms [k] (.toEpochMilli (.toInstant (.atStartOfDay (.plusDays d0 k) (java.time.ZoneId/systemDefault)))))
 (defn- noon [k] (+ (day-ms k) (* 12 3600 1000)))
@@ -35,8 +33,6 @@
 (defn- day-of [date] (.between java.time.temporal.ChronoUnit/DAYS d0 (java.time.LocalDate/parse date)))
 
 (defn- commit
-  "STATE after PRINCIPAL's command CMD, its events numbered as varv.super.store
-  does, or [:refused error field]."
   [state principal cmd]
   (try (let [seq0 (:pbt/seq state 0)
              {:keys [events result]} (model/decide state principal cmd)
@@ -48,7 +44,6 @@
 (defn- tnum [id] (if id (parse-long (subs id 1)) 0))
 
 (defn world
-  "The controller with the module's threads, no Worker and nothing filed."
   ([m] (world m 10))
   ([{:keys [threads] :as m} cap]
    {:state (reduce (fn [s _] (first (commit s :owner {:id "t" :command :thread! :args {:title "t"}}))) model/empty-state threads)
@@ -67,7 +62,6 @@
   (if wk (count (filter #(= wk (:worker %)) (vals (:followups st)))) 0))
 
 (defn abstract
-  "The real state of world W as the spec's variables."
   [{:keys [items threads]} w]
   (let [st (:state w)
         f (fn [i] (get-in st [:followups (get-in w [:ids i])]))
@@ -86,8 +80,6 @@
      :archived (into {} (for [t threads] [t (some? (get-in st [:threads (tid t) :resolved-at]))]))
      :today (:today w)
      :actor (:actor w)}))
-
-;; The spec's definitions, read off its variables.
 
 (defn- untriaged? [s i]
   (or (= :Proposed (get-in s [:fs i]))
@@ -112,7 +104,6 @@
 (def ^:private open-states #{:Proposed :Deferred})
 
 (defn enabled?
-  "Whether the spec's guard allows action A in spec state S (given real world W for Worker filing cap)."
   ([m s a] (enabled? m s a nil))
   ([{:keys [max-day]} s [name x y] w]
    (let [fs (:fs s)
@@ -135,7 +126,6 @@
        :dayPasses (< (:today s) max-day)))))
 
 (defn twin
-  "Spec state S after action A, as followups.qnt's transitions say (with optional CAP and queued promotion)."
   ([s a] (twin s a 10))
   ([s [name x y] cap]
    (let [set-items (fn [s k ids v] (reduce #(assoc-in %1 [k %2] v) s ids))
@@ -164,13 +154,11 @@
        :dayPasses (-> s (update :today inc) (assoc :actor :Clock))))))
 
 (defn- run-cmd
-  "W after PRINCIPAL commits CMD, with RESULT kept, or [:refused ...]."
   [w principal cmd]
   (let [r (commit (:state w) principal (assoc cmd :id (str "c" (:i w))))]
     (if (= :refused (first r)) r (assoc w :state (first r) :result (second r) :i (inc (:i w))))))
 
 (defn- run-all
-  "W after each of STEPS, [principal cmd] or a function of W returning one, or the first refusal."
   [w steps]
   (reduce (fn [w step]
             (let [[principal cmd] (if (fn? step) (step w) step)
@@ -199,9 +187,6 @@
    running-if-starting!])
 
 (defn step
-  "World W after the spec's action A, or [:refused ...] when the real code
-  refuses it. Unfiled ids and over-cap filings go through real model/decide so
-  refusals are exercised on production code."
   [w [name x y :as a]]
   (let [n (get-in w [:state :counters :followups] 0)
         ids-of (fn [is] (mapv #(get (:ids w) % (str "f99" %)) is))
@@ -209,7 +194,6 @@
              :startWorker (run-all w (start x))
              :fileItem (if-let [wk (worker-of w x)]
                          (if ((:ids w) y)
-                           ;; Already filed: send same title through real model/decide to verify :duplicate refusal
                            (let [r (run-cmd w [:worker wk] {:command :file-followup! :args (assoc (fu y) :thread (tid x))})]
                              (if (vector? r) r [:refused :already-filed]))
                            (let [w2 (run-cmd w [:worker wk] {:command :file-followup! :args (assoc (fu y) :thread (tid x))})]
@@ -227,20 +211,17 @@
                        [:refused :no-worker])
              :finishUnlisted (when-let [wk (worker-of w x)]
                                (let [r (run-cmd w [:worker wk] {:command :finish-worker! :args {:worker wk :state-after :done}})]
-                                 ;; Refused for the missing list, so nothing changed.
                                  (if (and (vector? r) (= :followups (nth r 2))) w (or (when (vector? r) r) [:accepted-unlisted]))))
              :cancel (let [w2 (run-all w [[:owner {:command :cancel! :args {:thread (tid x) :reason "stop"}}]
                                           (fn [w] [:controller {:command :cancel-delivered!
                                                                 :args {:worker (:id (latest-worker (:state w) x))}}])])]
                        (if (vector? w2) w2 (promote-if-room! w2)))
-             ;; The spec does not archive twice; archive! again changes nothing it reads.
              :archive (if (get-in w [:state :threads (tid x) :resolved-at])
                         [:refused :already-archived]
                         (run-cmd w :owner {:command :archive! :args {:thread (tid x)}}))
              :compact (run-cmd w :controller {:command :compact! :args {:newest 0}})
              :dismiss (run-cmd w :owner {:command :triage-followups! :args {:ids (ids-of x) :to :dismissed :reason "no"}})
              :deferAfter (run-cmd w :owner {:command :triage-followups! :args {:ids (ids-of [x]) :to :deferred :after (tid y)}})
-             ;; The spec's clock stops at MaxDay, so no date past it.
              :deferDate (if (< (:today w) (:max-day w))
                           (run-cmd w :owner {:command :triage-followups! :args {:ids (ids-of [x]) :to :deferred :until (date-of (inc (:today w)))}})
                           [:refused :clock-stops])
@@ -252,14 +233,9 @@
                                    :archive :Person :compact :Controller :dismiss :Person :deferAfter :Person :deferDate :Person
                                    :accept :Person :dayPasses :Clock} name)))))
 
-;; The spec's rules on the real state.
-
 (def ^:private sev-rank {:high 0 :medium 1 :low 2})
 
 (defn rules
-  "What the abstract state S of world W breaks of the spec's invariants, and
-  the real sections, needs-you ordering, backlog-followups, and followups-view
-  against the spec's."
   [m w s]
   (let [{:keys [items threads]} m
         st (:state w)
@@ -298,19 +274,13 @@
       (not= expected-backlog-view actual-backlog-view) (conj [:backlog-view-differs expected-backlog-view actual-backlog-view]))))
 
 (defn step-rules
-  "What one step from S0 to S1 breaks: only the person moves a follow-up out
-  of proposed; nothing un-files one or moves its thread; accepted and
-  dismissed stay."
   [{:keys [items]} s0 s1]
   (cond-> []
     (some #(and (= :Proposed (get-in s0 [:fs %])) (not= :Proposed (get-in s1 [:fs %])) (not= :Person (:actor s1))) items) (conj [:triaged-not-by-person])
     (some #(and (not= :Unfiled (get-in s0 [:fs %])) (or (= :Unfiled (get-in s1 [:fs %])) (not= (get-in s0 [:fthread %]) (get-in s1 [:fthread %])))) items) (conj [:unfiled])
     (some #(and (#{:Accepted :Dismissed} (get-in s0 [:fs %])) (not= (get-in s0 [:fs %]) (get-in s1 [:fs %]))) items) (conj [:settled-moved])))
 
-;; Replaying Quint traces
-
 (defn- itf-states
-  "The states of ITF trace TEXT written with --mbt: {:action :picks <var> value}."
   [text]
   (vec (for [st (get (json/parse-string text) "states")]
          (into {:action (get st "mbt::actionTaken")
@@ -319,7 +289,6 @@
                  [(keyword (last (str/split k #"::"))) (quint/itf-value v)])))))
 
 (defn quint-traces
-  "N random --mbt traces of the lifecycle module, MAX-STEPS long, from SEED."
   [n seed max-steps]
   (let [dir (fs/create-temp-dir {:prefix "followups-mbt"})]
     (try (let [{:keys [exit out err]} (p/sh {:dir (str dir)} "quint" "run" "--main" "lifecycle" "--mbt" "--max-samples" (str n)
@@ -344,8 +313,6 @@
       [name])))
 
 (defn replay-trace
-  "Follow STATES, a quint run --mbt trace, on the real model. Nil when every
-  state agrees, else where they first differ."
   [states]
   (let [m module
         want #(select-keys % [:fs :fthread :after :untilDay :due :into :wst :archived :today :actor])]
@@ -360,7 +327,6 @@
                 :else (recur w2 more (inc i))))))))
 
 (deftest quint-traces-agree-with-the-model
-  ;; 40 traces of up to 25 steps from VARV_PROP_SEED (default 7); VARV_PROPS=full runs 400.
   (if-not (fs/which "quint")
     (println "followups-mbt: quint is not on PATH; trace replay skipped")
     (let [n (if (= "full" (System/getenv "VARV_PROPS")) 400 40)
@@ -370,8 +336,6 @@
       (is (= n (count traces)))
       (is (< 100 (reduce + (map count traces))) "the traces take steps")
       (is (empty? divergences) (pr-str (first divergences))))))
-
-;; The named cases, as followups.qnt's run tests say them.
 
 (deftest the-specs-runs-hold-on-the-real-model
   (let [m module
@@ -409,16 +373,11 @@
         (is (= [:refused :forbidden nil] (commit (:state w) [:worker "W1"] {:id "x" :command :triage-followups! :args {:ids ["f1"] :to :dismissed :reason "no"}}))
             "a Worker never triages")))))
 
-;; Generated action sequences
-
 (def ^:private action-names
   [:startWorker :fileItem :finish :finishUnlisted :cancel :archive :compact :dismiss :deferAfter :deferDate :accept :dayPasses])
 
 (defn- gen-action [{:keys [items threads]} name]
   (let [t (gen/elements threads) i (gen/elements items)
-        ;; Sets of items, the empty one included: a triage of nothing is refused.
-        ;; All the items is a boundary, though a Worker files at most 3 so it never
-        ;; all lands; the pair #{1 2} is the set a finish and an accept can share.
         s (gen/frequency [[2 (gen/return (set items))] [2 (gen/return #{1 2})] [3 (gen/fmap set (gen/vector i 0 (count items)))]])]
     (case name
       (:startWorker :finishUnlisted :cancel :archive) (gen/fmap #(vector name %) t)
@@ -472,9 +431,6 @@
               (gen/vector (gen/frequency (mapv (fn [wt a] [wt (gen-action prop-module a)]) weights (vec active))) n))))
 
 (defn check-actions
-  "What ACTIONS break, run from the start with Worker cap CAP: the real code
-  takes an action the spec forbids or refuses one it allows, disagrees with the
-  twin, or breaks a rule. Nil when nothing does. Marks the reach claims."
   ([actions] (check-actions actions 2))
   ([actions cap]
    (let [m prop-module]
@@ -508,7 +464,6 @@
                          :else (recur w2 s2 more (inc k)))))))))))
 
 (deftest property-generated-follow-up-actions-keep-the-spec
-  ;; Soak: VARV_PROPS=full snabb test:props runs 20 times the trials.
   (props/check "follow-up actions" 250
                (prop/for-all [cap (gen/choose 1 3)
                               actions gen-actions]

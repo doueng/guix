@@ -1,18 +1,4 @@
 #!/usr/bin/env snabb
-;; Switch the running varv from ~/guix/desktop/build/varv to this checkout
-;; (T359), and back. Run it from a plain terminal, not from a varv session:
-;; it stops varv-super and varv-host, which end the Router and every Worker
-;; session until they start again (their threads, state and runs stay; the
-;; controller reopens the Workers).
-;;
-;;   bb ~/projects/varv/dev/cutover.bb check     what it would do; changes nothing
-;;   bb ~/projects/varv/dev/cutover.bb run       stop, sync, switch the links, start, verify,
-;;                                               then land the guix side (bookmark varv-cutover-guix)
-;;   bb ~/projects/varv/dev/cutover.bb rollback  stop, links back to ~/guix, start, verify
-;;
-;; The links it switches: ~/.local/bin/varv and wf, ~/.config/varv/init.clj.
-;; State (~/.local/share/bbh, ~/.local/state/bbh) is not touched. What it
-;; changed is kept in ~/.local/state/varv-cutover.edn for rollback.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -23,7 +9,6 @@
 (def guix (or (System/getenv "VARV_GUIX") (str home "/guix")))
 (def record (str home "/.local/state/varv-cutover.edn"))
 
-;; link -> [target in this repo, target in guix], relative as stow makes them.
 (def links
   [[(str home "/.local/bin/varv") "../../projects/varv/bin/varv" "../../guix/desktop/bin/varv"]
    [(str home "/.local/bin/wf") "../../projects/varv/bin/wf" "../../guix/desktop/bin/wf"]
@@ -37,7 +22,6 @@
   (apply dissoc (into {} (System/getenv)) ["WF_RUN" "VARV_SUPER_TOKEN" "VARV_ROLE" "BBH_SUPER_TOKEN" "BBH_ROLE"]))
 
 (defn run
-  "Run ARGV; {:exit :out :err}."
   [opts & argv]
   (apply p/shell (merge {:continue true :out :string :err :string :env clean-env} opts) argv))
 
@@ -77,7 +61,6 @@
             :else (do (Thread/sleep 1000) (recur))))))
 
 (defn smoke!
-  "This checkout's varv and wf start."
   []
   (let [v (run {} (str repo "/bin/varv") "super" "help")
         w (run {} (str repo "/bin/wf") "--help")]
@@ -85,12 +68,10 @@
       (die "this checkout's bin/varv or bin/wf does not start:" (:err v) (:err w)))))
 
 (defn check
-  "Refuse, saying why, when the switch should not run now."
   [direction]
   (when (or (System/getenv "VARV_ROLE") (System/getenv "VARV_SUPER_TOKEN") (System/getenv "BBH_ROLE"))
     (die "run this from a plain terminal, not from a varv session: stopping varv-host would end this process"))
   (doseq [[link w] (where-links)] (say (format "%-45s %s" link (if (keyword? w) (str "-> " (name w)) (str "-> " w " (neither)")))))
-  ;; A rollback runs from any state, such as a cutover cut short.
   (when (and (= direction :varv) (not= #{:guix} (set (map second (where-links)))))
     (die "the links are not all on guix; nothing done"))
   (when (= direction :varv)
@@ -122,7 +103,6 @@
   (herd "stop" "varv-host"))
 
 (defn start-and-verify!
-  "Start both services and check they run code from SIDE's checkout."
   [side]
   (say "starting varv-host and varv-super")
   (herd "start" "varv-host")

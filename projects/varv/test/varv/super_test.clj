@@ -30,8 +30,6 @@
 (def ^:private controllers "Controller dir to the controller." (atom {}))
 
 (defn- stub-launch
-  "A launch that makes plain directories under WORKSPACES and records each
-  open! for DIR, so a Worker runs on a real wf run with no jj or Emacs."
   [dir workspaces]
   {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path workspaces (str (:thread w) "-" (:generation w))))))
    :open! (fn [spec] (swap! opened update dir (fnil conj []) spec) (str "buf-" (:conversation spec)))
@@ -49,8 +47,6 @@
 (defn- call [dir request] (client/call! dir request))
 
 (defn- run-worker
-  "Start a Worker on THREAD under a controller from with-controller and take
-  its brief from the mailbox, as its session would. Returns its token."
   [dir thread]
   (let [c (get @controllers dir)
         w (:id (:ok (call dir {:command :start-worker! :args {:thread thread :workflow :investigation :brief "look" :repo (str (fs/home))}})))
@@ -61,8 +57,6 @@
     (:token (last (get @opened dir)))))
 
 (defn- thread-with-ask
-  "A thread, a Worker on it and one open ask. Returns the Worker's token and
-  the thread's asks-version."
   [dir]
   (call dir {:command :thread! :args {:title "Alt+W closes windows everywhere"}})
   (let [token (run-worker dir "T1")]
@@ -71,11 +65,7 @@
                                                   :stopped true}})
     {:token token :version (:asks-version (:ok (call dir {:command :thread :args {:id "T1"}})))}))
 
-;;; ---- SQLite transaction & schema-evolution boundaries ----
-
 (deftest a-command-that-fails-after-its-events-leaves-no-row
-  ;; Real SQLite TEMP TRIGGER aborts the 2nd event insert inside store/commit!
-  ;; (:start-worker! writes :worker-started then :token-issued), proving rollback.
   (let [db (store/open nil)]
     (try
       (let [st (:state (store/commit! db (store/replay db) :owner
@@ -102,12 +92,7 @@
     (is (= :unknown-event (:error (ex-data (try (model/fold state {:seq 3 :at "t" :kind :no-such-kind :data {}})
                                                 (catch Exception e e))))))))
 
-;;; ---- Real concurrency, socket, lock, HTTP, and filesystem boundaries ----
-
 (deftest a-cancel-while-the-launch-makes-the-workspace-stops-the-launch-and-owes-its-cleanup
-  ;; T231/T261: cancelled before :worker-prepared!, the Worker ended at once
-  ;; with nothing owed; the launch's record was then refused, so its
-  ;; workspace and wf run leaked.
   (let [dir (str (fs/create-temp-dir {:prefix "varv-super"}))
         conversations (str (fs/create-temp-dir {:prefix "varv-super-conv"}))
         ws (str (fs/create-temp-dir {:prefix "varv-super-ws"}))
@@ -201,8 +186,6 @@
     (is (clojure.string/includes? (ex-message e) "varv host is not running"))))
 
 (deftest a-controller-on-a-stub-launch-leaves-the-machines-sessions-alone
-  ;; T265: tern_e2e's controller swept the live session host on its health
-  ;; pass (refused only by a Worker's guard) and listed the machine's sessions.
   (let [dir (str (fs/create-temp-dir {:prefix "varv-super-stub-io"}))
         c (super/start! {:dir dir :conversations (str (fs/create-temp-dir {:prefix "varv-super-stub-conv"})) :scan-ms 10
                          :launch (stub-launch dir (str (fs/create-temp-dir {:prefix "varv-super-stub-ws"})))})]
@@ -213,7 +196,6 @@
       (finally (super/stop! c) (swap! opened dissoc dir)))))
 
 (deftest the-split-view-lists-a-line-per-thread-and-the-selected-threads-progress
-  ;; Wire format contract (#+thread: / #+progress: tab-delimited lines parsed by Tern/Emacs).
   (let [sections {:sections [{:section :stopped :threads [{:id "T1" :title "Alt+W\tcloses\nwindows" :status :on-you
                                                            :updated-at (str (java.time.Instant/now)) :milestone-seq 7 :read-seq 5 :worker "W1"
                                                            :asks [{:id "a1"}]}]}
@@ -234,11 +216,7 @@
     (is (= ["a1 Keep?" "r1 a1 note: why" "W1 done, landed abcdef01"] (map #(nth (clojure.string/split % #"\t") 3) lines)))
     (is (every? #(re-matches #"#\+progress: T1\t\d\d-\d\d \d\d:\d\d\t.*" %) lines))))
 
-;;; ---- Real detached process, /proc identity, SIGKILL, and loopback nREPL boundaries ----
-
 (deftest a-sleeping-controller-hears-of-a-job-exit-from-the-job
-  ;; scan-ms and health-ms longer than the test: only the job's poke can make it look.
-  ;; Runs varv.tools/job in a real subprocess with XDG_DATA_HOME + VARV_PORT_FILE (no mocks).
   (let [root (fs/create-temp-dir {:prefix "varv-super-poke"})
         xdg (str (fs/path root "xdg"))
         dir (str (fs/path xdg "varv" "super"))
@@ -263,11 +241,6 @@
       (finally (super/stop! c) (swap! controllers dissoc dir) (swap! opened dissoc dir) (fs/delete-tree root)))))
 
 (defn- mailed-exits
-  "Run STEPS, a vector of :sh, :sh-timeout and :job, with varv.tools in a real
-  Worker's REPL process while its controller looks at the jobs every 10 ms. Step
-  I's command exits with status 10 + I. An :sh-timeout's sh gives up on the
-  command, which then ends. Returns {:child exit, :mailed the sorted statuses
-  mailed to the Worker} once a last job's exit is mailed."
   [steps]
   (let [root (fs/create-temp-dir {:prefix "varv-super-mail"})
         xdg (str (fs/path root "xdg"))
@@ -439,8 +412,6 @@
             (finally (when (varv.super.process/matches? identity) (varv.super.process/stop-job! identity)))))))))
 
 (defn- running-job!
-  "A detached job in conversation ROOT that sleeps, as `job` starts one, with
-  its identity recorded. Returns its identity."
   [root id]
   (let [base (str (fs/path root "jobs" id))]
     (fs/create-dirs (fs/parent base))
@@ -495,8 +466,6 @@
         (fs/delete-tree root)))))
 
 (defn- fake-nrepl!
-  "A loopback socket that answers each request with one bencode map, as
-  `describe` does, with its port in ROOT/repl.port. Returns the server."
   [root]
   (let [server (java.net.ServerSocket. 0 50 (java.net.InetAddress/getLoopbackAddress))]
     (spit (str (fs/path root "repl.port")) (str (.getLocalPort server)))
@@ -537,7 +506,6 @@
           (finally (varv.inbox/stop! poller) (.close server)))))))
 
 (defn- job-files!
-  "A job ID under ROOT that never wrote an exit, its pid long gone, with the boot id BOOT when given."
   [root id boot]
   (let [base (str (fs/path root "jobs" id))]
     (fs/create-dirs (fs/path root "jobs"))
@@ -591,8 +559,6 @@
       (is (= :unauthorized (:error (call dir {:token (second (first @opened)) :command :threads}))) "and the old token is revoked")
       (finally (some-> @session varv.inbox/stop!) (super/stop! c)))))
 
-;;; ---- Real jj workspace, landing, advance, retire, and process-reaping boundaries ----
-
 (deftest a-worker-on-a-missing-repository-starts-a-new-project
   (let [dir (str (fs/create-temp-dir {:prefix "varv-super-new"}))
         repo (str (fs/path dir "projects" "game"))
@@ -623,7 +589,6 @@
           "writes in the workspace cache must not mutate the source checkout's cache"))))
 
 (defn- jj-repo
-  "A temporary jj repository with one committed file."
   []
   (let [dir (str (fs/create-temp-dir {:prefix "varv-super-repo"}))]
     (spit (str (fs/path dir "README")) "hello\n")
@@ -633,10 +598,6 @@
     dir))
 
 (defn- with-workers
-  "A controller whose Emacs buffer and wf start are recorded instead of run, on a
-  temporary jj repo, with a policy of two Workers. Calls F with the controller,
-  its dir, the repo and the atom of launches. POLICY, or what it returns for
-  the repo, adds to the policy."
   ([f] (with-workers {} f))
   ([policy f]
    (let [dir (str (fs/create-temp-dir {:prefix "varv-super-w"}))
@@ -696,7 +657,6 @@
                           :policy {:workers 4 :projects {"segel" {:repo legacy :check "./check.sh --fast"}}}
                           :launch launch})]
     (try
-      ;; Pre-migration Worker runs in legacy ~/projects/segel and files a follow-up.
       (call dir {:command :thread! :args {:title "pre-migration"}})
       (call dir {:command :start-worker! :args {:thread "T1" :workflow :change :brief "b" :project "segel"}})
       (is (wait-for #(seq @opened)))
@@ -706,8 +666,6 @@
         (let [fin (call dir {:token token :command :finish-worker! :args {:state-after :done :followups []}})]
           (is (= "W1" (:ok fin)) (pr-str fin))))
       (finally (super/stop! c1)))
-    ;; After monorepo migration, policy points "segel" at monorepo + subdir "projects/segel",
-    ;; while the old legacy checkout still exists on disk.
     (let [c2 (super/start! {:dir dir :conversations conversations :scan-ms 10
                             :policy {:workers 4
                                      :projects {"segel" {:repo monorepo :subdir "projects/segel"
@@ -721,13 +679,11 @@
                (:error (call dir {:command :start-worker!
                                   :args {:thread "T2" :workflow :change :brief "b" :repo legacy :check "true"}})))
             "explicitly targeting a retired standalone checkout is refused")
-        ;; Accepting a follow-up from the pre-migration thread automatically migrates to the monorepo.
         (let [resp (call dir {:command :accept-followups! :args {:ids ["f1"]}})
               _ (is (:ok resp) (pr-str resp))
               w2 (get-in @(:state c2) [:workers (:id (:ok resp))])]
           (is (= [monorepo "desktop/bin/bazel-runner test --config=fast //projects/segel/..."]
                  ((juxt :repo :check) w2))))
-        ;; Continuing the pre-migration thread also migrates to the monorepo.
         (let [resp (call dir {:command :start-worker! :args {:thread "T1" :workflow :quick :brief "continue"}})
               _ (is (:ok resp) (pr-str resp))
               w3 (get-in @(:state c2) [:workers (:id (:ok resp))])]
@@ -851,7 +807,6 @@
       (finally (super/stop! c)))))
 
 (defn- jj-in [dir & args]
-  ;; A nil DIR would run jj in the checkout the tests run from.
   (when-not (and dir (fs/starts-with? dir (System/getProperty "java.io.tmpdir")))
     (throw (ex-info (str "jj-in outside the temporary directory: " dir) {})))
   (let [{:keys [exit out err]} (apply babashka.process/shell {:dir dir :out :string :err :string :continue true} "jj" args)]
@@ -859,7 +814,6 @@
     (clojure.string/trim out)))
 
 (defn- line-of
-  "The descriptions from REV down to the root, skipping empty undescribed commits."
   [repo rev]
   (clojure.string/split-lines
    (jj-in repo "log" "--no-graph" "--ignore-working-copy" "-r" (str "::" rev " ~ root() ~ (empty() & description(exact:\"\"))")
@@ -919,8 +873,6 @@
             (is (= #{"default"} (workspaces repo)))))))))
 
 (deftest a-landing-moves-main-forward-and-lands-on-main-after-the-checkout-moves-there
-  ;; T395: a landing on the working copy's line left main behind; the person
-  ;; then moved their checkout to main, and the landed change was off main.
   (with-workers
     (fn [c dir repo _]
       (jj-in repo "bookmark" "set" "main" "-r" "@-")
@@ -1114,8 +1066,6 @@
         (is (not (fs/exists? (:workspace w2)))))
       (finally (super/stop! c)))))
 
-;;; ---- Socket boundaries: vents, follow-ups, wf-run gate, and transcript fast-path ----
-
 (deftest a-worker-vents-a-harness-problem-into-a-log-the-router-reads
   (with-controller
     (fn [c dir _]
@@ -1133,8 +1083,6 @@
         (is (fs/exists? (super/vents-file c)))))))
 
 (deftest follow-ups-over-the-socket-from-a-workers-finish-to-the-worker-that-takes-them
-  ;; T495: a Worker's finish names its follow-ups or is refused; they wait in
-  ;; Needs you; accepting one starts a Worker on a new thread linked to it.
   (with-controller
     (fn [c dir _]
       (call dir {:command :thread! :args {:title "Bombadil in CI"}})
@@ -1243,9 +1191,6 @@
       (finally (super/stop! c)))))
 
 (deftest a-workers-done-waits-for-its-wf-run
-  ;; f58: a Worker's super-done! landed while its wf run was still active, so
-  ;; checks and review were advisory. It is refused until the run is done or
-  ;; abandoned; the person may override with a reason.
   (with-controller
     (fn [c dir _]
       (call dir {:command :thread! :args {:title "a"}})
@@ -1267,7 +1212,6 @@
               "the person overrides with a reason"))))))
 
 (deftest a-landing-that-waits-for-a-merge-check-does-not-hold-its-caller
-  ;; v114: super-done! waited for the check past the REPL's deadline, which killed the Worker's REPL.
   (let [gate (str (fs/create-temp-dir {:prefix "varv-super-gate"}))
         go (str (fs/path gate "go"))
         long-wait (fn [pred] (some true? (repeatedly 20 #(wait-for pred))))]
@@ -1332,7 +1276,6 @@
                                          :launch {:wf-start! (fn [_ w] (str "run-" (:id w))) :open! (fn [_] "buf") :release! (constantly nil)}}))
         worker (fn [c] (get-in @(:state c) [:workers "W1"]))
         stopping (str (fs/path (fs/create-temp-dir {:prefix "varv-super-gate"}) "stopping"))
-        ;; Fails once the first controller stops, as a check killed with it would.
         c (start (str "while [ ! -e " stopping " ]; do sleep 0.02; done; false"))]
     (call dir {:command :thread! :args {:title "one"}})
     (let [w1 (:ok (start-worker dir "T1" :repo repo))]
@@ -1349,7 +1292,6 @@
              (finally (super/stop! c2)))))))
 
 (deftest property-a-view-that-is-gone-stops-no-notice
-  ;; v23: a listener file deleted between the listing and the read threw out of super-milestone!.
   (props/check "notify views" 200
     (prop/for-all [views (gen/vector (gen/tuple (gen/frequency [[4 (gen/return :live)] [1 (gen/return :refuses)] [1 (gen/return :garbage)]])
                                                 (gen/vector (gen/choose 0 7) 0 3))
@@ -1366,7 +1308,6 @@
                                        (swap! told conj i)
                                        (doseq [j forgets] (fs/delete-if-exists (file j)))
                                        (when (= :refuses kind) (throw (java.net.ConnectException. "refused"))))))
-          ;; A view is told exactly when nobody told before it had it forgotten.
           (let [[want gone] (reduce (fn [[want gone] [i [kind forgets]]]
                                       (if (or (gone i) (= :garbage kind))
                                         [want gone]
@@ -1381,9 +1322,6 @@
     :reach #{:gone-between-listing-and-read :refused-then-told-the-next}))
 
 (deftest split-sections-and-thread-events-fast-path
-  ;; Split views fetch :sections {:final :none} without reading transcripts off
-  ;; disk, keep :final-from so a detail placeholder shows while fetching the
-  ;; selected thread, and fetch :thread {:id T :events true} in one call.
   (with-controller
     (fn [_ dir conversations]
       (call dir {:command :thread! :args {:title "Fast inbox"}})

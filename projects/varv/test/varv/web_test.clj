@@ -96,8 +96,6 @@
     (is (empty? (inbox/pending ((:dir s) "saved"))))))
 
 (defn- router!
-  "A Router conversation under site S that rolled over once (T267): N1 messages
-  in its first session, N2 in the one it continued in. Returns the newer dir."
   [{:keys [dir]} n1 n2]
   (let [first-dir (dir "router")
         msg (fn [i] (if (even? i)
@@ -198,7 +196,6 @@
          (md/render "Try https://a.example/b?x=1, then check!"))))
 
 (defn- docs-site
-  "A site whose only doc root is <base>/docs, with a tagged page outside it."
   []
   (let [base (fs/create-temp-dir {:prefix "varv-web-docs"})
         page (fn [rel head]
@@ -292,7 +289,6 @@
         ok (page "docs/ok.html" (str "<title>Ok</title>" tag))
         huge (str (fs/path base "docs" "huge.html"))
         locked (page "docs/locked.html" (str "<title>Locked</title>" tag))]
-    ;; A sparse 200 MB page, more than the capped heap below can hold whole.
     (spit huge (str "<!doctype html><html><head><title>Huge</title>" tag "</head><body>"))
     (with-open [f (java.io.RandomAccessFile. huge "rw")] (.setLength f (* 200 1024 1024)))
     (fs/set-posix-file-permissions locked "---------")
@@ -325,8 +321,6 @@
   (is (= "T7" (:thread (docs/read-doc "/tmp/new.html" tag)))))
 
 (defn- start-super
-  "A controller in a temporary directory whose launch makes plain directories
-  and keeps the open! spec instead of opening Emacs. OPTS go to start!."
   [& {:as opts}]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-web-super"}))
         conversations (str (fs/create-temp-dir {:prefix "varv-web-super-conv"}))
@@ -339,8 +333,6 @@
            ::opened opened)))
 
 (defn- run-worker
-  "Start a Worker on T1 of controller C and take its brief, as its session
-  would. Returns its token."
   [c]
   (varv.super.client/call! (:dir c) {:command :start-worker! :args {:thread "T1" :workflow :investigation :brief "look" :repo (str (fs/home))}})
   (let [mailbox (fs/path (:conversations c) "super-W1" "mailbox")]
@@ -350,9 +342,6 @@
     (:token @(::opened c))))
 
 (defn- with-super
-  "A site whose inbox is a controller in a temporary directory, with one thread,
-  a Worker and an open ask. Calls F with the site, the controller and the
-  Worker's conversation root."
   [f]
   (let [c (start-super)
         dir (:dir c)
@@ -451,7 +440,6 @@
             "without shown the page gets everything")))))
 
 (deftest the-list-carries-what-its-rows-show-and-the-thread-the-rest
-  ;; T417: the list is fetched on every change and reconnect and kept on the phone.
   (with-super
     (fn [s c _]
       (varv.super.client/call! (:dir c) {:command :thread! :args {:title "quiet one"}})
@@ -507,8 +495,6 @@
       (is (= 503 (first (get-json s "/api/super/threads/T1"))) "opening a thread with the controller down"))))
 
 (deftest the-page-can-ask-for-a-reboot-and-see-which-boot-it-is-in
-  ;; T444: a reboot is a request file for ~/guix's root helper; the page
-  ;; tells the laptop is back by a new boot id.
   (let [{:keys [app] :as s} (site)
         m (str (fs/create-temp-dir {:prefix "varv-machine"}))
         f #(str (fs/path m %))
@@ -549,17 +535,11 @@
         (is (= 200 status))
         (is (= ["f3"] (map :id (filter #(= "followup" (:kind %)) (:needs-you body)))))
         (is (= #{"f1" "f2"} (set (map :id (:backlog body))))))
-      ;; 1-click dismiss without :reason works.
       (is (= 202 (first (post-super s "/api/super/followups/f3/dismiss" {:id "d-1"} from-page))))
-      ;; Batch dismiss clears multiple low items at once.
       (is (= 202 (first (post-super s "/api/super/followups/batch/dismiss" {:id "d-batch" :ids ["f1" "f2"]} from-page))))
       (let [[_ body] (get-json s "/api/super/threads")]
         (is (empty? (:backlog body)))
         (is (empty? (filter #(= "followup" (:kind %)) (:needs-you body))))))))
-
-;; The person triages vents from the page. The promise: the page lists
-;; what the log holds, each close, reopen and promotion does what it says once,
-;; a refused one changes nothing, and a promoted vent binds whoever fixes it.
 
 (def ^:private gen-vent
   "A line of vents.jsonl, without an id, as old entries are."
@@ -587,7 +567,6 @@
                (gen/fmap (fn [i] [[:foreign i]]) n)
                (gen/fmap (fn [k] [[:limit k]]) (gen/choose 0 4))]]
     (gen/let [start (gen/vector gen-vent 0 5)
-              ;; Once T1 has had a Worker it always has, so accepts before that need a place of their own.
               early (gen/elements [[] [] [[:promote 1] [:triage 1 "accept"]]])
               weights (gen/vector (gen/choose 1 8) (count steps))
               size (gen/frequency [[3 (gen/choose 1 6)] [2 (gen/choose 7 20)]])
@@ -595,10 +574,6 @@
       (into (into (mapv (fn [v] [:report v]) start) early) cat runs))))
 
 (defn- triage-step
-  "The model: STATE is {:vents [...] :clock n :next-followup n :worked? bool},
-  the last for T1 having had a Worker, a vent
-  {:line :status :note :by :of :closed :followup}. Returns [state' answer],
-  the HTTP status the step must get."
   [{:keys [vents clock next-followup] :as state} [op a b]]
   (let [i (when (number? a) (dec a))
         v (when i (get vents i))
@@ -633,7 +608,6 @@
                 [state nil]))))
 
 (defn- listed
-  "The vents the page must be given for MODEL's, by id, in order."
   [vents status]
   (let [vs (map-indexed (fn [i v] (assoc v :id (str "v" (inc i)) :i i)) vents)
         open (sort-by (comp - :i) (filter #(= "open" (:status %)) vs))
@@ -642,7 +616,6 @@
       (merge line {:id id} (into {} (filter val) (select-keys v [:status :note :by :of :followup]))))))
 
 (defn- triage-reached
-  "The risky states STEP visited, going from MODEL to MODEL' with answer WANT."
   [model [op a b] model' want]
   (let [before (when (number? a) (get-in model [:vents (dec a)]))
         open? (= "open" (:status before))
@@ -667,7 +640,6 @@
            label))))
 
 (defn- triage-problems
-  "What broke when STEPS ran over HTTP against a fresh controller."
   [steps]
   (let [[harness elsewhere] (repeatedly 2 #(str (fs/create-temp-dir {:prefix "varv-web-repo"})))
         c (start-super :policy {:workers 1 :projects {"varv" {:repo harness :check "true"}}})
@@ -787,7 +759,6 @@
         (is (= 0 (count (get-in by-sec ["archived" :threads]))) "archived=0 sends no archived rows")
         (is (= 3 (get-in by-sec ["archived" :total])))
         (is (true? (get-in by-sec ["archived" :more])))
-        ;; Committing a new thread bumps rev and invalidates the ETag immediately.
         (varv.super.client/call! dir {:command :thread! :args {:title "Fresh thread"}})
         (let [r2 ((:app s) {:uri "/api/super/threads" :request-method :get
                             :headers (assoc owner-headers "if-none-match" etag)
@@ -832,14 +803,12 @@
             (is (number? (:rev inbox)))
             (is (= "thread" (:event e2)) "open thread detail is pushed immediately on connect")
             (is (= "T1" (:id t1)))
-            ;; Reconnecting with matching rev gets bodyless `synced` instead of resending inbox.
             (let [{sock2 :sock r2 :reader} (open-sse (str "push=1&limit=10&archived=0&rev=" (:rev inbox)))]
               (try
                 (let [s1 (next-event r2)]
                   (is (= "synced" (:event s1)))
                   (is (= (:rev inbox) (:rev (json/parse-string (:data s1) true)))))
                 (finally (.close ^java.net.Socket sock2))))
-            ;; A new thread emits a compact `patch` containing only the new row.
             (varv.super.client/call! (:dir c) {:command :thread! :args {:title "Second thread"}})
             (let [p1 (next-event reader)
                   patch (json/parse-string (:data p1) true)]

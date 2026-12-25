@@ -29,8 +29,6 @@
           symbol))))
 
 (defn- extract-requires
-  "Return the set of namespace symbols required by the (ns ...) form or loaded
-  dynamically via (requiring-resolve 'ns/sym) in TEXT."
   [text]
   (let [static-reqs
         (try
@@ -44,7 +42,6 @@
                           (and (sequential? spec) (symbol? (first spec)))
                           (let [[head & more] spec]
                             (if (and (seq more) (not (keyword? (first more))))
-                              ;; Prefix list: [foo [bar :as b] baz]
                               (let [p (if prefix (str prefix "." head) (str head))]
                                 (into #{} (mapcat #(walk-spec p %)) more))
                               #{(if prefix (symbol (str prefix "." head)) head)}))
@@ -68,7 +65,6 @@
   (str/join "|" (map which-real ["snabb" "jj" "git" "sqlite3"])))
 
 (defn- file-sha256
-  "SHA-256 hex digest of a file's raw bytes."
   [f]
   (let [md (java.security.MessageDigest/getInstance "SHA-256")]
     (.update md (fs/read-all-bytes f))
@@ -152,7 +148,6 @@
                       (contains? hermetic-test-nss ns-str))
         root-globs (concat (get extra-globs ns-str)
                            (when hermetic? ["bin/**" "config/**"])
-                           ;; Conservative: any *-mbt-test reads verify/quint/*.qnt
                            (when (str/ends-with? ns-str "-mbt-test")
                              ["verify/quint/**"]))
         guix (when hermetic? (guix-dir root))

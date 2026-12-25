@@ -9,7 +9,6 @@
 (def ^:private url "https://chatgpt.com/backend-api/codex/responses")
 
 (defn- login
-  "The subscription's access token and account id, from Pi's auth.json."
   []
   (let [{:keys [access accountId expires]} (auth/pi-entry "openai-codex")]
     (when-not (and access (> (or expires 0) (System/currentTimeMillis)))
@@ -19,8 +18,6 @@
 (def ^:private text-part {"user" "input_text" "assistant" "output_text"})
 
 (defn- item
-  "One transcript message as Responses API input items: a text message, one
-  function_call per tool call, or a function_call_output for a tool result."
   [{:keys [role content tool_calls tool_call_id]}]
   (if-let [part (text-part role)]
     (cond-> (if (seq content)
@@ -73,8 +70,6 @@
     acc))
 
 (defn- finish
-  "The sample contract's reply from the folded events: {:message :usage}, plus
-  :truncated when the output limit ended the reply."
   [{:keys [content calls usage incomplete]}]
   (cond-> {:message (cond-> {:role "assistant" :content content}
                       (seq calls) (assoc :tool_calls (vec calls)))

@@ -11,7 +11,6 @@
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
 (def desktop (str (fs/parent (fs/parent root))))
-;; SCI codemode lives in its own checkout (T355).
 (def pi-sci (or (sysenv/getenv "PI_SCI_DIR") (str (fs/home) "/projects/pi-sci")))
 (def default-model "deepseek/deepseek-v4.1-flash")
 (def model (or (sysenv/getenv "VARV_EVAL_MODEL") default-model))
@@ -36,7 +35,6 @@
 (def claude-model (or (sysenv/getenv "VARV_EVAL_CLAUDE_MODEL") "claude-opus-5-6"))
 
 (defn thinking
-  "What a profile's reasoning is set to: Pi runs --thinking off, which reaches OpenRouter as effort none."
   [{:keys [engine effort claude]}]
   (cond (= :pi engine) "none" claude "production effort through Claude Code" :else effort))
 
@@ -45,7 +43,6 @@
 (defn varv? [profile] (= :varv (get-in profiles [profile :engine])))
 
 (defn pi-args
-  "Pi RPC command line for a profile. A script selects the fixture provider."
   [{:keys [tools extensions append-system-prompt]} model-id script]
   (-> ["pi" "--mode" "rpc" "--offline" "--no-session"
        "--no-extensions" "--no-mcp" "--no-skills" "--no-context-files"
@@ -180,7 +177,6 @@
   (deref (:proc c) 5000 nil))
 
 (defn price
-  "MODEL-ID's dollars per million tokens from Pi's OpenRouter catalog, as {:input :output :cacheRead :cacheWrite}."
   [model-id]
   (let [{:keys [out]} (p/shell {:in "{\"id\":\"1\",\"type\":\"get_state\"}\n" :out :string :err :string
                                 :continue true :timeout 60000 :extra-env {"PI_TELEMETRY" "0"}}
@@ -190,7 +186,6 @@
           (str/split-lines out))))
 
 (defn list-cost
-  "Dollars for TOKENS {:uncached :cache-read :cache-write :output} at PRICE, per million tokens."
   [price {:keys [uncached cache-read cache-write output]}]
   (when price
     (/ (+ (* uncached (:input price 0)) (* cache-read (:cacheRead price 0))
@@ -198,7 +193,6 @@
        1e6)))
 
 (defn pi-tokens
-  "Token totals from Pi's assistant message_end usages, whose input excludes cache reads and writes."
   [events]
   (let [us (keep #(when (and (= "message_end" (:type %)) (= "assistant" (get-in % [:message :role])))
                     (get-in % [:message :usage])) events)
@@ -206,7 +200,6 @@
     {:uncached (sum :input) :cache-read (sum :cacheRead) :cache-write (sum :cacheWrite) :output (sum :output)}))
 
 (defn varv-tokens
-  "Token totals from varv's llm runs, whose input counts the whole prompt including cached and written tokens."
   [runs]
   (let [us (keep #(when (= "llm" (:kind %)) (:usage %)) runs)
         sum #(reduce + 0 (keep % us))]

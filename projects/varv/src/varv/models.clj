@@ -22,10 +22,6 @@
   (or (sysenv/getenv "VARV_MODEL") opus))
 
 (defn- script
-  "Replies read in order from an EDN file of steps: a string answers, {:code ...}
-  calls the clojure tool, and {:text ...} answers too. A map step's :usage is
-  the request's usage record, and {:text ... :chunks n :chunk-ms ms} streams
-  the text in n pieces ms apart, as a model does. For tests and demos."
   [path]
   (let [steps (atom (edn/read-string (slurp path)))]
     (fn [_ {:keys [on-text]}]

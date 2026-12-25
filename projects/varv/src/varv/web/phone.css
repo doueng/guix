@@ -1,10 +1,4 @@
-/* The phone's look (T630): the Financial Times' paper, salmon #fff1e5, with
-   Georgia headlines and claret and teal accents. index.html loads this file
-   on a touch screen, (hover: none) and (pointer: coarse), and style.css, the
-   desktop's dark look (T608), everywhere else. Code stays in JetBrains Mono.
-
-   JetBrains Mono 2.304 (SIL OFL 1.1, jetbrains-mono-OFL.txt): the installed
-   copy when there is one, else the site's. */
+/* JetBrains Mono 2.304 (SIL OFL 1.1, jetbrains-mono-OFL.txt) */
 @font-face {
   font-family: "JetBrains Mono"; font-weight: 400; font-display: swap;
   src: local("JetBrains Mono Regular"), local("JetBrainsMono-Regular"), url(/jetbrains-mono-regular.woff2) format("woff2");
@@ -13,7 +7,6 @@
   font-family: "JetBrains Mono"; font-weight: 700; font-display: swap;
   src: local("JetBrains Mono Bold"), local("JetBrainsMono-Bold"), url(/jetbrains-mono-bold.woff2) format("woff2");
 }
-/* Italic faces too, so emphasis and code comments are drawn, not slanted. */
 @font-face {
   font-family: "JetBrains Mono"; font-weight: 400; font-style: italic; font-display: swap;
   src: local("JetBrains Mono Italic"), local("JetBrainsMono-Italic"), url(/jetbrains-mono-italic.woff2) format("woff2");
@@ -37,8 +30,6 @@
   --serif: Georgia, "Times New Roman", serif;
   --sans: "Helvetica Neue", Arial, system-ui, sans-serif;
   --label: 600 12px/1 var(--sans);
-  /* What a view must keep clear at its foot: the home indicator, unless the
-     dock is there to do it. */
   --foot: env(safe-area-inset-bottom);
 }
 * { box-sizing: border-box; scrollbar-color: var(--rule) transparent; scrollbar-width: thin; }
@@ -52,8 +43,6 @@ body {
 }
 #app { height: 100%; }
 
-/* A view over the dock: the ways around sit where a thumb rests, not in the
-   header (after a design by Juice 1). */
 .docked { --foot: 0px; display: flex; flex-direction: column; height: 100dvh; }
 .docked > :first-child { flex: 1; width: 100%; height: auto; min-height: 0; }
 .docked .list, .docked .detail { height: 100%; }
@@ -75,7 +64,6 @@ body {
 .dock-tab[aria-current], .dock-tab.here { color: var(--teal); box-shadow: inset 0 3px 0 var(--teal); }
 .dock-tab[aria-expanded="true"] { color: var(--black); background: var(--wheat); }
 .dock-tab:active { background: var(--wheat); }
-/* The dock is the sheet's floor, so More stays under the thumb to close it. */
 .sheet-scrim {
   position: absolute; bottom: 100%; left: 0; right: 0; z-index: 4; height: 100dvh;
   display: flex; align-items: flex-end; background: rgba(51, 48, 46, 0.45);
@@ -91,7 +79,6 @@ body {
 .sheet-row:last-child { border-bottom: 0; }
 .sheet-row:active { background: var(--wheat); }
 .sheet-row b { color: var(--black); font: 400 19px/1.2 var(--serif); }
-/* On its side a phone has little height to give. */
 @media (max-height: 480px) {
   .dock-tab { flex-direction: row; gap: 6px; min-height: 44px; }
   nav.sheet { display: flex; }
@@ -311,12 +298,10 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
   resize: none;
   -webkit-appearance: none;
 }
-/* One line until there is more to say, then as tall as the words. */
 @supports (field-sizing: content) {
   .composer textarea { field-sizing: content; height: auto; min-height: 46px; max-height: 9em; }
 }
 .composer textarea::placeholder { color: var(--muted); }
-/* Photo left of the words and Send right of them, all in one row. */
 .composer-actions { display: contents; }
 .composer .attach { order: -1; }
 .composer button, .attach {
@@ -335,9 +320,6 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 .attach input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .attach:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
 
-
-/* On its side a notched phone's sensor housing sits left or right; the
-   paper runs under it but nothing on it does. */
 .app { display: grid; grid-template-columns: 1fr; height: 100dvh; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
 .list, .detail { height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
 .list { display: flex; flex-direction: column; }
@@ -364,8 +346,6 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 .live { color: var(--teal); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
 .live::before { content: '\25CF  '; }
 .live.off { color: var(--claret); }
-/* The filters stay under the header while the list scrolls. Sticky needs the
-   header's height, so it is fixed here, and a row scrolled to stops below both. */
 .docked .list { --head: calc(env(safe-area-inset-top) + 48px); scroll-padding-top: calc(var(--head) + 45px); }
 .docked .lh { flex: none; height: var(--head); }
 .docked .list > .chips {
@@ -378,8 +358,6 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
   color: var(--muted); background: none; border: 0; border-radius: 0; font: 600 14px/1 var(--sans);
 }
 .docked .list > .chips .chip.on { color: var(--black); background: #fff; box-shadow: inset 0 -3px 0 var(--claret); }
-/* The message to the Router waits behind a round button over the list's
-   foot, which leaves the list the field's row. */
 .docked .list > .say { display: none; }
 .tell {
   position: sticky; bottom: 12px; z-index: 2;
@@ -390,7 +368,6 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 }
 .tell:active { background: var(--teal-dark); }
 .tell svg { width: 24px; height: 24px; }
-/* On its side the filters scroll away with the list, which needs the room. */
 @media (max-height: 480px) {
   .docked .list > .chips { position: static; }
 }
@@ -415,7 +392,6 @@ a.ref { color: var(--teal); border-bottom-color: var(--teal); }
 }
 .more-rows:active { background: var(--wheat); }
 .row.sel { background: var(--wheat); }
-/* A thread reads as a headline: two lines of title over a line of facts. */
 .app .row { grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 5px 7px; padding: 12px 14px; }
 .app .row .t {
   grid-column: 1 / -1; grid-row: 1;
@@ -452,8 +428,6 @@ input.txt, .noted textarea {
 button:disabled { opacity: 0.5; }
 
 .dh .live { margin-left: auto; }
-/* Only the bar with the way back stays put: a title can run to many lines,
-   and pinned it would leave little screen for the asks under it. */
 .dh { display: contents; }
 .dh .top {
   position: sticky; top: 0; z-index: 2;
@@ -482,7 +456,6 @@ button:disabled { opacity: 0.5; }
 .opt {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
   width: 100%; min-height: 52px; padding: 10px 12px;
-  /* A border at 3:1 on paper and white, as WCAG asks of a control's edge. */
   color: var(--black); background: var(--paper); border: 1px solid #8f8680;
   font: 16px/1.3 var(--sans); text-align: left;
 }
@@ -494,7 +467,6 @@ button:disabled { opacity: 0.5; }
 .opt.picked .tag { color: #fff; }
 .own { display: flex; gap: 8px; margin-top: 10px; }
 .own.noted { margin-top: 18px; }
-/* The answer to an ask is the page's one filled button; a note is an aside. */
 .noted .send { color: var(--teal); background: transparent; border: 1px solid var(--teal); }
 .noted .send:active { background: var(--wheat); }
 .detail h2 { margin: 20px 0 6px; color: var(--muted); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; }
@@ -511,7 +483,6 @@ button:disabled { opacity: 0.5; }
 .fu { padding: 12px 14px; border-bottom: 1px solid var(--rule); }
 .fu.picked { background: var(--wheat); }
 .detail .fu { margin: 0 0 16px; padding: 12px; background: #fff; border: 1px solid var(--rule); border-top: 4px solid var(--claret); }
-/* As a thread's row: the title, then its facts on one line. */
 .fu { display: grid; grid-template-columns: 22px auto minmax(0, 1fr); column-gap: 8px; align-items: baseline; }
 .fu > * { grid-column: 1 / -1; }
 .fu > .fh { display: contents; }
@@ -521,21 +492,15 @@ button:disabled { opacity: 0.5; }
 .fu > .fm { grid-column: 3; grid-row: 2; }
 .fchk { width: 16px; height: 16px; margin: 0; accent-color: var(--teal); cursor: pointer; align-self: center; }
 .fh .t { font-size: 18px; line-height: 1.28; white-space: normal; }
-/* The checkbox stays small but its label gives a thumb 44 px to hit. */
 .fsel { display: grid; place-items: center; width: 44px; height: 44px; margin: -12px; cursor: pointer; }
 .fm { margin-top: 5px; color: var(--muted); font: 13px/1.3 var(--sans); }
 .fu > details { grid-column: 2 / -1; margin: 0; color: var(--ink); font: 15px/1.4 var(--serif); }
 .fu summary { padding: 12px 0; color: var(--ink); font: 14px/1.4 var(--sans); cursor: pointer; }
 .fu .acts { margin-top: 4px; }
-/* Accept is what a follow-up is for; the way to lose one is the quietest. */
 .fu .acts button:first-child { color: #fff; background: var(--teal); }
 .fu .acts button:last-child { color: var(--ink); border-color: #8f8680; }
 .fu .acts button.on { color: #fff; background: var(--teal); }
-/* Whatever a Worker writes must fit a phone: a title, option or follow-up
-   holding an unbroken word, URL or path breaks inside it rather than
-   pushing the page sideways or being cut off. */
 .dh h1, .fh .t, .fu summary, .opt > span:first-child { min-width: 0; overflow-wrap: anywhere; }
-/* Digits in ids, times and counts line up from row to row. */
 .id, .age, .fm, .ev .w, .meta { font-variant-numeric: tabular-nums; }
 .fu-batch {
   position: sticky; top: 0; z-index: 1;
@@ -549,13 +514,11 @@ button:disabled { opacity: 0.5; }
 .paused { margin: 0 12px 8px; padding: 6px 10px; color: var(--ink); border: 1px dashed var(--rule); font: 14px/1.4 var(--sans); }
 .conflict { margin: 0 0 12px; padding: 8px 10px; color: var(--claret); background: #fff; border: 1px solid var(--claret); font: 15px/1.4 var(--sans); }
 .toast {
-  /* Under the dock's sheets (4), so it never takes a tap meant for one. */
   position: fixed; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 62px); z-index: 3;
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   max-width: 30rem; margin: 0 auto; padding: 8px 8px 8px 14px;
   color: #fff; background: var(--black); font: 15px/1.3 var(--sans);
 }
-/* Clear of the round button, which sits beside it at the Inbox's foot. */
 :root:has(.tell) .toast { right: 76px; }
 .toast span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .toast b { color: #ffd27a; }
@@ -576,7 +539,6 @@ button:disabled { opacity: 0.5; }
 /* iOS Safari widens an iframe to its content unless its width is a minimum. */
 .page { flex: 1; width: 1px; min-width: 100%; border: 0; background: #fff; }
 
-/* The jj tab (T260). */
 .jj .masthead h1 { flex: 1; }
 .jj-repo { max-width: 10rem; min-height: 44px; color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: 0; font: 14px/1 var(--sans); }
 .jj-revset { flex: none; display: flex; margin: 8px 12px 0; }
@@ -587,7 +549,6 @@ button:disabled { opacity: 0.5; }
 .jrow.picking { box-shadow: inset 4px 0 0 var(--teal); }
 .jl { display: flex; align-items: baseline; gap: 6px; min-width: 0; height: 24px; overflow: hidden; white-space: nowrap; font: 14px/24px var(--sans); }
 .jl.go { padding: 0 12px; }
-/* Box-drawing glyphs fill about 1.2em, so at 20px they meet across 24px rows. */
 .gr { flex: none; align-self: stretch; color: var(--muted); font: 20px/24px var(--mono); white-space: pre; }
 .cid { flex: none; font: 13px/24px var(--mono); }
 .cid b { color: var(--claret); }
@@ -650,7 +611,6 @@ button:disabled { opacity: 0.5; }
 .jj-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .jj-cancel { min-height: 46px; padding: 0 18px; color: var(--teal); background: transparent; border: 1px solid var(--teal); font: 600 15px/1 var(--sans); }
 
-/* The laptop view (T444): a reboot with a confirm step. */
 .laptop .thread { font: 16px/1.5 var(--sans); }
 .laptop .muted { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
 .reboot-phase { padding: 8px 12px; border-left: 3px solid var(--teal); }
@@ -663,8 +623,6 @@ button:disabled { opacity: 0.5; }
 .confirm .danger:disabled { opacity: 0.5; }
 .confirm .plain { color: var(--teal); background: transparent; border: 1px solid var(--teal); }
 .laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
-/* The vents: what Workers reported wrong with the harness, each with its
-   actions. The text folds to three lines until it is opened. */
 .vent { padding: 12px 14px; border-bottom: 1px solid var(--rule); }
 .vh { display: flex; align-items: baseline; gap: 8px; }
 .vh .age { margin-left: auto; }
@@ -681,7 +639,6 @@ button:disabled { opacity: 0.5; }
 .vmore { display: block; width: 100%; min-height: 44px; color: var(--teal); background: none; border: 0; font: 600 14px/1 var(--sans); }
 .vents .conflict { margin: 8px 14px; }
 
-/* The heavy-job queues (T800): a row opens its buttons. */
 .heavy .thread { font: 16px/1.5 var(--sans); }
 .heavy .muted { color: var(--muted); font-size: 14px; }
 .heavy-place { margin: 0 0 20px; }
@@ -703,9 +660,6 @@ button:disabled { opacity: 0.5; }
 .heavy-act.danger { color: #fff; background: var(--claret); border-color: var(--claret); }
 .heavy-act:disabled { opacity: 0.5; }
 
-/* The Term tab (T571), after a design by Juice 1 (T765): the terminal over
-   what drives it, all in thumb reach: the panes, a ruled grid of keys and the
-   command line. Settings that change rarely wait in a sheet behind View. */
 .kaj-term { position: relative; isolation: isolate; overflow: hidden; }
 .kaj-term .masthead { position: relative; z-index: 4; align-items: center; margin: 0; padding: env(safe-area-inset-top) 0 0 12px; background: var(--paper); }
 .kaj-term .masthead h1 { font-size: 22px; }
@@ -725,7 +679,6 @@ button:disabled { opacity: 0.5; }
 .kaj-sheet-top { position: sticky; top: 0; flex: none; display: flex; align-items: center; padding-left: 16px; background: var(--wheat); border-bottom: 1px solid var(--black); }
 .kaj-sheet-top h2 { flex: 1; margin: 0; color: var(--black); font: 400 19px/1 var(--serif); }
 .kaj-sheet-top button { min-width: 72px; min-height: 48px; color: #fff; background: var(--teal); border: 0; font: 600 15px/1 var(--sans); }
-/* A group's options share their borders, so they read as one control. */
 .kaj-group { flex: none; display: flex; flex-wrap: wrap; align-items: center; min-height: 56px; padding: 5px 16px; border-bottom: 1px solid var(--rule); }
 .kaj-group:last-child { border-bottom: 0; }
 .kaj-glabel { flex: 1; color: var(--black); font: 600 15px/1.2 var(--sans); }
@@ -736,7 +689,6 @@ button:disabled { opacity: 0.5; }
 .kaj-font { min-width: 60px; padding: 14px 0; color: var(--black); background: #fffaf5; border: 1px solid var(--black); border-width: 1px 1px 1px 0; font: 600 14px/14px var(--mono); text-align: center; }
 .kaj-font + .chip { border-left: 0; }
 .kaj-size { color: var(--muted); font: 600 14px/1 var(--mono); }
-/* Copy fills its own line, over the fact of the pane's size. */
 .kaj-group .kaj-copy { order: -1; flex: 1 0 100%; margin: 6px 0; color: var(--teal); background: #fff; border-color: var(--teal); }
 .kaj-group:has(.kaj-copy) { padding-bottom: 16px; }
 .kaj-group .kaj-copy.on { background: var(--teal); }
@@ -759,8 +711,6 @@ button:disabled { opacity: 0.5; }
   cursor: text;
   -webkit-user-select: text; user-select: text;
 }
-/* One .kaj-line per line: with Wrap on, kaj rows that ran on into the next
-   are inline spans of one line, wrapped at the phone's width. */
 .kaj-line, .kaj-hline { min-height: 1.4em; }
 .kaj-screen.wrap .kaj-line, .kaj-screen.wrap .kaj-hline { white-space: pre-wrap; overflow-wrap: anywhere; }
 .kaj-screen.cols .kaj-line, .kaj-screen.cols .kaj-hline { white-space: pre; width: max-content; }
@@ -819,7 +769,6 @@ button:disabled { opacity: 0.5; }
   font: 600 14px/1.2 var(--sans);
 }
 .kaj-mod-banner .link { min-height: 44px; padding: 0 0 0 12px; background: none; font-size: 15px; }
-/* The grid's ink is its ruling: a gap of a pixel between keys lets it through. */
 .kaj-keys, .kaj-shortcuts, .kaj-drawer > .kaj-drawer-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--black); }
 .kaj-keys { flex: none; border-top: 1px solid var(--black); border-bottom: 1px solid var(--black); }
 .kaj-keys .chip, .kaj-drawer .kaj-key {
@@ -828,8 +777,6 @@ button:disabled { opacity: 0.5; }
 }
 .kaj-keys .chip:active, .kaj-drawer .kaj-key:active { background: var(--wheat); }
 .kaj-keys .kaj-enter { grid-column: span 2; }
-/* Armed for one key has a short bar, held until tapped again a long one, so
-   the two differ by more than colour. */
 .kaj-mark { display: none; }
 .kaj-keys .mod-once { color: #fff; background: var(--teal); }
 .kaj-keys .mod-lock { color: #fff; background: var(--claret); }
@@ -841,7 +788,6 @@ button:disabled { opacity: 0.5; }
 .kaj-drawer-tabs { flex: none; display: flex; border-bottom: 1px solid var(--black); }
 .kaj-drawer-tabs .chip { flex: 1; padding: 0; background: var(--wheat); border: 0; border-right: 1px solid var(--black); }
 .kaj-drawer-tabs .chip.on { color: var(--black); background: #fff; box-shadow: inset 0 -3px 0 var(--claret); }
-/* Less, in the grid above, closes the drawer. */
 .kaj-drawer-tabs .kaj-drawer-close { display: none; }
 .kaj-shortcuts, .kaj-drawer > .kaj-drawer-row { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .kaj-shortcuts .kaj-drawer-row { display: contents; }
@@ -858,11 +804,9 @@ button:disabled { opacity: 0.5; }
   font: 16px/1.3 var(--mono); -webkit-appearance: none;
 }
 .kaj-cmd-input::placeholder { color: var(--muted); }
-/* With the keyboard up the dock gives its room to the terminal. */
 @media (max-width: 560px) and (max-height: 560px), (max-height: 300px) {
   .docked:has(> .kaj-term) .dock-wrap { display: none; }
 }
-/* On its side the panes share the header's line and the keys take one row. */
 @media (max-height: 480px) and (min-width: 561px) {
   .kaj-term { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
   .docked .kaj-term > .kaj-tabs { position: absolute; top: 0; bottom: auto; height: 44px; left: calc(env(safe-area-inset-left) + 230px); right: calc(env(safe-area-inset-right) + 72px); z-index: 5; border: 0; }
@@ -916,7 +860,6 @@ button:disabled { opacity: 0.5; }
 .kaj-table tbody tr:nth-child(even) { background: #fdf7f0; }
 .kaj-table-empty { text-align: center; color: var(--muted); font-style: italic; padding: 18px 12px; }
 
-/* The Utkik tab borrows the Inbox's list, rows and cards. */
 .uk-section h2 { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 16px 14px 6px; color: var(--muted); font: var(--label); letter-spacing: 0.06em; text-transform: uppercase; }
 .uk-section h2 small { font: inherit; }
 .list > .conflict { margin: 8px 14px; }

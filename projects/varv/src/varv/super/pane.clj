@@ -66,7 +66,6 @@
   (str/join "\n" (map #(str prefix %) (str/split-lines (str s)))))
 
 (defn- org-ask
-  "The org subtree of open ASK, with DRAFT's pick and answer for it."
   [{:keys [id text options recommended kind revision evidence-sha details evidence]} draft]
   (let [picked (get-in draft [:picks id])
         answer (get-in draft [:answers id])]
@@ -87,8 +86,6 @@
                       [(if (str/blank? answer) "" (indent "    " answer))]))))
 
 (defn- org-followup
-  "The org subtree of follow-up F that waits on the person: its title, then
-  why, and its brief and evidence folded under Details."
   [{:keys [id title severity why brief evidence due by imported]}]
   (str/join "\n"
             (concat [(str "** " id " " title "  [follow-up · " (name severity) (when due " · due again") (when imported " · imported") "]")
@@ -98,8 +95,6 @@
                     (when evidence [(str "    " (if (str/starts-with? evidence "/") (str "[[file:" evidence "][" evidence "]]") evidence))]))))
 
 (defn- org-final
-  "The org subtree of the last message W wrote, TEXT whole or else its
-  PREVIEW. Indented, so no line of it reads as a heading."
   [w text preview]
   (str "** Last message from " w "\n" (indent "   " (or text preview))))
 
@@ -139,7 +134,6 @@
           (if (seq stale) (str " · old code: " (str/join ", " stale)) "")))
 
 (defn- sections
-  "The controller's sections in the current order."
   []
   (call! {:command :sections :args {:final :full}}))
 
@@ -189,7 +183,6 @@
                                         (one-line (progress-text e))]))))
 
 (defn- open-ask
-  "Thread T's open ask ASK, else with no ASK its newest open ask."
   [{:keys [asks]} ask]
   (let [open (sort-by :seq (filter #(= :open (:state %)) asks))]
     (if ask (some #(when (= ask (:id %)) %) open) (last open))))
@@ -281,8 +274,6 @@
     (call! {:command :read! :args {:threads (vec ids) :read read}})))
 
 (defn- buffer
-  "The session name of thread ID's latest Worker, running or finished, or an
-  error naming why there is none."
   [id]
   (let [w (last (:workers (thread id)))]
     (or (:buffer w)
@@ -306,10 +297,6 @@
       (str (fs/path (fs/home) "guix" "desktop" "lib"))))
 
 (defn- tern-attach!
-  "Replace this process with Tern on the Inbox (T258), reported to Rex as
-  `varv inbox` so a restart brings it back. Tern runs under the name varv, the
-  report's program, which Rex matches the pane against; under tern Rex
-  refuses the report."
   []
   (some-> lib-dir classpath/add-classpath)
   ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env (assoc (into {} (System/getenv)) "TERN_VARV" "inbox")

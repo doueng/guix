@@ -42,24 +42,17 @@
   "BB_TEST_HOME")
 
 (defn- session-var? [k]
-  ;; BBH_ and VELA_ are varv's and segel's old prefixes: a session
-  ;; started before the migration still carries them, and varv.sysenv reads a
-  ;; BBH_ name when its VARV_ one is unset.
   (or (and (re-find #"^(VARV_|BBH_|WF_|PI_CODING_AGENT_)" k)
            (not (#{"VARV_SQLITE_LIB" "BBH_SQLITE_LIB"} k)))
-      ;; As desktop/build/checks/common.clj terminal-var (T228).
       (re-matches #"TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|(REX|SEGEL|VELA|BRYGGA|GHOSTTY)_.*" k)))
 
 (def ^:private own-root (delay (str (fs/create-temp-dir {:prefix "varv-test-home"}))))
 
 (defn root
-  "The suite's temp home: the runner's, or one made for this process."
   []
   (or (System/getenv root-var) @own-root))
 
 (defn dirs
-  "HOME and XDG dirs under ROOT, and VARV_GUIX pinned to this guix checkout:
-  a suite re-run with -Duser.home=ROOT would otherwise look for it at ROOT/guix."
   [root]
   {"HOME" root
    "VARV_GUIX" guix-dir
@@ -70,11 +63,9 @@
 (defn env []
   (-> (into {} (remove (comp session-var? key)) (System/getenv))
       (into (dirs (root)))
-      ;; A test session's turns stay out of the person's virke.facts ring (varv.facts).
       (assoc "VIRKE_FACTS_DISABLE" "1")))
 
 (defn wait-for
-  "Poll PRED every 10 ms for about three seconds; true once it holds."
   [pred]
   (loop [n 0]
     (cond (pred) true
@@ -82,9 +73,6 @@
           :else (do (Thread/sleep 10) (recur (inc n))))))
 
 (defn own-fixture
-  "A :once fixture like `fixture`, but with a temp home of this namespace's
-  own: the runner's workers share one home, and another namespace's cleanup
-  there can delete files a test is still using."
   [f]
   (let [r (str (fs/create-temp-dir {:prefix "varv-test-own-home"}))
         e (merge (env) (dirs r))]
@@ -94,8 +82,6 @@
       (finally (fs/delete-tree r)))))
 
 (defn fixture
-  "A :once fixture. with-redefs, not binding, so threads the code under test
-  starts see it too; child REPLs inherit it through `(sysenv/getenv)`."
   [f]
   (let [e (env)]
     (with-redefs [sysenv/getenv (fn ([] e) ([k] (get e k)))]

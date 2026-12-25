@@ -24,8 +24,6 @@
   {:nw 3 :threads ["T1" "T2" "T3"] :cap 2})
 
 (defn- commit
-  "STATE after PRINCIPAL's command CMD, its events numbered and timed as
-  varv.super.store does, or [:refused error]."
   [state principal cmd]
   (try (let [seq0 (:pbt/seq state 0)
              events (map-indexed (fn [i e] (assoc e :seq (+ seq0 i 1) :at (+ seq0 i 1) :v (model/version-of (:kind e))))
@@ -34,7 +32,6 @@
        (catch clojure.lang.ExceptionInfo e [:refused (:error (ex-data e)) (ex-message e)])))
 
 (defn world
-  "The controller with the module's threads and no Worker."
   [{:keys [threads cap]}]
   {:cap cap :i 0
    :state (reduce (fn [s _] (commit s :owner {:id (str "t" (count (:threads s))) :command :thread! :args {:title "t"}}))
@@ -49,7 +46,6 @@
 (defn- ended? [w] (and (some? (:health w)) (empty? (get-in w [:health :process]))))
 
 (defn- command
-  "The [principal command] Quint action [NAME ARG] is, in WORLD."
   [{:keys [state cap i]} [name x y]]
   (let [id (str "c" i)
         policy {:workers cap}
@@ -73,8 +69,6 @@
       :resumeWorker [:owner {:id id :command :resume! :token-hash (str "h" i) :policy policy :args {:thread (thread-of x)}}])))
 
 (defn- take-cancel
-  "STATE after Worker W's session takes its cancel: the outbox plan sends
-  the row, the session deletes the file, the plan marks it done."
   [state w]
   (let [{:keys [id] :as row} (cancel-row state w)
         sent (if (= :pending (:state row))
@@ -83,16 +77,12 @@
     (if (vector? sent) sent (commit sent :controller {:id (str "acked-" id) :command :outbox-acked! :args {:outbox id}}))))
 
 (defn plan-delivers?
-  "Whether model/cancel-plan, as the controller runs it on Worker W with no
-  jobs, asks for :cancel-delivered!."
   [state w]
   (let [wk (get-in state [:workers (wid w)])]
     (boolean (some #(= :cancel-delivered! (get-in % [1 :command]))
                    (model/cancel-plan state wk {:agent (when-not (ended? wk) {:live true}) :jobs []})))))
 
 (defn step
-  "WORLD after Quint action A, or [:refused ...] when the real code refuses
-  it."
   [world [name x :as a]]
   (let [after (cond (= :takeCancel name) (take-cancel (:state world) x)
                     (and (= :cancelDelivered name) (not (plan-delivers? (:state world) x))) [:refused :not-planned]
@@ -105,8 +95,6 @@
   {:queued :Queued :starting :Starting :working :Working :cancelling :Cancelling :done :Done :failed :Failed :cancelled :Cancelled})
 
 (defn abstract
-  "The real STATE as super.qnt's s, for module M: wstate, wthread, tworker,
-  resolved, ended, csig and held (the launch's record)."
   [{:keys [nw threads]} state]
   (let [ws (range 1 (inc nw))
         w-of #(get-in state [:workers (wid %)])]
@@ -120,8 +108,6 @@
      :csig (into {} (for [w ws] [w (case (:state (cancel-row state w)) nil :NoSig (:pending :sent) :Owed :Taken)]))}))
 
 (defn unowed-cleanup
-  "The finished Workers in STATE that hold a workspace or wf run their end
-  does not owe to clean up."
   [state]
   (vec (for [w (vals (:workers state))
              :when (#{:done :failed :cancelled} (:state w))
@@ -130,8 +116,6 @@
          (:id w))))
 
 (defn- action-of
-  "The driver action for trace state ST: Quint's action, its picks, and for
-  finishWorker the outcome, which shows in the next state."
   [st]
   (let [{:keys [w t]} (:picks st)
         name (keyword (:action st))]
@@ -143,9 +127,6 @@
       [name w])))
 
 (defn replay-trace
-  "Follow STATES, a quint run --mbt trace of the workers module, on the real
-  model. Returns nil when every state agrees, else where they first differ.
-  Every finished Worker that holds a launch's record must owe its cleanup."
   [states]
   (let [m workers-module
         want #(select-keys (:s %) [:wstate :wthread :tworker :resolved :ended :csig :held])]
@@ -160,7 +141,6 @@
                           (seq (unowed-cleanup (:state w2)))
                           {:step i :action a :problem :cleanup-not-owed :workers (unowed-cleanup (:state w2))}
                           :else (recur w2 more (inc i))))))))
-
 
 (def super-spec (str (fs/path (fs/parent (fs/parent (fs/parent *file*))) "verify" "quint" "super.qnt")))
 
@@ -251,7 +231,6 @@
         (let [[nm x] a
               st0 (:state w)
               wk0 (when (integer? x) (get-in st0 [:workers (wid x)]))
-              ;; Guard :workerPrepared to only run on unprepared Workers (matching launch-steps!)
               skip? (and (= :workerPrepared nm) (some? (:workspace wk0)))
               w2 (if skip? w (step w a))]
           (if (vector? w2)
@@ -280,8 +259,6 @@
                :reach #{:cancel-before-prepared :cap-queued :archive-freed-slot :session-ended-resumed :worker-self-finish}))
 
 (deftest a-cancel-before-the-launchs-record-still-owes-its-cleanup
-  ;; super.qnt's cancelBeforePreparedTest, on the real model (T231): the
-  ;; launch made a workspace and wf run, then found its Worker cancelled.
   (let [m workers-module
         w (reduce step (world m) [[:startWorker 1 "T1"] [:cancel 1]])
         _ (is (= :NoSig (get-in (abstract m (:state w)) [:csig 1])) "no session to tell yet")
@@ -293,7 +270,6 @@
     (is (empty? (unowed-cleanup (:state w))))))
 
 (deftest the-cap-queues-and-archive-frees-a-slot
-  ;; super.qnt's capQueuesTest, on the real model.
   (let [m workers-module
         w (reduce step (world m) [[:startWorker 1 "T1"] [:startWorker 2 "T2"] [:startWorker 3 "T3"]])
         _ (is (= :Queued (get-in (abstract m (:state w)) [:wstate 3])))

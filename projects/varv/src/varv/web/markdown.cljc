@@ -17,27 +17,21 @@
   [:a {:href href :target "_blank" :rel "noopener noreferrer"} text])
 
 (defn- ref-link
-  "Thread id T403 to its thread, Worker id W560 to its transcript."
   [id]
   [:a.ref {:href (if (str/starts-with? id "T") (str "#" id) (str "#s/super-" id))} id])
 
 (defn- path-node
-  "PATH whole: an explainer opens in the docs view, any other path selects whole
-  on a tap."
   [path]
   (if (and (str/starts-with? path "/") (str/ends-with? path ".html"))
     [:a.ref.path {:href (str "#doc/" #?(:cljs (js/encodeURIComponent path) :clj (java.net.URLEncoder/encode path "UTF-8")))} path]
     [:span.path path]))
 
 (defn- trailing
-  "T without trailing sentence punctuation, and that punctuation."
   [t]
   (let [[_ body trail] (re-matches #"^([\s\S]*?)([.,;:!?]*)$" t)]
     [body trail]))
 
 (defn- token-nodes
-  "Vector of hiccup nodes for inline token T. Bare URLs strip trailing sentence
-  punctuation so periods and commas after a link never break the href."
   [t]
   (cond (re-matches (re-pattern (str "^" path-re "$")) t)
         (let [[_ lead path] (re-matches #"^([^~/]?)([\s\S]*)$" t)
@@ -83,7 +77,6 @@
         (and following (str/includes? line "|") (rule? following)))))
 
 (defn- take-block
-  "Split LINES after the leading lines that satisfy PRED."
   [pred lines]
   (let [n (count (take-while pred lines))]
     [(subvec lines 0 n) (subvec lines n)]))

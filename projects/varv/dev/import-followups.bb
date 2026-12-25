@@ -1,24 +1,4 @@
 #!/usr/bin/env snabb
-;; Import follow-ups left in the prose of finished Workers' last messages as
-;; follow-up items (T495, the Inbox redesign's migration). Two steps:
-;;
-;;   snabb dev/import-followups.bb candidates OUT.edn
-;;       Read-only. Writes the threads to harvest: Quiet or archived threads
-;;       whose last Worker finished done and whose last message names
-;;       leftovers, each {:thread :title :worker :section :final}. A reader,
-;;       person or investigation Worker, turns it into ITEMS.edn:
-;;       [{:thread "T432" :title :why :brief :severity :evidence} ...].
-;;
-;;   snabb dev/import-followups.bb ITEMS.edn [--report REPORT.html] [--apply]
-;;       Without --apply, a dry run: checks each item as a Worker's finish
-;;       would (model/finish-followups!), skips one whose thread already has a
-;;       follow-up with that title, and writes the report (default
-;;       ITEMS.report.html). With --apply it first backs up super.db
-;;       (VACUUM INTO <super dir>/backups/super-<time>.db), then files each
-;;       item as the owner with :imported true, under a command id made from
-;;       its thread and title, so running it again files nothing twice.
-;;
-;; Imported items show in Needs you marked imported; x on one dismisses it.
 (require '[babashka.fs :as fs]
          '[clojure.edn :as edn]
          '[clojure.pprint]
@@ -38,7 +18,6 @@
     ok))
 
 (defn candidates
-  "The threads whose last done Worker left leftovers in prose."
   []
   (let [{:keys [sections]} (call! {:command :sections :args {:final :full}})]
     (vec (for [{:keys [section threads]} sections
@@ -54,7 +33,6 @@
 (defn command-id [{:keys [thread title]}] (str "import-" (sha (str thread "\n" title))))
 
 (defn plan
-  "Each of ITEMS with what the import does with it: :file, or :skip with why."
   [items]
   (vec (for [item items
              :let [t (try (call! {:command :thread :args {:id (:thread item)}}) (catch Exception _ nil))
@@ -81,8 +59,6 @@
        "</table>"))
 
 (defn backup!
-  "A copy of the controller's super.db, made with VACUUM INTO so a live store
-  copies whole. Returns its path."
   []
   (let [db-file (str (fs/path (client/super-dir) "super.db"))
         out (str (fs/path (client/super-dir) "backups" (str "super-" (str/replace (str (java.time.Instant/now)) #"[:.]" "-") ".db")))
@@ -93,7 +69,6 @@
     out))
 
 (defn apply!
-  "File each :file row of ROWS as the owner, marked imported."
   [rows]
   (vec (for [r rows :when (= :file (:do r))]
          (assoc r :id (call! {:command :file-followup! :id (command-id r)

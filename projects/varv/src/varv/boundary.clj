@@ -17,8 +17,6 @@
             [varv.super.client :as client]))
 
 (defn- policy
-  "The person's policy.edn, nil without one. One that does not read throws, so
-  a typo in it cannot open a gate."
   []
   (let [f (client/policy-file)]
     (when (fs/exists? f) (edn/read-string (slurp (str f))))))
@@ -38,7 +36,6 @@
           :else a)))
 
 (defn- push-kind
-  ":git or :jj when WS, one command's words, pushes, else nil."
   [ws]
   (when (seq ws)
     (let [args (rest ws)
@@ -49,7 +46,6 @@
         nil))))
 
 (defn- run-quietly!
-  "{:out :err} of ARGV run in DIR. A failure refuses the push."
   [dir argv]
   (let [{:keys [exit out err]} (apply p/shell {:dir dir :continue true :in "" :out :string :err :string} argv)]
     (when-not (zero? exit)
@@ -59,8 +55,6 @@
 (defn- answer! [dir argv] (str/trim (:out (run-quietly! dir argv))))
 
 (defn- jj-push
-  "What a jj push with words WS would send from DIR, from jj's own dry run. A
-  change jj words in a way this cannot read refuses the push."
   [dir ws]
   (let [{:keys [out err]} (run-quietly! dir (conj (vec ws) "--dry-run" "--color=never"))
         jj (vec (take-while #(not= "git" %) ws))
@@ -74,7 +68,6 @@
      :remote (some #(second (re-find #"^Changes to push to (.+):$" %)) lines) :moves (vec moves)}))
 
 (defn- git-push
-  "What a git push with words WS would send from DIR, from git's own dry run."
   [dir ws]
   (let [[before after] (split-with #(not= "push" %) ws)
         {:keys [out]} (run-quietly! dir (concat before ["push" "--dry-run" "--porcelain"] (rest after)))
@@ -93,16 +86,10 @@
 (defn- redirect? [w] (re-find #"^\d*[<>]|^&" w))
 
 (defn- redirect-tail?
-  "Whether WS is only the descriptor of a redirect such as 2>&1, which the
-  command splitter cuts at its &."
   [ws]
   (and (= 1 (count ws)) (re-matches #"\d+|-" (first ws))))
 
 (defn- push-payload
-  "The :vcs.push payload of the one push among PLACED, nil when it would send
-  nothing. The approval covers what the repository holds now, so a line that
-  also changes the repository, or whose words bash would still expand, is
-  refused."
   [placed]
   (let [{:keys [ws dir]} (first (filter (comp push-kind :ws) placed))
         others (remove #(or (beside-push (program (:ws %))) (redirect-tail? (:ws %))) placed)
@@ -118,13 +105,10 @@
                :change-id (str/join "," (map second moves)))))))
 
 (defn- local-roots
-  "The directories RULE guards: its :paths, else ~/guix/local."
   [rule]
   (map #(str (fs/canonicalize (fs/expand-home %))) (or (seq (:paths rule)) ["~/guix/local"])))
 
 (defn- under-local
-  "PATH, taken from DIR, as an absolute path when a symlink or not it lies in
-  one of ROOTS, else nil."
   [roots dir path]
   (when-not (str/blank? path)
     (when-let [full (try (str (fs/canonicalize (fs/path (fs/expand-home (str dir)) (fs/expand-home (str path)))))
@@ -136,7 +120,6 @@
   #{"-m" "--message" "-g" "--glob" "-e" "--regexp"})
 
 (defn- path-words
-  "The words of WS that may name a file."
   [ws]
   (let [prog (program ws)
         args (loop [acc [] [a & more] (rest ws)]
@@ -152,9 +135,6 @@
          (map #(str/replace % #"^\$(HOME|\{HOME\})(?=/|$)" "~")))))
 
 (defn- local-payload
-  "The :fs.local-access payload of what CMD, whose commands are PLACED,
-  touches in local/, or nil. A guarded path inside a longer word, such as a
-  python -c script, counts too."
   [rule cmd placed]
   (let [roots (local-roots rule)
         hits (for [{:keys [ws dir]} placed

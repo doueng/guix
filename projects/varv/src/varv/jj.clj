@@ -1,5 +1,3 @@
-;; The phone's jj tab (T260): the jj log graph of a repo, a change and its
-;; diff, the op log, and a few actions, each a jj argv run under the repo.
 (ns varv.jj
   "jj for the phone. jj runs as an argv, never a shell string, under -R REPO
   with color and the pager off. Reads take --ignore-working-copy, so they
@@ -21,8 +19,6 @@
 (def diff-cap
   "The most of one file's diff the page is sent."
   (* 4 1024 1024))
-
-;; Templates
 
 (defn- field [k expr] (str "\"\\\"" k "\\\":\" ++ json(" expr ")"))
 (defn- items [k expr] (str "\"\\\"" k "\\\":[\" ++ " expr ".join(\",\") ++ \"]\""))
@@ -66,15 +62,12 @@
 (def ^:private workspace-template
   (str (object (field "name" "name") (field "commit" "target.commit_id()")) " ++ \"\\n\""))
 
-;; Running jj
-
 (defonce ^:private locks (atom {}))
 
 (defn- lock-of [repo]
   (get (swap! locks update repo #(or % (Object.))) repo))
 
 (defn- env []
-  ;; No editor or pager can open: every message is given on the command line.
   (assoc (sysenv/getenv) "JJ_EDITOR" "false" "EDITOR" "false" "VISUAL" "false" "PAGER" "cat"))
 
 (defn argv
@@ -98,8 +91,6 @@
     (if (zero? exit)
       out
       (throw (ex-info (str/trim (str err)) {:error :jj :exit exit})))))
-
-;; Reading
 
 (defn repo?
   "Whether DIR is the root of a jj repo."
@@ -133,7 +124,6 @@
           (remove str/blank? (str/split-lines out))))
 
 (defn- nodes-before
-  "The rows from the FROM-th node on: a graph line goes with the node above it."
   [rows from]
   (loop [rows rows n 0]
     (cond (or (empty? rows) (>= n from)) (vec rows)
@@ -153,7 +143,6 @@
                   {:read? true})
         rows (parse-log out)
         nodes (count (filter :commit rows))
-        ;; The extra node only says there is more.
         rows (if (> nodes limit)
                (vec (take-while #(not= (:commit %) (:commit (last (filter :commit rows)))) rows))
                rows)]
@@ -191,7 +180,6 @@
   (and (string? path) (seq path) (< (count path) 4096) (not (re-find #"[\x00-\x1f]" path))))
 
 (defn- fileset
-  "The fileset that is exactly PATH from the repo root."
   [path]
   (str "root-file:" (json/generate-string path)))
 
@@ -202,8 +190,6 @@
     (throw (ex-info "Not a commit id and path" {:error :bad-request})))
   (p/process {:cmd (argv repo true ["diff" "--git" "-r" commit "--" (fileset path)])
               :dir (str repo) :env (env) :in "" :out :stream :err :string}))
-
-;; Actions
 
 (def ^:private bookmark-name #"[A-Za-z0-9][A-Za-z0-9._/+-]{0,199}")
 
@@ -221,7 +207,6 @@
    "undo" #{}})
 
 (defn- args-of
-  "The jj arguments for ACTION, or an ex-info naming what is wrong."
   [{:keys [op rev onto mode name message]}]
   (let [need (get ops op)
         bad (fn [m] (throw (ex-info m {:error :bad-request})))]
@@ -244,8 +229,6 @@
       "undo" ["undo"])))
 
 (defn- rewritten
-  "The revset of commits ACTION rewrites in place: their ids change, and jj
-  rebases what descends from them."
   [{:keys [op rev]}]
   (case op
     ("describe" "abandon" "rebase") rev

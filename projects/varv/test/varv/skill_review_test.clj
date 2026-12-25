@@ -24,8 +24,6 @@
 
 (deftest vents-close-with-a-status-and-a-link-and-reopen
   (let [dir (tmp "vents")]
-    ;; A log written before vents had ids: they get v1 and v2 from their lines,
-    ;; and a line that does not parse keeps its number.
     (spit (vents/log-file dir) (str "{\"at\":\"2026-12-10T10:00:00Z\",\"from\":\"W1\",\"text\":\"slot held\"}\n"
                                     "not json\n"
                                     "{\"at\":\"2026-12-11T10:00:00Z\",\"from\":\"W2\",\"text\":\"slot held again\"}\n"))
@@ -51,7 +49,6 @@
 
 (deftest token-equivalents-price-the-window-as-t416-measured-it
   (is (= 1000.0 (double (review/token-equivalents {:input 1000}))))
-  ;; 200k context, 2k written, 500 output: 200k*0.05 + 2k*2 + 500*5 = 16.5k.
   (is (= 16500.0 (double (review/token-equivalents {:input 202000 :cached 200000 :written 2000 :output 500})))))
 
 (defn- vent [id at] {:id id :at at :status "open"})
@@ -85,7 +82,6 @@
                                                   d))
                                               files))
                        {:keys [tokens active-ms] :as spent} (review/spend (cond-> dirs missing? (conj (str (fs/path root "none")))))
-                       ;; Slack is how far the budget sits above what was spent, so -1 is just over.
                        why (review/over-budget {:run-tokens (+ input token-slack) :run-minutes (/ (+ llm-ms time-slack) 60000)} spent landing?)]
                    (fs/delete-tree root)
                    (props/reached! :waited-longer-than-it-worked (> tool-ms (max 1 llm-ms)))
@@ -116,16 +112,12 @@
               weights (gen/vector (gen/choose 1 6) (count steps))
               n (gen/frequency [[1 (gen/choose 0 8)] [3 (gen/choose 9 60)]])
               tape (gen/vector (gen/frequency (mapv (fn [w g] [w g]) weights (vals steps))) n)
-              ;; Runs that already happened: one, or two that used up the month.
               ran (gen/elements [[] [[:vent 1] [:pass 1] [:end 1 0]]
                                  [[:vent 1] [:pass 1] [:end 1 1000] [:vent 1] [:pass 1440] [:end 1 1500]]])
               late (gen/elements [[] [[:vent 1] [:pass 719]] [[:vent 2] [:pass 1436]] [[:vent 3] [:pass 1440]]])]
       {:legacy? legacy? :enabled? enabled? :tape (vec (concat ran (when (seq ran) late) tape))})))
 
 (defn- cadence-problem
-  "Play INPUT against review/due with a ledger on disk, and return the first step
-  where it differs from the model, or nil. The model keeps, for each vent, whether
-  a review has listed it, where the ledger only keeps the newest id."
   [{:keys [legacy? enabled? tape]}]
   (let [dir (tmp "review-cadence")
         start (java.time.Instant/parse "2026-12-20T12:00:00Z")
@@ -318,10 +310,6 @@
     {:storm? storm? :answer answer :llm-minutes llm-minutes :tool-minutes tool-minutes :over-tokens? over-tokens?}))
 
 (defn- review-run-problem
-  "Run one review on a real controller under a virtual clock, spend what the case
-  says, and return what broke, or nil: the Worker is cancelled only over a
-  budget that still applies, and the next review waits out the cooldown, and longer
-  when all that is new is one outage."
   [{:keys [storm? answer llm-minutes tool-minutes over-tokens?]}]
   (let [root (tmp "review-run")
         clock (atom (.toEpochMilli (java.time.Instant/parse "2026-12-03T12:00:00Z")))

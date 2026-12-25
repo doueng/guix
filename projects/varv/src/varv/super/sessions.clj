@@ -29,7 +29,6 @@
     (nth (str/split (subs s (+ 2 (str/last-index-of s ")"))) #"\s+") 2 nil)))
 
 (defn- group
-  "The pids now in the process group LEADER led."
   [leader]
   (for [d (fs/list-dir "/proc")
         :let [pid (parse-long (str (fs/file-name d)))]

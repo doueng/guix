@@ -9,7 +9,6 @@
 (def fast {:wait-ms 3000 :silent-ms 300 :grace-ms 2000 :poll-ms 50 :log (fn [_])})
 
 (defn- holder-proc
-  "A bb process that holds DIR's lock and sleeps."
   [dir]
   (let [f (str (fs/path dir "lock"))
         proc (p/process ["snabb" "-e" (str "(def ch (java.nio.channels.FileChannel/open (babashka.fs/path " (pr-str f) ") (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))) (.tryLock ch) (println :locked) (Thread/sleep 60000)")]
@@ -51,8 +50,6 @@
     (try
       (let [ch (lock/acquire! dir (assoc fast :answers? (constantly false) :controller? (constantly true)))]
         (is (some? ch))
-        ;; stop! may end with a SIGKILL it does not wait on, and the lock frees
-        ;; before the JVM reaps the child, so wait for the exit, not isAlive.
         (is (.waitFor ^Process (:proc proc) 10 java.util.concurrent.TimeUnit/SECONDS)
             "the silent holder was stopped (it would otherwise sleep 60 s)")
         (.close ch))

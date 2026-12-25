@@ -47,8 +47,6 @@
 (defonce ^:private worlds (atom {}))
 (defonce ^:private files (atom {}))
 (defonce ^:private next-id (atom 0))
-;; Our sqlite3_file is unix's own, so unix's functions take it as it is, with
-;; our file id after it, at this offset.
 (defonce ^:private id-offset (atom nil))
 
 (defn- view [p n] (ffi/reinterpret p n))
@@ -100,8 +98,6 @@
       (ffi/read p :int64))))
 
 (defn- save-undo!
-  "Log the bytes FILE holds in [OFF, OFF+N) and its size, so `recover!` can put
-  them back if no xSync makes what replaces them durable."
   [{:keys [root path]} file off n]
   (let [size (file-size file)
         keep (int (max 0 (min n (- size off))))
@@ -167,7 +163,6 @@
       (call-inner file :shm-lock offset n flags))))
 
 (defn- x-shm-unmap [file delete]
-  ;; A dead process deletes nothing: the next open must find the old wal-index.
   (call-inner file :shm-unmap (if (:crashed? (world-of (file-of file))) 0 delete)))
 
 (defn- x-close [file]
@@ -256,9 +251,6 @@
       vfs-name)))
 
 (defn register!
-  "Put the files under ROOT (a directory path) under fault injection, every
-  fault decided by DRAW and the ppm in OPTS (see the namespace doc). Faults
-  start disarmed. Returns the VFS name to open the world's databases with."
   [root draw opts]
   @installed
   (swap! worlds assoc (str root) (merge {:draw draw :armed? false :crashed? false :stats {} :undo {}}
@@ -268,7 +260,6 @@
 (defn unregister! [root] (swap! worlds dissoc (str root)) nil)
 
 (defn arm!
-  "Whether ROOT's faults fire from now on."
   [root on?]
   (swap! worlds assoc-in [(str root) :armed?] (boolean on?))
   nil)
@@ -276,12 +267,10 @@
 (defn crashed? [root] (boolean (get-in @worlds [(str root) :crashed?])))
 
 (defn stats
-  "ROOT's injected faults so far by kind (:crash :short-write :enospc :fsync :busy)."
   [root]
   (get-in @worlds [(str root) :stats] {}))
 
 (defn last-error
-  "The last exception a callback turned into SQLITE_IOERR, if any."
   []
   (::last-error @worlds))
 
@@ -309,13 +298,9 @@
     out))
 
 (defn recover!
-  "After a crash and once ROOT's connections are closed, put each file in the
-  state a power cut leaves (see `crash-image`) and let ROOT write again."
   [root]
   (let [root (str root)
         {:keys [draw undo]} (get @worlds root)
-        ;; A coin per sector almost never keeps a whole commit, so a quarter of
-        ;; the cuts keep every sector and a quarter none.
         keep? (case (int (draw 0 4))
                 0 (constantly true)
                 1 (constantly false)

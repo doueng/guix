@@ -16,8 +16,6 @@
 (use-fixtures :once hermetic/fixture)
 
 (defn- big-state
-  "N threads, each with three Workers, two asks and a reply, a third of them
-  archived and some with an open stopped ask."
   [n]
   (let [ids (range 1 (inc n))]
     (merge model/empty-state
@@ -47,9 +45,6 @@
     (is (< ms 80) (format "model/sections over 600 threads took %.0f ms, budget 80" ms))))
 
 (defn- source-tree
-  "A source tree of 200 files under a temp root, with src/varv/a.clj to change:
-  {:root :file :fresh}, where (fresh) fingerprints it in a new process, as a new
-  Tern or CLI does, and returns [version ms]."
   []
   (let [root (fs/create-temp-dir {:prefix "varv-version"})
         src (fs/create-dirs (fs/path root "src" "varv"))

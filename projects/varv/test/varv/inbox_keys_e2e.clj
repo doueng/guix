@@ -1,5 +1,3 @@
-;; The Inbox on a laptop's screen in headless Chrome: j and k step one thread
-;; at a time, and the page is set in JetBrains Mono.
 (ns varv.inbox-keys-e2e
   "The Inbox's keys (T595): a throwaway controller with five threads; headless
   Chrome at a laptop's size presses j and k as real key events and the open
@@ -32,7 +30,6 @@
     ok))
 
 (defn- press!
-  "KEY as the keyboard sends it: keyDown with its text, then keyUp."
   [d key]
   (let [code (int (first (str/upper-case key)))]
     ((:send! d) "Input.dispatchKeyEvent" {:type "keyDown" :key key :text key :code (str "Key" (str/upper-case key)) :windowsVirtualKeyCode code})
@@ -60,9 +57,7 @@
       (doseq [t ["Font for the Inbox" "j and k skip a row" "A third thread" "A fourth thread" "The last thread"]]
         (call dir {:command :thread! :args {:title t}}))
       ((:send! d) "Emulation.setDeviceMetricsOverride" {:width 1280 :height 800 :deviceScaleFactor 1 :mobile false})
-      ;; A laptop has no touch screen; with one, the page takes the phone's look (T630).
       ((:send! d) "Emulation.setTouchEmulationEnabled" {:enabled false})
-      ;; Keys go where focus is, as in a window that has it, however busy the machine.
       ((:send! d) "Emulation.setFocusEmulationEnabled" {:enabled true})
       ((:go d) (str "http://127.0.0.1:" port "/"))
       (let [order (wait! d (str "(" rows ").length === 5 && " rows))]

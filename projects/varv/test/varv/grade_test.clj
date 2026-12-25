@@ -77,7 +77,6 @@
                 :output (gen/choose 0 900)))
 
 (defn- turn-rows
-  "Turn's lines for messages.jsonl and runs.jsonl, with ID naming its tool call."
   [id {:keys [say code ok? ms input output]}]
   {:messages (cond-> [(cond-> {:role "assistant" :content say} code (assoc :tool_calls [(call id code)]))]
                code (conj {:role "tool" :tool_call_id id :content (if ok? "x" "err:\nboom")}))

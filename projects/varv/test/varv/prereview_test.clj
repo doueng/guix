@@ -75,8 +75,6 @@
           (str/join (for [{:keys [op text]} ls] (str ({:add "+" :del "-" :ctx " "} op) text "\n")))))))
 
 (defn expected
-  "#{[path line rule]} the model expects of FILES. A planted marker excuses
-  the with-redefs on the line after it too, whichever item planted it."
   [files]
   (set (for [{:keys [path start test?] :as f} files
              :when test?
@@ -113,7 +111,6 @@
 (def ^:private repro "! grep -q bug file.txt")
 
 (defn- diagnose-run!
-  "A bug-fix run at its diagnose phase, whose gate a reviewer judges."
   []
   (let [repo (str (fs/create-temp-dir {:prefix "prereview-repo"}))]
     (spit (str repo "/file.txt") "bug\n")

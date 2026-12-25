@@ -18,8 +18,6 @@
   (str ((or (:now-inst db) #(java.time.Instant/now)))))
 
 (defn- append!
-  "Write EVENTS, which have no :seq or :at yet, after DB's last event. Returns
-  them as written."
   [db events]
   (let [now (now-str db)
         last-seq (:seq (first (sq/query db "select coalesce(max(seq), 0) as seq from events")))

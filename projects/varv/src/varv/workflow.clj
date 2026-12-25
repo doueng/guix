@@ -240,9 +240,6 @@
       {:tree-id tid :deps (or deps {})})))
 
 (defn- repo-identity
-  "Shared repository identity for DIR so all jj workspaces of the same repo
-  share wf's check cache, while distinct repos (including temp test repos) stay
-  isolated."
   [dir]
   (let [jj-repo (fs/path dir ".jj" "repo")]
     (try
@@ -293,10 +290,6 @@
       (catch Exception _ nil))))
 
 (defn- wrap-heavy-with-timeout
-  "Wrap CMD with a timeout of LIMIT seconds inside the heavy slot, letting a
-  leading `guix shell ... -- <heavy>` resolve its profile outside the lock.
-  A gate gives up on the slot after default-timeout-s, even in a job. A check
-  guix-builder can run goes there first, with the same limit (heavy/builder-first)."
   [cmd limit dir]
   (let [wrap #(heavy/wrap (str "timeout " limit " sh -c " (shell-quote %)) :timeout-s (heavy/default-timeout-s))]
     (if-let [{:keys [prefix inner cd-dir]} (heavy/split-guix-shell cmd)]
@@ -309,13 +302,6 @@
 (defn- run-command [id st phase visit i gate]
   (if-let [cmd (command-text st (:cmd gate))]
     (let [limit (get gate :timeout default-timeout-seconds)
-          ;; Run heavy check commands under the machine-wide heavy-job slot so
-          ;; concurrent Workers' wf attest gates serialize instead of thrashing
-          ;; the laptop, and time only the check itself, not queue wait.
-          ;; A check.sh marked to take the slot itself (heavy/self-marker) runs
-          ;; outside it, so an all-cached check needs no slot; the limit then
-          ;; applies once it holds the slot, and the outer timeout leaves room
-          ;; for its wait.
           dir (or (:cwd st) (str (fs/cwd)))
           cacheable? (and (= :check (:cmd gate)) (= :zero (get gate :expect :zero)))
           fp-before (when cacheable? (tree-fingerprint dir))
@@ -341,11 +327,7 @@
                                        (p/shell {:dir (:cwd st) :out :string :err :string :continue true}
                                                 "timeout" (str limit) "sh" "-c" cmd))
               timed-out? (= 124 exit)
-              ;; The slot wrapper gave up waiting, or the person took the check out
-              ;; of the queue, so it has no result: the gate is pending, which
-              ;; records the attest without spending a visit.
               cancelled? (str/includes? (str err) heavy/cancelled-line)
-              ;; A signal, such as job-kill!'s, that ended the wait: the check never began.
               killed? (and (or heavy? self?) (#{130 137 143} exit) (heavy/ended-waiting? err))
               queued? (or killed?
                           (and (or heavy? self?) (= heavy/timeout-exit exit)
@@ -368,9 +350,6 @@
        :detail (str "no " (name (:cmd gate)) " command was given; add one with wf set --" (name (:cmd gate)) " CMD")})))
 
 (defn- run-comments
-  "The :comments gate: the added comments of the run's repo that break a
-  rule (varv.comments), written to the evidence. A directory with no jj repo
-  or no trunk has no diff to read, so the gate passes there, marked skipped."
   [id st phase visit i]
   (let [{:keys [diff skipped]} (comments/repo-diff (:cwd st))
         found (when diff (comments/findings diff))
@@ -398,10 +377,6 @@
 (defn- diff-hash [sources] (sha256 (pr-str sources)))
 
 (defn- run-verdict
-  "The verdict gate's result. In observe mode a fail passes too, marked
-  :observed, so the verdict is recorded without blocking the run.
-  An early review verdict (recorded before entering the review phase) counts
-  only while its diff hash still matches the current diff and evidence."
   [id st phase visit i gate]
   (if-let [v (verdict-for st phase visit)]
     (let [stale-early? (and (:early v) (:diff v)
@@ -433,8 +408,6 @@
         acc))))
 
 (defn- read-journal
-  "A torn last line is what a crash mid-write leaves. It was never committed, so it is dropped and the file is
-  rewritten without it. A bad line anywhere else means corruption, and reading stops."
   [id]
   (let [lines (vec (remove str/blank? (str/split-lines (slurp (journal-file id)))))
         parsed (mapv #(try (let [v (edn/read-string %)] (if (and (map? v) (:type v)) v ::torn))
@@ -455,9 +428,6 @@
   (replay (read-journal id)))
 
 (defn- locked
-  "F's value, called while this process holds run ID's lock file, which closing
-  the channel releases, so one wf's read-decide-append never interleaves with
-  another's."
   [id f]
   (locking locked
     (with-open [ch (java.nio.channels.FileChannel/open
@@ -527,10 +497,6 @@
 (declare attest-once!)
 
 (defn- refuse-stale-fail!
-  "Throws when run ST waits on a review whose fail judged a diff that has
-  changed since. Attesting would spend a visit on a verdict the fix may have
-  answered. A fail on the current diff still sends the run back, and an
-  observed one blocks nothing, so both go through."
   [wf id st]
   (let [phase (:phase st)
         {:keys [verdict diff]} (verdict-for st phase (get-in st [:visits phase]))]
@@ -653,17 +619,15 @@
   not reviewed by a weaker Opus), else sonnet-review-model when :small-low-risk?
   holds, else default-review-model."
   ([model] (review-model model nil))
-  ([model {:keys [small-low-risk?]}]
+  ([model {:keys [small-low-risk? env] :or {env sysenv/getenv}}]
    (or model
-       (sysenv/getenv "WF_REVIEW_MODEL")
-       (let [wm (sysenv/getenv "VARV_MODEL")]
+       (env "WF_REVIEW_MODEL")
+       (let [wm (env "VARV_MODEL")]
          (when (and wm (str/includes? wm "fable")) wm))
        (when small-low-risk? sonnet-review-model)
        default-review-model)))
 
-(def ^:private verdict-nudges
-  "Follow-ups asking for the missing VERDICT line. A turn that ends in text is a report, not always the end of the work."
-  2)
+(def ^:private verdict-nudges 2)
 
 (defn- cap-text [s max-chars label]
   (when (and s (not (str/blank? s)))
@@ -677,9 +641,6 @@
   (str "coalesce(" comments/landed-heads " ~ root(), roots(ancestors(@, 5) & mutable())-)..@"))
 
 (defn- review-packet
-  "Pre-bundle the run's own commits, their git-format diff, evidence file listing, key
-  notes, and the latest gate log into turn 1 so the reviewer does not burn
-  initial turns discovering them or re-running the heavy check suite."
   [cwd ev-dir]
   (let [sh (fn [& args]
              (try (let [{:keys [exit out]} (apply p/shell {:dir cwd :out :string :err :discard :continue true} args)]
@@ -723,7 +684,6 @@
          (cap-text (:note prev) 6000 "previous note") "\n\n")))
 
 (defn- find-verdict-phase
-  "Return [phase gate] for the workflow's verdict gate (for --early parallel review)."
   [wf]
   (some (fn [[p defn]]
           (when-let [g (first (filter #(= :verdict (:kind %)) (:gates defn)))]
@@ -924,7 +884,6 @@
       (println (str "  [" (cond (:pending? g) "wait" (:pass? g) "ok" :else "FAIL") "] " (describe-gate g))))))
 
 (defn- phase-order
-  "Phases in the order a run takes them: from :start along :next, then any phase that walk never reaches."
   [wf]
   (let [walk (loop [p (:start wf), acc []]
                (if (or (nil? p) (some #{p} acc))
@@ -933,7 +892,6 @@
     (vec (concat walk (remove (set walk) (keys (:phases wf)))))))
 
 (defn- spec-gate-text
-  "How the panel describes a gate in the spec. Commands show the run's own text, such as its check."
   [st gate]
   (case (:kind gate)
     :artifact (str "artifact " (:path gate))
@@ -962,8 +920,6 @@
                    (phase-order wf))}))
 
 (defn- print-status
-  "Prints run ST. The phase's principles are named with their paths, one read
-  away; FULL? (wf status --full) prints their text instead."
   [st & {:keys [full?]}]
   (println (str "run " (:id st)))
   (println (str "workflow " (name (:workflow st)) "  phase " (name (:phase st))

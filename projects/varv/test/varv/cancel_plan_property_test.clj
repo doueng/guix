@@ -14,15 +14,10 @@
             [clojure.test.check.properties :as prop]))
 
 (defn- commit
-  "STATE after PRINCIPAL's command CMD, or throws its refusal."
   [state principal cmd]
   (reduce model/fold state (:events (model/decide state principal (merge {:id "c"} cmd)))))
 
 (defn- cancelling-state
-  "A state with thread T1 whose Worker W1 was cancelled. When ROW is :no-conv,
-  W1 was cancelled while :starting (no conversation or cancel row); otherwise
-  W1 ran in conv-1 with its cancel row in state ROW plus optional distractor
-  outbox rows on other conversations or non-cancel deliveries."
   ([row] (cancelling-state row false))
   ([row distractors?]
    (let [base (-> model/empty-state
@@ -51,15 +46,11 @@
    :distractors? gen/boolean
    :agent? gen/boolean
    :jobs (gen/vector (gen/elements job-states) 0 4)
-   ;; per pass: does each stop work, does the session take the cancel
    :passes (gen/vector (gen/hash-map :stops (gen/vector gen/boolean 4)
                                      :take? gen/boolean)
                        1 8)))
 
 (defn- expected-plan
-  "Independent oracle for model/cancel-plan on W1: stops every :running job in
-  order, and appends :cancel-delivered! + :promote iff no job is :starting and
-  either there is no live agent or no :pending/:sent cancel row for W1's conv."
   [state w agent jobs]
   (let [stops (mapv #(vector :job/stop %) (filter #(= :running (:state %)) jobs))
         owed? (boolean (and (:conversation w)
@@ -75,8 +66,6 @@
       stops)))
 
 (defn- pass
-  "One reconcile! pass on STATE and JOBS for W1 with world choices P. Returns
-  [state jobs problems]."
   [state jobs agent {:keys [stops]}]
   (let [w (get-in state [:workers "W1"])
         plan (model/cancel-plan state w {:agent agent :jobs jobs})
@@ -101,10 +90,8 @@
         (recur more state jobs (conj problems [:unexpected-effect e]) i)))))
 
 (defn- run-case
-  "Problems of one generated case, or nil."
   [{:keys [row distractors? agent? jobs passes]}]
   (let [jobs (vec (map-indexed (fn [i s] {:id (str "j" i) :state s :base (str "/tmp/j" i)}) jobs))
-        ;; the last passes are a calm world: stops work and the session took the cancel
         calm (repeat (+ 2 (count jobs)) {:stops [true] :take? true})
         agent0 (if (= :no-conv row) nil agent?)]
     (props/reached! :dropped-row (= :dropped row))
@@ -129,7 +116,6 @@
                         state)]
             (if (seq problems)
               problems
-              ;; a starting job writes its identity by the next pass
               (recur more state (mapv #(cond-> % (= :starting (:state %)) (assoc :state :running)) jobs) (and agent (not (:take? p)))))))))))
 
 (deftest property-a-cancel-ends-once-running-jobs-stop

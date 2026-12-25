@@ -19,7 +19,6 @@
 (def ^:private max-literal-chars 4000)
 
 (defn- read-forms
-  "The top-level forms of CODE with their source slices, or nil when CODE does not read."
   [^String code]
   (let [rdr (clojure.lang.LineNumberingPushbackReader. (java.io.StringReader. code))
         lines (str/split code #"\n" -1)
@@ -44,7 +43,6 @@
       (catch Exception _ nil))))
 
 (defn- switched-ns
-  "The namespace FORM moves to, when it is an ns or in-ns form."
   [form]
   (when (and (seq? form) ('#{ns in-ns} (first form)))
     (let [target (second form)]
@@ -52,7 +50,6 @@
             (and (seq? target) (= 'quote (first target)) (symbol? (second target))) (second target)))))
 
 (defn- entry
-  "The checkpoint entry of a top-level FORM defined in namespace NS, or nil when it defines nothing."
   [{:keys [form source]} ns]
   (when (and (seq? form) (symbol? (first form)) (definition-heads (first form)))
     (let [head (first form)
@@ -75,9 +72,6 @@
       acc)))
 
 (defn- snapshot-code
-  "Code that maps each [ns name] of VARS to its value's readable literal, or nil when it has none.
-  Printing is bounded, so an infinite seq or a huge value yields an elided string that fails the
-  read-back check instead of stalling the control session, and a value whose printing throws is skipped."
   [vars]
   (str "(into {} (for [[n s] '" (pr-str (vec vars)) "] "
        "[[n s] (when-let [v (some-> (find-ns n) (ns-resolve s))] (try (let [x @v s (binding [*print-length* 10000 *print-level* 50] (pr-str x))] "
@@ -85,7 +79,6 @@
        "(= x (try (read-string s) (catch Exception _ ::no)))) s)) (catch Exception _ nil)))]))"))
 
 (defn- with-literals
-  "ENTRIES with each def of a readable value replaced by a def of its literal."
   [repl entries]
   (let [vars (map (juxt :ns :name) (filter :value? entries))
         literals (when (seq vars)
@@ -97,15 +90,12 @@
           entries)))
 
 (defn- quarantine!
-  "Move the checkpoint at PATH aside and return where it went."
   [path]
   (let [failed-path (str path ".failed")]
     (fs/move path failed-path {:replace-existing true})
     failed-path))
 
 (defn- read-entries
-  "The entries at PATH, or nil when there is none. A file that does not read is
-  quarantined, since merging into it would lose whatever it held."
   [path]
   (when (fs/exists? path)
     (let [code (slurp path)]
@@ -114,7 +104,6 @@
         (do (quarantine! path) nil)))))
 
 (defn- merge-entries
-  "OLD with each NEW entry replacing the entry of the same name and namespace in place, or appended."
   [old new]
   (let [key (juxt :ns :name)]
     (reduce (fn [acc e]
@@ -123,8 +112,6 @@
             (vec old) new)))
 
 (defn- rendered
-  "ENTRIES as the forms to write or replay, in order: each entry's source, with an
-  in-ns form before every change of namespace. [{:source :entry index-or-nil}]"
   [entries]
   (loop [[e & more :as es] (seq entries) i 0 ns 'user acc []]
     (if-not es
@@ -134,7 +121,6 @@
         (recur more (inc i) after (cond-> acc switch (conj switch) true (conj {:source (:source e) :entry i})))))))
 
 (defn- write-entries!
-  "Replace the file at PATH, so a crash mid-write leaves the old checkpoint, not a torn one."
   [path entries]
   (let [tmp (str path ".tmp")]
     (spit tmp (str/join "\n\n" (map :source (rendered entries))))

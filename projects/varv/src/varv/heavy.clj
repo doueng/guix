@@ -133,11 +133,6 @@
     "bazel" "bazel-runner" "monorepo-check" "chrome" "chromium" "com.google.Chrome"})
 
 (defn- prints-only?
-  "Whether WS, a command whose words name a heavy tool, only prints or plans:
-  --help or --version to a known tool, make -n or LIST=1 (the guix Makefile's
-  list mode), zig build -l, a guix dry run or a guix pull that lists, switches
-  or deletes generations. None of these builds or runs tests. Words after --
-  belong to the command the tool runs, so they do not count."
   [[w & args]]
   (let [tool (str (fs/file-name w))
         more (take-while #(not= "--" %) args)
@@ -157,10 +152,6 @@
 (def ^:private screenshot-re #"^--(screenshot|print-to-pdf|dump-dom)\b")
 
 (defn- segments
-  "CMD split as bash would into simple commands, each a vector of its words with
-  the quotes removed: a break at ; & | && || newline ( ) ` and $(. A quoted
-  word, such as a commit message or a grep pattern, stays one word, and a
-  # comment is dropped."
   [cmd]
   (let [n (count cmd)]
     (loop [i 0, in-q nil, word nil, seg [], segs []]
@@ -185,12 +176,6 @@
 (defn- option? [w] (str/starts-with? w "-"))
 
 (defn- commands
-  "The command lines CMD runs, each as its words from the command word on:
-  past variable assignments, shell keywords and wrappers such as env, timeout,
-  flatpak run or guix shell --, with bash -c's script read as commands too.
-  bash -n only reads its script for syntax, so it runs nothing. A script file
-  named to bash or sh has :script in its words' metadata. Only guix
-  shell runs the words after --: to rg, grep, jj or make they are arguments."
   [cmd]
   (letfn [(unwrap [[w & more :as ws]]
             (cond
@@ -210,7 +195,6 @@
               (#{"bash" "sh"} w)
               (let [[opts args] (loop [opts [] ws more]
                                   (cond (not (some-> (first ws) option?)) [opts ws]
-                                        ;; -o and -O, alone or last in a group, take the next word.
                                         (re-find #"^-[A-Za-z]*[oO]$" (first ws)) (recur (conj opts (first ws)) (drop 2 ws))
                                         :else (recur (conj opts (first ws)) (rest ws))))]
                 (cond (some #(re-find #"^-[a-z]*n" %) opts) nil
@@ -229,7 +213,6 @@
 (defn- script-file [dir w] (str (fs/path (fs/expand-home (str dir)) (fs/expand-home w))))
 
 (defn- script-head
-  "The first 4 KB of the regular file F as text, nil when there is none to read."
   [f]
   (when (fs/regular-file? f)
     (try (with-open [in (java.io.FileInputStream. (str f))]
@@ -251,9 +234,6 @@
                  (commands cmd))))
 
 (defn- placed-in-scripts
-  "placed, with the commands in each script file that CMD names to bash or sh
-  after the script's own, and so on for scripts they name. SEEN are the files
-  already read, which a script that runs itself would read forever."
   [cmd dir seen]
   (mapcat (fn [{:keys [ws dir] :as p}]
             (let [f (when (:script (meta ws)) (script-file dir (first ws)))
@@ -268,8 +248,6 @@
   (boolean (and (string? cmd) (some (fn [{:keys [ws dir]}] (marked-self? dir (first ws))) (placed cmd dir)))))
 
 (defn- slot-commands
-  "The commands CMD, run in DIR, runs that may need a slot, scripts' included:
-  all but a check.sh that takes the slot itself and those that only print."
   [cmd dir]
   (->> (placed-in-scripts cmd dir #{})
        (remove (fn [{:keys [ws dir]}] (marked-self? dir (first ws))))
@@ -277,8 +255,6 @@
        (remove prints-only?)))
 
 (defn- heavy-words?
-  "Whether the command of words WS needs the heavy slot: a heavy tool, or a
-  browser that does more than take a screenshot."
   [ws]
   (boolean (or (re-find heavy-re (str/join " " ws))
                (and (re-find browser-re (first ws)) (not-any? #(re-find screenshot-re %) ws)))))
@@ -384,7 +360,6 @@
           :else conv)))
 
 (defn- q
-  "S quoted for bash."
   [s]
   (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
@@ -396,7 +371,6 @@
   (or (sysenv/getenv "VARV_HEAVY_CGROUP_REQUESTS") "/run/root-helper/requests"))
 
 (defn- json-str
-  "S as a JSON string literal, ASCII only, so bash can paste it as is."
   [s]
   (str "\""
        (apply str (map (fn [c] (let [n (int c)]
@@ -414,8 +388,6 @@
       (str (or (sysenv/getenv "XDG_STATE_HOME") (str (or (sysenv/getenv "HOME") (System/getProperty "user.home")) "/.local/state")) "/obs")))
 
 (defn- span-fn
-  "The bash function that appends one obs span (desktop/lib/obs/span.clj's
-  format) to the spans file in DIR: span NAME START-MS STATUS ATTRS-JSON."
   [dir]
   (str "span() {\n"
        "  local d=" (q dir) " now; now=$(date +%s%3N)\n"
@@ -455,8 +427,6 @@
       {:holder nil :waiters []}))
 
 (defn- ticket-pids
-  "The pids at LOCK's ticket: its holder, which its holder file names since the
-  flock(1) that took the lock has exited, then those queued for it."
   [lock]
   (let [ticket (ticket-file lock)
         {:keys [holder waiters]} (queue-now ticket)
@@ -513,7 +483,6 @@
         mine (->> (for [[pid f] (held-by (keep (fn [f] (some-> (re-find #"/\d+-(\d+)$" f) second parse-long (vector f))) files))
                         :let [id (str (fs/file-name f))
                               ms (re-find #"^\d+" id)
-                              ;; Nil when the waiter started since it was listed.
                               text (try (str/trim (slurp f)) (catch Exception _ nil))]
                         :when text
                         :let [since-ms (parse-long ms)
@@ -528,7 +497,6 @@
                               id])))
         known (into #{} (map :pid) mine)]
     (into (vec (for [pid (ticket-pids lock)
-                     ;; A waiter's flock(1) queues for the ticket as its child.
                      :when (not (or (known pid) (known (some-> (proc-stat pid) (nth 1 nil) parse-long))))]
                  {:pid pid}))
           mine)))
@@ -672,8 +640,6 @@
   [lock kind]
   (let [{:keys [holder waiters]} (queue-now lock)
         waiters (if (= :heavy kind) (heavy-waiters lock) waiters)
-        ;; With lane 1 free a command still waits when lane 2 runs and memory
-        ;; is short, so the note follows lane 2's holder then.
         lane2 (when (and (= :heavy kind) (not holder)) (second-lock-file lock))
         holder (or holder (some-> lane2 queue-now :holder))
         hf (fs/file (holder-file (or lane2 lock)))]
@@ -742,8 +708,6 @@
            (str "exec 8>>" (q lock2) " 7>>" (q ticket) "\n"
                 "queue=" (q waiters) " me=$(date +%s%3N)-$$ my_est=" est-s "\n"
                 "ticket() { flock \"$@\" 7 6>&- && echo $$ > " (q (holder-file ticket)) "; }\n"
-                ;; Named only once locked, or another waiter would take the
-                ;; file for a dead one's and remove it.
                 "enter() { mkdir -p \"$queue\" && printf '%s\\n' \"$my_est\" > \"$queue/.est-$me\" && exec 6>\"$queue/.$me\" && flock 6 && printf '%s\\n' " (q (str who ": " (label cmd))) " >&6 && mv \"$queue/.$me\" \"$queue/$me\"; }\n"
                 "leave() { rm -f \"$queue/.est-$me\" 2>/dev/null; unlink \"$queue/$me\" 2>/dev/null; }\n"
                 "waits() { [ -e \"$queue/$1\" ] && ! flock -n \"$queue/$1\" rm -f \"$queue/$1\" \"$queue/.est-$1\"; }\n"
@@ -821,8 +785,6 @@
            "    flock -w \"$left\" 9 && lane=1\n"
            (str "    w=$((left < 2 ? left : 2))\n"
                 "    [ -e \"$queue/$me\" ] || cancelled\n"
-                ;; The short wait lets a waiter behind others see its cancel;
-                ;; its place is in the queue's files, so it loses nothing.
                 "    ticket -w \"$w\" || continue\n"
                 "    if ahead; then flock -u 7; sleep 0.1 6>&-; continue; fi\n"
                 "    if flock -w \"$w\" 9 6>&-; then\n"
@@ -846,10 +808,6 @@
          "export " (if light? light-held-var held-var) "=1\n"
          (when-not light? (str "[ -z \"$waited\" ] || echo " (q started-line) " >&2\n"))
          "started=$(date +%s%3N)\n"
-         ;; Stop may come while the memory cap is awaited, with no command to end yet, or
-         ;; just as the command starts. stop! marks before it lists the processes, so a
-         ;; subshell it did not list sees the mark here and never becomes the command.
-         ;; Long soak/sweep jobs run at nice 15 so interactive UI and fast checks stay responsive.
          (when-not light? "( [ -e \"$stopped\" ] || exec ") (when soak? "nice -n 15 ") "bash -c " (q cmd) " bash 9>&-" (when-not light? " 8>&- )") "\n"
          "rc=$?\n"
          (when-not light?
@@ -858,9 +816,6 @@
          "exit $rc\n")))
 
 (defn- scan-word
-  "Next shell word in S starting at or after I, respecting single/double quotes
-  and backslash escapes. Returns {:start :end :text :unquoted} or nil at end or
-  when an unquoted shell control operator is reached."
   [^String s i]
   (let [n (count s)
         i (loop [k i] (if (and (< k n) (Character/isWhitespace (.charAt s k))) (recur (inc k)) k))]
@@ -884,7 +839,6 @@
                 :else (recur (inc k) nil (.append sb c))))))))))
 
 (defn- has-unquoted-op?
-  "True when S contains an unquoted shell chaining or subshell operator."
   [^String s]
   (let [n (count s)]
     (loop [k 0, in-q nil]
@@ -911,7 +865,6 @@
   (when (string? cmd)
     (let [n (count cmd)
           skip-ws (fn [i] (loop [k i] (if (and (< k n) (Character/isWhitespace (.charAt ^String cmd k))) (recur (inc k)) k)))
-          ;; Optional leading `cd <dir> &&`
           w0 (scan-word cmd 0)
           [pos cd-dir]
           (if (and w0 (= "cd" (:text w0)))
@@ -933,17 +886,11 @@
               (recur (:end w)))))))))
 
 (defn- splittable-guix-build?
-  "Whether the words WS are a guix home or system build that can evaluate to a
-  derivation and build that apart: only options that shape the evaluation, since
-  others, such as --root or --keep-going, would be lost to the build."
   [[tool what action & args]]
   (and (= "guix" tool) (#{"home" "system"} what) (= "build" action)
        (every? #(or (not (option? %)) (re-find #"^(-L|-e|--(load-path|expression)=.*|--save-provenance)$" %)) args)))
 
 (defn- only-guix-builds-heavy?
-  "Whether every heavy command of CMD, run in DIR, is a splittable guix home or
-  system build that CMD's own shell runs by the name guix, where a shell function
-  can stand in for it. One behind env, timeout or bash -c is not."
   [cmd dir]
   (let [guix-build? (fn [[tool what & more]] (and (= "guix" tool) (#{"home" "system"} what) (some #{"build"} more)))
         own (filter guix-build? (segments cmd))
@@ -951,10 +898,6 @@
     (and (seq own) (every? splittable-guix-build? own) (= own heavy))))
 
 (defn- build-outside-slot
-  "CMD with a guix function in front that runs each guix home or system build in
-  two steps: WRAPPED-EVAL, the slot's script around the command in
-  VARV_GUIX_EVAL, prints the derivation, and guix build then builds it with no
-  slot held."
   [cmd wrapped-eval]
   (str "guix() {\n"
        "  case \"$1 $2\" in 'home build'|'system build') ;; *) command guix \"$@\"; return ;; esac\n"
@@ -983,7 +926,6 @@
             (str prefix " bash -c " (q (apply wrap inner wrap-opts)))
             (apply wrap cmd wrap-opts)))
         (if (and (= :heavy kind) (not whole?) (only-guix-builds-heavy? cmd dir))
-          ;; The comment is the label the queue shows.
           (build-outside-slot cmd (apply wrap (str "# " (label cmd) "\neval \"$VARV_GUIX_EVAL\"") wrap-opts))
           (apply wrap cmd wrap-opts))))))
 

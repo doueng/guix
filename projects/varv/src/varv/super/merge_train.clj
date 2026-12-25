@@ -66,8 +66,6 @@
   (str/includes? (str/lower-case (str err)) "stale"))
 
 (defn- train-new!
-  "Point TRAIN-WS at REV, recovering via `jj workspace update-stale` if its
-  working copy became stale."
   [train-ws rev]
   (let [{:keys [exit err]} (ws/jj-shell train-ws "new" rev)]
     (when-not (zero? exit)
@@ -77,8 +75,6 @@
         (throw (ex-info (str "jj new " rev ": " (str/trim err)) {:error :jj}))))))
 
 (defn- ensure-train-workspace!
-  "Ensure a dedicated jj train workspace exists for REPO and LANE under SUPER-DIR/train,
-  seeded with warm build caches and recovered from stale working copies."
   ([super-dir repo tip] (ensure-train-workspace! super-dir repo :normal tip))
   ([super-dir repo lane tip]
    (let [base-slug (repo-slug repo)
@@ -94,14 +90,10 @@
      ws-path)))
 
 (defn- copies-file
-  "Where TRAIN-WS lists the change ids of its copies of Workers' commits. On
-  disk, since a hub restarted during a merge check runs no `finally`, and the
-  copies would stay in the person's log for good."
   [train-ws]
   (str (fs/path train-ws ".jj" "train-copies")))
 
 (defn- abandon-copies!
-  "Move TRAIN-WS to TIP and abandon the copies it lists. The list stays when that fails, so the next run tries again."
   [repo train-ws tip]
   (let [file (copies-file train-ws)]
     (when (fs/exists? file)
@@ -133,8 +125,6 @@
   [train-ws cmd & {:keys [lock]}]
   (run-check train-ws (heavy/command cmd :dir train-ws :job? true :lock lock :est-s landing-priority-est-s)))
 
-;;; ---- Optimistic Cone-Disjoint Fast Path & Lane Routing ----
-
 (defn cones-disjoint?
   "True when two affected cones CONE-A and CONE-B cannot semantically interfere:
   neither is global (:all) and their package/lint-domain sets have empty intersection."
@@ -150,10 +140,7 @@
   (cond
     noop? true
     (str/blank? worker-check) false
-    ;; A Worker whose :check is monorepo-check already ran the exact Tier 1 plan.
     (re-find #"(?:^|[\s/])monorepo-check(?=$|\s)" worker-check) true
-    ;; A project-scoped `bazel test --config=fast //projects/P/...` covers PLAN
-    ;; iff PLAN has no lint files and its only Bazel target is that exact package.
     (and (not run-lint?) (= 1 (count bazel-targets)))
     (let [tgt (first bazel-targets)]
       (boolean (and (re-find #"\bbazel(?:-runner)?\s+test\b" worker-check)
@@ -170,8 +157,6 @@
     :normal))
 
 (defn- load-monorepo-planner
-  "Load desktop/lib/monorepo_check.clj from REPO when present, returning
-  (fn [changed-files] plan-map) or nil for non-monorepo repos."
   [repo]
   (let [lib-dir (str (fs/path repo "desktop" "lib"))
         mc-file (fs/path lib-dir "monorepo_check.clj")]
@@ -185,7 +170,6 @@
         (catch Exception _ nil)))))
 
 (defn- jj-changed-files
-  "Files changed between FROM and TO in WORKSPACE, or nil on error."
   [workspace from to]
   (when (and (not (str/blank? from)) (not (str/blank? to)) (not= from to))
     (let [{:keys [exit out]} (ws/jj-shell workspace "--ignore-working-copy" "diff" "--from" from "--to" to "--name-only")]
@@ -195,14 +179,6 @@
 (declare item-landed unlanded)
 
 (defn- try-fast-path-land!
-  "Attempt a zero-retest optimistic landing under LAND-LOCK when:
-  1. The repo has a monorepo planner (or injected PLAN-FN),
-  2. The Worker's changed cone is disjoint from everything landed on trunk since
-     its fork point, AND
-  3. Either nothing buildable/lintable changed (:noop?), or the Worker's exact
-     tree already has a valid passing check in wf's check-cache covering its cone.
-  Returns {:fast-path? true :result landing-map} when landed or conflicted, or
-  {:fast-path? false :plan my-plan} when full merge-train certification is needed."
   [{:keys [repo workspace landed landed-fn onto thread worker-check land-lock plan-fn check-cached-fn wanted?]
     :or {wanted? (constantly true)}}]
   (let [planner (or plan-fn (load-monorepo-planner repo))]
@@ -244,23 +220,17 @@
                 {:fast-path? false :plan my-plan}))))))))
 
 (defn- item-landed
-  "Current landed change IDs visible for IT, combining live :landed-fn (if any)
-  with any IDs already landed earlier in this drain batch."
   [it batch-landed]
   (let [base (if-let [f (:landed-fn it)] (f) (:landed it))]
     (vec (distinct (concat base batch-landed)))))
 
 (defn- unlanded
-  "ws/unlanded for IT, with no :commits once its landing is no longer wanted,
-  as when its Worker was cancelled, so the batch goes on without it."
   [it batch-landed]
   (if ((:wanted? it (constantly true)))
     (ws/unlanded (assoc it :landed (item-landed it batch-landed)))
     {:commits []}))
 
 (defn- resolve-dup-head
-  "Resolve the topological head change_id of scratch duplicate change IDs DUPS
-  via jj revset `heads(...)` rather than assuming stderr line order."
   [workspace dups]
   (let [revset (str "heads(" (str/join " | " dups) ")")
         heads (vec (remove str/blank?
@@ -271,25 +241,16 @@
       (first heads))))
 
 (defn- certify-subset-once!
-  "One certification attempt for SUBSET on current trunk. Always abandons all
-  scratch duplicates on conflict, error, or completion. Returns ::outdated
-  when trunk or what the Workers have to land changed while MERGE-CHECK ran, so
-  it certified something else, otherwise {:ok? ...}."
   [super-dir repo lane merge-check land-lock batch-landed subset]
   (let [first-it (first subset)
         tip-now #(:tip (ws/trunk-tip (:workspace first-it) (item-landed first-it @batch-landed) (:onto first-it)))
-        ;; Read anew before landing, since the Workers are not blocked while the check runs.
         todo-now (fn [] (mapv #(unlanded % @batch-landed) subset))
-        ;; Before the tip, since it refreshes a workspace another landing left stale.
         todo (todo-now)
         tip (tip-now)
         train-ws (ensure-train-workspace! super-dir repo lane tip)
         abandon-dups! #(abandon-copies! repo train-ws tip)]
     (abandon-dups!)
     (try
-      ;; Duplicate each Worker's commits sequentially onto cur-tip so failed batches
-      ;; never corrupt Worker workspaces or trunk, and ALL created dups are tracked
-      ;; for unconditional cleanup in `finally`.
       (let [{:keys [cur-tip conflicts error]}
             (loop [xs (map vector subset todo) cur-tip tip]
               (if-let [[it {:keys [mine commits]}] (first xs)]
@@ -331,14 +292,10 @@
 
           :else
           (do
-            ;; Point train workspace at the combined batch tip and run Tier 2 merge-check ONCE.
             (train-new! train-ws cur-tip)
             (let [chk (run-merge-check! train-ws merge-check)]
-              ;; Promote the warm cache BEFORE switching train-ws away from cur-tip,
-              ;; so untracked/ignored build caches created during merge-check are preserved.
               (when (:ok? chk)
                 (ws/save-warm-cache! repo train-ws))
-              ;; Clean up all scratch duplicates BEFORE acquiring land-lock and landing.
               (abandon-dups!)
               (if (:ok? chk)
                 (locking land-lock
@@ -352,7 +309,6 @@
                                                   :onto (:onto it)
                                                   :thread (:thread it)
                                                   :landed extra-landed})
-                                       ;; Kept to this item: failing the batch would lose what landed before it.
                                        (catch Exception e {:error (or (:error (ex-data e)) :failed) :message (ex-message e)}))]
                             (if (or (:conflicts r) (:error r))
                               (recur (rest xs) (assoc acc (:id it) r) extra-landed)
@@ -367,11 +323,6 @@
         (abandon-dups!)))))
 
 (defn- certify-subset!
-  "Rebase SUBSET of ready Worker requests onto trunk inside a train workspace,
-  run MERGE-CHECK once on the combined tip, and advance trunk under LAND-LOCK
-  only when the check passes and trunk still equals the certified base tip.
-  Re-certifies automatically if trunk or the Workers' commits changed while
-  MERGE-CHECK ran."
   [super-dir repo lane merge-check land-lock batch-landed subset]
   (let [max-retries 3]
     (loop [attempt 0]
@@ -394,7 +345,6 @@
            (get @repo-trains k))))))
 
 (defn- drain!
-  "Process all pending items in TRAIN sequentially in batches until empty."
   [train super-dir repo merge-check fallback-land-lock]
   (let [lane (or (:lane train) :normal)]
     (loop []
@@ -451,7 +401,6 @@
            land-lock coalesce-ms wanted? plan-fn check-cached-fn]
     :or {coalesce-ms 250 wanted? (constantly true)}
     :as opts}]
-  ;; Fast-fail uncommitted/wip/off-stack errors before touching the train queue.
   (let [info (unlanded {:workspace workspace :landed landed :landed-fn landed-fn :onto onto :wanted? wanted?} [])]
     (if (empty? (:commits info))
       {:onto (:tip info) :landed nil}
@@ -469,7 +418,6 @@
                                    (reset! (:running? train) true)
                                    true))]
             (when start-drainer?
-              ;; Brief coalesce window so simultaneous finishers share one check run.
               (when (pos? coalesce-ms) (Thread/sleep coalesce-ms))
               (future (drain! train super-dir repo merge-check (or land-lock default-land-lock))))
             (let [res @reply]

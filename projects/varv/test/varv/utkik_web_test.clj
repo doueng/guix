@@ -1,4 +1,3 @@
-;; What the phone's Utkik tab promises, over the real utkik daemon.
 (ns varv.utkik-web-test
   "The promises of varv.web's /api/utkik and the page's half of it: one decision
   lands on the card the phone showed or on none, patches rebuild the inbox the
@@ -33,8 +32,6 @@
 (def ^:private ^:dynamic *relay* "{:dir :before}, the way the phone's server reaches the daemon." nil)
 
 (defn- relay!
-  "A directory whose port leads to the daemon in DIR. BEFORE holds nil or
-  [n f]: f runs just before the nth request from now is passed on."
   [dir relay-dir]
   (let [ss (ServerSocket. 0 50 (InetAddress/getLoopbackAddress))
         before (atom nil)]
@@ -71,7 +68,6 @@
         (try
           (when-not (hermetic/wait-for #(:ok (utkik/call dir :ping {})))
             (throw (ex-info (str "utkik did not start: " (slurp (fs/file tmp "serve.log"))) {})))
-          ;; Two quiet threads beside each trial's own, so a list cut to one row is cut.
           (doseq [n [1 2]]
             (utkik/call dir :upsert-thread! {:source :obs :external-id (str "quiet-" n) :title "Quiet" :work-state :idle}))
           (let [relay (relay! dir (str (fs/create-dir (fs/path tmp "relay"))))]
@@ -85,7 +81,6 @@
     ok))
 
 (defn- phone
-  "What the page gets from METHOD URI: [status body]."
   [app method uri & [query body]]
   (let [{:keys [status body]} (app {:uri uri :request-method method :query-string query
                                     :headers {"tailscale-user-login" login "host" "varv.test" "origin" "https://varv.test"
@@ -93,13 +88,10 @@
                                     :body (when body (java.io.ByteArrayInputStream. (.getBytes (json/generate-string body) "UTF-8")))})]
     [status (json/parse-string body true)]))
 
-;; Decisions and patches
-
 (def ^:private gen-slot (gen/choose 0 3))
 (def ^:private gen-kind (gen/elements [:choice :approval :triage :draft]))
 (def ^:private gen-action
   (gen/frequency [[6 (gen/elements ["pick" "answer" "approve" "accept" "defer" "dismiss"])]
-                  ;; What the page would offer, so most decisions can land.
                   [6 (gen/return :offered)]]))
 
 (def ^:private gen-op
@@ -109,17 +101,13 @@
     [1 (gen/tuple (gen/return :dismiss-elsewhere) gen-slot)]
     [3 (gen/tuple (gen/return :look) gen-slot)]
     [7 (gen/tuple (gen/return :decide) gen-slot gen-action gen/nat
-                  ;; When another surface changes the card: before the tap, or
-                  ;; before the nth request the tap leads to.
                   (gen/frequency [[3 (gen/return nil)] [1 (gen/return :before-tap)] [3 (gen/choose 0 2)]])
-                  ;; Whether the phone looked at the card just before.
                   (gen/frequency [[5 (gen/return true)] [1 (gen/return false)]]))]]))
 
 (def ^:private offered {:pick "pick" :edit-draft "answer" :approve "approve" :accept "accept" :defer "defer" :dismiss "dismiss"})
 (def ^:private decided #{:dispatched :resolved :dismissed :deferred})
 
 (defn- run-ops
-  "Run OPS from a phone and another surface. Returns the first broken promise, or nil."
   [ops]
   (let [app (web/handler "/nonexistent" (constantly login) "/nonexistent" (constantly {}) (constantly {}) (:dir *relay*))
         trial (str (random-uuid))
@@ -134,7 +122,6 @@
                        {:source :obs :external-id (str trial "-" slot) :title (str "Thread " slot) :work-state :idle
                         :cards [{:id (str "c-" (name kind)) :kind kind :severity :high :options ["A" "B"]
                                  :state :open :text (str "Question " (swap! texts inc))}]}))
-        ;; Changes the words only, so a draft made just before stays on the card.
         reword! (fn [slot card]
                   (ok! :upsert-card! {:thread (tid slot) :id (:short-id card)
                                       :text (str "Question " (swap! texts inc))}))
@@ -150,7 +137,6 @@
                           _ (when (= :before-tap race) (reword! slot seen))
                           before (truth slot (:id seen))
                           raced? (atom false)
-                          ;; utkik checks no version on these, so a change after the read goes unseen.
                           race (if (and (int? race) (#{"dismiss" "defer"} action)) 0 race)
                           _ (reset! (:before *relay*) (when (int? race) [race (bound-fn [] (reset! raced? true) (reword! slot seen))]))
                           [status answer] (phone app :post "/api/utkik/decide" nil
@@ -172,7 +158,6 @@
                         (and (not @raced?) (= (:version seen) (:version before)) (not= (= 200 status) (contains? allowed action)))
                         [:page-and-utkik-disagree why]))))
         patches (atom {})
-        ;; One view cuts its lists, one holds them whole.
         refresh! (fn []
                    (some (fn [query]
                            (let [[_ now] (phone app :get "/api/utkik/inbox" query)
@@ -204,8 +189,6 @@
                :explain run-ops
                :reach #{:landed :raced :outdated :not-offered :patched :cut}))
 
-;; The stream
-
 (def ^:private limits {:connect-ms 4000 :quiet-ms 15000})
 
 (def ^:private gen-weather
@@ -218,8 +201,6 @@
               1 10))
 
 (defn- ride
-  "The page's link through WEATHER, a map a second: [open-streams-at-once link].
-  A hung attempt and a silent stream stay so, whatever the weather after."
   [weather]
   (reduce (fn [[most link now] {:keys [wanted? connect talk]}]
             (let [now (+ now 1000)

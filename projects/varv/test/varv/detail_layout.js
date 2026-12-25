@@ -1,6 +1,3 @@
-// What a reader of the open thread page sees, measured in the page by
-// detail_layout_e2e.clj with every fold open and scrolled to the end. Each
-// list names offenders only, so an empty list is a pass.
 (() => {
   const pane = document.querySelector('section.detail');
   const vw = innerWidth, vh = innerHeight;
@@ -10,7 +7,6 @@
   const ps = getComputedStyle(probe);
   const ins = {top: parseFloat(ps.paddingTop), right: parseFloat(ps.paddingRight), bottom: parseFloat(ps.paddingBottom), left: parseFloat(ps.paddingLeft)};
   probe.remove();
-  // A pane scrolls the page up and down; it bounds text like the screen does.
   const panes = new Set([pane, document.querySelector('.list'), document.body, document.documentElement, document.querySelector('#app')]);
   const name = (e) => {
     const own = e.tagName.toLowerCase() + [...e.classList].map(c => '.' + c).join('');
@@ -19,8 +15,6 @@
   };
   const clip = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   const screen = {left: ins.left, right: vw - ins.right};
-  // The box that bounds E's content: its nearest clipping ancestor, or null
-  // inside a box that scrolls sideways (a code block may hold wide lines).
   const bound = (e) => {
     for (let a = e.parentElement; a; a = a.parentElement) {
       const s = getComputedStyle(a);
@@ -69,7 +63,6 @@
     const size = parseFloat(s.fontSize), large = size >= 24 || (size >= 18.66 && Number(s.fontWeight) >= 700);
     return {el: name(e), text: clip(e.textContent), ratio: Math.round((a + 0.05) / (b + 0.05) * 100) / 100, need: large ? 3 : 4.5};
   }).filter(c => c.ratio < c.need);
-  // One element per face asked for, tagged so CDP can ask which font drew it.
   const faces = {};
   document.querySelectorAll('[data-face]').forEach(e => e.removeAttribute('data-face'));
   texts.forEach(e => {
@@ -82,14 +75,11 @@
     .map(e => ({el: name(e), text: clip(e.textContent)}));
   const seconds = (v) => Math.max(...v.split(',').map(parseFloat));
   const motion = all.map(e => { const s = getComputedStyle(e); return {el: name(e), s: Math.max(seconds(s.transitionDuration), seconds(s.animationDuration))}; }).filter(m => m.s > 0.01);
-  // Characters a prose line holds: text length over the lines it takes.
   const measure = [...pane.querySelectorAll('.md p, .md li, .summary, .q, .ask .detail')].filter(e => e.getClientRects().length).map(e => {
     const range = document.createRange(); range.selectNodeContents(e);
     const lines = new Set([...range.getClientRects()].map(r => Math.round(r.bottom))).size;
     return {el: name(e), chars: Math.round(e.textContent.length / Math.max(lines, 1)), lines};
   }).filter(m => m.lines > 1 && m.chars > 90);
-  // The header's innermost boxes, its words and buttons, as a padded bar's
-  // own edge may run under the notch.
   const top = Math.min(...[...document.querySelectorAll('.dh *')].filter(e => !e.children.length && e.getClientRects().length).map(e => e.getBoundingClientRect().top));
   pane.scrollTop = pane.scrollHeight;
   const bottom = Math.max(...[...pane.querySelectorAll('.body > *')].filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect().bottom));

@@ -160,7 +160,6 @@
           (finally (session/close! s)))))))
 
 (deftest a-changed-system-prompt-restarts-claude-code-without-the-recorded-snapshot
-  ;; Claude Code reuses a resumed conversation's recorded system prompt unless the snapshot is off.
   (with-recorded-cli
     (fn [started]
       (let [{:keys [s]} (harness)]

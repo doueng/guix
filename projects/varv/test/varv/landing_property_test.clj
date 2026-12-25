@@ -21,7 +21,6 @@
 (defn- jj [dir & args]
   (when-not (str/starts-with? (str dir) (System/getProperty "java.io.tmpdir"))
     (throw (ex-info (str "jj outside the temporary directory: " dir) {})))
-  ;; A jj that never returns (v140 hung the whole test to Bazel's 300 s) fails here, naming the command.
   (let [proc (apply p/process {:dir (str dir) :out :string :err :string} "jj" args)
         {:keys [exit out err]} (deref proc 60000 nil)]
     (when-not exit
@@ -39,8 +38,6 @@
 (defn- write! [dir file text] (spit (str (fs/path dir file)) (str text "\n")))
 
 (defn- start
-  "A world on a new repository: one commit, with BOOKMARK on it unless nil, or
-  no commit at all when BOOKMARK is :no-commits."
   [root bookmark]
   (let [repo (str (fs/create-dirs (fs/path root "repo")))
         bare? (= :no-commits bookmark)
@@ -59,9 +56,6 @@
 (defn- problem [world & what] (update world :problems (fnil conj []) (vec what)))
 
 (defn- resolve-conflicts!
-  "Settle each conflicted commit of MINE, oldest first, as a Worker might:
-  edit it and write the file whole, then start a new change on what MINE
-  now reaches, which can leave the rest of its stack above the working copy."
   [ws mine]
   (loop [n 0]
     (when-let [c (last (lines ws (str "(" mine ") & conflicts()") "change_id"))]
@@ -73,7 +67,6 @@
   (jj ws "new" (str "heads(" mine ")")))
 
 (defn- check-landing
-  "What breaks the landing rules after Worker W landed at TIP, given WORLD before."
   [world w tip before-line]
   (let [repo (:repo world)
         line (set (lines repo (str "::" tip) "commit_id"))
@@ -86,15 +79,12 @@
       (some line (mapcat #(lines repo (str "present(" % ")") "commit_id") (mapcat :stacked (remove :landed? (vals (dissoc (:workers world) (:n w)))))))
       (problem :landed-what-another-worker-stacked-on-it (:thread w))
       (not-every? #(seq (lines repo (str % " & ::" tip) "change_id")) (:landed world)) (problem :earlier-landing-left-the-line)
-      ;; jj trims the space after a prefix on an empty description.
       (not-every? #(str/starts-with? % (str/trim (workspace/thread-prefix (:thread w)))) (remove #{"start" "person"} mine))
       (problem :unprefixed (vec mine))
       true (as-> wd (reduce (fn [wd [file text]] (if (= text (file-at repo tip file)) wd (problem wd :change-lost (:thread w) file)))
                             wd (:files w))))))
 
 (defn- land
-  "Land Worker I as the controller does on a done finish: land!, then
-  advance! the person's working copy (MOVE as policy says), then retire!."
   [world i move]
   (let [{:keys [ws thread dirty?] :as w} (get-in world [:workers i])
         repo (:repo world)
@@ -137,7 +127,6 @@
       (nil? (:landed r)) (do (workspace/retire! {:repo repo :workspace ws}) (assoc-in world [:workers i :landed?] true))
       :else
       (let [tip (first (lines repo (:landed r) "commit_id"))
-            ;; Only skip shared.txt content check when conflict resolution rewrote shared.txt
             w-check (if @conflicted? (update w :files #(dissoc % "shared.txt")) w)
             world (check-landing world w-check tip before-line)
             _ (jj repo "status")
@@ -146,7 +135,6 @@
             movable? (and (empty? (lines repo (str "default@ & (::" tip " | " tip "::)") "commit_id"))
                           (empty? (lines repo (str "parents(default@) ~ ::" tip) "commit_id")))
             dirty? (seq (lines repo "default@ & ~empty()" "commit_id"))
-            ;; Both sides append to shared.txt, so they conflict exactly when the person's draft has a line and the tip changed the file.
             clash? (and (:shared-draft world) (not= (file-at repo parent "shared.txt") (file-at repo tip "shared.txt")))
             moved (workspace/advance! {:repo repo :tip tip :move move})
             valid-moved? (or (#{:moved :current :skipped} moved)
@@ -175,15 +163,11 @@
           (not valid-moved?) (problem :advance-unexpected moved))))))
 
 (defn- base-of
-  "The Worker whose commits come first when I lands: the lowest one, not
-  landed yet, that I is stacked on, or I itself."
   [world i]
   (let [on (get-in world [:workers i :on])]
     (if (and on (not (get-in world [:workers on :landed?]))) (recur world on) i)))
 
 (defn- stack
-  "Rebase Worker I's commits onto those of Worker J, as one that needs the
-  other's work does, unless either has nothing or they are stacked already."
   [world i j]
   (let [{:keys [ws dirty?]} (get-in world [:workers i])
         base (first (lines (:repo world) (str "heads(::T" j "-1@ ~ (empty() & description(exact:\"\")) ~ T" j "-1@)") "commit_id"))
@@ -198,7 +182,6 @@
   (let [repo (:repo world)
         i (pick (active world) a)
         w (get-in world [:workers i])]
-    ;; Another Worker's landing or stacking may have moved this one's commits.
     (when w (jj (:ws w) "workspace" "update-stale"))
     (case kind
       :start (if (>= (count (active world)) 3)
@@ -237,7 +220,6 @@
       :land (if-not w world (land world (base-of world i) (if (odd? b) :always nil))))))
 
 (defn- run-world
-  "Run OPS on a scratch repository (BOOKMARK as start takes it). Returns the problems found, or nil."
   ([ops] (run-world ops nil))
   ([ops bookmark]
    (let [root (str (fs/create-temp-dir {:prefix "varv-landing-property"}))]
@@ -249,7 +231,6 @@
                         :let [f (fs/path repo file)]
                         :when (not= text (when (fs/exists? f) (str/trim (slurp (str f)))))]
                     [:person-work-lost file])]
-         ;; Read before the repository is deleted, or every file counts as lost.
          (seq (doall (concat (:problems world) lost))))
        (finally (fs/delete-tree root))))))
 
@@ -273,22 +254,17 @@
                                      [1 (gen/return [[:commit 0 2] [:person-edit 0 1] [:land 0 0] [:person-commit 0 2] [:commit 1 3] [:land 1 0]])]
                                      [1 (gen/return [[:commit 0 0] [:person-share 0 0] [:land 0 1] [:person-edit 0 1] [:commit 1 1] [:land 1 1]])]])
             at (gen/choose 0 18)
-            ;; First, while two Workers are sure to be there, and with a draft of the person's for the landing to move.
             stacked (gen/frequency [[3 (gen/return [])]
                                     [2 (gen/elements [[[:commit 0 1] [:commit 1 2] [:stack 1 0] [:person-edit 0 1] [:land 0 1]]
                                                       [[:commit 0 1] [:commit 0 2] [:commit 1 4] [:stack 0 1] [:person-edit 0 1] [:land 0 1]]])]])]
     (let [b (gen/frequency [[share (gen/fmap #(* 4 %) (gen/choose 0 25))] [3 (gen/choose 0 100)]])
           kinds (for [[k w] (sort weights) :when (pos? w)] [w (gen/return k)])]
       (gen/fmap (fn [ops]
-                  ;; Some cases carry a conflict pair or a diverged-head pair (unclear-tip), somewhere in the run.
                   (let [[pre post] (split-at (min at (count ops)) ops)]
                     (vec (concat stacked pre (map (fn [[k x y]] [k (+ a x) (if (= :land k) y (* 4 (+ a y)))]) fragment) post))))
                 (gen/vector (gen/tuple (if (seq kinds) (gen/frequency kinds) (gen/return :land)) (gen/choose 0 100) b) 4 n)))))
 
 (defn- make-base!
-  "A fake output base under BAZEL-ROOT for the workspace path WS, named by
-  md5sum so the test does not share the code's digest. READ-ONLY? locks a
-  directory in it as Bazel does."
   [bazel-root ws read-only?]
   (let [base (str (fs/path bazel-root (subs (:out (p/sh {:in ws} "md5sum")) 0 32)))
         out (str (fs/create-dirs (fs/path base "execroot" "out")))]
@@ -298,9 +274,6 @@
     base))
 
 (defn- retire-problems
-  "What retiring workspace T1-1 breaks about Bazel output bases, or nil. Its base
-  must go and every other entry of the root stay: the main checkout's, those of
-  workspaces with similar names, and Bazel's own install and cache."
   [{:keys [workspace base? read-only? bazel others]}]
   (let [root (str (fs/canonicalize (fs/create-temp-dir {:prefix "varv-retire-bazel"})))
         [repo spaces bazel-root] (map #(str (fs/create-dirs (fs/path root %))) ["guix" "workspaces" "bazel"])
@@ -347,7 +320,6 @@
                :reach #{:read-only-base :no-base :base-outlived-its-workspace :symlink-to-main :bazel-missing}))
 
 (defn- add-scratch!
-  "Workspace N of REPO at PATH on REV, added by WHO as varv runs a Worker's jj, holding WORK."
   [repo path n rev who work]
   (p/shell {:dir repo :out :string :err :string :extra-env {"JJ_OP_USERNAME" (case who :mine "T1/W1" :other "T1/W11" :person "someone")}}
            "jj" "workspace" "add" "--name" n "-r" rev path)
@@ -358,10 +330,6 @@
     nil))
 
 (defn- scratch-problems
-  "What retiring Worker W1 of T1 does wrong with the workspaces SPECS that it,
-  another Worker and the person added to two repositories, or nil. Its own in the
-  temporary directory go, one a process works in only once that ended; every other
-  stays; and no file written in one is lost."
   [{:keys [specs rewrite?]}]
   (let [root (str (fs/canonicalize (fs/create-temp-dir {:prefix "varv-scratch"})))
         dir #(str (fs/create-dirs (fs/path root %)))
@@ -392,7 +360,6 @@
           (fs/delete-tree path))
         (add-scratch! repo path n rev who work)
         (when busy? (swap! holders conj (p/process {:dir path} "sleep" "600"))))
-      ;; A landing that rebases the Worker's commit gives the scratch workspaces on it other files, which leaves them stale.
       (when rewrite? (write! ws "mine" "2") (jj ws "squash"))
       (jj (repos 0) "--ignore-working-copy" "bookmark" "set" "main" "-r" "T1-1@-")
       (let [others (remove mine? spaces)
@@ -419,7 +386,6 @@
                               (after :removed-anothers-later others there?)
                               (after :lost-work (filter mine? spaces) safe?)
                               (let [want (into #{"main"} (keep #(when (and (mine? %) (#{:edit :commit} (:work %))) (str "super/W1-" (:n %)))) spaces)]
-                                ;; jj may keep a stale workspace's last snapshot, so a file deleted since can still get a bookmark.
                                 (let [spare (set (keep #(when (and rewrite? (mine? %) (= :empty-after (:work %)) (= (repos 0) (:repo %))) (str "super/W1-" (:n %))) spaces))]
                                   (when (not= want (reduce disj marks spare)) [:bookmarks marks :not want])))
                               (when (fs/exists? ws) [:workspace-left])])))))
@@ -465,7 +431,6 @@
     (is (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops))) (str why))))
 
 (deftest landing-on-a-new-repository-and-under-anothers-stack
-  ;; v95: a repository with no commit has no tip. v99: another Worker rebased onto this one's commits.
   (is (nil? (run-world [[:start 0 0] [:commit 0 1] [:land 0 1] [:start 0 0] [:commit 0 2] [:land 0 0]] :no-commits)))
   (is (nil? (run-world [[:start 0 0] [:start 0 0] [:commit 0 1] [:commit 1 2] [:stack 1 0] [:land 0 0] [:commit 0 3] [:land 0 0]]))))
 
@@ -476,7 +441,6 @@
                  (nil? (run-world (concat [[:start 0 0] [:start 0 0]] ops) bookmark)))
                :explain #(run-world (concat [[:start 0 0] [:start 0 0]] %2) %1)
                :max-size 30 :full 30 :fast 2
-               ;; The gate's 4 trials can miss any stochastic branch by chance, so the full run (30 trials) claims all 11.
                :reach (when (> (props/scale) 1)
                         #{:conflicts-resolved :off-stack :landed-after-an-earlier-landing :dirty-copy-refused
                           :unclear-tip :landed-past-the-persons-commit :bookmark-advanced

@@ -74,15 +74,10 @@
      (client/changed! dir)
      (doseq [f (when (fs/exists? (client/listeners-dir dir))
                  (sort-by str (fs/list-dir (client/listeners-dir dir))))]
-       ;; Another process may forget a view between the listing and the read.
        (try (when-let [port (parse-long (str/trim (slurp (str f))))] (post! port "changed"))
             (catch java.io.IOException _ (fs/delete-if-exists f)))))))
 
 (defn- shown
-  "STATE without what no view shows: delivery outbox, counters, tokens,
-  timers, notifications, Worker jobs/effects, health timestamps, and
-  per-event thread :updated-at stamps (real visible changes update thread
-  fields, workers, asks, replies or followups)."
   [state]
   (-> (dissoc state :notified :outbox :counters :tokens :timers)
       (update :threads update-vals #(dissoc % :updated-at))
@@ -91,27 +86,20 @@
                    (cond-> (:health %) (update :health dissoc :at :since))))))
 
 (defn- mirror-changes!
-  "Tell C's :mirror! of CHANGES (varv.facts/super-changes). super.db is the
-  record and the facts a copy of it, so a mirror that fails costs only its facts."
   [{:keys [mirror!]} changes]
   (when mirror!
     (try (doseq [change (changes)] (mirror! change))
          (catch Throwable e (binding [*out* *err*] (println "varv super: mirroring facts failed:" (ex-message e)))))))
 
 (defn- run!
-  "Commit COMMAND for PRINCIPAL on controller C. Serialized: the controller is
-  the single writer. A commit that changed what the Inbox views show reloads
-  them; a health pass that found nothing new does not."
   [{:keys [db state dir] :as c} principal command]
   (let [[before r] (locking db
                      (let [before @state
                            r (store/commit! db before principal command)]
                        (reset! state (:state r))
-                       ;; Under the lock, so the facts change in commit order.
                        (mirror-changes! c #(facts/super-changes before (:state r)))
                        [before r]))]
     (when-not (:repeat? r)
-      ;; A new commit may owe a send, a cancel or a timer: the dispatcher looks now.
       (some-> (:wake c) wake/poke!)
       (when-not (= (shown before) (shown (:state r)))
         (if-let [nv (:notify-views! c)]
@@ -120,8 +108,6 @@
     r))
 
 (defn- policy
-  "The controller's policy over the defaults: its :policy when given, else
-  ~/.config/varv/policy.edn."
   [c]
   (merge model/default-policy
          (or (:policy c)
@@ -187,8 +173,6 @@
         _ (run! c :controller {:id (str "prepared-" (:id w)) :command :worker-prepared!
                                 :args {:worker (:id w) :workspace workspace :wf-run wf-run
                                        :conversation (fs/file-name conversation) :started-at (now-ms c)}})]
-    ;; Cancelled or finished while the workspace was made: its end owes the
-    ;; cleanup now, and no session opens for it.
     (when (= :starting (get-in @state [:workers (:id w) :state]))
       (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :worker (:id w) :title (:title t) :model (:model w)
                            :workflow (:workflow w) :effort (:effort w)
@@ -202,11 +186,6 @@
                                          (seq wf-brief) (assoc :wf-brief wf-brief))})))))))
 
 (defn- launch!
-  "The side effects that make Worker W a process, then the commit that records
-  them. Each step is idempotent by the Worker's name, so a repeat after a crash
-  reuses what exists. A step that throws fails the Worker with its reason, so it
-  frees its slot and its thread shows why, and the caller still gets the error,
-  except a session that could not open because the host is down: that Worker waits."
   [c w token]
   (swap! (:launching c) conj (:id w))
   (try (launch-steps! c w token)
@@ -220,9 +199,6 @@
        (finally (swap! (:launching c) disj (:id w)))))
 
 (defn- promote!
-  "Start the next queued Worker that may run now, if any. Choosing it, moving
-  it to :starting and issuing its token is one commit, so two
-  callers at once never launch the same Worker or pass a :workers limit."
   [{:keys [state] :as c}]
   (let [t (new-token (:rng c))]
     (when-let [id (:result (run! c :controller {:id (str "promote-" (sha256 t)) :command :promote-worker!
@@ -231,8 +207,6 @@
       id)))
 
 (defn- promote-all!
-  "Start queued Workers until none may start now, as after a health pass or an
-  archive that freed slots. A failed launch fails only that Worker."
   [{:keys [state] :as c}]
   (loop [n (count (filter #(= :queued (:state %)) (vals (:workers @state))))]
     (when (and (pos? n)
@@ -247,16 +221,10 @@
     (if (str/starts-with? p "~/") (str (fs/path (fs/home) (subs p 2))) p)))
 
 (defn- listed-projects
-  "Policy :projects with ~ expanded in :repo."
   [c]
   (into {} (for [[n p] (:projects (policy c))] [(name n) (update p :repo expand-home)])))
 
 (defn- retired-standalone-map
-  "Map of normalized legacy standalone repo path -> [project-name project-entry]
-  for listed monorepo projects (those with :subdir), e.g.
-  \"/home/engstrand/projects/segel\" -> [\"segel\" {:repo \"/home/engstrand/guix\" :subdir \"projects/segel\" ...}].
-  Computed as (fs/path (fs/parent (:repo p)) (:subdir p)) so it works for both
-  ~/guix -> ~/projects/<name> and temp-dir test layouts."
   [listed]
   (into {}
         (for [[n p] listed
@@ -289,9 +257,6 @@
     (merge used listed)))
 
 (defn- quick-workflow-model
-  "Policy's :quick-model when WORKFLOW is :investigation or :quick and that
-  model is allowed by :worker-models, so read-only research and small scoped
-  fixes use Sonnet instead of burning top-tier Opus quota."
   [pol workflow]
   (when (and (#{:investigation :quick} (some-> workflow keyword))
              (:quick-model pol)
@@ -299,17 +264,6 @@
     (:quick-model pol)))
 
 (defn- resolve-start
-  "ARGS of start-worker! with what they leave out filled in, so a thread and a
-  brief are enough to continue a thread. :project names a project, which brings
-  its :repo and :check; an unknown name is refused with the known ones. Without
-  one, the thread's last Worker brings its :repo, :check and :bench — unless that
-  Worker's repo has since been retired into the monorepo in policy :projects, in
-  which case it migrates automatically to the listed monorepo project. An
-  explicit :repo pointing at a retired standalone checkout is refused. A :repo
-  that is a known project's brings that project's :check. What ARGS name always
-  wins. A last Worker's repo that no longer exists is refused rather than made
-  anew, so a moved project is named again instead of returning empty at its old
-  path."
   [c {:keys [thread project] :as args}]
   (let [listed (listed-projects c)
         retired (retired-standalone-map listed)
@@ -348,8 +302,6 @@
       qm (assoc :model qm))))
 
 (defn- start-command
-  "Start-worker! CMD as the controller commits it, with a new token: its
-  args resolved, the workflow's requirements and the policy. Returns [cmd token]."
   [c cmd]
   (let [{:keys [args] :as cmd} (update cmd :args #(resolve-start c %))
         t (new-token (:rng c))
@@ -358,9 +310,6 @@
     [(assoc cmd :token-hash (sha256 t) :policy (policy c) :requires requires) t]))
 
 (defn- start-worker*
-  "Commit start-worker! CMD for PRINCIPAL with the workflow's requirements and
-  the policy, launch the Worker unless it queued or this is a repeat, and return
-  its result with where it runs."
   [c principal cmd]
   (let [[cmd t] (start-command c cmd)
         r (run! c principal cmd)
@@ -370,17 +319,6 @@
     (merge (:result r) (select-keys (get-in @(:state c) [:workers (:id (:result r))]) [:state :workspace :buffer :conversation :wf-run]))))
 
 (defn- accept*
-  "Accept follow-ups for PRINCIPAL: one Worker takes the items CMD's :ids
-  name, on :thread or else a new thread linked to the one they came from,
-  with a brief built from them (model/accept-plan). Its repo and check come
-  from the source thread's last Worker unless :project or :repo say otherwise.
-  Low/medium follow-ups with a check default to the lightweight :quick workflow
-  (no verify.md or separate Opus review), while :high items default to :change;
-  all-:low accepts also use policy's :quick-model when allowed in :worker-models.
-  The start records the items accepted in the same commit, so a refused start
-  accepts nothing; a new thread and its start are first decided on a copy of
-  the state, so a start the model would refuse makes no empty thread. Returns
-  the start's result with its :thread."
   [c principal {:keys [id args] :as cmd}]
   (let [st @(:state c)
         {:keys [ids source title brief]} (model/accept-plan st (:ids args) (:brief args))
@@ -391,9 +329,7 @@
         quick-model (when (and all-low? (nil? (:model args)) (:quick-model pol)
                                (some #{(:quick-model pol)} (:worker-models pol)))
                       (:quick-model pol))
-        ;; What the source thread's last Worker or the named project brings.
         base (dissoc (resolve-start c (merge (select-keys args [:project :repo :check :model]) {:thread source})) :thread)
-        ;; Low/medium follow-ups with a check take :quick; :high takes :change; without a check, the source's workflow.
         workflow (or (some-> (:workflow args) keyword)
                      (if (:check base) (if small? :quick :change) (or (:workflow base) :change)))
         start (fn [thread] (assoc cmd :command :start-worker!
@@ -401,7 +337,6 @@
                                           quick-model (assoc :model quick-model))))
         thread-cmd {:id (str id "-thread") :command :thread! :args {:title title :parent source}}]
     (when-not (:thread args)
-      ;; The seq only orders, so a provisional one past every event will do.
       (let [{:keys [events result]} (model/decide st principal thread-cmd)
             st' (reduce model/fold st (map-indexed (fn [i e] (assoc e :seq (+ Integer/MAX_VALUE i) :at (str (now-inst c)) :v (model/version-of (:kind e)))) events))]
         (model/decide st' principal (first (start-command c (start result))))))
@@ -409,9 +344,6 @@
       (assoc (start-worker* c principal (start thread)) :thread thread))))
 
 (defn- reopen!
-  "Open resumed Worker WORKER's buffer on its conversation and wf run with
-  its new TOKEN, for the command with id ID. A buffer that does not open is an
-  error, and the Worker shows as ended again on the next health pass."
   [{:keys [state launch] :as c} worker token id]
   (let [w (get-in @state [:workers worker])
         buffer ((:open! launch) {:repo (:repo w) :workspace (:workspace w) :thread (:thread w) :worker (:id w) :model (:model w)
@@ -420,8 +352,6 @@
     (run! c :controller {:id (str "resumed-" id) :command :worker-prepared! :args {:worker worker :buffer buffer}})))
 
 (defn- resume*
-  "Commit resume! CMD for PRINCIPAL, then reopen the Worker's buffer unless
-  its session lives and a usage limit only paused it. Returns the Worker's id."
   [c principal cmd]
   (let [st @(:state c)
         w (get-in st [:workers (get-in st [:threads (get-in cmd [:args :thread]) :worker])])
@@ -432,8 +362,6 @@
     (:result r)))
 
 (defn- steer*
-  "Commit steer! CMD for PRINCIPAL. When it resumed a Worker whose session
-  ended, reopen its buffer, which then takes the steering text."
   [c principal cmd]
   (let [t (new-token (:rng c))
         r (run! c principal (assoc cmd :token-hash (sha256 t) :policy (policy c)))]
@@ -441,9 +369,6 @@
     (:result r)))
 
 (defn- answer*
-  "Commit reply! or approve! CMD for PRINCIPAL. When it resumed a Worker
-  whose session ended, which issues the fresh token, reopen its buffer, which
-  then reads the reply."
   [c principal cmd]
   (let [t (new-token (:rng c))
         r (run! c principal (assoc cmd :token-hash (sha256 t)))]
@@ -471,17 +396,12 @@
       (apply str (map #(format "%02x" %) (.digest md))))))
 
 (defn- final-worker
-  "Thread T's latest Worker when it may have a last message (finished or
-  waiting on a stopping ask, with a conversation), or nil."
   [st t]
   (let [w (get-in st [:workers (or (:worker t) (peek (:history t)))])]
     (when (and (:conversation w) (#{:done :failed :cancelled :waiting} (model/shown-state st w)))
       w)))
 
 (defn- final-of
-  "The last message of the latest Worker of thread T in ST, as {:worker
-  :text :preview}, once that Worker's turn is over: it finished, or waits on
-  a stopped ask. A Worker still in its turn, or one that never ran, has none."
   [{:keys [conversations]} st t]
   (when-let [w (final-worker st t)]
     (let [dir (conversation/dir conversations (:conversation w))]
@@ -489,8 +409,6 @@
         {:worker (:id w) :text text :preview preview}))))
 
 (defn- with-final
-  "Thread row T with its latest Worker's last message: :final-from and a
-  one-line :final-preview, and with FULL the whole text as :final."
   [c st full t]
   (if-let [{:keys [worker text preview]} (final-of c st t)]
     (cond-> (assoc t :final-from worker :final-preview preview)
@@ -498,18 +416,12 @@
     t))
 
 (defn- with-final-marker
-  "Thread row T with only :final-from from in-memory Worker state (no disk
-  reads), so split views know whether to show a detail placeholder while
-  fetching the selected thread."
   [st t]
   (if-let [w (final-worker st t)]
     (assoc t :final-from (:id w))
     t))
 
 (defn- sections-with-final
-  "SECTIONS with each row's last message: a preview by default, the whole text
-  outside Archived when FINAL is :full (outline view), or only :final-from
-  without disk reads when FINAL is :none (split view)."
   [c st sections final]
   (vec (for [{:keys [section] :as s} sections]
          (update s :threads
@@ -529,17 +441,13 @@
     [(or id (name kind)) (when (= :worker kind) (get-in @(:state c) [:workers id :thread]))]))
 
 (defn- vent!
-  "Record PRINCIPAL's report ARGS (vents/report) and return its vent, a new one or
-  the open one it repeats."
   [c principal args]
   (let [[from thread] (principal-name c principal)
         vent (vents/append! (:dir c) (cond-> (merge {:at (str (now-inst c)) :from from} (vents/report args)) thread (assoc :thread thread)))]
-    ;; A new vent may make a skill review due.
     (some-> (:wake c) wake/poke!)
     vent))
 
 (defn- read-command
-  "Reads never write and need no command id."
   [{:keys [db state] :as c} {:keys [command args]}]
   (let [st @state]
     (case command
@@ -553,7 +461,6 @@
                                  :followups (model/followups-view st {:thread id :now ((:now c))}))
                     events (assoc :events (locking db (store/events db 0 id))))))
       :followups (model/followups-view st (assoc args :now ((:now c))))
-      ;; Under the commit lock, so a read never sees a transaction's events before it commits.
       :events (locking db (store/events db (or (:after args) 0) (:thread args)))
       :cursor (locking db (store/last-seq db))
       :ask (model/linked st :asks (:id args))
@@ -584,7 +491,6 @@
                            :needs-you (model/needs-you sections)
                            :backlog (model/backlog-followups st now)
                            :fresh (or fresh 0)
-                           ;; The page must tell a Router that is off for good from one that is only down.
                            :router (if (false? (:router-enabled (policy c)))
                                      {:enabled false}
                                      (model/router-view st))}
@@ -597,10 +503,6 @@
 (def ^:private land-lock (Object.))
 
 (defn- merge-check-for
-  "Pre-land :merge-check command for Worker W from policy :projects, or nil when
-  merge train is not configured. Prefers an exact :project match (critical when
-  multiple monorepo projects share :repo), then falls back to :repo match
-  preferring a root entry without :subdir."
   [c w]
   (when-let [repo (:repo w)]
     (let [pol (policy c)]
@@ -619,9 +521,6 @@
                 (:cmd (or (first (filter :root? matches)) (first matches))))))))))
 
 (defn- land-worker!
-  "Land the revision of the Worker that CMD, a :done finish by PRINCIPAL, ends,
-  before the finish is committed, so a refusal leaves it running.
-  Returns what land! returns, or nil when there is nothing to land."
   [{:keys [state launch] :as c} principal cmd]
   (let [st @state
         {:keys [worker onto]} (:args (model/authorize st principal cmd))
@@ -630,9 +529,6 @@
       ((:land! launch) {:workspace (:workspace w) :onto onto :thread (:thread w) :landed (workspace/landed-ids st (:repo w))}))))
 
 (defn- advance-worker!
-  "After Worker WORKER landed TIP, move the user's working copy onto it with
-  advance!. When it stays, the thread gets a milestone saying why and how to
-  take the work, so the user decides. Called under land-lock."
   [{:keys [state launch] :as c} worker tip]
   (let [{:keys [repo thread]} (get-in @state [:workers worker])
         r ((:advance! launch) {:repo repo :tip tip :move (:move-working-copy (policy c))})]
@@ -641,9 +537,6 @@
     r))
 
 (defn- stop-jobs!
-  "Stop the detached jobs of Worker WORKER that are still running, now that it
-  ended, each marked exited 137. Jobs whose identity cannot be verified are
-  left alone."
   [{:keys [state] :as c} worker]
   (when-let [conversation (get-in @state [:workers worker :conversation])]
     (doseq [j (conversation-jobs c conversation)
@@ -651,10 +544,6 @@
       (spit (str (:base j) ".exit") "137\n"))))
 
 (defn- release-session!
-  "Move Worker W's session out of its workspace before the workspace goes. Its
-  transcript outlives the Worker, so the person can still read it, and a session
-  whose directory is deleted stays busy forever. With the host down there is no
-  session to move, so a failure is logged and the retire goes on."
   [{:keys [launch]} w]
   (when (:conversation w)
     (try ((:release! launch) {:conversation (:conversation w)
@@ -662,16 +551,12 @@
          (catch Exception e (binding [*out* *err*] (println "varv super: releasing" (:id w) "failed:" (ex-message e)))))))
 
 (defn- known-repos
-  "The checkouts Worker W may have added a workspace to: its own and each project's in the policy."
   [c w]
   (->> (cons (:repo w) (map :repo (vals (:projects (policy c)))))
        (keep #(when % (let [p (fs/expand-home %)] (when (fs/exists? p) (str (fs/real-path p))))))
        distinct vec))
 
 (defn- retire-worker!
-  "Remove Worker WORKER's workspace, and the scratch ones it added in /tmp, when
-  it is retirable?, keeping work that did not land under a bookmark. When the Worker finished :done, promote its
-  warm build caches into the rolling Btrfs cache pool before removing it."
   [{:keys [state launch] :as c} worker]
   (let [st @state
         w (get-in st [:workers worker])]
@@ -682,9 +567,6 @@
       ((:retire! launch) (assoc w :keep? (not= :done (:state w)) :scratch-repos (known-repos c w))))))
 
 (defn- effect!
-  "Run effect KIND that finished Worker W owes. Each can run again after a
-  crash: a stopped job, a closed run, a working copy already on the tip and a
-  workspace already gone are all left as they are."
   [{:keys [launch] :as c} w kind]
   (case kind
     :stop-jobs (stop-jobs! c (:id w))
@@ -693,11 +575,6 @@
     :retire (retire-worker! c (:id w))))
 
 (defn- settle!
-  "Run what finished Workers still owe (model/obligations), in order, and
-  record each under a fixed id, effect-<worker>-<kind> when done, so a repeat
-  records nothing twice. A Worker's first failure logs to stderr and ends its
-  pass; the next health pass tries again. Under land-lock, since an effect
-  moves the person's working copy."
   [{:keys [state] :as c}]
   (locking land-lock
     (doseq [id (keep #(when (:owes %) (:id %)) (vals (:workers @state)))]
@@ -714,9 +591,6 @@
               (recur))))))))
 
 (defn- sweep!
-  "The workspace directories under DIR/workspaces that no live Worker owns, as
-  {:workspace :worker :state :repo}. With CONFIRM, each is retired as its
-  Worker's finish would have been, work off the line kept under a bookmark."
   [{:keys [dir state launch] :as c} confirm]
   (let [st @state]
     (vec (for [{d :workspace :as row} (workspace/orphans dir st)
@@ -727,10 +601,6 @@
              row)))))
 
 (defn- land-queued!
-  "Take Worker ID's landing queued by event SEQ through the merge train and end
-  it: the Worker finishes, or gets mail saying what stopped it. A controller
-  that is stopping leaves a failure unrecorded, since stopping may have killed
-  the check; the next one lands it again."
   [{:keys [dir state launch stopped] :as c} id seq]
   (let [w (get-in @state [:workers id])
         landed-ids #(workspace/landed-ids @state (:repo w))
@@ -740,7 +610,6 @@
         outcome (try (let [l (if-let [mc (merge-check-for c w)]
                                (merge-train/enqueue-and-land! (assoc landing :merge-check mc
                                                                      :worker-check (:check w)))
-                               ;; The policy dropped its merge check since.
                                (locking land-lock ((:land! launch) landing)))]
                        (if (:conflicts l) {:failed (:todo l)} {:landed (:landed l)}))
                      (catch Exception e {:failed (or (ex-message e) (str e))}))]
@@ -752,8 +621,6 @@
         (promote! c)))))
 
 (defn- drive-landings!
-  "Give each queued landing a thread of its own, once. Each counts as in
-  flight, so the controller does not restart on new code under a running check."
   [{:keys [state landings in-flight] :as c}]
   (doseq [w (vals (:workers @state))
           :let [id (:id w) seq (get-in w [:landing :seq])]
@@ -768,8 +635,6 @@
       (.setDaemon true) (.start))))
 
 (defn- merge-train?
-  "Whether the :done finish of Worker W with ARGS has commits that wait for a
-  merge check. Throws what stops them from landing, so the Worker hears it at once."
   [{:keys [state launch] :as c} w args]
   (boolean
    (and (str/blank? (:override args))
@@ -781,24 +646,11 @@
                                             :landed (workspace/landed-ids @state (:repo w))}))))))
 
 (defn- finish*
-  "Finish the Worker that CMD names for PRINCIPAL. A :done finish lands its
-  revision first, under land-lock with the commit, so the next landing sees this
-  one, and moves the user's working copy onto it. A landing that left conflicts
-  commits nothing and returns them, so the Worker resolves them and finishes
-  again. Then settle! runs what its end owes and a queued Worker may take its
-  slot. A revision that needs a merge check, which takes longer than a caller
-  can wait, is queued instead: that returns model/landing-queued, as does a
-  repeat, and drive-landings! finishes the Worker later."
   [c principal cmd]
-  ;; A Worker's finish without its follow-up list, or a :done one past a wf
-  ;; run that has not passed its gates or with open vents its brief cites, is
-  ;; refused before landing, so it lands nothing. The run's status goes to decide* as data.
   (let [st @(:state c)
         w (get-in st [:workers (:worker (:args (model/authorize st principal cmd)))])
         run (:wf-run w)
-        ;; :queue? is finish*'s own word to decide*, never a caller's.
-        {:keys [args] :as cmd} (-> (update cmd :args dissoc :queue?)
-                                   (assoc-in [:args :wf-status] (when run ((:wf-status (:launch c)) run))))
+        {:keys [args] :as cmd} (assoc-in cmd [:args :wf-status] (when run ((:wf-status (:launch c)) run)))
         done? (= :done (keyword (:state-after args)))]
     (if (and done? (:landing w) (str/blank? (:override args)))
       (model/landing-queued (:id w))
@@ -806,7 +658,7 @@
             _ (model/landing-gate! principal (assoc args :wf-run run) (model/override-approval st (:id w)))
             _ (vents/landing-gate! (:dir c) principal w args)
             queue? (and done? (merge-train? c w args))
-            r (cond queue? (run! c principal (assoc-in cmd [:args :queue?] true))
+            r (cond queue? (run! c principal (assoc cmd :queue? true))
                     done? (locking land-lock
                             (let [l (land-worker! c principal cmd)]
                               (if (:conflicts l)
@@ -820,8 +672,6 @@
                         (:result r)))))))
 
 (defn- review-ask-guard
-  "Refuse ask ARGS from WORKER when it is the live skill review run's Worker
-  and the ask breaks the reviewer's rules (skill-review/ask-refusal)."
   [{:keys [dir] :as c} st worker args]
   (when (and worker (= worker (:worker (skill-review/live-run (skill-review/runs dir)))))
     (let [opened (count (filter #(= worker (:worker %)) (vals (:asks st))))]
@@ -833,7 +683,6 @@
   [c {:keys [token id command args]}]
   (try
     (if (= :poke (keyword command))
-      ;; Unauthenticated: it only asks for a dispatcher pass, which reads what changed.
       (do (some-> (:wake c) wake/poke!) {:ok true})
       (let [principal (or (principal-of @(:state c) token) (throw (ex-info "unauthorized" {:error :unauthorized})))
             command (keyword command)
@@ -893,8 +742,6 @@
       {:error :failed :message (ex-message e)})))
 
 (defn- ensure-owner-token!
-  "The owner's token, from <dir>/token when the store still knows it, else a
-  new one issued and written there, readable by the user only."
   [{:keys [dir state] :as c}]
   (let [f (fs/path dir "token")
         known (when (fs/exists? f) (str/trim (slurp (str f))))]
@@ -902,7 +749,6 @@
       known
       (let [t (new-token (:rng c))]
         (run! c :controller {:id (str "token-" (sha256 t)) :command :issue-token! :token-hash (sha256 t) :args {:principal :owner}})
-        ;; Created owner-only before the token is written, so it is never readable by others.
         (fs/delete-if-exists f)
         (fs/create-file f {:posix-file-permissions "rw-------"})
         (spit (str f) t)
@@ -924,9 +770,6 @@
     (if (fs/exists? dir) (conversation/root dir) dir)))
 
 (defn- repl-dirs
-  "Where conversation ID's REPL may keep repl.port and jobs/. A REPL writes
-  them where it started and keeps running when its session continues, so
-  that can be any conversation in the chain."
   [c id]
   (conversation/chain (conversation-root c id)))
 
@@ -934,8 +777,6 @@
   (into [] (mapcat process/jobs) (repl-dirs c id)))
 
 (defn- read-job-tail
-  "Last N lines (capped at MAX-CHARS) of log file PATH, or nil when absent/empty.
-  Strips embedded NUL bytes that sparse/binary logs can leave behind."
   [path n max-chars]
   (when (fs/exists? path)
     (try
@@ -1001,13 +842,10 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (assoc session-io :live (constantly []) :sweep! nil))
 
 (defn- session-agents
-  "Each conversation of SESSIONS to its announced session, from agent.json."
   [c sessions]
   (into {} (keep #(when-let [a (inbox/agent (conversation-root c (:conversation %)))] [(:conversation %) a])) sessions))
 
 (defn- reap!
-  "End session S of a Worker that ended: the host first, so it does not
-  respawn, then its process group. Returns whether it is gone."
   [{:keys [sessions]} s]
   (try ((:end! sessions) s)
        (catch Exception e (binding [*out* *err*] (println "varv super: the host did not end" (:conversation s) "-" (ex-message e)))))
@@ -1016,8 +854,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     gone))
 
 (defn- reap-sessions!
-  "Kill the SESSIONS of this controller's Workers that ended, each once it is
-  idle or after the grace. Returns {conversation gone?} for each it tried."
   [{:keys [state stale-since reap-grace-ms] :as c} sessions & {:keys [all?]}]
   (let [agents (session-agents c sessions)
         {:keys [kill since stale]} (sessions/plan @state sessions agents @stale-since
@@ -1052,9 +888,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     report))
 
 (defn- reap-when-idle!
-  "Watch the session of Worker WORKER, which just ended, and reap it once its
-  turn ends, as after the Worker's super-done! and report, or after the grace.
-  Stops when the session is gone or the Worker runs again."
   [{:keys [state stopped] :as c} worker]
   (doto (Thread. #(loop []
                     (let [w (get-in @state [:workers worker])
@@ -1069,9 +902,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     (.setDaemon true) (.start)))
 
 (defn- watch-ended!
-  "Start reap-when-idle! for each Worker that left the active states since the
-  last scan. Workers that ended while the controller was down are the health
-  pass's to sweep."
   [{:keys [state was-active] :as c}]
   (let [active (set (keep #(when (sessions/holds-session? %) (:id %)) (vals (:workers @state))))
         ended (remove active @was-active)]
@@ -1093,8 +923,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     (catch Exception _ false)))
 
 (defn- perform!
-  "Perform one effect of a model plan, such as model/cancel-plan's. Returns
-  false when the plan should stop here."
   [c [kind x y]]
   (case kind
     :command (do (run! c :controller (cond-> x (nil? (:id x)) (assoc :id (next-id c)))) true)
@@ -1104,7 +932,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     :promote (do (promote! c) true)
     :mailbox/send (let [{:keys [message-id text] delivery :kind} y
                         m (inbox/send! (conversation-root c x) text nil (cond-> {:message-id message-id} delivery (assoc :kind delivery)))]
-                    ;; outbox-plan records the send under message-id; the file must be it.
                     (assert (= message-id (:id m)) (str "mailbox wrote " (:id m) ", not " message-id))
                     (when-let [wake-host! (get-in c [:launch :wake-host!])] (wake-host!))
                     true)
@@ -1112,7 +939,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     (throw (ex-info (str "varv super: unknown effect " (pr-str kind)) {:error :unknown-effect :effect kind}))))
 
 (defn- perform-plan!
-  "Perform the effects of PLAN in order, up to the first that fails."
   [c plan]
   (reduce (fn [_ effect] (or (perform! c effect) (reduced false))) true plan))
 
@@ -1126,7 +952,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     (let [now (now-ms c)
           grace (or (:restart-grace-ms c) 30000)
           host-up? (delay ((get-in c [:launch :host-up?])))]
-      ;; Read anew for each: the end of one Worker may just have launched the next.
       (doseq [id (keys (:workers @state))
               :let [w (get-in @state [:workers id])]
               :when (or (model/active-states (:state w)) (= :queued (:state w)))
@@ -1158,15 +983,10 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           (and (model/auto-resume? (get-in @state [:workers (:id w)]) (policy c)) @host-up?)
           (try (resume* c :controller {:id (str "auto-resume-" (:id w) "-" (get-in @state [:workers (:id w) :auto-resumes] 0))
                                        :command :resume! :args {:thread (:thread w)}})
-               ;; A full cap refuses it until a slot frees; a failed open
-               ;; shows as ended on the next pass, which tries again.
                (catch Exception e
                  (when-not (= :cap-full (:error (ex-data e)))
                    (binding [*out* *err*] (println "varv super: resuming" (:id w) "failed:" (ex-message e))))))
 
-          ;; Its launch died with an earlier controller before it recorded a
-          ;; workspace, or failed here and could not record that either. The
-          ;; grace is for one just committed whose launch has yet to begin.
           (and (= :starting (:state w)) (not (:workspace w)) (not (contains? @(:launching c) (:id w)))
                (or (< (:state-at w Long/MAX_VALUE) (:boot-at c)) (> (- now (:state-at w Long/MAX_VALUE)) grace))
                @host-up?)
@@ -1198,10 +1018,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            (catch Exception e (binding [*out* *err*] (println "varv super: the Router did not start:" (ex-message e))))))))
 
 (defn- ensure-router!
-  "With :manage-router (and unless :router-enabled is false in policy.edn for
-  utkik Worker-Host mode), start the Router session and the Inbox when no
-  Router session runs and the host is up, at most once a restart grace. A new
-  registration revokes the token of the session that died."
   [{:keys [state launch] :as c}]
   (when (and (:manage-router c) (not= false (:router-enabled (policy c))))
     (let [conversation (or (get-in @state [:router :router :conversation]) "router")
@@ -1244,7 +1060,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
               (not idle?) (do (reset! (:router-idle-since c) nil) :waiting)
               (nil? since) (do (reset! (:router-idle-since c) now) :waiting)
               (< (- now since) idle-ms) :waiting
-              ;; A failed reopen keeps the request and tries again after the restart grace.
               (< (- now @(:router-tried c)) (or (:restart-grace-ms c) 30000)) :waiting
               :else (let [t (new-token (:rng c))]
                       (reset! (:router-idle-since c) nil)
@@ -1275,9 +1090,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   86400000)
 
 (defn- compact!
-  "Once a day, and once after each start: archive what no view needs any more
-  (model/compactable) and snapshot the state, so a start folds only the events
-  since and each dispatcher pass scans less (docs/varv-memory.html)."
   [{:keys [db state last-compact] :as c}]
   (let [now (now-ms c)]
     (when (> (- now @last-compact) compact-ms)
@@ -1296,9 +1108,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     (perform-plan! c (model/outbox-plan st waiting))))
 
 (defn- fire-timers!
-  "One pass over what is due on C's state by its clock: each Worker deadline is
-  recorded, and what waits on the person is notified and then recorded, so a
-  controller that dies in between shows it again and never loses it."
   [{:keys [state notifier now] :as c}]
   (let [now (now)]
     (doseq [cmd (model/due @state now)] (run! c :controller cmd))
@@ -1307,9 +1116,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         (run! c :controller (notify/timer k (:at item)))))))
 
 (defn- serve-web!
-  "Serve the website from controller C with WEB's options for `varv.web/serve!`.
-  While its port is taken, as by a varv web still running on its own, try again
-  every 30 s."
   [{:keys [dir conversations stopped] :as c} web]
   (let [serve! (requiring-resolve 'varv.web/serve!)]
     (doto (Thread. #(loop []
@@ -1325,17 +1131,10 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   1800000)
 
 (defn- router-busy?
-  "Whether the Router's session is in a turn, per its agent.json."
   [{:keys [state] :as c}]
   (boolean (some->> (get-in @state [:router :router :conversation]) (conversation-root c) inbox/agent :busy)))
 
 (defn- cadence
-  "How soon controller C looks at what no event tells it of, in ms, or nil
-  when nothing needs looking at until a poke or the next deadline: often
-  while a Worker is cancelling; every SCAN-MS while a Worker holds a session
-  (its jobs' exit markers and usage limits), a sent message waits for its
-  reader, the Router is in a turn (its usage limit) or a Router restart waits
-  for it to be idle."
   [{:keys [state dir scan-ms] :as c}]
   (let [st @state
         ws (vals (:workers st))]
@@ -1347,27 +1146,22 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           scan-ms)))
 
 (defn- review-limits
-  "The skill reviewer's limits on controller C, or nil when C does not run it
-  (only the served controller does) or policy turns it off."
   [c]
   (when (:skill-review c)
     (let [l (skill-review/limits (policy c))]
       (when (:enabled l) l))))
 
 (defn- run-spend
-  "What review run Worker W has spent so far, from its transcripts."
   [c w]
   (skill-review/spend (some->> (:conversation w) (repl-dirs c))))
 
 (defn- review-past
-  "The proposals earlier review runs raised on THREAD, with the person's answers."
   [st thread]
   (let [picks (into {} (mapcat :picks) (filter #(= thread (:thread %)) (vals (:replies st))))]
     (vec (for [a (sort-by :seq (filter #(= thread (:thread %)) (vals (:asks st))))]
            {:text (:text a) :answer (or (get picks (:id a)) (when (not= :open (:state a)) "dismissed unanswered"))}))))
 
 (defn- start-review!
-  "Start a review run's Worker on the Skill review thread under LIMITS."
   [{:keys [dir state conversations] :as c} limits runs vs]
   (let [st @state
         thread (or (some #(when (get-in st [:threads (:thread %)]) (:thread %)) (rseq (vec runs)))
@@ -1402,7 +1196,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           (let [_ (reset! (:review-at c) (+ (now-ms c) 60000))
                 w (get-in @state [:workers worker])
                 spent (run-spend c w)
-                ;; An ask is :sent once the person replies, and :answered once the Worker acts on it.
                 landing? (some #(and (= worker (:worker %)) (#{:sent :answered} (:state %))) (vals (:asks @state)))
                 ended! #(skill-review/record! dir (assoc spent :event "ended" :at (str (now-inst c)) :worker worker :why %))]
             (cond (or (nil? w) (#{:done :failed :cancelled} (:state w))) (ended! (name (or (:state w) :gone)))
@@ -1416,17 +1209,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
             (cond (:start d)
                   (try (start-review! c limits runs vs)
                        (catch Exception e
-                         ;; Try again in an hour, not every minute.
                          (reset! (:review-at c) (+ (now-ms c) 3600000))
                          (binding [*out* *err*] (println "varv super: starting a skill review failed:" (ex-message e) (pr-str (ex-data e))))))
                   (:blocked d) (reset! (:review-at c) (+ (now-ms c) 3600000)))))))))
 
 (defn- override-budget!
-  "Raise THREAD's spend threshold by EXTRA-TOKENS token-equivalents for
-  PRINCIPAL, and let its Worker be warned again at the new one. Where the
-  policy has a :budget.override rule, biogate asks the person first; without
-  one only the owner may. Held in memory like the warnings, so a restarted
-  controller warns early rather than late."
   [{:keys [state budget-extra budget-warned] :as c} principal {:keys [thread extra-tokens usd-cap]}]
   (let [pol (policy c)
         own (when (vector? principal) (get-in @state [:workers (second principal) :thread]))
@@ -1447,10 +1234,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           :else (refuse :forbidden "only the person raises a budget, as policy.edn has no :budget.override gate"))))
 
 (defn- check-budgets!
-  "Warn a working Worker once via steering when its conversation chain passes
-  policy's :worker-budget-tokens (default 10M teq, ~half a 5h window) plus what
-  override-budget! added for its thread, so
-  runaway threads wrap up or ask the person before burning a full window."
   [{:keys [state dir budget-warned budget-extra] :as c}]
   (when-let [cap (:worker-budget-tokens (policy c))]
     (when (pos? cap)
@@ -1465,7 +1248,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                       cap (+ cap extra)]
                 :when (>= teq cap)]
           (swap! budget-warned conj (:id w))
-          ;; Each threshold warns once, also across restarts.
           (try (run! c :owner {:id (str "budget-" (:id w) (when (pos? extra) (str "-" cap))) :command :steer!
                                :args {:thread (:thread w)
                                       :text (format "[Budget] This thread has spent %.1fM token-equivalents (~%d%% of a 5h window, over the %.1fM warning threshold). Wrap up and finish if you are close, or use (super-ask! {:kind :question :stopped true ...}) before spending more."
@@ -1474,7 +1256,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                  (binding [*out* *err*] (println "varv super: budget steer for" (:id w) "failed:" (ex-message e))))))))))
 
 (defn- mirror-heavy!
-  "Mirror who holds the heavy-job slots when that changed since C's last pass."
   [{:keys [heavy-seen] :as c}]
   (when (:mirror! c)
     (let [holders (try (seq (map #(or (:who %) (str "pid " (:pid %))) (heavy/running (heavy/lock-file))))
@@ -1485,9 +1266,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         (mirror-changes! c (constantly [{:heavy-holder (not-empty holder)}]))))))
 
 (defn- pass!
-  "One dispatcher pass of C. EVERY is its cadence: the health pass runs every
-  health-ms, and while a Worker is cancelling; the machine is observed every
-  health-ms while anything is live, else every machine-idle-ms."
   [{:keys [health-ms machine-ms] :as c} every]
   (let [now (now-ms c)]
     (when (or (some (fn [w] (= :cancelling (:state w))) (vals (:workers @(:state c))))
@@ -1524,7 +1302,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                        (- (+ @last-compact compact-ms) clock)]
                 every (conj every)
                 due (conj (- due clock))
-                ;; One already past due: look again each scan.
                 note (conj (if (> note clock) (- note clock) scan-ms)))]
     (max (min scan-ms 100) (apply min waits))))
 
@@ -1617,7 +1394,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                         (wake/wait! (:wake c) (try (next-wait-ms c every) (catch Exception _ scan-ms))))))
       (.setDaemon true) (.start)))
     (when web (serve-web! c web))
-    ;; Those a crash or restart cut short.
     (drive-landings! c)
     c))
 

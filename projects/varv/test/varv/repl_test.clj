@@ -65,13 +65,11 @@
         pid (some-> out str/trim parse-long)]
     (try
       (is pid err)
-      ;; T467: its lifeline closes with the parent, so it goes at once, not on a poll.
       (is (gone-within? 2000 [pid]) "the orphaned REPL went on running")
       (finally (when (and pid (alive? pid)) (p/shell {:continue true} "kill" "-9" (str pid)))
                (fs/delete-tree dir)))))
 
 (deftest kill-tree-takes-down-children-that-ignore-sigterm
-  ;; flatpak's bwrap outlives SIGTERM with Chrome inside it (T167).
   (let [proc (p/process "bash" "-c" "trap '' TERM; sleep 600 & sleep 600 & echo $!; wait")
         child (parse-long (str/trim (.readLine (java.io.BufferedReader. (java.io.InputStreamReader. (:out proc))))))
         pids (cons (.pid (:proc proc)) (map #(.pid %) (iterator-seq (.iterator (.descendants (.toHandle (:proc proc)))))))]
@@ -86,7 +84,6 @@
   (let [marker (str (random-uuid))
         proc (p/process {:extra-env {"BB_TEST_RUN" marker}} "bash" "-c" "exec -a 'snabb -e (require (quote [babashka.nrepl.server]))' sleep 30")
         cmdline (str "/proc/" (.pid (:proc proc)) "/cmdline")]
-    ;; leaked-controllers returns at once when it finds nothing, so wait until bash has exec'd under load.
     (loop [n 50]
       (when (and (pos? n) (not (str/includes? (str (try (slurp cmdline) (catch Exception _ ""))) "snabb")))
         (Thread/sleep 100)

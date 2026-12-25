@@ -23,8 +23,6 @@
                 (re-find #"(^|/)tests?/|_(test|e2e)\.\w+$|(^|/)test\.bb$" path))))
 
 (defn- code-of
-  "LINE's code with its string literals and comment removed, and the string
-  still open at its end. QUOTE is the string open at its start."
   [^String line quote]
   (let [n (count line) sb (StringBuilder.)]
     (loop [i 0 quote quote]

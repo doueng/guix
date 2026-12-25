@@ -55,7 +55,6 @@
      {:on-text identity :on-open identity})))
 
 (defn- sampled
-  "The reply the subscription sample builds from streamed EVENTS."
   [events]
   (with-redefs [llm/stream! (fn [& _] (stream (apply str (map #(str "data: " (json/generate-string %) "\n\n") events))))]
     (subscription)))
@@ -116,8 +115,6 @@
                            {:on-text identity :on-open identity})))))
 
 (defn- breaking-stream
-  "A response body that delivers PREFIX and then fails, as closing the connection
-  under a read does."
   [prefix]
   (let [sent (atom false)
         buf (.getBytes ^String prefix "UTF-8")]

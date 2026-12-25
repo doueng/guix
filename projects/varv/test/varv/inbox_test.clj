@@ -27,7 +27,6 @@
         (is (empty? (inbox/pending root)))))))
 
 (deftest mail-wakes-a-poller-that-scans-only-once-a-minute
-  ;; T467: nothing polls the mailbox; send! signals the live session.
   (let [root (str (fs/create-temp-dir {:prefix "varv-inbox"}))
         delivered (atom [])
         p (inbox/start! {:root root :project "/p" :scan-ms 60000 :deliver #(swap! delivered conj %)})]

@@ -43,7 +43,6 @@
       (inbox/send! (conversation/dir conv) "look at the larch")
       (host/poke! sd)
       (let [messages (fs/path (conversation/dir conv) "messages.jsonl")]
-        ;; Sooner than the host's own look every mail-ms: the poke woke it.
         (is (< 20000 host/mail-ms))
         (is (eventually 20000 #(and (fs/exists? messages) (str/includes? (slurp (str messages)) "Took the mail.")))
             "[mail] woke it at the poke and it answered")
@@ -74,17 +73,11 @@
     (is (not (host/up? sd)) "the last host's exit removes its entry")))
 
 (defn- path-of
-  "The PATH process PID started with, nil while the kernel is still loading its
-  program, when environ reads as empty."
   [pid]
   (try (some #(second (re-matches #"(?s)PATH=(.*)" %)) (str/split (slurp (str "/proc/" pid "/environ")) #"\x00"))
        (catch java.io.IOException _ nil)))
 
 (deftest a-hosted-session-gets-the-login-path-and-a-failed-turn-is-logged
-  ;; The varv-host service runs the host with only the Guix profiles on PATH.
-  ;; claude, wf and the other launchers live in ~/.local/bin, which the
-  ;; login profile adds, so a session started with the host's PATH failed
-  ;; every turn, and the host dropped the error.
   (let [home (varv.sysenv/getenv "HOME")
         local-bin (str (fs/path home ".local" "bin"))
         narrow (str/join ":" (distinct (map #(str (fs/parent %)) [(fs/which "snabb") (fs/which "bash")])))
@@ -102,7 +95,6 @@
       (with-redefs [varv.sysenv/getenv (fn ([] e) ([k] (get e k)))]
         (host/open! {:conversation conv :dir dir :title "T2 alder" :env {}})
         (testing "the session's PATH is the login shell's, not the host's"
-          ;; /proc shows no environment, or the host's, until the spawned process has run exec.
           (let [pid (.pid (:proc (:proc (get @host/sessions conv))))]
             (is (eventually 60000 #(= local-bin (some-> (path-of pid) (str/split #":") first))) (path-of pid))))
         (is (eventually 60000 #(:sid (get @host/sessions conv))) "the session started")
@@ -173,8 +165,6 @@
         (fs/delete-tree router)))))
 
 (deftest a-host-on-an-old-runtime-outlasts-its-workers-only
-  ;; A real host process whose snabb moves under it, as a new Home generation
-  ;; moves it: a Worker between turns keeps it, an idle Router does not.
   (let [tmp (fs/create-temp-dir {:prefix "varv-host-follow"})
         data (str (fs/path tmp "data"))
         sd (str (fs/path data "varv" "super"))

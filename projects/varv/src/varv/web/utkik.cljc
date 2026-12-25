@@ -38,8 +38,6 @@
   [{:keys [source handle]}]
   (if (#{"varv" "ticket" "local"} (nm source)) (str handle) (nm source)))
 
-;; The list
-
 (defn query
   "The inbox a FILTER needs, as the parameters /api/utkik/inbox and /stream take."
   [filter limit]
@@ -62,8 +60,6 @@
   "The thread id in R, what follows #utkik in the hash, or nil for the list."
   [r]
   (not-empty (second (re-matches #"/t/(.*)" (str r)))))
-
-;; Patches
 
 (def max-upserts
   "More changed rows than this and the whole inbox is sent instead."
@@ -91,8 +87,6 @@
       (when (every? known (mapcat :ids (:sections p)))
         (-> (dissoc p :base :upsert)
             (assoc :sections (mapv #(-> % (dissoc :ids) (assoc :threads (mapv known (:ids %)))) (:sections p))))))))
-
-;; The stream
 
 (defn link-step
   "What to do at NOW about stream LINK {:phase :closed/:connecting/:open, :at

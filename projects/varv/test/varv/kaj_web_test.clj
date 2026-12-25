@@ -27,7 +27,6 @@
   (.poll q ms TimeUnit/MILLISECONDS))
 
 (deftest kaj-web-auth-csrf-csp-and-lazy-term-asset
-  ;; Stub the forwards: the real ones type into the live Kaj's pane 1 (T589).
   (let [sent (atom [])
         h (web/handler "/tmp/nonexistent-varv-conv" (constantly "alice@tailnet") "/tmp/nonexistent-varv-super")]
    (with-redefs [kaj/send-input! (fn [pid text] (swap! sent conj [:input pid text]) {:ok true})
@@ -297,7 +296,6 @@
                                               :rows-map {0 [{:text "pane1-g2"}]}}))
               (let [b2 (poll-q bin-q 2000)]
                 (is (= 2 (:gen (kaj/parse-delta-header b2)))))
-              ;; Now in-flight == 2 (gen 1 and gen 2 unacked). Push gen 3 then gen 4.
               (swap! pane-frames assoc 1
                      (kaj/encode-delta-frame {:pane-id 1 :gen 3 :cursor-vis? true
                                               :rows-map {0 [{:text "pane1-g3"}]}}))
@@ -307,13 +305,11 @@
                                               :rows-map {0 [{:text "pane1-g4"}]}}))
               (Thread/sleep 120)
               (is (nil? (poll-q bin-q 150)) "no frame sent while 2 frames remain unacked")
-              ;; Send ACK for gen 1 -> coalesced gen 4 flushes immediately
               (ws/send! client (json/generate-string {:type "ack" :gen 1}))
               (let [b4 (poll-q bin-q 2000)
                     d4 (kaj/decode-delta-frame b4)]
                 (is (= 4 (:gen d4)))
                 (is (= "pane1-g4" (-> d4 :rows-map (get 0) first :text))))
-              ;; Ack gen 4 to clear window
               (ws/send! client (json/generate-string {:type "ack" :gen 4})))
 
             (testing "WS input, paste, and ctl commands forward to kaj and push updated status"

@@ -17,7 +17,6 @@
   (str (.toLocalDateTime (ZonedDateTime/ofInstant (Instant/ofEpochMilli ms) (ZoneId/of zone)))))
 
 (defn- limit-problem
-  "What classify gets wrong about generated limit message C, or nil."
   [{:keys [text now zone real-zone window style want want-ms]}]
   (let [{:keys [kind until] w :window} (limits/classify text :now now :zone (ZoneId/of zone))]
     (props/reached! style)
@@ -71,11 +70,9 @@
                    (props/reached! :window-in-bounds (and use-window? (= :limit kind) in-window? (some? until)))
                    (props/reached! :window-out-of-bounds (and use-window? (= :limit kind) (not in-window?) (nil? until)))
                    (and (or (nil? until) (< (- now 300000) until (+ now limits/max-pause-ms)))
-                        ;; Adversarial false positives must NOT parse a reset time
                         (if (some #(str/includes? t %) ["99999999999999999999" "month" "monitor" "friendly" "satisfied" "may 15 minutes" "0pm" "0am" "15am" "25:99" "Feb 30"])
                           (nil? (limits/reset-at t now (ZoneId/of "UTC")))
                           true)
-                        ;; Nov. 28 MUST parse a reset time
                         (if (str/includes? t "Nov. 28")
                           (some? (limits/reset-at t now (ZoneId/of "UTC")))
                           true))))
@@ -103,7 +100,6 @@
                :reach #{:clock-same-day :clock-other-day :label-nil}))
 
 (deftest the-messages-the-person-sees
-  ;; 12:00 UTC on Wednesday 25 November 2026.
   (let [now (.toEpochMilli (Instant/parse "2026-11-25T12:00:00Z"))
         at (fn [text] (some-> (:until (limits/classify text :now now :zone (ZoneId/of "UTC"))) Instant/ofEpochMilli str))]
     (is (= "2026-11-25T15:20:00Z" (at "Claude Code: You've hit your 5-hour limit · resets 3:20pm (Europe/London)")))

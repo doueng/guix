@@ -13,7 +13,6 @@
             [varv.laptop-e2e :as laptop]))
 
 (defn- walk
-  "The tab's jobs through D; [[check passed? detail] ...]."
   [d shots]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-heavy-e2e"}))
         lock (heavy/lock-file)
@@ -29,7 +28,6 @@
         wait! (fn [js] (#'laptop/wait! d js))
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)
         shot! (fn [n] (try ((:shot d) (str (fs/path shots n))) (catch Exception _ nil)))
-        ;; The queue as the page lists it: each place's Worker ids, top down.
         shows (fn [place & whos]
                 (wait! (str "[...document.querySelectorAll('.heavy-place')][" place "] && [...[...document.querySelectorAll('.heavy-place')][" place "].querySelectorAll('.heavy-what b')].map(e => e.textContent).join() === '" (str/join "," whos) "'")))
         row (fn [who] (str "[...document.querySelectorAll('.heavy-item')].find(e => e.querySelector('b').textContent === '" who "')"))
@@ -72,7 +70,6 @@
       (press! "W6" "Cancel")
       (check! "the builder's waiter is cancelled too" (shows 1 "W5"))
       (check! "with its command" (= [75 true] (exit-of (@procs "W6"))))
-      ;; The page is a moment old when W3 ends under it.
       (wait! (str "!!" (row "W3")))
       ((:eval d) (str (row "W3") ".querySelector('.heavy-row').click()"))
       (wait! (str "!!" (row "W3") ".querySelector('.heavy-actions')"))

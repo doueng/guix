@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; T445: the Router's past decisions as a dataset for distilling a small triage
-;; model on Colab (see README.md here). Each row is one message the person sent
-;; to the Router, the threads it could have gone to, and what the Router (Claude)
-;; did with it: "new" (super-thread!), "none" (answered or acted without a
-;; thread), or an existing thread id (super-start!, super-steer!, ...).
-;;   snabb eval/colab/router/dataset.bb [OUT.jsonl] [--state DIR]
-;; DIR defaults to ~/.local/share/bbh (conversations/ and super/super.db).
-;; The last fifth, by time, is the test split; nothing in it is trained on.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
@@ -23,7 +15,6 @@
 (defn q [sql] (:out (p/shell {:out :string} "sqlite3" "-separator" "\t" db sql)))
 (defn conv [d] (str state "/conversations/" d))
 
-;; The Router's transcript is a rollover chain: router, then each continued-in.
 (def chain (loop [d "router" acc []]
              (let [f (str (conv d) "/continued-in")]
                (if (fs/exists? f) (recur (str/trim (slurp f)) (conj acc d)) (conj acc d)))))
@@ -38,7 +29,6 @@
 (defn other-mail? [m] (and (= "user" (:role m)) (string? (:content m)) (re-find #"^\[Mail|^o\d+ " (:content m))))
 
 (defn segments
-  "Each input with the messages after it, up to the next mail."
   [ms]
   (loop [ms ms cur nil out []]
     (if-let [m (first ms)]
@@ -62,7 +52,6 @@
                     (some-> (re-find #"\(super-steer! \"(W\d+)\"" s) second worker->thread)
                     (when-not (re-find #"\(super-steer! " s) "none")))))
 
-;; When each input arrived, as an event seq, and what each thread was doing.
 (def queued (for [l (str/split-lines (q "select seq, at, data from events where kind in ('router-queued','outbox-sent') order by seq"))
                   :let [[s at d] (str/split l #"\t" 3) o (second (re-find #":(?:outbox|id) \"(o\d+)\"" d))] :when o]
               [o (parse-long s) (.toEpochMilli (java.time.Instant/parse at))]))
@@ -94,8 +83,6 @@
     (cond (< m 60) (str m "m") (< m 2880) (str (quot m 60) "h") :else (str (quot m 1440) "d"))))
 
 (defn thread-state
-  "What the Router could see of thread t at event s: working, asking,
-  resolved or idle, and how long since it last did anything."
   [t s at]
   (let [evs (take-while #(< (first %) s) (timeline t))
         last-of (fn [& ks] (or (last (keep #(when ((set ks) (second %)) (first %)) evs)) -1))
@@ -120,8 +107,6 @@
          (filter #(pos? (second %))) (sort-by (comp - second)) (take n) (map first))))
 
 (defn candidates
-  "What the Router could have picked: threads the message names, the 22 most
-  recently active, then up to 8 whose titles share words with it."
   [s text]
   (let [named (filter #(some-> (first (activity %)) (< s)) (map str/upper-case (re-seq #"(?i)\bT\d+\b" text)))]
     (vec (take 32 (distinct (concat named (recent s 22) (lexical s text 8)))))))
@@ -148,14 +133,12 @@
        "\n\nAnswer:"))
 
 (defn went
-  "Where a past message went, naming the thread a 'new' decision created."
   [r next-seq]
   (if (= "new" (:label r))
     (or (some #(when (< (:seq r) (:seq %) (or next-seq Long/MAX_VALUE)) (str "new " (:id %))) created) "new")
     (:label r)))
 
 (defn with-history
-  "Each row with the person's previous three messages and their outcomes."
   [rows]
   (let [v (vec rows)]
     (for [i (range (count v))]

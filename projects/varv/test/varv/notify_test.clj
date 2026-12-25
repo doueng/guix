@@ -13,7 +13,6 @@
    :asks {}})
 
 (defn- ask
-  "STATE with an ask open since epoch ms 0, or since AT when the id is [id at]."
   [state id thread text & labels]
   (let [[id at] (if (vector? id) id [id 0])]
     (assoc-in state [:asks id] {:id id :thread thread :state :open :text text :kind :question :opened-at at
@@ -22,7 +21,6 @@
 (defn- answer [state id] (assoc-in state [:asks id :state] :sent))
 
 (defn- told
-  "STATE after ITEMS, as tick! returned them, were recorded as notified."
   [state items]
   (reduce (fn [s [k item]] (model/fold s {:kind :timer-fired :data (:args (notify/timer k (:at item)))})) state items))
 
@@ -62,8 +60,6 @@
       (is (empty? (notify/waiting (assoc-in late [:workers "W1" :state] :working))) "leaving the state clears it"))))
 
 (deftest a-finish-is-not-news
-  ;; T495: a Worker that finished, however long it ran and though its thread
-  ;; is unread, raises no notification; the Inbox shows it.
   (let [done (-> base (update-in [:workers "W1"] assoc :state :done :state-at (* 60 60000))
                  (assoc-in [:threads "T1" :milestone-seq] 4)
                  (assoc-in [:threads "T1" :summary] "W1 landed abc12345"))]

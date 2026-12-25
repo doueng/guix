@@ -1,4 +1,3 @@
-;; The real varv.super controller under the simulated disk and a tape of races.
 (ns varv.sim.controller
   "The controller half of the simulation in varv.sim.world: a tape of stimuli
   drives the real varv.super, opened with init-controller! :single-threaded?,
@@ -29,8 +28,6 @@
 (def ^:private max-workers 2)
 
 (defn- draw-kinds
-  "The kinds a tape draws from, each as often as its weight. Without starts,
-  sessions and passes nothing happens; each other kind is in two tapes of three."
   [pick]
   (vec (concat [:start :start] (repeat (+ 2 (mod (pick) 4)) :session) (repeat (+ 2 (mod (pick) 4)) :pass)
                (mapcat (fn [kind] (repeat (nth [0 1 3] (mod (pick) 3)) kind))
@@ -55,8 +52,6 @@
   {:kill-ppm 300000 :slow-ppm 250000 :mirror-ppm 20000})
 
 (defn generate-tape
-  "N stimuli from SEED. Half come within seconds of the last, a quarter after
-  minutes and a quarter after up to a day, past every deadline and compaction."
   [seed n]
   (let [swarm (world/fork-rng (world/make-rng seed) "controller-kinds")
         kinds (draw-kinds #(world/rand-range! swarm 0 1000000))]
@@ -71,7 +66,6 @@
                                 2 (world/rand-range! rng 15000 900000)
                                 (world/rand-range! rng 900000 86400000))}
              (world/chance?! rng (:kill-ppm rates)) (assoc :kill (let [seam (one-of (seams kind (:other seams)))]
-                                                                      ;; An event has many commits and seldom a second launch.
                                                                       [seam (if (#{:in-commit :after-commit :after-send} seam) (inc (mod (pick) 3)) 1)]))
              (world/chance?! rng (:slow-ppm rates)) (assoc :slow {:nth (inc (mod (pick) 3)) :ms (world/rand-range! rng 100 120000)
                                                                    :kind (one-of beside) :pick (pick)})
@@ -83,9 +77,6 @@
   (swap! (:violations w) conj {:kind kind :at (- @(:clock w) start-ms) :detail detail}))
 
 (defn- seam!
-  "The process meets the outside at place TAG. It dies here when the event's
-  :kill says so: an Error, which the controller's handlers for exceptions let
-  by, as nothing in a process handles its own SIGKILL."
   [w tag]
   (when-let [[_ left] (some-> (:kill @(:event w)) (as-> k (when (= tag (first k)) k)))]
     (if (= 1 left)
@@ -102,7 +93,6 @@
   (fs/delete-if-exists (fs/path (root-of w conversation) "agent.json")))
 
 (defn- open-session!
-  "The host opens CONVERSATION's session: its new token replaces the last one."
   [w {:keys [conversation token]}]
   (when-not @(:host-up? w) (throw (ex-info "no host" {:error :no-host})))
   (seam! w :before-open)
@@ -112,7 +102,6 @@
   (str "buf-" conversation))
 
 (defn- shown-to-views
-  "What a view draws from the controller's answer: who runs, and who waits for whom."
   [c]
   (let [st @(:state c)]
     (mapv (fn [{:keys [id title resolved-at summary]}]
@@ -124,8 +113,6 @@
 (declare act!)
 
 (defn- reload-views!
-  "The view reload a commit causes. When the event's :slow names this one, time
-  passes and something else runs before the views read."
   [w]
   (seam! w :after-commit)
   (when-let [{n :nth :as slow} (:slow @(:event w))]
@@ -139,8 +126,6 @@
   (when-let [c @(:controller w)] (reset! (:view w) (shown-to-views c))))
 
 (defn- mirror!
-  "The facts as factd would hold them, folded from each change as
-  varv.facts/mirror-super-state! writes it."
   [w {:keys [thread-id open-threads] :as change}]
   (when (:mirror-fails @(:event w))
     (reset! (:facts-behind? w) true)
@@ -176,13 +161,10 @@
                      :retire! (constantly nil) :release! (constantly nil)
                      :host-up? #(deref (:host-up? w)) :wake-host! #(seam! w :after-send)}})
         c (assoc c :owner-token (str/trim (slurp (str (fs/path (:dir w) "token")))))]
-    ;; Views reconnect to a restarted controller and read it afresh.
     (reset! (:view w) (shown-to-views c))
     (reset! (:controller w) c)))
 
 (defn- new-root!
-  "A new directory whose name always has the same length. The path is stored in
-  super.db, and a longer one moves its pages, and with them every disk fault."
   []
   (let [dir (fs/path (fs/canonicalize (fs/temp-dir)) (format "varv-sim-controller-%010d" (rand-int Integer/MAX_VALUE)))]
     (if (fs/exists? dir) (recur) (str (fs/create-dir dir)))))
@@ -213,8 +195,6 @@
   (fs/delete-tree (:root w)))
 
 (defn- one-command-past?
-  "Whether DB is STATE and the events of one more command, one whose commit
-  failed though its frames reached the disk."
   [db state]
   (let [rows (map @#'store/read-event
                   (sq/query db "select * from events where seq >= (select coalesce(max(seq), 0) from events where kind = 'snapshot') order by seq"))
@@ -223,9 +203,6 @@
     (and past (= 1 (count (distinct (map :at (drop past rows))))))))
 
 (defn- restart!
-  "The process ends as it stands and a new one opens the same files. After a
-  power cut they hold what simvfs kept. Either way the new state must be what
-  the old one acknowledged, or that and one command it never answered."
   [w]
   (let [acknowledged (state-of w)
         power-cut? (vfs/crashed? (:dir w))]
@@ -243,8 +220,6 @@
 (defn- faults-so-far [w] (vfs/stats (:dir w)))
 
 (defn- request!
-  "Send REQ to the controller. One a disk fault or a death left unanswered is
-  kept, and sent again under its id until the controller answers."
   [w req]
   (let [before (faults-so-far w)
         req (cond-> req (not (:id req)) (assoc :id (str "req-" (swap! (:requests w) inc))))
@@ -263,14 +238,10 @@
   (sort-by (comp model/id-order :id) (filter (comp states :state) (vals (:workers (state-of w))))))
 
 (defn- live-sessions
-  "The active Workers whose session runs."
   [w]
   (filter #(some->> (:conversation %) (root-of w) inbox/agent) (workers-in w #{:starting :working :cancelling})))
 
 (defn- take-mail!
-  "CONVERSATION's session takes its mail as varv.session does: into the
-  transcript first, once per message id, then out of the mailbox. With DIES? it
-  ends in between."
   [w conversation dies?]
   (doseq [{:keys [id text]} (inbox/pending (root-of w conversation))]
     (if (get-in @(:sessions w) [conversation :transcript id])
@@ -303,7 +274,6 @@
 
 (defn- pass! [w]
   (try (super/step-pass! @(:controller w))
-       ;; The served dispatcher logs what a pass throws and goes on to the next.
        (catch Exception e (when-not (seq (faults-so-far w)) (throw e)))))
 
 (defn- act! [w {:keys [kind pick]}]
@@ -328,7 +298,6 @@
       :restart (restart! w))))
 
 (defn- facts-of
-  "The facts STATE should have: a thread's Worker is its newest."
   [state]
   (let [open (sort-by model/id-order (keep #(when-not (:resolved-at %) (:id %)) (vals (:threads state))))
         of (fn [kind t] (filter #(= t (:thread %)) (vals (kind state))))]
@@ -338,8 +307,6 @@
                               worker (assoc :worker-state (:state worker)))]))}))
 
 (defn- running
-  "The Workers that take up the machine: launching, or in a session that is
-  there. Seen from outside, as the model's own count of slots may be the fault."
   [w]
   (let [st (state-of w)]
     (filter #(and (model/active-states (:state %)) (not (get-in st [:threads (:thread %) :resolved-at]))
@@ -362,7 +329,6 @@
     (when-let [e (vfs/last-error)] (violate! w :vfs-callback-error (ex-message e)))))
 
 (defn- event!
-  "Run F as EVENT, with its faults, then restart the controller if it died in it."
   [w event f]
   (reset! (:event w) event)
   (vfs/arm! (:dir w) (:disk? event))
@@ -373,7 +339,6 @@
     (check! w)))
 
 (defn- ask-again!
-  "The person repeats the oldest request that got no answer."
   [w]
   (when-let [req (first @(:unanswered w))]
     (swap! (:unanswered w) subvec 1)
@@ -381,9 +346,6 @@
     (request! w req)))
 
 (defn- settle!
-  "With no more faults and every session taking its mail, all that is owed must
-  come to rest: requests answered, mail delivered, pauses over, launches and
-  cancels complete, and no Worker queued beside a free slot."
   [w]
   (reset! (:host-up? w) true)
   (dotimes [_ 24]
@@ -405,10 +367,6 @@
       (violate! w :thread-nobody-was-told-of {:told @(:threads-made w) :are (keys (:threads st))}))))
 
 (defn run-tape
-  "Drive TAPE, or only its events in ACTIVE-INDICES, through a controller of its
-  own, and with CHECK-LIVENESS? let it settle. Stops at the first violation.
-  Returns {:events :violations :violation-kind :reach :hash}, :hash over the
-  event log and every transcript."
   [{:keys [seed profile tape active-indices check-liveness?] :or {profile world/clean-profile check-liveness? true}}]
   (binding [*err* (java.io.StringWriter.)]
     (let [w (init-world {:seed seed :profile profile})

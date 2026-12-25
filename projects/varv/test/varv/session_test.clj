@@ -231,9 +231,6 @@
            (tool-results h)))))
 
 (deftest job-wait-moves-the-deadline-instead-of-timing-out
-  ;; Only what the deadline is about runs under the short one: starting a job
-  ;; takes longer than that on a loaded machine. The job ends when told to, so
-  ;; no order of events depends on how fast the machine is.
   (let [dir (str (fs/create-temp-dir {:prefix "varv-test"}))
         go (str (fs/path dir "go"))
         h (harness (str "(load-file " (pr-str hermetic/init-file) ")")
@@ -600,7 +597,7 @@
     (session/close! used)
     (is (fs/exists? (fs/path root "used" "messages.jsonl")))))
 
-(defn- untag "TEXT with mail tags' message ids removed." [text] (str/replace (str text) #"\[(Steering|Mail) [^\]]+\]" "[$1]"))
+(defn- untag [text] (str/replace (str text) #"\[(Steering|Mail) [^\]]+\]" "[$1]"))
 
 (deftest mail-arriving-during-evaluation-reaches-the-next-model-request
   (let [h (harness "" [{:code "(Thread/sleep 250) :finished"} "done"])
@@ -672,7 +669,6 @@
       (is (not (:evaluating @s)))
       (finally (stop! h)))))
 
-
 (deftest steering-is-acked-by-its-tag-not-by-matching-text
   (let [h (harness "" ["done"])
         s (:s h)]
@@ -719,7 +715,6 @@
       (finally (stop-watch) (stop! h)))))
 
 (deftest a-cancel-wakes-the-watch-without-polling
-  ;; T467: the sender's signal wakes the watch; its scan is only a fallback.
   (let [h (harness "" ["done"])
         _ (varv.inbox/announce! {:root (:dir h)} false)
         stop-watch (session/watch-controls! (:s h) :scan-ms 60000)]
@@ -785,7 +780,6 @@
     (try
       (session/prompt! s "hello")
       (is (not (session/cold-wake? s)) "fresh cache does not trigger cold-wake")
-      ;; Simulate 60 minutes idle with 80k in context.
       (swap! s assoc :last-request-ms (- (System/currentTimeMillis) (* 60 60000)))
       (is (session/cold-wake? s) "idle past 55m with >=60k triggers cold-wake")
       (session/prompt! s "after idle")

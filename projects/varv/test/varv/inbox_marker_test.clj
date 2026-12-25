@@ -17,8 +17,6 @@
 (deftest a-job-read-while-it-launches-is-starting-not-unidentified
   (let [root (str (fs/create-temp-dir {:prefix "varv-marker"}))
         base (str (fs/path root "jobs" "j"))
-        ;; A machine up for an hour, so the backdated .cmd below is after boot
-        ;; whatever this laptop's uptime is.
         boot (assoc (process/boot) :at-ms (- (System/currentTimeMillis) 3600000))
         state #(mapv :state (process/jobs root boot))]
     (fs/create-dirs (fs/path root "jobs"))
@@ -42,11 +40,7 @@
                       "W2" {:id "W2" :thread "T1" :state :working}}}]
     (is (= [:working :working] ((juxt :execution :status) (row st "T1"))))))
 
-;; Sequences of thread events: the marker follows the thread's execution.
-
 (defn- commit!
-  "STATE after PRINCIPAL's command CMD with a deterministic command id.
-  Unexpected refusals throw instead of being silently swallowed."
   [state principal cmd]
   (let [n (inc (:marker/seq (meta state) 0))
         {:keys [events]} (model/decide state principal (assoc cmd :id (str "m-" n)))
@@ -54,14 +48,11 @@
     (with-meta after (assoc (meta state) :marker/seq n))))
 
 (defn- current
-  "T1's Worker while it has one: the newest, when it is queued or active."
   [state]
   (let [w (last (sort-by (comp model/id-order :id) (filter #(= "T1" (:thread %)) (vals (:workers state)))))]
     (when (or (= :queued (:state w)) (model/active-states (:state w))) w)))
 
 (defn- observe
-  "STATE after a health pass over T1's current Worker reading JOBS. Its
-  metadata's :streak counts the passes in a row that saw a problem."
   [state jobs]
   (if-let [w (current state)]
     (-> (commit! state :controller {:command :health! :args {:worker (:id w) :at 0
@@ -70,8 +61,6 @@
     state))
 
 (defn- step
-  "STATE after the world does ACTION to thread T1. Maintains an independent
-  twin (:exec and :streak in metadata) without consulting model/execution."
   [state action]
   (let [w (current state)
         finish (fn [st-after]
@@ -97,13 +86,11 @@
                     (commit! :controller {:command :cancel-delivered! :args {:worker (:id w)}})
                     (vary-meta assoc :exec :cancelled))
                 state)
-      ;; one pass reads a job nobody can identify, as one read mid-launch did
       :flake (observe state [{:id "j" :state :unknown}])
       :mid-launch (observe state [{:id "j" :state :starting}])
       :heal (observe state [{:id "j" :state :running}]))))
 
 (defn- expected
-  "Independent twin oracle for T1's marker, from the test's own tracked :exec and :streak."
   [state]
   (let [{:keys [exec streak] :or {exec :none streak 0}} (meta state)
         sick (>= streak 2)]
@@ -119,7 +106,6 @@
               1 25))
 
 (defn- run-actions
-  "The first [action expected shown] where T1's marker is wrong, or nil."
   [actions]
   (loop [[a & more] actions
          state (with-meta (commit! model/empty-state :owner {:command :thread! :args {:title "t"}})

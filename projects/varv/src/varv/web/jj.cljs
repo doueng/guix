@@ -1,6 +1,3 @@
-;; The jj tab (T260), loaded the first time #jj opens: the log graph of a
-;; repo, a change with its description and diff, the op log, and actions
-;; that show the jj command and ask before they run it.
 (ns jj
   (:require [app :as app]
             [clojure.string :as str]))
@@ -20,12 +17,9 @@
 
 (defn- error! [e] (put! :error (.-message e)))
 
-;; Reading
-
 (defn- node-count [rows] (count (filter :commit rows)))
 
 (defn- sync-log!
-  "Fetch the first LIMIT nodes again, or the next page when MORE?."
   [& [more?]]
   (let [{:keys [log revset]} (jj)
         have (node-count (:rows log))
@@ -63,8 +57,6 @@
 (defn- diff-key [commit path] [commit path])
 
 (defn- read-stream!
-  "Read the body of RESPONSE as it comes, keeping the text so far under K,
-  repainted at most every 250 ms, so a big diff shows its start early."
   [k response]
   (let [reader (.getReader (.-body response))
         decoder (js/TextDecoder.)
@@ -93,14 +85,11 @@
                          :else (.then (.text r) #(swap! app/state assoc-in [:jj :diffs k] {:text % :done true})))))
           (.catch (fn [e] (swap! app/state assoc-in [:jj :diffs k] {:error (.-message e) :done true})))))))
 
-;; Actions
-
 (defn- post! [path body]
   (app/request path {:method "POST" :headers {"Content-Type" "application/json"}
                      :body (js/JSON.stringify (clj->js (assoc body :repo (repo))))}))
 
 (defn- plan!
-  "Ask what ACTION would run, and show it for confirmation."
   [title action]
   (put! :sheet {:title title :action action :busy true})
   (-> (post! "/api/jj/plan" action)
@@ -141,8 +130,6 @@
      [:button.send {:type "button" :disabled (or busy (:refused plan) (nil? (:argv plan)))
                     :on {:click run!}} (if busy "…" "Run")]]]])
 
-;; The log
-
 (defn- short-id [{:keys [short rest]}]
   [:span.cid [:b short] [:span.rest rest]])
 
@@ -164,7 +151,6 @@
    (when conflict [:span.jj-flag.bad "conflict"])
    (when divergent [:span.jj-flag.bad "divergent"])
    (when empty [:span.jj-flag "empty"])
-   ;; The log's graph draws an immutable change as ◆ already.
    (when (and detail? immutable) [:span.jj-flag "immutable"])))
 
 (defn- pick! [commit]
@@ -226,8 +212,6 @@
          [:h1 title]]
         more))
 
-;; A change
-
 (def langs
   {"clj" "clojure" "cljs" "clojure" "cljc" "clojure" "edn" "clojure" "snabb" "clojure" "scm" "scheme"
    "el" "emacs-lisp" "js" "javascript" "mjs" "javascript" "ts" "typescript" "tsx" "tsx" "py" "python"
@@ -240,7 +224,6 @@
       (when (str/ends-with? path "Makefile") "make")))
 
 (defn- parse-diff
-  "The lines of git diff TEXT after its file header, each [kind text]."
   [text]
   (let [lines (str/split-lines text)
         body (drop-while #(not (str/starts-with? % "@@")) lines)]
@@ -259,8 +242,6 @@
     (when-let [t (f code lang)] (js->clj t :keywordize-keys true))))
 
 (defn- highlight-sides
-  "LINES with each code line's tokens, from highlighting the old side and the
-  new side as whole files would be, so a token can span lines."
   [lines lang]
   (let [side (fn [kinds] (keep-indexed (fn [i [k t]] (when (kinds k) [i t])) lines))
         tok (fn [pairs] (let [toks (tokens-of (str/join "\n" (map second pairs)) lang)]
@@ -391,8 +372,6 @@
              (let [conflicted (set (:conflicted c))]
                (map #(file-view commit all-lines diffs % conflicted) (:files c)))))])))
 
-;; The op log
-
 (defn- ops-view [{:keys [ops]}]
   (list
    (masthead "‹ Log" "#jj" "Operations")
@@ -406,8 +385,6 @@
                     [:span.jj-who (app/age-text time)]]
                    [:div.jt description]
                    (when args [:div.mono.jj-args args])]))]))
-
-;; The tab
 
 (defn- sub-route [s]
   (let [r (str (second (:view s)))]

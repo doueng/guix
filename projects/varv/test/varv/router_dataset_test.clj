@@ -15,8 +15,6 @@
 (defn- mail [o src text] {:role "user" :content (str "[Mail 0-" o "] " o " [" src "] " text)})
 
 (defn- fixture-state
-  "A state dir with a Router transcript of five messages and the super.db
-  events around them."
   []
   (let [dir (str (fs/create-temp-dir {:prefix "router-dataset"}))
         conv (fs/path dir "conversations" "router")

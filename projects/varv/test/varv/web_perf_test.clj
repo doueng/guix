@@ -35,7 +35,6 @@
   (String. (body-bytes (get! app "/")) "UTF-8"))
 
 (defn- named-files
-  "Each file PAGE loads by path, as [path version]."
   [page]
   (for [[_ path v] (re-seq #"(?:src|href)=\"(/[^\"?]+)\?v=([^\"]+)\"" page)] [path v]))
 
@@ -98,8 +97,6 @@
       (is (= 304 (:status (get! app "/api/agents" {"if-none-match" (get-in r [:headers "ETag"])})))))))
 
 (defn- hundreds-of-conversations
-  "A site over 400 ended sessions, whose agent.json names a pid that is gone
-  or reused, and one live one, this process."
   []
   (let [root (fs/create-temp-dir)
         me (.pid (java.lang.ProcessHandle/current))]
@@ -120,5 +117,4 @@
     (let [t (System/nanoTime)
           _ (get! app "/api/agents")
           ms (/ (- (System/nanoTime) t) 1e6)]
-      ;; 400 stale agent.json files, each checked against /proc.
       (is (< ms 500) (str "took " ms " ms")))))

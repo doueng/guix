@@ -16,8 +16,6 @@
   (str (-> *file* fs/absolutize fs/parent fs/parent fs/parent)))
 
 (defn- cache-file
-  "Where the last fingerprint of each root is kept for the next process, so a
-  new Tern or CLI does not hash the source again."
   []
   (fs/path (sysenv/app-dir (or (sysenv/getenv "XDG_CACHE_HOME") (fs/path (or (sysenv/getenv "HOME") (fs/home)) ".cache"))) "fingerprints.edn"))
 
@@ -33,8 +31,6 @@
        (catch Exception _ nil)))
 
 (defonce ^:private hashed
-  ;; ROOT -> [stat fingerprint], the last hash and the file sizes and times it
-  ;; read; loaded from cache-file on the first look.
   (atom nil))
 
 (defn fingerprint

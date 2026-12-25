@@ -1,9 +1,3 @@
-;; Real regressions in varv.super's model and store, planted by varv.faults
-;; into a scratch copy, that sim_test requires run-tape to catch as
-;; :caught-as and ddmin to shrink to a short tape. :profile names a profile
-;; of varv.sim.world/profiles and the rates it overrides; :seeds is the range
-;; of seeds hunted, each with a tape of 90 stimuli. :sim names the simulation
-;; that must catch it, varv.sim.world unless it says varv.sim.controller.
 {:faults
  [{:name "wal-synchronous-normal" :file "src/varv/super/store.clj"
    :line "(doseq [pragma [" :from "\"pragma synchronous=full\"" :to "\"pragma synchronous=normal\""

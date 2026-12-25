@@ -1,6 +1,3 @@
-;; The Utkik tab, loaded the first time #utkik opens: utkik's inbox by
-;; section, a thread with its cards, evidence and messages, and the owner's
-;; decisions on them. varv.utkik answers it.
 (ns utkik
   (:require [app :as app]
             [clojure.string :as str]
@@ -23,7 +20,6 @@
 (defn- enc [s] (js/encodeURIComponent (str s)))
 
 (defn- open-id
-  "The thread S has open here, or nil."
   [{:keys [view]}]
   (when (= :utkik (first view))
     (some-> (u/sub-route (second view)) js/decodeURIComponent)))
@@ -32,8 +28,6 @@
 
 (defn- goto [hash]
   {:href hash :on {:click (fn [e] (.preventDefault e) (app/go! hash))}})
-
-;; Reading
 
 (def store-key "varv-utkik")
 
@@ -47,14 +41,11 @@
        (catch :default _ nil)))
 
 (defn- held
-  "The inbox this phone last had for the query it asks now, or nil."
   []
   (try (let [{:keys [query inbox]} (js->clj (js/JSON.parse (.getItem js/localStorage store-key)) :keywordize-keys true)]
          (when (= query (query-string)) inbox))
        (catch :default _ nil)))
 
-;; {id n}: the last read asked for each thread, so a slow answer never
-;; replaces a newer one.
 (defonce asked (atom {}))
 
 (defn- sync-thread! [id]
@@ -74,8 +65,6 @@
         (.then (fn [r] (swap! app/state assoc-in [:utkik :evidence card] r)))
         (.catch (fn [e] (swap! app/state assoc-in [:utkik :evidence card] {:error (.-message e)}))))))
 
-;; The stream. It lives while the tab shows, and opens again from the rev held.
-
 (defonce link (atom {:phase :closed :tries 0}))
 
 (defn- close! []
@@ -84,7 +73,6 @@
   (put! :live false))
 
 (defn- lost!
-  "The stream failed, or fell silent: try again after the next wait."
   []
   (let [{:keys [tries]} @link]
     (close!)
@@ -105,7 +93,6 @@
     (swap! link assoc :phase :connecting :at (js/Date.now) :heard nil :retry-at nil :es es)
     (set! (.-onopen es) (fn [_] (when (identical? es (:es @link))
                                   (swap! link assoc :phase :open :at (js/Date.now))
-                                  ;; What touched the open thread while away was never streamed.
                                   (sync-open!))))
     (set! (.-onerror es) (fn [_] (when (identical? es (:es @link)) (lost!))))
     (on "inbox" (fn [inbox] (hold! inbox) (live!)))
@@ -129,8 +116,6 @@
       nil)))
 
 (defn- kick!
-  "The network or the page is back: open anew at once, as the old stream may
-  be dead without saying so."
   []
   (close!)
   (step-link!))
@@ -139,8 +124,6 @@
   (apply put! kvs)
   (put! :inbox (held))
   (kick!))
-
-;; Deciding
 
 (defn- say! [text]
   (let [toast {:text text}]
@@ -152,8 +135,6 @@
                      :keepalive (boolean keepalive?) :body (js/JSON.stringify (clj->js body))}))
 
 (defn- acting!
-  "POST BODY about THREAD, with its buttons off until utkik has answered and
-  the thread has been read again. DONE is what the toast then says."
   [thread path body done & [keepalive?]]
   (swap! app/state update :utkik #(-> % (update :busy (fnil conj #{}) thread) (update :refused dissoc thread)))
   (-> (post! path body keepalive?)
@@ -165,7 +146,6 @@
 (defn- command! [thread command args done]
   (acting! thread "/api/utkik/cmd" {:command command :args (merge {:thread thread} args)} done))
 
-;; {card timer}
 (defonce timers (atom {}))
 
 (defn- send-decision! [card & [keepalive?]]
@@ -176,7 +156,6 @@
     (acting! (:thread body) "/api/utkik/decide" body label keepalive?)))
 
 (defn- decide!
-  "Take ACTION on CARD as shown, after undo-ms unless Undo comes first."
   [thread {:keys [id version]} action label & [more]]
   (js/clearTimeout (get @timers id))
   (swap! app/state assoc-in [:utkik :outgoing id]
@@ -189,11 +168,8 @@
   (swap! app/state update-in [:utkik :outgoing] dissoc card))
 
 (defn- flush!
-  "Send what still waits for an Undo: a page being left may never run again."
   []
   (doseq [card (keys (:outgoing (uk)))] (send-decision! card true)))
-
-;; The list
 
 (defn- filter! [f]
   (try (.setItem js/localStorage "utkik-filter" f) (catch :default _ nil))
@@ -237,8 +213,6 @@
         (when more
           [:button.more-rows {:type "button" :on {:click #(ask-again! :limit (+ limit page-step))}} "Show more"])])]))
 
-;; A thread
-
 (defn- evidence-view [thread {:keys [id evidence]} shown]
   (let [path (str/trim (str evidence))]
     (if (str/ends-with? path ".html")
@@ -252,7 +226,6 @@
              :else [:p.detail "Loading"])])))
 
 (defn- text-form
-  "One line of text for DRAFT-KEY, handed to SEND."
   [draft-key placeholder start busy send]
   [:form.own {:on {:submit (fn [e]
                              (.preventDefault e)
@@ -397,7 +370,6 @@
     (swap! app/state update-in [:utkik :refused] dissoc id)
     (sync-thread! id)
     (-> (post! "/api/utkik/cmd" {:command "read!" :args {:thread id}})
-        ;; The thread still opens when utkik cannot mark it read; its own read shows the error.
         (.catch (fn [_] nil)))))
 
 (defonce started

@@ -31,8 +31,6 @@
 (def unresolved #"Unable to resolve symbol|Could not resolve symbol|Could not find namespace|No such namespace")
 
 (defn- error-of
-  "The exception class in a rendered tool result, or :restart or :skipped. An err: section
-  without a Java class, as SCI reports unresolved symbols and reader errors, still counts."
   [text]
   (cond (re-find restart-result text) :restart
         (str/starts-with? text "Skipped because the user interrupted") :skipped
@@ -42,7 +40,6 @@
                     "sci.Error"))))
 
 (defn- steps
-  "Each tool call paired with its result, numbered from 1."
   [messages]
   (let [results (into {} (for [m messages :when (= "tool" (:role m))] [(:tool_call_id m) (:content m)]))]
     (->> (for [m messages c (:tool_calls m)
@@ -56,7 +53,6 @@
          vec)))
 
 (defn- turns
-  "The messages after each user message, up to the next one."
   [messages]
   (->> (partition-by #(= "user" (:role %)) messages)
        (drop-while #(not= "user" (:role (first %))))
@@ -84,7 +80,6 @@
      :turns (turns messages)}))
 
 (defn find-traces
-  "Every conversation with messages under ROOTS, which may be conversation directories."
   [roots]
   (->> roots
        (filter fs/exists?)
@@ -148,7 +143,6 @@
                (str "turn " (inc i))))}])
 
 (defn check
-  "The assertions TRACE breaks, as {assertion-id [place ...]}."
   [trace]
   (into (sorted-map)
         (for [{:keys [id check]} assertions
@@ -170,7 +164,6 @@
        "\n\n```clojure\n" (str/trim (str code)) "\n```\n\n```\n" (cap (str/trim result) 2000) "\n```\n"))
 
 (defn render
-  "TRACE as Markdown, with grade, assertion hits and steps inline."
   [{:keys [dir source task profile passed messages steps turns] :as trace}]
   (let [hits (check trace)
         by-place (reduce-kv (fn [acc id places] (reduce #(update %1 %2 (fnil conj []) (name id)) acc places)) {} hits)
@@ -195,7 +188,6 @@
                          (str/join (map #(render-step by-place %) (take-steps! (count (:tool_calls m))))))))))))))
 
 (defn report
-  "A Markdown table of graded passes and assertion hits per cohort, with example traces."
   [traces]
   (let [checked (map #(assoc % :hits (check %)) traces)
         ids (mapv :id assertions)]

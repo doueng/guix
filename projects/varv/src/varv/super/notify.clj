@@ -204,8 +204,6 @@
     (spit (str file) (pr-str (update-vals @shown #(-> % (dissoc :handle) (assoc :id (shown-id %))))))))
 
 (defn- on-screen?
-  "Whether ENTRY, as saved, may still be on screen at NOW: it expires
-  :expire-ms after :shown-at. One saved before :shown-at was kept is not."
   [{:keys [shown-at expire-ms] :or {expire-ms (:notify-expire-ms default-policy)}} now]
   (boolean (and shown-at (pos? expire-ms) (< now (+ shown-at expire-ms)))))
 
@@ -276,8 +274,6 @@
   (or (System/getenv "XDG_RUNTIME_DIR") (str "/run/user/" (uid))))
 
 (defn- segel-socket
-  "The live segel's control socket: the newest $XDG_RUNTIME_DIR/segel-*.sock,
-  since a service's environment can name one that has gone."
   []
   (some->> (fs/glob (runtime-dir) "segel-*.sock")
            seq (sort-by #(.toMillis (fs/last-modified-time %))) last str))
@@ -299,7 +295,6 @@
        (catch Exception _ nil)))
 
 (defn- tty-pids
-  "The pids whose standard input is TTY."
   [tty]
   (for [d (fs/list-dir "/proc")
         :let [pid (parse-long (str (fs/file-name d)))]
@@ -328,7 +323,6 @@
   (pr-str (list 'segel.default/spawn! "sh" "-c" cmd)))
 
 (defn- focus-tty!
-  "Focus the window whose terminal is TTY."
   [tty]
   (let [clients (try (json/parse-string (:out (run "segel" "ctl" "[:hyprctl \"clients\"]")) true) (catch Exception _ []))]
     (when-let [{:keys [address]} (window-of clients (tty-pids tty) parent-pid)]

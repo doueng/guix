@@ -18,7 +18,6 @@
 (defn context [bindings] (sci/init {:namespaces {'user bindings}}))
 
 (defonce ^:private ctx
-  ;; Resolved here, outside any sandbox evaluation, where resolve would look in the sandbox.
   (delay (context (assoc bindings 'jev-classify-task
                          (or (some-> (resolve 'varv.env/jev-classify-task) deref)
                              (fn [_] (throw (ex-info "jev-classify-task is not loaded" {}))))))))

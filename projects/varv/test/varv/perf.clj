@@ -33,8 +33,6 @@
    }).observe(document, {subtree: true, childList: true, characterData: true});")
 
 (defn- cdp
-  "A DevTools connection to websocket URL: {:send! (fn [method params] result)
-  :events atom}."
   [url]
   (let [ids (atom 0) waiting (atom {}) events (atom [])
         sock (ws/websocket {:uri url
@@ -54,11 +52,8 @@
                   result)))}))
 
 (defn- chrome!
-  "Start headless Chrome with DevTools on PORT and FLAGS besides. Returns {:process :profile}."
   [port & flags]
   (let [profile (str (fs/create-temp-dir {:prefix "varv-perf-chrome-"}))
-        ;; Inside test-display (T200) Chrome runs headed on its hidden sway
-        ;; display, painting as on a phone; elsewhere headless.
         headed? (some? (System/getenv "TEST_DISPLAY"))
         proc (apply p/process {:out :discard :err :discard}
                         ;; --filesystem keeps the profile on the host's /tmp, not in Flatpak's
@@ -70,7 +65,6 @@
                         "--disable-background-timer-throttling"
                         "--no-default-browser-check" (str "--user-data-dir=" profile)
                         (str "--remote-debugging-port=" port) (concat flags ["about:blank"]))]
-    ;; Flatpak Chrome can take many seconds to start on a busy machine.
     (loop [n 300]
       (cond (try (http/get (str "http://127.0.0.1:" port "/json/version")) (catch Exception _ nil)) nil
             (zero? n) (throw (ex-info "Chrome did not start in 30 s" {:port port}))
@@ -91,14 +85,11 @@
         :else :other))
 
 (defn- load-once
-  "Navigate to URL and wait for the app to be ready or TIMEOUT-MS. Returns the
-  timings and the requests seen."
   [{:keys [send! events]} url timeout-ms]
   (reset! events [])
   (send! "Page.navigate" {:url url})
   (let [deadline (+ (System/currentTimeMillis) timeout-ms)
         ready (loop []
-                ;; An evaluation can hang while the page navigates, so each gets a short wait.
                 (let [r (try (get-in (send! "Runtime.evaluate" {:expression "window.__ready" :returnByValue true} 1000) [:result :value])
                              (catch Exception _ nil))]
                   (if (or r (> (System/currentTimeMillis) deadline)) r (do (Thread/sleep 25) (recur)))))
@@ -129,8 +120,6 @@
      :urls (vec (sort-by :url (map #(select-keys % [:url :status :bytes :cached]) requests)))}))
 
 (defn measure
-  "Cold and warm loads of URL as the phone: {:cold :warm}. OPTS :login is the
-  Tailscale-User-Login header the app requires, :port the DevTools port."
   [url {:keys [login port runs] :or {port 9339 runs 3}}]
   (let [chrome (chrome! port)]
     (try
@@ -146,7 +135,6 @@
         (when login (send! "Network.setExtraHTTPHeaders" {:headers {"Tailscale-User-Login" login}}))
         (send! "Page.addScriptToEvaluateOnNewDocument" {:source probe})
         (let [load! (fn [] (try (load-once c url 20000)
-                                ;; Chrome now and then stops answering mid-navigation; once more.
                                 (catch Exception _ (load-once c url 20000))))
               cold (vec (for [_ (range runs)]
                           (do (send! "Network.clearBrowserCache" {})
@@ -159,7 +147,6 @@
       (finally (stop! chrome)))))
 
 (defn median-of
-  "The median of each timing over RUNS, with the first run's sizes."
   [runs]
   (let [med (fn [k] (let [xs (sort (keep k runs))] (when (seq xs) (nth xs (quot (count xs) 2)))))]
     (merge (select-keys (first runs) [:requests :bytes :by-kind])
@@ -174,8 +161,6 @@
     (get-in status [:User (keyword (str (get-in status [:Self :UserID]))) :LoginName])))
 
 (defn -main
-  "bb perf [URL]: load URL (default the running site) cold and warm as the
-  phone, print the medians, and exit 1 when either misses `budget`."
   [& [url]]
   (let [{:keys [cold warm]} (measure (or url "http://127.0.0.1:8766/") {:login (tailnet-owner)})
         result {:cold (dissoc (median-of cold) :timeline) :warm (dissoc (median-of warm) :timeline)}

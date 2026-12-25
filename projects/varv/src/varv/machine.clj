@@ -19,7 +19,6 @@
 (defn- read-file [f] (when (fs/readable? f) (slurp f)))
 
 (defn- last-reboot-line
-  "The root helper's last line about a reboot, which says whether it refused."
   []
   (some->> (read-file (:log *paths*)) str/split-lines (filter #(str/includes? % "root-helper: reboot")) last))
 

@@ -17,48 +17,33 @@
   nil)
 
 (defn reached!
-  "Record that the state named LABEL occurred, or do so only when COND is
-  truthy. Returns COND (true without one), so it can sit inside a property's
-  logic. Outside `check` it does nothing."
   ([label] (reached! label true))
   ([label cond]
    (when (and cond *reached*) (swap! *reached* update label (fnil inc 0)))
    cond))
 
 (defn fast?
-  "True when VARV_TEST_BUDGET=fast (Tier 1 iteration loop): shrinks high-trial
-  property budgets while keeping 100% of reach assertions and regression tests."
   []
   (= "fast" (System/getenv "VARV_TEST_BUDGET")))
 
 (defn scale
-  "How many times its default trials a property runs."
   []
   (if (= "full" (System/getenv "VARV_PROPS"))
     (or (some-> (System/getenv "PROPS_SCALE") parse-long) 20)
     1))
 
 (defn report
-  "The failure message for quick-check RESULT of property NAME."
   [name {:keys [seed shrunk fail num-tests]}]
   (str name " failed with seed " seed " after " num-tests " trials.\n"
        "Smallest input: " (pr-str (:smallest shrunk fail)) "\n"
        "Replay: VARV_PROP_SEED=" seed " snabb test   (or snabb test:props)"))
 
 (defn unreached
-  "The labels of REACH that the run never recorded in REACHED, sorted."
   [reach reached]
   (let [seen (set (if (map? reached) (keys reached) reached))]
     (vec (sort-by str (set/difference (set reach) seen)))))
 
 (defn check
-  "Run PROPERTY for TRIALS times (scale) trials, or FULL trials when given and
-  VARV_PROPS=full, for a property too slow to scale, and assert it passed. On
-  VARV_PROP_SEED it runs that seed. EXPLAIN, given the smallest failing
-  arguments, says what broke. REACH is a set of labels the property must
-  record with `reached!` at least once over the run; a replayed seed skips
-  that claim, since one case need not visit every state. Returns the
-  quick-check result, with :reached and :reached-counts when REACH was given."
   [name trials property & {:keys [explain max-size full fast reach]}]
   (let [seed (some-> (System/getenv "VARV_PROP_SEED") parse-long)
         seen (atom {})

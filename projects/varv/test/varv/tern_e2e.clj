@@ -33,22 +33,16 @@
 (def rows 40)
 (def cols 160)
 
-;;; A screen: enough of a VT100 for Tern's output (cursor moves, clears,
-;;; scrolled regions, colours ignored) plus the Kitty graphics commands it sends.
-
 (defn screen [] (atom {:grid (vec (repeat rows (vec (repeat cols \space)))) :r 0 :c 0 :apc []}))
 
 (defn- put [s cp]
   (let [{:keys [r c]} s]
     (cond
-      ;; A combining mark (the image placeholder's row and column) joins the cell before.
       (re-matches #"\p{Mn}" (String. (Character/toChars (int cp)))) s
       (>= c cols) s
       :else (-> s (assoc-in [:grid (min r (dec rows)) c] (String. (Character/toChars cp))) (update :c inc)))))
 
 (defn- scroll
-  "Screen state S with its scroll region moved N rows up, or down when N is
-  negative, blank rows coming in."
   [{[top end] :region :or {top 0 end rows} :as s} n]
   (let [blank (vec (repeat cols \space))
         k (min (abs n) (- end top))
@@ -68,15 +62,12 @@
       \C (update s :c #(min (dec cols) (+ % n1)))
       \D (update s :c #(max 0 (- % n1)))
       \G (assoc s :c (dec n1))
-      ;; Tern scrolls a window's rows in a region of their own, then resets it.
       \r (assoc s :r 0 :c 0 :region [(dec n1) (if (pos? (get ns 1 0)) (min rows (get ns 1)) rows)])
       \S (scroll s n1)
       \T (scroll s (- n1))
       s)))
 
 (defn feed
-  "Screen state S after the terminal output TEXT. An escape sequence that a
-  read cut short waits in :pending for the rest."
   [s ^String more]
   (let [text (str (:pending s) more)
         n (.length text)
@@ -105,10 +96,7 @@
 
 (defn text [s] (str/join "\n" (map #(str/trimr (apply str %)) (:grid @s))))
 
-;;; Tern on a pty.
-
 (defn start-tern!
-  "Tern with ENV on a pty of rows x cols: {:proc :screen :in}."
   [tern env]
   (let [scr (screen)
         proc (p/process {:env env :in :stream :out :stream :err :inherit}
@@ -122,7 +110,6 @@
               (let [bs (byte-array (+ (alength pending) k))
                     _ (System/arraycopy pending 0 bs 0 (alength pending))
                     _ (System/arraycopy buf 0 bs (alength pending) k)
-                    ;; Keep an incomplete UTF-8 sequence for the next read.
                     cut (loop [j (alength bs) back 0]
                           (if (or (zero? j) (> back 3)) (alength bs)
                               (let [b (bit-and 0xff (aget bs (dec j)))]
@@ -140,7 +127,6 @@
   (Thread/sleep 150))
 
 (defn wait-for
-  "Wait up to MS for (PRED screen-text); the text, or throw with the screen."
   [{:keys [screen]} what pred & {:keys [ms] :or {ms 15000}}]
   (let [end (+ (System/currentTimeMillis) ms)]
     (loop []
@@ -152,7 +138,6 @@
 (defn has [re] #(re-find re %))
 
 (defn row-of
-  "The screen row (0-based) of the last line matching RE in TEXT, or nil."
   [text re]
   (last (keep-indexed #(when (re-find re %2) %1) (str/split-lines text))))
 
@@ -173,28 +158,20 @@
                                 :messages (mapv :text @tern.api/message-log)
                                 :list-ids (:list-ids st)
                                 :shown (:thread-shown st)
-                                ;; T270: whether each buffer wraps, and the thread pane's lines.
                                 :wrap (into {} (map (juxt :name :wrap)) (tern.core/buffers))
                                 :thread-view (:thread-view st)})))))))
 
 (defn- read-probe
-  "What probe-init last wrote whole to FILE (a read can meet it half
-  written), or nil."
   [file]
   (loop [k 0]
     (or (when (fs/exists? file) (try (edn/read-string (slurp file)) (catch Exception _ nil)))
         (when (< k 40) (Thread/sleep 50) (recur (inc k))))))
 
 (defn- win
-  "The window of PROBE that shows buffer NAME, or nil."
   [probe name]
   (some #(when (= name (:name %)) %) (:windows probe)))
 
 (defn split-view
-  "The Inbox's split, its windows as PROBE has them and their rows as the
-  screen TEXT shows them: :list and :thread, the windows; :rows, the thread
-  ids the list shows, in order; :shown, the thread the pane over it names in
-  its header."
   [probe text]
   (let [ls (vec (str/split text #"\n" -1))
         list (win probe "*varv threads*")
@@ -206,10 +183,6 @@
      :shown (some #(second (re-find #"^\s*\* \S+ (T\d+)\s" %)) (rows-of thread))}))
 
 (defn input-at-bottom
-  "A predicate on the screen: the composer (*varv write* in the probe FILE)
-  is the bottom window, down to the command line, and NEWEST, the latest
-  output, shows above the box, so the view followed it. With DRAFT, the box
-  still holds it."
   [file newest & [draft]]
   (fn [t]
     (let [{:keys [y h]} (win (read-probe file) "*varv write*")
@@ -219,7 +192,6 @@
            (or (nil? draft) (and d (<= y d) (< d (+ y h))))))))
 
 (defn until
-  "Wait up to MS for (PRED); its value, or throw naming WHAT."
   [what pred & {:keys [ms] :or {ms 10000}}]
   (let [end (+ (System/currentTimeMillis) ms)]
     (loop []
@@ -228,10 +200,7 @@
             (throw (ex-info (str "timed out waiting for " what) {}))
             (do (Thread/sleep 100) (recur)))))))
 
-;;; The controller and what it shows.
-
 (defn png
-  "A W x H RGB PNG of a red-to-blue gradient, as bytes."
   [w h]
   (let [chunk (fn [^String type ^bytes data]
                 (let [out (java.io.ByteArrayOutputStream.)
@@ -265,8 +234,6 @@
   (spit (str file) (str/join (map #(str (json/generate-string %) "\n") msgs)) :append true))
 
 (defn- controller!
-  "A controller on ROOT with a stub launch, a Router and one Worker with an
-  open ask: {:dir :conversations :stop :worker-call :state}."
   [root]
   (let [dir (str (fs/path root ".local" "share" "varv" "super"))
         conversations (str (fs/path root ".local" "share" "varv" "conversations"))
@@ -288,7 +255,6 @@
       {:dir dir :conversations conversations :thread t :worker (:id w) :conversation (:conversation w)
        :owner owner :worker-call worker-call :state (:state c) :c c :tokens tokens :opens opens
        :new-thread! (fn [title]
-                      ;; Another thread with a Worker: {:thread :worker :conversation :call}.
                       (let [t (owner :thread! {:title title})
                             w (owner :start-worker! {:thread t :workflow :investigation :brief "e2e" :repo root})]
                         {:thread t :worker (:id w) :conversation (:conversation w)
@@ -302,15 +268,11 @@
   {:role "assistant" :content "" :tool_calls [{:id id :type "function" :function {:name "clojure" :arguments (json/generate-string {:code code})}}]})
 
 (defn framed?
-  "Whether TEXT, a transcript's screen or buffer, shows a tool call and its
-  result as frames and no line opens or closes an org block (#+begin_src,
-  #+end_result, ...) after the gutter (T284)."
   [text]
   (boolean (and (re-find #"(?m)^\s*\d*\s*╭─ clojure$" text) (re-find #"(?m)^\s*\d*\s*╭─ result$" text)
                 (not (re-find #"(?m)^\s*\d*\s*#\+(?i:begin|end)_" text)))))
 
 (defn- seed!
-  "Transcripts, a doc, an image and a stub view in ROOT."
   [root {:keys [conversations conversation thread worker]}]
   (jsonl! (fs/path conversations "router" "messages.jsonl")
           [{:role "user" :content "[Mail 0000000001-o1] [phone] what is open?"}
@@ -329,13 +291,10 @@
     (fs/write-bytes (fs/path b "larch.png") (png 64 64))
     (spit (str (fs/path b "larch.edn")) (pr-str {:prompt "a larch at dawn"})))
   (let [bin (fs/create-dirs (fs/path root ".local" "bin"))]
-    ;; view records the doc it opens, rex-jjui the workspace or --close.
     (doseq [[stub out] [["view" "viewed.txt"] ["rex-jjui" "jjui.txt"]]
             :let [f (fs/path bin stub)]]
       (spit (str f) (str "#!/bin/sh\necho \"$@\" >> " (fs/path root out) "\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x"))))
-
-;;; The steps.
 
 (defn- step [results what f]
   (let [t0 (System/currentTimeMillis)
@@ -345,9 +304,6 @@
     (swap! results conj (assoc r :step what))))
 
 (defn- display-shot!
-  "Tern on the Images view in foot on a test display of its own, then a
-  screenshot, root/display.png, for a person or a model to look at. foot has no
-  Kitty graphics, so only the pty step checks that Tern sends the image."
   [root env]
   (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e" "--size" "1400x900" xs))
         shot (str (fs/path root "display.png"))
@@ -365,9 +321,6 @@
     (println "screenshot:" shot)))
 
 (defn chat-layout?
-  "PROBE (what probe-init writes) shows the Router as a chat: the input box
-  is the bottom window, list-rows high, under the transcript, whose last
-  line is its bottom row with the cursor on it, so it follows what comes."
   [{:keys [windows] :as probe}]
   (let [box (win probe "*varv write*")
         tr (win probe "*varv Router*")
@@ -376,12 +329,6 @@
          (= (:line tr) (:last tr)) (= (:last tr) (+ (:top tr) (:h tr) -1)))))
 
 (defn- display-router!
-  "The Router in Tern in foot on a hidden test display (T200), as a person
-  sees it: a draft typed into the box with wtype while output streams into
-  the transcript. probe-init reports Tern's windows, so the step fails unless
-  the box stays the bottom window and the transcript shows its newest line,
-  and unless its buffer shows the seeded tool call and result as frames with
-  no #+begin_ or #+end_ line; root/router.png is the screenshot."
   [root env conversations]
   (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e-router" "--size" "1400x900" xs))
         probe (str (fs/path root "probe.edn"))
@@ -418,15 +365,10 @@
           (when-not (= "a draft on the display" (:text (read-probe)))
             (throw (ex-info "the streamed output touched the draft" {})))
           (td "exec" "--" "grim" shot)
-          ;; Alt+k and Alt+j through foot page the transcript from the box,
-          ;; in insert and then normal state, as the Emacs composer's M-k and
-          ;; M-j did (T283); the box keeps the cursor and the draft, and paging
-          ;; down to the end makes the transcript follow again.
           (let [router-top #(:top (some (fn [w] (when (= "*varv Router*" (:name w)) w)) (:windows (read-probe))))
                 alt! (fn [k] (td "exec" "--" "wtype" "-M" "alt" k "-m" "alt"))
                 in-box? #(let [r (read-probe)] (and (= "*varv write*" (:current r)) (= "a draft on the display" (:text r))))]
             (doseq [state ["insert" "normal"]]
-              ;; wtype can lose the key while foot takes its keymap: Escape until the probe says normal.
               (when (= state "normal")
                 (until "Escape to normal state in the box"
                        #(or (= :normal (:mode (read-probe)))
@@ -441,10 +383,6 @@
                        #(or (and (chat-layout? (read-probe)) (in-box?))
                             (do (alt! "j") (Thread/sleep 600) (and (chat-layout? (read-probe)) (in-box?))))
                        :ms 8000)))
-            ;; Ctrl+k and Ctrl+j through foot move from the box up to the
-            ;; transcript and back down (T297), in normal and then insert
-            ;; state. foot sends Ctrl+j as LF, which Tern read as Enter;
-            ;; and in insert the box comes back in insert, the draft kept.
             (let [ctrl! (fn [k] (td "exec" "--" "wtype" "-M" "ctrl" k "-m" "ctrl"))
                   on-router? #(= "*varv Router*" (:current (read-probe)))]
               (doseq [state ["normal" "insert"]]
@@ -468,12 +406,6 @@
     (println "screenshot:" shot)))
 
 (defn- display-inbox!
-  "The Inbox in Tern in foot on a hidden test display (T200), with
-  (tern.mod.varv/list-rows! 12) in init.clj: the list is the bottom window,
-  12 rows, the selected thread the rest over it, and j with wtype walks the
-  list with the thread over it following the cursor and the cursor's row
-  in view, and r there marks the selected thread read. root/inbox.png is
-  the screenshot."
   [root env {:keys [owner state]}]
   (let [td (fn [& xs] (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" "tern-e2e-inbox" "--size" "1400x900" xs))
         probe (str (fs/path root "probe-inbox.edn"))
@@ -488,14 +420,10 @@
       (let [term (apply p/process {:out :discard :err :discard}
                         "test-display" "--name" "tern-e2e-inbox" "exec" "--" "foot" "--config=/dev/null" "--"
                         "env" "-i" (concat envs [(or (System/getenv "VARV_TERN") "tern")]))
-            ;; The thread on the list's cursor line shows, and that line is in view.
             followed? (fn [r] (let [l (win r "*varv threads*")
                                     id (get (:list-ids r) (:line l))]
                                 (and l (string? id) (= id (:shown r))
                                      (<= (:top l) (:line l) (+ (:top l) (:h l) -1)))))
-            ;; T270: no line of the thread pane runs past its window: it wraps, or fits.
-            ;; The hazel's last message is wider than any window here: wide says its
-            ;; pane was checked with the message's both ends in it, so the check bites.
             hazel (some (fn [[id t]] (when (str/includes? (:title t) "wrap on hazel") id)) (:threads @state))
             wide (atom false)
             fits! (fn []
@@ -518,9 +446,6 @@
             (fits!)
             (when-not (and (= 0 (:y t)) (= 12 (:h l)) (= (:y l) (:h t)) (= bottom (+ (:y l) (:h l))) (= (:w l) (:w t)))
               (throw (ex-info (str "not the thread over the list, 12 rows: " (pr-str (:windows r))) {}))))
-          ;; Down the list with j to its last thread, one key at a time: after each the
-          ;; thread under the cursor shows. wtype can lose a key while foot takes its
-          ;; keymap, so a j that moved nothing is typed again.
           (let [ids (:list-ids (read-probe))
                 last-thread (last (keep-indexed #(when (string? %2) %1) ids))
                 line #(:line (win (read-probe) "*varv threads*"))]
@@ -538,8 +463,6 @@
                 (throw (ex-info (str "the list did not scroll: " (pr-str l)) {}))))
             (when-not @wide
               (throw (ex-info "the list never came to the hazel's long message, so wrap went unchecked" {}))))
-          ;; r in the list marks the selected thread read (T302): read! false makes it
-          ;; unread, then r typed with wtype, again if foot lost it, reads it.
           (let [r (read-probe)
                 id (get (:list-ids r) (:line (win r "*varv threads*")))
                 unread? #((requiring-resolve 'varv.super.model/unread?) (get-in @state [:threads id]))]
@@ -558,7 +481,6 @@
         results (atom [])
         probe (str (fs/path root "probe-pty.edn"))
         init (fs/path root ".config" "tern" "init.clj")
-        ;; The newest message, which varv's views keep off the screen, matches RE.
         said (fn [re] (fn [_] (re-find re (str (peek (:messages (read-probe probe)))))))
         in-box? (fn [_] (= "*varv write*" (:current (read-probe probe))))]
     (try
@@ -592,13 +514,11 @@
                      (let [said (some (fn [row] (re-find #"\[tern\] hello from tern" (str row))) (vals (:outbox @state)))]
                        (when-not said (throw (ex-info (str "no [tern] row in the outbox: " (pr-str (:outbox @state))) {}))))))
           (step results "T1 ... from the Router's composer steers the Worker"
-                ;; As a chat, the box kept the cursor after the send.
                 #(do (wait-for tern "the box at the bottom" (input-at-bottom probe #"https://example\.org/run/1"))
                      (type! tern (str thread " check the roots too"))
                      (type! tern "\u000e")
                      (wait-for tern "sent" (said (re-pattern (str "sent to " worker " about " thread))))))
           (step results "a message the controller refuses stays in the box, and says why"
-                ;; T265: "T99 ..." with no T99 was refused, and the box had already emptied.
                 #(do (type! tern "T99 about no thread")
                      (type! tern "\u000e")
                      (wait-for tern "the refusal" (has #"no thread T99"))
@@ -614,7 +534,6 @@
                      (stream! from to)
                      (wait-for tern (str "line " (dec to) " above the box")
                                (input-at-bottom probe (newest (dec to)) "a draft in the box") :ms 5000))
-                   ;; Up into the transcript and to its top: new output leaves it there.
                    (type! tern "\u001b")
                    (type! tern "\u000b")
                    (type! tern "gg")
@@ -627,7 +546,6 @@
                      (let [{:keys [y h]} (win (read-probe probe) "*varv write*")]
                        (when-not (and y (= (+ y h) (dec rows)))
                          (throw (ex-info (str "the box left the bottom\n" t) {})))))
-                   ;; G: at the end again, so it follows once more.
                    (type! tern "G")
                    (stream! 72 74)
                    (wait-for tern "following again" (input-at-bottom probe (newest 73) "a draft in the box") :ms 5000)))
@@ -651,7 +569,6 @@
           (step results "an ask is answered with 1 and s"
                 #(do (ex! "varv-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
-                     ;; In the thread list, as its header says: 1-9 pick, s sends (T265).
                      (type! tern "1")
                      (wait-for tern "the pick" (has #"<- picked"))
                      (type! tern "s")
@@ -676,7 +593,6 @@
                      (when-not (some (fn [a] (and (str/starts-with? a "G") (str/includes? a "a=T"))) (:apc @(:screen tern)))
                        (throw (ex-info (str "no Kitty transmit: " (pr-str (take 3 (:apc @(:screen tern))))) {})))))
           (let [goto! (fn [t ask]
-                        ;; As a click on a notification: the running Tern shows the thread at the ask.
                         (when-not ((requiring-resolve 'varv.super.frontend/tern-goto!) t ask)
                           (throw (ex-info "no running Tern took the goto" {}))))
                 selected #(:selected ((requiring-resolve 'varv.super.pane/client-state)))
@@ -696,8 +612,6 @@
                      (when-not (some (fn [r] (= "n" (get-in r [:picks ask]))) (vals (:replies @state)))
                        (throw (ex-info (str "no reply picks n: " (pr-str (vals (:replies @state)))) {})))))
             (step results "a last message wider than the window wraps to it, its path whole on one row (T270)"
-                  ;; Words, then a path that would straddle the right edge (col 160)
-                  ;; at its 3-space indent, then more words: unwrapped, the tail is cut.
                   (fn []
                     (let [{t :thread conv :conversation call :call} (new-thread! "Tern e2e wrap on hazel")
                           path "/tmp/tern-e2e-wrap/a-path-long-enough-to-cross-the-window-edge/report.html"
@@ -748,7 +662,6 @@
                      (yes! #"Dismiss .*'s asks\?")
                      (until "the dismissal" (fn [] (= :dismissed (ask-state t ask))))
                      (wait-for tern "the message" (said (re-pattern (str "dismissed " t))))
-                     ;; The dismissed thread left the row the cursor keeps, so a there would archive another.
                      (goto! t nil)
                      (until "the cursor back on the rowan" (fn [] (= t (:thread (selected)))))
                      (type! tern "a")
@@ -764,7 +677,6 @@
             (step results "u resumes a Worker whose session ended; J and gJ open and close jjui on its workspace"
                   #(let [{t :thread w :worker conv :conversation} (new-thread! "Tern e2e resume on yew")]
                      (until "the yew's launch" (fn [] (= 1 (get @opens conv))))
-                     ;; As a health pass that found no process.
                      ((deref (resolve 'varv.super/run!)) c :controller
                       {:id (str "health-" w) :command :health!
                        :args {:worker w :at (System/currentTimeMillis) :health {:classification :session-ended :process {}}}})
@@ -790,7 +702,6 @@
                                        (when (:error r) (throw (ex-info (pr-str r) r)))))
                          restart! (fn [] (:id (owner :start-worker! {:thread t :workflow :investigation :brief "again" :repo root})))]
                      (wait-for tern "the elm working" (mark "◐"))
-                     ;; As a health pass that read a job between its files: seen once, not yet trouble.
                      ((deref (resolve 'varv.super/run!)) c :controller
                       {:id (str "health-" w) :command :health!
                        :args {:worker w :at (System/currentTimeMillis)
@@ -804,16 +715,13 @@
                      (let [w2 (restart!)]
                        (wait-for tern "the elm restarted after ✖" (mark "◐"))
                        (until "the second elm's token" (fn [] (get @tokens (str "super-" w2))))
-                       ;; Its real wf run is still active, so only the person can call it done.
                        (owner :finish-worker! {:worker w2 :state-after :done :override "e2e"}))
                      (wait-for tern "the elm done" (mark "✓"))
                      (restart!)
                      (wait-for tern "the elm restarted after ✓" (mark "◐"))))
             (step results "the list is under the thread, 10 rows; j, k, gg and a search drive the thread over it, and the list scrolls to keep it in view"
-                  ;; T258 (o4829): enough threads that the list must scroll.
                   #(let [_ (dotimes [i 10] (new-thread! (str "Tern e2e split row " i)))
                          sel (fn [] (:thread (selected)))
-                         ;; After a key: the details name the thread the cursor is on, and its row shows.
                          settled (fn [what]
                                    (until what (fn [] (let [{:keys [shown rows]} (split-view (read-probe probe) (text (:screen tern)))]
                                                         (and shown (= shown (sel)) (some #{shown} rows)))))
@@ -835,24 +743,20 @@
                            t (text (:screen tern))]
                        (when (< (count seen) 12)
                          (throw (ex-info (str "j walked only " (count seen) " threads: " seen) {})))
-                       ;; At the end of the list, its first thread has scrolled away.
                        (when (some #{first-id} (:rows (split-view (read-probe probe) t)))
                          (throw (ex-info (str "the list did not scroll\n" t) {})))
                        (type! tern "k")
                        (let [up (settled "k to show the thread above")]
                          (when-not (= up (nth seen (- (count seen) 2)))
                            (throw (ex-info (str "k showed " up ", not " (nth seen (- (count seen) 2))) {}))))
-                       ;; Any move counts, not only j and k: gg back to the top.
                        (type! tern "gg")
                        (type! tern "j")
                        (when-not (= first-id (settled "gg and j back to the first thread"))
                          (throw (ex-info "gg j did not show the first thread again" {})))
-                       ;; A search moves the cursor too: the thread it lands on shows.
                        (type! tern "/split row 3\r")
                        (let [id (settled "a search to show its thread")]
                          (when-not (re-find #"split row 3" (str (some (fn [l] (when (str/includes? l (str id " ")) l)) (str/split-lines (text (:screen tern))))))
                            (throw (ex-info (str "the search showed " id) {})))
-                         ;; o into the thread and back: the keys there act on it, the list keeps its rows.
                          (type! tern "o")
                          (until "o into the thread pane" (fn [] (= id (:thread (selected))))))
                        (type! tern "o")
@@ -890,9 +794,6 @@
     (System/exit (if (empty? failed) 0 1))))
 
 (defn tern-bin
-  "The Tern to test: VARV_TERN, else this repo's own build (bazel build
-  //projects/tern), since it has the checkout's latest changes before make
-  switch installs them, else tern on PATH, else nil."
   []
   (or (System/getenv "VARV_TERN")
       (let [built (fs/path varv-dir ".." ".." "bazel-bin" "projects" "tern" "tern")]

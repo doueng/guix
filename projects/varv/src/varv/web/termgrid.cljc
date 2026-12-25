@@ -1,5 +1,3 @@
-;; How a kaj pane's cell grid reads as HTML on the phone (T571). Shared by the
-;; page (term.cljs, through Scittle) and bb, which tests it as plain data.
 (ns varv.web.termgrid
   "A kaj phone frame's rows (runs of {:fg :bg :attrs :text}) as segments of
   same-styled text the Term tab draws as spans: trailing blank cells dropped,
@@ -9,9 +7,6 @@
 
 (def attr-bold 0x0001)
 (def attr-italic 0x0002)
-;; The SGTG v2 cell attributes kaj sends (virke sgtg2.zig ATTR_*). Kaj has
-;; already swapped inverse cells' colors and blended faint ones into their
-;; foreground, and skips the spacer cell after a wide glyph.
 (def attr-wide 0x0004)
 (def attr-bg-custom
   "Set when the cell's background is not the pane's default, which kaj sends
@@ -71,7 +66,6 @@
       (on? a attr-wide) (assoc :wide true))))
 
 (defn- cells
-  "RUNS as one cell per glyph: [glyph style width]."
   [runs]
   (into [] (mapcat (fn [run]
                      (let [st (run-style run) w (if (:wide st) 2 1)]
@@ -79,7 +73,6 @@
         runs))
 
 (defn- blank?
-  "A cell that shows nothing: a space with no background or line through it."
   [[g st _]]
   (and (or (= g " ") (= g "")) (not (:bg st)) (not (:underline st)) (not (:strike st)) (not (:overline st))))
 
@@ -88,8 +81,6 @@
     (if (and (pos? n) (blank? (nth cs (dec n)))) (recur (dec n)) (subvec cs 0 n))))
 
 (defn- with-cursor
-  "CS with the cell under column COL marked :cursor, padded with spaces when
-  COL lies past the last cell."
   [cs col]
   (loop [i 0 at 0]
     (cond (= i (count cs))
@@ -118,8 +109,6 @@
   (reduce + 0 (map #(nth % 2) (trim-cells (cells runs)))))
 
 (defn- wide-cp?
-  "Whether code point CP takes two terminal cells (East Asian wide or full
-  width, and emoji), as kaj lays it out."
   [cp]
   (or (<= 0x1100 cp 0x115F) (<= 0x2E80 cp 0x303E) (<= 0x3041 cp 0x33FF)
       (<= 0x3400 cp 0x4DBF) (<= 0x4E00 cp 0x9FFF) (<= 0xA000 cp 0xA4CF)

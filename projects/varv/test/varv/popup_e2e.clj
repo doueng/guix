@@ -32,7 +32,6 @@
 
 (def ^:private inside-var "VARV_POPUP_E2E_ROOT")
 (def ^:private varv-dir (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
-;; guix's checkout, which holds the popup launcher.
 (def ^:private repo hermetic/guix-dir)
 (def ^:private display "varv-popup-e2e")
 (def ^:private class "dev.engstrand.VarvPopup")
@@ -42,7 +41,6 @@
   (apply p/shell {:out :string :err :string :continue true} "test-display" "--name" display xs))
 
 (defn- until
-  "Poll PRED every 100 ms for up to MS; throw naming WHAT when it never holds."
   [what pred & {:keys [ms] :or {ms 10000}}]
   (let [t0 (System/currentTimeMillis)]
     (loop []
@@ -73,7 +71,6 @@
   "#!/usr/bin/env bb\n(spit (System/getenv \"NOTIFY_LOG\") (str (pr-str (vec *command-line-args*)) \"\\n\") :append true)\n")
 
 (defn- controller!
-  "A controller on ROOT with the Router registered: {:state :stop}."
   [root]
   (let [dir (str (fs/path root ".local" "share" "varv" "super"))
         c ((requiring-resolve 'varv.super/start!)
@@ -92,10 +89,6 @@
     (swap! results conj (assoc r :step what))))
 
 (defn- stop-kaj!
-  "End the Kaj server whose pid file is in RUNTIME; varv-popup starts it, so no
-  process of this test is its parent. Its environment tells it from a process
-  that took over an old pid; its name does not, since VARV_POPUP_KAJ may be a
-  build under any name."
   [runtime]
   (let [pid-file (fs/path runtime "kaj" "kaj.pid")
         pid (when (fs/exists? pid-file) (str/trim (slurp (str pid-file))))]
@@ -112,8 +105,6 @@
         {16 "qwertyuiop" 30 "asdfghjkl" 44 "zxcvbnm"}))
 
 (defn- key-events
-  "The [ms type code value] events of typing KEYS: a string's characters one
-  after the other, or a vector's keys as one chord."
   [keys]
   (let [change (fn [value k] [[0 1 (or (evdev-codes k) (throw (ex-info (str "no key code for " (pr-str k)) {}))) value] [0 0 0 0]])
         chord (fn [ks] (concat (mapcat #(change 1 %) ks) (mapcat #(change 0 %) (reverse ks))))]
@@ -121,10 +112,6 @@
           (if (string? keys) (mapcat #(chord [%]) keys) (chord keys)))))
 
 (defn- with-segel
-  "Call F with segel --headless running in a runtime dir of its own under ROOT,
-  where Kaj's socket is too, so neither can reach the person's session:
-  {:ctl :start! :type! :kaj! :windows :popup-id :focused :procs}. Then stop what
-  it started. PATH and ENVS are what programs in it get."
   [{:keys [segel kaj root envs]} f]
   (let [sock (str (fs/path root "segel.sock"))
         runtime (str (fs/create-dirs (fs/path root "run")))
@@ -162,8 +149,6 @@
         (doseq [pr (reverse @procs)] (p/destroy-tree pr))))))
 
 (defn- segel-focus!
-  "Three Kaj tabs with the first active and focused, then the popup: what is
-  focused and the tab group after C-n must equal what they were before it opened."
   [{:keys [ctl kaj! said open! type-into! type! closed!]}]
   (let [seen #(ctl "(let [st @segel.main/wm] {:focused (:focused st) :tree (get-in st [:ws-trees (:active-ws st)])})")
         ids #(ctl (pr-str (list 'mapv (list 'fn '[t] '(some (fn [w] (when (= t (:tag w)) (:id w))) (segel.main/windows)))
@@ -186,7 +171,6 @@
           (throw (ex-info (str "focus or tab moved: before " (pr-str before) ", after " (pr-str after)) {})))))))
 
 (defn- png-size
-  "[width height] of the PNG at PATH, from its header, or nil when it is not one."
   [path]
   (let [b (fs/read-all-bytes path)
         u32 (fn [at] (reduce (fn [n i] (+ (* n 256) (bit-and 0xff (aget b (+ at i))))) 0 (range 4)))]
@@ -194,19 +178,15 @@
       [(u32 16) (u32 20)])))
 
 (defn- stripes-in?
-  "Whether the PPM at PATH shows the red and blue of the window dragged over:
-  a twentieth of its pixels or more lean each way. Text and background are grey."
   [path]
   (let [b (fs/read-all-bytes path)
         px #(bit-and 0xff (aget b %))
-        ;; The pixels are the file's tail, whatever the header's length.
         lean (for [i (range (- (alength b) 3) 64 -51)] (- (px i) (px (+ i 2))))
         n (count lean)]
     (and (< 100 n)
          (every? #(< (/ n 20) (count (filter % lean))) [#(< 40 %) #(> -40 %)]))))
 
 (defn- drag!
-  "A left-button drag in headless segel from X,Y by DX,DY (layout px)."
   [ctl x y dx dy]
   (ctl (format "(segel.core/inject-pointer! %.1f %.1f)" (double x) (double y)))
   (Thread/sleep 100)
@@ -217,12 +197,6 @@
   (ctl "(segel.core/inject-button! 272 false)"))
 
 (defn- segel-shot!
-  "Cmd+Shift+I's path: varv-popup --shot pick puts slurp
-  over the screen, a drag picks a region, grim takes it over segel's
-  screencopy, the popup shows it above the box, and C-n sends the words with
-  the picture: the Router's message names a private PNG of the region's size
-  that varv's Claude engine attaches as an image. Then --shot screen and ESC:
-  nothing is sent and the shot is deleted."
   [{:keys [root said read-probe state ctl start! kaj! type! type-into! windows popup-id box-of box-ready! closed!]}]
   (let [shots (fs/path root ".local" "state" "varv" "screenshots")
         popup! (fn [mode]
@@ -233,21 +207,17 @@
                       (until "the shot above the box (an old Tern shows none; set VARV_TERN)"
                              #(some #{"*varv popup shot*"} (:buffers (read-probe)))))
         evidence (System/getenv "VARV_POPUP_E2E_EVIDENCE")]
-    ;; Something to take a picture of.
     (kaj! "ctl" "window.new" "--class" "dev.engstrand.PopupE2eTerm" "--title" "popup-e2e-shot" "--"
           "sh" "-c" "for i in 1 2 3 4 5 6; do printf '\\033[41m%30s\\033[44m%30s\\033[0m\\n' ' ' ' '; done; echo picture me; sleep 600")
     (until "a window to take" #(some (fn [w] (= "dev.engstrand.PopupE2eTerm" (:class w))) (windows)) :ms 20000)
     (Thread/sleep 1000)
     (let [pop (popup! "pick")
           [_ _ scale] (ctl "(segel.core/output-size)")
-          ;; A drag of W x H layout px is a picture of about (W+1) x (H+1) times the scale.
           [w h] [200 110]
           [wx wy] (:at (box-of "dev.engstrand.PopupE2eTerm"))
           [ew eh] (map #(Math/round (* (double scale) (inc %))) [w h])]
-      ;; slurp's layer surface is up once it is running; give it a frame.
       (until "slurp running" #(zero? (:exit (p/shell {:out :string :err :string :continue true} "pgrep" "-x" "slurp"))) :ms 10000)
       (Thread/sleep 700)
-      ;; Across where the stripes turn from red to blue, 30 columns in.
       (drag! ctl (+ wx 125) (+ wy 4) w h)
       (until "the popup in segel (no popup: a segel without layer-shell surfaces leaves slurp waiting; build segel and set VARV_SEGEL)" popup-id :ms 20000)
       (shot-ready!)
@@ -298,12 +268,10 @@
   (str path))
 
 (defn- exit-of
-  "The exit code of PROC, a varv-popup, once it ends within MS."
   [proc ms]
   (:exit (or (deref proc ms nil) (throw (ex-info (str "varv-popup still runs after " ms " ms") {})))))
 
 (defn- exit-codes!
-  "What varv-popup makes of a Tern that ends badly and of a Kaj that quits."
   [{:keys [root start! kaj! stop-kaj! popup-id]}]
   (let [starts (fs/path root "starts")
         dies (script! (fs/path root "dies") (str "echo x >> '" starts "'") "exit 7")
@@ -315,7 +283,6 @@
     (exit-of (with-tern dies "--warm") 20000)
     (let [n (count (fs/read-all-lines starts))]
       (when-not (= 2 n) (throw (ex-info (str "--warm started a Tern that dies at once " n " times, not 2") {}))))
-    ;; Else the last popup, still closing, passes for the one started next.
     (until "the crashed popups to close" #(not (popup-id)))
     (let [warm (with-tern waits "--warm")]
       (until "the warm popup" popup-id :ms 20000)
@@ -336,12 +303,10 @@
                    {"VARV_POPUP_TERN" (System/getenv "VARV_TERN") "VARV_POPUP_KAJ" kaj "TERN_PROBE" probe "NOTIFY_LOG" notify-log
                     "TERN_VARV_SRC" (str (fs/path varv-dir "src")) "SHELL" "/bin/sh"
                     "PATH" (str bin ":" (System/getenv "PATH"))})
-        ;; Unset over the display's own environment, which names the person's Kaj and segel.
         unset (into #{"KAJ_SOCKET" "KAJ_PROFILE" "SGTG2_SOCKET"} (remove (set (keys (hermetic/env)))) (keys (System/getenv)))
         envs (concat (mapcat #(vector "-u" %) (sort unset))
                      (for [[k v] (sort env) :when v] (str k "=" v)))
         read-probe #(when (fs/exists? probe) (try (edn/read-string (slurp probe)) (catch Exception _ nil)))
-        ;; The words, before any picture's line.
         said (fn [text] (some #(= (str "[popup] " text) (first (str/split (str (:text %)) #"\n\n"))) (vals (:outbox @state))))
         box-ready! #(until "Tern's popup box in Insert state"
                            (fn [] (let [r (read-probe)] (and (= "*varv popup*" (:current r)) (= :insert (:mode r)))))
@@ -384,7 +349,6 @@
                      (type! [:ctrl \n])
                      (until "[popup] hello from the popup larch in the Router's outbox" (fn [] (said "hello from the popup larch")))
                      (closed! w)
-                     ;; A notify-send started at the send has had time to log itself.
                      (Thread/sleep 1000)
                      (when (fs/exists? notify-log)
                        (throw (ex-info "a successful send raised a desktop notification" {:log (slurp notify-log)})))

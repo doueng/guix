@@ -1,22 +1,4 @@
 #!/usr/bin/env snabb
-;; bbh -> varv state migration. Run it yourself, after the varv code
-;; has landed and `make home` installed it, with no Worker mid-task:
-;;
-;;   bb desktop/build/varv/migrate.bb plan       what it would do, changes nothing
-;;   bb desktop/build/varv/migrate.bb migrate    stop bbh, move its folders, start varv
-;;   bb desktop/build/varv/migrate.bb verify     the folders, the counts and the services
-;;   bb desktop/build/varv/migrate.bb rollback   stop varv, move the folders back
-;;
-;; migrate stops the controller and the session host (herd stop bbh-host,
-;; bbh-super), renames each of ~/.local/share/bbh, ~/.local/state/bbh and
-;; ~/.cache/bbh to varv in place (a rename on one filesystem, so 4 GB moves
-;; at once and open files stay valid) and leaves bbh as a link to varv, so
-;; every absolute path already recorded in threads, workflows, jj workspaces
-;; and Claude Code sessions still resolves. It writes a journal beside the
-;; data, then starts varv-super and varv-host. Nothing is copied or deleted.
-;;
-;; HERD overrides the herd command and HOME the home, for the tests
-;; (desktop/build/varv/test/migrate_test.bb).
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -161,8 +143,6 @@
     (fs/delete old)
     (atomic-move! new old)
     (println (str "  " new " -> " old)))
-  ;; varv reads the bbh folders while no varv one exists (varv.sysenv/app-dir),
-  ;; so the same services run on the old folders again.
   (println "starting varv on the bbh folders")
   (doseq [s ["varv-super" "varv-host"]] (herd! "start" s))
   (println "folders are back under bbh, and varv runs on them. To go back to the bbh code as well: guix home roll-back, then herd restart bbh-super bbh-host"))

@@ -16,12 +16,6 @@
             [cheshire.core :as json]
             [clojure.string :as str]))
 
-;; Mail wakes the session instead of the session polling for it (T467):
-;; send! signals SIGUSR2 to a session that says in agent.json it listens
-;; (:wake "usr2"), and each of its scanners waits on its own waker, which the
-;; signal pokes. A session without the handler would die of the signal, so a
-;; sender signals only one that asks. The scan's slow fallback covers a lost
-;; signal and a sender from before this change.
 (def ^:private scan-ms 10000)
 
 (defonce ^:private wakers (atom #{}))
@@ -48,8 +42,6 @@
 (defn- agent-file [root] (conversation/file root :agent))
 
 (defn- image-line
-  "The line that puts the picture at PATH in a prompt. Prompts are text, so it
-  says how the agent can look at it."
   [path]
   (format "[Image from the phone: %s. See it with (look \"your question\" \"%s\").]" path path))
 
@@ -67,7 +59,6 @@
   (vec (distinct (map second (re-seq #"(?m)^\[Image from the [\w-]+: (/[^\s\]]+\.(?i:png|jpe?g))\. " (str text))))))
 
 (defn- save-images!
-  "Write the JPEG byte arrays IMAGES for message ID. Returns their paths."
   [root id images]
   (let [dir (fs/create-dirs (conversation/file root :images))]
     (vec (map-indexed (fn [n image]
@@ -130,8 +121,6 @@
           a)))))
 
 (defn- nudge!
-  "Tell conversation ROOT's live session that mail came, when it listens:
-  SIGUSR2 to the pid agent.json names, its start time checked first."
   [root]
   (when-let [{:keys [pid wake]} (try (agent root) (catch Exception _ nil))]
     (when (= "usr2" wake)

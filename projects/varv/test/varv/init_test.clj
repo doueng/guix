@@ -153,8 +153,8 @@ grants=()
 for a in \"$@\"; do case \"$a\" in --user-data-dir=*) profile=${a#*=};; --screenshot=*) out=${a#*=};;
   --filesystem=*) g=${a#*=}; grants+=(\"${g%:ro}\");; file://*) page=${a#file://};; esac; done
 mkdir -p \"$profile\"; echo \"$profile\" >> \"$FAKE_CHROME_LOG\"
-setsid -f bash -c 'trap \"\" TERM; exec -a \"fake-chrome $0\" sleep 600' \"$profile\"
-bash -c 'trap \"\" TERM; exec -a \"fake-chrome $0\" sleep 600' \"$profile\" &
+setsid -f bash -c 'echo $$ >> \"$1\"; trap \"\" TERM; exec -a \"fake-chrome $0\" sleep 600' \"$profile\" \"$FAKE_CHROME_PIDS\"
+bash -c 'echo $$ >> \"$1\"; trap \"\" TERM; exec -a \"fake-chrome $0\" sleep 600' \"$profile\" \"$FAKE_CHROME_PIDS\" &
 if [ -n \"$page\" ]; then
   for g in \"${grants[@]}\"; do case \"$page\" in \"$g\"/*) cat \"$page\" > \"$out\"; exit;; esac; done
   echo ERR_FILE_NOT_FOUND > \"$out\"; exit
@@ -165,12 +165,13 @@ case \"$*\" in *hang*) wait;; *) printf png > \"$out\";; esac
 (deftest shot-leaves-no-chrome-or-profile-behind
   (let [bin (fs/create-temp-dir {:prefix "varv-fake-flatpak"})
         log (str (fs/path bin "profiles"))
+        pids (str (fs/path bin "pids"))
         _ (spit (str (fs/path bin "flatpak")) fake-flatpak)
         _ (fs/set-posix-file-permissions (fs/path bin "flatpak") "rwx------")
         s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-shot-test"}))
                                 :init hermetic/init-file
                                 :cwd hermetic/varv-dir
-                                :env {"PATH" (str bin ":" (System/getenv "PATH")) "FAKE_CHROME_LOG" log "VARV_HEAVY_SLOT" "1"}
+                                :env {"PATH" (str bin ":" (System/getenv "PATH")) "FAKE_CHROME_LOG" log "FAKE_CHROME_PIDS" pids "VARV_HEAVY_SLOT" "1"}
                                 :model (models/default-model)
                                 :make-engine models/engine
                                 :emit (fn [_])})
@@ -194,10 +195,11 @@ case \"$*\" in *hang*) wait;; *) printf png > \"$out\";; esac
           (is (not (fs/exists? profile)) "the profile is removed")))
       (finally
         (session/close! s)
+        (when (fs/exists? pids)
+          (doseq [pid (remove str/blank? (str/split-lines (slurp pids)))]
+            (p/shell {:continue true} "kill" "-KILL" pid)))
         (when (fs/exists? log)
           (doseq [profile (str/split-lines (slurp log))]
-            ;; chrome-guard: ok, the pattern names this test's own profile.
-            (p/shell {:continue true} "pkill" "-KILL" "-f" (str "fake-chrome " profile))
             (fs/delete-tree profile)))
         (fs/delete-if-exists (str "/tmp/varv-shots/" name ".png"))
         (fs/delete-tree bin)))))

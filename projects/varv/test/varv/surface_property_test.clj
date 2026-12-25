@@ -18,8 +18,6 @@
             [varv.tools :as tools]
             [varv.web.markdown :as md]))
 
-;; 1. varv.delimiters
-
 (def ^:private gen-delim-piece
   (gen/elements ["(" ")" "[" "]" "{" "}" " " "\n" "foo" "1" "\"ok)\"" "\"a\\\"b\"" "\\)" "\\(" "; comment )" "; tail" "\""]))
 
@@ -49,11 +47,9 @@
                                         (str/includes? (:content r) "\n")))
                    (props/reached! :nil-input (nil? s))
                    (and (contains? #{:clean :repaired :unbalanced} (:kind r))
-                        ;; Unclosed strings are never :clean or :balanced
                         (if (= :unclosed-string (get-in sc [:balance :kind]))
                           (and (not= :clean (:kind r)) (not= :balanced (get-in sc [:balance :kind])))
                           true)
-                        ;; Any repaired output MUST scan :balanced and repair to :clean (idempotent)
                         (if (= :repaired (:kind r))
                           (and (= :balanced (get-in (delim/scan (:content r)) [:balance :kind]))
                                (= {:kind :clean} (delim/repair (:content r))))
@@ -73,14 +69,11 @@
                      (= :unbalanced (:kind r)))))
                :reach #{:within-256 :past-256}))
 
-;; 2. varv.web.markdown
-
 (def ^:private allowed-md-tags
   #{:p :h3 :blockquote :ul :ol :li :pre :code :code.path :strong
     :a :a.ref :a.ref.path :span.path :div.table :table :thead :tbody :tr :th :td})
 
 (defn- hiccup-nodes
-  "All hiccup element vectors inside TREE."
   [tree]
   (tree-seq vector? #(if (and (vector? %) (keyword? (first %)))
                        (let [start (if (map? (second %)) 2 1)] (subvec % start))
@@ -134,8 +127,6 @@
                                 links))))
                :reach #{:nil-markdown :multiline-link :xss-input :has-safe-link}))
 
-;; 3. varv.super.final
-
 (def ^:private gen-final-text
   (gen/frequency
    [[4 (gen/fmap #(str/join " " %)
@@ -165,8 +156,6 @@
                         (= l1 l2))))
                :reach #{:n-zero :n-one :n-two :truncated :loosened-changed}))
 
-;; 4. varv.kaj
-
 (def ^:private gen-bad-cmd
   (gen/one-of
    [(gen/let [a gen/string-alphanumeric
@@ -186,7 +175,6 @@
   (let [tmp (str (fs/create-temp-dir {:prefix "kaj-prop"}))
         vals-dir (str (fs/create-dirs (fs/path tmp "kaj" "values")))]
     (try
-      ;; Plant a secret EDN file outside values-dir that "../secret" would reach without validation.
       (spit (str (fs/path tmp "kaj" "secret.edn")) (pr-str {:table {:headers ["secret"] :rows [["leaked"]]}}))
       (spit (str (fs/path vals-dir "42.edn")) (pr-str {:table {:headers ["ok"] :rows [["1"]]}}))
       (with-redefs [kaj/values-dir (constantly vals-dir)]
@@ -216,8 +204,6 @@
                      :reach #{:bad-cmd-rejected :bad-pane-rejected :traversal-blocked
                               :ctl-bad-arg-rejected :ctl-bad-op-rejected}))
       (finally (fs/delete-tree tmp)))))
-
-;; 5. varv.super.notify
 
 (def ^:private gen-notify-state
   (gen/let [t-ids (gen/return ["T1" "T2" "T3"])
@@ -281,15 +267,11 @@
                         (integer? (second parsed)))))
                :reach #{:nil-delay-safe :due-nonempty :due-empty-with-pending :plan-single :plan-burst :high-64bit-hex}))
 
-;; 6. varv.heavy
-
 (defn- sq
-  "S in bash single quotes, a quote inside written '\\''."
   [s]
   (str "'" (str/replace s "'" "'\\''") "'"))
 
 (defn- dq
-  "S in bash double quotes."
   [s]
   (str "\"" (str/replace s #"[\"\\\\$`]" #(str "\\" %)) "\""))
 
@@ -318,8 +300,6 @@
    "chromium --headless http://x" ["--version"]})
 
 (defn- with-flag
-  "CMD with FLAG after the tool's word, or guix's subcommand (AT :front), or
-  at the end."
   [cmd flag at]
   (let [ws (str/split cmd #" ")
         k (if (= "guix" (first ws)) 2 1)]
@@ -381,8 +361,6 @@
             seps (gen/vector (gen/elements [" && " "; " " || " "\n" " | "]) 3)]
     (let [texts (map (fn [[[c _] ws]] (reduce #((shell-wrappers %2) %1) c ws)) parts)
           kinds (set (map (comp second first) parts))
-          ;; Run where check.sh carries the self marker, a check.sh needs no
-          ;; slot from its caller, unless a cd (to /tmp/w) came before it.
           self-kinds (loop [[[[c k] ws] & more] parts, cd? false, acc #{}]
                        (if-not c
                          acc
@@ -470,7 +448,6 @@
                      (doseq [[i [before after]] (map-indexed vector scripts)
                              :let [nxt (cond (< (inc i) (count scripts)) (inc i) (= :runs-itself tail) 0)]]
                        (spit (path i) (str "#!/bin/sh\n"
-                                           ;; Past the 4 KB that are read, so nothing below counts.
                                            (when (and far? (zero? i)) (str "# " (apply str (repeat 4096 "x")) "\n"))
                                            (str/join "\n" (concat (map first before) (when nxt [(str "bash " (path nxt))]) (map first after)))
                                            "\n")))
@@ -518,8 +495,6 @@
                                 (< (str/index-of out "guix shell") (str/index-of out "flock"))))))
                :reach #{:unwrapped :with-cd :non-heavy-untouched :chained-falls-back}))
 
-;; 7. Scale probe: model/compactable past compact-keep = 200
-
 (deftest property-compactable-scale-probe-past-200
   (props/check "compactable >200 outbox rows" 40
                (prop/for-all [total (gen/choose 201 280)
@@ -556,8 +531,6 @@
                         (empty? (:outbox (model/compactable compacted model/compact-keep))))))
                :reach #{:compacted-rows :kept-newest-200}))
 
-;; 8. How edit! finds its anchor
-
 (def ^:private gen-code-line
   "Lines from few words, so an anchor often fits in several places, with the
   indents, inner runs of space, blank lines and Unicode spaces edits meet."
@@ -587,9 +560,6 @@
                               :other other))})))
 
 (defn- blocks-by-definition
-  "What edit!'s fallbacks promise, read off their names and slow: the ranges
-  of whole lines of CONTENT, as many as OLD has (or up to five more, when only
-  whitespace differs), that say the same as OLD."
   [content old]
   (let [lines (vec (str/split content #"\n" -1))
         olds (str/split old #"\n" -1)
@@ -608,7 +578,7 @@
 (deftest property-edit-finds-a-drifted-anchor-exactly-where-the-lines-say-the-same
   (props/check "edit! anchors" 400
                (prop/for-all [{:keys [content old]} gen-edit-anchor]
-                 (let [old (if (= "" old) "\n" old) ; edit! refuses an empty anchor.
+                 (let [old (if (= "" old) "\n" old)
                        [got label] (#'tools/find-matches content old)
                        [want want-label] (blocks-by-definition content old)
                        n (count (str/split old #"\n" -1))]

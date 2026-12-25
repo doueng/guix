@@ -53,10 +53,6 @@
         "W4's process is not its announced session, so it is not counted as a Worker's")))
 
 (defn- step
-  "World W after random choice [K N]: Workers start, end, resume and turn;
-  time passes; a health pass runs the controller's plan with GRACE and checks
-  that active, foreign-pid, missing-agent, router, and busy-within-grace
-  sessions survive while stale idle or past-grace sessions are killed."
   [{:keys [workers sessions busy since now grace foreign missing-agent] :as w} [k n]]
   (let [ids (vec (sort (keys workers)))
         id (when (seq ids) (nth ids (mod n (count ids))))
@@ -98,10 +94,8 @@
                              (some missing-agent killed) (conj [:killed-missing-agent (filter missing-agent killed)])
                              (some #(sessions/holds-session? (get workers (str/replace % "super-" ""))) killed)
                              (conj [:killed-active-worker])
-                             ;; Busy stale session strictly before grace MUST survive!
                              (some (fn [c] (and (busy c) (< (- now (get since' c now)) grace))) killed)
                              (conj [:killed-busy-before-grace killed now since' grace])
-                             ;; Busy stale session at or after grace MUST be killed!
                              (some (fn [c] (and (stale-set c) (busy c) (>= (- now (get since' c now)) grace) (not (killed c)))) stale-set)
                              (conj [:busy-past-grace-survived stale-set killed now since' grace]))]
               (props/reached! :router-survived (not (contains? killed "router")))
@@ -140,9 +134,6 @@
                         :busy-survived-before-grace :busy-killed-after-grace :idle-stale-killed}))
 
 (defn- session-group!
-  "A process group standing in for a session, its leader and a child each a
-  sleep, and a sleep in a group of its own inside its session, as a browser a
-  test starts, as {:pid :start :other {:pid :start}}."
   []
   (let [pid-file (str (fs/create-temp-file))
         other-file (str (fs/create-temp-file))
@@ -241,10 +232,8 @@
                "./check.sh" "dev/check.sh" "zig build test" "zig test src/main.zig" "scripts/cargo test --workspace" "npm test" "npm run check"
                "pytest tests/test_rex_netem.py -k slow_clients" "cd segel-netem && .venv/bin/pytest -x" "python -m pytest" "python3.11 -u -m pytest -q"
                "uv run pytest" "cargo test -- --help" "./check.sh --help" "snabb test --help" "bash -x check.sh" "make test LIST=" "zig test src/main.zig -l c"]]
-    ;; Run from / , where no check.sh carries the self marker.
     (is (heavy/heavy? cmd :dir "/") cmd))
   (doseq [cmd ["make lint" "jj log" "bb lint" "guix describe" "bb testing" "make status" "make refresh" "wf status" "python script.py" "pip install pytest-xdist"
-               ;; T616: builds offload (guix-daemon --max-jobs=0), and commands that only print or plan
                "guix build -f x.scm" "guix build -L modules -e '(@ (engstrand packages tern) tern)'" "guix package -i hello"
                "guix system describe" "guix home list-generations" "guix pull -l" "guix system reconfigure -n c.scm"
                "make test LIST=1" "make -n switch" "zig build -l" "cargo test --help" "bash -n check.sh" "chromium --version"]]
@@ -375,8 +364,6 @@
                       "bash" "-c" (heavy/wrap "echo ran" :who "W1" :lock lock :requests (str req)))]
     (is (= "ran\n" (:out r)))
     (is (= 1 (count (fs/glob req "heavy-*"))) "the request names the wrapper's pid")
-    ;; bb test runs in the slot, so in a /heavy/ cgroup already: the
-    ;; wrapper's child starts capped and has nothing to report.
     (if (str/includes? (slurp "/proc/self/cgroup") "0::/heavy/")
       (is (not (str/includes? (:err r) "without its memory cap")) "already capped, so it says nothing")
       (is (str/includes? (:err r) "without its memory cap") "no helper moved it, so it says so and runs"))))

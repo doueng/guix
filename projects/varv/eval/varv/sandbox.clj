@@ -87,7 +87,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
     bin))
 
 (defn- write-policies!
-  "Copies under SCRATCH of HOME's policy.edn files without :capability-gates, for `setup` to mount over them."
   [scratch home]
   (doseq [d ["varv" "bbh"]
           :let [f (str home "/.config/" d "/policy.edn")]
@@ -98,21 +97,16 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
 (defn- id-of [flag] (str/trim (:out (p/shell {:out :string} "id" flag))))
 
 (defn home
-  "The account's home from passwd, which the replayed REPLs take as user.home whatever HOME says, so the overlay
-  must cover it. The test suite's user.home is a temp dir instead."
   []
   (or (some-> (p/shell {:out :string :continue true} "getent" "passwd" (id-of "-u")) :out str/trim not-empty
               (str/split #":") (nth 5 nil))
       (System/getProperty "user.home")))
 
 (defn argv
-  "The argv that runs CMD contained, with writes under HOME going to SCRATCH/up."
   [{:keys [scratch home]} cmd]
   (into ["unshare" "-rm" "bash" "-c" setup "sandbox" scratch home (id-of "-u") (id-of "-g")] cmd))
 
 (defn super-stub!
-  "Serve varv.super.client's protocol on localhost and point this home's super dir at it. Each request is appended
-  to OUT/super.jsonl. Returns the ServerSocket."
   [out]
   (let [server (ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
         asks (atom 0)
@@ -127,7 +121,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                       in (io/reader (.getInputStream sock))
                       w (io/writer (.getOutputStream sock))]
             (let [{:keys [command args]} (edn/read-string (.readLine in))]
-              ;; A job's exit pokes the controller; that is no request of the session's.
               (when-not (= :poke command)
                 (spit (str out "/super.jsonl") (str (json/generate-string {:command command :args args}) "\n") :append true))
               (.write w (pr-str (case command
@@ -141,8 +134,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
     server))
 
 (defn- prepare!
-  "Inside the sandbox: recreate the workspace at BASE when it is gone, and start a fresh wf run like the recorded
-  one. Returns the new run id, or nil."
   [cwd {:keys [repo workspace base wf]}]
   (when (and repo (not (fs/exists? cwd)))
     (p/shell {:out :string :err :string} "jj" "-R" repo "workspace" "add" "--name" workspace "-r" base cwd))
@@ -154,8 +145,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
           (throw (ex-info (str "wf start failed: " (:err r)) {}))))))
 
 (defn drive!
-  "Inside the sandbox: prepare, run one varv session on PROMPT, and write OUT/result.edn. OLD-RUN in the prompt
-  becomes the fresh wf run."
   [{:keys [out init cwd model prompt prepare old-run]}]
   (fs/create-dirs out)
   (let [server (super-stub! out)
@@ -179,13 +168,10 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
 (defn- jsonl [f] (if (fs/exists? f) (mapv #(json/parse-string % true) (str/split-lines (slurp f))) []))
 
 (defn run!
-  "Run drive! for SPEC {:init :cwd :model :prompt} contained in SCRATCH. Returns what came out:
-  {:out :result :blocked :super :changed}, where :changed lists the paths written under home."
   [scratch spec & {:keys [timeout-ms]}]
   (let [home (home)
         _ (when (fs/starts-with? (fs/absolutize scratch) home)
             (throw (ex-info (str "sandbox: scratch " scratch " is under home, which the overlay covers; use /tmp or /var/tmp") {})))
-        ;; The sandbox mounts an empty tmpfs on /tmp, so a checkout there is gone inside it (f66).
         _ (doseq [f [(:cwd spec) (:init spec) (System/getProperty "babashka.config")]
                   :when (and f (fs/starts-with? (fs/absolutize f) "/tmp"))]
             (throw (ex-info (str "sandbox: " f " is under /tmp, which the sandbox hides; use a checkout in home or /var/tmp") {})))
@@ -195,7 +181,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
         out (str (replay-dir home) "/run")
         env (-> (into {} (remove (fn [[k _]] (re-find #"^(VARV_|WF_|XDG_(STATE|DATA|CONFIG|CACHE)_HOME$)" k))) (System/getenv))
                 (assoc "HOME" home)
-                ;; A replay's turns are not the person's: no virke.facts ring (varv.facts).
                 (assoc "VIRKE_FACTS_DISABLE" "1")
                 (assoc "PATH" (str (str/replace bin up home) ":" (System/getenv "PATH"))))
         proc (apply p/process {:out :string :err :string :env env}
@@ -223,7 +208,6 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                    sort vec)}))
 
 (defn cleanup!
-  "Delete SCRATCH, including overlayfs's mode-000 work directory."
   [scratch]
   (p/shell {:continue true :err :string} "chmod" "-R" "u+rwx" scratch)
   (fs/delete-tree scratch))

@@ -11,8 +11,6 @@
       (throw (ex-info "Set OPENROUTER_API_KEY or log in to OpenRouter in Pi" {}))))
 
 (defn- merge-detail
-  "Fold one streamed reasoning detail into the one with its index: text fields
-  concatenate and the rest keep their latest non-nil value."
   [acc {:keys [index] :as d}]
   (update acc (or index 0)
           (fn [prev]

@@ -17,6 +17,5 @@
   [w ms]
   (let [p @w
         poked (deref p (long (max 0 ms)) false)]
-    ;; A poke that lands after the deref is consumed here: the caller is about to look anyway.
     (compare-and-set! w p (promise))
     (boolean poked)))

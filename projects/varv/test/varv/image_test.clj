@@ -16,8 +16,6 @@
   (.decode (java.util.Base64/getDecoder) "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="))
 
 (defn- fake
-  "A provider that records each request in CALLS and returns the 1x1 PNG,
-  failing on the requests FAIL? picks."
   [calls & {:keys [fail?] :or {fail? (constantly false)}}]
   (fn [req]
     (let [i (dec (count (swap! calls conj req)))]

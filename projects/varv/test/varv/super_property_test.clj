@@ -17,19 +17,16 @@
 (def ^:private finished #{:done :failed :cancelled})
 
 (defn- pick
-  "An element of COLL chosen by the random number N, or nil when COLL is empty."
   [coll n]
   (when (seq coll) (nth (vec coll) (mod n (count coll)))))
 
 (defn- ids [state kind] (sort-by model/id-order (keys (kind state))))
 
 (defn- thread-of
-  "The thread of Worker WORKER, or T9, a thread nothing has, for a Worker nothing has."
   [state worker]
   (or (get-in state [:workers worker :thread]) "T9"))
 
 (defn- live-workers
-  "Workers that still hold a token, so their session can call the controller."
   [state]
   (keep #(when-not (#{:done :failed :cancelled} (:state %)) (:id %)) (sort-by (comp model/id-order :id) (vals (:workers state)))))
 
@@ -63,35 +60,24 @@
          (zipmap (sort active) weights))]]))
 
 (defn- gen-kind
-  "A command kind drawn with WEIGHTS."
   [weights]
   (gen/frequency (for [[k w] (sort weights)] [w (gen/return k)])))
 
 (defn- prompted-at
-  "When the person last typed to WORKER, chosen by N from a menu around one
-  of its open asks: just before it, at it, just after, long before all asks and
-  a day later. Drawn from STATE, not the clock, so a seed replays the same
-  answer and the strict before/after boundary is hit on purpose."
   [state worker n]
   (let [opened (keep #(when (and (= worker (:worker %)) (= :open (:state %))) (:opened-at %)) (vals (:asks state)))
         t (if (seq opened) (pick (sort opened) (quot n 8)) 1000)]
     (pick [t (inc t) t (inc t) (dec t) (+ t 86400000) t (dec t)] n)))
 
 (defn- pick-id
-  "Mostly one of IDS, chosen by N; one time in ten, or when there are none,
-  MISSING, an id nothing has."
   [ids n missing]
   (if (and (seq ids) (pos? (mod n 10))) (pick ids n) missing))
 
 (defn- at-limit?
-  "Whether N running Workers fill CAP, the policy's :workers, or nil for no limit."
   [cap n]
   (and (some? cap) (>= n cap)))
 
 (defn- command
-  "The [principal command] that random numbers [K A B C] make on STATE at step I.
-  Ids come from what STATE holds, plus one that does not exist, so commands
-  collide and some are refused."
   [state cap i [k a b c]]
   (let [id (str "c" i)
         thread (pick-id (ids state :threads) a "T9")
@@ -133,13 +119,12 @@
                  [:controller {:id id :command :effect-done! :args {:worker w :kind kind}}])
       :finish-worker! (let [args (cond-> {:state-after (pick [:done :failed :cancelled] b) :reason "r"} (zero? (mod a 3)) (assoc :landed "tip"))]
                         (if (and live (even? c))
-                          ;; Most Worker self-finishes include :followups [] so Workers complete; some omit it to test refusal.
                           [[:worker live] {:id id :command :finish-worker!
                                            :args (cond-> args (pos? (mod b 5)) (assoc :followups []))}]
                           [:controller {:id id :command :finish-worker! :args (assoc args :worker worker)}]))
       :queue-landing! (when live
-                        [[:worker live] {:id id :command :finish-worker!
-                                         :args {:state-after :done :queue? true :followups (if (zero? (mod b 3)) [{:title (str "left " i) :why "w" :brief "b" :severity :high}] [])}}])
+                        [[:worker live] {:id id :command :finish-worker! :queue? true
+                                         :args {:state-after :done :followups (if (zero? (mod b 3)) [{:title (str "left " i) :why "w" :brief "b" :severity :high}] [])}}])
       :landing-ended! (let [w (get-in state [:workers (or (pick (keep #(when (:landing %) (:id %)) (vals (:workers state))) a) worker)])
                             queued (get-in w [:landing :seq] 0)]
                         [:controller {:id id :command :landing-ended!
@@ -196,7 +181,6 @@
                           (and target (#{1 3} mode)) (assoc :picks {(:id target) (pick ["y" "n" "x"] a)})
                           (and target (= 2 mode)) (assoc :answers {(:id target) (if (zero? (mod a 7)) " " "free text")})
                           (and target (#{0 4} mode)) (assoc :dismiss [(:id target)])
-                          ;; Intentionally overlap pick+dismiss to verify refusal.
                           (and target (= 5 mode)) (assoc :picks {(:id target) "y"} :dismiss [(:id target)])
                           (or (nil? target) (zero? (mod b 3))) (assoc :note "why"))}])
       :approve! (let [reviews (filter #(= :review (:kind %)) (vals (:asks state)))
@@ -238,14 +222,10 @@
       :repeat nil)))
 
 (defn- state-now
-  "Deterministic clock derived from STATE (no wall-clock drift across reads)."
   [state]
   (+ (reduce max 1700000000000 (keep :state-at (vals (:workers state)))) 1000))
 
 (defn- violations
-  "What STATE breaks of super.qnt's invariants and the record rules. LAUNCHED
-  holds the Workers that ever started; as in super.qnt, a queued Worker that is
-  cancelled never launches, so it counts against no cap."
   [state cap launched]
   (let [workers (vals (:workers state))
         open (filter #(= :open (:state %)) (vals (:asks state)))
@@ -323,9 +303,6 @@
 (def ^:private outbox-rank {:pending 0 :sent 1 :done 2 :dropped 2})
 
 (defn- regressions
-  "Records that moved backwards from BEFORE to AFTER: a finished Worker that
-  changed, an ask or outbox row that went back, or a Worker that started on an
-  archived thread."
   [before after]
   (concat
    (for [[id w] (:workers before) :when (finished (:state w))
@@ -349,8 +326,6 @@
      [:outbox-moved-back id (:state o) s])))
 
 (defn- auto-resumable?
-  "The oracle for the controller's resume: W's session ended, two passes saw
-  it (health not :tentative) as nothing worse, and W has tries left."
   [w]
   (and w (= :working (:state w)) (model/session-ended? w)
        (= :session-ended (get-in w [:health :classification])) (not (get-in w [:health :tentative]))
@@ -361,16 +336,12 @@
 (defn- new-rows [before after] (map #(get-in after [:outbox %]) (remove (set (keys (:outbox before))) (keys (:outbox after)))))
 
 (defn- postconditions
-  "What one step broke of the command's own rules. OUT is {:result} or
-  {:refused ex-data}; BEFORE and AFTER are the states around it."
-  [[principal {:keys [command args]}] before after {:keys [result refused]} cap]
+  [[principal {:keys [command args queue?]}] before after {:keys [result refused]} cap]
   (let [t (get-in before [:threads (:thread args)])
         open (open-asks before (:thread args))
         bad (fn [why & more] [(into [why command] more)])]
     (concat
      (when (and refused (not= before after)) (bad :refusal-changed-state))
-     ;; A refusal is shown to the person as its message, so it names the
-     ;; thread it could not find (T265: say! said only "no-such-thread").
      (when (and (= :no-such-thread (:error refused)) (:thread refused)
                 (not (str/includes? (str (:message refused)) (str (:thread refused)))))
        (bad :refusal-names-no-thread (:message refused)))
@@ -436,7 +407,7 @@
                      (when (and (model/session-ended? w0) (not= (:auto-resumes w) (when (= :controller principal) (inc (:auto-resumes w0 0)))))
                        (bad :auto-resumes-miscounted (:auto-resumes w)))))))
        :finish-worker!
-       (when (and (:queue? args) (not refused))
+       (when (and queue? (not refused))
          (let [id (second principal)
                [w w'] (map #(get-in % [:workers id]) [before after])]
            (concat (when-not (and (= :queued (:landing result)) (:landing w')) (bad :landing-not-queued result))
@@ -560,10 +531,6 @@
    [:ask! 0 0 0] [:ask! 1 2 0]])
 
 (defn- history-problems
-  "What breaks 'the state is a function of the event log' for the store at
-  PATH, whose controller held STATE: the log folded from its newest snapshot,
-  folded twice from its first event, and folded by a store opened anew, as
-  after a restart, must each give STATE."
   [db path state]
   (let [whole #(reduce model/fold model/empty-state (store/events db))
         reopened (let [db2 (store/open path)] (try (store/replay db2) (finally (store/close! db2))))]
@@ -573,9 +540,6 @@
                  (when (not= state reopened) [[:restart-differs]])))))
 
 (defn- fire-timers
-  "Commit every timer due long after the last event. Returns [problems state]:
-  each fires once, a second pass finds none due, firing moves no Worker to
-  another state, and a Worker is overdue at FAR exactly when it has a deadline."
   [db state]
   (let [far (+ (state-now state) (* 24 3600000))
         due (model/due state far)
@@ -590,10 +554,6 @@
      after]))
 
 (defn- call-shape-problems
-  "What breaks T120's rule for the Router's steer! and cancel! on STATE: a
-  thread's id, its Worker's id and the pre-T104 {:worker} shape name the same
-  thread, so each decides the same; a Worker that is no longer its thread's
-  Worker names nothing and is refused as :not-running."
   [state]
   (let [decide (fn [command args]
                  (try (model/decide state :router {:id "shape" :command command :token-hash "h" :policy {:workers 2} :args args})
@@ -613,8 +573,6 @@
        [:stale-worker-id-not-refused command (:id w) r]))))
 
 (defn- reach!
-  "Record the risky states this STEP reached, from the state BEFORE to AFTER
-  and the commit's OUT, for the property's reach claims."
   [[principal cmd] before after out]
   (let [open (fn [st w] (count (filter #(and (= w (:worker %)) (= :open (:state %))) (vals (:asks st)))))
         w (get-in cmd [:args :worker])
@@ -649,11 +607,6 @@
       (props/reached! :typed-at-an-asks-own-ms (some #(and (= w (:worker %)) (= :open (:state %)) (= p (:opened-at %))) (vals (:asks before)))))))
 
 (defn- run-steps
-  "Commit the commands random CHOICES make, one at a time, on a store with a
-  Worker cap of CAP (nil: none), taking a snapshot before step SNAP-AT. When PREAMBLE? is
-  false, starts from empty-state so cold-start and :no-router paths run. A
-  choice can repeat an earlier accepted command with its id, which must return
-  the first result and change nothing. Returns the first problem found, or nil."
   [cap snap-at preamble? choices]
   (let [dir (fs/create-temp-dir {:prefix "varv-super-property"})
         path (str (fs/path dir "super.db"))
@@ -711,7 +664,6 @@
                                                  ended (gen/vector (gen/tuple (gen/return :landing-ended!) (gen/choose 0 1000) (gen/choose 0 1000) (gen/choose 0 1000)) 1 3)]
                                          (vec (concat [[:queue-landing! a (* 3 (mod a 2)) 0]] between ended)))]])
             landing-at (gen/choose 0 60)
-            ;; States a random mix reaches too seldom for the gate's trials.
             n (gen/choose 0 1000)
             rare (gen/frequency [[1 (gen/return [])]
                                  [4 (gen/elements [[[:ask! n 0 0] [:health! n 1 1]]
@@ -726,9 +678,6 @@
                                           (when loop? [[:health! 1 0 0] [:resume! 1 1 0]])))))))
 
 (deftest random-command-regressions-the-property-found
-  ;; Seed 1797683302369 (f68): a reply! to a thread whose session ended resumes
-  ;; its Worker, which must honour the cap that :policy names, as super.clj's
-  ;; commands carry it; the generator's reply! once sent none.
   (is (= nil (run-steps 1 0 true [[:health! 1 0 0] [:promote-worker! 0 0 0] [:reply! 1 0 15]]))))
 
 (deftest property-random-command-sequences-keep-the-controllers-rules
@@ -746,15 +695,11 @@
                         :worker-prepared :draft-discarded :say-to-worker :say-to-router :no-router-refused :auto-resumed :auto-resume-capped}))
 
 (defn- commit
-  "[state result] once CMD's :principal, or else the owner, runs CMD on STATE."
   [state cmd]
   (let [{:keys [events result]} (model/decide state (:principal cmd :owner) (assoc cmd :token-hash (:id cmd)))]
     [(reduce (fn [s e] (model/fold s (assoc e :seq 1 :at "2026-12-23T12:00:00Z"))) state events) result]))
 
 (defn- start-many
-  "What broke when N Workers started on N threads under policy :workers LIMIT
-  (nil: left out), and then the limit was lifted: the oldest LIMIT run at once
-  and the rest queue, and without a limit nothing queues or stays queued."
   [limit n]
   (let [policy (if limit {:workers limit} {})
         started (reduce (fn [state i]
@@ -773,8 +718,6 @@
             (when (not= (repeat n :starting) (states lifted)) [[:left-after-lifting (frequencies (states lifted))]]))))
 
 (deftest property-every-started-worker-runs-unless-policy-limits-them
-  ;; Both menus sit around 10 because a limit of 10 was once the default, so
-  ;; its return shows only past the tenth Worker.
   (props/check "start many Workers" 100
                (prop/for-all [limit (gen/frequency [[3 (gen/return nil)] [1 (gen/elements [0 1 9 10 11])] [1 (gen/choose 0 40)]])
                               n (gen/frequency [[3 (gen/elements [0 1 9 10 11 12])] [1 (gen/choose 0 40)]])]
@@ -789,12 +732,6 @@
    ["Do not land with override" false] ["Landing with overrides is fine later" false] ["Keep working" false] ["Land" false]])
 
 (defn- override-run
-  "What broke when two Workers with an unfinished wf run asked and the person
-  answered as OPS say. An op is [:ask worker labels], labels indexing
-  option-menu, or [:reply worker choices], a choice per open ask of that
-  Worker: an option's index to pick it, or :skip, :answer or :dismiss. The
-  oracle: a Worker may land exactly when the newest reply that touched an ask
-  of its offering an override picked the override on each such ask."
   [ops]
   (let [prepared (reduce (fn [state cmd] (first (commit state cmd))) model/empty-state
                          (mapcat (fn [[t w]] [{:id (str "t" t) :command :thread! :args {:title "a"}}

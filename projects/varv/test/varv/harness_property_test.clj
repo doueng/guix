@@ -37,8 +37,6 @@
                (gen/tuple (gen/return :abandon) gen/string)]))
 
 (defn- journal-events
-  "The events STEP adds to a run in state ST, as attest!, set-commands!,
-  verdict! and abandon! choose them, or none when the run's status refuses it."
   [st [kind a b]]
   (let [at {:phase (:phase st) :visit (get-in st [:visits (:phase st)])}
         active? (= :active (:status st))]
@@ -51,9 +49,6 @@
       :abandon (when (#{:active :blocked} (:status st)) [{:type :abandon :reason a}]))))
 
 (defn- run-steps!
-  "Start a run of workflow W in CWD, apply STEPS to it and return [id states],
-  where states holds, after each event written, the fold of the events written
-  so far. CHECK is called with the id and that fold after every event."
   [w cwd steps check]
   (let [id (wf/start! w {:cwd cwd :task "t\n\"quoted\"" :check "true" :bench "true"})
         append! (fn [states event]
@@ -91,8 +86,6 @@
           :reach #{:bug-fix :change :investigation :quick :skill-review :abandoned :finished-or-blocked}))
 
 (defn- cut-line
-  "LINES as a journal's text with line I cut after a share N/1000 of its
-  characters, at least one and never all, and the lines after it whole."
   [lines i n]
   (let [line (nth lines i)
         k (inc (mod n (dec (count line))))]
@@ -181,13 +174,10 @@
           :reach #{:overwrite-existing-id :steer-kind :ack-present :ack-absent}))
 
 (defn- mail-session
-  "What take-mail! and record! read of a session on conversation DIR, as a
-  session that has just started there holds it."
   [dir]
   (atom {:dir dir :messages (transcript/load-messages dir) :taken {} :code-lock (Object.)}))
 
 (defn- times-held
-  "How many of conversation DIR's messages hold mailbox message I."
   [dir i]
   (count (filter #(re-find (re-pattern (str "\\[(Mail|Steering) " (mail-id i) "\\]")) (:content %))
                  (transcript/load-messages dir))))
@@ -205,8 +195,6 @@
       (if (seq table) (gen/vector (gen/frequency table) 0 n) (gen/return [])))))
 
 (defn- deliver!
-  "Apply delivery OP to [session texts], where texts are the mail the session
-  took and has not recorded yet. A crash loses them and the session's memory."
   [dir [s texts] [op i]]
   (case op
     :send (do (inbox/send! dir (str "text " i) nil (cond-> {:message-id (mail-id i)} (odd? i) (assoc :kind "steer")))
@@ -253,20 +241,14 @@
 (defn- form-source [[kind a b]]
   (case kind
     :def (str "(def " a " " b ")")
-    ;; Expression whose readable literal value is computed by with-literals
     :def-lit (str "(def " a " (+ " b " 100))")
     :defonce (str "(defonce " a " " b ")")
     :defn (str "(defn " a " [] " b ")")
     :defn- (str "(defn- " a " [] " b ")")
-    ;; Non-definition side-effecting expression that must NOT be journaled
     :expr (str "(+ 1 " b ")")
     :in-ns (str "(in-ns '" a ")")))
 
 (defn- journal-evaluations!
-  "Journal each of EVALUATIONS, a vector of forms, to PATH as the session does
-  after evaluating it, the REPL staying in the namespace the last one left.
-  Stubs repl/call to supply post-evaluation readable literals (as snapshot-code does).
-  Returns the value each [namespace name] should have afterwards."
   [path evaluations]
   (first
    (reduce (fn [[values ns] forms]
@@ -290,7 +272,6 @@
            evaluations)))
 
 (defn- defined
-  "The value of every checkpoint name that has one, by [namespace name]."
   []
   (into {} (for [n checkpoint-namespaces s checkpoint-names
                  :let [v (some-> (find-ns n) (ns-resolve s))]

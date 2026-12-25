@@ -46,7 +46,6 @@
       (str "https://" host ":" port "/approve/" req-id))))
 
 (defn- read-reply
-  "The trimmed line CH sends, which may arrive in pieces."
   [ch]
   (loop [reply ""]
     (let [buf (ByteBuffer/allocate 1024)
@@ -57,8 +56,6 @@
         (recur reply)))))
 
 (defn- send-req
-  "Send one line over biogate UNIX socket and return its reply, or \"no answer\"
-  after WAIT-MS. The socket is closed either way, which also ends the read."
   [sock-path line wait-ms]
   (let [ch (SocketChannel/open (UnixDomainSocketAddress/of (str sock-path)))]
     (try
@@ -68,7 +65,6 @@
         (.close ch)))))
 
 (defn- reply-wait-ms
-  "How long to wait for the person: both of :routing's prompts and a margin."
   [policy]
   (let [{:keys [laptop-timeout-ms phone-timeout-ms]} (get-in policy [:capability-gates :routing])]
     (+ (or laptop-timeout-ms 15000) (or phone-timeout-ms 60000) 5000)))

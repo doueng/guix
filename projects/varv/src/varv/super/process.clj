@@ -31,9 +31,6 @@
                    (re-find #"(?m)^btime (\d+)") second parse-long (* 1000))})
 
 (defn- before-boot?
-  "Whether the job at BASE started before BOOT, so no process of it can be alive:
-  its .boot names another boot, or, for a job from before .boot was written, its
-  .cmd, written just before it was launched, is older than the boot."
   [base {:keys [id at-ms]}]
   (if-let [b (read-text (str base ".boot"))]
     (boolean (and id (not= b id)))
@@ -47,11 +44,6 @@
 (defn- exit-of [base] (some-> (read-text (str base ".exit")) parse-long))
 
 (defn- job
-  "The job whose files start with BASE, or nil once they are gone. Its
-  process writes .pid, .start and .boot just after .cmd, and `sh` deletes them
-  all once it ended, .cmd first, so a job read meanwhile has a partial
-  identity: one that is still young is :starting, and one whose .cmd or .exit
-  appeared or went while it was read is read by those."
   [base boot now]
   (let [pid (some-> (read-text (str base ".pid")) parse-long)
         start (not-empty (read-text (str base ".start")))
@@ -84,7 +76,6 @@
            (fs/glob (conversation/file root :jobs) "*.cmd")))))
 
 (defn- stat-field
-  "Field N after the command of /proc/PID/stat: 0 state, 2 pgrp, 3 session."
   [pid n]
   (try (let [s (String. (fs/read-all-bytes (str "/proc/" pid "/stat")))]
          (nth (str/split (subs s (+ 2 (str/last-index-of s ")"))) #"\s+") n nil))

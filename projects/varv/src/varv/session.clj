@@ -84,22 +84,16 @@
   "[mail]")
 
 (defn- mail-tag
-  "The tag that marks MESSAGE where it is handed to the model."
   [{:keys [id kind]}]
   (str (if (= "steer" kind) "[Steering " "[Mail ") id "]"))
 
 (defn- held?
-  "Whether S's transcript already holds MESSAGE: a session that died between
-  recording it and deleting its file finds the file again when it restarts."
   [s message]
   (let [tag (mail-tag message)]
     (boolean (some #(and (#{"user" "tool"} (:role %)) (string? (:content %)) (str/includes? (:content %) tag))
                    (:messages @s)))))
 
 (defn- claimable
-  "S's mailbox messages that no input holds yet. A cancel is a control, not mail,
-  and a cancelled session takes nothing. A message the transcript already holds
-  is removed unread, so it is delivered once."
   [s]
   (when-not (:cancelled @s)
     (let [root (mail-root s)]
@@ -144,7 +138,6 @@
                          fields))))
 
 (defn- sample-fields
-  "The run fields of one model reply."
   [{:keys [message usage truncated interrupted]}]
   (cond-> {:usage (select-keys usage [:input :cached :written :output :thinking :cost])
            :tool-calls (count (:tool_calls message))}
@@ -152,7 +145,6 @@
     interrupted (assoc :status "interrupted")))
 
 (defn- traced-sample!
-  "Call the engine's sample function and record the request as an llm run."
   [s req opts]
   (let [start (System/currentTimeMillis)]
     (try (let [r ((:sample (:engine @s)) req opts)]
@@ -163,7 +155,6 @@
            (throw e)))))
 
 (defn- checkpoint-path
-  "The conversation's checkpoint. It lives with the transcript, so /resume brings the definitions back."
   [s]
   (conversation/file (:dir @s) :checkpoint))
 
@@ -180,7 +171,6 @@
       (str "Loading " init " failed:\n" (render r 4000)))))
 
 (defn- after-restart
-  "What the last restart did to the model's definitions, for its messages."
   [s]
   (let [{:keys [restored failed quarantined error]} (:checkpoint @s)]
     (cond quarantined
@@ -195,8 +185,6 @@
           :else "live definitions are gone and init.clj was reloaded.")))
 
 (defn- collect-garbage!
-  "Have the REPL collect garbage while no one waits on it, so it gives back the
-  heap a big evaluation left behind (docs/varv-memory.html)."
   [s]
   (when-let [conn (:repl @s)]
     (future (repl/call conn "(System/gc)" 10000))))
@@ -234,7 +222,6 @@
     (swap! s assoc :interrupted true)
     (some-> cancel (apply []))
     (when evaluating
-      ;; sh commands run detached to survive a deadline, so killing the REPL alone would leave them running.
       (some-> repl (repl/call "(when-let [f (resolve 'varv.env/kill-running!)] (f))" 2000))
       (some-> repl repl/kill!))))
 
@@ -255,8 +242,6 @@
   S's mailbox and act on each cancellation as it arrives. Returns a function
   that stops the watch."
   [s & {:keys [scan-ms] :or {scan-ms 10000}}]
-  ;; The sender's SIGUSR2 pokes the waker (inbox/mail-waker, T467); SCAN-MS
-  ;; is only the fallback for a lost signal.
   (let [stopped (atom false)
         w (inbox/mail-waker)]
     (doto (Thread. #(do (while (not @stopped)
@@ -330,8 +315,6 @@
   ((juxt :model :effort :system :tool-description) p))
 
 (defn- record-prompt!
-  "Append the prompt to prompts.jsonl when it differs from the conversation's
-  last recorded one, so the transcript says what the model was told."
   [s system]
   (let [{:keys [dir model manifest messages recorded-prompt]} @s
         p {:at (count messages) :time (str (java.time.Instant/now)) :model model
@@ -372,13 +355,10 @@
 (defn- deadline-file [s] (conversation/file (:repl-dir @s) :deadline))
 
 (defn- extended-until
-  "The instant the REPL asked this evaluation's deadline to move to, capped at CAP."
   [s cap]
   (fn [] (some-> (try (slurp (deadline-file s)) (catch Exception _ nil)) str/trim parse-long (min cap))))
 
 (defn- name-hint
-  "For an evaluation that failed on an unresolved symbol, the names varv.env/similar-names offers, as a line for the
-  model, or nil."
   [s r]
   (when-let [[_ sym] (and (:error? r) (re-find #"Unable to resolve symbol: ([^\s\[\]]+)" (str (:err r))))]
     (let [{:keys [value]} (repl/call (:repl @s) (str "(when-let [f (resolve 'varv.env/similar-names)] (vec (f " (pr-str sym) ")))") 5000)]
@@ -515,8 +495,6 @@
                    (>= (- now last-request-ms) (* 60000 (long mins))))))))
 
 (defn- last-user-message
-  "The text of the last user message of MESSAGES that is not one of varv's own
-  notes, clipped to N characters."
   [messages n]
   (when-let [text (some #(let [c (:content %)]
                            (when (and (= "user" (:role %)) (string? c) (not (str/blank? c)) (not (str/starts-with? c "[varv] ")))
@@ -525,10 +503,6 @@
     (if (> (count text) n) (str (subs text 0 n) " [...]") text)))
 
 (defn- roll-over!
-  "Move S to a new conversation that links back to this one, keeping the REPL.
-  Returns the notice for the model. WHY is :context (default) or :cold-wake.
-  A SANDBOX? session, the Router, cannot read the old transcript, so its notice
-  points at the event log instead and quotes its last user message."
   ([s] (roll-over! s :context))
   ([s why]
    (let [{:keys [dir messages last-input sandbox?]} @s
@@ -592,8 +566,6 @@
   "[varv] Your reply hit the model's output limit, so this call's code is incomplete and did not run. Split the work into smaller evaluations.")
 
 (defn- close-cut-off-call
-  "MESSAGE with its last call's arguments replaced by {} when the output limit
-  left them as invalid JSON, which providers reject in later requests."
   [message]
   (let [i (dec (count (:tool_calls message)))
         args (get-in message [:tool_calls i :function :arguments])]
@@ -633,7 +605,6 @@
             (note! s "The reply hit the model's output limit and was cut off."))
           (cond
             (seq calls)
-            ;; Recorded into the tool result so every later request's prefix (prompt cache) stays the same.
             (let [quiet (if (str/blank? (:content message)) (inc quiet) 0)
                   remind? (and (>= quiet quiet-rounds) (< reminders max-reminders))
                   last-id (:id (peek calls))]
@@ -660,7 +631,6 @@
     model))
 
 (defn- conversation-ids
-  "The other saved conversations beside this one, newest first."
   [s]
   (let [dir (fs/path (:dir @s))]
     (->> (fs/list-dir (fs/parent dir))
@@ -675,8 +645,6 @@
     (if (> (count line) n) (str (subs line 0 (dec n)) "…") line)))
 
 (defn- latest-ids
-  "The conversations beside this one that never continued into another,
-  newest first."
   [s]
   (let [root (fs/parent (fs/path (:dir @s)))]
     (remove #(conversation/continued? (fs/path root %)) (conversation-ids s))))
@@ -749,8 +717,6 @@
     notes))
 
 (defn- expand
-  "Let the env rewrite user input through varv.env/expand-prompt, which returns
-  a prompt string, {:reply text} to answer without the model, or nil."
   [s text]
   (let [first? (not-any? #(= "user" (:role %)) (:messages @s))
         {:keys [value error]} (repl/call (:repl @s)
@@ -782,10 +748,6 @@
        ". varv super resumes this conversation after the reset; a prompt you type tries again now.\n\n"))
 
 (defn- run-turn!
-  "Run turn! on S. A transient failure is retried after each of the retry
-  delays with a recorded request to continue; a usage limit ends the turn,
-  noted in the transcript and kept as S's :limit {:at :until :window :text}
-  for agent.json, and returns :limited. A turn that completes clears :limit."
   [s]
   (loop [delays (:retry-delays @s retry-delays)]
     (let [failure (try (turn! s) nil (catch Exception e e))
@@ -815,7 +777,6 @@
   (let [wake? (= mail-wake text)
         mailbox? (or mailbox? wake?)
         [_ cmd args] (re-matches #"(?s)/(\S+)\s*(.*)" text)]
-    ;; One swap, so a cancellation that lands just before cannot be cleared by it.
     (swap! s (fn [st] (assoc st :interrupted (boolean (and mailbox? (:cancelled st))) :turn-usage nil :trace nil :taken {})))
     (cond
       (and wake? (empty? (claimable s)))

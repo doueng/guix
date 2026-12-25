@@ -21,8 +21,6 @@
   (* 3750 1024))
 
 (defn- image-block
-  "An image content block for the PNG or JPEG at PATH, or nil when it is gone,
-  too large or not a picture."
   [path mcp?]
   (let [f (fs/file path)]
     (when (and (fs/regular-file? f) (<= (fs/size f) max-image-bytes))
@@ -48,7 +46,6 @@
            :else text))))
 
 (defn- mcp-reply
-  "The JSON-RPC response to MCP request MSG for session S."
   [s {:keys [id method params]}]
   (let [result (fn [r] {:jsonrpc "2.0" :id id :result r})]
     (case method
@@ -64,9 +61,6 @@
       {:jsonrpc "2.0" :id id :error {:code -32601 :message (str "Method not found: " method)}})))
 
 (defn- serve-mcp
-  "Serve MCP for session S over loopback HTTP at /mcp/TOKEN, the streamable
-  HTTP transport answered with plain JSON. A call is held open until its
-  evaluation ends, which a job-wait can make 30 minutes."
   [s token]
   (let [path (str "/mcp/" token)
         handler (fn [req]
@@ -91,9 +85,6 @@
 (defn- session-file [s] (conversation/file (:dir @s) :claude-session))
 
 (defn- seen-file
-  "How many transcript messages the Claude Code session has seen. A resumed
-  session that has seen fewer gets the rest as history, such as the turns
-  another model took after a /model switch."
   [s]
   (conversation/file (:dir @s) :claude-seen))
 
@@ -117,7 +108,6 @@
   (boolean (and model (str/includes? (str model) "fable"))))
 
 (defn- history
-  "The transcript so far as text, for a Claude Code session that never saw it."
   [messages]
   (str/join "\n\n"
             (for [{:keys [role content tool_calls]} messages]
@@ -168,8 +158,6 @@
   (swap! s dissoc :claude :bridge))
 
 (defn- ensure-claude!
-  "A running Claude Code for SYSTEM and EFFORT. Changing either restarts it on
-  the same session, which also starts its prompt cache over."
   [s system effort]
   (let [{:keys [proc] :as c} (:claude @s)]
     (when (and c (or (not (p/alive? proc)) (not= [system effort] [(:system c) (:effort c)])))
@@ -180,9 +168,6 @@
     (start-claude! s system effort)))
 
 (defn- stop-when-idle!
-  "Stop Claude Code once session S has had no turn for its manifest's
-  :claude-idle-ms; the next turn resumes it. An idle session then holds no
-  claude, and the prompt cache has gone cold by then anyway."
   [s]
   (let [gen (:turn-gen @s)
         ms (get-in @s [:manifest :claude-idle-ms])]
@@ -195,7 +180,6 @@
                          (session/stop-engine! s))))))))
 
 (defn- request-usage
-  "A Messages API usage object as varv's usage record."
   [{:keys [input_tokens cache_read_input_tokens cache_creation_input_tokens output_tokens output_tokens_details]}]
   {:input (+ (or input_tokens 0) (or cache_read_input_tokens 0) (or cache_creation_input_tokens 0))
    :cached (or cache_read_input_tokens 0)
@@ -218,8 +202,6 @@
                                    (if (string? c) c (str/join (keep :text c))))})))
 
 (defn- exited!
-  "Record why Claude Code's process ended in claude.log, stop the engine, and return the error for the user.
-  Claude Code often says nothing on stderr, so its exit code and stray stdout are the only trace."
   [s unparsed]
   (let [log (fs/file (conversation/file (:dir @s) :claude-log))
         code (:exit (deref (get-in @s [:claude :proc]) 5000 nil))
@@ -235,7 +217,6 @@
              {:exit code})))
 
 (defn- calls-answered?
-  "Whether every tool call of the latest assistant message has its result."
   [messages]
   (let [results (take-while #(= "tool" (:role %)) (rseq messages))]
     (= (count results) (count (:tool_calls (nth (rseq messages) (count results) nil))))))

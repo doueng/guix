@@ -53,7 +53,6 @@
   {:id id :type "function" :function {:name "clojure" :arguments (json/generate-string {:code code})}})
 
 (defn- conversation!
-  "A conversation whose first turn guesses sh's arity and ends on a tool call."
   []
   (let [dir (str (fs/create-temp-dir {:prefix "varv-trace-test"}))]
     (spit (str (fs/path dir "messages.jsonl"))
@@ -128,7 +127,6 @@
           "catches new failure classes and does not flag an interrupted turn as no-final-answer"))))
 
 (defn- calls-conversation!
-  "A one-turn conversation that makes CALLS, each answered with nil."
   [calls]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-tool-use-test"}))]
     (spit (str (fs/path dir "messages.jsonl"))

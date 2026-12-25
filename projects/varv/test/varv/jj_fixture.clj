@@ -11,14 +11,12 @@
   {"JJ_USER" "Test Person" "JJ_EMAIL" "test@example.com"})
 
 (defn with-jj-identity
-  "Call F with `jj-env` in what varv reads as the environment."
   [f]
   (let [e (merge (sysenv/getenv) jj-env)]
     (with-redefs [sysenv/getenv (fn ([] e) ([k] (get e k)))]
       (f))))
 
 (defn sh!
-  "Run ARGS in DIR and return its output, or throw with jj's error."
   [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true
                                                :extra-env (merge (sysenv/getenv) jj-env)} args)]
@@ -32,9 +30,6 @@
   (str/trim (sh! dir "jj" "log" "--no-graph" "-r" revset "-T" "description")))
 
 (defn repo!
-  "A repo with three commits on a line, a bookmark on the second, a Worker's
-  workspace T9-1 on a change of its own above the third, and the default
-  workspace's working copy above the third too."
   []
   (let [root (fs/create-temp-dir {:prefix "varv-jj"})
         dir (str (fs/path root "repo"))]

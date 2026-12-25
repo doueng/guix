@@ -1,10 +1,4 @@
 #!/usr/bin/env snabb
-;; T445: run a distilled Router-triage GGUF on the laptop (llama.cpp, CPU) over
-;; the held-out split, and compare its picks with the Router's (Claude's).
-;;   snabb eval/colab/router/local.bb MODEL.gguf DATASET.jsonl [--out FILE.json] [--threads 4] [--limit N]
-;; A grammar limits each answer to that row's options (new, none, the candidate
-;; thread ids), as the notebook's scoring does. Starts its own llama-server
-;; through `guix shell llama-cpp` on a free port and stops it after.
 (require '[babashka.fs :as fs]
          '[babashka.http-client :as http]
          '[babashka.process :as p]

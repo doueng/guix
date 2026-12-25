@@ -104,8 +104,6 @@
     {:url (str "http://127.0.0.1:" port) :stop stop}))
 
 (defn- get-text
-  "GET as another process would, with curl: under snabb, whose server runs
-  on the waits of the process, an in-process client would hold it up."
   [{:keys [url]} uri query]
   (let [{:keys [out]} (p/shell {:out :string :err :string :continue true}
                                "curl" "-sS" "-o" "-" "-w" "\n%{http_code} %{content_type}"

@@ -1,5 +1,3 @@
-;; The phone's paper look (T630) and the desktop's dark one (T608) in headless
-;; Chrome, one device after another.
 (ns varv.phone-look-e2e
   "Which look a device gets (T630): a touch screen gets the Financial Times'
   paper (salmon #fff1e5, Georgia headlines, a matching browser bar and code
@@ -45,7 +43,6 @@
    })()")
 
 (defn- visit
-  "DEVICE's view of the page at URL."
   [d url {:keys [width height scale touch]}]
   ((:send! d) "Emulation.setDeviceMetricsOverride" {:width width :height height :deviceScaleFactor scale :mobile touch})
   ((:send! d) "Emulation.setTouchEmulationEnabled" (cond-> {:enabled touch} touch (assoc :maxTouchPoints 5)))

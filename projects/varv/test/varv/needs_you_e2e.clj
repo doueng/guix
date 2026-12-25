@@ -1,4 +1,3 @@
-;; The phone's Needs you group (T495) in headless Chrome at an iPhone's size.
 (ns varv.needs-you-e2e
   "The phone's Needs you group (T495): a throwaway controller with a thread
   whose Worker asked a stopped question and filed three follow-ups; headless
@@ -35,7 +34,6 @@
     ok))
 
 (defn- seed!
-  "T1 with a Worker that asked a stopped question and filed three follow-ups."
   [c dir opened]
   (call dir {:command :thread! :args {:title "Alt+W closes windows everywhere"}})
   (call dir {:command :thread! :args {:title "A quiet side thread"}})
@@ -73,12 +71,10 @@
         state-of (fn [id] (get-in @(:state c) [:followups id]))]
     (try
       (seed! c dir opened)
-      ;; The same state as Tern's Inbox text shows it (varv.super.pane).
       (let [s (call dir {:command :sections})]
         (spit (str (fs/path shots "tern-inbox.org")) (str (pane/header s nil) "\n" (pane/org-view s) "\n")))
       ((:go d) (str "http://127.0.0.1:" port "/"))
       (check! "Needs you heads the Inbox" (wait! d "(() => { const l = document.querySelector('.list'); const y = l.querySelector('.needs-you'); const t2 = [...l.querySelectorAll('a.row')].find(r => r.textContent.includes('quiet side')); return !!(y && t2 && (y.compareDocumentPosition(t2) & Node.DOCUMENT_POSITION_FOLLOWING)) })()"))
-      ;; T495: no heading or count text, only the items in order.
       (check! "no heading or count text"
               (= ["varv" ["All" "Needs you" "Backlog" "Archived"] 0 false]
                  (wait! d "(() => { const l = document.querySelector('.list'); return [l.querySelector('h1').textContent, [...l.querySelectorAll('.chip')].map(c => c.textContent), l.querySelectorAll('.sec, .fold').length, /\\d+ (need you|archived)/i.test(l.innerText)] })()")))
@@ -91,7 +87,6 @@
       (shot! "1-thread.png")
       (ev "location.hash = ''")
       (wait! d "document.querySelector('.needs-you') !== null")
-      ;; Accept f1: a Worker starts on a new thread under T1.
       (ev "document.querySelector('.fu .acts button').click()")
       (check! "Accept takes f1 off Needs you" (wait! d (str "!(" fu-text ").includes('f1')")))
       (check! "the controller records f1 accepted into a new thread" (hermetic/wait-for #(= :accepted (:state (state-of "f1")))))
@@ -100,7 +95,6 @@
                 (and into (= "T1" (get-in @(:state c) [:threads into :parent]))
                      (some #(str/includes? (str (:brief %)) "Tern flake") (vals (:workers @(:state c)))))))
       (shot! "2-accepted.png")
-      ;; Defer f3 to a date.
       (ev "[...document.querySelectorAll('.fu')].find(e => e.textContent.includes('f3')).querySelectorAll('.acts button')[1].click()")
       (check! "Defer opens a date field" (wait! d "document.querySelector('.fu form input[type=date]') !== null"))
       (ev "(() => { const i = document.querySelector('.fu form input[type=date]'); i.value = '2027-01-04'; i.dispatchEvent(new Event('input', {bubbles: true})); return true })()")
@@ -108,7 +102,6 @@
       (ev "document.querySelector('.fu form button.send').click()")
       (check! "Defer takes f3 off Needs you" (wait! d (str "!(" fu-text ").includes('f3')")))
       (check! "deferred until 2027-01-04" (hermetic/wait-for #(= [:deferred "2027-01-04"] ((juxt :state :until) (state-of "f3")))))
-      ;; Switch to Backlog to see low-severity f2, then 1-click Dismiss it.
       (ev "[...document.querySelectorAll('.chip')].find(c => c.textContent === 'Backlog').click()")
       (check! "Backlog holds low-severity f2" (= ["f2"] (wait! d (str "(" fu-text ").length === 1 && " fu-text))))
       (ev "document.querySelector('.fu').querySelectorAll('.acts button')[2].click()")

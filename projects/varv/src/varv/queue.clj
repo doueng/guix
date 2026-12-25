@@ -26,7 +26,6 @@
   (delay (some->> (proc-text "/proc/stat") (re-find #"(?m)^btime (\d+)") second parse-long (* 1000))))
 
 (defn- started-ms
-  "When PID started, in epoch ms (clock ticks of 10 ms)."
   [pid]
   (when-let [ticks (some-> (heavy/proc-stat pid) (nth 19 nil) parse-long)]
     (some-> @boot-ms (+ (* 10 ticks)))))
@@ -55,7 +54,6 @@
           (recur (parent pid) (inc n)))))))
 
 (defn- tree
-  "PID and its live descendants."
   [pid]
   (if-let [h (some-> (java.lang.ProcessHandle/of pid) (.orElse nil))]
     (cons pid (map #(.pid ^java.lang.ProcessHandle %) (iterator-seq (.iterator (.descendants h)))))
@@ -74,8 +72,6 @@
   (some-> base (str ".cmd") (#(when (fs/exists? %) (slurp %)))))
 
 (defn- guix-where
-  "Where guix command CMD builds: guix-builder for --max-jobs=0, else local, with
-  offload when OFFLOADS ssh sessions to the builder are open."
   [cmd offloads]
   (cond (not (re-find #"\bguix\s+(build|system|home|pull|package|time-machine)\b" (str cmd))) "local"
         (re-find #"(--max-jobs=0|-M\s*0)\b" cmd) "guix-builder"
@@ -117,7 +113,6 @@
 (def builder-max-age-s 30)
 
 (defn- refresh-builder!
-  "Refresh the builder cache in a detached process unless one already does."
   [cache]
   (fs/create-dirs (fs/parent cache))
   (let [q #(str "'" (str/replace % "'" "'\\''") "'")]
@@ -162,8 +157,6 @@
 (defn- within [ms f] (deref (future (try (f) (catch Exception _ nil))) ms nil))
 
 (defn- builder-name
-  "Whether the builder's MagicDNS name resolves, which offload needs, and
-  Tailscale's state: {:host :resolves? :tailscale}."
   []
   (let [host (builder-host)
         ts (future (within 2000 #(:out (p/shell {:out :string :err :discard :continue true :in ""}
@@ -272,7 +265,6 @@
 (defn- cut [s n] (let [s (-> (str s) (str/replace #"\s+" " ") (str/replace #"^cd \S+ && " ""))] (if (> (count s) n) (str (subs s 0 (- n 3)) "...") s)))
 
 (defn- table
-  "ROWS of strings as left-aligned columns, two spaces apart, under HEADER."
   [header rows]
   (let [all (cons header rows)
         widths (apply map (fn [& col] (apply max (map count col))) all)]

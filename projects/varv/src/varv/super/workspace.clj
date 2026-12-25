@@ -150,7 +150,6 @@
     path))
 
 (defn- revs
-  "One line per revision of REVSET in DIR: commit id, then the first line of its description."
   [dir revset]
   (remove str/blank? (str/split-lines (jj-out dir "log" "--no-graph" "-r" revset "-T" "commit_id.short() ++ \" \" ++ description.first_line() ++ \"\\n\""))))
 
@@ -159,15 +158,10 @@
 (def ^:private placeholder (str "(empty() & (description(exact:\"\") | " wip-description "))"))
 
 (defn- trunk-bookmark
-  "[name revset] of the trunk bookmark of the repo DIR is in, local main, else
-  master, or nil when it has neither."
   [dir]
   (some #(let [r (str "bookmarks(exact:\"" % "\")")] (when (seq (revs dir r)) [% r])) ["main" "master"]))
 
 (defn- prefix!
-  "Prefix the description of each commit of REVSET in WORKSPACE that does not
-  start with (thread-prefix THREAD). Only a Worker's own unlanded commits are
-  passed, so landed history is never rewritten."
   [workspace revset thread]
   (let [prefix (thread-prefix thread)
         ids (str/split-lines (jj-out workspace "log" "--no-graph" "-r" revset "-T" "change_id ++ \"\\n\""))]
@@ -184,7 +178,6 @@
   [workspace landed onto]
   (let [[bookmark bookmark-rev] (trunk-bookmark workspace)
         trunk (str "(::default@-" (when bookmark-rev (str " | ::" bookmark-rev)) (apply str (for [id landed] (str " | ::present(" id ")"))) ")")
-        ;; root() looks like a placeholder, but is an ancestor of every other head, so it is the tip only when there is none.
         heads (revs workspace (if onto (str "exactly(" onto ", 1)") (str "heads(" trunk " ~ (" placeholder " ~ root()))")))]
     (when (not= 1 (count heads))
       (throw (ex-info (str "the line has " (count heads) " heads, so its tip is unclear: " (str/join "; " heads)
@@ -200,7 +193,6 @@
   and when commits built on its own are under no working copy."
   [{:keys [workspace landed onto]}]
   (let [refuse (fn [error message] (throw (ex-info message {:error error})))
-        ;; Another Worker's landing may have rebased this one's commits, which leaves its working copy stale.
         _ (jj-shell workspace "workspace" "update-stale")
         _ (when (seq (revs workspace (str "@ & ~empty() & (description(exact:\"\") | " wip-description ")")))
             (refuse :in-progress "your working copy has uncommitted changes: commit them with a real description (jj commit -m), or discard them, before super-done!"))
@@ -209,7 +201,6 @@
     (when-let [w (seq (revs workspace (str "(" mine ") & " wip-description)))]
       (refuse :wip (str "these commits still have the wip placeholder description: " (str/join "; " w)
                         ". Describe them (jj describe -r <id> -m ...), then (super-done!) again.")))
-    ;; Commits under another workspace's working copy are that Worker's to land: jj rebases them along with these.
     (when-let [s (seq (revs workspace (str "((" mine ")::) ~ ::working_copies() ~ " placeholder)))]
       (refuse :off-stack (str "these commits build on yours but are not under your working copy, so they would not land: " (str/join "; " s)
                               ". Put your working copy on top of them (jj new <id>, or jj edit <id> for the newest), then (super-done!) again.")))
@@ -249,9 +240,6 @@
               {:onto tip :landed head}))))))
 
 (defn- conflicts-onto?
-  "Whether default@ of REPO, rebased onto TIP, would have conflicts. Tried on a
-  duplicate so the user's files are never rewritten with conflict markers; the
-  duplicate snapshots their latest edits first and is abandoned after."
   [repo tip]
   (let [{:keys [exit err]} (p/shell {:dir repo :out :string :err :string :continue true} "jj" "duplicate" "default@" "--onto" tip)
         dup (second (re-find #"(?m)^Duplicated \S+ as (\S+)" err))]
@@ -282,7 +270,7 @@
     (let [q (fn [rev] (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" rev "-T" "commit_id"))]
       (if (not= (q "present(@)") (q "present(default@)"))
         :skipped
-        (let [_ (jj-out repo "log" "--no-graph" "-r" "@" "-T" "commit_id") ; snapshot, so dirty? sees edits jj has not recorded yet
+        (let [_ (jj-out repo "log" "--no-graph" "-r" "@" "-T" "commit_id")
               movable (str "default@ ~ ::" tip " ~ " tip ":: & children(::" tip ")")
               dirty? (and (= :always move) (not (str/blank? (q (str movable " & ~empty()")))))
               parents (when dirty? (remove str/blank? (str/split-lines (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" "parents(default@)" "-T" "commit_id ++ \"\\n\""))))
@@ -292,7 +280,6 @@
                                    (p/shell {:dir repo :out :string :err :string :continue true}
                                             "jj" "rebase" "-r" (str movable (when-not (= :always move) " & empty()")) "-d" tip))
               moved? (and (zero? exit) (re-find #"(?m)^Rebased " err))]
-          ;; Edits made between the probe and the move can still conflict; jj's conflict algebra makes moving back restore them exactly.
           (when (and moved? dirty? (not (str/blank? (q "default@ & conflicts()"))))
             (apply jj-out repo "rebase" "-r" "default@" (mapcat #(vector "-d" %) parents)))
           (cond (not (zero? exit)) {:kept :failed :message (str/trim err)}
@@ -307,7 +294,6 @@
     (catch Exception e {:kept :failed :message (ex-message e)})))
 
 (defn- bazel-root
-  "Where Bazel keeps this user's output bases, as desktop/lib/bazel_bases.clj finds it."
   []
   (str (fs/path (or (sysenv/getenv "XDG_CACHE_HOME") (fs/path (fs/home) ".cache"))
                 "bazel" (str "_bazel_" (System/getProperty "user.name")))))
@@ -322,8 +308,6 @@
     (str (fs/path root (apply str (map #(format "%02x" (bit-and % 0xff)) md5))))))
 
 (defn- delete-output-base!
-  "Delete WORKSPACE's Bazel output base under ROOT, if it has one. A failure is
-  logged, not thrown: a leaked cache must not keep a Worker from retiring."
   [root workspace]
   (try
     (let [base (output-base root workspace)]
@@ -337,7 +321,6 @@
       (binding [*out* *err*] (println "varv super: deleting the Bazel output base of" (str workspace) "failed:" (ex-message e))))))
 
 (defn- repo-of
-  "The repository a jj workspace directory DIR belongs to, from its .jj/repo pointer."
   [dir]
   (let [ptr (fs/path dir ".jj" "repo")]
     (when (fs/regular-file? ptr)
@@ -360,7 +343,6 @@
                           :when (and dir (some #(under? dir %) tmps)
                                      (or (not (fs/exists? dir)) (= (canon repo) (some-> (repo-of dir) canon))))]
                       {:name name :workspace dir}))
-        ;; Newest first in the log, so the reverse leaves the last addition of a name.
         added (when (seq listed)
                 (reverse (str/split-lines (jj-out repo "--ignore-working-copy" "op" "log" "--no-graph" "-T"
                                                   "if(description.starts_with(\"add workspace '\"), user ++ \"\\t\" ++ description.first_line() ++ \"\\n\")"))))
@@ -368,7 +350,6 @@
     (filterv #(= (op-user thread id) (maker (:name %))) listed)))
 
 (defn- in-use?
-  "Whether a process works in DIR."
   [dir]
   (boolean (some #(when (parse-long (str (fs/file-name %)))
                     (when-let [cwd (try (str (fs/read-link (fs/path % "cwd"))) (catch Exception _ nil))]
@@ -410,8 +391,6 @@
         known? (and repo (fs/directory? (fs/path repo ".jj"))
                     (contains? (set (str/split-lines (jj-out repo "--ignore-working-copy" "workspace" "list" "-T" "name ++ \"\\n\""))) name))
         bookmark (when (and known? keep?)
-                   ;; A landing may have rewritten the commit it sits on, and a stale workspace does not snapshot.
-                   ;; jj then saves its edits in a second commit of the same change, beside the new working copy.
                    (when (fs/directory? workspace) (jj-out workspace "--config" "snapshot.auto-update-stale=true" "status"))
                    (let [change (jj-out repo "--ignore-working-copy" "log" "--no-graph" "-r" at "-T" "change_id")
                          work (str "heads((::change_id(" (str/trim change) ") ~ ::" found ") ~ " placeholder ")")]
@@ -427,7 +406,6 @@
     ;; jj discards only an undescribed empty working copy on forget, so a wip one goes explicitly.
     (when known? (jj-out repo "--ignore-working-copy" "abandon" "-r" (str at " & " placeholder " & ~::default@")))
     (when known? (jj-out repo "--ignore-working-copy" "workspace" "forget" name))
-    ;; Before the workspace, whose directory is what sweep! finds again after a crash.
     (delete-output-base! bazel-root workspace)
     (when (fs/exists? workspace) (fs/delete-tree workspace))
     (when (seq scratch-repos) (retire-scratch! w scratch-repos {:bazel bazel :bazel-root bazel-root}))

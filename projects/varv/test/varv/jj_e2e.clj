@@ -19,8 +19,6 @@
 (def ^:private login "owner@example.com")
 
 (defn- serve!
-  "The app on a free loopback port for REPO, as the phone reaches it: the
-  login Tailscale adds, and the https origin it serves under."
   [repo]
   (let [port (+ 20000 (rand-int 20000))
         h (web/handler (str (fs/create-temp-dir)) (constantly login) (str (fs/create-temp-dir))
@@ -31,8 +29,6 @@
                                          (update-in [:headers "origin"] #(some-> % (str/replace #"^http:" "https:"))))))
                                 {:ip "127.0.0.1" :port port})]
     {:url (str "http://127.0.0.1:" port "/") :stop stop}))
-
-;; Drivers: {:eval (fn [js-expression] value) :go (fn [url]) :shot (fn [file]) :close (fn [])}
 
 (defn- chrome []
   (let [port (+ 9400 (rand-int 400))
@@ -75,7 +71,6 @@
                                                                                    :args ["--automation"]}}}})
         s (str "/session/" sessionId)]
     (when-not sessionId (p/destroy-tree driver) (throw (ex-info "WebKitWebDriver gave no session" {})))
-    ;; sway tiles the window, so it is floated at the phone's size.
     (p/shell {:continue true :out :discard :err :discard} "swaymsg" "floating enable, resize set width 390 px height 844 px")
     (call :post (str s "/window/rect") {:width 390 :height 844})
     {:name "WebKit (MiniBrowser)"
@@ -86,10 +81,7 @@
      :shot (fn [file] (fs/write-bytes file (.decode (java.util.Base64/getDecoder) ^String (call :get (str s "/screenshot")))))
      :close (fn [] (try (call :delete s) (catch Exception _ nil)) (p/destroy-tree driver))}))
 
-;; The walk
-
 (defn- wait!
-  "Poll JS in D until it is truthy, for up to MS; its last value."
   [d js & [ms]]
   (let [deadline (+ (System/currentTimeMillis) (or ms 20000))]
     (loop []
@@ -104,15 +96,12 @@
   "performance.getEntriesByType('resource').some(r => r.name.includes('/jj.cljs'))")
 
 (defn- walk
-  "Run the tab through D against a fresh repo; [[check passed? detail] ...]."
   [d shots]
   (let [{:keys [dir] :as r} (fx/repo!)
         {:keys [url stop]} (serve! dir)
         results (atom [])
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)
         shot! (fn [file]
-                ;; Evidence, not a check: a headed Chrome on a display nothing
-                ;; shows may never paint a frame to capture, so grim takes it.
                 (try ((:shot d) file)
                      (catch Exception _
                        (p/shell {:continue true :out :discard :err :discard} "grim" file))))
@@ -167,7 +156,6 @@
       (finally (stop)))))
 
 (defn- in-display
-  "Re-run this check inside a test display when it is not in one."
   []
   (let [display? (System/getenv "TEST_DISPLAY")]
     (when-not display?

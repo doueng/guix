@@ -1,16 +1,4 @@
 #!/usr/bin/env snabb
-;; A whole varv from this checkout on a throwaway instance (T359): its own
-;; XDG data, state, config and cache under ROOT, its own policy with one scratch
-;; jj project, and this repo's config/init.clj. It starts the host and the
-;; controller, which starts the Router; says one thing to the Router; and waits
-;; until a Worker has landed a commit adding hello.txt in the scratch project.
-;; Spends Claude quota (the Router and one Worker).
-;;
-;;   bb dev/standalone-e2e.bb [--keep] [--minutes N]
-;;
-;; ROOT is /tmp/varv-standalone-e2e, or VARV_E2E_ROOT. Never your live state:
-;; the variables a Worker carries (VARV_SUPER_TOKEN, WF_RUN, VARV_ROLE) are
-;; dropped, and the website, whose port the live controller holds, stays off.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -69,7 +57,6 @@
   (run project "jj" "commit" "-m" "init"))
 
 (defn hello-commits
-  "The commits on the line (::default@) that touch hello.txt: landed work."
   []
   (run project "jj" "log" "--ignore-working-copy" "--no-graph" "-r" "files(\"hello.txt\") & ::default@" "-T" "commit_id.short() ++ \" \" ++ description.first_line() ++ \"\\n\""))
 

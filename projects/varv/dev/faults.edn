@@ -1,8 +1,3 @@
-
-;; Planted faults in wf's gate logic (src/varv/workflow.clj), for dev/faults.bb.
-;; Each fault finds its line by text: :line names exactly one line of :file,
-;; :from is one whole form on it, and :to the form that replaces it while
-;; VARV_FAULTS names the fault. Each should be a bug a gate test must catch.
 {:tests [varv.workflow-test varv.harness-property-test]
  :faults
  [{:name "pending-counts-as-fail" :file "src/varv/workflow.clj"

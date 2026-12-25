@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; desktop/build/varv/migrate.bb against a throwaway HOME and a stand-in herd:
-;; a refusal before make home, plan, migrate, verify, a second migrate that
-;; changes nothing, rollback, and a conflict that changes nothing.
-;;   bb desktop/build/varv/test/migrate_test.bb
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -25,7 +21,6 @@
     (put! (str h "/.local/state/bbh/inbox.edn") "{}")
     (put! (str h "/.local/state/bbh/workflows/run-1/evidence/report.html") "<p>")
     (put! (str h "/.cache/bbh/fingerprints.edn") "{}")
-    ;; the stand-in herd: logs each call; varv-* run once started
     (put! (str h "/herd") (str "#!/bin/sh\necho \"$@\" >> " h "/herd.log\n"
                                "case \"$1 $2\" in\n"
                                "  'status varv-super'|'status varv-host') grep -q \"start $2\" " h "/herd.log && echo 'It is running since now.';;\n"
@@ -77,7 +72,6 @@
            (= ["stop varv-host" "stop varv-super" "start varv-super" "start varv-host"]
               (take-last 4 (str/split-lines (slurp (str h "/herd.log")))))
            (slurp (str h "/herd.log"))))
-  ;; a non-empty varv beside a real bbh is a conflict: nothing moves
   (put! (str h "/.local/state/varv/stray.edn") "{}")
   (let [r (run h "migrate")]
     (check "a conflict stops migrate before it stops or moves anything"

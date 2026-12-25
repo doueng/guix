@@ -42,8 +42,6 @@
         (catch java.io.IOException e
           {:error :down :message (ex-message e)})))))
 
-;; Reading
-
 (def ^:private cut-sections
   "The sections that grow without end, so a page gets their first rows only."
   #{:unread :quiet :snoozed :archived})
@@ -110,8 +108,6 @@
               {:ok {:path path :truncated (> (alength bs) evidence-bytes)
                     :text (String. bs 0 (min evidence-bytes (alength bs)) "UTF-8")}})))))
 
-;; Deciding
-
 (def ^:private changed-card
   {:error :stale-version :message "The card changed since you saw it. Read it again, then decide."})
 
@@ -144,15 +140,10 @@
                   "approve" (call dir :approve! (assoc args :version version))
                   ("accept" "defer") (call dir :triage! (cond-> (assoc args :version version :decision action)
                                                           until (assoc :until until)))
-                  ;; utkik checks no version on a defer or a dismissal, as neither
-                  ;; sends anything, so only the read above guards them.
                   "dismiss" (call dir :dismiss! args)
                   {:error :invalid :message (str "No such decision: " (pr-str action))}))))
 
-;; Streaming
-
 (defonce ^:private streams
-  ;; {dir {channel subscriber}}. A dir present here has a thread following it.
   (atom {}))
 
 (def ^:private wait-s
@@ -168,8 +159,6 @@
   (server/send! ch (str "event: " event "\ndata: " (json/generate-string data) "\n\n") false))
 
 (defn- push!
-  "Bring subscriber SUB up to date. The lock spans the read and the send, so
-  an older inbox is never sent after a newer one."
   [read-inbox {:keys [ch opts held]}]
   (locking held
     (let [{now :ok :keys [message]} (read-inbox opts)
@@ -187,8 +176,6 @@
     (run! #(push! read-inbox %) (vals (get @streams dir)))))
 
 (defn- follow!
-  "Push DIR's changes to its subscribers until there are none. The cursor is
-  taken before the inboxes are read, so no commit falls between them."
   [dir]
   (loop [cursor nil]
     (when (seq (get @streams dir))
@@ -202,7 +189,6 @@
                 (Thread/sleep settle-ms)
                 (push-all! dir)
                 (doseq [ch (keys (get @streams dir))] (send-event! ch "touched" ids)))
-              ;; A deferral or a snooze runs out without an event.
               :else (push-all! dir))
         (doseq [ch (keys (get @streams dir))] (send-event! ch "ping" 1))
         (recur (or (:cursor ok) (:seq ok)))))))
@@ -215,7 +201,6 @@
                                 (binding [*out* *err*] (println "varv web: utkik stream:" (str e)))
                                 true))
                      (Thread/sleep 1000))
-                   ;; Someone may have subscribed after the loop saw nobody.
                    (locking streams
                      (if (seq (get @streams dir)) (follower! dir) (swap! streams dissoc dir))))
                  "varv-utkik-stream")

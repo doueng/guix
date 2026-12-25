@@ -5,8 +5,6 @@
             [clojure.string :as str]))
 
 (defn- orders
-  "A CSV order export with N rows from SEED, and its expected per-region net revenue lines.
-  Regions vary in case and padding, and refunds are negative amounts with $ and thousands separators."
   [seed n]
   (let [r (java.util.Random. (long seed))
         regions ["North" "south" " East" "WEST " "north" "East" "West"]
@@ -101,7 +99,6 @@
        :stdout (:out result) :stderr (:err result)})))
 
 (defn selected-tasks
-  "The tasks named by VARV_EVAL_TASKS, comma separated, or all of them."
   []
   (if-let [ids (sysenv/getenv "VARV_EVAL_TASKS")]
     (let [wanted (set (str/split ids #","))

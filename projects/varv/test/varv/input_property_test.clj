@@ -22,8 +22,6 @@
         :else [(tens (quot n 10)) (units (mod n 10))]))
 
 (defn- spoken-forms
-  "The ways a person or dictation says thread number N, as words: 170, 1 7 0,
-  one hundred seventy, one hundred and seventy, one seventy."
   [n]
   (let [h (quot n 100) r (mod n 100)]
     (cond-> [[(str n)] (mapv str (str n))]
@@ -50,11 +48,9 @@
                  (let [forms (cond->> (spoken-forms n)
                                (#{"T" "t"} prefix) (remove #(and (next %) (every? (fn [w] (re-matches #"\d" w)) %))))
                        form (nth forms (mod form-i (count forms)))
-                       ;; Hyphenate compound tens+units (e.g. "twenty-two") when hyphen? is true
                        joined (if (and hyphen? (= 2 (count form)) (some #{(first form)} (vals tens)))
                                 (str (first form) "-" (second form))
                                 (str/join " " form))
-                       ;; Space-only sep can merge trailing number words/digits from msg; only require non-number start there
                        safe-msg (if (and (#{" " "-"} sep)
                                          (re-find #"(?i)^(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|and|\d)" msg))
                                   (str "go " msg)
@@ -143,7 +139,6 @@
                   [table sym positional options form])))))
 
 (defn- call
-  "What SYM's verb in TABLE sends for ARGS, as [command args], or the error it refuses with."
   [table sym args]
   (let [sent (atom nil)
         f (get (verbs/bind (fn [command m] (reset! sent [command m]) :ok) (if (= :router table) verbs/router verbs/worker)) sym)]

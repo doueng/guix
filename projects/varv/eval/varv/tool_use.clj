@@ -14,13 +14,11 @@
        (catch Exception _ [])))
 
 (defn- literal
-  "The text of a command argument: a string, or a (str …) of strings with ? for each hole."
   [x]
   (cond (string? x) x
         (and (seq? x) (= 'str (first x))) (str/join (map #(if (string? %) % "?") (rest x)))))
 
 (defn shell-commands
-  "Every sh, $ and job call in CODE whose command is literal: [{:fn sym :cmd text}]."
   [code]
   (for [f (mapcat #(tree-seq coll? seq %) (forms code))
         :when (and (seq? f) (contains? shell-fns (first f)))
@@ -47,7 +45,6 @@
     (str/replace w #"^.*/|[\"')]" "")))
 
 (defn classify
-  "{:primary word :class kw :bash-c bool} for shell command CMD. :class is nil when no helper covers it."
   [cmd]
   (let [primary (first (remove skipped (words cmd)))]
     {:primary primary
@@ -71,7 +68,6 @@
   (keep #(when (seq? %) (helper-class (first %))) (mapcat #(tree-seq coll? seq %) (forms code))))
 
 (defn file-work
-  "The file operations CODE does: {:shell #{class} :helpers #{class}}, shell counting sh and $ only."
   [code]
   {:shell (set (keep #(when (not= 'job (:fn %)) (:class (classify (:cmd %)))) (shell-commands code)))
    :helpers (set (helper-calls code))})
@@ -83,7 +79,6 @@
         (some #(some-> (try (json/parse-string % true) (catch Exception _ nil)) :start (subs 0 10)) (line-seq r))))))
 
 (defn summarize
-  "One trace's file work: calls, shell commands by class, helper calls by class, leading words and bash -c wrappers."
   [{:keys [dir steps cohort]}]
   (let [codes (map :code steps)
         shell (for [c codes, s (shell-commands (str c)) :when (not= 'job (:fn s))] (classify (:cmd s)))]
@@ -99,7 +94,6 @@
 (def ^:private classes [:read :search :list :count :edit])
 
 (defn shares
-  "Shell share of eligible file operations in summed summary S: [shell total] without and with :search."
   [s]
   (let [tally (fn [cs] [(reduce + (map #(get (:shell s) % 0) cs))
                         (reduce + (map #(+ (get (:shell s) % 0) (get (:helpers s) % 0)) cs))])]
@@ -110,7 +104,6 @@
 (defn- pct [[n d]] (if (pos? d) (format "%d%% (%d/%d)" (Math/round (* 100.0 (/ n d))) n d) "-"))
 
 (defn report
-  "A Markdown table per cohort of shell against helper file operations, then the leading shell words."
   [summaries]
   (let [sum #(reduce add {} (map (fn [s] (select-keys s [:calls :shell-commands :shell :helpers :primary :bash-c])) %))
         cell (fn [m k] (get m k 0))
@@ -128,6 +121,5 @@
          (str/join ", " (for [[w n] (take 20 (sort-by (comp - val) (:primary total)))] (str w " " n))) "\n")))
 
 (defn tools!
-  "Print the tool-use report for the traces under ROOTS, default the real conversations and eval runs."
   [& roots]
   (println (report (map summarize (traces/find-traces (or (seq roots) (traces/default-roots)))))))

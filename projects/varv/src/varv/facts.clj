@@ -42,9 +42,7 @@
             (catch Throwable _ nil)))))))
 
 (defn- thread-facts
-  "{thread {:worker-state :ask-open?}} for STATE's threads."
   [{:keys [threads workers asks]}]
-  ;; A thread's own :worker is nobody while its new Worker is queued or starting.
   (let [order #(parse-long (subs (:id %) 1))
         newest (reduce (fn [m {:keys [thread] :as w}]
                          (cond-> m (< (or (some-> (m thread) order) -1) (order w)) (assoc thread w)))

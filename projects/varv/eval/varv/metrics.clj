@@ -20,10 +20,6 @@
   (reduce + 0 (keep #(get-in % [:usage k]) rs)))
 
 (defn summarize
-  "The numbers for one group of runs. Input counts every prompt token, so
-  :cache-share is the part of it read back from the cache. :cost sums the roots,
-  because a turn already holds its children's cost and Claude Code reports cost
-  per turn only."
   [rs]
   (let [{:strs [turn llm tool]} (group-by :kind rs)
         input (total llm :input)]
@@ -40,7 +36,6 @@
      :cost (total (remove :parent rs) :cost)}))
 
 (defn report
-  "RUNS as {[day model] numbers}, sorted."
   [rs]
   (into (sorted-map)
         (update-vals (group-by (juxt #(subs (str (:start %)) 0 (min 10 (count (str (:start %))))) :model) rs)

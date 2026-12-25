@@ -1,5 +1,3 @@
-;; The thread page, at a phone's widths and a laptop's, over a thread whose
-;; every field holds content that breaks layouts.
 (ns varv.detail-layout-e2e
   "The thread page holds whatever a Worker writes: unbroken words, long URLs
   and paths, code with long lines, wide tables. A throwaway controller gets a
@@ -70,9 +68,6 @@
     ok))
 
 (defn- seed!
-  "T1 with a long-winded Worker: a stopped ask, an action ask, follow-ups,
-  notes and milestones, and a last message, each with content that breaks
-  layouts."
   [c dir opened]
   (call dir {:command :thread! :args {:title (str "Phone detail page: " word " at " url)}})
   (let [w (:id (call dir {:command :start-worker! :args {:thread "T1" :workflow :investigation :brief "look" :repo (str (fs/home))}}))
@@ -99,8 +94,6 @@
     w))
 
 (defn- clip-detail
-  "V printed, cut to a screenful so a failing run stays readable; report.json
-  keeps all of it."
   [v]
   (let [s (pr-str v)] (if (> (count s) 600) (str (subs s 0 600) " …") s)))
 
@@ -114,7 +107,6 @@
   [{:scheme "light" :reduce false} {:scheme "dark" :reduce true}])
 
 (defn- open!
-  "DEVICE in SCHEME at thread T1, every fold open; the page's measurements."
   [d port {:keys [width height scale touch insets]} {:keys [scheme reduce]}]
   (let [{:keys [send! go]} d]
     (send! "Emulation.setDeviceMetricsOverride" {:width width :height height :deviceScaleFactor scale :mobile touch})
@@ -128,8 +120,6 @@
     ((:eval d) @observe)))
 
 (defn- drawn-by
-  "FACE (family|weight|style, as the page tagged it) and the fonts that drew
-  its element: the oracle for synthetic bold and italic."
   [{:keys [send!]}]
   (let [root (get-in (send! "DOM.getDocument" {:depth 0}) [:root :nodeId])]
     (for [node (:nodeIds (send! "DOM.querySelectorAll" {:nodeId root :selector "[data-face]"}))
@@ -137,8 +127,6 @@
       [(get attrs "data-face") (:fonts (send! "CSS.getPlatformFontsForNode" {:nodeId node}))])))
 
 (defn- synthetic
-  "Faces drawn with a font that lacks the weight or slant asked for, which
-  the browser then fakes by smearing or slanting the glyphs."
   [drawn]
   (for [[face fonts] drawn
         :let [[_ weight style] (str/split face #"\|")
@@ -150,7 +138,6 @@
     {:face face :drawn-by names}))
 
 (defn- served
-  "Faces of a family the site serves that something else drew."
   [drawn]
   (for [[face fonts] drawn
         :when (str/starts-with? face "JetBrains Mono|")
@@ -158,7 +145,6 @@
     {:face face :drawn-by (map :familyName fonts)}))
 
 (defn- whole-page!
-  "A screenshot of the whole thread page, every fold open, at FILE."
   [d {:keys [width height scale touch]} file]
   (let [h ((:eval d) "document.querySelector('section.detail').scrollHeight")]
     ((:send! d) "Emulation.setDeviceMetricsOverride" {:width width :height (max height h) :deviceScaleFactor (min 2 scale) :mobile touch})
@@ -167,7 +153,6 @@
     ((:send! d) "Emulation.setDeviceMetricsOverride" {:width width :height height :deviceScaleFactor scale :mobile touch})))
 
 (defn- checks
-  "[what passed? detail] for one device and scheme."
   [{:keys [touch]} {:keys [reduce]} seen drawn]
   (let [{:keys [insets safe]} seen
         small (remove #(and (>= (:w %) 44) (>= (:h %) 44)) (:targets seen))]

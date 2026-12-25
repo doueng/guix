@@ -64,10 +64,6 @@
   [path]
   (str "data:" (mime path) ";base64," (encode (fs/read-all-bytes path))))
 
-;; Providers. A provider takes one request, {:prompt :images :mask :size
-;; :quality :format :background}, where :images and :mask are paths, and
-;; returns {:bytes :revised-prompt :size :quality :model} for one image.
-
 (defn codex-request
   "The Codex Responses API body that makes one image with the image_generation tool."
   [{:keys [prompt images mask size quality format background model]}]
@@ -132,8 +128,6 @@
       (codex-result (sse-events (:body resp))))))
 
 (def providers "Provider functions by name." {"codex" codex})
-
-;; Batches.
 
 (defn- slug [s]
   (let [t (-> (str/lower-case (str s)) (str/replace #"[^a-z0-9]+" "-") (str/replace #"^-|-$" ""))]

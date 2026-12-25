@@ -9,7 +9,6 @@
             [clojure.string :as str]))
 
 (defn- one-form?
-  "Whether S reads as exactly one form."
   [s]
   (try (= 1 (count (read-string (str "[" s "]"))))
        (catch Exception _ false)))
@@ -20,13 +19,10 @@
       (if j (recur (inc j) (inc n)) n))))
 
 (defn guard
-  "The form FAULT's :from becomes: its :to while VARV_FAULTS names it."
   [{:keys [name from to]}]
   (str "(if (contains? (set (.split (str (System/getenv \"VARV_FAULTS\")) \",\")) " (pr-str name) ") " to " " from ")"))
 
 (defn problems
-  "Why each fault in FAULTS no longer plants cleanly into the files under DIR: its
-  line must match exactly one line, its :from occur once on it and both forms read."
   [dir faults]
   (concat
    (for [[n c] (frequencies (map :name faults)) :when (> c 1)] (str n ": named twice"))
@@ -42,7 +38,6 @@
      (str name ": " why))))
 
 (defn plant!
-  "Rewrite each fault's line under DIR so its :from runs as :to while VARV_FAULTS names it."
   [dir faults]
   (doseq [[file fs*] (group-by :file faults)
           :let [f (str (fs/path dir file))]]

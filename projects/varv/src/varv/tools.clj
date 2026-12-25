@@ -49,7 +49,6 @@
   nil)
 
 (defn- distance
-  "Levenshtein distance between strings A and B."
   [a b]
   (peek (reduce (fn [prev [i ca]]
                   (reduce (fn [row [j cb]]
@@ -167,7 +166,6 @@
         (and (seq sample) (> (quot (* 100 control) (count sample)) 30)))))
 
 (defn- text-lines
-  "Lines of S as Rust's str::lines splits them: on LF or CRLF, with no empty line after a final newline."
   [s]
   (let [ls (str/split s #"\r?\n" -1)]
     (if (= "" (peek ls)) (pop ls) ls)))
@@ -242,7 +240,6 @@
                     [(format "%d more; pass :max or narrow the pattern." (- (count hits) max))])))))))
 
 (defn- decode-for-edit
-  "PATH's text with any BOM removed and CRLF turned into LF, plus what restores both on write."
   [path]
   (let [bs (read-bytes path)
         text (try (str (.decode (.newDecoder java.nio.charset.StandardCharsets/UTF_8) (java.nio.ByteBuffer/wrap bs)))
@@ -261,8 +258,6 @@
              (format "note: file had mixed line endings (%d CRLF, %d LF); normalized to %s." crlf lf (if crlf? "CRLF" "LF")))}))
 
 (defn- block-matches
-  "[start end) character ranges of the blocks of LINES that SIZE-AT, given the index a block starts at, returns a line
-  count for."
   [lines size-at]
   (let [starts (vec (reductions + 0 (map #(inc (count %)) lines)))]
     (for [i (range (count lines))
@@ -271,7 +266,6 @@
       [(starts i) (dec (starts (+ i size)))])))
 
 (defn- trimmed-block
-  "The size of OLDS, trimmed lines, when TRIMMED holds them from index I on; else nil."
   [trimmed olds i]
   (let [n (count olds)]
     (when (<= (+ i n) (count trimmed))
@@ -280,9 +274,6 @@
               (= (nth trimmed (+ i k)) (nth olds k)) (recur (inc k)))))))
 
 (defn- squashed-block
-  "The least size from N to N + 5 at which the block of SQUASHED from index I on, its lines joined by spaces and
-  trimmed, reads WANT; else nil. SQUASHED holds lines whose whitespace runs are one space, with none at the ends. Stops
-  at the first line that differs, so most blocks cost one comparison."
   [squashed n ^String want i]
   (let [end (min (count squashed) (+ i n 5))
         full (count want)]
@@ -299,8 +290,6 @@
                 (= (subs want pos) (str/trimr piece)) (recur (inc k) full)))))))
 
 (defn- find-matches
-  "Ranges where OLD occurs in CONTENT and the fallback that found them, trying exact, line-trimmed and
-  whitespace-normalized matching in turn. Line-trimmed matching covers a changed indentation too."
   [content old]
   (let [squash #(str/replace (str/replace % #"\s+" " ") #"^ | $" "")
         lines (delay (str/split content #"\n" -1))
@@ -324,13 +313,11 @@
 (defn- line-count [s] (count (text-lines s)))
 
 (defn- distance-floor
-  "A lower bound on the edit distance between two strings, from their character counts alone."
   [freqs-a len-a freqs-b len-b]
   (- (max len-a len-b)
      (reduce-kv (fn [n c k] (+ n (min k (get freqs-b c 0)))) 0 freqs-a)))
 
 (defn- closest-line
-  "The line of CONTENT closest by edit distance to the first non-blank line of OLD, when within half its length."
   [content old]
   (when-let [needle (some->> (str/split old #"\n") (map str/trim) (remove str/blank?) first)]
     (let [n (count needle)]
@@ -342,8 +329,6 @@
                                :let [least (distance-floor freqs n (frequencies t) (count t))]
                                :when (<= least (max 3 (quot n 2)))]
                            [least (inc i) line t])
-              ;; An edit distance takes milliseconds in the interpreter, so only lines
-              ;; whose floor can still beat the best one found are measured.
               distance (memoize distance)
               [d ln line] (reduce (fn [best [least ln line t]]
                                     (if (and best (pos? (compare [least ln] (subvec best 0 2))))
@@ -369,7 +354,6 @@
                            (map #(str " " % "\n") (subvec lines after until)))))))
 
 (defn- apply-edit
-  "CONTENT with OLD replaced by NEW, as {:content :summary}, or an exception that names PATH."
   [path content old new all]
   (when (empty? old) (throw (ex-info "OLD must not be empty. Provide the exact text to replace." {})))
   (let [old (str/replace old "\r\n" "\n")
@@ -409,7 +393,6 @@
                          (show-diff path content ls old-lines new-lines))))})))
 
 (defn- parse-error
-  "Why TEXT does not read as Clojure or EDN, with its position, when PATH has such an extension; else nil."
   [path text]
   (when (re-find #"\.(clj|cljc|cljs|bb|edn)$" (str path))
     (try (edamame/parse-string-all text {:all true :auto-resolve (fn [_] 'x) :readers (fn [_] identity)
@@ -420,7 +403,6 @@
              (if (and row (not (str/includes? m " at ["))) (str m " at [" row "," col "]") m))))))
 
 (defn- syntax-gate!
-  "Throw when NEW-TEXT fails to read for PATH while OLD-TEXT (nil for a new file) did not."
   [path old-text new-text force]
   (when-not force
     (when-let [err (parse-error path new-text)]
@@ -487,15 +469,12 @@
 (defn job-file [id suffix] (str (fs/path (jobs-dir) (str id suffix))))
 
 (defn- heavy-command
-  "CMD wrapped in varv's machine-wide heavy-job slot when it is heavy (a test suite, a build, a model check, a browser, an eval
-  replay), so one runs at a time across Workers. CMD itself without varv.heavy on the classpath."
   [cmd & opts]
   (if-let [command (try (requiring-resolve 'varv.heavy/command) (catch Exception _ nil))]
     (apply command cmd opts)
     cmd))
 
 (defn- super-port-file
-  "Where the super controller this session belongs to says its port."
   []
   (str (fs/path ((requiring-resolve 'varv.super.client/super-dir)) "port")))
 
@@ -520,8 +499,6 @@
         file #(str (fs/path d (str id %)))
         eff-dir (or dir (str (fs/cwd)))
         run (heavy-command cmd :dir dir :job? true :heavy heavy)
-        ;; Snapshot the jj tree before a heavy/check command so a passing run on
-        ;; an unchanged tree populates wf's check cache and wf attest skips a repeat.
         fp (when (or (not= run cmd) (re-find #"(^|\s)(\S*/)?check\.sh(\s|$)" cmd))
              (wf-tree-fp eff-dir))]
     (fs/create-dirs d)
@@ -529,7 +506,6 @@
     (when fp (spit (file ".tree") (pr-str {:dir eff-dir :fp fp})))
     (when-not (= run cmd) (spit (file ".run") run))
     (when foreground-until (spit (file ".waiting") (str foreground-until)))
-    ;; setsid -f detaches the job from the REPL so a restart's kill misses it; the command runs from its file so a syntax error keeps the exit code.
     (p/shell {:dir eff-dir :in "" :out :discard :err :discard
               :extra-env {"VARV_JOB" (str "echo $$ >" (pr-str (file ".pid"))
                                           "; stat=$(cat /proc/$$/stat); rest=${stat##*) }; set -- $rest; shift 19; echo $1 >" (pr-str (file ".start"))
@@ -537,8 +513,6 @@
                                           "; bash " (pr-str (file (if (= run cmd) ".cmd" ".run"))) " >" (pr-str (file ".log")) " "
                                           (if split-err? (str "2>" (pr-str (file ".err"))) "2>&1")
                                           " </dev/null; echo $? >" (pr-str (file ".exit"))
-                                          ;; Tell the controller, which acts on the exit marker, that one is there,
-                                          ;; unless someone waits for the job and will see it first.
                                           "; [ -e " (pr-str (file ".waiting")) " ] || { p=$(<" (pr-str (super-port-file)) ") && exec 3<>/dev/tcp/127.0.0.1/$p && echo '{:command :poke}' >&3 && read -r -t 5 _ <&3; } 2>/dev/null")}}
              "setsid" "-f" "bash" "-c" "eval \"$VARV_JOB\"")
     id))
@@ -550,9 +524,7 @@
 (defn- slurp-if [f] (if (fs/exists? f) (slurp f) ""))
 
 (defn- lost-in-reboot?
-  "Whether job ID never finished because the machine rebooted under it."
   [id]
-  ;; A job just started has made the file and not yet written it.
   (let [boot (str/trim (slurp-if (job-file id ".boot")))]
     (and (seq boot) (not= boot (str/trim (slurp "/proc/sys/kernel/random/boot_id"))))))
 
@@ -601,7 +573,6 @@
 (def ^:private max-wait-ms 600000)
 
 (defn- deadline-file
-  "Where a helper asks the varv session to move the running evaluation's deadline. Absent outside varv."
   []
   (some-> (System/getenv "VARV_PORT_FILE") fs/parent (conversation/file :deadline)))
 
@@ -652,8 +623,6 @@
   (atom []))
 
 (defn- retire-marker!
-  "Delete .waiting file F a second from now or later, at the next call. The controller reads a job's .exit and then its
-  .waiting, so a marker deleted between the two reads would have it mail a job sh already returned."
   [f]
   (let [now (System/currentTimeMillis)
         [before after] (swap-vals! spent-markers #(conj (filterv (fn [[_ at]] (< (- now at) 1000)) %) [f now]))]
@@ -671,7 +640,6 @@
   [cmd & args]
   (let [cmd (if (seq args) (str/join " " (map (comp shell-quote str) (cons cmd args))) cmd)
         end (+ (System/currentTimeMillis) (budget-ms))
-        ;; Past END by the margin, so an exit this loop is about to see is not mailed first.
         id (job cmd :split-err? true :foreground-until (+ end deadline-margin-ms))
         pid (job-file id ".pid")
         output (fn [] {:out (slurp-if (job-file id ".log")) :err (slurp-if (job-file id ".err"))})]
@@ -705,7 +673,6 @@
 (defn- glob? [s] (boolean (re-find #"[*?\[{]" (str s))))
 
 (defn- glob-parts
-  "[base glob] for a shell-style glob: its literal leading directories, and the rest anchored to them for rg."
   [g]
   (let [segs (str/split g #"/" -1)
         lit (take-while (complement glob?) (butlast segs))
@@ -714,8 +681,6 @@
      (str "/" (str/join "/" (drop (count lit) segs)))]))
 
 (defn- rg-in
-  "Run rg with ARGV, whose last word is `.`, inside DIR. Returns sh's map plus :lines, its output lines with
-  paths as seen from the working directory."
   [dir argv]
   (let [r (sh (str (when (not= dir ".") (str "cd " (shell-quote dir) " && "))
                    (str/join " " (map shell-quote (cons "rg" argv)))))
@@ -724,7 +689,6 @@
                            (if (= "--" l) l (str prefix (str/replace l #"^\./" ""))))))))
 
 (defn- print-capped
-  "Print LINES, a lazy seq of TOTAL lines, up to MAX lines and about 6000 characters, then what was left out."
   [lines total max hint]
   (loop [[l & more :as ls] lines shown 0 chars 0]
     (if (and (seq ls) (< shown max) (< (+ chars (count l)) 6000))

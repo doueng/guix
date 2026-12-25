@@ -20,8 +20,6 @@
             [clojure.test.check.properties :as prop]))
 
 (defn- commit
-  "STATE after PRINCIPAL's command CMD, its events numbered as varv.super.store
-  does and timed at NOW, or [:refused error]."
   [state now principal cmd]
   (try (let [seq0 (:pbt/seq state 0)
              events (map-indexed (fn [i e] (assoc e :seq (+ seq0 i 1) :at now :v (model/version-of (:kind e))))
@@ -36,7 +34,6 @@
 (def t0 "The driver's clock at the start, epoch ms." 1795600000000)
 
 (defn world
-  "The Router registered and NW Workers working, each with its brief in the outbox."
   ([nw] (world nw t0))
   ([nw start-now]
    (let [run (fn [st principal cmd] (let [r (commit st start-now principal cmd)] (assert (map? r) (pr-str r)) r))
@@ -65,13 +62,11 @@
         :else :Msg))
 
 (defn- run-cmd
-  "W after PRINCIPAL commits CMD, or [:refused ...]."
   [w principal cmd]
   (let [st (commit (:state w) (:now w) principal (assoc cmd :id (or (:id cmd) (str "c" (:i w)))))]
     (if (vector? st) st (assoc w :state st))))
 
 (defn- dispatch
-  "W after one dispatch! pass: model/outbox-plan on the files still waiting."
   [w]
   (let [waiting (set (keep #(when (and (= :sent (:state %)) ((:files w) [(:conversation %) (:message %)])) (:id %)) (rows w)))]
     (reduce (fn [w [kind x y]]
@@ -82,13 +77,10 @@
             w (model/outbox-plan (:state w) waiting))))
 
 (defn- box
-  "The rows whose files wait in subject S's mailbox, oldest first."
   [w s]
   (filter #(and (= :sent (:state %)) ((:files w) [(conversation s) (:message %)])) (rows w)))
 
 (defn- take-plan
-  "The rows subject S's session takes now: a cancel first, then, unless it
-  took one, all its mail."
   [w s]
   (let [b (box w s) cancels (filter #(= :Cancel (kind-of %)) b)]
     (cond (seq cancels) cancels
@@ -96,8 +88,6 @@
           :else b)))
 
 (defn- take-mail
-  "W after S's session takes its files (session/take-mail!, record!, a
-  cancel by receive-control!) and the plan acks their rows."
   [w s]
   (let [taken (take-plan w s)
         mail (remove #(= :Cancel (kind-of %)) taken)
@@ -109,7 +99,6 @@
       (some #(= :Continue (kind-of %)) mail) (update :interrupted disj s))))
 
 (defn enabled?
-  "Whether action A, as super.qnt guards it, may run in W."
   [w [name x]]
   (case name
     :msg (live? w x)
@@ -124,7 +113,6 @@
     (:dispatch :tick :clock :clock-ms :timers) true))
 
 (defn step
-  "W after action A, or [:refused ...] when the real code refuses it."
   [w [name x]]
   (let [i (:i w)
         w (update w :i inc)
@@ -167,10 +155,6 @@
 (def ^:private wstates {:working :Working :cancelling :Cancelling :done :Done :cancelled :Cancelled})
 
 (defn abstract
-  "The real world W as super.qnt's l: wstate, paused, rows, nrows, the newest
-  row each session took (last) and whether one came out of order. Rows past
-  MAX-ROWS are out of the spec's bound, which ends a pause without its
-  [Resumed] row once every row id is used."
   [w max-rows]
   (let [ss (range (inc (:nw w)))
         by-no (into {} (map (juxt (comp row-no :id) identity)) (rows w))]
@@ -186,14 +170,9 @@
      :last (into {} (for [[s t] (:transcript w)] [s (reduce max 0 (filter #(<= % max-rows) t))]))
      :disorder (boolean (some (fn [[_ t]] (not (apply < -1 t))) (:transcript w)))}))
 
-;; Rules
-
 (def ^:private pause-actions #{:limitHit :timerFires :resumeNow :cancelPause :timers})
 
 (defn- step-problems
-  "What the step from W0 to W1 on action A breaks: mail sent to a paused session,
-  a [Resumed] row for a Worker not working, a pause action that moves a Worker's
-  state, or two timer resumes closer than the stagger."
   [w0 w1 a]
   (let [before (into {} (map (juxt :id identity)) (rows w0))
         fresh (remove #(before (:id %)) (rows w1))
@@ -215,9 +194,6 @@
       (conj [:resumes-not-staggered (:resumes w1)]))))
 
 (defn- next-due-problems
-  "Whether model/next-due, which the dispatcher sleeps until, disagrees with
-  model/due on W's state: due has commands at a time just when next-due is
-  at or before it, now and at next-due itself."
   [w]
   (let [st (:state w)
         nd (model/next-due st)]
@@ -230,8 +206,6 @@
     (some (fn [[_ t]] (not (apply < -1 t))) (:transcript w)) (conj [:out-of-order (:transcript w)])))
 
 (defn run-actions
-  "[world action] after each generated action, skipping disabled actions except
-  unpaused :resumeNow/:cancelPause which verify real :not-paused refusals."
   [{:keys [actions start-now]}]
   (reductions (fn [[w] a]
                 (cond (enabled? w a)
@@ -245,9 +219,6 @@
               [(world 2 (or start-now t0)) :init] actions))
 
 (defn- settle
-  "W after the account recovers: the clock runs, timers fire, the
-  controller dispatches and ends the cancels its sessions took, and every
-  live session takes its mail, until nothing moves."
   [w]
   (loop [w w n 0]
     (let [ss (range (inc (:nw w)))
@@ -260,9 +231,6 @@
         (recur w2 (inc n))))))
 
 (defn check
-  "What a generated action sequence breaks: a refused action, the rules
-  after every step, then once settled: a pause left, a row neither taken nor
-  dropped, or a session whose turn a limit stopped and nothing continued."
   [input]
   (let [steps (run-actions input)
         refused (some (fn [[_ a]] (when (and (vector? a) (#{:refused :unexpected-accept} (first a))) [a])) steps)
@@ -277,8 +245,6 @@
                  (when-let [s (seq (filter #(live? end %) (:interrupted end)))] [[:not-continued s]])))))
 
 (defn observe
-  "The pauses, held rows and Worker states after each action taken, and
-  labels for the paths the brief names."
   [input]
   (let [steps (remove (comp nil? second) (run-actions input))
         shape (fn [w] [(count (model/pauses (:state w))) (count (filter #(= :pending (:state %)) (rows w)))
@@ -314,8 +280,6 @@
                         :cancel-while-paused :timer-resumed :not-paused-refused :until-before-at
                         :boundary-stagger :small-clock-start}))
 
-;; Replaying Quint traces
-
 (def pause-module "super.qnt's pause instance." {:nw 1 :max-rows 4})
 (def super-spec (str (fs/path (fs/parent (fs/parent (fs/parent *file*))) "verify" "quint" "super.qnt")))
 
@@ -337,9 +301,6 @@
          (finally (fs/delete-tree dir)))))
 
 (defn replay-trace
-  "Follow STATES, a quint run --mbt trace of the pause module as
-  [{:action :picks :l}], on the real model. Returns nil when every state
-  agrees, else where they first differ."
   [states]
   (let [{:keys [nw max-rows]} pause-module
         want #(select-keys (:l %) [:wstate :paused :rows :nrows :last :disorder])]
@@ -365,8 +326,6 @@
       (is (empty? divergences) (pr-str (first divergences))))))
 
 (deftest the-named-cases-agree-with-the-spec
-  ;; super.qnt's pause runs on the real model: a limit during a tool call,
-  ;; during a cancel, and a second limit right after resuming.
   (let [m (:max-rows pause-module)
         run (fn [actions] (reduce (fn [w a] (let [w2 (step w a)] (is (map? w2) (pr-str a w2)) w2)) (world 1) actions))
         tool (run [[:dispatch] [:take 1] [:limitHit 1] [:msg 1] [:msg 0] [:dispatch] [:timerFires 1] [:dispatch] [:take 1]])

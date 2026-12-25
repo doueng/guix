@@ -15,7 +15,6 @@
   #"(?i)(\b429\b|\b529\b|\b50[0234]\b|overloaded|rate[ _-]?limit|too many requests|internal server error|service unavailable|bad gateway|gateway timeout|request timed out|connection (error|reset|refused)|econnreset|socket hang up)")
 
 (defn- window
-  "The limit's window as the person knows it, or nil."
   [text]
   (cond (re-find #"(?i)opus" text) "Opus"
         (re-find #"(?i)sonnet" text) "Sonnet"
@@ -35,14 +34,12 @@
   #"(?i)\b(mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b")
 
 (defn- zone-of
-  "The zone named in parentheses in TEXT, as (Europe/London) or (UTC), else DEFAULT."
   [text default]
   (or (some (fn [[_ z]] (try (ZoneId/of z) (catch Exception _ nil)))
             (re-seq #"\(\s*([A-Za-z]+(?:/[A-Za-z0-9_+-]+)*|UTC|GMT|Z)\s*\)" text))
       default))
 
 (defn- clock-time
-  "The LocalTime of 3pm, 3:20pm, 3:20 PM, 15:20 or 9 a.m. in S, or nil."
   [s]
   (when-let [[_ h m ap] (or (re-find #"(?i)\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?" s)
                             (re-find #"\b(\d{1,2}):(\d{2})()\b" s))]
@@ -59,7 +56,6 @@
   (re-pattern (str "(?i)\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(" month-re-part ")\\.?(?:,?\\s*(\\d{4})\\b)?")))
 
 (defn- month-day
-  "[month day year-or-nil] of Nov 28, 28 Nov, November 28th, 2026 or 2026-11-28 in S, or nil."
   [s]
   (or (when-let [[_ y mo d] (re-find #"\b(\d{4})-(\d{2})-(\d{2})\b" s)] [(parse-long mo) (parse-long d) (parse-long y)])
       (when-let [[_ mo d y] (re-find month-day-re s)]
@@ -68,7 +64,6 @@
         [(months (subs (str/lower-case mo) 0 3)) (parse-long d) (some-> y parse-long)])))
 
 (defn- relative-ms
-  "The milliseconds of `in 2 hours`, `in 3h 20m` or `in 45 minutes` in S, or nil."
   [s]
   (when-let [[_ body] (re-find #"(?i)\bin\s+((?:\d+\s*(?:d|days?|h|hours?|hrs?|m|min|mins|minutes?)\b[\s,and]*)+)" s)]
     (reduce (fn [acc [_ n unit]]
@@ -80,8 +75,6 @@
             (re-seq #"(?i)(\d+)\s*(d|h|m)" body))))
 
 (defn- reset-clause
-  "The words after resets, reset at, try again or available again, up to a
-  separator, or nil."
   [text]
   (some-> (re-find #"(?i)\b(?:resets?|try again|available again|back)\b(?:\s+(?:at|on))?\s+(.*)" text)
           second
@@ -130,8 +123,6 @@
                     (try (+ now ms) (catch ArithmeticException _ nil)))))))))
 
 (defn- window-reset
-  "The reset of the fullest Claude Code rate-limit window in WINDOWS (its
-  rate_limit_event unifiedWindows) once it is used up, as epoch ms, or nil."
   [windows]
   (some->> (vals windows)
            (filter #(and (number? (:utilization %)) (>= (:utilization %) 1.0) (number? (:resetsAt %))))

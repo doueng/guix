@@ -27,7 +27,6 @@
     (or docs (default-roots))))
 
 (defn- text
-  "HTML fragment S as one line of plain text."
   [s]
   (when s
     (let [t (-> s
@@ -41,7 +40,6 @@
       (when-not (str/blank? t) t))))
 
 (defn- metas
-  "Each <meta name=... content=...> in HTML, as name to content."
   [html]
   (into {} (for [tag (re-seq #"(?is)<meta\s[^>]*>" html)
                  :let [attr (fn [k] (some->> (re-find (re-pattern (str "(?is)\\s" k "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")) tag) rest (some identity)))
@@ -72,7 +70,6 @@
   (* 256 1024))
 
 (defn- head
-  "The first `head-bytes` of file PATH as UTF-8 text."
   [path]
   (with-open [in (java.io.FileInputStream. (str path))]
     (String. (.readNBytes in (int head-bytes)) "UTF-8")))
@@ -86,7 +83,6 @@
         held (get @cache path)]
     (if (= modified (:modified held))
       (:doc held)
-      ;; One unreadable file leaves only itself out of the list.
       (let [doc (some-> (try (read-doc path (head path)) (catch Throwable _ nil))
                         (assoc :modified (str (java.time.Instant/ofEpochMilli modified))))]
         (swap! cache assoc path {:modified modified :doc doc})
@@ -109,7 +105,6 @@
                     :when (and (str/ends-with? path ".html") (fs/regular-file? path) (under? real-dir path))]
                 path)]
     (->> (distinct found)
-         ;; A file gone since the glob is left out too.
          (keep #(try (entry %) (catch Throwable _ nil)))
          (sort-by :modified #(compare %2 %1))
          vec)))

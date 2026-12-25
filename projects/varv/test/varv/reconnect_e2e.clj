@@ -28,11 +28,7 @@
   on screen, by outage, and from opening the app to its rows."
   {:offline 1500 :blackhole 2500 :bad-gateway 3000 :open-offline 1000 :live 1500})
 
-;; The proxy: Tailscale between the phone and the laptop.
-
 (defn- pump!
-  "Copy IN to OUT until either closes; while (FROZEN) the bytes are dropped,
-  as on a link that went away without either end being told."
   [^java.io.InputStream in ^java.io.OutputStream out frozen]
   (future
     (try (let [buf (byte-array 16384)]
@@ -56,11 +52,6 @@
          (finally (.close s)))))
 
 (defn- proxy!
-  "A TCP proxy on a free port to TARGET-PORT. Returns {:port :mode! :stop!};
-  (mode! m) switches to :pass, :refuse (nothing listens, every connection is
-  closed), :blackhole (connections are taken and never answered, and the open
-  ones go silent for good) or :bad-gateway (the open ones close, and every
-  request is answered 502)."
   [target-port]
   (let [port (+ 20000 (rand-int 20000))
         mode (atom :pass)
@@ -90,17 +81,13 @@
               (case m
                 :refuse (do (.close ^ServerSocket @listener) (close-all!))
                 :blackhole (doseq [{:keys [dead]} @conns] (some-> dead (reset! true)))
-                ;; varv restarting: its connections close, and tailscale serve answers 502.
                 :bad-gateway (close-all!)
                 :pass nil)
               (when (and (#{:pass :bad-gateway :blackhole} m) (.isClosed ^ServerSocket @listener)) (listen!))
               (reset! mode m))
      :stop! (fn [] (.close ^ServerSocket @listener) (close-all!))}))
 
-;; The laptop: a controller and the site.
-
 (defn- controller!
-  "A controller in a temporary directory with N threads."
   [n]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-reconnect-super"}))
         conversations (str (fs/create-temp-dir {:prefix "varv-reconnect-conv"}))
@@ -112,16 +99,12 @@
     c))
 
 (defn- site!
-  "The site for controller C on a free port, as the laptop serves it: the
-  login Tailscale adds, and a ping on the stream. Returns {:port :stop!}."
   [c]
   (let [port (+ 20000 (rand-int 20000))
         h (web/handler (:conversations c) (constantly login) (:dir c) (constantly {}) (constantly {}))
         stop (server/run-server #(h (assoc-in % [:headers "tailscale-user-login"] login)) {:ip "127.0.0.1" :port port})
         stop-pings (web/ping! (:dir c))]
     {:port port :stop! (fn [] (stop-pings) (stop))}))
-
-;; The phone.
 
 (defn- chrome []
   (let [port (+ 9400 (rand-int 400))
@@ -145,8 +128,6 @@
      :close (fn [] ((:close! conn)) (#'perf/stop! c))}))
 
 (defn- wait-ms
-  "Poll JS in D every 20 ms until it is truthy, for up to MS: the ms it took,
-  or nil."
   [d js ms]
   (let [t0 (System/currentTimeMillis)]
     (loop []
@@ -166,8 +147,6 @@
      return {n: rs.length, bytes: rs.reduce((a, r) => a + r.encodedBodySize, 0)}; })()")
 
 (defn- outage!
-  "Take the network away the way KIND does for OUT-MS, make a thread while it
-  is gone, bring it back, and time the row's arrival. Returns {:ms :api}."
   [d c proxy kind out-ms]
   (let [title (str "Made while " (name kind) " " (System/currentTimeMillis))]
     ((:eval d) "performance.clearResourceTimings() || true")
@@ -182,26 +161,22 @@
       ((:mode! proxy) :pass)
       (case kind
         :offline ((:online! d) true)
-        ;; The phone wakes: Safari tells the page it is visible again.
         :blackhole ((:eval d) "(Object.defineProperty(document, 'visibilityState', {value: 'visible', configurable: true}), document.dispatchEvent(new Event('visibilitychange')), true)")
         nil)
       ((:eval d) "performance.mark('restored') && true")
       (let [ms (wait-ms d (row-js title) 40000)
             api ((:eval d) api-bytes)
             later (str "Made after " (name kind) " " (System/currentTimeMillis))]
-        ;; And the stream hears the next change, so the page is live again.
         (Thread/sleep 300)
         (client/call! (:dir c) {:command :thread! :args {:title later}})
         {:ms ms :unseen-while-out unseen :api api :next-ms (wait-ms d (row-js later) 15000)}))))
 
 (defn- open-ms
-  "Open the app at URL and time its first thread row."
   [d url]
   ((:send! d) "Page.navigate" {:url url})
   (wait-ms d "document.querySelector('.row') !== null && document.readyState !== 'loading'" 15000))
 
 (defn walk
-  "Measure through D: {:open {...} :reconnect {...}}."
   [d shots]
   (let [c (controller! 300)
         site (site! c)

@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; Planted faults, scored (after rattle's antt/tools/statement-faults).
-;; dev/faults.edn lists faults in one varv core, each found by its line's text.
-;; This copies the checkout to a scratch directory and plants every fault there,
-;; each dormant until VARV_FAULTS (comma-separated) names it. It runs the listed
-;; test namespaces once with none, which must pass, then once per fault, and
-;; prints which tests catch each. A fault no test catches fails the run.
-;;
-;;   snabb dev/faults.bb              the full run (check.sh --slow)
-;;   snabb dev/faults.bb --self-test  each fault's line, form and plant still match (check.sh)
-;;   snabb dev/faults.bb NAME...      only these faults
 (require '[babashka.classpath :as cp] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (def root (str (fs/parent (fs/parent (fs/real-path *file*)))))
@@ -32,7 +22,6 @@
        "(println \"CAUGHT\" (pr-str (vec @caught)))"))
 
 (defn- run-tests
-  "The tests that fail in DIR with VARV_FAULTS=NAME (nil: none), or :timeout."
   [dir name]
   (let [{:keys [exit out err]} (p/shell {:dir dir :out :string :err :string :continue true
                                          :extra-env {"VARV_FAULTS" (or name "")}}
@@ -43,8 +32,6 @@
           :else [(str "no result (exit " exit "): " (subs (str err) 0 (min 400 (count (str err)))))])))
 
 (defn- planted-problems
-  "Why the planted copy under DIR is wrong: a fault whose guard is missing, or a
-  file that no longer loads (src/ on the classpath, every fault dormant)."
   [dir faults]
   (for [file (distinct (map :file faults))
         :let [f (str (fs/path dir file))

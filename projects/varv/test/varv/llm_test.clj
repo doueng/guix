@@ -10,7 +10,6 @@
 (use-fixtures :once hermetic/fixture)
 
 (defn- streamed-reply
-  "The reply OpenRouter's sample function builds from streamed CHUNKS."
   [chunks & {:keys [callbacks] :or {callbacks {:on-text identity :on-open identity}}}]
   (let [sse (str (apply str (map #(str "data: " (json/generate-string %) "\n\n") chunks)) "data: [DONE]\n")]
     (with-redefs [http/post (fn [& _] {:status 200 :headers {} :body (java.io.ByteArrayInputStream. (.getBytes ^String sse "UTF-8"))})

@@ -23,8 +23,6 @@
 (def ^:private run-id-re #"(?m)^run (\d{8}-\d{6}-\d{3}-[a-z-]+)$")
 
 (defn load-run
-  "A workflow run directory as {:id :events :evidence :reviews}. Reviews are
-  the reviewer conversations, keyed by directory name."
   [dir]
   (let [dir (fs/path dir)]
     {:id (str (fs/file-name dir))
@@ -38,9 +36,6 @@
                          [(str (fs/file-name d)) d]))}))
 
 (defn load-conversation
-  "A conversation directory with everything the page shows. Workflow runs are
-  the ones a tool result names in the `run ID` line wf prints, looked up under
-  RUNS-ROOT; nil RUNS-ROOT skips them, as for reviewer conversations."
   [dir runs-root]
   (let [dir (fs/path dir)
         messages (transcript/load-messages dir)
@@ -62,7 +57,6 @@
              (->> run-ids (map #(fs/path runs-root %)) (filter fs/exists?) (mapv load-run)))}))
 
 (defn newest-conversations
-  "The N newest conversation directories under ROOT that hold messages."
   [root n]
   (->> (fs/list-dir root)
        (filter #(let [f (fs/path % "messages.jsonl")] (and (fs/exists? f) (pos? (fs/size f)))))
@@ -72,7 +66,6 @@
 (def ^:private wrapper-re #"(?s)<(skill|system-reminder)\b([^>]*)>(.*?)</\1>")
 
 (defn prompt-text
-  "What the user typed, without the skill and reminder blocks the env adds."
   [content]
   (str/trim (str/replace (str content) wrapper-re "")))
 
@@ -81,7 +74,6 @@
     (cond code [:code code] bold [:strong bold] :else text)))
 
 (defn markdown
-  "A small Markdown subset as hiccup: fences, headings, lists, inline code and bold."
   [text]
   (for [[i part] (map-indexed vector (str/split (str text) #"(?m)^```.*$"))]
     (if (odd? i)
@@ -101,7 +93,6 @@
 (defn- line-count [s] (count (str/split-lines (str s))))
 
 (defn- fold
-  "A <details> block that starts open when BODY-TEXT is short."
   [cls summary body-text body]
   [:details {:class cls :open (< (line-count body-text) 25)} [:summary summary] body])
 
@@ -168,7 +159,6 @@
          [:pre.plain (pr-str m)])))))
 
 (defn summary
-  "Counts and the opening prompt of a loaded conversation."
   [{:keys [messages prompts claude? runs]}]
   {:title (or (some #(when (= "user" (:role %)) (prompt-text (:content %))) messages) "")
    :model (or (:model (peek prompts)) (when claude? "claude (not recorded)") "not recorded")
@@ -312,7 +302,6 @@ h4.md{margin:8px 0 2px} button{margin:4px 0 12px}
 function setAll(open){document.querySelectorAll('details').forEach(d=>d.open=open)}")
 
 (defn render-page
-  "The HTML page for loaded conversations, newest first."
   [conversations generated-at]
   (str "<!DOCTYPE html>\n"
        (h/html
@@ -338,8 +327,6 @@ function setAll(open){document.querySelectorAll('details').forEach(d=>d.open=ope
            (for [c conversations] (conversation-section c false))]]])))
 
 (defn -main
-  "Args: [N] [OUT]. Writes the newest N conversations (default 10) to OUT
-  (default ~/.cache/varv/runs.html) and prints the path."
   [& [n out]]
   (let [n (if n (parse-long n) 10)
         out (or out (str (fs/path (or (sysenv/getenv "XDG_CACHE_HOME") (fs/expand-home "~/.cache")) "varv" "runs.html")))

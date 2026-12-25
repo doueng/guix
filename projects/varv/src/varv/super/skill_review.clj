@@ -120,9 +120,6 @@
   (some->> (keep (comp vent-number :id) vents) seq (reduce max) (str "v")))
 
 (defn- fresh-since
-  "The open VENTS that came after RUN started, all of them without a RUN. Ids
-  order them, since a vent's clock and the ledger's may differ; a run without
-  :last-vent falls back on the times."
   [run vents]
   (let [mark (vent-number (:last-vent run))
         started (some-> (:started run) java.time.Instant/parse)]

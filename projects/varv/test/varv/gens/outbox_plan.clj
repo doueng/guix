@@ -8,14 +8,11 @@
   (gen/hash-map :state (gen/elements [:pending :pending :sent :done :dropped])
                 :conversation (gen/elements ["router" "c1" "c2" "c3"])
                 :delivery (gen/elements [nil nil :summary :steer :cancel])
-                ;; A :sent row whose file the session has not taken yet.
                 :file? gen/boolean))
 
 (def gen-round
   "One round: a pass that crashes after CRASH effects (nil: it completes),
   then the sessions that scan their mailbox (one flag per conversation)."
-  ;; A send is followed by its :outbox-sent! command, so an odd count often
-  ;; crashes between the two: the resend-after-crash path.
   (gen/hash-map :crash (gen/frequency [[2 (gen/return nil)] [1 (gen/choose 0 6)] [2 (gen/elements [1 3 5 7])]])
                 :scans (gen/vector gen/boolean 4)))
 
@@ -29,7 +26,6 @@
   (gen/hash-map
    :rows (gen/frequency
           [[4 (gen/vector gen-row 0 8)]
-           ;; All-summary Router batch to ensure summary-holding is regularly exercised.
            [1 (gen/let [n (gen/choose 1 3)
                         extra (gen/vector (gen/hash-map :state (gen/elements [:pending :sent])
                                                         :conversation (gen/elements ["c1" "c2" "c3"])

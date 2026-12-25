@@ -27,8 +27,6 @@
             [varv.super.store :as store])
   (:import [java.time Instant ZoneId]))
 
-;;; ---- Deterministic SplitMix64 PRNG (matching virke.sim.RngTree) ----
-
 (def ^:private splitmix-gamma (unchecked-long 0x9e3779b97f4a7c15))
 (def ^:private splitmix-m1 (unchecked-long 0xbf58476d1ce4e5b9))
 (def ^:private splitmix-m2 (unchecked-long 0x94d049bb133111eb))
@@ -50,7 +48,6 @@
     (make-rng h)))
 
 (defn rand-range!
-  "Deterministic integer in [lo, hi-excl)."
   [rng lo hi-excl]
   (assert (< lo hi-excl) "rand-range! requires lo < hi-excl")
   (let [span (- hi-excl lo)
@@ -63,11 +60,6 @@
     (>= ppm 1000000) true
     :else (< (rand-range! rng 0 1000000) ppm)))
 
-;;; ---- Fault Profiles (Swarm Testing) ----
-
-;; The :disk-* rates are per call simvfs sees, not per commit: one commit makes
-;; about six xWrites (a header and a page per WAL frame), one xSync and one
-;; write-lock request.
 (def clean-profile
   {:name "clean"
    :disk-crash-ppm 0
@@ -115,7 +107,6 @@
 (defn disk-faults? [profile] (some #(pos? (get profile % 0)) (keys disk-keys)))
 
 (defn disk-ppm
-  "PROFILE's :disk-* rates under the names simvfs takes."
   [profile]
   (into {} (map (fn [[k v]] [v (get profile k 0)])) disk-keys))
 
@@ -147,8 +138,6 @@
            :llm-5h-limit-ppm (rand-range! rng 30000 160000)
            :jj-conflict-ppm (rand-range! rng 80000 350000))))
 
-;;; ---- Protocols (exact Stage 1 design) ----
-
 (defprotocol SimProvider
   (request-turn [this rng clock model req]
     "Returns {:delay-ms N :outcome (:ok | :truncated | :transient | :limit | :drop)
@@ -158,8 +147,6 @@
   (create-workspace! [this worker-id base-rev])
   (edit-files! [this worker-id files rng])
   (land! [this worker-id] "Returns :ok | {:conflict [files]} | :off-stack | :io-error"))
-
-;;; ---- Default Mock Provider (exercises real varv.limits) ----
 
 (def ^:private london-zone (ZoneId/of "Europe/London"))
 
@@ -227,8 +214,6 @@
            :actions [{:kind action}]
            :usage {:teq teq}})))))
 
-;;; ---- Synthetic jj Repository (models T170 conflict/off-stack landing) ----
-
 (defrecord MockJJRepo [state-atom profile]
   SimRepo
   (create-workspace! [_ worker-id base-rev]
@@ -261,7 +246,6 @@
         {:conflict conflicts}
 
         off-stack?
-        ;; Safe rebase onto current main tip if disjoint from person edits.
         (do
           (swap! state-atom
                  (fn [s]
@@ -294,7 +278,6 @@
    profile))
 
 (defn person-edit-repo!
-  "Model the person editing or committing a file on main concurrently with Workers."
   [repo file content]
   (swap! (:state-atom repo)
          (fn [s]
@@ -302,8 +285,6 @@
                (update :main-rev inc)
                (assoc-in [:main-files file] content)
                (assoc-in [:person-files file] content)))))
-
-;;; ---- Rolling deterministic digest ----
 
 (defn- fnv1a-update ^long [^long h ^String s]
   (let [bs (.getBytes s "UTF-8")
@@ -316,7 +297,6 @@
         acc))))
 
 (defn canonical-state-summary
-  "Deterministic projection of WORLD state for hashing (order-independent)."
   [world]
   (let [st (:state world)]
     {:now (:now-ms world)
@@ -337,30 +317,19 @@
               {:now-inst #(Instant/ofEpochMilli @clock-atom)
                :sqlite-opts {:vfs vfs/vfs-name :busy-timeout-ms 0}}))
 
-;;; ---- World Initialization ----
-
 (def ^:private epoch-start-ms 1765843200000)
 
 (defn init-world
-  "Create a fresh deterministic simulation world, its super.db in a scratch
-  directory under simvfs.
-  OPTS:
-    :seed      root u64 seed
-    :profile   FaultProfile map (default default-profile)
-    :max-workers policy max concurrent workers (default 3)"
   [{:keys [seed profile max-workers]
     :or {seed 1 profile default-profile max-workers 3}}]
   (let [rng (make-rng seed)
         clock (atom epoch-start-ms)
         dir (str (fs/create-temp-dir {:prefix "varv-sim-"}))
-        ;; The disk draws from its own stream, so a change in how often SQLite
-        ;; calls the VFS moves no other fault.
         disk-rng (fork-rng rng "disk")
         _ (vfs/register! dir #(rand-range! disk-rng %1 %2)
                          (disk-ppm profile))
         db (open-sim-db dir clock)
         policy (assoc model/default-policy :workers max-workers)
-        ;; Register Router so outbox-plan routes Router batches realistically.
         r0 (store/commit! db model/empty-state :controller
                           {:id "boot-router"
                            :command :register-router!
@@ -377,21 +346,17 @@
      :start-ms @clock
      :dir dir
      :db db
-     ;; Shared by every later version of this world: the connection open now,
-     ;; which a crash replaces, so close-world! closes that one and only once.
      :conn (volatile! db)
      :db-dirty? true
      :state (:state r0)
      :cmd-seq 1
      :provider (->MockLLMProvider profile)
      :repo (make-repo profile)
-     ;; SimHost: mailboxes + transcripts + delivery counts
      :files #{}
      :seen {"router" #{}}
      :delivered {}
      :sent-to-finished []
      :in-doubt []
-     ;; Crash & telemetry
      :crashes 0
      :recoveries 0
      :reach {}
@@ -420,12 +385,6 @@
    :outbox (count (:outbox st)) :asks (count (:asks st))})
 
 (defn- recover-from-crash!
-  "The controller died mid-I/O: close what is left, cut the power (simvfs
-  keeps only what reached xSync, plus whichever unsynced sectors it lets
-  through), reopen, and require SQLite's recovery to hand back a sound
-  database holding the acknowledged state, or that plus exactly one command
-  whose commit failed since: its frames may have reached the disk though the
-  caller was never told. The world goes on from whichever was recovered."
   [world command]
   (try (store/close! (:db world)) (catch Exception _))
   (vreset! (:conn world) nil)
@@ -452,8 +411,6 @@
         (-> w (assoc :db nil) (add-violation :disk-corruption {:command (:id command) :error (ex-message e)}))))))
 
 (defn- state-if-durable
-  "The state after COMMAND if its failed commit turns out to be on disk, its
-  events numbered from LAST-SEQ, or nil when the model refuses it."
   [{:keys [state clock]} principal command last-seq]
   (when-let [events (try (:events (model/decide state principal command))
                          (catch clojure.lang.ExceptionInfo _ nil))]
@@ -463,10 +420,6 @@
                          events))))
 
 (defn- commit-with-faults!
-  "Commit COMMAND to super.db with the profile's disk faults armed. Returns
-  [world result-or-nil]: nil when an injected fault failed the commit, which
-  leaves the state as it was. A crash, even one after the commit was
-  acknowledged, is recovered from at once and checked."
   [world principal command & {:keys [allow-faults?] :or {allow-faults? true}}]
   (if-not (:db world)
     [world nil]
@@ -477,7 +430,6 @@
           _ (vfs/arm! dir (and allow-faults? (disk-faults? (:profile world))))
           r (try (store/commit! (:db world) (:state world) principal command)
                  (catch clojure.lang.ExceptionInfo e
-                   ;; A refusal is the model's answer and must not pass for a disk fault.
                    (if (or (vfs/crashed? dir) (not= before (vfs/stats dir))) nil (throw e)))
                  (finally (vfs/arm! dir false)))
           injected (merge-with - (vfs/stats dir) before)
@@ -487,8 +439,6 @@
               (assoc w :state (:state r) :db-dirty? true :in-doubt [])
               (update w :in-doubt into (some-> (state-if-durable w principal command last-seq) vector)))]
       [(if (vfs/crashed? dir) (recover-from-crash! w command) w) r])))
-
-;;; ---- Outbox / Mailbox dispatch & SimHost delivery ----
 
 (def ^:private finished-states #{:done :failed :cancelled})
 
@@ -501,8 +451,6 @@
                (vals (get-in world [:state :outbox]))))))
 
 (defn- dispatch-outbox!
-  "Run real model/outbox-plan against WORLD, injecting mid-dispatch SIGKILL
-  between mailbox write and :outbox-sent! commit."
   [world]
   (let [plan (model/outbox-plan (:state world) (waiting-outbox-ids world))
         sigkill-ppm (:actor-sigkill-ppm (:profile world))]
@@ -516,7 +464,6 @@
                sent-finished? (and (seq ws) (every? #(finished-states (:state %)) ws))
                w (cond-> w sent-finished? (update :sent-to-finished conj [conv msg-id]))
                w (update w :files conj [conv msg-id])]
-           ;; Simulate SIGKILL right after writing mailbox file, BEFORE :outbox-sent! commits!
            (if (chance?! (:fault-rng w) sigkill-ppm)
              (reduced (-> w (update :crashes inc) (hit-reach :outbox-sigkill-mid-send)))
              w))
@@ -533,9 +480,6 @@
      plan)))
 
 (defn- host-scan-mailboxes!
-  "SimHost takes pending mailbox files for active conversations.
-  Deduplicates by message-id in session transcript (exact session/take-mail!
-  behavior)."
   [world]
   (reduce
    (fn [w [conv msg-id :as f]]
@@ -547,8 +491,6 @@
            (update :files disj f))))
    world
    (sort (:files world))))
-
-;;; ---- Discrete Stimulus Execution ----
 
 (defn- active-workers [world]
   (->> (vals (get-in world [:state :workers]))
@@ -649,13 +591,11 @@
                                 :args {:thread tid :worker wid :kind :question
                                        :text "Need confirmation?" :stopped true}})]
                     w)
-                  ;; Edit files in SimRepo and attempt land + finish
                   (let [shared? (chance?! (:fault-rng world) (:jj-conflict-ppm (:profile world)))
                         files (if shared? ["shared.txt"] [(str wid "-file.txt")])
                         _ (edit-files! (:repo world) wid files (:actor-rng world))
                         land-res (land! (:repo world) wid)]
                     (if (map? land-res)
-                      ;; Conflict: record reach and retry later (do not finish lost)
                       (hit-reach world :jj-conflict)
                       (let [[w fid] (next-cmd-id world "fin")
                             [w _] (commit-with-faults!
@@ -684,7 +624,6 @@
         w))))
 
 (defn- step-ask-chat-boundary!
-  "Exercise T487's answered-in-chat boundary at exact offsets t-1, t, t+1."
   [world offset]
   (let [ws (active-workers world)
         w-with-ask (first (filter #(seq (open-asks-for world (:id %))) ws))]
@@ -713,7 +652,6 @@
 (defn- step-fire-timers-and-promote! [world]
   (let [st (:state world)
         now (:now-ms world)
-        ;; Fire any pause-ended! timers due at <= now
         w (reduce
            (fn [w [wid wobj]]
              (let [resume-at (get-in wobj [:paused :resume-at])
@@ -728,7 +666,6 @@
                  w)))
            world
            (sort-by (comp model/id-order first) (:workers st)))
-        ;; Promote queued workers when slots are free
         queued (filter #(= :queued (:state %)) (vals (get-in w [:state :workers])))]
     (if (empty? queued)
       w
@@ -758,10 +695,7 @@
             w)
           w)))))
 
-;;; ---- Safety & Liveness Invariant Oracles ----
-
 (defn assert-super-invariants!
-  "Check every Stage 1 safety invariant on WORLD. Appends any violation to :violations."
   [world]
   (let [st (:state world)
         max-w (:workers (:policy world))
@@ -787,9 +721,6 @@
       (add-violation :vfs-callback-error (ex-message (vfs/last-error))))))
 
 (defn check-liveness!
-  "Clear faults, jump virtual clock past all pending deadlines/resets, drain
-  mailboxes & timers, and verify every pending outbox row reaches :done or
-  :dropped and every paused worker resumes."
   [world]
   (let [w0 (assoc world :profile clean-profile)
         w1 (loop [w w0 i 0]
@@ -805,7 +736,6 @@
                            (host-scan-mailboxes!)
                            (dispatch-outbox!))]
                  (recur w (inc i)))))
-        ;; Active non-summary pending outbox rows should all drain
         stuck-outbox (filter (fn [o]
                                (and (= :pending (:state o))
                                     (not= :summary (:delivery o))))
@@ -821,12 +751,7 @@
       (seq still-paused)
       (add-violation :liveness-paused-worker-never-resumed (mapv :id still-paused)))))
 
-;;; ---- Stimulus Tape Generation & Replay (for ddmin shrinking) ----
-
 (defn generate-tape
-  "Deterministically generate N discrete external stimuli from SEED, spanning
-  virtual time jumps (idle gaps + active bursts) so short tapes cover thousands
-  of simulated hours."
   [seed n-events & {:keys [idle-gap-ms] :or {idle-gap-ms 1800000}}]
   (let [rng (fork-rng (make-rng seed) "tape")]
     (vec
@@ -847,7 +772,6 @@
          {:idx i :delta-ms gap :kind kind :arg extra})))))
 
 (defn step-world!
-  "Advance one discrete stimulus EVENT in WORLD, check invariants, and update rolling hash."
   [world {:keys [idx delta-ms kind arg]}]
   (let [w (update world :now-ms + delta-ms)
         w (case kind
@@ -866,8 +790,6 @@
         (update :trace conj {:idx idx :t-ms (- (:now-ms w) (:start-ms w)) :kind kind :arg arg}))))
 
 (defn run-tape
-  "Replay TAPE (optionally filtered by active-indices set for ddmin) and return
-  a summary map {:sim-hours :events :hash :violations :reach :trace :crashes ...}."
   [{:keys [seed profile max-workers tape active-indices check-liveness?]
     :or {profile default-profile max-workers 3 check-liveness? true}}]
   (let [w0 (init-world {:seed seed :profile profile :max-workers max-workers})]
@@ -900,12 +822,7 @@
       (finally
         (close-world! w0)))))
 
-;;; ---- Zeller's Binary-Splitting ddmin Shrinker ----
-
 (defn ddmin-shrink
-  "Minimize TAPE to the smallest subsequence reproducing TARGET-KIND.
-  Returns {:shrunk-tape [...] :attempts N :result {...}}. RUN-OPTS go to
-  run-tape, or to the :run they name."
   [run-opts tape target-kind & {:keys [max-attempts] :or {max-attempts 250}}]
   (let [run-tape (:run run-opts run-tape)
         reproduces? (fn [indices]
@@ -931,7 +848,6 @@
               (if (and (< (inc attempts) max-attempts) (reproduces? right))
                 (recur right (max 1 (quot (count right) 2)) (+ attempts 2))
                 (recur active (quot chunk-size 2) (+ attempts 2)))))
-          ;; Batch complement sweep across chunks of size chunk-size
           (let [[active' drops attempts']
                 (loop [cur active start 0 drops 0 att attempts]
                   (if (or (>= start (count cur)) (< (count cur) 2) (>= att max-attempts))
@@ -948,11 +864,6 @@
               (recur active' (quot chunk-size 2) attempts'))))))))
 
 (defn hunt
-  "Run the tape of EVENTS stimuli for each seed in SEEDS under PROFILE until one
-  ends in a violation, and shrink that tape with ddmin. Returns {:seed
-  :violation :tape (the shrunk tape's event indices) :shrunk-violation}, or nil
-  when every seed's run is clean. :sim names another namespace whose generate-tape
-  and run-tape to use, such as varv.sim.controller."
   [{:keys [seeds profile events sim] :or {events 90 sim 'varv.sim.world}}]
   (some (fn [seed]
           (let [run (requiring-resolve (symbol (str sim) "run-tape"))

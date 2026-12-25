@@ -20,7 +20,6 @@
        (mapv #(symbol (str "varv." %)))))
 
 (defn- run-var
-  "Run test var SYM with its namespace's fixtures. Returns its counters, time and report text."
   [sym]
   (require (symbol (namespace sym)))
   (let [out (java.io.StringWriter.)
@@ -35,7 +34,6 @@
     {:var sym :ms (- (System/currentTimeMillis) start) :counters counters :out (str out)}))
 
 (defn worker
-  "Read test var names from stdin, one per line, and print one result line for each."
   []
   (doseq [line (line-seq (io/reader *in*))]
     (let [r (run-var (symbol line))]
@@ -52,11 +50,6 @@
         (str/ends-with? s "mbt-test"))))
 
 (defn- all-vars
-  "The test vars to run. ^:perf tests hold timing budgets, which a machine
-  loaded by other work fails (T436), so only PERF? runs them, and only them.
-  PROPS? runs property-test and mbt-test namespaces plus ^:prop-tagged deftests.
-  ONLY-NSS, when given, restricts to those namespace symbols.
-  VARV_PROP_ONLY, when set, filters vars by substring match for single-property replay."
   [& {:keys [props? perf? only-nss]}]
   (let [nss (or only-nss (test-namespaces))
         only (not-empty (System/getenv "VARV_PROP_ONLY"))]
@@ -93,15 +86,12 @@
     {:pid (parse-long pid) :cmd cmd}))
 
 (defn leaked-controllers
-  "The controllers, session REPLs and browsers still running from the test run MARKER, as {:pid :cmd}. Waits up to
-  3 s first, since a REPL notices its parent's death within half a second."
   [marker]
   (loop [n 30]
     (let [found (doall (leftovers-now marker))]
       (if (and (seq found) (pos? n)) (do (Thread/sleep 100) (recur (dec n))) found))))
 
 (defn- report-leaks!
-  "Print and SIGKILL what MARKER's run left running. Returns them."
   [marker]
   (let [leaked (leaked-controllers marker)]
     (doseq [{:keys [pid cmd]} leaked]
@@ -110,7 +100,6 @@
     leaked))
 
 (defn- real-dirs
-  "The person's varv dirs, as this process, outside the hermetic env, sees them."
   []
   (let [home (System/getProperty "user.home")
         xdg (fn [k fallback] (or (System/getenv k) (str (fs/path home fallback))))]
@@ -119,7 +108,6 @@
            (xdg "XDG_CONFIG_HOME" ".config")])))
 
 (defn- entries
-  "Paths up to two levels under the real varv dirs, such as workflows/<run> and conversations/<id>."
   []
   (set (for [d (real-dirs) :when (fs/exists? d), p (fs/glob d "{*,*/*}" {:hidden true})] (str p))))
 
@@ -129,26 +117,16 @@
         (if (fs/directory? path) (fs/glob path "**" {:hidden true}) [path])))
 
 (defn leaks
-  "Entries the suite added to the person's varv dirs. The person's own sessions
-  may write there meanwhile, so an entry counts only if it names ROOT, the
-  suite's temp home, which holds every test's temp dirs."
   [before root]
   (sort (filter #(mentions? % root) (remove before (entries)))))
 
 (defn- default-jobs
-  "Workers when VARV_TEST_JOBS is unset: one per core up to 8, but no more than
-  MemAvailable allows at 512 MB each, and at least 2. Most tests wait on child
-  processes, so 8 workers halve the suite's time against 4 (T621) while adding
-  under 1 GB; the memory cap keeps the suite from freezing a laptop already
-  short of memory, as more than 4 workers did beside running Workers (T108)."
   []
   (let [avail-mb (try (some->> (slurp "/proc/meminfo") (re-find #"MemAvailable:\s+(\d+) kB") second parse-long (#(quot % 1024)))
                       (catch Exception _ nil))]
     (max 2 (min 8 (.availableProcessors (Runtime/getRuntime)) (if avail-mb (quot avail-mb 512) 4)))))
 
 (defn all-cached?
-  "True when every test namespace has a passing per-namespace CAS stamp for ARGS,
-  so `snabb test` can finish in milliseconds without waiting for the heavy slot."
   [args]
   (let [props? (some #{"--props"} args)
         perf? (some #{"--perf"} args)
@@ -165,11 +143,6 @@
         (every? #(check-cache/cached? % (check-cache/ns-key root-dir graph % :budget budget)) all-nss)))))
 
 (defn -main
-  "Run every test var on VARV_TEST_JOBS workers (default-jobs: up to 8, as memory allows), print failures and the slowest tests,
-  and exit nonzero on any failure or error. With --props, run only the property tests, each with
-  PROPS_SCALE (default 20) times its default trials. With --perf, run only the ^:perf tests, the timing
-  budgets left out of the rest. With --fast, use VARV_TEST_BUDGET=fast for Tier 1 quick feedback.
-  With --fresh (or VARV_FRESH=1), bypass the per-namespace CAS test cache."
   [& args]
   (let [props? (some #{"--props"} args)
         perf? (some #{"--perf"} args)
@@ -204,8 +177,6 @@
         worker-env (merge {marker-var marker
                            hermetic/root-var root
                            "TMPDIR" tmp
-                           ;; No test reaches the person's Kaj: varv.kaj dials KAJ_SOCKET
-                           ;; first, and nothing listens here (T589).
                            "KAJ_SOCKET" (str (fs/path root "kaj" "kaj.sock"))}
                           (when props? {"VARV_PROPS" "full"})
                           (when fast? {"VARV_TEST_BUDGET" "fast"})
@@ -243,7 +214,6 @@
              (seq written) (conj {:var 'real-dirs-written :ms 0 :counters {:test 1 :error 1}}))
         total (apply merge-with + (map :counters rs))
         bad (+ (:fail total 0) (:error total 0))]
-    ;; Record per-namespace CAS stamps only when no leaks/writes occurred and every var of the namespace passed.
     (when (and use-cache? (empty? leaked) (empty? written))
       (let [by-ns (group-by #(symbol (namespace (:var %))) @results)
             expected-by-ns (group-by #(symbol (namespace %)) vars)]

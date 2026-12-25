@@ -97,9 +97,6 @@
       (finally (sq/close! db)))))
 
 (deftest store-replays-events-with-embedded-nul-in-job-tail
-  ;; Regression for super.db replay crash: a job log containing NUL bytes used to
-  ;; truncate the serialized EDN in sqlite3_bind_text(-1), failing edn/read-string
-  ;; with "EOF while reading string" on the next restart.
   (let [db (store/open nil)
         tail "ok   two clients map\n\u0000\u0000\u0000ok   after nul"]
     (try

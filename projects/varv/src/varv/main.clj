@@ -17,8 +17,6 @@
            [org.jline.terminal TerminalBuilder]))
 
 (defn- conversation-dir
-  "The conversation to run: RESUME names a saved one, ID a new one under that
-  name (for a controller that must know the mailbox first), else a fresh one."
   [resume id]
   (let [root (conversation/base)
         saved (conversation/saved root)]

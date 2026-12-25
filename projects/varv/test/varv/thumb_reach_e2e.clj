@@ -1,4 +1,3 @@
-;; The phone's dock: a seeded random walk by touch over every view.
 (ns varv.thumb-reach-e2e
   "Every view is one tap from the thumb, and a way back leads where you came
   from. A throwaway controller with a list longer than the screen and
@@ -41,9 +40,6 @@
    "Term: keep the scroll position when a pane is switched" "Quiet hours" "Trim the skills nobody uses"])
 
 (defn- seed!
-  "A list longer than any screen: threads, an ask, two follow-ups, and two
-  sessions with something to read. This process stands in for theirs, as a
-  session is live while its pid is."
   [c dir opened]
   (let [call #'varv.detail-layout-e2e/call]
     (doseq [t titles] (call dir {:command :thread! :args {:title t}}))
@@ -93,7 +89,6 @@
    })()")
 
 (defn- tap!
-  "Touch the middle of the element JS names once it shows, whatever lies there."
   [d js]
   (let [{:keys [x y]} (#'varv.laptop-e2e/wait! d (str "(() => { const r = (" js ").getBoundingClientRect(); return r.width > 0 && {x: r.left + r.width / 2, y: r.top + r.height / 2} })()") 5000)]
     (when-not x (throw (ex-info (str "nothing to tap: " js) {:page ((:eval d) "location.hash + ' ' + document.body.innerText.slice(0, 300)")})))
@@ -119,9 +114,6 @@
 (def ^:private in-sheet #{"jj" "Heavy" "Laptop"})
 
 (defn- step
-  "The model: the stack of addresses after ACTION, the newest last. Opening
-  the view already shown adds nothing, and with nothing behind it the way
-  back leads to the Inbox."
   [stack [action target]]
   (case action
     :open (if (re-matches (views target) (peek stack)) stack (conj stack (views target)))
@@ -137,9 +129,6 @@
   #{"#inbox" "#utkik"})
 
 (defn- choices
-  "What a thumb can do at STACK. A message to the Router is sent, dropped by
-  a tap beside its sheet, or lost on the way. The Inbox and its messages come
-  up more often than the rest, or few walks would find a draft to go on with."
   [stack]
   (cond-> (into [[:peek] [:open "Inbox"] [:open "Inbox"]] (map (fn [v] [:open v])) (keys views))
     (= "#inbox" (peek stack)) (into (into [[:thread] [:thread] [:scroll 1] [:scroll 60] [:scroll 9999] [:scroll -9999]] (mapcat #(repeat 8 [:tell %])) [:send :drop :lose]))
@@ -151,9 +140,6 @@
   ["Keep the paper look" "T1 keep the paper look" "Quiet hours, please" "T1, darken it" "  " "" "\"quotes\" & <b>" "smörgås 🧭 e\u0301"])
 
 (defn- write
-  "The model of ACTION on a page holding DRAFT: {:draft :sent :told}, :sent
-  the message that leaves, if one does, and :told how the message ended and
-  what it started from."
   [draft [action end text]]
   (let [written (str draft text)
         from (if (= "" draft) :new :drafted)]
@@ -163,7 +149,6 @@
           :else {:draft written :told [from end]})))
 
 (defn- tell!
-  "Open the message to the Router over DRAFT, add TEXT, and END it."
   [d wait! draft [_ end text]]
   (let [field "document.querySelector('.sheet .say input')"
         holds (fn [s] (str "document.activeElement === " field " && " field ".value === " (json/generate-string s)))
@@ -203,9 +188,6 @@
               (tap! d "document.querySelector('.sheet-scrim')"))))
 
 (defn- tell-faults
-  "What is wrong with the Inbox's round button: it floats whole at the list's
-  right edge, just over the list's foot, and no message field takes the
-  list's room."
   [{:keys [tell list edge field]}]
   (let [{:keys [w h bottom right hit]} tell
         over (when tell (- (:bottom list) bottom))]
@@ -216,8 +198,6 @@
       field (conj [:field-in-the-list]))))
 
 (defn- filter-faults
-  "What is wrong with the Inbox's filters: they sit whole under the header,
-  which is at the top. On its side a phone lets them scroll away."
   [{:keys [head chips list scrolled vh]}]
   (when (or (> vh 480) (zero? scrolled))
     (cond-> []
@@ -225,7 +205,6 @@
       (not (and (:hit chips) (< -1 (- (:top chips) (:bottom head)) 1))) (conj [:filters-not-under-the-header chips head scrolled]))))
 
 (defn- faults
-  "What is wrong with SEEN after a step that should end at WANT."
   [want {:keys [hash dock inset vh gap tabs small sideways] :or {sideways 0} :as seen}]
   (cond-> []
     (not (same? want hash)) (conj [:address (str want) hash])
@@ -239,7 +218,6 @@
     (= "#inbox" hash) (into (concat (tell-faults seen) (filter-faults seen)))))
 
 (defn- weighted
-  "One of CS, each as likely as WEIGHT gives its action and target."
   [^java.util.Random rng weight cs]
   (loop [n (.nextInt rng (int (reduce + (map weight cs)))) [c & more] cs]
     (if (< n (weight c)) c (recur (- n (weight c)) more))))
@@ -251,10 +229,6 @@
     (send! "Emulation.setSafeAreaInsetsOverride" {:insets (or insets {})})))
 
 (defn- walk!
-  "STEPS random taps on PHONE from START; {:reached :told :sent :fault},
-  stopping at the first fault. The first tap stays on START, so its view is
-  checked too. Each walk draws its own weights, so some mostly climb back and others pile
-  up history."
   [d ^java.util.Random rng url shots {:keys [name steps start] :as phone}]
   (let [wait! #'varv.laptop-e2e/wait!
         snap #(try ((:shot d) (str (fs/path shots (str name "-" % ".png")))) (catch Exception _ nil))
@@ -266,8 +240,6 @@
     ((:go d) (str url start))
     (when-not (wait! d "document.querySelector('.dock-tab') !== null")
       (throw (ex-info "the dock never showed" {:phone name :start start})))
-    ;; The address changes a frame before the view does. The page's own listener
-    ;; came first and paints before this one runs.
     ((:eval d) "(window.shown = location.hash, addEventListener('hashchange', () => { window.shown = location.hash }), true)")
     (loop [n 0 stack [start] draft "" out {:reached {} :told {} :sent []} trail []]
       (if (= n steps)
@@ -295,20 +267,16 @@
                      trail))))))))
 
 (defn- delivered
-  "The phone's messages in every mailbox under CONVERSATIONS, as
-  [conversation text], the text without the mail's header."
   [conversations]
   (for [root (fs/list-dir conversations) {:keys [text]} (inbox/pending root)
         :let [[_ said] (re-find #"(?s)\[(?:T\d+ from )?phone\] (.*)" text)] :when said]
     [(fs/file-name root) said]))
 
 (defn- addressed
-  "Where TEXT should go: a leading T1 names its Worker, the rest is the Router's."
   [text]
   (if-let [[_ said] (re-matches #"(?s)T1,? (.*)" text)] ["super-W1" said] ["router" text]))
 
 (defn- laptop
-  "What a mouse gets: the header's links, and no dock."
   [d url]
   (device! d {:width 1280 :height 800 :touch false})
   ((:go d) "about:blank")
@@ -328,15 +296,12 @@
         stop (#'varv.detail-layout-e2e/serve! port conversations dir)
         url (str "http://127.0.0.1:" port "/")
         rng (java.util.Random. seed)]
-    ;; A kaj that is not there, so Term never shows the person's live panes.
     (alter-var-root #'kaj/socket-path (constantly (constantly (str (fs/path dir "no-kaj.sock")))))
     (try
       (seed! c dir opened)
       (#'varv.detail-layout-e2e/call dir {:command :register-router! :args {:conversation "router"}})
       ((:send! d) "Network.enable" {})
-      ;; A tap focuses the field only in a page that has the focus itself.
       ((:send! d) "Emulation.setFocusEmulationEnabled" {:enabled true})
-      ;; Dealt, not drawn, so every start opens at least one walk.
       (let [deal (cycle (let [l (java.util.ArrayList. ^java.util.Collection starts)] (java.util.Collections/shuffle l rng) (vec l)))
             walks (vec (for [[phone start] (map vector (mapcat #(repeat (:walks %) %) phones) deal)]
                          (assoc (walk! d rng url shots (assoc phone :start start)) :name (str (:name phone) " from " start))))

@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Sample the subscription's 5-hour and 7-day utilization every INTERVAL
-;; seconds into OUT (JSON lines), to calibrate how tokens map onto the window.
-;; Usage: bb sample-usage.bb OUT [INTERVAL-S] [HOURS]
 (require '[babashka.http-client :as http] '[cheshire.core :as json] '[babashka.fs :as fs])
 (let [[out iv hrs] *command-line-args*
       iv (parse-long (or iv "120")) end (+ (System/currentTimeMillis) (* 3600000 (parse-double (or hrs "12"))))]

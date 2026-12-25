@@ -24,7 +24,6 @@
   (.format (java.time.LocalDateTime/now) (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss-SSS")))
 
 (defn- searchable
-  "A message's text for search: its content and its tool calls' arguments."
   [{:keys [content tool_calls]}]
   (str/join "\n" (remove str/blank? (cons (when (string? content) content)
                                           (map #(get-in % [:function :arguments]) tool_calls)))))

@@ -1,5 +1,3 @@
-;; The Router view (T411) in headless Chrome at an iPhone's size, against a
-;; throwaway Router conversation that rolled over once (T267).
 (ns varv.router-e2e
   "The Router's conversation on the phone (T411): headless Chrome with iPhone
   emulation reads a Router transcript of two sessions from the bottom, scrolls
@@ -19,7 +17,6 @@
 (def ^:private login "owner@example.com")
 
 (defn- call-msg
-  "An assistant turn that runs CODE, and its result OUT."
   [n code out]
   (let [id (str "toolu_" n)]
     [{:role "assistant" :content ""
@@ -32,8 +29,6 @@
           [{:role "assistant" :content (str "Answer " n ": **done**, see T403 and W560, and /home/me/notes/turn-" n ".txt.")}]))
 
 (defn- fixture!
-  "Conversations with a Router of two sessions, 300 and 102 messages, and an
-  ended Worker W560. Returns {:root :newest}."
   []
   (let [root (str (fs/create-temp-dir {:prefix "varv-router-e2e"}))
         first-dir (conversation/dir root web/router-id)
@@ -47,8 +42,6 @@
       {:root root :newest newest})))
 
 (defn- serve!
-  "The app on a free loopback port over ROOT's conversations, as the phone
-  reaches it: the login Tailscale adds, and the https origin it serves under."
   [root]
   (let [port (+ 20000 (rand-int 20000))
         super-dir (str (fs/create-temp-dir))
@@ -79,7 +72,6 @@
      :close (fn [] ((:close! conn)) (#'perf/stop! c))}))
 
 (defn- wait!
-  "Poll JS in D until it is truthy, for up to MS; its last value."
   [d js & [ms]]
   (let [deadline (+ (System/currentTimeMillis) (or ms 20000))]
     (loop []
@@ -91,7 +83,6 @@
   "performance.getEntriesByType('resource').filter(r => r.name.includes('/api/agents/router/messages')).map(r => [new URL(r.name).search, r.encodedBodySize])")
 
 (defn- walk
-  "Read the Router through D; [[check passed? detail] ...]."
   [d shots]
   (let [{:keys [root newest]} (fixture!)
         {:keys [url stop]} (serve! root)

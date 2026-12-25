@@ -21,14 +21,12 @@
                       :view [:inbox] :inbox nil :inbox-at nil :inbox-error nil :threads {} :conflicts {}
                       :busy-super #{} :fu-selected #{} :outgoing {} :kept-unread {} :docs nil :docs-error nil :doc-query ""}))
 
-;; Typing must not repaint the page, so drafts live outside `state`.
 (defonce drafts (atom {}))
 
 (defn- token-view [{:keys [content color italic]}]
   [:span {:style (cond-> {:color color} italic (assoc :font-style "italic"))} content])
 
 (defn- highlight
-  "CODE in LANG as children of a code element, plain when it cannot be highlighted."
   [lang code]
   (let [tokens (when-let [tokenize (.-highlightCode js/window)]
                  (tokenize code lang))]
@@ -57,7 +55,6 @@
   (try (.parse js/JSON text) (catch :default _ js/undefined)))
 
 (defn- answer
-  "The body of RESPONSE, whose text is TEXT, or an error a person can read."
   [path response text]
   (let [body (parse-json text)
         json? (not (undefined? body))
@@ -76,9 +73,6 @@
   4000)
 
 (defn- unreachable
-  "A promise rejected with the error for a request that never got an answer,
-  marked so the page shows it is reconnecting instead of an error. Not
-  thrown: Scittle rethrows a thrown error as a new one, without the mark."
   [message]
   (js/Promise.reject (doto (js/Error. message) (aset "unreachable" true))))
 
@@ -90,8 +84,6 @@
   #{502 504})
 
 (defn- fetch!
-  "fetch PATH with OPTIONS, a GET given up after request-ms. A POST may carry
-  photos over a slow link, so it takes as long as it takes."
   [path options]
   (let [ctl (js/AbortController.)
         t (when (contains? #{nil "GET"} (:method options)) (js/setTimeout #(.abort ctl) request-ms))]
@@ -110,8 +102,6 @@
 (declare reconnect!)
 
 (defn- failed!
-  "Show E under K in state, unless it is the network: then the page keeps
-  what it has, says it is reconnecting, and reconnects."
   [k e]
   (if (unreachable? e)
     (do (swap! state assoc :live false) (reconnect!))
@@ -133,7 +123,6 @@
 (declare fill-up!)
 
 (defn- sync-conversation!
-  "Fetch what is new in session ID."
   [id]
   (let [total (get-in @state [:conversations id :total])]
     (-> (request (str (conversation-path id) (when total (str "?after=" total))) {})
@@ -146,14 +135,11 @@
   (some #(= id (:id %)) agents))
 
 (defn- pick-current
-  "The session to show. It never changes by itself once chosen, so a draft can
-  not go to another agent when this one ends."
   [{:keys [current agents]}]
   (let [hash-id (str/replace (.. js/location -hash) #"^#s/" "")]
     (or current (some #{hash-id} (map :id agents)) (:id (first agents)))))
 
 (defn- center-tab!
-  "Scroll the strip to the current tab. scrollIntoView would also scroll the page."
   []
   (let [strip (.querySelector js/document ".tabs")
         tab (.querySelector js/document ".tab.current")
@@ -163,7 +149,6 @@
     (.scrollTo strip #js {:left left :behavior "smooth"})))
 
 (defn- select!
-  "Show session ID. Replacing the hash keeps tabs out of the browser's history."
   [id]
   (.replaceState js/history nil "" (str "#s/" id))
   (swap! state assoc :current id :view [:session id])
@@ -172,8 +157,6 @@
   (sync-conversation! id))
 
 (defn- load-earlier!
-  "Fetch the page before the first message held of session ID, keeping what
-  is on screen in place. One at a time."
   [id]
   (let [first-index (:i (first (get-in @state [:conversations id :messages])))]
     (when (and (pos? (or first-index 0)) (not (contains? (:loading-earlier @state) id)))
@@ -195,15 +178,12 @@
   800)
 
 (defn- fill-up!
-  "Fetch earlier pages of session ID while what is held does not reach
-  `earlier-px` above the view."
   [id]
   (when-let [el (thread)]
     (when (< (.-scrollTop el) earlier-px)
       (load-earlier! id))))
 
 (defn- jpeg-of
-  "The loaded IMAGE as a JPEG data URL, its longest side at most image-px."
   [image]
   (let [width (.-naturalWidth image)
         height (.-naturalHeight image)
@@ -218,7 +198,6 @@
     (.toDataURL canvas "image/jpeg" image-quality)))
 
 (defn- shrink
-  "A promise of FILE as a JPEG data URL. This also turns HEIC and PNG into JPEG."
   [file]
   (js/Promise.
    (fn [resolve reject]
@@ -359,7 +338,6 @@
 (def undo-ms 4000)
 
 (defn- route
-  "The view a location HASH names: the inbox, a thread, a session, utkik, the docs or a doc."
   [hash]
   (let [h (str/replace (str hash) #"^#" "")]
     (cond (re-matches #"T\d+" h) [:thread h]
@@ -379,7 +357,6 @@
 (defn go!
   "Open HASH as a new history entry, so the phone's back button returns."
   [hash]
-  ;; The hash already shown adds no history entry, so it must not count as one.
   (when (not= hash (.-hash js/location))
     (swap! depth inc)
     (set! (.-hash js/location) hash)))
@@ -395,7 +372,6 @@
 (declare sync-inbox! sync-agents! sync-heavy! sync-machine!)
 
 (defn- shown-conversation
-  "The conversation the view shows, or nil."
   [{:keys [view]}]
   (case (first view) :router router-id :session (second view) nil))
 
@@ -413,8 +389,6 @@
                   (sync-inbox!)))))
 
 (defn- post-followup!
-  "Triage follow-up ID: VERB is accept, defer or dismiss, BODY its fields.
-  The id in BODY makes a retry the same command."
   [id verb body]
   (swap! state update :busy-super conj id)
   (-> (request (str "/api/super/followups/" id "/" verb)
@@ -427,7 +401,6 @@
                   (sync-inbox!)))))
 
 (defn- post-followups-batch!
-  "Triage follow-ups IDS together: VERB is accept or dismiss."
   [ids verb body]
   (let [ids (vec ids)]
     (when (seq ids)
@@ -454,8 +427,6 @@
                     ss)))))
 
 (defn- sync-thread!
-  "Fetch thread ID, which is open, and mark it read in the controller, which
-  every view shares."
   [id]
   (-> (request (str "/api/super/threads/" id) {})
       (.then (fn [t]
@@ -478,16 +449,12 @@
   "varv-inbox")
 
 (defn- held-inbox
-  "The inbox the phone kept, or nil."
   []
   (some-> (try (.getItem js/localStorage inbox-key) (catch :default _ nil))
           parse-json
           (#(when (object? %) (js->clj % :keywordize-keys true)))))
 
 (defn- threads-path
-  "The list's address: with the order HELD ([[id section] ...]) while j and k
-  step, so a thread read on the way keeps its row (`model/hold`); otherwise the
-  compact paginated payload matching the active filter."
   [{:keys [held filter limit]}]
   (if (seq held)
     (str "/api/super/threads?shown=" (str/join "," (for [[id section] held] (str id ":" section))))
@@ -495,8 +462,6 @@
          "&archived=" (if (= "archived" filter) "1" "0"))))
 
 (defn- fetch-inbox
-  "The inbox as {ok status statusText text}: the one index.html asked for
-  while Scittle loaded, taken once, else a new request."
   [opts]
   (or (when-let [p (and (not (:fresh? opts)) (not (:force? opts)) (.-varvInbox js/window))]
         (set! (.-varvInbox js/window) nil)
@@ -522,8 +487,6 @@
            0)))
 
 (defn- apply-inbox!
-  "Store a full INBOX snapshot in state, update the vents badge if piggybacked,
-  and persist asynchronously to localStorage."
   ([inbox] (apply-inbox! inbox nil))
   ([inbox raw-text]
    (swap! inbox-gen inc)
@@ -534,8 +497,6 @@
    (save-inbox-later! (or raw-text inbox))))
 
 (defn- apply-patch!
-  "Apply a server-pushed delta PATCH to the held inbox. Falls back to a full
-  sync if base-rev does not match or a referenced row is missing."
   [patch]
   (let [cur (:inbox @state)
         cur-rev (:inbox-rev @state)]
@@ -580,8 +541,6 @@
          (.catch #(failed! :inbox-error %))))))
 
 (defn- vents-path
-  "What the page asks of /api/vents: the list while the Vents filter shows it,
-  else only how many are open."
   [{:keys [closed-vents?] f :filter}]
   (str "/api/vents?status=" (if closed-vents? "all" "open") "&limit=" (if (= "vents" f) 200 0)))
 
@@ -589,13 +548,11 @@
   (let [path (vents-path @state)]
     (-> (request path {})
         (.then (fn [r]
-                 ;; An answer to what the page showed before must not replace the list it shows now.
                  (when (= path (vents-path @state))
                    (swap! state assoc :vents r :vents-error nil))))
         (.catch #(failed! :vents-error %)))))
 
 (defn- post-vent!
-  "Close, reopen or promote vent ID: VERB is close or followup."
   [id verb body]
   (swap! state update :busy-super conj id)
   (-> (request (str "/api/vents/" id "/" verb)
@@ -609,7 +566,6 @@
       (.finally (fn [] (swap! state update :busy-super disj id)))))
 
 (defn- sync-super!
-  "Refetch the list, the open vents (only when showing vents), and the open thread."
   [& [opts]]
   (sync-inbox! opts)
   (when (= "vents" (:filter @state)) (sync-vents!))
@@ -636,7 +592,6 @@
 (def ^:private touch-device?
   (boolean (try (.-matches (js/matchMedia "(hover: none) and (pointer: coarse)")) (catch :default _ false))))
 
-;; {:es EventSource :tries n :timer reconnect-timer :connect-timer connect-watchdog :hide-timer bg-close-timer :heard ms}
 (defonce link (atom {:tries 0 :heard 0}))
 
 (defn- heard! []
@@ -644,8 +599,6 @@
   (swap! link assoc :heard (js/Date.now) :connect-timer nil))
 
 (defn- stream-url
-  "Push-first SSE URL carrying our current rev, pagination, and open view so
-  the server immediately pushes only what we are missing in zero extra RTT."
   [{:keys [inbox-rev limit filter view]}]
   (let [tid (when (= :thread (first view)) (second view))
         conv (when (= :session (first view)) (second view))]
@@ -656,10 +609,6 @@
          (when conv (str "&conv=" (js/encodeURIComponent conv))))))
 
 (defn- connect!
-  "Follow the controller's changes on a push-first SSE stream. On opening, the
-  server immediately pushes `inbox` or `synced` (and `thread` if open), with
-  zero extra round-trip. On commits, the server pushes compact `patch` deltas.
-  A 3.5 s CONNECTING watchdog breaks out of zombie iOS Safari HTTP/2 sockets."
   []
   (let [{:keys [es timer connect-timer hide-timer]} @link]
     (js/clearTimeout timer)
@@ -742,9 +691,6 @@
                                   (reset! soon (js/setTimeout #(do (sync-super!) (when (= :session (first (:view @state))) (sync-agents!))) 100))))))))
 
 (defn- reconnect!
-  "Try the stream again after the next wait of retry-ms, unless a try is
-  already due. While the phone has no network there is nothing to try: the
-  online event tries."
   []
   (let [{:keys [timer tries es connect-timer]} @link]
     (when-not (or timer (false? (.-onLine js/navigator)))
@@ -755,9 +701,6 @@
       (swap! state assoc :live false))))
 
 (defn- kick!
-  "The network is back or the page is shown again: race a fresh push SSE stream
-  AND a direct no-store fetch in parallel so latest data paints immediately
-  even if EventSource hits a stalled socket."
   []
   (when-let [ht (:hide-timer @link)]
     (js/clearTimeout ht)
@@ -768,8 +711,6 @@
   (sync-shown-conversation!))
 
 (defn- hang-up!
-  "The page is being left or backgrounded on a phone. Close the stream cleanly
-  so iOS Safari never freezes a zombie HTTP/2 stream across app switches."
   []
   (let [{:keys [es timer connect-timer hide-timer]} @link]
     (js/clearTimeout timer)
@@ -780,7 +721,6 @@
     (swap! state assoc :live false)))
 
 (defn- watch-link!
-  "Reconnect when the stream has been quiet too long, stuck connecting, or lost."
   []
   (let [{:keys [es timer heard]} @link
         now (js/Date.now)]
@@ -800,7 +740,6 @@
 
 (def glyphs {"on-you" "●" "working" "◐" "stuck" "✖" "done" "✓" "archived" "▪" "quiet" "·"})
 
-;; As varv.super.model/badge: a stuck thread (Needs attention) is not on you (web_test).
 (def needs-you #{"stopped" "waiting" "followups"})
 
 (def ^:private iso-ms
@@ -811,7 +750,6 @@
   (when iso
     (let [s (quot (- (js/Date.now) (iso-ms iso)) 1000)]
       (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))))
-
 
 (defn- row-view [selected {:keys [id title line status unread updated-at came-back model final-preview]}]
   [:a.row {:replicant/key id :href (str "#" id)
@@ -826,8 +764,6 @@
          final-preview [:span.ln.last final-preview])])
 
 (defn- triage-form
-  "The form under follow-up ID that OPEN names: :defer takes a date or a
-  thread to wait for."
   [id open busy]
   (let [k (fn [f] [:triage-input id f])
         v (fn [f] (str/trim (get @drafts (k f) "")))
@@ -889,8 +825,6 @@
    [:span.age (if (:stopped item) "stopped" id)]])
 
 (defn- needs-you-view
-  "What needs you, first in the list and with no heading: each open ask, then
-  each follow-up to triage."
   [s items selected]
   (when (seq items)
     [:div.needs-you {:replicant/key "needs-you"}
@@ -899,7 +833,6 @@
        (if (= "followup" (name (:kind it))) (followup-item s it) (ask-item selected it)))]))
 
 (defn- backlog-view
-  "Low-severity follow-ups kept out of Needs you and the badge."
   [s items]
   (when (seq items)
     [:div.backlog {:replicant/key "backlog"}
@@ -907,8 +840,6 @@
      (for [it items] (followup-item s it))]))
 
 (defn- vent-view
-  "A vent with what can be done about it. Its text folds to a few lines; a tap
-  opens it."
   [{:keys [busy-super vent-open]} {:keys [id at from thread text status note by of closed-at kind area count sightings followup]}]
   (let [busy (contains? busy-super id)
         open? (= "open" status)
@@ -933,7 +864,6 @@
            [:button {:type "button" :replicant/key "promote" :disabled busy :on {:click #(post-vent! id "followup" {})}} "Promote to follow-up"])
          [:button {:type "button" :replicant/key "dismiss" :disabled busy :class (when (= id vent-open) "on") :aria-expanded (str (= id vent-open))
                    :on {:click #(swap! state update :vent-open (fn [o] (when-not (= id o) id)))}} "Dismiss"])
-        ;; A status record replaces the last one, so a kept note is sent again.
         [:button {:type "button" :replicant/key "reopen" :disabled busy :on {:click #(post-vent! id "close" {:status "open" :note note})}} "Reopen"])]
      (when (and open? (= id vent-open))
        [:form.own {:on {:submit (fn [e] (.preventDefault e)
@@ -948,8 +878,6 @@
 (def ^:private closed-vents-shown 20)
 
 (defn- vents-view
-  "The harness problems Workers reported: the open ones, then, on request, the
-  last closed."
   [{:keys [closed-vents? vents-error] {:keys [vents]} :vents :as s}]
   (let [{open true closed false} (group-by #(= "open" (:status %)) vents)]
     [:div.vents {:replicant/key "vents"}
@@ -982,9 +910,6 @@
 (def toast-ms 5000)
 
 (defn- say!
-  "Send the Inbox composer's text to the Router, or to the thread it names.
-  From the phone's sheet, success closes the sheet and a toast says where the
-  text went; a failure leaves it open with the draft."
   []
   (let [text (str/trim (get @drafts :say ""))
         sheet? (= :say (:sheet @state))]
@@ -1005,7 +930,6 @@
           (.finally (fn [] (swap! state assoc :saying false) (sync-inbox!)))))))
 
 (defn- say-view [{:keys [saying said sheet]}]
-  ;; Keyed, so a list that changes above it keeps this node, and its focus.
   [:form.say {:replicant/key "say" :on {:submit (fn [e] (.preventDefault e) (say!))}}
    [:input.txt {:placeholder (or said "Tell the Router…") :aria-label "Message to the Router" :enterkeyhint "send"
                 :replicant/on-mount (fn [{:replicant/keys [node]}]
@@ -1015,9 +939,6 @@
    [:button.send {:type "submit" :disabled saying} (if saying "…" "Send")]])
 
 (defn- shown-sections
-  "The sections of thread rows the list shows under its filter. What needs
-  you shows as items ahead of them, not as thread rows; no heading or count
-  says so (T495): order and glyphs carry it."
   [{:keys [inbox] :as s}]
   (let [sections (:sections inbox)]
     (case (:filter s "all")
@@ -1026,8 +947,6 @@
       (remove #(or (= "archived" (:section %)) (needs-you (:section %))) sections))))
 
 (defn- list-order
-  "The thread ids the list's rows open, top to bottom: each open ask's
-  thread, then the shown sections' threads."
   [{:keys [inbox] :as s}]
   (distinct (concat (when (#{"all" "you"} (:filter s "all"))
                       (for [it (:needs-you inbox) :when (not= "followup" (name (:kind it)))] (:thread it)))
@@ -1071,10 +990,6 @@
   (into [:svg {:viewBox "0 0 24 24" :fill "none" :stroke "currentColor" :stroke-width "1.75" :aria-hidden "true"}] shapes))
 
 (defn- dock-view
-  "The phone's way around, at the thumb: the Inbox and the main views, and
-  the rest in a sheet over it, where the message to the Router opens too. A
-  thread and a session belong to the Inbox and a doc to Docs, so tapping
-  their tab climbs out of them."
   [{:keys [view sheet say-error] :as s}]
   (let [here ({:thread :inbox :session :inbox :doc :docs} (first view) (first view))
         {main false extra true} (group-by #(contains? % :note) (places s))
@@ -1116,7 +1031,6 @@
       (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")
       (let [n (get-in s [:vents :open] 0)]
-        ;; Its own filter stays while it shows, or closing the last vent would leave no chip lit.
         (when (or (pos? n) (= f "vents")) (chip f "vents" (if (pos? n) (list "Vents " [:span.vcount n]) "Vents"))))]
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
      (cond inbox-error [:p.empty inbox-error]
@@ -1141,7 +1055,6 @@
 (defonce timers (atom {}))
 
 (defn- send-reply!
-  "Send BODY as THREAD's reply now. A stale reply is shown as a conflict."
   [thread body]
   (swap! state update :busy-super conj thread)
   (-> (fetch! (str "/api/super/threads/" thread "/reply")
@@ -1162,8 +1075,6 @@
                   (sync-super!)))))
 
 (defn- queue-reply!
-  "Send THREAD a reply after undo-ms, unless Undo comes first. LABEL says
-  what is being sent. A second answer replaces the first one still waiting."
   [thread label body]
   (let [t (get-in @state [:threads thread])
         body (merge {:id (str "p-" (random-uuid)) :asks-version (:asks-version t) :picks {} :note ""} body)]
@@ -1335,8 +1246,6 @@
      (when live (composer-view current sending))]))
 
 (defn- router-view
-  "The Router's conversation, read-only, newest at the bottom. Sending goes
-  through the Inbox's Router box, as the controller delivers it."
   [{:keys [conversations error live inbox] :as s}]
   (let [conversation (get conversations router-id)]
     [:div.shell.router
@@ -1398,8 +1307,6 @@
   (atom {}))
 
 (defn- lazy-srcs
-  "The versioned paths index.html gives the lazy files of NAME, in load
-  order, as [/jj.cljs?v=…]; a tab may load a shared .cljc first (T571)."
   [name]
   (let [links (.querySelectorAll js/document (str "link[rel=x-varv-lazy][data-name=" name "]"))]
     (or (seq (map #(.getAttribute % "href") (js/Array.from links))) [(str "/" name ".cljs")])))
@@ -1407,9 +1314,6 @@
 (defonce loading (atom #{}))
 
 (defn- load-lazy!
-  "Fetch and evaluate the Scittle file NAME once, the first time its view is
-  opened, so the first load does not carry it (T253). It registers itself in
-  `lazy` and repaints."
   [name]
   (when-not (or (get @lazy name) (@loading name))
     (swap! loading conj name)
@@ -1427,11 +1331,6 @@
     [:div.shell
      [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 title]]
      [:p.empty (or (:lazy-error s) "Loading")]]))
-
-;; The laptop (T444): which boot it is in, and a reboot with a confirm step.
-;; A reboot in progress is kept in localStorage, since the page may reload
-;; while varv is down; varv answering in a new boot means the laptop is back,
-;; logged in and locked, as varv starts with the session.
 
 (def reboot-key "varv-reboot")
 (def reboot-stuck-ms
@@ -1504,9 +1403,6 @@
              (when (and machine (not can-reboot)) [:p.muted "No root helper on this machine."])])
       [:p.muted "Without the page: " [:code.path "ssh asahi-guix touch /run/root-helper/requests/reboot"]]]]))
 
-;; Every change to the heavy-job queues names its item by id, so one made on an
-;; old page is refused rather than done to another item.
-
 (defonce heavy-asking (atom false))
 
 (def heavy-ms
@@ -1540,7 +1436,6 @@
 (defn- gb [mb] (str (.toFixed (/ mb 1024) 1) "\u00a0GB"))
 
 (defn- heavy-item
-  "IT in the queue PLACE; ACTIONS, its buttons, show once it is tapped open."
   [{:keys [heavy-open]} now place number {:keys [id thread title who cmd since-ms rss-kb] :as it} actions]
   (let [k (str place "/" (or id who))
         open? (and (seq actions) (= k heavy-open))]
@@ -1629,11 +1524,9 @@
        (toast-view s)])))
 
 (defn- app-view
-  "The view, over the phone's dock."
   [s]
   [:div.frame.docked (place-view s) (dock-view s)])
 
-;; Dragging must not repaint the page, so the touch lives outside `state`.
 (defonce touch (atom nil))
 
 (def edge-px 24)
@@ -1652,7 +1545,6 @@
          (not (scrolls-sideways? node)))))
 
 (defn- neighbour
-  "The session STEP tabs from the current one, or nil at either end."
   [{:keys [agents current view]} step]
   (when-let [i (when (= :session (first view)) (first (keep-indexed (fn [i a] (when (= current (:id a)) i)) agents)))]
     (:id (get (vec agents) (+ i step)))))
@@ -1704,8 +1596,6 @@
 (defonce syncing (atom false))
 
 (defn- tick!
-  "Poll what the stream does not push: a session while one is shown, and
-  fallback inbox sync while the stream is down."
   []
   (when-not (.-hidden js/document) (watch-link!))
   (when-not (or @syncing (.-hidden js/document))
@@ -1733,7 +1623,6 @@
   (let [hash (.. js/location -hash)
         view (utkik/landing (route hash) hash (:inbox @state))]
     (when (#{[:inbox] [:utkik ""]} view) (reset! depth 0))
-    ;; Any way but j or k lets the list take its current order again.
     (cond @stepping (reset! stepping false)
           (:held @state) (do (swap! state dissoc :held) (sync-inbox! {:force? true})))
     (swap! state assoc :view view :sheet nil :kept-unread {})
@@ -1758,8 +1647,6 @@
       nil)))
 
 (defn- step-key!
-  "j opens the next thread in the list and k the previous one, one row a
-  press, unless the key goes to a text field or carries a modifier."
   [e]
   (let [step ({"j" 1 "k" -1} (.-key e))
         target (.-target e)
@@ -1774,7 +1661,6 @@
           (swap! state assoc :held (vec (for [{:keys [section threads]} (:sections (:inbox s)) t threads] [(:id t) section]))))
         (reset! stepping true)
         (if (open-thread s)
-          ;; Stepping replaces the open thread, so back still leaves the list.
           (do (.replaceState js/history nil "" (str "#" id))
               (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))
           (go! (str "#" id)))))))
@@ -1805,7 +1691,6 @@
           f (or (.getItem js/localStorage "inbox-filter") "all")
           hash (.. js/location -hash)
           view (utkik/landing (route hash) hash inbox)]
-      ;; One atomic boot state + synchronous initial paint avoids 4+ redundant renders on launch.
       (swap! state (fn [s]
                      (cond-> (assoc s :filter f :reboot (held-reboot) :view view)
                        inbox (assoc :inbox inbox :inbox-rev (:rev inbox))
@@ -1813,16 +1698,12 @@
       (when inbox (show-badge! inbox))
       (paint-now!))
     (add-watch state :paint schedule-paint!)
-    ;; The page may open before it has heard that the Router is off, or stay
-    ;; open while it is switched.
     (add-watch state :router (fn [_ _ old new]
                                (when (not= (utkik/router-off? (:inbox old)) (utkik/router-off? (:inbox new)))
                                  (on-route!))))
     (on-route!)
     (.addEventListener js/window "hashchange" on-route!)
     (.addEventListener js/document "keydown" step-key!)
-    ;; A thread or Worker id, or an explainer's path, in a transcript opens
-    ;; inside the app, as a new history entry.
     (.addEventListener js/document "click"
                        (fn [e] (when-let [a (some-> (.-target e) (.closest "a.ref"))]
                                  (.preventDefault e)
@@ -1851,7 +1732,6 @@
                              "touchend" touch-end "touchcancel" touch-cancel}]
       (.addEventListener js/document event handler #js {:passive true}))
     (js/setInterval tick! poll-ms)
-    ;; Consume the boot-script inbox fetch in parallel with opening the push stream.
     (sync-inbox!)
     (when (= "vents" (:filter @state)) (sync-vents!))
     (when-not (:es @link) (connect!))

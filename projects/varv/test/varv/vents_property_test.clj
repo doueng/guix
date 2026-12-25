@@ -32,7 +32,6 @@
 (def ^:private gen-any-case
   (gen/let [workflow (gen/frequency [[6 (gen/elements [:change :bug-fix :quick])] [1 (gen/return :investigation)]])
             pieces (gen/vector gen-piece 0 5)
-            ;; What happened to each vent before the Worker started, and what it does before finishing.
             before (gen/vector (gen/elements [:open :open :open :closed :noted-by-owner]) 0 6)
             acts (gen/vector (gen/elements [:none :none :addressed :noted :reopened]) 6)]
     {:workflow workflow :pieces pieces :before before :acts acts}))
@@ -50,7 +49,6 @@
 (def ^:private gen-case (gen/frequency [[1 gen-any-case] [1 gen-uniform-case]]))
 
 (defn- expected
-  "The vents that must refuse INPUT's finish, as :want, and the :reached labels."
   [{:keys [workflow pieces before acts]}]
   (let [fix? (not= :investigation workflow)
         cited (set (mapcat second pieces))
@@ -70,8 +68,6 @@
                 (landed-with :addressed) (conj :landed-with-a-closed-vent))}))
 
 (defn- problems
-  "What broke when the Worker of INPUT finished on the controller at DIR, whose
-  opened Workers' tokens are in OPENED, as [[what ...]]."
   [{:keys [dir opened]} {:keys [workflow pieces before acts] :as input}]
   (doseq [f [(vents/log-file dir) (vents/status-file dir)]] (fs/delete-if-exists f))
   (let [call #(client/call! dir %)
@@ -145,7 +141,6 @@
                    [:report {:gap gap :kind kind :area area :signature signature :spelling spelling}])
           pick (fn [op] (gen/fmap #(vector op %) (gen/choose 0 40)))
           any (gen/vector (gen/frequency (mapv vector weights [report (pick :close) (pick :reopen)])) n)
-          ;; An outage many Workers report by area alone, about as far apart as the window is long.
           outage (gen/fmap (fn [gaps] (mapv #(vector :report {:gap % :kind "infra" :area "heavy-slot" :signature nil :spelling :plain}) gaps))
                            (gen/vector (gen/elements [1 (dec two-hours) two-hours two-hours (inc two-hours)]) 2 6))]
       (gen/one-of [any (gen/fmap #(apply into %) (gen/tuple outage any))]))))
@@ -154,7 +149,6 @@
   (case how :plain s :keyword (keyword s) :upper (str/upper-case s) :padded (str " " s "\n")))
 
 (defn- repeats?
-  "The promise: whether report R at NOW is of the problem of model vent V."
   [{:keys [kind area signature]} now v]
   (and (:open? v)
        (or (and signature (= signature (:signature v)))
@@ -163,8 +157,6 @@
                 (<= (- now (peek (:seen v))) two-hours)))))
 
 (defn- storm-problem
-  "Play TAPE on a vents log and on a vector of vents, and return the first step
-  after which they differ, or nil."
   [tape]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-vents-storm"}))
         base 1766577600000
@@ -185,7 +177,6 @@
                   :report
                   (let [{:keys [gap spelling]} arg
                         now (+ now gap)
-                        ;; A signature match wins over an area's, and the newest vent over older ones.
                         rank (fn [i] [(if (and (:signature arg) (= (:signature arg) (:signature (nth m i)))) 1 0) i])
                         hit (last (sort-by rank (filter #(repeats? arg now (nth m %)) (range (count m)))))
                         labels (into {} (for [k [:kind :area :signature] :when (get arg k)] [k (spell spelling (get arg k))]))

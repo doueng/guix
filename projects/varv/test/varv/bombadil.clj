@@ -16,7 +16,6 @@
             [clojure.string :as str]))
 
 (def ^:private here (fs/parent (fs/parent (fs/absolutize *file*))))
-;; guix's checkout, for its modules (the pinned Bombadil).
 (def ^:private checkout hermetic/guix-dir)
 (def ^:private inside-var "VARV_BOMBADIL_ROOT")
 
@@ -35,7 +34,6 @@
   (some->> (str/join "\n" (fs/read-all-lines "/proc/meminfo")) (re-find #"MemAvailable:\s+(\d+) kB") second parse-long (#(quot % 1024))))
 
 (defn- bombadil-bin
-  "Bombadil from PATH, else the pinned Guix package built from modules/."
   []
   (or (some-> (fs/which "bombadil") str)
       (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true :dir checkout}
@@ -47,9 +45,6 @@
   ["alder" "birch" "cedar" "dogwood" "elm" "fir" "ginkgo" "hazel" "ivy" "juniper" "larch" "maple"])
 
 (defn- fixture!
-  "Start a controller on ROOT's data dir with a stub launch, then churn fake
-  Workers from SEED until the returned stop fn runs. Every ask's text is
-  unique, so the screen says which ask it is."
   [root seed log]
   (let [super (requiring-resolve 'varv.super/start!)
         stop (requiring-resolve 'varv.super/stop!)
@@ -103,8 +98,6 @@
       (stop c))))
 
 (defn- trace-keys
-  "The text each state typed, from the binary trace file through bombadil trace
-  --json, still JSON-escaped as key-name expects; nil without a trace."
   [trace]
   (when (fs/exists? trace)
     (let [proc (p/process {:out :stream :err :string} (System/getenv "VARV_BOMBADIL_BIN") "trace" "--json" trace)]
@@ -132,7 +125,6 @@
                          "--quiescence-timeout-ms" "100"
                          "--output-path" trace "--output-path-overwrite"]
                         (when reproduce ["--reproduce" reproduce])
-                        ;; Tern on the Inbox (T258), its varv module on this checkout's varv.
                         ["--" "timeout" (str (+ time 60)) "env" "TERN_VARV=inbox" (System/getenv "VARV_BOMBADIL_TERN")])
             started (System/currentTimeMillis)
             {:keys [exit out err]} @(apply p/process {:out :string :err :string :in nil} cmd)
@@ -153,8 +145,6 @@
       (finally (stop)))))
 
 (defn- outside!
-  "Make the temp root and run this namespace again in it, with hermetic HOME
-  and XDG dirs and no session variables."
   [args]
   (let [o (parse args)
         need 1024

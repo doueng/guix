@@ -1,16 +1,4 @@
 #!/usr/bin/env snabb
-;; varv's history out of ~/guix (T359), and its later varv commits.
-;;
-;;   bb dev/split.bb init [REV]   new repo here: export, then bookmarks
-;;                                guix-export and main at the export
-;;   bb dev/split.bb sync [REV]   re-export guix at REV (default the
-;;                                person's line, ~/guix's @-) and rebase
-;;                                varv's own commits (guix-export..main) on it
-;;
-;; The export is git filter-repo over guix's colocated git, keeping only the
-;; varv paths and moving them to the root. It is deterministic, so the same
-;; guix commits give the same varv commits: a sync adds only what landed in
-;; guix since the last one. VARV_GUIX overrides ~/guix.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
@@ -18,7 +6,6 @@
 (def guix (or (System/getenv "VARV_GUIX") (str (fs/home) "/guix")))
 (def repo (or (System/getenv "VARV_REPO") (str (fs/home) "/projects/varv")))
 
-;; guix path -> varv path. A directory ends in /.
 (def renames
   [["desktop/build/bbh/" ""]
    ["desktop/build/varv/" ""]
@@ -38,7 +25,6 @@
   (sh! {:dir guix} "jj" "log" "--ignore-working-copy" "--no-graph" "-r" (or rev "@-") "-T" "commit_id"))
 
 (defn export!
-  "A bare repo holding the filtered history of guix commit SHA as main."
   [sha]
   (let [tmp (str (fs/create-temp-dir {:prefix "varv-split-"}))]
     (sh! {} "git" "init" "-q" "--bare" tmp)
@@ -69,11 +55,8 @@
                      (println "no new varv commits in guix")
                      (do (println "guix-export" (subs old 0 12) "->" (subs new 0 12))
                          (println (sh! {:dir repo} "jj" "log" "--no-graph" "-r" (str old ".." new) "-T" "commit_id.short() ++ \" \" ++ description.first_line() ++ \"\\n\""))
-                         ;; varv's own commits (old..main) move onto the new export.
                          (when (seq (sh! {:dir repo} "jj" "log" "--no-graph" "-r" (str old "..main") "-T" "commit_id"))
                            (println (sh! {:dir repo} "jj" "rebase" "-s" (str "roots(" old "..main)") "-d" "guix-export")))
-                         ;; An export that rewrote history (a guix commit it had
-                         ;; seen was since rewritten) leaves the old commits behind.
                          (let [stale (sh! {:dir repo} "jj" "log" "--no-graph" "-r" (str "(::" old " ~ ::guix-export) ~ ::main") "-T" "commit_id ++ \"\\n\"")]
                            (when (seq stale)
                              (sh! {:dir repo} "jj" "abandon" (str "(::" old " ~ ::guix-export) ~ ::main"))

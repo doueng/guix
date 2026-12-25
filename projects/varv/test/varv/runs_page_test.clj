@@ -17,7 +17,6 @@
   (spit (str f) (str/join (map #(str (pr-str %) "\n") rows))))
 
 (defn- fixture
-  "A conversation that started a change run whose review passed."
   []
   (let [root (fs/create-temp-dir {:prefix "varv-runs-page"})
         conv (fs/path root "conversations" "20261027-100000-000")

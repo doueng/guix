@@ -37,7 +37,6 @@
                (re-find #"[\r\n\u0000]" cmd))))
 
 (defn- send-raw
-  "Send one control command to kaj.sock: {:bytes reply} or an error map."
   [path cmd]
   (if (unsafe-cmd? cmd)
     {:ok false :error "invalid command"}
@@ -228,7 +227,6 @@
   65536)
 
 (defn- text-lines
-  "Kaj's `read` text as lines: one per pane row, the final newline dropped."
   [s]
   (if (= "" s) [] (str/split (str/replace s #"\n\z" "") #"\n" -1)))
 
@@ -263,7 +261,6 @@
                (let [r (read! k)]
                  (or (error r)
                      (if (and (>= (alength ^bytes (:bytes r)) reply-cap) (pos? k))
-                       ;; the rows that fit, less the screen's and the cut one
                        (recur (max 0 (min (dec k) (- (count (text-lines (as-text r))) screen-n 2))))
                        {:ok true :pane-id (parse-long (str pane-id))
                         :lines (history-lines (as-text r) (as-text scr))}))))))))))
@@ -294,7 +291,6 @@
        (send-command path (str "paste " pane-id " " b64))))))
 
 (defn- normalize-ctl-req
-  "Accept either {:op \"tab.select\" :arg 2} or {:cmd \"tab.select 2\"}."
   [req]
   (cond
     (and (map? req) (some? (:op req)))

@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Turn scan.bb's EDN into the T416 tables: usage by role, by component, by
-;; workflow, cache misses, limit-hit windows and the rollover simulation.
-;; Usage: bb analyze.bb SESSIONS.edn [CACHE-READ-WEIGHT]   (default 0.05, Opus 5.5)
 (require '[clojure.string :as str] '[clojure.pprint :refer [pprint]] '[babashka.fs :as fs] '[babashka.process :refer [shell]])
 
 (def S (read-string (slurp (first *command-line-args*))))

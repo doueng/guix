@@ -1,8 +1,6 @@
 #!/usr/bin/env snabb
-;; Never copy your super.db here: its controller would reconcile your live Workers and reopen their sessions in your workspaces.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
-;; varv's root, beside test/: desktop/build/varv in guix, or ~/projects/varv.
 (def checkout (str (fs/canonicalize (fs/path (fs/parent *file*) ".."))))
 (def root (str (fs/absolutize (or (System/getenv "VARV_STACK") "/tmp/varv-stack"))))
 (def env

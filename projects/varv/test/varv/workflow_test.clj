@@ -256,9 +256,9 @@
   (is (= wf/default-review-model (wf/review-model nil)))
   (is (= wf/sonnet-review-model (wf/review-model nil {:small-low-risk? true})))
   (is (= "claude/sonnet" (wf/review-model "claude/sonnet")))
-  (with-redefs [varv.sysenv/getenv (fn [k] (when (= "VARV_MODEL" k) "claude/claude-fable-5-2"))] ; test-hygiene: ok, tests env-var precedence seam
-    (is (= "claude/claude-fable-5-2" (wf/review-model nil)))
-    (is (= "claude/claude-fable-5-2" (wf/review-model nil {:small-low-risk? true})))))
+  (let [env {"VARV_MODEL" "claude/claude-fable-5-2"}]
+    (is (= "claude/claude-fable-5-2" (wf/review-model nil {:env env})))
+    (is (= "claude/claude-fable-5-2" (wf/review-model nil {:small-low-risk? true :env env})))))
 
 (deftest small-low-risk-diff-boundary-cases
   (let [small-diff "--- a/src/foo.clj\n+++ b/src/foo.clj\n@@ -1 +1 @@\n-a\n+b\n"
@@ -320,7 +320,6 @@
 (def ^:private gate-outcome (gen/elements [{:pass? true} {:pass? false} {:pending? true}]))
 
 (defn- expected-decide
-  "Independent exact oracle for wf/decide given workflow WF, state ST, multi-gate RESULTS and CASCADED?."
   [wf st results cascaded?]
   (let [has-fail? (some #(and (not (:pass? %)) (not (:pending? %))) results)
         has-pend? (some :pending? results)
@@ -385,10 +384,6 @@
                :reach #{}))
 
 (defn- check-gates
-  "Where #'wf/run-gates and a model of the artifact and verdict gates disagree, or nil.
-  The model: an artifact passes when its file exists and is not empty; the verdict
-  gate waits until the reviewer has judged this phase in this visit, then the last
-  such verdict decides."
   [id size visit verdicts]
   (let [f (str (fs/path (:evidence (wf/status id)) "a.txt"))
         wf {:phases {:p {:gates [{:kind :artifact :path "a.txt"} {:kind :verdict :criteria "c"}]}}}
@@ -408,7 +403,6 @@
 (deftest ^:prop property-gates-pass-on-this-visit's-verdict-and-a-non-empty-artifact
   (let [id (wf/start! :bug-fix {:cwd (buggy-repo) :repro repro})]
     (props/check "artifact and verdict gates" 200
-                 ;; Sizes are a boundary menu: no file, empty, one byte, more than a block.
                  (prop/for-all [size (gen/elements [nil 0 1 4097])
                                 visit (gen/choose 1 3)
                                 verdicts (gen/vector (gen/hash-map :phase (gen/elements [:p :q])
@@ -455,7 +449,6 @@
   "if mkdir first 2>/dev/null; then touch started; while [ ! -f go ]; do sleep 0.02; done; exit 1; fi")
 
 (defn- held-attest
-  "Run ID's first attest in a future, held in its gates, and wait until it is."
   [repo id]
   (let [f (future (try (wf/attest! id "held") (catch clojure.lang.ExceptionInfo e (ex-message e))))]
     (while (not (fs/exists? (str repo "/started"))) (Thread/sleep 10))
@@ -560,8 +553,6 @@
          (wf/workflow-problems (assoc-in (wf/load-workflow :bug-fix) [:phases :diagnose :gates 1 :observe-until] "soon")))))
 
 (defn- hold-lock!
-  "A flock(1) process holding LOCK until its stdin closes, returned once
-  /proc/locks shows it held."
   [lock]
   (let [proc (p/process {:err :string} "flock" lock "cat")]
     (hermetic/wait-for #(:holder (heavy/queue-now lock)))
@@ -577,24 +568,11 @@
        "[ -e slow ] && sleep 60\nexit $(cat exit)\n"))
 
 (defn- check-slot-waits
-  "Where a quick run's `wf attest`s disagree with the model, or nil. Each step
-  is [busy? exit cached?]: both heavy slots held through the attest's 1 s slot
-  wait, or :cancel or :stop when the person takes the check out of the queue
-  while it waits or runs, :kill when a signal ends the waiting check, or :late
-  when the slots free up while it waits, the exit of the run's ./check.sh and, when SELF? makes it self-check,
-  whether its steps are all cached. The model: a busy step never runs the
-  check, so its gate is queued and the phase keeps its visit, as it does when the
-  person takes the check out or a signal ends its wait, unless the
-  self-slotted check is all cached, which needs no slot and passes; a free or
-  late step runs it, so exit 0 finishes the run and any other exit, 75 among them,
-  fails and spends a visit, blocking past the third. Real wf processes and
-  flock holders."
   [self? steps]
   (let [let-go! (fn [holders] (doseq [h holders] (.close ^java.io.OutputStream (:in h)) @h))
         while-waiting!
         (fn [lock how holders]
           (let [entry #(first (if (= :stop how) (heavy/running lock) (heavy/waiting lock)))
-                ;; Loaded by other work, wf takes seconds to reach the slot.
                 there? (some true? (repeatedly 15 #(hermetic/wait-for (comp some? :id entry))))]
             (when there?
               (case how
@@ -653,15 +631,11 @@
 
 (deftest ^:prop property-a-slot-wait-timeout-is-queued-and-spends-no-visit
   (let [step (gen/tuple gen/boolean (gen/elements [0 1 75]) (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]]))
-        ;; Every non-finishing step in some order, so each run queues and
-        ;; fails on the check's own 75, then TAIL.
         steps (fn [tail]
                 (gen/let [pre (gen/shuffle [[true 0 false] [true 1 false] [true 75 false] [:cancel 1 false] [:stop 1 false] [:kill 1 false] [:late 143 false] [false 75 false]])
                           tail tail]
                   (concat pre tail)))
         disagreement (fn [plain self] (or (check-slot-waits false plain) (check-slot-waits true self)))]
-    ;; Each trial runs a plain check, with a random tail, and a self-slotted
-    ;; one, which a busy all-cached step finishes, so no run misses either.
     (props/check "heavy slot waits" 2
                  (prop/for-all [plain (steps (gen/vector step 0 4))
                                 self (steps (gen/return [[true 1 true]]))]
@@ -680,12 +654,6 @@
     dir))
 
 (defn- check-stale-fails
-  "Where a change run and a model of its reviews disagree after a step of
-  STEPS, or nil. The model holds what the reviewer saw as plain values, the
-  file's text and the evidence diff's: an attest on a fail is refused, moving
-  nothing, exactly when they differ from now; otherwise the fail sends the run
-  back to implement, blocking past the third visit. Real jj repo and scripted
-  reviewer."
   [steps]
   (let [repo (temp-jj-repo!)
         jj! (fn [& args] (apply p/shell {:dir repo :out :string :err :string} "jj" args))
@@ -735,16 +703,10 @@
   (let [change (gen/one-of [(gen/tuple (gen/return :edit) (gen/choose 1 3))
                             (gen/tuple (gen/return :evidence) (gen/choose 1 2))
                             (gen/return [:commit])])
-        ;; A round reviews and changes something before it attests. Its first
-        ;; attest reaches the review, or repeats one that was refused.
         round (gen/let [attests (gen/choose 0 2)
                         v (gen/frequency [[4 (gen/return :fail)] [1 (gen/return :pass)]])
                         changes (gen/vector change 0 3)]
                 (concat (repeat attests [:attest]) [[:review v]] changes [[:attest]]))
-        ;; Every trial has a fail the diff outdated, refused, then a fail only
-        ;; a commit followed, which counts; then random rounds and, unless they
-        ;; ended the run, a pass. Independent rounds missed a reach claim in
-        ;; about 1 of 7 runs.
         steps (gen/let [outdate (gen/one-of [(gen/tuple (gen/return :edit) (gen/choose 2 3))
                                              (gen/tuple (gen/return :evidence) (gen/choose 1 2))])
                         rounds (gen/vector round 0 3)]
@@ -765,7 +727,6 @@
         runs-file (str (fs/path (fs/create-temp-dir {:prefix "wf-runs"}) "n"))
         _ (fs/create-dirs (fs/path repo "deps"))
         _ (fs/create-sym-link (fs/path repo "deps" "virke") dep)
-        ;; Ignore deps/ so changing the symlinked dep tests dep-tree tracking separately from repo tree_id.
         _ (spit (str (fs/path repo ".gitignore")) "deps/\n")
         cmd (str "echo x >> " runs-file " && echo ok-run")
         id1 (wf/start! :quick {:cwd repo :task "t1" :check cmd})
@@ -777,14 +738,12 @@
     (is (= :pass (:outcome r2)))
     (is (:cached? (first (:results r2))))
     (is (= 1 (count (str/split-lines (slurp runs-file)))) "identical tree skips re-running the check")
-    ;; Mutating a file in the repo invalidates the cache.
     (spit (str (fs/path repo "a.txt")) "v2\n")
     (let [id3 (wf/start! :quick {:cwd repo :task "t3" :check cmd})
           r3 (wf/attest! id3 "after repo edit")]
       (is (= :pass (:outcome r3)))
       (is (not (:cached? (first (:results r3)))))
       (is (= 2 (count (str/split-lines (slurp runs-file))))))
-    ;; Mutating a linked dep repo invalidates the cache too.
     (spit (str (fs/path dep "a.txt")) "dep-v2\n")
     (p/shell {:dir dep :out :discard :err :discard} "jj" "status")
     (let [id4 (wf/start! :quick {:cwd repo :task "t4" :check cmd})
@@ -792,7 +751,6 @@
       (is (= :pass (:outcome r4)))
       (is (not (:cached? (first (:results r4)))))
       (is (= 3 (count (str/split-lines (slurp runs-file))))))
-    ;; WF_FRESH=1 forces a live run even when the tree is unchanged.
     (let [id5 (wf/start! :quick {:cwd repo :task "t5" :check cmd})
           r5 (with-redefs [sysenv/getenv (let [orig sysenv/getenv] ; test-hygiene: ok, env override for WF_FRESH bypass boundary
                                            (fn ([k] (if (= k "WF_FRESH") "1" (orig k))) ([] (assoc (orig) "WF_FRESH" "1"))))]
@@ -802,11 +760,6 @@
       (is (= 4 (count (str/split-lines (slurp runs-file))))))))
 
 (defn- check-landed-left-out
-  "What a review packet and the comment gate's diff wrongly hold or miss of
-  the files committed in a repo with LANDED commits on main and OWN above
-  them, or nil. PUSHED of the landed ones are on a remote's main, none in a
-  repo with no remote. Each commit adds a file named after it, and DIRTY? puts
-  one more in the working copy. With TRUNK? false no bookmark says what landed."
   [{:keys [landed own pushed dirty? trunk?]}]
   (let [root (str (fs/create-temp-dir {:prefix "wf-landed"}))
         repo (str (fs/path root "repo"))
@@ -845,7 +798,6 @@
                        own (gen/choose 0 6)
                        dirty? gen/boolean]
                {:trunk? trunk? :landed landed :pushed (if trunk? pushed 0) :own own :dirty? dirty?})
-        ;; One repo aimed at each kind of trunk, and two drawn freely.
         repos (gen/tuple (gen/fmap #(assoc % :trunk? true :pushed 0) repo)
                          (gen/fmap #(assoc % :trunk? true :landed (inc (:landed %)) :pushed 1) repo)
                          (gen/fmap #(assoc % :trunk? false :pushed 0) repo)

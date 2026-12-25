@@ -1,5 +1,3 @@
-;; The Laptop view (T444) in headless Chrome at an iPhone's size: a reboot
-;; asked for with a confirm step, the laptop gone, then back in a new boot.
 (ns varv.laptop-e2e
   "The phone's Reboot laptop (T444): headless Chrome with iPhone emulation
   opens the Laptop view, cancels once, confirms, and the request file the
@@ -19,7 +17,6 @@
 (def ^:private login "owner@example.com")
 
 (defn- serve!
-  "The app on loopback PORT as the phone reaches it through Tailscale."
   [port]
   (let [root (str (fs/create-temp-dir {:prefix "varv-laptop-e2e"}))
         h (web/handler root (constantly login) (str (fs/create-temp-dir)) (constantly {}) (constantly {}))]
@@ -48,7 +45,6 @@
      :close (fn [] ((:close! conn)) (#'perf/stop! c))}))
 
 (defn- wait!
-  "Poll JS in D until it is truthy, for up to MS; its last value."
   [d js & [ms]]
   (let [deadline (+ (System/currentTimeMillis) (or ms 20000))]
     (loop []
@@ -60,7 +56,6 @@
 (def ^:private text "(document.querySelector('.laptop')?.textContent || '')")
 
 (defn- walk
-  "Reboot through D; [[check passed? detail] ...]."
   [d shots]
   (let [m (str (fs/create-temp-dir {:prefix "varv-laptop-machine"}))
         f #(str (fs/path m %))
@@ -97,11 +92,9 @@
                                                           (if (< (System/currentTimeMillis) deadline) (do (Thread/sleep 100) (recur)) false)))))
       (check! "the page waits for the laptop to go down" (wait! d (str text ".includes('waiting for the laptop to go down')")))
       (shot! "3-asked.png")
-      ;; The laptop goes down.
       (@stop)
       (check! "down: the page says it is rebooting" (wait! d (str text ".includes('Rebooting')")))
       (shot! "4-down.png")
-      ;; ... and comes back in a new boot, logged in, so varv answers again.
       (spit (f "boot_id") "boot-two\n")
       (reset! stop (serve! port))
       ((:eval d) "location.reload()")

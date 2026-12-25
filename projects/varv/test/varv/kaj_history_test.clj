@@ -18,10 +18,6 @@
 (def ^:private cap 65536)
 
 (defn- kaj-read
-  "What kaj's `read` answers for PANE {:sb [...] :screen [...] :alt? bool} and
-  N scrollback rows: the last N scrollback rows (none on the alt screen),
-  the screen down to its last non-blank row, a newline after each row, cut
-  off at the 64 KiB buffer."
   [{:keys [sb screen alt?]} n]
   (let [take-n (if alt? 0 (min n (count sb)))
         screen (vec (reverse (drop-while str/blank? (reverse screen))))
@@ -31,8 +27,6 @@
     (java.util.Arrays/copyOf b (int (min cap (alength b))))))
 
 (defn- serve!
-  "A fake kaj on a fresh socket answering `read <id> <n>` for PANE as pane 1.
-  Returns [path stop!]."
   [pane]
   (let [dir (str (fs/create-temp-dir {:prefix "kaj-hist"}))
         path (str dir "/kaj.sock")
@@ -66,7 +60,6 @@
 
 (def ^:private gen-pane
   (gen/let [sb (gen/vector gen-row 0 40)
-            ;; a long block of full rows past 64 KiB, drawn as one count so it shrinks fast
             bulk-n (gen/frequency [[2 (gen/return 0)] [1 (gen/choose 60 400)]])
             bulk-row gen-long-row
             screen (gen/frequency [[1 (gen/return [])] [4 (gen/vector gen-row 0 30)]])
@@ -88,11 +81,8 @@
            (props/reached! :alt-screen (and (:alt? pane) (seq (:sb pane)) (pos? n)))
            (props/reached! :blank-screen (and (seq want) (every? str/blank? (:screen pane))))
            (and ok
-                ;; never a screen row, never out of order: a suffix of the scrollback
                 (= (vec (take-last (count lines) want)) lines)
-                ;; and all of it unless kaj's buffer forced fewer rows
                 (or (= want lines) (>= full-bytes cap))
-                ;; when cut, at least a few kilobytes' worth still come back
                 (or (empty? want) (seq lines))))
          (finally (stop!)))))
    :reach #{:cut-at-64k :alt-screen :blank-screen}))

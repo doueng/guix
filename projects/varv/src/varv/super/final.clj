@@ -68,8 +68,6 @@
 (defonce ^:private cache (atom {}))
 
 (defn- read-file
-  "The loosened last text and its preview of transcript F, from the cache while
-  F has the size and modification time it had when read."
   [f]
   (let [k [(fs/size f) (.toMillis (fs/last-modified-time f))]
         hit (get @cache f)]

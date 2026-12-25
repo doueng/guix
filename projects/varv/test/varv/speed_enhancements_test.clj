@@ -21,12 +21,10 @@
                            (heavy/wrap "cat" :who "HOLD" :lock lock :timeout-s 60 :meminfo meminfo
                                        :second-min-mb 1 :requests (str (fs/path tmp "none"))))]
     (try
-      ;; Wait for blocker to hold lane 1.
       (let [deadline (+ (System/currentTimeMillis) 10000)]
         (while (and (empty? (heavy/running lock)) (< (System/currentTimeMillis) deadline))
           (Thread/sleep 50))) ; test-hygiene: ok, poll real flock holder startup
       (is (= 1 (count (heavy/running lock))))
-      ;; Enqueue a long soak first, then a fast lint second.
       (let [soak (p/process {:out :discard :err :discard :extra-env {"OBS_DIR" (str (fs/path tmp "obs"))}}
                             "bash" "-c"
                             (heavy/wrap (str "echo soak >> " order-log) :who "SOAK" :lock lock :timeout-s 60
@@ -47,7 +45,6 @@
         (testing "waiting list puts short lint ahead of long soak"
           (is (= 2 (count listed)))
           (is (str/starts-with? (:text (first listed)) "LINT:")))
-        ;; Release blocker and verify lint runs before soak.
         (.close (:in blocker))
         @blocker @lint @soak
         (testing "actual execution order runs lint before soak"
@@ -67,7 +64,6 @@
       (fs/create-dirs (fs/path ws1 ".zig-cache"))
       (spit (str (fs/path ws1 ".zig-cache" "stamp")) "fresh-from-ws1\n")
       (fs/create-dirs ws2)
-      ;; Promote ws1's warm cache and verify ws2 receives fresh-from-ws1 rather than stale-repo.
       (ws/save-warm-cache! repo ws1)
       (ws/seed-caches! repo ws2)
       (is (= "fresh-from-ws1\n" (slurp (str (fs/path ws2 ".zig-cache" "stamp")))))

@@ -48,7 +48,6 @@
     {:text text}))
 
 (defn- view
-  "Saved message M at index I, as the page shows it."
   [i {:keys [role content tool_calls tool_call_id]}]
   (let [text (str content)]
     (case role
@@ -77,8 +76,6 @@
                      c)))))
 
 (defn- read-from
-  "The whole lines of file F from byte FROM on, parsed, and the byte after the
-  last of them. A line still being written waits for the next read."
   [f from]
   (with-open [raf (java.io.RandomAccessFile. (str f) "r")]
     (let [n (- (.length raf) from)
@@ -92,9 +89,6 @@
          (+ from end)]))))
 
 (defn- messages-of
-  "DIR's messages. A transcript only grows, so after the first read only what
-  was added since is read and parsed (T411: the Router's is megabytes, and the
-  page asks after each of its turns)."
   [dir]
   (let [f (conversation/file dir :messages)
         size (if (fs/exists? f) (fs/size f) 0)
@@ -127,8 +121,6 @@
 (defn agents
   "The live sessions among the conversations in ROOT, oldest first."
   [root]
-  ;; Every request lists hundreds of conversations, so this is one plain
-  ;; directory listing.
   (vec (for [dir (sort (map str (.listFiles (fs/file root))))
              :when (fs/exists? (fs/path dir "agent.json"))
              :let [{:keys [project busy] :as live} (inbox/agent dir)]
@@ -137,13 +129,10 @@
           :title (title (messages-of dir))})))
 
 (defn- mail-view
-  "Mailbox message M as the page shows it."
   [{:keys [id text]}]
   (assoc (inbox/parts text) :id id))
 
 (defn- unseen
-  "The mailbox messages not yet in MESSAGES. A message stays in the mailbox until
-  its turn ends, by which time the transcript already shows it."
   [messages pending]
   (let [shown (set (for [m (take-last 50 messages) :when (= "user" (:role m))]
                      (prompt-text (str (:content m)))))]
@@ -164,15 +153,12 @@
      :messages (mapv (fn [i] (view i (nth messages i))) (range start end))}))
 
 (defn- owner
-  "This node's owner, asked once Tailscale can answer."
   []
   (let [status (json/parse-string (:out (p/shell {:out :string :err :string :continue true}
                                                  "tailscale" "status" "--json")) true)]
     (get-in status [:User (keyword (str (get-in status [:Self :UserID]))) :LoginName])))
 
 (defn- json-response
-  "BODY as JSON. The phone may keep it, but asks each time, and an unchanged
-  answer comes back as a bodyless 304 (see `assets/compress`)."
   [status body]
   {:status status :headers {"Content-Type" "application/json"
                             "Cache-Control" "private, no-cache"}
@@ -184,8 +170,6 @@
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
 
 (defn- asset
-  "The page or one of its files. A path with ?v=, the content hash the page
-  names it by, never changes, so the phone keeps it for good."
   [{:keys [uri query-string] :as request}]
   (when-let [entry (assets/lookup uri)]
     (assets/respond request entry
@@ -203,7 +187,6 @@
              [(keyword k) (parse-long v)])))
 
 (defn- jpeg
-  "The bytes of the base64 JPEG ENCODED, or nil when it is not one."
   [encoded]
   (let [image (try (.decode (java.util.Base64/getDecoder) (str encoded))
                    (catch IllegalArgumentException _ nil))]
@@ -221,7 +204,6 @@
           (> (count photos) max-images) (json-response 413 {:error "Too many images"})
           (some nil? photos) (json-response 400 {:error "Not a JPEG image"})
           :else (let [m (inbox/send! root text photos)]
-                  ;; A session the host runs takes it at once, not at the host's next look.
                   (future (host/poke! super-dir))
                   (json-response 202 (mail-view m))))))
 
@@ -233,9 +215,6 @@
       (json-response 404 {:error "No such image"}))))
 
 (defn- saved
-  "The directory of the saved conversation ID under CONVERSATIONS, or nil. Any
-  saved transcript can be read, as a thread's ended Worker or the Router while
-  it restarts; only a live session can be sent to."
   [conversations id]
   (when (and id (re-matches #"[A-Za-z0-9][\w-]*" id))
     (let [d (conversation/dir conversations id)]
@@ -263,8 +242,6 @@
        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"))
 
 (defn- doc-page
-  "/docs/view?path=P: doc P, only when it is exactly a path the listing under
-  ROOTS names."
   [roots {:keys [query-string request-method]}]
   (let [path (some-> (re-find #"(?:^|&)path=([^&]*)" (str query-string)) second
                      (java.net.URLDecoder/decode "UTF-8"))
@@ -280,7 +257,6 @@
                  :body (fs/file path)})))
 
 (defn- when-super-up
-  "(F) as the response, or 503 when the controller is down."
   [f]
   (try (f)
        (catch java.io.IOException _ (json-response 503 {:error "varv super is not running"}))
@@ -290,9 +266,6 @@
            (json-response 400 {:error (ex-message e)})))))
 
 (defn- super-call
-  "REQUEST to the controller under DIR as a JSON response: 200 or 202 with the
-  result, as SHAPE makes it for the page, 409 with the current asks when a
-  Send is stale, 503 when the controller is down."
   ([dir request ok-status] (super-call dir request ok-status identity))
   ([dir request ok-status shape]
    (when-super-up
@@ -307,12 +280,8 @@
   [:id :title :line :status :execution :unread :updated-at :came-back :model :final-preview :now])
 
 (defn- light-list
-  "The controller's SECTIONS answer with each row cut to what the page shows:
-  the list is fetched on every change and every reconnect, and the phone
-  keeps it."
   [answer]
   (let [row (fn [t] (cond-> (select-keys t row-keys)
-                      ;; The row shows its line only while it waits on you or is stuck.
                       (not (#{:on-you :stuck "on-you" "stuck"} (:status t))) (dissoc :line)))
         trim-items (fn [items]
                      (mapv (fn [{:keys [item] :as it}]
@@ -321,26 +290,20 @@
                            items))]
     (-> answer
         (update :sections (fn [ss] (mapv (fn [s] (update s :threads #(mapv row %))) ss)))
-        ;; An item carries what its row and buttons show, not the whole ask.
         (update :needs-you trim-items)
         (cond-> (contains? answer :backlog) (update :backlog trim-items)))))
 
 (defn- picks?
-  "Whether PICKS from JSON is a map of ask id to option id."
   [picks]
   (and (map? picks) (every? (fn [[k v]] (and (keyword? k) (string? v))) picks)))
 
 (defn- shown
-  "The order the page last showed, from shown=T1:stopped,T3:working, or nil."
   [{:keys [query-string]}]
   (when-let [[_ q] (re-find #"(?:^|&)shown=([^&]*)" (str query-string))]
     (vec (for [[_ k v] (re-seq #"(T\d+):([a-z-]+)" q)] [k (keyword v)]))))
 
-;; Open SSE subscribers by super-dir: {dir {ch subscriber-map}}.
 (defonce ^:private streams (atom {}))
 
-;; Per-super-dir monotonic revision and cached inbox responses:
-;; {dir {:rev long :entries {opts-key {:rev :at :data :json :bytes :gzip :etag}} :coalescing bool}}.
 (defonce ^:private dir-cache (atom {}))
 
 (def ^:private cache-ttl-ms
@@ -362,8 +325,6 @@
           [dir :rev]))
 
 (defonce ^:private stream-opened
-  ;; One waker per thread serving streams, each poked when a page opens a
-  ;; stream, so they sleep while none is open; shared, one could miss it.
   {:watch (wake/waker) :ping (wake/waker)})
 
 (def ^:private no-stream-ms
@@ -376,19 +337,16 @@
   6000)
 
 (defn- broadcast!
-  "Send MESSAGE to every page streaming the controller under DIR."
   [dir message]
   (doseq [ch (keys (get @streams dir))]
     (server/send! ch message false)))
 
 (defn- broadcast-legacy!
-  "Send MESSAGE to every legacy (non-push) subscriber streaming DIR."
   [dir message]
   (doseq [[ch {:keys [push?]}] (get @streams dir) :when (not push?)]
     (server/send! ch message false)))
 
 (defn- parse-inbox-opts
-  "Parse query parameters for /api/super/threads and /api/super/stream."
   [q]
   (let [lim (when-let [s (:limit q)]
               (when (re-matches #"\d{1,5}" s)
@@ -398,9 +356,6 @@
      :compact? (= "1" (:compact q))}))
 
 (defn- fetch-inbox-entry
-  "Compute and cache the light-list inbox snapshot for DIR and OPTS
-  {:limit :archived? :compact?}. Returns {:rev :at :data :json :bytes :gzip :etag}
-  or throws/returns error map via super/call!."
   [dir {:keys [limit archived? compact?] :as opts}]
   (let [rev (current-rev dir)
         now (System/currentTimeMillis)
@@ -420,14 +375,11 @@
                 json-str (json/generate-string shaped)
                 e (assets/entry (.getBytes ^String json-str "UTF-8") "application/json")
                 cached (assoc e :rev rev :at (System/currentTimeMillis) :data shaped :json json-str)]
-            ;; Only cache if no commit landed while we were building.
             (when (= rev (current-rev dir))
               (swap! dir-cache assoc-in [dir :entries k] cached))
             {:ok cached}))))))
 
 (defn- respond-cached-json
-  "Respond to REQUEST from a pre-computed cached entry {:json :bytes :gzip :etag}:
-  304 when unchanged, pre-gzipped bytes when accepted and large, else String."
   [request {:keys [json bytes gzip etag]}]
   (let [headers {"Cache-Control" "private, no-cache" "ETag" etag "Vary" "Accept-Encoding"}]
     (cond (assets/not-modified? request etag)
@@ -482,7 +434,6 @@
             :else nil))))
 
 (defn- push-thread!
-  "Push thread detail THREAD-ID to subscriber SUB over SSE when its content changed."
   [dir {:keys [ch last-thread-hash]} thread-id force?]
   (try
     (when-let [t (:ok (super/call! dir {:command :thread :args {:id thread-id :events true}}))]
@@ -494,7 +445,6 @@
     (catch Exception _ nil)))
 
 (defn- push-subscriber!
-  "Send the latest inbox (as synced, patch, or full inbox) to push subscriber SUB."
   [dir {:keys [ch lock closed limit archived? thread last-rev last-inbox] :as sub} initial?]
   (locking lock
     (when-not @closed
@@ -529,8 +479,6 @@
         (catch Exception _ nil)))))
 
 (defn- notify-stream-change!
-  "Handle a controller or vent change on DIR: bump revision, immediately notify
-  legacy clients, and coalesce rapid bursts before pushing deltas to push clients."
   [dir]
   (bump-rev! dir)
   (broadcast-legacy! dir "event: changed\ndata: 1\n\n")
@@ -557,8 +505,6 @@
   "router")
 
 (defn- mark
-  "What changes when conversation ID under CONVERSATIONS says something new or
-  starts or ends a turn: its newest transcript's size and its agent.json."
   [conversations id]
   (let [root (conversation/dir conversations id)
         f (conversation/file (conversation/continuation root) :messages)
@@ -568,8 +514,6 @@
 (def ^:private watch-ms 150)
 
 (defn- watched-convs
-  "The conversation ids to watch for DIR: always router-id, plus any
-  conversation currently viewed by a streaming client."
   [dir]
   (into #{router-id} (keep :conv (vals (get @streams dir)))))
 
@@ -614,10 +558,6 @@
     #(reset! running false)))
 
 (defn- stream
-  "/api/super/stream: a server-sent event stream for the controller under DIR.
-  With ?push=1, immediately pushes an inbox snapshot (or synced if rev matches)
-  and streams compact delta patches on every commit. Without ?push=1, emits
-  legacy `changed` events."
   [dir request]
   (let [q (into {} (for [pair (str/split (str (:query-string request)) #"&")
                          :let [[k v] (str/split pair #"=" 2)]
@@ -655,13 +595,10 @@
                   (swap! streams update dir dissoc ch))})))
 
 (defn- promoted
-  "The follow-ups made by promoting each vent, oldest first, by the vent's id."
   [followups]
   (group-by #(second (re-find #"^Vent (v\d+)\b" (str (:brief %)))) followups))
 
 (defn- super-ok!
-  "The controller's answer to REQUEST under DIR, or its refusal thrown, which
-  when-super-up turns into a 400."
   [dir request]
   (let [{:keys [ok error message]} (super/call! dir request)]
     (when error (throw (ex-info (str (name error) (when message (str ": " message))) {:error error})))
@@ -670,9 +607,6 @@
 (def ^:private harness-project "varv")
 
 (defn- vent-project
-  "The project to name when accepting follow-up ID, or nil for the one its
-  thread's last Worker used. A vent can come from a thread that never had a
-  Worker, and the controller refuses an accept with no repo to start in."
   [dir id]
   (let [f (some #(when (= id (:id %)) %) (super-ok! dir {:command :followups}))]
     (when (and (some key (promoted [f]))
@@ -681,7 +615,6 @@
       harness-project)))
 
 (defn- super-api
-  "/api/super: the inbox for the phone, over the controller under DIR."
   [dir {:keys [uri request-method] :as request}]
   (let [[_ id verb] (re-matches #"/api/super/threads/(T\d+)(?:/(reply|approve|dismiss|archive|read|draft|discard-draft))?" uri)
         body (when (= :post request-method)
@@ -774,12 +707,10 @@
                              :args {:thread id :ask (:ask body) :revision (:revision body) :evidence-sha (:evidence-sha body)}}
                         202)
             (json-response 400 {:error "An approval names its id, ask, revision and evidence-sha"}))
-          ;; The id makes a retry the same command, so it is required.
           (not (string? (:id body))) (json-response 400 {:error (str "A " verb " needs an id")})
           :else (super-call dir {:command (keyword (str verb "!")) :id (:id body) :args {:thread id}} 202))))
 
 (defn- params
-  "The query string of REQUEST as a map of keyword to decoded value."
   [{:keys [query-string]}]
   (into {} (for [pair (str/split (str query-string) #"&")
                  :let [[k v] (str/split pair #"=" 2)]
@@ -790,9 +721,6 @@
   [:id :at :from :thread :text :status :note :by :of :closed-at :kind :area :count :sightings])
 
 (defn- vents-view
-  "VENTS (oldest first) as the page lists them: open ones newest first, then,
-  unless STATUS is open, closed ones from the last closed. LIMIT cuts the list
-  and not the :open count, which the page's badge shows."
   [vents followups status limit]
   (let [{open true closed false} (group-by #(= "open" (:status %)) vents)
         by-vent (promoted followups)]
@@ -806,8 +734,6 @@
                      f (assoc :followup (select-keys f [:id :state])))))}))
 
 (defn- vent-followup
-  "The follow-up that asks for a fix of vent V. Its brief cites V, so
-  vents/landing-gate! has the Worker that takes it settle V."
   [{:keys [id at from thread text note]}]
   (let [line (str/replace (str/trim text) #"\s+" " ")
         title (str "Fix vent " id ": " (re-find #"^.{0,120}" line))]
@@ -823,22 +749,19 @@
   (super-ok! dir {:command :vents :args {:limit Integer/MAX_VALUE}}))
 
 (defn- promote-vent!
-  "File vent ID as a follow-up with the controller under DIR."
   [dir id]
   (let [ok! #(super-ok! dir %)
         v (some #(when (= id (:id %)) %) (all-vents dir))]
     (cond (nil? v) (json-response 404 {:error (str "No vent " id)})
           (not= "open" (:status v)) (json-response 409 {:error (str id " is already " (:status v))})
           :else
-          (let [;; The controller runs a command id once, so numbering it by the promotions already
-                ;; triaged makes a double tap one follow-up, and a dismissed one can be filed again.
+          (let [
                 n (count (filter #(#{:accepted :dismissed} (:state %)) (get (promoted (ok! {:command :followups})) id)))
                 thread (or (:thread v) (ok! {:command :thread! :id (str "vent-thread-" id) :args {:title (str "Vent " id)}}))]
             (json-response 202 {:followup (ok! {:command :file-followup! :id (str "vent-followup-" id "-" n)
                                                 :args (assoc (vent-followup v) :thread thread)})})))))
 
 (defn- vents-api
-  "/api/vents: the harness problems reported to the controller under DIR."
   [dir {:keys [uri request-method] :as request}]
   (let [[_ id verb] (re-matches #"/api/vents/(v\d+)/(close|followup)" uri)
         {:keys [status limit]} (params request)
@@ -846,7 +769,6 @@
         limit (if (str/blank? limit) 200 (when (re-matches #"\d{1,9}" limit) (parse-long limit)))
         body (when (and id (= :post request-method))
                (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil)))
-        ;; A vent's status is no event, so the controller does not announce it.
         announced (fn [response]
                     (when (< (:status response) 300) (notify-stream-change! dir))
                     response)]
@@ -881,7 +803,6 @@
             [["guix" guix]]))))
 
 (defn- stream-diff
-  "/api/jj/diff: one file's git diff, sent as jj writes it, cut at `jj/diff-cap`."
   [repo {:keys [commit path]} request]
   (let [proc (jj/diff-process repo commit path)]
     (server/as-channel
@@ -907,7 +828,6 @@
       :on-close (fn [_ _] (p/destroy-tree proc))})))
 
 (defn- jj-error
-  "The response for a failed jj call E."
   [e]
   (case (:error (ex-data e))
     :bad-request (json-response 400 {:error (ex-message e)})
@@ -916,7 +836,6 @@
     (throw e)))
 
 (defn- jj-api
-  "/api/jj: the jj tab over the repos REPOS gives, name to path."
   [repos {:keys [uri request-method] :as request}]
   (let [all (repos)
         get? (= :get request-method)
@@ -1174,9 +1093,6 @@
             (wake/poke! waker))})))))
 
 (defn- kaj-api
-  "/api/kaj/*: authenticated Tailscale proxy to the local `kaj` Unix socket
-  (status, binary delta frames, plain-text scrollback, structured skal
-  tables, and control actions)."
   [{:keys [uri request-method] :as request}]
   (cond
     (and (= uri "/api/kaj/status") (= :get request-method))
@@ -1224,8 +1140,6 @@
     :else (json-response 404 {:error "Not found"})))
 
 (defn- machine-api
-  "/api/machine: which boot the laptop is in, and /api/machine/reboot, a
-  reboot asked for from the page (T444)."
   [{:keys [uri request-method] :as request}]
   (cond (and (= uri "/api/machine") (= :get request-method)) (json-response 200 (machine/state))
         (not= uri "/api/machine/reboot") (json-response 404 {:error "Not found"})
@@ -1235,8 +1149,6 @@
                    (catch clojure.lang.ExceptionInfo e (json-response 503 {:error (ex-message e)})))))
 
 (defn- heavy-api
-  "/api/heavy: the heavy-job queues, and /api/heavy/move, cancel and stop, which
-  change them (varv.queue/act!)."
   [{:keys [uri request-method] :as request}]
   (let [verb ({"/api/heavy/move" :move "/api/heavy/cancel" :cancel "/api/heavy/stop" :stop} uri)
         body (when (and verb (= :post request-method))
@@ -1259,9 +1171,6 @@
     :approve-design! :stop-ticket!})
 
 (defn- utkik-api
-  "/api/utkik/*: authenticated Tailscale bridge to the local utkik super-agent
-  control plane. The page uses inbox, stream, thread, evidence, decide and
-  cmd; sections, tickets and policy answer utkik's own reads as they are."
   [dir {:keys [uri request-method] :as request}]
   (let [q (params request)
         opts {:archived? (= "1" (:archived q))
@@ -1327,7 +1236,6 @@
    (super/on-change! super-dir ::stream #(notify-stream-change! super-dir))
    (fn [{:keys [uri headers] :as request}]
      (let [login (headers "tailscale-user-login")]
-       ;; A failure is still JSON, so the page can say what went wrong.
        (try
          (assets/compress
           request
@@ -1350,20 +1258,17 @@
            (json-response 500 {:error (str "Server error: " (or (ex-message e) (.getName (class e))))})))))))
 
 (defn- remembered
-  "F's first non-nil answer, kept."
   [f]
   (let [answer (atom nil)]
     (fn [] (or @answer (reset! answer (f))))))
 
 (defn- counted
-  "HANDLER that counts the requests it is answering in IN-FLIGHT."
   [handler in-flight]
   (fn [request]
     (swap! in-flight inc)
     (try (handler request) (finally (swap! in-flight dec)))))
 
 (defn- publish!
-  "Have Tailscale serve loopback PORT to the tailnet over HTTPS."
   [port]
   (let [{:keys [exit err]} (p/shell {:out :string :err :string :continue true}
                                     "tailscale" "serve" "--bg" (str "--https=" https-port)
@@ -1384,8 +1289,6 @@
                   (catch java.net.BindException _ nil))]
     (when stop
       (when publish? (publish! at))
-      ;; The first open after a restart should not pay for gzipping the files or
-      ;; reading every doc's head, so both are done now, off the request path.
       (future (try (assets/lookup "/") (docs/listing (docs/roots))
                    (catch Throwable e (binding [*out* *err*] (println "varv web: warming:" (str e))))))
       (let [unping (ping! super-dir)

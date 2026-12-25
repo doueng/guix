@@ -94,8 +94,6 @@
   (str "'sha256-" (.encodeToString (Base64/getEncoder) (sha256 (.getBytes ^String text "UTF-8"))) "'"))
 
 (defn- index-html
-  "index.html with every asset path given its content hash ETAGS (path to
-  etag) and the Scittle sources inline."
   [etags]
   (let [html (String. ^bytes (resource-bytes "index.html") "UTF-8")
         versioned (fn [path] (str path "?v=" (str/replace (etags path) "\"" "")))
@@ -127,7 +125,6 @@
     (some #{etag "*"} (map str/trim (str/split held #",")))))
 
 (defn- content-type
-  "The Content-Type header for TYPE: text says its charset, a font does not."
   [type]
   (if (str/starts-with? type "text/") (str type "; charset=utf-8") type))
 

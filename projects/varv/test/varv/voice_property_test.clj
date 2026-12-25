@@ -26,7 +26,6 @@
     [1 gen/string]]))
 
 (defn- gen-ask
-  "An ask numbered I: its id is a1, a2 ..., unique in a thread as varv makes them."
   [i]
   (gen/let [kind (gen/elements [:question :question :action :review])
             n (gen/choose 0 3)
@@ -89,7 +88,6 @@
         picks (filter #(= :pick (first %)) (:do out))
         sends (filter #(= :send (first %)) (:do out))
         refusal (when (seq sends) (voice/send-refusal view))
-        ;; Independent check for cursor expiration
         expected-thread (or (:handle tgt) (when cursor-fresh? (:thread selected)))]
     (props/reached! :cursor-expired (and (= :selected mode) (not (:handle tgt)) (:thread selected) (some? age) (> age 60000)))
     (props/reached! :cursor-at-boundary (and (= :selected mode) (not (:handle tgt)) (:thread selected) (= age 60000)))
@@ -111,13 +109,11 @@
       (some (fn [[_ _ _ a]] (#{:action :review} (:kind (asks a)))) picks) (conj [:picked-an-action-or-review-ask out])
       (some (fn [[_ _ n a]] (not (<= 1 n (count (:options (asks a)))))) picks) (conj [:picked-no-such-option out])
       (some (fn [[_ t]] (not= t (:thread tgt))) picks) (conj [:picked-on-another-thread out])
-      ;; Exact positive oracle on :pick and :send results
       (and (seq picks) (not= (:thread tgt) (get-in out [:result :thread]))) (conj [:pick-result-thread-mismatch out])
       (and (seq picks) (not (:draft (:result out)))) (conj [:pick-result-missing-draft out])
       (and (seq sends) (not (:sent (:result out)))) (conj [:send-result-missing-sent out])
       (and (seq sends) (not= (boolean refusal) (expected-send-refusal? view)))
       (conj [:send-refusal-disagrees refusal view])
-      ;; Huge option numbers on a thread must never fall through to :say
       (and (:thread tgt) (re-matches #"(?:option|pick) 9{19,}(?:\s*(?:and )?send)?" (:words tgt)) (nil? (:refuse out)))
       (conj [:overflow-option-not-refused tgt out])
       (and (not (:thread tgt)) (not= [[:say (:text tgt)]] (:do out))) (conj [:no-thread-not-to-router tgt out])

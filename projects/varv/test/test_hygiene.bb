@@ -1,16 +1,8 @@
 #!/usr/bin/env snabb
-;; Mechanical test-hygiene ratchet invoked by ./check.sh:
-;; 1. Fails if unapproved (with-redefs / with-redefs-fn) or (Thread/sleep) calls
-;;    across test/ exceed the post-pruning ceiling. Only justified external-transport
-;;    seams may opt out with `; test-hygiene: ok, <reason>` on the same or preceding line.
-;; 2. Fails if any .qnt file under verify/quint/ is not referenced in verify/quint/checks.edn.
-;; 3. Fails if an ok marker excuses nothing on its own line or the next.
-;; Every run passes its own self-test first.
 (require '[babashka.fs :as fs]
          '[clojure.edn :as edn]
          '[clojure.string :as str])
 
-;; Post-pruning baseline ceilings (ratchet: lower when removing mocks/sleeps, never raise).
 (def max-with-redefs 57)
 (def max-thread-sleep 106)
 
@@ -19,7 +11,6 @@
 (def ^:private thread-sleep-re #"\((?:java\.lang\.)?Thread/sleep(?=[\s\(]|$)")
 
 (defn- strip-comment
-  "Remove trailing ; comment outside double-quoted strings."
   [line]
   (let [n (count line)]
     (loop [i 0 in-str? false esc? false]
@@ -38,9 +29,6 @@
     (boolean (or (re-find with-redefs-re code) (re-find thread-sleep-re code)))))
 
 (defn- stale-markers
-  "1-based lines whose ok marker excuses nothing: neither its own line nor the
-  next holds a with-redefs or Thread/sleep. An opt-out outlives the call it
-  excused when the call moves or goes, and would then hide the next one."
   [lines]
   (let [lines (vec lines)]
     (for [[i line] (map-indexed vector lines)
@@ -50,7 +38,6 @@
       (inc i))))
 
 (defn- scan-lines
-  "Return {:with-redefs [...] :thread-sleep [...]} of unapproved 1-based line numbers."
   [lines]
   (loop [idx 0 prev "" wr [] ts []]
     (if (>= idx (count lines))
@@ -73,8 +60,6 @@
        sort))
 
 (defn check-test-hygiene
-  "Check test/ ratchet ceilings and verify/quint/checks.edn linkage under ROOT.
-  Returns {:ok? bool :with-redefs n :thread-sleep n :unlinked [...] :problems [...]}."
   [root & {:keys [wr-cap ts-cap] :or {wr-cap max-with-redefs ts-cap max-thread-sleep}}]
   (let [per-file (for [f (test-files root)
                        :let [res (scan-lines (str/split-lines (slurp f)))]]
@@ -145,8 +130,6 @@
       (finally (fs/delete-tree tmp)))))
 
 (let [root (str (fs/parent (fs/parent (fs/real-path *file*))))]
-  ;; The checker passes its own cases before it judges the tree, so a broken
-  ;; checker cannot report a clean tree (rattle's devloop.sh --cases).
   (self-test!)
   (when-not (some #{"--self-test"} *command-line-args*)
     (let [{:keys [ok? with-redefs thread-sleep wr-cap ts-cap problems]} (check-test-hygiene root)]

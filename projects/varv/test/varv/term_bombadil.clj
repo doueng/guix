@@ -47,21 +47,12 @@
             (do (Thread/sleep 100) (recur))
             (throw (ex-info (str what " did not happen in " ms " ms") {})))))))
 
-;; ---------------------------------------------------------------------------
-;; The served app (a child process, so varv.kaj sees KAJ_SOCKET)
-;; ---------------------------------------------------------------------------
-
 (defn- kaj-read
-  "The visible screen of PANE as kaj renders it to text, after its last SB
-  scrollback rows: the oracle."
   [pane sb]
   (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true} "kaj" "ctl" "read" (str pane) (str sb))]
     (if (zero? exit) out "")))
 
 (defn serve
-  "Serve the app on loopback PORT as the phone reaches it through Tailscale,
-  plus /__probe/screen?pane=N[&sb=K], kaj's own text of that pane (after K
-  scrollback rows)."
   [port]
   (let [web-handler (requiring-resolve 'varv.web/handler)
         run-server (requiring-resolve 'org.httpkit.server/run-server)
@@ -77,10 +68,6 @@
                 {:ip "127.0.0.1" :port port})
     (println "term-bombadil: serving on" port)
     @(promise)))
-
-;; ---------------------------------------------------------------------------
-;; The run
-;; ---------------------------------------------------------------------------
 
 (def ^:private seed-script
   "What the first pane shows before Bombadil starts: scrollback, color, a

@@ -26,7 +26,6 @@
   [{:type "content" :content {:type "text" :text s}}])
 
 (defn- title
-  "The code's first line, which agent-shell shows on the collapsed tool block."
   [code]
   (let [[line & more] (str/split-lines (str/trim code))
         line (str/trim line)]
@@ -37,8 +36,6 @@
 (defn- clojure-block [code] (str "```clojure\n" code "\n```"))
 
 (defn- config-options
-  "The model selector in the configOptions form that newer ACP clients read
-  instead of the models field."
   [current]
   [{:id "model" :name "Model" :category "model" :type "select" :currentValue current
     :options (for [m (distinct (cons current models/available))] {:value m :name m})}])
@@ -59,7 +56,6 @@
     :model {:sessionUpdate "config_option_update" :configOptions (config-options (:model ev))}))
 
 (defn- turn-usage
-  "A turn's tokens in the PromptResponse usage form."
   [{:keys [input cached written output thinking requests]}]
   (when requests
     {:inputTokens input :outputTokens output :cachedReadTokens cached :cachedWriteTokens written
@@ -76,10 +72,6 @@
                 :availableCommands (session/all-commands s)}))
 
 (defn- announce!
-  "Mark session S live, and BUSY or not, in the agent.json of the conversation
-  it is on now, with when the person last typed a prompt into it and the usage
-  limit that stopped its last turn, and withdraw
-  it from one it left through /resume."
   [s busy]
   (let [root (session/mail-root s)]
     (when-let [old (:announced @s)]

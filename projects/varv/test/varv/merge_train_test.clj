@@ -36,7 +36,6 @@
        (props/reached! :single-item (= 1 (count items)))
        (and (= good-ids (set (keys landed)))
             (= bad-ids (set (keys failed)))
-            ;; All-good batch runs check exactly once regardless of batch size.
             (or (seq bad-ids) (= 1 runs)))))
    :reach #{:all-good-single-run :mixed-batch-bisected :all-bad-isolated :single-item}))
 
@@ -50,9 +49,6 @@
   @proc)
 
 (defn- run-merge-case
-  "Run a merge check that exits LAPTOP here and BUILDER on the builder, over real
-  locks. The laptop's slots, held when FULL, free up once the check waits for
-  them. Returns {:ok? :ran}, RAN the places in order."
   [{:keys [full busy laptop builder]}]
   (let [tmp (str (fs/create-temp-dir {:prefix "mt-builder"}))
         lock (str (fs/path tmp "heavy.lock"))
@@ -127,16 +123,13 @@
       (spit (str (fs/path repo "base.txt")) "ok\n")
       (jj! repo "commit" "-m" "init")
       (jj! repo "bookmark" "create" "main" "-r" "@-")
-      ;; Create two Worker workspaces: W1 adds a good file, W2 adds a bad sentinel file.
       (let [ws1 (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "good"})
             ws2 (ws/workspace! super-dir {:repo repo :thread "T2" :generation 1 :id "W2" :title "bad"})
-            ;; Check fails whenever bad.flag exists in the combined tree; also writes a .zig-cache file.
             merge-check (str "echo run >> " runs-log "; mkdir -p .zig-cache && echo warm > .zig-cache/ok; test ! -f bad.flag")]
         (spit (str (fs/path ws1 "good.txt")) "hello\n")
         (jj! ws1 "commit" "-m" "add good")
         (spit (str (fs/path ws2 "bad.flag")) "boom\n")
         (jj! ws2 "commit" "-m" "add bad")
-        ;; Enqueue both concurrently so they coalesce into one batch, fail together, and bisect.
         (let [f1 (future (try {:ok (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws1
                                                           :landed [] :thread "T1" :merge-check merge-check :coalesce-ms 150})}
                               (catch Exception e {:err (ex-data e)})))
@@ -173,7 +166,6 @@
       (spit (str (fs/path repo "shared.txt")) "base\n")
       (jj! repo "commit" "-m" "init")
       (jj! repo "bookmark" "create" "main" "-r" "@-")
-      ;; Part 1: 2-commit stack (W1) coalesced with a non-conflicting Worker (W2) lands cleanly via heads(...) dup-head.
       (let [ws1 (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "stack"})
             ws2 (ws/workspace! super-dir {:repo repo :thread "T2" :generation 1 :id "W2" :title "peer"})]
         (spit (str (fs/path ws1 "step1.txt")) "one\n")
@@ -198,7 +190,6 @@
             (is (= 1 (count-desc freqs "w1 step 1")))
             (is (= 1 (count-desc freqs "w1 step 2")))
             (is (= 1 (count-desc freqs "w2 peer"))))))
-      ;; Part 2: conflicting batch (W3 2-commit stack vs W4 editing shared.txt) abandons ALL partial dups.
       (let [ws3 (ws/workspace! super-dir {:repo repo :thread "T3" :generation 1 :id "W3" :title "c1"})
             ws4 (ws/workspace! super-dir {:repo repo :thread "T4" :generation 1 :id "W4" :title "c2"})]
         (spit (str (fs/path ws3 "w3-pre.txt")) "pre\n")
@@ -224,7 +215,6 @@
         (fs/delete-tree tmp)))))
 
 (defn- killed-landing!
-  "Land WORKSPACE from a hub process of its own that dies while its merge check runs, as a restart of varv-super does."
   [{:keys [super-dir repo workspace thread tmp]}]
   (let [started (str (fs/path tmp (str "started-" (random-uuid))))
         hub (p/process {:out :string :err :string}
@@ -282,7 +272,6 @@
       (jj! repo "bookmark" "create" "main" "-r" "@-")
       (let [ws1 (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "train"})
             ws-override (ws/workspace! super-dir {:repo repo :thread "T2" :generation 1 :id "W2" :title "override"})
-            ;; First run pauses until override lands on main; second run checks that override.txt is present too!
             merge-check (str "echo run >> " runs-log "; "
                              "if [ ! -f " started-flag " ]; then "
                              "touch " started-flag "; "
@@ -295,12 +284,10 @@
         (let [f1 (future (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws1
                                                 :landed [] :thread "T1" :land-lock land-lock
                                                 :merge-check merge-check :coalesce-ms 50}))]
-          ;; Wait for W1's merge-check to start on old trunk.
           (let [deadline (+ (System/currentTimeMillis) 15000)]
             (while (and (not (fs/exists? started-flag)) (< (System/currentTimeMillis) deadline))
               (Thread/sleep 50))) ; test-hygiene: ok, poll real merge-check start flag
           (is (fs/exists? started-flag))
-          ;; Simulate an :override landing advancing trunk under the shared land-lock while merge-check runs.
           (locking land-lock
             (ws/land! {:workspace ws-override :thread "T2" :landed []}))
           (spit proceed-flag "go\n")
@@ -308,8 +295,6 @@
             (testing "W1 detected trunk movement, re-certified on new trunk with override.txt, and landed"
               (is (some? (:landed r1)))
               (is (= 2 (count (str/split-lines (str/trim (slurp runs-log)))))))))
-        ;; Now test stale train workspace recovery: abandon the train workspace's working copy commit from repo,
-        ;; making the persistent train workspace stale, then enqueue W3 and verify it recovers and lands.
         (let [train-ws (first (map str (fs/list-dir (fs/path super-dir "train"))))
               train-wc-id (str/trim (jj! train-ws "--ignore-working-copy" "log" "--no-graph" "-r" "@" "-T" "change_id"))]
           (jj! repo "--ignore-working-copy" "abandon" train-wc-id)
@@ -364,11 +349,9 @@
       (jj! repo "bookmark" "create" "main" "-r" "@-")
       (let [ws1 (ws/workspace! super-dir {:repo repo :thread "T1" :generation 1 :id "W1" :title "a"})
             ws2 (ws/workspace! super-dir {:repo repo :thread "T2" :generation 1 :id "W2" :title "b"})]
-        ;; W1 lands a change in projects/a.
         (spit (str (fs/path ws1 "projects" "a" "x.txt")) "x\n")
         (jj! ws1 "commit" "-m" "edit a")
         (ws/land! {:workspace ws1 :thread "T1" :landed []})
-        ;; W2 branched before W1, edits disjoint projects/b, and has a cached passing worker check.
         (spit (str (fs/path ws2 "projects" "b" "y.txt")) "y\n")
         (jj! ws2 "commit" "-m" "edit b")
         (let [r (mt/enqueue-and-land! {:super-dir super-dir :repo repo :workspace ws2

@@ -1,15 +1,3 @@
-;; bb test:host-live: the headless session host (T258) run live, as the
-;; varv-host Home service runs it. varv super host runs as its own
-;; process; a controller with the real launch steps starts its Router there
-;; and a Worker on a throwaway jj repo; both are real varv acp sessions on the
-;; real model, so this spends two short turns. HOME stays yours, for the
-;; model's credentials; XDG_DATA_HOME and XDG_STATE_HOME are a temp root, so
-;; the live controller and its Router are not touched.
-;;
-;; Steps: the controller opens its Router in the host; mail from Tern (origin
-;; :tern) wakes it and it answers; Tern shows that answer; a Worker starts in
-;; the host, takes its brief as mail, notes, and finishes; the host ends its
-;; session.
 (ns varv.host-live
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -20,7 +8,6 @@
 
 (def ^:private inside-var "VARV_HOST_LIVE_ROOT")
 (def ^:private varv-dir (str (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
-;; bin/varv in varv's own repo, else guix's desktop/bin/varv (T359).
 (def ^:private varv-bin (str (some #(when (fs/exists? %) %) [(fs/path varv-dir "bin" "varv") (fs/path varv-dir ".." ".." "bin" "varv")])))
 
 (defn- until [what ms pred]

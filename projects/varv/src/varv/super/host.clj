@@ -37,7 +37,6 @@
   30000)
 
 (defonce ^:private mail-wake
-  ;; Poked when mail may wait for a session that can take it.
   (wake/waker))
 
 (defn host-file
@@ -45,11 +44,7 @@
   ([] (host-file (client/super-dir)))
   ([super-dir] (fs/path super-dir "host.edn")))
 
-;;; Sessions.
-
 (defonce sessions
-  ;; conversation -> {:conversation :title :dir :proc :in :pending :next-id
-  ;;                  :sid :busy :finished :ended-at}
   (atom {}))
 
 (defn- varv-command []
@@ -63,8 +58,6 @@
     (.flush in)))
 
 (defn- reply!
-  "Call METHOD on session S and return its whole JSON-RPC reply, ::timeout
-  after MS, or {:error :exited} when the session exits first."
   [s method params & {:keys [ms]}]
   (let [id (swap! (:next-id s) inc)
         reply (promise)]
@@ -75,13 +68,11 @@
       r)))
 
 (defn- request!
-  "Call METHOD on session S and return the result; nil when it errs or times out."
   [s method params & opts]
   (let [r (apply reply! s method params opts)]
     (when (and (map? r) (contains? r :result)) (:result r))))
 
 (defn- read-loop!
-  "Answer each response from session S's stdout to the request that waits on it."
   [s]
   (future
     (try
@@ -100,8 +91,6 @@
     (p/shell {:continue true :out :discard :err :discard} "kill" (str "-" sig) "--" (str "-" pid))))
 
 (defn- stop-session!
-  "Close session S's stdin, as agent-shell's shutdown does, then end its
-  process group if it has not exited within GRACE-MS."
   [s & {:keys [grace-ms] :or {grace-ms 3000}}]
   (try (.close (:in s)) (catch Exception _ nil))
   (future
@@ -112,11 +101,6 @@
         (when-not (exited? 2000) (signal-group! s "KILL"))))))
 
 (defn- login-path
-  "PATH as the person's login shell sets it, followed by the host's own
-  entries it lacks, or nil when bash fails. The varv-host service runs with
-  only the Guix profiles on PATH, so to find claude, wf and the other
-  launchers in ~/.local/bin its sessions ask the login shell, as Rex does
-  when it resumes a pane."
   []
   (let [{:keys [exit out err]} (p/shell {:env (sysenv/getenv) :out :string :err :string :continue true}
                                         "bash" "-l" "-c" "printf '\\n%s' \"$PATH\"")
@@ -174,8 +158,6 @@
     (swap! sessions #(apply dissoc % old))
     [n 0 (count (remove :finished (vals @sessions))) (count old)]))
 
-;;; Mail.
-
 (defn mail-waiting?
   "Whether CONVERSATION's mailbox holds a message for the agent. A cancel is
   not one: varv acts on it without a turn."
@@ -196,10 +178,7 @@
              (when error
                (binding [*out* *err*]
                  (println "varv host:" conversation "turn failed:" (if (map? error) (:message error) error)))))
-           ;; Mail that came during the turn waits for this one to end.
            (finally (reset! busy false) (wake/poke! mail-wake))))))
-
-;;; The socket.
 
 (defn handle [{:keys [op args]}]
   (case op
@@ -245,7 +224,6 @@
       (reset! running false)
       (wake/poke! mail-wake)
       (.close server)
-      ;; A newer host may have taken the file over; leave its entry.
       (when (= entry (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))
         (fs/delete-if-exists f)))))
 
@@ -289,8 +267,6 @@
                                (System/exit 0))})
     @(promise)))
 
-;;; The controller's side.
-
 (defn call!
   "Send {:op OP :args ARGS} to the running host of SUPER-DIR; its :ok, or
   throw with its :error."
@@ -317,4 +293,3 @@
   "Whether a host answers."
   ([] (up? (client/super-dir)))
   ([super-dir] (try (true? (call! super-dir :alive {})) (catch Exception _ false))))
-

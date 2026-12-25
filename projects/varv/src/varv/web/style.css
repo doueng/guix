@@ -1,5 +1,4 @@
-/* JetBrains Mono 2.304 (SIL OFL 1.1, jetbrains-mono-OFL.txt): the installed
-   copy when there is one, else the site's. */
+/* JetBrains Mono 2.304 (SIL OFL 1.1, jetbrains-mono-OFL.txt) */
 @font-face {
   font-family: "JetBrains Mono"; font-weight: 400; font-display: swap;
   src: local("JetBrains Mono Regular"), local("JetBrainsMono-Regular"), url(/jetbrains-mono-regular.woff2) format("woff2");
@@ -8,7 +7,6 @@
   font-family: "JetBrains Mono"; font-weight: 700; font-display: swap;
   src: local("JetBrains Mono Bold"), local("JetBrainsMono-Bold"), url(/jetbrains-mono-bold.woff2) format("woff2");
 }
-/* Italic faces too, so emphasis and code comments are drawn, not slanted. */
 @font-face {
   font-family: "JetBrains Mono"; font-weight: 400; font-style: italic; font-display: swap;
   src: local("JetBrains Mono Italic"), local("JetBrainsMono-Italic"), url(/jetbrains-mono-italic.woff2) format("woff2");
@@ -18,9 +16,6 @@
   src: local("JetBrains Mono Bold Italic"), local("JetBrainsMono-BoldItalic"), url(/jetbrains-mono-bold-italic.woff2) format("woff2");
 }
 :root {
-  /* Colours, sizes and radii from the desktop's design tokens,
-     ~/guix/desktop/configs/design/tokens.edn (T447): Catppuccin Mocha, as in
-     Ghostty, Kaj and Tern. --mantle and --card sit between bg and raised. */
   color-scheme: dark;
   --bg: #1e1e2e;
   --bg-deep: #11111b;
@@ -31,8 +26,6 @@
   --line: #2c2d3f;
   --text: #cdd6f4;
   --text-dim: #a6adc8;
-  /* Overlay2, not the tokens' overlay1 (#7f849c): faint labels sit on cards
-     and the selected row, where overlay1 falls below WCAG's 4.5:1. */
   --text-faint: #9399b2;
   --accent: #cba6f7;
   --accent-wash: rgba(203, 166, 247, 0.12);
@@ -59,8 +52,6 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 #app { height: 100%; }
-/* The phone's dock and round button; here the Inbox's header holds the links
-   and its foot the message field. */
 .dock-wrap, .tell { display: none; }
 .shell {
   display: flex;
@@ -291,8 +282,6 @@ a.ref { color: var(--accent); border-bottom-color: var(--accent); }
 .attach input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .attach:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-
-/* The Inbox: a list pane on mantle beside a detail pane on bg. */
 .app { display: grid; grid-template-columns: 1fr; height: 100dvh; }
 .list, .detail { height: 100dvh; overflow-y: auto; overscroll-behavior: contain; }
 .list { display: flex; flex-direction: column; background: var(--mantle); }
@@ -311,7 +300,6 @@ a.ref { color: var(--accent); border-bottom-color: var(--accent); }
   border-bottom: 1px solid var(--line);
 }
 .lh { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; background: var(--mantle); }
-/* The links to every view need the list's whole width, so they go under the name. */
 .lh .link { order: 1; }
 .dh { padding-left: 24px; padding-right: 24px; background: var(--bg); }
 .lh h1 { flex: 1 0 60%; margin: 0; color: var(--accent); font: 700 15px/1.2 var(--sans); letter-spacing: 0.02em; }
@@ -321,7 +309,6 @@ a.ref { color: var(--accent); border-bottom-color: var(--accent); }
 .live::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
 .live.off::before { background: var(--danger); }
 .live.off { color: var(--danger); }
-/* Tight enough that the fifth filter, Vents with its count, shows whole in the list's 400 px. */
 .chips { flex: none; display: flex; gap: 4px; padding: 12px 10px 8px; overflow-x: auto; scrollbar-width: none; }
 .chip {
   flex: none; min-height: 30px; padding: 0 8px;
@@ -332,7 +319,6 @@ a.ref { color: var(--accent); border-bottom-color: var(--accent); }
 .chip.on { color: var(--text); background: var(--raised); border-color: var(--raised); }
 .list .empty { margin-top: 20vh; }
 
-/* A row: glyph, id, title, age; a second line under the title when it has one. */
 .row {
   display: grid; grid-template-columns: 16px 40px minmax(0, 1fr) auto; gap: 3px 8px; align-items: baseline;
   min-height: 48px; margin: 0 8px; padding: 10px 10px;
@@ -364,7 +350,6 @@ a.ref { color: var(--accent); border-bottom-color: var(--accent); }
 .age { min-width: 2.4em; color: var(--text-faint); font: 12px/1.4 var(--sans); text-align: right; }
 .ln { grid-column: 3 / 5; overflow: hidden; color: var(--text-dim); font: 12.5px/1.4 var(--serif); white-space: nowrap; text-overflow: ellipsis; }
 .ln.last { color: var(--text-faint); }
-/* An open ask in Needs you names what it asks in full. */
 .needs-you .row .t { color: var(--text); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .needs-you { padding-bottom: 6px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
 
@@ -389,7 +374,6 @@ button:disabled { opacity: 0.5; }
 .dh .top { display: flex; align-items: center; gap: 8px; }
 .dh .live { margin-left: auto; }
 .dh h1 { margin: 0; color: var(--text); font: 700 18px/1.3 var(--serif); }
-/* The header's lines end where the cards under them do. */
 .dh > * { max-width: calc(48rem - 48px); }
 .meta { color: var(--text-dim); font: 12.5px/1.5 var(--sans); }
 .meta .g { font-size: 12px; }
@@ -399,7 +383,6 @@ button:disabled { opacity: 0.5; }
 .body { max-width: 48rem; padding: 20px 24px 96px; }
 .detail.none .empty { margin-top: 38vh; color: var(--text-dim); font: 13px/1.4 var(--sans); }
 
-/* Cards: an ask, a follow-up in the detail pane. */
 .ask, .detail .fu {
   margin: 0 0 16px; padding: 14px 16px;
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
@@ -437,7 +420,6 @@ button:disabled { opacity: 0.5; }
 .final .md { color: var(--text); font: 14px/1.6 var(--serif); overflow-wrap: anywhere; }
 .final .md ul, .final .md ol { padding-left: 1.2em; }
 
-/* Buttons in a row of actions: the first is the one to press. */
 .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .acts button {
   min-height: 34px; padding: 0 14px;
@@ -447,7 +429,6 @@ button:disabled { opacity: 0.5; }
 .acts button:hover { color: var(--text); background: var(--raised); }
 .fu .acts button:first-child { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 
-/* A follow-up: in the list a compact row with its actions under it. */
 .fu { margin: 0 8px; padding: 10px 10px 12px; border-radius: var(--radius-sm); }
 .fu + .fu, .row + .fu, .fu + .row { box-shadow: 0 -1px 0 var(--line); }
 .fu.picked { background: var(--accent-wash); }
@@ -456,7 +437,6 @@ button:disabled { opacity: 0.5; }
 .fh .t { color: var(--text); white-space: normal; }
 .fsel { display: grid; place-items: center; align-self: center; }
 @media (pointer: coarse) {
-  /* The checkbox stays small but its label gives a thumb 44 px to hit. */
   .fsel { display: grid; place-items: center; width: 44px; height: 44px; margin: -12px; cursor: pointer; }
 }
 .fm, .fu details, .fu .acts, .fu .own { margin-left: 72px; }
@@ -466,11 +446,7 @@ button:disabled { opacity: 0.5; }
 .fu .acts { margin-top: 8px; }
 .list .fu .acts button { min-height: 28px; padding: 0 10px; font-size: 12px; }
 .fu .acts button.on { color: var(--text); background: var(--raised); border-color: var(--accent); }
-/* Whatever a Worker writes must fit a phone: a title, option or follow-up
-   holding an unbroken word, URL or path breaks inside it rather than
-   pushing the page sideways or being cut off. */
 .dh h1, .fh .t, .fu summary, .opt > span:first-child { min-width: 0; overflow-wrap: anywhere; }
-/* Digits in ids, times and counts line up from row to row. */
 .id, .age, .fm, .ev .w, .meta { font-variant-numeric: tabular-nums; }
 .fu-batch {
   position: sticky; top: 0; z-index: 1;
@@ -487,7 +463,6 @@ button:disabled { opacity: 0.5; }
   .chips { padding-left: 12px; padding-right: 12px; }
   .row, .fu { margin: 0 4px; }
 }
-/* Fingers need bigger targets than a pointer. */
 @media (pointer: coarse) {
   .chip { min-height: 36px; }
   .acts button, .list .fu .acts button { flex: 1 1 auto; min-height: 44px; padding: 0 10px; }
@@ -524,7 +499,6 @@ button:disabled { opacity: 0.5; }
 /* iOS Safari widens an iframe to its content unless its width is a minimum. */
 .page { flex: 1; width: 1px; min-width: 100%; border: 0; background: var(--bg-deep); }
 
-/* The jj tab (T260). */
 .jj .masthead h1 { flex: 1; }
 .jj-repo { max-width: 10rem; min-height: 36px; color: var(--text); background: var(--bg-deep); border: 1px solid var(--outline); border-radius: var(--radius-sm); font: 14px/1 var(--sans); }
 .jj-revset { flex: none; display: flex; margin: 8px 12px 0; }
@@ -535,7 +509,6 @@ button:disabled { opacity: 0.5; }
 .jrow.picking { box-shadow: inset 4px 0 0 var(--accent); }
 .jl { display: flex; align-items: baseline; gap: 6px; min-width: 0; height: 24px; overflow: hidden; white-space: nowrap; font: 14px/24px var(--sans); }
 .jl.go { padding: 0 12px; }
-/* Box-drawing glyphs fill about 1.2em, so at 20px they meet across 24px rows. */
 .gr { flex: none; align-self: stretch; color: var(--text-dim); font: 20px/24px var(--mono); white-space: pre; }
 .cid { flex: none; font: 13px/24px var(--mono); }
 .cid b { color: var(--accent); }
@@ -598,7 +571,6 @@ button:disabled { opacity: 0.5; }
 .jj-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .jj-cancel { min-height: 46px; padding: 0 18px; color: var(--accent); background: transparent; border: 1px solid var(--accent); font: 600 15px/1 var(--sans); }
 
-/* The laptop view (T444): a reboot with a confirm step. */
 .laptop .thread { font: 16px/1.5 var(--sans); }
 .laptop .muted { color: var(--text-dim); font-size: 14px; overflow-wrap: anywhere; }
 .reboot-phase { padding: 8px 12px; border-left: 3px solid var(--accent); }
@@ -611,8 +583,6 @@ button:disabled { opacity: 0.5; }
 .confirm .danger:disabled { opacity: 0.5; }
 .confirm .plain { color: var(--accent); background: transparent; border: 1px solid var(--accent); }
 .laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
-/* The vents: what Workers reported wrong with the harness, each with its
-   actions. The text folds to three lines until it is opened. */
 .vent { padding: 10px 18px 12px; border-bottom: 1px solid var(--line); }
 .vh { display: flex; align-items: baseline; gap: 8px; }
 .vh .age { margin-left: auto; }
@@ -629,7 +599,6 @@ button:disabled { opacity: 0.5; }
 .vmore { display: block; width: 100%; min-height: 44px; color: var(--accent); background: none; border: 0; font: 600 12.5px/1 var(--sans); }
 .vents .conflict { margin: 8px 14px; }
 
-/* The heavy-job queues (T800): a row opens its buttons. */
 .heavy .thread { font: 16px/1.5 var(--sans); }
 .heavy .muted { color: var(--text-dim); font-size: 14px; }
 .heavy-place { margin: 0 0 20px; }
@@ -651,12 +620,9 @@ button:disabled { opacity: 0.5; }
 .heavy-act.danger { color: var(--on-accent); background: var(--danger); border-color: var(--danger); }
 .heavy-act:disabled { opacity: 0.5; }
 
-/* The Term tab (T571): HTML lines + scrollback, Markdown Reader,
-   sticky Ctrl/Alt/Shift modifiers, expandable key drawers & skal table. */
 .kaj-term { position: relative; overflow: hidden; padding-bottom: calc(env(safe-area-inset-bottom) + 4px); }
 .kaj-term .masthead { flex: none; }
 .kaj-term .masthead h1 { flex: 1; }
-/* The phone keeps these in a sheet; here there is room for them in a row. */
 .kaj-view-btn, .kaj-glabel, .kaj-sheet-top { display: none; }
 .kaj-view-sheet { flex: none; }
 .kaj-group { display: contents; }
@@ -689,8 +655,6 @@ button:disabled { opacity: 0.5; }
   cursor: text;
   -webkit-user-select: text; user-select: text;
 }
-/* One .kaj-line per line: with Wrap on, kaj rows that ran on into the next
-   are inline spans of one line, wrapped at the phone's width. */
 .kaj-line, .kaj-hline { min-height: 1.4em; }
 .kaj-screen.wrap .kaj-line, .kaj-screen.wrap .kaj-hline { white-space: pre-wrap; overflow-wrap: anywhere; }
 .kaj-screen.cols .kaj-line, .kaj-screen.cols .kaj-hline { white-space: pre; width: max-content; }
@@ -875,7 +839,6 @@ button:disabled { opacity: 0.5; }
 .kaj-table tbody tr:nth-child(even) { background: var(--mantle); }
 .kaj-table-empty { text-align: center; color: var(--text-dim); font-style: italic; padding: 18px 12px; }
 
-/* The Utkik tab borrows the Inbox's list, rows and cards. */
 .uk-section h2 { display: flex; align-items: baseline; gap: 6px; margin: 0; padding: 14px 14px 6px; color: var(--text-faint); font: var(--label); letter-spacing: 0.08em; text-transform: uppercase; }
 .uk-section h2 small { font: inherit; }
 .list > .conflict { margin: 8px 14px; }

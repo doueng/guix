@@ -66,8 +66,6 @@
       (doseq [q (vals @queues)] (.put ^LinkedBlockingQueue q {::closed true})))))
 
 (defn- request!
-  "Send MSG and collect replies until done, or until DEADLINE-MS passes. EXTENDED-UNTIL, when given, returns an
-  epoch-ms instant the deadline may move to, or nil."
   [{:keys [out queues closed]} msg deadline-ms & [extended-until]]
   (let [id (str (random-uuid))
         q (LinkedBlockingQueue.)
@@ -115,7 +113,6 @@
       (step lines false))))
 
 (defn- log-stderr!
-  "Copy PROC's stderr into LOG through quiet-log, on a daemon thread."
   [proc log]
   (doto (Thread. #(try (with-open [r (io/reader (:err proc))
                                    w (io/writer log :append true)]
@@ -142,9 +139,7 @@
         log (fs/file (conversation/file dir :repl-log))
         _ (fs/delete-if-exists port-file)
         config (System/getProperty "babashka.config")
-        ;; The REPL connects to it before it writes its port: the lifeline (see bootstrap).
         lifeline (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))
-        ;; Nothing writes the REPL's stdin, and an open pipe there would hang any child that reads it.
         proc (apply p/process {:dir cwd :env (repl-env (sysenv/getenv) env port-file (.getLocalPort lifeline))
                                :in (fs/file "/dev/null")
                                :out :append :out-file log}
@@ -152,7 +147,6 @@
         _ (log-stderr! proc log)
         port (try (wait-for-port port-file proc) (catch Exception e (.close lifeline) (throw e)))
         sock (doto (java.net.Socket. "127.0.0.1" (int port)) (.setTcpNoDelay true) ack-quickly!)
-        ;; Held, never written: the REPL exits when it closes, as this process dies.
         life (try (.setSoTimeout lifeline 1000) (.accept lifeline)
                   (catch Exception _ nil)
                   (finally (.close lifeline)))
@@ -199,14 +193,9 @@
    :deadline-ms 120000
    :max-output-chars 8000
    :rollover-at-tokens 140000
-   ;; When idle past :cold-wake-minutes with at least :cold-wake-tokens in context,
-   ;; start a continuation instead of rewriting a cold 1-hour prompt cache at 2x.
    :cold-wake-minutes 55
    :cold-wake-tokens 60000
-   ;; Read when the REPL (re)starts, so a change applies from the next restart.
    :repl-heap "256m"
-   ;; Keep Claude Code alive across the 1-hour prompt cache window (aligned with
-   ;; :cold-wake-minutes) so idle waits on job-yield! do not restart mid-TTL.
    :claude-idle-ms 3300000})
 
 (def ^:private checks

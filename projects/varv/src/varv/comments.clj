@@ -25,9 +25,6 @@
       (ext->lang (str/lower-case (or (fs/extension base) ""))))))
 
 (defn- scan
-  "Where LINE's comment starts in LANG as [index quote]: the index outside
-  string literals, or nil, and the string still open at the line's end, or nil.
-  QUOTE is the string open at its start, as a Clojure docstring spans lines."
   [lang ^String line quote]
   (let [n (count line)
         quotes (case lang :semi #{\"} #{\" \' \`})
@@ -115,7 +112,6 @@
 (defn- words [s] (re-seq #"[a-z][a-z0-9]*" (str/lower-case s)))
 
 (defn- code-words
-  "The words in CODE's names, split at kebab, snake and camel case."
   [code]
   (set (words (str/replace code #"([a-z0-9])([A-Z])" "$1 $2"))))
 

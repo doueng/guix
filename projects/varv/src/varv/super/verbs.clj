@@ -89,7 +89,6 @@
   (throw (ex-info (str "varv super: " sym " " message) {:error :invalid})))
 
 (defn- checked
-  "OPTS, refused when a key is not in ALLOWED."
   [sym opts allowed]
   (when-let [bad (seq (remove allowed (keys opts)))]
     (refuse sym (str "has no option " (pr-str (first bad)) "; allowed: " (str/join " " (sort allowed)))))

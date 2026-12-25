@@ -89,8 +89,6 @@
       (finally (when-not @stopped (super/stop! c))))))
 
 (deftest an-event-landing-mid-poll-is-not-skipped
-  ;; The log gains a T1 event and then a T2 one right after the first read, as
-  ;; when commits interleave with a poll; following the cursors gets both.
   (let [log (atom [{:seq 40 :kind :milestone :thread "T9" :data {}}])
         reads (atom 0)
         call! (fn [{:keys [command args]}]

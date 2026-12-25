@@ -31,7 +31,6 @@
 - Globs: (fs/glob root pattern) needs both args; \"**\" includes root-level files while \"**/*\" omits them; results include directories.")
 
 (def super-helpers
-  ;; The skill reviewer reads each `; retire-when:` line and proposes dropping the clause below it once the condition holds.
   (str/join
    "\n"
    ["# Super-agent Worker
@@ -92,7 +91,6 @@ You are the Router of varv super: one long-lived conversation handling the perso
 (def skill-roots (cond-> ["~/.pi/agent/skills" "~/.agents/skills" ".agents/skills" ".pi/skills"] varv-skills (conj varv-skills)))
 
 (defn- frontmatter
-  "Top-level keys of a SKILL.md YAML header, with folded > and | values joined."
   [text]
   (let [[_ header] (re-find #"(?s)\A---\n(.*?)\n---" text)]
     (loop [[line & more] (some-> header str/split-lines) k nil acc {}]
@@ -185,8 +183,6 @@ You are the Router of varv super: one long-lived conversation handling the perso
   (some #(let [f (fs/path dir %)] (when (fs/regular-file? f) f)) ["AGENTS.md" "CLAUDE.md"]))
 
 (defn- instruction-files
-  "~/.config/varv/AGENTS.md, then AGENTS.md (or CLAUDE.md) in each directory from
-  the repository root down to the working directory, so the nearest comes last."
   []
   (let [cwd (fs/canonicalize (fs/cwd))
         up (take-while some? (iterate fs/parent cwd))

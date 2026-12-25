@@ -87,7 +87,6 @@
               now (System/currentTimeMillis)]
           (cond
             (> now deadline) (refuse! (str "pid " (or pid "unknown") " holds the lock"))
-            ;; Gone or going: the kernel frees the lock when it exits.
             (or (nil? pid) (not (alive? pid))) (do (Thread/sleep poll-ms) (recur nil))
             (answers? dir) (refuse! (str "pid " pid " answers"))
             (and silent-since (>= (- now silent-since) silent-ms) (controller? pid))

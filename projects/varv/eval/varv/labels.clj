@@ -18,7 +18,6 @@
 (defn- labels-file [] (str (fs/path (data-dir) "labels.jsonl")))
 
 (defn load-labels
-  "The latest label per trace and labeler, as {[dir labeler] label}."
   []
   (let [f (labels-file)]
     (if (fs/exists? f)
@@ -39,8 +38,6 @@
   (some-> (read-line) str/trim))
 
 (defn review!
-  "Show each trace under ROOTS the human has not labeled, newest first, and
-  record good or bad with a critique."
   [& roots]
   (let [done (human-labeled (load-labels))
         todo (->> (traces/find-traces (or (seq roots) (traces/default-roots)))
@@ -63,7 +60,6 @@
         0 8))
 
 (defn parse-verdict
-  "The judge's {:critique :outcome} from its reply text."
   [reply]
   (let [m (try (some-> (re-find #"(?s)\{.*\}" (str reply)) (json/parse-string true)) (catch Exception _ nil))]
     (when-not (#{"good" "bad"} (:outcome m))
@@ -71,7 +67,6 @@
     (select-keys m [:critique :outcome])))
 
 (defn- claude-ask
-  "A function sending text to Claude Code without tools and returning its reply."
   [model system]
   (fn [text]
     (let [{:keys [exit out err]} @(p/process {:in text :out :string :err :string
@@ -86,15 +81,10 @@
       (:result r))))
 
 (defn judge-trace
-  "Grade TRACE with ASK, a function from prompt text to reply text. The judge
-  does not see the task grader's verdict."
   [ask trace]
   (parse-verdict (ask (traces/render (dissoc trace :task :passed)))))
 
 (defn judge!
-  "Label traces under ROOTS with the judge, or every human-labeled trace when
-  no roots are given. VARV_JUDGE_MODEL picks the Claude model. Editing judge.md
-  starts a new labeler, so earlier verdicts stay comparable."
   [& roots]
   (let [model (or (sysenv/getenv "VARV_JUDGE_MODEL") "opus")
         prompt (slurp judge-prompt-file)
@@ -115,8 +105,6 @@
 (defn- ratio [a b] (when (pos? b) (double (/ a b))))
 
 (defn agreement
-  "Each judge's confusion counts against the human, with bad as the positive
-  class, and the traces where they disagree."
   [labels]
   (let [human (into {} (for [[[dir labeler] l] labels :when (= "human" labeler)] [dir l]))]
     (into (sorted-map)

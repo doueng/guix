@@ -1,4 +1,3 @@
-;; The Utkik tab in headless Chrome at an iPhone's and a laptop's size.
 (ns varv.utkik-e2e
   "The Utkik tab over a real utkik daemon on a throwaway directory:
   headless Chrome with iPhone emulation lists the sections, picks, answers,
@@ -54,7 +53,6 @@
                                 :final (str "The **last** word on " id)}))))
 
 (defn- decided?
-  "Whether PRED comes to hold, given the page's four seconds for Undo first."
   [pred]
   (boolean (some (fn [_] (hermetic/wait-for pred)) (range 3))))
 
@@ -97,7 +95,6 @@
     (press! "Accept")
     (check! "the triage is accepted" (decided? #(not (#{:open :deferred} (:state (card "disk"))))))
     (open! "plan")
-    ;; Another surface moves the card while the phone waits out its Undo.
     (press! "Approve")
     (ok! utkik-dir :upsert-thread! {:source :obs :external-id "plan" :title "A design to approve" :cards [{:id "1" :kind :approval :severity :high :text "Ship it, version two?" :blocking true}]})
     (check! "a card changed elsewhere arrives by itself" (wait! "[...document.querySelectorAll('.ask .q')].some(e => e.textContent.includes('version two'))"))
@@ -134,7 +131,6 @@
     @results))
 
 (defn- cutover
-  "The page over controller DIR, whose Router is off."
   [d port shots]
   (let [results (atom [])
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)
@@ -159,7 +155,6 @@
     @results))
 
 (defn- with-site
-  "Call F with the port of a site over a throwaway controller under POLICY."
   [policy utkik-dir f]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-utkik-e2e"}))
         conversations (str (fs/create-temp-dir {:prefix "varv-utkik-e2e-conv"}))

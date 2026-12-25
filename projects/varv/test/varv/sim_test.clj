@@ -110,7 +110,6 @@
         (is (= (:reach a) (:reach b)))))))
 
 (defn- hundred-thousand-hour-sweep
-  "N seeds × ~3,200+ sim-hours each (35 seeds = >100,000 virtual hours total)."
   ([] (hundred-thousand-hour-sweep 35))
   ([n-seeds]
    (let [profile-rng (sim/make-rng 20261218)]
@@ -118,13 +117,11 @@
              (let [prof (if (< seed 5)
                           sim/chaos-profile
                           (sim/swarm-draw-profile! profile-rng))
-                   ;; Larger idle gap simulates long multi-day agent weeks
                    tape (sim/generate-tape (+ 5000 seed) 140 :idle-gap-ms (* 36 3600000))]
                (sim/run-tape {:seed (+ 5000 seed) :profile prof :tape tape})))
            (range n-seeds)))))
 
 (deftest ^:perf hundred-thousand-virtual-hours-run-within-two-minutes
-  ;; A loaded machine misses this budget, so only snabb test:perf runs it (T436).
   (let [t0 (System/currentTimeMillis)
         _ (hundred-thousand-hour-sweep)
         elapsed-ms (- (System/currentTimeMillis) t0)]
@@ -140,7 +137,6 @@
         all-violations (mapcat :violations results)]
     (is (empty? all-violations) (str "violations in sweep: " (pr-str (take 3 all-violations))))
     (is (>= total-hours min-hours) (str "expected >= " min-hours " virtual hours, got " total-hours))
-    ;; Mandatory 'sometimes' reach coverage across the sweep
     (doseq [tag [:disk-crash-recovered
                  :disk-in-doubt-survived
                  :disk-short-write
@@ -167,8 +163,6 @@
     (sim-controller/run-tape {:seed seed :profile profile :tape (sim-controller/generate-tape seed 60)})))
 
 (deftest controller-keeps-its-promises-through-crashes-and-slow-views
-  ;; Fixed seeds, so the races met hardly vary from run to run: only the
-  ;; length of this process's pid and start time can move a disk fault.
   (let [scale (if (= "full" (System/getenv "VARV_PROPS")) 20 1)
         runs (mapv (fn [seed] (assoc (controller-run seed) :seed seed)) (range (* scale 24)))
         reach (apply merge-with + (map :reach runs))]
@@ -181,8 +175,6 @@
     (is (= (controller-run seed) (controller-run seed)) (str "seed " seed))))
 
 (defn- heavy-told-wrong
-  "Take, release and look at the heavy slot as STEPS say: a pass must tell the
-  holder exactly when it is not the one last told."
   [steps]
   (let [root (str (fs/create-temp-dir {:prefix "varv-sim-heavy-"}))
         lock (heavy/lock-file)
@@ -225,8 +217,6 @@
 (def ^:private mutations-file (str (fs/path hermetic/varv-dir "test" "varv" "sim" "mutations.edn")))
 
 (defn- hunt-in
-  "Hunt every mutation of FAULTS in the planted copy DIR with VARV_FAULTS set
-  to ACTIVE (\"\" for none): {name (varv.sim.world/hunt result)}."
   [dir faults active]
   (let [code (pr-str `(do (require 'varv.sim.world)
                           (prn (into {} (for [{:keys [~'name ~'profile ~'seeds ~'sim]} '~faults]
@@ -242,17 +232,12 @@
       {::error (str "exit " exit ": " err)})))
 
 (deftest production-mutations-are-caught-and-shrunk-under-15-events
-  ;; Each fault is a regression of the real model or store (the WAL pragmas,
-  ;; the answered-in-chat boundary, the Worker cap, dead letters, message ids),
-  ;; not a switch in the harness; one planted copy runs them all, and with none active must
-  ;; be clean.
   (let [{:keys [faults]} (edn/read-string (slurp mutations-file))
         fast? (= "fast" (System/getenv "VARV_TEST_BUDGET"))
         active-faults (if fast? (vec (take 2 faults)) faults)
         dir (str (fs/create-temp-dir {:prefix "varv-sim-mutants-"}))]
     (try
       (is (empty? (faults/problems hermetic/varv-dir faults)) "every mutation still finds its line")
-      ;; Without principles/ no workflow is valid, and no Worker would start.
       (doseq [part ["src" "test" "principles"]]
         (fs/copy-tree (fs/path hermetic/varv-dir part) (fs/path dir part)))
       (faults/plant! dir active-faults)
@@ -272,13 +257,7 @@
             (is (< (count (:tape found)) 15) (str "the shrunk tape for " name " has " (count (:tape found)) " events")))))
       (finally (fs/delete-tree dir)))))
 
-;;; ---- Deterministic single-threaded controller scenarios (migrated from super_test.clj) ----
-;;; Zero sleeps, zero mocks: real SQLite, real varv.workflow, real varv.inbox, virtual clock.
-
 (defn- make-sim-controller
-  "Open a deterministic single-threaded controller on DIR/CONVS with virtual CLOCK.
-  Pass shared RNG and ID-SEQ atoms across restarts on the same DIR so tokens and
-  command IDs never collide with prior commits in super.db."
   [{:keys [dir convs ws clock rng id-seq opened opts launch-extra]}]
   (let [rng (or rng (sim/make-rng 0x51a7))
         id-seq (or id-seq (atom 0))
@@ -310,7 +289,6 @@
             opts))))
 
 (defn- sim-call!
-  "Call controller C synchronously, injecting owner token unless :token is given."
   [c req]
   (let [tok (or (:token req) (str/trim (slurp (str (fs/path (:dir c) "token")))))]
     (super/handle-request! c (assoc req :token tok))))
@@ -320,8 +298,6 @@
     (doseq [m (inbox/pending root)] (inbox/ack! {:root root} (:id m)))))
 
 (defn- start-sim-worker!
-  "Start a Worker on THREAD, optionally announce its live session in agent.json
-  (default true), deliver & ack its brief, and return {:resp :token}."
   [c opened thread & {:keys [announce?] :or {announce? true} :as extra}]
   (let [args (merge {:thread thread :workflow :investigation :brief "look" :repo (str (fs/home))}
                     (dissoc extra :announce?))
@@ -354,7 +330,6 @@
       (let [c (open-ctrl)]
         (sim-call! c {:command :thread! :args {:title "Alt+W closes windows"}})
         (let [{:keys [token]} (start-sim-worker! c opened "T1")]
-          ;; Live ask notifies once, and answering closes that notification.
           (sim-call! c {:token token :command :ask!
                         :args {:kind :question :text "Keep alias?"
                                :options [{:id "no" :label "No"} {:id "yes" :label "Yes"}]
@@ -365,7 +340,6 @@
             (sim-call! c {:command :reply! :args {:thread "T1" :asks-version v :picks {"a1" "no"}}})
             (super/step-pass! c)
             (is (= [[:show #{[:ask "a1"]} :normal] [:close "T1"]] @log) "answering closes the notification"))
-          ;; Open a second ask and restart before notifying (after replay-grace-ms): replayed ask must not show.
           (sim-call! c {:token token :command :ask!
                         :args {:kind :question :text "Open across restart?"
                                :options [{:id "y" :label "Yes"}] :stopped true}})
@@ -415,11 +389,9 @@
         (super/step-pass! c)
         (is (= [] (texts router-root) (texts w-root)) "mail is held while paused")
         (super/stop! c)
-        ;; Restart past reset time: Router resumes first, W1 waits out stagger.
         (reset! clock base-ms)
         (let [c2 (open-ctrl)]
           (try
-            ;; First pass fires the due pause-ended timer for Router; second dispatches its released mail.
             (super/step-pass! c2)
             (super/step-pass! c2)
             (is (= #{"W1"} (paused c2)) "after restart Router resumes first")
@@ -503,12 +475,10 @@
             (super/step-pass! c2)
             (is (= [[:notify [:needs-human "W1"]]] (fired c2)) "never fires twice")
             (is (= :starting (get-in @(:state c2) [:workers "W1" :state])) "nothing is killed")
-            ;; Host comes up -> reconcile opens W1 to :working.
             (reset! up true)
             (super/reconcile! c2)
             (is (= :working (get-in @(:state c2) [:workers "W1" :state])))
             (is (= ["super-W1"] (map :conversation @opened)))
-            ;; Refused launch fails W2 and frees its slot so T3 is not queued behind it.
             (reset! fail-open true)
             (sim-call! c2 {:command :thread! :args {:title "refused"}})
             (let [r2 (sim-call! c2 {:command :start-worker! :args {:thread "T2" :workflow :investigation :brief "b" :repo (str (fs/home))}})]
@@ -538,7 +508,6 @@
         (sim-call! c {:command :thread! :args {:title "plan"}})
         (start-sim-worker! c opened "T1")
         (super/stop! c)
-        ;; Simulate crash after writing steer mailbox file, before recording :outbox-sent!.
         (let [db (store/open (str (fs/path dir "super.db")))
               st (try (:state (store/commit! db (store/replay db) :owner
                                              {:id "s1" :command :steer! :args {:thread "T1" :text "use plan B"}}))
@@ -558,7 +527,6 @@
               (is (= :done (get-in @(:state c2) [:outbox (:id row) :state])))
               (super/step-pass! c2)
               (is (= [] (inbox/pending w-root)) "acked message is never resent")
-              ;; Cancel with live session: waits for cancel outbox ack across restart.
               (is (= {:ok "W1"} (sim-call! c2 {:command :cancel! :args {:thread "T1" :reason "stop now"}})))
               (super/step-pass! c2)
               (let [crow (some #(when (= :cancel (:delivery %)) %) (vals (:outbox @(:state c2))))
@@ -614,7 +582,6 @@
                     (get-in @(:state c) [:workers "W2" :wf-run])]]
           (is (= [:active :active] (map #(:status (workflow/status %)) runs)))
           (super/stop! c)
-          ;; Simulate crash right after finish commits, before any effect runs.
           (let [db (store/open (str (fs/path dir "super.db")))]
             (try (reduce (fn [st cmd] (:state (store/commit! db st :controller cmd)))
                          (store/replay db)
@@ -626,7 +593,6 @@
             (try
               (is (= [:stop-jobs :close-wf :advance :retire] (get-in @(:state c2) [:workers "W1" :owes])))
               (is (= [:stop-jobs :close-wf :retire] (get-in @(:state c2) [:workers "W2" :owes])))
-              ;; Three passes past health-ms let W1's failing :retire! succeed on attempt 3.
               (dotimes [_ 3] (swap! clock + 2000) (super/step-pass! c2))
               (is (= 3 @retire-tries))
               (is (= [[:advance "tip1"] [:retire "W1"]] @ran) "failed W2 workspace stays until archived")
@@ -668,7 +634,6 @@
             a1 (:ok (sim-call! c {:token t1-tok :command :ask!
                                   :args {:kind :question :text "ok?" :options [{:id "y" :label "Yes"}]}}))]
         (is (= [fable nil] (map :model @opened)))
-        ;; With no agent.json, reconcile marks W1 and W2 :session-ended, freeing both slots.
         (dotimes [_ 2] (super/reconcile! c))
         (is (model/session-ended? (get-in @(:state c) [:workers "W1"])))
         (is (not (model/holds-slot? @(:state c) (get-in @(:state c) [:workers "W1"]))))
@@ -676,7 +641,6 @@
         (is (= :working (:state (:ok (:resp (start-sim-worker! c opened "T4"))))))
         (is (= :cap-full (:error (sim-call! c {:command :resume! :args {:thread "T1"}}))) "resume respects cap")
         (sim-call! c {:command :finish-worker! :args {:worker "W3" :state-after :failed :reason "done"}})
-        ;; Plant a rebooted job marker on W1 before resuming.
         (let [jobs (fs/create-dirs (fs/path convs "super-W1" "jobs"))]
           (spit (str (fs/path jobs "build.cmd")) "sleep 1000")
           (spit (str (fs/path jobs "build.pid")) "999999")
@@ -684,7 +648,6 @@
           (spit (str (fs/path jobs "build.boot")) "an-earlier-boot"))
         (super/reconcile! c)
         (is (= :session-ended (get-in @(:state c) [:workers "W1" :health :classification])))
-        ;; Reply to dead W1 automatically reopens it with its model and revokes the old token.
         (let [v (get-in @(:state c) [:threads "T1" :asks-version])
               before-launches (count @opened)]
           (sim-call! c {:command :reply! :args {:thread "T1" :asks-version v :picks {a1 "y"}}})
@@ -693,7 +656,6 @@
           (is (= :unauthorized (:error (sim-call! c {:token t1-tok :command :note! :args {:text "old"}}))) "old token revoked")
           (is (some #(re-find #"jobs build died unfinished" (str (:text %))) (vals (:outbox @(:state c))))
               "recovery mail reports rebooted job"))
-        ;; Steering dead W2 also reopens it automatically once a slot is free.
         (sim-call! c {:command :finish-worker! :args {:worker "W4" :state-after :failed :reason "done"}})
         (let [before-launches (count @opened)
               r (sim-call! c {:command :steer! :args {:thread "T2" :text "continue"}})]
@@ -724,26 +686,22 @@
     (try
       (super/reconcile! c)
       (is (= 1 (count @router-opens)) "ensure-router! starts Router once host is up")
-      ;; Multiple say! messages batch as separate files in Router mailbox.
       (is (= {:ok {:to :router}} (sim-call! c {:command :say! :args {:text "first msg" :origin :rex}})))
       (is (= {:ok {:to :router}} (sim-call! c {:command :say! :args {:text "second msg" :origin :voice}})))
       (super/step-pass! c)
       (is (= 2 (count (inbox/pending router-root))) "one mailbox file per Router outbox row")
       (drain-mailbox! c "router")
       (super/step-pass! c)
-      ;; Busy Router defers restart-router request.
       (inbox/announce! {:root router-root :project "router"} true)
       (spit (str request) "{:by \"test\"}")
       (super/step-pass! c)
       (is (= 1 (count @router-opens)) "busy Router is not restarted")
       (is (fs/exists? request))
-      ;; Idle Router with unread mailbox also defers restart.
       (inbox/announce! {:root router-root :project "router"} false)
       (let [m (inbox/send! router-root "unread" nil {})]
         (super/step-pass! c)
         (is (= 1 (count @router-opens)) "Router with pending mail is not restarted")
         (inbox/ack! {:root router-root} (:id m)))
-      ;; First idle look starts the idle timer; after router-idle-ms it restarts and revokes old token.
       (super/step-pass! c)
       (is (= 1 (count @router-opens)) "waits out router-idle-ms")
       (swap! clock + 5001)
@@ -752,13 +710,11 @@
       (is (not (fs/exists? request)))
       (is (= :unauthorized (:error (sim-call! c {:token (second (first @router-opens)) :command :threads}))))
       (is (= {:ok []} (sim-call! c {:token (second (second @router-opens)) :command :threads})))
-      ;; Absent Router drops restart request without opening.
       (fs/delete-if-exists (fs/path router-root "agent.json"))
       (spit (str request) "{}")
       (is (= :dropped (super/restart-router-when-idle! c)))
       (is (not (fs/exists? request)))
       (is (= 2 (count @router-opens)))
-      ;; Steady health, outbox-sent/acked, and job-exited do not push Inbox reloads; milestone does.
       (sim-call! c {:command :thread! :args {:title "quiet pushes"}})
       (let [{:keys [token]} (start-sim-worker! c opened "T1")]
         (dotimes [_ 2] (super/reconcile! c))

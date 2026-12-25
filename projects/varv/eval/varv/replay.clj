@@ -28,13 +28,11 @@
     (if (fs/exists? f) (mapv edn/read-string (remove str/blank? (str/split-lines (slurp f)))) [])))
 
 (defn states
-  "Each item's current {:state :data}, where :data merges every entry's data in order."
   [out]
   (reduce (fn [m {:keys [item to data]}] (-> m (assoc-in [item :state] to) (update-in [item :data] merge data)))
           {} (entries out)))
 
 (defn transition!
-  "Move ITEM to state TO with DATA, appending to the journal. Throws on a move the table does not allow."
   [out item to data]
   (let [from (get-in (states out) [item :state])]
     (when-not (contains? (transitions from) to)
@@ -44,8 +42,6 @@
     to))
 
 (defn base-revision
-  "The commit a super workspace started from: the parent of its first working-copy commit, at the jj operation
-  that created it."
   [repo workspace]
   (let [ops (:out (p/shell {:dir repo :out :string :err :string} "jj" "op" "log" "--ignore-working-copy" "--no-graph"
                            "-T" "id.short() ++ \" \" ++ description ++ \"\\n\""))
@@ -56,7 +52,6 @@
                                "-r" (str workspace "@-") "-T" "commit_id"))))))
 
 (defn recorded-run
-  "The wf run id the brief names, and that run's first journal form: {:run :wf {:workflow :task :check :repro :bench}}."
   [prompt state-dir]
   (when-let [run (second (re-find #"wf run is (\S+?) \(" prompt))]
     (let [f (fs/file (sysenv/app-dir state-dir) "workflows" run "journal.edn")]
@@ -68,7 +63,6 @@
 (defn- state-dir [] (or (System/getenv "XDG_STATE_HOME") (str (System/getProperty "user.home") "/.local/state")))
 
 (defn prepare
-  "An item's data from recorded conversation DIR under ARM: the brief, its cwd, workspace, base revision and wf run."
   [dir arm init repo]
   (let [prompt (:content (first (filter #(= "user" (:role %)) (transcript/load-messages dir))))
         cwd (some-> (fs/file dir "agent.json") str (#(when (fs/exists? %) (second (re-find #"\"project\":\"([^\"]+)\"" (slurp %))))))
@@ -79,7 +73,6 @@
      :prompt prompt :old-run run :wf wf}))
 
 (defn- run-item
-  "Run one prepared item in a fresh sandbox under OUT/scratch. Returns [state data]."
   [out item {:keys [init cwd prompt repo workspace base wf old-run]} {:keys [model timeout-ms]}]
   (let [dir (fs/path out "scratch" (str/replace item "/" "-"))
         _ (when (fs/exists? dir) (p/shell "chmod" "-R" "u+rwx" (str dir)) (fs/delete-tree dir))
@@ -113,8 +106,6 @@
   (states out))
 
 (defn run-batch!
-  "Replay each conversation in DIRS under each arm in ARMS ({name init}), one item at a time, resuming OUT's journal.
-  RUN-ITEM is injectable for tests. Returns the final states."
   [out dirs arms {:keys [retry repo model run-item grade] :or {repo "/home/engstrand/guix" model "claude/claude-opus-5-6"
                                                                     run-item run-item grade grade/grade}
                   :as opts}]

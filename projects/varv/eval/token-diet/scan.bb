@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; Scan Claude Code transcripts (~/.claude/projects/**/*.jsonl) and write one
-;; EDN record per session: API calls (deduped by requestId) and every piece of
-;; content added to the context, tagged by kind, with the call index at which
-;; it entered.  Usage: bb scan.bb SINCE-YYYY-MM-DD OUT.edn
 (require '[cheshire.core :as json] '[babashka.fs :as fs] '[clojure.string :as str])
 
 (def since (or (first *command-line-args*) "2026-11-12"))

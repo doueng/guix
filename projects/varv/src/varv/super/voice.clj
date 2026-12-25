@@ -10,13 +10,10 @@
     ok))
 
 (defn- plain
-  "S as spoken words: lower case, without punctuation or extra spaces."
   [s]
   (-> (str/lower-case (str s)) (str/replace #"[^\p{L}\p{N}\s]" " ") (str/replace #"\s+" " ") str/trim))
 
 (defn- pick-number
-  "The 1-based option of ASK that WORDS name: \"option two\", \"pick 3\", an
-  option's label, or the recommended one. Nil when WORDS name none."
   [ask words]
   (let [options (map-indexed vector (:options ask))
         [_ n] (re-matches #"(?:option|pick) (one|two|three|four|[1-9][0-9]*)" words)]
@@ -82,8 +79,6 @@
     (when-not draft "No draft to send")))
 
 (defn- send-draft!
-  "Send thread THREAD's draft, as it is after any pick, unless send-refusal
-  says no."
   [thread]
   (when-let [why (send-refusal (call! {:command :thread :args {:id thread}}))]
     (throw (ex-info why {:thread thread})))

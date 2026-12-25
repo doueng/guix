@@ -48,9 +48,6 @@
   []
   (format "c-%d-%04x" (System/currentTimeMillis) (rand-int 0x10000)))
 
-;; In-process controller dispatch by canonical dir path, avoiding loopback TCP
-;; and EDN serialization when the website or another caller shares the
-;; controller's JVM.
 (defonce ^:private local-handlers (atom {}))
 
 (defn register-local!
@@ -148,7 +145,6 @@
   #{:worker-finished :ask-opened :milestone :followup-filed :session-paused :thread-resolved})
 
 (defn- brief-event
-  "Event E without the bulky data (briefs, checks) a watcher does not read."
   [e]
   (update e :data #(if (map? %) (dissoc % :brief :check :token-hash :policy) %)))
 
@@ -164,7 +160,6 @@
   restarting, wait keeps trying until the timeout."
   [call! {:keys [thread threads after kinds timeout-s poll-ms] :or {timeout-s 600 poll-ms 2000}}]
   (let [threads (set (or (seq threads) (when thread [thread])))
-        ;; One read per poll: a cursor taken across separate per-thread reads could pass an event that landed between them.
         query (if (= 1 (count threads)) {:thread (first threads)} {})
         watched? (if (seq threads) (comp threads :thread) any?)
         kinds (if (seq kinds) (set kinds) wait-kinds)

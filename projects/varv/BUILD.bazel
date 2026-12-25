@@ -4,19 +4,11 @@ load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
-# src/ as layers, each depending only on layers above it, so an edit reruns only
-# the tests that can load it. A layer names the namespaces its own files
-# require. Three references point down the list and are left out, because as
-# deps they would be cycles: varv.super.client starts the server (varv.super),
-# varv.super serves varv.web, and varv.session evaluates in varv.super.sandbox,
-# all through requiring-resolve. A test that takes such a path lists the lower
-# layer itself.
 VARV_LAYERS = {
     "varv_sysenv": (
         ["src/varv/sysenv.clj"],
         [],
     ),
-    # The super-agent's state machine and its store.
     "varv_model": (
         [
             "src/varv/limits.clj",
@@ -29,7 +21,6 @@ VARV_LAYERS = {
         ],
         [],
     ),
-    # What the web client and the terminal share: pure text and grid handling.
     "varv_render": (
         ["src/varv/kaj.clj"] + glob(["src/varv/web/*.cljc"]),
         [],
@@ -72,7 +63,6 @@ VARV_LAYERS = {
             ":varv_model",
         ],
     ),
-    # A model session: its REPL, its inbox and the model providers.
     "varv_session": (
         [
             "src/varv/auth.clj",
@@ -99,7 +89,6 @@ VARV_LAYERS = {
         ] + glob(["src/varv/workflows/*.edn"]),
         [":varv_session"],
     ),
-    # Talking to a running super-agent.
     "varv_client": (
         [
             "src/varv/docs.clj",
@@ -115,7 +104,6 @@ VARV_LAYERS = {
             ":varv_session",
         ],
     ),
-    # What config/init.clj loads into a session's REPL.
     "varv_tools": (
         [
             "src/varv/boundary.clj",
@@ -167,7 +155,6 @@ VARV_LAYERS = {
     for name, (srcs, deps) in VARV_LAYERS.items()
 ]
 
-# All of varv. A new file in src/ lands here until a layer claims it.
 snabb_library(
     name = "varv",
     srcs = glob(
@@ -194,7 +181,6 @@ snabb_library(
     deps = [":varv_tools"],
 )
 
-# Only what several tests load; a namespace one test uses is in that test's data.
 snabb_library(
     name = "test_helpers",
     srcs = [
@@ -206,7 +192,6 @@ snabb_library(
     deps = [":varv_sysenv"],
 )
 
-# A session started with config/init.clj in varv's own directory reads these.
 VARV_INIT = [
     "AGENTS.md",
     "config/init.clj",
@@ -215,7 +200,6 @@ VARV_INIT = [
     "skills/**",
 ])
 
-# A workflow is valid only when the principles it names exist.
 VARV_PRINCIPLES = glob(["principles/**"])
 
 VARV_ENV = {
@@ -235,11 +219,6 @@ VARV_ENV = {
     "XDG_CACHE_HOME": "$HOME/.cache",
 }
 
-# Each test namespace is its own cached target, holding its own file, the shared
-# helpers, bb.edn (snabb reads it wherever it starts) and what is listed here:
-# (deps, data). hermetic/varv-dir resolves to the source tree, outside the
-# sandbox, so a file a test reads through it but does not list here still opens,
-# and the cached result then outlives an edit to it.
 VARV_TESTS = {
     "acp_test": ([":varv"], []),
     "biogate_test": ([":varv_base"], []),
@@ -312,7 +291,6 @@ VARV_LARGE_TESTS = [
     "heavy_slots_property_test",
     "host_test",
     "session_test",
-    # 236 s alone on guix-builder, and over the default 300 s beside other tests.
     "sim_test",
     "workflow_test",
 ]
@@ -323,9 +301,6 @@ VARV_SHARDS = {
     "workflow_test": 4,
 }
 
-# Perf budgets fail on a machine loaded by other work, so --config=fast and
-# --config=verify leave them out. Multi-minute large suites run post-land in
-# --config=verify on guix-builder so Tier 1 landings stay sub-15s.
 VARV_TEST_TAGS = {
     # It and sessions_test read who holds a flock from /proc/locks, which in linux-sandbox's
     # process namespace leaves out a lock whose taker, the flock command, has exited.
@@ -359,7 +334,6 @@ VARV_TEST_TAGS = {
     for name, (deps, data) in VARV_TESTS.items()
 ]
 
-# Apart from VARV_TESTS because it starts a real utkik daemon.
 snabb_test(
     name = "utkik_web_test",
     size = "medium",
@@ -378,7 +352,6 @@ snabb_test(
     ],
 )
 
-# Quint formal specs matching projects/varv/verify/quint/checks.edn
 quint_library(
     name = "quint_models",
     srcs = glob(["verify/quint/*.qnt"]),

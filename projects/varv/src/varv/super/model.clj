@@ -54,10 +54,6 @@
   (or (get-in state [:threads id]) (refuse :no-such-thread :thread id :message (str "no thread " (pr-str id)))))
 
 (defn- target-thread
-  "The thread a Router command acts on. ARGS name it by :thread, which may
-  also be a Worker's id, or by :worker, the shape a Router REPL loaded before
-  T104 still sends. A Worker id names its thread only while it is the
-  thread's Worker, so an old id cannot reach its successor."
   [state {:keys [thread worker]}]
   (let [id (or thread worker)
         w (get-in state [:workers id])]
@@ -68,7 +64,6 @@
           :else (refuse :no-such-thread :thread id :message (str "no thread or Worker " (pr-str id))))))
 
 (defn- reply-text
-  "The mailbox message that carries REPLY to its Worker."
   [state {:keys [id thread picks answers note dismiss approved]}]
   (let [ask-line (fn [[ask option]]
                    (let [a (get-in state [:asks ask])
@@ -108,7 +103,6 @@
   #{:starting :working :cancelling})
 
 (defn- waiting-in?
-  "Whether Worker W waits on the person, given ASKS, which hold at least W's."
   [asks w]
   (boolean (and (= :working (:state w))
                 (some #(and (= (:id w) (:worker %)) (= :open (:state %)) (:stopped %)) asks))))
@@ -148,8 +142,6 @@
   (filter #(holds-slot? state %) (vals (:workers state))))
 
 (defn- blocked-by
-  "Why WORKER cannot run now under POLICY, or nil: its :workers limit, if it
-  sets one, is reached."
   [state policy {:keys [id]}]
   (when (and (:workers policy) (>= (count (remove #(= id (:id %)) (active-workers state))) (:workers policy)))
     (str (:workers policy) " Workers already running")))
@@ -169,16 +161,11 @@
        (remove #(blocked-by state policy %)) first))
 
 (defn- thread-worker
-  "The Worker that THREAD has now, queued or active, or nil. A thread has at
-  most one, and it counts from the moment it is started, not once it runs."
   [state thread]
   (some #(when (and (= thread (:thread %)) (or (= :queued (:state %)) (active-states (:state %)))) (:id %))
         (vals (:workers state))))
 
 (defn- request-origin
-  "Where a start-worker! request came from: the owner's own, or for the Router
-  the origin of the message it names with FOR, which the controller recorded
-  when that message arrived. The Router cannot claim an origin."
   [state principal for]
   (case principal
     :owner :owner
@@ -189,9 +176,6 @@
     (refuse :forbidden :command :start-worker!)))
 
 (defn- authority
-  "{:for :origin} for the log: the person's message FOR that PRINCIPAL acts
-  on, or nil when it names none. The Router may name only a message the
-  controller recorded for it."
   [state principal for]
   (when for {:for for :origin (request-origin state principal for)}))
 
@@ -205,8 +189,6 @@
   [:stop-jobs :close-wf :advance :retire])
 
 (defn- finished
-  "The event that ends Worker W with DATA, its :state, :reason and the rest.
-  :owes names the effects its end leaves, from what it holds."
   [w data]
   (let [owed (cond-> #{}
                (:conversation w) (conj :stop-jobs)
@@ -269,7 +251,6 @@
   function of the timer, so it commits once: the end of a pause of the Router
   or a working Worker."
   [state now]
-  ;; One pause ends per stagger, the earliest first, also when a restart finds several past due.
   (let [last-r (:last-resume state)]
     (if-let [[subject p] (and (or (nil? last-r) (>= now (+' last-r (:stagger-ms pause-timing))))
                               (->> (pauses state)
@@ -320,8 +301,6 @@
      :result subject}))
 
 (defn- pause-subject
-  "The subject SUBJECT names for a pause: \"router\", a Worker id, or a
-  thread, for its Worker."
   [state subject]
   (cond (= "router" subject) subject
         (get-in state [:workers subject]) subject
@@ -333,9 +312,6 @@
        ". Continue where you left off. Messages held while you were paused come with this one, oldest first."))
 
 (defn- pause-ended
-  "The event that ends SUBJECT's pause P HOW: :timer or :now owes the session
-  a request to continue, unless it is a Worker no longer working; :cancel
-  only lifts the hold on its mail."
   [state subject p how]
   (let [w (get-in state [:workers subject])
         conversation (if (= "router" subject) (get-in state [:router :router :conversation]) (:conversation w))
@@ -370,7 +346,6 @@
     {:paused p :line (str "Router " (pause-line p))}))
 
 (defn- owed-effect!
-  "The finished Worker that owes effect KIND, or a refusal."
   [state worker kind]
   (let [w (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker))]
     (when-not (some #{kind} (:owes w)) (refuse :not-owed :worker worker :kind kind))
@@ -382,9 +357,6 @@
      :result kind}))
 
 (defn- clearing
-  "The events that clear THREAD for a new Worker NEW: an archived thread is
-  reopened, and a Worker whose session ended fails, replaced. A Worker still
-  running or queued keeps the thread; cancel it first."
   [state principal thread for new]
   (let [t (thread-of state thread)
         old (some->> (thread-worker state thread) (get (:workers state)))]
@@ -397,9 +369,6 @@
                                      (authority state principal for)))))))
 
 (defn- worker-model
-  "The model Worker start ARGS runs on: its :model, which must be one of
-  POLICY's :worker-models, else the replaced Worker's when it names :replaces,
-  else nil, the session's default."
   [state {:keys [model replaces]} policy]
   (cond (nil? model) (when replaces (get-in state [:workers replaces :model]))
         (some #{model} (:worker-models policy)) model
@@ -433,7 +402,6 @@
                              [{:kind :worker-started :thread thread
                                :data (assoc worker :state (if reason :queued :starting) :queued-reason reason)}
                               {:kind :token-issued :thread thread :data {:hash token-hash :principal [:worker id]}}])
-                 ;; Accepting follow-ups is this start: the items name the Worker that took them.
                  accepts (conj (let [ids (followup-ids! state accepts)]
                                  {:kind :followup-triaged :thread (get-in state [:followups (first ids) :thread])
                                   :data (merge {:ids ids :to :accepted :by principal :into-thread thread :into-worker id}
@@ -441,12 +409,8 @@
        :result (cond-> {:id id :state (if reason :queued :starting)} reason (assoc :reason reason))})))
 
 (defn- thread-facts
-  "What the controller knows of thread T's last finished Worker, as a paragraph
-  for a brief or a steer, or nil when T has had none. The Router writes intent,
-  and these ids come from state, so it never has to retype them (T267)."
   [state t]
   (when-let [{:keys [id landed reason last-note] outcome :state} (get-in state [:workers (peek (:history t))])]
-    ;; A Worker that finished before :last-note was kept, in a snapshot, has its note only in the finish line.
     (let [last-note (or last-note
                         (when-let [s (:summary t)]
                           (when (str/starts-with? s (str id " "))
@@ -458,8 +422,6 @@
            (when-not (str/blank? last-note) (str " Its last note: " last-note))))))
 
 (defn- brief-text
-  "The first mailbox message of Worker W: its brief, the thread's FACTS, phase-1
-  workflow brief (when provided) and how it reports."
   [{:keys [id thread brief workflow origin repo]} facts wf-run workspace wf-brief]
   (str/join "\n\n" (remove nil? [(format "[%s brief for %s]" thread id)
                                  brief
@@ -472,8 +434,6 @@
                                          workspace repo)])))
 
 (defn- worker-of
-  "Worker WORKER of STATE, or a refusal when there is none or, with STATES, when
-  it is in none of them."
   ([state worker] (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker)))
   ([state worker states]
    (let [w (worker-of state worker)]
@@ -488,9 +448,6 @@
     {:events [] :result nil}))
 
 (defmethod decide* :worker-prepared! [state {{:keys [worker] :as args} :args}]
-  ;; A launch makes the workspace and wf run before it records them, so a
-  ;; Worker cancelled or finished in between still takes the record: its end
-  ;; then owes their cleanup too, and the launch stops there (T231, T261).
   (let [w (worker-of state worker)]
     (cond (active-states (:state w))
           {:events [{:kind :worker-prepared :thread (:thread w) :data args}] :result worker}
@@ -539,8 +496,6 @@
   #{:active :blocked})
 
 (defn- override-option?
-  "Whether picking OPTION lets the Worker land past its wf gate. Its label
-  decides, not a flag beside it, since the label is what the person agrees to."
   [option]
   (boolean (re-find #"(?i)^\s*land with override\b" (str (:label option)))))
 
@@ -554,8 +509,7 @@
                                              (filter #(some offers (concat (keys (:picks %)) (keys (:answers %)) (:dismiss %))))
                                              (sort-by :seq) last)
         yes? (fn [[ask option]]
-               ;; Two options may share an id, and the person saw only one of their labels.
-               (every? override-option? (filter #(= option (:id %)) (:options (offers ask)))))]
+               (override-option? (some #(when (= option (:id %)) %) (:options (offers ask)))))]
     (when-let [picked (seq (filter (comp offers key) picks))]
       (when (and (every? yes? picked) (not-any? offers (concat (keys answers) dismiss)))
         (key (first picked))))))
@@ -593,7 +547,7 @@
   [state worker seq]
   (and (some? seq) (= seq (get-in state [:workers worker :landing :seq]))))
 
-(defmethod decide* :finish-worker! [state {{:keys [worker state-after reason landed followups onto queue?] :as args} :args :keys [principal]}]
+(defmethod decide* :finish-worker! [state {{:keys [worker state-after reason landed followups onto] :as args} :args :keys [principal queue?]}]
   (let [w (or (get-in state [:workers worker]) (refuse :no-such-worker :worker worker))
         by-worker? (and (vector? principal) (= :worker (first principal)))]
     (when (= :cancelling (:state w)) (refuse :cancelling :worker worker))
@@ -626,7 +580,6 @@
                                     (:conversation w)
                                     (assoc :outbox (next-id state :outbox "o") :conversation (:conversation w)
                                            :text (str "[Not landed] " failed)))}]
-                   ;; Its gates passed when it was queued. Refusing here would leave work on the line whose Worker still runs.
                    :else (conj (filings state (:thread w) worker followups)
                                (finished w (cond-> {:state :done :reason reason} landed (assoc :landed landed)))))
      :result worker}))
@@ -657,8 +610,6 @@
      :result worker}))
 
 (defn- launching?
-  "Whether a job in JOBS is :starting: it cannot be stopped yet, and once it
-  wrote its identity it can, so the cancel waits for it (T395)."
   [jobs]
   (some #(= :starting (:state %)) jobs))
 
@@ -720,8 +671,6 @@
                                (sort-by (comp id-order :id)) first :id)
       :oldest-stopped-ask (some->> (vals (:asks state)) (filter #(and (= (:thread w) (:thread %)) (= :open (:state %)) (:stopped %))) (sort-by :seq) first :seq)
       :jobs (mapv #(select-keys % [:id :state :pid :start]) jobs)}
-      ;; One reading can catch a job between its files or a REPL mid-restart
-      ;; (T395): a problem counts once the next pass sees it again.
      (and (troubles classification) (not= classification (get-in w [:health :classification])))
      (assoc :tentative true))))
 
@@ -739,7 +688,6 @@
   (not= (dissoc health :at) (dissoc (:health w) :at)))
 
 (defn- event-ms
-  "Epoch milliseconds of an event's :at, an ISO instant or a number, or nil."
   [at]
   (cond (number? at) (long at)
         (string? at) (try (.toEpochMilli (java.time.Instant/parse at)) (catch Exception _ nil))))
@@ -767,8 +715,6 @@
   {:events [{:kind :machine-observed :data args}] :result nil})
 
 (defn- rebooted-jobs
-  "The ids of Worker W's jobs that an earlier boot killed, as its last health
-  pass saw them."
   [w]
   (keep #(when (= :rebooted (:state %)) (:id %)) (get-in w [:health :jobs])))
 
@@ -790,7 +736,6 @@
     (when (and auto? (not (auto-resume? w policy)))
       (refuse :not-auto :worker (:id w) :message (str (:id w) " is not a Worker the controller resumes")))
     (if (and (:paused w) (= :working (:state w)) (not (session-ended? w)))
-      ;; A live session a usage limit paused resumes now.
       {:events [(pause-ended state (:id w) (:paused w) :now)] :result (:id w)}
       (do
         (when-not (and (session-ended? w) (= :working (:state w)))
@@ -806,12 +751,10 @@
                                              (when (seq rebooted)
                                                (str " The machine rebooted, so jobs " (str/join ", " rebooted) " died unfinished; do not wait on them, and rerun one only if you still need it, mindful of resources.")))}}
                           {:kind :token-issued :thread thread :data {:hash token-hash :principal [:worker (:id w)]}}]
-                   ;; The recovery message asks it to continue, so a pause it had only lifts.
                    (:paused w) (conj (pause-ended state (:id w) (:paused w) :cancel)))
          :result (:id w)}))))
 
 (defn- deliverable?
-  "Whether Worker W has a session that takes mailbox messages now."
   [w]
   (and (= :working (:state w)) (not (str/blank? (:conversation w)))))
 
@@ -820,8 +763,6 @@
   w)
 
 (defn- resuming
-  "The events that first resume THREAD's Worker when its session ended, so a
-  message to it reaches a live session, and STATE after them."
   [state cmd thread]
   (let [w (get-in state [:workers (:worker (thread-of state thread))])
         events (when (and w (= :working (:state w)) (session-ended? w))
@@ -874,6 +815,8 @@
       (refuse :invalid :field :text :message (str "an ask's :text is one line of at most " ask-text-max " characters; put the rest in :details or an :evidence file")))
     (when (and (= :review kind) (str/blank? revision))
       (refuse :invalid :field :revision :message "a review ask names the revision to approve"))
+    (when (and (seq options) (not (apply distinct? (map :id options))))
+      (refuse :invalid :field :options :message "ask option ids must be distinct"))
     (when-not (= worker (:worker t)) (refuse :no-active-worker :thread thread))
     (let [ws (get-in state [:workers worker :state])]
       (when (= :cancelling ws) (refuse :cancelling :worker worker :message (str worker " is being cancelled")))
@@ -939,8 +882,6 @@
        :result id})))
 
 (defn- dismissal
-  "The reply-sent event that closes every open ask of THREAD without answering,
-  or nil when nothing is open or no Worker listens."
   [state thread id]
   (let [t (thread-of state thread)
         open (open-asks state thread)]
@@ -1002,10 +943,6 @@
          {"twenty" 20 "thirty" 30 "forty" 40 "fifty" 50 "sixty" 60 "seventy" 70 "eighty" 80 "ninety" 90}))
 
 (defn- spoken-tokens
-  "The words of S, each with its value as a number word or digits, whether
-  punctuation after it ends the number (a hyphen only beside a space, as
-  twenty-two is one number), and the offset where the text after
-  it starts."
   [s]
   (let [m (re-matcher #"([^\s,.:;!?-]+)([\s,.:;!?-]*)" s)]
     (loop [acc []]
@@ -1020,9 +957,6 @@
         acc))))
 
 (defn- spoken-number
-  "The number the words of S say, and the text after it: \"twelve\", \"twenty
-  two\", \"1 2\", \"170\", \"one seventy\" and \"one hundred and seventy\".
-  Punctuation after a word ends the number, so \"twelve, 3 files\" is 12."
   [s]
   (let [ts (spoken-tokens s)
         at (fn [i] (let [t (get ts i)] (when (and t (or (zero? i) (not (:stop? (get ts (dec i)))))) t)))
@@ -1061,7 +995,6 @@
           [(str "T" n) (str/trim (str/replace more #"^[\s,.:;-]+" ""))])))))
 
 (defn- router-row
-  "The outbox row that owes TEXT to the Router, or a refusal when none is registered."
   [state text]
   (let [conversation (or (get-in state [:router :router :conversation]) (refuse :no-router))]
     {:outbox (next-id state :outbox "o") :conversation conversation :text text}))
@@ -1076,12 +1009,10 @@
   (format "[Image from the %s: %s. See it with (look \"your question\" \"%s\").]" (name origin) path path))
 
 (defn- with-images
-  "TEXT with an image line for each of PATHS, from ORIGIN, after it."
   [text origin paths]
   (str/join "\n\n" (remove str/blank? [text (str/join "\n" (map #(image-line origin %) paths))])))
 
 (defn- image-paths!
-  "IMAGES, absolute paths of PNG or JPEG files, as a vector; else a refusal."
   [images]
   (when-not (and (or (nil? images) (sequential? images)) (<= (count images) max-images)
                  (every? #(and (string? %) (re-matches #"/[^\s\]]+\.(?i:png|jpe?g)" %)) images))
@@ -1117,7 +1048,6 @@
                          (assoc :summary {:outbox (next-id (update-in state [:counters :outbox] (fnil inc 0)) :outbox "o")
                                           :conversation (get-in state [:router :router :conversation])
                                           :text (str (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)
-                                                     ;; The Worker gets the pictures; the Router only hears of them.
                                                      (case (count images) 0 "" 1 " (with a picture)" (str " (with " (count images) " pictures)")))}))}]
        :result {:thread thread :to (:id w)}}
       (let [said (str (when (= :voice origin) "(spoken) ") (if thread (str thread ": " message) text))]
@@ -1144,10 +1074,6 @@
   [:high :medium :low])
 
 (defn- followup-fields
-  "Follow-up M ({:title :why :brief :severity :evidence}) checked and trimmed,
-  or a refusal naming the field. :title is one line like an ask's, so the
-  person can triage from it; :why and :brief are what the Worker that takes it
-  needs; :severity is low, medium or high."
   [m]
   (when-not (map? m) (refuse :invalid :field :followups :message "a follow-up is a map {:title :why :brief :severity}"))
   (let [{:keys [title why brief severity evidence]} m
@@ -1163,8 +1089,6 @@
       (not (str/blank? evidence)) (assoc :evidence (str/trim evidence)))))
 
 (defn- filings
-  "The followup-filed events for follow-ups MS of THREAD, filed by BY (a
-  Worker's id, \"router\" or \"owner\"), numbered from STATE's counter."
   [state thread by ms & {:keys [imported]}]
   (let [n (get-in state [:counters :followups] 0)]
     (vec (map-indexed (fn [i m]
@@ -1181,8 +1105,6 @@
   (-> (str s) str/trim str/lower-case (str/replace #"\s+" " ")))
 
 (defn- check-worker-filings!
-  "Refuse when WORKER filing MS would exceed max-worker-followups or duplicate
-  an already-open follow-up's title."
   [state worker ms]
   (let [existing (count (filter #(= worker (:worker %)) (vals (:followups state))))]
     (when (> (+ existing (count ms)) max-worker-followups)
@@ -1216,7 +1138,6 @@
 (def ^:private triaged-states #{:accepted :dismissed})
 
 (defn- open-followup!
-  "Follow-up ID of STATE, refused unless it is still to triage: proposed or deferred."
   [state id]
   (let [f (or (get-in state [:followups id]) (refuse :no-such-followup :followup id :message (str "no follow-up " (pr-str id))))]
     (when (triaged-states (:state f))
@@ -1359,7 +1280,6 @@
         batch (filter router-row? rows)
         held (paused-conversations state)
         send (fn [{:keys [id conversation]} text kind]
-               ;; Named after the row, so a pass that died before recording the send rewrites the same message.
                (let [m (message-id id)]
                  [[:mailbox/send conversation (cond-> {:message-id m :text text} kind (assoc :kind kind))]
                   [:command {:id (str "sent-" id) :command :outbox-sent! :args {:outbox id :message m}}]]))]
@@ -1461,8 +1381,6 @@
 (defmethod fold* :worker-running [state {{:keys [id outbox text conversation] :as running} :data :keys [thread]}]
   (let [w (get-in state [:workers id])]
     (-> state (bump :outbox)
-        ;; Health seen while it was queued or starting says it has no session,
-        ;; and would free the slot it now holds until the next health pass.
         (update-in [:workers id] #(-> (merge % (dissoc running :id :outbox :text) {:state :working :queued-reason nil}) (dissoc :health)))
         (assoc-in [:threads thread :summary] nil)
         (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation :text text
@@ -1470,8 +1388,6 @@
         (assoc-in [:threads thread :worker] id))))
 
 (defn- finish-line
-  "Thread T's summary once Worker W ends with OUTCOME: how it ended, then the
-  last note W wrote, if any. A queued Worker never ran, so the note is not its."
   [t w id outcome reason landed]
   (let [note (when (:conversation w) (:summary t))]
     (str id " " (name outcome)
@@ -1490,7 +1406,6 @@
         (update :tokens #(into {} (map (fn [[h t]] [h (cond-> t (= [:worker id] (:principal t)) (assoc :revoked true))]) %)))
         (update :asks #(into {} (map (fn [[aid a]] [aid (cond-> a (and (= id (:worker a)) (= :open (:state a))) (assoc :state :superseded))]) %)))
         (update :replies update-vals #(cond-> % (and (= id (:worker %)) (= :sent (:state %))) (assoc :state :closed)))
-        ;; A follow-up deferred until this thread's Worker finishes is due again.
         (cond-> (not-empty (:followups state))
           (update :followups update-vals #(cond-> % (and (= :deferred (:state %)) (= thread (:after %))) (assoc :due true))))
         (cond-> (contains? #{id nil} (:worker t))
@@ -1516,7 +1431,6 @@
                                            :state :pending :message nil :delivery :cancel}))))
 
 (defmethod fold* :timer-fired [state {{:keys [kind subject since]} :data}]
-  ;; Non-:notify timer events from older logs (persisted :overdue) fold to nothing.
   (if (= :notify kind)
     (assoc-in state [:notified subject] since)
     state))
@@ -1527,7 +1441,6 @@
 (defmethod fold* :worker-resumed [state {{:keys [id outbox conversation text auto]} :data :keys [thread]}]
   (-> state (bump :outbox)
       (update-in [:workers id] dissoc :health)
-      ;; The person's resume gives the controller its tries back.
       (update-in [:workers id] #(if auto (update % :auto-resumes (fnil inc 0)) (dissoc % :auto-resumes)))
       (update :tokens #(into {} (map (fn [[h t]] [h (cond-> t (= [:worker id] (:principal t)) (assoc :revoked true))]) %)))
       (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation
@@ -1656,9 +1569,6 @@
            :text (:title f) :item (cond-> f (followup-due? f now) (assoc :due true))}))))
 
 (defn- index
-  "STATE's Workers (newest first per thread), asks and replies grouped by
-  thread, and asks by Worker, so a read over every thread scans each once
-  rather than once per thread."
   [state]
   {:workers (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
    :asks (group-by :thread (vals (:asks state)))
@@ -1667,7 +1577,6 @@
    :worker-asks (group-by :worker (vals (:asks state)))})
 
 (defn- open-followups-in
-  "THREAD-ID's follow-ups that surface in Needs you at NOW (:high/:medium), most severe first."
   [ix thread-id now]
   (vec (sort-by followup-order (for [f (get-in ix [:followups thread-id]) :when (needs-triage? f now)]
                                  (cond-> f (followup-due? f now) (assoc :due true))))))
@@ -1715,7 +1624,6 @@
         replies (get-in ix [:replies id])]
     (cond (some :stopped open) :stopped
           (seq open) :waiting
-          ;; Before archived: archiving never hides a follow-up (T495).
           (seq (open-followups-in ix id now)) :followups
           resolved-at :archived
           (and (or (= :failed execution) (trouble (get-in state [:workers (:worker (get-in state [:threads id]))]))) (empty? open)) :needs-attention
@@ -1749,13 +1657,10 @@
          :else :quiet)))
 
 (defn- current-trouble
-  "Whether Worker W, a thread's current one, has a problem the person must
-  look at: confirmed health trouble or an overdue state."
   [w now]
   (boolean (and w (or (trouble w) (overdue w now)))))
 
 (defn- open-asks-in
-  "THREAD-ID's open asks, oldest first; the last shows on its row."
   [ix thread-id]
   (sort-by :seq (filter #(= :open (:state %)) (get-in ix [:asks thread-id]))))
 
@@ -1763,7 +1668,6 @@
   (let [replies (get-in ix [:replies id])]
     (cond (some :stopped open-asks) :stopped
           (seq open-asks) :waiting
-          ;; Before archived: archiving never hides a follow-up (T495).
           (seq open-fus) :followups
           resolved-at :archived
           (and (or (= :failed execution) (trouble (get-in state [:workers (:worker (get-in state [:threads id]))]))) (empty? open-asks)) :needs-attention
@@ -1866,7 +1770,6 @@
 (defmethod fold* :router-registered [state {{:keys [conversation]} :data}]
   (-> state
       (update :tokens #(into {} (map (fn [[h t]] [h (cond-> t (= :router (:principal t)) (assoc :revoked true))]) %)))
-      ;; A new session on the same conversation, as a restart opens, stays paused.
       (update-in [:router :router] #(merge (when (= conversation (:conversation %)) (select-keys % [:paused :limit-seen]))
                                            {:id :router :conversation conversation}))))
 
@@ -1886,9 +1789,6 @@
   (assoc-in state [:threads thread :summary] text))
 
 (defmethod fold* :milestone [state {{:keys [text news]} :data :keys [thread seq]}]
-  ;; Progress is not news (T495): a milestone updates the summary line but
-  ;; leaves a thread the person read read. Only one the controller marks
-  ;; :news, such as a landing that left their working copy behind, raises it.
   (cond-> (assoc-in state [:threads thread :summary] text)
     news (assoc-in [:threads thread :milestone-seq] seq)))
 

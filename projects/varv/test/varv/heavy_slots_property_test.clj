@@ -20,23 +20,14 @@
 (use-fixtures :once hermetic/fixture)
 
 (defn- patiently
-  "hermetic/wait-for with 15 times the patience, for a loaded machine."
   [pred]
   (boolean (some true? (repeatedly 15 #(hermetic/wait-for pred)))))
 
 (defn- exit-of
-  "PROC's exit status, or nil when it outlives two minutes, which only a hung
-  one does however loaded the machine is."
   [proc]
   (:exit (deref proc 120000 nil)))
 
 (defn- fault-free?
-  "Whether RUN, a trial's thunk that returns what went wrong, returns nothing.
-  FAILURES keeps the :first and the :smallest wrong answer for :explain, since a
-  failure that depends on timing passes when its input is run again. Two
-  minutes after the first, further trials pass without running: each hung job
-  costs its whole patience, and shrinking them all outlasts bazel's limit, which
-  would lose the report."
   [failures run]
   (or (some-> (:at @failures) (+ 120000) (< (System/currentTimeMillis)))
       (let [bad (try (vec (run)) (catch Exception e [{:threw (str e)}]))]
@@ -45,12 +36,8 @@
         (empty? bad))))
 
 (defn- hold!
-  "A flock(1) process that holds LOCK until its stdin closes, returned once
-  /proc/locks shows the lock held."
   [lock]
   (let [proc (p/process {:err :string} "flock" lock "cat")
-        ;; Two minutes, like exit-of: a slow flock start on a loaded machine
-        ;; must not leave the lane free for the command under test.
         deadline (+ (System/currentTimeMillis) 120000)]
     (while (and (not (:holder (heavy/queue-now lock))) (< (System/currentTimeMillis) deadline))
       (Thread/sleep 20)) ; test-hygiene: ok, polls /proc/locks until flock holds
@@ -61,7 +48,6 @@
 (defn- release! [proc]
   (.close ^java.io.OutputStream (:in proc))
   @proc)
-
 
 (defn- meminfo-text [[kind d] min-kb]
   (case kind
@@ -102,9 +88,6 @@
          {:first-held first-held :second-held (not first-held) :mem mem :min-mb min-mb :late-room true :stale stale})]]))
 
 (defn- expected
-  "The model: a command runs alone at once and beside one other only with
-  room, in whichever lane is free; else it times out. LATE-ROOM is memory
-  freeing up while it waits."
   [{:keys [first-held second-held mem min-mb late-room]}]
   (let [running (count (filter true? [first-held second-held]))
         free-lane (if first-held 2 1)]
@@ -123,16 +106,12 @@
         min-kb (* 1024 min-mb)
         _ (some->> (meminfo-text mem min-kb) (spit meminfo))
         late? (and late-room (not= first-held second-held) (not (roomy? mem min-kb)))
-        ;; A free lane may keep the holder file its last command left, which
-        ;; a waiter must not name.
         _ (doseq [[held? l tag] [[first-held lock "P1"] [second-held lock2 "P2"]]]
             (when (or held? stale) (spit (heavy/holder-file l) (str (if held? tag "STALE") ": pre since 00:00:00, pid 1\n"))))
         holders (cond-> [] first-held (conj (hold! lock)) second-held (conj (hold! lock2)))
         probe (str "flock -n " lock " true && echo free1; flock -n " lock2 " true && echo free2; echo slot=$VARV_HEAVY_SLOT")
         w (p/process {:out :string :err err} "bash" "-c"
                      (heavy/wrap probe :who "W9" :lock lock
-                                 ;; Only a command that must give up gets none to wait: a
-                                 ;; loaded machine may make one that must start retry.
                                  :timeout-s (if (and (not late?) (= :timeout (expected (assoc c :late-room false)))) 0 600) :meminfo meminfo
                                  :second-min-mb min-mb :requests (str (fs/path tmp "none"))))]
     (when late?
@@ -140,8 +119,6 @@
       (spit meminfo (meminfo-text [:delta 0] min-kb)))
     (let [r (deref w 120000 :hung)
           names-us? #(and (fs/exists? %) (str/starts-with? (slurp %) "W9: "))
-          ;; The holder file says which lane the wrapper took; the probe,
-          ;; run inside it, shows that lane's lock really was held meanwhile.
           lane (cond (= :hung r) :hung
                      (= 75 (:exit r)) :timeout
                      (not (str/includes? (:out r) "slot=1")) :no-slot-env
@@ -169,7 +146,6 @@
        (props/reached! :both-slots-full (and first-held second-held (= :timeout got)))
        (props/reached! :stale-holder-file-beside-a-waiter (and stale waited-for (not= first-held second-held)))
        (and (= want got)
-             ;; A waiter names who runs, in every busy lane, and nobody else.
             (or (nil? waited-for)
                 (= waited-for (str/join " and " (cond-> [] first-held (conj "P1: pre since 00:00:00, pid 1")
                                                      second-held (conj "P2: pre since 00:00:00, pid 1"))))))))
@@ -193,17 +169,6 @@
     :linger (gen/return [:linger])))
 
 (defn- gen-queue-case
-  "Commands for one queue: a job arrives, the oldest or newest running job ends,
-  the Nth waiter is killed, memory opens or closes for a second job, or the
-  waiters wait past the 2 s after which the first in line tries the slots
-  again. The person moves the Nth waiter before the Mth, or last, cancels the
-  Nth, stops a running job, cancels the first in line just as a slot frees
-  for it, or, on an old page, does one of these to a job that
-  is gone. Which commands occur and how often is drawn per case; it starts with
-  all the jobs memory allows running and a few waiting, since an empty queue
-  has no order. :race before an arrival makes it arrive without letting the
-  queue settle first.
-  AIM, when given, is a command to run first, while those few still wait."
   [aim]
   (gen/let [active (gen/not-empty (gen/set (gen/elements [:arrive :race :end :kill :room :linger :move :cancel :contest :stop :stale])))
             weights (gen/vector (gen/choose 1 5) (count active))
@@ -211,7 +176,6 @@
             room (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]])
             aimed (case aim
                     nil (gen/return [])
-                    ;; Drawn blind, most moves leave the queue as it was.
                     :move (gen/fmap (fn [[from to]] [[:move from to]])
                                     (gen/such-that #(apply not= %) (gen/vector (gen/choose 0 (dec waiting)) 2) 100))
                     (gen/vector (gen-queue-command aim) 1))
@@ -226,17 +190,12 @@
   (apply gen/tuple (map gen-queue-case [:race :kill :room :linger :move :cancel :contest :stop :stale nil nil])))
 
 (defn- admit
-  "The model: while the first in line may run, alone or beside one job with
-  room, it does. :log is every job that ever ran."
   [{:keys [queue running room] :as m}]
   (if (and (seq queue) (or (empty? running) (and room (= 1 (count running)))))
     (recur (-> m (update :queue subvec 1) (update :running conj (first queue)) (update :log conj (first queue))))
     m))
 
 (defn- run-queue
-  "Run CASE's commands on real wrappers and on the model, comparing who has
-  started, and who is listed as waiting, each time the queue settles, then end
-  every job in turn. Returns {:seen labels}, with :bad when the two differ."
   [{:keys [room steps]}]
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-order"}))
         file #(str (fs/path tmp %))
@@ -246,7 +205,6 @@
         procs (atom [])
         seen (atom #{})
         start! (fn [i]
-                 ;; The job marks that it started, then runs until its stdin closes.
                  (let [proc (p/process {:out :discard :err :discard :extra-env {"OBS_DIR" (file "obs")}} "bash" "-c"
                                        (heavy/wrap (str ": > " (file "started") "/" i "; cat") :who (str "W" i) :lock lock :timeout-s 86400
                                                    :meminfo (file "meminfo") :second-min-mb 1 :requests (file "none")))
@@ -256,17 +214,14 @@
                    (patiently #(or (contains? (started) i) (some (ours) (heavy/heavy-waiters lock))))))
         settle (fn [{:keys [log] :as m} step]
                  (let [want (set log)]
-                   ;; A start the model does not allow never goes away, so stop there.
                    (patiently #(let [s (started)] (or (= want s) (not-every? want s))))
                    (let [got (started)
                          listed (fn [] (mapv #(some-> (re-find #"(?<=^W)\d+" (str (:text %))) parse-long) (heavy/waiting lock)))]
                      (cond (not= want got) (assoc m :bad {:after step :want want :got got :queue (:queue m)})
-                           ;; What the person sees is the order they will run in.
                            (not (patiently #(= (:queue m) (listed)))) (assoc m :bad {:after step :queue (:queue m) :listed (listed)})
                            :else m))))
         id-of (fn [entries i] (some #(when (re-find (re-pattern (str "^W" i "\\b")) (str (or (:text %) (:who %)))) (:id %)) entries))
         gone? (fn [f] (try (f) false (catch clojure.lang.ExceptionInfo e (= :gone (:error (ex-data e))))))
-        ;; The wrapper of a job the person took out ends by itself and says so.
         told? (fn [i] (= 75 (exit-of (nth @procs i))))
         arrive (fn [{:keys [n] :as m}]
                  (if (start! n)
@@ -301,8 +256,6 @@
                                        (cond-> (assoc m :queue (filterv #(not= i %) queue))
                                          (not (told? i)) (assoc :bad {:never-told i})))
                                    m)
-                         ;; Either side may win, so the model follows the answer:
-                         ;; cancelled means it never starts, gone that it did.
                          :contest (let [{:keys [queue running]} m
                                         i (first queue)
                                         ender (peek running)]
@@ -350,7 +303,6 @@
         (fs/delete-tree tmp)))))
 
 (deftest property-heavy-waiters-run-in-the-order-they-came-or-were-put
-  ;; A case is mostly waiting for 2 s polls, so a trial runs eleven at once.
   (let [failures (atom {})]
     (props/check
      "heavy queue order" 3
@@ -366,14 +318,6 @@
      :explain (fn [_] (dissoc @failures :at)))))
 
 (defn- stop-early
-  "Stop a job WHEN: that many ms into the wait for a memory cap that never comes,
-  so before its command has started, or just after on a slow machine, or, for
-  :as-it-starts, with the wrapper about to run the command. The command runs
-  until told to end: {:exit, nil when the job outlived the stop, :started?,
-  :held?, whether the wrapper stood at the command when the stop came}.
-  The wrapper sees the cap in its cgroup with grep, which here never finds it,
-  since a check may itself run in the capped one. A DEBUG trap, which bash runs
-  before each command, in subshells too, holds it at the command."
   [when-to]
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-early"}))
         file #(str (fs/path tmp %))
@@ -416,10 +360,6 @@
      :explain (fn [_] (dissoc @failures :at)))))
 
 (defn- unlisted
-  "The waiters of WAITERS live jobs that heavy/waiting missed, and the held slot
-  that heavy/running missed, in 40 looks while CHURN processes take and drop
-  locks of their own. The jobs hold their queue files, and the slot, as wrap's
-  do, but ten waiters share a process, so that a hundred start quickly."
   [{:keys [waiters churn]}]
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-listed"}))
         file #(str (fs/path tmp %))
@@ -432,7 +372,6 @@
         procs (into [(bash (str "exec 9>>" lock "; flock 9; echo \"W: job since 00:00:00, pid $$\" > " (heavy/holder-file lock) "; " ready!))]
                     (map (fn [ids] (bash (str "for i in " (str/join " " ids) "; do exec {fd}>" (heavy/waiters-dir lock) "/$((1000000000000 + i))-$$; flock $fd; echo \"W$i: job\" >&$fd; done; " ready!))))
                     (partition-all 10 (range waiters)))
-        ;; Each ends once its stdin closes, so a killed test leaves none spinning.
         churners (mapv #(bash (str "exec 5>" (file "churn") % "; until read -t 0; do flock 5; flock -u 5; done")) (range churn))]
     (try
       (if-not (patiently #(= (count procs) (ready)))
@@ -451,8 +390,6 @@
   (let [failures (atom {})]
     (props/check
      "heavy live jobs listed" 4
-     ;; A read cut short loses the lock at the cut, so in the first case nearly
-     ;; every lock is the queue's, and 100 of them fill more than a 4 KB page.
      (prop/for-all [cases (gen/tuple (gen/hash-map :waiters (gen/choose 100 150) :churn (gen/choose 3 6))
                                      (gen/hash-map :waiters (gen/elements [0 1 2 12 60]) :churn (gen/choose 0 6)))]
        (fault-free? failures #(remove (comp empty? second) (mapv (juxt identity unlisted) cases))))
@@ -483,9 +420,6 @@
       {:line (str/join joint (concat before [always] (when odd [odd]) after)) :split? (nil? odd) :fail fail})))
 
 (defn- guix-line-faults
-  "What went wrong when LINE ran wrapped for the slot, against LINE run plain. The
-  stub guix evaluates with -d, builds a derivation, or does both, and notes at
-  each whether the slot was held, from the lock itself."
   [{:keys [line split? fail]}]
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-guix"}))
         file #(str (fs/path tmp %))
@@ -558,9 +492,6 @@
        :piped? (str/includes? after "|")})))
 
 (defn- builder-first-faults
-  "What went wrong when a test line ran with guix-builder tried first. The stub
-  tools note where they ran, for what and whether the laptop's slot was held then,
-  and exit as BUILDER and LAPTOP say. BUILDER :stopped is a run the person stops."
   [{:keys [test builder laptop busy]}]
   (let [{:keys [line targets config portable? piped?]} test
         tmp (str (fs/create-temp-dir {:prefix "heavy-builder"}))
@@ -634,9 +565,6 @@
        " -e \"(require 'varv.heavy) (varv.heavy/reexec-held! [\\\"./check.sh\\\"])\"\n"))
 
 (defn- announced-limit
-  "Start a heavy ./check.sh the WAY [how self?] says while both slots are held,
-  free them once it waits, and return the give-up limit in seconds its output
-  announced. OVERRIDE is VARV_HEAVY_TIMEOUT_S, or nil."
   [[how self?] override]
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-limit"}))
         lock (str (fs/path tmp "heavy.lock"))
@@ -660,14 +588,12 @@
                :gate (run wf "attest" id "--claim" "c")
                :gate-in-job (job (str wf " attest " id " --claim c")))
         waited? (patiently #(boolean (seq (:waiters (heavy/queue-now lock)))))
-        ;; Two minutes more for a snabb start on a loaded machine.
         waited? (or waited? (let [end (+ (System/currentTimeMillis) 120000)]
                               (while (and (empty? (:waiters (heavy/queue-now lock))) (< (System/currentTimeMillis) end))
                                 (Thread/sleep 100)) ; test-hygiene: ok, polls /proc/locks for the waiter
                               (boolean (seq (:waiters (heavy/queue-now lock))))))
         _ (run! release! holders)
         {:keys [err]} @proc
-        ;; A job's output is in its log and a gate's in its evidence file.
         texts #(cons err (map (comp slurp str) (mapcat (partial fs/glob tmp) ["**/jobs/*.log" "**/evidence/*.txt"])))
         limit #(some (fn [t] (some-> (re-find #"waiting for the heavy-job slot .*\(timeout (\d+) s\)" t) second parse-long)) (texts))]
     (patiently #(and (some? (limit)) (or (not (#{:job :gate-in-job} how)) (boolean (seq (fs/glob tmp "**/jobs/*.exit"))))))

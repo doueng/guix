@@ -12,9 +12,6 @@
 
 (defn- state-home [] (or (sysenv/getenv "XDG_STATE_HOME") (str (fs/expand-home "~/.local/state"))))
 
-;; A running Tern leaves {:port :tty} in ~/.local/state/varv/tern/PORT for
-;; the port its varv module listens on (tern.mod.varv/listen!).
-
 (defn tern-dir [] (fs/path (sysenv/app-dir (state-home)) "tern"))
 
 (defn tern-views

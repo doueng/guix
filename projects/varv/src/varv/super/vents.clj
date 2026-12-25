@@ -67,7 +67,6 @@
             sighting? #(= "sighting" (:event %))
             closes (into {} (comp (remove sighting?) (map (juxt :id identity))) records)
             sightings (group-by :id (filter sighting? records))
-            ;; Ids count every line, so one that does not parse still keeps its number.
             vents (vec (keep-indexed (fn [i line]
                                        (when-let [v (try (json/parse-string line true) (catch Exception _ nil))]
                                          (let [id (or (:id v) (str "v" (inc i)))
@@ -108,7 +107,6 @@
     (into {:text text} (filter val) {:kind kind :area (word area) :signature (word signature)})))
 
 (defn- seen-within?
-  "Whether vent V was last reported at most MS before or after AT."
   [v at ms]
   (let [millis #(try (.toEpochMilli (java.time.Instant/parse (str %))) (catch Exception _ nil))
         last-seen (millis (:at (or (peek (:sightings v)) v)))
@@ -175,8 +173,6 @@
   #{:change :bug-fix :quick})
 
 (defn- cites
-  "The vents TEXT names, as [from to] numbers: v12 is [12 12] and v72-v78 or
-  v72 to v78 is [72 78]. A version such as v1.2 names none."
   [text]
   (for [[_ a b] (re-seq #"(?<![\w.-])v(\d{1,9})(?:(?:\s*[-–]\s*|\s+(?:to|through)\s+)v(\d{1,9}))?(?!\w|\.\d)" (str text))]
     [(parse-long a) (parse-long (or b a))]))

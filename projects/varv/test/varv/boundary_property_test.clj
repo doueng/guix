@@ -29,8 +29,6 @@
   (String. (byte-array (map #(unchecked-byte (Integer/parseInt (apply str %) 16)) (partition 2 s))) "UTF-8"))
 
 (defn- with-biogate
-  "Call F with the socket path of a biogate that answers each request with
-  @REPLY, in two writes as a stream may, and conjs {:action :args} on ASKED."
   [reply asked f]
   (let [dir (fs/create-temp-dir {:prefix "varv-gate-"})
         sock (str (fs/path dir "req.sock"))
@@ -71,8 +69,6 @@
 (defn- attempt [f] (try [:ran (f)] (catch clojure.lang.ExceptionInfo e [(:error (ex-data e) :threw) (ex-message e)])))
 
 (defn- asked-ok?
-  "Whether ASKED is what VERDICT calls for: one request when biogate was up and
-  configured, none when it was not."
   [verdict asked]
   (= (if (#{:unconfigured :down} verdict) 0 1) (count asked)))
 
@@ -90,7 +86,6 @@
    "cd %1$s; timeout 60 jj git push --bookmark=%2$s 2>&1"])
 
 (defn- push-world
-  "A jj repository beside its git remote, which has BOOKMARK already."
   [bookmark]
   (let [root (str (fs/create-temp-dir {:prefix "varv-push-"}))
         remote (str (fs/path root "remote.git"))
@@ -110,7 +105,6 @@
   (str/trim (jj/sh! remote "git" "rev-parse" (str "refs/heads/" bookmark))))
 
 (defn- commit!
-  "A new commit on the bookmark, and its id."
   [{:keys [repo bookmark]} text]
   (spit (str (fs/path repo "a")) text)
   (jj/sh! repo "jj" "commit" "-m" text)
@@ -118,7 +112,6 @@
   (jj/commit-of repo bookmark))
 
 (defn- push-failures
-  "What went wrong pushing by SPELLING once under each verdict."
   [{:keys [bookmark spelling]}]
   (let [{:keys [root repo] :as world} (push-world bookmark)
         reply (atom nil) asked (atom [])]
@@ -143,12 +136,10 @@
       (finally (fs/delete-tree root)))))
 
 (deftest a-gated-push-reaches-the-remote-only-when-approved
-  ;; Each spelling at least once: a sample let jj's own wording go unread.
   (doseq [[spelling bookmark] (map vector spellings (cycle ["main" "feature/x" "push-local" "v1.2"]))]
     (is (= [] (push-failures {:bookmark bookmark :spelling spelling})) spelling)))
 
 (defn- unclear-failures
-  "A line whose push the approval could not name exactly must neither ask nor push."
   [{:keys [bookmark line]}]
   (let [{:keys [root repo] :as world} (push-world bookmark)
         reply (atom (str "OK " token)) asked (atom [])]
@@ -221,7 +212,6 @@
   (into {} (for [d ["local" "vault"] f (fs/list-dir (fs/path dir d))] [(str d "/" (fs/file-name f)) (slurp (str f))])))
 
 (defn- local-failures
-  "What went wrong doing ACCESS once under each verdict, each on fresh files."
   [access]
   (let [f (or (accesses access) (bystanders access))
         reply (atom nil) asked (atom [])
@@ -251,7 +241,6 @@
                  [bad verdict r])))))))
 
 (deftest local-files-are-touched-only-when-approved
-  ;; Every access under every verdict: the whole space is small enough to run.
   (doseq [access (concat (keys accesses) (keys bystanders))]
     (is (= [] (local-failures access)) (str access))))
 
@@ -285,7 +274,6 @@
 (def ^:private threshold 1000)
 
 (defn- budget-world
-  "A controller with Workers W1 on T1 and W2 on T2, both in a live session."
   [clock]
   (let [root (str (fs/create-temp-dir {:prefix "varv-budget-"}))
         convs (str (fs/path root "convs")) tokens (atom {})
@@ -309,8 +297,6 @@
   (count (filter #(str/includes? (str (:text %)) "[Budget]") (vals (:outbox @(:state c))))))
 
 (defn- budget-failures
-  "Where the warnings W1 gets part from a model of them: one for each threshold
-  its spending reaches, which only an approved override of its thread raises."
   [steps]
   (let [clock (atom 1765843200000) reply (atom nil) asked (atom [])]
     (with-biogate reply asked

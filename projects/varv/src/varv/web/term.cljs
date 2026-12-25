@@ -18,8 +18,6 @@
 (def ^:private font-sizes [9 10 11 12 13 14 16 18 20])
 (def ^:private default-mods {:ctrl :off :alt :off :shift :off})
 
-;; The phone's page is paper (phone.css, T630): Kaj's dark-terminal colours are
-;; remapped onto it there; the desktop's dark page draws them as they are (T608).
 (def ^:private paper?
   (.-matches (js/matchMedia "(hover: none) and (pointer: coarse)")))
 
@@ -56,7 +54,6 @@
                 :flags 0
                 :has-structured-val false
                 :grid {}
-                ;; kaj's scrollback above the screen: {:pane :lines :at}, or nil
                 :history nil
                 :history-loading false
                 :table nil
@@ -81,16 +78,9 @@
 
 (defonce ^:private kbd-ref (atom nil))
 (defonce ^:private screen-ref (atom nil))
-;; The screen's distance from its bottom to keep when history is put above it,
-;; so loading it does not move what the person is reading.
 (defonce ^:private anchor (atom nil))
-;; Whether the screen follows new output: true until the person scrolls up.
 (defonce ^:private stuck (atom true))
 (defonce ^:private utf8-decoder (js/TextDecoder. "utf-8"))
-
-;; ---------------------------------------------------------------------------
-;; Binary PhoneDeltaHeader + RLE RowDelta Decoding (Section 5.2)
-;; ---------------------------------------------------------------------------
 
 (defn- b64->bytes [b64]
   (let [bin (js/atob b64)
@@ -153,10 +143,6 @@
                                     "")]
                           (recur (inc r) end (conj rvec {:fg fg :bg bg :attrs attrs :text txt})))))]
                 (recur (inc i) next-pos (assoc acc row-idx runs))))))))))
-
-;; ---------------------------------------------------------------------------
-;; Warm Paper Color Remapping (WCAG-Contrast-Aware Ink & Tints)
-;; ---------------------------------------------------------------------------
 
 (defn- parse-rgb-css [s]
   (when (string? s)
@@ -262,7 +248,6 @@
         out))))
 
 (defn- inverse-cell?
-  "Kaj pre-swaps inverse cells' fg/bg: dark terminal bg becomes fg, light fg becomes bg."
   [fg-str bg-str]
   (when (and fg-str bg-str)
     (when-let [[fr fg fb] (parse-rgb-css fg-str)]
@@ -271,7 +256,6 @@
              (> (rel-lum br bg bb) 0.45))))))
 
 (defn- paper-style
-  "Transform a varv.web.termgrid style map onto varv's warm paper palette."
   [{:keys [fg bg] :as style}]
   (if (empty? style)
     style
@@ -283,13 +267,7 @@
           fg' (assoc :fg fg')
           bg' (assoc :bg bg'))))))
 
-;; ---------------------------------------------------------------------------
-;; State Application, WebSocket Streaming & Clean HTTP Fallback
-;; ---------------------------------------------------------------------------
-
 (defn- apply-decoded!
-  "Fold DECODED into tstate only when it is for the pane the tab is showing;
-  ignore frames still in flight after a tab switch."
   [decoded transport]
   (when (and decoded (= (str (:pane-id decoded)) (str (:pane-id @tstate))))
     (swap! tstate
@@ -526,10 +504,6 @@
                      (js/setTimeout #(fetch-json! (str "/api/kaj/pane/" pid "/frame") apply-frame!) 60)))
             (.catch (fn [e] (swap! tstate assoc :error (str e)))))))))
 
-;; ---------------------------------------------------------------------------
-;; Sticky Modifiers (Ctrl / Alt / Shift) & VT Key Sequence Encoding
-;; ---------------------------------------------------------------------------
-
 (defn- cycle-mod [cur]
   (case cur
     :off :once
@@ -674,10 +648,6 @@
     (swap! tstate assoc :font-px next-px)
     (save-prefs!)))
 
-;; ---------------------------------------------------------------------------
-;; Structured skal Table / Card View (Filtering, Numeric/Text Sort, H-Scroll)
-;; ---------------------------------------------------------------------------
-
 (defn- table-cols [table]
   (when (map? table)
     (or (seq (:cols table)) (seq (:headers table)))))
@@ -754,10 +724,6 @@
                (for [[ci cell] (map-indexed vector row)]
                  [:td {:key ci} (str cell)])]))]]]])))
 
-;; ---------------------------------------------------------------------------
-;; HTML Terminal Screen, Scrollback History & Markdown Reader View
-;; ---------------------------------------------------------------------------
-
 (defn- near-bottom? [el]
   (< (- (.-scrollHeight el) (.-scrollTop el) (.-clientHeight el)) 24))
 
@@ -771,7 +737,6 @@
 (def ^:private history-lines 2000)
 
 (defn- load-history!
-  "Fetch the shown pane's scrollback from kaj and put it above the screen."
   []
   (let [pid (:pane-id @tstate)]
     (when-not (:history-loading @tstate)
@@ -790,8 +755,6 @@
           (.catch (fn [e] (swap! tstate assoc :history-loading false :error (str e))))))))
 
 (defn- on-scroll!
-  "Follow output only at the bottom; at the top, bring in kaj's scrollback,
-  or refresh it when it is older than a few seconds."
   [el]
   (reset! stuck (near-bottom? el))
   (when (and (< (.-scrollTop el) 8) (> (.-scrollHeight el) (.-clientHeight el)))
@@ -807,8 +770,6 @@
     [(or body s) (or trail "")]))
 
 (defn- linkify-text
-  "Turn URLs and varv T/W refs inside text S into tappable links while keeping
-  identical textContent for screen-vs-kaj checks."
   [s]
   (if (or (not (string? s)) (zero? (.-length s)))
     [s]
@@ -840,8 +801,6 @@
        text])))
 
 (defn- row-view
-  "Row R as a span; JOINT is the space a row that ran on at a trimmed space
-  gives back before the next."
   [grid cursor-x cursor-y cursor-vis linkify? r joint]
   (let [segs (tg/row-segments (get grid r) (when (and cursor-vis (= r cursor-y)) cursor-x))]
     [:span.kaj-row {:key r :data-row (str r)}
@@ -855,8 +814,6 @@
   (tg/run-on (tg/row-width (get grid a)) (tg/row-starts-wide? (get grid b)) cols))
 
 (defn- history-view
-  "Kaj's scrollback rows (plain text) above the screen, joined into lines
-  where a row ran on when Wrap is on."
   [lines cols wrap]
   (list
    [:div.kaj-history {:key "history"}
@@ -974,10 +931,6 @@
                       (send-input! vt)
                       (clear-once-mods!)))}}])
 
-;; ---------------------------------------------------------------------------
-;; Input Controls (Sticky Modifiers & Expandable Drawers)
-;; ---------------------------------------------------------------------------
-
 (defn- mod-chip [k label state]
   [:button.chip.kaj-mod
    {:key (name k)
@@ -1070,17 +1023,11 @@
                            :click (fn [_] (swap! tstate assoc :mods default-mods))}}
         "Clear"]])))
 
-;; ---------------------------------------------------------------------------
-;; Main View
-;; ---------------------------------------------------------------------------
-
 (defn- view-group
-  "CONTROLS of the view under LABEL, which only the phone's sheet shows."
   [label & controls]
   (into [:div.kaj-group [:span.kaj-glabel label]] controls))
 
 (defn- choice
-  "One of a group's options, ON when it is the one that holds."
   [on class label pick!]
   [:button.chip {:type "button"
                  :class (cond-> [class] on (conj "on"))
@@ -1130,7 +1077,6 @@
          (list [:b.kaj-num (inc idx)] " " (:title t))])
       [:button.chip.kaj-new {:type "button" :aria-label "New tab" :on {:click (fn [_] (ctl! "tab.new" nil))}} "+"]]
 
-     ;; A row of its own on the desktop, a sheet behind View on the phone.
      [:div.kaj-view-sheet {:class (when (:view-open ts) "open")
                            :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e))
                                                  (swap! tstate assoc :view-open false)))}}

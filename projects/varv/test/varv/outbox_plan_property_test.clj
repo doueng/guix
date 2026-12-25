@@ -23,8 +23,6 @@
   (if (map? entry) entry {:state entry :paused? false}))
 
 (defn- world-of
-  "The controller's state, the mailbox files as [conversation message], and
-  each conversation's transcript: the messages its session recorded."
   [{:keys [rows workers router-paused?]}]
   (let [outbox (into {} (map-indexed (fn [i r] (let [id (str "o" (inc i))]
                                                  [id (cond-> (-> r (dissoc :file?) (assoc :id id :text (str "t" i)))
@@ -46,7 +44,6 @@
      :ids {}}))
 
 (defn- perform
-  "WORLD after the effects of PLAN, as super/dispatch! performs them."
   [world plan]
   (reduce (fn [w [kind x y]]
             (case kind
@@ -56,11 +53,6 @@
           world plan))
 
 (defn- scan
-  "WORLD after the session of conversation CONV takes its mail, as
-  session/take-mail! and record! do: a message is delivered and recorded,
-  then its file deleted; a file whose message the transcript holds, as when
-  a pass crashed between the send and its record and sent it again, is
-  deleted unread."
   [world conv]
   (reduce (fn [w [c m :as f]]
             (cond (not= c conv) w
@@ -91,10 +83,8 @@
                              (and (seq ws) (every? #(finished-states (:state %)) ws))))
             sends)
       (conj [:sent-to-a-finished-worker sends])
-      ;; Paused conversations must only receive :cancel deliveries
       (some (fn [[[_ conv _] cmd]] (and (held conv) (not= :cancel (:delivery (row-of cmd))))) pairs)
       (conj [:sent-non-cancel-to-paused pairs])
-      ;; Router batch rules: held when paused or all summaries; otherwise sent as one oldest-first batch
       (and (held "router") (seq sent-router))
       (conj [:sent-to-paused-router sent-router])
       (and router-all-summary? (seq sent-router))
@@ -102,14 +92,12 @@
       (and (not (held "router")) (seq router-pending) (not router-all-summary?)
            (not= (mapv :id router-pending) (mapv #(get-in (second %) [1 :args :outbox]) sent-router)))
       (conj [:router-batch-wrong-order-or-split sent-router router-pending])
-      ;; Router prefixing & nil :kind
       (some (fn [[[_ _ msg] cmd]]
               (let [o (row-of cmd)
                     want-text (str (when-not (= :summary (:delivery o)) (str (:id o) " ")) (:text o))]
                 (or (not= want-text (:text msg)) (some? (:kind msg)))))
             sent-router)
       (conj [:router-prefix-or-kind-wrong sent-router])
-      ;; Worker :kind matches #{:steer :cancel} and per-conv oldest-first order
       (some (fn [[[_ _ msg] cmd]]
               (let [o (row-of cmd)
                     want-kind (#{:steer :cancel} (:delivery o))]
@@ -127,7 +115,6 @@
       (conj [:send-not-recorded plan]))))
 
 (defn- note-ids
-  "WORLD with the message id each send of PLAN wrote, by row."
   [world plan]
   (reduce (fn [w [kind _ y :as e]]
             (if (= :mailbox/send kind)
@@ -153,8 +140,6 @@
       (update-in [:state :workers] update-vals #(dissoc % :paused))))
 
 (defn- run-case
-  "What case C breaks of the rules, round by round. NOTE!, when given, sees
-  each round as [world-before plan crash world-after]."
   [{:keys [rounds] :as c} & [note!]]
   (let [initial (world-of c)]
     (loop [[{:keys [crash scans]} & more :as rs] rounds world initial]
@@ -170,7 +155,6 @@
           (if (seq problems)
             problems
             (recur more (reduce scan world (keep-indexed (fn [i conv] (when (nth scans i) conv)) conversations)))))
-        ;; The end: pauses lift, no more crashes; sessions take everything between passes.
         (let [settle (fn [w] (reduce scan (perform w (plan-of w)) conversations))
               w (nth (iterate settle (unpause-all world)) 3)
               init-outbox (get-in initial [:state :outbox])
@@ -179,8 +163,6 @@
               left (remove #(or (#{:done :dropped} (:state %))
                                 (and router-all-summary? (= "router" (:conversation %)) (= :summary (:delivery %))))
                            (vals (:outbox (:state w))))
-              ;; A row that started :pending for a live addressee (not held in all-summary router batch)
-              ;; MUST end :done (never wrongly :dropped) AND have been read exactly once.
               wrongly-dropped (for [[id {st :state conv :conversation}] init-outbox
                                     :let [o (get-in w [:state :outbox id])]
                                     :when (and (= :pending st) (live-conv? (:state initial) conv) (= :dropped (:state o)))]
@@ -195,14 +177,10 @@
             (seq lost) (conj [:done-but-never-read lost])))))))
 
 (defn check
-  "The rules case C breaks, [] when it keeps them. desktop/build/pbt runs this
-  property with agent-written generators."
   [c]
   (vec (run-case c)))
 
 (defn- abstract
-  "WORLD as the row states each kind of conversation holds (the Router's, a
-  live Worker's, a finished Worker's), and whether a mailbox file waits."
   [{:keys [state files]}]
   (let [finished (set (keep #(when (finished-states (:state %)) (:conversation %)) (vals (:workers state))))
         who #(cond (= "router" %) :router (finished %) :finished :else :live)]
@@ -211,10 +189,6 @@
      (boolean (seq files))]))
 
 (defn observe
-  "Case C as the harness sees it: each round's abstract world, the kinds of
-  effect its pass planned, whether it crashed, and labels for the paths that
-  matter (a crash between a send and its record, a resend, a cancel row,
-  paused holding, all-summary batch holding), with the rules it broke as :problems."
   [c]
   (let [rounds (atom [])
         problems (vec (run-case c (fn [before plan crash after] (swap! rounds conj [before plan crash after]))))]

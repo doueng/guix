@@ -11,15 +11,12 @@
             [clojure.string :as str]))
 
 (defn default-claude
-  "Claude Code as argv, through the Guix loader, because the ~/.local/bin wrappers find home as /root under unshare -r."
   []
   [(str (fs/home) "/.guix-home/profile/lib/ld-linux-aarch64.so.1") "--argv0" "claude"
    (str (or (System/getenv "PI_CODING_AGENT_DIR") (str (fs/home) "/.pi/agent"))
         "/npm/node_modules/@anthropic-ai/claude-agent-sdk-linux-arm64/claude")])
 
 (defn mcp-stub!
-  "Serve the clojure tool over MCP on stdio with the description in DESC-FILE. Each call's arguments are appended
-  to OUT-FILE and answered without running."
   [desc-file out-file]
   (let [desc (slurp desc-file)]
     (doseq [line (line-seq (java.io.BufferedReader. *in*)) :when (seq line)]
@@ -44,8 +41,6 @@
     (when (sequential? c) (keep #(when (= "tool_use" (:type %)) (:id %)) c))))
 
 (defn cut
-  "The prefix of session file F before the response that made tool call ID: {:kept lines, :resend the user entry
-  that preceded it, :shape the last request shape before it, :assistant the recorded entry}, or nil."
   [f id]
   (let [lines (vec (str/split-lines (slurp f)))
         es (mapv #(try (json/parse-string % true) (catch Exception _ {})) lines)]
@@ -59,7 +54,6 @@
          :assistant (es hit)}))))
 
 (defn session-file
-  "The Claude Code session file under the conversation's project directory that holds tool call ID."
   [claude-dir cwd id]
   (let [d (project-dir claude-dir cwd)]
     (when (fs/directory? d)
@@ -82,9 +76,6 @@ cd \"$cwd\"
 exec \"$@\"")
 
 (defn fork-once
-  "Fork the recorded call ID of session file F under SYSTEM and DESC. Returns {:code :cost :error}, where :code is
-  the first tool call the fork made, which was recorded and not run. Optional :model and :effort override what
-  the recorded assistant message used."
   [f id system desc {:keys [claude repo claude-dir model effort] :or {claude-dir default-claude-dir}}]
   (let [{:keys [kept resend assistant]} (cut f id)
         cwd (:cwd resend)
@@ -127,7 +118,6 @@ exec \"$@\"")
        :error (when-not code (str "no tool call; exit " (:exit r) ": " (subs (str (:err r)) 0 (min 300 (count (str (:err r)))))))})))
 
 (defn render
-  "{:system :tool-description} of INIT's manifest rendered in REPO, as a super Worker when SUPER?."
   [init repo super?]
   (let [out (str (fs/create-temp-file {:suffix ".edn"}))
         env (cond-> (dissoc (into {} (System/getenv)) "VARV_SUPER_TOKEN" "VARV_ROLE")
@@ -146,7 +136,6 @@ exec \"$@\"")
           :else {:choice :other})))
 
 (defn eligible-steps
-  "Tool calls in TRACE whose recorded code did file work: [{:trace :id :code :choice :class}]."
   [{:keys [dir messages]}]
   (for [m messages c (:tool_calls m)
         :let [code (:code (try (json/parse-string (get-in c [:function :arguments]) true) (catch Exception _ nil)))
@@ -155,8 +144,6 @@ exec \"$@\"")
     (merge {:trace dir :id (:id c) :code code} ch)))
 
 (defn- pick
-  "Up to N steps: the FIRST eligible steps of each trace when given, since a session's own earlier calls prime its
-  later ones, else at most PER-TRACE from each trace in a fixed pseudo-random order."
   [steps n per-trace first]
   (let [shuffled (fn [xs] (let [l (java.util.ArrayList. ^java.util.Collection xs)]
                             (java.util.Collections/shuffle l (java.util.Random. 7)) (vec l)))]
@@ -169,9 +156,6 @@ exec \"$@\"")
     (-> (rendered [arm repo super?]) (update :system str/replace repo cwd))))
 
 (defn run!
-  "Fork each picked step once per arm and sample, appending results to OUT/forks.jsonl and skipping those already
-  there. ARMS maps a name to :recorded or an init file. MATCH, a regex, keeps only steps whose recorded code matches.
-  Optional :model and :effort override the recorded model and effort."
   [out {:keys [roots n per-trace first samples arms claude repo claude-dir match model effort]
          :or {n 10 per-trace 2 samples 1 repo "/home/engstrand/guix" claude-dir default-claude-dir}}]
   (fs/create-dirs out)
@@ -210,7 +194,6 @@ exec \"$@\"")
 (defn- choice-cell [{:keys [choice class]}] (str/join " " (keep #(some-> % name) [choice class])))
 
 (defn- step-table
-  "Markdown: per forked step, the recorded choice and each arm's, so a habit the session set shows as rows."
   [results]
   (let [arms (sort (distinct (map :arm results)))]
     (str "\n| trace | step | recorded | " (str/join " | " arms) " |\n|" (str/join (repeat (+ 3 (count arms)) "---|")) "\n"
@@ -220,8 +203,6 @@ exec \"$@\"")
                           (str/join " | " (for [a arms] (str/join ", " (map choice-cell (by-arm a))))) " |\n"))))))
 
 (defn report
-  "Markdown: per arm, forks, calls made, helper share among file-work choices and list cost. A fork retried
-  after an error counts once, as its last result."
   [results]
   (let [results (vals (into {} (map (juxt (juxt :id :arm :sample) identity) results)))]
    (str "| arm | forks | calls | file work | helper share | list cost |\n|---|---|---|---|---|---|\n"
