@@ -27,6 +27,8 @@ pub const gc_stack_margin_slots: u32 = 64;
 
 pub const gc_segments_max: u32 = 16;
 
+pub const retired_mappings_max: usize = 4096;
+
 pub const fibers_max: usize = 256;
 pub const fiber_slice_ms: i64 = 10;
 pub const ffi_callbacks_max: usize = 64;

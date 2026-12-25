@@ -109,6 +109,7 @@ if [ "${FAST:-}" != 1 ]; then
 fi
 build/snabb test/runtime/flat.clj
 FBB_GC_BUDGET_KB=256 build/snabb test/runtime/flat.clj
+build/snabb test/runtime/flat_unmap_props.clj build/snabb
 build/snabb test/runtime/facts_gc.clj build/snabb "$PWD/build/facts-daemon"
 build/snabb test/runtime/vm_jit_gc_props.clj build/snabb
 FBB_GC_VERIFY=1 FBB_GC_BUDGET_KB=64 build/snabb test/runtime/vm_jit_gc_props.clj build/snabb

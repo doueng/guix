@@ -445,6 +445,7 @@ snabb_image_binary(
         ("mkdirs_race_test", "test/runtime/mkdirs_race.clj", ["$(rootpath :snabb)"], [":snabb"], {}, []),
         ("flat_test", "test/runtime/flat.clj", [], [], {}, []),
         ("flat_gc_test", "test/runtime/flat.clj", [], [], {"FBB_GC_BUDGET_KB": "256"}, []),
+        ("flat_unmap_props_test", "test/runtime/flat_unmap_props.clj", ["$(rootpath :snabb)"], [":snabb", "test/runtime/flat_unmap_child.clj"], {}, []),
         ("gc_stress_test", "test/runtime/gc_stress.clj", [], [], {"FBB_GC_STRESS": "1"}, ["slow"]),
         ("gc_stress_verify_test", "test/runtime/gc_stress.clj", [], [], {"FBB_GC_VERIFY": "1", "FBB_GC_STRESS": "1"}, ["slow"]),
         ("vm_jit_gc_props_test", "test/runtime/vm_jit_gc_props.clj", ["$(rootpath :snabb)"], [":snabb"], {}, ["slow"]),

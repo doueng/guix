@@ -48,7 +48,7 @@ var reuse_next: u32 = 0;
 var hole_block: u32 = 0;
 var hole_line: u32 = lines_per_block;
 var hole_block_stale = false;
-var hole_start: usize = 0;
+pub var hole_start: usize = 0;
 
 pub var allocated_bytes: usize = 0;
 

@@ -226,7 +226,7 @@ pub var call_frames: [limits.call_depth_max + 4]?*FnProto = @splat(null);
 pub var native_floor: usize = 0;
 
 pub const Binding = struct { v: *value.Var, val: Value, frame: u32 };
-var bindings: [limits.binding_stack_max]Binding = undefined;
+pub var bindings: [limits.binding_stack_max]Binding = undefined;
 pub var bindings_len: u32 = 0;
 var binding_frame: u32 = 0;
 

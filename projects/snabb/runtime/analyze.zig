@@ -19,7 +19,7 @@ const E = err.Error;
 
 const Bind = struct { sym: *value.Symbol, slot: u32 };
 
-var bind_stack: [limits.frame_locals_max * 4]Bind = undefined;
+pub var bind_stack: [limits.frame_locals_max * 4]Bind = undefined;
 var bind_top: u32 = 0;
 
 pub const FnCtx = struct {

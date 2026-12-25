@@ -56,7 +56,7 @@ fn release(rx: *Regex) void {
 }
 
 pub var tracking = false;
-var tracked: [1024]*Regex = undefined;
+pub var tracked: [1024]*Regex = undefined;
 var tracked_len: usize = 0;
 
 pub fn releaseForImage() void {

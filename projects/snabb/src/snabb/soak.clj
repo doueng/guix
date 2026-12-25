@@ -30,6 +30,7 @@
   [["build/snabb" "test/runtime/facts_gc.clj" "build/snabb" daemon (str seed)]
    ["build/snabb" "test/runtime/gc_roots_props.clj" "build/snabb-gc-stress" daemon (str seed)]
    ["build/snabb" "test/runtime/vm_jit_gc_props.clj" "build/snabb" (str seed)]
+   ["build/snabb" "test/runtime/flat_unmap_props.clj" "build/snabb" (str seed) "300"]
    ["snabb" "pbt" "snabb" "20" (str seed)]])
 
 (defn- loaded-failures

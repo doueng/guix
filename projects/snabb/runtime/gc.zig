@@ -172,7 +172,10 @@ pub fn retireMapping(mem: []align(std.heap.page_size_min) const u8) void {
     std.debug.assert(at == retired.items.len or lo + mem.len <= @intFromPtr(retired.items[at].mem.ptr));
     retired.insert(std.heap.page_allocator, at, .{ .mem = mem }) catch return;
     gen_minor_ok = false;
-    heap.allocated_bytes += mem.len;
+    // munmap frees whole pages, and the kernel limits how many mappings a process
+    // has: small regions must bring on a collection by their number, not their size.
+    const pages = std.mem.alignForward(usize, mem.len, std.heap.pageSize());
+    heap.allocated_bytes += @max(pages, heap.budget_bytes / limits.retired_mappings_max);
 }
 
 fn retiredIndex(w: usize) usize {
@@ -215,6 +218,11 @@ pub fn enabled() bool {
 
 pub fn due() bool {
     return on and heap.allocated_bytes >= heap.budget_bytes;
+}
+
+pub fn writableSegments() []const Range {
+    if (segments_len == 0) findSegments();
+    return segments[0..segments_len];
 }
 
 fn findSegments() void {

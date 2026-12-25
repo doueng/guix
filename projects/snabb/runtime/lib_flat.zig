@@ -457,13 +457,16 @@ fn readFdF(args: []Value) E!Value {
     return relocateAndReturn(mem, frame_len, "pipe");
 }
 
+/// Zero-copy values are raw pointers into the mapping, and any view of them may
+/// outlive this call. So the collector unmaps the region once nothing reachable
+/// points into it; until then the held values stay readable.
 fn unmapF(args: []Value) E!Value {
     if (args.len != 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.flat/unmap!", .{args.len});
     if (!args[0].isObj()) return .false;
     const addr = args[0].bits();
     for (mapped_regions.items(), 0..) |r, i| {
         if (addr >= r.data_lo and addr < r.data_hi) {
-            posix.munmap(r.ptr[0..r.len]);
+            gc.retireMapping(r.ptr[0..r.len]);
             mapped_total_bytes -|= r.len;
             _ = mapped_regions.swapRemove(i);
             return .true;
