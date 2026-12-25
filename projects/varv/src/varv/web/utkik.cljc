@@ -18,6 +18,12 @@
 
 (defn live-card? [card] (boolean (seq (actions card))))
 
+(defn holds-snooze?
+  "Whether CARD keeps its thread under Needs you through a snooze: it is live and cannot be put off."
+  [card]
+  (let [can (actions card)]
+    (boolean (and (seq can) (not (contains? can :defer))))))
+
 (defn options
   "CARD's options as [{:n :label :recommended}], numbered from 1 as :pick! takes them."
   [{:keys [options recommended]}]

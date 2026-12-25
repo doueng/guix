@@ -332,7 +332,7 @@
 (defn- detail-view [{:keys [inbox threads thread-errors refused busy live] :as k} id]
   (let [t (get threads id)
         row (some #(when (= id (:id %)) %) (mapcat :threads (:sections inbox)))
-        {:keys [title status work-state source project trouble final final-from messages ticket archived-at cards] :as h} (or t row)
+        {:keys [title status work-state source project trouble final final-from messages ticket archived-at cards badge] :as h} (or t row)
         off (contains? busy id)]
     [:section.detail {:replicant/key id}
      [:header.dh
@@ -363,10 +363,15 @@
          [:div.noted (text-form [:utkik-note id] "Add a note" "" off #(command! id "note!" {:text %} "Note added"))]
          [:div.acts
           [:button {:type "button" :disabled off :on {:click #(command! id "unread!" {} "Marked unread")}} "Unread"]
-          [:button {:type "button" :disabled off :on {:click #(command! id "snooze!" {:until "tomorrow"} "Snoozed until tomorrow")}} "Snooze"]
+          [:button {:type "button" :disabled off :on {:click #(command! id "snooze!" {:until "tomorrow"}
+                                                                               (if (some u/holds-snooze? cards)
+                                                                                 "Snoozed, but its decision still needs you"
+                                                                                 "Snoozed until tomorrow"))}} "Snooze"]
           (if archived-at
             [:button {:type "button" :disabled off :on {:click #(command! id "reopen!" {} "Reopened")}} "Reopen"]
-            [:button {:type "button" :disabled off :on {:click #(command! id "archive!" {} "Archived")}} "Archive"])]))]]))
+            (if (pos? (or badge 0))
+              [:button {:type "button" :disabled off :on {:click #(command! id "archive!" {:dismiss true} "Dismissed and archived")}} "Dismiss and archive"]
+              [:button {:type "button" :disabled off :on {:click #(command! id "archive!" {} "Archived")}} "Archive"]))]))]]))
 
 (defn- toast-view [{:keys [outgoing toast]}]
   (if-let [[card {:keys [label]}] (first outgoing)]

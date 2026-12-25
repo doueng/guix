@@ -690,11 +690,19 @@
 
 (defn- on-triage? [h] (= :triage (second (:card h))))
 
+(defn- leave!
+  "Archives or cancels (WANT) the thread here as v/way-out has it, after its question if any."
+  [want]
+  (let [thread (thread-here)
+        {:keys [command args ask said]} (v/way-out (or (thread-of thread) {:id thread}) want)]
+    (when (or (nil? ask) (t/yes? ask))
+      (act! command args said))))
+
 (defcommand utkik-accept "Accept the triage card here, else archive the thread (a)." []
   (let [h (here)]
     (if (on-triage? h)
       (act! :triage! {:thread (:thread h) :card (first (:card h)) :decision :accept} "accepted")
-      (let [thread (thread-here)] (act! :archive! {:thread thread} (str "archived " thread))))))
+      (leave! :archive))))
 
 (defn- ask-until [prompt]
   (when-let [w (t/select prompt ["tomorrow" "next week" "a date…"])]
@@ -707,15 +715,17 @@
         (act! :triage! {:thread (:thread h) :card (first (:card h)) :decision :defer :until w} (str "deferred until " w)))
       (let [thread (thread-here)]
         (when-let [w (ask-until (str "Snooze " thread " until: "))]
-          (act! :snooze! {:thread thread :until w} (str "snoozed until " w)))))))
+          (act! :snooze! {:thread thread :until w}
+                (fn [{n :open}]
+                  (if (pos? (or n 0))
+                    (str thread " still needs you: answer or dismiss its " (v/decisions n))
+                    (str "snoozed until " w)))))))))
 
-(defcommand utkik-cancel "Dismiss the triage card here, else cancel the thread after asking (x)." []
+(defcommand utkik-cancel "Dismiss the triage card here, else cancel the thread's work after asking, or archive it when nothing runs (x)." []
   (let [h (here)]
     (if (on-triage? h)
       (act! :triage! {:thread (:thread h) :card (first (:card h)) :decision :dismiss} "dismissed")
-      (let [thread (thread-here)]
-        (when (t/yes? (str "Cancel " thread "?"))
-          (act! :cancel! {:thread thread} (str "cancelled " thread)))))))
+      (leave! :cancel))))
 
 (defcommand utkik-dismiss "Dismiss the card here, or the thread's only open card, after asking (D)." []
   (let [h (here)

@@ -75,6 +75,31 @@
   [t]
   (vec (sort-by card-order (filter live-card? (:cards t)))))
 
+(defn decisions [n] (str n " open decision" (when (not= 1 n) "s")))
+
+(defn way-out
+  "How thread T leaves the inbox when the owner wants to :archive or :cancel
+  it: {:command :args :said}, with :ask when that would stop work or dismiss
+  a decision. Only running work can be cancelled, and a ticket's only by
+  stopping the ticket; any other thread is archived. An alert (:obs) has
+  nobody waiting, so it goes without a question."
+  [{:keys [id source work-state badge]} want]
+  (let [running? (contains? #{:queued :working :waiting} (kw work-state))
+        n (or badge 0)]
+    (cond
+      (and (= :cancel want) running? (= :ticket (kw source)))
+      {:command :stop-ticket! :args {:ticket id :reason "Stopped from Tern"} :said (str "stopped " id)
+       :ask (str "Stop " id " and its agents for good?")}
+
+      (and (= :cancel want) running? (not= :obs (kw source)))
+      {:command :cancel! :args {:thread id} :said (str "cancelled " id) :ask (str "Cancel " id "?")}
+
+      (and (pos? n) (not= :obs (kw source)))
+      {:command :archive! :args {:thread id :dismiss true} :said (str "dismissed and archived " id)
+       :ask (str "Dismiss " id "'s " (decisions n) " and archive it?")}
+
+      :else {:command :archive! :args {:thread id} :said (str "archived " id)})))
+
 (defn card-by-id [t short-id] (some #(when (= (str short-id) (str (:short-id %))) %) (:cards t)))
 
 (defn counts

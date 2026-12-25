@@ -29,9 +29,9 @@
   send ID [CARD]                send the drafted answer
   approve ID [CARD]             approve an approval card
   triage ID CARD accept|defer|dismiss [WHEN]
-  dismiss ID [CARD]             dismiss a card
+  dismiss ID [CARD]             dismiss a card; with archive ID --dismiss, all that need you
   snooze ID WHEN                WHEN: tomorrow, next week, YYYY-MM-DD or epoch ms
-  archive ID | reopen ID | cancel ID | open ID
+  archive ID [--dismiss] | reopen ID | cancel ID | open ID
   read ID...|all | unread ID...
   register PORT                 reload the view on PORT after each change
   policy                        show current policy version, accept-mode and spec-dir
@@ -236,7 +236,9 @@
                                                        :until (when d (str/join " " (drop 3 args)))})))
       "dismiss" (do (need 1) (prn (req! :dismiss! {:thread a :card (card-arg b)})))
       "snooze" (do (need 2) (prn (req! :snooze! {:thread a :until (str/join " " (rest args))})))
-      "archive" (do (need 1) (prn (req! :archive! {:thread a})))
+      "archive" (do (need 1)
+                    (when-not (contains? #{nil "--dismiss"} b) (fail! (str "utkik archive: unknown argument " b)))
+                    (prn (req! :archive! (cond-> {:thread a} b (assoc :dismiss true)))))
       "reopen" (do (need 1) (prn (req! :reopen! {:thread a})))
       "cancel" (do (need 1) (prn (req! :cancel! {:thread a})))
       "open" (do (need 1) (prn (req! :open! {:thread a})))

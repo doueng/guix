@@ -26,7 +26,7 @@
 
 (def card-fields
   [:id :thread :short-id :kind :state :version :text :options :recommended :details :evidence
-   :severity :why :due :due-at :blocking :stale-meta :seq :draft])
+   :severity :why :due :due-at :blocking :stale-meta :seq :draft :dismissed-at])
 
 (def card-content
   "The card fields a connector sets; a change to any of them bumps :version."
@@ -173,6 +173,8 @@
        (contains? #{:high :medium nil} (some-> (:severity card) keyword))
        (live? card)
        (or (nil? (:due-at card)) (core/snooze-due? (:due-at card) now-ms))))
+
+(defn- asks-owner? [now-ms card] (or (open-blocking? card) (due-triage? now-ms card)))
 
 (defn- view-threads
   "Each [thread cards] of PAIRS as a surface shows it: the thread's fields,
@@ -374,6 +376,12 @@
                {:card (:id card) :version (:version card) :state (:state card)}))
     (:ok r)))
 
+(def dismiss-quiet-ms
+  "How long an anomaly the owner dismissed stays out of sight when it fires
+  again. Its source may not report it again for days, so the firing is kept
+  as a deferred card rather than dropped."
+  86400000)
+
 (defn- stepped [card action next-state extra]
   (-> card (merge extra) (assoc :state next-state) (update :version inc)))
 
@@ -406,6 +414,40 @@
   (merge {:action action :thread tid} (when card {:card card}) more))
 
 (declare decide decide-approve-design roll-up next-ticket-id ticket-thread-id step-ticket! check-dispatch! make-assignment)
+
+(defn- open-count
+  "How many decisions thread TID still asks of the owner after EVENTS."
+  [state now-ms tid events]
+  (let [cards (thread-cards (fold-all state events) tid)]
+    (count (filter #(asks-owner? now-ms %) cards))))
+
+(defn- dismiss-cards
+  "CARDS of thread TID dismissed by the owner: {:events :outbound}. MORE goes
+  into each decision."
+  [now-ms tid cards & {:as more}]
+  (let [done (for [c cards] (stepped c :dismiss (step! c :dismiss nil) {:dismissed-at now-ms}))]
+    {:events (mapv #(card-event now-ms :dismiss %) done)
+     :outbound (mapv #(merge (decision :dismiss tid %) more) done)}))
+
+(defn- alert?
+  "Whether thread T with CARDS is an anomaly that a trigger observed. Nobody
+  works on it or waits for its answer."
+  [t cards]
+  (or (= :obs (:source t)) (boolean (some #(get-in % [:stale-meta :trigger]) cards))))
+
+(defn- put-away
+  "The owner's archive of thread TID. An alert's cards are dismissed with it.
+  Any other thread's open decisions are dismissed only with DISMISS, and
+  until then keep it under Needs you; :open in the result counts them."
+  [state now-ms tid dismiss]
+  (let [all (thread-cards state tid)
+        cards (cond (alert? (get-in state [:threads tid]) all) (filter live? all)
+                    dismiss (filter #(asks-owner? now-ms %) all))
+        {:keys [events outbound]} (dismiss-cards now-ms tid cards :archiving true)
+        events (conj events (event :archived tid {:archive true}))]
+    {:events events
+     :result {:thread tid :dismissed (count cards) :open (open-count state now-ms tid events)}
+     :outbound (conj outbound (decision :archive tid nil))}))
 
 (defn- owner-command [state now-ms command args]
   (let [tid (when-not (#{:read! :register-view! :new-thread!} command) (resolve-thread state (:thread args)))
@@ -494,7 +536,7 @@
             card (pick-card state tid (:card args) #(and (= :triage (:kind %)) (live? %)) "triage")
             due (when (= :defer action) (parse-until (or (:until args) "tomorrow") now-ms))
             s (step! card action (:version args))
-            card (stepped card action s (when due {:due-at due}))
+            card (stepped card action s (case action :defer {:due-at due} :dismiss {:dismissed-at now-ms} nil))
             obs-trig (get-in card [:stale-meta :trigger])]
         (if (and (= :accept action) obs-trig)
           (let [pol (or (:policy args) (policy/load-policy))
@@ -551,10 +593,8 @@
            :outbound (decision action tid card)}))
 
       :dismiss!
-      (let [card (pick-card state tid (:card args) live? "live")
-            s (step! card :dismiss nil)
-            card (stepped card :dismiss s {})]
-        {:events [(card-event now-ms :dismiss card)] :result (card-result card) :outbound (decision :dismiss tid card)})
+      (let [{:keys [events outbound]} (dismiss-cards now-ms tid [(pick-card state tid (:card args) live? "live")])]
+        {:events events :result (card-result (:card (first outbound))) :outbound outbound})
 
       :note!
       (do (when (str/blank? (:text args)) (refuse! :invalid "note needs :text"))
@@ -564,13 +604,22 @@
                             (when-let [files (attachments-of args)] {:attachments files}))})
 
       :snooze!
-      (let [until (parse-until (:until args) now-ms)]
-        {:events [(event :snoozed tid {:thread-fields {:snoozed-until until}})] :result {:thread tid :snoozed-until until}})
+      ;; Triage due before then waits with the thread. A card that blocks someone does not.
+      (let [until (parse-until (:until args) now-ms)
+            due (when (> until now-ms) (filter #(due-triage? now-ms %) (thread-cards state tid)))
+            cards (for [c due] (stepped c :defer (step! c :defer nil) {:due-at until}))
+            events (conj (mapv #(card-event now-ms :defer %) cards)
+                         (event :snoozed tid {:thread-fields {:snoozed-until until}}))]
+        {:events events
+         :result {:thread tid :snoozed-until until :open (open-count state now-ms tid events)}
+         :outbound (mapv #(decision :defer tid %) cards)})
 
-      ;; An owner's archive goes out to the source; one the source reported (:from-source) does not.
-      :archive! {:events [(event :archived tid {:archive true})]
-                 :result {:thread tid}
-                 :outbound (when-not (:from-source args) (decision :archive tid nil))}
+      ;; An owner's archive goes out to the source; one the source reported
+      ;; (:from-source) does not, and leaves the cards to the source.
+      :archive!
+      (if (:from-source args)
+        {:events [(event :archived tid {:archive true})] :result {:thread tid}}
+        (put-away state now-ms tid (:dismiss args)))
 
       :reopen! {:events [(event :reopened tid {:thread-fields {:archived-at nil :snoozed-until nil}})]
                 :result {:thread tid}
@@ -590,7 +639,11 @@
                            (sort (distinct ids)))]
         {:events (mapv #(event :read % {:read true}) unread) :result {:read (vec unread)}})
 
-      :cancel! {:events [(event :cancel-requested tid {})] :result {:thread tid} :outbound (decision :cancel tid nil)}
+      ;; Nobody works on an alert, so to cancel it is to put it away.
+      :cancel!
+      (if (alert? t (thread-cards state tid))
+        (put-away state now-ms tid (:dismiss args))
+        {:events [(event :cancel-requested tid {})] :result {:thread tid} :outbound (decision :cancel tid nil)})
 
       :open!
       (let [unread (core/unread? (:milestone-seq t 0) (:read-seq t 0))]
@@ -727,6 +780,11 @@
                         (vals (:triggers state)))
               :cooldown))))))
 
+(defn- defer-quietly
+  "Card event E as one the owner need not hear of until the card is due."
+  [e]
+  (update e :data #(-> % (assoc-in [:card :state] :deferred) (dissoc :milestone))))
+
 (defn- decide-ingest [state now-ms args]
   (let [pol (or (:policy args) (policy/load-policy))
         trig-id (or (some-> (:id args) str not-empty)
@@ -783,6 +841,8 @@
                 mine (filter #(get-in % [:stale-meta :trigger]) (thread-cards state tid))
                 ;; A signature keeps one card. Cards from before that have numbers.
                 card (or (first (filter live? mine)) (some #(when (= "obs" (:short-id %)) %) mine))
+                quiet-until (when (= :dismissed (:state card))
+                              (let [until (+ (:dismissed-at card 0) dismiss-quiet-ms)] (when (> until now-ms) until)))
                 up (upsert-thread state now-ms {:source source :external-id ext :title title
                                                 :project (:project args) :preview (first-line text)})
                 st1 (fold-all state (:events up))
@@ -798,8 +858,10 @@
                                               :blocking false
                                               :stale-meta {:trigger trig-id :matched-rules matched-rules :policy-ver (:policy-ver pol)}}
                                        ;; The owner is done with the card, but the anomaly came back: due at
-                                       ;; once, whatever date the card was put off to before.
-                                       (and card (not (live? card))) (assoc :state :open :due-at nil)))
+                                       ;; once, whatever date the card was put off to before, unless it was
+                                       ;; dismissed just now.
+                                       (and card (not (live? card))) (assoc :state :open :due-at quiet-until)))
+                card-up (cond-> card-up quiet-until (update :events (partial mapv defer-quietly)))
                 trig (assoc base-trig :thread tid :card (:card card-up))]
             {:events (vec (concat [(event :trigger-observed tid {:trigger trig})]
                                   (:events up)

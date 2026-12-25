@@ -54,6 +54,12 @@ unchanged, and the Clojure API uses the brief's names.
   again after a crash or a lost answer carries the same :request-id, by which
   varv runs it once. The server keeps the views until an event is written or a snooze
   or deferral runs out.
+- Putting a thread away: archive, cancel and snooze act on its cards too, since
+  a due card keeps a thread under Needs you. An obs alert has nobody waiting,
+  so archive or cancel dismisses its cards, and a repeat within a day
+  (`dismiss-quiet-ms`) comes back when that day ends. Snooze defers due triage.
+  A question or approval stays until it is answered or dismissed, or archived
+  with `archive ID --dismiss`; `:open` in the reply counts what still asks.
 - src/utkik/conn/local.clj: local threads (L1, L2, ...). `utkik emit` and
   :upsert-thread! / :upsert-card! accept any source keyword. A source with
   no connector still has its decisions recorded as events, which a script can

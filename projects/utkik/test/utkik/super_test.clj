@@ -10,6 +10,7 @@
             [clojure.test.check.properties :as prop]
             [utkik.connector :as connector]
             [utkik.jev :as jev]
+            [utkik.model :as m]
             [utkik.policy :as policy]
             [utkik.props :as props]
             [utkik.server :as server]))
@@ -170,7 +171,7 @@
               :dismiss (gen/tuple (gen/return :dismiss) g-sig)
               :defer (gen/tuple (gen/return :defer) g-sig (gen/elements [1 1000 60000]))
               :accept (gen/tuple (gen/return :accept) g-sig)
-              :advance (gen/tuple (gen/return :advance) (gen/elements [0 1 999 1000 60000]))}]
+              :advance (gen/tuple (gen/return :advance) (gen/elements [0 1 999 1000 60000 86400000]))}]
     (gen/let [active (gen/set (gen/elements (sort (keys gens))))
               weights (gen/vector (gen/choose 1 10) (inc (count active)))
               numbered (gen/elements [0 0 1 3])
@@ -185,13 +186,15 @@
 (deftest a-signature-keeps-one-triage-card
   ;; kind 4, twin: the live card each signature should have. Promise: an
   ;; anomaly that repeats is one decision, however often it fires, one put off
-  ;; stays put off, and one decided is asked again only when it fires again.
+  ;; stays put off, one dismissed stays away for a day, and one decided is
+  ;; asked again only when it fires again.
   (props/check
-   "one card per obs signature" 60 #{:repeated :fired-while-deferred :fired-after-decision :numbered-before}
+   "one card per obs signature" 60 #{:repeated :fired-while-deferred :fired-after-decision :fired-while-dismissed :numbered-before}
    (prop/for-all [{:keys [numbered steps]} g-obs-steps]
      (let [clock (atom t0)
-           twin (atom {})
-           k (atom 0)]
+            twin (atom {})
+            quiet-until (atom {})
+            k (atom 0)]
        (with-super-daemon
         {:now (fn [] @clock) :jev-classify (fn [_ & _] {:available false :says-small false :confident false})}
         (fn [ctx _ _]
@@ -208,7 +211,8 @@
                (case op
                  :advance (do (swap! clock + sig) true)
                  :fire
-                 (let [live #(count (filter (comp #{:open :deferred} :state) %))
+                 (let [quiet? (and (= :decided state) (< @clock (get @quiet-until sig 0)))
+                        live #(count (filter (comp #{:open :deferred} :state) %))
                        before (live (:cards (thread)))
                        r (:ok (u ctx :ingest! {:id (str "t" (swap! k inc)) :source :obs :actor :obs :kind :inferred
                                                :severity a :signature sig :title b :text b}))
@@ -217,8 +221,9 @@
                    (cond (pos? (or old 0)) (props/reached! :numbered-before)
                          (= :open state) (props/reached! :repeated)
                          (= :deferred state) (props/reached! :fired-while-deferred)
-                         (= :decided state) (props/reached! :fired-after-decision))
-                   (swap! twin assoc sig (if (= :deferred state) :deferred :open))
+                         quiet? (props/reached! :fired-while-dismissed)
+                          (= :decided state) (props/reached! :fired-after-decision))
+                   (swap! twin assoc sig (if (or quiet? (= :deferred state)) :deferred :open))
                    (and (= (max 1 before) (live cards))
                         (<= (count cards) (inc (or old 0)))
                         (= b (:text card))
@@ -227,7 +232,8 @@
                  (let [r (u ctx :triage! (cond-> {:thread (str "obs:" sig) :decision op}
                                            (= :defer op) (assoc :until (+ @clock a))))]
                    (when (and (:ok r) state)
-                     (swap! twin assoc sig (if (= :defer op) :deferred :decided)))
+                     (swap! twin assoc sig (if (= :defer op) :deferred :decided))
+                     (swap! quiet-until assoc sig (if (= :dismiss op) (+ @clock m/dismiss-quiet-ms) 0)))
                    (or (some? old) (= (contains? #{:open :deferred} state) (contains? r :ok)))))))
            steps)))))))
 

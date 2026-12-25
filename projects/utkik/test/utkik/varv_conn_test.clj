@@ -263,7 +263,9 @@
           (when (= :steer! (first (last-req))) (props/reached! :steer)))
       (:cancel :archive)
       (let [archived-before (get-in @varv [:threads t :resolved-at])
-            r (u ctx (if (= :cancel op) :cancel! :archive!) {:thread tid})
+            asked (seq (open-asks @varv t))
+            dismiss (and (= :archive op) (odd? i))
+            r (u ctx (if (= :cancel op) :cancel! :archive!) (cond-> {:thread tid} dismiss (assoc :dismiss true)))
             command (if (= :cancel op) :cancel! :archive!)]
         ;; The owner's cancel or archive of a thread utkik has must reach varv,
         ;; except an archive varv itself made, which is not sent back.
@@ -272,6 +274,11 @@
             (expect= (str "the owner's " (name op) " reaches varv") [command t] [c (:thread args)] {:result r})
             (when (contains? resp :ok)
               (props/reached! (if (= :cancel op) :cancel-sent :archive-sent))
+              (when (and dismiss asked)
+                (props/reached! :archive-dismissed)
+                ;; varv answers a reply by waking the Worker, which nobody wants for a thread put away.
+                (expect= "what the dismissing archive sends varv" [0 []]
+                         [(count (filter #(= :reply! (first %)) (drop before (:requests @varv)))) (vec (open-asks @varv t))] {}))
               (expect= (str "varv after " (name op)) true
                        (boolean (if (= :cancel op)
                                   (= :cancelled (get-in @varv [:threads t :execution]))
@@ -347,7 +354,7 @@
    :dismiss (gen/tuple (gen/return :dismiss) g-thread g-idx)
    :note (gen/tuple (gen/return :note) g-thread)
    :cancel (gen/tuple (gen/return :cancel) g-thread)
-   :archive (gen/tuple (gen/return :archive) g-thread)
+   :archive (gen/tuple (gen/return :archive) g-thread g-idx)
    :sync (gen/return [:sync])})
 
 (def ^:private g-case
@@ -364,7 +371,7 @@
 (deftest sync-and-dispatch-agree-with-varv
   (props/check "varv sync model" 200
                #{:dropped-resolved :reopened :deferred-hidden :pick-accepted :stale-refused :approve-accepted
-                 :steer :archived-inbound :cancel-sent :archive-sent :imported-read :imported-unread :news-after-import}
+                 :steer :archived-inbound :cancel-sent :archive-sent :archive-dismissed :imported-read :imported-unread :news-after-import}
                (prop/for-all [c g-case] (run-case c))))
 
 ;; ---------------------------------------------------------------- wire table

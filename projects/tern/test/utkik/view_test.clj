@@ -461,6 +461,31 @@
 
 ;; The agy tag and where a new agy thread starts.
 
+;; What a and x do to a thread that is not a triage card.
+
+(deftest leaving-asks-before-it-costs-someone
+  ;; Promise: a key press alone never stops work or drops a decision someone
+  ;; waits on; an alert always leaves at once; cancel reaches only running work.
+  (reset! reach {})
+  (holds? 200
+          (prop/for-all [source (gen/elements [:varv :agy :local :ticket :obs])
+                         work-state (gen/elements [:queued :working :waiting :done :failed nil])
+                         badge (gen/choose 0 3)
+                         want (gen/elements [:archive :cancel])]
+            (let [t {:id (str (name source) ":T1") :source source :work-state work-state :badge badge}
+                  {:keys [command args ask]} (v/way-out t want)
+                  stops (contains? #{:cancel! :stop-ticket!} command)
+                  drops (boolean (:dismiss args))]
+              (saw! :stops stops)
+              (saw! :drops drops)
+              (saw! :alert (and (= :obs source) (pos? badge)))
+              (and (= (some? ask) (or stops drops))
+                   (or (not stops) (and (= :cancel want) (contains? #{:queued :working :waiting} work-state)))
+                   (or stops (= :archive! command))
+                   (if (= :obs source) (nil? ask) (or stops (= drops (pos? badge)))))))
+          42)
+  (reached? [:stops :drops :alert]))
+
 (deftest agy-tag-names-who-drives-the-thread
   ;; Promise: an agy thread's heading shows who drives it and its model,
   ;; on one line, while its handle and title stay where they were; a

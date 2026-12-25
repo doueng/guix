@@ -449,7 +449,9 @@
             [])
 
         :dismiss
+        ;; A reply would wake the Worker; varv's archive, which follows, closes the asks without one.
         (do (cond triage? (write! :triage-followups! {:ids [sid] :to :dismissed})
+                  (:archiving decision) nil
                   card (reply {:dismiss [sid]})
                   :else (write! :dismiss! {:thread t}))
             [])
@@ -462,9 +464,10 @@
           [])
 
         :archive
-        (do (when-not (:resolved-at (varv! call :thread {:id t}))
-              (write! :archive! {:thread t}))
-            [])
+        (let [vt (varv! call :thread {:id t})]
+          (when (or (not (:resolved-at vt)) (some #(= :open (:state %)) (:asks vt)))
+            (write! :archive! {:thread t}))
+          [])
 
         []))))
 
