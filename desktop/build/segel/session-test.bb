@@ -99,7 +99,7 @@
 (defn kill-matching! [pattern]
   (let [pids #(remove str/blank? (str/split-lines (:out (p/sh "pgrep" "-f" pattern))))]
     (doseq [pid (pids)] (p/sh "kill" pid))
-    (Thread/sleep 1000) ; test-hygiene: ok, grace window between SIGTERM and SIGKILL in live E2E cleanup
+    (te/eventually #(empty? (pids)) 1000 50)
     (doseq [pid (pids)] (p/sh "kill" "-9" pid))))
 
 (defn e2e [pkg]

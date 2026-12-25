@@ -1,24 +1,3 @@
-/* J313 M1 sched_ext BPF scheduler (4E Icestorm + 4P Firestorm, linux-asahi 7.3.7).
- *
- * Five semantic Dispatch Queues (DSQs) with asymmetric cluster drain orders:
- *   Firestorm P-cores (4..7): RT_INTERACTIVE -> COMPOSITOR -> FOCUSED
- *                             -> NORMAL (when cool) -> BATCH_BG (COOL_AC only)
- *   Icestorm  E-cores (0..3): RT_INTERACTIVE -> NORMAL -> BATCH_BG
- *                             -> FOCUSED -> COMPOSITOR
- * A cluster still drains its own pinned tasks from DSQs it skips, and a DSQ
- * whose head waited > 250 ms goes first (j313_route.h).
- *
- * Fail-open safety:
- *   - 5 s strict watchdog (.timeout_ms = 5000) auto-ejects to EEVDF on stall
- *   - 250 ms anti-starvation floor across DSQs, plus a 1 s rescue of waiters
- *     that vtime order keeps behind the head
- *   - Stale focus_map (>500 ms) disables focus/vblank boost cleanly
- *   - Stale policy_map (>15 s) degrades to safe E-only COOL_BAT policy
- *   - Explicit CPU affinity (e.g. virke pinFast on CPU 7) always respected
- *   - Per-CPU kthreads stay on SCX_DSQ_LOCAL
- *   - beatdropd SCHED_FIFO 70 runs in Linux RT class strictly above sched_ext
- */
-
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
@@ -45,12 +24,11 @@
 
 struct j313_task_ctx {
     __u64 enqueued_ns;
-    __u64 slice_ns; /* slice left when the current stint began */
+    __u64 slice_ns;
     __u32 cls;
     __u32 pad;
 };
 
-/* Pinned maps under /sys/fs/bpf/j313_sched/ */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
@@ -70,15 +48,15 @@ struct {
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 1024);
-    __type(key, __u32);   /* tgid */
-    __type(value, __u32); /* enum j313_class */
+    __type(key, __u32);
+    __type(value, __u32);
 } class_map SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 256);
-    __type(key, __u64);   /* cgroup v2 inode id (kernfs_node->id) */
-    __type(value, __u32); /* enum j313_class */
+    __type(key, __u64);
+    __type(value, __u32);
 } cgroup_map SEC(".maps");
 
 struct {
@@ -88,7 +66,6 @@ struct {
     __type(value, struct j313_stats);
 } stats_map SEC(".maps");
 
-/* Internal maps (not pinned) */
 struct {
     __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
     __uint(map_flags, BPF_F_NO_PREALLOC);
@@ -103,7 +80,6 @@ struct {
     __type(value, struct j313_exit_state);
 } exit_map SEC(".maps");
 
-/* Monotonic vtime watermarks per class (bounded lag credit). */
 static __u64 vtime_now[CLS_COUNT];
 
 static __u64 rescue_scan_ns[J313_NR_CPUS];
@@ -162,7 +138,7 @@ static __always_inline bool policy_is_fresh(const struct j313_policy *pol, __u64
 static __always_inline __u32 effective_regime(const struct j313_policy *pol, __u64 now)
 {
     if (!policy_is_fresh(pol, now))
-        return REGIME_COOL_BAT; /* safe default: E-only batch */
+        return REGIME_COOL_BAT;
     return pol->regime <= REGIME_HOT_STRESS ? pol->regime : REGIME_COOL_BAT;
 }
 
@@ -189,7 +165,6 @@ static __always_inline __u32 classify_task(struct task_struct *p,
     __u32 tgid = p->tgid;
     __u32 *explicit_cls = bpf_map_lookup_elem(&class_map, &tgid);
     if (explicit_cls && *explicit_cls < CLS_COUNT) {
-        /* Allow focus_map to temporarily promote a focused Chrome renderer. */
         if (*explicit_cls == CLS_BATCH_BG && f && f->compositor_tgid &&
             now >= f->frame_start_ns && (now - f->frame_start_ns) < J313_FOCUS_STALE_NS) {
             if (f->focused_tgid &&
@@ -199,7 +174,6 @@ static __always_inline __u32 classify_task(struct task_struct *p,
         return *explicit_cls;
     }
 
-    /* Compositor & focused Wayland client boost while segel heartbeat is fresh. */
     if (f && f->compositor_tgid &&
         now >= f->frame_start_ns && (now - f->frame_start_ns) < J313_FOCUS_STALE_NS) {
         if (tgid == f->compositor_tgid)
@@ -209,7 +183,6 @@ static __always_inline __u32 classify_task(struct task_struct *p,
             return CLS_FOCUSED;
     }
 
-    /* Check cgroup v2 inode id (catches every descendant of /heavy/job-*). */
     __u64 cg_id = BPF_CORE_READ(p, cgroups, dfl_cgrp, kn, id);
     if (cg_id) {
         __u32 *cg_cls = bpf_map_lookup_elem(&cgroup_map, &cg_id);
@@ -262,7 +235,6 @@ static __always_inline void kick_p_for_preempt(void)
 {
     struct j313_stats *st = get_stats();
     s32 cpu;
-    /* Prefer kicking a P-core currently running NORMAL or BATCH_BG. */
     for (cpu = J313_P_START; cpu < J313_P_END; cpu++) {
         struct task_struct *curr = scx_bpf_cpu_curr(cpu);
         if (!curr) {
@@ -277,7 +249,6 @@ static __always_inline void kick_p_for_preempt(void)
             return;
         }
     }
-    /* Fallback: preempt P-core 4. */
     scx_bpf_kick_cpu(J313_P_START, SCX_KICK_PREEMPT);
     if (st)
         st->preempt_kicks++;
@@ -293,7 +264,6 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
     __u32 cls = classify_task(p, f, now);
     set_class(p, cls);
 
-    /* Per-CPU pinned tasks (kworkers, virke pinFast) stay on their allowed CPU. */
     if (p->nr_cpus_allowed == 1) {
         if (prev_cpu >= 0 && prev_cpu < J313_NR_CPUS &&
             bpf_cpumask_test_cpu(prev_cpu, p->cpus_ptr) &&
@@ -315,7 +285,6 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
 
     __u64 slice = j313_slice_ns(cls, batch_slice_ns(pol, now));
 
-    /* Fast path: reuse prev_cpu if it matches cluster policy and is idle. */
     if (prev_cpu >= 0 && prev_cpu < J313_NR_CPUS) {
         bool prev_ok = e_only ? !is_p_core(prev_cpu) :
                        (prefer_p ? is_p_core(prev_cpu) : !is_p_core(prev_cpu));
@@ -328,7 +297,6 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
         }
     }
 
-    /* Cluster-scoped idle scan. */
     s32 idle_cpu;
     if (e_only) {
         idle_cpu = find_idle_in_range(p, J313_E_START, J313_E_END);
@@ -338,7 +306,6 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
                 st->direct_local++;
             return idle_cpu;
         }
-        /* Never wake a sleeping P-core for E-only batch. */
         return (prev_cpu >= 0 && prev_cpu < J313_E_END &&
                 bpf_cpumask_test_cpu(prev_cpu, p->cpus_ptr)) ? prev_cpu : 0;
     }
@@ -378,7 +345,6 @@ void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
     if (tctx && !tctx->enqueued_ns)
         tctx->enqueued_ns = now;
 
-    /* Per-CPU kernel threads go straight to SCX_DSQ_LOCAL on their CPU. */
     if ((p->flags & PF_KTHREAD) && p->nr_cpus_allowed == 1) {
         scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, 2000000ULL, enq_flags);
         return;
@@ -406,15 +372,11 @@ void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
         return;
     }
 
-    /* CLS_FOCUSED, CLS_NORMAL or CLS_BATCH_BG */
     __u64 slice = j313_slice_ns(cls, batch_slice_ns(pol, now));
     __u32 idx = cls < CLS_COUNT ? cls : CLS_NORMAL;
     __u64 vtime = j313_enqueue_vtime(p->scx.dsq_vtime, vtime_now[idx], slice);
     scx_bpf_dsq_insert_vtime(p, j313_enqueue_dsq(cls), slice, vtime, enq_flags);
 
-    /* P-cores close these DSQs to E-capable tasks when the regime says so, and
-     * a task put back by a P-core has no wakeup of its own, so nothing else
-     * would rouse an idle E-core for it. */
     if (cls >= CLS_NORMAL) {
         s32 idle = find_idle_in_range(p, J313_E_START, J313_E_END);
         if (idle >= 0)
@@ -422,7 +384,6 @@ void BPF_STRUCT_OPS(j313_enqueue, struct task_struct *p, u64 enq_flags)
     }
 }
 
-/* Bit (1 << dsq) for every DSQ whose head has waited past J313_STARVE_NS. */
 static __always_inline __u32 starved_dsqs(__u64 now)
 {
     __u32 mask = 0;
@@ -438,9 +399,6 @@ static __always_inline __u32 starved_dsqs(__u64 now)
     return mask;
 }
 
-/* Move the first task in dsq that may run on cpu to it.  pinned skips tasks
- * the other cluster could run (move_to_local would take an E-capable head onto
- * a P-core); overdue skips those that waited under J313_OVERDUE_NS. */
 static __always_inline bool move_matching_to_local(__u64 dsq, s32 cpu, bool pinned,
                                                    bool overdue, __u64 now)
 {
@@ -544,7 +502,6 @@ void BPF_STRUCT_OPS(j313_running, struct task_struct *p)
     if (cls < CLS_COUNT && vtime_before(vtime_now[cls], p->scx.dsq_vtime))
         vtime_now[cls] = p->scx.dsq_vtime;
 
-    /* Stage 4 cpuperf hinting via policy_map. */
     struct j313_policy *pol = bpf_map_lookup_elem(&policy_map, &zero);
     bool fresh = policy_is_fresh(pol, now);
     s32 cpu = scx_bpf_task_cpu(p);
@@ -566,7 +523,6 @@ void BPF_STRUCT_OPS(j313_stopping, struct task_struct *p, bool runnable)
 
 void BPF_STRUCT_OPS(j313_exit_task, struct task_struct *p, struct scx_exit_task_args *args)
 {
-    /* Evict exiting thread-group leader from class_map so PID reuse never misclassifies. */
     if (p->pid == p->tgid) {
         __u32 tgid = p->tgid;
         bpf_map_delete_elem(&class_map, &tgid);
@@ -601,7 +557,6 @@ void BPF_STRUCT_OPS(j313_exit, struct scx_exit_info *ei)
         bpf_probe_read_kernel_str(es->reason, sizeof(es->reason), ei->reason);
 }
 
-/* Full system-wide attachment (Stage 2+). */
 SEC(".struct_ops.link")
 struct sched_ext_ops j313_ops = {
     .select_cpu = (void *)j313_select_cpu,
@@ -617,7 +572,6 @@ struct sched_ext_ops j313_ops = {
     .name       = "j313_sched",
 };
 
-/* Partial opt-in attachment (Stage 1 containment: --partial). */
 SEC(".struct_ops.link")
 struct sched_ext_ops j313_ops_partial = {
     .select_cpu = (void *)j313_select_cpu,

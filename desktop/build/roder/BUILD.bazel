@@ -30,8 +30,6 @@ malm_zig_module(
     verify = False,
 )
 
-# Dual-bounds verification: the daemon gets the production limits, the proofs
-# run on verify/small/limits.malm (matches desktop/build/roder/check.bb)
 malm_zig_module(
     name = "roder_engine",
     src = "src/roder_engine.malm",
@@ -96,7 +94,6 @@ zig_test(
     deps = RODER_MALM_DEPS + ["//projects/virke:facts"],
 )
 
-# Stage 2 DST harness over virke.sim (default 10k seeds; fast 200 seeds for fast CI, 10k for verify)
 write_file(
     name = "sim_options_fast_zig",
     out = "sim_options_fast.zig",

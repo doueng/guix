@@ -1,7 +1,3 @@
-;; biogate single-source formally verified capability & SAO state machine.
-;; Static formal verification only (Z3 + Quint + PBT) — no dynamic hot-swap
-;; in privileged security daemons.
-
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
 
@@ -10,23 +6,12 @@
 (defconst ^u8 max-failures 5u8)
 (defconst ^usize nonce-table-cap 256usize)
 
-;; SaoState numeric codes:
-;;   0 = idle
-;;   1 = prompting
-;;   2 = pw-fallback
-;;   3 = settling
-;;   4 = locked
 (defconst ^u8 sao-idle 0u8)
 (defconst ^u8 sao-prompting 1u8)
 (defconst ^u8 sao-pw-fallback 2u8)
 (defconst ^u8 sao-settling 3u8)
 (defconst ^u8 sao-locked 4u8)
 
-;; AuthMethod numeric codes (matching CapTokenV1 wire enum):
-;;   1 = touchid_sep
-;;   2 = webauthn_phone
-;;   3 = pam_password
-;;   255 = mock_test
 (defconst ^u8 auth-sep 1u8)
 (defconst ^u8 auth-webauthn 2u8)
 (defconst ^u8 auth-password 3u8)
@@ -54,15 +39,10 @@
     false
     (>= (- now-ns shown-at-ns) settle-guard-ns)))
 
-;; Whenever SAO is active (not idle), segel MUST block:
-;;   - Apple DCP hardware overlay plane & direct scanout
-;;   - screencopy / image-copy-capture
-;;   - BUS_VIRTUAL (uinput/roder) evdev AND Wayland virtual-keyboard/pointer
 (defn ^:total ^:opaque ^bool sao-blocks-untrusted-io [^u8 state]
   {:ensures {:blocks-when-active (= % (not (= state sao-idle)))}}
   (not (= state sao-idle)))
 
-;; Cold-boot rule: after boot, password must succeed once before Touch ID unlocks screen.
 (defn ^:total ^:opaque ^bool unlock-method-allowed [^bool boot-pw-cleared ^u8 method]
   {:ensures {:cold-boot-gate (= % (or (= method auth-password)
                                       (and boot-pw-cleared
@@ -70,8 +50,6 @@
   (if (= method auth-password)
     true
     (and boot-pw-cleared (or (= method auth-sep) (= method auth-webauthn)))))
-
-;; ---- Single-source &mut capability + SAO state machine (Z3 + Quint + PBT) ----
 
 (defstruct BiogateState
   [^u64 now-ns
@@ -124,7 +102,6 @@
        (or (= (. s :sao-state) sao-idle)
            (sao-blocks-untrusted-io (. s :sao-state)))))
 
-;; Show a new prompt: single active prompt at a time (no preemption / ambush).
 (defn ^:total ^bool show-prompt [^(&mut BiogateState) s ^u64 req-id]
   {:ensures {:only-from-idle (or (not %) (= (. (old s) :sao-state) sao-idle))
              :arms-req (or (not %) (= (. s :active-req) (some req-id)))
@@ -140,8 +117,6 @@
             (set! (. s :sao-state) sao-prompting))
           true))))
 
-;; Physical biometric or iPhone WebAuthn match during prompting.
-;; Enforces 500ms settle-before-arm guard against tap-ambush races.
 (defn ^:total ^bool biometric-match [^(&mut BiogateState) s ^u8 method]
   {:ensures {:from-prompting (or (not %) (= (. (old s) :sao-state) sao-prompting))
              :settle-enforced (or (not %) (settle-guard-ok (. (old s) :shown-at-ns) (. (old s) :now-ns)))
@@ -161,7 +136,6 @@
               true)
           false)))))
 
-;; Failed biometric attempt: 5 failures lock out SEP until password re-arm.
 (defn ^:total ^bool biometric-fail [^(&mut BiogateState) s]
   {:ensures {:lockout-at-max (or (not %)
                                  (< (. s :failed-attempts) max-failures)
@@ -178,7 +152,6 @@
             true)
         true))))
 
-;; Verified password: clears boot requirement + lockout, approves prompt or unlocks screen.
 (defn ^:total ^bool password-ok [^(&mut BiogateState) s]
   {:ensures {:clears-lockout (or (not %)
                                  (and (. s :boot-pw-cleared)
@@ -202,8 +175,6 @@
           false)
         false))))
 
-;; Verified password given outside any prompt (`biogate rearm`): ends the lockout and
-;; approves nothing.
 (defn ^:total ^void password-rearm [^(&mut BiogateState) s]
   {:ensures {:clears-lockout (and (. s :boot-pw-cleared)
                                   (not (. s :locked-out))
@@ -215,7 +186,6 @@
   (set! (. s :locked-out) false)
   (set! (. s :failed-attempts) 0u8))
 
-;; Biometric unlock from lockscreen (only after boot password cleared & not locked out).
 (defn ^:total ^bool biometric-unlock [^(&mut BiogateState) s ^u8 method]
   {:ensures {:from-locked (or (not %) (= (. (old s) :sao-state) sao-locked))
              :unlocks-to-idle (or (not %) (= (. s :sao-state) sao-idle))}}
@@ -227,9 +197,6 @@
           (set! (. s :sao-state) sao-idle)
           true))))
 
-;; Physical keyboard key during SAO:
-;;   key-kind 1 = Escape (cancel), 2 = Tab (switch to password fallback), other = ignored.
-;; Physical keyboard can NEVER approve or unlock a biometric prompt.
 (defn ^:total ^bool physical-key [^(&mut BiogateState) s ^u8 key-kind]
   {:ensures {:never-approves (= (. s :approved-count) (. (old s) :approved-count))
              :never-unlocks (or (not= (. (old s) :sao-state) sao-locked)
@@ -247,22 +214,18 @@
           false)
         false))))
 
-;; Synthetic input (uinput/roder BUS_VIRTUAL or Wayland virtual-keyboard/pointer):
-;; ALWAYS dropped while SAO != idle.
 (defn ^:total ^bool synthetic-input [^(&mut BiogateState) s]
   {:ensures {:dropped-during-sao (= % (= (. (old s) :sao-state) sao-idle))}}
   (if (sao-blocks-untrusted-io (. s :sao-state))
     false
     true))
 
-;; Lock always preempts any active prompt and cancels it.
 (defn ^:total ^void lock-screen [^(&mut BiogateState) s]
   {:ensures {:cancels-prompt (= (. s :active-req) nil)
              :enters-locked (= (. s :sao-state) sao-locked)}}
   (set! (. s :active-req) nil)
   (set! (. s :sao-state) sao-locked))
 
-;; Visual confirmation settle timer completes -> idle.
 (defn ^:total ^bool settle-done [^(&mut BiogateState) s]
   {:ensures {:returns-idle (or (not %)
                                (and (= (. s :sao-state) sao-idle)
@@ -273,8 +236,6 @@
         (set! (. s :sao-state) sao-idle)
         true)))
 
-;; Verifier redeems a valid, unexpired, unseen single-use token.
-;; Fails closed if nonce table is saturated.
 (defn ^:total ^bool redeem-token [^(&mut BiogateState) s ^u64 issued-ns ^u64 expiry-ns ^u8 method ^bool allow-mock]
   {:ensures {:single-use (or (not %)
                              (and (= (. s :consumed-nonces) (+ (. (old s) :consumed-nonces) 1usize))
@@ -292,7 +253,6 @@
               (set! (. s :executed-count) (+ (. s :executed-count) 1u64))
               true))))))
 
-;; Prune expired nonces from the ring buffer.
 (defn ^:total ^void prune-nonces [^(&mut BiogateState) s ^usize expired]
   {:requires {:within-cap (<= expired nonce-table-cap)}
    :ensures {:non-increasing (<= (. s :consumed-nonces) (. (old s) :consumed-nonces))}}
@@ -300,7 +260,6 @@
     (set! (. s :consumed-nonces) (- (. s :consumed-nonces) expired))
     (set! (. s :consumed-nonces) 0usize)))
 
-;; Advance monotonic CLOCK_BOOTTIME.
 (defn ^:total ^void advance-clock [^(&mut BiogateState) s ^u64 dt-ns]
   {:requires {:dt-bounded (<= dt-ns 60000000000u64)}
    :ensures {:monotonic (>= (. s :now-ns) (. (old s) :now-ns))}}

@@ -1,4 +1,3 @@
-;; Runs inside `segel --headless-eval`; close-window-e2e.bb starts it and says what it checks.
 (ns close-window-scenario
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -34,7 +33,6 @@
 (defn win-of [pane] (some #(when (= (str "kaj-pane-" pane) (:tag %)) (:id %)) (vm/windows)))
 
 (def kaj-class "dev.engstrand.KajPane")
-;; A window of the kaj server's that is in no tab, as Emacs and the popup have.
 (def tabless "org.example.Tabless")
 (def others ["google-chrome" "org.example.Plain" tabless])
 
@@ -99,7 +97,6 @@
               (of-class gone)))
     (alt-w!)
     (pump-until! #(= want (classes)) 3000)
-    ;; Long enough for a window that should have stayed to go.
     (settle! 400)
     (let [fault (cond
                   (not= want (classes)) (str "windows left: " (pr-str (sort (classes))) ", Kaj panes " (kaj-wins))
@@ -122,7 +119,6 @@
                             :let [fault (round target n)]]
                         (do (println (if fault "FAIL" "PASS") "Alt+W on" (name target) "with" n "Kaj tabs" (str (when fault (str "- " fault))))
                             fault)))]
-    ;; The next Cmd+Return or Cmd+B asks the same server for a tab.
     (ctl "focus")
     (must! (pump-until! #(= kaj-class (get-in @vm/wm [:windows (vm/focused) :class])) 5000) "Kaj opens again after its window closed")
     (println (if (every? nil? faults) "CLOSE-WINDOW-E2E OK" "CLOSE-WINDOW-E2E FAILED")))

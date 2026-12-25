@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; lint step test-hygiene: over generated files, each planted flake pattern is
-;; reported on its line, by its rule and nowhere else, whatever stands around it;
-;; an ok marker excuses only the rules that allow one, and a marker that excuses
-;; nothing is itself reported.
 (require '[babashka.fs :as fs] '[clojure.string :as str]
          '[clojure.test :refer [deftest is run-tests]]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
@@ -14,7 +10,6 @@
 (def trials (or (some-> (System/getenv "PBT_TRIALS") parse-long) 300))
 (def reached (atom #{}))
 
-;; Each block: its lines, and the word its rule's message holds, by the file kinds the rule covers.
 (def blocks
   {:sleep {:lines ["(Thread/sleep 50)"] :in {:test ["Thread/sleep in test"] :e2e [] :tty [] :scenario []} :excusable true}
    :redefs {:lines ["(with-redefs [f g] (h))"] :in {:test ["with-redefs"] :e2e ["with-redefs"] :tty ["with-redefs"] :scenario ["with-redefs"]} :excusable true}
@@ -59,7 +54,6 @@
                         :e2e "desktop/build/x/y-e2e.bb"
                         :tty "desktop/build/x/y-tty.bb"
                         :scenario "desktop/build/x/y_scenario.clj")
-                    ;; A blank line apart, so a marker or a recur never reaches the next block.
                     [lines want] (reduce (fn [[ls want] b]
                                            (swap! reached conj [where (:kind b) (:form b)])
                                            (let [[l reports] (render where b)]

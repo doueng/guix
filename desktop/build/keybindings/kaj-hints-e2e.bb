@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+Y end to end: a nested segel on a test display with the repo's segel config, a scratch
-;; `kaj server` (KAJ_BIN, or kaj on PATH) with its own runtime dir, socket and HOME, and a pane
-;; that prints a path, a hash and a varv thread id (beside near misses that are not ids). Pressing
-;; Cmd+Y must open segel's hint overlay on those tokens, and typing a label must put that token on
-;; the nested display's clipboard; picking the thread id must also run `varv inbox goto` on it
-;; (a stub varv on PATH records the call, so the person's Inbox is untouched).
-;;   snabb desktop/build/keybindings/kaj-hints-e2e.bb [--shots DIR]
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -14,7 +7,11 @@
 
 (def root (str (fs/canonicalize (fs/path (fs/parent *file*) "../../.."))))
 (classpath/add-classpath (str root "/desktop/lib"))
-(require '[nested-segel :as nested])
+(require '[nested-segel :as nested]
+         '[test-env :as te])
+
+(def mod-super 8)
+(def key-y 21)
 
 (def shots (second (drop-while #(not= "--shots" %) *command-line-args*)))
 (def kaj-bin (str (fs/canonicalize (or (System/getenv "KAJ_BIN") (str (fs/which "kaj"))))))
@@ -23,7 +20,7 @@
 (def path-token "/tmp/kaj-hints-e2e/alpha.txt")
 (def hash-token "deadbeef4242")
 (def thread-token "T635")
-(def near-misses "ABT463 T12x T1_2") ; not ids: glued to a word on one side
+(def near-misses "ABT463 T12x T1_2")
 
 (defn check [name ok & [detail]]
   (when-not ok (swap! failures inc))
@@ -31,9 +28,7 @@
   ok)
 
 (defn wait-for [ms f]
-  (loop [t 0]
-    (or (try (f) (catch Exception _ nil))
-        (when (< t ms) (Thread/sleep 200) (recur (+ t 200))))))
+  (te/eventually #(try (f) (catch Exception _ nil)) ms 200))
 
 (let [tmp (str (fs/create-temp-dir {:prefix "kaj-hints-e2e-"}))
       display (str "kaj-hints-e2e-" pid)
@@ -84,9 +79,8 @@
              (kaj-ctl "hints" (str pane)))
       (let [bind (ctl '(some #(when (= "SUPER+Y" (:chord %)) (:label %)) (:bindings @segel.main/keyreg)))]
         (check "Cmd+Y is bound to copy by hint" (= "Copy visible text by hint" bind) (pr-str bind)))
-      ;; Cmd+Y as the keyboard sends it: Super (mod 8) held, evdev key 21 (Y) down and up.
-      (ctl '(segel.core/inject-key! 8 21 true))
-      (ctl '(segel.core/inject-key! 8 21 false))
+      (ctl (list 'segel.core/inject-key! mod-super key-y true))
+      (ctl (list 'segel.core/inject-key! mod-super key-y false))
       (let [targets (wait-for 10000 #(not-empty (nested/hints v)))
             c (first (filter #(= (str "kaj-pane-" pane) (:tag %)) (json/parse-string (str (ctl [:hyprctl "clients"])) true)))
             [wx wy] (:at c) [ww wh] (:size c)]
@@ -105,8 +99,8 @@
                  (pr-str (run "wl-paste" "--no-newline")))
           (shot! "after-pick")
           (check "picking the hash does not open the Inbox" (not (fs/exists? varv-log))))
-        (ctl '(segel.core/inject-key! 8 21 true))
-        (ctl '(segel.core/inject-key! 8 21 false))
+        (ctl (list 'segel.core/inject-key! mod-super key-y true))
+        (ctl (list 'segel.core/inject-key! mod-super key-y false))
         (let [again (wait-for 10000 #(not-empty (nested/hints v)))
               thread-label (:label (last (sort-by :x again)))]
           (shot! "hints-again")

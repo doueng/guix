@@ -1,12 +1,4 @@
 #!/usr/bin/env snabb
-;; Runs `malm verify` and `malm quint` on one or more .malm modules.
-;; Used by checks.edn rules for roder, root-helper, and beatdropd-pw.
-;; --fresh also requires each module's checked-in <name>_malm.zig to equal a fresh
-;; `malm emit-module --fmt`, so the Zig a daemon runs is the Zig Z3 and Quint checked
-;; (needs zig: MALM_ZIG or zig on PATH).
-;; A module built at two sizes (roder: real limits for the daemon, small ones
-;; for the proofs) names its include dirs after the file: -I DIR for verify and
-;; quint, --emit-I DIR for the freshness emit.
 (ns malm-verify
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
@@ -109,7 +101,6 @@
                           (do (println (str "cached " file)) true)
                           (let [pass? (and (or (not fresh-flag) (fresh? malm m))
                                            (run-cmd malm (concat ["verify" file] (incs "-I" inc)))
-                                           ;; malm quint needs a machine; a constants-only module has none.
                                            (or (not (str/includes? (slurp file) "(defmachine"))
                                                (run-cmd malm (concat ["quint" file] (incs "-I" inc)))))]
                             (when pass?

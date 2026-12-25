@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; Alt+W closes the focused window: one Chrome or other window by itself, and from any
-;; pane of a Kaj tab the whole Kaj window, every tab and shell of it. A headless segel with the
-;; repo's init.clj, a scratch kaj and foot under the other app ids; each round draws its tabs and
-;; which window has the keyboard. cmd-w-e2e.bb presses Alt+W in a real Chrome.
-;;   snabb desktop/build/kaj/close-window-e2e.bb        CLOSE_WINDOW_SEED=n replays a run
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def here (fs/parent (fs/real-path *file*)))

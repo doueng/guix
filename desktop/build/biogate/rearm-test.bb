@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; `biogate rearm` and cap-execd's root_log_read against the real programs around them:
-;; - the password goes to linux-pam's own unix_chkpwd, which reads a scratch /etc/shadow
-;; - op sequences (failed fingers, matches, right, wrong and malformed passwords) agree
-;;   with a lockout model; a wrong password gets the same answer as a right one while
-;;   nothing is locked, so the socket is no password oracle
-;; - the SEP ioctls reach the kernel boundary in the right order, and a password that
-;;   failed the check never reaches SEP_BIO_REARM (strace stands in for the driver)
-;; - root_log_read returns every byte of an allowlisted log, and nothing else
-;; Runs in its own user and mount namespace, where /etc/shadow and /var/log are scratch
-;; files and ptrace is allowed. BIOGATE_REARM_SEED replays a run.
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -87,14 +77,11 @@
       (f run (.pid (:proc d)))
       (finally (te/stop! d)))))
 
-;; 1. The lockout model, on biogate's own failure count.
-
 (def password-gen
   (gen/fmap str/join (gen/vector (gen/one-of [gen/char-ascii (gen/elements ["é" "ß" " " "'" "\"" "\\" "%" "語"])]) 1 40)))
 (def line-password-gen
   (gen/such-that #(not (str/blank? %)) (gen/fmap #(str/replace % #"[\x00-\x1f\x7f]" "x") password-gen) 100))
 
-;; Five failed fingers in a row are rare by chance, so a run of them is one op.
 (def settle-ns 500000000)
 (def landing-gen
   "When a finger lands, in ns after the prompt: near the settle guard's edge or anywhere."
@@ -154,10 +141,6 @@
 (check "every op ran locked and unlocked"
        (= (set (for [op [:fingers :match :early-match :right :wrong :malformed] locked [true false]] [op locked])) @reached) @reached)
 
-;; 2. The SEP path. strace answers the ioctls, one answer per tracer, so the checker
-;; waits while the test swaps a locked enclave for an unlocked one. biogate runs the
-;; checker without a PATH.
-
 (def gate (str tmp "/checker"))
 (spit gate (str "#!/bin/sh\n: > " tmp "/asked\nwhile [ ! -e " tmp "/go ]; do " (fs/which "sleep") " 0.02; done\nexec " chkpwd " \"$@\"\n"))
 (fs/set-posix-file-permissions gate "rwx------")
@@ -199,8 +182,6 @@
 
 (with-daemon ["--sep-device" device "--sep-rearm" device]
   (fn [run _] (check "without a password checker rearm is refused" (= [2 "DENIED NoPasswordCheck"] (rearm run "right one")))))
-
-;; 3. root_log_read.
 
 (def verdict-like ["ok" "refused: no" "> ok" "" "line"])
 (def log-gen

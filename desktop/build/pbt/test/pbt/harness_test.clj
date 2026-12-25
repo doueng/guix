@@ -56,15 +56,15 @@
     (is (= :accepted (:verdict (h/judge (m 10 10 100) (m 10 10 100 :fails [[:boom]])))) "a new failure")))
 
 (deftest the-guard-refuses-files-outside-the-generators
-  (let [s (h/suite :roder-engine)]
-    (with-redefs [h/accepted (constantly {:property-sha (h/property-sha s)})] ; test-hygiene: ok, stub accepted ledger boundary
-      (is (empty? (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"])))
-      (is (= [[:outside-allowlist "desktop/build/roder/test/roder/property_test.clj"]]
-             (vec (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"
-                                       "desktop/build/roder/test/roder/property_test.clj"])))))
-    (with-redefs [h/accepted (constantly {:property-sha "0000000000000000"})] ; test-hygiene: ok, stub accepted ledger boundary
-      (is (some #(= :properties-changed (first %))
-                (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"]))))))
+  (let [s (h/suite :roder-engine)
+        matching {:property-sha (h/property-sha s)}
+        mismatched {:property-sha "0000000000000000"}]
+    (is (empty? (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"] matching)))
+    (is (= [[:outside-allowlist "desktop/build/roder/test/roder/property_test.clj"]]
+           (vec (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"
+                                     "desktop/build/roder/test/roder/property_test.clj"] matching))))
+    (is (some #(= :properties-changed (first %))
+              (h/guard-problems s ["desktop/build/roder/test/roder/gens/sequences.clj"] mismatched)))))
 
 (defn counter-step [n action]
   (case action
@@ -72,13 +72,22 @@
     "reset" 0
     n))
 
-(defn replay-counter-trace [trace]
+(defn broken-counter-step [n action]
+  (if (= "inc" action) n 0))
+
+(defn- replay-trace-with [step-fn trace]
   (loop [n 0 steps (rest trace) idx 1]
     (when-let [{:keys [action] want :n} (first steps)]
-      (let [got (counter-step n action)]
+      (let [got (step-fn n action)]
         (if (= want got)
           (recur got (rest steps) (inc idx))
           {:step idx :action [action] :problem :state-mismatch :quint {:n want} :real {:n got}})))))
+
+(defn replay-counter-trace [trace]
+  (replay-trace-with counter-step trace))
+
+(defn replay-broken-counter-trace [trace]
+  (replay-trace-with broken-counter-step trace))
 
 (def ^:private counter-qnt
   (str "module counter {\n"
@@ -98,8 +107,7 @@
       (testing "the counter module agrees with counter-step"
         (is (empty? (:divergences (mbt/replay spec 8 :seed 2 :max-steps 10)))))
       (testing "a broken inc diverges"
-        (with-redefs [counter-step (fn [n action] (if (= "inc" action) n 0))] ; test-hygiene: ok, inject step mutant to verify divergence detection
-          (is (seq (:divergences (mbt/replay spec 8 :seed 2 :max-steps 10))))))
+        (is (seq (:divergences (mbt/replay (assoc spec :replay `replay-broken-counter-trace) 8 :seed 2 :max-steps 10)))))
       (finally (babashka.fs/delete-tree dir)))))
 
 (deftest cover-instr-preserves-zero-arg-and-or

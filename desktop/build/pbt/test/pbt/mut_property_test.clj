@@ -110,7 +110,6 @@
                         (not= text mutated)
                         (if drop-line?
                           (or (= text (mut/apply-mutant mutated (assoc m :from (:to m) :to (:from m))))
-                              ;; if :to already appeared earlier in text, first-match inverse replaces that earlier occurrence
                               (str/includes? (subs text 0 (str/index-of text (:from m))) (:to m)))
                           (= text (mut/apply-mutant mutated (assoc m :from (:to m) :to (:from m))))))))))
          :reach #{:clojure :zig :no-line :with-line :stale-rejected :neg-col-rejected}))

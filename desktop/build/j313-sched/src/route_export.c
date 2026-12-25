@@ -1,4 +1,3 @@
-/* Non-inline exports of j313_route.h for the host simulation (sched_sim_test.zig). */
 #include "j313_route.h"
 
 __u32 j313x_enqueue_dsq(__u32 cls)

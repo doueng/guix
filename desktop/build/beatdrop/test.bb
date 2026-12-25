@@ -119,8 +119,6 @@ context.objects = [
       ;; Link nodes (not ports) so both channels start together.
       (run env "pw-link" "beatdrop-test-src" "beatdropd.speakers")
       (deref cat te/patience-ms nil)
-      ;; The bridge ends a stream with an inactive packet (flag 1 clear), and the mock
-      ;; logs a packet after storing its samples.
       (when log
         (wait-for "the end of the stream"
                   #(let [active (map (comp odd? :flags) (drop before (log-lines log)))]
@@ -174,7 +172,6 @@ context.objects = [
       (wait-for "the private PipeWire" #(fs/exists? (fs/path dir "rt" "pipewire-0")))
       (let [m1 (mockd! 1)
             _ (wait-for "the mock daemon" #(fs/exists? sock))
-            ;; A mock starved for longer than the bridge's 25 ms patience would lose the stream.
             bridge (start! env [--pw "--audio-socket" sock "--send-timeout-ms" (str te/patience-ms)] (str dir "/bridge.log"))
             _ (wait-for "the sink" #(node-id env "beatdropd.speakers"))
             sink (node-id env "beatdropd.speakers")
@@ -206,10 +203,7 @@ context.objects = [
           (run env "pw-cli" "s" (str sink) "Props" "{ \"mute\": false }")
           (check (te/eventually #(false? (:mute (props env sink)))) "the sink reports unmute")
           (stop! m1)
-          ;; The dead mock's socket file would pass for the new one's.
           (fs/delete-if-exists sock)
-          ;; The bridge reconnects while something plays, so play until frames arrive. A
-          ;; mock serves one connection and ends with it, also one the bridge gave up on.
           (let [m2 (atom nil)]
             (check (te/eventually #(do (when-not (some-> @m2 p/alive?)
                                          (reset! m2 (mockd! 2))

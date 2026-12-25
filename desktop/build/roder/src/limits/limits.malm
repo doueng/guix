@@ -1,7 +1,3 @@
-;; roder's production table sizes. roder_engine.malm takes its sizes from
-;; roder.limits so one transition source serves two instances: this one,
-;; emitted into roder_engine_malm.zig for the daemon, and the small scope in
-;; verify/small/limits.malm that Z3 and Quint check RoderMachine on.
 (ns roder.limits)
 
 ;; KEY_MAX is 0x2ff, so every Linux keycode indexes the per-key arrays.
@@ -14,13 +10,10 @@
 (defconst ^usize nstack 8usize)
 (defconst ^usize ndelayed 8usize)
 (defconst ^usize nout 1024usize)
-;; Loop ends: each engine loop runs to one of these, so Z3 unrolls the small
-;; scope's few iterations. config.zig refuses a remap.edn that exceeds them.
 (defconst ^usize nmods 8usize)
 (defconst ^usize napp-cases 16usize)
 (defconst ^usize ndepth 8usize)
 (defconst ^usize nlist 16usize)
 (defconst ^usize nmacro 32usize)
 (defconst ^usize nescape 4usize)
-;; advance! removes at most ndelayed due steps and steps past at most ndelayed.
 (defconst ^usize nadvance 17usize)

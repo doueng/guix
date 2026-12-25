@@ -1,4 +1,3 @@
-/* Long-lived virtual keyboard with US keymap; wtype creates a per-call keyboard with a custom keymap. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>

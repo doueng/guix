@@ -1,4 +1,3 @@
-// Compile-time & runtime layout test guaranteeing src/abi.zig matches src/j313_abi.h byte-for-byte.
 const std = @import("std");
 const abi = @import("abi.zig");
 

@@ -1,21 +1,4 @@
 #!/usr/bin/env snabb
-;; 5-Worker Stress Harness for J313 M1 sched_ext (Baseline A EEVDF vs Baseline B uclamp vs Candidate C j313_sched).
-;;
-;; Measures interactive latency and thermal/power envelope under 5 concurrent
-;; CPU + memory stress workers placed inside /sys/fs/cgroup/heavy/job-*,
-;; querying virke.facts (:segel/frame-draw-us, :roder/latency-p99-us,
-;; :obs/psi-some-ms, :obs/temp-max-c, :sched/regime) and j313-schedctl status.
-;;
-;; Usage:
-;;   snabb desktop/build/j313-sched/bench.bb [--seconds 60] [--workers 5] [--label baseline-a] [--dry-run]
-;;   snabb desktop/build/j313-sched/bench.bb ab [--seconds 30] [--workers 5] [--seed 1] [--out DIR] [--dry-run]
-;;
-;; `ab` is the EEVDF vs j313-sched gate.  It runs one arm per call, the arm
-;; being whatever scheduler is live (it never starts or stops j313-schedd):
-;; a seeded worker mix plus a wakeup-latency probe, saved as DIR/<arm>.edn.
-;; Once both arms are saved it prints the comparison.  On the j313 arm the
-;; compositor and focused lanes must have dispatched under the load, or the
-;; run is vacuous (j313-sched had nothing to prioritise) and exits 1.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -85,7 +68,6 @@
       (zero? (:exit r)))))
 
 (defn spawn-worker [idx secs]
-  ;; Pure CPU + bounded memory churn without touching user Chrome/segel or disk.
   (let [cmd (if (zero? (mod idx 2))
               ["snabb" "-e"
                (str "(let [end (+ (System/nanoTime) (* " secs " 1000000000))"
@@ -161,7 +143,6 @@
 
 (defn run-arm! [{:keys [seconds workers seed]}]
   (let [arm (live-arm)
-        ;; The seed fixes the worker mix (which index churns memory), so both arms load alike.
         mix (vec (shuffle-seeded seed (range workers)))
         before (sh-edn ["j313-schedctl" "status"])
         procs (mapv #(spawn-worker % seconds) mix)

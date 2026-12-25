@@ -1,10 +1,7 @@
-// Shared Zig wire ABI & zero-libbpf raw syscall helpers for j313_sched maps.
-// Matches src/j313_abi.h byte-for-byte (verified by comptime assertions & tests).
 const std = @import("std");
 const linux = std.os.linux;
 
 pub const pin_dir_default = "/sys/fs/bpf/j313_sched";
-/// The fd handoff socket's wire protocol; see handoff.zig.
 pub const handoff = @import("handoff.zig");
 pub const page_size: usize = 16384;
 pub const bpf_fs_magic: i64 = 0xcafe4a11;
@@ -65,9 +62,10 @@ pub const Regime = enum(u32) {
         return if (self == .cool_ac or self == .warm) 1 else 0;
     }
 
-    /// obs-sampler's sched_policy_core.malm derives the number (1704 MHz).
+    pub const throttled_e_cap_hint: u32 = 640;
+
     pub fn eCapHint(self: Regime) u32 {
-        return if (self == .cool_ac) 0 else 640;
+        return if (self == .cool_ac) 0 else throttled_e_cap_hint;
     }
 };
 
@@ -209,8 +207,6 @@ comptime {
     if (@sizeOf(ExitState) != 144) @compileError("ExitState size mismatch");
 }
 
-// ---- Minimal raw Linux BPF syscall wrappers (zero libbpf dependency) ----
-
 const BPF_MAP_LOOKUP_ELEM: u32 = 1;
 const BPF_MAP_UPDATE_ELEM: u32 = 2;
 const BPF_MAP_DELETE_ELEM: u32 = 3;
@@ -296,8 +292,8 @@ pub fn MappedPage(comptime T: type) type {
             // VM_SHARED, and bpf_map_mmap rejects that, so a BPF_F_RDONLY fd can
             // never be mapped. Read-only callers still get a PROT_READ mapping.
             const fd = bpfObjGet(path, 0) orelse return null;
-            const prot: u32 = if (writable) (0x1 | 0x2) else 0x1; // PROT_READ | PROT_WRITE
-            const rc = linux.mmap(null, page_size, @bitCast(prot), .{ .TYPE = .SHARED }, fd, 0);
+            const prot: linux.PROT = .{ .READ = true, .WRITE = writable };
+            const rc = linux.mmap(null, page_size, prot, .{ .TYPE = .SHARED }, fd, 0);
             if (linux.errno(rc) != .SUCCESS) {
                 _ = linux.close(fd);
                 return null;

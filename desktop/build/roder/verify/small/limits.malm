@@ -1,7 +1,3 @@
-;; Small-scope sizes for checking RoderMachine (malm verify and malm quint
-;; with -I verify/small): ten keycodes hold the five physical roles and five
-;; outputs of machine-config, so every per-key array stays small enough for
-;; Z3's flattened encoding and Quint's state.
 (ns roder.limits)
 
 (defconst ^usize nkey 10usize)

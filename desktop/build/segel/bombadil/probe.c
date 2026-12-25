@@ -32,9 +32,6 @@ struct app {
     int width, height, extra;
     uint32_t color;
     bool running;
-    /* Whether the pointer has entered one of our surfaces and not left, and
-       whether this enter's first motion was already reported: motion with
-       no enter is the bug class that crashed slurp in a reused slot. */
     bool ptr_in, ptr_moved;
 };
 
@@ -158,9 +155,6 @@ static void layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
 }
 static const struct zwlr_layer_surface_v1_listener layer_listener = { .configure = layer_configure, .closed = layer_closed };
 
-/* SPEC is layer:<top|overlay|bottom|background>:<exclusive zone>:<keyboard 0|1>:<all|top>,
-   the shapes slurp's picker (overlay, all edges, zone -1, keyboard) and a HUD or
-   bar (top edge, a zone, no keyboard) take. */
 static bool layer_open(struct app *a, const char *spec) {
     char name[16] = "", anchor[8] = "";
     int zone = 0, kbd = 0;

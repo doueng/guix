@@ -35,19 +35,19 @@
 
 (check (nil? (pf/last-run "unrelated\nlines")) "a log without a start is no run")
 
-(with-redefs [pf/beatdropd-log (constantly nil) ; test-hygiene: ok, stub live system log/herd/pw probes for fail-closed check
-              pf/herd-status (constantly nil)
-              pf/pw-objects (constantly nil)]
-  (let [by-name (into {} (map (juxt first second) (pf/checks)))]
-    (doseq [n ["beatdropd verified AID4 (MacBook Air M1, 2 drivers)"
-               "both drivers capped at 105/120 C, 9 V full scale, 50 C ambient"
-               "kernel Speaker Channel Map matches AID4"
-               "no warnings or errors in beatdropd's log since it started"
-               "beatdropd is running"
-               "the Built-in Speakers sink (beatdropd-pw) exists"
-               "the raw speaker and sense PCMs are hidden from PipeWire"
-               "the built-in headphone jack device (AppleJ313) is present in PipeWire"]]
-      (check (not (by-name n)) (str "unreadable log/pw fails: " n)))))
+(let [by-name (into {} (map (juxt first second)
+                            (pf/checks {:log (constantly nil)
+                                        :herd (constantly nil)
+                                        :pw (constantly nil)})))]
+  (doseq [n ["beatdropd verified AID4 (MacBook Air M1, 2 drivers)"
+             "both drivers capped at 105/120 C, 9 V full scale, 50 C ambient"
+             "kernel Speaker Channel Map matches AID4"
+             "no warnings or errors in beatdropd's log since it started"
+             "beatdropd is running"
+             "the Built-in Speakers sink (beatdropd-pw) exists"
+             "the raw speaker and sense PCMs are hidden from PipeWire"
+             "the built-in headphone jack device (AppleJ313) is present in PipeWire"]]
+    (check (not (by-name n)) (str "unreadable log/pw fails: " n))))
 
 (let [sink {"type" "PipeWire:Interface:Node"
             "info" {"props" {"node.name" "beatdropd.speakers" "media.class" "Audio/Sink"}}}

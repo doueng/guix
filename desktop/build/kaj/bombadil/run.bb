@@ -1,7 +1,4 @@
 #!/usr/bin/env snabb
-;; Run Bombadil against headless segel + kaj + skal + varv inbox.
-;; Args: [--time S] [--seed N] [--reproduce TRACE] [--shrink TRACE] [--keep]
-;; Env:  KAJ_BIN, SEGEL_BIN override Guix-installed binaries.
 
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]

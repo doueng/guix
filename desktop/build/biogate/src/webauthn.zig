@@ -1,15 +1,10 @@
-//! Zero-dependency FIDO2 / WebAuthn P-256 assertion verifier and root-owned
-//! static approval/enrollment HTML pages (for Tailscale Serve :8446 -> 127.0.0.1:8767).
-//!
-//! Serving the WebAuthn pages directly from root-owned biogate eliminates
-//! varv-super (uid=1000) from the phone approval display & assertion TCB.
 const std = @import("std");
 const cap = @import("cap.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const EcdsaP256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 
-pub const FLAG_UP: u8 = 0x01; // User Present
-pub const FLAG_UV: u8 = 0x04; // User Verified (Face ID / Touch ID)
+pub const FLAG_UP: u8 = 0x01;
+pub const FLAG_UV: u8 = 0x04;
 
 pub const PasskeyRecord = struct {
     cred_id_len: usize = 0,
@@ -81,7 +76,6 @@ pub fn serializePasskey(rec: *const PasskeyRecord, out: []u8) ![]const u8 {
     return std.fmt.bufPrint(out, "v1 {s} {s} {d}\n", .{ c, p, rec.last_sign_count });
 }
 
-/// Parse a root-owned PasskeyRecord and validate its P-256 public key.
 pub fn parsePasskey(data: []const u8) !PasskeyRecord {
     const line = std.mem.trim(u8, data, " \t\r\n");
     var it = std.mem.tokenizeScalar(u8, line, ' ');
@@ -105,9 +99,7 @@ pub fn parsePasskey(data: []const u8) !PasskeyRecord {
     return rec;
 }
 
-/// Verify a WebAuthn assertion against a registered root-only PasskeyRecord.
 pub fn verifyAssertion(rec: *PasskeyRecord, input: AssertionInput) !VerifyResult {
-    // 1. Parse authenticatorData: rpIdHash(32) || flags(1) || signCount(4) [+ extensions]
     if (input.authenticator_data.len < 37) return error.ShortAuthData;
     const rp_id_hash = input.authenticator_data[0..32];
     const flags = input.authenticator_data[32];
@@ -117,18 +109,15 @@ pub fn verifyAssertion(rec: *PasskeyRecord, input: AssertionInput) !VerifyResult
     Sha256.hash(input.rp_id, &expected_rp_hash, .{});
     if (!std.mem.eql(u8, rp_id_hash, &expected_rp_hash)) return error.RpIdMismatch;
 
-    // 2. Enforce physical presence AND biometric verification (UP=1, UV=1).
     if ((flags & FLAG_UP) == 0) return error.UserNotPresent;
     if ((flags & FLAG_UV) == 0) return error.UserNotVerified;
 
-    // 3. Enforce monotonic signCount (defeats cloned authenticator replay).
     if (rec.enforce_nonzero_counter) {
         if (sign_count <= rec.last_sign_count) return error.SignCountRollback;
     } else if (sign_count != 0 or rec.last_sign_count != 0) {
         if (sign_count <= rec.last_sign_count) return error.SignCountRollback;
     }
 
-    // 4. Verify clientDataJSON binds type="webauthn.get", exact origin, and challenge.
     if (std.mem.indexOf(u8, input.client_data_json, "\"type\":\"webauthn.get\"") == null)
         return error.BadClientDataType;
 
@@ -144,7 +133,6 @@ pub fn verifyAssertion(rec: *PasskeyRecord, input: AssertionInput) !VerifyResult
     if (std.mem.indexOf(u8, input.client_data_json, chal_pat) == null)
         return error.ChallengeMismatch;
 
-    // 5. Verify ECDSA-P256-SHA256 signature over authenticatorData || SHA256(clientDataJSON).
     var client_hash: [32]u8 = undefined;
     Sha256.hash(input.client_data_json, &client_hash, .{});
 
@@ -160,7 +148,6 @@ pub fn verifyAssertion(rec: *PasskeyRecord, input: AssertionInput) !VerifyResult
     return .{ .new_sign_count = sign_count };
 }
 
-/// Compute the 32-byte WebAuthn challenge bound to (nonce, args_sha256).
 pub fn computeChallenge(nonce: [16]u8, args_sha256: [32]u8) [32]u8 {
     var h = Sha256.init(.{});
     h.update("biogate-webauthn-v1\x00");
@@ -325,8 +312,6 @@ pub const enroll_page_html =
     \\</script></body></html>
 ;
 
-// ---- Unit Tests ----
-
 test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
     const t = std.testing;
     const seed: [EcdsaP256.KeyPair.seed_length]u8 = @splat(0x37);
@@ -348,7 +333,6 @@ test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
     var client_buf: [256]u8 = undefined;
     const client_json = try std.fmt.bufPrint(&client_buf, "{{\"type\":\"webauthn.get\",\"challenge\":\"{s}\",\"origin\":\"{s}\"}}", .{ b64_chal, origin });
 
-    // Helper to build a signed authenticatorData + DER sig.
     const makeAuth = struct {
         fn build(
             keypair: EcdsaP256.KeyPair,
@@ -378,7 +362,6 @@ test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
     var auth_data: [37]u8 = undefined;
     var der_buf: [EcdsaP256.Signature.der_encoded_length_max]u8 = undefined;
 
-    // Valid assertion with UP|UV and signCount=11
     const der = try makeAuth(kp, rp_id, FLAG_UP | FLAG_UV, 11, client_json, &auth_data, &der_buf);
     const ok_res = try verifyAssertion(&rec, .{
         .rp_id = rp_id,
@@ -391,7 +374,6 @@ test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
     try t.expectEqual(@as(u32, 11), ok_res.new_sign_count);
     try t.expectEqual(@as(u32, 11), rec.last_sign_count);
 
-    // Replay / signCount rollback (11 <= 11) must fail
     try t.expectError(error.SignCountRollback, verifyAssertion(&rec, .{
         .rp_id = rp_id,
         .expected_origin = origin,
@@ -401,7 +383,6 @@ test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
         .signature_der = der,
     }));
 
-    // Missing UV flag must fail
     const der_nouv = try makeAuth(kp, rp_id, FLAG_UP, 12, client_json, &auth_data, &der_buf);
     try t.expectError(error.UserNotVerified, verifyAssertion(&rec, .{
         .rp_id = rp_id,
@@ -412,7 +393,6 @@ test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
         .signature_der = der_nouv,
     }));
 
-    // Wrong rpIdHash must fail
     const der_badrp = try makeAuth(kp, "evil.ts.net", FLAG_UP | FLAG_UV, 12, client_json, &auth_data, &der_buf);
     try t.expectError(error.RpIdMismatch, verifyAssertion(&rec, .{
         .rp_id = rp_id,
@@ -423,7 +403,6 @@ test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
         .signature_der = der_badrp,
     }));
 
-    // Challenge mismatch must fail
     const der_12 = try makeAuth(kp, rp_id, FLAG_UP | FLAG_UV, 12, client_json, &auth_data, &der_buf);
     try t.expectError(error.ChallengeMismatch, verifyAssertion(&rec, .{
         .rp_id = rp_id,
@@ -434,7 +413,6 @@ test "WebAuthn P-256 assertion verification and tamper/rollback rejection" {
         .signature_der = der_12,
     }));
 
-    // Passkey serialization roundtrip + JSON/base64url helpers
     rec.cred_id_len = 4;
     rec.cred_id[0..4].* = .{ 0xde, 0xad, 0xbe, 0xef };
     var ser_buf: [512]u8 = undefined;

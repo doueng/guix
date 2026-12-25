@@ -1,6 +1,3 @@
-;; beatdropd-pw verified Sink framing, silence-on-mute, reconnect throttle,
-;; and mvsc bounds (Stage 4). Static Z3 + Quint + PBT verification; no hot-swap.
-
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
 
@@ -30,8 +27,6 @@
     (if (and (= v v) (> v 1.0f32))
       1.0f32
       0.0f32)))
-
-;; ---- Single-source &mut Sink framing state machine (Z3 induction + Quint + PBT) ----
 
 (defstruct SinkState
   [^bool connected

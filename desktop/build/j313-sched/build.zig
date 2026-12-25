@@ -8,7 +8,6 @@ pub fn build(b: *std.Build) void {
     const bpf_obj = b.option([]const u8, "bpf_obj", "Path to compiled j313_sched.bpf.o");
     const rpath_opt = b.option([]const u8, "rpath", "Colon-separated RUNPATH directories");
 
-    // j313-schedctl: pure-Zig CLI with zero libbpf dependency.
     const ctl_mod = b.createModule(.{
         .root_source_file = b.path("src/ctl.zig"),
         .target = target,
@@ -20,7 +19,6 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(ctl_exe);
 
-    // j313-schedd: root Shepherd loader embedding j313_sched.bpf.o and linking libbpf.
     if (bpf_obj) |obj_path| {
         const tc_bpf = b.addTranslateC(.{
             .root_source_file = b.path("src/libbpf_c.h"),
@@ -54,7 +52,6 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(daemon_exe);
     }
 
-    // Unit + C/Zig ABI layout tests.
     const test_step = b.step("test", "Run j313-sched ABI and CLI unit tests");
 
     const tc_abi = b.addTranslateC(.{
@@ -71,7 +68,6 @@ pub fn build(b: *std.Build) void {
     abi_test_mod.addImport("abi_c", tc_abi.createModule());
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = abi_test_mod })).step);
 
-    // Deterministic simulation of j313_route.h (the BPF enqueue/dispatch policy).
     const sim_test_mod = b.createModule(.{
         .root_source_file = b.path("src/sched_sim_test.zig"),
         .target = b.graph.host,
@@ -82,7 +78,6 @@ pub fn build(b: *std.Build) void {
     sim_test_mod.addCSourceFile(.{ .file = b.path("src/route_export.c"), .flags = &.{ "-std=c11", "-Wall", "-Werror" } });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sim_test_mod })).step);
 
-    // Map-fd handoff: real sockets and SCM_RIGHTS between in-process daemon and holders.
     const handoff_test_mod = b.createModule(.{
         .root_source_file = b.path("src/handoff.zig"),
         .target = b.graph.host,

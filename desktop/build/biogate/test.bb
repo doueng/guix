@@ -1,25 +1,4 @@
 #!/usr/bin/env snabb
-;; End-to-end integration tests for biogate, cap-execd, bio-ssh-agent, and root-helper v2:
-;; - Ephemeral Ed25519 pubkey publication & SAO HELLO trust phrase
-;; - SAO slot: a live holder keeps it (rivals refused), it frees on disconnect, and
-;;   --sao-exe admits only what its pinned path points to, following a repoint
-;; - SAO session property: random op sequences (chunked writes, 256+ byte unterminated
-;;   floods then close, close with unread SHOW/RESULT lines, rivals, repins) agree
-;;   with a slot model; BIOGATE_SAO_SEED replays a run
-;; - 500ms settle-before-arm tap-ambush rejection (<500ms MATCH refused!)
-;; - Valid MATCH after >=500ms mints 192-byte CapTokenV1 bound to this process's pid+starttime+exe
-;; - Root-owned WebAuthn approval HTML served on loopback
-;; - Phone approval: with no Touch ID sensor, laptop-only actions are refused without being
-;;   offered to an enrolled phone, and the rest are offered (policy.edn decides where it has a rule)
-;; - cap-execd: valid token executes once, replay refused ("nonce replayed"), wrong args refused
-;; - root-helper v2: unauthenticated reboot & requests/reboot refused; CapTokenV1 succeeds once, replay refused
-;; - Spejare's cua_ actions, through varv's client and policy.edn: the prompt has the rule's
-;;   risk and shows whole or visibly cut values, the token binds action and args
-;; - Roles: bio-ssh-agent's uid can ask biogate for signatures only, and another uid for nothing
-;; - bio-ssh-agent: refuses to start without a key, keeps one identity across init and restart,
-;;   and signs for the real jj, ssh-keygen and ssh one prompt at a time; a declined prompt
-;;   signs nothing, an unknown blob is refused, a silent client holds nobody else up, and a
-;;   client of another uid gets nothing
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -114,10 +93,6 @@
   (reduce (fn [[n over] b] (if (= b 10) [0 over] [(inc n) (or over (>= (inc n) 256))]))
           [n false] bs))
 
-;; Ops for one session trial. Byte content leans on what biogate parses (CANCEL
-;; lines, \r) but any byte may appear; :flood is a newline-free run past rx-cap,
-;; :hold-flood takes the slot first, and :flood-close is the shape that once
-;; wedged the slot: flood, then close.
 (def gen-chunks
   (gen/vector (gen/fmap byte-array
                         (gen/vector (gen/frequency [[8 (gen/elements (map int "CANCEL 0123456789abc\r"))]
@@ -125,7 +100,6 @@
                                                     [1 gen/byte]])
                                     1 96))
               1 6))
-;; Mostly past rx-cap; a quarter stop just short of it, which must not evict.
 (def gen-flood (gen/tuple (gen/frequency [[3 (gen/choose 256 700)] [1 (gen/choose 200 255)]])
                           (gen/vector (gen/choose 1 300) 1 5)))
 (def gen-sao-op
@@ -163,7 +137,6 @@
     (case kind
       :connect
       (if (:live? m)
-        ;; A rival, even a well-behaved one, must find the slot taken.
         (let [ch (sao-open sao-path)
               got (sao-first-bytes ch probe-ms)]
           (.close ch)
@@ -176,21 +149,16 @@
                           (:overflow? m) :flood-close-then-admitted
                           (and (:unread? m) (not (:ch m))) :reset-close-then-admitted
                           :else :admitted)]
-          ;; An evicted holder's client end may still be open; biogate closed its side.
           (some-> (:ch m) .close)
           (swap! reach update shape (fnil inc 0))
           [{:ch ch :live? true :line 0 :unread? (not read?) :overflow? false}
            (or (not read?) (hello-text? got)) [:holder-got got]]))
       :send [(send! m (first args)) true nil]
       :flood [(send! m (flood-bytes (first args) (second args))) true nil]
-      ;; Take the slot if it is free, then flood without closing: the holder biogate
-      ;; must evict while the client still has the socket open.
       :hold-flood (let [[m ok detail] (if (:live? m) [m true nil] (sao-step ctx m [:connect false]))]
                     [(send! m (flood-bytes (first args) (second args))) ok detail])
       :flood-close [(close! (send! m (flood-bytes (first args) (second args)))) true nil]
       :close [(close! m) true nil]
-      ;; Mock sensor answers early, so the request fails, but the holder still gets
-      ;; SHOW and RESULT lines it never reads: closing then resets the socket.
       :show (do (req-token req-path "root_reboot" "reboot")
                 [(cond-> m (:live? m) (assoc :unread? true)) true nil]))))
 
@@ -203,8 +171,6 @@
       (let [[m' ok detail] (sao-step ctx m op)
             trace (conj trace [op detail])]
         (if ok (recur m' more trace) (do (some-> (:ch m') .close) {:ok false :trace trace})))
-      ;; A live holder closes first; an evicted one stays open, as in :connect, so a
-      ;; trial ending in a flood also covers eviction of a holder that never closed.
       (let [m (if (:live? m) (do (.close (:ch m)) (assoc m :ch nil :live? false)) m)
             [m' ok detail] (sao-step ctx m [:connect true])]
         (some-> (:ch m') .close)
@@ -223,8 +189,6 @@
     (check (str name " (" trials " trials, seed " seed ")") (:pass? r)
            (pr-str (select-keys r [:seed :shrunk :fail])))))
 
-;; Spejare's four gates, as the shipped policy.edn states them. The clients send what it says,
-;; biogate has the names, risks and prompts compiled in, and nothing else keeps the two together.
 (def shipped-policy (edn/read-string (slurp (str biogate-dir "/../../configs/varv/policy.edn"))))
 (def cua-rules (into {} (filter (fn [[k _]] (str/starts-with? (name k) "cua.")))
                      (get-in shipped-policy [:capability-gates :rules])))
@@ -233,12 +197,10 @@
   {:cua.submit [:host :action-label] :cua.credential [:host :vault-entry]
    :cua.payment [:host :amount] :cua.live_control [:ttl-s :task-id]})
 
-;; Around biogate's 32-byte limit for one shown value, and past the 160-byte line.
 (def gen-value
   (gen/let [n (gen/frequency [[3 (gen/elements [1 2 31 32 33])] [1 (gen/choose 1 180)]])
             alphabet (gen/elements ["abcdefghijklmnopqrstuvwxyz.-0123456789" "a b=;:\"\\" "aå→\t"])
             cs (gen/vector (gen/elements (vec alphabet)) n)]
-    ;; A blank value is the client's to refuse, so one letter keeps every value askable.
     (str "x" (subs (apply str cs) 1))))
 (def gen-cua-op
   (gen/let [rule (gen/elements (vec (sort (keys cua-rules))))
@@ -290,7 +252,6 @@
         token (if damage
                 (req-token (str dir "/req.sock") action canon)
                 (:token (client/request-capability! policy rule payload)))
-        ;; An unknown action is denied before any prompt, so waiting for one would only stall shrinking.
         show (if token (deref (future (next-show sao rest)) te/patience-ms "no SHOW line") "")
         [_ _ shown-action risk _ _ summary] (str/split show #" " 7)]
     {:action action :canon canon :token token :shown-action shown-action :risk risk :summary (str summary)}))
@@ -302,7 +263,6 @@
        (if damage
          (str/ends-with? summary "(malformed args)")
          (every? (fn [k] (readable? summary (payload k) (= :host k))) (cua-shown rule)))
-       ;; Bytes 6..8 of the token are the action id and 80..112 the hash over it and the args.
        (some? token)
        (= (subs token 160 224)
           (sha256-hex (byte-array (map #(unchecked-byte (Integer/parseInt % 16)) [(subs token 12 14) (subs token 14 16)]))
@@ -374,7 +334,6 @@
       s1 (start-mock-sensor! mock-fast 50 "MATCH")
       s2 (start-mock-sensor! mock-ok 550 "MATCH")]
   (try
-    ;; 0. status reports the open(2) outcome of the SEP node: ENOENT is absent, EACCES is a present root-only node.
     (let [missing (str tmp "/sep-missing")
           locked (str tmp "/sep-locked")
           status (fn [dev] (let [r (p/sh bin "status" "--sep-device" dev "--sep-rearm" (str tmp "/rearm-missing")
@@ -384,11 +343,9 @@
       (fs/set-posix-file-permissions locked "---------")
       (check "status reports sep_device=absent for a missing node"
              (= [0 "absent"] (status missing)) (pr-str (status missing)))
-      ;; root bypasses mode bits, so the EACCES path only exists for the unprivileged callers this guards.
       (when-not (= uid "0")
         (check "status reports sep_device=present_unprivileged for a root-only node (EACCES)"
                (= [0 "present_unprivileged"] (status locked)) (pr-str (status locked)))))
-    ;; 1. Tap-ambush test: MATCH arriving 50ms after prompt MUST be rejected by 500ms settle guard.
     (let [d1 (p/process {:err :string :out :string}
                         bin "daemon" "--run-dir" run-dir "--uid" uid
                         "--mock-sensor" mock-fast "--boot-pw-cleared"
@@ -436,8 +393,6 @@
                   tok (second (re-find #"/enroll/([0-9a-f]{32})" (:out ep)))
                   ep-page (when tok (p/sh "curl" "-fsS" (str web "/enroll/" tok)))
                   ep-info (when tok (p/sh "curl" "-fsS" (str web "/api/enroll-info/" tok)))
-                  ;; Valid P-256 generator point G uncompressed SEC1 (0x04 || Gx || Gy) in base64url
-                  ;; (32-byte Gx=6b17d1f2... Gy=4fe342e2...)
                   pk-b64u "BGtX0fLhb65G8aH4V-L5_wP3uP5r8X6p5qG-9C-Q0P1P40Li_q-0F_m6F-W5E3T2V-w2N_n2T_T8C-X9A-B8C0E"
                   _ nil]
               (check "biogate enroll-passkey generates 32-hex single-use token"
@@ -450,15 +405,11 @@
                      (and ep-info (zero? (:exit ep-info)) (str/includes? (:out ep-info) "\"rp_id\":\"asahi-guix.tailbf68ad.ts.net\""))
                      (when ep-info (:out ep-info))))
             (finally (.close sao-ch))))
-        ;; sao-ch closes with RESULT lines unread, so biogate sees ECONNRESET, not EOF.
         (check "the slot frees when its holder disconnects"
                (str/starts-with? (str (sao-hello (str run-dir "/sao.sock"))) "HELLO "))
         (finally
           (te/stop! d1))))
 
-    ;; 1b. --sao-exe admits only a peer running what the pinned path points to now. The
-    ;; pin is a symlink, like /run/current-system/profile/bin/segel; repointing it
-    ;; (a system switch) must take effect without restarting biogate.
     (let [dir (str tmp "/run-pin")
           pin (str tmp "/pinned-exe")
           own-exe (str (fs/real-path "/proc/self/exe"))
@@ -471,8 +422,6 @@
                        "--sao-exe" (str tmp "/missing-exe") "--sao-exe" pin)]
       (try
         (te/eventually #(fs/exists? (str dir "/sao.sock")))
-        ;; Repoints in any order: admission follows wherever the pin points now, and a
-        ;; dangling pin admits nobody. Each admitted probe closes, so the slot is free again.
         (let [targets {:own own-exe :other (str (fs/real-path bin)) :gone (str tmp "/no-such-exe")}
               seen (atom #{})]
           (run-property "--sao-exe admission follows every repoint of the pin" 15
@@ -495,10 +444,6 @@
                  (= #{:own :other :gone} @seen) (pr-str @seen)))
         (finally (te/stop! d))))
 
-    ;; 1c. The SAO session property: no rival takes a live holder's slot, and a holder
-    ;; that closes (EOF or ECONNRESET) or floods a line past rx-cap frees it for the next
-    ;; peer, under random write chunking. A 256+ byte line with no newline once
-    ;; wedged the slot until biogate restarted.
     (let [dir (str tmp "/run-session")
           d (p/process {:err :string :out :string}
                        bin "daemon" "--run-dir" dir "--uid" uid
@@ -521,8 +466,6 @@
                  (pr-str r)))
         (finally (te/stop! d))))
 
-    ;; 1d. The four cua_ gates: whatever Spejare asks, the overlay names the action at the
-    ;; policy's risk and shows what is bound, and the token is for that action and those args.
     (let [dir (str tmp "/run-cua")
           mock (str tmp "/mock-cua.sock")
           sensor (start-mock-sensor! mock 0 "MATCH 600000000")
@@ -533,7 +476,6 @@
       (try
         (te/eventually #(te/listening? (str dir "/req.sock")))
         (with-open [sao (sao-open (str dir "/sao.sock"))]
-          ;; Reading HELLO first: until biogate has taken this peer, a prompt has nowhere to go.
           (let [hello (sao-first-bytes sao te/patience-ms)
                 rest (atom "")
                 filled (fn [rule v] (zipmap (:bind (cua-rules rule)) (repeat v)))]
@@ -558,14 +500,11 @@
                    (pr-str @ids))))
         (finally (te/stop! d) (.close (:server sensor)))))
 
-    ;; 1e. With the phone as the only approver (passkey enrolled, no Touch ID sensor, as with the
-    ;; lid closed), biogate refuses a laptop-only action at once and never offers it to the phone.
     (let [dir (str tmp "/run-phone")
           port (te/free-port)
           url (str "http://127.0.0.1:" port)
           store "/gnu/store/0123456789abcdfghijklmnpqrsvwxyz"
           b64 (fn [^bytes bs] (.encodeToString (.withoutPadding (java.util.Base64/getUrlEncoder)) bs))
-          ;; The P-256 generator point: a valid public key, and nothing here signs with it.
           point (str "04" "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
                      "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
           curl (fn [& args] (:out (apply p/sh "curl" "-s" args)))
@@ -588,7 +527,6 @@
           expected (merge (zipmap ["root_reboot" "root_herd_op" "ssh_sign" "jj_commit_sign"] (repeat :phone))
                           (zipmap ["root_firewall_apply" "root_roder_grab" "root_log_read" "segel_unlock"]
                                   (repeat :laptop))
-                          ;; policy.edn decides for every action it has a rule for.
                           (into {} (for [rule (vals (get-in shipped-policy [:capability-gates :rules]))]
                                      [(name (:action rule)) (if (:phone-allowed rule) :phone :laptop)])))]
       (try
@@ -604,9 +542,6 @@
                  (pr-str (into {} (remove (fn [[a who]] (= who (expected a))) got)))))
         (finally (te/stop! d))))
 
-    ;; 1f. Who may ask for what: the person's uid for every action, bio-ssh-agent's own uid for
-    ;; its two signatures only, anyone else for nothing. Every action under every role, so there is
-    ;; nothing to draw at random; the prompt is what the sensor saw, not biogate's own answer.
     (let [mock (str tmp "/mock-roles.sock")
           sensor (start-mock-sensor! mock 0 "DENY")
           signatures #{"ssh_sign" "jj_commit_sign"}
@@ -634,12 +569,11 @@
                                  actions)]
               (check (str role " can prompt for exactly the actions it may ask for") (= allowed prompted) (pr-str prompted)))
             (check (str role (if (= role "the person") " can" " cannot") " reach the password check")
-                   (= (= role "the person") ;; It is asked and has no unix_chkpwd here to answer with.
+                   (= (= role "the person")
                       (str/includes? (unix-ask sock "REARM 61") "NoPasswordCheck")))
             (finally (te/stop! d))))
         (finally (.close (:server sensor)))))
 
-    ;; 2. Full cross-daemon capability flow: biogate + cap-execd + root-helper v2 + bio-ssh-agent
     (fs/delete-tree run-dir)
     (let [cap-sock (str tmp "/cap-execd.sock")
           agent-sock (str tmp "/bio-ssh-agent.sock")
@@ -689,7 +623,6 @@
                                  (fs/exists? (str rh-root "/run/root-helper/socket"))
                                  (te/listening? agent-sock))))
 
-        ;; 2a. cap-execd: valid token succeeds once, immediate replay refused, args tamper refused
         (let [tok (req-token (str run-dir "/req.sock") "root_herd_op" "restart tailscaled")]
           (check "biogate mints 384-hex token bound to this process"
                  (and tok (= 384 (count tok))))
@@ -725,8 +658,6 @@
                      (and (not (zero? (:exit bad))) (= n (prompts)))
                      (str (:exit bad) " " (:out bad) " " (:err bad))))))
 
-        ;; 2a'. cap-execd for real (no --dry-run) on a harmless store-built activate-system.scm: the
-        ;; daemon builds any such path for uid 1000, so the token must also pin the -system it lands on.
         (let [live-sock (str tmp "/cap-execd-live.sock")
               fake-prog (str/trim (:out (p/sh "guix" "build" "-e"
                                               "(program-file \"activate-system.scm\" #~(begin (display \"fake activation ran\") (newline)))")))
@@ -755,7 +686,6 @@
                        (pr-str bad-run))))
             (finally (te/stop! ce-live))))
 
-        ;; 2b. root-helper v2: bare reboot & file-drop refused; valid CapTokenV1 succeeds once & replay fails
         (let [rh-sock (str rh-root "/run/root-helper/socket")]
           (check "root-helper v2 refuses bare socket reboot"
                  (str/includes? (unix-ask rh-sock "reboot") "CapTokenV1"))
@@ -771,13 +701,11 @@
             (let [again (unix-ask rh-sock (str "cap " tok-rb " reboot"))]
               (check "root-helper v2 refuses immediate replay" (str/includes? again "nonce replayed") again))))
 
-        ;; 2c. bio-ssh-agent: lists identity, signs SSHSIG git blob, refuses unknown blob
         (let [ids-resp (agent-rpc agent-sock (byte-array [11]))
               _ (check "bio-ssh-agent answers REQUEST_IDENTITIES (code 12)"
                        (= 12 (bit-and (aget ids-resp 0) 0xff)))
               pk-len (.getInt (java.nio.ByteBuffer/wrap ids-resp 5 4))
               pk-blob (java.util.Arrays/copyOfRange ids-resp 9 (+ 9 pk-len))
-              ;; Valid SSHSIG git blob
               sshsig (concat-bytes (.getBytes "SSHSIG" "UTF-8")
                                    (ssh-str (.getBytes "git" "UTF-8"))
                                    (ssh-str (byte-array 0))
@@ -792,7 +720,6 @@
           (check "bio-ssh-agent fails closed on unrecognized blob (code 5)"
                  (= 5 (bit-and (aget bad-resp 0) 0xff))))
 
-        ;; 2d. bio-ssh-agent behind the real clients, with the shipped jj config.
         (let [prompts #(count @(:received s2))
               client! (partial agent-client! home agent-sock)
               prompted (fn [f] (let [n (prompts) r (f)] [(- (prompts) n) r]))
@@ -865,7 +792,6 @@
                        (pr-str @(:received s3) r)))
               (finally (te/stop! d3) (.close (:server s3)))))
 
-          ;; Two uids need root, so here the test is the stranger and the agent expects another uid.
           (restart-agent! run-dir :client-uid other-uid)
           (let [[n r] (prompted #(vector (:exit (client! tmp "ssh-add" "-L")) (:exit (keygen-sign! "stranger"))))]
             (check "the agent neither lists nor signs, and prompts nobody, for a uid that is not its client's"

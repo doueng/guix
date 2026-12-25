@@ -1,13 +1,3 @@
-// j313-schedd: Root Shepherd daemon loading and supervising j313_sched.bpf.o.
-//
-// Safety contract:
-//   - The struct_ops BPF link is NEVER pinned in bpffs; SIGKILL/OOM/SIGTERM
-//     closes the link fd and immediately reverts the kernel to stock EEVDF.
-//   - On verifier rejection, logs libbpf diagnostics and exits 78 (EX_CONFIG).
-//   - Monitors exit_map + /sys/kernel/sched_ext/state every 5 s and logs exact
-//     kernel ejection reasons.
-//   - Sweeps dead PIDs from class_map every 30 s as belt-and-suspenders beside
-//     BPF's exit_task callback.
 const std = @import("std");
 const linux = std.os.linux;
 const abi = @import("abi.zig");
@@ -85,7 +75,6 @@ fn isBpffs(path: [*:0]const u8) bool {
 }
 
 fn ensurePinDir() !void {
-    // Check parent directory (typically /sys/fs/bpf) is mounted as bpffs.
     const parent_slice = std.fs.path.dirname(cfg.pin_dir) orelse "/sys/fs/bpf";
     var parent_buf: [512]u8 = undefined;
     const parent_z = std.fmt.bufPrintSentinel(&parent_buf, "{s}", .{parent_slice}, 0) catch return error.PathTooLong;
@@ -144,9 +133,6 @@ fn pinMaps(obj: *c.bpf_object) !void {
     }
 }
 
-/// Serves the live map fds to obs-sampler and root-helper.  Without the
-/// socket the scheduler still runs; holders just find no maps and leave the
-/// safe defaults (stale policy, untagged tasks) in place.
 fn startHandoff(obj: *c.bpf_object) ?handoff.Server {
     var fds: [handoff.slot_count]i32 = @splat(-1);
     for (pinSpecs(cfg.user_uid)) |spec| {
@@ -252,9 +238,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         return;
     }
 
-    // --verify: run the kernel verifier on the active ops (bpf_object__load) and
-    // exit without attaching or pinning, so a rejection fails a check instead of
-    // crash-looping the Shepherd service.  Exit 77 means no CAP_BPF, so nothing was verified.
     if (cfg.verify) {
         const rc = c.bpf_object__load(obj);
         if (rc == -@as(c_int, @intFromEnum(linux.E.PERM))) {
@@ -276,7 +259,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         linux.exit_group(78);
     }
 
-    // Initialize safe default policy before attaching.
     if (c.bpf_object__find_map_by_name(obj, "policy_map")) |pm| {
         const pfd = c.bpf_map__fd(pm);
         var zero: u32 = 0;
@@ -284,12 +266,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
             .regime = @intFromEnum(abi.Regime.cool_bat),
             .batch_slice_us = 4000,
             .allow_p_spill = 0,
-            .updated_ns = 0, // stale until obs-sampler ticks -> safe E-only default
+            .updated_ns = 0,
         };
         _ = c.bpf_map_update_elem(pfd, &zero, &init_pol, c.BPF_ANY);
     }
 
-    // Attach struct_ops; link stays strictly unpinned in memory so any crash reverts to EEVDF.
     const link = c.bpf_map__attach_struct_ops(active_ops) orelse {
         logMsg("ERROR: bpf_map__attach_struct_ops({s}) failed", .{active_ops_name});
         linux.exit_group(78);
@@ -308,7 +289,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const class_fd = c.bpf_map__fd(c.bpf_object__find_map_by_name(obj, "class_map").?);
     const exit_fd = c.bpf_map__fd(c.bpf_object__find_map_by_name(obj, "exit_map").?);
 
-    // Block SIGTERM/SIGINT and wait via signalfd + poll.
     var mask = linux.sigemptyset();
     linux.sigaddset(&mask, linux.SIG.TERM);
     linux.sigaddset(&mask, linux.SIG.INT);
@@ -341,7 +321,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
         if (server) |*s| s.pump();
 
-        // Check if kernel ejected j313_sched (watchdog, SysRq-S, or scx_bpf_error).
         var zero: u32 = 0;
         var es: abi.ExitState = .{};
         if (abi.bpfMapLookup(exit_fd, &zero, &es) and es.kind != 0) {

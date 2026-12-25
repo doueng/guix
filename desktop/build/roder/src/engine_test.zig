@@ -16,7 +16,7 @@ test "more than max_stack simultaneous while-held keys do not panic" {
     try d.parse(many);
     try config.compile(&c, &d);
     var e = engine.Engine.init(&c);
-    const ks = [_]u16{ 30, 48, 46, 32, 18, 33, 34, 35, 23 }; // a b c d e f g h i
+    const ks = [_]u16{ 30, 48, 46, 32, 18, 33, 34, 35, 23 };
     for (ks, 0..) |k, idx| e.feed(k, true, idx);
     try std.testing.expectEqual(@as(u8, engine.max_stack), e.m.stack_len);
     try std.testing.expectEqual(@as(u32, 1), e.m.dropped);
@@ -39,7 +39,7 @@ test "deadlines saturate near maxInt(u64) without overflow" {
     e.feed(58, true, near_max);
     try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), e.deadline());
     e.feed(58, false, near_max + 1);
-    e.feed(50, true, near_max); // m -> macro with 100ms pause
+    e.feed(50, true, near_max);
     try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), e.deadline());
     e.tick(std.math.maxInt(u64));
     e.feed(50, false, std.math.maxInt(u64));

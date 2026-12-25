@@ -1,9 +1,3 @@
-//! Direct Linux /dev/sep-bio and /dev/sep-bio-rearm ioctl ABI v5 driver for
-//! Aurora Silicon's apple_sep kernel module on Apple Silicon M1 (J313/T8103).
-//!
-//! Matches include/uapi/linux/apple-sep.h (SEP_BIO_IFACE_VERSION == 5).
-//! Talking directly to /dev/sep-bio lets biogate skip libfprint-aurora,
-//! fprintd-aurora, D-Bus, and touchid-rearm.
 const std = @import("std");
 const linux = std.os.linux;
 const cap = @import("cap.zig");
@@ -64,10 +58,12 @@ pub const SepBioList = extern struct {
     id: [SEP_BIO_MAX_IDENTITIES]SepBioIdentity = @splat(.{}),
 };
 
+pub const FP_FINGER_RIGHT_INDEX: u32 = 7;
+
 pub const SepBioEnrolStart = extern struct {
     flags: u32 = 0,
     account_uid: u32 = 0,
-    finger: u32 = 7, // FP_FINGER_RIGHT_INDEX default
+    finger: u32 = FP_FINGER_RIGHT_INDEX,
     reserved: u32 = 0,
     label: [SEP_BIO_LABEL_LEN]u8 = @splat(0),
 };
@@ -163,7 +159,6 @@ pub const AppleSepDevice = struct {
 
     pub fn open(bio_path: [*:0]const u8, rearm_path: [*:0]const u8) !AppleSepDevice {
         const rc = linux.open(bio_path, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
-        // Callers such as `biogate status` must tell a missing node from a root-only one.
         switch (linux.errno(rc)) {
             .SUCCESS => {},
             .NOENT, .NODEV, .NXIO => return error.DeviceAbsent,
@@ -274,7 +269,6 @@ pub const AppleSepDevice = struct {
         shown_at_ns: u64,
         timeout_ms: u64,
     ) VerifyOutcome {
-        // Enforce 500ms settle-before-arm guard before arming the physical sensor.
         while (true) {
             const now = cap.boottimeNs();
             if (now >= shown_at_ns + cap.settle_guard_ns) break;
@@ -377,7 +371,6 @@ test "sep_bio UAPI struct sizes and ioctl numbers match apple-sep.h ABI v5" {
     try t.expectEqual(@as(u32, 0x0000B107), IOCTL_CANCEL);
     try t.expectEqual(@as(u32, 0x0000B110), IOCTL_REQUIRE_PASSWORD);
 
-    // Verify formatEnrolLabel satisfies every Aurora bio.rs validate_enrol_request check.
     var lbl: [SEP_BIO_LABEL_LEN]u8 = undefined;
     try formatEnrolLabel(7, "primary", &lbl);
     try t.expect(std.mem.startsWith(u8, &lbl, "FP1-"));

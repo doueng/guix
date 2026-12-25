@@ -130,63 +130,65 @@
                  (and (<= soft onset-c) (<= hard max-coil-c) (>= ambient 50.0) (<= vfs 9.0)))
                ls)))
 
-(defn checks []
-  (let [log* (beatdropd-log)
-        log (or log* "")
-        cfg-status (or (herd-status "beatdropd-config") "")
-        mx (mixer)
-        ls (limits log)
-        temps (coil-temps)
-        pw (pw-objects)
-        raw-spk (when pw (pw-raw-speaker-nodes pw))
-        blow-up-path "/sys/module/snd_soc_macaudio/parameters/please_blow_up_my_speakers"
-        blow-up (when (fs/readable? blow-up-path) (str/trim (slurp blow-up-path)))]
-    [["Gravity's speaker-safety module is loaded"
-      (fs/exists? "/sys/module/snd_soc_apple_speaker_safety")]
-     ["the running kernel and modules are the switched system's (else reboot)"
-      (kernel-current? (kernel-of "/run/booted-system") (kernel-of "/run/current-system"))
-      [(kernel-of "/run/booted-system") (kernel-of "/run/current-system")]]
-     ["snd-soc-macaudio is Gravity's (from updates/), not the stock one"
-      (and (fs/exists? "/sys/module/snd_soc_macaudio")
-           (str/includes? (module-path "snd-soc-macaudio") "/updates/"))
-      (module-path "snd-soc-macaudio")]
-     ["please_blow_up_my_speakers is 0"
-      (= "0" blow-up)
-      blow-up]
-     ["speakersafetyd is not running (beatdropd owns the lease)"
-      (not (str/includes? (out "ps" "-eo" "comm") "speakersafetyd"))]
-     ["beatdropd is running" (str/includes? (or (herd-status "beatdropd") "") "It is running")]
-     ["beatdropd-config left AID4.json in /var/lib/beatdropd"
-      (and (fs/exists? "/var/lib/beatdropd/AID4.json")
-           (not (re-find #"(?i)fail" cfg-status)))
-      cfg-status]
-     ["beatdropd verified AID4 (MacBook Air M1, 2 drivers)"
-      (boolean (re-find #"verified config.*acoustic_id=4 drivers=2" log))]
-     ["both drivers capped at 105/120 C, 9 V full scale, 50 C ambient"
-      (limits-safe? ls)
-      (vec ls)]
-     ["the kernel exposes the Speaker Channel Map control" (contains? mx "Speaker Channel Map")]
-     ["kernel Speaker Channel Map matches AID4" (str/includes? log "verified kernel Speaker Channel Map")]
-     ["amp gain at or below the J313 cap (10 = 8.9 Vpk)"
-      (let [g (concat (mx "Left Amp Gain Volume") (mx "Right Amp Gain Volume"))]
-        (and (seq g) (every? #(<= % amp-gain-cap) g)))
-      [(mx "Left Amp Gain Volume") (mx "Right Amp Gain Volume")]]
-     ["no Speaker Protection Fault latched"
-      (every? zero? (or (mx "Speaker Protection Fault") [1]))
-      (mx "Speaker Protection Fault")]
-     ["no warnings or errors in beatdropd's log since it started"
-      (and (some? log*) (empty? (filter #(re-find alarm %) (str/split-lines log))))
-      (vec (take 5 (filter #(re-find alarm %) (str/split-lines log))))]
-     ["coil model readable for both drivers and below the 105 C onset"
-      (and (= 2 (count temps)) (every? #(< (second %) onset-c) temps))
-      (vec temps)]
-     ["the Built-in Speakers sink (beatdropd-pw) exists"
-      (and (some? pw) (pw-beatdrop-sink? pw))]
-     ["the raw speaker and sense PCMs are hidden from PipeWire"
-      (and (some? pw) (empty? raw-spk))
-      raw-spk]
-     ["the built-in headphone jack device (AppleJ313) is present in PipeWire"
-      (and (some? pw) (pw-headphone-device? pw))]]))
+(defn checks
+  ([] (checks {}))
+  ([{:keys [log herd pw] :or {log beatdropd-log herd herd-status pw pw-objects}}]
+   (let [log* (log)
+         log-text (or log* "")
+         cfg-status (or (herd "beatdropd-config") "")
+         mx (mixer)
+         ls (limits log-text)
+         temps (coil-temps)
+         pw-objs (pw)
+         raw-spk (when pw-objs (pw-raw-speaker-nodes pw-objs))
+         blow-up-path "/sys/module/snd_soc_macaudio/parameters/please_blow_up_my_speakers"
+         blow-up (when (fs/readable? blow-up-path) (str/trim (slurp blow-up-path)))]
+     [["Gravity's speaker-safety module is loaded"
+       (fs/exists? "/sys/module/snd_soc_apple_speaker_safety")]
+      ["the running kernel and modules are the switched system's (else reboot)"
+       (kernel-current? (kernel-of "/run/booted-system") (kernel-of "/run/current-system"))
+       [(kernel-of "/run/booted-system") (kernel-of "/run/current-system")]]
+      ["snd-soc-macaudio is Gravity's (from updates/), not the stock one"
+       (and (fs/exists? "/sys/module/snd_soc_macaudio")
+            (str/includes? (module-path "snd-soc-macaudio") "/updates/"))
+       (module-path "snd-soc-macaudio")]
+      ["please_blow_up_my_speakers is 0"
+       (= "0" blow-up)
+       blow-up]
+      ["speakersafetyd is not running (beatdropd owns the lease)"
+       (not (str/includes? (out "ps" "-eo" "comm") "speakersafetyd"))]
+      ["beatdropd is running" (str/includes? (or (herd "beatdropd") "") "It is running")]
+      ["beatdropd-config left AID4.json in /var/lib/beatdropd"
+       (and (fs/exists? "/var/lib/beatdropd/AID4.json")
+            (not (re-find #"(?i)fail" cfg-status)))
+       cfg-status]
+      ["beatdropd verified AID4 (MacBook Air M1, 2 drivers)"
+       (boolean (re-find #"verified config.*acoustic_id=4 drivers=2" log-text))]
+      ["both drivers capped at 105/120 C, 9 V full scale, 50 C ambient"
+       (limits-safe? ls)
+       (vec ls)]
+      ["the kernel exposes the Speaker Channel Map control" (contains? mx "Speaker Channel Map")]
+      ["kernel Speaker Channel Map matches AID4" (str/includes? log-text "verified kernel Speaker Channel Map")]
+      ["amp gain at or below the J313 cap (10 = 8.9 Vpk)"
+       (let [g (concat (mx "Left Amp Gain Volume") (mx "Right Amp Gain Volume"))]
+         (and (seq g) (every? #(<= % amp-gain-cap) g)))
+       [(mx "Left Amp Gain Volume") (mx "Right Amp Gain Volume")]]
+      ["no Speaker Protection Fault latched"
+       (every? zero? (or (mx "Speaker Protection Fault") [1]))
+       (mx "Speaker Protection Fault")]
+      ["no warnings or errors in beatdropd's log since it started"
+       (and (some? log*) (empty? (filter #(re-find alarm %) (str/split-lines log-text))))
+       (vec (take 5 (filter #(re-find alarm %) (str/split-lines log-text))))]
+      ["coil model readable for both drivers and below the 105 C onset"
+       (and (= 2 (count temps)) (every? #(< (second %) onset-c) temps))
+       (vec temps)]
+      ["the Built-in Speakers sink (beatdropd-pw) exists"
+       (and (some? pw-objs) (pw-beatdrop-sink? pw-objs))]
+      ["the raw speaker and sense PCMs are hidden from PipeWire"
+       (and (some? pw-objs) (empty? raw-spk))
+       raw-spk]
+      ["the built-in headphone jack device (AppleJ313) is present in PipeWire"
+       (and (some? pw-objs) (pw-headphone-device? pw-objs))]])))
 
 (defn -main [& args]
   (let [cs (checks)

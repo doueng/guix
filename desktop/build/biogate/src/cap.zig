@@ -1,8 +1,3 @@
-//! Shared 192-byte Ed25519 capability wire format, verifier, and peer identity
-//! inspection (SO_PEERPIDFD + SO_PEERCRED + /proc/<pid>/stat + /proc/<pid>/exe).
-//!
-//! Shared across biogate (minter), root-helper, cap-execd, and bio-ssh-agent.
-//! Calls Z3+Quint-verified predicates from cap_policy_malm.zig.
 const std = @import("std");
 const linux = std.os.linux;
 const policy = @import("cap_policy_malm");
@@ -16,10 +11,10 @@ pub const max_ttl_ns: u64 = 15 * std.time.ns_per_s;
 pub const settle_guard_ns: u64 = 500 * std.time.ns_per_ms;
 
 pub const AuthMethod = enum(u8) {
-    touchid_sep = 1, // Physical Mesa sensor match via /dev/sep-bio (SBIO)
-    webauthn_phone = 2, // iPhone Face ID/Touch ID Passkey assertion over Tailscale :8444
-    pam_password = 3, // Local password fallback (post-boot or SEP lockout)
-    mock_test = 255, // Only accepted when verifier launched with --allow-mock-tokens
+    touchid_sep = 1,
+    webauthn_phone = 2,
+    pam_password = 3,
+    mock_test = 255,
 
     pub fn fromU8(v: u8) ?AuthMethod {
         return switch (v) {
@@ -78,8 +73,6 @@ pub const ActionId = enum(u16) {
 
     pub fn allowsPhoneWebAuthn(self: ActionId) bool {
         return switch (self) {
-            // Root-equivalent system mutations & local/ secrets require Touch ID on the laptop;
-            // safe remote ops allow iPhone Face ID.
             .root_reboot,
             .root_herd_op,
             .varv_vcs_push,
@@ -104,24 +97,24 @@ pub const ActionId = enum(u16) {
 };
 
 pub const CapTokenBody = extern struct {
-    magic: [4]u8 = magic_v1, // 0..4
-    flags: u8 = 1, // 4..5   bit 0: single_use (always 1 in v1)
-    auth_method: AuthMethod, // 5..6
-    action_id: ActionId, // 6..8
-    uid: u32, // 8..12  SO_PEERCRED uid of requester
-    pid: i32, // 12..16 SO_PEERCRED pid of requester
-    pid_starttime: u64, // 16..24 /proc/<pid>/stat field 22 (defeats PID reuse)
-    issued_mono_ns: u64, // 24..32 CLOCK_BOOTTIME nanoseconds
-    expiry_mono_ns: u64, // 32..40 issued_mono_ns + ttl_ns (max 15s)
-    sep_match_epoch: u64, // 40..48 monotonic counter incremented per attestation
-    exe_sha256: [32]u8, // 48..80 SHA-256 of open(/proc/<pid>/exe) at request time
-    args_sha256: [32]u8, // 80..112 SHA-256(action_id_le16 || "\0" || canonical_args)
-    nonce: [16]u8, // 112..128 128-bit CSPRNG single-use nonce
+    magic: [4]u8 = magic_v1,
+    flags: u8 = 1,
+    auth_method: AuthMethod,
+    action_id: ActionId,
+    uid: u32,
+    pid: i32,
+    pid_starttime: u64,
+    issued_mono_ns: u64,
+    expiry_mono_ns: u64,
+    sep_match_epoch: u64,
+    exe_sha256: [32]u8,
+    args_sha256: [32]u8,
+    nonce: [16]u8,
 };
 
 pub const CapTokenV1 = extern struct {
-    body: CapTokenBody, // 0..128
-    sig: [64]u8, // 128..192 Ed25519(biogate_sk, "biogate-cap-v1\x00" || body)
+    body: CapTokenBody,
+    sig: [64]u8,
 
     comptime {
         std.debug.assert(@sizeOf(CapTokenBody) == 128);
@@ -234,7 +227,6 @@ pub fn decodeTokenHex(hex: []const u8) ?CapTokenV1 {
     if (hex.len != 384) return null;
     var raw: [192]u8 = undefined;
     _ = decodeHex(hex, &raw) orelse return null;
-    // Validate enum discriminants before interpreting bytes as CapTokenV1.
     if (AuthMethod.fromU8(raw[5]) == null) return null;
     const act_u16 = std.mem.readInt(u16, raw[6..8], .little);
     if (std.enums.fromInt(ActionId, act_u16) == null) return null;
@@ -299,7 +291,6 @@ pub const CapVerifier = struct {
         const pk = Ed25519.PublicKey.fromBytes(self.pubkey) catch return "bad pubkey";
         sig.verify(&msg, pk) catch return "bad signature";
 
-        // Replay check & single-use consumption (prune expired entries first).
         var write_idx: usize = 0;
         for (self.seen[0..self.seen_len]) |e| {
             if (e.expiry_mono_ns < now_mono_ns) continue;
@@ -308,7 +299,7 @@ pub const CapVerifier = struct {
             write_idx += 1;
         }
         self.seen_len = write_idx;
-        if (self.seen_len == self.seen.len) return "nonce table saturated"; // fail closed
+        if (self.seen_len == self.seen.len) return "nonce table saturated";
         self.seen[self.seen_len] = .{
             .nonce = tok.body.nonce,
             .expiry_mono_ns = tok.body.expiry_mono_ns,
@@ -317,8 +308,6 @@ pub const CapVerifier = struct {
         return null;
     }
 };
-
-// ---- Linux kernel helpers ----
 
 pub fn ok(rc: usize) bool {
     return linux.errno(rc) == .SUCCESS;
@@ -427,7 +416,6 @@ pub fn peerCred(sock_fd: i32) ?Ucred {
 pub fn inspectPeer(sock_fd: i32) ?PeerIdentity {
     const cred = peerCred(sock_fd) orelse return null;
 
-    // Acquire race-free pidfd via Linux 6.5+ SO_PEERPIDFD (falls back to pidfd_open if unsupported).
     var pidfd: i32 = -1;
     var pflen: linux.socklen_t = @sizeOf(i32);
     if (!ok(linux.getsockopt(sock_fd, linux.SOL.SOCKET, SO_PEERPIDFD, @ptrCast(&pidfd), &pflen))) {
@@ -447,8 +435,6 @@ pub fn inspectPeer(sock_fd: i32) ?PeerIdentity {
         return null;
     };
 
-    // Re-check starttime after hashing exe to confirm no PID reuse during inspection
-    // if SO_PEERPIDFD was unavailable.
     const start2 = readPidStarttime(cred.pid) orelse {
         if (pidfd >= 0) _ = linux.close(pidfd);
         return null;
@@ -480,15 +466,12 @@ pub fn loadPubkeyFile(path: [*:0]const u8) ?[32]u8 {
     const data = buf[0..n];
     if (data.len == 32) return data[0..32].*;
     const trimmed = std.mem.trim(u8, data, " \t\r\n");
-    // Support "<64-hex> <boot-gen-hex>" format or bare 64-hex.
     if (trimmed.len >= 64) {
         var pk: [32]u8 = undefined;
         if (decodeHex(trimmed[0..64], &pk) != null) return pk;
     }
     return null;
 }
-
-// ---- Unit Tests ----
 
 test "CapTokenV1 layout, sign/verify, bit-flip, replay, and saturation" {
     const t = std.testing;
@@ -519,13 +502,11 @@ test "CapTokenV1 layout, sign/verify, bit-flip, replay, and saturation" {
     };
     const tok = try signToken(kp, body);
 
-    // Hex round-trip
     var hex_buf: [384]u8 = undefined;
     const hex = encodeHex(&tok.toBytes(), &hex_buf);
     const decoded = decodeTokenHex(hex).?;
     try t.expectEqualSlices(u8, &tok.toBytes(), &decoded.toBytes());
 
-    // Every single bit flip in all 128 body bytes must fail verification.
     for (0..128) |byte_idx| {
         var raw = tok.toBytes();
         raw[byte_idx] ^= 0x01;
@@ -534,7 +515,6 @@ test "CapTokenV1 layout, sign/verify, bit-flip, replay, and saturation" {
         try t.expect(v_tmp.verifyAndConsume(&tampered, peer, 55555, exe_h, .root_reboot, args_h, issued + 1000) != null);
     }
 
-    // Wrong action, args, peer, starttime, exe, expired, ttl > 15s
     try t.expect(verifier.verifyAndConsume(&tok, peer, 55555, exe_h, .root_system_switch, args_h, issued + 1) != null);
     try t.expect(verifier.verifyAndConsume(&tok, peer, 55555, exe_h, .root_reboot, @splat(0), issued + 1) != null);
     try t.expect(verifier.verifyAndConsume(&tok, .{ .pid = 9999, .uid = 1000, .gid = 100 }, 55555, exe_h, .root_reboot, args_h, issued + 1) != null);
@@ -547,17 +527,14 @@ test "CapTokenV1 layout, sign/verify, bit-flip, replay, and saturation" {
     const long_tok = try signToken(kp, long_body);
     try t.expect(verifier.verifyAndConsume(&long_tok, peer, 55555, exe_h, .root_reboot, args_h, issued + 1) != null);
 
-    // Mock token refused when allow_mock == false
     var mock_body = body;
     mock_body.auth_method = .mock_test;
     const mock_tok = try signToken(kp, mock_body);
     try t.expect(verifier.verifyAndConsume(&mock_tok, peer, 55555, exe_h, .root_reboot, args_h, issued + 1) != null);
 
-    // Valid token succeeds once, immediate replay fails.
     try t.expectEqual(@as(?[]const u8, null), verifier.verifyAndConsume(&tok, peer, 55555, exe_h, .root_reboot, args_h, issued + 500));
     try t.expect(verifier.verifyAndConsume(&tok, peer, 55555, exe_h, .root_reboot, args_h, issued + 600) != null);
 
-    // Nonce table saturation fails closed (256 entries active, 257th refused).
     var v_sat = CapVerifier{ .pubkey = kp.public_key.toBytes(), .allow_mock = false };
     for (0..257) |i| {
         var b = body;
@@ -572,14 +549,10 @@ test "CapTokenV1 layout, sign/verify, bit-flip, replay, and saturation" {
     }
 }
 
-/// One generated case: a valid pair, then single-byte swaps, inserted and deleted spans, and
-/// reordered forms, each judged by an oracle that does not call storeHash.
 fn checkSwitchArgsCase(r: std.Random) !void {
     const t = std.testing;
     const alphabet = "0123456789abcdfghijklmnpqrsvwxyz";
-    // Bytes a loose parser would let through: path syntax, separators, near-miss hash chars.
     const hostile = "/. \n\x00eotuA-" ++ alphabet;
-    // Hash bytes sit at [11,43) in the program and [64+11,64+43) in the system path.
     const in_hash = struct {
         fn f(i: usize) bool {
             return (i >= 11 and i < 43) or (i >= 75 and i < 107);
@@ -596,7 +569,6 @@ fn checkSwitchArgsCase(r: std.Random) !void {
     try t.expectEqualStrings(buf[11..43], sw.programHash());
     try t.expectEqualStrings(buf[64..], sw.system);
 
-    // One byte replaced: still valid only if it lands inside a hash and stays base32.
     const pos = r.uintLessThan(usize, buf.len);
     const old = buf[pos];
     const new = if (r.boolean()) r.int(u8) else hostile[r.uintLessThan(usize, hostile.len)];
@@ -605,8 +577,6 @@ fn checkSwitchArgsCase(r: std.Random) !void {
     if ((parseSystemSwitchArgs(&buf) != null) != want) return error.ByteSwapMisjudged;
     buf[pos] = old;
 
-    // Every valid pair is exactly 114 bytes, so inserting or deleting any span must be refused;
-    // an insertion of "/../x" before a suffix is the traversal a loose length check would admit.
     var grown: [114 + 16]u8 = undefined;
     const ins_at = r.uintAtMost(usize, buf.len);
     const ins_len = r.uintLessThanBiased(usize, 16) + 1;
@@ -621,7 +591,6 @@ fn checkSwitchArgsCase(r: std.Random) !void {
     @memcpy(shrunk[del_at .. buf.len - del_len], buf[del_at + del_len ..]);
     if (parseSystemSwitchArgs(shrunk[0 .. buf.len - del_len]) != null) return error.DeletionAccepted;
 
-    // A lone path or the pair in system-first order names no complete build.
     if (parseSystemSwitchArgs(buf[0..63]) != null) return error.LoneProgramAccepted;
     if (parseSystemSwitchArgs(buf[64..]) != null) return error.LoneSystemAccepted;
     var swapped: [114]u8 = undefined;
@@ -632,7 +601,6 @@ fn checkSwitchArgsCase(r: std.Random) !void {
 }
 
 test "parseSystemSwitchArgs accepts exactly <program> <system> and nothing a byte away" {
-    // Each case has its own seed, printed on failure; set base_seed to it to replay that case first.
     const base_seed: u64 = 0x5157_c4ed;
     for (0..4000) |i| {
         const seed = base_seed +% i;

@@ -59,7 +59,7 @@
                 (and (= lang :zig) (not in-str?) (str/starts-with? (subs text i (min (count text) (+ i 2))) "\\\\"))
                 (let [j (or (str/index-of text "\n" i) (count text))] (recur j line false false acc))
                 (and (= lang :clojure) (not in-str?) (= c \\)) (recur (+ i 2) line false false acc)
-                (and (= lang :zig) (not in-str?) (= c \')) ; a Zig char literal, which may hold a quote
+                (and (= lang :zig) (not in-str?) (= c \'))
                 (recur (inc (or (str/index-of text "'" (+ i (if (= \\ (get text (inc i))) 3 2))) i)) line false false acc)
                 (= c \newline) (recur (inc i) (inc line) in-str? true acc)
                 :else (recur (inc i) line in-str? false acc)))))))
@@ -79,7 +79,6 @@
 (defn- comment-start
   [lang line]
   (let [marker (case lang :zig "//" ";")
-        ;; a Zig line string (\\ to the end of the line) is text, like a comment
         line-string (when (= lang :zig)
                       (loop [from 0]
                         (if-let [i (str/index-of line "\\\\" from)]

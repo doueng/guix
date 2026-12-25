@@ -1,16 +1,4 @@
 #!/usr/bin/env snabb
-;; Kaj launch smoke: Kaj opens only when `kaj server` reaches a compositor over Wayland.
-;;   snabb desktop/build/kaj/launch-smoke.bb [--kaj BIN] [--segel BIN]
-;;     starts a headless segel and `kaj server` in a scratch runtime dir (never the user's) and
-;;     requires a Wayland roundtrip with wl_compositor and xdg_wm_base, segel holding
-;;     wayland-N.lock (else other compositors unlink its socket), `kaj status` with
-;;     "wayland":true and a dev.engstrand.KajPane window in that segel. make switch runs it
-;;     on the built Home's kaj before activating it.
-;;   snabb desktop/build/kaj/launch-smoke.bb --live
-;;     checks the person's session: every compositor listening on $XDG_RUNTIME_DIR/wayland-N
-;;     still owns that path (no listener whose path was unlinked, no two listeners on one
-;;     name, read from /proc/net/unix), $WAYLAND_DISPLAY answers the same roundtrip, and a
-;;     running Kaj server is connected to Wayland.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]

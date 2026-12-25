@@ -1,4 +1,3 @@
-;; Runs inside `segel --headless-eval`; tab-focus-e2e.bb starts it and says what it checks.
 (ns tab-focus-scenario
   (:require [babashka.process :as p]
             [segel.core :as core]
@@ -6,8 +5,6 @@
             [segel.state :as state]
             [tab-harness :refer [ctl focused-tag press! pump-until! seed settle! start-kaj! b64
                                  tabs tag typed typist! win-of]]))
-
-;; The model. :at what shows, :tab Kaj's active tab, :pane the Inbox pane that last had the keyboard.
 
 (def start {:at :inbox :tab :inbox :pane :list})
 
@@ -18,13 +15,10 @@
     :to-list (assoc (show m :inbox) :pane :list)
     :to-thread (assoc (show m :inbox) :pane :thread)
     :chrome (assoc m :at :chrome)
-    ;; From another app these come back to Kaj's active tab, whichever it is.
     :cmd-e (show m (if (= :chrome (:at m)) (:tab m) :inbox))
-    ;; A click on a tab in the bar.
     :click-shell (show m :shell)
     :click-inbox (show m :inbox)
     :cmd-return (show m (if (= :chrome (:at m)) (:tab m) :shell))
-    ;; Two tabs, and the steps stop at either end.
     (:ctrl-1 :leader-prev :alt-comma) (show m :shell)
     (:ctrl-2 :leader-next :alt-dot) (show m :inbox)))
 
@@ -54,7 +48,6 @@
             m' (next-state m op)]
         (recur m' (conj walk [m op m']))))))
 
-;; The model alone decides which walks reach every way back, so aiming costs no real steps.
 (def walk
   (let [rnd (java.util.Random. seed)]
     (first (filter #(and (every? (returns %) must-reach) (every? (leaves-list %) [:leader-prev :alt-comma])) (repeatedly #(draw-walk rnd))))))
@@ -146,7 +139,6 @@
       (when-let [fault (step-fault panes op (keyboard to))]
         (swap! faults conj [op (:at from) fault])
         (println (str "FAIL step " i " " op " from " (:at from) ": " fault))
-        ;; Put the keyboard where the model has it, so each later fault is its own.
         (when-let [want (keyboard to)]
           (ctl "pair.focus" (str (panes want)))
           (settle! 300)))))

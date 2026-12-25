@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; utkik's :agy connector against the real agy (make verify only: it needs
-;; agy's cached sign-in and reaches Google): `agy acp --process-per-session`
-;; answers initialize, then session/list with sessions that carry the
-;; sessionId and cwd utkik keys threads by. Never pipeline session/* before
-;; initialize answers: agy then says -32000 while its sign-in loads.
 (require '[babashka.process :as p]
          '[cheshire.core :as json]
          '[clojure.java.io :as io]

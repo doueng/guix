@@ -15,8 +15,6 @@
     (System/exit (if (seq hits) 1 0))))
 
 (def guix (or (System/getenv "GUIX") (str (fs/home) "/.config/guix/current/bin/guix")))
-;; Incremental mode (`--changed f1 f2 ...`) restricts lint to steps and files
-;; touched by the given paths so Tier 1 pre-land checks run in ~1s instead of 48s.
 (def changed-arg-files
   (when (= "--changed" (first *command-line-args*))
     (->> (rest *command-line-args*)
@@ -25,7 +23,6 @@
          distinct
          vec)))
 
-;; Projects folded under projects/ carry their own build/lint gates (Bazel & project checks).
 (def all-files (remove #(str/starts-with? % "projects/")
                        (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files))))
 

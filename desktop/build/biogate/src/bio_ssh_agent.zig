@@ -1,18 +1,3 @@
-//! bio-ssh-agent — Hardware/biogate-gated OpenSSH agent for SSH auth & jj signing.
-//!
-//! Speaks standard OpenSSH agent protocol (draft-miller-ssh-agent) over SSH_AUTH_SOCK:
-//!   - SSH_AGENTC_REQUEST_IDENTITIES (11) -> SSH_AGENT_IDENTITIES_ANSWER (12)
-//!   - SSH_AGENTC_SIGN_REQUEST       (13) -> inspects blob strictly:
-//!       * "SSHSIG" + namespace "git" -> ActionId.jj_commit_sign
-//!       * RFC 4252 userauth publickey -> ActionId.ssh_sign
-//!       * Anything else -> REFUSED (fail closed; stops confused-deputy attacks!)
-//!     Requests a fresh CapTokenV1 from biogate before signing with its Ed25519 key.
-//!
-//! The key lives in a 0600 file (default /var/lib/bio-ssh-agent/key) that only
-//! `bio-ssh-agent init` creates. The daemon loads that identity or refuses to start: a new one
-//! made on its own would invalidate every place the public key is trusted.
-//! It runs as the system user bio-ssh-agent, so its clients (--uid, the only uid it answers)
-//! cannot read the key and sign without a touch. Root still can; only a key in the SEP stops that.
 const std = @import("std");
 const linux = std.os.linux;
 const cap = @import("cap.zig");
@@ -42,13 +27,12 @@ fn readSshString(data: []const u8, pos: *usize) ?[]const u8 {
 /// Strictly classify the data blob passed in SSH_AGENTC_SIGN_REQUEST.
 /// Fail closed on any unrecognized format to prevent confused-deputy signing.
 pub fn classifySignBlob(blob: []const u8) ClassifiedSignBlob {
-    // Case 1: OpenSSH SSHSIG ("SSHSIG" || string namespace || string reserved || string hash_alg || string H(message))
     if (blob.len >= 6 and std.mem.eql(u8, blob[0..6], "SSHSIG")) {
         var pos: usize = 6;
         const ns = readSshString(blob, &pos) orelse return .unknown;
-        _ = readSshString(blob, &pos) orelse return .unknown; // reserved
+        _ = readSshString(blob, &pos) orelse return .unknown;
         const halg = readSshString(blob, &pos) orelse return .unknown;
-        _ = readSshString(blob, &pos) orelse return .unknown; // message hash
+        _ = readSshString(blob, &pos) orelse return .unknown;
         if (pos != blob.len) return .unknown;
         if (std.mem.eql(u8, ns, "git")) {
             return .{ .jj_commit_sign = .{ .namespace = ns, .hash_alg = halg } };
@@ -61,7 +45,7 @@ pub fn classifySignBlob(blob: []const u8) ClassifiedSignBlob {
     //   string "publickey" || byte(1) || string alg_name || string pubkey_blob
     // OpenSSH >= 8.9 on both ends uses its hostbound method instead, which appends the host key.
     var pos: usize = 0;
-    _ = readSshString(blob, &pos) orelse return .unknown; // session_id
+    _ = readSshString(blob, &pos) orelse return .unknown;
     if (pos >= blob.len or blob[pos] != 50) return .unknown;
     pos += 1;
     const user = readSshString(blob, &pos) orelse return .unknown;
@@ -73,8 +57,8 @@ pub fn classifySignBlob(blob: []const u8) ClassifiedSignBlob {
     if (pos >= blob.len or blob[pos] != 1) return .unknown;
     pos += 1;
     const alg = readSshString(blob, &pos) orelse return .unknown;
-    _ = readSshString(blob, &pos) orelse return .unknown; // pubkey_blob
-    if (hostbound) _ = readSshString(blob, &pos) orelse return .unknown; // server host key
+    _ = readSshString(blob, &pos) orelse return .unknown;
+    if (hostbound) _ = readSshString(blob, &pos) orelse return .unknown;
     if (pos != blob.len) return .unknown;
     return .{ .ssh_sign = .{ .username = user, .alg = alg } };
 }
@@ -101,7 +85,7 @@ pub fn encodeEd25519PubkeyBlob(pk: [32]u8, out: *[51]u8) []const u8 {
 // Deliberately not the OpenSSH private key format: `ssh-keygen -Y sign -f key.pub` falls back to
 // the private file beside it when no agent answers, and would then sign without a touch.
 const key_magic = "bio-ssh-agent-key-v1 ";
-const key_file_len = key_magic.len + 64 + 1 + 64 + 1; // <seed hex> ' ' <pubkey hex> '\n'
+const key_file_len = key_magic.len + 64 + 1 + 64 + 1;
 const key_comment = "biogate-ed25519";
 
 const KeyError = error{ NotInitialized, KeyLost, KeyExposed, KeyDamaged, PubMismatch, KeyIo };
@@ -121,7 +105,6 @@ fn pubPath(buf: *[512]u8, key_path: []const u8) KeyError![:0]const u8 {
     return std.fmt.bufPrintSentinel(buf, "{s}.pub", .{key_path}, 0) catch error.KeyIo;
 }
 
-/// `ssh-ed25519 <base64>`, without the comment.
 fn pubLine(kp: cap.Ed25519.KeyPair, out: *[80]u8) []const u8 {
     var blob: [51]u8 = undefined;
     _ = encodeEd25519PubkeyBlob(kp.public_key.toBytes(), &blob);
@@ -130,7 +113,6 @@ fn pubLine(kp: cap.Ed25519.KeyPair, out: *[80]u8) []const u8 {
     return out;
 }
 
-/// Reads at most buf.len bytes; null when the file cannot be read.
 fn readFd(fd: i32, buf: []u8) ?[]u8 {
     var n: usize = 0;
     while (n < buf.len) {
@@ -174,13 +156,10 @@ fn loadKey(path: [:0]const u8) KeyError!cap.Ed25519.KeyPair {
     _ = cap.decodeHex(body[0..64], &seed) orelse return error.KeyDamaged;
     _ = cap.decodeHex(body[65..129], &want_pub) orelse return error.KeyDamaged;
     const kp = cap.Ed25519.KeyPair.generateDeterministic(seed) catch return error.KeyDamaged;
-    // A flipped seed byte is still a valid seed, for an identity nobody trusts.
     if (!std.mem.eql(u8, &kp.public_key.toBytes(), &want_pub)) return error.KeyDamaged;
     return kp;
 }
 
-/// Creates PATH with DATA already in it, or returns false and leaves an existing PATH alone.
-/// The unnamed file means a crash leaves neither half a key nor a stray copy of one.
 fn publishNew(path: [:0]const u8, data: []const u8, mode: u32) KeyError!bool {
     const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return error.KeyIo;
     var dir_buf: [512]u8 = undefined;
@@ -224,7 +203,6 @@ fn publishPub(kp: cap.Ed25519.KeyPair, key_path: []const u8) KeyError!void {
     if (!std.mem.eql(u8, have, line)) return error.PubMismatch;
 }
 
-/// Creates the identity when there is none, and otherwise keeps the one on disk.
 fn initKey(path: [:0]const u8) KeyError!cap.Ed25519.KeyPair {
     const kp = loadKey(path) catch |e| switch (e) {
         error.NotInitialized => fresh: {
@@ -240,7 +218,6 @@ fn initKey(path: [:0]const u8) KeyError!cap.Ed25519.KeyPair {
             body[64] = ' ';
             _ = cap.encodeHex(&new.public_key.toBytes(), body[65..129]);
             body[129] = '\n';
-            // Losing the race to another init means adopting its identity.
             break :fresh if (try publishNew(path, &text, 0o600)) new else try loadKey(path);
         },
         else => return e,
@@ -319,7 +296,6 @@ fn requestBiogateApproval(
     if (!std.mem.startsWith(u8, resp, "OK ")) return false;
     const tok = cap.decodeTokenHex(resp[3..]) orelse return false;
 
-    // Self-verify the minted token against our own identity + biogate pubkey + nonce ring!
     const my_pid: i32 = @intCast(linux.getpid());
     const my_uid: u32 = linux.getuid();
     const my_gid: u32 = linux.getgid();
@@ -372,8 +348,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         return;
     }
 
-    // In production (root biogate), mark non-dumpable to block same-UID ptrace.
-    // In --allow-mock-tokens test mode, biogate runs unprivileged and must open /proc/<pid>/exe.
     if (!allow_mock) cap.setNonDumpable();
 
     const kp = loadKey(key_file) catch |e| keyFail(key_file, e);
@@ -393,11 +367,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
     _ = linux.unlink(sock_path);
     if (!cap.ok(linux.bind(srv, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)))) return error.BindFailed;
     if (!cap.ok(linux.listen(srv, 16))) return error.ListenFailed;
-    // The client has another uid, so the check after accept is what keeps the rest out.
     _ = linux.chmod(sock_path, 0o666);
 
     var verifier = cap.CapVerifier{ .pubkey = @splat(0), .allow_mock = allow_mock };
-    // The kernel reaps the per-client children.
     const ignore = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
     _ = linux.sigaction(linux.SIG.CHLD, &ignore, null);
 
@@ -409,8 +381,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         const peer = cap.peerCred(c) orelse continue;
         if (peer.uid != client_uid) continue;
 
-        // Every ssh in the session comes here through SSH_AUTH_SOCK, so one client that waits for
-        // a touch, or never hangs up, must not hold up the others.
         if (linux.fork() != 0) continue;
         _ = linux.close(srv);
         defer linux.exit_group(0);
@@ -506,7 +476,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
 test "bio-ssh-agent classifies SSHSIG git vs RFC4252 userauth and fails closed on unknown" {
     const t = std.testing;
 
-    // 1. Valid SSHSIG git blob
     var sshsig: [128]u8 = undefined;
     @memcpy(sshsig[0..6], "SSHSIG");
     var p: usize = 6;
@@ -519,7 +488,6 @@ test "bio-ssh-agent classifies SSHSIG git vs RFC4252 userauth and fails closed o
         else => return error.ExpectedJjSign,
     }
 
-    // 2. Non-git SSHSIG namespace MUST fail closed
     var bad_ns: [128]u8 = undefined;
     @memcpy(bad_ns[0..6], "SSHSIG");
     p = 6;
@@ -529,7 +497,6 @@ test "bio-ssh-agent classifies SSHSIG git vs RFC4252 userauth and fails closed o
     writeSshString(&bad_ns, &p, "0123");
     try t.expect(classifySignBlob(bad_ns[0..p]) == .unknown);
 
-    // 3. Valid RFC 4252 publickey userauth blob
     var ua: [256]u8 = undefined;
     p = 0;
     writeSshString(&ua, &p, "session-id-bytes");
@@ -547,15 +514,12 @@ test "bio-ssh-agent classifies SSHSIG git vs RFC4252 userauth and fails closed o
         else => return error.ExpectedSshSign,
     }
 
-    // 4. Arbitrary / hostile blob fails closed
     try t.expect(classifySignBlob("sign this arbitrary challenge") == .unknown);
 }
 
-/// What the key directory should hold, tracked without reading it back through the code under test.
 const KeyModel = struct {
     const Key = enum { absent, good, damaged };
     const Pub = enum { absent, good, foreign };
-    /// The identity the last successful first init gave, and the bytes it wrote.
     id: ?[32]u8 = null,
     backup: [key_file_len]u8 = undefined,
     key: Key = .absent,
@@ -606,7 +570,6 @@ fn checkKeyCase(seed: u64, reach: *KeyReach) !void {
     }
 
     const Op = enum { init, restart, rm_key, rm_pub, restore, foreign_pub, chmod, damage };
-    // Swarm: some ops are off for a whole case, so states that a mixed run undoes can build up.
     var weights: [8]u32 = undefined;
     for (&weights) |*w| w.* = if (r.uintLessThan(u8, 3) == 0) 0 else r.intRangeAtMost(u32, 1, 6);
     if (r.uintLessThan(u8, 8) != 0) weights[@intFromEnum(Op.init)] = r.intRangeAtMost(u32, 2, 6);
@@ -652,7 +615,7 @@ fn checkKeyCase(seed: u64, reach: *KeyReach) !void {
                     if (before) |b| try t.expectEqualSlices(u8, b, after.?);
                 }
             },
-            .restart => {}, // every step ends in one
+            .restart => {},
             .rm_key => {
                 _ = linux.unlink(key);
                 m.key = .absent;
@@ -692,7 +655,6 @@ fn checkKeyCase(seed: u64, reach: *KeyReach) !void {
                     else => {
                         const at = r.uintLessThan(usize, key_file_len);
                         const old = bytes[at];
-                        // Bit 5 alone turns a hex letter into its other case, the same number.
                         bytes[at] ^= if (r.boolean()) 0x20 else r.intRangeAtMost(u8, 1, 255);
                         const o = std.fmt.charToDigit(old, 16) catch 16;
                         const n = std.fmt.charToDigit(bytes[at], 16) catch 17;
@@ -723,7 +685,6 @@ fn checkKeyCase(seed: u64, reach: *KeyReach) !void {
 }
 
 test "a restart gives the initialized identity or refuses, and only a first init makes one (seeded model)" {
-    // BIO_SSH_AGENT_SEED=<n> replays one failing case.
     if (std.testing.environ.getPosix("BIO_SSH_AGENT_SEED")) |s| {
         var reach = KeyReach.initFill(0);
         return checkKeyCase(try std.fmt.parseInt(u64, s, 0), &reach);

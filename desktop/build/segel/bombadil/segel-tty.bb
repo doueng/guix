@@ -21,7 +21,6 @@
             (fs/create-dirs parent)
             (str (fs/create-temp-dir {:dir parent :prefix "run-"}))))
 (def strict (some #{"--strict"} *command-line-args*))
-;; Real touchpad logs (segel's test/touch_corpus.bb build): key i replays one.
 (def corpus (vec (sort (map str (some-> (or (arg "--corpus") (System/getenv "SEGEL_TTY_CORPUS"))
                                         not-empty (fs/glob "*.evtrace"))))))
 (def corpus-names (into {} (some-> (or (arg "--corpus") (System/getenv "SEGEL_TTY_CORPUS")) not-empty
@@ -70,7 +69,6 @@
       (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK" "VIRKE_FACTS_RUNTIME_DIR"
               "SEGEL_SOCKET" "DBUS_SESSION_BUS_ADDRESS" "WAYLAND_SOCKET")
       (assoc "XDG_RUNTIME_DIR" runtime
-             ;; The session's data dir holds varv's controller socket and token.
              "XDG_DATA_HOME" (str root "/data")
              "SEGEL_SAO_SOCKET" (str runtime "/sao.sock")
              "VIRKE_FACTS_DISABLE" "1"
@@ -84,7 +82,6 @@
              "SEGEL_LOG" "1"
              "PATH" (str shim ":" (System/getenv "PATH")))))
 
-;; segel takes the first free wayland-N in RUNTIME (segel-native starts at 1).
 (defn client-env []
   (assoc base-env "WAYLAND_DISPLAY"
          (or (some->> (fs/list-dir runtime) (map (comp str fs/file-name)) (filter #(re-matches #"wayland-\d+" %)) sort first)
@@ -140,8 +137,6 @@
   (when (and exit (> exit 128)) (get {134 "SIGABRT" 139 "SIGSEGV" 137 "SIGKILL" 143 "SIGTERM" 133 "SIGTRAP" 135 "SIGBUS"} exit (str "signal " (- exit 128)))))
 
 (def probes (atom (sorted-map)))
-;; Layer-shell clients (probe in layer mode): slurp's picker and HUDs/bars.
-;; Kept apart from probes because they never become windows.
 (def layers (atom (sorted-map)))
 (def next-probe (atom 0))
 
@@ -171,11 +166,8 @@
 (defn live-probes [] (into {} (remove (comp :dead-at val) @probes)))
 (defn live-layers [] (into {} (remove (comp :dead-at val) @layers)))
 
-;; How often each new action was judged, not merely sent (the REACH line).
 (def reach (atom (sorted-map :layer 0 :hud 0 :slot-reuse 0 :overlay-key 0 :overlay-ptr 0 :idle 0)))
 (defn reached! [k] (swap! reach update k (fnil inc 0)))
-;; One-off findings (an idle repaint, a leak past an overlay): kept on screen,
-;; since the moment they were judged has passed by the next redraw.
 (def sticky-bad (atom []))
 (defn sticky! [b] (log! "bad" (pr-str b)) (swap! sticky-bad #(if (some #{b} %) % (conj % b))))
 
@@ -361,7 +353,6 @@
   HUD): nothing may reach the windows underneath."
   []
   (ctl "(segel.main/close-overlays!)")
-  ;; A leak needs a window underneath to land in, so map one first.
   (when (and (empty? (live-probes)) (open-probe!))
     (let [n @next-probe]
       (wait-for #(some (fn [l] (str/starts-with? l "configure")) (get-in @probes [n :lines])) 3000)))
@@ -409,8 +400,7 @@
                                   :else (recur cur (+ t 300)))))]
             (if-not settled
               "idle unsettled"
-              (do ;; Observation window: idle means nothing repaints for a while.
-                  (Thread/sleep 1500)
+              (do (Thread/sleep 1500)
                   (let [after (perf)]
                     (when (map? after)
                       (reached! :idle)
@@ -564,7 +554,6 @@
         (when (and (not dead-at) (:cfg st) (> (- now born) 1500) (not (classes class))) (conj! bad ["client-unmapped" class]))
         (when (and dead-at (> (- now dead-at) 1500) (classes class)) (conj! bad ["window-leak" class]))
         (when (:proto-error st) (conj! bad ["protocol-error" class (:proto-error st)]))
-        ;; Every finger and button is up at the end of a click or a replayed log.
         (when (and (not dead-at) (seq (:btn st)) (> (- now @last-pointer) 2000))
           (conj! bad ["button-stuck" class (sort (:btn st))]))
         (when (and strict (seq (:stray st))) (conj! bad ["stray-release" class (:stray st)]))
@@ -594,7 +583,6 @@
             (reset! typed nil)))))
     (doseq [at [probes layers]
             [_ {:keys [class exit dead-at expect-signal lines]}] @at]
-      ;; A client that dies of a signal nobody sent it crashed, as slurp did with 139 in a reused slot.
       (when (and dead-at exit (> exit 128) (not expect-signal) (not @stopping))
         (conj! bad ["client-crash" class exit (signal-name exit)]))
       (when-let [l (some #(when (str/starts-with? % "ptr motion-no-enter") %) lines)]
@@ -602,7 +590,6 @@
       (when (= at layers)
         (when-let [l (some #(when (str/starts-with? % "error protocol") %) lines)]
           (conj! bad ["protocol-error" class l]))))
-    ;; Tiles stay out of what top HUDs and bars reserve.
     (when-let [[top right bottom left] (when (= 1 @outputs) (:reserved s))]
       (let [[ow oh] (or output [1600 1000])]
         (doseq [{:keys [id x y w h floating fullscreen]} solved

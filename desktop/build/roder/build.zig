@@ -40,7 +40,6 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     b.step("test", "Run the unit tests").dependOn(&run_tests.step);
 
-    // Stage 2 DST harness for roder/src/engine.zig over virke.sim (10k seeds).
     const virke_sim = b.dependency("virke", .{ .target = b.graph.host, .optimize = optimize, .sim = true });
     const sim_tmod = b.createModule(.{
         .root_source_file = b.path("src/sim_dst_test.zig"),
@@ -50,10 +49,8 @@ pub fn build(b: *std.Build) void {
     });
     sim_tmod.addImport("sim", virke_sim.module("sim"));
     sim_tmod.addImport("sys", virke_sim.module("sys"));
-    // -Dsim-perf also runs the timing budget tests, left out by default.
     const sim_opts = b.addOptions();
     sim_opts.addOption(bool, "perf", b.option(bool, "sim-perf", "Also run the sim-test timing budgets") orelse false);
-    // guix's sim-hunter nightly sweeps fresh seeds: -Dsim-seed-base=<dated offset> -Dsim-seeds=N.
     sim_opts.addOption(u64, "seed_base", b.option(u64, "sim-seed-base", "Offset added to the 10k-seed sweep's seeds (default 0)") orelse 0);
     sim_opts.addOption(u32, "seeds", b.option(u32, "sim-seeds", "Seeds in the sweep (default 10000)") orelse 10_000);
     sim_tmod.addOptions("sim_options", sim_opts);

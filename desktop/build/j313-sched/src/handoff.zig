@@ -1,23 +1,10 @@
-//! j313-schedd's map handoff: a SOCK_SEQPACKET Unix socket that passes the
-//! daemon's own BPF map fds over SCM_RIGHTS, stamped with a generation.
-//!
-//! Holders used to BPF_OBJ_GET the bpffs pins and compare (st_dev, st_ino)
-//! to spot a respawned daemon.  Inode numbers are recycled (bpffs frees a
-//! pin's inode on unlink while the map lives on, and ext4 does the same to
-//! the tests' file stand-ins), so identity checks could miss a respawn.  Here the
-//! daemon owns the truth: each run has a fresh generation, and a holder keeps
-//! its connection open, so the kernel closes it (POLLHUP) the moment the
-//! daemon exits.  No path or inode is ever compared.
-//!
-//! This file imports only std, so obs-sampler and root-helper build it as an
-//! anonymous import without the rest of j313-sched.
 const std = @import("std");
 const linux = std.os.linux;
 
 /// The daemon's socket, relative to /run: each program prepends its own idea of
 /// /run, so a sandboxed one cannot reach the live daemon by default.
 pub const socket_run_path = "j313-sched/maps.sock";
-pub const magic: u32 = 0x3133_334a; // "J313" little-endian
+pub const magic: u32 = 0x3133_334a;
 pub const version: u32 = 1;
 
 pub const Slot = enum(u5) {
@@ -71,8 +58,6 @@ fn sockAddr(path: [*:0]const u8) ?linux.sockaddr.un {
     return addr;
 }
 
-/// Ready for reading or closed: a holder never expects bytes after Hello,
-/// so either means the peer went away.
 fn readable(fd: i32, wait_ms: i32) bool {
     var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
     const rc = linux.poll(&pfd, 1, wait_ms);
@@ -177,8 +162,6 @@ pub const Server = struct {
             .flags = 0,
         };
         if (!ok(linux.sendmsg(c, &msg, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT))) return closeFd(c);
-        // Holding the connection is what tells the holder we are alive: our
-        // exit, however abrupt, closes it.
         free.?.* = c;
     }
 
@@ -238,17 +221,12 @@ pub const Client = struct {
             if (!readable(self.conn, 0)) return .none;
             self.reset();
             ev = .lost;
-            // A respawn may already be listening, so try it now.
             self.last_probe_ns = null;
         }
         if (self.conn >= 0) {
-            // A Hello still owed from an earlier tick: never wait for it again,
-            // or a holder calling refresh per update would stall on each.
             switch (self.receive(0)) {
                 .wait => return ev,
                 .ok => return self.accepted(),
-                // That daemon refused us or died before answering; a respawn
-                // is tried once the probe interval since that connect has passed.
                 .fail => self.reset(),
             }
         }
@@ -318,8 +296,6 @@ pub const Client = struct {
             hello.magic == magic and hello.version == version and hello.generation != 0 and
             hello.slots & ~all_slots == 0 and @popCount(hello.slots) == n and
             hello.slots & self.want == self.want;
-        // Bytes or a hangup after Hello mean the daemon already exited, its
-        // Hello still queued: those fds are a dead run's.
         if (!valid or readable(self.conn, 0)) {
             for (got[0..n]) |f| closeFd(f);
             return .fail;
@@ -347,7 +323,7 @@ pub const Client = struct {
         self.generation = 0;
     }
 };
-/// Shared by the handoff, obs-sampler and root-helper DSTs.
+
 pub const testing = struct {
     pub const page_size: usize = 16384;
     /// Where each stand-in map records which daemon run it belongs to,
@@ -362,10 +338,8 @@ pub const testing = struct {
         paths: [slot_count][128:0]u8 = @splat(@splat(0)),
         fds: [slot_count]i32 = @splat(-1),
         server: ?Server = null,
-        /// Bumped on every start; 0 never names a run.
         generation: u64 = 0,
         grant: u32 = all_slots,
-        /// Fresh restarts whose new objects got an old object's inode number.
         inode_reused: usize = 0,
 
         pub fn init(self: *FakeDaemon, tag: []const u8, seed: u64) !void {
@@ -439,14 +413,12 @@ pub const testing = struct {
             if (self.server) |*s| s.pump();
         }
 
-        /// The run an fd's object belongs to.
         pub fn markerOf(fd_: i32) u64 {
             var g: u64 = 0;
             if (linux.pread(fd_, std.mem.asBytes(&g), 8, marker_off) != 8) return 0;
             return g;
         }
 
-        /// The live object's fd for a slot (what the real daemon's BPF program reads).
         pub fn liveFd(self: *const FakeDaemon, slot: Slot) i32 {
             return self.fds[@intFromEnum(slot)];
         }
@@ -460,12 +432,6 @@ pub const testing = struct {
     };
 };
 
-// Handoff DST over a real socket, real SCM_RIGHTS and real files.
-// Promise: after every refresh a holder's fds are exactly the live daemon
-// run's (never a dead run's, never half of one), a run it has not seen is
-// reported once as new_generation even when the new maps reuse the old
-// identity, a daemon exit is noticed at the next refresh, and a live daemon
-// is reattached within one probe interval.
 test "holders follow daemon respawns by generation, not by inode (seeded DST)" {
     const t = std.testing;
     const want = Slot.focus_map.bit() | Slot.policy_map.bit();
@@ -486,13 +452,10 @@ test "holders follow daemon respawns by generation, not by inode (seeded DST)" {
         if (r.boolean()) d.startFresh();
         var c = Client{ .path = &d.sock, .want = want, .wait_ms = 0 };
         defer c.reset();
-        // Swarm: per-seed weights over {fresh respawn, same-identity respawn,
-        // crash, clean stop, partial-grant respawn, pump, advance, refresh, holder drop}.
         var w: [9]u32 = undefined;
         for (&w) |*x| x.* = r.uintLessThan(u32, 6);
         w[5] += 1;
         w[7] += 1;
-        // A quarter of the seeds keep one daemon run alive throughout, so holder drops reattach to it.
         if (seed % 4 == 0) {
             if (!d.up()) d.startFresh();
             for ([_]usize{ 0, 1, 2, 3, 4 }) |k| w[k] = 0;
@@ -524,7 +487,6 @@ test "holders follow daemon respawns by generation, not by inode (seeded DST)" {
                     d.stop(op == 2);
                 },
                 5 => d.pump(),
-                // A holder dropping fds it found unusable, as root-helper does, retries at once.
                 8 => if (c.held()) {
                     c.reset();
                     c.last_probe_ns = null;
@@ -533,7 +495,6 @@ test "holders follow daemon respawns by generation, not by inode (seeded DST)" {
                 else => {
                     const ev = c.refresh(now);
                     if (c.held()) {
-                        // Safety: only the live run's objects, every wanted slot.
                         try t.expect(d.up());
                         try t.expectEqual(d.generation, c.generation);
                         try t.expect(d.grant & want == want or root);
@@ -542,12 +503,10 @@ test "holders follow daemon respawns by generation, not by inode (seeded DST)" {
                         try t.expectEqual(@as(i32, -1), c.fd(.class_map));
                     } else {
                         for (c.fds) |f| try t.expectEqual(@as(i32, -1), f);
-                        // Bounded latency: a live daemon is retried within one probe.
                         if (d.up()) try t.expect(c.pending or (c.last_probe_ns != null and now - c.last_probe_ns.? < c.probe_ns));
                         if (d.up() and !root and d.grant & want != want and !c.pending) reach_partial_refused += 1;
                     }
                     if (ev == .new_generation) {
-                        // Each run is announced once, in increasing order.
                         try t.expect(c.generation > seen_gen);
                         seen_gen = c.generation;
                         switch (restarted_since) {
@@ -566,7 +525,6 @@ test "holders follow daemon respawns by generation, not by inode (seeded DST)" {
             }
         }
     }
-    // Reach: respawns of both kinds were followed, exits noticed, partial grants refused.
     try t.expect(reach_respawn_followed > 0);
     try t.expect(reach_same_identity_followed > 0);
     try t.expect(reach_exit_noticed > 0);

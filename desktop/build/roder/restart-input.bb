@@ -1,12 +1,8 @@
 #!/usr/bin/env snabb
-;; Live check: restarting roder (as make switch does when its build changes) must
-;; leave segel reading roder's new virtual keyboard and pointer. Each round runs
-;; `sudo herd restart roder`, then requires segel to hold an fd on both new
-;; /dev/input nodes for a settle window (a late elogind PauseDevice "gone" can
-;; drop a device segel opened). A miss is repaired by restarting roder until segel
-;; has both again, so a failing run does not leave the keyboard dead.
-;; ROUNDS (default 5), SETTLE_MS (default 1500). Exit 1 when any round missed.
-(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
+
+(classpath/add-classpath (str (fs/canonicalize (fs/path (fs/parent *file*) "../../lib"))))
+(require '[test-env :as te])
 
 (def herd "/run/current-system/profile/bin/herd")
 (def rounds (or (some-> (System/getenv "ROUNDS") parse-long) 5))
@@ -56,7 +52,7 @@
      :ptr (count (filter #(str/includes? % "\"roder pointer\"") new))}))
 
 (defn wait-for [ms f]
-  (loop [t 0] (or (f) (when (< t ms) (Thread/sleep 100) (recur (+ t 100)))))) ; test-hygiene: ok, polls real processes in a live check
+  (te/eventually f ms 100))
 
 (defn restart! []
   (let [r (p/sh {:continue true :in ""} "sudo" "-n" herd "restart" "roder")]
@@ -80,7 +76,6 @@
   (let [results (vec (for [i (range rounds)]
                        (let [n0 (log-lines)
                              ok (round! pid)]
-                         ;; logged but not held: segel opened it, then dropped it; not logged: the open failed.
                          (say (format "round %d: %s (roder kbd %s, segel holds %s; segel logged attaching %s)" (inc i) (if ok "ok" "MISS")
                                       (node-named "roder") (str/join " " (sort (held pid))) (pr-str (attaches-since n0))))
                          (when-not ok (repair! pid))

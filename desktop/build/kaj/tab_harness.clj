@@ -1,4 +1,3 @@
-;; Loaded into `segel --headless-eval` before a tab scenario; tab-focus-e2e.bb starts both.
 (ns tab-harness
   (:require [babashka.fs :as fs]
             [babashka.process :as p]

@@ -4,7 +4,6 @@ const edn = @import("edn.zig");
 const keys = @import("keys.zig");
 const malm = @import("roder_engine_malm");
 
-// Table sizes and loop caps live in limits.malm, shared with the engine.
 const lim = @import("limits_malm");
 pub const max_key = lim.nkey;
 pub const max_layers = lim.nlayers;
@@ -18,8 +17,6 @@ pub const max_classes = 32;
 pub const max_mods = 16;
 pub const max_mod_keys = lim.nmods;
 
-// The engine's tables are roder_engine.malm's, so the compiler fills the
-// very struct the Malm transitions read.
 pub const Tag = malm.Tag;
 pub const Span = malm.Span;
 pub const Action = malm.Action;

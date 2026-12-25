@@ -1,8 +1,3 @@
-//! roder's engine: roder_engine.malm's transitions over a compiled remap.edn.
-//! Every key, tap-hold, layer, unmod and macro step runs in the Malm code
-//! (roder_engine_malm.zig, emitted by `malm emit-module`), the same code
-//! RoderMachine checks; this file only binds it to a Config and names the
-//! state the daemon, `roder sim` and the tests read.
 const std = @import("std");
 const config = @import("config.zig");
 const malm = @import("roder_engine_malm");

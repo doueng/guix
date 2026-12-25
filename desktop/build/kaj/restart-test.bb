@@ -1,11 +1,4 @@
 #!/usr/bin/env snabb
-;; Stopping and restarting a real `kaj server` in a scratch runtime dir:
-;; - the kaj-save service's stop-kaj-servers and mux/stop-kaj-server! both end the server
-;;   kaj.pid names, checkpoint written, and never touch another program holding that pid
-;; - both ask with `kaj ctl quit` first, and signal only a server that does not know it
-;; - Restart Kaj (mux-terminal --restart) keeps the server and its tabs when `kaj reload`
-;;   can, and otherwise starts a new one with the tabs back
-;;   snabb desktop/build/kaj/restart-test.bb      KAJ_BIN picks another build
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -24,10 +17,6 @@
   (when-not ok (swap! failures inc))
   (println (str (if ok "PASS " "FAIL ") what (when (and detail (not ok)) (str ": " (pr-str detail))))))
 
-;; The service's gexp as a program. Shepherd binds spawn-command and a sleep that takes
-;; fractions; only root can switch user, so this spawn-command stays the same user. The
-;; installed kaj it asks for by full path becomes the scratch one, and only that exact path
-;; does. Its kill goes through the scratch PATH, where it is recorded.
 (def save-program
   (delay
     (let [{:keys [exit out err]}
@@ -110,8 +99,6 @@
         (te/stop! server)
         (te/cleanup! scratch)))))
 
-;; Every shape kaj.pid can have when a stop reads it, against both stops. The build comes
-;; first, so the time limit below covers only the stop.
 @save-program
 (doseq [[stop-name stop!] {"kaj-save" (fn [ctx] (p/sh {:env (:env ctx)} @save-program (:users ctx)))
                            "stop-kaj-server!" (fn [ctx] ((:snabb ctx) "-cp" "desktop/lib" "-e" "(require 'mux) (mux/stop-kaj-server!)"))}

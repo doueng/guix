@@ -2,8 +2,6 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 
-/// Set by a client verb's `--socket PATH`; wins over RODER_SOCKET, so a test
-/// can aim the client away from the live daemon's /run/roder.sock.
 var socket_override: ?[]const u8 = null;
 
 pub fn socketPath() []const u8 {

@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; Unit, ABI layout, BPF ELF verification, and CLI smoke tests for j313-sched.
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
@@ -56,12 +55,6 @@
                 (str/ends-with? (str/trim (:out r)) "}"))
            (str (:out r) (:err r)))))
 
-;; The A/B gate's verdict, on a short real arm of whatever scheduler is live.
-;; Oracle independent of bench.bb's code: this test reads sysfs for the live
-;; scheduler and j313-schedctl's dispatch counters itself, before and after the
-;; whole bench run. bench.bb's per-lane deltas must lie within that bracket, and
-;; a j313 arm whose bracketed compositor+focused counters did not move must be
-;; called vacuous and exit 1 rather than report numbers.
 (defn ab-live-arm []
   (let [rd #(try (str/trim (slurp %)) (catch Exception _ nil))]
     (if (and (= "enabled" (rd "/sys/kernel/sched_ext/state"))

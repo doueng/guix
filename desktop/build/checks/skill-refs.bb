@@ -1,18 +1,6 @@
 #!/usr/bin/env snabb
-;; Fails when a skill names a path, make target or snabb task that does not
-;; exist. Skills are read by agents that act on them, so a stale reference
-;; sends them to a file that moved or a command that is gone.
-;;
-;;   snabb desktop/build/checks/skill-refs.bb [SKILL-DIR-OR-ROOT ...]
-;;
-;; Checked: absolute and ~/ paths anywhere in a skill's Markdown, and
-;; `make TARGET` / `snabb TASK-OR-FILE` inside code (backticks or fences).
-;; A placeholder is exempt: a token holding <...>, {...}, * or $, or an
-;; all-caps word such as NAME, DATE or SUITE. A skill folder with an
-;; UPSTREAM.md is a verbatim copy of another project and is skipped.
 (require '[babashka.fs :as fs] '[clojure.edn :as edn] '[clojure.string :as str])
 
-;; A backtick opens a path only when it is not closing a span, as in `a`/b.
 (def path-re #"(?:^|[\s(\"'=\[]|(?<![^\s(])`)((?:~/|/)[A-Za-z0-9_.~/<>{}*$@:+,-]*[A-Za-z0-9_/>}*])")
 (def cmd-re #"(?:^|[\s(;&|])(make|snabb)\s+([A-Za-z0-9_./:<>{}$-]+)")
 

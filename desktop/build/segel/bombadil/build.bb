@@ -17,7 +17,6 @@
 (when-not (and (fs/exists? (str out "/probe")) (fs/exists? (str out "/vkbd")))
   (fs/create-dirs out)
   (let [wtype-src (str/trim (:out (p/sh "guix" "build" "--source" "wtype")))
-        ;; slurp ships the wlr-layer-shell XML it speaks, so the probe's layer mode binds what slurp binds.
         slurp-src (str/trim (:out (p/sh "guix" "build" "--source" "slurp")))
         script (str "set -e; cd " out "; WP=$(pkg-config --variable=pkgdatadir wayland-protocols); "
                     "VK=" wtype-src "/protocol/virtual-keyboard-unstable-v1.xml; "

@@ -1,27 +1,9 @@
-//! Stage 2 DST harness for roder/src/engine.zig over virke.sim
-//! (docs/deterministic-sim-design.html). A Rig plays the daemon's part around
-//! the engine (grab, ungrab, SYN_DROPPED resync, restart, focus updates), and
-//! the fault rates come from a virke Swarm FaultProfile.
-//!
-//! Verifies across 10,000 seeds, a quarter clean and the rest Swarm faults:
-//!   - Safety: output key down/up strictly balanced; supp[k] == 0 when no unmod
-//!     held; no output dropped; nothing stays down after an ungrab or restart.
-//!   - Tap-hold timing: a tick 1 ms before the deadline leaves the key pending,
-//!     a tick at the deadline or a trackpad touch resolves it as hold (lctl).
-//!   - Liveness: within hold_ms + max_macro_ms of releasing all physical keys,
-//!     engine.idle() == true and zero stuck output keys.
-//!   - Reach ('sometimes'): each Reach field below counts an outcome read from
-//!     engine state (pending, held, app, output, idle) before and after a step,
-//!     never a fault or step the harness merely chose.
-//!   - Double-run determinism via virke.sim.verifyDeterminism.
 const std = @import("std");
 const sim = @import("sim");
 const sys = @import("sys");
 const edn = @import("edn.zig");
 const config = @import("config.zig");
 const engine = @import("engine.zig");
-// perf is set by zig build sim-test -Dsim-perf: timing budgets fail on a
-// machine loaded by other work, so only a run by hand checks them.
 const sim_options = @import("sim_options");
 
 const test_cfg_src =
@@ -42,15 +24,15 @@ const key_ins: u16 = 110;
 const key_t: u16 = 20;
 
 const test_keys = [_]u16{
-    58, // caps (tap-hold)
-    125, // lmet (while-held -> :cmd layer)
-    46, // c (unmod)
-    20, // t (app-scoped unmod)
-    47, // v (unmod)
-    29, // lctl (part of escape chord)
-    57, // spc (part of escape chord)
-    1, // esc (part of escape chord)
-    30, // a (plain key)
+    58,
+    125,
+    46,
+    20,
+    47,
+    29,
+    57,
+    1,
+    30,
 };
 
 const Reach = struct {
@@ -73,20 +55,12 @@ const Reach = struct {
     stall_resolved_hold: u64 = 0,
 };
 
-/// Per-step chances, in ppm, of the faults the daemon meets, read from the
-/// Swarm profile's closest fault class.
 const Faults = struct {
-    /// The kernel drops a key event and the daemon sees SYN_DROPPED, then
-    /// resyncs: releases go to the engine for keys no longer down.
     drop_event: u32,
-    /// A focus update from the compositor is lost, or arrives late.
     focus_drop: u32,
     focus_delay: u32,
-    /// `roder ungrab` over the socket; `roder grab` regrabs once keys are up.
     ungrab: u32,
-    /// The primary device's read fails: cleanup, exit, Shepherd starts a fresh daemon.
     restart: u32,
-    /// The machine sleeps for a minute between two events.
     stall: u32,
 
     fn of(p: sim.FaultProfile) Faults {
@@ -101,7 +75,6 @@ const Faults = struct {
     }
 };
 
-/// The daemon's part around the engine, as daemon.zig does it.
 const Rig = struct {
     cfg: *const config.Config,
     e: engine.Engine,
@@ -112,10 +85,8 @@ const Rig = struct {
     out_down: [config.max_key]bool = @splat(false),
     grabbed: bool = true,
     want_grab: bool = true,
-    /// The app the engine was last told about; t in :cmd is :none in the terminal.
     app: u8 = 0,
     terminal: u8,
-    /// A focus update was lost while the engine's app differed from it.
     stale: bool = false,
     late_focus: ?u8 = null,
     late_steps: u32 = 0,
@@ -124,13 +95,11 @@ const Rig = struct {
         if (r.reach) |p| @field(p, field) += 1;
     }
 
-    /// Applies the engine's output to the app's view of the keys.
     fn drain(r: *Rig) ![]const engine.Out {
         try std.testing.expectEqual(@as(u32, 0), r.e.m.dropped);
         const outs = r.e.drain();
         for (outs) |o| {
             try std.testing.expect(o.code < config.max_key);
-            // Never a down for a key already down, nor an up for one that isn't.
             try std.testing.expect(r.out_down[o.code] != o.down);
             r.out_down[o.code] = o.down;
         }
@@ -146,12 +115,10 @@ const Rig = struct {
         return false;
     }
 
-    /// One key event from the hardware.
     fn key(r: *Rig, code: u16, down: bool, t: u64) !void {
         if (r.hw[code] == down) return;
         r.hw[code] = down;
         if (!r.grabbed) {
-            // watchEscape: the chord asks for a grab again.
             if (down and r.hw[29] and r.hw[57] and r.hw[1]) r.want_grab = true;
             return;
         }
@@ -172,7 +139,6 @@ const Rig = struct {
         if (layer == null and now_layer != null) r.count("layer_entered");
         if (layer != null and now_layer == null) r.count("layer_exited");
         if (outHas(outs, key_ins, true)) {
-            // :unmod :meta lifts meta while ins goes out.
             try std.testing.expect(!r.out_down[125]);
             r.count("unmod_fired");
         }
@@ -183,7 +149,6 @@ const Rig = struct {
         }
     }
 
-    /// SYN_DROPPED: daemon.zig resync releases what the hardware no longer holds.
     fn resync(r: *Rig, t: u64) !void {
         var released = false;
         for (0..config.max_key) |k| if (r.e.isDown(@intCast(k)) and !r.hw[k]) {
@@ -194,7 +159,6 @@ const Rig = struct {
         if (released) r.count("resync_released");
     }
 
-    /// daemon.zig ungrab: release everything (which also clears phys).
     fn ungrab(r: *Rig) !void {
         const held = r.anyOut();
         r.e.releaseAll();
@@ -210,8 +174,6 @@ const Rig = struct {
         return false;
     }
 
-    /// daemon.zig tryGrab: only once every key is up. The engine must be idle
-    /// then, or a reload would wait for keys it never sees released.
     fn tryGrab(r: *Rig) !void {
         if (r.grabbed or !r.want_grab or r.anyHw()) return;
         try std.testing.expect(r.e.idle());
@@ -219,7 +181,6 @@ const Rig = struct {
         r.count("regrabbed_idle");
     }
 
-    /// daemon.zig cleanup and exit, then a fresh daemon that grabs once keys are up.
     fn restart(r: *Rig) !void {
         const held = r.anyOut();
         r.e.releaseAll();
@@ -235,7 +196,6 @@ const Rig = struct {
 
     fn focus(r: *Rig, app: u8) !void {
         if (r.rng.chance(r.f.focus_drop)) {
-            // The engine keeps a stale app until a later update arrives.
             if (r.e.m.app != app) r.stale = true;
             return;
         }
@@ -270,7 +230,6 @@ const Rig = struct {
         if (before != app) r.count("focus_delay_applied");
     }
 
-    /// A pending tap-hold was settled as hold: lctl is down for the app.
     fn heldAsHold(r: *Rig, p: anytype) !void {
         try std.testing.expect(r.e.m.pending == null);
         try std.testing.expectEqual(.leaf, r.e.m.held[p.key].state);
@@ -313,11 +272,8 @@ fn runSeed(
     while (s < steps) : (s += 1) {
         try r.lateFocus();
         try r.tryGrab();
-        // Advance virtual clock, sometimes landing right on engine.deadline().
         const now_ms: u64 = k.clock.now_ns / ms;
         if (r.rng.chance(r.f.stall)) {
-            // On wake the daemon's timer fires: a hold pending across the
-            // stall settles as hold.
             const pend = r.e.m.pending;
             k.clock.advanceBy(60_000 * ms);
             r.e.tick(k.clock.now_ns / ms);
@@ -348,7 +304,6 @@ fn runSeed(
                     }
                 },
                 2 => {
-                    // A trackpad touch settles a pending tap-hold as hold.
                     k.clock.advanceBy(rng.range(1, 30) * ms);
                     r.e.touch(k.clock.now_ns / ms);
                     _ = try r.drain();
@@ -367,7 +322,6 @@ fn runSeed(
         switch (rng.range(0, 12)) {
             0 => try r.focus(@intCast(rng.range(0, cfg.t.app_count))),
             1 => {
-                // The escape chord (:lctl + :spc + :esc), often mid-unmod.
                 if (r.e.isDown(125) or rng.range(0, 4) == 0) {
                     try r.key(29, true, t_ms);
                     try r.key(57, true, t_ms + 1);
@@ -384,7 +338,7 @@ fn runSeed(
             } else if (r.rng.chance(r.f.restart)) {
                 try r.restart();
             } else if (!r.grabbed and !r.want_grab and rng.range(0, 2) == 0) {
-                r.want_grab = true; // `roder grab`
+                r.want_grab = true;
             },
             else => {
                 const code = test_keys[@intCast(rng.range(0, test_keys.len))];
@@ -401,7 +355,6 @@ fn runSeed(
         if (opts.record_checkpoints) try k.checkpoint(s);
     }
 
-    // Liveness phase: release every held key and advance past hold_ms + macro window.
     r.f = std.mem.zeroes(Faults);
     var t_rel = k.clock.now_ns / ms;
     for (0..config.max_key) |code| if (r.hw[code]) {
@@ -409,13 +362,11 @@ fn runSeed(
         try r.key(@intCast(code), false, t_rel);
     };
     try r.lateFocus();
-    // Advance virtual clock past hold_ms (200ms) + macro settle window (1000ms).
     t_rel += 1500;
     k.clock.advanceTo(t_rel * ms);
     r.e.tick(t_rel);
     _ = try r.drain();
 
-    // Liveness + Safety: engine must be idle, zero stuck output keys, zero leaked supp[k].
     try std.testing.expect(r.e.idle());
     try r.nothingDown();
     for (r.e.m.supp) |n| try std.testing.expectEqual(@as(u8, 0), n);
@@ -435,7 +386,6 @@ fn runDet(gpa: std.mem.Allocator, seed: u64, profile: sim.FaultProfile, steps: u
     return runSeed(gpa, seed, profile, steps, opts, null);
 }
 
-/// A quarter of the seeds run clean, the rest draw a Swarm fault profile.
 fn profileFor(seed: u64) sim.FaultProfile {
     if (seed % 4 == 0) return sim.FaultProfile.clean();
     var rng = sim.RngTree.init(seed).fork("roder-swarm");
@@ -443,7 +393,6 @@ fn profileFor(seed: u64) sim.FaultProfile {
 }
 
 fn runTenThousandSeeds(reach: *Reach) !void {
-    // guix's sim-hunter nightly sets -Dsim-seed-base and -Dsim-seeds; the defaults are seeds 1..10,000.
     const base = sim_options.seed_base;
     for (0..sim_options.seeds) |i| {
         const seed: u64 = 1 + base + i;

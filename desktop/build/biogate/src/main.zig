@@ -1,9 +1,3 @@
-//! biogate — Root-owned Touch ID & WebAuthn capability minter.
-//!
-//! Mints single-use 192-byte Ed25519 CapTokenV1 capabilities bound via
-//! SO_PEERPIDFD to (uid, pid, pid_starttime, exe_sha256, action_id, args_sha256).
-//! Backends: direct /dev/sep-bio (Aurora ABI v5), iPhone WebAuthn (:8444),
-//! password fallback, and mock-sensor for test-display verification.
 const std = @import("std");
 const linux = std.os.linux;
 const cap = @import("cap.zig");
@@ -21,8 +15,6 @@ const trust_words = [_][]const u8{
 
 const max_sao_exes = 2;
 
-/// The SHA-256 of a pinned executable, keyed by the file it resolved to, so an
-/// unchanged pin is not rehashed on every connection.
 const ExeCache = struct {
     valid: bool = false,
     dev_major: u32 = 0,
@@ -33,9 +25,6 @@ const ExeCache = struct {
     sha256: [32]u8 = @splat(0),
 };
 
-/// Hash of the file PATH resolves to now. Resolving on each call is what lets a
-/// pin like /run/current-system/profile/bin/segel admit the segel a switch
-/// installed, which segel-session moves onto at its next restart.
 fn pinnedExeSha256(path: [:0]const u8, cache: *ExeCache) ?[32]u8 {
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (!cap.ok(rc)) return null;
@@ -54,24 +43,19 @@ fn pinnedExeSha256(path: [:0]const u8, cache: *ExeCache) ?[32]u8 {
 const DaemonConfig = struct {
     run_dir: []const u8 = "/run/biogate",
     uid: u32 = 1000,
-    /// bio-ssh-agent's own uid, which may ask for signatures and nothing else.
     agent_uid: ?u32 = null,
     sep_device: [:0]const u8 = "/dev/sep-bio",
     sep_rearm: [:0]const u8 = "/dev/sep-bio-rearm",
     mock_sensor: ?[:0]const u8 = null,
-    /// Executables allowed to hold the SAO slot (none set: any binary). Paths, not
-    /// hashes, so a pin through /run/current-system follows each system switch.
     sao_exes: [max_sao_exes][:0]const u8 = undefined,
     sao_exes_len: usize = 0,
-    webauthn_port: u16 = 0, // e.g. 8767 for Tailscale Serve :8446
+    webauthn_port: u16 = 0,
     webauthn_rp_id: []const u8 = "asahi-guix.tailbf68ad.ts.net",
     webauthn_origin: []const u8 = "https://asahi-guix.tailbf68ad.ts.net:8446",
     passkey_path: [:0]const u8 = "/var/lib/touchid/passkey",
-    /// Hex Ed25519 key the agents gateway's phones sign approvals with; none set: no such route.
     approval_key_path: ?[:0]const u8 = null,
     timeout_ms: u64 = 15000,
     boot_pw_cleared: bool = false,
-    /// linux-pam's unix_chkpwd and the account it checks; `biogate rearm` is refused without both.
     password_check: ?[:0]const u8 = null,
     password_user: ?[:0]const u8 = null,
 };
@@ -108,10 +92,8 @@ fn readLine(fd: i32, buf: []u8) ?[]const u8 {
     return std.mem.trimEnd(u8, buf[0..n], "\r\n");
 }
 
-/// Longest password unix_chkpwd reads, without its NUL.
 const max_password = 511;
 
-/// Ask unix_chkpwd whether PW is USER's password, so every hash the system uses works.
 fn checkPassword(checker: [:0]const u8, user: [:0]const u8, pw: []const u8) !void {
     var fds: [2]i32 = undefined;
     if (!cap.ok(linux.pipe2(&fds, .{ .CLOEXEC = true }))) return error.PasswordCheckFailed;
@@ -128,7 +110,6 @@ fn checkPassword(checker: [:0]const u8, user: [:0]const u8, pw: []const u8) !voi
         _ = linux.close(fds[1]);
         return error.PasswordCheckFailed;
     }
-    // Fits the pipe, so this cannot block on a checker that never reads.
     const sent = writeAll(fds[1], pw) and writeAll(fds[1], "\x00");
     _ = linux.close(fds[1]);
     var raw: i32 = 0;
@@ -177,7 +158,7 @@ fn makeTcpLoopbackListener(port: u16) !i32 {
     _ = linux.setsockopt(s, linux.SOL.SOCKET, linux.SO.REUSEADDR, @ptrCast(&one), @sizeOf(i32));
     var addr = linux.sockaddr.in{
         .port = std.mem.nativeToBig(u16, port),
-        .addr = std.mem.nativeToBig(u32, 0x7f000001), // 127.0.0.1
+        .addr = std.mem.nativeToBig(u32, 0x7f000001),
     };
     if (!cap.ok(linux.bind(s, @ptrCast(&addr), @sizeOf(linux.sockaddr.in)))) return error.BindFailed;
     if (!cap.ok(linux.listen(s, 8))) return error.ListenFailed;
@@ -214,7 +195,6 @@ fn generateTrustPhrase(out: *[48]u8) []const u8 {
     return std.fmt.bufPrint(out, "{s}-{s}", .{ w1, w2 }) catch "amber-cedar";
 }
 
-/// The values of `k=v;k=v` args, when they are exactly KEYS in order and none is empty.
 fn boundValues(comptime keys: []const []const u8, args: []const u8) ?[keys.len][]const u8 {
     var out: [keys.len][]const u8 = undefined;
     var it = std.mem.splitScalar(u8, args, ';');
@@ -226,7 +206,6 @@ fn boundValues(comptime keys: []const []const u8, args: []const u8) ?[keys.len][
     return if (it.next() == null) out else null;
 }
 
-/// VALUE as printable ASCII in at most buf.len bytes, with "..." where text was dropped.
 fn clipValue(value: []const u8, keep: enum { head, tail }, buf: *[32]u8) []const u8 {
     const dots = "...";
     const n = @min(value.len, buf.len);
@@ -236,15 +215,12 @@ fn clipValue(value: []const u8, keep: enum { head, tail }, buf: *[32]u8) []const
     return buf[0..n];
 }
 
-/// "<verb> on <host>: <what>". The host comes first and keeps its end: the overlay cuts long lines
-/// on the right, and the end of a name ("paypal.com.evil.example") says whose site it is.
 fn formatHostSummary(out: []u8, verb: []const u8, host: []const u8, what: []const u8) []const u8 {
     var host_buf: [32]u8 = undefined;
     var what_buf: [32]u8 = undefined;
     return std.fmt.bufPrint(out, "{s} on {s}: {s}", .{ verb, clipValue(host, .tail, &host_buf), clipValue(what, .head, &what_buf) }) catch verb;
 }
 
-/// Format structured human-readable action summary (never freeform caller prose).
 fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []const u8 {
     const safe_len = @min(args.len, 64);
     var clean: [64]u8 = undefined;
@@ -254,8 +230,6 @@ fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []cons
     const arg_view = clean[0..safe_len];
     return switch (action) {
         .root_reboot => std.fmt.bufPrint(out, "Reboot laptop and arm auto-login", .{}) catch "reboot",
-        // The program's full hash is what make switch prints for the human to compare: it names the
-        // code that runs as root, and the SAO line has room for one 32-char hash, not two paths.
         .root_system_switch => if (cap.parseSystemSwitchArgs(args)) |sw|
             std.fmt.bufPrint(out, "Switch system: {s}", .{sw.programHash()}) catch "system switch"
         else
@@ -334,7 +308,6 @@ fn loadApprovalKey(path: [*:0]const u8) ?[32]u8 {
     return key;
 }
 
-/// What the phone signs, as agents-gw's bridges/biogate.zig lays it out: each field behind its length.
 fn approvalBytes(out: []u8, id: []const u8, nonce: []const u8, host: []const u8, command: []const u8) ?[]u8 {
     const fields = [_][]const u8{ "agents-biogate-v1", "approve", id, nonce, host, command };
     var at: usize = 0;
@@ -398,14 +371,10 @@ const Daemon = struct {
     http_sock: i32 = -1,
     passkey: ?webauthn.PasskeyRecord = null,
     pending: PendingRequest = .{},
-    /// Who holds sao_client and how much of a partial line sao_rx_buf holds;
-    /// sao_client is open exactly while sao_state.held.
     sao_state: sao.SaoSession = .{},
     sao_rx_buf: [sao.rx_cap]u8 = @splat(0),
     sao_exe_cache: [max_sao_exes]ExeCache = @splat(.{}),
 
-    /// Hashes the peer's executable only when a pin needs it: that takes up to a
-    /// second for a large binary, during which no request is served.
     fn saoExeAllowed(self: *Daemon, client_fd: i32) bool {
         const n = self.cfg.sao_exes_len;
         if (n == 0) return true;
@@ -435,8 +404,6 @@ const Daemon = struct {
         }
     }
 
-    /// Reads until EAGAIN, so a holder that left behind any number of unread lines
-    /// still frees the slot within this one call.
     fn pollSaoClient(self: *Daemon) void {
         while (self.sao_state.held) {
             const start = self.sao_state.rx_len;
@@ -495,13 +462,9 @@ const Daemon = struct {
             _ = linux.close(c);
             return;
         };
-        // Hashing a pinned binary is skipped for a peer whose uid is refused anyway.
         const exe_ok = sao.uid_allowed(peer.uid, self.cfg.uid) and self.saoExeAllowed(c);
-        // Reading first frees a slot whose holder has gone, so only a live one refuses.
         self.pollSaoClient();
         const pid: u32 = @bitCast(peer.pid);
-        // A live holder keeps the slot (sao_session.malm's no-hijack), so a test segel or
-        // another process running the pinned binary cannot take the trust phrase.
         const verdict = sao.peer_connect(&self.sao_state, peer.uid, self.cfg.uid, exe_ok, pid);
         switch (verdict) {
             sao.admit => {},
@@ -520,11 +483,6 @@ const Daemon = struct {
         logMsg("SAO compositor connected (pid={d})", .{peer.pid});
     }
 
-    /// Query the mock-sensor UNIX socket for deterministic automated tests.
-    /// Protocol: biogate sends `PROMPT <req_id> <action> <hash8> <summary>\n`,
-    /// mock sensor replies `MATCH\n`, `PW_OK\n`, `FAIL\n`, or `DENY\n`. `MATCH <ns>\n` is a
-    /// finger that landed <ns> after the prompt, whatever the real clock says, so a test of
-    /// the settle guard neither waits for it nor races it.
     fn awaitMockSensor(self: *Daemon, req_id: u64, action: cap.ActionId, hash8: []const u8, summary: []const u8) ?cap.AuthMethod {
         const sock_path = self.cfg.mock_sensor orelse return null;
         const s_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
@@ -551,14 +509,12 @@ const Daemon = struct {
             std.fmt.parseInt(u64, ns, 10) catch return null
         else
             null;
-        // Advance Malm clock to actual CLOCK_BOOTTIME before checking 500ms settle guard!
         const now_ns = if (landed_ns) |ns| self.state.shown_at_ns +| ns else cap.boottimeNs();
         if (now_ns > self.state.now_ns) {
             const dt = @min(now_ns - self.state.now_ns, 60_000_000_000);
             policy.advance_clock(&self.state, dt);
         }
         if (landed_ns != null or std.mem.eql(u8, reply, "MATCH")) {
-            // Validate settle-before-arm guard through Malm-verified biometric_match!
             if (!policy.biometric_match(&self.state, @backingInt(cap.AuthMethod.touchid_sep))) {
                 logMsg("mock MATCH rejected by Malm policy (settle guard or lockout)", .{});
                 return null;
@@ -576,10 +532,6 @@ const Daemon = struct {
         return null;
     }
 
-    /// End a Touch ID lockout with the account password. The driver does not check the
-    /// password: its first re-arm seals its key record with whatever it is given, so nothing
-    /// unverified may reach it. While nothing is locked the password is not checked either,
-    /// which leaves this socket no password oracle.
     fn handleRearm(self: *Daemon, client_fd: i32, pw_hex: []const u8) void {
         const why = self.rearm(pw_hex) catch |e| {
             logMsg("rearm refused: {s}", .{@errorName(e)});
@@ -601,7 +553,6 @@ const Daemon = struct {
         const pw = cap.decodeHex(pw_hex, &pw_buf) orelse return error.BadPassword;
         if (pw.len == 0 or std.mem.indexOfScalar(u8, pw, 0) != null) return error.BadPassword;
 
-        // A mock sensor has no SEP behind it, so only biogate's own lockout applies.
         var dev_opt: ?sep_bio.AppleSepDevice = null;
         if (self.cfg.mock_sensor == null) dev_opt = try sep_bio.AppleSepDevice.open(self.cfg.sep_device, self.cfg.sep_rearm);
         defer if (dev_opt) |*d| d.close();
@@ -610,7 +561,6 @@ const Daemon = struct {
         if (!self.state.locked_out and !sep_locked) return "not locked";
 
         checkPassword(checker, user, pw) catch |e| {
-            // Same cost per guess as a wrong password at sudo.
             const ts = linux.timespec{ .sec = 2, .nsec = 0 };
             _ = linux.nanosleep(&ts, null);
             return e;
@@ -640,12 +590,11 @@ const Daemon = struct {
         }
 
         var line_buf: [2048]u8 = undefined;
-        defer std.crypto.secureZero(u8, &line_buf); // a REARM line holds the password
+        defer std.crypto.secureZero(u8, &line_buf);
         const line = readLine(client_fd, &line_buf) orelse {
             _ = writeAll(client_fd, "DENIED empty request\n");
             return;
         };
-        // Grammar: REQ <action_name> <ttl_s> <args_hex>, or REARM <password_hex>
         var it = std.mem.tokenizeScalar(u8, line, ' ');
         const verb = it.next() orelse {
             _ = writeAll(client_fd, "DENIED bad grammar\n");
@@ -693,13 +642,11 @@ const Daemon = struct {
                 return;
             };
 
-        // A prompt for a switch must name a whole build, so a malformed one never reaches the human.
         if (action == .root_system_switch and cap.parseSystemSwitchArgs(args_bytes) == null) {
             _ = writeAll(client_fd, "DENIED root_system_switch args must be '<activate-system.scm> <system>' store paths\n");
             return;
         }
 
-        // Sync Malm clock to CLOCK_BOOTTIME and transition SAO via Malm state machine.
         self.state.now_ns = cap.boottimeNs();
         const req_id = self.next_req_id;
         self.next_req_id += 1;
@@ -723,7 +670,6 @@ const Daemon = struct {
             self.sendSao(m);
         } else |_| {}
 
-        // Publish pending request for concurrent iPhone Face ID WebAuthn approval.
         var req_nonce: [16]u8 = undefined;
         cap.fillRandom(&req_nonce) catch {};
         self.pending = .{
@@ -741,7 +687,6 @@ const Daemon = struct {
         sao.clear_cancel(&self.sao_state);
         defer self.pending.active = false;
 
-        // Attestation dispatch: mock sensor (testing) -> concurrent /dev/sep-bio + WebAuthn HTTP + SAO Cancel.
         var method_opt: ?cap.AuthMethod = null;
         if (self.cfg.mock_sensor != null) {
             method_opt = self.awaitMockSensor(req_id, action, hash8, summary);
@@ -761,7 +706,6 @@ const Daemon = struct {
                 var sep_armed = false;
                 var sep_nonce: [sep_bio.SEP_BIO_NONCE_LEN]u8 = undefined;
                 cap.fillRandom(&sep_nonce) catch {};
-                // Allow a longer window (60s) when waiting exclusively on iPhone Face ID (e.g. lid closed).
                 const eff_timeout_ms: u64 = if (dev_opt == null and has_webauthn) @max(self.cfg.timeout_ms, 60_000) else self.cfg.timeout_ms;
                 const deadline_ns = cap.boottimeNs() + eff_timeout_ms * std.time.ns_per_ms;
 
@@ -847,9 +791,8 @@ const Daemon = struct {
             }
         }
 
-        // Complete settling -> idle so next prompt can run.
         if (self.state.sao_state == policy.sao_prompting or self.state.sao_state == policy.sao_pw_fallback) {
-            _ = policy.physical_key(&self.state, 1); // cancel -> settling
+            _ = policy.physical_key(&self.state, 1);
         }
         _ = policy.settle_done(&self.state);
 
@@ -1322,7 +1265,6 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
         } else return error.Usage;
     }
 
-    // Prevent same-UID ptrace / core dump disclosure of signing key.
     cap.setNonDumpable();
 
     var dir_z_buf: [512]u8 = undefined;
@@ -1343,15 +1285,12 @@ fn cmdDaemon(args: []const [:0]const u8) !void {
     d.passkey = loadPasskeyFile(cfg.passkey_path);
     try cap.fillRandom(&d.boot_gen);
 
-    // A SAO or req.sock peer that closes before biogate writes to it must cost
-    // that write (EPIPE, then the holder is released), not the daemon.
     const ign_pipe = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
     _ = linux.sigaction(.PIPE, &ign_pipe, null);
 
     const phrase = generateTrustPhrase(&d.trust_phrase_buf);
     d.trust_phrase_len = phrase.len;
 
-    // Atomically publish Ed25519 public key + boot generation ID (0644).
     var pk_line_buf: [96]u8 = undefined;
     var pk_hex: [64]u8 = undefined;
     var gen_hex: [16]u8 = undefined;
@@ -1460,7 +1399,6 @@ fn cmdStatus(args: []const [:0]const u8) !void {
         });
         _ = writeAll(1, s);
     } else |err| {
-        // The node is root-only (0600), so an unprivileged caller sees EACCES on a present device.
         const state = switch (err) {
             error.PermissionDenied => "present_unprivileged",
             error.DeviceAbsent => "absent",
@@ -1475,8 +1413,6 @@ fn cmdStatus(args: []const [:0]const u8) !void {
 
 fn onSignal(_: linux.SIG) callconv(.c) void {}
 
-/// Read a password line from stdin, hiding it on a terminal. A signal ends the read, so
-/// that echo is back on before biogate exits.
 fn readPassword(buf: []u8) ![]const u8 {
     var tio: linux.termios = undefined;
     if (!cap.ok(linux.tcgetattr(0, &tio))) return readLine(0, buf) orelse error.NoPassword;
@@ -1494,8 +1430,6 @@ fn readPassword(buf: []u8) ![]const u8 {
     return readLine(0, buf) orelse error.NoPassword;
 }
 
-/// End a Touch ID lockout. The daemon does the work: it is root, and its own policy
-/// state stays locked until it sees the password too.
 fn cmdRearm(args: []const [:0]const u8) !void {
     var sock_path: [:0]const u8 = "/run/biogate/req.sock";
     if (args.len == 2 and std.mem.eql(u8, args[0], "--socket")) {
@@ -1547,7 +1481,6 @@ fn cmdExec(args: []const [:0]const u8) !void {
     const act = action_name orelse return error.Usage;
     const act_id = cap.ActionId.fromName(act) orelse return error.UnknownAction;
 
-    // 1. Mint CapTokenV1 bound to THIS process's pid + starttime + exe_sha256.
     const s1_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
     if (!cap.ok(s1_rc)) return error.SocketFailed;
     const fd1: i32 = @intCast(s1_rc);
@@ -1567,12 +1500,10 @@ fn cmdExec(args: []const [:0]const u8) !void {
     const resp = readLine(fd1, &resp_buf) orelse return error.NoResponse;
     if (!std.mem.startsWith(u8, resp, "OK ")) {
         logMsg("{s}", .{resp});
-        // Exit code 2 indicates attestation was denied/cancelled before execution.
         linux.exit_group(2);
     }
     const tok_hex = resp[3..];
 
-    // 2. Immediately redeem the token on cap-execd (or root-helper for root_reboot).
     const s2_rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
     if (!cap.ok(s2_rc)) return error.SocketFailed;
     const fd2: i32 = @intCast(s2_rc);
@@ -1589,7 +1520,6 @@ fn cmdExec(args: []const [:0]const u8) !void {
         try std.fmt.bufPrint(&cmd_buf, "{s} {s} {s}\n", .{ tok_hex, act, payload });
     if (!writeAll(fd2, cmd_line)) return error.WriteFailed;
 
-    // Stream any "> <line>" output from cap-execd until final "ok" or "refused: ...".
     var rx_buf: [2048]u8 = undefined;
     var rx_len: usize = 0;
     while (true) {
@@ -1637,7 +1567,6 @@ fn cmdEnroll(args: []const [:0]const u8) !void {
     var req = sep_bio.SepBioEnrolStart{ .account_uid = uid, .finger = finger };
     try sep_bio.formatEnrolLabel(finger, label, &req.label);
 
-    // Prepare empty Linux owner context if 0 enrolled identities exist.
     _ = linux.ioctl(dev.bio_fd, sep_bio.IOCTL_PREPARE_ENROL, @intFromPtr(&req));
     const src = linux.ioctl(dev.bio_fd, sep_bio.IOCTL_ENROL_START, @intFromPtr(&req));
     if (!cap.ok(src)) {
@@ -1794,7 +1723,6 @@ test "WebAuthn HTTP endpoints: enroll -> pending -> signed P-256 assert -> webau
         }
     }.run;
 
-    // 1. Write valid one-time enroll token and enroll a fresh P-256 passkey.
     const tok_hex = "0123456789abcdef0123456789abcdef";
     var tok_line_buf: [96]u8 = undefined;
     const tok_line = try std.fmt.bufPrint(&tok_line_buf, "{s} {d}\n", .{ tok_hex, cap.boottimeNs() + 60 * std.time.ns_per_s });
@@ -1817,11 +1745,9 @@ test "WebAuthn HTTP endpoints: enroll -> pending -> signed P-256 assert -> webau
     try t.expect(std.mem.startsWith(u8, r1, "HTTP/1.1 200 OK"));
     try t.expect(d.passkey != null);
 
-    // Token must be single-use (second POST -> 403).
     const r1_replay = httpRoundtrip(&d, enroll_req, &resp_buf);
     try t.expect(std.mem.startsWith(u8, r1_replay, "HTTP/1.1 403 Forbidden"));
 
-    // 2. Stage pending request and query GET /api/pending.
     const args_h = cap.computeArgsHash(.root_herd_op, "restart tailscaled");
     var hash_hex: [64]u8 = undefined;
     _ = cap.encodeHex(&args_h, &hash_hex);
@@ -1845,7 +1771,6 @@ test "WebAuthn HTTP endpoints: enroll -> pending -> signed P-256 assert -> webau
     try t.expect(std.mem.indexOf(u8, r2, "\"action\":\"root_herd_op\"") != null);
     try t.expect(std.mem.indexOf(u8, r2, "\"trust_phrase\":\"cobalt-cedar\"") != null);
 
-    // 3. Build real signed P-256 WebAuthn assertion and POST /api/assert/7.
     var chal_b64: [64]u8 = undefined;
     const chal_s = webauthn.base64UrlNoPadEncode(&chal, &chal_b64);
     var cd_buf: [256]u8 = undefined;
@@ -1858,8 +1783,6 @@ test "WebAuthn HTTP endpoints: enroll -> pending -> signed P-256 assert -> webau
     var cd_hash: [32]u8 = undefined;
     Sha256.hash(cd_json, &cd_hash, .{});
 
-    // The same valid Face ID assertion for every action: the laptop-only ones must be refused
-    // even though the signature is good.
     const laptop_only = [_]cap.ActionId{
         .root_system_switch, .root_firewall_apply, .root_roder_grab,
         .root_log_read,      .segel_unlock,        .varv_local_access,

@@ -13,10 +13,10 @@
 (defn- heavy-serial-cmd? [cmd]
   (boolean (re-find #"\b(make\s+(build|home|system|switch|gc)|guix\s+(build|home|system)|bombadil|test-display|chrome-guard|chrome-[^\s]*e2e|snabb\s+e2e|vm-test|survive\.bb)\b" (str cmd))))
 
-(defn- run-one! [rules files no-cache? capture? cmd]
+(defn- run-one! [rules files cache-dir no-cache? capture? cmd]
   (let [cacheable? (and (not no-cache?) (c/cacheable? rules cmd))
         stamp-name (when cacheable? (command-stamp rules files cmd))
-        cached? (and stamp-name (fs/exists? (c/stamp-path stamp-name)))]
+        cached? (and stamp-name (fs/exists? (c/stamp-path cache-dir stamp-name)))]
     (when-not capture?
       (println (str "\n==> " cmd (when cached? " (cached)"))))
     (if cached?
@@ -25,19 +25,18 @@
                    capture? (assoc :out :string :err :out))
             {:keys [exit out]} (p/shell opts "sh" "-c" cmd)]
         (when (and (zero? exit) stamp-name)
-          (c/write-stamp! stamp-name "test-" 200))
+          (c/write-stamp! cache-dir stamp-name "test-" 200))
         {:cmd cmd :ok? (zero? exit) :out out}))))
 
-(defn run-checks! [rules cmds {:keys [no-cache?]}]
-  (let [files (when-not no-cache?
-                (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files)))
+(defn run-checks! [rules cmds {:keys [no-cache? cache-dir files]}]
+  (let [cache-dir (or cache-dir (c/cache-dir))
+        files (when-not no-cache?
+                (filter #(fs/regular-file? (str c/root "/" %)) (or files (c/tracked-files))))
         lint-cmds (filter #(= "make lint" %) cmds)
         rest-cmds (remove #(= "make lint" %) cmds)
-        ;; Run make lint first (fail-fast), then parallelize independent light/medium
-        ;; checks (up to 3 at once), then run heavy/build checks sequentially.
         lint-failed (doall
                      (for [cmd lint-cmds
-                           :let [r (run-one! rules files no-cache? false cmd)]
+                           :let [r (run-one! rules files cache-dir no-cache? false cmd)]
                            :when (not (:ok? r))]
                        cmd))]
     (if (seq lint-failed)
@@ -46,13 +45,13 @@
             ser-cmds (vec (filter heavy-serial-cmd? rest-cmds))
             sem (java.util.concurrent.Semaphore. 3)
             par-results (if (<= (count par-cmds) 1)
-                          (mapv #(run-one! rules files no-cache? false %) par-cmds)
+                          (mapv #(run-one! rules files cache-dir no-cache? false %) par-cmds)
                           (mapv deref
                                 (mapv (fn [cmd]
                                         (future
                                           (.acquire sem)
                                           (try
-                                            (let [r (run-one! rules files no-cache? true cmd)]
+                                            (let [r (run-one! rules files cache-dir no-cache? true cmd)]
                                               (locking *out*
                                                 (println (str "\n==> " cmd (when (:cached? r) " (cached)")))
                                                 (when (seq (:out r)) (print (:out r)) (flush)))
@@ -61,7 +60,7 @@
                                       par-cmds)))
             par-failed (mapv :cmd (remove :ok? par-results))
             ser-failed (vec (for [cmd ser-cmds
-                                  :let [r (run-one! rules files no-cache? false cmd)]
+                                  :let [r (run-one! rules files cache-dir no-cache? false cmd)]
                                   :when (not (:ok? r))]
                               cmd))]
         (into par-failed ser-failed)))))

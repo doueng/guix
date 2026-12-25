@@ -1,5 +1,4 @@
 #!/usr/bin/env snabb
-;; Unit tests for desktop/bin/touchid-prep UUID splitting and read-only status.
 (require '[babashka.fs :as fs]
          '[clojure.string :as str])
 

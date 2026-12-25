@@ -38,7 +38,6 @@ const v = () => view.current as View;
 const has = (kind: string) => v().bad.some((b) => b.startsWith(`"${kind}"`));
 const started = () => /^KAJ UP/.test(v().head);
 
-// Safety properties (always)
 export const kajStaysUp = always(() => !/^KAJ DOWN/.test(v().head));
 export const segelStaysUp = always(() => !/^SEGEL DOWN/.test(v().head));
 export const kajAnswers = always(() => !/^KAJ HUNG/.test(v().head));
@@ -59,12 +58,7 @@ export const varvInboxHasGlassPair = always(
   () => !has("varv-inbox-no-glass-pair") && !has("varv-inbox-pair-leak"),
 );
 
-// Bug classes that reached the desk: a reload or a segel restart loses no
-// PTY, kaj reconnects to the restarted segel, a raised Tern pair tab keeps
-// the list focused and j/k move in it, a pointer drag copies the row, and
-// Cmd+Y's hints keep long URLs and thread ids whole.
 export const noLostPtys = always(() => !has("pty-lost") && !has("reload-failed"));
-// A pane kept its shell, but kaj showed no echo from it within 8 s.
 export const panesShowOutput = always(() => !has("pane-output-held"));
 export const kajReconnectsToSegel = always(() => !has("kaj-no-reconnect"));
 export const pairFocusSurvivesRaise = always(() => !has("pair-focus-lost") && !has("pair-keys-elsewhere"));
@@ -75,10 +69,7 @@ const settles = (kind: string, secs: number) =>
   always(now(() => has(kind)).implies(eventually(() => !has(kind)).within(secs, "seconds")));
 export const tabModelAgrees = settles("tab-mismatch", 3);
 
-// Reach / liveness properties (every risky precondition must actually fire)
 export const kajStarts = eventually(started).within(20, "seconds");
-// One window for every class: reload, restart, pair and inbox actions take
-// seconds, so a minute holds too few random actions to reach each class.
 const judged = (k: string, n = 1) => eventually(() => (v().reach[k] ?? 0) >= n).within(120, "seconds");
 export const reachesMultiTabs = judged("tabs", 3);
 export const reachesTab1Jump = judged("tab1");

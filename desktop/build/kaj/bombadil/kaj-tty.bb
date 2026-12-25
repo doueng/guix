@@ -1,9 +1,4 @@
 #!/usr/bin/env snabb
-;; Bombadil terminal-mode harness driving a real headless `segel` + real `kaj server`
-;; + real `skal` + real `tern` (`varv inbox`). Every action checks segel's internal
-;; FrameAudit oracle (tab-leak, reversal, ui-desync, mismatch-frames, blank-pane) plus
-;; kaj invariants (tab count/focus agreement, atomic ?2004 paste, fractional touchpad
-;; scroll proportionality, and two-panel `varv inbox` non-stall).
 
 (require '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -52,8 +47,6 @@
               "SGTG2_SOCKET" "KAJ_SOCKET" "KAJ_PANE" "KAJ_NATIVE_FD"
               "DBUS_SESSION_BUS_ADDRESS" "WAYLAND_SOCKET" "VIRKE_FACTS_RUNTIME_DIR")
       (assoc "XDG_RUNTIME_DIR" runtime
-             ;; The session's data dir holds varv's controller socket and token:
-             ;; varv inbox would otherwise list the person's live threads.
              "XDG_DATA_HOME" (str root "/data")
              "SEGEL_SAO_SOCKET" (str runtime "/sao.sock")
              "VIRKE_FACTS_DISABLE" "1"
@@ -142,7 +135,6 @@
       (when (and (< i 120) (not (fs/exists? segel-sock)) (p/alive? proc))
         (Thread/sleep 50)
         (recur (inc i))))
-    ;; Enable glass + tab spring animation + compositor-internal FrameAudit oracle
     (segel-ctl "(do (segel.core/set-visuals! {:blur true :radius 11.0 :glass true :glass-layers true :resize-ms 100 :tab-ms 200}) (segel.main/set-rule! {:name \"glass-all\" :glass true}) (segel.core/set-frame-audit! true) (segel.core/reset-frame-audit!) :ok)")
     (let [wl (segel-ctl "(segel.core/socket-name)")]
       (when-not (string? wl)
@@ -172,7 +164,6 @@
       (when (and (< i 120) (not (fs/exists? kaj-sock)) (p/alive? proc))
         (Thread/sleep 50)
         (recur (inc i))))
-    ;; Wait for first pane to map in segel and shell prompt to appear
     (loop [i 0]
       (when (< i 60)
         (let [st (kaj-ctl "status")]
@@ -180,8 +171,6 @@
             (Thread/sleep 50)
             (recur (inc i))))))
     (Thread/sleep 350)
-    ;; Place cursor inside the main Kaj viewport once; subsequent scrolls after keyboard
-    ;; tab switches rely on segel refreshing pointer focus on axis events.
     (segel-ctl "(do (segel.core/inject-pointer! 400 300) (segel.core/reset-frame-audit!) :ok)")))
 
 (defn live-tabs []
@@ -222,11 +211,9 @@
 
 (defn exit-inbox-if-open! []
   (when-let [pid @inbox-pane-id]
-    ;; Send Escape separately so Tern parses <Esc> + ':' instead of Alt-:
     (kaj-ctl "input" (str pid) (b64 "\u001b"))
     (Thread/sleep 60)
     (kaj-ctl "input" (str pid) (b64 ":qa!\r"))
-    ;; Wait for pair pane to close and shell prompt to return
     (loop [i 0]
       (let [p (pane-of (live-tabs) pid)]
         (when (and (< i 25) (pos? (or (:pair_id p) 0)))
@@ -252,12 +239,7 @@
   [pid tag]
   (let [tok (str tag "_" (System/nanoTime))]
     (kaj-ctl "input" (str pid) (b64 (str "echo " tok "\r")))
-    ;; A line that is only the token is the output, not the echoed command. Just
-    ;; after a reload, under load, the shell answered after 4 s; past 8 s the
-    ;; pane counts as holding its output.
     (or (:ok (wait-read pid (fn [s] (some #(= tok (str/trim %)) (str/split-lines s))) 8000))
-        ;; Mute pane: record cursor state and whether a same-size pane.resize
-        ;; revives output, keeping failure diagnostics bounded (~1.5 s).
         (let [c (kaj-ctl "cursor" (str pid))
               _ (when (and (:cols c) (:rows c))
                   (kaj-ctl "pane.resize" (str pid) (str (:cols c)) (str (:rows c))))
@@ -287,8 +269,6 @@
                       (:id t)))]
     (when (or (seq lost-panes) (seq lost-pids))
       (record-bad! "pty-lost" (str what " panes=" (vec lost-panes) " shells=" (vec lost-pids))))
-    ;; A pane that kept its shell but showed no echo within 8 s: the PTY is
-    ;; there and kaj holds the output (seen after kaj reload).
     (when (seq mute)
       (record-bad! "pane-output-held" (str what " mute=" (vec mute)
                                        (apply str (for [m mute :let [p (pane-of st m)]]
@@ -337,7 +317,6 @@
       "restart no-status"
       (do (some-> @segel-proc p/destroy-tree)
           (some-> @segel-proc (deref 5000 nil))
-          ;; The dead segel's ctl socket file stays; start-segel! waits for the next one's.
           (fs/delete-if-exists segel-sock)
           (let [gone (:ok (kaj-ctl "wait" "10000" "wayland" "0"))]
             (start-segel!)
@@ -359,6 +338,11 @@
 
 (defn focused-tag [] (segel-ctl "(let [st @segel.main/wm] (get-in st [:windows (:focused st) :tag]))"))
 
+(def key-esc 1)
+(def key-i 23)
+(def key-j 36)
+(def key-x 45)
+
 (defn segel-keys!
   "Type evdev key CODES through segel's keyboard, so they land where segel's focus is."
   [& codes]
@@ -379,19 +363,12 @@
     (wait-until #(not (#{(str "kaj-pane-" owner) ptag} (focused-tag))) 3000)
     (kaj-ctl "tab.select" (str slot))
     (wait-until #(#{(str "kaj-pane-" owner) ptag} (focused-tag)) 3000)
-    ;; Observation window: the escaped bug snapped focus back to the owner a
-    ;; frame or two after the raise, so judge only after 300 ms of quiet.
     (Thread/sleep 300)
     (let [back (focused-tag)]
       (if (not= back ptag)
         (do (record-bad! "pair-focus-lost" (str "raised tab focused " back ", the list is " ptag)) "pair lost")
         (do (swap! reached update :pair inc)
-            ;; j j i x Esc: down two lines in the list and mark the line. A stall in
-            ;; segel between a key's press and release repeats it, so any line below
-            ;; the first shows j moved in the list.
-            (segel-keys! 36 36 23 45 1)
-            ;; :wa goes straight to the PTY and can overtake keys still crossing
-            ;; segel and Wayland under load, so let them land and resend it.
+            (segel-keys! key-j key-j key-i key-x key-esc)
             (let [ok (wait-until #(do (Thread/sleep 400)
                                       (kaj-ctl "input" (str pair) (b64 ":wa\r"))
                                       (Thread/sleep 300)
@@ -423,11 +400,8 @@
         (spit (str w "/a.txt") "thread 1\nthread 2\n")
         (spit (str w "/b.txt") "list 1\nlist 2\nlist 3\nlist 4\n")
         (kaj-ctl "input" (str owner) (b64 (str "cd " w "; TERN_LEADER=/dev/null tern b.txt\r")))
-        ;; Tern draws over SGTG v2 here, so kaj ctl read is blank: wait for its title.
         (if-not (wait-until #(tern-pane? (pane-of (live-tabs) owner)) 8000)
           (do (record-bad! "pair-focus-lost" "tern did not start") "pair no-tern")
-          ;; Tern draws over SGTG v2, so kaj ctl shows no ready prompt to wait on;
-          ;; give it time to read its tty before typing commands at it.
           (do (Thread/sleep 1500)
               (doseq [cmd [":split\r" ":e a.txt\r" ":pair 8\r"]] (kaj-ctl "input" (str owner) (b64 cmd)) (Thread/sleep 150))
               (let [pair (wait-until #(let [p (:pair_id (pane-of (live-tabs) owner))] (when (pos? (or p 0)) p)) 8000)
@@ -529,12 +503,10 @@
       (let [cur-idx (or (:active st) 0)
             target-idx (min (dec slot) (dec (count tabs)))
             target-tag (:tag (nth tabs target-idx))
-            ;; Focus via segel vm/focus! (exercises exact compositor tab-bar spring & focus path)
             res (segel-ctl (format "(let [w (first (filter #(= %s (:tag %%)) (vals (:windows @segel.main/wm))))] (when w (segel.main/focus! (:id w)) (:id w)))" (pr-str target-tag)))]
         (swap! reached update :switch inc)
         (when (and (= target-idx 0) (> cur-idx 0))
           (swap! reached update :tab1 inc))
-        ;; Let the 200ms tab spring run to completion so FrameAudit inspects EVERY frame!
         (Thread/sleep 260)
         (str "focus slot=" slot " win=" res))
       "focus no-tabs")))
@@ -560,7 +532,6 @@
       :else
       (let [pid (:id t)
             tok (str "BPTOK_" (swap! paste-seq inc) "_ATOMIC")
-            ;; Ensure prompt is ready and ?2004h active in skal
             _ (kaj-ctl "input" (str pid) (b64 "\u0015"))
             _ (Thread/sleep 60)
             pr (kaj-ctl "paste" (str pid) (b64 (str "echo " tok)))]
@@ -584,7 +555,6 @@
       (= (:id t) @inbox-pane-id) "scroll skip-inbox"
       :else
       (let [pid (:id t)
-            ;; Generate enough scrollback lines on the primary screen (like agy / skal)
             _ (kaj-ctl "input" (str pid) (b64 "seq 1 90\r"))
             _ (wait-read pid #(str/includes? % "\n90") 2000)
             st0 (live-tabs)
@@ -594,22 +564,11 @@
           (do (record-bad! "scrollback-empty" (str "pane=" pid " sb_count=" sb0))
               "scrollback empty")
           (let [offset #(or (:scroll_offset (pane-of (live-tabs) pid)) 0)
-                ;; 1) 3 tiny sub-threshold touchpad ticks (-2.0 * 0.5 = -1.0 px each -> -3 px < 12 px)
-                ;;    MUST NOT jump scrollback (not oversensitive).
-                ;;    Do NOT call inject-pointer! here so we also prove segel updates pointer focus
-                ;;    on axis events after keyboard tab switches!
                 r1 (segel-ctl "(do (dotimes [_ 3] (segel.core/scroll! -2.0)) :ok)")
                 _ (Thread/sleep 60)
                 off-tiny (offset)
-                ;; 2) Real two-finger scroll-up swipe: 8 ticks of -10.0 px, then the lift.
-                ;; No sleep or poll below: segel flushes each tick to kaj before its ctl returns,
-                ;; and kaj reads its Wayland socket before it answers a ctl.
                 r2 (segel-ctl "(do (dotimes [_ 8] (segel.core/scroll! -10.0)) (segel.core/scroll! 0.0) :ok)")
                 off-up (offset)
-                ;; 3) Scroll back down to bottom. The lift above may leave the view coasting on for
-                ;; a second or more, tens of lines when a loaded machine spreads the ticks over a
-                ;; few ms, so no fixed swipe is long enough. The first tick down stops the coast;
-                ;; the fingers then travel exactly the lines still above the bottom (12 px each).
                 r3 (segel-ctl "(do (segel.core/scroll! 10.0) :ok)")
                 held (offset)
                 r4 (segel-ctl (str "(do (dotimes [_ " (+ 2 (quot (+ (* 12 held) 9) 10)) "] (segel.core/scroll! 10.0)) :ok)"))
@@ -639,13 +598,7 @@
       (let [pid (:id t)]
         (if (= pid @inbox-pane-id)
           (do (exit-inbox-if-open!) "inbox closed")
-          ;; Run real `varv inbox` -> Tern in PTY mode + kaj pair.open -> two separate
-          ;; dev.engstrand.KajPane glass windows stacked vertically with a compositor gap!
           (let [_ (kaj-ctl "input" (str pid) (b64 "TERN_LEADER=/dev/null varv inbox\r"))
-                ;; Wait for Tern alt-screen / split Inbox UI AND its bottom glass pair window
-                ;; Tern in kaj takes the pane natively (mode native_sgtg2) and draws over
-                ;; sgtg2, so the PTY text keeps the echoed command: launched = kaj reports
-                ;; the native mode or the pair, or a PTY-mode Tern drew the Inbox.
                 {:keys [ok text]} (wait-launched pid
                                                  #(and (not (str/includes? % "TERN_LEADER=/dev/null varv inbox"))
                                                        (or (str/includes? % "varv inbox")
@@ -658,7 +611,6 @@
               (do (record-bad! "varv-inbox-stalled" (str "pane=" pid " screen=" (subs text 0 (min 160 (count text)))))
                   (kaj-ctl "input" (str pid) (b64 "\u0003"))
                   "inbox stalled")
-              ;; Wait up to 3s for Tern's pair bottom window to attach and stack below in segel
               (let [pair-res
                     (loop [i 0]
                       (let [p (pane-of (live-tabs) pid)
@@ -673,7 +625,6 @@
                           (< i 30) (do (Thread/sleep 100) (recur (inc i)))
                           :else {:ok false :pair-id pr-id :placed placed})))]
                 (reset! inbox-pane-id pid)
-                ;; Verify alt-screen scroll doesn't crash Tern, then quit cleanly
                 (segel-ctl "(do (dotimes [_ 5] (segel.core/scroll! 10.0)) (segel.core/scroll! 0.0) :ok)")
                 (Thread/sleep 100)
                 (exit-inbox-if-open!)

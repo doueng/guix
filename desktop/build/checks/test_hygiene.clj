@@ -6,7 +6,6 @@
 
 (def ok-marker #";\s*test-hygiene:\s*ok,\s*\S+")
 
-;; These two files spell the patterns out.
 (defn- own-file? [f] (re-find #"^desktop/build/checks/test[-_]hygiene" f))
 
 (defn test-file? [f]
@@ -37,7 +36,6 @@
     :why "with-redefs in test; prefer real boundaries/DST/PBT (or justify: ; test-hygiene: ok, <reason>)"}
    {:rx #"\((?:java\.lang\.)?Thread/sleep\b" :files test-file? :excusable true
     :why "Thread/sleep in test; prefer virtual clocks/readiness polls (or justify: ; test-hygiene: ok, <reason>)"}
-   ;; Each hand-written poll picked its own bound, and a loaded laptop outlasted the short ones.
    {:rx #"\(Thread/sleep\b[^\n]*\n?[^\n]*\(recur\b" :files test-file?
     :why "hand-written poll in test; use test-env/eventually, whose one bound outlasts a loaded laptop"}
    {:rx #"(?i)\bport\b[^\n]{0,80}(?:\(rand-int\b|Math\.random\b)" :files build-file?

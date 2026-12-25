@@ -19,9 +19,6 @@
 (apply step "build" (concat zig ["zig" "build" "--release=safe"]))
 (apply step "unit tests" (concat zig ["zig" "build" "test"]))
 (apply step "simulation" (concat zig ["zig" "build" "sim-test"]))
-;; The Zig engine.zig wraps is emitted from roder_engine.malm, and the sizes
-;; config.zig shares from limits.malm: both must match a fresh emit, and
-;; verify/roder_machine.malm's RoderMachine proofs must pass on the small limits.
 (apply step "malm proofs and freshness"
        (concat zig ["snabb" (str root "/desktop/build/checks/malm-verify.bb") "--fresh"
                     "src/roder_engine.malm" "-I" "verify/small" "--emit-I" "src/limits"

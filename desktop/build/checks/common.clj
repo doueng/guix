@@ -93,8 +93,9 @@
 (defn cache-dir []
   (fs/path (or (System/getenv "XDG_CACHE_HOME") (str (fs/home) "/.cache")) "guix-lint"))
 
-(defn stamp-path [name]
-  (fs/path (cache-dir) name))
+(defn stamp-path
+  ([name] (stamp-path (cache-dir) name))
+  ([dir name] (fs/path dir name)))
 
 (defn files-key [seed own]
   (apply sha256 seed
@@ -129,14 +130,16 @@
 
 (def ^:private stamp-lock (Object.))
 
-(defn write-stamp! [name prefix keep-n]
-  (locking stamp-lock
-    (let [p (stamp-path name)
-          dir (fs/parent p)]
-      (fs/create-dirs dir)
-      (spit (str p) "")
-      (when keep-n
-        (let [matching (filter #(str/starts-with? (str (fs/file-name %)) prefix) (fs/list-dir dir))
-              with-time (keep (fn [f] (try [f (.toMillis (fs/last-modified-time f))] (catch Exception _ nil))) matching)]
-          (doseq [[old _] (drop keep-n (sort-by (comp - second) with-time))]
-            (try (fs/delete-if-exists old) (catch Exception _ nil))))))))
+(defn write-stamp!
+  ([name prefix keep-n] (write-stamp! (cache-dir) name prefix keep-n))
+  ([dir name prefix keep-n]
+   (locking stamp-lock
+     (let [p (stamp-path dir name)
+           parent (fs/parent p)]
+       (fs/create-dirs parent)
+       (spit (str p) "")
+       (when keep-n
+         (let [matching (filter #(str/starts-with? (str (fs/file-name %)) prefix) (fs/list-dir parent))
+               with-time (keep (fn [f] (try [f (.toMillis (fs/last-modified-time f))] (catch Exception _ nil))) matching)]
+           (doseq [[old _] (drop keep-n (sort-by (comp - second) with-time))]
+             (try (fs/delete-if-exists old) (catch Exception _ nil)))))))))

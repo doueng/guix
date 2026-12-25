@@ -1,17 +1,9 @@
 #!/usr/bin/env snabb
-;; Property: skill-refs reports exactly the references a skill names that the
-;; world lacks. Oracle: each generated document carries its own answer key
-;; (which path, make target or snabb task is missing, and on which line), built
-;; from a random world, so the check is never asked to agree with itself.
-;; Swarm: each case draws which kinds of item and context it uses.
-;;   snabb desktop/build/checks/skill-refs-test.bb [NUM-TESTS] [SEED]
 (require '[clojure.set :as set] '[clojure.string :as str]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
          '[clojure.test.check.properties :as prop])
 (load-file (str (babashka.fs/parent *file*) "/skill-refs.bb"))
 
-;; Segments start and end with a letter or digit, as the check reads a
-;; trailing - or _ as punctuation.
 (def alnum (gen/elements "abcgz019"))
 (def word (gen/let [a alnum mid (gen/vector (gen/elements "abcdefgz019_-") 0 4) z alnum short? gen/boolean]
             (if short? (str a) (str a (str/join mid) z))))
@@ -27,7 +19,6 @@
           i (max 1 (dec (count segs)))]
       (str/join "/" (assoc segs i h)))))
 
-;; An item is [kind text missing-ref-or-nil]; the world decides missing.
 (defn item-gens [world]
   {:path (gen/fmap (fn [p] [:path p {:kind :path :ref p}]) plain-path)
    :known-path (gen/fmap (fn [p] [:path p nil]) (gen/elements (vec (:paths world))))
@@ -39,8 +30,6 @@
             [:cmd (str "snabb " t) (when-not ((:snabb world) t) {:kind :snabb :ref (str "snabb " t)})])
    :flag (gen/fmap (fn [w] [:cmd (str "make -" w) nil]) word)
    :prose (gen/fmap (fn [w] [:prose w nil]) word)
-   ;; `a`/b is two words joined by a slash, not a path.
-   ;; `snabb`, `tern` are two spans, not the command snabb tern.
    :bare-tool (gen/let [t (gen/elements ["make" "snabb"])] [:prose (str "`" t "`") nil])
    :alternatives (gen/let [a word b word] [:prose (str "`" a "`/" b) nil])})
 
@@ -91,8 +80,8 @@
           w (:world c)
           got (set (map (juxt :line :ref :kind)
                         (problems text {:exists? (:paths w) :make (:make w) :snabb? (:snabb w)})))]
-      (and (set/subset? want got)   ; every missing reference is reported
-           (set/subset? got want))))) ; nothing present, exempt or in prose is
+      (and (set/subset? want got)
+           (set/subset? got want)))))
 
 (let [[n seed] (map parse-long *command-line-args*)
       r (tc/quick-check (or n 300) prop-exact :seed (or seed (System/currentTimeMillis)))]

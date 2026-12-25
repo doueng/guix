@@ -223,7 +223,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         _ = linux.nanosleep(&ts, null);
     }
     if (socket_storage.client == null) say("{s} is not up yet; will keep trying", .{args.socket});
-    // Bound reconnect handshake on PipeWire RT audio thread.
     socket_storage.rcv_timeout_ms = 50;
 
     pw_init(null, null);

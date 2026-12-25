@@ -290,8 +290,6 @@ pub fn run(o: Options) !void {
 }
 
 fn maybeFlushFacts(st: *State, now_ms: u64) void {
-    // Emit aggregated 10-second latency quantiles & coarse key counts only.
-    // Never emit raw keycodes, and pause completely while a password/pinentry/greeter is focused.
     if (st.sensitive_focus) return;
     if (now_ms -| st.last_facts_ms < 10_000) return;
     st.last_facts_ms = now_ms;
@@ -489,8 +487,6 @@ fn tryGrab(st: *State) void {
 }
 
 fn ungrab(st: *State, why: []const u8) void {
-    // releaseAll also clears phys/phys_n so releases that go to the system
-    // after ungrab never leave the engine non-idle.
     st.o.eng.releaseAll();
     flushSync(st);
     for (&st.sources) |*s| {

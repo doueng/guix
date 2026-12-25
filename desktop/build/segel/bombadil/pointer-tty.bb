@@ -1,23 +1,13 @@
 #!/usr/bin/env snabb
-;; Bombadil SUT for mouse and touchpad behaviour (T615): a headless segel
-;; (segel-native) with real Google Chrome on a throwaway profile, driven by
-;; raw Apple-touchpad evdev frames through segel.core/inject-evdev! over
-;; segel ctl, so input takes the same path as on the laptop (evdev -> segel's
-;; touchpad classifier and acceleration -> wl_pointer -> Chrome -> DOM).
-;; Each key is one action; the screen shows PTR UP/DOWN, one BAD line per
-;; broken promise (sticky) and the last ACT. pointer-tty.ts holds the properties.
-;;
-;;   c  click the red target found in segel's screenshot (windowed or fullscreen)
-;;   f  toggle fullscreen          m  one-finger glide to a random spot
-;;   s  two-finger scroll, fingers up    S  fingers down (natural scroll)
-;;   r  two-finger tap             R  two-finger physical click
-;;   p  pinch out                  P  pinch in
-;;   a  slow and fast one-finger glides of the same finger distance
-(require '[babashka.fs :as fs]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.edn :as edn]
          '[clojure.java.io :as io]
          '[clojure.string :as str])
+
+(classpath/add-classpath (str (fs/canonicalize (fs/path (fs/parent *file*) "../../../lib"))))
+(require '[test-env :as te])
 
 (defn arg [flag] (second (drop-while #(not= flag %) *command-line-args*)))
 
@@ -61,8 +51,6 @@
             (not (zero? (:exit r))) {:ctl-error (str/trim (str (:err r)))}
             :else (try (edn/read-string {:default (fn [_ v] v)} (:out r)) (catch Exception _ {:ctl-raw (:out r)}))))))
 
-;; The laptop's touchpad settings (desktop/configs/segel/init.clj), and the
-;; planted bugs PTR_MUTANT=natural|tapmap swaps in to show a property can fail.
 (def touchpad {:tap true :tap-button-map :lrm :tap-drag false :drag-lock :off :three-finger-drag true :natural-scroll true
                :pointer-speed 0.55 :scroll-speed 1.0 :scroll-axis-lock true :dwt true :dwt-ms 180})
 (def mutants {"natural" {:natural-scroll false} "tapmap" {:tap-button-map :lmr}})
@@ -74,11 +62,9 @@
                                                           :out (str root "/segel.out") :err (str root "/segel.err")}))]
     (reset! segel proc)
     (future (let [r @proc] (reset! segel-exit (:exit r)) (log! "segel exited" (:exit r))))
-    (loop [i 0] (when (and (< i 150) (not (fs/exists? sock)) (p/alive? proc)) (Thread/sleep 100) (recur (inc i)))) ; test-hygiene: ok, readiness poll for segel's ctl socket
+    (te/eventually #(or (fs/exists? sock) (not (p/alive? proc))) 15000 100)
     (ctl (str "(do (segel.core/set-touchpad! " (pr-str (merge touchpad (mutants (System/getenv "PTR_MUTANT")))) ") (segel.core/set-cursor! {:size 20.0 :hide-on-type true :hide-idle-ms 0}) :ok)"))))
 
-;; The page: one red 24 px target at a time at seeded spots, a tall body to
-;; scroll, and DOM telemetry in its title (xdg_toplevel.title, read over ctl).
 (def html
   (str "<!doctype html><html><head><title>READY</title></head>"
        "<body style='margin:0;height:400vh;background:linear-gradient(#fff,#ddd)'>"
@@ -107,7 +93,6 @@
   (doseq [pid (str/split-lines (:out (p/sh "pgrep" "-f" profile))) :when (re-matches #"\d+" pid)] (p/sh "kill" pid))
   (fs/delete-tree profile))
 
-;; ---- what Chrome and segel report ----
 (defn snap []
   (ctl "(let [w (first (segel.core/scene-windows)) c (segel.core/cursor-info)] {:win w :title (:title (first (segel.main/windows))) :cur (first (:cursors c)) :out (segel.core/output-size)})"))
 
@@ -118,12 +103,9 @@
      :ctx-n (parse-long cn) :ctx-button (parse-long cb) :zoom (parse-double sc) :inner [(parse-long iw) (parse-long ih)] :gen (parse-long g)}))
 
 (defn wait-telem [pred ms]
-  (let [end (+ (System/currentTimeMillis) ms)]
-    (loop []
-      (let [t (telem (:title (snap)))]
-        (if (or (and t (pred t)) (> (System/currentTimeMillis) end)) t (do (Thread/sleep 80) (recur))))))) ; test-hygiene: ok, readiness poll of Chrome's title over ctl
+  (or (te/eventually #(let [t (telem (:title (snap)))] (when (and t (pred t)) t)) ms 80)
+      (telem (:title (snap)))))
 
-;; ---- evdev frames, as an Apple SPI trackpad sends them ----
 (def EV_SYN 0) (def EV_KEY 1) (def EV_ABS 3)
 (def BTN_LEFT 0x110) (def BTN_TOUCH 0x14a) (def BTN_TOOL_FINGER 0x145) (def BTN_TOOL_DOUBLETAP 0x14d)
 (def ABS_MT_SLOT 0x2F) (def ABS_MT_TOUCH_MAJOR 0x30) (def ABS_MT_TOUCH_MINOR 0x31)
@@ -163,9 +145,7 @@
 (defn one [t x y] [t [{:slot 0 :id 3 :x x :y y}]])
 (defn lift1 [t] [t [{:slot 0 :id -1}]])
 
-;; ---- outcomes: a broken promise stays on screen (BAD kind detail) ----
 (def bad (atom (sorted-map)))
-;; how often each promise was actually judged (the REACH line)
 (def reach (atom (sorted-map :click-win 0 :click-fs 0 :scroll-up 0 :scroll-down 0 :tap 0 :rclick 0
                              :pinch-out 0 :pinch-in 0 :accel 0)))
 (defn reached! [k] (swap! reach update k inc))
@@ -194,11 +174,9 @@
   [path area]
   (fs/delete-if-exists path)
   (ctl (str "(do (segel.core/screenshot! " (pr-str path) ") (segel.core/render-now!) :ok)"))
-  (loop [j 0]
-    (let [b (if (fs/exists? path) (red-box path area) :partial)]
-      (if (and (= :partial b) (< j 60))
-        (do (Thread/sleep 50) (recur (inc j))) ; test-hygiene: ok, readiness poll until segel has written the screenshot
-        (when-not (= :partial b) b)))))
+  (:box (te/eventually #(let [b (if (fs/exists? path) (red-box path area) :partial)]
+                          (when-not (= :partial b) {:box b}))
+                       3000 50)))
 
 (defn find-target
   "The drawn target and the output scale, once a frame shows the target the
@@ -239,8 +217,6 @@
           (let [lx (/ (+ (b 0) (b 2) 1) 2.0 s) ly (/ (+ (b 1) (b 3) 1) 2.0 s)]
             (ctl (str "(segel.core/inject-pointer! " lx " " ly ")"))
             (ctl "(do (segel.core/inject-button! 272 true) (segel.core/inject-button! 272 false) :ok)")
-            ;; Chrome's title lags: a report of an older target (gen < g) is
-            ;; an earlier click, so wait for this one's.
             (let [gen-of #(some-> (:last %) (str/split #",") (get 4) parse-long)
                   t (wait-telem #(>= (or (gen-of %) -1) g) 3000)
                   [cx cy tx ty tg] (map parse-long (str/split (str (:last t)) #","))
@@ -279,7 +255,6 @@
           moved (- (:wheel-y t 0) (:wheel-y t0 0))]
       (cond (not (and t (> (:wheel-n t) (:wheel-n t0 0)))) (do (bad! "scroll-lost" (if up? :up :down)) "lost")
             :else (do (reached! (if up? :scroll-up :scroll-down))
-                      ;; natural scrolling: fingers up move the content up, so the page scrolls down
                       (when (if up? (<= moved 0) (>= moved 0)) (bad! "scroll-direction" {:fingers (if up? :up :down) :deltaY moved}))
                       moved)))))
 
@@ -315,7 +290,6 @@
                            [(lift1 (+ t (* (inc steps) step-ms)))]))))
 
 (defn accel! []
-  ;; The same 2400 units of finger travel, slow then fast, from the left.
   (let [{:keys [win]} (snap)]
     (ctl (str "(segel.core/inject-pointer! " (+ (:x win) 20.0) " " (+ (:y win) 300.0) ")"))
     (let [x0 (cursor-x) _ (glide! 30 16 80) x1 (cursor-x)]
@@ -324,7 +298,6 @@
             slow (- x1 x0) fast (- y1 y0)]
         (reached! :accel)
         (cond (<= slow 1) (do (bad! "glide-no-motion" slow) [slow fast])
-              ;; macOS acceleration: a quick flick goes farther than a slow drag of the same finger path
               (< fast (* 1.25 slow)) (do (bad! "no-acceleration" {:slow slow :fast fast}) [slow fast])
               :else [slow fast])))))
 
@@ -354,7 +327,6 @@
     :unbound))
 
 (def last-action (atom "start"))
-;; ctl timeouts in a row: a hung segel stays hung, one slow answer under load is not a hang
 (def misses (atom 0))
 (def last-screen (atom nil))
 

@@ -1,8 +1,4 @@
 #!/usr/bin/env snabb
-;; lint step live-paths: over generated Zig and Clojure files, a file is flagged
-;; exactly when it is code outside the allowlist with a /run/ or /sys/fs/bpf/
-;; literal that is neither a Guix system path nor commented out, and each flag
-;; names the planted line.
 (require '[babashka.fs :as fs] '[clojure.string :as str]
          '[clojure.test :refer [deftest is run-tests]]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
@@ -22,7 +18,6 @@
   (gen/one-of [(gen/let [root (gen/elements ["/run/" "/sys/fs/bpf/"])
                          rest (gen/such-that #(not (str/blank? %)) segment)]
                  (str root rest))
-               ;; a sibling that only shares a system prefix's spelling is live
                (gen/let [p (gen/elements lp/system-prefixes) tail (gen/not-empty gen/string-alpha-numeric)]
                  (str p "-" tail))]))
 (def safe-lit (gen/one-of [(gen/fmap #(str % "/") (gen/elements lp/system-prefixes))
@@ -31,7 +26,6 @@
                            (gen/fmap #(str "/tmp/" %) segment)
                            (gen/fmap #(str "run/" %) segment)]))
 
-;; A line is code or a comment, in the comment syntax of the file's language.
 (defn line-gen [lang]
   (gen/let [kind (gen/elements [:live :safe :plain])
             lit (case kind :live live-lit :safe safe-lit :plain (gen/return nil))
@@ -43,7 +37,6 @@
       {:text (str (when comment? (if zig? "// " ";; ")) code)
        :live? (and (= kind :live) (not comment?))})))
 
-;; :script files have no extension, so only their shebang says whether they are code.
 (def file-gen
   (gen/let [lang (gen/elements [:zig :clj :script])
             shebang (gen/elements ["#!/usr/bin/env snabb" "#!/usr/bin/env bb" "#!/bin/sh" ""])

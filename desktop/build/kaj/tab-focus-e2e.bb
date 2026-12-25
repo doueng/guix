@@ -1,14 +1,4 @@
 #!/usr/bin/env snabb
-;; Coming back to a Kaj tab gives the keyboard to the pane that had it: the Inbox is a
-;; pair of panes, the thread over the thread list, and after Cmd+E the next j or k must move in
-;; the list. A headless segel with the repo's init.clj, a scratch kaj, a shell tab and a pair
-;; tab; a random walk leaves and comes back by Cmd+E, Cmd+Return, Cmd+U, Ctrl+1, Ctrl+2,
-;; Alt+Space t h/l, Alt+, and Alt+., and types k after every step. Every way back must be walked.
-;; The move walk (tab_move_scenario.clj) moves tabs with Alt+Space t H/L and then H and L alone,
-;; which must go on moving the tab until Escape, another key or the timeout, and never reach it.
-;;   snabb desktop/build/kaj/tab-focus-e2e.bb [focus|move]    TAB_FOCUS_SEED=n replays a walk
-;; SEGEL_BIN must draw on the GPU, as Guix builds it: Bazel's segel_soft takes seconds a frame,
-;; and Kaj's tab lists then reach segel too late for the move walk.
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def here (fs/parent (fs/real-path *file*)))

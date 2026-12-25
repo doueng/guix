@@ -1,13 +1,3 @@
-;; RoderMachine (verify-only module): kept separate from src/roder_engine.malm
-;; so production roder_engine_malm.zig does not ship ~400 lines of dead proof
-;; code. malm verify and malm quint check this with -I verify/small -I src,
-;; driving the daemon's own feed/advance/touch over machine-config.
-;;
-;; Keycodes: physical T=0 S=1 M=2 X=3 A=4, outputs E=5 C=6 P=7 H=8 G=9.
-;;   T: tap E, hold C       S: tap P, hold H
-;;   M: G while held, entering layer 1
-;;   X: itself, or under layer 1 unmod G and press C+X
-;;   A: itself              escape chord: T+A
 (ns roder.machine (:require [roder.limits :as lim] [roder.roder-engine :as eng]))
 
 (defmacro all [& xs]
@@ -63,8 +53,6 @@
 (defn ^:total ^RoderState roder-init []
   (RoderState (eng/engine-init) (array-repeat SeenArr false) false))
 
-;; Plays the step's output to the app and acknowledges escape; release-all
-;; inside the engine already cleared phys/phys-n on escape.
 (defn- ^:total ^void observe! [^(&mut RoderState) s ^(& eng/Engine) e]
   (for-range [i 0usize lim/nout] {:max 1024}
     (let [o (aget (. e :out) i)
@@ -83,7 +71,6 @@
       false)
     (set! (. s :e) e2)))
 
-;; The machine's five physical keys of a and b agree, except key k (5: none).
 (defn- ^:total ^bool phys-same-except [^(& eng/Engine) a ^(& eng/Engine) b ^u16 k]
   (all (or (= k 0u16) (= (aget (. a :phys) 0usize) (aget (. b :phys) 0usize)))
        (or (= k 1u16) (= (aget (. a :phys) 1usize) (aget (. b :phys) 1usize)))
@@ -93,7 +80,6 @@
 
 (defn ^:total ^void press-key [^(&mut RoderState) s ^u16 k]
   {:requires {:valid-key (< k 5u16) :reachable (roder-structural-inv s)}
-   ;; Unless the press completed the escape chord, which forgets every key.
    :ensures {:key-marked-down (or (= (. (. s :e) :phys-n) 0u16) (aget (. (. s :e) :phys) (as usize k)))
              :other-keys-preserved (or (= (. (. s :e) :phys-n) 0u16)
                                        (phys-same-except (. s :e) (. (old s) :e) k))}}
@@ -109,7 +95,6 @@
     (eng/feed e (machine-config) k false (. (. s :e) :now))
     (observe! s e)))
 
-;; Time passes to the next deadline (the pending tap-hold's), resolving it.
 (defn ^:total ^void on-timeout [^(&mut RoderState) s]
   {:requires {:reachable (roder-structural-inv s)}
    :ensures {:phys-unchanged (phys-same-except (. s :e) (. (old s) :e) 5u16)
@@ -144,7 +129,6 @@
   {:requires {:valid-key (key-ok k)}}
   (held-is e k :leaf leaf 0u8))
 
-;; A tap-hold key is up, pending with its action, or holding its hold leaf.
 (defn- ^:total ^bool tap-hold-ok [^(& eng/Engine) e ^u16 k ^u16 act ^u16 hold]
   {:requires {:valid-key (key-ok k)}}
   (or (and (up e k) (not (aget (. e :phys) (as usize k))) (not (pend-on e k act)))
@@ -161,13 +145,11 @@
   (= (aget (. s :seen) k)
      (and (> (aget (. (. s :e) :count) k) 0u8) (= (aget (. (. s :e) :supp) k) 0u8))))
 
-;; The app is told exactly what the refcounts say is down, never twice.
 (defn ^:total ^bool app-matches-seen [^(& RoderState) s]
   (all (not (. s :bad))
        (seen-ok s 0usize) (seen-ok s 1usize) (seen-ok s 2usize) (seen-ok s 3usize) (seen-ok s 4usize)
        (seen-ok s 5usize) (seen-ok s 6usize) (seen-ok s 7usize) (seen-ok s 8usize) (seen-ok s 9usize)))
 
-;; With every key up nothing is down, pending or layered.
 (defn ^:total ^bool all-up-clean [^(& RoderState) s]
   (let [e (. s :e)]
     (or (> (. e :phys-n) 0u16)
@@ -177,9 +159,6 @@
              (not (aget (. s :seen) 9usize)) (not (aget (. s :seen) 3usize))
              (not (aget (. s :seen) 4usize))))))
 
-;; Inductive strengthening: each key's held state, the pending tap-hold, the
-;; layer stack and every refcount follow from which roles are held, so Z3
-;; proves preservation in one step. dropped = 0 says no table ever filled.
 (defn ^:total ^bool roder-structural-inv [^(& RoderState) s]
   (let [e (. s :e)
         x-self (hold-on e key-x eng/self-leaf)

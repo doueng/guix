@@ -1,26 +1,14 @@
-;; biogate's SAO slot: who may hold sao.sock, and how the holder's byte stream is
-;; framed into lines. main.zig owns the fd and the bytes; this machine owns every
-;; decision about them, so Z3 and Quint check the rules the daemon actually runs.
-;;
-;; f119: while a live holder kept the slot, one that sent 256 bytes with no newline
-;; and closed left the buffer full. pollSaoClient then never read again, never saw
-;; EOF/ECONNRESET, and the slot stayed taken until biogate restarted. Here a held
-;; slot always has buffer room (session-inv), so every poll reaches the read that
-;; reports the close, and a full unterminated buffer evicts its holder at once.
-
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
 
 (defconst ^usize rx-cap 256usize)
 (defconst ^u64 count-cap 1000000000u64)
 
-;; peer-connect verdicts, logged by main.zig.
 (defconst ^u8 admit 0u8)
 (defconst ^u8 refuse-uid 1u8)
 (defconst ^u8 refuse-exe 2u8)
 (defconst ^u8 refuse-held 3u8)
 
-;; Why the slot was last released (0 = never).
 (defconst ^u8 gone-none 0u8)
 (defconst ^u8 gone-eof 1u8)
 (defconst ^u8 gone-overflow 2u8)
@@ -55,8 +43,6 @@
 (defn ^:total ^SaoSession session-init []
   (SaoSession false 0u64 0usize 0u64 0u64 0u64 gone-none false))
 
-;; hijacked is a ghost: admitting a peer over a live holder would set it, and the
-;; invariant says no reachable state has it. rx-len < rx-cap is the f119 guard.
 (defn ^:total ^bool session-inv [^SaoSession s]
   (all (not (. s :hijacked))
        (< (. s :rx-len) rx-cap)
@@ -65,7 +51,6 @@
        (<= (. s :released) (. s :admitted))
        (<= (. s :admitted) count-cap)))
 
-;; root and the session's own user may hold the slot; nobody else.
 (defn ^:total ^:opaque ^bool uid-allowed [^u32 peer-uid ^u32 owner-uid]
   {:ensures {:owner-or-root (= % (or (= peer-uid owner-uid) (= peer-uid 0u32)))}}
   (or (= peer-uid owner-uid) (= peer-uid 0u32)))
@@ -84,9 +69,6 @@
   (set! (. s :rx-len) 0usize)
   (set! (. s :last-gone) why))
 
-;; A peer that passed accept: main.zig polls the holder first, so a holder that has
-;; gone is released before this runs. A live holder is never replaced: a test segel
-;; or another process running the pinned binary must not take the trust phrase.
 (defn ^:total ^u8 peer-connect [^(&mut SaoSession) s ^u32 peer-uid ^u32 owner-uid ^bool exe-ok ^u64 pid]
   {:ensures {:no-hijack (or (not (. (old s) :held))
                             (and (. s :held) (= (. s :holder-pid) (. (old s) :holder-pid))))
@@ -111,18 +93,11 @@
               (set! (. s :admitted) (+ (. s :admitted) 1u64))
               admit))))))
 
-;; Bytes the next read may take. Never 0 while held: a read with no room returns 0
-;; like EOF does, and a poll that skips the read never learns the holder left.
 (defn ^:total ^usize rx-room [^SaoSession s]
   {:ensures {:room-while-held (or (not (. s :held)) (> % 0usize))
              :fits (<= (+ (. s :rx-len) %) rx-cap)}}
   (if (. s :held) (- rx-cap (. s :rx-len)) 0usize))
 
-;; A read of n bytes landed after the rx-len already buffered; end is the offset
-;; just past the last newline in the rx-len + n bytes (0: none). main.zig has
-;; handled the lines before end; what follows end is a partial line kept for the
-;; next read. Returns false when the holder is evicted and its fd must be closed:
-;; a partial line that fills the buffer cannot end in a line biogate will read.
 (defn ^:total ^bool rx-read [^(&mut SaoSession) s ^usize n ^usize end]
   {:ensures {:keeps-or-frees (= % (. s :held))
              :partial-fits (< (. s :rx-len) rx-cap)
@@ -143,8 +118,6 @@
               (do (release-slot s gone-overflow) false)
               (do (set! (. s :rx-len) rest) true))))))))
 
-;; EOF, ECONNRESET (a holder that closes with SHOW/RESULT lines unread), or any
-;; other read error but EAGAIN/EINTR: the holder is gone.
 (defn ^:total ^void peer-gone [^(&mut SaoSession) s]
   {:ensures {:frees (not (. s :held))}}
   (release-slot s gone-eof))
@@ -153,7 +126,6 @@
   {:ensures {:frees (not (. s :held))}}
   (release-slot s gone-write))
 
-;; CANCEL <id> from the holder; id 0 is the parse failure and cancels nothing.
 (defn ^:total ^bool cancel-line [^(&mut SaoSession) s ^u64 id]
   {:ensures {:only-holder (or (not %) (and (. (old s) :held) (> id 0u64)))
              :records (or (not %) (= (. s :cancelled-req) id))}}
@@ -161,7 +133,6 @@
     (do (set! (. s :cancelled-req) id) true)
     false))
 
-;; A new request starts: a CANCEL meant for an earlier one must not end it.
 (defn ^:total ^void clear-cancel [^(&mut SaoSession) s]
   {:ensures {:cleared (= (. s :cancelled-req) 0u64)}}
   (set! (. s :cancelled-req) 0u64))

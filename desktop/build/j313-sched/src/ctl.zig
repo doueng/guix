@@ -1,10 +1,3 @@
-// j313-schedctl: Inspect and control the live J313 sched_ext BPF scheduler.
-//
-// Zero libbpf dependency — uses raw BPF syscalls and BPF_F_MMAPABLE maps.
-// Commands:
-//   j313-schedctl status [--json] [--pin-dir PATH]
-//   j313-schedctl regime <cool-ac|cool-bat|warm|hot|auto> [--pin-dir PATH]
-//   j313-schedctl abi-check
 const std = @import("std");
 const linux = std.os.linux;
 const abi = @import("abi.zig");
@@ -52,7 +45,6 @@ fn countMapEntries(path: [*:0]const u8, comptime KeyT: type) ?u32 {
 fn readTotalStats(path: [*:0]const u8) ?abi.StatsMap {
     const fd = abi.bpfObjGet(path, abi.BPF_F_RDONLY) orelse return null;
     defer _ = linux.close(fd);
-    // Support up to 64 possible CPUs (J313 has 8).
     var per_cpu: [64]abi.StatsMap = @splat(.{});
     var zero: u32 = 0;
     if (!abi.bpfMapLookup(fd, &zero, &per_cpu[0])) return null;
@@ -69,8 +61,6 @@ fn regimeFromName(s: []const u8) ?abi.Regime {
     return null;
 }
 
-/// Milliseconds since stamp_ns, or `none` when the writer never stamped the
-/// map (stamp 0): a never-written map must not read as fresh.
 fn ageText(buf: *[24]u8, stamp_ns: u64, now: u64, none: []const u8) []const u8 {
     if (stamp_ns == 0) return none;
     const ms = if (now >= stamp_ns) (now - stamp_ns) / 1_000_000 else 0;
@@ -361,7 +351,6 @@ test "regime name parser" {
     try t.expectEqual(@as(?abi.Regime, null), regimeFromName("bogus"));
 }
 
-/// The number `field` holds in `section` (:policy, :focus) of an EDN status.
 fn ednInt(text: []const u8, section: []const u8, field: []const u8) !u64 {
     const from = std.mem.indexOf(u8, text, section) orelse return error.NoSection;
     const end = std.mem.indexOfScalarPos(u8, text, from, '}') orelse return error.NoSection;
@@ -409,7 +398,6 @@ test "status prints the policy and focus maps' numbers, in EDN and in JSON" {
             .state = "enabled",
             .policy = if (has_policy) pol else null,
             .focus = if (has_focus) foc else null,
-            // The widest counters: a status cut short by its buffer would not parse.
             .stats = .{ .dispatches = @splat(std.math.maxInt(u64)), .wake_lat_buckets = @splat(std.math.maxInt(u64)) },
             .class_entries = draw(r),
         };
@@ -450,6 +438,5 @@ test "status prints the policy and focus maps' numbers, in EDN and in JSON" {
         if (has_policy and has_focus) both += 1;
         try t.expect(std.mem.endsWith(u8, edn, "}\n"));
     }
-    // The seeds are fixed, so these cannot miss at random.
     try t.expect(absent > 0 and both > 0);
 }

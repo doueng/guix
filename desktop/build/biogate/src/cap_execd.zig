@@ -1,15 +1,3 @@
-//! cap-execd — Narrow capability-gated privileged executor.
-//!
-//! Keeps root-helper's strict capability mask untouched while handling
-//! capability-gated root mutations:
-//!   - root_system_switch: runs the root-owned activate-system.scm make switch built, then checks
-//!     the system profile landed on the -system bound into the same token
-//!   - root_herd_op: allowlisted (op, service) Shepherd operations
-//!   - root_firewall_apply: legacy iptables/ip6tables reload (matching firewall.scm)
-//!   - root_log_read: allowlisted root log reads
-//!
-//! Wire protocol on /run/cap-execd/socket:
-//!   <384-hex-CapTokenV1> <action_name> <canonical_args>\n
 const std = @import("std");
 const linux = std.os.linux;
 const cap = @import("cap.zig");
@@ -90,12 +78,8 @@ pub fn isAllowedLogPath(path: []const u8) bool {
     return false;
 }
 
-/// Frames output as `> <line>\n`, which no line of it can turn into a final `ok` or
-/// `refused:`. A line longer than the buffer continues on a frame of its own, since the
-/// client's buffer is finite.
 const LineFramer = struct {
     dst: i32,
-    /// Cleared when the client stops taking output.
     alive: bool = true,
     buf: [1024]u8 = undefined,
     len: usize = 0,
@@ -123,7 +107,6 @@ const LineFramer = struct {
     }
 };
 
-/// Stream PATH as it is now: bytes appended meanwhile are left out, so a busy log ends.
 fn streamLog(path: []const u8, client_fd: i32) ?[]const u8 {
     var p_buf: [64]u8 = undefined;
     const pz = std.fmt.bufPrintSentinel(&p_buf, "{s}", .{path}, 0) catch return "path error";
@@ -135,8 +118,6 @@ fn streamLog(path: []const u8, client_fd: i32) ?[]const u8 {
     if (!cap.ok(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .SIZE = true }, &st)) or
         (st.mode & linux.S.IFMT) != linux.S.IFREG) return "log is not a regular file";
 
-    // cap-execd serves one client at a time; one that stops reading must not hold it, nor
-    // use up the 10 s its next client's token is good for while that client waits in line.
     const tv = linux.timeval{ .sec = 2, .usec = 0 };
     _ = linux.setsockopt(client_fd, linux.SOL.SOCKET, linux.SO.SNDTIMEO, @ptrCast(&tv), @sizeOf(linux.timeval));
     var out = LineFramer{ .dst = client_fd };
@@ -151,7 +132,6 @@ fn streamLog(path: []const u8, client_fd: i32) ?[]const u8 {
     }
     out.finish();
     if (out.alive) return null;
-    // Else the verdict would wait on the same client for another timeout.
     _ = linux.shutdown(client_fd, linux.SHUT.RDWR);
     return "client stopped reading";
 }
@@ -211,7 +191,6 @@ fn rootOwned(path: [*:0]const u8, kind: u32) bool {
     return st.uid == 0 and (st.mode & linux.S.IFMT) == kind;
 }
 
-/// /var/guix/profiles/system -> system-N-link -> /gnu/store/<hash>-system, both links root's.
 fn systemProfileTarget(out: *[256]u8) ?[]const u8 {
     var link_buf: [256]u8 = undefined;
     const rc1 = linux.readlink("/var/guix/profiles/system", &link_buf, link_buf.len);
@@ -238,13 +217,10 @@ fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8, client_fd:
             var s_buf: [256]u8 = undefined;
             const sz = std.fmt.bufPrintSentinel(&s_buf, "{s}", .{sw.system}, 0) catch return "path error";
             if (!rootOwned(sz, linux.S.IFDIR)) return "system missing, not root-owned or not a directory";
-            // Clear stale m1n1 staging files before bootloader install (matching switch.bb).
             _ = linux.unlink("/boot/efi/m1n1/boot.bin.old");
             _ = linux.unlink("/boot/efi/m1n1/boot.bin.new");
             const argv = [_:null]?[*:0]const u8{ pz, null };
             if (runCmd(&argv, client_fd) != 0) return "activation failed";
-            // The token names this system, but the program already ran as root, so this catches a
-            // mis-landed activation (reported from root, out of a same-uid caller's reach), not a hostile one.
             var r_buf: [256]u8 = undefined;
             const landed = systemProfileTarget(&r_buf) orelse return "activation ran but /var/guix/profiles/system does not resolve";
             if (!std.mem.eql(u8, landed, sw.system)) {
@@ -268,7 +244,6 @@ fn executeAction(cfg: Config, action: cap.ActionId, args: []const u8, client_fd:
             return null;
         },
         .root_firewall_apply => {
-            // Matches modules/engstrand/system/firewall.scm (legacy iptables/ip6tables via familiar-firewall).
             if (!std.mem.eql(u8, args, "reload") and !std.mem.eql(u8, args, "restart"))
                 return "only reload/restart allowed for familiar-firewall";
             if (cfg.dry_run) return null;
@@ -320,10 +295,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     }
 
     cap.setNonDumpable();
-    // A client that hangs up mid-output costs its own request, not the daemon.
     setSigpipe(linux.SIG.IGN);
 
-    // Ensure parent dir exists.
     if (std.mem.lastIndexOfScalar(u8, cfg.socket_path, '/')) |slash| {
         if (slash > 0) {
             var d_buf: [256]u8 = undefined;
@@ -379,7 +352,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
             _ = writeAll(c, "refused: empty line\n");
             continue;
         };
-        // Grammar: <384-hex-token> <action_name> <canonical_args>
         const sp1 = std.mem.indexOfScalar(u8, line, ' ') orelse {
             _ = writeAll(c, "refused: bad grammar\n");
             continue;

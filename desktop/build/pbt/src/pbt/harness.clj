@@ -180,15 +180,15 @@
     (into (set (:generators s)) [(rel (ledger-file s)) (rel (regressions-file s))])))
 
 (defn guard-problems
-  [s changed]
-  (let [allowed (allowlist s)
-        snap (str (fs/relativize repo (str root "/ledger/" (name (:id s)))))
-        base (accepted s)]
-    (concat
-     (for [f changed :when (not (or (allowed f) (str/starts-with? f (str snap "/"))))]
-       [:outside-allowlist f])
-     (when (and base (not= (:property-sha base) (property-sha s)))
-       [[:properties-changed (:property-sha base) (property-sha s)]]))))
+  ([s changed] (guard-problems s changed (accepted s)))
+  ([s changed base]
+   (let [allowed (allowlist s)
+         snap (str (fs/relativize repo (str root "/ledger/" (name (:id s)))))]
+     (concat
+      (for [f changed :when (not (or (allowed f) (str/starts-with? f (str snap "/"))))]
+        [:outside-allowlist f])
+      (when (and base (not= (:property-sha base) (property-sha s)))
+        [[:properties-changed (:property-sha base) (property-sha s)]])))))
 
 (def slack
   {:factor 1.25 :ms 20})

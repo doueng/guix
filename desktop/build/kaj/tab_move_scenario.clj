@@ -1,4 +1,3 @@
-;; Runs inside `segel --headless-eval`; tab-focus-e2e.bb starts it and says what it checks.
 (ns tab-move-scenario
   (:require [babashka.process :as p]
             [segel.core :as core]
@@ -6,9 +5,6 @@
             [segel.state :as state]
             [tab-harness :refer [b64 ctl focused-tag press! pump-until! ready? seed settle! start-kaj!
                                  tabs tag typed typist! win-of]]))
-
-;; The model. :order the tabs left to right, :tab the one shown, :mode whether H and L alone
-;; still move it, :typed how many keys each tab's program has read.
 
 (def names [:a :b :c :d])
 (def start {:order names :tab :d :mode false :typed (zipmap names (repeat 0))})
@@ -28,7 +24,6 @@
     (:prefix-L :L) (if (or mode (= :prefix-L op)) (move m 1) (update-in m [:typed tab] inc))
     :prefix-HHH (move m -3)
     :LLL (move m 3)
-    ;; The key that ends the mode is not typed.
     (:escape :k) (if mode (assoc m :mode false) (update-in m [:typed tab] inc))
     :wait (assoc m :mode false)
     :previous-tab (assoc m :tab (nth (:order m) (max 0 (dec (place m)))))))
@@ -59,7 +54,6 @@
             m' (next-state m op)]
         (recur m' (conj walk [m op m']))))))
 
-;; The model alone decides which walks are worth running, so aiming costs no real steps.
 (def walk
   (let [rnd (java.util.Random. seed)]
     (first (filter (fn [w]
@@ -131,7 +125,6 @@
   "Do OP: nil when what shows matches model state TO, also a moment later, else both."
   [panes op to]
   (act! op)
-  ;; The walk runs slower than a person, so only :wait lets the mode's time run out.
   (when (= :wait op) (vm/expire-leader!))
   (let [want (wanted to)
         same? #(= want (observed panes))]
@@ -143,7 +136,6 @@
 (try
   (assert (nil? (:error-msg @vm/ui-state)) (str "init.clj loads: " (:error-msg @vm/ui-state)))
   (let [panes (setup!)
-        ;; A fault leaves the tabs where the model does not have them, so the walk ends there.
         fault (first (keep-indexed (fn [i [_ op to]] (when-let [f (step-fault panes op to)] [i op f])) walk))]
     (println "steps:" (pr-str (frequencies (map second walk))))
     (println (if fault

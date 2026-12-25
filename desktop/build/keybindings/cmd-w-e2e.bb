@@ -1,19 +1,4 @@
 #!/usr/bin/env snabb
-;; Cmd+W closes one Chrome tab and never the window (T624), end to end: a headless segel
-;; (`segel --headless`, the installed segel-native, or SEGEL_BIN) with the repo's segel config, a real Chrome (flatpak, throwaway profile) with
-;; four tabs, a Kaj-class foot window, and a stand-in for the user's roder that records the
-;; focus segel pushes.
-;; The bug it guards: roder picks Cmd+W's chord from the last `focus CLASS` it heard, and a
-;; second segel started without RODER_SOCKET (another check's or Worker's test segel) talked to
-;; /run/roder.sock too. Its Kaj window made roder think a terminal had the focus, so Cmd+W in
-;; Chrome went out as Ctrl+Shift+W and closed the window. Here that second segel runs in a user
-;; and mount namespace whose /run/roder.sock is the stand-in, so the user's roder never hears it.
-;; Each physical press goes through the real roder (`roder sim` on the
-;; repo's remap.edn, in the app segel last pushed), and the chord it emits is injected into
-;; segel as the keyboard would send it. After each press Chrome's window must still be up
-;; (DevTools /json/list and segel's windows), and Cmd+W must have closed exactly one tab.
-;; Last, Option+W does close the window; close-window-e2e.bb covers Kaj's.
-;;   snabb desktop/build/keybindings/cmd-w-e2e.bb
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.http-client :as http]
@@ -39,9 +24,7 @@
   ok)
 
 (defn wait-for [ms f]
-  (loop [t 0]
-    (or (try (f) (catch Exception _ nil))
-        (when (< t ms) (Thread/sleep 200) (recur (+ t 200)))))) ; test-hygiene: ok, poll interval of a bounded wait on real processes
+  (te/eventually #(try (f) (catch Exception _ nil)) ms 200))
 
 (defn roder-listen!
   "Stand in for roder's socket at PATH: answer each `focus CLASS` line, recording CLASS."
@@ -167,9 +150,6 @@
       (let [before (tabs) r (press! :cmd-w "d:lmet t:30 d:w t:80 u:w t:30 u:lmet")]
         (check "Cmd+W in Chrome closes exactly one tab" (= (dec before) (tabs)) (pr-str r (tabs)))
         (check "Cmd+W in Chrome leaves its window up" (alive?) (pr-str r (windows))))
-      ;; The popup case: a Kaj pane over Chrome takes the focus, is closed, and the focus goes
-      ;; back to Chrome. roder must hear about it, or Cmd+W goes out as the terminal's
-      ;; Ctrl+Shift+W, which closes Chrome's window.
       (when (alive?)
         (focus! kaj)
         (check "segel tells roder the Kaj pane has the focus" (wait-for 3000 #(= "dev.engstrand.KajPane" (last @pushes))) (pr-str @pushes))
@@ -179,8 +159,6 @@
         (let [before (tabs) r (press! :cmd-w-after-popup "d:lmet t:30 d:w t:80 u:w t:30 u:lmet")]
           (check "Cmd+W right after the pane closed closes exactly one tab" (= (dec before) (tabs)) (pr-str r (tabs)))
           (check "and leaves Chrome's window up" (alive?) (pr-str r (windows)))))
-      ;; A stray test segel: RODER_SOCKET unset, /run/roder.sock is the stand-in, and a Kaj
-      ;; window takes its focus while the user's Chrome keeps theirs.
       (when (check "/run/roder.sock exists to stand in for (roder is running)" (fs/exists? "/run/roder.sock"))
         (let [n (count @pushes)
               srt (str tmp "/stray-rt")
@@ -211,7 +189,6 @@
             (let [before (tabs) r (press! :cmd-w-beside-stray "d:lmet t:30 d:w t:80 u:w t:30 u:lmet")]
               (check "Cmd+W in Chrome beside a stray test segel closes exactly one tab" (= (dec before) (tabs)) (pr-str r (tabs)))
               (check "and leaves Chrome's window up" (alive?) (pr-str r (windows)))))))
-      ;; Option is next to Cmd: a thumb on both must not close Chrome's window either.
       (doseq [[what events] [[:cmd-option-w "d:lmet t:20 d:lalt t:30 d:w t:80 u:w u:lalt u:lmet"]
                              [:option-cmd-w "d:lalt t:20 d:lmet t:30 d:w t:80 u:w u:lmet u:lalt"]]
               :while (alive?)]
@@ -219,7 +196,6 @@
         (let [before (tabs) r (press! what events)]
           (check (str (name what) " never closes Chrome's window") (alive?) (pr-str r (windows)))
           (check (str (name what) " closes at most one tab") (<= (dec before) (tabs)) (pr-str r (tabs)))))
-      ;; Option alone asks for the window.
       (when (alive?)
         (focus! (chrome-win))
         (let [r (press! :option-w "d:lalt t:30 d:w t:80 u:w t:30 u:lalt")]

@@ -1,19 +1,7 @@
-
-;; roder_engine.malm: roder's remapping engine, the one source of its
-;; transitions (tap-hold, layers, fork and app choices, unmod suppression,
-;; macros, the escape chord and the output refcounts). engine.zig only wraps
-;; it; config.zig fills its Tables.
-;;
-;; Sizes come from roder.limits. The daemon's instance is emitted with
-;; -I src/limits (768 keycodes); `malm verify` and `malm quint` run
-;; verify/roder_machine.malm with -I verify/small -I src, driving these same
-;; functions over machine-config. checks/malm-verify.bb --fresh keeps both in step.
 (ns roder.engine (:require [roder.limits :as lim]))
 
 (defmacro all [& xs]
   (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
-
-;; ---------------------------------------------------------------- tables
 
 (defenum Tag u8 [:none :key :chord :tap-hold :while-held :unmod :fork :app :macro])
 
@@ -33,8 +21,6 @@
 (defarray Cases lim/ncases Case)
 (defarray Steps lim/nsteps Step)
 
-;; What the engine reads of a compiled remap.edn. Action 0 is :none and a
-;; layer entry of 0 means unmapped, so an all-zero table maps nothing.
 (defstruct Tables
   [^Layers layers ^u8 layer-count ^u8 app-count
    ^Actions actions ^u16 action-count
@@ -46,13 +32,9 @@
               :case-count 0u16 :step-count 0u16 :hold-ms 200u32 :escape (Span 0u16 0u16)}})
 
 (defconst ^u16 unmapped 0u16)
-;; A held key with no mapping sends itself; its leaf records that, as no
-;; action index reaches 0xffff.
 (defconst ^u16 self-leaf 65535u16)
 (defconst ^usize max-mod-keys 8usize)
 (defconst ^u64 u64-max 18446744073709551615u64)
-
-;; ---------------------------------------------------------------- state
 
 (defenum HeldState u8 [:up :pending :leaf])
 (defstruct Held [^HeldState state ^u16 leaf ^u8 mask]
@@ -71,9 +53,6 @@
 (defarray OutArr lim/nout Out)
 (defarray ModOrder max-mod-keys u8)
 
-;; count: how many held leaves press each output key; supp: how many unmods
-;; hide it. The app sees a key down exactly while count > 0 and supp = 0.
-;; since orders modifiers by first press, so unmod lifts the oldest first.
 (defstruct Engine
   [^u64 now ^u8 app
    ^CountArr count ^CountArr supp ^SinceArr since ^u32 clock
@@ -101,8 +80,6 @@
           (array-repeat DelayedArr (Delayed 0u64 0u16 0u16)) 0u8
           (array-repeat OutArr (Out 0u16 false)) 0u16 false 0u32))
 
-;; ------------------------------------------------- verified emission edges
-
 (defn ^:total ^:opaque ^bool should-emit-press [^u8 prev-count ^u8 supp]
   {:ensures {:press-edge (= % (and (= prev-count 0u8) (= supp 0u8)))}}
   (and (= prev-count 0u8) (= supp 0u8)))
@@ -119,20 +96,14 @@
   {:ensures {:restore-edge (= % (and (> count 0u8) (= prev-supp 1u8)))}}
   (and (> count 0u8) (= prev-supp 1u8)))
 
-;; ---------------------------------------------------------------- helpers
-
 (defn- ^:total ^u64 sat-add [^u64 a ^u64 b]
   (if (> a (- u64-max b)) u64-max (+ a b)))
 
-;; A full table or counter loses the event rather than trap: dropped counts
-;; it, and `roder state` shows it.
 (defn- ^:total ^bool drop! [^(&mut Engine) e]
   (if (< (. e :dropped) 4294967295u32)
     (do (set! (. e :dropped) (+ (. e :dropped) 1u32)) false)
     false))
 
-;; The loop end for n live items in a table of cap: loops stop at the live
-;; count, not the table size, so a key event costs what it uses.
 (defn- ^:total ^usize upto [^usize n ^usize cap] (if (< n cap) n cap))
 
 (defn- ^:total ^Action action-at [^(& Tables) cfg ^u16 i]
@@ -140,8 +111,6 @@
     (aget (. cfg :actions) (as usize i))
     (Action :none 0u16 (Span 0u16 0u16) (Span 0u16 0u16) 0u16 0u16 0u8)))
 
-;; The pool entry at span offset i, or 65535 (no key, which key-ok rejects)
-;; outside the pool.
 (defn- ^:total ^u16 pool-at [^(& Tables) cfg ^Span sp ^u16 i]
   (let [j (+ (as usize (. sp :start)) (as usize i))]
     (if (< j lim/npool) (aget (. cfg :pool) j) 65535u16)))
@@ -188,8 +157,6 @@
           false)))
     false))
 
-;; The action of key k under the layer stack, newest layer first. aget-ref
-;; reads a layer's row in place, where a nested aget copies all 1.5 KB of it.
 (defn- ^:total ^u16 lookup [^(& Engine) e ^(& Tables) cfg ^u16 k]
   (if (not (key-ok k))
     unmapped
@@ -203,8 +170,6 @@
             false)))
       (let [base (aget-ref (. cfg :layers) 0usize)] (aget base (as usize k))))))
 
-;; An app choice's action for the focused app: the last case naming it, else
-;; the default.
 (defn- ^:total ^u16 app-choice [^(& Engine) e ^(& Tables) cfg ^Action act]
   (let-mut [next (. act :a)]
     (for-range [i 0usize (upto (as usize (. (. act :list) :len)) lim/napp-cases)] {:max lim/napp-cases}
@@ -215,8 +180,6 @@
           false)))
     next))
 
-;; Follows fork and app choices to a leaf. config.zig nests actions at most
-;; 6 deep, so the 8th step is never reached and gives :none.
 (defn- ^:total ^u16 resolve [^(& Engine) e ^(& Tables) cfg ^u16 start]
   (let-mut [a start]
     (block :leaf
@@ -229,8 +192,6 @@
               (break :leaf a)))))
       unmapped)))
 
-;; The mods' positions, oldest first press first (ties keep span order), so
-;; unmod lifts and restores modifiers in the order they went down.
 (defn- ^:total ^ModOrder mod-order [^(& Engine) e ^(& Tables) cfg ^Span mods ^usize n]
   {:requires {:small (<= n lim/nmods)}}
   (let-mut [order (array-repeat ModOrder 0u8)
@@ -260,7 +221,6 @@
         true)
     (drop! e)))
 
-;; Removes key k's layer wherever it sits, keeping the others' order.
 (defn- ^:total ^bool pop-layer! [^(&mut Engine) e ^u16 k]
   (let [n (if (<= (as usize (. e :stack-len)) lim/nstack) (as usize (. e :stack-len)) lim/nstack)]
     (let-mut [at lim/nstack]
@@ -275,8 +235,6 @@
             true)
         false))))
 
-;; Presses leaf's outputs for key k; the mask records which mods an unmod
-;; suppressed, for leaf-up to restore.
 (defn- ^:total ^u8 leaf-down! [^(&mut Engine) e ^(& Tables) cfg ^u16 k ^u16 leaf]
   (let [act (action-at cfg leaf)]
     (match (. act :tag)
@@ -339,8 +297,6 @@
                true)
       :none false :tap-hold false :fork false :app false :macro false)))
 
-;; Runs macro a from step `from`: taps each step's leaf until a pause, which
-;; parks the rest in delayed for advance! to resume.
 (defn- ^:total ^bool run-macro! [^(&mut Engine) e ^(& Tables) cfg ^u16 a ^u16 from]
   (let [act (action-at cfg a)
         n (. (. act :list) :len)]
@@ -367,7 +323,6 @@
             false))
         true))))
 
-;; The pending tap-hold becomes its hold leaf.
 (defn- ^:total ^bool resolve-hold! [^(&mut Engine) e ^(& Tables) cfg]
   (if-some [p (. e :pending)]
     (do (set! (. e :pending) nil)
@@ -420,9 +375,6 @@
               (out-release! e k)
               (leaf-up! e cfg k (. h :leaf) (. h :mask))))))
 
-;; Moves time to t (never back), firing a due hold and due macro steps. A
-;; resumed macro may park its next pause, which is due later than now, so
-;; each pass removes at most the parked count and steps past the rest.
 (defn ^:total ^void advance [^(&mut Engine) e ^(& Tables) cfg ^u64 t]
   (if (> t (. e :now)) (do (set! (. e :now) t) true) false)
   (if-some [p (. e :pending)]
@@ -449,8 +401,6 @@
         (if (and (key-ok k) (aget (. e :phys) (as usize k))) true (do (set! all-down false) true))))
     all-down))
 
-;; Lifts every key the app sees and forgets all physical holds, layers and macros.
-;; Resetting phys here ensures escape and ungrab never leave phys stale.
 (defn ^:total ^void release-all [^(&mut Engine) e]
   (for-range [k 0usize lim/nkey] {:max lim/nkey}
     (if (and (> (aget (. e :count) k) 0u8) (= (aget (. e :supp) k) 0u8))
@@ -465,7 +415,6 @@
   (set! (. e :pending) nil)
   (set! (. e :delayed-len) 0u8))
 
-;; One physical key event at time t.
 (defn ^:total ^void feed [^(&mut Engine) e ^(& Tables) cfg ^u16 code ^bool down ^u64 t]
   (advance e cfg t)
   (if (key-ok code)
@@ -488,7 +437,6 @@
           false)))
     false))
 
-;; A trackpad touch settles a pending tap-hold as hold.
 (defn ^:total ^void touch [^(&mut Engine) e ^(& Tables) cfg ^u64 t]
   (advance e cfg t)
   (resolve-hold! e cfg))

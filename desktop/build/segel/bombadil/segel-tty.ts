@@ -38,15 +38,12 @@ export const noBufferFdLeak = always(() => !has("fd-leak"));
 export const noStrayKeyRelease = always(() => !has("stray-release"));
 export const buttonsComeUp = always(() => !has("button-stuck"));
 
-// Layer-shell clients (slurp's picker, HUDs, bars): bug classes that reached
-// the desk once already.
 export const noClientCrashes = always(() => !has("client-crash"));
 export const pointerEnterBeforeMotion = always(() => !has("motion-before-enter") && !has("layer-pointer-lost"));
 export const overlayBlocksBackground = always(() => !has("overlay-leak") && !has("overlay-key-lost"));
 export const layersGetConfigured = always(() => !has("layer-unconfigured"));
 export const idleIsQuiet = always(() => !has("idle-repaint"));
 
-// Reach: each new action was judged, not just sent.
 const judged = (k: string) => eventually(() => (v().reach[k] ?? 0) >= 1).within(100, "seconds");
 export const reachesOverlayLayer = judged("layer");
 export const reachesTopHud = judged("hud");
