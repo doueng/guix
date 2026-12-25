@@ -53,8 +53,9 @@
 
 (define %builder-server-type "cax21")
 (define %prebuild-home "/var/lib/prebuild")
-;; Local guix-publish disk cache TTL.  Once /var/lib/prebuild/r2.edn mirrors
-;; prebuilt NARs to Cloudflare R2, drop this to (* 2 3600) to reclaim ~8-9 GB.
+;; guix-publish runs with (cache #f): it streams NARs on demand with 0 disk
+;; usage while Cloudflare R2 (guix-substitutes) holds the prebuilt NARs.
+;; The TTL only sets the Cache-Control max-age on responses.
 (define %publish-cache-ttl (* 2 3600))
 
 (define (authorized users+files)
@@ -319,8 +320,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                         (host "0.0.0.0")
                         (port 8080)
                         (compression '(("zstd" 3)))
-                        (cache "/var/cache/guix/publish")
-                        (cache-bypass-threshold (* 100 1024 1024))
+                        (cache #f)
                         (ttl %publish-cache-ttl)
                         (negative-ttl 60)))
               (service zram-device-service-type
