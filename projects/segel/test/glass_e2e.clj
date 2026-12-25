@@ -16,6 +16,8 @@
 ;;    windows and the floating one at a 60 Hz pace stays within 2 ms of GPU
 ;;    at the median, and glass adds at most 1 ms to a typing frame or a full
 ;;    redraw (GL_EXT_disjoint_timer_query); idle, segel draws no frame at all.
+;;    A Chrome tab rail of more glass buttons than segel keeps live blurs
+;;    builds none for them.
 ;; 4. The rim is a light catch: it peaks at the top-left corner and fades
 ;;    along the top and left edges, not a white outline.
 ;;
@@ -31,7 +33,9 @@
             [segel.default :as defaults]
             [segel.main :as vm]
             [segel.patience :as patience]
-            [segel.scratch :as scratch]))
+            [segel.scratch :as scratch]
+            [segel.state :as state]
+            [segel.ui :as ui]))
 
 (def out-dir (scratch/dir "GLASS_OUT"))
 (def popup-bin (or (System/getenv "POPUP_CLIENT") "build/popup_client"))
@@ -131,7 +135,13 @@
 (assert! (core/load-wallpaper! wallpaper) "load-wallpaper! failed")
 (vm/set-rule! {:name "glass-all" :glass true})
 ;; Chrome opts out by class, as in init.clj.
-(vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false})
+(vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false :chromeless true :chrome-rail-width 40})
+
+(defn rail!
+  "Show N Chrome tabs in the rail, the ACTIVE-th one active."
+  [n active]
+  (vm/set-chrome-tabs! {:tabs (mapv (fn [i] {:id i :active (= i active) :pinned (< i 2) :host (str (char (+ 97 (mod i 26))) ".example")}) (range n))
+                        :icons {} :window-id 1}))
 (vm/set-rule! {:name "popup" :class "^dev\\.engstrand\\.VarvPopup$" :float true :w 760 :h 300 :center true
                :glass {:tint-alpha 0.2 :bezel 28}})
 
@@ -166,6 +176,22 @@
     ;; that window, not the screen.
     (assert! (< px-per (* 0.8 2560 1600)) "a typing frame repainted " px-per " px, near the whole screen")))
 (assert! (<= 1 (:glass-bg (vm/perf)) 3) "wallpaper blur built " (:glass-bg (vm/perf)) " times")
+
+(rail! 24 9)
+(pump! 1000)
+(let [buttons (mapcat :children (ui/chrome-rail-nodes (:chrome-rails (state/solve-active @vm/wm)) @vm/chrome-tabs))
+      p0 (vm/perf)]
+  (assert! (> (count (filter :blur buttons)) 8) "the rail shows " (count buttons) " nodes: too few to pass the kept live blurs")
+  (type! 30)
+  (pump! 300)
+  (let [p1 (vm/perf) d (fn [k] (- (k p1) (k p0)))]
+    (shot! "chrome-rail")
+    (println "RAIL TYPING" {:buttons (count (filter :blur buttons)) :frames (d :frames) :blurs (d :blur-run)})
+    (assert! (pos? (d :frames)) "typing beside the rail drew nothing")
+    (assert! (zero? (d :blur-run)) "typing beside the rail blurred " (d :blur-run) " times for the buttons in " (d :frames) " frames")))
+;; The budgets below compare glass on and off without a rail.
+(rail! 0 0)
+(pump! 300)
 
 (vm/focus! pop)
 (pump! 1000)
@@ -299,7 +325,7 @@
 (def wins [a b c d chrome pop menu-win])
 
 (defn act! [st]
-  (let [k (rnd! st 14)]
+  (let [k (rnd! st 15)]
     (case k
       (0 1 2) (let [w (nth wins (rnd! st (count wins)))] (vm/focus! w) (pump! 60) (type! (inc (rnd! st 6))) [:type w])
       3 (let [x (rnd! st 2560) y (rnd! st 1600)] (core/inject-pointer! (/ x 1.6) (/ y 1.6)) (pump! 40) [:move x y])
@@ -317,7 +343,8 @@
            [:menu-hidden])
       11 (do (core/inject-key! 0 1 true) (core/inject-key! 0 1 false) (pump! 120) [:escape])
       12 (let [on (zero? (rnd! st 2))] (core/set-visuals! {:glass on}) (pump! 120) [:glass on])
-      13 (do (pump! 200) [:idle]))))
+      13 (do (pump! 200) [:idle])
+      14 (let [n (rnd! st 40) act (rnd! st 40)] (rail! n act) (pump! 120) [:rail n act]))))
 
 (defn run-seed! [seed steps]
   (core/set-visuals! {:glass true})

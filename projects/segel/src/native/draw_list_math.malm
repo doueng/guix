@@ -4,7 +4,9 @@
 ;; (old self) postconditions, and inductive loop :invariant/:variant proofs.
 (use "../limits.malm" :as limits :zig "../limits.zig")
 
-(defconst ^usize GLASS_SLOTS 16usize)
+;; Three full-height Chrome tab rails (28 buttons each at 1000 logical px) and
+;; the windows and cards beside them. A pane past the last slot has no glass.
+(defconst ^usize GLASS_SLOTS 128usize)
 (defconst ^u64 live-keep-frames 600u64)
 (defconst ^u64 u64-max 0xFFFFFFFFFFFFFFFFu64)
 

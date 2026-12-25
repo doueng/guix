@@ -842,23 +842,75 @@
               s-off (state/solve-active st-off)]
           (is (empty? (:chrome-rails s-off)))
           (is (= {:x 9 :w 1582} (select-keys (first (:windows s-off)) [:x :w])))
-          (is (not (:chromeless (first (:windows s-off)))))))))
+          (is (not (:chromeless (first (:windows s-off))))))))))
 
-  (testing "chrome-rail-nodes windows active tab into view, draws pinned divider, and preserves exact click-ids"
-    (let [tabs (vec (for [i (range 40)]
-                      {:id (+ 100 i) :active (= i 35) :pinned (< i 2)
-                       :audible (= i 35) :discarded false
-                       :title (str "Tab " i) :host (str "t" i ".example")
-                       :icon (when (even? i) (inc (mod i 64)))}))
-          [rail] (ui/chrome-rail-nodes [{:x 9 :y 9 :w 40 :h 500 :win-id 1}] {:tabs tabs})
-          kids (:children rail)
-          click-ids (set (keep :click-id kids))]
-      (is (true? (:blur rail)))
-      (is (contains? click-ids 70000) "pinned tab 0 stays visible")
-      (is (contains? click-ids 70001) "pinned tab 1 stays visible")
-      (is (contains? click-ids 70035) "active tab 35 is windowed into view with exact original click-id")
-      (is (contains? click-ids 79999) "new-tab '+' button present")
-      (is (some #(= 1 (:height %)) kids) "1px pinned separator present"))))
+(deftest chrome-rail-buttons-properties-test
+  ;; The rail is its tabs' glass buttons and nothing else. The model is the
+  ;; tab list and the rail's rectangle.
+  (let [seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis))
+        reached (atom #{})
+        reach! (fn [k v] (when v (swap! reached conj k)) true)
+        gen-tab (gen/hash-map :audible gen/boolean :discarded gen/boolean
+                              :icon (gen/elements [nil 0 1 7 64])
+                              :named (gen/elements [{:host "" :title "" :letter "•"} {:host "" :title "tab" :letter "T"}
+                                                    {:host "www.a.example" :title "x" :letter "A"}
+                                                    {:host "b.example" :title "" :letter "B"}]))
+        ;; As Chrome sends them: pinned tabs first, at most one active.
+        gen-tabs (gen/let [ts (gen/one-of [(gen/vector gen-tab 0 12) (gen/vector gen-tab 12 60)])
+                           pins (gen/frequency [[1 (gen/return 0)] [2 (gen/choose 0 3)] [1 (gen/choose 0 60)]])
+                           act (gen/choose 0 64)]
+                   (vec (map-indexed #(assoc (merge (dissoc %2 :named) (:named %2)) :id %1 :pinned (< %1 pins) :active (= %1 act)) ts)))
+        glass? #(and (:blur %) (= :wallpaper (:backdrop %)))
+        spot (juxt :left :top :width :height)
+        ;; What a button shows: the tab's icon, else its letter, and a dot when it plays sound.
+        face (fn [b] {:icon (:icon b) :text (keep :text (:children b)) :dots (count (remove :text (:children b)))})
+        tab-face (fn [t]
+                   (let [icon? (pos? (or (:icon t) 0))]
+                     {:icon (when icon? (:icon t)) :text (if icon? [] [(:letter t)]) :dots (if (:audible t) 1 0)}))
+        p (prop/for-all [tabs gen-tabs
+                         ;; Room for a button at least: a shorter window has no rail to speak of.
+                         [w h] (gen/let [w (gen/choose 32 64) h (gen/choose w 1400)] [w h])]
+            (let [[rail :as rails] (ui/chrome-rail-nodes [{:x 9 :y 9 :w w :h h :win-id 1}] {:tabs tabs})
+                  kids (:children rail)
+                  buttons (filterv :click-id kids)
+                  shown (mapv #(- (:click-id %) 70000) buttons)
+                  ends (map #(+ (:top %) (:height %)) buttons)
+                  active (first (keep-indexed #(when (:active %2) %1) tabs))
+                  {indicators true dividers false} (group-by (comp boolean :blur) (remove :click-id kids))
+                  [pinned-shown others-shown] (split-with #(:pinned (tabs (- (:click-id %) 70000))) buttons)]
+              (reach! :empty (empty? tabs))
+              (reach! :all-fit (and (seq tabs) (= (count shown) (count tabs))))
+              (reach! :overflow (< (count shown) (count tabs)))
+              (reach! :active-far (and active (> active (count shown))))
+              (reach! :pins-overflow (> (count (filter :pinned tabs)) (count shown)))
+              (reach! :divided (seq dividers))
+              (reach! :over-live-blurs (> (count buttons) 8))
+              (and (= 1 (count rails))
+                   (not-any? rail [:bg :blur :border :shadow :click-id])
+                   ;; Every click is on a tab that exists, in Chrome's order.
+                   (every? #(contains? tabs %) shown)
+                   (or (empty? shown) (apply < shown))
+                   (or (nil? active) (some #{active} shown))
+                   (= (map face buttons) (map (comp tab-face tabs) shown))
+                   ;; Besides the buttons: the active tab's fill and a line after the pinned ones.
+                   (= (count indicators) (if active 1 0))
+                   (= (count dividers) (if (and (seq pinned-shown) (seq others-shown)) 1 0))
+                   (every? #(< (last (map (fn [b] (+ (:top b) (:height b))) pinned-shown)) (:top %)
+                               (+ (:top %) (:height %)) (:top (first others-shown))) dividers)
+                   (not-any? #(some % [:text :icon :children]) (concat indicators dividers))
+                   ;; One glass under each button, round, and none elsewhere.
+                   (= (sort (map spot (filter :blur kids))) (sort (map spot buttons)))
+                   (every? glass? (filter :blur kids))
+                   (every? #(== (:width %) (:height %) (* 2 (:radius %))) (filter :blur kids))
+                   ;; Inside the rail, apart, and full before any tab is left out.
+                   (every? #(<= 0 (:left %) (+ (:left %) (:width %)) w) buttons)
+                   (every? #(<= % h) ends)
+                   (every? true? (map #(< %1 (:top %2)) ends (rest buttons)))
+                   (or (= (count shown) (count tabs))
+                       (> (+ (last ends) (* 2 (:height (first buttons)))) h)))))
+        r (tc/quick-check 300 p :seed seed)]
+    (is (:pass? r) (pr-str (-> (select-keys r [:seed :shrunk :result]) (update :shrunk :smallest))))
+    (is (= #{:empty :all-fit :overflow :active-far :pins-overflow :divided :over-live-blurs} @reached) (str "seed " seed))))
 
 (let [{:keys [fail error]} (run-tests)]
   (when (pos? (+ fail error))

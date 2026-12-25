@@ -752,10 +752,8 @@
 
 (defn- handle-ui-click! [click-id button]
   (cond
-    ;; Chrome vertical rail: 70000..79998 tab click, 79999 new tab
-    (= click-id 79999)
-    (chrome-rail-cmd! "do" "new-tab")
-    (and (>= click-id 70000) (< click-id 79999))
+    ;; Chrome tab rail: 70000 + tab index
+    (and (>= click-id 70000) (< click-id 80000))
     (when-let [tab (get (:tabs @chrome-tabs) (- click-id 70000))]
       (if (= button 274) ; BTN_MIDDLE closes tab
         (chrome-rail-cmd! "tab" "close" (str (:id tab)))

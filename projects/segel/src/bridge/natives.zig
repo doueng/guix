@@ -1146,6 +1146,10 @@ fn buildUiNode(tree: *ui_mod.UiTree, parent: i16, m: Value, depth: usize) E!void
         node.blur = true;
         node.glass = try glassOverride(blur_v);
     } else node.blur = asBool(blur_v);
+    // Only glass_live_max live blurs are kept, and past that every one is
+    // rebuilt each frame; the wallpaper's one blur serves any number.
+    const back_v = try mapGet(m, "backdrop");
+    node.glass_bg = back_v.is(.keyword) and std.mem.eql(u8, kwBytes(back_v), "wallpaper");
 
     const txt_v = try mapGet(m, "text");
     if (txt_v.is(.string)) {

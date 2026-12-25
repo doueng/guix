@@ -554,7 +554,7 @@ pub const DrawList = struct {
             if (q.opacity <= 0.001) continue;
             const r: Rect = .{ .x = q.x * scale, .y = q.y * scale, .w = q.w * scale, .h = q.h * scale };
             const key: u64 = if (q.anim_id != 0) card_key | (1 << 62) | @as(u64, q.anim_id) else card_key | @as(u64, if (i >= self.ui_shift) i - self.ui_shift else i);
-            const pane = if (glass) |base| (if (q.blur) self.addGlassKeyed(r, q.radius * scale, q.opacity, scaledGlass(q.glass.apply(base), scale), out, key, false) else null) else null;
+            const pane = if (glass) |base| (if (q.blur) self.addGlassKeyed(r, q.radius * scale, q.opacity, scaledGlass(q.glass.apply(base), scale), out, key, q.glass_bg) else null) else null;
             self.addRect(.{
                 .rect = r,
                 .radius = q.radius * scale,

@@ -22,7 +22,7 @@ const mnormalize = _rt.mnormalize;
 const msign = _rt.msign;
 const msmoothstep = _rt.msmoothstep;
 const limits = @import("../limits.zig");
-pub const GLASS_SLOTS: usize = 16;
+pub const GLASS_SLOTS: usize = 128;
 pub const live_keep_frames: u64 = 600;
 pub const u64_max: u64 = 18446744073709551615;
 pub const Color = struct {
@@ -93,9 +93,9 @@ fn m_blur_level_size_6(w_37: i32, h_38: i32, level_39: usize) I32Pair {
     return ret_40;
 }
 fn m_glass_slot_index_7(slot_45: u8) usize {
-    const ret_46: usize = blk6: { break :blk6 mrem(@as(usize, @intCast(slot_45)), rt(usize, 16)); };
+    const ret_46: usize = blk6: { break :blk6 mrem(@as(usize, @intCast(slot_45)), rt(usize, 128)); };
     if (comptime safe_mode) {
-        if (!((ret_46 < rt(usize, 16)))) @panic("postcondition failed");
+        if (!((ret_46 < rt(usize, 128)))) @panic("postcondition failed");
     }
     return ret_46;
 }

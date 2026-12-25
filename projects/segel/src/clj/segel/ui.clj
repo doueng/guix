@@ -520,112 +520,95 @@
     (if (str/blank? ch) "•" ch)))
 
 (defn- chrome-rail-window
-  "Pick up to MAX-TABS indexed tabs [orig-idx tab], keeping pinned tabs first
-  and sliding the unpinned window so the active tab is always visible."
+  "Up to MAX-TABS of TABS as [index tab], in order. The pinned ones, which
+  Chrome keeps first, stay put and the rest slide around the active tab; when
+  the pinned ones leave no room for that, they slide too."
   [tabs max-tabs]
-  (let [indexed (vec (map-indexed vector tabs))]
-    (if (<= (count indexed) max-tabs)
+  (let [indexed (vec (map-indexed vector tabs))
+        n (count indexed)]
+    (if (<= n max-tabs)
       indexed
-      (let [pinned (filterv (comp :pinned second) indexed)
-            unpinned (filterv (comp not :pinned second) indexed)
-            pin-keep (vec (take (max 0 (dec max-tabs)) pinned))
-            rem-slots (max 1 (- max-tabs (count pin-keep)))
-            act-pos (or (first (keep-indexed (fn [i [_ t]] (when (:active t) i)) unpinned)) 0)
-            start (max 0 (min (- (count unpinned) rem-slots)
-                              (- act-pos (quot rem-slots 2))))
-            unpin-keep (subvec unpinned start (min (count unpinned) (+ start rem-slots)))]
-        (into pin-keep unpin-keep)))))
+      (let [pins (count (take-while :pinned tabs))
+            head (if (< pins max-tabs) pins 0)
+            room (- max-tabs head)
+            act (or (first (keep-indexed (fn [i t] (when (:active t) i)) tabs)) 0)
+            start (max head (min (- n room) (- act (quot room 2))))]
+        (into (subvec indexed 0 head) (subvec indexed start (+ start room)))))))
 
 (defn chrome-rail-nodes
-  "Minimal icon-only vertical Liquid Glass tab rail beside a chromeless Chrome
-  window. One glass blur slot (reusing cached wallpaper blur), 30x30 icon
-  slots with pinned separator, active-centered windowing, sliding active
-  highlight pill, and a minimal '+' new-tab button."
+  "The tabs of a chromeless Chrome window as a column of round Liquid Glass
+  buttons, icon only, straight on the wallpaper: no panel behind them and no
+  new-tab button (Ctrl+T and the palette open tabs). The active tab's button is
+  the sliding indicator, as in tab-bars-nodes. When they do not all fit, the
+  shown ones slide so the active tab is among them."
   [chrome-rails chrome-tabs]
-  (let [tabs (vec (:tabs chrome-tabs))]
+  (let [tabs (vec (:tabs chrome-tabs))
+        both-kinds? (and (some :pinned tabs) (some (complement :pinned) tabs))]
     (for [{:keys [x y w h]} chrome-rails
           :let [pad 5
                 gap 5
                 item-sz (max 20 (- w (* 2 pad)))
                 step (+ item-sz gap)
-                has-pin-sep? (and (some :pinned tabs) (some (complement :pinned) tabs))
-                sep-h (if has-pin-sep? 7 0)
-                max-tabs (max 1 (quot (- h (* 2 pad) item-sz gap sep-h) step))
+                sep-h (if both-kinds? 7 0)
+                max-tabs (max 1 (quot (- (+ h gap) sep-h) step))
                 vis (chrome-rail-window tabs max-tabs)
                 n-pinned (count (take-while (comp :pinned second) vis))
                 show-sep? (and (pos? n-pinned) (< n-pinned (count vis)))
-                y-of (fn [i]
-                       (+ pad (* i step) (if (and show-sep? (>= i n-pinned)) sep-h 0)))
+                y-of (fn [i] (+ (* i step) (if (and show-sep? (>= i n-pinned)) sep-h 0)))
+                ;; Each button has its own glass, and a rail of them is past the
+                ;; live blurs segel keeps: they read the wallpaper's blur.
+                button (fn [i m]
+                         (merge {:position :absolute
+                                 :left pad :top (y-of i)
+                                 :width item-sz :height item-sz
+                                 :radius (/ item-sz 2.0)}
+                                m))
+                glass {:blur (tok :glass :lens :pill) :backdrop :wallpaper}
                 act-vis-idx (first (keep-indexed (fn [i [_ t]] (when (:active t) i)) vis))
                 indicator (when act-vis-idx
-                            {:kind :box
-                             :position :absolute
-                             :left pad
-                             :top (y-of act-vis-idx)
-                             :width item-sz :height item-sz
-                             :radius (rad :md)
-                             :bg (hex-alpha (color :current) 0.32)
-                             :border 1
-                             :border-color (hex-alpha (color :current) 0.72)
-                             :anim-id 9001})
+                            (button act-vis-idx
+                                    (merge glass
+                                           {:kind :box
+                                            :bg (hex-alpha (color :current) (alpha :card))
+                                            :anim-id 9001})))
                 divider (when show-sep?
                           {:kind :box
                            :position :absolute
                            :left (+ pad 4)
-                           :top (+ pad (* n-pinned step) (- (quot gap 2)) 1)
+                           :top (+ (* n-pinned step) (quot (- sep-h gap) 2))
                            :width (max 6 (- item-sz 8)) :height 1
                            :radius 0.5
-                           :bg (hex-alpha (color :outline) 0.75)})
+                           :bg (hex-alpha (color :text) 0.35)})
                 tab-nodes (map-indexed
                            (fn [i [orig-idx t]]
                              (let [ic (:icon t)
                                    act? (:active t)
                                    dim? (:discarded t)]
-                               (cond-> {:kind :row
-                                        :position :absolute
-                                        :left pad
-                                        :top (y-of i)
-                                        :width item-sz :height item-sz
-                                        :radius (rad :md)
-                                        :align :center :justify :center
-                                        :bg (if act? "#00000000" (hex-alpha (color :bg) 0.12))
-                                        :click-id (+ 70000 orig-idx)}
+                               (cond-> (button i {:kind :row
+                                                  :align :center :justify :center
+                                                  :bg (if act? "#00000000" (hex-alpha (color :text) (alpha :tint)))
+                                                  :click-id (+ 70000 orig-idx)})
+                                 (not act?) (merge glass)
                                  (and ic (pos? ic)) (assoc :icon ic)
                                  (not (and ic (pos? ic)))
                                  (assoc :children [{:kind :text
                                                     :text (tab-monogram t)
                                                     :font-size (size :sm)
-                                                    :bold (boolean act?)
+                                                    :bold true
                                                     :color (cond
-                                                             act? (color :text)
-                                                             dim? (color :text-faint)
-                                                             :else (color :text-dim))}])
+                                                             act? (color :bg-deep)
+                                                             dim? (color :text-dim)
+                                                             :else (color :text))}])
                                  (:audible t)
                                  (update :children (fnil conj [])
                                          {:kind :box :position :absolute
                                           :left (- item-sz 7) :top 3 :width 4 :height 4
                                           :radius 2 :bg (color :ok)}))))
-                           vis)
-                plus-top (y-of (count vis))
-                plus-btn {:kind :row
-                          :position :absolute
-                          :left pad :top plus-top
-                          :width item-sz :height item-sz
-                          :radius (rad :md)
-                          :align :center :justify :center
-                          :bg (hex-alpha (color :raised) 0.35)
-                          :click-id 79999
-                          :children [{:kind :text :text "+" :font-size (size :md) :bold true :color (color :text-dim)}]}]]
+                           vis)]]
       {:kind :box
        :position :absolute
        :left x :top y :width w :height h
-       :radius (rad :lg)
-       :blur true
-       :bg (hex-alpha (color :bg) (alpha :wash))
-       :children (vec (concat (when indicator [indicator])
-                              (when divider [divider])
-                              tab-nodes
-                              [plus-btn]))})))
+       :children (vec (concat (keep identity [indicator divider]) tab-nodes))})))
 
 (defn build-ui-tree
   "Assemble the single unified declarative UI tree for the current frame.
