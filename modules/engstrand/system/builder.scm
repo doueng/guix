@@ -227,7 +227,7 @@
                #$%sim-hunter-nightly
                #:user "prebuild")
         #~(job "20 2,8,14,20 * * *" #$%builder-reap-command)
-        #~(job "0 * * * *" "guix gc --free-space=40G")))
+        #~(job "0 * * * *" "guix gc --free-space=30G")))
 
 (define %tailscale-ssh-service
   (simple-service 'tailscale-ssh shepherd-root-service-type

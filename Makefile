@@ -3,8 +3,8 @@ HOME_CONFIG ?= desktop/home.scm
 CHANNELS ?= channels.scm
 MODULES ?= modules
 
-GC_AGE ?= 2w
-GC_KEEP ?= 10
+GC_AGE ?= 5d
+GC_KEEP ?= 5
 
 GUIX := $(HOME)/.config/guix/current/bin/guix
 BB := $(HOME)/.guix-home/profile/bin/snabb

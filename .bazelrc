@@ -24,8 +24,10 @@ build --action_env=PATH=/run/current-system/profile/bin:/bin:/usr/bin
 test --test_env=PATH=/run/current-system/profile/bin:/bin:/usr/bin
 
 build --disk_cache=~/.cache/bazel-cas
-build --experimental_disk_cache_gc_max_size=10G
-build --experimental_disk_cache_gc_max_age=14d
+build --experimental_disk_cache_gc_idle_delay=60s
+build --experimental_disk_cache_gc_max_size=4G
+build --experimental_disk_cache_gc_max_age=7d
+build --remote_download_toplevel
 
 build --experimental_inmemory_sandbox_stashes=true
 build --sandbox_default_allow_network=false

@@ -17,7 +17,7 @@
 (define %bazel-cache-http-port 9090)
 (define %bazel-cache-grpc-port 9092)
 (define %bazel-cache-max-size-gib 6)
-(define %bazel-cache-r2-local-gib 3)
+(define %bazel-cache-r2-local-gib 6)
 (define %bazel-cache-r2-config "/etc/bazel-cache/r2.yaml")
 (define %bazel-cache-dir "/var/cache/bazel-remote")
 
