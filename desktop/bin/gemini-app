@@ -1,0 +1,35 @@
+#!/usr/bin/env snabb
+(ns gemini-app
+  "Workspace 6 holds one Chrome app window of its own (own profile, no tabs or
+  toolbar) for Gemini, as yt-play's workspace 5 does for YouTube."
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]))
+
+(def bin-dir (str (fs/parent (fs/real-path *file*))))
+(classpath/add-classpath (str (fs/path bin-dir "../lib")))
+(require '[chrome-screen :as screen]
+         '[session])
+
+(def home (System/getProperty "user.home"))
+
+(defn- env [k] (not-empty (System/getenv k)))
+
+(defn browser []
+  {:app "Gemini" :tool "gemini-app" :rule "gemini-browser" :ext-profile "gemini"
+   :workspace 6
+   :url "https://gemini.google.com/app"
+   :class "chrome-gemini.google.com__app-Default"
+   :profile (or (env "GEMINI_APP_PROFILE") (str home "/.var/app/com.google.Chrome/data/gemini-app"))
+   :pipe (or (env "GEMINI_APP_PIPE")
+             (str (or (env "XDG_RUNTIME_DIR") (session/login-runtime-dir)) "/gemini-chrome-devtools"))
+   :log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/gemini-app/browser.log")
+   :chrome (str bin-dir "/chrome-unified")})
+
+(defn main [& [cmd]]
+  (case cmd
+    "workspace" (screen/show! (browser))
+    (do (println "gemini-app workspace")
+        (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2)))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply main *command-line-args*))

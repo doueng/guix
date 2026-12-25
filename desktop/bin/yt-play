@@ -4,27 +4,21 @@
   tabs or toolbar) for watching YouTube. goto steers it over its DevTools pipe."
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
-            [babashka.process :as p]
             [clojure.string :as str])
   (:import (java.net URI)))
 
 (def bin-dir (str (fs/parent (fs/real-path *file*))))
 (classpath/add-classpath (str (fs/path bin-dir "../lib")))
 (require '[chrome-devtools :as devtools]
-         '[segel-ipc :as segel]
+         '[chrome-screen :as screen]
          '[session])
 
 (def home (System/getProperty "user.home"))
 
 (defn- env [k] (not-empty (System/getenv k)))
 
-(defn segel? []
-  (some? (env "SEGEL_SOCKET")))
-
 (defn runtime-dir []
   (or (env "XDG_RUNTIME_DIR") (session/login-runtime-dir)))
-
-(def workspace 5)
 
 (defn youtube-hosts []
   (into #{"youtube.com" "www.youtube.com" "m.youtube.com" "music.youtube.com" "youtu.be"}
@@ -54,52 +48,29 @@
         (first (filter #(re-find #"^https?://" (str (:url %))) pages))
         (first (remove #(str/starts-with? (str (:url %)) "chrome-extension://") pages)))))
 
-(defn notify! [msg]
-  (binding [*out* *err*] (println "yt-play:" msg))
-  (try (p/sh "notify-send" "-a" "YouTube" "yt-play" msg) (catch Exception _ nil)))
-
-(defn- wait-for [ms f]
-  (loop [t 0]
-    (or (try (f) (catch Exception _ nil))
-        (when (< t ms) (Thread/sleep 100) (recur (+ t 100))))))
-
-;; Flatpak Chrome 159 names app windows com.google.Chrome.flextop.<class> (T585).
-(def browser-classes ["chrome-www.youtube.com__-Default"
-                      "com.google.Chrome.flextop.chrome-www.youtube.com__-Default"])
-
-(defn browser-class? [c] (boolean (some #{c} browser-classes)))
-
-;; Any Chrome app window for youtube.com, so a future rename is found and reported, not missed.
-(defn- browser-window [] (first (filter #(re-find #"(^|\.)chrome-www\.youtube\.com__-Default$" (str (:class %))) (segel/clients))))
-
 (defn browser-profile []
   (or (env "YT_PLAY_BROWSER_PROFILE") (str home "/.var/app/com.google.Chrome/data/youtube-app")))
 
 (defn browser-pipe []
   (or (env "YT_PLAY_BROWSER_PIPE") (str (runtime-dir) "/yt-chrome-devtools")))
 
-;; --test-type suppresses Chrome's infobar for --disable-blink-features.
-(defn browser-env []
-  {"CHROME_UNIFIED_ARGS" (str/join " " [(str "--user-data-dir=" (browser-profile))
-                                        "--app=https://www.youtube.com" "--test-type"
-                                        "--no-first-run" "--no-default-browser-check"])
-   "CHROME_DEVTOOLS_DIR" (browser-pipe)
-   "EXT_RELOAD_PROFILE" "youtube"})
+(defn browser []
+  {:app "YouTube" :tool "yt-play" :rule "youtube-browser" :ext-profile "youtube"
+   :workspace 5
+   :url "https://www.youtube.com"
+   :class "chrome-www.youtube.com__-Default"
+   :profile (browser-profile)
+   :pipe (browser-pipe)
+   :log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/yt-play/browser.log")
+   :chrome (or (env "YT_PLAY_CHROME") (str bin-dir "/chrome-unified"))})
 
-(defn browser-running? [] (devtools/held? (browser-pipe)))
-
-(defn start-browser! []
-  (fs/create-dirs (browser-profile))
-  (let [log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/yt-play/browser.log")]
-    (fs/create-dirs (fs/parent log))
-    (p/process [(or (env "YT_PLAY_CHROME") (str bin-dir "/chrome-unified"))]
-               {:extra-env (browser-env) :in "" :out :write :out-file (fs/file log) :err :out})))
+(defn notify! [msg] (screen/notify! (browser) msg))
 
 (defn goto! [target]
   (let [url (or (section-url target)
                 (throw (ex-info (str "unknown YouTube section: " target) {})))
         pipe (browser-pipe)]
-    (if-not (browser-running?)
+    (if-not (screen/running? (browser))
       (do (notify! "YouTube browser is not running.") false)
       (let [targets (get-in (devtools/call! pipe "Target.getTargets" {} :timeout-ms 5000) [:result :targetInfos])
             page (pick-page-target targets)]
@@ -115,29 +86,12 @@
                 (try (devtools/call! pipe "Target.detachFromTarget" {:sessionId sid} :timeout-ms 2000)
                      (catch Exception _ nil))))))))))
 
-(defn workspace!
-  "Switch to workspace 5 and give it the YouTube window: start it when it is
-  not running, pull it back to 5 when it was moved, and focus it."
-  []
-  (when (segel?) (segel/ctl (list 'segel.main/switch-workspace! workspace)))
-  (let [running? (browser-running?)]
-    (when-not running? (start-browser!))
-    (when (segel?)
-      (when-let [w (wait-for (if running? 3000 30000) browser-window)]
-        (let [id (segel/id (:address w))]
-          (when (not= workspace (get-in w [:workspace :id]))
-            (segel/ctl (list 'segel.main/move-window-to-workspace! id workspace)))
-          (segel/ctl (list 'segel.main/focus! id))
-          (when-not (browser-class? (:class w))
-            (notify! (str "Chrome renamed the YouTube window to " (:class w)
-                          "; segel's youtube-browser rule (workspace 5, fullscreen) no longer matches it."))))))))
-
 (defn usage []
   (println "yt-play workspace | goto history|home|watch-later|URL"))
 
 (defn main [& [cmd a]]
   (case cmd
-    "workspace" (workspace!)
+    "workspace" (screen/show! (browser))
     "goto" (if a (when-not (goto! a) (System/exit 1)) (usage))
     (do (usage) (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2)))))
 

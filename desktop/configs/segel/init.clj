@@ -254,6 +254,14 @@
   (vm/switch-workspace! youtube-ws)
   (yt-play! "workspace"))
 
+(def ^:private gemini-ws 6)
+
+(defn- gemini-workspace! []
+  (vm/switch-workspace! gemini-ws)
+  (defaults/spawn! (or (not-empty (System/getenv "GEMINI_APP_BIN"))
+                       (str (System/getenv "HOME") "/.local/bin/gemini-app"))
+                   "workspace"))
+
 (def ^:private chrome-leader
   {:title "Chrome"
    :keys [["SPC" {:label "Chrome's actions" :fn #(open-chrome-palette!)}]
@@ -291,6 +299,7 @@
              (keys/register-bind "SUPER+U" {:label "Workspace 2 (Chrome)" :on-press #(vm/switch-workspace! 2)})
              (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
              (keys/register-bind "SUPER+O" {:label "Workspace 5 (YouTube)" :on-press youtube-workspace!})
+             (keys/register-bind "SUPER+A" {:label "Workspace 6 (Gemini)" :on-press gemini-workspace!})
              (keys/register-bind "SUPER+E" {:label "Kaj tab 2" :on-press #(kaj-tab! 2)})
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
              (keys/register-bind "SUPER+B" {:label "Open Kaj" :on-press open-kaj!})
@@ -339,6 +348,7 @@
 (vm/set-rule! {:name "glass-all" :glass true})
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false :chromeless true :chrome-rail-width 40})
 (vm/set-rule! {:name "youtube-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
+(vm/set-rule! {:name "gemini-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-gemini\\.google\\.com__app-Default$" :workspace gemini-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "varv-popup-warm" :class "^dev\\.engstrand\\.VarvPopup$" :title "^varv: warm popup$" :stash true})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"

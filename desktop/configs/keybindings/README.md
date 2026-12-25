@@ -49,7 +49,7 @@ Validate: `keyleader --check`, `make test ONLY=keybindings`.
 - `Ctrl+h/j/k/l` moves panes/windows; in Kaj, `keyleader term-nav` forwards keys listed in `leader.edn` `:terminal :keeps` (vim/nvim `hjkl`, pi `jkl`, fzf `jk`, bash/zsh/skal `l`). Use `Alt+Space w hjkl` to force escape.
 - `Cmd+F` (`winhint`): labels on-screen windows + bottom list for hidden Kaj panes, Tern buffers/views, and active varv threads. CLI: `winhint --list`, `winhint --pick TEXT`.
 
-## Command palette & YouTube
+## Command palette, YouTube & Gemini
 
 | Where | Key | Scope / Runner |
 | --- | --- | --- |
@@ -57,6 +57,7 @@ Validate: `keyleader --check`, `make test ONLY=keybindings`.
 | Chrome | `Alt+Space Space` | Chrome actions (`palette.edn` `:chrome`: `:url`/`:api` via `ext-reload`, `:bin`, `:chord`, `:type`) |
 | Kaj | `Alt+Space Space` | Kaj's M-x; palette `Kaj` rows run `kaj ctl` (`leader.edn` `:kaj`) |
 | YouTube (ws 5) | `Cmd+O` / `Ctrl+H/R/W` | `yt-play workspace` (Chrome app window), `yt-play goto` |
+| Gemini (ws 6) | `Cmd+A` | `gemini-app workspace` (Chrome app window). Select all is `Ctrl+A` (`remap.edn`) |
 
 ## Discovery & keylog
 

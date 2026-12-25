@@ -51,6 +51,7 @@
   {:label "Bookmark all tabs (into a new folder)" :keys "Ctrl+Shift+D" :api "bookmark-all-tabs"}
   {:label "Add to reading list" :api "reading-list"}
   {:label "YouTube workspace" :keys "Cmd+O" :bin ["yt-play" "workspace"]}
+  {:label "Gemini workspace" :keys "Cmd+A" :bin ["gemini-app" "workspace"]}
   {:label "YouTube: history" :keys "Ctrl+H" :bin ["yt-play" "goto" "history"]}
   {:label "YouTube: recommendations (home)" :keys "Ctrl+R" :bin ["yt-play" "goto" "home"]}
   {:label "YouTube: watch later" :keys "Ctrl+W" :bin ["yt-play" "goto" "watch-later"]}

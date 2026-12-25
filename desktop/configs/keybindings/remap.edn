@@ -25,7 +25,7 @@
         :z [:app {:terminal :none
                   :intellij [:unmod :meta :lctl :z]}
             [:fork [:unmod :meta :lctl :z] [:unmod :meta+shift :lctl :y] :shift]]
-        :a [:unmod :meta :lctl :a]
+        :a [:fork :a [:unmod :meta :lctl :a] :shift]
         :s [:unmod :meta :lctl :s]
         :w [:app {:terminal [:unmod :meta :lctl :lsft :w]} [:unmod :meta :lctl :w]]
         :q [:unmod :meta :lctl :q]

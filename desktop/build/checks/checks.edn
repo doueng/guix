@@ -267,10 +267,14 @@
            "desktop/lib/{mux,nested_segel,picker,segel_ipc}.clj"]
    :slow ["snabb desktop/build/keybindings/kaj-hints-e2e.bb"]}
   {:name "yt-play"
-   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,nested_segel,segel_ipc}.clj" "docs/yt-play.html"
+   :paths ["desktop/bin/yt-play" "desktop/build/yt-play/**" "desktop/lib/{chrome_devtools,chrome_screen,nested_segel,segel_ipc}.clj" "docs/yt-play.html"
             "desktop/configs/segel/init.clj"]
    :checks ["snabb desktop/build/yt-play/test.clj"]
    :slow ["snabb desktop/build/yt-play/e2e.bb" "snabb desktop/build/yt-play/popup-e2e.bb"]}
+  {:name "gemini-app"
+   :paths ["desktop/bin/gemini-app" "desktop/build/gemini-app/**" "desktop/lib/{chrome_devtools,chrome_screen,nested_segel,segel_ipc}.clj"
+           "desktop/configs/segel/init.clj" "desktop/configs/keybindings/remap.edn"]
+   :slow ["snabb desktop/build/gemini-app/e2e.bb"]}
   {:name "wifi"
    :paths ["desktop/bin/wifi" "desktop/lib/wifi.clj" "desktop/build/wifi/test.bb"]
    :checks ["snabb desktop/build/wifi/test.bb"]}

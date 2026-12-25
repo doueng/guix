@@ -4,6 +4,7 @@
 
 (load-file "desktop/bin/yt-play")
 (alias 'y 'yt-play)
+(alias 'screen 'chrome-screen)
 
 (deftest sections
   (is (= "https://www.youtube.com/feed/history" (y/section-url "history")))
@@ -24,7 +25,7 @@
 (deftest browser
   (with-redefs [y/home "/home/me" ; test-hygiene: ok, stub home and runtime-dir paths for browser-env isolation check
                 y/runtime-dir (constantly "/run/user/7")]
-    (let [e (y/browser-env)
+    (let [e (screen/chrome-env (y/browser))
           args (str/split (get e "CHROME_UNIFIED_ARGS") #" ")]
       (is (some #{"--user-data-dir=/home/me/.var/app/com.google.Chrome/data/youtube-app"} args)
           "a profile of its own: chrome-unified then gives it the pipe, never your default profile (T494)")
@@ -45,11 +46,11 @@
 (deftest window-class
   (testing "Chrome's app window class, before and after flatpak Chrome 159 (T585)"
     (doseq [c ["chrome-www.youtube.com__-Default" "com.google.Chrome.flextop.chrome-www.youtube.com__-Default"]]
-      (is (y/browser-class? c) c)
+      (is (screen/class? (y/browser) c) c)
       (is (re-find (youtube-rule-re) c) (str "segel's youtube-browser rule (workspace 5, fullscreen) matches " c))
       (is (str/includes? segel-config (pr-str c)) (str "segel routes Ctrl+H/R/W/L for " c))))
-  (is (not (y/browser-class? "google-chrome")))
-  (is (not (y/browser-class? "org.chromium.Chromium.flextop.chrome-www.youtube.com__-Default"))
+  (is (not (screen/class? (y/browser) "google-chrome")))
+  (is (not (screen/class? (y/browser) "org.chromium.Chromium.flextop.chrome-www.youtube.com__-Default"))
       "an unknown rename is not silently accepted: yt-play workspace warns about it")
   (is (not (re-find (youtube-rule-re) "google-chrome"))))
 

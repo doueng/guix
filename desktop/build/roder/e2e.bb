@@ -95,9 +95,9 @@
     (p/sh "wtype" "-s" "150" "abc")
     (check! "Caps held is Ctrl: Caps+A selects all, then typing replaces it" (text-is "abc") [(text) args]))
 
-  (press! "d:lmet t:10 d:a t:10 u:a t:10 u:lmet t:100")
+  (press! "d:caps t:10 d:a t:10 u:a t:10 u:caps t:100")
   (let [args (press! "d:lmet t:10 d:c t:10 u:c t:10 u:lmet t:100")]
-    (check! "Cmd+A then Cmd+C copies (Ctrl+A, Ctrl+Insert)" (wait-for 3000 #(= "abc" (clipboard))) [(clipboard) args]))
+    (check! "Caps+A then Cmd+C copies (Ctrl+A, Ctrl+Insert)" (wait-for 3000 #(= "abc" (clipboard))) [(clipboard) args]))
 
   (press! "d:right t:10 u:right t:100")
   (let [args (press! "d:rmet t:10 d:v t:10 u:v t:10 u:rmet t:100")]

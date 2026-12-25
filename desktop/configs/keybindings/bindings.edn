@@ -19,6 +19,7 @@
              {:id "g" :label "jj tab: jjui on one repo at a time (w picks, ] and [ cycle)" :chord "Cmd+G" :command ["~/.local/bin/repos" "tab"]}
              {:id "b" :label "Browser workspace" :chord "Cmd+U" :dispatch ["focus" {:workspace 2}]}
              {:id "y" :label "YouTube workspace: one Chrome app window of its own that plays the videos" :chord "Cmd+O" :command ["~/.local/bin/yt-play" "workspace"]}
+             {:id "G" :label "Gemini workspace: one Chrome app window of its own" :chord "Cmd+A" :command ["~/.local/bin/gemini-app" "workspace"]}
              {:id "c" :label "Open Chrome" :command ["~/.local/bin/chrome-unified"]}
              {:id "E" :label "Open Emacs" :command ["~/.local/bin/mux-terminal" "tab.new" "--" "emacs"]}
              {:id "u" :label "Workspace 3" :chord "Cmd+Shift+U" :dispatch ["focus" {:workspace 3}]}

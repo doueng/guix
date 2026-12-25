@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Cmd+O: workspace 5 with one dedicated Chrome app-mode window for watching YouTube (T489, T534).">
+<meta name="description" content="Cmd+O: workspace 5 with one dedicated Chrome app-mode window for watching YouTube (T489, T534); Cmd+A: workspace 6, the same for Gemini (T967).">
 <meta name="varv-doc" content="T489">
 <title>The YouTube workspace: yt-play</title>
 <style>
@@ -47,9 +47,13 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <li><b>yt-play</b> (desktop/bin/yt-play): <code>workspace</code>, and <code>goto history|home|watch-later|URL</code>, which navigates the window over its DevTools pipe.</li>
 </ul>
 
+<h2>The Gemini workspace</h2>
+<p><b>Cmd+A</b> (or Cmd+Space o m) does the same for <a href="https://gemini.google.com/app">gemini.google.com/app</a> on workspace 6. <code>gemini-app workspace</code> (desktop/bin/gemini-app) and <code>yt-play workspace</code> share desktop/lib/chrome_screen.clj, which starts, places and focuses the window. It has its own profile too (~/.var/app/com.google.Chrome/data/gemini-app), so sign in to Google there once. Cmd+A used to select all. That is now <b>Ctrl+A</b> (Caps Lock held, then A); Cmd+Shift+A still sends Ctrl+Shift+A.</p>
+
 <h2>Checks</h2>
 <ul>
 <li><code>snabb desktop/build/yt-play/test.clj</code>: section URLs, page-target choice, and the Chrome flags (app mode, own profile, not muted).</li>
 <li><code>snabb desktop/build/yt-play/e2e.bb [--shots DIR]</code>: a nested segel on a test display with this repo's config. Cmd+O starts the real app-mode Chrome on a scratch profile and the test checks it lands on 5, focused and full width. A second Cmd+O starts nothing new, and a moved window comes back. Vimium is loaded and youtube-quiet is not. A real video plays in the window, not muted, and goto reaches History, Watch Later and Home. It needs the network.</li>
+<li><code>snabb desktop/build/gemini-app/e2e.bb [--shots DIR]</code>: Cmd+A through roder's remap and a nested segel starts the real Gemini window on 6, and brings it back when moved.</li>
 </ul>
 </main></body></html>

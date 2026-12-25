@@ -71,6 +71,7 @@
   {:keys ["o" "b"] :label "Browser workspace" :doom-match :analogous :desktop ["focus" {:workspace 2}]}
   {:keys ["o" "i"] :label "IntelliJ workspace" :desktop ["focus" {:workspace 4}]}
   {:keys ["o" "y"] :label "YouTube workspace" :desktop-command ["~/.local/bin/yt-play" "workspace"]}
+  {:keys ["o" "m"] :label "Gemini workspace" :desktop-command ["~/.local/bin/gemini-app" "workspace"]}
   {:keys ["o" "n"] :label "Open Chrome incognito" :desktop-command ["~/.local/bin/chrome-unified" "--incognito"]
    :chrome "ctrl+shift+n"}
   {:keys ["o" "g"] :label "jjui over the panes" :kaj :layer/jjui}
