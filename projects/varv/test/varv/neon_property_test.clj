@@ -11,6 +11,8 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [varv.props :as props]
+            [cheshire.core :as json]
+            [varv.conversation :as conversation]
             [varv.super :as super]
             [varv.super.model :as model]
             [varv.super.neon :as neon]
@@ -69,9 +71,17 @@
   {:up? up? :down-reason (when-not up? "agy acp is not running") :downgrade? downgrade?
    :jev {:available true :choice size :probability p :confident (>= p 0.75) :size ({:big_design :big :small_project :small :trivial :trivial} size)}})
 
+(def ^:private gen-message
+  (gen/let [thread (gen/choose 0 2)
+            command (gen/elements [:steer! :reply! :say!])
+            parts (gen/vector (gen/elements pieces) 0 3)
+            tag (gen/frequency [[5 (gen/return nil)] [2 (gen/elements ["#neon" "#design" "#small"])]])]
+    [:message {:thread thread :command command :text (brief {:parts parts :tag tag}) :tag tag}]))
+
 (def ^:private gen-op
   (gen/frequency
-   [[6 (gen/let [thread (gen/choose 0 2) task gen-task ready gen-ready
+   [[4 gen-message]
+    [6 (gen/let [thread (gen/choose 0 2) task gen-task ready gen-ready
                  ingest (gen/frequency [[6 (gen/return :ok)] [1 (gen/return :down)] [1 (gen/return :refused)] [1 (gen/return :lost)]])]
          [:start {:thread thread :task task :ready ready :ingest ingest}])]
     [2 (gen/return [:repeat])]
@@ -91,8 +101,14 @@
     (gen/let [th (gen/choose 0 2)
               fail (gen/elements [:failed :failed :failed :done])
               phase (gen/elements [:failed :awaiting-design-approval])
-              shape (gen/elements [:archived :failures :ended :designed :silence :refused :given-up])
-              ingest (gen/elements [:down :refused :lost])]
+              shape (gen/elements [:archived :failures :ended :designed :silence :refused :given-up :woken])
+              ingest (gen/elements [:down :refused :lost])
+              before (gen/elements [[(start th :quick nil) [:end-worker [th fail]]]
+                                    [(start th :quick nil) [:end-worker [th fail]] [:archive th]]
+                                    [(start th :design nil)]
+                                    [(start th :design nil) [:design [th phase]] [:wait 31]]
+                                    [(start th :design nil) [:cancel th]]])
+              message (gen/fmap #(assoc-in % [1 :thread] th) gen-message)]
       (case shape
         :archived [(start th :design nil) [:archive th] (start th :design nil) [:wait 31] [:archive th] [:wait 31]]
         :failures [(start th :quick nil) [:end-worker [th :failed]] (start th :quick nil) [:end-worker [th fail]] (start th :change nil)]
@@ -100,7 +116,8 @@
         :designed [(start th :design nil) [:design [th phase]] [:wait 31]]
         :silence [(start th :design nil) [:utkik :down] [:wait 31] [:wait 1200] [:utkik :up]]
         :refused [(assoc-in (start th :design nil) [1 :ingest] ingest)]
-        :given-up [(start th :design nil) [:repeat] [:cancel th]]))))
+        :given-up [(start th :design nil) [:repeat] [:cancel th]]
+        :woken (into before [message message])))))
 
 (def ^:private gen-ops
   (gen/fmap #(into [] cat %)
@@ -125,6 +142,8 @@
                                        {:ok {:ticket t :phase phase :failed (when (= :failed phase) "quota")}})
             (= :stop-ticket! command) (do (swap! u assoc-in [:tickets (:ticket args) :phase] :stopped) {:ok {:phase :stopped}})))))
 
+(defn- last-words [w] (str "Report of " (:id w) ". " (str/join " " (repeat 1000 (:id w)))))
+
 (defn- problem
   [ops]
   (let [dir (str (fs/create-temp-dir {:prefix "varv-neon"}))
@@ -139,6 +158,7 @@
                      :wf-start! (constantly nil) :wf-close! (constantly nil) :wf-status (constantly :done)}})
         call (fn [id command args] (super/handle-request! c {:token (:owner-token c) :id id :command command :args args}))
         threads (mapv #(:ok (call (str "t" %) :thread! {:title "task"})) (range 3))
+        _ (call "router" :register-router! {:conversation "router"})
         workers (fn [th] (filter #(= th (:thread %)) (vals (:workers @(:state c)))))
         live (fn [th] (remove #(#{:done :failed :cancelled :cancelling} (:state %)) (workers th)))
         tickets (fn [th owners] (filter #(and (= :designing (:phase (val %))) (= th (owners (:id (val %))))) (:tickets @u)))
@@ -214,12 +234,65 @@
                     (props/reached! :cancelled-a-design designs)
                     [owners last-start
                      (when (and designs (or (:error r) (and (not down?) (some #(= :designing (get-in @u [:tickets (key %) :phase])) designs)))) {:cancel-left-a-design r})])
+                  :message
+                  (let [{:keys [thread command text tag]} arg
+                        th (threads thread)
+                        known (workers th)
+                        busy (live th)
+                        designing? (some #(and (= th (:thread %)) (neon/designing? %)) (neon/rows dir))
+                        designed? (some #(= th (owners (:id %))) (vals (:tickets @u)))
+                        archived? (get-in @(:state c) [:threads th :resolved-at])
+                        {:keys [down? ready ingest]} @u
+                        asked? (and (#{"#neon" "#design"} tag) (:up? ready) (not down?))
+                        to-neon? (and asked? (= :ok ingest))
+                        ;; utkik opened a ticket, but its answer was lost, so a Worker takes it.
+                        lost? (and asked? (= :lost ingest))
+                        want (cond (seq busy) :delivered
+                                   designing? (if (= :say! command) :router :refused)
+                                   (or (seq known) designed?) (if to-neon? :neon :claude)
+                                   (= :say! command) :router
+                                   :else :refused)
+                        counts #(vector (count (:workers @(:state c))) (count (:tickets @u)))
+                        before (counts)
+                        send! #(call id command (case command
+                                                  :steer! {:thread th :text text}
+                                                  :reply! {:thread th :asks-version (get-in @(:state c) [:threads th :asks-version]) :picks {} :note text}
+                                                  :say! {:text (str th " " text) :origin :phone}))
+                        r (send!)
+                        after (counts)
+                        again (send!)
+                        w (last (sort-by :generation (workers th)))
+                        old (last (sort-by :generation known))
+                        report (when (some-> (:conversation old) (->> (fs/path dir "conv")) (conversation/file :messages) fs/exists?) (str "Report of " (:id old) ". "))
+                        started? (#{:claude :neon} want)]
+                    (props/reached! :message-started-a-worker (= :claude want))
+                    (props/reached! :message-went-to-neon (= :neon want))
+                    (props/reached! :message-reopened-an-archived-thread (and started? archived?))
+                    (props/reached! :message-followed-a-design (and started? (empty? known)))
+                    (props/reached! :message-reached-a-live-worker (seq busy))
+                    (props/reached! :message-quoted-the-last-one (and (= :claude want) report))
+                    (props/reached! :message-refused-while-designing (and designing? (= :refused want)))
+                    [(cond-> owners (or (= :neon want) (and lost? (= :claude want))) (assoc (str "varv-" id "-wake") th)) last-start
+                     (cond (not= after (counts)) {:message-repeat-started-more r}
+                           (not= (:ok r) (:ok again)) {:message-repeat-differs again :first r}
+                           (not= (mapv + before (case want :claude [1 (if lost? 1 0)] :neon [0 1] [0 0])) after) {:want want :before before :after after :response r}
+                           (and (= :refused want) (not (:error r))) {:message-lost-silently r}
+                           (and (not= :refused want) (:error r)) {:message-refused r :want want}
+                           (and started? (get-in @(:state c) [:threads th :resolved-at])) {:woke-but-still-archived r}
+                           (and (= :claude want) (not (str/starts-with? (:brief w) text))) {:message-is-not-the-brief (:brief w)}
+                           (and (= :claude want) report (not (str/includes? (:brief w) report))) {:last-message-missing (:brief w)}
+                           (and (= :claude want) (> (count (:brief w)) (+ (count text) 3000))) {:brief-too-long (count (:brief w))}
+                           (and (= :claude want) (seq known) (not= (:repo w) (:repo (last (sort-by :generation known))))) {:repo-changed w})])
                   :archive
                   (do (props/reached! :archived-a-design (seq (tickets (threads arg) owners)))
                       (call id :archive! {:thread (threads arg)})
                       [owners last-start nil])
                   :end-worker
                   (do (doseq [w (live th)]
+                        (when-let [conv (:conversation w)]
+                          (let [f (conversation/file (conversation/dir (str (fs/path dir "conv")) conv) :messages)]
+                            (fs/create-dirs (fs/parent f))
+                            (spit f (str (json/generate-string {:role :assistant :content (last-words w)}) "\n"))))
                         (call id :finish-worker! {:worker (:id w) :thread th :state-after (second arg) :followups [] :reason "r"}))
                       [owners last-start nil])
                   :design
@@ -282,4 +355,6 @@
                :explain problem
                :reach #{:neon-took-it :neon-replaced-an-ended-worker :gated :fell-back-at-once :failed-twice-went-to-neon :repeated-a-neon-start
                         :cancelled-a-design :fell-back-later :fell-back-from-silence :designed
-                        :neon-reopened-the-thread :answer-lost :archived-a-design}))
+                        :neon-reopened-the-thread :answer-lost :archived-a-design
+                        :message-started-a-worker :message-went-to-neon :message-reopened-an-archived-thread :message-followed-a-design
+                        :message-reached-a-live-worker :message-refused-while-designing :message-quoted-the-last-one}))

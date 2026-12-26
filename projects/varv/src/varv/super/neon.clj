@@ -58,6 +58,11 @@
           (tag? text ["quick" "sonnet"]) [:claude "tag" :quick]
           (tag? text ["small" "opus"]) [:claude "tag" :opus])))
 
+(defn untagged?
+  "Whether TEXT carries no tag that settles who takes its task."
+  [text]
+  (nil? (override {:brief text})))
+
 (defn signals
   "The signs that a task wants a design first, each with what showed it."
   [pol {:keys [title brief workflow bench failed ready]}]

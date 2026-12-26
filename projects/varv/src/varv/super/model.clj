@@ -368,6 +368,14 @@
       old (conj (finished old (merge {:state :failed :reason (str "Replaced by " new (when for (str " as " for " asked")))}
                                      (authority state principal for)))))))
 
+(defn- router-summary
+  "{:summary row} telling the Router TEXT with its next batch, or nil without a
+  Router. The row takes the outbox id after the first TAKEN ones."
+  [state text & [taken]]
+  (when-let [conversation (get-in state [:router :router :conversation])]
+    {:summary {:outbox (next-id (update-in state [:counters :outbox] (fnil + 0) (or taken 0)) :outbox "o")
+               :conversation conversation :text text}}))
+
 (defn- worker-model
   [state {:keys [model replaces]} policy]
   (cond (nil? model) (when replaces (get-in state [:workers replaces :model]))
@@ -376,7 +384,7 @@
                       :message (str "unknown model " (pr-str model) "; allowed: "
                                     (if (seq (:worker-models policy)) (str/join ", " (:worker-models policy)) "none, add it to :worker-models in policy.edn")))))
 
-(defmethod decide* :start-worker! [state {{:keys [thread workflow brief repo check bench repro for replaces accepts] :as args} :args :keys [token-hash policy requires principal]}]
+(defmethod decide* :start-worker! [state {{:keys [thread workflow brief repo check bench repro for replaces accepts said] :as args} :args :keys [token-hash policy requires principal]}]
   (let [id (next-id state :workers "W")
         t (thread-of state thread)
         _ (when (and replaces (not= replaces (:worker t)))
@@ -400,13 +408,31 @@
           reason (blocked-by state policy (assoc worker :thread thread))]
       {:events (cond-> (into cleared
                              [{:kind :worker-started :thread thread
-                               :data (assoc worker :state (if reason :queued :starting) :queued-reason reason)}
+                               :data (cond-> (assoc worker :state (if reason :queued :starting) :queued-reason reason)
+                                       said (merge (router-summary state (format "[%s from %s reopened it; %s took it] %s" thread (name (:origin said)) id (:text said)))))}
                               {:kind :token-issued :thread thread :data {:hash token-hash :principal [:worker id]}}])
                  accepts (conj (let [ids (followup-ids! state accepts)]
                                  {:kind :followup-triaged :thread (get-in state [:followups (first ids) :thread])
                                   :data (merge {:ids ids :to :accepted :by principal :into-thread thread :into-worker id}
                                                (authority state principal for))})))
        :result (cond-> {:id id :state (if reason :queued :starting)} reason (assoc :reason reason))})))
+
+(defn closed?
+  "Whether THREAD has no Worker that can take a message, not even once resumed,
+  so that one has to be started for it."
+  [state thread]
+  (let [w (get-in state [:workers (thread-worker state thread)])]
+    (or (nil? w)
+        (and (session-ended? w)
+             (or (not= :working (:state w)) (= :missing (get-in w [:health :workflow :status])))))))
+
+(defn- refuse-unstarted
+  [state error thread]
+  (let [w (thread-worker state thread)]
+    (refuse error :thread thread
+            :message (if w
+                       (str thread "'s Worker " w " has not started yet; send this again once it runs")
+                       (str thread " has no running Worker; start one")))))
 
 (defn- thread-facts
   [state t]
@@ -770,13 +796,14 @@
   [state cmd thread]
   (let [w (get-in state [:workers (:worker (thread-of state thread))])
         events (when (and w (= :working (:state w)) (session-ended? w))
-                 (:events (decide* state (assoc cmd :command :resume! :args {:thread thread}))))]
+                 (cond-> (:events (decide* state (assoc cmd :command :resume! :args {:thread thread})))
+                   (:resolved-at (thread-of state thread)) (conj {:kind :thread-reopened :thread thread :data {}})))]
     [(vec events) (reduce fold* state events)]))
 
 (defmethod decide* :steer! [state {{:keys [text for] :as args} :args :keys [principal] :as cmd}]
   (let [thread (target-thread state args)
         t (thread-of state thread)
-        w (or (get-in state [:workers (:worker t)]) (refuse :no-worker :thread thread :message (str thread " has no running Worker; start one")))
+        w (or (get-in state [:workers (:worker t)]) (refuse-unstarted state :no-worker thread))
         _ (when (str/blank? text) (refuse :invalid :field :text))
         [resumed state] (resuming state cmd thread)
         w (deliverable-worker! (get-in state [:workers (:id w)]))]
@@ -853,7 +880,7 @@
         (when (contains? dismiss-set ask)
           (refuse :invalid :field :dismiss :ask ask :message (str "ask " ask " cannot be both answered and dismissed")))))
     (when (and (empty? picks) (empty? answers) (empty? dismiss) (str/blank? note)) (refuse :invalid :field :picks))
-    (when-not (:worker t) (refuse :no-active-worker :thread thread))
+    (when-not (:worker t) (refuse-unstarted state :no-active-worker thread))
     (let [[resumed state] (resuming state cmd thread)
           reply (cond-> {:id id :thread thread :worker (:worker t) :picks (or picks {}) :note (or note "")
                          :dismiss (set dismiss)}
@@ -1034,25 +1061,54 @@
   they start with a thread handle: nothing automatic steers a Worker."
   #{:obs :sim})
 
-(defmethod decide* :say! [state {{:keys [text origin images]} :args :keys [id]}]
+(defn- said!
+  [state {:keys [text origin images]}]
   (when (and (str/blank? text) (empty? images)) (refuse :invalid :field :text))
   (when-not (say-origins origin) (refuse :invalid :field :origin))
   (let [images (image-paths! images)
+        [thread message] (when-not (automatic-origins origin) (parse-handle text))]
+    (when (and thread (not (get-in state [:threads thread])))
+      (refuse :no-such-thread :thread thread
+              :message (str "no thread " thread ", so nothing was sent; write to the Router without it, or name a thread that exists")))
+    {:thread thread :message message :images images}))
+
+(defn thread-message
+  "The free text COMMAND carries to one thread, {:thread :text}, with :origin
+  when a surface of the person's named it, or nil. A reply that answers asks is
+  no such message, as only the Worker that asked can take it."
+  [state {:keys [command args]}]
+  (case command
+    :steer! (select-keys args [:thread :text])
+    :reply! (when (every? #(empty? (get args %)) [:picks :answers :dismiss]) {:thread (:thread args) :text (:note args)})
+    :say! (let [{:keys [thread message images]} (said! state args)
+                origin (:origin args)]
+            (when thread
+              {:thread thread :origin origin
+               :text (with-images (str (when (= :voice origin) "(dictated) ") message) origin images)}))
+    nil))
+
+(defn- resuming-if-possible
+  "`resuming`, or no events when W cannot be resumed now: what the person said
+  then waits in its mailbox for a later resume."
+  [state cmd thread]
+  (try (resuming state cmd thread)
+       (catch clojure.lang.ExceptionInfo e
+         (if (#{:cap-full :wf-missing} (:error (ex-data e))) [[] state] (throw e)))))
+
+(defmethod decide* :say! [state {{:keys [text origin] :as args} :args :keys [id] :as cmd}]
+  (let [{:keys [thread message images]} (said! state args)
         text (str text)
-        [thread message] (if (automatic-origins origin) [nil text] (parse-handle text))
-        t (when thread (or (get-in state [:threads thread]) (refuse :no-such-thread :thread thread
-                                                                  :message (str "no thread " thread ", so nothing was sent; write to the Router without it, or name a thread that exists"))))
-        w (some-> (get-in state [:workers (:worker t)]) deliverable-worker!)]
+        w (some-> (get-in state [:workers (get-in state [:threads thread :worker])]) deliverable-worker!)
+        [resumed state] (if w (resuming-if-possible state cmd thread) [[] state])]
     (if w
-      {:events [{:kind :worker-steered :thread thread
+      {:events (conj resumed {:kind :worker-steered :thread thread
                  :data (cond-> {:id id :origin origin :text message :worker (:id w) :outbox (next-id state :outbox "o")
                                 :conversation (:conversation w)
                                 :mailbox-text (with-images (format "[%s from %s%s] %s" thread (name origin) (if (= :voice origin) ", dictated" "") message) origin images)}
-                         (get-in state [:router :router :conversation])
-                         (assoc :summary {:outbox (next-id (update-in state [:counters :outbox] (fnil inc 0)) :outbox "o")
-                                          :conversation (get-in state [:router :router :conversation])
-                                          :text (str (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)
-                                                     (case (count images) 0 "" 1 " (with a picture)" (str " (with " (count images) " pictures)")))}))}]
+                         true
+                         (merge (router-summary state (str (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)
+                                                           (case (count images) 0 "" 1 " (with a picture)" (str " (with " (count images) " pictures)")))
+                                                1)))})
        :result {:thread thread :to (:id w)}}
       (let [said (str (when (= :voice origin) "(spoken) ") (if thread (str thread ": " message) text))]
         {:events [{:kind :router-queued :thread thread
@@ -1375,9 +1431,17 @@
                                        :milestone-seq seq}
                                 parent (assoc :parent parent)))))
 
-(defmethod fold* :worker-started [state {{:keys [id] :as worker} :data :keys [thread]}]
+(defn- add-summary
+  [state thread {:keys [outbox conversation text]}]
+  (cond-> state
+    outbox (-> (bump :outbox)
+               (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation
+                                           :text text :state :pending :message nil :delivery :summary}))))
+
+(defmethod fold* :worker-started [state {{:keys [id summary] :as worker} :data :keys [thread]}]
   (-> state (bump :workers)
-      (assoc-in [:workers id] (assoc worker :thread thread :conversation nil :wf-run nil :workspace nil :buffer nil))))
+      (add-summary thread summary)
+      (assoc-in [:workers id] (assoc (dissoc worker :summary) :thread thread :conversation nil :wf-run nil :workspace nil :buffer nil))))
 
 (defmethod fold* :worker-promoted [state {{:keys [id]} :data}]
   (-> state (update-in [:workers id] assoc :state :starting :queued-reason nil)))
@@ -1764,10 +1828,7 @@
   (let [state (-> state (bump :outbox)
                   (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation :text mailbox-text
                                               :state :pending :message nil}))]
-    (cond-> (assoc-in state [:outbox (get-in event [:data :outbox]) :delivery] :steer)
-      summary (-> (bump :outbox)
-                  (assoc-in [:outbox (:outbox summary)] {:id (:outbox summary) :thread thread :reply nil :conversation (:conversation summary)
-                                                         :text (:text summary) :state :pending :message nil :delivery :summary})))))
+    (add-summary (assoc-in state [:outbox (get-in event [:data :outbox]) :delivery] :steer) thread summary)))
 
 (defmethod fold* :router-queued [state {{:keys [outbox conversation text origin]} :data :keys [thread]}]
   (-> state (bump :outbox)

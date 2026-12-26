@@ -73,7 +73,7 @@ Two identities are kept apart.
 
 **Reply.** Your disposition of one or more asks on a thread: picks and notes, or an explicit dismissal. Replies are batched into one message per Worker and carry a stable reply id, so a repeated Send is one logical reply.
 
-**Message record.** The Router may name the message of yours it acts for, with `:for "o66"` on `steer!`, `cancel!` or `start-worker!`. Each names a thread, never a Worker: a start on a thread whose Worker's session ended replaces that Worker, a start on an archived thread reopens it (`:thread-reopened`), and a steer of a Worker whose session ended resumes it first. The Router's verbs and a Worker's `super-*` helpers come from one table, `varv.super.verbs`. The controller checks that it recorded that message for the Router and writes it and its origin into the command's event, so the log says who asked. It grants nothing: the Router may act on any Worker without it.
+**Message record.** The Router may name the message of yours it acts for, with `:for "o66"` on `steer!`, `cancel!` or `start-worker!`. Each names a thread, never a Worker: a start on a thread whose Worker's session ended replaces that Worker, a start on an archived thread reopens it (`:thread-reopened`), and a steer of a Worker whose session ended resumes it first. A message to a thread without a Worker (`steer!`, a `reply!` that is only a note, or a `say!` that names the thread) starts one: it keeps the last Worker's workflow, repository and check, and its brief is the message plus that Worker's last message. It is a Claude Worker unless the message is tagged `#neon`, which opens a new Neon ticket. While Neon is still designing the thread, `steer!` and `reply!` are refused with the ticket's id and `say!` goes to the Router. The Router's verbs and a Worker's `super-*` helpers come from one table, `varv.super.verbs`. The controller checks that it recorded that message for the Router and writes it and its origin into the command's event, so the log says who asked. It grants nothing: the Router may act on any Worker without it.
 
 ## 5. Data model
 
@@ -222,7 +222,8 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
 (note! "progress text")                                    ; summary only
 (milestone! "pushed 3 commits")                           ; summary only, like note!
 (reply! "T12" {:asks-version 5120 :picks {...} :answers {...} :note ... :dismiss #{}})
-(steer! "T12" "also handle the phone layout")             ; resumes a Worker whose session ended first
+(steer! "T12" "also handle the phone layout")             ; resumes a Worker whose session ended first;
+                                                          ; {:started true :worker "W9"} when it had to start one
 (cancel! "T12" "reason")
 (resume! "T12")                                         ; a Worker whose session ended
 (approve! "T12" {:revision "c068de11" :evidence-sha ...})
@@ -230,7 +231,7 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
 
 **Fast path.** Every input is yours in this version, so the fast path is deduplication by command id and routing by handle. `policy.edn` holds how long a delivery may wait in a live Worker's mailbox.
 
-**Routing.** Deterministic first. A handle in the text (`T12`, spoken "tee twelve") goes to that thread's Worker without a model. Everything else reaches the Router, which reads every message itself and gives noise no reply. A message routed by handle also rides along in the Router's next batch as context, and the Router does not act on it.
+**Routing.** Deterministic first. A handle in the text (`T12`, spoken "tee twelve") goes to that thread's Worker, or to a new one when the thread is closed, without a model. Everything else reaches the Router, which reads every message itself and gives noise no reply. A message routed by handle also rides along in the Router's next batch as context, and the Router does not act on it.
 
 **Router environment.** A pinned varv conversation whose manifest exposes only the commands above plus read functions (`threads`, `thread`, `events`). Reads inline the ids of related objects so the Router can follow them hop by hop. Its mailbox is drained in batches ordered by `seq`. The Router has delegation authority, not execution authority: `start-worker!` names the task and, with `:for`, the message it serves, whose recorded origin the Worker keeps. So a Router with no shell can start a shell-capable Worker for your request.
 

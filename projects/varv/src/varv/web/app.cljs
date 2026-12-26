@@ -1161,7 +1161,7 @@
                [:span.w (clock at)]
                [:span [:span.k (progress-kinds kind)] " " (progress-text (:asks t) e)]])))))
 
-(defn- note-view [id busy]
+(defn- note-view [id busy placeholder]
   [:form.own.noted {:on {:submit (fn [e]
                                   (.preventDefault e)
                                   (let [v (str/trim (get @drafts [:note id] ""))]
@@ -1169,7 +1169,7 @@
                                       (swap! drafts dissoc [:note id])
                                       (set! (.-value (.querySelector (.-target e) "textarea")) "")
                                       (queue-reply! id "note" {:note v}))))}}
-   [:textarea {:placeholder "Note to the Worker" :aria-label "Note" :rows 2
+   [:textarea {:placeholder placeholder :aria-label "Note" :rows 2
                :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts [:note id] "")))
                :on {:input (fn [e] (swap! drafts assoc [:note id] (.. e -target -value)))}}]
    [:button.send {:type "submit" :disabled busy} "Send"]])
@@ -1211,9 +1211,9 @@
              (when-let [text (:final t)]
                [:div.final [:h2 (str "Last message from " (:final-from t))] (into [:div.md] (markdown text))])
              (progress-view t)
+             (note-view id busy (if (:resolved-at t) "Message to reopen this thread" "Note to the Worker"))
              (when-not (:resolved-at t)
                (list
-                (note-view id busy)
                 [:div.acts
                  [:button {:type "button" :disabled busy
                            :on {:click (fn [] (swap! state assoc-in [:kept-unread id] true)

@@ -58,7 +58,7 @@ Workers branch from `default@-` and land onto trunk (`main`/`master`), never int
   varv inbox answer T542 a99 "Reason..." && varv inbox send T542
   varv inbox approve T542 a99   # or: varv inbox dismiss T542
   ```
-- **Steer / pause / cancel / retry:** `varv super steer! '{:thread "T542" :text "..."}'` (also resumes session-ended Workers). Do not cancel usage-limit pauses (`paused until ...`)—controller auto-resumes (`varv inbox resume T542` only if asked). Cancel with `varv super cancel! '{:thread "T542" :reason "..."}'`; retry an ended Worker by calling `start-worker!` on the same `:thread` (inherits workflow/repo/check). Leave finished threads unarchived unless asked.
+- **Steer / pause / cancel / retry:** `varv super steer! '{:thread "T542" :text "..."}'` (also resumes session-ended Workers, and starts one on a closed thread). Do not cancel usage-limit pauses (`paused until ...`)—controller auto-resumes (`varv inbox resume T542` only if asked). Cancel with `varv super cancel! '{:thread "T542" :reason "..."}'`; retry an ended Worker by calling `start-worker!` on the same `:thread` (inherits workflow/repo/check). Leave finished threads unarchived unless asked.
 - **Review & Finish:** When `:execution` is `:done`, always review the landed diff (`jj -R <repo> show <id> --git`, plus cross-repo contracts if parallel Workers touched interacting repos) before reporting done or pinning/building. If anything looks wrong, risky, or misaligned, provide concrete feedback—steer the thread (`varv super steer!`) or dispatch a follow-up fix—and call out caveats explicitly. Then summarize `:final`, cite evidence (`verify.html`/`answer.html`), and list open `:followups` (`varv super accept-followups! '{:ids [...]}'` if asked).
 
 ## Reference

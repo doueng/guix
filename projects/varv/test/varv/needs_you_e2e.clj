@@ -5,7 +5,7 @@
   first, then accepts one (a Worker starts on a new thread under it), defers
   one to a date and dismisses one with a reason, each leaving Needs you while
   the controller records it. Then two vents are triaged under the Vents
-  filter, at a phone's and a laptop's size. `bb test:needs-you-e2e` runs it; VARV_E2E_SHOTS
+  filter, at a phone's and a laptop's size. Last, a message to the archived thread starts a Worker on it. `bb test:needs-you-e2e` runs it; VARV_E2E_SHOTS
   names where its screenshots go."
   (:require [babashka.fs :as fs]
             [varv.hermetic :as hermetic]
@@ -147,6 +147,23 @@
         ((:go d) (str "http://127.0.0.1:" port "/#T1"))
         (check! "a laptop shows the vents beside the thread" (wait! d (str "(" ids ").length === 2 && document.querySelector('.detail h1') !== null && getComputedStyle(document.querySelector('.detail')).display === 'block'")))
         (shot! "9-laptop.png"))
+      (let [t1 #(call dir {:command :thread :args {:id "T1"}})
+            workers (count (:workers (t1)))
+            box "document.querySelector('.noted textarea')"]
+        (call dir {:command :cancel! :args {:thread "T1" :reason "done with it"}})
+        (hermetic/wait-for #(nil? (:worker (t1))))
+        (call dir {:command :archive! :args {:thread "T1"}})
+        ((:go d) (str "http://127.0.0.1:" port "/"))
+        ((:go d) (str "http://127.0.0.1:" port "/#T1"))
+        (check! "an archived thread takes a message" (wait! d (str box "?.placeholder === 'Message to reopen this thread'")))
+        (ev (str "(() => { const i = " box "; i.value = 'Do Alt+W in Rex too'; i.dispatchEvent(new Event('input', {bubbles: true})); return true })()"))
+        (shot! "10-message-archived.png")
+        (ev "document.querySelector('.noted button').click()")
+        (check! "which reopens it on the page once the undo has passed" (wait! d (str box "?.placeholder === 'Note to the Worker'")))
+        (check! "with one more Worker on it" (hermetic/wait-for #(= (inc workers) (count (:workers (t1))))))
+        (check! "which has the message as its brief" (str/starts-with? (str (:brief (last (:workers (t1))))) "Do Alt+W in Rex too"))
+        (check! "and the thread is open" (nil? (:resolved-at (t1))))
+        (shot! "11-reopened.png"))
       @results
       (finally (stop) (super/stop! c)))))
 

@@ -265,12 +265,16 @@
              (some #{(:quick-model pol)} (:worker-models pol)))
     (:quick-model pol)))
 
+(defn- last-worker
+  [c thread]
+  (->> (vals (:workers @(:state c))) (filter #(= thread (:thread %))) (sort-by (comp model/id-order :id)) last))
+
 (defn- resolve-start
   [c {:keys [thread project] :as args}]
   (let [listed (listed-projects c)
         retired (retired-standalone-map listed)
         all (projects c)
-        last-w (->> (vals (:workers @(:state c))) (filter #(= thread (:thread %))) (sort-by (comp model/id-order :id)) last)
+        last-w (last-worker c thread)
         p (when project
             (or (get all (name project))
                 (throw (ex-info (str "no project " (pr-str (name project)) "; known: " (str/join ", " (sort (keys all))))
@@ -620,6 +624,69 @@
   (let [[kind id] (if (vector? principal) principal [principal])]
     [(or id (name kind)) (when (= :worker kind) (get-in @(:state c) [:workers id :thread]))]))
 
+(def ^:private last-message-max
+  "The most characters of a thread's last message that a reopening brief quotes:
+  enough for its outcome, while the transcript keeps the rest."
+  2000)
+
+(defn- wake-brief
+  [c st thread text design]
+  (let [{:keys [worker] last-text :text} (final-of c st (get-in st [:threads thread]))]
+    (str/join "\n\n"
+              (remove nil? [text
+                            (str "The person sent this message to " thread " when no Worker had it, so varv started you to take it.")
+                            (when design (str "Gemini Neon had this thread's task before, as ticket " (:ticket design) " in utkik."))
+                            (when last-text
+                              (str "The last message of " worker ", the thread's previous Worker:\n\n"
+                                   (if (> (count last-text) last-message-max) (str (subs last-text 0 last-message-max) " …") last-text)))]))))
+
+(defn- wake-args
+  "start-worker!'s arguments for a Worker to take MESSAGE, or nil when the
+  thread has a Worker for it or nothing says which repo it works in. A thread
+  Neon is still designing is not closed: a start would withdraw its ticket."
+  [c command {:keys [thread text origin]}]
+  (let [st @(:state c)]
+    (when (and (get-in st [:threads thread]) (not (str/blank? text)) (model/closed? st thread))
+      (let [designs (when (:neon c) (filter #(and (= thread (:thread %)) (= :neon (:backend %))) (neon/rows (:dir c))))
+            live (last (filter neon/designing? designs))
+            design (last (filter :ticket designs))
+            w (last-worker c thread)
+            home (cond w (select-keys w [:repro])
+                       design (let [from (if (contains? (projects c) (:project design)) (select-keys design [:project]) (select-keys design [:repo]))]
+                                (assoc from :workflow (if (:check (resolve-start c (assoc from :thread thread))) :change :investigation))))]
+        (cond (and live (not= :say! command))
+              (throw (ex-info (str thread " has no Worker to take this: Gemini Neon is designing it" (some->> (:ticket live) (str " as "))
+                                   " in utkik. Write to it there, or cancel " thread " first")
+                              {:error :neon-designing :thread thread :ticket (:ticket live)}))
+              (and home (not live))
+              (cond-> (merge home {:thread thread :brief (wake-brief c st thread text design)})
+                (neon/untagged? text) (assoc :backend :claude)
+                origin (assoc :said {:origin origin :text text})))))))
+
+(defn- message*
+  "Give CMD, a message to a thread, to its Worker with DELIVER, or start one for
+  it when the thread is closed."
+  [c principal {:keys [id command args] :as cmd} deliver]
+  (let [cmd' (model/authorize @(:state c) principal cmd)
+        {:keys [thread] :as message} (model/thread-message @(:state c) cmd')
+        done? #(locking (:db c) (store/done? (:db c) %))
+        start-id (str id "-wake")
+        start (when (and message (not (done? id)))
+                (or (when (done? start-id) {:thread thread})
+                    (when (:neon c) (:args (neon/row (:dir c) start-id)))
+                    (wake-args c command message)))]
+    (if-not start
+      (deliver c principal cmd)
+      (let [{worker :id :keys [ticket state reason]}
+            (start-worker* c principal {:id start-id :command :start-worker! :policy (:policy cmd)
+                                        :args (merge start (select-keys args [:for]))})]
+        (when (and (= :reply! command) (get-in @(:state c) [:threads thread :draft]))
+          (run! c principal {:id (str start-id "-draft") :command :discard-draft! :args {:thread thread}}))
+        (case command
+          :steer! (cond-> {:started true} worker (assoc :worker worker :state state) reason (assoc :reason reason) ticket (assoc :backend :neon :ticket ticket))
+          :say! {:thread thread :to (or worker ticket) :started true}
+          :reply! id)))))
+
 (defn- vent!
   [c principal args]
   (let [[from thread] (principal-name c principal)
@@ -882,7 +949,7 @@
                 {:ok (accept* c principal cmd)}
                 {:error :forbidden :message "only the person or the Router accepts follow-ups"})
               :resume! {:ok (resume* c principal cmd)}
-              :steer! {:ok (steer* c principal cmd)}
+              :steer! {:ok (message* c principal cmd steer*)}
               :cancel!
               (if-let [tickets (stop-designs! c (:thread (:args (model/authorize @(:state c) principal cmd))) (:reason args))]
                 {:ok {:backend :neon :stopped (vec tickets)}}
@@ -913,7 +980,8 @@
                           (cond-> cmd (= :review (keyword (:kind args))) (assoc-in [:args :evidence-sha] sha))
                           (assoc-in cmd [:args :current-sha] sha))]
                 {:ok (if (= :ask! command) (:result (run! c principal cmd)) (answer* c principal cmd))})
-              :reply! {:ok (answer* c principal cmd)}
+              :reply! {:ok (message* c principal cmd answer*)}
+              :say! {:ok (message* c principal cmd answer*)}
               :finish-worker! {:ok (finish* c principal cmd)}
               :vent! {:ok (vent! c principal args)}
               :override-budget! {:ok (override-budget! c principal args)}
