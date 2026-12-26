@@ -44,6 +44,7 @@ VARV_LAYERS = {
             "src/varv/super/final.clj",
             "src/varv/super/process.clj",
             "src/varv/transcript.clj",
+            "src/varv/utkik_client.clj",
             "src/varv/wake.clj",
         ],
         [":varv_sysenv"],
@@ -122,6 +123,7 @@ VARV_LAYERS = {
     "varv_super": (
         [
             "src/varv/super.clj",
+            "src/varv/super/neon.clj",
             "src/varv/super/skill_review.clj",
         ],
         [
@@ -259,6 +261,7 @@ VARV_TESTS = {
     "notify_test": ([":varv_notify"], []),
     "outbox_plan_property_test": ([":varv_model"], ["test/varv/gens/outbox_plan.clj"]),
     "pause_mbt_test": ([":varv_model", ":vendor_quint"], ["test/varv/gens/pause.clj", "verify/quint/super.qnt"]),
+    "neon_property_test": ([":varv_super"], VARV_PRINCIPLES),
     "prereview_test": ([":varv_workflow"], VARV_PRINCIPLES),
     "queue_test": ([":varv_client"], []),
     "repl_test": ([":varv_check_cache", ":varv_session"], ["test/varv/test_runner.clj"]),

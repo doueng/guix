@@ -216,7 +216,8 @@ Once the latest Worker's turn is over (it finished, or waits on a stopped ask), 
 ```clojure
 (thread! "Improve varv web layout")                       ; => "T12"
 (start-worker! {:thread "T12" :workflow :change :brief ... :project "guix" :for "o12"}) ; the Router: (super-start! "T12" brief :for "o12"),
-                                                          ; the rest from the thread's last Worker
+                                                          ; the rest from the thread's last Worker;
+                                                          ; {:backend :neon :ticket "UT-12"} when Gemini Neon designs it
 (ask! {:kind :question :text ... :options [...] :details ... :evidence ... :stopped true})
 (note! "progress text")                                    ; summary only
 (milestone! "pushed 3 commits")                           ; summary only, like note!

@@ -235,6 +235,32 @@
   (let [quota (connector/quota (:conn-ctx ctx))]
     (cond-> (policy-of ctx) quota (assoc :live-quota quota))))
 
+(defn- neon-ready
+  "Whether Gemini Neon could take TEXT now, and how big Jev thinks TEXT is, for
+  a caller that chooses between Neon and a Worker of its own (varv super)
+  without a ticket. :downgrade? is the budget line past which design work steps
+  down."
+  [ctx st now {:keys [text project]}]
+  (let [pol (governed-policy ctx)
+        {:keys [downgrade-agy? agy-ratio agy-live-ratio]} (model/budget-status st pol now)
+        why (connector/down-reason (:conn-ctx ctx) :agy)]
+    {:up? (nil? why) :down-reason why
+     :downgrade? downgrade-agy? :agy-ratio agy-ratio :agy-live-ratio agy-live-ratio
+     :jev (when-not (str/blank? (str text))
+            ((:jev-classify ctx) text :project project :timeout-ms 5000
+                                      :threshold (get-in pol [:jev :threshold] jev/default-threshold)))}))
+
+(defn- neon-status
+  "How ticket T's design goes: its :phase, and :failed, why Neon will not
+  deliver it: its turn failed, or its assignment never reached agy."
+  [ctx st {:keys [id phase thread active-assignment]}]
+  (let [dead (when (and (= :designing phase) (model/assignment-pending? st active-assignment))
+               (some #(when (= active-assignment (get-in % [:payload :assignment])) %)
+                     (locking (:lock ctx) (store/outbox-rows (:db ctx) {:state :dead :thread thread}))))]
+    {:ticket id :phase phase
+     :failed (cond (= :failed phase) (or (get-in st [:threads thread :trouble]) "the design assignment failed")
+                   dead (or (:last-error dead) "agy did not take the assignment"))}))
+
 (defn- read-command [ctx command args]
   (let [st @(:state ctx)
         now (now-ms ctx)]
@@ -249,6 +275,10 @@
       :budget (model/budget-status st (governed-policy ctx) now)
       :tickets (vec (sort-by :id (vals (:tickets st))))
       :ticket (model/resolve-ticket st (or (:id args) (:ticket args)))
+      :neon-ready (neon-ready ctx st now args)
+      ;; A caller that lost the answer to its :ingest! knows only the :trigger id it sent.
+      :neon-status (let [ticket (if-let [id (:trigger args)] (get-in st [:triggers id :ticket]) (or (:id args) (:ticket args)))]
+                     (if (or ticket (not (:trigger args))) (neon-status ctx st (model/resolve-ticket st ticket)) {:ticket nil}))
       :assignments (vec (sort-by :seq (vals (:assignments st))))
       :triggers (vec (sort-by :seq (vals (:triggers st))))
       :wait (wait! ctx args)
@@ -293,8 +323,10 @@
                                                        :args {:policy-ver (:policy-ver pol')
                                                               :accept-mode (:accept-mode pol')}}])))
                  :ingest!
-                 (let [args' (prepare-ingest ctx args)]
-                   (run-commands! ctx id (constantly [{:command :ingest! :args args'}])))
+                 ;; With :async the outbox thread opens the agy session, which can outlast the caller's timeout.
+                 (let [args' (prepare-ingest ctx (dissoc args :async))]
+                   (run-commands! (cond-> ctx (:async args) (assoc :drain-on-commit false))
+                                  id (constantly [{:command :ingest! :args args'}])))
                  (:propose-plan! :approve-design! :dispatch-assignment! :escalate-design! :approve! :triage!)
                  (let [args' (assoc args :policy (governed-policy ctx))]
                    (run-commands! ctx id (constantly [{:command command :args args'}])))

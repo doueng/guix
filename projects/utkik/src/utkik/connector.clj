@@ -17,6 +17,7 @@
     :quota      (fn [handle]) the provider's live quota as last read, without
                 asking now: {:at epoch-ms :pools utkik.conn.agy-server/parse-usage's}
                 or {:at epoch-ms :error text}, nil before the first reading
+    :down       (fn [handle]) why it could not take new work now, as text, or nil
 
   A decision is {:action :send|:approve|:accept|:defer|:dismiss|:note|:cancel|:archive|:reopen|:open
   :thread id :card card :text str :attachments [absolute path] :draft map
@@ -113,6 +114,14 @@
                               ::failed))]
                :when (not= ::failed h)]
            [source h]))))
+
+(defn down-reason
+  "Why connector SOURCE could not take new work now, or nil when it can."
+  [ctx source]
+  (let [h (get @(:handles ctx) source)
+        f (:down (connector source))]
+    (cond (nil? h) (str (name source) " is not running")
+          f (f h))))
 
 (defn quota
   [ctx]

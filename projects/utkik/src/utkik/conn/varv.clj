@@ -342,7 +342,7 @@
         vt (varv! call :thread! {:title title} (some-> request-id (str "/thread")))
         wf (or workflow :change)
         brief (implementer-brief decision)]
-    (varv! call :start-worker! (cond-> {:thread vt :workflow wf :brief brief}
+    (varv! call :start-worker! (cond-> {:thread vt :workflow wf :brief brief :backend :claude}
                                  project (assoc :project project)
                                  model (assoc :model model))
            (some-> request-id (str "/worker")))

@@ -12,6 +12,8 @@
 (def ^:private reads
   {'super-threads {:command :threads :map #{:all :limit} :defaults {:all false}
                    :doc "Active (non-archived) threads, or pass {:all true} and/or {:limit n}."}
+   'super-routes {:command :routes :map #{:limit}
+                  :doc "The latest choices between Gemini Neon and a Claude Worker, oldest first ({:limit n}, default 20): each one's :backend, :source, :why, :signals and :score, then its :outcome, :ticket, :worker and that Worker's state."}
    'super-projects {:command :projects :doc "The repositories Workers start in, by name: {:repo :check :about}."}
    'super-vents {:command :vents :map #{:limit :status}
                  :doc "The latest harness problems Workers and the Router reported with super-vent!, oldest first, each with its :id and :status; {:limit n}, default 20, and {:status \"open\"} for only the open ones."}
@@ -23,7 +25,7 @@
    'super-followups {:command :followups :map #{:thread :state} :defaults {:state :open}
                      :doc "Follow-ups Workers left, oldest first: by default those that wait on the person (proposed, or deferred and due again); {:thread \"T12\"} for one thread's, {:state :all} or :accepted, :deferred, :dismissed."}
    'super-thread! {:command :thread! :args [:title] :doc "A new thread titled TITLE; returns its id, a bare string such as \"T12\" (not a map), which `varv super thread!` prints as {:ok \"T12\"}."}
-   'super-start! {:command :start-worker! :args [:thread :brief] :options #{:for :workflow :project :repo :check :bench :repro :replaces :model}
+   'super-start! {:command :start-worker! :args [:thread :brief] :options #{:for :workflow :project :repo :check :bench :repro :replaces :model :backend}
                   :doc "Start a Worker on THREAD with BRIEF. Options: :workflow :project :repo
   :check :bench :repro :for. What you leave out comes from the thread's last
   Worker; :project names one of (super-projects) and brings its repo and
@@ -34,7 +36,11 @@
   Worker you expect to replace, refused unless it is the thread's. :model, a
   PROVIDER/MODEL id from policy.edn's :worker-models, runs the Worker on that
   model instead of the default; a replacing Worker keeps the replaced one's.
-  Returns its id and state."}})
+  The controller sends design work to Gemini Neon, which writes a spec in utkik
+  for the person to approve: :workflow :design says the task is one, :bench
+  that its result is measured, so it can be optimized, and :backend (:neon or
+  :claude) settles it, as :model does. Returns the Worker's id and state, or
+  {:backend :neon :ticket}."}})
 
 (def router
   "The Router's verbs. Every one that acts takes a thread id; steer and cancel also take the thread's Worker id."

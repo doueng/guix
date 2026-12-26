@@ -138,6 +138,12 @@
   (let [m @model]
     (expect= "ticket phases" (update-vals (:tickets m) :status)
              (into {} (map (juxt :id :phase)) (ok! @ctx :tickets {})) {:model m})
+    (doseq [[id {:keys [status]}] (:tickets m)
+            :let [s (ok! @ctx :neon-status {:ticket id})]]
+      (expect= (str "what a caller hears of " id) [status (= :failed status)] [(:phase s) (some? (:failed s))] {:model m})
+      (when-let [trigger (:trigger (ok! @ctx :ticket {:id id}))]
+        (expect= (str "what a caller that knows only the trigger hears of " id) s (ok! @ctx :neon-status {:trigger trigger}) {:model m})))
+    (expect= "a trigger utkik never got" {:ticket nil} (ok! @ctx :neon-status {:trigger "nobody"}) {:model m})
     (expect= "stopped tickets with an assignment at work" []
              (filterv #(and (= :stopped (:phase %)) (:active-assignment %)) (ok! @ctx :tickets {})) {:model m})
     (expect= "accept-mode" (:mode m) (:accept-mode (ok! @ctx :policy {})) {})))

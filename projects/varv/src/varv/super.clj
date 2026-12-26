@@ -17,6 +17,7 @@
             [varv.super.lock :as lock]
             [varv.super.merge-train :as merge-train]
             [varv.super.model :as model]
+            [varv.super.neon :as neon]
             [varv.super.notify :as notify]
             [varv.super.process :as process]
             [varv.super.sessions :as sessions]
@@ -24,6 +25,7 @@
             [varv.super.store :as store]
             [varv.super.vents :as vents]
             [varv.super.workspace :as workspace]
+            [varv.utkik-client :as utkik]
             [varv.version :as version]
             [varv.wake :as wake]
             [varv.workflow :as workflow]
@@ -297,8 +299,10 @@
                 (when-not (:subdir args)
                   (some #(when (and (not (:subdir %)) (= (str (fs/normalize r)) (str (fs/normalize (:repo %))))) %) (vals all))))
         qm (when-not (:model args) (quick-workflow-model (policy c) (:workflow args)))]
+    ;; A design Neon does not take is an investigation, on the default model and not the quick one.
     (cond-> args
       (and (not (:check args)) (:check known)) (assoc :check (:check known))
+      (= :design (:workflow args)) (assoc :workflow :investigation)
       qm (assoc :model qm))))
 
 (defn- start-command
@@ -309,7 +313,7 @@
                       (catch Exception _ (throw (ex-info (str "unknown workflow " (pr-str (:workflow args))) {:error :unknown-workflow}))))]
     [(assoc cmd :token-hash (sha256 t) :policy (policy c) :requires requires) t]))
 
-(defn- start-worker*
+(defn- start-claude*
   [c principal cmd]
   (let [[cmd t] (start-command c cmd)
         r (run! c principal cmd)
@@ -317,6 +321,182 @@
     (when (and (not (:repeat? r)) (= :starting (:state w)))
       (launch! c w t))
     (merge (:result r) (select-keys (get-in @(:state c) [:workers (:id (:result r))]) [:state :workspace :buffer :conversation :wf-run]))))
+
+(declare reconcile! settle!)
+
+(def ^:private neon-lock
+  "Held while a design changes hands, so a cancel, a new start and the pass
+  that watches utkik never act on one design at once."
+  (Object.))
+
+(defn- neon-call
+  [c command args]
+  (try ((:neon c) command args)
+       (catch Exception e {:error :down :message (ex-message e)})))
+
+(defn- neon-says!
+  [c {:keys [id thread]} tag text more]
+  (run! c :owner {:id (str "neon-" id "-" tag) :command :milestone!
+                  :args (merge {:thread thread :text text} more)}))
+
+(defn- neon-ended!
+  [c {:keys [id]} outcome more]
+  (neon/record! (:dir c) (merge {:event :outcome :id id :outcome outcome :ended-at (str (now-inst c))} more)))
+
+(defn- hand-off-id
+  "The id utkik knows the hand-off of decision ID by, so asking twice opens one ticket."
+  [id]
+  (str "varv-" id))
+
+(defn- withdraw-design!
+  "Stop ROW's ticket in utkik. Any answer settles it, since a refusal means the
+  ticket had already ended; without one the next pass asks again. A hand-off
+  whose answer was lost is looked up first, for a minute, as utkik may commit it
+  after the caller gave up."
+  [c {:keys [id ticket lost-ms]}]
+  (let [found (when (and lost-ms (not ticket)) (neon-call c :neon-status {:trigger (hand-off-id id)}))
+        ticket (or ticket (get-in found [:ok :ticket]))]
+    (when (if ticket
+            (not= :down (:error (neon-call c :stop-ticket! {:ticket ticket :reason "varv super gave the task to someone else"})))
+            (and (:ok found) (> (- (now-ms c) lost-ms) 60000)))
+      (neon/record! (:dir c) (cond-> {:event :withdrawn :id id :withdrawn true} ticket (assoc :ticket ticket))))))
+
+(defn- fall-back!
+  "Start the Claude Worker that ROW's task would have had without Neon."
+  [c {:keys [id principal args ticket] :as row} reason]
+  (let [r (try (start-claude* c principal {:id id :command :start-worker! :args args})
+               (catch Exception e
+                 (neon-ended! c row :failed {:reason (str reason "; then no Worker could start: " (ex-message e))})
+                 (withdraw-design! c row)
+                 (neon-says! c row "dropped" (str "Nobody has this task: Gemini Neon could not take it (" reason ") and no Claude Worker could start: " (ex-message e)) {:news true})
+                 (throw e)))]
+    (neon-ended! c row :fell-back {:reason reason :worker (:id r)})
+    (withdraw-design! c row)
+    (neon-says! c row "fell-back" (str "Gemini Neon could not take this" (when ticket (str " (" ticket ")")) ": " reason ". Claude Worker " (:id r) " has it") nil)
+    (assoc r :backend :claude :why reason)))
+
+(defn- replace-ended!
+  "Cancel the Worker of ROW's thread that waits with its session ended, as a
+  Claude start replaces it, so it is not resumed beside Neon's design."
+  [c {:keys [id thread]} ticket]
+  (let [st @(:state c)
+        w (get-in st [:workers (get-in st [:threads thread :worker])])]
+    (when (and w (not (#{:done :failed :cancelled :cancelling} (:state w))))
+      (run! c :owner {:id (str "neon-" id "-replaces") :command :cancel! :args {:thread thread :reason (str "Replaced by Gemini Neon's design " ticket)}})
+      (reconcile! c)
+      (settle! c))))
+
+(defn- hand-off!
+  [c {:keys [id thread why args project] :as row}]
+  (let [r (neon-call c :ingest! {:id (hand-off-id id) :source :local :kind :explicit :tier :big-design :async true
+                                 :title (get-in @(:state c) [:threads thread :title]) :project project
+                                 :text (str (:brief args) (when-let [repo (:repo row)] (str "\n\nRepository: " repo)))})]
+    (if-let [ticket (get-in r [:ok :ticket])]
+      (do (neon/record! (:dir c) {:event :handed-off :id id :ticket ticket})
+          (reset! (:neon-at c) (now-ms c))
+          (replace-ended! c row ticket)
+          (neon-says! c row "took" (str "Gemini Neon is designing this as " ticket " in utkik (" why ")") {:reopen true})
+          {:backend :neon :ticket ticket :thread thread :why why})
+      (do (when (= :down (:error r))
+            (neon/record! (:dir c) {:event :answer-lost :id id :lost-ms (now-ms c)})
+            (reset! (:neon-at c) (now-ms c)))
+          (fall-back! c row (or (:message r) "utkik did not open a ticket"))))))
+
+(defn- neon-choice
+  [c {:keys [args]} resolved]
+  (let [pol (policy c)
+        st @(:state c)
+        task (merge (select-keys args [:brief :model :backend :bench :repro :accepts])
+                    {:title (get-in st [:threads (:thread args) :title])
+                     :workflow (or (:workflow args) (:workflow resolved))
+                     :failed (neon/failed-in-a-row st (:thread args))})
+        ready (when (neon/asks-utkik? pol task)
+                (let [r (neon-call c :neon-ready {:text (:brief args) :project (some-> (:project resolved) name)})]
+                  (or (:ok r) {:up? false :down-reason (or (:message r) "utkik did not answer")})))]
+    (cond-> (neon/choose pol (assoc task :ready ready)) ready (assoc :ready ready))))
+
+(defn- supersede-designs!
+  [c thread by]
+  (locking neon-lock
+    (doseq [row (neon/rows (:dir c)) :when (and (= thread (:thread row)) (not= by (:id row)) (neon/designing? row))]
+      (neon-ended! c row :overridden {:reason "started again" :by by})
+      (withdraw-design! c row))))
+
+(defn- start-worker*
+  "Start a Worker, or hand the task to Gemini Neon when varv.super.neon/choose
+  says so, and log the choice. A choice is made once per command id. It is made
+  only for a start the model would allow, since Neon's ticket is no command the
+  model can refuse."
+  [c principal {:keys [id args] :as cmd}]
+  (if (or (not (:neon c)) (not (:enabled (neon/settings (policy c)))) (locking (:db c) (store/done? (:db c) id)))
+    (start-claude* c principal cmd)
+    (let [{:keys [thread] :as args} (:args (model/authorize @(:state c) principal cmd))
+          planned (first (start-command c cmd))
+          _ (when-not (neon/row (:dir c) id) (model/decide @(:state c) principal planned))
+          choice (when-not (neon/row (:dir c) id) (neon-choice c cmd (:args planned)))
+          [row held] (locking neon-lock
+                       (let [row (or (neon/row (:dir c) id)
+                                     (neon/record! (:dir c)
+                                                   (merge choice
+                                                          {:event :decided :id id :at (str (now-inst c)) :at-ms (now-ms c) :thread thread :principal principal
+                                                           :workflow (or (:workflow args) (get-in planned [:args :workflow]))
+                                                           :project (some-> (get-in planned [:args :project]) name) :repo (get-in planned [:args :repo])
+                                                           :resolved-at (get-in @(:state c) [:threads thread :resolved-at])
+                                                           :args (cond-> args (:model choice) (assoc :model (:model choice)))})))]
+                         [row (cond (and (= :neon (:backend row)) (:ticket row) (not (#{:fell-back :failed} (:outcome row))))
+                                    (merge {:thread thread} (select-keys row [:backend :ticket :why :outcome]))
+                                    (neon/designing? row) (hand-off! c row))]))
+          r (or held (start-claude* c principal (assoc cmd :args (:args row))))]
+      (when-not (or held (:outcome row)) (neon-ended! c row :started {:worker (:id r)}))
+      (supersede-designs! c thread id)
+      r)))
+
+(defn- stop-designs!
+  "Stop the designs Neon has for THREAD and return their tickets, or nil when it
+  has none."
+  [c thread reason]
+  (when (:neon c)
+    (locking neon-lock
+      (let [designs (filter #(and (= thread (:thread %)) (neon/designing? %)) (neon/rows (:dir c)))]
+        (doseq [row designs]
+          (neon-ended! c row :stopped {:reason reason})
+          (withdraw-design! c row))
+        (seq (keep :ticket designs))))))
+
+(defn- check-design!
+  "Move ROW on by what utkik says of its ticket."
+  [c {:keys [id ticket thread at-ms resolved-at] :as row}]
+  (let [t (get-in @(:state c) [:threads thread])
+        {:keys [phase failed]
+         :as status} (when ticket
+                       (let [r (neon-call c :neon-status {:ticket ticket})]
+                         (or (:ok r) (when-not (= :down (:error r)) {:failed (or (:message r) "utkik lost the ticket")}))))
+        since (get (if status (swap! (:neon-silent c) dissoc id) (swap! (:neon-silent c) update id #(or % (now-ms c)))) id)
+        silent-ms (* 60000 (:unreachable-minutes (neon/settings (policy c))))]
+    (cond (and (:resolved-at t) (not= resolved-at (:resolved-at t))) (do (neon-ended! c row :dropped {:reason "the thread was archived"}) (withdraw-design! c row))
+          (nil? ticket) (when (> (- (now-ms c) at-ms) 60000) (hand-off! c row))
+          (nil? status) (when (>= (- (now-ms c) since) silent-ms) (fall-back! c row "utkik stopped answering"))
+          failed (fall-back! c row failed)
+          (= :stopped phase) (neon-ended! c row :stopped {:reason "stopped in utkik" :withdrawn true})
+          (#{:intake :designing} phase) nil
+          :else (do (neon-ended! c row :designed {:phase phase})
+                    (neon-says! c row "designed" (str "Gemini Neon's design " ticket " is ready to approve in utkik") {:news true})))))
+
+(defn neon-pass!
+  "Follow the designs handed to Neon: once every :check-seconds while there are
+  any, and once after a start of the controller."
+  [{:keys [dir neon-at] :as c}]
+  (when (and (:neon c) (some-> @neon-at (<= (now-ms c))))
+    (doseq [id (map :id (filter #(or (neon/designing? %) (neon/to-withdraw? %)) (neon/rows dir)))]
+      (locking neon-lock
+        (let [row (neon/row dir id)]
+          (try (cond (neon/designing? row) (check-design! c row)
+                     (neon/to-withdraw? row) (withdraw-design! c row))
+               (catch Exception e
+                 (binding [*out* *err*] (println "varv super: Neon's design for" (:thread row) "failed:" (ex-message e))))))))
+    (locking neon-lock
+      (reset! neon-at (when (some #(or (neon/designing? %) (neon/to-withdraw? %)) (neon/rows dir))
+                        (+ (now-ms c) (* 1000 (:check-seconds (neon/settings (policy c))))))))))
 
 (defn- accept*
   [c principal {:keys [id args] :as cmd}]
@@ -467,6 +647,7 @@
       :reply (model/linked st :replies (:id args))
       :worker (model/linked st :workers (:id args))
       :projects (projects c)
+      :routes (neon/listing (:dir c) st (:limit args))
       :vents (vents/listing (:dir c) args)
       :machine @(:machine c)
       :sections (let [now ((:now c))
@@ -703,10 +884,12 @@
               :resume! {:ok (resume* c principal cmd)}
               :steer! {:ok (steer* c principal cmd)}
               :cancel!
-              (let [r (run! c principal cmd)]
-                (reconcile! c)
-                (settle! c)
-                {:ok (:result r)})
+              (if-let [tickets (stop-designs! c (:thread (:args (model/authorize @(:state c) principal cmd))) (:reason args))]
+                {:ok {:backend :neon :stopped (vec tickets)}}
+                (let [r (run! c principal cmd)]
+                  (reconcile! c)
+                  (settle! c)
+                  {:ok (:result r)}))
               :archive!
               (let [r (run! c principal cmd)]
                 (doseq [w (vals (:workers @(:state c))) :when (and (= (:thread args) (:thread w)) (not (:owes w)))]
@@ -1283,6 +1466,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
        (catch Exception e (binding [*out* *err*] (println "varv super: compacting failed:" (ex-message e)))))
   (try (restart-router-when-idle! c)
        (catch Exception e (binding [*out* *err*] (println "varv super: restarting the Router failed:" (ex-message e)))))
+  (try (neon-pass! c)
+       (catch Exception e (binding [*out* *err*] (println "varv super: the Neon pass failed:" (ex-message e)))))
   (try (review-pass! c)
        (catch Exception e (binding [*out* *err*] (println "varv super: the skill review pass failed:" (ex-message e))))))
 
@@ -1292,7 +1477,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   record, the daily compaction, the model's timers and the notifications
   due) or EVERY, and at least a moment, so a deadline already past cannot
   spin it. Commits and pokes wake it sooner."
-  [{:keys [state notifier now health-ms machine-ms scan-ms last-health last-machine last-compact] :as c} every]
+  [{:keys [state notifier now health-ms machine-ms scan-ms last-health last-machine last-compact neon-at] :as c} every]
   (let [clock (now)
         st @state
         due (model/next-due st)
@@ -1302,6 +1487,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                        (- (+ @last-compact compact-ms) clock)]
                 every (conj every)
                 due (conj (- due clock))
+                (some-> neon-at deref) (conj (- @neon-at clock))
                 note (conj (if (> note clock) (- note clock) scan-ms)))]
     (max (min scan-ms 100) (apply min waits))))
 
@@ -1323,8 +1509,10 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   ServerSocket (for single-threaded DST). Accepts optional :db, :store-opts,
   :rng, :new-id, :notify-views!, :http-post, :single-threaded?, :skip-lock?
   and :mirror!, called with each change of the super state's facts
-  (varv.facts/mirror-super-state!); without it nothing is mirrored."
-  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router sessions reap-grace-ms notify now lock-opts skill-review
+  (varv.facts/mirror-super-state!); without it nothing is mirrored. :neon
+  (fn [command args]) asks utkik, as varv.utkik-client/call does; without it
+  every task gets a Claude Worker."
+  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router sessions reap-grace-ms notify now lock-opts skill-review neon
            db store-opts rng new-id notify-views! http-post mirror! single-threaded? skip-lock?]
     :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]
   (fs/create-dirs dir)
@@ -1350,7 +1538,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :last-health (atom (if (or manage-router (seq (:workers initial-state))) 0 (now)))
            :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom initial-state) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :landings (atom #{}) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
+           :in-flight (atom 0) :landings (atom #{}) :skill-review skill-review :neon neon :neon-at (atom (when neon 0)) :neon-silent (atom {}) :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (let [owner-tok (ensure-owner-token! c)]
       (mirror-changes! c #(facts/renewal @(:state c)))
@@ -1432,5 +1620,6 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 (defn -main
   "varv super serve: run the controller until killed or its code changes."
   []
-  (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true :mirror! facts/mirror-super-state! :web {:publish? true} :notify notify/desktop
+  (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true :neon #(utkik/call (utkik/data-dir) %1 %2)
+           :mirror! facts/mirror-super-state! :web {:publish? true} :notify notify/desktop
            :interval-ms (some-> (sysenv/getenv "VARV_SUPER_FOLLOW_MS") parse-long)}))

@@ -845,6 +845,11 @@
 
         []))))
 
-(connector/register! {:source :agy :start start :stop stop :dispatch dispatch :quota #(deref (:quota %))
+(defn- down-reason
+  [h]
+  (or (:auth @(:status h))
+      (when-not (agy-acp/current (:sup h)) "agy acp is not running")))
+
+(connector/register! {:source :agy :start start :stop stop :dispatch dispatch :quota #(deref (:quota %)) :down down-reason
                       :prepare-thread prepare-thread :new-thread new-thread
                       :fork-thread fork-thread :attachments true})

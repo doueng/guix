@@ -1065,9 +1065,10 @@
   (thread-of state thread)
   {:events [{:kind :note :thread thread :data {:text text}}] :result thread})
 
-(defmethod decide* :milestone! [state {{:keys [thread text news]} :args}]
-  (thread-of state thread)
-  {:events [{:kind :milestone :thread thread :data (cond-> {:text text} news (assoc :news true))}] :result thread})
+(defmethod decide* :milestone! [state {{:keys [thread text news reopen]} :args}]
+  {:events (cond-> [{:kind :milestone :thread thread :data (cond-> {:text text} news (assoc :news true))}]
+             (and (:resolved-at (thread-of state thread)) reopen) (conj {:kind :thread-reopened :thread thread :data {}}))
+   :result thread})
 
 (def followup-severities
   "How much a follow-up matters, in the order Needs you lists them."

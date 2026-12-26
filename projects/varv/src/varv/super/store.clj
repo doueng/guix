@@ -83,6 +83,11 @@
     (transduce (map read-event) (completing model/fold) model/empty-state
                (sq/query db ["select * from events where seq >= ? order by seq" from]))))
 
+(defn done?
+  "Whether a command under ID has been committed."
+  [db id]
+  (boolean (seq (sq/query db ["select 1 from commands where id = ?" id]))))
+
 (defn commit!
   "Run COMMAND for PRINCIPAL against STATE in one transaction. A command id
   seen before returns its stored result unchanged. Otherwise the model decides,
