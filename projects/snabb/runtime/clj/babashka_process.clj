@@ -127,10 +127,10 @@
              :err err)))
   ;; snabb: bb compiles this file with :clj, so deref takes a timeout.
   clojure.lang.IBlockingDeref
-            (deref [this timeout-ms timeout-value]
-                   (if (.waitFor proc timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
-                     @this
-                     timeout-value)))
+  (deref [this timeout-ms timeout-value]
+         (if (.waitFor proc timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
+           @this
+           timeout-value)))
 
 (defmethod print-method Process [proc ^java.io.Writer w]
   (.write w (pr-str (into {} proc))))

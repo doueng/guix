@@ -36,7 +36,7 @@
 ;; ## Nodes
 
 (defn- sexpr-unsupported []
-  (throw (ex-info "unsupported operation" {})) )
+  (throw (ex-info "unsupported operation" {})))
 
 (defrecord WhitespaceNode [whitespace]
   node/Node

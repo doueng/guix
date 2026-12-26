@@ -21,14 +21,14 @@
     (try
       (let [r (binding [snabb.net/*allow-restricted* true]
                 (http/request (cond-> {:method method :uri url :throw false :as :bytes
-                                     :client (http/client (assoc http/default-client-opts
-                                                                 :follow-redirects (if follow-redirects :normal :never)))}
-                              headers (assoc :headers headers)
-                              query-params (assoc :query-params query-params)
-                              form-params (assoc :form-params form-params)
-                              body (assoc :body body)
-                              basic-auth (assoc :basic-auth basic-auth)
-                              (and timeout (pos? timeout)) (assoc :timeout timeout))))
+                                       :client (http/client (assoc http/default-client-opts
+                                                                   :follow-redirects (if follow-redirects :normal :never)))}
+                               headers (assoc :headers headers)
+                               query-params (assoc :query-params query-params)
+                               form-params (assoc :form-params form-params)
+                               body (assoc :body body)
+                               basic-auth (assoc :basic-auth basic-auth)
+                               (and timeout (pos? timeout)) (assoc :timeout timeout))))
             hs (:headers r)]
         {:opts opts
          :status (:status r)

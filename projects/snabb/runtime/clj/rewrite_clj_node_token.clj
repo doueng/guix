@@ -93,6 +93,6 @@
   ([value]
    (token-node value (pr-str value)))
   ([value string-value]
-    (if (symbol? value)
-      (->SymbolNode value string-value nil)
-      (->TokenNode value string-value))))
+   (if (symbol? value)
+     (->SymbolNode value string-value nil)
+     (->TokenNode value string-value))))

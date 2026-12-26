@@ -227,7 +227,7 @@
     (let [st (:state ch)]
       (when-let [key (:ws-key @st)]
         (write! (:fd ch) (head-bytes 101 (:headers resp) [["Upgrade" "websocket"] ["Connection" "Upgrade"]
-                                                         ["Sec-WebSocket-Accept" (ws-accept key)]]))
+                                                          ["Sec-WebSocket-Accept" (ws-accept key)]]))
         (swap! st assoc :ws true))
       (when-let [f (:on-open @st)] (f ch)))
     (nil? resp) (send! ch {:status 404 :body ""})

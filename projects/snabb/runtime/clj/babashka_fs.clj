@@ -14,22 +14,22 @@
   ;; exposes them; squint reads :squint -> nothing here (it uses the flag above).
 
   (:require [clojure.java.io :as io]
-                          [clojure.string :as str]
-                          [clojure.walk :as walk])
+            [clojure.string :as str]
+            [clojure.walk :as walk])
   (:import [java.io File InputStream BufferedInputStream FileInputStream FileOutputStream]
-                         [java.net URI]
-                         [java.nio.file StandardOpenOption CopyOption
-                          DirectoryStream DirectoryStream$Filter
-                          Files
-                          FileSystems
-                          FileVisitOption
-                          FileVisitResult
-                          StandardCopyOption
-                          LinkOption Path
-                          FileVisitor]
-                         [java.nio.file.attribute BasicFileAttributes FileAttribute FileTime PosixFilePermissions PosixFilePermission]
-                         [java.nio.charset Charset]
-                         [java.util.zip GZIPInputStream GZIPOutputStream ZipInputStream ZipOutputStream ZipEntry]))
+           [java.net URI]
+           [java.nio.file StandardOpenOption CopyOption
+            DirectoryStream DirectoryStream$Filter
+            Files
+            FileSystems
+            FileVisitOption
+            FileVisitResult
+            StandardCopyOption
+            LinkOption Path
+            FileVisitor]
+           [java.nio.file.attribute BasicFileAttributes FileAttribute FileTime PosixFilePermissions PosixFilePermission]
+           [java.nio.charset Charset]
+           [java.util.zip GZIPInputStream GZIPOutputStream ZipInputStream ZipOutputStream ZipEntry]))
 
 (set! *warn-on-reflection* true)
 
@@ -68,11 +68,11 @@
   args as children relative to the parent."
   (^Path [path] (as-path path))
   (^Path [parent child]
-           (if parent
-             (if (string? child)
-               (.resolve ^Path (as-path parent) ^String child)
-               (.resolve ^Path (as-path parent) (as-path child)))
-             (as-path child)))
+         (if parent
+           (if (string? child)
+             (.resolve ^Path (as-path parent) ^String child)
+             (.resolve ^Path (as-path parent) (as-path child)))
+           (as-path child)))
   ([parent child & more]
    (reduce path (path parent child) more)))
 
@@ -541,7 +541,7 @@
    (create-dir dir nil))
   ([dir {:keys [:posix-file-permissions]}]
    (let [attrs (posix->attrs posix-file-permissions)]
-             (Files/createDirectory (as-path dir) attrs))))
+        (Files/createDirectory (as-path dir) attrs))))
 
 (defn create-dirs
   "Creates `dir` via [Files/createDirectories](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/nio/file/Files.html#createDirectories(java.nio.file.Path,java.nio.file.attribute.FileAttribute...)).
@@ -556,9 +556,9 @@
   ([dir] (create-dirs dir nil))
   ([dir {:keys [:posix-file-permissions]}]
    (let [p (as-path dir)]
-             (if (directory? p)
-               p
-               (Files/createDirectories (as-path dir) (posix->attrs posix-file-permissions))))))
+        (if (directory? p)
+          p
+          (Files/createDirectories (as-path dir) (posix->attrs posix-file-permissions))))))
 
 (defn set-posix-file-permissions
   "Sets `posix-file-permissions` on `path` via [Files/setPosixFilePermissions](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/nio/file/Files.html#setPosixFilePermissions(java.nio.file.Path,java.util.Set)).
@@ -692,11 +692,11 @@
   ([] (create-temp-dir {}))
   ([{:keys [:dir :prefix :posix-file-permissions] :as opts}]
    (let [attrs (posix->attrs posix-file-permissions)
-                 prefix (or prefix (str (java.util.UUID/randomUUID)))
+               prefix (or prefix (str (java.util.UUID/randomUUID)))
                  dir (or dir (:path opts))]
-             (if dir
-               (Files/createTempDirectory (as-path dir) prefix attrs)
-               (Files/createTempDirectory prefix attrs)))))
+        (if dir
+          (Files/createTempDirectory (as-path dir) prefix attrs)
+          (Files/createTempDirectory prefix attrs)))))
 
 (defn create-temp-file
   "Returns path to empty file created via [Files/createTempFile](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/nio/file/Files.html#createTempFile(java.nio.file.Path,java.lang.String,java.lang.String,java.nio.file.attribute.FileAttribute...)).
@@ -728,12 +728,12 @@
   ([] (create-temp-file {}))
   ([{:keys [:dir :prefix :suffix :posix-file-permissions] :as opts}]
    (let [attrs (posix->attrs posix-file-permissions)
-                 prefix (or prefix (str (java.util.UUID/randomUUID)))
+               prefix (or prefix (str (java.util.UUID/randomUUID)))
                  suffix (or suffix (str (java.util.UUID/randomUUID)))
                  dir (or dir (:path opts))]
-             (if dir
-               (Files/createTempFile (as-path dir) prefix suffix attrs)
-               (Files/createTempFile prefix suffix attrs)))))
+        (if dir
+          (Files/createTempFile (as-path dir) prefix suffix attrs)
+          (Files/createTempFile prefix suffix attrs)))))
 
 (defn create-sym-link
   "Creates a symbolic `link` to `target-path` via [Files/createSymbolicLink](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/nio/file/Files.html#createSymbolicLink(java.nio.file.Path,java.nio.file.Path,java.nio.file.attribute.FileAttribute...)).
@@ -814,7 +814,7 @@
    (create-file file nil))
   ([file {:keys [:posix-file-permissions]}]
    (let [attrs (posix->attrs posix-file-permissions)]
-             (Files/createFile (as-path file) attrs))))
+        (Files/createFile (as-path file) attrs))))
 
 (defn move
   "Moves or renames dir or file at `source-path` to `target-path` dir or file via [Files/move](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/nio/file/Files.html#move(java.nio.file.Path,java.nio.file.Path,java.nio.file.CopyOption...)).
@@ -830,15 +830,15 @@
   ([source-path target-path {:keys [:replace-existing
                                     :atomic-move]}]
    (let [target (as-path target-path)
-                 nofollow-links true
-                 link-opts (->link-opts nofollow-links)]
-             (if (Files/isDirectory target link-opts)
-               (Files/move (as-path source-path)
-                           (path target (file-name source-path))
-                           (->copy-opts replace-existing false atomic-move nofollow-links))
-               (Files/move (as-path source-path)
-                           target
-                           (->copy-opts replace-existing false atomic-move nofollow-links))))))
+                nofollow-links true
+                link-opts (->link-opts nofollow-links)]
+        (if (Files/isDirectory target link-opts)
+          (Files/move (as-path source-path)
+                      (path target (file-name source-path))
+                      (->copy-opts replace-existing false atomic-move nofollow-links))
+          (Files/move (as-path source-path)
+                      target
+                      (->copy-opts replace-existing false atomic-move nofollow-links))))))
 
 (defn parent
   "Returns parent path of `path` via [Path#getParent](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/nio/file/Path.html#getParent()).
@@ -911,12 +911,12 @@
    (read-attributes* path attributes nil))
   ([path attributes {:keys [:nofollow-links]}]
    (let [p (as-path path)
-                 link-opts (->link-opts nofollow-links)
+           link-opts (->link-opts nofollow-links)
                  attrs
                  (if (instance? String attributes)
                    (Files/readAttributes p ^String attributes link-opts)
                    (Files/readAttributes p ^Class attributes link-opts))]
-             attrs)))
+        attrs)))
 
 (defn read-attributes
   "Same as [[read-attributes*]] but returns requested `attributes` for `path` as a map with keywordized attribute keys.
@@ -1044,16 +1044,16 @@
    (touch path nil))
   ([path {:keys [time nofollow-links] :as opts}]
    (let [time (when time (->file-time time))
-                 path (as-path path)
+              path (as-path path)
                  time (or time (java.time.Instant/now))]
-             (try
-               (set-last-modified-time path time opts)
-               (catch java.nio.file.NoSuchFileException _
-                 (with-open [_chan (-> (java.nio.channels.FileChannel/open
-                                        path
-                                        (into-array [java.nio.file.StandardOpenOption/CREATE
-                                                     java.nio.file.StandardOpenOption/WRITE])))])
-                 (set-last-modified-time path time opts))))))
+        (try
+          (set-last-modified-time path time opts)
+          (catch java.nio.file.NoSuchFileException _
+            (with-open [_chan (-> (java.nio.channels.FileChannel/open
+                                   path
+                                   (into-array [java.nio.file.StandardOpenOption/CREATE
+                                                java.nio.file.StandardOpenOption/WRITE])))])
+            (set-last-modified-time path time opts))))))
 
 (defn list-dirs
   "Similar to [[list-dir]] but accepts multiple roots in `dirs` and returns the concatenated results.
@@ -1119,7 +1119,7 @@
   relative path information)."
   [path]
   (let [f-as-path (as-path path)]
-            (= f-as-path (.getFileName f-as-path))))
+       (= f-as-path (.getFileName f-as-path))))
 
 (defn which
   "Returns path to first executable `program` found in `:paths`, similar to the `which` Unix command.
@@ -1171,7 +1171,7 @@
 (defn- last-modified-1
   [file]
   (try (last-modified-time file)
-               (catch java.io.IOException _ epoch-file-time)))
+       (catch java.io.IOException _ epoch-file-time)))
 
 (defn- max-filetime [filetimes]
   (reduce #(if (file-time> %1 %2) %1 %2) epoch-file-time filetimes))
@@ -1309,12 +1309,12 @@
                                (let [root (str/replace (str root) \\ \/)]
                                  #(str/replace % (re-pattern (str "^" (java.util.regex.Pattern/quote root) "/")) "")))
                              identity)]
-             (with-open [zos (ZipOutputStream.
-                              (FileOutputStream. (file zip-file)))]
-               (doseq [zpath entries]
-                 (copy-to-zip zos zpath #(when-not (same-file? % zip-file)
-                                           (path-fn %)))))
-             zip-file)))
+        (with-open [zos (ZipOutputStream.
+                         (FileOutputStream. (file zip-file)))]
+          (doseq [zpath entries]
+            (copy-to-zip zos zpath #(when-not (same-file? % zip-file)
+                                      (path-fn %)))))
+        zip-file)))
 
 ;;;; GZip
 
@@ -1343,7 +1343,7 @@
      (when-let [p (parent output-file)]
        (create-dirs p))
      (with-open [fis (Files/newInputStream (as-path gz-file) (into-array java.nio.file.OpenOption []))
-                         gzis (GZIPInputStream. fis)]
+                     gzis (GZIPInputStream. fis)]
                (Files/copy ^java.io.InputStream gzis output-file
                            (->copy-opts replace-existing nil nil nil)))
      output-file)))
@@ -1499,8 +1499,8 @@
   ([file bytes] (write-bytes file bytes nil))
   ([file bytes {:keys [append] :as opts}]
    (let [path (as-path file)
-                 opts (->open-options opts)]
-             (java.nio.file.Files/write path ^bytes bytes opts))))
+              opts (->open-options opts)]
+        (java.nio.file.Files/write path ^bytes bytes opts))))
 
 (defn write-lines
   "Writes `lines`, a seqable of strings, to `file` via [Files/write](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/nio/file/Files.html#write(java.nio.file.Path,java.lang.Iterable,java.nio.charset.Charset,java.nio.file.OpenOption...)).
@@ -1521,9 +1521,9 @@
                 :or {charset "utf-8"}
                 :as opts}]
    (java.nio.file.Files/write (as-path file)
-                                      lines
-                                      (->charset charset)
-                                      (->open-options (dissoc opts :charset)))))
+                              lines
+                              (->charset charset)
+                              (->open-options (dissoc opts :charset)))))
 
 (defn slurp
   "Reads file as text.

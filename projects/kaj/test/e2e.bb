@@ -133,8 +133,8 @@
     (reset! server-pid (.pid (:proc proc))))
 
   (let [st0 (poll-until hang-ms #(let [r (ctl-raw "status")]
-                                (when (zero? (:exit r))
-                                  (json/parse-string (:out r) true))))]
+                                  (when (zero? (:exit r))
+                                    (json/parse-string (:out r) true))))]
     (gate! (and (map? st0) (:ok st0)) "isolated kaj server started and answered status")
     (gate! (false? (:wayland st0)) "headless daemon reports wayland=false")
     (gate! (= 1 (count (:tabs st0))) (str "starts with 1 default tab (got " (count (:tabs st0)) ")"))
@@ -315,7 +315,7 @@
       (profile-ctl "input" (str dp) (b64 "echo PROFILE=[$KAJ_PROFILE]\r"))
       (let [r (poll-until hang-ms #(let [o (:out (p/shell {:out :string :err :string :continue true :env (profile-env)}
                                                        kaj-bin "ctl" "read" (str dp)))]
-                                  (when (str/includes? o "PROFILE=[]") o)))]
+                                    (when (str/includes? o "PROFILE=[]") o)))]
         (gate! (boolean r) "a shell in the profile Kaj does not see KAJ_PROFILE")))
     (gate! (= (mapv :id (:tabs main-before)) (mapv :id (:tabs (ctl-json "status"))))
            "the main Kaj's tabs are unchanged beside the profile Kaj"))

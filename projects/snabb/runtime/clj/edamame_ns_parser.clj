@@ -72,11 +72,11 @@
                                                        spec)
                                           :package (when last-dot-idx
                                                      (symbol (subs spec-str 0 last-dot-idx)))}])
-                                        (let [[pkg & classes] spec]
-                                          (map (fn [clazz]
-                                                 {:full-classname (symbol (str pkg "." clazz))
-                                                  :package pkg
-                                                  :classname clazz}) classes))))
+                                      (let [[pkg & classes] spec]
+                                        (map (fn [clazz]
+                                               {:full-classname (symbol (str pkg "." clazz))
+                                                :package pkg
+                                                :classname clazz}) classes))))
                                   specs))
                         (:import references))]
     ;;(println exp)
@@ -85,8 +85,7 @@
      :requires requires
      :aliases (reduce (fn [acc require]
                         (if-let [alias (or (:as require)
-                                           (:as-alias require))
-                                 ]
+                                           (:as-alias require))]
                           (assoc acc alias (:lib require))
                           acc))
                       {}

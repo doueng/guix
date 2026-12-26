@@ -75,7 +75,7 @@
       (seq (persistent! key-vals)))))
 
 (defn- syntax-quote* [{:keys [:gensyms] :as ctx}
-                     reader form]
+                      reader form]
   (cond
     (special-symbol? form) (list 'quote form)
     (symbol? form)

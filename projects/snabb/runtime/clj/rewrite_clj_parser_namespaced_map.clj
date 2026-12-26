@@ -7,7 +7,7 @@
   (:require [rewrite-clj.node.namespaced-map :as nsmap]
             [rewrite-clj.node.protocols :as node]
             [rewrite-clj.node.whitespace :as nws]
-            [rewrite-clj.reader :as reader] ))
+            [rewrite-clj.reader :as reader]))
 
 #?(:clj (set! *warn-on-reflection* true))
 

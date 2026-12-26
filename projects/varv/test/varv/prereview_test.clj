@@ -101,12 +101,12 @@
             :in-comment-test :in-string-test :in-docstring-test :moved-test :context-test :sleep-other}))
 
 (def gen-review-case
-  "Half the cases plant a Thread/sleep in a test and the rest plant nothing
-  the lint flags, so the few reviews a trial affords see both outcomes."
-  (gen/let [files gen-case plant? gen/boolean]
-    (if plant?
-      (-> files (assoc-in [0 :path] "r0/test/a_test.clj") (assoc-in [0 :test?] true) (update-in [0 :kinds] conj :sleep))
-      (mapv #(update % :kinds (fn [ks] (remove #{:sleep :sleep-nested :sleep-marked :redefs} ks))) files))))
+  "Each case is a pair: the files with a Thread/sleep planted in a test and
+  the same files with nothing the lint flags, so every trial sees both outcomes
+  (a random pick missed one of them in a few-trial run)."
+  (gen/let [files gen-case]
+    [(-> files (assoc-in [0 :path] "r0/test/a_test.clj") (assoc-in [0 :test?] true) (update-in [0 :kinds] conj :sleep))
+     (mapv #(update % :kinds (fn [ks] (remove #{:sleep :sleep-nested :sleep-marked :redefs} ks))) files)]))
 
 (def ^:private repro "! grep -q bug file.txt")
 
@@ -124,7 +124,8 @@
     (spit script (pr-str ["VERDICT: pass\nThe mechanism explains the grep result."]))
     (props/check
      "wf review refuses a flagged evidence diff" 16
-     (prop/for-all [files gen-review-case]
+     (prop/for-all [cases gen-review-case]
+       (every? (fn [files]
        (let [id (diagnose-run!)
              ev (:evidence (wf/status id))
              _ (spit (str (fs/path ev "other.diff")) (diff-text files))
@@ -135,5 +136,5 @@
          (props/reached! (if flagged? :refused :reviewed))
          (if flagged?
            (and (instance? Exception r) (str/includes? (ex-message r) "other.diff") (empty? verdicts) (empty? reviews))
-           (and (= :pass (:verdict r)) (= 1 (count verdicts))))))
+           (and (= :pass (:verdict r)) (= 1 (count verdicts)))))) cases))
      :reach #{:refused :reviewed})))

@@ -95,9 +95,9 @@
   "Parses char to num"
   [^Character c]
   (let [i (int c)
-                    i (- i 48)]
-                (when (<= 0 i 9)
-                  i)))
+          i (- i 48)]
+       (when (<= 0 i 9)
+         i)))
 
 (defn- array-dim [^String sym]
   (when (== 1 (str-len sym))
@@ -122,7 +122,7 @@
                   [ns sym]
                   (when (and (not (= "" sym))
                              (not (parse-long* (.charAt sym 0)))
-                             (or (= "/" sym )
+                             (or (= "/" sym)
                                  (== -1 (.indexOf sym "/"))))
                     [ns sym]))))))
         (when (or (= "/" token)

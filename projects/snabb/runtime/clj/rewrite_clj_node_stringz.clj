@@ -7,7 +7,7 @@
 (ns ^:no-doc rewrite-clj.node.stringz
   (:require [clojure.string :as string]
             [snabb.tools-reader.edn :as edn]
-            [rewrite-clj.node.protocols :as node] ))
+            [rewrite-clj.node.protocols :as node]))
 
 #?(:clj (set! *warn-on-reflection* true))
 
