@@ -3913,6 +3913,24 @@ test "font fallback scan finds a face for a glyph the primary font lacks in syml
     }
 }
 
+test "text rendering curve fixes endpoints, is monotone and never lightens" {
+    const ttf = @import("render/ttf.zig");
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const r = prng.random();
+    for ([_]ttf.TextRendering{ .stock, .coretext, .oled }) |mode| {
+        try std.testing.expectEqual(@as(f32, 0.0), ttf.curveCoverage(mode, 0.0));
+        try std.testing.expectEqual(@as(f32, 1.0), ttf.curveCoverage(mode, 1.0));
+        for (0..2000) |_| {
+            const a = r.float(f32);
+            const b = r.float(f32);
+            const lo = @min(a, b);
+            const hi = @max(a, b);
+            try std.testing.expect(ttf.curveCoverage(mode, lo) <= ttf.curveCoverage(mode, hi));
+            try std.testing.expect(ttf.curveCoverage(mode, a) >= a - 1e-6);
+        }
+    }
+}
+
 test "Pure Zig/Malm TrueType rasterizer, GSUB emoji shaper, and CBDT PNG colour strikes" {
     const ttf = @import("render/ttf.zig");
     const paths = @import("paths.zig");

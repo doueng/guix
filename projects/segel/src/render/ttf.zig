@@ -2,6 +2,29 @@ const std = @import("std");
 const image = @import("image.zig");
 const tm = @import("ttf_math_malm");
 
+/// Glyph coverage curve, after aurora-silicon/clearstem (MIT): stem
+/// darkening so thin light-on-dark strokes keep their weight.
+/// stock = plain coverage; coretext = mild; oled = strong (linear-light feel).
+pub const TextRendering = enum { stock, coretext, oled };
+pub var text_rendering: TextRendering = .stock;
+
+pub fn parseTextRendering(s: []const u8) TextRendering {
+    if (std.mem.eql(u8, s, "coretext")) return .coretext;
+    if (std.mem.eql(u8, s, "oled")) return .oled;
+    return .stock;
+}
+
+/// Maps coverage in [0,1] to adjusted coverage: fixes 0 and 1, monotone, >= input.
+pub fn curveCoverage(mode: TextRendering, cov: f32) f32 {
+    const a = std.math.clamp(cov, 0.0, 1.0);
+    const inv_gamma: f32 = switch (mode) {
+        .stock => return a,
+        .coretext => 1.0 / 1.3,
+        .oled => 1.0 / 1.8,
+    };
+    return std.math.pow(f32, a, inv_gamma);
+}
+
 pub const QuadCurve = struct {
     x0: f32,
     y0: f32,
@@ -880,7 +903,7 @@ pub const FontFace = struct {
             var accum: f32 = 0.0;
             for (0..w) |col| {
                 accum += cov[col];
-                pixels[row * w + col] = tm.coverage_to_alpha(accum + area[col]);
+                pixels[row * w + col] = tm.coverage_to_alpha(curveCoverage(text_rendering, @abs(accum + area[col])));
             }
         }
 
