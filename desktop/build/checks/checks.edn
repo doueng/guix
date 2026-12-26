@@ -7,8 +7,9 @@
    :checks ["make lint"]}
   {:name "checks runner"
    :paths ["desktop/build/checks/{affected,common,lint,parinfer}.*" "desktop/build/checks/affected-test.bb"
-           "desktop/build/checks/metadata_sync.clj" "desktop/build/checks/checks.edn" "desktop/build/checks/scheme.scm" "Makefile"]
-   :checks ["snabb desktop/build/checks/affected-test.bb"]}
+           "desktop/build/checks/parinfer-test.bb" "desktop/build/checks/metadata_sync.clj"
+           "desktop/build/checks/checks.edn" "desktop/build/checks/scheme.scm" "Makefile"]
+   :checks ["snabb desktop/build/checks/affected-test.bb" "snabb desktop/build/checks/parinfer-test.bb"]}
   {:name "dedup-scan"
    :paths ["desktop/bin/dedup-scan" "desktop/lib/dedup_scan.clj" "desktop/build/dedup/**"]
    :checks ["snabb desktop/build/dedup/test.bb"]}

@@ -49,22 +49,41 @@
                           (p/shell {:dir root :out :string :err :string} "git" "ls-files"))]
     (map #(str (fs/path root %)) (remove str/blank? (str/split-lines out)))))
 
-(let [args *command-line-args*
-      fix? (some #{"--fix"} args)
-      root (or (second (drop-while #(not= "--root" %) args))
-               (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*)))))))
-      excl (second (drop-while #(not= "--exclude" %) args))
-      named (remove #(or (#{"--fix" "--root" "--exclude"} %) (= % root) (= % excl)) args)
-      raw (or (seq named) (tracked root))
-      files (cond->> (filter #(and (fs/regular-file? %) (options %)) raw)
-              excl (remove #(str/starts-with? % (str root "/" excl))))
-      bad (->> files (pmap (fn [f] [f (problem f)])) (filter second) doall)
-      left (if fix? (doall (keep (fn [[f _]] (when-let [why (fix! f)] [f why])) bad)) bad)]
-  (doseq [[f why] bad]
-    (println (str (let [a (fs/absolutize f)] (if (fs/starts-with? a root) (fs/relativize root a) a)) ": " why
-                  (when (and fix? (not (some #{f} (map first left)))) " (fixed)"))))
-  (when (and (seq left) (not fix?))
-    (println (str "Fix with: snabb " *file* " --fix"
-                  (when (some #{"--root"} args) (str " --root " root))
-                  (when (seq named) " FILE..."))))
-  (System/exit (if (seq left) 1 0)))
+(defn parse-args [args default-root]
+  (loop [[a & more :as xs] args
+         opts {:fix? false :all? false :root default-root :root-set? false :excl nil :named []}]
+    (cond
+      (empty? xs) opts
+      (= a "--fix") (recur more (assoc opts :fix? true))
+      (= a "--all") (recur more (assoc opts :all? true))
+      (= a "--root") (recur (rest more) (assoc opts :root (first more) :root-set? true))
+      (= a "--exclude") (recur (rest more) (assoc opts :excl (first more)))
+      :else (recur more (update opts :named conj a)))))
+
+(defn rel-path [root f]
+  (let [a (fs/absolutize f)]
+    (str (if (fs/starts-with? a root) (fs/relativize root a) a))))
+
+(let [default-root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/absolutize *file*))))))
+      {:keys [fix? all? root root-set? excl named]} (parse-args *command-line-args* default-root)]
+  (when (and fix? (empty? named) (not all?))
+    (binding [*out* *err*]
+      (println (str "parinfer.bb --fix requires explicit FILE... arguments (or --all to rewrite every tracked file"
+                    (when excl (str " outside " excl)) ").")))
+    (System/exit 2))
+  (let [raw (or (seq named) (tracked root))
+        files (cond->> (filter #(and (fs/regular-file? %) (options %)) raw)
+                excl (remove #(str/starts-with? (str (fs/absolutize %))
+                                                (str (fs/absolutize (fs/path root excl)) "/"))))
+        bad (->> files (pmap (fn [f] [f (problem f)])) (filter second) doall)
+        left (if fix? (doall (keep (fn [[f _]] (when-let [why (fix! f)] [f why])) bad)) bad)]
+    (doseq [[f why] bad]
+      (println (str (rel-path root f) ": " why
+                    (when (and fix? (not (some #{f} (map first left)))) " (fixed)"))))
+    (when (and (seq left) (not fix?))
+      (let [rels (mapv #(rel-path root (first %)) left)]
+        (println (str "Fix with: snabb " *file* " --fix"
+                      (when root-set? (str " --root " root))
+                      (when excl (str " --exclude " excl))
+                      " " (str/join " " rels)))))
+    (System/exit (if (seq left) 1 0))))
