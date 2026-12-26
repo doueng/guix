@@ -299,7 +299,8 @@
                            (spit (str f) (str (record-json r i) "\n") :append true)
                            (swap! m update-in [:records id] (fnil conj []) r)))
         opts (merge (fake-acp-opts fake)
-                    {:brain-dir brain :limit limit :proc-dir proc :background false
+                    ;; The model has no streamed :final until open ends the turn; a debounce flush landing mid-case (slow host) would show one.
+                     {:brain-dir brain :limit limit :proc-dir proc :background false :debounce-ms 3600000
                      :paster (fn [pane text] (when-not (:kaj-down @m) (swap! pastes conj [pane text])))})
         _ (write-listing! fake {})
         dir (temp-dir "utkik-agy-test")
