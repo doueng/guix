@@ -13,8 +13,13 @@
                (not (re-find #"[{}()<>=_\\/`*#|\[\]~$@]|--|\.(clj|zig|scm|md|edn|bb|html)\b|\d\d\d" s)))
       (str (str/replace s #"[.;,]$" "") "."))))
 
+(defn- super-db []
+  (let [d (or (System/getenv "XDG_DATA_HOME") (str home "/.local/share"))
+        base (if (and (not (fs/exists? (str d "/varv"))) (fs/exists? (str d "/bbh"))) "bbh" "varv")]
+    (str d "/" base "/super/super.db")))
+
 (defn prompts [dir n]
-  (let [db (str home "/.local/share/bbh/super/super.db")
+  (let [db (super-db)
         titles (->> (str/split-lines (:out (p/sh "sqlite3" db "select data from threads")))
                     (keep #(try (:title (edn/read-string {:default (fn [_ v] v)} %)) (catch Exception _ nil))))
         subjects (mapcat (fn [r] (let [d (str (fs/parent r))]

@@ -19,10 +19,16 @@
                          rest (gen/such-that #(not (str/blank? %)) segment)]
                  (str root rest))
                (gen/let [p (gen/elements lp/system-prefixes) tail (gen/not-empty gen/string-alpha-numeric)]
-                 (str p "-" tail))]))
+                 (str p "-" tail))
+               (gen/let [kind (gen/elements ["share" "state"])
+                         app (gen/elements ["varv" "bbh"])
+                         tail (gen/elements ["" "/super/super.db" "/workflows"])]
+                 (str "~/.local/" kind "/" app tail))]))
 (def safe-lit (gen/one-of [(gen/fmap #(str % "/") (gen/elements lp/system-prefixes))
                            (gen/elements lp/system-prefixes)
                            (gen/return "/run/")
+                           (gen/return "~/.local/share/varv-replay/bin")
+                           (gen/return "~/.local/state/varv-cutover.edn")
                            (gen/fmap #(str "/tmp/" %) segment)
                            (gen/fmap #(str "run/" %) segment)]))
 

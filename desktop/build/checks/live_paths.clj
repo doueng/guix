@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]))
 
 (def literal #"\"(/run/|/sys/fs/bpf/)[^\"]*\"")
+(def varv-state-literal #"\"[^\"]*\.local/(?:share|state)/(?:varv|bbh)(?:/[^\"]*)?\"")
 
 (def system-prefixes
   "Read-only Guix system paths: a test reading them cannot disturb the session."
@@ -33,6 +34,8 @@
    "desktop/build/root-helper/test.bb" "joins every path onto a scratch root"
    "desktop/build/biogate/test.bb" "joins every path onto a scratch root"
    "desktop/build/greeter/greetd-start-test.bb" "joins every path onto a scratch root"
+   "desktop/lib/disk_prune.clj" "prunes zig caches in both legacy bbh and migrated varv workspace trees"
+   "desktop/build/disk-prune/test.bb" "fixture paths for disk-prune tests, never live state"
    "desktop/build/stale/test.bb" "fixture data, never opened"
    "desktop/build/switch/test.bb" "fixture data, never opened"
    "desktop/build/yt-play/test.clj" "fixture data, never opened"
@@ -62,16 +65,32 @@
         :when (not (or (= "/run/" lit) (system-path? lit)))]
     [(inc i) lit]))
 
+(defn state-hits
+  "[line literal] for each hardcoded .local/(share|state)/(varv|bbh) literal in TEXT."
+  [text]
+  (for [[i line] (map-indexed vector (str/split-lines text))
+        :when (not (re-find #"^\s*(;|//)" line))
+        m (re-seq varv-state-literal line)]
+    [(inc i) (subs m 1 (dec (count m)))]))
+
 (defn problems
   "Lint lines for FILES, a map of tracked path to [first-line text-fn]."
   [files]
   (concat
    (for [[f [first-line text]] (sort-by key files)
          :when (and (code-file? f first-line) (not (allowed-file? f)))
-         [n lit] (hits (text))]
-     (str f ":" n ": live path " (pr-str lit)
-          "; take it from session/runtime-dir or an env override (desktop/lib/test_env.clj),"
-          " or list the file in checks.live-paths/allow with why it owns the path"))
+         :let [body (text)]
+         [_ msg] (sort-by first
+                          (concat
+                           (for [[n lit] (hits body)]
+                             [n (str f ":" n ": live path " (pr-str lit)
+                                     "; take it from session/runtime-dir or an env override (desktop/lib/test_env.clj),"
+                                     " or list the file in checks.live-paths/allow with why it owns the path")])
+                           (for [[n lit] (state-hits body)]
+                             [n (str f ":" n ": hardcoded varv/bbh state path " (pr-str lit)
+                                     "; resolve through varv.sysenv/app-dir (or VARV_SUPER_DIR / XDG_*),"
+                                     " or list the file in checks.live-paths/allow with why it owns the path")])))]
+     msg)
    (for [k (sort (keys allow))
          :when (not-any? #(if (str/ends-with? k "/") (str/starts-with? % k) (= % k)) (keys files))]
      (str "checks.live-paths/allow names " k ", which no tracked file matches; remove it"))))
