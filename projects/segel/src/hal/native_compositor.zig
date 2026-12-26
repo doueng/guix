@@ -1218,8 +1218,10 @@ pub const NativeCompositor = struct {
         self.sgtg2.setTexOps(self.out.texOps());
     }
 
+    const default_compositor: NativeCompositor = .{};
+
     fn initCore(self: *NativeCompositor, cfg: Config) !void {
-        self.* = .{};
+        @memcpy(std.mem.asBytes(self), std.mem.asBytes(&default_compositor));
         hotswap.initDefaults();
         const ep_rc = linux.epoll_create1(linux.EPOLL.CLOEXEC);
         if (@as(isize, @bitCast(ep_rc)) < 0) return error.EpollCreateFailed;
@@ -1421,13 +1423,13 @@ pub const NativeCompositor = struct {
     }
 
     pub fn importPhoenix(self: *NativeCompositor, snap: wl_server.PhoenixSnapshot) !void {
-        self.* = .{};
+        @memcpy(std.mem.asBytes(self), std.mem.asBytes(&default_compositor));
         hotswap.initDefaults();
         const ep_rc = linux.epoll_create1(linux.EPOLL.CLOEXEC);
         if (@as(isize, @bitCast(ep_rc)) < 0) return error.EpollCreateFailed;
         self.epoll_fd = @intCast(ep_rc);
         self.sgtg2_watcher = .{ .epoll_fd = self.epoll_fd };
-        self.wl = try wl_server.NativeWaylandServer.importPhoenix(snap);
+        try self.wl.importPhoenixInto(snap);
         self.evdev_mgr = try evdev.EvdevManager.init();
         self.epollAdd(self.evdev_mgr.epoll_fd);
         if (self.wl.listen_fd >= 0) self.epollAdd(self.wl.listen_fd);

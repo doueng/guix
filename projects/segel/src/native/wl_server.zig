@@ -3,6 +3,7 @@ const linux = std.os.linux;
 const limits = @import("limits");
 const sgtg2 = @import("sgtg2");
 const wire = @import("wl_wire_malm");
+const dnd_core = @import("dnd_core_malm");
 const clip = @import("clip_malm");
 const evdev = @import("../input/evdev.zig");
 const keymap = @import("keymap_malm");
@@ -861,6 +862,8 @@ pub const DataSource = struct {
     client_idx: u16 = 0,
     obj_id: u32 = 0,
     family: SelectionFamily = .core,
+    dnd_actions: u8 = 0,
+    dnd_actions_set: bool = false,
     mime_bufs: [8][64]u8 = @splat(@splat(0)),
     mime_lens: [8]u8 = @splat(0),
     mime_count: usize = 0,
@@ -886,6 +889,22 @@ pub const DataOffer = struct {
     family: SelectionFamily = .core,
     dev_id: u32 = 0,
     which: Selection = .clipboard,
+};
+
+pub const DndSession = struct {
+    phase: dnd_core.DndPhase = .idle,
+    source_idx: ?u16 = null,
+    origin_client: u16 = 0,
+    origin_surface: ?SurfaceHandle = null,
+    icon_surface: ?SurfaceHandle = null,
+    target_surface: ?SurfaceHandle = null,
+    target_client: ?u16 = null,
+    target_dev_id: u32 = 0,
+    target_offer_idx: ?u16 = null,
+    target_actions: u32 = 0,
+    target_preferred: u32 = 0,
+    target_accepted: bool = false,
+    chosen_action: u32 = dnd_core.action_none,
 };
 
 pub const ScreencopyFrame = struct {
@@ -1529,6 +1548,14 @@ pub const WlWriter = struct {
         }
     }
 
+    pub fn putNullableString(self: *WlWriter, s: ?[]const u8) void {
+        if (s) |str| {
+            self.putString(str);
+        } else {
+            self.putU32(0);
+        }
+    }
+
     pub fn putArray(self: *WlWriter, bytes: []const u8) void {
         const blen: u32 = @intCast(bytes.len);
         self.putU32(blen);
@@ -1604,6 +1631,7 @@ pub const NativeWaylandServer = struct {
 
     selection_source_idx: ?u16 = null,
     primary_source_idx: ?u16 = null,
+    dnd: DndSession = .{},
     capture_clipboard: bool = false,
     internal_clip_buf: ?[]u8 = null,
     clip_writes: [4]ClipWrite = @splat(.{}),
@@ -1749,23 +1777,29 @@ pub const NativeWaylandServer = struct {
         return snap;
     }
 
-    pub fn importPhoenix(snap: PhoenixSnapshot) !NativeWaylandServer {
+    const default_server: NativeWaylandServer = .{};
+
+    pub fn importPhoenixInto(self: *NativeWaylandServer, snap: PhoenixSnapshot) !void {
         if (snap.magic != 0x53475058) return error.InvalidPhoenixMagic;
         if (snap.version != 1) return error.UnsupportedPhoenixVersion;
         if (snap.client_count > MAX_CLIENTS) return error.InvalidClientCount;
-        var srv: NativeWaylandServer = .{
-            .listen_fd = snap.listen_fd,
-            .next_serial = if (snap.next_serial == 0) 1 else snap.next_serial,
-            .output_w = if (snap.output_w > 0) snap.output_w else 2560,
-            .output_h = if (snap.output_h > 0) snap.output_h else 1600,
-            .output_scale = if (snap.output_scale > 0) snap.output_scale else 2,
-            .output_scale_120 = if (snap.output_scale_120 > 0) snap.output_scale_120 else 240,
-        };
+        @memcpy(std.mem.asBytes(self), std.mem.asBytes(&default_server));
+        self.listen_fd = snap.listen_fd;
+        self.next_serial = if (snap.next_serial == 0) 1 else snap.next_serial;
+        self.output_w = if (snap.output_w > 0) snap.output_w else 2560;
+        self.output_h = if (snap.output_h > 0) snap.output_h else 1600;
+        self.output_scale = if (snap.output_scale > 0) snap.output_scale else 2;
+        self.output_scale_120 = if (snap.output_scale_120 > 0) snap.output_scale_120 else 240;
         for (0..snap.client_count) |i| {
             if (snap.client_fds[i] >= 0) {
-                _ = srv.addClientFd(snap.client_fds[i]);
+                _ = self.addClientFd(snap.client_fds[i]);
             }
         }
+    }
+
+    pub fn importPhoenix(snap: PhoenixSnapshot) !NativeWaylandServer {
+        var srv: NativeWaylandServer = undefined;
+        try srv.importPhoenixInto(snap);
         return srv;
     }
 
@@ -1816,6 +1850,11 @@ pub const NativeWaylandServer = struct {
         for (&self.data_offers) |*do| if (do.used and do.client_idx == ci16) {
             do.* = .{};
         };
+        if (self.dnd.phase != .idle) {
+            if (self.dnd.origin_client == ci16 or (self.dnd.target_client != null and self.dnd.target_client.? == ci16)) {
+                self.dndCancel();
+            }
+        }
         for (&self.screencopy_frames) |*sf| if (sf.used and sf.client_idx == ci16) {
             sf.* = .{};
         };
@@ -3228,6 +3267,252 @@ pub const NativeWaylandServer = struct {
                 self.broadcastSelection(which);
             }
         }
+        if (self.dnd.phase != .idle and self.dnd.source_idx == idx) {
+            self.dnd.source_idx = null;
+            self.dndCancel();
+        }
+    }
+
+    pub fn dndActive(self: *const NativeWaylandServer) bool {
+        return self.dnd.phase == .dragging;
+    }
+
+    fn dndSourceActions(self: *const NativeWaylandServer) u32 {
+        const si = self.dnd.source_idx orelse return dnd_core.action_none;
+        if (si >= self.data_sources.len or !self.data_sources[si].used) return dnd_core.action_none;
+        const ds = &self.data_sources[si];
+        return if (ds.dnd_actions_set) @as(u32, ds.dnd_actions) else dnd_core.action_copy;
+    }
+
+    fn dndSourceVersion(self: *NativeWaylandServer) u32 {
+        const si = self.dnd.source_idx orelse return 1;
+        if (si >= self.data_sources.len or !self.data_sources[si].used) return 1;
+        const ds = &self.data_sources[si];
+        const cl = &self.clients[ds.client_idx];
+        if (!cl.used) return 1;
+        return if (cl.findObj(ds.obj_id)) |o| o.version else 1;
+    }
+
+    fn dndSendSourceTarget(self: *NativeWaylandServer, mime: ?[]const u8) void {
+        const si = self.dnd.source_idx orelse return;
+        if (si >= self.data_sources.len or !self.data_sources[si].used) return;
+        const ds = &self.data_sources[si];
+        const owner = &self.clients[ds.client_idx];
+        if (!owner.used) return;
+        var w: WlWriter = .{};
+        w.putNullableString(mime);
+        owner.queueTx(w.finish(ds.obj_id, 0));
+        _ = owner.flushTx();
+    }
+
+    fn dndSendSourceAction(self: *NativeWaylandServer, action: u32) void {
+        const si = self.dnd.source_idx orelse return;
+        if (si >= self.data_sources.len or !self.data_sources[si].used) return;
+        if (self.dndSourceVersion() < 3) return;
+        const ds = &self.data_sources[si];
+        const owner = &self.clients[ds.client_idx];
+        if (!owner.used) return;
+        var w: WlWriter = .{};
+        w.putU32(action);
+        owner.queueTx(w.finish(ds.obj_id, 5));
+        _ = owner.flushTx();
+    }
+
+    fn dndSendSourceEvent(self: *NativeWaylandServer, opcode: u16, min_ver: u32) void {
+        const si = self.dnd.source_idx orelse return;
+        if (si >= self.data_sources.len or !self.data_sources[si].used) return;
+        if (self.dndSourceVersion() < min_ver) return;
+        const ds = &self.data_sources[si];
+        const owner = &self.clients[ds.client_idx];
+        if (!owner.used) return;
+        var w: WlWriter = .{};
+        owner.queueTx(w.finish(ds.obj_id, opcode));
+        _ = owner.flushTx();
+    }
+
+    fn dndLeaveTarget(self: *NativeWaylandServer) void {
+        if (self.dnd.target_client) |tci| {
+            if (tci < MAX_CLIENTS and self.clients[tci].used and self.dnd.target_dev_id != 0) {
+                var lw: WlWriter = .{};
+                self.clients[tci].queueTx(lw.finish(self.dnd.target_dev_id, 2));
+                _ = self.clients[tci].flushTx();
+            }
+        }
+        if (self.dnd.target_offer_idx) |oi| {
+            if (oi < self.data_offers.len and self.data_offers[oi].used) {
+                const do = &self.data_offers[oi];
+                if (do.client_idx < MAX_CLIENTS and self.clients[do.client_idx].used) {
+                    if (self.clients[do.client_idx].findObj(do.obj_id)) |o| o.slot_idx = inert_slot;
+                }
+                do.* = .{};
+            }
+        }
+        self.dnd.target_surface = null;
+        self.dnd.target_client = null;
+        self.dnd.target_dev_id = 0;
+        self.dnd.target_offer_idx = null;
+        self.dnd.target_actions = 0;
+        self.dnd.target_preferred = 0;
+        self.dnd.target_accepted = false;
+        self.dnd.chosen_action = dnd_core.action_none;
+    }
+
+    fn dndUpdateAction(self: *NativeWaylandServer, offer_idx: u16) void {
+        if (offer_idx >= self.data_offers.len or !self.data_offers[offer_idx].used) return;
+        const do = &self.data_offers[offer_idx];
+        const src_actions = self.dndSourceActions();
+        const chosen = dnd_core.negotiate_action(src_actions, self.dnd.target_actions, self.dnd.target_preferred);
+        if (chosen != self.dnd.chosen_action) {
+            self.dnd.chosen_action = chosen;
+            const tcl = &self.clients[do.client_idx];
+            if (tcl.used) {
+                const over = if (tcl.findObj(do.obj_id)) |o| o.version else 1;
+                if (over >= 3) {
+                    var ow: WlWriter = .{};
+                    ow.putU32(chosen);
+                    tcl.queueTx(ow.finish(do.obj_id, 2));
+                    _ = tcl.flushTx();
+                }
+            }
+            self.dndSendSourceAction(chosen);
+        }
+    }
+
+    pub noinline fn dndMotion(self: *NativeWaylandServer, over: ?SurfaceHandle, time_ms: u32, sx: f32, sy: f32) void {
+        if (self.dnd.phase != .dragging) return;
+        var w: WlWriter = .{};
+        if (!SurfaceHandle.eql(over, self.dnd.target_surface)) {
+            self.dndLeaveTarget();
+            self.dnd.target_surface = over;
+            const s = self.surface(over) orelse {
+                self.dndSendSourceTarget(null);
+                return;
+            };
+            const tci = s.client_idx;
+            const tcl = &self.clients[tci];
+            if (!tcl.used) {
+                self.dndSendSourceTarget(null);
+                return;
+            }
+            const dd_id = tcl.findFirstObjOfKind(.data_device) orelse {
+                self.dndSendSourceTarget(null);
+                return;
+            };
+            var offer_id: u32 = 0;
+            var offer_slot: ?u16 = null;
+            if (self.dnd.source_idx) |si| {
+                if (si < self.data_sources.len and self.data_sources[si].used) {
+                    const src = &self.data_sources[si];
+                    const oid = tcl.allocServerId();
+                    for (&self.data_offers, 0..) |*do, oi| {
+                        if (!do.used) {
+                            do.* = .{
+                                .used = true,
+                                .client_idx = @intCast(tci),
+                                .obj_id = oid,
+                                .source_idx = si,
+                                .family = .core,
+                                .dev_id = dd_id,
+                            };
+                            offer_slot = @intCast(oi);
+                            break;
+                        }
+                    }
+                    if (offer_slot) |os| {
+                        const dev_ver = if (tcl.findObj(dd_id)) |o| o.version else 1;
+                        if (tcl.addObj(oid, .data_offer, dev_ver, os)) {
+                            offer_id = oid;
+                            w.pos = 8;
+                            w.putU32(oid);
+                            tcl.queueTx(w.finish(dd_id, 0));
+                            for (0..src.mime_count) |mi| {
+                                w.pos = 8;
+                                w.putString(src.mimeAt(mi));
+                                tcl.queueTx(w.finish(oid, 0));
+                            }
+                            if (dev_ver >= 3) {
+                                w.pos = 8;
+                                w.putU32(self.dndSourceActions());
+                                tcl.queueTx(w.finish(oid, 1));
+                            }
+                        } else {
+                            self.data_offers[os] = .{};
+                            offer_slot = null;
+                        }
+                    }
+                }
+            }
+            self.dnd.target_client = @intCast(tci);
+            self.dnd.target_dev_id = dd_id;
+            self.dnd.target_offer_idx = offer_slot;
+            w.pos = 8;
+            w.putU32(self.nextSerial());
+            w.putU32(s.obj_id);
+            w.putFixed(sx);
+            w.putFixed(sy);
+            w.putU32(offer_id);
+            tcl.queueTx(w.finish(dd_id, 1));
+            _ = tcl.flushTx();
+        } else if (self.dnd.target_client) |tci| {
+            if (tci < MAX_CLIENTS and self.clients[tci].used and self.dnd.target_dev_id != 0) {
+                w.pos = 8;
+                w.putU32(time_ms);
+                w.putFixed(sx);
+                w.putFixed(sy);
+                self.clients[tci].queueTx(w.finish(self.dnd.target_dev_id, 3));
+                _ = self.clients[tci].flushTx();
+            }
+        }
+    }
+
+    pub noinline fn dndDrop(self: *NativeWaylandServer) void {
+        if (self.dnd.phase != .dragging) return;
+        const accepted = self.dnd.target_offer_idx != null and self.dnd.target_accepted;
+        const has_target = self.dnd.target_client != null and self.dnd.target_dev_id != 0;
+        const src_v3 = self.dndSourceVersion() >= 3;
+        if (dnd_core.can_drop(self.dnd.phase, has_target, accepted, self.dnd.chosen_action, src_v3)) {
+            self.dnd.phase = dnd_core.step_dnd(self.dnd.phase, .drop_ok);
+            const tci = self.dnd.target_client.?;
+            if (tci < MAX_CLIENTS and self.clients[tci].used) {
+                var dw: WlWriter = .{};
+                self.clients[tci].queueTx(dw.finish(self.dnd.target_dev_id, 4));
+                _ = self.clients[tci].flushTx();
+            }
+            self.dndSendSourceEvent(3, 3); // dnd_drop_performed
+            // For v1/v2 offers (no finish request), complete immediately after drop.
+            const offer_ver: u32 = if (self.dnd.target_offer_idx) |oi| blk: {
+                const do = &self.data_offers[oi];
+                const tcl = &self.clients[do.client_idx];
+                break :blk if (tcl.used) (if (tcl.findObj(do.obj_id)) |o| o.version else 1) else 1;
+            } else 1;
+            if (offer_ver < 3) {
+                self.dndSendSourceEvent(4, 3); // dnd_finished
+                self.dnd = .{};
+            }
+        } else {
+            self.dndCancel();
+        }
+    }
+
+    pub fn dndCancel(self: *NativeWaylandServer) void {
+        if (self.dnd.phase == .idle) return;
+        const was_dragging = self.dnd.phase == .dragging;
+        if (was_dragging) {
+            self.dndLeaveTarget();
+        } else if (self.dnd.target_offer_idx) |oi| {
+            if (oi < self.data_offers.len and self.data_offers[oi].used) {
+                const do = &self.data_offers[oi];
+                if (do.client_idx < MAX_CLIENTS and self.clients[do.client_idx].used) {
+                    if (self.clients[do.client_idx].findObj(do.obj_id)) |o| o.slot_idx = inert_slot;
+                }
+                do.* = .{};
+            }
+        }
+        if (self.dnd.source_idx) |si| {
+            self.sendSourceCancelled(si);
+        }
+        self.dnd = .{};
+        self.dnd.phase = dnd_core.step_dnd(.idle, .cancel);
     }
 
     fn broadcastSelection(self: *NativeWaylandServer, which: Selection) void {
@@ -4128,7 +4413,7 @@ pub const NativeWaylandServer = struct {
         return if (s.used and s.gen == o.surface_gen) o.slot_idx else null;
     }
 
-    fn resolveSurface(self: *NativeWaylandServer, ci: usize, obj_id: u32, kind: ObjKind) ?u16 {
+    pub fn resolveSurface(self: *NativeWaylandServer, ci: usize, obj_id: u32, kind: ObjKind) ?u16 {
         const cl = &self.clients[ci];
         const o = cl.findObj(obj_id) orelse return null;
         if (o.kind != kind or o.slot_idx >= self.surfaces.len) return null;
@@ -4246,6 +4531,16 @@ pub const NativeWaylandServer = struct {
     fn readString(body: []const u8, pos: *usize) ?[]const u8 {
         const slen = readU32(body, pos) orelse return null;
         if (slen == 0) return "";
+        const next = wire.next_after_array(pos.*, body.len, slen);
+        if (next == 0) return null;
+        const s = body[pos.* .. pos.* + slen - 1];
+        pos.* = next;
+        return s;
+    }
+
+    fn readNullableString(body: []const u8, pos: *usize) ??[]const u8 {
+        const slen = readU32(body, pos) orelse return null;
+        if (slen == 0) return @as(?[]const u8, null);
         const next = wire.next_after_array(pos.*, body.len, slen);
         if (next == 0) return null;
         const s = body[pos.* .. pos.* + slen - 1];
@@ -5190,10 +5485,38 @@ pub const NativeWaylandServer = struct {
                         self.forgetSource(slot_idx);
                         destroyObj(cl, obj_id);
                     },
+                    2 => {
+                        const dnd_actions = readU32(body, &pos) orelse return;
+                        ds.dnd_actions = @truncate(dnd_actions & dnd_core.action_mask);
+                        ds.dnd_actions_set = true;
+                    },
                     else => {},
                 }
             },
             .data_device => switch (opcode) {
+                0 => {
+                    const src_id = readU32(body, &pos) orelse return;
+                    const origin_id = readU32(body, &pos) orelse return;
+                    const icon_id = readU32(body, &pos) orelse return;
+                    _ = readU32(body, &pos) orelse return; // serial
+                    if (self.dnd.phase != .idle) return;
+                    const origin_si = self.resolveSurface(ci, origin_id, .surface) orelse return;
+                    const src = sourceFromId(cl, src_id);
+                    if (src_id != 0 and (src == null or self.data_sources[src.?].family != .core)) return;
+                    const icon_h: ?SurfaceHandle = if (icon_id != 0)
+                        if (self.resolveSurface(ci, icon_id, .surface)) |isi| self.surfaceHandle(isi) else null
+                    else
+                        null;
+                    if (self.surface(self.pointer_focus)) |ps| self.emitPointerLeave(ps.client_idx, ps.obj_id);
+                    self.pointer_focus = null;
+                    self.dnd = .{
+                        .phase = dnd_core.step_dnd(self.dnd.phase, .start),
+                        .source_idx = src,
+                        .origin_client = @intCast(ci),
+                        .origin_surface = self.surfaceHandle(origin_si),
+                        .icon_surface = icon_h,
+                    };
+                },
                 1 => {
                     const src_id = readU32(body, &pos) orelse return;
                     _ = readU32(body, &pos) orelse return;
@@ -5208,14 +5531,43 @@ pub const NativeWaylandServer = struct {
                 if (slot_idx >= self.data_offers.len) return inertOfferRequest(cl, obj_id, opcode == 1, opcode == 2);
                 const do = &self.data_offers[slot_idx];
                 switch (opcode) {
+                    0 => {
+                        _ = readU32(body, &pos) orelse return; // serial
+                        const mime = readNullableString(body, &pos) orelse return;
+                        if (self.dnd.target_offer_idx == slot_idx) {
+                            self.dnd.target_accepted = (mime != null);
+                            self.dndSendSourceTarget(mime);
+                        }
+                    },
                     1 => {
                         const mime = readString(body, &pos) orelse return;
                         const fd = cl.takeRxFd() orelse return;
                         if (!self.forwardReceive(slot_idx, mime, fd)) _ = linux.close(fd);
                     },
                     2 => {
-                        do.* = .{};
+                        if (self.dnd.target_offer_idx == slot_idx and self.dnd.phase == .dropped) {
+                            self.dndCancel();
+                        } else {
+                            do.* = .{};
+                        }
                         destroyObj(cl, obj_id);
+                    },
+                    3 => {
+                        if (self.dnd.target_offer_idx == slot_idx and self.dnd.phase == .dropped) {
+                            self.dndSendSourceEvent(4, 3); // dnd_finished
+                            self.dnd.target_offer_idx = null;
+                            self.dnd = .{};
+                            self.dnd.phase = dnd_core.step_dnd(.dropped, .finish);
+                        }
+                    },
+                    4 => {
+                        const dnd_actions = readU32(body, &pos) orelse return;
+                        const preferred = readU32(body, &pos) orelse return;
+                        if (self.dnd.target_offer_idx == slot_idx) {
+                            self.dnd.target_actions = dnd_actions;
+                            self.dnd.target_preferred = preferred;
+                            self.dndUpdateAction(slot_idx);
+                        }
                     },
                     else => {},
                 }

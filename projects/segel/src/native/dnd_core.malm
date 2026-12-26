@@ -1,0 +1,77 @@
+(defconst ^u32 action-none 0u32)
+(defconst ^u32 action-copy 1u32)
+(defconst ^u32 action-move 2u32)
+(defconst ^u32 action-ask 4u32)
+(defconst ^u32 action-mask 7u32)
+
+(defenum DndPhase u8
+  [:idle
+   :dragging
+   :dropped])
+
+(defenum DndEvent u8
+  [:start
+   :drop-ok
+   :drop-cancel
+   :finish
+   :cancel])
+
+(defn ^:total ^bool is-single-action [^u32 a]
+  (or (= a action-copy)
+      (or (= a action-move)
+          (= a action-ask))))
+
+(defn ^:total ^u32 negotiate-action [^u32 src-actions ^u32 dst-actions ^u32 preferred]
+  {:ensures {:valid-action
+             (or (= % action-none) (is-single-action %))
+             :subset-of-src
+             (if (= % action-none) true (= (bit-and % src-actions) %))
+             :subset-of-dst
+             (if (= % action-none) true (= (bit-and % dst-actions) %))
+             :none-when-disjoint
+             (if (= (bit-and (bit-and src-actions dst-actions) action-mask) 0u32)
+               (= % action-none)
+               true)
+             :non-none-when-overlap
+             (if (not= (bit-and (bit-and src-actions dst-actions) action-mask) 0u32)
+               (not= % action-none)
+               true)}}
+  (let [avail (bit-and (bit-and src-actions dst-actions) action-mask)]
+    (if (= avail 0u32)
+      action-none
+      (if (and (is-single-action preferred)
+               (= (bit-and avail preferred) preferred))
+        preferred
+        (if (not= (bit-and avail action-copy) 0u32)
+          action-copy
+          (if (not= (bit-and avail action-move) 0u32)
+            action-move
+            (if (not= (bit-and avail action-ask) 0u32)
+              action-ask
+              action-none)))))))
+
+(defn ^:total ^bool can-drop [^DndPhase phase ^bool has-target ^bool accepted-mime ^u32 chosen-action ^bool src-is-v3]
+  {:ensures {:only-when-dragging (if (not= phase :dragging) (not %) true)
+             :requires-target (if (not has-target) (not %) true)
+             :requires-mime (if (not accepted-mime) (not %) true)
+             :v3-requires-action (if (and src-is-v3 (= chosen-action action-none)) (not %) true)}}
+  (and (= phase :dragging)
+       (and has-target
+            (and accepted-mime
+                 (if src-is-v3
+                   (not= chosen-action action-none)
+                   true)))))
+
+(defn ^:total ^DndPhase step-dnd [^DndPhase phase ^DndEvent ev]
+  {:ensures {:cancel-always-idle (if (= ev :cancel) (= % :idle) true)
+             :finish-always-idle (if (= ev :finish) (= % :idle) true)
+             :drop-cancel-always-idle (if (= ev :drop-cancel) (= % :idle) true)
+             :start-from-idle (if (and (= phase :idle) (= ev :start)) (= % :dragging) true)
+             :drop-from-dragging (if (and (= phase :dragging) (= ev :drop-ok)) (= % :dropped) true)
+             :no-drop-from-idle (if (and (= phase :idle) (= ev :drop-ok)) (= % :idle) true)}}
+  (match ev
+    :start (if (= phase :idle) :dragging phase)
+    :drop-ok (if (= phase :dragging) :dropped phase)
+    :drop-cancel :idle
+    :finish :idle
+    :cancel :idle))

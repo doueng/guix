@@ -1,0 +1,38 @@
+{:counts
+ {:proved 4,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 4,
+  :proved-unconditional 4},
+ :proved-unconditional
+ #{"can-drop" "is-single-action" "negotiate-action" "step-dnd"},
+ :assumptions [],
+ :contracts
+ {"can-drop"
+  {:ensures
+   #{":only-when-dragging (if (not= phase :dragging) (not %) true)"
+     ":requires-mime (if (not accepted-mime) (not %) true)"
+     ":requires-target (if (not has-target) (not %) true)"
+     ":v3-requires-action (if (and src-is-v3 (= chosen-action action-none)) (not %) true)"}},
+  "negotiate-action"
+  {:ensures
+   #{":non-none-when-overlap (if (not= (bit-and (bit-and src-actions dst-actions) action-mask) 0u32) (not= % action-none) true)"
+     ":none-when-disjoint (if (= (bit-and (bit-and src-actions dst-actions) action-mask) 0u32) (= % action-none) true)"
+     ":subset-of-dst (if (= % action-none) true (= (bit-and % dst-actions) %))"
+     ":subset-of-src (if (= % action-none) true (= (bit-and % src-actions) %))"
+     ":valid-action (or (= % action-none) (is-single-action %))"}},
+  "step-dnd"
+  {:ensures
+   #{":cancel-always-idle (if (= ev :cancel) (= % :idle) true)"
+     ":drop-cancel-always-idle (if (= ev :drop-cancel) (= % :idle) true)"
+     ":drop-from-dragging (if (and (= phase :dragging) (= ev :drop-ok)) (= % :dropped) true)"
+     ":finish-always-idle (if (= ev :finish) (= % :idle) true)"
+     ":no-drop-from-idle (if (and (= phase :idle) (= ev :drop-ok)) (= % :idle) true)"
+     ":start-from-idle (if (and (= phase :idle) (= ev :start)) (= % :dragging) true)"}}},
+ :rlimit 40000000,
+ :verdicts
+ {"can-drop" :proved,
+  "is-single-action" :proved,
+  "negotiate-action" :proved,
+  "step-dnd" :proved}}

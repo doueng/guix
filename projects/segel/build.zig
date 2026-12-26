@@ -314,6 +314,7 @@ pub const verified_malm_modules = [_][]const u8{
     "src/bridge/dbus_wire.malm",
     "src/bridge/ipc_core.malm",
     "src/native/wl_wire.malm",
+    "src/native/dnd_core.malm",
     "src/native/sao_core.malm",
     "src/native/draw_list_math.malm",
     "src/render/clip.malm",
@@ -346,6 +347,7 @@ pub const malm_modules = [_][2][]const u8{
     .{ "src/bridge/ipc_core.malm", "src/bridge/ipc_core_malm.zig" },
     .{ "src/hal/roder.malm", "src/hal/roder_malm.zig" },
     .{ "src/native/wl_wire.malm", "src/native/wl_wire_malm.zig" },
+    .{ "src/native/dnd_core.malm", "src/native/dnd_core_malm.zig" },
     .{ "src/native/sao_core.malm", "src/native/sao_core_malm.zig" },
     .{ "src/native/draw_list_math.malm", "src/native/draw_list_math_malm.zig" },
 };

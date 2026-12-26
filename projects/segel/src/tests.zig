@@ -10810,3 +10810,107 @@ test "window hash: moves with what the window shows and what covers it, and noth
     }
     inline for (@typeInfo(@TypeOf(reach)).@"struct".field_names) |f| try std.testing.expect(@field(reach, f) > 0);
 }
+
+test "wl_server: Wayland DnD v3 start_drag, enter/motion/accept/action, drop, receive, finish, and cancel" {
+    var t = try WlT.init();
+    defer t.deinit();
+    const linux = std.os.linux;
+    const G = WlT.wl_server.GlobalId;
+    const src_c = try t.connect();
+    const dst_c = try t.connect();
+    var msgs: [64]WlT.Msg = undefined;
+
+    for ([_]usize{ src_c, dst_c }) |c| {
+        t.bind(c, G.compositor, "wl_compositor", 6, 3);
+        t.bind(c, G.seat, "wl_seat", 9, 4);
+        t.bind(c, G.data_device_manager, "wl_data_device_manager", 3, 5);
+        t.req(c, 3, 0, &.{10}); // surface id=10
+        t.req(c, 5, 1, &.{ 11, 4 }); // data_device id=11
+    }
+    t.step();
+    for ([_]usize{ src_c, dst_c }) |c| _ = t.drain(c, &msgs);
+
+    // Source creates data_source id=20, offers text/uri-list, sets actions COPY|MOVE, starts drag.
+    t.req(src_c, 5, 0, &.{20});
+    var w: WlT.W = .{};
+    w.putString("text/uri-list");
+    t.send(src_c, w.finish(20, 0));
+    t.req(src_c, 20, 2, &.{3}); // set_actions(COPY|MOVE)
+    t.req(src_c, 11, 0, &.{ 20, 10, 0, 1 }); // start_drag(src=20, origin=10, icon=0, serial=1)
+    t.step();
+    try std.testing.expect(t.srv.dndActive());
+
+    // Move pointer over dst_c's surface.
+    const dst_si = t.srv.resolveSurface(dst_c, 10, .surface) orelse return error.NoDstSurface;
+    const dst_h = t.srv.surfaceHandle(dst_si);
+    t.srv.dndMotion(dst_h, 100, 42.0, 24.0);
+    var n = t.drain(dst_c, &msgs);
+    const enter = WlT.find(msgs[0..n], 11, 1) orelse return error.NoDndEnter;
+    const offer_id = WlT.u32At(enter, 4);
+    try std.testing.expect(offer_id != 0);
+    try std.testing.expectEqualStrings("text/uri-list", WlT.str(WlT.find(msgs[0..n], offer_id, 0) orelse return error.NoOfferMime, 0));
+    const src_acts = WlT.find(msgs[0..n], offer_id, 1) orelse return error.NoSourceActions;
+    try std.testing.expectEqual(@as(u32, 3), WlT.u32At(src_acts, 0));
+
+    // Target accepts mime and requests COPY.
+    w = .{};
+    w.putU32(WlT.u32At(enter, 0));
+    w.putString("text/uri-list");
+    t.send(dst_c, w.finish(offer_id, 0)); // accept
+    t.req(dst_c, offer_id, 4, &.{ 1, 1 }); // set_actions(COPY, preferred=COPY)
+    t.step();
+
+    n = t.drain(src_c, &msgs);
+    const tgt = WlT.find(msgs[0..n], 20, 0) orelse return error.NoTargetMime;
+    try std.testing.expectEqualStrings("text/uri-list", WlT.str(tgt, 0));
+    const src_act = WlT.find(msgs[0..n], 20, 5) orelse return error.NoSrcAction;
+    try std.testing.expectEqual(@as(u32, 1), WlT.u32At(src_act, 0));
+
+    n = t.drain(dst_c, &msgs);
+    const dst_act = WlT.find(msgs[0..n], offer_id, 2) orelse return error.NoDstAction;
+    try std.testing.expectEqual(@as(u32, 1), WlT.u32At(dst_act, 0));
+
+    // Drop: target gets drop(4), source gets dnd_drop_performed(3).
+    t.srv.dndDrop();
+    n = t.drain(dst_c, &msgs);
+    try std.testing.expect(WlT.find(msgs[0..n], 11, 4) != null);
+    n = t.drain(src_c, &msgs);
+    try std.testing.expect(WlT.find(msgs[0..n], 20, 3) != null);
+
+    // Target receives text/uri-list over pipe and calls finish(3).
+    var pipe: [2]i32 = undefined;
+    _ = linux.pipe2(&pipe, .{ .CLOEXEC = true });
+    defer _ = linux.close(pipe[0]);
+    w = .{};
+    w.putString("text/uri-list");
+    t.sendFd(dst_c, w.finish(offer_id, 1), pipe[1]);
+    _ = linux.close(pipe[1]);
+    t.req(dst_c, offer_id, 3, &.{}); // finish
+    t.step();
+
+    n = t.drain(src_c, &msgs);
+    const send_ev = WlT.find(msgs[0..n], 20, 1) orelse return error.NoDndSend;
+    try std.testing.expect(send_ev.fd >= 0);
+    const payload = "file:///tmp/demo.txt\r\n";
+    _ = linux.write(send_ev.fd, payload.ptr, payload.len);
+    try std.testing.expect(WlT.find(msgs[0..n], 20, 4) != null); // dnd_finished
+    WlT.closeFds(msgs[0..n]);
+
+    var rb: [64]u8 = undefined;
+    const got = linux.read(pipe[0], &rb, rb.len);
+    try std.testing.expectEqualStrings(payload, rb[0..got]);
+    try std.testing.expect(!t.srv.dndActive());
+
+    // Unaccepted drop cancels cleanly.
+    t.req(src_c, 5, 0, &.{21});
+    t.req(src_c, 21, 2, &.{1});
+    t.req(src_c, 11, 0, &.{ 21, 10, 0, 2 });
+    t.step();
+    t.srv.dndMotion(dst_h, 200, 10.0, 10.0);
+    _ = t.drain(dst_c, &msgs);
+    t.srv.dndDrop();
+    n = t.drain(src_c, &msgs);
+    try std.testing.expect(WlT.find(msgs[0..n], 21, 2) != null); // cancelled
+    try std.testing.expect(!t.srv.dndActive());
+}
+

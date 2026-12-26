@@ -2036,14 +2036,14 @@ pub const Compositor = struct {
         var sy: f32 = 0;
         var ox: f32 = 0;
         var oy: f32 = 0;
-        if (self.ptr_buttons != 0 and self.ptr_win == 0 and self.layerOf(wl.pointer_focus) != null) {
+        if (!wl.dndActive() and self.ptr_buttons != 0 and self.ptr_win == 0 and self.layerOf(wl.pointer_focus) != null) {
             over = wl.pointer_focus;
             ox = self.ptr_ox;
             oy = self.ptr_oy;
             sx = x - ox;
             sy = y - oy;
         }
-        if (self.ptr_buttons != 0 and wl.pointerClient() != null and self.ptr_win != 0) {
+        if (!wl.dndActive() and self.ptr_buttons != 0 and wl.pointerClient() != null and self.ptr_win != 0) {
             if (self.getWindowById(self.ptr_win)) |w| if (w.mapped) {
                 if (self.scene.placed(w.id)) |pw| {
                     const f = self.surfaceFrame(w, pw);
@@ -2068,6 +2068,11 @@ pub const Compositor = struct {
         }
         self.ptr_ox = ox;
         self.ptr_oy = oy;
+        if (wl.dndActive()) {
+            self.ptr_win = win;
+            wl.dndMotion(over, time_ms, sx, sy);
+            return;
+        }
         if (!wl_server.SurfaceHandle.eql(over, wl.pointer_focus)) {
             self.ptr_win = win;
             wl.movePointerFocus(over, sx, sy);
@@ -2227,6 +2232,12 @@ pub const Compositor = struct {
             self.ptr_buttons |= bit;
         } else {
             self.ptr_buttons &= ~bit;
+        }
+        if (!pressed and self.ptr_buttons == 0 and self.nc.wl.dndActive()) {
+            self.nc.wl.dndDrop();
+            self.updatePointerFocus(time_ms);
+            self.scheduleAllOutputs();
+            return;
         }
         if (self.nc.wl.pointerClient()) |ci| {
             self.nc.wl.sendPointerButton(ci, time_ms, button, pressed);

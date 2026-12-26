@@ -39,6 +39,7 @@ SEGEL_MALM_MODULES = [
     ("dbus_wire", "src/bridge/dbus_wire.malm", True, False),
     ("ipc_core", "src/bridge/ipc_core.malm", True, False),
     ("wl_wire", "src/native/wl_wire.malm", True, False),
+    ("dnd_core", "src/native/dnd_core.malm", True, False),
     ("sao_core", "src/native/sao_core.malm", True, False),
     ("draw_list_math", "src/native/draw_list_math.malm", True, False),
 ]
