@@ -749,14 +749,27 @@ test "counters: deltas need both sides and never go negative; vmstat sums split 
     try t.expectEqual(@as(?u64, null), psiTotal("", "some"));
 }
 
+/// A Guix build sandbox has no /bin/sh, only a shell on PATH.
+fn shellOnPath(buf: []u8) ![:0]const u8 {
+    const path = std.c.getenv("PATH") orelse return error.NoPath;
+    var dirs = mem.tokenizeScalar(u8, mem.span(path), ':');
+    while (dirs.next()) |dir| {
+        const sh = std.fmt.bufPrintSentinel(buf, "{s}/sh", .{dir}, 0) catch continue;
+        if (ok(linux.access(sh, linux.X_OK))) return sh;
+    }
+    return error.NoShellOnPath;
+}
+
 test "an alert can read its children's exit status although the sampler ignores its own" {
     const t = std.testing;
     var name_buf: [64]u8 = undefined;
     const program = try std.fmt.bufPrintSentinel(&name_buf, "/tmp/obs-sampler-alert-{d}", .{linux.getpid()}, 0);
     var out_buf: [72]u8 = undefined;
     const out = try std.fmt.bufPrintSentinel(&out_buf, "{s}.out", .{program}, 0);
-    var script_buf: [256]u8 = undefined;
-    const script = try std.fmt.bufPrint(&script_buf, "#!/bin/sh\ngrep SigIgn /proc/self/status > {s}.new\nmv {s}.new {s}\n", .{ program, program, out });
+    var sh_buf: [256]u8 = undefined;
+    const sh = try shellOnPath(&sh_buf);
+    var script_buf: [512]u8 = undefined;
+    const script = try std.fmt.bufPrint(&script_buf, "#!{s}\ngrep SigIgn /proc/self/status > {s}.new\nmv {s}.new {s}\n", .{ sh, program, program, out });
     const fd = linux.open(program, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o700);
     try t.expect(ok(fd));
     defer _ = linux.unlink(program);
