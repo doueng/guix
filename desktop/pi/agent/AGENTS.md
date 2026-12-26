@@ -1,6 +1,6 @@
 # Pi tool workflows
 
-- All tool calls go through `codemode` (Clojure/SCI). Check schemas via `(await (catalog/describe id))`; never guess names/args.
+- All tool calls go through `codemode` (Clojure/SCI). Check schemas via `(await (catalog/describe id))`; never guess names/args. Keep MCP `exposure: "codemode"` and deliberate `hidden` tools (avoid `direct`/`deferred`).
 - Batch independent reads/searches/diagnostics with `(await (all-settled [...]))`, reduce in SCI, print only relevant evidence and failures. Keep dependent calls and state mutations sequential (failed scripts do not roll back).
 - Prefer semantic namespaces (`jj`, `guix`, `repo`, `make`, `fs`, `sys`, `search`); use `tools/bash` only for shell-specific work or host tools without a namespace. Do parsing/filtering/aggregation in SCI—no temporary Python/JS/shell/bb scripts. Keep project tests/builds on host.
 - Check `:truncated`, follow `:next_cursor` until nil, report `:value_truncated` as excerpts. Parse JSON with `fs/read-json`, not `tools/read`.

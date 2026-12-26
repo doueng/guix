@@ -198,8 +198,14 @@ tar -xz -C \"$dir\" && cd \"$dir\" && TMPDIR=\"$dir\" timeout 300 nice -n 10 \"$
 
 (defn build-output-problems []
   (when (seq files)
-    (let [{:keys [exit out err]} (c/sh {:in (str/join "\n" (if changed-arg-files files (c/tracked-files)))}
-                                       "git" "check-ignore" "--no-index" "--stdin" "-v")]
+    (let [git-dir (cond
+                    (fs/exists? (fs/path c/root ".git")) nil
+                    (fs/exists? (fs/path c/root ".jj/repo/store/git")) (str (fs/path c/root ".jj/repo/store/git"))
+                    :else nil)
+          cmd (cond-> ["git"]
+                git-dir (into [(str "--git-dir=" git-dir) (str "--work-tree=" c/root)])
+                true (into ["check-ignore" "--no-index" "--stdin" "-v"]))
+          {:keys [exit out err]} (apply c/sh {:in (str/join "\n" (if changed-arg-files files (c/tracked-files)))} cmd)]
       (case exit
         1 nil
         0 (for [[_ src path] (re-seq #"(?m)^([^\t]+)\t(.+)$" out)]
