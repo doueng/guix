@@ -7,8 +7,7 @@
 
 Rebase every stack that is not on the trunk bookmark (master, else main) onto it,
 in one jj operation. Nothing is abandoned. A stack stays where it is when moving it
-would add a conflict, when it holds an immutable change, or when it is only another
-workspace's empty working copy.
+would add a conflict, when it holds an immutable change.
 
   -n, --dry-run   print what would move and change nothing")
 
@@ -60,9 +59,7 @@ workspace's empty working copy.
        (mapv (fn [[c & more :as g]]
                {:changes g
                 :skip (cond
-                        (some :immutable g) "immutable (pushed or tagged)"
-                        (and (empty? more) (:empty c) (= "" (:desc c)) (seq (:workspaces c)) (not-any? #{here} (:workspaces c)))
-                        (str "empty working copy of " (str/join ", " (:workspaces c))))}))))
+                         (some :immutable g) "immutable (pushed or tagged)")}))))
 
 (defn- rebase-args [base stacks]
   (concat ["rebase"] (mapcat (fn [c] ["-s" (:rev c)]) (filter :root (mapcat :changes stacks))) ["-d" base]))
