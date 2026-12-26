@@ -2227,7 +2227,7 @@ pub fn main(init: std.process.Init) !void {
     const gpa = std.heap.smp_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h")) {
-        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--empty | --exec-reload <fd> [--fallback <exe>]] | kaj reload | kaj reload-abi | kaj status | kaj ctl <cmd>\n";
+        const usage = "kaj: Zig/Malm SGTG v2 session multiplexer\nUsage: kaj server [--empty | --exec-reload <fd> [--fallback <exe>]] | kaj reload | kaj restart | kaj reload-abi | kaj status | kaj ctl <cmd>\n";
         _ = linux.write(1, usage.ptr, usage.len);
         return;
     }
@@ -2256,6 +2256,13 @@ pub fn main(init: std.process.Init) !void {
         say("{x:0>16}\n", .{reload.ABI});
     } else if (std.mem.eql(u8, args[1], "reload")) {
         std.process.exit(cmdReload());
+    } else if (std.mem.eql(u8, args[1], "restart")) {
+        // The safe restart lives in desktop/lib/mux.clj: reload in place (shells stay), and only
+        // when that cannot work quit with a checkpoint so tabs return via program resume (OSC 7577).
+        const argv = [_:null]?[*:0]const u8{ "env", "mux-terminal", "--restart" };
+        _ = linux.execve("/usr/bin/env", &argv, sys.environZ());
+        say("kaj: cannot run mux-terminal --restart\n", .{});
+        std.process.exit(1);
     } else if (std.mem.eql(u8, args[1], "status")) {
         sendCtl("status\n") catch {
             const msg = "{\"ok\":false,\"running\":false}\n";
