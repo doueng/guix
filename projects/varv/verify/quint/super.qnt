@@ -176,10 +176,16 @@ module super {
       asks: setAsks(setAsks(c.asks, picks, Sent), dismiss, Dismissed),
       wstate: workers.mapBy(w => if (cancelled.contains(w)) Cancelled else c.wstate.get(w)) }
 
-  action reply(t: str, r: int, picks: Set[int], dismiss: Set[int]): bool = all {
-    nextReply(r), s.tworker.get(t) != none,
-    picks.subseteq(openAsks(s, t)), dismiss.subseteq(openAsks(s, t)),
-    s' = replySent(s, t, r, picks, dismiss, Set()),
+  action reply(t: str, r: int, picks: Set[int], dismiss: Set[int]): bool = {
+    val w = s.tworker.get(t)
+    val res = w != none and s.wstate.get(w) == Working and ended(s, w)
+    all {
+      nextReply(r), w != none,
+      picks.subseteq(openAsks(s, t)), dismiss.subseteq(openAsks(s, t)),
+      picks.intersect(dismiss) == Set(),
+      res implies not(blocked(s, w)),
+      s' = replySent(if (res) { ...s, ended: s.ended.set(w, false) } else s, t, r, picks, dismiss, Set()),
+    }
   }
 
   action archive(t: str): bool = {
@@ -298,6 +304,17 @@ module asks {
       .expect(s.replies.get(1).st == RSent and not(s.replies.get(1).taken))
       .then(take(1, 1)).then(answered(1, 1))
       .expect(s.asks.get(1).st == Answered and not(waiting(s, 1)))
+
+  run replyResumesEndedTest =
+    init
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
+      .then(ask(1, 1, true, Set()))
+      .then(sessionEnds(1))
+      .expect(s.ended.get(1))
+      .then(reply("T1", 1, Set(1), Set()))
+      .expect(not(s.ended.get(1)) and s.replies.get(1).st == RSent)
+      .then(take(1, 1)).then(answered(1, 1))
+      .expect(s.asks.get(1).st == Answered)
 }
 
 module cancel {

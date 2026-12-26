@@ -370,6 +370,7 @@ VARV_QUINT_SPECS = [
     ("workflow_serial", "verify/quint/workflow.qnt", "serial"),
     ("workflow_change", "verify/quint/workflow.qnt", "change"),
     ("followups_lifecycle", "verify/quint/followups.qnt", "lifecycle"),
+    ("followups_backlog", "verify/quint/followups.qnt", "backlog"),
     ("effects_finish", "verify/quint/effects.qnt", "finish"),
     ("super_asks", "verify/quint/super.qnt", "asks"),
     ("super_cancel", "verify/quint/super.qnt", "cancel"),

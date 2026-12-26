@@ -1,20 +1,23 @@
-[{:file "workflow.qnt" :main "serial" :states 802
+[{:file "workflow.qnt" :main "serial" :states 1313
   :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
- {:file "workflow.qnt" :main "change" :states 47438
+ {:file "workflow.qnt" :main "change" :states 77645
   :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
  {:file "followups.qnt" :main "lifecycle" :states 52447
   :invariants ["noneLost" "shownUntilTriaged" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
   :properties ["onlyPersonTriages" "filedStays" "everyItemTriaged"]}
+ {:file "followups.qnt" :main "backlog" :states 52447
+  :invariants ["noneLost" "shownUntilTriaged" "lowStaysInBacklog" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
+  :properties ["onlyPersonTriages" "filedStays" "everyItemTriaged"]}
  {:file "effects.qnt" :main "finish" :states 16
   :invariants ["changedOnce" "recordedWasPerformed" "inOrder"]
   :properties ["recordsGrow"]}
- {:file "super.qnt" :main "asks" :states 1882734
+ {:file "super.qnt" :main "asks" :states 1192558
   :invariants ["oneWorkerPerThread" "openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken"
                "noReplyWaitsOnFinished" "cancelledAfterTold"]}
  {:file "super.qnt" :main "cancel" :states 988
   :invariants ["capRespected" "oneWorkerPerThread" "cancelledAfterTold"]
   :properties ["cancelEnds"]}
- {:file "super.qnt" :main "chat" :states 87778
+ {:file "super.qnt" :main "chat" :states 62530
   :invariants ["openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken" "noReplyWaitsOnFinished"
                "typedAnswerCloses"]}
  {:file "super.qnt" :main "pause" :states 160780

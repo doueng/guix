@@ -15,6 +15,7 @@ module workflow {
   var visits: Phase -> int
   var pc: str -> Pc
   var decided: str -> Decided
+  var landing: bool
   var landed: bool
 
   pure val phases = Set(Implement, Verify, Review)
@@ -33,6 +34,7 @@ module workflow {
     visits' = phases.mapBy(p => if (p == start) 1 else 0),
     pc' = Attesters.mapBy(_ => Idle),
     decided' = Attesters.mapBy(_ => { e: NoEvent(start), read: (start, 1) }),
+    landing' = false,
     landed' = false,
   }
 
@@ -49,7 +51,7 @@ module workflow {
     pc.get(a) == Idle, status == Active,
     decided' = decided.set(a, { e: decide(o), read: (phase, visits.get(phase)) }),
     pc' = pc.set(a, Gates),
-    status' = status, phase' = phase, visits' = visits, landed' = landed,
+    status' = status, phase' = phase, visits' = visits, landing' = landing, landed' = landed,
   }
   action beginAttest(a: str): bool = { nondet o = Set(Pass, Fail, Pending).oneOf() gates(a, o) }
 
@@ -59,7 +61,7 @@ module workflow {
     val moved = status != Active or d.read != (phase, visits.get(phase))
     all {
       pc' = pc.set(a, Idle),
-      decided' = decided, landed' = landed,
+      decided' = decided, landing' = landing, landed' = landed,
       status' = if (moved) status else match d.e {
         | DoneEvent(_) => Done
         | BlockEvent(_) => Blocked
@@ -79,19 +81,43 @@ module workflow {
   action abandon = all {
     status.in(Set(Active, Blocked)),
     status' = Abandoned,
-    phase' = phase, visits' = visits, pc' = pc, decided' = decided, landed' = landed,
+    phase' = phase, visits' = visits, pc' = pc, decided' = decided, landing' = landing, landed' = landed,
   }
 
   action land(override: bool): bool = all {
     not(landed), override or status.in(Set(Done, Abandoned)),
+    landing' = false,
     landed' = true,
     status' = if (status.in(Set(Active, Blocked))) Abandoned else status,
     phase' = phase, visits' = visits, pc' = pc, decided' = decided,
   }
 
+  action queueLand(override: bool): bool = all {
+    not(landed), not(landing), override or status.in(Set(Done, Abandoned)),
+    landing' = true,
+    landed' = landed, status' = status, phase' = phase, visits' = visits, pc' = pc, decided' = decided,
+  }
+
+  action landQueued = all {
+    landing, not(landed),
+    landing' = false,
+    landed' = true,
+    status' = if (status.in(Set(Active, Blocked))) Abandoned else status,
+    phase' = phase, visits' = visits, pc' = pc, decided' = decided,
+  }
+
+  action landFailed = all {
+    landing, not(landed),
+    landing' = false,
+    landed' = landed, status' = status, phase' = phase, visits' = visits, pc' = pc, decided' = decided,
+  }
+
   action step = any {
     abandon,
     nondet o = Set(true, false).oneOf() land(o),
+    nondet o = Set(true, false).oneOf() queueLand(o),
+    landQueued,
+    landFailed,
     nondet a = Attesters.oneOf()
     any { beginAttest(a), endAttest(a) },
   }
@@ -103,15 +129,15 @@ module workflow {
   temporal settled = always(orKeep(and {
     status.in(Set(Done, Abandoned)) implies next(status) == status,
     status == Blocked implies next(status).in(Set(Blocked, Abandoned)),
-  }, (status, phase, visits, pc, decided, landed)))
+  }, (status, phase, visits, pc, decided, landing, landed)))
 
   temporal followsWorkflow = always(orKeep(
     next(phase) != phase implies next(phase).in(Set(nextOf(phase), onFail(phase))),
-    (status, phase, visits, pc, decided, landed)))
+    (status, phase, visits, pc, decided, landing, landed)))
 
   temporal visitsGrow = always(orKeep(
     phases.forall(p => next(visits).get(p) >= visits.get(p)),
-    (status, phase, visits, pc, decided, landed)))
+    (status, phase, visits, pc, decided, landing, landed)))
 }
 
 module serial {
@@ -135,6 +161,16 @@ module serial {
       .expect(landed and status == Done)
   run overrideAbandonsTest =
     init.then(land(true)).expect(landed and status == Abandoned)
+
+  run queuedOverrideAbandonsTest =
+    init.then(queueLand(true))
+      .expect(landing and not(landed) and status == Active)
+      .then(landQueued)
+      .expect(not(landing) and landed and status == Abandoned)
+
+  run queuedLandFailedRetriesTest =
+    init.then(queueLand(true)).then(landFailed)
+      .expect(not(landing) and not(landed) and status == Active)
 }
 
 module change {

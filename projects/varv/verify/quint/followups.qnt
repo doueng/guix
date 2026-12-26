@@ -1,6 +1,7 @@
 // -*- mode: quint; -*-
 module followups {
   const Items: Set[int]
+  const LowItems: Set[int]
   const Threads: Set[int]
   const MaxDay: int
 
@@ -26,9 +27,12 @@ module followups {
   def untriaged(i: int): bool =
     fs.get(i) == Proposed or
     (fs.get(i) == Deferred and (due.get(i) or (untilDay.get(i) > 0 and untilDay.get(i) <= today)))
-  val needsYou = Items.filter(i => untriaged(i))
+  def needsTriage(i: int): bool = untriaged(i) and not(LowItems.contains(i))
+  def inBacklog(i: int): bool = untriaged(i) and LowItems.contains(i)
+  val needsYou = Items.filter(i => needsTriage(i))
+  val backlog = Items.filter(i => inBacklog(i))
   def section(t: int): Section =
-    if (Items.exists(i => fthread.get(i) == t and untriaged(i))) NeedsYou
+    if (Items.exists(i => fthread.get(i) == t and needsTriage(i))) NeedsYou
     else if (archived.get(t)) Archived
     else Other
 
@@ -133,7 +137,11 @@ module followups {
   }
 
   val noneLost = Items.forall(i => fs.get(i) != Unfiled implies (fthread.get(i) != 0 and fs.get(i).in(Set(Proposed, Deferred, Accepted, Dismissed))))
-  val shownUntilTriaged = Items.forall(i => untriaged(i) implies section(fthread.get(i)) == NeedsYou)
+  val shownUntilTriaged = Items.forall(i => needsTriage(i) implies section(fthread.get(i)) == NeedsYou)
+  val lowStaysInBacklog = Items.forall(i =>
+    (inBacklog(i) and archived.get(fthread.get(i))
+      and not(Items.exists(j => fthread.get(j) == fthread.get(i) and needsTriage(j))))
+    implies section(fthread.get(i)) == Archived)
   val deferHasWayBack = Items.forall(i => fs.get(i) == Deferred implies (after.get(i) != 0 or untilDay.get(i) > 0))
   val acceptTraced = Items.forall(i => fs.get(i) == Accepted implies (into.get(i) != 0 and wst.get(into.get(i)) != Idle))
   val refusedChangesNothing = actor == Refused implies Threads.exists(t => wst.get(t) == Running)
@@ -157,7 +165,7 @@ module followups {
 }
 
 module lifecycle {
-  import followups(Items = Set(1, 2), Threads = Set(1, 2), MaxDay = 1).*
+  import followups(Items = Set(1, 2), LowItems = Set(), Threads = Set(1, 2), MaxDay = 1).*
 
   run archivedStillShowsTest =
     init.then(startWorker(1)).then(finish(1, Set(1))).then(archive(1))
@@ -182,4 +190,14 @@ module lifecycle {
   run unlistedRefusedTest =
     init.then(startWorker(1)).then(finishUnlisted(1))
       .expect(wst.get(1) == Running and actor == Refused)
+}
+
+module backlog {
+  import followups(Items = Set(1, 3), LowItems = Set(3), Threads = Set(1, 2), MaxDay = 1).*
+
+  run lowArchivedStaysArchivedTest =
+    init.then(startWorker(1)).then(finish(1, Set(3))).then(archive(1))
+      .expect(untriaged(3) and inBacklog(3) and not(needsTriage(3)) and section(1) == Archived)
+      .then(startWorker(1)).then(finish(1, Set(1)))
+      .expect(section(1) == NeedsYou)
 }
