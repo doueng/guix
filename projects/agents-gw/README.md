@@ -4,9 +4,10 @@ The laptop's end of the iPhone Agents app: one single-threaded Zig process on Ta
 
 ## Commands
 - `agents-gw keygen [--host NAME] [--port N]` makes the laptop's key once and prints the pairing URI for the phone.
-- `agents-gw pair NAME PHONE-KEY [APPROVAL-KEY]` pins a phone by the keys its System page shows. `APPROVAL-KEY` signs biogate answers. Restart the daemon afterwards.
+- `agents-gw pair NAME PHONE-KEY [APPROVAL-KEY]` pins a phone by the keys its System page shows. `APPROVAL-KEY` signs biogate answers. Run `herd restart agents-gw` afterwards.
 - `agents-gw keygen --phone NAME` makes the phone's key here instead and prints its secret in the URI, once.
 - `agents-gw serve [--bind A.B.C.D] [--port N]`; `AGENTS_GW_PORT` also sets the port. Only pinned phones get an answer of any kind.
+- `agents-gw paired` exits 0 once `serve` can start. Until there are a laptop key and a pinned phone, both exit 78 and say what to run. The Shepherd service asks it first, and stays stopped instead of respawning.
 - `agents-gw status` prints JSON: port, uptime, helper, and for each phone whether it is live, its RTT, pane and retransmits.
 
 Keys are in `~/.config/agents-gw` (`AGENTS_GW_CONFIG`): `server.key`, and `phones` with one `KEY APPROVAL-KEY-or-dash NAME` a line. `KAJ_SOCK` names another Kaj socket, `AGENTS_GW_ROOT` the guix checkout whose varv the helper runs, `AGENTS_GW_HELPER` another helper.

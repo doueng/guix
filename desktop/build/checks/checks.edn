@@ -216,9 +216,10 @@
    :checks ["make lint"]
    :slow ["guix build -L modules -e '(@ (engstrand packages kaj) kaj)'"]}
   {:name "agents-gw"
-   :paths ["modules/engstrand/{packages,features}/agents-gw.scm"]
+   :paths ["modules/engstrand/{packages,features}/agents-gw.scm" "modules/engstrand/features/shepherd.scm"
+           "desktop/build/agents-gw/**"]
    :checks ["make lint"]
-   :slow ["guix build -L modules -e '(@ (engstrand packages agents-gw) agents-gw)'"]}
+   :slow ["snabb desktop/build/agents-gw/unpaired-test.bb"]}
   {:name "alt+w closes the window"
    :paths ["desktop/build/kaj/close{-window-e2e.bb,_window_scenario.clj}" "desktop/configs/segel/init.clj"
            "modules/engstrand/packages/{kaj,segel}.scm"]

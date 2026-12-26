@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_test")
 load("//tools/lint:defs.bzl", "zig_build_script_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
@@ -38,6 +39,13 @@ zig_configure_binary(
     name = "agents-gw_release",
     actual = ":agents-gw",
     mode = "release_safe",
+)
+
+sh_test(
+    name = "paired_test",
+    srcs = ["src/paired_test.sh"],
+    args = ["$(location :agents-gw)"],
+    data = [":agents-gw"],
 )
 
 zig_test(

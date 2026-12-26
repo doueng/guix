@@ -35,6 +35,7 @@
                                 (requirement '())
                                 (aliases '())
                                 (auto-start? #t)
+                                (precheck #f)
                                 (respawn? #t)
                                 (respawn-limit #~'(5 . 60))
                                 (respawn-delay 2)
@@ -45,7 +46,8 @@
                                 (create-directory? #f))
   "Return a Home Shepherd service for NAME running COMMAND with Home and system
 profiles on PATH and logs at ~/.local/state/NAME.log.  ALIASES are extra
-provisioned names."
+provisioned names.  When the command PRECHECK exits nonzero, the service fails
+to start and stays stopped, where a COMMAND that exits is respawned."
   (let ((log (string-append "~/.local/state/" (symbol->string name) ".log")))
     (shepherd-service
      (provision (cons name aliases))
@@ -64,14 +66,19 @@ provisioned names."
                                     '())
                              #:environment-variables #$(env-gexp extra-path extra-env strip-prefixes)
                              #:log-file #$(expand-home-gexp log))))
-                  #$(if (and directory create-directory?)
-                        #~(lambda args
-                            (let ensure ((dir #$(expand-home-gexp directory)))
-                              (unless (file-exists? dir)
-                                (ensure (dirname dir))
-                                (mkdir dir)))
-                            (apply ctor args))
-                        #~ctor))))
+                  #$(cond
+                     (precheck
+                      #~(lambda args
+                          (and (zero? (system* #$@(map expand-home-gexp precheck)))
+                               (apply ctor args))))
+                     ((and directory create-directory?)
+                      #~(lambda args
+                          (let ensure ((dir #$(expand-home-gexp directory)))
+                            (unless (file-exists? dir)
+                              (ensure (dirname dir))
+                              (mkdir dir)))
+                          (apply ctor args)))
+                     (else #~ctor)))))
      (stop #~(make-kill-destructor)))))
 
 (define* (home-timer-service name cron command documentation

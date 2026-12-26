@@ -17,6 +17,7 @@ const usage =
     \\  agents-gw keygen [--host NAME] [--port N]   make the laptop's key once, and print what to type into the phone
     \\  agents-gw keygen --phone NAME               also make a phone key, pin it and print its secret
     \\  agents-gw pair NAME PHONE-KEY [APPROVAL-KEY] pin a phone by the keys its System page shows
+    \\  agents-gw paired                            exit 0 once serve can start, 78 before
     \\  agents-gw status
     \\
     \\Keys are in ~/.config/agents-gw (AGENTS_GW_CONFIG). serve reads them when it starts.
@@ -35,6 +36,14 @@ fn die(comptime fmt: []const u8, args: anytype) noreturn {
     var buf: [1024]u8 = undefined;
     _ = sys.write(2, std.fmt.bufPrint(&buf, "agents-gw: " ++ fmt ++ "\n", args) catch fmt) catch {};
     sys.exit(1);
+}
+
+/// EX_CONFIG. Not a crash: `serve` cannot run until someone pairs a phone.
+const not_paired = 78;
+
+fn dieUnpaired(todo: []const u8) noreturn {
+    _ = sys.write(2, todo) catch {};
+    sys.exit(not_paired);
 }
 
 const Args = struct {
@@ -131,7 +140,7 @@ fn serverKeys(arena: Allocator, make: bool) !Ed25519.KeyPair {
         const seed = hex32(std.mem.trim(u8, text, " \n")) orelse die("{s} is not a key", .{path});
         return Ed25519.KeyPair.generateDeterministic(seed) catch die("{s} is not a key", .{path});
     }
-    if (!make) die("no key yet: run agents-gw keygen", .{});
+    if (!make) dieUnpaired("agents-gw: no key yet: run agents-gw keygen\n");
     const keys = newKeys();
     try writeFile(path, .{ .EXCL = true }, &(std.fmt.bytesToHex(keys.secret_key.seed(), .lower) ++ "\n".*));
     return keys;
@@ -201,9 +210,16 @@ fn helperArgv(arena: Allocator) ![:null]const ?[*:0]const u8 {
     return argv;
 }
 
-fn serve(arena: Allocator, a: Args) !void {
+const Paired = struct { phones: []const Phone, server: Ed25519.KeyPair };
+
+fn paired(arena: Allocator) !Paired {
     const phones = try readPhones(arena);
-    if (phones.len == 0) die("no phone is pinned: run agents-gw pair", .{});
+    if (phones.len == 0) dieUnpaired("agents-gw: no phone is pinned: run agents-gw keygen, then agents-gw pair\n");
+    return .{ .phones = phones, .server = try serverKeys(arena, false) };
+}
+
+fn serve(arena: Allocator, a: Args) !void {
+    const keys = try paired(arena);
     const kaj_path = sys.getenv("KAJ_SOCK") orelse
         try std.fmt.allocPrintSentinel(arena, "{s}/kaj/kaj.sock", .{sys.getenv("XDG_RUNTIME_DIR") orelse "/run"}, 0);
     var g = Gateway.init(std.heap.smp_allocator, .{
@@ -212,8 +228,8 @@ fn serve(arena: Allocator, a: Args) !void {
         .kaj_path = kaj_path,
         .run_dir = try runDir(arena),
         .helper_argv = try helperArgv(arena),
-        .server = try serverKeys(arena, false),
-        .phones = phones,
+        .server = keys.server,
+        .phones = keys.phones,
     }) catch |e| switch (e) {
         error.AlreadyRunning => die("another one is serving", .{}),
         error.AddressInUse => die("port {d} is taken", .{a.port}),
@@ -221,7 +237,7 @@ fn serve(arena: Allocator, a: Args) !void {
         else => return e,
     };
     defer g.deinit();
-    say("agents-gw: serving {d} phone(s) on port {d}\n", .{ phones.len, a.port });
+    say("agents-gw: serving {d} phone(s) on port {d}\n", .{ keys.phones.len, a.port });
     try g.run();
 }
 
@@ -246,6 +262,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const cmd = it.next() orelse "help";
     const a = parse(&it);
     if (std.mem.eql(u8, cmd, "serve")) return serve(arena, a);
+    if (std.mem.eql(u8, cmd, "paired")) {
+        _ = try paired(arena);
+        return;
+    }
     if (std.mem.eql(u8, cmd, "keygen")) return keygen(arena, a);
     if (std.mem.eql(u8, cmd, "status")) return status(arena);
     if (std.mem.eql(u8, cmd, "pair")) {
@@ -253,7 +273,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         const key = hex32(a.words[1]) orelse die("a key is 64 hex digits", .{});
         const approval = if (a.n > 2) hex32(a.words[2]) orelse die("a key is 64 hex digits", .{}) else null;
         try pair(arena, a.words[0], key, approval);
-        return say("Pinned {s}. Restart agents-gw to let it in.\n", .{a.words[0]});
+        return say("Pinned {s}. Run herd restart agents-gw to let it in.\n", .{a.words[0]});
     }
     say(usage, .{});
 }
