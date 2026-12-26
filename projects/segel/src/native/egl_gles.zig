@@ -936,6 +936,7 @@ const RealGpu = struct {
         G.glBindBuffer(G.GL_ARRAY_BUFFER, 0);
 
         const out = list.output();
+        const bounds = list.bounds();
         var batch: usize = 0;
         var batch_clip: dl.Rect = .{};
         var batch_radius: f32 = 0;
@@ -953,7 +954,7 @@ const RealGpu = struct {
                         continue;
                     }
                     if (batch > 0 and (batch >= GLYPH_BATCH or gc.color_glyph != batch_color or gc.clip_radius != batch_radius or !std.meta.eql(gc.clip, batch_clip))) {
-                        self.flushGlyphs(proj, batch_clip, batch_radius, out, batch_color, a, batch, list.text_curve, &stats);
+                        self.flushGlyphs(proj, batch_clip, batch_radius, bounds, batch_color, a, batch, list.text_curve, &stats);
                         batch = 0;
                     }
                     batch_clip = gc.clip;
@@ -965,17 +966,17 @@ const RealGpu = struct {
                 },
                 else => {
                     if (batch > 0) {
-                        self.flushGlyphs(proj, batch_clip, batch_radius, out, batch_color, atlas.?, batch, list.text_curve, &stats);
+                        self.flushGlyphs(proj, batch_clip, batch_radius, bounds, batch_color, atlas.?, batch, list.text_curve, &stats);
                         batch = 0;
                     }
-                    if (self.drawOne(cmd, proj, out)) {
+                    if (self.drawOne(cmd, proj, out, bounds)) {
                         stats.cmds += 1;
                         stats.draw_calls += 1;
                     } else stats.skipped += 1;
                 },
             }
         }
-        if (batch > 0) self.flushGlyphs(proj, batch_clip, batch_radius, out, batch_color, atlas.?, batch, list.text_curve, &stats);
+        if (batch > 0) self.flushGlyphs(proj, batch_clip, batch_radius, bounds, batch_color, atlas.?, batch, list.text_curve, &stats);
         G.glDisable(G.GL_SCISSOR_TEST);
         return stats;
     }
@@ -1003,11 +1004,11 @@ const RealGpu = struct {
         G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 0, &unit_quad);
     }
 
-    fn drawOne(self: *RealGpu, cmd: dl.Cmd, proj: [4]f32, out: dl.Rect) bool {
+    fn drawOne(self: *RealGpu, cmd: dl.Cmd, proj: [4]f32, out: dl.Rect, bounds: dl.Rect) bool {
         const G = GlApi;
         switch (cmd) {
             .rect => |rc| {
-                if (!scissor(rc.clip, out)) return false;
+                if (!scissor(rc.clip, bounds)) return false;
                 const p = &self.p_rect;
                 G.glUseProgram(p.id);
                 G.glUniform4f(p.u[0], proj[0], proj[1], proj[2], proj[3]);
@@ -1055,7 +1056,7 @@ const RealGpu = struct {
                 if (name == 0) return false;
                 const p = if (external) &self.p_ext else &self.p_tex;
                 if (p.id == 0) return false;
-                if (!scissor(tc.clip, out)) return false;
+                if (!scissor(tc.clip, bounds)) return false;
                 const target: u32 = if (external) G.GL_TEXTURE_EXTERNAL_OES else G.GL_TEXTURE_2D;
                 G.glUseProgram(p.id);
                 G.glActiveTexture(G.GL_TEXTURE0);
@@ -1076,7 +1077,7 @@ const RealGpu = struct {
                 return true;
             },
             .glyph => return false,
-            .glass => |gc| return self.drawGlass(gc, proj, out),
+            .glass => |gc| return self.drawGlass(gc, proj, out, bounds),
         }
     }
 
@@ -1209,7 +1210,7 @@ const RealGpu = struct {
         if (self.wallpaper_cmd) |wp| {
             var c = wp;
             c.clip = out;
-            _ = self.drawOne(.{ .texture = c }, proj, out);
+            _ = self.drawOne(.{ .texture = c }, proj, out, out);
         }
         self.runChain(pn, levels);
         pn.box = .{ 0, 0, w, h };
@@ -1257,7 +1258,7 @@ const RealGpu = struct {
         return free orelse oldest;
     }
 
-    fn drawGlass(self: *RealGpu, gc: dl.GlassCmd, proj: [4]f32, out: dl.Rect) bool {
+    fn drawGlass(self: *RealGpu, gc: dl.GlassCmd, proj: [4]f32, out: dl.Rect, bounds: dl.Rect) bool {
         const G = GlApi;
         if (self.p_edge.id == 0 or self.p_down.id == 0 or self.p_up.id == 0) return false;
         const si = gc.slot % dl.GLASS_SLOTS;
@@ -1285,7 +1286,7 @@ const RealGpu = struct {
         }
         const pn = self.slot_pane[si] orelse return false;
         if (!pn.valid) return false;
-        if (!scissor(gc.clip, out)) return false;
+        if (!scissor(gc.clip, bounds)) return false;
         const p = &self.p_edge;
         const bx: [4]f32 = .{ @floatFromInt(pn.box[0]), @floatFromInt(pn.box[1]), @floatFromInt(pn.box[2]), @floatFromInt(pn.box[3]) };
         const prm = gc.prm;
@@ -1422,9 +1423,9 @@ const RealGpu = struct {
         }
     }
 
-    fn flushGlyphs(self: *RealGpu, proj: [4]f32, clip: dl.Rect, clip_radius: f32, out: dl.Rect, color: bool, a: *font.FontAtlas, n: usize, text_curve: [4]f32, stats: *DrawStats) void {
+    fn flushGlyphs(self: *RealGpu, proj: [4]f32, clip: dl.Rect, clip_radius: f32, bounds: dl.Rect, color: bool, a: *font.FontAtlas, n: usize, text_curve: [4]f32, stats: *DrawStats) void {
         const G = GlApi;
-        if (!scissor(clip, out)) return;
+        if (!scissor(clip, bounds)) return;
         const p = &self.p_glyph;
         G.glUseProgram(p.id);
         G.glUniform4f(p.u[0], proj[0], proj[1], proj[2], proj[3]);

@@ -8947,6 +8947,114 @@ test "a native SGTG v2 window paints nothing outside its rounded corners, and ro
     inline for (@typeInfo(@TypeOf(cut)).@"struct".field_names) |f| try std.testing.expect(@field(cut, f) > 0);
 }
 
+test "partial damage over a rounded SGTG v2 window matches a full repaint pixel-for-pixel" {
+    const dl = @import("native/draw_list.zig");
+    const font = @import("render/font.zig");
+    const sgtg2 = @import("sgtg2");
+    const cfg = TestCfg.init("sgtg2-partial-damage", "SEGEL_SGTG2_DAMAGE_SEED", 0x1027, "SEGEL_SGTG2_DAMAGE_CASES", 160);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const slab = try std.heap.page_allocator.create(sgtg2.Sgtg2Slab);
+    defer std.heap.page_allocator.destroy(slab);
+    const W = 160;
+    const H = 120;
+    const Image = struct {
+        const red: [4]u32 = @splat(0xFFD02020);
+        fn find(_: ?*anyopaque, _: u64, _: u32) ?dl.TexSource {
+            return .wallpaper;
+        }
+        fn pixels(_: ?*anyopaque, _: dl.TexSource) ?dl.SoftImage {
+            return .{ .pixels = &red, .width = 2, .height = 2, .stride_px = 2, .has_alpha = false };
+        }
+    };
+    var atlas: font.FontAtlas = undefined;
+    atlas.alpha = .{ .width = 2, .height = 2, .bpp = 1 };
+    atlas.rgba = .{ .width = 2, .height = 2, .bpp = 4 };
+    var alpha_px: [4]u8 = @splat(255);
+    var rgba_px: [16]u8 = @splat(200);
+    atlas.alpha.pixels = &alpha_px;
+    atlas.rgba.pixels = &rgba_px;
+    var cmds: [512]dl.Cmd = undefined;
+    var full: [W * H]u32 = undefined;
+    var partial: [W * H]u32 = undefined;
+    var reach: struct { interior: usize = 0, corner: usize = 0, outside: usize = 0 } = .{};
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        slab.* = .{};
+        var w = sgtg2.SlabWriter.init(slab, 7);
+        w.setMetrics(.{ .scale_num = 120, .scale_den = 120, .base_font_px = 8, .cell_w = 8, .cell_h = 12, .asc = 9, .ul_pos = 10, .ul_th = 1, .st_pos = 6, .st_th = 1 });
+        const win: dl.Rect = .{
+            .x = @floatFromInt(rnd.intRangeAtMost(u16, 10, 30)),
+            .y = @floatFromInt(rnd.intRangeAtMost(u16, 10, 24)),
+            .w = @floatFromInt(rnd.intRangeAtMost(u16, 70, 120)),
+            .h = @floatFromInt(rnd.intRangeAtMost(u16, 60, 86)),
+        };
+        const radius: f32 = @floatFromInt(rnd.intRangeAtMost(u16, 6, 22));
+        const slot = w.beginFrame();
+        slot.meta.flags = sgtg2.FLAG_READY | sgtg2.FLAG_FOCUSED | sgtg2.FLAG_CURSOR_VIS;
+        slot.meta.bg_rgba = 0xFF101218;
+        slot.meta.cols = @intFromFloat(@ceil(win.w / 8));
+        slot.meta.rows = @intFromFloat(@ceil(win.h / 12));
+        slot.meta.cell_count = @min(@as(u32, slot.meta.cols) * slot.meta.rows, sgtg2.MAX_CELLS);
+        for (slot.cells[0..slot.meta.cell_count]) |*c| c.* = .{ .cp = ' ', .fg_rgba = 0xFFE8EEF5, .bg_rgba = 0xFFE0E6EE, .attrs = sgtg2.ATTR_BG_CUSTOM };
+        slot.images[0] = .{ .image_id = 1, .layer = 1, .flags = 0, .dst_x = 0, .dst_y = 0, .dst_w = win.w, .dst_h = 20 };
+        slot.meta.image_count = 1;
+        slot.meta.cursor_style = sgtg2.CURSOR_BLOCK;
+        slot.meta.cursor_rgba = 0xFF40A060;
+        slot.meta.cursor_x_px = win.w * 0.4;
+        slot.meta.cursor_y_px = win.h * 0.4;
+        slot.meta.cursor_w_px = 16;
+        slot.meta.cursor_h_px = 16;
+        _ = w.commitFrame();
+        const res = sgtg2.beginRead(slab) orelse return error.SlabUnreadable;
+
+        const kind = rnd.uintLessThan(u8, 3);
+        const dmg: dl.Rect = switch (kind) {
+            0 => .{
+                .x = win.x + radius + @as(f32, @floatFromInt(rnd.uintAtMost(u16, 20))),
+                .y = win.y + radius + @as(f32, @floatFromInt(rnd.uintAtMost(u16, 12))),
+                .w = @floatFromInt(rnd.intRangeAtMost(u16, 12, 32)),
+                .h = @floatFromInt(rnd.intRangeAtMost(u16, 12, 32)),
+            },
+            1 => .{
+                .x = if (rnd.boolean()) win.x - 4 else win.x + win.w - 20,
+                .y = if (rnd.boolean()) win.y - 4 else win.y + win.h - 20,
+                .w = 24,
+                .h = 24,
+            },
+            else => .{ .x = 0, .y = 0, .w = 8, .h = 8 },
+        };
+        if (kind == 0) reach.interior += 1 else if (kind == 1) reach.corner += 1 else reach.outside += 1;
+
+        var list = dl.DrawList.init(&cmds, W, H, .{ .r = 0.05, .g = 0.06, .b = 0.08, .a = 1 });
+        list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, radius, 1.0, null, .{ .find = Image.find });
+        list.addGlyph(.{
+            .rect = .{ .x = win.x, .y = win.y, .w = win.w, .h = win.h },
+            .uv = .{ 0, 0, 1, 1 },
+            .color = .{ .r = 0.2, .g = 0.3, .b = 0.9, .a = 1 },
+            .color_glyph = rnd.boolean(),
+            .clip = win,
+            .clip_radius = radius,
+        });
+        try std.testing.expectEqual(@as(usize, 0), list.dropped);
+        _ = dl.rasterize(&list, &.{ .pixels = &full, .width = W, .height = H, .stride_px = W }, .{ .lookup = Image.pixels }, &atlas);
+
+        @memcpy(&partial, &full);
+        const clipped = dmg.intersect(list.output());
+        if (!clipped.isEmpty()) {
+            const x0: usize = @intFromFloat(@floor(clipped.x));
+            const y0: usize = @intFromFloat(@floor(clipped.y));
+            const x1: usize = @min(@as(usize, @intFromFloat(@ceil(clipped.x + clipped.w))), W);
+            const y1: usize = @min(@as(usize, @intFromFloat(@ceil(clipped.y + clipped.h))), H);
+            for (y0..y1) |y| @memset(partial[y * W ..][x0..x1], 0xFF123456);
+        }
+        list.limitTo(dmg);
+        _ = dl.rasterize(&list, &.{ .pixels = &partial, .width = W, .height = H, .stride_px = W }, .{ .lookup = Image.pixels }, &atlas);
+        try std.testing.expectEqualSlices(u32, &full, &partial);
+    }
+    try std.testing.expect(reach.interior > 0 and reach.corner > 0 and reach.outside > 0);
+}
+
 test "native SGTG v2 cells use the frame's metrics, not the slab header's initial defaults (T601)" {
     const dl = @import("native/draw_list.zig");
     const sgtg2 = @import("sgtg2");

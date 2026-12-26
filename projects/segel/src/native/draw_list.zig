@@ -187,11 +187,12 @@ pub const DrawList = struct {
     }
 
     pub fn limitTo(self: *DrawList, damage: Rect) void {
-        const d = damage.intersect(self.output());
-        self.damage = d;
-        for (self.cmds[0..self.len]) |*cmd| switch (cmd.*) {
-            inline else => |*c| c.clip = c.clip.intersect(d),
-        };
+        const base = self.damage orelse self.output();
+        self.damage = damage.intersect(base);
+    }
+
+    pub fn bounds(self: *const DrawList) Rect {
+        return self.damage orelse self.output();
     }
 
     pub fn items(self: *const DrawList) []const Cmd {
@@ -933,8 +934,8 @@ pub fn gradeGlass(col: [3]f32, tint: [4]f32) [3]f32 {
     return o;
 }
 
-fn shadeGlass(gc: GlassCmd, g: *const SoftGlass, t: *const SoftTarget) void {
-    const b = pixelBounds(gc.rect.intersect(gc.clip), t) orelse return;
+fn shadeGlass(gc: GlassCmd, g: *const SoftGlass, bounds: Rect, t: *const SoftTarget) void {
+    const b = pixelBounds(gc.rect.intersect(gc.clip).intersect(bounds), t) orelse return;
     const hx = gc.rect.w * 0.5;
     const hy = gc.rect.h * 0.5;
     const r = @min(gc.radius, @min(hx, hy));
@@ -1102,11 +1103,12 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
     var local_bg: ?SoftGlass = null;
     defer if (local_bg) |*g| g.deinit();
     if (cache) |c| c.beginFrame();
+    const bounds = list.bounds();
 
     for (list.items()) |cmd| {
         switch (cmd) {
             .rect => |rc| {
-                const b = pixelBounds(rc.rect.intersect(rc.clip), target) orelse continue;
+                const b = pixelBounds(rc.rect.intersect(rc.clip).intersect(bounds), target) orelse continue;
                 const hx = rc.rect.w * 0.5;
                 const hy = rc.rect.h * 0.5;
                 const rad = @min(rc.radius, @min(hx, hy));
@@ -1136,7 +1138,7 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
                     stats.skipped += 1;
                     continue;
                 };
-                const b = pixelBounds(tc.rect.intersect(tc.clip), target) orelse continue;
+                const b = pixelBounds(tc.rect.intersect(tc.clip).intersect(bounds), target) orelse continue;
                 const hx = tc.rect.w * 0.5;
                 const hy = tc.rect.h * 0.5;
                 const rad = @min(tc.radius, @min(hx, hy));
@@ -1174,7 +1176,7 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
                     stats.skipped += 1;
                     continue;
                 };
-                const b = pixelBounds(gc.rect.intersect(gc.clip), target) orelse continue;
+                const b = pixelBounds(gc.rect.intersect(gc.clip).intersect(bounds), target) orelse continue;
                 const aw: f32 = @floatFromInt(shelf.width);
                 const ah: f32 = @floatFromInt(shelf.height);
                 for (b[1]..b[3]) |y| for (b[0]..b[2]) |x| {
@@ -1226,7 +1228,7 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
                     stats.skipped += 1;
                     continue;
                 };
-                shadeGlass(gc, g, target);
+                shadeGlass(gc, g, bounds, target);
                 stats.cmds += 1;
             },
         }
