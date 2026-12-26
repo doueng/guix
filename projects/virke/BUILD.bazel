@@ -2,9 +2,11 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_test", "zig_library", "zig_test")
-load("//tools/lint:defs.bzl", "snabb_only_test", "zig_fmt_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "zig_build_script_test", "zig_fmt_test")
 
 package(default_visibility = ["//visibility:public"])
+
+exports_files(["build.zig"])
 
 filegroup(
     name = "core_srcs",
@@ -256,6 +258,8 @@ zig_test(
     name = "virke_guard_test",
     main = "tools/guard.zig",
 )
+
+zig_build_script_test()
 
 snabb_only_test()
 

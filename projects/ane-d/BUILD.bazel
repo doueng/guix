@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_test")
-load("//tools/lint:defs.bzl", "virke_guard_test")
+load("//tools/lint:defs.bzl", "virke_guard_test", "zig_build_script_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -93,6 +93,8 @@ zig_configure_test(
     mode = "release_safe",
     tags = ["slow"],
 )
+
+zig_build_script_test()
 
 virke_guard_test(
     srcs = ANE_SRCS + ["src/main.zig"],

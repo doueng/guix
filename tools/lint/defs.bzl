@@ -121,6 +121,35 @@ def zig_fmt_test(name = "zig_fmt_test", srcs = None, paths = None, tags = None, 
         tags = tags if tags != None else ["lint"],
     )
 
+def zig_build_script_test(name = "zig_build_script_test", srcs = None, tags = None, size = "small"):
+    """Type-check build.zig against Zig's own build runner, without running it.
+
+    The Guix packages run `zig build`, but Bazel compiles the sources with rules_zig,
+    so nothing else here reads build.zig before it lands.
+    """
+    pkg = native.package_name()
+    script_name = name + "_sh"
+    write_file(
+        name = script_name,
+        out = name + ".sh",
+        content = [
+            "#!/bin/sh",
+            "set -eu",
+            'export ZIG_GLOBAL_CACHE_DIR="$TEST_TMPDIR/zig" ZIG_LOCAL_CACHE_DIR="$TEST_TMPDIR/zig-local"',
+            'lib=$("{zig}" env | sed -n \'s/^ *\\.lib_dir = "\\(.*\\)",$/\\1/p\')'.format(zig = GUIX_PATHS["zig"]),
+            'printf "pub const packages = struct {};\\npub const root_deps: []const struct { []const u8, []const u8 } = &.{};\\n" >"$TEST_TMPDIR/dependencies.zig"',
+            'exec "{zig}" build-exe -fno-emit-bin --dep @build --dep @dependencies "-Mroot=$lib/compiler/configurer.zig" --dep virke "-M@build={pkg}/build.zig" -Mvirke=projects/virke/build.zig "-M@dependencies=$TEST_TMPDIR/dependencies.zig"'.format(zig = GUIX_PATHS["zig"], pkg = pkg),
+        ],
+        is_executable = True,
+    )
+    sh_test(
+        name = name,
+        srcs = [":" + script_name],
+        data = depset(["//{}:build.zig".format(pkg), "//projects/virke:build.zig"] + (srcs or [])).to_list(),
+        size = size,
+        tags = tags if tags != None else ["lint"],
+    )
+
 def pattern_lint_test(name, srcs, script_lines, tags = None, size = "small"):
     """Run a small hermetic shell invariant check over project sources."""
     pkg = native.package_name()

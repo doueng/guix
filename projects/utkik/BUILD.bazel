@@ -1,6 +1,6 @@
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
-load("//tools/lint:defs.bzl", "snabb_only_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "zig_build_script_test")
 load("//tools/malm:defs.bzl", "malm_run_test", "malm_zig_module")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
@@ -19,6 +19,8 @@ malm_run_test(
     expected = "0",
     tags = ["malm"],
 )
+
+zig_build_script_test()
 
 snabb_only_test()
 

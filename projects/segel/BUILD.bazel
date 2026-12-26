@@ -6,7 +6,7 @@ load("@llvm//rules/experimental:llvm_fdo_binary.bzl", "llvm_fdo_binary")
 load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_library", "zig_test")
-load("//tools/lint:defs.bzl", "pattern_lint_test", "snabb_only_test", "virke_guard_test")
+load("//tools/lint:defs.bzl", "pattern_lint_test", "snabb_only_test", "virke_guard_test", "zig_build_script_test")
 load("//tools/malm:defs.bzl", "malm_library", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_itf_traces", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
@@ -610,6 +610,11 @@ quint_test(
     invariant = "allInvariants",
     tags = ["quint"],
 )
+
+zig_build_script_test(srcs = [
+    "src/render/glass_malm.zig",
+    "src/render/shaders_malm.zig",
+])
 
 snabb_only_test()
 

@@ -35,7 +35,7 @@ pub fn build(b: *std.Build) void {
         .imports = imports,
     }) });
     tests.root_module.addAnonymousImport("amp1_golden", .{
-        .root_source_file = .{ .cwd_relative = b.pathFromRoot("../agents-ios/Tests/amp1_golden.zig") },
+        .root_source_file = b.path("../agents-ios/Tests/amp1_golden.zig"),
     });
     b.step("test", "Wire vectors, loopback and simulation").dependOn(&b.addRunArtifact(tests).step);
 }

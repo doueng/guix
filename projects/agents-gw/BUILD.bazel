@@ -1,4 +1,5 @@
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_test")
+load("//tools/lint:defs.bzl", "zig_build_script_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -23,6 +24,8 @@ GW_DEPS = [
     ":amp_session",
     "//projects/virke:sys",
 ]
+
+zig_build_script_test()
 
 zig_binary(
     name = "agents-gw",
