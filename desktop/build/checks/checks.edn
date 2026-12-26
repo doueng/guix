@@ -549,4 +549,8 @@
    :checks ["bazel test --config=fast //projects/oilfm/..."]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
-   :checks ["snabb desktop/build/docs/index.bb --check"]}]}
+   :checks ["snabb desktop/build/docs/index.bb --check"]}
+  {:name "fast relocs"
+   :paths ["modules/engstrand/packages/fast-relocs.scm" "desktop/build/checks/fast-relocs-test.bb"]
+   :checks ["snabb desktop/build/checks/fast-relocs-test.bb"]
+   :slow ["snabb desktop/build/checks/fast-relocs-test.bb --build"]}]}

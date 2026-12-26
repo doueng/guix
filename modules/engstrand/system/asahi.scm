@@ -3,6 +3,7 @@
   #:use-module (engstrand asahi services)
   #:use-module (engstrand asahi touchid)
   #:use-module (engstrand features packages)
+  #:use-module (engstrand packages fast-relocs)
   #:use-module (engstrand packages flatpak)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system firewall)
@@ -205,12 +206,13 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                (check? #f))
              %base-file-systems))
      (packages
-      (cons* flatpak/stable-exports ncurses
-             brightnessctl alsa-utils network-manager
-             (list isc-bind "utils")
-             (remove (lambda (p)
-                       (member (package-name p) %unused-base-packages))
-                     %base-packages)))
+      (map fast-relocs-package
+           (cons* flatpak/stable-exports ncurses
+                  brightnessctl alsa-utils network-manager
+                  (list isc-bind "utils")
+                  (remove (lambda (p)
+                            (member (package-name p) %unused-base-packages))
+                          %base-packages))))
      (services
       (append
        (list %udev-backlight-service

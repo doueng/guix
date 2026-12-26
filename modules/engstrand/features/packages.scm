@@ -1,5 +1,6 @@
 (define-module (engstrand features packages)
   #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages fast-relocs)
   #:use-module (engstrand packages latest)
   #:use-module (gnu home services)
   #:use-module (gnu services)
@@ -60,13 +61,13 @@
 guix-builder, and stow config ownership."
   (familiar-feature
    (name name)
-   (home-packages (map latest-package home-packages))
-   (system-packages (map latest-package system-packages))
+   (home-packages (map (compose fast-relocs-package latest-package) home-packages))
+   (system-packages (map (compose fast-relocs-package latest-package) system-packages))
    (home-services home-services)
    (system-services system-services)
    (kernel-modules kernel-modules)
    (kernel-args kernel-args)
-   (builder-packages (map latest-package builder-packages))
+   (builder-packages (map (compose fast-relocs-package latest-package) builder-packages))
    (builder-services builder-services)
    (builder-ssh-keys builder-ssh-keys)
    (stow-configs stow-configs)))

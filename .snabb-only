@@ -13,3 +13,4 @@ modules/engstrand/packages/beatdrop.scm python-call  # T492: GravityLinux's own 
 desktop/build/checks/live-paths-test.bb bb-call  # bb shebangs are fixtures: live-paths must read bb scripts as code
 projects/**  # folded monorepo projects run their own checks and Bazel targets
 guix-tools.lock.json bb-call python-call  # Bazel tool lockfile (data, not a script): pins /gnu/store paths for snabb oracle and moonshine-mini
+desktop/build/checks/fast-relocs-test.bb python-call  # smoke-tests the built python-fast binary itself
