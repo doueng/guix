@@ -397,7 +397,7 @@
         model (worker-model state args policy)]
     (when-not (keyword? workflow) (refuse :invalid :field :workflow))
     (when (str/blank? brief) (refuse :invalid :field :brief))
-    (when (str/blank? repo) (refuse :invalid :field :repo))
+    (when (str/blank? repo) (refuse :invalid :field :repo :message "start-worker! needs :project or :repo"))
     (doseq [flag requires]
       (when (str/blank? (get args flag)) (refuse :invalid :field flag :message (str (name workflow) " needs " flag))))
     (when (and accepts (= :router principal) (nil? for))

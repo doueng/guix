@@ -185,6 +185,33 @@
   (let [tier (when project (get-in policy [:projects (str project) :tier]))]
     (not= :small-project tier)))
 
+(defn infer-project
+  "Best-effort project name from TEXT against POLICY's :projects map, or nil.
+  Checks explicit @project / projects/<name> references first, then whole-word
+  mentions of known project names (falling back to \"guix\" when make switch/home
+  or multiple projects are mentioned)."
+  [policy text]
+  (let [s (str/lower-case (str text))
+        names (->> (keys (:projects policy)) (map str) (sort-by #(- (count %))))
+        explicit (some (fn [n]
+                         (let [q (java.util.regex.Pattern/quote (str/lower-case n))]
+                           (when (re-find (re-pattern (str "(?:^|[^a-z0-9_-])(?:@|projects/)" q "(?:$|[^a-z0-9_-])")) s)
+                             n)))
+                       names)]
+    (or explicit
+        (let [hits (vec (for [n names
+                              :let [q (java.util.regex.Pattern/quote (str/lower-case n))]
+                              :when (re-find (re-pattern (str "(?:^|[^a-z0-9_-])" q "(?:$|[^a-z0-9_-])")) s)]
+                          n))
+              guix-hit? (or (some #{"guix"} hits)
+                            (boolean (re-find #"(?:^|\s)make\s+(?:switch|home|system|refresh|doctor|status|ci)\b" s)))
+              non-guix (vec (remove #{"guix"} hits))]
+          (cond
+            (and (= 1 (count non-guix)) (not guix-hit?)) (first non-guix)
+            (or guix-hit? (> (count non-guix) 1)) (when (contains? (:projects policy) "guix") "guix")
+            (= 1 (count hits)) (first hits)
+            :else nil)))))
+
 (defn slugify
   [s]
   (let [clean (-> (str s)

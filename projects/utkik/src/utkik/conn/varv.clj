@@ -350,12 +350,12 @@
        "escalate to Gemini Neon with: utkik escalate " (or parent ticket) " \"<reason>\""))
 
 (defn- assign-varv! [call {:keys [ticket assignment project workflow model text request-id withdrawn] :as decision}]
-  (let [title (str "[" ticket "] " (or (first-line text) ticket))
+  (let [project (or (not-empty (str project)) "guix")
+        title (str "[" ticket "] " (or (first-line text) ticket))
         vt (varv! call :thread! {:title title} (some-> request-id (str "/thread")))
         wf (or workflow :change)
         brief (implementer-brief decision)]
-    (varv! call :start-worker! (cond-> {:thread vt :workflow wf :brief brief :backend :claude}
-                                 project (assoc :project project)
+    (varv! call :start-worker! (cond-> {:thread vt :workflow wf :brief brief :backend :claude :project project}
                                  model (assoc :model model))
            (some-> request-id (str "/worker")))
     (if withdrawn

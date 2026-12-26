@@ -21,7 +21,9 @@
         :wait {:error :unknown-command}
         :events {:ok []}
         :thread! {:ok (str "T" (swap! n inc))}
-        :start-worker! {:ok {:worker (str "W" @n) :thread (:thread args)}}
+        :start-worker! (if (or (:project args) (:repo args))
+                         {:ok {:worker (str "W" @n) :thread (:thread args)}}
+                         {:error :invalid :field :repo :message "start-worker! needs :project or :repo"})
         {:ok true}))))
 
 (deftest end-to-end-neon-to-opus-and-obs-promotion
@@ -115,7 +117,13 @@
                                                :text "#small Fix mouse glitch" :attachments [shot]}))
                 last-start (second (last (filter #(= :start-worker! (first %)) @varv-log)))]
             (is (= :admit-explicit (:verdict opus-res)))
-            (is (str/includes? (:brief last-start) (str "[Image from the utkik: " shot ". "))))))
+            (is (= "guix" (:project last-start)) "untargeted popup small-project defaults to guix so varv start-worker! succeeds")
+            (is (str/includes? (:brief last-start) (str "[Image from the utkik: " shot ". "))))
+          (let [segel-res (:ok (u ctx :ingest! {:id "popup-segel" :source :popup :actor :owner :kind :explicit
+                                                :text "#small Fix cursor glitch in segel"}))
+                last-start (second (last (filter #(= :start-worker! (first %)) @varv-log)))]
+            (is (= :admit-explicit (:verdict segel-res)))
+            (is (= "segel" (:project last-start)) "popup mentioning segel infers project segel"))))
 
       (finally
         (server/stop! ctx)

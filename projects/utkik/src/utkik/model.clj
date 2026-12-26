@@ -811,7 +811,7 @@
              :result trig})
 
           :else
-          (let [project (or (:project args) (:project rule))
+          (let [project (or (:project args) (:project rule) (policy/infer-project pol text))
                 tags (jev/parse-inline-tags text)
                 jev-res (:jev args)
                 tier (if (and (= :admit-inferred verdict) (:tier rule))
