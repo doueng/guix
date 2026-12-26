@@ -1,0 +1,47 @@
+(defenum OverlayState u8
+  [:none
+   :confirm
+   :help
+   :palette
+   :error-msg])
+
+(defenum SortMode u8
+  [:name
+   :mtime
+   :size])
+
+(defenum ConfirmAction u8
+  [:accept-y
+   :accept-enter
+   :cancel
+   :other])
+
+(defn ^:total ^bool confirm-commits [^OverlayState overlay ^ConfirmAction act ^bool has-deletes]
+  {:ensures {:only-in-confirm (if (not= overlay :confirm) (not %) true)
+             :cancel-never-commits (if (= act :cancel) (not %) true)
+             :other-never-commits (if (= act :other) (not %) true)
+             :deletes-refuse-enter (if (and has-deletes (= act :accept-enter)) (not %) true)}}
+  (if (not= overlay :confirm)
+    false
+    (match act
+      :accept-y true
+      :accept-enter (not has-deletes)
+      :cancel false
+      :other false)))
+
+(defn ^:total ^OverlayState step-confirm [^OverlayState overlay ^ConfirmAction act ^bool has-deletes]
+  {:ensures {:cancel-always-closes (if (= act :cancel) (= % :none) true)
+             :commit-closes (if (confirm-commits overlay act has-deletes) (= % :none) true)
+             :other-stays (if (= act :other) (= % overlay) true)}}
+  (if (= act :cancel)
+    :none
+    (if (confirm-commits overlay act has-deletes)
+      :none
+      overlay)))
+
+(defn ^:total ^SortMode next-sort [^SortMode s]
+  {:ensures {:always-changes (not= % s)}}
+  (match s
+    :name :mtime
+    :mtime :size
+    :size :name))

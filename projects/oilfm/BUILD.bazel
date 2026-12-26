@@ -1,0 +1,53 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "virke_guard_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
+
+package(default_visibility = ["//visibility:public"])
+
+MALM_MODULES = [
+    "plan_core",
+    "session_core",
+]
+
+[
+    malm_zig_module(
+        name = name,
+        src = "src/" + name + ".malm",
+        expect_manifest = "specs/malm/" + name + ".edn",
+        import_name = name + "_malm",
+        verify = True,
+    )
+    for name in MALM_MODULES
+]
+
+OILFM_CORE_SRCS = [
+    "src/uri.zig",
+    "src/listing.zig",
+    "src/plan.zig",
+    "src/trash.zig",
+    "src/exec.zig",
+    "src/preview.zig",
+    "src/session.zig",
+]
+
+OILFM_DEPS = [
+    ":plan_core",
+    ":session_core",
+    "//projects/tern:vim_engine",
+    "//projects/virke:malm_rt",
+    "//projects/virke:sgtg2",
+    "//projects/virke:sys",
+]
+
+zig_test(
+    name = "oilfm_test",
+    main = "src/tests.zig",
+    srcs = OILFM_CORE_SRCS,
+    deps = OILFM_DEPS,
+)
+
+snabb_only_test()
+
+virke_guard_test(
+    srcs = OILFM_CORE_SRCS + ["src/tests.zig"],
+)

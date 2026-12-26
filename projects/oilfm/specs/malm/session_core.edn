@@ -1,0 +1,27 @@
+{:counts
+ {:proved 3,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 3,
+  :proved-unconditional 3},
+ :proved-unconditional #{"confirm-commits" "next-sort" "step-confirm"},
+ :assumptions [],
+ :contracts
+ {"confirm-commits"
+  {:ensures
+   #{":cancel-never-commits (if (= act :cancel) (not %) true)"
+     ":deletes-refuse-enter (if (and has-deletes (= act :accept-enter)) (not %) true)"
+     ":only-in-confirm (if (not= overlay :confirm) (not %) true)"
+     ":other-never-commits (if (= act :other) (not %) true)"}},
+  "next-sort" {:ensures #{":always-changes (not= % s)"}},
+  "step-confirm"
+  {:ensures
+   #{":cancel-always-closes (if (= act :cancel) (= % :none) true)"
+     ":commit-closes (if (confirm-commits overlay act has-deletes) (= % :none) true)"
+     ":other-stays (if (= act :other) (= % overlay) true)"}}},
+ :rlimit 40000000,
+ :verdicts
+ {"confirm-commits" :proved,
+  "next-sort" :proved,
+  "step-confirm" :proved}}

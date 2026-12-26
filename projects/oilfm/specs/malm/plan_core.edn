@@ -1,0 +1,48 @@
+{:counts
+ {:proved 5,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 5,
+  :proved-unconditional 5},
+ :proved-unconditional
+ #{"can-apply-plan"
+   "delete-allowed"
+   "drag-threshold-met"
+   "validate-component"
+   "validate-known-line"},
+ :assumptions [],
+ :contracts
+ {"can-apply-plan"
+  {:ensures
+   #{":refuses-empty (if (= op-count 0u32) (not %) true)"
+     ":refuses-errors (if (> err-count 0u32) (not %) true)"
+     ":requires-confirm (if (not confirmed) (not %) true)"
+     ":requires-restat (if (not restat-ok) (not %) true)"}},
+  "delete-allowed"
+  {:ensures
+   #{":only-confirmed (if (not in-confirm-list) (not %) true)"
+     ":only-snapshot (if (not in-snapshot) (not %) true)"}},
+  "drag-threshold-met"
+  {:ensures
+   #{":requires-pressed (if (not pressed) (not %) true)"
+     ":zero-threshold-triggers (if (and pressed (= threshold-px 0u32)) % true)"}},
+  "validate-component"
+  {:ensures
+   #{":ok-only-when-clean (if (= % :ok) (and (> name-len 0u32) (and (not is-dot) (and (not is-dotdot) (and (not has-nul) (not has-slash))))) true)"
+     ":rejects-dots (if (and (> name-len 0u32) (or is-dot is-dotdot)) (= % :dot-name) true)"
+     ":rejects-empty (if (= name-len 0u32) (= % :empty-name) true)"
+     ":rejects-nul (if (and (> name-len 0u32) (and (not is-dot) (and (not is-dotdot) has-nul))) (= % :nul-byte) true)"
+     ":rejects-slash (if (and (> name-len 0u32) (and (not is-dot) (and (not is-dotdot) (and (not has-nul) has-slash)))) (= % :has-slash) true)"}},
+  "validate-known-line"
+  {:ensures
+   #{":kind-flip-rejected (if (and id-known (and (= comp-err :ok) (not= line-is-dir snap-is-dir))) (= % :kind-mismatch) true)"
+     ":ok-requires-all (if (= % :ok) (and id-known (and (= comp-err :ok) (= line-is-dir snap-is-dir))) true)"
+     ":unknown-rejected (if (not id-known) (= % :unknown-id) true)"}}},
+ :rlimit 40000000,
+ :verdicts
+ {"can-apply-plan" :proved,
+  "delete-allowed" :proved,
+  "drag-threshold-met" :proved,
+  "validate-component" :proved,
+  "validate-known-line" :proved}}

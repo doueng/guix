@@ -1,0 +1,70 @@
+(defenum OpKind u8
+  [:delete
+   :move
+   :copy
+   :create-dir
+   :create-file
+   :create-blob])
+
+(defenum PlanErrorKind u8
+  [:ok
+   :empty-name
+   :dot-name
+   :nul-byte
+   :has-slash
+   :kind-mismatch
+   :duplicate-name
+   :hidden-collision
+   :unknown-id])
+
+(defn ^:total ^PlanErrorKind validate-component [^u32 name-len ^bool is-dot ^bool is-dotdot ^bool has-nul ^bool has-slash]
+  {:ensures {:rejects-empty (if (= name-len 0u32) (= % :empty-name) true)
+             :rejects-dots (if (and (> name-len 0u32) (or is-dot is-dotdot)) (= % :dot-name) true)
+             :rejects-nul (if (and (> name-len 0u32) (and (not is-dot) (and (not is-dotdot) has-nul))) (= % :nul-byte) true)
+             :rejects-slash (if (and (> name-len 0u32) (and (not is-dot) (and (not is-dotdot) (and (not has-nul) has-slash)))) (= % :has-slash) true)
+             :ok-only-when-clean
+             (if (= % :ok)
+               (and (> name-len 0u32) (and (not is-dot) (and (not is-dotdot) (and (not has-nul) (not has-slash)))))
+               true)}}
+  (if (= name-len 0u32)
+    :empty-name
+    (if (or is-dot is-dotdot)
+      :dot-name
+      (if has-nul
+        :nul-byte
+        (if has-slash
+          :has-slash
+          :ok)))))
+
+(defn ^:total ^PlanErrorKind validate-known-line [^PlanErrorKind comp-err ^bool id-known ^bool line-is-dir ^bool snap-is-dir]
+  {:ensures {:unknown-rejected (if (not id-known) (= % :unknown-id) true)
+             :kind-flip-rejected (if (and id-known (and (= comp-err :ok) (not= line-is-dir snap-is-dir))) (= % :kind-mismatch) true)
+             :ok-requires-all (if (= % :ok) (and id-known (and (= comp-err :ok) (= line-is-dir snap-is-dir))) true)}}
+  (if (not id-known)
+    :unknown-id
+    (if (not= comp-err :ok)
+      comp-err
+      (if (not= line-is-dir snap-is-dir)
+        :kind-mismatch
+        :ok))))
+
+(defn ^:total ^bool can-apply-plan [^u32 err-count ^u32 op-count ^bool confirmed ^bool restat-ok]
+  {:ensures {:refuses-errors (if (> err-count 0u32) (not %) true)
+             :refuses-empty (if (= op-count 0u32) (not %) true)
+             :requires-confirm (if (not confirmed) (not %) true)
+             :requires-restat (if (not restat-ok) (not %) true)}}
+  (and (= err-count 0u32)
+       (and (> op-count 0u32)
+            (and confirmed restat-ok))))
+
+(defn ^:total ^bool delete-allowed [^bool in-snapshot ^bool in-confirm-list]
+  {:ensures {:only-snapshot (if (not in-snapshot) (not %) true)
+             :only-confirmed (if (not in-confirm-list) (not %) true)}}
+  (and in-snapshot in-confirm-list))
+
+(defn ^:total ^bool drag-threshold-met [^bool pressed ^u32 abs-dx ^u32 abs-dy ^u32 threshold-px]
+  {:ensures {:requires-pressed (if (not pressed) (not %) true)
+             :zero-threshold-triggers (if (and pressed (= threshold-px 0u32)) % true)}}
+  (if (not pressed)
+    false
+    (or (>= abs-dx threshold-px) (>= abs-dy threshold-px))))
