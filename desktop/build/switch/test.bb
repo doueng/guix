@@ -113,7 +113,9 @@
       (reg 20 {:init "/h/.config/tern/init.clj" :varv "inbox"})
       (proc! d 21 ["tern" "--attach" "/run/user/1000/tern/pair-20.sock"] 100 "/gnu/store/x-tern/bin/tern")
       (proc! d 22 ["/gnu/store/x-tern/bin/tern" "/tmp/r/sample.org"] 100 "/gnu/store/x-tern/bin/tern")
-      (reg 22 {:init "/tmp/r/home/.config/tern/init.clj"}))
+      (reg 22 {:init "/tmp/r/home/.config/tern/init.clj"})
+      (proc! d 23 ["utkik"] 100 "/gnu/store/x-tern/bin/tern")
+      (reg 23 {:init "/h/.config/tern/init.clj" :utkik "inbox"}))
     (proc! d 18 ["/gnu/store/x-roder/bin/roder" "run" "-c" "r.edn"] 100)
     (proc! d 19 ["claude" "--system-prompt" "varv.main super serve; kaj server"] 100)
     (let [opts {:run-dir d :tern-init "/h/.config/tern/init.clj"}
@@ -135,7 +137,7 @@
                      (= 1 (count (survivors/problems before (remove #(= "router" (:id %)) after) #{})))))]
              ["closing varv's Inbox pair or a test's Tern during the run is no problem; closing the Tern editor is (T433)"
               (let [gone! (fn [pids] (doseq [p pids] (fs/delete-tree (str d "/proc/" p))) (survivors/snapshot d opts))]
-                (and (empty? (survivors/problems before (gone! [20 21 22]) #{}))
+                (and (empty? (survivors/problems before (gone! [20 21 22 23]) #{}))
                      (= ["Tern (pid 17) was stopped or restarted"] (survivors/problems before (gone! [17]) #{}))))]]]
       (fs/delete-tree d)
       r)))
