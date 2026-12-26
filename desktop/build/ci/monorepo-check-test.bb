@@ -5,7 +5,10 @@
             [babashka.process :as p]
             [clojure.set :as set]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is run-tests testing]]))
+            [clojure.test :refer [deftest is run-tests testing]]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]))
 
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." ".."))))
 (classpath/add-classpath (str repo "/desktop/lib"))
@@ -64,6 +67,7 @@
         (doseq [d (:direct-packages p)
                 r (mc/reverse-closure rev #{d})]
           (is (or (= ["//..."] (:bazel-targets p))
+                  (not (re-find #"_test|test_suite" (slurp (str repo "/" r "/BUILD.bazel"))))
                   (some #{(str "//" r "/...")} (:bazel-targets p)))))
         (when (and (seq changed) (every? #(str/starts-with? % "projects/") changed))
           (is (false? (:run-lint? p))))))
@@ -71,6 +75,43 @@
       (is (= #{:noop :projects-only-skips-lint :guix-only-skips-bazel
                :root-build-runs-all :mixed-runs-both}
              @reached)))))
+
+(def gen-tree
+  "Package dir -> the BUILD.bazel rules in it, and which package a change touches."
+  (let [dirs ["desktop/build/a" "desktop/build/a/n" "desktop/build/a/n/m" "desktop/build/ab" "projects/b"]
+        rules {:files "filegroup(\n    name = \"f\",\n    srcs = glob([\"*.clj\"]),\n)\n"
+               :test "sh_test(name = \"t\", srcs = [\"t.sh\"])\n"
+               :macro "[malm_checks(name = n) for n in [\"x\"]]\n"}]
+    (gen/let [used (gen/not-empty (gen/set (gen/elements dirs)))
+              kinds (gen/vector (gen/frequency [[3 (gen/return [])] [4 (gen/return [:files])] [1 (gen/return [:test])]
+                                                [1 (gen/return [:files :macro])]])
+                                (count used))
+              at (gen/choose 0 (dec (count used)))]
+      {:tree (zipmap (sort used) kinds) :rules rules :changed (nth (vec (sort used)) at)})))
+
+(deftest property-a-change-is-tested-unless-its-packages-hold-no-tests
+  (let [reached (atom #{})
+        holds? (fn [{:keys [tree rules changed]}]
+                 (let [tmp (str (fs/create-temp-dir {:prefix "testless"}))
+                       tests? (boolean (some (fn [[d kinds]] (and (some #{:test :macro} kinds)
+                                                                  (or (= d changed) (str/starts-with? d (str changed "/")))))
+                                             tree))]
+                   (try
+                     (doseq [[d kinds] tree]
+                       (fs/create-dirs (fs/path tmp d))
+                       (spit (str tmp "/" d "/BUILD.bazel") (apply str "package(default_visibility = [])\n" (map rules kinds))))
+                     (let [p (mc/plan (mc/discover-graph tmp) [(str changed "/x.clj")] {})]
+                       (swap! reached conj (cond (not tests?) :no-tests
+                                                 (some #{:test :macro} (tree changed)) :own-tests
+                                                 :else :tests-only-below))
+                       (and (= (if tests? [(str "//" changed "/...")] []) (:bazel-targets p))
+                            (= (str/starts-with? changed "desktop/") (:run-lint? p))
+                            (= [changed] (:affected-packages p))))
+                     (finally (fs/delete-tree tmp)))))
+        r (tc/quick-check 200 (prop/for-all [c gen-tree] (holds? c))
+                          :seed (some-> (System/getenv "PROP_SEED") parse-long))]
+    (is (true? (:result r)) (pr-str (select-keys r [:seed :shrunk])))
+    (is (= #{:no-tests :own-tests :tests-only-below} @reached) (str "seed " (:seed r)))))
 
 (deftest property-builder-skips-names-each-laptop-only-package-a-target-covers
   (let [rng (java.util.Random. 20261225)
@@ -153,7 +194,7 @@
       (spit (str tmp "/MODULE.bazel") "module(name = \"t\")\n")
       (fs/copy (str repo "/.bazelrc") (str tmp "/.bazelrc"))
       (fs/create-dirs (str tmp "/projects/a"))
-      (spit (str tmp "/projects/a/BUILD.bazel") "# pkg a\n")
+      (spit (str tmp "/projects/a/BUILD.bazel") "sh_test(name = \"t\")\n")
       (script! "desktop/bin/builder-ci" "#!/bin/sh\necho builder >> $RAN\nexit $BUILDER_EXIT\n")
       (script! "desktop/bin/bazel-runner" "#!/bin/sh\necho laptop >> $RAN\nexit $LAPTOP_EXIT\n")
       (script! "desktop/build/checks/lint.bb" "(spit (System/getenv \"RAN\") \"lint\\n\" :append true)\n")
@@ -221,8 +262,8 @@
       (fs/copy (str repo "/.bazelrc") (str tmp "/.bazelrc"))
       (fs/create-dirs (str tmp "/projects/a"))
       (fs/create-dirs (str tmp "/projects/b"))
-      (spit (str tmp "/projects/a/BUILD.bazel") "# pkg a\n")
-      (spit (str tmp "/projects/b/BUILD.bazel") "deps = [\"//projects/a:lib\"]\n")
+      (spit (str tmp "/projects/a/BUILD.bazel") "sh_test(name = \"t\")\n")
+      (spit (str tmp "/projects/b/BUILD.bazel") "sh_test(name = \"t\", deps = [\"//projects/a:lib\"])\n")
       (jj! "commit" "-m" "init")
       (jj! "bookmark" "create" "master" "-r" "@-")
       (spit (str tmp "/projects/a/x.zig") "pub const x = 1;\n")

@@ -42,12 +42,28 @@
                 (when (fs/directory? (fs/path root "desktop" "build"))
                   (fs/glob (fs/path root "desktop" "build") "**/BUILD.bazel")))))
 
+(defn- only-files?
+  "True when BUILD.bazel TEXT calls nothing but rules that list files. Any other
+  name may be a macro that makes tests, so it counts as having some."
+  [text]
+  (every? #{"load" "package" "exports_files" "filegroup" "glob"}
+          (map second (re-seq #"(\w+)\s*\(" text))))
+
+(defn- testless
+  "The packages of TEXTS under ROOT with no tests in them or in a package below."
+  [root texts]
+  (set (for [[pkg text] texts
+             :when (and (only-files? text)
+                        (every? #(only-files? (slurp (str %))) (fs/glob (fs/path root pkg) "**/BUILD.bazel")))]
+         pkg)))
+
 (defn discover-graph
   "Scan ROOT for BUILD.bazel files under projects/ and desktop/build/.
-  Returns {:packages #{pkg ...} :forward {pkg #{dep-pkg ...}}}."
+  Returns {:packages #{pkg ...} :testless #{pkg ...} :forward {pkg #{dep-pkg ...}}}."
   [root]
   (let [texts (build-texts root)]
     {:packages (set (keys texts))
+     :testless (testless root texts)
      :forward (into {} (map (fn [[pkg text]] [pkg (parse-build-deps pkg text)])) texts)}))
 
 (defn- excluded-tags
@@ -128,12 +144,12 @@
        (not (str/starts-with? path "projects/"))))
 
 (defn plan
-  "Compute the Tier 1 check plan from GRAPH ({:packages :forward}), CHANGED file
+  "Compute the Tier 1 check plan from GRAPH (discover-graph), CHANGED file
   paths, and options {:project :verify? :no-lint? :all?}.
   Returns {:bazel-targets [...] :bazel-config \"fast\"|\"verify\" :run-lint? bool
            :lint-files [...] :cone #{...} :noop? bool
            :direct-packages [...] :affected-packages [...]}."
-  [{:keys [packages forward]} changed {:keys [project verify? no-lint? all?]}]
+  [{:keys [packages testless forward]} changed {:keys [project verify? no-lint? all?]}]
   (let [changed (->> changed (remove str/blank?) distinct vec)
         rev-map (reverse-deps forward)
         proj-pkg (when (and project (not (str/blank? project)))
@@ -146,10 +162,10 @@
         affected (if all-bazel?
                    packages
                    (reverse-closure rev-map direct))
-        targets (cond
-                  all-bazel? ["//..."]
-                  (seq affected) (mapv #(str "//" % "/...") (sort affected))
-                  :else [])
+        ;; `bazel test` exits 4 when its targets hold no test at all.
+        targets (if all-bazel?
+                  ["//..."]
+                  (mapv #(str "//" % "/...") (sort (remove (or testless #{}) affected))))
         lint-files (if (or no-lint? all?)
                      []
                      (vec (filter needs-lint? changed)))

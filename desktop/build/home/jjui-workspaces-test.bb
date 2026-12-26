@@ -18,12 +18,13 @@
 (defn check [what ok] (println (if ok "ok  " "FAIL") what) (when-not ok (swap! failures inc)))
 
 (defn sh! [dir & args]
-  (let [r (apply proc/sh {:dir dir :in ""} args)]
+  ;; jjws reads a Worker's name in the op log as its workspace being in use.
+  (let [r (apply proc/sh {:dir dir :in "" :env (dissoc (into {} (System/getenv)) "JJ_OP_USERNAME")} args)]
     (when-not (zero? (:exit r)) (throw (ex-info (str/join " " args) r)))
     (:out r)))
 
 (def kenv
-  (-> (into {} (remove (fn [[k _]] (re-matches #"^(KAJ_.*|SEGEL_.*|SGTG2_.*|SWAYSOCK|WAYLAND_DISPLAY)$" k))) (System/getenv))
+  (-> (into {} (remove (fn [[k _]] (re-matches #"^(JJ_.*|KAJ_.*|SEGEL_.*|SGTG2_.*|SWAYSOCK|WAYLAND_DISPLAY)$" k))) (System/getenv))
       (assoc "XDG_RUNTIME_DIR" rt
              "HOME" khome
              "KAJ_SOCKET" ksock
@@ -57,6 +58,8 @@
 (try
   (te/eventually #(kctl "status"))
   (let [pane (:id (first (:tabs (kctl "status"))))]
+    (fs/create-dirs (str tmp "/bin"))
+    (fs/create-sym-link (str tmp "/bin/jj-rebase-all") (str root "/desktop/bin/jj-rebase-all"))
     (fs/create-sym-link (str tmp "/cfg/jjui") (str root "/desktop/configs/jjui"))
     (fs/create-sym-link (str tmp "/cfg/skal/init.clj") (str root "/desktop/configs/skal/init.clj"))
     (sh! tmp "jj" "git" "init" "repo")
@@ -72,7 +75,7 @@
       (spit (str tmp "/ws2/b") "unsaved")
       (sh! (str tmp "/ws2") "jj" "status")
       (kctl "input" (str pane)
-            (mux/b64 (str "cd " repo " && XDG_CONFIG_HOME=" tmp "/cfg"
+            (mux/b64 (str "cd " repo " && PATH=" tmp "/bin:$PATH XDG_CONFIG_HOME=" tmp "/cfg"
                           " JJ_CONFIG=" root "/desktop/configs/jj/config.toml " jjui " -r 'all()'\r")))
       (check "the log marks both workspaces" (and (wait-for pane "⌂ ws2") (str/includes? (screen pane) "⌂ ws1")))
       (press pane "X")
@@ -110,6 +113,15 @@
       (check "picking guix (all) resets revset to show both projects"
              (and (wait-for pane "beta-only-change")
                   (wait-for pane "alpha-only-change")))
+      (sh! repo "jj" "bookmark" "create" "master" "-r" "@-")
+      (sh! repo "jj" "new" "-m" "stray" "master-")
+      (spit (str repo "/stray") "stray")
+      (let [parent (fn [] (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "local_bookmarks"))]
+        (press pane "\u001br")
+        (check "alt+r asks before it rebases" (and (wait-for pane "would rebase \\d+ stack") (= "" (parent))))
+        (press pane "enter")
+        (check "alt+r rebases the stray stack onto master"
+               (and (wait-for pane "rebased \\d+ stack") (= "master" (parent)))))
       (press pane "q")
       (check "ws1's folder is gone and ws2's work stays" (and (not (fs/exists? (str tmp "/ws1"))) (fs/exists? (str tmp "/ws2/b"))))
       (check "jj keeps default and ws2"

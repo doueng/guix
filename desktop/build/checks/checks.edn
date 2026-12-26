@@ -69,7 +69,7 @@
            "desktop/build/home/jjws-agy-test.bb" "desktop/build/home/jjws-owner-test.bb"]
    :checks ["snabb desktop/build/home/skal-jjws-test.bb" "snabb desktop/build/home/jjws-agy-test.bb" "snabb desktop/build/home/jjws-owner-test.bb"]}
   {:name "jjui workspaces"
-   :paths ["desktop/configs/jjui/**" "desktop/configs/jj/config.toml" "desktop/configs/skal/init.clj"
+   :paths ["desktop/configs/jjui/**" "desktop/configs/jj/config.toml" "desktop/configs/skal/init.clj" "desktop/bin/jj-rebase-all"
            "desktop/build/home/jjui-workspaces-test.bb"]
    :checks ["snabb desktop/build/home/jjui-workspaces-test.bb"]}
   {:name "session path"
@@ -382,6 +382,9 @@
            "desktop/build/jj-tidy/**" "desktop/pi/agent/skills/jj-tidy/**" "modules/engstrand/features/jj-tidy.scm"]
    :checks ["snabb desktop/build/jj-tidy/test.bb"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/jj-tidy"]}
+  {:name "jj-rebase-all"
+   :paths ["desktop/bin/jj-rebase-all" "desktop/build/jj-rebase-all/**"]
+   :checks ["snabb desktop/build/jj-rebase-all/test.bb"]}
   {:name "repos"
    :paths ["desktop/bin/repos" "desktop/lib/repos.clj" "desktop/lib/mux.clj" "desktop/build/repos/**"
            "desktop/configs/jjui/**"]

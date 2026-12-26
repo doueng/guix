@@ -128,7 +128,22 @@ local function remove_workspace()
   revisions.refresh()
 end
 
+local function rebase_all()
+  local plan, err = jj("util", "exec", "--", "jj-rebase-all", "--dry-run")
+  if not plan then return fail(err) end
+  local lines = split_lines(trim(plan))
+  local summary = lines[#lines]
+  if summary:find("^nothing") then return flash({ text = trim(plan) }) end
+  local yes = "rebase"
+  if choose({ options = { yes, "cancel" }, title = summary, ordered = true }) ~= yes then return end
+  local out, rerr = jj("util", "exec", "--", "jj-rebase-all")
+  if not out then return fail(rerr) end
+  flash({ text = trim(out) })
+  revisions.refresh()
+end
+
 function setup(config)
+  config.action("stacks.rebase_all", rebase_all, { key = "alt+r", scope = "revisions", desc = "rebase all onto trunk" })
   config.action("workspace.remove", remove_workspace, { key = "shift+x", scope = "revisions", desc = "remove workspace" })
   config.action("repos.pick", pick, { key = "w", scope = "revisions", desc = "switch repo" })
   config.action("repos.next", function() go("next") end, { key = "]", scope = "revisions", desc = "next repo" })

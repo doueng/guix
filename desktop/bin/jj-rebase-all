@@ -1,0 +1,139 @@
+#!/usr/bin/env snabb
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def usage "usage: jj-rebase-all [--dry-run]
+
+Rebase every stack that is not on the trunk bookmark (master, else main) onto it,
+in one jj operation. Nothing is abandoned. A stack stays where it is when moving it
+would add a conflict, when it holds an immutable change, or when it is only another
+workspace's empty working copy.
+
+  -n, --dry-run   print what would move and change nothing")
+
+(defn- run-jj [& args]
+  (let [{:keys [exit out err]} (apply p/sh {:continue true} "jj" "--no-pager" "--color=never" args)]
+    (if (zero? exit) {:out out :err err} (throw (ex-info (str/trim err) {:args args})))))
+
+(defn- jjr [& args] (:out (apply run-jj "--ignore-working-copy" args)))
+
+(def ^:private sep (str (char 31)))
+
+(defn- rows [fields & args]
+  (let [tpl (str (str/join (str " ++ '" sep "' ++ ") fields) " ++ '\n'")]
+    (for [l (str/split-lines (apply jjr (concat args ["-T" tpl]))) :when (seq l)]
+      (zipmap fields (str/split l (re-pattern sep) -1)))))
+
+(defn- log [revset & fields] (rows fields "log" "--no-graph" "--reversed" "-r" revset))
+
+(defn- trunk []
+  (let [target "if(conflict, 'conflicted', if(normal_target, normal_target.commit_id()))"
+        found (into {} (for [r (rows ["name" "remote" target] "bookmark" "list" "master" "main") :when (= "" (r "remote"))]
+                         [(r "name") (r target)]))
+        name (some #(when-not (str/blank? (found %)) %) ["master" "main"])]
+    (case (found name)
+      nil (throw (ex-info "no master or main bookmark here" {}))
+      ;; Rebasing onto one side would resolve the bookmark to it without asking.
+      "conflicted" (throw (ex-info (str "bookmark " name " is conflicted; settle it with jj bookmark set " name " -r REV") {}))
+      {:name name :commit (found name)})))
+
+(defn- stacks
+  "The changes to move, grouped so that no change is in two groups. Two roots that
+  a merge joins are one group, since moving either rewrites the merge."
+  [base here]
+  (->> (log (str "roots(~::" base " ~ " base "::)::")
+            "change_id" "commit_id" "parents.map(|c| c.commit_id()).join(',')" "empty" "immutable" "divergent"
+            "description.first_line()" "working_copies.map(|w| w.name()).join(',')")
+       (map (fn [{:strs [change_id commit_id empty immutable divergent] :as r}]
+              {:change change_id :commit commit_id :empty (= "true" empty) :immutable (= "true" immutable)
+               ;; A change id follows an edit saved after this read; a commit id would bring the old version back.
+               :rev (if (= "true" divergent) commit_id (str "change_id(" change_id ")"))
+               :desc (r "description.first_line()")
+               :parents (remove str/blank? (str/split (r "parents.map(|c| c.commit_id()).join(',')") #","))
+               :workspaces (remove str/blank? (str/split (r "working_copies.map(|w| w.name()).join(',')") #","))}))
+       (reduce (fn [groups c]
+                 (let [on? (fn [g] (some (set (map :commit g)) (:parents c)))
+                       under (filter on? groups)]
+                   (conj (vec (remove on? groups)) (conj (vec (mapcat identity under)) (assoc c :root (empty? under))))))
+               [])
+       (mapv (fn [[c & more :as g]]
+               {:changes g
+                :skip (cond
+                        (some :immutable g) "immutable (pushed or tagged)"
+                        (and (empty? more) (:empty c) (= "" (:desc c)) (seq (:workspaces c)) (not-any? #{here} (:workspaces c)))
+                        (str "empty working copy of " (str/join ", " (:workspaces c))))}))))
+
+(defn- rebase-args [base stacks]
+  (concat ["rebase"] (mapcat (fn [c] ["-s" (:rev c)]) (filter :root (mapcat :changes stacks))) ["-d" base]))
+
+(defn- conflicts [base & at]
+  (frequencies (map #(get % "change_id")
+                    (apply rows ["change_id"] (concat at ["log" "--no-graph" "-r" (str "conflicts() ~ ::" base)])))))
+
+(defn- try-out
+  "Rebases the stack in an operation that never enters the log, to see its conflicts."
+  [base before {:keys [skip changes] :as stack}]
+  (if skip
+    stack
+    (let [{:keys [err]} (apply run-jj "--ignore-working-copy" "--no-integrate-operation" (rebase-args base [stack]))
+          op (or (second (re-find #"no-integrate-operation was requested: (\S+)" err))
+                 (throw (ex-info (str "jj named no operation for the trial rebase: " (str/trim err)) {})))
+          after (conflicts base "--at-op" op)
+          new (filter #(> (after (:change %) 0) (before (:change %) 0)) changes)]
+      (cond-> stack
+        (seq new) (assoc :skip (str "conflict in " (str/join ", " (distinct (map #(subs (:change %) 0 8) new)))))))))
+
+(defn- workspace-dirs [here stacks]
+  (let [wanted (disj (set (mapcat :workspaces (mapcat :changes stacks))) here)]
+    (when (seq wanted)
+      (for [{:strs [name root]} (rows ["name" "root"] "workspace" "list")
+            :when (and (wanted name) (fs/directory? root))]
+        root))))
+
+(defn- n-of [n what] (str n " " what (when (not= 1 n) "s")))
+
+(defn- stack-line [verb {:keys [changes skip]}]
+  (let [{:keys [change desc]} (first changes)]
+    (str (if skip "skipped" verb) "  " (subs change 0 8) "  " (n-of (count changes) "change") "  "
+         (if (str/blank? desc) "(no description)" desc) (when skip (str ": " skip)))))
+
+(defn- rebase-all! [dry?]
+  (when-not dry? (run-jj "status"))
+  (let [{:keys [name commit]} (trunk)
+        root (str/trim (jjr "workspace" "root"))
+        here (some #(when (= root (% "root")) (% "name")) (rows ["name" "root"] "workspace" "list"))
+        ;; An edit another workspace has not saved would fork its change once that change is rewritten.
+        _ (when-not dry?
+            (doseq [d (workspace-dirs here (remove :skip (stacks commit here)))]
+              (run-jj "-R" d "--config" "snapshot.auto-update-stale=true" "status")))
+        before (conflicts commit)
+        plan (mapv #(try-out commit before %) (stacks commit here))
+        {moving false staying true} (group-by (comp some? :skip) plan)
+        dirs (workspace-dirs here moving)
+        op (when (and (seq moving) (not dry?))
+             (apply run-jj (rebase-args commit moving))
+             (let [[{:strs [id description]}] (rows ["id.short()" "description.first_line()"] "op" "log" "-n1" "--no-graph")]
+               (when (str/starts-with? (str description) "rebase") id)))]
+    (when-not dry?
+      (doseq [d dirs]
+        (try (run-jj "-R" d "workspace" "update-stale")
+             (catch Exception e
+               (binding [*out* *err*] (println (str "jj-rebase-all: " d " is not refreshed: " (ex-message e))))))))
+    (doseq [s (concat moving staying)] (println (stack-line (if dry? "would rebase" "rebased") s)))
+    (println (str (if (seq moving)
+                    (str (if dry? "would rebase " "rebased ") (n-of (count moving) "stack")
+                         " (" (n-of (count (mapcat :changes moving)) "change") ")")
+                    "nothing to rebase")
+                  " onto " name " " (subs commit 0 8)
+                  (when (seq staying) (str ", skipped " (count staying)))
+                  (when op (str "; undo: jj op revert " op))))))
+
+(let [args (set *command-line-args*)]
+  (cond
+    (some #{"-h" "--help"} args) (println usage)
+    (seq (disj args "-n" "--dry-run")) (do (binding [*out* *err*] (println usage)) (System/exit 2))
+    :else (try (rebase-all! (boolean (seq args)))
+               (catch Exception e
+                 (binding [*out* *err*] (println "jj-rebase-all:" (ex-message e)))
+                 (System/exit 1)))))
