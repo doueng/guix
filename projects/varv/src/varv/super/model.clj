@@ -533,7 +533,7 @@
                           :message (str "wf run " wf-run " is " (name wf-status) ": pass its gates (wf status, wf attest) before super-done!, "
                                         "or ask the person: when they pick an option labelled \"Land with override\", super-done! lands past them"))))))
 
-(declare check-worker-filings! filings)
+(declare check-worker-filings! filings normalize-title)
 
 (defn landing-queued
   "What a finish returns while Worker WORKER's landing waits for its merge check."
@@ -580,8 +580,12 @@
                                     (:conversation w)
                                     (assoc :outbox (next-id state :outbox "o") :conversation (:conversation w)
                                            :text (str "[Not landed] " failed)))}]
-                   :else (conj (filings state (:thread w) worker followups)
-                               (finished w (cond-> {:state :done :reason reason} landed (assoc :landed landed)))))
+                   :else (let [open-titles (into #{} (for [f (vals (:followups state))
+                                                           :when (#{:proposed :deferred} (:state f))]
+                                                       (normalize-title (:title f))))
+                               fresh (filterv #(not (contains? open-titles (normalize-title (:title %)))) followups)]
+                           (conj (filings state (:thread w) worker fresh)
+                                 (finished w (cond-> {:state :done :reason reason} landed (assoc :landed landed))))))
      :result worker}))
 
 (defmethod decide* :cancel! [state {{:keys [reason for] :as args} :args :keys [principal]}]
@@ -1131,6 +1135,8 @@
       (let [w (get-in state [:workers (second principal)])]
         (when-not (and (= (:id w) (:worker t)) (#{:starting :working} (:state w)))
           (refuse :no-active-worker :thread thread :message "only a running Worker files follow-ups on its thread"))
+        (when (:landing w)
+          (refuse :landing :worker (:id w) :message "cannot file follow-ups while your landing is queued"))
         (check-worker-filings! state (:id w) [(followup-fields args)])))
     (when (and imported (not= :owner principal)) (refuse :forbidden :field :imported))
     (let [events (filings state thread (principal-label principal) [args] :imported imported)]

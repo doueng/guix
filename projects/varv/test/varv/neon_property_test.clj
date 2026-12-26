@@ -250,6 +250,32 @@
               (recur more (inc n) owners last-start)))))
       (finally (store/close! (:db c)) (fs/delete-tree dir)))))
 
+(deftest start-worker-supersedes-existing-design-before-claude-start
+  (let [dir (str (fs/create-temp-dir {:prefix "varv-neon-race"}))
+        clock (atom 1700000000000)
+        u (atom {:down? false :ready {:up? true :downgrade? false :size :big :p 0.9} :ingest :ok :tickets {} :by-id {}})
+        seen (atom nil)
+        c (super/init-controller!
+           {:dir dir :conversations (str (fs/path dir "conv")) :now #(deref clock) :single-threaded? true :skip-lock? true
+            :policy pol :notify-views! (constantly nil) :neon (utkik-of u)
+            :launch {:workspace! (fn [_ w]
+                                   (reset! seen {:row (neon/row dir "c-neon") :tickets (:tickets @u)})
+                                   (str (fs/create-dirs (fs/path dir "ws" (:id w)))))
+                     :open! (fn [{:keys [conversation]}] (str "buf-" conversation))
+                     :land! (constantly {:landed nil}) :retire! (constantly nil) :release! (constantly nil)
+                     :wf-start! (constantly nil) :wf-close! (constantly nil) :wf-status (constantly :done)}})
+        call (fn [id command args] (super/handle-request! c {:token (:owner-token c) :id id :command command :args args}))]
+    (try
+      (let [th (:ok (call "t1" :thread! {:title "task"}))
+            r1 (call "c-neon" :start-worker! {:thread th :brief "Design the cache" :workflow :design :backend :neon :repo (str (fs/home)) :check "true"})
+            r2 (call "c-claude" :start-worker! {:thread th :brief "Fix it directly" :workflow :change :backend :claude :repo (str (fs/home)) :check "true"})]
+        (clojure.test/is (= :neon (get-in r1 [:ok :backend])))
+        (clojure.test/is (string? (get-in r2 [:ok :id])))
+        (clojure.test/is (= :overridden (get-in @seen [:row :outcome]))
+                         "older Neon design is already superseded before start-claude* runs")
+        (clojure.test/is (= :stopped (get-in @seen [:tickets (get-in r1 [:ok :ticket]) :phase]))))
+      (finally (store/close! (:db c)) (fs/delete-tree dir)))))
+
 (deftest property-one-of-neon-and-claude-does-each-task
   (props/check "neon or claude" 500
                (prop/for-all [ops gen-ops] (nil? (problem ops)))

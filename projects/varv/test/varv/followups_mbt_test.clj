@@ -463,6 +463,23 @@
                          (seq (step-rules m s s2)) {:step k :action a :problem :step-rules :broken (step-rules m s s2)}
                          :else (recur w2 s2 more (inc k)))))))))))
 
+(deftest queued-landing-enforces-followup-cap-and-dedup
+  (let [fu (fn [title] {:title title :why "why" :brief "do it" :severity :medium})
+        w (-> (world module) (step [:startWorker 1]) (step [:startWorker 2]))
+        w1 (worker-of w 1)
+        w2 (worker-of w 2)
+        [st _] (commit (:state w) [:worker w1]
+                       {:id "q1" :command :finish-worker! :queue? true
+                        :args {:worker w1 :state-after :done :followups [(fu "dup") (fu "keep")]}})
+        lseq (get-in st [:workers w1 :landing :seq])]
+    (is (= [:refused :landing nil]
+           (commit st [:worker w1] {:id "f-during" :command :file-followup! :args (assoc (fu "extra") :thread "T1")}))
+        "cannot file follow-ups while landing is queued")
+    (let [[st _] (commit st [:worker w2] {:id "f-other" :command :file-followup! :args (assoc (fu "dup") :thread "T2")})
+          [st _] (commit st :controller {:id "land1" :command :landing-ended! :args {:worker w1 :seq lseq :landed "abc"}})
+          titles (mapv :title (sort-by :seq (vals (:followups st))))]
+      (is (= ["dup" "keep"] titles) "duplicate title filed concurrently is not duplicated on landing"))))
+
 (deftest property-generated-follow-up-actions-keep-the-spec
   (props/check "follow-up actions" 250
                (prop/for-all [cap (gen/choose 1 3)

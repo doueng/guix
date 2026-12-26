@@ -443,12 +443,12 @@
                                                            :project (some-> (get-in planned [:args :project]) name) :repo (get-in planned [:args :repo])
                                                            :resolved-at (get-in @(:state c) [:threads thread :resolved-at])
                                                            :args (cond-> args (:model choice) (assoc :model (:model choice)))})))]
+                         (supersede-designs! c thread id)
                          [row (cond (and (= :neon (:backend row)) (:ticket row) (not (#{:fell-back :failed} (:outcome row))))
                                     (merge {:thread thread} (select-keys row [:backend :ticket :why :outcome]))
                                     (neon/designing? row) (hand-off! c row))]))
           r (or held (start-claude* c principal (assoc cmd :args (:args row))))]
       (when-not (or held (:outcome row)) (neon-ended! c row :started {:worker (:id r)}))
-      (supersede-designs! c thread id)
       r)))
 
 (defn- stop-designs!
