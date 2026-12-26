@@ -163,6 +163,10 @@ def check_project():
     assert package.startswith("// swift-tools-version: 6.0\n") and ".package(" not in package
 
 
+_COMMENT_RE = re.compile(r"//[^\n]*|/\*(?:.|\n)*?\*/")
+_STRING_RE = re.compile(r'(#*)("""|")')
+
+
 def balanced(path):
     """Brackets that pair up outside comments and strings: all the syntax check there is without a Swift compiler."""
     text, at, expected = path.read_text(), 0, []
@@ -182,9 +186,9 @@ def balanced(path):
                 return False
             else:
                 at += 1
-        elif skip := re.compile(r"//[^\n]*|/\*(?:.|\n)*?\*/").match(text, at):
+        elif skip := _COMMENT_RE.match(text, at):
             at = skip.end()
-        elif string := re.compile(r'(#*)("""|")').match(text, at):
+        elif string := _STRING_RE.match(text, at):
             expected.append(string[2] + string[1])
             at = string.end()
         else:

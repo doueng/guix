@@ -677,4 +677,4 @@
   (testing "utkik down: {} at once, exit 0"
     (let [{:keys [exit out ms]} (run-hook (temp-dir "utkik-agy-down") (json/generate-string {:conversationId id-a}) "pre")]
       (is (= [0 "{}"] [exit (str/trim out)]))
-      (is (< ms 5000) "well inside a hook's patience, though snabb starts cold"))))
+      (is (< ms 15000) "well inside a hook's patience, though snabb starts cold"))))

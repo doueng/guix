@@ -50,13 +50,13 @@
     s))
 
 (deftest long-helpers-return-before-the-deadline-and-the-repl-survives
-  (let [s (session-with-deadline 3000)
+  (let [s (session-with-deadline 5000)
         run #(session/run-code! s (str (random-uuid)) %)]
     (try
-      (repl/eval! (:repl @s) "(alter-var-root #'varv.env/deadline-margin-ms (constantly 1000))" 5000)
+      (repl/eval! (:repl @s) "(alter-var-root #'varv.env/deadline-margin-ms (constantly 2500))" 5000)
       (run "(def kept 1)")
       (let [start (System/currentTimeMillis)
-            slow (run "(def r (sh \"echo early; sleep 4; echo late; exit 4\")) (select-keys r [:exit :timeout :out])")
+            slow (run "(def r (sh \"echo early; sleep 6; echo late; exit 4\")) (select-keys r [:exit :timeout :out])")
             waited (run "(def j (job \"sleep 4\")) (:done? (job-wait j :ms 60000))")]
         (is (str/includes? slow ":timeout true") slow)
         (is (str/includes? slow ":exit nil") slow)

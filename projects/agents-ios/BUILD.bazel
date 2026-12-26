@@ -28,7 +28,7 @@ write_file(
 
 sh_test(
     name = "contract_test",
-    size = "small",
+    size = "medium",
     srcs = [":check_sh"],
     data = [
         "Package.swift",

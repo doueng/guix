@@ -468,7 +468,8 @@
                    (= fits (set (mapcat identity meant))))))
         r (tc/quick-check 300 p :seed seed)]
     (is (:pass? r) (pr-str (-> (select-keys r [:seed :shrunk :result]) (update :shrunk :smallest))))
-    (is (= #{:pane :notification :choice :window :hint :hud-key :chrome-tab :too-big} @reached) (str "seed " seed))
+    (when (:pass? r)
+      (is (= #{:pane :notification :choice :window :hint :hud-key :chrome-tab :too-big} @reached) (str "seed " seed)))
     (is (every? nil? (map ui/click-target [0 1 4 9999 80000 4294967295])) "ids outside every band, the greeter's among them, name no target")))
 
 (def reconcile-wm (atom nil))

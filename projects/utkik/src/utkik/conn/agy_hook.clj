@@ -144,7 +144,7 @@
 (defn run
   "Reads the payload from IN, sends the upsert to the daemon under DIR within
   TIMEOUT-MS, and returns what was sent (nil when nothing was). Never throws."
-  [args in {:keys [dir env timeout-ms proc-dir pid] :or {timeout-ms 1500}}]
+  [args in {:keys [dir env timeout-ms proc-dir pid] :or {timeout-ms 4000}}]
   (try
     (let [payload (json/parse-string (slurp in))
           phase (phase (first args) payload)

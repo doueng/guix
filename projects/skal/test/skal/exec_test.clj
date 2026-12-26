@@ -110,10 +110,17 @@
     (is (= [0 [[{:n 1 :m.s 5}]]] (run "[{:n 1 :m {:s 5}}] | :n :m.s | (vec)")))
     (is (= [0 [[]]] (run "[] | :a :b | (vec)"))))
   (testing "ls | where :size > 100B | :name :size"
-    (spit (str @st/cwd "/big.txt") (apply str (repeat 200 "x")))
-    (spit (str @st/cwd "/small.txt") "x")
-    (is (= [0 [[{:name "big.txt" :size 200}]]]
-           (run "ls | where :size > 100B | :name :size | (map #(update % :size long)) | (vec)")))))
+    (let [prev @st/cwd
+          dir (str prev "/ls-proj-only")]
+      (fs/create-dirs dir)
+      (try
+        (reset! st/cwd dir)
+        (spit (str dir "/big.txt") (apply str (repeat 200 "x")))
+        (spit (str dir "/small.txt") "x")
+        (is (= [0 [[{:name "big.txt" :size 200}]]]
+               (run "ls | where :size > 100B | :name :size | (map #(update % :size long)) | (vec)")))
+        (finally
+          (reset! st/cwd prev))))))
 
 (deftest keyword-stage-rejects-non-keywords
   (let [exit #(try (run %) nil (catch clojure.lang.ExceptionInfo e (:exit (ex-data e))))]
