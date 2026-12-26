@@ -101,6 +101,22 @@
               (is (= "guix" (:project last-start)))
               (is (str/includes? (:brief last-start) "/tmp/pw.txt"))))))
 
+      (testing "5. Popup screenshot ingest passes attachments to both Neon ACP and Opus Worker"
+        (let [shot (str (fs/path dir "popup-shot.png"))
+              _ (fs/write-bytes shot (byte-array [(unchecked-byte 0x89) 0x50 0x4e 0x47 0x0d 0x0a 0x1a 0x0a]))
+              neon-res (:ok (u ctx :ingest! {:id "popup-neon" :source :popup :actor :owner :kind :explicit
+                                             :project "utkik" :text "" :attachments [shot]}))
+              prompts (filter #(= "session/prompt" (:method %)) (act/fake-log fake-acp))
+              last-blocks (get-in (last prompts) [:params :prompt])]
+          (is (= :admit-explicit (:verdict neon-res)))
+          (is (some? (:ticket neon-res)))
+          (is (= 2 (count last-blocks)) "Neon receives text block plus attached screenshot")
+          (let [opus-res (:ok (u ctx :ingest! {:id "popup-opus" :source :popup :actor :owner :kind :explicit
+                                               :text "#small Fix mouse glitch" :attachments [shot]}))
+                last-start (second (last (filter #(= :start-worker! (first %)) @varv-log)))]
+            (is (= :admit-explicit (:verdict opus-res)))
+            (is (str/includes? (:brief last-start) (str "[Image from the utkik: " shot ". "))))))
+
       (finally
         (server/stop! ctx)
         (fs/delete-tree dir)

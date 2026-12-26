@@ -300,11 +300,12 @@
     (not-empty (vec attachments))))
 
 (defn- message-event [now-ms tid {:keys [text from milestone attachments]}]
-  (when (str/blank? text) (refuse! :invalid "a message needs :text"))
-  (event :message-appended tid {:message (cond-> {:from (or (kw from) :them) :text (str text) :at (iso now-ms)}
-                                           attachments (assoc :attachments attachments))
-                                :thread-fields {:preview (first-line text) :updated-at (iso now-ms)}
-                                :milestone (if (some? milestone) (boolean milestone) (not= :owner (kw from)))}))
+  (when (and (str/blank? text) (empty? attachments)) (refuse! :invalid "a message needs :text"))
+  (let [text (if (str/blank? text) "Screenshot" (str text))]
+    (event :message-appended tid {:message (cond-> {:from (or (kw from) :them) :text text :at (iso now-ms)}
+                                             attachments (assoc :attachments attachments))
+                                  :thread-fields {:preview (first-line text) :updated-at (iso now-ms)}
+                                  :milestone (if (some? milestone) (boolean milestone) (not= :owner (kw from)))})))
 
 (defn- next-short-id [state tid]
   (str (inc (reduce max 0 (keep #(some-> (:short-id %) str parse-long) (thread-cards state tid))))))
@@ -739,10 +740,13 @@
             kind (kw (or (:kind args) (if (= :obs source) :inferred :explicit)))
             explicit? (= :explicit kind)
             text (str (or (:text args) (:title args) ""))
-            _ (when (str/blank? text) (refuse! :invalid "ingest needs :text or :title"))
+            files (attachments-of args)
+            _ (when (and (str/blank? text) (empty? files))
+                (refuse! :invalid "ingest needs :text, :title, or :attachments"))
             title (or (not-empty (jev/strip-inline-tags (:title args)))
                       (not-empty (first-line (jev/strip-inline-tags text)))
-                      (first-line text))
+                      (first-line text)
+                      (when (seq files) "Screenshot"))
             matched-rules (if explicit? [] (policy/match-rules pol args))
             budget (budget-status state pol now-ms)
             raw-verdict (core/admit-trigger {:source-listening (policy/source-listening? pol source)
@@ -857,7 +861,8 @@
                                    (event :ticket-created tid {:ticket ticket})
                                    (event :assignment-queued tid {:assignment assignment})]
                                   (:events up)
-                                  [(message-event now-ms tid {:text text :from (if explicit? :owner :them) :milestone true})]))
+                                  [(message-event now-ms tid (cond-> {:text text :from (if explicit? :owner :them) :milestone true}
+                                                               files (assoc :attachments files)))]))
              :result trig
              :outbound (apply decision :assign tid nil
                               (concat [:source (:executor assignment)
@@ -868,6 +873,7 @@
                                        :project project
                                        :spec-path spec-path
                                        :text text]
+                                      (when files [:attachments files])
                                       (when-let [wf (:workflow vopts)] [:workflow wf])
                                       (when-let [m (or (:model nopts) (:model vopts))] [:model m])
                                       (when-let [e (:effort nopts)] [:effort e])))}))))))

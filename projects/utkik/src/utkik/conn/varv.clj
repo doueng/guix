@@ -322,9 +322,21 @@
       (varv! call :reply! {:thread t :asks-version (:asks-version vt) :picks {} :note text} id)
       (varv! call :steer! {:thread t :text text} id))))
 
+(defn- attachment-line
+  [path]
+  (if (re-find #"(?i)\.(?:png|jpe?g)$" (str path))
+    (format "[Image from the utkik: %s. See it with (look \"your question\" \"%s\").]" path path)
+    (str "Attached file: " path)))
+
+(defn- with-attachments
+  [text attachments]
+  (if (seq attachments)
+    (str/join "\n" (remove str/blank? (cons text (map attachment-line attachments))))
+    text))
+
 (defn implementer-brief
   "Structured Worker brief for an Opus assignment dispatched to varv."
-  [{:keys [ticket parent spec-path spec-sha text]}]
+  [{:keys [ticket parent spec-path spec-sha text attachments]}]
   (str "Utkik Implementer Assignment [" ticket "]"
        (when parent (str " (parent design: " parent ")"))
        "\n"
@@ -332,7 +344,7 @@
          (str "Approved Design Spec: " spec-path
               (when spec-sha (str " (sha256: " (subs spec-sha 0 (min 12 (count spec-sha))) ")"))
               "\n"))
-       "\nTask:\n" text
+       "\nTask:\n" (with-attachments text attachments)
        "\n\nStop-by-impact rule: Implement strictly within the approved design/mandate. "
        "If you hit an architectural contradiction or missing design invariant, do NOT improvise — "
        "escalate to Gemini Neon with: utkik escalate " (or parent ticket) " \"<reason>\""))
@@ -360,10 +372,11 @@
   follow: the card it settled, resolved, or :assignment-started! for :assign.
   Each write goes under an id made from DECISION's :request-id, so sending the
   decision again does nothing twice."
-  [call {:keys [action thread card text draft request-id] :as decision}]
+  [call {:keys [action thread card text attachments draft request-id] :as decision}]
   (if (= :assign action)
     (assign-varv! call decision)
     (let [t (or (varv-id thread) (throw (ex-info (str "not a varv thread: " thread) {:error :invalid})))
+          text (with-attachments text attachments)
           sid (:short-id card)
           meta (:stale-meta card)
           triage? (= :triage (:kind card))
@@ -425,4 +438,4 @@
   (let [call (caller (get-in ctx [:options :varv]))]
     (locking lock (outbound call decision))))
 
-(connector/register! {:source :varv :start start :stop stop :dispatch dispatch})
+(connector/register! {:source :varv :start start :stop stop :dispatch dispatch :attachments true})

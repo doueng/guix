@@ -847,8 +847,9 @@
   (glass! :cursor true)
   (tern.core/set-cursor! (tern.core/buf-len))
   (when-not (= :insert (tern.core/mode)) (t/keys! "A"))
-  (t/message (if (= :answer kind)
-               (str "Answer " thread " card " card ": C-n sends, C-c C-c keeps it, C-c C-k discards")
+  (t/message (case kind
+               :answer (str "Answer " thread " card " card ": C-n sends, C-c C-c keeps it, C-c C-k discards")
+               :ingest "New request to utkik (#design / #small optional): C-n sends, C-c C-a attaches, C-c C-k discards"
                (str "Note on " thread ": C-n sends, C-c C-c keeps it, C-c C-k discards"))))
 
 (defn- composed-text []
@@ -867,11 +868,11 @@
         cwd (or (not-empty (str (get-in thread [:jump :cwd]))) (System/getProperty "user.dir"))]
     (if (str/starts-with? path "/") path (str cwd "/" path))))
 
-(defcommand utkik-compose-attach "Attach a file or image to what an agy thread is sent (C-c C-a)." []
-  (let [{:keys [thread attachments]} (:composing @inbox)
-        th (thread-of thread)]
-    (if-not (agy? th)
-      (t/message "C-c C-a: only an agy thread takes files")
+(defcommand utkik-compose-attach "Attach a file or image to what an agy thread or ingest request is sent (C-c C-a)." []
+  (let [{:keys [kind thread attachments]} (:composing @inbox)
+        th (when thread (thread-of thread))]
+    (if-not (or (= :ingest kind) (agy? th))
+      (t/message "C-c C-a: only an agy thread or ingest takes files")
       (when-let [typed (some-> (t/read-line* "Attach file: ") str/trim not-empty)]
         (let [path (attachable th typed)
               files (vec (distinct (conj (vec attachments) path)))]
@@ -886,7 +887,11 @@
         typed (composed-text)
         text (str/join "\n" (cons typed (when (seq attachments) (into ["" "Attached files:"] attachments))))]
     (cond (nil? kind) (t/message "nothing to send")
-          (str/blank? typed) (t/message "write something first")
+          (and (str/blank? typed) (not (and (= :ingest kind) (seq attachments)))) (t/message "write something first")
+          (= :ingest kind)
+          (do (close-composer!)
+              (async! #(call! :ingest! (with-files {:source :tern :actor :owner :kind :explicit :text typed :async true}))
+                      (fn [r] (t/message (str "ingested: " (or (:ticket r) (some-> (:verdict r) name) "ok"))) (refresh!))))
           :else (do (close-composer!)
                     (async! #(if (= :answer kind)
                                (do (call! :answer! {:thread thread :card card :text text})
@@ -898,9 +903,9 @@
   (let [{:keys [kind thread card attachments]} (:composing @inbox)
         text (composed-text)]
     (close-composer!)
-    (if (or (nil? kind) (str/blank? text))
-      (t/message "nothing kept")
-      (act! :answer! (cond-> {:thread thread :text text} (= :answer kind) (assoc :card card)) (str "kept as " thread "'s draft" (when (seq attachments) ", without the attached files"))))))
+    (cond (or (nil? kind) (str/blank? text)) (t/message "nothing kept")
+          (= :ingest kind) (t/message "discarded: only thread answers and notes keep a draft")
+          :else (act! :answer! (cond-> {:thread thread :text text} (= :answer kind) (assoc :card card)) (str "kept as " thread "'s draft" (when (seq attachments) ", without the attached files"))))))
 
 (defcommand utkik-compose-discard "Close the composer without sending (C-c C-k)." []
   (close-composer!)
@@ -944,8 +949,11 @@
 
 (defcommand utkik-ingest "Ingest a new trigger through utkik's Z3 policy gate and Jev classifier (g i)." []
   (when-let [text (not-empty (str/trim (str (t/read-line* "Ingest trigger (#design / #small optional): "))))]
-    (act! :ingest! {:source :tern :actor :owner :kind :explicit :text text}
+    (act! :ingest! {:source :tern :actor :owner :kind :explicit :text text :async true}
           #(str "ingested: " (or (:ticket %) (some-> (:verdict %) name) "ok")))))
+
+(defcommand utkik-ingest-compose "Compose a multi-line request to ingest into utkik, with optional attachments (g I)." []
+  (compose! {:kind :ingest}))
 
 (defcommand utkik-stop-ticket "Permanently withdraw the selected ticket's mandate (X)." []
   (let [tid (thread-here)]
@@ -960,7 +968,7 @@
    ["M" "utkik-read-all"] ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"]
    ["n" "utkik-next-decision"] ["p" "utkik-previous-decision"] ["o" "utkik-other-pane"]
    ["g v" "utkik-inbox-toggle-view"] ["g r" "utkik-inbox-refresh"] ["g m" "utkik-cycle-mode"]
-   ["g i" "utkik-ingest"] ["g ?" "utkik-help"] ["S-TAB" "utkik-fold-all"] ["q" "utkik-quit"]])
+   ["g i" "utkik-ingest"] ["g I" "utkik-ingest-compose"] ["g ?" "utkik-help"] ["S-TAB" "utkik-fold-all"] ["q" "utkik-quit"]])
 
 (def inbox-keys (conj action-keys ["TAB" "utkik-fold"]))
 

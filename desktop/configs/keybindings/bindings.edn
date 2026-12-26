@@ -27,11 +27,11 @@
              {:id "k" :label "Drop-down terminal: a Kaj over the top half of the screen" :chord "Cmd+P" :tip "Cmd+P from any window brings a terminal down from the top edge; Cmd+P again sends it back up and the focus returns (Esc stays the terminal's). Its shell lives on while it is up: it is its own Kaj (KAJ_PROFILE=drop), apart from the Kaj tabs."}
              {:id "," :label "Edit segel config" :chord "Cmd+," :command ["~/.local/bin/mux-terminal" "tab.new" "--" "tern" "~/.config/segel/init.clj"]}
              {:id "m" :label "Dictate with eko: hold to talk" :chord "Cmd+M" :tip "Hold Cmd+M and speak; eko types the text when you let go. Its log is ~/.local/state/eko/eko.log."}
-             {:id "M" :label "Agent voice: hold to talk to varv" :chord "Cmd+Shift+M" :tip "Hold Cmd+Shift+M and speak. Nothing is pasted: the words go to the Router. Start with a thread handle, as in tee twelve, option two, send, to pick or send on that thread instead."}
-             {:id "i" :label "Write to varv's Router: C-n sends, Esc keeps the draft" :chord "Cmd+I" :command ["~/.local/bin/varv-popup"]}
-             {:id "I" :label "Screenshot to varv's Router: drag a region or click a window, then write" :chord "Cmd+Shift+I" :command ["~/.local/bin/varv-popup" "--shot" "pick"]}
-             {:id "W" :label "Focused window to varv's Router, then write" :command ["~/.local/bin/varv-popup" "--shot" "window"]}
-             {:id "S" :label "Whole screen to varv's Router, then write" :command ["~/.local/bin/varv-popup" "--shot" "screen"]}
+             {:id "M" :label "Agent voice: hold to talk to utkik / varv" :chord "Cmd+Shift+M" :tip "Hold Cmd+Shift+M and speak. Nothing is pasted: the words go to utkik. Start with a thread handle, as in tee twelve, option two, send, to pick or send on that thread instead."}
+             {:id "i" :label "Write to utkik: C-n sends, Esc keeps the draft" :chord "Cmd+I" :command ["~/.local/bin/varv-popup"]}
+             {:id "I" :label "Screenshot to utkik: drag a region or click a window, then write" :chord "Cmd+Shift+I" :command ["~/.local/bin/varv-popup" "--shot" "pick"]}
+             {:id "W" :label "Focused window to utkik, then write" :command ["~/.local/bin/varv-popup" "--shot" "window"]}
+             {:id "S" :label "Whole screen to utkik, then write" :command ["~/.local/bin/varv-popup" "--shot" "screen"]}
              {:id "v" :label "Clipboard history" :chord "Cmd+Ctrl+V / Cmd+Caps+V" :command ["segel" "ctl" "(segel.main/open-clipboard!)"]}
              {:id "p" :label "Send to phone (Taildrop)" :chord "Cmd+Space o s" :command ["~/.local/bin/taildrop" "send"]}
              {:id "a" :label "Mark the screen by voice (spejare)" :chord "Cmd+Space o a" :tip "Press Cmd+Space o a, say what to mark, as in circle the budget window, and press it again. It only draws. Esc clears the marks."}

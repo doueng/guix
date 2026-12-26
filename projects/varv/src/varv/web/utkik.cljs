@@ -189,7 +189,31 @@
          preview [:span.ln.last (str (when ticket (str (:phase ticket) " · ")) (when project (str project " · "))
                                      (first (str/split-lines preview)))])])
 
-(defn- list-view [{:keys [inbox live error limit] f :filter} s]
+(defn- text-form
+  [draft-key placeholder start busy send]
+  [:form.own {:on {:submit (fn [e]
+                             (.preventDefault e)
+                             (let [v (str/trim (get @app/drafts draft-key start))]
+                               (when-not (str/blank? v)
+                                 (swap! app/drafts dissoc draft-key)
+                                 (set! (.-value (.querySelector (.-target e) "input")) "")
+                                 (send v))))}}
+   [:input.txt {:placeholder placeholder :aria-label placeholder :enterkeyhint "send"
+                :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @app/drafts draft-key start)))
+                :on {:input (fn [e] (swap! app/drafts assoc draft-key (.. e -target -value)))}}]
+   [:button.send {:type "submit" :disabled busy} "Send"]])
+
+(defn- ingest! [text]
+  (put! :ingesting true :error nil)
+  (-> (post! "/api/utkik/cmd" {:command "ingest!"
+                               :args {:source "phone" :actor "owner" :kind "explicit" :text text :async true}})
+      (.then (fn [r]
+               (say! (str "Sent to utkik" (when-let [t (:ticket r)] (str " (" t ")"))))
+               (kick!)))
+      (.catch (fn [e] (put! :error (.-message e))))
+      (.finally (fn [] (put! :ingesting false)))))
+
+(defn- list-view [{:keys [inbox live error limit ingesting] f :filter} s]
   (let [shown (u/shown-sections inbox f)
         selected (open-id s)]
     [:section.list
@@ -198,6 +222,7 @@
       (for [{:keys [view label]} (app/places s) :when (not= :utkik view)]
         [:a.link (merge {:replicant/key label} (app/place-link view)) label])
       (app/live-view live)]
+     [:div.noted (text-form [:utkik-ingest] "New request (#design / #small)" "" (boolean ingesting) ingest!)]
      [:div.chips
       (chip f "all" "All")
       (chip f "you" "Needs you" (when (pos? (:badge inbox 0)) [:span.vcount (str " " (:badge inbox))]))
@@ -224,20 +249,6 @@
              (:text shown) (list [:pre.uk-text (:text shown)]
                                  (when (:truncated shown) [:p.detail "The rest of the file is not shown."]))
              :else [:p.detail "Loading"])])))
-
-(defn- text-form
-  [draft-key placeholder start busy send]
-  [:form.own {:on {:submit (fn [e]
-                             (.preventDefault e)
-                             (let [v (str/trim (get @app/drafts draft-key start))]
-                               (when-not (str/blank? v)
-                                 (swap! app/drafts dissoc draft-key)
-                                 (set! (.-value (.querySelector (.-target e) "input")) "")
-                                 (send v))))}}
-   [:input.txt {:placeholder placeholder :aria-label placeholder :enterkeyhint "send"
-                :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @app/drafts draft-key start)))
-                :on {:input (fn [e] (swap! app/drafts assoc draft-key (.. e -target -value)))}}]
-   [:button.send {:type "submit" :disabled busy} "Send"]])
 
 (defn- card-view [{:keys [outgoing evidence busy]} thread {:keys [id kind severity text details why draft] :as card}]
   (let [can (u/actions card)

@@ -409,7 +409,8 @@
       {:events (cond-> (into cleared
                              [{:kind :worker-started :thread thread
                                :data (cond-> (assoc worker :state (if reason :queued :starting) :queued-reason reason)
-                                       said (merge (router-summary state (format "[%s from %s reopened it; %s took it] %s" thread (name (:origin said)) id (:text said)))))}
+                                       (and said (not (false? (:router-enabled policy))))
+                                       (merge (router-summary state (format "[%s from %s reopened it; %s took it] %s" thread (name (:origin said)) id (:text said)))))}
                               {:kind :token-issued :thread thread :data {:hash token-hash :principal [:worker id]}}])
                  accepts (conj (let [ids (followup-ids! state accepts)]
                                  {:kind :followup-triaged :thread (get-in state [:followups (first ids) :thread])
@@ -1095,7 +1096,7 @@
        (catch clojure.lang.ExceptionInfo e
          (if (#{:cap-full :wf-missing} (:error (ex-data e))) [[] state] (throw e)))))
 
-(defmethod decide* :say! [state {{:keys [text origin] :as args} :args :keys [id] :as cmd}]
+(defmethod decide* :say! [state {{:keys [text origin] :as args} :args :keys [id policy] :as cmd}]
   (let [{:keys [thread message images]} (said! state args)
         text (str text)
         w (some-> (get-in state [:workers (get-in state [:threads thread :worker])]) deliverable-worker!)
@@ -1105,15 +1106,19 @@
                  :data (cond-> {:id id :origin origin :text message :worker (:id w) :outbox (next-id state :outbox "o")
                                 :conversation (:conversation w)
                                 :mailbox-text (with-images (format "[%s from %s%s] %s" thread (name origin) (if (= :voice origin) ", dictated" "") message) origin images)}
-                         true
+                         (not (false? (:router-enabled policy)))
                          (merge (router-summary state (str (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)
                                                            (case (count images) 0 "" 1 " (with a picture)" (str " (with " (count images) " pictures)")))
                                                 1)))})
        :result {:thread thread :to (:id w)}}
-      (let [said (str (when (= :voice origin) "(spoken) ") (if thread (str thread ": " message) text))]
-        {:events [{:kind :router-queued :thread thread
-                   :data (assoc (router-row state (with-images (format "[%s] %s" (name origin) said) origin images)) :id id :origin origin :said text)}]
-         :result (cond-> {:to :router} thread (assoc :thread thread))}))))
+      (do
+        (when (false? (:router-enabled policy))
+          (refuse :router-disabled
+                  :message "varv's Router is disabled (:router-enabled false); send to utkik instead (utkik ingest)"))
+        (let [said (str (when (= :voice origin) "(spoken) ") (if thread (str thread ": " message) text))]
+          {:events [{:kind :router-queued :thread thread
+                     :data (assoc (router-row state (with-images (format "[%s] %s" (name origin) said) origin images)) :id id :origin origin :said text)}]
+           :result (cond-> {:to :router} thread (assoc :thread thread))})))))
 
 (defmethod decide* :register-router! [state {{:keys [conversation]} :args :keys [token-hash]}]
   (when (str/blank? conversation) (refuse :invalid :field :conversation))

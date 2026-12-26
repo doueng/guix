@@ -35,7 +35,7 @@
   budget                        show rolling 24h Claude/Gemini usage, agy's live quota and throttle flags
   mode off|observe|auto         change inferred-work accept-mode; it outlives restarts and
                                 overrides policy.edn
-  ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] TEXT
+  ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] [--attachment F]... [--async] [TEXT]
                                 ingest a trigger through the Z3 policy gate and Jev tier classifier
   tickets | ticket ID           list tickets or show one ticket and its mandate
   propose-plan ID SPEC SUMMARY  submit a Neon design spec (under guix/docs) for owner approval
@@ -176,18 +176,25 @@
 (defn ingest-args
   [args]
   (let [flags {"--source" :source "--actor" :actor "--project" :project "--severity" :severity
-               "--signature" :signature "--evidence" :evidence "--fix" :fix "--id" :id "--title" :title}]
+               "--signature" :signature "--evidence" :evidence "--fix" :fix "--id" :id "--title" :title
+               "--attachment" :attachments}]
     (loop [[x & more] args o {} pos []]
       (cond (nil? x) (let [text (str/join " " pos)]
-                       (when (str/blank? text) (fail! usage))
+                       (when (and (str/blank? text) (empty? (:attachments o))) (fail! usage))
                        (cond-> (assoc o :text text)
                          (:source o) (update :source keyword)
                          (:actor o) (update :actor keyword)
-                         (:severity o) (update :severity keyword)))
+                         (:severity o) (update :severity keyword)
+                         (:attachments o) (update :attachments (partial mapv #(str (fs/absolutize %))))))
             (= "--inferred" x) (recur more (assoc o :kind :inferred) pos)
+            (= "--async" x) (recur more (assoc o :async true) pos)
             (flags x) (if (or (empty? more) (str/starts-with? (first more) "--"))
                         (fail! (str "utkik ingest: " x " needs a value"))
-                        (recur (rest more) (assoc o (flags x) (first more)) pos))
+                        (recur (rest more)
+                               (if (= "--attachment" x)
+                                 (update o :attachments (fnil conj []) (first more))
+                                 (assoc o (flags x) (first more)))
+                               pos))
             (str/starts-with? x "--") (fail! (str "utkik ingest: unknown flag " x))
             :else (recur more o (conj pos x))))))
 

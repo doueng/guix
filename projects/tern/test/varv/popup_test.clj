@@ -138,6 +138,48 @@
       (check "but keeps the words on disk" (= "look" (kept-text)) (kept-text)))))
 
 (.delete draft)
+(let [dir (str (java.nio.file.Files/createTempDirectory "tern-utkik-popup" (make-array java.nio.file.attribute.FileAttribute 0)))
+      ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getLoopbackAddress))
+      seen (atom [])
+      shot (shot-file)]
+  (spit (str dir "/port") (str (.getLocalPort ss)))
+  (spit (str dir "/token") "test-token")
+  (future
+    (try
+      (loop []
+        (when-let [s (try (.accept ss) (catch Exception _ nil))]
+          (with-open [s s
+                      in (clojure.java.io/reader (.getInputStream s))
+                      out (clojure.java.io/writer (.getOutputStream s))]
+            (let [req (clojure.edn/read-string (.readLine in))]
+              (swap! seen conj req)
+              (.write out (str (pr-str {:ok {:verdict :admit-explicit :ticket "U42"}}) "\n"))
+              (.flush out)))
+          (recur)))
+      (catch Exception _ nil)))
+  (try
+    (binding [tern.utkik.client/*data-dir* dir]
+      (let [r1 (varv/say! "check mouse glitch" :router :popup [shot])
+            r2 (varv/say! "quick question" :router :tern)]
+        (check "say! to :router routes popup with shot to utkik :ingest!"
+               (= [{:to :utkik :verdict :admit-explicit :ticket "U42"}
+                   :ingest!
+                   {:source :popup :actor :owner :kind :explicit
+                    :text "check mouse glitch" :attachments [shot] :async true}]
+                  [r1 (:command (first @seen)) (:args (first @seen))])
+               [r1 (first @seen)])
+        (check "say! to :router routes tern to utkik :ingest!"
+               (= [{:to :utkik :verdict :admit-explicit :ticket "U42"}
+                   :ingest!
+                   {:source :tern :actor :owner :kind :explicit
+                    :text "quick question" :async true}]
+                  [r2 (:command (second @seen)) (:args (second @seen))])
+               [r2 (second @seen)])))
+    (finally
+      (.close ss)
+      (.delete (java.io.File. shot))
+      (doseq [f ["port" "token"]] (.delete (java.io.File. (str dir "/" f))))
+      (.delete (java.io.File. dir)))))
 (if (seq @fails)
   (do (println "FAIL" (pr-str @fails)) (System/exit 1))
   (println "varv popup:" @passes "checks pass"))

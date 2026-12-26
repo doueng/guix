@@ -7,7 +7,8 @@
             [tern.design :as design]
             [tern.varv.md :as md]
             [tern.control :as control]
-            [tern.pair :as pair]))
+            [tern.pair :as pair]
+            [tern.utkik.client :as utkik-client]))
 
 (declare transcript-keys! open-worker! draw-list! refresh! compose! composer! compose-buf goto! select! jump! tell-selection! redraw! other-pane! ensure-detail! here)
 
@@ -1147,18 +1148,42 @@
   []
   (some window-of (keys @transcripts)))
 
+(defn- utkik-ingest!
+  [text origin images]
+  (let [source (if (#{:popup :tern :cli :phone :voice :local} origin) origin :tern)
+        args (cond-> {:source source :actor :owner :kind :explicit :text text :async true}
+               (seq images) (assoc :attachments (vec images)))
+        r (utkik-client/request! :ingest! args)]
+    (cond-> {:to :utkik :verdict (:verdict r)}
+      (:ticket r) (assoc :ticket (:ticket r)))))
+
+(defn- varv-thread-handle?
+  [text]
+  (boolean (re-find #"^(?:T|t)\d+(?:[\s,:;.-]|$)" (str/trim (str text)))))
+
 (defn say!
   [text to & [origin images]]
-  (let [text (if (string? to) (str to " " text) text)
-        go (fn [origin] (call! {:command :say! :args (cond-> {:text text :origin origin} (seq images) (assoc :images (vec images)))}))
-        old? (fn [e] (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e)))))]
-    (loop [[o & more] (distinct [(or origin :tern) :tern :rex])]
-      (let [r (try (go o) (catch clojure.lang.ExceptionInfo e (if (and (seq more) (old? e)) ::old (throw e))))]
-        (cond (not= ::old r) (cond-> r (not= o (or origin :tern)) (assoc :old-controller o))
-              :else (recur more))))))
+  (let [target-thread? (or (string? to) (varv-thread-handle? text))]
+    (if-not target-thread?
+      (utkik-ingest! text (or origin :tern) images)
+      (let [text (if (string? to) (str to " " text) text)
+            go (fn [origin] (call! {:command :say! :args (cond-> {:text text :origin origin} (seq images) (assoc :images (vec images)))}))
+            old? (fn [e] (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e)))))]
+        (try
+          (loop [[o & more] (distinct [(or origin :tern) :tern :rex])]
+            (let [r (try (go o) (catch clojure.lang.ExceptionInfo e (if (and (seq more) (old? e)) ::old (throw e))))]
+              (cond (not= ::old r) (cond-> r (not= o (or origin :tern)) (assoc :old-controller o))
+                    :else (recur more))))
+          (catch clojure.lang.ExceptionInfo e
+            (if (= :router-disabled (:error (ex-data e)))
+              (utkik-ingest! text (or origin :tern) images)
+              (throw e))))))))
 
-(defn- sent-message [{:keys [to thread old-controller]}]
-  (str "sent to " (cond (= :router to) "the Router" to (str to) :else "the Router")
+(defn- sent-message [{:keys [to thread ticket old-controller]}]
+  (str "sent to " (cond (= :utkik to) (str "utkik" (when ticket (str " (" ticket ")")))
+                        (= :router to) "the Router"
+                        to (str to)
+                        :else "utkik")
        (when thread (str " about " thread))
        (when old-controller (str " (as " (name old-controller) ": varv runs code from before this origin)"))))
 
@@ -1351,8 +1376,8 @@
                                       (drop-shot!)))
   (future (try (load-varv!) (catch Throwable _ nil)))
   (t/message (if (:image @popup)
-                "C-n sends with the shot; ESC drops it"
-                "To the Router: C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards")))
+                "To utkik with the shot: C-n sends; ESC drops it"
+                "To utkik (#design / #small optional): C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards")))
 
 (defonce docs (atom []))
 

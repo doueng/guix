@@ -4,8 +4,10 @@
             [clojure.string :as str])
   (:import [java.net Socket]))
 
+(def ^:dynamic *data-dir* nil)
+
 (defn data-dir
-  ([] (data-dir (System/getenv)))
+  ([] (or *data-dir* (data-dir (System/getenv))))
   ([env]
    (or (not-empty (get env "UTKIK_DATA_DIR"))
        (str (or (not-empty (get env "XDG_DATA_HOME"))

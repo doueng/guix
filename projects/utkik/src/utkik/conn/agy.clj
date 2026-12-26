@@ -763,7 +763,7 @@
               (when evidence (str "\nEvidence: " evidence)))
          (str "Request:\n" text))))
 
-(defn- assign-neon! [ctx {:keys [ticket assignment project reason] :as decision}]
+(defn- assign-neon! [ctx {:keys [ticket assignment project reason attachments] :as decision}]
   (let [h (running-handle ctx)
         pol (:ok ((:call ctx) :policy {}))
         model (or (get-in ctx [:options :agy :neon-model])
@@ -781,7 +781,7 @@
         jump {:kind :agy :conversation sid :cwd cwd}]
     (commit! h :upsert-thread! {:id tid :handle (short-handle sid) :jump jump
                                 :meta (meta-with h tid {:owner :acp :system-prompt instructions})})
-    (prompt! h client sid [{:type "text" :text (architect-prompt decision)}])
+    (prompt! h client sid (blocks client (architect-prompt decision) attachments))
     [{:command :assignment-started!
       :args {:assignment assignment
              :external-session sid

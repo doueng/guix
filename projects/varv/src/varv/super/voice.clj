@@ -1,6 +1,7 @@
 (ns varv.super.voice
   "Spoken input shares the Inbox's selection and versioned drafts. No paste."
   (:require [varv.sysenv :as sysenv]
+            [varv.utkik-client :as utkik]
             [varv.super.client :as client] [varv.super.model :as model]
             [varv.super.pane :as pane] [babashka.fs :as fs] [babashka.process :as p] [clojure.string :as str]))
 
@@ -8,6 +9,27 @@
   (let [{:keys [ok error message] :as response} (client/call! request)]
     (when error (throw (ex-info (or message (name error)) response)))
     ok))
+
+(defn- ingest-utkik!
+  [origin text]
+  (let [source (if (#{:voice :phone :tern :cli :popup :local :obs :sim :dedup} origin) origin :cli)
+        {:keys [ok error message] :as r}
+        (utkik/call (utkik/data-dir) :ingest!
+                    {:source source :actor :owner :kind :explicit :text text :async true})]
+    (when error (throw (ex-info (or message (name error)) r)))
+    (cond-> {:to :utkik :verdict (:verdict ok)}
+      (:ticket ok) (assoc :ticket (:ticket ok)))))
+
+(defn- say-or-ingest!
+  [origin text]
+  (try
+    (call! {:command :say! :args {:origin origin :text text}})
+    (catch clojure.lang.ExceptionInfo e
+      (let [err (:error (ex-data e))
+            [handle] (model/parse-handle text)]
+        (if (or (= :router-disabled err) (and (nil? handle) (= :down err)))
+          (ingest-utkik! origin text)
+          (throw e))))))
 
 (defn- plain
   [s]
@@ -103,7 +125,7 @@
                     (case kind
                       :pick (let [[thread n ask] xs] (pane/pick! thread n :ask ask) r)
                       :send (do (send-draft! (first xs)) r)
-                      :say (call! {:command :say! :args {:origin :voice :text (first xs)}})))
+                      :say (say-or-ingest! :voice (first xs))))
                   result effects))))))
 
 (defn eko!
@@ -155,10 +177,11 @@
 
 (defn typed!
   "Typed TEXT from FROM, a say! origin such as :rex: a message to the thread
-  it names, else the Router, with none of the spoken-word handling."
+  it names, else the Router (or utkik when varv's Router is disabled), with
+  none of the spoken-word handling."
   [from text]
   (when-not (str/blank? text)
-    (call! {:command :say! :args {:origin from :text (str/trim text)}})))
+    (say-or-ingest! from (str/trim text))))
 
 (defn -main
   "varv say [--selected] start|stop [TAKE] | TEXT, or varv say

@@ -51,6 +51,7 @@
             :downgrade-neon-model "Gemini Neon (Low)"
             :downgrade-neon-effort "low"}
    :sources {:tern  {:listening true :allowed-actors #{:owner}}
+             :popup {:listening true :allowed-actors #{:owner}}
              :cli   {:listening true :allowed-actors #{:owner}}
              :phone {:listening true :allowed-actors #{:owner}}
              :voice {:listening true :allowed-actors #{:owner}}
