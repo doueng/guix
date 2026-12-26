@@ -77,6 +77,30 @@
           :when (not (fs/regular-file? (str root "/" spec)))]
       (str "projects/segel/build.zig: verified_malm_modules lists " m " but " spec " does not exist"))))
 
+(defn dendritic-feature-problems
+  "Every non-helper file under modules/engstrand/features/*.scm must export its
+  feature-familiar-<stem> constructor, and base OS files stay under their ratchets."
+  [root all-files]
+  (let [helpers #{"packages.scm" "shepherd.scm"}
+        feature-probs
+        (for [f (sort all-files)
+              :when (and (str/starts-with? f "modules/engstrand/features/")
+                         (str/ends-with? f ".scm"))
+              :let [fname (str (fs/file-name f))]
+              :when (not (helpers fname))
+              :let [stem (subs fname 0 (- (count fname) 4))
+                    ctor (str "feature-familiar-" stem)
+                    txt (slurp-rel root f)]
+              :when (and txt (not (str/includes? txt ctor)))]
+          (str f ": dendritic feature file must export " ctor " so discover-features loads it"))
+        asahi-lines (count (str/split-lines (or (slurp-rel root "modules/engstrand/system/asahi.scm") "")))
+        builder-lines (count (str/split-lines (or (slurp-rel root "modules/engstrand/system/builder.scm") "")))]
+    (cond-> (vec feature-probs)
+      (> asahi-lines 310)
+      (conj (str "modules/engstrand/system/asahi.scm: grew to " asahi-lines " lines (> 310 ratchet); place new features in modules/engstrand/features/<name>.scm"))
+      (> builder-lines 330)
+      (conj (str "modules/engstrand/system/builder.scm: grew to " builder-lines " lines (> 330 ratchet); place builder services in modules/engstrand/features/<name>.scm")))))
+
 (defn problems
   "All metadata-sync lint problems across ROOT and tracked ALL-FILES."
   [root all-files]
@@ -86,4 +110,5 @@
                (stale-external-virke-problems root all-files)
                (malm-rt-parity-problems root)
                (zig-version-parity-problems root)
-               (segel-malm-verify-problems root))))
+               (segel-malm-verify-problems root)
+               (dendritic-feature-problems root all-files))))

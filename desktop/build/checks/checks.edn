@@ -250,7 +250,7 @@
    :paths ["desktop/bin/view" "desktop/build/view/**" "modules/engstrand/features/view.scm"]
    :lint ["snabb desktop/build/view/test.bb"]}
   {:name "second brain"
-   :paths ["modules/engstrand/system/second-brain.scm" "modules/engstrand/packages/second-brain.scm"
+   :paths ["modules/engstrand/packages/second-brain.scm"
            "modules/engstrand/features/second-brain.scm" "desktop/bin/second-brain-push"
            "desktop/bin/second-brain-x-auth" "desktop/bin/brain" "desktop/build/second-brain/**"]
    :checks ["snabb desktop/build/second-brain/test.bb"]

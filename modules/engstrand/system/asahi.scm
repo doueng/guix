@@ -1,13 +1,9 @@
 (define-module (engstrand system asahi)
-  #:use-module (engstrand asahi beatdrop)
   #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
   #:use-module (engstrand asahi touchid)
-  #:use-module ((engstrand asahi sound) #:prefix asahi:)
+  #:use-module (engstrand features packages)
   #:use-module (engstrand packages flatpak)
-  #:use-module (engstrand packages j313-sched)
-  #:use-module (engstrand packages root-helper)
-  #:use-module (engstrand system bazel-sandbox)
   #:use-module (engstrand system bootloader)
   #:use-module (engstrand system firewall)
   #:use-module (engstrand system builder-keys)
@@ -28,9 +24,7 @@
   #:use-module (gnu services linux)
   #:use-module (gnu services mcron)
   #:use-module (gnu services networking)
-  #:use-module (gnu services sound)
   #:use-module (gnu services ssh)
-  #:use-module (gnu services shepherd)
   #:use-module (gnu services sysctl)
   #:use-module (guix gexp)
   #:use-module (guix packages)
@@ -124,102 +118,6 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
         (close-port (open-file log "a"))
         (chmod log #o644))))
 
-;; Kernel ignores RLIMIT_CORE when piping core_pattern, so check %c in the handler.
-(define %core-dir "/var/lib/cores")
-
-(define %core-handler
-  (computed-file "core-handler"
-    #~(begin
-        (call-with-output-file #$output
-          (lambda (port)
-            (format port "#!~a
-# core-handler PID UID SOFT-LIMIT TIME COMM, from kernel.core_pattern
-PATH=~a/bin
-[ \"$3\" = 0 ] && exit 0
-dir=~a
-mkdir -p \"$dir\" && chmod 755 \"$dir\"
-n=0
-for old in $(ls -1t \"$dir\"/core.* 2>/dev/null); do
-  [ -s \"$old\" ] || continue
-  n=$((n + 1)); [ \"$n\" -ge 5 ] && rm -f -- \"$old\"
-done
-avail=$(df --output=avail -B1 \"$dir\" | tail -n 1)
-if [ \"$avail\" -lt 20000000000 ]; then
-  log=\"$dir\"/dropped.log
-  echo \"$(date -Is) dropped core of pid $1 ($5): $avail bytes free\" >> \"$log\"
-  tail -n 100 \"$log\" > \"$log.new\" && mv \"$log.new\" \"$log\"
-  exit 0
-fi
-f=\"$dir/core.${5//[^[:alnum:]._-]/_}.$1.$4\"
-umask 077
-dd of=\"$f\" bs=1M count=8192 iflag=fullblock conv=sparse status=none
-chown \"$2\" \"$f\"
-"
-                    #$(file-append bash-minimal "/bin/bash")
-                    #$coreutils
-                    #$%core-dir)))
-        (chmod #$output #o555))))
-
-(define %core-prune
-  (computed-file "core-prune"
-    #~(begin
-        (call-with-output-file #$output
-          (lambda (port)
-            (format port "#!~a
-exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +60 \\) -delete
-"
-                    #$(file-append bash-minimal "/bin/bash")
-                    #$(file-append findutils "/bin/find")
-                    #$%core-dir)))
-        (chmod #$output #o555))))
-
-(define %store-gc-jobs
-  (list #~(job "23 * * * *" "guix gc --free-space=25G")
-        #~(job "40 12 * * *" #$%core-prune)))
-
-(define %core-pattern-activation
-  (simple-service 'familiar-core-pattern activation-service-type
-    (with-imported-modules '((guix build utils))
-      #~(begin
-          (use-modules (guix build utils))
-          (mkdir-p #$%core-dir)
-          (chmod #$%core-dir #o755)
-          (call-with-output-file "/proc/sys/kernel/core_pattern"
-            (lambda (port)
-              (display (string-append "|" #$%core-handler " %P %u %c %t %e") port)))))))
-
-(define %root-helper-service
-  (simple-service 'familiar-root-helper shepherd-root-service-type
-    (list (shepherd-service
-           (provision '(root-helper))
-           (requirement '(user-processes))
-           (documentation "Protect varv's controller and Router from earlyoom, cap heavy jobs' memory, and copy offload, DNS and earlyoom log lines for the user.")
-           (start #~(make-forkexec-constructor
-                     (list #$(file-append root-helper "/bin/root-helper")
-                           "--user" "engstrand"
-                           #$@(if (biogate?)
-                                  '("--biogate-pubkey" "/run/biogate/pubkey")
-                                  '()))
-                     #:log-file "/var/log/root-helper.log"))
-           (stop #~(make-kill-destructor))
-           (respawn? #t)))))
-
-(define %j313-schedd-service
-  (simple-service 'familiar-j313-schedd shepherd-root-service-type
-    (list (shepherd-service
-           (provision '(j313-schedd))
-           (requirement '(file-systems user-processes))
-           (documentation "Load and supervise the J313 M1 sched_ext BPF scheduler.")
-           (respawn? #t)
-           (respawn-delay 10)
-           (respawn-limit #~'(3 . 60))
-           (start #~(make-forkexec-constructor
-                     (list #$(file-append j313-sched "/bin/j313-schedd")
-                           "--pin-dir" "/sys/fs/bpf/j313_sched"
-                           "--user-uid" "1000")
-                     #:log-file "/var/log/j313-schedd.log"))
-           (stop #~(make-kill-destructor))))))
-
 ;; Guix's elogind-configuration lacks a linger field (PR 12720); create linger file directly.
 (define %elogind-linger-activation
   (simple-service 'familiar-elogind-linger activation-service-type
@@ -231,8 +129,6 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
 ;; Pass vkms options via /proc/cmdline: Guix's modprobe ignores /etc/modprobe.d.
 (define %vkms-kernel-arguments
   '("vkms.enable_overlay=1" "vkms.enable_cursor=0" "vkms.enable_writeback=0"))
-
-(define %ane-kernel-arguments '("ane.tq_bar_cache=1"))
 
 ;; Let iwd own roaming decisions instead of brcmfmac's internal firmware roamer.
 (define %brcmfmac-kernel-arguments '("brcmfmac.roamoff=1"))
@@ -257,22 +153,19 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
 (define %unused-base-packages
   '("nano" "mg" "nvi" "info-reader" "wireless-tools" "dhcpcd" "lzip"))
 
-(define* (make-base-os #:key root-uuid esp-uuid channels)
+(define* (make-base-os #:key root-uuid esp-uuid channels (features '()))
   (unless (and (string? root-uuid) (string? esp-uuid) (pair? channels))
     (error "Supply root/ESP UUIDs and pinned channels"))
   (let ((active-kernel (if (touchid-kernel?) linux-asahi-touchid linux-asahi)))
     (operating-system
       (kernel active-kernel)
       (kernel-loadable-modules
-       (append (list linux-asahi-ane
-                     (make-vkms-module active-kernel)
-                     (make-avd-module active-kernel))
-               (if (beatdrop?) (list (make-macaudio-module active-kernel)) '())))
+       (cons (make-vkms-module active-kernel)
+             (features->kernel-modules features active-kernel)))
      (kernel-arguments (cons* "net.ifnames=0"
                               (append %vkms-kernel-arguments
-                                      %ane-kernel-arguments
                                       %brcmfmac-kernel-arguments
-                                      (if (touchid-kernel?) %touchid-os-uuid-args '())
+                                      (features->kernel-args features)
                                       %default-kernel-arguments)))
      (host-name %laptop-host)
      (timezone "Europe/London")
@@ -312,7 +205,7 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                (check? #f))
              %base-file-systems))
      (packages
-      (cons* flatpak/stable-exports ncurses j313-sched
+      (cons* flatpak/stable-exports ncurses
              brightnessctl alsa-utils network-manager
              (list isc-bind "utils")
              (remove (lambda (p)
@@ -323,20 +216,10 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
        (list %udev-backlight-service
              %offload-key-activation
              %earlyoom-kills-log-activation
-             %core-pattern-activation
-             (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
-             %root-helper-service
-             %j313-schedd-service
              %firewall-service
-             %ptrace-hardening-sysctl
-             %mesa-calibration-activation
              %elogind-linger-activation
              %vkms-seat-service
              %wlan-rps-service
-             %bazel-sandbox-service
-             (udev-rules-service 'ane-accel
-                                 (udev-rule "70-ane-accel.rules"
-                                            "SUBSYSTEM==\"accel\", GROUP=\"video\", MODE=\"0660\"\n"))
              %segel-greeter-service
              (service kernel-module-loader-service-type '("asahi" "appledrm"))
              (service zram-device-service-type
@@ -364,18 +247,6 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                         "^(segel|sway|Xwayland|greetd|roder|kaj|shepherd|pipewire.*|wireplumber|beatdropd.*|elogind|dbus-daemon|guix-daemon)$")
                        (memory-report-interval 60)
                        (send-notification-command %earlyoom-kill-hook)))
-             (service btrfs-scrub-service-type
-                      (btrfs-scrub-configuration
-                       (schedule "0 12 * * *")))
-             (service asahi:alsa-service-type
-                      (asahi:alsa-configuration
-                       (alsa-ucm-conf (if (beatdrop?)
-                                          asahi-alsa-ucm-conf/beatdrop
-                                          asahi:asahi-alsa-ucm-conf))))
-             (if (beatdrop?)
-                 (service beatdropd-service-type)
-                 (service speakersafetyd-service-type))
-             (service rtkit-service-type)
              (service elogind-service-type
                       (elogind-configuration
                        (handle-power-key 'suspend)))
@@ -388,14 +259,6 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
              (service upower-service-type)
              (service ntp-service-type)
              (service x11-socket-directory-service-type))
-       (if (biogate?)
-           (list (service biogate-service-type)
-                 (service cap-execd-service-type)
-                 (service bio-ssh-agent-service-type))
-           '())
-       (if (touchid-kernel?)
-           (list (service apple-sep-loader-service-type))
-           '())
        (modify-services (cons* %udev-mtd-by-name-service
                                (service asahi-firmware-service-type)
                                (service iwd-service-type

@@ -8,14 +8,11 @@
 (define %home-environment-service
   (simple-service 'familiar-environment home-environment-variables-service-type
     `(("PATH" . "$HOME/.local/bin:$PATH")
-      ("EDITOR" . "tern") ("VISUAL" . "tern")
       ("CC" . "gcc")
       ("COLORTERM" . "truecolor")
       ("XCURSOR_THEME" . "Adwaita")
       ("XCURSOR_SIZE" . "20")
       ("GTK_THEME" . "Adwaita:dark")
-      ("NODE_OPTIONS" . "--use-openssl-ca")
-      ("UV_SYSTEM_CERTS" . "1")
       ;; Newt ignores NEWT_COLORS_FILE and only accepts slang color names.
       ("NEWT_COLORS"
        . ,(string-join

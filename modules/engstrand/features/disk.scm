@@ -2,8 +2,77 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
   #:use-module (gnu home services shepherd)
+  #:use-module (gnu packages base)
+  #:use-module (gnu packages bash)
   #:use-module (gnu services)
+  #:use-module (gnu services linux)
+  #:use-module (gnu services mcron)
+  #:use-module (guix gexp)
   #:export (feature-familiar-disk))
+
+;; Kernel ignores RLIMIT_CORE when piping core_pattern, so check %c in the handler.
+(define %core-dir "/var/lib/cores")
+
+(define %core-handler
+  (computed-file "core-handler"
+    #~(begin
+        (call-with-output-file #$output
+          (lambda (port)
+            (format port "#!~a
+# core-handler PID UID SOFT-LIMIT TIME COMM, from kernel.core_pattern
+PATH=~a/bin
+[ \"$3\" = 0 ] && exit 0
+dir=~a
+mkdir -p \"$dir\" && chmod 755 \"$dir\"
+n=0
+for old in $(ls -1t \"$dir\"/core.* 2>/dev/null); do
+  [ -s \"$old\" ] || continue
+  n=$((n + 1)); [ \"$n\" -ge 5 ] && rm -f -- \"$old\"
+done
+avail=$(df --output=avail -B1 \"$dir\" | tail -n 1)
+if [ \"$avail\" -lt 20000000000 ]; then
+  log=\"$dir\"/dropped.log
+  echo \"$(date -Is) dropped core of pid $1 ($5): $avail bytes free\" >> \"$log\"
+  tail -n 100 \"$log\" > \"$log.new\" && mv \"$log.new\" \"$log\"
+  exit 0
+fi
+f=\"$dir/core.${5//[^[:alnum:]._-]/_}.$1.$4\"
+umask 077
+dd of=\"$f\" bs=1M count=8192 iflag=fullblock conv=sparse status=none
+chown \"$2\" \"$f\"
+"
+                    #$(file-append bash-minimal "/bin/bash")
+                    #$coreutils
+                    #$%core-dir)))
+        (chmod #$output #o555))))
+
+(define %core-prune
+  (computed-file "core-prune"
+    #~(begin
+        (call-with-output-file #$output
+          (lambda (port)
+            (format port "#!~a
+exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +60 \\) -delete
+"
+                    #$(file-append bash-minimal "/bin/bash")
+                    #$(file-append findutils "/bin/find")
+                    #$%core-dir)))
+        (chmod #$output #o555))))
+
+(define %store-gc-jobs
+  (list #~(job "23 * * * *" "guix gc --free-space=25G")
+        #~(job "40 12 * * *" #$%core-prune)))
+
+(define %core-pattern-activation
+  (simple-service 'familiar-core-pattern activation-service-type
+    (with-imported-modules '((guix build utils))
+      #~(begin
+          (use-modules (guix build utils))
+          (mkdir-p #$%core-dir)
+          (chmod #$%core-dir #o755)
+          (call-with-output-file "/proc/sys/kernel/core_pattern"
+            (lambda (port)
+              (display (string-append "|" #$%core-handler " %P %u %c %t %e") port)))))))
 
 (define %disk-prune-service
   (simple-service 'familiar-disk-prune home-shepherd-service-type
@@ -17,4 +86,9 @@
 (define (feature-familiar-disk)
   (feature-package-set
    'familiar-disk
+   #:system-services (list %core-pattern-activation
+                           (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
+                           (service btrfs-scrub-service-type
+                                    (btrfs-scrub-configuration
+                                     (schedule "0 12 * * *"))))
    #:home-services (list %disk-prune-service)))

@@ -1,4 +1,5 @@
 (define-module (engstrand features video)
+  #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi video)
   #:use-module (engstrand features packages)
   #:use-module (gnu home services)
@@ -70,6 +71,7 @@
 (define (feature-familiar-video)
   (feature-package-set
    'familiar-video
+   #:kernel-modules (list make-avd-module)
    #:home-packages (list libva-v4l2-request-avd libva-utils)
    #:system-services (list %avd-firmware-service)
    #:home-services (list %libva-drivers-service

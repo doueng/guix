@@ -4,7 +4,7 @@
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (defn built [script]
   (-> (p/shell {:dir root :out :string} (str (fs/home) "/.config/guix/current/bin/guix") "build" "-L" "modules"
-               "-e" (str "(@@ (engstrand system asahi) " script ")"))
+               "-e" (str "(@@ (engstrand features disk) " script ")"))
       :out str/split-lines last str/trim))
 (def store-handler (or (first *command-line-args*) (built "%core-handler")))
 (def tmp (str (fs/create-temp-dir {:prefix "core-handler-test"})))

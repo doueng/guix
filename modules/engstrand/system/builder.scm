@@ -1,11 +1,8 @@
 (define-module (engstrand system builder)
-  #:use-module (engstrand services tailscale)
-  #:use-module (engstrand system bazel-cache)
-  #:use-module (engstrand system bazel-sandbox)
+  #:use-module (engstrand features packages)
   #:use-module (engstrand system builder-keys)
   #:use-module (engstrand system builder-site)
   #:use-module (engstrand system reader)
-  #:use-module (engstrand system second-brain)
   #:use-module (engstrand topology)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages bazel)
@@ -14,7 +11,6 @@
   #:use-module (engstrand packages jujutsu)
   #:use-module (engstrand packages quint)
   #:use-module (engstrand packages snabb)
-  #:use-module (engstrand packages tailscale)
   #:use-module (engstrand packages zig)
   #:use-module (gnu)
   #:use-module (gnu machine hetzner)
@@ -229,16 +225,11 @@
         #~(job "20 2,8,14,20 * * *" #$%builder-reap-command)
         #~(job "0 * * * *" "guix gc --free-space=30G")))
 
-(define %tailscale-ssh-service
-  (simple-service 'tailscale-ssh shepherd-root-service-type
-    (list (tailscale-one-shot 'tailscale-ssh
-                              "Turn on Tailscale SSH (tailscale set --ssh)."
-                              "set" "--ssh"))))
-
 (define* (make-builder-os #:key bootstrap?)
   "Return the builder's operating system.  When BOOTSTRAP? is true, also admit
 public SSH on port 22 for initial deploy before Tailscale is up."
-  (let ((base (make-hetzner-os %builder-server-type)))
+  (let ((base (make-hetzner-os %builder-server-type))
+        (features (discover-features)))
     (operating-system
       (inherit base)
       (host-name "guix-builder")
@@ -260,17 +251,15 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                      (home-directory %prebuild-home)
                      (shell (file-append git "/bin/git-shell")))
                     %base-user-accounts))
-      (packages (cons* bazel git jujutsu curl snabb quint z3 glslang
-                       wayland wayland-protocols wlr-protocols mesa
-                       zig-0.17 python sqlite-next ripgrep fd tailscale
-                       dbus grim libjpeg-turbo libnotify libxkbcommon pipewire slurp
-                       wireplumber wtype
-                       (append %desktop-fonts (operating-system-packages base))))
+      (packages (append (features->builder-packages features)
+                        (cons* git jujutsu curl snabb quint z3 glslang
+                               wayland wayland-protocols wlr-protocols mesa
+                               zig-0.17 python sqlite-next ripgrep fd
+                               dbus grim libjpeg-turbo libnotify libxkbcommon pipewire slurp
+                               wireplumber wtype
+                               (append %desktop-fonts (operating-system-packages base)))))
       (services
-       (cons* (tailscale-service #:port %tailscale-port #:firewall-mode #f)
-              %tailscale-ssh-service
-              %bazel-sandbox-service
-              (service openssh-service-type
+       (cons* (service openssh-service-type
                        (openssh-configuration
                         (openssh openssh-sans-x)
                         (port-number (if bootstrap? 22 %builder-ssh-port))
@@ -281,9 +270,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                          (append (authorized '(("root" "deploy.pub")
                                                ("prebuild" "deploy.pub")
                                                ("offload" "offload.pub")))
-                                 (if %brain-authorized-key
-                                     `(("second-brain" ,%brain-authorized-key))
-                                     '())))))
+                                 (features->builder-ssh-keys features)))))
               (service nftables-service-type
                        (nftables-configuration
                         (ruleset
@@ -316,10 +303,9 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                               %prebuild-activation)
               (simple-service 'prebuild-jobs mcron-service-type %prebuild-jobs)
               (append
+               (features->builder-services features)
                %reader-services
-               %brain-services
                %builder-site-services
-               %bazel-cache-services
                (modify-services (operating-system-user-services base)
                 (delete openssh-service-type)
                 (guix-service-type

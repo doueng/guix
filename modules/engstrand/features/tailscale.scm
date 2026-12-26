@@ -41,9 +41,18 @@
            #:respawn-delay 5
            #:extra-path '("~/.local/bin")))))
 
+(define %tailscale-ssh-service
+  (simple-service 'tailscale-ssh shepherd-root-service-type
+    (list (tailscale-one-shot 'tailscale-ssh
+                              "Turn on Tailscale SSH (tailscale set --ssh)."
+                              "set" "--ssh"))))
+
 (define (feature-familiar-tailscale)
   (feature-package-set
    'familiar-tailscale
    #:system-packages (list tailscale)
    #:system-services (list %tailscale-service %tailscale-operator-service)
-   #:home-services (list %taildrop-receive-service %dns-fallback-service)))
+   #:home-services (list %taildrop-receive-service %dns-fallback-service)
+   #:builder-packages (list tailscale)
+   #:builder-services (list (tailscale-service #:port %tailscale-port #:firewall-mode #f)
+                            %tailscale-ssh-service)))

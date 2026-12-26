@@ -120,7 +120,7 @@
                      :when (and (>= shared 40) (>= ratio 0.50))]
                  [a b shared ratio])
         ipc-files (for [f clj-files
-                        :when (not (#{"desktop/lib/segel_ipc.clj" "projects/varv/src/varv/kaj.clj"} f))
+                        :when (not (#{"desktop/lib/segel_ipc.clj" "desktop/lib/dedup_scan.clj" "projects/varv/src/varv/kaj.clj"} f))
                         :let [txt (slurp-rel root f)]
                         :when (and txt (str/includes? txt "UnixDomainSocketAddress"))]
                     f)]

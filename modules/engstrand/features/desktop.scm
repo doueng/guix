@@ -1,17 +1,11 @@
 (define-module (engstrand features desktop)
-  #:use-module (engstrand asahi beatdrop)
-  #:use-module (engstrand asahi home-sound)
   #:use-module (engstrand features packages)
-  #:use-module (engstrand features shepherd)
-  #:use-module (engstrand packages ane-d)
-  #:use-module (engstrand packages eko)
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages fonts)
   #:use-module (engstrand packages segel)
   #:use-module (gnu home services)
   #:use-module (gnu home services desktop)
   #:use-module (gnu home services fontutils)
-  #:use-module (gnu home services shepherd)
   #:use-module (gnu home services xdg)
   #:use-module (gnu packages)
   #:use-module (guix gexp)
@@ -21,16 +15,14 @@
   #:export (feature-familiar-desktop))
 
 (define %desktop-home-packages
-  (append (list eko
-                ane-d)
-          (map specification->package
-               '("foot"
-                 "xdg-utils"
-                 "xdg-desktop-portal"
-                 "xdg-desktop-portal-gtk"
-                 "xdg-desktop-portal-wlr"
-                 "wlr-randr"
-                 "wl-clipboard"))))
+  (map specification->package
+       '("foot"
+         "xdg-utils"
+         "xdg-desktop-portal"
+         "xdg-desktop-portal-gtk"
+         "xdg-desktop-portal-wlr"
+         "wlr-randr"
+         "wl-clipboard")))
 
 (define %desktop-system-packages
   (cons segel
@@ -61,20 +53,6 @@ MimeType=inode/directory;
 StartupWMClass=oilfm
 "))
 
-(define %view-desktop-file
-  (plain-file "view.desktop"
-              "[Desktop Entry]
-Type=Application
-Name=Markdown Viewer
-Comment=Render markdown and open it in Chrome with live reload
-Exec=/home/engstrand/.local/bin/view %U
-Icon=text-x-generic
-Terminal=false
-NoDisplay=true
-Categories=Utility;
-MimeType=text/markdown;text/x-markdown;
-"))
-
 (define %imgview-desktop-file
   (plain-file "imgview.desktop"
               "[Desktop Entry]
@@ -92,7 +70,6 @@ MimeType=image/png;image/jpeg;image/webp;
 (define %home-desktop-entries
   (simple-service 'familiar-desktop-entries home-xdg-data-files-service-type
                   `(("applications/oilfm.desktop" ,%oilfm-desktop-file)
-                    ("applications/view.desktop" ,%view-desktop-file)
                     ("applications/imgview.desktop" ,%imgview-desktop-file))))
 
 (define %home-mime-service
@@ -117,14 +94,6 @@ MimeType=image/png;image/jpeg;image/webp;
       (publicshare "$HOME")
       (templates "$HOME")
       (videos "$HOME"))))
-
-(define %ane-d-service
-  (simple-service 'familiar-ane-d home-shepherd-service-type
-    (list (home-forkexec-service
-           'ane-d
-           (list (file-append ane-d "/bin/ane-d") "serve")
-           "Serve the M1 Neural Engine to eko (ane-d)."
-           #:respawn-delay 5))))
 
 ;; The home service takes SXML or directories, not a file, so splice the rules
 ;; in from the file Chrome's copy also comes from.
@@ -157,18 +126,10 @@ MimeType=image/png;image/jpeg;image/webp;
    #:system-packages %desktop-system-packages
    #:system-services (list (service bluetooth-service-type
                                     (bluetooth-configuration (auto-enable? #t))))
-   #:home-services (append
-                    (list (service home-dbus-service-type)
-                          (service home-pipewire-service-type
-                                   (home-pipewire-configuration
-                                    (pipewire-debug "W")
-                                    (wireplumber-debug "W")))
-                          %home-mime-service
-                          %home-desktop-entries
-                          %home-user-dirs-service
-                          %ane-d-service
-                          %fontconfig-service
-                          %chrome-fontconfig-service)
-                    (if (beatdrop?)
-                        (list (service home-beatdropd-pw-service-type))
-                        '()))))
+   #:home-services (list (service home-dbus-service-type)
+                         %home-mime-service
+                         %home-desktop-entries
+                         %home-user-dirs-service
+                         %fontconfig-service
+                         %chrome-fontconfig-service)
+   #:stow-configs '("segel" "sway")))

@@ -1,7 +1,6 @@
 (define-module (engstrand features development)
   #:use-module (engstrand features packages)
   #:use-module (engstrand packages antigravity-cli)
-  #:use-module (engstrand packages bazel)
   #:use-module (engstrand packages bombadil)
   #:use-module (engstrand packages bun)
   #:use-module (engstrand packages cloudflare-cf)
@@ -18,11 +17,13 @@
   #:use-module (engstrand packages ty)
   #:use-module (engstrand packages typst)
   #:use-module (engstrand packages uv)
+  #:use-module (gnu home services)
   #:use-module (gnu packages)
+  #:use-module (gnu services)
   #:export (feature-familiar-development))
 
 (define %development-home-packages
-  (cons* %bb antigravity-cli bazel bombadil bun cloudflare-cf colab-cli github-cli pi-coding-agent quint quint-language-server
+  (cons* %bb antigravity-cli bombadil bun cloudflare-cf colab-cli github-cli pi-coding-agent quint quint-language-server
          hyperfine pandoc shellcheck shfmt tree-sitter ty typst uv
          (map specification->package
               '("clojure-tools"
@@ -43,7 +44,13 @@
                 "zip"
                 "tree"))))
 
+(define %development-env-service
+  (simple-service 'familiar-dev-env home-environment-variables-service-type
+    '(("NODE_OPTIONS" . "--use-openssl-ca")
+      ("UV_SYSTEM_CERTS" . "1"))))
+
 (define (feature-familiar-development)
   (feature-package-set
    'familiar-development
-   #:home-packages %development-home-packages))
+   #:home-packages %development-home-packages
+   #:home-services (list %development-env-service)))
