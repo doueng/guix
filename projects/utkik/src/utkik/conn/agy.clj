@@ -8,7 +8,7 @@
             [utkik.conn.agy-hook :as hook]
             [utkik.conn.agy-server :as agy-server]
             [utkik.connector :as connector]
-            [utkik.sqlite :as sqlite])
+            [sqlite :as sqlite])
   (:import [java.io RandomAccessFile]
            [java.util.concurrent Executors ScheduledExecutorService TimeUnit]))
 

@@ -8,7 +8,7 @@
             [socratic.db :as db]
             [socratic.sessions :as sessions]
             [socratic.server :as server]
-            [socratic.sqlite :as sq]
+            [sqlite :as sq]
             [socratic.subjects :as subjects]))
 
 (defn- webkit-root []

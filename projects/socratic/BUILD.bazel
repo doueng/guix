@@ -12,6 +12,7 @@ snabb_library(
     name = "socratic_lib",
     srcs = glob(["src/**/*.clj", "src/**/*.cljc", "test/**/*.clj", "resources/**/*"], allow_empty = True),
     classpath_roots = ["src", "resources", "test"],
+    deps = ["//desktop/lib:sqlite"],
 )
 
 SOCRATIC_DATA = glob([

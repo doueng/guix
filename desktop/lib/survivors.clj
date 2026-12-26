@@ -54,7 +54,7 @@
   "The rows of QUERY in varv's DB, or nil, with a warning, when it cannot be read."
   [db query]
   (when (fs/exists? db)
-    (try (let [[open query* close!] (map requiring-resolve '[varv.sqlite/open varv.sqlite/query varv.sqlite/close!])
+    (try (let [[open query* close!] (map requiring-resolve '[sqlite/open sqlite/query sqlite/close!])
                c (open db {:read-only true})]
            (try (query* c query) (finally (close! c))))
          (catch Throwable e

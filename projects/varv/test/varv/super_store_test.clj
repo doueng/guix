@@ -1,7 +1,7 @@
 (ns varv.super-store-test
   "The store's own rules: the state is the log folded from its newest snapshot,
   and an event written in an old format is read in today's."
-  (:require [varv.sqlite :as sq]
+  (:require [sqlite :as sq]
             [varv.super.model :as model]
             [varv.super.store :as store]
             [clojure.test :refer [deftest is]]))

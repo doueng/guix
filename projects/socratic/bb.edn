@@ -1,4 +1,4 @@
-{:paths ["src" "resources" "test"]
+{:paths ["src" "resources" "test" "../../desktop/lib"]
  :tasks
  {:requires ([babashka.fs :as fs] [clojure.string :as str])
   :init (defn shadow [args]

@@ -77,6 +77,9 @@
                          ("release" "share/socratic/release"))
       #:phases
       #~(modify-phases %standard-phases
+          (add-after 'unpack 'add-shared-sqlite
+            (lambda _
+              (copy-file #$(package-asset "desktop/lib/sqlite.clj") "src/sqlite.clj")))
           (add-before 'install 'run-tests
             (lambda* (#:key tests? #:allow-other-keys)
               (when tests?

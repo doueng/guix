@@ -11,7 +11,7 @@
             [utkik.conn.agy-hook :as hook]
             [utkik.props :as props]
             [utkik.server :as server]
-            [utkik.sqlite :as sq]))
+            [sqlite :as sq]))
 
 (def root (-> (fs/path *file*) fs/absolutize fs/parent fs/parent fs/parent))
 

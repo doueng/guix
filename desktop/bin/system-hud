@@ -55,7 +55,7 @@
          {:mount m :free-bytes (.getUsableSpace f) :total-bytes total})))
 
 (def db (delay (when (and varv-src (fs/exists? obs-db))
-                 (try ((requiring-resolve 'varv.sqlite/open) obs-db {:read-only true})
+                 (try ((requiring-resolve 'sqlite/open) obs-db {:read-only true})
                       (catch Exception _ nil)))))
 
 (def facts?
@@ -66,7 +66,7 @@
 (defn- db-rows [sql]
   (when-let [c @db]
     (try (mapv (fn [row] (update-keys row #(keyword (str/replace (name %) "_" "-"))))
-               ((requiring-resolve 'varv.sqlite/query) c sql))
+               ((requiring-resolve 'sqlite/query) c sql))
          (catch Exception _ nil))))
 
 (defn host

@@ -1,7 +1,7 @@
 (ns socratic.db
   (:require [cheshire.core :as json]
             [clojure.string :as str]
-            [socratic.sqlite :as sq]
+            [sqlite :as sq]
             [socratic.sync :as sync]))
 
 (def schema

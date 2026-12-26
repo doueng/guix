@@ -16,7 +16,7 @@
             [varv.inbox :as inbox]
             [varv.sim.vfs :as vfs]
             [varv.sim.world :as world]
-            [varv.sqlite :as sq]
+            [sqlite :as sq]
             [varv.super :as super]
             [varv.super.model :as model]
             [varv.super.store :as store])

@@ -1,6 +1,6 @@
 (ns obs.store
   (:require [babashka.fs :as fs]
-            [varv.sqlite :as sq]
+            [sqlite :as sq]
             [clojure.string :as str]))
 
 (def retention-days {:proc 14 :host 90})

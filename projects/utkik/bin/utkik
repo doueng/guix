@@ -1,5 +1,6 @@
 #!/usr/bin/env snabb
-(let [root (-> (java.io.File. *file*) .getCanonicalFile .getParentFile .getParentFile)]
-  (babashka.classpath/add-classpath (str (java.io.File. root "src"))))
+(let [root (-> (java.io.File. *file*) .getCanonicalFile .getParentFile .getParentFile)
+      lib (java.io.File. root "../../desktop/lib")]
+  (babashka.classpath/add-classpath (str (java.io.File. root "src") ":" (.getCanonicalPath lib))))
 (require 'utkik.main)
 (apply utkik.main/-main *command-line-args*)

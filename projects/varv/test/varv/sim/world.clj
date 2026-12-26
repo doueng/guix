@@ -22,7 +22,7 @@
             [clojure.string :as str]
             [varv.limits :as limits]
             [varv.sim.vfs :as vfs]
-            [varv.sqlite :as sq]
+            [sqlite :as sq]
             [varv.super.model :as model]
             [varv.super.store :as store])
   (:import [java.time Instant ZoneId]))

@@ -5,7 +5,7 @@
          '[clojure.string :as str]
          '[varv.super.client :as client]
          '[varv.super.model :as model]
-         '[varv.sqlite :as sq])
+         '[sqlite :as sq])
 
 (def leftovers
   "What a last message that names leftovers says (the investigation's regex,

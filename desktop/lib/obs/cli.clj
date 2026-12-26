@@ -115,8 +115,8 @@
           :else (logs/read-source src {:since-ms (since-ms (:since opts) now) :grep (:grep opts) :n (n-of opts 200)}))))))
 
 (defn cmd-events [opts now]
-  (require 'varv.sqlite)
-  (let [query (resolve 'varv.sqlite/query)
+  (require 'sqlite)
+  (let [query (resolve 'sqlite/query)
         since (or (since-ms (:since opts) now) (since-ms "1h" now))
         rows (query (super-db) ["select seq, at, kind, thread, data from events where at >= ? order by seq desc limit 5000"
                                 (iso since)])
@@ -128,12 +128,12 @@
          (mapv #(update % :data (fn [d] (if (> (count d) 600) (str (subs d 0 600) "…") d)))))))
 
 (defn all-spans [since]
-  (require 'varv.sqlite)
+  (require 'sqlite)
   (span/sweep!)
   (concat (trace/obs-spans (span/state-dir))
           (trace/varv-runs (str (data-dir) "/varv/conversations") since)
           (when (fs/exists? (super-db))
-            (trace/worker-spans ((resolve 'varv.sqlite/query) (super-db)
+            (trace/worker-spans ((resolve 'sqlite/query) (super-db)
                                  ["select at, kind, thread, data from events where kind in ('worker-prepared', 'worker-finished') and at >= ? order by seq"
                                   (iso since)])))))
 

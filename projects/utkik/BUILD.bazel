@@ -42,6 +42,7 @@ snabb_library(
     name = "utkik_lib",
     srcs = glob(["src/**/*.clj", "test/**/*.clj"]),
     classpath_roots = ["src", "test"],
+    deps = ["//desktop/lib:sqlite"],
 )
 
 UTKIK_ENV = {

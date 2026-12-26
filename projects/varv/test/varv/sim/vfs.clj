@@ -22,7 +22,7 @@
   - :fsync-ppm       an xSync that fails, leaving its file's bytes undurable
   - :busy-ppm        the WAL write lock refused with SQLITE_BUSY"
   (:require [babashka.ffi :as ffi]
-            [varv.sqlite :as sq]))
+            [sqlite :as sq]))
 
 (def vfs-name "simvfs")
 

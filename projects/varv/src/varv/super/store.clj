@@ -3,7 +3,7 @@
   the result each returned. The state is nothing but `varv.super.model/fold` over
   the events, from the newest snapshot on; `commit!` runs a command as one
   transaction."
-  (:require [varv.sqlite :as sq]
+  (:require [sqlite :as sq]
             [varv.super.model :as model]
             [clojure.edn :as edn]))
 
@@ -41,7 +41,7 @@
   "Open or create the database at PATH (nil for memory), with the pragmas the
   design names, creating the current schema in a new one. Optional OPTS may pass
   :now-inst (0-arg fn returning an Instant, for deterministic simulation) and
-  :sqlite-opts (passed to varv.sqlite/open, e.g. :vfs and :busy-timeout-ms).
+  :sqlite-opts (passed to sqlite/open, e.g. :vfs and :busy-timeout-ms).
   Returns the connection."
   ([path] (open path nil))
   ([path {:keys [now-inst sqlite-opts]}]

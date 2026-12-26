@@ -6,7 +6,7 @@
             [utkik.conn.local]
             [utkik.model :as m]
             [utkik.props :as props]
-            [utkik.sqlite :as sq]
+            [sqlite :as sq]
             [utkik.store :as s])
   (:import [java.time ZoneId]))
 

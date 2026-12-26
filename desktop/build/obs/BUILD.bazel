@@ -9,13 +9,12 @@ snabb_test(
     ],
     env = {
         "FACTD": "$(rootpath //desktop/build/factd)",
-        "OBS_CLASSPATH": "desktop/lib:projects/varv/src",
+        "OBS_CLASSPATH": "desktop/lib",
         "OBS_SAMPLER": "$(rootpath //desktop/build/obs-sampler:obs_sampler)",
         "SNABB_UNDER_TEST": "$(rootpath //projects/snabb)",
     },
     main = "facts_parity.clj",
     deps = [
         "//desktop/lib:obs",
-        "//projects/varv:varv_model",
     ],
 )

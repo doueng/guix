@@ -1,6 +1,6 @@
 (ns utkik.sim.vfs
   "Vendored from varv.sim.vfs (projects/varv/test/varv/sim/vfs.clj), as
-  utkik.sqlite is from varv.sqlite; cut-power! is the only addition.
+  sqlite is from sqlite; cut-power! is the only addition.
 
   simvfs: a fault-injecting SQLite VFS for the deterministic simulation,
   written against babashka.ffi so it runs inside snabb, which is static and
@@ -25,7 +25,7 @@
   - :fsync-ppm       an xSync that fails, leaving its file's bytes undurable
   - :busy-ppm        the WAL write lock refused with SQLITE_BUSY"
   (:require [babashka.ffi :as ffi]
-            [utkik.sqlite :as sq]))
+            [sqlite :as sq]))
 
 (def vfs-name "simvfs")
 

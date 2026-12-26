@@ -8,7 +8,7 @@
             [utkik.model :as model]
             [utkik.server :as server]
             [utkik.sim.vfs :as vfs]
-            [utkik.sqlite :as sq]
+            [sqlite :as sq]
             [utkik.store :as store])
   (:import [java.util Random]))
 

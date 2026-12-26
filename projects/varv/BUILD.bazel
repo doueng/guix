@@ -15,14 +15,13 @@ VARV_LAYERS = {
     "varv_model": (
         [
             "src/varv/limits.clj",
-            "src/varv/sqlite.clj",
             "src/varv/super/lock.clj",
             "src/varv/super/model.clj",
             "src/varv/super/store.clj",
             "src/varv/super/vents.clj",
             "src/varv/super/verbs.clj",
         ],
-        [],
+        ["//desktop/lib:sqlite"],
     ),
     "varv_render": (
         ["src/varv/kaj.clj"] + glob(["src/varv/web/*.cljc"]),

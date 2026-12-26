@@ -11,7 +11,7 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [varv.props :as props]
-            [varv.sqlite :as sq]
+            [sqlite :as sq]
             [varv.super :as super]
             [varv.super.client :as client]
             [varv.super.model :as model]

@@ -376,7 +376,7 @@
   comma-separated string; default UTKIK_CONNECTORS, else every registered
   one), :connector-opts ({source options}, handed to connectors as ctx
   :options), :connectors? (default true; false starts none), :sqlite-opts (for
-  utkik.sqlite/open), :new-id (fn [] id) for requests that carry none."
+  sqlite/open), :new-id (fn [] id) for requests that carry none."
   ([] (start! {}))
   ([{:keys [dir port now notify connectors? connectors connector-opts
             policy policy-path jev-classify

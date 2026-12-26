@@ -2,7 +2,7 @@
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [utkik.model :as model]
-            [utkik.sqlite :as sq])
+            [sqlite :as sq])
   (:import [java.time Instant]))
 
 (def ^:private schema-version 2)
@@ -19,7 +19,7 @@
 (defn open
   "Opens or creates the database at PATH (nil for memory) in WAL mode with
   synchronous=full, migrating to the current schema version. SQLITE-OPTS go to
-  utkik.sqlite/open. Returns the connection."
+  sqlite/open. Returns the connection."
   [path & [sqlite-opts]]
   (when path (fs/create-dirs (fs/parent (fs/absolutize path))))
   (let [db (sq/open path sqlite-opts)]

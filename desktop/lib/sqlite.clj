@@ -1,14 +1,17 @@
 ;; Vendored from https://github.com/babashka/babashka.sqlite at 54ec86f48144f88c5fe2722ea3a8737f28cc22e7
 ;; (src/babashka/sqlite.clj), MIT License, Copyright (c) 2026 Michiel Borkent.
-;; Changes: the namespace is varv.sqlite, the library path honors
-;; VARV_SQLITE_LIB and the Guix Home profile before the soname, and text
-;; values bind/read explicit UTF-8 byte lengths so embedded NUL bytes do
-;; not silently truncate strings.
-(ns varv.sqlite
-  "Use SQLite from babashka through babashka.ffi. Pass SQL as a string or
+;; Canonical shared SQLite FFI wrapper for the monorepo (collapsed from
+;; varv.sqlite, utkik.sqlite, and socratic.sqlite):
+;; - Library path honors SQLITE_LIB (plus legacy VARV/UTKIK/SOCRATIC_SQLITE_LIB)
+;;   and the Guix Home profile before the soname.
+;; - Text values bind/read explicit UTF-8 byte lengths so embedded NUL bytes do
+;;   not silently truncate strings.
+;; - Closed connections refuse further use, and closing again is a no-op.
+(ns sqlite
+  "Use SQLite from snabb/babashka through babashka.ffi. Pass SQL as a string or
   as a [sql & params] vector:
 
-      (require '[varv.sqlite :as sq])
+      (require '[sqlite :as sq])
       (sq/query \"app.db\" [\"select * from users where name = ?\" \"rich\"])
 
   A string file path opens and closes a connection for each call. nil uses an
@@ -27,7 +30,10 @@
  (let [home (System/getProperty "user.home")
        profile (str home "/.guix-home/profile/lib/libsqlite3.so.0")]
    {:mac "libsqlite3.dylib"
-    :linux (filterv some? [(System/getenv "VARV_SQLITE_LIB")
+    :linux (filterv some? [(System/getenv "SQLITE_LIB")
+                           (System/getenv "VARV_SQLITE_LIB")
+                           (System/getenv "UTKIK_SQLITE_LIB")
+                           (System/getenv "SOCRATIC_SQLITE_LIB")
                            (when (.exists (java.io.File. profile)) profile)
                            "libsqlite3.so.0"])
     :windows ["sqlite3.dll" "winsqlite3.dll"]}))
@@ -114,16 +120,25 @@
            (throw (ex-info (str "sqlite3: " msg) {:path path :vfs vfs :rc rc}))))
        (c-busy-timeout db (int (if (some? busy-timeout-ms) busy-timeout-ms 5000)))
        ;; Shared, not confined, arena: sqlite calls callbacks on whichever thread runs the statement.
-       {:db db :arenas (atom [])}))))
+       {:db db :arenas (atom []) :closed (atom false)}))))
+
+(defn- open-db
+  "The handle of conn. sqlite frees it on close and reads freed memory if
+  given it again, which can kill the process."
+  [{:keys [db closed]}]
+  (when (and closed @closed)
+    (throw (ex-info "sqlite3: the connection is closed" {:closed true})))
+  db)
 
 (defn close!
   "Closes a connection from open and releases its registered functions.
-  Returns nil."
-  [{:keys [db arenas]}]
-  (c-close db)
-  (when arenas
-    (doseq [a @arenas] (.close ^java.lang.AutoCloseable a))
-    (reset! arenas []))
+  Closing it again does nothing. Returns nil."
+  [{:keys [db arenas closed]}]
+  (when (or (nil? closed) (compare-and-set! closed false true))
+    (c-close db)
+    (when arenas
+      (doseq [a @arenas] (.close ^java.lang.AutoCloseable a))
+      (reset! arenas [])))
   nil)
 
 (defmacro with-conn
@@ -198,7 +213,7 @@
 (defn- run* [conn q collect-rows?]
   (with-open [arena (ffi/confined-arena)]
     (let [[sql & params] (if (string? q) [q] q)
-          db (:db conn)
+          db (open-db conn)
           pstmt (ffi/alloc arena :pointer)]
       (try
         (when-not (zero? (c-prepare db sql -1 pstmt ffi/null))
@@ -262,8 +277,9 @@
     (mapv (fn [i] (decode-value (ffi/read argv :pointer (* 8 i))))
           (range argc))))
 
-(defn- register! [{:keys [db arenas] :as conn} arena name nargs deterministic xfunc xstep xfinal]
-  (let [rc (c-create-function db name nargs
+(defn- register! [{:keys [arenas] :as conn} arena name nargs deterministic xfunc xstep xfinal]
+  (let [db (open-db conn)
+        rc (c-create-function db name nargs
                               (cond-> SQLITE-UTF8 deterministic (bit-or SQLITE-DETERMINISTIC))
                               ffi/null
                               (or xfunc ffi/null)
@@ -278,29 +294,18 @@
 
 (defn create-function!
   "Registers f on conn as a SQL function. SQL calls the function by name.
-  Returns conn.
-
-  f receives longs, doubles, strings, byte arrays, and nil. It can return these
-  values or a boolean. An exception from f becomes a SQL error.
-
-  Pass nargs before f to require a fixed argument count. If you omit nargs,
-  the function accepts any number of arguments.
-
-  The :deterministic option declares that f always returns the same result for
-  the same arguments. SQLite can then cache or optimize calls. The registration
-  lasts until close! closes conn."
+  Returns conn."
   ([conn name f] (create-function! conn name -1 f nil))
   ([conn name nargs-or-f f-or-opts]
    (if (fn? nargs-or-f)
      (create-function! conn name -1 nargs-or-f f-or-opts)
      (create-function! conn name nargs-or-f f-or-opts nil)))
   ([conn name nargs f {:keys [deterministic]}]
+   (open-db conn)
    (let [arena (ffi/shared-arena)
          xfunc (ffi/callback
                 arena
                 (fn [ctx argc argv]
-                  ;; an exception crossing the C boundary would abort the
-                  ;; process: everything is caught and reported to sqlite
                   (try
                     (set-result! ctx (apply f (decode-args argc argv)))
                     (catch Throwable e
@@ -310,25 +315,10 @@
 
 (defn create-aggregate!
   "Registers a reduce-style aggregate on conn. SQL calls the aggregate by name.
-  Returns conn.
-
-      (create-aggregate! db \"product\"
-        {:init 1
-         :step (fn [acc v] (* acc v))})
-
-  :init is the initial accumulator value. :step receives the accumulator and
-  the values from one row. It returns the next accumulator. :finish converts
-  the final accumulator to the SQL result. Its default is identity.
-
-  For zero rows, the :finish function receives the :init value. Pass the
-  required argument count before spec. If you omit the count, the aggregate
-  accepts any number of arguments. :deterministic has the same meaning as in
-  create-function!.
-
-  The aggregate keeps separate state for each group. An exception from :step
-  or :finish becomes a SQL error."
+  Returns conn."
   ([conn name spec] (create-aggregate! conn name -1 spec))
   ([conn name nargs {:keys [init step finish deterministic]}]
+   (open-db conn)
    (let [arena (ffi/shared-arena)
          finish (or finish identity)
          states (atom {})
@@ -373,30 +363,18 @@
 
 (defn query
   "Runs a query and returns a vector of maps. Each map is one result row.
-  Column names are keywords. SQL NULL values become nil.
-
-  db can be a connection from open, a database file path, or nil. q can be a
-  SQL string or a vector. The vector starts with SQL. Each ? in SQL uses the
-  next value in the vector. A file path or nil opens and closes a connection
-  for this call."
+  Column names are keywords. SQL NULL values become nil."
   [db q]
   (call-with-conn db (fn [db] (run* db q true))))
 
 (defn execute!
-  "Runs a statement and returns {:rows-changed n :last-insert-rowid id}.
-
-  :rows-changed is the number of rows that the statement changed.
-  :last-insert-rowid is the row ID from the most recent insert on the
-  connection. db and q accept the same values as query."
+  "Runs a statement and returns {:rows-changed n :last-insert-rowid id}."
   [db q]
   (call-with-conn db (fn [db] (run* db q false))))
 
 (defmacro with-transaction
   "Evaluates body in an immediate transaction on db. Commits when body returns
-  and returns its result. Rolls back when body throws.
-
-  An immediate transaction takes the write lock before body starts. The
-  transaction owns db until body finishes. All statements in body must use db."
+  and returns its result. Rolls back when body throws."
   [db & body]
   `(let [db# ~db]
      (execute! db# "begin immediate")
@@ -413,6 +391,6 @@
   The interrupted query throws an exception. Returns nil."
   "sqlite3_interrupt" [:pointer] :void
   interrupt-native
-  [{:keys [db]}]
-  (interrupt-native db)
+  [conn]
+  (interrupt-native (open-db conn))
   nil)

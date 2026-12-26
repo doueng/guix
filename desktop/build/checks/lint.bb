@@ -7,6 +7,7 @@
 (load-file (str c/root "/desktop/build/chrome-guard/chrome_guard.clj"))
 (load-file (str c/root "/desktop/build/checks/live_paths.clj"))
 (load-file (str c/root "/desktop/build/checks/repo_rules.clj"))
+(load-file (str c/root "/desktop/build/checks/metadata_sync.clj"))
 (load-file (str c/root "/desktop/build/checks/test_hygiene.clj"))
 (load-file (str c/root "/desktop/lib/snabb_only.clj"))
 (load-file (str c/root "/desktop/lib/builder.clj"))
@@ -273,11 +274,19 @@ tar -xz -C \"$dir\" && cd \"$dir\" && TMPDIR=\"$dir\" timeout 300 nice -n 10 \"$
                    (for [f (c/uncovered-code target)]
                      (str f ": no rule in desktop/build/checks/checks.edn covers this file; "
                           "add its path to an existing rule or create one")))]
-   ["repo-rules" #(checks.repo-rules/problems files)]])
+   ["repo-rules" #(checks.repo-rules/problems files)]
+   ["metadata-sync" #(when (any-changed? (fn [f] (or (str/ends-with? f ".scm")
+                                                     (str/ends-with? f ".zig")
+                                                     (str/ends-with? f "build.zig.zon")
+                                                     (str/ends-with? f "BUILD.bazel")
+                                                     (str/ends-with? f "sqlite.clj")
+                                                     (#{"MODULE.bazel" "pins.lock"} f)
+                                                     (str/starts-with? f "desktop/build/checks/"))))
+                       (checks.metadata-sync/problems c/root (c/tracked-files)))]])
 
 (def ^:private reads-tree
   #{"babashka" "no-shell" "json" "edn" "hazards" "live-paths" "test-hygiene" "resolve" "parinfer"
-    "snabb-only" "ext-reload" "scheme" "build-output" "design" "repo-rules"})
+    "snabb-only" "ext-reload" "scheme" "build-output" "design" "repo-rules" "metadata-sync"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
       start (fn [[n f]] [n (or (readers n)

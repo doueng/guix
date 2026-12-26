@@ -6,7 +6,7 @@
             [utkik.connector :as connector]
             [utkik.props :as props]
             [utkik.server :as server]
-            [utkik.sqlite :as sq]
+            [sqlite :as sq]
             [utkik.store :as store]))
 
 (defn- temp-dir [] (str (fs/create-temp-dir {:prefix "utkik-outbox"})))
