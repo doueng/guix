@@ -217,7 +217,7 @@
     (+ 3.8f32 (* 20.0f32 (/ v2 (+ v2 1.0f32))))))
 
 (defn ^:total ^:opaque ^f32 push-velocity [^(&mut TouchpadState) st ^f32 dx-mm ^f32 dy-mm ^f32 dist-mm ^f32 dt-s]
-  (let [^f32 safe-dt (if (> dt-s 0.002f32) dt-s 0.008f32)
+  (let [^f32 safe-dt (if (> dt-s 0.008f32) dt-s 0.008f32)
         ^f32 dot-prev (+ (* dx-mm (. st :vel-prev-dx)) (* dy-mm (. st :vel-prev-dy)))
         ^bool reversed (and (> (. st :vel-count) 0u8) (< dot-prev 0.0f32))]
     (set! (. st :vel-prev-dx) dx-mm)
