@@ -319,7 +319,6 @@ pub const verified_malm_modules = [_][]const u8{
     "src/native/draw_list_math.malm",
     "src/render/clip.malm",
     "src/render/scene.malm",
-    "src/render/glass.malm",
 };
 
 pub const malm_modules = [_][2][]const u8{

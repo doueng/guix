@@ -12,7 +12,7 @@ pub fn build(b: *std.Build) void {
             .cpu_arch = .aarch64,
             .os_tag = .linux,
             .abi = .gnu,
-            .glibc_version = .{ .major = 2, .minor = 39, .patch = 0 },
+            .glibc_version = .{ .major = 2, .minor = 41, .patch = 0 },
             .dynamic_linker = .init(b.fmt("{s}/lib/ld-linux-aarch64.so.1", .{glibc.?})),
         });
         const exe = b.addExecutable(.{ .name = "beatdropd-pw", .root_module = b.createModule(.{

@@ -19,7 +19,7 @@ pub fn build(b: *std.Build) void {
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "unit tests (no device)");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(@import("virke").guard(b, virke, &.{}));
+    test_step.dependOn(@import("virke").guard(b, virke, &.{"deps/virke"}));
 
     const malm_bin = b.option([]const u8, "malm", "Path to malm binary") orelse "malm";
     const malm_step = b.step("malm", "Regenerate Zig modules from Malm sources");

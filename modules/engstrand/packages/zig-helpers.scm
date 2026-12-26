@@ -3,8 +3,33 @@
   #:use-module (engstrand packages zig)
   #:use-module (guix gexp)
   #:export (repo-zig-source
+            virke-source
+            add-virke-phase
             j313-handoff-flags
             zig-warm-cache-phases))
+
+(define (path-has-dir? file dir)
+  (or (string-contains file (string-append "/" dir "/"))
+      (string-suffix? (string-append "/" dir) file)))
+
+(define (keep-virke-file? file _stat)
+  (not (or (path-has-dir? file ".jj")
+           (path-has-dir? file ".git")
+           (path-has-dir? file ".zig-cache")
+           (path-has-dir? file "zig-out"))))
+
+(define (virke-source)
+  "Return a local-file for the in-repo (or VIRKE_DIR) virke checkout without caches."
+  (local-file (checkout-dir "VIRKE_DIR" "virke") "virke-src"
+              #:recursive? #t
+              #:select? keep-virke-file?))
+
+(define (add-virke-phase)
+  "Phase body that installs virke-source under deps/virke."
+  #~(lambda _
+      (mkdir-p "deps")
+      (copy-recursively #$(virke-source) "deps/virke"
+                        #:log (%make-void-port "w"))))
 
 (define* (repo-zig-source relative-dir name #:optional (allowed '("build.zig" "src")))
   "Return a local-file for RELATIVE-DIR under %repo-dir keeping only top-level

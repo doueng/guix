@@ -1,29 +1,11 @@
 (use-modules (guix packages)
              (guix gexp)
-             (guix git-download)
              (guix build-system zig)
              ((guix licenses) #:prefix license:))
 
 (define %source-dir (dirname (current-filename)))
-
-(define zig-0.17 (primitive-load (string-append %source-dir "/zig.scm")))
-
-(define virke
-  (let ((commit "c6329026d0fa8f0aec6c1a96422534fced71a9c0"))
-    (package
-      (name "virke")
-      (version "0.3.0")
-      (source (origin
-                (method git-fetch)
-                (uri (git-reference (url "https://github.com/doueng/virke") (commit commit)))
-                (file-name (git-file-name name version))
-                (sha256 (base32 "0c1g5ijabd73pvpbvi5d94pvwwwpr2nhc1jcxs18gr805bkj1pcr"))))
-      (build-system zig-build-system)
-      (arguments (list #:zig zig-0.17 #:skip-build? #t #:tests? #f))
-      (home-page "https://github.com/doueng/virke")
-      (synopsis "Zig modules shared by snabb, Tern, segel, skal, eko and ane-d")
-      (description "virke's source, for zig-build-system.")
-      (license license:expat))))
+(define %snabb-dir (or (getenv "SNABB_DIR") (string-append (dirname %source-dir) "/snabb")))
+(define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
 
 (define (source-file? file stat)
   (or (string=? file %source-dir)
@@ -48,7 +30,6 @@
     #~(modify-phases %standard-phases
         (add-after 'configure 'use-zig-musl
           (lambda _ (unsetenv "ZIG_LIBC"))))))
-  (native-inputs (list virke))
   (supported-systems '("aarch64-linux"))
   (home-page "file:///home/engstrand/projects/ane-d")
   (synopsis "Inference daemon for the Apple M1 Neural Engine")

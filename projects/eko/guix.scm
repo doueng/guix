@@ -8,8 +8,8 @@
 
 (define %source-dir (dirname (current-filename)))
 
-(define zig-0.17 (primitive-load (string-append %source-dir "/zig.scm")))
 (define %snabb-dir (or (getenv "SNABB_DIR") (string-append (dirname %source-dir) "/snabb")))
+(define zig-0.17 (primitive-load (string-append %snabb-dir "/zig.scm")))
 (define zig-cache
   (let ((f (string-append %snabb-dir "/zig-cache.scm")))
     (and (file-exists? f) (primitive-load f))))
