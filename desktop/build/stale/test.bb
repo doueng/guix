@@ -161,19 +161,19 @@
       (prop/for-all [recent-n (gen/choose 0 6)
                      old-n (gen/choose 0 6)
                      stopped? gen/boolean
-                     disabled? gen/boolean]
+                     [disabled? gave-up?] (gen/elements [[false false] [true false] [true true]])]
         (let [now 2000000
               exits (concat (map #(hash-map :at (- now stale/crash-window-ms 1000 (* % 1000)) :reason "sig 6") (range old-n))
                             (map #(hash-map :at (- now (* (inc %) 1000)) :reason "sig 6") (range recent-n)))
               f (if stopped?
                   (-> (assoc base :now-ms now)
-                      (update :services conj {:scope :home :name "svc-a" :stopped? true :disabled? disabled? :exits exits}))
+                      (update :services conj {:scope :home :name "svc-a" :stopped? true :disabled? disabled? :gave-up? gave-up? :exits exits}))
                   (-> (with-service (assoc base :now-ms now) :home "svc-a")
                       (update :services #(mapv (fn [s] (assoc s :exits exits)) %))))
               r (row f "home:svc-a")]
           (if stopped?
             (and (= :down (:state r))
-                 (= (zero? recent-n) (auto? r))
+                 (= (and (zero? recent-n) (or gave-up? (not disabled?))) (auto? r))
                  (or (not (auto? r)) (= [:herd-enable-start :home "svc-a"] (get-in r [:fix :run]))))
             (if (>= recent-n stale/crash-threshold)
               (and (= :down (:state r)) (not (auto? r)))
@@ -354,6 +354,42 @@
           (str "  It is stopped.\n  It is enabled.\n  Latest exits:\n" (str/join (map line (take-last n ages)))
                "\nRecent messages (use '-n' to view more or less):\n  It is disabled.\n"))))))
 
+(def gen-disable-ops
+  "What happened to a service before a refresh: Shepherd gave up on it, a person
+  disabled or enabled it, or the same happened to another service."
+  (gen/let [weights (gen/vector (gen/choose 1 6) 4)
+            ops (gen/vector (gen/frequency (mapv vector weights (map gen/return [:gave-up :by-hand :enabled :other]))) 0 10)]
+    ops))
+
+(defn shepherd-lines [op]
+  (case op
+    :gave-up ["Service daemon (PID 7) exited with 1." "Service daemon has been disabled." "  (Respawning too fast.)"]
+    :by-hand ["Disabled service daemon."]
+    :enabled ["Enabled service daemon."]
+    :other ["Disabled service daemon-two." "Service daemon-two has been disabled." "Enabled service daemon-two."]))
+
+(def disable-seen (atom #{}))
+
+(defn refresh-after
+  "The row refresh sees for a stopped Home service NAME after OPS, its last exit an hour old."
+  [name ops]
+  (let [root (str (fs/create-temp-dir {:prefix "stale-disable"}))
+        now (System/currentTimeMillis)
+        disabled? (contains? #{:gave-up :by-hand} (last (remove #{:other} ops)))
+        herd (herd-with-exits now [3600])]
+    (try
+      (put! (str root "/home/me/.local/state/shepherd/shepherd.log")
+            (str/join (map #(str "2026-12-26 13:00:00 " (str/replace % "daemon" name) "\n") (mapcat shepherd-lines ops))))
+      (row (assoc base :now-ms now
+                  :services (collect/services
+                             {:root root :home "/home/me"
+                              :herd (fn [scope & args]
+                                      (some-> (apply herd scope args)
+                                              (str/replace "daemon" name)
+                                              (str/replace-first "It is enabled" (if disabled? "It is disabled" "It is enabled"))))}))
+           (str "home:" name))
+      (finally (fs/delete-tree root)))))
+
 (def code-seen (atom #{}))
 (def fix-seen (atom #{}))
 
@@ -373,10 +409,20 @@
               services (collect/services {:herd (herd-with-exits now (sort > ages))})
               r (row (assoc base :now-ms now :services services) "home:daemon")]
           (and (= "stopped" (:running r)) (= (not-any? #(<= % 240) ages) (auto? r))))))]
+   ["refresh never undoes herd disable, and still starts what Shepherd itself gave up on"
+    (reached? 150 disable-seen [:by-hand :gave-up :enabled]
+      (prop/for-all [ops gen-disable-ops]
+        (let [last-op (or (last (remove #{:other} ops)) :enabled)]
+          (swap! disable-seen conj last-op)
+          (= (not= :by-hand last-op) (auto? (refresh-after "daemon" ops))))))]
+   ["refresh never starts a service that waits for its owner's setup, however long ago it exited"
+    (prop-ok? 30
+      (prop/for-all [ops gen-disable-ops]
+        (not (auto? (refresh-after "agents-gw" ops)))))]
    ["refresh starts a stopped Home service, and leaves a stale utkik or agy-server alone while an agy turn runs or utkik does not answer"
     (reached? 200 fix-seen [:started :no-answer :turn-held :restarted]
       (prop/for-all [name (gen/elements ["utkik" "agy-server" "view" "pipewire"])
-                     disabled? gen/boolean
+                     gave-up? gen/boolean
                      stopped? gen/boolean
                      answered? (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
                      threads (gen/vector (gen/tuple (gen/elements ["agy" "varv"]) (gen/elements ["working" "on-you" "quiet" "done"])) 0 5)]
@@ -385,7 +431,7 @@
               turn? (boolean (some (fn [[source status]] (and (= source "agy") (#{"working" "on-you"} status))) threads))
               f (assoc base :agy-turns (collect/agy-turns (when answered? text)))
               f (if stopped?
-                  (update f :services conj {:scope :home :name name :stopped? true :disabled? disabled?})
+                  (update f :services conj {:scope :home :name name :stopped? true :disabled? gave-up? :gave-up? gave-up?})
                   (with-service f :home name :exe old-bb))
               r (row f (str "home:" name))
               runs-turns? (contains? #{"utkik" "agy-server"} name)

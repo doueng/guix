@@ -60,25 +60,31 @@
        (sort-by (juxt :day :service))
        vec))
 
-(defn recovered [lines before]
+(defn recovered
+  "The services whose last failure is history: they had started again by BEFORE,
+  the Home Shepherd restarted, or someone has since disabled or removed them."
+  [lines before]
   (let [stop? #{"SIGTERM" "exit 0" "exit 143"}
         by? #(<= (compare % before) 0)
-        {:keys [failed started home]}
+        {:keys [failed started home handled]}
         (reduce (fn [acc line]
                   (let [ts (re-find #"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d" line)
                         e (parse-exit line)
                         fail (re-find #"^\S+ \S+ Service (\S+) (?:could not be started|failed to start)\." line)
-                        start (re-find #"^\S+ \S+ Service (\S+) has been started\." line)]
+                        start (re-find #"^\S+ \S+ Service (\S+) has been started\." line)
+                        [_ disabled removed] (re-find #"^\S+ \S+ (?:Disabled service (\S+)\.$|Removing service '([^']+)')" line)
+                        by-hand (or disabled removed)]
                     (cond
                       (nil? ts) acc
-                      (and e (not (stop? (:how e)))) (assoc-in acc [:failed (:service e)] ts)
-                      fail (assoc-in acc [:failed (second fail)] ts)
+                      (and e (not (stop? (:how e)))) (-> (assoc-in acc [:failed (:service e)] ts) (update :handled disj (:service e)))
+                      fail (-> (assoc-in acc [:failed (second fail)] ts) (update :handled disj (second fail)))
+                      by-hand (cond-> acc (get-in acc [:failed by-hand]) (update :handled conj by-hand))
                       (and start (by? ts)) (assoc-in acc [:started (second start)] ts)
                       (and (by? ts) (str/includes? line "Configuration successfully loaded from '/gnu/store/")) (assoc acc :home ts)
                       :else acc)))
-                {} lines)]
+                {:handled #{}} lines)]
     (set (for [[svc at] failed
-               :when (some #(and % (pos? (compare % at))) [(get started svc) home])]
+               :when (or (handled svc) (some #(and % (pos? (compare % at))) [(get started svc) home]))]
            svc))))
 
 (defn crashes [lines since]
@@ -87,7 +93,7 @@
          (map (fn [[[svc d] es]]
                 (let [stop? #(#{"SIGTERM" "exit 0" "exit 143"} (:how %))
                       stops (count (filter stop? es))]
-                  {:service svc :day d :stops stops
+                  {:service svc :day d :stops stops :last (last (sort (map :at-local (remove stop? es))))
                    :crashes (- (count es) stops (count (filter #(str/starts-with? (:how %) "disabled") es)))
                    :disabled (count (filter #(str/starts-with? (:how %) "disabled") es))
                    :how (into {} (frequencies (map :how (remove stop? es))))})))

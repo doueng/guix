@@ -1,11 +1,16 @@
 #!/usr/bin/env snabb
 (require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[clojure.test :refer [deftest is testing run-tests]]
-         '[clojure.string :as str])
+         '[clojure.string :as str] '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen]
+         '[clojure.test.check.properties :as prop])
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
 (classpath/add-classpath (str root "/desktop/lib:" (or (System/getenv "VARV_CHECKOUT") (str root "/projects/varv")) "/src"))
 (require '[obs.triage :as t] '[obs.incidents :as inc] '[obs.span :as span])
 
 (def today "2026-12-13")
+(def seed (or (some-> (System/getenv "TRIAGE_SEED") parse-long) 20261226))
+(defn check [n p]
+  (let [r (tc/quick-check n p :seed seed)]
+    (is (:pass? r) (str "TRIAGE_SEED=" seed " shrunk: " (pr-str (:smallest (:shrunk r)))))))
 (def hour 3600000)
 (def noon (.toEpochMilli (.toInstant (.atZone (java.time.LocalDateTime/parse "2026-12-13T12:00:00") (java.time.ZoneId/systemDefault)))))
 
@@ -57,6 +62,36 @@
       (is (= ["crash:loop"] (map :signature (t/detect {:crashes crashes :start-failures fails :today today
                                                        :recovered #{"view" "socratic-serve"}})))
           "only the loop still needs care"))))
+
+(deftest a-service-someone-disabled-or-removed-since-its-failures-is-handled
+  (let [seen (atom #{})
+        lines {:crash "Service gw (PID 7) exited with 1." :gave-up "Service gw has been disabled."
+               :disable "Disabled service gw." :remove "Removing service 'gw'..."
+               :enable "Enabled service gw." :other "Disabled service gw-two."}
+        failed? #{:crash :gave-up}
+        _ (check 300
+            (prop/for-all [ops (gen/vector (gen/elements (keys lines)) 1 12)]
+              (let [log (map-indexed #(format "2026-12-13 10:00:%02d %s" %1 (lines %2)) ops)
+                    last-fail (last (keep-indexed #(when (failed? %2) %1) ops))
+                    handled? (boolean (and last-fail (some #{:disable :remove} (drop (inc last-fail) ops))))]
+                (swap! seen conj handled?)
+                (= handled? (contains? (inc/recovered log "2026-12-13 09:00:00") "gw")))))]
+    (is (= #{true false} @seen))))
+
+(deftest a-crash-loop-counts-only-while-it-goes-on
+  (let [seen (atom #{})
+        _ (check 200
+            (prop/for-all [n (gen/choose 5 60) quiet-min (gen/frequency [[1 (gen/elements [0 59 60 61])] [1 (gen/choose 0 300)]])]
+              (let [at #(.format (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli %) (java.time.ZoneId/systemDefault))
+                                 (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss"))
+                    log (for [i (reverse (range n))]
+                          (str (at (- noon (* 60000 quiet-min) (* 15000 i))) " Service gw (PID 7) exited with 1."))
+                    live? (<= quiet-min 60)]
+                (swap! seen conj live?)
+                (= (if live? ["crash:gw"] [])
+                   (mapv :signature (t/detect {:crashes (inc/crashes log "2026-12-06 00:00:00")
+                                               :today today :crash-since (at (- noon hour))}))))))]
+    (is (= #{true false} @seen))))
 
 (defn anomaly [sig sev] {:signature sig :severity sev :title sig :fix "fix it"})
 (def cfg t/defaults)

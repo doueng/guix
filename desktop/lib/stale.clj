@@ -183,7 +183,7 @@
     (let [cutoff (- now-ms crash-window-ms)]
       (vec (filter #(>= (:at %) cutoff) exits)))))
 
-(defn- stopped-service-fix [{:keys [restartable switch-restarted switch-restarts]} {:keys [scope name disabled?]} recent]
+(defn- stopped-service-fix [{:keys [restartable switch-restarted switch-restarts]} {:keys [scope name disabled? gave-up?]} recent]
   (let [cmd (if (= scope :system)
               (if disabled?
                 (str "sudo herd enable " name " && sudo herd start " name)
@@ -193,8 +193,9 @@
                 (str "herd start " name)))]
     (cond
       (and (= scope :system) (contains? switch-restarted name)) (switch-fix switch-restarts name cmd)
-      (and (seq recent) (first-setup name)) {:cmd cmd :manual (first-setup name)}
+      (first-setup name) {:cmd cmd :manual (first-setup name)}
       (seq recent) {:cmd cmd :manual "repeated recent exits; inspect log before restarting"}
+      (and disabled? (not gave-up?)) {:cmd cmd :manual "someone disabled it, so only you turn it back on"}
       (and (= scope :home) (manual-home-services name)) {:cmd cmd :manual (manual-home-services name)}
       (= scope :home) {:cmd cmd :run [:herd-enable-start :home name]}
       (contains? restartable name) {:cmd cmd :run [:herd-enable-start :system name]}
@@ -219,7 +220,7 @@
         now-ms (:now-ms facts)
         with-fix (fn [m state fix] (assoc m :state (if (:pending fix) :pending state) :fix fix))]
     (keep
-     (fn [{:keys [scope name pid command stopped? disabled? exits] :as svc}]
+     (fn [{:keys [scope name pid command stopped? disabled? gave-up? exits] :as svc}]
        (cond
          stopped?
          (when (or disabled? (not (optional-stopped-services name)))
@@ -229,7 +230,7 @@
                     :label name :group scope
                     :running (if disabled? "disabled" "stopped")
                     :why (if disabled?
-                           (str "stopped and disabled by Shepherd"
+                           (str (if gave-up? "stopped and disabled by Shepherd" "stopped and disabled with herd disable")
                                 (when-let [r (:reason (last exits))] (str " (" r ")")))
                            "stopped")}
                    :down (stopped-service-fix facts svc recent)))))

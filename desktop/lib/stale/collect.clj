@@ -79,6 +79,17 @@
                  :when ms]
              {:at ms :reason (str/trim reason)})))))
 
+(defn- gave-up
+  "The Home services whose last disable was Shepherd's own, for respawning too
+  fast. A herd disable is logged as Disabled service NAME instead. System
+  Shepherd logs to a file only root reads, so none of its services are here."
+  [ctx]
+  (reduce (fn [names line]
+            (if-let [[_ own by-herd] (re-find #"^\S+ \S+ (?:Service (\S+) has been disabled\.|(?:Dis|En)abled service (\S+)\.$)" line)]
+              (if own (conj names own) (disj names by-herd))
+              names))
+          #{} (str/split-lines (slurp-or (path ctx (:home ctx) ".local/state/shepherd/shepherd.log") ""))))
+
 (defn services [ctx]
   (vec (for [scope [:system :home]
              :let [herd (fn [& args] (apply (:herd ctx) scope args))
@@ -86,6 +97,7 @@
                    ;; hide a crash loop.
                    status-of (fn [name] (some-> (herd "status" name "-n" "5") (str/split #"\nRecent messages") first))
                    status (herd "status")
+                   own (delay (when (= scope :home) (gave-up ctx)))
                    started (some->> status (re-find #"(?s)Started:\n(.*?)(\n\S|$)") second
                                     (re-seq #"(?m)^ \+ (\S+)") (map second))
                    stopped (some->> status (re-find #"(?s)Stopped:\n(.*?)(\n\S|$)") second
@@ -101,9 +113,10 @@
                         (seq exits) (assoc :exits exits)))
                     (for [name stopped
                           :let [out (status-of name)
-                                exits (parse-exits out)]]
-                      (cond-> {:scope scope :name name :stopped? true
-                               :disabled? (boolean (re-find #"It is disabled\." (or out "")))}
+                                exits (parse-exits out)
+                                disabled? (boolean (re-find #"It is disabled\." (or out "")))]]
+                      (cond-> {:scope scope :name name :stopped? true :disabled? disabled?}
+                        (and disabled? (contains? @own name)) (assoc :gave-up? true)
                         (seq exits) (assoc :exits exits))))]
          entry)))
 

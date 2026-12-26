@@ -551,6 +551,13 @@ fn sampleOnce(db: sql.Db, with_procs: bool) !Host {
     return h;
 }
 
+/// Ignoring SIGCHLD reaps the alerts unseen. An exec keeps it, and the program
+/// could then read no exit status of its own children, so the child restores it.
+fn ignoreChildren(on: bool) void {
+    var sa = linux.Sigaction{ .handler = .{ .handler = if (on) linux.SIG.IGN else linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.CHLD, &sa, null);
+}
+
 fn spawnAlert(program: [:0]const u8) void {
     const pid = linux.fork();
     if (!ok(pid)) return;
@@ -559,6 +566,7 @@ fn spawnAlert(program: [:0]const u8) void {
     if (ok(devnull)) {
         _ = linux.dup2(@intCast(devnull), 1);
     }
+    ignoreChildren(false);
     const argv = [_:null]?[*:0]const u8{ program.ptr, "alert" };
     _ = linux.execve(program.ptr, &argv, std.c.environ);
     linux.exit_group(127);
@@ -580,8 +588,7 @@ fn stressed(h: Host, interval_ms: i64) bool {
 }
 
 fn serve(db: sql.Db, alert: ?[:0]const u8) noreturn {
-    var sa = linux.Sigaction{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
-    _ = linux.sigaction(.CHLD, &sa, null);
+    ignoreChildren(true);
     var minutes: u64 = 0;
     var last_prune: i64 = 0;
     var interval_ms: i64 = minute_ms;
@@ -740,6 +747,39 @@ test "counters: deltas need both sides and never go negative; vmstat sums split 
     try t.expectEqual(@as(?u64, 3), v[3]);
     try t.expectEqual(@as(?u64, 7), v[5]);
     try t.expectEqual(@as(?u64, null), psiTotal("", "some"));
+}
+
+test "an alert can read its children's exit status although the sampler ignores its own" {
+    const t = std.testing;
+    var name_buf: [64]u8 = undefined;
+    const program = try std.fmt.bufPrintSentinel(&name_buf, "/tmp/obs-sampler-alert-{d}", .{linux.getpid()}, 0);
+    var out_buf: [72]u8 = undefined;
+    const out = try std.fmt.bufPrintSentinel(&out_buf, "{s}.out", .{program}, 0);
+    var script_buf: [256]u8 = undefined;
+    const script = try std.fmt.bufPrint(&script_buf, "#!/bin/sh\ngrep SigIgn /proc/self/status > {s}.new\nmv {s}.new {s}\n", .{ program, program, out });
+    const fd = linux.open(program, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o700);
+    try t.expect(ok(fd));
+    defer _ = linux.unlink(program);
+    defer _ = linux.unlink(out);
+    _ = linux.write(@intCast(fd), script.ptr, script.len);
+    _ = linux.close(@intCast(fd));
+
+    ignoreChildren(true);
+    defer ignoreChildren(false);
+    spawnAlert(program);
+    const deadline = monoNs() + 10_000_000_000;
+    var got: [64]u8 = undefined;
+    const n = while (monoNs() < deadline) {
+        const in = linux.open(out, .{}, 0);
+        if (ok(in)) {
+            defer _ = linux.close(@intCast(in));
+            break linux.read(@intCast(in), &got, got.len);
+        }
+        sleepUntilMono(monoNs() + 10_000_000);
+    } else 0;
+    try t.expect(ok(n) and n > 8);
+    const mask = try std.fmt.parseInt(u64, mem.trim(u8, got[7..n], " \t\n"), 16);
+    try t.expectEqual(@as(u64, 0), mask >> (@intFromEnum(linux.SIG.CHLD) - 1) & 1);
 }
 
 test {

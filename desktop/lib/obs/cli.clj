@@ -197,6 +197,7 @@
      :start-failures ((resolve 'obs.incidents/start-failures) lines week)
      :recovered ((resolve 'obs.incidents/recovered) lines (local (- now 600000)))
      :today (subs (local now) 0 10)
+     :crash-since (local (- now 3600000))
      :disk-alerts (when (and disk-alerts disk-usage) (disk-alerts (disk-usage "/")))}))
 
 (defn triage! [db now opts]

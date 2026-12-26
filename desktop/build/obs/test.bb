@@ -286,8 +286,8 @@
    ["the root helper's copy of root-only lines is a source"
     (some #(= "system-public" (:name %)) (logs/catalog {:home tmp :runtime-dir tmp :data-dir tmp}))]
    ["crashes count abnormal exits and disables per service and day; SIGTERM and exit 143 are stops"
-    (= [{:service "view" :day "2026-12-03" :stops 0 :crashes 2 :disabled 1 :how {"SIGABRT" 2 "disabled (respawning too fast)" 1}}
-        {:service "socratic" :day "2026-12-04" :stops 0 :crashes 1 :disabled 0 :how {"exit 1" 1}}]
+    (= [{:service "view" :day "2026-12-03" :stops 0 :last "2026-12-03 16:00:02" :crashes 2 :disabled 1 :how {"SIGABRT" 2 "disabled (respawning too fast)" 1}}
+        {:service "socratic" :day "2026-12-04" :stops 0 :last "2026-12-04 09:00:00" :crashes 1 :disabled 0 :how {"exit 1" 1}}]
        (inc/crashes shep "2026-12-01 00:00:00"))]
    ["a bad age is a usage error"
     (= 2 (:exit (obs "mem" "--since" "yesterday")))]

@@ -29,13 +29,17 @@
      :title (format "%s at %.0f%% of a core for 30 minutes" name (double core-pct))
      :fix (str "restart it (herd restart " name " when a Home service runs it, else kill it and let its parent respawn it), then find what it spins on")}))
 
-(defn crash-anomalies [crashes start-failures today & [recovered]]
+(defn crash-anomalies
+  "Services Shepherd disabled today, those that crashed 5 times today and at
+  least once after CRASH-SINCE, and those failing on 3 days of the week."
+  [{:keys [crashes start-failures today recovered crash-since]}]
   (let [live? #(not (contains? (set recovered) (:service %)))
         crashes (filter live? crashes)
         by-svc (group-by :service (concat crashes (filter live? start-failures)))]
     (concat
-     (for [{:keys [service day crashes disabled how]} crashes
-           :when (and (= day today) (or (pos? disabled) (>= crashes 5)))]
+     (for [{:keys [service day crashes disabled how last]} crashes
+           :when (and (= day today) (or (pos? disabled)
+                                     (and (>= crashes 5) (or (nil? crash-since) (nil? last) (>= (compare last crash-since) 0)))))]
        {:signature (str (if (pos? disabled) "disabled:" "crash:") service) :severity :high :subject {:service service}
         :title (str service (if (pos? disabled) " was disabled after crashing " " crashed ") crashes " times today ("
                     (str/join ", " (map (fn [[k n]] (str n " " k)) (sort-by (comp - val) how))) ")")
@@ -53,8 +57,8 @@
     {:signature (str "disk:" (second key)) :severity :high :subject {:path (second key)}
      :title title :fix "make doctor lists the core dumps and caches; make gc DRY=1 the old generations"}))
 
-(defn detect [{:keys [cpu-top crashes start-failures today recovered disk-alerts]}]
-  (->> (concat (cpu-anomalies cpu-top) (crash-anomalies crashes start-failures today recovered) (disk-anomalies disk-alerts))
+(defn detect [{:keys [cpu-top disk-alerts] :as facts}]
+  (->> (concat (cpu-anomalies cpu-top) (crash-anomalies facts) (disk-anomalies disk-alerts))
        (sort-by (comp - severity-rank :severity))
        vec))
 
