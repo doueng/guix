@@ -124,7 +124,8 @@
   [varv sim]
   (let [{sim-ns :ns} (or (varv-sims sim) (throw (ex-info (str "no varv simulation " sim) {:error :invalid})))
         of (fn [n] (fn [sym] @(requiring-resolve (symbol (str n) (name sym)))))]
-    (cp/add-classpath (str varv "/src:" varv "/test"))
+    (let [lib (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))]
+      (cp/add-classpath (str varv "/src:" varv "/test:" lib)))
     {:world (of 'varv.sim.world)
      :generate-tape ((of sim-ns) 'generate-tape)
      :run-tape (fn [opts] (((of sim-ns) 'run-tape) (assoc opts :check-liveness? true)))}))

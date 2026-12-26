@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.control :as control]
+            [tern.design :as design]
             [tern.doc :as doc]
             [tern.pair :as pair]
             [tern.utkik.agy :as agy]
@@ -922,8 +923,7 @@
 (defn start-from-env!
   []
   (when-let [s (not-empty (System/getenv "TERN_UTKIK"))]
-    (when-let [f (resolve 'tern.mod.varv/design-faces!)]
-      (try (f) (catch Exception e (t/error-message "utkik: design tokens:" (ex-message e)))))
+    (try (design/design-faces!) (catch Exception e (t/error-message "utkik: design tokens:" (ex-message e))))
     (t/post! #(open-view! s))))
 
 (defn- standalone?

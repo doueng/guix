@@ -29,6 +29,7 @@ const libs = [_]snabb.Lib{
     .{ .name = "tern.tree.fs", .src = @embedFile("clj/tern/tree/fs.clj") },
     .{ .name = "tern.mod.tree", .src = @embedFile("clj/tern/mod/tree.clj") },
     .{ .name = "tern.doc", .src = @embedFile("clj/tern/doc.clj") },
+    .{ .name = "tern.design", .src = @embedFile("clj/tern/design.clj") },
     .{ .name = "tern.varv.md", .src = @embedFile("clj/tern/varv/md.clj") },
     .{ .name = "tern.varv.view", .src = @embedFile("clj/tern/varv/view.clj") },
     .{ .name = "tern.mod.varv", .src = @embedFile("clj/tern/mod/varv.clj") },
@@ -42,7 +43,7 @@ const libs = [_]snabb.Lib{
 fn init() anyerror!void {
     try natives.define();
     _ = try eval(libs[0].src);
-    _ = try eval("(require 'tern.api 'tern.reload 'tern.resume 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv 'tern.mod.notify 'tern.utkik.client 'tern.utkik.view 'tern.mod.utkik)");
+    _ = try eval("(require 'tern.api 'tern.reload 'tern.resume 'tern.control 'tern.pair 'tern.main 'tern.default 'tern.design 'tern.mod.lisp 'tern.mod.org 'tern.mod.jj 'tern.mod.lsp 'tern.mod.rex 'tern.tree.plan 'tern.tree.fs 'tern.mod.tree 'tern.varv.view 'tern.mod.varv 'tern.mod.notify 'tern.utkik.client 'tern.utkik.view 'tern.mod.utkik)");
 }
 
 fn eval(src: []const u8) !api.value.Value {

@@ -115,22 +115,29 @@
                      (conj selected (assoc f :sig sig))
                      skipped))))))))
 
-(defn file-to-varv!
-  "Uses varv's existing :say! intake with automatic origin :sim (like :obs),
-  so automatic reports never parse leading handles or steer live Workers."
+(defn file-to-utkik!
+  "Files simulation FINDING into utkik's Z3 policy gate as an inferred :sim trigger."
   [finding cfg]
   (let [auto? (contains? (:auto-fix cfg) (:repo finding))
-        text (format-finding finding auto?)]
-    (p/shell "varv" "say" "--from" "sim" text)))
+        text (format-finding finding auto?)
+        sig (or (:sig finding) (signature-of finding))
+        title (str "sim-hunter: " (or (:repo finding) "guix") " " (or (:suite finding) "dst"))
+        utkik (str (System/getProperty "user.home") "/.local/bin/utkik")]
+    (p/shell utkik "ingest" "--source" "sim" "--inferred"
+             "--severity" "medium"
+             "--signature" (str sig)
+             "--project" (str (or (:repo finding) "guix"))
+             "--title" title
+             "--text" text)))
 
 (defn run-intake!
   "Apply plan-intake to FINDINGS and either print a digest (:digest) or file
-  into varv Inbox (:file), updating LEDGER-PATH when any finding is selected."
+  into utkik (:file), updating LEDGER-PATH when any finding is selected."
   [findings & {:keys [cfg ledger-path now file-fn]
                :or {cfg (load-config)
                     ledger-path (ledger-file)
                     now (Instant/now)
-                    file-fn file-to-varv!}}]
+                    file-fn file-to-utkik!}}]
   (let [ledger (load-ledger ledger-path)
         plan (plan-intake findings ledger cfg now)]
     (when (seq (:selected plan))

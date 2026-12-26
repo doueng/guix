@@ -10,6 +10,7 @@
             [utkik.connector :as connector]
             [utkik.jev :as jev]
             [utkik.model :as model]
+            [utkik.notify :as notify]
             [utkik.policy :as policy]
             [utkik.store :as store])
   (:import [java.net InetAddress ServerSocket Socket SocketException]
@@ -55,7 +56,10 @@
     (reset! (:changed ctx) (promise))
     (deliver p true))
   (try ((:notify ctx) (:dir ctx))
-       (catch Exception e (binding [*out* *err*] (println "utkik: notifying views failed:" (ex-message e))))))
+       (catch Exception e (binding [*out* *err*] (println "utkik: notifying views failed:" (ex-message e)))))
+  (when-let [dn (:desktop-notify ctx)]
+    (try (dn @(:state ctx) (now-ms ctx) (:policy ctx))
+         (catch Exception e (binding [*out* *err*] (println "utkik: desktop notify failed:" (ex-message e)))))))
 
 (declare run-commands!)
 
@@ -378,7 +382,7 @@
   :options), :connectors? (default true; false starts none), :sqlite-opts (for
   sqlite/open), :new-id (fn [] id) for requests that carry none."
   ([] (start! {}))
-  ([{:keys [dir port now notify connectors? connectors connector-opts
+  ([{:keys [dir port now notify desktop-notify connectors? connectors connector-opts
             policy policy-path jev-classify
             outbox-worker? drain-on-commit outbox-tick-ms outbox-backoff-ms outbox-max-attempts sqlite-opts new-id]
      :or {connectors? true drain-on-commit true outbox-tick-ms 2000 outbox-backoff-ms 1000 outbox-max-attempts 5}}]
@@ -409,6 +413,7 @@
               :stopped (atom false)
               :now (or now #(System/currentTimeMillis))
               :notify (or notify notify-views!)
+              :desktop-notify desktop-notify
               :enabled (connector/parse-sources (or connectors (System/getenv "UTKIK_CONNECTORS")))}
          ctx (assoc ctx :conn-ctx {:call (fn [command args] (handle ctx {:token token :command command :args args}))
                                    :options (or connector-opts {})
@@ -446,7 +451,7 @@
 
 (defn serve!
   [opts]
-  (let [ctx (start! opts)]
+  (let [ctx (start! (merge {:desktop-notify (notify/make-notifier)} opts))]
     (.addShutdownHook (Runtime/getRuntime) (Thread. #(try (stop! ctx) (catch Exception _ nil))))
     (println (str "utkik: serving " (:dir ctx) " on 127.0.0.1:" (:port ctx)))
     (flush)

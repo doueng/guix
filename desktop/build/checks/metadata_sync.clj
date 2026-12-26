@@ -3,6 +3,8 @@
   build/toolchain/library duplication and silent drift across Bazel, Zig, and Guix.
   Each failure message names the single canonical owner to use instead."
   (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
+            [clojure.set :as set]
             [clojure.string :as str]))
 
 (defn- slurp-rel [root rel]
@@ -101,6 +103,24 @@
       (> builder-lines 330)
       (conj (str "modules/engstrand/system/builder.scm: grew to " builder-lines " lines (> 330 ratchet); place builder services in modules/engstrand/features/<name>.scm")))))
 
+(defn control-plane-cutover-problems
+  "Ratchets for varv -> utkik control-plane unification:
+  1. Every project in desktop/configs/varv/policy.edn must exist in utkik/policy.edn.
+  2. tern.mod.utkik must not depend on tern.mod.varv."
+  [root]
+  (let [vp (some-> (slurp-rel root "desktop/configs/varv/policy.edn") edn/read-string)
+        up (some-> (slurp-rel root "desktop/configs/utkik/policy.edn") edn/read-string)
+        missing (when (and vp up)
+                  (sort (set/difference (set (keys (:projects vp)))
+                                        (set (keys (:projects up))))))
+        tern-utkik (slurp-rel root "projects/tern/src/clj/tern/mod/utkik.clj")]
+    (cond-> []
+      (seq missing)
+      (conj (str "desktop/configs/utkik/policy.edn: missing :projects entries present in varv/policy.edn: "
+                 (str/join ", " missing)))
+      (and tern-utkik (str/includes? tern-utkik "tern.mod.varv/design-faces!"))
+      (conj "projects/tern/src/clj/tern/mod/utkik.clj: must not call tern.mod.varv/design-faces!; use tern.design/design-faces! instead"))))
+
 (defn problems
   "All metadata-sync lint problems across ROOT and tracked ALL-FILES."
   [root all-files]
@@ -111,4 +131,5 @@
                (malm-rt-parity-problems root)
                (zig-version-parity-problems root)
                (segel-malm-verify-problems root)
-               (dendritic-feature-problems root all-files))))
+               (dendritic-feature-problems root all-files)
+               (control-plane-cutover-problems root))))
