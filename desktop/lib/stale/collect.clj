@@ -104,6 +104,48 @@
                         (seq exits) (assoc :exits exits))))]
          entry)))
 
+(defn- defined-home-services
+  "The names the active Home generation's shepherd.conf defines, or nil when it
+  names no service file. Guix names each file after the service's provisions
+  joined by -, which also covers one that relies on a default provision, as
+  (log-rotation-service) does; the file itself gives the single names."
+  [ctx]
+  (let [login (slurp-or (path ctx (:home ctx) ".guix-home/on-first-login") "")
+        conf (some->> login (re-find #"\"(/[^\"]+-shepherd\.conf)\"") second (path ctx))
+        files (some->> (some-> conf (slurp-or nil)) (re-seq #"\"(/[^\"]+-shepherd-([^\"/]+)\.scm)\""))]
+    (not-empty
+     (into #{} (mapcat (fn [[_ f joined]]
+                         (cons joined (some->> (slurp-or (path ctx f) nil) (re-find #"service \(quote \(([^()]+)\)\)")
+                                               second (re-seq #"\S+")))))
+           files))))
+
+(defn retired
+  "Home services the running Shepherd still holds though the active generation
+  dropped them (Guix Home only loads the new definitions): a map of name to the
+  running services that stay and still need it, directly or not."
+  [ctx]
+  (when-let [defined (defined-home-services ctx)]
+    (let [herd (fn [& args] (apply (:herd ctx) :home args))
+          listed (map second (re-seq #"(?m)^ [-+*!^v] (\S+)" (or (herd "status") "")))]
+      (when-let [unknown (seq (remove (conj defined "root") listed))]
+        (let [info (into {} (for [n listed
+                                  :let [out (or (herd "status" n "-n" "0") "")]]
+                              [n {:up? (boolean (re-find #"(?m)^  It is (transient, )?running" out))
+                                  :transient? (str/includes? out "It is transient")
+                                  :provides (some->> (re-find #"(?m)^  Provides: (.*)$" out) second (re-seq #"\S+"))
+                                  :requires (some->> (re-find #"(?m)^  Requires: (.*)$" out) second (re-seq #"\S+"))}]))
+              gone (set (remove #(or (get-in info [% :transient?])
+                                     (empty? (get-in info [% :provides]))
+                                     (some defined (get-in info [% :provides]))
+                                     (defined (str/join "-" (get-in info [% :provides]))))
+                                unknown))
+              canonical (into {} (for [[n {:keys [provides]}] info, p provides] [p n]))
+              needs (fn needs [seen n]
+                      (reduce (fn [seen r] (if (seen r) seen (needs (conj seen r) r)))
+                              seen (keep canonical (get-in info [n :requires]))))
+              holders (for [n listed :when (and (get-in info [n :up?]) (not (gone n))), r (needs #{} n)] [r n])]
+          (into {} (for [g gone] [g (vec (sort (for [[r n] holders :when (= r g)] n)))])))))))
+
 (defn obs [ctx]
   (let [dir (path ctx (:home ctx) ".local/state/obs")
         ts (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])]
@@ -290,6 +332,7 @@
                              (mtime verified))})
      :closure @closure
      :services @services
+     :retired (retired ctx)
      :procs @procs
      :ca-env (ca-env ctx @procs)
      :sources (into {} (for [{:keys [id sources inputs source-root source-env]} stale/components

@@ -152,7 +152,8 @@
   {:name "stale"
    :paths ["desktop/bin/stale" "desktop/lib/stale.clj" "desktop/lib/stale/**" "desktop/lib/stow.clj" "desktop/stow-home" "desktop/build/stale/**"
            "desktop/lib/runtime_dir.clj" "desktop/bin/runtime-clean"]
-   :lint ["snabb desktop/build/stale/test.bb"]}
+   :lint ["snabb desktop/build/stale/test.bb"]
+   :checks ["snabb desktop/build/stale/retired-test.bb"]}
   {:name "zig perf tools"
    :paths ["modules/engstrand/packages/zig-perf.scm" "modules/engstrand/packages/patches/poop-hybrid-pmu.patch"
            "manifests/zig-perf.scm" "docs/zig-perf-tooling.html"]

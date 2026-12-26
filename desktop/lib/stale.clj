@@ -190,6 +190,20 @@
       (contains? restartable name) {:cmd cmd :run [:herd-enable-start :system name]}
       :else {:cmd cmd :manual "needs your sudo password"})))
 
+(defn retired-rows
+  "Home services the active generation dropped. Shepherd keeps their old
+  definition, so a start or respawn would run a program that may be gone."
+  [{:keys [retired]}]
+  (for [[name holders] (sort retired)]
+    (row {:id (str "home:" name) :label name :group :home
+          :state :stale :why "the active Home generation no longer defines it; Shepherd still holds it"
+          :fix (cond
+                 (seq holders)
+                 {:cmd (str "herd restart " (str/join " " holders) ", then make refresh")
+                  :manual (str "unloading it would stop " (str/join ", " holders) ", still running on a definition that needs it")}
+                 (manual-home-services name) {:cmd (str "herd unload root " name) :manual (manual-home-services name)}
+                 :else {:cmd (str "herd unload root " name) :run [:herd-unload name]})})))
+
 (defn service-rows [facts claimed]
   (let [procs (by-pid facts)
         now-ms (:now-ms facts)
@@ -488,7 +502,8 @@
                          (into (keep #(when (varv-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
                  (keep identity [(links-row facts) (ca-env-row facts) (obs-row facts) (runtime-row facts)])
-                 (service-rows facts claimed)
+                 (retired-rows facts)
+                 (service-rows (update facts :services (partial remove #(and (= :home (:scope %)) (contains? (:retired facts) (:name %))))) claimed)
                  (keep #(component-row facts % procs-of) (remove :own-rows components))
                  (keep identity (tern-rows facts (get procs-of "tern")))
                  (extension-rows facts)

@@ -31,7 +31,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 <body><main>
 <h1>What needs reloading after a change</h1>
 
-<p><b>After a change in ~/guix, run <code>make status</code>.</b> It lists every component that runs old code or config, says why, and names the command that refreshes it. <code>make refresh</code> runs the refreshes that are safe unattended and lists the rest. <code>make switch</code> and <code>make home</code> now end with that refresh, so the summary prints after every switch.</p>
+<p><b>After a change in ~/guix, run <code>make status</code>.</b> It lists every component that runs old code or config, says why, and names the command that refreshes it. <code>make refresh</code> runs the refreshes that are safe unattended and lists the rest. <code>make switch</code> and <code>make home</code> now end with that refresh, so the summary prints after every switch. A Home service that the new generation dropped is unloaded there too: Guix Home only loads new definitions, so Shepherd would keep respawning the old one.</p>
 
 <h2>How it decides</h2>
 <p>One script, <code>desktop/bin/stale</code>, reads the running system into one map of facts. A pure function in <code>desktop/lib/stale.clj</code> turns that map into rows. Four rules cover almost every component:</p>

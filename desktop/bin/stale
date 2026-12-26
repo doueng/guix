@@ -208,6 +208,7 @@
                              cmd (fn [action] (if (= scope :system) ["sudo" "-n" herd-bin action name] ["herd" action name]))
                              r (run (cmd "enable"))]
                          (if (zero? (:exit r)) (run (cmd "start")) r))
+    :herd-unload (run ["herd" "unload" "root" (first args)])
     :bin (run (into [(str repo "/desktop/bin/" (first args))] (rest args)) {:extra-env env})
     :sh (run (vec args) {:extra-env env})
     :respawn (respawn! (first args) (second args))
