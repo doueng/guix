@@ -37,6 +37,7 @@ malm_library = rule(
 def _malm_emit_impl(ctx):
     out_name = ctx.attr.out_name or (ctx.file.src.basename[:-len(".malm")] + "_malm.zig")
     out = ctx.actions.declare_file(out_name)
+    outputs = [out]
 
     args = ctx.actions.args()
     args.add("emit-module")
@@ -46,6 +47,11 @@ def _malm_emit_impl(ctx):
         args.add("--rt", ctx.attr.rt)
     if ctx.attr.proved_elide:
         args.add("--proved-elide")
+    if ctx.attr.facts_out:
+        facts_file = ctx.actions.declare_file(ctx.attr.facts_out)
+        outputs.append(facts_file)
+        args.add("--facts", facts_file)
+        args.add("--mode", ctx.attr.facts_mode)
 
     inc_dirs = depset(
         [
@@ -66,7 +72,7 @@ def _malm_emit_impl(ctx):
         executable = ctx.executable._malm,
         arguments = [args],
         inputs = inputs,
-        outputs = [out],
+        outputs = outputs,
         mnemonic = "MalmEmit",
         progress_message = "Emitting Malm module %{input} -> %{output}",
         use_default_shell_env = False,
@@ -82,6 +88,8 @@ malm_emit = rule(
         "include_dirs": attr.string_list(default = []),
         "rt": attr.string(default = "malm_rt"),
         "proved_elide": attr.bool(default = False),
+        "facts_out": attr.string(default = ""),
+        "facts_mode": attr.string(default = "fast"),
         "_malm": attr.label(
             default = Label("//tools/toolchains:malm"),
             executable = True,

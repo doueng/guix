@@ -4,6 +4,8 @@ load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["bench/clip.malm"])
+
 filegroup(
     name = "compiler_srcs",
     srcs = glob([
@@ -20,7 +22,7 @@ snabb_library(
     classpath_roots = ["src", "test"],
 )
 
-MALM_TEST_DATA = glob(["bin/*", "examples/**/*", "lib/**/*", "site/**/*", "bb.edn"])
+MALM_TEST_DATA = glob(["bin/*", "bench/*.malm", "examples/**/*", "lib/**/*", "site/**/*", "bb.edn"])
 
 MALM_TEST_ENV = {
     "MALM_ZIG": GUIX_PATHS["zig"],
@@ -48,6 +50,7 @@ MALM_FAST_NAMESPACES = [
 MALM_MEDIUM_NAMESPACES = [
     "module_test",
     "examples_test",
+    "facts_test",
     "rattle_features_test",
     "m4_test",
     "hotswap_test",

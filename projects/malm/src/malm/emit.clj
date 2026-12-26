@@ -27,6 +27,12 @@
 (def ^:dynamic *elide-checks*
   "True while emitting the body of a Z3-proved function under --proved-elide."
   false)
+(def ^:dynamic *force-safe-mode*
+  "When non-nil (true/false), overrides safe_mode in emitted helpers for analysis builds."
+  nil)
+(def ^:dynamic *runtime-safety-off*
+  "When true, emits @setRuntimeSafety(false) at the start of every emitted defn (for ReleaseFast/ReleaseSmall IR capture)."
+  false)
 
 (defn zig-str [^String s]
   (let [sb (StringBuilder.)]
@@ -685,6 +691,7 @@
                                                                          (zty t))) params))
                                           alloc (conj "__alloc: std.mem.Allocator")))
              ") " (when cc-c "callconv(.c) ") (zty ret) " {\n    "
+             (when (and *runtime-safety-off* (not elide?)) "@setRuntimeSafety(false);\n    ")
              (apply str (keep (fn [[p t]] (unused p t)) params))
              (when (and alloc (not (some uses-alloc? (concat [body] requires ensures)))) "_ = __alloc; ")
              req-code
@@ -912,18 +919,62 @@ fn out(m__v: anytype) void {
   (apply str (for [{:keys [alias zig-path]} imports]
                (str "const " alias " = @import(\"" zig-path "\");\n"))))
 
+(defn helpers-for-mode
+  "Runtime helpers, optionally overriding safe_mode when *force-safe-mode* is set."
+  []
+  (if (some? *force-safe-mode*)
+    (str/replace helpers
+                 "const safe_mode = builtin.mode == .debug or builtin.mode == .safe;"
+                 (str "const safe_mode = " (if *force-safe-mode* "true" "false") ";"))
+    helpers))
+
 (defn emit-program
   "Zig source for one checked program: its main's value goes to stdout."
   [{:keys [fns generics] :as prog}]
   (binding [*labels* (atom 0)
             *types* (types-of prog)]
-    (str prelude
+    (str (helpers-for-mode)
+         root-decls
          (emit-imports prog)
          (emit-type-decls prog)
          (emit-uniforms prog)
          (apply str (map emit-generic generics))
          (apply str (map emit-fn fns))
          "pub fn main() void {\n    out(" (call-main "" fns) ");\n}\n")))
+
+(defn emit-analysis
+  "Zig source for compiler-facts analysis of any checked program or module:
+  keeps every defn alive via C-ABI opaque-pointer wrappers using @call(.never_inline, ...)
+  so Zig Sema and LLVM emit IR, remarks, and machine code for every defn without
+  preventing internal inlining between Malm functions."
+  [{:keys [fns generics] :as prog} & [{:keys [mode proved-fns]}]]
+  (let [fast? (boolean (#{"fast" "small" "ReleaseFast" "ReleaseSmall"} mode))]
+    (binding [*labels* (atom 0)
+              *module?* true
+              *force-safe-mode* (not fast?)
+              *runtime-safety-off* fast?
+              *proved-fns* (when (seq proved-fns) (set proved-fns))
+              *types* (types-of prog)]
+      (str (helpers-for-mode)
+           (emit-imports prog)
+           (emit-type-decls prog)
+           (emit-uniforms prog)
+           (apply str (map emit-generic generics))
+           (apply str (map emit-fn fns))
+           "\nfn __malm_call_keep(comptime m__f: anytype, m__in: *const anyopaque, m__out: *anyopaque) void {\n"
+           "    const M__Args = std.meta.ArgsTuple(@TypeOf(m__f));\n"
+           "    const m__args: M__Args = if (@sizeOf(M__Args) == 0) .{} else @as(*const M__Args, @ptrCast(@alignCast(m__in))).*;\n"
+           "    const m__res = @call(.never_inline, m__f, m__args);\n"
+           "    if (@sizeOf(@TypeOf(m__res)) != 0) {\n"
+           "        const m__dst: *@TypeOf(m__res) = @ptrCast(@alignCast(m__out));\n"
+           "        m__dst.* = m__res;\n"
+           "    }\n"
+           "}\n"
+           (apply str
+                  (map-indexed
+                   (fn [i f]
+                     (str "export fn __malm_keep_" i "(m__a: *const anyopaque, m__b: *anyopaque) void { __malm_call_keep(" (:z f) ", m__a, m__b); }\n"))
+                   fns))))))
 
 (def rt-names
   "The helpers' top-level names but std and builtin, which each file imports."

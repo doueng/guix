@@ -7,6 +7,7 @@
             [malm.check :as c]
             [malm.core :as m]
             [malm.emit :as e]
+            [malm.facts :as facts]
             [malm.glsl :as glsl]
             [malm.hotswap :as hs]
             [malm.ledger :as ledger]
@@ -18,15 +19,17 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall" "debug" "Debug"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown] [--manifest] [--manifest-out OUT] [--expect-manifest IN] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] | malm build FILE [-o OUT] [--mode safe|fast|small] [--edn] | malm emit[-module] FILE [-o OUT] [--rt|--shared-rt IMPORT] [--fmt] [--edn] | malm emit-rt [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown] [--manifest] [--manifest-out OUT] [--expect-manifest IN] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] [--codegen] [--mode safe|fast|small|debug] [--facts[=]OUT] [--emit-facts] | malm build FILE [-o OUT] [--mode safe|fast|small] [--facts[=]OUT] [--emit-facts] [--edn] | malm emit[-module] FILE [-o OUT] [--rt|--shared-rt IMPORT] [--fmt] [--mode safe|fast|small|debug] [--facts[=]OUT] [--emit-facts] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
-  "build's flags as a map, or nil when they are not -o OUT and --mode M pairs."
+  "build's flags as a map, or nil when they are not valid option pairs."
   [args]
   (when (even? (count args))
     (let [pairs (partition 2 args)]
-      (when (and (every? #{"-o" "--mode"} (map first pairs)) (apply distinct? "" (map first pairs)))
+      (when (and (every? #{"-o" "--mode" "--facts" "--facts-sock"} (map first pairs))
+                 (apply distinct? "" (map first pairs))
+                 (every? (comp not str/blank? second) pairs))
         (into {} (map vec pairs))))))
 
 (defn fs-name
@@ -106,9 +109,48 @@
                           "pub const panic = app.panic;\npub const std_options = app.std_options;\npub const main = app.main;\n"))
     (str stage "/root.zig")))
 
-(defn build [file s opts]
+(defn stage-analysis-root
+  "Stage an analysis Zig root and its transitive .malm/.zig imports into stage dir."
+  [stage file z imports]
+  (let [main (str (fs/normalize (fs/absolutize file)))
+        mods (merge (zig-files main imports) (module-files main imports))
+        dirs (map #(str/split (str (fs/parent %)) #"/") (cons main (keys mods)))
+        common (str/join "/" (map first (take-while #(apply = %) (apply map vector dirs))))
+        rel #(subs % (inc (count common)))
+        put! (fn [r text] (let [f (str stage "/" r)] (fs/create-dirs (fs/parent f)) (spit f text)))
+        main-rel (str/replace (rel main) #"\.malm$" "_analysis.zig")]
+    (doseq [[p mz] mods] (put! (str/replace (rel p) #"\.malm$" "_malm.zig") mz))
+    (put! main-rel z)
+    (put! "root.zig" (str "comptime { _ = @import(\"" main-rel "\"); }\n"))
+    (str stage "/root.zig")))
+
+(defn maybe-emit-facts!
+  "When --facts OUT or --emit-facts is requested, collect codegen facts (when
+  possible), write malm-facts/1 JSON to OUT, and optionally publish to factd.
+  Returns a map of extra keys to attach to the command result (or nil)."
+  [file chk opts flags & [{:keys [verify proved-fns default-mode]}]]
+  (let [facts-out (opts "--facts")
+        emit-factd? (boolean (flags "--emit-facts"))]
+    (when (or facts-out emit-factd?)
+      (let [mode (or (opts "--mode") default-mode "fast")
+            cg (facts/collect-codegen-facts file chk
+                                            {:mode mode
+                                             :zig-cmd (zig-cmd)
+                                             :proved-fns proved-fns
+                                             :stage-imports-fn stage-analysis-root})
+            doc (facts/build-facts file chk {:mode mode :verify verify :codegen cg})
+            _ (when facts-out (facts/write-facts-json! facts-out doc))
+            pub (when emit-factd?
+                  (facts/publish-facts! doc {:sock (opts "--facts-sock")}))]
+        (cond-> {:facts-codegen (:ok cg)}
+          facts-out (assoc :facts-out facts-out)
+          (not (:ok cg)) (assoc :facts-codegen-error (:error cg))
+          pub (assoc :factd pub))))))
+
+(defn build [file s opts flags]
   (let [out (get opts "-o" (str/replace file #"\.malm$" ""))
-        mode (modes (get opts "--mode" "safe"))
+        mode-name (get opts "--mode" "safe")
+        mode (modes mode-name)
         zig-src (str out ".zig")
         chk (m/checked s (file-dir file))
         z (e/emit-program chk)
@@ -119,7 +161,9 @@
                                     (concat (when (= mode "ReleaseSmall") ["-fstrip"]) [root]))]
       (when (not= root zig-src) (fs/delete-tree (fs/parent root)))
       (if (zero? exit)
-        (do (out! out) [0 {:out out}])
+        (let [extra (maybe-emit-facts! file chk opts flags {:default-mode mode-name})]
+          (out! out)
+          [0 (merge {:out out} extra)])
         (do (when-not *edn* (binding [*out* *err*] (print err))) [1 {:zig-error err}])))))
 
 (defn verify-results
@@ -254,12 +298,34 @@
                      (:machines chk))]
         [(if (every? #(and (:quint-ok? %) (:smt-proved? %) (:pbt-pass? %)) rs) 0 1) {:machines rs}]))))
 
-(defn run-map [file s dir with-verify?]
+(defn run-map [file s dir opts flags]
   (let [chk (m/checked-library s dir)
-        rs (when with-verify? (verify-results chk))
+        with-verify? (boolean (flags "--with-verify"))
+        rs (when with-verify?
+             (binding [smt/*cache?* (not (flags "--no-cache"))]
+               (verify-results chk)))
         v (when rs (into {} (map (juxt :fn :status) rs)))
-        l (ledger/ledger file chk v)]
-    [0 (cond-> l rs (assoc :manifest (smt/verdict-manifest chk rs)))]))
+        facts-out (opts "--facts")
+        emit-factd? (boolean (flags "--emit-facts"))
+        want-cg? (boolean (or (flags "--codegen") facts-out emit-factd?))
+        mode (or (opts "--mode") "fast")
+        cg (when want-cg?
+             (facts/collect-codegen-facts file chk
+                                          {:mode mode
+                                           :zig-cmd (zig-cmd)
+                                           :stage-imports-fn stage-analysis-root}))
+        l (ledger/ledger file chk v (when (:ok cg) (:fns cg)))
+        doc (when (or facts-out emit-factd?)
+              (facts/build-facts file chk {:mode mode :verify v :codegen cg}))
+        _ (when facts-out (facts/write-facts-json! facts-out doc))
+        pub (when emit-factd?
+              (facts/publish-facts! doc {:sock (opts "--facts-sock")}))]
+    [0 (cond-> l
+         rs (assoc :manifest (smt/verdict-manifest chk rs))
+         want-cg? (assoc :mode mode :codegen (boolean (:ok cg)))
+         (and want-cg? (not (:ok cg))) (assoc :codegen-error (:error cg))
+         facts-out (assoc :facts-out facts-out)
+         pub (assoc :factd pub))]))
 
 (defn pair-options
   "args as a map of flag to value when they are distinct pairs of allowed
@@ -267,7 +333,9 @@
   [allowed args]
   (when (even? (count args))
     (let [pairs (partition 2 args)]
-      (when (and (every? allowed (map first pairs)) (apply distinct? "" (map first pairs)))
+      (when (and (every? allowed (map first pairs))
+                 (apply distinct? "" (map first pairs))
+                 (every? (comp not str/blank? second) pairs))
         (into {} (map vec pairs))))))
 
 (defn only-options [args]
@@ -281,11 +349,26 @@
       (when-let [n (parse-long r)] (when (pos? n) (assoc o "--rlimit" n)))
       o)))
 
-(defn module-options
-  "emit-module's flags (-o OUT, --rt/--shared-rt IMPORT) as a map, or nil."
+(defn map-options
+  "map's pair flags (--facts, --mode, --facts-sock), or nil."
   [args]
-  (when-let [o (pair-options #{"-o" "--rt" "--shared-rt"} args)]
-    (when-not (and (contains? o "--rt") (contains? o "--shared-rt"))
+  (when-let [o (pair-options #{"--facts" "--mode" "--facts-sock"} args)]
+    (when (or (not (contains? o "--mode")) (modes (o "--mode")))
+      o)))
+
+(defn emit-options
+  "emit's pair flags (--facts, --mode, --facts-sock), or nil."
+  [args]
+  (when-let [o (pair-options #{"--facts" "--mode" "--facts-sock"} args)]
+    (when (or (not (contains? o "--mode")) (modes (o "--mode")))
+      o)))
+
+(defn module-options
+  "emit-module's flags (-o OUT, --rt/--shared-rt IMPORT, --facts, --mode, --facts-sock) as a map, or nil."
+  [args]
+  (when-let [o (pair-options #{"-o" "--rt" "--shared-rt" "--facts" "--mode" "--facts-sock"} args)]
+    (when (and (not (and (contains? o "--rt") (contains? o "--shared-rt")))
+               (or (not (contains? o "--mode")) (modes (o "--mode"))))
       (if-let [srt (o "--shared-rt")]
         (-> o (dissoc "--shared-rt") (assoc "--rt" srt))
         o))))
@@ -303,6 +386,7 @@
   [cmd more]
   (case cmd
     "build" (some? (options more))
+    "emit" (some? (emit-options more))
     "emit-module" (some? (module-options more))
     "emit-quint" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
     "emit-glsl" (or (empty? more) (and (= 2 (count more)) (= "-o" (first more))))
@@ -311,12 +395,18 @@
     ("swap" "watch") (some? (swap-options more))
     "verify" (some? (verify-options more))
     "pbt" (some? (only-options more))
+    "map" (some? (map-options more))
     (empty? more)))
 
 (defn command [cmd file s dir more flags]
   (case cmd
     "check" (do (m/checked s dir) (out! (str file ": ok")) [0 {:ok true}])
-    "emit" (let [z (cond-> (m/zig s dir) (flags "--fmt") fmt!)] (when-not *edn* (print z) (flush)) [0 {:zig z}])
+    "emit" (let [opts (emit-options more)
+                 chk (m/checked s dir)
+                 z (cond-> (e/emit-program chk) (flags "--fmt") fmt!)
+                 extra (maybe-emit-facts! file chk opts flags {:default-mode (or (opts "--mode") "fast")})]
+             (when-not *edn* (print z) (flush))
+             [0 (merge {:zig z} extra)])
     "emit-module" (let [opts (module-options more)
                         chk (m/checked-module s dir)
                         proved-fns (when (flags "--proved-elide")
@@ -328,10 +418,16 @@
                                                  (cond-> {}
                                                    (opts "--rt") (assoc :rt (opts "--rt"))
                                                    (flags "--proved-elide") (assoc :proved-fns proved-fns)))
-                            (flags "--fmt") fmt!)]
+                            (flags "--fmt") fmt!)
+                        extra (maybe-emit-facts! file chk opts flags
+                                                 {:proved-fns proved-fns
+                                                  :default-mode (or (opts "--mode") "fast")})]
                     (if-let [o (opts "-o")]
-                      (do (spit o z) [0 (cond-> {:out o} (flags "--proved-elide") (assoc :elided (vec (sort proved-fns))))])
-                      (do (when-not *edn* (print z) (flush)) [0 {:zig z}])))
+                      (do (spit o z)
+                          [0 (merge (cond-> {:out o} (flags "--proved-elide") (assoc :elided (vec (sort proved-fns))))
+                                    extra)])
+                      (do (when-not *edn* (print z) (flush))
+                          [0 (merge {:zig z} extra)])))
     "emit-quint" (let [chk (m/checked-library s dir)
                        mach (first (:machines chk))]
                    (if-not mach
@@ -400,10 +496,10 @@
     "expand" (let [fs (m/expanded s)]
                (apply out! (map m/source-str fs))
                [0 {:forms (mapv m/source-str fs)}])
-    "map" (run-map file s dir (flags "--with-verify"))
-    "build" (build file s (options more))))
+    "map" (run-map file s dir (map-options more) flags)
+    "build" (build file s (options more) flags)))
 
-(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify" "--manifest" "--no-cache" "--proved-elide" "--fail-on-unknown"})
+(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify" "--manifest" "--no-cache" "--proved-elide" "--fail-on-unknown" "--codegen" "--emit-facts"})
 
 (def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-glsl" "emit-bridge" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
 
@@ -413,6 +509,15 @@
   (cond (empty? args) (do (print e/rt-source) (flush) 0)
         (and (= 2 (count args)) (= "-o" (first args))) (do (spit (second args) e/rt-source) 0)
         :else (usage)))
+
+(defn normalize-eq-flags
+  "Expand --facts=PATH and --facts-sock=PATH and --mode=M into two-arg pairs."
+  [args]
+  (vec (mapcat (fn [a]
+                 (if-let [[_ k v] (and (string? a) (re-matches #"(--(?:facts|facts-sock|mode))=(.*)" a))]
+                   [k v]
+                   [a]))
+               args)))
 
 (defn split-includes
   "[dirs rest]: the -I DIR pairs of args and the other args; nil when a -I
@@ -426,13 +531,15 @@
 (defn -main [& [cmd file & args0]]
   (if (= cmd "emit-rt")
     (emit-rt (remove nil? (cons file args0)))
-    (let [[includes args] (split-includes args0)
+    (let [[includes args] (split-includes (normalize-eq-flags args0))
           flags (set (filter flag-words args))
           more (vec (remove flag-words args))
           edn? (or (= cmd "map") (contains? flags "--edn"))]
       (if-not (and file (commands cmd) args (args-ok? cmd more)
                    (= (count flags) (count (filter flag-words args)))
                    (or (not (flags "--with-verify")) (= cmd "map"))
+                   (or (not (flags "--codegen")) (= cmd "map"))
+                   (or (not (flags "--emit-facts")) (#{"map" "build" "emit" "emit-module"} cmd))
                    (or (not (flags "--fmt")) (#{"emit" "emit-module" "emit-dylib"} cmd))
                    (or (not (flags "--skip-verify")) (#{"swap" "watch"} cmd))
                    (or (not (flags "--manifest")) (= cmd "verify"))
