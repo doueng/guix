@@ -77,8 +77,8 @@
                                      (str *file*) "--one" f)]
     (when-not (zero? exit)
       (str/trim (if (str/blank? out) (str f ": " (or (re-find #"Message:.*" err)
-                                                         (when-not (str/blank? err) err)
-                                                         (if (= 124 exit) "timed out after 300s" (str "exit " exit " with no output")))) out)))))
+                                                     (when-not (str/blank? err) err)
+                                                     (if (= 124 exit) "timed out after 300s" (str "exit " exit " with no output")))) out)))))
 
 (cond
   (= "--one" (first *command-line-args*)) (check-one (second *command-line-args*))
