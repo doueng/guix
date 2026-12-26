@@ -15,6 +15,8 @@ CHECK_SHEPHERD := $(BB) desktop/build/home/check-shepherd.bb
 STALE := $(BB) desktop/bin/stale
 CHECKS := $(BB) desktop/build/checks/affected.bb
 OBS := $(BB) desktop/bin/obs
+# Not named BYGG: make would export its value over the person's BYGG=0.
+LIVE = $(BB) desktop/bin/bygg $(if $(PLAIN),--plain) $(if $(VERBOSE),--verbose)
 REV ?= @
 
 .PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder infra ci ci-status bazel-test bazel-lock bazel-aot
@@ -29,6 +31,7 @@ help:
 	@echo 'system        build and activate system only when changed (Touch ID via biogate/cap-execd, or sudo fallback / USE_SUDO=1; writes ESP; FORCE=1 always), then refresh'
 	@echo 'home          build, check Shepherd, and activate Home only when changed (no sudo; survives reboot; FORCE=1 always), link configs, then refresh'
 	@echo 'build         build without activating: the system, or NAME=home|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
+	@echo '              (switch, system, home, build and bazel-test draw a live view on a terminal, docs/bygg.html; VERBOSE=1 scrolls the log too, PLAIN=1 turns it off)'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'perf          the timing budgets make lint leaves out, since a machine loaded by other work misses them: vimium-cljs rank latency; run by hand on a quiet machine'
 	@echo 'check         fast Tier 1 pre-land gate: affected Bazel --config=fast targets (+ reverse dependents), plus make lint when non-projects/ files changed'
@@ -71,9 +74,9 @@ SYSTEM_BUILD = $(CHANNELS_CURRENT) && \
 	env HOME=/var/empty XDG_CACHE_HOME="$${XDG_CACHE_HOME:-$$HOME/.cache}" \
 	  "$(GUIX)" repl -L "$(MODULES)" -- desktop/system-facts.scm && \
 	out=$$(GC_FREE_SPACE_DIVISOR=$${GC_FREE_SPACE_DIVISOR:-1} \
-	  "$(GUIX)" system build --save-provenance $(JOBS_FLAG) $(COMMON) "$(CONFIG)") && echo "$$out"
+	  $(LIVE) "$(GUIX)" system build --save-provenance $(JOBS_FLAG) $(COMMON) "$(CONFIG)") && echo "$$out"
 HOME_BUILD = $(CHANNELS_CURRENT) && \
-	out=$$("$(GUIX)" home build $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)") && echo "$$out" && \
+	out=$$($(LIVE) "$(GUIX)" home build $(JOBS_FLAG) $(COMMON) "$(HOME_CONFIG)") && echo "$$out" && \
 	  $(CHECK_SHEPHERD) "$$out"
 
 PI_SCI ?= $(or $(PI_SCI_DIR),$(HOME)/projects/pi-sci)
@@ -106,14 +109,14 @@ ifneq ($(DRY),)
 	$(CHANNELS_CURRENT) && "$(GUIX)" system build --dry-run $(COMMON) "$(CONFIG)"
 else ifneq ($(REPRO),)
 	GC_FREE_SPACE_DIVISOR=$${GC_FREE_SPACE_DIVISOR:-1} \
-	  "$(GUIX)" time-machine -C "$(CHANNELS)" -- system build $(COMMON) "$(CONFIG)"
+	  $(LIVE) "$(GUIX)" time-machine -C "$(CHANNELS)" -- system build $(COMMON) "$(CONFIG)"
 else
 	$(SYSTEM_BUILD)
 endif
 else ifeq ($(NAME),home)
 	$(HOME_BUILD)
 else ifeq ($(NAME),oilfm)
-	bazel build //projects/oilfm:oilfm_release
+	$(LIVE) bazel build //projects/oilfm:oilfm_release
 else ifeq ($(NAME),pi-sci)
 	$(if $(PI_SCI_OUTPUTS),$(MAKE) $(PI_SCI_OUTPUTS),@echo 'No pi-sci checkout at $(PI_SCI)' >&2; exit 1)
 else ifeq ($(NAME),pierre-diff-ansi)
@@ -129,13 +132,13 @@ SWITCH_ENV = GUIX="$(GUIX)" BB="$(BB)" CONFIG="$(CONFIG)" HOME_CONFIG="$(HOME_CO
 	MODULES="$(MODULES)" JOBS="$(JOBS)" FORCE="$(FORCE)"
 
 switch: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
-	$(SWITCH_ENV) MODE=both $(BB) desktop/build/switch/switch.bb
+	$(SWITCH_ENV) MODE=both $(LIVE) $(BB) desktop/build/switch/switch.bb
 
 system:
-	$(SWITCH_ENV) MODE=system $(BB) desktop/build/switch/switch.bb
+	$(SWITCH_ENV) MODE=system $(LIVE) $(BB) desktop/build/switch/switch.bb
 
 home: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
-	$(SWITCH_ENV) MODE=home $(BB) desktop/build/switch/switch.bb
+	$(SWITCH_ENV) MODE=home $(LIVE) $(BB) desktop/build/switch/switch.bb
 
 status:
 	@$(STALE) $(if $(ALL),--all)
@@ -203,7 +206,7 @@ ci-status:
 	$(BB) desktop/bin/builder-ci cache
 
 bazel-test:
-	$(BAZEL) test --config=$(CONFIG_BAZEL) $(TARGETS)
+	$(LIVE) $(BAZEL) test --config=$(CONFIG_BAZEL) $(TARGETS)
 
 bazel-lock:
 	$(BB) desktop/bin/guix-bazel-lock

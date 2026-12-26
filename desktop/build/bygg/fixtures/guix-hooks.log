@@ -1,0 +1,29 @@
+2768	The following packages will be installed:
+2768	   font-dejavu 2.37
+2768	   hello       2.12.3
+2768	
+3408	The following derivation will be built:
+3408	  /gnu/store/8vqyaj1cx7cd9b0676zy47b7f61jmcx0-profile.drv
+3408	The following profile hooks will be built:
+3408	   /gnu/store/b2b2p8726pfd92f3c1cmg9ia1g390j1c-info-dir.drv
+3408	   /gnu/store/pzyppdqsx151y319n0pbi9agkds61s20-ca-certificate-bundle.drv
+3408	   /gnu/store/wjavmh5j906fc71mjr99yw5r7zxsqwds-fonts-dir.drv
+3408	   /gnu/store/y1d0w5qpq8gnfylg0z9la510da1lrxjx-emacs-subdirs.drv
+3444	building CA certificate bundle...
+3544	successfully built /gnu/store/pzyppdqsx151y319n0pbi9agkds61s20-ca-certificate-bundle.drv
+3549	listing Emacs sub-directories...
+3593	successfully built /gnu/store/y1d0w5qpq8gnfylg0z9la510da1lrxjx-emacs-subdirs.drv
+3605	building fonts directory...
+3754	successfully built /gnu/store/wjavmh5j906fc71mjr99yw5r7zxsqwds-fonts-dir.drv
+3772	building directory of Info manuals...
+3850	successfully built /gnu/store/b2b2p8726pfd92f3c1cmg9ia1g390j1c-info-dir.drv
+3860	building profile with 2 packages...
+3959	successfully built /gnu/store/8vqyaj1cx7cd9b0676zy47b7f61jmcx0-profile.drv
+3963	hint: Consider setting the necessary environment variables by running:
+3963	
+3963	     GUIX_PROFILE="/tmp/bygg-rec/hookprof"
+3963	     . "$GUIX_PROFILE/etc/profile"
+3963	     unset GUIX_PROFILE
+3963	
+3963	Alternately, see `guix package --search-paths -p "/tmp/bygg-rec/hookprof"'.
+3963	

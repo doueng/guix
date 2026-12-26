@@ -18,6 +18,9 @@
   {:name "make gc"
    :paths ["desktop/gc-generations.scm" "desktop/system.scm" "modules/engstrand/system/**" "Makefile"]
    :checks ["make gc DRY=1"]}
+  {:name "bygg"
+   :paths ["desktop/bin/bygg" "desktop/lib/bygg.clj" "desktop/build/bygg/**"]
+   :checks ["snabb desktop/build/bygg/test.bb"]}
   {:name "disk-prune"
    :paths ["desktop/bin/disk-prune" "desktop/lib/disk_prune.clj" "desktop/build/disk-prune/**"
            "modules/engstrand/features/disk.scm" "modules/engstrand/system/asahi.scm"]

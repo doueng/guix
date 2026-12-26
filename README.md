@@ -25,6 +25,7 @@ make refresh     # safe unattended refreshes
 make doctor      # stale state, services, disk, cores, workspaces, drift, obs (FIX=1)
 make home        # build, verify Shepherd, activate Guix Home (no sudo), stow & refresh
 make switch      # build, check, activate changed system/Home (sudo only if system changed)
+                 # on a terminal, builds draw a live view (docs/bygg.html): VERBOSE=1 adds the log, PLAIN=1 turns it off
 make system      # build & activate system only
 make build       # build without activating (NAME=home|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1; REPRO=1)
 make pull        # update Guix profile from channels.scm

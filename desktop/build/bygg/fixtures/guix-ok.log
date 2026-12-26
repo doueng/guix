@@ -1,0 +1,119 @@
+1179	substitute: substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'...   0.0%substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'...  20.0%substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'...  40.0%substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'...  60.0%substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'...  80.0%substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'... 100.0%
+1405	substitute: substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'...   0.0%substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'...  20.0%substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'...  40.0%substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'...  60.0%substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'...  80.0%substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'... 100.0%
+1623	substitute: substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'...   0.0%substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'...  20.0%substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'...  40.0%substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'...  60.0%substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'...  80.0%substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'... 100.0%
+1625	The following derivations will be built:
+1625	  /gnu/store/cz1cqa3r36ljmd3rpif77ppsqc9q4bsj-bygg-local-long.drv
+1625	  /gnu/store/xvpkk7sn06g1drmpyvyzh08gqa0fd3km-bygg-remote-b.drv
+1625	  /gnu/store/fkm4h7axip74p36bgjyif9mgd7nc3r6w-bygg-local.drv
+1625	  /gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv
+1625	  /gnu/store/lr09ylz2irbf60fa4npjip79v7cpf71f-bygg-top.drv
+1625	0.2 MB will be downloaded:
+1625	  /gnu/store/wx55ir399hy87489x55m4b3iaj05v6g7-nudoku-8.0.0
+1625	  /gnu/store/37akw10j6ybk6725x11z3iwqd6b3q2fk-figlet-2.2.5
+1625	  /gnu/store/s63wra7f7mk9ka3p3zdy6bjx6kb7lm43-sl-5.05
+1625	  /gnu/store/i9y64iv21vsvqrf1xn9mv9l49vz5q5fi-cowsay-3.8.4
+1626	substitute: looking up a substitute for 'bygg-top'...
+1626	substitute: looking up a substitute for 'cowsay-3.8.4'...
+1629	substitute: looking up a substitute for 'figlet-2.2.5'...
+1630	substitute: looking up a substitute for 'nudoku-8.0.0'...
+1631	substitute: looking up a substitute for 'sl-5.05'...
+1632	substitute: looking up a substitute for 'bygg-local'...
+1632	substitute: looking up a substitute for 'bygg-local-long'...
+1632	substitute: looking up a substitute for 'bygg-remote-a'...
+1634	substituting /gnu/store/i9y64iv21vsvqrf1xn9mv9l49vz5q5fi-cowsay-3.8.4...
+1634	substituting /gnu/store/37akw10j6ybk6725x11z3iwqd6b3q2fk-figlet-2.2.5...
+1634	substituting /gnu/store/wx55ir399hy87489x55m4b3iaj05v6g7-nudoku-8.0.0...
+1634	substitute: looking up a substitute for 'bygg-remote-b'...
+1694	process 11871 acquired build slot '/var/guix/offload/guix-builder.tailbf68ad.ts.net:2222/1'
+3578	normalized load on machine 'guix-builder.tailbf68ad.ts.net' is 0.97
+3592	building /gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv...
+3632	waiting for locks or build slots...
+3632	downloading from https://bordeaux.guix.gnu.org/nar/lzip/i9y64iv21vsvqrf1xn9mv9l49vz5q5fi-cowsay-3.8.4 ...
+3632	
+3632	downloading from https://bordeaux.guix.gnu.org/nar/lzip/37akw10j6ybk6725x11z3iwqd6b3q2fk-figlet-2.2.5 ...
+3632	
+3632	downloading from https://bordeaux.guix.gnu.org/nar/lzip/wx55ir399hy87489x55m4b3iaj05v6g7-nudoku-8.0.0 ...
+3632	
+3633	substitution of /gnu/store/i9y64iv21vsvqrf1xn9mv9l49vz5q5fi-cowsay-3.8.4 complete
+3634	substitution of /gnu/store/37akw10j6ybk6725x11z3iwqd6b3q2fk-figlet-2.2.5 complete
+3635	substitution of /gnu/store/wx55ir399hy87489x55m4b3iaj05v6g7-nudoku-8.0.0 complete
+3635	substituting /gnu/store/s63wra7f7mk9ka3p3zdy6bjx6kb7lm43-sl-5.05...
+3638	building /gnu/store/cz1cqa3r36ljmd3rpif77ppsqc9q4bsj-bygg-local-long.drv...
+3733	downloading from https://bordeaux.guix.gnu.org/nar/lzip/s63wra7f7mk9ka3p3zdy6bjx6kb7lm43-sl-5.05 ...
+3736	
+3736	substitution of /gnu/store/s63wra7f7mk9ka3p3zdy6bjx6kb7lm43-sl-5.05 complete
+4646	starting phase `unpack'
+4646	phase `unpack' succeeded after 1.0 seconds
+4646	starting phase `build'
+4646	[1/7] CC foo0.o
+5647	[2/7] CC foo1.o
+6478	guix offload: sending 2 store items (0 MiB) to 'guix-builder.tailbf68ad.ts.net'...
+6479	exporting path `/gnu/store/h77z96jylmvh3pixw46z5jpy2izlp2hi-bygg-remote-a-builder'
+6522	exporting path `/gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv'
+6648	[3/7] CC foo2.o
+6726	offloading '/gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv' to 'guix-builder.tailbf68ad.ts.net'...
+6726	offloading build of /gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv to 'guix-builder.tailbf68ad.ts.net'
+6902	substitute: looking up a substitute for 'bygg-remote-a'...
+7648	[4/7] CC foo3.o
+8487	starting phase `unpack'
+8487	phase `unpack' succeeded after 1.0 seconds
+8487	starting phase `build'
+8487	[1/5] CC foo0.o
+8649	[5/7] CC foo4.o
+9487	[2/5] CC foo1.o
+9650	[6/7] CC foo5.o
+10489	[3/5] CC foo2.o
+10651	[7/7] CC foo6.o
+11489	[4/5] CC foo3.o
+11653	phase `build' succeeded after 7.0 seconds
+11654	successfully built /gnu/store/cz1cqa3r36ljmd3rpif77ppsqc9q4bsj-bygg-local-long.drv
+11654	The following build is still in progress:
+11654	  /gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv
+11654	
+12490	[5/5] CC foo4.o
+13496	phase `build' succeeded after 5.0 seconds
+13902	retrieving 1 store item from 'guix-builder.tailbf68ad.ts.net'...
+14042	importing file or directory '/gnu/store/bq8ipg6r8yjqqir8jxsi49x19y02ygv7-bygg-remote-a'...
+14043	found valid signature for '/gnu/store/bq8ipg6r8yjqqir8jxsi49x19y02ygv7-bygg-remote-a'
+14044	[Kregistering 1 items  ▕████████████████████████████████████████████████████████▏[Kregistering 1 items
+14044	done with offloaded '/gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv'
+14045	successfully built /gnu/store/icd0rzy2alb1ax36gpyw2ww3gharb3xj-bygg-remote-a.drv
+19051	process 11917 acquired build slot '/var/guix/offload/guix-builder.tailbf68ad.ts.net:2222/1'
+20927	normalized load on machine 'guix-builder.tailbf68ad.ts.net' is 0.90
+20931	building /gnu/store/xvpkk7sn06g1drmpyvyzh08gqa0fd3km-bygg-remote-b.drv...
+23842	guix offload: sending 2 store items (0 MiB) to 'guix-builder.tailbf68ad.ts.net'...
+23842	exporting path `/gnu/store/5b84l166l0ag03aq9w9h840g7sh605p3-bygg-remote-b-builder'
+23873	exporting path `/gnu/store/xvpkk7sn06g1drmpyvyzh08gqa0fd3km-bygg-remote-b.drv'
+24032	offloading '/gnu/store/xvpkk7sn06g1drmpyvyzh08gqa0fd3km-bygg-remote-b.drv' to 'guix-builder.tailbf68ad.ts.net'...
+24032	offloading build of /gnu/store/xvpkk7sn06g1drmpyvyzh08gqa0fd3km-bygg-remote-b.drv to 'guix-builder.tailbf68ad.ts.net'
+24207	substitute: looking up a substitute for 'bygg-remote-b'...
+25808	starting phase `unpack'
+25809	phase `unpack' succeeded after 1.0 seconds
+25809	starting phase `build'
+25809	[1/3] CC foo0.o
+26807	[2/3] CC foo1.o
+27808	[3/3] CC foo2.o
+28811	phase `build' succeeded after 3.0 seconds
+29228	retrieving 1 store item from 'guix-builder.tailbf68ad.ts.net'...
+29347	importing file or directory '/gnu/store/2k5v62f47qyli0jfmcvrlzd7j9myn14l-bygg-remote-b'...
+29348	found valid signature for '/gnu/store/2k5v62f47qyli0jfmcvrlzd7j9myn14l-bygg-remote-b'
+29349	[Kregistering 1 items  ▕████████████████████████████████████████████████████████▏[Kregistering 1 items
+29349	done with offloaded '/gnu/store/xvpkk7sn06g1drmpyvyzh08gqa0fd3km-bygg-remote-b.drv'
+29350	successfully built /gnu/store/xvpkk7sn06g1drmpyvyzh08gqa0fd3km-bygg-remote-b.drv
+29353	building /gnu/store/fkm4h7axip74p36bgjyif9mgd7nc3r6w-bygg-local.drv...
+30360	starting phase `unpack'
+30360	phase `unpack' succeeded after 1.0 seconds
+30360	starting phase `build'
+30360	[1/4] CC foo0.o
+31361	[2/4] CC foo1.o
+32362	[3/4] CC foo2.o
+33363	[4/4] CC foo3.o
+34364	phase `build' succeeded after 4.0 seconds
+34365	successfully built /gnu/store/fkm4h7axip74p36bgjyif9mgd7nc3r6w-bygg-local.drv
+34368	building /gnu/store/lr09ylz2irbf60fa4npjip79v7cpf71f-bygg-top.drv...
+35376	starting phase `unpack'
+35376	phase `unpack' succeeded after 1.0 seconds
+35376	starting phase `build'
+35376	[1/1] CC foo0.o
+36377	phase `build' succeeded after 1.0 seconds
+36378	successfully built /gnu/store/lr09ylz2irbf60fa4npjip79v7cpf71f-bygg-top.drv

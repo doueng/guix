@@ -1,0 +1,1183 @@
+56	[32mINFO: [0mInvocation ID: e47bb701-ad2d-4dc9-b9c1-db4751ffd192
+90	[32mComputing main repo mapping:[0m 
+114	[1A[K[32mLoading:[0m 
+114	[1A[K[32mLoading:[0m 1 packages loaded
+287	[1A[K[32mAnalyzing:[0m 22 targets (6 packages loaded, 11 targets configured)
+294	[1A[K[32mAnalyzing:[0m 22 targets (6 packages loaded, 11 targets configured)
+294	
+513	[1A[K[1A[K[32mAnalyzing:[0m 22 targets (43 packages loaded, 129 targets configured)
+513	[32m[17 / 17][0m no actions running
+513	    Fetching repository @@rules_java++toolchains+remote_jdk8_linux_aarch64_toolchain_config_repo; starting
+514	    Fetching repository @@rules_java++toolchains+remote_jdk8_linux_toolchain_config_repo; starting
+782	[1A[K[1A[K[1A[K[1A[K[32mAnalyzing:[0m 22 targets (104 packages loaded, 1204 targets configured)
+782	    currently loading: @@llvm+//constraints/windows/abi
+782	[32m[17 / 17][0m no actions running
+1098	[1A[K[1A[K[1A[K[32mAnalyzing:[0m 22 targets (170 packages loaded, 2887 targets configured)
+1098	[32m[62 / 63][0m [Prepa] Emitting Malm module projects/skal/native/width_core.malm -> projects/skal/width_core_malm.zig
+1304	[1A[K[1A[K[32mAnalyzing:[0m 22 targets (184 packages loaded, 3756 targets configured)
+1304	    currently loading: @@llvm++llvm+llvm-project//compiler-rt ... (2 packages)
+1304	[32m[62 / 63][0m Emitting Malm module projects/skal/native/width_core.malm -> projects/skal/width_core_malm.zig; 0s disk-cache, remote-cache
+1503	[1A[K[1A[K[1A[K[32mAnalyzing:[0m 22 targets (186 packages loaded, 4992 targets configured)
+1503	    currently loading: @@llvm++llvm+llvm-project//compiler-rt
+1503	[32m[62 / 63][0m Emitting Malm module projects/skal/native/width_core.malm -> projects/skal/width_core_malm.zig; Downloading projects/skal/width_core_malm.zig; 0s disk-cache, remote-cache
+1704	[1A[K[1A[K[1A[K[32mAnalyzing:[0m 22 targets (187 packages loaded, 9576 targets configured)
+1704	[32m[63 / 63][0m no actions running
+1907	[1A[K[1A[K[32mAnalyzing:[0m 22 targets (190 packages loaded, 11897 targets configured)
+1907	[32m[63 / 63][0m no actions running
+2110	[1A[K[1A[K[32mAnalyzing:[0m 22 targets (195 packages loaded, 13922 targets configured)
+2110	[32m[63 / 63][0m no actions running
+3117	[1A[K[1A[K[32mAnalyzing:[0m 22 targets (195 packages loaded, 20587 targets configured)
+3117	[32m[63 / 63][0m no actions running
+4119	[1A[K[1A[K[32mAnalyzing:[0m 22 targets (195 packages loaded, 23128 targets configured, 36 aspect applications)
+4119	[32m[63 / 63][0m no actions running
+4319	[1A[K[1A[K[32mAnalyzing:[0m 22 targets (195 packages loaded, 23138 targets configured, 36 aspect applications)
+4319	[32m[98 / 774][0m [Prepa] Writing script external/llvm++llvm+llvm-project/compiler-rt/builtins_atomic_helper_cas_1_3.cppmap [for tool]
+4334	[1A[K[1A[K[32mINFO: [0mAnalyzed 22 targets (195 packages loaded, 23138 targets configured, 36 aspect applications).
+4335	[32m[111 / 796][0m 3 actions, 1 running
+4335	    Writing script external/llvm++llvm+llvm-project/compiler-rt/builtins_atomic_helper_cas_2_5.cppmap [for tool]; 0s local
+4335	    Writing script external/llvm++llvm+llvm-project/compiler-rt/builtins_atomic_helper_cas_2_4.cppmap; 0s local
+4336	    [Prepa] Writing script external/llvm++llvm+llvm-project/libcxx/headers.cppmap
+4536	[1A[K[1A[K[1A[K[1A[K[32m[438 / 2,560][0m 2 actions, 0 running
+4536	    [Prepa] Writing script external/llvm++llvm+llvm-project/compiler-rt/builtins_atomic_helper_ldset_1_2.cppmap [for tool]
+4536	    [Prepa] Creating symlink external/llvm++llvm+llvm-project/compiler-rt/lse_ldclr_2_1.S [for tool]
+4536	    [Prepa] Creating symlink external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_2_5.S
+4736	[1A[K[1A[K[1A[K[1A[K[32m[670 / 4,172][0m 2 actions, 0 running
+4736	    [Prepa] Copying files to directory external/llvm++musl+musl_libc/generated/aarch64/includes
+4736	    [Prepa] Writing script external/llvm++musl+musl_libc/musl_internal_headers_aarch64.cppmap
+4941	[1A[K[1A[K[1A[K[32m[681 / 4,180][0m [Prepa] Writing file external/llvm++llvm_toolchain_minimal+llvm-toolchain-minimal-linux-arm64/module_map.modulemap [for tool]
+5148	[1A[K[32m[706 / 4,189][0m 5 actions, 0 running
+5148	    [Prepa] Compiling src/thread/aarch64/clone.s [for tool]
+5148	    Copying files to directory external/llvm++llvm+llvm-project/libcxx/libcxx_public_headers; 0s disk-cache, remote-cache
+5148	    [Prepa] Compiling src/thread/aarch64/__unmapself.s
+5148	    RunBinary external/llvm+/runtimes/musl/stubs/libcrypt.a; 0s disk-cache, remote-cache
+5148	    [Prepa] Compiling src/ldso/aarch64/tlsdesc.s [for tool]
+5351	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[727 / 4,193][0m 5 actions, 0 running
+5351	    Copying files to directory external/llvm++llvm+llvm-project/libcxx/libcxx_detail_headers; 0s disk-cache, remote-cache
+5351	    [Prepa] Compiling src/signal/aarch64/restore.s [for tool]
+5351	    Compiling src/setjmp/aarch64/setjmp.s [for tool]; 0s disk-cache, remote-cache
+5351	    Compiling src/setjmp/aarch64/setjmp.s; 0s disk-cache, remote-cache
+5351	    [Prepa] RunBinary external/llvm+/runtimes/musl/stubs/libcrypt.a [for tool]
+5578	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[750 / 4,197][0m [Prepa] Linking external/llvm+/runtimes/musl/libmusl_rcrt1.a
+5782	[1A[K[32m[755 / 4,197][0m [Scann] Compiling compiler-rt/lib/builtins/crtbegin.c
+5985	[1A[K[32m[759 / 4,197][0m [Scann] Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_2_1.S [for tool]
+6196	[1A[K[32m[763 / 4,197][0m 2 actions, 0 running
+6196	    CcStage0Compile external/llvm+/runtimes/musl/Scrt1.o; 0s disk-cache, remote-cache
+6196	    [Scann] Compiling src/aio/aio_suspend.c [for tool]
+6409	[1A[K[1A[K[1A[K[32m[776 / 4,197][0m 3 actions, 0 running
+6409	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_1_1.S; 0s disk-cache, remote-cache
+6410	    [Prepa] Compiling libcxxabi/src/cxa_aux_runtime.cpp
+6410	    [Scann] Compiling src/unistd/usleep.c
+6612	[1A[K[1A[K[1A[K[1A[K[32m[787 / 4,197][0m 4 actions, 0 running
+6613	    Compiling libcxxabi/src/cxa_demangle.cpp; 0s disk-cache, remote-cache
+6613	    Compiling compiler-rt/lib/builtins/absvdi2.c; 0s disk-cache, remote-cache
+6613	    Compiling src/unistd/ualarm.c; 0s disk-cache, remote-cache
+6613	    [Scann] Compiling src/complex/cabsl.c [for tool]
+6824	[1A[K[1A[K[1A[K[1A[K[1A[K[32m[808 / 4,197][0m 7 actions, 0 running
+6824	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_2_4.S [for tool]; 0s disk-cache, remote-cache
+6824	    Compiling compiler-rt/lib/builtins/addsf3.c; 0s disk-cache, remote-cache
+6824	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_2_5.S [for tool]; 0s disk-cache, remote-cache
+6824	    Compiling src/complex/cacosh.c [for tool]; 0s disk-cache, remote-cache
+6824	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_4_1.S [for tool]; 0s disk-cache, remote-cache
+6824	    Compiling libcxxabi/src/cxa_handlers.cpp; 0s disk-cache, remote-cache
+6824	    [Scann] Compiling src/unistd/truncate.c
+7060	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[827 / 4,197][0m 7 actions, 0 running
+7060	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_8_3.S [for tool]; 0s disk-cache, remote-cache
+7060	    Compiling libcxxabi/src/cxa_virtual.cpp; 0s disk-cache, remote-cache
+7060	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_8_4.S [for tool]; 0s disk-cache, remote-cache
+7060	    Compiling compiler-rt/lib/builtins/addvti3.c; 0s disk-cache, remote-cache
+7060	    Compiling src/complex/cacosl.c [for tool]; 0s disk-cache, remote-cache
+7060	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_8_5.S [for tool]; 0s disk-cache, remote-cache
+7060	    Compiling src/unistd/tcgetpgrp.c; 0s disk-cache
+7263	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[852 / 4,197][0m 7 actions, 0 running
+7263	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_1_5.S [for tool]; 0s disk-cache, remote-cache
+7263	    Compiling src/complex/cargl.c [for tool]; 0s disk-cache, remote-cache
+7263	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_2_1.S [for tool]; 0s disk-cache, remote-cache
+7263	    Compiling libcxxabi/src/stdlib_typeinfo.cpp; 0s disk-cache, remote-cache
+7263	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_2_2.S [for tool]; 0s disk-cache, remote-cache
+7264	    Compiling compiler-rt/lib/builtins/ashrdi3.c; 0s disk-cache, remote-cache
+7264	    [Prepa] Compiling src/unistd/symlink.c
+7468	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[885 / 4,197][0m 7 actions, 0 running
+7468	    Compiling runtimes/empty.c [for tool]; 0s disk-cache, remote-cache
+7469	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_4_4.S [for tool]; 0s disk-cache, remote-cache
+7469	    Compiling src/unistd/setuid.c; 0s disk-cache, remote-cache
+7469	    Compiling compiler-rt/lib/builtins/clzdi2.c; 0s disk-cache, remote-cache
+7469	    [Prepa] Compiling src/complex/casinhf.c [for tool]
+7469	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_4_5.S [for tool]; 0s disk-cache, remote-cache
+7469	    Compiling libcxxabi/src/stdlib_new_delete.cpp; 0s disk-cache
+7673	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[916 / 4,197][0m 8 actions, 0 running
+7673	    Compiling compiler-rt/lib/builtins/cmpti2.c; 0s disk-cache, remote-cache
+7673	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_1_3.S [for tool]; 0s disk-cache, remote-cache
+7673	    Compiling src/unistd/writev.c [for tool]; 0s disk-cache, remote-cache
+7673	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_1_4.S [for tool]; 0s disk-cache, remote-cache
+7673	    Compiling libcxxabi/src/cxa_thread_atexit.cpp; 0s disk-cache, remote-cache
+7673	    Compiling compiler-rt/lib/builtins/trunctfbf2.c; 0s disk-cache, remote-cache
+7673	    Compiling src/unistd/setresgid.c; 0s disk-cache, remote-cache
+7673	    [Scann] Compiling src/complex/catanf.c [for tool]
+7874	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[953 / 4,197][0m 8 actions, 0 running
+7874	    Compiling compiler-rt/lib/builtins/extendbfsf2.c; 0s disk-cache, remote-cache
+7874	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_8_5.S [for tool]; 0s disk-cache, remote-cache
+7874	    Compiling src/unistd/setpgid.c; 0s disk-cache, remote-cache
+7874	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_4_2.S [for tool]; 0s disk-cache, remote-cache
+7874	    CcStage0Compile external/llvm+/runtimes/musl/crt1.o [for tool]; 0s disk-cache, remote-cache
+7874	    [Prepa] Compiling libcxx/src/algorithm.cpp
+7874	    [Prepa] Compiling compiler-rt/lib/builtins/ctzti2.c
+7874	    [Prepa] Compiling src/complex/catanl.c [for tool]
+8092	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[981 / 4,197][0m 8 actions, 0 running
+8092	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_8_1.S [for tool]; 0s disk-cache, remote-cache
+8092	    Compiling compiler-rt/lib/builtins/divdi3.c; 0s disk-cache, remote-cache
+8092	    Compiling src/unistd/setegid.c; 0s disk-cache, remote-cache
+8092	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_4_4.S [for tool]; 0s disk-cache, remote-cache
+8092	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_8_2.S [for tool]; 0s disk-cache, remote-cache
+8092	    Compiling compiler-rt/lib/builtins/subtf3.c; 0s disk-cache, remote-cache
+8092	    Compiling libcxx/src/call_once.cpp; 0s disk-cache, remote-cache
+8092	    [Scann] Compiling src/complex/ccosh.c [for tool]
+8296	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,004 / 4,197][0m 8 actions, 0 running
+8296	    Compiling libcxx/src/chrono.cpp; 0s disk-cache, remote-cache
+8296	    Compiling src/complex/ccoshl.c [for tool]; 0s disk-cache, remote-cache
+8296	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_4_1.S [for tool]; 0s disk-cache, remote-cache
+8296	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_2_5.S [for tool]; 0s disk-cache, remote-cache
+8296	    Compiling compiler-rt/lib/builtins/multc3.c; 0s disk-cache, remote-cache
+8296	    Compiling compiler-rt/lib/builtins/divmodti4.c; 0s disk-cache, remote-cache
+8296	    [Prepa] Compiling src/unistd/readv.c
+8296	    [Scann] Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_2_4.S [for tool]
+8497	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,028 / 4,197][0m 8 actions, 0 running
+8497	    Compiling compiler-rt/lib/builtins/divsi3.c; 0s disk-cache, remote-cache
+8497	    Compiling compiler-rt/lib/builtins/floatunditf.c; 0s disk-cache, remote-cache
+8497	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_1_5.S [for tool]; 0s disk-cache, remote-cache
+8497	    Compiling libcxx/src/expected.cpp; 0s disk-cache, remote-cache
+8497	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_1_4.S [for tool]; 0s disk-cache, remote-cache
+8498	    Compiling src/complex/cexpf.c [for tool]; 0s disk-cache, remote-cache
+8498	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_1_3.S [for tool]; 0s disk-cache, remote-cache
+8498	    [Prepa] Compiling src/unistd/read.c
+8718	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,058 / 4,197][0m 8 actions, 0 running
+8718	    Compiling src/complex/cimagf.c [for tool]; 0s disk-cache, remote-cache
+8718	    Compiling libcxx/src/filesystem/path.cpp; 0s disk-cache, remote-cache
+8718	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldclr_4_2.S [for tool]; 0s disk-cache, remote-cache
+8718	    Compiling compiler-rt/lib/builtins/ffsdi2.c; 0s disk-cache, remote-cache
+8718	    Compiling src/unistd/preadv.c; 0s disk-cache, remote-cache
+8718	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldclr_4_3.S [for tool]; 0s disk-cache, remote-cache
+8718	    [Scann] Compiling compiler-rt/lib/builtins/fixunstfsi.c
+8923	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,094 / 4,197][0m 8 actions, 0 running
+8923	    Compiling src/complex/clogl.c [for tool]; 0s disk-cache, remote-cache
+8923	    Compiling src/unistd/pipe.c; 0s disk-cache, remote-cache
+8923	    Compiling compiler-rt/lib/builtins/fixdfti.c; 0s disk-cache, remote-cache
+8923	    Compiling src/unistd/usleep.c [for tool]; 0s disk-cache, remote-cache
+8923	    Compiling src/unistd/write.c [for tool]; 0s disk-cache, remote-cache
+8923	    Compiling compiler-rt/lib/builtins/fixtfdi.c; 0s disk-cache, remote-cache
+8923	    Compiling libcxx/src/memory_resource.cpp; 0s disk-cache, remote-cache
+8923	    [Scann] Compiling src/unistd/unlinkat.c [for tool]
+9129	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,129 / 4,197][0m 8 actions, 0 running
+9129	    Compiling src/unistd/linkat.c; 0s disk-cache, remote-cache
+9129	    Compiling compiler-rt/lib/builtins/fixunsdfsi.c; 0s disk-cache, remote-cache
+9129	    Compiling src/complex/cpow.c [for tool]; 0s disk-cache, remote-cache
+9129	    Compiling src/unistd/sleep.c [for tool]; 0s disk-cache, remote-cache
+9129	    Compiling compiler-rt/lib/builtins/divtc3.c; 0s disk-cache, remote-cache
+9129	    Compiling src/unistd/setxid.c [for tool]; 0s disk-cache, remote-cache
+9129	    Compiling libcxx/src/print.cpp; 0s disk-cache, remote-cache
+9129	    [Prepa] Compiling src/unistd/setuid.c [for tool]
+9329	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,157 / 4,197][0m 8 actions, 0 running
+9329	    Compiling libcxx/src/ryu/d2s.cpp; 0s disk-cache, remote-cache
+9329	    Compiling src/unistd/setpgid.c [for tool]; 0s disk-cache, remote-cache
+9329	    Compiling compiler-rt/lib/builtins/fixunssfti.c; 0s disk-cache, remote-cache
+9329	    Compiling src/unistd/setgid.c [for tool]; 0s disk-cache, remote-cache
+9329	    Compiling src/complex/cprojf.c [for tool]; 0s disk-cache, remote-cache
+9329	    Compiling src/unistd/getuid.c; 0s disk-cache, remote-cache
+9329	    Compiling src/unistd/seteuid.c [for tool]; 0s disk-cache, remote-cache
+9329	    Compiling compiler-rt/lib/builtins/enable_execute_stack.c; 0s disk-cache, remote-cache
+9531	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,192 / 4,197][0m 8 actions, 0 running
+9531	    Compiling compiler-rt/lib/builtins/atomic.c; 0s disk-cache, remote-cache
+9531	    Compiling src/unistd/getpgrp.c; 0s disk-cache, remote-cache
+9531	    Compiling libcxx/src/system_error.cpp; 0s disk-cache, remote-cache
+9531	    Compiling src/unistd/posix_close.c [for tool]; 0s disk-cache, remote-cache
+9531	    Compiling compiler-rt/lib/builtins/floattidf.c; 0s disk-cache, remote-cache
+9531	    Compiling src/complex/creall.c [for tool]; 0s disk-cache, remote-cache
+9531	    Compiling src/unistd/pipe2.c [for tool]; 0s disk-cache, remote-cache
+9531	    [Prepa] Compiling src/unistd/pipe.c [for tool]
+9731	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,226 / 4,197][0m 8 actions, 0 running
+9731	    Compiling libcxx/src/vector.cpp; 0s disk-cache, remote-cache
+9731	    Compiling src/unistd/gethostname.c; 0s disk-cache, remote-cache
+9731	    Compiling src/unistd/getppid.c [for tool]; 0s disk-cache, remote-cache
+9731	    Compiling compiler-rt/lib/builtins/floatunsisf.c; 0s disk-cache, remote-cache
+9731	    Compiling src/complex/csinhf.c [for tool]; 0s disk-cache, remote-cache
+9731	    Compiling compiler-rt/lib/builtins/udivsi3.c; 0s disk-cache, remote-cache
+9731	    [Prepa] Compiling src/unistd/getpid.c [for tool]
+9731	    [Prepa] Compiling src/unistd/getpgrp.c [for tool]
+9933	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,240 / 4,197][0m 8 actions, 0 running
+9933	    Compiling compiler-rt/lib/builtins/floatuntisf.c; 0s disk-cache, remote-cache
+9933	    Compiling src/unistd/getlogin_r.c [for tool]; 0s disk-cache, remote-cache
+9933	    Compiling src/unistd/getlogin.c [for tool]; 0s disk-cache, remote-cache
+9933	    Compiling libcxx/src/atomic.cpp; 0s disk-cache, remote-cache
+9933	    Compiling src/complex/csinl.c [for tool]; 0s disk-cache, remote-cache
+9933	    Compiling src/unistd/gethostname.c [for tool]; 0s disk-cache, remote-cache
+9933	    Compiling src/unistd/getgid.c; 0s disk-cache, remote-cache
+9933	    Compiling compiler-rt/lib/builtins/udivmodsi4.c; 0s disk-cache, remote-cache
+10134	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,264 / 4,197][0m 8 actions, 0 running
+10134	    Compiling src/unistd/ftruncate.c [for tool]; 0s disk-cache, remote-cache
+10134	    Compiling src/unistd/fsync.c [for tool]; 0s disk-cache, remote-cache
+10134	    Compiling libcxx/src/condition_variable.cpp; 0s disk-cache, remote-cache
+10134	    Compiling src/unistd/fdatasync.c [for tool]; 0s disk-cache, remote-cache
+10134	    Compiling src/complex/csqrtl.c [for tool]; 0s disk-cache, remote-cache
+10134	    Compiling compiler-rt/lib/builtins/ucmpti2.c; 0s disk-cache, remote-cache
+10134	    [Prepa] Compiling src/unistd/getcwd.c
+10134	    [Scann] Compiling compiler-rt/lib/builtins/moddi3.c
+10347	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,290 / 4,197][0m 8 actions, 0 running
+10347	    Compiling src/unistd/ctermid.c [for tool]; 0s disk-cache, remote-cache
+10347	    Compiling libcxx/src/mutex.cpp; 0s disk-cache, remote-cache
+10347	    Compiling src/unistd/close.c [for tool]; 0s disk-cache, remote-cache
+10347	    Compiling src/complex/ctanh.c [for tool]; 0s disk-cache, remote-cache
+10347	    Compiling compiler-rt/lib/builtins/muldc3.c; 0s disk-cache, remote-cache
+10347	    Compiling compiler-rt/lib/builtins/truncdfhf2.c; 0s disk-cache, remote-cache
+10347	    Compiling src/unistd/fdatasync.c; 0s disk-cache, remote-cache
+10347	    [Scann] Compiling src/unistd/chown.c [for tool]
+10551	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,312 / 4,197][0m 8 actions, 0 running
+10552	    Compiling src/time/wcsftime.c [for tool]; 0s disk-cache, remote-cache
+10552	    Compiling src/unistd/fchown.c; 0s disk-cache, remote-cache
+10552	    Compiling compiler-rt/lib/builtins/subvsi3.c; 0s disk-cache, remote-cache
+10552	    Compiling src/time/utime.c [for tool]; 0s disk-cache, remote-cache
+10552	    Compiling compiler-rt/lib/builtins/mulodi4.c; 0s disk-cache, remote-cache
+10552	    Compiling src/time/timespec_get.c [for tool]; 0s disk-cache, remote-cache
+10552	    Compiling src/complex/ctanl.c [for tool]; 0s disk-cache, remote-cache
+10552	    Compiling libcxx/src/random.cpp; 0s disk-cache
+10753	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,325 / 4,197][0m 8 actions, 0 running
+10753	    Compiling libcxx/src/fstream.cpp; 0s disk-cache, remote-cache
+10753	    Compiling src/time/timer_gettime.c [for tool]; 0s disk-cache, remote-cache
+10754	    Compiling src/time/timer_getoverrun.c [for tool]; 0s disk-cache, remote-cache
+10754	    Compiling src/conf/confstr.c [for tool]; 0s disk-cache, remote-cache
+10754	    Compiling compiler-rt/lib/builtins/subsf3.c; 0s disk-cache, remote-cache
+10754	    Compiling compiler-rt/lib/builtins/muloti4.c; 0s disk-cache, remote-cache
+10754	    Compiling src/unistd/faccessat.c; 0s disk-cache, remote-cache
+10755	    Compiling src/time/timer_delete.c [for tool]; 0s disk-cache
+10954	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,344 / 4,197][0m 8 actions, 0 running
+10954	    Compiling libcxx/src/ios.instantiations.cpp; 0s disk-cache, remote-cache
+10954	    Compiling compiler-rt/lib/builtins/mulsf3.c; 0s disk-cache, remote-cache
+10954	    Compiling compiler-rt/lib/builtins/powisf2.c; 0s disk-cache, remote-cache
+10954	    Compiling src/unistd/dup2.c; 0s disk-cache, remote-cache
+10954	    Compiling src/time/nanosleep.c [for tool]; 0s disk-cache, remote-cache
+10954	    Compiling src/time/mktime.c [for tool]; 0s disk-cache, remote-cache
+10954	    [Prepa] Compiling src/conf/pathconf.c [for tool]
+10954	    [Prepa] Compiling src/time/localtime_r.c [for tool]
+11195	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,361 / 4,197][0m 8 actions, 0 running
+11195	    Compiling libcxx/src/locale.cpp; 0s disk-cache, remote-cache
+11195	    Compiling compiler-rt/lib/builtins/popcountti2.c; 0s disk-cache, remote-cache
+11196	    Compiling src/unistd/ctermid.c; 0s disk-cache, remote-cache
+11196	    Compiling src/time/getdate.c [for tool]; 0s disk-cache, remote-cache
+11196	    Compiling src/time/ftime.c [for tool]; 0s disk-cache, remote-cache
+11196	    Compiling src/time/gettimeofday.c [for tool]; 0s disk-cache, remote-cache
+11196	    Compiling src/crypt/crypt.c [for tool]; 0s disk-cache, remote-cache
+11196	    [Scann] Compiling compiler-rt/lib/builtins/mulvsi3.c
+11412	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,372 / 4,197][0m 8 actions, 0 running
+11412	    Compiling libcxx/src/ostream.cpp; 0s disk-cache, remote-cache
+11412	    Compiling compiler-rt/lib/builtins/mulvti3.c; 0s disk-cache, remote-cache
+11412	    Compiling src/crypt/crypt_blowfish.c [for tool]; 0s disk-cache, remote-cache
+11412	    Compiling src/time/ctime_r.c [for tool]; 0s disk-cache, remote-cache
+11412	    Compiling src/time/ctime.c [for tool]; 0s disk-cache, remote-cache
+11412	    [Prepa] Compiling src/time/clock_settime.c [for tool]
+11412	    [Prepa] Compiling src/unistd/chown.c
+11412	    [Prepa] Compiling compiler-rt/lib/builtins/popcountdi2.c
+11630	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,387 / 4,197][0m 8 actions, 0 running
+11630	    Compiling src/time/clock_getres.c [for tool]; 0s disk-cache, remote-cache
+11630	    Compiling src/unistd/chdir.c; 0s disk-cache, remote-cache
+11630	    Compiling libcxx/src/strstream.cpp; 0s disk-cache, remote-cache
+11630	    Compiling compiler-rt/lib/builtins/parityti2.c; 0s disk-cache, remote-cache
+11630	    Compiling compiler-rt/lib/builtins/negdi2.c; 0s disk-cache, remote-cache
+11630	    Compiling src/time/clock.c [for tool]; 0s disk-cache, remote-cache
+11631	    [Scann] Compiling src/crypt/crypt_r.c [for tool]
+11631	    [Prepa] Compiling src/time/asctime_r.c [for tool]
+11864	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,401 / 4,197][0m 7 actions, 0 running
+11864	    Compiling src/unistd/acct.c; 0s disk-cache, remote-cache
+11864	    Compiling src/crypt/crypt_sha256.c [for tool]; 0s disk-cache, remote-cache
+11864	    Compiling src/time/__utc.c [for tool]; 0s disk-cache, remote-cache
+11864	    Compiling src/time/__tz.c [for tool]; 0s disk-cache, remote-cache
+11864	    Compiling libcxx/src/filesystem/directory_iterator.cpp; 0s disk-cache, remote-cache
+11864	    [Scann] Compiling compiler-rt/lib/builtins/negti2.c
+11864	    [Prepa] Compiling compiler-rt/lib/builtins/paritydi2.c
+12081	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,408 / 4,197][0m 7 actions, 0 running
+12081	    Compiling compiler-rt/lib/builtins/paritydi2.c; 0s disk-cache, remote-cache
+12081	    Compiling src/crypt/crypt_sha512.c [for tool]; 0s disk-cache, remote-cache
+12081	    Compiling src/unistd/access.c; 0s disk-cache, remote-cache
+12081	    Compiling src/time/__secs_to_tm.c [for tool]; 0s disk-cache, remote-cache
+12081	    Compiling src/time/__month_to_secs.c [for tool]; 0s disk-cache, remote-cache
+12081	    Compiling libcxx/src/filesystem/operations.cpp; 0s disk-cache, remote-cache
+12081	    [Scann] Compiling compiler-rt/lib/builtins/negvdi2.c
+12336	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,419 / 4,197][0m 8 actions, 0 running
+12336	    Compiling src/unistd/_exit.c; 0s disk-cache, remote-cache
+12336	    Compiling src/crypt/encrypt.c [for tool]; 0s disk-cache, remote-cache
+12337	    Compiling src/thread/vmlock.c [for tool]; 0s disk-cache, remote-cache
+12337	    Compiling src/thread/tss_set.c [for tool]; 0s disk-cache, remote-cache
+12337	    Compiling compiler-rt/lib/builtins/negvti2.c; 0s disk-cache, remote-cache
+12337	    Compiling compiler-rt/lib/builtins/fp_mode.c [for tool]; 0s disk-cache, remote-cache
+12337	    Compiling compiler-rt/lib/builtins/negvsi2.c; 0s disk-cache, remote-cache
+12337	    Compiling src/thread/tss_delete.c [for tool]; 0s disk-cache, remote-cache
+12548	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,434 / 4,197][0m 8 actions, 0 running
+12548	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_1_2.S; 0s disk-cache, remote-cache
+12548	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_2_2.S [for tool]; 0s disk-cache, remote-cache
+12548	    Compiling src/thread/thrd_yield.c [for tool]; 0s disk-cache, remote-cache
+12548	    Compiling src/time/utime.c; 0s disk-cache, remote-cache
+12548	    Compiling src/thread/thrd_sleep.c [for tool]; 0s disk-cache, remote-cache
+12548	    Compiling compiler-rt/lib/builtins/absvdi2.c [for tool]; 0s disk-cache, remote-cache
+12548	    Compiling libunwind/src/Unwind-EHABI.cpp; 0s disk-cache, remote-cache
+12548	    [Scann] Compiling src/thread/thrd_join.c [for tool]
+12760	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,450 / 4,197][0m 8 actions, 0 running
+12760	    Compiling src/thread/synccall.c [for tool]; 0s disk-cache, remote-cache
+12760	    Compiling src/time/times.c; 0s disk-cache, remote-cache
+12760	    Compiling src/thread/sem_wait.c [for tool]; 0s disk-cache, remote-cache
+12760	    Compiling src/thread/sem_unlink.c [for tool]; 0s disk-cache, remote-cache
+12760	    Compiling src/ctype/__ctype_get_mb_cur_max.c [for tool]; 0s disk-cache, remote-cache
+12760	    Compiling compiler-rt/lib/builtins/absvti2.c [for tool]; 0s disk-cache, remote-cache
+12760	    Compiling libunwind/src/UnwindLevel1.c; 0s disk-cache, remote-cache
+12760	    [Scann] Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_1_5.S
+12962	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,473 / 4,197][0m 8 actions, 0 running
+12962	    Compiling compiler-rt/lib/builtins/addvdi3.c [for tool]; 0s disk-cache, remote-cache
+12962	    Compiling src/ctype/isalnum.c [for tool]; 0s disk-cache, remote-cache
+12962	    Compiling src/thread/sem_destroy.c [for tool]; 0s disk-cache, remote-cache
+12962	    Compiling src/thread/pthread_spin_unlock.c [for tool]; 0s disk-cache, remote-cache
+12962	    Compiling src/thread/pthread_testcancel.c [for tool]; 0s disk-cache, remote-cache
+12962	    Compiling src/time/timer_getoverrun.c; 0s disk-cache, remote-cache
+12962	    Compiling libunwind/src/Unwind-wasm.c; 0s disk-cache
+13164	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,503 / 4,197][0m 8 actions, 0 running
+13165	    Compiling compiler-rt/lib/builtins/truncsfbf2.c [for tool]; 0s disk-cache, remote-cache
+13165	    Compiling src/time/timegm.c; 0s disk-cache, remote-cache
+13165	    Compiling src/thread/pthread_setschedprio.c [for tool]; 0s disk-cache, remote-cache
+13165	    Compiling src/thread/pthread_setspecific.c [for tool]; 0s disk-cache, remote-cache
+13165	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_4_1.S; 0s disk-cache, remote-cache
+13165	    Compiling src/ctype/iscntrl.c [for tool]; 0s disk-cache, remote-cache
+13165	    [Scann] Compiling compiler-rt/lib/builtins/ashlti3.c [for tool]
+13165	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_4_2.S; 0s disk-cache
+13368	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,528 / 4,197][0m 5 actions, 0 running
+13368	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_8_2.S; 0s disk-cache, remote-cache
+13368	    Compiling src/thread/pthread_setcancelstate.c [for tool]; 0s disk-cache, remote-cache
+13368	    Compiling src/thread/pthread_setattr_default_np.c [for tool]; 0s disk-cache, remote-cache
+13368	    Compiling src/time/strftime.c; 0s disk-cache, remote-cache
+13368	    [Scann] Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_8_3.S
+13589	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,551 / 4,197][0m 8 actions, 0 running
+13589	    Compiling src/time/mktime.c; 0s disk-cache, remote-cache
+13589	    Compiling compiler-rt/lib/builtins/subtf3.c [for tool]; 0s disk-cache, remote-cache
+13589	    Compiling compiler-rt/lib/builtins/clzsi2.c [for tool]; 0s disk-cache, remote-cache
+13589	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_16_3.S; 0s disk-cache, remote-cache
+13589	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_cas_16_4.S; 0s disk-cache, remote-cache
+13589	    Compiling src/thread/pthread_rwlock_wrlock.c [for tool]; 0s disk-cache, remote-cache
+13589	    Compiling src/thread/pthread_rwlock_unlock.c [for tool]; 0s disk-cache, remote-cache
+13589	    [Scann] Compiling src/ctype/isspace.c [for tool]
+13791	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,577 / 4,197][0m 7 actions, 0 running
+13791	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_1_4.S; 0s disk-cache, remote-cache
+13791	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_1_5.S; 0s disk-cache, remote-cache
+13791	    Compiling compiler-rt/lib/builtins/multc3.c [for tool]; 0s disk-cache, remote-cache
+13791	    Compiling src/thread/pthread_rwlock_rdlock.c [for tool]; 0s disk-cache, remote-cache
+13791	    Compiling src/thread/pthread_rwlock_init.c [for tool]; 0s disk-cache, remote-cache
+13791	    Compiling src/ctype/iswalpha.c [for tool]; 0s disk-cache, remote-cache
+13792	    [Scann] Compiling compiler-rt/lib/builtins/comparedf2.c [for tool]
+13991	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,604 / 4,197][0m 8 actions, 0 running
+13992	    Compiling src/thread/pthread_mutexattr_setpshared.c [for tool]; 0s disk-cache, remote-cache
+13992	    Compiling compiler-rt/lib/builtins/ctzsi2.c [for tool]; 0s disk-cache, remote-cache
+13992	    Compiling compiler-rt/lib/builtins/floattitf.c [for tool]; 0s disk-cache, remote-cache
+13992	    Compiling src/thread/pthread_mutexattr_setprotocol.c [for tool]; 0s disk-cache, remote-cache
+13992	    Compiling src/ctype/iswctype.c [for tool]; 0s disk-cache, remote-cache
+13992	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_4_2.S; 0s disk-cache, remote-cache
+13992	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_4_3.S; 0s disk-cache, remote-cache
+13992	    [Scann] Compiling src/time/ftime.c
+14194	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,635 / 4,197][0m 8 actions, 0 running
+14194	    Compiling src/thread/pthread_mutex_timedlock.c [for tool]; 0s disk-cache, remote-cache
+14194	    Compiling src/time/ctime.c; 0s disk-cache, remote-cache
+14194	    Compiling compiler-rt/lib/builtins/fixunstfsi.c [for tool]; 0s disk-cache, remote-cache
+14194	    Compiling src/ctype/iswprint.c [for tool]; 0s disk-cache, remote-cache
+14194	    [Prepa] Compiling src/thread/pthread_mutex_lock.c [for tool]
+14195	    Compiling compiler-rt/lib/builtins/divmoddi4.c [for tool]; 0s disk-cache, remote-cache
+14195	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_swp_8_5.S; 0s disk-cache, remote-cache
+14195	    [Scann] Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_1_1.S
+14403	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,664 / 4,197][0m 8 actions, 0 running
+14403	    Compiling compiler-rt/lib/builtins/divsc3.c [for tool]; 0s disk-cache, remote-cache
+14403	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_2_2.S; 0s disk-cache, remote-cache
+14403	    Compiling src/thread/pthread_key_create.c [for tool]; 0s disk-cache, remote-cache
+14404	    Compiling compiler-rt/lib/builtins/fixtfdi.c [for tool]; 0s disk-cache, remote-cache
+14404	    [Prepa] Compiling src/time/clock_getres.c
+14404	    [Prepa] Compiling src/thread/pthread_join.c [for tool]
+14404	    [Prepa] Compiling src/ctype/iswxdigit.c [for tool]
+14404	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_2_3.S; 0s disk-cache, remote-cache
+14603	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,698 / 4,197][0m 8 actions, 0 running
+14603	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_8_1.S; 0s disk-cache, remote-cache
+14603	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldadd_8_2.S; 0s disk-cache, remote-cache
+14603	    Compiling compiler-rt/lib/builtins/extendhfsf2.c [for tool]; 0s disk-cache, remote-cache
+14603	    Compiling compiler-rt/lib/builtins/divtf3.c [for tool]; 0s disk-cache, remote-cache
+14603	    Compiling src/thread/pthread_equal.c [for tool]; 0s disk-cache, remote-cache
+14603	    Compiling src/time/asctime.c; 0s disk-cache, remote-cache
+14603	    [Scann] Compiling src/thread/pthread_detach.c [for tool]
+14603	    [Prepa] Compiling src/ctype/toupper.c [for tool]
+14805	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,722 / 4,197][0m 8 actions, 0 running
+14805	    Compiling compiler-rt/lib/builtins/addtf3.c [for tool]; 0s disk-cache, remote-cache
+14805	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldclr_1_2.S; 0s disk-cache, remote-cache
+14805	    Compiling compiler-rt/lib/builtins/ffsti2.c [for tool]; 0s disk-cache, remote-cache
+14805	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldclr_1_3.S; 0s disk-cache, remote-cache
+14805	    Compiling src/thread/pthread_condattr_destroy.c [for tool]; 0s disk-cache, remote-cache
+14805	    Compiling src/time/__tz.c; 0s disk-cache
+14805	    Compiling src/ctype/wctrans.c [for tool]; 0s disk-cache
+14805	    Compiling src/thread/pthread_cond_wait.c [for tool]; 0s disk-cache
+15005	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,753 / 4,197][0m 8 actions, 0 running
+15005	    Compiling compiler-rt/lib/builtins/clear_cache.c [for tool]; 0s disk-cache, remote-cache
+15006	    Compiling src/time/__month_to_secs.c; 0s disk-cache, remote-cache
+15006	    Compiling src/dirent/closedir.c [for tool]; 0s disk-cache, remote-cache
+15006	    Compiling src/thread/pthread_cleanup_push.c [for tool]; 0s disk-cache, remote-cache
+15006	    Compiling compiler-rt/lib/builtins/fixsfsi.c [for tool]; 0s disk-cache, remote-cache
+15006	    [Prepa] Compiling src/thread/pthread_cancel.c [for tool]
+15006	    [Scann] Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldclr_4_2.S
+15207	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,782 / 4,197][0m 8 actions, 0 running
+15207	    Compiling compiler-rt/lib/builtins/fixunsdfsi.c [for tool]; 0s disk-cache, remote-cache
+15207	    Compiling compiler-rt/lib/builtins/udivti3.c [for tool]; 0s disk-cache, remote-cache
+15207	    Compiling src/thread/pthread_barrier_init.c [for tool]; 0s disk-cache, remote-cache
+15207	    Compiling compiler-rt/lib/builtins/udivsi3.c [for tool]; 0s disk-cache, remote-cache
+15207	    Compiling src/thread/pthread_barrier_destroy.c [for tool]; 0s disk-cache, remote-cache
+15207	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldclr_8_2.S; 0s disk-cache, remote-cache
+15207	    [Prepa] Compiling src/dirent/posix_getdents.c [for tool]
+15207	    [Prepa] Compiling src/thread/tss_delete.c
+15415	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,814 / 4,197][0m 7 actions, 0 running
+15415	    Compiling src/dirent/rewinddir.c [for tool]; 0s disk-cache, remote-cache
+15415	    Compiling compiler-rt/lib/builtins/truncdfsf2.c [for tool]; 0s disk-cache, remote-cache
+15415	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_1_1.S; 0s disk-cache, remote-cache
+15415	    Compiling src/thread/pthread_attr_setguardsize.c [for tool]; 0s disk-cache, remote-cache
+15415	    Compiling src/thread/thrd_yield.c; 0s disk-cache, remote-cache
+15415	    Compiling src/thread/pthread_attr_setdetachstate.c [for tool]; 0s disk-cache, remote-cache
+15415	    [Scann] Compiling compiler-rt/lib/builtins/truncdfhf2.c [for tool]
+15615	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,853 / 4,197][0m 7 actions, 0 running
+15615	    Compiling src/thread/mtx_lock.c [for tool]; 0s disk-cache, remote-cache
+15615	    Compiling compiler-rt/lib/builtins/popcountti2.c [for tool]; 0s disk-cache, remote-cache
+15615	    Compiling src/thread/thrd_create.c; 0s disk-cache, remote-cache
+15616	    Compiling compiler-rt/lib/builtins/popcountsi2.c [for tool]; 0s disk-cache, remote-cache
+15616	    Compiling compiler-rt/lib/builtins/floattisf.c [for tool]; 0s disk-cache, remote-cache
+15616	    [Prepa] Compiling src/thread/mtx_init.c [for tool]
+15616	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_2_2.S; 0s disk-cache
+15816	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,891 / 4,197][0m 8 actions, 0 running
+15816	    Compiling compiler-rt/lib/builtins/floatuntidf.c [for tool]; 0s disk-cache, remote-cache
+15816	    Compiling compiler-rt/lib/builtins/negti2.c [for tool]; 0s disk-cache, remote-cache
+15816	    Compiling compiler-rt/lib/builtins/negsf2.c [for tool]; 0s disk-cache, remote-cache
+15816	    Compiling src/thread/cnd_broadcast.c [for tool]; 0s disk-cache, remote-cache
+15816	    Compiling src/thread/cnd_destroy.c [for tool]; 0s disk-cache, remote-cache
+15816	    Compiling src/env/__stack_chk_fail.c [for tool]; 0s disk-cache, remote-cache
+15816	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_4_2.S; 0s disk-cache, remote-cache
+15816	    [Scann] Compiling src/thread/sem_timedwait.c
+16031	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,925 / 4,197][0m 8 actions, 0 running
+16031	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_8_1.S; 0s disk-cache, remote-cache
+16031	    Compiling compiler-rt/lib/builtins/muloti4.c [for tool]; 0s disk-cache, remote-cache
+16032	    Compiling compiler-rt/lib/builtins/mulosi4.c [for tool]; 0s disk-cache, remote-cache
+16032	    [Prepa] Compiling src/thread/__lock.c [for tool]
+16032	    Compiling compiler-rt/lib/builtins/moddi3.c [for tool]; 0s disk-cache, remote-cache
+16032	    [Prepa] Compiling src/env/secure_getenv.c [for tool]
+16032	    Compiling src/termios/tcsetwinsize.c [for tool]; 0s disk-cache, remote-cache
+16032	    Compiling src/thread/sem_init.c; 0s disk-cache
+16232	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,954 / 4,197][0m 8 actions, 0 running
+16233	    Compiling src/termios/tcflow.c [for tool]; 0s disk-cache, remote-cache
+16233	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_1_2.S; 0s disk-cache, remote-cache
+16233	    Compiling src/thread/pthread_testcancel.c; 0s disk-cache, remote-cache
+16234	    Compiling src/errno/__errno_location.c [for tool]; 0s disk-cache, remote-cache
+16234	    Compiling src/termios/tcdrain.c [for tool]; 0s disk-cache, remote-cache
+16234	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_1_4.S; 0s disk-cache, remote-cache
+16234	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_1_3.S; 0s disk-cache, remote-cache
+16234	    Compiling src/termios/cfsetspeed.c [for tool]; 0s disk-cache
+16435	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[1,978 / 4,197][0m 8 actions, 0 running
+16436	    Compiling src/temp/mkstemp.c [for tool]; 0s disk-cache, remote-cache
+16436	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_4_2.S; 0s disk-cache, remote-cache
+16436	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_4_3.S; 0s disk-cache, remote-cache
+16436	    Compiling src/temp/mkostemps.c [for tool]; 0s disk-cache, remote-cache
+16436	    Compiling src/thread/pthread_spin_lock.c; 0s disk-cache, remote-cache
+16436	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldset_4_4.S; 0s disk-cache, remote-cache
+16436	    [Scann] Compiling src/temp/mkostemp.c [for tool]
+16436	    [Scann] Compiling src/exit/abort.c [for tool]
+16637	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,017 / 4,197][0m 7 actions, 0 running
+16637	    Compiling src/complex/__cexp.c; 0s disk-cache, remote-cache
+16637	    Copying files to directory external/llvm+/toolchain/linux_aarch64_cc_toolchain_resource_directory; 0s disk-cache, remote-cache
+16637	    Compiling src/complex/__cexpf.c; 0s disk-cache, remote-cache
+16637	    Compiling src/string/wcsspn.c [for tool]; 0s disk-cache, remote-cache
+16637	    Compiling src/thread/pthread_setschedprio.c; 0s disk-cache, remote-cache
+16637	    [Prepa] Compiling src/string/wcsrchr.c [for tool]
+16637	    Compiling src/exit/atexit.c [for tool]; 0s disk-cache, remote-cache
+16843	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,045 / 4,197][0m 7 actions, 0 running
+16843	    Compiling src/thread/pthread_setconcurrency.c; 0s disk-cache, remote-cache
+16843	    Compiling src/complex/cacosl.c; 0s disk-cache, remote-cache
+16843	    Compiling src/fcntl/creat.c [for tool]; 0s disk-cache, remote-cache
+16843	    Compiling src/string/wcscspn.c [for tool]; 0s disk-cache, remote-cache
+16843	    Compiling src/complex/carg.c; 0s disk-cache, remote-cache
+16843	    Compiling src/complex/cargf.c; 0s disk-cache, remote-cache
+16843	    [Scann] Compiling src/string/wcscpy.c [for tool]
+17044	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,078 / 4,197][0m 6 actions, 0 running
+17045	    Compiling src/thread/pthread_self.c; 0s disk-cache, remote-cache
+17045	    Compiling src/fcntl/posix_fadvise.c [for tool]; 0s disk-cache, remote-cache
+17045	    Compiling src/string/strtok_r.c [for tool]; 0s disk-cache, remote-cache
+17045	    Compiling src/complex/catanhl.c; 0s disk-cache, remote-cache
+17045	    [Prepa] Compiling src/complex/catanl.c
+17045	    Compiling src/string/strtok.c [for tool]; 0s disk-cache
+17247	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,107 / 4,197][0m 8 actions, 0 running
+17247	    Compiling src/fenv/feholdexcept.c [for tool]; 0s disk-cache, remote-cache
+17247	    Compiling src/complex/clog.c; 0s disk-cache, remote-cache
+17247	    Compiling src/complex/clogf.c; 0s disk-cache, remote-cache
+17247	    Compiling src/string/strpbrk.c [for tool]; 0s disk-cache, remote-cache
+17247	    Compiling src/thread/pthread_rwlock_wrlock.c; 0s disk-cache, remote-cache
+17247	    Compiling src/string/strnlen.c [for tool]; 0s disk-cache, remote-cache
+17247	    [Prepa] Compiling src/complex/conj.c
+17247	    Compiling src/complex/clogl.c; 0s disk-cache
+17447	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,136 / 4,197][0m 7 actions, 0 running
+17447	    Compiling src/thread/pthread_rwlock_tryrdlock.c; 0s disk-cache, remote-cache
+17447	    Compiling src/complex/creall.c; 0s disk-cache, remote-cache
+17447	    Compiling src/complex/csin.c; 0s disk-cache, remote-cache
+17448	    Compiling src/string/strlcpy.c [for tool]; 0s disk-cache, remote-cache
+17448	    Compiling src/complex/csinf.c; 0s disk-cache, remote-cache
+17448	    Compiling src/internal/defsysinfo.c [for tool]; 0s disk-cache, remote-cache
+17448	    [Prepa] Compiling src/string/strlcat.c [for tool]
+17657	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,162 / 4,197][0m 7 actions, 0 running
+17657	    Compiling src/thread/pthread_rwlock_rdlock.c; 0s disk-cache, remote-cache
+17657	    Compiling src/string/strcmp.c [for tool]; 0s disk-cache, remote-cache
+17657	    Compiling src/complex/ctanhl.c; 0s disk-cache, remote-cache
+17657	    Compiling src/string/strchrnul.c [for tool]; 0s disk-cache, remote-cache
+17657	    Compiling src/internal/intscan.c [for tool]; 0s disk-cache, remote-cache
+17657	    Compiling src/complex/ctanl.c; 0s disk-cache
+17657	    [Prepa] Compiling src/conf/confstr.c
+17859	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,184 / 4,197][0m 8 actions, 0 running
+17860	    Compiling src/internal/procfdname.c [for tool]; 0s disk-cache, remote-cache
+17860	    Compiling src/crypt/crypt_md5.c; 0s disk-cache, remote-cache
+17861	    Compiling src/thread/pthread_once.c; 0s disk-cache, remote-cache
+17861	    Compiling src/crypt/crypt_r.c; 0s disk-cache, remote-cache
+17861	    Compiling src/string/stpcpy.c [for tool]; 0s disk-cache, remote-cache
+17861	    Compiling src/crypt/crypt_sha256.c; 0s disk-cache, remote-cache
+17861	    [Prepa] Compiling src/string/rindex.c [for tool]
+17861	    [Scann] Compiling src/crypt/crypt_sha512.c
+18064	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,208 / 4,197][0m 7 actions, 0 running
+18064	    Compiling src/string/memcmp.c [for tool]; 0s disk-cache, remote-cache
+18064	    Compiling src/ctype/isascii.c; 0s disk-cache, remote-cache
+18064	    Compiling src/ctype/isblank.c; 0s disk-cache, remote-cache
+18065	    Compiling src/thread/pthread_mutexattr_setpshared.c; 0s disk-cache, remote-cache
+18065	    Compiling src/ctype/iscntrl.c; 0s disk-cache, remote-cache
+18065	    Compiling src/ctype/isdigit.c; 0s disk-cache, remote-cache
+18065	    [Scann] Compiling src/string/memchr.c [for tool]
+18268	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,241 / 4,197][0m 8 actions, 0 running
+18268	    Compiling src/thread/pthread_mutex_unlock.c; 0s disk-cache, remote-cache
+18269	    Compiling src/string/bcmp.c [for tool]; 0s disk-cache, remote-cache
+18269	    Compiling src/ctype/iswprint.c; 0s disk-cache, remote-cache
+18269	    Compiling src/string/aarch64/memset.S [for tool]; 0s disk-cache, remote-cache
+18270	    Compiling src/ctype/iswpunct.c; 0s disk-cache, remote-cache
+18270	    [Prepa] Compiling src/ctype/iswupper.c
+18270	    Compiling src/ctype/iswspace.c; 0s disk-cache, remote-cache
+18270	    [Scann] Compiling src/ipc/msgrcv.c [for tool]
+18468	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,275 / 4,197][0m 8 actions, 0 running
+18469	    Compiling src/stdlib/qsort.c [for tool]; 0s disk-cache, remote-cache
+18469	    Compiling src/dirent/opendir.c; 0s disk-cache, remote-cache
+18469	    Compiling src/stdlib/lldiv.c [for tool]; 0s disk-cache, remote-cache
+18469	    Compiling src/dirent/posix_getdents.c; 0s disk-cache, remote-cache
+18469	    [Prepa] Compiling src/dirent/readdir_r.c
+18469	    Compiling src/dirent/readdir.c; 0s disk-cache, remote-cache
+18469	    Compiling src/ipc/semop.c [for tool]; 0s disk-cache, remote-cache
+18469	    [Scann] Compiling src/thread/pthread_mutex_init.c
+18677	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,301 / 4,197][0m 8 actions, 0 running
+18677	    Compiling src/stdlib/gcvt.c [for tool]; 0s disk-cache, remote-cache
+18677	    Compiling src/env/__stack_chk_fail.c; 0s disk-cache, remote-cache
+18677	    Compiling src/env/clearenv.c; 0s disk-cache, remote-cache
+18678	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_1_4.S [for tool]; 0s disk-cache, remote-cache
+18678	    Compiling src/env/getenv.c; 0s disk-cache, remote-cache
+18678	    Compiling src/thread/pthread_mutex_consistent.c; 0s disk-cache, remote-cache
+18678	    [Prepa] Compiling src/env/putenv.c
+18678	    Compiling src/stdlib/fcvt.c [for tool]; 0s disk-cache
+18878	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,328 / 4,197][0m 5 actions, 0 running
+18878	    Compiling src/exit/atexit.c; 0s disk-cache, remote-cache
+18878	    Compiling src/ipc/shmget.c [for tool]; 0s disk-cache, remote-cache
+18878	    Compiling src/thread/pthread_join.c; 0s disk-cache, remote-cache
+18878	    [Prepa] Compiling src/exit/exit.c
+18878	    [Scann] Compiling src/stdlib/atoi.c [for tool]
+19078	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,352 / 4,197][0m 7 actions, 0 running
+19079	    Compiling src/stdio/vwscanf.c [for tool]; 0s disk-cache, remote-cache
+19079	    Compiling src/thread/pthread_getname_np.c; 0s disk-cache, remote-cache
+19079	    Compiling src/ldso/dladdr.c [for tool]; 0s disk-cache, remote-cache
+19079	    Compiling src/stdio/vwprintf.c [for tool]; 0s disk-cache, remote-cache
+19080	    Compiling src/fenv/fesetround.c; 0s disk-cache, remote-cache
+19080	    [Prepa] Compiling src/fenv/feupdateenv.c
+19080	    [Prepa] Compiling src/internal/defsysinfo.c
+19280	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,379 / 4,197][0m 8 actions, 0 running
+19280	    Compiling src/ipc/msgctl.c; 0s disk-cache, remote-cache
+19281	    Compiling src/ipc/msgget.c; 0s disk-cache, remote-cache
+19281	    Compiling src/ipc/ftok.c; 0s disk-cache, remote-cache
+19281	    Compiling src/stdio/vscanf.c [for tool]; 0s disk-cache, remote-cache
+19281	    Compiling src/ipc/msgrcv.c; 0s disk-cache, remote-cache
+19281	    [Prepa] Compiling src/thread/pthread_equal.c
+19281	    Compiling src/ldso/dlinfo.c [for tool]; 0s disk-cache, remote-cache
+19281	    Compiling src/stdio/vprintf.c [for tool]; 0s disk-cache
+19484	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,411 / 4,197][0m 7 actions, 0 running
+19484	    Compiling src/ldso/dlerror.c; 0s disk-cache, remote-cache
+19484	    Compiling src/ldso/dlclose.c; 0s disk-cache, remote-cache
+19484	    [Prepa] Compiling src/stdio/ungetwc.c [for tool]
+19484	    Compiling src/ldso/dlinfo.c; 0s disk-cache, remote-cache
+19484	    Compiling src/stdio/ungetc.c [for tool]; 0s disk-cache, remote-cache
+19484	    Compiling src/legacy/err.c [for tool]; 0s disk-cache, remote-cache
+19484	    [Scann] Compiling src/ldso/dlopen.c
+19712	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,445 / 4,197][0m 8 actions, 0 running
+19712	    Compiling src/legacy/ulimit.c; 0s disk-cache, remote-cache
+19712	    Compiling src/legacy/utmpx.c; 0s disk-cache, remote-cache
+19712	    Compiling src/thread/pthread_cond_timedwait.c; 0s disk-cache, remote-cache
+19712	    Compiling src/stdio/stderr.c [for tool]; 0s disk-cache, remote-cache
+19712	    Compiling src/stdio/stdin.c [for tool]; 0s disk-cache, remote-cache
+19712	    Compiling src/legacy/valloc.c; 0s disk-cache, remote-cache
+19712	    Compiling src/linux/adjtime.c; 0s disk-cache, remote-cache
+19712	    [Scann] Compiling src/legacy/getloadavg.c [for tool]
+19912	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,479 / 4,197][0m 8 actions, 0 running
+19912	    Compiling src/stdio/scanf.c [for tool]; 0s disk-cache, remote-cache
+19912	    Compiling src/thread/pthread_cond_broadcast.c; 0s disk-cache, remote-cache
+19912	    Compiling src/linux/flock.c; 0s disk-cache, remote-cache
+19912	    Compiling src/linux/getdents.c; 0s disk-cache, remote-cache
+19912	    Compiling src/linux/getrandom.c; 0s disk-cache, remote-cache
+19912	    Compiling src/linux/gettid.c; 0s disk-cache, remote-cache
+19912	    [Prepa] Compiling src/stdio/rewind.c [for tool]
+19912	    [Scann] Compiling src/legacy/isastream.c [for tool]
+20117	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,509 / 4,197][0m 8 actions, 0 running
+20117	    Compiling src/legacy/utmpx.c [for tool]; 0s disk-cache, remote-cache
+20117	    Compiling src/linux/personality.c; 0s disk-cache, remote-cache
+20117	    Compiling src/linux/pivot_root.c; 0s disk-cache, remote-cache
+20117	    Compiling src/thread/pthread_barrierattr_init.c; 0s disk-cache, remote-cache
+20117	    Compiling src/stdio/putchar_unlocked.c [for tool]; 0s disk-cache, remote-cache
+20117	    Compiling src/linux/prctl.c; 0s disk-cache, remote-cache
+20117	    [Prepa] Compiling src/stdio/putchar.c [for tool]
+20117	    [Scann] Compiling src/linux/preadv2.c
+20326	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,544 / 4,197][0m 8 actions, 0 running
+20326	    Compiling src/stdio/open_wmemstream.c [for tool]; 0s disk-cache, remote-cache
+20326	    Compiling src/stdio/open_memstream.c [for tool]; 0s disk-cache, remote-cache
+20326	    Compiling src/linux/sethostname.c; 0s disk-cache, remote-cache
+20326	    Compiling src/thread/pthread_barrier_destroy.c; 0s disk-cache, remote-cache
+20326	    Compiling src/linux/setns.c; 0s disk-cache, remote-cache
+20326	    Compiling src/linux/signalfd.c; 0s disk-cache, remote-cache
+20326	    Compiling src/linux/settimeofday.c; 0s disk-cache, remote-cache
+20326	    [Scann] Compiling src/linux/brk.c [for tool]
+20527	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,577 / 4,197][0m 8 actions, 0 running
+20528	    Compiling src/stdio/getline.c [for tool]; 0s disk-cache, remote-cache
+20528	    Compiling src/thread/pthread_attr_setschedpolicy.c; 0s disk-cache, remote-cache
+20528	    Compiling src/linux/wait4.c; 0s disk-cache, remote-cache
+20528	    Compiling src/linux/wait3.c; 0s disk-cache, remote-cache
+20528	    Compiling src/stdio/getdelim.c [for tool]; 0s disk-cache, remote-cache
+20528	    [Prepa] Compiling src/linux/clock_adjtime.c [for tool]
+20528	    Compiling src/linux/xattr.c; 0s disk-cache
+20528	    Compiling src/locale/__lctrans.c; 0s disk-cache
+20729	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,608 / 4,197][0m 8 actions, 0 running
+20729	    Compiling src/linux/epoll.c [for tool]; 0s disk-cache, remote-cache
+20729	    Compiling src/stdio/fwprintf.c [for tool]; 0s disk-cache, remote-cache
+20729	    Compiling src/thread/pthread_attr_setdetachstate.c; 0s disk-cache, remote-cache
+20729	    Compiling src/locale/localeconv.c; 0s disk-cache, remote-cache
+20729	    Compiling src/locale/locale_map.c; 0s disk-cache, remote-cache
+20729	    Compiling src/locale/newlocale.c; 0s disk-cache, remote-cache
+20729	    Compiling src/stdio/fwide.c [for tool]; 0s disk-cache, remote-cache
+20729	    [Prepa] Compiling src/locale/pleval.c
+20934	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,634 / 4,197][0m 8 actions, 0 running
+20934	    Compiling src/thread/pthread_attr_destroy.c; 0s disk-cache, remote-cache
+20934	    Compiling src/malloc/calloc.c; 0s disk-cache, remote-cache
+20934	    Compiling src/linux/fanotify.c [for tool]; 0s disk-cache, remote-cache
+20934	    Compiling src/malloc/free.c; 0s disk-cache, remote-cache
+20934	    Compiling src/stdio/fscanf.c [for tool]; 0s disk-cache, remote-cache
+20934	    [Prepa] Compiling src/malloc/libc_calloc.c
+20934	    Compiling src/malloc/lite_malloc.c; 0s disk-cache
+20934	    Compiling src/stdio/freopen.c [for tool]; 0s disk-cache
+21133	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,670 / 4,197][0m 8 actions, 0 running
+21133	    Compiling src/math/__cosl.c; 0s disk-cache, remote-cache
+21133	    Compiling src/math/__expo2.c; 0s disk-cache, remote-cache
+21133	    Compiling src/stdio/fopencookie.c [for tool]; 0s disk-cache, remote-cache
+21133	    Compiling src/math/__expo2f.c; 0s disk-cache, remote-cache
+21133	    Compiling src/math/__fpclassify.c; 0s disk-cache, remote-cache
+21133	    [Prepa] Compiling src/linux/inotify.c [for tool]
+21134	    Compiling src/stdio/fopen.c [for tool]; 0s disk-cache, remote-cache
+21134	    Compiling src/thread/mtx_lock.c; 0s disk-cache
+21336	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,700 / 4,197][0m 7 actions, 0 running
+21336	    Compiling src/math/__math_xflow.c; 0s disk-cache, remote-cache
+21336	    Compiling src/linux/klogctl.c [for tool]; 0s disk-cache, remote-cache
+21336	    Compiling src/thread/lock_ptc.c; 0s disk-cache, remote-cache
+21336	    [Prepa] Compiling src/stdio/fgetln.c [for tool]
+21336	    Compiling src/math/__math_xflowf.c; 0s disk-cache, remote-cache
+21336	    Compiling src/stdio/fgetpos.c [for tool]; 0s disk-cache, remote-cache
+21336	    Compiling src/math/__polevll.c; 0s disk-cache
+21538	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,730 / 4,197][0m 8 actions, 0 running
+21538	    Compiling src/math/__tandf.c; 0s disk-cache, remote-cache
+21538	    Compiling src/stdio/ext2.c [for tool]; 0s disk-cache, remote-cache
+21538	    Compiling src/math/__tanl.c; 0s disk-cache, remote-cache
+21538	    Compiling src/thread/cnd_signal.c; 0s disk-cache, remote-cache
+21538	    Compiling external/llvm++llvm+llvm-project/compiler-rt/lse_ldeor_1_3.S [for tool]; 0s disk-cache, remote-cache
+21538	    Compiling src/math/aarch64/ceilf.c; 0s disk-cache
+21538	    Compiling src/stdio/ext.c [for tool]; 0s disk-cache, remote-cache
+21538	    Compiling src/math/aarch64/ceil.c; 0s disk-cache, remote-cache
+21750	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,762 / 4,197][0m 6 actions, 0 running
+21750	    Compiling src/stdio/__toread.c [for tool]; 0s disk-cache, remote-cache
+21750	    Compiling src/linux/name_to_handle_at.c [for tool]; 0s disk-cache, remote-cache
+21750	    Compiling src/stdio/__stdout_write.c [for tool]; 0s disk-cache, remote-cache
+21750	    Compiling src/math/aarch64/llroundf.c; 0s disk-cache, remote-cache
+21750	    Compiling src/thread/call_once.c; 0s disk-cache, remote-cache
+21750	    [Scann] Compiling src/math/aarch64/lrint.c
+21952	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,799 / 4,197][0m 8 actions, 0 running
+21952	    Compiling src/stdio/__fclose_ca.c [for tool]; 0s disk-cache, remote-cache
+21952	    Compiling src/stat/utimensat.c [for tool]; 0s disk-cache, remote-cache
+21952	    Compiling src/math/acos.c; 0s disk-cache, remote-cache
+21952	    Compiling src/math/acosf.c; 0s disk-cache, remote-cache
+21952	    Compiling src/thread/aarch64/__set_thread_area.c; 0s disk-cache, remote-cache
+21952	    Compiling src/math/acosh.c; 0s disk-cache, remote-cache
+21952	    Compiling src/linux/preadv2.c [for tool]; 0s disk-cache, remote-cache
+21952	    Compiling src/stat/umask.c [for tool]; 0s disk-cache
+22154	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,842 / 4,197][0m 8 actions, 0 running
+22154	    Compiling src/math/atanf.c; 0s disk-cache, remote-cache
+22154	    Compiling src/stat/fstat.c [for tool]; 0s disk-cache, remote-cache
+22154	    Compiling src/termios/tcgetwinsize.c; 0s disk-cache, remote-cache
+22154	    Compiling src/linux/quotactl.c [for tool]; 0s disk-cache, remote-cache
+22154	    Compiling src/stat/fchmodat.c [for tool]; 0s disk-cache, remote-cache
+22154	    [Prepa] Compiling src/math/atanh.c
+22154	    [Prepa] Compiling src/stat/fchmod.c [for tool]
+22154	    [Prepa] Compiling src/math/atanhf.c
+22357	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,876 / 4,197][0m 7 actions, 0 running
+22357	    Compiling src/signal/sigrtmax.c [for tool]; 0s disk-cache, remote-cache
+22358	    Compiling src/linux/renameat2.c [for tool]; 0s disk-cache, remote-cache
+22358	    Compiling src/math/cosf.c; 0s disk-cache, remote-cache
+22358	    Compiling src/signal/sigrelse.c [for tool]; 0s disk-cache, remote-cache
+22358	    Compiling src/signal/sigqueue.c [for tool]; 0s disk-cache, remote-cache
+22359	    [Scann] Compiling src/math/cosh.c
+22359	    [Prepa] Compiling src/termios/tcdrain.c
+22558	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,918 / 4,197][0m 7 actions, 0 running
+22558	    Compiling src/signal/sigandset.c [for tool]; 0s disk-cache, remote-cache
+22558	    Compiling src/linux/setgroups.c [for tool]; 0s disk-cache, remote-cache
+22558	    Compiling src/math/exp2l.c; 0s disk-cache, remote-cache
+22558	    Compiling src/math/exp_data.c; 0s disk-cache, remote-cache
+22558	    Compiling src/temp/mktemp.c; 0s disk-cache, remote-cache
+22558	    [Prepa] Compiling src/math/expf.c
+22558	    [Prepa] Compiling src/signal/sigaddset.c [for tool]
+22759	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,954 / 4,197][0m 8 actions, 0 running
+22759	    Compiling src/signal/block.c [for tool]; 0s disk-cache, remote-cache
+22759	    Compiling src/math/fmaxl.c; 0s disk-cache, remote-cache
+22759	    Compiling src/math/fminl.c; 0s disk-cache, remote-cache
+22759	    Compiling src/select/select.c [for tool]; 0s disk-cache, remote-cache
+22759	    Compiling src/temp/mkdtemp.c; 0s disk-cache, remote-cache
+22759	    Compiling src/math/fmod.c; 0s disk-cache, remote-cache
+22760	    Compiling src/math/fmodf.c; 0s disk-cache, remote-cache
+22760	    Compiling src/linux/splice.c [for tool]; 0s disk-cache
+22960	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[2,994 / 4,197][0m 8 actions, 0 running
+22960	    Compiling src/math/ldexp.c; 0s disk-cache, remote-cache
+22960	    Compiling src/search/lsearch.c [for tool]; 0s disk-cache, remote-cache
+22960	    Compiling src/string/wmemcmp.c; 0s disk-cache, remote-cache
+22960	    Compiling src/math/ldexpl.c; 0s disk-cache, remote-cache
+22960	    Compiling src/linux/syncfs.c [for tool]; 0s disk-cache, remote-cache
+22960	    Compiling src/math/ldexpf.c; 0s disk-cache, remote-cache
+22961	    Compiling src/math/lgamma.c; 0s disk-cache, remote-cache
+22961	    Compiling src/search/insque.c [for tool]; 0s disk-cache, remote-cache
+23165	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,037 / 4,197][0m 8 actions, 0 running
+23166	    Compiling src/sched/sched_get_priority_max.c [for tool]; 0s disk-cache, remote-cache
+23166	    Compiling src/sched/sched_cpucount.c [for tool]; 0s disk-cache, remote-cache
+23166	    Compiling src/math/log2l.c; 0s disk-cache, remote-cache
+23166	    Compiling src/math/log_data.c; 0s disk-cache, remote-cache
+23166	    Compiling src/math/logb.c; 0s disk-cache, remote-cache
+23166	    [Prepa] Compiling src/math/logbf.c
+23166	    [Prepa] Compiling src/linux/vhangup.c [for tool]
+23166	    [Scann] Compiling src/string/wcsrchr.c
+23378	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,063 / 4,197][0m 8 actions, 0 running
+23378	    Compiling src/math/modfl.c; 0s disk-cache, remote-cache
+23379	    Compiling src/linux/wait4.c [for tool]; 0s disk-cache, remote-cache
+23379	    Compiling src/regex/glob.c [for tool]; 0s disk-cache, remote-cache
+23379	    Compiling src/string/wcsncpy.c; 0s disk-cache, remote-cache
+23379	    Compiling src/math/nanl.c; 0s disk-cache, remote-cache
+23380	    Compiling src/math/nanf.c; 0s disk-cache, remote-cache
+23380	    [Scann] Compiling src/math/nearbyintl.c
+23380	    [Prepa] Compiling src/regex/fnmatch.c [for tool]
+23590	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,090 / 4,197][0m 7 actions, 0 running
+23590	    Compiling src/math/powf.c; 0s disk-cache, remote-cache
+23591	    Compiling src/locale/__mo_lookup.c [for tool]; 0s disk-cache, remote-cache
+23591	    Compiling src/string/wcsncasecmp_l.c; 0s disk-cache, remote-cache
+23591	    Compiling src/math/remainder.c; 0s disk-cache, remote-cache
+23591	    Compiling src/process/posix_spawnattr_setsigmask.c [for tool]; 0s disk-cache, remote-cache
+23592	    Compiling src/process/posix_spawnattr_setsigdefault.c [for tool]; 0s disk-cache, remote-cache
+23592	    [Scann] Compiling src/math/remainderf.c
+23794	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,113 / 4,197][0m 8 actions, 0 running
+23795	    Compiling src/math/scalbln.c; 0s disk-cache, remote-cache
+23795	    Compiling src/math/scalblnf.c; 0s disk-cache, remote-cache
+23796	    Compiling src/string/wcsdup.c; 0s disk-cache, remote-cache
+23796	    Compiling src/math/scalblnl.c; 0s disk-cache, remote-cache
+23796	    Compiling src/locale/catclose.c [for tool]; 0s disk-cache, remote-cache
+23797	    [Prepa] Compiling src/process/posix_spawnattr_getsigmask.c [for tool]
+23797	    [Prepa] Compiling src/math/scalbn.c
+23797	    Compiling src/process/posix_spawnattr_getsigdefault.c [for tool]; 0s disk-cache
+23995	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,148 / 4,197][0m 8 actions, 0 running
+23996	    Compiling src/math/sqrt_data.c; 0s disk-cache, remote-cache
+23996	    Compiling src/locale/duplocale.c [for tool]; 0s disk-cache, remote-cache
+23996	    Compiling src/process/posix_spawn_file_actions_addfchdir.c [for tool]; 0s disk-cache, remote-cache
+23996	    Compiling src/string/wcscat.c; 0s disk-cache, remote-cache
+23996	    [Prepa] Compiling src/math/tanf.c
+23996	    Compiling src/math/tan.c; 0s disk-cache, remote-cache
+23996	    Compiling src/math/sqrtl.c; 0s disk-cache, remote-cache
+23996	    [Prepa] Compiling src/process/posix_spawn_file_actions_adddup2.c [for tool]
+24195	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,179 / 4,197][0m 8 actions, 0 running
+24195	    Compiling src/misc/dirname.c; 0s disk-cache, remote-cache
+24196	    Compiling src/misc/ffsl.c; 0s disk-cache, remote-cache
+24196	    Compiling src/misc/ffs.c; 0s disk-cache, remote-cache
+24196	    [Prepa] Compiling src/locale/langinfo.c [for tool]
+24196	    Compiling src/string/wcpcpy.c; 0s disk-cache, remote-cache
+24196	    [Prepa] Compiling src/misc/ffsll.c
+24196	    [Scann] Compiling src/process/execlp.c [for tool]
+24196	    [Prepa] Compiling src/process/execv.c [for tool]
+24396	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,211 / 4,197][0m 8 actions, 0 running
+24396	    Compiling src/prng/rand_r.c [for tool]; 0s disk-cache, remote-cache
+24396	    Compiling src/misc/getrlimit.c; 0s disk-cache, remote-cache
+24396	    Compiling src/misc/getrusage.c; 0s disk-cache, remote-cache
+24396	    Compiling src/string/strtok.c; 0s disk-cache, remote-cache
+24396	    Compiling src/prng/rand.c [for tool]; 0s disk-cache, remote-cache
+24397	    Compiling src/misc/getsubopt.c; 0s disk-cache, remote-cache
+24397	    [Prepa] Compiling src/misc/initgroups.c
+24397	    Compiling src/locale/pleval.c [for tool]; 0s disk-cache
+24597	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,253 / 4,197][0m 8 actions, 0 running
+24597	    Compiling src/passwd/putgrent.c [for tool]; 0s disk-cache, remote-cache
+24597	    Compiling src/locale/strxfrm.c [for tool]; 0s disk-cache, remote-cache
+24597	    [Prepa] Compiling src/mman/mincore.c
+24597	    [Prepa] Compiling src/passwd/nscd_query.c [for tool]
+24597	    [Prepa] Compiling src/mman/mlockall.c
+24597	    Compiling src/string/strrchr.c; 0s disk-cache, remote-cache
+24597	    Compiling src/mman/mlock.c; 0s disk-cache, remote-cache
+24597	    [Scann] Compiling src/mman/mmap.c
+24797	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,283 / 4,197][0m 8 actions, 0 running
+24797	    Compiling src/mq/mq_open.c; 0s disk-cache, remote-cache
+24797	    Compiling src/mq/mq_notify.c; 0s disk-cache, remote-cache
+24797	    Compiling src/passwd/getpw_r.c [for tool]; 0s disk-cache, remote-cache
+24797	    Compiling src/string/strncpy.c; 0s disk-cache, remote-cache
+24797	    Compiling src/locale/wcsxfrm.c [for tool]; 0s disk-cache, remote-cache
+24798	    Compiling src/mq/mq_receive.c; 0s disk-cache, remote-cache
+24798	    Compiling src/mq/mq_send.c; 0s disk-cache, remote-cache
+24798	    Compiling src/passwd/getpw_a.c [for tool]; 0s disk-cache, remote-cache
+25112	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,291 / 4,197][0m 8 actions, 0 running
+25112	    Compiling src/mq/mq_setattr.c; 0s disk-cache, remote-cache
+25112	    Compiling src/mq/mq_timedreceive.c; 0s disk-cache, remote-cache
+25112	    Compiling src/passwd/getgrouplist.c [for tool]; 0s disk-cache, remote-cache
+25112	    Compiling src/string/strncmp.c; 0s disk-cache, remote-cache
+25112	    Compiling src/malloc/calloc.c [for tool]; 0s disk-cache, remote-cache
+25112	    Compiling src/mq/mq_timedsend.c; 0s disk-cache, remote-cache
+25112	    [Scann] Compiling src/passwd/getgrent_a.c [for tool]
+25113	    [Scann] Compiling src/mq/mq_unlink.c
+25316	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,323 / 4,197][0m 8 actions, 0 running
+25316	    Compiling src/multibyte/mbstowcs.c; 0s disk-cache, remote-cache
+25316	    Compiling src/network/socketpair.c [for tool]; 0s disk-cache, remote-cache
+25316	    Compiling src/multibyte/mbtowc.c; 0s disk-cache, remote-cache
+25316	    Compiling src/network/socket.c [for tool]; 0s disk-cache, remote-cache
+25317	    Compiling src/malloc/mallocng/aligned_alloc.c [for tool]; 0s disk-cache, remote-cache
+25317	    Compiling src/multibyte/wcsnrtombs.c; 0s disk-cache, remote-cache
+25317	    Compiling src/string/strlcpy.c; 0s disk-cache, remote-cache
+25317	    Compiling src/multibyte/wcrtomb.c; 0s disk-cache
+25521	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,355 / 4,197][0m 7 actions, 0 running
+25522	    Compiling src/network/sendmmsg.c [for tool]; 0s disk-cache, remote-cache
+25522	    Compiling src/string/strcspn.c; 0s disk-cache, remote-cache
+25522	    Compiling src/network/ether.c; 0s disk-cache, remote-cache
+25522	    Compiling src/network/ent.c; 0s disk-cache, remote-cache
+25522	    [Prepa] Compiling src/network/gai_strerror.c
+25522	    Compiling src/network/freeaddrinfo.c; 0s disk-cache, remote-cache
+25522	    [Scann] Compiling src/malloc/mallocng/malloc_usable_size.c [for tool]
+25720	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,383 / 4,197][0m 8 actions, 0 running
+25720	    Compiling src/string/strchrnul.c; 0s disk-cache, remote-cache
+25720	    Compiling src/network/getservbyname_r.c; 0s disk-cache, remote-cache
+25720	    Compiling src/malloc/posix_memalign.c [for tool]; 0s disk-cache, remote-cache
+25720	    [Prepa] Compiling src/network/getservbyport.c
+25720	    Compiling src/network/res_msend.c [for tool]; 0s disk-cache, remote-cache
+25720	    [Prepa] Compiling src/network/getservbyport_r.c
+25720	    [Prepa] Compiling src/network/res_mkquery.c [for tool]
+25720	    [Scann] Compiling src/network/getsockname.c
+25923	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,413 / 4,197][0m 8 actions, 0 running
+25924	    Compiling src/network/recv.c [for tool]; 0s disk-cache, remote-cache
+25924	    Compiling src/network/proto.c [for tool]; 0s disk-cache, remote-cache
+25924	    Compiling src/string/strcasecmp.c; 0s disk-cache, remote-cache
+25924	    Compiling src/network/inet_addr.c; 0s disk-cache, remote-cache
+25925	    [Prepa] Compiling src/network/inet_aton.c
+25925	    [Prepa] Compiling src/network/inet_legacy.c
+25925	    Compiling src/math/__cos.c [for tool]; 0s disk-cache, remote-cache
+25925	    Compiling src/network/inet_ntoa.c; 0s disk-cache
+26134	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,442 / 4,197][0m 6 actions, 0 running
+26134	    [Prepa] zig test-obj //projects/skal:skal_width_test
+26134	    Compiling src/network/recv.c; 0s disk-cache, remote-cache
+26134	    Compiling src/network/netlink.c [for tool]; 0s disk-cache, remote-cache
+26134	    Compiling src/math/__expo2f.c [for tool]; 0s disk-cache, remote-cache
+26134	    Compiling src/string/memrchr.c; 0s disk-cache, remote-cache
+26134	    [Scann] Compiling src/network/recvfrom.c
+26350	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,471 / 4,197][0m 8 actions, 0 running
+26350	    [Prepa] zig test-obj //projects/skal:skal_width_test
+26350	    Compiling src/network/sendto.c; 0s disk-cache, remote-cache
+26350	    Compiling src/string/memcmp.c; 0s disk-cache, remote-cache
+26350	    Compiling src/network/serv.c; 0s disk-cache, remote-cache
+26350	    [Prepa] Compiling src/network/setsockopt.c
+26350	    [Prepa] Compiling src/network/inet_pton.c [for tool]
+26350	    [Prepa] Compiling src/math/__invtrigl.c [for tool]
+26350	    Compiling src/network/shutdown.c; 0s disk-cache
+26556	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,500 / 4,197][0m 8 actions, 0 running
+26556	    [Prepa] zig test-obj //projects/skal:skal_width_test
+26556	    [Prepa] zig build-exe //tools/zig/bc_split:bc_split_raw [for tool]
+26557	    Compiling src/math/__math_invalidf.c [for tool]; 0s disk-cache, remote-cache
+26557	    [Prepa] Compiling src/network/in6addr_loopback.c [for tool]
+26557	    Compiling src/passwd/getgrouplist.c; 0s disk-cache, remote-cache
+26557	    [Prepa] Compiling src/passwd/getpw_a.c
+26557	    [Prepa] Compiling src/network/in6addr_any.c [for tool]
+26557	    Compiling src/string/bzero.c; 0s disk-cache
+26755	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,524 / 4,197][0m 8 actions, 0 running
+26755	    Compiling src/passwd/getspnam.c; 0s disk-cache, remote-cache
+26755	    Compiling src/string/aarch64/memset.S; 0s disk-cache, remote-cache
+26755	    Compiling src/network/htonl.c [for tool]; 0s disk-cache, remote-cache
+26755	    Compiling src/math/__math_uflow.c [for tool]; 0s disk-cache, remote-cache
+26755	    Compiling src/passwd/getspnam_r.c; 0s disk-cache, remote-cache
+26755	    Compiling src/network/hstrerror.c [for tool]; 0s disk-cache, remote-cache
+26755	    [Sched] zig test-obj //projects/skal:skal_width_test
+26755	    zig build-obj //projects/skal:skal_raw; 0s disk-cache
+26962	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,542 / 4,197][0m 8 actions, 2 running
+26962	    zig test-obj //projects/skal:skal_width_test; 0s disk-cache, remote-cache, linux-sandbox
+26963	    zig build-obj //projects/skal:skal_raw; 0s disk-cache, remote-cache, linux-sandbox
+26963	    Compiling src/passwd/putspent.c; 0s disk-cache, remote-cache
+26963	    Compiling src/network/getservbyport.c [for tool]; 0s disk-cache, remote-cache
+26963	    Compiling src/prng/__rand48_step.c; 0s disk-cache, remote-cache
+26963	    Compiling src/stdlib/wcstod.c; 0s disk-cache, remote-cache
+26963	    Compiling src/network/getservbyport_r.c [for tool]; 0s disk-cache, remote-cache
+26963	    [Prepa] Compiling src/math/__math_xflowf.c [for tool]
+27172	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,560 / 4,197][0m 8 actions, 2 running
+27172	    zig test-obj //projects/skal:skal_width_test; 0s disk-cache, remote-cache, linux-sandbox
+27172	    zig build-obj //projects/skal:skal_raw; 0s disk-cache, remote-cache, linux-sandbox
+27172	    Compiling src/prng/lrand48.c; 0s disk-cache, remote-cache
+27172	    Compiling src/network/gethostbyname2_r.c [for tool]; 0s disk-cache, remote-cache
+27172	    Compiling src/math/__rem_pio2.c [for tool]; 0s disk-cache, remote-cache
+27172	    Compiling src/stdlib/qsort_nr.c; 0s disk-cache, remote-cache
+27172	    Compiling src/network/gethostbyname2.c [for tool]; 0s disk-cache, remote-cache
+27173	    Compiling src/network/gethostbyname.c [for tool]; 0s disk-cache
+27375	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,580 / 4,197][0m 8 actions, 2 running
+27375	    zig test-obj //projects/skal:skal_width_test; 0s disk-cache, remote-cache, linux-sandbox
+27375	    zig build-obj //projects/skal:skal_raw; 0s disk-cache, remote-cache, linux-sandbox
+27375	    Compiling src/stdlib/llabs.c; 0s disk-cache, remote-cache
+27375	    [Prepa] Compiling src/network/dns_parse.c [for tool]
+27375	    Compiling src/math/__rem_pio2l.c [for tool]; 0s disk-cache, remote-cache
+27375	    [Prepa] Compiling src/network/dn_expand.c [for tool]
+27375	    Compiling src/network/dn_skipname.c [for tool]; 0s disk-cache, remote-cache
+27375	    Compiling src/prng/random.c; 0s disk-cache
+27580	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,600 / 4,197][0m 7 actions, 2 running
+27580	    zig test-obj //projects/skal:skal_width_test; 0s disk-cache, remote-cache, linux-sandbox
+27580	    zig build-obj //projects/skal:skal_raw; 0s disk-cache, remote-cache, linux-sandbox
+27582	    Compiling src/multibyte/wctob.c [for tool]; 0s disk-cache, remote-cache
+27582	    Compiling src/math/__signbitl.c [for tool]; 0s disk-cache, remote-cache
+27582	    [Prepa] Compiling src/multibyte/wcstombs.c [for tool]
+27582	    [Prepa] Compiling src/process/execl.c
+27582	    Compiling src/stdlib/imaxabs.c; 0s disk-cache
+27789	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,625 / 4,197][0m 6 actions, 2 running
+27789	    zig test-obj //projects/skal:skal_width_test; 0s disk-cache, remote-cache, linux-sandbox
+27789	    zig build-obj //projects/skal:skal_raw; 0s disk-cache, remote-cache, linux-sandbox
+27789	    [Prepa] Compiling src/process/execve.c
+27789	    [Prepa] Compiling src/multibyte/mblen.c [for tool]
+27789	    Compiling src/math/__tan.c [for tool]; 0s disk-cache, remote-cache
+27789	    Compiling src/multibyte/mbrlen.c [for tool]; 0s disk-cache, remote-cache
+27988	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,653 / 4,197][0m 8 actions, 2 running
+27988	    zig test-obj //projects/skal:skal_width_test; 1s disk-cache, remote-cache, linux-sandbox
+27988	    zig build-obj //projects/skal:skal_raw; 1s disk-cache, remote-cache, linux-sandbox
+27988	    Compiling src/mq/mq_notify.c [for tool]; 0s disk-cache, remote-cache
+27988	    Compiling src/math/aarch64/fabs.c [for tool]; 0s disk-cache, remote-cache
+27988	    Compiling src/mq/mq_close.c [for tool]; 0s disk-cache, remote-cache
+27988	    Compiling src/mq/mq_getattr.c [for tool]; 0s disk-cache, remote-cache
+27989	    [Prepa] Compiling src/stdlib/atof.c
+27989	    [Prepa] Compiling src/process/posix_spawn_file_actions_addchdir.c
+28190	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,682 / 4,197][0m 8 actions, 2 running
+28190	    zig test-obj //projects/skal:skal_width_test; 1s disk-cache, remote-cache, linux-sandbox
+28190	    zig build-obj //projects/skal:skal_raw; 1s disk-cache, remote-cache, linux-sandbox
+28190	    Compiling src/mman/mlock.c [for tool]; 0s disk-cache, remote-cache
+28190	    Compiling src/process/posix_spawn_file_actions_addopen.c; 0s disk-cache, remote-cache
+28190	    [Prepa] Compiling src/stdio/vwscanf.c
+28190	    [Prepa] Compiling src/mman/mincore.c [for tool]
+28190	    [Prepa] Compiling src/math/aarch64/fmaf.c [for tool]
+28190	    [Scann] Compiling src/mman/madvise.c [for tool]
+28402	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,701 / 4,197][0m 7 actions, 2 running
+28403	    zig test-obj //projects/skal:skal_width_test; 1s disk-cache, remote-cache, linux-sandbox
+28403	    zig build-obj //projects/skal:skal_raw; 1s disk-cache, remote-cache, linux-sandbox
+28403	    Compiling src/misc/setdomainname.c [for tool]; 0s disk-cache, remote-cache
+28403	    Compiling src/stdio/vswprintf.c; 0s disk-cache, remote-cache
+28403	    Compiling src/misc/realpath.c [for tool]; 0s disk-cache, remote-cache
+28403	    Compiling src/math/aarch64/fmin.c [for tool]; 0s disk-cache, remote-cache
+28403	    [Scann] Compiling src/process/posix_spawnattr_getflags.c
+28606	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,728 / 4,197][0m 8 actions, 2 running
+28606	    zig test-obj //projects/skal:skal_width_test; 1s disk-cache, remote-cache, linux-sandbox
+28606	    zig build-obj //projects/skal:skal_raw; 1s disk-cache, remote-cache, linux-sandbox
+28606	    Compiling src/math/aarch64/llround.c [for tool]; 0s disk-cache, remote-cache
+28606	    Compiling src/misc/getrlimit.c [for tool]; 0s disk-cache, remote-cache
+28606	    Compiling src/misc/getresgid.c [for tool]; 0s disk-cache, remote-cache
+28606	    Compiling src/misc/getresuid.c [for tool]; 0s disk-cache, remote-cache
+28606	    Compiling src/stdio/vprintf.c; 0s disk-cache, remote-cache
+28606	    [Prepa] Compiling src/process/posix_spawnattr_init.c
+28808	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,748 / 4,197][0m 8 actions, 2 running
+28808	    zig test-obj //projects/skal:skal_width_test; 1s disk-cache, remote-cache, linux-sandbox
+28808	    zig build-obj //projects/skal:skal_raw; 1s disk-cache, remote-cache, linux-sandbox
+28808	    Compiling src/misc/getentropy.c [for tool]; 0s disk-cache, remote-cache
+28808	    Compiling src/misc/getdomainname.c [for tool]; 0s disk-cache, remote-cache
+28808	    Compiling src/process/posix_spawnattr_setsigmask.c; 0s disk-cache, remote-cache
+28808	    Compiling src/math/aarch64/lround.c [for tool]; 0s disk-cache, remote-cache
+28808	    [Prepa] Compiling src/process/posix_spawnp.c
+28808	    [Prepa] Compiling src/stdio/vfprintf.c
+29009	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,776 / 4,197][0m 8 actions, 2 running
+29009	    zig test-obj //projects/skal:skal_width_test; 2s disk-cache, remote-cache, linux-sandbox
+29009	    zig build-obj //projects/skal:skal_raw; 2s disk-cache, remote-cache, linux-sandbox
+29009	    Compiling src/regex/regerror.c; 0s disk-cache, remote-cache
+29009	    Compiling src/stdio/ungetc.c; 0s disk-cache, remote-cache
+29009	    Compiling src/misc/basename.c [for tool]; 0s disk-cache, remote-cache
+29009	    Compiling src/regex/regexec.c; 0s disk-cache, remote-cache
+29009	    Compiling src/math/aarch64/rintf.c [for tool]; 0s disk-cache, remote-cache
+29009	    Compiling src/misc/a64l.c [for tool]; 0s disk-cache
+29211	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,795 / 4,197][0m 7 actions, 2 running
+29211	    zig test-obj //projects/skal:skal_width_test; 2s disk-cache, remote-cache, linux-sandbox
+29211	    zig build-obj //projects/skal:skal_raw; 2s disk-cache, remote-cache, linux-sandbox
+29211	    Compiling src/stdio/tempnam.c; 0s disk-cache, remote-cache
+29211	    Compiling src/math/aarch64/sqrt.c [for tool]; 0s disk-cache, remote-cache
+29211	    Compiling src/sched/sched_getparam.c; 0s disk-cache, remote-cache
+29212	    Compiling src/math/tanl.c [for tool]; 0s disk-cache, remote-cache
+29212	    [Prepa] Compiling src/sched/sched_getscheduler.c
+29414	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,818 / 4,197][0m 7 actions, 2 running
+29415	    zig test-obj //projects/skal:skal_width_test; 2s disk-cache, remote-cache, linux-sandbox
+29415	    zig build-obj //projects/skal:skal_raw; 2s disk-cache, remote-cache, linux-sandbox
+29415	    Compiling src/math/acos.c [for tool]; 0s disk-cache, remote-cache
+29415	    Compiling src/math/sqrt_data.c [for tool]; 0s disk-cache, remote-cache
+29415	    Compiling src/stdio/stdin.c; 0s disk-cache, remote-cache
+29415	    Compiling src/search/lsearch.c; 0s disk-cache, remote-cache
+29415	    [Scann] Compiling src/search/tdelete.c
+29615	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,836 / 4,197][0m 7 actions, 2 running
+29615	    zig test-obj //projects/skal:skal_width_test; 2s disk-cache, remote-cache, linux-sandbox
+29615	    zig build-obj //projects/skal:skal_raw; 2s disk-cache, remote-cache, linux-sandbox
+29615	    Compiling src/math/sincosl.c [for tool]; 0s disk-cache, remote-cache
+29615	    Compiling src/math/sinf.c [for tool]; 0s disk-cache, remote-cache
+29615	    Compiling src/select/poll.c; 0s disk-cache, remote-cache
+29615	    [Scann] Compiling src/stdio/snprintf.c
+29615	    Compiling src/math/acoshf.c [for tool]; 0s disk-cache
+29829	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,858 / 4,197][0m 8 actions, 2 running
+29829	    zig test-obj //projects/skal:skal_width_test; 2s disk-cache, remote-cache, linux-sandbox
+29829	    zig build-obj //projects/skal:skal_raw; 2s disk-cache, remote-cache, linux-sandbox
+29829	    Compiling src/math/scalbnl.c [for tool]; 0s disk-cache, remote-cache
+29829	    Compiling src/math/scalbnf.c [for tool]; 0s disk-cache, remote-cache
+29829	    Compiling src/signal/killpg.c; 0s disk-cache, remote-cache
+29829	    Compiling src/signal/psiginfo.c; 0s disk-cache, remote-cache
+29829	    Compiling src/stdio/setbuffer.c; 0s disk-cache, remote-cache
+29829	    [Scann] Compiling src/math/asinf.c [for tool]
+30034	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,884 / 4,197][0m 8 actions, 2 running
+30034	    zig test-obj //projects/skal:skal_width_test; 3s disk-cache, remote-cache, linux-sandbox
+30034	    zig build-obj //projects/skal:skal_raw; 3s disk-cache, remote-cache, linux-sandbox
+30035	    Compiling src/math/rintl.c [for tool]; 0s disk-cache, remote-cache
+30035	    Compiling src/signal/sigandset.c; 0s disk-cache, remote-cache
+30035	    Compiling src/signal/sigdelset.c; 0s disk-cache, remote-cache
+30035	    Compiling src/math/asinl.c [for tool]; 0s disk-cache, remote-cache
+30035	    Compiling src/math/remquol.c [for tool]; 0s disk-cache, remote-cache
+30036	    Compiling src/stdio/remove.c; 0s disk-cache
+30238	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,907 / 4,197][0m 8 actions, 2 running
+30239	    zig test-obj //projects/skal:skal_width_test; 3s disk-cache, remote-cache, linux-sandbox
+30239	    zig build-obj //projects/skal:skal_raw; 3s disk-cache, remote-cache, linux-sandbox
+30239	    Compiling src/signal/sigismember.c; 0s disk-cache, remote-cache
+30239	    Compiling src/signal/siglongjmp.c; 0s disk-cache, remote-cache
+30239	    Compiling src/math/atan2f.c [for tool]; 0s disk-cache, remote-cache
+30239	    Compiling src/math/powf_data.c [for tool]; 0s disk-cache, remote-cache
+30239	    Compiling src/math/powf.c [for tool]; 0s disk-cache, remote-cache
+30239	    [Scann] Compiling src/stdio/puts.c
+30439	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,934 / 4,197][0m 8 actions, 2 running
+30439	    zig test-obj //projects/skal:skal_width_test; 3s disk-cache, remote-cache, linux-sandbox
+30439	    zig build-obj //projects/skal:skal_raw; 3s disk-cache, remote-cache, linux-sandbox
+30439	    Compiling src/signal/sigset.c; 0s disk-cache, remote-cache
+30439	    Compiling src/math/nextafterl.c [for tool]; 0s disk-cache, remote-cache
+30439	    Compiling src/stdio/putc.c; 0s disk-cache, remote-cache
+30439	    Compiling src/signal/sigsetjmp_tail.c; 0s disk-cache, remote-cache
+30439	    Compiling src/math/atanhl.c [for tool]; 0s disk-cache, remote-cache
+30439	    [Prepa] Compiling src/signal/sigsuspend.c
+30640	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,957 / 4,197][0m 8 actions, 2 running
+30640	    zig test-obj //projects/skal:skal_width_test; 3s disk-cache, remote-cache, linux-sandbox
+30640	    zig build-obj //projects/skal:skal_raw; 3s disk-cache, remote-cache, linux-sandbox
+30640	    Compiling src/stdio/pclose.c; 0s disk-cache, remote-cache
+30640	    Compiling src/stat/fstatat.c; 0s disk-cache, remote-cache
+30640	    Compiling src/stat/futimens.c; 0s disk-cache, remote-cache
+30641	    Compiling src/math/cbrtl.c [for tool]; 0s disk-cache, remote-cache
+30641	    Compiling src/math/nanl.c [for tool]; 0s disk-cache, remote-cache
+30641	    Compiling src/stat/futimesat.c; 0s disk-cache
+30842	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,987 / 4,197][0m 8 actions, 2 running
+30842	    zig test-obj //projects/skal:skal_width_test; 4s disk-cache, remote-cache, linux-sandbox
+30842	    zig build-obj //projects/skal:skal_raw; 4s disk-cache, remote-cache, linux-sandbox
+30842	    Compiling src/math/modf.c [for tool]; 0s disk-cache, remote-cache
+30842	    Copying file external/llvm++llvm+llvm-project/compiler-rt/libclang_rt.builtins.static.a [for tool]; 0s disk-cache, remote-cache
+30842	    [Prepa] Compiling src/stdio/getwchar.c
+30842	    [Prepa] Compiling src/stat/utimensat.c
+30842	    Compiling src/stat/umask.c; 0s disk-cache
+30842	    Compiling src/math/cos.c [for tool]; 0s disk-cache, remote-cache
+31044	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,013 / 4,197][0m 8 actions, 2 running
+31044	    zig test-obj //projects/skal:skal_width_test; 4s disk-cache, remote-cache, linux-sandbox
+31044	    zig build-obj //projects/skal:skal_raw; 4s disk-cache, remote-cache, linux-sandbox
+31044	    Compiling src/math/coshl.c [for tool]; 0s disk-cache, remote-cache
+31045	    Compiling src/math/logbf.c [for tool]; 0s disk-cache, remote-cache
+31045	    Compiling src/stdio/getline.c; 0s disk-cache, remote-cache
+31045	    Compiling src/stdio/__stdio_close.c; 0s disk-cache, remote-cache
+31045	    Compiling src/stdio/__stdio_exit.c; 0s disk-cache, remote-cache
+31045	    Compiling src/math/logb.c [for tool]; 0s disk-cache
+31246	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,045 / 4,197][0m 8 actions, 2 running
+31246	    zig test-obj //projects/skal:skal_width_test; 4s disk-cache, remote-cache, linux-sandbox
+31246	    zig build-obj //projects/skal:skal_raw; 4s disk-cache, remote-cache, linux-sandbox
+31246	    Compiling src/stdio/clearerr.c; 0s disk-cache, remote-cache
+31246	    Compiling src/stdio/getc.c; 0s disk-cache, remote-cache
+31246	    Compiling src/stdio/dprintf.c; 0s disk-cache, remote-cache
+31247	    Compiling src/math/log10l.c [for tool]; 0s disk-cache, remote-cache
+31247	    Compiling src/math/log10f.c [for tool]; 0s disk-cache, remote-cache
+31247	    [Scann] Compiling src/math/exp10.c [for tool]
+31447	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,069 / 4,197][0m 8 actions, 2 running
+31447	    zig test-obj //projects/skal:skal_width_test; 4s disk-cache, remote-cache, linux-sandbox
+31447	    zig build-obj //projects/skal:skal_raw; 4s disk-cache, remote-cache, linux-sandbox
+31447	    Compiling src/stdio/fgetln.c; 0s disk-cache, remote-cache
+31447	    Compiling src/stdio/fgetc.c; 0s disk-cache, remote-cache
+31447	    Compiling src/math/exp2.c [for tool]; 0s disk-cache, remote-cache
+31447	    Compiling src/math/lgammaf.c [for tool]; 0s disk-cache, remote-cache
+31447	    [Prepa] Compiling src/math/lgamma_r.c [for tool]
+31447	    [Scann] Compiling src/stdio/funlockfile.c
+31655	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,088 / 4,197][0m 8 actions, 2 running
+31655	    zig test-obj //projects/skal:skal_width_test; 4s disk-cache, remote-cache, linux-sandbox
+31655	    zig build-obj //projects/skal:skal_raw; 4s disk-cache, remote-cache, linux-sandbox
+31655	    Compiling src/math/exp2l.c [for tool]; 0s disk-cache, remote-cache
+31655	    Compiling src/stdio/flockfile.c; 0s disk-cache, remote-cache
+31655	    Compiling src/math/jnf.c [for tool]; 0s disk-cache, remote-cache
+31655	    Compiling src/stdio/fsetpos.c; 0s disk-cache, remote-cache
+31655	    Compiling src/stdio/fmemopen.c; 0s disk-cache, remote-cache
+31656	    Compiling src/math/jn.c [for tool]; 0s disk-cache
+31856	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,107 / 4,197][0m 7 actions, 2 running
+31857	    zig test-obj //projects/skal:skal_width_test; 5s disk-cache, remote-cache, linux-sandbox
+31857	    zig build-obj //projects/skal:skal_raw; 5s disk-cache, remote-cache, linux-sandbox
+31857	    Compiling src/stdio/freopen.c; 0s disk-cache, remote-cache
+31858	    Compiling src/stdio/fputs.c; 0s disk-cache, remote-cache
+31858	    Compiling src/math/ilogbl.c [for tool]; 0s disk-cache, remote-cache
+31858	    Compiling src/stdio/fputwc.c; 0s disk-cache, remote-cache
+31858	    [Prepa] Compiling src/math/expm1.c [for tool]
+32096	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,132 / 4,197][0m 7 actions, 2 running
+32096	    zig test-obj //projects/skal:skal_width_test; 5s disk-cache, remote-cache, linux-sandbox
+32096	    zig build-obj //projects/skal:skal_raw; 5s disk-cache, remote-cache, linux-sandbox
+32096	    Compiling src/math/fmaxl.c [for tool]; 0s disk-cache, remote-cache
+32096	    Compiling src/math/floorl.c [for tool]; 0s disk-cache, remote-cache
+32096	    Compiling src/math/fmal.c [for tool]; 0s disk-cache, remote-cache
+32096	    Compiling src/math/finitef.c [for tool]; 0s disk-cache, remote-cache
+32096	    [Scann] Compiling src/math/finite.c [for tool]
+32345	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,160 / 4,197][0m 5 actions, 2 running
+32345	    zig test-obj //projects/skal:skal_width_test; 5s disk-cache, remote-cache, linux-sandbox
+32345	    zig build-obj //projects/skal:skal_raw; 5s disk-cache, remote-cache, linux-sandbox
+32345	    Compiling shared Zig compiler-rt tools/zig/shared_compiler_rt.o; 0s disk-cache, remote-cache
+32345	    [Prepa] Compiling Zig LLVM IR projects/skal/skal_sgtg2_test.shard_6.o
+32345	    [Prepa] Compiling Zig LLVM IR projects/skal/skal_sgtg2_test.shard_3.o
+32365	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32mINFO: [0mFrom Compiling shared Zig compiler-rt tools/zig/shared_compiler_rt.o:
+32365	clang: [0;1;35mwarning: [0m[1margument unused during compilation: '-isystem external/llvm++kernel_headers+linux_kernel_headers_arm64.6.16.12/include' [-Wunused-command-line-argument][0m
+32365	clang: [0;1;35mwarning: [0m[1margument unused during compilation: '-isystem bazel-out/aarch64-fastbuild/bin/external/llvm++musl+musl_libc/generated/aarch64/includes' [-Wunused-command-line-argument][0m
+32365	[0;1;35mwarning: [0m[1moverriding the module target triple with aarch64-unknown-linux-musl [-Woverride-module][0m
+32366	1 warning generated.
+32366	[32m[4,165 / 4,197][0m 3 actions, 2 running
+32366	    zig test-obj //projects/skal:skal_width_test; 5s disk-cache, remote-cache, linux-sandbox
+32366	    zig build-obj //projects/skal:skal_raw; 5s disk-cache, remote-cache, linux-sandbox
+32366	    Compiling shared Zig compiler-rt tools/zig/shared_compiler_rt.o; 0s disk-cache, remote-cache
+32579	[1A[K[1A[K[1A[K[1A[K[32m[4,168 / 4,197][0m 3 actions, 2 running
+32579	    zig test-obj //projects/skal:skal_width_test; 5s disk-cache, remote-cache, linux-sandbox
+32579	    zig build-obj //projects/skal:skal_raw; 5s disk-cache, remote-cache, linux-sandbox
+32579	    [Prepa] runfiles for //projects/skal:virke_guard_test
+32802	[1A[K[1A[K[1A[K[1A[K[32m[4,170 / 4,197][0m 2 actions running
+32802	    zig test-obj //projects/skal:skal_width_test; 5s disk-cache, remote-cache, linux-sandbox
+32802	    zig build-obj //projects/skal:skal_raw; 5s disk-cache, remote-cache, linux-sandbox
+33265	[1A[K[1A[K[1A[K[32m[4,171 / 4,197][0m 2 actions, 1 running
+33265	    zig build-obj //projects/skal:skal_raw; 6s disk-cache, remote-cache, linux-sandbox
+33265	    [Prepa] Splitting Zig LLVM IR //projects/skal:skal_width_test into 8 shards
+33515	[1A[K[1A[K[1A[K[32m[4,181 / 4,197][0m 2 actions, 1 running
+33515	    zig build-obj //projects/skal:skal_raw; 6s disk-cache, remote-cache, linux-sandbox
+33515	    [Prepa] runfiles for //projects/skal:skal_width_test
+33803	[1A[K[1A[K[1A[K[32m[4,182 / 4,197][0m zig build-obj //projects/skal:skal_raw; 6s disk-cache, remote-cache, linux-sandbox
+34803	[1A[K[32m[4,182 / 4,197][0m zig build-obj //projects/skal:skal_raw; 7s disk-cache, remote-cache, linux-sandbox
+36004	[1A[K[32m[4,182 / 4,197][0m zig build-obj //projects/skal:skal_raw; 9s disk-cache, remote-cache, linux-sandbox
+37005	[1A[K[32m[4,182 / 4,197][0m zig build-obj //projects/skal:skal_raw; 10s disk-cache, remote-cache, linux-sandbox
+38005	[1A[K[32m[4,182 / 4,197][0m zig build-obj //projects/skal:skal_raw; 11s disk-cache, remote-cache, linux-sandbox
+39206	[1A[K[32m[4,182 / 4,197][0m zig build-obj //projects/skal:skal_raw; 12s disk-cache, remote-cache, linux-sandbox
+39660	[1A[K[32m[4,183 / 4,197][0m [Prepa] Splitting Zig LLVM IR //projects/skal:skal_raw into 8 shards
+40006	[1A[K[32m[4,192 / 4,197][0m Linking projects/skal/skal_raw; Downloading projects/skal/skal_raw; 0s disk-cache, remote-cache
+40219	[1A[K[32m[4,195 / 4,197][0m [Prepa] Appending 64K-aligned core image to projects/skal/skal
+40607	[1A[K[32m[4,195 / 4,197][0m Appending 64K-aligned core image to projects/skal/skal; Downloading projects/skal/skal; 0s disk-cache, remote-cache
+41608	[1A[K[32m[4,195 / 4,197][0m Appending 64K-aligned core image to projects/skal/skal; Downloading projects/skal/skal; 1s disk-cache, remote-cache
+42008	[1A[K[32m[4,195 / 4,197][0m Appending 64K-aligned core image to projects/skal/skal; 1s disk-cache, remote-cache
+42056	[1A[K[32mINFO: [0mFound 22 targets...
+42056	[32m[4,197 / 4,197][0m no actions running
+42072	[1A[K[32mINFO: [0mElapsed time: 42.044s, Critical Path: 15.97s
+42072	[32m[4,197 / 4,197][0m no actions running
+42072	[1A[K[32mINFO: [0m4197 processes: 3483 remote cache hit, 712 internal, 2 linux-sandbox.
+42072	[32m[4,197 / 4,197][0m no actions running
+42072	[1A[K[32mINFO: [0mBuild completed successfully, 4197 total actions

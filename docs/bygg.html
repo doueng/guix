@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="T1000: the live view that make switch, make home and bazel test runs draw instead of a scrolling log: how to read it, how to get the full log or plain output, and how it works.">
+<meta name="varv-doc" content="T1000">
+<title>bygg: a live view of a build</title>
+<style>
+:root{--fg:#1c2230;--mut:#5d6678;--bg:#f7f6f2;--card:#fff;--line:#dedad0;--lap:#2f6f8f;--lapbg:#e6f0f5;--bld:#7a4fa0;--bldbg:#f0e9f6;--net:#2e7d4f;--netbg:#e4f3ea;--ext:#8a6a1f;--extbg:#f7efdc;--bad:#b3382c;--badbg:#f8e3e0;--hi:#f2b705}
+*{box-sizing:border-box}html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:920px;margin:0 auto;padding:22px 16px 64px}
+h1{font-size:25px;line-height:1.25;margin:0 0 4px}h2{font-size:20px;margin:36px 0 8px;padding-bottom:4px;border-bottom:2px solid var(--line)}h3{font-size:16.5px;margin:22px 0 6px}
+.sub{color:var(--mut);margin:0 0 12px;font-size:14px}
+nav{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav a{color:var(--lap);text-decoration:none;margin-right:14px;font-weight:600}
+nav summary{cursor:pointer;color:var(--lap);font-weight:600}nav ol{margin:6px 0}nav li a{margin:0;font-weight:500}
+ul,ol{padding-left:22px}li{margin:3px 0}
+a{color:var(--lap);overflow-wrap:break-word}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#ece9e1;padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+pre{background:#ece9e1;border-radius:6px;padding:10px 12px;overflow-x:auto}pre code{background:none;padding:0}
+.cite{font:11.5px ui-monospace,Menlo,monospace;color:var(--mut);overflow-wrap:anywhere}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:10px 0}
+.card.good{border-left:6px solid var(--net)}.card.warn{border-left:6px solid var(--ext)}.card.bad{border-left:6px solid var(--bad)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;border:1px solid var(--line);background:#faf9f5;vertical-align:1px}
+.tag.measured{background:var(--netbg);color:var(--net)}.tag.inferred{background:var(--lapbg);color:var(--lap)}.tag.guess{background:var(--extbg);color:var(--ext)}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:#efece4}
+svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.split{grid-template-columns:1fr}}
+@media(max-width:480px){body{font-size:14.5px}main{padding:14px 12px 48px}h1{font-size:22px}}
+</style></head>
+<body><main>
+<h1>bygg: a live view of a build</h1>
+<p class=sub>What the few lines at the bottom of <code>make switch</code> say, and how to get the whole log back.</p>
+
+<h2>1. What it shows</h2>
+<p>Guix and Bazel print thousands of lines while they build. <code>bygg</code> runs the build, keeps those lines in a file, and draws what is going on now:</p>
+<pre class=out>  38.2s ▶ build segel-0.1.0 build @guix-builder
+  12.4s ▶ build home @local
+   3.1s ↓ fetch zig-0.16.0
+slowest segel-0.1.0 38.2s, module-import 14.0s, home 12.4s
+52s · built 4/19 · fetched 2/3 · guix-builder 3, local 3</pre>
+<ul>
+<li><b>▶ build</b> is a compile, with the machine it runs on. The phase, such as <code>unpack</code> or <code>build</code>, shows only while one derivation builds, since Guix does not say which build a line belongs to.</li>
+<li><b>↓ fetch</b> is a download: a substitute, or a derivation whose name says it is a source.</li>
+<li><b>? cache</b> is a Bazel action that is still asking its caches.</li>
+<li>Work shows once it has run for over a second. Work that does not fit is counted.</li>
+<li>The last line has the time, the counts, and how the builds split between this laptop and guix-builder. For Bazel it has Bazel's own counter and the bazel-remote hit rate.</li>
+</ul>
+<p>Errors, warnings and the messages of <code>make switch</code> still scroll past above the view. At the end the view gives way to a summary: ok or the exit code, the totals, the five slowest, and the log's path. A failed build also leaves the last 20 lines of its output.</p>
+
+<h2>2. Using it</h2>
+<table>
+<tr><th>To</th><th>Run</th></tr>
+<tr><td>switch, or build the Home, with the view</td><td><code>make switch</code>, <code>make home</code>, <code>make system</code>, <code>make build</code></td></tr>
+<tr><td>run Bazel with the view</td><td><code>make bazel-test</code>, or <code>bygg bazel build //...</code></td></tr>
+<tr><td>scroll the whole log past above the view</td><td><code>make switch VERBOSE=1</code>, or <code>bygg --verbose …</code></td></tr>
+<tr><td>have no view at all</td><td><code>make switch PLAIN=1</code>, <code>bygg --plain …</code>, or <code>BYGG=0</code> in the environment</td></tr>
+</table>
+<p>The full logs are in ~/.local/state/bygg, the newest 20. They leave out progress bars, and stdout when it goes to a file or another program.</p>
+<p>When stderr is not a terminal, as in CI, a pipe or a Worker's job, bygg replaces itself with the command: same process, same bytes, no log file. It does the same for Bazel verbs that are not builds, such as <code>bazel query</code> and <code>bazel run</code>. The exit code is always the build's, and Ctrl-C reaches the build first, so it can clean up.</p>
+
+<h2>3. The hit rate</h2>
+<p>The rate is the share of the actions that reached bazel-remote and were found there. Bazel asks its disk cache first, so disk hits are counted apart. While Bazel runs, the rate has a <code>~</code>: it counts only the actions Bazel's bar happened to name. The summary has the exact figure, from Bazel's closing line.</p>
+
+<h2>4. How it works</h2>
+<p>It is a snabb script, /home/engstrand/guix/desktop/lib/bygg.clj. A build waits on compilers and the network, not on the view, so a native program would gain nothing, and snabb is already what <code>make switch</code> runs in.</p>
+<p>Three pure functions do the work. <code>step</code> takes the state and one line, <code>frame</code> draws the state, and <code>summary</code> ends it. <code>watch!</code> feeds them from the running build and repaints at most ten times a second.</p>
+<p>For Bazel it reads the progress bar, not the build event stream. The event stream reports an action only once it has ended, and cache hits only at the end of the build, so it cannot say what runs now.</p>
+<p>The tests, <code>snabb desktop/build/bygg/test.bb</code>, generate Guix builds and compare the view with a model of them, replay logs recorded on this laptop, and run the program on a real terminal. When Guix or Bazel changes its wording, a line falls through to the screen or the log and nothing breaks. Record a new fixture and add the wording to <code>rules</code>.</p>
+
+</main></body></html>

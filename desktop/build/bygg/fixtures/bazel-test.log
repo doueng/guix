@@ -1,0 +1,386 @@
+100	[32mINFO: [0mInvocation ID: a3b8bbf7-4d99-47fe-a5bb-e801dd7eba76
+740	[32mComputing main repo mapping:[0m 
+758	[1A[K[32mLoading:[0m 
+759	[1A[K[32mLoading:[0m 0 packages loaded
+1144	[1A[K[32mAnalyzing:[0m 43 targets (0 packages loaded)
+1229	[1A[K[32mAnalyzing:[0m 43 targets (0 packages loaded, 0 targets configured)
+1233	[1A[K[32mAnalyzing:[0m 43 targets (0 packages loaded, 0 targets configured)
+1234	
+1435	[1A[K[1A[K[32mAnalyzing:[0m 43 targets (0 packages loaded, 41 targets configured)
+1435	[32m[100 / 107][0m 7 actions, 4 running
+1435	    Testing //projects/tern:utkik_view_test; 0s linux-sandbox
+1435	    Testing //projects/tern:utkik_agy_test; 0s linux-sandbox
+1435	    Testing //projects/tern:libc_exports_test; 0s linux-sandbox
+1435	    Testing //projects/tern:tree_plan_test; 0s linux-sandbox
+1435	    [Prepa] Testing //projects/tern:lscolors_test
+1435	    [Prepa] Testing //projects/tern:snabb_only_test
+1435	    [Prepa] Testing //projects/tern:motion_kernel_malm_verify_test
+1746	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32mAnalyzing:[0m 43 targets (0 packages loaded, 57 targets configured)
+1747	[32m[104 / 112][0m 8 actions running
+1747	    Testing //projects/tern:utkik_view_test; 0s linux-sandbox
+1747	    Testing //projects/tern:utkik_agy_test; 0s linux-sandbox
+1747	    Testing //projects/tern:libc_exports_test; 0s linux-sandbox
+1747	    Testing //projects/tern:tree_plan_test; 0s linux-sandbox
+1747	    Testing //projects/tern:lscolors_test; 0s linux-sandbox
+1747	    Testing //projects/tern:fold_core_malm_verify_test; 0s linux-sandbox
+1747	    Testing //projects/tern:motion_kernel_malm_verify_test; 0s linux-sandbox
+1747	    Testing //projects/tern:snabb_only_test; 0s linux-sandbox
+2004	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32mAnalyzing:[0m 43 targets (0 packages loaded, 70 targets configured)
+2004	[32m[104 / 112][0m 8 actions running
+2004	    Testing //projects/tern:utkik_view_test; 0s linux-sandbox
+2004	    Testing //projects/tern:utkik_agy_test; 0s linux-sandbox
+2004	    Testing //projects/tern:libc_exports_test; 0s linux-sandbox
+2005	    Testing //projects/tern:tree_plan_test; 0s linux-sandbox
+2005	    Testing //projects/tern:lscolors_test; 0s linux-sandbox
+2005	    Testing //projects/tern:fold_core_malm_verify_test; 0s linux-sandbox
+2005	    Testing //projects/tern:motion_kernel_malm_verify_test; 0s linux-sandbox
+2005	    Testing //projects/tern:snabb_only_test; 0s linux-sandbox
+2109	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32mINFO: [0mAnalyzed 43 targets (0 packages loaded, 70 targets configured).
+2109	[32m[104 / 112][0m 8 actions running
+2109	    Testing //projects/tern:utkik_view_test; 0s linux-sandbox
+2109	    Testing //projects/tern:utkik_agy_test; 0s linux-sandbox
+2110	    Testing //projects/tern:libc_exports_test; 0s linux-sandbox
+2110	    Testing //projects/tern:tree_plan_test; 0s linux-sandbox
+2110	    Testing //projects/tern:lscolors_test; 0s linux-sandbox
+2110	    Testing //projects/tern:fold_core_malm_verify_test; 0s linux-sandbox
+2110	    Testing //projects/tern:motion_kernel_malm_verify_test; 0s linux-sandbox
+2111	    Testing //projects/tern:snabb_only_test; 0s linux-sandbox
+2366	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[104 / 112][0m 8 actions running
+2367	    Testing //projects/tern:utkik_view_test; 0s linux-sandbox
+2367	    Testing //projects/tern:utkik_agy_test; 0s linux-sandbox
+2367	    Testing //projects/tern:libc_exports_test; 0s linux-sandbox
+2367	    Testing //projects/tern:tree_plan_test; 0s linux-sandbox
+2367	    Testing //projects/tern:lscolors_test; 0s linux-sandbox
+2367	    Testing //projects/tern:fold_core_malm_verify_test; 0s linux-sandbox
+2367	    Testing //projects/tern:motion_kernel_malm_verify_test; 0s linux-sandbox
+2367	    Testing //projects/tern:snabb_only_test; 0s linux-sandbox
+2984	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[104 / 112][0m 8 actions running
+2985	    Testing //projects/tern:utkik_view_test; 1s linux-sandbox
+2986	    Testing //projects/tern:utkik_agy_test; 1s linux-sandbox
+2986	    Testing //projects/tern:libc_exports_test; 1s disk-cache, linux-sandbox
+2986	    Testing //projects/tern:tree_plan_test; 1s linux-sandbox
+2986	    Testing //projects/tern:lscolors_test; 1s linux-sandbox
+2987	    Testing //projects/tern:fold_core_malm_verify_test; 1s linux-sandbox
+2987	    Testing //projects/tern:motion_kernel_malm_verify_test; 1s linux-sandbox
+2987	    Testing //projects/tern:snabb_only_test; 1s linux-sandbox
+3298	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[104 / 112][0m 1 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+3299	    Testing //projects/tern:utkik_view_test; 1s linux-sandbox
+3299	    Testing //projects/tern:utkik_agy_test; 1s linux-sandbox
+3299	    Testing //projects/tern:libc_exports_test; 1s disk-cache, linux-sandbox
+3299	    Testing //projects/tern:tree_plan_test; 1s linux-sandbox
+3299	    Testing //projects/tern:lscolors_test; 1s linux-sandbox
+3299	    Testing //projects/tern:fold_core_malm_verify_test; 1s linux-sandbox
+3299	    Testing //projects/tern:motion_kernel_malm_verify_test; 1s linux-sandbox
+3299	    Testing //projects/tern:snabb_only_test; 1s linux-sandbox
+3572	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[3,412 / 3,999][0m 1 / 17 tests;[0m 7 actions running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+3572	    Testing //projects/tern:utkik_view_test; 2s linux-sandbox
+3572	    Testing //projects/tern:utkik_agy_test; 2s linux-sandbox
+3572	    Testing //projects/tern:tree_plan_test; 2s linux-sandbox
+3572	    Testing //projects/tern:lscolors_test; 2s linux-sandbox
+3572	    Testing //projects/tern:fold_core_malm_verify_test; 2s linux-sandbox
+3572	    Testing //projects/tern:motion_kernel_malm_verify_test; 2s linux-sandbox
+3572	    Testing //projects/tern:snabb_only_test; 2s linux-sandbox
+4230	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,236 / 4,247][0m 1 / 17 tests;[0m 8 actions, 7 running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+4230	    Testing //projects/tern:utkik_view_test; 2s linux-sandbox
+4230	    Testing //projects/tern:utkik_agy_test; 2s linux-sandbox
+4230	    Testing //projects/tern:tree_plan_test; 2s linux-sandbox
+4230	    Testing //projects/tern:lscolors_test; 2s linux-sandbox
+4230	    Testing //projects/tern:fold_core_malm_verify_test; 2s linux-sandbox
+4231	    Testing //projects/tern:motion_kernel_malm_verify_test; 2s linux-sandbox
+4231	    Testing //projects/tern:snabb_only_test; 2s linux-sandbox
+4231	    [Prepa] Testing //projects/tern:virke_guard_test
+4578	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,236 / 4,247][0m 1 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+4579	    Testing //projects/tern:utkik_view_test; 3s linux-sandbox
+4579	    Testing //projects/tern:utkik_agy_test; 3s linux-sandbox
+4579	    Testing //projects/tern:tree_plan_test; 3s linux-sandbox
+4579	    Testing //projects/tern:lscolors_test; 3s linux-sandbox
+4579	    Testing //projects/tern:fold_core_malm_verify_test; 3s linux-sandbox
+4579	    Testing //projects/tern:motion_kernel_malm_verify_test; 3s linux-sandbox
+4579	    Testing //projects/tern:snabb_only_test; 3s linux-sandbox
+4579	    Testing //projects/tern:virke_guard_test; 0s linux-sandbox
+5584	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,236 / 4,247][0m 1 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+5584	    Testing //projects/tern:utkik_view_test; 4s linux-sandbox
+5584	    Testing //projects/tern:utkik_agy_test; 4s linux-sandbox
+5584	    Testing //projects/tern:tree_plan_test; 4s linux-sandbox
+5584	    Testing //projects/tern:lscolors_test; 4s linux-sandbox
+5584	    Testing //projects/tern:fold_core_malm_verify_test; 4s linux-sandbox
+5584	    Testing //projects/tern:motion_kernel_malm_verify_test; 4s linux-sandbox
+5590	    Testing //projects/tern:snabb_only_test; 4s linux-sandbox
+5590	    Testing //projects/tern:virke_guard_test; 1s linux-sandbox
+5786	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,236 / 4,247][0m 1 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+5786	    Testing //projects/tern:utkik_view_test; 4s linux-sandbox
+5786	    Testing //projects/tern:utkik_agy_test; 4s linux-sandbox
+5786	    Testing //projects/tern:tree_plan_test; 4s linux-sandbox
+5786	    Testing //projects/tern:lscolors_test; 4s linux-sandbox
+5786	    Testing //projects/tern:fold_core_malm_verify_test; 4s linux-sandbox
+5786	    Testing //projects/tern:motion_kernel_malm_verify_test; 4s linux-sandbox
+5786	    Testing //projects/tern:snabb_only_test; 4s disk-cache, remote-cache, linux-sandbox
+5786	    Testing //projects/tern:virke_guard_test; 1s linux-sandbox
+5989	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,236 / 4,247][0m 1 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+5989	    Testing //projects/tern:utkik_view_test; 4s linux-sandbox
+5989	    Testing //projects/tern:utkik_agy_test; 4s linux-sandbox
+5989	    Testing //projects/tern:tree_plan_test; 4s linux-sandbox
+5989	    Testing //projects/tern:lscolors_test; 4s linux-sandbox
+5989	    Testing //projects/tern:fold_core_malm_verify_test; 4s linux-sandbox
+5989	    Testing //projects/tern:motion_kernel_malm_verify_test; 4s linux-sandbox
+5989	    Testing //projects/tern:snabb_only_test; 4s disk-cache, remote-cache, linux-sandbox
+5989	    Testing //projects/tern:virke_guard_test; 1s linux-sandbox
+6535	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,236 / 4,247][0m 1 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:libc_exports_test[0m
+6535	    Testing //projects/tern:utkik_view_test; 5s linux-sandbox
+6535	    Testing //projects/tern:utkik_agy_test; 5s linux-sandbox
+6535	    Testing //projects/tern:tree_plan_test; 5s linux-sandbox
+6535	    Testing //projects/tern:lscolors_test; 5s linux-sandbox
+6535	    Testing //projects/tern:fold_core_malm_verify_test; 5s linux-sandbox
+6535	    Testing //projects/tern:motion_kernel_malm_verify_test; 5s disk-cache, linux-sandbox
+6535	    Testing //projects/tern:snabb_only_test; 5s disk-cache, remote-cache, linux-sandbox
+6536	    Testing //projects/tern:virke_guard_test; 2s linux-sandbox
+6773	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,254 / 4,266][0m 4 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:motion_kernel_malm_verify_test[0m
+6774	    Testing //projects/tern:utkik_view_test; 5s linux-sandbox
+6774	    Testing //projects/tern:utkik_agy_test; 5s linux-sandbox
+6774	    Testing //projects/tern:tree_plan_test; 5s linux-sandbox
+6774	    Testing //projects/tern:lscolors_test; 5s linux-sandbox
+6775	    Testing //projects/tern:fold_core_malm_verify_test; 5s linux-sandbox
+6775	    Testing //projects/tern:motion_kernel_malm_verify_test; 5s disk-cache, remote-cache, linux-sandbox
+6775	    Testing //projects/tern:tern_test; 0s linux-sandbox
+6775	    Testing //projects/tern:org_test; 0s linux-sandbox
+6992	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[4,935 / 6,197][0m 4 / 17 tests;[0m 7 actions running[0m; last test: [32m//projects/tern:motion_kernel_malm_verify_test[0m
+6992	    Testing //projects/tern:utkik_view_test; 5s linux-sandbox
+6992	    Testing //projects/tern:utkik_agy_test; 5s linux-sandbox
+6992	    Testing //projects/tern:tree_plan_test; 5s linux-sandbox
+6992	    Testing //projects/tern:lscolors_test; 5s linux-sandbox
+6992	    Testing //projects/tern:fold_core_malm_verify_test; 5s linux-sandbox
+6992	    Testing //projects/tern:tern_test; 0s linux-sandbox
+6992	    Testing //projects/tern:org_test; 0s linux-sandbox
+7372	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[5,237 / 6,197][0m 4 / 17 tests;[0m 7 actions running[0m; last test: [32m//projects/tern:motion_kernel_malm_verify_test[0m
+7372	    Testing //projects/tern:utkik_view_test; 5s linux-sandbox
+7372	    Testing //projects/tern:utkik_agy_test; 5s linux-sandbox
+7372	    Testing //projects/tern:tree_plan_test; 5s linux-sandbox
+7372	    Testing //projects/tern:lscolors_test; 5s linux-sandbox
+7372	    Testing //projects/tern:fold_core_malm_verify_test; 5s linux-sandbox
+7372	    Testing //projects/tern:tern_test; 0s linux-sandbox
+7372	    Testing //projects/tern:org_test; 0s disk-cache, linux-sandbox
+7594	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[5,395 / 6,197][0m 5 / 17 tests;[0m 7 actions running[0m; last test: [32m//projects/tern:org_test[0m
+7594	    Testing //projects/tern:utkik_view_test; 6s linux-sandbox
+7594	    Testing //projects/tern:utkik_agy_test; 6s linux-sandbox
+7594	    Testing //projects/tern:tree_plan_test; 6s linux-sandbox
+7594	    Testing //projects/tern:lscolors_test; 6s linux-sandbox
+7594	    Testing //projects/tern:fold_core_malm_verify_test; 6s linux-sandbox
+7594	    Testing //projects/tern:tern_test; 1s linux-sandbox
+7594	    Testing //projects/tern:tree_test; 0s linux-sandbox
+8594	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[6,944 / 8,164][0m 5 / 17 tests;[0m 7 actions running[0m; last test: [32m//projects/tern:org_test[0m
+8594	    Testing //projects/tern:utkik_view_test; 7s linux-sandbox
+8594	    Testing //projects/tern:utkik_agy_test; 7s linux-sandbox
+8594	    Testing //projects/tern:tree_plan_test; 7s linux-sandbox
+8594	    Testing //projects/tern:lscolors_test; 7s linux-sandbox
+8594	    Testing //projects/tern:fold_core_malm_verify_test; 7s linux-sandbox
+8594	    Testing //projects/tern:tern_test; 2s linux-sandbox
+8594	    Testing //projects/tern:tree_test; 1s linux-sandbox
+9594	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,065 / 8,164][0m 5 / 17 tests;[0m 7 actions running[0m; last test: [32m//projects/tern:org_test[0m
+9594	    Testing //projects/tern:utkik_view_test; 8s linux-sandbox
+9594	    Testing //projects/tern:utkik_agy_test; 8s linux-sandbox
+9594	    Testing //projects/tern:tree_plan_test; 8s linux-sandbox
+9594	    Testing //projects/tern:lscolors_test; 8s linux-sandbox
+9594	    Testing //projects/tern:fold_core_malm_verify_test; 8s linux-sandbox
+9594	    Testing //projects/tern:tern_test; 3s linux-sandbox
+9594	    Testing //projects/tern:tree_test; 2s linux-sandbox
+9904	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,358 / 8,370][0m 5 / 17 tests;[0m 8 actions, 7 running[0m; last test: [32m//projects/tern:org_test[0m
+9904	    Testing //projects/tern:utkik_view_test; 8s linux-sandbox
+9904	    Testing //projects/tern:utkik_agy_test; 8s linux-sandbox
+9904	    Testing //projects/tern:tree_plan_test; 8s linux-sandbox
+9904	    Testing //projects/tern:lscolors_test; 8s linux-sandbox
+9904	    Testing //projects/tern:fold_core_malm_verify_test; 8s linux-sandbox
+9904	    Testing //projects/tern:tern_test; 3s linux-sandbox
+9904	    Testing //projects/tern:tree_test; 2s linux-sandbox
+9904	    [Prepa] Testing //projects/tern:line_numbers_test
+10195	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,358 / 8,370][0m 5 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:org_test[0m
+10195	    Testing //projects/tern:utkik_view_test; 8s linux-sandbox
+10195	    Testing //projects/tern:utkik_agy_test; 8s linux-sandbox
+10195	    Testing //projects/tern:tree_plan_test; 8s linux-sandbox
+10195	    Testing //projects/tern:lscolors_test; 8s linux-sandbox
+10195	    Testing //projects/tern:fold_core_malm_verify_test; 8s linux-sandbox
+10195	    Testing //projects/tern:tern_test; 3s linux-sandbox
+10195	    Testing //projects/tern:tree_test; 2s linux-sandbox
+10195	    Testing //projects/tern:line_numbers_test; 0s linux-sandbox
+10621	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,358 / 8,370][0m 5 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:org_test[0m
+10621	    Testing //projects/tern:utkik_view_test; 9s linux-sandbox
+10622	    Testing //projects/tern:utkik_agy_test; 9s linux-sandbox
+10622	    Testing //projects/tern:tree_plan_test; 9s linux-sandbox
+10623	    Testing //projects/tern:lscolors_test; 9s linux-sandbox
+10623	    Testing //projects/tern:fold_core_malm_verify_test; 9s disk-cache, linux-sandbox
+10623	    Testing //projects/tern:tern_test; 4s linux-sandbox
+10623	    Testing //projects/tern:tree_test; 3s linux-sandbox
+10623	    Testing //projects/tern:line_numbers_test; 0s linux-sandbox
+10995	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,359 / 8,370][0m 6 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:line_numbers_test[0m
+10995	    Testing //projects/tern:utkik_view_test; 9s linux-sandbox
+10995	    Testing //projects/tern:utkik_agy_test; 9s linux-sandbox
+10995	    Testing //projects/tern:tree_plan_test; 9s linux-sandbox
+10995	    Testing //projects/tern:lscolors_test; 9s linux-sandbox
+10995	    Testing //projects/tern:fold_core_malm_verify_test; 9s disk-cache, remote-cache, linux-sandbox
+10995	    Testing //projects/tern:tern_test; 4s linux-sandbox
+10995	    Testing //projects/tern:tree_test; 3s linux-sandbox
+10995	    Testing //projects/tern:wrap_clj_test; 0s linux-sandbox
+11333	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,361 / 8,370][0m 8 / 17 tests;[0m 8 actions, 6 running[0m; last test: [32m//projects/tern:wrap_clj_test[0m
+11333	    Testing //projects/tern:utkik_view_test; 9s linux-sandbox
+11333	    Testing //projects/tern:utkik_agy_test; 9s linux-sandbox
+11333	    Testing //projects/tern:tree_plan_test; 9s linux-sandbox
+11333	    Testing //projects/tern:lscolors_test; 9s linux-sandbox
+11333	    Testing //projects/tern:tern_test; 4s linux-sandbox
+11333	    Testing //projects/tern:tree_test; 3s linux-sandbox
+11333	    [Prepa] Testing //projects/tern:notify_test
+11333	    [Sched] Testing //projects/tern:readonly_test
+11598	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,361 / 8,370][0m 8 / 17 tests;[0m 8 actions running[0m; last test: [32m//projects/tern:wrap_clj_test[0m
+11598	    Testing //projects/tern:utkik_view_test; 10s linux-sandbox
+11599	    Testing //projects/tern:utkik_agy_test; 10s linux-sandbox
+11599	    Testing //projects/tern:tree_plan_test; 10s linux-sandbox
+11599	    Testing //projects/tern:lscolors_test; 10s linux-sandbox
+11599	    Testing //projects/tern:tern_test; 5s linux-sandbox
+11599	    Testing //projects/tern:tree_test; 4s linux-sandbox
+11599	    Testing //projects/tern:readonly_test; 0s linux-sandbox
+11599	    Testing //projects/tern:notify_test; 0s linux-sandbox
+11797	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,363 / 8,370][0m 10 / 17 tests;[0m 7 actions running[0m; last test: [32m//projects/tern:readonly_test[0m
+11797	    Testing //projects/tern:utkik_view_test; 10s linux-sandbox
+11797	    Testing //projects/tern:utkik_agy_test; 10s linux-sandbox
+11797	    Testing //projects/tern:tree_plan_test; 10s disk-cache, remote-cache, linux-sandbox
+11797	    Testing //projects/tern:lscolors_test; 10s linux-sandbox
+11797	    Testing //projects/tern:tern_test; 5s linux-sandbox
+11797	    Testing //projects/tern:tree_test; 4s disk-cache, remote-cache, linux-sandbox
+11797	    Testing //projects/tern:varv_popup_test; 0s linux-sandbox
+12199	[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,366 / 8,370][0m 13 / 17 tests;[0m 4 actions running[0m; last test: [32m//projects/tern:lscolors_test[0m
+12199	    Testing //projects/tern:utkik_view_test; 10s linux-sandbox
+12199	    Testing //projects/tern:utkik_agy_test; 10s linux-sandbox
+12199	    Testing //projects/tern:tern_test; 5s linux-sandbox
+12199	    Testing //projects/tern:varv_popup_test; 0s linux-sandbox
+12530	[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,366 / 8,370][0m 13 / 17 tests;[0m 4 actions running[0m; last test: [32m//projects/tern:lscolors_test[0m
+12530	    Testing //projects/tern:utkik_view_test; 11s linux-sandbox
+12530	    Testing //projects/tern:utkik_agy_test; 11s disk-cache, linux-sandbox
+12530	    Testing //projects/tern:tern_test; 5s linux-sandbox
+12530	    Testing //projects/tern:varv_popup_test; 0s linux-sandbox
+12800	[1A[K[1A[K[1A[K[1A[K[1A[K[32m[8,367 / 8,370][0m 14 / 17 tests;[0m 3 actions running[0m; last test: [32m//projects/tern:utkik_agy_test[0m
+12800	    Testing //projects/tern:utkik_view_test; 11s linux-sandbox
+12800	    Testing //projects/tern:tern_test; 6s linux-sandbox
+12800	    Testing //projects/tern:varv_popup_test; 1s linux-sandbox
+13085	[1A[K[1A[K[1A[K[1A[K[32m[8,367 / 8,370][0m 14 / 17 tests;[0m 3 actions running[0m; last test: [32m//projects/tern:utkik_agy_test[0m
+13085	    Testing //projects/tern:utkik_view_test; 11s disk-cache, linux-sandbox
+13085	    Testing //projects/tern:tern_test; 6s linux-sandbox
+13085	    Testing //projects/tern:varv_popup_test; 1s linux-sandbox
+13400	[1A[K[1A[K[1A[K[1A[K[32m[8,368 / 8,370][0m 15 / 17 tests;[0m 2 actions running[0m; last test: [32m//projects/tern:utkik_view_test[0m
+13400	    Testing //projects/tern:tern_test; 6s linux-sandbox
+13400	    Testing //projects/tern:varv_popup_test; 1s linux-sandbox
+13642	[1A[K[1A[K[1A[K[32m[8,368 / 8,370][0m 15 / 17 tests;[0m 2 actions running[0m; last test: [32m//projects/tern:utkik_view_test[0m
+13642	    Testing //projects/tern:tern_test; 7s linux-sandbox
+13642	    Testing //projects/tern:varv_popup_test; 2s disk-cache, linux-sandbox
+14001	[1A[K[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+14001	    Testing //projects/tern:tern_test; 7s linux-sandbox
+15002	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+15002	    Testing //projects/tern:tern_test; 8s linux-sandbox
+16202	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+16203	    Testing //projects/tern:tern_test; 9s linux-sandbox
+17207	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+17207	    Testing //projects/tern:tern_test; 10s linux-sandbox
+18207	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+18207	    Testing //projects/tern:tern_test; 11s linux-sandbox
+19209	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+19210	    Testing //projects/tern:tern_test; 12s linux-sandbox
+20209	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+20209	    Testing //projects/tern:tern_test; 13s linux-sandbox
+21210	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+21210	    Testing //projects/tern:tern_test; 14s linux-sandbox
+22211	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+22211	    Testing //projects/tern:tern_test; 15s linux-sandbox
+23213	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+23213	    Testing //projects/tern:tern_test; 16s linux-sandbox
+24237	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+24237	    Testing //projects/tern:tern_test; 17s linux-sandbox
+25413	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+25413	    Testing //projects/tern:tern_test; 18s linux-sandbox
+26415	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+26415	    Testing //projects/tern:tern_test; 19s linux-sandbox
+27415	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+27415	    Testing //projects/tern:tern_test; 20s linux-sandbox
+28616	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+28616	    Testing //projects/tern:tern_test; 22s linux-sandbox
+29616	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+29617	    Testing //projects/tern:tern_test; 23s linux-sandbox
+30618	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+30618	    Testing //projects/tern:tern_test; 24s linux-sandbox
+31618	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+31618	    Testing //projects/tern:tern_test; 25s linux-sandbox
+32820	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+32820	    Testing //projects/tern:tern_test; 26s linux-sandbox
+33820	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+33820	    Testing //projects/tern:tern_test; 27s linux-sandbox
+35022	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+35022	    Testing //projects/tern:tern_test; 28s linux-sandbox
+36022	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+36022	    Testing //projects/tern:tern_test; 29s linux-sandbox
+37224	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+37224	    Testing //projects/tern:tern_test; 30s linux-sandbox
+38225	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+38225	    Testing //projects/tern:tern_test; 31s linux-sandbox
+39226	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+39226	    Testing //projects/tern:tern_test; 32s linux-sandbox
+40228	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+40228	    Testing //projects/tern:tern_test; 33s linux-sandbox
+41428	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+41428	    Testing //projects/tern:tern_test; 34s linux-sandbox
+42430	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+42430	    Testing //projects/tern:tern_test; 35s linux-sandbox
+43629	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+43629	    Testing //projects/tern:tern_test; 37s linux-sandbox
+44830	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+44830	    Testing //projects/tern:tern_test; 38s linux-sandbox
+45830	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+45830	    Testing //projects/tern:tern_test; 39s linux-sandbox
+47031	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+47031	    Testing //projects/tern:tern_test; 40s linux-sandbox
+48031	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+48031	    Testing //projects/tern:tern_test; 41s linux-sandbox
+49232	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+49232	    Testing //projects/tern:tern_test; 42s linux-sandbox
+50232	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+50232	    Testing //projects/tern:tern_test; 43s linux-sandbox
+51433	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+51433	    Testing //projects/tern:tern_test; 44s linux-sandbox
+52433	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+52433	    Testing //projects/tern:tern_test; 45s linux-sandbox
+53634	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+53634	    Testing //projects/tern:tern_test; 47s linux-sandbox
+54241	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+54241	    Testing //projects/tern:tern_test; 47s linux-sandbox
+55434	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+55434	    Testing //projects/tern:tern_test; 48s linux-sandbox
+56635	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+56635	    Testing //projects/tern:tern_test; 50s linux-sandbox
+57636	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+57636	    Testing //projects/tern:tern_test; 51s linux-sandbox
+58639	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+58639	    Testing //projects/tern:tern_test; 52s linux-sandbox
+59639	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+59640	    Testing //projects/tern:tern_test; 53s linux-sandbox
+60642	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+60642	    Testing //projects/tern:tern_test; 54s linux-sandbox
+61645	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+61645	    Testing //projects/tern:tern_test; 55s linux-sandbox
+62644	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+62644	    Testing //projects/tern:tern_test; 56s linux-sandbox
+63645	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+63645	    Testing //projects/tern:tern_test; 57s linux-sandbox
+64648	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+64648	    Testing //projects/tern:tern_test; 58s linux-sandbox
+65651	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+65651	    Testing //projects/tern:tern_test; 59s linux-sandbox
+66653	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+66653	    Testing //projects/tern:tern_test; 60s linux-sandbox
+67654	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+67654	    Testing //projects/tern:tern_test; 61s linux-sandbox
+68657	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+68657	    Testing //projects/tern:tern_test; 62s linux-sandbox
+68990	[1A[K[1A[K[32m[8,369 / 8,370][0m 16 / 17 tests;[0m  1 action[0m; last test: [32m//projects/tern:varv_popup_test[0m[0m
+68990	    Testing //projects/tern:tern_test; 62s disk-cache, linux-sandbox
+69001	[1A[K[1A[K[32mINFO: [0mFound 26 targets and 17 test targets...
+69001	[32m[8,370 / 8,370][0m 17 / 17 tests;[0m no actions running[0m; last test: [32m//projects/tern:tern_test[0m
+69049	[1A[K[32mINFO: [0mElapsed time: 68.987s, Critical Path: 62.52s
+69049	[32m[8,370 / 8,370][0m 17 / 17 tests;[0m no actions running[0m; last test: [32m//projects/tern:tern_test[0m
+69049	[1A[K[32mINFO: [0m18 processes: 121 action cache hit, 8 disk cache hit, 1 remote cache hit, 1 internal, 25 linux-sandbox.
+69049	[32m[8,370 / 8,370][0m 17 / 17 tests;[0m no actions running[0m; last test: [32m//projects/tern:tern_test[0m
+69049	[1A[K[32mINFO: [0mBuild completed successfully, 18 total actions

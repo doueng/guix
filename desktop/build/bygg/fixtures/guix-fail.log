@@ -1,0 +1,41 @@
+941	substitute: substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'...   0.0%substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'...  50.0%substitute: [Klooking for substitutes on 'http://guix-builder.tailbf68ad.ts.net:8080'... 100.0%
+1160	substitute: substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'...   0.0%substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'...  50.0%substitute: [Klooking for substitutes on 'https://bordeaux.guix.gnu.org'... 100.0%
+1321	substitute: substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'...   0.0%substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'...  50.0%substitute: [Klooking for substitutes on 'https://ci.guix.gnu.org'... 100.0%
+1322	The following derivations will be built:
+1322	  /gnu/store/1n7k6nipiwcjzqdal3x3x078w8kcikm9-bygg-local-long.drv
+1322	  /gnu/store/ppxj7bjniyy7rryg64pfkk5z9523yk3z-bygg-fails.drv
+1322	substitute: looking up a substitute for 'bygg-fails'...
+1322	substitute: looking up a substitute for 'bygg-local-long'...
+1325	building /gnu/store/1n7k6nipiwcjzqdal3x3x078w8kcikm9-bygg-local-long.drv...
+2332	starting phase `unpack'
+2332	phase `unpack' succeeded after 1.0 seconds
+2332	starting phase `build'
+2332	[1/7] CC foo0.o
+3332	[2/7] CC foo1.o
+4333	[3/7] CC foo2.o
+5335	[4/7] CC foo3.o
+6335	[5/7] CC foo4.o
+7336	[6/7] CC foo5.o
+8337	[7/7] CC foo6.o
+9338	phase `build' succeeded after 7.0 seconds
+9340	successfully built /gnu/store/1n7k6nipiwcjzqdal3x3x078w8kcikm9-bygg-local-long.drv
+9342	building /gnu/store/ppxj7bjniyy7rryg64pfkk5z9523yk3z-bygg-fails.drv...
+10350	starting phase `unpack'
+10350	phase `unpack' succeeded after 1.0 seconds
+10350	starting phase `build'
+10350	[1/2] CC foo0.o
+11351	[2/2] CC foo1.o
+12370	Backtrace:
+12370	           2 (primitive-load "/gnu/store/k7mrhhz09mqv46gdyavysl0pqjd…")
+12370	In ice-9/eval.scm:
+12370	    619:8  1 (_ #f)
+12370	In ice-9/boot-9.scm:
+12370	   2007:7  0 (error _ . _)
+12370	
+12370	ice-9/boot-9.scm:2007:7: In procedure error:
+12370	boom
+12370	phase `build' succeeded after 2.0 seconds
+12371	builder for `/gnu/store/ppxj7bjniyy7rryg64pfkk5z9523yk3z-bygg-fails.drv' failed with exit code 1
+12371	build of /gnu/store/ppxj7bjniyy7rryg64pfkk5z9523yk3z-bygg-fails.drv failed
+12371	View build log at '/var/log/guix/drvs/pp/xj7bjniyy7rryg64pfkk5z9523yk3z-bygg-fails.drv.gz'.
+12371	guix build: error: build of `/gnu/store/ppxj7bjniyy7rryg64pfkk5z9523yk3z-bygg-fails.drv' failed
