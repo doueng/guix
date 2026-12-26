@@ -61,6 +61,7 @@ zig_configure_binary(
 zig_build_script_test()
 
 virke_guard_test(
+    allow_page_align = ["src/ane.zig"],
     srcs = EKO_SRCS + ["src/main.zig"],
 )
 

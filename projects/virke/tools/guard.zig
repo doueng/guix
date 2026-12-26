@@ -82,6 +82,41 @@ pub fn checkBuild(file: []const u8, text: []const u8) void {
     }
 }
 
+const bad_page_aligns = [_][]const u8{
+    "[]align(16384)",
+    "[*]align(16384)",
+    "[]align(16 * 1024)",
+    "[*]align(16 * 1024)",
+    "[]align(std.heap.page_size_max)",
+    "[*]align(std.heap.page_size_max)",
+    "[*]align(fmt.PAGE_SIZE)",
+    "[*]align(format.PAGE_SIZE)",
+};
+
+/// Flags pointer/slice alignments that assume Asahi's 16 KB host pages and panic
+/// on 4 KB hosts like guix-builder; mmap pointers must align to `std.heap.page_size_min`.
+pub fn scanPageAlign(file: []const u8, text: []const u8, ctx: anytype, comptime found: fn (@TypeOf(ctx), []const u8, []const u8) void) void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const code = if (std.mem.indexOf(u8, line, "//")) |i| line[0..i] else line;
+        for (bad_page_aligns) |pat| {
+            if (std.mem.indexOf(u8, code, pat) != null) {
+                found(ctx, file, pat);
+                break;
+            }
+        }
+    }
+}
+
+fn reportPageAlign(_: void, file: []const u8, pat: []const u8) void {
+    fail("page-align", file, "\"{s}\" assumes 16 KB host pages and panics on 4 KB hosts (guix-builder); use std.heap.page_size_min or --allow-page-align for M1-only hardware maps", .{pat});
+}
+
+fn pathAllowed(path: []const u8, allowed: []const []const u8) bool {
+    for (allowed) |a| if (std.mem.eql(u8, a, path)) return true;
+    return false;
+}
+
 const live_path_modules = [_][]const u8{ "runtime_ctx.zig", "paths.zig" };
 
 const immutable_run_prefixes = [_][]const u8{
@@ -172,17 +207,20 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(gpa);
     if (args.len < 3) {
-        std.debug.print("usage: virke-guard ROOT VIRKE_SRC [--allow-path PATH]... [--allow-live FILE]...\n", .{});
+        std.debug.print("usage: virke-guard ROOT VIRKE_SRC [--allow-path PATH]... [--allow-live FILE]... [--allow-page-align FILE]...\n", .{});
         std.process.exit(2);
     }
     var allowed: std.ArrayList([]const u8) = .empty;
     var allowed_live: std.ArrayList([]const u8) = .empty;
+    var allowed_page_align: std.ArrayList([]const u8) = .empty;
     var a: usize = 3;
     while (a + 1 < args.len) : (a += 2) {
         if (std.mem.eql(u8, args[a], "--allow-path")) {
             try allowed.append(gpa, args[a + 1]);
         } else if (std.mem.eql(u8, args[a], "--allow-live")) {
             try allowed_live.append(gpa, args[a + 1]);
+        } else if (std.mem.eql(u8, args[a], "--allow-page-align")) {
+            try allowed_page_align.append(gpa, args[a + 1]);
         } else break;
     }
 
@@ -228,6 +266,7 @@ pub fn main(init: std.process.Init) !void {
         checkImports(path, text);
         if (std.mem.eql(u8, e.basename, "build.zig")) checkBuild(path, text);
         if (!liveAllowed(path, e.basename, allowed_live.items)) scanLive(path, text, {}, reportLive);
+        if (!pathAllowed(path, allowed_page_align.items)) scanPageAlign(path, text, {}, reportPageAlign);
         for (modules.items) |*m| if (try isCopy(gpa, m, text))
             fail("copy", path, "repeats virke's {s}; import virke's module instead", .{m.name});
     }
@@ -322,4 +361,28 @@ test "PBT: scanLive reports exactly the live-path string literals in code, not i
         for (want.items, found.list.items) |w, f| try std.testing.expectEqualStrings(w, f);
     }
     try std.testing.expect(reach_comment_hidden > 0 and reach_multiline > 0);
+}
+
+test "scanPageAlign catches 16 KB mmap pointer alignments and allows page_size_min and comments" {
+    const Found = struct {
+        count: usize = 0,
+        fn add(self: *@This(), _: []const u8, _: []const u8) void {
+            self.count += 1;
+        }
+    };
+    var bad: Found = .{};
+    scanPageAlign("src/facts/ring.zig",
+        \\const base: [*]align(fmt.PAGE_SIZE) u8 = @ptrFromInt(rc);
+        \\const slice: []align(16384) u8 = mapped;
+        \\const maxp: [*]align(std.heap.page_size_max) u8 = @ptrFromInt(rc);
+    , &bad, Found.add);
+    try std.testing.expectEqual(@as(usize, 3), bad.count);
+
+    var ok: Found = .{};
+    scanPageAlign("src/facts/ring.zig",
+        \\// const old: [*]align(fmt.PAGE_SIZE) u8 = @ptrFromInt(rc);
+        \\const base: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(rc);
+        \\var raw: [fmt.PAGE_SIZE]u8 align(fmt.PAGE_SIZE) = undefined;
+    , &ok, Found.add);
+    try std.testing.expectEqual(@as(usize, 0), ok.count);
 }

@@ -97,6 +97,7 @@ zig_configure_test(
 zig_build_script_test()
 
 virke_guard_test(
+    allow_page_align = ["src/client.zig"],
     srcs = ANE_SRCS + ["src/main.zig"],
     allow_paths = ["deps/virke"],
 )
