@@ -73,10 +73,12 @@
                       [(str root "/desktop/lib")]))))
 
 (defn check [f]
-  (let [{:keys [exit out err]} (p/sh {:dir root :continue true} "timeout" "60" "snabb" "-cp" (classpath f)
+  (let [{:keys [exit out err]} (p/sh {:dir root :continue true} "timeout" "300" "snabb" "-cp" (classpath f)
                                      (str *file*) "--one" f)]
     (when-not (zero? exit)
-      (str/trim (if (str/blank? out) (str f ": " (or (re-find #"Message:.*" err) err)) out)))))
+      (str/trim (if (str/blank? out) (str f ": " (or (re-find #"Message:.*" err)
+                                                         (when-not (str/blank? err) err)
+                                                         (if (= 124 exit) "timed out after 300s" (str "exit " exit " with no output")))) out)))))
 
 (cond
   (= "--one" (first *command-line-args*)) (check-one (second *command-line-args*))
