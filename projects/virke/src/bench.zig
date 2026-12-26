@@ -45,6 +45,55 @@ const alloc = @import("alloc");
 const perf = @import("perf");
 
 pub const schema = "virke-bench/1";
+pub const facts_schema = "malm-facts/1";
+
+pub const FactInline = struct {
+    callee: []const u8 = "",
+    count: u64 = 1,
+    cost: ?i64 = null,
+    threshold: ?i64 = null,
+};
+
+pub const FactNotInlined = struct {
+    callee: []const u8 = "",
+    count: u64 = 1,
+    cost: ?i64 = null,
+    threshold: ?i64 = null,
+    callee_ir: ?u64 = null,
+    reason: []const u8 = "",
+};
+
+pub const FactLoop = struct {
+    status: []const u8 = "",
+    reason: []const u8 = "",
+    width: ?u64 = null,
+    interleave: ?u64 = null,
+    line: ?u64 = null,
+};
+
+pub const FactFn = struct {
+    name: []const u8 = "",
+    @"pub": bool = false,
+    ir_before: ?u64 = null,
+    ir_after: ?u64 = null,
+    code_bytes: ?u64 = null,
+    inlined: []const FactInline = &.{},
+    not_inlined: []const FactNotInlined = &.{},
+    loops: []const FactLoop = &.{},
+};
+
+pub const CompilerFacts = struct {
+    schema: []const u8 = "",
+    file: []const u8 = "",
+    mode: []const u8 = "",
+    codegen: bool = false,
+    functions: []const FactFn = &.{},
+};
+
+pub const FactBudget = struct {
+    fn_name: []const u8,
+    max: u64,
+};
 
 /// Hide a value from the optimizer, so the work that made it stays.
 pub inline fn keep(v: anytype) void {
@@ -52,9 +101,12 @@ pub inline fn keep(v: anytype) void {
 }
 
 pub const Case = struct {
-    /// Most allocations per op check-allocations allows (0 on a hot path);
+    /// Most allocations per op check-allocations / check-budgets allows (0 on a hot path);
     /// null leaves the case out of that check.
     max_allocs: ?f64 = null,
+    /// Most user-space instructions per op the budget gate allows;
+    /// null leaves the case out of the instruction budget check.
+    max_instructions: ?f64 = null,
     /// Bytes one op processes, for a throughput column.
     bytes: ?u64 = null,
 };
@@ -98,6 +150,7 @@ pub const Result = struct {
     peak_bytes: ?u64 = null,
     bytes: ?u64 = null,
     max_allocs: ?f64 = null,
+    max_instructions: ?f64 = null,
     tolerance: ?f64 = null,
 };
 
@@ -151,11 +204,20 @@ pub const Thresholds = struct {
     alpha: f64 = 0.01,
 };
 
-/// Compares a result with its baseline. `same_machine` allows comparing time.
+/// Compares a result with its baseline (and any hard budgets on `cur`).
+/// `same_machine` allows comparing time.
 pub fn compare(cur: Result, base: ?Result, mode: Mode, same_machine: bool, th: Thresholds) Comparison {
     var c: Comparison = .{};
+    if (cur.kind == .bench) {
+        if (cur.max_allocs) |ma| if (cur.allocs) |ca| {
+            if (ca > ma) c.set(.regression, "allocs/op {d:.2} over budget {d:.2}", .{ ca, ma });
+        };
+        if (cur.max_instructions) |mi| if (cur.instructions) |ci| {
+            if (ci > mi) c.set(.regression, "instructions/op {d:.0} over budget {d:.0}", .{ ci, mi });
+        };
+    }
     const b = base orelse {
-        c.verdict = .new;
+        if (c.verdict == .ok) c.verdict = .new;
         return c;
     };
     if (cur.kind == .metric) {
@@ -227,24 +289,36 @@ pub const Harness = struct {
     filter: ?[]const u8 = null,
     check: bool = false,
     allocations: bool = false,
+    budgets: bool = false,
     save_baseline: bool = false,
     baseline_path: ?[]const u8 = null,
     json_path: ?[]const u8 = null,
     record: bool = true,
     /// NAME=PATH pairs: binaries whose size finish records.
     sizes: std.ArrayList([]const u8) = .empty,
+    /// PATH or PREFIX=PATH pairs: malm-facts/1 JSON ledgers ingested by finish.
+    facts_paths: std.ArrayList([]const u8) = .empty,
+    /// FN=BYTES pairs: hard code_bytes budgets for functions in --facts.
+    max_code_bytes: std.ArrayList(FactBudget) = .empty,
+    /// FN=INSNS pairs: hard ir_after budgets for functions in --facts.
+    max_ir: std.ArrayList(FactBudget) = .empty,
     thresholds: Thresholds = .{},
 
     pub const usage =
-        \\usage: bench [--filter S] [--long] [--check] [--allocations]
+        \\usage: bench [--filter S] [--long] [--check] [--allocations] [--budgets]
         \\             [--baseline PATH] [--save-baseline] [--json PATH] [--project NAME] [--no-record]
-        \\  --filter S       only cases whose name contains S
-        \\  --long           more and longer samples; the time gate tightens to 5%
-        \\  --check          compare with the baseline; exit 1 on a regression
-        \\  --allocations    only check each case's max_allocs; exit 1 past it
-        \\  --save-baseline  write this run as the baseline
-        \\  --json PATH      also write the run here
-        \\  --no-record      keep it out of $XDG_STATE_HOME/virke/bench
+        \\             [--facts [PREFIX=]PATH] [--max-code-bytes FN=BYTES] [--max-ir FN=INSNS]
+        \\  --filter S            only cases whose name contains S
+        \\  --long                more and longer samples; the time gate tightens to 5%
+        \\  --check               compare with the baseline (and hard budgets); exit 1 on a regression
+        \\  --allocations         only check each case's max_allocs; exit 1 past it
+        \\  --budgets             check each case's max_instructions/max_allocs and --facts budgets; exit 1 past any
+        \\  --save-baseline       write this run as the baseline
+        \\  --json PATH           also write the run here
+        \\  --no-record           keep it out of $XDG_STATE_HOME/virke/bench
+        \\  --facts [P=]PATH      ingest malm-facts/1 JSON as code_bytes/ir_after metrics
+        \\  --max-code-bytes F=N  hard code_bytes budget for function F in --facts
+        \\  --max-ir F=N          hard ir_after budget for function F in --facts
         \\
     ;
 
@@ -269,7 +343,17 @@ pub const Harness = struct {
                     return xs[j.*];
                 }
             }.next;
-            if (eql(arg, "--filter")) h.filter = try val(args, &i) else if (eql(arg, "--long")) h.report.mode = .long else if (eql(arg, "--check")) h.check = true else if (eql(arg, "--allocations")) h.allocations = true else if (eql(arg, "--save-baseline")) h.save_baseline = true else if (eql(arg, "--baseline")) h.baseline_path = try val(args, &i) else if (eql(arg, "--json")) h.json_path = try val(args, &i) else if (eql(arg, "--project")) h.report.project = try val(args, &i) else if (eql(arg, "--no-record")) h.record = false else if (eql(arg, "--pmu-event")) {
+            if (eql(arg, "--filter")) h.filter = try val(args, &i) else if (eql(arg, "--long")) h.report.mode = .long else if (eql(arg, "--check")) h.check = true else if (eql(arg, "--allocations")) h.allocations = true else if (eql(arg, "--budgets")) h.budgets = true else if (eql(arg, "--save-baseline")) h.save_baseline = true else if (eql(arg, "--baseline")) h.baseline_path = try val(args, &i) else if (eql(arg, "--json")) h.json_path = try val(args, &i) else if (eql(arg, "--project")) h.report.project = try val(args, &i) else if (eql(arg, "--no-record")) h.record = false else if (eql(arg, "--facts")) try h.facts_paths.append(h.gpa, try val(args, &i)) else if (eql(arg, "--max-code-bytes")) {
+                const kv = try val(args, &i);
+                const eq = std.mem.indexOfScalar(u8, kv, '=') orelse return error.InvalidArgument;
+                const lim = std.fmt.parseInt(u64, kv[eq + 1 ..], 10) catch return error.InvalidArgument;
+                try h.max_code_bytes.append(h.gpa, .{ .fn_name = kv[0..eq], .max = lim });
+            } else if (eql(arg, "--max-ir")) {
+                const kv = try val(args, &i);
+                const eq = std.mem.indexOfScalar(u8, kv, '=') orelse return error.InvalidArgument;
+                const lim = std.fmt.parseInt(u64, kv[eq + 1 ..], 10) catch return error.InvalidArgument;
+                try h.max_ir.append(h.gpa, .{ .fn_name = kv[0..eq], .max = lim });
+            } else if (eql(arg, "--pmu-event")) {
                 _ = perf.pinFast();
                 const p = perf.Pmu.forCurrentCpu();
                 if (p.type == 0) std.debug.print("cycles:u\n", .{}) else std.debug.print("{s}/cycles/u\n", .{p.name()});
@@ -301,6 +385,9 @@ pub const Harness = struct {
         if (h.counters) |*c| c.close();
         h.results.deinit(h.gpa);
         h.sizes.deinit(h.gpa);
+        h.facts_paths.deinit(h.gpa);
+        h.max_code_bytes.deinit(h.gpa);
+        h.max_ir.deinit(h.gpa);
         h.arena.deinit();
     }
 
@@ -416,6 +503,7 @@ pub const Harness = struct {
             .peak_bytes = d.peak,
             .bytes = case.bytes,
             .max_allocs = case.max_allocs,
+            .max_instructions = case.max_instructions,
         };
         inline for (perf.all_events, 0..) |e, k| {
             if (!std.math.isNan(counts[k][0])) {
@@ -465,13 +553,30 @@ pub const Harness = struct {
     }
 
     /// Prints the table, writes the JSON, and returns the exit code: 1 on a
-    /// regression with --check or an allocation past its max with
-    /// --allocations, else 0.
+    /// regression with --check, an allocation past its max with --allocations,
+    /// or a budget breach with --budgets, else 0.
     pub fn finish(h: *Harness) !u8 {
+        const a = h.arena.allocator();
         for (h.sizes.items) |kv| {
             const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
-            const size = fileSize(h.arena.allocator(), kv[eq + 1 ..]) orelse continue;
-            try h.metric(try std.fmt.allocPrint(h.arena.allocator(), "size/{s}", .{kv[0..eq]}), @floatFromInt(size), .{ .unit = "bytes" });
+            const size = fileSize(a, kv[eq + 1 ..]) orelse continue;
+            try h.metric(try std.fmt.allocPrint(a, "size/{s}", .{kv[0..eq]}), @floatFromInt(size), .{ .unit = "bytes" });
+        }
+        var loaded_facts: std.ArrayList(struct { prefix: []const u8, doc: CompilerFacts }) = .empty;
+        for (h.facts_paths.items) |spec| {
+            const eq = std.mem.indexOfScalar(u8, spec, '=');
+            const prefix = if (eq) |idx| try std.fmt.allocPrint(a, "{s}/", .{spec[0..idx]}) else "";
+            const path = if (eq) |idx| spec[idx + 1 ..] else spec;
+            const doc = loadCompilerFacts(h.io, a, path) orelse continue;
+            try loaded_facts.append(a, .{ .prefix = prefix, .doc = doc });
+            for (doc.functions) |f| {
+                if (f.code_bytes) |cb| {
+                    try h.metric(try std.fmt.allocPrint(a, "code_bytes/{s}{s}", .{ prefix, f.name }), @floatFromInt(cb), .{ .unit = "bytes" });
+                }
+                if (f.ir_after) |ir| {
+                    try h.metric(try std.fmt.allocPrint(a, "ir_after/{s}{s}", .{ prefix, f.name }), @floatFromInt(ir), .{ .unit = "ir" });
+                }
+            }
         }
         h.report.results = h.results.items;
         var buf: [4096]u8 = undefined;
@@ -479,8 +584,8 @@ pub const Harness = struct {
         const w = &fw.interface;
         defer w.flush() catch {};
         if (h.allocations) return h.finishAllocations(w);
+        if (h.budgets) return h.finishBudgets(w, loaded_facts.items);
 
-        const a = h.arena.allocator();
         const baseline = h.baseline;
         try w.print("{s}: {s} run, {s}, {s}", .{ h.report.project, @tagName(h.report.mode), h.report.host, @tagName(builtin.mode) });
         if (h.report.cpu) |c| try w.print(", pinned to cpu{d} ({s})", .{ c, h.report.pmu }) else try w.writeAll(", not pinned");
@@ -526,6 +631,30 @@ pub const Harness = struct {
                 try w.print("{s:<36} gone from this run\n", .{br.name});
         };
 
+        var fact_over: usize = 0;
+        for (loaded_facts.items) |lf| {
+            for (lf.doc.functions) |f| {
+                const full_name = try std.fmt.allocPrint(a, "{s}{s}", .{ lf.prefix, f.name });
+                var breached = false;
+                if (findBudget(h.max_code_bytes.items, full_name, f.name)) |max_cb| {
+                    if (f.code_bytes) |cb| if (cb > max_cb) {
+                        fact_over += 1;
+                        breached = true;
+                        try w.print("budget: {s} code_bytes {d} over max {d}\n", .{ full_name, cb, max_cb });
+                    };
+                }
+                if (findBudget(h.max_ir.items, full_name, f.name)) |max_ir_val| {
+                    if (f.ir_after) |ir| if (ir > max_ir_val) {
+                        fact_over += 1;
+                        breached = true;
+                        try w.print("budget: {s} ir_after {d} over max {d}\n", .{ full_name, ir, max_ir_val });
+                    };
+                }
+                if (breached) try printFactDiagnostics(w, f);
+            }
+        }
+        regressions += fact_over;
+
         const json = try std.json.Stringify.valueAlloc(a, h.report, .{ .whitespace = .indent_1 });
         if (h.record) if (h.stateDir(a)) |dir| {
             h.writeFile(a, dir, "latest.json", json);
@@ -537,7 +666,7 @@ pub const Harness = struct {
             h.writeFile(a, null, p, json);
             try w.print("saved the baseline to {s}\n", .{p});
         };
-        if (h.check and baseline == null) {
+        if (h.check and baseline == null and fact_over == 0 and regressions == 0) {
             try w.writeAll("perf: no baseline to check against\n");
             return 1;
         }
@@ -546,6 +675,65 @@ pub const Harness = struct {
             return 1;
         }
         if (h.check) try w.writeAll("perf: no regressions\n");
+        return 0;
+    }
+
+    fn finishBudgets(h: *Harness, w: *std.Io.Writer, loaded_facts: anytype) !u8 {
+        var checked: usize = 0;
+        var over: usize = 0;
+        for (h.results.items) |r| {
+            if (r.kind != .bench) continue;
+            if (r.max_instructions) |mi| {
+                checked += 1;
+                if (r.instructions) |ci| {
+                    const bad = ci > mi;
+                    if (bad) over += 1;
+                    try w.print("{s:<36} {d:>10.0} insn/op (budget {d:.0})  {s}\n", .{ r.name, ci, mi, if (bad) "OVER" else "ok" });
+                } else {
+                    try w.print("{s:<36} {s:>10} insn/op (budget {d:.0})  no-counters\n", .{ r.name, "-", mi });
+                }
+            }
+            if (r.max_allocs) |ma| {
+                checked += 1;
+                const ca = r.allocs orelse 0;
+                const bad = ca > ma;
+                if (bad) over += 1;
+                try w.print("{s:<36} {d:>10.2} allocs/op (budget {d:.2})  {s}\n", .{ r.name, ca, ma, if (bad) "OVER" else "ok" });
+            }
+        }
+        const a = h.arena.allocator();
+        for (loaded_facts) |lf| {
+            for (lf.doc.functions) |f| {
+                const full_name = try std.fmt.allocPrint(a, "{s}{s}", .{ lf.prefix, f.name });
+                var breached = false;
+                if (findBudget(h.max_code_bytes.items, full_name, f.name)) |max_cb| {
+                    checked += 1;
+                    const cb = f.code_bytes orelse 0;
+                    const bad = cb > max_cb;
+                    if (bad) {
+                        over += 1;
+                        breached = true;
+                    }
+                    try w.print("{s:<36} {d:>10} code_bytes (budget {d})  {s}\n", .{ full_name, cb, max_cb, if (bad) "OVER" else "ok" });
+                }
+                if (findBudget(h.max_ir.items, full_name, f.name)) |max_ir_val| {
+                    checked += 1;
+                    const ir = f.ir_after orelse 0;
+                    const bad = ir > max_ir_val;
+                    if (bad) {
+                        over += 1;
+                        breached = true;
+                    }
+                    try w.print("{s:<36} {d:>10} ir_after (budget {d})  {s}\n", .{ full_name, ir, max_ir_val, if (bad) "OVER" else "ok" });
+                }
+                if (breached) try printFactDiagnostics(w, f);
+            }
+        }
+        if (over > 0) {
+            try w.print("check-budgets: {d} of {d} budget{s} exceeded\n", .{ over, checked, if (checked == 1) "" else "s" });
+            return 1;
+        }
+        try w.print("check-budgets: {d} budget{s} within limit\n", .{ checked, if (checked == 1) "" else "s" });
         return 0;
     }
 
@@ -591,6 +779,38 @@ pub fn parseReport(a: std.mem.Allocator, text: []const u8) ?Report {
     const r = std.json.parseFromSliceLeaky(Report, a, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
     if (!eql(r.schema, schema)) return null;
     return r;
+}
+
+/// Reads a malm-facts/1 compiler facts ledger; null when missing or wrong schema.
+pub fn loadCompilerFacts(io: std.Io, a: std.mem.Allocator, path: []const u8) ?CompilerFacts {
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return null;
+    return parseCompilerFacts(a, text);
+}
+
+pub fn parseCompilerFacts(a: std.mem.Allocator, text: []const u8) ?CompilerFacts {
+    const f = std.json.parseFromSliceLeaky(CompilerFacts, a, text, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
+    if (!eql(f.schema, facts_schema)) return null;
+    return f;
+}
+
+fn findBudget(budgets: []const FactBudget, full_name: []const u8, short_name: []const u8) ?u64 {
+    for (budgets) |b| if (eql(b.fn_name, full_name) or eql(b.fn_name, short_name)) return b.max;
+    return null;
+}
+
+fn printFactDiagnostics(w: *std.Io.Writer, f: FactFn) !void {
+    for (f.not_inlined) |ni| {
+        try w.print("  not-inlined {s} (x{d}): {s}\n", .{ ni.callee, ni.count, ni.reason });
+    }
+    for (f.loops) |lp| {
+        if (eql(lp.status, "not_vectorized")) {
+            if (std.mem.startsWith(u8, lp.reason, "loop not vectorized")) {
+                try w.print("  {s}\n", .{lp.reason});
+            } else {
+                try w.print("  loop not vectorized: {s}\n", .{lp.reason});
+            }
+        }
+    }
 }
 
 fn findResult(r: Report, name: []const u8) ?Result {

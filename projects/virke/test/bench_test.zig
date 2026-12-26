@@ -82,13 +82,86 @@ test "a report survives JSON" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const r: bench.Report = .{ .project = "p", .mode = .long, .host = "h", .cpu = 7, .pmu = "apple_firestorm_pmu", .counters = true, .results = &.{result(1, 2, 0, &base_t)} };
+    var res = result(1, 2, 0, &base_t);
+    res.max_instructions = 500;
+    const r: bench.Report = .{ .project = "p", .mode = .long, .host = "h", .cpu = 7, .pmu = "apple_firestorm_pmu", .counters = true, .results = &.{res} };
     const text = try std.json.Stringify.valueAlloc(a, r, .{});
     const back = bench.parseReport(a, text).?;
     try testing.expectEqualStrings("p", back.project);
     try testing.expectEqual(.long, back.mode);
     try testing.expectEqual(7, back.cpu.?);
     try testing.expectEqual(2, back.results[0].instructions.?);
+    try testing.expectEqual(500, back.results[0].max_instructions.?);
     try testing.expectEqual(base_t.len, back.results[0].samples.len);
     try testing.expect(bench.parseReport(a, "{\"schema\":\"other\"}") == null);
+}
+
+test "the gate: hard instruction and allocation budgets fail with or without baseline" {
+    const base = result(100, 1000, 0, &base_t);
+    var within = result(100, 950, 0, &base_t);
+    within.max_instructions = 1000;
+    within.max_allocs = 0;
+    try testing.expectEqual(.ok, bench.compare(within, base, .fast, true, .{}).verdict);
+    try testing.expectEqual(.new, bench.compare(within, null, .fast, true, .{}).verdict);
+
+    var over_insn = result(100, 1001, 0, &base_t);
+    over_insn.max_instructions = 1000;
+    const c_with_base = bench.compare(over_insn, base, .fast, true, .{});
+    try testing.expectEqual(.regression, c_with_base.verdict);
+    try testing.expect(std.mem.indexOf(u8, c_with_base.reason(), "over budget") != null);
+
+    const c_no_base = bench.compare(over_insn, null, .fast, true, .{});
+    try testing.expectEqual(.regression, c_no_base.verdict);
+    try testing.expect(std.mem.indexOf(u8, c_no_base.reason(), "over budget") != null);
+
+    var over_alloc = result(100, 900, 1, &base_t);
+    over_alloc.max_allocs = 0;
+    try testing.expectEqual(.regression, bench.compare(over_alloc, null, .fast, true, .{}).verdict);
+}
+
+test "malm-facts/1 JSON parsing and schema check" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sample =
+        \\{
+        \\  "schema": "malm-facts/1",
+        \\  "file": "bench/clip.malm",
+        \\  "mode": "fast",
+        \\  "codegen": true,
+        \\  "functions": [
+        \\    {
+        \\      "name": "boxes-subtract!",
+        \\      "pub": false,
+        \\      "ir_before": 180,
+        \\      "ir_after": 92,
+        \\      "code_bytes": 480,
+        \\      "inlined": [{"callee": "box-empty", "count": 9, "cost": -25, "threshold": 337}],
+        \\      "not_inlined": [],
+        \\      "loops": [{"status": "not_vectorized", "reason": "loop not vectorized: cannot identify array bounds"}]
+        \\    },
+        \\    {
+        \\      "name": "main",
+        \\      "pub": false,
+        \\      "ir_before": 90,
+        \\      "ir_after": 60,
+        \\      "code_bytes": 724,
+        \\      "inlined": [{"callee": "boxes-area", "count": 1, "cost": 80, "threshold": 225}],
+        \\      "not_inlined": [{"callee": "boxes-subtract!", "count": 5, "cost": 440, "threshold": 225, "callee_ir": 180, "reason": "too costly to inline (cost=440 > threshold=225, callee=180 IR instructions)"}],
+        \\      "loops": [{"status": "vectorized", "width": 2, "interleave": 2, "reason": "vectorized loop"}]
+        \\    }
+        \\  ]
+        \\}
+    ;
+    const cf = bench.parseCompilerFacts(a, sample).?;
+    try testing.expectEqualStrings("bench/clip.malm", cf.file);
+    try testing.expectEqualStrings("fast", cf.mode);
+    try testing.expect(cf.codegen);
+    try testing.expectEqual(@as(usize, 2), cf.functions.len);
+    try testing.expectEqual(@as(u64, 480), cf.functions[0].code_bytes.?);
+    try testing.expectEqual(@as(u64, 92), cf.functions[0].ir_after.?);
+    try testing.expectEqualStrings("not_vectorized", cf.functions[0].loops[0].status);
+    try testing.expectEqual(@as(u64, 180), cf.functions[1].not_inlined[0].callee_ir.?);
+    try testing.expect(bench.parseCompilerFacts(a, "{\"schema\":\"other\"}") == null);
+    try testing.expect(bench.parseCompilerFacts(a, "not json") == null);
 }

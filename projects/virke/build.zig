@@ -190,12 +190,15 @@ pub const BenchOptions = struct {
     /// Binaries whose size bench records as metric size/<name>, so the
     /// perf gate catches a binary that grew.
     sizes: []const Size = &.{},
+    /// malm-facts/1 JSON files whose code_bytes and ir_after bench records.
+    facts: []const FactFile = &.{},
     /// The alloc module the harness counts with, when an import already
     /// uses one (sim imports alloc): a file belongs to one module, so the
     /// harness shares it. Null builds one in `optimize`.
     alloc: ?*std.Build.Module = null,
 
     pub const Size = struct { name: []const u8, artifact: *std.Build.Step.Compile };
+    pub const FactFile = struct { name: []const u8, path: std.Build.LazyPath };
 };
 
 /// The standard performance steps, around the project's bench/main.zig:
@@ -218,6 +221,7 @@ pub fn benchSteps(b: *std.Build, virke: *std.Build.Dependency, o: BenchOptions) 
         .link_libc = o.link_libc,
         .baseline = o.baseline,
         .sizes = o.sizes,
+        .facts = o.facts,
         .alloc = o.alloc,
     });
 }
@@ -232,6 +236,7 @@ const BenchWith = struct {
     link_libc: ?bool = null,
     baseline: []const u8 = "bench/baseline.json",
     sizes: []const BenchOptions.Size = &.{},
+    facts: []const BenchOptions.FactFile = &.{},
     alloc: ?*std.Build.Module = null,
 };
 
@@ -263,11 +268,12 @@ fn benchStepsWith(b: *std.Build, o: BenchWith) void {
     const exe = b.addExecutable(.{ .name = b.fmt("{s}-bench", .{o.project}), .root_module = mod });
     const baseline = o.baseline;
 
-    const Step = struct { name: []const u8, desc: []const u8, flags: []const []const u8, sizes: bool };
+    const Step = struct { name: []const u8, desc: []const u8, flags: []const []const u8, sizes: bool, facts: bool };
     for ([_]Step{
-        .{ .name = "bench", .desc = "run the benchmarks and compare with bench/baseline.json (-- --filter S --long --save-baseline)", .flags = &.{}, .sizes = true },
-        .{ .name = "perf", .desc = "the benchmarks as a gate: exit 1 on a regression against bench/baseline.json (-- --long)", .flags = &.{"--check"}, .sizes = true },
-        .{ .name = "check-allocations", .desc = "exit 1 when a benchmark allocates past its max_allocs", .flags = &.{"--allocations"}, .sizes = false },
+        .{ .name = "bench", .desc = "run the benchmarks and compare with bench/baseline.json (-- --filter S --long --save-baseline)", .flags = &.{}, .sizes = true, .facts = true },
+        .{ .name = "perf", .desc = "the benchmarks as a gate: exit 1 on a regression against bench/baseline.json (-- --long)", .flags = &.{"--check"}, .sizes = true, .facts = true },
+        .{ .name = "check-allocations", .desc = "exit 1 when a benchmark allocates past its max_allocs", .flags = &.{"--allocations"}, .sizes = false, .facts = false },
+        .{ .name = "check-budgets", .desc = "exit 1 when a benchmark or compiler fact exceeds its instruction/allocation/code_bytes budget", .flags = &.{"--budgets"}, .sizes = false, .facts = true },
     }) |s| {
         const run = b.addRunArtifact(exe);
         run.setName(b.fmt("{s}-{s}", .{ o.project, s.name }));
@@ -276,6 +282,10 @@ fn benchStepsWith(b: *std.Build, o: BenchWith) void {
         if (s.sizes) for (o.sizes) |sz| {
             run.addArg("--size");
             run.addPrefixedArtifactArg(b.fmt("{s}=", .{sz.name}), sz.artifact);
+        };
+        if (s.facts) for (o.facts) |ff| {
+            run.addArg("--facts");
+            run.addPrefixedFileArg(b.fmt("{s}=", .{ff.name}), ff.path);
         };
         run.addPassthruArgs();
         run.setCwd(b.path("."));
