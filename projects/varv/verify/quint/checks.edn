@@ -2,15 +2,34 @@
   :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
  {:file "workflow.qnt" :main "change" :states 77645
   :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
+ {:file "workflow.qnt" :main "bugfix" :states 707
+  :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "followsWorkflow" "visitsGrow"]}
+ {:file "workflow.qnt" :main "quick" :states 16
+  :invariants ["visitsWithinCap" "landsSettled"] :properties ["settled" "visitsGrow"]}
+ {:file "workflow.qnt" :main "reviewVents" :states 2933
+  :invariants ["visitsWithinCap" "landsSettled" "workerLandsVentsClosed"]
+  :properties ["settled" "visitsGrow" "noStaleEarlyPass" "noStaleFailVisit"]}
  {:file "followups.qnt" :main "lifecycle" :states 52447
   :invariants ["noneLost" "shownUntilTriaged" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
   :properties ["onlyPersonTriages" "filedStays" "everyItemTriaged"]}
  {:file "followups.qnt" :main "backlog" :states 52447
   :invariants ["noneLost" "shownUntilTriaged" "lowStaysInBacklog" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
   :properties ["onlyPersonTriages" "filedStays" "everyItemTriaged"]}
+ {:file "followups.qnt" :main "filing" :states 47793
+  :invariants ["noneLost" "shownUntilTriaged" "workerFiledWithinCap" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
+  :properties ["workerNeverFilesDup" "onlyPersonTriages" "filedStays" "everyItemTriaged"]}
+ {:file "followups.qnt" :main "landing" :states 58010
+  :invariants ["noneLost" "stashedOnlyWhileLanding" "stashedNotShown" "workerFiledWithinCap" "deferHasWayBack" "acceptTraced" "refusedChangesNothing"]
+  :properties ["workerNeverFilesDup" "onlyPersonTriages" "filedStays" "everyItemTriaged"]}
  {:file "effects.qnt" :main "finish" :states 16
   :invariants ["changedOnce" "recordedWasPerformed" "inOrder"]
   :properties ["recordsGrow"]}
+ {:file "effects.qnt" :main "deferred" :states 78
+  :invariants ["changedOnce" "recordedWasPerformed" "inOrder" "retireWaitsForArchive" "unpreparedOwesNothing"]
+  :properties ["recordsGrow" "latePrepareStillSettles"]}
+ {:file "neon.qnt" :main "dispatch" :states 12915
+  :invariants ["oneOwnerPerThread" "fallbackAtMostOnce" "noLiveDecidedSuperseded"]
+  :properties ["noFallbackAfterArchive" "ticketsEventuallyWithdrawn"]}
  {:file "super.qnt" :main "asks" :states 1192558
   :invariants ["oneWorkerPerThread" "openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken"
                "noReplyWaitsOnFinished" "cancelledAfterTold"]}
@@ -20,6 +39,12 @@
  {:file "super.qnt" :main "chat" :states 62530
   :invariants ["openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken" "noReplyWaitsOnFinished"
                "typedAnswerCloses"]}
+ {:file "super.qnt" :main "landing" :states 1056
+  :invariants ["capRespected" "oneWorkerPerThread" "cancelledAfterTold" "landingOnlyWhileWorking"]
+  :properties ["cancelEnds"]}
+ {:file "super.qnt" :main "autoresume" :states 6652
+  :invariants ["capRespected" "oneWorkerPerThread" "cancelledAfterTold" "autoResumesWithinCap"]
+  :properties ["autoResumeOnlyConfirmed" "endedResumeClearsPause"]}
  {:file "super.qnt" :main "pause" :states 160780
   :invariants ["inOrder"]
   :properties ["heldWhilePaused" "continueToLive" "pauseFailsNothing" "cancelEnds" "pauseEnds" "mailArrives" "turnContinues"]}

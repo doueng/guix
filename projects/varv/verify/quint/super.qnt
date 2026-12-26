@@ -6,6 +6,9 @@ module super {
   const MaxAsks: int
   const MaxReplies: int
   const Chat: bool
+  const Landing: bool
+  const AutoResume: bool
+  const MaxAutoResumes: int
 
   type WState = Absent | Queued | Starting | Working | Cancelling | Done | Failed | Cancelled
   type AskSt = NoAskSt | Open | Superseded | Sent | Dismissed | Answered
@@ -25,6 +28,10 @@ module super {
     asks: int -> Ask,
     replies: int -> Reply,
     ended: int -> bool,
+    tentative: int -> bool,
+    autoResumes: int -> int,
+    paused: int -> bool,
+    landing: int -> bool,
     busy: int -> bool,
     hbusy: int -> bool,
     fresh: int -> bool,
@@ -54,6 +61,10 @@ module super {
     asks: askIds.mapBy(_ => noAsk),
     replies: replyIds.mapBy(_ => noReply),
     ended: workers.mapBy(_ => false),
+    tentative: workers.mapBy(_ => false),
+    autoResumes: workers.mapBy(_ => 0),
+    paused: workers.mapBy(_ => false),
+    landing: workers.mapBy(_ => false),
     busy: workers.mapBy(_ => false),
     hbusy: workers.mapBy(_ => false),
     fresh: workers.mapBy(_ => false),
@@ -106,6 +117,9 @@ module super {
              tworker: if (olds.union(Set(none)).contains(s.tworker.get(t))) s.tworker.set(t, none) else s.tworker,
              wstate: ws.set(w, if (queue) Queued else Starting),
              launched: if (queue) s.launched else s.launched.set(w, true),
+             paused: workers.mapBy(v => if (olds.contains(v)) false else s.paused.get(v)),
+             landing: workers.mapBy(v => if (olds.contains(v)) false else s.landing.get(v)),
+             tentative: workers.mapBy(v => if (olds.contains(v)) false else s.tentative.get(v)),
              replies: closeReplies(s, olds) },
     }
   }
@@ -133,6 +147,9 @@ module super {
     val t = c.wthread.get(w)
     { ...c,
       wstate: c.wstate.set(w, outcome),
+      paused: c.paused.set(w, false),
+      landing: c.landing.set(w, false),
+      tentative: c.tentative.set(w, false),
       asks: supersede(c, Set(w)),
       tworker: if (Set(w, none).contains(c.tworker.get(t))) c.tworker.set(t, none) else c.tworker,
       replies: closeReplies(c, Set(w)) }
@@ -143,9 +160,29 @@ module super {
     s' = workerFinished(s, w, outcome),
   }
 
+  action queueLanding(w: int): bool = all {
+    Landing,
+    s.wstate.get(w) == Working,
+    not(s.landing.get(w)),
+    s' = { ...s, landing: s.landing.set(w, true) },
+  }
+
+  action landingSucceeded(w: int): bool = all {
+    Landing,
+    s.landing.get(w),
+    s' = workerFinished(s, w, Done),
+  }
+
+  action landingFailed(w: int): bool = all {
+    Landing,
+    s.landing.get(w),
+    s' = { ...s, landing: s.landing.set(w, false) },
+  }
+
   action cancel(w: int): bool = all {
     s.wstate.get(w).in(running.union(Set(Queued))),
     s' = { ...s, wstate: s.wstate.set(w, Cancelling),
+                 landing: s.landing.set(w, false),
                  csig: s.csig.set(w, if (s.held.get(w)) Owed else NoSig) },
   }
 
@@ -217,7 +254,41 @@ module super {
 
   action sessionEnds(w: int): bool = all {
     s.wstate.get(w).in(Set(Working, Cancelling)), not(s.ended.get(w)),
-    s' = { ...s, ended: s.ended.set(w, true), busy: s.busy.set(w, false), hbusy: s.hbusy.set(w, false) },
+    s' = { ...s,
+           ended: s.ended.set(w, true),
+           tentative: if (AutoResume) s.tentative.set(w, true) else s.tentative,
+           busy: s.busy.set(w, false), hbusy: s.hbusy.set(w, false) },
+  }
+
+  action healthConfirmEnded(w: int): bool = all {
+    AutoResume,
+    ended(s, w), s.tentative.get(w),
+    s' = { ...s, tentative: s.tentative.set(w, false) },
+  }
+
+  action pauseWorker(w: int): bool = all {
+    AutoResume,
+    s.wstate.get(w) == Working, not(s.paused.get(w)),
+    s' = { ...s, paused: s.paused.set(w, true) },
+  }
+
+  action resumePaused(w: int): bool = all {
+    AutoResume,
+    s.wstate.get(w) == Working, not(ended(s, w)), s.paused.get(w),
+    s' = { ...s, paused: s.paused.set(w, false) },
+  }
+
+  action autoResume(w: int): bool = all {
+    AutoResume,
+    ended(s, w), s.wstate.get(w) == Working,
+    not(s.tentative.get(w)),
+    s.autoResumes.get(w) < MaxAutoResumes,
+    not(blocked(s, w)),
+    s' = { ...s,
+           ended: s.ended.set(w, false),
+           tentative: s.tentative.set(w, false),
+           paused: s.paused.set(w, false),
+           autoResumes: s.autoResumes.set(w, s.autoResumes.get(w) + 1) },
   }
 
   action turnStarts(w: int, typed: bool): bool = all {
@@ -246,7 +317,11 @@ module super {
 
   action resumeWorker(w: int): bool = all {
     ended(s, w), s.wstate.get(w) == Working, not(blocked(s, w)),
-    s' = { ...s, ended: s.ended.set(w, false) },
+    s' = { ...s,
+           ended: s.ended.set(w, false),
+           tentative: s.tentative.set(w, false),
+           paused: s.paused.set(w, false),
+           autoResumes: s.autoResumes.set(w, 0) },
   }
 
   action step = any {
@@ -254,6 +329,8 @@ module super {
     promoteWorker,
     { nondet w = workers.oneOf()
       any { workerPrepared(w), workerRunning(w), cancel(w), cancelDelivered(w), finishWorker(w, Done), finishWorker(w, Failed) } },
+    all { Landing, nondet w = workers.oneOf() any { queueLanding(w), landingSucceeded(w), landingFailed(w) } },
+    all { AutoResume, nondet w = workers.oneOf() any { healthConfirmEnded(w), pauseWorker(w), resumePaused(w), autoResume(w) } },
     { nondet w = workers.oneOf() nondet a = askIds.oneOf() nondet stopped = Bool.oneOf()
       nondet sup = askIds.powerset().oneOf() ask(w, a, stopped, sup) },
     { nondet t = Threads.oneOf() nondet r = replyIds.oneOf()
@@ -279,10 +356,20 @@ module super {
     s.replies.get(r).st == RSent implies not(s.wstate.get(s.replies.get(r).to).in(finished)))
   val cancelledAfterTold = workers.forall(w =>
     (s.wstate.get(w) == Cancelled and s.csig.get(w) == Owed) implies s.ended.get(w))
+  val landingOnlyWhileWorking = workers.forall(w => s.landing.get(w) implies s.wstate.get(w) == Working)
+  val autoResumesWithinCap = workers.forall(w => s.autoResumes.get(w) <= MaxAutoResumes)
 
   temporal noLaunchOnArchived = always(orKeep(workers.forall(w =>
     (s.wstate.get(w) != Starting and next(s.wstate).get(w) == Starting)
       implies not(next(s.resolved).get(next(s.wthread).get(w)))), s))
+
+  temporal autoResumeOnlyConfirmed = always(orKeep(workers.forall(w =>
+    (next(s.autoResumes).get(w) > s.autoResumes.get(w))
+      implies (ended(s, w) and not(s.tentative.get(w)) and not(next(s.ended).get(w)) and not(next(s.paused).get(w)))), s))
+
+  temporal endedResumeClearsPause = always(orKeep(workers.forall(w =>
+    (ended(s, w) and not(next(s.ended).get(w)) and next(s.wstate).get(w) == Working)
+      implies not(next(s.paused).get(w))), s))
 
   temporal fairness = workers.forall(w => and {
     weakFair(cancelDelivered(w), s), weakFair(takeCancel(w), s),
@@ -293,7 +380,7 @@ module super {
 
 module asks {
   import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 2, MaxReplies = 2,
-               Chat = false).*
+               Chat = false, Landing = false, AutoResume = false, MaxAutoResumes = 0).*
 
   run replyTakenThenAnsweredTest =
     init
@@ -319,7 +406,7 @@ module asks {
 
 module cancel {
   import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 0, MaxReplies = 0,
-               Chat = false).*
+               Chat = false, Landing = false, AutoResume = false, MaxAutoResumes = 0).*
 
   run cancelBeforePreparedTest =
     init
@@ -331,7 +418,7 @@ module cancel {
 
 module chat {
   import super(NW = 1, Threads = Set("T1"), Cap = 1, MaxAsks = 2, MaxReplies = 1,
-               Chat = true).*
+               Chat = true, Landing = false, AutoResume = false, MaxAutoResumes = 0).*
 
   run typedOverAskClosesTest =
     init
@@ -343,7 +430,7 @@ module chat {
 
 module workers {
   import super(NW = 3, Threads = Set("T1", "T2", "T3"), Cap = 2, MaxAsks = 0, MaxReplies = 0,
-               Chat = false).*
+               Chat = false, Landing = false, AutoResume = false, MaxAutoResumes = 0).*
 
   run capQueuesTest =
     init
@@ -351,6 +438,63 @@ module workers {
       .expect(s.wstate.get(3) == Queued)
       .then(archive("T1")).then(promoteWorker)
       .expect(s.wstate.get(3) == Starting and capRespected)
+}
+
+module landing {
+  import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 0, MaxReplies = 0,
+               Chat = false, Landing = true, AutoResume = false, MaxAutoResumes = 0).*
+
+  run queuedLandingCompletesTest =
+    init
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
+      .then(queueLanding(1))
+      .expect(s.landing.get(1) and s.wstate.get(1) == Working)
+      .then(landingSucceeded(1))
+      .expect(not(s.landing.get(1)) and s.wstate.get(1) == Done)
+
+  run cancelAbortsQueuedLandingTest =
+    init
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
+      .then(queueLanding(1))
+      .then(cancel(1))
+      .expect(not(s.landing.get(1)) and s.wstate.get(1) == Cancelling)
+      .then(landingSucceeded(1)).fail()
+
+  run failedLandingRetriesTest =
+    init
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
+      .then(queueLanding(1)).then(landingFailed(1))
+      .expect(not(s.landing.get(1)) and s.wstate.get(1) == Working)
+}
+
+module autoresume {
+  import super(NW = 2, Threads = Set("T1"), Cap = 1, MaxAsks = 0, MaxReplies = 0,
+               Chat = false, Landing = false, AutoResume = true, MaxAutoResumes = 2).*
+
+  run tentativeBlocksAutoResumeTest =
+    init
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
+      .then(pauseWorker(1))
+      .then(sessionEnds(1))
+      .expect(s.tentative.get(1) and s.paused.get(1))
+      .then(autoResume(1)).fail()
+
+  run autoResumeAndManualResetTest =
+    init
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
+      .then(pauseWorker(1)).then(sessionEnds(1)).then(healthConfirmEnded(1))
+      .then(autoResume(1))
+      .expect(not(s.ended.get(1)) and not(s.paused.get(1)) and s.autoResumes.get(1) == 1)
+      .then(sessionEnds(1)).then(healthConfirmEnded(1)).then(autoResume(1))
+      .expect(s.autoResumes.get(1) == 2)
+      .then(sessionEnds(1)).then(healthConfirmEnded(1))
+      .then(autoResume(1)).fail()
+
+  run manualResumeUnpausesLiveTest =
+    init
+      .then(startWorker(1, "T1")).then(workerPrepared(1)).then(workerRunning(1))
+      .then(pauseWorker(1)).then(resumePaused(1))
+      .expect(not(s.paused.get(1)) and s.autoResumes.get(1) == 0)
 }
 
 module limits {
