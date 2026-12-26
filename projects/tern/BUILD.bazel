@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
 load("//tools/lint:defs.bzl", "snabb_only_test", "virke_guard_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_test")
@@ -34,8 +34,41 @@ TERN_ZIG_SRCS = glob(
     exclude = [
         "src/main.zig",
         "src/tests.zig",
+        "src/vim_lib.zig",
         "src/core/fold_core_malm.zig",
         "src/vim/motion_kernel_malm.zig",
+    ],
+)
+
+VIM_ENGINE_SRCS = glob(
+    [
+        "src/core/*.zig",
+        "src/vim/*.zig",
+        "src/syntax/*.zig",
+        "src/lisp/*.zig",
+    ],
+    exclude = [
+        "src/core/fold_core_malm.zig",
+        "src/vim/motion_kernel_malm.zig",
+        "src/vim/engine_test.zig",
+    ],
+) + [
+    "src/editor.zig",
+    "src/keys.zig",
+    "src/ui/doc.zig",
+]
+
+zig_library(
+    name = "vim_engine",
+    import_name = "tern_vim",
+    main = "src/vim_lib.zig",
+    srcs = VIM_ENGINE_SRCS,
+    deps = [
+        ":fold_core_malm",
+        ":motion_kernel_malm",
+        "//projects/snabb:regex_engine",
+        "//projects/virke:malm_rt",
+        "//projects/virke:sys",
     ],
 )
 
