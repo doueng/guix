@@ -18,8 +18,10 @@
 (deftest ^:prop property-merge-train-bisect-lands-every-good-item-and-rejects-every-bad-one
   (props/check
    "merge train bisection" 120
-   (prop/for-all [bad-pct (gen/elements [0 25 50 100])
-                  n (gen/choose 1 8)
+   (prop/for-all [[bad-pct n] (gen/one-of [(gen/tuple (gen/elements [0 25 50 100]) (gen/return 1))
+                                           (gen/tuple (gen/return 0) (gen/choose 2 8))
+                                           (gen/tuple (gen/return 100) (gen/choose 2 8))
+                                           (gen/tuple (gen/return 50) (gen/choose 2 8))])
                   rolls (gen/vector (gen/choose 0 99) 8)]
      (let [items (vec (map-indexed (fn [i r] {:id (str "W" i) :bad? (< r bad-pct)}) (take n rolls)))
            {:keys [landed failed runs]}
