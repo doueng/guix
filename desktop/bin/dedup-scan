@@ -1,0 +1,55 @@
+#!/usr/bin/env snabb
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[cheshire.core :as json]
+         '[clojure.pprint :as pprint]
+         '[clojure.string :as str])
+
+(def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str repo "/desktop/lib"))
+(load-file (str repo "/desktop/build/checks/metadata_sync.clj"))
+(require '[dedup-scan :as scan])
+
+(defn parse-args [args]
+  (loop [xs args opts {:layers nil :format :text :limit nil :ingest? false :dry-run? false :root repo}]
+    (if (empty? xs)
+      opts
+      (let [[a b & more] xs]
+        (case a
+          "--edn" (recur (rest xs) (assoc opts :format :edn))
+          "--json" (recur (rest xs) (assoc opts :format :json))
+          "--ingest" (recur (rest xs) (assoc opts :ingest? true))
+          "--dry-run" (recur (rest xs) (assoc opts :dry-run? true))
+          "--layer" (recur more (assoc opts :layers (mapv #(keyword (str/upper-case %)) (str/split (str b) #","))))
+          "--limit" (recur more (assoc opts :limit (parse-long (str b))))
+          "--root" (recur more (assoc opts :root b))
+          (do (binding [*out* *err*]
+                (println "usage: dedup-scan [--layer L0,L1,...] [--limit N] [--edn|--json] [--ingest [--dry-run]] [--root DIR]"))
+              (System/exit 2)))))))
+
+(let [{:keys [layers limit ingest? dry-run? root] fmt :format} (parse-args *command-line-args*)
+      res (scan/scan-repo root {:layers layers})
+      findings (cond-> (:findings res) limit (subvec 0 (min limit (count (:findings res)))))
+      res (assoc res :findings findings)]
+  (cond
+    ingest?
+    (let [utkik-bin (or (System/getenv "DEDUP_UTKIK_BIN")
+                        (str (fs/home) "/.local/bin/utkik"))]
+      (doseq [f findings
+              :let [argv (scan/finding->utkik-argv utkik-bin f)]]
+        (if dry-run?
+          (println "[dry-run]" (pr-str argv))
+          (let [{:keys [exit out err]} (apply p/sh {:continue true} argv)]
+            (when-not (str/blank? out) (print out))
+            (when-not (zero? exit)
+              (binding [*out* *err*] (println "dedup-scan ingest failed:" (str/trim err)))
+              (System/exit 1))))))
+    (= fmt :edn) (pprint/pprint res)
+    (= fmt :json) (println (json/generate-string res {:pretty true}))
+    :else
+    (do
+      (println (str "dedup-scan: " (count findings) " finding(s) " (:counts res)))
+      (doseq [{:keys [layer severity signature title evidence]} findings]
+        (println (format "  [%s %-6s] %s — %s" (name layer) (name severity) signature title))
+        (println (str "              " evidence))))))

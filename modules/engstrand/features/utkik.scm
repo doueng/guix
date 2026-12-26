@@ -27,4 +27,10 @@
                   (list (file-append antigravity-cli "/bin/agy") "server" "run")
                   "The shared local Antigravity CLI server and its ConversationService."
                   #:respawn-delay 30
-                  #:extra-path '("~/.local/bin")))))))
+                  #:extra-path '("~/.local/bin"))
+                 (home-timer-service
+                  'dedup-gc
+                  "0 9 * * 1"
+                  '("~/.local/bin/dedup-scan" "--ingest" "--limit" "1")
+                  "Weekly #2861 duplicate-mechanism scan feeding utkik's :dedup-gc rule."
+                  #:max-duration 120))))))

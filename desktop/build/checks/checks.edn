@@ -9,6 +9,9 @@
    :paths ["desktop/build/checks/{affected,common,lint,parinfer}.*" "desktop/build/checks/affected-test.bb"
            "desktop/build/checks/metadata_sync.clj" "desktop/build/checks/checks.edn" "desktop/build/checks/scheme.scm" "Makefile"]
    :checks ["snabb desktop/build/checks/affected-test.bb"]}
+  {:name "dedup-scan"
+   :paths ["desktop/bin/dedup-scan" "desktop/lib/dedup_scan.clj" "desktop/build/dedup/**"]
+   :checks ["snabb desktop/build/dedup/test.bb"]}
   {:name "guix system"
    :paths ["modules/**" "desktop/system.scm" "desktop/system-facts.scm" "channels.scm" "checkouts.lock" "pins.lock"]
    :slow ["make build"]}
