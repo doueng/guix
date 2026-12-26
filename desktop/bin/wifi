@@ -112,7 +112,7 @@
        (wifi/failure (if (str/blank? err) out err))))))
 
 (defn ask-password [prompt]
-  (not-empty (picker/pick! prompt [] {:free true :secret true :glass true})))
+  (not-empty (picker/pick! prompt [] {:free true :secret true})))
 
 (defn forget-failed!
   "A failed first try leaves its connection behind, wrong password and all."
@@ -153,7 +153,7 @@
                             (Thread/sleep 2000)))
                         (catch InterruptedException _ nil))))
           [action arg] (try
-                         (picker/pick! "Wi-Fi" (wifi/rows shown) {:id id :glass true})
+                         (picker/pick! "Wi-Fi" (wifi/rows shown) {:id id})
                          (finally
                            (reset! open? false)
                            (when scanner (future-cancel scanner))))]

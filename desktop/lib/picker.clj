@@ -10,7 +10,7 @@
   (mapv #(select-keys % [:label :keys :source :value :shortcut]) entries))
 
 (defn pick!
-  "The :value picked from ENTRIES, or nil. OPTS go to segel's open-palette!: :free, :secret, :glass and :id."
+  "The :value picked from ENTRIES, or nil. OPTS go to segel's open-palette!: :free, :secret and :id."
   ([prompt entries] (pick! prompt entries nil))
   ([prompt entries opts]
    (let [reply (request! {:op :request :name :palette

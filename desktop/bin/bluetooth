@@ -91,7 +91,7 @@
                               (Thread/sleep 1000)))
                           (catch InterruptedException _ nil))))
           [action arg] (try
-                         (picker/pick! "Bluetooth" (bluetooth/rows shown) {:id id :glass true})
+                         (picker/pick! "Bluetooth" (bluetooth/rows shown) {:id id})
                          (finally
                            (reset! open? false)
                            (when refresher (future-cancel refresher))

@@ -27,7 +27,8 @@
    :radius {:lg 11 :md 7 :sm 4}
    :glass {:pane {:alpha 0.55 :bezel 24 :refraction 11 :sharp 0.6 :tint-alpha 0.12 :levels 2}
            :card {:alpha 0.85} :solid {:alpha 0.95} :wash {:alpha 0.25} :tint {:alpha 0.16}
-           :lens {:pill {:bezel 6 :refraction 2 :sharp 0}}}
+           :lens {:popup {:bezel 28 :tint-alpha 0.2}
+                  :pill {:bezel 6 :refraction 2 :sharp 0}}}
    :border {:card 1 :focus 2}})
 
 (defn- deep-merge [a b]
@@ -187,6 +188,13 @@
            :border-color (color :outline)}
           m)))
 
+(defn- picker-card
+  "A picker on the Cmd+I popup's glass: the :popup lens under the panes'
+  alpha. That popup is a window, whose only edge is the glass rim, so a
+  picker has no outline or shadow either."
+  [m]
+  (card (assoc m :blur (tok :glass :lens :popup) :border 0) :pane))
+
 (def notification-width 360)
 
 (defn- notifications-node [notifs vw top]
@@ -341,7 +349,7 @@
   (apply str (repeat (min (count s) 24) "●")))
 
 (defn- launcher-node [launcher vw vh]
-  (when-let [{:keys [query matches selected prompt free secret glass]} launcher]
+  (when-let [{:keys [query matches selected prompt free secret]} launcher]
     (let [visible (if (seq matches)
                     (let [start (min (max 0 (- (count matches) 8)) (max 0 (- selected 7)))]
                       (map-indexed (fn [i m] [(+ start i) m])
@@ -351,32 +359,31 @@
           card-h (+ (if (and free (empty? visible)) 56 78) (* 34 (count visible)))
           left (quot (- vw card-w) 2)
           top (max 24 (- vh card-h 24))]
-      (card {:kind :column
-             :position :absolute
-             :left left :top top :width card-w :padding (space :card) :gap (space :3)
-             :shadow :lg
-             :children
-             (into
-              [{:kind :input
-                :width :full :height 32 :padding [0 (space :card)] :radius (rad :md)
-                :bg (hex-alpha (color :raised) (alpha :card))
-                :text (if (str/blank? query) (or prompt "Search...")
-                          (if secret (str (or prompt "Password") ": " (secret-dots query) "_") (str query "_")))
-                :font-size (size :md)
-                :color (if (str/blank? query) (color :text-dim) (color :text))}]
-              (for [[i {:keys [label keys source]}] visible
-                    :let [chosen? (= i selected)
-                          fg (if chosen? (color :bg-deep) (color :text))
-                          dim (if chosen? (color :bg-deep) (color :text-dim))]]
-                {:kind :row
-                 :width :full :height 28 :padding [0 (space :card)] :gap (space :card) :radius (rad :md) :align :center
-                 :bg (if chosen? (color :accent) "#00000000")
-                 :click-id (click-id :choice i)
-                 :children (vec (keep identity
-                                      [{:kind :text :grow true :text (or label "") :font-size (size :sm) :color fg}
-                                       (when keys {:kind :text :width 110 :text keys :font-size (size :xs) :color dim})
-                                       (when source {:kind :text :width 64 :text source :font-size (size :xs) :color dim})]))}))}
-            (if glass :pane :card)))))
+      (picker-card
+       {:kind :column
+        :position :absolute
+        :left left :top top :width card-w :padding (space :card) :gap (space :3)
+        :children
+        (into
+         [{:kind :input
+           :width :full :height 32 :padding [0 (space :card)] :radius (rad :md)
+           :bg (hex-alpha (color :raised) (alpha :pane))
+           :text (if (str/blank? query) (or prompt "Search...")
+                     (if secret (str (or prompt "Password") ": " (secret-dots query) "_") (str query "_")))
+           :font-size (size :md)
+           :color (if (str/blank? query) (color :text-dim) (color :text))}]
+         (for [[i {:keys [label keys source]}] visible
+               :let [chosen? (= i selected)
+                     fg (if chosen? (color :bg-deep) (color :text))
+                     dim (if chosen? (color :bg-deep) (color :text-dim))]]
+           {:kind :row
+            :width :full :height 28 :padding [0 (space :card)] :gap (space :card) :radius (rad :md) :align :center
+            :bg (if chosen? (color :accent) "#00000000")
+            :click-id (click-id :choice i)
+            :children (vec (keep identity
+                                 [{:kind :text :grow true :text (or label "") :font-size (size :sm) :color fg}
+                                  (when keys {:kind :text :width 110 :text keys :font-size (size :xs) :color dim})
+                                  (when source {:kind :text :width 64 :text source :font-size (size :xs) :color dim})]))}))}))))
 
 (defn- leader-panel-node [leader-info vw vh]
   (when-let [{:keys [title rows]} leader-info]
@@ -385,18 +392,17 @@
             card-h (+ 58 (* 24 (count rows)))
             left (quot (- vw card-w) 2)
             top (max 24 (- vh card-h 24))]
-        (card {:kind :column
-               :position :absolute
-               :left left :top top :width card-w :padding (space :card) :gap (space :2)
-               :shadow :lg
-               :children
-               (-> [{:kind :text :text (or title "Leader") :font-size (size :sm) :bold true :color (color :text-dim)}]
-                   (into (for [[k label] rows]
-                           {:kind :row :height 22 :gap (space :card) :align :center
-                            :children [{:kind :text :width 44 :text k :font-size (size :sm) :bold true :color (color :accent)}
-                                       {:kind :text :text label :font-size (size :sm) :color (color :text)}]}))
-                   (conj {:kind :text :text "Esc  Cancel" :font-size (size :xs) :color (color :text-faint)}))}
-              :solid)))))
+        (picker-card
+         {:kind :column
+          :position :absolute
+          :left left :top top :width card-w :padding (space :card) :gap (space :2)
+          :children
+          (-> [{:kind :text :text (or title "Leader") :font-size (size :sm) :bold true :color (color :text-dim)}]
+              (into (for [[k label] rows]
+                      {:kind :row :height 22 :gap (space :card) :align :center
+                       :children [{:kind :text :width 44 :text k :font-size (size :sm) :bold true :color (color :accent)}
+                                  {:kind :text :text label :font-size (size :sm) :color (color :text)}]}))
+              (conj {:kind :text :text "Esc  Cancel" :font-size (size :xs) :color (color :text-dim)}))})))))
 
 (def hud-width
   "The System HUD panel's logical width."

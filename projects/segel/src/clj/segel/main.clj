@@ -518,7 +518,6 @@
   "Open the palette on ITEMS under PROMPT. OPTS: :on-pick gets the picked
   item's :value (else its :on-select runs); :free gives it the typed text
   when nothing matches; :secret draws the typed text as dots, for a password;
-  :glass draws the card on the HUD's clearer glass;
   :id names the palette for update-palette!."
   ([] (open-palette! (vec (default-palette-entries)) "Command Palette" nil))
   ([items prompt] (open-palette! items prompt nil))
@@ -533,7 +532,6 @@
                        :prompt prompt
                        :free (boolean (:free opts))
                        :secret (boolean (:secret opts))
-                       :glass (boolean (:glass opts))
                        :id (:id opts)
                        :on-pick (:on-pick opts)
                        :on-query (:on-query opts)}
@@ -1097,7 +1095,7 @@
         args (or (:args req) req)]
     (case req-name
       :palette
-      (let [{:keys [prompt free secret glass id source entries]} args
+      (let [{:keys [prompt free secret id source entries]} args
             items (mapv (fn [e]
                           (if (vector? e)
                             {:label (first e) :value (first e) :keys (second e) :source source}
@@ -1107,7 +1105,6 @@
         (open-palette! items (or prompt "Search...")
                        {:free (boolean free)
                         :secret secret
-                        :glass glass
                         :id id
                         :ipc-reply client-idx
                         :on-pick #(finish-ipc-reply! %)}))
