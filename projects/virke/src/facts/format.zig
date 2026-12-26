@@ -62,6 +62,9 @@ pub const Producer = enum(u16) {
     chrome = 8,
     kaj = 9,
     factd = 10,
+    spejare = 11,
+    malm = 12,
+    bench = 13,
     _,
 };
 

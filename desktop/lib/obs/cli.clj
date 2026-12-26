@@ -292,6 +292,18 @@
                   {:status (if (zero? exit) "ok" "error") :attrs (assoc (attrs opts) :exit exit)})
     exit))
 
+(defn cmd-compiler [opts now]
+  (let [since (when (:since opts) (since-ms (:since opts) now))
+        rows (facts/compiler-facts since
+                                   {:file (:file opts)
+                                    :fn (:fn opts)
+                                    :effect (:effect opts)
+                                    :not-inlined? (boolean (:not-inlined opts))
+                                    :not-vectorized? (boolean (:not-vectorized opts))
+                                    :n (n-of opts 50)})]
+    (cond-> {:source :facts :count (count rows) :functions (or rows [])}
+      since (assoc :since (iso since)))))
+
 (defn -main [& args]
   (let [[[cmd & pos] opts] (parse-args args)
         now (System/currentTimeMillis)]
@@ -312,11 +324,12 @@
         "triage" (out! opts (cmd-triage opts now))
         "cmdline" (out! opts (cmd-cmdline opts now))
         "crashes" (out! opts (cmd-crashes opts now))
+        "compiler" (out! opts (cmd-compiler opts now))
         "collect" (System/exit (cmd-collect))
         "begin" (span/begin! (first pos))
         "end" (span/end! (first pos) (or (:status opts) "ok") (attrs opts))
         "run" (System/exit (cmd-run pos opts))
-        (do (println "usage: obs now|top|mem|cpu|host|pressure|cmdline|logs|events|trace|kills|crashes|alert|triage|status|collect|begin|end|run; see the header of desktop/bin/obs")
+        (do (println "usage: obs now|top|mem|cpu|host|pressure|cmdline|logs|events|trace|kills|crashes|compiler|alert|triage|status|collect|begin|end|run; see the header of desktop/bin/obs")
             (System/exit (if (#{nil "help" "--help" "-h"} cmd) 0 2))))
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*] (println (str "obs: " (ex-message e))))

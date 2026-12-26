@@ -340,3 +340,53 @@
               (map (fn [[l fs]] {:label l :count (count fs) :pss-kb (reduce + (map :pss-kb fs))}))
               (sort-by (juxt (comp - :pss-kb) :label))
               vec))))))
+
+(def compiler-attrs
+  [:malm/file :malm/fn :malm/mode
+   :malm/ir-before :malm/ir-after :malm/code-bytes
+   :malm/inlined-count :malm/not-inlined-count :malm/inlined :malm/not-inlined
+   :malm/loops-vectorized :malm/loops-not-vectorized :malm/loops
+   :malm/may-throw :malm/may-trap :malm/may-error
+   :malm/allocates :malm/mutates :malm/syscall
+   :malm/effect-witnesses :malm/verify])
+
+(defn compiler-facts
+  "Latest per-function Malm compiler facts from factd (:malm/* attributes) since
+  SINCE-MS. Supports optional filters: :file (substring), :fn (substring),
+  :effect (keyword/string e.g. :allocates, :syscall, :may-throw),
+  :not-inlined? (only fns with un-inlined calls), :not-vectorized? (only fns
+  with un-vectorized loops), and :n (limit)."
+  ([since-ms opts] (compiler-facts since-ms opts q))
+  ([since-ms {:keys [file effect not-inlined? not-vectorized? n] fn-filter :fn} query]
+   (let [since-ns (when since-ms (ns-of since-ms))
+         base-q (fn [attr]
+                  (cond-> {:find '[?e ?v ?t] :where [['?e attr '?v '?t]]}
+                    since-ns (assoc :since since-ns)))
+         fn-rows (query (base-q :malm/fn))]
+     (when (seq fn-rows)
+       (let [by-e (atom {})]
+         (doseq [attr compiler-attrs
+                 :let [k (keyword (name attr))]
+                 {:keys [e v t]} (query (base-q attr))
+                 :let [t-ns (long t)]]
+           (swap! by-e (fn [m]
+                         (let [prev-t (get-in m [e ::ts k] Long/MIN_VALUE)]
+                           (if (>= t-ns prev-t)
+                             (-> m
+                                 (assoc-in [e k] v)
+                                 (assoc-in [e ::ts k] t-ns)
+                                 (update-in [e :at] (fnil max 0) (quot t-ns 1000000)))
+                             m)))))
+         (let [eff-k (when effect (keyword (str/replace (name effect) "_" "-")))
+               rows (->> (vals @by-e)
+                         (map #(dissoc % ::ts))
+                         (filter #(and (:fn %)
+                                       (or (nil? file) (and (:file %) (str/includes? (:file %) file)))
+                                       (or (nil? fn-filter) (str/includes? (:fn %) fn-filter))
+                                       (or (nil? eff-k) (boolean (get % eff-k)))
+                                       (or (not not-inlined?) (pos? (or (:not-inlined-count %) (count (:not-inlined %)) 0)))
+                                       (or (not not-vectorized?) (pos? (or (:loops-not-vectorized %) 0)))))
+                         (sort-by (juxt (comp - #(or (:code-bytes %) 0))
+                                        (comp - #(or (:ir-after %) 0))
+                                        :file :fn)))]
+           (vec (if n (take n rows) rows))))))))

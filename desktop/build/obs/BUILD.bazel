@@ -1,3 +1,4 @@
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("//tools/snabb:defs.bzl", "snabb_test")
 
 snabb_test(
@@ -14,6 +15,28 @@ snabb_test(
         "SNABB_UNDER_TEST": "$(rootpath //projects/snabb)",
     },
     main = "facts_parity.clj",
+    deps = [
+        "//desktop/lib:obs",
+    ],
+)
+
+snabb_test(
+    name = "compiler_facts_test",
+    data = [
+        "//desktop/build/factd",
+        "//projects/malm:compiler_srcs",
+        "//projects/malm:bench/clip.malm",
+        "//projects/snabb",
+    ],
+    env = {
+        "CLIP_MALM": "$(rootpath //projects/malm:bench/clip.malm)",
+        "FACTD": "$(rootpath //desktop/build/factd)",
+        "MALM_CLASSPATH": "projects/malm/src",
+        "MALM_ZIG": GUIX_PATHS["zig"],
+        "OBS_CLASSPATH": "desktop/lib",
+        "SNABB_UNDER_TEST": "$(rootpath //projects/snabb)",
+    },
+    main = "compiler_facts_test.clj",
     deps = [
         "//desktop/lib:obs",
     ],
