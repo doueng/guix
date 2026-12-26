@@ -82,6 +82,9 @@
 (defn services [ctx]
   (vec (for [scope [:system :home]
              :let [herd (fn [& args] (apply (:herd ctx) scope args))
+                   ;; -n caps the exits listed as well as the log lines, so -n 0 would
+                   ;; hide a crash loop.
+                   status-of (fn [name] (some-> (herd "status" name "-n" "5") (str/split #"\nRecent messages") first))
                    status (herd "status")
                    started (some->> status (re-find #"(?s)Started:\n(.*?)(\n\S|$)") second
                                     (re-seq #"(?m)^ \+ (\S+)") (map second))
@@ -89,7 +92,7 @@
                                     (re-seq #"(?m)^ - (\S+)") (map second))]
              entry (concat
                     (for [name started
-                          :let [out (herd "status" name "-n" "0")
+                          :let [out (status-of name)
                                 pid (some->> out (re-find #"Main PID: (\d+)") second parse-long)
                                 exits (parse-exits out)]
                           :when pid]
@@ -97,7 +100,7 @@
                                :command (some->> out (re-find #"Command: (.*)") second)}
                         (seq exits) (assoc :exits exits)))
                     (for [name stopped
-                          :let [out (herd "status" name "-n" "0")
+                          :let [out (status-of name)
                                 exits (parse-exits out)]]
                       (cond-> {:scope scope :name name :stopped? true
                                :disabled? (boolean (re-find #"It is disabled\." (or out "")))}
@@ -219,8 +222,40 @@
                  (for [clause (rest form) :when (and (seq? clause) (= :require (first clause)))
                        spec (rest clause)]
                    (if (vector? spec) (first spec) spec)))
-        quoted (map (comp symbol second) (re-seq #"['\[](varv(?:\.[\w-]+)+)" text))]
+        quoted (map (comp symbol second) (re-seq #"(?:'\[?|\[(?=[\w-]+\.))([a-z][\w-]*(?:\.[\w-]+)*)" text))]
     (set (filter known (concat listed quoted)))))
+
+(defn- service-code
+  "The repo files a daemon's script SCRIPT loads, by mtime: the namespaces it
+  reaches in the lib or src beside its bin, and a project's built helpers,
+  which its src starts by path."
+  [ctx script]
+  (let [top (fs/parent (fs/parent (fs/path (:repo ctx) script)))
+        ns-file (memoize (fn [n]
+                           (let [rel (str (str/replace (str n) #"[.-]" {"." "/" "-" "_"}) ".clj")]
+                             (some #(let [f (fs/path top % rel)] (when (fs/regular-file? f) (str f))) ["lib" "src"]))))
+        code (loop [seen #{} todo [(str (fs/path (:repo ctx) script))]]
+               (if-let [f (peek todo)]
+                 (recur (conj seen f)
+                        (into (pop todo) (remove seen (keep ns-file (ns-deps (slurp-or f "") ns-file)))))
+                 seen))
+        built (when (fs/directory? (fs/path top "src")) (filter fs/regular-file? (fs/glob top "build/*")))]
+    (into {} (for [f (concat code (map str built))]
+               [(str (fs/relativize (:repo ctx) f)) (mtime f)]))))
+
+(defn- with-service-code [ctx services procs]
+  (let [service-pid? (set (keep :pid services))]
+    (mapv (fn [{:keys [pid files] :as proc}]
+            (if (and (service-pid? pid) (seq files))
+              (assoc proc :files (into files (mapcat #(service-code ctx %)) (keys files)))
+              proc))
+          procs)))
+
+(defn agy-turns
+  "How many agy threads `utkik list` text OUT shows mid-turn, those that wait
+  for an approval included; nil when OUT is nil, since utkik gave no answer."
+  [out]
+  (when out (count (re-seq #"(?m)^  \S+ +agy +(?:working|on-you) " out))))
 
 (defn varv-root [ctx]
   (some-> (real (path ctx (:home ctx) ".local/bin/varv")) fs/parent fs/parent
@@ -311,6 +346,7 @@
         home-active (real (path ctx (:home ctx) ".guix-home"))
         procs (future (procs ctx))
         services (future (services ctx))
+        procs (future (with-service-code ctx @services @procs))
         system-closure (future (some-> current ((:requisites ctx)) set))
         closure (future (let [sc @system-closure
                               hc (some-> home-active ((:requisites ctx)))]
@@ -333,6 +369,7 @@
      :closure @closure
      :services @services
      :retired (retired ctx)
+     :agy-turns (when-let [f (:utkik-list ctx)] (agy-turns (f)))
      :procs @procs
      :ca-env (ca-env ctx @procs)
      :sources (into {} (for [{:keys [id sources inputs source-root source-env]} stale/components

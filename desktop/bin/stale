@@ -36,6 +36,7 @@
              (when (zero? exit) out)))
    :runtime (fn [] ((requiring-resolve 'runtime-dir/facts)))
    :segel-builds (fn [] (segel-builds))
+   :utkik-list (fn [] (let [{:keys [exit out]} (run ["timeout" "5" "utkik" "list" "--source" "agy"])] (when (zero? exit) out)))
    :requisites (fn [item]
                  (let [guix (or (System/getenv "GUIX") (str (System/getenv "HOME") "/.config/guix/current/bin/guix"))
                        {:keys [exit out]} (run [guix "gc" "-R" item])]

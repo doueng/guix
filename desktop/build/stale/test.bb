@@ -22,7 +22,17 @@
 (defn row [facts id] (some #(when (= id (:id %)) %) (stale/assess facts)))
 (defn stale? [r] (= :stale (:state r)))
 (defn auto? [r] (some? (get-in r [:fix :run])))
-(defn prop-ok? [n p] (true? (:pass? (tc/quick-check n p :seed 20261219))))
+(def seed (or (some-> (System/getenv "STALE_SEED") parse-long) 20261219))
+(defn prop-ok? [n p]
+  (let [r (tc/quick-check n p :seed seed)]
+    (or (true? (:pass? r))
+        (println "STALE_SEED:" (:seed r) "shrunk:" (pr-str (get-in r [:shrunk :smallest]))))))
+
+(defn reached?
+  "Whether N trials of P pass and hit every one of LABELS, which P adds to the set in SEEN."
+  [n seen labels p]
+  (and (prop-ok? n p)
+       (or (every? @seen labels) (println "never reached:" (remove @seen labels)))))
 
 (defn with-service [facts scope name & {:keys [exe start files] :or {exe new-bb start 10000}}]
   (let [pid (+ 100 (count (:procs facts)))]
@@ -277,6 +287,114 @@
 (def fake (str (fs/create-temp-dir {:prefix "stale-test"})))
 (def repo (str fake "/repo"))
 (defn put! [p s] (fs/create-dirs (fs/parent p)) (spit p s))
+
+(def gen-code
+  "Namespaces 0..n-1 in lib or src, what the script (:script) and each of them
+  loads and how, and the one edited after the daemon started (nil for none)."
+  (gen/let [n (gen/choose 1 6)
+            dirs (gen/vector (gen/elements ["lib" "src"]) n)
+            loads (gen/vector (gen/vector (gen/tuple (gen/choose 0 (dec n)) (gen/elements [:ns :require :lazy])) 0 2) (inc n))
+            edited (gen/one-of [(gen/return nil) (gen/choose 0 (dec n))])]
+    {:dirs dirs :loads (vec (rest loads)) :script (first loads) :edited edited}))
+
+(defn code-text [head loads]
+  (let [n-of #(str "app.part-" (first %)) by (group-by second loads)]
+    (str "(ns " head " (:require [clojure.string :as str]" (str/join (map #(str " [" (n-of %) " :as x]") (:ns by))) "))\n"
+         (str/join (map #(str "(require '[" (n-of %) "])\n") (:require by)))
+         (str/join (map #(str "(defn f [] ((requiring-resolve '" (n-of %) "/g)))\n") (:lazy by))))))
+
+(defn reachable [{:keys [script loads]}]
+  (loop [seen #{} todo (map first script)]
+    (if-let [[x & more] (seq todo)]
+      (if (seen x) (recur seen more) (recur (conj seen x) (concat more (map first (loads x)))))
+      seen)))
+
+(defn code-label [{:keys [edited script] :as code}]
+  (cond (nil? edited) :unedited
+        (not ((reachable code) edited)) :unloaded
+        (some #(= edited (first %)) script) :direct
+        :else :through-another))
+
+(defn daemon-row
+  "The row of a daemon that started at 1001000 ms and runs CODE from a checkout."
+  [{:keys [dirs loads script edited]}]
+  (let [root (str (fs/create-temp-dir {:prefix "stale-code"}))
+        at! (fn [p ms] (fs/set-last-modified-time p (java.nio.file.attribute.FileTime/fromMillis ms)))
+        script-file (str root "/repo/app/bin/daemon")]
+    (try
+      (put! (str root "/proc/stat") "btime 1000\n")
+      (put! (str root "/proc/7/cmdline") (str/join "\u0000" ["snabb" "/repo/app/bin/daemon" "serve" ""]))
+      (put! (str root "/proc/7/stat") (str "7 (x) S " (str/join " " (concat (repeat 18 "0") ["100" "0"]))))
+      (put! script-file (str "#!/usr/bin/env snabb\n" (code-text "daemon" script)))
+      (at! script-file 1000500)
+      (dorun (map-indexed (fn [i dir]
+                            (let [f (str root "/repo/app/" dir "/app/part_" i ".clj")]
+                              (put! f (code-text (str "app.part-" i) (loads i)))
+                              (at! f (if (= i edited) 1002000 1000500))))
+                          dirs))
+      (row (collect/facts {:root root :repo (str root "/repo") :home "/home/me" :user "me" :requisites (fn [_] [])
+                           :herd (fn [scope & args]
+                                   (when (= scope :home)
+                                     (if (= ["status"] args) "Started:\n + daemon\n" "  Main PID: 7\n  Command: daemon serve\n")))})
+           "home:daemon")
+      (finally (fs/delete-tree root)))))
+
+(defn herd-with-exits
+  "herd for one stopped service that exited AGES seconds ago, oldest first. As
+  Shepherd 1.0.9 does, -n N lists only the last N exits."
+  [now ages]
+  (fn [scope & args]
+    (when (= scope :home)
+      (if (= ["status"] args)
+        "Stopped:\n - daemon\n"
+        (let [n (parse-long (last args))
+              fmt (java.time.format.DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm:ss")
+              line #(str "    - " (.format (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli (- now (* 1000 %))) (java.time.ZoneId/systemDefault)) fmt)
+                         "  Process exited with code 1.\n")]
+          (str "  It is stopped.\n  It is enabled.\n  Latest exits:\n" (str/join (map line (take-last n ages)))
+               "\nRecent messages (use '-n' to view more or less):\n  It is disabled.\n"))))))
+
+(def code-seen (atom #{}))
+(def fix-seen (atom #{}))
+
+(def service-results
+  [["a home daemon is stale exactly when a file its script loads, at any depth, changed after it started"
+    (reached? 120 code-seen [:unedited :unloaded :direct :through-another]
+      (prop/for-all [code gen-code]
+        (let [label (code-label code) r (daemon-row code)]
+          (swap! code-seen conj label)
+          (if (#{:direct :through-another} label)
+            (= [:herd :home "daemon"] (get-in r [:fix :run]))
+            (= :fresh (:state r))))))]
+   ["refresh starts a stopped service only when it did not exit in the last five minutes"
+    (prop-ok? 60
+      (prop/for-all [ages (gen/vector (gen/one-of [(gen/choose 1 240) (gen/choose 360 4000)]) 0 12)]
+        (let [now (System/currentTimeMillis)
+              services (collect/services {:herd (herd-with-exits now (sort > ages))})
+              r (row (assoc base :now-ms now :services services) "home:daemon")]
+          (and (= "stopped" (:running r)) (= (not-any? #(<= % 240) ages) (auto? r))))))]
+   ["refresh starts a stopped Home service, and leaves a stale utkik or agy-server alone while an agy turn runs or utkik does not answer"
+    (reached? 200 fix-seen [:started :no-answer :turn-held :restarted]
+      (prop/for-all [name (gen/elements ["utkik" "agy-server" "view" "pipewire"])
+                     disabled? gen/boolean
+                     stopped? gen/boolean
+                     answered? (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
+                     threads (gen/vector (gen/tuple (gen/elements ["agy" "varv"]) (gen/elements ["working" "on-you" "quiet" "done"])) 0 5)]
+        (let [text (str "1 need you  (agy 2)\n\nQUIET\n"
+                        (str/join (map (fn [[source status]] (format "  %-10s %-6s %-8s agy working on it\n" "e74ce2f1" source status)) threads)))
+              turn? (boolean (some (fn [[source status]] (and (= source "agy") (#{"working" "on-you"} status))) threads))
+              f (assoc base :agy-turns (collect/agy-turns (when answered? text)))
+              f (if stopped?
+                  (update f :services conj {:scope :home :name name :stopped? true :disabled? disabled?})
+                  (with-service f :home name :exe old-bb))
+              r (row f (str "home:" name))
+              runs-turns? (contains? #{"utkik" "agy-server"} name)
+              [label run state] (cond stopped? [:started [:herd-enable-start :home name] :down]
+                                      (and runs-turns? (not answered?)) [:no-answer nil :stale]
+                                      (and runs-turns? turn?) [:turn-held nil :pending]
+                                      :else [:restarted [:herd :home name] :stale])]
+          (swap! fix-seen conj label)
+          (and (= run (get-in r [:fix :run])) (= state (:state r))))))]])
 (put! (str fake "/proc/stat") "cpu 1 2 3\nbtime 1000\n")
 (defn proc! [pid argv ticks exe]
   (put! (str fake "/proc/" pid "/cmdline") (str (str/join "\u0000" argv) "\u0000"))
@@ -326,10 +444,10 @@
 (fs/create-sym-link (str fake "/run/current-system") (str fake "/gnu/store/sys-1"))
 (def herd
   {:home {["status"] "Started:\n + ext-reload\n + view\n + root\nStopped:\n - x\n"
-          ["status" "ext-reload" "-n" "0"] "  Main PID: 41\n  Command: bb ext-reload serve\n"
-          ["status" "view" "-n" "0"] "  Main PID: 42\n  Command: bb view serve\n"
-          ["status" "root" "-n" "0"] "  It is started.\n"
-          ["status" "x" "-n" "0"] "  It is stopped.\n  It is disabled.\n"}})
+          ["status" "ext-reload" "-n" "5"] "  Main PID: 41\n  Command: bb ext-reload serve\n"
+          ["status" "view" "-n" "5"] "  Main PID: 42\n  Command: bb view serve\n"
+          ["status" "root" "-n" "5"] "  It is started.\n"
+          ["status" "x" "-n" "5"] "  It is stopped.\n  It is disabled.\n"}})
 (def ctx {:root fake :repo repo :home "/home/me" :user "me" :stamps (str fake "/stamps") :super-dir (str fake "/super")
           :herd (fn [scope & args] (get-in herd [scope (vec args)]))
           :requisites (fn [_] [new-bb])})
@@ -394,5 +512,5 @@
         (and (nil? root) (not-any? #(str/starts-with? % checkout) (keys (:src v))) (empty? (:controller (:loads v))))))]])
 
 (fs/delete-tree fake)
-(doseq [[label ok] (concat policy-results collect-results)] (println (if ok "ok  " "FAIL") label))
-(System/exit (if (every? second (concat policy-results collect-results)) 0 1))
+(doseq [[label ok] (concat policy-results service-results collect-results)] (println (if ok "ok  " "FAIL") label))
+(System/exit (if (every? second (concat policy-results service-results collect-results)) 0 1))

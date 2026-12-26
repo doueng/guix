@@ -5,8 +5,13 @@
   {"varv-host" "ends the Router and every Worker it hosts"})
 
 (def first-setup
-  "What a system service needs from its owner before its first start."
-  {"bio-ssh-agent" "before its first start it needs a key: sudo -u bio-ssh-agent bio-ssh-agent init"})
+  "What a service needs from its owner before its first start."
+  {"bio-ssh-agent" "before its first start it needs a key: sudo -u bio-ssh-agent bio-ssh-agent init"
+   "agents-gw" "it exits until a phone is pinned: agents-gw keygen, then agents-gw pair; if one is, see ~/.local/state/agents-gw.log"})
+
+(def agy-turn-services
+  "Home services whose restart ends the agy turns they run."
+  #{"utkik" "agy-server"})
 
 (def kaj-restart-manual
   "restart kaj when no pane is mid-work (Cmd+Space -> Restart Kaj)")
@@ -153,11 +158,15 @@
       (and said (not= said "ok")) {:cmd cmd :manual (str "make switch could not restart it: " said)}
       :else {:cmd cmd :manual (or (first-setup name) "the next make switch that changes the system restarts it; sooner needs your sudo password")})))
 
-(defn- service-fix [{:keys [restartable switch-restarted switch-restarts]} {:keys [scope name]}]
+(defn- service-fix [{:keys [restartable switch-restarted switch-restarts agy-turns]} {:keys [scope name]}]
   (cond (and (= name "root") (= scope :system)) {:cmd "sudo reboot" :manual "reboot"}
         (= name "root") {:cmd "home-shepherd-restart" :manual "restarts every Home service"}
         (and (= scope :home) (manual-home-services name))
         {:cmd (str "herd restart " name) :manual (manual-home-services name)}
+        (and (= scope :home) (agy-turn-services name) (nil? agy-turns))
+        {:cmd (str "herd restart " name) :manual "utkik did not say whether an agy turn runs, and a restart ends it"}
+        (and (= scope :home) (agy-turn-services name) (pos? agy-turns))
+        {:pending (str agy-turns " agy turn(s) would end with it") :cmd "make refresh once they are done"}
         (= scope :home) {:cmd (str "herd restart " name) :run [:herd :home name]}
         (contains? restartable name) {:cmd (str "sudo herd restart " name) :run [:herd :system name]}
         (contains? switch-restarted name) (switch-fix switch-restarts name (str "sudo herd restart " name))
@@ -184,6 +193,7 @@
                 (str "herd start " name)))]
     (cond
       (and (= scope :system) (contains? switch-restarted name)) (switch-fix switch-restarts name cmd)
+      (and (seq recent) (first-setup name)) {:cmd cmd :manual (first-setup name)}
       (seq recent) {:cmd cmd :manual "repeated recent exits; inspect log before restarting"}
       (and (= scope :home) (manual-home-services name)) {:cmd cmd :manual (manual-home-services name)}
       (= scope :home) {:cmd cmd :run [:herd-enable-start :home name]}
@@ -236,7 +246,7 @@
                   (>= (count recent) crash-threshold)
                   (assoc :state :down
                          :why (str "crash-looping: " (count recent) " exits in the last 5 min (" (:reason (last recent)) ")")
-                         :fix {:cmd (str "check ~/.local/state/" name ".log") :manual "fix crash loop"})
+                         :fix {:cmd (str "check ~/.local/state/" name ".log") :manual (or (first-setup name) "fix crash loop")})
                   (and (< (count recent) crash-threshold) why)
                   (-> (assoc :why why :current (some->> (old-items facts proc) first (current-of (:closure facts))))
                       (with-fix :stale (service-fix facts svc))))))))
@@ -496,7 +506,7 @@
 (defn assess [facts]
   (let [specs (remove #(or (:of %) (:of-service %)) components)
         procs-of (into {} (for [s specs] [(:id s) (component-procs facts s)]))
-        claimed (conj (set (keep :service components)) "varv-super" "varv-host")
+        claimed (conj (set (keep :service components)) "varv-super" "varv-host" "switch-restarts")
         claimed-pids (-> (set (keep :pid (:services facts)))
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (varv-role (:argv %)) (:pid %)) (:procs facts))))]
