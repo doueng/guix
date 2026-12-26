@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [varv.heavy :as heavy]
+            [varv.hermetic :as hermetic]
             [varv.super.model :as model]
             [varv.super.workspace :as ws]
             [varv.workflow :as wf]))
@@ -103,7 +104,51 @@
     (is (= 20 (heavy/estimate-cmd-s "bazel test --config=fast //projects/virke/...")))
     (is (= 20 (heavy/estimate-cmd-s "desktop/bin/monorepo-check")))
     (is (= 600 (heavy/estimate-cmd-s "bazel test --config=verify //...")))
-    (is (= 600 (heavy/estimate-cmd-s "desktop/bin/monorepo-check --verify")))))
+    (is (= 600 (heavy/estimate-cmd-s "desktop/bin/monorepo-check --verify"))))
+  (testing "shell functions and xargs wrappers cannot hide heavy commands"
+    (is (= :heavy (heavy/slot-kind "run() { \"$@\"; }; run bazel test //projects/virke/...")))
+    (is (= :heavy (heavy/slot-kind "function go { \"$@\"; }; go zig build")))
+    (is (= :heavy (heavy/slot-kind "echo //a | xargs -n 1 bazel test")))
+    (is (nil? (heavy/slot-kind "run() { \"$@\"; }; run bazel query //projects/virke/...")))))
+
+(deftest heavy-shim-enforces-flock-for-hidden-subprocesses
+  (let [tmp (str (fs/create-temp-dir {:prefix "heavy-shim-"}))
+        lock (str (fs/path tmp "heavy.lock"))
+        fake-bin (str (fs/path tmp "real-bin"))
+        log-file (str (fs/path tmp "ran.log"))
+        shim-dir (heavy/ensure-shim-dir! lock)
+        path (str shim-dir ":" fake-bin ":" (or (System/getenv "PATH") "/bin:/usr/bin"))]
+    (try
+      (fs/create-dirs fake-bin)
+      (let [fake-bazel (str (fs/path fake-bin "bazel"))]
+        (spit fake-bazel (str "#!/bin/sh\nprintf '%s:%s\\n' \"$1\" \"${VARV_HEAVY_SLOT:-0}\" >> " log-file "\n"))
+        (fs/set-posix-file-permissions fake-bazel "rwxr-xr-x"))
+      (let [holder (p/process {:err :string} "flock" lock "cat")]
+        (try
+          (hermetic/wait-for #(let [{:keys [exit]} (p/shell {:continue true :out :discard :err :discard} "flock" "-n" lock "true")]
+                                (not (zero? exit))))
+          (let [q (p/shell {:continue true :out :string :err :string
+                            :extra-env {"PATH" path "VARV_HEAVY_LOCK" lock "VARV_HEAVY_SLOT" ""}}
+                           "bash" "-c" "bazel query //...")]
+            (is (zero? (:exit q)) "non-heavy bazel query must not block on the lock"))
+          (let [hidden (p/process {:out :string :err :string
+                                   :extra-env {"PATH" path "VARV_HEAVY_LOCK" lock "VARV_HEAVY_SLOT" ""}}
+                                  "bash" "-c" "run() { \"$@\"; }; run bazel test //...")]
+            (Thread/sleep 150) ; test-hygiene: ok, confirm shim stays blocked while real flock is held
+            (is (p/alive? hidden) "hidden subprocess bazel test must stay blocked while heavy lock is held")
+            (is (= ["query:0"] (str/split-lines (slurp log-file)))
+                "hidden bazel test must not run before heavy lock is released")
+            (.close ^java.io.OutputStream (:in holder))
+            @holder
+            (let [r (deref hidden 5000 nil)]
+              (is (some? r) "hidden bazel test should finish once heavy lock releases")
+              (is (zero? (:exit r)) (str "hidden bazel test failed: " (:err r)))
+              (is (= ["query:0" "test:1"] (str/split-lines (slurp log-file))))))
+          (finally
+            (try (.close ^java.io.OutputStream (:in holder)) (catch Exception _ nil))
+            (p/destroy-tree holder))))
+      (finally
+        (fs/delete-tree tmp)))))
 
 (deftest describe-gate-shows-fast-fail-skip-detail
   (is (= "skipped: earlier fast gate failed"

@@ -498,6 +498,11 @@
 (defn- wf-cache-store! [dir cmd out err fp]
   (wf-cache/check-cache-store! dir cmd out err fp))
 
+(defn- heavy-shim-env []
+  (if-let [f (try (requiring-resolve 'varv.heavy/shim-env) (catch Exception _ nil))]
+    (try (f) (catch Exception _ {}))
+    {}))
+
 (defn job
   "Start CMD with bash, detached from the REPL, in DIR (default the current directory). Returns the job id.
   SPLIT-ERR? keeps stderr in its own file. A heavy CMD, such as bb test, a guix build or a browser, waits for the
@@ -511,6 +516,8 @@
         file #(str (fs/path d (str id %)))
         eff-dir (or dir (str (fs/cwd)))
         run (heavy-command cmd :dir dir :job? true :heavy heavy)
+        extra (cond-> {}
+                (= run cmd) (merge (heavy-shim-env)))
         fp (when (or (not= run cmd) (re-find #"(^|\s)(\S*/)?check\.sh(\s|$)" cmd))
              (wf-tree-fp eff-dir))]
     (fs/create-dirs d)
@@ -519,13 +526,13 @@
     (when-not (= run cmd) (spit (file ".run") run))
     (when foreground-until (spit (file ".waiting") (str foreground-until)))
     (p/shell {:dir eff-dir :in "" :out :discard :err :discard
-              :extra-env {"VARV_JOB" (str "echo $$ >" (pr-str (file ".pid"))
-                                          "; stat=$(cat /proc/$$/stat); rest=${stat##*) }; set -- $rest; shift 19; echo $1 >" (pr-str (file ".start"))
-                                          "; cat /proc/sys/kernel/random/boot_id >" (pr-str (file ".boot"))
-                                          "; bash " (pr-str (file (if (= run cmd) ".cmd" ".run"))) " >" (pr-str (file ".log")) " "
-                                          (if split-err? (str "2>" (pr-str (file ".err"))) "2>&1")
-                                          " </dev/null; echo $? >" (pr-str (file ".exit"))
-                                          "; [ -e " (pr-str (file ".waiting")) " ] || { p=$(<" (pr-str (super-port-file)) ") && exec 3<>/dev/tcp/127.0.0.1/$p && echo '{:command :poke}' >&3 && read -r -t 5 _ <&3; } 2>/dev/null")}}
+              :extra-env (assoc extra "VARV_JOB" (str "echo $$ >" (pr-str (file ".pid"))
+                                                      "; stat=$(cat /proc/$$/stat); rest=${stat##*) }; set -- $rest; shift 19; echo $1 >" (pr-str (file ".start"))
+                                                      "; cat /proc/sys/kernel/random/boot_id >" (pr-str (file ".boot"))
+                                                      "; bash " (pr-str (file (if (= run cmd) ".cmd" ".run"))) " >" (pr-str (file ".log")) " "
+                                                      (if split-err? (str "2>" (pr-str (file ".err"))) "2>&1")
+                                                      " </dev/null; echo $? >" (pr-str (file ".exit"))
+                                                      "; [ -e " (pr-str (file ".waiting")) " ] || { p=$(<" (pr-str (super-port-file)) ") && exec 3<>/dev/tcp/127.0.0.1/$p && echo '{:command :poke}' >&3 && read -r -t 5 _ <&3; } 2>/dev/null"))}
              "setsid" "-f" "bash" "-c" "eval \"$VARV_JOB\"")
     id))
 

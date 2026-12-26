@@ -175,35 +175,49 @@
 
 (defn- option? [w] (str/starts-with? w "-"))
 
+(defn- defined-fn-names
+  "Shell function names defined in CMD via `name() {` or `function name`."
+  [cmd]
+  (into #{}
+        (concat (map second (re-seq #"(?:^|[;&|\n])\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\(\s*\)" cmd))
+                (map second (re-seq #"(?:^|[;&|\n])\s*function\s+([A-Za-z_][A-Za-z0-9_-]*)\b" cmd)))))
+
 (defn- commands
   [cmd]
-  (letfn [(unwrap [[w & more :as ws]]
-            (cond
-              (empty? ws) nil
-              (or (re-find #"^[A-Za-z_]\w*=" w) (#{"do" "then" "else" "elif" "if" "while" "until" "!" "{" "time" "nohup" "exec" "command" "setsid"} w))
-              (unwrap more)
-              (#{"env" "sudo" "nice" "stdbuf"} w)
-              (unwrap (loop [ws more] (cond (#{"-u" "-n" "-C"} (first ws)) (recur (drop 2 ws))
-                                            (some-> (first ws) (as-> x (or (option? x) (re-find #"^[A-Za-z_]\w*=" x)))) (recur (rest ws))
-                                            :else ws)))
-              (= "timeout" w)
-              (unwrap (rest (loop [ws more] (cond (#{"-k" "-s"} (first ws)) (recur (drop 2 ws))
-                                                  (some-> (first ws) option?) (recur (rest ws))
-                                                  :else ws))))
-              (and (#{"flatpak" "uv" "poetry"} w) (= "run" (first more)))
-              (unwrap (drop-while option? (rest more)))
-              (#{"bash" "sh"} w)
-              (let [[opts args] (loop [opts [] ws more]
-                                  (cond (not (some-> (first ws) option?)) [opts ws]
-                                        (re-find #"^-[A-Za-z]*[oO]$" (first ws)) (recur (conj opts (first ws)) (drop 2 ws))
-                                        :else (recur (conj opts (first ws)) (rest ws))))]
-                (cond (some #(re-find #"^-[a-z]*n" %) opts) nil
-                      (some #(re-find #"^-[a-z]*c" %) opts) (some-> (first args) commands)
-                      (seq args) [(with-meta (vec args) {:script true})]))
-              (and (= "guix" w) (= "shell" (first more)) (some #{"--"} more))
-              (cons ws (unwrap (rest (drop-while #(not= "--" %) more))))
-              :else [ws]))]
-    (mapcat unwrap (segments cmd))))
+  (let [local-fns (defined-fn-names cmd)]
+    (letfn [(unwrap [[w & more :as ws]]
+              (cond
+                (empty? ws) nil
+                (or (re-find #"^[A-Za-z_]\w*=" w)
+                    (local-fns w)
+                    (#{"do" "then" "else" "elif" "if" "while" "until" "!" "{" "time" "nohup" "exec" "command" "setsid"} w))
+                (unwrap more)
+                (#{"env" "sudo" "nice" "stdbuf"} w)
+                (unwrap (loop [ws more] (cond (#{"-u" "-n" "-C"} (first ws)) (recur (drop 2 ws))
+                                              (some-> (first ws) (as-> x (or (option? x) (re-find #"^[A-Za-z_]\w*=" x)))) (recur (rest ws))
+                                              :else ws)))
+                (= "xargs" w)
+                (unwrap (loop [ws more] (cond (#{"-I" "-L" "-n" "-P" "-d" "-E" "-a"} (first ws)) (recur (drop 2 ws))
+                                              (some-> (first ws) option?) (recur (rest ws))
+                                              :else ws)))
+                (= "timeout" w)
+                (unwrap (rest (loop [ws more] (cond (#{"-k" "-s"} (first ws)) (recur (drop 2 ws))
+                                                    (some-> (first ws) option?) (recur (rest ws))
+                                                    :else ws))))
+                (and (#{"flatpak" "uv" "poetry"} w) (= "run" (first more)))
+                (unwrap (drop-while option? (rest more)))
+                (#{"bash" "sh"} w)
+                (let [[opts args] (loop [opts [] ws more]
+                                    (cond (not (some-> (first ws) option?)) [opts ws]
+                                          (re-find #"^-[A-Za-z]*[oO]$" (first ws)) (recur (conj opts (first ws)) (drop 2 ws))
+                                          :else (recur (conj opts (first ws)) (rest ws))))]
+                  (cond (some #(re-find #"^-[a-z]*n" %) opts) nil
+                        (some #(re-find #"^-[a-z]*c" %) opts) (some-> (first args) commands)
+                        (seq args) [(with-meta (vec args) {:script true})]))
+                (and (= "guix" w) (= "shell" (first more)) (some #{"--"} more))
+                (cons ws (unwrap (rest (drop-while #(not= "--" %) more))))
+                :else [ws]))]
+      (mapcat unwrap (segments cmd)))))
 
 (def self-marker
   "A line that marks a check.sh as taking the heavy slot itself, once it knows
@@ -1008,3 +1022,71 @@
     (let [limit (some-> (sysenv/getenv run-timeout-var) parse-long)]
       ((requiring-resolve 'babashka.process/exec) "bash" "-c"
        (wrap (str (when limit (str "timeout " limit " ")) (str/join " " (map q argv))))))))
+
+(defn- shim-script
+  "POSIX shell wrapper for TOOL that acquires the heavy lock when invoked for a
+  heavy subcommand outside VARV_HEAVY_SLOT, so nested scripts, shell functions,
+  or subprocesses cannot bypass the queue."
+  [shim-dir tool default-lock]
+  (let [check-case (case tool
+                     ("bazel" "bazel-runner")
+                     (str "sub=\n"
+                          "for a in \"$@\"; do\n"
+                          "  case \"$a\" in --help|--version) exec \"$real\" \"$@\" ;; --) continue ;; -*) continue ;; *) sub=\"$a\"; break ;; esac\n"
+                          "done\n"
+                          "case \"$sub\" in build|test|run|coverage) ;; *) exec \"$real\" \"$@\" ;; esac\n")
+                     "zig"
+                     (str "sub=\n"
+                          "for a in \"$@\"; do\n"
+                          "  case \"$a\" in --help|--version|-l|--list-steps) exec \"$real\" \"$@\" ;; -*) continue ;; *) sub=\"$a\"; break ;; esac\n"
+                          "done\n"
+                          "case \"$sub\" in build|test) ;; *) exec \"$real\" \"$@\" ;; esac\n"))]
+    (str "#!/bin/sh\n"
+         "set -eu\n"
+         "shim_dir=" (q shim-dir) "\n"
+         "real=\n"
+         "old_ifs=$IFS; IFS=:\n"
+         "for d in $PATH; do\n"
+         "  [ \"$d\" = \"$shim_dir\" ] && continue\n"
+         "  if [ -x \"$d/" tool "\" ] && [ ! -d \"$d/" tool "\" ]; then real=\"$d/" tool "\"; break; fi\n"
+         "done\n"
+         "IFS=$old_ifs\n"
+         "[ -n \"$real\" ] || { echo \"varv-heavy-shim: " tool " not found on PATH\" >&2; exit 127; }\n"
+         "if [ -n \"${" held-var ":-}\" ] || [ -n \"${VARV_HEAVY_NO_SHIM:-}\" ]; then exec \"$real\" \"$@\"; fi\n"
+         check-case
+         "lock=\"${VARV_HEAVY_LOCK:-" default-lock "}\"\n"
+         "mkdir -p \"$(dirname \"$lock\")\"\n"
+         "exec 9>>\"$lock\"\n"
+         "flock 9\n"
+         "export " held-var "=1\n"
+         "\"$real\" \"$@\" 9>&-\n"
+         "rc=$?\n"
+         "exit $rc\n")))
+
+(defn ensure-shim-dir!
+  "Write idempotent PATH shims for bazel, bazel-runner and zig beside LOCK
+  (default lock-file) and return the shim directory path."
+  ([] (ensure-shim-dir! (lock-file)))
+  ([lock]
+   (let [dir (str (fs/path (fs/parent lock) "heavy-shims"))]
+     (fs/create-dirs dir)
+     (doseq [tool ["bazel" "bazel-runner" "zig"]]
+       (let [p (str (fs/path dir tool))
+             body (shim-script dir tool lock)]
+         (when-not (and (fs/exists? p) (= body (try (slurp p) (catch Exception _ nil))))
+           (let [tmp (str p ".tmp-" (System/nanoTime))]
+             (spit tmp body)
+             (fs/set-posix-file-permissions tmp "rwxr-xr-x")
+             (fs/move tmp p {:replace-existing true})))))
+     dir)))
+
+(defn shim-env
+  "Extra environment map prepending the heavy-slot shim dir to PATH, or {} when
+  this process already holds the slot or shims are disabled."
+  ([] (shim-env (lock-file)))
+  ([lock]
+   (if (or (held?) (some? (sysenv/getenv "VARV_HEAVY_NO_SHIM")))
+     {}
+     (let [dir (ensure-shim-dir! lock)
+           path (or (System/getenv "PATH") "/run/current-system/profile/bin:/bin:/usr/bin")]
+       {"PATH" (if (str/starts-with? path (str dir ":")) path (str dir ":" path))}))))
