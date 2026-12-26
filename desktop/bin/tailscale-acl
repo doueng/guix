@@ -1,0 +1,171 @@
+#!/usr/bin/env snabb
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs])
+(def root (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+(classpath/add-classpath (str root "/desktop/lib"))
+(require '[clojure.string :as str]
+         '[tailscale-acl :as ts])
+
+(defn usage []
+  (println "usage: tailscale-acl [check-sync|render|status|plan|validate|apply] [--spec PATH] [--apply-tags] [--exit-code]")
+  (System/exit 2))
+
+(defn parse-args [args]
+  (loop [args args
+         opts {:cmd nil :spec ts/default-spec-path :apply-tags? false :exit-code? false}]
+    (if (empty? args)
+      (update opts :cmd #(or % "status"))
+      (let [[a & more] args]
+        (case a
+          ("--spec" "-f") (recur (rest more) (assoc opts :spec (first more)))
+          "--apply-tags" (recur more (assoc opts :apply-tags? true))
+          "--exit-code" (recur more (assoc opts :exit-code? true))
+          ("-h" "--help") (usage)
+          (if (or (:cmd opts) (str/starts-with? a "-"))
+            (usage)
+            (recur more (assoc opts :cmd a))))))))
+
+(defn- repo-sync-problems [spec]
+  (let [nft (slurp (str (fs/path root "modules/engstrand/builder/nftables.conf")))
+        topo (slurp (str (fs/path root "modules/engstrand/topology.scm")))
+        tidx (slurp (str (fs/path root "modules/engstrand/features/tailnet-index.scm")))]
+    (ts/check-sync-problems spec nft topo tidx)))
+
+(defn cmd-check-sync [{:keys [spec]}]
+  (let [s (ts/read-spec root spec)
+        probs (repo-sync-problems s)]
+    (if (seq probs)
+      (do (doseq [p probs] (binding [*out* *err*] (println "tailscale-acl:" p)))
+          (System/exit 1))
+      (println "tailscale-acl: sync and zero-trust invariants ok"))))
+
+(defn cmd-render [{:keys [spec]}]
+  (let [s (ts/read-spec root spec)
+        probs (ts/verify-invariants s)]
+    (when (seq probs)
+      (doseq [p probs] (binding [*out* *err*] (println "tailscale-acl:" p)))
+      (System/exit 1))
+    (print (ts/render-json (ts/compile-policy s)))))
+
+(defn cmd-status [{:keys [spec]}]
+  (let [s (ts/read-spec root spec)
+        token (ts/read-api-key)
+        devs (if token
+               (ts/fetch-live-devices! token)
+               (ts/fetch-local-devices!))
+        tag-ops (ts/plan-device-tags s devs)
+        key-ops (ts/plan-device-keys s devs)
+        pol-ops (when token
+                  (let [{:keys [policy]} (ts/fetch-live-policy! token)]
+                    (ts/plan-policy (ts/compile-policy s) policy)))
+        all-ops (vec (concat pol-ops tag-ops key-ops))]
+    (println (format "tailnet: %s  source: %s  devices: %d"
+                     (:tailnet s)
+                     (if token "tailscale-api-v2" "local tailscale status (no API key)")
+                     (count devs)))
+    (doseq [d (sort-by :dns-name devs)]
+      (println (format "  device %-36s os=%-6s tags=%-18s keyExpiryDisabled=%s"
+                       (or (:dns-name d) (:hostname d))
+                       (or (:os d) "?")
+                       (pr-str (or (:tags d) []))
+                       (if (some? (:key-expiry-disabled d)) (:key-expiry-disabled d) "?"))))
+    (if (empty? all-ops)
+      (println "drift: none (in sync)")
+      (do
+        (println (format "drift: %d actionable, %d warning(s), %d blocking"
+                         (count (ts/actionable-ops all-ops))
+                         (count (filter #(ts/warning-ops (:op %)) all-ops))
+                         (count (ts/blocking-errors all-ops))))
+        (doseq [op all-ops]
+          (println " " (ts/format-op op)))))))
+
+(defn cmd-validate [{:keys [spec]}]
+  (let [s (ts/read-spec root spec)
+        probs (repo-sync-problems s)]
+    (when (seq probs)
+      (doseq [p probs] (binding [*out* *err*] (println "tailscale-acl:" p)))
+      (System/exit 1))
+    (let [token (ts/require-api-key)
+          res (ts/validate-policy! token (ts/compile-policy s))]
+      (if (:ok? res)
+        (println "tailscale-acl: remote /acl/validate ok")
+        (do (binding [*out* *err*]
+              (println "tailscale-acl: remote validation failed:" (:message res))
+              (when (seq (:data res))
+                (println "  details:" (pr-str (:data res)))))
+            (System/exit 1))))))
+
+(defn cmd-plan [{:keys [spec exit-code?]}]
+  (let [s (ts/read-spec root spec)
+        probs (repo-sync-problems s)]
+    (when (seq probs)
+      (doseq [p probs] (binding [*out* *err*] (println "tailscale-acl:" p)))
+      (System/exit 1))
+    (let [token (ts/require-api-key)
+          {:keys [policy]} (ts/fetch-live-policy! token)
+          devs (ts/fetch-live-devices! token)
+          ops (vec (concat (ts/plan-policy (ts/compile-policy s) policy)
+                           (ts/plan-device-tags s devs)
+                           (ts/plan-device-keys s devs)))
+          blocks (ts/blocking-errors ops)
+          actions (ts/actionable-ops ops)]
+      (if (empty? ops)
+        (println "tailscale-acl: no changes (in sync)")
+        (doseq [op ops] (println (ts/format-op op))))
+      (cond
+        (seq blocks) (System/exit 1)
+        (and exit-code? (seq actions)) (System/exit 2)
+        :else (System/exit 0)))))
+
+(defn cmd-apply [{:keys [spec apply-tags?]}]
+  (let [s (ts/read-spec root spec)
+        probs (repo-sync-problems s)]
+    (when (seq probs)
+      (doseq [p probs] (binding [*out* *err*] (println "tailscale-acl:" p)))
+      (System/exit 1))
+    (let [token (ts/require-api-key)
+          compiled (ts/compile-policy s)
+          val-res (ts/validate-policy! token compiled)]
+      (when-not (:ok? val-res)
+        (binding [*out* *err*]
+          (println "tailscale-acl: refusing to apply; remote /acl/validate failed:" (:message val-res))
+          (when (seq (:data val-res))
+            (println "  details:" (pr-str (:data val-res)))))
+        (System/exit 1))
+      (let [{:keys [policy etag]} (ts/fetch-live-policy! token)
+            devs (ts/fetch-live-devices! token)
+            pol-ops (ts/plan-policy compiled policy)
+            tag-ops (ts/plan-device-tags s devs)
+            key-ops (ts/plan-device-keys s devs)
+            all-ops (vec (concat pol-ops tag-ops key-ops))
+            blocks (ts/blocking-errors all-ops)]
+        (doseq [op all-ops] (println (ts/format-op op)))
+        (when (seq blocks)
+          (binding [*out* *err*] (println "tailscale-acl: refusing to apply due to blocking errors"))
+          (System/exit 1))
+        ;; Apply policy first so tagOwners exists before tagging devices.
+        (doseq [op pol-ops]
+          (println "applying:" (ts/format-op op))
+          (ts/apply-policy! token compiled etag))
+        (let [tag-actions (filter #(= :set-device-tags (:op %)) tag-ops)]
+          (when (seq tag-actions)
+            (if apply-tags?
+              (doseq [op tag-actions]
+                (println "applying:" (ts/format-op op))
+                (ts/set-device-tags! token (:id op) (:to op)))
+              (println "tailscale-acl: device tag changes skipped (pass --apply-tags to tag devices)"))))
+        (doseq [op key-ops]
+          (println "applying:" (ts/format-op op))
+          (ts/set-device-key-expiry! token (:id op) (:to op)))
+        (println "tailscale-acl: apply complete")))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (let [opts (parse-args *command-line-args*)]
+    (case (:cmd opts)
+      "check-sync" (cmd-check-sync opts)
+      "render"     (cmd-render opts)
+      "status"     (cmd-status opts)
+      "validate"   (cmd-validate opts)
+      "plan"       (cmd-plan opts)
+      "apply"      (cmd-apply opts)
+      (usage))))

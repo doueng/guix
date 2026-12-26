@@ -1,0 +1,160 @@
+;; Declarative asymmetric zero-trust Tailscale ACL policy for tailbf68ad.ts.net.
+;; Reconciled by `desktop/bin/tailscale-acl` (check-sync/render/status/plan/validate/apply).
+;; Never put secrets or API keys here; read TAILSCALE_API_KEY from
+;; ~/.config/tailscale/api-key or ~/.config/guix-builder/tailscale-api-key.
+;;
+;; Trust model:
+;; - Personal devices (asahi-guix laptop, iphone183 iPhone) can initiate connections
+;;   to each other and to explicit service ports on tag:builder and tag:burst-worker.
+;; - Personal devices stay user-owned (autogroup:member) so Taildrop and
+;;   Tailscale-User-Login headers (varv, second-brain, biogate) keep working;
+;;   tag:personal is also accepted if a personal device is explicitly tagged.
+;; - Servers (tag:builder, tag:burst-worker) lose user ownership once tagged, so
+;;   they are excluded from autogroup:member and have ZERO outbound initiation
+;;   rights: they cannot initiate connections to personal devices or sideways to
+;;   each other. Stateful return traffic for personal-initiated connections is
+;;   allowed automatically by Tailscale's packet filter.
+;; - Key expiry is disabled on all managed devices to prevent periodic re-auth.
+;; - No `nodeAttrs` Funnel grants exist, so Tailscale Funnel is disabled everywhere.
+{:schema-version 1
+ :tailnet "tailbf68ad.ts.net"
+
+ ;; Only tailnet admins may assign tags.
+ :tag-owners
+ {"tag:personal"     ["autogroup:admin"]
+  "tag:builder"      ["autogroup:admin"]
+  "tag:burst-worker" ["autogroup:admin"]}
+
+ ;; Expected device tag and key-expiry posture (audited by `tailscale-acl status` / `plan`).
+ ;; :personal devices remain untagged (autogroup:member) for Taildrop + User-Login,
+ ;; or may carry tag:personal; they must never carry server tags.
+ ;; :builder devices must carry tag:builder; burst nodes matching :prefix must carry tag:burst-worker.
+ :devices
+ [{:name "asahi-guix"   :role :personal :key-expiry-disabled true}
+  {:name "iphone183"    :role :personal :key-expiry-disabled true}
+  {:name "guix-builder" :role :builder  :required-tags ["tag:builder"] :key-expiry-disabled true}]
+
+ :burst-device-prefix "varv-burst-"
+
+ ;; Asymmetric zero-trust ACLs (default deny for everything not listed).
+ ;; `tailscale-acl check-sync` verifies builder ports match
+ ;; modules/engstrand/builder/nftables.conf and modules/engstrand/features/tailnet-index.scm.
+ :acls
+ [{:comment "Personal devices (laptop + iPhone) can reach each other (varv, socratic, biogate, Taildrop)"
+   :action "accept"
+   :src ["autogroup:member" "tag:personal"]
+   :dst ["autogroup:member:*" "tag:personal:*"]}
+
+  {:comment "Personal devices can reach explicit service ports on guix-builder"
+   :action "accept"
+   :src ["autogroup:member" "tag:personal"]
+   :dst ["tag:builder:22"     ; Tailscale SSH
+         "tag:builder:443"    ; reader (tailscale serve)
+         "tag:builder:2222"   ; OpenSSH (deploy, prebuild, offload, second-brain, varv-worker)
+         "tag:builder:8080"   ; guix-publish
+         "tag:builder:8443"   ; second-brain (tailscale serve)
+         "tag:builder:9090"   ; bazel-remote HTTP
+         "tag:builder:9092"   ; bazel-remote gRPC
+         "tag:builder:10000"]} ; builder-site (tailscale serve)
+
+  {:comment "Personal devices can reach SSH/mux ports on ephemeral Hetzner CAX burst workers"
+   :action "accept"
+   :src ["autogroup:member" "tag:personal"]
+   :dst ["tag:burst-worker:22"
+         "tag:burst-worker:2222"]}]
+
+ ;; Tailscale SSH policy (required because guix-builder enables `tailscale set --ssh`).
+ ;; Non-root only with `accept` (no 12h browser check prompts); root automation uses OpenSSH :2222.
+ :ssh
+ [{:action "accept"
+   :src ["autogroup:member" "tag:personal"]
+   :dst ["tag:builder" "tag:burst-worker"]
+   :users ["engstrand"]}]
+
+ ;; Native Tailscale ACL tests (compiled into the wire policy and validated remotely by /acl/validate).
+ ;; Tailscale's policy engine forbids `autogroup:*` inside wire `tests`, so these use concrete tags only.
+ :tests
+ [{:src "tag:personal"
+   :accept ["tag:personal:443"
+            "tag:personal:8443"
+            "tag:builder:22"
+            "tag:builder:443"
+            "tag:builder:2222"
+            "tag:builder:8080"
+            "tag:builder:8443"
+            "tag:builder:9090"
+            "tag:builder:9092"
+            "tag:builder:10000"
+            "tag:burst-worker:22"
+            "tag:burst-worker:2222"]
+   :deny ["tag:builder:8787"
+          "tag:builder:8790"
+          "tag:builder:8791"
+          "tag:burst-worker:8080"
+          "tag:burst-worker:9090"]}
+
+  {:src "tag:builder"
+   :accept []
+   :deny ["tag:personal:22"
+          "tag:personal:443"
+          "tag:personal:8443"
+          "tag:builder:22"
+          "tag:builder:2222"
+          "tag:builder:8080"
+          "tag:builder:9090"
+          "tag:burst-worker:22"
+          "tag:burst-worker:2222"]}
+
+  {:src "tag:burst-worker"
+   :accept []
+   :deny ["tag:personal:22"
+          "tag:personal:443"
+          "tag:personal:8443"
+          "tag:builder:22"
+          "tag:builder:2222"
+          "tag:builder:8080"
+          "tag:builder:9090"
+          "tag:builder:9092"
+          "tag:burst-worker:22"
+          "tag:burst-worker:2222"]}]
+
+ ;; Additional offline-only assertions covering `autogroup:member` (evaluated locally by `tailscale-acl`).
+ :offline-tests
+ [{:src "autogroup:member"
+   :accept ["autogroup:member:443"
+            "autogroup:member:8443"
+            "autogroup:member:8444"
+            "autogroup:member:8445"
+            "autogroup:member:8446"
+            "tag:personal:8443"
+            "tag:builder:22"
+            "tag:builder:443"
+            "tag:builder:2222"
+            "tag:builder:8080"
+            "tag:builder:8443"
+            "tag:builder:9090"
+            "tag:builder:9092"
+            "tag:builder:10000"
+            "tag:burst-worker:22"
+            "tag:burst-worker:2222"]
+   :deny ["tag:builder:8787"
+          "tag:builder:8790"
+          "tag:builder:8791"
+          "tag:burst-worker:8080"
+          "tag:burst-worker:9090"]}
+
+  {:src "tag:builder"
+   :accept []
+   :deny ["autogroup:member:22"
+          "autogroup:member:443"
+          "autogroup:member:8443"
+          "autogroup:member:8444"
+          "autogroup:member:8445"
+          "autogroup:member:8446"]}
+
+  {:src "tag:burst-worker"
+   :accept []
+   :deny ["autogroup:member:22"
+          "autogroup:member:443"
+          "autogroup:member:8443"
+          "autogroup:member:8446"]}]}

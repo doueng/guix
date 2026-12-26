@@ -47,12 +47,22 @@
                               "Turn on Tailscale SSH (tailscale set --ssh)."
                               "set" "--ssh"))))
 
+(define* (tailscale-hardening-service #:key (ssh? #f))
+  (simple-service 'tailscale-hardening shepherd-root-service-type
+    (list (apply tailscale-one-shot 'tailscale-hardening
+                 "Refuse subnet routes, exit-node use/advertising and the web client."
+                 "set" "--accept-routes=false" "--advertise-exit-node=false"
+                 "--exit-node=" "--webclient=false" "--advertise-routes="
+                 (if ssh? '() '("--ssh=false"))))))
+
 (define (feature-familiar-tailscale)
   (feature-package-set
    'familiar-tailscale
    #:system-packages (list tailscale)
-   #:system-services (list %tailscale-service %tailscale-operator-service)
+   #:system-services (list %tailscale-service %tailscale-operator-service
+                      (tailscale-hardening-service))
    #:home-services (list %taildrop-receive-service %dns-fallback-service)
    #:builder-packages (list tailscale)
    #:builder-services (list (tailscale-service #:port %tailscale-port #:firewall-mode #f)
-                            %tailscale-ssh-service)))
+                            %tailscale-ssh-service
+                            (tailscale-hardening-service #:ssh? #t))))
