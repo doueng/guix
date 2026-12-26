@@ -14,15 +14,19 @@ pub fn parseTextRendering(s: []const u8) TextRendering {
     return .stock;
 }
 
-/// Maps coverage in [0,1] to adjusted coverage: fixes 0 and 1, monotone, >= input.
-pub fn curveCoverage(mode: TextRendering, cov: f32) f32 {
-    const a = std.math.clamp(cov, 0.0, 1.0);
-    const inv_gamma: f32 = switch (mode) {
-        .stock => return a,
+/// Exponent of the coverage curve (1 = plain). Applied on the GPU as the
+/// glyph shader's u_inv_gamma uniform; curveCoverage is the CPU reference.
+pub fn curveGamma(mode: TextRendering) f32 {
+    return switch (mode) {
+        .stock => 1.0,
         .coretext => 1.0 / 1.3,
         .oled => 1.0 / 1.8,
     };
-    return std.math.pow(f32, a, inv_gamma);
+}
+
+/// Maps coverage in [0,1] to adjusted coverage: fixes 0 and 1, monotone, >= input.
+pub fn curveCoverage(mode: TextRendering, cov: f32) f32 {
+    return std.math.pow(f32, std.math.clamp(cov, 0.0, 1.0), curveGamma(mode));
 }
 
 pub const QuadCurve = struct {
@@ -903,7 +907,7 @@ pub const FontFace = struct {
             var accum: f32 = 0.0;
             for (0..w) |col| {
                 accum += cov[col];
-                pixels[row * w + col] = tm.coverage_to_alpha(curveCoverage(text_rendering, @abs(accum + area[col])));
+                pixels[row * w + col] = tm.coverage_to_alpha(@abs(accum + area[col]));
             }
         }
 

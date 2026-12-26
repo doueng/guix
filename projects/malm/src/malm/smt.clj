@@ -1099,7 +1099,7 @@
                     "abs" (str "(fp.abs " a ")")
                     "sqrt" (str "(fp.sqrt RNE " a ")")
                     (str "(fp.roundToIntegral " ({"floor" "RTN " "ceil" "RTP " "round" "RNA "} f) a ")"))))
-              ("exp" "sin" "cos")
+              ("exp" "log" "sin" "cos")
               (throw (ex-info (str f " is not encoded for Z3 (libm, not IEEE): not proved") {:op :prim :f f}))
               (let [a (enc-expr st prog env pc a-node)
                     b (enc-expr st prog env pc b-node)

@@ -5,6 +5,7 @@ const shaders = @import("shaders_malm");
 const glass_glsl = @import("glass_malm");
 const dl = @import("draw_list.zig");
 const font = @import("../render/font.zig");
+const ttf = @import("../render/ttf.zig");
 
 pub const enabled: bool = options.native_gpu;
 
@@ -537,7 +538,7 @@ const Prog = struct {
 
 const rect_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_pad", "u_radius", "u_border_w", "u_fill_col", "u_border_col", "u_shadow_sigma", "u_shadow_col" };
 const tex_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_uv", "u_size", "u_radius", "u_border_w", "u_border_col", "u_opacity", "u_has_alpha", "u_tex" };
-const glyph_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius", "u_is_color", "u_atlas" };
+const glyph_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius", "u_is_color", "u_atlas", "u_inv_gamma" };
 const edge_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_radius", "u_bezel", "u_refr", "u_sharp_k", "u_spec", "u_opacity", "u_mode", "u_blur_rect", "u_sharp_rect", "u_tint", "u_light", "u_blur", "u_sharp" };
 const kawase_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_halfpixel", "u_uvxf", "u_tex" };
 
@@ -1425,6 +1426,7 @@ const RealGpu = struct {
         G.glActiveTexture(G.GL_TEXTURE0);
         G.glBindTexture(G.GL_TEXTURE_2D, if (color) a.gl_tex_color else a.gl_tex);
         G.glUniform1i(p.u[4], 0);
+        G.glUniform1f(p.u[5], ttf.curveGamma(ttf.text_rendering));
         G.glEnableVertexAttribArray(0);
         G.glEnableVertexAttribArray(1);
         G.glEnableVertexAttribArray(2);

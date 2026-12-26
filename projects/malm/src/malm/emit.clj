@@ -387,7 +387,7 @@
             (case f
               ("and" "or") (str "(" (expr a-node) " " (zig-op f) " " (expr b-node) ")")
               "not" (str "!" (expr a-node))
-              ("floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos") (str "@" f "(" (expr a-node) ")")
+              ("floor" "ceil" "round" "abs" "sqrt" "exp" "log" "sin" "cos") (str "@" f "(" (expr a-node) ")")
               (hoist [a-node b-node]
                      (fn [[a b]]
                        (case f

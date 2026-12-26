@@ -100,7 +100,7 @@
             ;; halves away from zero, as Zig's @round; |x| - floor|x| is exact
             "round" (let [a (Math/abs x) f (Math/floor a) r (if (>= (- a f) 0.5) (+ f 1.0) f)]
                       (if (or (neg? x) (neg-zero? x)) (* -1.0 r) r))
-            "sqrt" (Math/sqrt x) "exp" (StrictMath/exp x)
+            "sqrt" (Math/sqrt x) "exp" (StrictMath/exp x) "log" (StrictMath/log x)
             "sin" (StrictMath/sin x) "cos" (StrictMath/cos x))]
     (if (= t :f32) (c/f32-round r) r)))
 
@@ -459,7 +459,7 @@
               "and" (and (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "or" (or (ev prog env (first (:args e))) (ev prog env (second (:args e))))
               "not" (not (ev prog env (first (:args e))))
-              ("floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos")
+              ("floor" "ceil" "round" "abs" "sqrt" "exp" "log" "sin" "cos")
               (let [v (ev prog env (first (:args e)))]
                 (if (c/vec? (:ty e))
                   (let [et (nth (:ty e) 2)] (mapv #(float-fn f et %) v))

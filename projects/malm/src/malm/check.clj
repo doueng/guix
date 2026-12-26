@@ -10,7 +10,7 @@
 (def float-arith #{"+" "-" "*" "/" "min" "max"})
 (def float-fns
   "One-float functions: (floor x) and so on, each Zig's builtin of that name."
-  #{"floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos"})
+  #{"floor" "ceil" "round" "abs" "sqrt" "exp" "log" "sin" "cos"})
 
 (defn f32-round
   "The f32 nearest double d, ties to even, as a double: IEEE binary32 on a
@@ -72,7 +72,7 @@
 (def compare-ops #{"<" "<=" ">" ">="})
 (def eq-ops #{"=" "not="})
 (def logic #{"and" "or"})
-(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not" "floor" "ceil" "round" "abs" "sqrt" "exp" "sin" "cos"
+(def special #{"let" "if" "do" "loop" "recur" "block" "break" "as" "trunc" "not" "floor" "ceil" "round" "abs" "sqrt" "exp" "log" "sin" "cos"
                "nan" "nan?" "defer" "on-err"
                "simd-splat" "simd-vec" "simd-lane" "simd-fma" "simd-hadd" "simd-shuffle"
                "defn" "defn-" "defstruct" "defarray" "defmachine" "defenum" "defconst" "use" "ns" "quote"

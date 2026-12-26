@@ -72,7 +72,7 @@
                 [a b] (:args e)]
             (case f
               "not" (str "(!" (gexpr a) ")")
-              ("abs" "floor" "ceil" "sqrt" "exp" "sin" "cos") (str f "(" (gexpr a) ")")
+              ("abs" "floor" "ceil" "sqrt" "exp" "log" "sin" "cos") (str f "(" (gexpr a) ")")
               "round" (str "floor(" (gexpr a) " + 0.5)")
               ("min" "max") (str f "(" (gexpr a) ", " (gexpr b) ")")
               (str "(" (gexpr a) " " (glsl-op f) " " (gexpr b) ")")))

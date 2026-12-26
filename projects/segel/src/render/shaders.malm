@@ -160,7 +160,7 @@
 (defshader term_glyph_frag
   {:stage :fragment :target :gles100 :precision :highp
    :in [^vec2 v-local ^vec2 v-uv ^vec4 v-col]
-   :uniforms [^vec4 u-clip-rect ^f32 u-clip-radius ^f32 u-is-color]
+   :uniforms [^vec4 u-clip-rect ^f32 u-clip-radius ^f32 u-is-color ^f32 u-inv-gamma]
    :samplers [^sampler2d u-atlas]}
   (let [half-sz (* (.zw u-clip-rect) 0.5f32)
         r (min u-clip-radius (min (.x half-sz) (.y half-sz)))
@@ -171,7 +171,8 @@
       (let [t (* (tex2d u-atlas v-uv) (* (.a v-col) mask))]
         (if (<= (.a t) 0.001f32) (discard!))
         (frag-color! t))
-      (let [cov (.a (tex2d u-atlas v-uv))
+      (let [raw (.a (tex2d u-atlas v-uv))
+            cov (if (> raw 0.0f32) (exp (* u-inv-gamma (log raw))) 0.0f32)
             a (* cov (* (.a v-col) mask))]
         (if (<= a 0.001f32) (discard!))
         (frag-color! (vec4 (* (.rgb v-col) a) a))))))
