@@ -486,8 +486,10 @@
   "How many of a transcript's newest steps a view starts with."
   300)
 
-(defn- transcript-text [{:keys [head body file]}]
-  (str/join "\n" (cons head (or (seq body) [(str "  nothing yet in " file)]))))
+(def ^:private transcript-hint "  i write · a archive · x cancel or archive · u reopen · O open in agy · q back")
+
+(defn- transcript-text [{:keys [head body]}]
+  (str/join "\n" (list* head transcript-hint (or (seq body) ["  agy has written no transcript yet"]))))
 
 (defn- draw-transcript!
   []
@@ -577,7 +579,7 @@
             th (thread-of thread)
             c (when sid (v/card-by-id th sid))]
         (if (:unlisted th)
-          (t/message "utkik does not have this conversation, so it cannot take a note; RET opens it in agy")
+          (t/message "utkik does not have this conversation, so it cannot take a note; O opens it in agy")
           (compose! (if sid
                      {:kind :answer :thread thread :card sid :text (get-in c [:draft :text])}
                      {:kind :note :thread thread :text (get-in th [:draft :text])})))))))
@@ -805,15 +807,25 @@
   (let [[l c] (tern.core/line-col)]
     ((requiring-resolve 'tern.varv.view/thing-at) (tern.core/line-text l) c)))
 
-(defcommand utkik-ret "Pick the option here, open a link, or open the thread (RET)." []
+(defn- open-page!
+  [thread]
+  (let [th (thread-of thread)]
+    (cond (not (agy? th)) (open-thread! thread)
+          (current? transcript-buf) (t/message "q goes back; O opens it in agy")
+          :else (open-transcript! th))))
+
+(defcommand utkik-open "Open the thread where it runs: agy's or varv's own view, or its link (O)." []
+  (open-thread! (thread-here)))
+
+(defcommand utkik-ret "Pick the option here, open a link, or open the thread: an agy one as its transcript in utkik, any other where it runs (RET)." []
   (let [{:keys [line thread row]} (here)]
     (cond (rest-here) (show-more! (rest-here))
           (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
-          (current? list-buf) (when thread (open-thread! thread))
+          (current? list-buf) (when thread (open-page! thread))
           (and line (v/option-at line)) (pick! (v/option-at line))
           (thing-here) (let [{:keys [url path]} (thing-here)]
                          (if url (run-action! [:url url]) (tern.core/open! path)))
-          thread (open-thread! thread))))
+          thread (open-page! thread))))
 
 (defcommand utkik-jjui "jjui in a new Kaj tab on a varv thread's workspace, found through tern.mod.varv (J)." []
   (let [th (thread-of (thread-here))]
@@ -942,7 +954,7 @@
       (t/message "X: only applies to a ticket thread"))))
 
 (def action-keys
-  [["RET" "utkik-ret"] ["." "utkik-pick-recommended"] ["i" "utkik-answer"] ["s" "utkik-send"]
+  [["RET" "utkik-ret"] ["O" "utkik-open"] ["." "utkik-pick-recommended"] ["i" "utkik-answer"] ["s" "utkik-send"]
    ["A" "utkik-approve"] ["a" "utkik-accept"] ["d" "utkik-defer"] ["x" "utkik-cancel"] ["X" "utkik-stop-ticket"]
    ["D" "utkik-dismiss"] ["c" "utkik-new-thread"] ["C" "utkik-fork"] ["T" "utkik-transcript"] ["f" "utkik-filter"] ["F" "utkik-search"] ["r" "utkik-read"] ["m" "utkik-read"]
    ["M" "utkik-read-all"] ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"]

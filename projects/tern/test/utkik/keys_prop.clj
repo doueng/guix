@@ -116,6 +116,7 @@
             mark gen-mark]
     (vec (for [i (range n)]
            {:id (str (name (sources i)) ":T" i) :external-id (str "T" i) :handle (str "T" i) :source (sources i) :status :working :unread false
+            :badge (count (filter #(and (= :open (:state %)) (not= :triage (:kind %))) (cards i)))
             :bucket (if (zero? i) :active (buckets i))
             :title (str word " " i) :messages [] :updated-at "2026-12-21T12:00:00Z"
             :cards (vec (map-indexed (fn [j c]
@@ -124,6 +125,10 @@
                                             (= :approval (:kind c)) (assoc :evidence (str "/evidence-" m)))))
                                      (cards i)))}))))
 
+(def gen-transcript
+  (gen/tuple (gen/return :transcript) (gen/vector (gen/tuple gen-mark gen/boolean) 0 3) (gen/vector (gen/tuple gen-mark gen/boolean) 1 3) (gen/one-of [(gen/return nil) gen-threads])
+             (gen/elements ["T" "RET"]) (gen/vector (gen/elements ["RET" "O" "a"]) 0 3)))
+
 (def gen-step
   (gen/one-of [(gen/tuple (gen/return :help) (gen/one-of [(gen/return nil) gen-threads]))
                (gen/tuple (gen/return :compose) gen-threads (gen/elements ["" "hello" "two words"]) (gen/elements ["C-c C-k" "C-c C-c" "C-n"]) gen/boolean
@@ -131,7 +136,7 @@
                (gen/tuple (gen/return :pick) (gen/elements ["1" "2" "9" "."]))
                (gen/tuple (gen/return :key) (gen/elements ["o" "j" "k" "n" "p" "TAB" "S-TAB"]))
                (gen/tuple (gen/return :view))
-               (gen/tuple (gen/return :transcript) (gen/vector (gen/tuple gen-mark gen/boolean) 0 3) (gen/vector (gen/tuple gen-mark gen/boolean) 1 3) (gen/one-of [(gen/return nil) gen-threads]))
+               gen-transcript gen-transcript
                (gen/tuple (gen/return :fork) gen/boolean)
                (gen/tuple (gen/return :attach) (gen/vector (gen/elements ["a.png" "b c.txt" "none.txt"]) 1 3))
                (gen/tuple (gen/return :search) (gen/elements [:index :index :no-index]))
@@ -203,8 +208,26 @@
 
 (defn said [] (second (tern.core/message-state)))
 
+(defn on-heading?
+  []
+  (or (u/current? u/list-buf) (str/starts-with? (str (tern.core/line-text (first (tern.core/line-col)))) "* ")))
+
+(defn page-key-broke
+  [th k]
+  (let [n (count @requests)
+        text (text-of u/transcript-buf)
+        command ({"O" :open! "a" :archive!} k)]
+    (typing-at-prompts! ["yes"] #(press! k))
+    (if command (settle! command n) (settle!))
+    (let [sent (filter (comp #{:open! :archive!} first) (drop n @requests))]
+      (saw! [:page-key k] true)
+      (saw! :archive-dismisses-cards (some (comp :dismiss second) sent))
+      (cond (not= (if command [[command (:id th)]] []) (map (juxt first (comp :thread second)) sent)) [:page-key k th sent]
+            (not (u/current? u/transcript-buf)) [:page-key-left k (screen)]
+            (not= text (text-of u/transcript-buf)) [:page-key-changed k]))))
+
 (defn step!
-  [[op a b c goto crowded]]
+  [[op a b c goto crowded :as step]]
   (case op
     :help (let [before (do (u/redraw!) (screen))]
             (press! "g ?")
@@ -267,16 +290,24 @@
     (when-let [th (some #(when (= (:thread (u/here)) (:id %)) %) @threads)]
       (let [before (do (u/redraw!) (settle!) (screen))
             file (io/file brain (:external-id th) ".system_generated/logs/transcript.jsonl")
-            marks (fn [entries] (map #(str "said-" (first %)) entries))]
+            marks (fn [entries] (map #(str "said-" (first %)) entries))
+            [opener page-keys] (drop 4 step)
+            opener (if (on-heading?) opener "T")
+            agy? (= :agy (:source th))
+            n (count @requests)]
         (io/delete-file file true)
         (when (seq a) (write-steps! (:external-id th) a))
-        (press! "T")
-        (settle!)
-        (if (not= :agy (:source th))
-          (cond (u/handle-of u/transcript-buf) [:transcript-of (:source th)]
+        (press! opener)
+        (if (and (= "RET" opener) (not agy?)) (settle! :open! n) (settle!))
+        (saw! [:opened-by opener (:source th)] true)
+        (if-not agy?
+          (cond (not= (if (= "RET" opener) [{:thread (:id th)}] []) (map second (filter #(= :open! (first %)) (drop n @requests)))) [:opened opener th]
+                (u/handle-of u/transcript-buf) [:transcript-of (:source th)]
                 (not= before (screen)) [:transcript-moved before (screen)])
           (let [first-text (str (text-of u/transcript-buf))
-                here? (u/current? u/transcript-buf)]
+                here? (u/current? u/transcript-buf)
+                jumped? (some #(= :open! (first %)) (drop n @requests))
+                key-broke (when here? (some #(page-key-broke th %) page-keys))]
             (write-steps! (:external-id th) b)
             (u/tail-transcript!)
             (when c (push! (mapv #(assoc %1 :status (if (= :working (:status %1)) :done :working)) @threads)))
@@ -288,6 +319,8 @@
               (saw! :transcript-from-nothing (empty? a))
               (saw! :transcript-under-push c)
               (cond (not here?) [:no-transcript (screen)]
+                    jumped? [:left-utkik opener th]
+                    key-broke key-broke
                     (not-every? #(str/includes? first-text %) (marks a)) [:transcript-start-lost a first-text]
                     (not= (marks (concat a b)) (re-seq #"said-\d+" text)) [:transcript-lost a b text]
                     (not at-end?) [:transcript-left-behind text]
@@ -397,7 +430,8 @@
 
 (def missed (remove @reach (into [:reload-under-help :typed-under-push :goto-under-composer :crowd-under-composer :approval-first :nothing-to-pick :outline
                                   :gv-without-a-read :late-read :approval-in-split :approval-in-outline
-                                  :transcript :transcript-from-nothing :transcript-under-push [:fork :agy true] [:fork :agy false] [:fork :varv true]
+                                  :transcript :transcript-from-nothing :transcript-under-push [:opened-by "RET" :varv]
+                                  [:opened-by "RET" :agy] [:page-key "RET"] [:page-key "O"] [:page-key "a"] :archive-dismisses-cards [:fork :agy true] [:fork :agy false] [:fork :varv true]
                                   :attached :attached-to-an-answer :attach-refused [:search :index] [:search :no-index]]
                                  (when-not standalone [:next-without-a-list [:pane-at-quit :utkik] [:pane-at-quit :varv]]))))
 
