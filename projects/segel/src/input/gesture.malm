@@ -112,9 +112,7 @@
    ^f32 vel-dt3
    ^f32 vel-prev-dx
    ^f32 vel-prev-dy
-   ^u8 vel-count
-   ^f32 carry-x
-   ^f32 carry-y]
+   ^u8 vel-count]
   {:invariant [(<= active-count max-slots)]
    :defaults {:slots (zeroes ContactArr)
               :active-count 0usize
@@ -155,9 +153,7 @@
               :vel-dt3 0.008f32
               :vel-prev-dx 0.0f32
               :vel-prev-dy 0.0f32
-              :vel-count 0u8
-              :carry-x 0.0f32
-              :carry-y 0.0f32}})
+              :vel-count 0u8}})
 
 (defstruct FrameDelta
   [^GestureKind gesture
@@ -213,9 +209,6 @@
         ^f32 v2 (* vn vn)
         ^f32 curve (+ 2.4f32 (* 27.6f32 (/ v2 (+ v2 0.85f32))))]
     (* curve clamped-base)))
-
-(defn ^:total ^:opaque ^f32 whole-px [^f32 v]
-  (if (< v 0.0f32) (- 0.0f32 (floor (- 0.0f32 v))) (floor v)))
 
 (defn ^:total ^:opaque ^f32 scroll-gain [^f32 speed-mm-s]
   (let [^f32 v (if (< speed-mm-s 0.0f32) 0.0f32 (if (> speed-mm-s 1200.0f32) 1200.0f32 speed-mm-s))
@@ -473,8 +466,6 @@
                     ^bool in-click-guard (and (< now-ms (. st :click-guard-until-ms)) (< cdist click-guard-mm))]
                 (if (or in-post-guard in-click-guard)
                   (do (set! (. st :gesture) :idle)
-                      (set! (. st :carry-x) 0.0f32)
-                      (set! (. st :carry-y) 0.0f32)
                       (FrameDelta :idle 0.0f32 0.0f32 1.0f32 1u8 deep-edge 0u8))
                   (let [^f32 speed (push-velocity st dx-mm dy-mm dist-mm dt-s)
                         ^f32 raw-gain (accel-gain speed user-speed)
@@ -482,15 +473,7 @@
                                     (* raw-gain 0.35f32)
                                     raw-gain)]
                     (set! (. st :gesture) :pointer)
-                    (let [^bool resume (= prev-g :pointer)
-                          ^f32 tx (+ (if resume (. st :carry-x) 0.0f32) (* dx-mm gain))
-                          ^f32 ty (+ (if resume (. st :carry-y) 0.0f32) (* dy-mm gain))
-                          ^bool still (< dist-mm micro-jitter-mm)
-                          ^f32 ox (if still 0.0f32 (whole-px tx))
-                          ^f32 oy (if still 0.0f32 (whole-px ty))]
-                      (set! (. st :carry-x) (- tx ox))
-                      (set! (. st :carry-y) (- ty oy))
-                      (FrameDelta :pointer ox oy 1.0f32 1u8 deep-edge 0u8)))))
+                    (FrameDelta :pointer (* dx-mm gain) (* dy-mm gain) 1.0f32 1u8 deep-edge 0u8))))
               (if (= n-valid 2usize)
                 (let [^f32 sx (- f1x f0x)
                       ^f32 sy (- f1y f0y)
