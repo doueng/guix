@@ -30,6 +30,12 @@ OILFM_CORE_SRCS = [
     "src/session.zig",
 ]
 
+OILFM_UI_SRCS = [
+    "src/keymap.zig",
+    "src/wayland.zig",
+    "src/render.zig",
+]
+
 OILFM_DEPS = [
     ":plan_core",
     ":session_core",
@@ -39,15 +45,32 @@ OILFM_DEPS = [
     "//projects/virke:sys",
 ]
 
+zig_binary(
+    name = "oilfm",
+    main = "src/main.zig",
+    srcs = OILFM_CORE_SRCS + OILFM_UI_SRCS,
+    deps = OILFM_DEPS,
+)
+
+zig_configure_binary(
+    name = "oilfm_release",
+    actual = ":oilfm",
+    mode = "release_safe",
+    tags = ["manual"],
+)
+
 zig_test(
     name = "oilfm_test",
     main = "src/tests.zig",
-    srcs = OILFM_CORE_SRCS,
+    srcs = OILFM_CORE_SRCS + OILFM_UI_SRCS,
     deps = OILFM_DEPS,
 )
 
 snabb_only_test()
 
 virke_guard_test(
-    srcs = OILFM_CORE_SRCS + ["src/tests.zig"],
+    srcs = OILFM_CORE_SRCS + OILFM_UI_SRCS + [
+        "src/main.zig",
+        "src/tests.zig",
+    ],
 )
