@@ -32,7 +32,7 @@ SEGEL_MALM_MODULES = [
     ("shaders", "src/render/shaders.malm", False, False),
     ("emoji", "src/render/emoji.malm", True, False),
     ("ttf_math", "src/render/ttf_math.malm", True, False),
-    ("glass", "src/render/glass.malm", True, False),
+    ("glass", "src/render/glass.malm", False, False),
     ("sgtg2_core", "src/render/sgtg2_core.malm", True, False),
     ("audit_core", "src/render/audit_core.malm", True, False),
     ("codecs", "src/bridge/codecs.malm", False, False),

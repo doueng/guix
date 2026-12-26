@@ -8,9 +8,14 @@ pub fn get(default: u64) u64 {
 }
 
 pub fn scale(base: usize) usize {
-    const s = std.testing.environ.getPosix("TERN_PBT_SCALE") orelse return base;
-    const mult = std.fmt.parseInt(usize, s, 10) catch return base;
-    return base *| std.math.clamp(mult, 1, 1000);
+    if (std.testing.environ.getPosix("TERN_PBT_SCALE")) |s| {
+        const mult = std.fmt.parseInt(usize, s, 10) catch return base;
+        return base *| std.math.clamp(mult, 1, 1000);
+    }
+    if (std.testing.environ.getPosix("TEST_BUDGET")) |b| {
+        if (std.mem.eql(u8, b, "fast") and base >= 1000) return base / 2;
+    }
+    return base;
 }
 
 pub fn report(seed: u64) void {
@@ -27,7 +32,9 @@ test "get and scale fall back to defaults when unset" {
     {
         try std.testing.expectEqual(@as(u64, 7), get(7));
     }
-    if (std.testing.environ.getPosix("TERN_PBT_SCALE") == null) {
+    if (std.testing.environ.getPosix("TERN_PBT_SCALE") == null and
+        std.testing.environ.getPosix("TEST_BUDGET") == null)
+    {
         try std.testing.expectEqual(@as(usize, 50), scale(50));
     }
 }

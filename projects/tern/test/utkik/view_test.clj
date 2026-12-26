@@ -14,7 +14,11 @@
   (or (some-> (System/getenv "PROP_SEED") parse-long) default))
 
 (defn- prop-trials [n]
-  (* n (max 1 (or (some-> (System/getenv "TERN_PBT_SCALE") parse-long) 1))))
+  (if-let [scale (some-> (System/getenv "TERN_PBT_SCALE") parse-long)]
+    (* n (max 1 scale))
+    (if (= "fast" (System/getenv "TEST_BUDGET"))
+      (max (min n 10) (quot (+ n 3) 4))
+      n)))
 
 (defn- holds? [n p default-seed]
   (let [r (tc/quick-check (prop-trials n) p {:seed (prop-seed default-seed)})]

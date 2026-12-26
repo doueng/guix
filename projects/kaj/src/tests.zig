@@ -23,10 +23,13 @@ const respawn = @import("respawn.zig");
 const sys = @import("sys");
 
 fn runSwarm(comptime Reach: type, min: usize, ctx: anytype, case_fn: anytype) !void {
-    const base: u64 = if (sys.getenv("KAJ_PROP_SEED")) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    const seed_env = sys.getenv("KAJ_PROP_SEED");
+    const base: u64 = if (seed_env) |s| try std.fmt.parseInt(u64, s, 10) else std.testing.random_seed;
+    const fast = seed_env == null and if (sys.getenv("TEST_BUDGET")) |b| std.mem.eql(u8, b, "fast") else false;
+    const eff_min = if (fast) @max(@min(min, 16), min / 4) else min;
     var reach = std.EnumArray(Reach, bool).initFill(false);
     var i: u64 = 0;
-    while (i < min or (i < 50 * min and std.mem.indexOfScalar(bool, &reach.values, false) != null)) : (i += 1) {
+    while (i < eff_min or (i < 50 * min and std.mem.indexOfScalar(bool, &reach.values, false) != null)) : (i += 1) {
         var prng = std.Random.DefaultPrng.init(base +% i);
         @call(.auto, case_fn, ctx ++ .{ prng.random(), &reach }) catch |err| {
             std.debug.print("property failed in case {d}; replay with KAJ_PROP_SEED={d}\n", .{ i, base +% i });

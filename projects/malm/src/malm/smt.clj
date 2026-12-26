@@ -1646,7 +1646,19 @@
   ([checked] (verify-program checked {}))
   ([checked opts]
    (let [only (:only opts)
-         fns (if only
-               (filter #(or (= (:name %) only) (str/starts-with? (:name %) only)) (:fns checked))
-               (:fns checked))]
-     (mapv #(verify-fn checked (:name %) opts) fns))))
+         fns (vec (if only
+                    (filter #(or (= (:name %) only) (str/starts-with? (:name %) only)) (:fns checked))
+                    (:fns checked)))
+         jobs (or (some-> (System/getenv "MALM_VERIFY_JOBS") parse-long)
+                  (min 4 (max 1 (.availableProcessors (Runtime/getRuntime)))))]
+     (if (or (<= (count fns) 1) (<= jobs 1))
+       (mapv #(verify-fn checked (:name %) opts) fns)
+       (let [sem (java.util.concurrent.Semaphore. (int jobs))
+             futs (mapv (fn [f]
+                          (future
+                            (.acquire sem)
+                            (try
+                              (verify-fn checked (:name f) opts)
+                              (finally (.release sem)))))
+                        fns)]
+         (mapv deref futs))))))

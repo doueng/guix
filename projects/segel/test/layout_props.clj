@@ -8,7 +8,8 @@
             [segel.state :as state]
             [segel.test-fixtures :as fx]))
 
-(def n-tests (parse-long (or (System/getenv "PROPS_N") "300")))
+(def n-tests (parse-long (or (System/getenv "PROPS_N")
+                             (if (= "fast" (System/getenv "TEST_BUDGET")) "150" "300"))))
 (def seed (parse-long (or (System/getenv "PROPS_SEED") "335")))
 
 (def ids (range 1 11))

@@ -14,10 +14,12 @@
   the seed and the smallest failing input otherwise."
   [title trials reach property]
   (let [seed (some-> (System/getenv "BRAIN_PROP_SEED") parse-long)
-        scale (or (some-> (System/getenv "PROPS_SCALE") parse-long) 1)
+        scale-env (some-> (System/getenv "PROPS_SCALE") parse-long)
+        fast? (and (nil? scale-env) (= "fast" (System/getenv "TEST_BUDGET")))
+        n (if fast? (max 20 (quot (+ trials 1) 2)) (* (or scale-env 1) trials))
         seen (atom #{})
         result (binding [*reached* seen]
-                 (tc/quick-check (* scale trials) property :seed (or seed (System/nanoTime)) :max-size 30))
+                 (tc/quick-check n property :seed (or seed (System/nanoTime)) :max-size 30))
         missing (when-not seed (set/difference (set reach) @seen))
         ok? (and (:pass? result) (empty? missing))]
     (println (if ok? "ok  " "FAIL") title (str "BRAIN_PROP_SEED=" (:seed result)) (:num-tests result) "trials")

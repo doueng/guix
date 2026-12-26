@@ -5,7 +5,8 @@
             [clojure.test.check.properties :as prop]
             [segel.greeter :as g]))
 
-(def n-tests (parse-long (or (System/getenv "PROPS_N") "400")))
+(def n-tests (parse-long (or (System/getenv "PROPS_N")
+                             (if (= "fast" (System/getenv "TEST_BUDGET")) "100" "400"))))
 (def seed (parse-long (or (System/getenv "PROPS_SEED") "370")))
 
 (def password "hunter2")

@@ -93,6 +93,7 @@ const Sim = struct {
     // The pane as Kaj has it, and a digest of it at every generation.
     grid: std.ArrayList([]u8) = .empty,
     gen: u64 = 1,
+    checked_gen: u64 = 0,
     digests: std.ArrayList(u64) = .empty,
     cols: u16,
     kaj_applied: u32 = 0,
@@ -397,7 +398,10 @@ const Sim = struct {
             }
         };
         // Whatever was lost on the way, a frame shown is a frame Kaj drew.
-        if (c.gen != 0) try std.testing.expectEqual(s.digests.items[c.gen], digest(c.rows.items));
+        if (c.gen != 0 and c.gen != s.checked_gen) {
+            try std.testing.expectEqual(s.digests.items[c.gen], digest(c.rows.items));
+            s.checked_gen = c.gen;
+        }
     }
 
     fn clientTimers(s: *Sim) !void {

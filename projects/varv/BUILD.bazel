@@ -300,7 +300,10 @@ VARV_LARGE_TESTS = [
 
 VARV_SHARDS = {
     "heavy_slots_property_test": 4,
+    "init_test": 4,
     "session_test": 4,
+    "sim_test": 4,
+    "super_test": 4,
     "workflow_test": 4,
 }
 

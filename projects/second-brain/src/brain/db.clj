@@ -21,7 +21,13 @@ CREATE TABLE IF NOT EXISTS items (
   summary TEXT,
   body TEXT,
   added_at INTEGER,
-  fetched_at INTEGER
+  fetched_at INTEGER,
+  fetch_status TEXT,
+  description TEXT,
+  summarized_at INTEGER,
+  meta_json TEXT,
+  retry_count INTEGER,
+  retry_after INTEGER
 );
 CREATE TABLE IF NOT EXISTS saves (
   id INTEGER PRIMARY KEY,
@@ -95,9 +101,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
 (defn init! []
   (when-let [dir (fs/parent *db*)] (fs/create-dirs dir))
   (exec! schema)
-  (doseq [[table column type] added-columns
-          :when (not-any? #(= column (:name %)) (query (str "PRAGMA table_info(" table ")")))]
-    (exec! (str "ALTER TABLE " table " ADD COLUMN " column " " type))))
+  (let [tables (group-by first added-columns)]
+    (doseq [[table cols] tables
+            :let [have (set (map :name (query (str "PRAGMA table_info(" table ")"))))
+                  missing (remove #(have (second %)) cols)]
+            :when (seq missing)]
+      (exec! (str/join ";\n" (map (fn [[t col typ]] (str "ALTER TABLE " t " ADD COLUMN " col " " typ)) missing))))))
 
 (defn snapshot!
   "Copy the file at PATH into the raw directory of SOURCE, named by its

@@ -20,32 +20,92 @@ snabb_library(
     classpath_roots = ["src", "test"],
 )
 
+MALM_TEST_DATA = glob(["bin/*", "examples/**/*", "lib/**/*", "site/**/*", "bb.edn"])
+
+MALM_TEST_ENV = {
+    "MALM_ZIG": GUIX_PATHS["zig"],
+    "MALM_Z3": GUIX_PATHS["z3"],
+    "MALM_QUINT": GUIX_PATHS["quint"],
+    "PATH": ":".join([
+        GUIX_PATHS["snabb"].rsplit("/", 1)[0],
+        GUIX_PATHS["zig"].rsplit("/", 1)[0],
+        GUIX_PATHS["quint"].rsplit("/", 1)[0],
+        GUIX_PATHS["z3"].rsplit("/", 1)[0],
+        "/run/current-system/profile/bin",
+        "/bin",
+        "/usr/bin",
+    ]),
+}
+
+MALM_FAST_NAMESPACES = [
+    "read_test",
+    "surface_test",
+    "errors_test",
+    "cli_test",
+    "snabb_bridge_test",
+]
+
+MALM_MEDIUM_NAMESPACES = [
+    "module_test",
+    "examples_test",
+    "rattle_features_test",
+    "m4_test",
+    "hotswap_test",
+    "glsl_test",
+    "site_test",
+]
+
+MALM_SLOW_NAMESPACES = [
+    "verify_test",
+    "verify_diff_test",
+    "p1_test",
+    "quint_export_test",
+    "gates_test",
+    "diff_test",
+]
+
 snabb_test(
-    name = "malm_test",
-    main = "test/run.clj",
+    name = "malm_fast_test",
+    size = "small",
     chdir = "projects/malm",
-    size = "large",
-    # linux-sandbox's own /tmp starts its Zig cache cold: 697 s on a loaded laptop, near
-    # the 900 s of "large", against 465 s warm.
-    timeout = "eternal",
+    data = MALM_TEST_DATA,
     deps = [":malm_lib"],
-    data = glob(["bin/*", "examples/**/*", "lib/**/*", "site/**/*", "bb.edn"]),
-    env = {
-        "MALM_ZIG": GUIX_PATHS["zig"],
-        "MALM_Z3": GUIX_PATHS["z3"],
-        "MALM_QUINT": GUIX_PATHS["quint"],
-        "PATH": ":".join([
-            GUIX_PATHS["snabb"].rsplit("/", 1)[0],
-            GUIX_PATHS["zig"].rsplit("/", 1)[0],
-            GUIX_PATHS["quint"].rsplit("/", 1)[0],
-            GUIX_PATHS["z3"].rsplit("/", 1)[0],
-            "/run/current-system/profile/bin",
-            "/bin",
-            "/usr/bin",
-        ]),
-    },
+    env = MALM_TEST_ENV,
+    expr = "(require 'malm.scratch " + " ".join(["'malm." + ns.replace("_", "-") for ns in MALM_FAST_NAMESPACES]) + ") (System/exit (if (every? true? [" + " ".join(["(malm." + ns.replace("_", "-") + "/-main)" for ns in MALM_FAST_NAMESPACES]) + "]) 0 1))",
     tags = ["malm"],
 )
+
+[
+    snabb_test(
+        name = "malm_" + ns,
+        size = "medium",
+        chdir = "projects/malm",
+        data = MALM_TEST_DATA,
+        deps = [":malm_lib"],
+        env = MALM_TEST_ENV,
+        expr = "(require 'malm.scratch 'malm.{sym}) (System/exit (if (malm.{sym}/-main) 0 1))".format(
+            sym = ns.replace("_", "-"),
+        ),
+        tags = ["malm"],
+    )
+    for ns in MALM_MEDIUM_NAMESPACES
+]
+
+[
+    snabb_test(
+        name = "malm_" + ns,
+        size = "large",
+        chdir = "projects/malm",
+        data = MALM_TEST_DATA,
+        deps = [":malm_lib"],
+        env = MALM_TEST_ENV,
+        expr = "(require 'malm.scratch 'malm.{sym}) (System/exit (if (malm.{sym}/-main) 0 1))".format(
+            sym = ns.replace("_", "-"),
+        ),
+        tags = ["malm", "slow"],
+    )
+    for ns in MALM_SLOW_NAMESPACES
+]
 
 snabb_only_test()
 

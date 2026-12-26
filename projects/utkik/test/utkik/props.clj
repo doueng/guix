@@ -11,9 +11,15 @@
 (defn check
   [name trials reach prop]
   (let [seed (or (some-> (System/getenv "UTKIK_PROP_SEED") parse-long) (System/currentTimeMillis))
-        scale (or (some-> (System/getenv "UTKIK_PROPS_SCALE") parse-long) 1)
+        scale-env (some-> (System/getenv "UTKIK_PROPS_SCALE") parse-long)
+        fast? (and (nil? scale-env) (= "fast" (System/getenv "TEST_BUDGET")))
+        full (* (or scale-env 1) trials)
+        n (if fast? (max (min trials 40) (quot (+ trials 1) 2)) full)
         _ (reset! hits #{})
-        r (tc/quick-check (* scale trials) prop :seed seed)]
+        r (tc/quick-check n prop :seed seed)
+        r (if (and fast? (:pass? r) (< n full) (some #(not (contains? @hits %)) reach))
+            (tc/quick-check (- full n) prop :seed (inc seed))
+            r)]
     (when-not (:pass? r)
       (println (str name " failed; replay with UTKIK_PROP_SEED=" seed))
       (println "  shrunk:" (pr-str (get-in r [:shrunk :smallest])))
