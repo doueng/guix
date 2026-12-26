@@ -187,10 +187,13 @@
 
 (def ^:private gen-delivery-ops
   "One case's sends, takes, records and crashes, each case with its own
-  weights (0 to 6 each), so some cases crash often between a take and its
-  record, and others build up a backlog with no takes at all."
-  (gen/let [[ws wt wr wc] (gen/vector (gen/choose 0 6) 4)
-            n (gen/choose 0 40)]
+  weights, so some cases crash often between a take and its record, and
+  others rarely record. Sends, takes and crashes always have weight, and
+  cases are long enough, so a crash that loses a taken mail followed by a
+  retake is reached even in a 25-trial run."
+  (gen/let [[ws wt wc] (gen/vector (gen/choose 1 6) 3)
+            wr (gen/choose 0 6)
+            n (gen/choose 15 40)]
     (let [table (filter (comp pos? first) [[ws (gen/tuple (gen/return :send) (gen/choose 1 5))]
                                            [wt (gen/return [:take])]
                                            [wr (gen/return [:record])]
