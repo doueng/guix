@@ -5508,6 +5508,18 @@ const WlT = struct {
         return c;
     }
 
+    fn expectNoSyncError(t: *WlT, peers: anytype) !void {
+        t.step();
+        var msgs: [256]Msg = undefined;
+        for (peers) |p| {
+            const n = t.drain(p.k, &msgs);
+            defer closeFds(msgs[0..n]);
+            const e = find(msgs[0..n], 1, 0) orelse continue;
+            std.debug.print("protocol error on object {d}: code {d}, {s}\n", .{ u32At(e, 0), u32At(e, 1), str(e, 8) });
+            return error.ProtocolError;
+        }
+    }
+
     fn closeFds(msgs: []const Msg) void {
         for (msgs) |m| if (m.fd >= 0) {
             _ = linux.close(m.fd);
@@ -7024,6 +7036,218 @@ test "wl_server: linux-drm-syncobj imports a timeline, holds commits until their
     t.step();
     try std.testing.expectEqual(@as(usize, 4), fake.n_signals);
     try std.testing.expectEqual(@as(u64, 10), fake.signals[3][1]);
+}
+
+test "linux-drm-syncobj: a client that keeps the protocol's rules is never sent an error, every release point is signalled once on a live timeline, and a destroyed timeline is freed when nothing holds a point on it" {
+    const cfg = TestCfg.init("syncobj-timelines", "SEGEL_SYNCOBJ_SEED", 0x1027, "SEGEL_SYNCOBJ_CASES", 150);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const linux = std.os.linux;
+    const Point = struct { tag: u32, point: u64 };
+    const Kernel = struct {
+        const Self = @This();
+        const State = enum { unknown, live, freed };
+        state: [4096]State = @splat(.unknown),
+        live: usize = 0,
+        most: usize = 0,
+        dead_uses: usize = 0,
+        reached: u64 = 0,
+        signals: std.ArrayList(Point) = .empty,
+
+        fn of(ctx: ?*anyopaque) *Self {
+            return @ptrCast(@alignCast(ctx.?));
+        }
+        fn use(k: *Self, tag: u32) void {
+            k.dead_uses += @intFromBool(k.state[tag] != .live);
+        }
+        fn import(ctx: ?*anyopaque, fd: i32) ?u32 {
+            const k = of(ctx);
+            const tag: u32 = @intCast(linux.lseek(fd, 0, linux.SEEK.END));
+            k.state[tag] = .live;
+            k.live += 1;
+            k.most = @max(k.most, k.live);
+            return tag;
+        }
+        fn ready(ctx: ?*anyopaque, tag: u32, point: u64) bool {
+            of(ctx).use(tag);
+            return point <= of(ctx).reached;
+        }
+        fn watch(ctx: ?*anyopaque, tag: u32, _: u64) i32 {
+            of(ctx).use(tag);
+            return -1;
+        }
+        fn unwatch(_: ?*anyopaque, _: i32) void {}
+        fn signal(ctx: ?*anyopaque, tag: u32, point: u64) void {
+            of(ctx).use(tag);
+            of(ctx).signals.append(std.testing.allocator, .{ .tag = tag, .point = point }) catch @panic("OOM");
+        }
+        fn destroy(ctx: ?*anyopaque, tag: u32) void {
+            const k = of(ctx);
+            k.use(tag);
+            k.state[tag] = .freed;
+            k.live -= 1;
+        }
+    };
+    const Commit = struct { acquire: Point, release: Point };
+    const Surf = struct { sync: u32 = 0, shown: ?Point = null, held: ?Commit = null };
+    const Timeline = struct { id: u32, tag: u32 };
+    const Peer = struct { k: usize, next_id: u32 = 1000, most: usize, timelines: std.ArrayList(Timeline) = .empty, surfs: [2]Surf = @splat(.{}) };
+    var reach: std.EnumArray(enum { past_32_live, past_32_imported, destroyed_shown, destroyed_held, destroyed_before_commit, superseded, applied_late, sync_destroyed_holding, points_replaced }, usize) = .initFill(0);
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        var t = try WlT.init();
+        defer t.deinit();
+        const kernel = try std.testing.allocator.create(Kernel);
+        defer std.testing.allocator.destroy(kernel);
+        kernel.* = .{};
+        defer kernel.signals.deinit(std.testing.allocator);
+        t.srv.syncobj_ops = .{ .ctx = kernel, .import_timeline = Kernel.import, .ready = Kernel.ready, .watch = Kernel.watch, .unwatch = Kernel.unwatch, .signal = Kernel.signal, .destroy_timeline = Kernel.destroy };
+        defer t.srv.syncobj_ops = .{};
+        var want: std.ArrayList(Point) = .empty;
+        defer want.deinit(std.testing.allocator);
+        var peers_buf: [3]Peer = undefined;
+        const peers = peers_buf[0 .. 1 + rnd.uintLessThan(usize, 3)];
+        for (peers) |*p| p.* = .{ .k = 0, .most = ([_]usize{ 1, 3, 11, 33, 60 })[rnd.uintLessThan(usize, 5)] };
+        defer for (peers) |*p| p.timelines.deinit(std.testing.allocator);
+        for (peers) |*p| {
+            p.k = try t.connect();
+            t.bind(p.k, WlT.wl_server.GlobalId.compositor, "wl_compositor", 6, 3);
+            t.bind(p.k, WlT.wl_server.GlobalId.syncobj_manager, "wp_linux_drm_syncobj_manager_v1", 1, 20);
+            for (0..2) |i| t.req(p.k, 3, 0, &.{10 + @as(u32, @intCast(i))});
+        }
+        t.step();
+        var next_tag: u32 = 1;
+        var next_release: u64 = 1 << 40;
+        const Action = enum { import, destroy, commit, commit_and_destroy, advance, toggle_sync };
+        var weight: [6]u32 = undefined;
+        for (&weight) |*x| x.* = ([_]u32{ 0, 1, 3, 9 })[rnd.uintLessThan(usize, 4)];
+        weight[@intFromEnum(Action.import)] += 1;
+        weight[@intFromEnum(Action.commit)] += 1;
+        const batched = rnd.boolean();
+        for (0..([_]usize{ 5, 40, 300, 600 })[rnd.uintLessThan(usize, 4)]) |_| {
+            const p = &peers[rnd.uintLessThan(usize, peers.len)];
+            const si = rnd.uintLessThan(usize, 2);
+            const s = &p.surfs[si];
+            const sid: u32 = 10 + @as(u32, @intCast(si));
+            const action: Action = @enumFromInt(rnd.weightedIndex(u32, &weight));
+            const destroyed: ?usize = switch (action) {
+                .import => blk: {
+                    if (p.timelines.items.len >= p.most) break :blk null;
+                    const fd: i32 = @intCast(linux.memfd_create("timeline", linux.MFD.CLOEXEC));
+                    defer _ = linux.close(fd);
+                    _ = linux.ftruncate(fd, next_tag);
+                    var w: WlT.W = .{};
+                    w.putU32(p.next_id);
+                    t.sendFd(p.k, w.finish(20, 2), fd);
+                    try p.timelines.append(std.testing.allocator, .{ .id = p.next_id, .tag = next_tag });
+                    p.next_id += 1;
+                    next_tag += 1;
+                    if (next_tag > 33) reach.getPtr(.past_32_imported).* += 1;
+                    break :blk null;
+                },
+                .destroy => if (p.timelines.items.len > 0) rnd.uintLessThan(usize, p.timelines.items.len) else null,
+                .commit, .commit_and_destroy => blk: {
+                    if (p.timelines.items.len == 0) break :blk null;
+                    if (s.sync == 0) {
+                        s.sync = p.next_id;
+                        p.next_id += 1;
+                        t.req(p.k, 20, 1, &.{ s.sync, sid });
+                    }
+                    const n_set: usize = if (rnd.uintLessThan(usize, 8) == 0) 2 else 1;
+                    if (n_set == 2) reach.getPtr(.points_replaced).* += 1;
+                    var ri: usize = 0;
+                    var c: Commit = undefined;
+                    for (0..n_set) |_| {
+                        const acq = p.timelines.items[rnd.uintLessThan(usize, p.timelines.items.len)];
+                        ri = rnd.uintLessThan(usize, p.timelines.items.len);
+                        const rel = p.timelines.items[ri];
+                        next_release += 1;
+                        c = .{ .acquire = .{ .tag = acq.tag, .point = kernel.reached + rnd.uintLessThan(u64, 4) }, .release = .{ .tag = rel.tag, .point = next_release } };
+                        t.req(p.k, s.sync, 1, &.{ acq.id, 0, @intCast(c.acquire.point) });
+                        t.req(p.k, s.sync, 2, &.{ rel.id, @intCast(next_release >> 32), @truncate(next_release) });
+                    }
+                    t.req(p.k, sid, 1, &.{ 500 + rnd.uintLessThan(u32, 3), 0, 0 });
+                    const early = action == .commit_and_destroy and rnd.boolean();
+                    if (early) {
+                        t.req(p.k, p.timelines.items[ri].id, 0, &.{});
+                        _ = p.timelines.swapRemove(ri);
+                        reach.getPtr(.destroyed_before_commit).* += 1;
+                        if (rnd.boolean()) t.step();
+                    }
+                    t.req(p.k, sid, 6, &.{});
+                    if (s.held) |h| {
+                        reach.getPtr(.superseded).* += 1;
+                        try want.append(std.testing.allocator, h.release);
+                        s.held = null;
+                    }
+                    if (c.acquire.point <= kernel.reached) {
+                        if (s.shown) |r| try want.append(std.testing.allocator, r);
+                        s.shown = c.release;
+                    } else s.held = c;
+                    break :blk if (action == .commit_and_destroy and !early) ri else null;
+                },
+                .advance => blk: {
+                    t.step();
+                    kernel.reached += rnd.uintLessThan(u64, 4);
+                    t.step();
+                    for (peers) |*q| for (&q.surfs) |*x| if (x.held) |h| if (h.acquire.point <= kernel.reached) {
+                        reach.getPtr(.applied_late).* += 1;
+                        if (x.shown) |r| try want.append(std.testing.allocator, r);
+                        x.shown = h.release;
+                        x.held = null;
+                    };
+                    break :blk null;
+                },
+                .toggle_sync => blk: {
+                    if (s.sync == 0) break :blk null;
+                    if (s.shown != null or s.held != null) reach.getPtr(.sync_destroyed_holding).* += 1;
+                    t.req(p.k, s.sync, 0, &.{});
+                    if (s.held) |h| try want.append(std.testing.allocator, h.release);
+                    if (s.shown) |r| try want.append(std.testing.allocator, r);
+                    s.* = .{};
+                    break :blk null;
+                },
+            };
+            if (destroyed) |i| {
+                const tl = p.timelines.swapRemove(i);
+                t.req(p.k, tl.id, 0, &.{});
+                for (p.surfs) |x| {
+                    if (x.shown) |r| if (r.tag == tl.tag) {
+                        reach.getPtr(.destroyed_shown).* += 1;
+                    };
+                    if (x.held) |h| if (h.release.tag == tl.tag or h.acquire.tag == tl.tag) {
+                        reach.getPtr(.destroyed_held).* += 1;
+                    };
+                }
+            }
+            if (!batched or rnd.uintLessThan(usize, 4) == 0) try t.expectNoSyncError(peers);
+        }
+        t.step();
+        try t.expectNoSyncError(peers);
+        if (kernel.most > 32) reach.getPtr(.past_32_live).* += 1;
+        const byPoint = struct {
+            fn f(_: void, a: Point, b: Point) bool {
+                return a.point < b.point;
+            }
+        }.f;
+        std.mem.sort(Point, want.items, {}, byPoint);
+        std.mem.sort(Point, kernel.signals.items, {}, byPoint);
+        try std.testing.expectEqualSlices(Point, want.items, kernel.signals.items);
+        try std.testing.expectEqual(@as(usize, 0), kernel.dead_uses);
+        for (peers) |*p| {
+            for (p.timelines.items) |tl| t.req(p.k, tl.id, 0, &.{});
+            for (&p.surfs) |s| if (s.sync != 0) t.req(p.k, s.sync, 0, &.{});
+        }
+        t.step();
+        t.step();
+        try std.testing.expectEqual(@as(usize, 0), kernel.dead_uses);
+        try std.testing.expectEqual(@as(usize, 0), kernel.live);
+    }
+    var it = reach.iterator();
+    while (it.next()) |e| if (e.value.* == 0) {
+        std.debug.print("never reached: {s}\n", .{@tagName(e.key)});
+        return error.NotReached;
+    };
 }
 
 test "wl_server: idle notifications idle after their timeout, resume on input, respect inhibitors" {

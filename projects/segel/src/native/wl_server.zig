@@ -1,5 +1,7 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
+const sys = @import("sys");
 const limits = @import("limits");
 const sgtg2 = @import("sgtg2");
 const wire = @import("wl_wire_malm");
@@ -48,8 +50,8 @@ const ClipWrite = struct {
 };
 pub const MAX_DMABUF_PARAMS = 32;
 pub const MAX_SCREENCOPY_FRAMES = 16;
-pub const MAX_SYNC_TIMELINES = 32;
-pub const MAX_SYNC_SURFACES = 64;
+pub const MAX_SYNC_TIMELINES = 1024;
+pub const MAX_SYNC_SURFACES = MAX_SURFACES;
 pub const MAX_PRESENTATION_FEEDBACKS = 64;
 pub const MAX_VIRTUAL_KEYBOARDS = 8;
 pub const MAX_LOCK_SURFACES = 8;
@@ -1303,6 +1305,7 @@ pub const Client = struct {
     gen: u48 = 0,
     fd: i32 = -1,
     doomed: bool = false,
+    errored: bool = false,
     objects: [MAX_OBJECTS]ObjEntry = @splat(.{}),
     next_server_id: u32 = wire.wl_server_id_min,
     rx_buf: [16384]u8 = undefined,
@@ -3735,7 +3738,7 @@ pub const NativeWaylandServer = struct {
         cl.doomed = true;
     }
 
-    const Share = enum { surface, toplevel };
+    const Share = enum { surface, toplevel, timeline };
 
     fn overShare(self: *const NativeWaylandServer, ci: usize, kind: Share) bool {
         var held: usize = 0;
@@ -3755,12 +3758,24 @@ pub const NativeWaylandServer = struct {
                 };
                 break :blk .{ self.toplevels.len, 8 };
             },
+            .timeline => blk: {
+                for (self.sync_timelines) |t| if (t.used) {
+                    used += 1;
+                    held += @intFromBool(t.client_idx == ci);
+                };
+                break :blk .{ self.sync_timelines.len, 128 };
+            },
         };
         if (used >= total) return true;
         return total - used <= reserve and held >= total / 4;
     }
 
     pub fn postError(cl: *Client, obj_id: u32, code: u32, msg: []const u8) void {
+        if (!builtin.is_test and !cl.errored) {
+            const kind = if (cl.findObj(obj_id)) |o| @tagName(o.kind) else "unknown";
+            std.debug.print("segel: wayland: protocol error sent to pid {d} at {d}: {s}#{d} error {d}: {s}\n", .{ cl.pid, sys.timestamp(), kind, obj_id, code, msg });
+        }
+        cl.errored = true;
         var w: WlWriter = .{};
         w.putU32(obj_id);
         w.putU32(code);
@@ -3811,6 +3826,23 @@ pub const NativeWaylandServer = struct {
         surf.pending.has_damage = false;
         surf.pending.attached = false;
         return s;
+    }
+
+    fn timelineHeld(self: *const NativeWaylandServer, idx: u16) bool {
+        for (self.sync_surfaces) |ss| if (ss.used) {
+            for ([_]?SyncPoint{ ss.pending_acquire, ss.pending_release, ss.held_release }) |p| if (p) |sp| if (sp.timeline_idx == idx) return true;
+            if (ss.held_commit) |h| if (h.acquire.timeline_idx == idx or h.release.timeline_idx == idx) return true;
+        };
+        for (self.retired) |r| if (r.point) |sp| if (sp.timeline_idx == idx) return true;
+        return false;
+    }
+
+    fn reapTimelines(self: *NativeWaylandServer) void {
+        for (&self.sync_timelines, 0..) |*t, i| {
+            if (!t.used or t.obj_id != 0 or self.timelineHeld(@intCast(i))) continue;
+            if (self.syncobj_ops.destroy_timeline) |f| f(self.syncobj_ops.ctx, t.handle);
+            t.* = .{};
+        }
     }
 
     fn applyReadyCommits(self: *NativeWaylandServer) void {
@@ -4478,6 +4510,7 @@ pub const NativeWaylandServer = struct {
             }
         }
         self.applyReadyCommits();
+        self.reapTimelines();
         self.pumpClipRead();
         self.pumpClipWrites();
         for (&self.clients, 0..) |*cl, ci| {
@@ -5777,6 +5810,8 @@ pub const NativeWaylandServer = struct {
                     const id = readU32(body, &pos) orelse return;
                     const fd = cl.takeRxFd() orelse return;
                     defer _ = linux.close(fd);
+                    self.reapTimelines();
+                    if (self.overShare(ci, .timeline)) return noMemory(cl, "no timeline slot left for this client");
                     const imp = self.syncobj_ops.import_timeline orelse return;
                     const handle = imp(self.syncobj_ops.ctx, fd) orelse return postError(cl, obj_id, 1, "invalid timeline fd");
                     for (&self.sync_timelines, 0..) |*t, i| if (!t.used) {
@@ -5785,25 +5820,12 @@ pub const NativeWaylandServer = struct {
                         return;
                     };
                     if (self.syncobj_ops.destroy_timeline) |f| f(self.syncobj_ops.ctx, handle);
+                    noMemory(cl, "no object slot left for this timeline");
                 },
                 else => {},
             },
             .syncobj_timeline => if (opcode == 0) {
-                if (slot_idx < self.sync_timelines.len and self.sync_timelines[slot_idx].used) {
-                    var referenced = false;
-                    for (self.sync_surfaces) |ss| if (ss.used) {
-                        if (ss.held_release) |sp| if (sp.timeline_idx == slot_idx) {
-                            referenced = true;
-                        };
-                    };
-                    for (self.retired) |r| if (r.point) |sp| if (sp.timeline_idx == slot_idx) {
-                        referenced = true;
-                    };
-                    if (!referenced) {
-                        if (self.syncobj_ops.destroy_timeline) |f| f(self.syncobj_ops.ctx, self.sync_timelines[slot_idx].handle);
-                        self.sync_timelines[slot_idx] = .{};
-                    } else self.sync_timelines[slot_idx].obj_id = 0;
-                }
+                if (slot_idx < self.sync_timelines.len) self.sync_timelines[slot_idx].obj_id = 0;
                 destroyObj(cl, obj_id);
             },
             .syncobj_surface => {
