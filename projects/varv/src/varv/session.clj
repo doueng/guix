@@ -57,12 +57,12 @@
   MAKE-ENGINE builds, and EMIT receives every event. A SANDBOX? session, the super-agent's Router, evaluates in
   varv.super.sandbox instead of the REPL's own namespace and keeps no checkpoint. The REPL keeps its port file in DIR even after /resume
   moves the transcript, so a front end finds it under the id it started with."
-  [{:keys [dir init cwd model make-engine emit notes env sandbox? effort]}]
+  [{:keys [dir init cwd model make-engine emit notes env sandbox? eval-wrapper effort]}]
   (let [messages (transcript/load-messages dir)
         {:keys [input at-ms]} (when (seq messages) (runs/last-llm dir))
         chain-teq (if (seq messages) (runs/chain-teq dir) 0.0)]
     (atom {:dir dir :repl-dir dir :init init :cwd (or cwd (str (fs/cwd))) :env env :sandbox? (boolean sandbox?)
-           :effort effort
+           :eval-wrapper eval-wrapper :effort effort
            :model model :make-engine make-engine :engine (make-engine model)
            :emit (or emit (fn [_])) :notes (vec notes)
            :messages messages
@@ -411,11 +411,10 @@
   (locking (:code-lock @s)
     (emit! s {:type :tool-call :id id :code code})
     (let [start (System/currentTimeMillis)
-          {:keys [repl manifest interrupted sandbox?]} @s
+          {:keys [repl manifest interrupted sandbox? eval-wrapper]} @s
           {:keys [content note]} (delimiters/repair code)
-          sent (cond->> (or content code)
-                 sandbox? (pr-str)
-                 sandbox? (format "((requiring-resolve 'varv.super.sandbox/eval!) %s)"))
+          raw (or content code)
+          sent (if eval-wrapper (eval-wrapper raw) raw)
           r (when-not interrupted
               (swap! s assoc :evaluating true)
               (fs/delete-if-exists (deadline-file s))

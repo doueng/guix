@@ -1300,13 +1300,14 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
 
 (defn- serve-web!
   [{:keys [dir conversations stopped] :as c} web]
-  (let [serve! (requiring-resolve 'varv.web/serve!)]
-    (doto (Thread. #(loop []
-                      (when-not @stopped
-                        (if-let [w (serve! (merge {:conversations conversations :super-dir dir} web))]
-                          (do (reset! (:web c) w) (println "varv super: serving the website"))
-                          (do (Thread/sleep 30000) (recur))))))
-      (.setDaemon true) (.start))))
+  (when-let [serve! (:serve-web! web)]
+    (let [web-opts (dissoc web :serve-web!)]
+      (doto (Thread. #(loop []
+                        (when-not @stopped
+                          (if-let [w (serve! (merge {:conversations conversations :super-dir dir} web-opts))]
+                            (do (reset! (:web c) w) (println "varv super: serving the website"))
+                            (do (Thread/sleep 30000) (recur))))))
+        (.setDaemon true) (.start)))))
 
 (def machine-idle-ms
   "How often the machine is observed while no Worker holds a session: its
@@ -1524,7 +1525,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         c {:dir dir :conversations (or conversations (conversation/base))
            :launch (merge workspace/impl
                           {:wf-start! wf-start! :wf-close! wf-close! :wf-status wf-status :open! open! :release! release!
-                           :open-router! client/open-router!
+                           :open-router! host/open-router!
                            :host-up? (if (:open! launch) (constantly true) #(host/up?))
                            :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))}
                           launch)
@@ -1618,8 +1619,13 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
     @(promise)))
 
 (defn -main
-  "varv super serve: run the controller until killed or its code changes."
-  []
-  (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true :neon #(utkik/call (utkik/data-dir) %1 %2)
-           :mirror! facts/mirror-super-state! :web {:publish? true} :notify notify/desktop
-           :interval-ms (some-> (sysenv/getenv "VARV_SUPER_FOLLOW_MS") parse-long)}))
+  "varv super serve: run the controller until killed or its code changes.
+  Optional OPTS may supply :serve-web! (injected from varv.main so varv.super
+  does not depend on varv.web)."
+  ([] (-main {}))
+  ([{:keys [serve-web!]}]
+   (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true :neon #(utkik/call (utkik/data-dir) %1 %2)
+            :mirror! facts/mirror-super-state!
+            :web (cond-> {:publish? true} serve-web! (assoc :serve-web! serve-web!))
+            :notify notify/desktop
+            :interval-ms (some-> (sysenv/getenv "VARV_SUPER_FOLLOW_MS") parse-long)})))

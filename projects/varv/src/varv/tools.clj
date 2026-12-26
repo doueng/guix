@@ -10,9 +10,12 @@
             [varv.boundary :as boundary]
             [varv.conversation :as conversation]
             [varv.explainer :as explainer]
+            [varv.heavy :as heavy]
             [varv.llm :as llm]
             [varv.outline :as outline-mod]
-            [varv.sysenv :as sysenv]))
+            [varv.super.client :as client]
+            [varv.sysenv :as sysenv]
+            [varv.wf-cache :as wf-cache]))
 
 (def eval-deadline (atom nil))
 
@@ -483,21 +486,17 @@
 
 (defn- heavy-command
   [cmd & opts]
-  (if-let [command (try (requiring-resolve 'varv.heavy/command) (catch Exception _ nil))]
-    (apply command cmd opts)
-    cmd))
+  (apply heavy/command cmd opts))
 
 (defn- super-port-file
   []
-  (str (fs/path ((requiring-resolve 'varv.super.client/super-dir)) "port")))
+  (str (fs/path (client/super-dir) "port")))
 
 (defn- wf-tree-fp [dir]
-  (when-let [f (try (requiring-resolve 'varv.workflow/tree-fingerprint) (catch Exception _ nil))]
-    (f dir)))
+  (wf-cache/tree-fingerprint dir))
 
 (defn- wf-cache-store! [dir cmd out err fp]
-  (when-let [f (try (requiring-resolve 'varv.workflow/check-cache-store!) (catch Exception _ nil))]
-    (f dir cmd out err fp)))
+  (wf-cache/check-cache-store! dir cmd out err fp))
 
 (defn job
   "Start CMD with bash, detached from the REPL, in DIR (default the current directory). Returns the job id.

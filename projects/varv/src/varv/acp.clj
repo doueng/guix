@@ -7,6 +7,7 @@
             [varv.inbox :as inbox]
             [varv.repl :as repl]
             [varv.session :as session]
+            [varv.super.sandbox :as sandbox]
             [varv.transcript :as transcript]
             [cheshire.core :as json]
             [clojure.java.io :as io]
@@ -84,10 +85,12 @@
         sid (if resume
               (str (fs/file-name resume))
               (transcript/new-id))
+        router? (= "router" (sysenv/getenv "VARV_ROLE"))
         s (session/new-session {:dir (or resume (conversation/dir sid))
                                 :notes (when (and resume (conversation/saved? resume))
                                          ["This conversation resumed in a new REPL, so earlier live definitions are gone."])
-                                :sandbox? (= "router" (sysenv/getenv "VARV_ROLE"))
+                                :sandbox? router?
+                                :eval-wrapper (when router? sandbox/wrap-code)
                                 :init (or (sysenv/getenv "VARV_INIT") (str (fs/path (sysenv/app-dir (fs/expand-home "~/.config")) "init.clj")))
                                 :cwd (or cwd (str (fs/cwd)))
                                 :model (models/default-model)

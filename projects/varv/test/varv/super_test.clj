@@ -147,7 +147,7 @@
         dir (str (fs/create-temp-dir {:prefix "varv-super"}))
         c (super/start! {:dir dir :conversations (str (fs/create-temp-dir {:prefix "varv-super-conv"})) :scan-ms 10
                          :launch (stub-launch dir (str (fs/create-temp-dir {:prefix "varv-super-ws"})))
-                         :web {:port port}})]
+                         :web {:port port :serve-web! (requiring-resolve 'varv.web/serve!)}})]
     (try
       (is (wait-for #(some? @(:web c))))
       (let [r (babashka.http-client/get (str "http://127.0.0.1:" port "/api/super/threads") {:throw false})]

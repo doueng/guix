@@ -67,6 +67,9 @@
 (deftest real-repo-dynamic-requires
   (let [root (str (fs/cwd))
         g (cc/scan-graph root)]
-    (testing "real repo tracks dynamic requiring-resolve deps (varv.super -> varv.web, varv.session -> varv.super.sandbox)"
-      (is (contains? (cc/transitive-deps g 'varv.super) 'varv.web))
-      (is (contains? (cc/transitive-deps g 'varv.session) 'varv.super.sandbox)))))
+    (testing "real repo tracks top-down dynamic requiring-resolve deps without layer cycles"
+      (is (contains? (cc/transitive-deps g 'varv.main) 'varv.super))
+      (is (contains? (cc/transitive-deps g 'varv.main) 'varv.image))
+      (is (contains? (cc/transitive-deps g 'varv.main) 'varv.queue))
+      (is (not (contains? (cc/transitive-deps g 'varv.super) 'varv.web)))
+      (is (not (contains? (cc/transitive-deps g 'varv.session) 'varv.super.sandbox))))))

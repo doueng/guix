@@ -2,6 +2,7 @@
   (:require [varv.hermetic :as hermetic]
             [babashka.fs :as fs]
             [varv.session :as session]
+            [varv.super.sandbox :as sandbox]
             [varv.conversation :as conversation]
             [varv.transcript :as transcript]
             [cheshire.core :as json]
@@ -92,7 +93,7 @@
                         {:code (str "(slurp " (pr-str secret) ")")} "ok"
                         {:code "(babashka.process/shell \"true\")"} "ok"])]
     (spit secret "hunter2")
-    (swap! (:s h) assoc :sandbox? true)
+    (swap! (:s h) assoc :sandbox? true :eval-wrapper sandbox/wrap-code)
     (doseq [p ["define" "use" "read" "run"]] (session/prompt! (:s h) p))
     (stop! h)
     (let [[defined used read ran] (tool-results h)]
@@ -426,7 +427,7 @@
 (deftest a-router-continuation-points-at-the-event-log-and-quotes-its-last-request
   (let [h (harness "" ["answer" {:say "working" :usage {:input 800 :size 1000}} "after"])
         old (:dir h)]
-    (swap! (:s h) assoc :sandbox? true)
+    (swap! (:s h) assoc :sandbox? true :eval-wrapper sandbox/wrap-code)
     (session/prompt! (:s h) "hello")
     (session/prompt! (:s h) "[Mail o9] start T3 on the flake")
     (session/prompt! (:s h) "next")

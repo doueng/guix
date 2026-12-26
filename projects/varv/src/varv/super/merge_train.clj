@@ -17,7 +17,8 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [varv.heavy :as heavy]
-            [varv.super.workspace :as ws]))
+            [varv.super.workspace :as ws]
+            [varv.wf-cache :as wf-cache]))
 
 (defn run-batch!
   "Pure/pluggable batch certification with automatic bisection.
@@ -203,10 +204,8 @@
                                    (if check-cached-fn
                                      (boolean (check-cached-fn workspace worker-check))
                                      (boolean (try
-                                                (let [fp-fn (requiring-resolve 'varv.workflow/tree-fingerprint)
-                                                      lookup-fn (requiring-resolve 'varv.workflow/check-cache-lookup)]
-                                                  (when-let [fp (fp-fn workspace)]
-                                                    (lookup-fn workspace worker-check fp)))
+                                                (when-let [fp (wf-cache/tree-fingerprint workspace)]
+                                                  (wf-cache/check-cache-lookup workspace worker-check fp))
                                                 (catch Exception _ false))))))]
               (if (and (not (str/blank? fork))
                        (cones-disjoint? (:cone my-plan) (:cone trunk-plan))

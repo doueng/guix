@@ -29,3 +29,10 @@
   (sci/eval-string* ctx (str "(in-ns 'user) " code)))
 
 (defn eval! "Evaluate CODE in this REPL's Router context." [code] (eval-in @ctx code))
+
+(defn wrap-code
+  "Return a child-nREPL Clojure form that evaluates CODE inside the Router
+  sandbox. Passed to varv.session via :eval-wrapper so varv.session does not
+  depend upward on varv.super.sandbox."
+  [code]
+  (format "((requiring-resolve 'varv.super.sandbox/eval!) %s)" (pr-str code)))

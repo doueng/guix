@@ -4,6 +4,7 @@
   start without libsqlite3."
   (:require [varv.sysenv :as sysenv]
             [babashka.fs :as fs]
+            [varv.super.verbs :as verbs]
             [varv.version :as version]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -185,53 +186,28 @@
                 (over?) {:events [] :cursor cursor' :timeout true}
                 :else (do (pause) (recur cursor'))))))))
 
-(defn open-router!
-  "The Router session of CONVERSATION with TOKEN, MODEL (default Sonnet 5.5)
-  and VARV_ROLE=router, named Router, in the headless host (T258); Tern shows
-  it and the Inbox. Respects an explicit VARV_MODEL in the environment (such
-  as a test script)."
-  [{:keys [conversation token model]}]
-  (let [model (when-not (sysenv/getenv "VARV_MODEL") (or model "claude/claude-sonnet-5-5"))
-        spec {:conversation conversation :dir (System/getProperty "user.home") :title "Router"
-              :env (cond-> {"VARV_SUPER_TOKEN" token "VARV_ROLE" "router"}
-                     model (assoc "VARV_MODEL" model))}]
-    {:router ((requiring-resolve 'varv.super.host/call!) :open spec)}))
-
-(defn start-router!
-  "Start the Router now, as the controller does by itself when none runs.
-  Registers the Router first, which revokes an earlier Router token, so a
-  Router session already open is replaced."
-  [dir]
-  (let [{:keys [ok error message]} (call! dir {:command :register-router! :args {:conversation "router"}})]
-    (when error (throw (ex-info (str "register-router!: " (name error) " " message) {:error error})))
-    (open-router! {:conversation "router" :token (:token ok)})))
-
 (defn command-help
   "What `varv super help COMMAND` prints: how the REPL verbs that send COMMAND
   (\"thread!\" or :thread!) are called and what they return, or nil when no
   verb sends it."
   [command]
   (let [k (keyword (str/replace (name command) #"^:" ""))
-        specs (sort-by key (into {} (filter #(= k (:command (val %)))) (merge @(requiring-resolve 'varv.super.verbs/router)
-                                                                               @(requiring-resolve 'varv.super.verbs/worker))))]
+        specs (sort-by key (into {} (filter #(= k (:command (val %)))) (merge verbs/router
+                                                                               verbs/worker)))]
     (when (seq specs)
       (str/join "\n" (concat [(str "varv super " (name k) " [EDN-ARGS]   prints {:ok RESULT}, or exits 1 with the error on stderr")]
                              (for [[sym spec] specs]
-                               (str "  " ((requiring-resolve 'varv.super.verbs/usage) sym spec) "\n    " (:doc spec))))))))
+                               (str "  " (verbs/usage sym spec) "\n    " (:doc spec))))))))
 
 (defn -main
-  "varv super serve, varv super list, or varv super COMMAND [EDN-ARGS] [--id ID].
-  Only serve loads the store."
+  "Client-side `varv super` subcommands (`list`, `wait`, `help`, or `COMMAND`).
+  Daemon subcommands (`serve`, `host`, `start-router`, `notify-test`) are
+  dispatched by `varv.main` so client stays below server/host layers."
   [& [command & args]]
   (case command
-    "serve" ((requiring-resolve 'varv.super/-main))
-    "host" ((requiring-resolve 'varv.super.host/serve!))
-    "start-router" (prn (start-router! (super-dir)))
     "wait" (let [r (try (wait! call! (some-> (first args) edn/read-string))
                         (catch clojure.lang.ExceptionInfo e (binding [*out* *err*] (println (ex-message e))) (System/exit 1)))]
              (prn {:ok r}))
-    "notify-test" (let [critical (some #{"--critical"} args) [t ask] (remove #{"--critical"} args)]
-                    ((requiring-resolve 'varv.super.notify/manual-check!) t ask 60000 (if critical :critical :normal)))
     ("help" "--help" nil)
     (if-let [text (if (= "wait" (first args)) (:doc (meta #'wait!)) (some-> (first args) command-help))]
       (println text)

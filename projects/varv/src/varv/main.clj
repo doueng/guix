@@ -8,7 +8,10 @@
             [varv.models :as models]
             [varv.session :as session]
             [varv.super.client :as super]
+            [varv.super.host :as host]
+            [varv.super.notify :as notify]
             [varv.super.pane :as pane]
+            [varv.super.sandbox :as sandbox]
             [varv.super.voice :as voice]
             [varv.transcript :as transcript]
             [varv.web :as web]
@@ -59,11 +62,13 @@
 (defn- terminal [args]
   (let [{:keys [model resume id]} (parse-args args)
         dir (conversation-dir resume id)
+        router? (= "router" (sysenv/getenv "VARV_ROLE"))
         s (session/new-session {:dir dir
                                 :init (or (sysenv/getenv "VARV_INIT") (str (fs/path (sysenv/app-dir (fs/expand-home "~/.config")) "init.clj")))
                                 :model (or model (models/default-model))
                                 :make-engine models/engine
-                                :sandbox? (= "router" (sysenv/getenv "VARV_ROLE"))
+                                :sandbox? router?
+                                :eval-wrapper (when router? sandbox/wrap-code)
                                 :emit print-event
                                 :notes (when resume ["This conversation resumed in a new REPL, so earlier live definitions are gone."])})
         _ (some-> (session/start-repl! s) println)
@@ -99,12 +104,21 @@
         (session/close! s)
         (shutdown-agents)))))
 
+(defn- super-main [[command & args :as all]]
+  (case command
+    "serve" ((requiring-resolve 'varv.super/-main) {:serve-web! web/serve!})
+    "host" (host/serve!)
+    "start-router" (prn (host/start-router! (super/super-dir)))
+    "notify-test" (let [critical (some #{"--critical"} args) [t ask] (remove #{"--critical"} args)]
+                    (notify/manual-check! t ask 60000 (if critical :critical :normal)))
+    (apply super/-main all)))
+
 (defn -main [& args]
   (case (first args)
     "acp" (let [{:keys [resume id]} (parse-args (rest args))]
             (acp/-main (when (or resume id) (conversation-dir resume id))))
     "web" (web/-main (super/data-dir))
-    "super" (apply super/-main (rest args))
+    "super" (super-main (rest args))
     "say" (apply voice/-main (rest args))
     "image" (apply (requiring-resolve 'varv.image/-main) (rest args))
     "inbox" (apply pane/-main (rest args))
