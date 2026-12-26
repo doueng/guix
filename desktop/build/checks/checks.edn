@@ -203,7 +203,8 @@
    :paths ["desktop/build/chrome/cookie-autoaccept/**"]
    :lint ["cd desktop/build/chrome/cookie-autoaccept && snabb test"]}
   {:name "chrome extensions"
-   :paths ["desktop/build/chrome/vimium-cljs/**" "desktop/build/chrome/cookie-autoaccept/**"]
+   :paths ["desktop/build/chrome/vimium-cljs/**" "desktop/build/chrome/cookie-autoaccept/**"
+           "desktop/build/chrome/icons/**"]
    :slow ["for d in desktop/build/chrome/*/bb.edn; do (cd \"$(dirname \"$d\")\" && snabb e2e) || exit 1; done"
           "cd desktop/build/chrome/vimium-cljs && snabb backdrop"]}
   {:name "kaj"
@@ -350,6 +351,9 @@
   {:name "live-paths lint"
    :paths ["desktop/build/checks/live_paths.clj" "desktop/build/checks/live-paths-test.bb"]
    :checks ["snabb desktop/build/checks/live-paths-test.bb"]}
+  {:name "repo-rules lint"
+   :paths ["desktop/build/checks/repo_rules.clj" "desktop/build/checks/repo-rules-test.bb"]
+   :checks ["snabb desktop/build/checks/repo-rules-test.bb"]}
   {:name "session display pick"
    :paths ["desktop/lib/session.clj" "desktop/build/session/test.bb"]
    :checks ["snabb desktop/build/session/test.bb"]}

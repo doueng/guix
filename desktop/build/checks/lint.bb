@@ -6,6 +6,7 @@
 
 (load-file (str c/root "/desktop/build/chrome-guard/chrome_guard.clj"))
 (load-file (str c/root "/desktop/build/checks/live_paths.clj"))
+(load-file (str c/root "/desktop/build/checks/repo_rules.clj"))
 (load-file (str c/root "/desktop/build/checks/test_hygiene.clj"))
 (load-file (str c/root "/desktop/lib/snabb_only.clj"))
 (load-file (str c/root "/desktop/lib/builder.clj"))
@@ -258,11 +259,19 @@ tar -xz -C \"$dir\" && cd \"$dir\" && TMPDIR=\"$dir\" timeout 300 nice -n 10 \"$
    ["makefile" #(when (any-changed? (fn [f] (#{"Makefile" "AGENTS.md" "desktop/build/checks/checks.edn"} f)))
                   (c/makefile-problems))]
    ["checks.edn" #(when (any-changed? (fn [f] (= "desktop/build/checks/checks.edn" f)))
-                    (c/rule-problems all-files))]])
+                    (c/rule-problems all-files))]
+   ["uncovered" #(let [target (if (or (nil? changed-arg-files)
+                                      (some #{"desktop/build/checks/checks.edn"} changed-arg-files))
+                                all-files
+                                files)]
+                   (for [f (c/uncovered-code target)]
+                     (str f ": no rule in desktop/build/checks/checks.edn covers this file; "
+                          "add its path to an existing rule or create one")))]
+   ["repo-rules" #(checks.repo-rules/problems files)]])
 
 (def ^:private reads-tree
   #{"babashka" "no-shell" "json" "edn" "hazards" "live-paths" "test-hygiene" "resolve" "parinfer"
-    "snabb-only" "ext-reload" "scheme" "build-output" "design"})
+    "snabb-only" "ext-reload" "scheme" "build-output" "design" "repo-rules"})
 
 (let [readers (into {} (for [[n f] steps :when (reads-tree n)] [n (future (doall (f)))]))
       start (fn [[n f]] [n (or (readers n)
