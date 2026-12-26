@@ -2,9 +2,6 @@
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
-(def varv-src
-  (some-> (fs/path (fs/home) ".local/bin/varv") (#(when (fs/exists? %) (fs/real-path %)))
-          fs/parent fs/parent (fs/path "src") str))
-(classpath/add-classpath (str here "/desktop/lib" (some->> varv-src (str ":"))))
+(classpath/add-classpath (str here "/desktop/lib"))
 (require '[obs.cli :as cli])
 (apply cli/-main *command-line-args*)

@@ -151,7 +151,10 @@
 
 (defn obs [ctx]
   (let [dir (path ctx (:home ctx) ".local/state/obs")
-        ts (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])]
+        facts-ms (when (= "/" (:root ctx))
+                   (try ((requiring-resolve 'obs.facts/latest-sample-ms))
+                        (catch Exception _ nil)))
+        ts (keep identity (cons facts-ms (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])))]
     (when (seq ts) {:last-ms (apply max ts)})))
 
 (defn extensions [ctx]

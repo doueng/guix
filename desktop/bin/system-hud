@@ -7,10 +7,7 @@
          '[clojure.edn :as edn]
          '[clojure.string :as str])
 (def here (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
-(def varv-src
-  (some-> (fs/path (fs/home) ".local/bin/varv") (#(when (fs/exists? %) (fs/real-path %)))
-          fs/parent fs/parent (fs/path "src") str))
-(classpath/add-classpath (str here "/desktop/lib" (some->> varv-src (str ":"))))
+(classpath/add-classpath (str here "/desktop/lib"))
 (require '[system-hud :as hud] '[obs.facts :as facts] '[obs.silicon :as silicon] '[segel-ipc])
 
 (def home (System/getProperty "user.home"))
@@ -54,7 +51,7 @@
              :when (pos? total)]
          {:mount m :free-bytes (.getUsableSpace f) :total-bytes total})))
 
-(def db (delay (when (and varv-src (fs/exists? obs-db))
+(def db (delay (when (fs/exists? obs-db)
                  (try ((requiring-resolve 'sqlite/open) obs-db {:read-only true})
                       (catch Exception _ nil)))))
 
@@ -70,13 +67,15 @@
          (catch Exception _ nil))))
 
 (defn host
-  "The newest sample. obs.db has columns the fact store lacks (total memory,
-  zram's contents), so the facts go over its row, unless they are older."
+  "The newest sample, preferring virke.facts directly when it carries full host
+  columns (:mem-total-kb), falling back to merging obs.db only if incomplete."
   [now]
-  (let [[row before] (db-rows "select * from host order by at desc limit 2")
-        row (when row (assoc row :psi-window-ms (facts/psi-window-ms (keep :at [before row]))))
-        fresh (when facts? (facts/host-latest now))]
-    (if (and fresh (>= (:at fresh) (:at row 0))) (merge row fresh) row)))
+  (let [fresh (when facts? (facts/host-latest now))]
+    (if (and fresh (:mem-total-kb fresh))
+      fresh
+      (let [[row before] (db-rows "select * from host order by at desc limit 2")
+            row (when row (assoc row :psi-window-ms (facts/psi-window-ms (keep :at [before row]))))]
+        (if (and fresh (>= (:at fresh) (:at row 0))) (merge row fresh) row)))))
 
 (defn top [now]
   (or (when facts? (facts/procs-latest now))

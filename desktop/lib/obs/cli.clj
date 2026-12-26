@@ -74,14 +74,23 @@
       {:error (str "obs-sampler --now: " (str/trim err))})))
 
 (defn cmd-mem [opts now]
-  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))]
-    (with-store
-      (fn [db]
-        (if-let [label (:label opts)]
-          {:label label :since (iso since)
-           :series ((store-fn "label-series") db label since (- now (or (since-ms (:bucket opts) now) (since-ms "1h" now))))}
-          {:since (iso since) :by (if (= "group" (:by opts)) :group :label)
-           :top ((store-fn "mem-top") db since {:by (if (= "group" (:by opts)) :group :label) :n (n-of opts 15)})})))))
+  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))
+        by (if (= "group" (:by opts)) :group :label)
+        n (n-of opts 15)]
+    (if-let [label (:label opts)]
+      (let [bucket (- now (or (since-ms (:bucket opts) now) (since-ms "1h" now)))]
+        (if-let [s (facts/label-series now label since bucket)]
+          {:label label :since (iso since) :source :facts :series s}
+          (with-store
+            (fn [db]
+              {:label label :since (iso since) :source :obs-db
+               :series ((store-fn "label-series") db label since bucket)}))))
+      (if-let [top (facts/mem-top now since {:by by :n n})]
+        {:since (iso since) :by by :source :facts :top top}
+        (with-store
+          (fn [db]
+            {:since (iso since) :by by :source :obs-db
+             :top ((store-fn "mem-top") db since {:by by :n n})}))))))
 
 (defn cmd-cpu [opts now]
   (let [since (or (since-ms (:since opts) now) (since-ms "1h" now))
@@ -92,10 +101,14 @@
       (with-store #(answer :obs-db ((store-fn "cpu-top") % since args))))))
 
 (defn cmd-host [opts now]
-  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))]
-    (with-store
-      #(cond-> {:since (iso since) :summary ((store-fn "host-summary") % since)}
-         (:bucket opts) (assoc :series ((store-fn "host-series") % since (- now (since-ms (:bucket opts) now))))))))
+  (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))
+        bucket (when (:bucket opts) (- now (since-ms (:bucket opts) now)))]
+    (if-let [summary (facts/host-summary since)]
+      (cond-> {:since (iso since) :source :facts :summary summary}
+        bucket (assoc :series (facts/host-series since bucket)))
+      (with-store
+        #(cond-> {:since (iso since) :source :obs-db :summary ((store-fn "host-summary") % since)}
+           bucket (assoc :series ((store-fn "host-series") % since bucket)))))))
 
 (defn- env []
   {:home (home) :data-dir (data-dir)
@@ -151,13 +164,17 @@
   (let [since (or (since-ms (:since opts) now) (since-ms "1d" now))
         bucket (- now (or (since-ms (:bucket opts) now) (since-ms "1h" now)))
         log (or (System/getenv "OBS_KILLS_LOG") @(resolve 'obs.incidents/kills-log))
-        kills (frequencies (map #(* bucket (quot (:at %) bucket)) ((resolve 'obs.incidents/kills) log since nil)))]
-    (with-store
-      (fn [db]
-        {:since (iso since)
-         :note "per bucket: least available, most swap, zram's real RAM; swap traffic and counts summed; psi only where the kernel has PSI"
-         :series (mapv #(let [k (kills (:at %))] (cond-> % k (assoc :earlyoom-kills k)))
-                       ((store-fn "pressure-series") db since bucket))}))))
+        kills (frequencies (map #(* bucket (quot (:at %) bucket)) ((resolve 'obs.incidents/kills) log since nil)))
+        annotate #(mapv (fn [r] (let [k (kills (:at r))] (cond-> r k (assoc :earlyoom-kills k)))) %)]
+    (if-let [fs (facts/pressure-series since bucket)]
+      {:since (iso since) :source :facts
+       :note "per bucket: least available, most swap, zram's real RAM; swap traffic and counts summed; psi only where the kernel has PSI"
+       :series (annotate fs)}
+      (with-store
+        (fn [db]
+          {:since (iso since) :source :obs-db
+           :note "per bucket: least available, most swap, zram's real RAM; swap traffic and counts summed; psi only where the kernel has PSI"
+           :series (annotate ((store-fn "pressure-series") db since bucket))})))))
 
 (defn cmd-cmdline [opts now]
   (let [since (or (since-ms (:since opts) now) (since-ms "1w" now))]
@@ -174,7 +191,8 @@
         week (local (- now (* 7 86400000)))
         disk-alerts (try (requiring-resolve 'obs.alert/disk-alerts) (catch Exception _ nil))
         disk-usage (try (requiring-resolve 'obs.alert/disk-usage) (catch Exception _ nil))]
-    {:cpu-top ((store-fn "cpu-top") db (- now 1800000) {:n 40})
+    {:cpu-top (or (facts/cpu-top now (- now 1800000) {:n 40})
+                  ((store-fn "cpu-top") db (- now 1800000) {:n 40}))
      :crashes ((resolve 'obs.incidents/crashes) lines week)
      :start-failures ((resolve 'obs.incidents/start-failures) lines week)
      :recovered ((resolve 'obs.incidents/recovered) lines (local (- now 600000)))

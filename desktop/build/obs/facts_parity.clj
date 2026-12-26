@@ -96,22 +96,37 @@
         (run! env sampler "--once" "--root" (str root "/m") "--db" (str root "/obs/obs.db") "--state" (str root "/state")
               "--at" (str (- now (* 60000 (- (count samples) i))))))
       (await-samples! factd env (count samples))
-      (let [without (assoc env "VIRKE_FACTS_DIR" (dir "no-facts"))]
+      (let [without (assoc env "VIRKE_FACTS_DIR" (dir "no-facts"))
+            obs-cmd (fn [e & args] (edn/read-string (apply run! e snabb "-cp" classpath "-m" "obs.cli" args)))]
         {:facts [(obs env) (obs env "--by" "group")]
-         :obs-db [(obs without) (obs without "--by" "group") (obs env "--since" "3d")]})
+         :obs-db [(obs without) (obs without "--by" "group") (obs env "--since" "3d")]
+         :host-facts (obs-cmd env "host")
+         :host-db (obs-cmd without "host")
+         :mem-facts (obs-cmd env "mem" "--top" "1000")
+         :mem-db (obs-cmd without "mem" "--top" "1000")
+         :pressure-facts (obs-cmd env "pressure")
+         :pressure-db (obs-cmd without "pressure")})
       (finally (p/destroy daemon) @daemon (fs/delete-tree root)))))
 
 (defn wrong
-  "How the answers differ. Not in :core-pct: it divides by the time since the
-  first sample, and factd stamps these backdated samples when they arrive."
+  "How the answers differ. Not in :core-pct or timestamps: factd stamps these
+  backdated samples when they arrive."
   [tools samples]
-  (let [{:keys [facts obs-db]} (answers tools samples)
-        rows (fn [a] (into {} (map (juxt :name :cpu-s)) (:top a)))]
+  (let [{:keys [facts obs-db host-facts host-db mem-facts mem-db pressure-facts pressure-db]} (answers tools samples)
+        rows (fn [a] (into {} (map (juxt :name :cpu-s)) (:top a)))
+        mem-rows (fn [a] (into {} (map (juxt :name :peak-mb)) (:top a)))]
     (cond-> []
       (not= [:facts :facts] (map :source facts)) (conj [:not-from-facts facts])
       (not= [:obs-db :obs-db :obs-db] (map :source obs-db)) (conj [:not-from-obs-db obs-db])
       (not= (map rows facts) (map rows (take 2 obs-db))) (conj [:differ (map rows facts) (map rows (take 2 obs-db))])
-      (not-every? #(apply >= Double/MAX_VALUE (map :cpu-s (:top %))) facts) (conj [:unsorted facts]))))
+      (not-every? #(apply >= Double/MAX_VALUE (map :cpu-s (:top %))) facts) (conj [:unsorted facts])
+      (not= :facts (:source host-facts)) (conj [:host-not-from-facts host-facts])
+      (not= (:samples (:summary host-facts)) (:samples (:summary host-db))) (conj [:host-samples-differ host-facts host-db])
+      (not= (:mem-avail-min-mb (:summary host-facts)) (:mem-avail-min-mb (:summary host-db))) (conj [:host-mem-differ host-facts host-db])
+      (not= :facts (:source mem-facts)) (conj [:mem-not-from-facts mem-facts])
+      (not= (mem-rows mem-facts) (mem-rows mem-db)) (conj [:mem-differ (mem-rows mem-facts) (mem-rows mem-db)])
+      (not= :facts (:source pressure-facts)) (conj [:pressure-not-from-facts pressure-facts])
+      (not= (mapv :avail-mb (:series pressure-facts)) (mapv :avail-mb (:series pressure-db))) (conj [:pressure-differ pressure-facts pressure-db]))))
 
 (defn smallest
   "SAMPLES without each sample, then each pid, that the failure does not need."

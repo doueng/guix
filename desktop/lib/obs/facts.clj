@@ -1,8 +1,8 @@
 (ns obs.facts
-  "obs answers from the fact store, which obs-sampler writes the same samples
-  to as obs.db. A function here gives nil where the store cannot answer, and
-  its caller then asks obs.db. The readers of samples take the query function
-  last, so a test can answer from facts of its own."
+  "obs answers from the fact store (virke.facts), which obs-sampler writes all
+  host and process samples into. A function here returns nil only where the
+  store cannot answer (no store, or >47h rolled-up :proc/* queries), letting
+  callers fall back gracefully."
   (:require [clojure.string :as str]))
 
 (def whole-ms
@@ -21,6 +21,13 @@
 (defn- first-sample-ms [since-ms]
   (some-> (q {:find '[(min ?t)] :since (ns-of since-ms) :where '[[_ :obs/mem-avail-kb _ ?t]]})
           first :min-t (quot 1000000)))
+
+(defn latest-sample-ms
+  "Epoch ms of the newest :obs/mem-avail-kb fact, or nil."
+  ([] (latest-sample-ms q))
+  ([query]
+   (some-> (query {:find '[(max ?t)] :where '[[_ :obs/mem-avail-kb _ ?t]]})
+           first :max-t (quot 1000000))))
 
 (defn- labels
   "Entity to process label. Every sample asserts the label again, so joining it
@@ -74,8 +81,12 @@
         (into {:at at} (for [[a {:keys [t v]}] ends :when (< (- at t) sample-ms)] [(keyword (name a)) v]))))))
 
 (def host-attrs
-  [:obs/mem-avail-kb :obs/psi-some-ms :obs/psi-full-ms :obs/zram-used-kb
-   :obs/power-mw :obs/temp-max-c :obs/cpu-pct :obs/load1])
+  [:obs/mem-total-kb :obs/mem-avail-kb :obs/swap-used-kb :obs/cpu-pct :obs/load1
+   :obs/bat-pct :obs/bat-status :obs/power-mw :obs/heatpipe-mw :obs/temp-max-c
+   :obs/collector-ms :obs/collector-rss-kb
+   :obs/swap-in-kb :obs/swap-out-kb :obs/majflt :obs/allocstall
+   :obs/scan-direct :obs/refault :obs/oom-kill
+   :obs/psi-some-ms :obs/psi-full-ms :obs/zram-orig-kb :obs/zram-used-kb])
 
 (defn psi-window-ms
   "The time a sample's PSI figures cover, given the newest sample times: they
@@ -100,6 +111,129 @@
    (latest (into {} (for [a [:sched/regime :sched/allow-p-spill? :sched/heatpipe-ewma-mw]]
                       [a (series a (- now-ms latest-ms) query)])))))
 
+(defn- round1 [x]
+  (when (some? x) (/ (Math/round (* 10.0 (double x))) 10.0)))
+
+(defn- avg-vals [xs]
+  (when (seq xs) (/ (reduce + 0.0 xs) (double (count xs)))))
+
+(defn- min-vals [xs] (when (seq xs) (apply min xs)))
+(defn- max-vals [xs] (when (seq xs) (apply max xs)))
+(defn- div-mb [kb] (when (some? kb) (quot (long kb) 1024)))
+
+(defn- raw-series
+  "ATTR's samples since SINCE-MS keeping exact nanosecond :t-ns, oldest first."
+  [attr since-ms query]
+  (->> (query {:find '[?v ?t] :since (ns-of since-ms) :where [['_ attr '?v '?t]]})
+       (map (fn [{:keys [v t]}] {:t-ns (long t) :t (quot (long t) 1000000) :v v}))
+       (sort-by :t-ns)
+       vec))
+
+(defn- floor-anchor
+  "Return the greatest anchor timestamp in sorted vector ANCHORS with a <= T-NS
+  (within max-diff-ns), or nil. obs-sampler always emits :obs/mem-avail-kb first
+  for each sample, so every host and proc fact of that sample has t-ns >= its
+  anchor and strictly < the next sample's anchor."
+  [anchors t-ns max-diff-ns]
+  (when (seq anchors)
+    (let [anc (reduce (fn [best a] (if (<= a t-ns) a (reduced best)))
+                      nil
+                      anchors)]
+      (when (and anc (<= (- t-ns anc) max-diff-ns)) anc))))
+
+(defn- host-rows
+  "Reconstruct host sample maps {:at ms, <attr-name> v ...} since SINCE-MS,
+  anchored on each :obs/mem-avail-kb transaction timestamp (ns) so back-to-back
+  samples within the same millisecond never collide."
+  [attrs since-ms query]
+  (let [anchors (raw-series :obs/mem-avail-kb since-ms query)]
+    (when (seq anchors)
+      (let [anchor-ts (mapv :t-ns anchors)
+            max-diff-ns (ns-of sample-ms)
+            by-t (atom (into (sorted-map)
+                             (for [{:keys [t-ns t v]} anchors]
+                               [t-ns {:at t :mem-avail-kb v}])))]
+        (doseq [a attrs
+                :when (not= a :obs/mem-avail-kb)
+                :let [k (keyword (name a))]
+                {:keys [t-ns v]} (raw-series a since-ms query)
+                :let [anc (floor-anchor anchor-ts t-ns max-diff-ns)]
+                :when anc]
+          (swap! by-t update anc assoc k v))
+        (vec (vals @by-t))))))
+
+(defn host-summary
+  "obs.store/host-summary's map computed directly from :obs/* facts, or nil."
+  ([since-ms] (host-summary since-ms q))
+  ([since-ms query]
+   (let [rows (host-rows [:obs/mem-avail-kb :obs/swap-used-kb :obs/cpu-pct :obs/load1
+                          :obs/temp-max-c :obs/power-mw :obs/bat-pct
+                          :obs/collector-ms :obs/collector-rss-kb]
+                         since-ms query)]
+     (when (seq rows)
+       {:samples (count rows)
+        :first-at (:at (first rows))
+        :last-at (:at (peek rows))
+        :mem-avail-min-mb (div-mb (min-vals (keep :mem-avail-kb rows)))
+        :swap-max-mb (div-mb (max-vals (keep :swap-used-kb rows)))
+        :cpu-mean-pct (round1 (avg-vals (keep :cpu-pct rows)))
+        :cpu-max-pct (max-vals (keep :cpu-pct rows))
+        :load1-max (max-vals (keep :load1 rows))
+        :temp-max-c (max-vals (keep :temp-max-c rows))
+        :power-mean-mw (some-> (avg-vals (keep :power-mw rows)) Math/round double)
+        :power-max-mw (max-vals (keep :power-mw rows))
+        :bat-min-pct (min-vals (keep :bat-pct rows))
+        :bat-max-pct (max-vals (keep :bat-pct rows))
+        :collector-mean-ms (round1 (avg-vals (keep :collector-ms rows)))
+        :collector-rss-max-kb (max-vals (keep :collector-rss-kb rows))}))))
+
+(defn host-series
+  "obs.store/host-series's bucketed rows from :obs/* facts, or nil."
+  ([since-ms bucket-ms] (host-series since-ms bucket-ms q))
+  ([since-ms bucket-ms query]
+   (let [rows (host-rows [:obs/cpu-pct :obs/mem-avail-kb :obs/swap-used-kb
+                          :obs/temp-max-c :obs/power-mw :obs/bat-pct]
+                         since-ms query)]
+     (when (seq rows)
+       (->> (group-by #(* bucket-ms (quot (:at %) bucket-ms)) rows)
+            (sort-by key)
+            (mapv (fn [[at rs]]
+                    {:at at
+                     :cpu-pct (round1 (avg-vals (keep :cpu-pct rs)))
+                     :mem-avail-mb (div-mb (min-vals (keep :mem-avail-kb rs)))
+                     :swap-mb (div-mb (max-vals (keep :swap-used-kb rs)))
+                     :temp-c (max-vals (keep :temp-max-c rs))
+                     :power-mw (some-> (avg-vals (keep :power-mw rs)) Math/round double)
+                     :bat-pct (min-vals (keep :bat-pct rs))})))))))
+
+(defn pressure-series
+  "obs.store/pressure-series's bucketed rows from :obs/* facts, or nil."
+  ([since-ms bucket-ms] (pressure-series since-ms bucket-ms q))
+  ([since-ms bucket-ms query]
+   (let [rows (host-rows [:obs/mem-avail-kb :obs/swap-used-kb :obs/zram-used-kb
+                          :obs/swap-in-kb :obs/swap-out-kb :obs/majflt :obs/allocstall
+                          :obs/scan-direct :obs/refault :obs/oom-kill
+                          :obs/psi-some-ms :obs/psi-full-ms]
+                         since-ms query)
+         sum-k (fn [rs k] (let [vs (keep k rs)] (when (seq vs) (reduce + 0 vs))))]
+     (when (seq rows)
+       (->> (group-by #(* bucket-ms (quot (:at %) bucket-ms)) rows)
+            (sort-by key)
+            (mapv (fn [[at rs]]
+                    {:at at
+                     :avail-mb (div-mb (min-vals (keep :mem-avail-kb rs)))
+                     :swap-mb (div-mb (max-vals (keep :swap-used-kb rs)))
+                     :zram-ram-mb (div-mb (max-vals (keep :zram-used-kb rs)))
+                     :swap-in-mb (div-mb (sum-k rs :swap-in-kb))
+                     :swap-out-mb (div-mb (sum-k rs :swap-out-kb))
+                     :majflt (sum-k rs :majflt)
+                     :allocstall (sum-k rs :allocstall)
+                     :scan-direct (sum-k rs :scan-direct)
+                     :refault (sum-k rs :refault)
+                     :oom-kill (sum-k rs :oom-kill)
+                     :psi-some-s (some-> (sum-k rs :psi-some-ms) (/ 1000.0) round1)
+                     :psi-full-s (some-> (sum-k rs :psi-full-ms) (/ 1000.0) round1)})))))))
+
 (defn- sample-sums
   "SAMPLES ([{:t :v}], oldest first) as one point per sampling: processes that
   share a label each assert under it, so their values add up."
@@ -109,6 +243,72 @@
               (update-in acc [(dec (count acc)) :v] + v)
               (conj acc {:t t :v v})))
           [] samples))
+
+(defn- proc-sample-clusters
+  "Group raw [{:name :t-ns :t :kb}] facts into per-(sample-anchor, name) totals:
+  [{:at ms :name s :kb long :n int}], anchored on :obs/mem-avail-kb tx timestamps
+  so rapid consecutive samples never merge their memory totals."
+  [anchors rows]
+  (let [anchor-ts (mapv :t-ns anchors)
+        max-diff-ns (ns-of sample-ms)
+        by-anchor (group-by #(or (floor-anchor anchor-ts (:t-ns %) max-diff-ns) (:t-ns %)) rows)]
+    (for [[anc-ns rs] (sort-by key by-anchor)
+          [nm nrs] (group-by :name rs)]
+      {:at (quot anc-ns 1000000) :name nm :kb (reduce + 0 (map :kb nrs)) :n (count nrs)})))
+
+(defn mem-top
+  "obs.store/mem-top's rows from :proc/pss-kb facts (<= 47h), or nil."
+  ([now-ms since-ms opts] (mem-top now-ms since-ms opts q))
+  ([now-ms since-ms {:keys [by n label] :or {by :label n 15}} query]
+   (when (<= (- now-ms since-ms) whole-ms)
+     (let [anchors (raw-series :obs/mem-avail-kb since-ms query)]
+       (when (seq anchors)
+         (let [lbls (labels since-ms query)
+               raw (for [{:keys [e v t]} (query {:find '[?e ?v ?t] :since (ns-of since-ms) :where '[[?e :proc/pss-kb ?v ?t]]})
+                         :let [l (lbls e)]
+                         :when l
+                         :let [nm (if (= :group by) (first (str/split l #" ")) l)]
+                         :when (or (nil? label) (= label nm))]
+                     {:name nm :t-ns (long t) :t (quot (long t) 1000000) :kb (long v)})]
+           (if (empty? raw)
+             []
+             (let [per (vec (proc-sample-clusters anchors raw))
+                   last-at (apply max (map :at per))]
+               (->> (group-by :name per)
+                    (map (fn [[nm rs]]
+                           (let [peak (apply max-key :kb rs)
+                                 now-row (first (filter #(= last-at (:at %)) rs))]
+                             {:name nm
+                              :peak-mb (quot (:kb peak) 1024)
+                              :mean-mb (long (quot (reduce + 0 (map :kb rs)) (* (count rs) 1024)))
+                              :now-mb (when now-row (quot (:kb now-row) 1024))
+                              :swap-peak-mb 0
+                              :procs (apply max (map :n rs))
+                              :peak-at (:at peak)})))
+                    (sort-by (juxt (comp - :peak-mb) :name))
+                    (take n)
+                    vec)))))))))
+
+(defn label-series
+  "obs.store/label-series's bucketed rows from :proc/pss-kb facts (<= 47h), or nil."
+  ([now-ms label since-ms bucket-ms] (label-series now-ms label since-ms bucket-ms q))
+  ([now-ms label since-ms bucket-ms query]
+   (when (<= (- now-ms since-ms) whole-ms)
+     (let [anchors (raw-series :obs/mem-avail-kb since-ms query)]
+       (when (seq anchors)
+         (let [lbls (labels since-ms query)
+               raw (for [{:keys [e v t]} (query {:find '[?e ?v ?t] :since (ns-of since-ms) :where '[[?e :proc/pss-kb ?v ?t]]})
+                         :when (= label (lbls e))]
+                     {:name label :t-ns (long t) :t (quot (long t) 1000000) :kb (long v)})]
+           (if (empty? raw)
+             []
+             (->> (proc-sample-clusters anchors raw)
+                  (group-by #(* bucket-ms (quot (:at %) bucket-ms)))
+                  (sort-by key)
+                  (mapv (fn [[at rs]]
+                          {:at at
+                           :peak-mb (quot (apply max (map :kb rs)) 1024)
+                           :procs (apply max (map :n rs))}))))))))))
 
 (defn- entity-samples [e attr since-ms query]
   (->> (query {:find '[?v ?t] :since (ns-of since-ms) :where [[e attr '?v '?t]]})

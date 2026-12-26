@@ -49,23 +49,13 @@ fn emitSampleFacts(at_ms: i64, h: *const Host, kept: ?[]Proc) void {
     const r = ensureFactsRing() orelse return;
     const tx_ns: i64 = at_ms * 1_000_000;
     const host_e = facts.entityId("obs/host", "local");
-    const col_map = [_]struct { col: []const u8, attr: []const u8 }{
-        .{ .col = "mem_avail_kb", .attr = "mem-avail-kb" },
-        .{ .col = "psi_some_ms", .attr = "psi-some-ms" },
-        .{ .col = "psi_full_ms", .attr = "psi-full-ms" },
-        .{ .col = "zram_used_kb", .attr = "zram-used-kb" },
-        .{ .col = "power_mw", .attr = "power-mw" },
-        .{ .col = "temp_max_c", .attr = "temp-max-c" },
-        .{ .col = "cpu_pct", .attr = "cpu-pct" },
-        .{ .col = "load1", .attr = "load1" },
-    };
-    for (col_map) |cm| {
-        for (sql.host_cols, 0..) |c, i| {
-            if (mem.eql(u8, c, cm.col)) {
-                emitHostVal(r, tx_ns, host_e, cm.attr, h.vals[i]);
-                break;
-            }
-        }
+    // Emit every host column (except `at`, carried by tx_ns) with `_` -> `-`
+    // so virke.facts stays 1:1 with sql.host_cols without manual subset drift.
+    for (sql.host_cols[1..], 1..) |col, i| {
+        var abuf: [64]u8 = undefined;
+        if (col.len > abuf.len) continue;
+        for (col, 0..) |ch, j| abuf[j] = if (ch == '_') '-' else ch;
+        emitHostVal(r, tx_ns, host_e, abuf[0..col.len], h.vals[i]);
     }
     if (kept) |rows| for (rows) |row| {
         var ab: [64 * 1024]u8 = undefined;
@@ -75,7 +65,11 @@ fn emitSampleFacts(at_ms: i64, h: *const Host, kept: ?[]Proc) void {
         const l = label.label(&lb, argv, row.comm[0..row.comm_len]);
         const pe = facts.entityId("proc/label", l);
         _ = r.pushStr(tx_ns, pe, "proc", "label", l, .assert);
-        if (row.pss_kb) |pss| _ = r.pushInt(tx_ns, pe, "proc", "pss-kb", @intCast(pss), .assert);
+        const mem_kb: u64 = row.pss_kb orelse row.rss_kb;
+        _ = r.pushInt(tx_ns, pe, "proc", "pss-kb", @intCast(mem_kb), .assert);
+        if (row.swap_kb) |sw| if (sw > 0) {
+            _ = r.pushInt(tx_ns, pe, "proc", "swap-kb", @intCast(sw), .assert);
+        };
         if (row.cpu_ms) |cms| _ = r.pushInt(tx_ns, pe, "proc", "cpu-ms", @intCast(cms), .assert);
     };
 }
