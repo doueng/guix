@@ -36,7 +36,7 @@
        (cons (user-account
               (name %user)
               (group "users")
-              (supplementary-groups '("wheel" "netdev" "audio" "video"))
+              (supplementary-groups '("wheel" "netdev" "audio" "video" "kvm"))
               (comment "Engstrand")
               (home-directory %home-dir))
              (operating-system-users base)))
