@@ -24,6 +24,7 @@
 (def state-dir (str home "/.local/state/guix-switch"))
 (def cache-root (str (env "XDG_CACHE_HOME" (str home "/.cache")) "/guix-switch"))
 (def lock-file (str cache-root "/lock"))
+(def roots-dir (str cache-root "/roots"))
 (def snapshot-dir (str cache-root "/snapshot-" (.pid (java.lang.ProcessHandle/current))))
 (def skip-sources? (some? (env "SKIP_SOURCES" nil)))
 (def skip-pin-sync? (some? (env "SKIP_PIN_SYNC" nil)))
@@ -181,6 +182,20 @@
   (or (second (re-find #"^Derive\(\[\(\"out\",\"([^\"]+)\"" (slurp drv)))
       (die "cannot read the output of" drv)))
 
+;; mcron's hourly guix gc deletes a build that has no root, even while Touch ID or sudo waits for the person.
+(defn fresh-root!
+  "The GC root path for NAME, with what an earlier switch left there removed: guix refuses an existing link."
+  [name]
+  (fs/create-dirs roots-dir)
+  (doseq [f (fs/list-dir roots-dir)
+          :when (re-matches (re-pattern (str name "(-\\d+)?")) (fs/file-name f))]
+    (fs/delete f))
+  (str roots-dir "/" name))
+
+(defn release-roots!
+  [& names]
+  (run! fresh-root! names))
+
 (defn keep-sudo!
   []
   (let [stop (promise)]
@@ -203,10 +218,10 @@
     (step "ask-sudo"
           (fn []
             (binding [*out* *err*]
-              (println "switch: the system changed; sudo asks for your password now, once, before the build"))
+              (println "switch: the system changed; sudo asks for your password now, once"))
             (try (sh! {} "sudo" "-v")
                  (catch clojure.lang.ExceptionInfo _
-                   (die "sudo did not authenticate; nothing was built or activated")))
+                   (die "sudo did not authenticate; nothing was activated")))
             (reset! sudo-stop (keep-sudo!))))))
 
 (defn sudo!
@@ -242,7 +257,7 @@
                 guix "repl" "-L" snap-modules "--" "desktop/system-facts.scm"))
     (let [{:strs [system activate]}
           (step "evaluate" #(->> (out! {:dir snap :extra-env eval-env} guix "repl" "-L" snap-modules "--"
-                                       (str repo "/desktop/build/switch/plan.scm") snap-config)
+                                       (str repo "/desktop/build/switch/plan.scm") snap-config (fresh-root! "plan"))
                                  str/split-lines
                                  (keep (fn [l] (re-matches #"(system|activate) (/gnu/store/\S+\.drv)" l)))
                                  (into {} (map (fn [[_ k v]] [k v])))))
@@ -256,7 +271,10 @@
   [snap eval-env jobs-flag {:keys [drv activate-drv planned activate]}]
   (let [built (set (str/split-lines
                      (:out (step "build" #(let [s (apply out! {:dir snap :extra-env eval-env}
-                                                          (concat [guix "build"] jobs-flag [drv] (when activate [activate-drv])))]
+                                                          (let [root (fresh-root! "build")]
+                                                            ;; guix build gives each derivation its own --root; one flag would leave the second unheld.
+                                                            (concat [guix "build" (str "--root=" root "-0")] jobs-flag [drv]
+                                                                    (when activate [(str "--root=" root "-1") activate-drv]))))]
                                               (println s)
                                               {:out s})))))]
     (when-not (built planned)
@@ -371,6 +389,7 @@
   (let [snap-home (str snap "/" home-config)
         built-home (:home (step "home-build" #(let [h (apply out! {:dir snap :extra-env eval-env}
                                                              (concat [guix "home" "build"] jobs-flag ["-L" snap-modules snap-home]))]
+                                                (sh! {} guix "repl" "--" (str repo "/desktop/build/switch/hold.scm") (fresh-root! "home") h)
                                                 (println h)
                                                 {:home h})))]
     (step "home-check" #(sh! {} snabb (str repo "/desktop/build/home/check-shepherd.bb") built-home))
@@ -490,8 +509,12 @@
           [system built-home] (both #(when system? (system-build! snap eval-env jobs-flag plan))
                                     #(when home? (home-build! snap snap-modules eval-env jobs-flag)))]
       (step "kaj-smoke" #(kaj-smoke! (:system system) built-home))
-      (when system? (system-activate! plan system))
-      (when home? (home-activate! built-home)))
+      (when system?
+        (system-activate! plan system)
+        (release-roots! "plan" "build"))
+      (when home?
+        (home-activate! built-home)
+        (release-roots! "home")))
     (step "refresh" refresh!)
     (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
                        (die "the switch took down work in progress (above)")))))
