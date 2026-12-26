@@ -166,7 +166,8 @@
 
 (def ^:private accesses
   "Each way to touch a file of DIR/local or DIR/vault: (F dir) does it."
-  {:read-lines #(with-out-str (tools/read-lines (str % "/local/key")))
+  {:outline #(with-out-str (tools/outline (str % "/local/key")))
+   :read-lines #(with-out-str (tools/read-lines (str % "/local/key")))
    :read-dotted #(with-out-str (tools/read-lines (str % "/src/../local/key")))
    :read-symlink #(with-out-str (tools/read-lines (str % "/src/alias/key")))
    :grep #(with-out-str (tools/grep "secret" (str % "/local")))
@@ -193,7 +194,8 @@
 
 (def ^:private bystanders
   "Commands that name local without touching it, so no policy may ask."
-  {:read #(with-out-str (tools/read-lines (str % "/src/local.txt")))
+  {:outline-safe #(with-out-str (tools/outline (str % "/src/local.txt")))
+   :read #(with-out-str (tools/read-lines (str % "/src/local.txt")))
    :sibling #(:out (tools/sh (str "cat " % "/localish/key")))
    :message #(:out (tools/sh (str "cd " % " && echo local")))
    :pattern #(:out (tools/sh (str "cd " % " && grep -r local src")))

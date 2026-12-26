@@ -14,7 +14,7 @@
       (re-find #"\(delegate\b" c) :repl/delegate
       (re-find #"\(history\b" c) :repl/history
       (re-find #"\((edit!|write!|explainer!)" c) :repl/edit
-      (re-find #"\(read-lines|\(slurp|\(println \(slurp" c) :repl/file-read
+      (re-find #"\(outline|\(read-lines|\(slurp|\(println \(slurp" c) :repl/file-read
       (re-find #"\(grep\b" c) :repl/grep
       (re-find #"\(super-(ask|note|milestone|done|answered|failed|vent)" c) :repl/super-verb
       (re-find #"\((\$|sh)\s" c) :repl/shell

@@ -35,6 +35,10 @@
       (let [printed (repl/eval! conn "(read-lines \"sample.txt\" 2 1)" 10000)]
         (is (= "nil" (:value printed)))
         (is (= "(2 lines total, showing lines 2-2)\n\n2: second\n" (:out printed))))
+      (let [outlined (repl/eval! conn "(do (spit \"demo.zig\" \"const std = @import(\\\"std\\\");\\npub fn hi() void {}\\n\") (try (outline \"demo.zig\") (finally (fs/delete \"demo.zig\"))))" 10000)]
+        (is (= "nil" (:value outlined)))
+        (is (str/includes? (:out outlined) "imports: std") (:out outlined))
+        (is (str/includes? (:out outlined) "2: pub fn hi() void") (:out outlined)))
       (is (= ["File not found: sample.tx. Did you mean `sample.txt`?" "Cannot read binary file: image.png"]
              (:value (repl/call conn "(vec (for [f [\"sample.tx\" \"image.png\"]]
                                            (try (spit \"image.png\" \"x\") (read-lines f) (catch Exception e (ex-message e)))))" 10000))))

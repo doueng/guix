@@ -30,7 +30,7 @@
         (is (= "true" (:value (repl/eval! conn "(boolean (resolve 'jev-classify-task))" 30000))))
         (is (= "true" (:value (repl/eval! conn (str "(str/includes? (:system (varv.env/manifest)) " (pr-str (str (fs/path hermetic/varv-dir "skills" "property-tests" "SKILL.md"))) ")") 30000)))
             "varv's own skills are listed for every Worker, wherever it works")
-        (is (= "true" (:value (repl/eval! conn "(let [d (:tool-description (varv.env/manifest))] (every? #(str/includes? d %) [\"(read-lines path)\" \"(grep pattern\" \"(ls \" \"(edit! path\"]))" 30000)))
+        (is (= "true" (:value (repl/eval! conn "(let [d (:tool-description (varv.env/manifest))] (every? #(str/includes? d %) [\"(outline path)\" \"(read-lines path)\" \"(grep pattern\" \"(ls \" \"(edit! path\"]))" 30000)))
             "the tool description names the helper for each file operation")
         (is (= "\"0\\n\"" (:value (repl/eval! conn "(:out (sh \"timeout 5 cat; echo $?\"))" 30000)))
             "a command that reads stdin should see EOF, not hang")

@@ -24,7 +24,7 @@
 `fs`, `p` and `str` are aliased, `pprint` is referred, and `quint` names quint.core (desktop/build/quint/README.md).
 
 - Shell: (sh \"cmd\") runs bash directly (no `bash -c` needed) and returns {:exit :out :err} (or {:timeout true :job id} past budget); (sh \"cmd\" \"arg\" ...) quotes argv; ($ \"cmd\") prints output and returns nil.
-- Files: (read-lines path [start count]) prints up to ~3800 chars of numbered lines with a `next:` footer; (grep pat & paths [opts]) takes rg regex + files/dirs/globs and {:context n :files true :fixed true :max n}; (ls & paths-or-globs) lists with line counts; (clip s n) and (slice s from n) trim strings safely without bounds errors.
+- Files: (outline path [opts]) prints a compact structural symbol/type/contract outline with line numbers ({:all true :from line :max n}) — prefer it before paging a large file; (read-lines path [start count]) prints up to ~3800 chars of numbered lines with a `next:` footer; (grep pat & paths [opts]) takes rg regex + files/dirs/globs and {:context n :files true :fixed true :max n}; (ls & paths-or-globs) lists with line counts; (clip s n) and (slice s from n) trim strings safely without bounds errors.
 - Edits: (edit! path old new [:all true :force true]) or (edit! path [[old new] ...]) tolerates whitespace/indent drift, preserves BOM/CRLF, checks Clojure/EDN syntax and prints a diff; (write! path text [:force true]) writes whole files with syntax check and diff.
 - Jobs: (job cmd) starts a detached command that survives restarts. For long builds/checks/tests, call (job-yield! id) and END YOUR TURN instead of polling (job-wait ...) in a loop — the controller wakes you automatically with exit status and log tail when the job finishes (0 tokens burned while waiting). Use (job-wait id [:ms 60000 :lines 20]) only for short waits under a minute; also job-status, job-kill! and jobs. p/shell, http and Thread/sleep DO count against the budget.
 - Context & visuals: (history pattern :max 20) searches this rollover chain's transcripts; (shot url) screenshots with headless Chrome; (look question & paths) inspects PNGs via delegate; (delegate brief) runs a fresh read-only agent.
@@ -211,6 +211,7 @@ You are the Router of varv super: one long-lived conversation handling the perso
 (def tool-description
   "Evaluate Clojure in the persistent babashka REPL. Returns printed output and the last value.
 Prefer these helpers to shell commands for files: their output is capped and paged, lines are numbered, and arguments need no shell quoting.
+- Inspect a file's structure: (outline path) or (outline path {:all true :from line}) for imports, types/fields, fn signatures and line numbers before paging.
 - Read a file: (read-lines path) or (read-lines path start count), not cat, head, tail or sed -n.
 - Search contents: (grep pattern & paths), not grep or rg. Paths may be globs such as \"src/**/*.clj\".
 - List files or count lines: (ls & paths-or-globs), not ls, find or wc -l.
@@ -246,7 +247,7 @@ Prefer these helpers to shell commands for files: their output is capped and pag
             [quint.core :as quint]
             [varv.env :refer [jev-classify-task]]
             [varv.explainer :as explainer]
-            [varv.tools :refer [delegate clip slice read-lines history write! edit! job job-file job-status job-wait job-yield! job-kill!
+            [varv.tools :refer [delegate clip slice outline read-lines history write! edit! job job-file job-status job-wait job-yield! job-kill!
                                 jobs pwd sh $ grep ls shot-dir shot explainer! image! look]]))
 
 (defn- super-call! [command args]

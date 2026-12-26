@@ -11,6 +11,7 @@
             [varv.conversation :as conversation]
             [varv.explainer :as explainer]
             [varv.llm :as llm]
+            [varv.outline :as outline-mod]
             [varv.sysenv :as sysenv]))
 
 (def eval-deadline (atom nil))
@@ -212,6 +213,18 @@
             :else (str (format "(%d lines total, showing lines %d-%d)\n\n" total (inc offset) end)
                        (str/join "\n" numbered)
                        (when (< end total) (format "\n\nnext: (read-lines %s %d)" (pr-str (str path)) (inc end)))))))))
+
+(defn outline
+  "Print a compact structural outline of PATH with 1-based line numbers (imports,
+  types/fields, functions, contracts) so you can jump straight to (read-lines path line n).
+  Optional OPTS map: {:all true :from line :max n :chars n}."
+  ([path] (outline path {}))
+  ([path opts]
+   (boundary/paths! "read" path)
+   (let [bs (read-bytes path)
+         _ (when (binary? path bs) (throw (ex-info (str "Cannot read binary file: " path) {})))
+         text (str/replace-first (String. ^bytes bs "UTF-8") #"^\uFEFF" "")]
+     (println (outline-mod/render path text (or opts {}))))))
 
 (defn history
   "Print the messages of this conversation's whole rollover chain, from its first session on, whose text or

@@ -62,7 +62,7 @@
 
 (def helper-class
   "Which file operation each helper does."
-  '{read-lines :read slurp :read grep :search ls :list fs/glob :list fs/list-dir :list edit! :edit write! :edit spit :edit})
+  '{outline :read read-lines :read slurp :read grep :search ls :list fs/glob :list fs/list-dir :list edit! :edit write! :edit spit :edit})
 
 (defn- helper-calls [code]
   (keep #(when (seq? %) (helper-class (first %))) (mapcat #(tree-seq coll? seq %) (forms code))))

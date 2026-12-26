@@ -112,6 +112,7 @@ VARV_LAYERS = {
         [
             "src/varv/boundary.clj",
             "src/varv/image.clj",
+            "src/varv/outline.clj",
             "src/varv/super/sandbox.clj",
             "src/varv/tools.clj",
         ],
@@ -260,6 +261,7 @@ VARV_TESTS = {
     "models_test": ([":varv_session"], []),
     "notify_test": ([":varv_notify"], []),
     "outbox_plan_property_test": ([":varv_model"], ["test/varv/gens/outbox_plan.clj"]),
+    "outline_property_test": ([":varv_tools"], []),
     "pause_mbt_test": ([":varv_model", ":vendor_quint"], ["test/varv/gens/pause.clj", "verify/quint/super.qnt"]),
     "neon_property_test": ([":varv_super"], VARV_PRINCIPLES),
     "prereview_test": ([":varv_workflow"], VARV_PRINCIPLES),
