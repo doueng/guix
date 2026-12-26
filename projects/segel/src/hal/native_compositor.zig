@@ -14,6 +14,7 @@ const hotswap = @import("../hotswap.zig");
 const egl = @import("../native/egl_gles.zig");
 const dl = @import("../native/draw_list.zig");
 const font = @import("../render/font.zig");
+const ttf = @import("../render/ttf.zig");
 const ui = @import("../render/ui.zig");
 const sao_mod = @import("../native/sao.zig");
 const frame_facts = @import("frame_facts.zig");
@@ -524,6 +525,7 @@ pub const OutputRenderer = struct {
         windows: ?dl.GlassParams = null,
         cards: ?dl.GlassParams = null,
         ui_shift: usize = 0,
+        text_rendering: ttf.TextRendering = .stock,
     };
 
     pub const lock_clear: dl.Color = .{ .r = 0, .g = 0, .b = 0, .a = 1 };
@@ -555,6 +557,7 @@ pub const OutputRenderer = struct {
             return;
         }
         self.list.reset(self.width, self.height, self.clear);
+        self.list.text_curve = ttf.curveParams(glass.text_rendering);
         const s: f32 = if (scale > 0) scale else 1;
         const r0 = self.res();
         if (self.share != null) self.atlas = r0.atlas;

@@ -3914,21 +3914,126 @@ test "font fallback scan finds a face for a glyph the primary font lacks in syml
     }
 }
 
-test "text rendering curve fixes endpoints, is monotone and never lightens" {
+test "pbt: clearstem glyph_coverage fixes endpoints, is monotone, and respects foreground polarity" {
     const ttf = @import("render/ttf.zig");
+    const sh = @import("render/shaders.zig");
     var prng = std.Random.DefaultPrng.init(0x5eed);
     const r = prng.random();
-    for ([_]ttf.TextRendering{ .stock, .coretext, .oled }) |mode| {
-        try std.testing.expectEqual(@as(f32, 0.0), ttf.curveCoverage(mode, 0.0));
-        try std.testing.expectEqual(@as(f32, 1.0), ttf.curveCoverage(mode, 1.0));
-        for (0..2000) |_| {
+    var reach = struct {
+        coretext_light_boost: usize = 0,
+        coretext_dark_thin: usize = 0,
+        accurate_light_boost: usize = 0,
+        accurate_dark_thin: usize = 0,
+        oled_dark_boost: usize = 0,
+        oled_light_antibloom: usize = 0,
+    }{};
+
+    const modes = [_]ttf.TextRendering{ .stock, .coretext, .accurate, .oled, .retina };
+    for (modes) |mode| {
+        const p = ttf.curveParams(mode);
+        const white = [3]f32{ 1.0, 1.0, 1.0 };
+        const black = [3]f32{ 0.0, 0.0, 0.0 };
+        for ([_][3]f32{ white, black }) |fg| {
+            try std.testing.expectEqual(@as(f32, 0.0), sh.glyph_coverage(0.0, fg, p));
+            try std.testing.expectEqual(@as(f32, 1.0), sh.glyph_coverage(1.0, fg, p));
+        }
+
+        for (0..1000) |_| {
+            const fg = [3]f32{ r.float(f32), r.float(f32), r.float(f32) };
             const a = r.float(f32);
             const b = r.float(f32);
             const lo = @min(a, b);
             const hi = @max(a, b);
-            try std.testing.expect(ttf.curveCoverage(mode, lo) <= ttf.curveCoverage(mode, hi));
-            try std.testing.expect(ttf.curveCoverage(mode, a) >= a - 1e-6);
+            const clo = sh.glyph_coverage(lo, fg, p);
+            const chi = sh.glyph_coverage(hi, fg, p);
+            try std.testing.expect(std.math.isFinite(clo) and clo >= 0.0 and clo <= 1.0);
+            try std.testing.expect(std.math.isFinite(chi) and chi >= 0.0 and chi <= 1.0);
+            try std.testing.expect(clo <= chi + 1e-5);
+            if (mode == .stock) {
+                try std.testing.expectEqual(lo, clo);
+            }
         }
+
+        // Polarity invariants for interior coverage (0.05..0.95).
+        for (0..200) |_| {
+            const c = 0.05 + r.float(f32) * 0.90;
+            const cw = sh.glyph_coverage(c, white, p);
+            const cb = sh.glyph_coverage(c, black, p);
+            switch (mode) {
+                .stock => {
+                    try std.testing.expectEqual(c, cw);
+                    try std.testing.expectEqual(c, cb);
+                },
+                .coretext => {
+                    try std.testing.expect(cw > c);
+                    try std.testing.expect(cb < c);
+                    try std.testing.expect(cw > cb);
+                    reach.coretext_light_boost += 1;
+                    reach.coretext_dark_thin += 1;
+                },
+                .accurate => {
+                    try std.testing.expect(cw > c);
+                    try std.testing.expect(cb < c);
+                    try std.testing.expect(cw > cb);
+                    reach.accurate_light_boost += 1;
+                    reach.accurate_dark_thin += 1;
+                },
+                .oled, .retina => {
+                    try std.testing.expect(cb > c);
+                    try std.testing.expect(cw < c);
+                    try std.testing.expect(cb > cw);
+                    if (mode == .oled) {
+                        reach.oled_dark_boost += 1;
+                        reach.oled_light_antibloom += 1;
+                    }
+                },
+            }
+        }
+    }
+
+    try std.testing.expect(reach.coretext_light_boost > 0);
+    try std.testing.expect(reach.coretext_dark_thin > 0);
+    try std.testing.expect(reach.accurate_light_boost > 0);
+    try std.testing.expect(reach.accurate_dark_thin > 0);
+    try std.testing.expect(reach.oled_dark_boost > 0);
+    try std.testing.expect(reach.oled_light_antibloom > 0);
+}
+
+test "software DrawList rasterizer applies text_curve polarity consistently with shaders.glyph_coverage" {
+    const ttf = @import("render/ttf.zig");
+    const font = @import("render/font.zig");
+    const dl = @import("native/draw_list.zig");
+
+    var atlas: font.FontAtlas = undefined;
+    atlas.alpha = .{ .width = 4, .height = 4, .bpp = 1 };
+    atlas.rgba = .{ .width = 4, .height = 4, .bpp = 4 };
+    var alpha_px: [16]u8 = @splat(128);
+    atlas.alpha.pixels = &alpha_px;
+
+    var cmds: [8]dl.Cmd = undefined;
+    var fb_stock: [16]u32 = @splat(0);
+    var fb_core: [16]u32 = @splat(0);
+
+    // White glyph on black background -> coretext must be brighter than stock.
+    {
+        var list = dl.DrawList.init(&cmds, 4, 4, .{ .r = 0, .g = 0, .b = 0, .a = 1 });
+        list.addGlyph(.{ .rect = .{ .x = 0, .y = 0, .w = 4, .h = 4 }, .uv = .{ 0, 0, 1, 1 }, .color = .{ .r = 1, .g = 1, .b = 1, .a = 1 }, .clip = list.output() });
+        list.text_curve = ttf.curveParams(.stock);
+        _ = dl.rasterize(&list, &.{ .pixels = &fb_stock, .width = 4, .height = 4, .stride_px = 4 }, .{}, &atlas);
+        list.text_curve = ttf.curveParams(.coretext);
+        _ = dl.rasterize(&list, &.{ .pixels = &fb_core, .width = 4, .height = 4, .stride_px = 4 }, .{}, &atlas);
+        try std.testing.expect((fb_core[0] & 0xFF) > (fb_stock[0] & 0xFF));
+    }
+
+    // Black glyph on white background -> coretext must leave pixels lighter (less muddy) than stock.
+    {
+        var list = dl.DrawList.init(&cmds, 4, 4, .{ .r = 1, .g = 1, .b = 1, .a = 1 });
+        list.addGlyph(.{ .rect = .{ .x = 0, .y = 0, .w = 4, .h = 4 }, .uv = .{ 0, 0, 1, 1 }, .color = .{ .r = 0, .g = 0, .b = 0, .a = 1 }, .clip = list.output() });
+        list.text_curve = ttf.curveParams(.stock);
+        _ = dl.rasterize(&list, &.{ .pixels = &fb_stock, .width = 4, .height = 4, .stride_px = 4 }, .{}, &atlas);
+        list.text_curve = ttf.curveParams(.coretext);
+        _ = dl.rasterize(&list, &.{ .pixels = &fb_core, .width = 4, .height = 4, .stride_px = 4 }, .{}, &atlas);
+        try std.testing.expect((fb_core[0] & 0xFF) > (fb_stock[0] & 0xFF));
     }
 }
 

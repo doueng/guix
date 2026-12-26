@@ -1,6 +1,7 @@
 const m = @import("shaders_malm");
 
 pub const sd_round_box = m.sd_round_box;
+pub const glyph_coverage = m.glyph_coverage;
 pub const quad_vert = m.quad_vert;
 pub const window_vert = m.window_vert;
 pub const window_2d_frag = m.window_2d_frag;

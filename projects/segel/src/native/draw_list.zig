@@ -166,6 +166,7 @@ pub const DrawList = struct {
     ui_shift: usize = 0,
     wallpaper: ?TexCmd = null,
     viewer: ?viewer.Image = null,
+    text_curve: [4]f32 = .{ 0, 0, 0, 0 },
 
     pub fn init(buf: []Cmd, width: u32, height: u32, clear: Color) DrawList {
         return .{ .width = width, .height = height, .clear = clear, .cmds = buf };
@@ -1169,7 +1170,8 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
                         const k = gc.color.a;
                         blend(dst, @as(f32, @floatFromInt(px[o])) / 255.0 * k, @as(f32, @floatFromInt(px[o + 1])) / 255.0 * k, @as(f32, @floatFromInt(px[o + 2])) / 255.0 * k, @as(f32, @floatFromInt(px[o + 3])) / 255.0 * k);
                     } else {
-                        const cov = @as(f32, @floatFromInt(px[ty * shelf.width + tx])) / 255.0 * gc.color.a;
+                        const raw = @as(f32, @floatFromInt(px[ty * shelf.width + tx])) / 255.0;
+                        const cov = shaders.glyph_coverage(raw, .{ gc.color.r, gc.color.g, gc.color.b }, list.text_curve) * gc.color.a;
                         blend(dst, gc.color.r * cov, gc.color.g * cov, gc.color.b * cov, cov);
                     }
                 };

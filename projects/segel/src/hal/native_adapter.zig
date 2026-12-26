@@ -8,6 +8,7 @@ const scene_mod = @import("../render/scene.zig");
 const ui_mod = @import("../render/ui.zig");
 const audit_mod = @import("../render/audit.zig");
 const font = @import("../render/font.zig");
+const ttf_mod = @import("../render/ttf.zig");
 const image = @import("../render/image.zig");
 const roder_mod = @import("roder.zig");
 const frame_facts = @import("frame_facts.zig");
@@ -348,6 +349,7 @@ pub const Compositor = struct {
         self.scene.blur_offset = 2.0;
         self.scene.corner_radius = 11.0;
         self.scene.resetVisuals();
+        if (sys.getenv("SEGEL_TEXT_RENDERING")) |m| self.scene.text_rendering = @intFromEnum(ttf_mod.parseTextRendering(m));
         self.scene.barrier_timeout_ms = limits.barrier_timeout_ms;
         self.ipc.listen_fd = -1;
         for (&self.ipc.clients) |*cl| cl.fd = -1;
@@ -1146,6 +1148,7 @@ pub const Compositor = struct {
             .windows = if (sc.glass_enabled) sc.glass else null,
             .cards = if (sc.glass_enabled and sc.blur_enabled) sc.glass else null,
             .ui_shift = sc.ui_motion.shift,
+            .text_rendering = ttf_mod.fromU8(sc.text_rendering),
         };
         const surface_of: nc_mod.OutputRenderer.SurfaceOf = .{ .ctx = @ptrCast(self), .func = surfaceOf };
         self.damageSgtg2Wakes(wins[0..n]);

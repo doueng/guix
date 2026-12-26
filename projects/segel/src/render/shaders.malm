@@ -157,10 +157,67 @@
   (out! :v-uv a-uv)
   (out! :v-col a-col))
 
+;; Dual-polarity linear-light / perceptual glyph coverage curve, after
+;; aurora-silicon/clearstem (MIT). Runs identically on GPU (GLSL) and CPU (Zig).
+;; params = (mode, p1, p2, 0):
+;;   mode 0 (stock):    passthrough (no log/exp work)
+;;   mode 1 (linear):   Skia SkMaskGamma linear-light + contrast (p1=gamma [0=sRGB], p2=contrast)
+;;   mode 2 (percept):  perceptual polarity curve alpha^(1/mix(p1, p2, luma))
+(defn ^:dual ^f32 gamma-to-linear [^f32 gamma ^f32 c]
+  (let [x (clamp c 0.0f32 1.0f32)]
+    (if (<= x 0.0f32)
+      0.0f32
+      (if (>= x 1.0f32)
+        1.0f32
+        (if (<= gamma 0.0f32)
+          (if (<= x 0.04045f32)
+            (/ x 12.92f32)
+            (exp (* 2.4f32 (log (/ (+ x 0.055f32) 1.055f32)))))
+          (exp (* gamma (log x))))))))
+
+(defn ^:dual ^f32 gamma-from-linear [^f32 gamma ^f32 y]
+  (let [x (clamp y 0.0f32 1.0f32)]
+    (if (<= x 0.0f32)
+      0.0f32
+      (if (>= x 1.0f32)
+        1.0f32
+        (if (<= gamma 0.0f32)
+          (if (<= x 0.0031308f32)
+            (* x 12.92f32)
+            (- (* 1.055f32 (exp (* (/ 1.0f32 2.4f32) (log x)))) 0.055f32))
+          (exp (* (/ 1.0f32 gamma) (log x))))))))
+
+(defn ^:dual ^f32 glyph-coverage [^f32 raw ^vec3 fg ^vec4 params]
+  (let [a (clamp raw 0.0f32 1.0f32)
+        mode (.x params)]
+    (if (or (< mode 0.5f32) (or (<= a 0.0f32) (>= a 1.0f32)))
+      a
+      (let [y-lin (+ (* 0.2126f32 (gamma-to-linear 0.0f32 (.x fg)))
+                     (+ (* 0.7152f32 (gamma-to-linear 0.0f32 (.y fg)))
+                        (* 0.0722f32 (gamma-to-linear 0.0f32 (.z fg)))))
+            luma (gamma-from-linear 0.0f32 y-lin)]
+        (if (< mode 1.5f32)
+          (let [src luma
+                dst (- 1.0f32 src)
+                gamma (.y params)
+                contrast (.z params)
+                lin-src (gamma-to-linear gamma src)
+                lin-dst (gamma-to-linear gamma dst)
+                adj-contrast (* contrast lin-dst)
+                srca (+ a (* (* (- 1.0f32 a) adj-contrast) a))
+                span (- src dst)]
+            (if (>= (abs span) 0.00390625f32)
+              (let [lin-out (clamp (+ lin-dst (* (- lin-src lin-dst) srca)) 0.0f32 1.0f32)
+                    srgb-out (gamma-from-linear gamma lin-out)]
+                (clamp (/ (- srgb-out dst) span) 0.0f32 1.0f32))
+              (clamp srca 0.0f32 1.0f32)))
+          (let [g (+ (.y params) (* (- (.z params) (.y params)) luma))]
+            (clamp (exp (* (/ 1.0f32 g) (log a))) 0.0f32 1.0f32)))))))
+
 (defshader term_glyph_frag
   {:stage :fragment :target :gles100 :precision :highp
    :in [^vec2 v-local ^vec2 v-uv ^vec4 v-col]
-   :uniforms [^vec4 u-clip-rect ^f32 u-clip-radius ^f32 u-is-color ^f32 u-inv-gamma]
+   :uniforms [^vec4 u-clip-rect ^f32 u-clip-radius ^f32 u-is-color ^vec4 u-text-curve]
    :samplers [^sampler2d u-atlas]}
   (let [half-sz (* (.zw u-clip-rect) 0.5f32)
         r (min u-clip-radius (min (.x half-sz) (.y half-sz)))
@@ -172,7 +229,7 @@
         (if (<= (.a t) 0.001f32) (discard!))
         (frag-color! t))
       (let [raw (.a (tex2d u-atlas v-uv))
-            cov (if (> raw 0.0f32) (exp (* u-inv-gamma (log raw))) 0.0f32)
+            cov (glyph-coverage raw (.rgb v-col) u-text-curve)
             a (* cov (* (.a v-col) mask))]
         (if (<= a 0.001f32) (discard!))
         (frag-color! (vec4 (* (.rgb v-col) a) a))))))

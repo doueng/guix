@@ -246,7 +246,6 @@ pub const FontAtlas = struct {
         self.cache = @splat(.{});
         _ = self.alpha.alloc();
 
-        if (sys.getenv("SEGEL_TEXT_RENDERING")) |m| ttf.text_rendering = ttf.parseTextRendering(m);
         self.faces[face_regular] = openEnvFont("SEGEL_FONT") orelse openFirstFont(font_candidates);
         self.faces[face_bold] = openEnvFont("SEGEL_FONT_BOLD") orelse openFirstFontStrict(bold_candidates) orelse self.faces[face_regular];
         self.faces[face_italic] = openFirstFontStrict(italic_candidates) orelse self.faces[face_regular];

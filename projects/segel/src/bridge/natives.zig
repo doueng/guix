@@ -13,6 +13,7 @@ const touchpad_mod = @import("../input/touchpad.zig");
 const evdev_mod = @import("../input/evdev.zig");
 const router_mod = @import("../input/router.zig");
 const scene_mod = @import("../render/scene.zig");
+const ttf_mod = @import("../render/ttf.zig");
 const ui_mod = @import("../render/ui.zig");
 const annotations_mod = @import("../render/annotations.zig");
 const db_mod = @import("db.zig");
@@ -1231,6 +1232,12 @@ fn setVisualsF(args: []Value) E!Value {
     if (motion_v != .nil) comp.scene.motion_ms = @intCast(std.math.clamp(try asInt(motion_v, "set-visuals!"), 0, 1000));
     const tab_v = try mapGet(m, "tab-ms");
     if (tab_v != .nil) comp.scene.ui_motion.ms = @intCast(std.math.clamp(try asInt(tab_v, "set-visuals!"), 0, 1000));
+    const tr_v = try mapGet(m, "text-rendering");
+    if (tr_v != .nil) {
+        const s = try asBytes(tr_v, "set-visuals!");
+        comp.scene.text_rendering = @intFromEnum(ttf_mod.parseTextRenderingStrict(s) orelse
+            return fail("segel.core/set-visuals!: :text-rendering is :stock, :coretext, :accurate, :oled or :retina", .{}));
+    }
     comp.gpu.glass.invalidateAll();
     comp.scheduleAllOutputs();
     return .nil;

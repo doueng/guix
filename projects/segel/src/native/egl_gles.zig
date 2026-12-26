@@ -5,7 +5,6 @@ const shaders = @import("shaders_malm");
 const glass_glsl = @import("glass_malm");
 const dl = @import("draw_list.zig");
 const font = @import("../render/font.zig");
-const ttf = @import("../render/ttf.zig");
 
 pub const enabled: bool = options.native_gpu;
 
@@ -538,7 +537,7 @@ const Prog = struct {
 
 const rect_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_pad", "u_radius", "u_border_w", "u_fill_col", "u_border_col", "u_shadow_sigma", "u_shadow_col" };
 const tex_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_uv", "u_size", "u_radius", "u_border_w", "u_border_col", "u_opacity", "u_has_alpha", "u_tex" };
-const glyph_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius", "u_is_color", "u_atlas", "u_inv_gamma" };
+const glyph_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius", "u_is_color", "u_atlas", "u_text_curve" };
 const edge_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_radius", "u_bezel", "u_refr", "u_sharp_k", "u_spec", "u_opacity", "u_mode", "u_blur_rect", "u_sharp_rect", "u_tint", "u_light", "u_blur", "u_sharp" };
 const kawase_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_halfpixel", "u_uvxf", "u_tex" };
 
@@ -953,7 +952,7 @@ const RealGpu = struct {
                         continue;
                     }
                     if (batch > 0 and (batch >= GLYPH_BATCH or gc.color_glyph != batch_color or !std.meta.eql(gc.clip, batch_clip))) {
-                        self.flushGlyphs(proj, batch_clip, out, batch_color, a, batch, &stats);
+                        self.flushGlyphs(proj, batch_clip, out, batch_color, a, batch, list.text_curve, &stats);
                         batch = 0;
                     }
                     batch_clip = gc.clip;
@@ -964,7 +963,7 @@ const RealGpu = struct {
                 },
                 else => {
                     if (batch > 0) {
-                        self.flushGlyphs(proj, batch_clip, out, batch_color, atlas.?, batch, &stats);
+                        self.flushGlyphs(proj, batch_clip, out, batch_color, atlas.?, batch, list.text_curve, &stats);
                         batch = 0;
                     }
                     if (self.drawOne(cmd, proj, out)) {
@@ -974,7 +973,7 @@ const RealGpu = struct {
                 },
             }
         }
-        if (batch > 0) self.flushGlyphs(proj, batch_clip, out, batch_color, atlas.?, batch, &stats);
+        if (batch > 0) self.flushGlyphs(proj, batch_clip, out, batch_color, atlas.?, batch, list.text_curve, &stats);
         G.glDisable(G.GL_SCISSOR_TEST);
         return stats;
     }
@@ -1414,7 +1413,7 @@ const RealGpu = struct {
         }
     }
 
-    fn flushGlyphs(self: *RealGpu, proj: [4]f32, clip: dl.Rect, out: dl.Rect, color: bool, a: *font.FontAtlas, n: usize, stats: *DrawStats) void {
+    fn flushGlyphs(self: *RealGpu, proj: [4]f32, clip: dl.Rect, out: dl.Rect, color: bool, a: *font.FontAtlas, n: usize, text_curve: [4]f32, stats: *DrawStats) void {
         const G = GlApi;
         if (!scissor(clip, out)) return;
         const p = &self.p_glyph;
@@ -1426,7 +1425,7 @@ const RealGpu = struct {
         G.glActiveTexture(G.GL_TEXTURE0);
         G.glBindTexture(G.GL_TEXTURE_2D, if (color) a.gl_tex_color else a.gl_tex);
         G.glUniform1i(p.u[4], 0);
-        G.glUniform1f(p.u[5], ttf.curveGamma(ttf.text_rendering));
+        G.glUniform4f(p.u[5], text_curve[0], text_curve[1], text_curve[2], text_curve[3]);
         G.glEnableVertexAttribArray(0);
         G.glEnableVertexAttribArray(1);
         G.glEnableVertexAttribArray(2);

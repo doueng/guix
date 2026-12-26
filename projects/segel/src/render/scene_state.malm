@@ -64,6 +64,7 @@
                   ^bool blur-enabled ^u8 blur-passes ^f32 blur-offset
                   ^f32 corner-radius ^bool wallpaper-loaded
                   ^geo/GlassParams glass ^bool glass-enabled ^bool glass-layers
+                  ^u8 text-rendering
                   ^geo/Rect backdrop-damage ^bool backdrop-full
                   ^OwnDamageArr own-damage ^usize own-len
                   ^geo/PerfStats perf
@@ -83,6 +84,7 @@
                                       (array geo/LightVec 0.6f32 0.8f32)
                                       2u8)
               :glass-enabled true :glass-layers false
+              :text-rendering 0u8
               :backdrop-damage (geo/Rect 0i32 0i32 0i32 0i32) :backdrop-full true
               :own-damage (uninit OwnDamageArr) :own-len 0usize
               :perf (zeroes geo/PerfStats)
@@ -122,6 +124,7 @@
   (set! (. self :glass) (default-glass))
   (set! (. self :glass-enabled) true)
   (set! (. self :glass-layers) false)
+  (set! (. self :text-rendering) 0u8)
   (set! (. self :motion-ms) 0u32)
   (scene-mark-full-damage self)
   false)

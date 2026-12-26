@@ -2,31 +2,52 @@ const std = @import("std");
 const image = @import("image.zig");
 const tm = @import("ttf_math_malm");
 
-/// Glyph coverage curve, after aurora-silicon/clearstem (MIT): stem
-/// darkening so thin light-on-dark strokes keep their weight.
-/// stock = plain coverage; coretext = mild; oled = strong (linear-light feel).
-pub const TextRendering = enum { stock, coretext, oled };
-pub var text_rendering: TextRendering = .stock;
+/// Polarity-aware glyph coverage presets, after aurora-silicon/clearstem (MIT).
+///   stock:    unmodified linear coverage alpha (fast-path bypass)
+///   coretext: Skia SkMaskGamma linear-light (gamma 1.8, contrast 0.25)
+///   accurate: exact IEC 61966-2-1 sRGB linear-light (contrast 0.0)
+///   oled:     perceptual polarity curve (1.45 dark-on-light, 0.90 light-on-dark anti-bloom)
+///   retina:   2x Retina perceptual curve (1.35 dark-on-light, 0.92 light-on-dark)
+pub const TextRendering = enum(u8) {
+    stock = 0,
+    coretext = 1,
+    accurate = 2,
+    oled = 3,
+    retina = 4,
+};
 
-pub fn parseTextRendering(s: []const u8) TextRendering {
-    if (std.mem.eql(u8, s, "coretext")) return .coretext;
-    if (std.mem.eql(u8, s, "oled")) return .oled;
-    return .stock;
-}
-
-/// Exponent of the coverage curve (1 = plain). Applied on the GPU as the
-/// glyph shader's u_inv_gamma uniform; curveCoverage is the CPU reference.
-pub fn curveGamma(mode: TextRendering) f32 {
-    return switch (mode) {
-        .stock => 1.0,
-        .coretext => 1.0 / 1.3,
-        .oled => 1.0 / 1.8,
+pub fn fromU8(v: u8) TextRendering {
+    return switch (v) {
+        1 => .coretext,
+        2 => .accurate,
+        3 => .oled,
+        4 => .retina,
+        else => .stock,
     };
 }
 
-/// Maps coverage in [0,1] to adjusted coverage: fixes 0 and 1, monotone, >= input.
-pub fn curveCoverage(mode: TextRendering, cov: f32) f32 {
-    return std.math.pow(f32, std.math.clamp(cov, 0.0, 1.0), curveGamma(mode));
+pub fn parseTextRenderingStrict(s: []const u8) ?TextRendering {
+    if (std.mem.eql(u8, s, "stock") or std.mem.eql(u8, s, "off") or std.mem.eql(u8, s, "none")) return .stock;
+    if (std.mem.eql(u8, s, "coretext")) return .coretext;
+    if (std.mem.eql(u8, s, "accurate") or std.mem.eql(u8, s, "linear")) return .accurate;
+    if (std.mem.eql(u8, s, "oled") or std.mem.eql(u8, s, "balanced")) return .oled;
+    if (std.mem.eql(u8, s, "retina")) return .retina;
+    return null;
+}
+
+pub fn parseTextRendering(s: []const u8) TextRendering {
+    return parseTextRenderingStrict(s) orelse .stock;
+}
+
+/// Shader/software uniform vector (mode, p1, p2, 0) consumed by shaders.glyph_coverage.
+pub fn curveParams(mode: TextRendering) [4]f32 {
+    return switch (mode) {
+        .stock => .{ 0.0, 0.0, 0.0, 0.0 },
+        .coretext => .{ 1.0, 1.8, 0.25, 0.0 },
+        .accurate => .{ 1.0, 0.0, 0.0, 0.0 },
+        .oled => .{ 2.0, 1.45, 0.90, 0.0 },
+        .retina => .{ 2.0, 1.35, 0.92, 0.0 },
+    };
 }
 
 pub const QuadCurve = struct {
