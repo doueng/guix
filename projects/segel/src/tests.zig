@@ -8616,6 +8616,113 @@ test "sgtg2 snapshot detects a publish during the read (f205)" {
     try std.testing.expect(torn > 0 and clean > 0);
 }
 
+test "a native SGTG v2 window paints nothing outside its rounded corners, and rounding changes nothing inside them" {
+    const dl = @import("native/draw_list.zig");
+    const font = @import("render/font.zig");
+    const sgtg2 = @import("sgtg2");
+    const cfg = TestCfg.init("sgtg2-corners", "SEGEL_SGTG2_CORNERS_SEED", 0x1026, "SEGEL_SGTG2_CORNERS_CASES", 150);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    const slab = try std.heap.page_allocator.create(sgtg2.Sgtg2Slab);
+    defer std.heap.page_allocator.destroy(slab);
+    const W = 160;
+    const H = 120;
+    const white: u32 = 0xFFFFFFFF;
+    const Image = struct {
+        const red: [4]u32 = @splat(0xFFD02020);
+        fn find(_: ?*anyopaque, _: u64, _: u32) ?dl.TexSource {
+            return .wallpaper;
+        }
+        fn pixels(_: ?*anyopaque, _: dl.TexSource) ?dl.SoftImage {
+            return .{ .pixels = &red, .width = 2, .height = 2, .stride_px = 2, .has_alpha = false };
+        }
+    };
+    var atlas: font.FontAtlas = undefined;
+    atlas.alpha = .{ .width = 2, .height = 2, .bpp = 1 };
+    atlas.rgba = .{ .width = 2, .height = 2, .bpp = 4 };
+    var alpha_px: [4]u8 = @splat(255);
+    var rgba_px: [16]u8 = @splat(200);
+    atlas.alpha.pixels = &alpha_px;
+    atlas.rgba.pixels = &rgba_px;
+    const styles = [_]u8{ sgtg2.CURSOR_BLOCK, sgtg2.CURSOR_BAR, sgtg2.CURSOR_UNDERLINE, sgtg2.CURSOR_BLOCK_HOLLOW };
+    var cmds: [512]dl.Cmd = undefined;
+    var square: [W * H]u32 = undefined;
+    var round: [W * H]u32 = undefined;
+    var cut: struct { bg: usize = 0, cells: usize = 0, rect: usize = 0, image: usize = 0, cursor: usize = 0, glyph: usize = 0 } = .{};
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        slab.* = .{};
+        var w = sgtg2.SlabWriter.init(slab, 7);
+        w.setMetrics(.{ .scale_num = 120, .scale_den = 120, .base_font_px = 8, .cell_w = 6, .cell_h = 10, .asc = 8, .ul_pos = 8, .ul_th = 1, .st_pos = 5, .st_th = 1 });
+        const win: dl.Rect = .{ .x = @floatFromInt(rnd.uintAtMost(u16, 20)), .y = @floatFromInt(rnd.uintAtMost(u16, 20)), .w = @floatFromInt(rnd.intRangeAtMost(u16, 40, 130)), .h = @floatFromInt(rnd.intRangeAtMost(u16, 40, 90)) };
+        const radius: f32 = @floatFromInt(rnd.intRangeAtMost(u16, 4, 20));
+        const Corner = struct {
+            fn box(r: std.Random, o: dl.Rect) [4]f32 {
+                const bw: f32 = @floatFromInt(r.intRangeAtMost(u16, 8, 60));
+                const bh: f32 = @floatFromInt(r.intRangeAtMost(u16, 8, 60));
+                return .{ if (r.boolean()) 0 else o.w - bw, if (r.boolean()) 0 else o.h - bh, bw, bh };
+            }
+        };
+        const has = struct { bg: bool, cells: bool, rect: bool, image: bool, cursor: bool, glyph: bool }{ .bg = rnd.boolean(), .cells = rnd.boolean(), .rect = rnd.boolean(), .image = rnd.boolean(), .cursor = rnd.boolean(), .glyph = rnd.boolean() };
+        const slot = w.beginFrame();
+        slot.meta.flags = sgtg2.FLAG_READY | (if (rnd.boolean()) sgtg2.FLAG_FOCUSED else 0) | (if (has.cursor) sgtg2.FLAG_CURSOR_VIS else 0);
+        slot.meta.bg_rgba = if (!has.bg) 0 else if (rnd.boolean()) 0xFF1E1E2E else 0x8C1E1E2E;
+        if (has.cells) {
+            slot.meta.cols = @intFromFloat(@ceil(win.w / 6));
+            slot.meta.rows = 3;
+            slot.meta.cell_count = @as(u32, slot.meta.cols) * slot.meta.rows;
+            for (slot.cells[0..slot.meta.cell_count]) |*c| c.* = .{ .cp = ' ', .fg_rgba = 0xFF103010, .bg_rgba = 0xFF2040C0, .attrs = sgtg2.ATTR_BG_CUSTOM | (@as(u32, 1) << sgtg2.ATTR_UNDERLINE_SHIFT) };
+        }
+        if (has.rect) {
+            const b = Corner.box(rnd, win);
+            slot.rects[0] = .{ .x_px = b[0], .y_px = b[1], .w_px = b[2], .h_px = b[3], .fill_rgba = 0xFF208040, .flags = 0, .layer = 0 };
+            slot.meta.rect_count = 1;
+        }
+        if (has.image) {
+            const b = Corner.box(rnd, win);
+            slot.images[0] = .{ .image_id = 1, .layer = rnd.uintAtMost(u8, 2), .flags = 0, .dst_x = b[0], .dst_y = b[1], .dst_w = b[2], .dst_h = b[3] };
+            slot.meta.image_count = 1;
+        }
+        if (has.cursor) {
+            const b = Corner.box(rnd, win);
+            slot.meta.cursor_style = styles[rnd.uintLessThan(usize, styles.len)];
+            slot.meta.cursor_rgba = 0xFF804010;
+            slot.meta.cursor_x_px = b[0];
+            slot.meta.cursor_y_px = b[1];
+            slot.meta.cursor_w_px = b[2];
+            slot.meta.cursor_h_px = b[3];
+        }
+        _ = w.commitFrame();
+        const res = sgtg2.beginRead(slab) orelse return error.SlabUnreadable;
+        const glyph = Corner.box(rnd, win);
+        const colour_glyph = rnd.boolean();
+        for ([_]f32{ 0, radius }, [_]*[W * H]u32{ &square, &round }) |r, fb| {
+            var list = dl.DrawList.init(&cmds, W, H, .{ .r = 1, .g = 1, .b = 1, .a = 1 });
+            list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, r, 1.0, null, .{ .find = Image.find });
+            if (has.glyph) list.addGlyph(.{ .rect = .{ .x = win.x + glyph[0], .y = win.y + glyph[1], .w = glyph[2], .h = glyph[3] }, .uv = .{ 0, 0, 1, 1 }, .color = .{ .r = 0, .g = 0, .b = 0, .a = 1 }, .color_glyph = colour_glyph, .clip = win, .clip_radius = r });
+            try std.testing.expectEqual(@as(usize, 0), list.dropped);
+            _ = dl.rasterize(&list, &.{ .pixels = fb, .width = W, .height = H, .stride_px = W }, .{ .lookup = Image.pixels }, &atlas);
+        }
+        var trimmed = false;
+        for (0..H) |y| for (0..W) |x| {
+            const px = @as(f32, @floatFromInt(x)) + 0.5 - win.x;
+            const py = @as(f32, @floatFromInt(y)) + 0.5 - win.y;
+            const dx = @max(radius - @min(px, win.w - px), 0);
+            const dy = @max(radius - @min(py, win.h - py), 0);
+            const beyond = if (dx > 0 and dy > 0) std.math.hypot(dx, dy) - radius else -radius;
+            const i = y * W + x;
+            if (beyond >= 0.5) {
+                try std.testing.expectEqual(white, round[i]);
+                if (square[i] != white) trimmed = true;
+            } else if (beyond <= -0.5) try std.testing.expectEqual(square[i], round[i]);
+        };
+        if (trimmed) inline for (@typeInfo(@TypeOf(has)).@"struct".field_names) |f| {
+            if (@field(has, f)) @field(cut, f) += 1;
+        };
+    }
+    inline for (@typeInfo(@TypeOf(cut)).@"struct".field_names) |f| try std.testing.expect(@field(cut, f) > 0);
+}
+
 test "native SGTG v2 cells use the frame's metrics, not the slab header's initial defaults (T601)" {
     const dl = @import("native/draw_list.zig");
     const sgtg2 = @import("sgtg2");
@@ -8675,7 +8782,7 @@ test "native SGTG v2 cells use the frame's metrics, not the slab header's initia
         const chf: f32 = @floatFromInt(want.cell_h);
         const win: dl.Rect = .{ .x = 5, .y = 3, .w = @as(f32, @floatFromInt(2 * @as(u32, pad_x))) + cwf * @as(f32, @floatFromInt(cols)), .h = @as(f32, @floatFromInt(2 * @as(u32, pad_y))) + chf * @as(f32, @floatFromInt(rows)) };
         var list = dl.DrawList.init(&cmds, 4096, 4096, .{});
-        list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, 1.0, null, .{});
+        list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, 0, 1.0, null, .{});
 
         const ca = dl.Color.fromSgtg(col_a, 1.0);
         const cb = dl.Color.fromSgtg(col_b, 1.0);
@@ -11111,7 +11218,7 @@ test "window hash: a terminal's cursor may blink, whatever its style, but its te
             const res = sgtg2.beginRead(slab) orelse return error.SlabUnreadable;
             const win: dl.Rect = .{ .x = 5, .y = 3, .w = @floatFromInt(cols * 9), .h = @floatFromInt(rows * 18) };
             out.list = dl.DrawList.init(&cmds, 800, 800, .{});
-            out.list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, 1.0, null, .{});
+            out.list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, 0, 1.0, null, .{});
             out.drawn[0] = .{ .win_id = 1, .rect = win, .first = 0 };
             out.drawn_len = 1;
             out.drawn_end = out.list.len;

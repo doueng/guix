@@ -41,6 +41,7 @@ pub const RectCmd = struct {
     fill: Color,
     border: Color = .{},
     clip: Rect,
+    clip_radius: f32 = 0,
     blinks: bool = false,
 };
 
@@ -52,6 +53,7 @@ pub const TexCmd = struct {
     opacity: f32 = 1,
     has_alpha: bool = true,
     clip: Rect,
+    clip_radius: f32 = 0,
 };
 
 pub const GlyphCmd = struct {
@@ -60,6 +62,7 @@ pub const GlyphCmd = struct {
     color: Color,
     color_glyph: bool = false,
     clip: Rect,
+    clip_radius: f32 = 0,
 };
 
 pub const GlassCmd = struct {
@@ -308,11 +311,21 @@ pub const DrawList = struct {
         }
     }
 
-    pub fn addSgtg2(self: *DrawList, frame: Sgtg2Frame, win: Rect, opacity: f32, atlas: ?*font.FontAtlas, images: ImageLookup) void {
+    /// Cut every command from `from` on to its clip's corners, rounded by `radius`.
+    fn roundClip(self: *DrawList, from: usize, radius: f32) void {
+        for (self.cmds[from..self.len]) |*cmd| switch (cmd.*) {
+            .glass => {},
+            inline else => |*c| c.clip_radius = radius,
+        };
+    }
+
+    pub fn addSgtg2(self: *DrawList, frame: Sgtg2Frame, win: Rect, radius: f32, opacity: f32, atlas: ?*font.FontAtlas, images: ImageLookup) void {
         const meta = frame.meta;
         const slot = frame.slot;
         const mt = meta.resolveMetrics(frame.hdr);
-        self.addRect(.{ .rect = win, .fill = Color.fromSgtg(meta.bg_rgba, opacity), .clip = win });
+        self.addRect(.{ .rect = win, .radius = radius, .fill = Color.fromSgtg(meta.bg_rgba, opacity), .clip = win });
+        const content = self.len;
+        defer self.roundClip(content, radius);
 
         const scroll_x = meta.scroll_x_px;
         const scroll_y = meta.scroll_y_px;
@@ -641,10 +654,10 @@ pub const DrawList = struct {
             switch (cmd) {
                 .rect => |c| {
                     if (c.blinks and !scope.blinking) continue;
-                    hashFloats(h, 1, c.rect, .{ c.radius, c.border_w, c.fill.r, c.fill.g, c.fill.b, c.fill.a, c.border.r, c.border.g, c.border.b, c.border.a });
+                    hashFloats(h, 1, c.rect, .{ c.radius, c.clip_radius, c.border_w, c.fill.r, c.fill.g, c.fill.b, c.fill.a, c.border.r, c.border.g, c.border.b, c.border.a });
                 },
                 .texture => |c| {
-                    hashFloats(h, 2, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.radius, c.opacity });
+                    hashFloats(h, 2, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.radius, c.clip_radius, c.opacity });
                     const src: [2]u64 = switch (c.src) {
                         .surface => |i| .{ i, commits.of(i) },
                         .gl => |g| .{ g.name, 1 << 62 },
@@ -656,7 +669,7 @@ pub const DrawList = struct {
                     };
                     h.update(std.mem.asBytes(&src));
                 },
-                .glyph => |c| hashFloats(h, 3, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.color.r, c.color.g, c.color.b, c.color.a }),
+                .glyph => |c| hashFloats(h, 3, c.rect, .{ c.uv[0], c.uv[1], c.uv[2], c.uv[3], c.clip_radius, c.color.r, c.color.g, c.color.b, c.color.a }),
                 .glass => |c| hashFloats(h, 4, c.rect, .{ c.radius, c.opacity }),
             }
         }
@@ -732,6 +745,11 @@ pub const SoftStats = struct {
 
 fn sdRoundBox(px: f32, py: f32, hx: f32, hy: f32, r: f32) f32 {
     return shaders.sd_round_box(.{ px, py }, .{ hx, hy }, r);
+}
+
+fn clipCover(x: usize, y: usize, clip: Rect, radius: f32) f32 {
+    const p: [2]f32 = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+    return shaders.clip_mask(p, .{ clip.x, clip.y, clip.w, clip.h }, radius);
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) f32 {
@@ -1108,7 +1126,7 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
                             .a = rc.border.a + (col.a - rc.border.a) * inner,
                         };
                     }
-                    const a = col.a * cov;
+                    const a = col.a * cov * clipCover(x, y, rc.clip, rc.clip_radius);
                     blend(&target.pixels[y * target.stride_px + x], col.r * a, col.g * a, col.b * a, a);
                 };
                 stats.cmds += 1;
@@ -1135,7 +1153,7 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
                     const ty: u32 = @intFromFloat(std.math.clamp(@floor(v * ih), 0, ih - 1));
                     const s = img.pixels[@as(usize, ty) * img.stride_px + tx];
                     const sa: f32 = if (img.has_alpha and tc.has_alpha) @as(f32, @floatFromInt(s >> 24)) / 255.0 else 1.0;
-                    const k = cov * tc.opacity;
+                    const k = cov * tc.opacity * clipCover(x, y, tc.clip, tc.clip_radius);
                     blend(
                         &target.pixels[y * target.stride_px + x],
                         @as(f32, @floatFromInt((s >> 16) & 0xFF)) / 255.0 * k,
@@ -1165,13 +1183,14 @@ pub fn rasterizeCached(list: *const DrawList, target: *const SoftTarget, texture
                     const tx: usize = @intFromFloat(std.math.clamp(@floor((gc.uv[0] + (gc.uv[2] - gc.uv[0]) * fx) * aw), 0, aw - 1));
                     const ty: usize = @intFromFloat(std.math.clamp(@floor((gc.uv[1] + (gc.uv[3] - gc.uv[1]) * fy) * ah), 0, ah - 1));
                     const dst = &target.pixels[y * target.stride_px + x];
+                    const mask = clipCover(x, y, gc.clip, gc.clip_radius);
                     if (gc.color_glyph) {
                         const o = (ty * shelf.width + tx) * 4;
-                        const k = gc.color.a;
+                        const k = gc.color.a * mask;
                         blend(dst, @as(f32, @floatFromInt(px[o])) / 255.0 * k, @as(f32, @floatFromInt(px[o + 1])) / 255.0 * k, @as(f32, @floatFromInt(px[o + 2])) / 255.0 * k, @as(f32, @floatFromInt(px[o + 3])) / 255.0 * k);
                     } else {
                         const raw = @as(f32, @floatFromInt(px[ty * shelf.width + tx])) / 255.0;
-                        const cov = shaders.glyph_coverage(raw, .{ gc.color.r, gc.color.g, gc.color.b }, list.text_curve) * gc.color.a;
+                        const cov = shaders.glyph_coverage(raw, .{ gc.color.r, gc.color.g, gc.color.b }, list.text_curve) * gc.color.a * mask;
                         blend(dst, gc.color.r * cov, gc.color.g * cov, gc.color.b * cov, cov);
                     }
                 };

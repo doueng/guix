@@ -140,16 +140,17 @@
 (defn- reachable-dual-fns [all-fns root-body]
   (let [by-z (into {} (map (juxt :z identity) all-fns))
         direct-calls (fn [body] (distinct (keep #(when (= :call (:op %)) (:fn %)) (ast-nodes body))))]
-    (loop [todo (vec (direct-calls root-body)) seen #{} order []]
-      (if-let [z (first todo)]
-        (if (seen z)
-          (recur (subvec todo 1) seen order)
-          (let [f (by-z z)
-                _ (when-not f (throw (ex-info (str "glsl: unknown function " z) {:fn z})))
-                _ (when-not (:dual f) (throw (ex-info (str "glsl: shader calls non-^:dual function " (:name f)) {:fn (:name f)})))
-                sub (remove seen (direct-calls (:body f)))]
-            (recur (into (subvec todo 1) sub) (conj seen z) (conj order f))))
-        (vec (reverse order))))))
+    ;; GLSL has no forward references, so a function follows everything it calls.
+    (letfn [(visit [[seen order :as acc] z]
+              (if (seen z)
+                acc
+                (let [f (by-z z)
+                      _ (when-not f (throw (ex-info (str "glsl: unknown function " z) {:fn z})))
+                      _ (when-not (:dual f) (throw (ex-info (str "glsl: shader calls non-^:dual function " (:name f)) {:fn (:name f)})))
+                      [seen order] (visit-all [(conj seen z) order] (:body f))]
+                  [seen (conj order f)])))
+            (visit-all [acc body] (reduce visit acc (reverse (direct-calls body))))]
+      (second (visit-all [#{} []] root-body)))))
 
 (defn emit-dual-fn [f]
   (str (gty (:ret f)) " " (gident (:name f)) "("

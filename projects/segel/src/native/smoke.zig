@@ -248,7 +248,7 @@ pub fn run(comp: *native_comp.NativeCompositor, pixels: []u32) !Result {
     comp.out.compose(&comp.wl, &comp.sgtg2, comp.placed[0..comp.placed_count], comp.wl.output_scale);
     const half: f32 = @floatFromInt(W / 2);
     const win: @import("draw_list.zig").Rect = .{ .x = half, .y = 0, .w = half, .h = @floatFromInt(H) };
-    comp.out.list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, 1.0, comp.out.atlas, .{});
+    comp.out.list.addSgtg2(.{ .surface_id = 7, .hdr = &slab.hdr, .meta = res.meta, .slot = res.slot }, win, 0, 1.0, comp.out.atlas, .{});
     const frame = comp.out.render(null);
     if (!comp.out.readback(pixels)) return error.ReadbackFailed;
 

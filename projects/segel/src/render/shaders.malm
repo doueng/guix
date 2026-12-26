@@ -4,6 +4,14 @@
         inside (min (max (.x q) (.y q)) 0.0f32)]
     (- (+ inside outside) r)))
 
+(defn ^:dual ^f32 clip-mask [^vec2 p ^vec4 box ^f32 radius]
+  (if (<= radius 0.0f32)
+    1.0f32
+    (let [h (* (.zw box) 0.5f32)
+          r (min radius (min (.x h) (.y h)))
+          d (sd-round-box (- (- p (.xy box)) h) h r)]
+      (- 1.0f32 (smoothstep -0.5f32 0.5f32 d)))))
+
 (defshader quad_vert
   {:stage :vertex :target :gles100 :precision :highp
    :in [^vec2 a-pos ^vec2 a-uv]
@@ -33,12 +41,14 @@
      {:stage :fragment :target :gles100 :precision :highp :ext-oes ~ext?
       :in [^vec2 v-uv ^vec2 v-local]
       :uniforms [^vec2 u-size ^f32 u-radius ^f32 u-border-w
-                 ^vec4 u-border-col ^f32 u-opacity ^f32 u-has-alpha]
+                 ^vec4 u-border-col ^f32 u-opacity ^f32 u-has-alpha
+                 ^vec4 u-clip ^f32 u-clip-radius]
       :samplers [~(with-meta 'u-tex {:tag smp-ty})]}
      (let [half-sz (* u-size 0.5f32)
            r (min u-radius (min (.x half-sz) (.y half-sz)))
            d (sd-round-box (- v-local half-sz) half-sz r)
-           outer-a (- 1.0f32 (smoothstep -0.5f32 0.5f32 d))]
+           outer-a (* (clip-mask v-local u-clip u-clip-radius)
+                      (- 1.0f32 (smoothstep -0.5f32 0.5f32 d)))]
        (if (<= outer-a 0.001f32) (discard!))
        (let [raw (tex2d u-tex v-uv)]
          (let-mut [col (if (< u-has-alpha 0.5f32) (vec4 (.rgb raw) 1.0f32) raw)]
@@ -98,7 +108,8 @@
   {:stage :fragment :target :gles100 :precision :highp
    :in [^vec2 v-local]
    :uniforms [^vec2 u-size ^vec2 u-pad ^f32 u-radius ^f32 u-border-w
-              ^vec4 u-fill-col ^vec4 u-border-col ^f32 u-shadow-sigma ^vec4 u-shadow-col]}
+              ^vec4 u-fill-col ^vec4 u-border-col ^f32 u-shadow-sigma ^vec4 u-shadow-col
+              ^vec4 u-clip ^f32 u-clip-radius]}
   (let [box-sz (- u-size (* u-pad 2.0f32))
         half-sz (* box-sz 0.5f32)
         center (* u-size 0.5f32)
@@ -119,6 +130,7 @@
             (let [a (* (.a body) fill-a)
                   premul (vec4 (* (.rgb body) a) a)]
               (set! out-col (+ premul (* out-col (- 1.0f32 a))))))))
+      (set! out-col (* out-col (clip-mask v-local u-clip u-clip-radius)))
       (if (<= (.a out-col) 0.001f32) (discard!))
       (frag-color! out-col))))
 

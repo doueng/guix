@@ -109,7 +109,7 @@ fn isOpaque(format: u32) bool {
 const Rounding = enum { exact, outward };
 
 fn useOf(c: *const dl.TexCmd, i: usize, buffers: Lookup, out: Box, rounding: Rounding) ?Use {
-    if (c.radius > 0 or c.opacity < 1) return null;
+    if (c.radius > 0 or c.clip_radius > 0 or c.opacity < 1) return null;
     const buf = buffers.of(c) orelse return null;
     if (!c.has_alpha and !isOpaque(buf.format)) return null;
     if (buf.serial == 0 or buf.width == 0 or buf.height == 0 or buf.modifier == egl.DRM_FORMAT_MOD_INVALID) return null;

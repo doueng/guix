@@ -2,6 +2,9 @@
   (:require [babashka.fs :as fs]
             [clojure.java.shell :as sh]
             [clojure.string :as str]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]
             [malm.core :as m]
             [malm.emit :as e]
             [malm.glsl :as glsl]
@@ -126,5 +129,35 @@ test \"std140 and dual CPU sd_round_box\" {
       (do (println "ok   GLSL unified shaders: std140 (48/112B), ^:dual sd-round-box CPU==interp==GLSL, gles100+gles300, type gates") true)
       (do (println "FAIL GLSL unified shaders:" {:size (:size u) :off (:offset (by-z "u_blur_rect")) :zr zr :d-in d-in :d-out d-out :bad-swiz? bad-swiz? :non-dual-err? non-dual-err?}) false))))
 
+(def ^:private gen-calls
+  "Calls each function makes, by index: only to lower ones, so the graph has no cycle. The last entry is the shader."
+  (gen/bind (gen/choose 1 7)
+            (fn [n] (apply gen/tuple (for [i (range (inc n))]
+                                       (if (zero? i) (gen/return []) (gen/vector-distinct (gen/choose 0 (dec i)) {:min-elements (if (= i n) 1 0) :max-elements i})))))))
+
+(defn- calls->source [calls]
+  (let [body (fn [cs base] (reduce (fn [acc c] (str "(+ " acc " (dual-" c " " base "))")) base cs))]
+    (str (str/join "\n" (map-indexed (fn [i cs] (str "(defn ^:dual ^f32 dual-" i " [^f32 x] " (body cs "x") ")")) (butlast calls)))
+         "\n(defshader s {:stage :fragment} (frag-color! (vec4 " (body (last calls) "1.0f32") ")))")))
+
+(defn- reachable [calls from]
+  (into (set from) (mapcat #(reachable calls (calls %))) from))
+
+(defn test-dual-order []
+  (let [shared (atom 0)
+        p (prop/for-all [calls gen-calls]
+            (let [chk (m/checked-module (calls->source calls))
+                  names (map (comp parse-long second) (re-seq #"float dual_(\d+)\(float" (glsl/emit-shader chk (first (:shaders chk)))))
+                  root (last calls)]
+              (when (some (set root) (mapcat #(reachable calls (calls %)) root)) (swap! shared inc))
+              (and (= (sort names) (sort (reachable calls root)))
+                   (every? (fn [[before i]] (every? (set before) (calls i)))
+                           (map-indexed (fn [k i] [(take k names) i]) names)))))
+        r (tc/quick-check 200 p)
+        ok? (and (:pass? r) (>= @shared 40))]
+    (println (if ok? "ok  " "FAIL") "GLSL emits each reachable ^:dual function once, after everything it calls"
+             (if ok? "" {:shared @shared :seed (:seed r) :smallest (-> r :shrunk :smallest)}))
+    ok?))
+
 (defn -main []
-  (test-std140-and-glsl))
+  (and (test-std140-and-glsl) (test-dual-order)))
