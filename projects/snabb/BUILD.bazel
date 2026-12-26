@@ -4,7 +4,7 @@ load("@llvm//rules/experimental:llvm_fdo_binary.bzl", "llvm_fdo_binary")
 load("@llvm//rules/experimental:llvm_workload.bzl", "llvm_workload")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
-load("//tools/lint:defs.bzl", "snabb_only_test", "virke_guard_test", "zig_build_script_test")
+load("//tools/lint:defs.bzl", "orphaned_qnt_test", "snabb_only_test", "test_hygiene_test", "virke_guard_test", "zig_build_script_test")
 load("//tools/quint:defs.bzl", "quint_library", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_test")
 
@@ -517,3 +517,10 @@ sh_test(
     env_inherit = ["HOME"],
     tags = ["exclusive", "local", "perf"],
 )
+
+test_hygiene_test(
+    max_thread_sleep = 5,
+    max_with_redefs = 1,
+)
+
+orphaned_qnt_test()

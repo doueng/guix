@@ -166,26 +166,48 @@ tar -xz -C \"$dir\" && cd \"$dir\" && TMPDIR=\"$dir\" timeout 300 nice -n 10 \"$
 (defn orphaned-qnt-problems []
   (when (any-changed? #(or (str/ends-with? % ".qnt")
                            (re-find #"(?:^|/)(?:checks|bb|suites)\.edn$" %)
+                           (re-find #"(?:^|/)BUILD\.bazel$" %)
                            (= "Makefile" %)))
-    (let [qnts (filter #(and (str/ends-with? % ".qnt")
+    (let [tracked (filter #(fs/regular-file? (str c/root "/" %)) (c/tracked-files))
+          qnts (filter #(and (str/ends-with? % ".qnt")
                              (not (re-find #"^docs/|(?:^|/)test/(?:.*/)?fixtures/" %)))
-                       all-files)
+                       tracked)
           refs (filter #(or (re-find #"(?:^|/)(?:checks|bb|suites)\.edn$" %)
+                            (re-find #"(?:^|/)BUILD\.bazel$" %)
                             (re-find #"(?:^|/)Makefile$" %)
                             (re-find #"(?:^|/)(?:verify|check)[^/]*\.(?:bb|clj|cljs)$" %))
-                       all-files)
-          ref-texts (mapv (fn [r] [r (slurp (str c/root "/" r))]) refs)]
-      (for [q (sort qnts)
-            :let [q-name (str (fs/file-name q))
-                  q-dir (str (fs/parent q))]
-            :when (not-any? (fn [[r txt]]
-                              (or (str/includes? txt q)
-                                  (and (or (= (str (fs/parent r)) q-dir)
-                                           (str/starts-with? q-dir (str (fs/parent r) "/"))
-                                           (str/starts-with? r "desktop/build/checks/"))
-                                       (str/includes? txt q-name))))
-                            ref-texts)]
-        (str q ": orphaned .qnt spec; reference it from checks.edn, bb.edn, or a verification script")))))
+                       tracked)
+          ref-texts (mapv (fn [r] [r (slurp (str c/root "/" r))]) refs)
+          qnt-texts (into {} (for [q qnts] [q (slurp (str c/root "/" q))]))
+          direct? (fn [q]
+                    (let [q-name (str (fs/file-name q))
+                          q-dir (str (fs/parent q))]
+                      (boolean
+                       (some (fn [[r txt]]
+                               (or (str/includes? txt q)
+                                   (and (or (= (str (fs/parent r)) q-dir)
+                                            (str/starts-with? q-dir (str (fs/parent r) "/"))
+                                            (str/starts-with? r "desktop/build/checks/"))
+                                        (str/includes? txt q-name))))
+                             ref-texts))))
+          imported-by (fn [q]
+                        (let [dir (str (fs/parent q))
+                              txt (get qnt-texts q "")]
+                          (for [[_ target] (re-seq #"from\s+\"([^\"]+)\"" txt)
+                                :let [clean (str/replace target #"^\./" "")
+                                      fname (if (str/ends-with? clean ".qnt") clean (str clean ".qnt"))
+                                      cand (if (or (str/blank? dir) (= "." dir)) fname (str dir "/" fname))]
+                                :when (contains? qnt-texts cand)]
+                            cand)))
+          reachable (loop [seen (set (filter direct? qnts))
+                           queue (vec seen)]
+                      (if (empty? queue)
+                        seen
+                        (let [cur (peek queue)
+                              nxt (remove seen (imported-by cur))]
+                          (recur (into seen nxt) (into (pop queue) nxt)))))]
+      (for [q (sort (remove reachable qnts))]
+        (str q ": orphaned .qnt spec; reference it from BUILD.bazel, checks.edn, bb.edn, or a verification script")))))
 
 (defn test-hygiene-problems []
   (concat

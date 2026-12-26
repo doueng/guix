@@ -27,7 +27,7 @@
 (defn build-file?
   "Tests, e2e scripts and runners: the end-to-end ones are not named *test*."
   [f]
-  (and (re-find #"^desktop/build/.*\.(bb|clj|mjs|js)$" f)
+  (and (re-find #"^(?:desktop/build|projects/[^/]+/test)/.*\.(bb|clj|mjs|js)$" f)
        (not (own-file? f))
        (not (re-find #"/(vendor|node_modules)/" f))))
 
@@ -40,7 +40,7 @@
     :why "hand-written poll in test; use test-env/eventually, whose one bound outlasts a loaded laptop"}
    {:rx #"(?i)\bport\b[^\n]{0,80}(?:\(rand-int\b|Math\.random\b)" :files build-file?
     :why "guessed port, which another Worker's run can hold; use free-port of desktop/lib/test_env.clj or test-env.mjs"}
-   {:rx #"(?:~|/home/[^/]+|/)/projects/virke\b" :files build-file?
+   {:rx #"(?:~|/home/[^/]+|\bhome\b[^\"\n]{0,8}\")/projects/virke\b" :files build-file?
     :why "reads an external live virke checkout, so another Worker's commit there fails this repo's check; use checkouts/link-pinned! or in-repo projects/virke"}])
 
 (defn- comment-line? [line] (boolean (re-find #"^\s*(;|//)" line)))

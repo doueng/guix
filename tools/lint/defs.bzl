@@ -171,3 +171,147 @@ def pattern_lint_test(name, srcs, script_lines, tags = None, size = "small"):
         size = size,
         tags = tags if tags != None else ["lint"],
     )
+
+def test_hygiene_test(
+        name = "test_hygiene_test",
+        srcs = None,
+        max_with_redefs = 0,
+        max_thread_sleep = 0,
+        max_poll_loops = 0,
+        tags = None,
+        size = "small"):
+    """Enforce shared checks.test-hygiene across project test/harness files with optional ratchet ceilings."""
+    pkg = native.package_name()
+    if srcs == None:
+        srcs = native.glob(
+            [
+                "test/**/*.clj",
+                "test/**/*.cljs",
+                "test/**/*.bb",
+                "test/**/*.js",
+                "test/**/*.mjs",
+            ],
+            exclude = [
+                "**/node_modules/**",
+                "**/vendor/**",
+            ],
+            allow_empty = True,
+        )
+    snabb_test(
+        name = name,
+        chdir = pkg,
+        data = ["//desktop/build/checks:lint_clj"] + srcs,
+        expr = """(require '[babashka.fs :as fs] '[clojure.string :as str])
+(load-file (str (System/getenv "RUNFILES_ROOT") "/desktop/build/checks/test_hygiene.clj"))
+(let [pkg "{pkg}"
+      files (->> (file-seq (fs/file "."))
+                 (filter fs/regular-file?)
+                 (map #(str (fs/relativize "." %)))
+                 (remove #(or (str/starts-with? % ".") (str/includes? % "/.")))
+                 sort)
+      hits (vec (for [rel files
+                      :let [f (if (str/blank? pkg) rel (str pkg "/" rel))]
+                      :when (or (checks.test-hygiene/test-file? f)
+                                (checks.test-hygiene/harness-file? f)
+                                (checks.test-hygiene/build-file? f))
+                      [n why] (checks.test-hygiene/problems f (slurp rel))]
+                  [f n why]))
+      kind (fn [[_ _ w]]
+             (cond
+               (str/includes? w "with-redefs") :redefs
+               (str/includes? w "Thread/sleep") :sleep
+               (str/includes? w "hand-written poll") :poll
+               :else :hard))
+      grouped (group-by kind hits)
+      errs (cond-> (vec (for [[f n w] (:hard grouped)] (str f ":" n ": " w)))
+             (> (count (:redefs grouped)) {max_redefs})
+             (conj (str "with-redefs count " (count (:redefs grouped)) " exceeds ceiling {max_redefs}:"
+                        "\\n" (str/join "\\n" (map (fn [[f n w]] (str "  " f ":" n ": " w)) (:redefs grouped)))))
+             (> (count (:sleep grouped)) {max_sleep})
+             (conj (str "Thread/sleep count " (count (:sleep grouped)) " exceeds ceiling {max_sleep}:"
+                        "\\n" (str/join "\\n" (map (fn [[f n w]] (str "  " f ":" n ": " w)) (:sleep grouped)))))
+             (> (count (:poll grouped)) {max_poll})
+             (conj (str "hand-written poll count " (count (:poll grouped)) " exceeds ceiling {max_poll}:"
+                        "\\n" (str/join "\\n" (map (fn [[f n w]] (str "  " f ":" n ": " w)) (:poll grouped))))))]
+  (when (seq errs)
+    (run! #(binding [*out* *err*] (println %)) errs)
+    (System/exit 1))
+  (println (format "test-hygiene: ok (with-redefs %d/{max_redefs}, Thread/sleep %d/{max_sleep}, polls %d/{max_poll})"
+                   (count (:redefs grouped)) (count (:sleep grouped)) (count (:poll grouped)))))""".format(
+            pkg = pkg,
+            max_redefs = max_with_redefs,
+            max_sleep = max_thread_sleep,
+            max_poll = max_poll_loops,
+        ),
+        size = size,
+        tags = tags if tags != None else ["lint"],
+    )
+
+def orphaned_qnt_test(name = "orphaned_qnt_test", srcs = None, tags = None, size = "small"):
+    """Fail if any project .qnt spec is not referenced by BUILD.bazel, checks.edn, bb.edn, or a verify/check script."""
+    pkg = native.package_name()
+    if srcs == None:
+        srcs = native.glob(
+            [
+                "BUILD.bazel",
+                "bb.edn",
+                "**/*.qnt",
+                "**/checks.edn",
+                "**/verify*.clj",
+                "**/verify*.bb",
+                "**/check*.clj",
+                "**/check*.bb",
+            ],
+            exclude = [
+                "docs/**",
+                "**/test/**/fixtures/**",
+                "**/node_modules/**",
+                "**/vendor/**",
+            ],
+            allow_empty = True,
+        )
+    snabb_test(
+        name = name,
+        chdir = pkg,
+        data = srcs,
+        expr = """(require '[babashka.fs :as fs] '[clojure.string :as str])
+(let [files (->> (file-seq (fs/file "."))
+                 (filter fs/regular-file?)
+                 (map #(str (fs/relativize "." %)))
+                 (remove #(or (str/starts-with? % ".") (str/includes? % "/.")))
+                 sort)
+      qnts (filter #(and (str/ends-with? % ".qnt")
+                         (not (re-find #"^docs/|(?:^|/)test/(?:.*/)?fixtures/" %)))
+                   files)
+      refs (remove #(str/ends-with? % ".qnt") files)
+      ref-texts (mapv slurp refs)
+      qnt-texts (into {} (for [q qnts] [q (slurp q)]))
+      direct? (fn [q]
+                (let [bn (str (fs/file-name q))]
+                  (boolean (some #(or (str/includes? % q) (str/includes? % bn)) ref-texts))))
+      imported-by (fn [q]
+                    (let [dir (str (fs/parent q))
+                          txt (get qnt-texts q "")]
+                      (for [[_ target] (re-seq #"from\\s+\\"([^\\"]+)\\"" txt)
+                            :let [clean (str/replace target #"^\\./" "")
+                                  fname (if (str/ends-with? clean ".qnt") clean (str clean ".qnt"))
+                                  cand (if (or (str/blank? dir) (= "." dir)) fname (str dir "/" fname))]
+                            :when (contains? qnt-texts cand)]
+                        cand)))
+      reachable (loop [seen (set (filter direct? qnts))
+                       queue (vec seen)]
+                  (if (empty? queue)
+                    seen
+                    (let [cur (peek queue)
+                          nxt (remove seen (imported-by cur))]
+                      (recur (into seen nxt) (into (pop queue) nxt)))))
+      orphans (remove reachable qnts)]
+  (when (seq orphans)
+    (doseq [q orphans]
+      (binding [*out* *err*]
+        (println (str q ": orphaned .qnt spec; reference it from BUILD.bazel, checks.edn, bb.edn, or a verify script"))))
+    (System/exit 1))
+  (println (str "orphaned-qnt: ok (" (count qnts) " spec(s) referenced)")))""",
+        size = size,
+        tags = tags if tags != None else ["lint"],
+    )

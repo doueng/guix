@@ -356,7 +356,8 @@
    :paths ["desktop/lib/test_env.clj" "desktop/lib/test-env.mjs" "desktop/lib/session.clj" "desktop/build/test-env/**"]
    :checks ["snabb desktop/build/test-env/test.bb"]}
   {:name "test-hygiene lint"
-   :paths ["desktop/build/checks/test_hygiene.clj" "desktop/build/checks/test-hygiene-test.bb"]
+   :paths ["desktop/build/checks/test_hygiene.clj" "desktop/build/checks/test-hygiene-test.bb"
+           "desktop/build/checks/BUILD.bazel"]
    :checks ["snabb desktop/build/checks/test-hygiene-test.bb"]}
   {:name "live-paths lint"
    :paths ["desktop/build/checks/live_paths.clj" "desktop/build/checks/live-paths-test.bb"]

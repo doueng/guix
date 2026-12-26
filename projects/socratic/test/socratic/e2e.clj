@@ -17,11 +17,15 @@
         (when (zero? exit) (some #(when-not (str/ends-with? % "-doc") %) (str/split-lines (str/trim out)))))
       (throw (ex-info "No WebKitGTK: guix build webkitgtk-for-gtk3 failed" {}))))
 
+(defn- free-port []
+  (with-open [s (java.net.ServerSocket. 0)]
+    (.getLocalPort s)))
+
 (defn webkit
   ([] (webkit {}))
   ([env]
    (let [root (webkit-root)
-         port (+ 4400 (rand-int 400))
+         port (free-port)
          driver (p/process {:out :discard :err :discard :extra-env env} (str root "/bin/WebKitWebDriver") (str "--port=" port))
          base (str "http://127.0.0.1:" port)
          call (fn [method path & [body]]
@@ -75,7 +79,7 @@
   (let [results (atom [])
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)
         shot! (fn [n] (try ((:shot d) (str (fs/path shots (str n ".png")))) (catch Exception _ nil)))
-        port (+ 21000 (rand-int 9000))
+        port (free-port)
         url (str "http://127.0.0.1:" port "/")
         srv (atom (serve! env-data port))]
     (try

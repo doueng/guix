@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//tools/lint:defs.bzl", "snabb_only_test")
+load("//tools/lint:defs.bzl", "orphaned_qnt_test", "snabb_only_test")
 load("//tools/quint:defs.bzl", "quint_library", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
@@ -472,3 +472,5 @@ sh_test(
     env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
     tags = ["exclusive", "local", "perf"],
 )
+
+orphaned_qnt_test()

@@ -61,7 +61,7 @@
                               {:id id :final (get @detail-text id) :final-from (str "W" (subs id 1))
                                :progress [(str "   12-18 17:00  finished  " id " done")]})))
 (alter-var-root #'varv/tell-selection! (constantly (fn [])))
-; test-hygiene: ok, a real fold default, less one heading
+; A real fold default, less one heading.
 (alter-var-root #'tern.varv.view/default-folds (fn [f] (fn [lines split?] (set (remove #(str/ends-with? % "/History") (f lines split?))))))
 (def real-pane varv/pane)
 (alter-var-root #'varv/pane (constantly (fn [s] (case s

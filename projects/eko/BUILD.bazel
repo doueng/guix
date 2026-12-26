@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
-load("//tools/lint:defs.bzl", "virke_guard_test", "zig_build_script_test")
+load("//tools/lint:defs.bzl", "test_hygiene_test", "virke_guard_test", "zig_build_script_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -157,3 +157,5 @@ sh_test(
     env_inherit = ["HOME", "EKO_MODEL", "XDG_RUNTIME_DIR"],
     tags = ["apple-m1", "e2e", "exclusive", "local", "manual"],
 )
+
+test_hygiene_test()

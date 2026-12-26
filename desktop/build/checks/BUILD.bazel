@@ -1,0 +1,9 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "lint_clj",
+    srcs = [
+        "live_paths.clj",
+        "test_hygiene.clj",
+    ],
+)

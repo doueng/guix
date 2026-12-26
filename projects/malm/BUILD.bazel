@@ -1,5 +1,5 @@
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
-load("//tools/lint:defs.bzl", "snabb_only_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -135,3 +135,5 @@ snabb_test(
     },
     tags = ["malm", "slow", "manual"],
 )
+
+test_hygiene_test()

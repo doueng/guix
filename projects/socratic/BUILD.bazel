@@ -1,7 +1,7 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//tools/lint:defs.bzl", "snabb_only_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -103,4 +103,9 @@ sh_test(
     data = ["bb.edn"],
     env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
     tags = ["e2e", "local", "manual", "slow"],
+)
+
+test_hygiene_test(
+    max_poll_loops = 2,
+    max_thread_sleep = 6,
 )

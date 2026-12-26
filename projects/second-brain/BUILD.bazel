@@ -1,4 +1,5 @@
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("//tools/lint:defs.bzl", "test_hygiene_test")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -55,3 +56,5 @@ BRAIN_TEST_NAMESPACES = [
     )
     for ns in BRAIN_TEST_NAMESPACES
 ]
+
+test_hygiene_test(max_with_redefs = 4)

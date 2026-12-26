@@ -2,7 +2,7 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_library", "zig_test")
-load("//tools/lint:defs.bzl", "pattern_lint_test", "snabb_only_test", "virke_guard_test", "zig_build_script_test")
+load("//tools/lint:defs.bzl", "orphaned_qnt_test", "pattern_lint_test", "snabb_only_test", "test_hygiene_test", "virke_guard_test", "zig_build_script_test")
 load("//tools/malm:defs.bzl", "malm_zig_module")
 load("//tools/quint:defs.bzl", "quint_test")
 load("//tools/snabb:defs.bzl", "snabb_image_binary", "snabb_library", "snabb_test")
@@ -249,3 +249,10 @@ sh_test(
     env_inherit = ["HOME"],
     tags = ["exclusive", "local", "perf"],
 )
+
+test_hygiene_test(
+    max_poll_loops = 2,
+    max_thread_sleep = 5,
+)
+
+orphaned_qnt_test()

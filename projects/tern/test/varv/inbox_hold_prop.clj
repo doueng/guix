@@ -42,7 +42,7 @@
     :thread {:ok {:id (:id args) :events []}}
     :events {:ok []}
     {:ok nil}))
-;; test-hygiene: ok, controller transport: the socket call to varv's controller, answered by the fake above.
+;; Controller transport: the socket call to varv's controller, answered by the fake above.
 (alter-var-root #'varv.super.client/call! (constantly (fn ([r] (serve r)) ([_ r] (serve r)))))
 
 (defn posted

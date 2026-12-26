@@ -1,6 +1,6 @@
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
-load("//tools/lint:defs.bzl", "snabb_only_test", "zig_build_script_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test", "zig_build_script_test")
 load("//tools/malm:defs.bzl", "malm_run_test", "malm_zig_module")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
@@ -101,3 +101,5 @@ snabb_test(
     ],
     deps = [":utkik_lib"],
 )
+
+test_hygiene_test(max_poll_loops = 1)
