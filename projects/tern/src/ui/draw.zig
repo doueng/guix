@@ -1687,6 +1687,7 @@ test "a pair attached shows no blank screen before its first frame, and its firs
     try drain(bot.master, &got);
     try t.expect(countOf(got.items, "\x1b[>1u") == 1);
     try t.expect(countOf(got.items, "\x1b[?1004h") == 1);
+    try t.expect(countOf(got.items, "\x1b[?2004h") == 1);
     try t.expect(countOf(got.items, "\x1b[?1049h") == 0);
     try t.expect(countOf(got.items, "\x1b[2J") == 0);
     got.clearRetainingCapacity();

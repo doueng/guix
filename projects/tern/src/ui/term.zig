@@ -9,7 +9,8 @@ const Key = keys.Key;
 pub const out_max = 1 << 20;
 var out_bufs: [2][out_max]u8 = undefined;
 var out_lens = [2]usize{ 0, 0 };
-const setup = "\x1b[?1049h\x1b[?2004h";
+const ask_input = "\x1b[>1u\x1b[?2004h";
+const setup = "\x1b[?1049h";
 var setup_due = [2]bool{ false, false };
 pub var written: u64 = 0;
 pub var writes = [2]u64{ 0, 0 };
@@ -64,7 +65,7 @@ pub fn enter() !void {
     const act = posix.Sigaction{ .handler = .{ .handler = onWinch }, .mask = posix.sigemptyset(), .flags = 0 };
     posix.sigaction(posix.SIG.WINCH, &act, null);
     to(0);
-    write("\x1b[>1u");
+    write(ask_input);
     flushTo(0);
     setup_due[0] = true;
 }
@@ -89,7 +90,7 @@ pub fn attach(in: posix.fd_t, out_fd: posix.fd_t) !void {
     in_lens[1] = 0;
     out_lens[1] = 0;
     to(1);
-    write("\x1b[>1u");
+    write(ask_input);
     flushTo(1);
     to(0);
     wantFocus();
@@ -547,10 +548,10 @@ test "property: random streams of control, UTF-8, CSI, SS3, Alt and paste sequen
         try std.testing.expectEqualSlices(Key, expected.items, got);
     }
     {
-        const got = try decodeAll("\x1b[200~pasted \xf0\x9f\x98\x80 text\x1b[201~x", a);
+        const got = try decodeAll("\x1b[200~pasted\r\xf0\x9f\x98\x80\r\n\n\r\rtext\r\x1b[201~x", a);
         defer a.free(got);
         try std.testing.expectEqualSlices(Key, &.{ keys.paste, 'x' }, got);
-        try std.testing.expectEqualStrings("pasted \xf0\x9f\x98\x80 text", paste.items);
+        try std.testing.expectEqualStrings("pasted\n\xf0\x9f\x98\x80\n\n\n\ntext\n", paste.items);
     }
     for (0..trials) |_| {
         const len = rnd.intRangeAtMost(usize, 1, 96);
@@ -607,8 +608,22 @@ test "property: hostile CSI/SS3/UTF-8 sequences and ESC floods never leak keys o
     try std.testing.expectEqualSlices(Key, &.{keys.esc}, got_flood);
 }
 
+/// Terminals send a pasted newline as CR. Returns the length after CRLF and CR become LF in place.
+fn crToLf(s: []u8) usize {
+    var n: usize = 0;
+    var last: u8 = 0;
+    for (s) |c| {
+        defer last = c;
+        if (c == '\n' and last == '\r') continue;
+        s[n] = if (c == '\r') '\n' else c;
+        n += 1;
+    }
+    return n;
+}
+
 fn readPaste() void {
     paste.clearRetainingCapacity();
+    defer paste.shrinkRetainingCapacity(crToLf(paste.items));
     const end_seq = "\x1b[201~";
     var guard: usize = 0;
     while (guard < 1 << 20) : (guard += 1) {

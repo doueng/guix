@@ -266,6 +266,7 @@ write_file(
         'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
         '"{snabb}" test/resume_test.clj "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
         '"{snabb}" test/scroll_frames.clj "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
+        '"{snabb}" test/paste_e2e.clj "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
         'for s in reload wrap clipboard popup popup-stall glass varv-glass varv-pages latin1 anchor messages shebang filecolor; do',
         '  "{snabb}" test/screen.clj "$s" "$tern_bin"'.format(snabb = GUIX_PATHS["snabb"]),
         "done",

@@ -46,16 +46,17 @@
              {"KAJ_SOCKET" (str rt "/kaj.sock")})))
 
 (defn start!
-  "A headless Kaj whose one pane runs argv in cwd at cols x rows. Returns a
-  handle for the other functions; stop! it."
-  [{:keys [cmd cwd size env]}]
+  "A headless Kaj whose one pane runs argv in cwd at cols x rows, over plain VT
+  unless NATIVE? leaves it Kaj's native surface. Returns a handle for the
+  other functions; stop! it."
+  [{:keys [cmd cwd size env native?]}]
   (let [rt (str (fs/create-temp-dir {:prefix "kajdrive-"}))
         _ (doseq [d ["run" "home" "config" "state"]] (fs/create-dirs (str rt "/" d)))
         go (str rt "/go")
         launcher (str rt "/launch.sh")
         env (base-env env rt)]
     (spit launcher (str "#!/bin/sh\nwhile [ ! -e " go " ]; do sleep 0.01; done\ncd "
-                        (pr-str (str cwd)) " || exit 1\nunset KAJ_NATIVE_FD\nexec"
+                        (pr-str (str cwd)) " || exit 1\n" (when-not native? "unset KAJ_NATIVE_FD\n") "exec"
                         (apply str (map #(str " '" (str/replace (str %) "'" "'\\''") "'") cmd)) "\n"))
     (fs/set-posix-file-permissions launcher "rwx------")
     (let [env (assoc env "KAJ_SHELL" launcher "SHELL" "/bin/sh")
