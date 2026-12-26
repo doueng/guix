@@ -16,10 +16,15 @@
   (let [seed (some-> (System/getenv "BRAIN_PROP_SEED") parse-long)
         scale-env (some-> (System/getenv "PROPS_SCALE") parse-long)
         fast? (and (nil? scale-env) (= "fast" (System/getenv "TEST_BUDGET")))
-        n (if fast? (max 20 (quot (+ trials 1) 2)) (* (or scale-env 1) trials))
+        full (* (or scale-env 1) trials)
+        n (if fast? (max 20 (quot (+ trials 1) 2)) full)
         seen (atom #{})
-        result (binding [*reached* seen]
-                 (tc/quick-check n property :seed (or seed (System/nanoTime)) :max-size 30))
+        run-once (fn [k s] (binding [*reached* seen] (tc/quick-check k property :seed s :max-size 30)))
+        s0 (or seed (System/nanoTime))
+        result (run-once n s0)
+        result (if (and fast? (not seed) (:pass? result) (< n full) (seq (set/difference (set reach) @seen)))
+                 (update (run-once (- full n) (inc s0)) :num-tests + (:num-tests result))
+                 result)
         missing (when-not seed (set/difference (set reach) @seen))
         ok? (and (:pass? result) (empty? missing))]
     (println (if ok? "ok  " "FAIL") title (str "BRAIN_PROP_SEED=" (:seed result)) (:num-tests result) "trials")

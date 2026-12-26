@@ -266,6 +266,7 @@ VARV_TESTS = {
     "pause_mbt_test": ([":varv_model", ":vendor_quint"], ["test/varv/gens/pause.clj", "verify/quint/super.qnt"]),
     "neon_property_test": ([":varv_super"], VARV_PRINCIPLES),
     "prereview_test": ([":varv_workflow"], VARV_PRINCIPLES),
+    "props_test": ([], []),
     "queue_test": ([":varv_client"], []),
     "repl_test": ([":varv_check_cache", ":varv_session"], ["test/varv/test_runner.clj"]),
     "replay_test": ([":varv_eval"], []),
