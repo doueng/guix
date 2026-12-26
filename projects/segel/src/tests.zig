@@ -51,6 +51,7 @@ const TestCfg = struct {
 
 test {
     _ = @import("input/landing_test.zig");
+    _ = @import("input/accel_test.zig");
     _ = @import("native/scanout_test.zig");
     _ = @import("hal/planes_test.zig");
 }
