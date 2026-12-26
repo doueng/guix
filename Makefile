@@ -98,7 +98,6 @@ $(PIERRE_DIFF)/node_modules: $(PIERRE_DIFF)/package.json $(PIERRE_DIFF)/bun.lock
 	cd $(PIERRE_DIFF) && bun install --frozen-lockfile
 	touch $@
 
-OILFM ?= $(HOME)/projects/oilfm
 VARV ?= $(or $(VARV_CHECKOUT),projects/varv)
 
 build:
@@ -114,7 +113,7 @@ endif
 else ifeq ($(NAME),home)
 	$(HOME_BUILD)
 else ifeq ($(NAME),oilfm)
-	cd "$(OILFM)" && scripts/vendor-gpui && scripts/cargo build --release -p oilfm
+	bazel build //projects/oilfm:oilfm_release
 else ifeq ($(NAME),pi-sci)
 	$(if $(PI_SCI_OUTPUTS),$(MAKE) $(PI_SCI_OUTPUTS),@echo 'No pi-sci checkout at $(PI_SCI)' >&2; exit 1)
 else ifeq ($(NAME),pierre-diff-ansi)

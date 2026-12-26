@@ -1,9 +1,12 @@
 #!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p])
-(let [dir (or (System/getenv "OILFM") (str (fs/home) "/projects/oilfm"))
-      bin (str dir "/target/release/oilfm")]
-  (when-not (fs/executable? bin)
-    (let [msg (str "oilfm is not built (" bin " is missing): run make build NAME=oilfm")]
+(let [repo (str (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))
+      candidates [(System/getenv "OILFM_BIN")
+                  (str repo "/bazel-bin/projects/oilfm/oilfm_release")
+                  (str repo "/bazel-bin/projects/oilfm/oilfm")]
+      bin (some #(when (and % (fs/executable? %)) %) candidates)]
+  (when-not bin
+    (let [msg "oilfm is not built: run `make build NAME=oilfm`"]
       (binding [*out* *err*] (println msg))
       (try (p/shell {:continue true :out :string :err :string} "notify-send" "oilfm" msg)
            (catch Exception _))
