@@ -1,5 +1,5 @@
 #!/usr/bin/env snabb
-(require '[babashka.fs :as fs] '[clojure.test :refer [deftest is run-tests]]
+(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str] '[clojure.test :refer [deftest is run-tests]]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop])
 (load-file (str (fs/path (fs/parent *file*) "../../bin/builder-prebuild")))
 (alias 'bp 'builder-prebuild)
@@ -252,6 +252,43 @@
     (is (= g-rev (:guix-rev spec)))
     (is (= lock (:lock-text spec)))
     (is (= ["segel" "tern"] (:changed spec)))
+    (fs/delete-tree d)))
+
+(defn git-out [dir & args]
+  (str/trim (:out (apply p/shell {:dir (str dir) :out :string :err :string} "git" args))))
+
+(def gen-lock
+  "checkouts.lock at the pushed commit: absent, only comments (all projects in the repo), or with a pin."
+  (gen/elements [nil ";; every project lives in projects/\n"
+                 "(checkout (name \"segel\") (commit \"2222222222222222222222222222222222222222\") (sha256 \"0\"))\n"]))
+
+(deftest the-builder-builds-the-last-pushed-commit
+  (let [d (fs/create-temp-dir)
+        src (str d "/src")
+        _ (do (fs/create-dirs src) (git-out src "init" "-q" "-b" "master"))
+        tree (git-out src "write-tree")
+        revs (vec (for [n (range 3)]
+                    (git-out src "-c" "user.name=t" "-c" "user.email=t@localhost" "commit-tree" "-m" (str n) tree)))
+        ;; Counts a push with a lock followed by one without, which once left pins-lock behind.
+        reached (atom 0)
+        runs (atom 0)
+        promise (prop/for-all [pushes (gen/vector (gen/tuple (gen/elements revs) gen-lock) 1 5)]
+                  (let [run (str d "/" (swap! runs inc))
+                        remote (str run "/guix.git")
+                        push (fn [git-dir refspec] (git-out src (str "--git-dir=" git-dir) "push" "--force" "--quiet" remote refspec))]
+                    (fs/create-dirs run)
+                    (git-out run "init" "-q" "--bare" remote)
+                    (when (some (fn [[[_ a] [_ b]]] (and a (nil? b))) (partition 2 1 pushes)) (swap! reached inc))
+                    (every? (fn [[rev lock]]
+                              (let [id (bp/push-build! push (str src "/.git") rev lock [] (str run "/pins.git"))
+                                    picked (bp/pushed-rev remote)]
+                                (and (= id picked)
+                                     (= {:guix-rev rev :lock-text lock}
+                                        (select-keys (bp/resolve-build-spec remote picked) [:guix-rev :lock-text])))))
+                            pushes)))
+        result (tc/quick-check 25 promise :seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis)))]
+    (is (:pass? result) (pr-str (select-keys result [:seed :shrunk])))
+    (is (pos? @reached) "no case pushed without a lock after one with a lock")
     (fs/delete-tree d)))
 
 (deftest manifests-finds-top-level-manifests-dir

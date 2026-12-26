@@ -54,6 +54,7 @@ pub var mark_rescans: u64 = 0;
 const Range = struct { lo: usize, hi: usize };
 var segments: [limits.gc_segments_max]Range = undefined;
 var segments_len: u32 = 0;
+var program_segments_len: u32 = 0;
 var pagemap_fd: ?std.posix.fd_t = null;
 
 pub fn init(heap_len: usize) !void {
@@ -220,13 +221,16 @@ pub fn due() bool {
     return on and heap.allocated_bytes >= heap.budget_bytes;
 }
 
-pub fn writableSegments() []const Range {
+/// The writable segments of the main program, without its shared libraries.
+/// dl_iterate_phdr visits the main program first.
+pub fn programSegments() []const Range {
     if (segments_len == 0) findSegments();
-    return segments[0..segments_len];
+    return segments[0..program_segments_len];
 }
 
 fn findSegments() void {
     segments_len = 0;
+    program_segments_len = 0;
     std.posix.dl_iterate_phdr({}, error{SegmentsFull}, segmentFound) catch {};
     std.debug.assert(segments_len > 0);
 }
@@ -241,6 +245,7 @@ fn segmentFound(info: *std.posix.dl_phdr_info, size: usize, _: void) error{Segme
         segments[segments_len] = .{ .lo = lo, .hi = lo + ph.memsz };
         segments_len += 1;
     }
+    if (program_segments_len == 0) program_segments_len = segments_len;
 }
 
 pub noinline fn collect() void {

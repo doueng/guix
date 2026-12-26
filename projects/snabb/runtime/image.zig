@@ -128,11 +128,13 @@ fn registered(addr: usize) bool {
 /// One that points into the heap being saved would come back empty, so the dump
 /// looks for such words in the program's writable data. That covers binaries
 /// that embed snabb too: their natives must fill such caches after the load.
+/// Shared libraries are left out: no image restores them, and their constants
+/// can equal a heap address (Mesa's libgallium holds 0x100000004010).
 fn unregisteredRoots(found: []usize) []usize {
     const heap_bytes = heap.heapSlice();
     const code_bytes = heap.codeSlice();
     var n: usize = 0;
-    for (gc.writableSegments()) |s| {
+    for (gc.programSegments()) |s| {
         var at = std.mem.alignForward(usize, s.lo, @sizeOf(usize));
         while (at + @sizeOf(usize) <= s.hi) : (at += @sizeOf(usize)) {
             const w = @as(*const usize, @ptrFromInt(at)).*;

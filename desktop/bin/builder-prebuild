@@ -131,6 +131,17 @@
                      (str " (" (str/join "," (sort (distinct changed-names))) ")"))))))
     (str/trim (:out (git! "rev-parse" "HEAD")))))
 
+(defn push-build!
+  "Push guix commit `rev` and the build-id that names it with `push` (a function of
+  git dir and refspec); returns the build-id. The builder builds pins-lock whenever
+  that ref exists, so a push without pins must move it too."
+  [push git-dir rev lock-text changed-names & [pins-dir]]
+  (let [pins-dir (or pins-dir (str ci-state "/pins.git"))
+        build-id (record-pins-commit! rev lock-text changed-names pins-dir)]
+    (push git-dir (str rev ":refs/heads/prebuild"))
+    (push (str pins-dir "/.git") (str build-id ":refs/heads/pins-lock"))
+    build-id))
+
 (defn push! [& [revset quiet? {:keys [live-pins?]}]]
   (let [jj (if quiet? ["jj" "--ignore-working-copy"] ["jj"])
         rev (apply out {:dir @repo} (concat jj ["log" "--no-graph" "-r" (or revset "@") "-T" "commit_id"]))
@@ -162,12 +173,7 @@
                          (#(when (zero? (:exit %)) (str/trim (:out %)))))]
         (when main (push gdir (str main ":refs/heads/sim-varv")))))
     (println "prebuild" rev "on" host)
-    (push git-dir (str rev ":refs/heads/prebuild"))
-    (if lock-text
-      (let [build-id (record-pins-commit! rev lock-text changed-names)]
-        (push (str ci-state "/pins.git/.git") (str build-id ":refs/heads/pins-lock"))
-        build-id)
-      rev)))
+    (push-build! push git-dir rev lock-text changed-names)))
 
 (defn push-and-build [& [revset]]
   (let [build-id (push! revset false {:live-pins? false})]
@@ -856,8 +862,8 @@
   (doseq [s services]
     (apply p/shell (builder/ssh builder/deploy-key "root" "herd" "restart" s))))
 
-(defn pushed-rev []
-  (let [git-dir (str state "/guix.git")
+(defn pushed-rev [& [git-dir]]
+  (let [git-dir (or git-dir (str state "/guix.git"))
         rev-of (fn [ref]
                  (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true}
                                                    "git" (str "--git-dir=" git-dir) "rev-parse" "--verify" "-q" ref)]
