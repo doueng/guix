@@ -48,6 +48,8 @@
         r-clip-int (smt/verify-fn clip-chk "box-intersect")
         r-clip-sub (smt/verify-fn clip-chk "subtract-one")
         r-clip-pbt (pbt/test-fn clip-chk "box-intersect" {:trials 60 :solve-reach? true})
+        log-chk (m/checked "(defn ^f32 f [^f32 x] {:requires [(> x 0.0f32)]} (log x)) (defn ^i32 main [] 0)")
+        r-log (smt/verify-fn log-chk "f")
         ok? (and (= :proved (:status r-safe))
                  (= :counterexample (:status r-bug))
                  (= {"a" -128 "b" -1} (:args r-bug))
@@ -58,7 +60,8 @@
                  (= :proved (:status r-clip-int))
                  (= :proved (:status r-clip-sub))
                  (:pass? r-clip-pbt)
-                 (= 2 (:reached r-clip-pbt)))]
+                 (= 2 (:reached r-clip-pbt))
+                 (= :unknown (:status r-log)))]
     (if ok?
       (do (println "ok   SMT & hybrid PBT: proved safe-rem, box-intersect, subtract-one; caught buggy-quot (-128/-1); solved :reach") true)
       (do (println "FAIL SMT & hybrid PBT:" {:safe r-safe :bug r-bug :pbt r-pbt :clip-int r-clip-int :clip-sub r-clip-sub :clip-pbt r-clip-pbt}) false))))

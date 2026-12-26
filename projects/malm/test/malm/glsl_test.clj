@@ -53,14 +53,18 @@
           col (.rgb (tex2d u-blur uv))]
       (frag-color! (* (vec4 (grade col u-tint) 1.0f32) (* aa (* u-opacity (+ 0.5f32 (* 0.5f32 e)))))))))
 
+(defn ^:dual ^f32 pow-gamma [^f32 x ^f32 g]
+  (if (<= x 0.0f32) 0.0f32 (exp (* g (log x)))))
+
 (defshader edge_frag_300
   {:stage :fragment :target :gles300 :precision :highp
    :in [^vec2 v-local]
    :uniforms GlassEdgeUniforms
    :samplers [^sampler2d u-blur ^sampler2d u-sharp]}
   (let [h (* u-size 0.5f32)
-        d (sd-round-box (- v-local h) h (min u-radius (min (.x h) (.y h))))]
-    (frag-color! (vec4 d 0.0f32 0.0f32 1.0f32))))
+        d (sd-round-box (- v-local h) h (min u-radius (min (.x h) (.y h))))
+        p (pow-gamma (clamp u-opacity 0.0f32 1.0f32) 0.5f32)]
+    (frag-color! (vec4 d p 0.0f32 1.0f32))))
 ")
 
 (defn- zig-cmd [] (or (System/getenv "MALM_ZIG") "zig"))
@@ -84,14 +88,17 @@ test \"std140 and dual CPU sd_round_box\" {
     const d_out = s.sd_round_box(.{ 60.0, 0.0 }, .{ 50.0, 25.0 }, 8.0);
     try std.testing.expectApproxEqAbs(@as(f32, -25.0), d_in, 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 10.0), d_out, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.5), s.pow_gamma(0.25, 0.5), 1e-5);
     try std.testing.expect(std.mem.indexOf(u8, s.edge_frag_100, \"#version 100\") != null);
     try std.testing.expect(std.mem.indexOf(u8, s.edge_frag_300, \"layout(std140) uniform GlassEdgeUniforms\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s.edge_frag_300, \"log(\") != null);
 }
 ")
         zr (sh/sh (zig-cmd) "test" (str tmp "/test_main.zig"))
         _ (fs/delete-tree tmp)
         d-in (:value (interp/call-fn chk "sd-round-box" [[0.0 0.0] [50.0 25.0] 8.0]))
         d-out (:value (interp/call-fn chk "sd-round-box" [[60.0 0.0] [50.0 25.0] 8.0]))
+        p-log (:value (interp/call-fn chk "pow-gamma" [0.25 0.5]))
         bad-swiz? (try (m/checked-module "(defn ^f32 bad [^vec2 p] (.z p))") false (catch clojure.lang.ExceptionInfo x (= :E201 (:malm/error (ex-data x)))))
         non-dual-err? (try
                         (let [c (m/checked-module "(defn ^f32 helper [^f32 x] x) (defshader s {:stage :fragment} (frag-color! (vec4 (helper 1.0f32))))")]
@@ -107,10 +114,12 @@ test \"std140 and dual CPU sd_round_box\" {
                  (str/includes? g100 "gl_FragColor =")
                  (str/includes? g300 "#version 300 es")
                  (str/includes? g300 "layout(std140) uniform GlassEdgeUniforms")
+                 (str/includes? g300 "log(")
                  (str/includes? g300 "frag_color =")
                  (zero? (:exit zr))
                  (< (Math/abs (- d-in -25.0)) 1e-4)
                  (< (Math/abs (- d-out 10.0)) 1e-4)
+                 (< (Math/abs (- p-log 0.5)) 1e-5)
                  bad-swiz?
                  non-dual-err?)]
     (if ok?

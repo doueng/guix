@@ -49,6 +49,8 @@
    "(defn ^i64 main [] (as i64 (round -0.49999999999999994f64)))"
    "(defn ^i32 main [] (as i32 (floor (* 1000.0f32 (+ (exp 1.0f32) (+ (sin 1.0f32) (cos 1.0f32)))))))"
    "(defn ^i32 main [] (as i32 (floor (* 1000.0f64 (- (exp -0.5f64) (sin 2.0f64))))))"
+   "(defn ^i32 main [] (as i32 (floor (* 10000.0f32 (log 2.5f32)))))"
+   "(defn ^i32 main [] (as i32 (floor (* 10000.0f64 (log 0.25f64)))))"
    "(defarray A 4 i32)\n(defstruct S [^A a ^u32 n])\n(defn ^i32 main [] (let-mut [s (S (uninit A) 2)] (set! (aget (. s :a) 0) 5) (+ (aget (. s :a) 0) (as i32 (. s :n)))))"
    "(defarray A 4 i32)\n(defstruct T [^i32 x ^A a ^i32 y])\n(defn ^i32 main [] (let-mut [^i32 v 1 t (T v (uninit A) (do (set! v 7) v))] (- (. t :y) (. t :x))))"
    "(defarray A 4 i32)\n(defstruct S [^A a ^u32 n])\n(defn ^i32 main [] (let-mut [s (S (uninit A) 2)] (aget (. s :a) 1)))"
