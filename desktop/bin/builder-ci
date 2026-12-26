@@ -74,8 +74,14 @@
   "Exit 75, as builder-run does, when the builder has no room for a run."
   [cfg]
   (let [{:keys [exit out]} (apply p/shell {:continue true :out :string :err :string}
-                                  (builder/ssh builder/deploy-key "root" "cat /proc/loadavg /proc/meminfo"))]
-    (when-let [why (ci/no-room (:status (fetch-remote-status cfg)) (when (zero? exit) out))]
+                                  (builder/ssh builder/deploy-key "root" "cat /proc/loadavg /proc/meminfo"))
+        proc-text (when (zero? exit) out)
+        primary (:status (fetch-remote-status cfg))
+        other (when (= cfg "fast") (:status (fetch-remote-status "verify")))
+        why (or (ci/no-room primary proc-text)
+                (when (= :running (:state other))
+                  (str "it runs verify CI for " (:rev other))))]
+    (when why
       (binding [*out* *err*] (println (str "builder-ci: no room on " builder/host ": " why)))
       (System/exit exit-no-room))))
 
@@ -240,10 +246,11 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                       (apply p/shell {:dir work} args))))
                 (spit log (str "=== builder-ci " short " (" cfg " " (str/join " " tgts) ") started " started " ===\n"))
                 ;; --norc: under sshd, bash -c sources the system bashrc, which resets PATH.
-                ;; A warm server keeps the mount namespace it was started in (another run's
-                ;; private /tmp, or the host's for a merge check), and its sandboxes then fail
-                ;; mounting _hermetic_tmp (v149). Start every run with a server of our own.
-                (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown")
+                ;; Non-fast runs shut down before and after so guix-daemon keeps RAM and
+                ;; a stale mount namespace cannot linger; fast runs reuse their warm server
+                ;; in work-ci-fast (in-private-tmp empties tmp-fast in place).
+                (when-not fast?
+                  (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown"))
                 (let [bazel-args (in-private-tmp tmp-dir
                                                  (into [bazel-bin "test" (str "--config=builder-" cfg)] tgts))
                       rc (try

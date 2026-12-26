@@ -53,7 +53,7 @@
 
 (defn -main [& args]
   (when (some #{"-h" "--help"} args)
-    (println "Usage: monorepo-check [--project NAME] [--rev REV | --base REV] [--verify] [--no-lint] [--all] [--local | --builder] [--dry-run] [//target...]")
+    (println "Usage: monorepo-check [--project NAME] [--rev REV | --base REV] [--verify] [--no-lint] [--all] [--local | --builder | --builder-first] [--dry-run] [//target...]")
     (System/exit 0))
   (let [opts (mc/parse-args args)
         _ (when (:unknown opts)
@@ -89,30 +89,38 @@
               use-runner? (and (not (:no-runner? opts))
                                (not= "1" (System/getenv "BAZEL_NO_RUNNER"))
                                (fs/executable? runner-bin))
+              local-cmd (fn []
+                          (into (if use-runner?
+                                  [runner-bin "--repo" repo "--" "test"
+                                   (str "--config=" (:bazel-config plan))
+                                   (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
+                                  [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
+                                   (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))])
+                                (:bazel-targets plan)))
+              try-builder? (or (:builder? opts) (:builder-first? opts))
+              builder-cmd (fn []
+                            [(str repo "/desktop/bin/builder-ci") "run"
+                             (or (jj-out repo "log" "--no-graph" "-r" "@" "-T" "commit_id")
+                                 (do (binding [*out* *err*] (println "monorepo-check: jj could not read @"))
+                                     (System/exit 1)))
+                             "--if-room" "--wait"
+                             "--config" (:bazel-config plan) "--targets" (str/join "," (:bazel-targets plan))])
               bazel-exit (if (seq (:bazel-targets plan))
-                           (let [cmd (if (:builder? opts)
-                                       [(str repo "/desktop/bin/builder-ci") "run"
-                                        (or (jj-out repo "log" "--no-graph" "-r" "@" "-T" "commit_id")
-                                            (do (binding [*out* *err*] (println "monorepo-check: jj could not read @"))
-                                                (System/exit 1)))
-                                        "--if-room" "--wait"
-                                        "--config" (:bazel-config plan) "--targets" (str/join "," (:bazel-targets plan))]
-                                       (into (if use-runner?
-                                               [runner-bin "--repo" repo "--" "test"
-                                                (str "--config=" (:bazel-config plan))
-                                                (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))]
-                                               [(bazel-bin) "test" (str "--config=" (:bazel-config plan))
-                                                (str "--config=" (mc/cache-config opts #(mc/reachable? mc/grpc-cache mc/probe-timeout-ms)))])
-                                             (:bazel-targets plan)))]
-                             (run-step! repo "bazel" cmd))
+                           (if try-builder?
+                             (let [rc (run-step! repo "bazel" (builder-cmd))
+                                   skipped (when (zero? rc)
+                                             (seq (mc/builder-skips repo (:bazel-config plan) (:bazel-targets plan))))
+                                   rc (if skipped
+                                        (do (println (str "monorepo-check: guix-builder passed, but skips tests in " (str/join ", " skipped)
+                                                          " that only the laptop can run"))
+                                            exit-run-locally)
+                                        rc)]
+                               (if (and (:builder-first? opts) (= exit-run-locally rc))
+                                 (do (println "monorepo-check: falling back to laptop")
+                                     (run-step! repo "bazel" (local-cmd)))
+                                 rc))
+                             (run-step! repo "bazel" (local-cmd)))
                            0)
-              skipped (when (and (:builder? opts) (zero? bazel-exit) (seq (:bazel-targets plan)))
-                        (seq (mc/builder-skips repo (:bazel-config plan) (:bazel-targets plan))))
-              bazel-exit (if skipped
-                           (do (println (str "monorepo-check: guix-builder passed, but skips tests in " (str/join ", " skipped)
-                                             " that only the laptop can run"))
-                               exit-run-locally)
-                           bazel-exit)
               bazel-ok? (zero? bazel-exit)
               lint-exit (if (and bazel-ok? (:run-lint? plan))
                           (let [lint-cmd (if (seq (:lint-files plan))

@@ -56,7 +56,7 @@ perf:
 	cd desktop/build/chrome/vimium-cljs && $(BB) perf
 
 check:
-	$(BB) desktop/bin/monorepo-check
+	$(BB) desktop/bin/monorepo-check $(if $(LOCAL),--local,--builder-first)
 
 test:
 	@$(CHECKS) $(if $(LIST),,--run) $(if $(NOCACHE),--no-cache) $(if $(ONLY),--only "$(ONLY)") $(if $(ALL),--all) $(REV)
