@@ -119,9 +119,14 @@ fn initRing(entries: u16) !linux.IoUring {
     };
 }
 
+const IORING_ENTER_NO_IOWAIT: u32 = 1 << 7;
+const IORING_FEAT_NO_IOWAIT: u32 = 1 << 17;
+
 fn enterWait(ring: *linux.IoUring, to_submit: u32, min_complete: u32, timeout: ?*const linux.kernel_timespec) sys.Error!void {
     if (to_submit == 0 and min_complete == 0) return;
     var flags: u32 = if (min_complete > 0 or ring.cq_ring_needs_flush()) linux.IORING_ENTER_GETEVENTS else 0;
+    if ((flags & linux.IORING_ENTER_GETEVENTS) != 0 and (ring.features & IORING_FEAT_NO_IOWAIT) != 0)
+        flags |= IORING_ENTER_NO_IOWAIT;
     const rc = if (timeout) |ts| blk: {
         flags |= linux.IORING_ENTER_EXT_ARG;
         var arg: linux.io_uring_getevents_arg = .{

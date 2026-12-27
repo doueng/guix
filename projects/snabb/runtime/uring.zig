@@ -87,6 +87,9 @@ pub fn needsGetEvents(r: *linux.IoUring) bool {
     return (flags & (linux.IORING_SQ_CQ_OVERFLOW | IORING_SQ_TASKRUN)) != 0;
 }
 
+const IORING_ENTER_NO_IOWAIT: u32 = 1 << 7;
+const IORING_FEAT_NO_IOWAIT: u32 = 1 << 17;
+
 pub fn enterRing(r: *linux.IoUring, min_complete: u32, timeout_ns: i64) !void {
     const to_submit = r.flush_sq();
     const need_events = needsGetEvents(r);
@@ -96,6 +99,8 @@ pub fn enterRing(r: *linux.IoUring, min_complete: u32, timeout_ns: i64) !void {
         linux.IORING_ENTER_GETEVENTS
     else
         0;
+    if ((flags & linux.IORING_ENTER_GETEVENTS) != 0 and (r.features & IORING_FEAT_NO_IOWAIT) != 0)
+        flags |= IORING_ENTER_NO_IOWAIT;
 
     const rc = if (min_complete > 0 and timeout_ns > 0) blk: {
         flags |= linux.IORING_ENTER_EXT_ARG;
