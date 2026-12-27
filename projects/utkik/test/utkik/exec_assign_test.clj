@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [utkik.agy-conn-test :as act]
+            [utkik.conn.agy :as agy]
             [utkik.server :as server]))
 
 (defn- temp-dir [prefix] (str (fs/create-temp-dir {:prefix prefix})))
@@ -47,9 +48,25 @@
               uid (:ticket r)]
           (is (= :big-design (:tier r)))
           (is (= :designing (:phase (:ok (u ctx :ticket {:id uid})))))
-          (let [th (:ok (u ctx :thread {:id (str "ticket:" uid)}))]
+          (let [th (:ok (u ctx :thread {:id (str "ticket:" uid)}))
+                sid (get-in th [:jump :conversation])]
             (is (= :agy (get-in th [:jump :kind])))
-            (is (string? (get-in th [:jump :conversation]))))
+            (is (string? sid))
+            (is (= :not-found (:error (u ctx :thread {:id (str "agy:" sid)})))
+                "assign-neon! must not create a duplicate agy:<sid> thread")
+            (agy/poll-once! (agy/handle-of (:conn-ctx ctx)))
+            (is (= :not-found (:error (u ctx :thread {:id (str "agy:" sid)})))
+                "poll-once! must not create a duplicate agy:<sid> thread for a ticket-owned session")
+            ;; Legacy duplicate agy:<sid> is quietly archived on poll-once!
+            (u ctx :upsert-thread! {:id (str "agy:" sid) :handle (subs sid 0 (min 8 (count sid))) :title "Legacy dup"})
+            (agy/poll-once! (agy/handle-of (:conn-ctx ctx)))
+            (is (some? (:archived-at (:ok (u ctx :thread {:id (str "agy:" sid)}))))
+                "poll-once! quietly archives legacy agy:<sid> duplicates owned by a ticket")
+            ;; Owner note on ticket:U<n> routes through :agy to the Neon session
+            (let [prompts-before (count (filter #(= "session/prompt" (:method %)) (act/fake-log fake-acp)))]
+              (is (:ok (u ctx :note! {:thread uid :text "Please also cover rollback"})))
+              (is (> (count (filter #(= "session/prompt" (:method %)) (act/fake-log fake-acp))) prompts-before)
+                  "owner note on Neon ticket dispatches to agy session")))
           (let [log (act/fake-log fake-acp)]
             (is (some #(= "session/new" (:method %)) log))
             (is (some #(and (= "session/set_config_option" (:method %))

@@ -206,10 +206,47 @@
 
 (defn- thread-of [h tid] (:ok ((:call (:ctx h)) :thread {:id tid})))
 
+(defn- ticket-tid? [tid] (str/starts-with? (str tid) "ticket:"))
+
+(defn- ticket-id-of [tid] (second (re-matches #"ticket:(.+)" (str tid))))
+
+(defn- ticket-ownership
+  "Returns {:active {agy-sid ticket-tid} :all #{agy-sid ...}} from utkik's
+  assignments plus currently attached ticket sessions. Ticket-owned agy
+  sessions project onto their owning ticket:U<n> thread instead of appearing
+  as duplicate agy:<sid> threads."
+  [h]
+  (let [asgns (filter #(and (= :agy (:executor %)) (:external-session %) (:ticket %))
+                      (:ok ((:call (:ctx h)) :assignments {})))
+        by-ticket (reduce (fn [m {:keys [ticket external-session]}] (assoc m ticket external-session)) {} asgns)
+        attached-by-sid (into {} (for [[sid {:keys [ticket]}] (:attached @(:state h)) :when ticket]
+                                   [sid (str "ticket:" ticket)]))
+        active (merge (into {} (for [[ticket sid] by-ticket] [sid (str "ticket:" ticket)]))
+                      attached-by-sid)
+        all (into (set (map :external-session asgns)) (keys attached-by-sid))]
+    {:active active :all all}))
+
+(defn- target-tid
+  [h sid]
+  (if-let [ticket (get-in @(:state h) [:attached sid :ticket])]
+    (str "ticket:" ticket)
+    (or (get-in @(:state h) [:ticket-active sid])
+        (thread-id sid))))
+
 (defn- commit! [h command args]
   (let [r ((:call (:ctx h)) command args)]
     (when (:error r) (log! (name command) "refused:" (:message r)))
     r))
+
+(defn- dedup-duplicate-agy-threads!
+  "Quietly archive any legacy duplicate agy:<sid> threads whose session is
+  owned by an utkik ticket:U<n> thread, so each Neon design appears once."
+  [h all-owned]
+  (doseq [sid all-owned
+          :let [dup-id (thread-id sid)
+                cur (thread-of h dup-id)]
+          :when (and cur (not (:archived-at cur)))]
+    (commit! h :archive! {:thread dup-id :from-source true :dismiss true})))
 
 (defn- meta-with
   [h tid m]
@@ -231,17 +268,22 @@
                           (vreset! out [plan acc])
                           (if (:flush plan) (update-in s [:attached sid :acc] acp/flushed now) s))))
     (let [[plan acc] @out
-          tid (thread-id sid)]
+          tid (target-tid h sid)]
       (cond (:flush plan)
             (locking (:turn-lock h)
               (when (get-in @(:state h) [:attached sid :turn])
                 (let [t (thread-of h tid)
-                      title (acp/stable-title (:title t) (fallback-titles sid t nil) (:title acc))
                       live (acp/live-output acc)]
-                  (commit! h :upsert-thread! (cond-> {:id tid :work-state :working}
-                                               (acp/preview acc) (assoc :preview (acp/preview acc))
-                                               live (assoc :final live :final-from "agy (streaming)")
-                                               (not= title (:title t)) (assoc :title title))))))
+                  (if (ticket-tid? tid)
+                    (when (or (acp/preview acc) live)
+                      (commit! h :upsert-thread! (cond-> {:id tid}
+                                                   (acp/preview acc) (assoc :preview (acp/preview acc))
+                                                   live (assoc :final live :final-from "agy (streaming)"))))
+                    (let [title (acp/stable-title (:title t) (fallback-titles sid t nil) (:title acc))]
+                      (commit! h :upsert-thread! (cond-> {:id tid :work-state :working}
+                                                   (acp/preview acc) (assoc :preview (acp/preview acc))
+                                                   live (assoc :final live :final-from "agy (streaming)")
+                                                   (not= title (:title t)) (assoc :title title))))))))
             (:at plan)
             (when-not (get-in @(:state h) [:attached sid :scheduled])
               (swap! (:state h) assoc-in [:attached sid :scheduled] true)
@@ -263,21 +305,39 @@
   [h client sid msg]
   (let [att (get-in @(:state h) [:attached sid])
         acc (:acc att)
-        tid (thread-id sid)
+        tid (target-tid h sid)
+        ticket? (ticket-tid? tid)
         text (some-> (:text acc) str/trim not-empty)
         stop (get-in msg [:result :stopReason])
         usage (acp/turn-usage msg)]
     (locking (:turn-lock h)
-     (commit! h :upsert-thread!
-              (cond (:error msg)
-                    {:id tid :work-state :failed
-                     :trouble (str "agy turn failed: " (sign-in-message msg)
-                                   (when (= :disconnected (get-in msg [:error :code]))
-                                     (when-let [t (not-empty (agy-acp/stderr-tail client))] (str "\n" t))))}
-                    :else
-                    (cond-> {:id tid :work-state (if (= "cancelled" stop) :cancelled :idle) :trouble nil}
-                      text (assoc :preview (hook/clean-line text 160) :final text :final-from "agy")
-                      usage (assoc :meta (meta-with h tid {:usage usage})))))
+     (cond
+       (and ticket? (:assignment att))
+       (when usage
+         (commit! h :upsert-thread! {:id tid :meta (meta-with h tid {:usage usage})}))
+
+       ticket?
+       (commit! h :upsert-thread!
+                (cond (:error msg)
+                      {:id tid :trouble (str "agy turn failed: " (sign-in-message msg)
+                                             (when (= :disconnected (get-in msg [:error :code]))
+                                               (when-let [t (not-empty (agy-acp/stderr-tail client))] (str "\n" t))))}
+                      :else
+                      (cond-> {:id tid :trouble nil}
+                        text (assoc :preview (hook/clean-line text 160) :final text :final-from "agy")
+                        usage (assoc :meta (meta-with h tid {:usage usage})))))
+
+       :else
+       (commit! h :upsert-thread!
+                (cond (:error msg)
+                      {:id tid :work-state :failed
+                       :trouble (str "agy turn failed: " (sign-in-message msg)
+                                     (when (= :disconnected (get-in msg [:error :code]))
+                                       (when-let [t (not-empty (agy-acp/stderr-tail client))] (str "\n" t))))}
+                      :else
+                      (cond-> {:id tid :work-state (if (= "cancelled" stop) :cancelled :idle) :trouble nil}
+                        text (assoc :preview (hook/clean-line text 160) :final text :final-from "agy")
+                        usage (assoc :meta (meta-with h tid {:usage usage}))))))
      (when usage
        (let [tok (acp/usage-tokens usage)]
          (when (pos? tok)
@@ -294,14 +354,15 @@
 (defn- on-request
   [h client msg]
   (let [sid (get-in msg [:params :sessionId])
-        r (commit! h :upsert-card! (assoc (acp/permission-card msg (:run-id client)) :thread (thread-id sid)))]
+        r (commit! h :upsert-card! (assoc (acp/permission-card msg (:run-id client)) :thread (target-tid h sid)))]
     (if (:error r)
       (agy-acp/answer-once! client (:id msg) (acp/permission-outcome :cancel nil))
       (swap! (:state h) assoc-in [:attached sid :last] (now-ms)))))
 
 (defn- sweep!
   [h live-run-id]
-  (let [threads (for [s (:sections (:ok ((:call (:ctx h)) :sections {:source :agy}))) t (:threads s)] t)]
+  (let [threads (concat (for [s (:sections (:ok ((:call (:ctx h)) :sections {:source :agy}))) t (:threads s)] t)
+                        (for [s (:sections (:ok ((:call (:ctx h)) :sections {:source :ticket}))) t (:threads s)] t))]
     (doseq [c (acp/sweep threads live-run-id)]
       (commit! h (:command c) (:args c)))))
 
@@ -339,17 +400,20 @@
     nil))
 
 (defn- load!
-  [h client sid cwd]
-  (swap! (:state h) assoc-in [:attached sid] {:loading true :last (now-ms)})
-  (try (agy-acp/call! client "session/load"
-                      (assoc (acp/session-params (assoc (select-keys (get-in (thread-of h (thread-id sid)) [:meta :agy]) [:dirs :system-prompt])
-                                                        :cwd (or cwd (System/getProperty "user.home"))))
-                             :sessionId sid)
-                      60000)
-       (swap! (:state h) update-in [:attached sid] dissoc :loading)
-       (catch Exception e
-         (swap! (:state h) update :attached dissoc sid)
-         (throw e))))
+  ([h client sid cwd] (load! h client sid cwd (thread-id sid)))
+  ([h client sid cwd tid]
+   (let [ticket (ticket-id-of tid)]
+     (swap! (:state h) assoc-in [:attached sid] (cond-> {:loading true :last (now-ms)}
+                                                  ticket (assoc :ticket ticket))))
+   (try (agy-acp/call! client "session/load"
+                       (assoc (acp/session-params (assoc (select-keys (get-in (thread-of h tid) [:meta :agy]) [:dirs :system-prompt])
+                                                         :cwd (or cwd (System/getProperty "user.home"))))
+                              :sessionId sid)
+                       60000)
+        (swap! (:state h) update-in [:attached sid] dissoc :loading)
+        (catch Exception e
+          (swap! (:state h) update :attached dissoc sid)
+          (throw e)))))
 
 (defn- await-state [h ms pred]
   (let [pr (promise) k (gensym "await") ref (:state h)]
@@ -362,7 +426,7 @@
   (agy-acp/notify! client "session/cancel" {:sessionId sid})
   (doseq [m (agy-acp/held client sid)]
     (agy-acp/answer-once! client (:id m) (acp/permission-outcome :cancel nil)))
-  (let [tid (thread-id sid)]
+  (let [tid (target-tid h sid)]
     (vec (for [c (:cards (thread-of h tid))
                :when (= sid (get-in c [:stale-meta :session]))]
            {:command :resolve-card! :args {:thread tid :card (:short-id c) :state :dismissed}}))))
@@ -457,40 +521,41 @@
     mid-turn))
 
 (defn- agree-archived!
-  [h id archived]
-  (let [tid (thread-id id)]
-    (when-not (= archived (boolean (get-in (thread-of h tid) [:meta :agy :archived])))
-      (commit! h :upsert-thread! {:id tid :meta (meta-with h tid {:archived archived})}))
-    (swap! (:state h) assoc-in [:archived id] archived)))
+  ([h id archived] (agree-archived! h (thread-id id) id archived))
+  ([h tid id archived]
+   (when-not (= archived (boolean (get-in (thread-of h tid) [:meta :agy :archived])))
+     (commit! h :upsert-thread! {:id tid :meta (meta-with h tid {:archived archived})}))
+   (swap! (:state h) assoc-in [:archived id] archived)))
 
 (defn- mirror-archived!
-  [{:keys [state] :as h} {:keys [conversations whole pushes]}]
+  [{:keys [state] :as h} {:keys [conversations whole pushes]} owned]
   (locking (:archive-lock h)
     (when (= pushes (:pushes @state))
       (doseq [[id {:keys [parent-id annotations]}] conversations
               :let [archived (boolean (:archived annotations))]
-              :when (and (not parent-id) (not= archived (get-in @state [:archived id])))
+              :when (and (not parent-id) (not (contains? owned id)) (not= archived (get-in @state [:archived id])))
               :let [tid (thread-id id)
                     t (thread-of h tid)]
               :when t]
         (when-not (and (not= archived (boolean (get-in t [:meta :agy :archived])))
                        (not= archived (some? (:archived-at t)))
                        (:error (commit! h (if archived :archive! :reopen!) {:thread tid :from-source true})))
-          (agree-archived! h id archived)))
+          (agree-archived! h tid id archived)))
       (when whole (swap! state assoc :scanned-at (now-ms))))))
 
 (defn- push-archived!
-  [h id]
-  (locking (:archive-lock h)
-    (when-let [ep (endpoint h)]
-      (let [t (or (thread-of h (thread-id id)) (throw (ex-info "its thread cannot be read" {:error :unavailable})))
-            archived (some? (:archived-at t))
-            _ (swap! (:state h) update :pushes inc)
-            {:keys [error message]} (agy-server/update-conversation! ep id {:archived archived})]
-        (case error
-          nil (agree-archived! h id archived)
-          (:unreachable :not-found) nil
-          (throw (ex-info message {:error (if (= :invalid-argument error) :failed :unavailable)})))))))
+  ([h id] (push-archived! h (thread-id id) id))
+  ([h tid id]
+   (locking (:archive-lock h)
+     (when-let [ep (endpoint h)]
+       (let [t (or (thread-of h tid) (throw (ex-info "its thread cannot be read" {:error :unavailable})))
+             archived (some? (:archived-at t))
+             _ (swap! (:state h) update :pushes inc)
+             {:keys [error message]} (agy-server/update-conversation! ep id {:archived archived})]
+         (case error
+           nil (agree-archived! h tid id archived)
+           (:unreachable :not-found) nil
+           (throw (ex-info message {:error (if (= :invalid-argument error) :failed :unavailable)}))))))))
 
 (defn- poll-session!
   [{:keys [state] :as h} {:keys [sessionId] :as s} t attached mid-turn]
@@ -564,26 +629,32 @@
 (defn poll-once!
   "One poll of connector handle H: list sessions through ACP, tail the
   transcripts of those ACP does not hold, upsert what changed, mirror what agy
-  archived, and settle the working threads the list left out. Returns the
-  sessions seen, without subagents'."
+  archived, and settle the working threads the list left out. Ticket-owned agy
+  sessions are folded onto their ticket:U<n> threads and legacy agy:<sid>
+  duplicates are archived. Returns the sessions seen, without subagents' or
+  ticket-owned duplicates."
   [h]
   (let [{:keys [opts state]} h
         brain (or (:brain-dir opts) (brain-dir))
+        {:keys [active all]} (ticket-ownership h)
+        _ (swap! state assoc :ticket-active active :ticket-all all)
         attached? #(contains? (:attached @state) %)
         listed (mapv #(assoc % :attached (attached? (:sessionId %)))
                      (list-sessions (client! h) (:limit opts 30) (:list-timeout-ms opts 30000)))
-        _ (doseq [{id :sessionId :keys [attached]} listed :when (not attached)]
+        _ (doseq [{id :sessionId :keys [attached]} listed
+                  :when (and (not attached) (not (contains? all id)))]
             (swap! state update :tails tail! brain id))
         server (server-snapshot h listed)
         subagents (:subagents @state)
-        sessions (into [] (remove #(subagents (:sessionId %))) listed)]
+        sessions (into [] (remove #(or (subagents (:sessionId %)) (contains? all (:sessionId %)))) listed)]
     (doseq [{id :sessionId :keys [attached] :as s} sessions
             :when (= attached (attached? id))
             :let [mid-turn (hear-run-state! h id (get-in server [:conversations id :run-state]))]]
       (let [{:keys [ok error message]} ((:call (:ctx h)) :thread {:id (thread-id id)})]
         (cond (not (contains? #{nil :not-found} error)) (log! "reading" (thread-id id) "failed:" message)
               (or ok (not (contains? (:undecided server) id))) (poll-session! h s ok attached mid-turn))))
-    (when server (mirror-archived! h server))
+    (dedup-duplicate-agy-threads! h all)
+    (when server (mirror-archived! h server all))
     (reconcile! h sessions (:conversations server))
     sessions))
 
@@ -780,10 +851,13 @@
         client (client! h)
         sid (open-session! h client "session/new" (acp/session-params {:cwd cwd :system-prompt instructions})
                            {:ticket ticket :assignment assignment} {:model model :effort effort})
-        tid (thread-id sid)
+        ttid (str "ticket:" ticket)
         jump {:kind :agy :conversation sid :cwd cwd}]
-    (commit! h :upsert-thread! {:id tid :handle (short-handle sid) :jump jump
-                                :meta (meta-with h tid {:owner :acp :system-prompt instructions})})
+    (swap! (:state h) #(-> %
+                           (assoc-in [:ticket-active sid] ttid)
+                           (update :ticket-all (fnil conj #{}) sid)))
+    (commit! h :upsert-thread! {:id ttid :jump jump
+                                :meta (meta-with h ttid {:owner :acp :system-prompt instructions})})
     (prompt! h client sid (blocks client (architect-prompt decision) attachments))
     [{:command :assignment-started!
       :args {:assignment assignment
@@ -793,10 +867,14 @@
 (defn dispatch [ctx {:keys [action thread card text attachments] :as decision}]
   (if (= :assign action)
     (assign-neon! ctx decision)
-    (let [id (or (conversation-id thread) (throw (ex-info (str "not an agy thread: " thread) {:error :invalid})))
-          opts (get-in ctx [:options :agy])
+    (let [opts (get-in ctx [:options :agy])
           h (handle-of ctx)
           t (:ok ((:call ctx) :thread {:id thread}))
+          id (or (conversation-id thread)
+                 (get-in decision [:jump :conversation])
+                 (when (= :agy (get-in t [:jump :kind])) (get-in t [:jump :conversation]))
+                 (get-in card [:stale-meta :session])
+                 (throw (ex-info (str "not an agy thread: " thread) {:error :invalid})))
           j (jump id (or (:jump decision) (:jump t)))
           owner-meta (fn [o] (update (or (:meta t) {}) :agy merge {:owner o}))
           resolve (fn [cmds] (cond-> cmds card (conj {:command :resolve-card! :args {:thread thread :card (:short-id card) :state :resolved}})))]
@@ -827,7 +905,7 @@
                 (case how
                   :steer (steer! h client id blocks)
                   :prompt (prompt! h client id blocks)
-                  :load (do (load! h client id (:cwd j)) (prompt! h client id blocks)))
+                  :load (do (load! h client id (:cwd j) thread) (prompt! h client id blocks)))
                 (resolve [{:command :upsert-thread! :args {:id thread :work-state :working :trouble nil :meta (owner-meta :acp)}}])))))
 
         (:approve :dismiss)
@@ -841,7 +919,7 @@
           [])
 
         (:archive :reopen)
-        (do (when h (push-archived! h id))
+        (do (when h (push-archived! h thread id))
             (if (re-find #"^(archive|reopen) failed: " (str (:trouble t)))
               [{:command :upsert-thread! :args {:id thread :trouble nil}}]
               []))

@@ -192,6 +192,10 @@
      (concat
       (for [{:keys [id cards owner-ticket?] :as p} projected
             :let [cur (get current id)
+                  p (if (and (not owner-ticket?) cur (nil? (:final p)) (some? (:final cur))
+                             (or (nil? (:final-from p)) (= (:final-from p) (:final-from cur))))
+                      (assoc p :final (:final cur) :final-from (:final-from cur))
+                      p)
                   live (into {} (map (juxt :short-id identity)) (:cards cur))
                   cards' (vec (for [c cards
                                     :let [l (live (:short-id c))]

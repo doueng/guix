@@ -488,3 +488,28 @@
                     (:requests @v))
               "replying on ticket:U1 dispatches to varv thread T1")))
       (finally (server/stop! ctx)))))
+
+(deftest active-final-sync-preserves-quiet-final-and-timestamp
+  (let [old-ts "2026-11-26T12:40:10.000Z"
+        call (fn [command _args & _]
+               (case command
+                 :sections {:ok {:sections [{:section :quiet
+                                             :threads [{:id "T15" :title "Old project" :execution :done
+                                                        :section :quiet :status :quiet :unread false
+                                                        :updated-at old-ts :final-from "W15" :worker "W15"
+                                                        :asks-version 1 :asks [] :followups []}]}]
+                                 :backlog []}}
+                 {:ok true}))
+        ctx (server/start! {:dir (temp-dir) :connectors []})
+        cctx (:conn-ctx ctx)]
+    (try
+      (u ctx :upsert-thread! {:id "varv:T15" :handle "T15" :title "Old project" :work-state :done
+                              :updated-at old-ts :final "Original summary" :final-from "W15"
+                              :meta {:varv {:resolved-at nil :section :quiet}}
+                              :jump {:kind :varv-thread :thread "T15" :worker "W15"}})
+      (let [r (varv/sync! cctx {:call call})
+            th (view ctx "varv:T15")]
+        (is (= 0 (:commands r)) "omitted :final under {:final :active} must not trigger spurious upserts")
+        (is (= "Original summary" (:final th)) "stored :final must be preserved when :active omits it")
+        (is (= old-ts (:updated-at th)) "quiet thread :updated-at must not be stomped to now"))
+      (finally (server/stop! ctx)))))

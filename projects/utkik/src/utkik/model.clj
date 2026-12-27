@@ -281,15 +281,17 @@
         tid (thread-id source ext)
         old (get-in state [:threads tid])
         fields (cond-> (select-keys args connector-fields)
+                 (nil? (:updated-at args)) (dissoc :updated-at)
                  (contains? args :work-state) (update :work-state #(check-enum "work state" core/work-states (kw %))))
         fields (merge (when-not old
                         {:id tid :source source :external-id ext :handle ext :title ext :work-state :idle
                          :created-at (iso now-ms) :milestone-seq 0 :read-seq 0})
                       fields)
-        changed (into {} (remove (fn [[k v]] (= v (get old k)))) fields)]
+        changed (into {} (remove (fn [[k v]] (= v (get old k)))) fields)
+        updated (or (:updated-at changed) (:updated-at fields) (iso now-ms))]
     {:tid tid
      :events (when (seq changed)
-               [(event :thread-upserted tid {:thread-fields (merge {:updated-at (iso now-ms)} changed)
+               [(event :thread-upserted tid {:thread-fields (merge {:updated-at updated} changed)
                                              :milestone (nil? old)})])}))
 
 (defn- attachments-of

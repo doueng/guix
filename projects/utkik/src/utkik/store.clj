@@ -119,9 +119,13 @@
                                     t (get-in new-state [:threads tid])
                                     src (or (:source d)
                                             (when (get-in d [:card :stale-meta :varv-thread]) :varv)
-                                            (if (and (= :ticket (:source t)) (= :varv-thread (get-in t [:jump :kind])))
-                                              :varv
-                                              (:source t)))]
+                                            (when (get-in d [:card :stale-meta :acp-run-id]) :agy)
+                                            (when (= :ticket (:source t))
+                                              (case (get-in t [:jump :kind])
+                                                :varv-thread :varv
+                                                :agy :agy
+                                                nil))
+                                            (:source t))]
                                 (sq/execute! db ["insert into outbox (id, seq, thread, source, payload, state, attempts, next_at, created_at, updated_at) values (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)"
                                                  oid out-seq tid (some-> src name) (pr-str d) now-ms now-iso now-iso])
                                 oid)))]
