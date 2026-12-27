@@ -26,11 +26,11 @@
     (pr-str (norm x))))
 
 (defn default-spec-dir []
-  (str (fs/path (System/getProperty "user.home") "guix" "docs")))
+  (str (fs/path (System/getProperty "user.home") ".local" "share" "utkik" "specs")))
 
 (defn default-policy
   "Built-in safe defaults: inferred work starts in :observe mode, Neon
-  design specs live under ~/guix/docs, core systems default to :big-design,
+  design specs live under ~/.local/share/utkik/specs (never the working copy), core systems default to :big-design,
   and smaller repos default to :small-project."
   []
   {:accept-mode :observe

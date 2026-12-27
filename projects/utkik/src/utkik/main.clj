@@ -38,7 +38,7 @@
   ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] [--attachment F]... [--async] [TEXT]
                                 ingest a trigger through the Z3 policy gate and Jev tier classifier
   tickets | ticket ID           list tickets or show one ticket and its mandate
-  propose-plan ID SPEC SUMMARY  submit a Neon design spec (under guix/docs) for owner approval
+  propose-plan ID SPEC SUMMARY  submit a Neon design spec (under the policy spec-dir, not the repo) for owner approval
   approve-design ID             approve a proposed design spec and dispatch Opus child tickets
   escalate ID REASON            escalate an implementation design gap back to Gemini Neon
   stop-ticket ID [REASON]       withdraw a ticket's mandate and stop it and its open child
