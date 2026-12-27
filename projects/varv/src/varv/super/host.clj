@@ -16,6 +16,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [varv.conversation :as conversation]
+            [varv.durable :as durable]
             [varv.inbox :as inbox]
             [varv.super.client :as client]
             [varv.version :as version]
@@ -111,13 +112,27 @@
       (binding [*out* *err*]
         (println "varv host: no login PATH from bash -l, so sessions keep the host's:" (str/trim (str err)))))))
 
+(defn- conv-root [conversation]
+  (let [d (conversation/dir conversation)]
+    (if (fs/exists? d) (conversation/root d) d)))
+
+(defn- format-delivery [{:keys [id kind text]}]
+  (let [tag (str (if (= "steer" kind) "[Steering " "[Mail ") id "]")]
+    (str tag " " (str/replace-first (str text) #"^\[Steering\] " ""))))
+
 (defn open!
   "Run CONVERSATION's session in DIR with the login PATH and ENV added to
-  its environment, replacing one already running it. Returns TITLE, its name."
+  its environment, replacing one already running it. Reclaims any interrupted
+  durable deliveries in session.db so crashes mid-turn resume cleanly. Returns TITLE."
   [{:keys [conversation dir title env]}]
   (when-not (fs/directory? dir) (throw (ex-info (str "No directory " dir " for " conversation) {:error :no-dir})))
   (when-let [old (get @sessions conversation)] (stop-session! old :grace-ms 0))
-  (let [proc (p/process {:dir (str dir) :err :inherit
+  (let [root (conv-root conversation)
+        _ (when (durable/exists? root)
+            (try (durable/with-db root durable/reclaim-interrupted!)
+                 (catch Exception e
+                   (binding [*out* *err*] (println "varv host: reclaim failed for" conversation ":" (ex-message e))))))
+        proc (p/process {:dir (str dir) :err :inherit
                          :env (merge (into {} (sysenv/getenv)) (some->> (login-path) (hash-map "PATH")) env)}
                         "setsid" (varv-command) "acp" "--id" conversation)
         s {:conversation conversation :title title :dir (str dir) :proc proc
@@ -158,33 +173,74 @@
     (swap! sessions #(apply dissoc % old))
     [n 0 (count (remove :finished (vals @sessions))) (count old)]))
 
-(defn mail-waiting?
-  "Whether CONVERSATION's mailbox holds a message for the agent. A cancel is
-  not one: varv acts on it without a turn."
+(defn deliver!
+  "Transactionally enqueue a direct delivery into CONVERSATION's session.db
+  (exact-once by :id) and wake the hosted session without mailbox/*.json files.
+  For :kind \"cancel\", sends JSON-RPC session/cancel directly to the live session."
+  [{:keys [conversation id kind text]}]
+  (let [root (conv-root conversation)]
+    (if (= "cancel" kind)
+      (do (when-let [s (get @sessions conversation)]
+            (when (and (:sid s) (alive? s))
+              (try (send! s {:method "session/cancel" :params {:sessionId (:sid s)}})
+                   (catch Exception _ nil))))
+          (when (and id (durable/exists? root))
+            (durable/with-db root #(do (durable/enqueue! % {:id id :kind "cancel" :text (or text "")})
+                                       (durable/mark-done! % id))))
+          {:id id :delivered :cancel})
+      (let [res (durable/with-db root #(durable/enqueue! % {:id id :kind (or kind "mail") :text text}))]
+        (wake/poke! mail-wake)
+        res))))
+
+(defn- durable-waiting?
   [conversation]
-  (let [d (conversation/dir conversation)
-        root (if (fs/exists? d) (conversation/root d) d)]
-    (boolean (some #(not= "cancel" (:kind %)) (inbox/pending root)))))
+  (let [root (conv-root conversation)]
+    (and (durable/exists? root)
+         (boolean (seq (durable/with-db root durable/pending))))))
+
+(defn mail-waiting?
+  "Whether CONVERSATION has a pending durable delivery or legacy mailbox message."
+  [conversation]
+  (or (durable-waiting? conversation)
+      (let [root (conv-root conversation)]
+        (boolean (some #(not= "cancel" (:kind %)) (inbox/pending root))))))
 
 (defn wake!
-  "Prompt each idle session with mail waiting with [mail]. A turn that fails
-  goes to stderr, the varv-host log."
+  "Prompt each idle session with pending work: prefers direct transactional
+  deliveries from session.db (marking turns/deliveries atomically), falling back
+  to legacy [mail] wakes for file-based mailbox messages."
   []
   (doseq [{:keys [conversation sid finished busy] :as s} (vals @sessions)
           :when (and sid (not finished) (not @busy) (alive? s) (mail-waiting? conversation))]
     (reset! busy true)
     (future
-      (try (let [{:keys [error]} (reply! s "session/prompt" {:sessionId sid :prompt [{:type "text" :text "[mail]"}]})]
-             (when error
-               (binding [*out* *err*]
-                 (println "varv host:" conversation "turn failed:" (if (map? error) (:message error) error)))))
-           (finally (reset! busy false) (wake/poke! mail-wake))))))
+      (try
+        (let [root (conv-root conversation)
+              claimed (when (durable/exists? root) (durable/with-db root durable/claim-next!))]
+          (if claimed
+            (let [{:keys [delivery turn-id]} claimed
+                  {:keys [error result]} (reply! s "session/prompt"
+                                                 {:sessionId sid :prompt [{:type "text" :text (format-delivery delivery)}]})
+                  phase (cond error :failed
+                              (= "cancelled" (:stopReason result)) :interrupted
+                              :else :done)]
+              (durable/with-db root #(durable/finish-turn! % turn-id (:id delivery) phase
+                                                           (when error (if (map? error) (:message error) (str error)))))
+              (when error
+                (binding [*out* *err*]
+                  (println "varv host:" conversation "turn failed:" (if (map? error) (:message error) error)))))
+            (let [{:keys [error]} (reply! s "session/prompt" {:sessionId sid :prompt [{:type "text" :text "[mail]"}]})]
+              (when error
+                (binding [*out* *err*]
+                  (println "varv host:" conversation "turn failed:" (if (map? error) (:message error) error)))))))
+        (finally (reset! busy false) (wake/poke! mail-wake))))))
 
 (defn handle [{:keys [op args]}]
   (case op
     :alive {:ok true}
     :wake (do (wake/poke! mail-wake) {:ok true})
     :open {:ok (open! args)}
+    :deliver {:ok (deliver! args)}
     :release {:ok (release! args)}
     :end {:ok (end! args)}
     :sweep {:ok (sweep! args)}

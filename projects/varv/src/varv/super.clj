@@ -6,6 +6,7 @@
   (:require [varv.sysenv :as sysenv]
             [babashka.fs :as fs]
             [varv.biogate :as biogate]
+            [varv.durable :as durable]
             [varv.facts :as facts]
             [varv.heavy :as heavy]
             [varv.inbox :as inbox]
@@ -562,7 +563,7 @@
                     compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))
 
-(declare reconcile! conversation-root conversation-jobs override-budget!)
+(declare reconcile! conversation-root conversation-jobs override-budget! delivery-waiting-since)
 
 (def ^:private land-lock (Object.))
 
@@ -996,11 +997,24 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                 false)
     :promote (do (promote! c) true)
     :mailbox/send (let [{:keys [message-id text] delivery :kind} y
-                        m (inbox/send! (conversation-root c x) text nil (cond-> {:message-id message-id} delivery (assoc :kind delivery)))]
-                    (assert (= message-id (:id m)) (str "mailbox wrote " (:id m) ", not " message-id))
-                    (when-let [wake-host! (get-in c [:launch :wake-host!])] (wake-host!))
+                        deliver-direct! (get-in c [:launch :deliver!])
+                        delivered? (when deliver-direct!
+                                     (try (deliver-direct! {:conversation x :id message-id :kind (or delivery "mail") :text text})
+                                          true
+                                          (catch Exception e
+                                            (if (= :no-host (:error (ex-data e)))
+                                              false
+                                              (throw e)))))]
+                    (when-not delivered?
+                      (let [m (inbox/send! (conversation-root c x) text nil (cond-> {:message-id message-id} delivery (assoc :kind delivery)))]
+                        (assert (= message-id (:id m)) (str "mailbox wrote " (:id m) ", not " message-id))
+                        (when-let [wake-host! (get-in c [:launch :wake-host!])] (wake-host!))))
                     true)
-    :mailbox/delete (do (inbox/ack! {:root (conversation-root c x)} y) true)
+    :mailbox/delete (do (let [root (conversation-root c x)]
+                          (inbox/ack! {:root root} y)
+                          (when (durable/exists? root)
+                            (durable/with-db root #(durable/mark-done! % y))))
+                        true)
     (throw (ex-info (str "varv super: unknown effect " (pr-str kind)) {:error :unknown-effect :effect kind}))))
 
 (defn- perform-plan!
@@ -1031,7 +1045,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                              :waits (into {}
                                           (for [o (vals (:outbox @state))
                                                 :when (and root (= :sent (:state o)) (= (:conversation w) (:conversation o)))
-                                                :let [ms (some->> (inbox/waiting-since root (:message o)) (- now))]
+                                                :let [ms (some->> (delivery-waiting-since root (:message o)) (- now))]
                                                 :when ms]
                                             [(:id o) ms]))}
                             now (* 60000 (:stale-delivery-minutes (policy c))))]]
@@ -1107,13 +1121,22 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
       (run! c :controller {:id (str "compact-" (next-id c)) :command :compact! :args {}})
       (locking db (store/snapshot! db @state)))))
 
+(defn- delivery-waiting-since
+  [root id]
+  (or (when (durable/exists? root)
+        (durable/with-db root #(durable/waiting-since % id)))
+      (inbox/waiting-since root id)))
+
 (defn dispatch!
-  "One pass: read which sent rows' mailbox files are still there, then perform
-  model/outbox-plan, which sends, acks and drops outbox rows."
+  "One pass: read which sent rows are still pending (in session.db or legacy
+  mailbox), then perform model/outbox-plan, which sends, acks and drops outbox rows."
   [{:keys [state] :as c}]
   (let [st @state
         waiting (set (for [o (vals (:outbox st))
-                           :when (and (= :sent (:state o)) (inbox/waiting-since (conversation-root c (:conversation o)) (:message o)))]
+                           :when (and (= :sent (:state o))
+                                      (or (when (durable/exists? (conversation-root c (:conversation o)))
+                                            (durable/with-db (conversation-root c (:conversation o)) #(durable/waiting-since % (:message o))))
+                                          (inbox/waiting-since (conversation-root c (:conversation o)) (:message o))))]
                        (:id o)))]
     (perform-plan! c (model/outbox-plan st waiting))))
 
@@ -1341,7 +1364,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :launch (merge workspace/impl
                           {:wf-start! wf-start! :wf-close! wf-close! :wf-status wf-status :open! open! :release! release!
                            :host-up? (if (:open! launch) (constantly true) #(host/up?))
-                           :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))}
+                           :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))
+                           :deliver! (when-not (:open! launch) #(host/call! :deliver %))}
                           launch)
            :policy policy
            :sessions (merge (if (:open! launch) stub-session-io session-io) sessions)

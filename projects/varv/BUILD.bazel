@@ -14,6 +14,7 @@ VARV_LAYERS = {
     ),
     "varv_model": (
         [
+            "src/varv/durable.clj",
             "src/varv/limits.clj",
             "src/varv/super/lock.clj",
             "src/varv/super/model.clj",
@@ -233,6 +234,7 @@ VARV_TESTS = {
     "codex_test": ([":varv_session"], []),
     "comments_test": ([":varv_workflow"], VARV_PRINCIPLES),
     "delimiters_test": ([":varv_base"], []),
+    "durable_test": ([":varv"], ["bin/varv"]),
     "env_test": ([":varv_tools", ":vendor_quint"], VARV_INIT),
     "eval_test": ([":varv_eval"], ["bin/wf"] + VARV_PRINCIPLES),
     "final_test": ([":varv_base"], []),
