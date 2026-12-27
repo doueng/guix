@@ -386,8 +386,7 @@
       (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
       (.finally (fn []
                   (swap! state update :busy-super disj thread)
-                  (sync-inbox!)
-    (sync-biogate!)))))
+                  (sync-inbox!)))))
 
 (defn- post-followup!
   [id verb body]
@@ -399,8 +398,7 @@
       (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
       (.finally (fn []
                   (swap! state update :busy-super disj id)
-                  (sync-inbox!)
-    (sync-biogate!)))))
+                  (sync-inbox!)))))
 
 (defn- post-followups-batch!
   [ids verb body]
@@ -415,8 +413,7 @@
           (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
           (.finally (fn []
                       (swap! state update :busy-super #(apply disj % ids))
-                      (sync-inbox!)
-    (sync-biogate!)))))))
+                      (sync-inbox!)))))))
 
 (defn- mark-row-read [inbox id]
   (if-not inbox
