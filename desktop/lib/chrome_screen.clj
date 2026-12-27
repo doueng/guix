@@ -41,6 +41,12 @@
   (fs/create-dirs (fs/parent log))
   (p/process [chrome] {:extra-env (chrome-env screen) :in "" :out :write :out-file (fs/file log) :err :out}))
 
+(defn ensure-started!
+  "Autostart: start the screen's app when it is not running, without switching
+  workspace or focus (segel's window rule places it)."
+  [screen]
+  (when-not (running? screen) (start! screen)))
+
 (defn show!
   "Switch to the screen's workspace and give it its window: start it when it is
   not running, pull it back when it was moved, and focus it."

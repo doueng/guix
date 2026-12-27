@@ -92,6 +92,7 @@
 (defn main [& [cmd a]]
   (case cmd
     "workspace" (screen/show! (browser))
+    "start" (screen/ensure-started! (browser))
     "goto" (if a (when-not (goto! a) (System/exit 1)) (usage))
     (do (usage) (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2)))))
 

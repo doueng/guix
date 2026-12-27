@@ -557,4 +557,9 @@
     (defaults/spawn! "/run/current-system/profile/libexec/polkit-gnome-authentication-agent-1")
     (defaults/spawn! "sh" "-c" "~/.local/bin/mux-terminal")
     (defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --warm")
+    ;; Cmd+O / Cmd+A apps: start them in the background; the keys still show them.
+    (yt-play! "start")
+    (defaults/spawn! (or (not-empty (System/getenv "GEMINI_APP_BIN"))
+                         (str (System/getenv "HOME") "/.local/bin/gemini-app"))
+                     "start")
     true))

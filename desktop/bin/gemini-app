@@ -28,6 +28,7 @@
 (defn main [& [cmd]]
   (case cmd
     "workspace" (screen/show! (browser))
+    "start" (screen/ensure-started! (browser))
     (do (println "gemini-app workspace")
         (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2)))))
 
