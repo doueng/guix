@@ -282,7 +282,7 @@
    :varv/inbox "varv-inbox"
    :utkik/inbox "utkik-inbox"
    :layer/jjui "jjui"
-   :agent/pick "varv-inbox"})
+   :agent/pick "utkik-inbox"})
 
 (defn leader-file
   []
@@ -296,11 +296,11 @@
   (when-let [p (leader-file)]
     (let [{:keys [groups bindings]} (edn/read-string (slurp p))]
       (doseq [[k label] groups] (t/group! (str "SPC " k) label))
-      (doseq [{:keys [keys label doom nav rex desktop tern]} bindings
+      (doseq [{:keys [keys label doom nav rex kaj desktop tern]} bindings
               :let [cmd (or tern
                             (when nav (str "focus-" nav))
                             (doom->tern doom)
-                            (rex->tern rex)
+                            (rex->tern (or kaj rex))
                             (when desktop (str "keyleader-run:" (str/join " " keys))))]
               :when cmd]
         (t/bind! [:normal :visual] (str "SPC " (str/join " " keys))

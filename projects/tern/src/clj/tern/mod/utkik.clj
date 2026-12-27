@@ -787,7 +787,7 @@
 
 (defn- run-action! [[verb a b c]]
   (case verb
-    :varv ((resolve 'tern.mod.varv/open-worker!) a)
+    :varv ((resolve 'tern.mod.varv/open-worker!) a {:return :utkik})
     :url (async! #(t/sh (System/getenv "HOME") "xdg-open" a))
     :kaj-select (async! #(kaj "tab.select" (str a)))
     :kaj-agy (async! #(kaj-agy-switch! a b c))
@@ -1017,6 +1017,7 @@
   (doseq [n (range 1 10) b [thread-buf outline-buf list-buf]] (t/bind! [:buffer b] (str n) (str "utkik-pick-" n)))
   (doseq [[k c] compose-keys] (t/bind! [:buffer compose-buf] k c))
   (t/bind! [:buffer help-buf] "q" "utkik-help-quit")
+  (t/bind! [:normal] "SPC i" "utkik-inbox" "Utkik inbox")
   (t/bind! [:normal] "SPC o u" "utkik-inbox" "Utkik inbox"))
 
 (defn pane-rows
