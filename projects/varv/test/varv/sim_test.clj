@@ -493,6 +493,13 @@
             (sim-call! c2 {:command :thread! :args {:title "after-fail"}})
             (let [r3 (sim-call! c2 {:command :start-worker! :args {:thread "T3" :workflow :investigation :brief "b" :repo (str (fs/home))}})]
               (is (= :working (:state (:ok r3))) "failed W2 freed its slot"))
+            (testing "stale host returning :unknown-op on :deliver falls back to file mailbox without deadlocking"
+              (let [c3 (assoc-in c2 [:launch :deliver!]
+                                 (fn [_] (throw (ex-info "varv host: unknown-op: no op :deliver" {:error :unknown-op}))))]
+                (is (:ok (sim-call! c3 {:command :steer! :args {:thread "T3" :text "fallback check"}})))
+                (super/dispatch! c3)
+                (is (seq (inbox/pending (str (fs/path convs "super-W3"))))
+                    "mailbox file written when host lacks :deliver")))
             (is (= (store/replay (:db c2)) @(:state c2)))
             (finally (super/stop! c2)))))
       (finally (fs/delete-tree root)))))

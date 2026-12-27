@@ -1002,7 +1002,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                                      (try (deliver-direct! {:conversation x :id message-id :kind (or delivery "mail") :text text})
                                           true
                                           (catch Exception e
-                                            (if (= :no-host (:error (ex-data e)))
+                                            (if (#{:no-host :unknown-op} (:error (ex-data e)))
                                               false
                                               (throw e)))))]
                     (when-not delivered?
