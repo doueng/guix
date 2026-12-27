@@ -99,8 +99,10 @@
          ((#:modules modules)
           `((guix build kconfig) ,@modules))
          ;; Bare -l clears gnu-build-system's --max-load=<cores>; ld.lld links in parallel.
+         ;; Target Apple M1's ARMv8.4 ISA (LSE/CRC32/RCPC2/FlagM) under GCC 14 and Clang;
+         ;; KBUILD_CFLAGS's -mgeneral-regs-only remains in effect for kernel code.
          ((#:make-flags flags #~'())
-          #~(append #$flags '("-l" "LD=ld.lld")))
+          #~(append #$flags '("-l" "LD=ld.lld" "KCFLAGS=-march=armv8.4-a")))
          ((#:phases phases '%standard-phases)
           #~(modify-phases #$phases
               (delete 'patch-usr-bin-file)
@@ -283,7 +285,7 @@ by the standalone defconfig kernel.config."))))
     (outputs outputs)
     (build linux-module-build)
     (arguments
-     `(#:make-flags ,#~(cons "LD=ld.lld" #$make-flags)
+     `(#:make-flags ,#~(cons* "LD=ld.lld" "KCFLAGS=-march=armv8.4-a" #$make-flags)
        ,@(strip-keyword-arguments private-keywords arguments)))))
 
 (define asahi-module-build-system
