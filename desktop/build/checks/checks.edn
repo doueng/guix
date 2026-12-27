@@ -109,13 +109,13 @@
            "docs/post-quantum.html"]
    :slow ["snabb desktop/build/pq/check.bb"]}
   {:name "obs"
-   :paths ["desktop/bin/obs" "desktop/lib/obs/**" "desktop/lib/sqlite.clj" "desktop/lib/BUILD.bazel" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
+   :paths ["desktop/bin/obs" "desktop/bin/compiler-facts" "desktop/lib/obs/**" "desktop/lib/sqlite.clj" "desktop/lib/BUILD.bazel" "desktop/build/obs/**" "modules/engstrand/features/obs.scm" "desktop/build/switch/switch.bb"
            "desktop/build/obs-sampler/**" "desktop/build/j313-sched/src/handoff.zig" "modules/engstrand/packages/obs-sampler.scm" "checkouts.lock"
            "desktop/pi/agent/skills/obs/**"]
    :checks ["snabb desktop/build/obs-sampler/built.clj test"
             "snabb desktop/build/checks/malm-verify.bb desktop/build/obs-sampler/src/sched_policy_core.malm"
             "snabb desktop/build/obs/test.bb" "snabb desktop/build/obs/triage-test.bb" "snabb desktop/build/obs/top-test.bb"
-            "bazel test --config=fast //desktop/build/obs:facts_parity_test"
+            "bazel test --config=fast //desktop/build/obs:facts_parity_test //desktop/build/obs:compiler_facts_test"
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/obs"]
    :slow ["guix build -L modules -e '(@ (engstrand packages obs-sampler) obs-sampler)'"]}
   {:name "system hud"

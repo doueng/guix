@@ -19,7 +19,7 @@ OBS := $(BB) desktop/bin/obs
 LIVE = $(BB) desktop/bin/bygg $(if $(PLAIN),--plain) $(if $(VERBOSE),--verbose)
 REV ?= @
 
-.PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder infra tailscale-acl ci ci-status bazel-test bazel-lock bazel-aot
+.PHONY: help lint perf check test verify build switch system home status refresh reload doctor queue pull gc prebuild builder infra tailscale-acl ci ci-status bazel-test bazel-lock bazel-aot compiler-facts
 
 help:
 	@echo 'status        what runs stale after a change, why, and the command that refreshes it; ALL=1 lists every component'
@@ -48,6 +48,7 @@ help:
 	@echo 'bazel-test    run Bazel tests across the monorepo (TARGETS=//..., CONFIG_BAZEL=fast|verify|perf)'
 	@echo 'bazel-lock    refresh guix-tools.lock.json from current /gnu/store tool paths'
 	@echo 'bazel-aot     train the JDK AOT cache that speeds up cold Bazel server starts; keeps a cache that still loads, FORCE=1 retrains'
+	@echo 'compiler-facts collect per-function Malm compiler facts across repo modules and publish to factd (PROJECT=segel, MODE=fast, EMIT=1)'
 
 CHANNELS_CURRENT = pinned=$$(grep -o '(commit "[0-9a-f]*")' "$(CHANNELS)" | sort); \
 	pulled=$$("$(GUIX)" describe -f channels | grep -o '(commit "[0-9a-f]*")' | sort); \
@@ -219,3 +220,10 @@ bazel-lock:
 
 bazel-aot:
 	$(BB) desktop/bin/bazel-aot $(if $(FORCE),--force)
+
+PROJECT ?=
+MODE ?= fast
+EMIT ?= 1
+
+compiler-facts:
+	$(BB) desktop/bin/compiler-facts --mode $(MODE) $(if $(PROJECT),--project $(PROJECT)) $(if $(filter 0 false no,$(EMIT)),--no-emit)

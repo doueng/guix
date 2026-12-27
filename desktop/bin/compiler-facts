@@ -1,0 +1,153 @@
+#!/usr/bin/env snabb
+;; Collect Malm per-function compiler facts (malm-facts/1) across the repo's
+;; production .malm modules and publish them to factd for `obs compiler`.
+;;
+;; Usage:
+;;   compiler-facts [--project NAME] [--mode fast|safe|small|debug]
+;;                  [--no-emit] [--no-codegen] [--out-dir DIR]
+;;                  [--facts-sock PATH] [--jobs N] [FILE ...]
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[cheshire.core :as json]
+         '[clojure.string :as str])
+
+(def repo-root
+  (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+
+(classpath/add-classpath (str repo-root "/projects/malm/src"))
+
+(require '[malm.check :as c]
+         '[malm.core :as m]
+         '[malm.facts :as facts]
+         '[malm.main :as malm-main])
+
+(def default-modules
+  "Curated production .malm modules and their -I include directories (relative to repo root)."
+  [{:project "biogate"     :file "desktop/build/biogate/src/cap_policy.malm"          :includes []}
+   {:project "biogate"     :file "desktop/build/biogate/src/sao_session.malm"         :includes []}
+   {:project "root-helper" :file "desktop/build/root-helper/src/policy.malm"          :includes []}
+   {:project "obs-sampler" :file "desktop/build/obs-sampler/src/sched_policy_core.malm" :includes []}
+   {:project "roder"       :file "desktop/build/roder/src/roder_engine.malm"          :includes ["desktop/build/roder/src/limits"]}
+   {:project "beatdrop"    :file "desktop/build/beatdrop/pw/src/sink_policy.malm"     :includes []}
+   {:project "agents-gw"   :file "projects/agents-gw/malm/amp_session.malm"           :includes []}
+   {:project "ane-d"       :file "projects/ane-d/src/governor_core.malm"              :includes []}
+   {:project "kaj"         :file "projects/kaj/src/vt.malm"                           :includes ["projects/kaj/src"]}
+   {:project "kaj"         :file "projects/kaj/src/tabs.malm"                         :includes ["projects/kaj/src"]}
+   {:project "kaj"         :file "projects/kaj/src/lifecycle_core.malm"               :includes ["projects/kaj/src"]}
+   {:project "kaj"         :file "projects/kaj/src/kitty_gfx_core.malm"               :includes ["projects/kaj/src"]}
+   {:project "kaj"         :file "projects/kaj/src/phone_sync.malm"                   :includes ["projects/kaj/src"]}
+   {:project "oilfm"       :file "projects/oilfm/src/plan_core.malm"                  :includes ["projects/oilfm/src"]}
+   {:project "oilfm"       :file "projects/oilfm/src/session_core.malm"               :includes ["projects/oilfm/src"]}
+   {:project "segel"       :file "projects/segel/src/render/clip.malm"                :includes ["projects/segel/src"]}
+   {:project "segel"       :file "projects/segel/src/render/scene.malm"               :includes ["projects/segel/src"]}
+   {:project "segel"       :file "projects/segel/src/input/router.malm"               :includes ["projects/segel/src"]}
+   {:project "segel"       :file "projects/segel/src/native/draw_list_math.malm"      :includes ["projects/segel/src"]}
+   {:project "segel"       :file "projects/segel/src/render/sgtg2_core.malm"          :includes ["projects/segel/src"]}
+   {:project "segel"       :file "projects/segel/src/render/ttf_math.malm"            :includes ["projects/segel/src"]}
+   {:project "skal"        :file "projects/skal/native/width_core.malm"               :includes []}
+   {:project "spejare"     :file "projects/spejare/malm/spejare_gate.malm"            :includes []}
+   {:project "tern"        :file "projects/tern/src/core/fold_core.malm"              :includes ["projects/tern/src"]}
+   {:project "tern"        :file "projects/tern/src/vim/motion_kernel.malm"           :includes ["projects/tern/src"]}
+   {:project "utkik"       :file "projects/utkik/malm/utkik_core.malm"                :includes ["projects/utkik/malm"]}])
+
+(defn- resolve-zig []
+  (or (let [e (System/getenv "MALM_ZIG")] (when (and e (not (str/blank? e))) e))
+      (let [lock (str repo-root "/guix-tools.lock.json")]
+        (when (fs/regular-file? lock)
+          (get (json/parse-string (slurp lock)) "zig")))
+      "zig"))
+
+(defn- parse-args [args]
+  (loop [xs args
+         opts {:mode "fast" :emit? true :codegen? true :files []}]
+    (if (empty? xs)
+      opts
+      (let [[a b & more] xs]
+        (case a
+          "--project"    (recur more (assoc opts :project b))
+          "--mode"       (recur more (assoc opts :mode b))
+          "--out-dir"    (recur more (assoc opts :out-dir b))
+          "--facts-sock" (recur more (assoc opts :sock b))
+          "--no-emit"    (recur (rest xs) (assoc opts :emit? false))
+          "--no-codegen" (recur (rest xs) (assoc opts :codegen? false))
+          ("-h" "--help") (do (println "usage: compiler-facts [--project NAME] [--mode fast|safe|small|debug] [--no-emit] [--no-codegen] [--out-dir DIR] [--facts-sock PATH] [FILE ...]")
+                              (System/exit 0))
+          (if (str/starts-with? a "-")
+            (do (binding [*out* *err*] (println "compiler-facts: unknown option:" a))
+                (System/exit 2))
+            (recur (rest xs) (update opts :files conj a))))))))
+
+(defn- infer-includes [rel-file]
+  (or (some #(when (= rel-file (:file %)) (:includes %)) default-modules)
+      (cond
+        (str/starts-with? rel-file "projects/segel/src/") ["projects/segel/src"]
+        (str/starts-with? rel-file "desktop/build/roder/src/") ["desktop/build/roder/src/limits"]
+        (str/starts-with? rel-file "projects/tern/src/") ["projects/tern/src"]
+        (str/starts-with? rel-file "projects/kaj/src/") ["projects/kaj/src"]
+        :else [])))
+
+(defn- process-module [{:keys [file includes]} {:keys [mode emit? codegen? out-dir sock zig-cmd]}]
+  (let [abs-file (if (fs/absolute? file) file (str repo-root "/" file))
+        abs-incs (mapv #(if (fs/absolute? %) % (str repo-root "/" %)) includes)]
+    (try
+      (let [s (slurp abs-file)
+            chk (binding [c/*include-dirs* abs-incs]
+                  (m/checked-library s (malm-main/file-dir abs-file)))
+            cg (when codegen?
+                 (binding [c/*include-dirs* abs-incs]
+                   (facts/collect-codegen-facts abs-file chk
+                                                {:mode mode
+                                                 :zig-cmd zig-cmd
+                                                 :stage-imports-fn malm-main/stage-analysis-root})))
+            doc (facts/build-facts file chk {:mode mode :codegen cg})
+            _ (when out-dir
+                (let [out-path (str out-dir "/" (str/replace file #"[/\\.]" "_") ".facts.json")]
+                  (fs/create-dirs out-dir)
+                  (facts/write-facts-json! out-path doc)))
+            pub (when emit?
+                  (facts/publish-facts! doc (cond-> {} sock (assoc :sock sock))))
+            fns (get doc "functions")
+            total-bytes (reduce + 0 (keep #(get % "code_bytes") fns))
+            ni-count (reduce + 0 (map #(count (get % "not_inlined")) fns))
+            nv-count (reduce + 0 (map #(count (filter (fn [l] (= "not_vectorized" (get l "status"))) (get % "loops"))) fns))]
+        {:ok true
+         :file file
+         :fns (count fns)
+         :codegen (boolean (:ok cg))
+         :codegen-error (when (and codegen? (not (:ok cg))) (:error cg))
+         :code-bytes total-bytes
+         :not-inlined ni-count
+         :not-vectorized nv-count
+         :factd pub})
+      (catch Exception e
+        {:ok false :file file :error (ex-message e)}))))
+
+(let [opts (assoc (parse-args *command-line-args*) :zig-cmd (resolve-zig))
+      targets (cond
+                (seq (:files opts))
+                (mapv (fn [f] {:file f :includes (infer-includes f)}) (:files opts))
+                (:project opts)
+                (vec (filter #(= (:project opts) (:project %)) default-modules))
+                :else
+                (vec (filter #(fs/regular-file? (str repo-root "/" (:file %))) default-modules)))]
+  (when (empty? targets)
+    (binding [*out* *err*] (println "compiler-facts: no matching .malm modules"))
+    (System/exit 2))
+  (let [results (mapv #(process-module % opts) targets)
+        failures (filter #(not (:ok %)) results)]
+    (doseq [r results]
+      (if (:ok r)
+        (println (format "%-54s fns=%2d cg=%-5s bytes=%6d ni=%2d nv=%2d%s"
+                         (:file r) (:fns r) (str (:codegen r)) (:code-bytes r)
+                         (:not-inlined r) (:not-vectorized r)
+                         (cond
+                           (and (:emit? opts) (not (get-in r [:factd :ok])))
+                           (str " factd=ERR(" (or (get-in r [:factd :error]) "unavailable") ")")
+                           (:emit? opts) " factd=ok"
+                           :else "")))
+        (binding [*out* *err*]
+          (println (format "FAIL %-54s %s" (:file r) (:error r))))))
+    (println (format "compiler-facts: %d/%d modules ok (mode=%s, emit=%s)"
+                     (- (count results) (count failures)) (count results)
+                     (:mode opts) (boolean (:emit? opts))))
+    (System/exit (if (seq failures) 1 0))))
