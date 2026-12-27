@@ -92,12 +92,17 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                                   "ACTION==\"add|change\", KERNEL==\"nvme[0-9]*n[0-9]*\", "
                                   "ATTR{queue/scheduler}=\"none\"\n"))))
 
-;; Enable full MGLRU (bits 0..2: core + page-table walks + clear non-leaf PMD).
+;; Enable full MGLRU (bits 0..2: core + page-table walks + clear non-leaf PMD)
+;; and protect the active working set for 100 ms against thrashing under pressure.
 (define %mglru-activation
   (simple-service 'familiar-mglru activation-service-type
-    #~(let ((p "/sys/kernel/mm/lru_gen/enabled"))
-        (when (file-exists? p)
-          (call-with-output-file p (lambda (port) (display "7\n" port)))))))
+    #~(begin
+        (let ((p "/sys/kernel/mm/lru_gen/enabled"))
+          (when (file-exists? p)
+            (call-with-output-file p (lambda (port) (display "7\n" port)))))
+        (let ((p "/sys/kernel/mm/lru_gen/min_ttl_ms"))
+          (when (file-exists? p)
+            (call-with-output-file p (lambda (port) (display "100\n" port))))))))
 
 (define (feature-familiar-disk)
   (feature-package-set
