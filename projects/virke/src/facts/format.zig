@@ -6,6 +6,10 @@ const std = @import("std");
 /// Apple Silicon M1 native hardware page size (CONFIG_ARM64_16K_PAGES=y).
 pub const PAGE_SIZE: usize = 16 * 1024;
 pub const FORMAT_VERSION: u32 = 1;
+/// A sealed segment whose T-log is eight page-aligned columns (Tlog.soa)
+/// instead of an array of Datom. Hot segments, rings and the manifest stay
+/// at FORMAT_VERSION.
+pub const FORMAT_VERSION_V2: u32 = 2;
 
 pub const SEG_MAGIC: [8]u8 = "FBBFACT1".*;
 pub const MANIFEST_MAGIC: [8]u8 = "FBBMNF01".*;
@@ -203,7 +207,9 @@ pub const SegmentHeader = extern struct {
     /// Offset of the producer-time column (SEG_FLAG_PRODUCER_NS_V2): one i64 per
     /// T-log datom, in T-log order. Zero in segments written before it.
     src_off: u64,
-    _page_pad: [PAGE_SIZE - 192 - BLOOM_BYTES - MAX_ZONES * @sizeOf(ZoneEntry)]u8,
+    /// Byte offset of each T-log column, indexed by Col. Zero in v1 segments.
+    col_offs: [col_count]u64,
+    _page_pad: [PAGE_SIZE - 192 - col_count * 8 - BLOOM_BYTES - MAX_ZONES * @sizeOf(ZoneEntry)]u8,
 };
 comptime {
     std.debug.assert(@sizeOf(SegmentHeader) == PAGE_SIZE);
@@ -240,8 +246,262 @@ comptime {
     std.debug.assert(@offsetOf(SegmentHeader, "bloom") == 184);
     std.debug.assert(@offsetOf(SegmentHeader, "zones") == 184 + BLOOM_BYTES);
     std.debug.assert(@offsetOf(SegmentHeader, "src_off") == 184 + BLOOM_BYTES + MAX_ZONES * @sizeOf(ZoneEntry));
-    std.debug.assert(@offsetOf(SegmentHeader, "_page_pad") == 192 + BLOOM_BYTES + MAX_ZONES * @sizeOf(ZoneEntry));
+    std.debug.assert(@offsetOf(SegmentHeader, "col_offs") == 8384);
+    std.debug.assert(@offsetOf(SegmentHeader, "_page_pad") == 8448);
 }
+
+/// The T-log columns of a v2 segment, in file order. The last three are cold:
+/// no scan or aggregate over inline values reads them.
+pub const Col = enum(u3) { tx_ns, attr_id, kind_op_prod, entity, val_raw, tx_seq, val_len, flags };
+pub const col_count = 8;
+
+/// `val_kind | op << 8 | producer << 16`.
+pub const KindOpProd = packed struct(u32) {
+    val_kind: ValKind,
+    op: OpKind,
+    producer: u16,
+
+    pub const op_mask: u32 = 0xff00;
+    pub inline fn opBits(op: OpKind) u32 {
+        return @as(u32, @backingInt(op)) << 8;
+    }
+};
+
+pub const SoaColumns = struct {
+    tx_ns: []const i64,
+    attr_id: []const u32,
+    kind_op_prod: []const KindOpProd,
+    entity: []const u64,
+    val_raw: []const u64,
+    tx_seq: []const u64,
+    val_len: []const u32,
+    flags: []const u32,
+
+    pub fn Elem(comptime col: Col) type {
+        return std.meta.Elem(@FieldType(SoaColumns, @tagName(col)));
+    }
+
+    const Block = @Vector(16, u32);
+
+    fn blockMask(c: *const SoaColumns, from: usize, attr: ?u32, ops: OpFilter) u16 {
+        const kops: [*]const u32 = @ptrCast(c.kind_op_prod.ptr);
+        const op = @as(Block, kops[from..][0..16].*) & @as(Block, @splat(KindOpProd.op_mask));
+        const dead: u16 = @bitCast(op == @as(Block, @splat(KindOpProd.opBits(.tombstone))));
+        var mask = switch (ops) {
+            .live => ~dead,
+            .asserted => ~(dead | @as(u16, @bitCast(op == @as(Block, @splat(KindOpProd.opBits(.retract)))))),
+            .tombstones => dead,
+        };
+        if (attr) |a| mask &= @bitCast(@as(Block, c.attr_id[from..][0..16].*) == @as(Block, @splat(a)));
+        return mask;
+    }
+
+    pub inline fn at(c: *const SoaColumns, i: usize) Datom {
+        const kop = c.kind_op_prod[i];
+        return .{
+            .tx_ns = c.tx_ns[i],
+            .tx_seq = c.tx_seq[i],
+            .entity = c.entity[i],
+            .val_raw = c.val_raw[i],
+            .attr_id = c.attr_id[i],
+            .val_len = c.val_len[i],
+            .val_kind = kop.val_kind,
+            .op = kop.op,
+            .producer = kop.producer,
+            .flags = c.flags[i],
+        };
+    }
+
+    /// The columns of a mapped v2 segment, or null when a column is
+    /// misaligned, leaves the file, or overlaps another.
+    pub fn fromHeader(hdr: *const SegmentHeader, base: [*]const u8, len: usize) ?SoaColumns {
+        if (hdr.datom_count > std.math.maxInt(u32)) return null;
+        const n: usize = @intCast(hdr.datom_count);
+        var out: SoaColumns = undefined;
+        var ends: [col_count]u64 = undefined;
+        inline for (comptime std.enums.values(Col)) |col| {
+            const ci = @backingInt(col);
+            const T = Elem(col);
+            const off = hdr.col_offs[ci];
+            if (off < PAGE_SIZE or off % PAGE_SIZE != 0 or off > len or n * @sizeOf(T) > len - off) return null;
+            ends[ci] = off + n * @sizeOf(T);
+            for (hdr.col_offs[0..ci], ends[0..ci]) |o, e| if (off < e and o < ends[ci]) return null;
+            const p: [*]const T = @ptrCast(@alignCast(base + @as(usize, @intCast(off))));
+            @field(out, @tagName(col)) = p[0..n];
+        }
+        return out;
+    }
+};
+
+/// Writes `tlog` as columns into `buf`, which holds exactly as many bytes, and
+/// returns them in Col order.
+pub fn transpose(tlog: []const Datom, buf: []u8) [col_count][]const u8 {
+    std.debug.assert(buf.len == tlog.len * @sizeOf(Datom));
+    var out: [col_count][]const u8 = undefined;
+    var at: usize = 0;
+    inline for (comptime std.enums.values(Col)) |col| {
+        const T = SoaColumns.Elem(col);
+        const width = @sizeOf(T);
+        const bytes = buf[at..][0 .. tlog.len * width];
+        at += bytes.len;
+        for (tlog, 0..) |d, i| {
+            const v: T = if (col == .kind_op_prod)
+                .{ .val_kind = d.val_kind, .op = d.op, .producer = d.producer }
+            else
+                @field(d, @tagName(col));
+            bytes[i * width ..][0..width].* = @bitCast(v);
+        }
+        out[@backingInt(col)] = bytes;
+    }
+    return out;
+}
+
+pub const OpFilter = enum {
+    /// All but tombstones.
+    live,
+    /// All but retractions and tombstones.
+    asserted,
+    tombstones,
+
+    inline fn admits(f: OpFilter, op: OpKind) bool {
+        return switch (f) {
+            .live => op != .tombstone,
+            .asserted => op != .tombstone and op != .retract,
+            .tombstones => op == .tombstone,
+        };
+    }
+};
+
+/// A segment's T-log in either layout.
+pub const Tlog = union(enum) {
+    aos: []const Datom,
+    soa: SoaColumns,
+
+    /// The T-log of a mapped sealed segment, or null when the header does not
+    /// describe one that fits in `len` bytes.
+    pub fn ofSealed(hdr: *const SegmentHeader, base: [*]const u8, len: usize) ?Tlog {
+        switch (hdr.version) {
+            FORMAT_VERSION => {
+                const n = hdr.datom_count;
+                if (hdr.tlog_off < PAGE_SIZE or hdr.tlog_off % @alignOf(Datom) != 0 or hdr.tlog_off > len) return null;
+                if (n > (len - hdr.tlog_off) / @sizeOf(Datom)) return null;
+                const p: [*]const Datom = @ptrCast(@alignCast(base + @as(usize, @intCast(hdr.tlog_off))));
+                return .{ .aos = p[0..@intCast(n)] };
+            },
+            FORMAT_VERSION_V2 => return .{ .soa = SoaColumns.fromHeader(hdr, base, len) orelse return null },
+            else => return null,
+        }
+    }
+
+    pub inline fn count(t: *const Tlog) usize {
+        return switch (t.*) {
+            .aos => |a| a.len,
+            .soa => |*c| c.tx_ns.len,
+        };
+    }
+
+    pub inline fn at(t: *const Tlog, i: usize) Datom {
+        return switch (t.*) {
+            .aos => |a| a[i],
+            .soa => |*c| c.at(i),
+        };
+    }
+
+    pub inline fn txNs(t: *const Tlog, i: usize) i64 {
+        return switch (t.*) {
+            .aos => |a| a[i].tx_ns,
+            .soa => |*c| c.tx_ns[i],
+        };
+    }
+
+    pub inline fn seqAt(t: *const Tlog, i: usize) u64 {
+        return switch (t.*) {
+            .aos => |a| a[i].tx_seq,
+            .soa => |*c| c.tx_seq[i],
+        };
+    }
+
+    pub inline fn entityAt(t: *const Tlog, i: usize) u64 {
+        return switch (t.*) {
+            .aos => |a| a[i].entity,
+            .soa => |*c| c.entity[i],
+        };
+    }
+
+    pub inline fn valueAt(t: *const Tlog, i: usize) struct { ValKind, u64 } {
+        return switch (t.*) {
+            .aos => |a| .{ a[i].val_kind, a[i].val_raw },
+            .soa => |*c| .{ c.kind_op_prod[i].val_kind, c.val_raw[i] },
+        };
+    }
+
+    pub inline fn opAt(t: *const Tlog, i: usize) OpKind {
+        return switch (t.*) {
+            .aos => |a| a[i].op,
+            .soa => |*c| c.kind_op_prod[i].op,
+        };
+    }
+
+    /// The indices in [from, to) whose datom passes `ops` and, when given,
+    /// carries `attr`.
+    pub fn rows(t: *const Tlog, from: usize, to: usize, attr: ?u32, ops: OpFilter) Rows {
+        std.debug.assert(to <= t.count());
+        return .{ .tlog = t, .at = from, .end = to, .attr = attr, .ops = ops };
+    }
+
+    pub const Rows = struct {
+        tlog: *const Tlog,
+        /// First row not yet tested.
+        at: usize,
+        end: usize,
+        attr: ?u32,
+        ops: OpFilter,
+        /// Matches of the 16-row block that ends at `at`, not yet returned.
+        pending: u16 = 0,
+
+        pub inline fn next(r: *Rows) ?usize {
+            switch (r.tlog.*) {
+                .aos => |a| while (r.at < r.end) {
+                    const i = r.at;
+                    r.at += 1;
+                    if (r.attr) |want| if (a[i].attr_id != want) continue;
+                    if (r.ops.admits(a[i].op)) return i;
+                },
+                .soa => |*c| while (true) {
+                    if (r.pending != 0) {
+                        const i = r.at - 16 + @ctz(r.pending);
+                        r.pending &= r.pending - 1;
+                        return i;
+                    }
+                    if (r.end -| r.at >= 16) {
+                        r.pending = c.blockMask(r.at, r.attr, r.ops);
+                        r.at += 16;
+                        continue;
+                    }
+                    while (r.at < r.end) {
+                        const i = r.at;
+                        r.at += 1;
+                        if (r.attr) |want| if (c.attr_id[i] != want) continue;
+                        if (r.ops.admits(c.kind_op_prod[i].op)) return i;
+                    }
+                    return null;
+                },
+            }
+            return null;
+        }
+    };
+
+    /// First datom at or after `since_ns`; only a time-sorted T-log has one.
+    pub fn lowerBound(t: *const Tlog, since_ns: i64) usize {
+        var lo: usize = 0;
+        var hi: usize = t.count();
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (t.txNs(mid) < since_ns) lo = mid + 1 else hi = mid;
+        }
+        return lo;
+    }
+};
 
 /// The T-log is ordered by (tx_ns, tx_seq), so a time range is a binary
 /// search. Producers stamp their own times and rings drain in turn, so

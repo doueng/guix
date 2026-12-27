@@ -429,7 +429,8 @@ const Sim = struct {
             newest = @max(newest, sg.hdr.max_tx_ns);
             if (sg.hdr.max_tx_ns - sg.hdr.min_tx_ns > 21 * 24 * @as(i64, hour)) s.stats.warm_months += 1;
             counts.clearRetainingCapacity();
-            for (sg.tlogSlice(sg.hdr.datom_count)) |d| {
+            for (0..sg.tlog.count()) |i| {
+                const d = sg.readDatom(i);
                 const t = sampleOf(sg, d) orelse continue;
                 if (!t.mayRoll()) continue;
                 warm_samples += 1;
@@ -647,8 +648,9 @@ const Sim = struct {
         for (rd.sealed.items) |*sg| try segs.append(gpa, sg);
         if (rd.hot) |*h| try segs.append(gpa, h);
         for (segs.items) |sg| {
-            const tl = sg.tlogSlice(sg.watermark().datom_count);
-            for (tl, 0..) |d, i| {
+            const tl = sg.committedTlog();
+            for (0..tl.count()) |i| {
+                const d = tl.at(i);
                 if (s.forgetting == d.entity and d.op == .tombstone) continue;
                 const idx = s.model.by_tx.get(d.tx_ns) orelse {
                     if (s.forgetting == d.entity) continue;

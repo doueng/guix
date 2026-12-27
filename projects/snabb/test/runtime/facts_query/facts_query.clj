@@ -206,13 +206,15 @@
             as-of (gen/choose 10 100)]
     (gen/frequency [[5 (gen/return {:clauses clauses})]
                     [2 (gen/return {:clauses [['?e a '?v]] :must-find '[(sum ?v)]})]
+                    [2 (gen/fmap (fn [ops] {:clauses [['?e a '?v]] :only-find (mapv #(list % '?v) (distinct ops))})
+                                 (gen/vector (gen/elements '[count min max sum]) 1 4))]
                     [3 (gen/return {:clauses [['?e a '?v] [(list 'optional ['?e b '?o])]] :must-find '[?o]})]
                     [2 (gen/return {:clauses (into [['?e a '?v '?t]] near)})]
                     [2 (gen/return {:clauses [['?e a '?v] ['?e b '?w] pred]})]
                     [1 (gen/return {:clauses [['?e a '?v] ['?e b '?w]] :at as-of})]])))
 
 (defn gen-query [datoms vals]
-  (gen/let [{:keys [clauses must-find at]} (gen-shape vals)
+  (gen/let [{:keys [clauses must-find only-find at]} (gen-shape vals)
             since (gen/frequency [[3 (gen/return nil)] [1 (gen/choose 0 60)]])
             until (gen/frequency [[3 (gen/return nil)] [1 (gen/choose 5 200)]])
             as-of (gen/frequency [[4 (gen/return nil)] [1 (gen/choose 5 100)]])
@@ -222,8 +224,9 @@
           where (if (seq where) where [(first clauses)])
           vs (vars-of where)
           find (when (seq vs)
-                 (vec (distinct (concat must-find
-                                        (for [[op i] picks :let [v (nth vs (mod i (count vs)))]] (if op (list op v) v))))))]
+                 (or only-find
+                      (vec (distinct (concat must-find
+                                             (for [[op i] picks :let [v (nth vs (mod i (count vs)))]] (if op (list op v) v)))))))]
       (assoc q :where where :find (or find [])))))
 
 (defn gen-aim
@@ -327,6 +330,9 @@
                   (when (some (fn [[op v]] (and (= 'count op) (some #(and (contains? % v) (nil? (get % v))) rows))) aggs) [:counts-past-nil])
                   (when (and (:optional kinds) (> (count (distinct (map count rows))) 1)) [:optional-misses-some])
                   (when (and (seq aggs) (empty? rows)) [:aggregate-of-nothing])
+                  (when (and (seq aggs) (empty? plain) (next rows) (= 1 (count (:where q))) (keyword? a) (every? #(= v (second %)) aggs)
+                             (let [xs (values-of v)] (or (every? int? xs) (every? double? xs))))
+                    [:aggregate-alone])
                   (when (and (seq aggs) (next plain) (next answer)) [:groups-by-two])
                   (mapcat (fn [[op v]]
                             (let [xs (values-of v)]
@@ -344,7 +350,7 @@
 (def reach-labels
   #{:retraction :clock-back :forgotten :sealed-and-hot :error :as-of-join :join :near :pred :optional-misses-some
     :entity-bound-in-some :joins-tombstoned :range-of-negative-doubles :range-of-positive-doubles :counts-past-nil :long-ties-double
-    :aggregate-of-nothing :groups-by-two :count :min :max :sum :mixed-sum :sum-past-long})
+    :aggregate-of-nothing :aggregate-alone :groups-by-two :count :min :max :sum :mixed-sum :sum-past-long})
 
 (defn wait-ready
   "The daemon's socket file exists before it listens, so only its ready line

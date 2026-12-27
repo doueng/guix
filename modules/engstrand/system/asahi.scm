@@ -157,7 +157,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
 (define* (make-base-os #:key root-uuid esp-uuid channels (features '()))
   (unless (and (string? root-uuid) (string? esp-uuid) (pair? channels))
     (error "Supply root/ESP UUIDs and pinned channels"))
-  (let ((active-kernel (if (touchid-kernel?) linux-asahi-touchid linux-asahi)))
+  (let ((active-kernel %active-kernel))
     (operating-system
       (kernel active-kernel)
       (kernel-loadable-modules

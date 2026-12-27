@@ -322,7 +322,7 @@ test "concurrent writer + 4 readers seqlock stress test" {
                 if (rd.hot) |*h| {
                     const wm = h.watermark();
                     if (wm.datom_count > 0) {
-                        const tlog = h.tlogSlice(wm.datom_count);
+                        const tlog = h.hotTlog(wm.datom_count);
                         const last = tlog[tlog.len - 1];
                         if (last.tx_seq < prev_seq and h.seg_id == rd.hot.?.seg_id) {
                             _ = errs.fetchAdd(1, .monotonic);
@@ -585,13 +585,18 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
     var reach_legacy_out_of_order: usize = 0;
     var reach_future_history: usize = 0;
 
-    for (0..40) |_| {
+    // The first two rounds are pinned: 40 random rounds miss the future-history or legacy case on a rare seed.
+    for (0..40) |round| {
         var dbuf: [256]u8 = undefined;
         const dir = try makeTempDir(&dbuf, "tlog");
         defer cleanupDir(dir);
 
-        const n = pick(r, usize, &.{ 0, 1, 2, 255, 256, 257, 900 });
-        const shape = r.uintLessThan(u8, 7);
+        const n = if (round < 2) 900 else pick(r, usize, &.{ 0, 1, 2, 255, 256, 257, 900 });
+        const shape: u8 = switch (round) {
+            0 => 6,
+            1 => 1,
+            else => r.uintLessThan(u8, 7),
+        };
         const now: i64 = 1_766_000_000 * std.time.ns_per_s;
         const tx = try gpa.alloc(i64, n);
         defer gpa.free(tx);
@@ -612,7 +617,7 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
         }
 
         const seal_p = pick(r, u32, &.{ 0, 10, 50, 100 });
-        const legacy = r.uintLessThan(u8, 3) == 0;
+        const legacy = if (round < 2) round == 1 else r.uintLessThan(u8, 3) == 0;
         {
             var w = try store.StoreWriter.open(gpa, dir, .{
                 .tx_clock = .producer,
@@ -622,6 +627,7 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
                 .hot_max_batches = 64,
                 .fsync_enabled = false,
                 .sort_tlog_at_seal = !legacy,
+                .seal_version = pick(r, u32, &.{ fmt.FORMAT_VERSION, fmt.FORMAT_VERSION_V2 }),
             });
             defer w.close();
             var i: usize = 0;
@@ -647,11 +653,11 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
         var rd = try reader.StoreReader.open(gpa, dir);
         defer rd.close();
         for (rd.sealed.items) |*s| {
-            const tl = s.tlogSlice(s.hdr.datom_count);
+            const tl = &s.tlog;
             if (legacy) {
                 try std.testing.expect((s.hdr.flags & fmt.SEG_FLAG_TLOG_TIME_SORTED) == 0);
-                for (1..tl.len) |k| {
-                    if (tl[k - 1].tx_ns > tl[k].tx_ns) {
+                for (1..tl.count()) |k| {
+                    if (tl.txNs(k - 1) > tl.txNs(k)) {
                         reach_legacy_out_of_order += 1;
                         break;
                     }
@@ -659,10 +665,10 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
                 continue;
             }
             try std.testing.expect((s.hdr.flags & fmt.SEG_FLAG_TLOG_TIME_SORTED) != 0);
-            for (1..tl.len) |k| {
-                if (tl[k - 1].tx_ns > tl[k].tx_ns) return error.SealedTlogNotSorted;
+            for (1..tl.count()) |k| {
+                if (tl.txNs(k - 1) > tl.txNs(k)) return error.SealedTlogNotSorted;
             }
-            if (shape != 0 and tl.len > 1) reach_unsorted_sealed += 1;
+            if (shape != 0 and tl.count() > 1) reach_unsorted_sealed += 1;
         }
 
         const seen = try gpa.alloc(u8, n + 1);
@@ -718,6 +724,372 @@ test "PBT: scanTimeRange returns exactly the datoms in [since, until] over hot a
     try std.testing.expect(reach_legacy_out_of_order > 0);
 }
 
+const LayoutValue = union(enum) { long: i64, double: f64, boolean: bool, text: u8 };
+
+const LayoutFact = struct { tx_ns: i64, entity: u64, attr: u8, op: fmt.OpKind, val: LayoutValue };
+
+const Datoms = struct {
+    gpa: std.mem.Allocator,
+    items: std.ArrayListUnmanaged(fmt.Datom) = .empty,
+    limit: usize = std.math.maxInt(usize),
+    failed: bool = false,
+
+    fn cb(self: *Datoms, rd: reader.ResolvedDatom) bool {
+        self.items.append(self.gpa, rd.datom) catch {
+            self.failed = true;
+            return false;
+        };
+        return self.items.items.len < self.limit;
+    }
+};
+
+const LayoutReach = struct {
+    v2_segments: usize = 0,
+    mixed_stores: usize = 0,
+    v2_rolled_up_from_v1: usize = 0,
+    v2_block: usize = 0,
+    v2_unsorted: usize = 0,
+    tombstone: usize = 0,
+    as_of_hit: usize = 0,
+    agg_number: usize = 0,
+    agg_refused: usize = 0,
+    agg_nan: usize = 0,
+};
+
+fn sameNumber(want: ?reader.Number, got: ?reader.Number) bool {
+    const w = want orelse return got == null;
+    const g = got orelse return false;
+    return switch (w) {
+        .long => |x| g == .long and g.long == x,
+        .double => |x| g == .double and (g.double == x or (std.math.isNan(x) and std.math.isNan(g.double))),
+    };
+}
+
+/// The aggregate over the log itself, or null where a value is not a number
+/// or min/max would mix longs and doubles.
+fn modelAggregate(log: []const LayoutFact, since: i64, until: i64, attr: u8, op: reader.AggOp) ?reader.Aggregate {
+    var out: reader.Aggregate = .{};
+    var saw_long = false;
+    var saw_double = false;
+    var saw_nan = false;
+    var low: f64 = std.math.inf(f64);
+    var high: f64 = -std.math.inf(f64);
+    var low_long: i64 = std.math.maxInt(i64);
+    var high_long: i64 = std.math.minInt(i64);
+    for (log) |f| {
+        if (f.attr != attr or f.tx_ns < since or f.tx_ns > until) continue;
+        if (f.op == .retract or f.op == .tombstone) continue;
+        out.n += 1;
+        switch (f.val) {
+            .long => |x| {
+                saw_long = true;
+                if (op == .sum) out.longs += x;
+                low_long = @min(low_long, x);
+                high_long = @max(high_long, x);
+            },
+            .double => |x| {
+                saw_double = true;
+                if (op == .sum) out.doubles += x;
+                if (std.math.isNan(x)) saw_nan = true;
+                low = @min(low, x);
+                high = @max(high, x);
+            },
+            else => return null,
+        }
+    }
+    out.any_double = op == .sum and saw_double;
+    if (op == .min or op == .max) {
+        if (saw_long and saw_double) return null;
+        if (saw_long) out.best = .{ .long = if (op == .min) low_long else high_long };
+        if (saw_double) out.best = .{ .double = if (saw_nan) std.math.nan(f64) else if (op == .min) low else high };
+    }
+    return out;
+}
+
+fn expectSameReads(gpa: std.mem.Allocator, r: std.Random, a: *const reader.StoreReader, b: *const reader.StoreReader, log: []const LayoutFact, n_ent: u64, reach: *LayoutReach) !void {
+    const attrs = [_][]const u8{ "a0", "a1", "a2", "absent" };
+    for (0..24) |_| {
+        var lo = if (log.len > 0 and r.boolean()) log[r.uintLessThan(usize, log.len)].tx_ns + r.intRangeAtMost(i64, -1, 1) else pick(r, i64, &.{ std.math.minInt(i64), 0, std.math.maxInt(i64) });
+        var hi = if (log.len > 0 and r.boolean()) log[r.uintLessThan(usize, log.len)].tx_ns + r.intRangeAtMost(i64, -1, 1) else pick(r, i64, &.{ std.math.minInt(i64), 0, std.math.maxInt(i64) });
+        if (lo > hi and r.uintLessThan(u8, 8) != 0) std.mem.swap(i64, &lo, &hi);
+        const attr = r.uintLessThan(u8, attrs.len);
+        const by_attr = r.boolean();
+        const ns: ?[]const u8 = if (by_attr) "lay" else null;
+        const name: ?[]const u8 = if (by_attr) attrs[attr] else null;
+        const entity = r.uintLessThan(u64, n_ent + 1) + 1;
+        const keys = [2]u64{ fmt.valKeySigned(r.intRangeAtMost(i64, -60, 60)), if (r.boolean()) std.math.maxInt(u64) else fmt.valKeySigned(r.intRangeAtMost(i64, -60, 60)) };
+        const limit = pick(r, usize, &.{ 1, 17, std.math.maxInt(usize) });
+
+        var got: [2]Datoms = undefined;
+        var as_of: [2]?reader.ResolvedDatom = undefined;
+        for (&got, &as_of, [_]*const reader.StoreReader{ a, b }) |*g, *latest, rd| {
+            g.* = .{ .gpa = gpa, .limit = limit };
+            rd.scanTimeRange(lo, hi, ns, name, g, Datoms.cb);
+            rd.scanEntity(entity, ns, name, hi, g, Datoms.cb);
+            rd.scanAvet("lay", attrs[attr], keys[0], keys[1], lo, hi, g, Datoms.cb);
+            latest.* = rd.latestAttrAsOf(entity, "lay", attrs[attr], hi);
+        }
+        defer for (&got) |*g| g.items.deinit(gpa);
+        try std.testing.expect(!got[0].failed and !got[1].failed);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(got[0].items.items), std.mem.sliceAsBytes(got[1].items.items));
+        try std.testing.expectEqual(as_of[0] == null, as_of[1] == null);
+        if (as_of[0]) |w| {
+            reach.as_of_hit += 1;
+            try std.testing.expectEqual(w.datom, as_of[1].?.datom);
+        }
+
+        inline for (comptime std.enums.values(reader.AggOp)) |op| {
+            const want = modelAggregate(log, lo, hi, attr, op);
+            for ([_]*const reader.StoreReader{ a, b }) |rd| {
+                const res = rd.aggregateRange(lo, hi, "lay", attrs[attr], op);
+                try std.testing.expectEqual(want == null, res == null);
+                const w = want orelse continue;
+                const g = res.?;
+                try std.testing.expectEqual(w.n, g.n);
+                try std.testing.expectEqual(w.longs, g.longs);
+                try std.testing.expectEqual(w.any_double, g.any_double);
+                // Quarters below 2^20 sum exactly, so row order cannot show here.
+                try std.testing.expect(sameNumber(.{ .double = w.doubles }, .{ .double = g.doubles }));
+                try std.testing.expect(sameNumber(w.best, g.best));
+            }
+            if (want) |w| {
+                if (w.n > 0) reach.agg_number += 1;
+                if (w.best) |x| if (x == .double and std.math.isNan(x.double)) {
+                    reach.agg_nan += 1;
+                };
+            } else reach.agg_refused += 1;
+        }
+    }
+}
+
+test "PBT: a store sealed as columns answers every read as one sealed as rows, before and after a roll-up" {
+    const seed = pbtSeed();
+    errdefer std.debug.print("layout PBT seed: VIRKE_PBT_SEED={d}\n", .{seed});
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const gpa = std.testing.allocator;
+    var reach: LayoutReach = .{};
+
+    for (0..60) |_| {
+        var dbufs: [2][256]u8 = undefined;
+        const dirs = [2][]const u8{ try makeTempDir(&dbufs[0], "rows"), try makeTempDir(&dbufs[1], "cols") };
+        defer for (dirs) |d| cleanupDir(d);
+        const cfg: store.StoreConfig = .{
+            .tx_clock = .producer,
+            .hot_max_datoms = 512,
+            .hot_max_arena = 64 * 1024,
+            .hot_max_dict = 64,
+            .hot_max_batches = 512,
+            .fsync_enabled = false,
+            .sort_tlog_at_seal = r.uintLessThan(u8, 4) != 0,
+            .seal_version = fmt.FORMAT_VERSION,
+        };
+        var ws: [2]store.StoreWriter = undefined;
+        ws[0] = try store.StoreWriter.open(gpa, dirs[0], cfg);
+        defer ws[0].close();
+        ws[1] = try store.StoreWriter.open(gpa, dirs[1], cfg);
+        defer ws[1].close();
+
+        var log: std.ArrayListUnmanaged(LayoutFact) = .empty;
+        defer log.deinit(gpa);
+        const n = pick(r, usize, &.{ 0, 1, 15, 16, 17, 33, 400, 1500 });
+        const n_ent = pick(r, u64, &.{ 1, 3, 40 });
+        const v2_odds = pick(r, u8, &.{ 50, 100 });
+        // Two of three attributes hold one numeric type, so aggregates over
+        // them are not all refused; the last may hold anything.
+        const attr_double = [2]bool{ r.boolean(), r.boolean() };
+        const odd_values = r.boolean();
+        const nan_odds = pick(r, u8, &.{ 0, 0, 10 });
+        const op_odds = pick(r, u8, &.{ 0, 5, 40 });
+        const now: i64 = 1_766_000_000 * std.time.ns_per_s;
+        const span = pick(r, i64, &.{ 3, 1_000_000, 40 * 24 * std.time.ns_per_hour });
+
+        while (log.items.len < n) {
+            const len = @min(n - log.items.len, 1 + r.uintLessThan(usize, 48));
+            var batch: [48]store.InputDatom = undefined;
+            var payloads: [48][8]u8 = undefined;
+            for (batch[0..len], payloads[0..len]) |*it, *payload| {
+                const attr = r.uintLessThan(u8, 3);
+                const kind = if (attr < 2) @as(u8, if (attr_double[attr]) 1 else 0) else if (odd_values) r.uintLessThan(u8, 4) else r.uintLessThan(u8, 2);
+                const val: LayoutValue = switch (kind) {
+                    0 => .{ .long = if (r.uintLessThan(u8, 8) == 0) pick(r, i64, &.{ std.math.minInt(i64), std.math.maxInt(i64), 0 }) else r.intRangeAtMost(i64, -50, 50) },
+                    1 => .{ .double = if (r.uintLessThan(u8, 100) < nan_odds) std.math.nan(f64) else @as(f64, @floatFromInt(r.intRangeAtMost(i32, -4000, 4000))) / 4 },
+                    2 => .{ .boolean = r.boolean() },
+                    else => .{ .text = r.int(u8) },
+                };
+                const f: LayoutFact = .{
+                    .tx_ns = now + r.intRangeAtMost(i64, 0, span),
+                    .entity = r.uintLessThan(u64, n_ent) + 1,
+                    .attr = attr,
+                    .op = if (r.uintLessThan(u8, 100) < op_odds) pick(r, fmt.OpKind, &.{ .retract, .keyframe, .tombstone }) else .assert,
+                    .val = val,
+                };
+                it.* = .{
+                    .tx_ns = f.tx_ns,
+                    .entity = f.entity,
+                    .attr_ns = "lay",
+                    .attr_name = ([_][]const u8{ "a0", "a1", "a2" })[attr],
+                    .val_kind = .snabb_leaf,
+                    .val_raw = 0,
+                    .payload = payload,
+                    .op = f.op,
+                    .producer = r.int(u16),
+                };
+                switch (val) {
+                    .long => |x| if (x >= -50 and x <= 50 and r.boolean()) {
+                        it.val_kind = .snabb_imm;
+                        it.val_raw = fmt.snabbMakeFix(x);
+                        it.payload = &.{};
+                    } else {
+                        std.mem.writeInt(i64, payload, x, .little);
+                        it.val_raw = fmt.SNABB_TAG_LONG;
+                    },
+                    .double => |x| if (r.boolean()) {
+                        it.val_kind = .f64_inline;
+                        it.val_raw = @bitCast(x);
+                        it.payload = &.{};
+                    } else {
+                        std.mem.writeInt(u64, payload, @bitCast(x), .little);
+                        it.val_raw = fmt.SNABB_TAG_DOUBLE;
+                    },
+                    .boolean => |x| {
+                        it.val_kind = .snabb_imm;
+                        it.val_raw = if (x) fmt.SNABB_TRUE else fmt.SNABB_FALSE;
+                        it.payload = &.{};
+                    },
+                    .text => |x| {
+                        payload.* = @splat('a' + x % 26);
+                        it.val_raw = fmt.SNABB_TAG_STRING;
+                    },
+                }
+                if (f.op == .tombstone) reach.tombstone += 1;
+                try log.append(gpa, f);
+            }
+            for (&ws) |*w| _ = try w.appendBatch(batch[0..len], false);
+            if (r.uintLessThan(u8, 100) < 15) {
+                ws[1].cfg.seal_version = if (r.uintLessThan(u8, 100) < v2_odds) fmt.FORMAT_VERSION_V2 else fmt.FORMAT_VERSION;
+                for (&ws) |*w| try w.sealCurrentHot();
+            }
+        }
+
+        var had_v1 = false;
+        for (0..2) |round| {
+            var rds: [2]reader.StoreReader = undefined;
+            rds[0] = try reader.StoreReader.open(gpa, dirs[0]);
+            defer rds[0].close();
+            rds[1] = try reader.StoreReader.open(gpa, dirs[1]);
+            defer rds[1].close();
+            for (rds[0].sealed.items) |*s| try std.testing.expect(s.soaColumns() == null);
+            var v1: usize = 0;
+            var v2: usize = 0;
+            for (rds[1].sealed.items) |*s| if (s.soaColumns()) |c| {
+                v2 += 1;
+                if (c.tx_ns.len >= 16) reach.v2_block += 1;
+                if (!cfg.sort_tlog_at_seal) reach.v2_unsorted += 1;
+            } else {
+                v1 += 1;
+            };
+            reach.v2_segments += v2;
+            if (v1 > 0 and v2 > 0) reach.mixed_stores += 1;
+            if (round == 1 and had_v1 and v1 == 0 and v2 > 0) reach.v2_rolled_up_from_v1 += 1;
+            had_v1 = v1 > 0;
+            try expectSameReads(gpa, r, &rds[0], &rds[1], log.items, n_ent, &reach);
+
+            ws[1].cfg.seal_version = fmt.FORMAT_VERSION_V2;
+            for (&ws) |*w| _ = try w.compactFinishedDays(now + 90 * 24 * std.time.ns_per_hour);
+        }
+    }
+    inline for (@typeInfo(LayoutReach).@"struct".field_names) |name| {
+        errdefer std.debug.print("never reached: {s}\n", .{name});
+        try std.testing.expect(@field(reach, name) > 0);
+    }
+}
+
+test "a scan or aggregate over inline values never touches a cold column page" {
+    const gpa = std.testing.allocator;
+    var dbuf: [256]u8 = undefined;
+    const dir = try makeTempDir(&dbuf, "cold");
+    defer cleanupDir(dir);
+    var want: i128 = 0;
+    {
+        var w = try store.StoreWriter.open(gpa, dir, .{ .tx_clock = .producer, .hot_max_datoms = 4096, .fsync_enabled = false });
+        defer w.close();
+        for (0..2000) |i| {
+            want += @intCast(i);
+            _ = try w.appendBatch(&.{.{ .tx_ns = @intCast(i + 1), .entity = i % 7 + 1, .attr_ns = "lay", .attr_name = if (i < 1990) "a0" else "late", .val_kind = .snabb_imm, .val_raw = fmt.snabbMakeFix(@intCast(i)) }}, false);
+        }
+        try w.sealCurrentHot();
+    }
+    var rd = try reader.StoreReader.open(gpa, dir);
+    defer rd.close();
+    const s = &rd.sealed.items[0];
+    // A read of a protected page kills the test with SIGSEGV.
+    inline for (.{ fmt.Col.tx_seq, fmt.Col.val_len, fmt.Col.flags }) |col| {
+        const len = fmt.alignPage(s.tlog.count() * @sizeOf(fmt.SoaColumns.Elem(col)));
+        const rc = linux.mprotect(s.base + @as(usize, @intCast(s.hdr.col_offs[@backingInt(col)])), len, .{});
+        try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(rc));
+    }
+    var sum: i128 = 0;
+    for ([_][]const u8{ "a0", "late" }) |name| sum += rd.aggregateRange(0, std.math.maxInt(i64), "lay", name, .sum).?.longs;
+    try std.testing.expectEqual(want, sum);
+    var none: Datoms = .{ .gpa = gpa };
+    rd.scanTimeRange(1, 1900, "lay", "late", &none, Datoms.cb);
+    try std.testing.expectEqual(@as(usize, 0), none.items.items.len);
+}
+
+test "PBT: a v2 segment whose column table is misaligned, out of the file or overlapping is refused" {
+    const seed = pbtSeed();
+    errdefer std.debug.print("column table PBT seed: VIRKE_PBT_SEED={d}\n", .{seed});
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const widths = [fmt.col_count]u64{ 8, 4, 4, 8, 8, 8, 4, 4 };
+    const page: u64 = fmt.PAGE_SIZE;
+    var accepted: usize = 0;
+    var refused: [3]usize = @splat(0);
+    const file = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(fmt.PAGE_SIZE), 24 * fmt.PAGE_SIZE);
+    defer std.testing.allocator.free(file);
+    for (0..4000) |_| {
+        var hdr = std.mem.zeroes(fmt.SegmentHeader);
+        hdr.version = fmt.FORMAT_VERSION_V2;
+        const n = pick(r, u64, &.{ 0, 1, 2048, 2049, 4096, 4097 });
+        hdr.datom_count = n;
+        var at: u64 = page;
+        for (&hdr.col_offs, widths) |*o, w| {
+            o.* = at;
+            at += fmt.alignPage(@intCast(n * w));
+        }
+        for (0..r.uintLessThan(usize, 3)) |_| {
+            const o = &hdr.col_offs[r.uintLessThan(usize, fmt.col_count)];
+            o.* = switch (r.uintLessThan(u8, 5)) {
+                0 => r.uintLessThan(u64, 26) * page,
+                1 => o.* +% pick(r, u64, &.{ 1, 4, 8, 4096 }),
+                2 => pick(r, u64, &.{ 0, std.math.maxInt(u64), std.math.maxInt(u64) - page + 1, file.len }),
+                3 => hdr.col_offs[r.uintLessThan(usize, fmt.col_count)],
+                else => o.* -| page,
+            };
+        }
+        // One owner per page: whole pages, so an overlap is a page claimed twice.
+        var owners: [24]u8 = @splat(0);
+        var bad: ?usize = null;
+        for (hdr.col_offs, widths) |o, w| {
+            if (o % page != 0) {
+                bad = 0;
+            } else if (o < page or o > file.len or n * w > file.len - o) {
+                bad = bad orelse 1;
+            } else for (0..@intCast((n * w + page - 1) / page)) |p| {
+                const slot = &owners[@as(usize, @intCast(o / page)) + p];
+                slot.* += 1;
+                if (slot.* > 1) bad = bad orelse 2;
+            }
+        }
+        const got = fmt.Tlog.ofSealed(&hdr, file.ptr, file.len);
+        try std.testing.expectEqual(bad == null, got != null);
+        if (bad) |b| refused[b] += 1 else accepted += 1;
+    }
+    try std.testing.expect(accepted > 0);
+    for (refused) |k| try std.testing.expect(k > 0);
+}
+
 test "PBT: a restart with another hot_max_batches keeps every durable record" {
     const seed = pbtSeed();
     errdefer std.debug.print("batch-limit PBT seed: VIRKE_PBT_SEED={d}\n", .{seed});
@@ -747,8 +1119,8 @@ test "PBT: a restart with another hot_max_batches keeps every durable record" {
         var rd = try reader.StoreReader.open(gpa, dir);
         defer rd.close();
         var got: u64 = 0;
-        for (rd.sealed.items) |*sg| got += sg.tlogSlice(sg.watermark().datom_count).len;
-        if (rd.hot) |*h| got += h.tlogSlice(h.watermark().datom_count).len;
+        for (rd.sealed.items) |*sg| got += sg.tlog.count();
+        if (rd.hot) |*h| got += h.hotTlog(h.watermark().datom_count).len;
         try std.testing.expectEqual(total, got);
     }
     try std.testing.expect(reach_past_file > 0);
@@ -1064,6 +1436,7 @@ fn runCompactCase(gpa: std.mem.Allocator, seed: u64, reach: *CompactReach) !void
 
         if (si + 1 < n_segs or seal_last) {
             if (w.manifest.seg_count == cap) reach.hit_cap += 1;
+            w.cfg.seal_version = pick(rng, u32, &.{ fmt.FORMAT_VERSION, fmt.FORMAT_VERSION_V2 });
             try w.sealCurrentHot();
             try std.testing.expect(w.manifest.seg_count <= cap);
         }
@@ -1223,7 +1596,8 @@ fn checkRolledUp(gpa: std.mem.Allocator, dir: []const u8, model: []const RollDat
         const present = try gpa.alloc(bool, part.len);
         defer gpa.free(present);
         @memset(present, false);
-        for (sg.tlogSlice(sg.hdr.datom_count)) |d| {
+        for (0..sg.tlog.count()) |di| {
+            const d = sg.readDatom(di);
             const i: usize = @intCast(d.tx_seq - sg.hdr.min_tx_seq);
             if (present[i]) return error.DuplicateDatom;
             present[i] = true;
@@ -1401,10 +1775,12 @@ fn runRollupCase(gpa: std.mem.Allocator, seed: u64, reach: *RollReach) !void {
     defer want.deinit(gpa);
     var got: std.ArrayListUnmanaged(u64) = .empty;
     defer got.deinit(gpa);
-    for (before.sealed.items) |*sg| for (sg.tlogSlice(sg.hdr.datom_count)) |d| {
+    for (before.sealed.items) |*sg| for (0..sg.tlog.count()) |i| {
+        const d = sg.readDatom(i);
         if (d.entity != gone) try want.append(gpa, d.tx_seq);
     };
-    for (after.sealed.items) |*sg| for (sg.tlogSlice(sg.hdr.datom_count)) |d| {
+    for (after.sealed.items) |*sg| for (0..sg.tlog.count()) |i| {
+        const d = sg.readDatom(i);
         try got.append(gpa, d.tx_seq);
         try expectRollValue(model.items[@intCast(d.tx_seq - 1)], sg, d);
     };
@@ -1500,6 +1876,8 @@ test "SegmentHeader ABI binary compatibility: legacy v1, T709 shifted, zero src_
         .hot_max_dict = 32,
         .hot_max_batches = 32,
         .fsync_enabled = false,
+        // The shifted headers below are older than v2.
+        .seal_version = fmt.FORMAT_VERSION,
     };
 
     const ent = fmt.entityId("abi", "compat-entity");

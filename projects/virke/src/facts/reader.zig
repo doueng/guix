@@ -94,6 +94,9 @@ pub const MappedSegment = struct {
     /// Optional opaque pointer for consumer-attached LUT (e.g. snabb's kw_lut).
     user_ctx: usize = 0,
     fs: fsmod.Fs = fsmod.real,
+    /// The whole T-log of a sealed segment. Empty for a hot one, whose length
+    /// is whatever watermark the caller read; see hotTlog.
+    tlog: fmt.Tlog = .{ .aos = &.{} },
 
     pub fn mapFile(path: []const u8, seg_id: u64, is_hot: bool, verify_crc: bool) ReaderError!MappedSegment {
         return mapFileFs(fsmod.real, path, seg_id, is_hot, verify_crc);
@@ -110,7 +113,7 @@ pub const MappedSegment = struct {
         const base: [*]align(std.heap.page_size_min) const u8 = mapped.ptr;
 
         const hdr: *const fmt.SegmentHeader = @ptrCast(base);
-        if (!std.mem.eql(u8, &hdr.magic, &fmt.SEG_MAGIC) or hdr.version != fmt.FORMAT_VERSION) {
+        if (!std.mem.eql(u8, &hdr.magic, &fmt.SEG_MAGIC) or (is_hot and hdr.version != fmt.FORMAT_VERSION)) {
             fs.unmap(mapped);
             return error.CorruptSegment;
         }
@@ -132,6 +135,10 @@ pub const MappedSegment = struct {
                 }
             }
         }
+        const tlog: fmt.Tlog = if (is_hot) .{ .aos = &.{} } else fmt.Tlog.ofSealed(hdr, base, len) orelse {
+            fs.unmap(mapped);
+            return error.CorruptSegment;
+        };
 
         return .{
             .seg_id = seg_id,
@@ -140,6 +147,7 @@ pub const MappedSegment = struct {
             .len = len,
             .hdr = hdr,
             .fs = fs,
+            .tlog = tlog,
         };
     }
 
@@ -184,7 +192,32 @@ pub const MappedSegment = struct {
         return fmt.readWatermark(self.hdr);
     }
 
-    pub inline fn tlogSlice(self: *const MappedSegment, count: u64) []const fmt.Datom {
+    pub inline fn readDatom(self: *const MappedSegment, i: usize) fmt.Datom {
+        return self.tlog.at(i);
+    }
+
+    pub inline fn soaColumns(self: *const MappedSegment) ?fmt.SoaColumns {
+        return switch (self.tlog) {
+            .aos => null,
+            .soa => |c| c,
+        };
+    }
+
+    /// Every tombstone the segment holds, in T-log order.
+    pub fn scanTombstones(self: *const MappedSegment, ctx: anytype, comptime cb: fn (@TypeOf(ctx), entity: u64, tx_ns: i64) bool) void {
+        const log = self.committedTlog();
+        var it = log.rows(0, log.count(), null, .tombstones);
+        while (it.next()) |i| if (!cb(ctx, log.entityAt(i), log.txNs(i))) return;
+    }
+
+    /// Every datom a reader may see, in either layout.
+    pub fn committedTlog(self: *const MappedSegment) fmt.Tlog {
+        return if (self.is_hot) .{ .aos = self.hotTlog(self.watermark().datom_count) } else self.tlog;
+    }
+
+    /// The first `count` datoms of a hot segment.
+    pub inline fn hotTlog(self: *const MappedSegment, count: u64) []const fmt.Datom {
+        std.debug.assert(self.is_hot);
         const off: usize = @intCast(self.hdr.tlog_off);
         const ptr: [*]const fmt.Datom = @ptrCast(@alignCast(self.base + off));
         return ptr[0..@intCast(count)];
@@ -462,7 +495,7 @@ pub const StoreReader = struct {
         if (self.hot) |*h| {
             const wm = h.watermark();
             if (wm.datom_count > 0 and fmt.bloomMayContain(fmt.segmentBloom(h.hdr), entity)) {
-                const tlog = h.tlogSlice(wm.datom_count);
+                const tlog = h.hotTlog(wm.datom_count);
                 var i = tlog.len;
                 while (i > 0) {
                     i -= 1;
@@ -478,11 +511,9 @@ pub const StoreReader = struct {
             if (s.hdr.min_tx_ns > as_of_ns) continue;
             if (!fmt.bloomMayContain(fmt.segmentBloom(s.hdr), entity)) continue;
             const eavt = s.eavtSlice();
-            const tlog = s.tlogSlice(s.hdr.datom_count);
             var idx = s.eavtLowerBound(entity, null);
             while (idx < eavt.len and eavt[idx].entity == entity) : (idx += 1) {
-                const d = tlog[eavt[idx].datom_idx];
-                if (d.op == .tombstone and d.tx_ns <= as_of_ns) return true;
+                if (eavt[idx].tx_ns <= as_of_ns and s.tlog.opAt(eavt[idx].datom_idx) == .tombstone) return true;
             }
         }
         return false;
@@ -512,15 +543,13 @@ pub const StoreReader = struct {
                 null;
 
             const eavt = s.eavtSlice();
-            const tlog = s.tlogSlice(s.hdr.datom_count);
             var idx = s.eavtLowerBound(entity, wanted_attr);
             while (idx < eavt.len and eavt[idx].entity == entity) : (idx += 1) {
                 if (wanted_attr) |aid| {
                     if (eavt[idx].attr_id != aid) break;
                 }
-                const d = tlog[eavt[idx].datom_idx];
-                if (d.tx_ns > limit_ns) continue;
-                if (!cb(ctx, .{ .seg = s, .datom = d })) return;
+                if (eavt[idx].tx_ns > limit_ns) continue;
+                if (!cb(ctx, .{ .seg = s, .datom = s.readDatom(eavt[idx].datom_idx) })) return;
             }
         }
 
@@ -532,7 +561,7 @@ pub const StoreReader = struct {
                 h.findAttrId(attr_ns.?, attr_name.?) orelse return
             else
                 null;
-            const tlog = h.tlogSlice(wm.datom_count);
+            const tlog = h.hotTlog(wm.datom_count);
             for (tlog) |d| {
                 if (d.entity != entity) continue;
                 if (wanted_attr) |aid| {
@@ -555,13 +584,11 @@ pub const StoreReader = struct {
     ) ?ResolvedDatom {
         if (self.isTombstoned(entity, as_of_ns)) return null;
 
-        var best: ?ResolvedDatom = null;
-
         if (self.hot) |*h| {
             const wm = h.watermark();
             if (wm.datom_count > 0 and fmt.bloomMayContain(fmt.segmentBloom(h.hdr), entity)) {
                 if (h.findAttrId(attr_ns, attr_name)) |aid| {
-                    const tlog = h.tlogSlice(wm.datom_count);
+                    const tlog = h.hotTlog(wm.datom_count);
                     var i = tlog.len;
                     while (i > 0) {
                         i -= 1;
@@ -584,21 +611,22 @@ pub const StoreReader = struct {
             const aid = s.findAttrId(attr_ns, attr_name) orelse continue;
 
             const eavt = s.eavtSlice();
-            const tlog = s.tlogSlice(s.hdr.datom_count);
             var idx = s.eavtLowerBound(entity, aid);
+            var newest: ?u32 = null;
+            var newest_seq: u64 = 0;
             while (idx < eavt.len and eavt[idx].entity == entity and eavt[idx].attr_id == aid) : (idx += 1) {
-                const d = tlog[eavt[idx].datom_idx];
-                if (d.tx_ns > as_of_ns) break;
-                if (best == null or d.tx_seq > best.?.datom.tx_seq) {
-                    best = .{ .seg = s, .datom = d };
+                if (eavt[idx].tx_ns > as_of_ns) break;
+                const row = eavt[idx].datom_idx;
+                const seq = s.tlog.seqAt(row);
+                if (newest == null or seq > newest_seq) {
+                    newest = row;
+                    newest_seq = seq;
                 }
             }
-            if (best != null) break;
-        }
-
-        if (best) |b| {
-            if (b.datom.op == .retract or b.datom.op == .tombstone) return null;
-            return b;
+            if (newest) |row| {
+                const d = s.readDatom(row);
+                return if (d.op == .retract or d.op == .tombstone) null else .{ .seg = s, .datom = d };
+            }
         }
         return null;
     }
@@ -623,11 +651,10 @@ pub const StoreReader = struct {
                 if (z.max_val_key < min_vk or z.min_val_key > max_vk) continue;
             }
             const avet = s.avetSlice();
-            const tlog = s.tlogSlice(s.hdr.datom_count);
             var idx = s.avetLowerBound(aid, min_vk);
             while (idx < avet.len and avet[idx].attr_id == aid and avet[idx].val_key <= max_vk) : (idx += 1) {
-                const d = tlog[avet[idx].datom_idx];
-                if (d.tx_ns < since_ns or d.tx_ns > until_ns) continue;
+                if (avet[idx].tx_ns < since_ns or avet[idx].tx_ns > until_ns) continue;
+                const d = s.readDatom(avet[idx].datom_idx);
                 if (d.op == .tombstone) continue;
                 if (!cb(ctx, .{ .seg = s, .datom = d })) return;
             }
@@ -638,7 +665,7 @@ pub const StoreReader = struct {
             if (wm.datom_count == 0) return;
             if (wm.max_tx_ns < since_ns or h.hdr.min_tx_ns > until_ns) return;
             const aid = h.findAttrId(attr_ns, attr_name) orelse return;
-            const tlog = h.tlogSlice(wm.datom_count);
+            const tlog = h.hotTlog(wm.datom_count);
             const arena = h.arenaBytes(wm.arena_used);
             for (tlog) |d| {
                 if (d.attr_id != aid) continue;
@@ -663,60 +690,143 @@ pub const StoreReader = struct {
         ctx: anytype,
         comptime cb: fn (@TypeOf(ctx), ResolvedDatom) bool,
     ) void {
-        for (self.sealed.items) |*s| {
-            if (s.hdr.max_tx_ns < since_ns or s.hdr.min_tx_ns > until_ns) continue;
-            const wanted_attr: ?u32 = if (attr_ns != null and attr_name != null)
-                s.findAttrId(attr_ns.?, attr_name.?) orelse continue
-            else
-                null;
-            const tlog = s.tlogSlice(s.hdr.datom_count);
-            const sorted = (s.hdr.flags & fmt.SEG_FLAG_TLOG_TIME_SORTED) != 0;
-            var i = if (sorted) tlogLowerBound(tlog, since_ns) else 0;
-            while (i < tlog.len) : (i += 1) {
-                const d = tlog[i];
-                if (d.tx_ns > until_ns) {
-                    if (sorted) break;
-                    continue;
-                }
-                if (d.tx_ns < since_ns) continue;
-                if (wanted_attr) |aid| {
-                    if (d.attr_id != aid) continue;
-                }
-                if (d.op == .tombstone) continue;
-                if (!cb(ctx, .{ .seg = s, .datom = d })) return;
+        var it: RangeRows = .{ .rd = self, .since_ns = since_ns, .until_ns = until_ns, .attr_ns = attr_ns, .attr_name = attr_name, .ops = .live };
+        while (it.nextSegment()) {
+            while (it.next()) |i| {
+                if (!cb(ctx, .{ .seg = it.seg, .datom = it.tlog.at(i) })) return;
             }
         }
+    }
 
-        if (self.hot) |*h| {
-            const wm = h.watermark();
-            if (wm.datom_count == 0) return;
-            if (wm.max_tx_ns < since_ns or h.hdr.min_tx_ns > until_ns) return;
-            const wanted_attr: ?u32 = if (attr_ns != null and attr_name != null)
-                h.findAttrId(attr_ns.?, attr_name.?) orelse return
-            else
-                null;
-            for (h.tlogSlice(wm.datom_count)) |d| {
-                if (d.tx_ns < since_ns or d.tx_ns > until_ns) continue;
-                if (wanted_attr) |aid| {
-                    if (d.attr_id != aid) continue;
-                }
-                if (d.op == .tombstone) continue;
-                if (!cb(ctx, .{ .seg = h, .datom = d })) return;
+    /// `op` over the numbers asserted for an attribute in [since_ns, until_ns],
+    /// in scanTimeRange order. Null when only the values themselves can answer:
+    /// one is not a long or a double, or min/max would compare a long with a
+    /// double.
+    pub fn aggregateRange(
+        self: *const StoreReader,
+        since_ns: i64,
+        until_ns: i64,
+        attr_ns: []const u8,
+        attr_name: []const u8,
+        comptime op: AggOp,
+    ) ?Aggregate {
+        var acc: Aggregate = .{};
+        var it: RangeRows = .{ .rd = self, .since_ns = since_ns, .until_ns = until_ns, .attr_ns = attr_ns, .attr_name = attr_name, .ops = .asserted };
+        while (it.nextSegment()) {
+            while (it.next()) |i| {
+                const v = numberAt(it.seg, &it.tlog, i) orelse return null;
+                if (!acc.add(op, v)) return null;
             }
         }
+        return acc;
     }
 };
 
-fn tlogLowerBound(tlog: []const fmt.Datom, since_ns: i64) usize {
-    var lo: usize = 0;
-    var hi: usize = tlog.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (tlog[mid].tx_ns < since_ns) {
-            lo = mid + 1;
-        } else {
-            hi = mid;
+pub const AggOp = enum { count, min, max, sum };
+
+pub const Number = union(enum) { long: i64, double: f64 };
+
+pub const Aggregate = struct {
+    n: u64 = 0,
+    longs: i128 = 0,
+    doubles: f64 = 0,
+    any_double: bool = false,
+    /// The lowest or highest so far, the earliest among equals. NaN beats all.
+    best: ?Number = null,
+
+    inline fn add(acc: *Aggregate, comptime op: AggOp, v: Number) bool {
+        acc.n += 1;
+        switch (op) {
+            .count => {},
+            .sum => switch (v) {
+                .long => |x| acc.longs += x,
+                .double => |x| {
+                    acc.doubles += x;
+                    acc.any_double = true;
+                },
+            },
+            .min, .max => {
+                const best = acc.best orelse {
+                    acc.best = v;
+                    return true;
+                };
+                if (std.meta.activeTag(best) != std.meta.activeTag(v)) return false;
+                const better = switch (v) {
+                    .long => |x| if (op == .min) x < best.long else x > best.long,
+                    .double => |x| !std.math.isNan(best.double) and
+                        (std.math.isNan(x) or if (op == .min) x < best.double else x > best.double),
+                };
+                if (better) acc.best = v;
+            },
+        }
+        return true;
+    }
+};
+
+inline fn numberAt(seg: *const MappedSegment, tlog: *const fmt.Tlog, i: usize) ?Number {
+    const kind, const raw = tlog.valueAt(i);
+    switch (kind) {
+        .snabb_imm => return if (fmt.snabbIsFix(raw)) .{ .long = fmt.snabbGetFix(raw) } else null,
+        .f64_inline => return .{ .double = @bitCast(raw) },
+        .snabb_leaf => {
+            const v: ResolvedDatom = .{ .seg = seg, .datom = tlog.at(i) };
+            if (v.intVal()) |x| return .{ .long = x };
+            return .{ .double = v.floatVal() orelse return null };
+        },
+        .kw_id, .flat_blob, .entity_ref => return null,
+    }
+}
+
+/// The rows of a time range, segment by segment: sealed ones in manifest
+/// order, then the hot one.
+const RangeRows = struct {
+    rd: *const StoreReader,
+    since_ns: i64,
+    until_ns: i64,
+    attr_ns: ?[]const u8,
+    attr_name: ?[]const u8,
+    ops: fmt.OpFilter,
+
+    seg_idx: usize = 0,
+    seg: *const MappedSegment = undefined,
+    tlog: fmt.Tlog = undefined,
+    rows: fmt.Tlog.Rows = undefined,
+    test_time: bool = undefined,
+
+    fn nextSegment(it: *RangeRows) bool {
+        while (true) {
+            const sealed = it.rd.sealed.items;
+            if (it.seg_idx > sealed.len) return false;
+            const seg = if (it.seg_idx < sealed.len) &sealed[it.seg_idx] else if (it.rd.hot) |*h| h else return false;
+            it.seg_idx += 1;
+
+            const wm = seg.watermark();
+            if (wm.datom_count == 0 or wm.max_tx_ns < it.since_ns or seg.hdr.min_tx_ns > it.until_ns) continue;
+            const attr: ?u32 = if (it.attr_ns != null and it.attr_name != null)
+                seg.findAttrId(it.attr_ns.?, it.attr_name.?) orelse continue
+            else
+                null;
+
+            it.seg = seg;
+            it.tlog = if (seg.is_hot) .{ .aos = seg.hotTlog(wm.datom_count) } else seg.tlog;
+            const sorted = !seg.is_hot and seg.hdr.flags & fmt.SEG_FLAG_TLOG_TIME_SORTED != 0;
+            it.test_time = !sorted;
+            const n = it.tlog.count();
+            const from = if (sorted) it.tlog.lowerBound(it.since_ns) else 0;
+            const to = if (sorted and it.until_ns != std.math.maxInt(i64)) it.tlog.lowerBound(it.until_ns + 1) else n;
+            it.rows = it.tlog.rows(from, @max(from, to), attr, it.ops);
+            return true;
         }
     }
-    return lo;
-}
+
+    inline fn next(it: *RangeRows) ?usize {
+        while (it.rows.next()) |i| {
+            if (it.test_time) {
+                const t = it.tlog.txNs(i);
+                if (t < it.since_ns or t > it.until_ns) continue;
+            }
+            return i;
+        }
+        return null;
+    }
+};

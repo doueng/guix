@@ -62,6 +62,9 @@ pub const StoreConfig = struct {
     /// false seals as older stores did (arrival order, no flag), so
     /// tests can prove readers still answer from segments already on disk.
     sort_tlog_at_seal: bool = true,
+    /// Layout of new sealed segments: FORMAT_VERSION_V2, or FORMAT_VERSION to
+    /// fall back to one that readers built before v2 can open.
+    seal_version: u32 = fmt.FORMAT_VERSION_V2,
     tx_clock: TxClock = .server,
     /// Where files live; a simulation passes its own to inject faults.
     fs: fsmod.Fs = fsmod.real,
@@ -1094,24 +1097,36 @@ pub const StoreWriter = struct {
             };
         }
 
-        const tlog_off: usize = fmt.PAGE_SIZE;
-        const tlog_raw = std.mem.sliceAsBytes(tlog);
-        const arena_off = tlog_off + fmt.alignPage(tlog_raw.len);
-        const dict_off = arena_off + fmt.alignPage(arena.len);
+        const v2 = self.cfg.seal_version == fmt.FORMAT_VERSION_V2;
+        std.debug.assert(v2 or self.cfg.seal_version == fmt.FORMAT_VERSION);
+        const col_bytes = self.gpa.alloc(u8, if (v2) n * @sizeOf(fmt.Datom) else 0) catch return error.OutOfMemory;
+        defer self.gpa.free(col_bytes);
+
         const dict_raw = std.mem.sliceAsBytes(dict);
-        const eavt_off = dict_off + fmt.alignPage(dict_raw.len);
         const eavt_raw = std.mem.sliceAsBytes(eavt);
-        const avet_off = eavt_off + fmt.alignPage(eavt_raw.len);
         const avet_raw = std.mem.sliceAsBytes(avet);
-        const fence_off = avet_off + fmt.alignPage(avet_raw.len);
         const fence_raw = std.mem.sliceAsBytes(fences);
-        const src_off = fence_off + fmt.alignPage(fence_raw.len);
         const src_raw = std.mem.sliceAsBytes(src);
-        const total_len = src_off + fmt.alignPage(src_raw.len);
+        var section_buf: [fmt.col_count + 6][]const u8 = undefined;
+        const tlog_sections: usize = if (v2) fmt.col_count else 1;
+        if (v2) {
+            section_buf[0..fmt.col_count].* = fmt.transpose(tlog, col_bytes);
+        } else {
+            section_buf[0] = std.mem.sliceAsBytes(tlog);
+        }
+        section_buf[tlog_sections..][0..6].* = .{ arena, dict_raw, eavt_raw, avet_raw, fence_raw, src_raw };
+        const sections = section_buf[0 .. tlog_sections + 6];
+
+        var section_offs: [section_buf.len]u64 = undefined;
+        var total_len: u64 = fmt.PAGE_SIZE;
+        for (sections, section_offs[0..sections.len]) |sec, *o| {
+            o.* = total_len;
+            total_len += fmt.alignPage(sec.len);
+        }
+        const tail_offs = section_offs[tlog_sections..][0..6];
 
         var file_crc = fmt.Crc32c.init();
         var zero_page: [fmt.PAGE_SIZE]u8 = @splat(0);
-        const sections = [_][]const u8{ tlog_raw, arena, dict_raw, eavt_raw, avet_raw, fence_raw, src_raw };
         for (sections) |sec| {
             file_crc.update(sec);
             const pad = fmt.alignPage(sec.len) - sec.len;
@@ -1120,7 +1135,7 @@ pub const StoreWriter = struct {
 
         var hdr: fmt.SegmentHeader = std.mem.zeroes(fmt.SegmentHeader);
         hdr.magic = fmt.SEG_MAGIC;
-        hdr.version = fmt.FORMAT_VERSION;
+        hdr.version = self.cfg.seal_version;
         hdr.state = fmt.SEG_STATE_SEALED;
         hdr.seg_id = seg_id;
         hdr.commit_seq = 2;
@@ -1131,18 +1146,19 @@ pub const StoreWriter = struct {
         hdr.max_tx_ns = max_tx_ns;
         hdr.min_tx_seq = min_tx_seq;
         hdr.max_tx_seq = max_tx_seq;
-        hdr.tlog_off = tlog_off;
-        hdr.arena_off = arena_off;
-        hdr.dict_off = dict_off;
-        hdr.eavt_off = eavt_off;
-        hdr.avet_off = avet_off;
-        hdr.fence_off = fence_off;
+        hdr.tlog_off = section_offs[0];
+        if (v2) hdr.col_offs = section_offs[0..fmt.col_count].*;
+        hdr.arena_off = tail_offs[0];
+        hdr.dict_off = tail_offs[1];
+        hdr.eavt_off = tail_offs[2];
+        hdr.avet_off = tail_offs[3];
+        hdr.fence_off = tail_offs[4];
         hdr.eavt_count = @intCast(n);
         hdr.avet_count = @intCast(n);
         hdr.eavt_fence_count = @intCast(eavt_fence_count);
         hdr.avet_fence_count = @intCast(avet_fence_count);
         hdr.zone_count = zone_count;
-        hdr.src_off = src_off;
+        hdr.src_off = tail_offs[5];
         hdr.flags = fmt.SEG_FLAG_PRODUCER_NS_V2 | origin_flags | (if (self.cfg.sort_tlog_at_seal) fmt.SEG_FLAG_TLOG_TIME_SORTED else 0);
         hdr.file_crc32 = file_crc.final();
         hdr.bloom = bloom;
@@ -1267,7 +1283,7 @@ pub const StoreWriter = struct {
                 continue;
             }
 
-            const tlog: []const fmt.Datom = @as([*]const fmt.Datom, @ptrCast(@alignCast(base + @as(usize, @intCast(shdr.tlog_off)))))[0..@intCast(shdr.datom_count)];
+            const tlog = fmt.Tlog.ofSealed(shdr, base, m.len) orelse return error.CorruptSegment;
             const arena: []const u8 = (base + @as(usize, @intCast(shdr.arena_off)))[0..@intCast(shdr.arena_used)];
             const dict: []const fmt.DictSlot = @as([*]const fmt.DictSlot, @ptrCast(@alignCast(base + @as(usize, @intCast(shdr.dict_off)))))[0..shdr.dict_count];
 
@@ -1276,11 +1292,11 @@ pub const StoreWriter = struct {
             var kept_src: std.ArrayListUnmanaged(i64) = .empty;
             defer kept_src.deinit(self.gpa);
             var seg_removed: usize = 0;
-            for (tlog, 0..) |d, i| {
-                if (d.entity == entity) {
+            for (0..tlog.count()) |i| {
+                if (tlog.entityAt(i) == entity) {
                     seg_removed += 1;
                 } else {
-                    kept.append(self.gpa, d) catch return error.OutOfMemory;
+                    kept.append(self.gpa, tlog.at(i)) catch return error.OutOfMemory;
                     kept_src.append(self.gpa, if (s_src) |s| s[i] else 0) catch return error.OutOfMemory;
                 }
             }
@@ -1528,14 +1544,14 @@ pub const StoreWriter = struct {
 
             const shdr: *const fmt.SegmentHeader = @ptrCast(base);
             if (len < fmt.PAGE_SIZE or shdr.state != fmt.SEG_STATE_SEALED) return error.CorruptSegment;
-            const s_tlog: []const fmt.Datom = @as([*]const fmt.Datom, @ptrCast(@alignCast(base + @as(usize, @intCast(shdr.tlog_off)))))[0..@intCast(shdr.datom_count)];
+            const s_tlog = fmt.Tlog.ofSealed(shdr, base, len) orelse return error.CorruptSegment;
             const s_arena: []const u8 = (base + @as(usize, @intCast(shdr.arena_off)))[0..@intCast(shdr.arena_used)];
             const s_dict: []const fmt.DictSlot = @as([*]const fmt.DictSlot, @ptrCast(@alignCast(base + @as(usize, @intCast(shdr.dict_off)))))[0..shdr.dict_count];
             origin_flags &= shdr.flags;
             if (sealedSrc(shdr, base, len)) |s| {
                 src.appendSlice(gpa, s) catch return error.OutOfMemory;
             } else {
-                src.appendNTimes(gpa, 0, s_tlog.len) catch return error.OutOfMemory;
+                src.appendNTimes(gpa, 0, s_tlog.count()) catch return error.OutOfMemory;
             }
 
             remap.clearRetainingCapacity();
@@ -1563,8 +1579,8 @@ pub const StoreWriter = struct {
                 remap.append(gpa, id) catch return error.OutOfMemory;
             }
 
-            for (s_tlog) |d0| {
-                var d = d0;
+            for (0..s_tlog.count()) |i| {
+                var d = s_tlog.at(i);
                 d.attr_id = if (d.attr_id < remap.items.len) remap.items[d.attr_id] else std.math.maxInt(u32);
                 switch (d.val_kind) {
                     .kw_id => d.val_raw = if (d.val_raw < remap.items.len) remap.items[@intCast(d.val_raw)] else std.math.maxInt(u32),

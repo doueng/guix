@@ -21,6 +21,8 @@
   #:use-module (srfi srfi-1)
   #:export (asahi-module-build-system
             linux-asahi
+            thinlto-kernel
+            linux-asahi-lto
             make-vkms-module
             make-avd-module
             make-macaudio-module
@@ -254,6 +256,66 @@
       (description "The Asahi Linux kernel for Apple Silicon Macs, configured
 by the standalone defconfig kernel.config."))))
 
+;; LLVM=1 spelled out: it would also make clang and lld link the host tools, and
+;; lld bypasses Guix's ld wrapper, which gives those tools their RUNPATH.
+;; Clang 21 accepts -mcpu=apple-m1 (GCC 14 does not) while keeping -mgeneral-regs-only.
+(define %llvm-make-flags
+  '("CC=clang" "LD=ld.lld" "AR=llvm-ar" "NM=llvm-nm" "OBJCOPY=llvm-objcopy"
+    "OBJDUMP=llvm-objdump" "READELF=llvm-readelf" "STRIP=llvm-strip"
+    "KCFLAGS=-mcpu=apple-m1"))
+
+(define (thinlto-kernel linux)
+  "LINUX, a linux-asahi variant, built by clang 21 with ThinLTO over its C code."
+  (package
+    (inherit linux)
+    (name (string-append (package-name linux) "-lto"))
+    (arguments
+     (substitute-keyword-arguments (package-arguments linux)
+       ((#:make-flags flags #~'())
+        #~(append (filter (lambda (f)
+                            (not (or (string-prefix? "LD=" f)
+                                     (string-prefix? "KCFLAGS=" f))))
+                          #$flags)
+                  '#$%llvm-make-flags))
+       ((#:phases phases '%standard-phases)
+        #~(modify-phases #$phases
+            (add-after 'configure 'configure-thinlto
+              (lambda* (#:key (make-flags '()) #:allow-other-keys)
+                (setenv "EXTRAVERSION"
+                        (string-append (getenv "EXTRAVERSION") "-lto"))
+                ;; Guix's bindgen wrapper forces libclang 22; the program it
+                ;; wraps heeds LIBCLANG_PATH, so C and Rust see one clang.
+                (setenv "BINDGEN"
+                        (string-append (dirname (getenv "BINDGEN"))
+                                       "/.bindgen-real"))
+                ;; RUST excludes LTO with BTF for the sake of old paholes, which
+                ;; could not tell Rust's units apart in an LTO link.
+                (substitute* "init/Kconfig"
+                  (("PAHOLE_HAS_LANG_EXCLUDE && !LTO")
+                   "PAHOLE_HAS_LANG_EXCLUDE && (!LTO || PAHOLE_VERSION >= 129)"))
+                (let ((defconfig "arch/arm64/configs/guix_defconfig"))
+                  (let ((port (open-file defconfig "a")))
+                    (display "CONFIG_LTO_CLANG_THIN=y\n# CONFIG_LTO_NONE is not set\n"
+                             port)
+                    (close-port port))
+                  (apply invoke "make" "guix_defconfig" make-flags)
+                  (verify-config ".config" defconfig))))
+            (add-after 'build 'check-no-llvm-reference
+              (lambda _
+                (when (zero? (system* "grep" "-qaE"
+                                      "/gnu/store/[0-9a-z]{32}-(clang|lld|llvm)-[0-9]"
+                                      "arch/arm64/boot/Image"))
+                  (error "Image still names the LLVM toolchain"))))))))
+    (native-inputs
+     (modify-inputs (package-native-inputs linux)
+       (replace "clang" clang-21)
+       (replace "lld" lld-21)
+       (prepend llvm-21)))
+    (properties `((thinlto? . #t) ,@(package-properties linux)))
+    (synopsis (string-append (package-synopsis linux) ", with ThinLTO"))))
+
+(define linux-asahi-lto (thinlto-kernel linux-asahi))
+
 (define* (lower-asahi-module name
                              #:key source inputs native-inputs outputs
                              system target
@@ -264,6 +326,8 @@ by the standalone defconfig kernel.config."))))
   (define private-keywords
     `(#:target #:gcc #:kmod #:linux #:inputs #:native-inputs #:make-flags
       ,@(if target '() '(#:target))))
+  ;; A ThinLTO kernel's modules are bitcode until modpost, so they need its LLVM.
+  (define thinlto? (assq-ref (package-properties linux) 'thinlto?))
 
   (bag
     (name name)
@@ -273,7 +337,9 @@ by the standalone defconfig kernel.config."))))
                           `(("source" ,source))
                           '())
                     ,@native-inputs
-                    ("lld" ,lld-19)
+                    ,@(if thinlto?
+                          `(("clang" ,clang-21) ("lld" ,lld-21) ("llvm" ,llvm-21))
+                          `(("lld" ,lld-19)))
                     ("perl" ,perl)
                     ("bc" ,bc)
                     ("zstd" ,zstd)
@@ -285,7 +351,9 @@ by the standalone defconfig kernel.config."))))
     (outputs outputs)
     (build linux-module-build)
     (arguments
-     `(#:make-flags ,#~(cons* "LD=ld.lld" "KCFLAGS=-march=armv8.4-a" #$make-flags)
+     `(#:make-flags ,(if thinlto?
+                         #~(append '#$%llvm-make-flags #$make-flags)
+                         #~(cons* "LD=ld.lld" "KCFLAGS=-march=armv8.4-a" #$make-flags))
        ,@(strip-keyword-arguments private-keywords arguments)))))
 
 (define asahi-module-build-system

@@ -570,7 +570,7 @@ pub const Sgtg2Pool = struct {
         }
         // Only derive row bands from row_dirty for grid-only frames (no arbitrary spans/rects/images).
         if (m.span_count == 0 and m.rect_count == 0 and m.image_count == 0 and m.table_count == 0) {
-            const metrics = m.resolveMetrics(sl.header());
+            const metrics = m.resolveMetrics(&sl.hdr);
             if (metrics.cell_h == 0) return null;
             var min_row: ?usize = null;
             var max_row: usize = 0;

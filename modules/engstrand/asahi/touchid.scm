@@ -22,6 +22,8 @@
             touchid-kernel?
             %touchid-os-uuid-args
             linux-asahi-touchid
+            linux-asahi-touchid-lto
+            %active-kernel
             %ptrace-hardening-sysctl
             %mesa-calibration-activation
             apple-sep-loader-service-type
@@ -198,6 +200,17 @@
                   (apply invoke "make" "guix_defconfig" make-flags)
                   (verify-config ".config" #$%touchid-kernel-options))))))))
     (synopsis "Asahi Linux kernel with Aurora Touch ID (apple_sep) only")))
+
+(define linux-asahi-touchid-lto (thinlto-kernel linux-asahi-touchid))
+
+;; #t switches the system to the ThinLTO kernel and its modules; the previous
+;; generation in the GRUB menu keeps the GCC one.
+(define %lto-kernel? #f)
+
+(define %active-kernel
+  (if (touchid-kernel?)
+      (if %lto-kernel? linux-asahi-touchid-lto linux-asahi-touchid)
+      (if %lto-kernel? linux-asahi-lto linux-asahi)))
 
 (define %ptrace-hardening-sysctl
   (simple-service 'familiar-ptrace-hardening sysctl-service-type

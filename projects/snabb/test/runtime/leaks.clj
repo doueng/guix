@@ -66,8 +66,8 @@
       prog (str "(let [live (byte-array 4096) o (java.io.FileOutputStream. \"/dev/null\")]"
                 " (dotimes [i 4000] (.write o (.getBytes (apply str (repeat 512 (str (mod i 10) \"abcdefg\")))))) (alength live))")
       {:keys [err out]} (p/sh {:extra-env {"FBB_STATS" "1"}} "env" "-u" "FBB_GC_BUDGET_KB" self "-e" prog)
-      released (some->> (re-find #"snabb exit:.* (\d+) KB released" err) second parse-long)]
-  (check "a write loop does not collect at each write" (and (= "4096" (str/trim out)) (= 0 released)) err))
+      collections (some->> (re-find #"snabb exit:.* (\d+) collections" err) second parse-long)]
+  (check "a write loop does not collect at each write" (and (= "4096" (str/trim out)) collections (< 0 collections 400)) err))
 
 (when (pos? @failures) (System/exit 1))
 (println "leaks: all hold")

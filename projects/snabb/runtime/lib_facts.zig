@@ -711,12 +711,20 @@ const Tombstones = struct {
 
     fn init(rd: *const reader_mod.StoreReader, alloc: std.mem.Allocator) E!Tombstones {
         var self: Tombstones = .{ .rd = rd, .alloc = alloc };
-        if (rd.hot) |*h| for (h.tlogSlice(h.watermark().datom_count)) |d| {
-            if (d.op != .tombstone) continue;
-            const slot = self.hot.getOrPut(alloc, d.entity) catch return oom();
-            slot.value_ptr.* = if (slot.found_existing) @min(slot.value_ptr.*, d.tx_ns) else d.tx_ns;
-        };
-        return self;
+        var ctx: struct {
+            t: *Tombstones,
+            failed: bool = false,
+            fn add(c: *@This(), entity: u64, tx_ns: i64) bool {
+                const slot = c.t.hot.getOrPut(c.t.alloc, entity) catch {
+                    c.failed = true;
+                    return false;
+                };
+                slot.value_ptr.* = if (slot.found_existing) @min(slot.value_ptr.*, tx_ns) else tx_ns;
+                return true;
+            }
+        } = .{ .t = &self };
+        if (rd.hot) |*h| h.scanTombstones(&ctx, @TypeOf(ctx).add);
+        return if (ctx.failed) oom() else self;
     }
 
     fn hides(self: *Tombstones, entity: u64, until: i64) E!bool {
@@ -726,11 +734,9 @@ const Tombstones = struct {
             for (self.rd.sealed.items) |*s| {
                 if (!fmt.bloomMayContain(fmt.segmentBloom(s.hdr), entity)) continue;
                 const eavt = s.eavtSlice();
-                const tlog = s.tlogSlice(s.hdr.datom_count);
                 var i = s.eavtLowerBound(entity, null);
                 while (i < eavt.len and eavt[i].entity == entity) : (i += 1) {
-                    const d = tlog[eavt[i].datom_idx];
-                    if (d.op == .tombstone) t = @min(t, d.tx_ns);
+                    if (s.tlog.opAt(eavt[i].datom_idx) == .tombstone) t = @min(t, eavt[i].tx_ns);
                 }
             }
             slot.value_ptr.* = t;
@@ -1149,7 +1155,7 @@ fn avetRangeF(args: []Value) E!Value {
     return coll.vectorFrom(out.items());
 }
 
-const AggOp = enum { count, min, max, sum };
+const AggOp = reader_mod.AggOp;
 
 const FindItem = struct {
     agg: ?AggOp,
@@ -1228,9 +1234,7 @@ const Acc = struct {
             .min, .max => return if (self.best) |b| rows[b].get(var_idx).? else .nil,
             .sum => {
                 if (self.n == 0) return .nil;
-                if (self.any_float) return num.makeDouble(self.floats + @as(f64, @floatFromInt(self.ints)));
-                if (std.math.cast(i64, self.ints)) |l| return num.makeLong(l);
-                return num.makeBig(self.ints);
+                return sumValue(self.ints, self.floats, self.any_float);
             },
         }
     }
@@ -1279,6 +1283,48 @@ fn aggregate(find: []const FindItem, rows: []const BindingRow) E!Value {
         try results.append(try coll.mapFromKvs(kvs[0 .. find.len * 2], false));
     }
     return coll.vectorFrom(results.items());
+}
+
+/// Answers aggregates of one attribute's values without building rows, or null
+/// when only rows can. `:join :nested` always builds them, which leaves tests a
+/// second opinion.
+fn aggregateColumns(ectx: *const EvalCtx, clauses: []const Clause, find: []const FindItem) E!?Value {
+    if (ectx.join == .nested or clauses.len != 1 or clauses[0] != .pattern) return null;
+    const pat = &clauses[0].pattern;
+    if (pat.attr_ns == null or pat.attr_name == null or pat.v != .var_idx) return null;
+    const v = pat.v.var_idx;
+    for ([_]Term{ pat.e, pat.t }) |t| switch (t) {
+        .wildcard => {},
+        .var_idx => |i| if (i == v) return null,
+        .constant => return null,
+    };
+    if (pat.e == .var_idx and pat.t == .var_idx and pat.e.var_idx == pat.t.var_idx) return null;
+    for (find) |f| if (f.agg == null or f.var_idx != v) return null;
+
+    const until = @min(ectx.as_of_ns orelse ectx.until_ns, ectx.until_ns);
+    var kvs: [MAX_VARS * 2]Value = undefined;
+    for (find, 0..) |f, i| {
+        const acc = switch (f.agg.?) {
+            inline else => |op| ectx.h.rd.aggregateRange(ectx.since_ns, until, pat.attr_ns.?, pat.attr_name.?, op),
+        } orelse return null;
+        if (acc.n == 0) return try coll.vectorFrom(&.{});
+        kvs[i * 2] = f.key;
+        kvs[i * 2 + 1] = switch (f.agg.?) {
+            .count => try num.makeLong(@intCast(acc.n)),
+            .min, .max => switch (acc.best.?) {
+                .long => |x| try num.makeLong(x),
+                .double => |x| try num.makeDouble(x),
+            },
+            .sum => try sumValue(acc.longs, acc.doubles, acc.any_double),
+        };
+    }
+    return try coll.vectorFrom(&.{try coll.mapFromKvs(kvs[0 .. find.len * 2], false)});
+}
+
+fn sumValue(ints: i128, floats: f64, any_float: bool) E!Value {
+    if (any_float) return num.makeDouble(floats + @as(f64, @floatFromInt(ints)));
+    if (std.math.cast(i64, ints)) |l| return num.makeLong(l);
+    return num.makeBig(ints);
 }
 
 fn sameGroup(find: []const FindItem, a: *const BindingRow, b: *const BindingRow) E!bool {
@@ -1335,9 +1381,6 @@ fn qF(args: []Value) E!Value {
         if (f.key == g.key) return err.throwf(.IllegalArgumentException, "snabb.facts/q: two :find items are named :{s}", .{(try kwParts(f.key)).name});
     };
 
-    var rows: RowList = .{};
-    try rows.append(.{});
-
     var ectx = EvalCtx{
         .h = h,
         .since_ns = since_ns,
@@ -1345,6 +1388,10 @@ fn qF(args: []Value) E!Value {
         .as_of_ns = as_of_ns,
         .join = join,
     };
+    if (aggregates) if (try aggregateColumns(&ectx, clauses, find)) |v| return v;
+
+    var rows: RowList = .{};
+    try rows.append(.{});
     try evalClauses(&ectx, clauses, &rows);
 
     if (aggregates) return aggregate(find, rows.items());

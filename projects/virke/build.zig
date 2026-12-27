@@ -90,11 +90,19 @@ pub fn build(b: *std.Build) void {
     sim_run.setEnvironmentVariable("VIRKE_SIM_BUDGET_SEC", b.fmt("{d}", .{b.option(u32, "sim-budget-sec", "sim-test starts no seed after this many seconds (default 3000)") orelse 3000}));
     b.step("sim-test", "the five-year facts DST over -Dsim-seeds fresh seeds").dependOn(&sim_run.step);
 
+    const bench_sys = b.createModule(.{ .root_source_file = b.path("src/sys.zig"), .target = target, .optimize = .ReleaseFast });
+    bench_sys.addOptions("virke_sim_options", sim_options);
     benchStepsWith(b, .{
         .src = b.path("src"),
         .project = "virke",
         .root_source_file = b.path("test/bench_demo.zig"),
         .target = target,
+        .imports = &.{.{ .name = "facts", .module = b.createModule(.{
+            .root_source_file = b.path("src/facts.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "sys", .module = bench_sys }},
+        }) }},
     });
 
     const guard_mod = b.createModule(.{

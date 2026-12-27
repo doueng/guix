@@ -1,6 +1,5 @@
 (define-module (engstrand system bootloader)
   #:use-module (engstrand asahi boot)
-  #:use-module (engstrand asahi kernel)
   #:use-module (engstrand asahi services)
   #:use-module (engstrand asahi touchid)
   #:use-module (engstrand packages assets)
@@ -16,9 +15,6 @@
   #:use-module (guix gexp)
   #:use-module (guix modules)
   #:use-module (guix packages))
-
-(define %active-kernel
-  (if (touchid-kernel?) linux-asahi-touchid linux-asahi))
 
 (define-public linux-asahi-ane (omarchy-ane-module %active-kernel))
 
