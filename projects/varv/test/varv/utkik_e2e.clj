@@ -148,7 +148,12 @@
     (check! "the Router's page leads to utkik" (wait! "document.querySelector('.uk-section') !== null && document.querySelector('.router') === null"))
     (ev "(location.hash = '#inbox', true)")
     (check! "varv's threads still open" (wait! "document.querySelector('.lh h1').textContent === 'varv' && document.querySelectorAll('.list .row').length === 1"))
-    (check! "without a box to write to the Router" (= 0 (ev "document.querySelectorAll('.say, .tell').length")))
+    (check! "without the inline Router box, while the movable bubble stays on every screen"
+            (and (= 0 (ev "document.querySelectorAll('.list > .say').length"))
+                 (= 1 (ev "document.querySelectorAll('button.tell').length"))))
+    (ev "(function(){const b=document.querySelector('button.tell');const r=b.getBoundingClientRect();b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerId:1,button:0,clientX:r.left+20,clientY:r.top+20}));b.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,button:0,clientX:60,clientY:140}));b.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:1,button:0,clientX:60,clientY:140}));return true;})()")
+    (check! "dragging the bubble moves and persists it"
+            (wait! "Math.abs(document.querySelector('button.tell').getBoundingClientRect().left - 40) < 35 && localStorage.getItem('varv-tell-pos') !== null"))
     ((:shot d) (str (fs/path shots "8-cutover-inbox.png")))
     ((:go d) (str "http://127.0.0.1:" port "/?again"))
     (check! "a second open, from what the phone holds, is on utkik too" (wait! "document.querySelector('.uk-section') !== null"))

@@ -912,31 +912,42 @@
 (defn- say!
   []
   (let [text (str/trim (get @drafts :say ""))
-        sheet? (= :say (:sheet @state))]
+        sheet? (= :say (:sheet @state))
+        utkik? (utkik/router-off? (:inbox @state))]
     (when-not (str/blank? text)
       (swap! state assoc :saying true :say-error nil)
-      (-> (request "/api/super/say" {:method "POST" :headers {"Content-Type" "application/json"}
-                                     :body (js/JSON.stringify (clj->js {:id (str "s-" (random-uuid)) :text text}))})
+      (-> (if utkik?
+            (request "/api/utkik/cmd"
+                     {:method "POST" :headers {"Content-Type" "application/json"}
+                      :body (js/JSON.stringify (clj->js {:command "ingest!"
+                                                         :args {:source "phone" :actor "owner" :kind "explicit"
+                                                                :text text :async true}}))})
+            (request "/api/super/say"
+                     {:method "POST" :headers {"Content-Type" "application/json"}
+                      :body (js/JSON.stringify (clj->js {:id (str "s-" (random-uuid)) :text text}))}))
           (.then (fn [r]
                    (swap! drafts dissoc :say)
                    (.forEach (.querySelectorAll js/document ".say input") (fn [el] (set! (.-value el) "")))
-                   (let [said (if (:thread r) (str "Sent to " (:thread r)) "Sent to the Router")]
+                   (let [said (if utkik?
+                                (str "Sent to utkik" (when-let [t (:ticket r)] (str " (" t ")")))
+                                (if (:thread r) (str "Sent to " (:thread r)) "Sent to the Router"))]
                      (if sheet?
                        (let [toast {:text said}]
                          (swap! state (fn [s] (cond-> (assoc s :toast toast) (= :say (:sheet s)) (assoc :sheet nil))))
                          (js/setTimeout #(swap! state (fn [s] (cond-> s (identical? toast (:toast s)) (dissoc :toast)))) toast-ms))
                        (swap! state assoc :said said)))))
           (.catch (fn [e] (swap! state assoc (if sheet? :say-error :inbox-error) (.-message e))))
-          (.finally (fn [] (swap! state assoc :saying false) (sync-inbox!)))))))
+          (.finally (fn [] (swap! state assoc :saying false) (when-not utkik? (sync-inbox!))))))))
 
-(defn- say-view [{:keys [saying said sheet]}]
-  [:form.say {:replicant/key "say" :on {:submit (fn [e] (.preventDefault e) (say!))}}
-   [:input.txt {:placeholder (or said "Tell the Router…") :aria-label "Message to the Router" :enterkeyhint "send"
-                :replicant/on-mount (fn [{:replicant/keys [node]}]
-                                      (set! (.-value node) (get @drafts :say ""))
-                                      (when (= :say sheet) (.focus node)))
-                :on {:input (fn [e] (swap! drafts assoc :say (.. e -target -value)))}}]
-   [:button.send {:type "submit" :disabled saying} (if saying "…" "Send")]])
+(defn- say-view [{:keys [saying said sheet inbox]}]
+  (let [placeholder (or said (if (utkik/router-off? inbox) "Tell the Router (#design / #small)…" "Tell the Router…"))]
+    [:form.say {:replicant/key "say" :on {:submit (fn [e] (.preventDefault e) (say!))}}
+     [:input.txt {:placeholder placeholder :aria-label "Message to the Router" :enterkeyhint "send"
+                  :replicant/on-mount (fn [{:replicant/keys [node]}]
+                                        (set! (.-value node) (get @drafts :say ""))
+                                        (when (= :say sheet) (.focus node)))
+                  :on {:input (fn [e] (swap! drafts assoc :say (.. e -target -value)))}}]
+     [:button.send {:type "submit" :disabled saying} (if saying "…" "Send")]]))
 
 (defn- shown-sections
   [{:keys [inbox] :as s}]
@@ -1048,9 +1059,7 @@
                               :on {:click load-more!}}
            "Show more"])])
      (when-not (utkik/router-off? inbox)
-       (list [:button.tell {:type "button" :replicant/key "tell" :aria-label "Tell the Router" :on {:click #(swap! state assoc :sheet :say)}}
-              (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])]
-             (say-view s)))]))
+       (say-view s))]))
 
 (defonce timers (atom {}))
 
@@ -1622,9 +1631,99 @@
        (if id (detail-view s id) (empty-detail s))
        (toast-view s)])))
 
+(def ^:private tell-pos-key "varv-tell-pos")
+(def ^:private tell-size 52)
+(def ^:private tell-margin 8)
+(def ^:private tell-drag-px 8)
+(defonce ^:private tell-drag (atom {:suppressed-until 0}))
+
+(defn- clamp-tell-pos [x y]
+  (let [max-x (max tell-margin (- js/innerWidth tell-size tell-margin))
+        max-y (max tell-margin (- js/innerHeight tell-size tell-margin))]
+    {:x (js/Math.round (max tell-margin (min max-x x)))
+     :y (js/Math.round (max tell-margin (min max-y y)))}))
+
+(defn- saved-tell-pos []
+  (try (when-let [{:keys [x y]} (some-> (.getItem js/localStorage tell-pos-key) js/JSON.parse (js->clj :keywordize-keys true))]
+         (when (and (number? x) (number? y) (js/isFinite x) (js/isFinite y))
+           (clamp-tell-pos x y)))
+       (catch :default _ nil)))
+
+(defn- save-tell-pos! [pos]
+  (try (.setItem js/localStorage tell-pos-key (js/JSON.stringify (clj->js pos)))
+       (catch :default _ nil))
+  (swap! state assoc :tell-pos pos))
+
+(defn- tell-pointer-down [e]
+  (when (= 0 (.-button e))
+    (let [el (.-currentTarget e)
+          rect (.getBoundingClientRect el)]
+      (try (.setPointerCapture el (.-pointerId e)) (catch :default _ nil))
+      (swap! tell-drag assoc
+             :pid (.-pointerId e)
+             :sx (.-clientX e) :sy (.-clientY e)
+             :ox (.-left rect) :oy (.-top rect)
+             :x (.-left rect) :y (.-top rect)
+             :moved false))))
+
+(defn- tell-pointer-move [e]
+  (let [{:keys [pid sx sy ox oy moved]} @tell-drag]
+    (when (and (some? pid) (= pid (.-pointerId e)))
+      (let [dx (- (.-clientX e) sx)
+            dy (- (.-clientY e) sy)
+            moved? (or moved (> (max (js/Math.abs dx) (js/Math.abs dy)) tell-drag-px))]
+        (when moved?
+          (let [{:keys [x y]} (clamp-tell-pos (+ ox dx) (+ oy dy))
+                el (.-currentTarget e)]
+            (.add (.-classList el) "dragging")
+            (set! (.. el -style -left) (str x "px"))
+            (set! (.. el -style -top) (str y "px"))
+            (set! (.. el -style -right) "auto")
+            (set! (.. el -style -bottom) "auto")
+            (swap! tell-drag assoc :moved true :x x :y y)))))))
+
+(defn- tell-pointer-end [e]
+  (let [{:keys [pid moved x y]} @tell-drag]
+    (when (and (some? pid) (= pid (.-pointerId e)))
+      (let [el (.-currentTarget e)]
+        (.remove (.-classList el) "dragging")
+        (try (.releasePointerCapture el pid) (catch :default _ nil)))
+      (swap! tell-drag dissoc :pid :sx :sy :ox :oy :moved :x :y)
+      (when moved
+        (swap! tell-drag assoc :suppressed-until (+ (js/Date.now) 350))
+        (save-tell-pos! (clamp-tell-pos x y))))))
+
+(defn- tell-bubble [{:keys [sheet tell-pos]}]
+  (when-not (= :say sheet)
+    (let [pos (when tell-pos (clamp-tell-pos (:x tell-pos) (:y tell-pos)))]
+      [:button.tell
+       (cond-> {:type "button"
+                :replicant/key "tell"
+                :aria-label "Tell the Router"
+                :title "Tell the Router (drag to move)"
+                :on {:touchstart (fn [e] (.stopPropagation e))
+                     :pointerdown tell-pointer-down
+                     :pointermove tell-pointer-move
+                     :pointerup tell-pointer-end
+                     :pointercancel tell-pointer-end
+                     :click (fn [_]
+                              (when (> (js/Date.now) (:suppressed-until @tell-drag 0))
+                                (swap! state assoc :sheet :say :say-error nil)))}}
+         pos (assoc :style {:left (str (:x pos) "px")
+                            :top (str (:y pos) "px")
+                            :right "auto"
+                            :bottom "auto"}))
+       (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])])))
+
 (defn- app-view
   [s]
-  [:div.frame.docked (biogate-banner s) (place-view s) (dock-view s)])
+  [:div.frame.docked
+   (biogate-banner s)
+   (place-view s)
+   (when (and (:toast s) (not (#{:inbox :thread} (first (:view s)))))
+     [:div.toast {:role "status"} [:span (:text (:toast s))]])
+   (tell-bubble s)
+   (dock-view s)])
 
 (defonce touch (atom nil))
 
@@ -1794,7 +1893,7 @@
           hash (.. js/location -hash)
           view (utkik/landing (route hash) hash inbox)]
       (swap! state (fn [s]
-                     (cond-> (assoc s :filter f :reboot (held-reboot) :view view)
+                     (cond-> (assoc s :filter f :reboot (held-reboot) :view view :tell-pos (saved-tell-pos))
                        inbox (assoc :inbox inbox :inbox-rev (:rev inbox))
                        (some? (:vents-open inbox)) (assoc-in [:vents :open] (:vents-open inbox)))))
       (when inbox (show-badge! inbox))
@@ -1810,6 +1909,10 @@
                            (when (= "varv-doc-headings" (.-type d))
                              (let [hs (js->clj (.-headings d) :keywordize-keys true)]
                                (swap! state assoc :doc-headings (vec hs)))))))
+    (.addEventListener js/window "resize"
+                       (fn [_]
+                         (when-let [{:keys [x y]} (:tell-pos @state)]
+                           (swap! state assoc :tell-pos (clamp-tell-pos x y)))))
     (.addEventListener js/window "hashchange" on-route!)
     (.addEventListener js/document "keydown" step-key!)
     (.addEventListener js/document "click"
