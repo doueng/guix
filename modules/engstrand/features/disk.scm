@@ -5,6 +5,7 @@
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
   #:use-module (gnu services)
+  #:use-module (gnu services base)
   #:use-module (gnu services linux)
   #:use-module (gnu services mcron)
   #:use-module (guix gexp)
@@ -83,10 +84,27 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
            "Free Zig caches, idle caches and checkouts, and old Home and Guix generations."
            #:max-duration 1800))))
 
+;; Use the lockless "none" scheduler on Apple NVMe SSDs instead of mq-deadline.
+(define %nvme-scheduler-service
+  (udev-rules-service 'nvme-scheduler
+                      (udev-rule "71-nvme-scheduler.rules"
+                                 (string-append
+                                  "ACTION==\"add|change\", KERNEL==\"nvme[0-9]*n[0-9]*\", "
+                                  "ATTR{queue/scheduler}=\"none\"\n"))))
+
+;; Enable full MGLRU (bits 0..2: core + page-table walks + clear non-leaf PMD).
+(define %mglru-activation
+  (simple-service 'familiar-mglru activation-service-type
+    #~(let ((p "/sys/kernel/mm/lru_gen/enabled"))
+        (when (file-exists? p)
+          (call-with-output-file p (lambda (port) (display "7\n" port)))))))
+
 (define (feature-familiar-disk)
   (feature-package-set
    'familiar-disk
    #:system-services (list %core-pattern-activation
+                           %nvme-scheduler-service
+                           %mglru-activation
                            (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
                            (service btrfs-scrub-service-type
                                     (btrfs-scrub-configuration

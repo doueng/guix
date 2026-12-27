@@ -226,12 +226,14 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
              (service kernel-module-loader-service-type '("asahi" "appledrm"))
              (service zram-device-service-type
                       (zram-device-configuration
-                       (size "8G")
+                       (size "12G")
                        (compression-algorithm 'zstd)
                        (priority 100)))
              (simple-service 'familiar-zram-sysctl sysctl-service-type
                              '(("vm.swappiness" . "100")
-                               ("vm.page-cluster" . "0")))
+                               ("vm.page-cluster" . "0")
+                               ("vm.watermark_scale_factor" . "150")
+                               ("vm.watermark_boost_factor" . "0")))
              (simple-service 'familiar-net-sysctl sysctl-service-type
                              '(("net.ipv4.tcp_slow_start_after_idle" . "0")
                                ("net.ipv4.tcp_mtu_probing" . "1")
@@ -242,7 +244,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
              (service earlyoom-service-type
                       (earlyoom-configuration
                        (minimum-available-memory 10)
-                       (minimum-free-swap 40)
+                       (minimum-free-swap 15)
                        (prefer-regexp
                         "^(java|chromium|headless_shell)$")
                        (avoid-regexp
