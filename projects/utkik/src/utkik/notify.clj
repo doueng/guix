@@ -2,7 +2,8 @@
   "Desktop notification planner and notify-send runner for Utkik.
   Replaces varv.super.notify once Utkik is the single decision inbox:
   pure `plan` decides which open live decision cards or troubled threads need
-  a new desktop alert, deduped by stable key until resolved."
+  a new desktop alert (approval cards and trouble only; other cards stay in the
+  inbox without popping up), deduped by stable key until resolved."
   (:require [babashka.process :as p]
             [utkik.model :as model]))
 
@@ -10,10 +11,10 @@
   [views]
   (for [{:keys [id title cards]} views
         card cards
-        :when (= :open (:state card))
+        :when (and (= :open (:state card)) (= :approval (:kind card)))
         :let [cid (:id card)
-              kind (or (:kind card) :choice)
-              urgency (if (= :approval kind) :critical :normal)]]
+              kind :approval
+              urgency :critical]]
     {:key [:card id cid]
      :thread id
      :card cid

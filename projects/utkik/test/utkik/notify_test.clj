@@ -32,13 +32,12 @@
           (let [dnd (notify/plan @(:state ctx) t0 #{} {:do-not-disturb true})]
             (is (empty? (:notify dnd)))
             (is (= #{[:card "varv:T1" cid]} (:active dnd)))))
-        (testing "resolving card clears active key; opening a choice card alerts with normal urgency"
+        (testing "resolving card clears active key; opening a choice card stays silent"
           (ok! ctx :resolve-card! {:thread "varv:T1" :card cid :state :resolved})
           (let [{cid2 :card} (ok! ctx :upsert-card! {:thread "varv:T1" :external-id "c2" :kind :choice
                                                      :text "Next step?" :options ["A" "B"]})]
-            (is (= 2 (count @sent)))
-            (is (= :normal (:urgency (second @sent))))
-            (is (= [:card "varv:T1" cid2] (:key (second @sent)))))))
+            (is (= 1 (count @sent)))
+            (is (not (contains? (:active (notify/plan @(:state ctx) t0 #{} {})) [:card "varv:T1" cid2]))))))
       (finally
         (server/stop! ctx)
         (fs/delete-tree dir)))))
