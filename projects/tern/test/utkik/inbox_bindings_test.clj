@@ -1,5 +1,4 @@
-(require '[clojure.java.io :as io]
-         '[tern.api :as t]
+(require '[tern.api :as t]
          '[tern.main]
          '[tern.default :as default]
          '[tern.mod.utkik :as u]
@@ -49,42 +48,6 @@
           (alter-var-root #'default/leader-file (constantly orig)))))
     (finally
       (.delete tmp))))
-
-(let [dir (str (java.nio.file.Files/createTempDirectory "utkik-return" (make-array java.nio.file.attribute.FileAttribute 0)))
-      conv-dir (io/file dir "super-W1")
-      orig-conv varv/conversations-dir
-      orig-refresh u/refresh!
-      orig-listen u/listen!]
-  (.mkdirs conv-dir)
-  (spit (io/file conv-dir "messages.jsonl") "{\"role\":\"assistant\",\"content\":\"hello from W1\"}\n")
-  (try
-    (alter-var-root #'varv/conversations-dir (constantly (fn [] dir)))
-    (alter-var-root #'u/refresh! (constantly (fn [] nil)))
-    (alter-var-root #'u/listen! (constantly (fn [] nil)))
-    (u/layout-split!)
-    (check "utkik split inbox is open before jumping to a varv worker"
-           (and (u/window-of u/thread-buf) (u/window-of u/list-buf)))
-    (let [tr (varv/open-transcript! "super-W1" "T99 W1" "T99" {:workers [] :worker "W1" :return :utkik})]
-      (check "worker transcript opens in the top pane with varv compose below"
-             (and (varv/current? tr) (varv/window-of varv/compose-buf))
-             [(:name (t/buffer)) (tern.core/windows)])
-      (t/run-command "varv-transcript-quit")
-      (check "q in a varv worker opened from utkik restores utkik-inbox"
-             (and (u/window-of u/thread-buf) (u/window-of u/list-buf))
-             (mapv :name (tern.core/buffers)))
-      (check "q kills the varv transcript and composer without opening varv-inbox"
-             (and (nil? (varv/handle-of tr))
-                  (nil? (varv/handle-of varv/compose-buf))
-                  (nil? (varv/handle-of varv/thread-buf))
-                  (nil? (varv/handle-of varv/list-buf)))
-             (mapv :name (tern.core/buffers))))
-    (finally
-      (alter-var-root #'varv/conversations-dir (constantly orig-conv))
-      (alter-var-root #'u/refresh! (constantly orig-refresh))
-      (alter-var-root #'u/listen! (constantly orig-listen))
-      (io/delete-file (io/file conv-dir "messages.jsonl") true)
-      (io/delete-file conv-dir true)
-      (io/delete-file (io/file dir) true))))
 
 (if (seq @fails)
   (do (println "FAIL" (pr-str @fails)) (System/exit 1))

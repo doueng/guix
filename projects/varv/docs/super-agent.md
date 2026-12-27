@@ -280,7 +280,7 @@ The super-agent lives in one Emacs daemon, `varv-super`, which the `varv-emacs` 
 | j, k, n, p | Next or previous thread. The right side follows. |
 | ]t, [t | Next or previous thread waiting on you, wrapping. They work on the right side and in the one-buffer view too. |
 | o, TAB | Go to the selected thread. `o` on the right side goes back. C-h and C-l move between the windows too. |
-| RET | Open the thread's Worker and mark it seen, or on the archived row, show or hide the archived threads. |
+| RET | Show the thread's Worker transcript over the list and mark it seen (`i` there writes to the Worker, `q` goes back), or on the archived row, show or hide the archived threads. |
 | A, m, a, x, u, J, gJ, R, S, gr | As in the thread, on the selected thread. |
 | gv | Switch to the one-buffer view. |
 

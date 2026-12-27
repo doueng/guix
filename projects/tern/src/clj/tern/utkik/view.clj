@@ -427,6 +427,11 @@
   [tabs]
   (some (fn [[i t]] (when (agy-tab? t) [(inc i) t])) (map-indexed vector tabs)))
 
+(defn varv-thread-id
+  [{:keys [source external-id jump]}]
+  (cond (= :varv (kw source)) (or (:thread jump) external-id)
+        (#{:varv-thread :varv-worker :varv} (kw (:kind jump))) (or (:thread jump) (:id jump) external-id)))
+
 (defn jump-action
   [jump {:keys [tabs varv? ext]}]
   (let [kind (kw (:kind jump))]

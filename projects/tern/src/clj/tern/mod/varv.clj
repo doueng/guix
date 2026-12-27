@@ -10,7 +10,7 @@
             [tern.pair :as pair]
             [tern.utkik.client :as utkik-client]))
 
-(declare transcript-keys! open-worker! draw-list! refresh! compose! composer! close-composer! compose-buf goto! select! jump! tell-selection! redraw! other-pane! ensure-detail! here)
+(declare transcript-keys! open-worker! draw-list! refresh! compose! composer! close-composer! compose-buf goto! select! close-transcript! jump! tell-selection! redraw! other-pane! ensure-detail! here)
 
 (defn varv-src
   []
@@ -122,6 +122,7 @@
 (def list-buf "*varv threads*")
 (def thread-buf "*varv thread*")
 (def outline-buf "*varv inbox*")
+(def transcript-buf "*varv transcript*")
 
 (defonce config
   (atom {:list-rows 10 :panes (not= "0" (System/getenv "TERN_VARV_PANES"))}))
@@ -501,6 +502,8 @@
                                          sel (selection st st' gen)]
                                      (cond-> (assoc st' :selected sel)
                                        (some-> (:anchor st) :gen (< gen)) (dissoc :anchor)))))
+                          (when (and (:transcript @inbox) (= :split (:view @inbox)) (not= (:selected @inbox) (:thread (:transcript @inbox))))
+                            (close-transcript!))
                           (redraw!)
                           (let [now (:selected @inbox)]
                             (when (and now (or (not= now was) (detail-needed? @inbox now)))
@@ -569,7 +572,8 @@
       (= n outline-buf) (let [i (get (:outline-src st) l)
                               ls (:lines st)]
                           {:thread (when i (v/thread-at ls i)) :ask (when i (v/ask-at ls i)) :followup (when i (v/followup-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
-      :else {:thread (some->> n (re-find #"T\d+"))})))
+      (= n transcript-buf) {:thread (:thread (:transcript st))}
+      :else {})))
 
 (defn thread-here [] (or (:thread (here)) (throw (ex-info "no thread here" {}))))
 
@@ -595,10 +599,27 @@
         (swap! tell-state assoc :wanted [thread ask])
         (flush-selection!)))))
 
+(defn detail-window []
+  (or (window-of transcript-buf) (window-of thread-buf)))
+
+(defonce transcripts (atom {}))
+
+(defn forget-transcript! [name] (swap! transcripts dissoc name))
+
+(defn close-transcript!
+  []
+  (when-let [{:keys [back]} (:transcript @inbox)]
+    (swap! inbox dissoc :transcript)
+    (forget-transcript! transcript-buf)
+    (when-let [h (handle-of transcript-buf)]
+      (when-let [w (and (handle-of back) (window-of transcript-buf))] (in-window w #(display! back)))
+      (tern.core/kill-buffer! h))))
+
 (defn select!
   [id]
+  (when (not= id (:thread (:transcript @inbox))) (close-transcript!))
   (swap! inbox #(-> % (assoc :selected id) (dissoc :anchor)))
-  (when-let [ids (:list-ids @inbox)]
+  (when-let [ids (and (window-of list-buf) (:list-ids @inbox))]
     (when-let [i (some (fn [[idx x]] (when (= x id) idx)) (map-indexed vector ids))]
       (when (not= i (cursor-line list-buf))
         (goto-line! list-buf i))))
@@ -639,6 +660,7 @@
 
 (defcommand varv-inbox "varv's Inbox: the selected thread over the thread list (gv: one outline)." []
   (listen!)
+  (close-transcript!)
   (swap! inbox dissoc :held)
   (if (= :split (:view @inbox))
     (layout-split!)
@@ -653,6 +675,7 @@
   (swap! config assoc :list-rows n)
   (when (and (= :split (:view @inbox)) (window-of list-buf))
     (let [in-list (current? list-buf)]
+      (close-transcript!)
       (t/ex! "only")
       (layout-split!)
       (redraw!)
@@ -714,8 +737,9 @@
 (defcommand varv-inbox-previous-waiting "Previous thread waiting on you." [] (step-waiting! -1))
 
 (defn other-pane! []
-  (let [target (if (current? list-buf) thread-buf list-buf)]
-    (if-let [w (window-of target)] (tern.core/select-window! (:index w)) (t/message "o: only in the split view"))))
+  (if-let [w (if (current? list-buf) (detail-window) (window-of list-buf))]
+    (tern.core/select-window! (:index w))
+    (t/message "o: only in the split view")))
 
 (defcommand varv-inbox-other-pane "Move between the selected thread and the thread list under it (o, TAB in the list)." []
   (other-pane!))
@@ -872,8 +896,6 @@
     (let [f (java.io.File. (str (conversations-dir) "/" id "/continued-in"))]
       (if (and (.exists f) (< n 100)) (recur (str/trim (slurp f)) (inc n)) id))))
 
-(defonce transcripts (atom {}))
-
 (def first-messages
   300)
 
@@ -954,8 +976,6 @@
   (let [cols (text-cols-of (or (:w (window-of name)) (:w (some #(when (= (:index %) (tern.core/window)) %) (tern.core/windows))) 100))]
     (with-images (vec (mapcat #(v/message-lines % open cols) msgs)) start)))
 
-(defn transcript-name [label] (str "*varv " label "*"))
-
 (defn draw-transcript!
   [name]
   (let [{:keys [msgs open title workers worker]} (get @transcripts name)
@@ -975,7 +995,7 @@
       (swap! transcripts dissoc name)
       (let [newest (chain-end conv)]
         (if (not= newest (:current tr))
-          (do (swap! transcripts update name assoc :current newest :file (str (conversations-dir) "/" newest "/messages.jsonl") :offset 0 :rest "")
+          (do (swap! transcripts update name assoc :current newest :file (str (conversations-dir) "/" newest "/messages.jsonl") :offset 0 :rest "" :line-count (inc (:line-count tr)))
               (tern.core/append! (handle-of name) (str "\n* [varv] continued in " newest)))
           (let [[s off] (read-new file offset)]
             (when (seq s)
@@ -994,63 +1014,105 @@
 
 (defn tail-all! [] (doseq [n (keys @transcripts)] (tail! n)))
 
-(defn open-transcript!
-  [conv label target & [{:keys [workers worker return]}]]
-  (let [name (transcript-name label)
-        current (chain-end conv)
+(defn read-transcript!
+  [name {:keys [conv] :as entry}]
+  (let [current (chain-end conv)
         file (str (conversations-dir) "/" current "/messages.jsonl")
         [s off] (read-tail file)
-        [ls rest] (v/split-complete s)
-        msgs (vec (take-last first-messages (keep parse-json ls)))]
-    (swap! transcripts assoc name {:conv conv :current current :file file :offset off :rest rest :msgs msgs
-                                   :open #{} :target target :title label :workers workers :worker worker :return return})
-    (transcript-keys! name)
+        [ls rest] (v/split-complete s)]
+    (swap! transcripts assoc name (assoc entry :current current :file file :offset off :rest rest :open #{}
+                                         :msgs (vec (take-last first-messages (keep parse-json ls)))))
     (draw-transcript! name)
-    (composer! {:kind :say :to target})
-    (two-panes! name compose-buf)
-    (tern.core/select-window! (:index (window-of name)))
-    (tern.core/set-cursor! (tern.core/buf-len))
-    (t/every! ::tail 500 tail-all!)
-    name))
+    (let [end! #(tern.core/set-cursor! (tern.core/buf-len))]
+      (if (current? name) (end!) (some-> (window-of name) (in-window end!))))))
 
-(defcommand varv-transcript-quit "Back from this page (q): to the Inbox in the same two panes, as it was; else close the page." []
-  (let [name (:name (t/buffer))
-        tr (get @transcripts name)
-        h (handle-of name)
+(def router-buf "*varv Router*")
+
+(defcommand varv-router "The Router's conversation; what you write goes to the Router." []
+  (close-transcript!)
+  (read-transcript! router-buf {:conv "router" :target :router :title "Router"})
+  (transcript-keys! router-buf)
+  (composer! {:kind :say :to :router})
+  (two-panes! router-buf compose-buf)
+  (tern.core/select-window! (:index (window-of router-buf)))
+  (tern.core/set-cursor! (tern.core/buf-len))
+  (t/every! ::tail 500 tail-all!))
+
+(defn- leave-router! []
+  (let [h (handle-of router-buf)
         utkik-back? (and (contains? @t/commands "utkik-inbox")
-                         (or (= :utkik (:return tr))
-                             (and (not (handle-of thread-buf)) (not (handle-of list-buf)) (not (handle-of outline-buf))
-                                  (or (handle-of "*utkik thread*") (handle-of "*utkik threads*") (handle-of "*utkik inbox*")))))
-        split? (and (not utkik-back?) (= :split (:view @inbox)) (handle-of thread-buf) (handle-of list-buf))]
-    (swap! transcripts dissoc name)
+                         (not (handle-of thread-buf)) (not (handle-of list-buf)) (not (handle-of outline-buf))
+                         (or (handle-of "*utkik thread*") (handle-of "*utkik threads*") (handle-of "*utkik inbox*")))
+        split? (and (= :split (:view @inbox)) (handle-of thread-buf) (handle-of list-buf))]
+    (forget-transcript! router-buf)
     (cond utkik-back? (do (close-composer!) (t/run-command "utkik-inbox"))
           split? (two-panes! thread-buf list-buf)
           (handle-of outline-buf) (do (t/ex! "only") (display! outline-buf)))
-    (when (or split? (and (not utkik-back?) (handle-of outline-buf))) (redraw!))
+    (when (or split? (handle-of outline-buf)) (redraw!))
     (tern.core/kill-buffer! h)))
 
-(defcommand varv-router "The Router's conversation; what you write goes to the Router." []
-  (open-transcript! "router" "Router" :router))
+(defcommand varv-transcript-quit "Back from this page (q): to where RET opened the Worker, or from the Router to the Inbox." []
+  (if (current? transcript-buf)
+    (let [{:keys [from thread]} (:transcript @inbox)]
+      (close-transcript!)
+      (some-> (window-of from) :index tern.core/select-window!)
+      (redraw!)
+      (when (and (current? outline-buf) (not= thread (:thread (here))))
+        (goto! thread nil)))
+    (leave-router!)))
+
+(defonce ^:private worker-fetches (atom 0))
+
+(defn fetch-worker!
+  [thread {:keys [from step id]} wanted? done]
+  (let [n (swap! worker-fetches inc)]
+    (async! #(call! {:command :thread :args {:id thread}})
+            (fn [{:keys [workers] :as t}]
+              ;; The fetch is slow enough to move on during it; a late answer must not take over the pane.
+              (when (and (= n @worker-fetches) (wanted?))
+                (let [w (cond id (some #(when (and (= id (:id %)) (:conversation %)) %) workers)
+                              from (v/worker-beside workers from step)
+                              :else (v/latest-worker t))]
+                  (cond w (done {:conv (:conversation w) :target thread :worker (:id w) :workers workers :title (str thread " " (:id w))})
+                        from (t/message (str from " is " thread "'s " (if (neg? step) "first" "latest") " Worker with a transcript"))
+                        :else (t/message thread "has no Worker with a transcript yet"))))))))
+
+(defn- refetch-worker!
+  [name opts]
+  (let [{:keys [target]} (get @transcripts name)]
+    (fetch-worker! target opts #(and (window-of name) (= target (:target (get @transcripts name)))) #(read-transcript! name %))))
+
+(defn step-worker! [step]
+  (let [name (:name (t/buffer))
+        {:keys [worker]} (get @transcripts name)]
+    (if worker
+      (refetch-worker! name {:from worker :step step})
+      (t/message "[w and ]w step through a thread's Workers, in a Worker's transcript"))))
+
+(defn reload-transcript! []
+  (let [name (:name (t/buffer))
+        {:keys [worker conv] :as tr} (get @transcripts name)]
+    (cond worker (refetch-worker! name {:id worker})
+          conv (read-transcript! name tr))))
 
 (defn open-worker!
-  [thread & [{:keys [from step id return]}]]
-  (async! #(call! {:command :thread :args {:id thread}})
-          (fn [{:keys [workers] :as t}]
-            (let [w (cond id (some #(when (and (= id (:id %)) (:conversation %)) %) workers)
-                          from (v/worker-beside workers from step)
-                          :else (v/latest-worker t))]
-              (cond (and from (nil? w)) (t/message (str from " is " thread "'s " (if (neg? step) "first" "latest") " Worker with a transcript"))
-                    (nil? w) (t/message thread "has no Worker with a transcript yet")
-                    :else (let [old (when from (handle-of (transcript-name (str thread " " from))))]
-                            (open-transcript! (:conversation w) (str thread " " (:id w)) thread {:workers workers :worker (:id w) :return return})
-                            (when old (tern.core/kill-buffer! old))
-                            (when-not (or from id) (async! #((pane 'read!) [thread] true)))))))))
-
-(defn- step-worker! [step]
-  (let [{:keys [target worker return]} (get @transcripts (:name (t/buffer)))]
-    (if (and (string? target) worker)
-      (open-worker! target {:from worker :step step :return return})
-      (t/message "[w and ]w step through a thread's Workers, in a Worker's transcript"))))
+  [thread]
+  (if-let [w (when (= thread (:thread (:transcript @inbox))) (window-of transcript-buf))]
+    (tern.core/select-window! (:index w))
+    (let [from (:name (t/buffer))]
+      (fetch-worker! thread nil
+                     #(when-let [w (and (not (window-of compose-buf)) (window-of from))]
+                        ;; In the outline the cursor reaches a thread opened by name only once a refresh lands its jump.
+                        (or (= thread (:thread (:jump @inbox)))
+                            (= thread (if (= from outline-buf) (in-window w (fn [] (:thread (here)))) (:selected @inbox)))))
+                     (fn [worker]
+                       (close-transcript!)
+                       (when (and (= from list-buf) (not (window-of thread-buf))) (layout-split!))
+                       (tern.core/select-window! (:index (window-of (if (= from list-buf) thread-buf from))))
+                       (swap! inbox #(-> % (dissoc :jump) (assoc :transcript {:thread thread :from from :back (:name (t/buffer))})))
+                       (read-transcript! transcript-buf worker)
+                       (t/every! ::tail 500 tail-all!)
+                       (async! #((pane 'read!) [thread] true)))))))
 
 (defcommand varv-transcript-previous-worker "The transcript of the thread's Worker before this one." []
   (step-worker! -1))
@@ -1058,7 +1120,7 @@
 (defcommand varv-transcript-next-worker "The transcript of the thread's Worker after this one." []
   (step-worker! 1))
 
-(defcommand varv-inbox-open "Show the thread's Worker transcript, and mark the thread read." []
+(defcommand varv-inbox-open "Show the thread's Worker transcript over the thread list, and mark the thread read." []
   (open-worker! (thread-here)))
 
 (defn- open-thing! [{:keys [url path]}]
@@ -1083,19 +1145,22 @@
           (and key (str/ends-with? key "/Worker")) (open-worker! thread)
           thread (open-worker! thread))))
 
-(defcommand varv-transcript-fold "On a tool result, show it whole, or cut it again." []
+(defn fold-result!
+  []
   (let [name (:name (t/buffer))
         [l _] (tern.core/line-col)
         lines (str/split-lines (tern.core/text 0 (tern.core/buf-len)))]
     (when-let [id (v/result-id (get-in @transcripts [name :msgs]) (v/result-at lines l))]
       (swap! transcripts update-in [name :open] #(if (contains? % id) (disj % id) (conj % id)))
       (draw-transcript! name)
-      (goto-line! name l))))
+      (goto-line! name l)
+      true)))
 
-(defcommand varv-transcript-reload "Draw the transcript again from its file." []
-  (let [{:keys [conv title target worker return]} (get @transcripts (:name (t/buffer)))]
-    (cond (and (string? target) worker) (open-worker! target {:id worker :return return})
-          conv (open-transcript! conv title target {:return return}))))
+(defcommand varv-transcript-fold "On a tool result, show it whole, or cut it again; elsewhere, move to the thread list (TAB)." []
+  (or (fold-result!) (when (current? transcript-buf) (other-pane!))))
+
+(defcommand varv-transcript-reload "Fetch the thread's Workers again and draw the transcript from its file." []
+  (reload-transcript!))
 
 (def compose-buf "*varv write*")
 (def compose-rows 6)
@@ -1115,9 +1180,31 @@
     (tern.core/set-lang! "markdown")
     (glass! :cursor true)))
 
+(defonce ^:private unsent (atom {}))
+
+(defn take-unsent!
+  [thread]
+  (get (first (swap-vals! unsent dissoc thread)) thread))
+
+(defn steer-worker!
+  [thread text]
+  (try (call! {:command :steer! :args {:thread thread :text text}})
+       (catch Throwable e
+         (swap! unsent update thread #(str/join "\n\n" (remove nil? [% text])))
+         (throw (ex-info (str "not sent to " thread "'s Worker: " (or (ex-message e) e) "; i brings the text back") (or (ex-data e) {}) e)))))
+
+(defn steered-message
+  [thread {:keys [worker started reason]}]
+  (cond (and started worker) (str "sent to " worker ", started on " thread)
+        started (str "kept for " thread "'s next Worker" (when reason (str ": " (if (keyword? reason) (name reason) reason))))
+        :else (str "sent to " worker " about " thread)))
+
+(defn worker-hint [thread]
+  (str "To " thread "'s Worker: C-n sends, C-c C-k discards"))
+
 (defn compose!
   [{:keys [kind thread ask text] :as target} & [{:keys [focus] :or {focus true}}]]
-  (when-let [w (and (current? list-buf) (not (window-of compose-buf)) (window-of thread-buf))]
+  (when-let [w (and (current? list-buf) (not (window-of compose-buf)) (detail-window))]
     (tern.core/select-window! (:index w)))
   (let [back (tern.core/window)]
     (if-let [w (window-of compose-buf)]
@@ -1129,8 +1216,8 @@
           (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
       (tern.core/select-window! back)))
   (t/message (case kind
-               :say (if (= :router (:to target)) "To the Router: C-n sends, C-c C-k discards"
-                        (str "To " (:to target) "'s Worker: C-n sends, C-c C-k discards"))
+               :say "To the Router: C-n sends, C-c C-k discards"
+               :worker (worker-hint thread)
                :answer (str "Answer " thread " " ask ": C-n sends, C-c C-c keeps it as a draft, C-c C-k discards")
                :note (str thread "'s note: C-n sends with the picks, C-c C-c keeps it, C-c C-k discards"))))
 
@@ -1152,7 +1239,11 @@
 
 (defn- chat?
   []
-  (some window-of (keys @transcripts)))
+  (window-of router-buf))
+
+(defn- close-worker-composer! []
+  (close-composer!)
+  (some-> (detail-window) :index tern.core/select-window!))
 
 (defn- utkik-ingest!
   [text origin images]
@@ -1215,7 +1306,10 @@
         text (composed-text)]
     (cond
       (nil? kind) (t/message "nothing to send")
-      (and (= :say kind) (str/blank? text)) (t/message "write something first")
+      (and (#{:say :worker} kind) (str/blank? text)) (t/message "write something first")
+      (= :worker kind)
+      (do (close-worker-composer!)
+          (async! #(steer-worker! thread text) #(t/message (steered-message thread %))))
       :else
       (do (if (and (= :say kind) (chat?))
             (tern.core/scratch! compose-buf "")
@@ -1230,22 +1324,25 @@
 (defcommand varv-compose-keep "Keep the answer or note as the thread's draft without sending (C-c C-c)." []
   (let [{:keys [kind thread ask]} @composing
         text (composed-text)]
-    (close-composer!)
+    (if (= :worker kind) (close-worker-composer!) (close-composer!))
     (case kind
+      :worker (t/message "discarded: a message to a Worker has no draft")
       :answer (act! #((pane 'answer!) thread ask text) (str "kept as " thread "'s draft"))
       :note (act! #((pane 'note!) thread text) (str "kept as " thread "'s note"))
       (t/message "discarded: only answers and notes keep a draft"))))
 
-(defcommand varv-compose-discard "Close the composer without sending (C-c C-k); under a transcript, empty it." []
-  (if (chat?) (tern.core/scratch! compose-buf "") (close-composer!))
+(defcommand varv-compose-discard "Close the composer without sending (C-c C-k); under the Router, empty it." []
+  (cond (= :worker (:kind @composing)) (close-worker-composer!)
+        (chat?) (tern.core/scratch! compose-buf "")
+        :else (close-composer!))
   (t/message "discarded"))
 
 (defcommand varv-write "Write to this view's Router or Worker; C-n sends." []
   (let [{:keys [target]} (get @transcripts (:name (t/buffer)))
-        thread (or (when (string? target) target) (:thread (here)))]
-    (if (or (= :router target) (nil? thread))
-      (compose! {:kind :say :to :router})
-      (compose! {:kind :say :to thread}))))
+        typing? (and (window-of compose-buf) (= target (:thread @composing)))]
+    (compose! (if (string? target)
+                {:kind :worker :thread target :text (when-not typing? (take-unsent! target))}
+                {:kind :say :to :router}))))
 
 (defcommand varv-write-paste "Cmd+V in a Router or Worker transcript: the text goes into its composer, as i then Cmd+V would put it." []
   (t/run-command "varv-write")
@@ -1477,7 +1574,7 @@
       "docs" (t/run-command "varv-docs")
       "images" (t/run-command "varv-images")
       "goto" (goto! a b)
-      "worker" (open-worker! a)
+      "worker" (do (goto! a nil) (open-worker! a))
       "popup" (open-popup!)
       (t/error-message "varv: no view" s))))
 
@@ -1529,7 +1626,7 @@
   [["i" "varv-write"] ["a" "varv-write"] ["C-n" "varv-write"] ["TAB" "varv-transcript-fold"]
    ["RET" "varv-open-at-point"] ["g r" "varv-transcript-reload"] ["g x" "varv-open-at-point"]
    ["[ w" "varv-transcript-previous-worker"] ["] w" "varv-transcript-next-worker"]
-   ["<paste>" "varv-write-paste"] ["q" "varv-transcript-quit"] ["g ?" "varv-inbox-help"]])
+   ["<paste>" "varv-write-paste"] ["o" "varv-inbox-other-pane"] ["q" "varv-transcript-quit"] ["g ?" "varv-inbox-help"]])
 
 (defn- page-window
   []
@@ -1541,7 +1638,7 @@
                                  (or (contains? @transcripts n) (#{thread-buf outline-buf} n)))
                               (tern.core/windows))]
             (or (some #(when (= (:y me) (+ (:y %) (:h %))) %) views) (first views) me))
-          (current? list-buf) (or (window-of thread-buf) me)
+          (current? list-buf) (or (detail-window) me)
           :else me)))
 
 (defn- page! [n]
@@ -1568,6 +1665,7 @@
     (glass!)))
 
 (defcommand varv-inbox-quit "Close the Inbox's views." []
+  (close-transcript!)
   (doseq [n [list-buf thread-buf outline-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
   (t/ex! "only"))
 
@@ -1584,6 +1682,7 @@
   (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
   (doseq [[k c] [["C-n" "varv-compose-send"] ["C-c C-c" "varv-compose-keep"] ["C-c C-k" "varv-compose-discard"]]]
     (t/bind! [:buffer compose-buf] k c))
+  (transcript-keys! transcript-buf)
   (doseq [[b ks] page-list-keys, [k c] ks] (t/bind! [:buffer b] k c))
   (t/bind! [:normal] "SPC V" "varv-inbox" "varv inbox")
   (t/group! "SPC o b" "varv")
@@ -1597,7 +1696,7 @@
 
 (defn pane-rows
   []
-  (when (or (and (window-of compose-buf) (chat?)) (and (window-of list-buf) (window-of thread-buf)))
+  (when (or (and (window-of compose-buf) (chat?)) (and (window-of list-buf) (detail-window)))
     (inc (:list-rows @config))))
 
 (defn sync-pane!

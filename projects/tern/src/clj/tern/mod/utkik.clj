@@ -9,7 +9,7 @@
             [tern.utkik.client :as client]
             [tern.utkik.view :as v]))
 
-(declare refresh! redraw! select! here draw-list! draw-thread! other-pane! compose! open-thread! close-transcript! draw-transcript-head!)
+(declare refresh! redraw! select! here draw-list! draw-thread! other-pane! compose! open-thread! open-varv-transcript! close-transcript! close-composer! composed-text draw-transcript-head!)
 
 (defn call!
   [command args]
@@ -508,15 +508,21 @@
 
 (defn- transcript-head [id] (some-> (thread-of id) (v/title-line (now-ms))))
 
+(defn- varv
+  [sym]
+  (resolve (symbol "tern.mod.varv" (name sym))))
+
+(defn- varv-transcript? [] (= :varv (:kind (:transcript @inbox))))
+
 (defn draw-transcript-head!
   []
-  (when-let [{:keys [thread head]} (:transcript @inbox)]
+  (when-let [{:keys [thread head]} (when-not (varv-transcript?) (:transcript @inbox))]
     (when-let [now (transcript-head thread)]
       (when (and (not= now head) (handle-of transcript-buf))
         (swap! inbox assoc-in [:transcript :head] now)
         (draw-transcript!)))))
 
-(defn tail-transcript!
+(defn- tail-agy!
   []
   (when-let [{:keys [file offset body cols]} (:transcript @inbox)]
     (if-let [h (handle-of transcript-buf)]
@@ -527,9 +533,14 @@
               (seq lines) (tern.core/append! h (str "\n" (str/join "\n" lines)))))
       (swap! inbox dissoc :transcript))))
 
+(defn tail-transcript!
+  []
+  (if (varv-transcript?) ((varv 'tail!) transcript-buf) (tail-agy!)))
+
 (defn close-transcript!
   []
   (when-let [{:keys [back]} (:transcript @inbox)]
+    (when (varv-transcript?) ((varv 'forget-transcript!) transcript-buf))
     (swap! inbox dissoc :transcript)
     (when-let [h (handle-of transcript-buf)]
       (when-let [w (and (handle-of back) (window-of transcript-buf))] (in-window w #(display! back)))
@@ -543,15 +554,51 @@
         file (agy/transcript-file (agy/brain-dir) external-id)
         {:keys [steps offset]} (agy/read-steps file nil)
         cols (text-cols)]
-    (swap! inbox assoc :transcript {:thread id :from from :back (:name (t/buffer)) :file file :offset offset :cols cols :head (transcript-head id)
+    (swap! inbox assoc :transcript {:kind :agy :thread id :from from :back (:name (t/buffer)) :file file :offset offset :cols cols :head (transcript-head id)
                                     :body (vec (mapcat #(agy/step-lines % cols) (take-last first-steps steps)))})
     (show! transcript-buf (transcript-text (:transcript @inbox)) :wrap true)
     (tern.core/set-cursor! (tern.core/buf-len))
     (t/every! ::transcript 500 tail-transcript!)))
 
-(defcommand utkik-transcript "The agy thread's transcript, followed as it grows; q closes it (T)." []
-  (let [th (thread-of (thread-here))]
-    (if (agy? th) (open-transcript! th) (t/message "T: only on an agy thread"))))
+(defn open-varv-transcript!
+  [id vt]
+  (let [w (when (and (varv-transcript?) (= id (:thread (:transcript @inbox)))) (window-of transcript-buf))
+        from (:name (t/buffer))]
+    (cond w (tern.core/select-window! (:index w))
+          (not (varv 'fetch-worker!)) (t/message (str vt ": tern.mod.varv is not loaded, so its Worker cannot open here"))
+          :else
+          ((varv 'fetch-worker!)
+           vt nil
+           #(when-let [w (and (not (window-of compose-buf)) (window-of from))]
+              (= id (if (= from outline-buf) (in-window w (fn [] (:thread (here)))) (:selected @inbox))))
+           (fn [worker]
+             (let [from-list? (= from list-buf)]
+               (close-transcript!)
+               (when (and from-list? (not (window-of thread-buf))) (layout-split!))
+               (tern.core/select-window! (:index (window-of (if from-list? thread-buf from))))
+               (swap! inbox assoc :transcript {:kind :varv :thread id :from from :back (:name (t/buffer))})
+               ((varv 'read-transcript!) transcript-buf worker)
+               (t/every! ::transcript 500 tail-transcript!)
+               (act! :read! {:thread id})))))))
+
+(defcommand utkik-transcript "The agy thread's or varv Worker's transcript, followed as it grows; q closes it (T)." []
+  (let [{:keys [id] :as th} (thread-of (thread-here))
+        vt (v/varv-thread-id th)]
+    (cond vt (open-varv-transcript! id vt)
+          (agy? th) (open-transcript! th)
+          :else (t/message "T: only on an agy or varv thread"))))
+
+(defcommand utkik-transcript-fold "On a Worker's tool result, show it whole, or cut it again; elsewhere, move to the thread list (TAB)." []
+  (or (when (varv-transcript?) ((varv 'fold-result!))) (other-pane!)))
+
+(defcommand utkik-transcript-reload "Read the Worker's transcript again, with the thread's Workers; on an agy thread, reload the inbox (gr)." []
+  (if (varv-transcript?) ((varv 'reload-transcript!)) (refresh!)))
+
+(defn- step-worker! [n]
+  (if (varv-transcript?) ((varv 'step-worker!) n) (t/message "[w and ]w: only in a varv Worker's transcript")))
+
+(defcommand utkik-transcript-previous-worker "The transcript of the varv thread's Worker before this one ([w)." [] (step-worker! -1))
+(defcommand utkik-transcript-next-worker "The transcript of the varv thread's Worker after this one (]w)." [] (step-worker! 1))
 
 (defcommand utkik-transcript-quit "Back from the transcript to where T was pressed (q)." []
   (let [{:keys [from]} (:transcript @inbox)]
@@ -579,9 +626,19 @@
       (act! :pick! {:thread (:thread h) :card sid :option :recommended} (str "picked the recommended option of " sid " (s sends)") (str "picking the recommended option of " sid "…"))
       (t/message "nothing recommended here"))))
 
-(defcommand utkik-answer "Answer the card here in your own words, or write a note; C-n sends, C-c C-c keeps it as a draft (i)." []
+(defn- write-to-worker!
+  []
+  (when (and (varv-transcript?) (current? transcript-buf))
+    (let [{:keys [target]} (get @@(varv 'transcripts) transcript-buf)
+          {:keys [kind vt attachments]} (:composing @inbox)
+          typed (when (and (= :worker kind) (= vt target)) (not-empty (composed-text)))]
+      (compose! {:kind :worker :thread (:thread (:transcript @inbox)) :vt target
+                 :attachments (when typed attachments) :text (or typed ((varv 'take-unsent!) target))})
+      true)))
+
+(defcommand utkik-answer "Answer the card here in your own words, or write a note; in a Worker's transcript, write to that Worker. C-n sends, C-c C-c keeps an answer or note as a draft (i)." []
   (let [h (here)]
-    (when-let [thread (:thread h)]
+    (when-let [thread (and (not (write-to-worker!)) (:thread h))]
       (let [[sid] (card-of-kind h #{:choice :approval :draft})
             th (thread-of thread)
             c (when sid (v/card-by-id th sid))]
@@ -736,7 +793,7 @@
 (defcommand utkik-reopen "Bring an archived or snoozed thread back (u)." []
   (let [thread (thread-here)] (act! :reopen! {:thread thread} (str "reopened " thread))))
 
-(defn- varv? [] (some? (resolve 'tern.mod.varv/open-worker!)))
+(defn- varv? [] (some? (varv 'fetch-worker!)))
 
 (defn- kaj [& args]
   (let [{:keys [exit out err]} (apply t/sh (System/getenv "HOME") "kaj" "ctl" args)]
@@ -808,7 +865,6 @@
 
 (defn- run-action! [[verb a b c]]
   (case verb
-    :varv ((resolve 'tern.mod.varv/open-worker!) a {:return :utkik})
     :url (async! #(t/sh (System/getenv "HOME") "xdg-open" a))
     :kaj-select (async! #(kaj "tab.select" (str a)))
     :kaj-agy (async! #(kaj-agy-switch! a b c))
@@ -823,7 +879,9 @@
   (let [{ext :external-id :keys [unlisted jump]} (thread-of thread)]
     (async! #(let [r (if unlisted {:jump jump} (call! :open! {:thread thread}))]
                (v/jump-action (:jump r) {:tabs (when (#{:agy :kaj-pane} (some-> r :jump :kind keyword)) (kaj-tabs)) :varv? (varv?) :ext ext}))
-            (fn [action] (run-action! action) (refresh!)))))
+            (fn [[verb vt :as action]]
+              (if (= :varv verb) (open-varv-transcript! thread vt) (run-action! action))
+              (refresh!)))))
 
 (defn- thing-here []
   (let [[l c] (tern.core/line-col)]
@@ -831,15 +889,19 @@
 
 (defn- open-page!
   [thread]
-  (let [th (thread-of thread)]
-    (cond (not (agy? th)) (open-thread! thread)
+  (let [th (thread-of thread)
+        vt (v/varv-thread-id th)]
+    (cond (and vt (current? transcript-buf)) (t/message "no path or URL here; q goes back")
+          vt (open-varv-transcript! thread vt)
+          (not (agy? th)) (open-thread! thread)
           (current? transcript-buf) (t/message "q goes back; O opens it in agy")
           :else (open-transcript! th))))
 
-(defcommand utkik-open "Open the thread where it runs: agy's or varv's own view, or its link (O)." []
-  (open-thread! (thread-here)))
+(defcommand utkik-open "Open the thread where it runs: agy's own view, a varv Worker's transcript here, or its link (O)." []
+  (let [thread (thread-here)]
+    (if-let [vt (v/varv-thread-id (thread-of thread))] (open-varv-transcript! thread vt) (open-thread! thread))))
 
-(defcommand utkik-ret "Pick the option here, open a link, or open the thread: an agy one as its transcript in utkik, any other where it runs (RET)." []
+(defcommand utkik-ret "Pick the option here, open a link, or open the thread: an agy or varv one as its transcript here, any other where it runs (RET)." []
   (let [{:keys [line thread row]} (here)]
     (cond (rest-here) (show-more! (rest-here))
           (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
@@ -858,7 +920,7 @@
       (t/message "J: only on a varv thread, with tern.mod.varv loaded"))))
 
 (defn compose!
-  [{:keys [kind thread card text] :as target}]
+  [{:keys [kind thread card text vt] :as target}]
   (when-let [w (and (current? list-buf) (page-window))] (tern.core/select-window! (:index w)))
   (swap! inbox assoc :composing target)
   (if-let [w (window-of compose-buf)] (tern.core/select-window! (:index w)) (tern.core/split-below! 6))
@@ -870,6 +932,7 @@
   (when-not (= :insert (tern.core/mode)) (t/keys! "A"))
   (t/message (case kind
                :answer (str "Answer " thread " card " card ": C-n sends, C-c C-c keeps it, C-c C-k discards")
+               :worker ((varv 'worker-hint) vt)
                :ingest "New request to utkik (#design / #small optional): C-n sends, C-c C-a attaches, C-c C-k discards"
                (str "Note on " thread ": C-n sends, C-c C-c keeps it, C-c C-k discards"))))
 
@@ -883,17 +946,21 @@
     (when-let [w (window-of compose-buf)] (tern.core/select-window! (:index w)) (t/ex! "close"))
     (tern.core/kill-buffer! h)))
 
+(defn- close-worker-composer! []
+  (close-composer!)
+  (some-> (page-window) :index tern.core/select-window!))
+
 (defn- attachable
   [thread path]
   (let [path (str/replace-first path #"^~(?=/)" (System/getProperty "user.home"))
         cwd (or (not-empty (str (get-in thread [:jump :cwd]))) (System/getProperty "user.dir"))]
     (if (str/starts-with? path "/") path (str cwd "/" path))))
 
-(defcommand utkik-compose-attach "Attach a file or image to what an agy thread or ingest request is sent (C-c C-a)." []
+(defcommand utkik-compose-attach "Attach a file or image to what an agy thread, a varv Worker or an ingest request is sent (C-c C-a)." []
   (let [{:keys [kind thread attachments]} (:composing @inbox)
         th (when thread (thread-of thread))]
-    (if-not (or (= :ingest kind) (agy? th))
-      (t/message "C-c C-a: only an agy thread or ingest takes files")
+    (if-not (or (#{:ingest :worker} kind) (agy? th))
+      (t/message "C-c C-a: only an agy thread, a varv Worker or ingest takes files")
       (when-let [typed (some-> (t/read-line* "Attach file: ") str/trim not-empty)]
         (let [path (attachable th typed)
               files (vec (distinct (conj (vec attachments) path)))]
@@ -903,12 +970,15 @@
                 (t/message (str "attached " (str/join ", " (map #(last (str/split % #"/")) files)) ": C-n sends")))))))))
 
 (defcommand utkik-compose-send "Send what the composer holds, with its attached files (C-n)." []
-  (let [{:keys [kind thread card attachments]} (:composing @inbox)
+  (let [{:keys [kind thread card attachments vt]} (:composing @inbox)
         with-files #(cond-> % (seq attachments) (assoc :attachments attachments))
         typed (composed-text)
         text (str/join "\n" (cons typed (when (seq attachments) (into ["" "Attached files:"] attachments))))]
     (cond (nil? kind) (t/message "nothing to send")
           (and (str/blank? typed) (not (and (= :ingest kind) (seq attachments)))) (t/message "write something first")
+          (= :worker kind)
+          (do (close-worker-composer!)
+              (async! #((varv 'steer-worker!) vt text) #(t/message ((varv 'steered-message) vt %))))
           (= :ingest kind)
           (do (close-composer!)
               (async! #(call! :ingest! (with-files {:source :tern :actor :owner :kind :explicit :text typed :async true}))
@@ -923,13 +993,14 @@
 (defcommand utkik-compose-keep "Keep the answer or note as a draft without sending; a draft has no attached files (C-c C-c)." []
   (let [{:keys [kind thread card attachments]} (:composing @inbox)
         text (composed-text)]
-    (close-composer!)
-    (cond (or (nil? kind) (str/blank? text)) (t/message "nothing kept")
+    (if (= :worker kind) (close-worker-composer!) (close-composer!))
+    (cond (= :worker kind) (t/message "discarded: a message to a Worker has no draft")
+          (or (nil? kind) (str/blank? text)) (t/message "nothing kept")
           (= :ingest kind) (t/message "discarded: only thread answers and notes keep a draft")
           :else (act! :answer! (cond-> {:thread thread :text text} (= :answer kind) (assoc :card card)) (str "kept as " thread "'s draft" (when (seq attachments) ", without the attached files"))))))
 
 (defcommand utkik-compose-discard "Close the composer without sending (C-c C-k)." []
-  (close-composer!)
+  (if (= :worker (:kind (:composing @inbox))) (close-worker-composer!) (close-composer!))
   (t/message "discarded"))
 
 (defn goto!
@@ -999,7 +1070,9 @@
                      ["<up>" "utkik-threads-previous"] ["TAB" "utkik-other-pane"]]))
 
 (def transcript-keys
-  (into (vec (remove (comp #{"q" "S-TAB"} first) action-keys)) [["q" "utkik-transcript-quit"] ["TAB" "utkik-other-pane"]]))
+  (into (vec (remove (comp #{"q" "S-TAB" "g r"} first) action-keys))
+        [["q" "utkik-transcript-quit"] ["TAB" "utkik-transcript-fold"] ["g r" "utkik-transcript-reload"]
+         ["[ w" "utkik-transcript-previous-worker"] ["] w" "utkik-transcript-next-worker"]]))
 
 (def compose-keys [["C-n" "utkik-compose-send"] ["C-c C-a" "utkik-compose-attach"] ["C-c C-c" "utkik-compose-keep"] ["C-c C-k" "utkik-compose-discard"]])
 

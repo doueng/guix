@@ -49,7 +49,9 @@
 (defn clip [s n] (subs s 0 (min n (count s))))
 (defn details [] (varv/in-window (varv/window-of varv/thread-buf) #(tern.core/text 0 (tern.core/buf-len))))
 (defn text [] (tern.core/text 0 (tern.core/buf-len)))
-(defn shows [w] (and (= (str "*varv T7 " w "*") (buf)) (str/includes? (text) (str "I am " w))))
+(defn shows [w]
+  (and (= varv/transcript-buf (buf)) (varv/window-of varv/list-buf) (nil? (varv/handle-of varv/compose-buf))
+       (str/includes? (text) (str "I am " w))))
 (defn transcripts [] (set (filter #(str/starts-with? % "*varv T7 ") (map :name (tern.core/buffers)))))
 
 (defn open-inbox! []
@@ -73,7 +75,7 @@
 (doseq [w ["W9" "W3"]]
   (press "[ w") (settle)
   (check (str "[w steps back to " w ", past W5 with no transcript") (shows w) [(buf) (clip (text) 200)])
-  (check "one transcript of the thread open" (= 1 (count (transcripts))) (transcripts)))
+  (check "no screen of the Worker's own" (empty? (transcripts)) (transcripts)))
 (press "[ w") (settle)
 (check "[w on the first stays there" (shows "W3") (buf))
 (doseq [w ["W9" "W12"]]
@@ -102,6 +104,51 @@
 (reset! running nil)
 (press "g r") (settle)
 (check "gr fetches the Workers again: W12 now done" (and (shows "W12") (str/includes? (text) "[W12] done")) (clip (text) 300))
+
+(press "q") (settle)
+(check "q gives the pane back to the details, over the list"
+       (and (varv/window-of varv/thread-buf) (varv/window-of varv/list-buf) (nil? (varv/handle-of varv/transcript-buf)))
+       (mapv :name (tern.core/buffers)))
+
+(def gates (atom {}))
+(defn gated [k f] (when-let [p (get @gates k)] (deref p 5000 nil)) (f))
+(alter-var-root #'varv/call! (constantly (fn [{:keys [command args]}]
+                                           (when (= [:thread "T7"] [command (:id args)]) (gated :worker thread-record)))))
+(alter-var-root #'varv/fetch
+                (constantly
+                 (fn []
+                   (gated :inbox
+                          (fn []
+                            {:sections {:sections [{:section :working :threads [{:id "T8" :title "other" :milestone-seq 1 :read-seq 1}
+                                                                                (assoc (dissoc (thread-record) :workers) :milestone-seq 1 :read-seq 1)]}]}
+                             :header "Inbox" :lines ["* WORKING T8 other" "beta" "* WORKING T7 glass" "alpha"]})))))
+
+(defn on-thread! [id]
+  (swap! varv/inbox dissoc :jump)
+  (varv/goto! id nil)
+  (settle))
+(defn worker-open? []
+  (and (= varv/transcript-buf (buf)) (nil? (varv/handle-of varv/compose-buf)) (str/includes? (text) "I am W12")))
+
+(doseq [view [:split :outline], start ["T7" "T8"], held [:inbox :worker], moved (if (= :worker held) [false true] [false])
+        :let [at [view start held moved]]]
+  (reset! gates {})
+  (when (not= view (:view @varv/inbox)) (t/run-command "varv-inbox-toggle-view"))
+  (t/run-command "varv-inbox")
+  (settle)
+  (on-thread! start)
+  (check "the cursor starts on the thread asked for" (= start (:thread (varv/here))) [at (varv/here)])
+  (reset! gates {held (promise)})
+  (varv/open-view! "worker T7")
+  (settle)
+  (check "a held Worker answer opens nothing yet" (= (= :inbox held) (worker-open?)) [at (buf)])
+  (when moved (on-thread! "T8"))
+  (deliver (get @gates held) true)
+  (settle)
+  (check "the view opens the Worker it names, unless the person has moved on" (= (not moved) (worker-open?)) [at (buf) (clip (text) 200)])
+  (when-not moved
+    (press "q") (settle)
+    (check "q goes back to the Worker's thread" (= "T7" (:thread (varv/here))) [at (buf) (varv/here)])))
 
 (if (seq @fails)
   (do (println "FAIL" (pr-str @fails)) (System/exit 1))

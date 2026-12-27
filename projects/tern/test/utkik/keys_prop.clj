@@ -1,9 +1,9 @@
 (require '[clojure.edn :as edn] '[clojure.java.io :as io] '[clojure.string :as str]
          '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop]
-         '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.utkik :as u] '[tern.pair :as pair] '[tern.utkik.client :as client])
+         '[tern.api :as t] '[tern.main] '[tern.default] '[tern.mod.org] '[tern.mod.utkik :as u] '[tern.mod.varv :as varv] '[tern.pair :as pair] '[tern.utkik.client :as client])
 
-(when (some #(str/blank? (System/getenv %)) ["UTKIK_DATA_DIR" "AGY_BRAIN_DIR" "AGY_SUMMARIES_DB"])
-  (println "FAIL: set UTKIK_DATA_DIR, AGY_BRAIN_DIR and AGY_SUMMARIES_DB to paths in an empty directory, so this never talks to your utkik or reads your agy")
+(when (some #(str/blank? (System/getenv %)) ["UTKIK_DATA_DIR" "AGY_BRAIN_DIR" "AGY_SUMMARIES_DB" "XDG_DATA_HOME" "TERN_VARV_SRC"])
+  (println "FAIL: set UTKIK_DATA_DIR, AGY_BRAIN_DIR, AGY_SUMMARIES_DB and XDG_DATA_HOME to paths in an empty directory, so this never talks to your utkik or varv or reads your agy, and TERN_VARV_SRC to projects/varv/src")
   (System/exit 1))
 
 (tern.default/init!)
@@ -52,13 +52,15 @@
       (recur))))
 
 (def posted (java.util.concurrent.LinkedBlockingQueue.))
-(add-watch t/inbox ::posted (fn [_ _ _ q] (when (seq q) (.offer posted true))))
+(def posts (atom 0))
+(add-watch t/inbox ::posted (fn [_ _ old q]
+                              (when (> (count q) (count old)) (swap! posts inc))
+                              (when (seq q) (.offer posted true))))
 
 (defn work!
   [pred]
   (loop []
-    (let [q @t/inbox]
-      (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
+    (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
       (doseq [f q] (f))
       (cond (seq q) (recur)
             (pred) true
@@ -79,6 +81,28 @@
   [s]
   (doseq [k (t/parse-keys s)] (tern.main/handle-key k))
   (t/run-hook :after-command))
+
+(def crews (atom {}))
+(def varv-requests (atom []))
+(def steer-error (atom nil))
+(def hold (atom nil))
+
+(defn varv-answer [{:keys [command args]}]
+  (case command
+    :thread (do (some-> @hold (deref 5000 nil))
+                {:ok {:id (:id args) :workers (get @crews (:id args) [])}})
+    :steer! (do (swap! varv-requests conj args)
+                (if-let [e @steer-error] {:error e :message "nobody to tell"} {:ok {:worker "W-told"}}))
+    {:ok {}}))
+
+(varv/load-varv!)
+((requiring-resolve 'varv.super.client/register-local!) ((requiring-resolve 'varv.super.client/super-dir)) #'varv-answer "t")
+
+(defn landed!
+  [n]
+  (let [ok? (work! #(> @posts n))]
+    (settle!)
+    ok?))
 
 (defn text-of [name] (when-let [w (u/window-of name)] (u/in-window w #(tern.core/text 0 (tern.core/buf-len)))))
 
@@ -127,7 +151,16 @@
 
 (def gen-transcript
   (gen/tuple (gen/return :transcript) (gen/vector (gen/tuple gen-mark gen/boolean) 0 3) (gen/vector (gen/tuple gen-mark gen/boolean) 1 3) (gen/one-of [(gen/return nil) gen-threads])
-             (gen/elements ["T" "RET"]) (gen/vector (gen/elements ["RET" "O" "a"]) 0 3)))
+             (gen/elements ["T" "RET"]) (gen/vector (gen/elements ["RET" "O" "a"]) 0 3)
+             (gen/hash-map :crew (gen/vector (gen/frequency [[4 (gen/return true)] [1 (gen/return false)]]) 0 4)
+                           :open-with-O gen/boolean
+                           :move (gen/frequency [[3 (gen/return nil)] [1 (gen/elements ["j" "k" "n"])]])
+                           :rollover gen/boolean
+                           :steps (gen/vector (gen/elements ["[ w" "] w" "g r"]) 0 5)
+                           :message (gen/elements [nil "hello" "two words" "hello" "two words"])
+                           :send (gen/frequency [[4 (gen/return "C-n")] [1 (gen/elements ["C-c C-k" "C-c C-c"])]])
+                           :refused (gen/elements [nil nil :no-worker :not-running])
+                           :leave (gen/elements ["q" "j" "k"]))))
 
 (def gen-step
   (gen/one-of [(gen/tuple (gen/return :help) (gen/one-of [(gen/return nil) gen-threads]))
@@ -136,7 +169,7 @@
                (gen/tuple (gen/return :pick) (gen/elements ["1" "2" "9" "."]))
                (gen/tuple (gen/return :key) (gen/elements ["o" "j" "k" "n" "p" "TAB" "S-TAB"]))
                (gen/tuple (gen/return :view))
-               gen-transcript gen-transcript
+               gen-transcript gen-transcript gen-transcript gen-transcript
                (gen/tuple (gen/return :fork) gen/boolean)
                (gen/tuple (gen/return :attach) (gen/vector (gen/elements ["a.png" "b c.txt" "none.txt"]) 1 3))
                (gen/tuple (gen/return :search) (gen/elements [:index :index :no-index]))
@@ -226,6 +259,143 @@
             (not (u/current? u/transcript-buf)) [:page-key-left k (screen)]
             (not= text (text-of u/transcript-buf)) [:page-key-changed k]))))
 
+(defn worker-file [conv] (io/file (varv/conversations-dir) conv "messages.jsonl"))
+
+(defn say-in!
+  [conv entries]
+  (io/make-parents (worker-file conv))
+  (spit (worker-file conv)
+        (str/join (for [[mark input?] entries] (str "{\"role\":\"" (if input? "user" "assistant") "\",\"content\":\"said-" mark "\"}\n")))
+        :append true))
+
+(defn hire!
+  [thread crew]
+  (doseq [f (reverse (file-seq (io/file (varv/conversations-dir))))] (io/delete-file f true))
+  (let [workers (vec (map-indexed (fn [i has?] {:id (str "W" (inc i)) :thread thread :state :done :started-at (inc i)
+                                                :conversation (when has? (str "super-" thread "-W" (inc i)))})
+                                  crew))]
+    (reset! crews {thread workers})
+    (doseq [{:keys [id conversation]} workers :when conversation]
+      (io/make-parents (worker-file conversation))
+      (spit (worker-file conversation) (str "{\"role\":\"assistant\",\"content\":\"I-am-" id "\"}\n")))
+    (filterv :conversation workers)))
+
+(defn thread-under [] (if (= :split (:view @u/inbox)) (:selected @u/inbox) (:thread (u/here))))
+
+(defn worker-screen-broke
+  "The Worker's page over an untouched list: nothing of varv's own windows."
+  [before]
+  (let [reading (mapv #(if (= u/list-buf %) % u/transcript-buf) (:windows before))]
+    (cond (not= reading (:windows (screen))) [:worker-windows before (screen)]
+          (some #(str/starts-with? (str (:name %)) "*varv") (tern.core/buffers)) [:varv-buffer (map :name (tern.core/buffers))])))
+
+(defn message-broke
+  [thread {:keys [message send refused]} before]
+  (let [n (count @requests) told (count @varv-requests)
+        write! (fn [] (press! "i") (:kind (:composing @u/inbox)))
+        kind (write!)
+        _ (tern.core/feed-keys message)
+        p @posts]
+    (reset! steer-error refused)
+    (press! send)
+    (when (= "C-n" send) (landed! p))
+    (settle!)
+    (let [new (drop told @varv-requests)
+          ours (filter (comp #{:note! :answer! :ingest! :send!} first) (drop n @requests))
+          sent? (= "C-n" send)
+          back (when (and sent? refused)
+                 (let [said (said)] (write!) (let [t (tern.core/text 0 (tern.core/buf-len))] (press! "C-c C-k") [said (str/trim t)])))]
+      (saw! :worker-told (and sent? (not refused)))
+      (saw! :worker-refused back)
+      (cond (not= :worker kind) [:worker-composer kind]
+            (not= new (if sent? [{:thread thread :text message}] [])) [:steered new message]
+            (seq ours) [:steer-went-to-utkik ours]
+            (and back (not (str/includes? (str (first back)) "not sent"))) [:refusal-unsaid back]
+            (and back (not= message (second back))) [:refused-text-lost back]
+            (u/handle-of u/compose-buf) [:worker-composer-stays]
+            (not (u/current? u/transcript-buf)) [:worker-composer-left (screen)]
+            :else (worker-screen-broke before)))))
+
+(defn steps-broke
+  [workers steps before]
+  (loop [[k & more] steps i (dec (count workers))]
+    (when k
+      (let [i (-> (+ i (case k "[ w" -1 "] w" 1 0)) (max 0) (min (dec (count workers))))
+            p @posts]
+        (press! k)
+        (landed! p)
+        (saw! [:worker-step k] true)
+        (or (when-not (every? #(str/includes? (str (text-of u/transcript-buf)) %)
+                              ;; A page read after a rollover starts at the newest conversation, past the Worker's first words.
+                              (cond-> [(str "[" (:id (workers i)) "]")]
+                                (not (.exists (io/file (varv/conversations-dir) (:conversation (workers i)) "continued-in"))) (conj (str "I-am-" (:id (workers i))))))
+              [:worker-step k (:id (workers i)) (text-of u/transcript-buf)])
+            (worker-screen-broke before)
+            (recur more i))))))
+
+(defn leave-broke
+  [leave before id]
+  (if (and (not= "q" leave) (= :split (:view @u/inbox)) (u/window-of u/list-buf))
+    (do (when-not (u/current? u/list-buf) (press! "o"))
+        (press! leave)
+        (settle!)
+        (let [moved? (not= id (:selected @u/inbox))]
+          (saw! :worker-left-by-moving moved?)
+          (or (when (not= moved? (nil? (u/handle-of u/transcript-buf))) [:worker-under-move moved? (screen)])
+              (when moved? (when (not= (:windows before) (:windows (screen))) [:worker-moved-windows before (screen)]))
+              (when-not moved? (press! "o") (press! "q") (settle!) nil))))
+    (do (press! "q")
+        (settle!)
+        (cond (u/handle-of u/transcript-buf) [:worker-stays]
+              (not= (dissoc before :line) (dissoc (screen) :line)) [:worker-moved before (screen)]))))
+
+(defn worker-broke
+  [{:keys [id external-id]} opener before [a b c] {:keys [crew open-with-O move rollover steps message leave] :as plan}]
+  (let [workers (hire! external-id crew)
+        conv (:conversation (peek workers))
+        marks (fn [entries] (map #(str "said-" (first %)) entries))
+        n (count @requests)
+        go (promise)]
+    (when conv (say-in! conv a))
+    (reset! hold go)
+    (press! (if open-with-O "O" opener))
+    (when move (press! move))
+    (settle!)
+    (let [stayed? (= id (thread-under))
+          waiting (screen)
+          p @posts]
+      (deliver go true)
+      (let [landed? (landed! p)]
+        (reset! hold nil)
+        (saw! :worker-fetch-late (and conv (not stayed?)))
+        (saw! :worker-none (and stayed? (nil? conv)))
+        (cond (not landed?) [:worker-fetch-lost]
+              (some (comp #{:open!} first) (drop n @requests)) [:worker-jumped]
+              (or (not conv) (not stayed?))
+              (cond (u/handle-of u/transcript-buf) [:worker-over stayed? conv]
+                    (not= (dissoc waiting :line) (dissoc (screen) :line)) [:worker-none-moved waiting (screen)]
+                    (and stayed? (not (str/includes? (str (said)) "no Worker with a transcript"))) [:worker-none-unsaid (said)])
+              :else
+              (or (when-not (u/current? u/transcript-buf) [:worker-not-shown (screen)])
+                  (when-not (settle! :read! n) [:worker-unread id])
+                  (worker-screen-broke before)
+                  (do (when rollover
+                        (spit (io/file (varv/conversations-dir) conv "continued-in") (str conv "-next"))
+                        (io/make-parents (worker-file (str conv "-next"))))
+                      (say-in! (if rollover (str conv "-next") conv) b)
+                      (dotimes [_ 2] (u/tail-transcript!))
+                      (when c (push! (mapv #(assoc %1 :status (if (= :working (:status %1)) :done :working)) @threads)))
+                      (saw! [:worker-rollover rollover] true)
+                      (saw! :worker-under-push c)
+                      (let [text (str (text-of u/transcript-buf))]
+                        (cond (not (str/includes? text (str "I-am-" (:id (peek workers))))) [:worker-latest (:id (peek workers)) text]
+                              (not= (marks (concat a b)) (re-seq #"said-\d+" text)) [:worker-lost a b text]
+                              (not= (first (tern.core/line-col)) (dec (tern.core/line-count))) [:worker-left-behind text])))
+                  (worker-screen-broke before)
+                  (when message (message-broke external-id plan before))
+                  (steps-broke workers steps before)
+                  (leave-broke leave before id)))))))
+
 (defn step!
   [[op a b c goto crowded :as step]]
   (case op
@@ -291,19 +461,16 @@
       (let [before (do (u/redraw!) (settle!) (screen))
             file (io/file brain (:external-id th) ".system_generated/logs/transcript.jsonl")
             marks (fn [entries] (map #(str "said-" (first %)) entries))
-            [opener page-keys] (drop 4 step)
+            [opener page-keys plan] (drop 4 step)
             opener (if (on-heading?) opener "T")
             agy? (= :agy (:source th))
             n (count @requests)]
         (io/delete-file file true)
         (when (seq a) (write-steps! (:external-id th) a))
-        (press! opener)
-        (if (and (= "RET" opener) (not agy?)) (settle! :open! n) (settle!))
+        (when agy? (press! opener) (settle!))
         (saw! [:opened-by opener (:source th)] true)
         (if-not agy?
-          (cond (not= (if (= "RET" opener) [{:thread (:id th)}] []) (map second (filter #(= :open! (first %)) (drop n @requests)))) [:opened opener th]
-                (u/handle-of u/transcript-buf) [:transcript-of (:source th)]
-                (not= before (screen)) [:transcript-moved before (screen)])
+          (worker-broke th opener before [a b c] plan)
           (let [first-text (str (text-of u/transcript-buf))
                 here? (u/current? u/transcript-buf)
                 jumped? (some #(= :open! (first %)) (drop n @requests))
@@ -430,7 +597,9 @@
 
 (def missed (remove @reach (into [:reload-under-help :typed-under-push :goto-under-composer :crowd-under-composer :approval-first :nothing-to-pick :outline
                                   :gv-without-a-read :late-read :approval-in-split :approval-in-outline
-                                  :transcript :transcript-from-nothing :transcript-under-push [:opened-by "RET" :varv]
+                                  :transcript :transcript-from-nothing :transcript-under-push [:opened-by "RET" :varv] [:opened-by "T" :varv]
+                                  :worker-fetch-late :worker-none :worker-told :worker-refused :worker-left-by-moving :worker-under-push
+                                  [:worker-rollover true] [:worker-rollover false] [:worker-step "[ w"] [:worker-step "] w"] [:worker-step "g r"]
                                   [:opened-by "RET" :agy] [:page-key "RET"] [:page-key "O"] [:page-key "a"] :archive-dismisses-cards [:fork :agy true] [:fork :agy false] [:fork :varv true]
                                   :attached :attached-to-an-answer :attach-refused [:search :index] [:search :no-index]]
                                  (when-not standalone [:next-without-a-list [:pane-at-quit :utkik] [:pane-at-quit :varv]]))))

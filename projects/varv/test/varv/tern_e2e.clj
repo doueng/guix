@@ -12,7 +12,8 @@
   and its placeholder cells). The Router's transcript shows [routed …] lines
   and a reply's paths and URLs with nothing attached; the Router's and a
   Worker's tool call and result show as frames with no #+begin_ or #+end_
-  line (T284, on the display too). The Router and Worker views keep their input box at the bottom while output streams in, and a
+  line (T284, on the display too). The Worker's transcript shows over the thread list, and i there sends to the Worker.
+  The Router keeps its input box at the bottom while output streams in, and a
   view scrolled up stays put; with --display, Tern in foot on the hidden
   test display shows the same (a probe in its init.clj reports its windows),
   and Alt+k and Alt+j typed there page the Router from its box (T283).
@@ -562,10 +563,20 @@
                      (jsonl! (fs/path conversations (str "super-" worker) "messages.jsonl")
                              [{:role "assistant" :content "Streamed line two."}])
                      (wait-for tern "the second appended line" (has #"Streamed line two\.") :ms 5000)
-                     (wait-for tern "the steer box under the Worker's transcript" (input-at-bottom probe #"Streamed line two\."))
-                     (type! tern "i")
-                     (wait-for tern "the Worker's composer" (said (re-pattern (str "To " thread "'s Worker"))))
-                     (type! tern "\u001b")))
+                     (let [names (fn [] (set (map :name (:windows (read-probe probe)))))
+                           page #{"*varv transcript*" "*varv threads*"}]
+                       (until "the transcript over the thread list, with no box" (fn [] (= page (names))))
+                       (type! tern "i")
+                       (wait-for tern "the Worker's composer" (said (re-pattern (str "To " thread "'s Worker"))))
+                       (wait-for tern "the cursor in the box" in-box?)
+                       (type! tern "mind the bark")
+                       (type! tern "\u000e")
+                       (wait-for tern "sent" (said (re-pattern (str "sent to " worker " about " thread))))
+                       (when-not (str/includes? (pr-str (owner :thread {:id thread}) @state) "mind the bark")
+                         (throw (ex-info "the Worker's message never reached the controller" {})))
+                       (until "the box closed, the page left as it was" (fn [] (= page (names))))
+                       (type! tern "q")
+                       (until "the details back over the list" (fn [] (= #{"*varv thread*" "*varv threads*"} (names)))))))
           (step results "an ask is answered with 1 and s"
                 #(do (ex! "varv-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
@@ -754,7 +765,8 @@
                        (when-not (= first-id (settled "gg and j back to the first thread"))
                          (throw (ex-info "gg j did not show the first thread again" {})))
                        (type! tern "/split row 3\r")
-                       (let [id (settled "a search to show its thread")]
+                       (let [_ (until "the search to leave the first thread" (fn [] (not= first-id (sel))))
+                             id (settled "a search to show its thread")]
                          (when-not (re-find #"split row 3" (str (some (fn [l] (when (str/includes? l (str id " ")) l)) (str/split-lines (text (:screen tern))))))
                            (throw (ex-info (str "the search showed " id) {})))
                          (type! tern "o")

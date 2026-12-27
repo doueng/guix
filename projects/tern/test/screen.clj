@@ -648,9 +648,11 @@
                  (and (zero? (tildes scr)) (not (re-find #"\*varv|\[RO\]|NORMAL|i or C-n|\[w \]w" (shown scr)))) scr)
           (check "pages: the page and the box are glass" (and (nil? (bg scr 5 50)) (nil? (bg scr (+ list-top 3) 50)) (nil? (bg scr (dec h) 50))) scr)
           (send! scr ["i" "\u001b"])
-          (check "pages: i goes to the box, where the list was, which keeps its cursor (a page has none); no echo line"
-                 (and (cursor-visible? scr) (>= (first (cursor scr)) list-top) (str/blank? (text scr (dec h)))) scr)
-          (send! scr "\u000b")
+          (check "pages: i opens a box between the page and the list, which stays; the box keeps its cursor (a page has none); no echo line"
+                 (and (cursor-visible? scr) (< 1 (first (cursor scr)) list-top) (= list-top (split (grid scr))) (str/blank? (text scr (dec h)))) scr)
+          (send! scr ["\u0003" "\u000b"])
+          (check "pages: C-c C-k closes the box and gives the page its rows back"
+                 (and (= list-top (split (grid scr))) (= (take list-top (:cells page)) (take list-top (:cells (grid scr))))) scr)
           (check "pages: back on the page, no cursor" (not (cursor-visible? scr)) scr)
           (send! scr ":nosuchcommand\r")
           (check "pages: an error still shows on the bottom row" (str/includes? (text scr (dec h)) "nosuchcommand") scr)
