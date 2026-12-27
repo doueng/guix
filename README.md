@@ -10,7 +10,7 @@ GNU Guix System & Home config for M1 MacBook Air (Asahi), internal Btrfs root/ES
 - `modules/engstrand/` — Scheme: `topology.scm`, `asahi/`, `build/`, `services/`, `packages/`, `features/`, `system/`, `config.scm` (`%familiar-os`, `%familiar-home`)
 - `desktop/` — Guix entrypoints (`*.scm`), stowed configs (`configs/`, via `snabb desktop/stow-home`), `snabb` tools (`bin/`, `lib/`), checks/builders/extensions (`build/`), Pi config (`pi/`)
 - `manifests/` — `guix shell` manifests
-- [`docs/index.html`](docs/index.html) — architecture docs & explainers
+- [`docs/index.html`](docs/index.html) — curated human-facing HTML guides, evergreen explainers & architecture designs (`snabb desktop/build/docs/index.bb`; one-off thread reports live in workflow `evidence/` or `/tmp/`)
 - `local/` — private, gitignored (firmware, credentials, keys, backups)
 
 ## Commands

@@ -96,7 +96,7 @@
    :cua.live_control {:action :cua_live_control :risk :danger :ttl-s 10
                       :phone-allowed false
                       :bind [:task-id :ttl-s]}}}
- :docs ["~/guix/docs"
+ :docs [["~/guix/docs" "*.html"]
         "~/.local/share/utkik/specs"
         ["~/projects/pi-sci" "*.html"] ["~/guix/desktop/configs/keybindings" "*.html"]
         ["/tmp" "*.html"] ["~/.local/state/varv/workflows" "*/evidence/**.html"]
