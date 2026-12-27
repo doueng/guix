@@ -88,7 +88,7 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
    → utkik propose-plan U1 ~/guix/docs/u1-...-design.html "Summary"
    → Ticket U1 (:awaiting-design-approval) + blocking :approval card in Tern/Phone
 3. Owner hits A (Tern) or utkik approve U1
-   → Locks :spec-sha → mints child tickets U1.1, U1.2 (:implementation)
+   → Locks :spec-sha → U1 itself goes to Opus (a design with 2+ parts mints U1.1, U1.2 and U1 waits)
    → Outbox :assign → varv Worker Host (Claude Opus in isolated jj workspaces)
 4. If Opus hits an architectural contradiction:
    → utkik escalate U1 "Reason" → Ticket U1 (:designing), revokes :design-approved, wakes Neon</code></pre>

@@ -248,6 +248,17 @@
           :when (and cur (not (:archived-at cur)))]
     (commit! h :archive! {:thread dup-id :from-source true :dismiss true})))
 
+(defn- holds-ticket?
+  "Whether session SID still works on the ticket whose thread is TID. Once the
+  design is handed on, the thread shows the next executor's output. A session
+  loaded again after a restart is known only by its assignment's session."
+  [h tid sid]
+  (let [call (:call (:ctx h))
+        aid (:active-assignment (:ok (call :ticket {:id (ticket-id-of tid)})))]
+    (and (some? aid)
+         (or (= aid (get-in @(:state h) [:attached sid :assignment]))
+             (= sid (some #(when (= aid (:id %)) (:external-session %)) (:ok (call :assignments {}))))))))
+
 (defn- meta-with
   [h tid m]
   (update (or (:meta (thread-of h tid)) {}) :agy merge m))
@@ -275,7 +286,7 @@
                 (let [t (thread-of h tid)
                       live (acp/live-output acc)]
                   (if (ticket-tid? tid)
-                    (when (or (acp/preview acc) live)
+                    (when (and (or (acp/preview acc) live) (holds-ticket? h tid sid))
                       (commit! h :upsert-thread! (cond-> {:id tid}
                                                    (acp/preview acc) (assoc :preview (acp/preview acc))
                                                    live (assoc :final live :final-from "agy (streaming)"))))
@@ -312,6 +323,8 @@
         usage (acp/turn-usage msg)]
     (locking (:turn-lock h)
      (cond
+       (and ticket? (not (holds-ticket? h tid sid))) nil
+
        (and ticket? (:assignment att))
        (when usage
          (commit! h :upsert-thread! {:id tid :meta (meta-with h tid {:usage usage})}))

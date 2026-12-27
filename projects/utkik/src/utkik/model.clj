@@ -155,11 +155,20 @@
 
 (defn- asks-owner? [now-ms card] (or (open-blocking? card) (due-triage? now-ms card)))
 
+(defn- effective-work-state
+  "The parts of a split ticket do its work, so it waits. Logs written before
+  U45 recorded such a ticket as :working, beside its parts."
+  [state t]
+  (let [ticket (when (= :ticket (:source t)) (get-in state [:tickets (:external-id t)]))]
+    (if (and (= :working (:work-state t)) (= :implementing (:phase ticket)) (seq (:children ticket)))
+      :waiting
+      (:work-state t))))
+
 (defn- view-threads
-  [now-ms pairs]
+  [state now-ms pairs]
   (let [rows (mapv (fn [[t cards]]
                      (let [live (filterv live? cards)]
-                       {:t t :live live
+                       {:t (assoc t :work-state (effective-work-state state t)) :live live
                         :ob (count (filter open-blocking? live))
                         :dt (count (filter #(due-triage? now-ms %) live))
                         :sent (some #(= :dispatched (:state %)) cards)}))
@@ -178,7 +187,7 @@
   "Thread TID whole: its view with every card, live or not, and its :messages."
   [state now-ms tid]
   (let [cards (thread-cards state tid)]
-    (assoc (first (view-threads now-ms [[(get-in state [:threads tid]) cards]]))
+    (assoc (first (view-threads state now-ms [[(get-in state [:threads tid]) cards]]))
            :cards cards
            :messages (get-in state [:messages tid] []))))
 
@@ -187,7 +196,7 @@
   written or `views-until`."
   [state now-ms]
   (let [by-thread (group-by :thread (sort-by card-order (vals (:cards state))))]
-    (view-threads now-ms (for [[tid t] (:threads state)] [t (vec (by-thread tid))]))))
+    (view-threads state now-ms (for [[tid t] (:threads state)] [t (vec (by-thread tid))]))))
 
 (defn views-until
   "The first ms after NOW-MS at which a snooze or a card's :due-at runs out,
@@ -382,7 +391,7 @@
 (defn- decision [action tid card & {:as more}]
   (merge {:action action :thread tid} (when card {:card card}) more))
 
-(declare decide decide-approve-design roll-up next-ticket-id ticket-thread-id step-ticket! check-dispatch! make-assignment)
+(declare decide decide-approve-design subtickets stop-one roll-up next-ticket-id ticket-thread-id step-ticket! check-dispatch! make-assignment)
 
 (defn- open-count
   [state now-ms tid events]
@@ -903,7 +912,7 @@
                              {:kind :approval
                               :text (first-line summary)
                               :details (str "Spec: " spec-path " (" (subs spec-sha 0 (min 12 (count spec-sha))) ")"
-                                            (when (seq children)
+                                            (when (next children)
                                               (str "\nOpus child tickets: " (str/join ", " (map #(or (:title %) (pr-str %)) children)))))
                               :evidence spec-path
                               :blocking true
@@ -915,24 +924,40 @@
                           (:events card-up)))
      :result {:ticket (:id t) :phase next-phase :spec-sha spec-sha :card (:card card-up)}}))
 
-(defn- decide-approve-design [state now-ms args]
-  (let [pol (or (:policy args) (policy/load-policy))
-        t (resolve-ticket state (:ticket args))
-        proposed (:proposed-spec t)
-        sha (or (:spec-sha args) (:sha proposed))
-        _ (when (or (str/blank? sha) (not= sha (:sha proposed)))
-            (refuse! :spec-mismatch (str (:id t) " spec-sha mismatch")))
-        next-phase (step-ticket! t :approve-design true)
-        tid (:thread t)
-        t' (-> t
-               (assoc :phase next-phase :updated-at (iso now-ms))
-               (assoc-in [:mandate :design-approved] true)
-               (assoc-in [:mandate :scope :spec-sha] sha))
-        _ (check-dispatch! t' :opus-implementer sha pol)
+(defn- hand-to-opus
+  "Ticket T itself becomes the Opus assignment, so its thread carries the work
+  from design to done. SPEC is the design's only part, when it names one."
+  [state now-ms pol t spec]
+  (let [{proposed :proposed-spec tid :thread} t
+        sha (:sha proposed)
+        brief (or (:brief spec) (:summary proposed) (:title spec) (:title t))
+        {:keys [workflow model]} (policy/varv-dispatch-opts pol :implementation (select-keys spec [:workflow :model])
+                                                            (budget-status state pol now-ms))
+        asgn (make-assignment state now-ms t :opus-implementer sha brief)
+        tier (get-in t [:mandate :tier])]
+    {:ticket (assoc t :children [] :active-assignment (:id asgn))
+     :thread-fields {:work-state :queued :preview (first-line brief)
+                     :meta {:ticket (cond-> {:id (:id t) :tier tier :phase (:phase t) :executor :varv :spec-sha sha}
+                                      (:parent t) (assoc :parent (:parent t))
+                                      workflow (assoc :workflow workflow)
+                                      model (assoc :model model))}}
+     :events [(event :assignment-queued tid {:assignment asgn})]
+     :outbound [(apply decision :assign tid nil
+                       (concat [:source :varv :ticket (:id t) :assignment (:id asgn) :role :opus-implementer :tier tier
+                                :project (or (:project spec) (:project t)) :spec-path (:path proposed) :spec-sha sha
+                                :text brief :workflow workflow]
+                               (when model [:model model])))]
+     :result {:assignment (:id asgn)}}))
+
+(defn- split-into-parts
+  "Ticket T, whose design has several parts, waits while each runs as a child
+  ticket U<n>.<i> with its own Opus assignment."
+  [state now-ms pol t specs]
+  (let [{proposed :proposed-spec} t
+        sha (:sha proposed)
         budget (budget-status state pol now-ms)
-        child-specs (or (seq (:children proposed)) [{:title (:title t) :brief (:summary proposed) :project (:project t)}])
-        {:keys [st events outbounds child-ids]}
-        (reduce (fn [{:keys [st events outbounds child-ids]} [i c]]
+        {:keys [events outbound child-ids]}
+        (reduce (fn [{:keys [st events outbound child-ids]} [i c]]
                   (let [cid (str (:id t) "." (inc i))
                         ctid (ticket-thread-id cid)
                         ctitle (or (:title c) (str (:title t) " part " (inc i)))
@@ -940,7 +965,7 @@
                         cbrief (or (:brief c) (:summary proposed) ctitle)
                         vopts (policy/varv-dispatch-opts pol :implementation
                                                          {:workflow (:workflow c) :model (:model c)} budget)
-                        cmandate (-> (:mandate t')
+                        cmandate (-> (:mandate t)
                                      (assoc :tier :implementation :design-approved true)
                                      (assoc-in [:scope :project] cproj)
                                      (assoc-in [:scope :spec-sha] sha))
@@ -950,7 +975,7 @@
                         asgn (make-assignment st now-ms cticket :opus-implementer sha cbrief)
                         cticket (assoc cticket :active-assignment (:id asgn))
                         up (upsert-thread st now-ms {:id ctid :handle cid :title ctitle :project cproj
-                                                     :work-state :queued :preview (first-line cbrief)
+                                                     :work-state :queued :preview (first-line cbrief) :trouble nil :jump nil
                                                      :meta {:ticket (cond-> {:id cid :parent (:id t) :tier :implementation
                                                                              :phase :implementing :executor :varv :spec-sha sha}
                                                                       (:workflow vopts) (assoc :workflow (:workflow vopts))
@@ -966,25 +991,55 @@
                                            (when-let [m (:model vopts)] [:model m])))]
                     {:st (fold-all st evs)
                      :events (into events evs)
-                     :outbounds (conj outbounds out)
+                     :outbound (conj outbound out)
                      :child-ids (conj child-ids cid)}))
-                {:st state :events [] :outbounds [] :child-ids []}
-                (map-indexed vector child-specs))
-        t'' (assoc t' :children child-ids)
+                {:st state :events [] :outbound [] :child-ids []}
+                (map-indexed vector specs))]
+    {:ticket (-> t (assoc :children child-ids) (dissoc :active-assignment))
+     :thread-fields {:work-state :waiting
+                     :preview (str "Waiting on " (count child-ids) " parts: " (str/join ", " child-ids))
+                     :meta {:ticket (cond-> {:id (:id t) :tier (get-in t [:mandate :tier]) :phase (:phase t)
+                                             :spec-sha sha :children child-ids}
+                                      (:parent t) (assoc :parent (:parent t)))}}
+     :events events
+     :outbound outbound}))
+
+(defn- decide-approve-design [state now-ms args]
+  (let [pol (or (:policy args) (policy/load-policy))
+        t (resolve-ticket state (:ticket args))
+        proposed (:proposed-spec t)
+        sha (or (:spec-sha args) (:sha proposed))
+        _ (when (or (str/blank? sha) (not= sha (:sha proposed)))
+            (refuse! :spec-mismatch (str (:id t) " spec-sha mismatch")))
+        next-phase (step-ticket! t :approve-design true)
+        tid (:thread t)
+        t' (-> t
+               (assoc :phase next-phase :updated-at (iso now-ms))
+               (assoc-in [:mandate :design-approved] true)
+               (assoc-in [:mandate :scope :spec-sha] sha))
+        _ (check-dispatch! t' :opus-implementer sha pol)
+        specs (vec (:children proposed))
+        ;; Parts of the design this one replaces would run on beside it, doing the same work twice.
+        replaced (mapv #(stop-one state now-ms % "Replaced by a revised design")
+                       (filter open-ticket? (subtickets state t)))
+        replaced-events (into [] (mapcat :events) replaced)
+        handoff ((if (next specs) split-into-parts hand-to-opus)
+                 (fold-all state replaced-events) now-ms pol t' (if (next specs) specs (first specs)))
+        t'' (:ticket handoff)
         open-design-cards (filter #(and (or (live? %) (= :dispatched (:state %)))
                                         (= :design-approval (get-in % [:stale-meta :utkik-role])))
                                   (thread-cards state tid))
         resolve-cards (mapv #(event :card-resolved tid {:card (-> % (assoc :state :resolved) (update :version inc))
                                                         :thread-fields {:updated-at (iso now-ms)}})
                             open-design-cards)]
-    {:events (vec (concat [(event :design-approved tid {:ticket t''
-                                                        :thread-fields {:work-state :working :updated-at (iso now-ms)
-                                                                        :meta {:ticket {:id (:id t) :tier (get-in t'' [:mandate :tier])
-                                                                                        :phase next-phase :spec-sha sha}}}})]
+    {:events (vec (concat replaced-events
+                          [(event :design-approved tid {:ticket t''
+                                                        :thread-fields (assoc (:thread-fields handoff)
+                                                                              :trouble nil :jump nil :updated-at (iso now-ms))})]
                           resolve-cards
-                          events))
-     :result {:ticket (:id t) :phase next-phase :spec-sha sha :children child-ids}
-     :outbound outbounds}))
+                          (:events handoff)))
+     :result (merge {:ticket (:id t) :phase next-phase :spec-sha sha :children (:children t'')} (:result handoff))
+     :outbound (into (into [] (mapcat :outbound) replaced) (:outbound handoff))}))
 
 (defn- decide-dispatch-assignment [state now-ms args]
   (let [pol (or (:policy args) (policy/load-policy))
@@ -1023,7 +1078,7 @@
         nopts (policy/neon-dispatch-opts pol true (budget-status state pol now-ms))]
     {:events [(event :design-escalated tid {:ticket t''
                                             :assignment asgn
-                                            :thread-fields {:work-state :working :trouble nil :updated-at (iso now-ms)
+                                            :thread-fields {:work-state :working :trouble nil :jump nil :updated-at (iso now-ms)
                                                             :meta {:ticket {:id (:id t) :phase next-phase :executor :agy}}}})
               (message-event now-ms tid {:text (str "Design gap escalated to Neon: " reason) :from :them :milestone true})]
      :result {:ticket (:id t) :phase next-phase :assignment (:id asgn)}
@@ -1133,9 +1188,9 @@
       (let [asgn' (assoc started :state :running)]
         {:events [(event :assignment-started tid
                          {:assignment asgn'
-                          :thread-fields (cond-> (select-keys args [:jump])
-                                           (speaks-for? asgn t)
-                                           (assoc :work-state (or (kw (:work-state args)) :working) :trouble nil
+                          :thread-fields (when (speaks-for? asgn t)
+                                           (assoc (select-keys args [:jump])
+                                                  :work-state (or (kw (:work-state args)) :working) :trouble nil
                                                   :updated-at (iso now-ms)))})]
          :result asgn'}))))
 

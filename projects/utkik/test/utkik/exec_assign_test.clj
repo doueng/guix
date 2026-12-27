@@ -146,3 +146,74 @@
         (server/stop! ctx)
         (fs/delete-tree dir)
         (fs/delete-tree fake-acp)))))
+
+(deftest one-ticket-carries-its-work-from-neon-to-opus-and-back
+  (let [dir (temp-dir "utkik-one")
+        fake-acp (temp-dir "utkik-one-acp")
+        spec-dir (str (fs/path dir "guix-docs"))
+        varv-log (atom [])
+        ctx (server/start! {:dir dir
+                            :connectors [:agy :varv :local]
+                            :connectors? true
+                            :connector-opts {:agy (merge (act/fake-acp-opts fake-acp)
+                                                         {:brain-dir (temp-dir "utkik-one-brain") :background false :debounce-ms 0})
+                                             :varv {:call (fake-varv-host varv-log) :poll-ms 60000}}
+                            :policy {:spec-dir spec-dir}
+                            :jev-classify (fn [_ & _] {:available false :says-small false :confident false})})
+        h (agy/handle-of (:conn-ctx ctx))
+        thread (fn [id] (:ok (u ctx :thread {:id id})))
+        tid "ticket:U1"
+        shown #(select-keys (thread tid) [:preview :final :final-from :work-state])
+        live-text #(str (get-in @(:state h) [:attached % :acc :text]))
+        propose! (fn [n]
+                   (is (:ok (u ctx :propose-plan! {:ticket "U1" :spec-path (str (fs/path spec-dir (str "u1-v" n ".html")))
+                                                   :spec-body (str "<html>v" n "</html>") :summary (str "Plan " n)})))
+                   (:ok (u ctx :approve! {:thread tid})))
+        cancel! (fn [sid]
+                  (agy/dispatch (:conn-ctx ctx) {:action :cancel :thread (str "agy:" sid)})
+                  (is (act/await! (:state h) 10000 #(nil? (get-in @(:state h) [:attached sid :turn])))))
+        ends-unseen! (fn [sid]
+                       (let [before (shown)]
+                         (agy/dispatch (:conn-ctx ctx) {:action :note :thread (str "agy:" sid) :text "late words"})
+                         (is (act/await! (:state h) 10000 #(str/includes? (live-text sid) "late words")))
+                         (is (= before (shown)))
+                         (cancel! sid)
+                         (is (= before (shown)))))
+        one-thread! (fn [sids]
+                      (agy/poll-once! h)
+                      (is (= ["U1"] (map :id (:ok (u ctx :tickets {})))) "no U1.1")
+                      (doseq [id (concat ["ticket:U1.1"] (map #(str "agy:" %) sids) ["varv:T1" "varv:T2"])]
+                        (is (nil? (thread id)) (str id " duplicates U1"))))]
+    (fs/create-dirs spec-dir)
+    (try
+      (is (= "U1" (:ticket (:ok (u ctx :ingest! {:id "one" :source :tern :project "utkik" :text "Design the HOLD queue"})))))
+      (let [neon (get-in (thread tid) [:jump :conversation])]
+        (is (= [:agy true] [(get-in (thread tid) [:jump :kind]) (string? neon)]))
+        (is (act/await! (:state h) 10000 #(get-in @(:state h) [:attached neon :turn])))
+        (testing "approving a design without parts starts Opus on the same ticket"
+          (let [approved (propose! 1)]
+            (is (= [:implementing []] ((juxt :phase :children) approved))))
+          (is (= {:kind :varv-thread :thread "T1"} (select-keys (:jump (thread tid)) [:kind :thread])))
+          (one-thread! [neon]))
+        (testing "Neon's turn, still streaming, no longer shows on the ticket"
+          (ends-unseen! neon)
+          (is (= :implementing (:phase (:ok (u ctx :ticket {:id "U1"}))))))
+        (testing "an escalation hands the ticket back to Neon, and a revised design on to a new Opus worker"
+          (is (:ok (u ctx :escalate-design! {:ticket "U1" :reason "HOLD on, a gap"})))
+          (is (= :agy (get-in (thread tid) [:jump :kind])))
+          (let [again (get-in (thread tid) [:jump :conversation])]
+            (cancel! again)
+            (agy/dispatch (:conn-ctx ctx) {:action :open :thread (str "agy:" again)})
+            (is (:ok (u ctx :note! {:thread tid :text "HOLD that thought"})) "the note loads Neon's closed session again")
+            (propose! 2)
+            (is (= {:kind :varv-thread :thread "T2"} (select-keys (:jump (thread tid)) [:kind :thread])))
+            (ends-unseen! again)
+            (one-thread! [neon again]))
+          (let [aid (:active-assignment (:ok (u ctx :ticket {:id "U1"})))]
+            (is (:ok (u ctx :assignment-ended! {:assignment aid :outcome :done :summary "Built"})))
+            (is (:ok (u ctx :pass-verify! {:ticket "U1"})))
+            (is (= {:work-state :done :final "Built" :final-from "varv"} (select-keys (shown) [:work-state :final :final-from]))))))
+      (finally
+        (server/stop! ctx)
+        (fs/delete-tree dir)
+        (fs/delete-tree fake-acp)))))

@@ -221,7 +221,7 @@
             :let [p (by-id tid)
                   open (set (map :short-id (:cards p)))]
             c cards
-            :when (and (or (not (:owner-ticket? p)) (get-in c [:stale-meta :varv-thread]))
+            :when (and (or (varv-id tid) (get-in c [:stale-meta :varv-thread]))
                        (not (open (:short-id c)))
                        (not= :deferred (:state c)))]
         {:command :resolve-card! :args {:thread tid :card (:short-id c) :state :resolved}})))))
@@ -267,23 +267,29 @@
         (ucall! ctx :pass-verify! {:ticket (:id t)})))))
 
 (defn- ticket-ownership
-  "Returns {:active {varv-id ticket-tid} :all #{varv-id ...}} from utkik's
-  assignments. Only the latest assignment's varv thread projects cards onto its
-  ticket; older superseded varv threads of a ticket are skipped so they never
-  create duplicates or ping-pong state."
+  "Returns {:active {varv-id ticket-tid} :retired {varv-id ticket-tid}
+  :all #{varv-id ...}} from utkik's assignments. Only the varv thread of a
+  ticket's active assignment projects cards onto the ticket. :retired has the
+  threads of tickets that varv no longer works on, whose cards left there are
+  to be cleared. No thread in :all gets a varv:T<n> thread of its own."
   [ctx]
   (let [asgns (filter #(and (= :varv (:executor %)) (:external-session %) (:ticket %))
                       (ucall! ctx :assignments {}))
-        by-ticket (reduce (fn [m {:keys [ticket external-session]}] (assoc m ticket external-session)) {} asgns)
-        active (into {} (for [[ticket vid] by-ticket] [vid (str "ticket:" ticket)]))]
-    {:active active :all (set (map :external-session asgns))}))
+        held (set (keep :active-assignment (ucall! ctx :tickets {})))
+        owned (fn [as] (into {} (map (juxt :external-session #(str "ticket:" (:ticket %)))) as))
+        active (owned (filter (comp held :id) asgns))
+        working (set (vals active))]
+    {:active active
+     :retired (into {} (remove (comp working val)) (owned asgns))
+     :all (set (map :external-session asgns))}))
 
 (defn- project-rows
-  [rows {:keys [active all]}]
+  [rows {:keys [active retired all]}]
   (vec (keep (fn [row]
                (let [vid (:id row)]
                  (cond
                    (active vid) (project-row row (active vid))
+                   (retired vid) {:id (retired vid) :owner-ticket? true :varv-id vid :cards []}
                    (all vid) nil
                    :else (project-row row nil))))
              rows)))
@@ -353,7 +359,7 @@
           rows (rows snap)
           projected (project-rows rows own)
           cur-varv (current-threads ctx)
-          owner-tids (distinct (vals (:active own)))
+          owner-tids (distinct (concat (vals (:active own)) (vals (:retired own))))
           cur-tickets (current-threads-for ctx owner-tids)
           cur-all (merge (apply dissoc cur-varv (map thread-id (:all own))) cur-tickets)
           cmds (plan cur-all projected)

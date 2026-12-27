@@ -130,7 +130,7 @@ U11    awaiting-design-approval big-design     investigate adapting</code></pre>
 </section>
 <section id=s10>
 <h2>10. Big designs: Neon designs, Opus builds</h2>
-<p>For a big ticket, <b>Gemini Neon</b> (the agy model) writes a design spec in the spec directory, outside the repo. It submits it with <code>propose-plan ID SPEC SUMMARY</code>. The ticket waits as <i>awaiting-design-approval</i> until you run <code>utkik approve-design ID</code>. Then child tickets go to Opus Workers on the change workflow.</p><p>A child works only inside the approved design. If it hits a gap, it runs <code>utkik escalate ID REASON</code>, and the question goes back to Neon at higher effort. To end a ticket and its children for good, run <code>utkik stop-ticket ID [REASON]</code>.</p><p class=so><b>So:</b> you approve the design once, and workers cannot improvise past it.</p>
+<p>For a big ticket, <b>Gemini Neon</b> (the agy model) writes a design spec in the spec directory, outside the repo. It submits it with <code>propose-plan ID SPEC SUMMARY</code>. The ticket waits as <i>awaiting-design-approval</i> until you run <code>utkik approve-design ID</code>. Then an Opus Worker carries the same ticket on, on the change workflow. Only a design with two or more parts gets a child ticket per part; the parent then waits quietly until the parts end.</p><p>The Worker works only inside the approved design. If it hits a gap, it runs <code>utkik escalate ID REASON</code>, and the question goes back to Neon at higher effort. To end a ticket and its children for good, run <code>utkik stop-ticket ID [REASON]</code>.</p><p class=so><b>So:</b> you approve the design once, and workers cannot improvise past it.</p>
 </section>
 <section id=s11>
 <h2>11. Budget: the governor</h2>

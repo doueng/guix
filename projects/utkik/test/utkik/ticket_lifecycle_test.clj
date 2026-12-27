@@ -31,21 +31,26 @@
           (lift (assoc-in m [:tickets pid :status] :done) pid))
       m)))
 
-(defn- m-stop
-  [m id sessions starting]
-  (let [ids (cons id (filter #(open? (get-in m [:tickets %])) (under m id)))
-        live (for [[aid a] (:asgns m) :when (and (some #{(:ticket a)} ids) (not (:ended? a)))] aid)
+(defn- open-under [m id] (filter #(open? (get-in m [:tickets %])) (under m id)))
+
+(defn- m-close
+  [m ids sessions starting]
+  (let [live (for [[aid a] (:asgns m) :when (and (some #{(:ticket a)} ids) (not (:ended? a)))] aid)
         started (set (map :asgn (vals sessions)))
         m (reduce #(assoc-in %1 [:tickets %2 :status] :stopped) m ids)
         m (reduce #(assoc-in %1 [:asgns %2 :ended?] true) m live)]
-    (when (and (next ids) (seq live)) (props/reached! :cascaded))
     (doseq [s (vals sessions) :when (and (= :working (:state s)) (some #{(:asgn s)} live))]
       (props/reached! (if (= :varv (:source s)) :stopped-running-worker :stopped-running-neon)))
     (when (some #(not (or (started %) (= starting %))) live) (props/reached! :stopped-before-start))
     (-> m
         (update :owed into live)
-        (update :barred into (remove #(or (started %) (= starting %)) live))
-        (lift id))))
+        (update :barred into (remove #(or (started %) (= starting %)) live)))))
+
+(defn- m-stop
+  [m id sessions starting]
+  (let [parts (open-under m id)]
+    (when (seq parts) (props/reached! :cascaded))
+    (lift (m-close m (cons id parts) sessions starting) id)))
 
 (defn- m-end
   [m aid outcome]
@@ -61,7 +66,9 @@
       :else m)))
 
 (defn- m-verified [m]
-  (reduce (fn [m id] (lift (assoc-in m [:tickets id :status] :done) id))
+  (reduce (fn [m id]
+            (when (get-in m [:tickets id :designed?]) (props/reached! :single-ticket-done))
+            (lift (assoc-in m [:tickets id :status] :done) id))
           m (sort (keep (fn [[id t]] (when (= :verifying (:status t)) id)) (:tickets m)))))
 
 (defn- m-queued
@@ -88,7 +95,7 @@
 
 (defn- varv-row [[sid {:keys [state archived?]}]]
   {:id sid :title sid :execution (if archived? :none state) :section (if archived? :archived :quiet) :status :quiet
-   :asks-version 0 :asks [] :followups [] :worker (str "W" sid) :line (name state) :final (str sid " " (name state))
+   :asks-version 0 :asks (if (= :working state) [{:id (str "ask-" sid) :kind :question :state :open :text "Go?" :options []}] []) :followups [] :worker (str "W" sid) :line (name state) :final (str sid " " (name state))
    :resolved-at (when archived? 1)})
 
 (defn- varv-call
@@ -122,7 +129,7 @@
     (case action
       :assign (let [sid (str "s" (:n (swap! twin update :n inc)))]
                 (start-session! run sid :agy ticket assignment)
-                [{:command :assignment-started! :args {:assignment assignment :external-session sid}}])
+                [{:command :assignment-started! :args {:assignment assignment :external-session sid :jump {:kind :agy :conversation sid}}}])
       :cancel (do (when-not (= thread (str "agy:" external-session))
                     (throw (ex-info "a cancel names no agy session" {:error :invalid})))
                   (cancel-session! twin external-session)
@@ -134,8 +141,15 @@
     (throw (ex-info (str what ": expected " (pr-str expected) ", got " (pr-str actual)) data))))
 
 (defn- check!
-  [{:keys [ctx model]}]
+  [{:keys [ctx model twin]}]
   (let [m @model]
+    (doseq [[id {:keys [status asgn kids]}] (:tickets m)
+            :when (#{:designing :implementing} status)
+            :let [{:keys [conversation thread]} (:jump (ok! @ctx :thread {:id (str "ticket:" id)}))]
+            :when (or conversation thread)]
+      (expect= (str id " jumps to an agent now on it")
+               (when-not (and (= :implementing status) (seq kids)) (if (get-in m [:asgns asgn :neon?]) :agy :varv))
+               (get-in @twin [:sessions (or conversation thread) :source]) {:model m}))
     (expect= "ticket phases" (update-vals (:tickets m) :status)
              (into {} (map (juxt :id :phase)) (ok! @ctx :tickets {})) {:model m})
     (doseq [[id {:keys [status]}] (:tickets m)
@@ -180,9 +194,15 @@
       (when (and (pos? cancels) (not ((:owed m) asgn)) (not ((:barred m) asgn))) (throw (ex-info (str sid " was cancelled though nobody stopped its ticket") {:session s :model m})))
       (when (and ((:barred m) asgn) (zero? cancels)) (throw (ex-info (str sid " was started for a ticket already stopped and not cancelled") {:session s :model m}))))
     (doseq [[id {:keys [status kids]}] (:tickets m)
-            :let [{:keys [work-state trouble]} (ok! @ctx :thread {:id (str "ticket:" id)})]]
+            :let [{:keys [work-state bucket trouble cards]} (ok! @ctx :thread {:id (str "ticket:" id)})
+                  asking (for [[sid s] (:sessions @twin)
+                               :when (and (= :varv (:source s)) (= :working (:state s)) (= (:asgn s) (get-in m [:tickets id :asgn])))]
+                           sid)]]
+      (expect= (str id " asks what its own Opus worker asks") (if (= :implementing status) (set asking) #{})
+               (set (keep #(when (= :open (:state %)) (get-in % [:stale-meta :varv-thread])) cards)) {:model m})
       (when-let [ws ({:done :done :stopped :cancelled :failed :failed} status)] (expect= (str id " work state") ws work-state {:model m}))
       (when (and (= :implementing status) (seq kids))
+        (expect= (str id " waits for its parts") [:waiting false] [work-state (= :working bucket)] {:model m})
         (expect= (str id " is in trouble") (boolean (some #(= :failed (get-in m [:tickets % :status])) kids)) (some? trouble) {:model m})))
     (let [before (:seq (ok! @ctx :ping {}))]
       (server/drain-outbox! @ctx)
@@ -213,17 +233,24 @@
       :propose (when-let [id (pick m i #(and (= :designing (:status %)) (started (:asgn %))))]
                  (ok! @ctx :propose-plan! {:ticket id :spec-path (str (fs/path spec-dir (str "d" k ".html"))) :spec-body (str "v" k) :summary "plan"
                                            :children (vec (for [n (range x)] {:title (str "part " n) :project "cv" :brief "do it"}))})
-                 (swap! model update-in [:tickets id] assoc :status :awaiting-design-approval :parts (max 1 x)))
+                 (swap! model update-in [:tickets id] assoc :status :awaiting-design-approval :parts (if (= 1 x) 0 x)))
       :approve (when-let [id (pick m i #(= :awaiting-design-approval (:status %)))]
-                 (let [{:keys [children]} (ok! @ctx :approve-design! {:ticket id})]
+                 (let [{:keys [children]} (ok! @ctx :approve-design! {:ticket id})
+                       replaced (open-under m id)]
                    (expect= "parts" (get-in m [:tickets id :parts]) (count children) {})
+                   (when (seq replaced) (props/reached! :parts-replaced))
+                   (swap! model m-close replaced (:sessions @twin) nil)
                    (when (some #(contains? (:tickets m) %) children) (props/reached! :design-revised))
-                   (swap! model update-in [:tickets id] assoc :status :implementing :kids children)
+                   (swap! model update-in [:tickets id] assoc :status :implementing :kids children :designed? (empty? children))
+                   (when (empty? children)
+                     (props/reached! :single-ticket-handoff)
+                     (queued! id false))
                    (doseq [c children]
                      (swap! model assoc-in [:tickets c] {:parent id})
                      (queued! c false))))
       :escalate (when-let [id (pick m i #(= :implementing (:status %)))]
                   (ok! @ctx :escalate-design! {:ticket id :reason "gap"})
+                  (when (get-in m [:tickets id :designed?]) (props/reached! :single-ticket-escalated))
                   (queued! id true))
       :retry (when-let [id (pick m i #(= :failed (:status %)))]
                (let [neon? (get-in m [:asgns (get-in m [:tickets id :asgn]) :neon?])]
@@ -242,6 +269,9 @@
                     (when (= :agy source)
                       (ok! @ctx :assignment-ended! {:assignment asgn :outcome outcome :summary "turn over"})
                       (swap! model m-end asgn outcome)))))
+      :legacy-working (when-let [id (pick m i #(and (= :implementing (:status %)) (seq (:kids %))))]
+                        (ok! @ctx :upsert-thread! {:id (str "ticket:" id) :work-state :working})
+                        (props/reached! :legacy-parent))
       :mode (do (ok! @ctx :set-accept-mode! {:mode i}) (swap! model assoc :mode i))
       :fault (swap! twin assoc :fault true)
       :drain (server/drain-outbox! @ctx)
@@ -302,6 +332,7 @@
    :stop (gen/tuple (gen/return :stop) g-i)
    :stop-starting (gen/return [:stop-starting])
    :finish (gen/tuple (gen/return :finish) g-i g-end)
+   :legacy-working (gen/tuple (gen/return :legacy-working) g-i)
    :mode (gen/tuple (gen/return :mode) (gen/elements [:off :observe :auto]))
    :fault (gen/return [:fault])
    :drain (gen/return [:drain])
@@ -311,12 +342,14 @@
    :settle (gen/return [:settle])})
 
 (def ^:private g-prelude
-  (gen/let [n (gen/choose 1 3)
-            kind (gen/frequency [[1 (gen/return :empty)] [2 (gen/return :small)] [4 (gen/return :parts)] [6 (gen/return :parts-of-parts)] [2 (gen/return :late-worker)]])]
+  (gen/let [n (gen/choose 2 3)
+            one (gen/choose 0 1)
+            kind (gen/frequency [[1 (gen/return :empty)] [2 (gen/return :small)] [3 (gen/return :single)] [4 (gen/return :parts)] [6 (gen/return :parts-of-parts)] [2 (gen/return :late-worker)]])]
     (let [parts [[:big] [:drain] [:propose 0 n] [:approve 0] [:drain]]]
       (case kind
         :empty []
         :small [[:small] [:drain]]
+        :single [[:big] [:drain] [:propose 0 one] [:approve 0] [:drain]]
         :parts parts
         :late-worker [[:small] [:escalate 0] [:fault] [:drain] [:propose 0 1] [:approve 0] [:fault]]
         :parts-of-parts (into parts [[:escalate 1] [:drain] [:propose 0 n] [:approve 0] [:drain]])))))
@@ -324,10 +357,12 @@
 (def ^:private g-episodes
   (gen/fmap #(vec (apply concat %))
             (gen/vector (gen/elements [[[:escalate 0] [:drain] [:propose 0 2] [:approve 0]]
+                                       [[:escalate 0] [:drain] [:propose 0 0] [:approve 0]]
                                        [[:finish 0 [:failed false]] [:sync] [:retry 0]]
                                        [[:finish 0 [:done false]] [:sync-torn]]
                                        [[:finish 0 [:done true]] [:sync]]
                                        [[:mode :auto] [:restart]]
+                                       [[:legacy-working 0] [:finish 0 [:failed false]] [:sync]]
                                        [[:stop 0]]])
                         0 3)))
 
@@ -346,10 +381,10 @@
     (vec (concat prelude episodes steps ending))))
 
 (deftest a-replaced-part-ends-without-its-forerunners-parts
-  (is (run-case [[:big] [:drain] [:propose 0 1] [:approve 0] [:drain]
-                 [:escalate 1] [:drain] [:propose 0 1] [:approve 0] [:drain]
-                 [:escalate 0] [:drain] [:propose 0 1] [:approve 0] [:drain]
-                 [:finish 2 [:done false]] [:sync]])))
+  (is (run-case [[:big] [:drain] [:propose 0 2] [:approve 0] [:drain]
+                 [:escalate 1] [:drain] [:propose 0 2] [:approve 0] [:drain]
+                 [:escalate 0] [:drain] [:propose 0 2] [:approve 0] [:drain]
+                 [:finish 0 [:done false]] [:sync]])))
 
 (deftest a-superseded-start-that-fails-leaves-its-ticket-alone
   (is (run-case [[:small] [:escalate 0] [:fault] [:drain] [:propose 0 0] [:approve 0] [:fault]])))
@@ -358,5 +393,6 @@
   (props/check "ticket lifecycle" 100
                #{:stopped-running-worker :stopped-running-neon :stopped-before-start :stopped-while-starting :cascaded
                  :rolled-up :part-of-part-rolled-up :part-failed :retried :design-revised :archived-worker-settled
-                 :torn-before-verify :varv-away :mode-outlived-restart :superseded-start-failed}
+                 :torn-before-verify :varv-away :mode-outlived-restart :superseded-start-failed
+                 :single-ticket-handoff :single-ticket-done :single-ticket-escalated :parts-replaced :legacy-parent}
                (prop/for-all [steps g-case] (run-case steps))))

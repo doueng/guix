@@ -280,11 +280,12 @@
 
 (defn ticket-tag
   [t]
-  (when-let [{:keys [phase executor parent spec-sha]} (get-in t [:meta :ticket])]
+  (when-let [{:keys [phase executor parent children spec-sha]} (get-in t [:meta :ticket])]
     (let [who (case (kw executor) :agy "NEON" :varv "OPUS" nil)
           s (str/join " " (remove str/blank? [who
                                               (some-> phase name)
                                               (when parent (str "<-" parent))
+                                              (when (seq children) (str (count children) " parts"))
                                               (when (and spec-sha (pos? (count (str spec-sha))))
                                                 (str "spec:" (subs (str spec-sha) 0 (min 8 (count (str spec-sha))))))]))]
       (when-not (str/blank? s) (cut s 44)))))
