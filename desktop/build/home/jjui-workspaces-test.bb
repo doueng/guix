@@ -118,8 +118,6 @@
       (spit (str repo "/stray") "stray")
       (let [parent (fn [] (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "local_bookmarks"))]
         (press pane "\u001br")
-        (check "alt+r asks before it rebases" (and (wait-for pane "would rebase \\d+ stack") (= "" (parent))))
-        (press pane "enter")
         (check "alt+r rebases the stray stack onto master"
                (and (wait-for pane "rebased \\d+ stack") (= "master" (parent)))))
       (press pane "q")
