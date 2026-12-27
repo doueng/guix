@@ -25,7 +25,7 @@
 (def cache-root (str (env "XDG_CACHE_HOME" (str home "/.cache")) "/guix-switch"))
 (def lock-file (str cache-root "/lock"))
 (def roots-dir (str cache-root "/roots"))
-(def snapshot-dir (str cache-root "/snapshot-" (.pid (java.lang.ProcessHandle/current))))
+(def snapshot-dir (str cache-root "/snapshot"))
 (def skip-sources? (some? (env "SKIP_SOURCES" nil)))
 (def skip-pin-sync? (some? (env "SKIP_PIN_SYNC" nil)))
 (def projects-dir (env "CHECKOUTS_PROJECTS" (str home "/projects")))
@@ -382,7 +382,7 @@
             {:system system}))
         (step "service-restarts" service-restarts!)
         (when (biogate-ready?) (step "j313-verify-post" #(j313-verify! "/run/current-system")))
-        (step "fonts" refresh-fonts!))))
+        true)))
 
 (defn home-build!
   [snap snap-modules eval-env jobs-flag]
@@ -397,19 +397,21 @@
 
 (defn home-activate!
   [built-home]
-  (let [home-profile (str "/var/guix/profiles/per-user/" user-name "/guix-home")]
-    (if (and (not force?)
-             (not (activate? built-home (real (str home "/.guix-home")) (real home-profile))))
-      (do (println "switch: the active Home is this build; nothing to activate (FORCE=1 activates anyway)")
-          (record-verified! "home-verified" built-home)
-          (span/record! "switch.home-reconfigure" (System/currentTimeMillis) 0
-                        {:trace trace :parent root-id :attrs {:skipped true}}))
-      (do (step "home-reconfigure"
-            (fn []
-              (sh! {} guix "repl" "--" (str repo "/desktop/build/switch/activate-home.scm") home-profile built-home)
-              {:home built-home}))
-          (step "fonts" refresh-fonts!)))
-    (step "stow" #(sh! {} snabb (str repo "/desktop/stow-home")))))
+  (let [home-profile (str "/var/guix/profiles/per-user/" user-name "/guix-home")
+        activated? (if (and (not force?)
+                            (not (activate? built-home (real (str home "/.guix-home")) (real home-profile))))
+                     (do (println "switch: the active Home is this build; nothing to activate (FORCE=1 activates anyway)")
+                         (record-verified! "home-verified" built-home)
+                         (span/record! "switch.home-reconfigure" (System/currentTimeMillis) 0
+                                       {:trace trace :parent root-id :attrs {:skipped true}})
+                         false)
+                     (do (step "home-reconfigure"
+                           (fn []
+                             (sh! {} guix "repl" "--" (str repo "/desktop/build/switch/activate-home.scm") home-profile built-home)
+                             {:home built-home}))
+                         true))]
+    (step "stow" #(sh! {} snabb (str repo "/desktop/stow-home")))
+    activated?))
 
 (defn kaj-smoke!
   "Before activating, the kaj and segel about to be installed must open a Kaj pane window
@@ -509,12 +511,16 @@
           [system built-home] (both #(when system? (system-build! snap eval-env jobs-flag plan))
                                     #(when home? (home-build! snap snap-modules eval-env jobs-flag)))]
       (step "kaj-smoke" #(kaj-smoke! (:system system) built-home))
-      (when system?
-        (system-activate! plan system)
-        (release-roots! "plan" "build"))
-      (when home?
-        (home-activate! built-home)
-        (release-roots! "home")))
+      (let [sys-act? (when system?
+                       (let [a (system-activate! plan system)]
+                         (release-roots! "plan" "build")
+                         a))
+            home-act? (when home?
+                        (let [a (home-activate! built-home)]
+                          (release-roots! "home")
+                          a))]
+        (when (or sys-act? home-act?)
+          (step "fonts" refresh-fonts!))))
     (step "refresh" refresh!)
     (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
                        (die "the switch took down work in progress (above)")))))

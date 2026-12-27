@@ -12,8 +12,9 @@
             [clojure.string :as str]))
 
 (def rules
-  [{:dir "/home/engstrand" :hours 48 :name #"[tw]\d+([-._].*)?" :find ["-type" "d"]}
+  [{:dir "/home/engstrand" :hours 48 :name #"([tw]\d+([-._].*)?|guix-base)" :find ["-type" "d"]}
    {:dir "/var/lib/prebuild/builder-run" :hours 48 :name #".*" :find ["-type" "d"]}
+   {:dir "/var/lib/prebuild/.cache/bazel/_bazel_prebuild" :hours 24 :name #"([0-9a-f]{32}|cache)" :find ["-type" "d"]}
    {:dir "/tmp" :hours 12 :name #"[^.].*" :find []}])
 
 (defn- nul-split [s] (remove str/blank? (str/split (str s) #"\x00")))

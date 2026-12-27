@@ -777,38 +777,41 @@
                 "}\n"))
          "asked=$(date +%s%3N)\n"
          "waited=\n"
-         "if ! take; then\n  waited=1\n"
-         "  held_by=$(runs)\n"
-         "  echo \"" (if light? (str "varv: waiting for the " slot-name) waiting-line) " held by ${held_by:-another process}; "
-         (cond light? "one screenshot runs at a time"
-               builder? "guix-builder runs one check at a time"
-               :else (str "a second heavy command runs only while " (quot min-kb 1024) " MB is available"))
-         " (timeout " timeout-s " s)\" >&2\n"
-         (when note (str "  echo " (q note) " >&2\n"))
-         "  deadline=$((SECONDS + " timeout-s "))\n"
-         (when-not light? "  enter || { echo \"varv: could not join the heavy queue in $queue\" >&2; exit 1; }\n")
-         "  until [ -n \"$lane\" ]; do\n"
-         "    left=$((deadline - SECONDS))\n"
-         "    if [ \"$left\" -le 0 ]; then\n"
-         "      echo \"varv: gave up after " timeout-s " s waiting for the " slot-name " held by $(h=$(runs); echo \"${h:-another process}\")\" >&2\n"
-         (when-not light? "      leave\n")
-         "      span heavy.wait \"$asked\" timeout " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
-         "      exit " timeout-exit "\n"
-         "    fi\n"
-         (if light?
-           "    flock -w \"$left\" 9 && lane=1\n"
-           (str "    w=$((left < 2 ? left : 2))\n"
-                "    [ -e \"$queue/$me\" ] || cancelled\n"
-                "    ticket -w \"$w\" || continue\n"
-                "    if ahead; then flock -u 7; sleep 0.1 6>&-; continue; fi\n"
-                "    if flock -w \"$w\" 9 6>&-; then\n"
-                "      if ahead; then flock -u 9; continue; fi\n"
-                "      first || { roomy && flock -n 8 && lane=2; } || sleep \"$w\" 6>&-\n"
-                "    else roomy && ! ahead && flock -n 8 && lane=2; fi\n"
-                "    if [ -n \"$lane\" ]; then leave || cancelled; fi\n"))
-         "  done\n"
-         "  span heavy.wait \"$asked\" ok " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
-         "fi\n"
+         "if ! take; then\n"
+         (if (and builder? (zero? timeout-s))
+           (str "  exit " timeout-exit "\nfi\n")
+           (str "  waited=1\n"
+                "  held_by=$(runs)\n"
+                "  echo \"" (if light? (str "varv: waiting for the " slot-name) waiting-line) " held by ${held_by:-another process}; "
+                (cond light? "one screenshot runs at a time"
+                      builder? "guix-builder runs one check at a time"
+                      :else (str "a second heavy command runs only while " (quot min-kb 1024) " MB is available"))
+                " (timeout " timeout-s " s)\" >&2\n"
+                (when note (str "  echo " (q note) " >&2\n"))
+                "  deadline=$((SECONDS + " timeout-s "))\n"
+                (when-not light? "  enter || { echo \"varv: could not join the heavy queue in $queue\" >&2; exit 1; }\n")
+                "  until [ -n \"$lane\" ]; do\n"
+                "    left=$((deadline - SECONDS))\n"
+                "    if [ \"$left\" -le 0 ]; then\n"
+                "      echo \"varv: gave up after " timeout-s " s waiting for the " slot-name " held by $(h=$(runs); echo \"${h:-another process}\")\" >&2\n"
+                (when-not light? "      leave\n")
+                "      span heavy.wait \"$asked\" timeout " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
+                "      exit " timeout-exit "\n"
+                "    fi\n"
+                (if light?
+                  "    flock -w \"$left\" 9 && lane=1\n"
+                  (str "    w=$((left < 2 ? left : 2))\n"
+                       "    [ -e \"$queue/$me\" ] || cancelled\n"
+                       "    ticket -w \"$w\" || continue\n"
+                       "    if ahead; then flock -u 7; sleep 0.1 6>&-; continue; fi\n"
+                       "    if flock -w \"$w\" 9 6>&-; then\n"
+                       "      if ahead; then flock -u 9; continue; fi\n"
+                       "      first || { roomy && flock -n 8 && lane=2; } || sleep \"$w\" 6>&-\n"
+                       "    else roomy && ! ahead && flock -n 8 && lane=2; fi\n"
+                       "    if [ -n \"$lane\" ]; then leave || cancelled; fi\n"))
+                "  done\n"
+                "  span heavy.wait \"$asked\" ok " (q (str "{" attrs ",\"holder\":\"")) "\"$held_by\"" (q "\"}") "\n"
+                "fi\n"))
          (when-not light? (str "exec 7>&- 6>&-\nstopped=\"$queue/.stopped-$$\"; rm -f \"$stopped\"\n"))
          "held=" (q holder) "\n"
          (when-not light? (str "[ \"$lane\" = 2 ] && held=" (q (holder-file lock2)) "\n"))
@@ -1059,6 +1062,17 @@
          "exec 9>>\"$lock\"\n"
          "flock 9\n"
          "export " held-var "=1\n"
+         (if (= tool "bazel")
+           (str "if [ -z \"${BAZEL_NO_RUNNER:-}\" ]; then\n"
+                "  case \"$sub\" in build|test|query|cquery|aquery|coverage)\n"
+                "    ws_root=$(jj root 2>/dev/null || true)\n"
+                "    if [ -n \"$ws_root\" ] && [ -x \"$ws_root/desktop/bin/bazel-runner\" ]; then\n"
+                "      \"$ws_root/desktop/bin/bazel-runner\" --repo \"$ws_root\" -- \"$@\" 9>&-\n"
+                "      exit $?\n"
+                "    fi ;;\n"
+                "  esac\n"
+                "fi\n")
+           "")
          "\"$real\" \"$@\" 9>&-\n"
          "rc=$?\n"
          "exit $rc\n")))

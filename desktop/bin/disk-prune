@@ -3,7 +3,7 @@
          '[clojure.string :as str])
 (def repo (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
 (classpath/add-classpath (str repo "/desktop/lib"))
-(require '[disk-prune :as dp])
+(require '[disk-prune :as dp] '[bazel-bases])
 
 (def args (set *command-line-args*))
 (def dry? (some args ["-n" "--dry-run"]))
@@ -18,6 +18,16 @@
 (println (str (if dry? "would free " "freed ")
               (gbs (reduce + 0 (map :bytes (remove :error done)))) " (before compression) in "
               (count (remove :error done)) " cache(s)"))
+
+(let [orphans (try (bazel-bases/orphans (bazel-bases/default-root)) (catch Exception _ []))]
+  (when (seq orphans)
+    (let [bazel (or (some-> (fs/which "bazel") str) "bazel")
+          res (if dry?
+                orphans
+                (mapv #(merge % (bazel-bases/remove! bazel (:path %))) orphans))]
+      (doseq [{:keys [path bytes error]} res]
+        (println (str (if dry? "would delete " "deleted ") path " (" (gbs bytes) "): orphaned Bazel output base"
+                      (when error (str " FAILED: " error))))))))
 
 (def guix (str home "/.config/guix/current/bin/guix"))
 (def per-user (str "/var/guix/profiles/per-user/" (System/getProperty "user.name")))

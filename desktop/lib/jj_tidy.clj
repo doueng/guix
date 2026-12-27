@@ -167,36 +167,38 @@
 
 (defn trunk-revset [tname] (if tname (str "bookmarks(exact:" (lit tname) ")") "root()"))
 
-(defn gather [dir]
-  (let [dir (str (fs/real-path dir))
-        _ (jj dir "log" "--no-graph" "-r" "@" "-T" "''")
-        op (op-id dir)
-        bms (vec (for [[name remote present conflict tracked target]
-                       (rows (jjr dir "bookmark" "list" "--all-remotes" "-T" bookmark-tpl))
-                       :when (not= "git" remote)]
-                   {:name name :remote (not-empty remote) :present (= "true" present)
-                    :conflict (= "true" conflict) :tracked (= "true" tracked) :target (not-empty target)}))
-        tname (some (fn [n] (when (some #(and (= n (:name %)) (nil? (:remote %)) (:present %)) bms) n)) ["main" "master"])
-        trev (trunk-revset tname)
-        tcs (ids dir trev)
-        changes (vec (for [[ch c ps e cf dv line d bm ts]
-                           (rows (jjr dir "log" "--no-graph" "-r" (str "(mutable() ~ ::(" trev ")) | " trev) "-T" commit-tpl))]
-                       {:change ch :commit c :parents (split-list ps)
-                        :empty (= "true" e) :conflict (= "true" cf) :divergent (= "true" dv)
-                        :desc line :described (= "d" d) :bookmarks (split-list bm) :time (parse-long ts)}))
-        changes (mapv (fn [{:keys [commit parents] :as c}]
-                        (cond-> c
-                          (next parents) (assoc :redundant (< (count (ids dir (str "heads(parents(" commit "))")))
-                                                              (count parents)))))
-                      changes)
-        merged (set (mapcat (comp split-list first)
-                            (rows (jjr dir "log" "--no-graph" "-r" (str "::(" trev ") & bookmarks()")
-                                       "-T" (tpl "local_bookmarks.map(|b| b.name()).join(',')")))))
-        origin (some #{"origin"} (remotes dir))
-        unpushed (when (and origin tname (some #(and (= tname (:name %)) (= "origin" (:remote %))) bms))
-                   (count (ids dir (str "::(" trev ") ~ ::remote_bookmarks(exact:" (lit tname) ", exact:'origin')"))))
-        tc (when (= 1 (count tcs)) (first tcs))
-        ws (workspace-facts dir)]
+(defn gather
+  ([dir] (gather dir {}))
+  ([dir {:keys [skip-snabb-only?]}]
+   (let [dir (str (fs/real-path dir))
+         _ (jj dir "log" "--no-graph" "-r" "@" "-T" "''")
+         op (op-id dir)
+         bms (vec (for [[name remote present conflict tracked target]
+                        (rows (jjr dir "bookmark" "list" "--all-remotes" "-T" bookmark-tpl))
+                        :when (not= "git" remote)]
+                    {:name name :remote (not-empty remote) :present (= "true" present)
+                     :conflict (= "true" conflict) :tracked (= "true" tracked) :target (not-empty target)}))
+         tname (some (fn [n] (when (some #(and (= n (:name %)) (nil? (:remote %)) (:present %)) bms) n)) ["main" "master"])
+         trev (trunk-revset tname)
+         tcs (ids dir trev)
+         changes (vec (for [[ch c ps e cf dv line d bm ts]
+                            (rows (jjr dir "log" "--no-graph" "-r" (str "(mutable() ~ ::(" trev ")) | " trev) "-T" commit-tpl))]
+                        {:change ch :commit c :parents (split-list ps)
+                         :empty (= "true" e) :conflict (= "true" cf) :divergent (= "true" dv)
+                         :desc line :described (= "d" d) :bookmarks (split-list bm) :time (parse-long ts)}))
+         changes (mapv (fn [{:keys [commit parents] :as c}]
+                         (cond-> c
+                           (next parents) (assoc :redundant (< (count (ids dir (str "heads(parents(" commit "))")))
+                                                               (count parents)))))
+                       changes)
+         merged (set (mapcat (comp split-list first)
+                             (rows (jjr dir "log" "--no-graph" "-r" (str "::(" trev ") & bookmarks()")
+                                        "-T" (tpl "local_bookmarks.map(|b| b.name()).join(',')")))))
+         origin (some #{"origin"} (remotes dir))
+         unpushed (when (and origin tname (some #(and (= tname (:name %)) (= "origin" (:remote %))) bms))
+                    (count (ids dir (str "::(" trev ") ~ ::remote_bookmarks(exact:" (lit tname) ", exact:'origin')"))))
+         tc (when (= 1 (count tcs)) (first tcs))
+         ws (workspace-facts dir)]
     {:repo dir :name (str (fs/file-name dir)) :op op :now (quot (System/currentTimeMillis) 1000)
      :trunk {:name tname :commit tc}
      :changes changes :workspaces ws
@@ -206,8 +208,8 @@
      :tracked-output (when (and tc tname) (tracked-output dir tc))
      :large (when (and tc tname) (large-files dir tc))
      :leftover-dirs (leftover-dirs dir (map :path ws))
-     :not-snabb (try (vec (distinct (map :path (snabb-only/findings dir)))) (catch Exception _ []))
-     :status (repos/status (repos/repo dir))}))
+     :not-snabb (if skip-snabb-only? [] (try (vec (distinct (map :path (snabb-only/findings dir)))) (catch Exception _ [])))
+     :status (repos/status (repos/repo dir))})))
 
 (defn- ancestors-in [by starts]
   (loop [seen #{} todo (vec (filter by starts))]

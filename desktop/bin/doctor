@@ -113,7 +113,7 @@
 (defn facts []
   (let [stale (future (edn-of "stale" "--edn"))
         control (future (control-loop-items))
-        plans (future (edn-of "jj-tidy" "--all" "--edn"))
+        plans (future (edn-of "jj-tidy" "--all" "--edn" "--no-snabb-only"))
         triage (future (edn-of "obs" "triage"))
         bazel (future (try {:ok (bazel-bases/orphans (bazel-bases/default-root))}
                            (catch Exception e {:error (or (ex-message e) (str e))})))

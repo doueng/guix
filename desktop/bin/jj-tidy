@@ -25,10 +25,12 @@
     (str "○ skipped (no remote): " (str/join ", " (map fs/file-name dirs))
          "  (jj git remote list is empty; --force tidies " (if (next dirs) "them" "it") " anyway)")))
 
-(defn- plans [dirs]
-  (for [d dirs]
-    (try (let [f (tidy/gather d)] [f (tidy/plan f)])
-         (catch Exception e [{:repo d :status {:name (str (fs/file-name d)) :error (ex-message e)}} {:actions [] :flags []}]))))
+(defn- plans
+  ([dirs] (plans dirs {}))
+  ([dirs opts]
+   (for [d dirs]
+     (try (let [f (tidy/gather d opts)] [f (tidy/plan f)])
+          (catch Exception e [{:repo d :status {:name (str (fs/file-name d)) :error (ex-message e)}} {:actions [] :flags []}])))))
 
 (defn- confirm? [repo n]
   (print (str "apply " n " action" (when (> n 1) "s") " in " repo "? [y/N] "))
@@ -87,13 +89,15 @@
 
     (flag "--notify") (notify! (:repos (targets true nil false)))
 
-    (flag "--edn") (let [{:keys [repos skipped]} (targets all? cmd force)]
-                      (prn (into (vec (for [[f pl] (plans repos)] (merge (select-keys f [:repo :status]) pl)))
+    (flag "--edn") (let [{:keys [repos skipped]} (targets all? cmd force)
+                         opts {:skip-snabb-only? (boolean (flag "--no-snabb-only"))}]
+                      (prn (into (vec (for [[f pl] (plans repos opts)] (merge (select-keys f [:repo :status]) pl)))
                                  (for [d skipped] {:repo d :skipped :no-remote}))))
 
     :else
-    (let [{:keys [repos skipped]} (targets all? cmd force)]
-      (doseq [[f pl] (plans repos)]
+    (let [{:keys [repos skipped]} (targets all? cmd force)
+          opts {:skip-snabb-only? (boolean (flag "--no-snabb-only"))}]
+      (doseq [[f pl] (plans repos opts)]
         (println (tidy/render f pl))
         (when (and (flag "--apply") (seq (:actions pl)))
           (if (or (flag "--yes") (confirm? (:repo f) (count (:actions pl))))

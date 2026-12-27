@@ -39,9 +39,11 @@
 (defn orphans
   "[{:path :workspace :bytes}] for each orphaned base directly under ROOT."
   [root]
-  (vec (for [base (when (fs/directory? root) (sort (map str (fs/list-dir root))))
-             :when (orphan? base)]
-         {:path base :workspace (workspace-of base) :bytes (disk-prune/bytes-on-disk base)})))
+  (->> (when (fs/directory? root) (sort (map str (fs/list-dir root))))
+       (filter orphan?)
+       (pmap (fn [base]
+               {:path base :workspace (workspace-of base) :bytes (disk-prune/bytes-on-disk base)}))
+       vec))
 
 (defn- shutdown!
   "Stop BASE's server. False when it is busy: --noblock_for_lock makes Bazel exit

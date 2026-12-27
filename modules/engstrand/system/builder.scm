@@ -223,7 +223,7 @@
                #$%sim-hunter-nightly
                #:user "prebuild")
         #~(job "20 2,8,14,20 * * *" #$%builder-reap-command)
-        #~(job "0 * * * *" "guix gc --free-space=30G")))
+        #~(job "0 * * * *" "guix gc --free-space=40G")))
 
 (define* (make-builder-os #:key bootstrap?)
   "Return the builder's operating system.  When BOOTSTRAP? is true, also admit
