@@ -15,7 +15,8 @@
             [spejare.paths :as paths]
             [spejare.perceive :as perceive]
             [spejare.props :as props]
-            [spejare.segel :as segel])
+            [spejare.segel :as segel]
+            [spejare.wire :as wire])
   (:import [java.net InetAddress ServerSocket StandardProtocolFamily UnixDomainSocketAddress]
            [java.nio ByteBuffer]
            [java.nio.channels ServerSocketChannel]))
@@ -444,9 +445,9 @@
                          (props/reached! (cond (= 1 n) :single (= :meaning habit) :agreed (= :place habit) :by-place :else habit))
                          (and (= trusted (= :jev tier))
                               (or (not trusted) (= [target] (map :id rects)))
-                              (= (first @orders) ids)
+                              (some #(= ids %) @orders)
                               (every? #(= (set ids) (set %)) @orders)
-                              (= (count @orders) (if (or (= 1 n) (= :unsure habit)) 1 2))))))))))
+                              (= (count @orders) (if (= 1 n) 1 2))))))))))
 
 (def gen-ocr-word (gen/elements ["save" "Save" "draft" "2026" "Årlig" "as," "quit"]))
 
@@ -719,3 +720,73 @@
                               (not (fs/exists? file {:nofollow-links true}))
                               (= (main/as-pointed kept now) (cond-> now same (assoc :cursor cursor)))
                               (= (main/as-pointed nil now) now)))))))))
+
+(deftest keepalive-reuses-one-socket-and-recovers-on-eviction
+  (props/check "keepalive socket" 40 #{:reused :reconnected}
+               (prop/for-all [calls (gen/vector (gen/elements [:ok :evict-after]) 2 8)]
+                 (with-dir
+                   (fn [dir]
+                     (let [path (str dir "/segel.sock")
+                           accepts (atom 0)]
+                       (wire/close-all!)
+                       (with-open [srv (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
+                         (.bind srv (UnixDomainSocketAddress/of path))
+                         (let [serving (future
+                                         (try
+                                           (while true
+                                             (with-open [ch (.accept srv)]
+                                               (swap! accepts inc)
+                                               (let [in (java.io.BufferedReader.
+                                                         (java.io.InputStreamReader.
+                                                          (java.nio.channels.Channels/newInputStream ch) "UTF-8"))]
+                                                 (loop []
+                                                   (when-let [line (.readLine in)]
+                                                     (let [reply (.getBytes (str "echo:" line "\n") "UTF-8")]
+                                                       (.write ch (ByteBuffer/wrap reply)))
+                                                     (when-not (str/starts-with? line "evict:")
+                                                       (recur)))))))
+                                           (catch Exception _ nil)))
+                               reqs (mapv (fn [i kind] (str (if (= :evict-after kind) "evict:" "ok:") i))
+                                          (range) calls)
+                               results (try
+                                         (mapv #(wire/ask-keepalive path % 2000 true) reqs)
+                                         (finally
+                                           (wire/close-all!)
+                                           (.close srv)
+                                           @serving))
+                               want (mapv #(str "echo:" %) reqs)
+                               evictions (count (filter #{:evict-after} (butlast calls)))]
+                           (when (= 1 @accepts) (props/reached! :reused))
+                           (when (> @accepts 1) (props/reached! :reconnected))
+                           (and (= want results)
+                                (= @accepts (inc evictions)))))))))))
+
+(deftest damage-noise-filter-rejects-target-hits-and-overflow
+  (props/check "damage noise" 300 #{:caret :off-target :hit-target :too-dirty :overflowed}
+               (prop/for-all [win-w (gen/choose 200 1600)
+                              win-h (gen/choose 200 1000)
+                              tx (gen/choose 40 120)
+                              ty (gen/choose 40 120)
+                              overflowed (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])
+                              kind (gen/elements [:caret-on-target :small-off-target :hit-target :big-off-target])]
+                 (let [win {:x 0 :y 0 :w win-w :h win-h}
+                       target {:x tx :y ty :w 20 :h 20}
+                       rects (case kind
+                               :caret-on-target [{:x (+ tx 5) :y (+ ty 2) :w 2 :h 16}]
+                               :small-off-target [{:x (- win-w 20) :y (- win-h 20) :w 12 :h 12}]
+                               :hit-target [{:x (- tx 8) :y ty :w 16 :h 16}]
+                               :big-off-target [{:x (+ tx 40) :y (+ ty 40) :w (- win-w tx 40) :h (- win-h ty 40)}])
+                       ok (segel/damage-noise-only? win target {:overflowed overflowed :rects rects})
+                       dirty-big (and (= :big-off-target kind)
+                                      (> (* 3 (long (:w (first rects))) (long (:h (first rects))))
+                                         (* (long win-w) (long win-h))))]
+                   (cond
+                     overflowed (props/reached! :overflowed)
+                     (= :caret-on-target kind) (props/reached! :caret)
+                     (= :small-off-target kind) (props/reached! :off-target)
+                     (= :hit-target kind) (props/reached! :hit-target)
+                     dirty-big (props/reached! :too-dirty))
+                   (= ok (boolean (and (not overflowed)
+                                       (or (= :caret-on-target kind)
+                                           (= :small-off-target kind)
+                                           (and (= :big-off-target kind) (not dirty-big))))))))))

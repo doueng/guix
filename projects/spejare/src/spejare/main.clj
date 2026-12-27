@@ -207,5 +207,6 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                    :usage (do (say (ex-message e)) (binding [*out* *err*] (println usage)) 2)
                    (do (say (ex-message e)) 1))))]
     (gate/close!)
+    (wire/close-all!)
     (shutdown-agents)
     (System/exit code)))

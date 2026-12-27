@@ -136,8 +136,16 @@
   [label]
   (if (< 80 (count label)) (str (subs label 0 79) "…") label))
 
+(defn- rebase-context
+  [obs on target-rect {:keys [kind escalated]}]
+  (when (and (:hash on) (:damage-seq obs) (not (rule-of kind)) (not escalated))
+    (cond-> {:since-seq (:damage-seq obs)
+             :win-rect (select-keys on [:x :y :w :h])
+             :allow-rebase true}
+      target-rect (assoc :target-rect target-rect))))
+
 (defn- attempt!
-  [{:keys [observe! act! approve! now-ms audit!]} {:keys [task deadline n]} planned {:keys [kind action label amount escalated]}]
+  [{:keys [observe! act! approve! now-ms audit!]} {:keys [task deadline n]} planned {:keys [kind action label amount escalated] :as step}]
   (let [t0 (now-ms)
         ask (fn [cap]
               (let [now (observe!)
@@ -159,7 +167,7 @@
                :spejare/escalated escalated
                :spejare/step-ms (- (now-ms) t0)})
     (when (not= :ok decision) (refuse! decision (:reason approval)))
-    (case (act! planned action)
+    (case (act! (cond-> planned (or (rule-of kind) escalated) (dissoc :allow-rebase)) action)
       :ok nil
       :stale (refuse! :stale-version)
       (refuse! (if (preempted? (observe!)) :human-preempted :executor-failed)))))
@@ -174,17 +182,22 @@
         {:keys [x y w h at]} (first rects)
         [out-w out-h] (:output start)
         [tx ty] (or at [(+ x (quot (or w 0) 2)) (+ y (quot (or h 0) 2))])
-        under (local/window-at start [tx ty])]
+        under (local/window-at start [tx ty])
+        target-rect (when under
+                      {:x (max 0 (- tx (:x under) 8))
+                       :y (max 0 (- ty (:y under) 8))
+                       :w 16 :h 16})
+        move-step {:kind :pointer-move :action {:move [tx ty]}}]
     (when-not (and (< -1 tx out-w) (< -1 ty out-h)) (refuse! :invalid-action "the target is off the screen"))
     ((:audit! port) @(:n session) {:spejare/tier tier})
-    (attempt! port session (scope start under) {:kind :pointer-move :action {:move [tx ty]}})
+    (attempt! port session (merge (scope start under) (rebase-context start under target-rect move-step)) move-step)
     (let [there (settle port #(same-window % under))
           now-under (local/window-at there [tx ty])]
       (when (if under
               (not= (place under) (place now-under))
               (not= (map place (:elements start)) (map place (:elements there))))
         (refuse! :stale-version))
-      {:obs there :on now-under :scope (scope there now-under)})))
+      {:obs there :on now-under :scope (scope there now-under) :target-rect target-rect})))
 
 (defn- key-aim
   [port]
@@ -203,7 +216,9 @@
           nil (partition-all type-chunk keys)))
 
 (defn- run-step! [port session {:keys [do target keys label kind amount]}]
-  (let [go! (fn [{:keys [obs on scope]} step] (attempt! port session scope (vet port obs on step)))]
+  (let [go! (fn [{:keys [obs on scope target-rect]} step]
+              (let [vetted (vet port obs on step)]
+                (attempt! port session (merge scope (rebase-context obs on target-rect vetted)) vetted)))]
     (case do
       :move (reach! port session target)
       :click (go! (reach! port session target)

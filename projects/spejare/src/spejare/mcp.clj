@@ -10,7 +10,8 @@
             [spejare.local :as local]
             [spejare.perceive :as perceive]
             [spejare.redact :as redact]
-            [spejare.segel :as segel])
+            [spejare.segel :as segel]
+            [spejare.wire :as wire])
   (:import [java.util Base64]))
 
 (def off-limits
@@ -322,5 +323,5 @@
 (defn -main [& _]
   (let [env (into {} (System/getenv))]
     (try (serve {:env env :port #(live-port env %)} (java.io.BufferedReader. *in*) *out*)
-         (finally (gate/close!)))
+         (finally (gate/close!) (wire/close-all!)))
     (shutdown-agents)))
