@@ -309,8 +309,9 @@
         selected (open-id s)
         pending-cards (set (keys (outgoing-by-card outgoing)))]
     [:section.list
-     [:header.lh [:h1 "utkik"]
-      [:a.link (app/place-link :inbox) "Inbox"]
+     [:header.lh [:h1 "Inbox"]
+      (when-not (u/router-off? (:inbox s))
+        [:a.link (app/place-link :inbox) "Inbox"])
       (for [{:keys [view label]} (app/places s) :when (not= :utkik view)]
         [:a.link (merge {:replicant/key label} (app/place-link view)) label])
       (app/live-view live)]
@@ -411,7 +412,7 @@
    [:div.kind (str from " · " (app/age-text at))]
    (into [:div.md] (app/markdown (str text)))])
 
-(defn- detail-view [{:keys [inbox threads thread-errors refused busy live] :as k} id]
+(defn- detail-view [{:keys [inbox threads thread-errors refused busy live] :as k} id s]
   (let [t (get threads id)
         row (some #(when (= id (:id %)) %) (mapcat :threads (:sections inbox)))
         {:keys [title status work-state source project trouble final final-from messages ticket archived-at cards badge] :as h} (or t row)
@@ -419,7 +420,7 @@
     [:section.detail {:replicant/key id}
      [:header.dh
       [:div.top
-       [:button.back {:type "button" :on {:click #(app/back! "#utkik")}} "‹ Utkik"]
+       [:button.back {:type "button" :on {:click #(app/back! (if (u/router-off? (:inbox s)) "#inbox" "#utkik"))}} "‹ Inbox"]
        [:span.id (when h (u/tag h))]
        (app/live-view live)]
       [:h1 (or title id)]
@@ -469,7 +470,7 @@
     [:div.app {:class (when id "show-detail")}
      (list-view k s)
      (if id
-       (detail-view k id)
+       (detail-view k id s)
        [:section.detail.none [:p.empty (if (pos? (get-in k [:inbox :badge] 0)) "Pick a thread" "Nothing needs you")]])
      (toast-view k)]))
 

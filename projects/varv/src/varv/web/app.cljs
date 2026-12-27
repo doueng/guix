@@ -983,12 +983,12 @@
    {:view :laptop :label "Laptop" :note "Uptime and reboot"}])
 
 (defn places
-  "The views besides varv's Inbox, in order: the desktop links them from the
+  "The views besides Inbox, in order: the desktop links them from the
   Inbox's header, the phone from its dock, those with a :note under More.
-  With the Router off utkik is the inbox, so it comes first."
+  With the Router off utkik IS Inbox, so neither Router nor a second Utkik tab appears."
   [{:keys [inbox]}]
   (if (utkik/router-off? inbox)
-    (sort-by #(not= :utkik (:view %)) (remove #(= :router (:view %)) all-places))
+    (remove #(#{:router :utkik} (:view %)) all-places)
     all-places))
 
 (defn place-link
@@ -1002,7 +1002,10 @@
 
 (defn- dock-view
   [{:keys [view sheet say-error] :as s}]
-  (let [here ({:thread :inbox :session :inbox :doc :docs} (first view) (first view))
+  (let [v (first view)
+        here (if (and (= :utkik v) (utkik/router-off? (:inbox s)))
+               :inbox
+               ({:thread :inbox :session :inbox :doc :docs} v v))
         {main false extra true} (group-by #(contains? % :note) (places s))
         tab (fn [v label shapes]
               [:a.dock-tab (cond-> (assoc (place-link v) :replicant/key label)
@@ -1620,7 +1623,7 @@
     :router (router-view s)
     :jj (lazy-view s :jj "jj")
     :term (lazy-view s :term "Term")
-    :utkik (lazy-view s :utkik "Utkik")
+    :utkik (lazy-view s :utkik "Inbox")
     :docs (docs-view s)
     :doc (doc-view s (second view))
     :heavy (heavy-view s)

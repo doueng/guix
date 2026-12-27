@@ -162,9 +162,10 @@
 
 (defn landing
   "The view to show for VIEW, which location HASH named, given varv's INBOX:
-  without a Router the page opens on utkik, and the Router's page is no more."
+  without a Router the unified Inbox is utkik, so #inbox, #router, and empty #
+  all show utkik under the Inbox name."
   [view hash inbox]
   (if (and (router-off? inbox)
-           (or (= [:router] view) (#{"" "#"} (str/trim (str hash)))))
+           (or (= [:inbox] view) (= [:router] view) (#{"" "#"} (str/trim (str hash)))))
     [:utkik ""]
     view))
