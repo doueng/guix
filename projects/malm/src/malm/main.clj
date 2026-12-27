@@ -75,25 +75,34 @@
 
 (defn module-files
   "Every .malm file the program at abs path main requires, directly or
-  through another module, with its Zig module text: {abs-path zig}."
+  through another module, with its emitted Zig text keyed by the exact
+  target .zig path (honoring custom :zig paths such as ../limits.zig)."
   [main imports]
-  (loop [todo (keep :abs imports), seen {}]
-    (if-let [p (first todo)]
-      (if (or (seen p) (= p main))
-        (recur (rest todo) seen)
-        (let [s (slurp p)
-              chk (m/checked-module s (file-dir p))]
-          (recur (concat (rest todo) (keep :abs (:imports chk)))
-                 (-> seen
-                     (assoc p (e/emit-module chk (fs-name p) nil))
-                     (into (zig-files p (:imports chk)))))))
-      seen)))
+  (let [imp-entries (fn [importer imps]
+                      (for [i imps :when (:abs i)]
+                        [(:abs i)
+                         (if (and (:zig-path i) (str/ends-with? (str (:zig-path i)) ".zig"))
+                           (str (fs/normalize (fs/path (fs/parent importer) (:zig-path i))))
+                           (str/replace (:abs i) #"\.malm$" "_malm.zig"))]))]
+    (loop [todo (imp-entries main imports), seen-src #{}, out {}]
+      (if-let [[src-p zig-p] (first todo)]
+        (if (or (seen-src [src-p zig-p]) (= src-p main))
+          (recur (rest todo) seen-src out)
+          (let [s (slurp src-p)
+                chk (m/checked-module s (file-dir src-p))
+                mz (e/emit-module chk (fs-name src-p) nil)]
+            (recur (concat (rest todo) (imp-entries src-p (:imports chk)))
+                   (conj seen-src [src-p zig-p])
+                   (-> out
+                       (assoc zig-p mz)
+                       (into (zig-files src-p (:imports chk)))))))
+        out))))
 
 (defn staged-root
   "A program that requires modules builds from a scratch tree: each module's
-  file_malm.zig where its .malm is, relative to the files' common directory,
-  the program beside its source and a root.zig at the top that re-exports
-  main (Zig will not import a file above the root file's directory)."
+  emitted .zig where its importer expects it, relative to the files' common
+  directory, the program beside its source and a root.zig at the top that
+  re-exports main (Zig will not import a file above the root file's directory)."
   [file z imports]
   (let [main (str (fs/normalize (fs/absolutize file)))
         mods (merge (zig-files main imports) (module-files main imports))
@@ -103,7 +112,7 @@
         stage (str (fs/create-temp-dir {:prefix "malm-build-"}))
         put! (fn [r text] (let [f (str stage "/" r)] (fs/create-dirs (fs/parent f)) (spit f text)))
         main-rel (str/replace (rel main) #"\.malm$" ".zig")]
-    (doseq [[p mz] mods] (put! (str/replace (rel p) #"\.malm$" "_malm.zig") mz))
+    (doseq [[p mz] mods] (put! (rel p) mz))
     (put! main-rel z)
     (put! "root.zig" (str "const app = @import(\"" main-rel "\");\n"
                           "pub const panic = app.panic;\npub const std_options = app.std_options;\npub const main = app.main;\n"))
@@ -119,7 +128,7 @@
         rel #(subs % (inc (count common)))
         put! (fn [r text] (let [f (str stage "/" r)] (fs/create-dirs (fs/parent f)) (spit f text)))
         main-rel (str/replace (rel main) #"\.malm$" "_analysis.zig")]
-    (doseq [[p mz] mods] (put! (str/replace (rel p) #"\.malm$" "_malm.zig") mz))
+    (doseq [[p mz] mods] (put! (rel p) mz))
     (put! main-rel z)
     (put! "root.zig" (str "comptime { _ = @import(\"" main-rel "\"); }\n"))
     (str stage "/root.zig")))
@@ -319,13 +328,15 @@
               (facts/build-facts file chk {:mode mode :verify v :codegen cg}))
         _ (when facts-out (facts/write-facts-json! facts-out doc))
         pub (when emit-factd?
-              (facts/publish-facts! doc {:sock (opts "--facts-sock")}))]
-    [0 (cond-> l
-         rs (assoc :manifest (smt/verdict-manifest chk rs))
-         want-cg? (assoc :mode mode :codegen (boolean (:ok cg)))
-         (and want-cg? (not (:ok cg))) (assoc :codegen-error (:error cg))
-         facts-out (assoc :facts-out facts-out)
-         pub (assoc :factd pub))]))
+              (facts/publish-facts! doc {:sock (opts "--facts-sock")}))
+        require-cg? (boolean (flags "--require-codegen"))
+        exit-code (if (and require-cg? (not (:ok cg))) 1 0)]
+    [exit-code (cond-> l
+                 rs (assoc :manifest (smt/verdict-manifest chk rs))
+                 want-cg? (assoc :mode mode :codegen (boolean (:ok cg)))
+                 (and want-cg? (not (:ok cg))) (assoc :codegen-error (:error cg))
+                 facts-out (assoc :facts-out facts-out)
+                 pub (assoc :factd pub))]))
 
 (defn pair-options
   "args as a map of flag to value when they are distinct pairs of allowed
@@ -499,7 +510,7 @@
     "map" (run-map file s dir (map-options more) flags)
     "build" (build file s (options more) flags)))
 
-(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify" "--manifest" "--no-cache" "--proved-elide" "--fail-on-unknown" "--codegen" "--emit-facts"})
+(def flag-words #{"--edn" "--with-verify" "--fmt" "--skip-verify" "--manifest" "--no-cache" "--proved-elide" "--fail-on-unknown" "--codegen" "--emit-facts" "--require-codegen"})
 
 (def commands #{"check" "emit" "run" "verify" "pbt" "quint" "emit-quint" "emit-glsl" "emit-bridge" "emit-dylib" "swap" "watch" "build" "emit-module" "expand" "map"})
 
@@ -539,6 +550,7 @@
                    (= (count flags) (count (filter flag-words args)))
                    (or (not (flags "--with-verify")) (= cmd "map"))
                    (or (not (flags "--codegen")) (= cmd "map"))
+                   (or (not (flags "--require-codegen")) (= cmd "map"))
                    (or (not (flags "--emit-facts")) (#{"map" "build" "emit" "emit-module"} cmd))
                    (or (not (flags "--fmt")) (#{"emit" "emit-module" "emit-dylib"} cmd))
                    (or (not (flags "--skip-verify")) (#{"swap" "watch"} cmd))

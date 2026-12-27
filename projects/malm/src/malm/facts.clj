@@ -32,16 +32,33 @@
 (defn- ast-nodes [roots]
   (mapcat #(when % (tree-seq coll? seq %)) roots))
 
-(defn- direct-call-names [f]
-  (->> (ast-nodes (concat [(:body f)] (:requires f) (:ensures f)))
-       (keep #(when (and (map? %) (= :call (:op %)) (not (:zig-fn %))) (:name %)))
-       distinct
-       sort
-       vec))
+(defn- resolve-imported-call
+  "If call-name is an alias-qualified call (e.g. \"clip/sat-i32\") to a Malm
+  function in imported-names via imported-aliases, return the target fn name;
+  otherwise return nil."
+  [call-name imported-aliases imported-names]
+  (when (string? call-name)
+    (if (contains? imported-names call-name)
+      call-name
+      (let [[a n] (str/split call-name #"/" 2)]
+        (when (and n (contains? imported-aliases a) (contains? imported-names n))
+          n)))))
+
+(defn- direct-call-names
+  ([f] (direct-call-names f #{} #{}))
+  ([f imported-aliases imported-names]
+   (->> (ast-nodes (concat [(:body f)] (:requires f) (:ensures f)))
+        (keep #(when (and (map? %) (= :call (:op %)))
+                 (if (:zig-fn %)
+                   (resolve-imported-call (:name %) imported-aliases imported-names)
+                   (:name %))))
+        distinct
+        sort
+        vec)))
 
 (defn- direct-effects
   "Direct effect reasons for checked function f: map of effect keyword -> first reason string."
-  [f]
+  [f imported-aliases imported-names]
   (let [nodes (filter #(and (map? %) (:op %))
                       (ast-nodes (concat [(:body f)] (:requires f) (:ensures f))))
         add (fn [m k reason] (if (contains? m k) m (assoc m k reason)))
@@ -57,9 +74,7 @@
              (seq (:refs f))
              (add :mutates (str "&mut param "
                                 (str/join ", " (for [i (sort (:refs f))]
-                                                 (nth (nth (:params f) i) 2)))))
-             (:opaque f)
-             (add :extern-call "^:opaque boundary"))]
+                                                 (nth (nth (:params f) i) 2))))))]
     (reduce
      (fn [m x]
        (case (:op x)
@@ -89,7 +104,8 @@
                    (add :may-trap "free! lifetime hazard"))
          :set (add m :mutates "set! mutation")
          :addr-mut (add m :mutates "addr-mut mutable pointer")
-         :call (if-let [target (:zig-fn x)]
+         :call (if-let [target (and (not (resolve-imported-call (:name x) imported-aliases imported-names))
+                                    (:zig-fn x))]
                  (cond-> (add m :extern-call (str "defextern " (:name x) " (" target ")"))
                    (syscall-ref? target)
                    (add :syscall (str "defextern " (:name x) " (" target ")")))
@@ -146,8 +162,10 @@
         gen-fns (for [g (:generics chk) f (:fns g)]
                   (assoc f :name (str (:name g) "/" (:name f))))
         all-fns (concat (:fns chk) imp-fns gen-fns)
-        call-graph (into {} (for [f all-fns] [(:name f) (direct-call-names f)]))
-        direct-map (into {} (for [f all-fns] [(:name f) (direct-effects f)]))]
+        imported-names (set (map :name imp-fns))
+        imported-aliases (set (keep #(when (:abs %) (:alias %)) (:imports chk)))
+        call-graph (into {} (for [f all-fns] [(:name f) (direct-call-names f imported-aliases imported-names)]))
+        direct-map (into {} (for [f all-fns] [(:name f) (direct-effects f imported-aliases imported-names)]))]
     (into {}
           (for [f all-fns
                 :let [nm (:name f)
@@ -516,18 +534,32 @@
             after-ll (str stage "/after.ll")
             opt-o (str stage "/opt.o")
             remarks-yaml (str stage "/remarks.yaml")
+            base-env (into {} (System/getenv))
+            writable-dir? (fn [p] (and (not (str/blank? p)) (fs/directory? p) (fs/writable? p)))
+            home-ok? (writable-dir? (get base-env "HOME"))
+            gcache-ok? (or (writable-dir? (get base-env "ZIG_GLOBAL_CACHE_DIR"))
+                           (and home-ok?
+                                (or (writable-dir? (str (get base-env "HOME") "/.cache"))
+                                    (fs/writable? (get base-env "HOME")))))
+            zig-env (cond-> (assoc base-env "ZIG_LOCAL_CACHE_DIR" (str stage "/zig-local-cache"))
+                      (not home-ok?) (assoc "HOME" stage
+                                            "XDG_CACHE_HOME" (str stage "/xdg-cache"))
+                      (not gcache-ok?) (assoc "ZIG_GLOBAL_CACHE_DIR" (str stage "/zig-global-cache")))
             r1 (sh/sh zig "build-obj" "-ODebug" "-fllvm"
                       (str "-femit-llvm-ir=" before-ll)
                       (str "-femit-llvm-bc=" before-bc)
                       "-fno-emit-bin"
-                      root-zig)]
+                      root-zig
+                      :env zig-env)]
         (if-not (zero? (:exit r1))
           {:ok false :stage :zig-build-obj :error (str/trim (str (:err r1) (:out r1)))}
           (let [r2 (sh/sh zig "cc" opt-flag "-c" before-bc
                           "-fsave-optimization-record"
                           (str "-foptimization-record-file=" remarks-yaml)
-                          "-o" opt-o)
-                r3 (sh/sh zig "cc" opt-flag "-S" "-emit-llvm" before-bc "-o" after-ll)]
+                          "-o" opt-o
+                          :env zig-env)
+                r3 (sh/sh zig "cc" opt-flag "-S" "-emit-llvm" before-bc "-o" after-ll
+                          :env zig-env)]
             (if-not (and (zero? (:exit r2)) (zero? (:exit r3)))
               {:ok false :stage :zig-cc
                :error (str/trim (str (:err r2) "\n" (:err r3)))}
@@ -597,6 +629,9 @@
   for direct JSON serialization as well as Clojure inspection)."
   [file chk & [{:keys [mode verify codegen]}]]
   (let [eff-map (analyze-effects chk)
+        imp-fns (if (map? (:imported-fns chk)) (vals (:imported-fns chk)) (:imported-fns chk))
+        imported-names (set (map :name imp-fns))
+        imported-aliases (set (keep #(when (:abs %) (:alias %)) (:imports chk)))
         cg-ok? (boolean (:ok codegen))
         cg-fns (:fns codegen)]
     (array-map
@@ -611,7 +646,7 @@
                   cg (get cg-fns nm)
                   effs (get eff-map nm)
                   vst (get verify nm)
-                  calls (direct-call-names f)]]
+                  calls (direct-call-names f imported-aliases imported-names)]]
         (array-map
          "name" nm
          "pub" (boolean (:pub f))

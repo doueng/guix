@@ -347,6 +347,26 @@
                   (and (= 0 c) (= true (:facts-codegen res)) (= "malm-facts/1" (:schema doc))
                        (= true (:codegen doc))
                        (= "42" (str/trim (:out (sh/sh bin-out)))))
+                  [c out err doc])
+          ;; Imported pure Malm function call must not be misclassified as extern_call
+          (let [main-fn (first (filter #(= "main" (:name %)) (:functions doc)))]
+            (check! "e2e multi-module pure import not extern_call"
+                    (= false (get-in main-fn [:effects :extern_call :present]))
+                    main-fn)))
+
+        ;; (b2) hyphenated defconst + ^:opaque regression under malm map --codegen --require-codegen
+        (let [mod-f (str tmp "/opaque_const.malm")
+              facts-out (str tmp "/opaque_const.json")
+              _ (spit mod-f (str "(defconst ^u64 max-ttl-ns 15000000000u64)\n"
+                                 "(defn ^:opaque ^bool ttl-ok [^u64 v] (<= v max-ttl-ns))\n"
+                                 "(defn ^bool check-ttl [^u64 v] (ttl-ok v))\n"))
+              [c out err] (run-main "map" mod-f "--codegen" "--require-codegen" "--mode" "fast" "--facts" facts-out)
+              doc (json/parse-string (slurp facts-out) true)
+              by-name (into {} (map (juxt :name identity) (:functions doc)))]
+          (check! "regression: hyphenated defconst + ^:opaque compiles and has zero extern_call"
+                  (and (= 0 c) (= true (:codegen doc))
+                       (= false (get-in by-name ["ttl-ok" :effects :extern_call :present]))
+                       (= false (get-in by-name ["check-ttl" :effects :extern_call :present])))
                   [c out err doc]))
 
         ;; (c) bad CLI invocations return exit 2

@@ -98,6 +98,121 @@ malm_emit = rule(
     },
 )
 
+def _malm_facts_impl(ctx):
+    out_name = ctx.attr.out_name or (ctx.label.name + ".json")
+    out = ctx.actions.declare_file(out_name)
+
+    args = ctx.actions.args()
+    args.add("map")
+    args.add(ctx.file.src)
+    args.add("--facts", out)
+    args.add("--mode", ctx.attr.mode)
+    if ctx.attr.require_codegen:
+        args.add("--require-codegen")
+
+    inc_dirs = depset(
+        [
+            (ctx.label.package + "/" + d if (ctx.label.package and not d.startswith("/")) else d)
+            for d in ctx.attr.include_dirs
+        ],
+        transitive = [d[MalmInfo].include_dirs for d in ctx.attr.deps],
+    )
+    for d in inc_dirs.to_list():
+        args.add("-I", d)
+
+    inputs = depset(
+        [ctx.file.src],
+        transitive = [d[MalmInfo].srcs for d in ctx.attr.deps],
+    )
+
+    ctx.actions.run(
+        executable = ctx.executable._malm,
+        arguments = [args],
+        inputs = inputs,
+        outputs = [out],
+        mnemonic = "MalmFacts",
+        progress_message = "Collecting Malm compiler facts %{input} -> %{output}",
+        use_default_shell_env = False,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+malm_facts = rule(
+    implementation = _malm_facts_impl,
+    attrs = {
+        "src": attr.label(allow_single_file = [".malm"], mandatory = True),
+        "out_name": attr.string(default = ""),
+        "deps": attr.label_list(providers = [MalmInfo]),
+        "include_dirs": attr.string_list(default = []),
+        "mode": attr.string(default = "fast"),
+        "require_codegen": attr.bool(default = True),
+        "_malm": attr.label(
+            default = Label("//tools/toolchains:malm"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
+def _edn_str(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+def _malm_effect_test_impl(ctx):
+    spec_file = ctx.actions.declare_file(ctx.label.name + "_spec.edn")
+    forbid_edn = "[" + " ".join([_edn_str(e) for e in ctx.attr.forbid_effects]) + "]"
+    allow_pairs = []
+    for k, vs in ctx.attr.allow_effects.items():
+        allow_pairs.append(_edn_str(k) + " [" + " ".join([_edn_str(v) for v in vs]) + "]")
+    allow_edn = "{" + " ".join(allow_pairs) + "}"
+    code_pairs = [_edn_str(k) + " " + str(v) for k, v in ctx.attr.max_code_bytes.items()]
+    ir_pairs = [_edn_str(k) + " " + str(v) for k, v in ctx.attr.max_ir_after.items()]
+    spec_content = (
+        "{:require-codegen " + ("true" if ctx.attr.require_codegen else "false") +
+        "\n :forbid-effects " + forbid_edn +
+        "\n :allow-effects " + allow_edn +
+        "\n :max-code-bytes {" + " ".join(code_pairs) + "}" +
+        "\n :max-ir-after {" + " ".join(ir_pairs) + "}}\n"
+    )
+    ctx.actions.write(output = spec_file, content = spec_content)
+
+    runner = ctx.actions.declare_file(ctx.label.name + "_runner.sh")
+    script = """#!/bin/sh
+set -eu
+exec "{snabb}" "{checker}" "{facts}" "{spec}"
+""".format(
+        snabb = ctx.executable._snabb.short_path,
+        checker = ctx.file._checker.short_path,
+        facts = ctx.file.facts.short_path,
+        spec = spec_file.short_path,
+    )
+    ctx.actions.write(output = runner, content = script, is_executable = True)
+
+    runfiles = ctx.runfiles(
+        files = [ctx.file.facts, spec_file, ctx.file._checker],
+    ).merge(ctx.attr._snabb[DefaultInfo].default_runfiles)
+    return [DefaultInfo(executable = runner, runfiles = runfiles)]
+
+malm_effect_test = rule(
+    implementation = _malm_effect_test_impl,
+    test = True,
+    attrs = {
+        "facts": attr.label(allow_single_file = [".json"], mandatory = True),
+        "forbid_effects": attr.string_list(default = []),
+        "allow_effects": attr.string_list_dict(default = {}),
+        "max_code_bytes": attr.string_dict(default = {}),
+        "max_ir_after": attr.string_dict(default = {}),
+        "require_codegen": attr.bool(default = True),
+        "_checker": attr.label(
+            default = Label("//tools/malm:check_facts.clj"),
+            allow_single_file = True,
+        ),
+        "_snabb": attr.label(
+            default = Label("//tools/toolchains:snabb"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
+
 def _malm_emit_rt_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.out_name)
     ctx.actions.run(
@@ -296,6 +411,12 @@ def malm_zig_module(
         quint = False,
         pbt = False,
         pbt_args = [],
+        facts = False,
+        facts_mode = "fast",
+        forbid_effects = [],
+        allow_effects = {},
+        max_code_bytes = {},
+        max_ir_after = {},
         visibility = None):
     """Macro: emit .malm -> .zig, expose as zig_library, and attach Z3 + Quint tests.
 
@@ -359,3 +480,24 @@ def malm_zig_module(
             extra_args = pbt_args,
             tags = ["malm", "pbt"],
         )
+    want_facts = facts or bool(forbid_effects) or bool(max_code_bytes) or bool(max_ir_after)
+    if want_facts:
+        facts_name = name + "_facts"
+        malm_facts(
+            name = facts_name,
+            src = src,
+            deps = e_deps,
+            include_dirs = include_dirs,
+            mode = facts_mode,
+            visibility = visibility,
+        )
+        if forbid_effects or max_code_bytes or max_ir_after:
+            malm_effect_test(
+                name = name + "_facts_test",
+                facts = ":" + facts_name,
+                forbid_effects = forbid_effects,
+                allow_effects = allow_effects,
+                max_code_bytes = max_code_bytes,
+                max_ir_after = max_ir_after,
+                tags = ["malm", "facts"],
+            )

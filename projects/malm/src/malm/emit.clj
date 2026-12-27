@@ -950,7 +950,7 @@ fn out(m__v: anytype) void {
   [{:keys [fns generics] :as prog} & [{:keys [mode proved-fns]}]]
   (let [fast? (boolean (#{"fast" "small" "ReleaseFast" "ReleaseSmall"} mode))]
     (binding [*labels* (atom 0)
-              *module?* true
+              *module?* false
               *force-safe-mode* (not fast?)
               *runtime-safety-off* fast?
               *proved-fns* (when (seq proved-fns) (set proved-fns))
