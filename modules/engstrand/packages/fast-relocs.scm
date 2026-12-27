@@ -13,7 +13,7 @@
             fast-relocs-package))
 
 (define %relr-ldflags "-Wl,-z,pack-relative-relocs")
-(define %fast-relocs-cflags "-fno-semantic-interposition")
+(define %fast-relocs-cflags "-fno-semantic-interposition -fno-plt")
 (define %fast-relocs-ldflags "-Wl,-Bsymbolic-functions -Wl,-z,pack-relative-relocs")
 
 (define (augment-configure-flag flags prefix extra)
