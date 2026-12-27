@@ -148,12 +148,19 @@
     (check! "the Router's page leads to Inbox" (wait! "document.querySelector('.uk-section') !== null && document.querySelector('.router') === null"))
     (ev "(location.hash = '#inbox', true)")
     (check! "#inbox shows the unified utkik Inbox" (wait! "document.querySelector('.lh h1').textContent === 'Inbox' && document.querySelector('.uk-section') !== null"))
-    (check! "without the inline Router box, while the movable bubble stays on every screen"
-            (and (= 0 (ev "document.querySelectorAll('.list > .say').length"))
+    (check! "without the inline Router box or top ingest bar, while the movable bubble stays on every screen"
+            (and (= 0 (ev "document.querySelectorAll('.list > .say, .list > .noted').length"))
                  (= 1 (ev "document.querySelectorAll('button.tell').length"))))
     (ev "(function(){const b=document.querySelector('button.tell');const r=b.getBoundingClientRect();b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerId:1,button:0,clientX:r.left+20,clientY:r.top+20}));b.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,pointerId:1,button:0,clientX:60,clientY:140}));b.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerId:1,button:0,clientX:60,clientY:140}));return true;})()")
     (check! "dragging the bubble moves and persists it"
             (wait! "Math.abs(document.querySelector('button.tell').getBoundingClientRect().left - 40) < 35 && localStorage.getItem('varv-tell-pos') !== null"))
+    (Thread/sleep 400)
+    (ev "(document.querySelector('button.tell').click(), true)")
+    (check! "tapping the bubble blooms a liquid glass pane covering about a third of the screen from the bubble"
+            (wait! "(function(){const g=document.querySelector('.say-glass');if(!g)return false;const r=g.getBoundingClientRect();const cs=getComputedStyle(g);const frac=r.height/window.innerHeight;return frac>=0.24&&frac<=0.45&&r.top<220&&(cs.backdropFilter||cs.webkitBackdropFilter||'').includes('blur');})()"))
+    (ev "(document.querySelector('.say-close').click(), true)")
+    (check! "closing shrinks and dismisses the glass pane"
+            (wait! "document.querySelector('.say-glass') === null"))
     (ev "(location.hash = '#T1', true)")
     (check! "direct varv thread links still open" (wait! "document.querySelector('.detail h1') !== null"))
     ((:shot d) (str (fs/path shots "8-cutover-inbox.png")))

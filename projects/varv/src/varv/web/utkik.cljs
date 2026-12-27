@@ -294,17 +294,7 @@
                 :on {:input (fn [e] (swap! app/drafts assoc draft-key (.. e -target -value)))}}]
    [:button.send {:type "submit" :disabled busy} "Send"]])
 
-(defn- ingest! [text]
-  (put! :ingesting true :error nil)
-  (-> (post! "/api/utkik/cmd" {:command "ingest!"
-                               :args {:source "phone" :actor "owner" :kind "explicit" :text text :async true}})
-      (.then (fn [r]
-               (say! (str "Sent to utkik" (when-let [t (:ticket r)] (str " (" t ")"))))
-               (kick!)))
-      (.catch (fn [e] (put! :error (.-message e))))
-      (.finally (fn [] (put! :ingesting false)))))
-
-(defn- list-view [{:keys [inbox live error limit ingesting outgoing swiped] f :filter} s]
+(defn- list-view [{:keys [inbox live error limit outgoing swiped] f :filter} s]
   (let [shown (u/shown-sections inbox f)
         selected (open-id s)
         pending-cards (set (keys (outgoing-by-card outgoing)))]
@@ -315,7 +305,6 @@
       (for [{:keys [view label]} (app/places s) :when (not= :utkik view)]
         [:a.link (merge {:replicant/key label} (app/place-link view)) label])
       (app/live-view live)]
-     [:div.noted (text-form [:utkik-ingest] "New request (#design / #small)" "" (boolean ingesting) ingest!)]
      [:div.chips
       (chip f "all" "All")
       (chip f "you" "Needs you" (when (pos? (:badge inbox 0)) [:span.vcount (str " " (:badge inbox))]))

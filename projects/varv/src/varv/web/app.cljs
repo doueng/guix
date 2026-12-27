@@ -927,13 +927,13 @@
                       :body (js/JSON.stringify (clj->js {:id (str "s-" (random-uuid)) :text text}))}))
           (.then (fn [r]
                    (swap! drafts dissoc :say)
-                   (.forEach (.querySelectorAll js/document ".say input") (fn [el] (set! (.-value el) "")))
+                   (.forEach (.querySelectorAll js/document ".say input, .say textarea") (fn [el] (set! (.-value el) "")))
                    (let [said (if utkik?
                                 (str "Sent to utkik" (when-let [t (:ticket r)] (str " (" t ")")))
                                 (if (:thread r) (str "Sent to " (:thread r)) "Sent to the Router"))]
                      (if sheet?
                        (let [toast {:text said}]
-                         (swap! state (fn [s] (cond-> (assoc s :toast toast) (= :say (:sheet s)) (assoc :sheet nil))))
+                         (swap! state (fn [s] (cond-> (assoc s :toast toast :say-closing false) (= :say (:sheet s)) (assoc :sheet nil))))
                          (js/setTimeout #(swap! state (fn [s] (cond-> s (identical? toast (:toast s)) (dissoc :toast)))) toast-ms))
                        (swap! state assoc :said said)))))
           (.catch (fn [e] (swap! state assoc (if sheet? :say-error :inbox-error) (.-message e))))
@@ -1001,7 +1001,7 @@
   (into [:svg {:viewBox "0 0 24 24" :fill "none" :stroke "currentColor" :stroke-width "1.75" :aria-hidden "true"}] shapes))
 
 (defn- dock-view
-  [{:keys [view sheet say-error] :as s}]
+  [{:keys [view sheet] :as s}]
   (let [v (first view)
         here (if (and (= :utkik v) (utkik/router-off? (:inbox s)))
                :inbox
@@ -1012,17 +1012,13 @@
                              (= v here) (assoc :aria-current "page"))
                (icon shapes) label])]
     [:div.dock-wrap {:replicant/key "dock"}
-     (when sheet
-       [:div.sheet-scrim {:replicant/key sheet
+     (when (= :more sheet)
+       [:div.sheet-scrim {:replicant/key :more
                           :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e)) (swap! state assoc :sheet nil)))}}
-        (if (= :say sheet)
-          [:div.sheet {:role "dialog" :aria-label "Message to the Router"}
-           (when say-error [:p.conflict say-error])
-           (say-view s)]
-          [:nav.sheet {:aria-label "More views"}
-           (for [{:keys [view label note]} extra]
-             [:a.sheet-row (assoc (place-link view) :replicant/key label)
-              [:b label] [:span note]])])])
+        [:nav.sheet {:aria-label "More views"}
+         (for [{:keys [view label note]} extra]
+           [:a.sheet-row (assoc (place-link view) :replicant/key label)
+            [:b label] [:span note]])]])
      [:nav.dock {:aria-label "Views"}
       (tab :inbox "Inbox" [[:path {:d "M22 12h-6l-2 3h-4l-2-3H2"}] [:path {:d "M5.5 5 2 12v7h20v-7l-3.5-7z"}]])
       (for [{:keys [view label icon]} main] (tab view label icon))
@@ -1696,6 +1692,109 @@
         (swap! tell-drag assoc :suppressed-until (+ (js/Date.now) 350))
         (save-tell-pos! (clamp-tell-pos x y))))))
 
+(defonce ^:private say-close-timer (atom nil))
+(defonce ^:private say-area-ref (atom nil))
+
+(defn- close-say! []
+  (when (= :say (:sheet @state))
+    (when-let [t @say-close-timer] (js/clearTimeout t))
+    (swap! state assoc :say-closing true)
+    (reset! say-close-timer
+            (js/setTimeout
+             (fn []
+               (reset! say-close-timer nil)
+               (swap! state (fn [s] (if (:say-closing s) (assoc s :sheet nil :say-closing false) s))))
+             190))))
+
+(defn- open-say! [el]
+  (when-let [t @say-close-timer] (js/clearTimeout t) (reset! say-close-timer nil))
+  (let [origin (when el
+                 (let [r (.getBoundingClientRect el)]
+                   {:x (+ (.-left r) (/ (.-width r) 2.0))
+                    :y (+ (.-top r) (/ (.-height r) 2.0))}))]
+    (swap! state assoc :sheet :say :say-closing false :say-error nil :say-origin origin)))
+
+(defn- toggle-say-tag! [tag]
+  (let [cur (str (get @drafts :say ""))
+        pat (js/RegExp. (str "(^|\\s)" tag "(?=\\s|$)"))
+        nxt (if (.test pat cur)
+              (str/trim (str/replace cur (re-pattern (str "(?:^|\\s+)" tag "(?=\\s|$)")) " "))
+              (if (str/blank? cur) (str tag " ") (str (str/trimr cur) " " tag " ")))]
+    (swap! drafts assoc :say nxt)
+    (when-let [el @say-area-ref]
+      (set! (.-value el) nxt)
+      (.focus el))
+    (swap! state assoc :say-tick (js/Date.now))))
+
+(defn- say-glass-style [origin]
+  (let [vv (.-visualViewport js/window)
+        vw (or (when vv (.-width vv)) js/innerWidth 390)
+        vh (or (when vv (.-height vv)) js/innerHeight 844)
+        vtop (or (when vv (.-offsetTop vv)) 0)
+        bx (or (:x origin) (- vw 40))
+        by (or (:y origin) (- (+ vtop vh) 90))
+        pw (js/Math.round (min 520 (max 260 (- vw 24))))
+        ph (js/Math.round (max 210 (min 320 (* vh 0.35))))
+        left (js/Math.round (/ (- vw pw) 2.0))
+        min-top (+ vtop 12)
+        max-top (max min-top (- (+ vtop vh) ph 12))
+        raw-top (if (> by (+ vtop (* vh 0.5)))
+                  (- (+ by 26) ph)
+                  (- by 26))
+        top (js/Math.round (max min-top (min max-top raw-top)))
+        ox (js/Math.round (max 18 (min (- pw 18) (- bx left))))
+        oy (js/Math.round (max 18 (min (- ph 18) (- by top))))]
+    {:left (str left "px")
+     :top (str top "px")
+     :width (str pw "px")
+     :height (str ph "px")
+     :transform-origin (str ox "px " oy "px")}))
+
+(defn- say-glass-sheet [{:keys [sheet say-closing say-origin say-error saying inbox]}]
+  (when (= :say sheet)
+    (let [utkik? (utkik/router-off? inbox)
+          draft (str (get @drafts :say ""))
+          has-tag? (fn [tag] (boolean (re-find (re-pattern (str "(?:^|\\s)" tag "(?:\\s|$)")) draft)))]
+      [:div.sheet-scrim.say-scrim
+       {:replicant/key :say
+        :class (when say-closing "closing")
+        :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e)) (close-say!)))}}
+       [:form.say.say-glass
+        {:role "dialog"
+         :aria-label "Message to the Router"
+         :class (when say-closing "closing")
+         :style (say-glass-style say-origin)
+         :on {:submit (fn [e] (.preventDefault e) (say!))
+              :keydown (fn [e]
+                         (cond
+                           (= "Escape" (.-key e)) (do (.preventDefault e) (close-say!))
+                           (and (= "Enter" (.-key e)) (or (.-metaKey e) (.-ctrlKey e)))
+                           (do (.preventDefault e) (say!))))}}
+        [:div.say-glass-head
+         [:span.say-title (if utkik? "New request" "Tell the Router")]
+         (when utkik?
+           [:div.say-tags
+            (for [tag ["#small" "#design"]]
+              [:button.say-tag {:replicant/key tag :type "button"
+                                :class (when (has-tag? tag) "on")
+                                :on {:click #(toggle-say-tag! tag)}}
+               tag])])
+         [:button.say-close {:type "button" :aria-label "Close" :on {:click close-say!}} "✕"]]
+        (when say-error [:p.conflict say-error])
+        [:textarea.say-area
+         {:placeholder (if utkik? "Write a request for the agents…" "Tell the Router…")
+          :aria-label "Message to the Router"
+          :enterkeyhint "enter"
+          :replicant/on-mount (fn [{:replicant/keys [node]}]
+                                (reset! say-area-ref node)
+                                (set! (.-value node) (get @drafts :say ""))
+                                (js/setTimeout #(try (.focus node #js {:preventScroll true}) (catch :default _ (.focus node))) 60))
+          :replicant/on-unmount (fn [_] (reset! say-area-ref nil))
+          :on {:input (fn [e] (swap! drafts assoc :say (.. e -target -value)))}}]
+        [:div.say-glass-foot
+         [:span.say-hint (if utkik? "Routes via utkik" "Routes via Router")]
+         [:button.say-send {:type "submit" :disabled saying} (if saying "Sending…" "Send")]]]])))
+
 (defn- tell-bubble [{:keys [sheet tell-pos]}]
   (when-not (= :say sheet)
     (let [pos (when tell-pos (clamp-tell-pos (:x tell-pos) (:y tell-pos)))]
@@ -1709,9 +1808,9 @@
                      :pointermove tell-pointer-move
                      :pointerup tell-pointer-end
                      :pointercancel tell-pointer-end
-                     :click (fn [_]
+                     :click (fn [e]
                               (when (> (js/Date.now) (:suppressed-until @tell-drag 0))
-                                (swap! state assoc :sheet :say :say-error nil)))}}
+                                (open-say! (.-currentTarget e))))}}
          pos (assoc :style {:left (str (:x pos) "px")
                             :top (str (:y pos) "px")
                             :right "auto"
@@ -1720,12 +1819,13 @@
 
 (defn- app-view
   [s]
-  [:div.frame.docked
+  [:div.frame.docked {:class (when (utkik/router-off? (:inbox s)) "router-off")}
    (biogate-banner s)
    (place-view s)
    (when (and (:toast s) (not (#{:inbox :thread} (first (:view s)))))
      [:div.toast {:role "status"} [:span (:text (:toast s))]])
    (tell-bubble s)
+   (say-glass-sheet s)
    (dock-view s)])
 
 (defonce touch (atom nil))
@@ -1915,7 +2015,14 @@
     (.addEventListener js/window "resize"
                        (fn [_]
                          (when-let [{:keys [x y]} (:tell-pos @state)]
-                           (swap! state assoc :tell-pos (clamp-tell-pos x y)))))
+                           (swap! state assoc :tell-pos (clamp-tell-pos x y)))
+                         (when (= :say (:sheet @state))
+                           (swap! state assoc :vv-tick (js/Date.now)))))
+    (when-let [vv (.-visualViewport js/window)]
+      (.addEventListener vv "resize"
+                         (fn [_]
+                           (when (= :say (:sheet @state))
+                             (swap! state assoc :vv-tick (js/Date.now))))))
     (.addEventListener js/window "hashchange" on-route!)
     (.addEventListener js/document "keydown" step-key!)
     (.addEventListener js/document "click"
