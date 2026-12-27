@@ -295,7 +295,7 @@
 
 (defn- locate-tiers
   [tiers private]
-  (cond-> tiers private (dissoc :vlm :local-vlm :d1 :d1-local :ocr)))
+  (cond-> tiers private (dissoc :local-vlm :d1 :ocr)))
 
 (defn- live-port
   [env task]

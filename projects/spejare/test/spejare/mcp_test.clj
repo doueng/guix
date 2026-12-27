@@ -335,7 +335,7 @@
                         (not-any? #{:approve :arm :act} (map :call (:log @world))))))))
 
 (deftest a-private-window-leaves-no-pixel-reading-tier
-  (let [tiers {:ocr :o :local-vlm :l :vlm :v :secrets ["s"]}]
+  (let [tiers {:ocr :o :local-vlm :l :d1 :d :secrets ["s"]}]
     (is (= {:secrets ["s"]} (#'mcp/locate-tiers tiers true)))
     (is (= tiers (#'mcp/locate-tiers tiers false)))))
 

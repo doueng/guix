@@ -77,17 +77,16 @@ click on `900,400` is an ordinary click, whatever is there.
 | local | the prompt gives numbers or points with the cursor, or no other tier answers | window names |
 | jev | TYPESAFE_API_KEY is set, and no `--image` | window names |
 | ocr | `tesseract` is on PATH, or SPEJARE_OCR_BIN names it | one cropped PPM picture, on this machine |
-| d1-local | SPEJARE_D1_URL is set (loopback Liquid `d1-2B` sidecar) | one cropped PNG picture, on this machine |
-| d1 | LIQUID_API_KEY is set (`d1.3` -> `d1.3-ultra` escalation + 2x zoom + batch grounding) | one cropped PNG picture |
 | local-vlm | SPEJARE_LOCAL_VLM_URL is set | one cropped PNG picture, on this machine |
-| vlm | OPENROUTER_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY is set | one cropped PNG picture |
+| d1 | OPENROUTER_API_KEY is set (`liquid/d1.3` -> `liquid/d1.3-ultra` via OpenRouter Decisions API + 2x zoom + batch grounding) | one cropped PNG picture |
 
-Without a key everything stays on this machine. With a VLM key, a picture of
-the screen goes to that provider when no tier above it answers, also when the
-local model is set but fails. `--image` needs one of the last three tiers. Keys
-are read from the environment. Values that look like secrets are cut from
-prompts, window names and error text, but not from pictures.
-SPEJARE_VLM_MODEL picks another model.
+Without a key everything stays on this machine. With `OPENROUTER_API_KEY`, a
+picture of the screen goes to OpenRouter's Decisions API (`liquid/d1.3`,
+escalating uncertain boxes to `liquid/d1.3-ultra`) when no local tier answers.
+`--image` needs one of the last three tiers. Keys are read from the
+environment. Values that look like secrets are cut from prompts, window names
+and error text, but not from pictures. `SPEJARE_D1_MODEL` and
+`SPEJARE_D1_ESCALATE_MODEL` override the OpenRouter Decisions models.
 
 - **This, here.** "click this", "circle what is under the cursor" and the like
   mean the topmost window under the cursor, or the cursor's place where no
