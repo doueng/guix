@@ -98,7 +98,7 @@ pub fn transcribe(e: *Engine, pcm: []const f32) []const u8 {
     if (pcm.len < limits.n_fft) return "";
     const n = @min(pcm.len, limits.max_samples);
     const t0 = now();
-    const frames = e.frontend.compute(pcm[0..n], e.work.mel);
+    const frames = e.frontend.computePool(&e.pool, pcm[0..n], e.work.mel);
     const t1 = now();
     const T = parakeet.encode(&e.model, &e.work, &e.pool, frames);
     const t2 = now();
