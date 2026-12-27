@@ -76,9 +76,11 @@ click on `900,400` is an ordinary click, whatever is there.
 |---|---|---|
 | local | the prompt gives numbers or points with the cursor, or no other tier answers | window names |
 | jev | TYPESAFE_API_KEY is set, and no `--image` | window names |
-| ocr | `tesseract` is on PATH, or SPEJARE_OCR_BIN names it | one cropped picture, on this machine |
-| local-vlm | SPEJARE_LOCAL_VLM_URL is set | one cropped picture, on this machine |
-| vlm | OPENROUTER_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY is set | one cropped picture |
+| ocr | `tesseract` is on PATH, or SPEJARE_OCR_BIN names it | one cropped PPM picture, on this machine |
+| d1-local | SPEJARE_D1_URL is set (loopback Liquid `d1-2B` sidecar) | one cropped PNG picture, on this machine |
+| d1 | LIQUID_API_KEY is set (`d1.3` -> `d1.3-ultra` escalation + 2x zoom + batch grounding) | one cropped PNG picture |
+| local-vlm | SPEJARE_LOCAL_VLM_URL is set | one cropped PNG picture, on this machine |
+| vlm | OPENROUTER_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY is set | one cropped PNG picture |
 
 Without a key everything stays on this machine. With a VLM key, a picture of
 the screen goes to that provider when no tier above it answers, also when the

@@ -14,6 +14,13 @@
            [java.util Base64 Random]))
 
 (def jev-threshold 0.75)
+(def d1-endpoint "https://api.liquid.ai/decisions/v1/systemone")
+(def d1-local-thresholds {:found-min 0.90 :conf-min 0.80})
+(def d1-remote-thresholds {:found-min 0.50 :conf-min 0.65 :escalate-from 0.50})
+(def d1-postcond-min 0.70)
+(def d1-local-postcond-min 0.80)
+(def d1-zoom-below 0.75)
+(def d1-max-batch 8)
 (def ^:private crop-width 1280)
 (def ^:private timeout-ms 15000)
 
@@ -43,13 +50,31 @@
     {:provider :local :endpoint url
      :model (or (not-empty (get env "SPEJARE_LOCAL_VLM_MODEL")) "gemma-4-E2B-it")}))
 
+(defn- local-d1 [env]
+  (when-let [url (not-empty (get env "SPEJARE_D1_URL"))]
+    (when-not (loopback? url)
+      (throw (ex-info "SPEJARE_D1_URL must be on 127.0.0.1, localhost or [::1]" {:error :usage})))
+    {:provider :d1-local :endpoint url
+     :model (or (not-empty (get env "SPEJARE_D1_LOCAL_MODEL")) "d1-2B")}))
+
+(defn- remote-d1 [env]
+  (when-let [k (not-empty (get env "LIQUID_API_KEY"))]
+    (let [model (or (not-empty (get env "SPEJARE_D1_MODEL")) "d1.3")
+          esc-env (not-empty (get env "SPEJARE_D1_ESCALATE_MODEL"))
+          escalate (cond
+                     (= "none" esc-env) nil
+                     esc-env esc-env
+                     (= "d1.3-ultra" model) nil
+                     :else "d1.3-ultra")]
+      {:provider :d1 :key k :endpoint d1-endpoint :model model :escalate-model escalate})))
+
 (declare capture)
 
 (defonce ^:private process-cache (atom []))
 
 (defn config
   "The tiers ENV has programs, URLs and keys for, and the secrets no request may
-  carry. Throws when the local model is not on this host."
+  carry. Throws when a local model URL is not on this host."
   [env]
   {:secrets (redact/env-secrets env)
    :cache process-cache
@@ -57,6 +82,8 @@
    :ocr (some-> (fs/which (or (not-empty (get env "SPEJARE_OCR_BIN")) "tesseract")
                           {:paths (fs/split-paths (get env "PATH" ""))})
                 str)
+   :d1-local (local-d1 env)
+   :d1 (remote-d1 env)
    :local-vlm (local-vlm env)
    :jev (when-let [k (not-empty (get env "TYPESAFE_API_KEY"))]
           {:key k :endpoint jev-endpoint})
@@ -207,6 +234,161 @@
   [obs region]
   (:bytes (capture-frame obs region {:format :png})))
 
+(defn- prob? [v]
+  (and (number? v) (<= 0.0 (double v) 1.0)))
+
+(defn parse-d1-box
+  "Parses one Liquid System One `box` answer into a screen rect in REGION with
+  :found and :confidence, or nil if absent/out-of-bounds."
+  [answer region]
+  (when (map? answer)
+    (let [found (get answer "found")
+          conf (get answer "confidence")
+          b (get answer "box")]
+      (when (and (prob? found) (prob? conf) (map? b))
+        (let [l (get b "left") t (get b "top") r (get b "right") bt (get b "bottom")]
+          (when (and (every? prob? [l t r bt])
+                     (<= (double l) (double r))
+                     (<= (double t) (double bt)))
+            (let [rw (double (:w region))
+                  rh (double (:h region))
+                  x1 (long (Math/floor (* (double l) rw)))
+                  y1 (long (Math/floor (* (double t) rh)))
+                  x2 (long (Math/ceil (* (double r) rw)))
+                  y2 (long (Math/ceil (* (double bt) rh)))]
+              {:x (+ (:x region) x1)
+               :y (+ (:y region) y1)
+               :w (max 1 (- x2 x1))
+               :h (max 1 (- y2 y1))
+               :found (double found)
+               :confidence (double conf)})))))))
+
+(defn- d1-accepted?
+  [box {:keys [found-min conf-min]}]
+  (boolean (and box (>= (:found box) found-min) (>= (:confidence box) conf-min))))
+
+(defn- d1-escalate?
+  [box {:keys [found-min conf-min escalate-from]}]
+  (boolean (and box (>= (:found box) found-min)
+                (>= (:confidence box) escalate-from)
+                (< (:confidence box) conf-min))))
+
+(defn zoom-region
+  "A 4x sub-region around BOX inside REGION (min 320x200, max half of REGION,
+  aspect <= 2:1) for 2x Retina refinement, or nil if REGION is too small or BOX
+  is already large."
+  [box region]
+  (let [rw (double (:w region))
+        rh (double (:h region))]
+    (when (and (>= rw 800.0) (>= rh 600.0) box)
+      (let [bw (double (:w box))
+            bh (double (:h box))
+            pw0 (Math/floor (min (max (* bw 4.0) 320.0) (/ rw 2.0)))
+            ph0 (Math/floor (min (max (* bh 4.0) 200.0) (/ rh 2.0)))
+            [pw ph] (cond
+                      (> pw0 (* ph0 2.0)) [pw0 (min rh (Math/ceil (/ pw0 2.0)))]
+                      (> ph0 (* pw0 2.0)) [(min rw (Math/ceil (/ ph0 2.0))) ph0]
+                      :else [pw0 ph0])]
+        (when (and (<= bw pw) (<= bh ph))
+          (let [cx (+ (double (:x box)) (/ bw 2.0))
+                cy (+ (double (:y box)) (/ bh 2.0))
+                rx (double (:x region))
+                ry (double (:y region))
+                left (max rx (min (- (+ rx rw) pw) (- cx (/ pw 2.0))))
+                top (max ry (min (- (+ ry rh) ph) (- cy (/ ph 2.0))))]
+            {:x (long (Math/floor left))
+             :y (long (Math/floor top))
+             :w (long pw)
+             :h (long ph)}))))))
+
+(defn d1-decide
+  "Calls a Liquid System One endpoint (remote or loopback) with PNGS and
+  QUESTIONS map. Secrets are scrubbed from state and instructions; bearer key is
+  never sent to a loopback endpoint."
+  [{:keys [provider key endpoint model]} secrets state pngs questions & [model-override]]
+  (let [local? (= :d1-local provider)
+        headers (if (and (not local?) key) {"Authorization" (str "Bearer " key)} {})
+        scrub-q (fn [[k q]]
+                  [k (cond-> (update q :instructions #(redact/scrub secrets %))
+                       (:criteria q) (update :criteria #(into {} (for [[ck cv] %] [ck (redact/scrub secrets cv)]))))])
+        body {:model (or model-override model)
+              :state (redact/scrub secrets state)
+              :images (mapv #(str "data:image/png;base64," (.encodeToString (Base64/getEncoder) ^bytes %)) pngs)
+              :questions (into {} (map scrub-q questions))}]
+    (post endpoint headers body (when local? @stay-put))))
+
+(defn- d1-query-boxes
+  [cfg secrets state png region named-prompts & [model-override]]
+  (when (and cfg (seq named-prompts))
+    (let [qs (into {} (map (fn [[k p]] [k {:type "box" :instructions p}]) named-prompts))
+          resp (d1-decide cfg secrets state [png] qs model-override)
+          answers (when (map? resp) (get resp "answers"))]
+      (into {} (for [[k _] named-prompts]
+                 [k (parse-d1-box (get answers k) region)])))))
+
+(defn- d1-find-batch
+  "Resolves NAMED-PROMPTS ([k prompt] ...) on PNG in REGION via :d1-local
+  (found>=0.90, conf>=0.80) and/or :d1 (d1.3 -> d1.3-ultra escalation). Returns
+  {k {:tier :d1-local|:d1 :rect ...}}."
+  [{:keys [d1-local d1 secrets]} png region named-prompts]
+  (let [state (str "A " (:w region) "x" (:h region) " application window.")
+        local-ans (when d1-local (d1-query-boxes d1-local secrets state png region named-prompts))
+        local-ok (into {} (for [[k _] named-prompts
+                                :let [b (get local-ans k)]
+                                :when (d1-accepted? b d1-local-thresholds)]
+                            [k {:tier :d1-local :rect b}]))
+        remaining (filterv (fn [[k _]] (not (contains? local-ok k))) named-prompts)]
+    (if (or (empty? remaining) (nil? d1))
+      local-ok
+      (let [first-ans (d1-query-boxes d1 secrets state png region remaining)
+            doubtful (when (:escalate-model d1)
+                       (filterv (fn [[k _]] (d1-escalate? (get first-ans k) d1-remote-thresholds)) remaining))
+            esc-ans (when (seq doubtful)
+                      (d1-query-boxes d1 secrets state png region doubtful (:escalate-model d1)))
+            merged (merge first-ans esc-ans)
+            remote-ok (into {} (for [[k _] remaining
+                                     :let [b (get merged k)]
+                                     :when (d1-accepted? b d1-remote-thresholds)]
+                                 [k {:tier :d1 :rect b}]))]
+        (merge local-ok remote-ok)))))
+
+(defn- d1-refine-zoom
+  [{:keys [d1 d1-local secrets]} obs prompt {:keys [tier rect] :as hit} region]
+  (if-let [zr (and (:socket obs) (< (:confidence rect) d1-zoom-below) (zoom-region rect region))]
+    (if-let [shot (capture-frame obs zr {:format :png :scale 2.0})]
+      (let [cfg (or d1 d1-local)
+            model (or (:escalate-model d1) (:model cfg))
+            state (str "A " (:w region) "x" (:h region) " application window. This image is a 2x enlarged crop around the candidate control.")
+            closer (get (d1-query-boxes cfg secrets state (:bytes shot) zr [["t0" prompt]] model) "t0")
+            thresh (if (= :d1-local tier) d1-local-thresholds d1-remote-thresholds)]
+        (if (and (d1-accepted? closer thresh) (> (:confidence closer) (:confidence rect)))
+          {:tier (if d1 :d1 :d1-local) :rect closer}
+          hit))
+      hit)
+    hit))
+
+(defn verify-change
+  "Compares BEFORE-PNG and AFTER-PNG with a 2-image Liquid System One `noul`
+  question for CONDITION. Escalates from :d1-local to :d1 when p < 0.80.
+  Returns {:yes bool :p double :tier kw} or nil if no d1 tier is configured."
+  [{:keys [d1-local d1 secrets]} before-png after-png condition]
+  (let [state "Image 1 is the window BEFORE the attempted action. Image 2 is the window AFTER."
+        qs {"postcond" {:type "noul"
+                        :instructions condition
+                        :criteria {"true" "The described postcondition clearly occurred and is visible."
+                                   "false" "The described postcondition did NOT occur or nothing meaningfully changed."}}}
+        ask (fn [cfg tier]
+              (when cfg
+                (let [resp (d1-decide cfg secrets state [before-png after-png] qs)
+                      p (get-in resp ["answers" "postcond" "noul"])]
+                  (when (prob? p)
+                    {:p (double p) :yes (>= (double p) d1-postcond-min) :tier tier}))))]
+    (if-let [loc (ask d1-local :d1-local)]
+      (if (or (>= (:p loc) d1-local-postcond-min) (nil? d1))
+        loc
+        (or (ask d1 :d1) loc))
+      (ask d1 :d1))))
+
 (defn- vlm-find [{:keys [endpoint provider] :as vlm} secrets prompt png region]
   (let [[headers body] (vlm-request vlm (str vlm-instructions (redact/scrub secrets prompt))
                                     (.encodeToString (Base64/getEncoder) png))]
@@ -244,12 +426,16 @@
       {:tier :ocr :rects [(update r :label #(redact/scrub secrets %))]})))
 
 (defn- vision-find
-  [{:keys [local-vlm vlm secrets]} prompt png region]
-  (some (fn [[tier model]]
-          (when model
-            (when-let [rects (seq (vlm-find model secrets prompt png region))]
-              {:tier tier :rects (vec rects)})))
-        [[:local-vlm local-vlm] [:vlm vlm]]))
+  [{:keys [d1-local d1 local-vlm vlm secrets] :as tiers} obs prompt png region]
+  (or (when (or d1-local d1)
+        (when-let [hit (get (d1-find-batch tiers png region [["t0" prompt]]) "t0")]
+          (let [{:keys [tier rect]} (d1-refine-zoom tiers obs prompt hit region)]
+            {:tier tier :rects [(dissoc rect :found :confidence)]})))
+      (some (fn [[tier model]]
+              (when model
+                (when-let [rects (seq (vlm-find model secrets prompt png region))]
+                  {:tier tier :rects (vec rects)})))
+            [[:local-vlm local-vlm] [:vlm vlm]])))
 
 (defn- shot-still?
   [obs pixels image expected-hash observe! shot]
@@ -259,12 +445,17 @@
     (nil? observe!) true
     :else (= pixels (shown (observe!)))))
 
+(defn- cache-key
+  [{:keys [cache ocr d1-local d1 local-vlm vlm]} pixels prompt]
+  (when (and cache pixels)
+    [pixels (same-words prompt) ocr
+     (map (juxt :endpoint :model) [d1-local d1 local-vlm vlm])]))
+
 (defn- pixels-find
-  [{:keys [cache observe! photograph ocr local-vlm vlm] :as tiers} prompt obs image]
+  [{:keys [cache observe! photograph ocr d1-local d1 local-vlm vlm] :as tiers} prompt obs image]
   (let [given (when image (Files/readAllBytes (fs/path image)))
         pixels (if image [(digest given) (:output obs)] (shown obs))
-        k (when (and cache pixels)
-            [pixels (same-words prompt) ocr (map (juxt :endpoint :model) [local-vlm vlm])])]
+        k (cache-key tiers pixels prompt)]
     (or (when k (cached cache k))
         (let [region (if image
                        {:x 0 :y 0 :w (first (:output obs)) :h (second (:output obs))}
@@ -273,6 +464,7 @@
               expected-hash (or (:hash focused) (:hash obs))
               win-opt (when (:hash focused) {:window (:window focused)})
               live? (and (not given) (= photograph capture))
+              has-vision? (boolean (or d1-local d1 local-vlm vlm))
               record! (fn [found shot]
                         (when (and k found (shot-still? obs pixels image expected-hash observe! shot))
                           (remember! cache k found))
@@ -282,27 +474,70 @@
                   (when-let [shot (capture-frame obs region (merge {:format :ppm} win-opt))]
                     (when-let [found (ocr-find tiers prompt (:bytes shot) region)]
                       (record! found shot))))
-                (when (or local-vlm vlm)
+                (when has-vision?
                   (when-let [shot (capture-frame obs region (merge {:format :png} win-opt))]
-                    (when-let [found (vision-find tiers prompt (:bytes shot) region)]
+                    (when-let [found (vision-find tiers obs prompt (:bytes shot) region)]
                       (record! found shot)))))
             (when-let [img (or given (photograph obs region))]
               (let [found (or (ocr-find tiers prompt img region)
-                              (vision-find tiers prompt img region))]
+                              (vision-find tiers obs prompt img region))]
                 (record! found {}))))))))
+
+(defn warm-batch!
+  "Grounds up to d1-max-batch distinct visual PROMPTS on OBS in a single Liquid
+  System One request and populates TIERS's cache for subsequent locate calls.
+  Returns the number of cached targets."
+  [{:keys [cache observe! photograph d1-local d1] :as tiers} prompts obs]
+  (let [pixels (shown obs)]
+    (if-not (and cache pixels (or d1-local d1))
+      0
+      (let [wanted (->> prompts
+                        (remove #(or (local/literal-rect %)
+                                     (local/pointed-at % obs)
+                                     (seq (local/match-elements % (:elements obs)))))
+                        (reduce (fn [acc p]
+                                  (let [w (same-words p)]
+                                    (if (or (contains? (:seen acc) w)
+                                            (cached cache (cache-key tiers pixels p)))
+                                      acc
+                                      (-> acc (update :seen conj w) (update :items conj p)))))
+                                {:seen #{} :items []})
+                        :items
+                        (take d1-max-batch)
+                        vec)]
+        (if (< (count wanted) 2)
+          0
+          (let [region (region-of obs)
+                focused (some #(when (:focused %) %) (:elements obs))
+                expected-hash (or (:hash focused) (:hash obs))
+                win-opt (when (:hash focused) {:window (:window focused)})
+                shot (if (= photograph capture)
+                       (capture-frame obs region (merge {:format :png} win-opt))
+                       (when-let [b (photograph obs region)] {:bytes b}))]
+            (if-let [png (:bytes shot)]
+              (let [named (mapv (fn [i p] [(str "t" i) p]) (range) wanted)
+                    hits (d1-find-batch tiers png region named)]
+                (if (and (seq hits) (shot-still? obs pixels nil expected-hash observe! shot))
+                  (count (for [[k p] named
+                               :let [hit (get hits k)]
+                               :when hit]
+                           (remember! cache (cache-key tiers pixels p)
+                                      {:tier (:tier hit) :rects [(dissoc (:rect hit) :found :confidence)]})))
+                  0))
+              0)))))))
 
 (defn locate
   "{:tier :rects} for PROMPT on OBS. IMAGE, a picture of the whole output,
   stands in for the screenshot and skips the cursor and tier 1, which cannot
   see it."
-  [{:keys [jev ocr local-vlm vlm secrets] :as tiers} prompt obs image]
+  [{:keys [jev ocr d1-local d1 local-vlm vlm secrets] :as tiers} prompt obs image]
   (or (when-let [r (or (local/literal-rect prompt)
                        (when-not image (local/pointed-at prompt obs)))]
         {:tier :local :rects [r]})
       (when (and jev (not image))
         (when-let [e (agreed-pick #(jev-pick jev secrets prompt %) (:elements obs))]
           {:tier :jev :rects [e]}))
-      (when (or ocr local-vlm vlm)
+      (when (or ocr d1-local d1 local-vlm vlm)
         (pixels-find tiers prompt obs image))
       {:tier :local :rects (local/match-elements prompt (:elements obs))}))
 

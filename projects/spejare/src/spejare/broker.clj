@@ -252,6 +252,10 @@
             (let [answer (arm! (:token approval))]
               (when (:missing answer) (refuse! :unavailable "this segel has no agent seat"))
               (when-let [why (:refused answer)] (refuse! :approval-required (str "segel: " why))))
+            (when-let [warm! (:warm-batch! port)]
+              (let [targets (vec (keep :target steps))]
+                (when (>= (count targets) 2)
+                  (warm! targets (settle port (constantly nil))))))
             (doseq [s steps] (run-step! port {:task task :deadline deadline :n n} s))
             (finish {:status :done})
             (catch clojure.lang.ExceptionInfo e

@@ -110,6 +110,7 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
         tiers (assoc tiers :observe! observe!)]
     {:observe! #(as-pointed snapshot (observe!))
      :locate (fn [prompt obs] (perceive/locate tiers prompt obs image))
+     :warm-batch! (when-not image (fn [prompts obs] (perceive/warm-batch! tiers prompts obs)))
      :second-opinion (when (:local-vlm tiers) #(perceive/second-opinion tiers %))
      :annotate! #(segel/set-annotations! segel-socket %)
      :clear! #(segel/clear-annotations! segel-socket)

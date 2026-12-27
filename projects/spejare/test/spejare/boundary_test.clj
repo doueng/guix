@@ -546,12 +546,20 @@
     [here (str scheme "://" host port "/v1/chat/completions")]))
 
 (deftest only-this-host-is-local
-  (props/check "local url" 200 #{:here :elsewhere}
-               (prop/for-all [[here url] (gen/one-of [gen-url (gen/fmap #(vector false %) (gen/elements ["localhost:8080" "file:///etc/passwd" "//localhost" " "]))])]
-                 (let [config (try (perceive/config {"SPEJARE_LOCAL_VLM_URL" url "OPENAI_API_KEY" "key-of-the-tier"})
+  (props/check "local url" 200 #{:here :elsewhere :d1-here :d1-elsewhere}
+               (prop/for-all [[here url] (gen/one-of [gen-url (gen/fmap #(vector false %) (gen/elements ["localhost:8080" "file:///etc/passwd" "//localhost" " "]))])
+                              which (gen/elements [:vlm :d1])]
+                 (let [env (if (= :vlm which)
+                             {"SPEJARE_LOCAL_VLM_URL" url "OPENAI_API_KEY" "key-of-the-tier"}
+                             {"SPEJARE_D1_URL" url "LIQUID_API_KEY" "key-of-the-tier"})
+                       config (try (perceive/config env)
                                    (catch clojure.lang.ExceptionInfo e (ex-data e)))]
-                   (props/reached! (if here :here :elsewhere))
-                   (if here (= url (get-in config [:local-vlm :endpoint])) (= {:error :usage} config))))))
+                   (props/reached! (case [which here]
+                                     [:vlm true] :here [:vlm false] :elsewhere
+                                     [:d1 true] :d1-here [:d1 false] :d1-elsewhere))
+                   (if here
+                     (= url (get-in config [(if (= :vlm which) :local-vlm :d1-local) :endpoint]))
+                     (= {:error :usage} config))))))
 
 (deftest the-local-model-comes-first-and-sends-nothing-on
   (props/check "local model" 60 #{:local :cloud :redirect}
@@ -790,3 +798,158 @@
                                        (or (= :caret-on-target kind)
                                            (= :small-off-target kind)
                                            (and (= :big-off-target kind) (not dirty-big))))))))))
+
+(deftest d1-box-grounding-enforces-bounds-thresholds-escalation-and-redaction
+  (props/check "d1 cascade" 80 #{:d1-local :d1-small :d1-escalated :rejected :bad-box}
+               (prop/for-all [scenario (gen/elements [:local-hit :local-low-conf-escalate-small
+                                                      :small-doubt-escalate-ultra :absent :bad-box])
+                              secret gen-secret]
+                 (let [local-bodies (atom [])
+                       remote-bodies (atom [])
+                       box-ok {"left" 0.25 "top" 0.20 "right" 0.50 "bottom" 0.40}
+                       box-bad {"left" 0.80 "top" 0.20 "right" 0.40 "bottom" 1.20}]
+                   (with-server
+                     (fn [body]
+                       (swap! remote-bodies conj body)
+                       (let [req (json/parse-string body)
+                             ultra? (= "d1.3-ultra" (get req "model"))
+                             ans (case scenario
+                                   :local-low-conf-escalate-small {"type" "box" "box" box-ok "found" 0.92 "confidence" 0.88}
+                                   :small-doubt-escalate-ultra
+                                   (if ultra?
+                                     {"type" "box" "box" box-ok "found" 0.95 "confidence" 0.91}
+                                     {"type" "box" "box" box-ok "found" 0.85 "confidence" 0.58})
+                                   :absent {"type" "box" "box" nil "found" 0.05 "confidence" 0.10}
+                                   :bad-box {"type" "box" "box" box-bad "found" 0.99 "confidence" 0.99}
+                                   {"type" "box" "box" nil "found" 0.0 "confidence" 0.0})]
+                         {:status 200 :body (json/generate-string {:model (get req "model") :answers {"t0" ans}})}))
+                     (fn [remote-url]
+                       (with-server
+                         (fn [body]
+                           (swap! local-bodies conj body)
+                           (let [ans (case scenario
+                                       :local-hit {"type" "box" "box" box-ok "found" 0.95 "confidence" 0.86}
+                                       :local-low-conf-escalate-small {"type" "box" "box" box-ok "found" 0.94 "confidence" 0.61}
+                                       {"type" "box" "box" nil "found" 0.10 "confidence" 0.10})]
+                             {:status 200 :body (json/generate-string {:model "d1-2B" :answers {"t0" ans}})}))
+                         (fn [local-url]
+                           (let [env {"SPEJARE_D1_URL" local-url "LIQUID_API_KEY" "liquid-secret-key" "MY_TOKEN" secret}
+                                 config (-> (perceive/config env)
+                                            (assoc :cache nil :ocr nil :photograph (fn [_ _] (.getBytes "png")))
+                                            (assoc-in [:d1 :endpoint] remote-url))
+                                 obs {:output [1000 800] :elements [{:id "w1" :window 1 :focused true :x 0 :y 0 :w 1000 :h 800
+                                                                     :hash "h1" :label "App" :class "chrome"}]}
+                                 found (perceive/locate config (str "click Save " secret) obs nil)
+                                 all-bodies (concat @local-bodies @remote-bodies)]
+                             (case scenario
+                               :local-hit (props/reached! :d1-local)
+                               :local-low-conf-escalate-small (props/reached! :d1-small)
+                               :small-doubt-escalate-ultra (props/reached! :d1-escalated)
+                               :absent (props/reached! :rejected)
+                               :bad-box (props/reached! :bad-box))
+                             (and (not-any? #(or (str/includes? % secret) (str/includes? % "liquid-secret-key")) all-bodies)
+                                  (case scenario
+                                    :local-hit (and (= :d1-local (:tier found)) (empty? @remote-bodies)
+                                                    (= [{:x 250 :y 160 :w 250 :h 160}] (:rects found)))
+                                    :local-low-conf-escalate-small (and (= :d1 (:tier found)) (= 1 (count @remote-bodies)))
+                                    :small-doubt-escalate-ultra (and (= :d1 (:tier found)) (= 2 (count @remote-bodies))
+                                                                     (= "d1.3-ultra" (get (json/parse-string (second @remote-bodies)) "model")))
+                                    (:absent :bad-box) (= :local (:tier found)))))))))))))
+
+(deftest d1-batch-grounds-multiple-referents-in-one-request-and-warms-cache
+  (props/check "d1 batch" 40 #{:batched :cache-hit :invalidated}
+               (prop/for-all [n (gen/choose 2 6)]
+                 (let [calls (atom 0)
+                       prompts (mapv #(str "button_" %) (range n))]
+                   (with-server
+                     (fn [body]
+                       (swap! calls inc)
+                       (let [qs (get (json/parse-string body) "questions")
+                             answers (into {} (map-indexed
+                                               (fn [i [k _]]
+                                                 [k {"type" "box"
+                                                     "box" {"left" (* 0.1 i) "top" 0.1 "right" (+ (* 0.1 i) 0.08) "bottom" 0.2}
+                                                     "found" 0.95 "confidence" 0.90}])
+                                               qs))]
+                         {:status 200 :body (json/generate-string {:model "d1.3" :answers answers})}))
+                     (fn [url]
+                       (let [cache (atom [])
+                             obs1 {:output [1000 800] :display "d" :hash "f1"
+                                   :elements [{:id "w1" :window 1 :focused true :x 0 :y 0 :w 1000 :h 800 :hash "w1h1" :label "App" :class "app"}]}
+                             obs2 (assoc-in obs1 [:elements 0 :hash] "w1h2")
+                             tiers (-> (perceive/config {"LIQUID_API_KEY" "k"})
+                                       (assoc :cache cache :ocr nil :observe! (constantly obs1)
+                                              :photograph (fn [_ _] (.getBytes "png")))
+                                       (assoc-in [:d1 :endpoint] url))
+                             warmed (perceive/warm-batch! tiers prompts obs1)
+                             after-warm @calls
+                             hits (mapv #(perceive/locate tiers % obs1 nil) prompts)
+                             after-hits @calls
+                             _ (perceive/locate (assoc tiers :observe! (constantly obs2)) (first prompts) obs2 nil)
+                             after-stale @calls]
+                         (when (= 1 after-warm) (props/reached! :batched))
+                         (when (= after-warm after-hits) (props/reached! :cache-hit))
+                         (when (= (inc after-hits) after-stale) (props/reached! :invalidated))
+                         (and (= n warmed)
+                              (= 1 after-warm)
+                              (= 1 after-hits)
+                              (= 2 after-stale)
+                              (every? #(= :d1 (:tier %)) hits)))))))))
+
+(deftest d1-verify-change-checks-two-images-and-escalates-when-unsure
+  (props/check "d1 noul" 60 #{:local-yes :escalated-yes :escalated-no}
+               (prop/for-all [p-local (gen/elements [0.92 0.55 0.15])
+                              p-remote (gen/elements [0.88 0.20])]
+                 (let [remote-calls (atom 0)
+                       img-counts (atom [])]
+                   (with-server
+                     (fn [body]
+                       (swap! remote-calls inc)
+                       (swap! img-counts conj (count (get (json/parse-string body) "images")))
+                       {:status 200 :body (json/generate-string {:model "d1.3" :answers {"postcond" {"type" "noul" "noul" p-remote}}})})
+                     (fn [remote-url]
+                       (with-server
+                         (fn [body]
+                           (swap! img-counts conj (count (get (json/parse-string body) "images")))
+                           {:status 200 :body (json/generate-string {:model "d1-2B" :answers {"postcond" {"type" "noul" "noul" p-local}}})})
+                         (fn [local-url]
+                           (let [tiers (-> (perceive/config {"SPEJARE_D1_URL" local-url "LIQUID_API_KEY" "k"})
+                                           (assoc-in [:d1 :endpoint] remote-url))
+                                 res (perceive/verify-change tiers (.getBytes "before") (.getBytes "after") "Did it open?")
+                                 stayed-local? (>= p-local perceive/d1-local-postcond-min)]
+                             (cond
+                               stayed-local? (props/reached! :local-yes)
+                               (:yes res) (props/reached! :escalated-yes)
+                               :else (props/reached! :escalated-no))
+                             (and (every? #(= 2 %) @img-counts)
+                                  (= (if stayed-local? 0 1) @remote-calls)
+                                  (= (:tier res) (if stayed-local? :d1-local :d1))
+                                  (= (:yes res) (>= (if stayed-local? p-local p-remote) perceive/d1-postcond-min))))))))))))
+
+(deftest zoom-region-bounds-are-always-inside-frame
+  (props/check "zoom region" 300 #{:zoomed :too-small :box-too-large}
+               (prop/for-all [rw (gen/one-of [(gen/choose 300 799) (gen/choose 800 2000)])
+                              rh (gen/one-of [(gen/choose 300 599) (gen/choose 600 1400)])
+                              rx (gen/choose 0 400)
+                              ry (gen/choose 0 400)
+                              bx-off (gen/choose 0 500)
+                              by-off (gen/choose 0 400)
+                              bw (gen/one-of [(gen/choose 10 150) (gen/choose 400 1200)])
+                              bh (gen/one-of [(gen/choose 10 120) (gen/choose 300 900)])]
+                 (let [region {:x rx :y ry :w rw :h rh}
+                       bw (min bw rw) bh (min bh rh)
+                       bx (+ rx (min bx-off (- rw bw)))
+                       by (+ ry (min by-off (- rh bh)))
+                       box {:x bx :y by :w bw :h bh}
+                       z (perceive/zoom-region box region)]
+                   (cond
+                     (or (< rw 800) (< rh 600)) (do (props/reached! :too-small) (nil? z))
+                     (nil? z) (do (props/reached! :box-too-large) true)
+                     :else (do (props/reached! :zoomed)
+                               (and (>= (:x z) rx)
+                                    (>= (:y z) ry)
+                                    (<= (+ (:x z) (:w z)) (+ rx rw))
+                                    (<= (+ (:y z) (:h z)) (+ ry rh))
+                                    (>= (:w z) 320) (>= (:h z) 200)
+                                    (<= (:w z) (* 2 (:h z)))
+                                    (<= (:h z) (* 2 (:w z))))))))))
