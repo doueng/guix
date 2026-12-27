@@ -793,17 +793,36 @@ fn popupRows(p: *const ed_mod.Popup) u16 {
     return @min(n + @intFromBool(p.title.len > 0), rows -| 3);
 }
 
-fn drawPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) void {
+const Box = struct {
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 0,
+    h: u16 = 0,
+
+    fn meets(b: Box, w: *const ed_mod.Window) bool {
+        return b.w > 0 and b.h > 0 and b.x < w.x + w.w and w.x < b.x + b.w and b.y < w.y + w.h and w.y < b.y + b.h;
+    }
+};
+
+fn cursorPopup(ed: *Editor, cursor_y: u16, cursor_x: u16) Box {
+    const p = &ed.popup;
+    if (!p.visible or !p.at_cursor) return .{};
+    const m: u16 = @intCast(@min(p.lines.items.len, p.room(rows)));
+    var wmax: u16 = 10;
+    const lo = @min(p.top, p.lines.items.len);
+    for (p.lines.items[lo..@min(lo + m, p.lines.items.len)]) |l| wmax = @max(wmax, @as(u16, @intCast(@min(l.len + 2, 60))));
+    const below = cursor_y + 1 + m < rows - 1;
+    return .{ .x = @min(cursor_x, cols -| wmax), .y = if (below) cursor_y + 1 else cursor_y -| m, .w = wmax, .h = m };
+}
+
+fn drawPopup(ed: *Editor, over: Box) void {
     const p = &ed.popup;
     if (!p.visible) return;
     if (p.at_cursor) {
-        const m: u16 = @intCast(@min(p.lines.items.len, p.room(rows)));
-        var wmax: u16 = 10;
-        const lo = @min(p.top, p.lines.items.len);
-        for (p.lines.items[lo..@min(lo + m, p.lines.items.len)]) |l| wmax = @max(wmax, @as(u16, @intCast(@min(l.len + 2, 60))));
-        const below = cursor_y + 1 + m < rows - 1;
-        const y0: u16 = if (below) cursor_y + 1 else cursor_y -| m;
-        const x0: u16 = @min(cursor_x, cols -| wmax);
+        const x0 = over.x;
+        const y0 = over.y;
+        const m = over.h;
+        const wmax = over.w;
         var i: u16 = 0;
         while (i < m) : (i += 1) {
             const sel = @as(i32, i) + @as(i32, @intCast(p.top)) == p.selected;
@@ -869,8 +888,21 @@ fn drawSeparators(ed: *Editor) void {
     }
 }
 
+const expect_ms = 250;
+var expected: ?struct { on: u1, until: i64 } = null;
+
+/// Tern asked the terminal to focus ON's pane. A report from the other pane
+/// that arrives before ON's own was sent before that request.
+pub fn expectFocus(on: u1) void {
+    expected = .{ .on = on, .until = sys.milliTimestamp() + expect_ms };
+}
+
 pub fn syncFocus(ed: *Editor, v: *Vim) void {
     const on = term.takeFocus() orelse return;
+    if (expected) |e| {
+        if (on != e.on and sys.milliTimestamp() < e.until) return;
+        expected = null;
+    }
     const split_at = ed.pair_split;
     if (split_at == 0 or @intFromBool(ed.wins[ed.cur].y >= split_at) == on) return;
     for (&ed.wins, 0..) |*w, i| if (w.used and @intFromBool(w.y >= split_at) == on) {
@@ -881,15 +913,17 @@ pub fn syncFocus(ed: *Editor, v: *Vim) void {
 }
 
 var doc_views: [ed_mod.wins_max]doc_sgtg2.View = undefined;
-fn docViews(ed: *Editor, v: *Vim, r0: u16, r1: u16) []const doc_sgtg2.View {
+fn docViews(ed: *Editor, v: *Vim, over: Box, r0: u16, r1: u16) []const doc_sgtg2.View {
     const p = &ed.popup;
-    if (v.mode == .insert or v.mode == .replace or (p.visible and p.at_cursor)) return &.{};
-    const free = if (p.visible) rows -| 2 -| popupRows(p) else rows;
+    const raw = v.mode == .insert or v.mode == .replace or (p.visible and p.at_cursor);
+    const free = if (p.visible and !p.at_cursor) rows -| 2 -| popupRows(p) else rows;
     var shown: usize = 0;
     for (&ed.wins) |*w| shown += @intFromBool(w.used);
     var n: usize = 0;
     for (&ed.wins, 0..) |*w, i| {
         if (!w.used or w.y < r0 or w.y >= r1 or w.y >= free or w.w < doc.min_cols) continue;
+        // A doc is painted over the cells, so it would hide a popup that reaches into it.
+        if ((raw and i == ed.cur) or over.meets(w)) continue;
         const s = ed.slot(w.buf) orelse continue;
         const b = s.buf orelse continue;
         if (!s.doc.ok or s.doc.edits != b.edits) continue;
@@ -954,7 +988,8 @@ pub fn frame(ed: *Editor, v: *Vim) void {
     var cx: u16 = if (wrapped) w.cell_x else w.x + gut + @as(u16, @intCast(@min(col -| w.left, w.w)));
     const bottom = drawBottom(ed, v);
     if (glassAbove(ed)) clearBg(rows - 1, rows, 0, cols);
-    drawPopup(ed, cy, cx);
+    const over = cursorPopup(ed, cy, cx);
+    drawPopup(ed, over);
     if (bottom) |x| {
         cy = rows - 1;
         cx = x;
@@ -976,10 +1011,16 @@ pub fn frame(ed: *Editor, v: *Vim) void {
             const bot_r = rows -| top_r;
             if (term.cellSizeOf(1)) |px| sgtg2_backend.pair.syncMetrics(px.w, px.h);
             sgtg2_backend.pair.glass = ed.opts.glass;
-            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r, docViews(ed, v, 0, top_r));
-            sgtg2_backend.pair.publishGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r, docViews(ed, v, top_r, rows));
+            const top_new = sgtg2_backend.global.prepareGridSlice(&grid, &prev, &prev_valid, 0, top_r, cols, cy, cx, cur_style, cur_vis and cy < top_r, docViews(ed, v, over, 0, top_r));
+            const bot_new = sgtg2_backend.pair.prepareGridSlice(&grid, &prev, &prev_pair_valid, top_r, bot_r, cols, cy -| top_r, cx, cur_style, cur_vis and cy >= top_r, docViews(ed, v, over, top_r, rows));
+            // Both are painted before either is shown: the host may draw between two wakes,
+            // and a focus moving between the panes would show no frame, or two.
+            if (top_new) sgtg2_backend.global.commitOnly();
+            if (bot_new) sgtg2_backend.pair.commitOnly();
+            if (top_new) sgtg2_backend.global.wakeOnly();
+            if (bot_new) sgtg2_backend.pair.wakeOnly();
         } else {
-            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis, docViews(ed, v, 0, rows));
+            sgtg2_backend.global.publishGridSlice(&grid, &prev, &prev_valid, 0, rows, cols, cy, cx, cur_style, cur_vis, docViews(ed, v, over, 0, rows));
         }
         term.flush();
         return;
@@ -1860,7 +1901,9 @@ test "property: the one frame is around the window the next key goes to, whichev
     const frame_rgba = doc_sgtg2.frame_rgba;
     const blue_sel: u32 = 0x2efab489;
     var reach: struct { four_edges: [2]usize = .{ 0, 0 }, inner: usize = 0, full: usize = 0, away: usize = 0, before: usize = 0, single: usize = 0, alone: usize = 0, blue: usize = 0 } = .{};
-    const Op = enum { select, focus, stray, idle };
+    var asked: struct { stale: usize = 0, late: usize = 0 } = .{};
+    const Op = enum { select, focus, stray, idle, ask };
+    defer expected = null;
     for (0..test_seed.scale(40)) |trial| {
         errdefer test_seed.reportCase(seed, trial, "the frame is not around the window that gets the keys");
         const ed = try gpa.create(Editor);
@@ -1999,6 +2042,32 @@ test "property: the one frame is around the window the next key goes to, whichev
                     while (term.pending()) _ = term.next();
                 },
                 .idle => {},
+                .ask => if (two) {
+                    want = r.uintLessThan(usize, 2);
+                    ed.cur = @intCast(wins[want]);
+                    expectFocus(@intCast(want));
+                    had_focus = true;
+                    const report = struct {
+                        fn from(fds: [2][2]i32, pane: usize) !void {
+                            const say = "\x1b[I";
+                            try std.testing.expectEqual(say.len, std.os.linux.write(fds[pane][1], say, say.len));
+                            try std.testing.expect(term.fillFrom(@intCast(pane)));
+                            while (term.pending()) _ = term.next();
+                        }
+                    }.from;
+                    for (0..r.uintLessThan(usize, 3)) |_| {
+                        try report(keys_in, 1 - want);
+                        frame(ed, &v);
+                        try t.expectEqual(wins[want], ed.cur);
+                        asked.stale += 1;
+                    }
+                    if (r.boolean()) try report(keys_in, want) else {
+                        expected.?.until = 0;
+                        try report(keys_in, 1 - want);
+                        want = 1 - want;
+                        asked.late += 1;
+                    }
+                },
             };
             frame(ed, &v);
             try t.expectEqual(wins[want], ed.cur);
@@ -2042,6 +2111,247 @@ test "property: the one frame is around the window the next key goes to, whichev
     }
     try t.expect(reach.four_edges[0] > 0 and reach.four_edges[1] > 0 and reach.inner > 0);
     try t.expect(reach.full > 0 and reach.away > 0 and reach.before > 0 and reach.single > 0 and reach.alone > 0 and reach.blue > 0);
+    try t.expect(asked.stale > 0 and asked.late > 0);
+}
+
+test "property: the active window's mode and popup leave every other doc window as it was, on both surfaces (U38)" {
+    const t = std.testing;
+    const proto = @import("sgtg2");
+    const linux = std.os.linux;
+    const seed = test_seed.get(38);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const Pane = struct { spans: std.ArrayList(proto.TextSpan) = .empty, bytes: std.ArrayList(u8) = .empty, rects: std.ArrayList(proto.LayerRect) = .empty };
+    var reach: struct { kept: usize = 0, covered: usize = 0, other_pane: usize = 0, drawer: usize = 0, insert: usize = 0, popup: usize = 0 } = .{};
+    for (0..test_seed.scale(60)) |trial| {
+        errdefer test_seed.reportCase(seed, trial, "another window's doc changed");
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        ed.opts.glass = r.boolean();
+        const two = r.boolean();
+        const top_n = r.intRangeAtMost(u16, 14, 50);
+        const bot_n = r.intRangeAtMost(u16, 4, 20);
+        const cols_n = r.intRangeAtMost(u16, 24, 160);
+        var hs: [3]ed_mod.Handle = undefined;
+        for (&hs, [_][]const u8{ "*thread*", "*threads*", "*write*" }, 0..) |*h, name, i| {
+            var d: doc.Doc = .{};
+            const lines = try doc.genDoc(r, &d, gpa);
+            var txt: std.ArrayList(u8) = .empty;
+            defer txt.deinit(t.allocator);
+            for (0..lines) |l| try txt.print(t.allocator, "{s}line {d}", .{ if (l > 0) "\n" else "", l });
+            h.* = try ed.scratch(name, txt.items);
+            const s = ed.slot(h.*).?;
+            s.doc = d;
+            s.doc.edits = if (i < 2 or r.boolean()) s.buf.?.edits else std.math.maxInt(u64);
+        }
+        defer for (hs) |h| ed.slot(h).?.doc.deinit(gpa);
+        const saved = .{ sgtg2_backend.global, sgtg2_backend.pair };
+        defer {
+            sgtg2_backend.pair.deinit();
+            sgtg2_backend.global.deinit();
+            sgtg2_backend.global = saved[0];
+            sgtg2_backend.pair = saved[1];
+        }
+        sgtg2_backend.global = .{ .probed = true };
+        sgtg2_backend.pair = .{ .probed = true, .sid_hi = 0x54455250_00000000 };
+        const backs = [_]*sgtg2_backend.Backend{ &sgtg2_backend.global, &sgtg2_backend.pair };
+        const terms: usize = if (two) 2 else 1;
+        var peers: [2]i32 = @splat(-1);
+        defer for (peers) |fd| if (fd >= 0) sys.close(fd);
+        for (0..terms) |i| {
+            var sv: [2]i32 = undefined;
+            try t.expectEqual(@as(usize, 0), linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sv));
+            peers[i] = sv[1];
+            try t.expect(backs[i].attachSocket(sv[0], true));
+            var buf: [256]u8 = undefined;
+            var fds: [proto.MAX_CTRL_FDS]i32 = @splat(-1);
+            const bind = try proto.recvMsgWithFds(sv[1], &buf, &fds);
+            for (fds[0..bind.fd_count]) |fd| sys.close(fd);
+        }
+        const top = try testPty(if (two) top_n else top_n + bot_n, cols_n);
+        const bot = try testPty(bot_n, cols_n);
+        defer for ([_]std.posix.fd_t{ top.master, top.slave, bot.master, bot.slave }) |fd| sys.close(fd);
+        const saved_out = term.fd_out;
+        defer term.fd_out = saved_out;
+        term.fd_out = .{ top.slave, if (two) bot.slave else -1 };
+        defer invalidate();
+        invalidate();
+        var v = engine.Vim{ .ed = ed };
+        ed.show(hs[0]);
+        const top_i = ed.cur;
+        try ed.splitBelow(bot_n);
+        ed.show(hs[1]);
+        const list_i = ed.cur;
+        ed.cur = top_i;
+        const drawer = r.boolean();
+        if (drawer) {
+            try ed.splitBelow(6);
+            ed.show(hs[2]);
+        }
+        if (r.uintLessThan(u8, 3) == 0) ed.cur = list_i;
+        frame(ed, &v);
+        const take = struct {
+            fn of(w: *const ed_mod.Window, split_at: u16, on_two: bool, out: *Pane) !void {
+                const low = on_two and w.y >= split_at;
+                const b = if (low) &sgtg2_backend.pair else &sgtg2_backend.global;
+                const slab = b.slab.?;
+                const slot = &slab.slots[slab.hdr.published_slot];
+                const y0 = @as(f32, @floatFromInt(w.y - if (low) split_at else 0)) * @as(f32, @floatFromInt(b.cell_h));
+                const y1 = y0 + @as(f32, @floatFromInt(w.h)) * @as(f32, @floatFromInt(b.cell_h));
+                for (slot.spans[0..slot.meta.span_count]) |sp| {
+                    if (sp.y_px < y0 or sp.y_px >= y1) continue;
+                    var same_place = sp;
+                    same_place.utf8_off = @intCast(out.bytes.items.len);
+                    try out.bytes.appendSlice(t.allocator, slot.utf8_arena[sp.utf8_off..][0..sp.utf8_len]);
+                    try out.spans.append(t.allocator, same_place);
+                }
+                for (slot.rects[0..slot.meta.rect_count]) |rc| {
+                    if (rc.y_px < y0 or rc.y_px >= y1 or rc.border_rgba == doc_sgtg2.frame_rgba) continue;
+                    try out.rects.append(t.allocator, rc);
+                }
+            }
+        }.of;
+        var plain: [ed_mod.wins_max]Pane = @splat(.{});
+        defer for (&plain) |*p| {
+            p.spans.deinit(t.allocator);
+            p.bytes.deinit(t.allocator);
+            p.rects.deinit(t.allocator);
+        };
+        for (&ed.wins, &plain) |*w, *p| if (w.used) try take(w, split, two, p);
+        const p = &ed.popup;
+        defer {
+            for (p.lines.items) |l| gpa.free(l);
+            p.lines.deinit(gpa);
+            p.* = .{};
+        }
+        for (0..r.intRangeAtMost(usize, 1, 12)) |i| try p.lines.append(gpa, try std.fmt.allocPrint(gpa, "pick {d}", .{i}));
+        p.at_cursor = true;
+        for (0..6) |_| {
+            v.mode = ([_]@TypeOf(v.mode){ .normal, .insert, .replace })[r.uintLessThan(usize, 3)];
+            p.visible = r.uintLessThan(u8, 3) == 0;
+            frame(ed, &v);
+            const w0 = ed.win();
+            const at_y = if (ed.wraps(ed.curSlot())) w0.cell_y else w0.y + @as(u16, @intCast(@min(fold.count(ed.hidden(w0.buf), w0.top, text.lineOf(ed.curBuf(), w0.cursor)), ed.textRows(w0) -| 1)));
+            const at_x = if (ed.wraps(ed.curSlot())) w0.cell_x else w0.x + ed.gutter(ed.curSlot());
+            const over = cursorPopup(ed, at_y, at_x);
+            for (&ed.wins, 0..) |*w, i| {
+                if (!w.used or i == ed.cur) continue;
+                if (over.meets(w)) {
+                    reach.covered += 1;
+                    continue;
+                }
+                var now: Pane = .{};
+                defer {
+                    now.spans.deinit(t.allocator);
+                    now.bytes.deinit(t.allocator);
+                    now.rects.deinit(t.allocator);
+                }
+                try take(w, split, two, &now);
+                try t.expectEqualSlices(proto.TextSpan, plain[i].spans.items, now.spans.items);
+                try t.expectEqualStrings(plain[i].bytes.items, now.bytes.items);
+                try t.expectEqualSlices(proto.LayerRect, plain[i].rects.items, now.rects.items);
+                if (now.spans.items.len == 0) continue;
+                reach.kept += 1;
+                reach.other_pane += @intFromBool(two and (w.y >= split) != (w0.y >= split));
+                reach.drawer += @intFromBool(drawer);
+                reach.insert += @intFromBool(v.mode != .normal);
+                reach.popup += @intFromBool(p.visible);
+            }
+            if (!p.visible) continue;
+            var shown: usize = 0;
+            for (0..over.h) |k| {
+                const low = two and over.y + k >= split;
+                const slab = backs[@intFromBool(low)].slab.?;
+                const slot = &slab.slots[slab.hdr.published_slot];
+                const row = over.y + k - if (low) split else 0;
+                const cells = slot.cells[row * @as(usize, slot.meta.cols) ..][over.x..][0..over.w];
+                shown += @intFromBool(cells[1].cp == 'p' and cells[2].cp == 'i' and cells[3].cp == 'c');
+            }
+            try t.expectEqual(@as(usize, over.h), shown);
+        }
+    }
+    try t.expect(reach.kept > 0 and reach.covered > 0 and reach.other_pane > 0 and reach.drawer > 0 and reach.insert > 0 and reach.popup > 0);
+}
+
+test "property: replaceView changes its own view only, and leaves a doc of that text valid (U38)" {
+    const t = std.testing;
+    const seed = test_seed.get(39);
+    errdefer test_seed.report(seed);
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    const names = [_][]const u8{ "*a*", "*b*", "*c*" };
+    var reach: struct { other: usize = 0, same: usize = 0, hidden: usize = 0, shorter: usize = 0 } = .{};
+    for (0..test_seed.scale(60)) |trial| {
+        errdefer test_seed.reportCase(seed, trial, "replaceView moved something else");
+        const ed = try gpa.create(Editor);
+        defer gpa.destroy(ed);
+        ed.* = .{};
+        try ed.init();
+        var texts: [names.len]std.ArrayList(u8) = @splat(.empty);
+        defer for (&texts) |*x| x.deinit(t.allocator);
+        for (0..r.intRangeAtMost(usize, 5, 40)) |_| {
+            switch (r.uintLessThan(u8, 4)) {
+                0 => if (ed.windowCount() < 4) try ed.splitBelow(4),
+                1 => {
+                    var hs: [ed_mod.bufs_max]ed_mod.Handle = undefined;
+                    const list = ed.bufferList(&hs);
+                    ed.show(list[r.uintLessThan(usize, list.len)]);
+                },
+                2 => ed.win().cursor = r.uintAtMost(u64, ed.curBuf().len()),
+                else => {
+                    const i = r.uintLessThan(usize, names.len);
+                    const old_len = texts[i].items.len;
+                    if (r.uintLessThan(u8, 3) != 0) {
+                        texts[i].clearRetainingCapacity();
+                        for (0..r.uintLessThan(usize, 30)) |l| try texts[i].print(t.allocator, "{s}row {d}", .{ if (l > 0) "\n" else "", r.uintLessThan(u32, 100) });
+                    } else reach.same += 1;
+                    const wins = ed.wins;
+                    const cur = ed.cur;
+                    const line: ?u64 = if (r.boolean()) r.uintLessThan(u64, 40) else null;
+                    const reset = r.boolean();
+                    const h = try ed.replaceView(names[i], texts[i].items, .{ .cursor_line = line, .reset_top = reset, .glass = r.boolean() });
+                    const s = ed.slot(h).?;
+                    const b = s.buf.?;
+                    var got: std.ArrayList(u8) = .empty;
+                    defer got.deinit(t.allocator);
+                    try b.contents(&got, t.allocator);
+                    try t.expectEqualStrings(texts[i].items, got.items);
+                    try t.expectEqualStrings(names[i], ed.bufName(h));
+                    try t.expect(b.readonly and !b.dirty() and s.lang == .org);
+                    try t.expectEqual(cur, ed.cur);
+                    var on_screen = false;
+                    for (&ed.wins, &wins) |*w, *was| {
+                        try t.expectEqual(was.used, w.used);
+                        if (!w.used) continue;
+                        try t.expectEqual(was.buf, w.buf);
+                        if (w.buf.int() != h.int()) {
+                            try t.expectEqual(was.cursor, w.cursor);
+                            try t.expectEqual(was.top, w.top);
+                            reach.other += 1;
+                            continue;
+                        }
+                        on_screen = true;
+                        if (line) |l| {
+                            try t.expectEqual(@min(l, text.lastLine(b)), text.lineOf(b, w.cursor));
+                        } else try t.expectEqual(@min(was.cursor, b.len()), w.cursor);
+                        try t.expectEqual(if (reset) 0 else was.top, w.top);
+                        reach.shorter += @intFromBool(old_len > b.len());
+                    }
+                    if (!on_screen) {
+                        reach.hidden += 1;
+                        if (line) |l| {
+                            ed.show(h);
+                            try t.expectEqual(@min(l, text.lastLine(b)), text.lineOf(b, ed.win().cursor));
+                        }
+                    }
+                },
+            }
+        }
+    }
+    try t.expect(reach.other > 0 and reach.same > 0 and reach.hidden > 0 and reach.shorter > 0);
 }
 
 const DocShot = struct {

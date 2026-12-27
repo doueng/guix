@@ -386,12 +386,41 @@ pub const Backend = struct {
         cursor_vis: bool,
         views: []const doc_sgtg2.View,
     ) void {
-        if (!self.active or self.slab == null) return;
+        if (!self.prepareGridSlice(grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, views)) return;
+        self.commitOnly();
+        self.wakeOnly();
+    }
+
+    pub fn commitOnly(self: *Backend) void {
+        _ = self.writer.commitFrame();
+    }
+
+    pub fn wakeOnly(self: *const Backend) void {
+        if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
+    }
+
+    /// Paints the next frame into the unpublished slot. True means the caller
+    /// owes a commitOnly before the next frame.
+    pub fn prepareGridSlice(
+        self: *Backend,
+        grid: *const [draw.rows_max][draw.cols_max]draw.Cell,
+        prev: *[draw.rows_max][draw.cols_max]draw.Cell,
+        prev_valid: *bool,
+        row_offset: u16,
+        rows: u16,
+        cols: u16,
+        cy: u16,
+        cx: u16,
+        cursor_style: u8,
+        cursor_vis: bool,
+        views: []const doc_sgtg2.View,
+    ) bool {
+        if (!self.active or self.slab == null) return false;
         if (!std.meta.eql(self.shape, .{ rows, cols })) self.sel = .{};
         self.shape = .{ rows, cols };
         const sig = self.frameSig(grid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, views);
         if (self.last_sig == null) prev_valid.* = false;
-        if (prev_valid.* and self.last_sig == sig) return;
+        if (prev_valid.* and self.last_sig == sig) return false;
         self.last_sig = sig;
         const slot = self.writer.beginFrame();
         translateGridSliceToSlot(slot, grid, prev, prev_valid, row_offset, rows, cols, cy, cx, cursor_style, cursor_vis, self.cell_w, self.cell_h, self.base_font_px, self.asc, self.scroll_y_px, self.prose_mode and views.len == 0, self.glass);
@@ -400,8 +429,7 @@ pub const Backend = struct {
         if (self.pad) |pad| inset(slot, pad);
         if (self.sel.on or self.painted_sel) slot.meta.markAllRowsDirty();
         self.painted_sel = self.sel.on;
-        _ = self.writer.commitFrame();
-        if (self.wake_fd >= 0) proto.signalWake(self.wake_fd);
+        return true;
     }
 
     fn frameSig(
@@ -982,7 +1010,12 @@ test "property: a redraw wakes the host exactly when the frame it publishes chan
         const was_valid = prev_valid;
         const gen0 = b.slab.?.hdr.pub_gen;
         const views = [_]doc_sgtg2.View{.{ .d = &d, .x = in.vx, .y = 0, .w = in.vw, .h = in.rows, .top = in.top, .cursor = in.cur }};
-        b.publishGridSlice(grid, prev, &prev_valid, 0, in.rows, in.cols, in.cy, in.cx, in.style, in.vis, if (in.view) &views else &.{});
+        if (b.prepareGridSlice(grid, prev, &prev_valid, 0, in.rows, in.cols, in.cy, in.cx, in.style, in.vis, if (in.view) &views else &.{})) {
+            try std.testing.expectEqual(gen0, b.slab.?.hdr.pub_gen);
+            b.commitOnly();
+            try std.testing.expectEqual(@as(u64, 0), proto.drainWake(b.wake_fd));
+            b.wakeOnly();
+        }
         prev_valid = true;
         var seen = in;
         if (!seen.view) {

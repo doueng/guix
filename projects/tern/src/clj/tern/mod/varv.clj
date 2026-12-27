@@ -986,6 +986,7 @@
     (swap! transcripts update name assoc :line-count (+ (count head) (count lines)) :images images)
     (tern.core/set-images! h (vec images))
     (send-images! commands)
+    (t/run-hook :varv-transcript name)
     h))
 
 (defn tail!
@@ -1010,7 +1011,8 @@
                 (when (seq lines)
                   (tern.core/append! h (str "\n" (str/join "\n" lines)))
                   (when (seq images) (tern.core/set-images! h (vec (get-in @transcripts [name :images]))))
-                  (send-images! commands))))))))))
+                  (send-images! commands)
+                  (t/run-hook :varv-transcript name))))))))))
 
 (defn tail-all! [] (doseq [n (keys @transcripts)] (tail! n)))
 
@@ -1040,12 +1042,12 @@
 
 (defn- leave-router! []
   (let [h (handle-of router-buf)
-        utkik-back? (and (contains? @t/commands "utkik-inbox")
+        utkik-back? (and (contains? @t/commands "utkik-return")
                          (not (handle-of thread-buf)) (not (handle-of list-buf)) (not (handle-of outline-buf))
-                         (or (handle-of "*utkik thread*") (handle-of "*utkik threads*") (handle-of "*utkik inbox*")))
+                         (or (handle-of "*utkik thread*") (handle-of "*utkik threads*")))
         split? (and (= :split (:view @inbox)) (handle-of thread-buf) (handle-of list-buf))]
     (forget-transcript! router-buf)
-    (cond utkik-back? (do (close-composer!) (t/run-command "utkik-inbox"))
+    (cond utkik-back? (do (close-composer!) (t/run-command "utkik-return"))
           split? (two-panes! thread-buf list-buf)
           (handle-of outline-buf) (do (t/ex! "only") (display! outline-buf)))
     (when (or split? (handle-of outline-buf)) (redraw!))

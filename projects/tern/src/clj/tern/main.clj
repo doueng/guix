@@ -161,12 +161,17 @@
              (catch Throwable e (t/error-message (str "timer " id ": " (ex-message e))))
              (finally (tern.core/deadline! 0)))))))
 
-(defn- run-posted! []
-  (let [q @t/inbox]
-    (when (seq q)
-      (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
-      (doseq [f q]
-        (try (f) (catch Throwable e (t/error-message (ex-message e))))))))
+(def ^:private post-waves
+  "How many rounds of posts that posts make run before the next frame; the bound keeps one that always posts again from stopping the editor."
+  8)
+
+(defn run-posted! []
+  (loop [n post-waves]
+    (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
+      (when (seq q)
+        (doseq [f q]
+          (try (f) (catch Throwable e (t/error-message (ex-message e)))))
+        (when (> n 1) (recur (dec n)))))))
 
 (defn step!
   []

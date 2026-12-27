@@ -383,6 +383,7 @@ fn bufInfo(h: ed_mod.Handle) E!Value {
         try api.ns.kw("scratch"),      Value.bool_(s.scratch),
         try api.ns.kw("line-numbers"), try api.ns.kw(lineNumbers(ed.numbers(s))),
         try api.ns.kw("wrap"),         Value.bool_(ed.wraps(s)),
+        try api.ns.kw("doc"),          Value.bool_(s.doc.ok and s.doc.edits == b.edits),
     }, false);
 }
 
@@ -499,6 +500,8 @@ fn pairAccept(args: []Value) E!Value {
     }
     draw.invalidate();
     _ = api.fiber.unpark(@intFromPtr(&loop_wait));
+    // The unpark is lost on a main loop that is busy; the bell stays rung until it waits.
+    input_wait.global.ringBell();
     return fixV(@intCast(c.conn));
 }
 
@@ -514,6 +517,12 @@ fn pairInput(args: []Value) E!Value {
         return Value.bool_(true);
     }
     return Value.bool_(false);
+}
+
+fn expectFocus(args: []Value) E!Value {
+    try arity(args, 1, "expect-focus!");
+    draw.expectFocus(if ((try uint(args[0], "expect-focus!")) == 0) 0 else 1);
+    return .nil;
 }
 
 fn pairConn(args: []Value) E!Value {
@@ -798,14 +807,46 @@ fn sgtg2Prose(args: []Value) E!Value {
 
 fn setDoc(args: []Value) E!Value {
     try arity(args, 2, "set-doc!");
-    const s = ed.slot(try handleArg(args[0], "set-doc!")).?;
+    try fillDoc(ed.slot(try handleArg(args[0], "set-doc!")).?, args[1]);
+    return .nil;
+}
+
+fn opt(o: Value, comptime name: []const u8) E!Value {
+    return api.coll.mapGet(o, try api.ns.kw(name), .nil);
+}
+
+fn replaceView(args: []Value) E!Value {
+    try arity(args, 3, "replace-view!");
+    const o = args[2];
+    const optional = struct {
+        fn of(v: Value) ?bool {
+            return if (v == .nil) null else v.truthy();
+        }
+    }.of;
+    const line = try opt(o, "cursor-line");
+    const lang = try opt(o, "lang");
+    const h = ed.replaceView(try bytes(args[0], "replace-view!"), try bytes(args[1], "replace-view!"), .{
+        .lang = if (lang.is(.string)) std.meta.stringToEnum(ed_mod.Lang, lang.as(api.value.Str).bytes()) orelse return fail("replace-view!: no such language", .{}) else .org,
+        .wrap = optional(try opt(o, "wrap")),
+        .readonly = optional(try opt(o, "readonly")) orelse true,
+        .glass = (try opt(o, "glass")).truthy(),
+        .cursor = optional(try opt(o, "cursor")),
+        .cursorline = optional(try opt(o, "cursorline")),
+        .cursor_line = if (line == .nil) null else try uint(line, "replace-view!"),
+        .reset_top = (try opt(o, "reset-top?")).truthy(),
+    }) catch |e| return fail("replace-view!: {s}", .{@errorName(e)});
+    try fillDoc(ed.slot(h).?, try opt(o, "doc"));
+    return fixV(h.int());
+}
+
+fn fillDoc(s: *ed_mod.BufSlot, blocks: Value) E!void {
     const d = &s.doc;
     d.clear();
-    if (args[1] == .nil) return .nil;
-    const n = @min(api.coll.vecCount(args[1]), doc.max_blocks);
+    if (blocks == .nil) return;
+    const n = @min(api.coll.vecCount(blocks), doc.max_blocks);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const g = api.coll.vecNth(args[1], i);
+        const g = api.coll.vecNth(blocks, i);
         if (!g.is(.vector) or api.coll.vecCount(g) < 7) continue;
         const kind_v = api.coll.vecNth(g, 0);
         if (!kind_v.is(.string)) continue;
@@ -835,7 +876,6 @@ fn setDoc(args: []Value) E!Value {
     }
     d.finish();
     d.edits = if (s.buf) |b| b.edits else std.math.maxInt(u64);
-    return .nil;
 }
 
 fn sgtg2AttachImage(args: []Value) E!Value {
@@ -849,6 +889,8 @@ fn sgtg2AttachImage(args: []Value) E!Value {
 
 fn windowList(args: []Value) E!Value {
     try arity(args, 0, "windows");
+    // A split made since the last frame has no place yet.
+    ed.arrange();
     var vs: [ed_mod.wins_max]Value = undefined;
     var n: usize = 0;
     for (&ed.wins, 0..) |*w, i| if (w.used) {
@@ -1412,6 +1454,8 @@ const entries = [_]Entry{
     .{ .name = "sgtg2-active?", .f = sgtg2Active },
     .{ .name = "sgtg2-prose!", .f = sgtg2Prose },
     .{ .name = "set-doc!", .f = setDoc },
+    .{ .name = "replace-view!", .f = replaceView },
+    .{ .name = "expect-focus!", .f = expectFocus },
     .{ .name = "sgtg2-attach-image!", .f = sgtg2AttachImage },
     .{ .name = "set-lang!", .f = setLang },
     .{ .name = "windows", .f = windowList },

@@ -192,6 +192,17 @@ pub const Paints = struct {
     }
 };
 
+pub const View = struct {
+    lang: Lang = .org,
+    wrap: ?bool = null,
+    readonly: bool = true,
+    glass: bool = false,
+    cursor: ?bool = null,
+    cursorline: ?bool = null,
+    cursor_line: ?u64 = null,
+    reset_top: bool = false,
+};
+
 pub const Window = struct {
     used: bool = false,
     gen: u16 = 0,
@@ -388,6 +399,54 @@ pub const Editor = struct {
         const bytes = try gpa.dupe(u8, contents);
         const b = try Buffer.initBytes(&ed.pool, bytes, bytes.len > 0);
         return ed.addBuffer(b, name, true);
+    }
+
+    /// Creates the scratch view NAME or replaces its text, in place: the
+    /// current window and every other view stay as they are.
+    pub fn replaceView(ed: *Editor, name: []const u8, contents: []const u8, view: View) !Handle {
+        var hs: [bufs_max]Handle = undefined;
+        const h = for (ed.bufferList(&hs)) |h| {
+            if (std.mem.eql(u8, ed.bufName(h), name)) break h;
+        } else try ed.scratch(name, contents);
+        const s = ed.slot(h).?;
+        const b = s.buf.?;
+        if (!b.eql(contents)) {
+            b.readonly = false;
+            try b.delete(0, b.len());
+            try b.insert(0, contents);
+            try b.forgetHistory();
+        }
+        b.readonly = view.readonly;
+        if (s.lang != view.lang) {
+            s.lang = view.lang;
+            s.lex_valid = 0;
+            s.lex_edits = std.math.maxInt(u64);
+        }
+        s.sniff = false;
+        s.wrap = view.wrap;
+        if (view.glass) {
+            s.glass = true;
+            s.status = false;
+            s.eob = false;
+            s.echo = false;
+        }
+        s.cursor = view.cursor;
+        s.cursorline = view.cursorline;
+        const at = if (view.cursor_line) |l| text.start(b, @min(l, text.lastLine(b))) else null;
+        s.last_cursor = at orelse @min(s.last_cursor, b.len());
+        if (view.reset_top) {
+            s.last_top = 0;
+            s.last_skip = 0;
+        }
+        for (&ed.wins) |*w| {
+            if (!w.used or w.buf.int() != h.int()) continue;
+            w.cursor = at orelse @min(w.cursor, b.len());
+            if (view.reset_top) {
+                w.top = 0;
+                w.top_skip = 0;
+            }
+        }
+        return h;
     }
 
     pub fn slot(ed: *Editor, h: Handle) ?*BufSlot {

@@ -64,6 +64,8 @@
       (when-let [c (try (tern.core/pair-accept! l) (catch Throwable _ nil))]
         (when-let [old (:conn @state)] (when (not= old c) (try (tern.core/pair-detach! old) (catch Throwable _ nil))))
         (swap! state assoc :conn c)
+        (some-> (:ready @state) (deliver true))
+        (tern.core/wake!)
         (future (loop [] (when (and (= c (:conn @state)) (tern.core/pair-input!)) (recur))))
         (future (loop [] (if (tern.core/pair-conn! c) (recur) (t/post! #(closed! c)))))
         (when (= l (:listen @state)) (recur))))))
@@ -79,7 +81,7 @@
             path (str (reload/run-dir) "/pair-" (or (:pid @reload/me) (rand-int 1000000)) ".sock")
             _ (.mkdirs (java.io.File. (reload/run-dir)))
             l (tern.core/pair-listen! path)]
-        (reset! state {:listen l :path path :rows rows :focused 0 :backend backend :owner owner})
+        (reset! state {:listen l :path path :rows rows :focused 0 :backend backend :owner owner :ready (promise)})
         (serve! l)
         (future
           (let [{:keys [exit out err]}
@@ -98,8 +100,16 @@
                     (cond (attached?) (done true)
                           (< i 50) (do (Thread/sleep 100) (recur (inc i)))
                           :else (done false))))
-              (do (t/post! #(t/error-message (str "pair: " (name backend) " split: " (str/trim (str err out)))))
+              (do (some-> (:ready @state) (deliver false))
+                  (t/post! #(t/error-message (str "pair: " (name backend) " split: " (str/trim (str err out)))))
                   (done false)))))))))
+
+(defn start-sync!
+  "start!, then waits up to TIMEOUT-MS for the pane, so that the next frame already draws on both; true when it is there."
+  [rows owner timeout-ms]
+  (start! rows nil owner)
+  (some-> (:ready @state) (deref timeout-ms false))
+  (attached?))
 
 (defn- release!
   [{:keys [conn listen path]}]
@@ -138,16 +148,32 @@
       :resize (want-rows! rows)
       nil)))
 
+(defonce ^:private focusing (atom {:running false :wanted nil}))
+
+(defn- focus-host! [{:keys [t backend pane]}]
+  (tern.core/expect-focus! t)
+  (if (= :kaj backend)
+    (kaj! "pair.focus" pane)
+    (apply rex! (in-session ["block" "focus" pane]))))
+
+(defn one-at-a-time!
+  "Runs F on V in the background. A V that comes while F runs waits, and only the newest one that waited runs: two calls at once could end in either order."
+  [job f v]
+  (let [[old] (swap-vals! job #(if (:running %) (assoc % :wanted [v]) (assoc % :running true)))]
+    (when-not (:running old)
+      (future
+        (loop [v v]
+          (try (f v) (catch Throwable e (t/post! #(t/error-message (str "pair: " (or (ex-message e) e))))))
+          (let [[{[v' :as next] :wanted}] (swap-vals! job #(if (:wanted %) (assoc % :wanted nil) (assoc % :running false)))]
+            (when next (recur v'))))))))
+
 (defn- focus-pane!
   [t]
   (let [{:keys [block backend]} @state]
-    (if (= :kaj backend)
-      (when-let [p (if (zero? t) (kaj-pane) block)]
-        (swap! state assoc :focused t)
-        (future (kaj! "pair.focus" p)))
-      (when-let [b (if (zero? t) (rex-block) block)]
-        (swap! state assoc :focused t)
-        (future (apply rex! (in-session ["block" "focus" b])))))))
+    (when-let [pane (if (zero? t) (if (= :kaj backend) (kaj-pane) (rex-block)) block)]
+      (swap! state assoc :focused t)
+      (tern.core/expect-focus! t)
+      (one-at-a-time! focusing focus-host! {:t t :backend backend :pane pane}))))
 
 (defn- first-window-on
   [t split]

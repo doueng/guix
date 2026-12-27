@@ -129,6 +129,17 @@ pub const Buffer = struct {
         const n = b.tree().read(b.root, from, out);
         return out[0..n];
     }
+    pub fn eql(b: *const Buffer, other: []const u8) bool {
+        if (b.len() != other.len) return false;
+        var chunk: [4096]u8 = undefined;
+        var at: usize = 0;
+        while (at < other.len) {
+            const got = b.read(at, &chunk);
+            if (!std.mem.eql(u8, got, other[at..][0..got.len])) return false;
+            at += got.len;
+        }
+        return true;
+    }
     pub fn dirty(b: *const Buffer) bool {
         return b.root != b.saved_root;
     }

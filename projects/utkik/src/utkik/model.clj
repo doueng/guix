@@ -183,19 +183,23 @@
                                     :open-blocking ob :due-triage dt :has-trouble (some? (:trouble t))
                                     :work-state (:work-state t) :has-pending-sent sent})))))
 
+(defn- whole [state view cards]
+  (assoc view :cards cards :messages (get-in state [:messages (:id view)] [])))
+
 (defn full-view
   "Thread TID whole: its view with every card, live or not, and its :messages."
   [state now-ms tid]
   (let [cards (thread-cards state tid)]
-    (assoc (first (view-threads state now-ms [[(get-in state [:threads tid]) cards]]))
-           :cards cards
-           :messages (get-in state [:messages tid] []))))
+    (whole state (first (view-threads state now-ms [[(get-in state [:threads tid]) cards]])) cards)))
+
+(defn- cards-by-thread [state]
+  (group-by :thread (sort-by card-order (vals (:cards state)))))
 
 (defn views
   "Every thread's view with its live cards. They hold until an event is
   written or `views-until`."
   [state now-ms]
-  (let [by-thread (group-by :thread (sort-by card-order (vals (:cards state))))]
+  (let [by-thread (cards-by-thread state)]
     (view-threads state now-ms (for [[tid t] (:threads state)] [t (vec (by-thread tid))]))))
 
 (defn views-until
@@ -233,32 +237,42 @@
   [views]
   (reduce + 0 (map :badge views)))
 
-(defn sections
+(defn sections-of
   "The :sections read over VIEWS (views of STATE at NOW-MS): the threads
   grouped by bucket in utkik.core's order, highest rank first, then most
   recently updated. SOURCE keeps one source; archived threads only with
   INCLUDE-ARCHIVED. Each thread
-  is a row (row-fields, row-card-fields), or its whole view with FULL, for a
-  connector that compares what utkik has with its source. :badge counts open
-  decisions across every source."
-  ([state now-ms args] (sections (views state now-ms) args))
-  ([views {:keys [source include-archived full]}]
-   (let [source (some-> source keyword)
-         shown (cond->> views source (filter #(= source (:source %))))
-         order (into {} (map-indexed (fn [i b] [b i]) core/buckets))]
-     {:badge (badge views)
-      :sources (->> (group-by :source views)
-                    (map (fn [[s vs]] {:source s :threads (count vs) :badge (badge vs)}))
-                    (sort-by (comp name :source))
-                    vec)
-      :sections (->> shown
-                     (remove #(and (= :archived (:bucket %)) (not include-archived)))
-                     (group-by :bucket)
-                     (sort-by (comp order key))
-                     (mapv (fn [[b ts]]
-                             {:bucket b
-                              :title (bucket-titles b)
-                              :threads (mapv (if full identity row) (sort by-attention ts))})))})))
+  is a row (row-fields, row-card-fields), or its whole view with FULL true, for
+  a connector that compares what utkik has with its source. FULL :live gives
+  each thread that is not archived as the :thread read does (full-view), so an
+  inbox can show any of them without another read, and archived ones as rows.
+  :seq is the last event in STATE. :badge counts open decisions across every
+  source."
+  [state views {:keys [source include-archived full]}]
+  (let [source (some-> source keyword)
+        cards (when (= :live full) (cards-by-thread state))
+        shape (case full
+                :live #(if (= :archived (:bucket %)) (row %) (whole state % (vec (cards (:id %)))))
+                true identity
+                row)
+        shown (cond->> views source (filter #(= source (:source %))))
+        order (into {} (map-indexed (fn [i b] [b i]) core/buckets))]
+    {:seq (:last-seq state)
+     :badge (badge views)
+     :sources (->> (group-by :source views)
+                   (map (fn [[s vs]] {:source s :threads (count vs) :badge (badge vs)}))
+                   (sort-by (comp name :source))
+                   vec)
+     :sections (->> shown
+                    (remove #(and (= :archived (:bucket %)) (not include-archived)))
+                    (group-by :bucket)
+                    (sort-by (comp order key))
+                    (mapv (fn [[b ts]]
+                            {:bucket b
+                             :title (bucket-titles b)
+                             :threads (mapv shape (sort by-attention ts))})))}))
+
+(defn sections [state now-ms args] (sections-of state (views state now-ms) args))
 
 (defn- event [kind tid data] {:kind kind :thread tid :data data})
 

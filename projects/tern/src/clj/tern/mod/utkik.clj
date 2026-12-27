@@ -9,7 +9,7 @@
             [tern.utkik.client :as client]
             [tern.utkik.view :as v]))
 
-(declare refresh! redraw! select! here draw-list! draw-thread! other-pane! compose! open-thread! open-varv-transcript! close-transcript! close-composer! composed-text draw-transcript-head!)
+(declare varv tail-transcript! refresh! redraw! select! here reconcile! compose! show-selected! open-thread! open-varv-transcript! close-composer! composed-text draw-transcript-head! goto!)
 
 (defn call!
   [command args]
@@ -33,7 +33,6 @@
 
 (def list-buf "*utkik threads*")
 (def thread-buf "*utkik thread*")
-(def outline-buf "*utkik inbox*")
 (def compose-buf "*utkik write*")
 (def transcript-buf "*utkik transcript*")
 (def help-buf "*utkik help*")
@@ -59,19 +58,12 @@
   (cond (current? name) (tern.core/text 0 (tern.core/buf-len))
         (window-of name) (in-window (window-of name) #(tern.core/text 0 (tern.core/buf-len)))))
 
-(defn show!
-  [name text & {:keys [wrap doc]}]
-  (if-let [h (handle-of name)]
-    (when (not= text (buf-text name)) (tern.core/set-text! h text))
-    (do (tern.core/scratch! name text)
-        (tern.core/readonly! true)
-        (tern.core/set-lang! "org")
-        (when wrap (t/wrap! true :local))
-        (glass!)))
-  (tern.core/set-doc! (handle-of name) doc)
-  (handle-of name))
+(defn- org-doc [text] (doc/org-blocks (str/split text #"\n" -1)))
 
-(defn display! [name] (tern.core/show-buffer! (handle-of name)))
+(defn show!
+  "Replaces the view NAME, its blocks and its cursor in one step, wherever it is on screen; no window changes."
+  [name text & {:as opts}]
+  (tern.core/replace-view! name text (merge {:lang "org" :glass true :cursor false :cursorline true} opts)))
 
 (defn cursor-line [name]
   (if (current? name)
@@ -80,7 +72,7 @@
 
 (defn goto-line! [name l]
   (let [f #(tern.core/set-cursor! (tern.core/pos l 0))]
-    (if (or (current? name) (nil? (window-of name))) (f) (in-window (window-of name) f))))
+    (if (current? name) (f) (some-> (window-of name) (in-window f)))))
 
 (defonce config
   (atom {:list-rows 10 :panes nil}))
@@ -90,19 +82,31 @@
   (if-some [on (:panes @config)] on (not= "0" (System/getenv "TERN_UTKIK_PANES"))))
 
 (defonce inbox
-  (atom {:view :split
-         :folds nil
+  (atom {:folds nil
          :seen-keys #{}
          :selected nil
          :show-archived false
          :filter nil
          :query nil
          :hits nil
-         :limits nil
          :data nil
-         :whole? false
-         :full {}
+         :full-cache {}
+         :detail-stack []
          :loaded? false}))
+
+(defn transcript
+  "The transcript on the detail stack, if one is open."
+  ([] (transcript @inbox))
+  ([st] (some #(when (#{:transcript :varv-worker} (:kind %)) %) (:detail-stack st))))
+
+(defn- update-transcript! [f & args]
+  (swap! inbox update :detail-stack (partial mapv #(if (= transcript-buf (:buf %)) (apply f % args) %))))
+
+(defn top-window
+  "The detail pane's window: neither the list nor the composer."
+  []
+  (let [others (set (keep handle-of [list-buf compose-buf]))]
+    (first (sort-by :y (remove (comp others :buffer) (tern.core/windows))))))
 
 (defn- hits-of [{:keys [query hits]}]
   (when (and query (= query (:query hits))) (:threads hits)))
@@ -116,13 +120,43 @@
 (defn- now-ms [] (System/currentTimeMillis))
 
 (defn text-cols []
-  (max 20 (min 86 (dec (or (some #(some-> (window-of %) :w) [thread-buf outline-buf transcript-buf]) 81)))))
+  (max 20 (min 86 (dec (or (:w (top-window)) 81)))))
+
+(defn- row-of [data id] (some #(when (= id (:id %)) %) (v/rows data)))
+
+(defn- whole?
+  "True when ROW needs no read of its own: only an archived thread does."
+  [row]
+  (or (nil? row) (contains? row :messages) (:unlisted row)))
+
+(defn- cached
+  "The cache entry {:row :seq :thread} for ROW, unless its row changed since. :thread is nil when the read failed."
+  [cache row]
+  (when-let [e (get cache (:id row))] (when (= row (:row e)) e)))
+
+(defn- ready?
+  "True when ROW can be drawn without its summary flashing by first."
+  [cache row]
+  (boolean (or (whole? row) (cached cache row))))
+
+(defn- fresh?
+  "True when a read of ROW would bring nothing new. An edit such as a draft can leave both the row and its
+  :updated-at as they were, so only the event the state was read at, SEQ, tells; an older utkik gives none."
+  [cache row seq]
+  (boolean (or (whole? row) (when-let [e (cached cache row)] (and (:thread e) seq (= seq (:seq e)))))))
+
+(defn- keep-read
+  "CACHE with the read E, unless E failed and what is there can still be shown."
+  [cache {:keys [row thread] :as e}]
+  (if (or (nil? row) (and (nil? thread) (:thread (cached cache row)))) cache (assoc cache (:id row) e)))
+
+(defn- listed [st id] (row-of (v/with-hits (:data st) (hits-of st)) id))
 
 (defn thread-of
   ([id] (thread-of @inbox id))
   ([st id]
-   (let [row (some #(when (= id (:id %)) %) (v/rows (v/with-hits (:data st) (hits-of st))))]
-     (if-let [f (get-in st [:full id])]
+   (let [row (listed st id)]
+     (if-let [f (when-not (whole? row) (:thread (cached (:full-cache st) row)))]
        (merge f (select-keys row [:bucket]))
        row))))
 
@@ -130,7 +164,7 @@
   (let [keys (set (map :key (v/outline lines)))
         new (remove (:seen-keys st) keys)]
     (if (seq new)
-      (let [defaults (v/default-folds lines (= :split (:view st)))]
+      (let [defaults (v/default-folds lines)]
         (-> st
             (update :folds #(into (or % #{}) (filter defaults new)))
             (update :seen-keys into new)))
@@ -153,39 +187,40 @@
     [(cond (not (:loaded? st)) "Loading…" id (str "* GONE " id) :else "No threads")]))
 
 (defn draw-thread! []
-  (let [{:keys [selected] :as st} @inbox
-        tl (thread-lines st selected)
-        st (swap! inbox with-default-folds-for tl)
-        {vl :lines src :src} (v/fold-view tl (:folds st))
-        before (when (= selected (:thread-shown st)) (place (:thread-lines st) (:thread-src st) (cursor-line thread-buf)))]
-    (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected)
-    (when (or (window-of thread-buf) (current? thread-buf))
-      (show! thread-buf (str/join "\n" vl) :wrap true :doc (doc/org-blocks vl))
-      (goto-line! thread-buf (if before (land tl src before) (or (v/first-card-line vl) 0))))))
+  (let [{:keys [selected thread-shown] :as st} @inbox]
+    ;; The view stays on the thread before until the read of this one lands, so that no summary flashes by.
+    (when (and (handle-of thread-buf) (or (nil? thread-shown) (ready? (:full-cache st) (listed st selected))))
+      (let [tl (thread-lines st selected)
+            same? (= selected thread-shown)
+            line (if (or (window-of thread-buf) (current? thread-buf)) (cursor-line thread-buf) (:thread-line st 0))
+            before (when same? (place (:thread-lines st) (:thread-src st) line))
+            st (swap! inbox with-default-folds-for tl)
+            {vl :lines src :src} (v/fold-view tl (:folds st))
+            line (if before (land tl src before) (or (v/first-card-line vl) 0))]
+        (swap! inbox assoc :thread-lines tl :thread-src src :thread-view vl :thread-shown selected :thread-line line)
+        (show! thread-buf (str/join "\n" vl) :wrap true :doc (doc/org-blocks vl) :cursor-line line :reset-top? (not same?))))))
+
+(defn- list-cursor
+  "The line for the cursor in the list now showing IDS: where it was on a row that is no thread, else the selected thread's."
+  [{old :list-ids :keys [selected]} ids]
+  (let [at (when (window-of list-buf) (cursor-line list-buf))
+        row (get old at)
+        line-of (fn [x] (when x (first (keep-indexed (fn [i id] (when (= x id) i)) ids))))]
+    (or (cond (string? row) nil
+              (= old (vec ids)) (when at (min at (count ids)))
+              :else (line-of row))
+        (line-of selected))))
 
 (defn draw-list! []
-  (let [{:keys [selected show-archived loaded? policy] :as st} @inbox
-        w (or (some-> (window-of list-buf) :w) 60)
-        {:keys [lines ids] rows :doc} (if loaded?
-                                       (v/list-lines (shown-data st) (max 30 (- w 2)) (now-ms) show-archived policy)
-                                       {:lines ["Loading…"] :ids [nil]})]
-    (swap! inbox assoc :list-ids (vec ids))
-    (show! list-buf (str/join "\n" lines) :doc (when rows (doc/list-blocks rows)))
-    (when-let [i (and selected (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector ids)))]
-      (when (not= i (cursor-line list-buf)) (goto-line! list-buf i)))))
-
-(defn draw-outline! []
-  (let [{:keys [loaded? show-archived limits query selected] :as st} @inbox
-        groups (v/outline-groups (shown-data st) {:limits limits :show-archived show-archived :all? (some? query) :pin selected})
-        lines (let [ls (v/outline-lines groups {:now (now-ms) :cols (text-cols) :limits limits})]
-                (cond (seq ls) ls loaded? ["No threads"] :else ["Loading…"]))
-        st (swap! inbox with-default-folds-for lines)
-        {vl :lines src :src} (v/fold-view lines (:folds st))
-        before (when (:outline-src st) (place (:outline-lines st) (:outline-src st) (cursor-line outline-buf)))]
-    (swap! inbox assoc :outline-lines lines :outline-src src :outline-view vl
-           :outline-groups groups :outline-ids (v/key-index (mapcat :threads groups)))
-    (show! outline-buf (str/join "\n" vl) :wrap true :doc (doc/org-blocks vl))
-    (when before (goto-line! outline-buf (land lines src before)))))
+  (when (handle-of list-buf)
+    (let [{:keys [show-archived loaded? policy] :as st} @inbox
+          w (or (some-> (window-of list-buf) :w) 60)
+          {:keys [lines ids] rows :doc} (when loaded? (v/list-lines (shown-data st) (max 30 (- w 2)) (now-ms) show-archived policy))
+          text (if loaded? (str/join "\n" lines) "Loading…")]
+      (swap! inbox assoc :list-ids (vec ids))
+      (show! list-buf text
+             :doc (if loaded? (doc/list-blocks rows) (org-doc text))
+             :cursor-line (list-cursor st ids)))))
 
 (defn badge! []
   (let [n (get-in @inbox [:data :badge] 0)
@@ -200,10 +235,78 @@
 
 (defn redraw! []
   (when @listener (badge!))
-  (when (or (window-of outline-buf) (current? outline-buf)) (draw-outline!))
-  (when (or (window-of list-buf) (current? list-buf)) (draw-list!))
-  (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!))
+  (draw-list!)
+  (draw-thread!)
   (draw-transcript-head!))
+
+(defn- focus-now []
+  (cond (current? list-buf) :list (current? compose-buf) :compose :else :detail))
+
+(defn- focus! [k]
+  (when-let [w (or (case k :list (window-of list-buf) :compose (window-of compose-buf) nil) (top-window))]
+    (tern.core/select-window! (:index w))))
+
+(defn- detail-handle []
+  (let [{:keys [buf buf-handle]} (peek (:detail-stack @inbox))]
+    (or buf-handle (some-> buf handle-of) (handle-of thread-buf))))
+
+(defn- laid-out? []
+  (let [top (top-window) bottom (window-of list-buf)]
+    (and top bottom
+         (< (:y top) (:y bottom))
+         (= [(:x top) (:w top)] [(:x bottom) (:w bottom)])
+         (= (count (tern.core/windows)) (if (window-of compose-buf) 3 2)))))
+
+(def ^:private drawer-rows 6)
+
+(defn- lay-out!
+  "Makes the screen the detail pane over the thread list, with an open composer inside the detail pane; windows already so stay."
+  []
+  (doseq [n [thread-buf list-buf] :when (not (handle-of n))] (show! n "" :wrap (= n thread-buf)))
+  (let [h (detail-handle)]
+    (if (laid-out?)
+      (when (not= h (:buffer (top-window))) (in-window (top-window) #(tern.core/show-buffer! h)))
+      (do (t/ex! "only")
+          (tern.core/show-buffer! h)
+          (tern.core/split-below! (:list-rows @config))
+          (tern.core/show-buffer! (handle-of list-buf))
+          (when-let [c (and (:composing @inbox) (handle-of compose-buf))]
+            (tern.core/select-window! (:index (top-window)))
+            (tern.core/split-below! drawer-rows)
+            (tern.core/show-buffer! c))))))
+
+(defn reconcile!
+  "Makes the screen what @inbox says, in one go, with the cursor in the pane FOCUS."
+  [focus]
+  (lay-out!)
+  (redraw!)
+  (focus! focus))
+
+(defn- discard!
+  [{:keys [kind buf buf-handle ours?]}]
+  (when-not (some #(= buf (:buf %)) (:detail-stack @inbox))
+    (when (= :varv-worker kind) ((varv 'forget-transcript!) buf))
+    (when (= :file kind) (t/unbind! [[:buffer buf]] "q"))
+    (when-let [b (some #(when (= (or buf-handle (handle-of buf)) (:handle %)) %) (tern.core/buffers))]
+      (when (or (not= :file kind) (and ours? (not (:dirty b)))) (tern.core/kill-buffer! (:handle b))))))
+
+(defn- drop-details!
+  "Takes the overlays PRED holds for off the detail stack, then discards their buffers, which no window shows by then."
+  [pred focus]
+  (let [{gone true kept false} (group-by (comp boolean pred) (:detail-stack @inbox))]
+    (swap! inbox assoc :detail-stack (vec kept))
+    (reconcile! focus)
+    (run! discard! gone)))
+
+(defn- keep-thread-line! []
+  (when (window-of thread-buf) (swap! inbox assoc :thread-line (cursor-line thread-buf))))
+
+(defn- push-detail!
+  "Puts the overlay E, whose buffer exists, over the detail pane and the cursor in it."
+  [e]
+  (keep-thread-line!)
+  (swap! inbox update :detail-stack #(conj (vec (remove (comp #{(:buf e)} :buf) %)) e))
+  (reconcile! :detail))
 
 (defonce ^:private deferred (atom (sorted-map)))
 
@@ -221,76 +324,121 @@
   (when (and (seq @deferred) (not (composing?)))
     (let [kfs @deferred]
       (reset! deferred (sorted-map))
-      (doseq [[k f] kfs] (t/post! #(when-free! k f))))))
+      (doseq [[k f] kfs] (when-free! k f)))))
 
 (defonce ^:private refreshing (atom :idle))
 
-(defn- fetch-full [id] (when id (try (call! :thread {:id id}) (catch clojure.lang.ExceptionInfo _ nil))))
+(defn- read-thread
+  "The cache entry of a read of ROW, whose list was read at the event SEQ."
+  [row seq]
+  {:row row :seq seq :thread (try (call! :thread {:id (:id row)}) (catch Exception _ nil))})
 
-(defn- read-whole!
-  []
-  (let [{:keys [view whole?]} @inbox]
-    (when (and (= :outline view) (not whole?)) (refresh!))))
+(defn- with-read
+  "ST showing DATA, with the thread selected that is then the one to see."
+  [st data]
+  (let [before (v/shown-ids (shown-data st) (:show-archived st))
+        st' (assoc st :data data :loaded? true)
+        d' (shown-data st')
+        now (v/shown-ids d' (:show-archived st'))
+        goto (some #{(:goto st)} now)]
+    (cond-> (assoc st' :selected (or goto (v/choose (:selected st) before now (set (v/waiting-ids d')))))
+      goto (dissoc :goto))))
+
+(defn- read-inbox
+  "Everything a frame of the inbox needs; when the thread that will be selected is archived, it is read along."
+  [{:keys [full-cache] :as st}]
+  (let [data (call! :sections {:include-archived true :full :live})
+        row (row-of data (:selected (with-read st data)))]
+    {:data data
+     :policy (try (call! :policy {}) (catch Throwable _ nil))
+     :entry (when-not (fresh? full-cache row (:seq data)) (read-thread row (:seq data)))}))
 
 (defn- apply-read!
-  [sel0 {:keys [data whole? policy full]}]
-  (swap! inbox (fn [st]
-                 (let [before (v/shown-ids (shown-data st) (:show-archived st))
-                       st' (cond-> (assoc st :data data :whole? whole? :loaded? true
-                                    :full (if (and sel0 full) {sel0 full} {}))
-                             policy (assoc :policy policy))
-                       d' (shown-data st')
-                       now (v/shown-ids d' (:show-archived st'))
-                       sel (or (some #{(:goto st)} now)
-                               (v/choose (:selected st) before now (set (v/waiting-ids d'))))]
-                   (cond-> (assoc st' :selected sel)
-                     (some #{(:goto st)} now) (dissoc :goto)))))
-  (redraw!)
-  (let [{:keys [selected full]} @inbox]
-    (when (and selected (not= selected sel0) (not (contains? full selected))) (select! selected)))
-  (read-whole!))
+  [{:keys [data policy entry]}]
+  (let [old @inbox
+        rows (into {} (map (juxt :id identity)) (v/rows data))]
+    (when-not (and (:loaded? old) (nil? entry) (nil? (:goto old)) (= data (:data old)) (= (or policy (:policy old)) (:policy old)))
+      (swap! inbox (fn [st]
+                     (cond-> (assoc (with-read st data)
+                                    :full-cache (into {} (filter (fn [[id e]] (= (rows id) (:row e))))
+                                                      (keep-read (:full-cache st) entry)))
+                       policy (assoc :policy policy))))
+      (redraw!)
+      (let [{:keys [selected full-cache] :as st} @inbox]
+        (when (or (not= selected (:selected old))
+                  (and (not= selected (:id (:row entry))) (not (fresh? full-cache (listed st selected) (:seq data)))))
+          (show-selected!))))))
+
+(defn- read-landed! [r]
+  (let [again (= :again @refreshing)]
+    (reset! refreshing :idle)
+    (when-free! :read #(apply-read! r))
+    (when again (refresh!))))
+
+(defn- read-failed! [_] (reset! refreshing :idle))
 
 (defn refresh!
   []
   (if (not= :idle @refreshing)
     (reset! refreshing :again)
-    (do (reset! refreshing :running)
-        (let [{sel0 :selected view :view} @inbox
-              whole? (= :outline view)]
-          (async! #(let [data (call! :sections {:include-archived true :full whole?})
-                         pol (try (call! :policy {}) (catch Throwable _ nil))]
-                     {:data data :whole? whole? :policy pol :full (fetch-full sel0)})
-                  (fn [r]
-                    (let [again (= :again @refreshing)]
-                      (reset! refreshing :idle)
-                      (when-free! :read #(apply-read! sel0 r))
-                      (when again (refresh!))))
-                  (fn [_] (reset! refreshing :idle)))))))
+    (let [st @inbox]
+      (reset! refreshing :running)
+      (async! #(read-inbox st) read-landed! read-failed!))))
+
+(def ^:private first-read-ms
+  "How long the first frame waits for utkik; a slower read lands later."
+  250)
+
+(defn- first-read!
+  []
+  (if (not= :idle @refreshing)
+    (refresh!)
+    (let [st @inbox
+          _ (reset! refreshing :running)
+          reading (future (try (read-inbox st) (catch Throwable e e)))
+          r (deref reading first-read-ms nil)]
+      (if (map? r)
+        (read-landed! r)
+        (async! #(let [r @reading] (if (map? r) r (throw r))) read-landed! read-failed!)))))
 
 (defonce ^:private loader (atom {:running false :wanted nil}))
 
 (defn- run-loader! []
   (when-let [id (let [{:keys [running wanted]} @loader]
                   (when (and (not running) wanted) (swap! loader assoc :running true :wanted nil) wanted))]
-    (let [data (:data @inbox)]
-      (async! #(fetch-full id)
-              (fn [full]
+    (let [st @inbox
+          asked-for (listed st id)
+          seq (:seq (:data st))]
+      (async! #(read-thread asked-for seq)
+              (fn [e]
                 (swap! loader assoc :running false)
-                (let [st @inbox]
-                  (cond (identical? data (:data st)) (when full (swap! inbox assoc-in [:full id] full))
-                        (and (= id (:selected st)) (not (contains? (:full st) id))) (swap! loader update :wanted #(or % id))))
-                (when (= id (:selected @inbox)) (when-free! :thread draw-thread!))
+                (when-not (:thread e) (t/message (str "utkik did not give " id "; gr reads it again")))
+                (let [st (swap! inbox update :full-cache keep-read e)]
+                  (when (= id (:selected st))
+                    ;; Asked again only when the thread changed meanwhile, so a read that fails is not repeated for ever.
+                    (when-not (= [asked-for seq] [(listed st id) (:seq (:data st))])
+                      (swap! loader update :wanted #(or % id)))
+                    (when-free! :thread draw-thread!)))
                 (run-loader!))
               (fn [_] (swap! loader assoc :running false) (run-loader!))))))
 
+(defn- show-selected!
+  "Shows the selected thread, reading it when needed; the list's cursor stays."
+  []
+  (let [{:keys [detail-stack] id :selected :as st} @inbox
+        of-another? #(and (:thread %) (not= id (:thread %)))]
+    (if (some of-another? detail-stack)
+      (drop-details! of-another? (focus-now))
+      (draw-thread!))
+    (swap! loader assoc :wanted (when-not (fresh? (:full-cache st) (listed st id) (:seq (:data st))) id))
+    (run-loader!)))
+
 (defn select!
   [id]
-  (when (not= id (:thread (:transcript @inbox))) (close-transcript!))
-  (swap! inbox assoc :selected id)
-  (when-let [i (some (fn [[i x]] (when (= x id) i)) (map-indexed vector (:list-ids @inbox)))]
-    (when (not= i (cursor-line list-buf)) (goto-line! list-buf i)))
-  (draw-thread!)
-  (when id (swap! loader assoc :wanted id) (run-loader!)))
+  (let [st (swap! inbox assoc :selected id)]
+    (when-let [i (first (keep-indexed #(when (= %2 id) %1) (:list-ids st)))]
+      (when (not= i (cursor-line list-buf)) (goto-line! list-buf i)))
+    (show-selected!)))
 
 (defn listen!
   []
@@ -329,13 +477,9 @@
       (= n list-buf) (let [id (get (:list-ids st) l)] {:thread (when (string? id) id) :row id})
       (= n thread-buf) (let [i (get (:thread-src st) l)
                              tl (:thread-lines st)]
-                         {:thread (:selected st) :card (when i (v/card-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
-      (= n outline-buf) (let [i (get (:outline-src st) l)
-                              ls (:outline-lines st)
-                              ki (:outline-ids st)]
-                          {:thread (when i (ki (v/thread-at ls i))) :card (when i (v/card-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
+                         {:thread (:thread-shown st) :card (when i (v/card-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
       (= n compose-buf) (select-keys (:composing st) [:thread :card])
-      (= n transcript-buf) {:thread (:thread (:transcript st))}
+      (= n transcript-buf) {:thread (:thread (transcript st))}
       :else {})))
 
 (defn thread-here [] (or (:thread (here)) (throw (ex-info "no thread here" {}))))
@@ -353,41 +497,27 @@
     (let [{:keys [thread]} (here)]
       (when (and thread (not= thread (:selected @inbox))) (select! thread)))))
 
-(defn- stacked []
-  (let [ws (tern.core/windows)]
-    (when (= 2 (count ws))
-      (let [[a b] (sort-by :y ws)]
-        (when (and (= (:x a) (:x b)) (= (:w a) (:w b))) [a b])))))
-
-(defn layout-split!
+(defn open-pane!
+  "Puts the thread list in a Kaj pane of its own for as long as the inbox is open, before the next frame. A pane another view still holds is asked for again after each command."
   []
-  (when-not (handle-of thread-buf) (show! thread-buf "" :wrap true))
-  (when-not (handle-of list-buf) (show! list-buf ""))
-  (if-let [[a b] (stacked)]
-    (do (tern.core/select-window! (:index a)) (display! thread-buf)
-        (tern.core/select-window! (:index b)) (display! list-buf))
-    (do (t/ex! "only")
-        (display! thread-buf)
-        (tern.core/split-below! (:list-rows @config))
-        (display! list-buf))))
+  (let [ours? (contains? #{nil :utkik} (:owner @pair/state))]
+    (swap! inbox assoc :pane-wanted? (not ours?))
+    (when (and ours? (panes?) (pair/available?))
+      (pair/start-sync! (inc (:list-rows @config)) :utkik 500))))
 
-(defn- lay-out! []
-  (close-transcript!)
-  (if (= :split (:view @inbox))
-    (layout-split!)
-    (do (t/ex! "only") (show! outline-buf "" :wrap true) (display! outline-buf)))
-  (redraw!))
-
-(defcommand utkik-inbox "Utkik's inbox: the selected thread over every source's threads (gv: one outline)." []
+(defcommand utkik-inbox "Utkik's inbox: the selected thread over every source's threads." []
   (listen!)
-  (lay-out!)
-  (refresh!))
+  (let [loaded? (:loaded? @inbox)]
+    (when-not loaded? (first-read!))
+    (open-pane!)
+    (drop-details! (constantly true) :list)
+    (when loaded? (refresh!))))
 
-(defcommand utkik-inbox-toggle-view "Switch between the split view and the one-buffer outline (gv)." []
-  (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil :limits nil))))
-  (if (and (:loaded? @inbox) @listener)
-    (do (lay-out!) (read-whole!))
-    (t/run-command "utkik-inbox")))
+(defcommand utkik-return "Back from what covers the thread to the view and pane it was opened from, with nothing read again (q)." []
+  (let [{:keys [buf return-focus] :as e} (peek (:detail-stack @inbox))]
+    (if (and e (current? buf))
+      (drop-details! #(= buf (:buf %)) return-focus)
+      (reconcile! :list))))
 
 (defcommand utkik-inbox-refresh "Reload the inbox now; utkik's commits reload it by themselves (gr)." [] (refresh!))
 
@@ -410,55 +540,30 @@
         i (.indexOf ^java.util.List all cur)
         order (if (pos? n) (concat (drop (inc i) all) (take (inc i) all)) (concat (reverse (take (max i 0) all)) (reverse (drop (max i 0) all))))]
     (if-let [target (some ws order)]
-      (do (select! target)
-          (if (not= :outline (:view st))
-            (draw-list!)
-            (do (draw-outline!)
-                (let [{:keys [outline-lines outline-src outline-ids]} @inbox
-                      k (some (fn [[k id]] (when (= id target) k)) outline-ids)
-                      h (some #(when (= k (:key %)) %) (v/outline outline-lines))]
-                  (when h (goto-line! outline-buf (or (some (fn [[vl s]] (when (= s (:line h)) vl)) (map-indexed vector outline-src)) 0)))))))
+      (do (select! target) (draw-list!))
       (t/message "no thread waits on a decision"))))
 
 (defcommand utkik-next-decision "Next thread that needs a decision (n)." [] (step-waiting! 1))
 (defcommand utkik-previous-decision "Previous thread that needs a decision (p)." [] (step-waiting! -1))
 
-(defn page-window
-  []
-  (or (window-of transcript-buf) (window-of thread-buf)))
-
 (defn- page! [n]
-  (when-let [w (page-window)] (tern.core/scroll-window! (:index w) n)))
+  (when-let [w (top-window)] (tern.core/scroll-window! (:index w) n)))
 
 (defcommand utkik-page-down "Page the detail pane down (M-j), also from the thread list." [] (page! 1))
 (defcommand utkik-page-up "Page the detail pane up (M-k), also from the thread list." [] (page! -1))
 
-(defn other-pane! []
-  (let [w (if (current? list-buf) (page-window) (window-of list-buf))]
-    (if w (tern.core/select-window! (:index w)) (t/message "o: only in the split view"))))
+(defn other-pane! [] (focus! (if (current? list-buf) :detail :list)))
 
 (defcommand utkik-other-pane "Move between the thread and the thread list (o; TAB in the list)." [] (other-pane!))
 
-(defn- show-more!
-  [group]
-  (swap! inbox #(assoc % :limits (v/more-limits (:limits %) (:outline-groups %) group)))
-  (draw-outline!))
-
-(defn- rest-here
-  []
-  (when (current? outline-buf) (v/rest-group (:key (here)))))
-
 (defcommand utkik-fold "Fold or unfold the heading here (TAB)." []
-  (if-let [g (rest-here)]
-    (show-more! g)
-    (when-let [k (:key (here))]
-      (swap! inbox update :folds #(if (contains? % k) (disj % k) (conj (or % #{}) k)))
-      (redraw!))))
+  (when-let [k (:key (here))]
+    (swap! inbox update :folds #(if (contains? % k) (disj % k) (conj (or % #{}) k)))
+    (redraw!)))
 
 (defcommand utkik-fold-all "Fold every subheading, or unfold them all (S-TAB)." []
-  (swap! inbox (fn [{:keys [view thread-lines outline-lines folds] :as st}]
-                 (let [all (set (map :key (v/outline (or (if (= :split view) thread-lines outline-lines) []))))]
-                   (assoc st :folds (if (seq folds) #{} (set (filter #(str/includes? % "/") all)))))))
+  (swap! inbox (fn [{:keys [thread-lines folds] :as st}]
+                 (assoc st :folds (if (seq folds) #{} (set (filter #(str/includes? % "/") (map :key (v/outline (or thread-lines []))))))))) 
   (redraw!))
 
 (defn- select-shown!
@@ -499,12 +604,13 @@
   (str/join "\n" (list* head transcript-hint (or (seq body) ["  agy has written no transcript yet"]))))
 
 (defn- draw-transcript!
+  "Draws the agy transcript; a cursor on the last line, or none yet, goes to the new last line."
   []
-  (let [last-line #(when-let [w (window-of transcript-buf)] (in-window w (fn [] (dec (tern.core/line-count)))))
-        line (cursor-line transcript-buf)
-        end? (= line (last-line))]
-    (show! transcript-buf (transcript-text (:transcript @inbox)) :wrap true)
-    (when line (goto-line! transcript-buf (if end? (last-line) line)))))
+  (let [text (transcript-text (transcript))
+        w (window-of transcript-buf)
+        [line old-end] (when w (in-window w (fn [] [(first (tern.core/line-col)) (dec (tern.core/line-count))])))
+        end (count (filter #{\newline} text))]
+    (show! transcript-buf text :wrap true :doc (org-doc text) :cursor-line (if (= line old-end) end line))))
 
 (defn- transcript-head [id] (some-> (thread-of id) (v/title-line (now-ms))))
 
@@ -512,74 +618,74 @@
   [sym]
   (resolve (symbol "tern.mod.varv" (name sym))))
 
-(defn- varv-transcript? [] (= :varv (:kind (:transcript @inbox))))
+(defn- varv-transcript? [] (= :varv-worker (:kind (transcript))))
 
 (defn draw-transcript-head!
   []
-  (when-let [{:keys [thread head]} (when-not (varv-transcript?) (:transcript @inbox))]
+  (when-let [{:keys [thread head]} (when-not (varv-transcript?) (transcript))]
     (when-let [now (transcript-head thread)]
       (when (and (not= now head) (handle-of transcript-buf))
-        (swap! inbox assoc-in [:transcript :head] now)
+        (update-transcript! assoc :head now)
         (draw-transcript!)))))
 
 (defn- tail-agy!
   []
-  (when-let [{:keys [file offset body cols]} (:transcript @inbox)]
-    (if-let [h (handle-of transcript-buf)]
-      (let [{:keys [steps reset] offset' :offset} (agy/read-steps file offset)
-            lines (vec (mapcat #(agy/step-lines % cols) steps))]
-        (swap! inbox update :transcript #(-> % (assoc :offset offset') (update :body (if reset (fn [_] lines) (fn [b] (into b lines))))))
-        (cond (or reset (and (empty? body) (seq lines))) (draw-transcript!)
-              (seq lines) (tern.core/append! h (str "\n" (str/join "\n" lines)))))
-      (swap! inbox dissoc :transcript))))
+  (when-let [{:keys [file offset cols]} (transcript)]
+    (let [{:keys [steps reset] offset' :offset} (agy/read-steps file offset)
+          lines (vec (mapcat #(agy/step-lines % cols) steps))]
+      (update-transcript! #(-> % (assoc :offset offset') (update :body (if reset (constantly lines) (fn [b] (into b lines))))))
+      (when (or reset (seq lines)) (draw-transcript!)))))
 
 (defn tail-transcript!
   []
   (if (varv-transcript?) ((varv 'tail!) transcript-buf) (tail-agy!)))
 
-(defn close-transcript!
-  []
-  (when-let [{:keys [back]} (:transcript @inbox)]
-    (when (varv-transcript?) ((varv 'forget-transcript!) transcript-buf))
-    (swap! inbox dissoc :transcript)
-    (when-let [h (handle-of transcript-buf)]
-      (when-let [w (and (handle-of back) (window-of transcript-buf))] (in-window w #(display! back)))
-      (tern.core/kill-buffer! h))))
-
 (defn open-transcript!
   [{:keys [id external-id]}]
-  (close-transcript!)
-  (let [from (:name (t/buffer))
-        _ (when-let [w (and (current? list-buf) (window-of thread-buf))] (tern.core/select-window! (:index w)))
-        file (agy/transcript-file (agy/brain-dir) external-id)
+  (let [file (agy/transcript-file (agy/brain-dir) external-id)
         {:keys [steps offset]} (agy/read-steps file nil)
-        cols (text-cols)]
-    (swap! inbox assoc :transcript {:kind :agy :thread id :from from :back (:name (t/buffer)) :file file :offset offset :cols cols :head (transcript-head id)
-                                    :body (vec (mapcat #(agy/step-lines % cols) (take-last first-steps steps)))})
-    (show! transcript-buf (transcript-text (:transcript @inbox)) :wrap true)
-    (tern.core/set-cursor! (tern.core/buf-len))
+        cols (text-cols)
+        e {:kind :transcript :buf transcript-buf :thread id :return-focus (focus-now) :file file :offset offset :cols cols :head (transcript-head id)
+           :body (vec (mapcat #(agy/step-lines % cols) (take-last first-steps steps)))}]
+    (show! transcript-buf "" :wrap true)
+    (push-detail! e)
+    (draw-transcript!)
     (t/every! ::transcript 500 tail-transcript!)))
+
+(defn- style-worker!
+  "Gives a Worker's transcript its blocks, in the frame that has its new text."
+  [name]
+  (when (and (= transcript-buf name) (varv-transcript?))
+    (when-let [text (buf-text name)] (tern.core/set-doc! (handle-of name) (org-doc text)))))
 
 (defn open-varv-transcript!
   [id vt]
-  (let [w (when (and (varv-transcript?) (= id (:thread (:transcript @inbox)))) (window-of transcript-buf))
+  (let [back (focus-now)
         from (:name (t/buffer))]
-    (cond w (tern.core/select-window! (:index w))
+    (cond (and (varv-transcript?) (= id (:thread (transcript))) (window-of transcript-buf)) (focus! :detail)
           (not (varv 'fetch-worker!)) (t/message (str vt ": tern.mod.varv is not loaded, so its Worker cannot open here"))
           :else
           ((varv 'fetch-worker!)
            vt nil
-           #(when-let [w (and (not (window-of compose-buf)) (window-of from))]
-              (= id (if (= from outline-buf) (in-window w (fn [] (:thread (here)))) (:selected @inbox))))
+           #(and (not (window-of compose-buf)) (window-of from) (= id (:selected @inbox)))
            (fn [worker]
-             (let [from-list? (= from list-buf)]
-               (close-transcript!)
-               (when (and from-list? (not (window-of thread-buf))) (layout-split!))
-               (tern.core/select-window! (:index (window-of (if from-list? thread-buf from))))
-               (swap! inbox assoc :transcript {:kind :varv :thread id :from from :back (:name (t/buffer))})
-               ((varv 'read-transcript!) transcript-buf worker)
-               (t/every! ::transcript 500 tail-transcript!)
-               (act! :read! {:thread id})))))))
+             (show! transcript-buf "" :wrap true)
+             (push-detail! {:kind :varv-worker :buf transcript-buf :thread id :return-focus back})
+             ((varv 'read-transcript!) transcript-buf worker)
+             (t/every! ::transcript 500 tail-transcript!)
+             (act! :read! {:thread id}))))))
+
+(defn- open-file!
+  "Opens PATH over the detail pane; q there comes back."
+  [path thread]
+  (let [back (focus-now)
+        had (set (map :handle (tern.core/buffers)))]
+    (focus! :detail)
+    (keep-thread-line!)
+    (tern.core/open! (str path))
+    (let [{:keys [handle name]} (t/buffer)]
+      (t/bind! [:buffer name] "q" "utkik-return")
+      (push-detail! {:kind :file :buf name :buf-handle handle :path path :ours? (not (had handle)) :thread thread :return-focus back}))))
 
 (defcommand utkik-transcript "The agy thread's or varv Worker's transcript, followed as it grows; q closes it (T)." []
   (let [{:keys [id] :as th} (thread-of (thread-here))
@@ -599,12 +705,6 @@
 
 (defcommand utkik-transcript-previous-worker "The transcript of the varv thread's Worker before this one ([w)." [] (step-worker! -1))
 (defcommand utkik-transcript-next-worker "The transcript of the varv thread's Worker after this one (]w)." [] (step-worker! 1))
-
-(defcommand utkik-transcript-quit "Back from the transcript to where T was pressed (q)." []
-  (let [{:keys [from]} (:transcript @inbox)]
-    (close-transcript!)
-    (when-let [w (window-of from)] (tern.core/select-window! (:index w)))
-    (redraw!)))
 
 (defn- pick-card-here [{:keys [thread card]}]
   (when thread (v/pick-card (thread-of thread) card)))
@@ -632,7 +732,7 @@
     (let [{:keys [target]} (get @@(varv 'transcripts) transcript-buf)
           {:keys [kind vt attachments]} (:composing @inbox)
           typed (when (and (= :worker kind) (= vt target)) (not-empty (composed-text)))]
-      (compose! {:kind :worker :thread (:thread (:transcript @inbox)) :vt target
+      (compose! {:kind :worker :thread (:thread (transcript)) :vt target
                  :attachments (when typed attachments) :text (or typed ((varv 'take-unsent!) target))})
       true)))
 
@@ -666,7 +766,7 @@
         sid (some-> (and (:thread h) (card-of-kind h #{:approval})) first)
         path (some-> th (v/card-by-id sid) :stale-meta :spec-path)]
     (if (seq path)
-      (tern.core/open! (str path))
+      (open-file! path (:thread h))
       (t/message "no design spec on this card"))))
 
 (defn- triage-card [h] (when (:thread h) (card-of-kind h #{:triage})))
@@ -903,12 +1003,11 @@
 
 (defcommand utkik-ret "Pick the option here, open a link, or open the thread: an agy or varv one as its transcript here, any other where it runs (RET)." []
   (let [{:keys [line thread row]} (here)]
-    (cond (rest-here) (show-more! (rest-here))
-          (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
+    (cond (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
           (current? list-buf) (when thread (open-page! thread))
           (and line (v/option-at line)) (pick! (v/option-at line))
           (thing-here) (let [{:keys [url path]} (thing-here)]
-                         (if url (run-action! [:url url]) (tern.core/open! path)))
+                         (if url (run-action! [:url url]) (open-file! path thread)))
           thread (open-page! thread))))
 
 (defcommand utkik-jjui "jjui in a new Kaj tab on a varv thread's workspace, found through tern.mod.varv (J)." []
@@ -921,9 +1020,12 @@
 
 (defn compose!
   [{:keys [kind thread card text vt] :as target}]
-  (when-let [w (and (current? list-buf) (page-window))] (tern.core/select-window! (:index w)))
-  (swap! inbox assoc :composing target)
-  (if-let [w (window-of compose-buf)] (tern.core/select-window! (:index w)) (tern.core/split-below! 6))
+  (let [open? (window-of compose-buf)
+        back (if open? (get-in @inbox [:composing :return-focus] :detail) (focus-now))]
+    (when-not (laid-out?) (reconcile! :detail))
+    (swap! inbox assoc :composing (assoc target :return-focus back))
+    (focus! (if open? :compose :detail))
+    (when-not open? (tern.core/split-below! drawer-rows)))
   (tern.core/scratch! compose-buf (or text ""))
   (tern.core/readonly! false)
   (tern.core/set-lang! "markdown")
@@ -940,15 +1042,14 @@
   (if (window-of compose-buf) (str/trim (str (buf-text compose-buf))) ""))
 
 (defn- close-composer! []
-  (swap! inbox dissoc :composing)
-  (when (= :insert (tern.core/mode)) (t/keys! "<Esc>"))
-  (when-let [h (handle-of compose-buf)]
-    (when-let [w (window-of compose-buf)] (tern.core/select-window! (:index w)) (t/ex! "close"))
-    (tern.core/kill-buffer! h)))
-
-(defn- close-worker-composer! []
-  (close-composer!)
-  (some-> (page-window) :index tern.core/select-window!))
+  (let [back (get-in @inbox [:composing :return-focus] :detail)]
+    (swap! inbox dissoc :composing)
+    (when (= :insert (tern.core/mode)) (t/keys! "<Esc>"))
+    (when-let [h (handle-of compose-buf)]
+      (when-let [w (window-of compose-buf)] (tern.core/select-window! (:index w)) (t/ex! "close"))
+      (tern.core/kill-buffer! h))
+    (focus! back)
+    (run-deferred!)))
 
 (defn- attachable
   [thread path]
@@ -977,7 +1078,7 @@
     (cond (nil? kind) (t/message "nothing to send")
           (and (str/blank? typed) (not (and (= :ingest kind) (seq attachments)))) (t/message "write something first")
           (= :worker kind)
-          (do (close-worker-composer!)
+          (do (close-composer!)
               (async! #((varv 'steer-worker!) vt text) #(t/message ((varv 'steered-message) vt %))))
           (= :ingest kind)
           (do (close-composer!)
@@ -993,14 +1094,14 @@
 (defcommand utkik-compose-keep "Keep the answer or note as a draft without sending; a draft has no attached files (C-c C-c)." []
   (let [{:keys [kind thread card attachments]} (:composing @inbox)
         text (composed-text)]
-    (if (= :worker kind) (close-worker-composer!) (close-composer!))
+    (close-composer!)
     (cond (= :worker kind) (t/message "discarded: a message to a Worker has no draft")
           (or (nil? kind) (str/blank? text)) (t/message "nothing kept")
           (= :ingest kind) (t/message "discarded: only thread answers and notes keep a draft")
           :else (act! :answer! (cond-> {:thread thread :text text} (= :answer kind) (assoc :card card)) (str "kept as " thread "'s draft" (when (seq attachments) ", without the attached files"))))))
 
 (defcommand utkik-compose-discard "Close the composer without sending (C-c C-k)." []
-  (if (= :worker (:kind (:composing @inbox))) (close-worker-composer!) (close-composer!))
+  (close-composer!)
   (t/message "discarded"))
 
 (defn goto!
@@ -1060,7 +1161,7 @@
    ["M" "utkik-read-all"] ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"]
    ["n" "utkik-next-decision"] ["p" "utkik-previous-decision"] ["o" "utkik-other-pane"]
    ["M-j" "utkik-page-down"] ["M-k" "utkik-page-up"]
-   ["g v" "utkik-inbox-toggle-view"] ["g r" "utkik-inbox-refresh"] ["g m" "utkik-cycle-mode"]
+   ["g r" "utkik-inbox-refresh"] ["g m" "utkik-cycle-mode"]
    ["g i" "utkik-ingest"] ["g I" "utkik-ingest-compose"] ["g ?" "utkik-help"] ["S-TAB" "utkik-fold-all"] ["q" "utkik-quit"]])
 
 (def inbox-keys (conj action-keys ["TAB" "utkik-fold"]))
@@ -1071,59 +1172,40 @@
 
 (def transcript-keys
   (into (vec (remove (comp #{"q" "S-TAB" "g r"} first) action-keys))
-        [["q" "utkik-transcript-quit"] ["TAB" "utkik-transcript-fold"] ["g r" "utkik-transcript-reload"]
+        [["q" "utkik-return"] ["TAB" "utkik-transcript-fold"] ["g r" "utkik-transcript-reload"]
          ["[ w" "utkik-transcript-previous-worker"] ["] w" "utkik-transcript-next-worker"]]))
 
 (def compose-keys [["C-n" "utkik-compose-send"] ["C-c C-a" "utkik-compose-attach"] ["C-c C-c" "utkik-compose-keep"] ["C-c C-k" "utkik-compose-discard"]])
 
 (defcommand utkik-help "The utkik keys of this buffer (g?)." []
-  (let [ks (cond (current? list-buf) list-keys (current? transcript-buf) transcript-keys :else inbox-keys)]
-    (swap! inbox assoc-in [:help-over (tern.core/window)] (:name (t/buffer)))
-    (t/show-text! help-buf (str/join "\n" (cons "utkik keys   q closes"
-                                                (for [[k c] (concat ks [["1-9" "utkik-pick-N"]] compose-keys)]
-                                                  (format "%-8s %-26s %s" k c (first (str/split-lines (:doc (get @t/commands c) ""))))))))
-    (t/wrap! true :local)
-    (glass!)))
-
-(defcommand utkik-help-quit "Close the help: each window shows the view it covered (q)." []
-  (let [over (:help-over @inbox)
-        h (handle-of help-buf)
-        covered (for [w (tern.core/windows) :when (= h (:buffer w))] [w (get over (:index w))])
-        back? (every? #(some-> (second %) handle-of) covered)]
-    (doseq [[w n] covered :when back?] (in-window w #(display! n)))
-    (swap! inbox dissoc :help-over)
-    (when h (tern.core/kill-buffer! h))
-    (if back? (redraw!) (t/run-command "utkik-inbox"))))
+  (let [ks (cond (current? list-buf) list-keys (current? transcript-buf) transcript-keys :else inbox-keys)
+        text (str/join "\n" (cons "utkik keys   q closes"
+                                   (for [[k c] (concat ks [["1-9" "utkik-pick-N"]] compose-keys)]
+                                     (format "%-8s %-26s %s" k c (first (str/split-lines (:doc (get @t/commands c) "")))))))]
+    (show! help-buf text :wrap true :doc (org-doc text) :cursor-line 0 :reset-top? true)
+    (push-detail! {:kind :help :buf help-buf :return-focus (focus-now)})))
 
 (defcommand utkik-quit "Close the inbox's views; in the Tern `utkik inbox` started, quit it (q)." []
   (if (standalone?)
     (t/ex! (if (some #(and (:dirty %) (not (:scratch %))) (tern.core/buffers)) "qa" "qa!"))
-    (do (unlisten!)
-        (pair/sync! :utkik nil)
-        (doseq [n [list-buf thread-buf outline-buf compose-buf help-buf transcript-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
-        (swap! inbox dissoc :composing :help-over :transcript)
-        (t/ex! "only")
-        (tern.core/status! ""))))
+    (let [over (:detail-stack @inbox)]
+      (unlisten!)
+      (pair/sync! :utkik nil)
+      (swap! inbox #(-> (dissoc % :composing :thread-shown :data :pane-wanted?) (assoc :detail-stack [] :loaded? false)))
+      (run! discard! over)
+      (doseq [n [list-buf thread-buf compose-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
+      (t/ex! "only")
+      (tern.core/status! ""))))
 
 (defn bind-keys! []
-  (doseq [b [thread-buf outline-buf] [k c] inbox-keys] (t/bind! [:buffer b] k c))
+  (doseq [[k c] inbox-keys] (t/bind! [:buffer thread-buf] k c))
   (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
   (doseq [[k c] transcript-keys] (t/bind! [:buffer transcript-buf] k c))
-  (doseq [n (range 1 10) b [thread-buf outline-buf list-buf]] (t/bind! [:buffer b] (str n) (str "utkik-pick-" n)))
+  (doseq [n (range 1 10) b [thread-buf list-buf]] (t/bind! [:buffer b] (str n) (str "utkik-pick-" n)))
   (doseq [[k c] compose-keys] (t/bind! [:buffer compose-buf] k c))
-  (t/bind! [:buffer help-buf] "q" "utkik-help-quit")
+  (t/bind! [:buffer help-buf] "q" "utkik-return")
   (t/bind! [:normal] "SPC i" "utkik-inbox" "Utkik inbox")
   (t/bind! [:normal] "SPC o u" "utkik-inbox" "Utkik inbox"))
-
-(defn pane-rows
-  []
-  (when (and (window-of list-buf) (page-window))
-    (inc (:list-rows @config))))
-
-(defn sync-pane!
-  []
-  (when (and (panes?) (frontend?) (pair/available?))
-    (pair/sync! :utkik (pane-rows))))
 
 (defn panes!
   [on]
@@ -1132,14 +1214,16 @@
 
 (defn- after-command! []
   (run-deferred!)
-  (follow-list!))
+  (follow-list!)
+  (when (and (:pane-wanted? @inbox) (panes?) (window-of list-buf) (pair/available?))
+    (when (nil? @pair/state) (swap! inbox dissoc :pane-wanted?))
+    (pair/sync! :utkik (inc (:list-rows @config)))))
 
 (defn init! []
   (bind-keys!)
   (t/add-hook! :pair-closed ::panes (fn [owner] (when (and (= :utkik owner) (frontend?)) (t/ex! "qa!"))))
-  (t/every! ::panes 200 sync-pane!)
   (t/add-hook! :after-command ::follow after-command!)
-  (t/every! ::follow 150 after-command!)
+  (t/add-hook! :varv-transcript ::style style-worker!)
   (t/add-hook! :startup ::env start-from-env!)
   (t/add-hook! :quit ::listener unlisten!)
   (control/view-source! :utkik views open-view!))

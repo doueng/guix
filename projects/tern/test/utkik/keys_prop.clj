@@ -21,6 +21,8 @@
 (def late
   (atom nil))
 
+(def refuse-reads (atom false))
+
 (defn row [t]
   (-> (dissoc t :messages)
       (update :cards (fn [cs] (mapv #(dissoc % :details :evidence) (filter #(= :open (:state %)) cs))))))
@@ -28,8 +30,8 @@
 (defn answer [{:keys [command args]}]
   (swap! requests conj [command args])
   (case command
-    :sections {:ok {:badge 1 :sections [{:bucket :active :threads (mapv (if (:full args) identity row) @threads)}]}}
-    :thread (let [r {:ok (some #(when (= (:id args) (:id %)) %) @threads)}
+    :sections {:ok {:seq (hash @threads) :badge 1 :sections [{:bucket :active :threads (mapv #(if (= [:live false] [(:full args) (= :archived (:bucket %))]) % (row %)) @threads)}]}}
+    :thread (let [r (if @refuse-reads {:error :busy :message "no"} {:ok (some #(when (= (:id args) (:id %)) %) @threads)})
                   [{:keys [taken go]}] (reset-vals! late nil)]
               (when go (deliver taken true) (deref go 5000 nil))
               r)
@@ -77,10 +79,43 @@
   ([] (work! idle?))
   ([command n]
    (work! #(and (some #{:sections} (drop-while (complement #{command}) (map first (drop n @requests)))) (idle?)))))
+
+(def bad-frames (atom []))
+
+(defn text-of [name] (when-let [w (u/window-of name)] (u/in-window w #(tern.core/text 0 (tern.core/buf-len)))))
+
+(defn screen
+  []
+  (let [name-of (into {} (map (juxt :handle :name)) (tern.core/buffers))]
+    {:windows (mapv (comp name-of :buffer) (sort-by :index (tern.core/windows)))
+     :current (:name (t/buffer))
+     :line (first (tern.core/line-col))}))
+
+(defn frame
+  "What the next frame shows: every window from the top, the cursor, and each view's text."
+  []
+  [(screen) (into {} (map (juxt identity text-of)) (:windows (screen)))])
+
+(defn frame-broke
+  "What the frame after KEY shows that no frame may."
+  [key]
+  (let [bufs (into {} (map (juxt :handle identity)) (tern.core/buffers))
+        shown (mapv (comp bufs :buffer) (sort-by :y (tern.core/windows)))
+        styled #{u/list-buf u/thread-buf u/help-buf u/transcript-buf}
+        texts (keep text-of [u/list-buf u/thread-buf])]
+    (cond (not= u/list-buf (:name (peek shown))) [:list-not-at-the-bottom key (mapv :name shown)]
+          (not= (count shown) (if (u/window-of u/compose-buf) 3 2)) [:windows key (mapv :name shown)]
+          (some #(and (styled (:name %)) (not (:doc %))) shown) [:unstyled key (mapv (juxt :name :doc) shown)]
+          (some #(re-find #"(?m)^(?:Loading…|   …)$" %) texts) [:placeholder key texts])))
+
+(defn watch-frame! [key]
+  (when @u/listener (when-let [b (frame-broke key)] (swap! bad-frames conj b))))
+
 (defn press!
   [s]
   (doseq [k (t/parse-keys s)] (tern.main/handle-key k))
-  (t/run-hook :after-command))
+  (t/run-hook :after-command)
+  (watch-frame! s))
 
 (def crews (atom {}))
 (def varv-requests (atom []))
@@ -104,15 +139,6 @@
     (settle!)
     ok?))
 
-(defn text-of [name] (when-let [w (u/window-of name)] (u/in-window w #(tern.core/text 0 (tern.core/buf-len)))))
-
-(defn screen
-  []
-  (let [name-of (into {} (map (juxt :handle :name)) (tern.core/buffers))]
-    {:windows (mapv (comp name-of :buffer) (sort-by :index (tern.core/windows)))
-     :current (:name (t/buffer))
-     :line (first (tern.core/line-col))}))
-
 (defn typing [] {:screen (screen) :mode (tern.core/mode) :cursor (tern.core/cursor) :text (tern.core/text 0 (tern.core/buf-len))})
 
 (defn push!
@@ -128,6 +154,9 @@
 
 (def gen-mark (gen/choose 100000 999999))
 
+(def design-spec (io/file (System/getenv "UTKIK_DATA_DIR") "design.org"))
+(spit design-spec "* A design\n")
+
 (def gen-threads
   (gen/let [n (gen/choose 1 6)
             cards (gen/frequency [[5 (gen/vector (gen/one-of [(gen/vector gen-card 0 3)
@@ -142,11 +171,11 @@
            {:id (str (name (sources i)) ":T" i) :external-id (str "T" i) :handle (str "T" i) :source (sources i) :status :working :unread false
             :badge (count (filter #(and (= :open (:state %)) (not= :triage (:kind %))) (cards i)))
             :bucket (if (zero? i) :active (buckets i))
-            :title (str word " " i) :messages [] :updated-at "2026-12-21T12:00:00Z"
+            :title (str word " " i) :messages [] :updated-at (str (.plusSeconds (java.time.Instant/parse "2026-12-01T00:00:00Z") mark))
             :cards (vec (map-indexed (fn [j c]
                                         (let [m (str mark "-" i "-" j)]
                                           (cond-> (assoc c :short-id (str (inc j)) :details (str "details-" m))
-                                            (= :approval (:kind c)) (assoc :evidence (str "/evidence-" m)))))
+                                            (= :approval (:kind c)) (assoc :evidence (str "/evidence-" m) :stale-meta {:spec-path (str design-spec)}))))
                                      (cards i)))}))))
 
 (def gen-transcript
@@ -162,18 +191,23 @@
                            :refused (gen/elements [nil nil :no-worker :not-running])
                            :leave (gen/elements ["q" "j" "k"]))))
 
+(def gen-quiet-edit (gen/tuple (gen/return :quiet-edit) gen/nat gen/boolean gen/boolean gen-mark))
+
 (def gen-step
   (gen/one-of [(gen/tuple (gen/return :help) (gen/one-of [(gen/return nil) gen-threads]))
                (gen/tuple (gen/return :compose) gen-threads (gen/elements ["" "hello" "two words"]) (gen/elements ["C-c C-k" "C-c C-c" "C-n"]) gen/boolean
                           (gen/frequency [[3 (gen/return 0)] [1 (gen/return 4000)]]))
                (gen/tuple (gen/return :pick) (gen/elements ["1" "2" "9" "."]))
                (gen/tuple (gen/return :key) (gen/elements ["o" "j" "k" "n" "p" "TAB" "S-TAB"]))
-               (gen/tuple (gen/return :view))
+               (gen/tuple (gen/return :design))
+               (gen/tuple (gen/return :archived))
                gen-transcript gen-transcript gen-transcript gen-transcript
                (gen/tuple (gen/return :fork) gen/boolean)
                (gen/tuple (gen/return :attach) (gen/vector (gen/elements ["a.png" "b c.txt" "none.txt"]) 1 3))
                (gen/tuple (gen/return :search) (gen/elements [:index :index :no-index]))
                (gen/tuple (gen/return :late) gen-threads)
+               gen-quiet-edit gen-quiet-edit
+               (gen/tuple (gen/return :refused-read) gen/nat)
                (gen/tuple (gen/return :push) gen-threads)]))
 
 (def gen-steps
@@ -193,19 +227,27 @@
 
 (defn details-broke
   []
-  (let [outline? (= :outline (:view @u/inbox))
-        shows (if outline?
-                (filter (comp #{:needs-decision :active} :bucket) @threads)
-                (filter #(= (:selected @u/inbox) (:id %)) @threads))
-        want (set (mapcat (juxt :details :evidence) (mapcat open shows)))
-        want (disj want nil)
-        live (set (mapcat (juxt :details :evidence) (mapcat open @threads)))
-        lines (get @u/inbox (if outline? :outline-lines :thread-lines))
-        got (set (re-seq #"(?:details|/evidence)-\d+-\d+-\d+" (str/join "\n" lines)))
-        approval? (some #(= :approval (:kind %)) (mapcat open shows))]
-    (saw! :approval-in-split (and approval? (not outline?)))
-    (saw! :approval-in-outline (and approval? outline?))
-    (when-not (if outline? (and (every? got want) (every? live got)) (= want got)) [:details outline? {:want want :got got}])))
+  (let [shows (filter #(= (:selected @u/inbox) (:id %)) @threads)
+        want (disj (set (mapcat (juxt :details :evidence) (mapcat open shows))) nil)
+        got (set (re-seq #"(?:details|/evidence)-\d+-\d+-\d+" (str/join "\n" (:thread-lines @u/inbox))))]
+    (saw! :approval-shown (some #(= :approval (:kind %)) (mapcat open shows)))
+    (saw! :archived-shown (some #(= :archived (:bucket %)) shows))
+    (when-not (= want got) [:details {:want want :got got}])))
+
+(defn stale
+  "What the view of the thread ID says otherwise than utkik does."
+  [id]
+  (let [parts (juxt :bucket :status :draft (comp #(mapv :details %) open))
+        real (parts (some #(when (= id (:id %)) %) @threads))
+        got (parts (u/thread-of id))]
+    (when-not (= real got) [:stale id {:want real :got got}])))
+
+(defn edit-quietly
+  "T after a change that utkik does not count as an update: a draft, an archive or reopen, a card's details."
+  [t move? mark]
+  (cond-> (-> (assoc t :draft {:text (str "draft-" mark)} :status (if (even? mark) :quiet :working))
+              (update :cards (fn [cs] (vec (map-indexed (fn [j c] (assoc c :details (str "details-" mark "-0-" j))) cs)))))
+    move? (update :bucket #(if (= :archived %) :quiet :archived))))
 
 (defn pickable [t] (set (for [c (open t) :when (and (#{:choice :draft} (:kind c)) (seq (:options c)))] (:short-id c))))
 
@@ -280,7 +322,7 @@
       (spit (worker-file conversation) (str "{\"role\":\"assistant\",\"content\":\"I-am-" id "\"}\n")))
     (filterv :conversation workers)))
 
-(defn thread-under [] (if (= :split (:view @u/inbox)) (:selected @u/inbox) (:thread (u/here))))
+(defn thread-under [] (:selected @u/inbox))
 
 (defn worker-screen-broke
   "The Worker's page over an untouched list: nothing of varv's own windows."
@@ -335,7 +377,7 @@
 
 (defn leave-broke
   [leave before id]
-  (if (and (not= "q" leave) (= :split (:view @u/inbox)) (u/window-of u/list-buf))
+  (if (not= "q" leave)
     (do (when-not (u/current? u/list-buf) (press! "o"))
         (press! leave)
         (settle!)
@@ -431,7 +473,7 @@
                    (cond (not= u/compose-buf (get-in before [:screen :current])) [:no-composer before]
                          (not= before after) [:composer-disturbed before after]
                          (u/handle-of u/compose-buf) [:composer-stays]
-                         (not-any? #(str/includes? (str (text-of %)) title) [u/list-buf u/outline-buf]) [:push-lost title]))))
+                         (not-any? #(str/includes? (str (text-of %)) title) [u/list-buf]) [:push-lost title]))))
     :pick (let [th (some #(when (= (:thread (u/here)) (:id %)) %) @threads)
                 n (count @requests)]
             (press! a)
@@ -441,21 +483,27 @@
               (saw! :nothing-to-pick (and th (empty? (pickable th))))
               (cond (not-every? #(contains? (pickable th) (:card %)) picks) [:pick-refused th picks]
                     (and (not= "." a) (not= (if (seq (pickable th)) 1 0) (count picks))) [:picks th picks])))
-    :key (let [outline? (u/current? u/outline-buf)]
-           (saw! :next-without-a-list (and outline? (#{"n" "p"} a) (not (u/handle-of u/list-buf))
-                                           (some #(= :needs-decision (:bucket %)) @threads)))
-           (press! a)
-           (settle!)
-           (when (and outline? (not (u/current? u/outline-buf))) [:left-the-outline a (screen)]))
-    :view (let [n (asked :sections)
-                whole? (:full (second (last (filter #(= :sections (first %)) @requests))))]
-            (press! "g v")
-            (settle!)
-            (let [outline? (u/current? u/outline-buf)
-                  slim? (and outline? (not whole?))]
-              (saw! :outline outline?)
-              (saw! :gv-without-a-read (not slim?))
-              (when (not= (asked :sections) (if slim? (inc n) n)) [:view-reads (- (asked :sections) n) slim?])))
+    :key (do (press! a)
+             (let [now (frame) live? (some #(and (= (:selected @u/inbox) (:id %)) (not= :archived (:bucket %))) @threads)]
+               (settle!)
+               (saw! :settled-at-once live?)
+               (when (and live? (not= now (frame))) [:drawn-twice a now (frame)])))
+    :design (when (some #(= :approval (:kind %)) (open (some #(when (= (:thread (u/here)) (:id %)) %) @threads)))
+              (let [before (screen)]
+                (press! "R")
+                (let [there (:name (t/buffer))]
+                  (press! "q")
+                  (saw! :design true)
+                  (cond (not (str/ends-with? (str there) "design.org")) [:design-not-shown there]
+                        (not= before (screen)) [:design-moved before (screen)]
+                        (get-in @t/keymaps [[:buffer there] (t/parse-keys "q")]) [:design-keeps-q there]))))
+    :archived (when-let [l (first (keep-indexed #(when (= :archived %2) %1) (:list-ids @u/inbox)))]
+                (when-not (u/current? u/list-buf) (press! "o"))
+                (u/goto-line! u/list-buf l)
+                (press! "RET")
+                (press! "j")
+                (settle!)
+                nil)
     :transcript
     (when-let [th (some #(when (= (:thread (u/here)) (:id %)) %) @threads)]
       (let [before (do (u/redraw!) (settle!) (screen))
@@ -526,7 +574,7 @@
             (saw! :attached-to-an-answer (and want (some (comp #{:send!} first) new)))
             (saw! :attach-refused (not= (count want) (count (distinct paths))))
             (cond (not= want (seq (:attachments sent))) [:attached want sent]
-                  (not (str/starts-with? text "see")) [:attach-text text]
+                  (not (str/starts-with? text (str (when (some (comp #{:note!} first) new) (get-in th [:draft :text])) "see"))) [:attach-text text]
                   (not= (set want) (set (filter #(str/includes? text %) paths))) [:attach-unnamed want text])))))
     :search
     (do (if (= :index a) (index!) (io/delete-file summaries true))
@@ -534,7 +582,7 @@
         (settle!)
         (let [shown (set (map :id (tern.utkik.view/rows (u/shown-data))))
               want (if (= :index a) #{"agy:elsewhere" "agy:T0"} #{})
-              text (str (text-of u/list-buf) (text-of u/outline-buf))
+              text (str (text-of u/list-buf))
               told (said)]
           (saw! [:search a] true)
           (press! "f")
@@ -545,10 +593,11 @@
                 (not= (= :no-index a) (str/includes? (str told) "cannot be read")) [:search-said a told]
                 (or (:query @u/inbox) (:filter @u/inbox)) [:search-stays (screen) (select-keys @u/inbox [:query :filter])]
                 (not= (set (map :id @threads)) (set (map :id (tern.utkik.view/rows (u/shown-data))))) [:inbox-lost])))
-    :late (when (= :split (:view @u/inbox))
+    :late (when-let [archived (some #(when (= :archived (:bucket %)) (:id %)) @threads)]
             (let [{:keys [taken go] :as l} {:taken (promise) :go (promise)}]
               (reset! late l)
-              (u/select! (:selected @u/inbox))
+              (swap! u/inbox update :full-cache dissoc archived)
+              (u/select! archived)
               (let [took? (deref taken 5000 false)]
                 (reset! threads a)
                 (u/refresh!)
@@ -557,52 +606,91 @@
                   (settle!)
                   (saw! :late-read (and took? reloaded?))
                   (when-not (and took? reloaded?) [:late-read-stuck took? reloaded?])))))
+    :quiet-edit
+    (let [[_ i move? stay? mark] step
+          archived (keep-indexed #(when (= :archived (:bucket %2)) %1) @threads)
+          i (if (and (even? i) (seq archived)) (nth archived (mod (quot i 2) (count archived))) (mod i (count @threads)))
+          id (:id (@threads i))
+          was (:bucket (@threads i))]
+      (swap! u/inbox assoc :show-archived true)
+      (u/redraw!)
+      (u/select! id)
+      (settle!)
+      (when-not stay? (u/select! (:id (peek @threads))) (settle!))
+      (swap! threads update i edit-quietly move? mark)
+      (u/refresh!)
+      (settle!)
+      (u/select! id)
+      (settle!)
+      (saw! (into [:quiet-edit] (map #(if (= :archived %) :archived :live)) [was (:bucket (@threads i))]) true)
+      (stale id))
+    :refused-read
+    (let [ids (keep #(when (= :archived (:bucket %)) (:id %)) @threads)]
+      (when (seq ids)
+        (let [id (nth ids (mod a (count ids)))]
+          (swap! u/inbox #(-> (update % :full-cache dissoc id) (assoc :show-archived true)))
+          (u/redraw!)
+          (reset! refuse-reads true)
+          (u/select! id)
+          (let [ended? (settle!)
+                shown (:thread-shown @u/inbox)]
+            (reset! refuse-reads false)
+            (u/refresh!)
+            (settle!)
+            (saw! :refused-read true)
+            (cond (not ended?) [:refused-read-never-ends id]
+                  (not= id shown) [:refused-read-shows-another id shown]
+                  :else (stale id))))))
     :push (do (push! a) nil)))
 
-(def views [u/list-buf u/thread-buf u/outline-buf u/compose-buf u/help-buf u/transcript-buf])
+(def views [u/list-buf u/thread-buf u/compose-buf u/help-buf u/transcript-buf])
 
 (defn quit-broke
   [reading owner]
+  (remove-watch pair/state ::moves)
   (when reading (u/refresh!))
   (reset! pair/state (when owner {:owner owner :rows 11 :focused 0 :backend :kaj}))
   (press! "q")
   (settle!)
-  (u/sync-pane!)
+  (t/run-hook :after-command)
   (saw! [:pane-at-quit owner] owner)
   (cond (not= (when (= :varv owner) :varv) (:owner @pair/state)) [:pane owner (:owner @pair/state)]
         (some u/handle-of views) [:views-stay (filter u/handle-of views)]
         @u/listener [:still-listening]
         (tern.core/quit?) [:quit-the-editor]))
 
-(defn run-broke [view start steps reading owner]
-  (reset! pair/state nil)
+(defn run-broke [start steps reading owner]
+  (remove-watch pair/state ::moves)
+  (reset! pair/state {:owner :utkik :rows 11 :focused 0 :backend :kaj})
+  (reset! bad-frames [])
+  (add-watch pair/state ::moves (fn [_ _ _ st] (swap! bad-frames conj [:pair-moved st])))
   (reset! threads start)
-  (swap! u/inbox assoc :view view)
   (t/run-command "utkik-inbox")
+  (watch-frame! "inbox")
   (settle!)
   (or (details-broke)
-      (some #(or (step! %) (details-broke)) steps)
+      (some #(or (step! %) (details-broke) (first @bad-frames)) steps)
       (when-not standalone (quit-broke reading owner))))
 
-(def trials (* 60 (max 1 (or (some-> (System/getenv "TERN_PBT_SCALE") parse-long) 1))))
+(def trials (* 90 (max 1 (or (some-> (System/getenv "TERN_PBT_SCALE") parse-long) 1))))
 
 (def result
   (tc/quick-check trials
-                  (prop/for-all [view (gen/elements [:split :outline]) start gen-threads steps gen-steps reading gen/boolean
+                  (prop/for-all [start gen-threads steps gen-steps reading gen/boolean
                                  owner (gen/elements [nil :utkik :varv])]
-                    (if-let [broke (run-broke view start steps reading owner)]
+                    (if-let [broke (run-broke start steps reading owner)]
                       (do (println "broke" (pr-str broke)) false)
                       true))
                   {:seed (or (some-> (System/getenv "PROP_SEED") parse-long) 837)}))
 
-(def missed (remove @reach (into [:reload-under-help :typed-under-push :goto-under-composer :crowd-under-composer :approval-first :nothing-to-pick :outline
-                                  :gv-without-a-read :late-read :approval-in-split :approval-in-outline
+(def missed (remove @reach (into [:reload-under-help :typed-under-push :goto-under-composer :crowd-under-composer :approval-first :nothing-to-pick
+                                  :late-read :refused-read [:quiet-edit :archived :archived] [:quiet-edit :archived :live] [:quiet-edit :live :archived] :approval-shown :archived-shown :settled-at-once :design
                                   :transcript :transcript-from-nothing :transcript-under-push [:opened-by "RET" :varv] [:opened-by "T" :varv]
                                   :worker-fetch-late :worker-none :worker-told :worker-refused :worker-left-by-moving :worker-under-push
                                   [:worker-rollover true] [:worker-rollover false] [:worker-step "[ w"] [:worker-step "] w"] [:worker-step "g r"]
                                   [:opened-by "RET" :agy] [:page-key "RET"] [:page-key "O"] [:page-key "a"] :archive-dismisses-cards [:fork :agy true] [:fork :agy false] [:fork :varv true]
                                   :attached :attached-to-an-answer :attach-refused [:search :index] [:search :no-index]]
-                                 (when-not standalone [:next-without-a-list [:pane-at-quit :utkik] [:pane-at-quit :varv]]))))
+                                 (when-not standalone [[:pane-at-quit :utkik] [:pane-at-quit :varv]]))))
 
 (def panes-broke
   (let [from-env (u/panes?)]

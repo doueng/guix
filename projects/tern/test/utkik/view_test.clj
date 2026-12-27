@@ -241,108 +241,25 @@
           16)
   (reached? [:legacy-due :legacy-due-dated]))
 
-(def groups-order [:needs-decision :active :snoozed :quiet :archived])
-
-(def gen-crowd
-  (gen/let [n (gen/frequency [[2 (gen/elements [0 1 (dec v/outline-page) v/outline-page (inc v/outline-page)])]
-                              [1 (gen/choose 0 400)] [3 (gen/return 1000)]])
-            buckets (gen/one-of [(gen/return groups-order) (gen/vector (gen/elements groups-order) 1 5)])
-            unread-in (gen/elements [1 2 7 5000])
-            on-you-in (gen/elements [1 9 5000])
-            salt (gen/choose 0 1000)]
-    {:sections [{:bucket :active
-                 :threads (vec (for [i (range n) :let [k (+ salt (* 7919 i))]]
-                                 {:id (str "varv:T" i) :handle (str "T" i) :source :varv :title "t" :cards []
-                                  :bucket (buckets (mod (quot k 3) (count buckets)))
-                                  :unread (zero? (mod k unread-in))
-                                  :status (if (zero? (mod (quot k 5) on-you-in)) :on-you :quiet)}))}]}))
-
-(defn- outline-shows
-  [groups limits]
-  (let [lines (v/outline-lines groups {:now now-ms :cols 80 :limits limits})
-        ki (v/key-index (mapcat :threads groups))
-        tops (filter #(= 1 (:level %)) (v/outline lines))]
-    {:ids (vec (keep #(ki (:key %)) tops))
-     :rest (into {} (keep (fn [h] (when-let [g (v/rest-group (:key h))]
-                                    [g (parse-long (second (re-find #"^\* [A-Z-]+ (\d+) more" (nth lines (:line h)))))])))
-                 tops)
-     :headings (count tops)}))
-
-(deftest outline-stays-small-and-hides-nothing-silently
-  (holds? 25
-          (prop/for-all [data gen-crowd pick (gen/choose 0 999)]
-            (let [ts (all-threads data)
-                  by-group (group-by #(v/group (:bucket %)) ts)
-                  pin (when (seq ts) (:id (nth ts (mod pick (count ts)))))
-                  at (fn [limits] (v/outline-groups data {:limits limits :pin pin}))
-                  first-look (outline-shows (at nil) nil)
-                  shown (set (:ids first-look))
-                  loud? #(or (#{:needs-decision :active} (:bucket %))
-                             (and (not= :archived (:bucket %)) (or (:unread %) (= :on-you (:status %)))))
-                  hidden (fn [g l] (some #(when (= g (:group %)) (:hidden %)) (at l)))
-                  walk (fn [g] (map #(hidden g %) (iterate #(v/more-limits % (at %) g) {})))]
-              (saw! :thousand (= 1000 (count ts)))
-              (saw! :page-overflows (some (fn [[_ g]] (< v/outline-page (count (filter loud? g)))) by-group))
-              (saw! :quiet-hidden (some #(and (= :quiet (:bucket %)) (not (loud? %))) ts))
-              (saw! :pin-past-page (and pin (not (contains? (set (:ids (outline-shows (v/outline-groups data {}) nil))) pin))))
-              (and (or (nil? pin) (contains? shown pin))
-                   (every? (fn [[g gts]]
-                             (let [in (filter (comp shown :id) gts)
-                                   loud (filter loud? gts)
-                                   steps (inc (quot (count gts) v/outline-page))
-                                   left (take (+ 2 steps) (walk g))]
-                               (and (= (count (remove (comp shown :id) gts)) (get (:rest first-look) g 0))
-                                    (<= (count in) (inc v/outline-page))
-                                    (if (<= (count loud) v/outline-page)
-                                      (= (set (map :id loud)) (disj (set (map :id in)) (when-not (some #(= pin (:id %)) loud) pin)))
-                                      (every? #(or (loud? %) (= pin (:id %))) in))
-                                    (some zero? left)
-                                    (every? (fn [[a b]] (or (zero? a) (and (< b a) (<= (- a b) (inc v/outline-page))))) (partition 2 1 left)))))
-                           by-group))))
-          17)
-  (reached? [:thousand :page-overflows :quiet-hidden :pin-past-page]))
-
-(deftest rest-headings-collapse-again
-  (holds? 25
-          (prop/for-all [data gen-crowd g (gen/elements [:decide :active :snoozed :quiet :archived])]
-            (let [look #(outline-shows (v/outline-groups data {:limits %}) %)
-                  hidden (fn [l] (or (some #(when (= g (:group %)) (:hidden %)) (v/outline-groups data {:limits l})) 0))
-                  open (->> (iterate #(v/more-limits % (v/outline-groups data {:limits %}) g) {})
-                            (drop-while (comp pos? hidden))
-                            first)]
-              (saw! :opened (seq open))
-              (or (empty? open)
-                  (and (= 0 (get (:rest (look open)) g))
-                       (= (look nil) (look (v/more-limits open (v/outline-groups data {:limits open}) g)))))))
-          18)
-  (reached? [:opened]))
-
-(def all-limits (zipmap [:decide :active :snoozed :quiet :archived] (repeat 100000)))
-
-(defn- whole-outline
+(defn- whole-list
   [data cols]
-  (let [groups (v/outline-groups data {:limits all-limits})]
-    [(mapcat :threads groups) (v/outline-lines groups {:now now-ms :cols cols})]))
+  (let [ts (v/rows data)]
+    [ts (vec (mapcat #(v/thread-lines % {:now now-ms :cols cols}) ts))]))
 
 (defn- card-lines-of
   [lines]
   (for [h (v/outline lines) :when (:card h)] [(first (:card h)) (second (:card h)) (:line h) (:end h)]))
 
-(deftest outline-reads-back-the-thread
+(deftest thread-lines-read-back-as-the-thread
   (holds? 150
           (prop/for-all [data gen-data cols (gen/choose 40 100)]
-            (let [[ts lines] (whole-outline data cols)
-                  ki (v/key-index ts)
-                  thread-of-line (vec (mapcat (fn [t] (repeat (count (v/thread-lines t {:now now-ms :cols cols})) (:id t))) ts))
+            (let [ts (v/rows data)
                   cards (mapcat v/open-cards ts)]
               (saw! :long-source (some #(< 5 (count (name (:source %)))) ts))
               (saw! :picked-is-recommended (some #(and (:recommended %) (= (:recommended %) (get-in % [:draft :option]))) cards))
               (saw! :every-card-kind (= #{:choice :approval :triage :draft} (set (map :kind cards))))
               (saw! :hidden-card (some #(#{:resolved :dismissed} (:state %)) (mapcat :cards ts)))
               (and (= (set (map :id (all-threads data))) (set (map :id ts)))
-                   (= (count lines) (count thread-of-line))
-                   (= (count ts) (count ki))
-                   (every? (fn [i] (= (thread-of-line i) (ki (v/thread-at lines i)))) (range (count lines)))
                    (every? (fn [t]
                              (let [tl (v/thread-lines t {:now now-ms :cols cols})
                                    live (filter #(#{:open :drafted :deferred} (:state %)) (:cards t))
@@ -370,11 +287,11 @@
 
 (deftest folds-hide-whole-subtrees
   (holds? 120
-          (prop/for-all [data gen-data split gen/boolean pick (gen/vector gen/boolean 0 40)]
-            (let [[_ lines] (whole-outline data 72)
+          (prop/for-all [data gen-data pick (gen/vector gen/boolean 0 40)]
+            (let [[_ lines] (whole-list data 72)
                   o (v/outline lines)
                   folded (set (concat (map :key (keep-indexed (fn [i h] (when (get pick i) h)) o))
-                                      (v/default-folds lines split)))
+                                      (v/default-folds lines)))
                   {vl :lines src :src} (v/fold-view lines folded)
                   hidden (set (for [h o :when (folded (:key h)) i (range (inc (:line h)) (:end h))] i))]
               (and (= {:lines lines :src (vec (range (count lines)))} (v/fold-view lines #{}))
@@ -382,7 +299,7 @@
                    (apply < -1 src)
                    (= (set src) (set (remove hidden (range (count lines)))))
                    (every? (fn [[l i]] (or (= l (lines i)) (= l (str (lines i) " …")))) (map vector vl src))
-                   (every? #(str/ends-with? % "/Details") (v/default-folds lines true)))))
+                   (every? #(str/ends-with? % "/Details") (v/default-folds lines)))))
           5))
 
 (deftest jump-plans

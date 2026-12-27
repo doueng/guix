@@ -49,7 +49,7 @@
         badge (reduce + 0 (map :badge threads))]
     (expect= ":ping's badge" badge (:badge (ok! ctx :ping {})))
     (doseq [args [{} {:include-archived true} {:source :obs} {:source "agy" :include-archived true}
-                  {:include-archived true :full true}]
+                  {:include-archived true :full true} {:include-archived true :full :live} {:source :obs :full :live}]
             :let [r (ok! ctx :sections args)
                   shown (filter #(and (or (nil? (:source args)) (= (keyword (:source args)) (:source %)))
                                       (or (:include-archived args) (not= :archived (:bucket %))))
@@ -57,11 +57,17 @@
                   got (for [s (:sections r) t (:threads s)] [(:bucket s) t])]]
       (when (< (count shown) (count threads)) (props/reached! :some-left-out))
       (expect= (str "badge of " args) badge (:badge r))
+      (expect= (str "seq of " args) (:seq (ok! ctx :ping {})) (:seq r))
       (expect= (str "rows of " args)
                (into {} (for [t shown]
-                          [(:id t) (if (:full args)
+                          [(:id t) (cond
+                                     (= true (:full args))
                                      (-> t (dissoc :messages) (update :cards #(filterv (comp live-states :state) %)))
-                                     (expected-row t))]))
+                                     (and (:full args) (not= :archived (:bucket t)))
+                                     (do (when (and (seq (:messages t)) (some (comp not live-states :state) (:cards t)))
+                                           (props/reached! :live-with-history))
+                                         t)
+                                     :else (expected-row t))]))
                (into {} (map (fn [[_ t]] [(:id t) t])) got))
       (expect= (str "count of " args) (count shown) (count got))
       (doseq [[bucket t] got] (expect= "a row's section" bucket (:bucket t)))
@@ -103,10 +109,11 @@
 (def ^:private g-episode
   (gen/let [id g-id
             wait (gen/elements [1 1000 60000])
-            kind (gen/elements [:snooze :defer])]
+            kind (gen/elements [:snooze :defer :history])]
     (case kind
       :snooze [[:thread id :working nil true] [:snooze id wait] [:advance wait]]
-      :defer [[:card id "9" :triage :high] [:defer id wait] [:advance wait]])))
+      :defer [[:card id "9" :triage :high] [:defer id wait] [:advance wait]]
+      :history [[:thread id :working nil true] [:card id "8" :choice :low] [:dismiss id] [:message id]])))
 
 (def ^:private g-steps
   (gen/let [active (gen/not-empty (gen/set (gen/elements (sort (keys step-gens)))))
@@ -147,7 +154,7 @@
                    (when (< d d') (props/reached! :deferral-ran-out)))))))
 
 (deftest kept-reads-agree-with-every-thread
-  (props/check "kept reads" 60 #{:snooze-ran-out :deferral-ran-out :some-left-out}
+  (props/check "kept reads" 60 #{:snooze-ran-out :deferral-ran-out :some-left-out :live-with-history}
                (prop/for-all [steps g-steps]
                  (let [dir (str (fs/create-temp-dir {:prefix "utkik-reads"}))
                        clock (atom t0)

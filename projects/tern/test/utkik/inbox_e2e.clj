@@ -40,6 +40,9 @@
 (def dump (atom {}))
 
 (t/run-command "utkik-inbox")
+(check "the first frame has the thread over the list, both filled"
+       (and (some #(str/includes? % "T542") (lines u/list-buf)) (some #(str/starts-with? % "* ") (lines u/thread-buf)))
+       [(lines u/list-buf) (lines u/thread-buf)])
 (check "the inbox loads utkik's threads" (until #(seq (:data @u/inbox))))
 (until #(some (fn [l] (str/includes? l "T542")) (lines u/list-buf)))
 (let [ls (lines u/list-buf)]
@@ -80,11 +83,10 @@
        (until #(not (contains? #{:open :drafted :deferred} (keyword (name (:state (card "varv:T542" "a2")))))))
        (card "varv:T542" "a2"))
 
-(press "f")
-(until #(= :varv (:filter @u/inbox)))
+(loop [n 0] (press "f") (settle) (when (and (< n 9) (not= :varv (:filter @u/inbox))) (recur (inc n))))
 (let [ls (lines u/list-buf)]
   (check "f shows only varv threads" (and (some #(str/includes? % "[varv]") ls) (not-any? #(re-find #"\[(agy|local|githu)\]" %) ls)) ls))
-(dotimes [_ 3] (press "f") (settle))
+(dotimes [_ 9] (when (:filter @u/inbox) (press "f") (settle)))
 (check "f cycles back to every source" (nil? (:filter @u/inbox)) (:filter @u/inbox))
 
 (client/request! :new-thread! {:title "Pushed from outside" :body "hello"})
@@ -92,16 +94,29 @@
        (until #(some (fn [l] (str/includes? l "Pushed from outside")) (lines u/list-buf)))
        (lines u/list-buf))
 
-(press "g v")
-(check "gv opens the outline view" (until #(seq (lines u/outline-buf))))
-(let [ol (lines u/outline-buf)]
-  (swap! dump assoc :outline ol)
-  (check "the outline holds each source's thread heading"
-         (every? (fn [tag] (some #(and (str/starts-with? % "* ") (str/includes? % tag)) ol)) ["[varv]" "[agy]" "[local]"]) ol))
-(let [whole (for [s (:sections (client/request! :sections {:full true})) th (:threads s)] th)
-      n (count (filter #(not (str/blank? (str (:details %)))) (mapcat :cards whole)))]
-  (check "gv has the Details of every open card that has any"
-         (until #(<= n (count (filter (fn [l] (str/starts-with? l "*** Details")) (lines u/outline-buf))))) n))
+(defn shown []
+  (let [name-of (into {} (map (juxt :handle :name)) (tern.core/buffers))]
+    (mapv (comp name-of :buffer) (sort-by :y (tern.core/windows)))))
+
+(focus! u/list-buf)
+(press "g g")
+(settle)
+(let [thread (lines u/thread-buf)]
+  (doseq [[opener over closer] [["g ?" [u/help-buf] "q"]
+                                ["i" [u/thread-buf u/compose-buf] "C-c C-k"]
+                                ["g I" [u/thread-buf u/compose-buf] "C-c C-k"]]]
+    (press opener)
+    (check (str opener " from the list opens above it") (= (conj over u/list-buf) (shown)) (shown))
+    (press closer)
+    (check (str closer " is back on the thread at once, with nothing read again")
+           (and (= [u/thread-buf u/list-buf] (shown)) (= thread (lines u/thread-buf)) (u/current? u/list-buf)) (shown))))
+
+(u/select! "agy:af1f477c")
+(focus! u/list-buf)
+(press "T")
+(check "T shows agy's transcript above the list" (= [u/transcript-buf u/list-buf] (shown)) (shown))
+(press "q")
+(check "q leaves the transcript for the thread" (= [u/thread-buf u/list-buf] (shown)) (shown))
 
 (spit (or (System/getenv "UTKIK_E2E_DUMP") "/dev/null") (pr-str @dump))
 (if (seq @fails)

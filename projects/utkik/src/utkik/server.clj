@@ -197,10 +197,11 @@
 
 (defn- sections
   [ctx st now {:keys [source include-archived full]}]
-  (let [args {:source (some-> source keyword) :include-archived (boolean include-archived) :full (boolean full)}
+  (let [args {:source (some-> source keyword) :include-archived (boolean include-archived)
+              :full (if (= :live full) :live (boolean full))}
         {:keys [views sections]} (views ctx st now)]
     (or (get @sections args)
-        (let [r (model/sections views args)
+        (let [r (model/sections-of st views args)
               r (with-meta r {::text (delay (pr-str r))})]
           (swap! sections assoc args r)
           r))))

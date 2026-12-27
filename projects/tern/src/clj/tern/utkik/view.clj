@@ -43,10 +43,6 @@
   [t]
   (heading-name 1 (subs (title-line t 0) 2)))
 
-(defn key-index
-  [threads]
-  (into {} (map (juxt thread-key :id)) threads))
-
 (def live-states #{:open :drafted :deferred})
 
 (defn live-card? [c] (contains? live-states (or (kw (:state c)) :open)))
@@ -327,42 +323,6 @@
                          (body-lines text 2 cols)))
                  (when-not (:unlisted t) (cons "** Progress" (or (progress-lines t progress) ["   …"])))))))
 
-(def outline-page
-  50)
-
-(defn- group-title [g] (if (= :decide g) "NEEDS-DECISION" (str/upper-case (name g))))
-
-(defn outline-groups
-  [data {:keys [limits pin show-archived all?]}]
-  (vec (for [ts (partition-by (comp group :bucket) (rows data))
-             :let [g (group (:bucket (first ts)))
-                   loud? (case g
-                           (:decide :active) (constantly true)
-                           :archived (constantly (boolean show-archived))
-                           (if all? (constantly true) #(or (:unread %) (waiting? %))))
-                   {loud true quiet false} (group-by (comp boolean loud?) ts)
-                   limit (or (get limits g) (min outline-page (count loud)))
-                   [head tail] (split-at limit (concat loud quiet))
-                   shown (into (vec head) (filter #(= pin (:id %))) (when pin tail))]]
-         {:group g :threads shown :hidden (- (count ts) (count shown)) :limit limit})))
-
-(defn- rest-line
-  [g hidden]
-  (str "* " (group-title g) " " hidden " more threads  "
-       (if (pos? hidden) (str "RET shows " (min outline-page hidden)) "RET hides them again")))
-
-(defn outline-lines
-  [groups {:keys [limits] :as opts}]
-  (vec (mapcat (fn [{:keys [group threads hidden]}]
-                 (concat (mapcat #(thread-lines % opts) threads)
-                         (when (or (pos? hidden) (get limits group)) [(rest-line group hidden)])))
-               groups)))
-
-(defn more-limits
-  [limits groups group]
-  (let [{:keys [hidden limit]} (some #(when (= group (:group %)) %) groups)]
-    (if (pos? (or hidden 0)) (assoc limits group (+ limit outline-page)) (dissoc limits group))))
-
 (def agy-models
   [["Gemini Neon" "gemini-4-neon"]
    ["Gemini Carbon" "gemini-4-carbon"]
@@ -522,28 +482,12 @@
             (recur (inc i) (conj out (lines i)) (conj src i))))))))
 
 (defn default-folds
-  [lines split?]
-  (let [o (outline lines)
-        carded (set (keep #(when (:card %) (first (str/split (:key %) #"/"))) o))]
-    (set (for [{:keys [key level line]} o
-               :let [title (second (heading (nth lines line)))]
-               :when (cond (str/ends-with? key "/Details") true
-                           (or (str/ends-with? key "/Last message") (str/ends-with? key "/Progress")) (not split?)
-                           (= 1 level) (and (not split?) (or (str/starts-with? title "ARCHIVED ") (not (carded key))))
-                           :else false)]
-           key))))
-
-(defn rest-group
-  [key]
-  (some #(when (= key (str (group-title %) " more threads")) %) (keys group-order)))
+  [lines]
+  (set (keep #(when (str/ends-with? (:key %) "/Details") (:key %)) (outline lines))))
 
 (defn key-at
   [lines i]
   (:key (last (filter #(<= (:line %) i) (outline lines)))))
-
-(defn thread-at
-  [lines i]
-  (some-> (key-at lines i) (str/split #"/") first))
 
 (defn card-at
   [lines i]

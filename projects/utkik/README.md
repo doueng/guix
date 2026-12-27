@@ -50,7 +50,8 @@ unchanged, and the Clojure API uses the brief's names.
   src/utkik/connector.clj (the connector boundary). `:sections` answers rows
   with what a list shows; `:thread` has the messages, the card details and
   the connector's :meta, and `:sections {:full true}` has all but the
-  messages. An outbox row's reply and its :done are one commit, and a row sent
+  messages. `:sections {:full :live}` answers each thread that is not
+  archived as `:thread` does, for the Tern inbox. An outbox row's reply and its :done are one commit, and a row sent
   again after a crash or a lost answer carries the same :request-id, by which
   varv runs it once. The server keeps the views until an event is written or a snooze
   or deferral runs out.
