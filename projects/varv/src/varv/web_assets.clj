@@ -21,6 +21,8 @@
    "/scittle.replicant.js" ["scittle.replicant.js" "text/javascript"]
    "/highlights.js" ["highlights.js" "text/javascript"]
    "/sw.js" ["sw.js" "text/javascript"]
+   "/manifest.webmanifest" ["manifest.webmanifest" "application/manifest+json"]
+   "/icon.svg" ["icon.svg" "image/svg+xml"]
    "/app.cljs" ["app.cljs" "text/plain"]
    "/jj.cljs" ["jj.cljs" "text/plain"]
    "/utkik.cljs" ["utkik.cljs" "text/plain"]
@@ -101,7 +103,7 @@
                                    (str "<script type=\"application/x-scittle\" data-src=\"/" f "\">\n"
                                         (String. ^bytes (resource-bytes f) "UTF-8") "</script>")))]
     (-> html
-        (str/replace #"(href|src)=\"(/[^\"?]+\.(?:css|js|cljs|cljc))\"" (fn [[_ attr path]] (str attr "=\"" (versioned path) "\"")))
+        (str/replace #"(href|src)=\"(/[^\"?]+\.(?:css|js|cljs|cljc|svg|webmanifest))\"" (fn [[_ attr path]] (str attr "=\"" (versioned path) "\"")))
         (str/replace "<!-- boot -->" (str "<script>" boot-script "</script>"))
         (str/replace #"(?s)<!-- scittle -->.*<!-- /scittle -->" (str/re-quote-replacement inline)))))
 

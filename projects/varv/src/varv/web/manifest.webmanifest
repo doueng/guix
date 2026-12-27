@@ -1,0 +1,17 @@
+{
+  "name": "Agents",
+  "short_name": "Agents",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fff1e5",
+  "theme_color": "#fff1e5",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

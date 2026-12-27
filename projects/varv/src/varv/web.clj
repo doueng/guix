@@ -166,7 +166,7 @@
 
 (def ^:private csp
   (str "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' " (assets/script-hash assets/boot-script) "; "
-       "style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' wss:; frame-src 'self'; worker-src 'self'; "
+       "style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' wss:; frame-src 'self'; worker-src 'self'; manifest-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
 
 (defn- asset
@@ -241,6 +241,22 @@
        "base-uri 'none'; form-action 'none'; frame-ancestors 'self'; "
        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"))
 
+(def ^:private doc-reader-bridge
+  (str "<script>(function(){"
+       "var hs=function(){return Array.prototype.slice.call(document.querySelectorAll('h2')).map(function(el,i){return{idx:i,text:(el.textContent||'').trim()};}).filter(function(h){return h.text;});};"
+       "var send=function(){try{window.parent.postMessage({type:'varv-doc-headings',headings:hs()},'*');}catch(e){}};"
+       "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',send);else send();"
+       "window.addEventListener('message',function(e){"
+       "var d=e&&e.data;if(!d||typeof d!=='object')return;"
+       "if(d.type==='varv-doc-zoom'){var s=Number(d.scale);if(s>=0.5&&s<=2.0)document.documentElement.style.zoom=String(s);}"
+       "if(d.type==='varv-doc-jump'){var el=document.querySelectorAll('h2')[d.idx];if(el)el.scrollIntoView({behavior:'smooth',block:'start'});}"
+       "});})();</script>"))
+
+(defn- inject-doc-bridge [^String html]
+  (if (re-find #"(?i)</body>" html)
+    (str/replace-first html #"(?i)</body>" (str/re-quote-replacement (str doc-reader-bridge "</body>")))
+    (str html doc-reader-bridge)))
+
 (defn- doc-page
   [roots {:keys [query-string request-method]}]
   (let [path (some-> (re-find #"(?:^|&)path=([^&]*)" (str query-string)) second
@@ -254,7 +270,8 @@
                            "Content-Security-Policy" doc-csp
                            "Referrer-Policy" "no-referrer"
                            "Cache-Control" "no-cache"}
-                 :body (fs/file path)})))
+                 :body (java.io.ByteArrayInputStream.
+                        (.getBytes ^String (inject-doc-bridge (slurp (fs/file path))) "UTF-8"))})))
 
 (defn- when-super-up
   [f]

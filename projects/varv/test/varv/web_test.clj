@@ -865,3 +865,18 @@
         (is (= "42" @denied))
         (is (= [200 {:pending nil}] (get-json s "/api/biogate/pending"))))
       (finally (stop)))))
+
+(deftest pwa-manifest-icon-and-doc-reader-bridge-are-served
+  (let [s (docs-site)
+        {:keys [status headers body]} ((:app s) {:uri "/manifest.webmanifest" :request-method :get :headers owner-headers})
+        icon ((:app s) {:uri "/icon.svg" :request-method :get :headers owner-headers})
+        doc-path ((:page s) "docs/guide.html" (str "<!doctype html><html><body><h2>Intro</h2></body></html>" tag))
+        doc (view s doc-path)]
+    (is (= 200 status))
+    (is (= "application/manifest+json" (headers "Content-Type")))
+    (is (str/includes? (headers "Content-Security-Policy") "manifest-src 'self'"))
+    (is (= "standalone" (:display (json/parse-string (slurp body) true))))
+    (is (= 200 (:status icon)))
+    (is (= "image/svg+xml" ((:headers icon) "Content-Type")))
+    (is (= 200 (:status doc)))
+    (is (str/includes? (slurp (:body doc)) "varv-doc-headings"))))

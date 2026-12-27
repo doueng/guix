@@ -1300,13 +1300,61 @@
             (empty? shown) [:p.empty (if (seq q) "No doc matches" "No docs yet")])
       (map doc-row shown)]]))
 
-(defn- doc-view [{:keys [docs]} path]
-  (let [{:keys [title temporary]} (some #(when (= path (:path %)) %) docs)]
+(def ^:private doc-zoom-key "varv-doc-zoom")
+(def ^:private doc-zooms [1.0 1.15 1.3 0.9])
+(defonce ^:private doc-frame-ref (atom nil))
+
+(defn- saved-doc-zoom []
+  (try (let [v (js/parseFloat (.getItem js/localStorage doc-zoom-key))]
+         (if (some #{v} doc-zooms) v 1.0))
+       (catch :default _ 1.0)))
+
+(defn- post-doc! [msg]
+  (when-let [win (some-> @doc-frame-ref .-contentWindow)]
+    (try (.postMessage win (clj->js msg) "*") (catch :default _ nil))))
+
+(defn- cycle-doc-zoom! []
+  (let [cur (or (:doc-zoom @state) (saved-doc-zoom))
+        idx (.indexOf doc-zooms cur)
+        nxt (nth doc-zooms (mod (inc (if (neg? idx) 0 idx)) (count doc-zooms)))]
+    (try (.setItem js/localStorage doc-zoom-key (str nxt)) (catch :default _ nil))
+    (swap! state assoc :doc-zoom nxt)
+    (post-doc! {:type "varv-doc-zoom" :scale nxt})))
+
+(defn- jump-doc-heading! [idx]
+  (swap! state assoc :doc-toc-open false)
+  (post-doc! {:type "varv-doc-jump" :idx idx}))
+
+(defn- doc-view [{:keys [docs doc-zoom doc-headings doc-toc-open]} path]
+  (let [{:keys [title temporary]} (some #(when (= path (:path %)) %) docs)
+        scale (or doc-zoom (saved-doc-zoom))]
     [:div.reader
-     [:header.masthead [:button.back {:type "button" :on {:click #(back! "#docs")}} "‹ Docs"]
+     [:header.masthead
+      [:button.back {:type "button" :on {:click #(back! "#docs")}} "‹ Docs"]
       [:h1 (or title (home-path path))]
-      (when temporary [:b.tmp "temporary"])]
-     [:iframe.page {:src (str "/docs/view?path=" (js/encodeURIComponent path)) :title (or title "Doc")}]]))
+      (when temporary [:b.tmp "temporary"])
+      (when (seq doc-headings)
+        [:button.doc-ctl {:type "button"
+                          :class (when doc-toc-open "on")
+                          :aria-expanded (str (boolean doc-toc-open))
+                          :on {:click #(swap! state update :doc-toc-open not)}}
+         "Contents"])
+      [:button.doc-ctl {:type "button"
+                        :title (str "Text zoom " (js/Math.round (* 100 scale)) "%")
+                        :on {:click cycle-doc-zoom!}}
+       (if (= 1.0 scale) "Aa" (str (js/Math.round (* 100 scale)) "%"))]]
+     (when (and doc-toc-open (seq doc-headings))
+       [:nav.doc-toc {:aria-label "Document contents"}
+        (for [{:keys [idx text]} doc-headings]
+          [:button.doc-toc-item {:replicant/key idx :type "button"
+                                 :on {:click #(jump-doc-heading! idx)}}
+           text])])
+     [:iframe.page {:replicant/key path
+                    :src (str "/docs/view?path=" (js/encodeURIComponent path))
+                    :title (or title "Doc")
+                    :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! doc-frame-ref node))
+                    :replicant/on-unmount (fn [_] (reset! doc-frame-ref nil))
+                    :on {:load (fn [_] (post-doc! {:type "varv-doc-zoom" :scale (or (:doc-zoom @state) (saved-doc-zoom))}))}}]]))
 
 (defonce lazy
   (atom {}))
@@ -1696,7 +1744,8 @@
       :docs (sync-docs!)
       :heavy (do (swap! state dissoc :heavy-open :heavy-refused) (sync-heavy!))
       :laptop (do (sync-machine!) (sync-biogate!))
-      :doc (when-not (:docs @state) (sync-docs!))
+      :doc (do (swap! state assoc :doc-headings nil :doc-toc-open false)
+               (when-not (:docs @state) (sync-docs!)))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
       :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
       :utkik (if-let [f (get-in @lazy [:utkik :route!])] (f (second view)) (load-lazy! :utkik))
@@ -1758,6 +1807,12 @@
                                (when (not= (utkik/router-off? (:inbox old)) (utkik/router-off? (:inbox new)))
                                  (on-route!))))
     (on-route!)
+    (.addEventListener js/window "message"
+                       (fn [e]
+                         (when-let [d (.-data e)]
+                           (when (= "varv-doc-headings" (.-type d))
+                             (let [hs (js->clj (.-headings d) :keywordize-keys true)]
+                               (swap! state assoc :doc-headings (vec hs)))))))
     (.addEventListener js/window "hashchange" on-route!)
     (.addEventListener js/document "keydown" step-key!)
     (.addEventListener js/document "click"
