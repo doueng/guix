@@ -301,6 +301,10 @@ pub inline fn sigmoid4(x: V4) V4 {
     return @as(V4, @splat(1.0)) / (@as(V4, @splat(1.0)) + exp4(-x));
 }
 
+pub inline fn tanh4(x: V4) V4 {
+    return @as(V4, @splat(2.0)) * sigmoid4(@as(V4, @splat(2.0)) * x) - @as(V4, @splat(1.0));
+}
+
 pub fn silu(x: []f32) void {
     assert(x.len % 4 == 0);
     var i: usize = 0;

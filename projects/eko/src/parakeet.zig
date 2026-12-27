@@ -256,8 +256,10 @@ pub const Work = struct {
     s3b: []f32,
     flat: []f32,
     enc_proj: []f32,
+    wx0_cache: []f32,
     tokens: []u16,
     pos_cached_t: usize = 0,
+    dec_cache: DecodeCache = .{},
 
     pub fn bytes() usize {
         var w: Work = undefined;
@@ -295,6 +297,7 @@ pub const Work = struct {
             .{ "s3b", f32, limits.sub_tile * 16 * C },
             .{ "flat", f32, limits.sub_tile * 16 * C },
             .{ "enc_proj", f32, T * JH },
+            .{ "wx0_cache", f32, wx0_cache_slots * 4 * PH },
             .{ "tokens", u16, limits.max_tokens },
         };
         inline for (Fields) |fd| {
@@ -1131,11 +1134,45 @@ fn encodeAne(m: *const Model, w: *Work, pool: *Pool, T: usize) bool {
 }
 
 const Lstm = struct {
-    h: [limits.pred_layers][PH]f32,
-    c: [limits.pred_layers][PH]f32,
+    h: [limits.pred_layers][PH]f32 = @splat(@splat(0)),
+    c: [limits.pred_layers][PH]f32 = @splat(@splat(0)),
 };
 
-fn matvec(pool: *Pool, wt: k.Q8Weight, bias: ?[]const f32, x: []const f32, scratch: []k.BlockQ8, y: []f32) void {
+const wx0_cache_sets = 64;
+const wx0_cache_ways = 2;
+const wx0_cache_slots = wx0_cache_sets * wx0_cache_ways;
+const dec_batch = 4;
+
+pub const DecodeCache = struct {
+    model_embed_ptr: usize = 0,
+    tags: [wx0_cache_slots]i32 = @splat(-1),
+    lru: [wx0_cache_sets]u1 = @splat(0),
+    sos_ready: bool = false,
+    sos_next: Lstm = .{},
+    sos_pred_proj: [JH]f32 = @splat(0),
+
+    fn ensureModel(c: *DecodeCache, m: *const Model) void {
+        const ptr = @intFromPtr(m.embed.blocks.ptr);
+        if (c.model_embed_ptr == ptr) return;
+        c.* = .{ .model_embed_ptr = ptr };
+    }
+};
+
+/// Stateful RNN-T greedy decoder state carried across streaming chunks
+/// (or initialized fresh for 1-shot offline decode).
+pub const DecodeState = struct {
+    state: Lstm = .{},
+    next: Lstm = .{},
+    pred_proj: [JH]f32 = @splat(0),
+    last_token: ?usize = null,
+    pred_ready: bool = false,
+
+    pub fn reset(ds: *DecodeState) void {
+        ds.* = .{};
+    }
+};
+
+fn matvecDec(pool: *Pool, wt: k.Q8Weight, bias: ?[]const f32, x: []const f32, scratch: []k.BlockQ8, y: []f32) void {
     k.quantizeRow(x, scratch[0 .. x.len / 32]);
     k.matmulQ8(pool, wt, bias, scratch, 1, y, wt.rows);
 }
@@ -1147,48 +1184,150 @@ fn dequantRow(wt: k.Q8Weight, r: usize, out: []f32) void {
     }
 }
 
-fn predict(m: *const Model, pool: *Pool, tok: ?usize, from: *const Lstm, to: *Lstm) void {
-    var x: [PH]f32 = @splat(0);
-    if (tok) |t| dequantRow(m.embed, t, &x);
-    var gates: [4 * PH]f32 = undefined;
-    var gh: [4 * PH]f32 = undefined;
-    var scratch: [PH / 32]k.BlockQ8 = undefined;
-    for (0..limits.pred_layers) |l| {
-        matvec(pool, m.lstm_wx[l], m.lstm_b[l], &x, &scratch, &gates);
-        matvec(pool, m.lstm_wh[l], null, &from.h[l], &scratch, &gh);
-        for (0..PH) |j| {
-            const i_g = k.sigmoid(gates[j] + gh[j]);
-            const f_g = k.sigmoid(gates[PH + j] + gh[PH + j]);
-            const g_g = k.tanh(gates[2 * PH + j] + gh[2 * PH + j]);
-            const o_g = k.sigmoid(gates[3 * PH + j] + gh[3 * PH + j]);
-            to.c[l][j] = f_g * from.c[l][j] + i_g * g_g;
-            to.h[l][j] = o_g * k.tanh(to.c[l][j]);
-        }
-        x = to.h[l];
+fn lookupWx0(m: *const Model, w: *Work, pool: *Pool, tok: usize, scratch: []k.BlockQ8) []const f32 {
+    const g_elems = 4 * PH;
+    const set = tok & (wx0_cache_sets - 1);
+    const s0 = set * wx0_cache_ways;
+    const tok_i: i32 = @intCast(tok);
+    if (w.dec_cache.tags[s0] == tok_i) {
+        w.dec_cache.lru[set] = 1;
+        return w.wx0_cache[s0 * g_elems ..][0..g_elems];
+    }
+    if (w.dec_cache.tags[s0 + 1] == tok_i) {
+        w.dec_cache.lru[set] = 0;
+        return w.wx0_cache[(s0 + 1) * g_elems ..][0..g_elems];
+    }
+    const way: usize = if (w.dec_cache.tags[s0] < 0)
+        0
+    else if (w.dec_cache.tags[s0 + 1] < 0)
+        1
+    else
+        w.dec_cache.lru[set];
+    w.dec_cache.tags[s0 + way] = tok_i;
+    w.dec_cache.lru[set] = @intCast(way ^ 1);
+    const dst = w.wx0_cache[(s0 + way) * g_elems ..][0..g_elems];
+    var emb: [PH]f32 = undefined;
+    dequantRow(m.embed, tok, &emb);
+    matvecDec(pool, m.lstm_wx[0], m.lstm_b[0], &emb, scratch, dst);
+    return dst;
+}
+
+fn lstmGatesUpdate(gates: []const f32, prev_c: []const f32, out_h: []f32, out_c: []f32) void {
+    const V4 = @Vector(4, f32);
+    var j: usize = 0;
+    while (j < PH) : (j += 4) {
+        const i_g = k.sigmoid4(gates[j..][0..4].*);
+        const f_g = k.sigmoid4(gates[PH + j ..][0..4].*);
+        const g_g = k.tanh4(gates[2 * PH + j ..][0..4].*);
+        const o_g = k.sigmoid4(gates[3 * PH + j ..][0..4].*);
+        const pc: V4 = prev_c[j..][0..4].*;
+        const nc = f_g * pc + i_g * g_g;
+        out_c[j..][0..4].* = nc;
+        out_h[j..][0..4].* = o_g * k.tanh4(nc);
     }
 }
 
-pub fn decode(m: *const Model, w: *Work, pool: *Pool, T: usize) usize {
-    k.quantizeRows(pool, w.x, T, D, w.xq);
-    k.matmulQ8(pool, m.joint_enc, m.joint_enc_b, w.xq, T, w.enc_proj, JH);
+fn predictStep(m: *const Model, w: *Work, pool: *Pool, tok: ?usize, is_sos: bool, from: *const Lstm, to: *Lstm, pred_proj: *[JH]f32) void {
+    if (is_sos and w.dec_cache.sos_ready) {
+        to.* = w.dec_cache.sos_next;
+        pred_proj.* = w.dec_cache.sos_pred_proj;
+        return;
+    }
+    var gates: [4 * PH]f32 = undefined;
+    var gh: [4 * PH]f32 = undefined;
+    var scratch: [PH / 32]k.BlockQ8 = undefined;
 
-    var state: Lstm = .{ .h = @splat(@splat(0)), .c = @splat(@splat(0)) };
-    var next: Lstm = undefined;
-    predict(m, pool, null, &state, &next);
-    var pred_proj: [JH]f32 = undefined;
-    var scratch: [JH / 32]k.BlockQ8 = undefined;
-    matvec(pool, m.joint_pred, m.joint_pred_b, &next.h[limits.pred_layers - 1], &scratch, &pred_proj);
+    // Layer 0: reuse cached Wx[0] @ embed[tok] + b[0] (or plain b[0] on SOS).
+    const bias0: []const f32 = if (tok) |tk| lookupWx0(m, w, pool, tk, &scratch) else m.lstm_b[0];
+    if (is_sos) {
+        // h_prev is identically zero on SOS -> Wh[0] @ 0 + b[0] = b[0].
+        @memcpy(&gates, bias0);
+    } else {
+        matvecDec(pool, m.lstm_wh[0], bias0, &from.h[0], &scratch, &gates);
+    }
+    lstmGatesUpdate(&gates, &from.c[0], &to.h[0], &to.c[0]);
 
-    var n_tok: usize = 0;
+    // Layers 1..L-1
+    for (1..limits.pred_layers) |l| {
+        const x_in = &to.h[l - 1];
+        matvecDec(pool, m.lstm_wx[l], m.lstm_b[l], x_in, &scratch, &gates);
+        if (!is_sos) {
+            matvecDec(pool, m.lstm_wh[l], null, &from.h[l], &scratch, &gh);
+            const V4 = @Vector(4, f32);
+            var j: usize = 0;
+            while (j < 4 * PH) : (j += 4) {
+                gates[j..][0..4].* = @as(V4, gates[j..][0..4].*) + @as(V4, gh[j..][0..4].*);
+            }
+        }
+        lstmGatesUpdate(&gates, &from.c[l], &to.h[l], &to.c[l]);
+    }
+    matvecDec(pool, m.joint_pred, m.joint_pred_b, &to.h[limits.pred_layers - 1], &scratch, pred_proj);
+    if (is_sos) {
+        w.dec_cache.sos_next = to.*;
+        w.dec_cache.sos_pred_proj = pred_proj.*;
+        w.dec_cache.sos_ready = true;
+    }
+}
+
+/// Decodes `t_count` encoder frames starting at `w.x[t_start * D ..]` into
+/// `out_tokens` (starting at `out_start`), updating `ds` in place so callers
+/// can run either 1-shot offline or stateful chunked streaming.
+pub fn decodeSlice(
+    m: *const Model,
+    w: *Work,
+    pool: *Pool,
+    t_start: usize,
+    t_count: usize,
+    ds: *DecodeState,
+    is_offline_start: bool,
+    out_start: usize,
+) usize {
+    if (t_count == 0) return out_start;
+    w.dec_cache.ensureModel(m);
+
+    // Project the encoder frames through joint_enc in one batched matmul.
+    const x_slice = w.x[t_start * D ..][0 .. t_count * D];
+    k.quantizeRows(pool, x_slice, t_count, D, w.xq);
+    k.matmulQ8(pool, m.joint_enc, m.joint_enc_b, w.xq, t_count, w.enc_proj, JH);
+
+    if (!ds.pred_ready) {
+        predictStep(m, w, pool, ds.last_token, is_offline_start and ds.last_token == null, &ds.state, &ds.next, &ds.pred_proj);
+        ds.pred_ready = true;
+    }
+
+    var n_tok = out_start;
     var t: usize = 0;
     var symbols: usize = 0;
-    var hidden: [JH]f32 = undefined;
-    var logits: [V]f32 = undefined;
-    while (t < T) {
-        const ep = w.enc_proj[t * JH ..][0..JH];
-        for (&hidden, ep, pred_proj) |*hh, a, b| hh.* = @max(a + b, 0);
-        matvec(pool, m.joint_out, m.joint_out_b, &hidden, &scratch, &logits);
-        const best = std.mem.indexOfMax(f32, &logits);
+    var hidden: [dec_batch * JH]f32 = undefined;
+    var hq: [dec_batch * (JH / 32)]k.BlockQ8 = undefined;
+    var logits: [dec_batch * V]f32 = undefined;
+    var batch_base: usize = 0;
+    var batch_len: usize = 0;
+
+    const V4 = @Vector(4, f32);
+    const zero4: V4 = @splat(0);
+
+    while (t < t_count) {
+        // Speculatively batch up to 4 frames through joint_out while predictor is
+        // unchanged (reuses joint_out weights 4x across consecutive blank frames).
+        if (batch_len == 0 or t < batch_base or t >= batch_base + batch_len) {
+            const nb = @min(@as(usize, dec_batch), t_count - t);
+            for (0..nb) |b| {
+                const ep = w.enc_proj[(t + b) * JH ..][0..JH];
+                const dst = hidden[b * JH ..][0..JH];
+                var j: usize = 0;
+                while (j < JH) : (j += 4) {
+                    dst[j..][0..4].* = @max(@as(V4, ep[j..][0..4].*) + @as(V4, ds.pred_proj[j..][0..4].*), zero4);
+                }
+                k.quantizeRow(dst, hq[b * (JH / 32) ..][0 .. JH / 32]);
+            }
+            k.matmulQ8(pool, m.joint_out, m.joint_out_b, &hq, nb, &logits, V);
+            batch_base = t;
+            batch_len = nb;
+        }
+
+        const cur_logits = logits[(t - batch_base) * V ..][0..V];
+        const best = std.mem.indexOfMax(f32, cur_logits);
         if (best == limits.blank) {
             t += 1;
             symbols = 0;
@@ -1197,9 +1336,10 @@ pub fn decode(m: *const Model, w: *Work, pool: *Pool, T: usize) usize {
         assert(n_tok < w.tokens.len);
         w.tokens[n_tok] = @intCast(best);
         n_tok += 1;
-        state = next;
-        predict(m, pool, best, &state, &next);
-        matvec(pool, m.joint_pred, m.joint_pred_b, &next.h[limits.pred_layers - 1], &scratch, &pred_proj);
+        ds.state = ds.next;
+        ds.last_token = best;
+        predictStep(m, w, pool, best, false, &ds.state, &ds.next, &ds.pred_proj);
+        batch_len = 0;
         symbols += 1;
         if (symbols >= limits.max_symbols_per_frame) {
             t += 1;
@@ -1207,6 +1347,11 @@ pub fn decode(m: *const Model, w: *Work, pool: *Pool, T: usize) usize {
         }
     }
     return n_tok;
+}
+
+pub fn decode(m: *const Model, w: *Work, pool: *Pool, T: usize) usize {
+    var ds: DecodeState = .{};
+    return decodeSlice(m, w, pool, 0, T, &ds, true, 0);
 }
 
 pub fn detokenize(m: *const Model, ids: []const u16, out: []u8) []const u8 {
