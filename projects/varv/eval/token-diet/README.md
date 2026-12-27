@@ -1,6 +1,6 @@
 # Token diet (T416)
 
-Scripts behind /home/engstrand/guix/docs/varv-token-diet.html.
+Scripts behind /home/engstrand/guix/docs/archive/varv-token-diet.html.
 
 - `scan.bb SINCE OUT.edn` reads every Claude Code transcript under ~/.claude/projects changed since SINCE. It writes one record per session: requests deduplicated by requestId with their usage, and each item added to the context (tool results by kind, the model's output, prompts, mail, images).
 - `analyze.bb OUT.edn [READ-WEIGHT]` prints usage by role and by kind of token, Worker context sizes, and the rollover simulation. Usage is weighted at list price: cache read 0.05 for Opus 5.5 (pass 0.1 to check sensitivity), 1-hour cache write 2, output 5.

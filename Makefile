@@ -181,7 +181,7 @@ else ifeq ($(ACTION),deploy)
 	desktop/bin/builder-prebuild restart nftables
 	desktop/bin/builder-prebuild restart mcron
 else ifeq ($(ACTION),create)
-	test -r "$(BUILDER_TOKEN)" || { echo '$(BUILDER_TOKEN) is missing; see docs/remote-builder-plan.html (phase 2)' >&2; exit 1; }
+	test -r "$(BUILDER_TOKEN)" || { echo '$(BUILDER_TOKEN) is missing; see docs/archive/remote-builder-plan.html (phase 2)' >&2; exit 1; }
 	GUIX_HETZNER_API_TOKEN="$$(cat "$(BUILDER_TOKEN)")" BUILDER_BOOTSTRAP=1 \
 	  "$(GUIX)" deploy $(COMMON) desktop/builder.scm
 else

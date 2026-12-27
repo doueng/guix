@@ -171,7 +171,7 @@
            "manifests/zig-perf.scm" "docs/zig-perf-tooling.html"]
    :slow ["guix build -L modules -m manifests/zig-perf.scm"]}
   {:name "heatmap"
-   :paths ["desktop/build/heatmap/**" "docs/zig-hotspots.html"]
+   :paths ["desktop/build/heatmap/**" "docs/archive/zig-hotspots.html"]
    :checks ["snabb desktop/build/heatmap/heatmap_test.bb"]}
   {:name "snabb"
    :paths ["desktop/build/snabb/**" "modules/engstrand/packages/snabb.scm"]
@@ -483,7 +483,7 @@
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/netem/netem/*.py desktop/build/netem/test_netem.py"
             "python3 -I -m unittest discover -s desktop/build/netem"]}
   {:name "varv-netem"
-   :paths ["desktop/build/varv-netem/**" "desktop/build/netem/**" "docs/varv-netem.html"]
+   :paths ["desktop/build/varv-netem/**" "desktop/build/netem/**" "docs/archive/varv-netem.html"]
    :checks ["make lint"
             "python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' desktop/build/varv-netem/varv_netem/*.py desktop/build/varv-netem/test_varv_netem.py"]
    :slow ["snabb desktop/build/varv-netem/run.bb self-test"]}
@@ -544,7 +544,7 @@
    :checks ["bazel test --config=fast //projects/oilfm/..."]}
   {:name "docs index"
    :paths ["desktop/build/docs/**" "docs/*.html" "docs/archive/*.html"]
-   :checks ["snabb desktop/build/docs/index.bb --check"]}
+   :lint ["snabb desktop/build/docs/index.bb --check"]}
   {:name "fast relocs"
    :paths ["modules/engstrand/packages/fast-relocs.scm" "desktop/build/checks/fast-relocs-test.bb"]
    :checks ["snabb desktop/build/checks/fast-relocs-test.bb"]

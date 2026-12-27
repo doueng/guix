@@ -1,7 +1,9 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="The make commands in ~/guix: what make status, refresh, doctor, queue, home, system, switch, build, lint, perf, test, verify, pull, gc, prebuild and builder each do, when to run which, sudo, time and what they restart">
+<meta name="description" content="The make commands in ~/guix: status, reload, refresh, doctor, queue, home, system, switch, build, lint, perf, check, test, verify, pull, gc, prebuild, builder, infra, tailscale-acl, ci, ci-status, bazel-test, bazel-lock, bazel-aot and compiler-facts">
 <meta name="varv-doc" content="T290">
+<meta name="doc-kind" content="guide">
+<meta name="doc-status" content="living">
 <title>The make commands, from the ground up</title>
 <link rel="stylesheet" href="assets/tufte-fonts.css">
 <style>
@@ -281,6 +283,7 @@ Slow checks (make verify):
 <table>
 <tr><th>make …</th><th>Run it when</th><th>Sudo</th><th class=r>Time</th></tr>
 <tr><td><code>status</code></td><td>you wonder what is behind</td><td>no</td><td class=r style='white-space:nowrap'>2.5 s</td></tr>
+<tr><td><code>reload</code></td><td>live-reload a new segel + Kaj build (windows &amp; scrollback stay)</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
 <tr><td><code>refresh</code></td><td>a config or script landed</td><td>no</td><td class=r style='white-space:nowrap'>15–28 s</td></tr>
 <tr><td><code>doctor</code></td><td>health check across stale, services, disk, alerts (<code>FIX=1</code>)</td><td>no</td><td class=r style='white-space:nowrap'>3–5 s</td></tr>
 <tr><td><code>queue</code></td><td>heavy-job slot, running builds, memory (<code>WATCH=1</code>)</td><td>no</td><td class=r style='white-space:nowrap'>&lt; 1 s</td></tr>
@@ -291,11 +294,20 @@ Slow checks (make verify):
 <tr><td><code>pull</code></td><td>channels.scm changed</td><td>no</td><td class=r style='white-space:nowrap'>minutes</td></tr>
 <tr><td><code>lint</code></td><td>every hand edit</td><td>no</td><td class=r style='white-space:nowrap'>5.5 s</td></tr>
 <tr><td><code>perf</code></td><td>timing budgets on a quiet machine</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
-<tr><td><code>test</code></td><td>before landing by hand</td><td>no</td><td class=r style='white-space:nowrap'>seconds +</td></tr>
-<tr><td><code>verify</code></td><td>a risky change</td><td>no</td><td class=r style='white-space:nowrap'>minutes</td></tr>
+<tr><td><code>check</code></td><td>fast Tier 1 pre-land gate (affected Bazel targets + lint)</td><td>no</td><td class=r style='white-space:nowrap'>seconds +</td></tr>
+<tr><td><code>test</code></td><td>checks.edn rules for changed files</td><td>no</td><td class=r style='white-space:nowrap'>seconds +</td></tr>
+<tr><td><code>verify</code></td><td>a risky change (adds slow/live checks)</td><td>no</td><td class=r style='white-space:nowrap'>minutes</td></tr>
 <tr><td><code>gc</code></td><td>the disk is full</td><td>yes</td><td class=r style='white-space:nowrap'>minutes</td></tr>
 <tr><td><code>prebuild</code></td><td>push @ to builder and prebuild there</td><td>no</td><td class=r style='white-space:nowrap'>minutes</td></tr>
 <tr><td><code>builder</code></td><td>check, deploy, or create the Hetzner builder</td><td>no</td><td class=r style='white-space:nowrap'>seconds +</td></tr>
+<tr><td><code>infra</code></td><td>Hetzner Cloud IaC plan/apply/status/check-sync</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
+<tr><td><code>tailscale-acl</code></td><td>zero-trust Tailscale ACL status/plan/validate/apply</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
+<tr><td><code>ci</code></td><td>run Tier 2 Bazel <code>--config=verify</code> remotely on guix-builder</td><td>no</td><td class=r style='white-space:nowrap'>minutes</td></tr>
+<tr><td><code>ci-status</code></td><td>guix-builder Tier 2 CI status and bazel-remote cache metrics</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
+<tr><td><code>bazel-test</code></td><td>run Bazel tests across the monorepo (<code>TARGETS=//...</code>)</td><td>no</td><td class=r style='white-space:nowrap'>seconds +</td></tr>
+<tr><td><code>bazel-lock</code></td><td>refresh <code>guix-tools.lock.json</code> from current <code>/gnu/store</code> paths</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
+<tr><td><code>bazel-aot</code></td><td>train the JDK AOT cache for fast cold Bazel server starts</td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
+<tr><td><code>compiler-facts</code></td><td>collect Malm compiler facts and publish to <code>factd</code></td><td>no</td><td class=r style='white-space:nowrap'>seconds</td></tr>
 </table>
 <p>Only three of them restart anything. <code>refresh</code> restarts stale user services and programs. <code>home</code> loads new Home services, then refreshes. <code>switch</code> loads new system and Home services when it activates, then refreshes. The rest only build, check or clean.</p>
 <p>When unsure, run <code>make switch</code>. Since T288 it costs 25 s and no password when nothing in the system changed, and it ends with a refresh.</p>

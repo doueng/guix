@@ -9,20 +9,53 @@
 (def docs-dir (str repo-root "/docs"))
 (def out-path (str docs-dir "/index.html"))
 
-(def essential-order
+(def max-active-bytes (* 200 1024))
+
+(def valid-kinds #{"guide" "explainer" "design" "widget"})
+
+(def guide-order
   ["make-commands.html"
    "reloading.html"
-   "guix-setup-explained.html"
-   "system-explained.html"
-   "guix-explained.html"
-   "guix-builder-explained.html"
-   "remote-builder-plan.html"
-   "test-display.html"
-   "testing-explained.html"
    "observability.html"
+   "bygg.html"
    "input-stack.html"
-   "design-tokens.html"
-   "keybindings.html"])
+   "test-display.html"
+   "self-healing.html"
+   "utkik-cutover.html"
+   "wifi.html"
+   "yt-play.html"
+   "beatdrop.html"
+   "post-quantum.html"
+   "jobhunt.html"
+   "colab-cli.html"])
+
+(def explainer-order
+  ["system-explained.html"
+   "runtime-explained.html"
+   "guix-setup-explained.html"
+   "guix-builder-explained.html"
+   "zig-explained.html"
+   "guix-explained.html"
+   "testing-explained.html"
+   "pbt-guide.html"
+   "agentic-pbt.html"
+   "varv-explained.html"
+   "quint-explained.html"
+   "io-uring.html"
+   "unified-memory.html"
+   "zig-dod.html"
+   "zig-simd.html"
+   "zig-perf-tooling.html"
+   "kernel-optimizations-explained.html"
+   "continuation-vs-compaction.html"])
+
+(def generated-guides
+  [{:href "../desktop/configs/keybindings/reference.html"
+    :file "desktop/configs/keybindings/reference.html"
+    :title "Keybindings reference (generated)"
+    :desc "Every live leader, palette, segel, roder and Vimium binding, generated from leader.edn and checked by lint."
+    :kind "guide"
+    :status "generated"}])
 
 (defn html-escape [s]
   (-> (str s)
@@ -42,6 +75,24 @@
       (str/replace "&ndash;" "\u2013")
       (str/replace "&nbsp;" " ")))
 
+(defn extract-metas [head]
+  (into {}
+        (for [tag (re-seq #"(?is)<meta\s[^>]*>" head)
+              :let [attr (fn [k]
+                           (some->> (re-find (re-pattern (str "(?is)\\b" k "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")) tag)
+                                    rest
+                                    (some identity)))
+                    n (some-> (attr "name") str/lower-case)
+                    v (some-> (attr "content") (str/replace #"\s+" " ") str/trim html-unescape)]
+              :when (and n (some? v))]
+          [n v])))
+
+(defn infer-kind [file]
+  (cond
+    (str/ends-with? file "-design.html") "design"
+    (str/ends-with? file "-explained.html") "explainer"
+    :else "guide"))
+
 (defn extract-meta [path rel]
   (let [head (let [s (slurp (str path))]
                (subs s 0 (min (count s) 16384)))
@@ -50,46 +101,68 @@
                       (str/replace #"\s+" " ")
                       str/trim
                       html-unescape)
-        desc (or (some-> (re-find #"(?is)<meta\s+[^>]*name=[\"']?description[\"']?[^>]*content=[\"']([^\"']+)[\"']" head)
-                         second
-                         (str/replace #"\s+" " ")
-                         str/trim
-                         html-unescape)
-                 (some-> (re-find #"(?is)<meta\s+[^>]*content=[\"']([^\"']+)[\"'][^>]*name=[\"']?description[\"']?" head)
-                         second
-                         (str/replace #"\s+" " ")
-                         str/trim
-                         html-unescape))]
+        metas (extract-metas head)
+        file (str (fs/file-name path))
+        raw-kind (some-> (metas "doc-kind") str/lower-case)]
     {:href rel
-     :file (fs/file-name path)
+     :file file
+     :size (fs/size path)
      :title (if (str/blank? title) rel title)
-     :desc desc}))
+     :desc (metas "description")
+     :varv-doc (or (metas "varv-doc") (metas "bbh-doc"))
+     :raw-kind raw-kind
+     :kind (if (valid-kinds raw-kind) raw-kind (infer-kind file))
+     :status (some-> (metas "doc-status") str/lower-case not-empty)}))
 
 (defn collect-docs [dir prefix exclude]
   (->> (when (fs/exists? dir) (fs/glob dir "*.html"))
        (map str)
        sort
-       (remove #(exclude (fs/file-name %)))
+       (remove #(exclude (str (fs/file-name %))))
        (map #(extract-meta % (str prefix (fs/file-name %))))
        vec))
+
+(defn active-problems [active]
+  (vec
+   (for [{:keys [file size desc varv-doc raw-kind]} active
+         prob (concat
+               (when (str/blank? desc)
+                 [(str "docs/" file ": missing <meta name=\"description\" content=\"...\">")])
+               (when (nil? varv-doc)
+                 [(str "docs/" file ": missing <meta name=\"varv-doc\" content=\"...\"> (invisible in phone/Tern Docs)")])
+               (when-not (valid-kinds raw-kind)
+                 [(str "docs/" file ": missing or invalid <meta name=\"doc-kind\" content=\"guide|explainer|design|widget\">")])
+               (when (> size max-active-bytes)
+                 [(str "docs/" file ": " (quot size 1024) " KB exceeds " (quot max-active-bytes 1024)
+                       " KB active-doc cap (move large snapshots/galleries to docs/archive/ or workflow evidence/)")]))]
+     prob)))
+
+(defn order-docs [docs preferred]
+  (let [by-file (into {} (map (juxt :file identity) docs))
+        first-group (vec (keep by-file preferred))
+        seen (set (map :file first-group))
+        rest-group (vec (remove #(seen (:file %)) docs))]
+    (into first-group rest-group)))
 
 (defn render-rows [docs]
   (str/join
    "\n"
-   (for [{:keys [href title desc]} docs]
+   (for [{:keys [href file title desc status]} docs]
      (str "<tr><td><a href=\"" (html-escape href) "\">" (html-escape title) "</a>"
-          "<br><span class=file>" (html-escape href) "</span></td>"
+          (when status (str " <span class=badge>" (html-escape status) "</span>"))
+          "<br><span class=file>" (html-escape (or file href)) "</span></td>"
           "<td>" (if (str/blank? desc) "" (html-escape desc)) "</td></tr>"))))
 
 (defn render-html [active archived]
-  (let [by-file (into {} (map (juxt :file identity) active))
-        essential (vec (keep by-file essential-order))
-        essential-set (set (map :file essential))
-        other (vec (remove #(essential-set (:file %)) active))]
+  (let [guides (into (order-docs (filter #(= "guide" (:kind %)) active) guide-order)
+                     generated-guides)
+        explainers (order-docs (filter #(= "explainer" (:kind %)) active) explainer-order)
+        designs (vec (filter #(= "design" (:kind %)) active))
+        widgets (vec (filter #(= "widget" (:kind %)) active))]
     (str
      "<!doctype html>\n"
      "<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>\n"
-     "<meta name=\"description\" content=\"Index of architecture guides, explainers, and archived notes in ~/guix/docs\">\n"
+     "<meta name=\"description\" content=\"Index of living guides, evergreen explainers, architecture designs, and archived notes in ~/guix/docs\">\n"
      "<title>Guix docs index</title>\n"
      "<link rel=\"stylesheet\" href=\"assets/tufte-fonts.css\">\n"
      "<style>\n"
@@ -111,26 +184,43 @@
      "td{padding:.45rem 1rem .45rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}\n"
      "td:first-child{width:38%}\n"
      ".file{font-family:var(--mono);font-size:.78rem;color:var(--soft)}\n"
+     ".badge{display:inline-block;font-family:var(--mono);font-size:.7rem;padding:.05rem .35rem;border:1px solid var(--rule);border-radius:3px;color:var(--soft);vertical-align:1px}\n"
      "footer{margin-top:2.5rem;padding-top:.8rem;border-top:1px solid var(--rule);font-size:.9rem;color:var(--soft)}\n"
      "code{font-family:var(--mono);font-size:.85em}\n"
      "</style></head>\n"
      "<body><article>\n"
      "<h1>~/guix docs</h1>\n"
-      "<p class=subtitle>" (count active) " active guides and explainers, " (count archived) " archived notes.</p>\n"
-      "<p>The compositor is segel, and roder handles input. Hyprland, Dusk, kanata and hyprkan are gone (T341). Pages written before that open with a <b>History</b> note, so their Hyprland details describe the setup of that time.</p>\n"
-     "<p class=nav><a href='#start'>Start here (" (count essential) ")</a>"
-     "<a href='#all'>More guides &amp; explainers (" (count other) ")</a>"
+     "<p class=subtitle>" (count active) " active docs (" (count guides) " guides, " (count explainers) " explainers, " (count designs) " designs"
+     (when (seq widgets) (str ", " (count widgets) " widgets")) "), " (count archived) " archived notes.</p>\n"
+     "<p>Human-facing HTML library for this M1 Guix setup (compositor: segel, input: roder, multiplexer: kaj). "
+     "One-off thread reports and benchmarks live in workflow <code>evidence/</code> or <code>/tmp/</code> rather than here; "
+     "in-flight design specs live in <code>~/.local/share/utkik/specs</code>.</p>\n"
+     "<p class=nav><a href='#guides'>Living guides (" (count guides) ")</a>"
+     "<a href='#explainers'>Evergreen explainers (" (count explainers) ")</a>"
+     "<a href='#designs'>Architecture designs (" (count designs) ")</a>"
+     (when (seq widgets) (str "<a href='#widgets'>Interactive widgets (" (count widgets) ")</a>"))
      "<a href='#archive'>Archive (" (count archived) ")</a></p>\n"
-     "<section id=start>\n"
-     "<h2>Start here</h2>\n"
+     "<section id=guides>\n"
+     "<h2>Living guides</h2>\n"
      "<table>\n<tr><th>Document</th><th>Summary</th></tr>\n"
-     (render-rows essential) "\n"
+     (render-rows guides) "\n"
      "</table>\n</section>\n"
-     "<section id=all>\n"
-     "<h2>More guides &amp; explainers</h2>\n"
+     "<section id=explainers>\n"
+     "<h2>Evergreen explainers</h2>\n"
      "<table>\n<tr><th>Document</th><th>Summary</th></tr>\n"
-     (render-rows other) "\n"
+     (render-rows explainers) "\n"
      "</table>\n</section>\n"
+     "<section id=designs>\n"
+     "<h2>Architecture designs</h2>\n"
+     "<table>\n<tr><th>Document</th><th>Summary</th></tr>\n"
+     (render-rows designs) "\n"
+     "</table>\n</section>\n"
+     (when (seq widgets)
+       (str "<section id=widgets>\n"
+            "<h2>Interactive widgets</h2>\n"
+            "<table>\n<tr><th>Document</th><th>Summary</th></tr>\n"
+            (render-rows widgets) "\n"
+            "</table>\n</section>\n"))
      "<section id=archive>\n"
      "<h2>Archive (historical &amp; point-in-time)</h2>\n"
      "<table>\n<tr><th>Document</th><th>Summary</th></tr>\n"
@@ -145,12 +235,15 @@
         archived (collect-docs (str docs-dir "/archive") "archive/" #{})
         html (render-html active archived)]
     (if check?
-      (if (and (fs/exists? out-path) (= (slurp out-path) html))
-        (println "ok: docs/index.html is up to date (" (count active) "active," (count archived) "archived )")
-        (do
-          (binding [*out* *err*]
-            (println "FAIL: docs/index.html is out of date; run: snabb desktop/build/docs/index.bb"))
-          (System/exit 1)))
+      (let [probs (cond-> (active-problems active)
+                    (or (not (fs/exists? out-path)) (not= (slurp out-path) html))
+                    (conj "docs/index.html is out of date; run: snabb desktop/build/docs/index.bb"))]
+        (if (empty? probs)
+          (println "ok: docs/index.html is up to date (" (count active) "active," (count archived) "archived )")
+          (do
+            (binding [*out* *err*]
+              (doseq [p probs] (println "FAIL:" p)))
+            (System/exit 1))))
       (do
         (spit out-path html)
         (println "Wrote docs/index.html (" (count active) "active," (count archived) "archived )")))))

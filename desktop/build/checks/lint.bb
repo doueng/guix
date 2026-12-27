@@ -285,7 +285,7 @@ tar -xz -C \"$dir\" && cd \"$dir\" && TMPDIR=\"$dir\" timeout 300 nice -n 10 \"$
                                  ["snabb" "desktop/build/checks/parinfer.bb" "--exclude" "projects/"])
                           {:keys [exit out err]} (apply c/sh argv)]
                       (when-not (zero? exit) [(str/trim (str out err))]))))]
-   ["makefile" #(when (any-changed? (fn [f] (#{"Makefile" "AGENTS.md" "desktop/build/checks/checks.edn"} f)))
+   ["makefile" #(when (any-changed? (fn [f] (#{"Makefile" "AGENTS.md" "desktop/build/checks/checks.edn" "docs/make-commands.html"} f)))
                   (c/makefile-problems))]
    ["checks.edn" #(when (any-changed? (fn [f] (= "desktop/build/checks/checks.edn" f)))
                     (c/rule-problems all-files))]

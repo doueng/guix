@@ -57,6 +57,8 @@
         help (set (map second (re-seq #"@echo '([a-z0-9-]+) " mk)))
         targets (make-targets)
         agents (slurp (str root "/AGENTS.md"))
+        make-doc (let [p (str root "/docs/make-commands.html")]
+                   (when (fs/regular-file? p) (slurp p)))
         cmds (concat (map second (re-seq #"`(make [a-z0-9-]+)" agents))
                      (mapcat rule-commands (rules)))]
     (concat
@@ -66,6 +68,11 @@
        (str "Makefile: " t " is in make help but not .PHONY"))
      (for [t (sort (remove targets (into phony help)))]
        (str "Makefile: " t " is in .PHONY or make help but has no rule"))
+     (when make-doc
+       (for [t (sort (disj phony "help"))
+             :when (not (or (str/includes? make-doc (str "<code>" t "</code>"))
+                            (str/includes? make-doc (str "make " t))))]
+         (str "docs/make-commands.html: missing Makefile target " t)))
      (for [cmd (distinct cmds)
            :let [t (make-target-of cmd)]
            :when (and t (not (targets t)))]
