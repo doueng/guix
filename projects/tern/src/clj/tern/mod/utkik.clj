@@ -597,6 +597,15 @@
       (act! :approve! {:thread (:thread h) :card sid} (str "approved " sid) (str "approving " sid "…"))
       (t/message "no approval card here"))))
 
+(defcommand utkik-read-design "Open the design spec of the approval card here, to read before approving (R)." []
+  (let [h (here)
+        th (some-> (:thread h) thread-of)
+        sid (some-> (and (:thread h) (card-of-kind h #{:approval})) first)
+        path (some-> th (v/card-by-id sid) :stale-meta :spec-path)]
+    (if (seq path)
+      (tern.core/open! (str path))
+      (t/message "no design spec on this card"))))
+
 (defn- triage-card [h] (when (:thread h) (card-of-kind h #{:triage})))
 
 (defn- on-triage? [h] (= :triage (second (:card h))))
@@ -963,7 +972,7 @@
 
 (def action-keys
   [["RET" "utkik-ret"] ["O" "utkik-open"] ["." "utkik-pick-recommended"] ["i" "utkik-answer"] ["s" "utkik-send"]
-   ["A" "utkik-approve"] ["a" "utkik-accept"] ["d" "utkik-defer"] ["x" "utkik-cancel"] ["X" "utkik-stop-ticket"]
+   ["A" "utkik-approve"] ["R" "utkik-read-design"] ["a" "utkik-accept"] ["d" "utkik-defer"] ["x" "utkik-cancel"] ["X" "utkik-stop-ticket"]
    ["D" "utkik-dismiss"] ["c" "utkik-new-thread"] ["C" "utkik-fork"] ["T" "utkik-transcript"] ["f" "utkik-filter"] ["F" "utkik-search"] ["r" "utkik-read"] ["m" "utkik-read"]
    ["M" "utkik-read-all"] ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"]
    ["n" "utkik-next-decision"] ["p" "utkik-previous-decision"] ["o" "utkik-other-pane"]

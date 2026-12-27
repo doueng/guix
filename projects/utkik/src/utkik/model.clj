@@ -905,7 +905,7 @@
                                               (str "\nOpus child tickets: " (str/join ", " (map #(or (:title %) (pr-str %)) children)))))
                               :evidence spec-path
                               :blocking true
-                              :stale-meta {:utkik-role :design-approval :ticket (:id t) :spec-sha spec-sha}})]
+                              :stale-meta {:utkik-role :design-approval :ticket (:id t) :spec-sha spec-sha :spec-path spec-path}})]
     {:events (vec (concat [(event :design-proposed tid {:ticket t'
                                                         :thread-fields {:work-state :waiting :updated-at (iso now-ms)
                                                                         :meta {:ticket {:id (:id t) :tier (get-in t' [:mandate :tier])

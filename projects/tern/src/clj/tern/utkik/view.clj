@@ -248,7 +248,7 @@
                :approval (let [sm (:stale-meta card)
                                rev (or (:revision sm) (:rev sm) (:sha sm) (:revision card))
                                ev (or (:evidence card) (:evidence-sha sm))]
-                           [(str "   " (str/join "  " (remove nil? [(when rev (str "revision " rev)) (when ev (str "evidence " ev)) "A approve"])))])
+                           [(str "   " (str/join "  " (remove nil? [(when rev (str "revision " rev)) (when ev (str "evidence " ev)) (when (:spec-path sm) "R read design") "A approve"])))])
                :triage [(str "   Why: " (if (str/blank? (str (:why card))) "—" (one-line (:why card)))
                              (when-let [s (:severity card)] (str "  severity " (name s)))
                              (when-let [d (due-text card)] (str " · due " d))
