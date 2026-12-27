@@ -390,18 +390,19 @@
 (defn list-sessions
   "session/list's sessions, newest first, at most LIMIT, following its
   cursor."
-  [client limit]
-  (loop [cursor nil acc [] pages 0]
-    (let [r (agy-acp/call! client "session/list" (cond-> {} cursor (assoc :cursor cursor)) 20000)
-          acc (into acc (filter #(string? (:sessionId %))) (:sessions r))]
-      (if (and (:nextCursor r) (< (count acc) limit) (< pages 20))
-        (recur (:nextCursor r) acc (inc pages))
-        (->> acc (sort-by #(str (:updatedAt %)) #(compare %2 %1)) (take limit) vec)))))
+  ([client limit] (list-sessions client limit 30000))
+  ([client limit timeout-ms]
+   (loop [cursor nil acc [] pages 0]
+     (let [r (agy-acp/call! client "session/list" (cond-> {} cursor (assoc :cursor cursor)) timeout-ms)
+           acc (into acc (filter #(string? (:sessionId %))) (:sessions r))]
+       (if (and (:nextCursor r) (< (count acc) limit) (< pages 20))
+         (recur (:nextCursor r) acc (inc pages))
+         (->> acc (sort-by #(str (:updatedAt %)) #(compare %2 %1)) (take limit) vec))))))
 
 (defn- endpoint
   [h]
   (some-> (:ok ((get-in h [:opts :server] agy-server/discover)))
-          (update :timeout-ms #(or % 5000))))
+          (update :timeout-ms #(or % (get-in h [:opts :server-timeout-ms] 15000)))))
 
 (defn- server-failed!
   [h {:keys [message]}]
@@ -569,7 +570,8 @@
   (let [{:keys [opts state]} h
         brain (or (:brain-dir opts) (brain-dir))
         attached? #(contains? (:attached @state) %)
-        listed (mapv #(assoc % :attached (attached? (:sessionId %))) (list-sessions (client! h) (:limit opts 30)))
+        listed (mapv #(assoc % :attached (attached? (:sessionId %)))
+                     (list-sessions (client! h) (:limit opts 30) (:list-timeout-ms opts 30000)))
         _ (doseq [{id :sessionId :keys [attached]} listed :when (not attached)]
             (swap! state update :tails tail! brain id))
         server (server-snapshot h listed)

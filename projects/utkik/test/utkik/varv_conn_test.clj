@@ -80,7 +80,10 @@
             (and (= :deferred (:to args)) (re-matches #"\d{4}-\d{2}-\d{2}" (str (:until args))))
             [(reduce #(update-in %1 [:followups %2] assoc :state :deferred :due false) v (:ids args)) (second ok)]
             :else (refuse v :invalid))
-      :cancel! (if th [(assoc-in v [:threads thread :execution] :cancelled) (second ok)] (refuse v :no-such-thread))
+      :cancel! (cond (nil? th) (refuse v :no-such-thread)
+                     (= :cancelled (:execution th)) (refuse v :not-running)
+                     (:resolved-at th) (refuse v :no-worker)
+                     :else [(assoc-in v [:threads thread :execution] :cancelled) (second ok)])
       :archive! (if th
                   [(let [v (tick (close-asks v thread (keys open)))] (assoc-in v [:threads thread :resolved-at] (:n v))) (second ok)]
                   (refuse v :no-such-thread))
@@ -229,6 +232,7 @@
           (when (= :steer! (first (last-req))) (props/reached! :steer)))
       (:cancel :archive)
       (let [archived-before (get-in @varv [:threads t :resolved-at])
+            trouble-before (:trouble (view ctx tid))
             asked (seq (open-asks @varv t))
             dismiss (and (= :archive op) (odd? i))
             r (u ctx (if (= :cancel op) :cancel! :archive!) (cond-> {:thread tid} dismiss (assoc :dismiss true)))
@@ -236,6 +240,13 @@
         (when (and (contains? r :ok) (not (and (= :archive op) archived-before)))
           (let [[c args resp] (last-req)]
             (expect= (str "the owner's " (name op) " reaches varv") [command t] [c (:thread args)] {:result r})
+            (when (and (= :cancel op) (#{:not-running :no-worker} (:error resp)))
+              (props/reached! :cancel-already-stopped)
+              (expect= "cancel on stopped worker adds no trouble" trouble-before (:trouble (view ctx tid)) {:result r :resp resp})
+              (expect= "cancel on stopped worker leaves no dead cancel outbox" []
+                       (filterv #(and (= :dead (:state %)) (= :cancel (get-in % [:payload :action])))
+                                (:ok (u ctx :outbox {:thread tid})))
+                       {:result r :resp resp}))
             (when (contains? resp :ok)
               (props/reached! (if (= :cancel op) :cancel-sent :archive-sent))
               (when (and dismiss asked)
@@ -327,7 +338,8 @@
 (deftest sync-and-dispatch-agree-with-varv
   (props/check "varv sync model" 200
                #{:dropped-resolved :reopened :deferred-hidden :pick-accepted :stale-refused :approve-accepted
-                 :steer :archived-inbound :cancel-sent :archive-sent :archive-dismissed :imported-read :imported-unread :news-after-import}
+                 :steer :archived-inbound :cancel-sent :cancel-already-stopped :archive-sent :archive-dismissed
+                 :imported-read :imported-unread :news-after-import}
                (prop/for-all [c g-case] (run-case c))))
 
 (deftest projection-of-varv-rows
@@ -386,20 +398,25 @@
                          (-> (f s) (assoc :cursor n) (update :events (fnil conj []) {:seq n :kind :ask-opened}))))))
 
 (deftest loop-rides-out-varv-down-and-restarts
-  (let [vdir (temp-dir)
+  (let [share (temp-dir)
+        vdir (str (fs/path share "bbh" "super"))
         state (atom {:cursor 0 :events []
                      :snapshot {:sections [{:threads [{:id "T1" :title "One" :execution :working :asks-version 1
                                                        :asks [{:id "a1" :kind :question :state :open :text "Go?" :options []}]}]}]}})
-        opts {:dir vdir :poll-ms 50 :timeout-s 1 :backoff-ms [50 200] :min-sync-ms 0}
+        opts {:dir-fn #(varv/super-dir share) :poll-ms 50 :timeout-s 1 :backoff-ms [50 200] :min-sync-ms 0}
         ctx (server/start! {:dir (temp-dir) :connectors [:varv] :connector-opts {:varv opts}})
         status (get-in ctx [:connectors :varv :status])
         card #(:state (first (:cards (view ctx "varv:T1"))))]
     (try
-      (testing "no port file: down, backing off, and utkik still answers"
+      (testing "no port file (and bbh/super not yet created): down, backing off, and utkik still answers"
+        (is (= (str (fs/path share "varv" "super")) (varv/super-dir share)))
         (is (await! status 10000 #(= :down (:state @status))))
         (is (:pong (:ok (u ctx :ping {})))))
+      (fs/create-dirs vdir)
+      (testing "existing bbh/super wins over nonexistent varv/super even before port file is written"
+        (is (= vdir (varv/super-dir share))))
       (let [stop! (fake-varv! vdir state)]
-        (testing "varv up: a full sync"
+        (testing "varv up in bbh/super after starting down: super-dir re-resolves and performs a full sync"
           (is (await! (:state ctx) 10000 #(= :open (card))))
           (is (= :up (:state @status))))
         (testing "a varv event wakes the loop (through the :events fallback), which resolves the dropped ask"

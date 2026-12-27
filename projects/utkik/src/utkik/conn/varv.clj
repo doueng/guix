@@ -9,12 +9,15 @@
 
 (defn super-dir
   "VARV_SUPER_DIR, else the first of ~/.local/share/varv/super and
-  ~/.local/share/bbh/super that has a port file, else the first."
-  []
-  (or (System/getenv "VARV_SUPER_DIR")
-      (let [share (fs/path (System/getProperty "user.home") ".local" "share")
-            dirs (map #(str (fs/path share % "super")) ["varv" "bbh"])]
-        (or (first (filter #(fs/exists? (fs/path % "port")) dirs)) (first dirs)))))
+  ~/.local/share/bbh/super that has a port file, else the first that exists,
+  else the first."
+  ([] (or (System/getenv "VARV_SUPER_DIR")
+          (super-dir (fs/path (System/getProperty "user.home") ".local" "share"))))
+  ([share]
+   (let [dirs (map #(str (fs/path share % "super")) ["varv" "bbh"])]
+     (or (first (filter #(fs/exists? (fs/path % "port")) dirs))
+         (first (filter fs/directory? dirs))
+         (first dirs)))))
 
 (defn- down! [dir msg] (throw (ex-info (str "varv super is down: " msg) {:error :down :dir dir})))
 
@@ -23,7 +26,7 @@
   response map. The token is DIR's owner token, else VARV_SUPER_TOKEN. Throws
   {:error :down} when varv is not running or does not answer within
   TIMEOUT-MS. varv runs an ID once and answers a repeat with the first result."
-  [dir command args & {:keys [timeout-ms id] :or {timeout-ms 10000}}]
+  [dir command args & {:keys [timeout-ms id] :or {timeout-ms 30000}}]
   (let [pf (fs/path dir "port")
         tf (fs/path dir "token")
         _ (when-not (fs/exists? pf) (down! dir (str "no " pf)))
@@ -31,7 +34,7 @@
         token (or (when (fs/exists? tf) (str/trim (slurp (str tf)))) (System/getenv "VARV_SUPER_TOKEN"))]
     (try
       (with-open [sock (doto (Socket.)
-                         (.connect (InetSocketAddress. "127.0.0.1" (int port)) 2000)
+                         (.connect (InetSocketAddress. "127.0.0.1" (int port)) 5000)
                          (.setSoTimeout (int timeout-ms)))
                   out (io/writer (.getOutputStream sock))
                   in (io/reader (.getInputStream sock))]
@@ -46,14 +49,20 @@
 
 (defn caller
   "The (fn [command args & [id]] response) OPTS name: its :call, else socket-call on
-  its :dir (default super-dir)."
+  its :dir (or :dir-fn, default super-dir, resolved per call so starting while
+  varv is down still finds it when it comes up)."
   [opts]
   (or (:call opts)
-      (let [dir (or (:dir opts) (super-dir))]
+      (let [dir-fn (cond (:dir opts) (constantly (:dir opts))
+                         (:dir-fn opts) (:dir-fn opts)
+                         :else super-dir)
+            timeout-ms (:timeout-ms opts 30000)]
         (fn [command args & [id]]
-          (socket-call dir command args
+          (socket-call (dir-fn) command args
                        :id id
-                       :timeout-ms (if (= :wait command) (* 1000 (+ 10 (:timeout-s args 30))) 10000))))))
+                       :timeout-ms (if (= :wait command)
+                                     (* 1000 (+ 10 (:timeout-s args 30)))
+                                     timeout-ms))))))
 
 (defn- ok!
   [command response]
@@ -422,7 +431,7 @@
 
         :cancel
         (let [r (call :cancel! {:thread t :reason (or (:reason decision) "Cancelled from utkik")} request-id)]
-          (when-not (and (:ticket decision) (#{:not-running :no-worker} (:error r)))
+          (when-not (#{:not-running :no-worker} (:error r))
             (ok! :cancel! r))
           [])
 
