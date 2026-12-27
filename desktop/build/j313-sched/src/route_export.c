@@ -44,3 +44,18 @@ __u32 j313x_cpuperf(__u32 is_p, __u32 cls, __u32 e_cap, __u32 p_cap)
 {
     return j313_cpuperf(is_p, cls, e_cap, p_cap);
 }
+
+__u32 j313x_util_decay(__u32 prev, __u64 idle_ns)
+{
+    return j313_util_decay(prev, idle_ns);
+}
+
+__u32 j313x_util_update(__u32 prev, __u64 run_ns, __u64 idle_ns)
+{
+    return j313_util_update(prev, run_ns, idle_ns);
+}
+
+__u32 j313x_cpuperf_scaled(__u32 is_p, __u32 cls, __u32 e_cap, __u32 p_cap, __u32 util)
+{
+    return j313_cpuperf_scaled(is_p, cls, e_cap, p_cap, util);
+}

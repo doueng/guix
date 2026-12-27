@@ -9,6 +9,9 @@ extern fn j313x_charge(granted: u64, left: u64, weight: u32) u64;
 extern fn j313x_waited(now: u64, since: u64, ns: u64) u32;
 extern fn j313x_rescue_due(now: u64, last_scan: u64) u32;
 extern fn j313x_cpuperf(is_p: u32, cls: u32, e_cap: u32, p_cap: u32) u32;
+extern fn j313x_util_decay(prev: u32, idle_ns: u64) u32;
+extern fn j313x_util_update(prev: u32, run_ns: u64, idle_ns: u64) u32;
+extern fn j313x_cpuperf_scaled(is_p: u32, cls: u32, e_cap: u32, p_cap: u32, util: u32) u32;
 
 const nr_cpus = 8;
 const e_mask: u8 = 0x0F;
@@ -529,4 +532,55 @@ test "j313 route DST: no runnable task outwaits the 5 s watchdog; thermal policy
     try std.testing.expect(reach.long_batch_stints > 0);
     try std.testing.expect(reach.capped_stints > 0 and reach.uncapped_after_cap > 0);
     for (reach.from_dsq[1..]) |d| try std.testing.expect(d > 0);
+}
+
+test "j313 DVFS util scaling PBT: bounds, idle decay, burst ramp-up, and latency-critical bypass" {
+    var prng = std.Random.DefaultPrng.init(0x5eed_d0f5);
+    const r = prng.random();
+    var reached_low: u32 = 0;
+    var reached_high: u32 = 0;
+    var reached_capped: u32 = 0;
+    var reached_zero_decay: u32 = 0;
+    var i: u32 = 0;
+    while (i < 4000) : (i += 1) {
+        const prev = r.uintLessThan(u32, perf_one + 1);
+        const idle_ns = r.uintLessThan(u64, 250_000_000);
+        const run_ns = r.uintLessThan(u64, 20_000_000);
+        const decayed = j313x_util_decay(prev, idle_ns);
+        try std.testing.expect(decayed <= prev);
+        if (idle_ns >= 128_000_000) {
+            try std.testing.expectEqual(@as(u32, 0), decayed);
+            reached_zero_decay += 1;
+        }
+        const next = j313x_util_update(decayed, run_ns, idle_ns);
+        try std.testing.expect(next <= perf_one);
+
+        const is_p: u32 = r.uintLessThan(u32, 2);
+        const cls: u32 = r.uintLessThan(u32, 5);
+        const e_cap: u32 = if (r.boolean()) 640 else 0;
+        const p_cap: u32 = if (r.boolean()) 700 else 0;
+        const top = j313x_cpuperf(is_p, cls, e_cap, p_cap);
+        const scaled = j313x_cpuperf_scaled(is_p, cls, e_cap, p_cap, next);
+        try std.testing.expect(scaled <= top);
+        if (cls <= cls_focused) {
+            try std.testing.expectEqual(perf_one, scaled);
+        } else {
+            try std.testing.expect(scaled >= 256);
+            if (scaled == 256) reached_low += 1;
+            if (scaled == perf_one) reached_high += 1;
+            if (scaled < perf_one and top < perf_one and scaled == top) reached_capped += 1;
+        }
+    }
+    // Sustained 4ms bursts with zero idle must reach full turbo within 4 slices.
+    var u: u32 = 0;
+    for (0..4) |_| u = j313x_util_update(u, 4_000_000, 0);
+    try std.testing.expectEqual(perf_one, j313x_cpuperf_scaled(1, 3, 0, 0, u));
+    // Periodic 50us wakeups every 20ms must stay at min OPP.
+    u = perf_one;
+    for (0..12) |_| {
+        u = j313x_util_decay(u, 20_000_000);
+        u = j313x_util_update(u, 50_000, 20_000_000);
+    }
+    try std.testing.expectEqual(@as(u32, 256), j313x_cpuperf_scaled(0, 3, 0, 0, u));
+    try std.testing.expect(reached_low > 0 and reached_high > 0 and reached_capped > 0 and reached_zero_decay > 0);
 }

@@ -14,6 +14,7 @@
 #define J313_NR_ORDER    8U
 
 #define J313_CPUPERF_ONE 1024U
+#define J313_CPUPERF_MIN 256U
 
 /* Which DSQ ops.enqueue inserts a task of class cls into.  Not
  * SCX_DSQ_GLOBAL for pinned tasks: balance_one drains it ahead of
@@ -102,6 +103,55 @@ J313_INLINE __u32 j313_cpuperf(__u32 is_p, __u32 cls, __u32 e_cap, __u32 p_cap)
     __u32 cap = is_p ? (cls >= CLS_NORMAL ? p_cap : 0)
                      : (cls == CLS_BATCH_BG ? e_cap : 0);
     return cap && cap < J313_CPUPERF_ONE ? cap : J313_CPUPERF_ONE;
+}
+
+/* Decay a CPU's 0..1024 busy EWMA across an idle gap (~16 ms half-life). */
+J313_INLINE __u32 j313_util_decay(__u32 prev, __u64 idle_ns)
+{
+    if (idle_ns >= 128000000ULL)
+        return 0;
+    if (idle_ns >= 16000000ULL) {
+        __u32 shifts = (__u32)(idle_ns >> 24);
+        if (shifts > 10)
+            shifts = 10;
+        return prev >> shifts;
+    }
+    return prev;
+}
+
+/* Blend a completed run stint + preceding idle gap into a 0..1024 busy EWMA.
+ * Sustained bursts (>=2ms with more run than idle) ramp up faster so compiles
+ * reach turbo within ~2 slices while 50us timer wakeups stay at min OPP. */
+J313_INLINE __u32 j313_util_update(__u32 prev, __u64 run_ns, __u64 idle_ns)
+{
+    if (run_ns > 1000000000ULL)
+        run_ns = 1000000000ULL;
+    if (idle_ns > 1000000000ULL)
+        idle_ns = 1000000000ULL;
+    __u64 total = run_ns + idle_ns;
+    if (total == 0)
+        return prev > J313_CPUPERF_ONE ? J313_CPUPERF_ONE : prev;
+    __u32 inst = (__u32)((run_ns << 10) / total);
+    if (inst > J313_CPUPERF_ONE)
+        inst = J313_CPUPERF_ONE;
+    __u32 u = (run_ns >= 2000000ULL && run_ns > idle_ns)
+                  ? ((prev + inst) >> 1)
+                  : ((prev * 3U + inst) >> 2);
+    return u > J313_CPUPERF_ONE ? J313_CPUPERF_ONE : u;
+}
+
+/* Utilization-scaled cpuperf target (with 25% schedutil headroom).
+ * Latency-critical classes (RT, COMPOSITOR, FOCUSED) always run uncapped. */
+J313_INLINE __u32 j313_cpuperf_scaled(__u32 is_p, __u32 cls, __u32 e_cap,
+                                      __u32 p_cap, __u32 util)
+{
+    __u32 top = j313_cpuperf(is_p, cls, e_cap, p_cap);
+    if (cls <= CLS_FOCUSED)
+        return top;
+    __u32 want = util + (util >> 2);
+    if (want < J313_CPUPERF_MIN)
+        want = J313_CPUPERF_MIN;
+    return want < top ? want : top;
 }
 
 #endif
