@@ -264,7 +264,20 @@ pub fn matmulF16(pool: *Pool, w: F16Weight, bias: ?[]const f32, x16: []const f16
 
 pub fn toF16(x: []const f32, out: []f16) void {
     assert(out.len >= x.len);
-    for (x, out[0..x.len]) |v, *o| o.* = @floatCast(v);
+    var i: usize = 0;
+    while (i + 8 <= x.len) : (i += 8) {
+        const v0: @Vector(4, f32) = load(V4, x[i..].ptr);
+        const v1: @Vector(4, f32) = load(V4, x[i + 4 ..].ptr);
+        const h0: @Vector(4, f16) = @floatCast(v0);
+        const h1: @Vector(4, f16) = @floatCast(v1);
+        out[i..][0..4].* = h0;
+        out[i + 4 ..][0..4].* = h1;
+    }
+    while (i + 4 <= x.len) : (i += 4) {
+        const h0: @Vector(4, f16) = @floatCast(load(V4, x[i..].ptr));
+        out[i..][0..4].* = h0;
+    }
+    while (i < x.len) : (i += 1) out[i] = @floatCast(x[i]);
 }
 
 pub inline fn exp4(x_in: V4) V4 {

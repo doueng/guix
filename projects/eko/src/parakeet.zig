@@ -257,6 +257,7 @@ pub const Work = struct {
     flat: []f32,
     enc_proj: []f32,
     tokens: []u16,
+    pos_cached_t: usize = 0,
 
     pub fn bytes() usize {
         var w: Work = undefined;
@@ -369,25 +370,110 @@ const Pointwise = struct {
     b: []const f32,
     n: usize,
 
-    const per_task = 8;
+    const per_task = 16;
 
+    /// 4-position x 4-output-channel register-blocked GEMM + ReLU.
+    /// Reuses each 256-float weight row across 4 spatial positions and each input
+    /// row across 4 output channels (16 V4 accumulators fit in ARM64 NEON regs).
     fn task(p: *const Pointwise, t: usize) void {
         const V4 = @Vector(4, f32);
+        const zero: V4 = @splat(0);
         const p0 = t * per_task;
         const p1 = @min(p0 + per_task, p.n);
-        for (p0..p1) |pos| {
+        var pos = p0;
+        while (pos + 4 <= p1) : (pos += 4) {
+            const x0 = p.x[(pos + 0) * C ..][0..C];
+            const x1 = p.x[(pos + 1) * C ..][0..C];
+            const x2 = p.x[(pos + 2) * C ..][0..C];
+            const x3 = p.x[(pos + 3) * C ..][0..C];
+            const y0 = p.y[(pos + 0) * C ..][0..C];
+            const y1 = p.y[(pos + 1) * C ..][0..C];
+            const y2 = p.y[(pos + 2) * C ..][0..C];
+            const y3 = p.y[(pos + 3) * C ..][0..C];
+            var oc: usize = 0;
+            while (oc < C) : (oc += 4) {
+                const w0 = p.w[(oc + 0) * C ..][0..C];
+                const w1 = p.w[(oc + 1) * C ..][0..C];
+                const w2 = p.w[(oc + 2) * C ..][0..C];
+                const w3 = p.w[(oc + 3) * C ..][0..C];
+                var a00: V4 = zero;
+                var a01: V4 = zero;
+                var a02: V4 = zero;
+                var a03: V4 = zero;
+                var a10: V4 = zero;
+                var a11: V4 = zero;
+                var a12: V4 = zero;
+                var a13: V4 = zero;
+                var a20: V4 = zero;
+                var a21: V4 = zero;
+                var a22: V4 = zero;
+                var a23: V4 = zero;
+                var a30: V4 = zero;
+                var a31: V4 = zero;
+                var a32: V4 = zero;
+                var a33: V4 = zero;
+                var i: usize = 0;
+                while (i < C) : (i += 4) {
+                    const vx0: V4 = x0[i..][0..4].*;
+                    const vx1: V4 = x1[i..][0..4].*;
+                    const vx2: V4 = x2[i..][0..4].*;
+                    const vx3: V4 = x3[i..][0..4].*;
+                    const vw0: V4 = w0[i..][0..4].*;
+                    const vw1: V4 = w1[i..][0..4].*;
+                    const vw2: V4 = w2[i..][0..4].*;
+                    const vw3: V4 = w3[i..][0..4].*;
+                    a00 += vx0 * vw0;
+                    a01 += vx0 * vw1;
+                    a02 += vx0 * vw2;
+                    a03 += vx0 * vw3;
+                    a10 += vx1 * vw0;
+                    a11 += vx1 * vw1;
+                    a12 += vx1 * vw2;
+                    a13 += vx1 * vw3;
+                    a20 += vx2 * vw0;
+                    a21 += vx2 * vw1;
+                    a22 += vx2 * vw2;
+                    a23 += vx2 * vw3;
+                    a30 += vx3 * vw0;
+                    a31 += vx3 * vw1;
+                    a32 += vx3 * vw2;
+                    a33 += vx3 * vw3;
+                }
+                const bv: V4 = p.b[oc..][0..4].*;
+                const r0: V4 = .{ @reduce(.Add, a00), @reduce(.Add, a01), @reduce(.Add, a02), @reduce(.Add, a03) };
+                const r1: V4 = .{ @reduce(.Add, a10), @reduce(.Add, a11), @reduce(.Add, a12), @reduce(.Add, a13) };
+                const r2: V4 = .{ @reduce(.Add, a20), @reduce(.Add, a21), @reduce(.Add, a22), @reduce(.Add, a23) };
+                const r3: V4 = .{ @reduce(.Add, a30), @reduce(.Add, a31), @reduce(.Add, a32), @reduce(.Add, a33) };
+                y0[oc..][0..4].* = @max(r0 + bv, zero);
+                y1[oc..][0..4].* = @max(r1 + bv, zero);
+                y2[oc..][0..4].* = @max(r2 + bv, zero);
+                y3[oc..][0..4].* = @max(r3 + bv, zero);
+            }
+        }
+        while (pos < p1) : (pos += 1) {
             const x = p.x[pos * C ..][0..C];
             const y = p.y[pos * C ..][0..C];
-            for (0..C) |oc| {
-                const w = p.w[oc * C ..][0..C];
-                var a: V4 = @splat(0);
-                var b2: V4 = @splat(0);
+            var oc: usize = 0;
+            while (oc < C) : (oc += 4) {
+                const w0 = p.w[(oc + 0) * C ..][0..C];
+                const w1 = p.w[(oc + 1) * C ..][0..C];
+                const w2 = p.w[(oc + 2) * C ..][0..C];
+                const w3 = p.w[(oc + 3) * C ..][0..C];
+                var a0: V4 = zero;
+                var a1: V4 = zero;
+                var a2: V4 = zero;
+                var a3: V4 = zero;
                 var i: usize = 0;
-                while (i < C) : (i += 8) {
-                    a += @as(V4, x[i..][0..4].*) * @as(V4, w[i..][0..4].*);
-                    b2 += @as(V4, x[i + 4 ..][0..4].*) * @as(V4, w[i + 4 ..][0..4].*);
+                while (i < C) : (i += 4) {
+                    const vx: V4 = x[i..][0..4].*;
+                    a0 += vx * @as(V4, w0[i..][0..4].*);
+                    a1 += vx * @as(V4, w1[i..][0..4].*);
+                    a2 += vx * @as(V4, w2[i..][0..4].*);
+                    a3 += vx * @as(V4, w3[i..][0..4].*);
                 }
-                y[oc] = @max(@reduce(.Add, a + b2) + p.b[oc], 0);
+                const bv: V4 = p.b[oc..][0..4].*;
+                const r: V4 = .{ @reduce(.Add, a0), @reduce(.Add, a1), @reduce(.Add, a2), @reduce(.Add, a3) };
+                y[oc..][0..4].* = @max(r + bv, zero);
             }
         }
     }
@@ -535,25 +621,95 @@ const Attn = struct {
         const stride = T + 4;
         const n4 = (T + 3) / 4 * 4;
         const base = w.scores[Pool.slot * attn_block * (limits.max_enc_frames + 4) ..];
-        @memset(base[0 .. nq * stride], 0);
-        for (0..DH) |d| {
-            const kt = w.kt[(h * DH + d) * T ..][0..T];
-            const prow = w.pt[(h * DH + d) * P ..][0..P];
-            for (0..nq) |q| {
-                const i = first + q;
-                const s = base[q * stride ..][0..T];
-                const pt = prow[T - 1 - i ..][0..T];
-                const a: V4 = @splat(w.qu[i * D + h * DH + d]);
-                const b: V4 = @splat(w.qv[i * D + h * DH + d]);
-                var j: usize = 0;
-                while (j + 4 <= T) : (j += 4) {
-                    s[j..][0..4].* = @as(V4, s[j..][0..4].*) + a * @as(V4, kt[j..][0..4].*) + b * @as(V4, pt[j..][0..4].*);
+
+        // Compute scores[q, j] = sum_d (qu[i,d]*kt[d,j] + qv[i,d]*pt[d,T-1-i+j])
+        // with 4 explicit register accumulators (no runtime-indexed array spills)
+        // so scores are written once instead of streamed through L1 128 times.
+        const h_off = h * DH;
+        const zero4: V4 = @splat(0);
+        var sq0: usize = 0;
+        while (sq0 + 4 <= nq) : (sq0 += 4) {
+            const r0 = first + sq0;
+            const r1 = r0 + 1;
+            const r2 = r0 + 2;
+            const r3 = r0 + 3;
+            const qu0 = w.qu[r0 * D + h_off ..][0..DH];
+            const qu1 = w.qu[r1 * D + h_off ..][0..DH];
+            const qu2 = w.qu[r2 * D + h_off ..][0..DH];
+            const qu3 = w.qu[r3 * D + h_off ..][0..DH];
+            const qv0 = w.qv[r0 * D + h_off ..][0..DH];
+            const qv1 = w.qv[r1 * D + h_off ..][0..DH];
+            const qv2 = w.qv[r2 * D + h_off ..][0..DH];
+            const qv3 = w.qv[r3 * D + h_off ..][0..DH];
+            const p0_off = T - 1 - r0;
+            const p1_off = T - 1 - r1;
+            const p2_off = T - 1 - r2;
+            const p3_off = T - 1 - r3;
+            var j: usize = 0;
+            while (j + 4 <= T) : (j += 4) {
+                var a0: V4 = zero4;
+                var a1: V4 = zero4;
+                var a2: V4 = zero4;
+                var a3: V4 = zero4;
+                for (0..DH) |d| {
+                    const kt_v: V4 = w.kt[(h_off + d) * T + j ..][0..4].*;
+                    const prow = w.pt[(h_off + d) * P ..][0..P];
+                    a0 += @as(V4, @splat(qu0[d])) * kt_v + @as(V4, @splat(qv0[d])) * @as(V4, prow[p0_off + j ..][0..4].*);
+                    a1 += @as(V4, @splat(qu1[d])) * kt_v + @as(V4, @splat(qv1[d])) * @as(V4, prow[p1_off + j ..][0..4].*);
+                    a2 += @as(V4, @splat(qu2[d])) * kt_v + @as(V4, @splat(qv2[d])) * @as(V4, prow[p2_off + j ..][0..4].*);
+                    a3 += @as(V4, @splat(qu3[d])) * kt_v + @as(V4, @splat(qv3[d])) * @as(V4, prow[p3_off + j ..][0..4].*);
                 }
-                while (j < T) : (j += 1) s[j] += a[0] * kt[j] + b[0] * pt[j];
+                base[(sq0 + 0) * stride + j ..][0..4].* = a0;
+                base[(sq0 + 1) * stride + j ..][0..4].* = a1;
+                base[(sq0 + 2) * stride + j ..][0..4].* = a2;
+                base[(sq0 + 3) * stride + j ..][0..4].* = a3;
+            }
+            while (j < T) : (j += 1) {
+                var a0: f32 = 0;
+                var a1: f32 = 0;
+                var a2: f32 = 0;
+                var a3: f32 = 0;
+                for (0..DH) |d| {
+                    const kt_s = w.kt[(h_off + d) * T + j];
+                    const prow = w.pt[(h_off + d) * P ..][0..P];
+                    a0 += qu0[d] * kt_s + qv0[d] * prow[p0_off + j];
+                    a1 += qu1[d] * kt_s + qv1[d] * prow[p1_off + j];
+                    a2 += qu2[d] * kt_s + qv2[d] * prow[p2_off + j];
+                    a3 += qu3[d] * kt_s + qv3[d] * prow[p3_off + j];
+                }
+                base[(sq0 + 0) * stride + j] = a0;
+                base[(sq0 + 1) * stride + j] = a1;
+                base[(sq0 + 2) * stride + j] = a2;
+                base[(sq0 + 3) * stride + j] = a3;
             }
         }
+        while (sq0 < nq) : (sq0 += 1) {
+            const r0 = first + sq0;
+            const qu0 = w.qu[r0 * D + h_off ..][0..DH];
+            const qv0 = w.qv[r0 * D + h_off ..][0..DH];
+            const p0_off = T - 1 - r0;
+            var j: usize = 0;
+            while (j + 4 <= T) : (j += 4) {
+                var a0: V4 = zero4;
+                for (0..DH) |d| {
+                    const kt_v: V4 = w.kt[(h_off + d) * T + j ..][0..4].*;
+                    const prow = w.pt[(h_off + d) * P ..][0..P];
+                    a0 += @as(V4, @splat(qu0[d])) * kt_v + @as(V4, @splat(qv0[d])) * @as(V4, prow[p0_off + j ..][0..4].*);
+                }
+                base[sq0 * stride + j ..][0..4].* = a0;
+            }
+            while (j < T) : (j += 1) {
+                var a0: f32 = 0;
+                for (0..DH) |d| {
+                    const kt_s = w.kt[(h_off + d) * T + j];
+                    const prow = w.pt[(h_off + d) * P ..][0..P];
+                    a0 += qu0[d] * kt_s + qv0[d] * prow[p0_off + j];
+                }
+                base[sq0 * stride + j] = a0;
+            }
+        }
+
         const scale = 1.0 / @sqrt(@as(f32, DH));
-        var inv: [attn_block]f32 = undefined;
         for (0..nq) |q| {
             const s = base[q * stride ..][0..n4];
             var mx: f32 = -std.math.inf(f32);
@@ -563,18 +719,88 @@ const Attn = struct {
             }
             for (s[T..n4]) |*e| e.* = -std.math.inf(f32);
             var sum: V4 = @splat(0);
-            var j: usize = 0;
-            while (j < n4) : (j += 4) {
-                const e = k.exp4(@as(V4, s[j..][0..4].*) - @as(V4, @splat(mx)));
-                s[j..][0..4].* = e;
+            var k_i: usize = 0;
+            while (k_i < n4) : (k_i += 4) {
+                const e = k.exp4(@as(V4, s[k_i..][0..4].*) - @as(V4, @splat(mx)));
+                s[k_i..][0..4].* = e;
                 sum += e;
             }
-            inv[q] = 1.0 / @reduce(.Add, sum);
-            @memset(w.att[(first + q) * D + h * DH ..][0..DH], 0);
+            const inv_v: V4 = @splat(1.0 / @reduce(.Add, sum));
+            k_i = 0;
+            while (k_i < n4) : (k_i += 4) s[k_i..][0..4].* = @as(V4, s[k_i..][0..4].*) * inv_v;
         }
-        for (0..T) |jj| {
-            const v = w.v[jj * D + h * DH ..][0..DH];
-            for (0..nq) |q| k.axpy(w.att[(first + q) * D + h * DH ..][0..DH], base[q * stride + jj] * inv[q], v);
+
+        // Register-blocked scores @ V: accumulate 16 channels x up to 4 queries in
+        // NEON registers so w.att is written once instead of T times per query.
+        var q0: usize = 0;
+        while (q0 < nq) : (q0 += 4) {
+            const qn = @min(@as(usize, 4), nq - q0);
+            var d: usize = 0;
+            while (d < DH) : (d += 16) {
+                var a0: [4]V4 = @splat(@splat(0));
+                var a1: [4]V4 = @splat(@splat(0));
+                var a2: [4]V4 = @splat(@splat(0));
+                var a3: [4]V4 = @splat(@splat(0));
+                for (0..T) |jj| {
+                    const v = w.v[jj * D + h_off + d ..][0..16];
+                    const v0: V4 = v[0..4].*;
+                    const v1: V4 = v[4..8].*;
+                    const v2: V4 = v[8..12].*;
+                    const v3: V4 = v[12..16].*;
+                    const s0: V4 = @splat(base[(q0 + 0) * stride + jj]);
+                    a0[0] += s0 * v0;
+                    a0[1] += s0 * v1;
+                    a0[2] += s0 * v2;
+                    a0[3] += s0 * v3;
+                    if (qn > 1) {
+                        const s1: V4 = @splat(base[(q0 + 1) * stride + jj]);
+                        a1[0] += s1 * v0;
+                        a1[1] += s1 * v1;
+                        a1[2] += s1 * v2;
+                        a1[3] += s1 * v3;
+                    }
+                    if (qn > 2) {
+                        const s2: V4 = @splat(base[(q0 + 2) * stride + jj]);
+                        a2[0] += s2 * v0;
+                        a2[1] += s2 * v1;
+                        a2[2] += s2 * v2;
+                        a2[3] += s2 * v3;
+                    }
+                    if (qn > 3) {
+                        const s3: V4 = @splat(base[(q0 + 3) * stride + jj]);
+                        a3[0] += s3 * v0;
+                        a3[1] += s3 * v1;
+                        a3[2] += s3 * v2;
+                        a3[3] += s3 * v3;
+                    }
+                }
+                const out0 = w.att[(first + q0 + 0) * D + h_off + d ..][0..16];
+                out0[0..4].* = a0[0];
+                out0[4..8].* = a0[1];
+                out0[8..12].* = a0[2];
+                out0[12..16].* = a0[3];
+                if (qn > 1) {
+                    const out1 = w.att[(first + q0 + 1) * D + h_off + d ..][0..16];
+                    out1[0..4].* = a1[0];
+                    out1[4..8].* = a1[1];
+                    out1[8..12].* = a1[2];
+                    out1[12..16].* = a1[3];
+                }
+                if (qn > 2) {
+                    const out2 = w.att[(first + q0 + 2) * D + h_off + d ..][0..16];
+                    out2[0..4].* = a2[0];
+                    out2[4..8].* = a2[1];
+                    out2[8..12].* = a2[2];
+                    out2[12..16].* = a2[3];
+                }
+                if (qn > 3) {
+                    const out3 = w.att[(first + q0 + 3) * D + h_off + d ..][0..16];
+                    out3[0..4].* = a3[0];
+                    out3[4..8].* = a3[1];
+                    out3[8..12].* = a3[2];
+                    out3[12..16].* = a3[3];
+                }
+            }
         }
     }
 };
@@ -650,18 +876,29 @@ fn block(pool: *Pool, w: *Work, b: *const Block, T: usize) void {
     lap(.norm);
 }
 
-fn fillPos(w: *Work, T: usize) void {
-    const P = 2 * T - 1;
+const pos_div: [D / 2]f32 = blk: {
+    @setEvalBranchQuota(10_000);
+    var arr: [D / 2]f32 = undefined;
     const ln10000 = @log(@as(f32, 10000.0));
+    for (0..D / 2) |j| {
+        arr[j] = @exp(@as(f32, @floatFromInt(2 * j)) * (-ln10000 / @as(f32, D)));
+    }
+    break :blk arr;
+};
+
+fn fillPos(w: *Work, T: usize) void {
+    if (w.pos_cached_t == T) return;
+    const P = 2 * T - 1;
     for (0..P) |i| {
         const pos: f32 = @floatFromInt(@as(isize, @intCast(T - 1)) - @as(isize, @intCast(i)));
         const row = w.pos[i * D ..][0..D];
         for (0..D / 2) |j| {
-            const div = @exp(@as(f32, @floatFromInt(2 * j)) * (-ln10000 / @as(f32, D)));
-            row[2 * j] = @sin(pos * div);
-            row[2 * j + 1] = @cos(pos * div);
+            const a = pos * pos_div[j];
+            row[2 * j] = @sin(a);
+            row[2 * j + 1] = @cos(a);
         }
     }
+    w.pos_cached_t = T;
 }
 
 pub fn encode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize) usize {
@@ -754,16 +991,46 @@ const AneRows = struct {
 
     fn fromOut(c: *const AneRows, r: usize) void {
         const V4 = @Vector(4, f32);
+        const H4 = @Vector(4, f16);
         for (c.targets) |t| {
             const o = ane.out(t.out, t.n)[r * t.n ..][0..t.n];
             const y = t.y[(c.r0 + r) * t.ldy + t.col ..][0..t.n];
             var j: usize = 0;
             while (j < t.n) : (j += 4) {
-                var v: V4 = .{ o[j], o[j + 1], o[j + 2], o[j + 3] };
+                var v: V4 = @floatCast(@as(H4, o[j..][0..4].*));
                 if (t.bias) |b| v += @as(V4, b[j..][0..4].*);
                 if (t.add) v += @as(V4, y[j..][0..4].*);
                 y[j..][0..4].* = v;
             }
+        }
+    }
+};
+
+const FfDownAne = struct {
+    h: []const f32,
+    x: []f32,
+    b2: []const f32,
+    r0: usize,
+
+    fn toIn(c: *const FfDownAne, r: usize) void {
+        const row = c.h[(c.r0 + r) * FF ..][0..FF];
+        k.toF16(row[0 .. FF / 2], ane.in(.x2048, FF / 2)[r * (FF / 2) ..][0 .. FF / 2]);
+        k.toF16(row[FF / 2 .. FF], ane.in(.u0, FF / 2)[r * (FF / 2) ..][0 .. FF / 2]);
+    }
+
+    fn fromOutAddHalf(c: *const FfDownAne, r: usize) void {
+        const V4 = @Vector(4, f32);
+        const H4 = @Vector(4, f16);
+        const half: V4 = @splat(0.5);
+        const o0 = ane.out(.o0, D)[r * D ..][0..D];
+        const o1 = ane.out(.o1, D)[r * D ..][0..D];
+        const x = c.x[(c.r0 + r) * D ..][0..D];
+        var j: usize = 0;
+        while (j < D) : (j += 4) {
+            const v0: V4 = @floatCast(@as(H4, o0[j..][0..4].*));
+            const v1: V4 = @floatCast(@as(H4, o1[j..][0..4].*));
+            const b: V4 = c.b2[j..][0..4].*;
+            x[j..][0..4].* = @as(V4, x[j..][0..4].*) + half * (v0 + v1 + b);
         }
     }
 };
@@ -790,9 +1057,20 @@ fn ffAne(pool: *Pool, w: *Work, T: usize, bi: usize, first: AneMat, b1: []const 
         .{ .mat = up0 + 1, .out = .u1, .n = FF / 2, .y = w.h, .ldy = FF, .col = FF / 2, .bias = b1[FF / 2 ..] },
     })) return false;
     eachRow(pool, .{ .w = w, .b = undefined, .t = T, .which = .silu }, T);
-    if (!aneLinear(pool, w.h, FF, 0, FF / 2, T, sg, &.{.{ .mat = up0 + 2, .out = .o0, .n = D, .y = w.att, .ldy = D, .bias = b2 }})) return false;
-    if (!aneLinear(pool, w.h, FF, FF / 2, FF / 2, T, sg, &.{.{ .mat = up0 + 3, .out = .o0, .n = D, .y = w.att, .ldy = D, .add = true }})) return false;
-    for (0..T * D) |i| w.x[i] += 0.5 * w.att[i];
+    // Batch both K-halves (dn0 + dn1) into a single ANE SUBMIT_BATCH call using
+    // .x2048 and .u0 as inputs and .o0/.o1 as outputs, then fuse x += 0.5*(o0+o1+b2).
+    const steps = [_]ane.Step{
+        .{ .mat = up0 + 2, .in = @intFromEnum(ane.Buf.x2048), .out = @intFromEnum(ane.Buf.o0) },
+        .{ .mat = up0 + 3, .in = @intFromEnum(ane.Buf.u0), .out = @intFromEnum(ane.Buf.o1) },
+    };
+    var r0: usize = 0;
+    while (r0 < T) : (r0 += ane.rows) {
+        const n = @min(ane.rows, T - r0);
+        const c: FfDownAne = .{ .h = w.h, .x = w.x, .b2 = b2, .r0 = r0 };
+        pool.each(FfDownAne, FfDownAne.toIn, &c, n);
+        if (!ane.run(&steps, sg)) return false;
+        pool.each(FfDownAne, FfDownAne.fromOutAddHalf, &c, n);
+    }
     return true;
 }
 
@@ -822,8 +1100,7 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
     const at: Attn = .{ .w = w, .t = T };
     pool.each(Attn, Attn.task, &at, Attn.tasks(T));
     lap(.attn);
-    if (!aneLinear(pool, w.att, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .o), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.bo }})) return false;
-    for (0..T * D) |i| w.x[i] += w.q[i];
+    if (!aneLinear(pool, w.att, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .o), .out = .o0, .n = D, .y = w.x, .ldy = D, .bias = b.bo, .add = true }})) return false;
     lap(.out);
 
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_conv }, T);
@@ -834,8 +1111,7 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
     const dwc: DwTime = .{ .w = w, .b = b, .t = T };
     pool.each(DwTime, DwTime.task, &dwc, T);
     lap(.conv_dw);
-    if (!aneLinear(pool, w.xn, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .pw2), .out = .o0, .n = D, .y = w.q, .ldy = D, .bias = b.pw2_b }})) return false;
-    for (0..T * D) |i| w.x[i] += w.q[i];
+    if (!aneLinear(pool, w.xn, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .pw2), .out = .o0, .n = D, .y = w.x, .ldy = D, .bias = b.pw2_b, .add = true }})) return false;
     lap(.conv_pw);
 
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_ff2 }, T);
