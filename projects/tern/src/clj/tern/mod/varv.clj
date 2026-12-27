@@ -1158,10 +1158,15 @@
   [text origin images]
   (let [source (if (#{:popup :tern :cli :phone :voice :local} origin) origin :tern)
         req-id (utkik-client/new-id)
-        args (cond-> {:id req-id :source source :actor :owner :kind :explicit :text text :async true}
+        args (cond-> {:source source :actor :owner :kind :explicit :text text :async true}
                (seq images) (assoc :attachments (vec images)))
         r (loop [attempt 0]
-            (let [res (try {:ok (utkik-client/request! (utkik-client/data-dir) :ingest! args {:id req-id :timeout-ms 12000})}
+            (let [res (try (let [resp (utkik-client/call! (utkik-client/data-dir) :ingest! args {:id req-id})]
+                             (if (contains? resp :ok)
+                               {:ok (:ok resp)}
+                               {:err (ex-info (str (some-> (:error resp) name)
+                                                   (when (:message resp) (str ": " (:message resp))))
+                                              (dissoc resp :message))}))
                            (catch Throwable e {:err e}))]
               (if (contains? res :ok)
                 (:ok res)

@@ -437,9 +437,11 @@
   [c st sections final]
   (vec (for [{:keys [section] :as s} sections]
          (update s :threads
-                 #(mapv (if (= :none final)
-                          (partial with-final-marker st)
-                          (partial with-final c st (and (= :full final) (not= :archived section))))
+                 #(mapv (cond (= :none final) (partial with-final-marker st)
+                              (= :active final) (if (#{:quiet :archived} section)
+                                                  (partial with-final-marker st)
+                                                  (partial with-final c st true))
+                              :else (partial with-final c st (and (= :full final) (not= :archived section))))
                         %)))))
 
 (defn vents-file
@@ -556,9 +558,7 @@
                            :needs-you (model/needs-you sections)
                            :backlog backlog
                            :fresh (or fresh 0)
-                           :router (if (false? (:router-enabled (policy c)))
-                                     {:enabled false}
-                                     (model/router-view st))}
+                           :router {:enabled false}}
                     (not compact?) (assoc :machine @(:machine c) :order (model/order sections))
                     compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))

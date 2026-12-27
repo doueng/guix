@@ -453,3 +453,38 @@
         (is (= "One" (:title (view ctx "varv:T1"))))
         (is (= "Two updated" (:title (view ctx "varv:T2")))))
       (finally (server/stop! ctx)))))
+
+(deftest ticket-owned-varv-thread-merges-asks-without-duplicate-thread
+  (let [v (atom {:n 0 :requests [] :threads {}})
+        call (fn [command args & rest]
+               (case command
+                 :thread! (let [id (str "T" (inc (count (:threads @v))))]
+                            (swap! v assoc-in [:threads id] {:title (:title args) :execution :working :unread false :asks-version 1 :asks {}})
+                            {:ok id})
+                 :start-worker! {:ok {:worker "W1" :thread (:thread args)}}
+                 (apply (twin-call v) command args rest)))
+        ctx (server/start! {:dir (temp-dir)
+                            :connectors [:varv]
+                            :connectors? true
+                            :connector-opts {:varv {:call call :poll-ms 60000}}
+                            :jev-classify (fn [_ & _] {:available false :says-small false :confident false})})
+        cctx (:conn-ctx ctx)]
+    (try
+      (let [ing (:ok (u ctx :ingest! {:id "merge-1" :source :popup :text "#small Fix widget"}))
+            uid (:ticket ing)
+            tid (str "ticket:" uid)]
+        (is (= :small-project (:tier ing)))
+        (is (= "T1" (get-in (view ctx tid) [:jump :thread])))
+        (swap! v assoc-in [:threads "T1" :asks "a1"]
+               {:id "a1" :kind :question :text "Pick one?" :options [{:id "o1" :label "Alpha"}] :state :open :seq 1})
+        (varv/sync-threads! cctx {:call call} ["T1"])
+        (is (nil? (view ctx "varv:T1")) "ticket-owned varv thread must not create a duplicate varv:T1 thread")
+        (let [cards (live-cards ctx tid)]
+          (is (= 1 (count cards)) "varv ask lands directly on ticket:U1")
+          (is (= "T1" (get-in (first cards) [:stale-meta :varv-thread])))
+          (is (:ok (u ctx :pick! {:thread tid :card "a1" :option 1})))
+          (is (:ok (u ctx :send! {:thread tid :card "a1"})))
+          (is (some (fn [[cmd args]] (and (= :reply! cmd) (= "T1" (:thread args)) (= {"a1" "o1"} (:picks args))))
+                    (:requests @v))
+              "replying on ticket:U1 dispatches to varv thread T1")))
+      (finally (server/stop! ctx)))))

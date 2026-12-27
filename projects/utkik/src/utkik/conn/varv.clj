@@ -104,23 +104,27 @@
 (defn ask-card
   "The utkik card for open ask ASK of varv thread ROW: :choice for a question
   or an ask with options, else :approval (a review or an action)."
-  [row {:keys [id kind text options recommended details evidence revision evidence-sha]}]
-  (let [options (vec options)]
-    {:short-id id
-     :kind (if (and (not= :review kind) (or (= :question kind) (seq options))) :choice :approval)
-     :text text
-     :options options
-     :recommended (recommended-index options recommended)
-     :details details
-     :evidence evidence
-     :blocking true
-     :stale-meta {:asks-version (:asks-version row) :revision revision :evidence-sha evidence-sha
-                  :varv-kind kind}}))
+  ([row ask] (ask-card row ask false))
+  ([row {:keys [id kind text options recommended details evidence revision evidence-sha]} tag-thread?]
+   (let [options (vec options)]
+     {:short-id id
+      :kind (if (and (not= :review kind) (or (= :question kind) (seq options))) :choice :approval)
+      :text text
+      :options options
+      :recommended (recommended-index options recommended)
+      :details details
+      :evidence evidence
+      :blocking true
+      :stale-meta (cond-> {:asks-version (:asks-version row) :revision revision :evidence-sha evidence-sha
+                           :varv-kind kind}
+                    tag-thread? (assoc :varv-thread (:id row)))})))
 
 (defn followup-card
-  [{:keys [id title severity why brief evidence due]}]
-  {:short-id id :kind :triage :text title :severity severity :why why :details brief :evidence evidence
-   :due (boolean due) :blocking false})
+  ([row fu] (followup-card row fu false))
+  ([row {:keys [id title severity why brief evidence due]} tag-thread?]
+   (cond-> {:short-id id :kind :triage :text title :severity severity :why why :details brief :evidence evidence
+            :due (boolean due) :blocking false}
+     tag-thread? (assoc :stale-meta {:varv-thread (:id row)}))))
 
 (defn rows
   "Every thread row of a varv :sections response, with the open :low
@@ -131,27 +135,37 @@
       (update t :followups #(vec (distinct (concat % (low (:id t)))))))))
 
 (defn project-row
-  "varv thread row ROW as utkik :upsert-thread! args with its open :cards."
-  [row]
-  (let [ws (work-state-of (:execution row) :idle)
-        trouble (when (or (= :needs-attention (:section row)) (= :stuck (:status row)))
-                  (or (first-line (:line row)) "needs attention"))
-        worker (or (:worker row) (peek (:history row)))]
-    {:id (thread-id (:id row))
-     :handle (:id row)
-     :title (or (:title row) (:id row))
-     :preview (or (first-line (:line row)) (first-line (:final-preview row)))
-     :project (or (:project row) (some-> (:repo row) str fs/file-name str))
-     :work-state ws
-     :trouble trouble
-     :final (:final row)
-     :final-from (:final-from row)
-     :read (false? (:unread row))
-     :updated-at (:updated-at row)
-     :meta {:varv {:resolved-at (:resolved-at row) :section (:section row)}}
-     :jump {:kind :varv-thread :thread (:id row) :worker worker}
-     :cards (vec (concat (map #(ask-card row %) (filter #(= :open (:state % :open)) (:asks row)))
-                         (map followup-card (:followups row))))}))
+  "varv thread row ROW as utkik :upsert-thread! args with its open :cards.
+  When OWNER-TID (a ticket:U<n> thread id) is given, projects only the varv
+  cards onto the owning ticket thread (leaving work-state/final/jump to
+  utkik's ticket lifecycle) instead of creating a duplicate varv:T<n> thread."
+  ([row] (project-row row nil))
+  ([row owner-tid]
+   (let [ws (work-state-of (:execution row) :idle)
+         trouble (when (or (= :needs-attention (:section row)) (= :stuck (:status row)))
+                   (or (first-line (:line row)) "needs attention"))
+         worker (or (:worker row) (peek (:history row)))
+         cards (vec (concat (map #(ask-card row % (boolean owner-tid)) (filter #(= :open (:state % :open)) (:asks row)))
+                            (map #(followup-card row % (boolean owner-tid)) (:followups row))))]
+     (if owner-tid
+       {:id owner-tid
+        :owner-ticket? true
+        :varv-id (:id row)
+        :cards cards}
+       {:id (thread-id (:id row))
+        :handle (:id row)
+        :title (or (:title row) (:id row))
+        :preview (or (first-line (:line row)) (first-line (:final-preview row)))
+        :project (or (:project row) (some-> (:repo row) str fs/file-name str))
+        :work-state ws
+        :trouble trouble
+        :final (:final row)
+        :final-from (:final-from row)
+        :read (false? (:unread row))
+        :updated-at (:updated-at row)
+        :meta {:varv {:resolved-at (:resolved-at row) :section (:section row)}}
+        :jump {:kind :varv-thread :thread (:id row) :worker worker}
+        :cards cards}))))
 
 (def ^:private sent-fields [:handle :title :preview :project :work-state :trouble :final :final-from :updated-at :meta :jump])
 
@@ -176,31 +190,36 @@
   (let [by-id (into {} (map (juxt :id identity)) projected)]
     (vec
      (concat
-      (for [{:keys [id cards] :as p} projected
+      (for [{:keys [id cards owner-ticket?] :as p} projected
             :let [cur (get current id)
                   live (into {} (map (juxt :short-id identity)) (:cards cur))
                   cards' (vec (for [c cards
                                     :let [l (live (:short-id c))]
                                     :when (or (nil? l) (not (same? compared-card-fields c l)))]
                                 (cond-> c (nil? l) (assoc :state :open))))
-                  fields (select-keys p sent-fields)
-                  changed (or (nil? cur) (seq cards') (not (same? compared-fields p cur)))
-                  resolved-at (get-in p [:meta :varv :resolved-at])
+                  fields (if owner-ticket? {} (select-keys p sent-fields))
+                  changed (if owner-ticket?
+                            (and (some? cur) (boolean (seq cards')))
+                            (or (nil? cur) (seq cards') (not (same? compared-fields p cur))))
+                  resolved-at (when-not owner-ticket? (get-in p [:meta :varv :resolved-at]))
                   archive (and resolved-at (not= resolved-at (get-in cur [:meta :varv :resolved-at])))
-                  new-final (and cur (:final p) (not= (:final-from p) (:final-from cur)))]
+                  new-final (and (not owner-ticket?) cur (:final p) (not= (:final-from p) (:final-from cur)))]
             c (concat (when changed
                         [{:command :upsert-thread!
                           :args (cond-> (assoc fields :id id :cards cards')
                                   new-final (assoc :message {:text (:final p) :from :them}))}])
-                      (when (and (nil? cur) (:read p))
+                      (when (and (not owner-ticket?) (nil? cur) (:read p))
                         [{:command :read! :args {:thread id}}])
                       (when archive
                         [{:command :archive! :args {:thread id :from-source true}}]))]
         c)
       (for [[tid {:keys [cards]}] current
-            :let [open (set (map :short-id (:cards (by-id tid))))]
+            :let [p (by-id tid)
+                  open (set (map :short-id (:cards p)))]
             c cards
-            :when (and (not (open (:short-id c))) (not= :deferred (:state c)))]
+            :when (and (or (not (:owner-ticket? p)) (get-in c [:stale-meta :varv-thread]))
+                       (not (open (:short-id c)))
+                       (not= :deferred (:state c)))]
         {:command :resolve-card! :args {:thread tid :card (:short-id c) :state :resolved}})))))
 
 (defonce ^:private lock (Object.))
@@ -243,36 +262,73 @@
               :when (and (= :verifying (:phase t)) (done (:active-assignment t)))]
         (ucall! ctx :pass-verify! {:ticket (:id t)})))))
 
+(defn- ticket-ownership
+  "Returns {:active {varv-id ticket-tid} :all #{varv-id ...}} from utkik's
+  assignments. Only the latest assignment's varv thread projects cards onto its
+  ticket; older superseded varv threads of a ticket are skipped so they never
+  create duplicates or ping-pong state."
+  [ctx]
+  (let [asgns (filter #(and (= :varv (:executor %)) (:external-session %) (:ticket %))
+                      (ucall! ctx :assignments {}))
+        by-ticket (reduce (fn [m {:keys [ticket external-session]}] (assoc m ticket external-session)) {} asgns)
+        active (into {} (for [[ticket vid] by-ticket] [vid (str "ticket:" ticket)]))]
+    {:active active :all (set (map :external-session asgns))}))
+
+(defn- project-rows
+  [rows {:keys [active all]}]
+  (vec (keep (fn [row]
+               (let [vid (:id row)]
+                 (cond
+                   (active vid) (project-row row (active vid))
+                   (all vid) nil
+                   :else (project-row row nil))))
+             rows)))
+
 (defn current-threads-for
-  "Only the utkik views for varv thread ids THREAD-IDS, avoiding a full-inbox
-  scan on incremental sync."
-  [ctx thread-ids]
+  "Only the utkik views for target thread ids TIDS (varv:T... or ticket:U...),
+  avoiding a full-inbox scan on incremental sync."
+  [ctx tids]
   (into {}
-        (keep (fn [vid]
-                (let [tid (thread-id vid)
-                      r ((:call ctx) :thread {:id tid})]
+        (keep (fn [tid]
+                (let [r ((:call ctx) :thread {:id tid})]
                   (when-let [t (:ok r)]
                     [tid t]))))
-        thread-ids))
+        (distinct tids)))
+
+(defn- dedup-duplicate-varv-threads!
+  "Quietly archive any legacy duplicate varv:T<n> threads whose T<n> is owned
+  by an utkik ticket:U<n> thread, so each task appears once in utkik."
+  [ctx all-owned current]
+  (doseq [vid all-owned
+          :let [dup-id (thread-id vid)
+                cur (get current dup-id)]
+          :when (and cur (not (:archived-at cur)))]
+    ((:call ctx) :archive! {:thread dup-id :from-source true :dismiss true})))
 
 (defn sync-threads!
   "Incremental sync for only CHANGED-IDS (varv thread ids like \"T42\").
-  Avoids reading and diffing all 1000+ historical threads on every event."
+  Avoids reading and diffing all 1000+ historical threads on every event, and
+  merges ticket-owned varv threads onto their owning ticket:U<n> thread."
   [ctx opts changed-ids]
   (locking lock
     (let [ids (vec (distinct (remove nil? changed-ids)))
           id-set (set ids)
           call (caller opts)
+          own (ticket-ownership ctx)
           snap (varv! call :sections {:final :full :threads ids})
           rows (filterv (comp id-set :id) (rows snap))
-          projected (mapv project-row rows)
-          cmds (plan (current-threads-for ctx ids) projected)
+          projected (project-rows rows own)
+          target-tids (mapv :id projected)
+          dup-tids (keep #(when ((:all own) %) (thread-id %)) ids)
+          cur (current-threads-for ctx (concat target-tids dup-tids))
+          cmds (plan (select-keys cur target-tids) projected)
           refused (atom 0)]
       (doseq [{:keys [command args]} cmds]
         (let [r ((:call ctx) command args)]
           (when (:error r)
             (swap! refused inc)
             (log! command (or (:id args) (:thread args)) "refused:" (:message r)))))
+      (dedup-duplicate-varv-threads! ctx (filter (:all own) ids) cur)
       (settle-assignments! ctx call rows)
       {:threads (count projected) :commands (count cmds) :refused @refused :incremental true})))
 
@@ -280,22 +336,30 @@
   #{:machine-observed :router-registered :router-paused :router-resumed :health})
 
 (defn sync!
-  "One full sync: varv's :sections projected into utkik through CTX, and the
-  assignments varv finished ended here. Returns {:threads :commands :refused}.
-  Throws {:error :down} when varv is down."
+  "One full sync: varv's :sections projected into utkik through CTX, merging
+  ticket-owned varv threads onto their ticket:U<n> thread and settling ended
+  assignments. Uses :final :active so historical quiet threads do not stall
+  startup. Returns {:threads :commands :refused}. Throws {:error :down} when
+  varv is down."
   [ctx opts]
   (locking lock
     (let [call (caller opts)
-          snap (varv! call :sections {:final :full})
+          own (ticket-ownership ctx)
+          snap (varv! call :sections {:final :active})
           rows (rows snap)
-          projected (mapv project-row rows)
-          cmds (plan (current-threads ctx) projected)
+          projected (project-rows rows own)
+          cur-varv (current-threads ctx)
+          owner-tids (distinct (vals (:active own)))
+          cur-tickets (current-threads-for ctx owner-tids)
+          cur-all (merge (apply dissoc cur-varv (map thread-id (:all own))) cur-tickets)
+          cmds (plan cur-all projected)
           refused (atom 0)]
       (doseq [{:keys [command args]} cmds]
         (let [r ((:call ctx) command args)]
           (when (:error r)
             (swap! refused inc)
             (log! command (or (:id args) (:thread args)) "refused:" (:message r)))))
+      (dedup-duplicate-varv-threads! ctx (:all own) cur-varv)
       (settle-assignments! ctx call rows)
       {:threads (count projected) :commands (count cmds) :refused @refused})))
 
@@ -378,7 +442,9 @@
   (let [vt (varv! call :thread {:id t})]
     (if (seq (filter #(= :open (:state %)) (:asks vt)))
       (varv! call :reply! {:thread t :asks-version (:asks-version vt) :picks {} :note text} id)
-      (varv! call :steer! {:thread t :text text} id))))
+      (let [r (call :steer! {:thread t :text text} id)]
+        (when-not (#{:no-worker :not-running} (:error r))
+          (ok! :steer! r))))))
 
 (defn- attachment-line
   [path]
@@ -433,7 +499,10 @@
   [call {:keys [action thread card text attachments draft request-id] :as decision}]
   (if (= :assign action)
     (assign-varv! call decision)
-    (let [t (or (varv-id thread) (throw (ex-info (str "not a varv thread: " thread) {:error :invalid})))
+    (let [t (or (:varv-thread decision)
+                (get-in card [:stale-meta :varv-thread])
+                (varv-id thread)
+                (throw (ex-info (str "not a varv thread: " thread) {:error :invalid})))
           text (with-attachments text attachments)
           sid (:short-id card)
           meta (:stale-meta card)
@@ -493,7 +562,13 @@
         []))))
 
 (defn dispatch [ctx decision]
-  (let [call (caller (get-in ctx [:options :varv]))]
+  (let [call (caller (get-in ctx [:options :varv]))
+        vid (or (varv-id (:thread decision))
+                (get-in decision [:card :stale-meta :varv-thread])
+                (when-let [t (:ok ((:call ctx) :thread {:id (:thread decision)}))]
+                  (when (= :varv-thread (get-in t [:jump :kind]))
+                    (get-in t [:jump :thread]))))
+        decision (cond-> decision vid (assoc :varv-thread vid))]
     (locking lock (outbound call decision))))
 
 (connector/register! {:source :varv :start start :stop stop :dispatch dispatch :attachments true})
