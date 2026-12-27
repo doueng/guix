@@ -971,7 +971,8 @@
                 {:st state :events [] :outbounds [] :child-ids []}
                 (map-indexed vector child-specs))
         t'' (assoc t' :children child-ids)
-        open-design-cards (filter #(and (live? %) (= :design-approval (get-in % [:stale-meta :utkik-role])))
+        open-design-cards (filter #(and (or (live? %) (= :dispatched (:state %)))
+                                        (= :design-approval (get-in % [:stale-meta :utkik-role])))
                                   (thread-cards state tid))
         resolve-cards (mapv #(event :card-resolved tid {:card (-> % (assoc :state :resolved) (update :version inc))
                                                         :thread-fields {:updated-at (iso now-ms)}})

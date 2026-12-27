@@ -345,12 +345,16 @@
                [src2 d2] (peek @dispatched)]
            (is (= :big-design (:tier r2)))
            (is (= :agy src2))
-           (is (= "Gemini Neon (Medium)" (:model d2)))
+           (is (= "gemini-4-neon-medium" (:model d2)))
            (is (= "medium" (:effort d2)))
            (let [uid (:ticket r2)
                  spec (str (fs/path spec-dir "u2-bus-design.html"))]
              (u ctx :propose-plan! {:ticket uid :spec-path spec :spec-body "<html></html>" :summary "bus"})
              (u ctx :approve! {:thread uid})
+             (let [th (:ok (u ctx :thread {:id (str "ticket:" uid)}))]
+               (is (every? #(= :resolved (:state %)) (:cards th))
+                   "approving a design card must resolve it so the ticket does not stick in waiting-external")
+               (is (not= :waiting-external (:bucket th))))
              (let [[src-impl d-impl] (peek @dispatched)]
                (is (= :varv src-impl))
                (is (= :change (:workflow d-impl)))
@@ -358,7 +362,7 @@
              (u ctx :escalate-design! {:ticket uid :reason "invariant gap"})
              (let [[src-esc d-esc] (peek @dispatched)]
                (is (= :agy src-esc))
-               (is (= "Gemini Neon (High)" (:model d-esc)))
+               (is (= "gemini-4-neon-high" (:model d-esc)))
                (is (= "high" (:effort d-esc)))))))
 
        (testing "obs auto-mode deduplicates active ticket and enforces rule cooldown"
@@ -388,7 +392,7 @@
            (is (false? (:pause-inferred? b))))
          (let [r (:ok (u ctx :ingest! {:id "bd-1" :source :tern :project "guix" :text "#design another spec"}))
                [_ d-agy] (peek @dispatched)]
-           (is (= "Gemini Neon (Low)" (:model d-agy)))
+           (is (= "gemini-4-neon-low" (:model d-agy)))
            (is (= "low" (:effort d-agy)))
            (let [uid (:ticket r)
                  spec (str (fs/path spec-dir "u-bd-design.html"))]

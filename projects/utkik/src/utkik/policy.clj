@@ -35,9 +35,9 @@
   []
   {:accept-mode :observe
    :spec-dir (default-spec-dir)
-   :neon-model "Gemini Neon (Medium)"
+   :neon-model "gemini-4-neon-medium"
    :neon-effort "medium"
-   :escalation-model "Gemini Neon (High)"
+   :escalation-model "gemini-4-neon-high"
    :escalation-effort "high"
    :jev {:threshold 0.75}
    :varv {:trivial {:workflow :quick :model "claude/claude-sonnet-5-5"}
@@ -48,7 +48,7 @@
             :downgrade-at 0.70
             :pause-inferred-at 0.85
             :downgrade-varv-model "claude/claude-sonnet-5-5"
-            :downgrade-neon-model "Gemini Neon (Low)"
+            :downgrade-neon-model "gemini-4-neon-low"
             :downgrade-neon-effort "low"}
    :sources {:tern  {:listening true :allowed-actors #{:owner}}
              :popup {:listening true :allowed-actors #{:owner}}
