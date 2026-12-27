@@ -109,62 +109,44 @@
         (reset! host/sessions {})))))
 
 (def ^:private holds
-  "What each kind of work under way changes in a host that has none."
-  {:worker-between-turns #(assoc-in % [:worker :finished] false)
-   :worker-in-its-last-turn #(assoc-in % [:worker :busy] true)
-   :router-in-a-mail-turn #(assoc-in % [:router :busy] true)
-   :router-in-a-typed-turn #(assoc-in % [:agent :busy] true)
-   :router-has-mail #(update % :mail conj nil)
-   :router-just-typed-in #(assoc-in % [:agent :age] (:recent %))
-   :router-starting #(assoc % :agent nil)})
+  "What each kind of work under way changes in a host that has none: only a live,
+  unfinished Worker that is currently busy in a turn blocks a host restart."
+  {:worker-in-a-turn #(assoc-in % [:worker :busy] true)})
 
 (def ^:private gen-host
-  (gen/let [n (gen/frequency [[1 (gen/return 0)] [3 (gen/return 1)] [1 (gen/choose 2 4)]])
-            under-way (gen/vector (gen/elements (keys holds)) n)
-            recent (gen/elements [0 1 59999 60000])
-            age (gen/elements [nil 60001 86400000])
-            cancels (gen/choose 0 2)
-            dead (gen/vector (gen/hash-map :router? gen/boolean :finished gen/boolean :busy gen/boolean) 0 2)]
-    {:under-way (set under-way) :recent recent :age age :cancels cancels :dead dead}))
+  (gen/let [busy? gen/boolean
+            finished? gen/boolean
+            dead (gen/vector (gen/hash-map :finished gen/boolean :busy gen/boolean) 0 2)]
+    {:worker {:finished finished? :busy busy?} :dead dead}))
 
 (deftest property-a-host-is-idle-exactly-when-no-work-is-under-way
   (let [live (p/process ["sleep" "3600"])
         dead (p/process ["true"])
         _ @dead
-        router (conversation/dir "router")
         now 1800000000000
         session (fn [proc conv {:keys [finished busy]}] {:conversation conv :proc proc :finished finished :busy (atom (boolean busy))})
-        idle-with? (fn [{:keys [under-way recent age cancels] dead-ones :dead}]
-                     (let [h (reduce (fn [h k] ((holds k) h))
-                                     {:worker {:finished true} :router {} :agent {:age age} :recent recent
-                                      :mail (vec (repeat cancels "cancel"))}
-                                     under-way)]
-                       (fs/delete-tree router)
-                       (fs/create-dirs router)
-                       (doseq [kind (:mail h)] (inbox/send! router "m" nil {:kind kind}))
-                       (when-let [{:keys [age busy]} (:agent h)]
-                         (inbox/announce! {:root router :project "/r" :prompted-at (when age (- now age))} (boolean busy)))
-                       (reset! host/sessions
-                               (into {"super-W1" (session live "super-W1" (:worker h)) "router" (session live "router" (:router h))}
-                                     (map-indexed (fn [i d] [(str "dead-" i) (session dead (if (:router? d) "router" (str "super-W" (+ 2 i))) d)]))
-                                     dead-ones))
-                       (host/idle? now)))]
+        idle-with? (fn [{:keys [worker] dead-ones :dead}]
+                     (reset! host/sessions
+                             (into {"super-W1" (session live "super-W1" worker)}
+                                   (map-indexed (fn [i d] [(str "dead-" i) (session dead (str "super-W" (+ 2 i)) d)]))
+                                   dead-ones))
+                     (host/idle? now))]
     (try
       (props/check "host-idle" 200
-                   (prop/for-all [c gen-host]
-                     (let [k (:under-way c)]
-                       (props/reached! (if (= 1 (count k)) (first k) :several) (seq k))
-                       (props/reached! :none-with-a-dead-busy-session (and (empty? k) (some :busy (:dead c))))
-                       (props/reached! :none-with-a-cancel-waiting (and (empty? k) (pos? (:cancels c))))
-                       (= (empty? k) (idle-with? c))))
+                   (prop/for-all [{:keys [worker dead] :as c} gen-host]
+                     (let [holding? (and (not (:finished worker)) (:busy worker))]
+                       (props/reached! :worker-busy holding?)
+                       (props/reached! :worker-between-turns (and (not (:finished worker)) (not (:busy worker))))
+                       (props/reached! :worker-finished-busy (and (:finished worker) (:busy worker)))
+                       (props/reached! :none-with-a-dead-busy-session (and (not holding?) (some :busy dead)))
+                       (= (not holding?) (idle-with? c))))
                    :fast 200
-                   :reach (into #{:several :none-with-a-dead-busy-session :none-with-a-cancel-waiting} (keys holds)))
+                   :reach #{:worker-busy :worker-between-turns :worker-finished-busy :none-with-a-dead-busy-session})
       (finally
         (reset! host/sessions {})
-        (p/destroy-tree live)
-        (fs/delete-tree router)))))
+        (p/destroy-tree live)))))
 
-(deftest a-host-on-an-old-runtime-outlasts-its-workers-only
+(deftest a-host-on-an-old-runtime-exits-once-no-turn-is-in-flight
   (let [tmp (fs/create-temp-dir {:prefix "varv-host-follow"})
         data (str (fs/path tmp "data"))
         sd (str (fs/path data "varv" "super"))
@@ -187,43 +169,12 @@
         open #(host/call! sd :open {:conversation % :dir (str tmp) :title % :env {}})]
     (try
       (is (eventually 30000 #(host/up? sd)) "the host answers")
-      (run! open ["router" "super-W3"])
-      (is (eventually 60000 #(every? :sid (host/call! sd :list {}))) "both sessions started")
+      (open "super-W3")
+      (is (eventually 60000 #(every? :sid (host/call! sd :list {}))) "session started")
       (fs/delete (fs/path bin "snabb"))
       (fs/create-sym-link (fs/path bin "snabb") next-snabb)
-      (is (not (eventually 5000 #(not (p/alive? proc)))) (str "a Worker that has not ended keeps the host: " (log)))
-      (is (= "super-W3" (host/call! sd :end {:conversation "super-W3"})))
-      (is (eventually 30000 #(not (p/alive? proc))) (str "with the Router alone, and idle, it exits: " (log)))
+      (is (eventually 30000 #(not (p/alive? proc))) (str "an idle Worker does not wedge the host on stale code: " (log)))
       (is (= 0 (:exit (deref proc 1000 nil))))
       (finally
         (p/destroy-tree proc)
         (fs/delete-tree tmp)))))
-
-(deftest the-controller-runs-its-router-in-the-host
-  (let [sd (client/super-dir)
-        script (str (fs/path (fs/create-temp-dir {:prefix "varv-host-router"}) "script.edn"))
-        init (str (fs/path (fs/parent script) "init.clj"))
-        _ (spit script (pr-str ["Router here."]))
-        _ (spit init "")
-        e (merge (varv.sysenv/getenv) {"VARV_HOST_VARV" varv-bin
-                                       "VARV_MODEL" (str "script/" script) "VARV_INIT" init})]
-    (with-redefs [varv.sysenv/getenv (fn ([] e) ([k] (get e k)))]
-      (let [stop-host (host/start! sd)
-            c ((requiring-resolve 'varv.super/start!)
-               {:dir sd :conversations (conversation/base) :scan-ms 50 :health-ms 200 :manage-router true
-                :launch {:workspace! (fn [_ w] (str (fs/create-temp-dir {:prefix "varv-host-ws"})))
-                         :land! (fn [_] {:landed nil}) :retire! (constantly nil)}})]
-        (try
-          (is (eventually 60000 #(some (fn [s] (and (= "router" (:conversation s)) (:sid s))) (host/call! sd :list {})))
-              "the controller opened its Router in the host")
-          (is (eventually 60000 #(inbox/agent (conversation/root (conversation/dir "router")))) "the Router announced itself")
-          (is (= :router (:to (:ok (client/call! sd {:command :say! :args {:text "hello from tern" :origin :tern}})))))
-          (let [messages (fs/path (conversation/dir "router") "messages.jsonl")]
-            (is (eventually 60000 #(and (fs/exists? messages) (str/includes? (slurp (str messages)) "Router here.")))
-                "the mail reached the hosted Router, which answered")
-            (is (str/includes? (slurp (str messages)) "[tern] hello from tern") "the Router saw where it came from"))
-          (finally
-            ((requiring-resolve 'varv.super/stop!) c)
-            (stop-host)
-            (doseq [s (vals @host/sessions)] (some-> (:proc s) :proc .destroyForcibly))
-            (reset! host/sessions {})))))))

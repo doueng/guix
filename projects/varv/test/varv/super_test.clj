@@ -17,7 +17,6 @@
             [varv.super.model :as model]
             [varv.super.pane :as pane]
             [varv.super.process :as process]
-            [varv.super.sandbox :as sandbox]
             [varv.super.store :as store]
             [varv.super.workspace :as workspace]))
 
@@ -173,11 +172,6 @@
   (with-controller
     (fn [_ dir _]
       (is (= "rw-------" (java.nio.file.attribute.PosixFilePermissions/toString (fs/posix-file-permissions (fs/path dir "token"))))))))
-
-(deftest the-router-sandbox-never-falls-back-to-the-owner-token
-  (is (= [:unauthorized "varv super: no Router token"]
-         (try (sandbox/eval-in (sandbox/context sandbox/bindings) "(super-threads)")
-              (catch clojure.lang.ExceptionInfo e [(:error (ex-data e)) (ex-message e)])))))
 
 (deftest no-host-is-an-error-that-says-so
   (let [e (try (varv.super.host/call! (str (fs/create-temp-dir {:prefix "varv-no-host"})) :open {}) nil
@@ -531,33 +525,6 @@
     (job-files! root "ancient" nil)
     (fs/set-last-modified-time (fs/path root "jobs" "ancient.cmd") (fs/millis->file-time 1000))
     (is (= [:rebooted] (mapv :state (process/jobs root))))))
-
-(deftest the-controller-keeps-a-router-running-once-the-host-is-up
-  (let [dir (str (fs/create-temp-dir {:prefix "varv-super-rt"}))
-        conversations (str (fs/create-temp-dir {:prefix "varv-super-rtconv"}))
-        up (atom false)
-        opened (atom [])
-        session (atom nil)
-        c (super/start! {:dir dir :conversations conversations :scan-ms 10 :restart-grace-ms -1 :manage-router true
-                         :launch {:host-up? #(deref up)
-                                  :open-router! (fn [{:keys [conversation token]}]
-                                                  (swap! opened conj [conversation token])
-                                                  (reset! session (varv.inbox/start! {:root (str (fs/path conversations conversation)) :deliver (fn [_])})))}})]
-    (try
-      (is (wait-for #(pos? @(:last-health c))) "the dispatcher's first pass is done")
-      (super/reconcile! c)
-      (is (= [] @opened) "host down: no Router yet")
-      (reset! up true)
-      (super/reconcile! c)
-      (super/reconcile! c)
-      (is (= ["router"] (map first @opened)) "started once, kept while its session lives")
-      (is (= "router" (get-in @(:state c) [:router :router :conversation])))
-      (is (= {:ok []} (call dir {:token (second (first @opened)) :command :threads})) "its token is the Router's")
-      (varv.inbox/stop! @session)
-      (super/reconcile! c)
-      (is (= 2 (count @opened)) "a Router whose session ended is started again")
-      (is (= :unauthorized (:error (call dir {:token (second (first @opened)) :command :threads}))) "and the old token is revoked")
-      (finally (some-> @session varv.inbox/stop!) (super/stop! c)))))
 
 (deftest a-worker-on-a-missing-repository-starts-a-new-project
   (let [dir (str (fs/create-temp-dir {:prefix "varv-super-new"}))

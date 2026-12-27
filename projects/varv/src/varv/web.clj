@@ -515,7 +515,7 @@
 
 (defn- watched-convs
   [dir]
-  (into #{router-id} (keep :conv (vals (get @streams dir)))))
+  (set (keep :conv (vals (get @streams dir)))))
 
 (defn watch-router!
   "Tell the pages streaming the controller under SUPER-DIR, with an SSE

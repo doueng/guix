@@ -457,17 +457,17 @@
         port (+ 20000 (rand-int 20000))
         {:keys [stop]} (web/serve! {:conversations (:conversations c) :super-dir (:dir c) :port port
                                     :owner (constantly "owner@example.com")})
-        open (fn [login]
+        open (fn [login & [qs]]
                (let [sock (doto (java.net.Socket. "127.0.0.1" (int port)) (.setSoTimeout 5000))
                      out (.getOutputStream sock)]
-                 (.write out (.getBytes (str "GET /api/super/stream HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                 (.write out (.getBytes (str "GET /api/super/stream" (when qs (str "?" qs)) " HTTP/1.1\r\nHost: 127.0.0.1\r\n"
                                              "tailscale-user-login: " login "\r\n\r\n")))
                  (.flush out)
                  (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream sock)))))
         head (fn [lines] (vec (take-while seq (repeatedly #(.readLine lines)))))]
     (try
       (is (str/includes? (first (head (open "guest@example.com"))) "403") "only the owner may listen")
-      (let [lines (open "owner@example.com")
+      (let [lines (open "owner@example.com" "conv=super-W1")
             h (head lines)
             body-lines (fn [] (remove #(re-matches #"[0-9a-f]+" %) (repeatedly #(.readLine lines))))]
         (is (str/includes? (first h) "200"))
@@ -476,10 +476,10 @@
         (varv.super.client/call! (:dir c) {:command :thread! :args {:title "heard"}})
         (is (= "event: changed" (first (remove str/blank? (body-lines)))) "a new thread reaches the page without a reload")
         (Thread/sleep 1000)
-        (varv.transcript/append! (str (fs/path (:conversations c) web/router-id)) {:role "assistant" :content "said"})
-        (is (= ["event: transcript" "data: router"]
+        (varv.transcript/append! (str (fs/path (:conversations c) "super-W1")) {:role "assistant" :content "said"})
+        (is (= ["event: transcript" "data: super-W1"]
                (take 2 (drop-while #(not= "event: transcript" %) (remove str/blank? (body-lines)))))
-            "what the Router writes reaches the page without a poll"))
+            "what a watched Worker writes reaches the page without a poll"))
       (finally (stop) (varv.super/stop! c)))))
 
 (deftest bad-inbox-requests-are-refused-and-a-stopped-controller-is-503

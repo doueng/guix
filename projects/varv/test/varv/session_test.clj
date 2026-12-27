@@ -2,7 +2,6 @@
   (:require [varv.hermetic :as hermetic]
             [babashka.fs :as fs]
             [varv.session :as session]
-            [varv.super.sandbox :as sandbox]
             [varv.conversation :as conversation]
             [varv.transcript :as transcript]
             [cheshire.core :as json]
@@ -86,22 +85,6 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"429" (session/prompt! s "again")) "one retry, then the failure stands")
     (stop! h)
     (is (nil? (:limit @s)))))
-
-(deftest a-router-session-evaluates-only-in-the-sandbox
-  (let [secret (str (fs/create-temp-file {:prefix "varv-secret"}))
-        h (harness "" [{:code "(def x 41)"} "ok" {:code "(println :hi) (inc x)"} "ok"
-                        {:code (str "(slurp " (pr-str secret) ")")} "ok"
-                        {:code "(babashka.process/shell \"true\")"} "ok"])]
-    (spit secret "hunter2")
-    (swap! (:s h) assoc :sandbox? true :eval-wrapper sandbox/wrap-code)
-    (doseq [p ["define" "use" "read" "run"]] (session/prompt! (:s h) p))
-    (stop! h)
-    (let [[defined used read ran] (tool-results h)]
-      (is (= ["=> #'user/x" "out:\n:hi\n=> 42"] [defined used]))
-      (is (str/includes? read "Unable to resolve symbol: slurp"))
-      (is (not (str/includes? read "hunter2")))
-      (is (str/includes? ran "babashka.process/shell")))
-    (is (not (fs/exists? (fs/path (:dir @(:s h)) "checkpoint.clj"))) "raw Router code is never replayed into the REPL")))
 
 (deftest a-turn-reports-its-call-result-and-text-as-events
   (let [h (harness "" [{:code "(+ 1 2)"} "three"])]
@@ -423,20 +406,6 @@
     (stop! h)
     (is (= ["hello" "answer" "next"] (recorded (:dir h))))
     (is (= [(str (continuation-notice (:dir h) 3) mid-turn-note) "after"] (recorded (:dir @(:s h)))))))
-
-(deftest a-router-continuation-points-at-the-event-log-and-quotes-its-last-request
-  (let [h (harness "" ["answer" {:say "working" :usage {:input 800 :size 1000}} "after"])
-        old (:dir h)]
-    (swap! (:s h) assoc :sandbox? true :eval-wrapper sandbox/wrap-code)
-    (session/prompt! (:s h) "hello")
-    (session/prompt! (:s h) "[Mail o9] start T3 on the flake")
-    (session/prompt! (:s h) "next")
-    (stop! h)
-    (let [notice (first (recorded (:dir @(:s h))))]
-      (is (not= old (:dir @(:s h))) "the Router rolled over")
-      (is (not (str/includes? notice "messages.jsonl")) "the sandbox cannot read the old transcript, so the notice does not point at it")
-      (is (every? #(str/includes? notice %) ["(super-events {:after seq})" "(super-threads)" "(super-thread id)"]))
-      (is (str/includes? notice "Your last user message, copied from the old transcript: [Mail o9] start T3 on the flake")))))
 
 (deftest sandbox-spill-gives-a-filter-hint-not-read-lines
   (let [s (session/new-session {:dir (str (fs/create-temp-dir {:prefix "varv-spill"}))

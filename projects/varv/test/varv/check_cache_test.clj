@@ -71,5 +71,4 @@
       (is (contains? (cc/transitive-deps g 'varv.main) 'varv.super))
       (is (contains? (cc/transitive-deps g 'varv.main) 'varv.image))
       (is (contains? (cc/transitive-deps g 'varv.main) 'varv.queue))
-      (is (not (contains? (cc/transitive-deps g 'varv.super) 'varv.web)))
-      (is (not (contains? (cc/transitive-deps g 'varv.session) 'varv.super.sandbox))))))
+      (is (not (contains? (cc/transitive-deps g 'varv.super) 'varv.web))))))

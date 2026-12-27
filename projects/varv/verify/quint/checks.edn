@@ -27,9 +27,6 @@
  {:file "effects.qnt" :main "deferred" :states 78
   :invariants ["changedOnce" "recordedWasPerformed" "inOrder" "retireWaitsForArchive" "unpreparedOwesNothing"]
   :properties ["recordsGrow" "latePrepareStillSettles"]}
- {:file "neon.qnt" :main "dispatch" :states 12915
-  :invariants ["oneOwnerPerThread" "fallbackAtMostOnce" "noLiveDecidedSuperseded"]
-  :properties ["noFallbackAfterArchive" "ticketsEventuallyWithdrawn"]}
  {:file "super.qnt" :main "asks" :states 1192558
   :invariants ["oneWorkerPerThread" "openAskHasWorker" "stoppedAskWaits" "answeredAfterTaken"
                "noReplyWaitsOnFinished" "cancelledAfterTold"]}

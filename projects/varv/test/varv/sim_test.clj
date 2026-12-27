@@ -62,7 +62,6 @@
                              :wf-start! (fn [_ w] (str "wf-" (:id w)))
                              :wf-close! (fn [_] nil)
                              :retire! (fn [_] nil)
-                             :open-router! (fn [_] nil)
                              :host-up? (constantly true)
                              :wake-host! (constantly nil)}})]
             (try
@@ -224,9 +223,15 @@
                                                    {:seeds (apply range ~'seeds) :sim (or ~'sim '~'varv.sim.world)
                                                     :profile (merge (get varv.sim.world/profiles (:base ~'profile))
                                                                     (:set ~'profile))})])))))
+        cp (let [cur (try ((requiring-resolve 'babashka.classpath/get-classpath)) (catch Throwable _ ""))
+                 extra (->> (str/split (str cur) #":")
+                            (remove #(or (str/blank? %) (#{"src" "test"} %)
+                                         (str/ends-with? % "/projects/varv/src")
+                                         (str/ends-with? % "/projects/varv/test"))))]
+             (str/join ":" (concat ["src" "test"] extra)))
         {:keys [exit out err]} (p/shell {:dir dir :out :string :err :string :continue true
                                          :extra-env {"VARV_FAULTS" active}}
-                                        "snabb" "-cp" "src:test" "-e" code)]
+                                        "snabb" "-cp" cp "-e" code)]
     (if (zero? exit)
       (edn/read-string (last (str/split-lines out)))
       {::error (str "exit " exit ": " err)})))
@@ -672,49 +677,12 @@
         ws (str (fs/path root "ws"))
         clock (atom 1765843200000)
         opened (atom [])
-        router-opens (atom [])
         pushes (atom 0)
-        router-root (str (fs/path convs "router"))
-        request (fs/path dir super/router-restart-file)
         c (make-sim-controller
            {:dir dir :convs convs :ws ws :clock clock :opened opened
-            :opts {:manage-router true :restart-grace-ms -1 :router-idle-ms 5000
-                   :notify-views! (fn [_] (swap! pushes inc))}
-            :launch-extra {:open-router! (fn [{:keys [conversation token]}]
-                                           (swap! router-opens conj [conversation token])
-                                           (inbox/announce! {:root router-root :project "router"} false))}})]
+            :opts {:restart-grace-ms -1
+                   :notify-views! (fn [_] (swap! pushes inc))}})]
     (try
-      (super/reconcile! c)
-      (is (= 1 (count @router-opens)) "ensure-router! starts Router once host is up")
-      (is (= {:ok {:to :router}} (sim-call! c {:command :say! :args {:text "first msg" :origin :rex}})))
-      (is (= {:ok {:to :router}} (sim-call! c {:command :say! :args {:text "second msg" :origin :voice}})))
-      (super/step-pass! c)
-      (is (= 2 (count (inbox/pending router-root))) "one mailbox file per Router outbox row")
-      (drain-mailbox! c "router")
-      (super/step-pass! c)
-      (inbox/announce! {:root router-root :project "router"} true)
-      (spit (str request) "{:by \"test\"}")
-      (super/step-pass! c)
-      (is (= 1 (count @router-opens)) "busy Router is not restarted")
-      (is (fs/exists? request))
-      (inbox/announce! {:root router-root :project "router"} false)
-      (let [m (inbox/send! router-root "unread" nil {})]
-        (super/step-pass! c)
-        (is (= 1 (count @router-opens)) "Router with pending mail is not restarted")
-        (inbox/ack! {:root router-root} (:id m)))
-      (super/step-pass! c)
-      (is (= 1 (count @router-opens)) "waits out router-idle-ms")
-      (swap! clock + 5001)
-      (super/step-pass! c)
-      (is (= 2 (count @router-opens)) "restarts once idle for router-idle-ms")
-      (is (not (fs/exists? request)))
-      (is (= :unauthorized (:error (sim-call! c {:token (second (first @router-opens)) :command :threads}))))
-      (is (= {:ok []} (sim-call! c {:token (second (second @router-opens)) :command :threads})))
-      (fs/delete-if-exists (fs/path router-root "agent.json"))
-      (spit (str request) "{}")
-      (is (= :dropped (super/restart-router-when-idle! c)))
-      (is (not (fs/exists? request)))
-      (is (= 2 (count @router-opens)))
       (sim-call! c {:command :thread! :args {:title "quiet pushes"}})
       (let [{:keys [token]} (start-sim-worker! c opened "T1")]
         (dotimes [_ 2] (super/reconcile! c))
