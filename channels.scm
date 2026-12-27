@@ -3,7 +3,7 @@
   (name 'guix)
   (url "https://codeberg.org/guix/guix")
   (branch "master")
-  (commit "440ad81a1d88d981891e4647b18c608963a20326")
+  (commit "aa42dc713dc026a04f035023d041c4d4a7b7e35f")
   (introduction
    (make-channel-introduction
     "9edb3f66fd807b096b48283debdcddccfea34bad"

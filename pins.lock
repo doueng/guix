@@ -4,9 +4,9 @@
 
 (package
   (name "antigravity-cli")
-  (version "1.6.1")
-  (build "5833254750781440")
-  (hash "1almx0da0i5xvqy7zfifgv853ai8gqw98yjf3h8mq0snwynpal6a")
+  (version "1.6.4")
+  (build "4620199824064512")
+  (hash "0r0m6s9i4w9c8kp5d8q9vinlglryp81a5vpcq58bjfzinjrf3bgf")
   (check (json-manifest
            (url "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json")
            (format "antigravity")))
@@ -91,8 +91,8 @@
 
 (package
   (name "fzf")
-  (version "0.76.0")
-  (hash "1d45bryxacjyg3k3bp5gm5nnl09n70ibbn6qpynvnd1afiv2cf8w")
+  (version "0.77.0")
+  (hash "0gicylifzs70kkywk1gzp22x9viipyg0xwhzn1ay609g7dwyj4cl")
   (check (github-release (repo "junegunn/fzf") (prefix "v")))
   (rebuild "home"))
 
@@ -160,8 +160,8 @@
 
 (package
   (name "pi-coding-agent")
-  (version "1.11.0")
-  (hash "1abc30l4a981rc4sfxl3xx533vgd9bj918mp82vw5fkvm07gngfi")
+  (version "1.12.0")
+  (hash "1dvhq9mbp04b4lyg8fb4ph08x1j2gysl55msglxiayfzyvmh4g2w")
   (check (github-release (repo "earendil-works/pi") (prefix "v")))
   (rebuild "home"))
 
@@ -259,8 +259,8 @@
 
 (override
   (name "xxd")
-  (version "9.2.1559")
-  (hash "0xpxjwzxic6az53p0sf6m4msisif2pgnyxk6z4pn1cv7qrcy56q7")
+  (version "9.2.1600")
+  (hash "0izzkn9scqglqx6r8jcx4l233mn26hamvc7scykbqzfy495gi3ch")
   (repo "vim/vim")
   (module (gnu packages vim))
   (var xxd))
