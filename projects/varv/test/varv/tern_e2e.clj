@@ -574,6 +574,7 @@
           (step results "a Worker's transcript shows its tool call and result as frames and follows its messages.jsonl"
                 #(do (ex! "varv-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
+                     (until "the thread list" (fn [] (some (fn [w] (= "*varv threads*" (:name w))) (:windows (read-probe probe)))))
                      (type! tern "\r")
                      (wait-for tern "the transcript" (has #"Reading the larch notes\."))
                      (wait-for tern "the routed line" (has (re-pattern (str "\\* \\[routed to " thread " " worker " from tern\\] look at the larch first"))))
@@ -585,8 +586,8 @@
                              [{:role "assistant" :content "Streamed line two."}])
                      (wait-for tern "the second appended line" (has #"Streamed line two\.") :ms 5000)
                      (let [names (fn [] (set (map :name (:windows (read-probe probe)))))
-                           page #{"*varv transcript*" "*varv threads*"}]
-                       (until "the transcript over the thread list, with no box" (fn [] (= page (names))))
+                           page #{(str "*varv " thread " " worker "*") "*varv write*"}]
+                       (until "the Worker's transcript over its box" (fn [] (= page (names))))
                        (type! tern "i")
                        (wait-for tern "the Worker's composer" (said (re-pattern (str "To " thread "'s Worker"))))
                        (wait-for tern "the cursor in the box" in-box?)
@@ -596,8 +597,9 @@
                        (when-not (str/includes? (pr-str (owner :thread {:id thread}) @state) "mind the bark")
                          (throw (ex-info "the Worker's message never reached the controller" {})))
                        (until "the box closed, the page left as it was" (fn [] (= page (names))))
+                       (type! tern "\u001b")
                        (type! tern "q")
-                       (until "the details back over the list" (fn [] (= #{"*varv thread*" "*varv threads*"} (names)))))))
+                       (until "the box closed, the Worker's transcript left" (fn [] (= #{(str "*varv " thread " " worker "*") "*scratch*"} (names)))))))
           (step results "an ask is answered with 1 and s"
                 #(do (ex! "varv-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
