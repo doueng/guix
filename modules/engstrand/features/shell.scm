@@ -16,8 +16,7 @@
         '("ripgrep"
           "git"
           "direnv"
-          "jq"
-          "bat"))))
+          "jq"))))
 
 (define (feature-familiar-shell)
   (feature-package-set
