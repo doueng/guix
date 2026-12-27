@@ -356,9 +356,9 @@
                                    (subvec matches start (min (count matches) (+ start 8)))))
                     [])
           card-w 760
-          card-h (+ (if (and free (empty? visible)) 56 78) (* 34 (count visible)))
           left (quot (- vw card-w) 2)
-          top (max 24 (- vh card-h 24))]
+          ;; Anchor by the tallest card so the input stays put while matches change.
+          top (max 24 (- vh (+ 78 (* 34 8)) 24))]
       (picker-card
        {:kind :column
         :position :absolute
