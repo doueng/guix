@@ -427,6 +427,12 @@
   []
   (or (window-of transcript-buf) (window-of thread-buf)))
 
+(defn- page! [n]
+  (when-let [w (page-window)] (tern.core/scroll-window! (:index w) n)))
+
+(defcommand utkik-page-down "Page the detail pane down (M-j), also from the thread list." [] (page! 1))
+(defcommand utkik-page-up "Page the detail pane up (M-k), also from the thread list." [] (page! -1))
+
 (defn other-pane! []
   (let [w (if (current? list-buf) (page-window) (window-of list-buf))]
     (if w (tern.core/select-window! (:index w)) (t/message "o: only in the split view"))))
@@ -976,6 +982,7 @@
    ["D" "utkik-dismiss"] ["c" "utkik-new-thread"] ["C" "utkik-fork"] ["T" "utkik-transcript"] ["f" "utkik-filter"] ["F" "utkik-search"] ["r" "utkik-read"] ["m" "utkik-read"]
    ["M" "utkik-read-all"] ["U" "utkik-unread"] ["u" "utkik-reopen"] ["J" "utkik-jjui"]
    ["n" "utkik-next-decision"] ["p" "utkik-previous-decision"] ["o" "utkik-other-pane"]
+   ["M-j" "utkik-page-down"] ["M-k" "utkik-page-up"]
    ["g v" "utkik-inbox-toggle-view"] ["g r" "utkik-inbox-refresh"] ["g m" "utkik-cycle-mode"]
    ["g i" "utkik-ingest"] ["g I" "utkik-ingest-compose"] ["g ?" "utkik-help"] ["S-TAB" "utkik-fold-all"] ["q" "utkik-quit"]])
 
