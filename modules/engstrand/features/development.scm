@@ -31,7 +31,6 @@
                 "drm-info"
                 "file"
                 "python"
-                "python-black"
                 "node"
                 "make"
                 "gcc-toolchain"
