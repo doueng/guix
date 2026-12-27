@@ -7,6 +7,11 @@ malm_zig_module(
     name = "policy",
     src = "src/policy.malm",
     expect_manifest = "specs/malm/policy.edn",
+    forbid_effects = [
+        "allocates",
+        "syscall",
+        "extern_call",
+    ],
     import_name = "policy_malm",
     rt = "",
     verify_args = [],

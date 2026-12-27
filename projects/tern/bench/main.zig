@@ -77,7 +77,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer gpa.free(text);
 
     var count: Count = .{ .bytes = text };
-    try h.run("piece/count-1mb", .{ .max_allocs = 0, .bytes = mb }, &count, Count.op);
+    try h.run("piece/count-1mb", .{ .max_allocs = 0, .max_instructions = 2_400_000, .bytes = mb }, &count, Count.op);
 
     var store = try piece.Store.init(text, false);
     const t: piece.Tree = .{ .pool = &pool, .store = &store };
@@ -88,9 +88,9 @@ pub fn main(init: std.process.Init) !u8 {
     const buf = try gpa.alloc(u8, mb);
     defer gpa.free(buf);
     var doc: Doc = .{ .t = t, .root = root, .lines = t.lineCount(root), .buf = buf };
-    try h.run("tree/line-start", .{ .max_allocs = 0 }, &doc, Doc.lineStart);
-    try h.run("tree/line-of", .{ .max_allocs = 0 }, &doc, Doc.lineOf);
-    try h.run("tree/read-1mb", .{ .max_allocs = 0, .bytes = mb }, &doc, Doc.read);
+    try h.run("tree/line-start", .{ .max_allocs = 0, .max_instructions = 3_000 }, &doc, Doc.lineStart);
+    try h.run("tree/line-of", .{ .max_allocs = 0, .max_instructions = 5_500 }, &doc, Doc.lineOf);
+    try h.run("tree/read-1mb", .{ .max_allocs = 0, .max_instructions = 460_000, .bytes = mb }, &doc, Doc.read);
     try h.run("tree/insert-char", .{}, &doc, Doc.typeChar);
     return h.finish();
 }

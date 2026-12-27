@@ -81,6 +81,25 @@ SEGEL_MALM_ZIG_IMPORTS = {
     "ui_motion": {"ui_motion_ease": "ui_motion_ease.zig"},
 }
 
+SEGEL_MALM_FORBID_EFFECTS = {
+    "clip": ["allocates", "syscall", "extern_call"],
+    "draw_list_math": ["allocates", "syscall", "extern_call"],
+    "router": ["allocates", "syscall", "extern_call"],
+    "scene": ["allocates", "syscall", "extern_call"],
+}
+
+SEGEL_MALM_ALLOW_EFFECTS = {
+    # scene/perf-percentile-of uses an intentional stack-allocated zig-expr sort.
+    "scene": {
+        "extern_call": [
+            "perf-percentile-of",
+            "perf-percentile-us",
+            "perf-gpu-percentile-us",
+            "perf-latency-percentile-us",
+        ],
+    },
+}
+
 [
     zig_library(
         name = name,
@@ -107,6 +126,8 @@ SEGEL_MALM_ZIG_IMPORTS = {
         name = name,
         src = src,
         expect_manifest = "specs/malm/" + src[len("src/"):-len(".malm")] + ".edn" if verify else None,
+        forbid_effects = SEGEL_MALM_FORBID_EFFECTS.get(name, []),
+        allow_effects = SEGEL_MALM_ALLOW_EFFECTS.get(name, {}),
         import_name = name if name == "limits" else name + "_malm",
         quint = quint,
         verify = verify,

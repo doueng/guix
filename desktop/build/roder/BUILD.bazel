@@ -35,6 +35,11 @@ malm_zig_module(
     src = "src/roder_engine.malm",
     expect_manifest = "specs/malm/roder_engine.edn",
     emit_deps = [":limits_prod_malm"],
+    forbid_effects = [
+        "allocates",
+        "syscall",
+        "extern_call",
+    ],
     import_name = "roder_engine_malm",
     rt = "",
     verify_args = [],

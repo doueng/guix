@@ -8,6 +8,11 @@ package(default_visibility = ["//visibility:public"])
         name = name,
         src = "src/" + name + ".malm",
         expect_manifest = "specs/malm/" + name + ".edn",
+        forbid_effects = [
+            "allocates",
+            "syscall",
+            "extern_call",
+        ],
         import_name = name + "_malm",
         quint = True,
         rt = "",

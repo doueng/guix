@@ -106,24 +106,25 @@ pub fn main(init: std.process.Init) !u8 {
     defer init.gpa.destroy(f);
     f.* = .{};
     f.relayout();
-    try h.run("scene/relayout-24", .{ .max_allocs = 0 }, f, Frame.relayout);
-    try h.run("scene/frame-damage", .{ .max_allocs = 0 }, f, Frame.frame);
-    try h.run("scene/window-at", .{ .max_allocs = 0 }, f, Frame.hit);
-    try h.run("scene/frame-p99", .{ .max_allocs = 0 }, f, Frame.percentile);
-    inline for (.{ .{ api.router, "router/keystroke" }, .{ api.router_ref, "router/keystroke-zig" } }) |rk| {
+    try h.run("scene/relayout-24", .{ .max_allocs = 0, .max_instructions = 20_000 }, f, Frame.relayout);
+    try h.run("scene/frame-damage", .{ .max_allocs = 0, .max_instructions = 900 }, f, Frame.frame);
+    try h.run("scene/window-at", .{ .max_allocs = 0, .max_instructions = 450 }, f, Frame.hit);
+    try h.run("scene/frame-p99", .{ .max_allocs = 0, .max_instructions = 17_000 }, f, Frame.percentile);
+    inline for (.{ .{ api.router, "router/keystroke", 1_700 }, .{ api.router_ref, "router/keystroke-zig", 1_700 } }) |rk| {
         const K = Keys(rk[0]);
         const k = try init.gpa.create(K);
         defer init.gpa.destroy(k);
         k.* = .{};
         try k.setup();
-        try h.run(rk[1], .{ .max_allocs = 0 }, k, K.key);
+        try h.run(rk[1], .{ .max_allocs = 0, .max_instructions = rk[2] }, k, K.key);
     }
-    inline for (.{ 3, 12 }) |panels| {
+    inline for (.{ .{ 3, 1_700, 1_900 }, .{ 12, 13_500, 14_000 } }) |cfg| {
+        const panels = cfg[0];
         const name = std.fmt.comptimePrint("clip/glass-cut-{d}", .{panels});
         var cut_malm: Cut(api.clip, panels) = .{};
-        try h.run(name, .{ .max_allocs = 0 }, &cut_malm, Cut(api.clip, panels).run);
+        try h.run(name, .{ .max_allocs = 0, .max_instructions = cfg[1] }, &cut_malm, Cut(api.clip, panels).run);
         var cut_ref: Cut(api.clip_ref, panels) = .{};
-        try h.run(name ++ "-zig", .{ .max_allocs = 0 }, &cut_ref, Cut(api.clip_ref, panels).run);
+        try h.run(name ++ "-zig", .{ .max_allocs = 0, .max_instructions = cfg[2] }, &cut_ref, Cut(api.clip_ref, panels).run);
     }
     {
         const sgtg2 = api.sgtg2;
@@ -158,7 +159,7 @@ pub fn main(init: std.process.Init) !u8 {
                 .utf8_off = 0,
                 .utf8_len = prose.len,
                 .font_px = 22,
-                .face_id = @intFromEnum(sgtg2.FontFaceId.prose_regular),
+                .face_id = @backingInt(sgtg2.FontFaceId.prose_regular),
                 .fg_rgba = 0xFFE5E9F0,
             };
         }

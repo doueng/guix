@@ -13,6 +13,11 @@ malm_zig_module(
     name = "fold_core_malm",
     src = "src/core/fold_core.malm",
     expect_manifest = "specs/malm/fold_core.edn",
+    forbid_effects = [
+        "allocates",
+        "syscall",
+        "extern_call",
+    ],
     include_dirs = ["src"],
     rt = "malm_rt",
     rt_dep = "//projects/virke:malm_rt",
@@ -23,6 +28,11 @@ malm_zig_module(
     name = "motion_kernel_malm",
     src = "src/vim/motion_kernel.malm",
     expect_manifest = "specs/malm/motion_kernel.edn",
+    forbid_effects = [
+        "allocates",
+        "syscall",
+        "extern_call",
+    ],
     include_dirs = ["src"],
     rt = "malm_rt",
     rt_dep = "//projects/virke:malm_rt",

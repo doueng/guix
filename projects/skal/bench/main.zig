@@ -38,11 +38,30 @@ fn call(src: []const u8, arg: []const u8) !Call {
 }
 
 const pieces = [_][]const u8{
-    "a", "Z", "1", "#", " ", "~", "λ", "é", "\u{301}", "\u{93E}", "日", "ｱ", "한", "\u{1100}", "\u{1161}", "\u{11A8}",
-    "😀", "👍", "\u{1F3FB}", "\u{200D}", "❤", "\u{FE0F}", "\u{FE0E}", "\u{20E3}", "\u{1F1F8}", "\u{1F1EA}",
-    "👨", "👩", "\u{915}", "\u{94D}", "\u{937}", "\u{AD}", "\u{200B}", "\u{FE00}", "©", "│", "…",
-    "\t", "\n", "\u{85}", "\x7f", "\x1b[31m", "\x1b[1;36m", "\x1b[0m", "\x1b]133;A\x07", "\x1b]7;file://h/日\x1b\\",
-    "\x1b[", "\x1b(B", "\x1b", "\u{E0067}", "\u{1F3F4}", "\u{10FFFD}", "\u{20000}",
+    "a",         "Z",              "1",        "#",         " ",         "~",
+    "λ",
+    "é",
+    "\u{301}",   "\u{93E}",
+    "日",
+    "ｱ",
+    "한",
+    "\u{1100}",  "\u{1161}",       "\u{11A8}",
+    "😀",
+    "👍",
+    "\u{1F3FB}", "\u{200D}",
+    "❤",
+    "\u{FE0F}",  "\u{FE0E}",       "\u{20E3}", "\u{1F1F8}", "\u{1F1EA}",
+    "👨",
+    "👩",
+    "\u{915}",   "\u{94D}",        "\u{937}",  "\u{AD}",    "\u{200B}",  "\u{FE00}",
+    "©",
+    "│",
+    "…",
+    "\t",        "\n",             "\u{85}",   "\x7f",      "\x1b[31m",  "\x1b[1;36m",
+    "\x1b[0m",   "\x1b]133;A\x07",
+    "\x1b]7;file://h/日\x1b\\",
+    "\x1b[",     "\x1b(B",         "\x1b",     "\u{E0067}", "\u{1F3F4}", "\u{10FFFD}",
+    "\u{20000}",
 };
 
 fn agree(clj_width: Value, clj_cut: Value) !void {
@@ -91,7 +110,7 @@ pub fn run(args: []const [:0]const u8) anyerror!void {
 
     const wide = "λ ~/projects/skal  ✓ 日本語のテキスト and some ASCII after it";
     var wide_width = try call("(fn [s] (skal.width/display-width s))", wide);
-    try h.run("width/display-unicode", .{ .max_allocs = 0, .bytes = wide.len }, &wide_width, Call.op);
+    try h.run("width/display-unicode", .{ .max_allocs = 0, .max_instructions = 5_600, .bytes = wide.len }, &wide_width, Call.op);
 
     const display_width = try load("skal.width/display-width");
     const clj_width = try load("@#'skal.width/clj-width");
@@ -112,19 +131,19 @@ pub fn run(args: []const [:0]const u8) anyerror!void {
     );
 
     var c: Call = .{ .f = display_width, .args = .{ ascii, .nil } };
-    try h.run("width/ascii-60", .{ .max_allocs = 0, .bytes = 60 }, &c, Call.op);
+    try h.run("width/ascii-60", .{ .max_allocs = 0, .max_instructions = 420, .bytes = 60 }, &c, Call.op);
     c = .{ .f = display_width, .args = .{ lambda, .nil } };
-    try h.run("width/prompt-lambda-60", .{ .max_allocs = 0 }, &c, Call.op);
+    try h.run("width/prompt-lambda-60", .{ .max_allocs = 0, .max_instructions = 1_250 }, &c, Call.op);
     c = .{ .f = display_width, .args = .{ coloured, .nil } };
-    try h.run("width/prompt-coloured", .{ .max_allocs = 0 }, &c, Call.op);
+    try h.run("width/prompt-coloured", .{ .max_allocs = 0, .max_instructions = 3_100 }, &c, Call.op);
     c = .{ .f = display_width, .args = .{ cjk, .nil } };
-    try h.run("width/cjk-30", .{ .max_allocs = 0 }, &c, Call.op);
+    try h.run("width/cjk-30", .{ .max_allocs = 0, .max_instructions = 11_500 }, &c, Call.op);
     c = .{ .f = display_width, .args = .{ emoji, .nil } };
-    try h.run("width/emoji", .{ .max_allocs = 0 }, &c, Call.op);
+    try h.run("width/emoji", .{ .max_allocs = 0, .max_instructions = 6_800 }, &c, Call.op);
     c = .{ .f = cut, .args = .{ ascii, Value.makeFix(80) }, .n = 2 };
-    try h.run("width/cut-ascii-fits", .{ .max_allocs = 0 }, &c, Call.op);
+    try h.run("width/cut-ascii-fits", .{ .max_allocs = 0, .max_instructions = 800 }, &c, Call.op);
     c = .{ .f = cut, .args = .{ lambda, Value.makeFix(40) }, .n = 2 };
-    try h.run("width/cut-lambda-40", .{ .max_allocs = 1 }, &c, Call.op);
+    try h.run("width/cut-lambda-40", .{ .max_allocs = 1, .max_instructions = 1_750 }, &c, Call.op);
 
     c = .{ .f = clj_width, .args = .{ ascii, .nil } };
     try h.run("clj-width/ascii-60", .{ .max_allocs = 0, .bytes = 60 }, &c, Call.op);
