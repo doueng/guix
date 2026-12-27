@@ -9,6 +9,7 @@
             [edamame.core :as edamame]
             [varv.boundary :as boundary]
             [varv.conversation :as conversation]
+            [varv.docs :as docs]
             [varv.explainer :as explainer]
             [varv.heavy :as heavy]
             [varv.llm :as llm]
@@ -837,15 +838,31 @@
            :else (throw (ex-info (str "screenshot of " url " failed, exit " (:exit r) (when (seq err) (str ":\n" err))) {}))))))
 
 (defn explainer!
-  "Write an explanation for the person to PATH as one self-contained HTML page with the shared explainer style
-  and return PATH. OPTS: :title, :description, :thread (such as \"T12\", which lists it in the phone's Docs), :body
-  (the HTML under the title, with inline SVG for diagrams) and :style (extra CSS)."
+  "Write an explanation or interactive HTML widget for the person to PATH as one
+  self-contained HTML page with the shared explainer style and return PATH.
+  OPTS: :title, :description, :thread (such as \"T12\", which lists it in the
+  phone's Docs), :kind (\"guide\"|\"explainer\"|\"design\"|\"widget\"), :status,
+  :body (the HTML under the title, with inline SVG or window.varv widget script)
+  and :style (extra CSS). Default destination for thread reports/widgets is the
+  workflow evidence/ dir or /tmp/, not ~/guix/docs/."
   [path {:keys [title description] :as opts}]
   (when (or (str/blank? title) (str/blank? description))
     (throw (ex-info "explainer! needs a :title and a :description" {})))
   (fs/create-dirs (fs/parent (fs/absolutize path)))
   (spit (str path) (explainer/page opts))
   (str (fs/absolutize path)))
+
+(defn doc-state
+  "Read the shared JSON state of a dual-way HTML doc/widget at PATH.
+  Returns {:path :version :state :updated-at}."
+  [path]
+  (docs/state (str (fs/absolutize path))))
+
+(defn doc-set-state!
+  "Persist NEXT-STATE (<= 1 MiB JSON) for the dual-way HTML doc/widget at PATH.
+  Pass {:expected-version n} for optimistic concurrency. Returns the new state map."
+  ([path next-state] (docs/set-state! (str (fs/absolutize path)) next-state))
+  ([path next-state opts] (docs/set-state! (str (fs/absolutize path)) next-state opts)))
 
 (defn image!
   "Make images with varv.image on the ChatGPT subscription and return {:dir :images :gallery :org :estimate-usd}.

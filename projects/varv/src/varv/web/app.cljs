@@ -1307,7 +1307,9 @@
 
 (def ^:private doc-zoom-key "varv-doc-zoom")
 (def ^:private doc-zooms [1.0 1.15 1.3 0.9])
+(def ^:private doc-download-max (* 5 1024 1024))
 (defonce ^:private doc-frame-ref (atom nil))
+(defonce ^:private doc-state-poll (atom nil))
 
 (defn- saved-doc-zoom []
   (try (let [v (js/parseFloat (.getItem js/localStorage doc-zoom-key))]
@@ -1317,6 +1319,137 @@
 (defn- post-doc! [msg]
   (when-let [win (some-> @doc-frame-ref .-contentWindow)]
     (try (.postMessage win (clj->js msg) "*") (catch :default _ nil))))
+
+(defn- stop-doc-poll! []
+  (when-let [id @doc-state-poll]
+    (js/clearInterval id)
+    (reset! doc-state-poll nil)))
+
+(defn- current-doc-meta [path]
+  (let [d (some #(when (= path (:path %)) %) (:docs @state))]
+    {:path path
+     :title (or (:title d) (home-path path))
+     :thread (:thread d)
+     :kind (:kind d)
+     :temporary (boolean (:temporary d))}))
+
+(defn- fetch-doc-state! [path init?]
+  (-> (request (str "/api/docs/state?path=" (js/encodeURIComponent path)) {})
+      (.then (fn [{:keys [version] doc-state :state}]
+               (when (= [:doc path] (:view @state))
+                 (let [prev (:doc-state-ver @state)]
+                   (swap! state assoc :doc-state-ver version)
+                   (if init?
+                     (post-doc! {:type "varv-doc-init" :meta (current-doc-meta path) :version version :state doc-state})
+                     (when (not= prev version)
+                       (post-doc! {:type "varv-doc-state" :version version :state doc-state})))))))
+      (.catch (fn [_]
+                (when init?
+                  (post-doc! {:type "varv-doc-init" :meta (current-doc-meta path) :version 0 :state nil}))))))
+
+(defn- start-doc-session! [path]
+  (stop-doc-poll!)
+  (swap! state assoc :doc-gate nil :doc-state-ver nil)
+  (post-doc! {:type "varv-doc-zoom" :scale (or (:doc-zoom @state) (saved-doc-zoom))})
+  (fetch-doc-state! path true)
+  (reset! doc-state-poll
+          (js/setInterval #(when (and (not (.-hidden js/document)) (= [:doc path] (:view @state)))
+                             (fetch-doc-state! path false))
+                          3000)))
+
+(defn- safe-filename [s]
+  (let [clean (-> (str (or s "export.txt"))
+                  (str/replace #"[/\\:\x00-\x1f]" "_")
+                  str/trim)]
+    (if (str/blank? clean) "export.txt" (subs clean 0 (min 120 (count clean))))))
+
+(defn- confirm-doc-gate! []
+  (when-let [{:keys [kind id path text action data filename content mime]} (:doc-gate @state)]
+    (case kind
+      :send
+      (let [meta (current-doc-meta path)
+            target (if (:thread meta)
+                     "super"
+                     (if (utkik/router-off? (:inbox @state)) "utkik" "super"))]
+        (swap! state assoc-in [:doc-gate :busy] true)
+        (-> (request "/api/docs/send"
+                     {:method "POST" :headers {"Content-Type" "application/json"}
+                      :body (js/JSON.stringify (clj->js {:path path :text text :action action :data data
+                                                         :target target :id (str "doc-" (random-uuid))}))})
+            (.then (fn [r]
+                     (swap! state assoc :doc-gate nil)
+                     (post-doc! {:type "varv-doc-reply" :id id :ok true :result r})))
+            (.catch (fn [e]
+                      (swap! state assoc :doc-gate nil)
+                      (post-doc! {:type "varv-doc-reply" :id id :ok false :error (.-message e)})))))
+      :download
+      (do
+        (try
+          (let [blob (js/Blob. #js [content] #js {:type (or mime "text/plain;charset=utf-8")})
+                url (.createObjectURL js/URL blob)
+                a (.createElement js/document "a")]
+            (set! (.-href a) url)
+            (set! (.-download a) (safe-filename filename))
+            (.appendChild (.-body js/document) a)
+            (.click a)
+            (.remove a)
+            (js/setTimeout #(.revokeObjectURL js/URL url) 1000)
+            (swap! state assoc :doc-gate nil)
+            (post-doc! {:type "varv-doc-reply" :id id :ok true :result {:ok true :filename (safe-filename filename)}}))
+          (catch :default e
+            (swap! state assoc :doc-gate nil)
+            (post-doc! {:type "varv-doc-reply" :id id :ok false :error (.-message e)}))))
+      nil)))
+
+(defn- dismiss-doc-gate! []
+  (when-let [{:keys [id]} (:doc-gate @state)]
+    (swap! state assoc :doc-gate nil)
+    (post-doc! {:type "varv-doc-reply" :id id :ok false :error "Cancelled by owner"})))
+
+(defn- handle-doc-message! [d]
+  (let [t (.-type d)
+        [v path] (:view @state)]
+    (cond
+      (= "varv-doc-headings" t)
+      (let [hs (js->clj (.-headings d) :keywordize-keys true)]
+        (swap! state assoc :doc-headings (vec hs)))
+
+      (and (= :doc v) (= "varv-doc-state-refresh" t))
+      (let [id (.-id d)]
+        (-> (request (str "/api/docs/state?path=" (js/encodeURIComponent path)) {})
+            (.then (fn [{:keys [version] doc-state :state}]
+                     (swap! state assoc :doc-state-ver version)
+                     (post-doc! {:type "varv-doc-reply" :id id :ok true :version version :state doc-state})))
+            (.catch (fn [e]
+                      (post-doc! {:type "varv-doc-reply" :id id :ok false :error (.-message e)})))))
+
+      (and (= :doc v) (= "varv-doc-state-set" t))
+      (let [id (.-id d)
+            body (cond-> {:state (js->clj (.-state d))}
+                   (some? (.-expectedVersion d)) (assoc :expected-version (.-expectedVersion d)))]
+        (-> (request (str "/api/docs/state?path=" (js/encodeURIComponent path))
+                     {:method "PUT" :headers {"Content-Type" "application/json"}
+                      :body (js/JSON.stringify (clj->js body))})
+            (.then (fn [{:keys [version] doc-state :state}]
+                     (swap! state assoc :doc-state-ver version)
+                     (post-doc! {:type "varv-doc-reply" :id id :ok true :version version :state doc-state})))
+            (.catch (fn [e]
+                      (post-doc! {:type "varv-doc-reply" :id id :ok false :error (.-message e)})))))
+
+      (and (= :doc v) (= "varv-doc-send" t))
+      (swap! state assoc :doc-gate {:kind :send :id (.-id d) :path path
+                                    :text (str (or (.-text d) ""))
+                                    :action (.-action d)
+                                    :data (when (some? (.-data d)) (js->clj (.-data d)))})
+
+      (and (= :doc v) (= "varv-doc-download" t))
+      (let [content (str (or (.-content d) ""))]
+        (if (> (count content) doc-download-max)
+          (post-doc! {:type "varv-doc-reply" :id (.-id d) :ok false :error "Download exceeds 5 MiB limit"})
+          (swap! state assoc :doc-gate {:kind :download :id (.-id d) :path path
+                                        :filename (safe-filename (.-filename d))
+                                        :content content
+                                        :mime (str (or (.-mime d) "text/plain;charset=utf-8"))}))))))
 
 (defn- cycle-doc-zoom! []
   (let [cur (or (:doc-zoom @state) (saved-doc-zoom))
@@ -1330,7 +1463,18 @@
   (swap! state assoc :doc-toc-open false)
   (post-doc! {:type "varv-doc-jump" :idx idx}))
 
-(defn- doc-view [{:keys [docs doc-zoom doc-headings doc-toc-open]} path]
+(defn- doc-gate-view [{:keys [kind text action filename content busy]}]
+  (let [summary (case kind
+                  :send (str "Send to agent: " (if (seq text) text action))
+                  :download (str "Download " filename " (" (js/Math.max 1 (js/Math.round (/ (count content) 1024))) " KB)"))
+        ok-label (case kind :send (if busy "Sending…" "Send") :download "Download")]
+    [:div.doc-gate {:role "alert"}
+     [:span.doc-gate-text summary]
+     [:div.doc-gate-acts
+      [:button.doc-ctl.on {:type "button" :disabled busy :on {:click confirm-doc-gate!}} ok-label]
+      [:button.doc-ctl {:type "button" :disabled busy :on {:click dismiss-doc-gate!}} "Cancel"]]]))
+
+(defn- doc-view [{:keys [docs doc-zoom doc-headings doc-toc-open doc-gate]} path]
   (let [{:keys [title temporary]} (some #(when (= path (:path %)) %) docs)
         scale (or doc-zoom (saved-doc-zoom))]
     [:div.reader
@@ -1348,6 +1492,7 @@
                         :title (str "Text zoom " (js/Math.round (* 100 scale)) "%")
                         :on {:click cycle-doc-zoom!}}
        (if (= 1.0 scale) "Aa" (str (js/Math.round (* 100 scale)) "%"))]]
+     (when doc-gate (doc-gate-view doc-gate))
      (when (and doc-toc-open (seq doc-headings))
        [:nav.doc-toc {:aria-label "Document contents"}
         (for [{:keys [idx text]} doc-headings]
@@ -1358,8 +1503,8 @@
                     :src (str "/docs/view?path=" (js/encodeURIComponent path))
                     :title (or title "Doc")
                     :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! doc-frame-ref node))
-                    :replicant/on-unmount (fn [_] (reset! doc-frame-ref nil))
-                    :on {:load (fn [_] (post-doc! {:type "varv-doc-zoom" :scale (or (:doc-zoom @state) (saved-doc-zoom))}))}}]]))
+                    :replicant/on-unmount (fn [_] (stop-doc-poll!) (reset! doc-frame-ref nil))
+                    :on {:load (fn [_] (start-doc-session! path))}}]]))
 
 (defonce lazy
   (atom {}))
@@ -2008,10 +2153,9 @@
     (on-route!)
     (.addEventListener js/window "message"
                        (fn [e]
-                         (when-let [d (.-data e)]
-                           (when (= "varv-doc-headings" (.-type d))
-                             (let [hs (js->clj (.-headings d) :keywordize-keys true)]
-                               (swap! state assoc :doc-headings (vec hs)))))))
+                         (when (and (= (.-source e) (some-> @doc-frame-ref .-contentWindow))
+                                    (.-data e))
+                           (handle-doc-message! (.-data e)))))
     (.addEventListener js/window "resize"
                        (fn [_]
                          (when-let [{:keys [x y]} (:tell-pos @state)]

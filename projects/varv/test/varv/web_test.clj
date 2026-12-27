@@ -879,4 +879,83 @@
     (is (= 200 (:status icon)))
     (is (= "image/svg+xml" ((:headers icon) "Content-Type")))
     (is (= 200 (:status doc)))
-    (is (str/includes? (slurp (:body doc)) "varv-doc-headings"))))
+    (let [body (slurp (:body doc))]
+      (is (str/includes? body "varv-doc-headings"))
+      (is (str/includes? body "window.varv="))
+      (is (str/includes? body "varv-doc-state-set"))
+      (is (str/includes? body "varv-doc-send"))
+      (is (str/includes? body "varv-doc-download")))))
+
+(deftest dual-way-doc-state-roundtrip-optimistic-lock-and-1mib-cap
+  (let [{:keys [page app]} (docs-site)
+        state-dir (str (fs/create-temp-dir {:prefix "varv-doc-state"}))
+        doc-path (page "docs/widget.html"
+                       (explainer/page {:title "Picker" :description "Interactive picker" :thread "T42"
+                                        :kind :widget :status :living :body "<p>Pick</p>"}))
+        enc (java.net.URLEncoder/encode doc-path "UTF-8")
+        put-state (fn [body headers]
+                    (let [r (app {:uri "/api/docs/state"
+                                  :query-string (str "path=" enc)
+                                  :request-method :put
+                                  :headers (merge owner-headers headers)
+                                  :body (java.io.ByteArrayInputStream. (.getBytes (json/generate-string body) "UTF-8"))})]
+                      [(:status r) (json/parse-string (:body r) true)]))
+        get-state (fn [path-str]
+                    (let [r (app {:uri "/api/docs/state"
+                                  :query-string (str "path=" (java.net.URLEncoder/encode path-str "UTF-8"))
+                                  :request-method :get
+                                  :headers owner-headers})]
+                      [(:status r) (json/parse-string (:body r) true)]))]
+    (binding [web/*doc-state-dir* state-dir]
+      (let [[st body] (get-state doc-path)]
+        (is (= 200 st))
+        (is (= 0 (:version body)))
+        (is (nil? (:state body))))
+      (is (= 404 (first (get-state "/etc/passwd"))) "unlisted doc state is 404")
+      (is (= 403 (first (put-state {:state {:a 1}} {}))) "cross-origin PUT refused")
+      (let [[st body] (put-state {:state {:pick "B" :notes ["fast"]}} from-page)]
+        (is (= 200 st))
+        (is (= 1 (:version body)))
+        (is (= {:pick "B" :notes ["fast"]} (:state body))))
+      (is (= {:pick "B" :notes ["fast"]} (:state (docs/read-state state-dir doc-path)))
+          "agent-side docs/read-state sees the same persisted state")
+      (docs/write-state! state-dir doc-path {:pick "C"} {:expected-version 1})
+      (let [[st body] (get-state doc-path)]
+        (is (= 200 st))
+        (is (= 2 (:version body)))
+        (is (= {:pick "C"} (:state body))))
+      (let [[st body] (put-state {:state {:pick "stale"} :expected-version 1} from-page)]
+        (is (= 409 st) "stale expected-version returns 409 conflict")
+        (is (= 2 (get-in body [:current :version]))))
+      (let [big (apply str (repeat (+ docs/max-state-bytes 128) "x"))
+            [st _] (put-state {:state {:blob big}} from-page)]
+        (is (= 413 st) "payload over 1 MiB is rejected with 413")))))
+
+(deftest dual-way-doc-send-validates-and-delivers-to-super
+  (with-super
+    (fn [_ {:keys [dir]} root]
+      (let [base (str (fs/create-temp-dir {:prefix "varv-doc-send"}))
+            doc-path (str (fs/path base "docs" "picker.html"))
+            _ (do (fs/create-dirs (fs/parent doc-path))
+                  (spit doc-path (explainer/page {:title "Picker" :description "Choose option"
+                                                  :thread "T1" :kind :widget :body "<p>Hi</p>"})))
+            real-doc (str (fs/real-path doc-path))
+            app (web/handler (str (fs/create-temp-dir)) (constantly "owner@example.com") dir
+                             (constantly [(str (fs/path base "docs"))]))
+            post-send (fn [body headers]
+                        (let [r (app {:uri "/api/docs/send"
+                                      :request-method :post
+                                      :headers (merge owner-headers headers)
+                                      :body (java.io.ByteArrayInputStream. (.getBytes (json/generate-string body) "UTF-8"))})]
+                          [(:status r) (json/parse-string (:body r) true)]))]
+        (is (= 403 (first (post-send {:path real-doc :text "go"} {}))) "cross-origin send refused")
+        (is (= 404 (first (post-send {:path "/tmp/not-listed.html" :text "go"} from-page))) "unlisted doc refused")
+        (is (= 400 (first (post-send {:path real-doc :text "   "} from-page))) "empty action refused")
+        (let [[st body] (post-send {:path real-doc :text "Approved option B" :action "pick" :data {:opt "B"} :target "super"} from-page)
+              mailbox (fs/path root "mailbox")]
+          (is (= 202 st) (pr-str body))
+          (is (= "super" (:delivered-to body)))
+          (wait-for #(seq (fs/glob mailbox "*.json")))
+          (let [delivered (slurp (str (first (fs/glob mailbox "*.json"))))]
+            (is (str/includes? delivered "Approved option B"))
+            (is (str/includes? delivered "action=pick"))))))))

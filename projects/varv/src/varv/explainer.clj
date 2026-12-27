@@ -40,11 +40,19 @@ svg{width:100%;height:auto;display:block}svg text{font-family:system-ui,-apple-s
 (defn page
   "A whole HTML page. TITLE and DESCRIPTION are text; BODY is the HTML inside
   <main>, after an <h1> of the title. THREAD, such as \"T12\", tags the page for the
-  phone's Docs. STYLE is extra CSS after the shared sheet."
-  [{:keys [title description thread body style]}]
+  phone's Docs. KIND (\"guide\" | \"explainer\" | \"design\" | \"widget\") and
+  STATUS (\"living\" | \"evergreen\" | \"draft\" | \"shipped\") emit doc-kind
+  and doc-status metas. STYLE is extra CSS after the shared sheet.
+
+  Interactive widgets may use the injected window.varv bridge when opened in
+  varv web: varv.ready, varv.state.get/set/subscribe (1 MiB JSON), varv.send
+  (gated push back to the agent transcript), and varv.download (gated export)."
+  [{:keys [title description thread kind status body style]}]
   (str "<!doctype html>\n<html lang=en><head><meta charset=utf-8>"
        "<meta name=viewport content='width=device-width,initial-scale=1'>\n"
        (when description (str "<meta name=\"description\" content=\"" (escape description) "\">\n"))
        (when thread (str "<meta name=\"varv-doc\" content=\"" (escape thread) "\">\n"))
+       (when kind (str "<meta name=\"doc-kind\" content=\"" (escape (name kind)) "\">\n"))
+       (when status (str "<meta name=\"doc-status\" content=\"" (escape (name status)) "\">\n"))
        "<title>" (escape title) "</title>\n<style>\n" css (when style (str "\n" style)) "\n</style></head>\n"
        "<body><main>\n<h1>" (escape title) "</h1>\n" body "\n</main></body></html>\n"))

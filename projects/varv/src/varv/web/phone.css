@@ -633,6 +633,9 @@ button:disabled { opacity: 0.5; }
 .doc-toc { flex: none; display: flex; flex-direction: column; max-height: 42vh; overflow-y: auto; background: var(--wheat); border-bottom: 2px solid var(--black); }
 .doc-toc-item { text-align: left; min-height: 44px; padding: 8px 16px; color: var(--black); background: none; border: 0; border-bottom: 1px solid var(--rule); font: 400 15px/1.3 var(--serif); }
 .doc-toc-item:active { background: var(--paper); color: var(--teal); }
+.doc-gate { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--wheat); border-bottom: 2px solid var(--teal); }
+.doc-gate-text { flex: 1; min-width: 0; font: 600 13.5px/1.3 var(--sans); color: var(--black); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-gate-acts { flex: none; display: flex; gap: 4px; }
 
 .docs .search { flex: none; margin: 10px 12px 4px; }
 .doclist { flex: 1; overflow-y: auto; overscroll-behavior: contain; }

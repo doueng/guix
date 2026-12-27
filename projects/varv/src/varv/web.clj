@@ -234,6 +234,13 @@
           (= :post request-method) (send-message super-dir root request)
           :else (json-response 405 {:error "Method not allowed"}))))
 
+(def ^:dynamic *doc-state-dir*
+  "Override directory for per-doc widget state (nil uses docs/default-state-dir)."
+  nil)
+
+(defn- doc-state-dir []
+  (or *doc-state-dir* (docs/default-state-dir)))
+
 (def ^:private doc-csp
   "A doc runs its own inline script and style, reaches nothing else, and is
   sandboxed to an opaque origin, so it cannot call the API as the page."
@@ -242,14 +249,52 @@
        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"))
 
 (def ^:private doc-reader-bridge
+  "Injected into every sandboxed doc iframe. Provides reader TOC/zoom sync and
+  the dual-way window.varv widget API (state, send, download) mediated strictly
+  over window.parent.postMessage so the iframe keeps an opaque origin."
   (str "<script>(function(){"
+       "var pending={},seq=0,subs=[],cur={version:0,state:null},meta={};"
+       "var readyRes,readyP=new Promise(function(r){readyRes=r;});"
+       "var call=function(type,payload){"
+       "var id='v'+(++seq);"
+       "return new Promise(function(resolve,reject){"
+       "pending[id]={resolve:resolve,reject:reject};"
+       "try{window.parent.postMessage(Object.assign({type:type,id:id},payload||{}),'*');}"
+       "catch(err){delete pending[id];reject(err);}"
+       "});};"
+       "var emit=function(v,s){cur={version:v||0,state:s===undefined?null:s};"
+       "subs.slice().forEach(function(fn){try{fn(cur.state,cur.version);}catch(e){}});};"
+       "window.varv={"
+       "ready:readyP,"
+       "get meta(){return meta;},"
+       "state:{"
+       "get:function(){return cur;},"
+       "refresh:function(){return call('varv-doc-state-refresh',{});},"
+       "set:function(next,opts){return call('varv-doc-state-set',{state:next,expectedVersion:opts&&opts.expectedVersion});},"
+       "subscribe:function(fn){if(typeof fn==='function')subs.push(fn);return function(){subs=subs.filter(function(f){return f!==fn;});};}"
+       "},"
+       "send:function(msg){"
+       "var p=(typeof msg==='string')?{text:msg}:(msg&&typeof msg==='object'?msg:{text:String(msg)});"
+       "return call('varv-doc-send',{text:p.text||'',action:p.action||null,data:p.data===undefined?null:p.data});"
+       "},"
+       "download:function(filename,content,mime){"
+       "return call('varv-doc-download',{filename:String(filename||'export.txt'),content:String(content==null?'':content),mime:String(mime||'text/plain;charset=utf-8')});"
+       "}"
+       "};"
        "var hs=function(){return Array.prototype.slice.call(document.querySelectorAll('h2')).map(function(el,i){return{idx:i,text:(el.textContent||'').trim()};}).filter(function(h){return h.text;});};"
-       "var send=function(){try{window.parent.postMessage({type:'varv-doc-headings',headings:hs()},'*');}catch(e){}};"
-       "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',send);else send();"
+       "var sendHeadings=function(){try{window.parent.postMessage({type:'varv-doc-headings',headings:hs()},'*');}catch(e){}};"
+       "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',sendHeadings);else sendHeadings();"
        "window.addEventListener('message',function(e){"
        "var d=e&&e.data;if(!d||typeof d!=='object')return;"
        "if(d.type==='varv-doc-zoom'){var s=Number(d.scale);if(s>=0.5&&s<=2.0)document.documentElement.style.zoom=String(s);}"
-       "if(d.type==='varv-doc-jump'){var el=document.querySelectorAll('h2')[d.idx];if(el)el.scrollIntoView({behavior:'smooth',block:'start'});}"
+       "else if(d.type==='varv-doc-jump'){var el=document.querySelectorAll('h2')[d.idx];if(el)el.scrollIntoView({behavior:'smooth',block:'start'});}"
+       "else if(d.type==='varv-doc-init'){meta=d.meta||{};emit(d.version,d.state);if(readyRes){readyRes({meta:meta,version:cur.version,state:cur.state});readyRes=null;}}"
+       "else if(d.type==='varv-doc-state'){emit(d.version,d.state);}"
+       "else if(d.type==='varv-doc-reply'&&d.id&&pending[d.id]){"
+       "var p=pending[d.id];delete pending[d.id];"
+       "if(d.ok){if(typeof d.version==='number')emit(d.version,d.state);p.resolve(d.result!==undefined?d.result:{ok:true,version:d.version,state:d.state});}"
+       "else{p.reject(new Error(d.error||'Request failed'));}"
+       "}"
        "});})();</script>"))
 
 (defn- inject-doc-bridge [^String html]
@@ -257,10 +302,13 @@
     (str/replace-first html #"(?i)</body>" (str/re-quote-replacement (str doc-reader-bridge "</body>")))
     (str html doc-reader-bridge)))
 
+(defn- doc-path-param [query-string]
+  (some-> (re-find #"(?:^|&)path=([^&]*)" (str query-string)) second
+          (java.net.URLDecoder/decode "UTF-8")))
+
 (defn- doc-page
   [roots {:keys [query-string request-method]}]
-  (let [path (some-> (re-find #"(?:^|&)path=([^&]*)" (str query-string)) second
-                     (java.net.URLDecoder/decode "UTF-8"))
+  (let [path (doc-path-param query-string)
         doc (when path (docs/find-doc roots path))]
     (cond (not= :get request-method) (json-response 405 {:error "Method not allowed"})
           (nil? doc) (json-response 404 {:error "No such doc"})
@@ -272,6 +320,46 @@
                            "Cache-Control" "no-cache"}
                  :body (java.io.ByteArrayInputStream.
                         (.getBytes ^String (inject-doc-bridge (slurp (fs/file path))) "UTF-8"))})))
+
+(defn- doc-state-api
+  [roots {:keys [query-string request-method body] :as request}]
+  (let [path (doc-path-param query-string)
+        doc (when path (docs/find-doc roots path))]
+    (cond
+      (nil? doc) (json-response 404 {:error "No such doc"})
+      (= :get request-method)
+      (json-response 200 (docs/read-state (doc-state-dir) (:path doc)))
+      (= :put request-method)
+      (cond
+        (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+        :else
+        (let [raw (try (slurp body) (catch Exception _ ""))
+              parsed (try (json/parse-string raw true) (catch Exception _ ::bad))]
+          (cond
+            (> (count (.getBytes ^String raw "UTF-8")) (+ docs/max-state-bytes 4096))
+            (json-response 413 {:error "Doc state exceeds 1 MiB limit"})
+            (or (= ::bad parsed) (not (map? parsed)) (not (contains? parsed :state)))
+            (json-response 400 {:error "PUT /api/docs/state expects JSON {\"state\": ...}"})
+            :else
+            (try
+              (json-response 200 (docs/write-state! (doc-state-dir) (:path doc) (:state parsed)
+                                                    (when (contains? parsed :expected-version)
+                                                      {:expected-version (:expected-version parsed)})))
+              (catch clojure.lang.ExceptionInfo e
+                (let [{:keys [error current]} (ex-data e)]
+                  (case error
+                    :too-large (json-response 413 {:error (ex-message e)})
+                    :conflict (json-response 409 {:error (ex-message e) :current current})
+                    (json-response 400 {:error (ex-message e)}))))))))
+      :else (json-response 405 {:error "Method not allowed"}))))
+
+(defn- format-doc-action [doc {:keys [text action data]}]
+  (let [prefix (when (:thread doc) (str (:thread doc) " "))
+        hdr (str "[doc " (:title doc) " " (:path doc) "]")
+        act (when-not (str/blank? (str action)) (str " action=" action))
+        msg (when-not (str/blank? (str text)) (str " " (str/trim (str text))))
+        extra (when (some? data) (str "\n" (json/generate-string data)))]
+    (str prefix hdr act msg extra)))
 
 (defn- when-super-up
   [f]
@@ -290,6 +378,42 @@
        (cond (nil? error) (json-response ok-status (shape ok))
              (= :stale error) (json-response 409 {:error "stale" :current (:current data) :asks (:asks data)})
              :else (json-response 400 {:error (str (name error) (when message (str ": " message)))}))))))
+
+(defn- doc-send-api
+  [roots super-dir utkik-dir {:keys [request-method body] :as request}]
+  (cond
+    (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+    (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+    :else
+    (let [raw (try (slurp body) (catch Exception _ ""))
+          parsed (try (json/parse-string raw true) (catch Exception _ ::bad))]
+      (cond
+        (> (count raw) max-text) (json-response 413 {:error "Doc action too long"})
+        (or (= ::bad parsed) (not (map? parsed))) (json-response 400 {:error "Bad JSON"})
+        :else
+        (let [doc (when (string? (:path parsed)) (docs/find-doc roots (:path parsed)))
+              text (str/trim (str (:text parsed)))
+              action (str/trim (str (:action parsed)))]
+          (cond
+            (nil? doc) (json-response 404 {:error "No such doc"})
+            (and (str/blank? text) (str/blank? action)) (json-response 400 {:error "Empty doc action"})
+            :else
+            (let [formatted (format-doc-action doc parsed)
+                  target (keyword (or (:target parsed) "auto"))]
+              (if (= :utkik target)
+                (let [r (utkik/call utkik-dir :ingest!
+                                    {:source "doc" :actor "owner" :kind "explicit"
+                                     :text formatted :async true})]
+                  (if (contains? r :ok)
+                    (json-response 202 (assoc (:ok r) :ok true :delivered-to "utkik"))
+                    (json-response (if (= :down (:error r)) 503 400)
+                                   {:error (or (:message r) (some-> (:error r) name) "utkik error")})))
+                (super-call super-dir
+                            {:command :say!
+                             :id (or (not-empty (str (:id parsed))) (str "doc-" (java.util.UUID/randomUUID)))
+                             :args {:text formatted :origin :phone}}
+                            202
+                            #(assoc (if (map? %) % {}) :ok true :delivered-to "super"))))))))))
 
 (def ^:private row-keys
   "What the page shows of a thread in the list (app.cljs row-view and the
@@ -1322,8 +1446,10 @@
                 (re-matches #"/api/vents(/.*)?" uri) (vents-api super-dir request)
                 (str/starts-with? uri "/api/utkik/") (utkik-api utkik-dir request)
                 (= uri "/api/docs") (if (= :get (:request-method request))
-                                        (json-response 200 (docs/listing (doc-roots)))
-                                        (json-response 405 {:error "Method not allowed"}))
+                                      (json-response 200 (docs/listing (doc-roots)))
+                                      (json-response 405 {:error "Method not allowed"}))
+                (= uri "/api/docs/state") (doc-state-api (doc-roots) request)
+                (= uri "/api/docs/send") (doc-send-api (doc-roots) super-dir utkik-dir request)
                 (= uri "/docs/view") (doc-page (doc-roots) request)
                 (str/starts-with? uri "/api/jj/") (jj-api repos request)
                 (str/starts-with? uri "/api/kaj/") (kaj-api request)
