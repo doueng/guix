@@ -503,6 +503,19 @@ button:disabled { opacity: 0.5; }
 .uk-swipe-acts button { min-height: 30px; padding: 0 10px; border: 1px solid var(--outline); border-radius: var(--radius-sm); font: 600 12px/1 var(--sans); background: var(--raised); color: var(--text); }
 .uk-sw-rec { color: var(--on-accent) !important; background: var(--accent) !important; border-color: var(--accent) !important; }
 .uk-sw-arch { color: var(--danger) !important; border-color: var(--danger) !important; }
+.bio-banner { flex: none; padding: 8px 14px; background: var(--bg-deep); border-bottom: 2px solid var(--danger); }
+.bio-section { margin: 0 0 18px; padding-bottom: 14px; border-bottom: 1px solid var(--outline); }
+.bio-card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--raised); border: 1px solid var(--danger); border-radius: var(--radius-sm); }
+.bio-head { display: flex; align-items: center; gap: 8px; font: 600 13.5px/1.2 var(--sans); color: var(--text); }
+.bio-risk { padding: 2px 6px; color: var(--on-accent); background: var(--danger); border-radius: 3px; font: 700 11px/1 var(--sans); text-transform: uppercase; }
+.bio-id { margin-left: auto; color: var(--text-dim); font: 600 12px/1 var(--mono); }
+.bio-cmd { margin: 0; padding: 8px; background: var(--bg-deep); border: 1px solid var(--outline); border-radius: var(--radius-sm); font: 12.5px/1.35 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bio-phrase { margin: 0; font: 12.5px/1.3 var(--sans); color: var(--text-dim); }
+.bio-phrase b { color: var(--text); font-family: var(--mono); }
+.bio-acts { display: flex; gap: 8px; }
+.bio-approve, .bio-deny { display: inline-flex; align-items: center; justify-content: center; min-height: 34px; padding: 0 14px; border: 0; border-radius: var(--radius-sm); font: 700 13px/1 var(--sans); text-decoration: none; }
+.bio-approve { color: var(--on-accent); background: var(--accent); }
+.bio-deny { color: var(--on-accent); background: var(--danger); }
 
 .docs .search { flex: none; margin: 10px 12px 4px; }
 .doclist { flex: 1; overflow-y: auto; overscroll-behavior: contain; }

@@ -1139,6 +1139,67 @@
 
     :else (json-response 404 {:error "Not found"})))
 
+(def ^:dynamic *biogate-url*
+  "Loopback HTTP base URL for the local biogate daemon."
+  (or (not-empty (System/getenv "VARV_BIOGATE_URL")) "http://127.0.0.1:8767"))
+
+(defn- parse-http-url [base]
+  (let [[_ host port-s] (re-matches #"https?://([^:/]+)(?::(\d+))?.*" (str base))]
+    [(or host "127.0.0.1") (if port-s (int (parse-long port-s)) 80)]))
+
+(defn- biogate-http! [method path]
+  (let [[host port] (parse-http-url *biogate-url*)]
+    (with-open [sock (doto (java.net.Socket. ^String host (int port))
+                       (.setSoTimeout 1500))]
+      (let [out (.getOutputStream sock)]
+        (.write out (.getBytes (str method " " path " HTTP/1.1\r\n"
+                                    "Host: " host ":" port "\r\n"
+                                    "Connection: close\r\n"
+                                    "Content-Length: 0\r\n\r\n") "UTF-8"))
+        (.flush out)
+        (let [raw (slurp (.getInputStream sock))
+              [head body] (str/split raw #"\r\n\r\n" 2)
+              status (some-> head (str/split #"\r\n" 2) first (str/split #"\s+") second parse-long)]
+          {:status (or status 502) :body (or body "")})))))
+
+(defn- request-hostname [request]
+  (when-let [h (get-in request [:headers "host"])]
+    (first (str/split (str h) #":"))))
+
+(defn- biogate-api
+  [{:keys [uri request-method] :as request}]
+  (cond
+    (and (= uri "/api/biogate/pending") (= :get request-method))
+    (try
+      (let [{:keys [status body]} (biogate-http! "GET" "/api/pending")]
+        (cond
+          (= 200 status)
+          (let [p (json/parse-string (or body "{}") true)
+                host (or (not-empty (:rp_id p)) (request-hostname request))
+                approve-url (when (and host (:id p))
+                              (str "https://" host ":8446/approve/" (:id p)))]
+            (json-response 200 {:pending (cond-> p approve-url (assoc :approve-url approve-url))}))
+          (= 404 status) (json-response 200 {:pending nil})
+          :else (json-response 200 {:pending nil :error (str "biogate status " status)})))
+      (catch Exception _
+        (json-response 200 {:pending nil :offline true})))
+
+    (re-matches #"/api/biogate/deny/\d+" uri)
+    (cond
+      (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+      (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+      :else
+      (let [id (last (str/split uri #"/"))]
+        (try
+          (let [{:keys [status]} (biogate-http! "POST" (str "/api/deny/" id))]
+            (if (< status 400)
+              (json-response 200 {:ok true :id id})
+              (json-response 502 {:error (str "biogate status " status)})))
+          (catch Exception e
+            (json-response 503 {:error (str "biogate unreachable: " (ex-message e))})))))
+
+    :else (json-response 404 {:error "Not found"})))
+
 (defn- machine-api
   [{:keys [uri request-method] :as request}]
   (cond (and (= uri "/api/machine") (= :get request-method)) (json-response 200 (machine/state))
@@ -1249,6 +1310,7 @@
                 (= uri "/docs/view") (doc-page (doc-roots) request)
                 (str/starts-with? uri "/api/jj/") (jj-api repos request)
                 (str/starts-with? uri "/api/kaj/") (kaj-api request)
+                (str/starts-with? uri "/api/biogate") (biogate-api request)
                 (str/starts-with? uri "/api/machine") (machine-api request)
                 (str/starts-with? uri "/api/heavy") (heavy-api request)
                 (str/starts-with? uri "/api/") (api conversations super-dir request)

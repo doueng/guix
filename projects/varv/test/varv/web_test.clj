@@ -833,3 +833,35 @@
       (is (= 1 (:base-rev p)))
       (is (= 2 (:rev p)))
       (is (= {"T2" row2'} (:upsert p))))))
+
+(deftest biogate-api-proxies-pending-and-deny-with-origin-check
+  (let [pending (atom {:id 42 :action "root_reboot" :risk "high" :summary "reboot laptop"
+                       :trust_phrase "amber cedar" :rp_id "asahi-guix.tailbf68ad.ts.net"})
+        denied (atom nil)
+        port (+ 20000 (rand-int 20000))
+        stop (org.httpkit.server/run-server
+              (fn [{:keys [uri request-method]}]
+                (cond
+                  (and (= :get request-method) (= "/api/pending" uri))
+                  (if-let [p @pending]
+                    {:status 200 :headers {"content-type" "application/json"} :body (json/generate-string p)}
+                    {:status 404 :headers {"content-type" "application/json"} :body "{\"error\":\"no_pending\"}"})
+                  (and (= :post request-method) (re-matches #"/api/deny/\d+" uri))
+                  (do (reset! denied (last (str/split uri #"/")))
+                      (reset! pending nil)
+                      {:status 200 :headers {"content-type" "application/json"} :body "{\"ok\":true}"})
+                  :else {:status 404 :body "not found"}))
+              {:ip "127.0.0.1" :port port})
+        s (site)]
+    (try
+      (binding [web/*biogate-url* (str "http://127.0.0.1:" port)]
+        (let [[st body] (get-json s "/api/biogate/pending")]
+          (is (= 200 st))
+          (is (= 42 (get-in body [:pending :id])))
+          (is (= "https://asahi-guix.tailbf68ad.ts.net:8446/approve/42" (get-in body [:pending :approve-url]))))
+        (is (= 403 (first (post-super s "/api/biogate/deny/42" {} {}))) "cross-origin deny refused")
+        (is (= 404 (first (post-super s "/api/biogate/deny/not-a-num" {} from-page))))
+        (is (= [200 {:ok true :id "42"}] (post-super s "/api/biogate/deny/42" {} from-page)))
+        (is (= "42" @denied))
+        (is (= [200 {:pending nil}] (get-json s "/api/biogate/pending"))))
+      (finally (stop)))))

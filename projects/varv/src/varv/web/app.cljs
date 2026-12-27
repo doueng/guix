@@ -386,7 +386,8 @@
       (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
       (.finally (fn []
                   (swap! state update :busy-super disj thread)
-                  (sync-inbox!)))))
+                  (sync-inbox!)
+    (sync-biogate!)))))
 
 (defn- post-followup!
   [id verb body]
@@ -398,7 +399,8 @@
       (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
       (.finally (fn []
                   (swap! state update :busy-super disj id)
-                  (sync-inbox!)))))
+                  (sync-inbox!)
+    (sync-biogate!)))))
 
 (defn- post-followups-batch!
   [ids verb body]
@@ -413,7 +415,8 @@
           (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
           (.finally (fn []
                       (swap! state update :busy-super #(apply disj % ids))
-                      (sync-inbox!)))))))
+                      (sync-inbox!)
+    (sync-biogate!)))))))
 
 (defn- mark-row-read [inbox id]
   (if-not inbox
@@ -1373,13 +1376,62 @@
   (let [s (js/Math.round (/ (- (js/Date.now) ms) 1000))]
     (if (< s 120) (str s "\u00a0s") (str (js/Math.round (/ s 60)) "\u00a0min"))))
 
-(defn- laptop-view [{:keys [machine machine-error reboot confirm-reboot live]}]
+(defonce biogate-asking (atom false))
+(def biogate-ms 3000)
+
+(defn- sync-biogate! []
+  (when-not @biogate-asking
+    (reset! biogate-asking true)
+    (-> (request "/api/biogate/pending" {})
+        (.then #(swap! state assoc :biogate % :biogate-at (js/Date.now) :biogate-error nil))
+        (.catch (fn [e] (swap! state assoc :biogate-at (js/Date.now) :biogate-error (.-message e))))
+        (.finally #(reset! biogate-asking false)))))
+
+(defn- deny-biogate! [id]
+  (swap! state assoc :biogate-busy true :biogate-error nil)
+  (-> (request (str "/api/biogate/deny/" id)
+               {:method "POST" :headers {"Content-Type" "application/json"} :body "{}"})
+      (.then (fn [_]
+               (swap! state assoc-in [:biogate :pending] nil)
+               (sync-biogate!)))
+      (.catch (fn [e] (swap! state assoc :biogate-error (.-message e))))
+      (.finally #(swap! state assoc :biogate-busy false))))
+
+(defn- biogate-card [{:keys [id action risk summary trust_phrase approve-url]} busy?]
+  [:div.bio-card {:replicant/key (str "bio-" id)}
+   [:div.bio-head
+    [:b (or action "Approval")]
+    (when risk [:span.bio-risk risk])
+    [:span.bio-id (str "#" id)]]
+   (when (seq summary) [:pre.bio-cmd summary])
+   (when (seq trust_phrase) [:p.bio-phrase "Phrase: " [:b trust_phrase]])
+   [:div.bio-acts
+    (when approve-url
+      [:a.bio-approve {:href approve-url :target "_blank" :rel "noopener noreferrer"} "Approve (Face ID)"])
+    [:button.bio-deny {:type "button" :disabled busy? :on {:click #(deny-biogate! id)}} "Deny"]]])
+
+(defn- biogate-banner [{:keys [biogate biogate-busy biogate-error]}]
+  (when-let [p (:pending biogate)]
+    [:aside.bio-banner {:role "alert"}
+     (biogate-card p (boolean biogate-busy))
+     (when biogate-error [:p.conflict biogate-error])]))
+
+(defn- laptop-view [{:keys [machine machine-error reboot confirm-reboot biogate biogate-busy biogate-error live]}]
   (let [{:keys [booted-at can-reboot reboot-log]} machine
-        {:keys [phase at back-at]} reboot]
+        {:keys [phase at back-at]} reboot
+        pending (:pending biogate)
+        bio-origin (str "https://" (.-hostname js/location) ":8446/")]
     [:div.shell.laptop
      [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Laptop"]
       (live-view live)]
      [:main.thread
+      [:section.bio-section
+       [:h2 "Biogate approvals"]
+       (if pending
+         (biogate-card pending (boolean biogate-busy))
+         [:p.muted (if (:offline biogate) "Biogate daemon is offline." "No pending approvals.")])
+       (when biogate-error [:p.reboot-phase.error biogate-error])
+       [:p.muted [:a.link {:href bio-origin :target "_blank" :rel "noopener noreferrer"} "Open WebAuthn approver (:8446)"]]]
       (case phase
         "asked" [:p.reboot-phase "Reboot asked for " (since at) " ago; waiting for the laptop to go down."]
         "down" [:p.reboot-phase "Rebooting: asked " (since at) " ago. The page says when varv answers again."]
@@ -1527,7 +1579,7 @@
 
 (defn- app-view
   [s]
-  [:div.frame.docked (place-view s) (dock-view s)])
+  [:div.frame.docked (biogate-banner s) (place-view s) (dock-view s)])
 
 (defonce touch (atom nil))
 
@@ -1603,6 +1655,8 @@
   (when-not (or @syncing (.-hidden js/document))
     (let [{:keys [view live inbox-at reboot]} @state
           v (first view)]
+      (when (> (- (js/Date.now) (:biogate-at @state 0)) biogate-ms)
+        (sync-biogate!))
       (when (or (= :laptop v) (#{"asked" "down"} (:phase reboot)))
         (sync-machine!))
       (when (and (= :heavy v) (not (:heavy-busy @state))
@@ -1641,7 +1695,7 @@
       :router (do (to-bottom!) (sync-conversation! router-id))
       :docs (sync-docs!)
       :heavy (do (swap! state dissoc :heavy-open :heavy-refused) (sync-heavy!))
-      :laptop (sync-machine!)
+      :laptop (do (sync-machine!) (sync-biogate!))
       :doc (when-not (:docs @state) (sync-docs!))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
       :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
@@ -1735,6 +1789,7 @@
       (.addEventListener js/document event handler #js {:passive true}))
     (js/setInterval tick! poll-ms)
     (sync-inbox!)
+    (sync-biogate!)
     (when (= "vents" (:filter @state)) (sync-vents!))
     (when-not (:es @link) (connect!))
     true))
