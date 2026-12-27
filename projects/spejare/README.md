@@ -78,14 +78,14 @@ click on `900,400` is an ordinary click, whatever is there.
 | jev | TYPESAFE_API_KEY is set, and no `--image` | window names |
 | ocr | `tesseract` is on PATH, or SPEJARE_OCR_BIN names it | one cropped PPM picture, on this machine |
 | local-vlm | SPEJARE_LOCAL_VLM_URL is set | one cropped PNG picture, on this machine |
-| d1 | OPENROUTER_API_KEY is set (`liquid/d1.3` -> `liquid/d1.3-ultra` via OpenRouter Decisions API + 2x zoom + batch grounding) | one cropped PNG picture |
+| d1 | OPENROUTER_API_KEY or `~/.env/open_router` is present (`liquid/d1.3` -> `liquid/d1.3-ultra` via OpenRouter Decisions API + 2x zoom + batch grounding) | one cropped PNG picture |
 
-Without a key everything stays on this machine. With `OPENROUTER_API_KEY`, a
-picture of the screen goes to OpenRouter's Decisions API (`liquid/d1.3`,
-escalating uncertain boxes to `liquid/d1.3-ultra`) when no local tier answers.
-`--image` needs one of the last three tiers. Keys are read from the
-environment. Values that look like secrets are cut from prompts, window names
-and error text, but not from pictures. `SPEJARE_D1_MODEL` and
+Without a key everything stays on this machine. With `OPENROUTER_API_KEY` (or
+`~/.env/open_router`; set `OPENROUTER_API_KEY=""` to disable), a picture of the
+screen goes to OpenRouter's Decisions API (`liquid/d1.3`, escalating uncertain
+boxes to `liquid/d1.3-ultra`) when no local tier answers. `--image` needs one
+of the last three tiers. Values that look like secrets are cut from prompts,
+window names and error text, but not from pictures. `SPEJARE_D1_MODEL` and
 `SPEJARE_D1_ESCALATE_MODEL` override the OpenRouter Decisions models.
 
 - **This, here.** "click this", "circle what is under the cursor" and the like

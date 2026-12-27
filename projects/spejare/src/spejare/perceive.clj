@@ -42,8 +42,22 @@
     {:provider :local :endpoint url
      :model (or (not-empty (get env "SPEJARE_LOCAL_VLM_MODEL")) "gemma-4-E2B-it")}))
 
+(defn openrouter-key
+  "Resolves the OpenRouter key from OPENROUTER_API_KEY, else $HOME/.env/open_router.
+  An explicit empty OPENROUTER_API_KEY disables it, whatever the file holds."
+  [env]
+  (if (contains? env "OPENROUTER_API_KEY")
+    (not-empty (get env "OPENROUTER_API_KEY"))
+    (when-let [home (not-empty (get env "HOME"))]
+      (let [f (fs/path home ".env" "open_router")]
+        (when (fs/regular-file? f)
+          (try
+            (let [text (str/trim (slurp (str f)))]
+              (not-empty (str/replace (last (str/split text #"=" 2)) #"^[\"']|[\"']$" "")))
+            (catch Exception _ nil)))))))
+
 (defn- openrouter-d1 [env]
-  (when-let [k (not-empty (get env "OPENROUTER_API_KEY"))]
+  (when-let [k (openrouter-key env)]
     (let [model (or (not-empty (get env "SPEJARE_D1_MODEL")) d1-default-model)
           esc-env (not-empty (get env "SPEJARE_D1_ESCALATE_MODEL"))
           escalate (cond
@@ -61,16 +75,21 @@
   "The tiers ENV has programs, URLs and keys for, and the secrets no request may
   carry. Throws when a local model URL is not on this host."
   [env]
-  {:secrets (redact/env-secrets env)
-   :cache process-cache
-   :photograph capture
-   :ocr (some-> (fs/which (or (not-empty (get env "SPEJARE_OCR_BIN")) "tesseract")
-                          {:paths (fs/split-paths (get env "PATH" ""))})
-                str)
-   :d1 (openrouter-d1 env)
-   :local-vlm (local-vlm env)
-   :jev (when-let [k (not-empty (get env "TYPESAFE_API_KEY"))]
-          {:key k :endpoint jev-endpoint})})
+  (let [d1 (openrouter-d1 env)
+        secrets (cond-> (redact/env-secrets env)
+                  (and (:key d1) (>= (count (:key d1)) 8)
+                       (not (some #{(:key d1)} (redact/env-secrets env))))
+                  (->> (cons (:key d1)) (sort-by (comp - count)) vec))]
+    {:secrets secrets
+     :cache process-cache
+     :photograph capture
+     :ocr (some-> (fs/which (or (not-empty (get env "SPEJARE_OCR_BIN")) "tesseract")
+                            {:paths (fs/split-paths (get env "PATH" ""))})
+                  str)
+     :d1 d1
+     :local-vlm (local-vlm env)
+     :jev (when-let [k (not-empty (get env "TYPESAFE_API_KEY"))]
+            {:key k :endpoint jev-endpoint})}))
 
 (def ^:private stay-put
   (delay (http/client (assoc http/default-client-opts :follow-redirects :never))))

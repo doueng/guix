@@ -30,7 +30,7 @@
 (defn spejare [v & args]
   (let [{:keys [exit out err]}
         (apply p/sh {:env (merge (into {} (filter #(#{"PATH" "HOME" "XDG_RUNTIME_DIR"} (key %)) (System/getenv)))
-                                 {"VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin})}
+                                 {"VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin "OPENROUTER_API_KEY" ""})}
                "timeout" "60" (str root "/bin/spejare") (first args) "--segel-socket" (:socket v) (rest args))]
     {:exit exit :err err
      :result (when-not (str/blank? out) (edn/read-string out))}))
@@ -58,7 +58,7 @@
   (let [bin (str dir "/bin") calls (str dir "/eko.calls") sock (str dir "/eko.sock")
         press #(let [{:keys [exit out err]}
                      (p/sh {:extra-env {"PATH" (str bin ":" (System/getenv "PATH")) "EKO_SOCKET" sock
-                                        "VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin}}
+                                        "VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin "OPENROUTER_API_KEY" ""}}
                            "timeout" "60" (str root "/bin/spejare") "voice" "--mode" "annotate" "--toggle" "--segel-socket" (:socket v))]
                  {:exit exit :err err :status (:status (edn/read-string out)) :calls (str/split-lines (slurp calls))})]
     (fs/create-dirs bin)

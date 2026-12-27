@@ -951,3 +951,37 @@
                                     (>= (:w z) 320) (>= (:h z) 200)
                                     (<= (:w z) (* 2 (:h z)))
                                     (<= (:h z) (* 2 (:w z))))))))))
+
+(deftest openrouter-key-reads-env-file-respects-override-and-redacts
+  (props/check "openrouter key file" 80 #{:env-wins :disabled :from-file :from-kv-file :missing}
+               (prop/for-all [file-kind (gen/elements [:plain :kv-quoted :blank :absent])
+                              env-mode (gen/elements [:unset :set :empty])
+                              file-key gen-secret
+                              env-key gen-secret]
+                 (with-dir
+                   (fn [dir]
+                     (when (not= :absent file-kind)
+                       (fs/create-dirs (str dir "/.env"))
+                       (spit (str dir "/.env/open_router")
+                             (case file-kind
+                               :plain (str "  " file-key "\n")
+                               :kv-quoted (str "OPENROUTER_API_KEY=\"" file-key "\"\n")
+                               :blank "   \n")))
+                     (let [env (cond-> {"HOME" dir}
+                                 (= :set env-mode) (assoc "OPENROUTER_API_KEY" env-key)
+                                 (= :empty env-mode) (assoc "OPENROUTER_API_KEY" ""))
+                           cfg (perceive/config env)
+                           got (get-in cfg [:d1 :key])
+                           want (case env-mode
+                                  :set env-key
+                                  :empty nil
+                                  (when (#{:plain :kv-quoted} file-kind) file-key))]
+                       (cond
+                         (= :set env-mode) (props/reached! :env-wins)
+                         (= :empty env-mode) (props/reached! :disabled)
+                         (= :plain file-kind) (props/reached! :from-file)
+                         (= :kv-quoted file-kind) (props/reached! :from-kv-file)
+                         :else (props/reached! :missing))
+                       (and (= want got)
+                            (or (nil? want)
+                                (some #{want} (:secrets cfg))))))))))
