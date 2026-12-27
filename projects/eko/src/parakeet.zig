@@ -257,6 +257,7 @@ pub const Work = struct {
     flat: []f32,
     enc_proj: []f32,
     wx0_cache: []f32,
+    stream_pcm: []f32,
     tokens: []u16,
     pos_cached_t: usize = 0,
     dec_cache: DecodeCache = .{},
@@ -298,6 +299,7 @@ pub const Work = struct {
             .{ "flat", f32, limits.sub_tile * 16 * C },
             .{ "enc_proj", f32, T * JH },
             .{ "wx0_cache", f32, wx0_cache_slots * 4 * PH },
+            .{ "stream_pcm", f32, max_stream_window_samples },
             .{ "tokens", u16, limits.max_tokens },
         };
         inline for (Fields) |fd| {
@@ -517,6 +519,7 @@ const RowsCtx = struct {
     which: enum { ln_ff1, ln_attn, ln_conv, ln_ff2, ln_out, silu, bias_uv, glu_dw, pos },
     scale: f32 = 0,
     src: []f32 = &.{},
+    valid_frames: usize = std.math.maxInt(usize),
 
     fn task(c: *const RowsCtx, i: usize) void {
         const w = c.w;
@@ -538,7 +541,7 @@ const RowsCtx = struct {
                 w.qu[i * D + j] = w.q[i * D + j] + b.bias_u[j];
                 w.qv[i * D + j] = w.q[i * D + j] + b.bias_v[j];
             },
-            .glu_dw => glu(w, i),
+            .glu_dw => glu(w, i, c.valid_frames),
             .pos => {},
         }
     }
@@ -548,10 +551,43 @@ fn eachRow(pool: *Pool, ctx: RowsCtx, n: usize) void {
     pool.each(RowsCtx, RowsCtx.task, &ctx, n);
 }
 
-fn glu(w: *Work, t: usize) void {
+pub const samples_per_enc_frame = 8 * limits.hop; // 1280 samples (80 ms)
+pub const max_stream_window_frames = 64;
+pub const max_stream_window_samples = max_stream_window_frames * samples_per_enc_frame;
+
+/// Chunked attention + conv overhang mask for NeMo `chunked_limited_with_rc`
+/// buffered streaming (matches `transcribe.cpp/src/arch/parakeet/model.cpp`).
+pub const StreamMask = struct {
+    left_frames: usize,
+    chunk_frames: usize,
+    right_frames: usize,
+    valid_frames: usize,
+
+    pub inline fn bounds(m: StreamMask, q: usize, T: usize) struct { lo: usize, hi: usize } {
+        const P = @min(m.valid_frames, T);
+        if (q >= P) {
+            // Padded overhang query: attend to frame 0 so softmax stays finite;
+            // overhang frames are zeroed by conv pad mask and never decoded.
+            return .{ .lo = 0, .hi = 0 };
+        }
+        const c_q = q / m.chunk_frames;
+        const start = c_q * m.chunk_frames;
+        const lo = if (start > m.left_frames) start - m.left_frames else 0;
+        const hi_unclamped = start + m.chunk_frames - 1 + m.right_frames;
+        const max_k = if (P > 0) P - 1 else 0;
+        const hi = @min(hi_unclamped, max_k);
+        return .{ .lo = @min(lo, hi), .hi = hi };
+    }
+};
+
+fn glu(w: *Work, t: usize, valid_frames: usize) void {
     const V4 = @Vector(4, f32);
-    const src = w.h[t * 2 * D ..][0 .. 2 * D];
     const dst = w.att[t * D ..][0..D];
+    if (t >= valid_frames) {
+        @memset(dst, 0);
+        return;
+    }
+    const src = w.h[t * 2 * D ..][0 .. 2 * D];
     var j: usize = 0;
     while (j < D) : (j += 4) {
         const a: V4 = src[j..][0..4].*;
@@ -607,6 +643,7 @@ pub const attn_block = 8;
 const Attn = struct {
     w: *Work,
     t: usize,
+    mask: ?StreamMask = null,
 
     fn tasks(T: usize) usize {
         return H * ((T + attn_block - 1) / attn_block);
@@ -716,9 +753,21 @@ const Attn = struct {
         for (0..nq) |q| {
             const s = base[q * stride ..][0..n4];
             var mx: f32 = -std.math.inf(f32);
-            for (s[0..T]) |*e| {
-                e.* *= scale;
-                mx = @max(mx, e.*);
+            if (c.mask) |sm| {
+                const bd = sm.bounds(first + q, T);
+                for (0..T) |kk| {
+                    if (kk < bd.lo or kk > bd.hi) {
+                        s[kk] = -std.math.inf(f32);
+                    } else {
+                        s[kk] *= scale;
+                        mx = @max(mx, s[kk]);
+                    }
+                }
+            } else {
+                for (s[0..T]) |*e| {
+                    e.* *= scale;
+                    mx = @max(mx, e.*);
+                }
             }
             for (s[T..n4]) |*e| e.* = -std.math.inf(f32);
             var sum: V4 = @splat(0);
@@ -828,7 +877,8 @@ fn lap(ph: Phase) void {
     mark = t;
 }
 
-fn block(pool: *Pool, w: *Work, b: *const Block, T: usize) void {
+fn block(pool: *Pool, w: *Work, b: *const Block, T: usize, mask: ?StreamMask) void {
+    const valid_frames = if (mask) |sm| sm.valid_frames else T;
     mark = @import("engine.zig").now();
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_ff1 }, T);
     lap(.norm);
@@ -850,7 +900,7 @@ fn block(pool: *Pool, w: *Work, b: *const Block, T: usize) void {
     const tr: Transpose = .{ .w = w, .t = T };
     pool.each(Transpose, Transpose.task, &tr, H);
     lap(.pos);
-    const at: Attn = .{ .w = w, .t = T };
+    const at: Attn = .{ .w = w, .t = T, .mask = mask };
     pool.each(Attn, Attn.task, &at, Attn.tasks(T));
     lap(.attn);
     k.quantizeRows(pool, w.att, T, D, w.xq);
@@ -862,7 +912,7 @@ fn block(pool: *Pool, w: *Work, b: *const Block, T: usize) void {
     lap(.norm);
     k.matmulF16(pool, b.pw1, b.pw1_b, w.x16, T, w.h);
     lap(.conv_pw);
-    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .glu_dw }, T);
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .glu_dw, .valid_frames = valid_frames }, T);
     const dwc: DwTime = .{ .w = w, .b = b, .t = T };
     pool.each(DwTime, DwTime.task, &dwc, T);
     lap(.conv_dw);
@@ -905,16 +955,20 @@ fn fillPos(w: *Work, T: usize) void {
 }
 
 pub fn encode(m: *const Model, w: *Work, pool: *Pool, n_mel: usize) usize {
+    return encodeMasked(m, w, pool, n_mel, null);
+}
+
+pub fn encodeMasked(m: *const Model, w: *Work, pool: *Pool, n_mel: usize, mask: ?StreamMask) usize {
     const T = encFrames(n_mel);
     assert(T <= limits.max_enc_frames);
     if (ane.active()) {
         preEncode(m, w, pool, n_mel, T);
-        if (encodeAne(m, w, pool, T)) return T;
+        if (encodeAne(m, w, pool, T, mask)) return T;
         ane.disable();
         std.log.warn("ane-d failed; encoding on the CPU", .{});
     }
     preEncode(m, w, pool, n_mel, T);
-    for (m.blocks[0..m.n_layers]) |*b| block(pool, w, b, T);
+    for (m.blocks[0..m.n_layers]) |*b| block(pool, w, b, T, mask);
     return T;
 }
 
@@ -1077,7 +1131,8 @@ fn ffAne(pool: *Pool, w: *Work, T: usize, bi: usize, first: AneMat, b1: []const 
     return true;
 }
 
-fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
+fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize, mask: ?StreamMask) bool {
+    const valid_frames = if (mask) |sm| sm.valid_frames else T;
     const sg: u16 = @intCast(bi);
     mark = @import("engine.zig").now();
     eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .ln_ff1 }, T);
@@ -1100,7 +1155,7 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
     const tr: Transpose = .{ .w = w, .t = T };
     pool.each(Transpose, Transpose.task, &tr, H);
     lap(.pos);
-    const at: Attn = .{ .w = w, .t = T };
+    const at: Attn = .{ .w = w, .t = T, .mask = mask };
     pool.each(Attn, Attn.task, &at, Attn.tasks(T));
     lap(.attn);
     if (!aneLinear(pool, w.att, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .o), .out = .o0, .n = D, .y = w.x, .ldy = D, .bias = b.bo, .add = true }})) return false;
@@ -1110,7 +1165,7 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
     lap(.norm);
     if (!aneLinear(pool, w.xn, D, 0, D, T, sg, &.{.{ .mat = aneId(bi, .pw1), .out = .u0, .n = 2 * D, .y = w.h, .ldy = 2 * D, .bias = b.pw1_b }})) return false;
     lap(.conv_pw);
-    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .glu_dw }, T);
+    eachRow(pool, .{ .w = w, .b = b, .t = T, .which = .glu_dw, .valid_frames = valid_frames }, T);
     const dwc: DwTime = .{ .w = w, .b = b, .t = T };
     pool.each(DwTime, DwTime.task, &dwc, T);
     lap(.conv_dw);
@@ -1127,8 +1182,8 @@ fn blockAne(pool: *Pool, w: *Work, b: *const Block, bi: usize, T: usize) bool {
     return true;
 }
 
-fn encodeAne(m: *const Model, w: *Work, pool: *Pool, T: usize) bool {
-    for (m.blocks[0..m.n_layers], 0..) |*b, i| if (!blockAne(pool, w, b, i, T)) return false;
+fn encodeAne(m: *const Model, w: *Work, pool: *Pool, T: usize, mask: ?StreamMask) bool {
+    for (m.blocks[0..m.n_layers], 0..) |*b, i| if (!blockAne(pool, w, b, i, T, mask)) return false;
     for (w.x[0 .. T * D]) |v| if (!std.math.isFinite(v)) return false;
     return true;
 }

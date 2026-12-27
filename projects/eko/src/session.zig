@@ -8,6 +8,7 @@ const Engine = @import("engine.zig");
 const Pool = @import("pool.zig");
 const Hud = @import("hud.zig");
 const paste = @import("paste.zig");
+const vad = @import("vad.zig");
 const training = @import("capture.zig");
 const facts = @import("facts");
 const sys = @import("sys");
@@ -63,24 +64,29 @@ pub const Status = enum(u8) {
     silence = '4',
 };
 
-/// How long the session reads on after a stop. PipeWire delivers capture
-/// a quantum or two late; this tail holds the words said as the key went
-/// up. On the M1 (pw-record, 20 ms latency) 2.00 s held gave 2.05 s of
-/// audio with a 120 ms tail, so capture runs ~20 ms behind: 80 ms holds it.
+/// Base release tail after key-up. PipeWire delivers capture ~20 ms behind;
+/// adaptive VAD shortens this to 25-50 ms after pre-release quiet and extends
+/// up to max_tail_ms if sustained speech continues past key-up.
 pub const tail_ms = 80;
+const max_tail_ms = 160;
+const speculative_quiet_ms = 240;
+const max_burst_ahead_ms = 500;
 
 var engine: Engine = .{};
 var hud: Hud = .{};
 var capture: [limits.max_samples]i16 = undefined;
 var pcm: [limits.max_samples]f32 = undefined;
 var argv_text: [limits.max_text_bytes + 1]u8 = undefined;
+var spec_text_buf: [limits.max_text_bytes]u8 = undefined;
 
 const Loader = struct {
     model: [*:0]const u8,
     err: ?anyerror = null,
     ns: u64 = 0,
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(l: *Loader) void {
+        defer l.done.store(true, .release);
         const t0 = proc.now();
         engine.init() catch |e| {
             l.err = e;
@@ -155,6 +161,19 @@ fn readDir(client: proc.fd_t) ?training.Dir {
     return null;
 }
 
+fn streamConfig() struct { enabled: bool, force: bool } {
+    if (std.c.getenv("EKO_STREAM")) |v| {
+        const s = std.mem.span(v);
+        if (std.mem.eql(u8, s, "0")) return .{ .enabled = false, .force = false };
+        if (std.mem.eql(u8, s, "force")) return .{ .enabled = true, .force = true };
+    }
+    return .{ .enabled = true, .force = false };
+}
+
+fn convertPcm(from: usize, to: usize) void {
+    for (capture[from..to], pcm[from..to]) |s, *f| f.* = @as(f32, @floatFromInt(s)) / 32768.0;
+}
+
 pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8, start_dir: *const training.Dir) u8 {
     const t_start = proc.now();
     const recorder = proc.spawn(recorderArgv(), true) catch |e| {
@@ -171,12 +190,23 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
 
     const bytes: []u8 = std.mem.sliceAsBytes(&capture);
     var got: usize = 0;
+    var pcm_len: usize = 0;
     var t_first: u64 = 0;
     var client: proc.fd_t = -1;
     var command: Command = .stop;
     var capture_dir = start_dir.*;
     var t_stop: u64 = 0;
     var recorder_open = true;
+
+    const scfg = streamConfig();
+    var stream_on = scfg.enabled;
+    var stream = Engine.Stream.init();
+    var loader_joined = false;
+    var accel_polled_ready = false;
+    var tracker: vad.Tracker = .{};
+    var spec_ready = false;
+    var spec_len: usize = 0;
+    var spec_resume_samples: usize = 0;
 
     while (t_stop == 0 and recorder_open and got < bytes.len) {
         var fds = [_]linux.pollfd{
@@ -191,8 +221,31 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
             if (n == 0) recorder_open = false;
             if (got == 0 and n > 0) t_first = proc.now();
             got += n;
-            hud.level(capture[(got - n) / 2 .. got / 2]);
-            hud.tick();
+            const new_samples = got / 2;
+            if (new_samples > pcm_len) {
+                hud.level(capture[pcm_len..new_samples]);
+                hud.tick();
+                convertPcm(pcm_len, new_samples);
+                tracker.push(pcm[pcm_len..new_samples], false);
+                if (spec_ready) {
+                    if (tracker.last_speech) {
+                        spec_resume_samples += new_samples - pcm_len;
+                        if (spec_resume_samples >= 2 * vad.frame_samples) {
+                            spec_ready = false;
+                            spec_len = 0;
+                            spec_resume_samples = 0;
+                        }
+                    } else if (tracker.last_quiet) {
+                        spec_resume_samples = 0;
+                    }
+                }
+                pcm_len = new_samples;
+                if (stream_on and !scfg.force and stream.chunks_run == 0) {
+                    const elapsed_ms = (proc.now() - t_start) / std.time.ns_per_ms;
+                    const audio_ms = pcm_len / (limits.sample_rate / 1000);
+                    if (audio_ms > elapsed_ms + max_burst_ahead_ms) stream_on = false;
+                }
+            }
         }
         if (fds[1].revents != 0) {
             const c: proc.fd_t = @intCast(linux.accept4(listener, null, null, linux.SOCK.CLOEXEC));
@@ -208,6 +261,43 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
                 } else proc.close(c);
             }
         }
+
+        // Overlap buffered streaming with live capture once the model is loaded
+        // and ANE (if pending) is ready. Skip non-realtime burst feeds unless forced.
+        if (t_stop == 0 and recorder_open and stream_on) {
+            if (!loader_joined and loader.done.load(.acquire)) {
+                loader_thread.join();
+                loader_joined = true;
+                if (loader.err == null) Pool.pin(limits.p_core_first);
+            }
+            if (loader_joined and loader.err == null) {
+                if (!accel_polled_ready) {
+                    if (engine.accelReady(0) or !@import("ane.zig").isPending()) {
+                        accel_polled_ready = true;
+                    }
+                }
+                if (accel_polled_ready) {
+                    if (!spec_ready and stream.readyForChunk(pcm_len)) {
+                        const need = if (!stream.initialized)
+                            (stream.chunk_frames + stream.right_frames) * @import("parakeet.zig").samples_per_enc_frame
+                        else
+                            stream.chunk_frames * @import("parakeet.zig").samples_per_enc_frame;
+                        _ = stream.feed(&engine, pcm[0 .. stream.next_audio_read + need]);
+                    } else if (!spec_ready and stream.chunks_run > 0 and tracker.heard_speech and tracker.quietMs() >= speculative_quiet_ms) {
+                        // Speculative pre-finalize on a value copy of `stream` so resumed
+                        // speech can discard it and keep streaming without losing state.
+                        var spec_copy = stream;
+                        const txt = spec_copy.finish(&engine, pcm[0..pcm_len]);
+                        if (txt.len > 0) {
+                            @memcpy(spec_text_buf[0..txt.len], txt);
+                            spec_len = txt.len;
+                            spec_ready = true;
+                            spec_resume_samples = 0;
+                        }
+                    }
+                }
+            }
+        }
     }
     if (t_stop == 0) t_stop = proc.now();
     hud.dispatch();
@@ -215,16 +305,34 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     _ = linux.unlink(socket_path);
     proc.close(listener);
 
-    const tail_end = t_stop + tail_ms * std.time.ns_per_ms;
-    while (recorder_open and got < bytes.len) {
-        const t = proc.now();
-        if (t >= tail_end) break;
-        var fds = [_]linux.pollfd{.{ .fd = recorder.out, .events = linux.POLL.IN }};
-        _ = linux.poll(&fds, 1, @intCast((tail_end - t) / std.time.ns_per_ms + 1));
-        if (fds[0].revents == 0) continue;
-        const n = proc.read(recorder.out, bytes[got..]) catch 0;
-        if (n == 0) recorder_open = false;
-        got += n;
+    if (!spec_ready) {
+        const init_tail = tracker.adaptiveTailMs(tail_ms);
+        var tail_end = t_stop + init_tail * std.time.ns_per_ms;
+        const base_due = t_stop + tail_ms * std.time.ns_per_ms;
+        const max_due = t_stop + max_tail_ms * std.time.ns_per_ms;
+        while (recorder_open and got < bytes.len) {
+            const t = proc.now();
+            if (t >= tail_end) break;
+            var fds = [_]linux.pollfd{.{ .fd = recorder.out, .events = linux.POLL.IN }};
+            _ = linux.poll(&fds, 1, @intCast((tail_end - t) / std.time.ns_per_ms + 1));
+            if (fds[0].revents == 0) continue;
+            const n = proc.read(recorder.out, bytes[got..]) catch 0;
+            if (n == 0) recorder_open = false;
+            got += n;
+            const new_samples = got / 2;
+            if (new_samples > pcm_len) {
+                convertPcm(pcm_len, new_samples);
+                tracker.push(pcm[pcm_len..new_samples], true);
+                pcm_len = new_samples;
+                // Restore full base tail if a soft trailing consonant arrives after
+                // pre-release quiet credit; extend up to max_tail_ms on active speech.
+                if (!tracker.last_quiet and base_due > tail_end) tail_end = base_due;
+                if (tracker.tail_speech_samples >= 2 * vad.frame_samples) {
+                    const want = proc.now() + 60 * std.time.ns_per_ms;
+                    tail_end = @max(tail_end, @min(want, max_due));
+                }
+            }
+        }
     }
     proc.kill(recorder.pid, .TERM);
     proc.close(recorder.out);
@@ -235,10 +343,13 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     };
 
     const samples = got / 2;
+    if (samples > pcm_len) {
+        convertPcm(pcm_len, samples);
+        pcm_len = samples;
+    }
     const lag_ms: i64 = if (t_first == 0) 0 else @as(i64, @intCast((t_stop - t_start) / std.time.ns_per_ms)) - @as(i64, @intCast(samples / 16));
-    for (capture[0..samples], pcm[0..samples]) |s, *f| f.* = @as(f32, @floatFromInt(s)) / 32768.0;
 
-    loader_thread.join();
+    if (!loader_joined) loader_thread.join();
     if (loader.err) |e| {
         log("eko: model: {t}", .{e});
         reply(client, .error_, "eko: the model did not load");
@@ -247,7 +358,16 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     Pool.pin(limits.p_core_first);
     _ = engine.accelReady(0);
     defer engine.accelClose();
-    const text = engine.transcribe(pcm[0..samples]);
+
+    var mode_tag: []const u8 = "offline";
+    const text = if (spec_ready) blk: {
+        mode_tag = "spec";
+        break :blk spec_text_buf[0..spec_len];
+    } else if (stream_on and (stream.chunks_run > 0 or scfg.force)) blk: {
+        mode_tag = "stream";
+        break :blk stream.finish(&engine, pcm[0..samples]);
+    } else engine.transcribe(pcm[0..samples]);
+
     const t_done = proc.now();
     var status: Status = if (text.len == 0) .silence else .ok;
     if (command == .stop and text.len > 0) {
@@ -267,7 +387,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     }) catch |e| log("eko: capture to {s}: {t}", .{ capture_dir.slice(), e });
     const tm = engine.timing;
     emitEkoFacts((t_done - t_stop) / std.time.ns_per_ms, tm.ane, countWords(text));
-    log("eko: {d:.2}s audio, first sample {d}ms after start, lag {d}ms, load+prefault {d}ms, mel {d}ms, encode {d}ms ({s}), decode {d}ms, stop to text {d}ms, to typed {d}ms, {d} bytes", .{
+    log("eko: {d:.2}s audio, first sample {d}ms after start, lag {d}ms, load+prefault {d}ms, mel {d}ms, encode {d}ms ({s},{s}), decode {d}ms, stop to text {d}ms, to typed {d}ms, {d} bytes", .{
         @as(f64, @floatFromInt(samples)) / 16000.0,
         if (t_first == 0) 0 else (t_first - t_start) / std.time.ns_per_ms,
         lag_ms,
@@ -275,6 +395,7 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
         tm.mel_ns / std.time.ns_per_ms,
         tm.encode_ns / std.time.ns_per_ms,
         if (tm.ane) "ane" else "cpu",
+        mode_tag,
         tm.decode_ns / std.time.ns_per_ms,
         (t_done - t_stop) / std.time.ns_per_ms,
         (t_typed - t_stop) / std.time.ns_per_ms,

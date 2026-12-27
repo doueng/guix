@@ -56,14 +56,30 @@ pub fn main(init: std.process.Init.Minimal) !void {
         _ = engine.accelReady(30_000);
         defer engine.accelClose();
         const t_load = Engine.now() - t0;
-        while (args.next()) |path| {
+        var stream_mode = false;
+        while (args.next()) |arg| {
+            if (std.mem.eql(u8, arg, "--stream")) {
+                stream_mode = true;
+                continue;
+            }
+            const path = arg;
             const bytes = try readFile(path);
             const pcm = wav.decode(bytes, &wav_buf) catch |e| {
                 err("{s}: {t}\n", .{ path, e });
                 continue;
             };
             const t1 = Engine.now();
-            const text = engine.transcribe(pcm);
+            var text: []const u8 = "";
+            var tail_ms: u64 = 0;
+            var chunks: usize = 0;
+            if (stream_mode) {
+                const res = engine.transcribeStream(pcm);
+                text = res.text;
+                tail_ms = res.last_chunk_ns / 1_000_000;
+                chunks = res.chunks;
+            } else {
+                text = engine.transcribe(pcm);
+            }
             const total = Engine.now() - t1;
             out("{s}\n", .{text});
             if (sys.getenv("EKO_PROFILE") != null) {
@@ -72,13 +88,24 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 parakeet.profile = @splat(0);
             }
             const tm = engine.timing;
-            err("{s}: {d:.2}s audio, load {d}ms, mel {d}ms, encode {d}ms ({d} frames, {s}), decode {d}ms, total {d}ms\n", .{
-                path,                                    @as(f64, @floatFromInt(pcm.len)) / 16000.0,
-                t_load / 1_000_000,                      tm.mel_ns / 1_000_000,
-                tm.encode_ns / 1_000_000,                tm.enc_frames,
-                if (tm.ane) "ane" else "cpu",
-                tm.decode_ns / 1_000_000,                total / 1_000_000,
-            });
+            if (stream_mode) {
+                err("{s}: {d:.2}s audio, load {d}ms, mel {d}ms, encode {d}ms ({d} chunks, {s}), decode {d}ms, total {d}ms, key-up tail {d}ms\n", .{
+                    path,                                    @as(f64, @floatFromInt(pcm.len)) / 16000.0,
+                    t_load / 1_000_000,                      tm.mel_ns / 1_000_000,
+                    tm.encode_ns / 1_000_000,                chunks,
+                    if (tm.ane) "ane" else "cpu",
+                    tm.decode_ns / 1_000_000,                total / 1_000_000,
+                    tail_ms,
+                });
+            } else {
+                err("{s}: {d:.2}s audio, load {d}ms, mel {d}ms, encode {d}ms ({d} frames, {s}), decode {d}ms, total {d}ms\n", .{
+                    path,                                    @as(f64, @floatFromInt(pcm.len)) / 16000.0,
+                    t_load / 1_000_000,                      tm.mel_ns / 1_000_000,
+                    tm.encode_ns / 1_000_000,                tm.enc_frames,
+                    if (tm.ane) "ane" else "cpu",
+                    tm.decode_ns / 1_000_000,                total / 1_000_000,
+                });
+            }
         }
         return;
     }
@@ -147,6 +174,7 @@ test {
     _ = control;
     _ = @import("hud.zig");
     _ = @import("paste.zig");
+    _ = @import("vad.zig");
     _ = @import("tokens.zig");
     _ = @import("wayland.zig");
     _ = capture;
