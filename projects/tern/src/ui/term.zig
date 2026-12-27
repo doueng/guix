@@ -74,7 +74,7 @@ pub fn leave() void {
     detach();
     to(0);
     setup_due[0] = false;
-    write("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?25h\x1b[0 q\x1b[?1049l");
+    write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[0 q\x1b[?1049l\x1b[<u");
     flushTo(0);
     if (orig) |t| posix.tcsetattr(posix.STDIN_FILENO, .FLUSH, t) catch {};
     orig = null;
@@ -109,7 +109,7 @@ pub fn detach() void {
     focus_event = null;
     to(1);
     setup_due[1] = false;
-    write("\x1b[<u\x1b[0m\x1b[?2004l\x1b[?25h\x1b[0 q\x1b[?1049l");
+    write("\x1b[0m\x1b[?2004l\x1b[?25h\x1b[0 q\x1b[?1049l\x1b[<u");
     flushTo(1);
     to(0);
     if (orig_pair) |t| posix.tcsetattr(fd_in[1], .FLUSH, t) catch {};
