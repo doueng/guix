@@ -19,6 +19,10 @@
        "\"choose border\" = { fg = \"" (:outline color) "\" }\n"
        "\"choose title\" = { fg = \"" (:text-dim color) "\", bold = true }\n"
        "\"choose:selected\" = { fg = \"" (:bg-deep color) "\", bg = \"" (:accent color) "\", bold = true }\n"
+       "\"picker border\" = { fg = \"" (:outline color) "\" }\n"
+       "\"picker title\" = { fg = \"" (:text-dim color) "\", bold = true }\n"
+       "\"picker:selected\" = { fg = \"" (:bg-deep color) "\", bg = \"" (:accent color) "\", bold = true, underline = false }\n"
+       "\"picker matched\" = { fg = \"" (:accent color) "\", underline = true }\n"
        jjui-end "\n"))
 
 (defn with-block [text block]

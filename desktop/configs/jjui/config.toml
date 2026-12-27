@@ -21,4 +21,8 @@ file_command = ["jjui-file-fancy", "$change_id", "$file"]
 "choose border" = { fg = "#45475a" }
 "choose title" = { fg = "#a6adc8", bold = true }
 "choose:selected" = { fg = "#11111b", bg = "#cba6f7", bold = true }
+"picker border" = { fg = "#45475a" }
+"picker title" = { fg = "#a6adc8", bold = true }
+"picker:selected" = { fg = "#11111b", bg = "#cba6f7", bold = true, underline = false }
+"picker matched" = { fg = "#cba6f7", underline = true }
 # END design tokens
