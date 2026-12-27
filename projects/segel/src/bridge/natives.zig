@@ -643,6 +643,28 @@ fn annotationsF(args: []Value) E!Value {
     return api.coll.vectorFrom(items[0..comp.annotations.len]);
 }
 
+fn windowDamageF(args: []Value) E!Value {
+    try arity(args, 2, "window-damage");
+    const win_id = std.math.cast(u64, try asInt(args[0], "window-damage")) orelse 0;
+    const since_seq = std.math.cast(u64, try asInt(args[1], "window-damage")) orelse 0;
+    var entries: [64]comp_mod.Compositor.DamageEntry = undefined;
+    const q = comp.windowDamageSince(win_id, since_seq, &entries);
+    var items: [64]Value = undefined;
+    for (entries[0..q.count], 0..) |e, i| {
+        items[i] = try api.coll.mapFromKvs(&.{
+            try kwV("x"), Value.makeFix(e.x),
+            try kwV("y"), Value.makeFix(e.y),
+            try kwV("w"), Value.makeFix(e.w),
+            try kwV("h"), Value.makeFix(e.h),
+        }, false);
+    }
+    return api.coll.mapFromKvs(&.{
+        try kwV("seq"), Value.makeFix(@intCast(comp.damage_seq)),
+        try kwV("overflowed"), if (q.overflowed) Value.true else Value.false,
+        try kwV("rects"), try api.coll.vectorFrom(items[0..q.count]),
+    }, false);
+}
+
 fn frameStateF(args: []Value) E!Value {
     if (args.len > 1) try arity(args, 1, "frame-state");
     const win: ?u64 = if (args.len == 0) null else std.math.cast(u64, try asInt(args[0], "frame-state")) orelse 0;
@@ -1414,12 +1436,20 @@ fn captureF(args: []Value) E!Value {
                 return fail("segel.core/capture!: unknown :format {s}", .{f});
             }
         }
+        const win_v = try mapGet(m, "window");
+        if (win_v != .nil) {
+            opts.window = std.math.cast(u64, try asInt(win_v, "capture!")) orelse 0;
+        }
     }
     const res = comp.captureToFile(path, opts) orelse return .nil;
+    var hbuf: [16]u8 = undefined;
+    const hash = if (res.frame_hash) |h| try strV(std.fmt.bufPrint(&hbuf, "{x:0>16}", .{h}) catch unreachable) else .nil;
     return api.coll.mapFromKvs(&.{
-        try kwV("path"),   try strV(path),
-        try kwV("width"),  Value.makeFix(@intCast(res.width)),
-        try kwV("height"), Value.makeFix(@intCast(res.height)),
+        try kwV("path"),       try strV(path),
+        try kwV("width"),      Value.makeFix(@intCast(res.width)),
+        try kwV("height"),     Value.makeFix(@intCast(res.height)),
+        try kwV("damage-seq"), Value.makeFix(@intCast(res.damage_seq)),
+        try kwV("frame-hash"), hash,
     }, false);
 }
 
@@ -1614,6 +1644,7 @@ pub fn define() !void {
     try defN(n, "set-annotations!", setAnnotationsF);
     try defN(n, "annotations", annotationsF);
     try defN(n, "frame-state", frameStateF);
+    try defN(n, "window-damage", windowDamageF);
     try defN(n, "agent-seat-state", agentSeatStateF);
     try defN(n, "set-agent-seat!", setAgentSeatF);
     try defN(n, "agent-key!", agentKeyF);

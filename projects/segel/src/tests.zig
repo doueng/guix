@@ -11759,3 +11759,98 @@ test "wl_server: Wayland DnD v3 start_drag, enter/motion/accept/action, drop, re
     try std.testing.expect(!t.srv.dndActive());
 }
 
+test "PBT: OutputRenderer.readbackRegion matches full readback slice" {
+    const nc = @import("hal/native_compositor.zig");
+    var prng = std.Random.DefaultPrng.init(0x5E6E_1001);
+    const rnd = prng.random();
+
+    const w: u32 = 48;
+    const h: u32 = 32;
+    var fb: [w * h]u32 = undefined;
+    for (&fb, 0..) |*px, i| px.* = @as(u32, @intCast(i)) *% 2654435761;
+
+    var out: nc.OutputRenderer = .{};
+    out.mode = .soft;
+    out.width = w;
+    out.height = h;
+    out.soft_fb = &fb;
+
+    var full: [w * h]u32 = undefined;
+    try std.testing.expect(out.readback(&full));
+
+    var hit_edge = false;
+    var hit_interior = false;
+    var hit_oob = false;
+    var crop: [w * h]u32 = undefined;
+    for (0..120) |_| {
+        const rw = rnd.intRangeAtMost(u32, 0, w + 4);
+        const rh = rnd.intRangeAtMost(u32, 0, h + 4);
+        const rx = rnd.intRangeAtMost(u32, 0, w);
+        const ry = rnd.intRangeAtMost(u32, 0, h);
+        const valid = rw > 0 and rh > 0 and rx + rw <= w and ry + rh <= h;
+        const ok = out.readbackRegion(rx, ry, rw, rh, &crop);
+        try std.testing.expectEqual(valid, ok);
+        if (!valid) {
+            hit_oob = true;
+            continue;
+        }
+        if (rx == 0 or ry == 0 or rx + rw == w or ry + rh == h) hit_edge = true else hit_interior = true;
+        for (0..rh) |dy| {
+            const want = full[(ry + dy) * w + rx ..][0..rw];
+            try std.testing.expectEqualSlices(u32, want, crop[dy * rw ..][0..rw]);
+        }
+    }
+    try std.testing.expect(hit_edge and hit_interior and hit_oob);
+}
+
+test "PBT: DamageLog ring filters by window, seq, and overflow" {
+    const nc = @import("hal/native_compositor.zig");
+    var prng = std.Random.DefaultPrng.init(0x5E6E_1002);
+    const rnd = prng.random();
+
+    var hit_empty = false;
+    var hit_filtered = false;
+    var hit_overflow = false;
+    for (0..60) |_| {
+        var log: nc.DamageLog = .{};
+        var seq: u64 = 0;
+        var model: [200]nc.DamageLog.Entry = undefined;
+        var model_len: usize = 0;
+        const n_ops = rnd.intRangeAtMost(usize, 0, 140);
+        for (0..n_ops) |_| {
+            seq += rnd.intRangeAtMost(u64, 0, 3);
+            const wid = rnd.intRangeAtMost(u64, 1, 4);
+            const x = rnd.intRangeAtMost(i32, 0, 800);
+            const y = rnd.intRangeAtMost(i32, 0, 600);
+            const rw = rnd.intRangeAtMost(i32, -2, 200);
+            const rh = rnd.intRangeAtMost(i32, -2, 200);
+            log.record(seq, wid, x, y, rw, rh);
+            if (rw > 0 and rh > 0) {
+                model[model_len] = .{ .seq = seq, .win_id = wid, .x = x, .y = y, .w = rw, .h = rh };
+                model_len += 1;
+            }
+        }
+        const q_wid = rnd.intRangeAtMost(u64, 1, 4);
+        const since_seq = if (seq == 0) 0 else rnd.intRangeAtMost(u64, 0, seq);
+        var got: [nc.DamageLog.cap]nc.DamageLog.Entry = undefined;
+        const q = log.since(q_wid, since_seq, &got);
+
+        const cap = nc.DamageLog.cap;
+        const start = if (model_len > cap) model_len - cap else 0;
+        const expect_overflow = model_len > cap and since_seq < model[start].seq;
+        try std.testing.expectEqual(expect_overflow, q.overflowed);
+        var exp_idx: usize = 0;
+        for (model[start..model_len]) |e| {
+            if (e.win_id != q_wid or e.seq <= since_seq) continue;
+            try std.testing.expect(exp_idx < q.count);
+            try std.testing.expectEqual(e, got[exp_idx]);
+            exp_idx += 1;
+        }
+        try std.testing.expectEqual(exp_idx, q.count);
+        if (q.count == 0) hit_empty = true else hit_filtered = true;
+        if (q.overflowed) hit_overflow = true;
+    }
+    try std.testing.expect(hit_empty and hit_filtered and hit_overflow);
+}
+
+

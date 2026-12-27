@@ -270,6 +270,7 @@ pub const Compositor = struct {
     annotations: annotations_mod.Annotations = .{},
     content_len: usize = 0,
     damage_seq: u64 = 0,
+    damage_log: nc_mod.DamageLog = .{},
     scene: scene_mod.Scene = .{},
     staged_ui_tree: ui_mod.UiTree = .{},
     has_staged_ui: bool = false,
@@ -289,6 +290,17 @@ pub const Compositor = struct {
     greetd_fd: i32 = -1,
     events: EventQueue = .{},
     ipc_queued: usize = 0,
+
+    pub const DamageEntry = nc_mod.DamageLog.Entry;
+    pub const DamageQuery = nc_mod.DamageLog.Query;
+
+    pub fn recordWindowDamage(self: *Compositor, win_id: u64, x: i32, y: i32, w: i32, h: i32) void {
+        self.damage_log.record(self.damage_seq, win_id, x, y, w, h);
+    }
+
+    pub fn windowDamageSince(self: *const Compositor, win_id: u64, since_seq: u64, out: []DamageEntry) DamageQuery {
+        return self.damage_log.since(win_id, since_seq, out);
+    }
 
     pub const GestureKind = types.GestureKind;
     pub const GesturePhase = types.GesturePhase;
@@ -1385,6 +1397,11 @@ pub const Compositor = struct {
                 continue;
             };
             const pw = self.scene.placed(w.id) orelse continue;
+            if (s.current.has_damage and s.current.damage.w > 0 and s.current.damage.h > 0) {
+                self.recordWindowDamage(w.id, s.current.damage.x, s.current.damage.y, s.current.damage.w, s.current.damage.h);
+            } else {
+                self.recordWindowDamage(w.id, 0, 0, pw.w, pw.h);
+            }
             const s_: f32 = self.scale;
             const slot = physRect(.{ .x = @as(f32, @floatFromInt(pw.x)) * s_, .y = @as(f32, @floatFromInt(pw.y)) * s_, .w = @as(f32, @floatFromInt(pw.w)) * s_, .h = @as(f32, @floatFromInt(pw.h)) * s_ }, 2);
             if (pw.glass) self.scene.addOwnDamage(w.id, slot) else self.scene.addDamage(slot);
@@ -1610,8 +1627,14 @@ pub const Compositor = struct {
         region: ?CaptureRegion = null,
         scale: ?f32 = null,
         format: CaptureFormat = .png,
+        window: ?u64 = null,
     };
-    pub const CaptureResult = struct { width: u32, height: u32 };
+    pub const CaptureResult = struct {
+        width: u32,
+        height: u32,
+        damage_seq: u64 = 0,
+        frame_hash: ?u64 = null,
+    };
 
     /// Synchronously capture the current output (or a logical region of it)
     /// to PATH as PNG (default) or PPM. Forces a composed render if direct
@@ -1632,11 +1655,6 @@ pub const Compositor = struct {
             self.scene.markFullDamage();
             _ = self.renderNow();
         }
-
-        const gpa = std.heap.page_allocator;
-        const px = gpa.alloc(u32, @as(usize, fb_w) * @as(usize, fb_h)) catch return null;
-        defer gpa.free(px);
-        if (!self.nc.out.readback(px)) return null;
 
         const s: f32 = if (self.scale > 0) self.scale else 1.0;
         var cx: u32 = 0;
@@ -1664,6 +1682,11 @@ pub const Compositor = struct {
             logical_h = @as(f32, @floatFromInt(ch)) / s;
         }
 
+        const gpa = std.heap.page_allocator;
+        const px = gpa.alloc(u32, @as(usize, cw) * @as(usize, ch)) catch return null;
+        defer gpa.free(px);
+        if (!self.nc.out.readbackRegion(cx, cy, cw, ch, px)) return null;
+
         const out_w: u32 = if (opts.scale) |os|
             std.math.clamp(@as(u32, @intFromFloat(@max(1.0, @round(logical_w * os)))), 1, image.MAX_DIM)
         else
@@ -1673,7 +1696,7 @@ pub const Compositor = struct {
         else
             ch;
 
-        const rgb = image.extractCropScaleRgb(gpa, px, fb_w, fb_h, cx, cy, cw, ch, out_w, out_h) catch return null;
+        const rgb = image.extractCropScaleRgb(gpa, px, cw, ch, 0, 0, cw, ch, out_w, out_h) catch return null;
         defer gpa.free(rgb);
 
         const file = std.Io.Dir.cwd().createFile(sys.io(), path, .{}) catch return null;
@@ -1691,7 +1714,12 @@ pub const Compositor = struct {
                 file.writeStreamingAll(sys.io(), png) catch return null;
             },
         }
-        return .{ .width = out_w, .height = out_h };
+        return .{
+            .width = out_w,
+            .height = out_h,
+            .damage_seq = self.damage_seq,
+            .frame_hash = self.frameHash(opts.window),
+        };
     }
 
     fn timeMs(self: *const Compositor) u32 {

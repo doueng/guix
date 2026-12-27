@@ -987,16 +987,72 @@ pub const OutputRenderer = struct {
         return true;
     }
 
-    pub fn readback(self: *OutputRenderer, out: []u32) bool {
-        if (out.len < @as(usize, self.width) * self.height) return false;
+    pub fn readbackRegion(self: *OutputRenderer, x: u32, y: u32, w: u32, h: u32, out: []u32) bool {
+        if (w == 0 or h == 0 or x + w > self.width or y + h > self.height) return false;
+        if (out.len < @as(usize, w) * h) return false;
         return switch (self.mode) {
             .none => false,
             .soft => blk: {
-                @memcpy(out[0..self.soft_fb.len], self.soft_fb);
+                for (0..h) |dy| {
+                    const src_row = self.soft_fb[@as(usize, y + @as(u32, @intCast(dy))) * self.width + x ..][0..w];
+                    @memcpy(out[dy * w ..][0..w], src_row);
+                }
                 break :blk true;
             },
-            .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixels(if (self.pipe != null) &self.scanout[self.state.front orelse 0].target else &self.offscreen, out),
+            .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixelsRegion(if (self.pipe != null) &self.scanout[self.state.front orelse 0].target else &self.offscreen, x, y, w, h, out),
         };
+    }
+
+    pub fn readback(self: *OutputRenderer, out: []u32) bool {
+        return self.readbackRegion(0, 0, self.width, self.height, out);
+    }
+};
+
+pub const DamageLog = struct {
+    pub const cap = 64;
+    pub const Entry = struct {
+        seq: u64 = 0,
+        win_id: u64 = 0,
+        x: i32 = 0,
+        y: i32 = 0,
+        w: i32 = 0,
+        h: i32 = 0,
+    };
+    pub const Query = struct {
+        count: usize = 0,
+        overflowed: bool = false,
+    };
+
+    entries: [cap]Entry = @splat(.{}),
+    count: u64 = 0,
+
+    pub fn record(self: *DamageLog, seq: u64, win_id: u64, x: i32, y: i32, w: i32, h: i32) void {
+        if (w <= 0 or h <= 0) return;
+        self.entries[self.count % cap] = .{ .seq = seq, .win_id = win_id, .x = x, .y = y, .w = w, .h = h };
+        self.count += 1;
+    }
+
+    pub fn since(self: *const DamageLog, win_id: u64, since_seq: u64, out: []Entry) Query {
+        if (self.count == 0) return .{};
+        var overflowed = false;
+        const start = if (self.count > cap) blk: {
+            const s = self.count - cap;
+            if (since_seq < self.entries[s % cap].seq) overflowed = true;
+            break :blk s;
+        } else 0;
+        var n: usize = 0;
+        var idx = start;
+        while (idx < self.count) : (idx += 1) {
+            const e = self.entries[idx % cap];
+            if (e.win_id != win_id or e.seq <= since_seq) continue;
+            if (n < out.len) {
+                out[n] = e;
+                n += 1;
+            } else {
+                overflowed = true;
+            }
+        }
+        return .{ .count = n, .overflowed = overflowed };
     }
 };
 

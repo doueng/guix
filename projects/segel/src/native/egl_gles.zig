@@ -306,6 +306,9 @@ const NoGpu = struct {
     pub fn readPixels(_: *NoGpu, _: *const Target, _: []u32) bool {
         return false;
     }
+    pub fn readPixelsRegion(_: *NoGpu, _: *const Target, _: u32, _: u32, _: u32, _: u32, _: []u32) bool {
+        return false;
+    }
     pub fn setWallpaper(_: *NoGpu, _: []const u8, _: u32, _: u32) bool {
         return false;
     }
@@ -1447,19 +1450,24 @@ const RealGpu = struct {
         stats.draw_calls += 1;
     }
 
-    pub fn readPixels(_: *RealGpu, target: *const Target, out: []u32) bool {
+    pub fn readPixelsRegion(_: *RealGpu, target: *const Target, x: u32, y: u32, w: u32, h: u32, out: []u32) bool {
         const G = GlApi;
-        const n = @as(usize, target.width) * target.height;
+        if (w == 0 or h == 0 or x + w > target.width or y + h > target.height) return false;
+        const n = @as(usize, w) * h;
         if (out.len < n) return false;
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, target.fbo);
         G.glPixelStorei(G.GL_PACK_ALIGNMENT, 4);
-        G.glReadPixels(0, 0, @intCast(target.width), @intCast(target.height), G.GL_RGBA, G.GL_UNSIGNED_BYTE, out.ptr);
+        G.glReadPixels(@intCast(x), @intCast(y), @intCast(w), @intCast(h), G.GL_RGBA, G.GL_UNSIGNED_BYTE, out.ptr);
         const bytes = std.mem.sliceAsBytes(out[0..n]);
-        for (out[0..n], 0..) |*w, i| {
+        for (out[0..n], 0..) |*px, i| {
             const p = bytes[i * 4 ..][0..4];
-            w.* = (@as(u32, p[3]) << 24) | (@as(u32, p[0]) << 16) | (@as(u32, p[1]) << 8) | p[2];
+            px.* = (@as(u32, p[3]) << 24) | (@as(u32, p[0]) << 16) | (@as(u32, p[1]) << 8) | p[2];
         }
         return G.glGetError() == 0;
+    }
+
+    pub fn readPixels(self: *RealGpu, target: *const Target, out: []u32) bool {
+        return self.readPixelsRegion(target, 0, 0, target.width, target.height, out);
     }
 
     pub fn createFenceFd(self: *RealGpu) i32 {

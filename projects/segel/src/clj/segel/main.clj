@@ -179,6 +179,12 @@
   ([id] (assoc (core/frame-state id)
                :focused-window (get-in @wm [:windows (:focused @wm)]))))
 
+(defn window-damage
+  "Window-local damage rectangles committed for window ID since SINCE-SEQ:
+  {:seq <damage-seq> :overflowed <bool> :rects [{:x :y :w :h} ...]}."
+  [id since-seq]
+  (core/window-damage id since-seq))
+
 (defn agent-seat-state
   ":active when armed, :preempted when the person has used a key, the pointer
   or the touchpad since."
