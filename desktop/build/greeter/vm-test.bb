@@ -1,9 +1,22 @@
 #!/usr/bin/env snabb
 (require '[babashka.classpath :as classpath] '[babashka.process :as p] '[clojure.string :as str] '[babashka.fs :as fs])
 (classpath/add-classpath (str (fs/path (fs/parent (fs/absolutize *file*)) "../../lib")))
-(require '[test-env :as te])
+(require '[test-env :as te] '[vm-accel :as va])
 (import '[java.net Socket])
 
+(defn parse-cli [args]
+  (loop [xs args opts {:mode nil :pos []}]
+    (if-let [a (first xs)]
+      (case a
+        "--local"  (recur (next xs) (assoc opts :mode :local))
+        "--remote" (recur (next xs) (assoc opts :mode :remote))
+        (recur (next xs) (update opts :pos conj a)))
+      opts)))
+
+(def cli (parse-cli *command-line-args*))
+(def local-kvm? (or (= :local (:mode cli))
+                    (and (not= :remote (:mode cli)) (va/kvm-available?))))
+(def accel (when local-kvm? (va/local-accel {:smp 4})))
 (def host "guix-builder")
 (def ssh-opts ["-o" "BatchMode=yes" "-o" "ConnectTimeout=15" "-o" "ServerAliveInterval=10" "-o" "ServerAliveCountMax=3"])
 ;; ssh's own timeouts end at login: Tailscale SSH holds the login open until
@@ -21,16 +34,19 @@
           (println "vm-test: Tailscale SSH wants a re-auth: open the link above, then run this again.")))
       (System/exit 1))
     text))
-(remote! 30 "ssh login" "ssh" host "true")
+(when-not local-kvm?
+  (remote! 30 "ssh login" "ssh" host "true"))
 
 (def image
-  (or (not-empty (first *command-line-args*))
+  (or (not-empty (first (:pos cli)))
       (-> (p/shell {:out :string} (str (fs/home) "/.config/guix/current/bin/guix")
                    "system" "image" "--no-offload" "--max-jobs=2" "-t" "qcow2-gpt"
                    "--image-size=6G" "-L" "modules" "desktop/build/greeter/vm.scm")
           :out str/trim str/split-lines last)))
-(def out (fs/create-dirs (or (second *command-line-args*) (str (fs/create-temp-dir {:prefix "greeter-vm-"})))))
-(def rdir "/tmp/t370vm")
+(def out (fs/create-dirs (or (second (:pos cli)) (str (fs/create-temp-dir {:prefix "greeter-vm-"})))))
+(def rdir (if local-kvm? (str out "/vm") "/tmp/t370vm"))
+(def mon-port (if local-kvm? (te/free-port) 14444))
+(def ser-port (if local-kvm? (te/free-port) 14445))
 (defn ssh [& cmd] (:text (apply bounded 300 "ssh" host cmd)))
 (defn fetch! [file] (bounded 120 "scp" "-q" (str host ":" rdir "/" file) (str out "/" file)))
 (def t0 (System/currentTimeMillis))
@@ -38,30 +54,54 @@
 (def results (atom []))
 (defn check [name ok? & [detail]] (swap! results conj [name ok?]) (log (if ok? "ok  " "FAIL") name (or detail "")))
 
-(log "copying image" image)
-(remote! 60 "making the work directory" "ssh" host (str "rm -rf " rdir "; mkdir -p " rdir))
-(remote! 1800 "copying the image" "scp" "-q" image (str host ":" rdir "/disk.qcow2"))
-(remote! 60 "starting the VM" "ssh" host
-     (str "cd " rdir " && chmod u+w disk.qcow2 || exit 1; setsid nohup guix shell qemu ovmf-aarch64 -- sh -c '"
-          "exec qemu-system-aarch64 -M virt -cpu max -smp 4 -m 2048 "
-          "-bios $GUIX_ENVIRONMENT/share/firmware/ovmf_aarch64.bin "
-          "-drive file=disk.qcow2,if=virtio,snapshot=on "
-          "-device virtio-gpu-pci,xres=1280,yres=800 -device qemu-xhci -device usb-kbd "
-          "-nic user,model=virtio-net-pci -display none -pidfile " rdir "/qemu.pid "
-          "-device virtio-serial-pci -chardev socket,id=c0,host=127.0.0.1,port=4445,server=on,wait=off "
-          "-device virtconsole,chardev=c0 -monitor tcp:127.0.0.1:4444,server,nowait'"
-          " > qemu.log 2>&1 < /dev/null &"))
-(Thread/sleep 3000) ; test-hygiene: ok, wait for QEMU VM monitor socket startup
-(def tunnel (p/process (into ["ssh"] (concat ssh-opts ["-N" "-L" "14444:127.0.0.1:4444" "-L" "14445:127.0.0.1:4445" host]))))
-(defn connect [port] (or (te/eventually #(try (Socket. "127.0.0.1" port) (catch java.net.ConnectException _ nil)))
-                         (throw (ex-info (str "no SSH tunnel on port " port) {}))))
+(def local-vm (atom nil))
+(def tunnel
+  (if local-kvm?
+    (do
+      (log "starting local VM" (:mode accel) (or (:cpulist accel) "all-cpus") "image" image)
+      (fs/create-dirs rdir)
+      (let [disk (str rdir "/disk.qcow2")
+            qcmd (str (when (seq (:prefix accel)) (str (str/join " " (:prefix accel)) " "))
+                      "exec qemu-system-aarch64 -M virt " (str/join " " (:args accel)) " -m 2048 "
+                      "-bios $GUIX_ENVIRONMENT/share/firmware/ovmf_aarch64.bin "
+                      "-drive file=" disk ",if=virtio,snapshot=on "
+                      "-device virtio-gpu-pci,xres=1280,yres=800 -device qemu-xhci -device usb-kbd "
+                      "-nic user,model=virtio-net-pci -display none "
+                      "-device virtio-serial-pci -chardev socket,id=c0,host=127.0.0.1,port=" ser-port ",server=on,wait=off "
+                      "-device virtconsole,chardev=c0 -monitor tcp:127.0.0.1:" mon-port ",server,nowait")]
+        (fs/copy image disk {:replace-existing true})
+        (fs/set-posix-file-permissions disk "rw-r--r--")
+        (reset! local-vm (p/process [(str (fs/home) "/.config/guix/current/bin/guix")
+                                     "shell" "qemu" "ovmf-aarch64" "--" "sh" "-c" qcmd]
+                                    {:out (fs/file (str out "/qemu.log"))
+                                     :err :out})))
+      nil)
+    (do
+      (log "copying image" image)
+      (remote! 60 "making the work directory" "ssh" host (str "rm -rf " rdir "; mkdir -p " rdir))
+      (remote! 1800 "copying the image" "scp" "-q" image (str host ":" rdir "/disk.qcow2"))
+      (remote! 60 "starting the VM" "ssh" host
+               (str "cd " rdir " && chmod u+w disk.qcow2 || exit 1; setsid nohup guix shell qemu ovmf-aarch64 -- sh -c '"
+                    "exec qemu-system-aarch64 -M virt -cpu max -smp 4 -m 2048 "
+                    "-bios $GUIX_ENVIRONMENT/share/firmware/ovmf_aarch64.bin "
+                    "-drive file=disk.qcow2,if=virtio,snapshot=on "
+                    "-device virtio-gpu-pci,xres=1280,yres=800 -device qemu-xhci -device usb-kbd "
+                    "-nic user,model=virtio-net-pci -display none -pidfile " rdir "/qemu.pid "
+                    "-device virtio-serial-pci -chardev socket,id=c0,host=127.0.0.1,port=4445,server=on,wait=off "
+                    "-device virtconsole,chardev=c0 -monitor tcp:127.0.0.1:4444,server,nowait'"
+                    " > qemu.log 2>&1 < /dev/null &"))
+      (Thread/sleep 3000) ; test-hygiene: ok, wait for QEMU VM monitor socket startup
+      (p/process (into ["ssh"] (concat ssh-opts ["-N" "-L" "14444:127.0.0.1:4444" "-L" "14445:127.0.0.1:4445" host]))))))
 
-(def serial (connect 14445))
+(defn connect [port] (or (te/eventually #(try (Socket. "127.0.0.1" port) (catch java.net.ConnectException _ nil)))
+                         (throw (ex-info (str "no VM socket on port " port) {}))))
+
+(def serial (connect ser-port))
 (def sbuf (StringBuilder.))
 (future (let [in (.getInputStream serial)] (loop [] (let [b (.read in)] (when (>= b 0) (locking sbuf (.append sbuf (char b))) (recur))))))
 (defn serial-text [] (locking sbuf (str sbuf)))
 (defn wait-serial [re ms] (boolean (te/eventually #(re-find re (serial-text)) ms)))
-(def mon (connect 14444))
+(def mon (connect mon-port))
 (def mon-out (.getOutputStream mon))
 (future (let [in (.getInputStream mon)] (loop [] (when (>= (.read in) 0) (recur)))))
 (defn monitor [cmd] (.write mon-out (.getBytes (str cmd "\n"))) (.flush mon-out) (Thread/sleep 250)) ; test-hygiene: ok, pace QEMU monitor sendkey commands
@@ -81,10 +121,21 @@
 (defn shot [name]
   (monitor (str "screendump " rdir "/" name ".ppm"))
   (Thread/sleep 2000) ; test-hygiene: ok, wait for QEMU screendump PPM flush
-  (ssh (str "cd " rdir " && guix shell netpbm -- pnmtopng " name ".ppm > " name ".png 2>/dev/null"))
-  (fetch! (str name ".png"))
-  (fetch! (str name ".ppm"))
-  (str out "/" name ".ppm"))
+  (if local-kvm?
+    (let [ppm (str rdir "/" name ".ppm")
+          out-ppm (str out "/" name ".ppm")
+          out-png (str out "/" name ".png")]
+      (when (fs/exists? ppm)
+        (fs/copy ppm out-ppm {:replace-existing true})
+        (p/sh {:continue true} (str (fs/home) "/.config/guix/current/bin/guix")
+              "shell" "netpbm" "--" "sh" "-c"
+              (str "pnmtopng '" out-ppm "' > '" out-png "' 2>/dev/null")))
+      out-ppm)
+    (do
+      (ssh (str "cd " rdir " && guix shell netpbm -- pnmtopng " name ".ppm > " name ".png 2>/dev/null"))
+      (fetch! (str name ".png"))
+      (fetch! (str name ".ppm"))
+      (str out "/" name ".ppm"))))
 
 (defn pixels [path]
   (when (fs/exists? path)
@@ -159,8 +210,11 @@
   (shot "07-tuigreet")
   (finally
     (spit (str out "/serial.log") (serial-text))
-    (ssh (str "kill $(cat " rdir "/qemu.pid) 2>/dev/null; true"))
-    (p/destroy tunnel)
+    (if local-kvm?
+      (when-let [p @local-vm] (te/stop! p))
+      (do
+        (ssh (str "kill $(cat " rdir "/qemu.pid) 2>/dev/null; true"))
+        (when tunnel (p/destroy tunnel))))
     (log "RESULT" (count (filter second @results)) "/" (count @results) "passed; screenshots in" (str out))
     (shutdown-agents)
     (System/exit (if (and (seq @results) (every? second @results)) 0 1))))
