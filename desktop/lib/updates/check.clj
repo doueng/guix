@@ -78,27 +78,35 @@
 
 (defn pick-github-release
   "Choose the best release/tag from GitHub GraphQL repository data for item.
+  Prefers GitHub's :latestRelease when it matches prefix/shape and is not an older
+  maintenance backport; falls back to recent releases, then git tags.
   Never downgrades current; ignores draft/prerelease unless current is prerelease."
   [repo-data {:keys [repo prefix current]}]
   (let [allow-pre? (ver/prerelease? current)
         parse (fn [tag]
                 (when-let [v (ver/tag->version tag prefix)]
-                  (when (or allow-pre? (not (ver/prerelease? v)))
+                  (when (and (or allow-pre? (not (ver/prerelease? v)))
+                             (or (some? prefix) (ver/compatible-version-shape? v current)))
                     v)))
-        release-candidates
-        (->> (concat (when-let [lr (:latestRelease repo-data)] [lr])
-                     (get-in repo-data [:releases :nodes]))
-             (remove #(or (:isDraft %) (and (:isPrerelease %) (not allow-pre?))))
-             (keep (fn [{:keys [tagName url]}]
-                     (when-let [v (parse tagName)]
-                       {:version v :url url}))))
+        release->cand (fn [{:keys [tagName url isDraft isPrerelease]}]
+                        (when-not (or isDraft (and isPrerelease (not allow-pre?)))
+                          (when-let [v (parse tagName)]
+                            {:version v :url url})))
+        latest-rel (some-> (:latestRelease repo-data) release->cand)
+        release-candidates (->> (get-in repo-data [:releases :nodes])
+                                (keep release->cand))
         tag-candidates
         (->> (get-in repo-data [:refs :nodes])
              (keep (fn [{:keys [name]}]
                      (when-let [v (parse name)]
                        {:version v :url (str "https://github.com/" repo "/releases/tag/" name)}))))
-        best (or (last (sort-by :version ver/version-compare release-candidates))
-                 (last (sort-by :version ver/version-compare tag-candidates)))]
+        best (if (and latest-rel
+                      (or (str/blank? (str current))
+                          (not (neg? (ver/version-compare (:version latest-rel) current)))))
+               latest-rel
+               (or (last (sort-by :version ver/version-compare
+                                  (cond-> (vec release-candidates) latest-rel (conj latest-rel))))
+                   (last (sort-by :version ver/version-compare tag-candidates))))]
     (if best
       {:latest (if (ver/newer? (:version best) current) (:version best) current)
        :changelog (:url best)}

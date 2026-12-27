@@ -148,7 +148,29 @@
         "backport marked latest does not downgrade 2.0.0 to 1.4.9")
     (is (= {:latest "1.10.0" :changelog "https://github.com/o/t/releases/tag/v1.10.0"}
            (check/pick-github-release tags-only {:repo "o/t" :prefix "v" :current "1.8.0"}))
-        "tags fallback skips prerelease and picks semver max")))
+        "tags fallback skips prerelease and picks semver max")
+    (let [stray-num {:latestRelease {:tagName "v0.4.7" :url "https://gh/0.4.7" :isDraft false :isPrerelease false}
+                     :releases {:nodes [{:tagName "v0.4.7" :url "https://gh/0.4.7" :isDraft false :isPrerelease false}
+                                        {:tagName "123" :url "https://gh/123" :isDraft false :isPrerelease false}]}
+                     :refs {:nodes [{:name "v0.4.7"} {:name "123"}]}}
+          stray-tag-only {:latestRelease nil
+                          :releases {:nodes []}
+                          :refs {:nodes [{:name "v0.4.7"} {:name "123"}]}}
+          backport-with-newer {:latestRelease {:tagName "v1.4.9" :url "https://gh/1.4.9" :isDraft false :isPrerelease false}
+                               :releases {:nodes [{:tagName "v1.4.9" :url "https://gh/1.4.9" :isDraft false :isPrerelease false}
+                                                  {:tagName "v2.1.0" :url "https://gh/2.1.0" :isDraft false :isPrerelease false}]}}]
+      (is (= {:latest "0.4.7" :changelog "https://gh/0.4.7"}
+             (check/pick-github-release stray-num {:repo "justinbarclay/parinfer-rust-emacs" :prefix nil :current "0.4.7"}))
+          "stray numeric release '123' must not beat latestRelease v0.4.7")
+      (is (= {:latest "0.4.7" :changelog "https://github.com/o/r/releases/tag/v0.4.7"}
+             (check/pick-github-release stray-tag-only {:repo "o/r" :prefix nil :current "0.4.7"}))
+          "stray dotless integer tag '123' must not beat dotted semver 0.4.7")
+      (is (= {:latest "2.1.0" :changelog "https://gh/2.1.0"}
+             (check/pick-github-release backport-with-newer {:repo "o/r" :prefix "v" :current "2.0.0"}))
+          "when latestRelease is an older maintenance backport, newer release line still wins")
+      (is (ver/compatible-version-shape? "11" "10") "dotless integer tracks dotless integer")
+      (is (ver/compatible-version-shape? "0.63.2" "0.060") "dotted tracks dotted")
+      (is (not (ver/compatible-version-shape? "123" "0.4.7")) "dotless integer rejected for dotted current"))))
 
 (deftest graphql-partial-errors-isolate-broken-repo
   (let [[a->r q] (check/build-graphql-query ["good/repo" "gone/repo"])

@@ -77,6 +77,23 @@
     (= candidate "removed") true
     :else (pos? (version-compare candidate current))))
 
+(defn compatible-version-shape?
+  "Guard against stray numeric tags (like '123' or '20250101') hijacking dotted
+  semver versions (like '0.4.7') when no explicit tag prefix is configured."
+  [candidate current]
+  (let [cand (str/trim (str candidate))
+        curr (str/trim (str current))]
+    (cond
+      (or (str/blank? cand) (str/blank? curr) (sha? cand) (sha? curr)) true
+      (str/includes? curr ".")
+      (and (str/includes? cand ".")
+           ;; Reject YYYYMMDD-style calver/date jumps (e.g. 20260101.0) against small semver majors.
+           (let [c-first (first (first (split-version cand)))
+                 u-first (first (first (split-version curr)))]
+             (not (and (number? c-first) (number? u-first)
+                       (>= c-first 10000000) (< u-first 10000)))))
+      :else true)))
+
 (defn tag->version
   "Extract a normalized version string from a git tag.
   When prefix is non-nil, the tag must start with that exact prefix.
