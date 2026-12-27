@@ -10,11 +10,11 @@
 
 (def tier-criteria
   {:big_design
-   "Architectural change, new subsystem, cross-repo design, protocol or state-machine change, Malm invariant change, or open-ended design decision that needs a full design spec first."
+   "Software architectural change, new subsystem, cross-repo design, protocol or state-machine change, Malm invariant change, or open-ended system design that explicitly needs a formal HTML design spec and approval gate before coding. Never use for general questions, travel/personal lookups, UI explanations, or network/printer troubleshooting."
    :small_project
-   "Self-contained bug fix, bounded feature in one module, investigation, or small project that an implementer can execute directly without an architectural design phase."
+   "Self-contained bug fix, bounded feature in one module, debugging/troubleshooting (including printer, network, Tailscale, or laptop issues), investigation, or small project that an implementer can execute directly without a design approval gate."
    :trivial
-   "Tiny mechanical tweak: typo, config flag, one-file doc/test edit, or quick read-only question suitable for a fast Sonnet :quick worker."})
+   "Tiny mechanical tweak (typo, config flag, one-file doc/test edit, uninstalling a package) or any quick read-only question, factual lookup, travel/general query, or explanation that just needs a direct answer."})
 
 (defn parse-inline-tags
   "Extracts explicit override flags from trigger TEXT:

@@ -16,11 +16,13 @@
 (defn- data-dir [] (or (System/getenv "XDG_DATA_HOME") (str (home) "/.local/share")))
 (defn db-path [] (str (span/state-dir) "/obs.db"))
 (defn- super-db
-  "Same choice as varv.sysenv/app-dir: bbh while only that dir exists."
+  "Same choice as utkik.conn.varv/super-dir: prefer varv/super/super.db when
+  present, else bbh/super/super.db while the live store still sits there."
   []
   (let [d (data-dir)
-        base (if (and (not (fs/exists? (str d "/varv"))) (fs/exists? (str d "/bbh"))) "bbh" "varv")]
-    (str d "/" base "/super/super.db")))
+        varv-db (str d "/varv/super/super.db")
+        bbh-db (str d "/bbh/super/super.db")]
+    (if (and (not (fs/exists? varv-db)) (fs/exists? bbh-db)) bbh-db varv-db)))
 
 (defn since-ms [s now-ms]
   (when s

@@ -1,5 +1,5 @@
 {:accept-mode :auto
- :spec-dir "~/guix/docs"
+ :spec-dir "~/.local/share/utkik/specs"
  :neon-model "Gemini Neon (Medium)"
  :neon-effort "medium"
  :escalation-model "Gemini Neon (High)"

@@ -179,11 +179,15 @@
   (some #(when (= id (:id %)) %) (:rules policy)))
 
 (defn repo-default-big?
-  "Whether PROJECT defaults to :big-design (true unless explicitly configured
-  as :small-project — unknown or cross-repo work fails safe to Gemini Neon)."
+  "Whether PROJECT defaults to :big-design. Core repos configured as :big-design
+  (or an explicit unknown repo name) fail safe to Gemini Neon. Requests with no
+  project at all (nil: general questions, travel, printer/ops queries) do NOT
+  default to :big-design unless tagged #design or confidently classified by Jev."
   [policy project]
-  (let [tier (when project (get-in policy [:projects (str project) :tier]))]
-    (not= :small-project tier)))
+  (if (or (nil? project) (str/blank? (str project)))
+    false
+    (let [tier (get-in policy [:projects (str project) :tier])]
+      (not= :small-project tier))))
 
 (defn infer-project
   "Best-effort project name from TEXT against POLICY's :projects map, or nil.

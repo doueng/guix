@@ -432,3 +432,24 @@
           (try (is (await! (:state ctx) 10000 #(= "Renamed" (:title (view ctx "varv:T1")))))
                (finally (stop!)))))
       (finally (server/stop! ctx)))))
+
+(deftest incremental-sync-threads-filters-requests
+  (let [seen-args (atom [])
+        v (atom {:n 0 :requests []
+                 :threads {"T1" {:title "One" :execution :working :unread false :asks-version 1 :asks {}}
+                           "T2" {:title "Two" :execution :working :unread false :asks-version 1 :asks {}}}})
+        call (fn [command args & rest]
+               (when (= :sections command) (swap! seen-args conj args))
+               (apply (twin-call v) command args rest))
+        ctx (server/start! {:dir (temp-dir) :connectors []})
+        cctx (:conn-ctx ctx)]
+    (try
+      (varv/sync! cctx {:call call})
+      (swap! v assoc-in [:threads "T2" :title] "Two updated")
+      (let [r (varv/sync-threads! cctx {:call call} ["T2"])]
+        (is (true? (:incremental r)))
+        (is (= 1 (:threads r)))
+        (is (= ["T2"] (:threads (last @seen-args))))
+        (is (= "One" (:title (view ctx "varv:T1"))))
+        (is (= "Two updated" (:title (view ctx "varv:T2")))))
+      (finally (server/stop! ctx)))))

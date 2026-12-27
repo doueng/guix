@@ -35,7 +35,7 @@
                    (let [f (fs/path dir "token")] (when (fs/exists? f) (str/trim (slurp (str f))))))]
      (try
        (with-open [sock (doto (Socket. "127.0.0.1" (int port))
-                          (.setSoTimeout (int (or timeout-ms 0))))
+                          (.setSoTimeout (int (or timeout-ms 15000))))
                    out (io/writer (.getOutputStream sock))
                    in (io/reader (.getInputStream sock))]
          (.write out (pr-str (-> request (dissoc :timeout-ms) (assoc :token token :id (or id (new-id))))))
@@ -45,13 +45,19 @@
            (edn/read-string line)
            {:error :down :message "utkik closed the connection"}))
        (catch java.net.ConnectException e
-         (throw (ex-info (str "utkik is not running on port " port ": " (ex-message e)) {:error :down :dir dir})))))))
+         (throw (ex-info (str "utkik is not running on port " port ": " (ex-message e)) {:error :down :dir dir})))
+       (catch java.net.SocketTimeoutException e
+         (throw (ex-info (str "utkik timed out on port " port ": " (ex-message e)) {:error :timeout :dir dir})))))))
 
 (defn request!
-  ([command args] (request! (data-dir) command args))
-  ([dir command args]
-   (let [r (call! dir {:command command :args args
-                       :timeout-ms (when (= :wait command) (* 1000 (+ 10 (:timeout-s args 30))))})]
+  ([command args] (request! (data-dir) command args nil))
+  ([dir command args] (request! dir command args nil))
+  ([dir command args opts]
+   (let [r (call! dir (merge {:command command :args args
+                              :timeout-ms (if (= :wait command)
+                                            (* 1000 (+ 10 (:timeout-s args 30)))
+                                            (:timeout-ms opts 15000))}
+                             (select-keys opts [:id :token])))]
      (if (contains? r :ok)
        (:ok r)
        (throw (ex-info (or (:message r) (name (:error r))) (dissoc r :message)))))))

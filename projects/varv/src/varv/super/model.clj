@@ -8,8 +8,10 @@
 (def empty-state
   {:counters {} :threads {} :workers {} :asks {} :replies {} :outbox {} :tokens {} :router {}})
 
-(defn- refuse [error & {:keys [message] :as more}]
-  (throw (ex-info (or message (name error)) (assoc (dissoc more :message) :error error))))
+(defn- refuse [error & {:keys [message field] :as more}]
+  (let [msg (or message
+                (if field (str (name error) " (" (name field) ")") (name error)))]
+    (throw (ex-info msg (assoc (dissoc more :message) :error error)))))
 
 (def ^:private grants
   {:router #{:thread! :start-worker! :steer! :cancel! :note! :milestone! :pause-ended! :file-followup! :triage-followups!}

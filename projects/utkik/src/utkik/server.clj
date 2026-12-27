@@ -303,7 +303,8 @@
         jev-res (when need-jev?
                   ((:jev-classify ctx) text
                    :project (:project args)
-                   :threshold (get-in pol [:jev :threshold] jev/default-threshold)))]
+                   :threshold (get-in pol [:jev :threshold] jev/default-threshold)
+                   :timeout-ms (if (:async args) 4000 10000)))]
     (cond-> (assoc args :policy pol)
       jev-res (assoc :jev jev-res))))
 

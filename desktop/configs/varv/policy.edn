@@ -101,6 +101,7 @@
                       :phone-allowed false
                       :bind [:task-id :ttl-s]}}}
  :docs ["~/guix/docs"
+        "~/.local/share/utkik/specs"
         ["~/projects/pi-sci" "*.html"] ["~/guix/desktop/configs/keybindings" "*.html"]
         ["/tmp" "*.html"] ["~/.local/state/varv/workflows" "*/evidence/**.html"]
         "~/guix/projects/varv/doc" "~/guix/projects/varv/docs"

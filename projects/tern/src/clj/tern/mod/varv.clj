@@ -1157,9 +1157,21 @@
 (defn- utkik-ingest!
   [text origin images]
   (let [source (if (#{:popup :tern :cli :phone :voice :local} origin) origin :tern)
-        args (cond-> {:source source :actor :owner :kind :explicit :text text :async true}
+        req-id (utkik-client/new-id)
+        args (cond-> {:id req-id :source source :actor :owner :kind :explicit :text text :async true}
                (seq images) (assoc :attachments (vec images)))
-        r (utkik-client/request! :ingest! args)]
+        r (loop [attempt 0]
+            (let [res (try {:ok (utkik-client/request! (utkik-client/data-dir) :ingest! args {:id req-id :timeout-ms 12000})}
+                           (catch Throwable e {:err e}))]
+              (if (contains? res :ok)
+                (:ok res)
+                (let [e (:err res)
+                      transient? (or (#{:down :timeout} (:error (ex-data e)))
+                                     (instance? java.io.IOException e))]
+                  (if (and transient? (< attempt 3))
+                    (do (Thread/sleep (long (* 400 (inc attempt))))
+                        (recur (inc attempt)))
+                    (throw e))))))]
     (cond-> {:to :utkik :verdict (:verdict r)}
       (:ticket r) (assoc :ticket (:ticket r)))))
 
@@ -1346,7 +1358,9 @@
 
 (defn popup-close!
   []
-  (popup-quit! true))
+  (if (:sending @popup)
+    (t/message "still sending — wait a moment or C-c C-k to discard")
+    (popup-quit! true)))
 
 (defn popup-discard! [] (popup-quit! false))
 

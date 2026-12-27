@@ -718,9 +718,12 @@
       :vents (vents/listing (:dir c) args)
       :machine @(:machine c)
       :sections (let [now ((:now c))
+                      only (when-let [ts (seq (:threads args))] (set ts))
                       sections (model/sections st now)
                       {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))
-                      base (or held sections)
+                      base (if only
+                             (mapv (fn [s] (update s :threads #(filterv (comp only :id) %))) (or held sections))
+                             (or held sections))
                       lim (:limit args)
                       inc-arch? (not (false? (:include-archived args)))
                       compact? (boolean (:compact args))
@@ -733,11 +736,13 @@
                                          (assoc s :threads (subvec threads 0 lim) :total (count threads) :more true)
                                          :else
                                          (assoc s :total (count threads) :more false))))
-                                base)]
+                                base)
+                      backlog (let [b (model/backlog-followups st now)]
+                                (if only (filterv (comp only :thread) b) b))]
                   (cond-> {:sections (sections-with-final c st trimmed (:final args))
                            :badge (model/badge sections)
                            :needs-you (model/needs-you sections)
-                           :backlog (model/backlog-followups st now)
+                           :backlog backlog
                            :fresh (or fresh 0)
                            :router (if (false? (:router-enabled (policy c)))
                                      {:enabled false}

@@ -1270,11 +1270,16 @@
 
 (defn- publish!
   [port]
-  (let [{:keys [exit err]} (p/shell {:out :string :err :string :continue true}
-                                    "tailscale" "serve" "--bg" (str "--https=" https-port)
-                                    (str "http://127.0.0.1:" port))]
-    (when-not (zero? exit)
-      (binding [*out* *err*] (println "tailscale serve:" err)))))
+  ;; tailscaled denies `tailscale serve` to non-root users; Guix root Shepherd
+  ;; (`varv-web-serve`) owns the tailnet proxy on Linux. Only invoke directly
+  ;; when running as root (uid 0).
+  (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true} "id" "-u")]
+    (when (and (zero? exit) (= "0" (str/trim out)))
+      (let [{:keys [exit err]} (p/shell {:out :string :err :string :continue true}
+                                        "tailscale" "serve" "--bg" (str "--https=" https-port)
+                                        (str "http://127.0.0.1:" port))]
+        (when-not (zero? exit)
+          (binding [*out* *err*] (println "tailscale serve:" err)))))))
 
 (defn serve!
   "Serve the site for the conversations under CONVERSATIONS, and the inbox of

@@ -68,8 +68,15 @@
   [command response]
   (if (contains? response :ok)
     (:ok response)
-    (throw (ex-info (str "varv " (name command) ": " (some-> (:error response) name) " " (or (:message response) ""))
-                    (assoc response :varv-command command)))))
+    (let [err-name (some-> (:error response) name)
+          msg (:message response)
+          field (some-> (get-in response [:data :field]) name)
+          detail (cond
+                   (and (not (str/blank? msg)) (not= msg err-name)) msg
+                   field (str "field :" field)
+                   :else "")]
+      (throw (ex-info (str/trim (str "varv " (name command) ": " err-name " " detail))
+                      (assoc response :varv-command command))))))
 
 (defn- varv! [call command args & [id]] (ok! command (call command args id)))
 
@@ -236,6 +243,42 @@
               :when (and (= :verifying (:phase t)) (done (:active-assignment t)))]
         (ucall! ctx :pass-verify! {:ticket (:id t)})))))
 
+(defn current-threads-for
+  "Only the utkik views for varv thread ids THREAD-IDS, avoiding a full-inbox
+  scan on incremental sync."
+  [ctx thread-ids]
+  (into {}
+        (keep (fn [vid]
+                (let [tid (thread-id vid)
+                      r ((:call ctx) :thread {:id tid})]
+                  (when-let [t (:ok r)]
+                    [tid t]))))
+        thread-ids))
+
+(defn sync-threads!
+  "Incremental sync for only CHANGED-IDS (varv thread ids like \"T42\").
+  Avoids reading and diffing all 1000+ historical threads on every event."
+  [ctx opts changed-ids]
+  (locking lock
+    (let [ids (vec (distinct (remove nil? changed-ids)))
+          id-set (set ids)
+          call (caller opts)
+          snap (varv! call :sections {:final :full :threads ids})
+          rows (filterv (comp id-set :id) (rows snap))
+          projected (mapv project-row rows)
+          cmds (plan (current-threads-for ctx ids) projected)
+          refused (atom 0)]
+      (doseq [{:keys [command args]} cmds]
+        (let [r ((:call ctx) command args)]
+          (when (:error r)
+            (swap! refused inc)
+            (log! command (or (:id args) (:thread args)) "refused:" (:message r)))))
+      (settle-assignments! ctx call rows)
+      {:threads (count projected) :commands (count cmds) :refused @refused :incremental true})))
+
+(def ^:private ignored-global-events
+  #{:machine-observed :router-registered :router-paused :router-resumed :health})
+
 (defn sync!
   "One full sync: varv's :sections projected into utkik through CTX, and the
   assignments varv finished ended here. Returns {:threads :commands :refused}.
@@ -268,8 +311,10 @@
 
 (defn run-loop!
   "The background sync loop of HANDLE (from start): a full sync, then wait
-  for varv events and sync again, until :stopped. While varv is down it backs
-  off (doubling up to the max) and syncs in full when varv is back."
+  for varv events and sync incrementally for changed threads (falling back to
+  full sync only on structural non-thread events), until :stopped. While varv
+  is down it backs off (doubling up to the max) and syncs in full when varv is
+  back."
   [ctx opts {:keys [stopped status]}]
   (let [call (caller opts)
         [b0 bmax] (or (:backoff-ms opts) [1000 30000])
@@ -285,11 +330,15 @@
                       (when (= :down (:state @status)) (log! "varv is back"))
                       (swap! status assoc :state :up :last-sync (System/currentTimeMillis) :last r :error nil
                              :syncs (inc (:syncs @status 0)))))
-                  (let [{:keys [events] :as w} (wait-events call opts cursor stop?)]
-                    (when (and (seq events) (not (stop?)))
+                  (let [{:keys [events] :as w} (wait-events call opts cursor stop?)
+                        changed (vec (distinct (keep :thread events)))
+                        global? (some #(and (nil? (:thread %))
+                                            (not (ignored-global-events (some-> (:kind %) keyword))))
+                                      events)]
+                    (when (and (or (seq changed) global?) (not (stop?)))
                       (let [since (- (System/currentTimeMillis) (:last-sync @status 0))]
                         (when (< since min-sync) (Thread/sleep (long (- min-sync since)))))
-                      (let [r (sync! ctx opts)]
+                      (let [r (if global? (sync! ctx opts) (sync-threads! ctx opts changed))]
                         (swap! status assoc :last-sync (System/currentTimeMillis) :last r :syncs (inc (:syncs @status 0)))))
                     [(:cursor w) b0]))
                 (catch Exception e

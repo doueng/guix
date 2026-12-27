@@ -765,9 +765,10 @@
               (when evidence (str "\nEvidence: " evidence)))
          (str "Request:\n" text))))
 
-(defn- assign-neon! [ctx {:keys [ticket assignment project reason attachments] :as decision}]
+(defn- assign-neon! [ctx {:keys [ticket assignment project reason attachments spec-path] :as decision}]
   (let [h (running-handle ctx)
         pol (:ok ((:call ctx) :policy {}))
+        _ (when spec-path (some-> (fs/parent spec-path) fs/create-dirs))
         model (or (get-in ctx [:options :agy :neon-model])
                   (:model decision)
                   (if reason (:escalation-model pol) (:neon-model pol)))

@@ -98,6 +98,12 @@
          (let [r2 (:ok (u ctx :ingest! {:id "t-low" :source :tern :project "guix" :text "change sched"}))]
            (is (= :big-design (:tier r2)))))
 
+       (testing "Non-repo general questions (project nil) do not default to :big-design when Jev is down"
+         (reset! jev-mode :down)
+         (let [r-gen (:ok (u ctx :ingest! {:id "t-general" :source :popup :text "check why the printer gives an error"}))]
+           (is (= :small-project (:tier r-gen)))
+           (is (= :varv (first (peek @dispatched))))))
+
        (testing "Jev high-confidence small_project routes directly to Opus"
          (reset! jev-mode :small-ok)
          (let [r3 (:ok (u ctx :ingest! {:id "t-small" :source :tern :project "guix" :text "fix typo in README"}))]
