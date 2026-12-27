@@ -1224,8 +1224,10 @@
 
 (defn- toast-view [{:keys [outgoing toast]}]
   (if-let [[thread {:keys [label]}] (first outgoing)]
-    [:div.toast [:span "Sending " [:b label]]
-     [:button {:type "button" :on {:click #(undo! thread)}} "Undo"]]
+    [:div.toast.undo-pill {:replicant/key (str thread "-" label)}
+     [:span.undo-label "✓ Sending " [:b label]]
+     [:button {:type "button" :on {:click #(undo! thread)}} "Undo"]
+     [:div.undo-bar {:style {:animation-duration (str undo-ms "ms")}}]]
     (when toast [:div.toast {:role "status"} [:span (:text toast)]])))
 
 (defn- empty-detail [{:keys [inbox]}]

@@ -38,6 +38,63 @@
   [{:keys [source handle]}]
   (if (#{"varv" "ticket" "local"} (nm source)) (str handle) (nm source)))
 
+(defn recommended-choice
+  "The single favored action for CARD, or nil when no choice is favored."
+  [card]
+  (when card
+    (let [can (actions card)]
+      (cond
+        (:approve can) {:action "approve" :label "Approve"}
+        (:pick can) (when-let [o (first (filter :recommended (options card)))]
+                      {:action "pick" :label (:label o) :option (:n o)})
+        :else nil))))
+
+(def ^:private doubt-words #{"not" "don" "no" "never" "wait" "hold" "before" "without"})
+
+(defn- batch-ask [card choice]
+  (let [said (str/lower-case (str (if (= "approve" (:action choice)) (:text card) (:label choice))))
+        words (remove str/blank? (str/split said #"[^a-z]+"))]
+    (cond
+      (some #{"land" "merge"} words)
+      (when-not (some doubt-words words) :land)
+
+      (= "approve" (:action choice))
+      :approve
+
+      :else nil)))
+
+(defn compress-batches
+  "Split needs-decision THREADS into {:batches [...] :rest [...]}. A thread is
+  batched only when it has one live card with a favored answer, and at least two
+  threads share the same batch kind (:land or :approve)."
+  [threads]
+  (let [{:keys [items]}
+        (reduce (fn [{:keys [seen items] :as acc} {:keys [id live-count ask] :as t}]
+                  (if (or (seen id) (not= 1 live-count))
+                    acc
+                    (if-let [choice (recommended-choice ask)]
+                      (if-let [kind (batch-ask ask choice)]
+                        {:seen (conj seen id)
+                         :items (update items kind (fnil conj [])
+                                        {:thread id :tag (tag t) :card (:id ask)
+                                         :version (:version ask) :choice choice})}
+                        acc)
+                      acc)))
+                {:seen #{} :items {}}
+                threads)
+        batches (vec (for [kind [:land :approve]
+                           :let [xs (get items kind)]
+                           :when (> (count xs) 1)]
+                       {:ask kind
+                        :title (if (= :land kind)
+                                 (str (count xs) " threads ready to land")
+                                 (str (count xs) " approvals waiting"))
+                        :button (str "Approve all " (count xs))
+                        :items xs}))
+        batched (set (map :thread (mapcat :items batches)))]
+    {:batches batches
+     :rest (vec (remove #(batched (:id %)) threads))}))
+
 (defn query
   "The inbox a FILTER needs, as the parameters /api/utkik/inbox and /stream take."
   [filter limit]

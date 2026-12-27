@@ -230,3 +230,36 @@
                    (props/reached! :lost (:retry-at stormy))
                    (and (= 1 most) (= :open (:phase after)) (some? (:heard after)) (= :closed (:phase gone)))))
                :reach #{:hanging :lost}))
+
+(def ^:private gen-batch-thread
+  (gen/let [n (gen/choose 1 50)
+            live-count (gen/frequency [[6 (gen/return 1)] [2 (gen/return 2)]])
+            kind (gen/elements [:approval :choice :triage])
+            text (gen/elements ["Land T10 into master" "Do not land yet" "Approve deploy" "Merge PR" "Pick a name"])
+            rec (gen/elements [nil 1])]
+    {:id (str "varv:T" n) :source "varv" :handle (str "T" n) :live-count live-count
+     :ask {:id (str "c" n) :version 1 :kind kind :state :open :text text
+           :options ["Land it" "Wait before merging"] :recommended rec}}))
+
+(deftest property-compress-batches-partitions-threads-safely
+  (props/check "utkik batch compression" 250
+               (prop/for-all [threads (gen/vector gen-batch-thread 0 12)]
+                 (let [uniq (vec (vals (into {} (map (juxt :id identity)) threads)))
+                       {:keys [batches rest]} (view/compress-batches uniq)
+                       batched-ids (mapv :thread (mapcat :items batches))
+                       rest-ids (mapv :id rest)]
+                   (props/reached! :has-land (some #(= :land (:ask %)) batches))
+                   (props/reached! :has-approve (some #(= :approve (:ask %)) batches))
+                   (props/reached! :doubt-not-batched
+                                   (some #(and (re-find #"(?i)\bnot\b|\bwait\b" (str (get-in % [:ask :text])))
+                                               (not (some #{(:id %)} batched-ids)))
+                                         uniq))
+                   (props/reached! :multi-card-not-batched
+                                   (some #(and (> (:live-count %) 1)
+                                               (not (some #{(:id %)} batched-ids)))
+                                         uniq))
+                   (and (every? #(>= (count (:items %)) 2) batches)
+                        (= (count batched-ids) (count (distinct batched-ids)))
+                        (= (set (map :id uniq)) (into (set batched-ids) rest-ids))
+                        (not-any? (set batched-ids) rest-ids))))
+               :reach #{:has-land :has-approve :doubt-not-batched :multi-card-not-batched}))

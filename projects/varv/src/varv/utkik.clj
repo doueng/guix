@@ -18,13 +18,15 @@
   #{:unread :quiet :snoozed :archived})
 
 (defn- row [{:keys [meta cards preview] :as t}]
-  (let [ask (first (filter view/live-card? cards))]
+  (let [live (filterv view/live-card? cards)
+        ask (first live)]
     (into {} (filter (comp some? val))
           (assoc (select-keys t [:id :source :handle :title :project :work-state :trouble :updated-at
                                  :status :unread :badge :snoozed-until :archived-at])
                  :preview (when preview (subs preview 0 (min 200 (count preview))))
                  :ticket (some-> (:ticket meta) (select-keys [:id :tier :phase]))
-                 :ask (some-> ask (select-keys [:kind :severity :text]))))))
+                 :live-count (when (seq live) (count live))
+                 :ask (some-> ask (select-keys [:id :version :kind :state :severity :text :options :recommended]))))))
 
 (defn inbox
   "utkik's sections as compact rows, {:ok {:rev :badge :sources :sections}} or

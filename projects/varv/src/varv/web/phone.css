@@ -516,13 +516,36 @@ button:disabled { opacity: 0.5; }
 .toast {
   position: fixed; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 62px); z-index: 3;
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
-  max-width: 30rem; margin: 0 auto; padding: 8px 8px 8px 14px;
+  max-width: 30rem; margin: 0 auto; padding: 8px 8px 8px 14px; overflow: hidden;
   color: #fff; background: var(--black); font: 15px/1.3 var(--sans);
 }
 :root:has(.tell) .toast { right: 76px; }
 .toast span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .toast b { color: #ffd27a; }
 .toast button { flex: none; min-height: 44px; padding: 0 14px; color: var(--black); background: #ffd27a; border: 0; font: 600 14px/1 var(--sans); }
+.toast.undo-pill { padding-bottom: 10px; }
+.undo-bar {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+  background: #5fc4cc; transform-origin: left center;
+  animation: undo-drain 4000ms linear forwards;
+}
+@keyframes undo-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.uk-batch {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 8px 12px; padding: 10px 12px; background: #fff;
+  border: 1px solid var(--teal); border-left: 4px solid var(--teal);
+}
+.uk-batch-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.uk-batch-info b { color: var(--black); font: 600 15px/1.25 var(--sans); }
+.uk-batch-tags { color: var(--muted); font: 12px/1.3 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uk-batch-btn { flex: none; min-height: 44px; padding: 0 14px; color: #fff; background: var(--teal); border: 0; font: 600 14px/1 var(--sans); white-space: nowrap; }
+.uk-swipe { position: relative; border-bottom: 1px solid var(--rule); }
+.uk-swipe .row { border-bottom: 0; }
+.uk-swipe-acts { display: flex; border-top: 1px dashed var(--rule); background: var(--wheat); }
+.uk-swipe-acts button { flex: 1; min-height: 44px; border: 0; font: 600 14px/1 var(--sans); }
+.uk-sw-rec { color: #fff; background: var(--teal); }
+.uk-sw-snooze { color: var(--ink); background: var(--wheat); border-right: 1px solid var(--rule); }
+.uk-sw-arch { color: #fff; background: var(--claret); }
 
 .docs .search { flex: none; margin: 10px 12px 4px; }
 .doclist { flex: 1; overflow-y: auto; overscroll-behavior: contain; }

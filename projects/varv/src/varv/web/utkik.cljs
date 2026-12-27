@@ -147,29 +147,49 @@
   (acting! thread "/api/utkik/cmd" {:command command :args (merge {:thread thread} args)} done))
 
 (defonce timers (atom {}))
+(defonce row-swipe (atom nil))
 
-(defn- send-decision! [card & [keepalive?]]
-  (js/clearTimeout (get @timers card))
-  (swap! timers dissoc card)
-  (when-let [{:keys [body label]} (get-in (uk) [:outgoing card])]
-    (swap! app/state update-in [:utkik :outgoing] dissoc card)
-    (acting! (:thread body) "/api/utkik/decide" body label keepalive?)))
+(defn- send-group! [group & [keepalive?]]
+  (js/clearTimeout (get @timers group))
+  (swap! timers dissoc group)
+  (when-let [{:keys [items label]} (get-in (uk) [:outgoing group])]
+    (swap! app/state update-in [:utkik :outgoing] dissoc group)
+    (doseq [{:keys [body]} items]
+      (acting! (:thread body) "/api/utkik/decide" body label keepalive?))))
+
+(defn- queue-decisions! [group label items]
+  (js/clearTimeout (get @timers group))
+  (swap! app/state assoc-in [:utkik :outgoing group]
+         {:group group :label label :items items :at (js/Date.now)})
+  (swap! timers assoc group (js/setTimeout #(send-group! group) undo-ms)))
 
 (defn- decide!
   [thread {:keys [id version]} action label & [more]]
-  (js/clearTimeout (get @timers id))
-  (swap! app/state assoc-in [:utkik :outgoing id]
-         {:label label :body (merge {:thread thread :card id :version version :action action} more)})
-  (swap! timers assoc id (js/setTimeout #(send-decision! id) undo-ms)))
+  (let [body (merge {:thread thread :card id :version version :action action} more)]
+    (queue-decisions! id label [{:card id :body body}])))
 
-(defn- undo! [card]
-  (js/clearTimeout (get @timers card))
-  (swap! timers dissoc card)
-  (swap! app/state update-in [:utkik :outgoing] dissoc card))
+(defn- decide-batch!
+  [{:keys [ask items]}]
+  (let [group (str "batch-" (name ask) "-" (js/Date.now))
+        label (str "Approved " (count items) " threads")
+        payloads (mapv (fn [{:keys [thread card version choice]}]
+                         {:card card
+                          :body (cond-> {:thread thread :card card :version version :action (:action choice)}
+                                  (:option choice) (assoc :option (:option choice)))})
+                       items)]
+    (queue-decisions! group label payloads)))
+
+(defn- undo! [group]
+  (js/clearTimeout (get @timers group))
+  (swap! timers dissoc group)
+  (swap! app/state update-in [:utkik :outgoing] dissoc group))
 
 (defn- flush!
   []
-  (doseq [card (keys (:outgoing (uk)))] (send-decision! card true)))
+  (doseq [group (keys (:outgoing (uk)))] (send-group! group true)))
+
+(defn- outgoing-by-card [outgoing]
+  (into {} (for [[_ {:keys [items]}] outgoing {:keys [card body]} items] [card body])))
 
 (defn- filter! [f]
   (try (.setItem js/localStorage "utkik-filter" f) (catch :default _ nil))
@@ -178,16 +198,87 @@
 (defn- chip [current f & label]
   (into [:button.chip {:type "button" :replicant/key f :class (when (= f current) "on") :on {:click #(filter! f)}}] label))
 
-(defn- row-view [selected {:keys [id title status unread updated-at ask preview ticket project] :as t}]
-  [:a.row (assoc (goto (thread-hash id)) :replicant/key id
-                 :class [(when unread "unread") (when (= id selected) "sel")])
-   [:span.g {:class status} (app/glyphs status "·")]
-   [:span.id (u/tag t)]
-   [:span.t title]
-   [:span.age (app/age-text updated-at)]
-   (cond ask [:span.ln (:text ask)]
-         preview [:span.ln.last (str (when ticket (str (:phase ticket) " · ")) (when project (str project " · "))
-                                     (first (str/split-lines preview)))])])
+(defn- batch-view [{:keys [ask title button items] :as b}]
+  [:div.uk-batch {:replicant/key (str "batch-" (name ask))}
+   [:div.uk-batch-info
+    [:b title]
+    [:span.uk-batch-tags (str/join ", " (map :tag items))]]
+   [:button.uk-batch-btn {:type "button" :on {:click #(decide-batch! b)}} button]])
+
+(defn- row-touch-start [id e]
+  (when (= 1 (.. e -touches -length))
+    (let [f (aget (.-touches e) 0)
+          x (.-clientX f)]
+      (when (and (< 24 x (- js/innerWidth 24)))
+        (reset! row-swipe {:id id :x x :y (.-clientY f) :dx 0 :axis nil})))))
+
+(defn- row-touch-move [e]
+  (when-let [{:keys [x y axis]} @row-swipe]
+    (let [f (aget (.-touches e) 0)
+          dx (- (.-clientX f) x)
+          dy (- (.-clientY f) y)
+          axis (or axis (when (> (max (js/Math.abs dx) (js/Math.abs dy)) 10)
+                          (if (> (js/Math.abs dx) (js/Math.abs dy)) :x :y)))]
+      (swap! row-swipe assoc :dx dx :axis axis))))
+
+(defn- row-touch-end [t]
+  (when-let [{:keys [id dx axis]} @row-swipe]
+    (reset! row-swipe nil)
+    (when (and (= axis :x) (= id (:id t)))
+      (cond
+        (> dx 70)
+        (do (put! :swiped nil)
+            (if (:unread t)
+              (command! id "read!" {} "Marked read")
+              (command! id "unread!" {} "Marked unread")))
+        (< dx -70)
+        (put! :swiped id)
+        :else nil))))
+
+(defn- row-view [selected swiped-id {:keys [id title status unread updated-at ask live-count preview ticket project badge] :as t}]
+  (let [open? (= id swiped-id)
+        rec (when (= 1 live-count) (u/recommended-choice ask))]
+    [:div.uk-swipe {:replicant/key id :class (when open? "swiped")}
+     [:a.row {:href (thread-hash id)
+              :class [(when unread "unread") (when (= id selected) "sel")]
+              :on {:click (fn [e]
+                            (.preventDefault e)
+                            (if open?
+                              (put! :swiped nil)
+                              (do (put! :swiped nil) (app/go! (thread-hash id)))))
+                   :touchstart #(row-touch-start id %)
+                   :touchmove row-touch-move
+                   :touchend #(row-touch-end t)
+                   :touchcancel #(reset! row-swipe nil)}}
+      [:span.g {:class status} (app/glyphs status "·")]
+      [:span.id (u/tag t)]
+      [:span.t title]
+      [:span.age (app/age-text updated-at)]
+      (cond ask [:span.ln (:text ask)]
+            preview [:span.ln.last (str (when ticket (str (:phase ticket) " · ")) (when project (str project " · "))
+                                        (first (str/split-lines preview)))])]
+     (when open?
+       [:div.uk-swipe-acts
+        (if rec
+          [:button.uk-sw-rec {:type "button"
+                              :on {:click (fn [_]
+                                            (put! :swiped nil)
+                                            (decide! id ask (:action rec)
+                                                     (str (if (= "approve" (:action rec)) "Approved " "Answered ") (u/tag t))
+                                                     (when (:option rec) {:option (:option rec)})))}}
+           (:label rec)]
+          [:button.uk-sw-snooze {:type "button"
+                                 :on {:click (fn [_]
+                                               (put! :swiped nil)
+                                               (command! id "snooze!" {:until "tomorrow"} "Snoozed until tomorrow"))}}
+           "Snooze"])
+        [:button.uk-sw-arch {:type "button"
+                             :on {:click (fn [_]
+                                           (put! :swiped nil)
+                                           (command! id "archive!"
+                                                     (if (pos? (or badge 0)) {:dismiss true} {})
+                                                     "Archived"))}}
+         "Archive"]])]))
 
 (defn- text-form
   [draft-key placeholder start busy send]
@@ -213,9 +304,10 @@
       (.catch (fn [e] (put! :error (.-message e))))
       (.finally (fn [] (put! :ingesting false)))))
 
-(defn- list-view [{:keys [inbox live error limit ingesting] f :filter} s]
+(defn- list-view [{:keys [inbox live error limit ingesting outgoing swiped] f :filter} s]
   (let [shown (u/shown-sections inbox f)
-        selected (open-id s)]
+        selected (open-id s)
+        pending-cards (set (keys (outgoing-by-card outgoing)))]
     [:section.list
      [:header.lh [:h1 "utkik"]
       [:a.link (app/place-link :inbox) "Inbox"]
@@ -231,10 +323,16 @@
      (when error [:p.conflict error])
      (cond (and (nil? inbox) (not error)) [:p.empty "Loading"]
            (and inbox (empty? shown)) [:p.empty (if (= "you" f) "Nothing needs you" "No threads")])
-     (for [{:keys [section title threads total more]} shown]
+     (for [{:keys [section title threads total more]} shown
+           :let [needs? (= "needs-decision" (name section))
+                 visible (if needs?
+                           (remove #(and (= 1 (:live-count %)) (pending-cards (get-in % [:ask :id]))) threads)
+                           threads)
+                 {:keys [batches rest]} (if needs? (u/compress-batches visible) {:batches [] :rest visible})]]
        [:div.uk-section {:replicant/key section}
         [:h2 title [:small total]]
-        (map #(row-view selected %) threads)
+        (map batch-view batches)
+        (map #(row-view selected swiped %) rest)
         (when more
           [:button.more-rows {:type "button" :on {:click #(ask-again! :limit (+ limit page-step))}} "Show more"])])]))
 
@@ -252,7 +350,7 @@
 
 (defn- card-view [{:keys [outgoing evidence busy]} thread {:keys [id kind severity text details why draft] :as card}]
   (let [can (u/actions card)
-        {waiting :body} (get outgoing id)
+        waiting (get (outgoing-by-card outgoing) id)
         off (contains? busy thread)
         decide (fn [action label & [more]] #(decide! thread card action label more))]
     [:div.ask {:replicant/key id :class (when (:blocking card) "stopped")}
@@ -358,9 +456,11 @@
               [:button {:type "button" :disabled off :on {:click #(command! id "archive!" {} "Archived")}} "Archive"]))]))]]))
 
 (defn- toast-view [{:keys [outgoing toast]}]
-  (if-let [[card {:keys [label]}] (first outgoing)]
-    [:div.toast [:span "Sending " [:b label]]
-     [:button {:type "button" :on {:click #(undo! card)}} "Undo"]]
+  (if-let [[group {:keys [label at]}] (last (sort-by (comp :at val) outgoing))]
+    [:div.toast.undo-pill {:replicant/key (str group "-" at)}
+     [:span.undo-label "✓ " [:b label]]
+     [:button {:type "button" :on {:click #(undo! group)}} "Undo"]
+     [:div.undo-bar {:style {:animation-duration (str undo-ms "ms")}}]]
     (when toast [:div.toast {:role "status"} [:span (:text toast)]])))
 
 (defn view [s]
