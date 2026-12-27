@@ -20,6 +20,8 @@ pub var pause_count: u32 = 0;
 pub var released_bytes: usize = 0;
 var on = false;
 var budget_min: usize = limits.gc_budget_bytes_min;
+var budget_env_set = false;
+var xmx_bytes: usize = 0;
 var minor_budget_bytes: usize = 8 << 20;
 const remset_cap: usize = 16384;
 const remset_tab_cap: usize = 32768;
@@ -123,6 +125,7 @@ pub fn enable() void {
     if (sys.getenv("FBB_GC_BUDGET_KB")) |s| {
         const kb = std.fmt.parseInt(usize, s, 10) catch limits.gc_budget_bytes_min >> 10;
         budget_min = @max(kb, 1) << 10;
+        budget_env_set = true;
     }
     minor_budget_bytes = @min(budget_min, 8 << 20);
     stress = build_options.gc_stress or sys.getenv("FBB_GC_STRESS") != null;
@@ -130,6 +133,40 @@ pub fn enable() void {
     heap.budget_bytes = budget_min;
     pagemap_fd = sys.open("/proc/self/pagemap", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch null;
     on = true;
+}
+
+/// Honor JVM-style -Xmx soft heap cap (e.g. -Xmx64m passed by varv wrappers).
+/// Tightens the GC budget and caps post-major growth unless FBB_GC_BUDGET_KB was explicitly set.
+pub fn setXmx(bytes: usize) void {
+    if (bytes == 0) return;
+    xmx_bytes = bytes;
+    if (budget_env_set or build_options.gc_stress) return;
+    const target = @max(bytes / 2, @as(usize, 4 << 20));
+    if (target < budget_min) {
+        budget_min = target;
+        minor_budget_bytes = @min(budget_min, 8 << 20);
+        if (heap.budget_bytes > budget_min) heap.budget_bytes = budget_min;
+    }
+}
+
+pub fn parseXmxArg(arg: []const u8) ?usize {
+    const s = if (std.mem.startsWith(u8, arg, "-Xmx"))
+        arg[4..]
+    else if (std.mem.startsWith(u8, arg, "-J-Xmx"))
+        arg[6..]
+    else
+        return null;
+    if (s.len == 0) return null;
+    const last = s[s.len - 1];
+    const mul: usize, const digits = switch (last) {
+        'k', 'K' => .{ @as(usize, 1) << 10, s[0 .. s.len - 1] },
+        'm', 'M' => .{ @as(usize, 1) << 20, s[0 .. s.len - 1] },
+        'g', 'G' => .{ @as(usize, 1) << 30, s[0 .. s.len - 1] },
+        else => .{ @as(usize, 1), s },
+    };
+    if (digits.len == 0) return null;
+    const n = std.fmt.parseInt(usize, digits, 10) catch return null;
+    return std.math.mul(usize, n, mul) catch null;
 }
 
 pub const Pauses = struct { n: u32, p50_ns: u64, p90_ns: u64, p99_ns: u64, max_ns: u64 };
@@ -298,7 +335,16 @@ noinline fn collectKind(major: bool) void {
         gen_minor_ok = true;
         major_collections += 1;
         const base_minor = @min(budget_min, @as(usize, 8 << 20));
-        heap.budget_bytes = @min(@max(budget_min, live), @max(base_minor, live / 2));
+        var next_budget = @min(@max(budget_min, live), @max(base_minor, live / 2));
+        if (xmx_bytes > 0) {
+            const xmx_cap = @max(base_minor, xmx_bytes / 4);
+            next_budget = @min(next_budget, xmx_cap);
+        }
+        heap.budget_bytes = next_budget;
+        // Return freed blocks and empty 16 KiB pages to the OS after major GC
+        // so blocking-socket daemons do not retain dead pages until gc.idle().
+        releaseFree();
+        released_after = collections + 1;
     } else {
         const alloc_before = heap.allocated_bytes;
         const added = sweepMinor();

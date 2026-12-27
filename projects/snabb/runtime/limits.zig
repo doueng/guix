@@ -18,7 +18,7 @@ pub const call_depth_max: u32 = 20_000;
 
 pub const eval_stack_bytes: usize = 1 << 30;
 
-pub const gc_budget_bytes_min: usize = 128 << 20;
+pub const gc_budget_bytes_min: usize = 32 << 20;
 
 pub const idle_gc_wait_ms: i32 = 100;
 pub const idle_gc_bytes_min: usize = 8 << 20;

@@ -465,6 +465,7 @@ fn runChecked() !void {
         } else if (std.mem.eql(u8, a, "--version") or std.mem.eql(u8, a, "version")) {
             return version();
         } else if (std.mem.startsWith(u8, a, "-X") or std.mem.startsWith(u8, a, "-J")) {
+            if (gc.parseXmxArg(a)) |bytes| gc.setXmx(bytes);
         } else if (std.mem.startsWith(u8, a, "-D") and a.len > 2) {
             const kv = a[2..];
             const eq = std.mem.indexOfScalar(u8, kv, '=') orelse kv.len;

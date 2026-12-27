@@ -95,12 +95,25 @@
   (let [[a b] (take-last 2 times)]
     (if (and a b) (max 1 (min 60000 (- b a))) 60000)))
 
+(defn- series-multi
+  "Like series for a collection of ATTRS in a single fact-store scan."
+  [attrs since-ms query]
+  (let [want (set attrs)
+        grouped (reduce (fn [acc {:keys [a v t]}]
+                          (if (contains? want a)
+                            (update acc a (fnil conj []) {:t (quot t 1000000) :v v})
+                            acc))
+                        {}
+                        (query {:find '[?a ?v ?t] :since (ns-of since-ms) :where '[[_ ?a ?v ?t]]}))]
+    (into {} (for [a attrs]
+               [a (vec (sort-by :t (distinct (get grouped a))))]))))
+
 (defn host-latest
   "The newest host sample, keyed as obs.db's host row is, with :at and
   :psi-window-ms; nil without one in the last ten minutes."
   ([now-ms] (host-latest now-ms q))
   ([now-ms query]
-   (let [by-attr (into {} (for [a host-attrs] [a (series a (- now-ms latest-ms) query)]))]
+   (let [by-attr (series-multi host-attrs (- now-ms latest-ms) query)]
      (some-> (latest by-attr)
              (assoc :psi-window-ms (psi-window-ms (map :t (:obs/mem-avail-kb by-attr))))))))
 
@@ -108,8 +121,8 @@
   "What j313-sched was last told: {:at :regime :allow-p-spill? :heatpipe-ewma-mw} or nil."
   ([now-ms] (sched-latest now-ms q))
   ([now-ms query]
-   (latest (into {} (for [a [:sched/regime :sched/allow-p-spill? :sched/heatpipe-ewma-mw]]
-                      [a (series a (- now-ms latest-ms) query)])))))
+   (latest (series-multi [:sched/regime :sched/allow-p-spill? :sched/heatpipe-ewma-mw]
+                         (- now-ms latest-ms) query))))
 
 (defn- round1 [x]
   (when (some? x) (/ (Math/round (* 10.0 (double x))) 10.0)))

@@ -83,13 +83,17 @@ pub fn noHugePages(p: [*]align(std.heap.page_size_min) u8, len: usize) void {
     std.posix.madvise(p, len, std.posix.MADV.NOHUGEPAGE) catch {};
 }
 
-const huge_from: usize = 32 << 20;
+const huge_from_4k: usize = 32 << 20;
+const huge_from_16k: usize = 128 << 20;
 
 pub fn init() !void {
     const len = memcap.sizes.heap;
     std.debug.assert(len % block_bytes == 0 and len > 2 * reserve_bytes);
     std.debug.assert(heap_len == 0);
     try reserveAt(heap_base, len);
+    // On 16 KiB page kernels (Asahi), a single THP is 32 MiB; defer MADV_HUGEPAGE
+    // to 128 MiB so daemons stay on 16 KiB pages instead of faulting 32 MiB slabs.
+    const huge_from: usize = if (std.heap.pageSize() >= 16384) huge_from_16k else huge_from_4k;
     if (len > huge_from) {
         const p: [*]align(std.heap.page_size_min) u8 = @ptrFromInt(heap_base + huge_from);
         std.posix.madvise(p, len - huge_from, std.posix.MADV.HUGEPAGE) catch {};
