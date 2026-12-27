@@ -7,6 +7,8 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "pw_record", b.option([]const u8, "pw-record", "pw-record to capture with") orelse "pw-record");
     options.addOption([]const u8, "wtype", b.option([]const u8, "wtype", "wtype to type with") orelse "wtype");
+    options.addOption([]const u8, "wl_copy", b.option([]const u8, "wl-copy", "wl-copy to write clipboard with") orelse "wl-copy");
+    options.addOption([]const u8, "wl_paste", b.option([]const u8, "wl-paste", "wl-paste to read clipboard with") orelse "wl-paste");
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),

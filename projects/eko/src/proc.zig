@@ -98,6 +98,75 @@ pub fn spawn(argv: [*:null]const ?[*:0]const u8, pipe_out: bool) !Child {
     return .{ .pid = pid, .out = fds[0] };
 }
 
+pub fn spawnWriteStdin(argv: [*:null]const ?[*:0]const u8, data: []const u8) !u8 {
+    const exe = which(std.mem.span(argv[0].?)) orelse return error.FileNotFound;
+    var fds: [2]fd_t = .{ -1, -1 };
+    _ = try ok(linux.pipe2(&fds, .{ .CLOEXEC = true }));
+    const pid = try fork();
+    if (pid == 0) {
+        const null_fd: fd_t = @intCast(linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0));
+        _ = linux.dup2(fds[0], 0);
+        _ = linux.dup2(null_fd, 1);
+        _ = linux.dup2(null_fd, 2);
+        _ = linux.execve(exe, argv, @ptrCast(std.c.environ));
+        std.c._exit(127);
+    }
+    close(fds[0]);
+    writeAll(fds[1], data) catch {};
+    close(fds[1]);
+    return wait(pid);
+}
+
+pub fn spawnCapture(argv: [*:null]const ?[*:0]const u8, out_buf: []u8, timeout_ms: u32) ?[]const u8 {
+    const exe = which(std.mem.span(argv[0].?)) orelse return null;
+    var fds: [2]fd_t = .{ -1, -1 };
+    _ = ok(linux.pipe2(&fds, .{ .CLOEXEC = true })) catch return null;
+    const pid = fork() catch {
+        close(fds[0]);
+        close(fds[1]);
+        return null;
+    };
+    if (pid == 0) {
+        const null_fd: fd_t = @intCast(linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0));
+        _ = linux.dup2(null_fd, 0);
+        _ = linux.dup2(fds[1], 1);
+        _ = linux.dup2(null_fd, 2);
+        _ = linux.execve(exe, argv, @ptrCast(std.c.environ));
+        std.c._exit(127);
+    }
+    close(fds[1]);
+    const deadline = now() + @as(u64, timeout_ms) * std.time.ns_per_ms;
+    var n: usize = 0;
+    var timed_out = false;
+    var overflow = false;
+    while (true) {
+        const t = now();
+        if (t >= deadline) {
+            timed_out = true;
+            break;
+        }
+        var pfd = [_]linux.pollfd{.{ .fd = fds[0], .events = linux.POLL.IN }};
+        const rem: i32 = @intCast(@min((deadline - t) / std.time.ns_per_ms + 1, 60_000));
+        const rc = linux.poll(&pfd, 1, rem);
+        if (rc <= 0) {
+            timed_out = true;
+            break;
+        }
+        if (n >= out_buf.len) {
+            overflow = true;
+            break;
+        }
+        const got = read(fds[0], out_buf[n..]) catch break;
+        if (got == 0) break;
+        n += got;
+    }
+    close(fds[0]);
+    if (timed_out or overflow) kill(pid, .KILL);
+    const st = wait(pid);
+    if (timed_out or overflow or st != 0) return null;
+    return out_buf[0..n];
+}
+
 pub fn wait(pid: pid_t) u8 {
     var status: c_int = 0;
     while (std.c.waitpid(pid, &status, 0) < 0) {

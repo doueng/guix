@@ -72,9 +72,15 @@ pub fn accelClose(e: *Engine) void {
 pub fn prefault(e: *Engine) void {
     assert(e.loaded);
     const map = e.file.map;
-    const madv_populate_read = 22;
+    // Always trigger asynchronous kernel readahead; only block on synchronous
+    // MADV_POPULATE_READ when ANE is not handling the 24 encoder blocks. When
+    // ane-d is pending/active, eko only reads pre-encode/norms/decoder (~15 MB),
+    // so faulting all 698 MB stalls cold dictations by 1-2 s for unused pages.
     _ = linux.madvise(@constCast(map.ptr), map.len, linux.MADV.WILLNEED);
-    _ = linux.madvise(@constCast(map.ptr), map.len, madv_populate_read);
+    if (!ane.isPending()) {
+        const madv_populate_read = 22;
+        _ = linux.madvise(@constCast(map.ptr), map.len, madv_populate_read);
+    }
 }
 
 pub fn unload(e: *Engine) void {

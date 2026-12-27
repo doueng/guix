@@ -4,7 +4,8 @@
              (guix build-system zig)
              ((guix licenses) #:prefix license:)
              (gnu packages linux)
-             (gnu packages freedesktop))
+             (gnu packages freedesktop)
+             (gnu packages xdisorg))
 
 (define %source-dir (dirname (current-filename)))
 
@@ -51,7 +52,9 @@
     #:zig-build-flags
     #~(list "-Dcpu=apple_m1"
             (string-append "-Dpw-record=" #$(file-append pipewire "/bin/pw-record"))
-            (string-append "-Dwtype=" #$(file-append wtype "/bin/wtype")))
+            (string-append "-Dwtype=" #$(file-append wtype "/bin/wtype"))
+            (string-append "-Dwl-copy=" #$(file-append wl-clipboard "/bin/wl-copy"))
+            (string-append "-Dwl-paste=" #$(file-append wl-clipboard "/bin/wl-paste")))
     #:tests? #f
     #:phases
     #~(modify-phases %standard-phases
@@ -71,7 +74,7 @@
                       (copy-recursively #$zig-cache "/tmp/zig-cache" #:log (%make-void-port "w"))
                       (for-each make-file-writable (find-files "/tmp/zig-cache" #:directories? #t)))))
                #~()))))
-  (inputs (list pipewire wtype))
+  (inputs (list pipewire wtype wl-clipboard))
   (supported-systems '("aarch64-linux"))
   (home-page "file:///home/engstrand/projects/eko")
   (synopsis "Push-to-talk dictation for the Apple M1 under Asahi Linux")

@@ -7,6 +7,7 @@ const proc = @import("proc.zig");
 const Engine = @import("engine.zig");
 const Pool = @import("pool.zig");
 const Hud = @import("hud.zig");
+const paste = @import("paste.zig");
 const training = @import("capture.zig");
 const facts = @import("facts");
 const sys = @import("sys");
@@ -48,6 +49,8 @@ fn cstr(comptime s: []const u8) [*:0]const u8 {
 }
 const pw_record = cstr(options.pw_record);
 const wtype = cstr(options.wtype);
+const wl_copy = cstr(options.wl_copy);
+const wl_paste = cstr(options.wl_paste);
 
 pub const Command = enum(u8) {
     stop = 's',
@@ -112,10 +115,22 @@ fn recorderArgv() [*:null]const ?[*:0]const u8 {
 }
 
 fn typeText(text: []const u8) !void {
+    // Explicit EKO_TYPER (tests / user override) always wins; otherwise prefer
+    // clipboard paste (wl-copy + Shift+Insert) to avoid wtype's ~10 ms/char lag,
+    // falling back to wtype -- text if clipboard tools or Wayland are unavailable.
+    if (std.c.getenv("EKO_TYPER")) |typer| {
+        @memcpy(argv_text[0..text.len], text);
+        argv_text[text.len] = 0;
+        const argv = [_:null]?[*:0]const u8{ typer, "--", @ptrCast(&argv_text) };
+        const child = try proc.spawn(&argv, false);
+        const status = proc.wait(child.pid);
+        if (status != 0) return error.TyperFailed;
+        return;
+    }
+    if (paste.paste(text, wtype, wl_copy, wl_paste)) return;
     @memcpy(argv_text[0..text.len], text);
     argv_text[text.len] = 0;
-    const typer: [*:0]const u8 = std.c.getenv("EKO_TYPER") orelse wtype;
-    const argv = [_:null]?[*:0]const u8{ typer, "--", @ptrCast(&argv_text) };
+    const argv = [_:null]?[*:0]const u8{ wtype, "--", @ptrCast(&argv_text) };
     const child = try proc.spawn(&argv, false);
     const status = proc.wait(child.pid);
     if (status != 0) return error.TyperFailed;

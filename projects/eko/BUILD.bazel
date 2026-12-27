@@ -11,6 +11,8 @@ write_file(
     content = [
         'pub const pw_record: []const u8 = "pw-record";',
         'pub const wtype: []const u8 = "wtype";',
+        'pub const wl_copy: []const u8 = "wl-copy";',
+        'pub const wl_paste: []const u8 = "wl-paste";',
     ],
 )
 

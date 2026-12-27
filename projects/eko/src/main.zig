@@ -146,6 +146,7 @@ test {
     _ = @import("proc.zig");
     _ = control;
     _ = @import("hud.zig");
+    _ = @import("paste.zig");
     _ = @import("tokens.zig");
     _ = @import("wayland.zig");
     _ = capture;

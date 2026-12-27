@@ -155,6 +155,10 @@ pub fn active() bool {
     return on;
 }
 
+pub fn isPending() bool {
+    return pending or on;
+}
+
 pub fn disable() void {
     on = false;
 }
