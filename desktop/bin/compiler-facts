@@ -29,7 +29,6 @@
    {:project "obs-sampler" :file "desktop/build/obs-sampler/src/sched_policy_core.malm" :includes []}
    {:project "roder"       :file "desktop/build/roder/src/roder_engine.malm"          :includes ["desktop/build/roder/src/limits"]}
    {:project "beatdrop"    :file "desktop/build/beatdrop/pw/src/sink_policy.malm"     :includes []}
-   {:project "agents-gw"   :file "projects/agents-gw/malm/amp_session.malm"           :includes []}
    {:project "ane-d"       :file "projects/ane-d/src/governor_core.malm"              :includes []}
    {:project "kaj"         :file "projects/kaj/src/vt.malm"                           :includes ["projects/kaj/src"]}
    {:project "kaj"         :file "projects/kaj/src/tabs.malm"                         :includes ["projects/kaj/src"]}

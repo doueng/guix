@@ -68,8 +68,6 @@
             "eko" {:tier :small-project :repo "~/guix" :subdir "projects/eko"}
             "moonshine-mini" {:tier :small-project :repo "~/guix" :subdir "projects/moonshine-mini"}
             "ane-d" {:tier :big-design :repo "~/guix" :subdir "projects/ane-d"}
-            "agents-gw" {:tier :big-design :repo "~/guix" :subdir "projects/agents-gw"}
-            "agents-ios" {:tier :big-design :repo "~/guix" :subdir "projects/agents-ios"}
             "second-brain" {:tier :small-project :repo "~/guix" :subdir "projects/second-brain"}
             "socratic" {:tier :small-project :repo "~/guix" :subdir "projects/socratic"}
             "oilfm" {:tier :small-project :repo "~/guix" :subdir "projects/oilfm"}

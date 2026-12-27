@@ -6,8 +6,7 @@
 
 (def first-setup
   "What a service needs from its owner before its first start."
-  {"bio-ssh-agent" "before its first start it needs a key: sudo -u bio-ssh-agent bio-ssh-agent init"
-   "agents-gw" "it exits until a phone is pinned: agents-gw keygen, then agents-gw pair; if one is, see ~/.local/state/agents-gw.log"})
+  {"bio-ssh-agent" "before its first start it needs a key: sudo -u bio-ssh-agent bio-ssh-agent init"})
 
 (def agy-turn-services
   "Home services whose restart ends the agy turns they run."

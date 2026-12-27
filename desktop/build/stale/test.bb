@@ -418,7 +418,7 @@
    ["refresh never starts a service that waits for its owner's setup, however long ago it exited"
     (prop-ok? 30
       (prop/for-all [ops gen-disable-ops]
-        (not (auto? (refresh-after "agents-gw" ops)))))]
+        (not (auto? (refresh-after "bio-ssh-agent" ops)))))]
    ["refresh starts a stopped Home service, and leaves a stale utkik or agy-server alone while an agy turn runs or utkik does not answer"
     (reached? 200 fix-seen [:started :no-answer :turn-held :restarted]
       (prop/for-all [name (gen/elements ["utkik" "agy-server" "view" "pipewire"])
