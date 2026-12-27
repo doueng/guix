@@ -247,6 +247,8 @@ pub fn translateKey(code: u32, mods: ModState, kitty_kb_flags: u8, mode_app_curs
             else => {},
         }
     }
+    // eko pastes with Shift+Insert while Cmd (from Cmd+M) may still be held.
+    if (mods.shift and !mods.ctrl and !mods.alt and code == KEY_INSERT) return .{ .action = .paste };
     if (mods.super and !mods.ctrl and !mods.alt) {
         switch (code) {
             KEY_C => return .{ .action = .copy },
