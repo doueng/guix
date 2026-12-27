@@ -11,8 +11,10 @@
            [java.util.concurrent Executors]))
 
 (def http-timeout-ms 15000)
+(def graphql-timeout-ms 25000)
 (def max-rest-concurrency 6)
-(def graphql-chunk-size 30)
+(def graphql-chunk-size 18)
+(def graphql-concurrency 4)
 
 (defn last-line [text]
   (last (remove str/blank? (str/split (str/trim (str text)) #"[\r\n]+"))))
@@ -113,21 +115,28 @@
       {:latest nil :error (str "no matching release/tag for " repo
                                (when (seq prefix) (str " (prefix " prefix ")")))})))
 
-(defn build-graphql-query [repos]
-  (let [aliases (map-indexed (fn [idx r] [(str "r" idx) r]) repos)
-        body (str/join "\n"
-                       (for [[a repo] aliases
-                             :let [[owner rname] (str/split repo #"/" 2)]]
-                         (str "  " a ": repository(owner: " (pr-str owner) ", name: " (pr-str rname) ") {\n"
-                              "    latestRelease { tagName url isDraft isPrerelease }\n"
-                              "    releases(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {\n"
-                              "      nodes { tagName url isDraft isPrerelease }\n"
-                              "    }\n"
-                              "    refs(refPrefix: \"refs/tags/\", first: 30, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {\n"
-                              "      nodes { name }\n"
-                              "    }\n"
-                              "  }")))]
-    [(into {} aliases) (str "query {\n" body "\n}")]))
+(defn build-graphql-query
+  "Build a GraphQL query for repos. By default fetches only releases (fast);
+  pass {:tags? true} to fetch refs/tags/ only for repos without matching releases."
+  ([repos] (build-graphql-query repos {:tags? false}))
+  ([repos {:keys [tags?]}]
+   (let [aliases (map-indexed (fn [idx r] [(str "r" idx) r]) repos)
+         body (str/join "\n"
+                        (for [[a repo] aliases
+                              :let [[owner rname] (str/split repo #"/" 2)]]
+                          (if tags?
+                            (str "  " a ": repository(owner: " (pr-str owner) ", name: " (pr-str rname) ") {\n"
+                                 "    refs(refPrefix: \"refs/tags/\", first: 30, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) {\n"
+                                 "      nodes { name }\n"
+                                 "    }\n"
+                                 "  }")
+                            (str "  " a ": repository(owner: " (pr-str owner) ", name: " (pr-str rname) ") {\n"
+                                 "    latestRelease { tagName url isDraft isPrerelease }\n"
+                                 "    releases(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {\n"
+                                 "      nodes { tagName url isDraft isPrerelease }\n"
+                                 "    }\n"
+                                 "  }"))))]
+     [(into {} aliases) (str "query {\n" body "\n}")])))
 
 (defn parse-graphql-response
   "Return {:repos {repo data} :errors {repo msg}} from a GraphQL JSON map."
@@ -147,6 +156,53 @@
                           :when v]
                       [repo v]))]
     {:repos repos :errors errs}))
+
+(def ^:private gh-token*
+  (delay
+    (or (not-empty (System/getenv "GH_TOKEN"))
+        (not-empty (System/getenv "GITHUB_TOKEN"))
+        (try
+          (let [{:keys [exit out]} (p/shell {:continue true :out :string :err :string}
+                                            "gh" "auth" "token")]
+            (when (zero? exit) (not-empty (str/trim out))))
+          (catch Exception _ nil)))))
+
+(defn- graphql-post [q]
+  (if-let [token @gh-token*]
+    (try
+      (let [resp (http/post "https://api.github.com/graphql"
+                            {:headers {"Authorization" (str "bearer " token)
+                                       "Accept" "application/vnd.github+json"
+                                       "Content-Type" "application/json"
+                                       "User-Agent" "guix-updates"}
+                             :body (json/generate-string {:query q})
+                             :timeout graphql-timeout-ms
+                             :throw false})]
+        (when (and (= 200 (:status resp)) (seq (:body resp)))
+          (json/parse-string (:body resp) true)))
+      (catch Exception _ nil))
+    (let [res (p/shell {:continue true :out :string :err :string}
+                       "gh" "api" "graphql" "-f" (str "query=" q))]
+      (when (and (zero? (:exit res)) (seq (:out res)))
+        (json/parse-string (:out res) true)))))
+
+(defn- fetch-graphql-chunks [repos opts]
+  (let [chunks (vec (partition-all graphql-chunk-size repos))
+        results (map-bounded
+                 graphql-concurrency
+                 (fn [chunk]
+                   (let [[alias->repo q] (build-graphql-query chunk opts)]
+                     (if-let [parsed (graphql-post q)]
+                       (parse-graphql-response alias->repo parsed)
+                       {:fallback (set chunk)})))
+                 chunks)]
+    (reduce (fn [acc r]
+              (-> acc
+                  (update :repos merge (:repos r))
+                  (update :errors merge (:errors r))
+                  (update :fallback into (:fallback r))))
+            {:repos {} :errors {} :fallback #{}}
+            results)))
 
 (defn- rest-github-release [{:keys [repo prefix current] :as item}]
   (try
@@ -173,33 +229,38 @@
       (assoc item :error (last-line (ex-message e))))))
 
 (defn check-github-batch
-  "Batch-check GitHub release items using GraphQL, falling back to REST only if
-  GraphQL fails. Isolates errors per item."
+  "Batch-check GitHub release items using two-pass parallel GraphQL:
+  Pass 1 fetches only releases (fast); Pass 2 fetches refs/tags only for repos
+  that yielded no matching release. Falls back to REST only if GraphQL fails."
   [items]
-  (let [repos (vec (distinct (keep #(or (get-in % [:check :repo]) (:repo %)) items)))
-        fetched (reduce
-                 (fn [acc chunk]
-                   (let [[alias->repo q] (build-graphql-query chunk)
-                         res (p/shell {:continue true :out :string :err :string}
-                                      "gh" "api" "graphql" "-f" (str "query=" q))]
-                     (if (and (zero? (:exit res)) (seq (:out res)))
-                       (let [{:keys [repos errors]} (parse-graphql-response alias->repo (json/parse-string (:out res) true))]
-                         (-> acc
-                             (update :repos merge repos)
-                             (update :errors merge errors)))
-                       (update acc :fallback into chunk))))
-                 {:repos {} :errors {} :fallback #{}}
-                 (partition-all graphql-chunk-size repos))
-        fallback-items (filter #(contains? (:fallback fetched) (or (get-in % [:check :repo]) (:repo %))) items)
+  (let [item-spec (fn [item]
+                    {:repo (or (get-in item [:check :repo]) (:repo item))
+                     :prefix (if (contains? (:check item) :prefix)
+                               (get-in item [:check :prefix])
+                               (:prefix item))
+                     :current (:current item)})
+        repos (vec (distinct (keep #(:repo (item-spec %)) items)))
+        pass1 (fetch-graphql-chunks repos {:tags? false})
+        needs-tags (->> items
+                        (keep (fn [item]
+                                (let [{:keys [repo] :as spec} (item-spec item)]
+                                  (when-let [data (get-in pass1 [:repos repo])]
+                                    (when (nil? (:latest (pick-github-release data spec)))
+                                      repo)))))
+                        distinct
+                        vec)
+        pass2 (if (seq needs-tags)
+                (fetch-graphql-chunks needs-tags {:tags? true})
+                {:repos {} :errors {} :fallback #{}})
+        fetched {:repos (merge-with merge (:repos pass1) (:repos pass2))
+                 :errors (merge (:errors pass1) (:errors pass2))
+                 :fallback (into (:fallback pass1) (:fallback pass2))}
+        fallback-items (filter #(contains? (:fallback fetched) (:repo (item-spec %))) items)
         fallback-by-key (into {}
                               (map (juxt (juxt :source :name) identity)
                                    (map-bounded max-rest-concurrency rest-github-release fallback-items)))]
     (mapv (fn [item]
-            (let [repo (or (get-in item [:check :repo]) (:repo item))
-                  prefix (if (contains? (:check item) :prefix)
-                           (get-in item [:check :prefix])
-                           (:prefix item))
-                  spec {:repo repo :prefix prefix :current (:current item)}]
+            (let [{:keys [repo] :as spec} (item-spec item)]
               (cond
                 (contains? (:fallback fetched) repo)
                 (get fallback-by-key [(:source item) (:name item)])
@@ -516,17 +577,29 @@
                                  (some->> log (str "build log: "))]))))
 
 (defn check-channels
-  "Check channel commits and (when any channel moved) evaluate package-level impact
-  and prunable overrides via guix time-machine in one coherent step."
-  [{:keys [guix repo home channels-file pins-data builder-flags warn!]} items]
-  (let [checked (mapv check-git-head items)
-        moved? (some #(and (:latest %) (not= (:current %) (:latest %))) checked)]
-    (if-not moved?
+  "Check channel commits via git ls-remote. Reuses cached :impact/:prunable when
+  a channel's latest commit has not changed; only evaluates package-level impact
+  via guix time-machine when :impact? is true."
+  [{:keys [guix repo home channels-file pins-data builder-flags warn! impact? cache-data guix-introspect]} items]
+  (let [checked (mapv (fn [item]
+                        (let [res (check-git-head item)
+                              cached (get-in cache-data [:latest ["channel" (:name res)]])]
+                          (if (and (:latest res)
+                                   (= (:latest res) (:latest cached))
+                                   (contains? cached :impact))
+                            (assoc res :impact (:impact cached) :prunable (:prunable cached))
+                            res)))
+                      items)
+        needs-eval? (some #(and (:latest %)
+                                (not= (:current %) (:latest %))
+                                (not (contains? % :impact)))
+                          checked)]
+    (if-not (and impact? needs-eval?)
       checked
-      (let [installed (installed-guix-packages guix home)
+      (let [installed (or (:installed guix-introspect) (installed-guix-packages guix home))
             pin-names (into (set (map :name (:packages pins-data)))
                             (map :name (:overrides pins-data)))
-            info (introspect-guix-packages guix repo (map :name installed))
+            info (or (:info guix-introspect) (introspect-guix-packages guix repo (map :name installed)))
             upstream-pkgs (remove #(or (pin-names (:name %)) (get-in info [(:name %) :custom?])) installed)
             override-names (map :name (:overrides pins-data))
             all-names (distinct (concat (map :name upstream-pkgs) override-names))
@@ -546,7 +619,12 @@
           (spit bumped-file (pins/bump-channels (slurp channels-file) checked))
           (when warn!
             (warn! "channel: evaluating bumped channels for package impact (first run per bump takes minutes)..."))
-          (let [now-vers (versions guix "repl" "--" script names-file)
+          (let [now-vers (if (:info guix-introspect)
+                           (into {} (for [{:keys [name current]} upstream-pkgs
+                                          :let [v (or (get-in info [name :version]) current)]
+                                          :when v]
+                                      [name {:version v}]))
+                           (versions guix "repl" "--" script names-file))
                 later-vers (try
                              (apply versions guix "time-machine" "-C" bumped-file
                                     (concat (builder-flags) ["--" "repl" "--" script names-file]))

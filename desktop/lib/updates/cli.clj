@@ -118,12 +118,20 @@
            :check {:type :github-release :repo (:repo o) :prefix nil}
            :then #{"make prebuild" "make home" "make switch"})))
 
-(defn- release-inventory [{:keys [guix repo home channels-file]} pins-data cache-data]
-  (let [installed (check/installed-guix-packages guix home)
-        pin-names (into (set (map :name (:packages pins-data)))
+(defn- guix-introspection [{:keys [guix repo home cache-file]}]
+  (let [key (cache/introspect-cache-key guix repo home)]
+    (or (cache/read-introspect-cache cache-file key)
+        (let [installed (check/installed-guix-packages guix home)
+              info (check/introspect-guix-packages guix repo (map :name installed))
+              data {:installed installed :info info}]
+          (when (seq installed)
+            (cache/write-introspect-cache! cache-file key data))
+          data))))
+
+(defn- release-inventory [{:keys [channels-file]} pins-data cache-data {:keys [installed info]}]
+  (let [pin-names (into (set (map :name (:packages pins-data)))
                         (map :name (:overrides pins-data)))
         candidates (remove #(pin-names (:name %)) installed)
-        info (check/introspect-guix-packages guix repo (map :name candidates))
         channel-impact (apply merge (keep #(get-in cache-data [:latest ["channel" (:name %)] :impact])
                                           (pins/parse-channels (slurp channels-file))))]
     (sort-by :name
@@ -177,10 +185,11 @@
 (defn inventory [ctx parsed-sels cache-data]
   (let [wanted (if (empty? parsed-sels) valid-sources (set (map :source parsed-sels)))
         pins-data (pins/read-pins (:pins-file ctx))
+        introspect* (delay (guix-introspection ctx))
         loaders {"channel" #(channel-inventory ctx)
                  "package" #(package-inventory pins-data)
                  "override" #(override-inventory pins-data)
-                 "release" #(release-inventory ctx pins-data cache-data)
+                 "release" #(release-inventory ctx pins-data cache-data @introspect*)
                  "vendored" #(vendored-inventory pins-data)
                  "skills" #(skills-inventory ctx)
                  "flatpak" #(check/flatpak-installed)
@@ -198,6 +207,7 @@
     (validate-matched-items! parsed-sels flat)
     {:items selected
      :pins pins-data
+     :guix-introspect (when (realized? introspect*) @introspect*)
      :all-names-by-source (into {}
                                 (for [[src xs] all-by-source
                                       :when (not-any? :error xs)]
@@ -223,8 +233,8 @@
 
 (defn refresh-items!
   "Check stale items using orthogonal checkers (batching all GitHub release
-  checks across package/override/release into one GraphQL round-trip)."
-  [ctx items pins-data]
+  checks across package/override/release into parallel two-pass GraphQL)."
+  [ctx items pins-data & [{:keys [cache-data guix-introspect]}]]
   (check/reset-checkout-session!)
   (let [by-kind (group-by (fn [item]
                             (cond
@@ -235,7 +245,11 @@
                           (remove :error items))
         tasks (cond-> []
                 (seq (:channel by-kind))
-                (conj #(check/check-channels (assoc ctx :pins-data pins-data) (:channel by-kind)))
+                (conj #(check/check-channels (assoc ctx
+                                                    :pins-data pins-data
+                                                    :cache-data cache-data
+                                                    :guix-introspect guix-introspect)
+                                             (:channel by-kind)))
 
                 (seq (:github-release by-kind))
                 (conj #(check/check-github-batch (:github-release by-kind)))
@@ -263,7 +277,7 @@
   (let [now (java.time.Instant/now)
         now-str (str now)
         cache-data (cache/read-cache (:cache-file ctx) (:warn! ctx))
-        {:keys [items pins all-names-by-source]} (inventory ctx parsed-sels cache-data)
+        {:keys [items pins all-names-by-source guix-introspect]} (inventory ctx parsed-sels cache-data)
         {:keys [stale fresh reasons]} (case mode
                                         :all {:stale (vec (remove :error items)) :fresh [] :reasons (zipmap (distinct (map :source items)) (repeat #{"--refresh"}))}
                                         :none {:stale [] :fresh items :reasons {}}
@@ -284,7 +298,8 @@
                     (when (seq kept-sources) " (updates --refresh looks again)")
                     ".")))
     (let [final-cache (if (seq stale)
-                        (let [checked (refresh-items! ctx stale pins)
+                        (let [checked (refresh-items! ctx stale pins {:cache-data cache-data
+                                                                      :guix-introspect guix-introspect})
                               updated (cache/merge-results cache-data checked now-str
                                                            {:prune-sources all-names-by-source
                                                             :valid-sources valid-sources})]
@@ -338,15 +353,18 @@
 (defn print-channel-impact [items]
   (doseq [{:keys [source name impact prunable] :as item} items
           :when (and (= "channel" source) (outdated? item))]
-    (when (seq impact)
-      (println (str "\nGuix package changes in channel/" name " (" (count impact) "):"))
-      (doseq [[pkg {:keys [before after]}] (take 30 impact)]
-        (println (str "  " pkg "  " before " -> " after)))
-      (when (> (count impact) 30)
-        (println (str "  ... and " (- (count impact) 30) " more"))))
-    (when (seq prunable)
-      (println (str "\nOverrides Guix has caught up to (run `updates prune`): "
-                    (str/join ", " (map #(str (:name %) " (" (:override %) " <= " (:guix %) ")") prunable)))))))
+    (if (contains? item :impact)
+      (do
+        (when (seq impact)
+          (println (str "\nGuix package changes in channel/" name " (" (count impact) "):"))
+          (doseq [[pkg {:keys [before after]}] (take 30 impact)]
+            (println (str "  " pkg "  " before " -> " after)))
+          (when (> (count impact) 30)
+            (println (str "  ... and " (- (count impact) 30) " more"))))
+        (when (seq prunable)
+          (println (str "\nOverrides Guix has caught up to (run `updates prune`): "
+                        (str/join ", " (map #(str (:name %) " (" (:override %) " <= " (:guix %) ")") prunable))))))
+      (println (str "\nGuix package impact for channel/" name " not evaluated (run `updates refresh --impact channel`).")))))
 
 (defn print-status [items]
   (let [shown (filter outdated? items)
@@ -454,13 +472,13 @@
   (println "usage: updates [status|list|refresh|diff|apply|prune] [FLAGS] [SOURCE[/NAME] ...]")
   (println (str "sources: " (str/join " " source-order)))
   (println "aliases: guix->channel  github|vendor|hand->package  latest->override  upstream->vendored")
-  (println "flags:   --refresh  --cached  --dry-run  --edn  --json  --no-build  --no-prebuild  -h/--help")
+  (println "flags:   --refresh  --cached  --impact  --dry-run  --edn  --json  --no-build  --no-prebuild  -h/--help")
   (println (str "Cache auto-refreshes stale items older than " cache/default-max-age-hours
-                " h (UPDATES_MAX_AGE_HOURS) or after pins change; --cached is strictly offline."))
+                " h (UPDATES_MAX_AGE_HOURS) or after pins change; --cached is strictly offline; --impact runs guix time-machine for channel diffs."))
   (System/exit exit-code))
 
 (def known-flags
-  #{"--refresh" "--cached" "--dry-run" "--edn" "--json" "--no-build" "--no-prebuild" "-h" "--help"})
+  #{"--refresh" "--cached" "--impact" "--dry-run" "--edn" "--json" "--no-build" "--no-prebuild" "-h" "--help"})
 
 (def known-commands #{"status" "list" "refresh" "diff" "apply" "prune"})
 
@@ -505,17 +523,20 @@
     (when help (usage 0))
     (let [structured (cond (flags "--edn") :edn (flags "--json") :json :else nil)
           ctx (make-context repo {:quiet? (boolean structured)
+                                  :impact? (boolean (flags "--impact"))
                                   :no-build? (boolean (flags "--no-build"))
                                   :no-prebuild? (boolean (flags "--no-prebuild"))})]
       (when-not structured (println (revision repo)))
       (case command
         ("status" "refresh")
-        (let [{:keys [items]} (resolve-latest! ctx selectors mode)]
+        (let [builder-fut (when (and (not structured) (not= mode :none))
+                            (future (ap/read-builder-status)))
+              {:keys [items]} (resolve-latest! ctx selectors mode)]
           (if structured
             (structured-output items structured)
             (let [has-errors (print-status items)
-                  builder-err (when-not (= mode :none)
-                                (let [st (ap/read-builder-status)]
+                  builder-err (when builder-fut
+                                (let [st @builder-fut]
                                   (println (ap/format-builder-status st))
                                   (not (:ok? st))))]
               (when (or has-errors builder-err) (System/exit 1)))))

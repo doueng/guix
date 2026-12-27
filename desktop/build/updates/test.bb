@@ -174,14 +174,42 @@
 
 (deftest graphql-partial-errors-isolate-broken-repo
   (let [[a->r q] (check/build-graphql-query ["good/repo" "gone/repo"])
+        [_ q-tags] (check/build-graphql-query ["tags/only"] {:tags? true})
         parsed (check/parse-graphql-response
                 a->r
                 {:data {:r0 {:latestRelease {:tagName "v2.0.0" :url "https://gh/2" :isDraft false :isPrerelease false}}
                         :r1 nil}
                  :errors [{:path ["r1"] :message "Could not resolve to a Repository"}]})]
     (is (str/includes? q "repository(owner: \"good\", name: \"repo\")"))
+    (is (not (str/includes? q "refs/tags/")) "pass 1 query skips slow refs/tags/ sort")
+    (is (str/includes? q-tags "refs/tags/") "pass 2 query fetches refs/tags/ on demand")
     (is (contains? (:repos parsed) "good/repo"))
     (is (= "Could not resolve to a Repository" (get-in parsed [:errors "gone/repo"])))))
+
+(deftest introspect-cache-and-opt-in-channel-impact
+  (let [dir (fs/create-temp-dir {:prefix "updates-introspect-cache-"})
+        cf (str (fs/path dir "latest.edn"))
+        key-a {:schema 1 :guix "/gnu/store/g1" :profiles ["/gnu/store/p1" nil] :modules []}
+        key-b (assoc key-a :profiles ["/gnu/store/p2" nil])
+        payload {:installed [{:name "fd" :current "10.5.2"}] :info {"fd" {:version "10.5.2"}}}]
+    (try
+      (is (nil? (cache/read-introspect-cache cf key-a)))
+      (cache/write-introspect-cache! cf key-a payload)
+      (is (= payload (cache/read-introspect-cache cf key-a)) "matching profile key hits cache")
+      (is (nil? (cache/read-introspect-cache cf key-b)) "changed profile realpath invalidates cache")
+      (finally (fs/delete-tree dir))))
+  (with-redefs [check/check-git-head (fn [item] (assoc item :latest sha-b :compare "https://codeberg.org/guix/guix"))] ; test-hygiene: ok, stub git ls-remote boundary
+    (let [ch {:source "channel" :name "guix" :current sha-a}
+          fast (check/check-channels {:impact? false :cache-data {:latest {}}} [ch])
+          reused (check/check-channels {:impact? false
+                                        :cache-data {:latest {["channel" "guix"] {:latest sha-b
+                                                                                  :impact {"fd" {:before "1" :after "2"}}
+                                                                                  :prunable []}}}}
+                                       [ch])]
+      (is (= sha-b (:latest (first fast))))
+      (is (not (contains? (first fast) :impact)) "default refresh skips guix time-machine")
+      (is (= {"fd" {:before "1" :after "2"}} (:impact (first reused)))
+          "cached impact is preserved when channel commit matches"))))
 
 (deftest github-repo-url-parser-keeps-dots-in-repo-names
   (is (= "owner/foo.nvim" (check/github-repo-from-url "git+https://github.com/owner/foo.nvim.git")))

@@ -13,6 +13,44 @@
     (str (or (System/getenv "XDG_CACHE_HOME") (str home "/.cache"))
          "/updates/latest.edn")))
 
+(def introspect-schema-version 1)
+
+(defn introspect-cache-file [cache-file]
+  (str (fs/path (fs/parent (fs/path cache-file)) "introspect.edn")))
+
+(defn introspect-cache-key [guix repo home]
+  (let [real-if-exists #(when (and % (fs/exists? %)) (str (fs/real-path %)))
+        mod-dir (fs/path repo "modules" "engstrand")
+        modules (if (fs/directory? mod-dir)
+                  (->> (fs/glob mod-dir "**.scm")
+                       (map (fn [p]
+                              [(str (fs/relativize mod-dir p))
+                               (.toMillis (fs/last-modified-time p))
+                               (fs/size p)]))
+                       sort
+                       vec)
+                  [])]
+    {:schema introspect-schema-version
+     :guix (real-if-exists guix)
+     :profiles [(real-if-exists (str home "/.guix-home/profile"))
+                (real-if-exists "/run/current-system/profile")]
+     :modules modules}))
+
+(defn read-introspect-cache [cache-file key]
+  (let [f (introspect-cache-file cache-file)]
+    (when (fs/exists? f)
+      (try
+        (let [v (edn/read-string (slurp f))]
+          (when (and (map? v) (= key (:key v)) (vector? (:installed v)) (map? (:info v)))
+            {:installed (:installed v) :info (:info v)}))
+        (catch Exception _ nil)))))
+
+(defn write-introspect-cache! [cache-file key data]
+  (pins/write-atomic! (introspect-cache-file cache-file)
+                      (pr-str {:key key
+                               :installed (vec (:installed data))
+                               :info (:info data)})))
+
 (defn empty-cache []
   {:schema schema-version :refreshed {} :latest {}})
 
