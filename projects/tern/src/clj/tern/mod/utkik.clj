@@ -719,8 +719,14 @@
                     (t/message (or message (str "forked " thread " as " id)))
                     (when id (swap! inbox assoc :goto id) (refresh!))))))))
 
-(defcommand utkik-read "Mark the thread read (r, m)." []
-  (let [thread (thread-here)] (act! :read! {:thread thread})))
+(defcommand utkik-read "Mark the thread read (r, m); the cursor steps to the next row so the read one's move doesn't drag it along." []
+  (let [thread (thread-here)
+        st @inbox
+        ids (v/shown-ids (shown-data st) (:show-archived st))
+        i (first (keep-indexed #(when (= %2 thread) %1) ids))
+        next-id (when (and i (= thread (:selected st))) (or (get ids (inc i)) (when (pos? i) (get ids (dec i)))))]
+    (when next-id (swap! inbox assoc :goto next-id))
+    (act! :read! {:thread thread})))
 
 (defcommand utkik-read-all "Mark every thread read (M)." [] (act! :read! {:all true} "all read"))
 
