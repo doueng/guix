@@ -698,6 +698,49 @@ pub fn fenceSignaled(fd: i32) bool {
     return linux.errno(rc) == .SUCCESS and rc > 0 and (pfd[0].revents & linux.POLL.IN) != 0;
 }
 
+const SyncFenceInfo = extern struct {
+    obj_name: [32]u8 = @splat(0),
+    driver_name: [32]u8 = @splat(0),
+    status: i32 = 0,
+    flags: u32 = 0,
+    timestamp_ns: u64 = 0,
+};
+
+const SyncFileInfo = extern struct {
+    name: [32]u8 = @splat(0),
+    status: i32 = 0,
+    flags: u32 = 0,
+    num_fences: u32 = 0,
+    pad: u32 = 0,
+    sync_fence_info: u64 = 0,
+};
+
+const SYNC_IOC_FILE_INFO: u32 = 0xC038_3E04;
+
+comptime {
+    if (@sizeOf(SyncFenceInfo) != 80) @compileError("SyncFenceInfo ABI mismatch");
+    if (@sizeOf(SyncFileInfo) != 56) @compileError("SyncFileInfo ABI mismatch");
+}
+
+/// Non-blocking query of a signaled sync_file fence's completion timestamp
+/// (CLOCK_MONOTONIC ns). Returns null if unsignaled or unsupported.
+pub fn fenceTimestampNs(fd: i32) ?u64 {
+    if (fd < 0 or !fenceSignaled(fd)) return null;
+    var fences: [4]SyncFenceInfo = @splat(.{});
+    var info: SyncFileInfo = .{
+        .num_fences = fences.len,
+        .sync_fence_info = @intFromPtr(&fences),
+    };
+    const rc = linux.ioctl(fd, SYNC_IOC_FILE_INFO, @intFromPtr(&info));
+    if (linux.errno(rc) != .SUCCESS or info.num_fences == 0) return null;
+    const n = @min(@as(usize, info.num_fences), fences.len);
+    var max_ts: u64 = 0;
+    for (fences[0..n]) |f| {
+        if (f.timestamp_ns > max_ts) max_ts = f.timestamp_ns;
+    }
+    return if (max_ts > 0) max_ts else null;
+}
+
 fn addPlaneOff(batch: *AtomicBatch, pl: DrmPlaneInfo) bool {
     return batch.beginObj(pl.plane_id) and batch.addProp(pl.prop_fb_id, 0) and batch.addProp(pl.prop_crtc_id, 0);
 }

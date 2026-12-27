@@ -1397,14 +1397,34 @@ pub const Compositor = struct {
                 continue;
             };
             const pw = self.scene.placed(w.id) orelse continue;
-            if (s.current.has_damage and s.current.damage.w > 0 and s.current.damage.h > 0) {
+            const has_sub = s.current.has_damage and s.current.damage.w > 0 and s.current.damage.h > 0;
+            if (has_sub) {
                 self.recordWindowDamage(w.id, s.current.damage.x, s.current.damage.y, s.current.damage.w, s.current.damage.h);
             } else {
                 self.recordWindowDamage(w.id, 0, 0, pw.w, pw.h);
             }
             const s_: f32 = self.scale;
-            const slot = physRect(.{ .x = @as(f32, @floatFromInt(pw.x)) * s_, .y = @as(f32, @floatFromInt(pw.y)) * s_, .w = @as(f32, @floatFromInt(pw.w)) * s_, .h = @as(f32, @floatFromInt(pw.h)) * s_ }, 2);
-            if (pw.glass) self.scene.addOwnDamage(w.id, slot) else self.scene.addDamage(slot);
+            const unscaled = if (self.windowView(w)) |v|
+                (v.x == 0 and v.y == 0 and @abs(v.w - @as(f32, @floatFromInt(pw.w))) < 0.5 and @abs(v.h - @as(f32, @floatFromInt(pw.h))) < 0.5)
+            else
+                true;
+            const dmg = if (has_sub and unscaled) blk: {
+                const dx = @max(@as(f32, @floatFromInt(s.current.damage.x)), 0);
+                const dy = @max(@as(f32, @floatFromInt(s.current.damage.y)), 0);
+                const max_w = @max(@as(f32, @floatFromInt(pw.w)) - dx, 0);
+                const max_h = @max(@as(f32, @floatFromInt(pw.h)) - dy, 0);
+                const dw = @min(@as(f32, @floatFromInt(s.current.damage.w)), max_w);
+                const dh = @min(@as(f32, @floatFromInt(s.current.damage.h)), max_h);
+                if (dw > 0 and dh > 0)
+                    break :blk physRect(.{
+                        .x = (@as(f32, @floatFromInt(pw.x)) + dx) * s_,
+                        .y = (@as(f32, @floatFromInt(pw.y)) + dy) * s_,
+                        .w = dw * s_,
+                        .h = dh * s_,
+                    }, 2);
+                break :blk physRect(.{ .x = @as(f32, @floatFromInt(pw.x)) * s_, .y = @as(f32, @floatFromInt(pw.y)) * s_, .w = @as(f32, @floatFromInt(pw.w)) * s_, .h = @as(f32, @floatFromInt(pw.h)) * s_ }, 2);
+            } else physRect(.{ .x = @as(f32, @floatFromInt(pw.x)) * s_, .y = @as(f32, @floatFromInt(pw.y)) * s_, .w = @as(f32, @floatFromInt(pw.w)) * s_, .h = @as(f32, @floatFromInt(pw.h)) * s_ }, 2);
+            if (pw.glass) self.scene.addOwnDamage(w.id, dmg) else self.scene.addDamage(dmg);
         }
     }
 
@@ -1416,8 +1436,15 @@ pub const Compositor = struct {
         const s: f32 = self.scale;
         for (wins) |w| {
             if (!pool.hasNeedsRepaint(w.win_id)) continue;
-            const slot = physRect(.{ .x = @as(f32, @floatFromInt(w.x)) * s, .y = @as(f32, @floatFromInt(w.y)) * s, .w = @as(f32, @floatFromInt(w.w)) * s, .h = @as(f32, @floatFromInt(w.h)) * s }, 2);
-            if (w.glass) self.scene.addOwnDamage(w.win_id, slot) else self.scene.addDamage(slot);
+            const wx = @as(f32, @floatFromInt(w.x)) * s;
+            const wy = @as(f32, @floatFromInt(w.y)) * s;
+            const ww = @as(f32, @floatFromInt(w.w)) * s;
+            const wh = @as(f32, @floatFromInt(w.h)) * s;
+            const dmg = if (pool.damageSubRectFor(w.win_id, ww, wh)) |sub|
+                physRect(.{ .x = wx + sub[0], .y = wy + sub[1], .w = sub[2], .h = sub[3] }, 2)
+            else
+                physRect(.{ .x = wx, .y = wy, .w = ww, .h = wh }, 2);
+            if (w.glass) self.scene.addOwnDamage(w.win_id, dmg) else self.scene.addDamage(dmg);
         }
     }
 

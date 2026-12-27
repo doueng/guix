@@ -196,6 +196,8 @@ pub const OutputRenderer = struct {
     dirty: bool = true,
     frames: u64 = 0,
     gpu_sample_ns: u64 = 0,
+    gpu_sample_fence: i32 = -1,
+    gpu_sample_start_ns: u64 = 0,
 
     soft_fb: []u32 = &.{},
     soft_surfaces: [wl_server.MAX_SURFACES]SoftSurface = @splat(.{}),
@@ -311,6 +313,7 @@ pub const OutputRenderer = struct {
         if (self.soft_fb.len > 0) gpa.free(self.soft_fb);
         self.soft_fb = &.{};
         for (&self.out_fences) |*f| closeFd(f);
+        closeFd(&self.gpu_sample_fence);
         self.planes.dev.close();
         if (self.gpu_ready) {
             for (&self.scanout, &self.fb_ids) |*sb, *fb| {
@@ -920,19 +923,37 @@ pub const OutputRenderer = struct {
         self.limitList(if (self.slot_full[slot]) null else self.slot_damage[slot], &rep);
         self.slot_full[slot] = false;
         self.slot_damage[slot] = .{};
+        // Harvest previous async GPU fence timing sample without blocking the render thread.
+        if (self.gpu_sample_fence >= 0 and drm_dcp.fenceSignaled(self.gpu_sample_fence)) {
+            if (drm_dcp.fenceTimestampNs(self.gpu_sample_fence)) |ts| {
+                if (ts >= self.gpu_sample_start_ns) {
+                    const dt_us = (ts - self.gpu_sample_start_ns) / 1000;
+                    rep.gpu_us = @intCast(@min(dt_us, std.math.maxInt(u32)));
+                }
+            }
+            closeFd(&self.gpu_sample_fence);
+        }
         const t0 = monoNs();
         const st = self.gpu.drawCached(&self.list, &self.scanout[slot].target, self.atlas, self.cache_glass);
-        if (t0 >= self.gpu_sample_ns) {
-            self.gpu.finish();
-            rep.gpu_us = elapsedUs(t0);
-            self.gpu_sample_ns = t0 + std.time.ns_per_s;
-        }
         rep.skipped = st.skipped;
         rep.bg_built = st.bg_built;
         rep.rendered = true;
         var in_fence = self.gpu.createFenceFd();
         defer closeFd(&in_fence);
-        if (in_fence < 0) self.gpu.finish();
+        if (in_fence < 0) {
+            self.gpu.finish();
+            if (t0 >= self.gpu_sample_ns) {
+                rep.gpu_us = elapsedUs(t0);
+                self.gpu_sample_ns = t0 + std.time.ns_per_s;
+            }
+        } else if (t0 >= self.gpu_sample_ns and self.gpu_sample_fence < 0) {
+            const dup_rc = linux.fcntl(in_fence, linux.F.DUPFD_CLOEXEC, @as(usize, 0));
+            if (linux.errno(dup_rc) == .SUCCESS) {
+                self.gpu_sample_fence = @intCast(dup_rc);
+                self.gpu_sample_start_ns = t0;
+            }
+            self.gpu_sample_ns = t0 + std.time.ns_per_s;
+        }
         var out_fence: i32 = -1;
         const frame: drm_dcp.FrameCommit = .{ .primary_fb_id = self.fb_ids[slot], .plan = if (plan.overlay != null) planes.plan else .{}, .in_fence_fd = in_fence, .out_fence = &out_fence };
         var batch: drm_dcp.AtomicBatch = .{};

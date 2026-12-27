@@ -1810,7 +1810,26 @@ pub const Daemon = struct {
             }
             const phone_end = nfds;
 
-            _ = linux.poll(&pfds, nfds, 30);
+            var poll_ms: i32 = 500;
+            if (self.segel.reconcile_fd >= 0 or self.life.reload == .requested or self.copy.running()) {
+                poll_ms = 16;
+            } else {
+                for (&self.ctl_clients) |*c| {
+                    if (c.fd >= 0) {
+                        poll_ms = 16;
+                        break;
+                    }
+                }
+                if (poll_ms > 16) {
+                    for (&self.panes) |*p| {
+                        if (p.used and (p.full_dirty or p.reattach_due or p.pty_hung_up)) {
+                            poll_ms = 16;
+                            break;
+                        }
+                    }
+                }
+            }
+            _ = linux.poll(&pfds, nfds, poll_ms);
             const t_ms = nowMs();
             _ = self.copy.running();
 

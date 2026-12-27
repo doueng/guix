@@ -534,6 +534,63 @@ pub const Sgtg2Pool = struct {
         return false;
     }
 
+    /// Return a window-local physical pixel sub-rect {x, y, w, h} covering the
+    /// dirty region of WIN_ID's SGTG2 surface, or null when a full-window
+    /// repaint is required (FLAG_FULL_DAMAGE, multiple surfaces, or no partial info).
+    pub fn damageSubRectFor(self: *const Sgtg2Pool, win_id: u64, win_w_px: f32, win_h_px: f32) ?[4]f32 {
+        var found: ?*const SurfaceEntry = null;
+        for (&self.surfaces) |*s| {
+            if (!s.used or s.win_id != win_id or !s.needs_repaint) continue;
+            if (found != null) return null;
+            found = s;
+        }
+        const s = found orelse return null;
+        const sl = s.slab orelse return null;
+        const res = sgtg2.beginRead(sl) orelse return null;
+        const m = &res.meta;
+        if ((m.flags & sgtg2.FLAG_FULL_DAMAGE) != 0) return null;
+        if (m.damage_rect_count > 0 and m.damage_rect_count <= sgtg2.MAX_DAMAGE_RECTS) {
+            var x0: f32 = win_w_px;
+            var y0: f32 = win_h_px;
+            var x1: f32 = 0;
+            var y1: f32 = 0;
+            for (m.damage_rects[0..m.damage_rect_count]) |r| {
+                if (r[2] <= 0 or r[3] <= 0) continue;
+                const rx0: f32 = @max(0, @as(f32, @floatFromInt(r[0])));
+                const ry0: f32 = @max(0, @as(f32, @floatFromInt(r[1])));
+                const rx1: f32 = @min(win_w_px, rx0 + @as(f32, @floatFromInt(r[2])));
+                const ry1: f32 = @min(win_h_px, ry0 + @as(f32, @floatFromInt(r[3])));
+                if (rx1 <= rx0 or ry1 <= ry0) continue;
+                x0 = @min(x0, rx0);
+                y0 = @min(y0, ry0);
+                x1 = @max(x1, rx1);
+                y1 = @max(y1, ry1);
+            }
+            if (x1 > x0 and y1 > y0) return .{ x0, y0, x1 - x0, y1 - y0 };
+        }
+        // Only derive row bands from row_dirty for grid-only frames (no arbitrary spans/rects/images).
+        if (m.span_count == 0 and m.rect_count == 0 and m.image_count == 0 and m.table_count == 0) {
+            const metrics = m.resolveMetrics(sl.header());
+            if (metrics.cell_h == 0) return null;
+            var min_row: ?usize = null;
+            var max_row: usize = 0;
+            for (m.row_dirty, 0..) |bits, wi| {
+                if (bits == 0) continue;
+                const lo = wi * 64 + @ctz(bits);
+                const hi = wi * 64 + (63 - @clz(bits));
+                if (min_row == null) min_row = lo;
+                max_row = hi;
+            }
+            const r0 = min_row orelse return null;
+            const ch: f32 = @floatFromInt(metrics.cell_h);
+            // Pad by 1 row vertically for cursor/descender/padding safety.
+            const y0 = @max(0, @as(f32, @floatFromInt(r0)) * ch - ch);
+            const y1 = @min(win_h_px, @as(f32, @floatFromInt(max_row + 2)) * ch);
+            if (y1 > y0) return .{ 0, y0, win_w_px, y1 - y0 };
+        }
+        return null;
+    }
+
     pub fn hasReadySurface(self: *const Sgtg2Pool, win_id: u64) bool {
         for (self.surfaces) |s| {
             if (s.used and s.win_id == win_id) {
