@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="How utkik, the decision inbox, works and how to use it: threads, cards, connectors, policy, tickets, budget and the CLI, with real output from this machine.">
+<meta name="varv-doc" content="T1055">
+<meta name="doc-kind" content="guide">
+<meta name="doc-status" content="living">
+<title>utkik, from the ground up</title>
+<link rel="stylesheet" href="assets/tufte-fonts.css">
+<style>
+/* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
+   for text, standing in for the FT's Metric; Newsreader (Production Type, https://github.com/productiontype/Newsreader)
+   at opsz 60 for the title, standing in for Financier Display. */
+
+
+
+
+:root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--paper:#fff1e5;
+ --serif:'Source Serif 4',Georgia,'Noto Serif',serif;
+ --display:'Newsreader Display','Source Serif 4',Georgia,serif;
+ --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+html{font-size:15px;-webkit-text-size-adjust:100%}
+body{margin:0 auto;max-width:1400px;width:87.5%;padding:0 0 4rem 12.5%;background:var(--paper);color:var(--ink);
+ font-family:var(--serif);counter-reset:sn;font-variant-numeric:oldstyle-nums}
+h1{font-family:var(--display);font-weight:400;font-size:3.2rem;line-height:1.05;margin:3rem 0 .8rem}
+h2{font-weight:400;font-style:italic;font-size:2rem;line-height:1.1;margin:2.2rem 0 .4rem}
+h3{font-weight:400;font-style:italic;font-size:1.5rem;line-height:1.2;margin:1.5rem 0 .3rem}
+h1,h2,h3{text-wrap:balance}
+.subtitle{font-style:italic;font-size:1.6rem;line-height:1.2;margin:0 0 1.5rem;width:55%}
+p,ul,ol,dl,.so,.multiples,figure{width:55%}
+p,li,dd,.so{font-size:1.3rem;line-height:1.35}
+p{margin:.7em 0}ul,ol{margin:.7em 0;padding-left:1.4rem}li{margin:.25em 0}
+a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.05em}a:hover{color:var(--ink)}
+.newthought{font-variant:small-caps;letter-spacing:.03em;font-size:1.1em}
+b,strong{font-weight:600}
+/* Sidenotes: numbered notes in the right margin on wide screens, inline blocks on a phone. */
+.sn{counter-increment:sn}
+.sn::after{content:counter(sn);font-size:.75rem;vertical-align:super;line-height:0;margin-left:.1rem;font-variant-numeric:lining-nums}
+.sidenote::before{content:counter(sn) ' ';font-size:.8rem;vertical-align:super;line-height:0;font-variant-numeric:lining-nums}
+.sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1.05rem;line-height:1.25;position:relative;color:var(--ink)}
+.sidenote code,.marginnote code{font-size:.85rem}
+/* Code is set off by a hairline, not a box. Output is grey. */
+code{font-family:var(--mono);font-size:.85em;overflow-wrap:break-word}
+pre{font-family:var(--mono);font-size:1rem;line-height:1.35;margin:.8rem 0;padding:.1rem 0 .1rem 1rem;border-left:1px solid var(--ink);overflow-x:auto;max-width:80%}
+pre code{font-size:inherit}
+pre.out{color:var(--out);border-left-color:var(--rule)}
+.so{margin:.9rem 0 .3rem;padding-top:.4rem;border-top:1px solid var(--rule);font-style:italic}
+.so b{font-style:normal;font-variant:small-caps;font-weight:400;letter-spacing:.05em;font-size:1.05em}
+figure{margin:1.2rem 0;padding:0}
+figure svg{display:block;width:100%;height:auto;max-width:560px;overflow:visible}
+figcaption{float:right;clear:right;margin-right:-60%;width:50%;font-size:1.05rem;line-height:1.25}
+svg text{font-family:var(--serif);fill:var(--ink)}
+svg .mono{font-family:var(--mono)}
+/* Small multiples: the same little picture repeated, one change each. */
+.multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem 1.4rem;margin:1.5rem 0}
+.multiples figure{width:auto;margin:0}
+.multiples svg{max-width:none}
+.multiples figcaption{float:none;margin:.2rem 0 0;padding:0;border:0;width:auto;font-size:1rem}
+table{border-collapse:collapse;font-size:1.1rem;line-height:1.35;margin:1rem 0;max-width:55%}
+th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.2rem 1rem .2rem 0}
+td{padding:.2rem 1rem .2rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
+td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
+.contents{font-size:1.05rem;line-height:1.4}
+.contents ol{width:auto;padding-left:1.2rem;margin:.3rem 0}.contents li{font-size:1.05rem;margin:0}
+.dim{color:var(--soft)}.red{color:var(--accent)}
+@media (max-width:760px){
+ html{font-size:14px}
+ body{width:100%;padding:0 1.1rem 3rem}
+ h1{font-size:2.1rem;margin-top:2rem}h2{font-size:1.6rem}
+ .subtitle,p,ul,ol,dl,.so,.multiples,figure{width:100%}
+ table{max-width:100%}
+ p,li,dd,.so{font-size:1.2rem;line-height:1.35}
+ .sidenote,.marginnote,figcaption{display:block;float:none;width:auto;margin:.5rem 0 .5rem 1rem;padding-left:.7rem;border-left:1px solid var(--rule)}
+ figure{display:flex;flex-direction:column}figure figcaption{order:2}
+ .multiples{grid-template-columns:repeat(auto-fit,minmax(6rem,1fr))}
+ .multiples figcaption{margin:.2rem 0 0;padding:0;border:0}
+ pre{font-size:.85rem;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+ table{display:block;overflow-x:auto}
+}
+</style>
+</head>
+<body><article>
+<h1>utkik, from the ground up</h1>
+<p class=subtitle>Thirteen short steps from one inbox to the policy and budget that run it. Each uses only the steps before it, and every example was run on this machine on 2026-12-27.</p>
+<section id=s1>
+<h2>1. The inbox for things that need you</h2>
+<p><span class=newthought>You already have a phone and a laptop that ping you.</span> Agents, alarms and builds all want an answer, and each pings in its own way. <b>utkik</b> (Swedish: lookout) is one inbox that collects all of them, so you look in one place.</p><p>Ask it how it is doing:</p><pre><code>utkik status</code></pre><pre class=out><code>utkik serving /home/engstrand/.local/share/utkik: 1304 threads, 1 need you, event 14821</code></pre><p class=so><b>So:</b> utkik is one inbox, and <code>utkik status</code> tells you whether it runs and how many things wait.</p>
+</section>
+<section id=s2>
+<h2>2. Threads and cards</h2>
+<p>Each conversation or alert is a <b>thread</b>. It has an id such as <code>L1</code> (a local thread) or <code>T1052</code> (a varv thread), a title and a source.<span class=sn></span><span class=sidenote>You may type the short handle (L1) when it matches one thread, or the full id (local:L1).</span> Inside a thread, each thing that wants a decision is a <b>card</b>: a question with options, an approval, or a triage item to accept, defer or dismiss.</p><pre><code>utkik list</code></pre><pre class=out><code>1 need you  (agy 202, obs 8, ticket 44, varv 1050)
+NEEDS YOU
+  T1052  varv  on-you  tern_e2e: the Router step waits for a message Tern no longer shows  [1]</code></pre><p class=so><b>So:</b> a thread is a conversation, and a card is the one decision inside it that waits for you.</p>
+</section>
+<section id=s3>
+<h2>3. Buckets: where a thread sits</h2>
+<p>The list groups threads into <b>buckets</b>. <i>Needs you</i> holds threads with an open card or a reply due. Others are working, snoozed and archived. A fixed rule picks the bucket, and an open decision is never hidden by archiving or snoozing it.<span class=sn></span><span class=sidenote>The rule lives in the verified core, /home/engstrand/guix/projects/utkik/malm/utkik_core.malm, and Z3 proves its guarantees.</span></p><table><tr><th>command</th><th>effect</th></tr><tr><td><code>utkik list --all</code></td><td>adds archived threads and previews</td></tr><tr><td><code>utkik snooze ID tomorrow</code></td><td>hides until then (also <code>next week</code>, a date, epoch ms)</td></tr><tr><td><code>utkik archive ID</code></td><td>puts it away; <code>--dismiss</code> also dismisses its cards</td></tr><tr><td><code>utkik reopen ID</code></td><td>brings it back</td></tr><tr><td><code>utkik read ID</code> / <code>unread ID</code></td><td>marks it seen or not</td></tr></table><p class=so><b>So:</b> buckets say what to do next, and a question or approval stays until you answer or dismiss it.</p>
+</section>
+<section id=s4>
+<h2>4. Answering a card</h2>
+<p>You answer in two moves: <b>draft</b>, then <b>send</b>. Nothing leaves until you send, and a send is refused if the card changed after you drafted.<span class=sn></span><span class=sidenote>The refusals are numbers in the core: stale version, approval required, already dispatched.</span></p><pre><code>utkik show L1
+utkik pick L1 2        # option 2 (a dot picks the recommended one)
+utkik answer L1 CARD "free text"
+utkik send L1
+utkik approve T1052 CARD   # an approval card sends only by approve</code></pre><p>Triage cards take <code>utkik triage ID CARD accept|defer|dismiss [WHEN]</code>. <code>utkik note ID TEXT</code> adds a note without deciding anything.</p><p class=so><b>So:</b> draft, then send, and an approval needs its own approve.</p>
+</section>
+<section id=s5>
+<h2>5. The same inbox in Tern, on the phone and by voice</h2>
+<p>The CLI is one door. The inbox opens in Tern with <code>utkik inbox</code>. The phone, a popup, voice and the CLI are other <b>sources</b> that may act, and policy lets only you (the owner) do so.<span class=sn></span><span class=sidenote>The list is :sources in /home/engstrand/guix/desktop/configs/utkik/policy.edn.</span> Every tap in the phone view waits four seconds for Undo, and leaving the page sends it.</p><p class=so><b>So:</b> use whichever door is nearest; they all show the same threads.</p>
+</section>
+<section id=s6>
+<h2>6. Where threads come from: connectors</h2>
+<p>A <b>connector</b> brings one kind of thread in and sends your answers back out. <b>local</b> makes threads L1, L2 by hand (<code>utkik new TITLE [BODY]</code>). <b>varv</b> brings in the Workers and Routers of the agent system. <b>agy</b> brings in Antigravity sessions through one <code>agy acp</code> process. <b>obs</b>, <b>sim</b> and <b>dedup</b> bring in alerts.</p><pre><code>utkik new --source agy --cwd ~/guix --model M --effort E "title" "first prompt"
+utkik fork ID [TITLE]   # copy an agy session with its history</code></pre><p>agy sessions you run in a terminal appear too, through the hook <code>utkik-agy-hook</code> set up in /home/engstrand/guix/desktop/configs/antigravity/hooks.json.</p><p class=so><b>So:</b> every source of work or alarms is a connector feeding the same list.</p>
+</section>
+<section id=s7>
+<h2>7. Inferred work and the policy gate</h2>
+<p>Some sources (obs, sim, dedup) are <b>inferred</b>: nobody asked, a machine noticed. These go through a <b>policy gate</b> before anything starts. <code>utkik ingest</code> sends a trigger in; a rule must match its source and severity, and a cooldown stops repeats.</p><pre><code>utkik ingest --source obs --inferred --project guix --severity high "disk nearly full"</code></pre><p>Three rules ship in /home/engstrand/guix/desktop/configs/utkik/policy.edn:</p><table><tr><th>rule</th><th>source</th><th class=r>cooldown</th></tr><tr><td>obs-high-anomaly</td><td>obs, high or medium</td><td class=r>2 h</td></tr><tr><td>sim-finding</td><td>sim, high or medium</td><td class=r>4 h</td></tr><tr><td>dedup-gc</td><td>dedup, any</td><td class=r>7 days</td></tr></table><p class=so><b>So:</b> machine-noticed work starts only when a rule allows it, and not more often than its cooldown.</p>
+</section>
+<section id=s8>
+<h2>8. Accept mode: the master switch</h2>
+<p>The <b>accept mode</b> decides what the gate may start by itself. <code>off</code> starts nothing. <code>observe</code> shows everything and does what you decide, but starts nothing alone. <code>auto</code> lets admitted work begin.</p><pre><code>utkik policy
+utkik mode observe</code></pre><pre class=out><code>policy 9bf58dfaabee63e0  accept-mode=auto  spec-dir=/home/engstrand/.local/share/utkik/specs</code></pre><p><code>utkik mode</code> is written to the log, so it outlives restarts and overrides the file.</p><p class=so><b>So:</b> <code>utkik mode observe</code> is the brake, and it works at once.</p>
+</section>
+<section id=s9>
+<h2>9. Tickets: from request to done</h2>
+<p>An admitted request becomes a <b>ticket</b> (U1, U10, ...). A classifier called Jev sorts it into a <b>tier</b>: <i>trivial</i> and <i>small-project</i> go straight to a varv Worker on the quick workflow with Sonnet. <i>big-design</i> goes to agy first.</p><pre><code>utkik tickets
+utkik ticket U40</code></pre><pre class=out><code>U1     done                     big-design     Dogfood: add a short Dogfooding log section ...
+U11    awaiting-design-approval big-design     investigate adapting</code></pre><p class=so><b>So:</b> small things go straight to a Worker, and big ones get a design first.</p>
+</section>
+<section id=s10>
+<h2>10. Big designs: Neon designs, Opus builds</h2>
+<p>For a big ticket, <b>Gemini Neon</b> (the agy model) writes a design spec in the spec directory, outside the repo. It submits it with <code>propose-plan ID SPEC SUMMARY</code>. The ticket waits as <i>awaiting-design-approval</i> until you run <code>utkik approve-design ID</code>. Then child tickets go to Opus Workers on the change workflow.</p><p>A child works only inside the approved design. If it hits a gap, it runs <code>utkik escalate ID REASON</code>, and the question goes back to Neon at higher effort. To end a ticket and its children for good, run <code>utkik stop-ticket ID [REASON]</code>.</p><p class=so><b>So:</b> you approve the design once, and workers cannot improvise past it.</p>
+</section>
+<section id=s11>
+<h2>11. Budget: the governor</h2>
+<p>Agents cost tokens, so a <b>governor</b> watches a rolling 24 hours. At 70% of the daily limit it steps models down (Sonnet for varv, Neon Low for agy). At 85% it pauses inferred work.</p><pre><code>utkik budget</code></pre><pre class=out><code>claude: 0 / 45000000 teq (0%)  agy: 1993820 / 25000000 tok (8%)  downgrade-varv=false  downgrade-agy=false  pause-inferred=false</code></pre><p>The live agy quota comes from <code>agy usage --json</code>; when agy is signed out it shows <i>unknown</i>.</p><p class=so><b>So:</b> the more you spend, the cheaper and quieter utkik gets, on its own.</p>
+</section>
+<section id=s12>
+<h2>12. Under the hood: the log and the daemon</h2>
+<p>The daemon (<code>utkik serve</code>, a Shepherd service) listens on 127.0.0.1 and keeps an append-only SQLite log of events in <code>~/.local/share/utkik/utkik.db</code>. State is the fold of that log, so nothing is edited in place. Every effect that leaves, such as a send to varv, goes through an <b>outbox</b> row with a request id so a retry runs once.</p><pre><code>utkik outbox [--state pending|done|dead]</code></pre><p>The rules for buckets and card transitions are proved with Z3 in Malm, compiled to Zig and called through a small helper process.<span class=sn></span><span class=sidenote>See /home/engstrand/guix/projects/utkik/README.md for the build and the checks.</span></p><p class=so><b>So:</b> a crash or retry cannot lose or repeat a decision.</p>
+</section>
+<section id=s13>
+<h2>13. When something looks wrong</h2>
+<table><tr><th>you see</th><th>try</th></tr><tr><td>nothing updates</td><td><code>utkik status</code>, then <code>herd status utkik</code></td></tr><tr><td>a send is refused as stale</td><td><code>utkik show ID</code>, then draft again</td></tr><tr><td>work starts that you did not want</td><td><code>utkik mode observe</code>, then <code>utkik stop-ticket ID</code></td></tr><tr><td>inferred work stopped by itself</td><td><code>utkik budget</code>: pause-inferred is on</td></tr><tr><td>an effect never arrives</td><td><code>utkik outbox --state dead</code></td></tr></table><p class=so><b>So:</b> status, show, budget and outbox answer most questions.</p>
+</section>
+<section id=whole>
+<h2>The whole picture</h2>
+<p>utkik is one inbox of <b>threads</b>, each with <b>cards</b> that wait for you. Connectors (local, varv, agy, obs, sim, dedup) feed it. You answer from the CLI, Tern or the phone, by draft then send. Machine-noticed work passes a rule gate, then becomes a <b>ticket</b>: small ones go to a Sonnet Worker, big ones get a Neon design you approve before Opus builds it. Accept mode and the budget governor limit how much starts alone, and an append-only log keeps every decision.</p>
+</section>
+</article></body></html>
