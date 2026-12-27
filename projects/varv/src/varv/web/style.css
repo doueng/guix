@@ -664,8 +664,15 @@ button:disabled { opacity: 0.5; }
 .kaj-live-mark { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--text-dim); font: 600 11px/1 var(--sans); text-transform: uppercase; letter-spacing: 0.05em; }
 .kaj-live-mark::before, .kaj-live-mark::after { content: ""; flex: 1; border-top: 1px dashed var(--outline); }
 .kaj-cursor { background: var(--accent); color: var(--on-accent); border-radius: 1px; }
+.kaj-pred { color: var(--text-dim); border-bottom: 1px solid var(--accent); }
 .kaj-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .kaj-ref { color: var(--accent); font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--accent); }
+.kaj-copied-pill { padding: 2px 8px; color: var(--on-accent); background: var(--accent); font: 600 12px/1 var(--sans); border-radius: 3px; }
+.kaj-cmd-dock { flex: none; display: flex; flex-direction: column; margin: 6px 8px 0; border: 1px solid var(--outline); background: var(--bg-deep); }
+.kaj-cmd-strip { display: flex; align-items: center; gap: 6px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; }
+.kaj-sec-row { border-top: 1px dashed var(--outline); }
+.kaj-term .kaj-app-badge { flex: none; min-height: 28px; padding: 0 9px; color: var(--on-accent); background: var(--accent); border: 0; font: 700 12px/1 var(--mono); text-transform: uppercase; }
+.kaj-term .kaj-cmd-chip { flex: none; min-height: 28px; padding: 0 9px; color: var(--text); background: var(--raised); border: 1px solid var(--outline); font: 500 12px/1 var(--mono); white-space: nowrap; }
 .kaj-wait { margin: 16px 0; text-align: center; color: var(--text-dim); font: italic 15px/1.4 var(--serif); }
 .kaj-reader {
   flex: 1; min-width: 0;

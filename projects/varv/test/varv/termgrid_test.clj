@@ -201,3 +201,59 @@
   (is (= "rgba(0,0,255,0.502)" (tg/color 0x80FF0000)))
   (is (nil? (tg/color 0x00FFFFFF)))
   (is (nil? (tg/color 0))))
+
+(deftest property-app-commands-dock-and-learning-invariants
+  (props/check
+   "app commands dock & learning" 250
+   (prop/for-all [code (gen/choose 0 12)
+                  cmds (gen/vector (gen/elements ["/plan" "/compact" "/review" "/custom" "jj st" "make ci"
+                                                  "obs logs" "FOO=bar" "curl -H 'Authorization: Bearer x'"
+                                                  "export token=1" "line1\nline2" ""]) 0 12)
+                  times (gen/vector (gen/choose 1000000 2000000) 1 12)]
+     (let [kind (tg/app-kind code)
+           uses (reduce (fn [u [c t]]
+                          (if-let [l (tg/learnable c kind)]
+                            (tg/record-use u kind l t)
+                            u))
+                        {} (map vector cmds (cycle times)))
+           now (apply max times)
+           dock (tg/dock-commands kind uses now)
+           labels (mapv :label dock)
+           pinned (mapv :label (take tg/pinned-slots (tg/primary-commands kind)))]
+       (props/reached! :learned-in-dock (> (count (tg/top-uses uses kind 5 now)) 0))
+       (props/reached! :rejected-secret (some #(and (re-find #"(?i)bearer|token|=" %) (nil? (tg/learnable % kind))) cmds))
+       (and (= pinned (vec (take (count pinned) labels)))
+            (= (count labels) (count (distinct labels)))
+            (every? (fn [[_ m]]
+                      (every? (fn [[cmd {:keys [score]}]]
+                                (and (pos? score) (not (re-find #"(?i)password|token|secret|bearer|=" cmd))))
+                              m))
+                    uses))))
+   :reach #{:learned-in-dock :rejected-secret}))
+
+(deftest property-predict-echo-overlay-and-settle
+  (props/check
+   "predict echo" 250
+   (prop/for-all [cols (gen/elements [10 40 80])
+                  cx (gen/choose 0 9)
+                  typed (gen/vector (gen/elements ["a" "b" "x" " " "\u007f" "\r" "\u001b"]) 1 8)
+                  ok? gen/boolean
+                  elapsed (gen/elements [50 100 300])]
+     (let [s0 (reduce #(tg/predict-typed %1 %2 1 1000 ok?) (tg/predict-init) typed)
+           ctx {:gen 1 :cursor-x cx :cursor-y 0 :cols cols :rows 5 :grid {} :predict-echo-ok? ok?}
+           ov (tg/predict-overlay s0 ctx)
+           segs (tg/row-segments-with-overlay [{:text (apply str (repeat cx "p")) :fg 0 :bg 0 :attrs 0}] cx ov)
+           settled (tg/predict-settle s0 (assoc ctx :gen 2) (+ 1000 elapsed))]
+       (props/reached! :has-overlay (some? ov))
+       (props/reached! :suppressed-when-off (and (not ok?) (nil? ov)))
+       (props/reached! :expired-after-grace (and ok? (>= elapsed tg/echo-grace-ms) (empty? (:entries settled))))
+       (and (if-not ok? (nil? ov) true)
+            (if ov
+              (and (every? #(< (:x %) (dec cols)) (:cells ov))
+                   (= 1 (count (filter :cursor segs)))
+                   (some :predicted segs))
+              true)
+            (if (and ok? (>= elapsed tg/echo-grace-ms))
+              (empty? (:entries settled))
+              true))))
+   :reach #{:has-overlay :suppressed-when-off :expired-after-grace}))

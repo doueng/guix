@@ -3,7 +3,8 @@
   cell-grid delta wire format (Section 5.2) over binary WebSockets. Draws the
   grid and scrollback as HTML (varv.web.termgrid), on warm paper on a phone
   and in the page's dark palette on the desktop, with Wrap/Cols
-  reflow, a Markdown Reader view, structured skal tables, sticky Ctrl/Alt/Shift
+  reflow, a Markdown Reader view, structured skal tables, app-aware command
+  chips with learned habits, predictive local echo, sticky Ctrl/Alt/Shift
   modifiers, expandable Shortcuts/Symbols/F1-F12 drawers, and bracketed paste."
   (:require [app :as app]
             [clojure.string :as str]
@@ -15,6 +16,7 @@
 (def ^:private fallback-poll-ms 1200)
 
 (def ^:private prefs-key "varv-term")
+(def ^:private freq-key "varv-term-freq")
 (def ^:private font-sizes [9 10 11 12 13 14 16 18 20])
 (def ^:private default-mods {:ctrl :off :alt :off :shift :off})
 
@@ -31,6 +33,15 @@
   (try (some-> (.getItem js/localStorage prefs-key) js/JSON.parse (js->clj :keywordize-keys true))
        (catch :default _ nil)))
 
+(defn- saved-freq []
+  (try (let [raw (some-> (.getItem js/localStorage freq-key) js/JSON.parse js->clj)]
+         (if (map? raw)
+           (into {} (for [[k m] raw :when (map? m)]
+                      [k (into {} (for [[cmd u] m :when (map? u)]
+                                    [cmd {:score (or (get u "score") 0) :last (or (get u "last") 0)}]))]))
+           {}))
+       (catch :default _ {})))
+
 (defonce tstate
   (atom (merge {:status nil
                 :pane-id 1
@@ -39,12 +50,16 @@
                 :transport nil
                 :wrap true
                 :font-px 13
+                :auto-cmds true
+                :cmd-freq (saved-freq)
+                :sec-open false
                 :view-mode :screen
                 :mods default-mods
                 :drawer nil
                 :view-open false
                 :kbd-live false
                 :copied false
+                :copied-note nil
                 :last-gen 0
                 :cols 120
                 :rows 40
@@ -52,6 +67,10 @@
                 :cursor-y 0
                 :cursor-vis true
                 :flags 0
+                :app-kind :unknown
+                :alt-screen false
+                :predict-echo-ok false
+                :predict (tg/predict-init)
                 :has-structured-val false
                 :grid {}
                 :history nil
@@ -62,10 +81,14 @@
                 :sort-desc false
                 :input ""
                 :error nil}
-               (select-keys (saved-prefs) [:wrap :font-px]))))
+               (select-keys (saved-prefs) [:wrap :font-px :auto-cmds]))))
 
 (defn- save-prefs! []
-  (try (.setItem js/localStorage prefs-key (js/JSON.stringify (clj->js (select-keys @tstate [:wrap :font-px]))))
+  (try (.setItem js/localStorage prefs-key (js/JSON.stringify (clj->js (select-keys @tstate [:wrap :font-px :auto-cmds]))))
+       (catch :default _ nil)))
+
+(defn- save-freq! [uses]
+  (try (.setItem js/localStorage freq-key (js/JSON.stringify (clj->js uses)))
        (catch :default _ nil)))
 
 (defonce ^:private ws-conn
@@ -77,9 +100,12 @@
          :last-msg-at 0}))
 
 (defonce ^:private kbd-ref (atom nil))
+(defonce ^:private cmd-input-ref (atom nil))
 (defonce ^:private screen-ref (atom nil))
 (defonce ^:private anchor (atom nil))
 (defonce ^:private stuck (atom true))
+(defonce ^:private predict-timer (atom nil))
+(defonce ^:private press-timer (atom nil))
 (defonce ^:private utf8-decoder (js/TextDecoder. "utf-8"))
 
 (defn- b64->bytes [b64]
@@ -112,6 +138,7 @@
               cursor-x (.getInt16 dv 14 true)
               cursor-y (.getInt16 dv 16 true)
               flags (.getUint8 dv 18)
+              app-kind (tg/app-kind (.getUint8 dv 19))
               changed (.getUint16 dv 20 true)]
           (loop [i 0 pos 22 acc {}]
             (if (or (>= i changed) (> (+ pos 4) blen))
@@ -122,10 +149,13 @@
                :cursor-x cursor-x
                :cursor-y cursor-y
                :flags flags
+               :app-kind app-kind
                :keyframe? (not (zero? (bit-and flags 1)))
                :cursor-vis? (not (zero? (bit-and flags 2)))
                :deflate? (not (zero? (bit-and flags 4)))
                :has-structured-val? (not (zero? (bit-and flags 8)))
+               :alt-screen? (not (zero? (bit-and flags 16)))
+               :predict-echo-ok? (not (zero? (bit-and flags 32)))
                :rows-map acc}
               (let [row-idx (.getUint16 dv pos true)
                     run-count (.getUint16 dv (+ pos 2) true)
@@ -270,24 +300,37 @@
 (defn- apply-decoded!
   [decoded transport]
   (when (and decoded (= (str (:pane-id decoded)) (str (:pane-id @tstate))))
-    (swap! tstate
-           (fn [s]
-             (assoc s
-                    :connected true
-                    :reconnecting false
-                    :transport transport
-                    :error nil
-                    :last-gen (:gen decoded)
-                    :cols (:cols decoded)
-                    :rows (:rows decoded)
-                    :cursor-x (:cursor-x decoded)
-                    :cursor-y (:cursor-y decoded)
-                    :cursor-vis (:cursor-vis? decoded)
-                    :flags (:flags decoded)
-                    :has-structured-val (:has-structured-val? decoded)
-                    :grid (if (:keyframe? decoded)
-                            (:rows-map decoded)
-                            (merge (:grid s) (:rows-map decoded))))))))
+    (let [now-ms (js/Date.now)]
+      (swap! tstate
+             (fn [s]
+               (let [new-grid (if (:keyframe? decoded)
+                                (:rows-map decoded)
+                                (merge (:grid s) (:rows-map decoded)))
+                     frame-ctx {:gen (:gen decoded)
+                                :cursor-x (:cursor-x decoded)
+                                :cursor-y (:cursor-y decoded)
+                                :cols (:cols decoded)
+                                :rows (:rows decoded)
+                                :grid new-grid
+                                :predict-echo-ok? (:predict-echo-ok? decoded)}]
+                 (assoc s
+                        :connected true
+                        :reconnecting false
+                        :transport transport
+                        :error nil
+                        :last-gen (:gen decoded)
+                        :cols (:cols decoded)
+                        :rows (:rows decoded)
+                        :cursor-x (:cursor-x decoded)
+                        :cursor-y (:cursor-y decoded)
+                        :cursor-vis (:cursor-vis? decoded)
+                        :flags (:flags decoded)
+                        :app-kind (or (:app-kind decoded) :unknown)
+                        :alt-screen (boolean (:alt-screen? decoded))
+                        :predict-echo-ok (boolean (:predict-echo-ok? decoded))
+                        :predict (tg/predict-settle (:predict s) frame-ctx now-ms)
+                        :has-structured-val (:has-structured-val? decoded)
+                        :grid new-grid)))))))
 
 (defn- apply-frame! [data]
   (when (:ok data)
@@ -454,6 +497,8 @@
          :pane-id pane-id
          :last-gen 0
          :grid {}
+         :predict (tg/predict-init)
+         :sec-open false
          :history nil
          :table nil
          :table-filter ""
@@ -476,9 +521,44 @@
           (.then (fn [_] (sync-status-http!)))
           (.catch (fn [e] (swap! tstate assoc :error (str e))))))))
 
+(defn- schedule-predict-expire! []
+  (when-let [t @predict-timer] (js/clearTimeout t))
+  (reset! predict-timer
+          (js/setTimeout
+           (fn []
+             (reset! predict-timer nil)
+             (swap! tstate (fn [s]
+                             (if (seq (get-in s [:predict :entries]))
+                               (assoc s :predict
+                                      (tg/predict-settle (:predict s)
+                                                         {:gen (:last-gen s)
+                                                          :cursor-x (:cursor-x s)
+                                                          :cursor-y (:cursor-y s)
+                                                          :cols (:cols s)
+                                                          :rows (:rows s)
+                                                          :grid (:grid s)
+                                                          :predict-echo-ok? (:predict-echo-ok s)}
+                                                         (js/Date.now)))
+                               s))))
+           (+ tg/echo-grace-ms 20))))
+
+(defn- queue-prediction! [text]
+  (let [s @tstate]
+    (when (:predict-echo-ok s)
+      (swap! tstate update :predict tg/predict-typed text (:last-gen s) (js/Date.now) true)
+      (schedule-predict-expire!))))
+
+(defn- learn-command! [line]
+  (let [kind (:app-kind @tstate)]
+    (when-let [cmd (tg/learnable line kind)]
+      (let [next-freq (tg/record-use (:cmd-freq @tstate) kind cmd (/ (js/Date.now) 1000.0))]
+        (swap! tstate assoc :cmd-freq next-freq)
+        (save-freq! next-freq)))))
+
 (defn send-input! [text]
   (when (and (string? text) (pos? (.-length text)))
     (reset! stuck true)
+    (queue-prediction! text)
     (let [pid (:pane-id @tstate)]
       (when-not (ws-send-json! {:type "input" :pane_id pid :text text})
         (-> (js/fetch "/api/kaj/input"
@@ -622,6 +702,7 @@
 (defn- send-line! []
   (let [txt (:input @tstate)]
     (swap! tstate assoc :input "")
+    (learn-command! txt)
     (send-input! (str txt "\r"))))
 
 (defn- focus-kbd! []
@@ -763,7 +844,7 @@
         (load-history!)))))
 
 (def ^:private link-token-re
-  (re-pattern "https?://[^\\s<>)\"'`]+|\\b[TW]\\d+\\b"))
+  (re-pattern "https?://[^\\s<>)\"'`]+|[~/A-Za-z0-9._-]+/[A-Za-z0-9._/-]*\\.html|\\b[TW]\\d+\\b"))
 
 (defn- split-trailing-punct [s]
   (let [[_ body trail] (re-matches #"^([\s\S]*?)([.,;:!?]*)$" s)]
@@ -778,10 +859,16 @@
         (let [at (.-index m)
               tok (aget m 0)
               out' (cond-> out (pos? at) (conj (subs rem 0 at)))
-              nodes (if (str/starts-with? tok "http")
+              nodes (cond
+                      (str/starts-with? tok "http")
                       (let [[url trail] (split-trailing-punct tok)]
                         (cond-> [[:a.kaj-link {:href url :target "_blank" :rel "noopener noreferrer"} url]]
                           (seq trail) (conj trail)))
+
+                      (str/ends-with? tok ".html")
+                      [[:a.kaj-link.kaj-doc-link {:href (str "#doc/" (js/encodeURIComponent tok))} tok]]
+
+                      :else
                       [[:a.kaj-ref {:href (if (str/starts-with? tok "T")
                                             (str "#" tok)
                                             (str "#s/super-" tok))}
@@ -789,20 +876,23 @@
           (recur (subs rem (+ at (.-length tok))) (into out' nodes)))
         (cond-> out (pos? (.-length rem)) (conj rem))))))
 
-(defn- segment-view [linkify? {:keys [text style cursor]}]
+(defn- segment-view [linkify? {:keys [text style cursor predicted]}]
   (let [mapped (when (seq style) (cond-> (cond-> style cursor (dissoc :fg :bg)) paper? paper-style))
         css-map (when (seq mapped) (tg/css mapped))]
-    (if (and linkify? (not cursor))
+    (if (and linkify? (not cursor) (not predicted))
       (into [:span (cond-> {} (seq css-map) (assoc :style css-map))]
             (linkify-text text))
       [:span (cond-> {}
                cursor (assoc :class "kaj-cursor")
+               (and predicted (not cursor)) (assoc :class "kaj-pred")
                (seq css-map) (assoc :style css-map))
        text])))
 
 (defn- row-view
-  [grid cursor-x cursor-y cursor-vis linkify? r joint]
-  (let [segs (tg/row-segments (get grid r) (when (and cursor-vis (= r cursor-y)) cursor-x))]
+  [grid cursor-x cursor-y cursor-vis overlay linkify? r joint]
+  (let [on-cur? (and cursor-vis (= r cursor-y))
+        row-ov (when (and on-cur? (= r (:row overlay))) overlay)
+        segs (tg/row-segments-with-overlay (get grid r) (when on-cur? cursor-x) row-ov)]
     [:span.kaj-row {:key r :data-row (str r)}
      (if (seq segs) (map (partial segment-view linkify?) segs) " ")
      (when (= " " joint) " ")]))
@@ -849,14 +939,48 @@
                        (map row-txt shown))]
     (str/join "\n" (concat hist-lines screen-lines))))
 
+(defn- flash-copied! [note]
+  (swap! tstate assoc :copied true :copied-note note)
+  (js/setTimeout #(swap! tstate assoc :copied false :copied-note nil) 1500))
+
+(defn- copy-text! [txt note]
+  (when (and (seq txt) (.-clipboard js/navigator))
+    (-> (.writeText (.-clipboard js/navigator) txt)
+        (.then (fn [_] (flash-copied! note)))
+        (.catch (fn [_] nil)))))
+
 (defn- copy-output! []
-  (let [txt (grid->plain-text @tstate)]
-    (when (and (seq txt) (.-clipboard js/navigator))
-      (-> (.writeText (.-clipboard js/navigator) txt)
-          (.then (fn [_]
-                   (swap! tstate assoc :copied true)
-                   (js/setTimeout #(swap! tstate assoc :copied false) 1400)))
-          (.catch (fn [_] nil))))))
+  (copy-text! (grid->plain-text @tstate) "Copied screen"))
+
+(defn- copy-errors! []
+  (let [lines (str/split-lines (grid->plain-text @tstate))
+        hits (filter #(re-find #"(?i)\b(error|failed|panic|exception|fatal)\b" %) lines)
+        txt (if (seq hits) (str/join "\n" (take-last 30 hits)) (grid->plain-text @tstate))]
+    (copy-text! txt (if (seq hits) (str "Copied " (count hits) " err") "Copied screen"))))
+
+(defn- group-plain-text [grid cols grp]
+  (let [row-txt (fn [r] (apply str (map :text (tg/row-segments (get grid r) nil))))]
+    (apply str (row-txt (first grp))
+           (mapcat (fn [[a b]]
+                     [(let [j (screen-joint grid cols a b)] (if (= " " j) " " ""))
+                      (row-txt b)])
+                   (partition 2 1 grp)))))
+
+(defn- cancel-press! []
+  (when-let [t @press-timer]
+    (js/clearTimeout t)
+    (reset! press-timer nil)))
+
+(defn- start-row-press! [grid cols grp]
+  (cancel-press!)
+  (reset! press-timer
+          (js/setTimeout
+           (fn []
+             (reset! press-timer nil)
+             (let [txt (str/trim (group-plain-text grid cols grp))]
+               (when (seq txt)
+                 (copy-text! txt "Copied line"))))
+           480)))
 
 (defn- paste-from-clipboard! []
   (if (and (.-clipboard js/navigator) (.-readText (.-clipboard js/navigator)))
@@ -868,27 +992,51 @@
                   (swap! tstate assoc :error "Clipboard read blocked — paste in the command box or live keyboard."))))
     (swap! tstate assoc :error "Clipboard API unavailable — paste in the command box.")))
 
-(defn- screen-view [{:keys [grid rows cols cursor-x cursor-y cursor-vis wrap font-px pane-id last-gen history]}]
-  [:div.kaj-screen
-   {:class (if wrap "wrap" "cols")
-    :style {:font-size (str font-px "px")}
-    :data-pane (str pane-id)
-    :data-gen (str last-gen)
-    :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! screen-ref node) (follow! node))
-    :replicant/on-update (fn [{:replicant/keys [node]}] (follow! node))
-    :replicant/on-unmount (fn [_] (reset! screen-ref nil))
-    :on {:scroll (fn [e] (on-scroll! (.-currentTarget e)))}}
-   (when (and (seq (:lines history)) (= pane-id (:pane history)))
-     (history-view (:lines history) cols wrap))
-   (if (empty? grid)
-     [:p.kaj-wait "Waiting for the pane…"]
-     (let [shown (tg/shown-rows grid rows cursor-y cursor-vis)]
-       (for [grp (if wrap
-                   (tg/logical-lines shown (partial screen-joint grid cols))
-                   (map vector shown))]
-         [:div.kaj-line {:key (first grp)}
-          (for [[r nxt] (map vector grp (concat (rest grp) [nil]))]
-            (row-view grid cursor-x cursor-y cursor-vis wrap r (when nxt (screen-joint grid cols r nxt))))])))])
+(defn- run-app-command! [{:keys [kind bytes text op label]}]
+  (swap! tstate assoc :sec-open false)
+  (case kind
+    :send (do (when (str/ends-with? bytes "\r") (learn-command! label))
+              (send-input! bytes))
+    :fill (do (swap! tstate assoc :input text)
+              (when-let [el @cmd-input-ref]
+                (js/setTimeout #(.focus el) 0)))
+    :local (case op
+             :scroll-up (do (reset! stuck false)
+                            (load-history!)
+                            (when-let [el @screen-ref]
+                              (set! (.-scrollTop el) (max 0 (- (.-scrollTop el) (.-clientHeight el))))))
+             :copy-errors (copy-errors!)
+             :new-tab (ctl! "tab.new" nil)
+             nil)
+    nil))
+
+(defn- screen-view [{:keys [grid rows cols cursor-x cursor-y cursor-vis wrap font-px pane-id last-gen history predict predict-echo-ok]}]
+  (let [overlay (tg/predict-overlay predict {:gen last-gen :cursor-x cursor-x :cursor-y cursor-y
+                                             :cols cols :rows rows :predict-echo-ok? predict-echo-ok})]
+    [:div.kaj-screen
+     {:class (if wrap "wrap" "cols")
+      :style {:font-size (str font-px "px")}
+      :data-pane (str pane-id)
+      :data-gen (str last-gen)
+      :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! screen-ref node) (follow! node))
+      :replicant/on-update (fn [{:replicant/keys [node]}] (follow! node))
+      :replicant/on-unmount (fn [_] (cancel-press!) (reset! screen-ref nil))
+      :on {:scroll (fn [e] (cancel-press!) (on-scroll! (.-currentTarget e)))}}
+     (when (and (seq (:lines history)) (= pane-id (:pane history)))
+       (history-view (:lines history) cols wrap))
+     (if (empty? grid)
+       [:p.kaj-wait "Waiting for the pane…"]
+       (let [shown (tg/shown-rows grid rows cursor-y cursor-vis)]
+         (for [grp (if wrap
+                     (tg/logical-lines shown (partial screen-joint grid cols))
+                     (map vector shown))]
+           [:div.kaj-line {:key (first grp)
+                           :on {:touchstart (fn [_] (start-row-press! grid cols grp))
+                                :touchmove (fn [_] (cancel-press!))
+                                :touchend (fn [_] (cancel-press!))
+                                :touchcancel (fn [_] (cancel-press!))}}
+            (for [[r nxt] (map vector grp (concat (rest grp) [nil]))]
+              (row-view grid cursor-x cursor-y cursor-vis overlay wrap r (when nxt (screen-joint grid cols r nxt))))])))]))
 
 (defn- reader-view [{:keys [pane-id last-gen] :as ts}]
   (let [plain (grid->plain-text ts)]
@@ -1042,6 +1190,41 @@
   (reset! stuck true)
   (save-prefs!))
 
+(defn- cmd-dock-view [{:keys [app-kind cmd-freq sec-open auto-cmds]}]
+  (when auto-cmds
+    (let [now-s (/ (js/Date.now) 1000.0)
+          cmds (tg/dock-commands app-kind cmd-freq now-s)
+          secs (tg/secondary-commands app-kind)]
+      [:div.kaj-cmd-dock
+       [:div.kaj-cmd-strip
+        [:button.chip.kaj-app-badge
+         {:type "button"
+          :class (when (and sec-open (seq secs)) "on")
+          :aria-expanded (str (boolean (and sec-open (seq secs))))
+          :on {:mousedown keep-kbd-focus
+               :click (fn [_] (when (seq secs) (swap! tstate update :sec-open not)))}}
+         (str (tg/app-badge app-kind) (when (seq secs) (if sec-open " ▴" " ▾")))]
+        (for [c cmds]
+          [:button.chip.kaj-cmd-chip
+           {:key (:label c)
+            :type "button"
+            :on {:mousedown keep-kbd-focus
+                 :click (fn [_] (run-app-command! c))}}
+           (tg/command-title c)])]
+       (when (and sec-open (seq secs))
+         [:div.kaj-cmd-strip.kaj-sec-row
+          (for [c secs]
+            [:button.chip.kaj-cmd-chip.kaj-sec-chip
+             {:key (str "sec-" (:label c))
+              :type "button"
+              :on {:mousedown keep-kbd-focus
+                   :click (fn [_] (run-app-command! c))}}
+             (tg/command-title c)])])])))
+
+(defn- set-auto-cmds! [on?]
+  (swap! tstate assoc :auto-cmds on? :sec-open false)
+  (save-prefs!))
+
 (defn view [_app-state]
   (let [ts @tstate
         tabs (get-in ts [:status :tabs])
@@ -1056,9 +1239,11 @@
      [:header.masthead
       [:button.back {:type "button" :on {:click #(app/back!)}} "‹ Inbox"]
       [:h1 "Term"]
+      (when-let [note (:copied-note ts)]
+        [:span.kaj-copied-pill note])
       [:span.kaj-status
        {:class (cond (:connected ts) "on" (:reconnecting ts) "wait" :else "off")
-        :title (str (name (or (:transport ts) :none)) " g" (:last-gen ts))}
+        :title (str (name (or (:transport ts) :none)) " g" (:last-gen ts) " " (tg/app-badge (:app-kind ts)))}
        (cond (:reconnecting ts) "Reconnecting…" (:connected ts) "Live" :else "Offline")]
       [:button.kaj-view-btn {:type "button"
                              :aria-expanded (str (boolean (:view-open ts)))
@@ -1090,6 +1275,9 @@
        (view-group "Lines"
                    (choice (:wrap ts) "kaj-wrap" "Wrap" #(set-wrap! true))
                    (choice (not (:wrap ts)) "kaj-cols" "Columns" #(set-wrap! false)))
+       (view-group "Commands"
+                   (choice (:auto-cmds ts) "kaj-cmds-on" "Auto" #(set-auto-cmds! true))
+                   (choice (not (:auto-cmds ts)) "kaj-cmds-off" "Off" #(set-auto-cmds! false)))
        (view-group (cond (:history-loading ts) "History…"
                          (:history ts) (str "History (" (count (get-in ts [:history :lines])) ")")
                          :else "History")
@@ -1117,6 +1305,8 @@
         :table (table-view ts)
         :reader (reader-view ts)
         (screen-view ts))]
+
+     (cmd-dock-view ts)
 
      (mod-banner mods)
 
@@ -1155,6 +1345,8 @@
         :autocomplete "off"
         :autocapitalize "off"
         :spellcheck false
+        :replicant/on-mount (fn [{:replicant/keys [node]}] (reset! cmd-input-ref node))
+        :replicant/on-unmount (fn [_] (reset! cmd-input-ref nil))
         :on {:input (fn [e] (swap! tstate assoc :input (.. e -target -value)))}}]
       [:button.send {:type "submit"} "Send"]]]))
 

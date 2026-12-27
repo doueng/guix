@@ -672,7 +672,7 @@ button:disabled { opacity: 0.5; }
 .kaj-num { margin-right: 2px; color: var(--muted); font: 700 12px/1 var(--mono); }
 .chip.on .kaj-num { color: var(--claret); }
 .docked .kaj-term > .kaj-tabs .kaj-new { position: sticky; right: 0; flex: 0 0 48px; min-width: 48px; padding: 0; color: var(--teal); background: var(--paper); border-right: 0; font-size: 20px; }
-.kaj-mod-banner, .kaj-keys, .kaj-drawer, .kaj-cmdbar { order: 2; }
+.kaj-cmd-dock, .kaj-mod-banner, .kaj-keys, .kaj-drawer, .kaj-cmdbar { order: 2; }
 .kaj-view-sheet { display: none; }
 .kaj-view-sheet.open { position: absolute; inset: 0; z-index: 3; display: flex; align-items: flex-end; background: rgba(51, 48, 46, 0.45); }
 .kaj-view-bar { flex: 1; flex-direction: column; gap: 0; max-height: calc(100% - env(safe-area-inset-top) - 45px); padding: 0; overflow: hidden auto; background: var(--paper); border-top: 2px solid var(--black); }
@@ -720,8 +720,19 @@ button:disabled { opacity: 0.5; }
 .kaj-live-mark { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--muted); font: 600 11px/1 var(--sans); text-transform: uppercase; letter-spacing: 0.05em; }
 .kaj-live-mark::before, .kaj-live-mark::after { content: ""; flex: 1; border-top: 1px dashed var(--rule); }
 .kaj-cursor { background: var(--claret); color: #fffaf5; border-radius: 1px; }
+.kaj-pred { color: var(--muted); border-bottom: 1px solid var(--teal); }
 .kaj-link { color: var(--teal); text-decoration: underline; text-underline-offset: 2px; }
 .kaj-ref { color: var(--claret); font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--claret); }
+.kaj-copied-pill { padding: 3px 8px; color: #fff; background: var(--teal); font: 600 12px/1 var(--sans); white-space: nowrap; }
+.kaj-cmd-dock { flex: none; display: flex; flex-direction: column; background: var(--wheat); border-top: 1px solid var(--black); }
+.kaj-cmd-strip { display: flex; align-items: stretch; gap: 6px; padding: 5px 8px; overflow-x: auto; scrollbar-width: none; }
+.kaj-cmd-strip::-webkit-scrollbar { display: none; }
+.kaj-sec-row { border-top: 1px dashed var(--rule); background: var(--paper); }
+.kaj-term .kaj-app-badge { flex: none; min-height: 36px; padding: 0 10px; color: #fff; background: var(--claret); border: 0; font: 700 12px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.04em; }
+.kaj-term .kaj-app-badge.on { background: var(--black); }
+.kaj-term .kaj-cmd-chip { flex: none; min-height: 36px; padding: 0 11px; color: var(--ink); background: #fffaf5; border: 1px solid var(--rule); font: 600 13px/1 var(--mono); white-space: nowrap; }
+.kaj-term .kaj-cmd-chip:active { background: var(--teal); color: #fff; border-color: var(--teal); }
+.kaj-term .kaj-sec-chip { background: var(--wheat); }
 .kaj-wait { margin: 16px 0; text-align: center; color: var(--muted); font: italic 15px/1.4 var(--serif); }
 .kaj-reader {
   flex: 1; min-width: 0;
