@@ -543,9 +543,37 @@
   (swap! vm/keyreg keys/register-bind "SUPER+P"
          {:label "Drop-down terminal" :on-press (resolve 'segel.main/toggle-dropdown!)}))
 
-(swap! vm/keyreg keys/register-bind "SUPER+SHIFT+I"
-       {:label "Screenshot to varv's Router"
-        :on-press #(defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --shot pick")})
+(defn- screenshot!
+  "Save a PNG screenshot (whole screen or REGION) under ~/Pictures and copy it
+  to the Wayland clipboard."
+  [& [region]]
+  (let [dir (str home "/Pictures")
+        path (str dir "/screenshot-"
+                  (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss")
+                           (java.time.LocalDateTime/now))
+                  ".png")]
+    (fs/create-dirs dir)
+    (when (if region
+            (core/capture! path {:region region})
+            (core/capture! path))
+      (defaults/spawn! "sh" "-c" "exec \"$1\" --type image/png < \"$2\""
+                       "sh" (executable "wl-copy") path))))
+
+(swap! vm/keyreg
+       (fn [r]
+         (-> r
+             (keys/register-bind "PRINT"
+                                 {:label "Screenshot"
+                                  :on-press #(screenshot!)})
+             (keys/register-bind "SHIFT+PRINT"
+                                 {:label "Region screenshot"
+                                  :on-press #(when-let [pick (resolve 'segel.main/open-region-picker!)]
+                                               (@pick {:on-pick (fn [region]
+                                                                  (when region
+                                                                    (screenshot! region)))}))})
+             (keys/register-bind "SUPER+SHIFT+I"
+                                 {:label "Screenshot to varv's Router"
+                                  :on-press #(defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --shot pick")}))))
 
 (defonce ^:private session-started
   (when (and (= "session" (System/getenv "SEGEL_MODE"))
