@@ -1,6 +1,12 @@
 (ns utkik.provider
-  "Capability-declared ProviderAdapters (T3 Code pattern) and read-only Fleet Sensors (Jido pattern).
-   Orchestration never branches on provider names; it reads honest capability flags."
+  "Unified Provider Adapter contract for `utkik` (Super-Agent Desk).
+   Supports:
+   - :replay   (deterministic fast simulation provider for DST & E2E testing)
+   - :claude   (headless Claude Code CLI, streaming NDJSON, auto-resolved ~/.local/bin)
+   - :pi       (headless Pi CLI)
+   - :agy      (Antigravity CLI, headless -p with explicit model selection)
+   - :varv     (delegates to local `varv super` Worker host in isolated jj workspace)
+   Plus read-only external fleet sensors (`sync-fleet!`) and startup health probing."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
@@ -9,10 +15,66 @@
             [sqlite :as sq])
   (:import [java.io BufferedReader InputStreamReader]))
 
-(defmulti run! (fn [req _cbs] (:provider req)))
-(defmulti steer! (fn [req _cbs] (:provider req)))
+;; --- Binary resolution & PATH hygiene (works even under minimal Shepherd PATH) ---
 
-;; --- 1. Replay Provider ---
+(defn- home-dir []
+  (or (System/getenv "HOME") (System/getProperty "user.home") "/tmp"))
+
+(defn- search-dirs []
+  (let [h (home-dir)]
+    [(str h "/.local/bin")
+     (str h "/.guix-home/profile/bin")
+     "/run/current-system/profile/bin"
+     "/usr/local/bin"
+     "/usr/bin"
+     "/bin"]))
+
+(defn resolve-bin
+  "Resolves CLI executable NAME across PATH plus ~/.local/bin and Guix profiles."
+  [name]
+  (or (some-> (fs/which name) str)
+      (some (fn [d]
+              (let [p (fs/path d name)]
+                (when (and (fs/regular-file? p) (fs/executable? p))
+                  (str p))))
+            (search-dirs))))
+
+(defn proc-env
+  "Returns extra-env ensuring ~/.local/bin and Guix profiles are on PATH."
+  []
+  (let [cur (or (System/getenv "PATH") "")
+        parts (distinct (concat (search-dirs) (remove str/blank? (str/split cur #":"))))]
+    {"PATH" (str/join ":" parts)}))
+
+(defn- varv-alive? []
+  (let [pf (fs/path (home-dir) ".local" "share" "bbh" "super" "port")]
+    (boolean (and (resolve-bin "varv") (fs/regular-file? pf)))))
+
+(defn probe-providers!
+  "Checks real local availability of each CLI/daemon provider."
+  []
+  {:claude (boolean (resolve-bin "claude"))
+   :agy    (boolean (resolve-bin "agy"))
+   :pi     (boolean (resolve-bin "pi"))
+   :varv   (varv-alive?)})
+
+(defmulti run!
+  "Starts a Run on the configured provider.
+   Callbacks: {:on-started (fn [{:keys [external-ref]}])
+               :on-delta   (fn [text])
+               :on-settled (fn [{:keys [output summary proposed-plan question]}])
+               :on-failed  (fn [error-str])
+               :on-cancelled (fn [])
+               :register-cancel! (fn [cancel-fn])}"
+  (fn [opts _callbacks] (keyword (:provider opts))))
+
+(defmulti steer!
+  "Sends a live steer to an active Run. Returns {:ok true} or {:error :capability-missing}."
+  (fn [opts _callbacks] (keyword (:provider opts))))
+
+(defmethod steer! :default [_ _] {:error :capability-missing})
+
+;; --- 1. Replay Provider (Deterministic for DST / E2E / Offline Dogfooding) ---
 
 (defonce ^:private replay-steers (atom {}))
 
@@ -24,42 +86,37 @@
   [{:keys [run-id role prompt mission-title]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
   (let [cancelled (atom false)
-        low (str/lower-case (str prompt))]
-    (register-cancel! #(reset! cancelled true))
+        low (str/lower-case (str prompt))
+        slow? (str/includes? low "[slow]")
+        sleep-ms (if slow? 120 15)]
+    (register-cancel! (fn [] (reset! cancelled true)))
     (on-started {:external-ref (str "replay:" run-id)})
-    (let [sleep-ms (cond (str/includes? low "[slow]") 1600
-                         (str/includes? low "[med]") 400
-                         :else 60)
-          chunks (cond
-                   (= :architect role)
+    (let [chunks (case (keyword (or role :worker))
+                   :architect
                    ["Analyzing constraints and invariants...\n"
                     "Drafting architecture spec and verification plan...\n"
                     "Ready for owner approval.\n"]
-                   (str/includes? low "[fail]")
-                   ["Connecting to remote host...\n"
-                    "Error: network unreachable (wifi dropped).\n"]
-                   (str/includes? low "[ask]")
-                   ["Inspected target files.\n"
-                    "Found two viable paths; asking owner before editing.\n"]
-                   :else
-                   [(str "Inspecting " (or mission-title "task") "...\n")
-                    "Running checks & verifying invariants...\n"
-                    (str "Completed: " (subs (str prompt) 0 (min 120 (count (str prompt)))) "\n")])]
-      (loop [[c & more] chunks
-             acc ""]
+                   :implementer
+                   [(str "Inspecting " (or mission-title "workspace") "...\n")
+                    "Applying minimal patch and running verification...\n"
+                    "All checks green.\n"]
+                   [(str "Working on: " (or mission-title prompt) "\n")
+                    "Completed cleanly.\n"])]
+      (loop [[c & more] chunks acc ""]
         (cond
-          @cancelled (on-cancelled)
+          @cancelled
+          (on-cancelled)
 
           (nil? c)
           (let [steers (get @replay-steers run-id)
-                _ (swap! replay-steers dissoc run-id)
                 extra (when (seq steers)
-                        (str "\nApplied live steer(s): " (str/join "; " steers)))]
+                        (str "\nIncorporated live steer(s): " (str/join "; " steers) "\n"))]
+            (swap! replay-steers dissoc run-id)
             (cond
               (str/includes? low "[fail]")
-              (on-failed "Simulated transient failure (wifi dropped)")
+              (on-failed "Simulated provider failure ([fail] directive)")
 
-              (= :architect role)
+              (= :architect (keyword role))
               (on-settled {:output (str acc extra)
                            :summary (str "Architecture plan ready for: " (or mission-title prompt))
                            :proposed-plan (str "## Plan for " (or mission-title prompt) "\n"
@@ -92,49 +149,53 @@
 (defmethod steer! :claude [_ _] {:error :capability-missing})
 
 (defmethod run! :claude
-  [{:keys [run-id prompt cwd]}
+  [{:keys [run-id model prompt cwd]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
-  (let [cancelled (atom false)
-        proc (p/process ["claude" "-p" (str prompt)
-                         "--output-format" "stream-json"
-                         "--verbose"
-                         "--dangerously-skip-permissions"]
-                        (cond-> {:out :pipe :err :pipe :in :pipe} cwd (assoc :dir cwd)))]
-    (register-cancel! (fn [] (reset! cancelled true) (try (p/destroy-tree proc) (catch Throwable _))))
-    (on-started {:external-ref (str "claude:" run-id)})
+  (let [cancelled (atom false)]
     (try
-      (.close ^java.io.OutputStream (:in proc))
-      (let [out-acc (StringBuilder.)
-            final-result (atom nil)]
-        (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
-          (loop []
-            (when-let [line (.readLine rdr)]
-              (when-not @cancelled
-                (try
-                  (let [ev (json/parse-string line true)]
-                    (case (:type ev)
-                      "assistant" (doseq [blk (get-in ev [:message :content])]
-                                    (when (and (= "text" (:type blk)) (:text blk))
-                                      (.append out-acc (:text blk))
-                                      (on-delta (:text blk))))
-                      "result" (when (:result ev) (reset! final-result (:result ev)))
-                      nil))
-                  (catch Throwable _
-                    (.append out-acc (str line "\n"))
-                    (on-delta (str line "\n")))))
-              (recur))))
-        (let [res @proc
-              err-txt (str/trim (try (slurp (:err proc)) (catch Throwable _ "")))
-              out-txt (str/trim (str out-acc))]
-          (cond
-            @cancelled (on-cancelled)
-            (zero? (:exit res))
-            (let [txt (or @final-result out-txt)]
-              (on-settled {:output txt :summary (subs (str/trim txt) 0 (min 180 (count (str/trim txt))))}))
-            :else
-            (let [detail (first (remove str/blank? [err-txt out-txt "unknown error"]))
-                  detail (if (> (count detail) 180) (str (subs detail 0 179) "…") detail)]
-              (on-failed (str "claude exited " (:exit res) ": " detail))))))
+      (let [bin (or (resolve-bin "claude")
+                    (throw (ex-info "claude CLI not found on PATH or ~/.local/bin" {:error :missing-bin})))
+            argv (cond-> [bin "-p" (str prompt)
+                          "--output-format" "stream-json"
+                          "--verbose"
+                          "--dangerously-skip-permissions"]
+                   (not (str/blank? (str model))) (into ["--model" (str model)]))
+            proc (p/process argv (cond-> {:out :pipe :err :pipe :in :pipe :extra-env (proc-env)}
+                                   cwd (assoc :dir cwd)))]
+        (register-cancel! (fn [] (reset! cancelled true) (try (p/destroy-tree proc) (catch Throwable _))))
+        (on-started {:external-ref (str "claude:" run-id)})
+        (.close ^java.io.OutputStream (:in proc))
+        (let [out-acc (StringBuilder.)
+              final-result (atom nil)]
+          (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
+            (loop []
+              (when-let [line (.readLine rdr)]
+                (when-not @cancelled
+                  (try
+                    (let [ev (json/parse-string line true)]
+                      (case (:type ev)
+                        "assistant" (doseq [blk (get-in ev [:message :content])]
+                                      (when (and (= "text" (:type blk)) (:text blk))
+                                        (.append out-acc (:text blk))
+                                        (on-delta (:text blk))))
+                        "result" (when (:result ev) (reset! final-result (:result ev)))
+                        nil))
+                    (catch Throwable _
+                      (.append out-acc (str line "\n"))
+                      (on-delta (str line "\n")))))
+                (recur))))
+          (let [res @proc
+                err-txt (str/trim (try (slurp (:err proc)) (catch Throwable _ "")))
+                out-txt (str/trim (str out-acc))]
+            (cond
+              @cancelled (on-cancelled)
+              (zero? (:exit res))
+              (let [txt (or @final-result out-txt)]
+                (on-settled {:output txt :summary (subs (str/trim txt) 0 (min 180 (count (str/trim txt))))}))
+              :else
+              (let [detail (first (remove str/blank? [err-txt out-txt "unknown error"]))
+                    detail (if (> (count detail) 180) (str (subs detail 0 179) "…") detail)]
+                (on-failed (str "claude exited " (:exit res) ": " detail)))))))
       (catch Throwable e
         (if @cancelled (on-cancelled) (on-failed (or (ex-message e) (str e))))))))
 
@@ -143,30 +204,34 @@
 (defmethod steer! :pi [_ _] {:error :capability-missing})
 
 (defmethod run! :pi
-  [{:keys [run-id prompt cwd]}
+  [{:keys [run-id model prompt cwd]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
-  (let [cancelled (atom false)
-        proc (p/process ["pi" "-p" (str prompt)]
-                        (cond-> {:out :pipe :err :pipe :in :pipe} cwd (assoc :dir cwd)))]
-    (register-cancel! (fn [] (reset! cancelled true) (try (p/destroy-tree proc) (catch Throwable _))))
-    (on-started {:external-ref (str "pi:" run-id)})
+  (let [cancelled (atom false)]
     (try
-      (.close ^java.io.OutputStream (:in proc))
-      (let [acc (StringBuilder.)]
-        (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
-          (loop []
-            (when-let [line (.readLine rdr)]
-              (when-not @cancelled (.append acc (str line "\n")) (on-delta (str line "\n")))
-              (recur))))
-        (let [res @proc
-              err-txt (str/trim (try (slurp (:err proc)) (catch Throwable _ "")))
-              out-txt (str/trim (str acc))]
-          (cond
-            @cancelled (on-cancelled)
-            (zero? (:exit res))
-            (on-settled {:output out-txt :summary (subs out-txt 0 (min 180 (count out-txt)))})
-            :else
-            (on-failed (str "pi exited " (:exit res) ": " (first (remove str/blank? [err-txt out-txt "unknown error"])))))))
+      (let [bin (or (resolve-bin "pi")
+                    (throw (ex-info "pi CLI not found on PATH or ~/.local/bin" {:error :missing-bin})))
+            argv (cond-> [bin "-p" (str prompt)]
+                   (not (str/blank? (str model))) (into ["--model" (str model)]))
+            proc (p/process argv (cond-> {:out :pipe :err :pipe :in :pipe :extra-env (proc-env)}
+                                   cwd (assoc :dir cwd)))]
+        (register-cancel! (fn [] (reset! cancelled true) (try (p/destroy-tree proc) (catch Throwable _))))
+        (on-started {:external-ref (str "pi:" run-id)})
+        (.close ^java.io.OutputStream (:in proc))
+        (let [acc (StringBuilder.)]
+          (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
+            (loop []
+              (when-let [line (.readLine rdr)]
+                (when-not @cancelled (.append acc (str line "\n")) (on-delta (str line "\n")))
+                (recur))))
+          (let [res @proc
+                err-txt (str/trim (try (slurp (:err proc)) (catch Throwable _ "")))
+                out-txt (str/trim (str acc))]
+            (cond
+              @cancelled (on-cancelled)
+              (zero? (:exit res))
+              (on-settled {:output out-txt :summary (subs out-txt 0 (min 180 (count out-txt)))})
+              :else
+              (on-failed (str "pi exited " (:exit res) ": " (first (remove str/blank? [err-txt out-txt "unknown error"]))))))))
       (catch Throwable e
         (if @cancelled (on-cancelled) (on-failed (or (ex-message e) (str e))))))))
 
@@ -175,88 +240,105 @@
 (defmethod steer! :agy [_ _] {:error :capability-missing})
 
 (defmethod run! :agy
-  [{:keys [run-id role prompt cwd]}
+  [{:keys [run-id role model prompt cwd]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
-  (let [cancelled (atom false)
-        proc (p/process ["agy" "run" "--model" "flash" (str prompt)]
-                        (cond-> {:out :pipe :err :pipe :in :pipe} cwd (assoc :dir cwd)))]
-    (register-cancel! (fn [] (reset! cancelled true) (try (p/destroy-tree proc) (catch Throwable _))))
-    (on-started {:external-ref (str "agy:" run-id)})
+  (let [cancelled (atom false)]
     (try
-      (.close ^java.io.OutputStream (:in proc))
-      (let [acc (StringBuilder.)]
-        (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
-          (loop []
-            (when-let [line (.readLine rdr)]
-              (when-not @cancelled (.append acc (str line "\n")) (on-delta (str line "\n")))
-              (recur))))
-        (let [res @proc
-              err-txt (str/trim (try (slurp (:err proc)) (catch Throwable _ "")))
-              out-txt (str/trim (str acc))]
-          (cond
-            @cancelled (on-cancelled)
-            (zero? (:exit res))
-            (on-settled (cond-> {:output out-txt :summary (subs out-txt 0 (min 180 (count out-txt)))}
-                          (= :architect role) (assoc :proposed-plan out-txt)))
-            :else
-            (on-failed (str "agy exited " (:exit res) ": " (first (remove str/blank? [err-txt out-txt "unknown error"])))))))
+      (let [bin (or (resolve-bin "agy")
+                    (throw (ex-info "agy CLI not found on PATH" {:error :missing-bin})))
+            m (or (not-empty (str model))
+                  (if (= :architect (keyword role)) "gemini-4-neon-high" "gemini-4-neon-medium"))
+            argv [bin "-p" (str prompt)
+                  "--output-format" "text"
+                  "--dangerously-skip-permissions"
+                  "--model" m]
+            proc (p/process argv (cond-> {:out :pipe :err :pipe :in :pipe :extra-env (proc-env)}
+                                   cwd (assoc :dir cwd)))]
+        (register-cancel! (fn [] (reset! cancelled true) (try (p/destroy-tree proc) (catch Throwable _))))
+        (on-started {:external-ref (str "agy:" run-id)})
+        (.close ^java.io.OutputStream (:in proc))
+        (let [acc (StringBuilder.)]
+          (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
+            (loop []
+              (when-let [line (.readLine rdr)]
+                (when-not @cancelled (.append acc (str line "\n")) (on-delta (str line "\n")))
+                (recur))))
+          (let [res @proc
+                err-txt (str/trim (try (slurp (:err proc)) (catch Throwable _ "")))
+                out-txt (str/trim (str acc))]
+            (cond
+              @cancelled (on-cancelled)
+              (zero? (:exit res))
+              (on-settled (cond-> {:output out-txt :summary (subs out-txt 0 (min 180 (count out-txt)))}
+                            (= :architect (keyword role)) (assoc :proposed-plan out-txt)))
+              :else
+              (on-failed (str "agy exited " (:exit res) ": " (first (remove str/blank? [err-txt out-txt "unknown error"]))))))))
       (catch Throwable e
         (if @cancelled (on-cancelled) (on-failed (or (ex-message e) (str e))))))))
 
 ;; --- 5. Varv Super-Agent Worker Host Provider ---
 
 (defmethod steer! :varv [{:keys [external-ref text]} _cbs]
-  (if external-ref
-    (let [r (p/sh ["varv" "super" "steer!" (pr-str {:thread external-ref :text text})])]
+  (if-let [bin (and external-ref (resolve-bin "varv"))]
+    (let [r (p/sh {:extra-env (proc-env)} [bin "super" "steer!" (pr-str {:thread external-ref :text text})])]
       (if (zero? (:exit r)) {:ok true} {:error (:err r)}))
     {:error :missing-ref}))
 
 (defmethod run! :varv
   [{:keys [prompt mission-title]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
-  (let [cancelled (atom false)
-        t-res (p/sh ["varv" "super" "thread!" (pr-str {:title (or mission-title (subs (str prompt) 0 (min 60 (count (str prompt)))))})])]
-    (if-not (zero? (:exit t-res))
-      (on-failed (str "varv thread! failed: " (str/trim (:err t-res))))
-      (let [tid (:ok (edn/read-string (:out t-res)))]
-        (register-cancel! (fn []
-                            (reset! cancelled true)
-                            (try (p/sh ["varv" "super" "cancel!" (pr-str {:thread tid :reason "Cancelled from utkik"})])
-                                 (catch Throwable _))))
-        (on-started {:external-ref tid})
-        (on-delta (str "Dispatched varv thread " tid "\n"))
-        (let [s-res (p/sh ["varv" "super" "start-worker!"
-                           (pr-str {:thread tid :workflow :investigation :brief (str prompt)})])]
-          (cond
-            @cancelled (on-cancelled)
-            (zero? (:exit s-res))
-            (on-settled {:output (str "Varv worker started on " tid ": " (str/trim (:out s-res)))
-                         :summary (str "Handed off to varv thread " tid)})
-            :else
-            (on-failed (str "varv start-worker! failed: " (str/trim (:err s-res))))))))))
+  (let [cancelled (atom false)]
+    (try
+      (let [bin (or (resolve-bin "varv")
+                    (throw (ex-info "varv CLI not found on PATH or ~/.local/bin" {:error :missing-bin})))
+            env (proc-env)
+            title (or mission-title (subs (str prompt) 0 (min 60 (count (str prompt)))))
+            t-res (p/sh {:extra-env env} [bin "super" "thread!" (pr-str {:title title})])]
+        (if-not (zero? (:exit t-res))
+          (on-failed (str "varv thread! failed: " (str/trim (first (remove str/blank? [(:err t-res) (:out t-res) "unknown"])))))
+          (let [tid (:ok (edn/read-string (:out t-res)))]
+            (register-cancel! (fn []
+                                (reset! cancelled true)
+                                (try (p/sh {:extra-env env} [bin "super" "cancel!" (pr-str {:thread tid :reason "Cancelled from utkik"})])
+                                     (catch Throwable _))))
+            (on-started {:external-ref tid})
+            (on-delta (str "Dispatched varv thread " tid "\n"))
+            (let [s-res (p/sh {:extra-env env} [bin "super" "start-worker!"
+                                                (pr-str {:thread tid :workflow :investigation :brief (str prompt)})])]
+              (cond
+                @cancelled (on-cancelled)
+                (zero? (:exit s-res))
+                (on-settled {:output (str "Varv worker started on " tid ": " (str/trim (:out s-res)))
+                             :summary (str "Handed off to varv thread " tid)})
+                :else
+                (on-failed (str "varv start-worker! failed: " (str/trim (first (remove str/blank? [(:err s-res) (:out s-res) "unknown"]))))))))))
+      (catch Throwable e
+        (if @cancelled (on-cancelled) (on-failed (or (ex-message e) (str e))))))))
 
 ;; --- Read-Only External Fleet Sensors (Jido Sensor Pattern) ---
 
 (defn- sync-varv! []
   (try
-    (let [r (p/sh ["varv" "super" "list" "--limit" "12"])]
-      (if-not (zero? (:exit r))
-        []
-        (let [parsed (edn/read-string (:out r))
-              ok (:ok parsed)
-              rows (concat (:needs-you ok) (:active ok) (:recent ok) (:threads ok))]
-          (->> rows
-               (take 12)
-               (mapv (fn [t]
-                       {:handle (str (:id t))
-                        :source "varv"
-                        :status (name (or (:status t) (:execution t) :idle))
-                        :title (str (or (:title t) (:id t)))}))))))
+    (if-let [bin (resolve-bin "varv")]
+      (let [r (p/sh {:extra-env (proc-env)} [bin "super" "list" "--limit" "12"])]
+        (if-not (zero? (:exit r))
+          []
+          (let [parsed (edn/read-string (:out r))
+                ok (:ok parsed)
+                rows (concat (:needs-you ok) (:active ok) (:recent ok) (:threads ok))]
+            (->> rows
+                 (take 12)
+                 (mapv (fn [t]
+                         {:handle (str (:id t))
+                          :source "varv"
+                          :status (name (or (:status t) (:execution t) :idle))
+                          :title (str (or (:title t) (:id t)))}))))))
+      [])
     (catch Throwable _ [])))
 
 (defn- sync-agy! []
   (try
-    (let [db-path (str (fs/path (System/getProperty "user.home") ".gemini" "antigravity-cli" "conversation_summaries.db"))]
+    (let [db-path (str (fs/path (home-dir) ".gemini" "antigravity-cli" "conversation_summaries.db"))]
       (if-not (fs/regular-file? db-path)
         []
         (let [db (sq/open db-path {:read-only true})]
@@ -317,7 +399,7 @@
 (defn desk-chat!
   "Runs a conversational read-only Super-Agent Desk turn without spawning a Mission."
   [{:keys [provider text state cwd]} {:keys [on-reply]}]
-  (let [p (keyword (or provider :replay))]
+  (let [p (keyword (or provider :auto))]
     (if (= :replay p)
       (let [c (:counts state)
             ms (:missions state)
@@ -329,18 +411,23 @@
                        ". Re: " (subs (str/trim (str text)) 0 (min 80 (count (str/trim (str text))))))]
         (on-reply reply))
       (let [prompt (build-desk-context state text)
+            claude-bin (resolve-bin "claude")
+            pi-bin (resolve-bin "pi")
+            agy-bin (resolve-bin "agy")
             cmd (cond
-                  (fs/which "claude") ["claude" "-p" prompt "--output-format" "stream-json" "--verbose" "--permission-mode" "plan"]
-                  (fs/which "pi") ["pi" "-p" prompt]
+                  claude-bin [claude-bin "-p" prompt "--model" "sonnet" "--output-format" "stream-json" "--verbose" "--permission-mode" "plan"]
+                  pi-bin [pi-bin "-p" prompt]
+                  agy-bin [agy-bin "-p" prompt "--output-format" "text" "--mode" "plan" "--model" "gemini-4-neon-low"]
                   :else nil)]
         (if-not cmd
-          (on-reply "No conversational LLM CLI (claude/pi) found on PATH. Check `utkik status` or start a mission with `@provider`.")
+          (on-reply "No conversational LLM CLI (claude/pi/agy) found on PATH or ~/.local/bin.")
           (try
-            (let [proc (p/process cmd (cond-> {:out :pipe :err :pipe :in :pipe} cwd (assoc :dir cwd)))]
+            (let [proc (p/process cmd (cond-> {:out :pipe :err :pipe :in :pipe :extra-env (proc-env)}
+                                        cwd (assoc :dir cwd)))]
               (.close ^java.io.OutputStream (:in proc))
               (let [out-acc (StringBuilder.)
                     final-result (atom nil)
-                    is-claude? (= "claude" (first cmd))]
+                    is-claude? (= claude-bin (first cmd))]
                 (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
                   (loop []
                     (when-let [line (.readLine rdr)]

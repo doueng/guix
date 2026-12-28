@@ -18,7 +18,8 @@
                   '("~/.local/bin/utkik" "serve")
                   "The Utkik decision inbox daemon and its SQLite event log."
                   #:respawn-delay 5
-                  #:respawn-limit #~'(20 . 60))
+                  #:respawn-limit #~'(20 . 60)
+                  #:extra-path '("~/.local/bin"))
                  ;; agy exits at once when it is signed out or another shared
                  ;; server holds its lock. Both pass, so 30 s between tries
                  ;; keeps it under the respawn limit that would disable it.

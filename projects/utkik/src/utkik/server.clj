@@ -126,8 +126,12 @@
                                   :data {:title (or (:title args) (:text args))
                                          :details (or (:text args) (:title args))
                                          :severity (keyword (or (:severity args) :medium))}})
-                (sig/make-signal {:type :desk/message :source src :actor act :explicit? true
-                                  :data {:text (str (:text args)) :project (:project args) :cwd (:cwd args)}}))
+                (let [atts (:attachments args)
+                      txt (if (seq atts)
+                            (str (str/trim (str (:text args))) "\n\nAttached files:\n" (str/join "\n" atts))
+                            (str (:text args)))]
+                  (sig/make-signal {:type :desk/message :source src :actor act :explicit? true
+                                    :data {:text txt :project (:project args) :cwd (:cwd args)}})))
             res (lanes/dispatch-signal! engine s {:receipt-id id})]
         {:ok (assoc res :verdict (or (:verdict res) :admit-explicit) :ticket (:mission-id res))})
       :desk!
@@ -240,6 +244,7 @@
                 (str/trim (slurp (str token-file)))
                 (let [t (random-token)] (write-secret! token-file (str t "\n")) t))
         engine (lanes/create-engine {:db-path db-path :initial-provider initial-provider})
+        _ (lanes/startup-reconcile! engine {:initial-provider initial-provider})
         bind-port (int (or (some-> (System/getenv "UTKIK_PORT") parse-long) port 0))
         srv (http/run-server (make-handler engine token) {:ip "127.0.0.1" :port bind-port :legacy-return-value? false})
         actual-port (http/server-port srv)]

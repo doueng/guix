@@ -125,9 +125,61 @@
 
         (store/mark-directive-done! (:db engine) id now))
       (catch Throwable e
-        (store/mark-directive-dead! (:db engine) id (or (ex-message e) (str e)) (System/currentTimeMillis)))
+        (let [err-msg (or (ex-message e) (str e))]
+          (store/mark-directive-dead! (:db engine) id err-msg (System/currentTimeMillis))
+          (try
+            (case kind
+              :provider/start
+              (let [{:keys [run-id provider]} payload]
+                (swap! (:cancels engine) dissoc run-id)
+                (dispatch-signal!
+                 engine
+                 (sig/child-signal parent-sig
+                                   {:type :run/failed :source :desk :actor :owner :subject subject
+                                    :data {:run-id run-id :provider provider :error err-msg}})))
+
+              :desk/chat
+              (dispatch-signal!
+               engine
+               (sig/child-signal parent-sig
+                                 {:type :desk/reply :source :desk :actor :owner
+                                  :data {:text (str "Desk assistant error: " err-msg)}}))
+
+              nil)
+            (catch Throwable _))))
       (finally
         (swap! (:running-dirs engine) disj id)))))
+
+(defn startup-reconcile!
+  "On daemon boot:
+   1. Probe real provider availability (unless :replay test mode).
+   2. Fail any orphaned :starting/:running runs whose directive died or whose process
+      cannot exist across a restart, so Missions honestly surface as :stuck."
+  [engine & [{:keys [initial-provider]}]]
+  (when (not= :replay (some-> initial-provider keyword))
+    (doseq [[pid ok?] (provider/probe-providers!)]
+      (try
+        (dispatch-signal! engine
+                          (sig/make-signal {:type :provider/health :source :desk :actor :owner
+                                            :data {:provider pid :healthy (boolean ok?)}}))
+        (catch Throwable _))))
+  (let [st @(:state engine)
+        dead-by-run (into {}
+                          (for [d (store/directives-by-state (:db engine) :dead)
+                                :when (= :provider/start (:kind d))
+                                :let [rid (get-in d [:payload :run-id])]]
+                            [rid (:last-error d)]))]
+    (doseq [[mid m] (:missions st)
+            :let [r (model/active-run m)]
+            :when (and r (contains? #{:starting :running} (:status r)))]
+      (let [rid (:id r)
+            reason (or (get dead-by-run rid)
+                       "Run interrupted or failed to launch before daemon restart")]
+        (try
+          (dispatch-signal! engine
+                            (sig/make-signal {:type :run/failed :source :desk :actor :owner :subject mid
+                                              :data {:run-id rid :provider (:provider r) :error reason}}))
+          (catch Throwable _))))))
 
 (defn drain-lane! [engine lane]
   (when-not @(:stopped engine)

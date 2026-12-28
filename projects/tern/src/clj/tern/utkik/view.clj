@@ -1,9 +1,10 @@
 (ns tern.utkik.view
-  "Pure view renderers for Tern's 3-window minimal Super-Agent Desk:
-   1. `overview-view` (`*utkik overview*`): pinned live dashboard (header, fleet,
-      policy, providers, sensors, open gates, missions, external fleet) — never scrolls away.
-   2. `chat-view` (`*utkik chat*`): live Super-Agent conversation stream (scrolls independently).
-   3. `mission-view` (`*utkik chat*` on RET): focused multi-run Mission detail view."
+  "Pure view renderers for Tern's minimal 2-pane Super-Agent Desk:
+   1. Top pane (`*utkik chat*`): independently scrollable Conversation stream
+      (or focused Mission detail view on RET, q back).
+   2. Bottom Kaj-paired pane (`*utkik overview*`): pinned live dashboard (header,
+      fleet/policy/providers/sensors, open gates, missions, external fleet) —
+      never scrolls away. Messages are sent via Cmd+i popup."
   (:require [clojure.string :as str]
             [tern.doc :as doc]))
 
@@ -364,7 +365,7 @@
         (if (seq active)
           (doseq [m active]
             (add-row! b (mission-row-spec m now-ms selected-mission) {:kind :mission :id (:id m)}))
-          (add-prose! b "No active missions. Ask a question or describe a task below (C-n sends)."))
+          (add-prose! b "No active missions. Press Cmd+i anywhere to message your Super-Agent."))
         (when (seq archived)
           (add-section! b {:title (str (count archived) " archived")
                            :folded? (not show-archived?)
@@ -390,6 +391,8 @@
                            :unseen? (= :on-you (sensor-tone (:status item)))}
                         {:kind :sensor :item item}))))
 
+        (add-blank! b)
+        (add-legend! b "Cmd+i message  RET open  A approve  S sync  x cancel  R retry  g m mode  M-j/k scroll  o switch  g ? help")
         (finish-doc b)))))
 
 ;; ---------------------------------------------------------------------------
@@ -397,8 +400,8 @@
 ;; ---------------------------------------------------------------------------
 
 (defn chat-view
-  "Renders Window 2 (`*utkik chat*`): live Super-Agent conversation stream."
-  [state {:keys [max-messages attachments]
+  "Renders the top pane (`*utkik chat*`): live Super-Agent conversation stream."
+  [state {:keys [max-messages]
           :or {max-messages 60}}]
   (let [b (new-builder)
         desk-msgs (vec (:desk state))
@@ -406,15 +409,12 @@
         note (str (if (> (count desk-msgs) max-messages)
                     (str "last " max-messages " of " (count desk-msgs))
                     (str (count desk-msgs) " message" (when (not= 1 (count desk-msgs)) "s")))
-                  " · C-n sends"
-                  (when (seq attachments) (str " · 📎" (count attachments))))]
+                  " · Cmd+i to write")]
     (add-section! b {:title "Conversation" :note note} nil)
     (if (seq shown-msgs)
       (doseq [msg shown-msgs]
         (add-conversation-entry! b msg))
-      (add-prose! b "Talk naturally in the bottom Vim pane and press C-n. Questions stay in chat; tasks spawn Missions."))
-    (add-blank! b)
-    (add-legend! b "C-n send  RET open  A approve  S sync  x cancel  g m mode  M-j/k scroll  o switch  g ? help")
+      (add-prose! b "Press Cmd+i anywhere to talk to your Super-Agent. Questions stay in chat; tasks auto-route to the best provider/model."))
     (finish-doc b)))
 
 ;; ---------------------------------------------------------------------------
@@ -442,7 +442,6 @@
                          :pill phase
                          :badge (mission-provider m)}
                       {:kind :mission :id (:id m)})
-        (add-kv! b "Target" (str "C-n steers " (:id m) " directly  (q returns to Conversation)") {:tone :on-you})
         (add-kv! b "Status" (str (get glyphs att "·") " " phase " · " (count runs) " run" (when (not= 1 (count runs)) "s")
                                  " · updated " (age (:updated-at m) now-ms)
                                  (when (:project m) (str " · " (:project m)))))
@@ -457,6 +456,7 @@
         (if (seq runs)
           (doseq [r runs]
             (let [prov (or (some-> (:provider r) kw name) "?")
+                  mdl (when-not (str/blank? (str (:model r))) (str "/" (:model r)))
                   role (or (some-> (:role r) kw name) "worker")
                   st (or (some-> (:status r) kw name) "?")
                   rtone (case (kw (:status r))
@@ -465,7 +465,8 @@
                           :done :done
                           :quiet)]
               (add-kv! b (:id r)
-                       (str "[" prov " · " role "] " st
+                       (str "[" prov mdl " · " role "] " st
+                            (when-not (str/blank? (str (:route-reason r))) (str " · " (:route-reason r)))
                             (when-not (str/blank? (str (:external-ref r))) (str "  " (:external-ref r))))
                        {:tone rtone})
               (when-not (str/blank? (str (:error r)))
@@ -485,8 +486,10 @@
             (add-progress! b (clock-hm (:at ev)) (speaker-tag ev) (one-line (:text ev)))))
 
         (add-blank! b)
-        (add-legend! b (str "q back to chat  C-n steer " (:id m) "  A approve  x cancel  R retry  M-j/k scroll  o switch"))
+        (add-legend! b (str "q back to chat  Cmd+i steer " (:id m) "  A approve  x cancel  R retry  M-j/k scroll  o switch"))
 
+        (add-blank! b)
+        (add-legend! b "Cmd+i message  RET open  A approve  S sync  x cancel  R retry  g m mode  M-j/k scroll  o switch  g ? help")
         (finish-doc b)))))
 
 (defn first-action-line

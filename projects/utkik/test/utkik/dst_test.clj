@@ -190,6 +190,21 @@
       (is (empty? (:missions (:state res))))
       (is (= [:desk/chat] (mapv :kind (:directives res))))))
 
+  (testing "Auto-routing selects the best healthy provider & model for the job and falls back cleanly"
+    (let [r-doc (model/auto-route-task model/empty-state {:title "create an /explain doc about utkik"})
+          r-fix (model/auto-route-task model/empty-state {:title "fix issues shown in make doctor"})
+          s-no-varv (assoc-in model/empty-state [:providers :varv :healthy] false)
+          r-fix-fb (model/auto-route-task s-no-varv {:title "fix issues shown in make doctor"})
+          s-no-agy (assoc-in model/empty-state [:providers :agy :healthy] false)
+          r-doc-fb (model/auto-route-task s-no-agy {:title "create an /explain doc about utkik"})]
+      (is (= :agy (:provider r-doc)))
+      (is (= "gemini-4-neon-medium" (:model r-doc)))
+      (is (= :varv (:provider r-fix)))
+      (is (= "opus" (:model r-fix)))
+      (is (= :claude (:provider r-fix-fb)))
+      (is (= "opus" (:model r-fix-fb)))
+      (is (= :claude (:provider r-doc-fb)))))
+
   (testing "Operational signals (sync, mode) update state without polluting Conversation"
     (let [s1 (:state (model/cmd model/empty-state
                                 (sig/make-signal {:type :policy/set-mode :source :tern :actor :owner

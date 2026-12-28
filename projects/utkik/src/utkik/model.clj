@@ -19,7 +19,7 @@
 (def empty-state
   {:seq 0
    :policy {:accept-mode :auto
-            :default-provider :claude
+            :default-provider :auto
             :architect-provider :agy
             :implementer-provider :varv
             :sources {:desk  {:enabled true :owner true}
@@ -188,9 +188,11 @@
                          (assoc :updated-at at)))))
 
       :run/created
-      (let [{:keys [run-id provider role prompt workspace]} data
+      (let [{:keys [run-id provider model route-reason role prompt workspace]} data
             run {:id run-id
                  :provider provider
+                 :model model
+                 :route-reason route-reason
                  :role (or role :worker)
                  :prompt prompt
                  :workspace workspace
@@ -199,7 +201,8 @@
                  :settled-at nil
                  :output ""
                  :error nil
-                 :external-ref nil}]
+                 :external-ref nil}
+            tag (str (name provider) (when model (str "/" model)) " · " (name (or role :worker)))]
         (-> s
             (update-in [:missions subject]
                        (fn [m]
@@ -208,7 +211,8 @@
                                (update :runs conj run)
                                (assoc :active-run-id run-id :updated-at at)
                                (add-timeline {:at at :kind :run-start :from :utkik :run-id run-id :provider provider
-                                              :text (str "Started " run-id " [" (name provider) " · " (name (or role :worker)) "]: " prompt)})))))
+                                              :text (str "Started " run-id " [" tag "]: " prompt
+                                                         (when route-reason (str " (" route-reason ")")))})))))
             (update :next-run #(max (inc (or % 1)) (inc (or (parse-long (subs run-id 1)) 0))))))
 
       :run/started
@@ -340,20 +344,75 @@
 (defn- apply-events [state events]
   (reduce fold state events))
 
-(defn- select-provider
-  [state requested {:keys [needs-workspace needs-fork needs-steer]
-                    :or {needs-workspace false needs-fork false needs-steer false}}]
-  (let [req {:needs-workspace needs-workspace :needs-fork needs-fork :needs-steer needs-steer}
-        order (distinct (remove nil? [requested
-                                      (get-in state [:policy :default-provider])
-                                      :claude :agy :varv :pi :replay]))]
-    (or (some (fn [pid]
-                (when-let [caps (get-in state [:providers pid])]
-                  (when (:ok (core/can-use-provider caps req))
-                    pid)))
-              order)
-        (throw (ex-info "No eligible provider matches required capabilities"
-                        {:error :provider-unavailable :requested requested :req req})))))
+(def ^:private deep-research-re
+  #"(?i)\b(?:/explain|explain|research|investigate|architecture|architect|design|plan\s+first|review|audit|compare|first\s+impressions|analy[sz]e|philosophy|deep\s+dive|benchmark|profile|spec)\b")
+
+(def ^:private repo-impl-re
+  #"(?i)\b(?:fix|implement|refactor|build|create|add|remove|delete|migrate|convert|port|make\s+doctor|button|iphone|phone|app|ui|window|bug|test|service|endpoint|schema|land|ship|patch|rewrite|replace|split|merge)\b")
+
+(defn- provider-eligible? [state pid req]
+  (when-let [caps (get-in state [:providers pid])]
+    (boolean (:ok (core/can-use-provider caps req)))))
+
+(defn auto-route-task
+  "Automatically chooses the best healthy {:provider :model :reason} for a task.
+   Honors explicit @provider overrides and :replay test mode."
+  [state {:keys [requested role prompt title needs-workspace]
+          :or {role :worker needs-workspace false}}]
+  (let [req {:needs-workspace needs-workspace :needs-fork false :needs-steer false}
+        def-p (get-in state [:policy :default-provider])
+        text (str (or title "") " " (or prompt ""))
+        pick (fn [candidates]
+               (or (some (fn [[pid model reason]]
+                           (when (provider-eligible? state pid req)
+                             {:provider pid :model model :reason reason}))
+                         candidates)
+                   (some (fn [pid]
+                           (when (provider-eligible? state pid req)
+                             {:provider pid :model nil :reason (str "fallback -> " (name pid))}))
+                         [:claude :agy :varv :pi :replay])
+                   (throw (ex-info "No eligible provider matches required capabilities"
+                                   {:error :provider-unavailable :requested requested :req req}))))]
+    (cond
+      (and requested (not= :auto requested))
+      (pick [[requested (case requested
+                          :agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
+                          :claude (if (re-find deep-research-re text) "opus" "sonnet")
+                          nil)
+              (str "explicit @" (name requested))]
+             [:claude "sonnet" "fallback -> claude/sonnet"]
+             [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
+             [:pi nil "fallback -> pi"]])
+
+      (= :replay def-p)
+      (pick [[:replay nil "replay mode"]])
+
+      (and def-p (not= :auto def-p))
+      (pick [[def-p (case def-p
+                      :agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
+                      :claude "opus"
+                      nil)
+              (str "default provider " (name def-p))]
+             [:claude "sonnet" "fallback -> claude/sonnet"]
+             [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
+             [:pi nil "fallback -> pi"]])
+
+      (or (= :architect role) (re-find deep-research-re text))
+      (pick [[:agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
+              "auto: design/research/analysis -> agy Neon"]
+             [:claude "opus" "auto fallback: design/research -> claude opus"]
+             [:pi nil "auto fallback -> pi"]])
+
+      (or (= :implementer role) (re-find repo-impl-re text))
+      (pick [[:varv "opus" "auto: repo implementation in isolated jj workspace -> varv (Opus)"]
+             [:claude "opus" "auto: direct repo implementation -> claude opus"]
+             [:agy "gemini-4-neon-medium" "auto fallback -> agy Neon"]
+             [:pi nil "auto fallback -> pi"]])
+
+      :else
+      (pick [[:claude "sonnet" "auto: general task -> claude sonnet"]
+             [:pi nil "auto: fast lightweight -> pi"]
+             [:agy "gemini-4-neon-low" "auto fallback -> agy Neon (Low)"]]))))
 
 (def ^:private work-verb-re
   #"(?i)^(?:please\s+)?(?:build|create|write|implement|fix|refactor|edit|update|add|remove|delete|migrate|convert|port|deploy|test|debug|investigate|audit|optimize|clean\s*up|setup|set\s+up|configure|install|land|ship|make|generate|draft|design|rewrite|replace|rename|move|split|merge|run)\b")
@@ -388,7 +447,7 @@
                    (when-let [[_ m] (re-matches #"(?i)^/?(?:mode|policy)\s+(off|observe|auto)$" low)]
                      (keyword m)))
         is-default-prov? (when single-line?
-                           (when-let [[_ p] (re-matches #"(?i)^/?(?:use|default)\s+(replay|agy|varv|claude|pi)$" low)]
+                           (when-let [[_ p] (re-matches #"(?i)^/?(?:use|default)\s+(auto|replay|agy|varv|claude|pi)$" low)]
                              (keyword p)))
         ;; Mission-control verbs are anchored to short single-line commands
         is-approve? (and single-line? (boolean (re-find #"(?i)^(?:M\d+\s+)?/?(?:approve|lgtm|ship|accept)\b" low)))
@@ -480,18 +539,23 @@
     {:verdict verdict :rule matched-rule}))
 
 (defn- start-run-for-mission
-  [state signal mid {:keys [provider role prompt cwd needs-workspace]
+  [state signal mid {:keys [provider model reason role prompt cwd needs-workspace]
                      :or {role :worker needs-workspace false}}]
   (let [m (get-in state [:missions mid])
-        pid (select-provider state (or provider (:preferred-provider m))
-                             {:needs-workspace needs-workspace})
+        route (if (and provider reason)
+                {:provider provider :model model :reason reason}
+                (auto-route-task state {:requested (or provider (:preferred-provider m))
+                                        :role role :prompt prompt :title (:title m)
+                                        :needs-workspace needs-workspace}))
+        {:keys [provider model reason]} route
         rid (str "R" (:next-run state))
-        e-run (ev signal :run/created mid {:run-id rid :provider pid :role role :prompt prompt})
+        e-run (ev signal :run/created mid {:run-id rid :provider provider :model model
+                                          :route-reason reason :role role :prompt prompt})
         s1 (apply-events state [e-run])
         [d-start s2] (dir s1 signal :provider :provider/start mid
-                          {:run-id rid :provider pid :role role :prompt prompt
+                          {:run-id rid :provider provider :model model :role role :prompt prompt
                            :cwd (or cwd (:cwd m)) :mission-title (:title m)})]
-    {:state s2 :events [e-run] :directives [d-start] :run-id rid :provider pid}))
+    {:state s2 :events [e-run] :directives [d-start] :run-id rid :provider provider :model model :reason reason}))
 
 (defn- handle-steer-mission
   [state signal mid parsed]
@@ -517,12 +581,18 @@
         (:is-retry parsed)
         (let [last-r (last (:runs m))
               prompt (or (:prompt last-r) (:title m))
-              prov (or (:provider parsed) (:provider last-r) (:preferred-provider m))
+              prev-p (:provider last-r)
+              prov (or (:provider parsed)
+                       (when (and prev-p
+                                  (not= :failed (:status last-r))
+                                  (provider-eligible? state prev-p {:needs-workspace false :needs-fork false :needs-steer false}))
+                         prev-p))
               mres (core/step-mission (:phase m) :start-run owner?)
               e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "retried by owner"}))
               s0 (if e-ph (apply-events state [e-ph]) state)
               res (start-run-for-mission s0 signal mid {:provider prov :role (or (:role last-r) :worker) :prompt prompt})
-              reply (str "Retried " mid " -> " (:run-id res) " [" (name (:provider res)) "]")
+              tag (str (name (:provider res)) (when (:model res) (str "/" (:model res))))
+              reply (str "Retried " mid " -> " (:run-id res) " [" tag "] — " (:reason res))
               e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
               s1 (apply-events (:state res) [e-d])]
           {:state s1 :events (vec (concat (when e-ph [e-ph]) (:events res) [e-d]))
@@ -691,11 +761,12 @@
                               mres (core/step-mission (:phase m) :start-run true)
                               e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "restarted by desk"}))
                               s0 (if e-ph (apply-events state [e-ph]) state)
-                              res (start-run-for-mission s0 signal mid {:provider (:provider last-r) :role (:role last-r) :prompt prompt})]
+                              res (start-run-for-mission s0 signal mid {:provider nil :role (:role last-r) :prompt prompt})]
                           {:state (:state res)
                            :events (into events (concat (when e-ph [e-ph]) (:events res)))
                            :directives (into directives (:directives res))
-                           :restarted (conj restarted (str mid "/" (:run-id res) " [" (name (:provider res)) "]"))}))
+                           :restarted (conj restarted (str mid "/" (:run-id res) " [" (name (:provider res))
+                                                           (when (:model res) (str "/" (:model res))) "]"))}))
                       {:state state :events [] :directives [] :restarted []}
                       stuck)
               reply (str "Restarted " (count restarted) " stuck mission(s): " (str/join ", " restarted))
@@ -707,19 +778,17 @@
   [state signal {:keys [title project cwd provider orchestrate? prompt]}]
   (let [mid (str "M" (:next-mission state))
         phase (if orchestrate? :designing :running)
-        def-p (get-in state [:policy :default-provider])
-        chosen-prov (or provider
-                        (if orchestrate?
-                          (if (= :replay def-p) :replay (get-in state [:policy :architect-provider]))
-                          def-p))
-        e-m (ev signal :mission/created mid {:id mid :title title :project project :cwd cwd
-                                             :phase phase :provider chosen-prov})
-        s0 (apply-events state [e-m])
         role (if orchestrate? :architect :worker)
-        {:keys [state events directives run-id provider]}
-        (start-run-for-mission s0 signal mid {:provider chosen-prov :role role :prompt (or prompt title) :cwd cwd})
-        reply (format "Opened %s (%s) -> %s [%s · %s]"
-                      mid title run-id (name provider) (name role))
+        route (auto-route-task state {:requested provider :role role :prompt (or prompt title) :title title})
+        e-m (ev signal :mission/created mid {:id mid :title title :project project :cwd cwd
+                                             :phase phase :provider (:provider route)})
+        s0 (apply-events state [e-m])
+        {:keys [state events directives run-id provider model reason]}
+        (start-run-for-mission s0 signal mid {:provider (:provider route) :model (:model route) :reason (:reason route)
+                                              :role role :prompt (or prompt title) :cwd cwd})
+        tag (str (name provider) (when model (str "/" model)) " · " (name role))
+        reply (format "Opened %s (%s) -> %s [%s] — %s"
+                      mid title run-id tag reason)
         e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
         s1 (apply-events state [e-d])]
     {:state s1

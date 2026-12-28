@@ -1,12 +1,12 @@
 (ns tern.mod.utkik
-  "Minimal 3-window Tern interface for the `utkik` Super-Agent Desk:
-   1. Top (`*utkik overview*`): pinned live overview (fleet, policy, providers,
-      sensors, open gates, missions) — never scrolls away as conversation grows.
-   2. Middle (`*utkik chat*`): independently scrollable Conversation stream (or
-      focused Mission detail view when pressing RET on any mission, q back).
-   3. Bottom (`*utkik write*`): permanent minimal Vim input window (`C-n` sends
-      in Normal & Insert modes), paired into its own Kaj pane via `tern.pair`
-      when inside Kaj for a clean compositor gap and zero status bars."
+  "Minimal 2-pane Tern interface for the `utkik` Super-Agent Desk:
+   - Top pane (`*utkik chat*`): independently scrollable Conversation stream (or
+     focused Mission detail view when pressing RET on any mission, q back).
+   - Bottom Kaj-paired pane (`*utkik overview*`, separated by a real Kaj gap via
+     `tern.pair`): pinned live overview (fleet, policy, providers, sensors, open
+     gates, missions) — never scrolls away as the conversation grows.
+   Both panes use pure minimal glass (`nostatus noeob glass noecho`) with zero
+   bottom status bars; outbound messages are sent via the global `Cmd+i` popup."
   (:require [clojure.string :as str]
             [tern.api :as t :refer [defcommand]]
             [tern.control :as control]
@@ -18,14 +18,10 @@
 
 (def overview-buf "*utkik overview*")
 (def chat-buf "*utkik chat*")
-(def input-buf "*utkik write*")
 (def help-buf "*utkik help*")
-
-(def glass-style "nostatus noeob glass noecho")
 
 (defonce config
   (atom {:overview-rows 13
-         :input-rows 6
          :panes nil}))
 
 (defn panes? []
@@ -41,8 +37,6 @@
          :show-sensors? false
          :filter nil
          :query nil
-         :attachments []
-         :scroll-bottom? false
          :last-desk-count 0
          :pane-wanted? false
          :loaded? false
@@ -65,60 +59,29 @@
     (tern.core/select-window! (:index w) :raw)
     (try (f) (finally (tern.core/select-window! back :raw)))))
 
-(defn glass! [& {:keys [cursor]}]
-  (t/ex! (str "setlocal " glass-style (if cursor " cursor nocursorline" " nocursor cursorline"))))
-
-(defn- buf-text [bname]
-  (cond (current? bname) (tern.core/text 0 (tern.core/buf-len))
-        (window-of bname) (in-window (window-of bname) #(tern.core/text 0 (tern.core/buf-len)))))
-
 (defn- cursor-line [bname]
   (if (current? bname)
     (first (tern.core/line-col))
     (if-let [w (window-of bname)] (in-window w #(first (tern.core/line-col))) 0)))
 
-(defn- chat-window []
+(defn- top-window []
   (or (window-of (if (:help? @desk) help-buf chat-buf))
       (window-of chat-buf)))
 
 (defn- laid-out? []
-  (let [ov (window-of overview-buf)
-        ch (chat-window)
-        in (window-of input-buf)]
-    (and ov ch in
-         (< (:y ov) (:y ch) (:y in))
-         (= [(:x ov) (:w ov)] [(:x ch) (:w ch)] [(:x in) (:w in)])
-         (= 3 (count (tern.core/windows))))))
-
-(defn- ensure-input-buf! []
-  (if-let [h (handle-of input-buf)]
-    (tern.core/show-buffer! h)
-    (tern.core/scratch! input-buf ""))
-  (tern.core/readonly! false)
-  (tern.core/set-lang! "markdown")
-  (glass! :cursor true))
-
-(defn- clear-input-buf! []
-  (let [do-clear #(do (tern.core/scratch! input-buf "")
-                      (tern.core/readonly! false)
-                      (tern.core/set-lang! "markdown")
-                      (glass! :cursor true)
-                      (tern.core/set-cursor! 0))]
-    (cond (current? input-buf) (do-clear)
-          (window-of input-buf) (in-window (window-of input-buf) do-clear)
-          :else nil)))
-
-(defn- restore-input-buf! [text]
-  (when (and (not (str/blank? text)) (str/blank? (str (buf-text input-buf))))
-    (when-let [h (handle-of input-buf)]
-      (tern.core/set-text! h text))))
+  (let [top (top-window)
+        bot (window-of overview-buf)]
+    (and top bot
+         (< (:y top) (:y bot))
+         (= [(:x top) (:w top)] [(:x bot) (:w bot)])
+         (= 2 (count (tern.core/windows))))))
 
 (defn- show-glass!
   [bname text & {:as opts}]
   (tern.core/replace-view! bname text (merge {:lang "org" :glass true :cursor false :cursorline true :wrap true} opts)))
 
 (defn- badge! []
-  (let [{:keys [state mission filter query attachments error]} @desk
+  (let [{:keys [state mission filter query error]} @desk
         c (:counts state)
         ny (:needs-you c 0)
         st (:stuck c 0)
@@ -133,7 +96,6 @@
           (when mode (str " [" mode "]"))
           (when filter (str " [" (name filter) "]"))
           (when-not (str/blank? (str query)) (str " /" query "/"))
-          (when (seq attachments) (str " 📎" (count attachments)))
           (when error " [offline]")))))
 
 (defn draw-overview! []
@@ -147,7 +109,9 @@
                                          :error error})
         n-lines (max 1 (count (:lines rendered)))
         prev-line (if (or (window-of overview-buf) (current? overview-buf)) (cursor-line overview-buf) 0)
-        target-line (min prev-line (dec n-lines))]
+        target-line (if (not (:loaded? st))
+                      (or (v/first-action-line rendered) 0)
+                      (min prev-line (dec n-lines)))]
     (swap! desk assoc :overview-view rendered)
     (show-glass! overview-buf (:text rendered)
                  :doc (:doc rendered)
@@ -155,11 +119,11 @@
                  :reset-top? (not (:loaded? st)))))
 
 (defn draw-chat! [& {:keys [reset-top?]}]
-  (let [{:keys [state mission help? attachments scroll-bottom? last-desk-count] :as st} @desk]
+  (let [{:keys [state mission help? last-desk-count] :as st} @desk]
     (when-not help?
       (let [rendered (if mission
                        (v/mission-view state mission {:now-ms (System/currentTimeMillis)})
-                       (v/chat-view state {:attachments attachments}))
+                       (v/chat-view state {}))
             n-lines (max 1 (count (:lines rendered)))
             old-n (max 1 (count (get-in st [:chat-view :lines])))
             prev-line (if (or (window-of chat-buf) (current? chat-buf)) (cursor-line chat-buf) 0)
@@ -169,12 +133,11 @@
             first-load? (and (nil? mission) (not (:loaded? st)))
             target-line (cond
                           (and mission reset-top?) (or (v/first-action-line rendered) 0)
-                          (and (nil? mission) (or scroll-bottom? first-load? (and new-msg? near-bottom?) reset-top?))
-                          (max 0 (- n-lines 2))
+                          (and (nil? mission) (or first-load? new-msg? (and near-bottom? reset-top?) reset-top?))
+                          (max 0 (dec n-lines))
                           :else (min prev-line (dec n-lines)))]
         (swap! desk assoc
                :chat-view rendered
-               :scroll-bottom? false
                :last-desk-count desk-cnt)
         (show-glass! chat-buf (:text rendered)
                      :doc (:doc rendered)
@@ -187,41 +150,36 @@
   (draw-chat! :reset-top? reset-top?))
 
 (defn- open-pane!
-  "Puts the bottom Vim input (`*utkik write*`) in its own Kaj pane via `tern.pair`,
-   giving a clean compositor gap between the top view and the input pane."
+  "Puts the pinned Overview (`*utkik overview*`) in its own Kaj pane below
+   Conversation/Mission Detail via `tern.pair`, giving a clean compositor gap."
   []
   (let [ours? (contains? #{nil :utkik} (:owner @pair/state))]
     (swap! desk assoc :pane-wanted? (not ours?))
     (when (and ours? (panes?) (pair/available?))
-      (pair/start-sync! (inc (:input-rows @config)) :utkik 500))))
+      (pair/start-sync! (inc (:overview-rows @config)) :utkik 500))))
 
 (defn- lay-out!
-  "Ensures the static 3-window layout:
-   - Root `.rows`: top Kaj pane vs bottom Kaj-paired Vim input (`*utkik write*`)
-   - Top Kaj pane `.rows`: pinned `*utkik overview*` over scrollable `*utkik chat*`."
+  "Ensures the static 2-pane minimal layout:
+   - Top pane: `*utkik chat*` (Conversation or Mission Detail, scrolls independently)
+   - Bottom Kaj-paired pane: `*utkik overview*` (fixed height, never scrolls away)."
   []
-  (when-not (handle-of overview-buf) (show-glass! overview-buf "Connecting to utkik…"))
   (when-not (handle-of chat-buf) (show-glass! chat-buf ""))
-  (let [ch-name (if (:help? @desk) help-buf chat-buf)
-        ch-h (or (handle-of ch-name) (handle-of chat-buf))]
+  (when-not (handle-of overview-buf) (show-glass! overview-buf "Connecting to utkik…"))
+  (let [top-name (if (:help? @desk) help-buf chat-buf)
+        top-h (or (handle-of top-name) (handle-of chat-buf))]
     (if (laid-out?)
-      (when (not= ch-h (:buffer (chat-window)))
-        (in-window (chat-window) #(tern.core/show-buffer! ch-h)))
+      (when (not= top-h (:buffer (top-window)))
+        (in-window (top-window) #(tern.core/show-buffer! top-h)))
       (do
         (t/ex! "only")
-        (tern.core/show-buffer! ch-h)
-        (tern.core/split-below! (:input-rows @config))
-        (ensure-input-buf!)
-        (when-let [w (window-of ch-name)]
-          (tern.core/select-window! (:index w))
-          (tern.core/split-above! (:overview-rows @config))
-          (tern.core/show-buffer! (handle-of overview-buf)))))))
+        (tern.core/show-buffer! top-h)
+        (tern.core/split-below! (:overview-rows @config))
+        (tern.core/show-buffer! (handle-of overview-buf))))))
 
 (defn- focus! [where]
   (when-let [w (case where
-                 :input (window-of input-buf)
                  :overview (window-of overview-buf)
-                 :chat (chat-window)
+                 :chat (top-window)
                  nil)]
     (tern.core/select-window! (:index w))))
 
@@ -299,11 +257,11 @@
 ;; Commands
 ;; ---------------------------------------------------------------------------
 
-(defcommand utkik-inbox "Open the minimal 3-window Utkik Super-Agent Desk (SPC i / SPC o u)." []
+(defcommand utkik-inbox "Open the minimal 2-pane Utkik Super-Agent Desk (SPC i / SPC o u)." []
   (open-pane!)
   (lay-out!)
   (redraw! :reset-top? (not (:loaded? @desk)))
-  (focus! :input)
+  (focus! :overview)
   (listen!)
   (refresh!))
 
@@ -311,78 +269,20 @@
   (t/message "refreshing utkik…")
   (refresh!))
 
-(defcommand utkik-focus-input "Jump to bottom Vim input window in Insert mode (i)." []
-  (lay-out!)
-  (focus! :input)
-  (tern.core/set-cursor! (tern.core/buf-len))
-  (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
-
-(defcommand utkik-other-pane "Cycle focus across Vim input -> Overview -> Chat (o / M-o)." []
-  (when (= :insert (tern.core/mode)) (t/keys! "<Esc>"))
-  (cond
-    (current? input-buf) (focus! :overview)
-    (current? overview-buf) (focus! :chat)
-    :else (focus! :input)))
+(defcommand utkik-other-pane "Switch focus between Conversation/Mission Detail and Overview (o / TAB / M-o)." []
+  (if (current? overview-buf)
+    (focus! :chat)
+    (focus! :overview)))
 
 (defn- scroll-chat! [delta]
-  (when-let [w (chat-window)]
+  (when-let [w (top-window)]
     (tern.core/scroll-window! (:index w) delta)))
 
-(defcommand utkik-page-down "Scroll the Conversation/Mission pane down without leaving input (M-j)." []
+(defcommand utkik-page-down "Scroll the top Conversation/Mission pane down (M-j)." []
   (scroll-chat! 6))
 
-(defcommand utkik-page-up "Scroll the Conversation/Mission pane up without leaving input (M-k)." []
+(defcommand utkik-page-up "Scroll the top Conversation/Mission pane up (M-k)." []
   (scroll-chat! -6))
-
-(defcommand utkik-send "Send the bottom Vim input buffer to Desk or the focused Mission (C-n)." []
-  (let [typed (str/trim (str (buf-text input-buf)))
-        {:keys [mission attachments]} @desk
-        full-text (if (seq attachments)
-                    (str/join "\n" (cons typed (into ["" "Attached files:"] attachments)))
-                    typed)]
-    (if (str/blank? full-text)
-      (t/message "write something first (C-n sends)")
-      (let [desk-override? (or (str/starts-with? typed "/") (str/starts-with? (str/lower-case typed) "desk:"))
-            steer-mid (when (and mission (not desk-override?)) mission)
-            send-text (if (and mission (str/starts-with? (str/lower-case typed) "desk:"))
-                        (str/trim (subs full-text 5))
-                        full-text)]
-        (clear-input-buf!)
-        (swap! desk assoc :attachments [] :scroll-bottom? (nil? steer-mid))
-        (badge!)
-        (t/message (if steer-mid (str "steering " steer-mid "…") "sending to utkik…"))
-        (async! #(if steer-mid
-                   (client/signal! {:type :mission/steer
-                                    :source :tern
-                                    :subject steer-mid
-                                    :data {:text send-text}})
-                   (client/desk! send-text {:source "tern"}))
-                (fn [resp]
-                  (when-let [st (:state resp)] (apply-state! st))
-                  (t/message (one-line-summary (or (:reply resp)
-                                                   (if steer-mid (str "steered " steer-mid) "sent")))))
-                (fn [_]
-                  (restore-input-buf! typed)
-                  (swap! desk assoc :attachments attachments)
-                  (badge!)))))))
-
-(defcommand utkik-input-clear "Clear the bottom Vim input buffer and attachments (C-c C-l)." []
-  (clear-input-buf!)
-  (swap! desk assoc :attachments [])
-  (draw-chat!)
-  (badge!)
-  (t/message "input cleared"))
-
-(defcommand utkik-input-attach "Attach a file path to the next message sent from bottom input (C-c C-a)." []
-  (when-let [typed (some-> (t/read-line* "Attach file: ") str/trim not-empty)]
-    (let [path (str/replace-first typed #"^~(?=/)" (System/getProperty "user.home"))
-          path (if (str/starts-with? path "/") path (str (System/getProperty "user.dir") "/" path))]
-      (if-not (.isFile (java.io.File. path))
-        (t/message (str "no file: " path))
-        (do (swap! desk update :attachments #(vec (distinct (conj (vec %) path))))
-            (draw-chat!)
-            (badge!)
-            (t/message (str "attached " (last (str/split path #"/")) " (C-n sends)")))))))
 
 (defn open-mission! [mid]
   (when mid
@@ -557,14 +457,13 @@
     :else (do (unlisten!)
               (pair/sync! :utkik nil)
               (swap! desk assoc :mission nil :help? false :loaded? false :pane-wanted? false)
-              (doseq [b [overview-buf chat-buf input-buf help-buf]]
+              (doseq [b [overview-buf chat-buf help-buf]]
                 (when-let [h (handle-of b)] (tern.core/kill-buffer! h)))
               (t/ex! "only")
               (tern.core/status! ""))))
 
 (def view-keys
   [["RET" "utkik-ret"]
-   ["i" "utkik-focus-input"]
    ["o" "utkik-other-pane"]
    ["TAB" "utkik-other-pane"]
    ["M-o" "utkik-other-pane"]
@@ -586,42 +485,27 @@
    ["g ?" "utkik-help"]
    ["q" "utkik-quit"]])
 
-(def input-keys
-  [["C-n" "utkik-send"]
-   ["M-j" "utkik-page-down"]
-   ["M-k" "utkik-page-up"]
-   ["M-o" "utkik-other-pane"]
-   ["C-c C-l" "utkik-input-clear"]
-   ["C-c C-a" "utkik-input-attach"]])
-
 (defcommand utkik-help "Show Utkik Super-Agent Desk keybindings (g ?)." []
   (let [lines ["* [utkik] Super-Agent Desk Keys  q closes"
                ""
-               "** 3-Window Layout"
-               "  Top     *utkik overview* — pinned Fleet, Policy, Gates, Missions"
-               "  Middle  *utkik chat*     — scrollable Conversation (or Mission on RET)"
-               "  Bottom  *utkik write*    — minimal Vim input (Kaj-paired pane)"
+               "** Minimal 2-Pane Layout"
+               "  Top     *utkik chat*     — scrollable Conversation (or Mission Detail on RET)"
+               "  Bottom  *utkik overview* — pinned Fleet, Policy, Gates, Missions (Kaj-paired pane)"
+               "  Input   Cmd+i popup      — send messages / screenshots from anywhere"
                ""
-               "** Overview & Chat Keys"
+               "** Keys"
                "  RET       Open mission / pick gate option / toggle section"
-               "  i         Focus bottom Vim input in Insert mode"
-               "  o / TAB   Cycle focus: Input -> Overview -> Chat"
+               "  o / TAB   Switch focus between Conversation and Overview"
+               "  M-j / M-k Scroll top Conversation/Mission pane from Overview"
                "  A / D     Approve / dismiss open gate"
                "  1-9       Pick gate option N (or open mission M<N>)"
-               "  x / R     Cancel mission / retry stuck"
+               "  x / R     Cancel mission / retry stuck (auto-routes best provider)"
                "  S         Sync external agy/varv fleet sensors (silent)"
                "  f / F     Cycle provider filter / search missions"
                "  n / p     Next / previous gate or mission"
                "  g m       Cycle inferred accept-mode (off/observe/auto)"
                "  g r       Manual refresh"
-               "  0 / q     Back to Conversation (or quit)"
-               ""
-               "** Bottom Vim Input (*utkik write*)"
-               "  C-n       Send to Desk or steer focused Mission [Normal & Insert]"
-               "  M-j / M-k Scroll Conversation/Mission pane without leaving input"
-               "  M-o       Cycle focus to Overview/Chat [Normal & Insert]"
-               "  C-c C-a   Attach file path to draft"
-               "  C-c C-l   Clear input draft"]
+               "  0 / q     Back to Conversation (or quit)"]
         text (str/join "\n" lines)]
     (swap! desk assoc :help? true)
     (show-glass! help-buf text :doc (doc/org-blocks lines) :cursor-line 0 :reset-top? true)
@@ -654,15 +538,13 @@
   (when-not on (pair/sync! :utkik nil)))
 
 (defn- after-command! []
-  (when (and (:pane-wanted? @desk) (panes?) (window-of input-buf) (pair/available?))
+  (when (and (:pane-wanted? @desk) (panes?) (window-of overview-buf) (pair/available?))
     (when (nil? @pair/state) (swap! desk assoc :pane-wanted? false))
-    (pair/sync! :utkik (inc (:input-rows @config)))))
+    (pair/sync! :utkik (inc (:overview-rows @config)))))
 
 (defn bind-keys! []
   (doseq [b [overview-buf chat-buf] [k c] view-keys] (t/bind! [:buffer b] k c))
   (doseq [b [overview-buf chat-buf] n (range 1 10)] (t/bind! [:buffer b] (str n) (str "utkik-pick-" n)))
-  (doseq [[k c] input-keys] (t/bind! [:buffer input-buf] k c))
-  (t/bind! {:buffer input-buf :mode :normal} "S-TAB" "utkik-other-pane")
   (t/bind! [:buffer help-buf] "q" "utkik-quit")
   (t/bind! [:normal] "SPC i" "utkik-inbox" "Utkik inbox")
   (t/bind! [:normal] "SPC o u" "utkik-inbox" "Utkik inbox"))
@@ -675,4 +557,4 @@
   (t/add-hook! :quit ::listener unlisten!)
   (control/view-source! :utkik views open-view!))
 
-(t/module! :utkik "Utkik Super-Agent Desk: minimal 3-window overview, conversation, and Kaj-paired Vim C-n input." init!)
+(t/module! :utkik "Utkik Super-Agent Desk: minimal 2-pane Conversation over Kaj-paired Overview (input via Cmd+i popup)." init!)
