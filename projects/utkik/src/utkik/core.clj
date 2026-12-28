@@ -135,8 +135,11 @@
 (defonce ^:private proc-state (atom nil))
 
 (defn resolve-core-bin []
-  (let [candidates (remove nil?
+  (let [root (System/getProperty "utkik.root")
+        candidates (remove nil?
                            [(System/getenv "UTKIK_CORE_BIN")
+                            (when root (str (fs/path root "build" "utkik-core")))
+                            (when root (str (fs/path (fs/parent (fs/parent root)) "bazel-bin" "projects" "utkik" "utkik_core")))
                             (str (fs/path "bazel-bin" "projects" "utkik" "utkik_core"))
                             (str (fs/path ".." ".." "bazel-bin" "projects" "utkik" "utkik_core"))
                             (str (fs/path "build" "utkik-core"))])]
