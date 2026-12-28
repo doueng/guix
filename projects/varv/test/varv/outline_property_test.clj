@@ -229,11 +229,13 @@
 
 (def ^:private gen-adversarial
   (gen/let [ext (gen/elements [".zig" ".malm" ".clj" ".scm" ".py" ".md" ".txt"])
-            chunks (gen/vector
-                    (gen/elements ["(" ")" "[" "]" "{" "}" "\"" "'" "\\" ";" "//" "\\\\" "\n"
-                                   "pub fn f(" "const S = struct {" "(defn ^:total a [" ";; comment\n"
-                                   "(ns x" "# heading\n" "def f():\n" "xyz" " "])
-                    0 80)
+            chunks (gen/frequency
+                    [[1 (gen/return [])]
+                     [5 (gen/vector
+                         (gen/elements ["(" ")" "[" "]" "{" "}" "\"" "'" "\\" ";" "//" "\\\\" "\n"
+                                        "pub fn f(" "const S = struct {" "(defn ^:total a [" ";; comment\n"
+                                        "(ns x" "# heading\n" "def f():\n" "xyz" " "])
+                         0 80)]])
             cap (gen/elements [200 500 3800])]
     {:path (str "fuzz" ext) :text (str/join chunks) :cap cap}))
 
