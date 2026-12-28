@@ -13,7 +13,7 @@
   #{"utkik" "agy-server"})
 
 (def kaj-restart-manual
-  "restart kaj when no pane is mid-work (Cmd+Space -> Restart Kaj)")
+  "restart kaj when no pane is mid-work (Cmd+Space -> Kaj Restart)")
 
 (def components
   [{:id "segel" :label "segel" :argv0 #"^segel$" :no-arg #"^(ctl|--(headless|headless-eval|nested|eval|build-info)|reload|restart)$"
@@ -47,9 +47,25 @@
 (defn- loaded-ms [facts id start-ms]
   (max (or start-ms 0) (get-in facts [:stamps id] 0)))
 
+(defn- effective-argv
+  "Argv scanned for stale store items. A live-reloaded `kaj server` keeps
+  `--fallback <old-exe>` in /proc/pid/cmdline after the new binary has taken
+  over; drop that dead handback path so `make status` checks the running exe."
+  [argv]
+  (if (and (= "kaj" (some-> (first argv) (str/replace #".*/" "")))
+           (= "server" (second argv))
+           (some #{"--exec-reload"} argv))
+    (loop [xs (seq argv) out []]
+      (if-not xs
+        out
+        (if (and (= "--fallback" (first xs)) (next xs))
+          (recur (nnext xs) out)
+          (recur (next xs) (conj out (first xs))))))
+    argv))
+
 (defn- old-items [facts proc]
   (when-let [closure (:closure facts)]
-    (sort (remove closure (store-items (str (:exe proc) " " (str/join " " (:argv proc))))))))
+    (sort (remove closure (store-items (str (:exe proc) " " (str/join " " (effective-argv (:argv proc)))))))))
 
 (defn- newer [facts id ms]
   (let [[path t] (get-in facts [:sources id])]

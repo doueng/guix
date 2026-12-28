@@ -269,7 +269,18 @@
            (not (stale? (row (-> base
                                  (update :services conj {:scope :home :name "root" :pid 7 :command (str new-bb "/bin/shepherd --config " (item "shepherd.conf"))})
                                  (update :procs conj {:pid 7 :start-ms 1 :argv [(str new-bb "/bin/shepherd") "--config" (item "shepherd.conf")]}))
-                             "home:root")))))]
+                             "home:root")))
+           (let [kaj-cur (str (item "kaj-0.1") "/bin/kaj")
+                 kaj-old (str (str/replace (item "kaj-0.1") "aaaa" "cccc") "/bin/kaj")
+                 kaj-older (str (str/replace (item "kaj-0.1") "aaaa" "dddd") "/bin/kaj")
+                 f-reloaded (fn [exe fallback]
+                              (-> base
+                                  (update :closure conj (item "kaj-0.1"))
+                                  (assoc-in [:profile-bins "kaj"] kaj-cur)
+                                  (update :procs conj {:pid 31 :start-ms 1 :exe exe
+                                                       :argv ["kaj" "server" "--exec-reload" "38" "--fallback" fallback]})))]
+             (and (not (stale? (row (f-reloaded kaj-cur kaj-old) "kaj")))
+                  (stale? (row (f-reloaded kaj-old kaj-older) "kaj"))))))]
 
    ["runtime-clean takes only idle unheld dirs and keeps Chrome socket dirs"
     (let [d (str (fs/create-temp-dir {:prefix "rt-test"}))
