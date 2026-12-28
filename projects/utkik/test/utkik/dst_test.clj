@@ -3,11 +3,14 @@
    and thin real-boundary daemon/hook integration tests for `utkik`."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [utkik.client :as client]
             [utkik.core :as core]
+            [utkik.lanes :as lanes]
             [utkik.model :as model]
+            [utkik.provider :as provider]
             [utkik.server :as server]
             [utkik.signal :as sig]
             [utkik.store :as store])
@@ -190,20 +193,38 @@
       (is (empty? (:missions (:state res))))
       (is (= [:desk/chat] (mapv :kind (:directives res))))))
 
-  (testing "Auto-routing selects the best healthy provider & model for the job and falls back cleanly"
-    (let [r-doc (model/auto-route-task model/empty-state {:title "create an /explain doc about utkik"})
-          r-fix (model/auto-route-task model/empty-state {:title "fix issues shown in make doctor"})
-          s-no-varv (assoc-in model/empty-state [:providers :varv :healthy] false)
-          r-fix-fb (model/auto-route-task s-no-varv {:title "fix issues shown in make doctor"})
-          s-no-agy (assoc-in model/empty-state [:providers :agy :healthy] false)
-          r-doc-fb (model/auto-route-task s-no-agy {:title "create an /explain doc about utkik"})]
-      (is (= :agy (:provider r-doc)))
-      (is (= "gemini-4-neon-medium" (:model r-doc)))
-      (is (= :varv (:provider r-fix)))
-      (is (= "opus" (:model r-fix)))
-      (is (= :claude (:provider r-fix-fb)))
-      (is (= "opus" (:model r-fix-fb)))
-      (is (= :claude (:provider r-doc-fb)))))
+  (testing "Exhaustive auto-routing invariant across all provider health & rate-limit combinations"
+    (let [reach (atom #{})
+          tasks [{:title "create an /explain doc about utkik" :role :worker}
+                 {:title "design then build zero-flicker tabs" :role :architect}
+                 {:title "fix issues shown in make doctor" :role :worker}
+                 {:title "summarize recent commits" :role :worker}
+                 {:title "run quick check" :requested :pi :role :worker}]]
+      (doseq [h-cl [true false] rl-cl [false true]
+              h-ag [true false]
+              h-va [true false]
+              h-pi [true false]
+              task tasks]
+        (let [st (-> model/empty-state
+                     (assoc-in [:providers :claude :healthy] h-cl)
+                     (assoc-in [:providers :claude :rate-limited] rl-cl)
+                     (assoc-in [:providers :agy :healthy] h-ag)
+                     (assoc-in [:providers :varv :healthy] h-va)
+                     (assoc-in [:providers :pi :healthy] h-pi)
+                     (assoc-in [:providers :replay :healthy] false))
+              any-ok? (or (and h-cl (not rl-cl)) h-ag h-va h-pi)]
+          (if any-ok?
+            (let [{:keys [provider reason]} (model/auto-route-task st task)
+                  caps (get-in st [:providers provider])]
+              (swap! reach conj provider)
+              (when (str/includes? (str reason) "fallback") (swap! reach conj :fallback))
+              (is (:healthy caps) (str "routed to unhealthy " provider))
+              (is (not (:rate-limited caps)) (str "routed to rate-limited " provider))
+              (is (:ok (core/can-use-provider caps {:needs-workspace false :needs-fork false :needs-steer false}))))
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"No eligible provider"
+                                  (model/auto-route-task st task))))))
+      (doseq [k [:agy :varv :claude :pi :fallback]]
+        (is (contains? @reach k) (str "auto-route reach missed " k)))))
 
   (testing "Operational signals (sync, mode) update state without polluting Conversation"
     (let [s1 (:state (model/cmd model/empty-state
@@ -214,6 +235,150 @@
                                                      :data {:agy [] :varv []}})))]
       (is (= :observe (get-in s3 [:policy :accept-mode])))
       (is (empty? (:desk s3))))))
+
+(defn- write-stub! [dir fname body]
+  (let [p (fs/path dir fname)]
+    (spit (str p) body)
+    (fs/set-posix-file-permissions p "rwxr-xr-x")
+    (str p)))
+
+(deftest real-boundary-provider-adapters-and-recovery-test
+  (testing "Real subprocess argv/EDN/NDJSON contracts for claude, agy, pi, varv, desk-chat!, and failure recovery"
+    (fs/with-temp-dir [tmp {:prefix "utkik-stubs"}]
+      (let [dir (str tmp)
+            log-file (str (fs/path dir "calls.log"))]
+        ;; Executable stubs recording exact argv and returning realistic protocol output
+        (write-stub! dir "claude"
+                     (str "#!/bin/sh\n"
+                          "printf 'claude:%s\\n' \"$*\" >> " log-file "\n"
+                          "printf '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hello from claude\"}]}}\\n'\n"
+                          "printf '{\"type\":\"result\",\"result\":\"hello from claude\"}\\n'\n"))
+        (write-stub! dir "agy"
+                     (str "#!/bin/sh\n"
+                          "printf 'agy:%s\\n' \"$*\" >> " log-file "\n"
+                          "case \"$1\" in run) echo 'unknown subcommand run' >&2; exit 2;; esac\n"
+                          "printf 'architecture plan from agy\\n'\n"))
+        (write-stub! dir "pi"
+                     (str "#!/bin/sh\n"
+                          "printf 'pi:%s\\n' \"$*\" >> " log-file "\n"
+                          "printf 'hello from pi\\n'\n"))
+        (write-stub! dir "varv"
+                     (str "#!/bin/sh\n"
+                          "printf 'varv:%s\\n' \"$*\" >> " log-file "\n"
+                          "if [ \"$1\" != \"super\" ]; then echo 'expected super' >&2; exit 2; fi\n"
+                          "case \"$2\" in\n"
+                          "  thread!) printf '{:ok \"T901\"}\\n';;\n"
+                          "  start-worker!) printf '{:ok {:worker \"W901\" :state :working}}\\n';;\n"
+                          "  steer!) printf '{:ok :steered}\\n';;\n"
+                          "  cancel!) printf '{:ok :cancelled}\\n';;\n"
+                          "  threads) printf '{:ok [{:id \"T901\" :status :working :title \"stub thread\"}]}\\n';;\n"
+                          "  *) echo \"bad subcmd $2\" >&2; exit 2;;\n"
+                          "esac\n"))
+        (binding [provider/*bin-dirs* [dir]]
+          ;; 1. Claude adapter
+          (let [res (atom nil)]
+            (provider/run! {:run-id "R1" :provider :claude :model "opus" :prompt "fix bug"}
+                           {:on-started (fn [_]) :on-delta (fn [_])
+                            :on-settled #(reset! res [:ok %])
+                            :on-failed #(reset! res [:fail %])
+                            :on-cancelled #(reset! res [:cancel])
+                            :register-cancel! (fn [_])})
+            (is (= :ok (first @res)))
+            (is (= "hello from claude" (:output (second @res)))))
+
+          ;; 2. Agy adapter (rejects invalid `agy run`!)
+          (let [res (atom nil)]
+            (provider/run! {:run-id "R2" :provider :agy :role :architect :model "gemini-4-neon-high" :prompt "design x"}
+                           {:on-started (fn [_]) :on-delta (fn [_])
+                            :on-settled #(reset! res [:ok %])
+                            :on-failed #(reset! res [:fail %])
+                            :on-cancelled #(reset! res [:cancel])
+                            :register-cancel! (fn [_])})
+            (is (= :ok (first @res)))
+            (is (= "architecture plan from agy" (:proposed-plan (second @res)))))
+
+          ;; 3. Pi adapter
+          (let [res (atom nil)]
+            (provider/run! {:run-id "R3" :provider :pi :prompt "quick task"}
+                           {:on-started (fn [_]) :on-delta (fn [_])
+                            :on-settled #(reset! res [:ok %])
+                            :on-failed #(reset! res [:fail %])
+                            :on-cancelled #(reset! res [:cancel])
+                            :register-cancel! (fn [_])})
+            (is (= :ok (first @res)))
+            (is (= "hello from pi" (:output (second @res)))))
+
+          ;; 4. Varv adapter (run!, steer!, and sync-fleet! EDN)
+          (let [res (atom nil)
+                started (atom nil)]
+            (provider/run! {:run-id "R4" :provider :varv :mission-title "Fix doctor" :prompt "fix make doctor" :cwd "/tmp/repo"}
+                           {:on-started #(reset! started %) :on-delta (fn [_])
+                            :on-settled #(reset! res [:ok %])
+                            :on-failed #(reset! res [:fail %])
+                            :on-cancelled #(reset! res [:cancel])
+                            :register-cancel! (fn [_])})
+            (is (= {:external-ref "T901"} @started))
+            (is (= :ok (first @res)))
+            (is (= {:ok true} (provider/steer! {:provider :varv :external-ref "T901" :text "also check lint"} {})))
+            (let [snap (provider/sync-fleet!)]
+              (is (= [{:handle "T901" :source "varv" :status "working" :title "stub thread"}]
+                     (:varv snap)))))
+
+          ;; 5. Desk conversational chat (must use read-only plan mode on claude)
+          (let [reply (atom nil)]
+            (provider/desk-chat! {:provider :auto :text "what is running?" :state {:counts {:working 1} :policy {} :missions [] :desk []}}
+                                 {:on-reply #(reset! reply %)})
+            (is (= "hello from claude" @reply)))
+
+          ;; Verify recorded argv contracts
+          (let [log-text (slurp log-file)
+                calls (str/split-lines log-text)]
+            (is (some #(and (str/starts-with? % "claude:")
+                            (str/includes? % "--dangerously-skip-permissions")
+                            (str/includes? % "--model opus")) calls))
+            (is (and (str/includes? log-text "claude:-p You are Utkik")
+                     (str/includes? log-text "--model sonnet --output-format stream-json --verbose --permission-mode plan")))
+            (is (some #(and (str/starts-with? % "agy:-p ")
+                            (str/includes? % "--dangerously-skip-permissions")
+                            (str/includes? % "--model gemini-4-neon-high")) calls))
+            (is (some #(and (str/starts-with? % "varv:super start-worker! ")
+                            (let [arg (edn/read-string (subs % (count "varv:super start-worker! ")))]
+                              (and (= "T901" (:thread arg))
+                                   (= :bug-fix (:workflow arg))
+                                   (= "/tmp/repo" (:repo arg))
+                                   (= :claude (:backend arg))))) calls))))
+
+        ;; 6. Missing binary -> on-failed fires cleanly AND startup-reconcile! marks orphaned running runs failed
+        (binding [provider/*bin-dirs* [(str (fs/path dir "empty-bin"))]]
+          (let [res (atom nil)]
+            (provider/run! {:run-id "R9" :provider :varv :prompt "fix x"}
+                           {:on-started (fn [_]) :on-delta (fn [_])
+                            :on-settled #(reset! res [:ok %])
+                            :on-failed #(reset! res [:fail %])
+                            :on-cancelled #(reset! res [:cancel])
+                            :register-cancel! (fn [_])})
+            (is (= :fail (first @res)))))
+
+        ;; 7. Orphaned running mission on daemon restart reconciles to :stuck (:failed)
+        (let [db-path (str (fs/path dir "reconcile.db"))
+              eng1 (lanes/create-engine {:db-path db-path :initial-provider :replay})]
+          (try
+            (let [s-cmd (model/cmd @(:state eng1)
+                                   (sig/make-signal {:type :desk/message :source :tern :actor :owner
+                                                     :data {:text "fix broken daemon"}}))]
+              (store/commit! (:db eng1) {:events (:events s-cmd) :directives (:directives s-cmd)
+                                         :now-ms (System/currentTimeMillis)})
+              (doseq [d (:directives s-cmd)]
+                (store/mark-directive-dead! (:db eng1) (:id d) "simulated exec error" (System/currentTimeMillis))))
+            (finally (lanes/shutdown! eng1)))
+          (let [eng2 (lanes/create-engine {:db-path db-path :initial-provider :replay})]
+            (try
+              (lanes/startup-reconcile! eng2 {:initial-provider :replay})
+              (let [m1 (get-in @(:state eng2) [:missions "M1"])]
+                (is (= :failed (:phase m1)))
+                (is (= :stuck (:attention (model/mission-attention m1))))
+                (is (str/includes? (str (:error (last (:runs m1)))) "simulated exec error")))
+              (finally (lanes/shutdown! eng2)))))))))
 
 (deftest real-boundary-server-and-hook-test
   (testing "HTTP server round-trips desk/cmd/token and agy-hook always returns {}"

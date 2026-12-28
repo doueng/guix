@@ -20,24 +20,37 @@
 (defn- home-dir []
   (or (System/getenv "HOME") (System/getProperty "user.home") "/tmp"))
 
+(def ^:dynamic *bin-dirs*
+  "Optional override vector of directories searched exclusively by `resolve-bin`
+   (used by real-boundary subprocess contract tests without `with-redefs`)."
+  nil)
+
 (defn- search-dirs []
-  (let [h (home-dir)]
-    [(str h "/.local/bin")
-     (str h "/.guix-home/profile/bin")
-     "/run/current-system/profile/bin"
-     "/usr/local/bin"
-     "/usr/bin"
-     "/bin"]))
+  (if *bin-dirs*
+    (vec *bin-dirs*)
+    (let [h (home-dir)]
+      [(str h "/.local/bin")
+       (str h "/.guix-home/profile/bin")
+       "/run/current-system/profile/bin"
+       "/usr/local/bin"
+       "/usr/bin"
+       "/bin"])))
 
 (defn resolve-bin
   "Resolves CLI executable NAME across PATH plus ~/.local/bin and Guix profiles."
   [name]
-  (or (some-> (fs/which name) str)
-      (some (fn [d]
-              (let [p (fs/path d name)]
-                (when (and (fs/regular-file? p) (fs/executable? p))
-                  (str p))))
-            (search-dirs))))
+  (if *bin-dirs*
+    (some (fn [d]
+            (let [p (fs/path d name)]
+              (when (and (fs/regular-file? p) (fs/executable? p))
+                (str p))))
+          *bin-dirs*)
+    (or (some-> (fs/which name) str)
+        (some (fn [d]
+                (let [p (fs/path d name)]
+                  (when (and (fs/regular-file? p) (fs/executable? p))
+                    (str p))))
+              (search-dirs)))))
 
 (defn proc-env
   "Returns extra-env ensuring ~/.local/bin and Guix profiles are on PATH."
@@ -280,12 +293,13 @@
 
 (defmethod steer! :varv [{:keys [external-ref text]} _cbs]
   (if-let [bin (and external-ref (resolve-bin "varv"))]
-    (let [r (p/sh {:extra-env (proc-env)} [bin "super" "steer!" (pr-str {:thread external-ref :text text})])]
-      (if (zero? (:exit r)) {:ok true} {:error (:err r)}))
+    (let [r (p/sh {:extra-env (proc-env) :continue true}
+                  bin "super" "steer!" (pr-str {:thread external-ref :text text}))]
+      (if (zero? (:exit r)) {:ok true} {:error (str/trim (first (remove str/blank? [(:err r) (:out r) "steer failed"])))}))
     {:error :missing-ref}))
 
 (defmethod run! :varv
-  [{:keys [prompt mission-title]}
+  [{:keys [prompt cwd mission-title]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
   (let [cancelled (atom false)]
     (try
@@ -293,18 +307,25 @@
                     (throw (ex-info "varv CLI not found on PATH or ~/.local/bin" {:error :missing-bin})))
             env (proc-env)
             title (or mission-title (subs (str prompt) 0 (min 60 (count (str prompt)))))
-            t-res (p/sh {:extra-env env} [bin "super" "thread!" (pr-str {:title title})])]
+            repo (or (not-empty (str cwd)) (str (home-dir) "/guix"))
+            wf (if (re-find #"(?i)\b(?:fix|bug|doctor|broken|error|fail)\b" (str prompt))
+                 :bug-fix
+                 :change)
+            t-res (p/sh {:extra-env env :continue true}
+                        bin "super" "thread!" (pr-str {:title title}))]
         (if-not (zero? (:exit t-res))
           (on-failed (str "varv thread! failed: " (str/trim (first (remove str/blank? [(:err t-res) (:out t-res) "unknown"])))))
           (let [tid (:ok (edn/read-string (:out t-res)))]
             (register-cancel! (fn []
                                 (reset! cancelled true)
-                                (try (p/sh {:extra-env env} [bin "super" "cancel!" (pr-str {:thread tid :reason "Cancelled from utkik"})])
+                                (try (p/sh {:extra-env env :continue true}
+                                           bin "super" "cancel!" (pr-str {:thread tid :reason "Cancelled from utkik"}))
                                      (catch Throwable _))))
             (on-started {:external-ref tid})
-            (on-delta (str "Dispatched varv thread " tid "\n"))
-            (let [s-res (p/sh {:extra-env env} [bin "super" "start-worker!"
-                                                (pr-str {:thread tid :workflow :investigation :brief (str prompt)})])]
+            (on-delta (str "Dispatched varv thread " tid " (repo=" repo ", workflow=" (name wf) ")\n"))
+            (let [s-res (p/sh {:extra-env env :continue true}
+                              bin "super" "start-worker!"
+                              (pr-str {:thread tid :workflow wf :repo repo :backend :claude :brief (str prompt)}))]
               (cond
                 @cancelled (on-cancelled)
                 (zero? (:exit s-res))
@@ -320,12 +341,13 @@
 (defn- sync-varv! []
   (try
     (if-let [bin (resolve-bin "varv")]
-      (let [r (p/sh {:extra-env (proc-env)} [bin "super" "list" "--limit" "12"])]
+      (let [r (p/sh {:extra-env (proc-env) :continue true}
+                    bin "super" "threads" "{:limit 12}")]
         (if-not (zero? (:exit r))
           []
           (let [parsed (edn/read-string (:out r))
-                ok (:ok parsed)
-                rows (concat (:needs-you ok) (:active ok) (:recent ok) (:threads ok))]
+                rows (let [ok (:ok parsed)]
+                       (if (sequential? ok) ok (concat (:needs-you ok) (:active ok) (:recent ok) (:threads ok))))]
             (->> rows
                  (take 12)
                  (mapv (fn [t]
