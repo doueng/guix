@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<meta name="description" content="How Ghostty, libghostty-vt, and Rex were replaced by Kaj, segel SGTG v2, Malm parsers, and foot on this laptop, with an honest evaluation of the pros and cons.">
+<meta name="varv-doc" content="guix">
+<meta name="doc-kind" content="explainer">
+<meta name="doc-status" content="evergreen">
+<title>Replacing Ghostty, libghostty-vt, and Rex, from the ground up</title>
+<link rel="stylesheet" href="assets/tufte-fonts.css">
+<style>
+/* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
+   for text, standing in for the FT's Metric; Newsreader (Production Type, https://github.com/productiontype/Newsreader)
+   at opsz 60 for the title, standing in for Financier Display. */
+
+
+
+
+:root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--paper:#fff1e5;
+ --serif:'Source Serif 4',Georgia,'Noto Serif',serif;
+ --display:'Newsreader Display','Source Serif 4',Georgia,serif;
+ --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}
+*{box-sizing:border-box}
+html{font-size:15px;-webkit-text-size-adjust:100%}
+body{margin:0 auto;max-width:1400px;width:87.5%;padding:0 0 4rem 12.5%;background:var(--paper);color:var(--ink);
+ font-family:var(--serif);counter-reset:sn;font-variant-numeric:oldstyle-nums}
+h1{font-family:var(--display);font-weight:400;font-size:3.2rem;line-height:1.05;margin:3rem 0 .8rem}
+h2{font-weight:400;font-style:italic;font-size:2rem;line-height:1.1;margin:2.2rem 0 .4rem}
+h3{font-weight:400;font-style:italic;font-size:1.5rem;line-height:1.2;margin:1.5rem 0 .3rem}
+h1,h2,h3{text-wrap:balance}
+.subtitle{font-style:italic;font-size:1.6rem;line-height:1.2;margin:0 0 1.5rem;width:55%}
+p,ul,ol,dl,.so,.multiples,figure{width:55%}
+p,li,dd,.so{font-size:1.3rem;line-height:1.35}
+p{margin:.7em 0}ul,ol{margin:.7em 0;padding-left:1.4rem}li{margin:.25em 0}
+a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.05em}a:hover{color:var(--ink)}
+.newthought{font-variant:small-caps;letter-spacing:.03em;font-size:1.1em}
+b,strong{font-weight:600}
+/* Sidenotes: numbered notes in the right margin on wide screens, inline blocks on a phone. */
+.sn{counter-increment:sn}
+.sn::after{content:counter(sn);font-size:.75rem;vertical-align:super;line-height:0;margin-left:.1rem;font-variant-numeric:lining-nums}
+.sidenote::before{content:counter(sn) ' ';font-size:.8rem;vertical-align:super;line-height:0;margin-left:.1rem;font-variant-numeric:lining-nums}
+.sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1.05rem;line-height:1.25;position:relative;color:var(--ink)}
+.sidenote code,.marginnote code{font-size:.85rem}
+/* Code is set off by a hairline, not a box. Output is grey. */
+code{font-family:var(--mono);font-size:.85em;overflow-wrap:break-word}
+pre{font-family:var(--mono);font-size:1rem;line-height:1.35;margin:.8rem 0;padding:.1rem 0 .1rem 1rem;border-left:1px solid var(--ink);overflow-x:auto;max-width:80%}
+pre code{font-size:inherit}
+pre.out{color:var(--out);border-left-color:var(--rule)}
+.so{margin:.9rem 0 .3rem;padding-top:.4rem;border-top:1px solid var(--rule);font-style:italic}
+.so b{font-style:normal;font-variant:small-caps;font-weight:400;letter-spacing:.05em;font-size:1.05em}
+figure{margin:1.2rem 0;padding:0}
+figure svg{display:block;width:100%;height:auto;max-width:560px;overflow:visible}
+figcaption{float:right;clear:right;margin-right:-60%;width:50%;font-size:1.05rem;line-height:1.25}
+svg text{font-family:var(--serif);fill:var(--ink)}
+svg .mono{font-family:var(--mono)}
+/* Small multiples: the same little picture repeated, one change each. */
+.multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem 1.4rem;margin:1.5rem 0}
+.multiples figure{width:auto;margin:0}
+.multiples svg{max-width:none}
+.multiples figcaption{float:none;margin:.2rem 0 0;padding:0;border:0;width:auto;font-size:1rem}
+table{border-collapse:collapse;font-size:1.1rem;line-height:1.35;margin:1rem 0;max-width:55%}
+th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.2rem 1rem .2rem 0}
+td{padding:.2rem 1rem .2rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
+td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
+.contents{font-size:1.05rem;line-height:1.4}
+.contents ol{width:auto;padding-left:1.2rem;margin:.3rem 0}.contents li{font-size:1.05rem;margin:0}
+.dim{color:var(--soft)}.red{color:var(--accent)}
+@media (max-width:760px){
+ html{font-size:14px}
+ body{width:100%;padding:0 1.1rem 3rem}
+ h1{font-size:2.1rem;margin-top:2rem}h2{font-size:1.6rem}
+ .subtitle,p,ul,ol,dl,.so,.multiples,figure{width:100%}
+ table{max-width:100%}
+ p,li,dd,.so{font-size:1.2rem;line-height:1.35}
+ .sidenote,.marginnote,figcaption{display:block;float:none;width:auto;margin:.5rem 0 .5rem 1rem;padding-left:.7rem;border-left:1px solid var(--rule)}
+ figure{display:flex;flex-direction:column}figure figcaption{order:2}
+ .multiples{grid-template-columns:repeat(auto-fit,minmax(6rem,1fr))}
+ .multiples figcaption{margin:.2rem 0 0;padding:0;border:0}
+ pre{font-size:.85rem;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+ table{display:block;overflow-x:auto}
+}
+</style>
+</head>
+<body><article>
+<h1>Replacing Ghostty, libghostty-vt, and Rex, from the ground up</h1>
+<p class=subtitle>Twelve short steps from the six-hop stack that drew your terminals to the single daemon that replaced it, ending with an honest balance sheet. Every command was run on this MacBook on 28 December 2026.</p>
+
+<section id=s1>
+<h2>1. Three jobs behind one terminal window</h2>
+<p><span class=newthought>You open a window, type a command, and read colored text.</span> That feels like one program, yet three separate jobs sit behind it.</p>
+<p>First, a <b>session manager</b> keeps your shells alive when a window closes, groups them into tabs, and lets a phone peek in. Second, a <b>terminal parser</b> reads the raw byte stream of escape codes (cursor moves, colors, line clears) and maintains a grid of characters. Third, a <b>terminal emulator</b> turns that grid into pixels on your screen and sends your keystrokes back.</p>
+<p>Ask this laptop which pieces of its terminal stack are installed right now:</p>
+<pre><code>for cmd in ghostty rex brygga kaj foot; do
+  printf "%-8s %s\n" "$cmd" "$(which $cmd 2&gt;/dev/null || echo 'not installed')"
+done</code></pre>
+<pre class=out><code>ghostty  not installed
+rex      not installed
+brygga   not installed
+kaj      /home/engstrand/.guix-home/profile/bin/kaj
+foot     /home/engstrand/.guix-home/profile/bin/foot</code></pre>
+<p>Three names from early December are gone, and two remain. The next seven steps trace how each job moved; the last four weigh what got better and what got worse.</p>
+<p class=so><b>So:</b> a terminal stack has three jobs—keeping sessions, parsing bytes into a grid, and painting that grid—and this laptop replaced the old tool for each one.</p>
+</section>
+
+<section id=s2>
+<h2>2. Six hops to paint one key</h2>
+<p>Until mid-December 2026, those three jobs were split across four tools stitched together by sockets.</p>
+<p><b>Rex</b> was the session manager: a closed-source Go binary with no published license.<span class=sn></span><span class=sidenote>Before removal, <code>modules/engstrand/packages/rex.scm</code> downloaded <code>rex-linux-arm64.tar.gz</code> from <code>blob.superlogical.com</code> with the note "No license published; private use only."</span> <b>brygga</b> was your own glue layer on top of Rex—a Babashka Clojure hub plus a 3,049-line C renderer called <code>brygga-panes</code> that gave each Rex pane its own Wayland window. Inside <code>brygga-panes</code> sat <b>libghostty-vt</b>, Ghostty's C-ABI terminal parser library; your shell <code>skal</code> also probed it to measure character widths. Finally, <b>Ghostty</b> itself opened standalone windows, the <code>Cmd+I</code> popup, fallback sessions, and automated desktop tests.</p>
+<p>Every frame from an editor or shell crossed six hops and two full terminal parsers before hitting the screen.</p>
+<figure>
+<figcaption>The retired six-hop path (claret): Rex parsed the byte stream once, then brygga-panes parsed it again with libghostty-vt before copying pixels to the screen.</figcaption>
+<svg viewBox="0 0 360 198" role="img" aria-label="Old six-hop pipeline from app through PTY, Rex, brygga hub, brygga-panes with libghostty-vt, to the compositor">
+  <g font-size="12" text-anchor="middle">
+    <rect x="8" y="8" width="102" height="36" fill="none" stroke="#33302e" stroke-width="1"/>
+    <text x="59" y="24">editor / shell</text>
+    <text x="59" y="38" fill="#66605c">escape codes</text>
+
+    <path d="M110 26 H132" stroke="#990f3d" stroke-width="1.5" fill="none"/>
+    <rect x="132" y="8" width="98" height="36" fill="none" stroke="#990f3d" stroke-width="1.5"/>
+    <text x="181" y="24" fill="#990f3d">Rex (Go)</text>
+    <text x="181" y="38" fill="#66605c">VT parse #1</text>
+
+    <path d="M230 26 H252" stroke="#990f3d" stroke-width="1.5" fill="none"/>
+    <rect x="252" y="8" width="100" height="36" fill="none" stroke="#33302e" stroke-width="1"/>
+    <text x="302" y="24">brygga hub</text>
+    <text x="302" y="38" fill="#66605c">WS to UDS</text>
+
+    <path d="M302 44 V66 H181 V80" stroke="#990f3d" stroke-width="1.5" fill="none"/>
+    <rect x="108" y="80" width="146" height="40" fill="none" stroke="#990f3d" stroke-width="1.5"/>
+    <text x="181" y="97" fill="#990f3d">brygga-panes (C)</text>
+    <text x="181" y="113" fill="#66605c">libghostty-vt #2</text>
+
+    <path d="M181 120 V146" stroke="#990f3d" stroke-width="1.5" fill="none"/>
+    <text x="191" y="137" fill="#66605c" text-anchor="start">16 MB pixel buffer</text>
+    <rect x="108" y="146" width="146" height="38" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+    <text x="181" y="163" fill="#0d7680">compositor</text>
+    <text x="181" y="178" fill="#66605c">M1 GPU</text>
+  </g>
+</svg>
+</figure>
+<p>Three things hurt every day. First, apps that already held a grid in memory flattened it to escape codes only for two parsers to rebuild that same grid. Second, whenever a pane showed an image, <code>brygga-panes</code> allocated 16 MB pixel buffers on the CPU and copied them across unified memory.<span class=sn></span><span class=sidenote>At 2560&times;1600&times;4 bytes, one full-screen linear dma-buf is 16.4 MB; triple-buffering took up to 49 MB per pane (<code>docs/sgtg-and-kaj-design.html</code>, Section 1).</span> Third, Rex was a black box you could not fix, and Ghostty pulled in a 2.8 GiB dependency tree just to open popups and fallback windows.</p>
+<p class=so><b>So:</b> every frame used to cross six hops and two parsers, while pulling in a closed-source daemon and a 2.8 GiB terminal package.</p>
+</section>
+
+<section id=s3>
+<h2>3. Painting characters inside the compositor</h2>
+<p>A Wayland compositor is the one program that already paints every window onto your Apple M1 GPU. On this laptop, that compositor is <b>segel</b>, written in Zig.<span class=sn></span><span class=sidenote>Source lives in <code>projects/segel/</code>; its glyph atlas and terminal grid renderer sit in <code>projects/segel/src/render/font.zig</code> and <code>gpu.zig</code>.</span></p>
+<p>Notice what happens if you stop asking a terminal app to draw letters into a giant pixel bitmap. Instead, the terminal hands <code>segel</code> the grid of characters directly, and <code>segel</code> paints every cell straight from its GPU font atlas.</p>
+<p>The wire format for that handoff is <b>SGTG v2</b>: a shared memory slab created with <code>memfd_create</code> and passed over a local Unix socket.<span class=sn></span><span class=sidenote><code>$XDG_RUNTIME_DIR/segel-sgtg2-&lt;WAYLAND_DISPLAY&gt;.sock</code>. SGTG v1 proved text-only GPU grids earlier, but fell back to CPU buffers on any image and lacked sealing.</span> Inside the slab sit three rotating frame slots holding character cells, styled text spans, and GPU image references. The producer fills one slot while <code>segel</code> reads the last finished slot, with no locks. Before mapping the slab read-only, <code>segel</code> checks that the memory is sealed against shrinking or growing, so a crashing client can never fault the compositor.</p>
+<p class=so><b>So:</b> moving glyph drawing into segel turned a terminal window from a 16 MB pixel canvas into a small shared table of characters.</p>
+</section>
+
+<section id=s4>
+<h2>4. One small daemon replaces Rex</h2>
+<p>Once <code>segel</code> paints character grids, the session manager no longer needs to draw pixels, ship a web server, or embed a VPN node. It only needs to own pseudo-terminals (PTYs), keep tabs and scrollback, parse byte streams into SGTG v2 slabs, and talk to <code>segel</code>.</p>
+<p>That daemon is <b>Kaj</b>, a single-threaded Zig program that retired Rex and <code>brygga</code> on 17 December 2026.<span class=sn></span><span class=sidenote>Commit <code>qvpmtuqusqpk</code> retired Rex and <code>brygga</code>, deleting 21,927 lines across 219 files. Commit <code>rpzrkktpsypy</code> on 23 December deleted another 5,640 lines of Rex harnesses and docs.</span> Ask Kaj what it is running on this laptop right now:</p>
+<pre><code>kaj status</code></pre>
+<pre class=out><code>{"ok":true, "pid":3294, "reloads":0,
+ "wayland_state":"connected",
+ "tabs":[
+  {"id":1, "title":"skal",  "mode":"pty_vt"},
+  {"id":2, "title":"utkik", "mode":"native_sgtg2", "pair_id":7},
+  {"id":3, "title":"jjui",  "mode":"pty_vt"},
+  {"id":4, "title":"agy",   "mode":"pty_vt", "sb_count":106}],
+ "windows":[
+  {"id":5, "class":"dev.engstrand.VarvPopup",
+   "title":"varv: warm popup", "mode":"native_sgtg2"}]}</code></pre>
+<p>Look at the cost of that running server (four live tabs, a split pair pane, and a warm popup window):</p>
+<pre><code>ps -o pid,nlwp,rss,comm -p 3294</code></pre>
+<pre class=out><code>  PID NLWP   RSS COMMAND
+ 3294    1  3536 kaj</code></pre>
+<p>One thread and 3.5 MiB of RAM—replacing Rex, the Babashka hub, and the C renderer in a single 2.8 MiB static binary.</p>
+<p class=so><b>So:</b> Kaj replaced Rex and the whole brygga bridge with one 2.8 MiB static binary running in 3.5 MiB of RAM.</p>
+</section>
+
+<section id=s5>
+<h2>5. Skipping the parser for your own apps</h2>
+<p>Look closely at the <code>mode</code> field in <code>kaj status</code> above. Tabs 1, 3, and 4 say <code>pty_vt</code>. Tab 2 (<code>utkik</code>) and window 5 (<code>varv: warm popup</code>) say <code>native_sgtg2</code>.</p>
+<p>Ordinary command-line tools like <code>jjui</code>, <code>agy</code>, <code>nvim</code>, and <code>ssh</code> only know how to speak escape codes over a PTY, so Kaj parses their bytes once and writes the resulting cells into an SGTG v2 slab. Your own editor (<code>tern</code>, which renders <code>utkik</code> and the <code>Cmd+I</code> popup) and shell (<code>skal</code>) already have their screen in memory. For them, Kaj offers <b>native passthrough</b>: it hands the foreground program a socket (<code>KAJ_NATIVE_FD</code>) so the app writes straight into SGTG v2 and sends images as memory fds—no PTY, no escape codes, and no parser at all.<span class=sn></span><span class=sidenote>If a native app dies or exits, Kaj immediately hands the pane back to its PTY grid (<code>T851</code>), so the shell underneath stays usable.</span></p>
+<figure>
+<figcaption>The shipped two-lane path (teal): ordinary CLIs cross one parser inside Kaj; Tern and skal bypass the parser and PTY completely.</figcaption>
+<svg viewBox="0 0 360 156" role="img" aria-label="New two-lane pipeline through Kaj to segel GPU">
+  <g font-size="12" text-anchor="middle">
+    <rect x="6" y="10" width="96" height="44" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+    <text x="54" y="29" fill="#0d7680">tern / skal</text>
+    <text x="54" y="45" fill="#66605c">native grid</text>
+
+    <rect x="6" y="82" width="96" height="44" fill="none" stroke="#33302e" stroke-width="1"/>
+    <text x="54" y="101">jjui / agy</text>
+    <text x="54" y="117" fill="#66605c">POSIX PTY</text>
+
+    <path d="M102 32 H134" stroke="#0d7680" stroke-width="2" fill="none"/>
+    <path d="M102 104 H134" stroke="#33302e" stroke-width="1.5" fill="none"/>
+
+    <rect x="134" y="10" width="114" height="116" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+    <text x="191" y="29" fill="#0d7680">Kaj (Zig)</text>
+    <rect x="142" y="38" width="98" height="28" fill="none" stroke="#0d7680" stroke-width="1"/>
+    <text x="191" y="56">0-copy pass</text>
+    <rect x="142" y="84" width="98" height="32" fill="none" stroke="#66605c" stroke-width="1"/>
+    <text x="191" y="104">1 VT parser</text>
+
+    <path d="M248 68 H274" stroke="#0d7680" stroke-width="2" fill="none"/>
+    <rect x="274" y="34" width="80" height="68" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+    <text x="314" y="62" fill="#0d7680">segel</text>
+    <text x="314" y="80" fill="#66605c">M1 GPU</text>
+
+    <text x="180" y="148" fill="#66605c">Shared SGTG v2 slab (no pixel copies)</text>
+  </g>
+</svg>
+</figure>
+<p class=so><b>So:</b> legacy tools now cross one parser instead of two, and Tern skips terminal parsing altogether.</p>
+</section>
+
+<section id=s6>
+<h2>6. A proved parser replaces libghostty-vt</h2>
+<p>On its first day (16 December), Kaj still linked <code>libghostty-vt</code> for its <code>pty_vt</code> panes, and <code>skal</code> still called a <code>libghostty-vt</code> probe to measure wide characters. That left a C ABI dependency and a libc link in both binaries.</p>
+<p>The next day, both dropped it.<span class=sn></span><span class=sidenote>Commits <code>zxuknorllqtx</code> (Kaj drops libc and <code>libghostty-vt</code>), <code>zulmpsokqlvq</code> (Guix package drops <code>-Dghostty-vt</code>), and <code>ppvzutrvzwkn</code> (<code>skal</code> drops its 353-line <code>probe.zig</code>), all on 17 December 2026.</span> Instead of binding a C library, Kaj runs its own VT500 byte-stream and UTF-8 state machine written in <b>Malm</b>—this repo's small typed language whose invariants are proved by the Z3 solver before compiling to Zig.</p>
+<p>In Kaj, <code>vt.malm</code> (591 lines) and <code>kitty_gfx_core.malm</code> (611 lines) carry Z3 proofs that the parser state, cursor bounds, parameter counts, and image slots can never overflow.<span class=sn></span><span class=sidenote>Checked in <code>projects/kaj/specs/malm/*.edn</code>: 23 proved functions in <code>vt.malm</code> (0 failed, 1 Z3 rlimit unknown) and 24 in <code>kitty_gfx_core.malm</code>; 98 proved functions across all five Malm cores in Kaj, plus 22 in <code>skal</code>'s <code>width_core.malm</code>.</span> Around them, <code>vt_pane.zig</code> (3,255 lines) implements cursor edits, resize reflow, 4,096 lines of packed scrollback, OSC 8 links, OSC 52 copy, synchronized output (mode 2026), and Kitty keyboard/image protocols. To verify real-world escape behavior, Kaj runs a 663-line suite ported directly from Ghostty's own VT tests (<code>projects/kaj/src/ghostty_vt_tests.zig</code>, 13 test groups).</p>
+<p>Because nothing in Kaj needs C anymore, the installed binary has zero shared libraries:</p>
+<pre><code>file $(readlink -f $(which kaj))
+ldd  $(readlink -f $(which kaj))</code></pre>
+<pre class=out><code>…-kaj-0.1.0/bin/kaj: ELF 64-bit LSB executable,
+  ARM aarch64, statically linked, stripped
+	not a dynamic executable</code></pre>
+<p class=so><b>So:</b> replacing libghostty-vt with Malm-proved parsers removed the last C/libc dependency from Kaj and skal.</p>
+</section>
+
+<section id=s7>
+<h2>7. Replacing Ghostty: popups and a tiny fallback</h2>
+<p>Even with Rex and <code>libghostty-vt</code> gone, Ghostty stayed installed for one more week to cover three leftovers: standalone popups (<code>Cmd+I</code>, <code>Cmd+,</code>, notification clicks), the Sway emergency fallback terminal, and automated desktop tests.</p>
+<p>On 24 December, those three jobs split in two. Kaj gained <code>kaj ctl window.new</code> to open standalone, un-tabbed windows directly inside <code>segel</code> (taking over all popups and notification actions).<span class=sn></span><span class=sidenote>Commits <code>xwqoptkxnrwu</code> (<code>kaj ctl window.new</code>) and <code>pwvzyoyqxxtk</code> (popups, <code>Cmd+,</code>, and notification clicks switch to Kaj).</span> For the emergency fallback and isolated test harnesses, Guix kept <b>foot</b>, a minimal Wayland terminal that draws its own pixels without GTK4 or OpenGL. The same day, commit <code>lzkxtsvkuqzu</code> deleted <code>ghostty.scm</code>, its themes, its config, and its pins.</p>
+<p>An old Ghostty build still sits in this laptop's store before garbage collection, so we can compare the exact Guix closures side by side:<span class=marginnote>Measured on 28 December 2026 with <code>guix size</code> and <code>guix gc --requisites</code> on <code>/gnu/store/78igyhz4…-ghostty-1.4.0</code>, <code>1m26g939…-foot-1.29.0</code>, and <code>avnhgjwz…-kaj-0.1.0</code>.</span></p>
+<table>
+  <tr><th>package in /gnu/store</th><th class=r>binary</th><th class=r>shared libs</th><th class=r>store items</th><th class=r>closure size</th></tr>
+  <tr><td><code>ghostty-1.4.0</code> (retired)</td><td class=r>27.0 MiB</td><td class=r>117</td><td class=r>327</td><td class=r>2,833.2 MiB</td></tr>
+  <tr><td><code>foot-1.29.0</code> (fallback / tests)</td><td class=r>0.6 MiB</td><td class=r>20</td><td class=r>41</td><td class=r>404.4 MiB</td></tr>
+  <tr><td><code>kaj-0.1.0</code> (daily driver)</td><td class=r>2.8 MiB</td><td class=r>0</td><td class=r>1</td><td class=r>2.8 MiB</td></tr>
+</table>
+<p class=so><b>So:</b> Ghostty's last jobs split cleanly—Kaj handles popups inside segel, and foot handles everything outside it, saving 2.8 GiB of closure.</p>
+</section>
+
+<section id=s8>
+<h2>8. Surviving upgrades, reboots, and your phone</h2>
+<p>Rex's biggest draw was persistence: restarting your desktop or switching to your phone did not kill your shells. Kaj replaces all three survival features without a second daemon.</p>
+<p>For live upgrades after <code>make switch</code>, Kaj does an <b>in-place reload</b> (<code>kaj reload</code>): it asks the new binary for its state layout fingerprint, packs every open PTY fd, screen, and scrollback buffer into a <code>memfd</code>, and <code>exec</code>s into the new binary under the same PID.<span class=sn></span><span class=sidenote>Implemented in <code>projects/kaj/src/reload.zig</code>. If the new binary cannot read the state, it execs the old binary back with <code>--fallback</code>.</span> If <code>segel</code> itself restarts, Kaj keeps every shell running and reconnects within a second.</p>
+<p>For full reboots, trusted apps (<code>skal</code>, <code>tern</code>, <code>pi</code>, <code>jjui</code>, <code>varv</code>, <code>agy</code>) emit a <b>signed resume record</b> (OSC 7577) authenticated with a per-pane token. Kaj saves <code>~/.local/state/kaj/checkpoint.edn</code> on every change and flushes cleanly at shutdown through the <code>kaj-save</code> Shepherd service.<span class=sn></span><span class=sidenote><code>skal</code> also persists its structured <code>*1..*3</code> REPL values (up to 4 MiB per pane) so pipelines on previous results still work after a reboot.</span></p>
+<p>For remote access, instead of Rex's embedded Go tailnet node (which fought the laptop over pane width), <code>varv.web</code> proxies <b>phone delta-sync</b> frames from <code>kaj.sock</code> over Tailscale HTTPS. Your phone receives compact row diffs and reflows text to its own width without resizing the laptop.</p>
+<p class=so><b>So:</b> Kaj keeps live upgrades, reboot restore, and phone access without a second daemon or a size tug-of-war.</p>
+</section>
+
+<section id=s9>
+<h2>9. What clearly got better</h2>
+<p>That is how the three tools were replaced. Now evaluate the swap honestly—starting with the measurable wins.</p>
+<table>
+  <tr><th>dimension</th><th>old (Ghostty + libghostty-vt + Rex)</th><th>new (Kaj + segel SGTG v2 + foot)</th></tr>
+  <tr><td>hops per frame</td><td>6 hops, 2 VT parsers</td><td>2 hops, 1 parser (CLI) or 0 (Tern)</td></tr>
+  <tr><td>RAM footprint</td><td>Go daemon + bb hub + C proc + 16–49 MB dma-bufs</td><td>3.5 MiB RSS for whole Kaj (4 tabs + popup)</td></tr>
+  <tr><td>closure &amp; deps</td><td>2,833 MiB Ghostty (327 items) + closed Rex</td><td>2.8 MiB Kaj (1 item, static) + 404 MiB foot</td></tr>
+  <tr><td>code &amp; trust</td><td>closed-source unlicensed Go binary + 27.5k lines glue</td><td>100% open local Zig + Malm (98 Z3-proved fns)</td></tr>
+  <tr><td>expressiveness</td><td>VT100 grid only; <code>U+10EEEE</code> image hacks; phone resize fights</td><td>GPU images, styled spans, 0 ms tab swap, independent phone width, <code>skal</code> value restore</td></tr>
+  <tr><td>testing</td><td><code>rexdrive</code> against closed Rex + heavy Ghostty windows</td><td><code>kajdrive.clj</code> on throwaway headless Kaj + 0.6 MiB <code>foot</code></td></tr>
+</table>
+<p>The architectural win is real, not cosmetic. Dropping four moving parts removed an entire class of flicker and latency bugs (tab switching dropped from tens of milliseconds to one GPU frame), cut the active terminal multiplexer to a single 3.5 MiB process, and eliminated the last closed-source core daemon from the desktop.</p>
+<p class=so><b>So:</b> the new stack is orders of magnitude smaller, drops every closed-source binary, and unlocks native GPU drawing that VT100 could never express.</p>
+</section>
+
+<section id=s10>
+<h2>10. What you gave up on text and portability</h2>
+<p>A 3,255-line terminal pane engine cannot match everything inside Ghostty and <code>libghostty-vt</code>. Checking the actual source code shows three concrete regressions you accepted in trade:</p>
+<ul>
+  <li><i>No combining marks or complex text shaping.</i> In <code>projects/kaj/src/vt_pane.zig</code> (line 2172), <code>putChar</code> drops every zero-width codepoint (<code>if (w == 0) return;</code>). Combining accents, skin-tone modifiers, and multi-codepoint ZWJ emoji sequences do not compose. Likewise, <code>segel/src/render/font.zig</code> caches glyphs one codepoint at a time with no HarfBuzz shaping—so there are no programming ligatures (<code>-&gt;</code>, <code>!=</code>), no Arabic or Indic shaping, and no right-to-left (bidi) text layout. Ghostty handled all of these.</li>
+  <li><i>Skipped VT corners and fixed caps.</i> <code>vt.malm</code> puts every DCS sequence into <code>:dcs-ignore</code>, so Sixel graphics, <code>XTGETTCAP</code> queries, and tmux control mode do not work.<span class=sn></span><span class=sidenote>Kitty graphics work via APC (<code>kitty_gfx.zig</code>), which covers <code>varv</code> and <code>tern</code> images, while Sixel-only tools do not.</span> Scrollback is hard-capped at 4,096 lines per pane (<code>scrollback.zig</code>) and pane width at 256 columns.</li>
+  <li><i>Hard compositor lock-in.</i> Kaj submits only a 1&times;1 dummy Wayland buffer and paints exclusively over <code>segel</code>'s SGTG v2 socket. Under Sway, Hyprland, or any other compositor, Kaj draws nothing—which is why <code>foot</code> (404 MiB closure) still has to stay installed.</li>
+</ul>
+<p class=so><b>So:</b> you traded broad Unicode, font shaping, Sixel, and compositor portability for a simpler parser tuned strictly to Latin/CJK monospace on segel.</p>
+</section>
+
+<section id=s11>
+<h2>11. The upkeep cost of owning the stack</h2>
+<p>Replacing upstream tools also brings a quieter cost: the <b>maintenance tax</b> of fixing every terminal edge case yourself.</p>
+<p>Measure that tax in this repository's history. Today <code>projects/kaj/src/</code> holds 19,305 lines of Zig and Malm (13,411 implementation lines plus 5,894 lines of tests). Between 16 and 27 December 2026, it took 77 commits in 12 days to bring Kaj to daily-driver parity.<span class=sn></span><span class=sidenote>Measured with <code>jj log -r 'files("projects/kaj")'</code> and <code>wc -l projects/kaj/src/*.{zig,malm}</code> on 28 December 2026.</span></p>
+<p>Many of those commits fixed sharp edge cases that Ghostty and Rex had already solved years ago: pointer selection breaking on Kaj's 1&times;1 Wayland buffer (<code>T654</code>), height resizes losing bottom rows across <code>kaj reload</code> (<code>T738</code>), hung clipboard helpers freezing the single-threaded loop until bounded by a deadline, bracketed paste on native surfaces (<code>T998</code>), <code>Shift+Insert</code> with <code>Cmd</code> held for voice dictation (<code>T1043</code>), and falling back cleanly when a native Tern crashes (<code>T851</code>).</p>
+<p>Several rough edges remain open in the design doc:<span class=sn></span><span class=sidenote>Listed in <code>docs/sgtg-and-kaj-design.html</code>, Section 10 ("Remaining Open Follow-Ups").</span> <code>segel</code> does not yet notify producers when its 320 MiB GPU image LRU evicts a texture; the phone view still polls <code>kaj.sock</code> every 50 ms instead of pushing; <code>KAJ_NATIVE_FD</code> is still a shared inherited socketpair rather than per-child tokens; and clickable <code>skal</code> table actions are not yet wired end to end. Finally, every future terminal protocol or quirky TUI app will now land in your own backlog instead of arriving free in a Ghostty update.</p>
+<p class=so><b>So:</b> retiring Rex and Ghostty removed outside dependencies, but turned terminal bugs—and future terminal standards—into your own upkeep.</p>
+</section>
+
+<section id=s12>
+<h2>12. The verdict: when this trade pays off</h2>
+<p>Whether the replacement was a good deal depends entirely on what this laptop actually runs.</p>
+<table>
+  <tr><th>fits this laptop well</th><th>hurts if your needs change</th></tr>
+  <tr><td>One owner on one custom compositor (<code>segel</code>), editor (<code>tern</code>), and shell (<code>skal</code>)</td><td>Switching to Sway, GNOME, or another machine breaks Kaj completely</td></tr>
+  <tr><td>English, Swedish, and code in JetBrains Mono without ligatures</td><td>Multilingual combining marks, RTL/Indic scripts, or ligature fonts</td></tr>
+  <tr><td>Kitty graphics + native GPU spans + 4,096-line scrollback</td><td>Sixel tools, huge scrollback logs, or obscure DCS/VT apps</td></tr>
+  <tr><td>Fast Guix builds, 3.5 MiB RAM, zero closed-source daemons, Z3-verified cores</td><td>Zero time to maintain ~19k lines of custom terminal code</td></tr>
+</table>
+<p>On this MacBook, owning all four layers—<code>segel</code>, <code>kaj</code>, <code>tern</code>, and <code>skal</code>—is the whole point. Without a custom compositor, writing a custom terminal parser would be pure wheel-reinvention. With <code>segel</code> already in the house, replacing Ghostty, <code>libghostty-vt</code>, and Rex cut six hops to one or zero, shrank a 2.8 GiB closure to 2.8 MiB, removed a closed-source binary, and unlocked native GPU rendering—while keeping <code>foot</code> on the shelf as an honest 0.6 MiB escape hatch whenever a standard Wayland terminal is needed.</p>
+<p class=so><b>So:</b> for a single-owner custom desktop, trading universal terminal features for full vertical control paid off—with foot kept on the shelf as an honest escape hatch.</p>
+</section>
+
+<section id=whole>
+<h2>The whole picture</h2>
+<p>Every piece of the old terminal stack mapped to a smaller, owned replacement on this laptop. <b>Rex</b> and the <b>brygga</b> glue layer became <b>Kaj</b>, a 2.8 MiB static Zig daemon using 3.5 MiB of RAM with <b>in-place reload</b>, <b>signed resume records</b>, and <b>phone delta-sync</b>. <b>libghostty-vt</b> became Z3-proved <b>Malm</b> parsers inside Kaj and <code>skal</code>. <b>Ghostty</b> split into <code>segel</code>'s <b>SGTG v2</b> GPU renderer (with <b>native passthrough</b> for <code>tern</code> and <code>skal</code>), <code>kaj ctl window.new</code> for popups, and <b>foot</b> for emergency fallback and tests. You gained speed, tiny closures, open source, and native GPU surfaces; you paid with narrower Unicode/font support, compositor lock-in, and a real <b>maintenance tax</b>.</p>
+<figure>
+<figcaption>Each retired piece on the left (claret) mapped to what replaced it on this MacBook on 28 December 2026 (teal).</figcaption>
+<svg viewBox="0 0 360 154" role="img" aria-label="Before and after mapping of Ghostty, libghostty-vt, and Rex">
+  <g font-size="12">
+    <rect x="4" y="10" width="146" height="36" fill="none" stroke="#990f3d" stroke-width="1.5"/>
+    <text x="77" y="26" text-anchor="middle" fill="#990f3d">Rex + brygga</text>
+    <text x="77" y="40" text-anchor="middle" fill="#66605c">closed Go + 27k glue</text>
+
+    <path d="M150 28 H186" stroke="#33302e" stroke-width="1.5" fill="none"/>
+    <rect x="186" y="10" width="170" height="36" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+    <text x="271" y="26" text-anchor="middle" fill="#0d7680">Kaj daemon</text>
+    <text x="271" y="40" text-anchor="middle" fill="#66605c">2.8 MiB static, 3.5 MiB RAM</text>
+
+    <rect x="4" y="60" width="146" height="36" fill="none" stroke="#990f3d" stroke-width="1.5"/>
+    <text x="77" y="76" text-anchor="middle" fill="#990f3d">libghostty-vt</text>
+    <text x="77" y="90" text-anchor="middle" fill="#66605c">C-ABI VT + width probe</text>
+
+    <path d="M150 78 H186" stroke="#33302e" stroke-width="1.5" fill="none"/>
+    <rect x="186" y="60" width="170" height="36" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+    <text x="271" y="76" text-anchor="middle" fill="#0d7680">Malm VT + width cores</text>
+    <text x="271" y="90" text-anchor="middle" fill="#66605c">Z3-proved, zero libc</text>
+
+    <rect x="4" y="110" width="146" height="36" fill="none" stroke="#990f3d" stroke-width="1.5"/>
+    <text x="77" y="126" text-anchor="middle" fill="#990f3d">Ghostty (2.8 GiB)</text>
+    <text x="77" y="140" text-anchor="middle" fill="#66605c">windows, popups, tests</text>
+
+    <path d="M150 128 H186" stroke="#33302e" stroke-width="1.5" fill="none"/>
+    <rect x="186" y="110" width="170" height="36" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+    <text x="271" y="126" text-anchor="middle" fill="#0d7680">segel SGTG v2 + foot</text>
+    <text x="271" y="140" text-anchor="middle" fill="#66605c">GPU grids + 0.6 MiB fallback</text>
+  </g>
+</svg>
+</figure>
+</section>
+</article></body></html>

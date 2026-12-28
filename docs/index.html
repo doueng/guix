@@ -28,9 +28,9 @@ code{font-family:var(--mono);font-size:.85em}
 </style></head>
 <body><article>
 <h1>~/guix docs</h1>
-<p class=subtitle>46 active docs (16 guides, 18 explainers, 13 designs), 45 archived notes.</p>
+<p class=subtitle>47 active docs (16 guides, 19 explainers, 13 designs), 45 archived notes.</p>
 <p>Human-facing HTML library for this M1 Guix setup (compositor: segel, input: roder, multiplexer: kaj). One-off thread reports and benchmarks live in workflow <code>evidence/</code> or <code>/tmp/</code> rather than here; in-flight design specs live in <code>~/.local/share/utkik/specs</code>.</p>
-<p class=nav><a href='#guides'>Living guides (16)</a><a href='#explainers'>Evergreen explainers (18)</a><a href='#designs'>Architecture designs (13)</a><a href='#archive'>Archive (45)</a></p>
+<p class=nav><a href='#guides'>Living guides (16)</a><a href='#explainers'>Evergreen explainers (19)</a><a href='#designs'>Architecture designs (13)</a><a href='#archive'>Archive (45)</a></p>
 <section id=guides>
 <h2>Living guides</h2>
 <table>
@@ -59,6 +59,7 @@ code{font-family:var(--mono);font-size:.85em}
 <tr><th>Document</th><th>Summary</th></tr>
 <tr><td><a href="system-explained.html">Your laptop, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>system-explained.html</span></td><td>Overview of the whole system: the M1, the layers of programs you wrote, run time from boot to pixels, build time from one pinned commit, and how Workers and guix-builder change it. Links to the Zig, runtime, Guix and builder pages.</td></tr>
 <tr><td><a href="runtime-explained.html">Boot, keypress, pixels, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>runtime-explained.html</span></td><td>How the laptop runs from power-on to pixels: m1n1 to Shepherd to greetd and segel, one key through roder, segel, Kaj and skal, then dmabufs, explicit sync, composition and DCP scanout.</td></tr>
+<tr><td><a href="terminal-stack-explained.html">Replacing Ghostty, libghostty-vt, and Rex, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>terminal-stack-explained.html</span></td><td>How Ghostty, libghostty-vt, and Rex were replaced by Kaj, segel SGTG v2, Malm parsers, and foot on this laptop, with an honest evaluation of the pros and cons.</td></tr>
 <tr><td><a href="guix-setup-explained.html">Your Guix setup, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>guix-setup-explained.html</span></td><td>The /home/engstrand/guix configuration from the ground up: channels.scm, system and Home, features, packages, the Asahi kernel, the checkouts.lock pins, make switch, obs, root-helper, make lint, checks.edn and make doctor.</td></tr>
 <tr><td><a href="guix-builder-explained.html">guix-builder and CI, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>guix-builder-explained.html</span></td><td>guix-builder from the ground up: offloading, guix publish substitutes, the per-push CI and nightly prebuild, self-closing alerts, the planned green train, and how a varv Worker's change lands and reaches the laptop.</td></tr>
 <tr><td><a href="zig-explained.html">Your Zig programs, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>zig-explained.html</span></td><td>segel, snabb, Tern, eko, ane-d, roder, obs-sampler, root-helper and virke from the ground up: what each does, its key data structures, TigerStyle, and how they are built and tested.</td></tr>

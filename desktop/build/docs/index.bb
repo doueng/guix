@@ -32,6 +32,7 @@
 (def explainer-order
   ["system-explained.html"
    "runtime-explained.html"
+   "terminal-stack-explained.html"
    "guix-setup-explained.html"
    "guix-builder-explained.html"
    "zig-explained.html"
