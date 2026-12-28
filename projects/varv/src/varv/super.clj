@@ -12,6 +12,7 @@
             [varv.inbox :as inbox]
             [varv.conversation :as conversation]
             [varv.runs :as runs]
+            [varv.self :as self]
             [varv.super.client :as client :refer [call! data-dir new-id super-dir]]
             [varv.super.final :as final]
             [varv.super.host :as host]
@@ -1196,9 +1197,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         skills (skill-review/all-skills workflow/skills-dir)
         init (fs/path workflow/skills-dir ".." "config" "init.clj")
         uses (skill-review/usage conversations (map skill-review/usage-pattern skills) 30)
+        self-events (self/recent-events {:since-ms (- (now-ms c) (* 30 86400000)) :limit 200})
         brief (skill-review/brief limits {:vents vs :past (review-past @state thread)
                                           :clauses (when (fs/exists? init) (skill-review/prompt-clauses (slurp (str init))))
                                           :skills (mapv #(assoc % :uses (get uses (skill-review/usage-pattern %))) skills)
+                                          :self-events self-events
                                           :conversation-of #(let [d (conversation/dir conversations (str "super-" %))]
                                                               (when (fs/exists? d) (str (fs/path d "messages.jsonl"))))})
         r (start-worker* c :owner {:id (str "skill-review-" (next-id c)) :command :start-worker!

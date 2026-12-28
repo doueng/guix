@@ -242,7 +242,7 @@
 (def ^:private instructions
   "What the review Worker does, as a format string: the cap, the token and
   minute budgets, and the cap again."
-  "You are the skill reviewer (T497). Turn recurring friction from the open vents into maintained skills: projects/varv/skills/<name>/SKILL.md, or the Router and Worker prompts in projects/varv/config/init.clj. Edit them in your workspace; on master they are /home/engstrand/guix/projects/varv/skills/<name>/SKILL.md and /home/engstrand/guix/projects/varv/config/init.clj. Propose at most %d edits this run: new skills, edits to existing ones, or retiring a skill or prompt clause whose retirement condition is met or that went unused; fewer is fine and none is a valid outcome.
+  "You are the skill reviewer (T497). Turn recurring friction from the open vents into maintained skills (`projects/varv/skills/<name>/SKILL.md`), small verified Clojure helpers (`projects/varv/src/varv/tools.clj`, referred in `projects/varv/config/init.clj`), or the Router and Worker prompts in `projects/varv/config/init.clj`. Edit them in your workspace; on master they live under `/home/engstrand/guix/projects/varv/`. Propose at most %d edits this run: new helpers, new or edited skills, or retiring a skill or prompt clause whose retirement condition is met or that went unused; fewer is fine and none is a valid outcome.
 
 Budget: %d token-equivalents and %d minutes of model time; waiting for a check costs nothing. The controller cancels this run when it goes over, so read only the transcript parts you need (grep them; do not read whole files).
 
@@ -252,12 +252,15 @@ Steps:
    - The same problem as another vent: (super-close-vent! \"v9\" \"duplicate\" :of \"v3\"), keeping the one with the best evidence.
    - wontfix is the person's call.
    Read the transcripts named, only around the vent.
-2. Decide what each remaining cause is. A skill or prompt edit is for judgment an agent lacks. A bug in the harness's code (varv, wf, the heavy slot, a flaky check) is never one: do not propose a workaround for it, in super-helpers or anywhere else. When it recurs, file one :low or :medium follow-up per cause, whose :brief says what to fix and cites the vent ids (v3, v9), since the Worker that fixes it cannot land before it closes the vents its brief cites. Check (super-followups) first, so no bug is filed twice. Skip one-off outages. Say in proposals.md where each cause went.
-3. For each proposal write the full new or changed text to proposal-<n>.md in your evidence directory, and list them in proposals.md there. A new or edited SKILL.md carries in its header `created-because:` (the vents and sessions behind it, in a line) and `retire-when:` (an observable condition, such as \"no vent about X for 30 days\" or \"varv does Y itself\"). A temporary prompt clause gets a comment line `; retire-when: <condition>` above it.
+2. Decide what each remaining cause is:
+   - **Prefer a small Clojure helper over prompt text** when recurring friction is mechanical (repeated shell/parsing boilerplate, structured inspection, polling, or ad-hoc helpers Workers already defined via `self/define!`). Prototype and verify it with `(self/define! ...)`, `(self/exercise! ...)` and `(self/probe!)` (or `(self/promote! id {:dry-run true})`) so it saves turns and tokens without growing prompts.
+   - A skill or prompt edit is for judgment an agent lacks.
+   - A bug in the harness's core code (controller, wf, the heavy slot, a flaky check) is never a skill or prompt workaround: when it recurs, file one :low or :medium follow-up per cause, whose :brief says what to fix and cites the vent ids (v3, v9), since the Worker that fixes it cannot land before it closes the vents its brief cites. Check (super-followups) first, so no bug is filed twice. Skip one-off outages. Say in proposals.md where each cause went.
+3. For each proposal write the full new or changed text (or `self/promote! :dry-run` diff for a helper) to proposal-<n>.md in your evidence directory, and list them in proposals.md there. A new or edited SKILL.md carries in its header `created-because:` (the vents and sessions behind it, in a line) and `retire-when:` (an observable condition, such as \"no vent about X for 30 days\" or \"varv does Y itself\"). A temporary prompt clause gets a comment line `; retire-when: <condition>` above it. A code helper proposal includes its exercise/probe result and parinfer-clean source.
 4. Raise one ask per proposal, not stopped except the last:
    (super-ask! {:kind :question :text \"Skill <name>: <one line>\" :options [{:id \"accept\" :label \"Accept\"} {:id \"defer\" :label \"Defer\"} {:id \"dismiss\" :label \"Dismiss\"}] :recommended \"accept\" :evidence \"<evidence dir>/proposal-<n>.md\" :details \"Evidence: vents v3, v9; sessions super-W685 ...\\nEffect: ...\\nRetire when: ...\"})
-   The controller refuses an ask without those three lines or options, and any past the %dth.
-5. Land only what the person accepts: apply it, run the check, commit, then close the vents it addresses with (super-close-vent! \"v3\" \"addressed\" :by \"skill <name>\" :link \"<commit>\"). Leave deferred ones' vents open. Then `wf attest` and (super-done! {:followups [...]}), with the harness bugs of step 2 and each change the person deferred (its :brief the change, its :why the vents), or []. If nothing was accepted, finish the same way with no change.")
+   Prefix code helper asks with `Helper <name>: ...` (or `Tool <name>: ...`). The controller refuses an ask without those three lines or options, and any past the %dth.
+5. Land only what the person accepts: apply it (use `(self/promote! id)` for a verified helper, plus any test and `init.clj` export), run the check, commit, then close the vents it addresses with (super-close-vent! \"v3\" \"addressed\" :by \"skill <name>\" :link \"<commit>\") or `:by \"helper <name>\"`. Leave deferred ones' vents open. Then `wf attest` and (super-done! {:followups [...]}), with the harness bugs of step 2 and each change the person deferred (its :brief the change, its :why the vents), or []. If nothing was accepted, finish the same way with no change.")
 
 (defn- vent-line [conversation-of {:keys [id at from thread text kind area sightings] n :count}]
   (let [conv (some-> from conversation-of)]
@@ -276,15 +279,54 @@ Steps:
 (defn- section [title lines]
   (str "\n\n" title ":\n" (if (seq lines) (str/join "\n" lines) "(none)")))
 
+(defn proposal-kind
+  "Classify a skill-review proposal title TEXT as :code (Clojure helper/tool)
+  or :skill (skill/prompt edit)."
+  [text]
+  (let [s (str/lower-case (str/trim (str text)))]
+    (if (or (re-find #"^(helper|tool|code)\b" s)
+            (str/includes? s "varv.tools"))
+      :code
+      :skill)))
+
+(defn summarize-self-activity
+  "Aggregate recent varv.self telemetry events by target symbol, newest/busiest
+  first, for the skill-review brief."
+  [events]
+  (->> events
+       (filter :symbol)
+       (group-by :symbol)
+       (map (fn [[sym evts]]
+              (let [by-ev (group-by :event evts)
+                    vents (->> evts (keep :vent) distinct sort vec)]
+                {:symbol sym
+                 :defines (count (by-ev "define"))
+                 :exercises (count (by-ev "exercise"))
+                 :passed (count (filter :passed (by-ev "exercise")))
+                 :discards (count (by-ev "discard"))
+                 :promotes (count (by-ev "promote"))
+                 :vents vents})))
+       (filter #(pos? (:defines %)))
+       (sort-by (juxt (comp - :defines) :symbol))
+       vec))
+
 (defn brief
   "The review Worker's brief: the budget, the open VENTS (newest MAX-VENTS),
   where their sessions' transcripts are (CONVERSATION-OF a Worker id, or nil),
   SKILLS with their usage, CLAUSES of the prompts that name when they can go
-  (prompt-clauses), and PAST proposals with the person's answers."
-  [{:keys [max-proposals run-tokens run-minutes]} {:keys [vents skills clauses past conversation-of max-vents usage-days]}]
-  (let [open (take-last (or max-vents 40) (filter #(= "open" (:status %)) vents))]
+  (prompt-clauses), SELF-EVENTS from varv.self, and PAST proposals with the
+  person's answers."
+  [{:keys [max-proposals run-tokens run-minutes]} {:keys [vents skills clauses past self-events conversation-of max-vents usage-days]}]
+  (let [open (take-last (or max-vents 40) (filter #(= "open" (:status %)) vents))
+        self-summary (when (seq self-events) (summarize-self-activity self-events))]
     (str (format instructions max-proposals (long run-tokens) (long run-minutes) max-proposals)
          (section (str "Open vents (" (count open) ")") (map #(vent-line conversation-of %) open))
+         (when (seq self-summary)
+           (section "Recent live self-mod activity (unpromoted repeated defines are helper candidates)"
+                    (for [{:keys [symbol defines exercises passed discards promotes vents]} self-summary]
+                      (str "- " symbol ": " defines " defines, " passed "/" exercises " exercises passed, "
+                           discards " discards, " promotes " promotes"
+                           (when (seq vents) (str " (vents: " (str/join ", " vents) ")"))))))
          (section (str "varv's skills (uses: conversations in the last " (or usage-days 30) " days that read it)")
                   (map skill-line (remove :read-only skills)))
          (section "Other skills in the monorepo, read-only (do not edit them or repeat what they say; when one is wrong, file a follow-up)"
