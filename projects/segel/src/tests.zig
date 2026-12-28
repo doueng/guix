@@ -457,7 +457,8 @@ test "tab pills spring to their new places, a new one grows in, a closed one shr
     m.capture(t);
     setPills(t, &.{ .{ 1, 0, 297 }, .{ 3, 303, 297 }, .{ 4, 606, 297 } });
     m.start(t);
-    try std.testing.expectEqual(@as(f32, 9), t.quads[2].w);
+    try std.testing.expectEqual(@as(f32, 0), t.quads[2].w);
+    try std.testing.expectEqual(@as(f32, 18), t.quads[2].h);
     try std.testing.expectEqual(@as(f32, 0), t.runs[2].w);
     try std.testing.expectEqual(@as(f32, 0), t.runs[2].color.a);
     _ = m.apply(t, 2000);
@@ -606,47 +607,136 @@ test "tab pills do not move with :tab-ms 0 or when the bar is another (T440)" {
     try std.testing.expect(!m.active());
 }
 
-test "sliding active tab indicator never leaks outside tab 1 (left) or last tab (right) and damage covers overshoot" {
-    var m = motion_mod.UiMotion{ .ms = 200 };
+test "tab bar open/close/switch animation is monotonic, non-overlapping, never leaks, and preserves motion across mid-flight title updates" {
+    const cfg = TestCfg.init("ui-motion-smooth", "SEGEL_MOTION_SMOOTH_SEED", 0x9b00, "SEGEL_MOTION_SMOOTH_CASES", 200);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    var reach_open: usize = 0;
+    var reach_close: usize = 0;
+    var reach_switch: usize = 0;
+    var reach_mid_recommit: usize = 0;
     const t = &motion_tree;
-    setPills(t, &.{ .{ 1, 1200, 390 }, .{ 101, 8, 390 }, .{ 102, 405, 390 }, .{ 103, 802, 390 }, .{ 104, 1200, 390 } });
-    m.capture(t);
-    m.start(t);
+    const gap: f32 = 6.0;
+    const bar_x: f32 = 8.0;
+    const bar_w: f32 = 1582.0;
 
-    m.capture(t);
-    setPills(t, &.{ .{ 1, 8, 390 }, .{ 101, 8, 390 }, .{ 102, 405, 390 }, .{ 103, 802, 390 }, .{ 104, 1200, 390 } });
-    m.start(t);
-    try std.testing.expect(m.active());
-    var ms: i64 = 1000;
-    while (ms <= 1200) : (ms += 10) {
-        _ = m.apply(t, ms);
-        try std.testing.expect(t.quads[0].x >= 8.0);
-        try std.testing.expect(t.quads[0].x + t.quads[0].w <= 1590.001);
-    }
-    try std.testing.expect(!m.active());
+    const buildBar = struct {
+        fn f(tree: *ui_mod.UiTree, ids: []const u32, active_idx: usize) void {
+            var ps: [10][3]f32 = undefined;
+            const n = ids.len;
+            const pw = (bar_w - gap * @as(f32, @floatFromInt(n - 1))) / @as(f32, @floatFromInt(n));
+            for (ids, 0..) |id, i| {
+                ps[i] = .{ @floatFromInt(100 + id), bar_x + @as(f32, @floatFromInt(i)) * (pw + gap), pw };
+            }
+            ps[n] = .{ 1, bar_x + @as(f32, @floatFromInt(active_idx)) * (pw + gap), pw };
+            setPills(tree, ps[0 .. n + 1]);
+        }
+    }.f;
 
-    m.capture(t);
-    setPills(t, &.{ .{ 1, 1200, 390 }, .{ 101, 8, 390 }, .{ 102, 405, 390 }, .{ 103, 802, 390 }, .{ 104, 1200, 390 } });
-    m.start(t);
-    ms = 2000;
-    while (ms <= 2200) : (ms += 10) {
-        _ = m.apply(t, ms);
-        try std.testing.expect(t.quads[0].x >= 8.0);
-        try std.testing.expect(t.quads[0].x + t.quads[0].w <= 1590.001);
-    }
+    var case: usize = 0;
+    while (case < cfg.cases) : (case += 1) {
+        errdefer cfg.noteFail(case);
+        var m = motion_mod.UiMotion{ .ms = 200 };
+        var ids: [8]u32 = undefined;
+        var n: usize = rnd.intRangeAtMost(usize, 1, 5);
+        var next_id: u32 = 1;
+        for (0..n) |i| {
+            ids[i] = next_id;
+            next_id += 1;
+        }
+        var active = rnd.uintLessThan(usize, n);
+        buildBar(t, ids[0..n], active);
+        m.capture(t);
+        m.start(t);
 
-    m.capture(t);
-    setPills(t, &.{ .{ 1, 405, 390 }, .{ 101, 8, 390 }, .{ 102, 405, 390 }, .{ 103, 802, 390 }, .{ 104, 1200, 390 } });
-    m.start(t);
-    var min_x: f32 = 1e9;
-    var final_bounds: ?motion_mod.Rect = null;
-    ms = 3000;
-    while (ms <= 3200) : (ms += 10) {
-        if (m.apply(t, ms)) |b| final_bounds = b;
-        min_x = @min(min_x, t.quads[0].x);
+        var now: i64 = 1000;
+        const op = rnd.uintLessThan(u8, 3);
+        if (op == 0 and n < 7) {
+            reach_open += 1;
+            ids[n] = next_id;
+            next_id += 1;
+            n += 1;
+            active = n - 1;
+        } else if (op == 1 and n > 1) {
+            reach_close += 1;
+            const del = rnd.uintLessThan(usize, n);
+            var j = del;
+            while (j + 1 < n) : (j += 1) ids[j] = ids[j + 1];
+            n -= 1;
+            if (active >= n) active = n - 1;
+        } else {
+            reach_switch += 1;
+            active = rnd.uintLessThan(usize, n);
+        }
+
+        m.capture(t);
+        buildBar(t, ids[0..n], active);
+        m.start(t);
+
+        var prev_x: [9]f32 = undefined;
+        var prev_w: [9]f32 = undefined;
+        var dir_x: [9]i8 = @splat(0);
+        var dir_w: [9]i8 = @splat(0);
+        var has_prev = false;
+        const do_mid_recommit = rnd.boolean();
+        var recommitted = false;
+        const start_now = now;
+
+        while (now <= start_now + 200) : (now += 10) {
+            if (do_mid_recommit and !recommitted and now == start_now + 60 and m.active()) {
+                recommitted = true;
+                reach_mid_recommit += 1;
+                const prev_ind_x = t.quads[m.shift + n].x;
+                const prev_ghost_w = if (m.shift > 0) t.quads[0].w else -1.0;
+                m.capture(t);
+                buildBar(t, ids[0..n], active);
+                m.start(t);
+                // Unchanged targets must preserve progress (no rewind to t=0!)
+                try std.testing.expectApproxEqAbs(prev_ind_x, t.quads[m.shift + n].x, 0.05);
+                if (prev_ghost_w >= 0.0 and m.shift > 0) {
+                    try std.testing.expectApproxEqAbs(prev_ghost_w, t.quads[0].w, 0.05);
+                }
+            }
+            _ = m.apply(t, now);
+            const s = m.shift;
+            // All pills + indicator stay strictly inside bar track [bar_x, bar_x + bar_w]
+            // and never overlap their adjacent pill.
+            for (0..n) |i| {
+                const q = t.quads[s + i];
+                try std.testing.expect(q.x >= bar_x - 0.05);
+                try std.testing.expect(q.x + q.w <= bar_x + bar_w + 0.05);
+                try std.testing.expectApproxEqAbs(@as(f32, 18.0), q.h, 0.01);
+                if (i + 1 < n) {
+                    const qn = t.quads[s + i + 1];
+                    try std.testing.expect(q.x + q.w <= qn.x + 0.05);
+                }
+            }
+            const ind = t.quads[s + n];
+            try std.testing.expect(ind.x >= bar_x - 0.05);
+            try std.testing.expect(ind.x + ind.w <= bar_x + bar_w + 0.05);
+            // Every pill and the indicator move monotonically in x and w (zero back-and-forth)
+            for (0..n + 1) |i| {
+                const q = t.quads[s + i];
+                if (has_prev) {
+                    const dx = q.x - prev_x[i];
+                    const dw = q.w - prev_w[i];
+                    if (@abs(dx) > 0.02) {
+                        const sgn: i8 = if (dx > 0) 1 else -1;
+                        if (dir_x[i] == 0) dir_x[i] = sgn else try std.testing.expectEqual(dir_x[i], sgn);
+                    }
+                    if (@abs(dw) > 0.02) {
+                        const sgn: i8 = if (dw > 0) 1 else -1;
+                        if (dir_w[i] == 0) dir_w[i] = sgn else try std.testing.expectEqual(dir_w[i], sgn);
+                    }
+                }
+                prev_x[i] = q.x;
+                prev_w[i] = q.w;
+            }
+            has_prev = true;
+        }
+        try std.testing.expect(!m.active());
     }
-    try std.testing.expect(min_x < 405.0);
-    try std.testing.expect(final_bounds.?.x <= min_x + 0.01);
+    try std.testing.expect(reach_open > 0 and reach_close > 0 and reach_switch > 0 and reach_mid_recommit > 0);
 }
 
 test "easeOut runs from 0 to 1, fast first" {

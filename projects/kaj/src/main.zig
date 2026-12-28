@@ -199,6 +199,7 @@ pub const Daemon = struct {
     reconcile_focus_pane: u32 = 0,
     refocus_pane: u32 = 0,
     reconcile_retries: u8 = 0,
+    reconcile_retry_raise: bool = false,
     life: lifecycle.Session = .{},
     desktop: Desktop = .{},
     reload_target: [512]u8 = @splat(0),
@@ -668,16 +669,16 @@ pub const Daemon = struct {
             if (self.findTabIndex(return_to)) |ri| self.strip.active = ri;
         }
 
+        if (self.findPane(pid)) |p| {
+            if (self.wl) |*wl| wl.destroyWindow(pid);
+            self.segel.detachPane(pid);
+            p.deinit(self.gpa);
+        }
         if (self.findPairForOwner(pid)) |pair| {
             const pair_id = pair.id;
             if (self.wl) |*wl| wl.destroyWindow(pair_id);
             self.segel.detachPane(pair_id);
             pair.deinit(self.gpa);
-        }
-        if (self.findPane(pid)) |p| {
-            if (self.wl) |*wl| wl.destroyWindow(pid);
-            self.segel.detachPane(pid);
-            p.deinit(self.gpa);
         }
         self.publishWindowsAndScheduleReconcile(true);
         return true;
@@ -823,15 +824,17 @@ pub const Daemon = struct {
         if (!self.segel.unsettled) {
             self.reconcile_retries = 0;
             self.refocus_pane = 0;
+            self.reconcile_retry_raise = false;
             return;
         }
         if (self.reconcile_retries < reconcile_retries_max) {
             self.reconcile_retries += 1;
             self.reconcile_due_ms = t_ms + 100;
-            self.life = lifecycle.schedule_reconcile(self.life, false);
+            self.life = lifecycle.schedule_reconcile(self.life, self.reconcile_retry_raise);
         } else {
             self.segel.unsettled = false;
             self.refocus_pane = 0;
+            self.reconcile_retry_raise = false;
         }
     }
 
@@ -841,6 +844,7 @@ pub const Daemon = struct {
         segel_ipc.SegelIpc.writeWindowsEdn(self.rdir_buf[0..self.rdir_len], self.strip.active, list);
         if (self.reconcile_focus_pane != 0) self.refocus_pane = 0;
         const fov = if (self.reconcile_focus_pane != 0) self.reconcile_focus_pane else if (self.refocus_pane != 0) self.refocus_pane else if (raise) self.raiseFocusPane() else 0;
+        if (raise) self.reconcile_retry_raise = true;
         const sent = self.segel.reconcileTabs(lifecycle.reconcile_allowed(self.life), self.strip.active, list, raise, fov);
         self.life = lifecycle.reconcile_done(self.life);
         self.reconcile_focus_pane = 0;
@@ -903,7 +907,13 @@ pub const Daemon = struct {
                     }
                 },
                 .close => |cl| self.dropPane(cl.pane_id),
-                .tags_synced => self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise),
+                .tags_synced => {
+                    if (self.life.reconcile_due and wl.allGroupedMapped()) {
+                        self.reconcileNow(self.life.reconcile_raise);
+                    } else {
+                        self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise);
+                    }
+                },
                 .focus => |f| {
                     const is_transient = self.refocus_pane != 0 and f.pane_id != self.refocus_pane;
                     if (!is_transient) self.noteFocus(f.pane_id, f.focused);
@@ -1828,6 +1838,11 @@ pub const Daemon = struct {
                         }
                     }
                 }
+            }
+            if (self.life.reconcile_due) {
+                const rem = self.reconcile_due_ms - nowMs();
+                const wait_ms: i32 = if (rem <= 0) 0 else @intCast(@min(rem, @as(i64, poll_ms)));
+                poll_ms = @min(poll_ms, wait_ms);
             }
             _ = linux.poll(&pfds, nfds, poll_ms);
             const t_ms = nowMs();

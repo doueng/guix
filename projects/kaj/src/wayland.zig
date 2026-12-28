@@ -1013,6 +1013,13 @@ pub const WaylandClient = struct {
         return null;
     }
 
+    pub fn allGroupedMapped(self: *const WaylandClient) bool {
+        for (&self.wins) |*w| {
+            if (w.used and w.grouped and !w.mapped) return false;
+        }
+        return true;
+    }
+
     pub fn reassertTag(self: *WaylandClient, pane_id: u32) void {
         if (self.fd < 0) return;
         for (&self.wins) |*w| {

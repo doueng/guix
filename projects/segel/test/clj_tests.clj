@@ -881,20 +881,28 @@
 
 (deftest pre-map-toplevel-tag-and-await-place-test
   (testing "update-tag before map-window persists via :pending-tags and triggers :tag await-place rule"
-    (let [st (-> (fx/rules-state)
-                 (state/set-rule {:name "kaj-await-tag"
-                                  :class #"^dev\.engstrand\.KajPane$"
-                                  :tag #"^kaj-slot "
-                                  :await-place true})
-                 (state/update-tag 42 "kaj-slot s-7")
-                 (state/map-window {:id 42 :class "dev.engstrand.KajPane" :title "zsh"}))]
-      (is (= "kaj-slot s-7" (get-in st [:windows 42 :tag])))
+    (let [base (-> (fx/rules-state)
+                   (state/set-rule {:name "kaj-await-tag"
+                                    :class #"^dev\.engstrand\.KajPane$"
+                                    :tag #"^kaj-pane-"
+                                    :await-place true})
+                   (state/update-tag 42 "kaj-pane-1"))
+          predicted (state/predict-window base {:id 42 :class "dev.engstrand.KajPane" :title "zsh" :tag "kaj-pane-1"})
+          st (state/map-window base {:id 42 :class "dev.engstrand.KajPane" :title "zsh"})]
+      (is (= "kaj-pane-1" (get-in st [:windows 42 :tag])))
       (is (nil? (get-in st [:pending-tags 42])))
       (is (contains? (:awaiting st) 42))
       (is (empty? (:windows (state/solve-active st))))
-      (let [st2 (state/reconcile-kaj-tabs st {:workspace 1 :tabs [42] :active 42 :tiled [] :hidden [] :focus 42 :ours? true})]
+      (let [st2 (state/reconcile-kaj-tabs st {:workspace 1 :tabs [42] :active 42 :tiled [] :hidden [] :focus 42 :ours? true})
+            actual (first (:windows (state/solve-active st2)))]
         (is (not (contains? (:awaiting st2) 42)))
-        (is (= [42] (mapv :id (:windows (state/solve-active st2)))))))))
+        (is (= [42] (mapv :id (:windows (state/solve-active st2)))))
+        (is (= (select-keys actual [:x :y :w :h]) (select-keys predicted [:x :y :w :h]))
+            "first awaiting Kaj tab predicts its exact final tab-group rect"))
+      (testing "untagged dev.engstrand.KajPane does not match kaj-await"
+        (let [st-untagged (state/map-window base {:id 99 :class "dev.engstrand.KajPane" :title "foot"})]
+          (is (not (contains? (:awaiting st-untagged) 99)))
+          (is (= [99] (mapv :id (:windows (state/solve-active st-untagged))))))))))
 
 (deftest pure-sibling-pbts-test
   (let [seed (parse-long (or (System/getenv "PROPS_SEED") "420"))]

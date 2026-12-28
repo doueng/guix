@@ -21,12 +21,11 @@ pub const Rect = struct {
     }
 
     pub fn seed(r: Rect) Rect {
-        const d = r.h * 0.5;
-        return .{ .x = r.x + (r.w - d) / 2, .y = r.y + (r.h - d) / 2, .w = d, .h = d };
+        return .{ .x = r.x + r.w / 2, .y = r.y, .w = 0, .h = r.h };
     }
 
     pub fn dot(r: Rect) Rect {
-        return .{ .x = r.x + r.w / 2, .y = r.y + r.h / 2, .w = 0, .h = 0 };
+        return .{ .x = r.x + r.w / 2, .y = r.y, .w = 0, .h = r.h };
     }
 };
 
@@ -42,5 +41,9 @@ pub fn spring(t: f32) f32 {
 pub const Kind = enum { move, enter, exit };
 
 pub fn ease(kind: Kind, t: f32) f32 {
-    return if (kind == .exit) 1 - (1 - t) * (1 - t) * (1 - t) else spring(t);
+    _ = kind;
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const u = 1 - t;
+    return 1 - u * u * u;
 }

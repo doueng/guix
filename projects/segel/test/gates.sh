@@ -25,11 +25,11 @@ gate5c_hotswap() {
     local hs
     hs=$(mktemp -d -t segel-hotswap.XXXXXX)
     for kind in jump fault; do mkdir -p "$hs/$kind" && cp -r src "$hs/$kind/src"; done
-    sed -i 's/^    :move (spring t)$/    :move 1.0f32/' "$hs/jump/src/render/ui_motion.malm"
+    sed -i 's/^    :move (ease-out-cubic t)$/    :move 1.0f32/' "$hs/jump/src/render/ui_motion.malm"
     sed -i -e 's/^(defn ^:total ^f32 ease /(defn ^f32 ease /' \
-      -e 's/^    :move (spring t)$/    :move (zig-expr f32 "@as(*const volatile f32, @ptrFromInt(0x10)).*")/' "$hs/fault/src/render/ui_motion.malm"
+      -e 's/^    :move (ease-out-cubic t)$/    :move (zig-expr f32 "@as(*const volatile f32, @ptrFromInt(0x10)).*")/' "$hs/fault/src/render/ui_motion.malm"
     grep -q ':move 1.0f32' "$hs/jump/src/render/ui_motion.malm" && grep -q 'ptrFromInt(0x10)' "$hs/fault/src/render/ui_motion.malm" ||
-      { rm -rf "$hs"; echo 'FAIL: the ease to change is no longer ":move (spring t)" in ui_motion.malm'; exit 1; }
+      { rm -rf "$hs"; echo 'FAIL: the ease to change is no longer ":move (ease-out-cubic t)" in ui_motion.malm'; exit 1; }
     run_in_env "$malm_cmd" swap "$hs/jump/src/render/ui_motion.malm" -o "$hs/jump.so"
     run_in_env "$malm_cmd" swap "$hs/fault/src/render/ui_motion.malm" -o "$hs/fault.so" --skip-verify
     run_in_env env HOTSWAP_JUMP_SO="$hs/jump.so" HOTSWAP_FAULT_SO="$hs/fault.so" ./build/segel --headless-eval '(load-file "test/hotswap_e2e.clj")'

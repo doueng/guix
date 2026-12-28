@@ -29,13 +29,10 @@
               (- (max (+ (. a :y) (. a :h)) (+ (. b :y) (. b :h))) y0))))))
 
 (defn ^:total ^Rect rect-seed [^Rect r]
-  (let [d (* (. r :h) 0.5f32)]
-    (Rect (+ (. r :x) (/ (- (. r :w) d) 2.0f32))
-          (+ (. r :y) (/ (- (. r :h) d) 2.0f32))
-          d d)))
+  (Rect (+ (. r :x) (/ (. r :w) 2.0f32)) (. r :y) 0.0f32 (. r :h)))
 
 (defn ^:total ^Rect rect-dot [^Rect r]
-  (Rect (+ (. r :x) (/ (. r :w) 2.0f32)) (+ (. r :y) (/ (. r :h) 2.0f32)) 0.0f32 0.0f32))
+  (Rect (+ (. r :x) (/ (. r :w) 2.0f32)) (. r :y) 0.0f32 (. r :h)))
 
 (defn ^:total ^:verify-pbt ^f32 spring [^f32 t]
   (if (<= t 0.0f32)
@@ -50,11 +47,19 @@
 
 (defenum Kind u8 [:move :enter :exit])
 
+(defn ^:total ^f32 ease-out-cubic [^f32 t]
+  (if (<= t 0.0f32)
+    0.0f32
+    (if (>= t 1.0f32)
+      1.0f32
+      (let [u (- 1.0f32 t)]
+        (- 1.0f32 (* (* u u) u))))))
+
 (defn ^:total ^f32 ease [^Kind kind ^f32 t]
   (match kind
-    :exit (let [u (- 1.0f32 t)] (- 1.0f32 (* (* u u) u)))
-    :move (spring t)
-    :enter (spring t)))
+    :exit (ease-out-cubic t)
+    :move (ease-out-cubic t)
+    :enter (ease-out-cubic t)))
 
 (defconst ^usize max-groups 32usize)
 (defconst ^usize max-parts 4usize)
@@ -86,12 +91,14 @@
 
 (defstruct UiMotion [^u32 ms ^EntryArr entries ^usize len
                      ^usize base-quads ^usize shift
-                     ^SeenArr seen ^usize seen-len]
+                     ^SeenArr seen ^usize seen-len
+                     ^i64 last-ms]
   {:extern true
    :invariant [(<= len max-entries) (<= seen-len max-groups)]
    :defaults {:ms 0u32 :entries (uninit EntryArr) :len 0usize
               :base-quads 0usize :shift 0usize
-              :seen (uninit SeenArr) :seen-len 0usize}
+              :seen (uninit SeenArr) :seen-len 0usize
+              :last-ms 0i64}
    :methods {:active motion-active :capture motion-capture :start motion-start :apply motion-apply}})
 
 (defhotswap UiMotionVTable
@@ -187,6 +194,9 @@
       (Rect x (. r :y) w (. r :h)))))
 
 (defn- ^(? Rect) motion-apply [^(&mut UiMotion) self ^(&mut ui/UiTree) tree ^i64 now-ms]
+  (if (not= now-ms 0i64)
+    (set! (. self :last-ms) now-ms)
+    0i64)
   (if (= (. self :len) 0usize)
     nil
     (do
@@ -211,9 +221,12 @@
                 (if (and (not= now-ms 0i64) (= (. e :start-ms) 0i64))
                   (set! (. e :start-ms) now-ms)
                   0i64)
-                (let [t (if (= (. e :start-ms) 0i64)
+                (let [eff-now (if (and (= now-ms 0i64) (not= (. e :start-ms) 0i64))
+                                (max (. self :last-ms) (. e :start-ms))
+                                now-ms)
+                      t (if (= (. e :start-ms) 0i64)
                           0.0f32
-                          (clamp01-m (/ (as f32 (as f64 (- now-ms (. e :start-ms)))) dur)))
+                          (clamp01-m (/ (as f32 (as f64 (- eff-now (. e :start-ms)))) dur)))
                       k (zig-expr f32 "if (ease_hook.ease) |f| f(@intFromEnum($0), $1) else ease($0, $1)" (. e :kind) t)
                       r0 (rect-lerp (. e :from) (. e :to) k)
                       r (if (= (. e :kind) :move)
@@ -227,7 +240,7 @@
                       (loop [^usize qi 0usize] {:bound (- (. e :nq) qi)}
                         (if (and (< qi (. e :nq)) (< ng max-ghosts))
                           (let [q (aget (. e :quads) qi)
-                                fade (- 1.0f32 t)
+                                fade (clamp01-m (- 1.0f32 (* t 1.4f32)))
                                 g0 (place-quad q (. e :frame) r fade)
                                 fc (. g0 :fill)
                                 bc (. g0 :border)
@@ -318,70 +331,60 @@
           false)
         (some bounds)))))
 
+(defn- ^:total ^Rect pill-edge-anchor [^Rect r ^f32 span-x0 ^f32 span-x1 ^bool has-span]
+  (if (and has-span (> (- span-x1 span-x0) (+ (. r :w) 1.0f32)))
+    (if (< (abs (- (+ (. r :x) (. r :w)) span-x1)) 1.0f32)
+      (Rect (+ (. r :x) (. r :w)) (. r :y) 0.0f32 (. r :h))
+      (if (< (abs (- (. r :x) span-x0)) 1.0f32)
+        (Rect (. r :x) (. r :y) 0.0f32 (. r :h))
+        (rect-seed r)))
+    (rect-seed r)))
+
 (defn- ^void motion-start [^(&mut UiMotion) self ^(&mut ui/UiTree) tree]
-  (let-mut [carried 0usize]
-    (loop [^usize i 0usize] {:bound (- (. self :len) i)}
-      (if (< i (. self :len))
-        (let [e (aget (. self :entries) i)]
-          (if (and (= (. e :kind) :exit) (not (has-group tree (. e :id))))
-            (do (set! (aget (. self :entries) carried) e)
-                (set! carried (+ carried 1usize))
-                false)
-            false)
-          (recur (+ i 1usize)))
-        false))
-    (set! (. self :len) carried))
-  (set! (. self :base-quads) (. tree :quads-len))
-  (set! (. self :shift) 0usize)
-  (if (= (. self :ms) 0u32)
-    (do (set! (. self :len) 0usize) false)
-    (let [overlap (loop [^usize gi 0usize] {:bound (- (. tree :groups-len) gi)}
-                    (if (< gi (. tree :groups-len))
-                      (if-some [_ (find-seen-idx self (. (aget (. tree :groups) gi) :id))]
-                        true
-                        (recur (+ gi 1usize)))
-                      false))]
-      (if (not overlap)
-        false
-        (do
-          (loop [^usize gi 0usize] {:bound (- (. tree :groups-len) gi)}
-            (if (and (< gi (. tree :groups-len)) (< (. self :len) max-entries))
-              (let [g (aget (. tree :groups) gi)
-                    to (Rect (. g :x) (. g :y) (. g :w) (. g :h))
-                    prev-idx (find-seen-idx self (. g :id))
-                    skip (if-some [pi prev-idx]
-                           (rect-same (. (aget (. self :seen) pi) :drawn) to)
-                           false)]
-                (if (not skip)
-                  (let [from (if-some [pi prev-idx] (. (aget (. self :seen) pi) :drawn) (rect-seed to))
-                        ^Kind kind (if-some [_ prev-idx] :move :enter)]
-                    (let-mut [tx0 (min (. to :x) (. from :x))
-                              tx1 (max (+ (. to :x) (. to :w)) (+ (. from :x) (. from :w)))
-                              pill-x0 1.0e9f32
-                              pill-x1 -1.0e9f32
-                              has-pill false]
-                      (loop [^usize ti 0usize] {:bound (- (. tree :groups-len) ti)}
-                        (if (< ti (. tree :groups-len))
-                          (let [tg (aget (. tree :groups) ti)]
-                            (if (< (abs (- (. tg :y) (. to :y))) 1.0f32)
-                              (do (set! tx0 (min tx0 (. tg :x)))
-                                  (set! tx1 (max tx1 (+ (. tg :x) (. tg :w))))
-                                  (if (>= (. tg :id) 100u32)
-                                    (do (set! pill-x0 (min pill-x0 (. tg :x)))
-                                        (set! pill-x1 (max pill-x1 (+ (. tg :x) (. tg :w))))
-                                        (set! has-pill true)
-                                        false)
-                                    false))
-                              false)
-                            (recur (+ ti 1usize)))
-                          false))
-                      (if (and (< (. g :id) 100u32) has-pill)
-                        (do (set! tx0 pill-x0)
-                            (set! tx1 pill-x1)
-                            false)
-                        false)
-                      (let-mut [e (Entry (. g :id) kind from to to tx0 tx1 (rect-join from to)
-                                         0i64 (. g :q0) (. g :r0)
+  (let [prev-entries (. self :entries)
+        prev-len (. self :len)]
+    (let-mut [carried 0usize]
+      (loop [^usize i 0usize] {:bound (- prev-len i)}
+        (if (< i prev-len)
+          (let [e (aget prev-entries i)]
+            (if (and (= (. e :kind) :exit) (not (has-group tree (. e :id))))
+              (do (set! (aget (. self :entries) carried) e)
+                  (set! carried (+ carried 1usize))
+                  false)
+              false)
+            (recur (+ i 1usize)))
+          false))
+      (set! (. self :len) carried))
+    (set! (. self :base-quads) (. tree :quads-len))
+    (set! (. self :shift) 0usize)
+    (if (= (. self :ms) 0u32)
+      (do (set! (. self :len) 0usize) false)
+      (let [overlap (loop [^usize gi 0usize] {:bound (- (. tree :groups-len) gi)}
+                      (if (< gi (. tree :groups-len))
+                        (if-some [_ (find-seen-idx self (. (aget (. tree :groups) gi) :id))]
+                          true
+                          (recur (+ gi 1usize)))
+                        false))]
+        (if (not overlap)
+          false
+          (do
+            (loop [^usize gi 0usize] {:bound (- (. tree :groups-len) gi)}
+              (if (and (< gi (. tree :groups-len)) (< (. self :len) max-entries))
+                (let [g (aget (. tree :groups) gi)
+                      to (Rect (. g :x) (. g :y) (. g :w) (. g :h))
+                      keep-idx (loop [^usize pi 0usize] {:bound (- prev-len pi)}
+                                 (if (< pi prev-len)
+                                   (let [pe (aget prev-entries pi)]
+                                     (if (and (and (= (. pe :id) (. g :id)) (not= (. pe :kind) :exit))
+                                              (rect-same (. pe :to) to))
+                                       (some pi)
+                                       (recur (+ pi 1usize))))
+                                   nil))]
+                  (if-some [ki keep-idx]
+                    (let [pe (aget prev-entries ki)]
+                      (let-mut [e (Entry (. g :id) (. pe :kind) (. pe :from) to to
+                                         (. pe :min-x) (. pe :max-x) (. pe :dirty)
+                                         (. pe :start-ms) (. g :q0) (. g :r0)
                                          (uninit PartQuads) 0usize (uninit PartRuns) 0usize)]
                         (loop [^usize qi (. g :q0)]
                           (if (and (< qi (. g :q1)) (< (. e :nq) max-parts))
@@ -396,23 +399,91 @@
                                 (recur (+ ri 1usize)))
                             false))
                         (set! (aget (. self :entries) (. self :len)) e)
-                        (set! (. self :len) (+ (. self :len) 1usize))))
+                        (set! (. self :len) (+ (. self :len) 1usize))
+                        false))
+                    (let [prev-idx (find-seen-idx self (. g :id))
+                          skip (if-some [pi prev-idx]
+                                 (rect-same (. (aget (. self :seen) pi) :drawn) to)
+                                 false)]
+                      (if (not skip)
+                        (let-mut [tx0 (. to :x)
+                                  tx1 (+ (. to :x) (. to :w))
+                                  pill-x0 1.0e9f32
+                                  pill-x1 -1.0e9f32
+                                  has-pill false]
+                          (loop [^usize ti 0usize] {:bound (- (. tree :groups-len) ti)}
+                            (if (< ti (. tree :groups-len))
+                              (let [tg (aget (. tree :groups) ti)]
+                                (if (< (abs (- (. tg :y) (. to :y))) 1.0f32)
+                                  (do (set! tx0 (min tx0 (. tg :x)))
+                                      (set! tx1 (max tx1 (+ (. tg :x) (. tg :w))))
+                                      (if (>= (. tg :id) 100u32)
+                                        (do (set! pill-x0 (min pill-x0 (. tg :x)))
+                                            (set! pill-x1 (max pill-x1 (+ (. tg :x) (. tg :w))))
+                                            (set! has-pill true)
+                                            false)
+                                        false))
+                                  false)
+                                (recur (+ ti 1usize)))
+                              false))
+                          (let [from (if-some [pi prev-idx]
+                                       (. (aget (. self :seen) pi) :drawn)
+                                       (if (>= (. g :id) 100u32)
+                                         (pill-edge-anchor to pill-x0 pill-x1 has-pill)
+                                         (rect-seed to)))
+                                ^Kind kind (if-some [_ prev-idx] :move :enter)
+                                fx0 (if (and (< (. g :id) 100u32) has-pill) pill-x0 (min tx0 (. from :x)))
+                                fx1 (if (and (< (. g :id) 100u32) has-pill) pill-x1 (max tx1 (+ (. from :x) (. from :w))))]
+                            (let-mut [e (Entry (. g :id) kind from to to fx0 fx1 (rect-join from to)
+                                               0i64 (. g :q0) (. g :r0)
+                                               (uninit PartQuads) 0usize (uninit PartRuns) 0usize)]
+                              (loop [^usize qi (. g :q0)]
+                                (if (and (< qi (. g :q1)) (< (. e :nq) max-parts))
+                                  (do (set! (aget (. e :quads) (. e :nq)) (aget (. tree :quads) qi))
+                                      (set! (. e :nq) (+ (. e :nq) 1usize))
+                                      (recur (+ qi 1usize)))
+                                  false))
+                              (loop [^usize ri (. g :r0)]
+                                (if (and (< ri (. g :r1)) (< (. e :nr) max-parts))
+                                  (do (set! (aget (. e :runs) (. e :nr)) (aget (. tree :runs) ri))
+                                      (set! (. e :nr) (+ (. e :nr) 1usize))
+                                      (recur (+ ri 1usize)))
+                                  false))
+                              (set! (aget (. self :entries) (. self :len)) e)
+                              (set! (. self :len) (+ (. self :len) 1usize))
+                              false)))
+                        false)))
+                  (recur (+ gi 1usize)))
+                false))
+            (loop [^usize si 0usize] {:bound (- (. self :seen-len) si)}
+              (if (and (< si (. self :seen-len)) (< (. self :len) max-entries))
+                (let [s (aget (. self :seen) si)]
+                  (if (not (has-group tree (. s :id)))
+                    (let-mut [sx0 1.0e9f32
+                              sx1 -1.0e9f32
+                              has-s false]
+                      (loop [^usize oi 0usize] {:bound (- (. self :seen-len) oi)}
+                        (if (< oi (. self :seen-len))
+                          (let [os (aget (. self :seen) oi)]
+                            (if (and (>= (. os :id) 100u32) (< (abs (- (. (. os :drawn) :y) (. (. s :drawn) :y))) 1.0f32))
+                              (do (set! sx0 (min sx0 (. (. os :drawn) :x)))
+                                  (set! sx1 (max sx1 (+ (. (. os :drawn) :x) (. (. os :drawn) :w))))
+                                  (set! has-s true)
+                                  false)
+                              false)
+                            (recur (+ oi 1usize)))
+                          false))
+                      (let [target (if (>= (. s :id) 100u32)
+                                     (pill-edge-anchor (. s :drawn) sx0 sx1 has-s)
+                                     (rect-dot (. s :drawn)))]
+                        (set! (aget (. self :entries) (. self :len))
+                              (Entry (. s :id) :exit (. s :drawn) target (. s :drawn)
+                                     0.0f32 0.0f32 (. s :drawn)
+                                     0i64 0usize 0usize (. s :quads) (. s :nq) (uninit PartRuns) 0usize))
+                        (set! (. self :len) (+ (. self :len) 1usize))
+                        false))
                     false)
-                  false)
-                (recur (+ gi 1usize)))
-              false))
-          (loop [^usize si 0usize] {:bound (- (. self :seen-len) si)}
-            (if (and (< si (. self :seen-len)) (< (. self :len) max-entries))
-              (let [s (aget (. self :seen) si)]
-                (if (not (has-group tree (. s :id)))
-                  (do (set! (aget (. self :entries) (. self :len))
-                            (Entry (. s :id) :exit (. s :drawn) (rect-dot (. s :drawn)) (. s :drawn)
-                                   0.0f32 0.0f32 (. s :drawn)
-                                   0i64 0usize 0usize (. s :quads) (. s :nq) (uninit PartRuns) 0usize))
-                      (set! (. self :len) (+ (. self :len) 1usize))
-                      false)
-                  false)
-                (recur (+ si 1usize)))
-              false))
-          (motion-apply self tree 0i64)
-          false)))))
+                  (recur (+ si 1usize)))
+                false))
+            (motion-apply self tree 0i64)
+            false))))))

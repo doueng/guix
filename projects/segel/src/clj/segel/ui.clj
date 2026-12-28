@@ -135,12 +135,10 @@
   6)
 
 (defn- tab-bars-nodes
-  "Each tab bar as a row of glass pills (T440): the panes' glass under a
-  tint (:blur, so the same Liquid Glass parameters and rim), fully round
-  ends, a bold title centred both ways, and a dedicated sliding active-pill
-  indicator (:anim-id 1 + bar-idx) that springs smoothly across the track on
-  tab switches. Over the wallpaper a pill reads the cached wallpaper blur, so
-  the bar costs no live blur."
+  "Each tab bar as a row of glass pills (T440): every tab keeps a subtle glass
+  pill on the cached wallpaper blur, and the active indicator (:anim-id 1 + bar-idx)
+  glides smoothly on top of the pills so inactive pills never obscure it and
+  closing or switching tabs never pops a pill in or out."
   [tab-bars windows]
   (map-indexed
    (fn [bar-idx {:keys [x y w h members active]}]
@@ -149,33 +147,34 @@
            pill-w (max 20 (/ (double (- w (* gap (dec n)))) n))
            act-idx (or (first (keep-indexed (fn [i m] (when (= m active) i)) members)) 0)
            act-left (* act-idx (+ pill-w gap))
-           indicator {:kind :box
-                      :position :absolute
-                      :left act-left :top 0 :width pill-w :height h
-                      :radius (/ h 2.0)
-                      :blur (tok :glass :lens :pill)
-                      :bg (hex-alpha (color :current) (alpha :card))
-                      :anim-id (+ 1 bar-idx)}
+           glass {:blur (tok :glass :lens :pill) :backdrop :wallpaper}
+           indicator (merge glass
+                            {:kind :box
+                             :position :absolute
+                             :left act-left :top 0 :width pill-w :height h
+                             :radius (/ h 2.0)
+                             :bg (hex-alpha (color :current) (alpha :card))
+                             :anim-id (+ 1 bar-idx)})
            pills (for [mid members
                        :let [act? (= mid active)
                              win (get windows mid)
                              title (let [t (or (:title win) (:class win) (str "tab " mid))]
                                      (if (str/blank? t) (str "pane " mid) t))]]
-                   (cond-> {:kind :row
-                            :width pill-w :height h :padding [0 (quot h 2)] :radius (/ h 2.0) :align :center :justify :center
-                            :bg (if act? "#00000000" (hex-alpha (color :bg) (alpha :wash)))
-                            :click-id (click-id :pane mid)
-                            :anim-id (+ 100 mid)
-                            :children [{:kind :text
-                                        :text title
-                                        :font-size (size :xs)
-                                        :bold true
-                                        :color (if act? (color :bg-deep) (color :text))}]}
-                     (not act?) (assoc :blur (tok :glass :lens :pill))))]
+                   (merge glass
+                          {:kind :row
+                           :width pill-w :height h :padding [0 (quot h 2)] :radius (/ h 2.0) :align :center :justify :center
+                           :bg (hex-alpha (color :bg) (alpha :wash))
+                           :click-id (click-id :pane mid)
+                           :anim-id (+ 100 mid)
+                           :children [{:kind :text
+                                       :text title
+                                       :font-size (size :xs)
+                                       :bold true
+                                       :color (if act? (color :bg-deep) (color :text))}]}))]
        {:kind :row
         :position :absolute
         :left x :top y :width w :height h :gap gap
-        :children (into [indicator] pills)}))
+        :children (conj (vec pills) indicator)}))
    tab-bars))
 
 (defn- card

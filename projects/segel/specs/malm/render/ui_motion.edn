@@ -1,15 +1,18 @@
 {:counts
- {:proved 12,
+ {:proved 14,
   :failed 0,
   :unknown 0,
   :skipped 5,
-  :total-flagged 12,
-  :proved-unconditional 11},
+  :total-flagged 14,
+  :proved-unconditional 14},
  :proved-unconditional
  #{"clamp-to-track"
    "clamp01-m"
+   "ease"
+   "ease-out-cubic"
    "find-seen-idx"
    "motion-active"
+   "pill-edge-anchor"
    "place-quad"
    "place-run"
    "rect-dot"
@@ -21,11 +24,6 @@
  [{:fn "spring",
    :kind :skipped,
    :reason "exp is not encoded for Z3 (libm, not IEEE): not proved"}
-  {:kind :opaque-call,
-   :fn "spring",
-   :mode :pbt,
-   :caller "ease",
-   :callee-status :skipped}
   {:fn "motion-capture",
    :kind :skipped,
    :reason "unsupported param type Measure"}
@@ -47,12 +45,14 @@
  {"clamp-to-track" :proved,
   "clamp01-m" :proved,
   "ease" :proved,
+  "ease-out-cubic" :proved,
   "find-seen-idx" :proved,
   "has-group" :skipped,
   "motion-active" :proved,
   "motion-apply" :skipped,
   "motion-capture" :skipped,
   "motion-start" :skipped,
+  "pill-edge-anchor" :proved,
   "place-quad" :proved,
   "place-run" :proved,
   "rect-dot" :proved,

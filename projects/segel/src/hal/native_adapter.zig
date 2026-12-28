@@ -744,11 +744,11 @@ pub const Compositor = struct {
                 w.announced = true;
                 w.awaiting_initial = !tl.configured;
                 w.created_ms = self.nowMs();
+                if (w.tag_len > 0) self.push(.window_tag, w.id, w.tagSlice(), "");
                 var ev = Event{ .kind = .window_new, .id = w.id, .a = @intFromBool(wl.isDialog(tl)) };
                 ev.setText(w.appIdSlice());
                 ev.setExtra(w.titleSlice());
                 self.events.push(ev);
-                if (w.tag_len > 0) self.push(.window_tag, w.id, w.tagSlice(), "");
             }
             if (tl.fullscreen != w.fs_sent) {
                 w.fs_sent = tl.fullscreen;

@@ -65,8 +65,8 @@
   (println "3 pills: tab 1 ends at" w3 "; after the close:" (pr-str seen))
   (check! (< (abs (- (- target w3) (- (/ (- 900 6) 2.0) (/ (- 900 12) 3.0)))) 2) (str "tab 1 grows from a third to half the bar: " w3 " -> " target))
   (check! (>= (count (filter #(< (+ w3 5) % (- target 5)) edges)) 2) "it draws in-between widths")
-  (check! (some #(> % (+ target 3)) edges) "it springs a little past its width")
-  (check! (< (reduce max edges) (+ target 40)) "only a little")
+  (check! (every? #(<= % (+ target 1.5)) edges) (str "it eases smoothly without overshooting past target: " (pr-str seen)))
+  (check! (every? (fn [[a b]] (>= (+ b 1.0) a)) (partition 2 1 edges)) (str "it moves monotonically without back-and-forth: " (pr-str seen)))
   (check! (< (abs (- (last edges) target)) 1.5) (str "it settles at its width: " (last edges)))
   (let [f0 (:frames (vm/perf))]
     (pump! 300)

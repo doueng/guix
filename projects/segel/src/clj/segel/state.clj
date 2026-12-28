@@ -191,7 +191,7 @@
            :windows (cond-> wins (dropdown-placement st) (conj (dropdown-placement st)))
            :chrome-rails @rails)))
 
-(declare map-window focus-fullscreen)
+(declare map-window focus-fullscreen reconcile-kaj-tabs)
 
 (defn solve-ws
   "Compute {:windows [...] :tab-bars [...]} for workspace WS as if it showed."
@@ -213,8 +213,10 @@
           (let [{:keys [own-size w]} (get-in st' [:windows id])]
             (if (and (:floating r) own-size (nil? w)) (assoc r :w 0 :h 0) r)))
         (when (contains? (:awaiting st') id)
-          (when-let [bar (some #(when (= :kaj-tabs (:id %)) %) (:tab-bars solved))]
-            (some #(when (= (:active bar) (:id %)) (assoc % :id id)) (:windows solved)))))))
+          (or (when-let [bar (some #(when (= :kaj-tabs (:id %)) %) (:tab-bars solved))]
+                (some #(when (= (:active bar) (:id %)) (assoc % :id id)) (:windows solved)))
+              (let [st-first (reconcile-kaj-tabs st' {:workspace ws :tabs [id] :active id :focus id})]
+                (some #(when (= id (:id %)) %) (:windows (solve-ws st-first ws)))))))))
 
 (defn- build-kaj-tree
   "Build the declarative layout tree for a Kaj tab group TABS with ACTIVE

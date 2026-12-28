@@ -344,6 +344,7 @@
              (keys/register-app-route {:class "google-chrome" :chord "ALT+SPACE" :leader :local-chrome}))))
 
 (vm/set-rule! {:name "glass-all" :glass true})
+(vm/set-rule! {:name "kaj-await" :class "^dev\\.engstrand\\.KajPane$" :tag "^kaj-pane-" :await-place true})
 (vm/set-rule! {:name "chrome-opaque" :class "^google-chrome" :glass false :chromeless true :chrome-rail-width 40})
 (vm/set-rule! {:name "youtube-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "gemini-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-gemini\\.google\\.com__app-Default$" :workspace gemini-ws :glass false :fullscreen true})
