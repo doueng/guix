@@ -457,8 +457,10 @@ void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
     __u32 n = j313_dispatch_order(is_p_core(cpu), reg, spill, starved_dsqs(now), order);
     __u32 i;
 
-    if (cpu >= 0 && cpu < J313_NR_CPUS && j313_rescue_due(now, rescue_scan_ns[cpu])) {
-        rescue_scan_ns[cpu] = now;
+    __u64 c = (__u32)cpu;
+    barrier_var(c);
+    if (c < J313_NR_CPUS && j313_rescue_due(now, rescue_scan_ns[c])) {
+        rescue_scan_ns[c] = now;
         for (i = 0; i < J313_NR_ORDER; i++) {
             if (i >= n)
                 break;
@@ -489,8 +491,10 @@ void BPF_STRUCT_OPS(j313_dispatch, s32 cpu, struct task_struct *prev)
 
     /* Going idle: clear cpuperf_target so idle CPUs do not pin the shared
      * cluster clock domain at max OPP in schedutil. */
-    if (cpu >= 0 && cpu < J313_NR_CPUS && cpuperf_now[cpu] != 0) {
-        cpuperf_now[cpu] = 0;
+    __u64 idle_c = (__u32)cpu;
+    barrier_var(idle_c);
+    if (idle_c < J313_NR_CPUS && cpuperf_now[idle_c] != 0) {
+        cpuperf_now[idle_c] = 0;
         scx_bpf_cpuperf_set(cpu, 0);
     }
 }
@@ -518,21 +522,25 @@ void BPF_STRUCT_OPS(j313_running, struct task_struct *p)
     struct j313_policy *pol = bpf_map_lookup_elem(&policy_map, &zero);
     bool fresh = policy_is_fresh(pol, now);
     s32 cpu = scx_bpf_task_cpu(p);
-    __u32 util = J313_CPUPERF_ONE;
-    if (cpu >= 0 && cpu < J313_NR_CPUS) {
-        __u64 prev_stop = cpu_stop_ns[cpu];
+    /* Unsigned __u64 index + barrier_var stops clang checking (u32)cpu < 8
+     * while indexing .bss arrays via sign-extended s32 (which drops verifier
+     * range tracking on the offset register). */
+    __u64 c = (__u32)cpu;
+    barrier_var(c);
+    if (c < J313_NR_CPUS) {
+        __u64 prev_stop = cpu_stop_ns[c];
         __u64 idle_ns = (prev_stop && now > prev_stop) ? (now - prev_stop) : 0;
-        util = j313_util_decay(cpu_util[cpu], idle_ns);
-        cpu_util[cpu] = util;
-        cpu_idle_gap[cpu] = idle_ns;
-        cpu_run_start[cpu] = now;
-    }
-    __u32 perf = j313_cpuperf_scaled(is_p_core(cpu), cls,
-                                     fresh ? pol->e_cap_hint : 0,
-                                     fresh ? pol->p_cap_hint : 0, util);
-    if (cpu >= 0 && cpu < J313_NR_CPUS && cpuperf_now[cpu] != perf) {
-        cpuperf_now[cpu] = perf;
-        scx_bpf_cpuperf_set(cpu, perf);
+        __u32 util = j313_util_decay(cpu_util[c], idle_ns);
+        cpu_util[c] = util;
+        cpu_idle_gap[c] = idle_ns;
+        cpu_run_start[c] = now;
+        __u32 perf = j313_cpuperf_scaled(is_p_core(cpu), cls,
+                                         fresh ? pol->e_cap_hint : 0,
+                                         fresh ? pol->p_cap_hint : 0, util);
+        if (cpuperf_now[c] != perf) {
+            cpuperf_now[c] = perf;
+            scx_bpf_cpuperf_set(cpu, perf);
+        }
     }
 }
 
@@ -540,12 +548,14 @@ void BPF_STRUCT_OPS(j313_stopping, struct task_struct *p, bool runnable)
 {
     __u64 now = bpf_ktime_get_ns();
     s32 cpu = scx_bpf_task_cpu(p);
-    if (cpu >= 0 && cpu < J313_NR_CPUS) {
-        __u64 start = cpu_run_start[cpu];
+    __u64 c = (__u32)cpu;
+    barrier_var(c);
+    if (c < J313_NR_CPUS) {
+        __u64 start = cpu_run_start[c];
         __u64 run_ns = (start && now > start) ? (now - start) : 0;
-        cpu_util[cpu] = j313_util_update(cpu_util[cpu], run_ns, cpu_idle_gap[cpu]);
-        cpu_idle_gap[cpu] = 0;
-        cpu_stop_ns[cpu] = now;
+        cpu_util[c] = j313_util_update(cpu_util[c], run_ns, cpu_idle_gap[c]);
+        cpu_idle_gap[c] = 0;
+        cpu_stop_ns[c] = now;
     }
     struct j313_task_ctx *tctx = bpf_task_storage_get(&task_ctx_map, p, 0, 0);
     __u64 granted = tctx ? tctx->slice_ns : J313_SLICE_DFL_NS;
