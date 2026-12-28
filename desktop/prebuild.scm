@@ -1,5 +1,4 @@
-(use-modules (engstrand asahi kernel)
-             (engstrand config)
+(use-modules (engstrand config)
              (engstrand packages zig)
              (engstrand system bootloader)
              (gnu bootloader)
@@ -75,14 +74,16 @@
   (search-path %load-path (string-append "engstrand/packages/" name ".scm")))
 
 (define (hot-input-objects)
-  (let ((dwarves-p (find (lambda (entry)
-                           (and (pair? entry)
-                                (pair? (cdr entry))
-                                (package? (cadr entry))
-                                (string=? (package-name (cadr entry)) "dwarves-parallel")))
-                         (package-native-inputs linux-asahi))))
+  (let* ((kernel (operating-system-kernel %familiar-os))
+         (dwarves-p (find (lambda (entry)
+                            (and (pair? entry)
+                                 (pair? (cdr entry))
+                                 (package? (cadr entry))
+                                 (string=? (package-name (cadr entry)) "dwarves-parallel")))
+                          (package-native-inputs kernel))))
     (filter cdr
-            `(("hot-linux-source" . ,(package-source linux-asahi))
+            `(("hot-linux-source" . ,(package-source kernel))
+              ("hot-linux-kernel" . ,kernel)
               ("hot-dwarves-parallel" . ,(and dwarves-p (cadr dwarves-p)))
               ("hot-zig-0.17" . ,zig-0.17)
               ("hot-zig-cache" . ,zig-cache)))))
@@ -100,10 +101,39 @@
 
 (define (register-root! store dir link-name target)
   (let ((link (string-append dir "/" link-name)))
-    (false-if-exception (delete-file link))
-    (symlink target link)
+    (unless (equal? (false-if-exception (readlink link)) target)
+      (let ((tmp (string-append link ".tmp." (number->string (getpid)))))
+        (false-if-exception (delete-file tmp))
+        (symlink target tmp)
+        (rename-file tmp link)))
     (add-indirect-root store link)
     link))
+
+(define (register-valid-target-roots! store roots rev pairs)
+  (when (and roots rev)
+    (for-each
+     (lambda (p)
+       (false-if-exception
+        (let ((out (derivation->output-path (cdr p))))
+          (when (valid-path? store out)
+            (register-root! store roots (string-append (car p) "-" rev) out)))))
+     pairs)))
+
+(define (register-valid-hot-roots! store roots pairs)
+  (when roots
+    (for-each
+     (lambda (p)
+       (for-each
+        (match-lambda
+          ((output . out)
+           (false-if-exception
+            (when (valid-path? store out)
+              (let ((name (if (string=? output "out")
+                              (car p)
+                              (string-append (car p) "-" output))))
+                (register-root! store roots name out))))))
+        (derivation->output-paths (cdr p))))
+     pairs)))
 
 (define (lower-pairs store pairs)
   (run-with-store store
@@ -133,30 +163,32 @@
                       (format #t "PREBUILD_WOULD_BUILD ~a ~a~%" (car p) (derivation-file-name (cdr p))))
                     fast-missing)
           (begin
-            (build-derivations store (map cdr fast-missing))
+            (dynamic-wind
+              (lambda () #f)
+              (lambda ()
+                (build-derivations store (map cdr fast-missing)))
+              (lambda ()
+                (register-valid-target-roots! store roots rev fast-drvs)))
             (for-each (lambda (p)
                         (for-each (lambda (out)
                                     (format #t "PREBUILD_FAST ~a~%" out))
                                   (drv-outputs (cdr p))))
                       fast-missing))))
     (when (and fast-only? (not dry-run?))
-      (when (and roots rev)
-        (for-each (lambda (p)
-                    (register-root! store roots (string-append (car p) "-" rev)
-                                    (derivation->output-path (cdr p))))
-                  fast-drvs))
+      (register-valid-target-roots! store roots rev fast-drvs)
       (for-each (lambda (p)
                   (format #t "PREBUILD_ROOT ~a~%" (derivation->output-path (cdr p))))
                 fast-drvs)
       (format #t "PREBUILD_STATUS ~a~%" (if (null? fast-missing) "noop" "built"))
       (exit 0))
-    (let* ((target-specs
+    (let* ((core-specs
+            `(("system" . ,(operating-system-derivation %familiar-os))
+              ("bootloader" . ,(lower-object
+                                (bootloader-package
+                                 (bootloader-configuration-bootloader %familiar-bootloader-config))))
+              ("home" . ,(lower-object %familiar-home))))
+           (extra-specs
             (append
-             `(("system" . ,(operating-system-derivation %familiar-os))
-               ("bootloader" . ,(lower-object
-                                 (bootloader-package
-                                  (bootloader-configuration-bootloader %familiar-bootloader-config))))
-               ("home" . ,(lower-object %familiar-home)))
              (map (lambda (f)
                     (cons (manifest-label f)
                           (profile-derivation (load-manifest-file f))))
@@ -166,10 +198,15 @@
                  '())))
            (hot-specs (map (lambda (p) (cons (car p) (lower-object (cdr p))))
                            (hot-input-objects)))
-           (targets (lower-pairs store target-specs))
+           (core-targets (lower-pairs store core-specs))
+           (extra-targets (lower-pairs store extra-specs))
+           (targets (append core-targets extra-targets))
            (hots (lower-pairs store hot-specs))
-           (all-drvs (append targets hots))
-           (missing (filter (lambda (p) (drv-missing? store (cdr p))) all-drvs)))
+           (core-missing (filter (lambda (p) (drv-missing? store (cdr p)))
+                                 (append core-targets hots)))
+           (extra-missing (filter (lambda (p) (drv-missing? store (cdr p)))
+                                  extra-targets))
+           (missing (append core-missing extra-missing)))
       (cond
        (dry-run?
         (for-each (lambda (p)
@@ -183,31 +220,32 @@
                   missing)
         (format #t "PREBUILD_STATUS ~a~%" (if (null? missing) "noop" "would-build")))
        ((and (null? missing) (null? fast-missing))
-        (when (and roots rev)
-          (for-each (lambda (p)
-                      (register-root! store roots (string-append (car p) "-" rev)
-                                      (derivation->output-path (cdr p))))
-                    targets)
-          (for-each (lambda (p)
-                      (register-root! store roots (car p)
-                                      (derivation->output-path (cdr p))))
-                    hots))
+        (register-valid-target-roots! store roots rev targets)
+        (register-valid-hot-roots! store roots hots)
         (for-each (lambda (p)
                     (format #t "PREBUILD_ROOT ~a~%" (derivation->output-path (cdr p))))
                   targets)
         (format #t "PREBUILD_STATUS noop~%"))
        (else
-        (when (pair? missing)
-          (build-derivations store (map cdr missing)))
-        (when (and roots rev)
-          (for-each (lambda (p)
-                      (register-root! store roots (string-append (car p) "-" rev)
-                                      (derivation->output-path (cdr p))))
-                    targets)
-          (for-each (lambda (p)
-                      (register-root! store roots (car p)
-                                      (derivation->output-path (cdr p))))
-                    hots))
+        (dynamic-wind
+          (lambda ()
+            ;; Protect any targets/hots already present in the store before starting.
+            (register-valid-target-roots! store roots rev targets)
+            (register-valid-hot-roots! store roots hots))
+          (lambda ()
+            (when (pair? core-missing)
+              (build-derivations store (map cdr core-missing)))
+            ;; Root core laptop targets and hot inputs before manifests/builder run so
+            ;; an hourly GC or a later manifest/builder failure never loses them.
+            (register-valid-target-roots! store roots rev core-targets)
+            (register-valid-hot-roots! store roots hots)
+            (when (pair? extra-missing)
+              (build-derivations store (map cdr extra-missing))))
+          (lambda ()
+            ;; On both success and mid-phase failure, root every target/hot output
+            ;; already in /gnu/store so retries never rebuild it.
+            (register-valid-target-roots! store roots rev targets)
+            (register-valid-hot-roots! store roots hots)))
         (for-each (lambda (p)
                     (format #t "PREBUILD_ROOT ~a~%" (derivation->output-path (cdr p))))
                   targets)

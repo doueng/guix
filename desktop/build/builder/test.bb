@@ -221,14 +221,19 @@
 (deftest prune-roots-preserves-hot-input-roots
   (let [dir (fs/create-temp-dir)
         target (fs/create-file (fs/path dir "item"))
-        revs (for [i (range 4)] (apply str (repeat 40 (char (+ (int \a) i)))))]
+        revs (for [i (range 5)] (apply str (repeat 40 (char (+ (int \a) i)))))]
     (fs/create-sym-link (fs/path dir "hot-linux-source") target)
+    (fs/create-sym-link (fs/path dir "hot-linux-kernel") target)
+    (fs/create-sym-link (fs/path dir "hot-linux-kernel-module-builder") target)
     (doseq [[i r] (map-indexed vector revs)]
       (let [link (fs/create-sym-link (fs/path dir (str "system-" r)) target)]
         (set-link-mtime! link (* (inc i) 100000))))
-    (bp/prune-roots (str dir))
+    (bp/prune-roots (str dir) (constantly false) (first revs))
     (is (fs/exists? (fs/path dir "hot-linux-source")) "hot-* roots have no rev suffix and are kept")
-    (is (not (fs/exists? (fs/path dir (str "system-" (first revs))))))
+    (is (fs/exists? (fs/path dir "hot-linux-kernel")))
+    (is (fs/exists? (fs/path dir "hot-linux-kernel-module-builder")))
+    (is (fs/exists? (fs/path dir (str "system-" (first revs)))) "an explicitly protected retry rev survives pruning")
+    (is (not (fs/exists? (fs/path dir (str "system-" (second revs))))))
     (fs/delete-tree dir)))
 
 (deftest stale-files-and-ci-log-rotation
