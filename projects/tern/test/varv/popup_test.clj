@@ -149,11 +149,35 @@
       (loop []
         (when-let [s (try (.accept ss) (catch Exception _ nil))]
           (with-open [s s
-                      in (clojure.java.io/reader (.getInputStream s))
-                      out (clojure.java.io/writer (.getOutputStream s))]
-            (let [req (clojure.edn/read-string (.readLine in))]
-              (swap! seen conj req)
-              (.write out (str (pr-str {:ok {:verdict :admit-explicit :ticket "U42"}}) "\n"))
+                      in (java.io.BufferedReader. (clojure.java.io/reader (.getInputStream s)))
+                      out (.getOutputStream s)]
+            (let [_req-line (.readLine in)
+                  cl (loop [len 0]
+                       (let [h (.readLine in)]
+                         (if (or (nil? h) (= "" h))
+                           len
+                           (let [low (clojure.string/lower-case h)]
+                             (recur (if (clojure.string/starts-with? low "content-length:")
+                                      (parse-long (clojure.string/trim (subs h 15)))
+                                      len))))))
+                  cbuf (char-array cl)
+                  _ (loop [off 0]
+                      (when (< off cl)
+                        (let [n (.read in cbuf off (- cl off))]
+                          (when (pos? n) (recur (+ off n))))))
+                  req ((requiring-resolve 'cheshire.core/parse-string) (String. cbuf) true)
+                  req' (-> req
+                           (update :command keyword)
+                           (update-in [:args :source] keyword)
+                           (update-in [:args :actor] keyword)
+                           (update-in [:args :kind] keyword))
+                  resp-body ((requiring-resolve 'cheshire.core/generate-string)
+                             {:ok {:verdict "admit-explicit" :ticket "U42"}})
+                  bs (.getBytes ^String resp-body "UTF-8")
+                  hdr (str "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " (alength bs) "\r\nConnection: close\r\n\r\n")]
+              (swap! seen conj req')
+              (.write out (.getBytes hdr "UTF-8"))
+              (.write out bs)
               (.flush out)))
           (recur)))
       (catch Exception _ nil)))

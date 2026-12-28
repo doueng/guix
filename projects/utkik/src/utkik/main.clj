@@ -1,7 +1,10 @@
 (ns utkik.main
   "CLI and interactive Terminal Desk for `utkik` — one Z3-verified Super-Agent Desk
    unifying agy, claude, varv, pi, and replay providers."
-  (:require [clojure.string :as str]
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]
+            [babashka.process :as proc]
+            [clojure.string :as str]
             [utkik.client :as client]
             [utkik.core :as core]
             [utkik.lanes :as lanes]
@@ -17,7 +20,7 @@ usage:
   utkik serve [--port N] [--data DIR] [--provider P]
                                             run HTTP + SSE daemon + Web UI
   utkik desk [--data DIR] [--provider P]    interactive Terminal Desk (embedded server)
-  utkik inbox                               alias for `utkik desk`
+  utkik inbox [--data DIR] [--repl]         open the two-window Super-Agent Desk in Tern
   utkik ask TEXT...                         send a natural-language message to the Desk
   utkik status                              fleet & policy overview
   utkik list [--source S] [--all]           list active missions (one row per intent)
@@ -215,6 +218,21 @@ usage:
       (finally
         ((:stop! srv))))))
 
+(defn- desktop-lib []
+  (or (System/getenv "UTKIK_DESKTOP_LIB")
+      (let [root (System/getProperty "utkik.root")
+            cands [(when root (str (fs/path (fs/parent (fs/parent root)) "desktop" "lib")))
+                   (str (fs/path (System/getProperty "user.home") "guix" "desktop" "lib"))]]
+        (first (filter #(and % (fs/exists? (fs/path % "resume.clj"))) cands)))))
+
+(defn inbox! [{:keys [data]}]
+  (let [env (cond-> (assoc (into {} (System/getenv)) "TERN_UTKIK" "inbox")
+              data (assoc "UTKIK_DATA_DIR" (str data)))]
+    (if-let [lib (desktop-lib)]
+      (do (classpath/add-classpath lib)
+          ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env env :report {:argv ["utkik" "inbox"]} :arg0 "utkik"}))
+      (proc/exec {:env env} "tern"))))
+
 (defn- parse-flags [args]
   (let [val-flags #{"--data" "--port" "--provider" "--url" "--source" "--actor" "--project"
                     "--severity" "--signature" "--evidence" "--fix" "--id" "--title" "--attachment"}]
@@ -224,6 +242,7 @@ usage:
         (= "--all" x) (recur more (assoc opts :all true) pos)
         (= "--inferred" x) (recur more (assoc opts :inferred true) pos)
         (= "--async" x) (recur more (assoc opts :async true) pos)
+        (= "--repl" x) (recur more (assoc opts :repl true) pos)
         (val-flags x) (let [k (keyword (subs x 2))]
                         (recur (rest more) (assoc opts k (first more)) pos))
         :else (recur more opts (conj pos x))))))
@@ -236,7 +255,11 @@ usage:
       (case (or cmd "help")
         ("help" "-h" "--help") (println usage)
 
-        ("desk" "inbox") (run-desk-repl! (cond-> opts (:port opts) (update :port parse-long)))
+        "desk" (run-desk-repl! (cond-> opts (:port opts) (update :port parse-long)))
+
+        "inbox" (if (:repl opts)
+                  (run-desk-repl! (cond-> opts (:port opts) (update :port parse-long)))
+                  (inbox! opts))
 
         "serve"
         (let [srv (server/start! {:data-dir (:data opts)

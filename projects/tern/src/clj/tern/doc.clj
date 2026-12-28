@@ -62,7 +62,7 @@
 
 (defn- table-row? [s] (str/starts-with? s "|"))
 
-(defn- with-runs
+(defn with-runs
   [b]
   (if-let [i ({"card" 8 "option" 8 "kv" 8 "progress" 9 "prose" 7 "legend" 7} (b 0))]
     (let [s (b i)

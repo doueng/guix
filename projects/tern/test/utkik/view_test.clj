@@ -1,14 +1,15 @@
 (ns utkik-view-test
-  (:require [clojure.edn :as edn]
+  (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing run-tests]]
+            [clojure.test :refer [deftest is run-tests]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [tern.utkik.client :as client]
             [tern.utkik.view :as v])
-  (:import [java.net InetAddress ServerSocket]))
+  (:import [java.io BufferedReader]
+           [java.net InetAddress ServerSocket]))
 
 (defn- prop-seed [default]
   (or (some-> (System/getenv "PROP_SEED") parse-long) default))
@@ -29,434 +30,216 @@
 
 (def now-ms 1800000000000)
 
-(def gen-word (gen/fmap str/join (gen/vector (gen/elements "abcdefghijklmnopqrstuvwxyzABCXYZ0123456789") 1 9)))
-
-(def gen-text
-  (gen/fmap #(str/join " " %) (gen/vector (gen/one-of [gen-word (gen/elements ["[x]" "*" "…" "a\nb" "  " "ünï"])]) 0 7)))
-
-(def gen-source (gen/elements [:varv :agy :local :github :linear-issues :x]))
-
-(def gen-bucket (gen/elements [:needs-decision :active :snoozed :quiet :archived]))
-
-(def gen-status (gen/elements [:on-you :stuck :working :done :snoozed :quiet :archived]))
-
-(defn- gen-card [kinds states]
-  (gen/let [kind (gen/elements kinds)
-            state (gen/elements states)
-            text gen-text
-            details (gen/one-of [(gen/return nil) gen-text])
-            options (gen/vector gen-word 0 5)
-            rec (gen/one-of [(gen/return nil) (gen/choose 1 6)])
-            pick (gen/one-of [(gen/return nil) (gen/choose 1 6)])
-            answer (gen/one-of [(gen/return nil) gen-text])]
-    (cond-> {:kind kind :state state :text (str "Q " text) :options (if (= kind :triage) [] options)}
-      details (assoc :details details)
-      rec (assoc :recommended rec)
-      (or pick answer) (assoc :draft (cond-> {} pick (assoc :option pick) answer (assoc :text (str "A " answer))))
-      (= kind :approval) (assoc :stale-meta {:revision "abc123"} :evidence "/tmp/e")
-      (= kind :triage) (assoc :why text :severity :low))))
-
-(def gen-policy
-  (gen/let [sources (gen/not-empty (gen/set gen-source))
-            buckets (gen/not-empty (gen/set gen-bucket))
-            kinds (gen/not-empty (gen/set (gen/elements [:choice :approval :triage :draft])))
-            states (gen/not-empty (gen/set (gen/elements [:open :drafted :deferred :resolved :dismissed])))
-            max-cards (gen/choose 0 4)]
-    {:sources (vec sources) :buckets (vec buckets) :kinds (vec kinds) :states (vec states) :max-cards max-cards}))
-
-(defn- gen-thread [{:keys [sources buckets kinds states max-cards]} i]
-  (gen/let [source (gen/elements sources)
-            bucket (gen/elements buckets)
-            status gen-status
-            title gen-text
-            unread gen/boolean
-            cards (gen/vector (gen-card kinds states) 0 max-cards)
-            msgs (gen/one-of [(gen/return nil) (gen/vector (gen/hash-map :from (gen/elements [:you :them :W1]) :text gen-text) 0 3)])
-            age-s (gen/choose 0 400000)
-            agy (gen/one-of [(gen/return nil)
-                             (gen/let [owner (gen/elements [nil :acp :kaj :detached])
-                                       model (gen/one-of [(gen/return nil) gen-word])
-                                       effort (gen/one-of [(gen/return nil) gen-word])
-                                       mode (gen/one-of [(gen/return nil) gen-text])
-                                       usage (gen/one-of [(gen/return nil)
-                                                          (gen/hash-map :inputTokens gen/nat :outputTokens (gen/choose 0 90000))
-                                                          (gen/hash-map :totalTokens (gen/one-of [gen/nat gen-word]))])]
-                               (cond-> {} owner (assoc :owner owner) model (assoc :model model) effort (assoc :effort effort)
-                                       mode (assoc :mode mode) usage (assoc :usage usage)))])
-            cwd (gen/one-of [(gen/return nil) (gen/elements ["/w/a" "/w/b"]) (gen/fmap #(str "/w/" %) gen-word) gen-word])
-            obs (gen/one-of [(gen/return nil) (gen/elements ["recurring:varv-super" "crash:utkik"])])
-            project (gen/one-of [(gen/return nil) gen-word])]
-    (cond-> {:id (str (name source) ":h" i) :handle (str (or obs (str/upper-case (subs (name source) 0 1))) i) :project project
-             :source source :bucket bucket :status status :title title :unread unread
-             :updated-at (str (java.time.Instant/ofEpochMilli (- now-ms (* 1000 age-s))))
-             :cards (vec (map-indexed (fn [j c] (assoc c :short-id (str (inc j)))) cards))}
-      msgs (assoc :messages (vec msgs))
-      agy (assoc :meta {:agy agy})
-      cwd (assoc :jump {:kind :agy :conversation (str "c" i) :cwd cwd}))))
-
-(def gen-data
-  (gen/let [policy gen-policy
-            n (gen/choose 0 12)
-            threads (apply gen/tuple (map #(gen-thread policy %) (range n)))
-            cuts (gen/vector (gen/choose 0 12) 0 3)]
-    (let [ts (vec threads)
-          bounds (sort (distinct (concat [0 (count ts)] (map #(min % (count ts)) cuts))))]
-      {:badge 0
-       :sources (:sources policy)
-       :sections (vec (for [[a b] (partition 2 1 bounds)]
-                        {:bucket :active :title "x" :threads (subvec ts a b)}))})))
-
-(defn- all-threads [data] (mapcat :threads (:sections data)))
-
-(def reach
-  (atom {}))
-
+(def reach (atom {}))
 (defn- saw! [k hit] (when hit (swap! reach update k (fnil inc 0))) true)
-
 (defn- reached? [ks]
   (doseq [k ks] (is (pos? (get @reach k 0)) (str "reach claim missed: " k " in " (pr-str @reach)))))
 
-(deftest list-shows-each-thread-once-in-group-order
-  (holds? 150
-          (prop/for-all [data gen-data width (gen/choose 60 140) show gen/boolean]
-            (let [{:keys [lines ids]} (v/list-lines data width now-ms show)
-                  ts (all-threads data)
-                  by-id (into {} (map (juxt :id identity)) ts)
-                  shown (filter string? ids)
-                  expect (set (map :id (if show ts (remove #(= :archived (:bucket %)) ts))))
-                  groups (map #(v/group (:bucket (by-id %))) shown)]
-              (and (= (count lines) (count ids))
-                   (= (count shown) (count (set shown)))
-                   (= expect (set shown))
-                   (= shown (v/shown-ids data show))
-                   (apply <= 0 (map v/group-order groups))
-                   (every? (fn [[l id]] (or (not (string? id)) (= width (count l)))) (map vector lines ids))
-                   (every? (fn [[[_ a] [l b]]]
-                             (or (not (string? a)) (not (string? b))
-                                 (= (v/group (:bucket (by-id a))) (v/group (:bucket (by-id b))))))
-                           (partition 2 1 (map vector lines ids)))
-                   (= (boolean (some #(= :archived (:bucket %)) ts)) (boolean (some #{:archived} ids))))))
-          20261219))
+(defn- covers?
+  "Verifies the tern.doc block coverage invariant: blocks monotonically cover
+   lines [0 .. n-1] with positive heights and no gaps/overlaps."
+  [blocks n-lines]
+  (and (= (map #(nth % 1) blocks) (reductions + 0 (map #(nth % 2) (butlast blocks))))
+       (= n-lines (reduce + 0 (map #(nth % 2) blocks)))
+       (every? #(pos? (nth % 2)) blocks)))
 
-(deftest row-carries-the-thread's-marks
-  (holds? 150
-          (prop/for-all [data gen-data]
-            (every? (fn [t]
-                      (let [l (v/row-line t 120 now-ms)
-                            open (filter #(#{:open :drafted :deferred} (:state %)) (:cards t))
-                            tri (count (filter #(= :triage (:kind %)) open))
-                            dec (- (count open) tri)]
-                        (and (= (if (:unread t) "•" " ") (subs l 0 1))
-                             (= (v/glyphs (:status t)) (subs l 1 2))
-                             (str/includes? l (v/source-tag (:source t)))
-                             (str/includes? l (:handle t))
-                             (= (pos? dec) (boolean (re-find (re-pattern (str " " dec "\\?")) l)))
-                             (= (pos? tri) (boolean (re-find (re-pattern (str " " tri "t ")) l))))))
-                    (all-threads data)))
-          7))
+(def gen-word
+  (gen/fmap str/join (gen/vector (gen/elements "abcdefghijklmnopqrstuvwxyzABC0123456789") 1 8)))
 
-(deftest filter-partitions-the-threads
+(def gen-text
+  (gen/fmap #(str/join " " %) (gen/vector (gen/one-of [gen-word (gen/elements ["[x]" "`code`" "*bold*" "a\nb"])]) 1 5)))
+
+(def gen-provider (gen/elements [:agy :varv :claude :pi :replay]))
+(def gen-attention (gen/elements [:needs-you :stuck :working :quiet :archived]))
+(def gen-phase (gen/elements [:queued :planning :awaiting-approval :running :stuck :done :cancelled]))
+
+(defn- gen-mission [i]
+  (gen/let [title gen-text
+            prov gen-provider
+            att gen-attention
+            phase gen-phase
+            archived gen/boolean
+            has-gate gen/boolean
+            gate-open gen/boolean
+            opts (gen/vector gen-word 0 3)
+            q-cnt (gen/choose 0 2)
+            age-s (gen/choose 0 200000)
+            out-lines (gen/vector gen-word 0 4)]
+    (cond-> {:id (str "M" (inc i))
+             :title title
+             :project "guix"
+             :cwd "/home/engstrand/guix"
+             :phase phase
+             :attention (if archived :archived att)
+             :archived archived
+             :updated-at (- now-ms (* 1000 age-s))
+             :runs [{:id "R1" :provider prov :role :implementer
+                     :status (if (= phase :stuck) :failed :running)
+                     :output (str/join "\n" out-lines)}]
+             :queue (vec (for [k (range q-cnt)] {:id (str "Q" k) :text (str "follow-up " k)}))
+             :timeline [{:at (- now-ms 5000) :from :utkik :text (str "started M" (inc i))}]}
+      has-gate (assoc :gate {:id (str "G" (inc i))
+                             :kind (if (seq opts) :choice :approval)
+                             :state (if gate-open :open :resolved)
+                             :version 1
+                             :title (str "Decision for M" (inc i))
+                             :details "Review plan before applying"
+                             :spec "1. Edit\n2. Verify"
+                             :options opts}))))
+
+(def gen-state
+  (gen/let [n (gen/choose 0 8)
+            missions (apply gen/tuple (map gen-mission (range n)))
+            n-desk (gen/choose 0 10)
+            desk (gen/vector (gen/let [who (gen/elements [:human :utkik :system])
+                                       txt gen-text
+                                       mid (gen/one-of [(gen/return nil) (gen/return "M1")])]
+                               {:at (- now-ms 1000) :from who :text txt :mission-id mid})
+                             n-desk)
+            mode (gen/elements [:off :observe :auto])
+            n-agy (gen/choose 0 4)
+            agy (gen/vector (gen/let [w gen-word] {:handle (str "A" w) :source :agy :status :working :title w}) n-agy)]
+    (let [ms (vec missions)
+          active (remove :archived ms)
+          counts {:total (count ms)
+                  :needs-you (count (filter #(= :needs-you (:attention %)) active))
+                  :stuck (count (filter #(= :stuck (:attention %)) active))
+                  :working (count (filter #(= :working (:attention %)) active))
+                  :quiet (count (filter #(= :quiet (:attention %)) active))
+                  :archived (count (filter :archived ms))}]
+      {:seq 42
+       :counts counts
+       :policy {:accept-mode mode :default-provider :agy :architect-provider :agy :implementer-provider :varv}
+       :providers [{:id :agy :healthy true :can-fork true}
+                   {:id :varv :healthy true :can-steer true :can-workspace true}
+                   {:id :claude :healthy true :can-workspace true}]
+       :desk desk
+       :missions ms
+       :fleet-snapshot {:updated-at (- now-ms 12000) :agy agy :varv []}})))
+
+(deftest desk-view-doc-coverage-and-invariants
   (holds? 120
-          (prop/for-all [data gen-data]
-            (let [ids (fn [d] (set (map :id (all-threads d))))
-                  all (ids data)
-                  per (into {} (for [s [:varv :agy :local]] [s (ids (v/filter-source data s))]))]
-              (and (= all (ids (v/filter-source data nil)))
-                   (every? (fn [[s xs]] (and (every? all xs) (every? #(str/starts-with? % (str (name s) ":")) xs))) per)
-                   (= (set (map :id (filter #(#{:varv :agy :local} (:source %)) (all-threads data))))
-                      (reduce into #{} (vals per)))
-                   (not-any? #(empty? (:threads %)) (:sections (v/filter-source data :agy)))
-                   (= nil (nth (iterate v/next-filter nil) (count v/filters))))))
-          11))
+          (prop/for-all [st gen-state
+                         show-arch gen/boolean
+                         show-sens gen/boolean
+                         fprov (gen/elements v/provider-filters)]
+            (let [{:keys [lines doc targets]} (v/desk-view st {:now-ms now-ms
+                                                               :show-archived? show-arch
+                                                               :show-sensors? show-sens
+                                                               :filter-provider fprov})
+                  matching (filter #(or (nil? fprov) (= fprov (keyword (v/mission-provider %)))) (:missions st))
+                  active (remove :archived matching)
+                  archived (filter :archived matching)
+                  gated (filter v/gate-open? active)
+                  row-blocks (filter #(= "row" (first %)) doc)
+                  mission-target-ids (set (keep (fn [[l t]] (when (and (= :mission (:kind t))
+                                                                       (= "row" (first (some #(when (= l (nth % 1)) %) doc))))
+                                                              (:id t)))
+                                                targets))
+                  expect-ids (set (map :id (if show-arch matching active)))]
+              (saw! :has-gated (seq gated))
+              (saw! :has-archived-collapsed (and (seq archived) (not show-arch)))
+              (saw! :has-archived-expanded (and (seq archived) show-arch))
+              (saw! :has-provider-filter (some? fprov))
+              (saw! :has-conversation (seq (:desk st)))
+              (and (covers? doc (count lines))
+                   (every? #(<= 0 % (dec (count lines))) (keys targets))
+                   (= expect-ids mission-target-ids)
+                   (= (count gated) (count (filter #(= "card" (first %)) doc)))
+                   (= (boolean (seq archived))
+                      (boolean (some #(= :archived-toggle (:kind %)) (vals targets))))
+                   (every? #(<= (count %) 11) row-blocks))))
+          20261228)
+  (reached? [:has-gated :has-archived-collapsed :has-archived-expanded :has-provider-filter :has-conversation]))
 
-(deftest long-handles-stay-distinguishable
-  (holds? 150
-          (prop/for-all [hs (gen/set (gen/fmap (fn [[k p]] (str k ":" p))
-                                               (gen/tuple (gen/elements ["recurring" "crash" "oom" "failed-unit"])
-                                                          (gen/elements ["varv-super" "varv" "utkik" "tern" "segel" "second-brain"])))
-                                     {:min-elements 2 :max-elements 24})
-                         width (gen/choose 60 140)]
-            (let [row #(v/row-line {:id (str "obs:" %) :handle % :source :obs :status :stuck :title "same title"} width now-ms)]
-              (saw! :handle-cut (some #(< (quot width 4) (count %)) hs))
-              (and (= (count hs) (count (set (map row hs))))
-                   (every? #(= width (count (row %))) hs)
-                   (every? #(or (< (quot width 4) (count %)) (str/includes? (row %) %)) hs))))
-          13)
-  (reached? [:handle-cut]))
+(deftest mission-view-doc-coverage-and-gate-options
+  (holds? 100
+          (prop/for-all [st gen-state]
+            (let [m (first (:missions st))
+                  mid (or (:id m) "M99")
+                  {:keys [lines doc targets]} (v/mission-view st mid {:now-ms now-ms})
+                  opt-blocks (filter #(= "option" (first %)) doc)]
+              (saw! :missing-mission (nil? m))
+              (saw! :open-gate-mission (and m (v/gate-open? m)))
+              (and (covers? doc (count lines))
+                   (every? #(<= 0 % (dec (count lines))) (keys targets))
+                   (if (and m (v/gate-open? m))
+                     (= (count (get-in m [:gate :options])) (count opt-blocks))
+                     (empty? opt-blocks)))))
+          20261229)
+  (reached? [:missing-mission :open-gate-mission]))
 
-(deftest search-keeps-exactly-the-matches
-  (holds? 200
-          (prop/for-all [data gen-data which gen/nat field (gen/elements [:handle :title :project])
-                         from gen/nat len (gen/choose 1 6) upper gen/boolean other gen-text]
-            (let [ts (vec (all-threads data))
-                  t (when (seq ts) (ts (mod which (count ts))))
-                  words (str/trim (str/replace (str (field t)) #"\s+" " "))
-                  a (if (= "" words) 0 (mod from (count words)))
-                  cut (subs words a (min (count words) (+ a len)))
-                  q ((if upper str/upper-case str/lower-case) cut)
-                  ids (fn [q] (set (map :id (all-threads (v/filter-text data q)))))
-                  low #(str/lower-case (str/replace (str %) #"\s+" " "))
-                  hit? (fn [q t] (some #(str/includes? (low (% t)) (low (str/trim q))) [:handle :title :project]))]
-              (saw! [:searched field] (and t (not (str/blank? q))))
-              (saw! :search-hides (< 0 (count (ids q)) (count ts)))
-              (and (= data (v/filter-text data nil) (v/filter-text data "  "))
-                   (or (nil? t) (contains? (ids q) (:id t)))
-                   (every? (fn [q] (= (ids q) (set (map :id (filter #(hit? q %) ts))))) [q other])
-                   (every? (ids q) (ids (str q other)))
-                   (not-any? #(empty? (:threads %)) (:sections (v/filter-text data (str "x" other)))))))
-          14)
-  (reached? [[:searched :handle] [:searched :title] [:searched :project] :search-hides]))
-
-(deftest picking-means-a-card-with-options
-  (holds? 200
-          (prop/for-all [data gen-data at gen/nat]
-            (every? (fn [t]
-                      (let [open (vec (filter #(#{:open :drafted :deferred} (:state %)) (:cards t)))
-                            ok? #(boolean (and (#{:choice :draft} (:kind %)) (seq (:options %))))
-                            under (when (seq open) (get open (mod at (inc (count open)))))
-                            got (v/pick-card t (when under [(:short-id under) (:kind under)]))]
-                        (saw! :approval-first (and (= :approval (:kind (first open))) (some ok? open)))
-                        (saw! :no-options-first (and (seq open) (not= :approval (:kind (first open))) (not (ok? (first open))) (some ok? open)))
-                        (saw! :pick-under-cursor (and under (ok? under) (not= under (first (filter ok? open)))))
-                        (cond (and under (ok? under)) (= got (:short-id under))
-                              (some ok? open) (= got (:short-id (first (filter ok? open))))
-                              :else (nil? got))))
-                    (all-threads data)))
-          15)
-  (reached? [:approval-first :no-options-first :pick-under-cursor]))
-
-(deftest due-is-a-date-or-absent
-  (holds? 150
-          (prop/for-all [due (gen/elements [::none nil true true false "" "  " "tomorrow" "2027-01-02"])
-                         day (gen/one-of [(gen/return nil) (gen/choose 0 20000)])
-                         ms (gen/choose 0 86399999)]
-            (let [card (cond-> {:short-id "1" :kind :triage :state :open :text "Q" :why "w"}
-                         (not= ::none due) (assoc :due due)
-                         day (assoc :due-at (+ ms (* 86400000 day))))
-                  shown (some #(second (re-find #" · due (.*?)  a accept" %)) (v/card-lines card 72))]
-              (saw! :legacy-due (true? due))
-              (saw! :legacy-due-dated (and (true? due) day))
-              (= shown (cond (#{"tomorrow" "2027-01-02"} due) due
-                             day (str (java.time.LocalDate/ofEpochDay day))))))
-          16)
-  (reached? [:legacy-due :legacy-due-dated]))
-
-(defn- whole-list
-  [data cols]
-  (let [ts (v/rows data)]
-    [ts (vec (mapcat #(v/thread-lines % {:now now-ms :cols cols}) ts))]))
-
-(defn- card-lines-of
-  [lines]
-  (for [h (v/outline lines) :when (:card h)] [(first (:card h)) (second (:card h)) (:line h) (:end h)]))
-
-(deftest thread-lines-read-back-as-the-thread
-  (holds? 150
-          (prop/for-all [data gen-data cols (gen/choose 40 100)]
-            (let [ts (v/rows data)
-                  cards (mapcat v/open-cards ts)]
-              (saw! :long-source (some #(< 5 (count (name (:source %)))) ts))
-              (saw! :picked-is-recommended (some #(and (:recommended %) (= (:recommended %) (get-in % [:draft :option]))) cards))
-              (saw! :every-card-kind (= #{:choice :approval :triage :draft} (set (map :kind cards))))
-              (saw! :hidden-card (some #(#{:resolved :dismissed} (:state %)) (mapcat :cards ts)))
-              (and (= (set (map :id (all-threads data))) (set (map :id ts)))
-                   (every? (fn [t]
-                             (let [tl (v/thread-lines t {:now now-ms :cols cols})
-                                   live (filter #(#{:open :drafted :deferred} (:state %)) (:cards t))
-                                   found (card-lines-of tl)]
-                               (and (= (map :short-id live) (map first found))
-                                    (= (map :kind live) (map second found))
-                                    (every? (fn [[sid kind a b]]
-                                              (and (every? #(= [sid kind] (v/card-at tl %)) (range a b))
-                                                   (let [c (v/card-by-id t sid)
-                                                         n (count (:options c))
-                                                         opts (keep #(v/option-at (tl %)) (range a b))
-                                                         rec (:recommended c)
-                                                         pick (get-in c [:draft :option])]
-                                                     (and (= (range 1 (inc n)) opts)
-                                                          (every? (fn [i]
-                                                                    (let [l (tl (+ a i))]
-                                                                      (and (= (= i rec) (str/includes? l "(recommended)"))
-                                                                           (= (= i pick) (str/includes? l "<- picked")))))
-                                                                  (range 1 (inc n)))))))
-                                            found)
-                                    (every? #(nil? (v/card-at tl %)) (range 0 (if-let [f (first found)] (nth f 2) (count tl)))))))
-                           ts))))
-          20261220)
-  (reached? [:long-source :picked-is-recommended :every-card-kind :hidden-card]))
-
-(deftest folds-hide-whole-subtrees
-  (holds? 120
-          (prop/for-all [data gen-data pick (gen/vector gen/boolean 0 40)]
-            (let [[_ lines] (whole-list data 72)
-                  o (v/outline lines)
-                  folded (set (concat (map :key (keep-indexed (fn [i h] (when (get pick i) h)) o))
-                                      (v/default-folds lines)))
-                  {vl :lines src :src} (v/fold-view lines folded)
-                  hidden (set (for [h o :when (folded (:key h)) i (range (inc (:line h)) (:end h))] i))]
-              (and (= {:lines lines :src (vec (range (count lines)))} (v/fold-view lines #{}))
-                   (= (count vl) (count src))
-                   (apply < -1 src)
-                   (= (set src) (set (remove hidden (range (count lines)))))
-                   (every? (fn [[l i]] (or (= l (lines i)) (= l (str (lines i) " …")))) (map vector vl src))
-                   (every? #(str/ends-with? % "/Details") (v/default-folds lines)))))
-          5))
-
-(deftest jump-plans
-  (let [tabs [{:id 7 :title "agy af1f477c"} {:id 9 :title "zsh"}]
-        no-agy [{:id 1 :title "skal"} {:id 2 :title "utkik"}]
-        av-tabs [{:id 1 :title "skal"} {:id 6 :title "Antigravity CLI · Old Chat"} {:id 9 :title "zsh"}]]
-    (is (= [:varv "T5"] (v/jump-action {:kind :varv-thread :thread "T5"} {:varv? true})))
-    (is (= :message (first (v/jump-action {:kind :varv-thread :thread "T5"} {:varv? false}))))
-    (is (= [:kaj-agy 1 7 "af1f477c-71e2"] (v/jump-action {:kind :agy :conversation "af1f477c-71e2"} {:tabs tabs})))
-    (is (= [:kaj-agy 1 7 "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs tabs})))
-    (is (= [:kaj-agy 2 6 "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs av-tabs})))
-    (is (= [:kaj-agy-new "/w" "b0x"] (v/jump-action {:kind :agy :cwd "/w" :conversation "b0x"} {:tabs no-agy})))
-    (is (= [:url "https://x"] (v/jump-action {:kind :url :url "https://x"} {})))
-    (is (= :message (first (v/jump-action nil {}))))
-    (is (= [:kaj-agy 1 7 "af1f477c"] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "af1f477c"} {:tabs tabs})))
-    (is (= [:kaj-select 2] (v/jump-action {:kind :agy :kaj-pane "9" :conversation "zz"} {:tabs [{:id 1 :title "skal"} {:id 9 :title "zsh"}]})))
-    (is (= [:kaj-agy 1 7 "zz"] (v/jump-action {:kind :agy :kaj-pane "8" :conversation "zz"} {:tabs (assoc-in tabs [0 :pair_id] 8)})))
-    (is (= [:kaj-agy 1 7 "af1f477c"] (v/jump-action {:kind :agy :kaj-pane "4" :conversation "af1f477c"} {:tabs tabs})))
-    (is (= [:kaj-agy 2 6 "zz"] (v/jump-action {:kind :agy :kaj-pane "6" :conversation "zz"} {:tabs av-tabs})))))
-
-(deftest agy-tab-and-screen-classification
-  (is (v/agy-tab? {:title "agy"}))
-  (is (v/agy-tab? {:title "agy af1f477c"}))
-  (is (v/agy-tab? {:title "Antigravity CLI · Bazel"}))
-  (is (v/agy-tab? {:title "⚑ 2 · Antigravity CLI · Bazel"}))
-  (is (not (v/agy-tab? {:title "skal"})))
-  (is (not (v/agy-tab? {:title "agym"})))
-  (is (= :agent-view-list (v/agy-screen-state " ◆ Agent View  · ● server\n ? all keys · alt+] chat")))
-  (is (= :agent-view-chat (v/agy-screen-state " ◆ Agent View  · ● server\n ? all keys · alt+[ list")))
-  (is (= :agent-view-search (v/agy-screen-state " ◆ Agent View  · ● server\n Search: Type to search…\n ↑/↓ move · esc clear")))
-  (is (= :chat (v/agy-screen-state "? for shortcuts   Gemini Neon · high")))
-  (is (= :chat (v/agy-screen-state "esc to cancel   auto · Gemini Neon · high")))
-  (is (= :other (v/agy-screen-state "λ guix\n")))
-  (is (= "gemini-4-neon" (v/agy-model-id "Gemini Neon")))
-  (is (= "custom-model" (v/agy-model-id "custom-model")))
-  (is (nil? (v/agy-model-id "default")))
-  (let [ls (v/thread-lines {:id "agy:1" :source :agy :bucket :active :status :working :title "T"
-                            :final "hello\n\n> running: read_file" :final-from "agy (streaming)"}
-                           {:now 0 :cols 80})]
-    (is (some #(= "** Live output from agy" %) ls))
-    (is (some #(str/includes? % "hello") ls))))
-
-(deftest leaving-asks-before-it-costs-someone
-  (reset! reach {})
-  (holds? 200
-          (prop/for-all [source (gen/elements [:varv :agy :local :ticket :obs])
-                         work-state (gen/elements [:queued :working :waiting :done :failed nil])
-                         badge (gen/choose 0 3)
-                         want (gen/elements [:archive :cancel])]
-            (let [t {:id (str (name source) ":T1") :source source :work-state work-state :badge badge}
-                  {:keys [command args ask]} (v/way-out t want)
-                  stops (contains? #{:cancel! :stop-ticket!} command)
-                  drops (boolean (:dismiss args))]
-              (saw! :stops stops)
-              (saw! :drops drops)
-              (saw! :alert (and (= :obs source) (pos? badge)))
-              (and (= (some? ask) (or stops drops))
-                   (or (not stops) (and (= :cancel want) (contains? #{:queued :working :waiting} work-state)))
-                   (or stops (= :archive! command))
-                   (if (= :obs source) (nil? ask) (or stops (= drops (pos? badge)))))))
-          42)
-  (reached? [:stops :drops :alert]))
-
-(deftest agy-tag-names-who-drives-the-thread
-  (holds? 200
-          (prop/for-all [data gen-data]
-            (every? (fn [t]
-                      (let [m (get-in t [:meta :agy])
-                            tag (v/agy-tag t)
-                            line (v/title-line t now-ms)
-                            bare (v/title-line (dissoc t :meta) now-ms)]
-                        (saw! :tagged (some? tag))
-                        (saw! :tokens (some-> tag (str/includes? " tok")))
-                        (and (if (nil? m) (nil? tag) true)
-                             (or (nil? tag) (and (str/includes? line tag) (not (str/includes? tag "\n")) (<= (count tag) 40)))
-                             (if-let [o (:owner m)] (str/starts-with? (str tag) (name o)) true)
-                             (if (and (:model m) (not (:owner m))) (str/starts-with? (str tag) (subs (:model m) 0 1)) true)
-                             (str/starts-with? line (first (str/split bare #"  " 2))))))
-                    (all-threads data)))
-          11)
-  (reached? [:tagged :tokens]))
-
-(deftest agy-dirs-offer-here-then-each-thread-dir-once
-  (holds? 150
-          (prop/for-all [data gen-data here (gen/elements ["/home/me" "/w/a" "rel"])]
-            (let [ds (v/agy-dirs data here)
-                  cwds (keep #(get-in % [:jump :cwd]) (all-threads data))
-                  newest (->> (all-threads data) (filter #(some-> (get-in % [:jump :cwd]) (str/starts-with? "/")))
-                              (sort-by :updated-at #(compare %2 %1)) first)]
-              (saw! :relative (some #(not (str/starts-with? % "/")) cwds))
-              (saw! :repeated (not= (count cwds) (count (distinct cwds))))
-              (and (= ds (distinct ds))
-                   (every? #(str/starts-with? % "/") ds)
-                   (= (set ds) (set (filter #(str/starts-with? % "/") (cons here cwds))))
-                   (if (str/starts-with? here "/") (= here (first ds)) true)
-                   (if (and newest (not (str/starts-with? here "/"))) (= (get-in newest [:jump :cwd]) (first ds)) true))))
-          12)
-  (reached? [:relative :repeated]))
-
-(defn- stand-in!
-  [respond]
-  (let [ss (ServerSocket. 0 50 (InetAddress/getLoopbackAddress))
-        seen (atom [])]
+;; Thin real-boundary integration test: HTTP JSON + chunked SSE against ServerSocket
+(deftest http-and-chunked-sse-client-boundary
+  (let [dir (str (java.nio.file.Files/createTempDirectory "utkik-client-test" (make-array java.nio.file.attribute.FileAttribute 0)))
+        ss (ServerSocket. 0 50 (InetAddress/getLoopbackAddress))
+        seen (atom [])
+        got-sse (promise)
+        st-payload {:seq 7 :counts {:total 1 :needs-you 0 :stuck 0 :working 1 :quiet 0}
+                    :policy {:accept-mode "observe" :default-provider "agy"}
+                    :providers [] :desk [] :missions []}]
+    (spit (str dir "/port") (str (.getLocalPort ss)))
+    (spit (str dir "/token") "secret-tok")
     (future
-      (with-open [ss ss
-                  s (.accept ss)
-                  in (io/reader (.getInputStream s))
-                  out (io/writer (.getOutputStream s))]
-        (let [req (edn/read-string (.readLine in))]
-          (swap! seen conj req)
-          (.write out (str (pr-str (respond req)) "\n"))
-          (.flush out))))
-    [(.getLocalPort ss) seen]))
+      (try
+        (loop []
+          (when-let [s (try (.accept ss) (catch Exception _ nil))]
+            (future
+              (try
+                (with-open [s s
+                            in (BufferedReader. (io/reader (.getInputStream s)))
+                            out (.getOutputStream s)]
+                  (let [req-line (.readLine in)
+                        [_ meth path] (re-matches #"(\S+) (\S+) .*" (str req-line))
+                        hdrs (loop [acc {}]
+                               (let [l (.readLine in)]
+                                 (if (or (nil? l) (= "" l))
+                                   acc
+                                   (let [[k v] (str/split l #":\s*" 2)]
+                                     (recur (assoc acc (str/lower-case k) v))))))
+                        cl (or (some-> (get hdrs "content-length") parse-long) 0)
+                        cbuf (char-array cl)
+                        _ (loop [off 0]
+                            (when (< off cl)
+                              (let [n (.read in cbuf off (- cl off))]
+                                (when (pos? n) (recur (+ off n))))))
+                        body (when (pos? cl) (json/parse-string (String. cbuf) true))]
+                    (swap! seen conj {:meth meth :path path :auth (get hdrs "authorization") :body body})
+                    (if (= "/api/events" path)
+                      (let [ev (str "event: state\ndata: " (json/generate-string st-payload) "\n\n")
+                            ebs (.getBytes ev "UTF-8")
+                            chunk (str (Long/toHexString (alength ebs)) "\r\n" ev "\r\n0\r\n\r\n")
+                            hdr "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"]
+                        (.write out (.getBytes hdr "UTF-8"))
+                        (.write out (.getBytes chunk "UTF-8"))
+                        (.flush out))
+                      (let [resp (case path
+                                   "/api/state" st-payload
+                                   "/api/desk" {:reply "ok" :state st-payload}
+                                   "/api/cmd" {:ok {:verdict "admit-explicit" :ticket "M1"}}
+                                   {:ok true})
+                            bs (.getBytes (json/generate-string resp) "UTF-8")
+                            hdr (str "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " (alength bs) "\r\nConnection: close\r\n\r\n")]
+                        (.write out (.getBytes hdr "UTF-8"))
+                        (.write out bs)
+                        (.flush out)))))
+                (catch Throwable _)))
+            (recur)))
+        (catch Throwable _)))
+    (try
+      (is (= 7 (:seq (client/state! dir))))
+      (is (= "ok" (:reply (client/desk! dir "status" {:source "tern"}))))
+      (is (= {:ok {:verdict :admit-explicit :ticket "M1"}}
+             (client/call! dir :ingest! {:text "hi"} {:id "req-1"})))
+      (is (every? #(= "Bearer secret-tok" (:auth %)) @seen))
+      (let [stop! (client/watch-events! dir #(deliver got-sse %) nil)]
+        (try
+          (is (= 7 (:seq (deref got-sse 3000 nil))))
+          (finally (stop!))))
+      (finally
+        (.close ss)
+        (doseq [f ["port" "token"]] (.delete (io/file dir f)))
+        (.delete (io/file dir))))))
 
-(deftest client-round-trips-requests
-  (let [dir (str (java.nio.file.Files/createTempDirectory "utkik-client" (make-array java.nio.file.attribute.FileAttribute 0)))]
-    (holds? 25
-            (prop/for-all [cmd (gen/elements [:sections :read :answer! :register-view! :new-thread!])
-                           args (gen/map gen/keyword (gen/one-of [gen/small-integer gen-word (gen/vector gen-word 0 3)]) {:max-elements 4})
-                           token gen-word
-                           reply (gen/one-of [(gen/fmap (fn [x] {:ok x}) (gen/vector gen-word 0 4))
-                                              (gen/return {:error :forbidden :message "bad token"})])]
-              (let [[port seen] (stand-in! (constantly reply))]
-                (spit (io/file dir "port") (str port "\n"))
-                (spit (io/file dir "token") (str token "\n"))
-                (let [got (client/call! dir cmd args)
-                      req (first @seen)]
-                  (and (= reply got)
-                       (= #{:command :args :token :id} (set (keys req)))
-                       (= cmd (:command req))
-                       (= args (:args req))
-                       (= (or (System/getenv "UTKIK_TOKEN") token) (:token req))))))
-            3))
-  (testing "no port file means the daemon is down"
-    (is (= :down (:error (ex-data (try (client/call! "/nonexistent-utkik" :sections {}) (catch Exception e e))))))))
-
-(deftest data-dir-precedence
-  (is (= "/d" (client/data-dir {"UTKIK_DATA_DIR" "/d" "XDG_DATA_HOME" "/x"})))
-  (is (= "/x/utkik" (client/data-dir {"XDG_DATA_HOME" "/x"})))
-  (is (str/ends-with? (client/data-dir {}) "/.local/share/utkik")))
-
-(deftest ticket-badges-and-policy-mode
-  (let [neon-t {:id "ticket:U4" :handle "U4" :source :ticket :bucket :needs-decision :status :on-you
-                :title "Control plane" :updated-at (str (java.time.Instant/ofEpochMilli now-ms))
-                :meta {:ticket {:id "U4" :phase :awaiting-design-approval :executor :agy :spec-sha "abcdef123456"}}
-                :cards []}
-        opus-t {:id "ticket:U4.1" :handle "U4.1" :source :ticket :bucket :working :status :working
-                :title "Outbox" :updated-at (str (java.time.Instant/ofEpochMilli now-ms))
-                :meta {:ticket {:id "U4.1" :parent "U4" :phase :implementing :executor :varv :spec-sha "abcdef123456"}}
-                :cards []}
-        data {:badge 1 :sections [{:bucket :needs-decision :threads [neon-t]} {:bucket :working :threads [opus-t]}]}
-        {:keys [lines]} (v/list-lines data 70 now-ms false {:accept-mode :observe})]
-    (is (some #(str/includes? % "[NEON]") lines))
-    (is (some #(str/includes? % "[OPUS]") lines))
-    (is (str/includes? (last lines) "mode:observe"))
-    (is (str/includes? (v/title-line neon-t now-ms) "NEON awaiting-design-approval spec:abcdef12"))
-    (is (str/includes? (v/title-line opus-t now-ms) "OPUS implementing <-U4 spec:abcdef12"))))
-
-(let [{:keys [fail error]} (run-tests 'utkik-view-test)]
-  (when (pos? (+ fail error)) (System/exit 1)))
+(let [{:keys [fail error]} (run-tests)]
+  (System/exit (if (zero? (+ fail error)) 0 1)))

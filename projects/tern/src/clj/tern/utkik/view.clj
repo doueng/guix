@@ -1,503 +1,524 @@
 (ns tern.utkik.view
+  "Pure view renderer for Tern's Super-Agent Desk (`*utkik desk*`).
+   Produces both plain text lines and native Tern Glass `tern.doc` blocks, plus
+   line-indexed interactive targets for cursor actions (RET, A, x, 1-9)."
   (:require [clojure.string :as str]
-            [tern.varv.md :as md]
-            [tern.varv.view :as vv]))
+            [tern.doc :as doc]))
 
 (def glyphs
-  {:on-you "●" :stuck "✖" :working "◐" :done "✓" :snoozed "◷" :quiet "·" :archived "▪"})
+  {:needs-you "●" :on-you "●" :stuck "✖" :working "◐" :quiet "✓" :done "✓" :archived "▪" :snoozed "◷"})
 
-(def card-kinds #{:choice :approval :triage :draft})
-
-(def filters
-  [nil :ticket :varv :agy :obs :local])
+(def provider-filters
+  [nil :agy :varv :claude :pi :replay])
 
 (defn next-filter
   [f]
-  (let [i (.indexOf ^java.util.List filters f)]
-    (if (neg? i) nil (get filters (mod (inc i) (count filters))))))
+  (let [i (.indexOf ^java.util.List provider-filters f)]
+    (if (neg? i) nil (get provider-filters (mod (inc i) (count provider-filters))))))
 
-(defn- kw [x] (when (some? x) (keyword (name x))))
+(defn- kw [x]
+  (cond (keyword? x) x
+        (string? x) (keyword x)
+        :else nil))
 
-(defn source-tag
-  ([source]
-   (let [n (if (some? source) (name source) "?")]
-     (str "[" (subs n 0 (min 5 (count n))) "]")))
-  ([source meta]
-   (if-let [exec (get-in meta [:ticket :executor])]
-     (case (kw exec)
-       :agy "[NEON]"
-       :varv "[OPUS]"
-       (source-tag source))
-     (source-tag source))))
+(defn- one-line [s]
+  (str/trim (str/replace (str s) #"\s+" " ")))
 
-(defn handle-of
-  [t]
-  (str (or (not-empty (str (:handle t "")))
-           (not-empty (str (:external-id t "")))
-           (second (str/split (str (:id t)) #":" 2))
-           "?")))
+(defn- cut [s n]
+  (let [s (str s)]
+    (if (> (count s) n)
+      (str (subs s 0 (max 0 (dec n))) "…")
+      s)))
 
-(declare title-line heading-name)
-
-(defn thread-key
-  [t]
-  (heading-name 1 (subs (title-line t 0) 2)))
-
-(def live-states #{:open :drafted :deferred})
-
-(defn live-card? [c] (contains? live-states (or (kw (:state c)) :open)))
-
-(defn- card-order [c] [(or (some-> (:short-id c) str parse-long) Long/MAX_VALUE) (str (:short-id c))])
-
-(defn open-cards
-  [t]
-  (vec (sort-by card-order (filter live-card? (:cards t)))))
-
-(defn decisions [n] (str n " open decision" (when (not= 1 n) "s")))
-
-(defn way-out
-  [{:keys [id source work-state badge]} want]
-  (let [running? (contains? #{:queued :working :waiting} (kw work-state))
-        n (or badge 0)]
-    (cond
-      (and (= :cancel want) running? (= :ticket (kw source)))
-      {:command :stop-ticket! :args {:ticket id :reason "Stopped from Tern"} :said (str "stopped " id)
-       :ask (str "Stop " id " and its agents for good?")}
-
-      (and (= :cancel want) running? (not= :obs (kw source)))
-      {:command :cancel! :args {:thread id} :said (str "cancelled " id) :ask (str "Cancel " id "?")}
-
-      (and (pos? n) (not= :obs (kw source)))
-      {:command :archive! :args {:thread id :dismiss true} :said (str "dismissed and archived " id)
-       :ask (str "Dismiss " id "'s " (decisions n) " and archive it?")}
-
-      :else {:command :archive! :args {:thread id} :said (str "archived " id)})))
-
-(defn card-by-id [t short-id] (some #(when (= (str short-id) (str (:short-id %))) %) (:cards t)))
-
-(defn counts
-  [t]
-  (let [cs (open-cards t)
-        tri (count (filter #(= :triage (kw (:kind %))) cs))]
-    [(- (count cs) tri) tri]))
-
-(defn- epoch-ms [iso]
-  (cond (nil? iso) nil
-        (number? iso) (long iso)
-        :else (try (.toEpochMilli (java.time.Instant/parse (str iso))) (catch Exception _ nil))))
+(defn- epoch-ms [ts]
+  (cond (nil? ts) nil
+        (number? ts) (long ts)
+        :else (try (.toEpochMilli (java.time.Instant/parse (str ts)))
+                   (catch Exception _ nil))))
 
 (defn age
-  [iso now-ms]
-  (if-let [t (epoch-ms iso)]
+  [ts now-ms]
+  (if-let [t (epoch-ms ts)]
     (let [s (max 0 (quot (- now-ms t) 1000))]
-      (cond (< s 60) "now" (< s 3600) (str (quot s 60) "m") (< s 86400) (str (quot s 3600) "h") :else (str (quot s 86400) "d")))
+      (cond (< s 60) "now"
+            (< s 3600) (str (quot s 60) "m")
+            (< s 86400) (str (quot s 3600) "h")
+            :else (str (quot s 86400) "d")))
     ""))
 
-(defn- one-line [s] (str/trim (str/replace (str s) #"\s+" " ")))
+(defn clock-hm
+  [ts]
+  (if-let [ms (epoch-ms ts)]
+    (.format (java.time.format.DateTimeFormatter/ofPattern "HH:mm")
+             (.atZone (java.time.Instant/ofEpochMilli ms) (java.time.ZoneId/systemDefault)))
+    "--:--"))
 
-(defn- cut [s n] (let [s (str s)] (if (> (count s) n) (str (subs s 0 (max 0 (dec n))) "…") s)))
-
-(defn- cut-middle
-  [s n]
-  (if (<= (count s) n)
-    s
-    (let [tail (quot (dec n) 2)]
-      (str (subs s 0 (- n 1 tail)) "…" (subs s (- (count s) tail))))))
-
-(defn row-right
-  [t now-ms]
-  (let [[n f] (counts t)]
-    (str/trim (str (if (pos? n) (str n "?") "") (if (pos? f) (str " " f "t") "") " " (age (:updated-at t) now-ms)))))
-
-(defn row-doc
-  [t now-ms]
-  {:id (handle-of t) :title (one-line (:title t)) :right (row-right t now-ms)
-   :source (some-> (:source t) name) :status (kw (:status t)) :unseen (:unread t)})
-
-(defn row-line
-  [t width now-ms]
-  (let [right (row-right t now-ms)
-        rw (max 4 (count right))
-        prefix (str (if (:unread t) "•" " ") (get glyphs (kw (:status t)) "·") " "
-                    (format "%-7s" (source-tag (:source t) (:meta t))) " " (format "%-8s" (cut-middle (handle-of t) (max 8 (quot width 4)))) " ")
-        tw (max 8 (- width (count prefix) 1 rw))]
-    (str prefix (format (str "%-" tw "s") (cut (one-line (:title t)) tw)) " " (format (str "%" rw "s") right))))
-
-(defn group
-  [bucket]
-  (case (kw bucket)
-    :needs-decision :decide
-    :snoozed :snoozed
-    :quiet :quiet
+(defn attention-tone
+  [att]
+  (case (kw att)
+    (:needs-you :on-you) :on-you
+    :stuck :stuck
+    :working :working
+    (:quiet :done) :done
     :archived :archived
-    :active))
+    :snoozed :snoozed
+    :quiet))
 
-(def group-order {:decide 0 :active 1 :snoozed 2 :quiet 3 :archived 4})
+(defn gate-open?
+  [m]
+  (when-let [g (:gate m)]
+    (= :open (kw (:state g)))))
 
-(defn rows
-  [data]
-  (->> (for [{:keys [bucket threads]} (:sections data) t threads] (assoc t :bucket (or (kw (:bucket t)) (kw bucket))))
-       (map-indexed vector)
-       (sort-by (fn [[i t]] [(group-order (group (:bucket t))) i]))
-       (mapv second)))
+(defn mission-provider
+  [m]
+  (or (some-> (last (:runs m)) :provider kw name)
+      "—"))
 
-(defn filter-source
-  [data source]
-  (if (nil? source)
-    data
-    (let [s (kw source)]
-      (assoc data :sections (vec (for [sec (:sections data)
-                                       :let [ts (filterv #(= s (kw (:source %))) (:threads sec))]
-                                       :when (seq ts)]
-                                   (assoc sec :threads ts)))))))
+(defn mission-by-id
+  [state id]
+  (when (and state id)
+    (some #(when (= (str id) (str (:id %))) %) (:missions state))))
 
-(defn with-hits
-  [data hits]
-  (let [known (set (for [sec (:sections data) t (:threads sec) :when (= :agy (kw (:source t)))] (str (:external-id t))))
-        new (vec (remove (comp known :external-id) hits))]
-    (cond-> data (seq new) (update :sections #(conj (vec %) {:bucket :quiet :threads new})))))
+(defn- matches-filter?
+  [m provider-filter query]
+  (let [p-ok (or (nil? provider-filter)
+                 (= (kw provider-filter) (kw (mission-provider m))))
+        q (some-> query one-line str/lower-case not-empty)
+        q-ok (or (nil? q)
+                 (some #(str/includes? (str/lower-case (one-line %)) q)
+                       [(:id m) (:title m) (:project m) (mission-provider m) (some-> (:phase m) name)]))]
+    (and p-ok q-ok)))
 
-(defn filter-text
-  [data query & [hits]]
-  (let [q (str/lower-case (one-line query))
-        found (set (map :external-id hits))]
-    (if (= "" q)
-      data
-      (let [hit? (fn [t] (or (and (= :agy (kw (:source t))) (contains? found (str (:external-id t))))
-                             (some #(str/includes? (str/lower-case (one-line %)) q) [(handle-of t) (:title t) (:project t)])))]
-        (assoc data :sections (vec (for [sec (:sections data)
-                                         :let [ts (filterv hit? (:threads sec))]
-                                         :when (seq ts)]
-                                     (assoc sec :threads ts))))))))
+;; ---------------------------------------------------------------------------
+;; Glass document builder — guarantees 1-to-1 line coverage between text & doc
+;; ---------------------------------------------------------------------------
 
-(def legend "● you  ◐ working  ✖ stuck  ✓ done  ◷ snoozed  · quiet  • new")
+(defn- new-builder []
+  (transient []))
 
-(defn list-lines
-  ([data width now-ms show-archived] (list-lines data width now-ms show-archived nil))
-  ([data width now-ms show-archived policy]
-   (let [rs (rows data)
-         archived (filter #(= :archived (group (:bucket %))) rs)
-         live (remove #(= :archived (group (:bucket %))) rs)
-         line (fn [t] [(row-line t width now-ms) (:id t) (row-doc t now-ms)])
-         mode (some-> (:accept-mode policy) name)
-         leg (if mode (str legend "   mode:" mode) legend)
-         shown (concat (apply concat (interpose [["" nil nil]] (for [g (partition-by (comp group :bucket) live)] (map line g))))
-                       (when (seq archived)
-                         (cons [(str "  " (if show-archived "▾" "▸") " " (count archived) " archived") :archived [:archived (count archived) show-archived]]
-                               (when show-archived (map line archived))))
-                       [["" nil nil] [leg nil [:legend leg]]])]
-     {:lines (mapv first shown) :ids (mapv second shown) :doc (mapv #(nth % 2) shown)})))
+(defn- add-entry!
+  [b text-lines block-fn target]
+  (conj! b {:lines (vec text-lines) :block-fn block-fn :target target}))
 
-(defn shown-ids
-  [data show-archived]
-  (vec (for [t (rows data) :when (or show-archived (not= :archived (group (:bucket t))))] (:id t))))
+(defn- add-blank! [b]
+  (add-entry! b [""] (fn [line _] (doc/block :blank line {})) nil))
 
-(defn- waiting? [t]
-  (or (= :needs-decision (:bucket t)) (= :on-you (kw (:status t))) (pos? (first (counts t)))))
+(defn- add-heading! [b {:keys [tone title pill badge]} target]
+  (let [s (str "* " (when badge (str "[" badge "] ")) title (when (seq pill) (str "  " pill)))]
+    (add-entry! b [s]
+                (fn [line _] (doc/block :heading line {:tone tone} title (or pill "") (or badge "")))
+                target)))
 
-(defn waiting-ids
-  [data]
-  (vec (for [t (rows data) :when (waiting? t)] (:id t))))
+(defn- add-section! [b {:keys [title note folded? indent depth] :or {indent 0 depth 0}} target]
+  (let [s (str (apply str (repeat (+ 2 indent) "*")) " " title (when (seq note) (str "  " note)))]
+    (add-entry! b [s]
+                (fn [line _]
+                  (doc/block :section line {:depth depth :indent indent
+                                            :flags (if folded? doc/flag-folded 0)}
+                             title (or note "")))
+                target)))
 
-(def choose
-  vv/choose)
+(defn- add-kv! [b k v & [{:keys [tone depth target] :or {depth 0}}]]
+  (let [text (str "  " k ": " v)]
+    (add-entry! b [text]
+                (fn [line _] (doc/block :kv line {:tone tone :depth depth} k v))
+                target)))
 
-(defn- time-of [iso]
-  (when-let [ms (epoch-ms iso)]
-    (.format (java.time.format.DateTimeFormatter/ofPattern "MM-dd HH:mm")
-             (.atZone (java.time.Instant/ofEpochMilli ms) (java.time.ZoneId/systemDefault)))))
+(defn- add-row! [b {:keys [id title right source tone unseen?]} target]
+  (let [g (get glyphs tone "·")
+        text (str (if unseen? "•" " ") g " " id " " (when (seq source) (str "[" source "] ")) title (when (seq right) (str "  " right)))]
+    (add-entry! b [text]
+                (fn [line _]
+                  (doc/block :row line {:tone tone :flags (if unseen? doc/flag-unseen 0)}
+                             (str id) (one-line title) (str (or right "")) (str (or source ""))))
+                target)))
 
-(defn- option-label [o] (one-line (if (map? o) (or (:label o) (:text o) (pr-str o)) o)))
+(defn- add-card! [b {:keys [kind id title depth] :or {depth 1}} target]
+  (let [text (str "** " id " " title " [" (name (or kind :choice)) "]")]
+    (add-entry! b [text]
+                (fn [line _] (doc/block :card line {:tone (or kind :choice) :depth depth} (str id) (one-line title)))
+                target)))
 
-(defn recommended-index
-  [card]
-  (let [r (:recommended card)
-        opts (vec (:options card))]
-    (cond (integer? r) (when (<= 1 r (count opts)) r)
-          (some? r) (some (fn [i] (when (= (one-line r) (option-label (opts (dec i)))) i)) (range 1 (inc (count opts))))
-          :else nil)))
+(defn- add-option! [b {:keys [n text recommended? picked? depth] :or {depth 1}} target]
+  (let [flags (bit-or (if recommended? doc/flag-recommended 0) (if picked? doc/flag-picked 0))
+        line-s (str "   " n ". " text (when recommended? " (recommended)") (when picked? " <- picked"))]
+    (add-entry! b [line-s]
+                (fn [line _] (doc/block :option line {:depth depth :flags flags} (str n ".") (one-line text)))
+                target)))
 
-(defn pick-card
-  [t at]
-  (let [ids (for [c (open-cards t) :when (and (#{:choice :draft} (or (kw (:kind c)) :choice)) (seq (:options c)))]
-              (str (:short-id c)))]
-    (or (some #{(first at)} ids) (first ids))))
+(defn- add-prose! [b text & [{:keys [bullet indent depth target] :or {bullet "" indent 0 depth 0}}]]
+  (let [line-s (str (apply str (repeat indent " ")) bullet text)]
+    (add-entry! b [line-s]
+                (fn [line _] (doc/block :prose line {:depth depth :indent indent} (str text) (str bullet)))
+                target)))
 
-(defn- due-text
-  [{:keys [due due-at]}]
-  (cond (and (string? due) (not (str/blank? due))) (one-line due)
-        (number? due-at) (subs (str (java.time.Instant/ofEpochMilli due-at)) 0 10)))
+(defn- add-progress! [b time kind text & [{:keys [depth target] :or {depth 0}}]]
+  (let [line-s (str "  " time "  " kind "  " text)]
+    (add-entry! b [line-s]
+                (fn [line _] (doc/block :progress line {:depth depth} (str time) (str kind) (str text)))
+                target)))
 
-(defn- body-lines
-  [text level cols]
-  (if (str/blank? (str text)) [] (md/convert (str text) {:level level :cols cols})))
+(defn- add-code! [b label body-text & [{:keys [depth max-lines target] :or {depth 0 max-lines 24}}]]
+  (let [raw-lines (str/split-lines (str/trimr (str body-text)))
+        trimmed (if (> (count raw-lines) max-lines)
+                  (into [(str "… (" (- (count raw-lines) max-lines) " earlier lines)")]
+                        (take-last max-lines raw-lines))
+                  raw-lines)
+        body (str/join "\n" trimmed)
+        text-lines (into [(str "╭─ " (or label "output"))] (map #(str "│ " %) trimmed))]
+    (add-entry! b text-lines
+                (fn [line n] (doc/block :code line {:lines n :depth depth} (str (or label "output")) body))
+                target)))
 
-(defn card-lines
-  [card cols]
-  (let [kind (or (kw (:kind card)) :choice)
-        [first-line & more] (str/split-lines (str (:text card)))
-        details (str/join "\n" (remove str/blank? [(str/join "\n" more) (str (:details card ""))]))
-        draft (:draft card)
-        rec (recommended-index card)
-        picked (:option draft)
-        meta (case kind
-               :approval (let [sm (:stale-meta card)
-                               rev (or (:revision sm) (:rev sm) (:sha sm) (:revision card))
-                               ev (or (:evidence card) (:evidence-sha sm))]
-                           [(str "   " (str/join "  " (remove nil? [(when rev (str "revision " rev)) (when ev (str "evidence " ev)) (when (:spec-path sm) "R read design") "A approve"])))])
-               :triage [(str "   Why: " (if (str/blank? (str (:why card))) "—" (one-line (:why card)))
-                             (when-let [s (:severity card)] (str "  severity " (name s)))
-                             (when-let [d (due-text card)] (str " · due " d))
-                             "  a accept  d defer  x dismiss")]
-               [])]
-    (vec (concat [(str "** " (:short-id card) " " (one-line first-line) "  [" (name kind) "]")]
-                 (for [[i o] (map-indexed vector (:options card))
-                       :let [n (inc i)]]
-                   (str "   " n ". " (option-label o) (when (= n rec) "  (recommended)") (when (= n picked) "  <- picked")))
-                 meta
-                 (when-not (str/blank? details) (cons "*** Details" (body-lines details 3 cols)))
-                 (when (not= :triage kind)
-                   (cons "*** Answer" (when-let [x (:text draft)] (map #(str "    " %) (str/split-lines x)))))))))
+(defn- add-legend! [b text & [{:keys [depth] :or {depth 0}}]]
+  (add-entry! b [(str "  " text)]
+              (fn [line _] (doc/block :legend line {:depth depth} text))
+              nil))
 
-(defn- tokens [n] (if (>= n 1000) (format "%.1fk" (/ n 1000.0)) (str n)))
+(defn- finish-doc
+  [b]
+  (let [entries (persistent! b)]
+    (loop [[e & more] entries
+           line 0
+           lines (transient [])
+           blocks (transient [])
+           targets (transient {})]
+      (if (nil? e)
+        (let [ls (persistent! lines)]
+          {:lines ls
+           :text (str/join "\n" ls)
+           :doc (persistent! blocks)
+           :targets (persistent! targets)})
+        (let [n (count (:lines e))
+              blk (doc/with-runs ((:block-fn e) line n))
+              t (:target e)
+              lines' (reduce conj! lines (:lines e))
+              targets' (if t (reduce #(assoc! %1 %2 t) targets (range line (+ line n))) targets)]
+          (recur more (+ line n) lines' (conj! blocks blk) targets'))))))
 
-(defn agy-tag
-  [t]
-  (when-let [{:keys [owner model effort mode usage]} (get-in t [:meta :agy])]
-    (let [{:keys [inputTokens outputTokens totalTokens]} usage
-          tok (if (number? totalTokens) totalTokens
-                  (when (some number? [inputTokens outputTokens])
-                    (reduce + (filter number? [inputTokens outputTokens]))))
-          s (str/join " " (remove str/blank? [(some-> owner name)
-                                              (str/join "-" (remove str/blank? [(one-line model) (one-line effort)]))
-                                              (some-> mode name one-line)
-                                              (when tok (str (tokens tok) " tok"))]))]
-      (when-not (str/blank? s) (cut s 40)))))
+;; ---------------------------------------------------------------------------
+;; Formatting helpers for overview telemetry & conversation
+;; ---------------------------------------------------------------------------
 
-(defn ticket-tag
-  [t]
-  (when-let [{:keys [phase executor parent children spec-sha]} (get-in t [:meta :ticket])]
-    (let [who (case (kw executor) :agy "NEON" :varv "OPUS" nil)
-          s (str/join " " (remove str/blank? [who
-                                              (some-> phase name)
-                                              (when parent (str "<-" parent))
-                                              (when (seq children) (str (count children) " parts"))
-                                              (when (and spec-sha (pos? (count (str spec-sha))))
-                                                (str "spec:" (subs (str spec-sha) 0 (min 8 (count (str spec-sha))))))]))]
-      (when-not (str/blank? s) (cut s 44)))))
+(defn- urgency-pill
+  [{:keys [needs-you stuck working quiet] :or {needs-you 0 stuck 0 working 0 quiet 0}}]
+  (cond
+    (pos? needs-you) [:on-you (str needs-you " need you")]
+    (pos? stuck) [:stuck (str stuck " stuck")]
+    (pos? working) [:working (str working " working")]
+    (pos? quiet) [:done (str quiet " ready")]
+    :else [:done "all clear"]))
 
-(defn title-line
-  [t now-ms]
-  (let [bucket (str/upper-case (name (or (kw (:bucket t)) :quiet)))
-        tail (str/join " · " (remove str/blank? [(some-> (:status t) name) (ticket-tag t) (agy-tag t) (cut (one-line (:project t)) 16) (age (:updated-at t) now-ms)]))]
-    (str "* " bucket " " (source-tag (:source t) (:meta t)) " " (handle-of t) " " (one-line (:title t)) (when-not (str/blank? tail) (str "  " tail)))))
+(defn- fleet-summary
+  [{:keys [needs-you stuck working quiet archived] :or {needs-you 0 stuck 0 working 0 quiet 0 archived 0}}]
+  (str "● " needs-you " need you · ✖ " stuck " stuck · ◐ " working " working · ✓ " quiet " quiet"
+       (when (pos? archived) (str " · ▪ " archived " archived"))))
 
-(defn last-message
-  [t]
-  (let [m (last (:messages t))]
-    (cond (not (str/blank? (str (:final t)))) [(:final-from t) (:final t)]
-          m [nil (:text m)]
-          (not (str/blank? (str (:preview t)))) [nil (:preview t)])))
+(defn- policy-summary
+  [{:keys [accept-mode default-provider architect-provider implementer-provider]}]
+  (str/join " · "
+            (remove nil?
+                    [(when accept-mode (str "mode:" (name (kw accept-mode))))
+                     (when default-provider (str "default:" (name (kw default-provider))))
+                     (when architect-provider (str "arch:" (name (kw architect-provider))))
+                     (when implementer-provider (str "impl:" (name (kw implementer-provider))))])))
 
-(defn progress-lines
-  [t n]
-  (when (contains? t :messages)
-    (let [ms (take-last n (:messages t))]
-      (if (empty? ms)
-        ["   nothing yet"]
-        (vec (for [{:keys [from text at]} ms]
-               (format "   %s  %-9s %s" (or (time-of at) "--") (name (or from :them)) (cut (one-line text) 120))))))))
+(defn- provider-chip
+  [{:keys [id healthy rate-limited can-workspace can-fork can-steer]}]
+  (let [caps (remove nil? [(when can-steer "steer") (when can-fork "fork") (when can-workspace "ws")])
+        cap-s (if (seq caps) (str "(" (str/join "," caps) ")") "")
+        warn (cond rate-limited "!" (false? healthy) "!down" :else "")]
+    (str (name (kw id)) cap-s warn)))
 
-(defn thread-lines
-  [t {:keys [now cols progress] :or {progress 8}}]
-  (let [[from text] (last-message t)
-        note (get-in t [:draft :text])]
-    (vec (concat [(title-line t now)]
-                 (when-let [tr (:trouble t)] [(str "  trouble: " (one-line tr))])
-                 (mapcat #(card-lines % cols) (open-cards t))
-                 (when-not (str/blank? (str note)) (cons "** Draft note" (map #(str "   " %) (str/split-lines note))))
-                 (when-not (str/blank? (str text))
-                   (cons (if (= "agy (streaming)" from)
-                           "** Live output from agy"
-                           (str "** Last message" (when-not (str/blank? (str from)) (str " from " from))))
-                         (body-lines text 2 cols)))
-                 (when-not (:unlisted t) (cons "** Progress" (or (progress-lines t progress) ["   …"])))))))
+(defn- providers-summary
+  [providers]
+  (if (seq providers)
+    (str/join " · " (map provider-chip (sort-by #(str (:id %)) providers)))
+    "none configured"))
 
-(def agy-models
-  [["Gemini Neon" "gemini-4-neon"]
-   ["Gemini Carbon" "gemini-4-carbon"]
-   ["Gemini Hydrogen" "gemini-4-hydrogen"]
-   ["Orchestrator (Neon)" "gemini-pro-orchestrator-neon"]
-   ["Claude Opus 5.5" "claude-opus-5-5"]
-   ["Claude Sonnet 5.5" "claude-sonnet-5-5"]])
+(defn- sensors-summary
+  [{:keys [updated-at agy varv]} now-ms]
+  (let [na (count agy)
+        nv (count varv)]
+    (if (or updated-at (pos? na) (pos? nv))
+      (str "agy: " na " · varv: " nv (when updated-at (str " · synced " (age updated-at now-ms))))
+      "not synced yet (press S to sync agy/varv)")))
 
-(def agy-efforts
-  ["medium" "high" "xhigh" "low"])
-
-(defn agy-model-id
-  [label]
-  (when-not (or (str/blank? (str label)) (= "default" label))
-    (or (some (fn [[l id]] (when (= l label) id)) agy-models) label)))
-
-(defn agy-dirs
-  [data here]
-  (->> (rows data)
-       (sort-by #(str (:updated-at %)) #(compare %2 %1))
-       (keep #(get-in % [:jump :cwd]))
-       (cons here)
-       (map #(str/trim (str %)))
-       (filter #(str/starts-with? % "/"))
-       distinct
-       vec))
-
-(defn sh-quote [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
-
-(defn agy-tab?
-  [t]
-  (let [title (str (:title t))]
-    (or (= "agy" title)
-        (str/starts-with? title "agy ")
-        (str/includes? title "Antigravity CLI"))))
-
-(defn agy-screen-state
-  [screen]
-  (let [s (str screen)]
+(defn- speaker-tag
+  [{:keys [from text]}]
+  (let [f (kw from)
+        low (str/lower-case (str text))]
     (cond
-      (str/includes? s "◆ Agent View")
-      (cond
-        (or (str/includes? s "Search:") (str/includes? s "esc clear")) :agent-view-search
-        (str/includes? s "alt+[ list") :agent-view-chat
-        :else :agent-view-list)
+      (contains? #{:owner :you :human} f) "you"
+      (= :system f) (cond (str/includes? low "error") "error"
+                          (str/includes? low "fail") "error"
+                          (str/includes? low "stuck") "stuck"
+                          (str/includes? low "approv") "ask"
+                          :else "system")
+      (= :utkik f) (cond (or (str/starts-with? low "error") (str/includes? low "failed") (str/includes? low "stuck")) "error"
+                         (str/starts-with? (str text) "● ") "ask"
+                         :else "utkik")
+      :else (or (some-> f name) "utkik"))))
 
-      (or (str/includes? s "? for shortcuts")
-          (str/includes? s "esc to cancel")
-          (str/includes? s "Antigravity CLI"))
-      :chat
+(defn- add-conversation-entry!
+  [b msg]
+  (let [tm (clock-hm (:at msg))
+        who (speaker-tag msg)
+        mid (:mission-id msg)
+        target (when mid {:kind :mission :id mid})
+        raw-lines (str/split-lines (str/trimr (str (:text msg))))
+        raw-lines (if (seq raw-lines) raw-lines [""])]
+    (doseq [[idx line] (map-indexed vector raw-lines)]
+      (let [prefix (when (and (zero? idx) mid (not (str/includes? line (str mid))))
+                     (str "[" mid "] "))]
+        (add-progress! b
+                       (if (zero? idx) tm "")
+                       (if (zero? idx) who "")
+                       (str prefix line)
+                       {:target target})))))
 
-      :else :other)))
+(defn- add-open-gate-card!
+  [b m {:keys [full-spec?]}]
+  (let [gate (:gate m)
+        mid (:id m)
+        kind (or (kw (:kind gate)) :approval)
+        target {:kind :gate :mission-id mid :gate gate}]
+    (add-card! b {:kind kind :id (str mid " · v" (or (:version gate) 1))
+                  :title (str (or (:title gate) "Decision needed")
+                              (when (and (not full-spec?) (:title m)) (str " — " (:title m))))}
+               target)
+    (when-not (str/blank? (str (:details gate)))
+      (add-prose! b (one-line (:details gate)) {:depth 1 :target target}))
+    (when-not (str/blank? (str (:spec gate)))
+      (add-code! b "Plan" (:spec gate) {:depth 1 :max-lines (if full-spec? 40 8) :target target}))
+    (doseq [[i opt] (map-indexed vector (:options gate))]
+      (let [n (inc i)
+            label (if (map? opt) (or (:label opt) (:text opt) (pr-str opt)) (str opt))]
+        (add-option! b {:n n :text label :depth 1}
+                     {:kind :option :mission-id mid :option n :label label})))
+    (add-legend! b (str "A approve  "
+                        (when (seq (:options gate)) "1-9 pick  ")
+                        "D dismiss"
+                        (when-not full-spec? (str "  RET open " mid)))
+                 {:depth 1})))
 
-(defn- tab-match
-  [tabs pane needle]
-  (let [ix (map-indexed vector tabs)]
-    (or (when-not (str/blank? (str pane))
-          (some (fn [[i t]] (when (some #(= (str pane) (str %)) [(:id t) (:pair_id t)]) [(inc i) t])) ix))
-        (when-not (str/blank? (str needle))
-          (some (fn [[i t]] (when (str/includes? (str (:title t)) (str needle)) [(inc i) t])) ix)))))
+(defn- mission-row-spec
+  [m now-ms]
+  (let [att (kw (:attention m))
+        tone (attention-tone att)
+        q-cnt (count (:queue m))
+        r-cnt (count (:runs m))
+        g-tag (when (gate-open? m) (str "  <- " (name (or (kw (get-in m [:gate :kind])) :gate))))
+        q-tag (when (pos? q-cnt) (str " (+" q-cnt "q)"))
+        phase (some-> (:phase m) kw name)
+        right (str/join " · " (remove str/blank? [phase (when (pos? r-cnt) (str r-cnt "r")) (age (:updated-at m) now-ms)]))]
+    {:id (:id m)
+     :title (str (one-line (:title m)) q-tag g-tag)
+     :right right
+     :source (mission-provider m)
+     :tone tone
+     :unseen? (contains? #{:needs-you :stuck} att)}))
 
-(defn- agy-tab-match
-  [tabs]
-  (some (fn [[i t]] (when (agy-tab? t) [(inc i) t])) (map-indexed vector tabs)))
+(defn- sensor-tone
+  [status]
+  (case (kw status)
+    (:on-you :needs-you :waiting :needs-decision) :on-you
+    (:stuck :failed :error) :stuck
+    (:working :running) :working
+    (:done :quiet) :done
+    :quiet))
 
-(defn varv-thread-id
-  [{:keys [source external-id jump]}]
-  (cond (= :varv (kw source)) (or (:thread jump) external-id)
-        (#{:varv-thread :varv-worker :varv} (kw (:kind jump))) (or (:thread jump) (:id jump) external-id)))
+;; ---------------------------------------------------------------------------
+;; Main Desk View: Overview + Open Gates + Missions + Sensors + Conversation
+;; ---------------------------------------------------------------------------
 
-(defn jump-action
-  [jump {:keys [tabs varv? ext]}]
-  (let [kind (kw (:kind jump))]
-    (case kind
-      (:varv-thread :varv-worker :varv)
-      (let [th (or (:thread jump) (:id jump) ext)]
-        (if varv? [:varv (str th)] [:message (str th ": tern.mod.varv is not loaded, so its Worker cannot open here")]))
+(defn desk-view
+  "Renders the primary Super-Agent Desk view: rich system overview on top,
+   pinned open gates, interactive missions & sensors, and live conversation."
+  [state {:keys [now-ms show-archived? show-sensors? filter-provider query max-messages]
+          :or {now-ms (System/currentTimeMillis)
+               show-archived? false
+               show-sensors? true
+               max-messages 40}}]
+  (let [b (new-builder)]
+    (if-not state
+      (do
+        (add-heading! b {:tone :working :title "Super-Agent Desk" :pill "connecting…" :badge "utkik"} nil)
+        (add-blank! b)
+        (add-prose! b "Connecting to local utkik daemon (`utkik serve`)…")
+        (finish-doc b))
+      (let [counts (:counts state)
+            [pill-tone pill-text] (urgency-pill counts)
+            missions (filterv #(matches-filter? % filter-provider query) (:missions state))
+            active (filterv #(not (:archived %)) missions)
+            archived (filterv :archived missions)
+            gated (filterv gate-open? active)
+            snap (:fleet-snapshot state)
+            sensor-items (vec (concat (:agy snap) (:varv snap)))
+            desk-msgs (vec (:desk state))
+            shown-msgs (vec (take-last max-messages desk-msgs))
+            fleet-tone (cond (pos? (:needs-you counts 0)) :on-you
+                             (pos? (:stuck counts 0)) :stuck
+                             :else :quiet)]
+        ;; 1. Header & Overview Strip
+        (add-heading! b {:tone pill-tone :title "Super-Agent Desk" :pill pill-text :badge "utkik"} nil)
+        (add-kv! b "Fleet" (fleet-summary counts) {:tone fleet-tone})
+        (add-kv! b "Policy" (policy-summary (:policy state)))
+        (add-kv! b "Providers" (providers-summary (:providers state)))
+        (add-kv! b "Sensors" (sensors-summary snap now-ms))
+        (when (or filter-provider (not (str/blank? (str query))))
+          (add-kv! b "Filter"
+                   (str/join "  " (remove nil? [(when filter-provider (str "provider:" (name filter-provider)))
+                                                (when-not (str/blank? (str query)) (str "search:/" query "/"))]))
+                   {:tone :on-you}))
 
-      :agy
-      (let [conv (str (or (:conversation jump) (:conversation-id jump) (:id jump) ext))
-            short (subs conv 0 (min 8 (count conv)))
-            pane-hit (or (tab-match tabs (:kaj-pane jump) nil) (tab-match tabs (:pane jump) nil))
-            title-hit (tab-match tabs nil short)
-            agy-hit (agy-tab-match tabs)
-            [slot tab] (or (when (and pane-hit (agy-tab? (second pane-hit))) pane-hit)
-                           title-hit
-                           agy-hit
-                           pane-hit)]
-        (cond
-          (and slot (agy-tab? tab) (not (str/blank? conv)))
-          [:kaj-agy slot (:id tab) conv]
+        ;; 2. Pinned Open Gates (Needs You)
+        (when (seq gated)
+          (add-blank! b)
+          (add-section! b {:title "Needs You"
+                           :note (str (count gated) " open gate" (when (not= 1 (count gated)) "s"))} nil)
+          (doseq [m gated]
+            (add-open-gate-card! b m {:full-spec? false})))
 
-          slot
-          [:kaj-select slot]
+        ;; 3. Active & Archived Missions
+        (add-blank! b)
+        (add-section! b {:title "Missions"
+                         :note (str (count active) " active"
+                                    (when (pos? (count archived)) (str " · " (count archived) " archived")))} nil)
+        (if (seq active)
+          (doseq [m active]
+            (add-row! b (mission-row-spec m now-ms) {:kind :mission :id (:id m)}))
+          (add-prose! b "No active missions yet. Write below and press C-n — talk naturally to your Super-Agent."))
+        (when (seq archived)
+          (add-section! b {:title (str (count archived) " archived")
+                           :folded? (not show-archived?)
+                           :indent 1}
+                        {:kind :archived-toggle})
+          (when show-archived?
+            (doseq [m archived]
+              (add-row! b (mission-row-spec m now-ms) {:kind :mission :id (:id m)}))))
 
-          :else
-          [:kaj-agy-new (:cwd jump) conv]))
+        ;; 4. External Fleet Snapshot (agy / varv read-only sensors)
+        (when (seq sensor-items)
+          (add-blank! b)
+          (add-section! b {:title "External Fleet"
+                           :note (str (count (:agy snap)) " agy · " (count (:varv snap)) " varv  (RET toggles)")
+                           :folded? (not show-sensors?)}
+                        {:kind :sensors-toggle})
+          (when show-sensors?
+            (doseq [item (take 8 sensor-items)]
+              (add-row! b {:id (or (:handle item) "—")
+                           :title (or (:title item) "")
+                           :right (or (some-> (:status item) kw name) "")
+                           :source (or (some-> (:source item) kw name) "sensor")
+                           :tone (sensor-tone (:status item))
+                           :unseen? (= :on-you (sensor-tone (:status item)))}
+                        {:kind :sensor :item item}))))
 
-      :kaj-pane
-      (if-let [[slot _] (tab-match tabs (:pane jump) nil)]
-        [:kaj-select slot]
-        [:message (str "Kaj pane " (:pane jump) " is gone")])
+        ;; 5. Live Super-Agent Conversation
+        (add-blank! b)
+        (let [note (if (> (count desk-msgs) max-messages)
+                     (str "last " max-messages " of " (count desk-msgs))
+                     (str (count desk-msgs) " message" (when (not= 1 (count desk-msgs)) "s")))]
+          (add-section! b {:title "Conversation" :note note} nil)
+          (if (seq shown-msgs)
+            (doseq [msg shown-msgs]
+              (add-conversation-entry! b msg))
+            (add-prose! b "Type below in Vim and press C-n to send. Try \"status\", \"design then build <task>\", or \"@claude <task>\".")))
 
-      :cmd
-      (let [cmd (or (:cmd jump) (some->> (:argv jump) seq (map sh-quote) (str/join " ")))]
-        (if (str/blank? (str cmd)) [:message "nothing to run"] [:kaj-new (:cwd jump) (str cmd)]))
+        ;; 6. Action Legend
+        (add-blank! b)
+        (add-legend! b "C-n send  RET open  A approve  S sync  x cancel  g m mode  M-j/k scroll  o switch  g ? help")
 
-      :url
-      (if (str/blank? (str (:url jump))) [:message "no URL"] [:url (str (:url jump))])
+        (finish-doc b)))))
 
-      [:message (if (nil? jump) "nothing to open" (str "cannot open a " (pr-str (:kind jump)) " jump"))])))
+;; ---------------------------------------------------------------------------
+;; Focused Mission Detail View (drill-down from RET on any Mission)
+;; ---------------------------------------------------------------------------
 
-(def heading vv/heading)
+(defn mission-view
+  "Renders a single Mission's unified multi-run view: header, open gate with
+   full plan, every Run with live output, queued follow-ups, and timeline."
+  [state mission-id {:keys [now-ms] :or {now-ms (System/currentTimeMillis)}}]
+  (let [b (new-builder)
+        m (mission-by-id state mission-id)]
+    (if-not m
+      (do
+        (add-heading! b {:tone :stuck :title (str "Mission " mission-id " not found") :pill "gone" :badge "utkik"} nil)
+        (add-blank! b)
+        (add-prose! b "Press q to return to the Super-Agent Desk.")
+        (finish-doc b))
+      (let [att (kw (:attention m))
+            phase (or (some-> (:phase m) kw name) "unknown")
+            runs (vec (:runs m))
+            queue (vec (:queue m))
+            timeline (vec (:timeline m))]
+        ;; 1. Header & Metadata
+        (add-heading! b {:tone (attention-tone att)
+                         :title (str (:id m) " · " (one-line (:title m)))
+                         :pill phase
+                         :badge (mission-provider m)}
+                      {:kind :mission :id (:id m)})
+        (add-kv! b "Target" (str "Bottom Vim window C-n steers " (:id m) " directly  (q returns to Desk)") {:tone :on-you})
+        (add-kv! b "Status" (str (get glyphs att "·") " " phase " · " (count runs) " run" (when (not= 1 (count runs)) "s")
+                                 " · updated " (age (:updated-at m) now-ms)))
+        (when (or (:project m) (:cwd m))
+          (add-kv! b "Workspace" (str/join " · " (remove str/blank? [(:project m) (:cwd m)]))))
+        (when (seq queue)
+          (add-kv! b "Queue" (str (count queue) " queued follow-up" (when (not= 1 (count queue)) "s")) {:tone :working}))
 
-(def option-at
-  vv/option-at)
+        ;; 2. Open Gate (full plan + options)
+        (when (gate-open? m)
+          (add-blank! b)
+          (add-section! b {:title "Open Gate" :note (str "v" (or (get-in m [:gate :version]) 1))} nil)
+          (add-open-gate-card! b m {:full-spec? true}))
 
-(defn card-heading
-  [title]
-  (when-let [[_ sid kind] (re-matches #"(\S+) .*  \[(choice|approval|triage|draft)\](?: …)?" (str title))]
-    [sid (keyword kind)]))
+        ;; 3. Runs
+        (add-blank! b)
+        (add-section! b {:title "Runs" :note (str (count runs) " total")} nil)
+        (if (seq runs)
+          (doseq [r runs]
+            (let [prov (or (some-> (:provider r) kw name) "?")
+                  role (or (some-> (:role r) kw name) "worker")
+                  st (or (some-> (:status r) kw name) "?")
+                  rtone (case (kw (:status r))
+                          :running :working
+                          (:failed :error) :stuck
+                          :done :done
+                          :quiet)]
+              (add-kv! b (:id r)
+                       (str "[" prov " · " role "] " st
+                            (when-not (str/blank? (str (:external-ref r))) (str "  " (:external-ref r))))
+                       {:tone rtone})
+              (when-not (str/blank? (str (:error r)))
+                (add-kv! b "Error" (one-line (:error r)) {:tone :stuck}))
+              (when-not (str/blank? (str (:output r)))
+                (add-code! b (str (:id r) " · " prov " · " st) (:output r) {:max-lines 28}))))
+          (add-prose! b "No runs yet."))
 
-(defn heading-name
-  [level title]
-  (let [title (str/replace (str title) #" …$" "")]
-    (cond (= 1 level) (if-let [[_ src h] (re-find #"^[A-Z-]+ \[([^\]]+)\] (\S+)" title)]
-                        (str src ":" h)
-                        (str/replace title #"^([A-Z-]+) \d+ more threads.*" "$1 more threads"))
-          (and (= 2 level) (card-heading title)) (first (card-heading title))
-          (str/starts-with? title "Last message") "Last message"
-          :else title)))
+        ;; 4. Queued follow-ups
+        (when (seq queue)
+          (add-blank! b)
+          (add-section! b {:title "Queued Follow-ups" :note (str (count queue))} nil)
+          (doseq [q queue]
+            (add-prose! b (one-line (:text q)) {:bullet "· " :indent 1})))
 
-(defn outline
-  [lines]
-  (let [lines (vec lines)
-        hs (loop [i 0 stack [] out []]
-             (if (= i (count lines))
-               out
-               (if-let [[level title] (heading (lines i))]
-                 (let [stack (conj (vec (take-while #(< (:level %) level) stack)) {:level level :name (heading-name level title)})]
-                   (recur (inc i) stack (conj out {:line i :level level :key (str/join "/" (map :name stack))
-                                                   :card (when (= 2 level) (card-heading title))})))
-                 (recur (inc i) stack out))))]
-    (vec (for [[k h] (map-indexed vector hs)]
-           (assoc h :end (or (some #(when (<= (:level %) (:level h)) (:line %)) (subvec hs (inc k))) (count lines)))))))
+        ;; 5. Mission Timeline
+        (when (seq timeline)
+          (add-blank! b)
+          (add-section! b {:title "Timeline" :note (str (count timeline) " events")} nil)
+          (doseq [ev (take-last 30 timeline)]
+            (add-progress! b (clock-hm (:at ev)) (speaker-tag ev) (one-line (:text ev)))))
 
-(defn fold-view
-  [lines folded]
-  (let [lines (vec lines)
-        by-line (into {} (map (juxt :line identity)) (outline lines))]
-    (loop [i 0 out [] src []]
-      (if (>= i (count lines))
-        {:lines out :src src}
-        (let [h (by-line i)]
-          (if (and h (contains? folded (:key h)) (> (:end h) (inc i)))
-            (recur (:end h) (conj out (str (lines i) " …")) (conj src i))
-            (recur (inc i) (conj out (lines i)) (conj src i))))))))
+        ;; 6. Legend
+        (add-blank! b)
+        (add-legend! b (str "q back to desk  C-n steer " (:id m) "  A approve  x cancel  R retry  M-j/k scroll  o switch"))
 
-(defn default-folds
-  [lines]
-  (set (keep #(when (str/ends-with? (:key %) "/Details") (:key %)) (outline lines))))
+        (finish-doc b)))))
 
-(defn key-at
-  [lines i]
-  (:key (last (filter #(<= (:line %) i) (outline lines)))))
-
-(defn card-at
-  [lines i]
-  (:card (last (filter #(and (= 2 (:level %)) (<= (:line %) i) (< i (:end %))) (outline lines)))))
-
-(defn subtree
-  [lines key]
-  (when-let [h (some #(when (= key (:key %)) %) (outline lines))]
-    (subvec (vec lines) (:line h) (:end h))))
-
-(defn first-card-line
-  [vl]
-  (some (fn [[i l]] (when (and (str/starts-with? l "** ") (card-heading (subs l 3))) i)) (map-indexed vector vl)))
+(defn first-action-line
+  "Returns the line index of the first open gate or mission row, or nil."
+  [view-doc]
+  (let [targets (:targets view-doc)]
+    (or (first (sort (keep (fn [[l t]] (when (#{:gate :option} (:kind t)) l)) targets)))
+        (first (sort (keep (fn [[l t]] (when (= :mission (:kind t)) l)) targets))))))
