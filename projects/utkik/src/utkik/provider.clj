@@ -95,7 +95,10 @@
   [{:keys [run-id prompt cwd]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
   (let [cancelled (atom false)
-        proc (p/process ["claude" "-p" (str prompt) "--output-format" "stream-json" "--verbose"]
+        proc (p/process ["claude" "-p" (str prompt)
+                         "--output-format" "stream-json"
+                         "--verbose"
+                         "--dangerously-skip-permissions"]
                         (cond-> {:out :pipe :err :pipe :in :pipe} cwd (assoc :dir cwd)))]
     (register-cancel! (fn [] (reset! cancelled true) (try (p/destroy-tree proc) (catch Throwable _))))
     (on-started {:external-ref (str "claude:" run-id)})
@@ -277,3 +280,87 @@
   []
   {:agy (sync-agy!)
    :varv (sync-varv!)})
+
+;; --- Conversational Super-Agent Desk Turn (read-only Chief of Staff) ---
+
+(defn- build-desk-context
+  [state question]
+  (let [c (:counts state)
+        p (:policy state)
+        ms (take 10 (:missions state))
+        recent (take-last 10 (:desk state))]
+    (str "You are Utkik, the owner's single conversational Super-Agent Desk on their Linux laptop.\n"
+         "Answer the owner's question concisely, directly, and helpfully using the live state below.\n"
+         "Do NOT edit files or run destructive commands in this conversational turn. If the owner wants\n"
+         "you to execute a coding task, tell them they can ask with an action verb (e.g. 'build ...' or '@claude ...').\n\n"
+         "Live Desk State:\n"
+         "- Policy: accept-mode=" (some-> (:accept-mode p) name)
+         " default=" (some-> (:default-provider p) name)
+         " arch=" (some-> (:architect-provider p) name)
+         " impl=" (some-> (:implementer-provider p) name) "\n"
+         "- Fleet counts: " (pr-str c) "\n"
+         "- Missions:\n"
+         (if (seq ms)
+           (str/join "\n"
+                     (for [m ms]
+                       (str "  * " (:id m) " [" (some-> (:phase m) name) "/" (some-> (:attention m) name) "] "
+                            (:title m)
+                            (when (= :open (get-in m [:gate :state]))
+                              (str " (OPEN GATE: " (get-in m [:gate :title]) ")")))))
+           "  (none)")
+         "\n- Recent conversation:\n"
+         (if (seq recent)
+           (str/join "\n" (for [d recent] (str "  " (some-> (:from d) name) ": " (:text d))))
+           "  (none)")
+         "\n\nOwner says:\n" question)))
+
+(defn desk-chat!
+  "Runs a conversational read-only Super-Agent Desk turn without spawning a Mission."
+  [{:keys [provider text state cwd]} {:keys [on-reply]}]
+  (let [p (keyword (or provider :replay))]
+    (if (= :replay p)
+      (let [c (:counts state)
+            ms (:missions state)
+            reply (str "Desk summary: " (:needs-you c 0) " need you, "
+                       (:stuck c 0) " stuck, " (:working c 0) " working, "
+                       (:quiet c 0) " quiet"
+                       (when (seq ms)
+                         (str " (missions: " (str/join ", " (map :id (take 5 ms))) ")"))
+                       ". Re: " (subs (str/trim (str text)) 0 (min 80 (count (str/trim (str text))))))]
+        (on-reply reply))
+      (let [prompt (build-desk-context state text)
+            cmd (cond
+                  (fs/which "claude") ["claude" "-p" prompt "--output-format" "stream-json" "--verbose" "--permission-mode" "plan"]
+                  (fs/which "pi") ["pi" "-p" prompt]
+                  :else nil)]
+        (if-not cmd
+          (on-reply "No conversational LLM CLI (claude/pi) found on PATH. Check `utkik status` or start a mission with `@provider`.")
+          (try
+            (let [proc (p/process cmd (cond-> {:out :pipe :err :pipe :in :pipe} cwd (assoc :dir cwd)))]
+              (.close ^java.io.OutputStream (:in proc))
+              (let [out-acc (StringBuilder.)
+                    final-result (atom nil)
+                    is-claude? (= "claude" (first cmd))]
+                (with-open [rdr (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
+                  (loop []
+                    (when-let [line (.readLine rdr)]
+                      (if is-claude?
+                        (try
+                          (let [ev (json/parse-string line true)]
+                            (case (:type ev)
+                              "assistant" (doseq [blk (get-in ev [:message :content])]
+                                            (when (and (= "text" (:type blk)) (:text blk))
+                                              (.append out-acc (:text blk))))
+                              "result" (when (:result ev) (reset! final-result (:result ev)))
+                              nil))
+                          (catch Throwable _ (.append out-acc (str line "\n"))))
+                        (.append out-acc (str line "\n")))
+                      (recur))))
+                (let [res @proc
+                      err-txt (str/trim (try (slurp (:err proc)) (catch Throwable _ "")))
+                      txt (str/trim (str (or @final-result (str out-acc))))]
+                  (if (and (zero? (:exit res)) (not (str/blank? txt)))
+                    (on-reply txt)
+                    (on-reply (str "Desk assistant error: " (first (remove str/blank? [err-txt txt (str "exit " (:exit res))]))))))))
+            (catch Throwable e
+              (on-reply (str "Desk assistant error: " (or (ex-message e) e))))))))))

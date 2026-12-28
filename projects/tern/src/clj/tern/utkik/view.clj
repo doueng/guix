@@ -1,7 +1,9 @@
 (ns tern.utkik.view
-  "Pure view renderer for Tern's Super-Agent Desk (`*utkik desk*`).
-   Produces both plain text lines and native Tern Glass `tern.doc` blocks, plus
-   line-indexed interactive targets for cursor actions (RET, A, x, 1-9)."
+  "Pure view renderers for Tern's 3-window minimal Super-Agent Desk:
+   1. `overview-view` (`*utkik overview*`): pinned live dashboard (header, fleet,
+      policy, providers, sensors, open gates, missions, external fleet) — never scrolls away.
+   2. `chat-view` (`*utkik chat*`): live Super-Agent conversation stream (scrolls independently).
+   3. `mission-view` (`*utkik chat*` on RET): focused multi-run Mission detail view."
   (:require [clojure.string :as str]
             [tern.doc :as doc]))
 
@@ -23,12 +25,6 @@
 
 (defn- one-line [s]
   (str/trim (str/replace (str s) #"\s+" " ")))
-
-(defn- cut [s n]
-  (let [s (str s)]
-    (if (> (count s) n)
-      (str (subs s 0 (max 0 (dec n))) "…")
-      s)))
 
 (defn- epoch-ms [ts]
   (cond (nil? ts) nil
@@ -93,11 +89,9 @@
 ;; Glass document builder — guarantees 1-to-1 line coverage between text & doc
 ;; ---------------------------------------------------------------------------
 
-(defn- new-builder []
-  (transient []))
+(defn- new-builder [] (transient []))
 
-(defn- add-entry!
-  [b text-lines block-fn target]
+(defn- add-entry! [b text-lines block-fn target]
   (conj! b {:lines (vec text-lines) :block-fn block-fn :target target}))
 
 (defn- add-blank! [b]
@@ -119,10 +113,9 @@
                 target)))
 
 (defn- add-kv! [b k v & [{:keys [tone depth target] :or {depth 0}}]]
-  (let [text (str "  " k ": " v)]
-    (add-entry! b [text]
-                (fn [line _] (doc/block :kv line {:tone tone :depth depth} k v))
-                target)))
+  (add-entry! b [(str "  " k ": " v)]
+              (fn [line _] (doc/block :kv line {:tone tone :depth depth} k v))
+              target))
 
 (defn- add-row! [b {:keys [id title right source tone unseen?]} target]
   (let [g (get glyphs tone "·")
@@ -134,10 +127,9 @@
                 target)))
 
 (defn- add-card! [b {:keys [kind id title depth] :or {depth 1}} target]
-  (let [text (str "** " id " " title " [" (name (or kind :choice)) "]")]
-    (add-entry! b [text]
-                (fn [line _] (doc/block :card line {:tone (or kind :choice) :depth depth} (str id) (one-line title)))
-                target)))
+  (add-entry! b [(str "** " id " " title " [" (name (or kind :choice)) "]")]
+              (fn [line _] (doc/block :card line {:tone (or kind :choice) :depth depth} (str id) (one-line title)))
+              target))
 
 (defn- add-option! [b {:keys [n text recommended? picked? depth] :or {depth 1}} target]
   (let [flags (bit-or (if recommended? doc/flag-recommended 0) (if picked? doc/flag-picked 0))
@@ -147,16 +139,14 @@
                 target)))
 
 (defn- add-prose! [b text & [{:keys [bullet indent depth target] :or {bullet "" indent 0 depth 0}}]]
-  (let [line-s (str (apply str (repeat indent " ")) bullet text)]
-    (add-entry! b [line-s]
-                (fn [line _] (doc/block :prose line {:depth depth :indent indent} (str text) (str bullet)))
-                target)))
+  (add-entry! b [(str (apply str (repeat indent " ")) bullet text)]
+              (fn [line _] (doc/block :prose line {:depth depth :indent indent} (str text) (str bullet)))
+              target))
 
 (defn- add-progress! [b time kind text & [{:keys [depth target] :or {depth 0}}]]
-  (let [line-s (str "  " time "  " kind "  " text)]
-    (add-entry! b [line-s]
-                (fn [line _] (doc/block :progress line {:depth depth} (str time) (str kind) (str text)))
-                target)))
+  (add-entry! b [(str "  " time "  " kind "  " text)]
+              (fn [line _] (doc/block :progress line {:depth depth} (str time) (str kind) (str text)))
+              target))
 
 (defn- add-code! [b label body-text & [{:keys [depth max-lines target] :or {depth 0 max-lines 24}}]]
   (let [raw-lines (str/split-lines (str/trimr (str body-text)))
@@ -175,8 +165,7 @@
               (fn [line _] (doc/block :legend line {:depth depth} text))
               nil))
 
-(defn- finish-doc
-  [b]
+(defn- finish-doc [b]
   (let [entries (persistent! b)]
     (loop [[e & more] entries
            line 0
@@ -197,7 +186,7 @@
           (recur more (+ line n) lines' (conj! blocks blk) targets'))))))
 
 ;; ---------------------------------------------------------------------------
-;; Formatting helpers for overview telemetry & conversation
+;; Formatting helpers
 ;; ---------------------------------------------------------------------------
 
 (defn- urgency-pill
@@ -209,19 +198,18 @@
     (pos? quiet) [:done (str quiet " ready")]
     :else [:done "all clear"]))
 
-(defn- fleet-summary
-  [{:keys [needs-you stuck working quiet archived] :or {needs-you 0 stuck 0 working 0 quiet 0 archived 0}}]
+(defn- fleet-and-policy-summary
+  [{:keys [needs-you stuck working quiet archived] :or {needs-you 0 stuck 0 working 0 quiet 0 archived 0}}
+   {:keys [accept-mode default-provider architect-provider implementer-provider]}]
   (str "● " needs-you " need you · ✖ " stuck " stuck · ◐ " working " working · ✓ " quiet " quiet"
-       (when (pos? archived) (str " · ▪ " archived " archived"))))
-
-(defn- policy-summary
-  [{:keys [accept-mode default-provider architect-provider implementer-provider]}]
-  (str/join " · "
-            (remove nil?
-                    [(when accept-mode (str "mode:" (name (kw accept-mode))))
-                     (when default-provider (str "default:" (name (kw default-provider))))
-                     (when architect-provider (str "arch:" (name (kw architect-provider))))
-                     (when implementer-provider (str "impl:" (name (kw implementer-provider))))])))
+       (when (pos? archived) (str " · ▪ " archived " arch"))
+       "   "
+       (str/join " · "
+                 (remove nil?
+                         [(when accept-mode (str "mode:" (name (kw accept-mode))))
+                          (when default-provider (str "default:" (name (kw default-provider))))
+                          (when architect-provider (str "arch:" (name (kw architect-provider))))
+                          (when implementer-provider (str "impl:" (name (kw implementer-provider))))]))))
 
 (defn- provider-chip
   [{:keys [id healthy rate-limited can-workspace can-fork can-steer]}]
@@ -230,19 +218,17 @@
         warn (cond rate-limited "!" (false? healthy) "!down" :else "")]
     (str (name (kw id)) cap-s warn)))
 
-(defn- providers-summary
-  [providers]
-  (if (seq providers)
-    (str/join " · " (map provider-chip (sort-by #(str (:id %)) providers)))
-    "none configured"))
-
-(defn- sensors-summary
-  [{:keys [updated-at agy varv]} now-ms]
-  (let [na (count agy)
-        nv (count varv)]
-    (if (or updated-at (pos? na) (pos? nv))
-      (str "agy: " na " · varv: " nv (when updated-at (str " · synced " (age updated-at now-ms))))
-      "not synced yet (press S to sync agy/varv)")))
+(defn- providers-and-sensors
+  [providers {:keys [updated-at agy varv]} now-ms]
+  (let [p-str (if (seq providers)
+                (str/join " · " (map provider-chip (sort-by #(str (:id %)) providers)))
+                "none")
+        na (count agy)
+        nv (count varv)
+        s-str (if (or updated-at (pos? na) (pos? nv))
+                (str "agy:" na " varv:" nv (when updated-at (str " (" (age updated-at now-ms) ")")))
+                "unsynced (S)")]
+    (str p-str "   |   " s-str)))
 
 (defn- speaker-tag
   [{:keys [from text]}]
@@ -250,18 +236,19 @@
         low (str/lower-case (str text))]
     (cond
       (contains? #{:owner :you :human} f) "you"
-      (= :system f) (cond (str/includes? low "error") "error"
-                          (str/includes? low "fail") "error"
+      (= :system f) (cond (or (str/includes? low "error") (str/includes? low "fail")) "error"
                           (str/includes? low "stuck") "stuck"
                           (str/includes? low "approv") "ask"
                           :else "system")
-      (= :utkik f) (cond (or (str/starts-with? low "error") (str/includes? low "failed") (str/includes? low "stuck")) "error"
+      (= :utkik f) (cond (or (str/starts-with? (str text) "✖ ")
+                             (str/starts-with? low "error")
+                             (str/starts-with? low "desk assistant error")
+                             (str/includes? low " failed ")) "error"
                          (str/starts-with? (str text) "● ") "ask"
                          :else "utkik")
       :else (or (some-> f name) "utkik"))))
 
-(defn- add-conversation-entry!
-  [b msg]
+(defn- add-conversation-entry! [b msg]
   (let [tm (clock-hm (:at msg))
         who (speaker-tag msg)
         mid (:mission-id msg)
@@ -277,8 +264,7 @@
                        (str prefix line)
                        {:target target})))))
 
-(defn- add-open-gate-card!
-  [b m {:keys [full-spec?]}]
+(defn- add-open-gate-card! [b m {:keys [full-spec?]}]
   (let [gate (:gate m)
         mid (:id m)
         kind (or (kw (:kind gate)) :approval)
@@ -289,8 +275,8 @@
                target)
     (when-not (str/blank? (str (:details gate)))
       (add-prose! b (one-line (:details gate)) {:depth 1 :target target}))
-    (when-not (str/blank? (str (:spec gate)))
-      (add-code! b "Plan" (:spec gate) {:depth 1 :max-lines (if full-spec? 40 8) :target target}))
+    (when (and full-spec? (not (str/blank? (str (:spec gate)))))
+      (add-code! b "Plan" (:spec gate) {:depth 1 :max-lines 40 :target target}))
     (doseq [[i opt] (map-indexed vector (:options gate))]
       (let [n (inc i)
             label (if (map? opt) (or (:label opt) (:text opt) (pr-str opt)) (str opt))]
@@ -302,25 +288,24 @@
                         (when-not full-spec? (str "  RET open " mid)))
                  {:depth 1})))
 
-(defn- mission-row-spec
-  [m now-ms]
+(defn- mission-row-spec [m now-ms selected-mission]
   (let [att (kw (:attention m))
         tone (attention-tone att)
         q-cnt (count (:queue m))
         r-cnt (count (:runs m))
         g-tag (when (gate-open? m) (str "  <- " (name (or (kw (get-in m [:gate :kind])) :gate))))
         q-tag (when (pos? q-cnt) (str " (+" q-cnt "q)"))
+        sel-tag (when (= (str selected-mission) (str (:id m))) " ▸")
         phase (some-> (:phase m) kw name)
         right (str/join " · " (remove str/blank? [phase (when (pos? r-cnt) (str r-cnt "r")) (age (:updated-at m) now-ms)]))]
-    {:id (:id m)
+    {:id (str (:id m) sel-tag)
      :title (str (one-line (:title m)) q-tag g-tag)
      :right right
      :source (mission-provider m)
      :tone tone
      :unseen? (contains? #{:needs-you :stuck} att)}))
 
-(defn- sensor-tone
-  [status]
+(defn- sensor-tone [status]
   (case (kw status)
     (:on-you :needs-you :waiting :needs-decision) :on-you
     (:stuck :failed :error) :stuck
@@ -329,66 +314,57 @@
     :quiet))
 
 ;; ---------------------------------------------------------------------------
-;; Main Desk View: Overview + Open Gates + Missions + Sensors + Conversation
+;; Window 1: Pinned Overview (`*utkik overview*`) — NEVER scrolls away!
 ;; ---------------------------------------------------------------------------
 
-(defn desk-view
-  "Renders the primary Super-Agent Desk view: rich system overview on top,
-   pinned open gates, interactive missions & sensors, and live conversation."
-  [state {:keys [now-ms show-archived? show-sensors? filter-provider query max-messages]
+(defn overview-view
+  "Renders Window 1 (`*utkik overview*`): live fleet/policy/providers/sensors
+   strip, pinned open gates, interactive missions, and external fleet."
+  [state {:keys [now-ms show-archived? show-sensors? filter-provider query selected-mission error]
           :or {now-ms (System/currentTimeMillis)
                show-archived? false
-               show-sensors? true
-               max-messages 40}}]
+               show-sensors? false}}]
   (let [b (new-builder)]
     (if-not state
       (do
-        (add-heading! b {:tone :working :title "Super-Agent Desk" :pill "connecting…" :badge "utkik"} nil)
-        (add-blank! b)
-        (add-prose! b "Connecting to local utkik daemon (`utkik serve`)…")
+        (add-heading! b {:tone :working :title "Super-Agent Desk" :pill (if error "offline" "connecting…") :badge "utkik"} nil)
+        (add-prose! b (or error "Connecting to local utkik daemon (`utkik serve`)…"))
         (finish-doc b))
       (let [counts (:counts state)
-            [pill-tone pill-text] (urgency-pill counts)
+            [pill-tone pill-text] (if error [:stuck "offline"] (urgency-pill counts))
             missions (filterv #(matches-filter? % filter-provider query) (:missions state))
             active (filterv #(not (:archived %)) missions)
             archived (filterv :archived missions)
             gated (filterv gate-open? active)
             snap (:fleet-snapshot state)
             sensor-items (vec (concat (:agy snap) (:varv snap)))
-            desk-msgs (vec (:desk state))
-            shown-msgs (vec (take-last max-messages desk-msgs))
             fleet-tone (cond (pos? (:needs-you counts 0)) :on-you
                              (pos? (:stuck counts 0)) :stuck
                              :else :quiet)]
-        ;; 1. Header & Overview Strip
         (add-heading! b {:tone pill-tone :title "Super-Agent Desk" :pill pill-text :badge "utkik"} nil)
-        (add-kv! b "Fleet" (fleet-summary counts) {:tone fleet-tone})
-        (add-kv! b "Policy" (policy-summary (:policy state)))
-        (add-kv! b "Providers" (providers-summary (:providers state)))
-        (add-kv! b "Sensors" (sensors-summary snap now-ms))
+        (add-kv! b "Overview" (fleet-and-policy-summary counts (:policy state)) {:tone fleet-tone})
+        (add-kv! b "Fleet" (providers-and-sensors (:providers state) snap now-ms))
         (when (or filter-provider (not (str/blank? (str query))))
           (add-kv! b "Filter"
                    (str/join "  " (remove nil? [(when filter-provider (str "provider:" (name filter-provider)))
                                                 (when-not (str/blank? (str query)) (str "search:/" query "/"))]))
                    {:tone :on-you}))
 
-        ;; 2. Pinned Open Gates (Needs You)
+        ;; Pinned Open Gates
         (when (seq gated)
-          (add-blank! b)
           (add-section! b {:title "Needs You"
                            :note (str (count gated) " open gate" (when (not= 1 (count gated)) "s"))} nil)
           (doseq [m gated]
             (add-open-gate-card! b m {:full-spec? false})))
 
-        ;; 3. Active & Archived Missions
-        (add-blank! b)
+        ;; Missions
         (add-section! b {:title "Missions"
                          :note (str (count active) " active"
                                     (when (pos? (count archived)) (str " · " (count archived) " archived")))} nil)
         (if (seq active)
           (doseq [m active]
-            (add-row! b (mission-row-spec m now-ms) {:kind :mission :id (:id m)}))
-          (add-prose! b "No active missions yet. Write below and press C-n — talk naturally to your Super-Agent."))
+            (add-row! b (mission-row-spec m now-ms selected-mission) {:kind :mission :id (:id m)}))
+          (add-prose! b "No active missions. Ask a question or describe a task below (C-n sends)."))
         (when (seq archived)
           (add-section! b {:title (str (count archived) " archived")
                            :folded? (not show-archived?)
@@ -396,11 +372,10 @@
                         {:kind :archived-toggle})
           (when show-archived?
             (doseq [m archived]
-              (add-row! b (mission-row-spec m now-ms) {:kind :mission :id (:id m)}))))
+              (add-row! b (mission-row-spec m now-ms selected-mission) {:kind :mission :id (:id m)}))))
 
-        ;; 4. External Fleet Snapshot (agy / varv read-only sensors)
+        ;; External Fleet (collapsed by default so Overview stays compact)
         (when (seq sensor-items)
-          (add-blank! b)
           (add-section! b {:title "External Fleet"
                            :note (str (count (:agy snap)) " agy · " (count (:varv snap)) " varv  (RET toggles)")
                            :folded? (not show-sensors?)}
@@ -415,66 +390,69 @@
                            :unseen? (= :on-you (sensor-tone (:status item)))}
                         {:kind :sensor :item item}))))
 
-        ;; 5. Live Super-Agent Conversation
-        (add-blank! b)
-        (let [note (if (> (count desk-msgs) max-messages)
-                     (str "last " max-messages " of " (count desk-msgs))
-                     (str (count desk-msgs) " message" (when (not= 1 (count desk-msgs)) "s")))]
-          (add-section! b {:title "Conversation" :note note} nil)
-          (if (seq shown-msgs)
-            (doseq [msg shown-msgs]
-              (add-conversation-entry! b msg))
-            (add-prose! b "Type below in Vim and press C-n to send. Try \"status\", \"design then build <task>\", or \"@claude <task>\".")))
-
-        ;; 6. Action Legend
-        (add-blank! b)
-        (add-legend! b "C-n send  RET open  A approve  S sync  x cancel  g m mode  M-j/k scroll  o switch  g ? help")
-
         (finish-doc b)))))
 
 ;; ---------------------------------------------------------------------------
-;; Focused Mission Detail View (drill-down from RET on any Mission)
+;; Window 2: Independent Conversation (`*utkik chat*`) — scrolls on its own!
+;; ---------------------------------------------------------------------------
+
+(defn chat-view
+  "Renders Window 2 (`*utkik chat*`): live Super-Agent conversation stream."
+  [state {:keys [max-messages attachments]
+          :or {max-messages 60}}]
+  (let [b (new-builder)
+        desk-msgs (vec (:desk state))
+        shown-msgs (vec (take-last max-messages desk-msgs))
+        note (str (if (> (count desk-msgs) max-messages)
+                    (str "last " max-messages " of " (count desk-msgs))
+                    (str (count desk-msgs) " message" (when (not= 1 (count desk-msgs)) "s")))
+                  " · C-n sends"
+                  (when (seq attachments) (str " · 📎" (count attachments))))]
+    (add-section! b {:title "Conversation" :note note} nil)
+    (if (seq shown-msgs)
+      (doseq [msg shown-msgs]
+        (add-conversation-entry! b msg))
+      (add-prose! b "Talk naturally in the bottom Vim pane and press C-n. Questions stay in chat; tasks spawn Missions."))
+    (add-blank! b)
+    (add-legend! b "C-n send  RET open  A approve  S sync  x cancel  g m mode  M-j/k scroll  o switch  g ? help")
+    (finish-doc b)))
+
+;; ---------------------------------------------------------------------------
+;; Window 2 (Mission Drill-Down): Focused Mission Detail (`*utkik chat*`)
 ;; ---------------------------------------------------------------------------
 
 (defn mission-view
-  "Renders a single Mission's unified multi-run view: header, open gate with
-   full plan, every Run with live output, queued follow-ups, and timeline."
+  "Renders a single Mission's unified multi-run view inside Window 2 while
+   Window 1 (`*utkik overview*`) stays pinned at top."
   [state mission-id {:keys [now-ms] :or {now-ms (System/currentTimeMillis)}}]
   (let [b (new-builder)
         m (mission-by-id state mission-id)]
     (if-not m
       (do
         (add-heading! b {:tone :stuck :title (str "Mission " mission-id " not found") :pill "gone" :badge "utkik"} nil)
-        (add-blank! b)
-        (add-prose! b "Press q to return to the Super-Agent Desk.")
+        (add-prose! b "Press q to return to Conversation.")
         (finish-doc b))
       (let [att (kw (:attention m))
             phase (or (some-> (:phase m) kw name) "unknown")
             runs (vec (:runs m))
             queue (vec (:queue m))
             timeline (vec (:timeline m))]
-        ;; 1. Header & Metadata
         (add-heading! b {:tone (attention-tone att)
                          :title (str (:id m) " · " (one-line (:title m)))
                          :pill phase
                          :badge (mission-provider m)}
                       {:kind :mission :id (:id m)})
-        (add-kv! b "Target" (str "Bottom Vim window C-n steers " (:id m) " directly  (q returns to Desk)") {:tone :on-you})
+        (add-kv! b "Target" (str "C-n steers " (:id m) " directly  (q returns to Conversation)") {:tone :on-you})
         (add-kv! b "Status" (str (get glyphs att "·") " " phase " · " (count runs) " run" (when (not= 1 (count runs)) "s")
-                                 " · updated " (age (:updated-at m) now-ms)))
-        (when (or (:project m) (:cwd m))
-          (add-kv! b "Workspace" (str/join " · " (remove str/blank? [(:project m) (:cwd m)]))))
+                                 " · updated " (age (:updated-at m) now-ms)
+                                 (when (:project m) (str " · " (:project m)))))
         (when (seq queue)
           (add-kv! b "Queue" (str (count queue) " queued follow-up" (when (not= 1 (count queue)) "s")) {:tone :working}))
 
-        ;; 2. Open Gate (full plan + options)
         (when (gate-open? m)
-          (add-blank! b)
           (add-section! b {:title "Open Gate" :note (str "v" (or (get-in m [:gate :version]) 1))} nil)
           (add-open-gate-card! b m {:full-spec? true}))
 
-        ;; 3. Runs
-        (add-blank! b)
         (add-section! b {:title "Runs" :note (str (count runs) " total")} nil)
         (if (seq runs)
           (doseq [r runs]
@@ -493,26 +471,21 @@
               (when-not (str/blank? (str (:error r)))
                 (add-kv! b "Error" (one-line (:error r)) {:tone :stuck}))
               (when-not (str/blank? (str (:output r)))
-                (add-code! b (str (:id r) " · " prov " · " st) (:output r) {:max-lines 28}))))
+                (add-code! b (str (:id r) " · " prov " · " st) (:output r) {:max-lines 24}))))
           (add-prose! b "No runs yet."))
 
-        ;; 4. Queued follow-ups
         (when (seq queue)
-          (add-blank! b)
           (add-section! b {:title "Queued Follow-ups" :note (str (count queue))} nil)
           (doseq [q queue]
             (add-prose! b (one-line (:text q)) {:bullet "· " :indent 1})))
 
-        ;; 5. Mission Timeline
         (when (seq timeline)
-          (add-blank! b)
           (add-section! b {:title "Timeline" :note (str (count timeline) " events")} nil)
-          (doseq [ev (take-last 30 timeline)]
+          (doseq [ev (take-last 25 timeline)]
             (add-progress! b (clock-hm (:at ev)) (speaker-tag ev) (one-line (:text ev)))))
 
-        ;; 6. Legend
         (add-blank! b)
-        (add-legend! b (str "q back to desk  C-n steer " (:id m) "  A approve  x cancel  R retry  M-j/k scroll  o switch"))
+        (add-legend! b (str "q back to chat  C-n steer " (:id m) "  A approve  x cancel  R retry  M-j/k scroll  o switch"))
 
         (finish-doc b)))))
 

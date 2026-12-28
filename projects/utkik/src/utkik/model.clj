@@ -355,42 +355,74 @@
         (throw (ex-info "No eligible provider matches required capabilities"
                         {:error :provider-unavailable :requested requested :req req})))))
 
+(def ^:private work-verb-re
+  #"(?i)^(?:please\s+)?(?:build|create|write|implement|fix|refactor|edit|update|add|remove|delete|migrate|convert|port|deploy|test|debug|investigate|audit|optimize|clean\s*up|setup|set\s+up|configure|install|land|ship|make|generate|draft|design|rewrite|replace|rename|move|split|merge|run)\b")
+
+(def ^:private chat-lead-re
+  #"(?i)^(?:what|why|how|who|where|when|which|explain|summarize|summary|describe|tell\s+me|can\s+you\s+(?:explain|tell|summarize|help|check|compare)|could\s+you\s+(?:explain|tell|summarize)|help|hi|hello|hey|yo|thanks|thank\s+you|compare|is\s+|are\s+|does\s+|do\s+|did\s+|was\s+|were\s+|will\s+|would\s+|should\s+)")
+
 (defn parse-desk-text
   [state text]
   (let [t (str/trim (str text))
         low (str/lower-case t)
+        single-line? (not (str/includes? t "\n"))
         mission-ids (set (keys (:missions state)))
-        m-ref (some-> (re-find #"(?i)(?:^|\s|@)(M\d+)\b" t) second str/upper-case)
-        m-ref (when (contains? mission-ids m-ref) m-ref)
+        ;; Only bind a mission target when addressed at the start or in a short single-line command
+        m-ref-raw (or (some-> (re-find #"(?i)^@?(M\d+)\b" t) second str/upper-case)
+                      (when single-line?
+                        (some-> (re-find #"(?i)^/?(?:show|open|inspect|detail|details|timeline|runs|approve|lgtm|ship|accept|dismiss|reject|skip|cancel|stop|kill|abort|retry|restart|rerun|reopen|unarchive|archive)\s+@?(M\d+)\b" t)
+                                second str/upper-case)))
+        m-ref (when (contains? mission-ids m-ref-raw) m-ref-raw)
         p-ref (some-> (re-find #"(?i)@(replay|agy|varv|claude|pi)\b" t) second str/lower-case keyword)
         clean-text (str/trim (str/replace t #"(?i)@(replay|agy|varv|claude|pi)\b" ""))
-        is-status? (boolean (re-matches #"(?i)(?:status|fleet|list|ls|external|what'?s\s+(?:running|stuck|waiting|happening|up|on my plate).*|show\s+(?:missions|status|fleet|all).*)" low))
-        is-inspect? (boolean (and m-ref (re-find #"(?i)^(?:show|open|inspect|detail|details|timeline|runs|what'?s?\s+(?:up\s+with|is|happening\s+with))\b" low)))
-        is-retry? (boolean (and m-ref (re-find #"(?i)\b(?:retry|restart|rerun)\b" low)))
-        is-restart-stuck? (boolean (and (nil? m-ref) (re-find #"(?i)\b(?:restart|retry|resume)\s+(?:all\s+)?(?:stuck|failed|threads|runs|missions)\b" low)))
-        is-sync? (boolean (re-matches #"(?i)(?:sync|refresh)(?:\s+fleet)?" low))
-        is-mode? (when-let [[_ m] (re-find #"(?i)\b(?:mode|policy)\s+(off|observe|auto)\b" low)] (keyword m))
-        is-default-prov? (when-let [[_ p] (re-find #"(?i)\b(?:use|default)\s+(replay|agy|varv|claude|pi)\b" low)] (keyword p))
-        is-approve? (boolean (re-find #"(?i)\b(?:approve|lgtm|ship|accept)\b" low))
-        is-dismiss? (boolean (re-find #"(?i)\b(?:dismiss|reject|skip)\b" low))
-        is-cancel? (boolean (re-find #"(?i)\b(?:cancel|stop|kill|abort)\b" low))
-        is-reopen? (boolean (re-find #"(?i)\b(?:reopen|unarchive)\b" low))
-        is-archive? (boolean (re-find #"(?i)\b(?:archive)\b" low))
+        ;; Ops commands are STRICTLY anchored single-line commands so pasted logs never hijack
+        is-status? (and single-line?
+                        (boolean (re-matches #"(?i)^/?(?:status|fleet|list|ls|external|what'?s\s+(?:running|stuck|waiting|happening|up|on my plate)\??|show\s+(?:missions|status|fleet|all))$" low)))
+        is-inspect? (boolean (and m-ref single-line? (re-find #"(?i)^/?(?:show|open|inspect|detail|details|timeline|runs|what'?s?\s+(?:up\s+with|is|happening\s+with))\b" low)))
+        is-retry? (boolean (and m-ref single-line? (re-find #"(?i)^(?:M\d+\s+)?/?(?:retry|restart|rerun)\b" low)))
+        is-restart-stuck? (and single-line? (nil? m-ref)
+                               (boolean (re-matches #"(?i)^/?(?:restart|retry|resume)\s+(?:all\s+)?(?:stuck|failed|threads|runs|missions)$" low)))
+        is-sync? (and single-line?
+                      (boolean (re-matches #"(?i)^/?(?:sync|refresh)(?:\s+fleet)?$" low)))
+        is-mode? (when single-line?
+                   (when-let [[_ m] (re-matches #"(?i)^/?(?:mode|policy)\s+(off|observe|auto)$" low)]
+                     (keyword m)))
+        is-default-prov? (when single-line?
+                           (when-let [[_ p] (re-matches #"(?i)^/?(?:use|default)\s+(replay|agy|varv|claude|pi)$" low)]
+                             (keyword p)))
+        ;; Mission-control verbs are anchored to short single-line commands
+        is-approve? (and single-line? (boolean (re-find #"(?i)^(?:M\d+\s+)?/?(?:approve|lgtm|ship|accept)\b" low)))
+        is-dismiss? (and single-line? (boolean (re-find #"(?i)^(?:M\d+\s+)?/?(?:dismiss|reject|skip)\b" low)))
+        is-cancel? (and single-line? (boolean (re-find #"(?i)^(?:M\d+\s+)?/?(?:cancel|stop|kill|abort)\b" low)))
+        is-reopen? (and single-line? (boolean (re-find #"(?i)^(?:M\d+\s+)?/?(?:reopen|unarchive)\b" low)))
+        is-archive? (and single-line? (boolean (re-find #"(?i)^(?:M\d+\s+)?/?(?:archive)\b" low)))
         is-orchestrate? (boolean (or (re-find #"(?i)#design\b" low)
                                      (re-find #"(?i)\bdesign\s+(?:then|and\s+then|before)\s+(?:build|implement)\b" low)
                                      (re-find #"(?i)\b(?:propose|plan)\s+first\b" low)))
+        explicit-mission? (boolean (or p-ref
+                                       is-orchestrate?
+                                       (re-find #"(?i)^/(?:mission|run|work|do)\b" low)
+                                       (re-find work-verb-re clean-text)))
         open-gate-missions (vec (for [m (sorted-missions state)
                                       :when (= :needs-you (:attention m))]
                                   (:id m)))
         inferred-gate-target (when (and (nil? m-ref) (or is-approve? is-dismiss?) (= 1 (count open-gate-missions)))
                                (first open-gate-missions))
         target (or m-ref inferred-gate-target)
-        is-ops? (boolean (or is-status? is-restart-stuck? is-sync? is-mode? is-default-prov?))]
+        is-ops? (boolean (or is-status? is-restart-stuck? is-sync? is-mode? is-default-prov?))
+        first-line (first (str/split-lines clean-text))
+        is-chat? (boolean (and (nil? target)
+                               (not is-ops?)
+                               (not explicit-mission?)
+                               (or (str/ends-with? (str/trim (str first-line)) "?")
+                                   (str/ends-with? clean-text "?")
+                                   (re-find chat-lead-re clean-text))))]
     {:raw t
-     :clean clean-text
+     :clean (str/trim (str/replace clean-text #"(?i)^/(?:mission|run|work|do)\s+" ""))
      :target target
      :provider p-ref
      :is-ops is-ops?
+     :is-chat is-chat?
      :op-kind (cond
                 is-restart-stuck? :restart-stuck
                 is-mode? :set-mode
@@ -408,7 +440,7 @@
      :is-reopen is-reopen?
      :is-archive is-archive?
      :explicit-orchestrate is-orchestrate?
-     :explicit-spawn (boolean (and (nil? target) (not is-ops?)))}))
+     :explicit-spawn (boolean (and (nil? target) (not is-ops?) (not is-chat?)))}))
 
 (defn- format-status-summary [state]
   (let [c (fleet-counts state)
@@ -626,24 +658,24 @@
     (let [m (:mode parsed)
           e1 (ev signal :policy/mode-set nil {:mode m})
           reply (str "Accept mode -> " (name m))
-          e2 (ev signal :desk/entry nil {:from :utkik :text reply})
-          s1 (apply-events state [e1 e2])]
-      {:state s1 :events [e1 e2] :directives [] :reply reply})
+          quiet? (not= :desk/message (:type signal))
+          e2 (when-not quiet? (ev signal :desk/entry nil {:from :utkik :text reply}))
+          evs (vec (remove nil? [e1 e2]))]
+      {:state (apply-events state evs) :events evs :directives [] :reply reply})
 
     :set-default-provider
     (let [p (:default-provider parsed)
           e1 (ev signal :policy/default-provider-set nil {:provider p})
           reply (str "Default provider -> " (name p))
-          e2 (ev signal :desk/entry nil {:from :utkik :text reply})
-          s1 (apply-events state [e1 e2])]
-      {:state s1 :events [e1 e2] :directives [] :reply reply})
+          quiet? (not= :desk/message (:type signal))
+          e2 (when-not quiet? (ev signal :desk/entry nil {:from :utkik :text reply}))
+          evs (vec (remove nil? [e1 e2]))]
+      {:state (apply-events state evs) :events evs :directives [] :reply reply})
 
     :sync-fleet
-    (let [reply "Syncing external fleet sensors (agy, varv)..."
-          e1 (ev signal :desk/entry nil {:from :utkik :text reply})
-          s1 (apply-events state [e1])
-          [d s2] (dir s1 signal :sensor :sensor/sync-fleet nil {})]
-      {:state s2 :events [e1] :directives [d] :reply reply})
+    (let [reply "Syncing external fleet sensors…"
+          [d s2] (dir state signal :sensor :sensor/sync-fleet nil {})]
+      {:state s2 :events [] :directives [d] :reply reply})
 
     :restart-stuck
     (let [stuck (filterv #(= :stuck (:attention %)) (sorted-missions state))]
@@ -712,27 +744,42 @@
           (case (:type signal)
             :desk/message
             (let [{:keys [text project cwd]} (:data signal)
-                  e-human (ev signal :desk/entry nil {:from :human :text text})
-                  s1 (apply-events s0 [e-human])
-                  parsed (parse-desk-text s1 text)
-                  intent (core/classify-intent {:targets-mission (boolean (:target parsed))
-                                                :is-ops (:is-ops parsed)
-                                                :explicit-orchestrate (:explicit-orchestrate parsed)
-                                                :explicit-spawn (:explicit-spawn parsed)})
-                  res (case intent
-                        :ops (handle-ops s1 signal parsed)
-                        :steer-mission (handle-steer-mission s1 signal (:target parsed) parsed)
-                        :orchestrate (handle-spawn-mission s1 signal {:title (:clean parsed)
-                                                                      :prompt (:clean parsed)
-                                                                      :project project :cwd cwd
-                                                                      :provider (:provider parsed)
-                                                                      :orchestrate? true})
-                        :spawn-run (handle-spawn-mission s1 signal {:title (:clean parsed)
-                                                                    :prompt (:clean parsed)
-                                                                    :project project :cwd cwd
-                                                                    :provider (:provider parsed)
-                                                                    :orchestrate? false}))]
-              (update res :events #(into [e-human] %)))
+                  parsed (parse-desk-text s0 text)
+                  silent-op? (and (:is-ops parsed) (= :sync-fleet (:op-kind parsed)))
+                  e-human (when-not silent-op? (ev signal :desk/entry nil {:from :human :text text}))
+                  s1 (if e-human (apply-events s0 [e-human]) s0)
+                  res (if (:is-chat parsed)
+                        (let [[d s2] (dir s1 signal :provider :desk/chat nil
+                                          {:text text
+                                           :provider (get-in s1 [:policy :default-provider])
+                                           :cwd cwd})]
+                          {:state s2 :events [] :directives [d] :reply "Thinking…"})
+                        (let [intent (core/classify-intent {:targets-mission (boolean (:target parsed))
+                                                            :is-ops (:is-ops parsed)
+                                                            :explicit-orchestrate (:explicit-orchestrate parsed)
+                                                            :explicit-spawn (:explicit-spawn parsed)})]
+                          (case intent
+                            :ops (handle-ops s1 signal parsed)
+                            :steer-mission (handle-steer-mission s1 signal (:target parsed) parsed)
+                            :orchestrate (handle-spawn-mission s1 signal {:title (:clean parsed)
+                                                                          :prompt (:clean parsed)
+                                                                          :project project :cwd cwd
+                                                                          :provider (:provider parsed)
+                                                                          :orchestrate? true})
+                            :spawn-run (handle-spawn-mission s1 signal {:title (:clean parsed)
+                                                                        :prompt (:clean parsed)
+                                                                        :project project :cwd cwd
+                                                                        :provider (:provider parsed)
+                                                                        :orchestrate? false}))))]
+              (if e-human (update res :events #(into [e-human] %)) res))
+
+            :desk/reply
+            (let [reply (str/trim (str (get-in signal [:data :text] "")))
+                  e1 (when-not (str/blank? reply)
+                       (ev signal :desk/entry nil {:from :utkik :text reply}))]
+              (if e1
+                {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply reply}
+                {:state s0 :events [] :directives [] :reply :ok}))
 
             :mission/create
             (let [{:keys [title prompt project cwd provider orchestrate?]} (:data signal)]
@@ -916,14 +963,16 @@
             (let [e1 (ev signal :provider/health-set nil (:data signal))]
               {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply :ok})
 
+            :sensor/request-sync
+            (let [[d s1] (dir s0 signal :sensor :sensor/sync-fleet nil {})]
+              {:state s1 :events [] :directives [d] :reply "Syncing external fleet sensors…"})
+
             :sensor/fleet-sync
             (let [e1 (ev signal :sensor/fleet-synced nil (:data signal))
                   {:keys [agy varv]} (:data signal)
                   reply (format "Fleet synced: %d agy · %d varv active items."
-                                (count agy) (count varv))
-                  e2 (ev signal :desk/entry nil {:from :system :text reply})
-                  s1 (apply-events s0 [e1 e2])]
-              {:state s1 :events [e1 e2] :directives [] :reply reply})
+                                (count agy) (count varv))]
+              {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply reply})
 
             :sensor/agy-hook
             (let [e1 (ev signal :sensor/agy-hook-seen nil (:data signal))]

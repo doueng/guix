@@ -238,9 +238,9 @@
          [:span.ud-counts
           (str (:needs-you counts 0) " need · " (:stuck counts 0) " stuck · " (:working counts 0) " active")])]
       [:div.ud-top-acts
-       [:button.ud-chip {:type "button" :on {:click (fn [_] (send-desk! "sync fleet"))}} "Sync"]
+       [:button.ud-chip {:type "button" :on {:click (fn [_] (send-signal! {:type "sensor/request-sync" :data {}}))}} "Sync"]
        [:button.ud-chip {:type "button" :class mode
-                         :on {:click (fn [_] (send-desk! (str "mode " next-mode)))}}
+                         :on {:click (fn [_] (send-signal! {:type "policy/set-mode" :data {:mode next-mode}}))}}
         mode]]]
      (when error [:div.ud-error error])
      (if-not desk-state

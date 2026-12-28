@@ -13,6 +13,7 @@
 
 (def valid-types
   #{:desk/message
+    :desk/reply
     :mission/create
     :mission/steer
     :mission/cancel
@@ -29,6 +30,7 @@
     :run/cancelled
     :policy/set-mode
     :provider/health
+    :sensor/request-sync
     :sensor/fleet-sync
     :sensor/agy-hook
     :sensor/anomaly})

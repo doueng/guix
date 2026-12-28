@@ -81,11 +81,11 @@
       (when (seq quiet) (cons [:div.sec-label "Settled"] (map nav-mission quiet)))]
      [:div.rail-foot
       [:div.row-btns
-       [:button.btn {:on {:click (fn [_] (send-desk! "sync fleet"))}} "Sync Fleet"]
+       [:button.btn {:on {:click (fn [_] (send-signal! {:type "sensor/request-sync" :data {}}))}} "Sync Fleet"]
        [:button.btn {:on {:click (fn [_] (send-desk! "restart all stuck"))}} "Restart Stuck"]
        [:button.btn {:on {:click (fn [_]
                                    (let [nxt (case mode "auto" "observe" "observe" "off" "auto")]
-                                     (send-desk! (str "mode " nxt))))}}
+                                     (send-signal! {:type "policy/set-mode" :data {:mode nxt}})))}}
         (str "Mode: " mode)]]]]))
 
 (defn- render-gate-card [m]

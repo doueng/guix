@@ -173,6 +173,33 @@
         (finally
           (store/close! db))))))
 
+(deftest anchored-parser-and-silent-ops-regression
+  (testing "Pasted conversation containing 'mode observe' does not hijack as set-mode or spawn a mission"
+    (let [pasted (str "what does all this sync stuff mean?\n"
+                      "14:32 you sync fleet\n"
+                      "20:26 you mode observe\n")
+          parsed (model/parse-desk-text model/empty-state pasted)]
+      (is (false? (:is-ops parsed)))
+      (is (nil? (:mode parsed)))
+      (is (true? (:is-chat parsed)))
+      (is (false? (:explicit-spawn parsed))))
+    (let [res (model/cmd model/empty-state
+                         (sig/make-signal {:type :desk/message :source :tern :actor :owner
+                                           :data {:text "what does sync fleet mean?\n20:26 you mode observe"}}))]
+      (is (= :auto (get-in res [:state :policy :accept-mode])))
+      (is (empty? (:missions (:state res))))
+      (is (= [:desk/chat] (mapv :kind (:directives res))))))
+
+  (testing "Operational signals (sync, mode) update state without polluting Conversation"
+    (let [s1 (:state (model/cmd model/empty-state
+                                (sig/make-signal {:type :policy/set-mode :source :tern :actor :owner
+                                                  :data {:mode :observe}})))
+          s2 (:state (model/cmd s1 (sig/make-signal {:type :sensor/request-sync :source :tern :actor :owner :data {}})))
+          s3 (:state (model/cmd s2 (sig/make-signal {:type :sensor/fleet-sync :source :desk :actor :owner
+                                                     :data {:agy [] :varv []}})))]
+      (is (= :observe (get-in s3 [:policy :accept-mode])))
+      (is (empty? (:desk s3))))))
+
 (deftest real-boundary-server-and-hook-test
   (testing "HTTP server round-trips desk/cmd/token and agy-hook always returns {}"
     (fs/with-temp-dir [tmp {:prefix "utkik-boundary"}]

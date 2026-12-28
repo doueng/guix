@@ -98,6 +98,23 @@
             (try (cf) (catch Throwable _)))
           (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
 
+        :desk/chat
+        (let [{:keys [provider text cwd]} payload
+              snap (let [st @(:state engine)]
+                     {:counts (model/fleet-counts st)
+                      :policy (:policy st)
+                      :missions (model/sorted-missions st)
+                      :desk (:desk st)})]
+          (provider/desk-chat!
+           {:provider provider :text text :state snap :cwd cwd}
+           {:on-reply (fn [reply]
+                        (dispatch-signal!
+                         engine
+                         (sig/child-signal parent-sig
+                                           {:type :desk/reply :source :desk :actor :owner
+                                            :data {:text reply}})))})
+          (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
+
         :sensor/sync-fleet
         (let [snap (provider/sync-fleet!)]
           (dispatch-signal!

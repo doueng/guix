@@ -177,7 +177,7 @@ usage:
                   (recur))
 
                 (= "/sync" line)
-                (do (let [res (lanes/dispatch-signal! engine (sig/make-signal {:type :desk/message :source :desk :actor :owner :data {:text "sync fleet"}}))]
+                (do (let [res (lanes/dispatch-signal! engine (sig/make-signal {:type :sensor/request-sync :source :desk :actor :owner}))]
                       (print-line! (str ansi-green "│ " ansi-reset (:reply res))))
                     (recur))
 
@@ -345,7 +345,7 @@ usage:
                            (:accept-mode p) (:default-provider p) (:architect-provider p) (:implementer-provider p))))
 
         "sync"
-        (let [r (client/post-json "/api/desk" {:text "sync fleet" :source "cli"} copts)]
+        (let [r (client/post-json "/api/signal" {:type "sensor/request-sync" :source "cli"} copts)]
           (println (:reply r)))
 
         "signals"

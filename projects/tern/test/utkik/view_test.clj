@@ -117,37 +117,42 @@
        :missions ms
        :fleet-snapshot {:updated-at (- now-ms 12000) :agy agy :varv []}})))
 
-(deftest desk-view-doc-coverage-and-invariants
+(deftest overview-and-chat-views-doc-coverage-and-invariants
   (holds? 120
           (prop/for-all [st gen-state
                          show-arch gen/boolean
                          show-sens gen/boolean
                          fprov (gen/elements v/provider-filters)]
-            (let [{:keys [lines doc targets]} (v/desk-view st {:now-ms now-ms
-                                                               :show-archived? show-arch
-                                                               :show-sensors? show-sens
-                                                               :filter-provider fprov})
+            (let [{ov-lines :lines ov-doc :doc ov-targets :targets}
+                  (v/overview-view st {:now-ms now-ms
+                                       :show-archived? show-arch
+                                       :show-sensors? show-sens
+                                       :filter-provider fprov})
+                  {ch-lines :lines ch-doc :doc ch-targets :targets}
+                  (v/chat-view st {})
                   matching (filter #(or (nil? fprov) (= fprov (keyword (v/mission-provider %)))) (:missions st))
                   active (remove :archived matching)
                   archived (filter :archived matching)
                   gated (filter v/gate-open? active)
-                  row-blocks (filter #(= "row" (first %)) doc)
+                  row-blocks (filter #(= "row" (first %)) ov-doc)
                   mission-target-ids (set (keep (fn [[l t]] (when (and (= :mission (:kind t))
-                                                                       (= "row" (first (some #(when (= l (nth % 1)) %) doc))))
+                                                                       (= "row" (first (some #(when (= l (nth % 1)) %) ov-doc))))
                                                               (:id t)))
-                                                targets))
+                                                ov-targets))
                   expect-ids (set (map :id (if show-arch matching active)))]
               (saw! :has-gated (seq gated))
               (saw! :has-archived-collapsed (and (seq archived) (not show-arch)))
               (saw! :has-archived-expanded (and (seq archived) show-arch))
               (saw! :has-provider-filter (some? fprov))
               (saw! :has-conversation (seq (:desk st)))
-              (and (covers? doc (count lines))
-                   (every? #(<= 0 % (dec (count lines))) (keys targets))
+              (and (covers? ov-doc (count ov-lines))
+                   (covers? ch-doc (count ch-lines))
+                   (every? #(<= 0 % (dec (count ov-lines))) (keys ov-targets))
+                   (every? #(<= 0 % (dec (count ch-lines))) (keys ch-targets))
                    (= expect-ids mission-target-ids)
-                   (= (count gated) (count (filter #(= "card" (first %)) doc)))
+                   (= (count gated) (count (filter #(= "card" (first %)) ov-doc)))
                    (= (boolean (seq archived))
-                      (boolean (some #(= :archived-toggle (:kind %)) (vals targets))))
+                      (boolean (some #(= :archived-toggle (:kind %)) (vals ov-targets))))
                    (every? #(<= (count %) 11) row-blocks))))
           20261228)
   (reached? [:has-gated :has-archived-collapsed :has-archived-expanded :has-provider-filter :has-conversation]))
