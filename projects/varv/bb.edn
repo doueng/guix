@@ -11,6 +11,9 @@
          eval:tools {:doc "Shell commands against REPL helpers for file work, per cohort. Args: ROOT... (default: conversations and ~/.cache/varv-eval)."
                      :requires ([varv.tool-use])
                      :task (apply varv.tool-use/tools! *command-line-args*)}
+         eval:self {:doc "Scorecard for varv.self live self-modification: funnel, probe latency, vent recurrence delta, yak-shave share, and Pass/Watch/Kill verdict. Args: [--since ISO] [--log PATH] [--super-dir DIR] [--conversations DIR]."
+                    :requires ([varv.self-metrics])
+                    :task (apply varv.self-metrics/-main *command-line-args*)}
          eval:fork {:doc "Resample recorded tool calls under other prompts without running them. Spends Claude quota. Args: OUT [--n N] [--per-trace K | --first K] [--samples S] [--arm NAME=INIT|recorded]... ROOT..."
                     :requires ([varv.fork])
                     :task (apply varv.fork/-main *command-line-args*)}
