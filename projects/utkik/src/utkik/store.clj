@@ -1,136 +1,147 @@
 (ns utkik.store
+  "Single-transaction SQLite WAL EventSink (T3 Code + Jido Directive outbox).
+   Uses desk_events / desk_directives / desk_receipts tables so existing v2
+   utkik.db files upgrade cleanly without clobbering legacy history."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
-            [utkik.model :as model]
-            [sqlite :as sq])
-  (:import [java.time Instant]))
+            [sqlite :as sq]))
 
-(def ^:private schema-version 2)
+(def ^:private schema-version 3)
 
-(def ^:private schema-v1
-  ["create table if not exists events (seq integer primary key, at text not null, kind text not null, thread text, data text not null)"
-   "create table if not exists commands (id text primary key, at text not null, result text not null)"
-   "create index if not exists events_thread on events (thread, seq)"])
-
-(def ^:private schema-v2
-  ["create table if not exists outbox (id text primary key, seq integer not null, thread text, source text, payload text not null, state text not null, attempts integer not null default 0, next_at integer not null, last_error text, created_at text not null, updated_at text not null)"
-   "create index if not exists outbox_due on outbox (state, next_at, seq)"])
+(def ^:private schema-v3
+  ["create table if not exists desk_events (
+      seq integer primary key,
+      at integer not null,
+      kind text not null,
+      subject text,
+      signal_id text,
+      causation_id text,
+      correlation_id text,
+      data text not null)"
+   "create index if not exists desk_events_subject on desk_events (subject, seq)"
+   "create table if not exists desk_directives (
+      id text primary key,
+      seq integer not null,
+      lane text not null,
+      subject text,
+      kind text not null,
+      payload text not null,
+      state text not null,
+      attempts integer not null default 0,
+      next_at integer not null,
+      last_error text,
+      created_at integer not null,
+      updated_at integer not null)"
+   "create index if not exists desk_directives_due on desk_directives (state, lane, next_at, seq)"
+   "create table if not exists desk_receipts (
+      id text primary key,
+      at integer not null,
+      result text not null)"])
 
 (defn open
-  "Opens or creates the database at PATH (nil for memory) in WAL mode with
-  synchronous=full, migrating to the current schema version. SQLITE-OPTS go to
-  sqlite/open. Returns the connection."
-  [path & [sqlite-opts]]
+  [path & [opts]]
   (when path (fs/create-dirs (fs/parent (fs/absolutize path))))
-  (let [db (sq/open path sqlite-opts)]
-    (doseq [pragma ["pragma journal_mode=wal" "pragma synchronous=full"]]
-      (sq/query db pragma))
-    (let [ver (long (:user_version (first (sq/query db "pragma user_version"))))]
+  (let [db (sq/open path opts)]
+    (doseq [p ["pragma journal_mode=wal"
+               "pragma synchronous=full"
+               "pragma busy_timeout=5000"]]
+      (sq/query db p))
+    (let [ver (long (or (:user_version (first (sq/query db "pragma user_version"))) 0))]
       (when (< ver schema-version)
         (sq/with-transaction db
-          (when (zero? ver)
-            (doseq [ddl schema-v1] (sq/execute! db ddl)))
-          (when (< ver 2)
-            (doseq [ddl schema-v2] (sq/execute! db ddl)))
+          (doseq [ddl schema-v3] (sq/execute! db ddl))
           (sq/execute! db (str "pragma user_version=" schema-version)))))
     db))
 
 (def close! sq/close!)
 
-(defn- read-event [{:keys [seq at kind thread data]}]
-  {:seq seq :at at :kind (keyword kind) :thread thread :data (edn/read-string data)})
+(defn- decode-event [{:keys [seq at kind subject signal_id causation_id correlation_id data]}]
+  {:seq seq
+   :at at
+   :kind (keyword kind)
+   :subject subject
+   :signal-id signal_id
+   :causation-id causation_id
+   :correlation-id correlation_id
+   :data (edn/read-string data)})
 
-(defn last-seq [db]
-  (:seq (first (sq/query db "select coalesce(max(seq), 0) as seq from events"))))
-
-(defn events
-  [db {:keys [after thread limit] :or {after 0 limit 1000}}]
-  (mapv read-event
-        (if thread
-          (sq/query db ["select * from events where seq > ? and thread = ? order by seq limit ?" after thread limit])
-          (sq/query db ["select * from events where seq > ? order by seq limit ?" after limit]))))
-
-(defn replay
-  [db]
-  (transduce (map read-event) (completing model/fold) model/empty-state
-             (sq/query db "select * from events order by seq")))
-
-(defn- parse-ms [iso]
-  (try (.toEpochMilli (Instant/parse iso))
-       (catch Exception _ (System/currentTimeMillis))))
-
-(defn- read-outbox [{:keys [id seq thread source payload state attempts next_at last_error created_at updated_at]}]
-  {:id id :seq seq :thread thread
-   :source (when source (keyword source))
+(defn- decode-directive [{:keys [id seq lane subject kind payload state attempts next_at last_error created_at updated_at]}]
+  {:id id
+   :seq seq
+   :lane (keyword lane)
+   :subject subject
+   :kind (keyword kind)
    :payload (edn/read-string payload)
    :state (keyword state)
-   :attempts attempts :next-at next_at :last-error last_error
-   :created-at created_at :updated-at updated_at})
+   :attempts attempts
+   :next-at next_at
+   :last-error last_error
+   :created-at created_at
+   :updated-at updated_at})
 
-(defn due-outbox
-  [db now-ms limit]
-  (mapv read-outbox
-        (sq/query db ["select * from outbox where state = 'pending' and next_at <= ? order by seq, id limit ?"
-                      (long now-ms) (long (or limit 64))])))
+(defn last-seq [db]
+  (long (or (:seq (first (sq/query db "select coalesce(max(seq), 0) as seq from desk_events"))) 0)))
 
-(defn outbox-rows
-  [db & [{:keys [state thread limit]}]]
-  (let [clauses (cond-> []
-                  state (conj ["state = ?" (name state)])
-                  thread (conj ["thread = ?" (str thread)]))
-        where (when (seq clauses) (str " where " (apply str (interpose " and " (map first clauses)))))
-        params (mapv second clauses)
-        sql (str "select * from outbox" where " order by seq, id limit ?")]
-    (mapv read-outbox (sq/query db (into [sql] (conj params (long (or limit 200))))))))
+(defn all-events [db]
+  (mapv decode-event (sq/query db "select * from desk_events order by seq")))
 
-(defn mark-outbox-done! [db id now-iso]
-  (sq/execute! db ["update outbox set state = 'done', last_error = null, updated_at = ? where id = ?" now-iso id]))
+(defn events-since [db after & [limit]]
+  (mapv decode-event
+        (sq/query db ["select * from desk_events where seq > ? order by seq limit ?"
+                      (long after) (long (or limit 500))])))
 
-(defn mark-outbox-retry! [db id attempts next-at err now-iso]
-  (sq/execute! db ["update outbox set state = 'pending', attempts = ?, next_at = ?, last_error = ?, updated_at = ? where id = ?"
-                   (long attempts) (long next-at) (str err) now-iso id]))
-
-(defn mark-outbox-dead! [db id attempts err now-iso]
-  (sq/execute! db ["update outbox set state = 'dead', attempts = ?, last_error = ?, updated_at = ? where id = ?"
-                   (long attempts) (str err) now-iso id]))
+(defn receipt [db id]
+  (when-let [row (first (sq/query db ["select result from desk_receipts where id = ?" (str id)]))]
+    (edn/read-string (:result row))))
 
 (defn commit!
-  "Runs DECIDE, a function from state to {:events :result :outbound ...},
-  against STATE in one transaction under command ID. If ID ran before,
-  returns its stored result and writes nothing. Any :outbound decisions are
-  inserted into the outbox table in the same transaction. Returns
-  {:state :result :events :repeat? :outbox ...}. SETTLE (fn [db]) writes more
-  in the same transaction, also for an ID that ran before. A refusal rolls
-  back and rethrows."
-  [db state id now-iso decide & [settle]]
-  (sq/with-transaction db
-    (when settle (settle db))
-    (if-let [row (first (sq/query db ["select result from commands where id = ?" id]))]
-      {:state state :result (edn/read-string (:result row)) :events [] :outbox [] :repeat? true}
-      (let [{:keys [events result outbound] :as answer} (decide state)
-            base (:last-seq state)
-            events (vec (map-indexed (fn [i e] (assoc e :seq (+ base i 1) :at now-iso)) events))
-            new-state (reduce model/fold state events)
-            now-ms (parse-ms now-iso)
-            out-seq (:last-seq new-state)
-            outbox-ids (vec (for [[i d] (map-indexed vector outbound)]
-                              (let [oid (str id "/dispatch-" i)
-                                    tid (:thread d)
-                                    t (get-in new-state [:threads tid])
-                                    src (or (:source d)
-                                            (when (get-in d [:card :stale-meta :varv-thread]) :varv)
-                                            (when (get-in d [:card :stale-meta :acp-run-id]) :agy)
-                                            (when (= :ticket (:source t))
-                                              (case (get-in t [:jump :kind])
-                                                :varv-thread :varv
-                                                :agy :agy
-                                                nil))
-                                            (:source t))]
-                                (sq/execute! db ["insert into outbox (id, seq, thread, source, payload, state, attempts, next_at, created_at, updated_at) values (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)"
-                                                 oid out-seq tid (some-> src name) (pr-str d) now-ms now-iso now-iso])
-                                oid)))]
-        (doseq [{:keys [seq at kind thread data]} events]
-          (sq/execute! db ["insert into events (seq, at, kind, thread, data) values (?, ?, ?, ?, ?)"
-                           seq at (name kind) thread (pr-str data)]))
-        (sq/execute! db ["insert into commands (id, at, result) values (?, ?, ?)" id now-iso (pr-str result)])
-        (assoc answer :state new-state :events events :outbox outbox-ids :repeat? false)))))
+  "Atomically appends EVENTS, enqueues DIRECTIVES, and optionally records RECEIPT."
+  [db {:keys [events directives receipt-id receipt-result now-ms]}]
+  (let [ts (long (or now-ms (System/currentTimeMillis)))]
+    (sq/with-transaction db
+      (let [base-seq (last-seq db)
+            numbered (map-indexed (fn [i ev] (assoc ev :seq (+ base-seq i 1))) events)]
+        (doseq [{:keys [seq at kind subject signal-id causation-id correlation-id data]} numbered]
+          (sq/execute! db
+                       ["insert into desk_events (seq, at, kind, subject, signal_id, causation_id, correlation_id, data) values (?, ?, ?, ?, ?, ?, ?, ?)"
+                        seq (long (or at ts)) (subs (str kind) 1) subject signal-id causation-id correlation-id (pr-str data)]))
+        (let [final-seq (if (seq numbered) (:seq (last numbered)) base-seq)]
+          (doseq [{:keys [id lane subject kind payload next-at]} directives]
+            (sq/execute! db
+                         ["insert or ignore into desk_directives (id, seq, lane, subject, kind, payload, state, attempts, next_at, last_error, created_at, updated_at) values (?, ?, ?, ?, ?, ?, 'pending', 0, ?, null, ?, ?)"
+                          id final-seq (name (or lane :provider)) subject (subs (str kind) 1)
+                          (pr-str payload) (long (or next-at ts)) ts ts]))
+          (when receipt-id
+            (sq/execute! db
+                         ["insert or replace into desk_receipts (id, at, result) values (?, ?, ?)"
+                          (str receipt-id) ts (pr-str receipt-result)]))
+          {:seq final-seq :events (vec numbered)})))))
+
+(defn due-directives
+  [db & [{:keys [lane now-ms limit]}]]
+  (let [ts (long (or now-ms (System/currentTimeMillis)))
+        lim (long (or limit 64))]
+    (mapv decode-directive
+          (if lane
+            (sq/query db ["select * from desk_directives where state = 'pending' and lane = ? and next_at <= ? order by seq, id limit ?"
+                          (name lane) ts lim])
+            (sq/query db ["select * from desk_directives where state = 'pending' and next_at <= ? order by seq, id limit ?"
+                          ts lim])))))
+
+(defn directives-by-state [db & [state]]
+  (mapv decode-directive
+        (if state
+          (sq/query db ["select * from desk_directives where state = ? order by seq, id limit 200" (name state)])
+          (sq/query db "select * from desk_directives order by seq desc limit 200"))))
+
+(defn mark-directive-done! [db id now-ms]
+  (sq/execute! db ["update desk_directives set state = 'done', last_error = null, updated_at = ? where id = ?"
+                   (long now-ms) id]))
+
+(defn mark-directive-retry! [db id attempts next-at err now-ms]
+  (sq/execute! db ["update desk_directives set state = 'pending', attempts = ?, next_at = ?, last_error = ?, updated_at = ? where id = ?"
+                   (long attempts) (long next-at) (str err) (long now-ms) id]))
+
+(defn mark-directive-dead! [db id err now-ms]
+  (sq/execute! db ["update desk_directives set state = 'dead', last_error = ?, updated_at = ? where id = ?"
+                   (str err) (long now-ms) id]))

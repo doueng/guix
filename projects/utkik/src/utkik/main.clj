@@ -1,266 +1,337 @@
 (ns utkik.main
-  (:require [babashka.classpath :as classpath]
-            [babashka.fs :as fs]
-            [babashka.process :as p]
-            [clojure.edn :as edn]
-            [clojure.string :as str]
-            [utkik.client :as client]))
+  "CLI and interactive Terminal Desk for `utkik` — one Z3-verified Super-Agent Desk
+   unifying agy, claude, varv, pi, and replay providers."
+  (:require [clojure.string :as str]
+            [utkik.client :as client]
+            [utkik.core :as core]
+            [utkik.lanes :as lanes]
+            [utkik.model :as model]
+            [utkik.server :as server]
+            [utkik.signal :as sig])
+  (:import [java.io BufferedReader InputStreamReader]))
 
 (def usage
-  "usage: utkik COMMAND [ARGS]
-  serve                         run the daemon (UTKIK_DATA_DIR, UTKIK_PORT)
-  status                        whether it runs, and how many decisions wait
-  list [--source S] [--all]     threads by bucket (--all adds archived and previews)
-  show ID                       one thread: cards, options, messages
-  new [--source local|agy] [--cwd DIR] [--add-dir DIR]... [--model M] [--effort E] [--mode M] TITLE [BODY]
-                                create a thread: local (L1, L2, ...), or an agy
-                                session in DIR (default home), which may work
-                                in each --add-dir too, with BODY as its first
-                                prompt
-  fork ID [TITLE]               copy an agy session with its history into a new
-                                thread; prints the new id
-  emit EDN                      send {:command :upsert-thread! :args {...}} (or a vector of them)
-  pick ID N [CARD]              draft option N (1-9, or . for the recommended one)
-  answer ID CARD TEXT           draft a free-text answer (CARD - for the thread itself)
-  note ID TEXT                  add a note to the thread
-  send ID [CARD]                send the drafted answer
-  approve ID [CARD]             approve an approval card
-  triage ID CARD accept|defer|dismiss [WHEN]
-  dismiss ID [CARD]             dismiss a card; with archive ID --dismiss, all that need you
-  snooze ID WHEN                WHEN: tomorrow, next week, YYYY-MM-DD or epoch ms
-  archive ID [--dismiss] | reopen ID | cancel ID | open ID
-  read ID...|all | unread ID...
-  register PORT                 reload the view on PORT after each change
-  policy                        show current policy version, accept-mode and spec-dir
-  budget                        show rolling 24h Claude/Gemini usage, agy's live quota and throttle flags
-  mode off|observe|auto         change inferred-work accept-mode; it outlives restarts and
-                                overrides policy.edn
-  ingest [--source S] [--inferred] [--project P] [--severity S] [--signature SIG] [--evidence F] [--attachment F]... [--async] [TEXT]
-                                ingest a trigger through the Z3 policy gate and Jev tier classifier
-  tickets | ticket ID           list tickets or show one ticket and its mandate
-  propose-plan ID SPEC SUMMARY  submit a Neon design spec (under the policy spec-dir, not the repo) for owner approval
-  approve-design ID             approve a proposed design spec and hand the ticket to Opus; a
-                                design with two or more parts gets a child ticket for each
-  escalate ID REASON            escalate an implementation design gap back to Gemini Neon
-  stop-ticket ID [REASON]       withdraw a ticket's mandate and stop it and its open child
-                                tickets permanently, cancelling their running agents
-  outbox [--state S]            inspect pending/done/dead outbox effects
-  inbox                         open the inbox in Tern")
+  "utkik — one Super-Agent Desk for agy, claude, varv, pi, and replay
 
-(defn- fail! [msg]
-  (binding [*out* *err*] (println msg))
-  (throw (ex-info msg {::exit 1})))
+usage:
+  utkik serve [--port N] [--data DIR] [--provider P]
+                                            run HTTP + SSE daemon + Web UI
+  utkik desk [--data DIR] [--provider P]    interactive Terminal Desk (embedded server)
+  utkik inbox                               alias for `utkik desk`
+  utkik ask TEXT...                         send a natural-language message to the Desk
+  utkik status                              fleet & policy overview
+  utkik list [--source S] [--all]           list active missions (one row per intent)
+  utkik show M1                             inspect a mission's runs, gate, queue, timeline
+  utkik steer M1 TEXT...                    steer (or honestly queue) on M1
+  utkik approve M1 [TEXT...]                one-move Z3-gated approval on M1
+  utkik cancel M1                           immediately stop M1 (preempts slow providers)
+  utkik mode off|observe|auto               switch inferred-signal accept mode
+  utkik policy                              show policy mode and default providers
+  utkik ingest [--source S] [--inferred] [--project P] [--severity S] ... TEXT
+                                            ingest explicit or inferred trigger via Z3 policy gate
+  utkik sync                                pull read-only snapshot from live agy/varv sensors
+  utkik signals                             show recent causal Signal trace")
 
-(defn- req! [command args]
-  (try (client/request! command args)
-       (catch clojure.lang.ExceptionInfo e
-         (fail! (str "utkik: " (some-> (:error (ex-data e)) name) ": " (ex-message e))))))
+(def ^:private ansi-reset "\u001b[0m")
+(def ^:private ansi-bold "\u001b[1m")
+(def ^:private ansi-dim "\u001b[2m")
+(def ^:private ansi-cyan "\u001b[36m")
+(def ^:private ansi-green "\u001b[32m")
+(def ^:private ansi-yellow "\u001b[33m")
+(def ^:private ansi-red "\u001b[31m")
 
-(defn- card-arg [s] (when-not (contains? #{nil "-" ""} s) s))
+(defn- glyph [att]
+  (case (keyword att)
+    :needs-you (str ansi-yellow "●" ansi-reset)
+    :stuck (str ansi-red "✖" ansi-reset)
+    :working (str ansi-cyan "◐" ansi-reset)
+    :quiet (str ansi-green "✓" ansi-reset)
+    (str ansi-dim "▪" ansi-reset)))
 
-(defn- option-arg [s]
-  (cond (= "." s) :recommended
-        (re-matches #"\d+" (str s)) (parse-long s)
-        :else (fail! (str "utkik: not an option: " s "; use 1-9 or ."))))
-
-(defn- source-tag [t] (str (some-> (:source t) name)))
-
-(defn- card-line [c]
-  (format "  [%s] %s %s v%d%s  %s" (:short-id c) (name (:kind c)) (name (:state c)) (:version c)
-          (if-let [d (:draft c)] (str " draft: " (or (:text d) (str (:option d) ". " (:label d)))) "")
-          (or (:text c) "")))
-
-(defn- column
-  [least f threads]
-  (let [width (reduce max least (map (comp count str f) threads))]
-    #(format (str "%-" width "s") (str (f %)))))
-
-(defn list-text
-  [{:keys [badge sources sections]} all]
-  (let [shown (mapcat :threads sections)
-        handle (column 10 :handle shown)
-        source (column 6 source-tag shown)
-        status (column 8 (comp name :status) shown)]
+(defn format-missions [missions]
+  (if (empty? missions)
+    "No missions yet. Just type what you want done."
     (str/join
      "\n"
-     (concat
-      [(str badge " need you"
-            (when (seq sources)
-              (str "  (" (str/join ", " (map #(str (name (:source %)) " " (:threads %)) sources)) ")")))]
-      (mapcat (fn [{:keys [title threads]}]
-                (concat ["" (str/upper-case title)]
-                        (for [t threads
-                              row (cons (str "  " (handle t) " " (source t) " " (status t) " " (:title t)
-                                             (if (pos? (:badge t)) (str "  [" (:badge t) "]") ""))
-                                        (concat (map card-line (:cards t))
-                                                (when (and all (:preview t)) [(str "             " (:preview t))])))]
-                          row)))
-              sections)))))
+     (for [m missions]
+       (let [last-r (last (:runs m))
+             ptag (if last-r (str "[" (name (keyword (:provider last-r))) "]") "[—]")
+             q-cnt (count (:queue m))
+             gate (:gate m)
+             g-str (when (and gate (= "open" (name (keyword (:state gate)))))
+                     (str "  " ansi-yellow "<- " (name (keyword (:kind gate))) ": " (:title gate) ansi-reset))]
+         (format "  %s %-4s %-10s %-17s %s%s%s"
+                 (glyph (:attention m))
+                 (:id m)
+                 ptag
+                 (name (keyword (:phase m)))
+                 (:title m)
+                 (if (pos? q-cnt) (str " " ansi-dim "(+" q-cnt " queued)" ansi-reset) "")
+                 (or g-str "")))))))
 
-(defn budget-text
-  [{:keys [claude-teq daily-claude-teq claude-ratio agy-tokens daily-agy-tokens agy-ratio
-           downgrade-varv? downgrade-agy? pause-inferred?] {:keys [at pools error]} :live-quota} now-ms]
-  (let [window (fn [label {:keys [disabled remaining-pct]}]
-                 (str label " " (cond disabled "off" remaining-pct (format "%.0f%% left" remaining-pct) :else "unknown")))
-        pool (fn [label {:keys [five-hour weekly]}] (str label ": " (window "5h" five-hour) ", " (window "week" weekly)))]
-    (str (format "claude: %d / %d teq (%.0f%%)  agy: %d / %d tok (%.0f%%)  downgrade-varv=%s  downgrade-agy=%s  pause-inferred=%s"
-                 claude-teq daily-claude-teq (* 100.0 claude-ratio)
-                 agy-tokens daily-agy-tokens (* 100.0 agy-ratio)
-                 downgrade-varv? downgrade-agy? pause-inferred?)
-         "\nagy quota  "
-         (if pools
-           (format "%s  %s  (read %d min ago)" (pool "gemini" (:gemini pools)) (pool "claude/gpt" (:claude-gpt pools))
-                   (quot (- now-ms at) 60000))
-           (str "unknown: " (or error "not read yet"))))))
+(defn format-mission-detail [m]
+  (if-not m
+    "Mission not found."
+    (let [gate (:gate m)]
+      (str/join
+       "\n"
+       (concat
+        [(str ansi-bold (:id m) ansi-reset "  " (glyph (:attention m)) " " (:title m))
+         (str ansi-dim "phase=" (name (keyword (:phase m)))
+              "  runs=" (count (:runs m))
+              "  queued=" (count (:queue m))
+              (when (:project m) (str "  project=" (:project m)))
+              ansi-reset)]
+        (when (and gate (= "open" (name (keyword (:state gate)))))
+          ["" (str ansi-yellow "OPEN GATE [" (name (keyword (:kind gate))) " v" (:version gate) "] " (:title gate) ansi-reset)
+           (when (:details gate) (str "  " (:details gate)))
+           (when (:spec gate) (str "  --- Plan ---\n  " (str/replace (:spec gate) "\n" "\n  ")))
+           (when (seq (:options gate))
+             (str "  Options: " (str/join " | " (map-indexed #(str (inc %1) ". " %2) (:options gate)))))])
+        (when (seq (:runs m))
+          (concat ["" (str ansi-bold "RUNS" ansi-reset)]
+                  (for [r (:runs m)]
+                    (str (format "  %-4s [%-6s · %-11s] %-9s %s"
+                                 (:id r) (name (keyword (:provider r))) (name (keyword (:role r)))
+                                 (name (keyword (:status r)))
+                                 (or (:external-ref r) ""))
+                         (when-not (str/blank? (str (:output r)))
+                           (str "\n       " (str/replace (str/trim (str (:output r))) "\n" "\n       ")))
+                         (when (:error r) (str "\n       " ansi-red "ERR: " (:error r) ansi-reset))))))
+        (when (seq (:queue m))
+          (concat ["" (str ansi-bold "QUEUED FOLLOW-UPS" ansi-reset)]
+                  (for [q (:queue m)] (str "  · " (:text q)))))
+        (when (seq (:timeline m))
+          (concat ["" (str ansi-bold "TIMELINE" ansi-reset)]
+                  (for [t (take-last 12 (:timeline m))]
+                    (str "  " ansi-dim (name (keyword (:from t))) ansi-reset "  " (:text t))))))))))
 
-(defn show-text [t]
-  (str/join
-   "\n"
-   (concat
-    [(format "%s  %s  %s" (:id t) (name (:status t)) (:title t))
-     (str "bucket " (name (:bucket t)) ", work " (name (:work-state t))
-          (when (:unread t) ", unread")
-          (when (:project t) (str ", project " (:project t)))
-          (when (:trouble t) (str ", trouble: " (:trouble t))))]
-    (when-let [d (:draft t)] [(str "draft: " (:text d))])
-    (when (seq (:cards t)) ["" "CARDS"])
-    (mapcat (fn [c]
-              (concat [(card-line c)]
-                      (map-indexed (fn [i o] (format "      %d. %s%s" (inc i) (if (map? o) (or (:label o) (pr-str o)) o)
-                                                     (if (#{(inc i) o} (:recommended c)) "  (recommended)" "")))
-                                   (:options c))
-                      (when (:details c) [(str "      " (:details c))])))
-            (:cards t))
-    (when (seq (:messages t)) ["" "MESSAGES"])
-    (for [m (:messages t)] (format "  %-6s %s" (name (:from m)) (:text m))))))
+(defn- format-banner [st url]
+  (let [c (:counts st)
+        p (:policy st)]
+    (str ansi-bold "utkik" ansi-reset
+         "  " (if (core/native-available?) (str ansi-green "Z3-Zig" ansi-reset) (str ansi-yellow "ref" ansi-reset))
+         "  ● " (:needs-you c) " need you · ✖ " (:stuck c) " stuck · ◐ " (:working c) " working · ✓ " (:quiet c) " quiet"
+         "  " ansi-dim "[mode:" (name (keyword (:accept-mode p)))
+         " default:" (name (keyword (:default-provider p)))
+         (when url (str " web:" url)) "]" ansi-reset)))
 
-(defn- desktop-lib []
-  (or (System/getenv "UTKIK_DESKTOP_LIB")
-      (let [d (str (fs/path (System/getProperty "user.home") "guix" "desktop" "lib"))]
-        (when (fs/exists? (fs/path d "resume.clj")) d))))
+(defn run-desk-repl!
+  [opts]
+  (let [srv (server/start! {:data-dir (:data opts)
+                            :port (or (:port opts) 0)
+                            :initial-provider (:provider opts)})
+        engine (:engine srv)
+        out-lock (Object.)
+        print-line! (fn [s] (locking out-lock (println s) (flush)))]
+    (try
+      (lanes/subscribe! engine :repl
+                        (fn [{:keys [signal-type reply]}]
+                          (when (and (string? reply)
+                                     (contains? #{:run/settled :run/failed :sensor/fleet-sync} signal-type))
+                            (print-line! (str "\n" ansi-cyan "↳ " ansi-reset reply))
+                            (locking out-lock (print "you> ") (flush)))))
+      (let [st0 {:counts (model/fleet-counts @(:state engine)) :policy (:policy @(:state engine))}]
+        (print-line! (format-banner st0 (:url srv)))
+        (print-line! (str ansi-dim "Talk naturally to your one Super-Agent. Commands: /status /missions /open M1 /sync /fleet /signals /help /quit" ansi-reset)))
+      (let [rdr (BufferedReader. (InputStreamReader. System/in "UTF-8"))]
+        (loop []
+          (locking out-lock (print "you> ") (flush))
+          (when-let [raw (.readLine rdr)]
+            (let [line (str/trim raw)]
+              (cond
+                (str/blank? line) (recur)
+                (contains? #{"/quit" "/q" "quit" "exit"} (str/lower-case line))
+                (print-line! "Goodbye.")
 
-(defn inbox! []
-  (let [env (assoc (into {} (System/getenv)) "TERN_UTKIK" "inbox")]
-    (if-let [lib (desktop-lib)]
-      (do (classpath/add-classpath lib)
-          ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env env :report {:argv ["utkik" "inbox"]} :arg0 "utkik"}))
-      (p/exec {:env env} "tern"))))
+                (= "/help" line)
+                (do (print-line!
+                     (str "Talk naturally:\n"
+                          "  \"status\" / \"what's stuck?\"        -> instant Desk ops (zero missions spawned)\n"
+                          "  \"restart all stuck\"               -> retries every failed Mission\n"
+                          "  \"design then build <task>\"        -> 1 Mission: Architect Run -> Approval Gate -> Impl Run\n"
+                          "  \"@claude <task>\" / \"@agy <task>\"  -> direct Mission on chosen provider\n"
+                          "  \"M1 also check resize\"            -> live steer (or honest queue if provider lacks steer)\n"
+                          "  \"show M1\" / \"approve M1\" / \"cancel M1\"\n"
+                          "Slash shortcuts:\n"
+                          "  /status  /missions  /open M1  /sync  /fleet  /signals  /anomaly <title>  /quit"))
+                    (recur))
 
-(defn new-args
-  [args]
-  (let [flags {"--source" :source "--cwd" :cwd "--add-dir" :dirs "--model" :model "--effort" :effort "--mode" :mode}]
-    (loop [[x & more] args o {} pos []]
-      (cond (nil? x) (let [[title body & extra] pos]
-                       (when (or (str/blank? title) (seq extra)) (fail! usage))
-                       (cond-> (assoc o :title title)
-                         body (assoc :body body)
-                         (:source o) (update :source keyword)
-                         (:dirs o) (update :dirs (partial mapv #(str (fs/absolutize %))))
-                         (:cwd o) (update :cwd #(str (fs/absolutize %)))))
-            (flags x) (if (or (empty? more) (str/starts-with? (first more) "--"))
-                        (fail! (str "utkik new: " x " needs a value"))
-                        (recur (rest more)
-                               (if (= "--add-dir" x)
-                                 (update o :dirs (fnil conj []) (first more))
-                                 (assoc o (flags x) (first more)))
-                               pos))
-            (str/starts-with? x "--") (fail! (str "utkik new: unknown flag " x))
-            :else (recur more o (conj pos x))))))
+                (= "/status" line)
+                (let [st @(:state engine)]
+                  (print-line! (format-banner {:counts (model/fleet-counts st) :policy (:policy st)} (:url srv)))
+                  (print-line! (format-missions (model/sorted-missions st)))
+                  (recur))
 
-(defn- emit! [s]
-  (let [x (try (edn/read-string s) (catch Exception e (fail! (str "utkik emit: not EDN: " (ex-message e)))))
-        reqs (if (map? x) [x] x)]
-    (doseq [r reqs]
-      (when-not (and (map? r) (:command r)) (fail! "utkik emit: each request is {:command kw :args map}"))
-      (prn (req! (:command r) (:args r))))))
+                (= "/missions" line)
+                (do (print-line! (format-missions (model/sorted-missions @(:state engine) {:include-archived true})))
+                    (recur))
 
-(defn ingest-args
-  [args]
-  (let [flags {"--source" :source "--actor" :actor "--project" :project "--severity" :severity
-               "--signature" :signature "--evidence" :evidence "--fix" :fix "--id" :id "--title" :title
-               "--attachment" :attachments}]
-    (loop [[x & more] args o {} pos []]
-      (cond (nil? x) (let [text (str/join " " pos)]
-                       (when (and (str/blank? text) (empty? (:attachments o))) (fail! usage))
-                       (cond-> (assoc o :text text)
-                         (:source o) (update :source keyword)
-                         (:actor o) (update :actor keyword)
-                         (:severity o) (update :severity keyword)
-                         (:attachments o) (update :attachments (partial mapv #(str (fs/absolutize %))))))
-            (= "--inferred" x) (recur more (assoc o :kind :inferred) pos)
-            (= "--async" x) (recur more (assoc o :async true) pos)
-            (flags x) (if (or (empty? more) (str/starts-with? (first more) "--"))
-                        (fail! (str "utkik ingest: " x " needs a value"))
-                        (recur (rest more)
-                               (if (= "--attachment" x)
-                                 (update o :attachments (fnil conj []) (first more))
-                                 (assoc o (flags x) (first more)))
-                               pos))
-            (str/starts-with? x "--") (fail! (str "utkik ingest: unknown flag " x))
-            :else (recur more o (conj pos x))))))
+                (str/starts-with? line "/open ")
+                (let [mid (str/upper-case (str/trim (subs line 6)))
+                      m (get-in @(:state engine) [:missions mid])]
+                  (print-line! (format-mission-detail (when m (merge m (model/mission-attention m)))))
+                  (recur))
 
-(defn run
-  [[cmd & args]]
-  (let [[a b c d] args
-        need (fn [n] (when (< (count args) n) (fail! usage)))]
-    (case cmd
-      "serve" ((requiring-resolve 'utkik.server/serve!) {})
-      "status" (let [{:keys [seq threads badge]} (req! :ping {})]
-                 (println (format "utkik serving %s: %d threads, %s need you, event %d" (client/data-dir) threads (or badge "?") seq)))
-      "list" (let [opts (loop [[x & more] args o {}]
-                          (cond (nil? x) o
-                                (= "--all" x) (recur more (assoc o :all true))
-                                (= "--source" x) (recur (rest more) (assoc o :source (some-> (first more) keyword)))
-                                :else (fail! (str "utkik list: unknown argument " x))))]
-               (println (list-text (req! :sections {:source (:source opts) :include-archived (:all opts)}) (:all opts))))
-      "show" (do (need 1) (println (show-text (req! :thread {:id a}))))
-      "new" (do (need 1) (println (req! :new-thread! (new-args args))))
-      "fork" (do (need 1) (println (req! :fork-thread! (cond-> {:thread a}
-                                                           (next args) (assoc :title (str/join " " (rest args)))))))
-      "emit" (do (need 1) (emit! a))
-      "pick" (do (need 2) (prn (req! :pick! {:thread a :option (option-arg b) :card (card-arg c)})))
-      "answer" (do (need 3) (prn (req! :answer! {:thread a :card (card-arg b) :text (str/join " " (drop 2 args))})))
-      "note" (do (need 2) (prn (req! :note! {:thread a :text (str/join " " (rest args))})))
-      "send" (do (need 1) (prn (req! :send! {:thread a :card (card-arg b)})))
-      "approve" (do (need 1) (prn (req! :approve! {:thread a :card (card-arg b)})))
-      "triage" (do (need 3) (prn (req! :triage! {:thread a :card (card-arg b) :decision (keyword c)
-                                                       :until (when d (str/join " " (drop 3 args)))})))
-      "dismiss" (do (need 1) (prn (req! :dismiss! {:thread a :card (card-arg b)})))
-      "snooze" (do (need 2) (prn (req! :snooze! {:thread a :until (str/join " " (rest args))})))
-      "archive" (do (need 1)
-                    (when-not (contains? #{nil "--dismiss"} b) (fail! (str "utkik archive: unknown argument " b)))
-                    (prn (req! :archive! (cond-> {:thread a} b (assoc :dismiss true)))))
-      "reopen" (do (need 1) (prn (req! :reopen! {:thread a})))
-      "cancel" (do (need 1) (prn (req! :cancel! {:thread a})))
-      "open" (do (need 1) (prn (req! :open! {:thread a})))
-      "read" (do (need 1) (prn (req! :read! (if (= ["all"] args) {:all true} {:threads (vec args)}))))
-      "unread" (do (need 1) (doseq [id args] (prn (req! :unread! {:thread id}))))
-      "register" (do (need 1) (prn (req! :register-view! {:port a})))
-      "policy" (let [{:keys [policy-ver accept-mode spec-dir]} (req! :policy {})]
-                 (println (format "policy %s  accept-mode=%s  spec-dir=%s" policy-ver (name accept-mode) spec-dir)))
-      "budget" (println (budget-text (req! :budget {}) (System/currentTimeMillis)))
-      "mode" (do (need 1) (prn (req! :set-accept-mode! {:mode (keyword a)})))
-      "ingest" (do (need 1) (prn (req! :ingest! (ingest-args args))))
-      "tickets" (doseq [{:keys [id phase title mandate]} (req! :tickets {})]
-                  (println (format "%-6s %-24s %-14s %s" id (name phase) (name (:tier mandate)) title)))
-      "ticket" (do (need 1) (prn (req! :ticket {:id a})))
-      "propose-plan" (do (need 3)
-                         (let [spec (str (fs/absolutize (fs/expand-home b)))]
-                           (when-not (fs/regular-file? spec) (fail! (str "utkik propose-plan: no spec file " spec)))
-                           (prn (req! :propose-plan! {:ticket a :spec-path spec :spec-body (slurp spec)
-                                                      :summary (str/join " " (drop 2 args))}))))
-      "approve-design" (do (need 1) (prn (req! :approve-design! {:ticket a})))
-      "escalate" (do (need 2) (prn (req! :escalate-design! {:ticket a :reason (str/join " " (rest args))})))
-      "stop-ticket" (do (need 1) (prn (req! :stop-ticket! {:ticket a :reason (when b (str/join " " (rest args)))})))
-      "outbox" (doseq [r (req! :outbox (when (and (= "--state" a) b) {:state (keyword b)}))]
-                 (prn (select-keys r [:id :state :source :thread :attempts :last-error])))
-      "inbox" (inbox!)
-      ("help" "--help" "-h" nil) (println usage)
-      (fail! (str "utkik: unknown command " cmd "\n" usage)))))
+                (= "/sync" line)
+                (do (let [res (lanes/dispatch-signal! engine (sig/make-signal {:type :desk/message :source :desk :actor :owner :data {:text "sync fleet"}}))]
+                      (print-line! (str ansi-green "│ " ansi-reset (:reply res))))
+                    (recur))
+
+                (= "/fleet" line)
+                (let [snap (:fleet-snapshot (server/snapshot engine))]
+                  (if-not (or (:updated-at snap) (seq (:agy snap)) (seq (:varv snap)))
+                    (print-line! "No external fleet snapshot yet. Run /sync first.")
+                    (print-line!
+                     (str/join "\n"
+                               (concat [(format "External Fleet Snapshot (agy:%d varv:%d)" (count (:agy snap)) (count (:varv snap)))]
+                                       (for [item (take 14 (concat (:agy snap) (:varv snap)))]
+                                         (format "  %-10s [%-5s] %-8s %s" (:handle item) (:source item) (:status item) (:title item)))))))
+                  (recur))
+
+                (= "/signals" line)
+                (let [sigs (take-last 15 (:signals @(:state engine)))]
+                  (print-line! (if (seq sigs) (str/join "\n" (map sig/summarize sigs)) "No signals yet."))
+                  (recur))
+
+                (str/starts-with? line "/anomaly ")
+                (let [title (str/trim (subs line 9))]
+                  (try
+                    (let [res (lanes/dispatch-signal! engine (sig/make-signal {:type :sensor/anomaly :source :obs :actor :system :explicit? false
+                                                                               :data {:title title :severity :high :details "Simulated obs anomaly"}}))]
+                      (print-line! (str ansi-green "│ " ansi-reset (:reply res))))
+                    (catch Throwable e (print-line! (str ansi-red "err: " (ex-message e) ansi-reset))))
+                  (recur))
+
+                :else
+                (do
+                  (try
+                    (let [res (lanes/dispatch-signal! engine (sig/make-signal {:type :desk/message :source :desk :actor :owner :data {:text line}}))]
+                      (doseq [l (str/split-lines (str (:reply res)))]
+                        (print-line! (str ansi-green "│ " ansi-reset l))))
+                    (catch Throwable e
+                      (print-line! (str ansi-red "utkik error: " (ex-message e) ansi-reset))))
+                  (recur)))))))
+      (finally
+        ((:stop! srv))))))
+
+(defn- parse-flags [args]
+  (let [val-flags #{"--data" "--port" "--provider" "--url" "--source" "--actor" "--project"
+                    "--severity" "--signature" "--evidence" "--fix" "--id" "--title" "--attachment"}]
+    (loop [[x & more] args opts {} pos []]
+      (cond
+        (nil? x) [opts pos]
+        (= "--all" x) (recur more (assoc opts :all true) pos)
+        (= "--inferred" x) (recur more (assoc opts :inferred true) pos)
+        (= "--async" x) (recur more (assoc opts :async true) pos)
+        (val-flags x) (let [k (keyword (subs x 2))]
+                        (recur (rest more) (assoc opts k (first more)) pos))
+        :else (recur more opts (conj pos x))))))
 
 (defn -main [& args]
-  (try (run args)
-       (catch clojure.lang.ExceptionInfo e
-         (if-let [code (::exit (ex-data e))]
-           (System/exit code)
-           (throw e)))))
+  (let [[opts pos] (parse-flags args)
+        [cmd & rest-pos] pos
+        copts {:dir (:data opts) :url (:url opts)}]
+    (try
+      (case (or cmd "help")
+        ("help" "-h" "--help") (println usage)
+
+        ("desk" "inbox") (run-desk-repl! (cond-> opts (:port opts) (update :port parse-long)))
+
+        "serve"
+        (let [srv (server/start! {:data-dir (:data opts)
+                                  :port (or (some-> (:port opts) parse-long) 0)
+                                  :initial-provider (:provider opts)})]
+          (println (format "utkik serving %s at %s (core=%s)"
+                           (:data-dir srv) (:url srv)
+                           (if (core/native-available?) "Z3-Zig" "ref")))
+          (flush)
+          (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable (:stop! srv)))
+          @(promise))
+
+        "status"
+        (let [st (client/get-json "/api/state" copts)]
+          (println (format-banner st (:url (client/endpoint (:data opts)))))
+          (println (format-missions (remove #(= "archived" (name (keyword (:attention %)))) (:missions st)))))
+
+        "list"
+        (let [st (client/get-json "/api/state" copts)
+              src (:source opts)]
+          (cond
+            (= "agy" src)
+            (doseq [item (get-in st [:fleet-snapshot :agy])]
+              (println (format "  %-10s %-6s %-8s %s" (:handle item) "agy" (:status item) (:title item))))
+            (= "varv" src)
+            (doseq [item (get-in st [:fleet-snapshot :varv])]
+              (println (format "  %-10s %-6s %-8s %s" (:handle item) "varv" (:status item) (:title item))))
+            :else
+            (let [ms (if (:all opts) (:missions st)
+                         (remove #(= "archived" (name (keyword (:attention %)))) (:missions st)))]
+              (println (format-missions ms)))))
+
+        "show"
+        (let [mid (str/upper-case (str (first rest-pos)))
+              st (client/get-json "/api/state" copts)
+              m (some #(when (= mid (:id %)) %) (:missions st))]
+          (println (format-mission-detail m)))
+
+        "ask"
+        (let [r (client/post-json "/api/desk" {:text (str/join " " rest-pos) :source "cli" :project (:project opts)} copts)]
+          (println (:reply r)))
+
+        "ingest"
+        (let [txt (str/join " " rest-pos)
+              r (client/post-json "/api/cmd"
+                                  {:command "ingest!"
+                                   :args (cond-> {:text txt
+                                                  :source (or (:source opts) (if (:inferred opts) "obs" "cli"))
+                                                  :kind (if (:inferred opts) "inferred" "explicit")}
+                                           (:actor opts) (assoc :actor (:actor opts))
+                                           (:project opts) (assoc :project (:project opts))
+                                           (:severity opts) (assoc :severity (:severity opts))
+                                           (:title opts) (assoc :title (:title opts)))}
+                                  copts)]
+          (prn (:ok r)))
+
+        "steer"
+        (let [[mid & txt] rest-pos
+              r (client/post-json "/api/signal" {:type "mission/steer" :source "cli"
+                                                 :subject (str/upper-case (str mid))
+                                                 :data {:text (str/join " " txt)}} copts)]
+          (println (:reply r)))
+
+        "approve"
+        (let [[mid & txt] rest-pos
+              r (client/post-json "/api/signal" {:type "gate/resolve" :source "cli"
+                                                 :subject (str/upper-case (str mid))
+                                                 :data {:action "approve" :text (str/join " " txt)}} copts)]
+          (println (:reply r)))
+
+        "cancel"
+        (let [mid (str/upper-case (str (first rest-pos)))
+              r (client/post-json "/api/signal" {:type "mission/cancel" :source "cli" :subject mid} copts)]
+          (println (:reply r)))
+
+        "mode"
+        (let [r (client/post-json "/api/signal" {:type "policy/set-mode" :source "cli" :data {:mode (first rest-pos)}} copts)]
+          (println (:reply r)))
+
+        "policy"
+        (let [p (client/get-json "/api/policy" copts)]
+          (println (format "accept-mode=%s  default=%s  architect=%s  implementer=%s"
+                           (:accept-mode p) (:default-provider p) (:architect-provider p) (:implementer-provider p))))
+
+        "sync"
+        (let [r (client/post-json "/api/desk" {:text "sync fleet" :source "cli"} copts)]
+          (println (:reply r)))
+
+        "signals"
+        (let [st (client/get-json "/api/state" copts)]
+          (doseq [s (:signals st)]
+            (println (sig/summarize (update s :type keyword)))))
+
+        (do (binding [*out* *err*] (println (str "utkik: unknown command " cmd "\n" usage)))
+            (System/exit 1)))
+      (catch clojure.lang.ExceptionInfo e
+        (binding [*out* *err*] (println (ex-message e)))
+        (System/exit (or (:exit (ex-data e)) 1))))))

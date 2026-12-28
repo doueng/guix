@@ -1,1330 +1,951 @@
 (ns utkik.model
+  "Pure Jido-style `cmd(state, signal) -> {:state :events :directives :reply}` engine.
+   Zero I/O: all invariants are enforced by the Z3-verified Malm/Zig core (`utkik.core`)."
   (:require [clojure.string :as str]
-            [utkik.core :as core]
-            [utkik.jev :as jev]
-            [utkik.policy :as policy])
-  (:import [java.time Instant LocalDate LocalTime ZoneId ZonedDateTime DayOfWeek]
-           [java.time.temporal TemporalAdjusters]))
+            [utkik.core :as core]))
 
-(def empty-state {:threads {} :cards {} :messages {} :tickets {} :assignments {} :triggers {} :usage [] :last-seq 0})
+(def default-providers
+  {:replay {:id :replay :label "Replay" :role :general :healthy true :rate-limited false
+            :can-workspace false :can-fork true :can-steer true :can-stream true}
+   :agy    {:id :agy :label "Antigravity" :role :architect :healthy true :rate-limited false
+            :can-workspace false :can-fork true :can-steer false :can-stream true}
+   :varv   {:id :varv :label "Varv (Opus)" :role :implementer :healthy true :rate-limited false
+            :can-workspace true :can-fork false :can-steer true :can-stream true}
+   :claude {:id :claude :label "Claude CLI" :role :implementer :healthy true :rate-limited false
+            :can-workspace true :can-fork false :can-steer false :can-stream true}
+   :pi     {:id :pi :label "Pi" :role :fast :healthy true :rate-limited false
+            :can-workspace true :can-fork false :can-steer false :can-stream true}})
 
-(declare budget-status open-ticket?)
+(def empty-state
+  {:seq 0
+   :policy {:accept-mode :auto
+            :default-provider :claude
+            :architect-provider :agy
+            :implementer-provider :varv
+            :sources {:desk  {:enabled true :owner true}
+                      :cli   {:enabled true :owner true}
+                      :web   {:enabled true :owner true}
+                      :phone {:enabled true :owner true}
+                      :tern  {:enabled true :owner true}
+                      :popup {:enabled true :owner true}
+                      :voice {:enabled true :owner true}
+                      :local {:enabled true :owner true}
+                      :agy   {:enabled true :owner false :inferred true}
+                      :sensor {:enabled true :owner false :inferred true}
+                      :obs   {:enabled true :owner false :inferred true}
+                      :sim   {:enabled true :owner false :inferred true}
+                      :dedup {:enabled true :owner false :inferred true}}
+            :rules [{:id :obs-anomaly :source :obs :severities #{:high :medium} :provider :varv}
+                    {:id :sim-finding :source :sim :severities #{:high :medium} :provider :varv}
+                    {:id :dedup-gc :source :dedup :severities #{:high :medium :low} :provider :varv}
+                    {:id :agy-hook :source :agy :severities #{:high :medium :low} :provider :agy}
+                    {:id :sensor-stuck :source :sensor :severities #{:high :medium} :provider :agy}]}
+   :providers default-providers
+   :desk []
+   :missions {}
+   :fleet-snapshot {:updated-at nil :agy [] :varv [] :hooks {}}
+   :signals []
+   :next-mission 1
+   :next-run 1
+   :next-gate 1
+   :next-directive 1})
 
-(def thread-fields
-  [:id :source :external-id :handle :title :preview :project :jump :work-state :trouble
-   :updated-at :created-at :milestone-seq :read-seq :snoozed-until :archived-at :draft :meta
-   :final :final-from])
+(defn- append-bounded [v x limit]
+  (let [v2 (conj (vec v) x)]
+    (if (> (count v2) limit) (subvec v2 (- (count v2) limit)) v2)))
 
-(def connector-fields
-  "The thread fields a connector owns; utkik owns the rest."
-  [:handle :title :preview :project :jump :work-state :trouble :updated-at :meta :final :final-from])
+(defn active-run [mission]
+  (when-let [rid (:active-run-id mission)]
+    (some #(when (= rid (:id %)) %) (:runs mission))))
 
-(def card-fields
-  [:id :thread :short-id :kind :state :version :text :options :recommended :details :evidence
-   :severity :why :due :due-at :blocking :stale-meta :seq :draft :dismissed-at])
+(defn mission-flags [mission]
+  (let [gate (:gate mission)
+        open-gate? (and gate (= :open (:state gate)))
+        active? (boolean (when-let [r (active-run mission)]
+                           (contains? #{:starting :running} (:status r))))
+        failed? (or (= :failed (:phase mission))
+                    (and (not active?)
+                         (= :failed (:status (last (:runs mission))))))]
+    {:has-open-gate open-gate?
+     :has-failed-run failed?
+     :has-active-run active?
+     :has-queued-prompt (boolean (seq (:queue mission)))
+     :archived (boolean (:archived mission))}))
 
-(def card-content
-  "The card fields a connector sets; a change to any of them bumps :version."
-  [:kind :text :options :recommended :details :evidence :severity :why :due :due-at :blocking :stale-meta])
+(defn mission-attention [mission]
+  (let [flags (mission-flags mission)
+        open-gates (if (:has-open-gate flags) 1 0)]
+    (core/classify-attention flags open-gates)))
 
-(defn refuse!
-  "Throws the refusal ERROR (a keyword) with MESSAGE; the server answers
-  {:error ERROR :message MESSAGE}."
-  ([error message] (refuse! error message {}))
-  ([error message data] (throw (ex-info message (assoc data :error error)))))
+(defn sorted-missions
+  [state & [{:keys [include-archived]}]]
+  (->> (vals (:missions state))
+       (map (fn [m] (merge m (mission-attention m))))
+       (filter #(or include-archived (not= :archived (:attention %))))
+       (sort-by (fn [m] [(- (:rank m)) (- (long (or (:updated-at m) 0)))]))
+       vec))
+
+(defn fleet-counts [state]
+  (let [ms (vals (:missions state))
+        atts (map (comp :attention mission-attention) ms)]
+    {:total (count ms)
+     :needs-you (count (filter #{:needs-you} atts))
+     :stuck (count (filter #{:stuck} atts))
+     :working (count (filter #{:working} atts))
+     :quiet (count (filter #{:quiet} atts))
+     :archived (count (filter #{:archived} atts))}))
+
+;; --- Pure Event Folding ---
+
+(defn- update-run [runs rid f]
+  (mapv (fn [r] (if (= rid (:id r)) (f r) r)) runs))
+
+(defn- add-timeline [m entry]
+  (update m :timeline append-bounded entry 200))
 
 (defn fold
-  "STATE after event E. An event's :data may carry :thread-fields (merged into
-  its thread), :card (the card's whole new value), :message (appended),
-  :ticket, :assignment, :trigger, :accept-mode (the owner's, over the policy
-  file's), and the flags :milestone, :archive and :read, which stamp the thread
-  with the event's own seq."
-  [state {:keys [seq thread data]}]
-  (let [{:keys [thread-fields card message milestone archive read ticket assignment trigger usage accept-mode]} data]
-    (cond-> (assoc state :last-seq seq)
-      thread-fields (update-in [:threads thread] merge thread-fields)
-      message (update-in [:messages thread] (fnil conj []) (assoc message :seq seq))
-      card (assoc-in [:cards (:id card)] (assoc card :seq seq))
-      ticket (assoc-in [:tickets (:id ticket)] (assoc ticket :seq seq))
-      assignment (assoc-in [:assignments (:id assignment)] (assoc assignment :seq seq))
-      trigger (assoc-in [:triggers (:id trigger)] (assoc trigger :seq seq))
-      usage (update :usage (fn [xs] (let [v (conj (or xs []) (assoc usage :seq seq))]
-                                      (if (> (count v) 2000) (subvec v (- (count v) 2000)) v))))
-      accept-mode (assoc :accept-mode accept-mode)
-      milestone (assoc-in [:threads thread :milestone-seq] seq)
-      archive (assoc-in [:threads thread :archived-at] seq)
-      read (assoc-in [:threads thread :read-seq] seq))))
-
-(defn iso [now-ms] (str (Instant/ofEpochMilli now-ms)))
-
-(def ^:private morning (LocalTime/of 9 0))
-
-(defn- at-morning ^long [^LocalDate d ^ZoneId zone]
-  (.toEpochMilli (.toInstant (ZonedDateTime/of d morning zone))))
-
-(defn parse-until
-  "Epoch ms for a snooze or defer deadline: epoch ms (a number or digits),
-  `tomorrow`, `next week` (Monday), or YYYY-MM-DD, the last three at 09:00 in
-  ZONE. Refuses anything else with :invalid."
-  ([when-arg now-ms] (parse-until when-arg now-ms (ZoneId/systemDefault)))
-  ([when-arg now-ms ^ZoneId zone]
-   (let [today (.toLocalDate (ZonedDateTime/ofInstant (Instant/ofEpochMilli now-ms) zone))
-         s (when (or (string? when-arg) (keyword? when-arg)) (str/lower-case (str/trim (name when-arg))))]
-     (cond
-       (integer? when-arg) (long when-arg)
-       (nil? s) (refuse! :invalid "a deadline is needed: tomorrow, next week, YYYY-MM-DD or epoch ms")
-       (re-matches #"\d{10,}" s) (parse-long s)
-       (= s "tomorrow") (at-morning (.plusDays today 1) zone)
-       (#{"next week" "next-week" "nextweek"} s)
-       (at-morning (.with today (TemporalAdjusters/next DayOfWeek/MONDAY)) zone)
-       (re-matches #"\d{4}-\d{2}-\d{2}" s)
-       (try (at-morning (LocalDate/parse s) zone)
-            (catch Exception _ (refuse! :invalid (str "not a date: " s))))
-       :else (refuse! :invalid (str "not a deadline: " when-arg "; use tomorrow, next week, YYYY-MM-DD or epoch ms"))))))
-
-(defn thread-id
-  [source external-id]
-  (str (name source) ":" external-id))
-
-(defn resolve-thread
-  "The id of the thread REF names, a canonical id or a handle that matches
-  exactly one thread. Refuses :not-found or :ambiguous."
-  [state ref]
-  (let [ref (some-> ref str)
-        threads (:threads state)]
-    (cond
-      (str/blank? ref) (refuse! :invalid "a thread is needed")
-      (contains? threads ref) ref
-      :else (let [hits (sort (keep (fn [[id t]] (when (or (= ref (:handle t)) (= ref (:external-id t))) id)) threads))]
-              (case (count hits)
-                0 (refuse! :not-found (str "no thread " ref))
-                1 (first hits)
-                (refuse! :ambiguous (str ref " names " (str/join ", " hits) "; use the full id")
-                         {:candidates (vec hits)}))))))
-
-(defn- card-order [c] [(or (some-> (:short-id c) str parse-long) Long/MAX_VALUE) (str (:short-id c))])
-
-(defn thread-cards
-  [state tid]
-  (->> (vals (:cards state)) (filter #(= tid (:thread %))) (sort-by card-order) vec))
-
-(def ^:private takes-dismiss?
-  (memoize (fn [state kind]
-             (contains? (core/step-card {:state state :kind kind :action :dismiss
-                                         :expected-ver 0 :current-ver 0 :owner-confirmed true})
-                        :ok))))
-
-(defn live?
-  "Whether CARD still takes owner actions. Every kind takes :dismiss in
-  exactly its live states, so utkik.core's answer to a dismiss is the test."
-  [{:keys [state kind]}]
-  (takes-dismiss? state kind))
-
-(defn- card-ref [tid ref]
-  (let [ref (str ref)]
-    (if (str/includes? ref "/") ref (str tid "/" ref))))
-
-(defn- pick-card
-  [state tid ref pred what]
-  (if (some? ref)
-    (or (get-in state [:cards (card-ref tid ref)])
-        (refuse! :not-found (str "no card " ref " on " tid)))
-    (let [hits (filter pred (thread-cards state tid))]
-      (case (count hits)
-        0 (refuse! :not-found (str "no " what " card on " tid))
-        1 (first hits)
-        (refuse! :ambiguous (str tid " has " (count hits) " " what " cards: "
-                                 (str/join ", " (map :short-id hits)) "; name one"))))))
-
-(def bucket-titles
-  {:needs-decision "Needs you" :stuck "Stuck" :working "Working" :waiting-external "Waiting on others"
-   :unread "Unread" :quiet "Quiet" :snoozed "Snoozed" :archived "Archived"})
-
-(defn- blocking? [card] (if (some? (:blocking card)) (boolean (:blocking card)) (not= :triage (:kind card))))
-
-(defn- open-blocking?
-  [card]
-  (and (not= :triage (:kind card)) (blocking? card) (live? card)))
-
-(defn- due-triage?
-  [now-ms card]
-  (and (= :triage (:kind card))
-       (contains? #{:high :medium nil} (some-> (:severity card) keyword))
-       (live? card)
-       (or (nil? (:due-at card)) (core/snooze-due? (:due-at card) now-ms))))
-
-(defn- asks-owner? [now-ms card] (or (open-blocking? card) (due-triage? now-ms card)))
-
-(defn- effective-work-state
-  "The parts of a split ticket do its work, so it waits. Logs written before
-  U45 recorded such a ticket as :working, beside its parts."
-  [state t]
-  (let [ticket (when (= :ticket (:source t)) (get-in state [:tickets (:external-id t)]))]
-    (if (and (= :working (:work-state t)) (= :implementing (:phase ticket)) (seq (:children ticket)))
-      :waiting
-      (:work-state t))))
-
-(defn- view-threads
-  [state now-ms pairs]
-  (let [rows (mapv (fn [[t cards]]
-                     (let [live (filterv live? cards)]
-                       {:t (assoc t :work-state (effective-work-state state t)) :live live
-                        :ob (count (filter open-blocking? live))
-                        :dt (count (filter #(due-triage? now-ms %) live))
-                        :sent (some #(= :dispatched (:state %)) cards)}))
-                   pairs)]
-    (mapv (fn [{:keys [t live ob dt]} classes]
-            (merge t classes {:badge (+ ob dt) :cards live}))
-          rows
-          (core/classify-threads now-ms
-                                 (for [{:keys [t ob dt sent]} rows]
-                                   {:milestone-seq (:milestone-seq t 0) :read-seq (:read-seq t 0)
-                                    :snoozed-until (:snoozed-until t) :archived (:archived-at t)
-                                    :open-blocking ob :due-triage dt :has-trouble (some? (:trouble t))
-                                    :work-state (:work-state t) :has-pending-sent sent})))))
-
-(defn- whole [state view cards]
-  (assoc view :cards cards :messages (get-in state [:messages (:id view)] [])))
-
-(defn full-view
-  "Thread TID whole: its view with every card, live or not, and its :messages."
-  [state now-ms tid]
-  (let [cards (thread-cards state tid)]
-    (whole state (first (view-threads state now-ms [[(get-in state [:threads tid]) cards]])) cards)))
-
-(defn- cards-by-thread [state]
-  (group-by :thread (sort-by card-order (vals (:cards state)))))
-
-(defn views
-  "Every thread's view with its live cards. They hold until an event is
-  written or `views-until`."
-  [state now-ms]
-  (let [by-thread (cards-by-thread state)]
-    (view-threads state now-ms (for [[tid t] (:threads state)] [t (vec (by-thread tid))]))))
-
-(defn views-until
-  "The first ms after NOW-MS at which a snooze or a card's :due-at runs out,
-  which changes a view without an event; nil when none will."
-  [state now-ms]
-  (->> (concat (map :snoozed-until (vals (:threads state))) (map :due-at (vals (:cards state))))
-       (filter #(and % (> % now-ms)))
-       (reduce (fn [a b] (if a (min a b) b)) nil)))
-
-(defn- by-attention
-  [a b]
-  (let [c (compare (:rank b) (:rank a))
-        c (if (zero? c) (compare (str (:updated-at b)) (str (:updated-at a))) c)]
-    (if (zero? c) (compare (:id a) (:id b)) c)))
-
-(def row-fields
-  "What a :sections row keeps of its thread's view: what a list shows. The
-  :thread read has the rest, whose size grows with what agents write."
-  [:id :source :external-id :handle :title :preview :project :jump :work-state :trouble :updated-at :created-at
-   :bucket :status :rank :unread :badge :snoozed-until :archived-at :draft])
-
-(def row-card-fields
-  "What a :sections row keeps of each live card."
-  [:id :short-id :kind :state :version :text :options :recommended :severity :why :due :due-at :blocking
-   :stale-meta :draft])
-
-(defn- row [{:keys [meta cards] :as view}]
-  (let [tags (cond-> (select-keys meta [:ticket])
-               (:agy meta) (assoc :agy (select-keys (:agy meta) [:owner :model :effort :mode :usage])))]
-    (cond-> (assoc (select-keys view row-fields) :cards (mapv #(select-keys % row-card-fields) cards))
-      (seq tags) (assoc :meta tags))))
-
-(defn badge
-  [views]
-  (reduce + 0 (map :badge views)))
-
-(defn sections-of
-  "The :sections read over VIEWS (views of STATE at NOW-MS): the threads
-  grouped by bucket in utkik.core's order, highest rank first, then most
-  recently updated. SOURCE keeps one source; archived threads only with
-  INCLUDE-ARCHIVED. Each thread
-  is a row (row-fields, row-card-fields), or its whole view with FULL true, for
-  a connector that compares what utkik has with its source. FULL :live gives
-  each thread that is not archived as the :thread read does (full-view), so an
-  inbox can show any of them without another read, and archived ones as rows.
-  :seq is the last event in STATE. :badge counts open decisions across every
-  source."
-  [state views {:keys [source include-archived full]}]
-  (let [source (some-> source keyword)
-        cards (when (= :live full) (cards-by-thread state))
-        shape (case full
-                :live #(if (= :archived (:bucket %)) (row %) (whole state % (vec (cards (:id %)))))
-                true identity
-                row)
-        shown (cond->> views source (filter #(= source (:source %))))
-        order (into {} (map-indexed (fn [i b] [b i]) core/buckets))]
-    {:seq (:last-seq state)
-     :badge (badge views)
-     :sources (->> (group-by :source views)
-                   (map (fn [[s vs]] {:source s :threads (count vs) :badge (badge vs)}))
-                   (sort-by (comp name :source))
-                   vec)
-     :sections (->> shown
-                    (remove #(and (= :archived (:bucket %)) (not include-archived)))
-                    (group-by :bucket)
-                    (sort-by (comp order key))
-                    (mapv (fn [[b ts]]
-                            {:bucket b
-                             :title (bucket-titles b)
-                             :threads (mapv shape (sort by-attention ts))})))}))
-
-(defn sections [state now-ms args] (sections-of state (views state now-ms) args))
-
-(defn- event [kind tid data] {:kind kind :thread tid :data data})
-
-(defn- fold-all
-  [state events]
-  (reduce fold state (map-indexed (fn [i e] (assoc e :seq (+ (:last-seq state) i 1))) events)))
-
-(defn- first-line [s]
-  (let [l (first (str/split-lines (str s)))]
-    (if (> (count l) 160) (str (subs l 0 159) "…") l)))
-
-(defn- kw [x] (when (some? x) (keyword (name x))))
-
-(defn- check-enum [what allowed v]
-  (when-not (some #{v} allowed)
-    (refuse! :invalid (str "not a " what ": " (pr-str v)) {:allowed allowed}))
-  v)
-
-(defn- upsert-thread [state now-ms args]
-  (let [[source ext] (if-let [id (:id args)]
-                       (let [[_ s e] (re-matches #"([^:]+):(.+)" (str id))]
-                         (when-not s (refuse! :invalid (str "not a thread id: " id)))
-                         [s e])
-                       [(:source args) (:external-id args)])
-        source (kw source)
-        ext (some-> ext str)
-        _ (when (or (nil? source) (str/blank? ext))
-            (refuse! :invalid "a thread needs :source and :external-id (or :id source:external-id)"))
-        tid (thread-id source ext)
-        old (get-in state [:threads tid])
-        fields (cond-> (select-keys args connector-fields)
-                 (nil? (:updated-at args)) (dissoc :updated-at)
-                 (contains? args :work-state) (update :work-state #(check-enum "work state" core/work-states (kw %))))
-        fields (merge (when-not old
-                        {:id tid :source source :external-id ext :handle ext :title ext :work-state :idle
-                         :created-at (iso now-ms) :milestone-seq 0 :read-seq 0})
-                      fields)
-        changed (into {} (remove (fn [[k v]] (= v (get old k)))) fields)
-        updated (or (:updated-at changed) (:updated-at fields) (iso now-ms))]
-    {:tid tid
-     :events (when (seq changed)
-               [(event :thread-upserted tid {:thread-fields (merge {:updated-at updated} changed)
-                                             :milestone (nil? old)})])}))
-
-(defn- attachments-of
-  [{:keys [attachments]}]
-  (when (some? attachments)
-    (when-not (and (sequential? attachments) (every? #(and (string? %) (str/starts-with? % "/")) attachments))
-      (refuse! :invalid ":attachments must be a list of absolute paths"))
-    (not-empty (vec attachments))))
-
-(defn- message-event [now-ms tid {:keys [text from milestone attachments]}]
-  (when (and (str/blank? text) (empty? attachments)) (refuse! :invalid "a message needs :text"))
-  (let [text (if (str/blank? text) "Screenshot" (str text))]
-    (event :message-appended tid {:message (cond-> {:from (or (kw from) :them) :text text :at (iso now-ms)}
-                                             attachments (assoc :attachments attachments))
-                                  :thread-fields {:preview (first-line text) :updated-at (iso now-ms)}
-                                  :milestone (if (some? milestone) (boolean milestone) (not= :owner (kw from)))})))
-
-(defn- next-short-id [state tid]
-  (str (inc (reduce max 0 (keep #(some-> (:short-id %) str parse-long) (thread-cards state tid))))))
-
-(defn- upsert-card [state now-ms tid args]
-  (let [short-id (or (some-> (:short-id args) str)
-                     (some-> (:id args) str (str/split #"/") last)
-                     (next-short-id state tid))
-        id (str tid "/" short-id)
-        old (get-in state [:cards id])
-        content (cond-> (select-keys args card-content)
-                  (contains? args :kind) (update :kind #(check-enum "card kind" core/card-kinds (kw %)))
-                  (contains? args :severity) (update :severity kw)
-                  (string? (:due-at args)) (update :due-at #(parse-until % now-ms)))
-        state-arg (some->> (:state args) kw (check-enum "inbound card state" [:open :resolved :dismissed]))
-        _ (when (and (not old) (not (:kind content))) (refuse! :invalid "a new card needs :kind"))
-        merged (merge (or old {:id id :thread tid :short-id short-id :state :open :version 0})
-                      content
-                      (when state-arg {:state state-arg})
-                      (when (= :open state-arg) {:draft nil}))
-        changed (not= (dissoc merged :seq) (dissoc old :seq))
-        card (update merged :version inc)]
-    {:card id
-     :events (when changed
-               [(event :card-upserted tid {:card card
-                                           :thread-fields {:updated-at (iso now-ms)}
-                                           :milestone (or (nil? old) (and (= :open state-arg) (not= :open (:state old))))})])}))
-
-(defn- step!
-  [card action expected]
-  (let [r (core/step-card {:state (:state card) :kind (:kind card) :action action
-                           :expected-ver (long (or expected (:version card)))
-                           :current-ver (:version card) :owner-confirmed true})]
-    (when-let [e (:error r)]
-      (refuse! e (str (:id card) " refuses " (name action) ": " (name e))
-               {:card (:id card) :version (:version card) :state (:state card)}))
-    (:ok r)))
-
-(def dismiss-quiet-ms
-  "How long an anomaly the owner dismissed stays out of sight when it fires
-  again. Its source may not report it again for days, so the firing is kept
-  as a deferred card rather than dropped."
-  86400000)
-
-(defn- stepped [card action next-state extra]
-  (-> card (merge extra) (assoc :state next-state) (update :version inc)))
-
-(defn- card-result [card] (select-keys card [:id :thread :short-id :state :version]))
-
-(defn- option-of
-  [card option]
-  (let [opts (vec (:options card))
-        label-of #(let [o (nth opts (dec %))] (if (map? o) (or (:label o) (:text o) (pr-str o)) (str o)))
-        n (cond
-            (#{:recommended "." "recommended"} (if (keyword? option) option (str option)))
-            (let [r (:recommended card)]
-              (cond (integer? r) r
-                    (some? r) (some (fn [i] (when (= (str r) (label-of i)) i)) (range 1 (inc (count opts))))
-                    :else (refuse! :invalid (str (:id card) " recommends nothing"))))
-            (integer? option) option
-            :else (parse-long (str option)))]
-    (when-not (and n (<= 1 n (count opts)))
-      (refuse! :invalid (str (:id card) " has " (count opts) " options, not " (pr-str option))))
-    [n (label-of n)]))
-
-(defn- owner-message [now-ms tid text & [attachments]]
-  (message-event now-ms tid {:text text :from :owner :milestone false :attachments attachments}))
-
-(defn- card-event [now-ms action card]
-  (event :card-stepped (:thread card) {:action action :card card :thread-fields {:updated-at (iso now-ms)}}))
-
-(defn- decision [action tid card & {:as more}]
-  (merge {:action action :thread tid} (when card {:card card}) more))
-
-(declare decide decide-approve-design subtickets stop-one roll-up next-ticket-id ticket-thread-id step-ticket! check-dispatch! make-assignment)
-
-(defn- open-count
-  [state now-ms tid events]
-  (let [cards (thread-cards (fold-all state events) tid)]
-    (count (filter #(asks-owner? now-ms %) cards))))
-
-(defn- dismiss-cards
-  [now-ms tid cards & {:as more}]
-  (let [done (for [c cards] (stepped c :dismiss (step! c :dismiss nil) {:dismissed-at now-ms}))]
-    {:events (mapv #(card-event now-ms :dismiss %) done)
-     :outbound (mapv #(merge (decision :dismiss tid %) more) done)}))
-
-(defn- alert?
-  [t cards]
-  (or (= :obs (:source t)) (boolean (some #(get-in % [:stale-meta :trigger]) cards))))
-
-(defn- put-away
-  [state now-ms tid dismiss]
-  (let [all (thread-cards state tid)
-        cards (cond (alert? (get-in state [:threads tid]) all) (filter live? all)
-                    dismiss (filter #(asks-owner? now-ms %) all))
-        {:keys [events outbound]} (dismiss-cards now-ms tid cards :archiving true)
-        events (conj events (event :archived tid {:archive true}))]
-    {:events events
-     :result {:thread tid :dismissed (count cards) :open (open-count state now-ms tid events)}
-     :outbound (conj outbound (decision :archive tid nil))}))
-
-(defn- owner-command [state now-ms command args]
-  (let [tid (when-not (#{:read! :register-view! :new-thread!} command) (resolve-thread state (:thread args)))
-        accepts (fn [action] #(contains? (core/step-card {:state (:state %) :kind (:kind %) :action action
-                                                          :expected-ver (:version %) :current-ver (:version %)
-                                                          :owner-confirmed true})
-                                         :ok))
-        t (get-in state [:threads tid])]
-    (case command
-      :pick!
-      (let [card (pick-card state tid (:card args) (accepts :pick) "choice")
-            s (step! card :pick nil)
-            [n label] (option-of card (or (:option args) (refuse! :invalid "pick needs :option")))
-            card (stepped card :pick s {})
-            card (assoc card :draft {:option n :label label :version (:version card)})]
-        {:events [(card-event now-ms :pick card)] :result (card-result card)})
-
-      :answer!
-      (let [text (:text args)
-            _ (when (str/blank? text) (refuse! :invalid "answer needs :text"))
-            card (if (some? (:card args))
-                   (pick-card state tid (:card args) any? "")
-                   (first (filter (accepts :edit-draft) (thread-cards state tid))))]
-        (if card
-          (let [s (step! card :edit-draft nil)
-                card (stepped card :edit-draft s {})
-                card (assoc card :draft {:text text :version (:version card)})]
-            {:events [(card-event now-ms :edit-draft card)] :result (card-result card)})
-          {:events [(event :draft-set tid {:thread-fields {:draft {:text text}}})]
-           :result {:thread tid :draft {:text text}}}))
-
-      :discard-draft!
-      (let [card (if (some? (:card args))
-                   (pick-card state tid (:card args) any? "")
-                   (first (filter :draft (filter live? (thread-cards state tid)))))]
-        (cond
-          card (do (step! card :edit-draft nil)
-                   (let [card (-> card (assoc :state :open :draft nil) (update :version inc))]
-                     {:events [(card-event now-ms :discard-draft card)] :result (card-result card)}))
-          (:draft t) {:events [(event :draft-discarded tid {:thread-fields {:draft nil}})] :result {:thread tid}}
-          :else (refuse! :not-found (str tid " has no draft"))))
-
-      :send!
-      (let [files (attachments-of args)
-            drafted (filter #(and (= :drafted (:state %)) (:draft %)) (thread-cards state tid))
-            card (cond (some? (:card args)) (pick-card state tid (:card args) any? "")
-                       (seq drafted) (pick-card state tid nil #(some #{%} drafted) "drafted")
-                       (:draft t) nil
-                       :else (pick-card state tid nil live? "live"))]
-        (if card
-          (let [s (step! card :send (or (:version args) (get-in card [:draft :version])))
-                {:keys [draft]} card
-                _ (when-not draft (refuse! :no-draft (str (:id card) " has no answer to send; pick or answer first")))
-                card (stepped card :send s {})
-                text (or (:text draft) (str (:option draft) ". " (:label draft)))]
-            {:events [(card-event now-ms :send card) (owner-message now-ms tid text files)]
-             :result (card-result card)
-             :outbound (merge (decision :send tid card :draft draft :text text) (when files {:attachments files}))})
-          (let [text (get-in t [:draft :text])]
-            {:events [(owner-message now-ms tid text files)
-                      (event :draft-sent tid {:thread-fields {:draft nil}})]
-             :result {:thread tid}
-             :outbound (merge (decision :send tid nil :text text) (when files {:attachments files}))})))
-
-      :approve!
-      (let [card (pick-card state tid (:card args) #(and (= :approval (:kind %)) (live? %)) "approval")
-            s (step! card :approve (:version args))
-            card (stepped card :approve s {})
-            base-evs [(card-event now-ms :approve card) (owner-message now-ms tid (str "Approved " (:short-id card)))]]
-        (if (= :design-approval (get-in card [:stale-meta :utkik-role]))
-          (let [st1 (fold-all state base-evs)
-                app (decide-approve-design st1 now-ms {:ticket (get-in card [:stale-meta :ticket])
-                                                       :spec-sha (get-in card [:stale-meta :spec-sha])
-                                                       :policy (:policy args)})]
-            {:events (vec (concat base-evs (:events app)))
-             :result (merge (card-result card) (:result app))
-             :outbound (:outbound app)})
-          {:events base-evs
-           :result (card-result card)
-           :outbound (decision :approve tid card)}))
-
-      :triage!
-      (let [d (kw (:decision args))
-            action (get {:accept :accept :defer :defer :dismiss :dismiss} d)
-            _ (when-not action (refuse! :invalid (str "triage takes accept, defer or dismiss, not " (pr-str (:decision args)))))
-            card (pick-card state tid (:card args) #(and (= :triage (:kind %)) (live? %)) "triage")
-            due (when (= :defer action) (parse-until (or (:until args) "tomorrow") now-ms))
-            s (step! card action (:version args))
-            card (stepped card action s (case action :defer {:due-at due} :dismiss {:dismissed-at now-ms} nil))
-            obs-trig (get-in card [:stale-meta :trigger])]
-        (if (and (= :accept action) obs-trig)
-          (let [pol (or (:policy args) (policy/load-policy))
-                budget (budget-status state pol now-ms)
-                rule-id (first (get-in card [:stale-meta :matched-rules]))
-                rule (when rule-id (policy/rule-by-id pol rule-id))
-                project (or (:project t) (:project rule) "guix")
-                tier (or (:tier rule) :small-project)
-                vopts (policy/varv-dispatch-opts pol tier {:workflow (or (:workflow rule) :investigation)
-                                                           :model (:model rule)} budget)
-                wf (:workflow vopts)
-                uid (next-ticket-id state)
-                utid (ticket-thread-id uid)
-                title (or (:text card) (:title t) uid)
-                brief (str title
-                           (when (:details card) (str "\n\n" (:details card)))
-                           (when (:evidence card) (str "\nEvidence: " (:evidence card))))
-                mandate {:policy-ver (:policy-ver pol)
-                         :source :local
-                         :actor :owner
-                         :strength :explicit
-                         :matched-rules (vec (get-in card [:stale-meta :matched-rules]))
-                         :tier tier
-                         :status :active
-                         :design-approved false
-                         :scope {:project project :trigger obs-trig :origin-source (:source t)}}
-                ticket0 {:id uid :thread utid :title title :project project :trigger obs-trig
-                         :signature (when (= :obs (:source t)) (:external-id t))
-                         :phase :intake :mandate mandate :children [] :created-at (iso now-ms) :updated-at (iso now-ms)}
-                role (if (= :big-design tier) :neon-architect :opus-implementer)
-                ev-kind (if (= :big-design tier) :start-design :start-impl)
-                next-phase (step-ticket! ticket0 ev-kind true)
-                _ (check-dispatch! ticket0 role nil pol)
-                asgn (make-assignment state now-ms ticket0 role nil brief)
-                ticket (assoc ticket0 :phase next-phase :active-assignment (:id asgn))
-                resolved-card (-> card (assoc :state :resolved) (update :version inc))
-                up (upsert-thread state now-ms {:id utid :handle uid :title title :project project
-                                                :work-state :queued :preview (first-line brief)
-                                                :meta {:ticket {:id uid :tier tier :phase next-phase :executor (:executor asgn)
-                                                                :workflow wf}}})
-                nopts (when (= :big-design tier) (policy/neon-dispatch-opts pol false budget))]
-            {:events (vec (concat [(card-event now-ms action resolved-card)
-                                   (event :ticket-created utid {:ticket ticket})
-                                   (event :assignment-queued utid {:assignment asgn})]
-                                  (:events up)))
-             :result (assoc (card-result resolved-card) :ticket uid :assignment (:id asgn))
-             :outbound (apply decision :assign utid nil
-                              (concat [:source (:executor asgn) :ticket uid :assignment (:id asgn)
-                                       :role role :tier tier :project project :workflow wf :text brief]
-                                      (when-let [m (or (:model nopts) (:model vopts))] [:model m])
-                                      (when-let [e (:effort nopts)] [:effort e])))})
-          {:events [(card-event now-ms action card)]
-           :result (card-result card)
-           :outbound (decision action tid card)}))
-
-      :dismiss!
-      (let [{:keys [events outbound]} (dismiss-cards now-ms tid [(pick-card state tid (:card args) live? "live")])]
-        {:events events :result (card-result (:card (first outbound))) :outbound outbound})
-
-      :note!
-      (do (when (str/blank? (:text args)) (refuse! :invalid "note needs :text"))
-          {:events [(owner-message now-ms tid (:text args) (attachments-of args))]
-           :result {:thread tid}
-           :outbound (merge (decision :note tid nil :text (:text args))
-                            (when-let [files (attachments-of args)] {:attachments files}))})
-
-      :snooze!
-      (let [until (parse-until (:until args) now-ms)
-            due (when (> until now-ms) (filter #(due-triage? now-ms %) (thread-cards state tid)))
-            cards (for [c due] (stepped c :defer (step! c :defer nil) {:due-at until}))
-            events (conj (mapv #(card-event now-ms :defer %) cards)
-                         (event :snoozed tid {:thread-fields {:snoozed-until until}}))]
-        {:events events
-         :result {:thread tid :snoozed-until until :open (open-count state now-ms tid events)}
-         :outbound (mapv #(decision :defer tid %) cards)})
-
-      :archive!
-      (if (:from-source args)
-        {:events [(event :archived tid {:archive true})] :result {:thread tid}}
-        (put-away state now-ms tid (:dismiss args)))
-
-      :reopen! {:events [(event :reopened tid {:thread-fields {:archived-at nil :snoozed-until nil}})]
-                :result {:thread tid}
-                :outbound (when (and (:archived-at t) (not (:from-source args))) (decision :reopen tid nil))}
-
-      :unread!
-      {:events [(event :unread tid (if (pos? (:milestone-seq t 0))
-                                     {:thread-fields {:read-seq 0}}
-                                     {:thread-fields {:read-seq 0} :milestone true}))]
-       :result {:thread tid}}
-
-      :read!
-      (let [ids (cond (:all args) (keys (:threads state))
-                      (:threads args) (map #(resolve-thread state %) (:threads args))
-                      :else [(resolve-thread state (:thread args))])
-            unread (filter #(let [t (get-in state [:threads %])] (core/unread? (:milestone-seq t 0) (:read-seq t 0)))
-                           (sort (distinct ids)))]
-        {:events (mapv #(event :read % {:read true}) unread) :result {:read (vec unread)}})
-
-      :cancel!
-      (if (alert? t (thread-cards state tid))
-        (put-away state now-ms tid (:dismiss args))
-        {:events [(event :cancel-requested tid {})] :result {:thread tid} :outbound (decision :cancel tid nil)})
-
-      :open!
-      (let [unread (core/unread? (:milestone-seq t 0) (:read-seq t 0))]
-        {:events (if unread [(event :read tid {:read true})] [])
-         :result {:thread tid :jump (:jump t)}
-         :outbound (decision :open tid nil :jump (:jump t))}))))
-
-(defn next-ticket-id
-  [state]
-  (str "U" (inc (reduce max 0 (keep #(some->> (re-matches #"U(\d+)" (str %)) second parse-long)
-                                    (keys (:tickets state)))))))
-
-(defn- next-assignment-id [state]
-  (str "A" (inc (reduce max 0 (keep #(some->> (re-matches #"A(\d+)" (str %)) second parse-long)
-                                    (keys (:assignments state)))))))
-
-(defn- ticket-thread-id [uid] (str "ticket:" uid))
-
-(defn resolve-ticket
-  "Resolves ticket ref REF (U1 or ticket:U1) in STATE or refuses :not-found."
-  [state ref]
-  (let [s (some-> ref str)
-        uid (or (second (re-matches #"ticket:(.+)" (str s))) s)]
-    (or (get-in state [:tickets uid])
-        (refuse! :not-found (str "no ticket " ref)))))
-
-(defn- step-ticket!
-  [ticket ev owner-confirmed]
-  (let [r (core/step-ticket {:phase (:phase ticket) :event ev :owner-confirmed owner-confirmed})]
-    (when-let [e (:error r)]
-      (refuse! e (str (:id ticket) " refuses " (name ev) " in " (name (:phase ticket)) ": " (name e))
-               {:ticket (:id ticket) :phase (:phase ticket) :event ev}))
-    (:ok r)))
-
-(defn- check-dispatch!
-  [ticket executor-role spec-sha pol]
-  (let [m (:mandate ticket)
-        policy-valid (if pol (policy/revalidate-mandate pol m) true)
-        expected-sha (get-in m [:scope :spec-sha])
-        spec-match (or (nil? expected-sha)
-                       (and (some? spec-sha) (= expected-sha spec-sha)))
-        r (core/can-dispatch-assignment {:mandate-status (:status m)
-                                         :mandate-tier (:tier m)
-                                         :design-approved (boolean (:design-approved m))
-                                         :executor-role executor-role
-                                         :policy-valid policy-valid
-                                         :spec-match spec-match})]
-    (when-let [e (:error r)]
-      (refuse! e (str (:id ticket) " refuses dispatch for " (name executor-role) ": " (name e))
-               {:ticket (:id ticket) :executor-role executor-role :mandate m}))
-    true))
-
-(defn- executor-for-role [role]
-  (case role
-    :neon-architect :agy
-    :opus-implementer :varv
-    :local-owner :local))
-
-(defn- make-assignment [state now-ms ticket role spec-sha brief]
-  (let [aid (next-assignment-id state)
-        exec (executor-for-role role)]
-    {:id aid
-     :ticket (:id ticket)
-     :executor exec
-     :role role
-     :spec-sha spec-sha
-     :brief brief
-     :state :pending
-     :created-at (iso now-ms)}))
-
-(def ^:private day-ms (* 24 60 60 1000))
-
-(defn- used-share
-  [pool now-ms]
-  (->> (vals pool)
-       (filter #(and (:remaining-pct %) (or (nil? (:resets-at %)) (< now-ms (:resets-at %)))))
-       (map #(/ (- 100.0 (:remaining-pct %)) 100.0))
-       (reduce (fn [a b] (if a (max a b) b)) nil)))
-
-(defn budget-status
-  "Rolling 24-hour token usage across Claude (varv) and Gemini (agy) against
-  POLICY's :budget thresholds, returning downgrade and inferred-pause flags.
-  POLICY's :live-quota (utkik.connector/quota), when known, counts for agy as
-  its tokens do: whichever is nearer its limit decides. Its :claude-gpt pool is
-  shown only, since varv's Claude is not paid from agy's quota."
-  [state pol now-ms]
-  (let [b (:budget pol)
-        cutoff (- (long now-ms) day-ms)
-        recent (filter #(>= (long (:at-ms % 0)) cutoff) (:usage state))
-        claude-teq (reduce + 0.0 (keep #(when (= :claude (:provider %)) (double (or (:teq %) (:tokens %) 0))) recent))
-        agy-tokens (reduce + 0.0 (keep #(when (= :agy (:provider %)) (double (or (:tokens %) 0))) recent))
-        claude-cap (double (or (:daily-claude-teq b) 0))
-        agy-cap (double (or (:daily-agy-tokens b) 0))
-        c-ratio (if (pos? claude-cap) (/ claude-teq claude-cap) 0.0)
-        a-ratio (if (pos? agy-cap) (/ agy-tokens agy-cap) 0.0)
-        down-at (double (or (:downgrade-at b) 0.70))
-        pause-at (double (or (:pause-inferred-at b) 0.85))
-        live (used-share (get-in pol [:live-quota :pools :gemini]) now-ms)
-        live>= #(and (some? live) (>= live %))]
-    {:claude-teq (long claude-teq)
-     :agy-tokens (long agy-tokens)
-     :daily-claude-teq (long claude-cap)
-     :daily-agy-tokens (long agy-cap)
-     :claude-ratio c-ratio
-     :agy-ratio a-ratio
-     :agy-live-ratio live
-     :live-quota (:live-quota pol)
-     :downgrade-varv? (and (pos? claude-cap) (>= c-ratio down-at))
-     :downgrade-agy? (or (and (pos? agy-cap) (>= a-ratio down-at)) (live>= down-at))
-     :pause-inferred? (or (and (pos? claude-cap) (>= c-ratio pause-at))
-                          (and (pos? agy-cap) (>= a-ratio pause-at))
-                          (live>= pause-at))}))
-
-(defn- inferred-throttle-reason
-  [state rule signature now-ms]
-  (when-not (str/blank? (str signature))
-    (or (when (some #(and (= signature (:signature %)) (open-ticket? %)) (vals (:tickets state)))
-          :active-ticket)
-        (when-let [mins (:cooldown-minutes rule)]
-          (let [cutoff (- (long now-ms) (* 60000 (long mins)))]
-            (when (some #(and (= :admit-inferred (:verdict %))
-                              (= signature (:signature %))
-                              (some-> (:at-ms %) (>= cutoff)))
-                        (vals (:triggers state)))
-              :cooldown))))))
-
-(defn- defer-quietly
-  [e]
-  (update e :data #(-> % (assoc-in [:card :state] :deferred) (dissoc :milestone))))
-
-(defn- decide-ingest [state now-ms args]
-  (let [pol (or (:policy args) (policy/load-policy))
-        trig-id (or (some-> (:id args) str not-empty)
-                    (str "trig-" now-ms "-" (inc (count (:triggers state)))))]
-    (if-let [seen (get-in state [:triggers trig-id])]
-      {:events [] :result seen}
-      (let [source (kw (or (:source args) :cli))
-            actor (kw (or (:actor args) (if (= :obs source) :obs :owner)))
-            kind (kw (or (:kind args) (if (= :obs source) :inferred :explicit)))
-            explicit? (= :explicit kind)
-            text (str (or (:text args) (:title args) ""))
-            files (attachments-of args)
-            _ (when (and (str/blank? text) (empty? files))
-                (refuse! :invalid "ingest needs :text, :title, or :attachments"))
-            title (or (not-empty (jev/strip-inline-tags (:title args)))
-                      (not-empty (first-line (jev/strip-inline-tags text)))
-                      (first-line text)
-                      (when (seq files) "Screenshot"))
-            matched-rules (if explicit? [] (policy/match-rules pol args))
-            budget (budget-status state pol now-ms)
-            raw-verdict (core/admit-trigger {:source-listening (policy/source-listening? pol source)
-                                             :actor-allowed (policy/actor-allowed? pol source actor)
-                                             :is-explicit explicit?
-                                             :accept-mode (:accept-mode pol)
-                                             :has-matching-rule (boolean (seq matched-rules))})
-            verdict (if (and (= :admit-inferred raw-verdict) (:pause-inferred? budget))
-                      :observe-only
-                      raw-verdict)
-            rule (when-let [rid (first matched-rules)] (policy/rule-by-id pol rid))
-            signature (not-empty (str (:signature args)))
-            throttle (when (= :admit-inferred verdict)
-                       (inferred-throttle-reason state rule signature now-ms))
-            base-trig (cond-> {:id trig-id :source source :actor actor :kind kind
-                               :verdict (if throttle :throttled verdict)
-                               :policy-ver (:policy-ver pol)
-                               :matched-rules matched-rules :at (iso now-ms) :at-ms now-ms}
-                        signature (assoc :signature signature)
-                        throttle (assoc :throttle-reason throttle)
-                        (and (= :admit-inferred raw-verdict) (:pause-inferred? budget)) (assoc :budget-paused true))]
-        (cond
-          throttle
-          {:events [(event :trigger-throttled nil {:trigger base-trig})]
-           :result base-trig}
-
-          (= :reject verdict)
-          {:events [(event :trigger-rejected nil {:trigger base-trig})]
-           :result base-trig}
-
-          (= :observe-only verdict)
-          (let [ext (or signature trig-id)
-                tid (thread-id source ext)
-                rule-desc (str (str/join ", " (map name matched-rules))
-                               (if (:budget-paused base-trig)
-                                 " (budget pause: observe only)"
-                                 " (observe mode: would accept)"))
-                mine (filter #(get-in % [:stale-meta :trigger]) (thread-cards state tid))
-                card (or (first (filter live? mine)) (some #(when (= "obs" (:short-id %)) %) mine))
-                quiet-until (when (= :dismissed (:state card))
-                              (let [until (+ (:dismissed-at card 0) dismiss-quiet-ms)] (when (> until now-ms) until)))
-                up (upsert-thread state now-ms {:source source :external-id ext :title title
-                                                :project (:project args) :preview (first-line text)})
-                st1 (fold-all state (:events up))
-                card-up (upsert-card st1 now-ms tid
-                                     (cond-> {:short-id (:short-id card "obs")
-                                              :kind :triage
-                                              :severity (or (kw (:severity args)) :medium)
-                                              :text title
-                                              :why rule-desc
-                                              :details (or (:fix args) text)
-                                              :evidence (:evidence args)
-                                              :due nil
-                                              :blocking false
-                                              :stale-meta {:trigger trig-id :matched-rules matched-rules :policy-ver (:policy-ver pol)}}
-                                       (and card (not (live? card))) (assoc :state :open :due-at quiet-until)))
-                card-up (cond-> card-up quiet-until (update :events (partial mapv defer-quietly)))
-                trig (assoc base-trig :thread tid :card (:card card-up))]
-            {:events (vec (concat [(event :trigger-observed tid {:trigger trig})]
-                                  (:events up)
-                                  (:events card-up)))
-             :result trig})
-
-          :else
-          (let [project (or (:project args) (:project rule) (policy/infer-project pol text))
-                tags (jev/parse-inline-tags text)
-                jev-res (:jev args)
-                tier (if (and (= :admit-inferred verdict) (:tier rule))
-                       (:tier rule)
-                       (core/classify-tier {:explicit-design (or (:explicit-design tags) (= :big-design (kw (:tier args))))
-                                            :explicit-small (or (:explicit-small tags) (= :small-project (kw (:tier args))))
-                                            :repo-default-big (policy/repo-default-big? pol project)
-                                            :jev-available (boolean (:available jev-res))
-                                            :jev-says-small (boolean (:says-small jev-res))
-                                            :jev-confident (boolean (:confident jev-res))}))
-                uid (next-ticket-id state)
-                tid (ticket-thread-id uid)
-                spec-path (when (= :big-design tier) (policy/default-spec-path pol uid title))
-                mandate {:policy-ver (:policy-ver pol)
-                         :source source
-                         :actor actor
-                         :strength (if (= :admit-explicit verdict) :explicit :inferred)
-                         :matched-rules matched-rules
-                         :tier tier
-                         :status :active
-                         :design-approved false
-                         :scope (cond-> {:project project} spec-path (assoc :spec-path spec-path))}
-                ticket0 (cond-> {:id uid :thread tid :title title :project project :trigger trig-id
-                                 :phase :intake :mandate mandate :children [] :created-at (iso now-ms)
-                                 :updated-at (iso now-ms)}
-                          signature (assoc :signature signature))
-                role (if (= :big-design tier) :neon-architect :opus-implementer)
-                ev-kind (if (= :big-design tier) :start-design :start-impl)
-                next-phase (step-ticket! ticket0 ev-kind true)
-                _ (check-dispatch! ticket0 role nil pol)
-                assignment (make-assignment state now-ms ticket0 role nil text)
-                ticket (assoc ticket0 :phase next-phase :active-assignment (:id assignment))
-                trig (assoc base-trig :ticket uid :thread tid :tier tier :assignment (:id assignment))
-                nopts (when (= :big-design tier) (policy/neon-dispatch-opts pol false budget))
-                vopts (when (not= :big-design tier)
-                        (policy/varv-dispatch-opts pol tier
-                                                   {:workflow (or (:workflow args) (:workflow rule))
-                                                    :model (or (:model args) (:model rule))
-                                                    :size (if (:explicit-quick tags) :trivial (:size jev-res))}
-                                                   budget))
-                up (upsert-thread state now-ms {:id tid :handle uid :title title :project project
-                                                :work-state :queued :preview (first-line text)
-                                                :meta {:ticket (cond-> {:id uid :tier tier :phase next-phase :executor (:executor assignment)}
-                                                                 (:workflow vopts) (assoc :workflow (:workflow vopts))
-                                                                 (or (:model nopts) (:model vopts)) (assoc :model (or (:model nopts) (:model vopts))))}})]
-            {:events (vec (concat [(event :trigger-admitted tid {:trigger trig})
-                                   (event :ticket-created tid {:ticket ticket})
-                                   (event :assignment-queued tid {:assignment assignment})]
-                                  (:events up)
-                                  [(message-event now-ms tid (cond-> {:text text :from (if explicit? :owner :them) :milestone true}
-                                                               files (assoc :attachments files)))]))
-             :result trig
-             :outbound (apply decision :assign tid nil
-                              (concat [:source (:executor assignment)
-                                       :ticket uid
-                                       :assignment (:id assignment)
-                                       :role role
-                                       :tier tier
-                                       :project project
-                                       :spec-path spec-path
-                                       :text text]
-                                      (when files [:attachments files])
-                                      (when-let [wf (:workflow vopts)] [:workflow wf])
-                                      (when-let [m (or (:model nopts) (:model vopts))] [:model m])
-                                      (when-let [e (:effort nopts)] [:effort e])))}))))))
-
-(defn- decide-propose-plan [state now-ms args]
-  (let [pol (or (:policy args) (policy/load-policy))
-        t (resolve-ticket state (:ticket args))
-        spec-path (or (not-empty (:spec-path args)) (get-in t [:mandate :scope :spec-path]))
-        _ (when-not (policy/spec-in-dir? pol spec-path)
-            (refuse! :invalid (str "design spec must live under " (:spec-dir pol) ", got " (pr-str spec-path))))
-        spec-sha (or (not-empty (:spec-sha args))
-                     (when-let [body (:spec-body args)] (policy/sha256-hex body))
-                     (refuse! :invalid "propose-plan needs :spec-sha (or :spec-body)"))
-        summary (or (not-empty (:summary args)) (str "Approve Neon design spec: " spec-path))
-        next-phase (step-ticket! t :propose-design false)
-        children (vec (:children args))
-        tid (:thread t)
-        t' (-> t
-               (assoc :phase next-phase
-                      :proposed-spec {:path spec-path :sha spec-sha :summary summary :children children}
-                      :updated-at (iso now-ms))
-               (assoc-in [:mandate :scope :spec-path] spec-path)
-               (assoc-in [:mandate :scope :spec-sha] spec-sha))
-        card-up (upsert-card state now-ms tid
-                             {:kind :approval
-                              :text (first-line summary)
-                              :details (str "Spec: " spec-path " (" (subs spec-sha 0 (min 12 (count spec-sha))) ")"
-                                            (when (next children)
-                                              (str "\nOpus child tickets: " (str/join ", " (map #(or (:title %) (pr-str %)) children)))))
-                              :evidence spec-path
-                              :blocking true
-                              :stale-meta {:utkik-role :design-approval :ticket (:id t) :spec-sha spec-sha :spec-path spec-path}})]
-    {:events (vec (concat [(event :design-proposed tid {:ticket t'
-                                                        :thread-fields {:work-state :waiting :updated-at (iso now-ms)
-                                                                        :meta {:ticket {:id (:id t) :tier (get-in t' [:mandate :tier])
-                                                                                        :phase next-phase :spec-sha spec-sha}}}})]
-                          (:events card-up)))
-     :result {:ticket (:id t) :phase next-phase :spec-sha spec-sha :card (:card card-up)}}))
-
-(defn- hand-to-opus
-  "Ticket T itself becomes the Opus assignment, so its thread carries the work
-  from design to done. SPEC is the design's only part, when it names one."
-  [state now-ms pol t spec]
-  (let [{proposed :proposed-spec tid :thread} t
-        sha (:sha proposed)
-        brief (or (:brief spec) (:summary proposed) (:title spec) (:title t))
-        {:keys [workflow model]} (policy/varv-dispatch-opts pol :implementation (select-keys spec [:workflow :model])
-                                                            (budget-status state pol now-ms))
-        asgn (make-assignment state now-ms t :opus-implementer sha brief)
-        tier (get-in t [:mandate :tier])]
-    {:ticket (assoc t :children [] :active-assignment (:id asgn))
-     :thread-fields {:work-state :queued :preview (first-line brief)
-                     :meta {:ticket (cond-> {:id (:id t) :tier tier :phase (:phase t) :executor :varv :spec-sha sha}
-                                      (:parent t) (assoc :parent (:parent t))
-                                      workflow (assoc :workflow workflow)
-                                      model (assoc :model model))}}
-     :events [(event :assignment-queued tid {:assignment asgn})]
-     :outbound [(apply decision :assign tid nil
-                       (concat [:source :varv :ticket (:id t) :assignment (:id asgn) :role :opus-implementer :tier tier
-                                :project (or (:project spec) (:project t)) :spec-path (:path proposed) :spec-sha sha
-                                :text brief :workflow workflow]
-                               (when model [:model model])))]
-     :result {:assignment (:id asgn)}}))
-
-(defn- split-into-parts
-  "Ticket T, whose design has several parts, waits while each runs as a child
-  ticket U<n>.<i> with its own Opus assignment."
-  [state now-ms pol t specs]
-  (let [{proposed :proposed-spec} t
-        sha (:sha proposed)
-        budget (budget-status state pol now-ms)
-        {:keys [events outbound child-ids]}
-        (reduce (fn [{:keys [st events outbound child-ids]} [i c]]
-                  (let [cid (str (:id t) "." (inc i))
-                        ctid (ticket-thread-id cid)
-                        ctitle (or (:title c) (str (:title t) " part " (inc i)))
-                        cproj (or (:project c) (:project t))
-                        cbrief (or (:brief c) (:summary proposed) ctitle)
-                        vopts (policy/varv-dispatch-opts pol :implementation
-                                                         {:workflow (:workflow c) :model (:model c)} budget)
-                        cmandate (-> (:mandate t)
-                                     (assoc :tier :implementation :design-approved true)
-                                     (assoc-in [:scope :project] cproj)
-                                     (assoc-in [:scope :spec-sha] sha))
-                        cticket {:id cid :parent (:id t) :thread ctid :title ctitle :project cproj
-                                 :phase :implementing :mandate cmandate :created-at (iso now-ms) :updated-at (iso now-ms)}
-                        _ (check-dispatch! cticket :opus-implementer sha pol)
-                        asgn (make-assignment st now-ms cticket :opus-implementer sha cbrief)
-                        cticket (assoc cticket :active-assignment (:id asgn))
-                        up (upsert-thread st now-ms {:id ctid :handle cid :title ctitle :project cproj
-                                                     :work-state :queued :preview (first-line cbrief) :trouble nil :jump nil
-                                                     :meta {:ticket (cond-> {:id cid :parent (:id t) :tier :implementation
-                                                                             :phase :implementing :executor :varv :spec-sha sha}
-                                                                      (:workflow vopts) (assoc :workflow (:workflow vopts))
-                                                                      (:model vopts) (assoc :model (:model vopts)))}})
-                        evs (vec (concat [(event :ticket-created ctid {:ticket cticket})
-                                          (event :assignment-queued ctid {:assignment asgn})]
-                                         (:events up)))
-                        out (apply decision :assign ctid nil
-                                   (concat [:source :varv :ticket cid :parent (:id t)
-                                            :assignment (:id asgn) :role :opus-implementer :tier :implementation
-                                            :project cproj :spec-path (:path proposed) :spec-sha sha :text cbrief
-                                            :workflow (:workflow vopts)]
-                                           (when-let [m (:model vopts)] [:model m])))]
-                    {:st (fold-all st evs)
-                     :events (into events evs)
-                     :outbound (conj outbound out)
-                     :child-ids (conj child-ids cid)}))
-                {:st state :events [] :outbound [] :child-ids []}
-                (map-indexed vector specs))]
-    {:ticket (-> t (assoc :children child-ids) (dissoc :active-assignment))
-     :thread-fields {:work-state :waiting
-                     :preview (str "Waiting on " (count child-ids) " parts: " (str/join ", " child-ids))
-                     :meta {:ticket (cond-> {:id (:id t) :tier (get-in t [:mandate :tier]) :phase (:phase t)
-                                             :spec-sha sha :children child-ids}
-                                      (:parent t) (assoc :parent (:parent t)))}}
-     :events events
-     :outbound outbound}))
-
-(defn- decide-approve-design [state now-ms args]
-  (let [pol (or (:policy args) (policy/load-policy))
-        t (resolve-ticket state (:ticket args))
-        proposed (:proposed-spec t)
-        sha (or (:spec-sha args) (:sha proposed))
-        _ (when (or (str/blank? sha) (not= sha (:sha proposed)))
-            (refuse! :spec-mismatch (str (:id t) " spec-sha mismatch")))
-        next-phase (step-ticket! t :approve-design true)
-        tid (:thread t)
-        t' (-> t
-               (assoc :phase next-phase :updated-at (iso now-ms))
-               (assoc-in [:mandate :design-approved] true)
-               (assoc-in [:mandate :scope :spec-sha] sha))
-        _ (check-dispatch! t' :opus-implementer sha pol)
-        specs (vec (:children proposed))
-        ;; Parts of the design this one replaces would run on beside it, doing the same work twice.
-        replaced (mapv #(stop-one state now-ms % "Replaced by a revised design")
-                       (filter open-ticket? (subtickets state t)))
-        replaced-events (into [] (mapcat :events) replaced)
-        handoff ((if (next specs) split-into-parts hand-to-opus)
-                 (fold-all state replaced-events) now-ms pol t' (if (next specs) specs (first specs)))
-        t'' (:ticket handoff)
-        open-design-cards (filter #(and (or (live? %) (= :dispatched (:state %)))
-                                        (= :design-approval (get-in % [:stale-meta :utkik-role])))
-                                  (thread-cards state tid))
-        resolve-cards (mapv #(event :card-resolved tid {:card (-> % (assoc :state :resolved) (update :version inc))
-                                                        :thread-fields {:updated-at (iso now-ms)}})
-                            open-design-cards)]
-    {:events (vec (concat replaced-events
-                          [(event :design-approved tid {:ticket t''
-                                                        :thread-fields (assoc (:thread-fields handoff)
-                                                                              :trouble nil :jump nil :updated-at (iso now-ms))})]
-                          resolve-cards
-                          (:events handoff)))
-     :result (merge {:ticket (:id t) :phase next-phase :spec-sha sha :children (:children t'')} (:result handoff))
-     :outbound (into (into [] (mapcat :outbound) replaced) (:outbound handoff))}))
-
-(defn- decide-dispatch-assignment [state now-ms args]
-  (let [pol (or (:policy args) (policy/load-policy))
-        t (resolve-ticket state (:ticket args))
-        role (check-enum "executor role" core/executor-roles (kw (:executor-role args)))
-        sha (:spec-sha args)
-        _ (check-dispatch! t role sha pol)
-        asgn (make-assignment state now-ms t role sha (or (:brief args) (:title t)))
-        retry? (= :failed (:phase t))
-        phase (if retry?
-                (step-ticket! t (if (= :neon-architect role) :start-design :start-impl) false)
-                (:phase t))
-        t' (assoc t :phase phase :active-assignment (:id asgn) :updated-at (iso now-ms))
-        queued (event :assignment-queued (:thread t)
-                      (cond-> {:assignment asgn :ticket t'}
-                        retry? (assoc :thread-fields {:work-state :queued :trouble nil :updated-at (iso now-ms)
-                                                      :meta {:ticket {:id (:id t) :parent (:parent t) :tier (get-in t [:mandate :tier])
-                                                                      :phase phase :executor (:executor asgn)}}})))]
-    {:events (into [queued] (roll-up (fold-all state [queued]) now-ms t'))
-     :result asgn
-     :outbound (decision :assign (:thread t) nil :source (:executor asgn) :ticket (:id t)
-                         :assignment (:id asgn) :role role :spec-sha sha :text (:brief asgn))}))
-
-(defn- decide-escalate-design [state now-ms args]
-  (let [pol (or (:policy args) (policy/load-policy))
-        t (resolve-ticket state (:ticket args))
-        reason (or (not-empty (:reason args)) (refuse! :invalid "escalate-design needs :reason"))
-        next-phase (step-ticket! t :design-gap false)
-        tid (:thread t)
-        t' (-> t
-               (assoc :phase next-phase :updated-at (iso now-ms))
-               (assoc-in [:mandate :design-approved] false))
-        _ (check-dispatch! t' :neon-architect (get-in t' [:mandate :scope :spec-sha]) pol)
-        asgn (make-assignment state now-ms t' :neon-architect (get-in t' [:mandate :scope :spec-sha]) reason)
-        t'' (assoc t' :active-assignment (:id asgn))
-        nopts (policy/neon-dispatch-opts pol true (budget-status state pol now-ms))]
-    {:events [(event :design-escalated tid {:ticket t''
-                                            :assignment asgn
-                                            :thread-fields {:work-state :working :trouble nil :jump nil :updated-at (iso now-ms)
-                                                            :meta {:ticket {:id (:id t) :phase next-phase :executor :agy}}}})
-              (message-event now-ms tid {:text (str "Design gap escalated to Neon: " reason) :from :them :milestone true})]
-     :result {:ticket (:id t) :phase next-phase :assignment (:id asgn)}
-     :outbound (apply decision :assign tid nil
-                      (concat [:source :agy :ticket (:id t) :assignment (:id asgn)
-                               :role :neon-architect :reason reason :evidence (:evidence args) :text reason]
-                              (when-let [m (:model nopts)] [:model m])
-                              (when-let [e (:effort nopts)] [:effort e])))}))
-
-(defn- open-ticket?
-  [ticket]
-  (not (#{:done :stopped} (:phase ticket))))
-
-(defn- subtickets
-  [state ticket]
-  (mapcat #(cons % (subtickets state %))
-          (sort-by :id (filter #(= (:id ticket) (:parent %)) (vals (:tickets state))))))
-
-(defn- cancel-assignment
-  [asgn reason]
-  (when-let [session (:external-session asgn)]
-    (decision :cancel (thread-id (:executor asgn) session) nil
-              :source (:executor asgn) :external-session session :ticket (:ticket asgn)
-              :assignment (:id asgn) :reason (or (not-empty reason) "Stopped by owner"))))
-
-(defn- finish-ticket
-  [now-ms ticket evs]
-  (let [t (-> (reduce #(assoc %1 :phase (step-ticket! %1 %2 false)) ticket evs)
-              (assoc :updated-at (iso now-ms)))]
-    (event :ticket-verified (:thread t)
-           {:ticket t :milestone true
-            :thread-fields {:work-state :done :trouble nil :updated-at (iso now-ms)
-                            :meta {:ticket {:id (:id t) :parent (:parent t) :tier (get-in t [:mandate :tier]) :phase (:phase t)}}}})))
-
-(defn- roll-up
-  [state now-ms ticket]
-  (let [p (get-in state [:tickets (:parent ticket)])
-        kids (keep #(get-in state [:tickets %]) (:children p))
-        failed (seq (filter #(= :failed (:phase %)) kids))
-        trouble (when failed (str (str/join ", " (map :id failed)) " failed"))]
-    (cond
-      (not= :implementing (:phase p)) []
-      (and (some #(= :done (:phase %)) kids) (not-any? open-ticket? kids))
-      (let [done (finish-ticket now-ms p [:finish-impl :pass-verify])]
-        (into [done] (roll-up (fold-all state [done]) now-ms p)))
-      (= trouble (get-in state [:threads (:thread p) :trouble])) []
-      :else [(event :thread-upserted (:thread p) {:thread-fields {:trouble trouble :updated-at (iso now-ms)}
-                                                  :milestone (some? trouble)})])))
-
-(defn- stop-one
-  [state now-ms ticket reason]
-  (let [next-phase (step-ticket! ticket :owner-stop true)
-        tid (:thread ticket)
-        t' (-> ticket
-               (dissoc :active-assignment)
-               (assoc :phase next-phase :stopped-reason reason :updated-at (iso now-ms))
-               (assoc-in [:mandate :status] :withdrawn))
-        active (sort-by :id (filter #(and (= (:id ticket) (:ticket %)) (not= :ended (:state %)))
-                                    (vals (:assignments state))))
-        cards (filter #(and (live? %) (= :design-approval (get-in % [:stale-meta :utkik-role])))
-                      (thread-cards state tid))]
-    {:events (vec (concat
-                   [(event :ticket-stopped tid {:ticket t'
-                                                :thread-fields {:work-state :cancelled :updated-at (iso now-ms)
-                                                                :meta {:ticket {:id (:id ticket) :parent (:parent ticket)
-                                                                                :phase next-phase :status :withdrawn}}}})]
-                   (for [a active]
-                     (event :assignment-ended tid {:assignment (assoc a :state :ended :outcome :cancelled :ended-at (iso now-ms))}))
-                   (for [c cards]
-                     (event :card-resolved tid {:card (-> c (assoc :state :dismissed) (update :version inc))}))))
-     :outbound (vec (keep #(cancel-assignment % reason) active))}))
-
-(defn- decide-stop-ticket [state now-ms args]
-  (let [t (resolve-ticket state (:ticket args))
-        stops (mapv #(stop-one state now-ms % (:reason args))
-                    (cons t (filter open-ticket? (subtickets state t))))
-        events (into [] (mapcat :events) stops)]
-    {:events (into events (roll-up (fold-all state events) now-ms t))
-     :result {:ticket (:id t) :phase :stopped :mandate-status :withdrawn}
-     :outbound (into [] (mapcat :outbound) stops)}))
-
-(defn assignment-pending?
-  [state aid]
-  (= :pending (get-in state [:assignments aid :state])))
-
-(defn- speaks-for?
-  [asgn ticket]
-  (and (= (:id asgn) (:active-assignment ticket))
-       (= (:phase ticket) (if (= :neon-architect (:role asgn)) :designing :implementing))))
-
-(defn assignment-superseded?
-  [state aid]
-  (let [asgn (get-in state [:assignments aid])]
-    (not (speaks-for? asgn (get-in state [:tickets (:ticket asgn)])))))
-
-(defn- decide-assignment-started [state now-ms args]
-  (let [aid (str (:assignment args))
-        asgn (or (get-in state [:assignments aid])
-                 (refuse! :not-found (str "no assignment " aid)))
-        t (resolve-ticket state (:ticket asgn))
-        tid (:thread t)
-        started (assoc asgn :external-session (:external-session args) :started-at (iso now-ms))]
-    (if (= :ended (:state asgn))
-      {:events [(event :assignment-started tid {:assignment started :thread-fields (select-keys args [:jump])})]
-       :result started
-       :outbound (when (= :cancelled (:outcome asgn)) (cancel-assignment started (:stopped-reason t)))}
-      (let [asgn' (assoc started :state :running)]
-        {:events [(event :assignment-started tid
-                         {:assignment asgn'
-                          :thread-fields (when (speaks-for? asgn t)
-                                           (assoc (select-keys args [:jump])
-                                                  :work-state (or (kw (:work-state args)) :working) :trouble nil
-                                                  :updated-at (iso now-ms)))})]
-         :result asgn'}))))
-
-(defn- decide-assignment-ended [state now-ms args]
-  (let [aid (str (:assignment args))
-        asgn (or (get-in state [:assignments aid])
-                 (refuse! :not-found (str "no assignment " aid)))
-        outcome (check-enum "assignment outcome" [:done :failed :cancelled] (kw (or (:outcome args) :done)))
-        t (resolve-ticket state (:ticket asgn))
-        tid (:thread t)
-        active? (= aid (:active-assignment t))
-        current? (speaks-for? asgn t)
-        step-ev (when current?
-                  (case outcome
-                    :failed :fail-ticket
-                    :done (when-not (or (= :neon-architect (:role asgn)) (some #(some-> (get-in state [:tickets %]) open-ticket?) (:children t))) :finish-impl)
-                    nil))
-        next-phase (if step-ev (step-ticket! t step-ev false) (:phase t))
-        t' (assoc t :phase next-phase :updated-at (iso now-ms))
-        fields (cond-> {:updated-at (iso now-ms)}
-                 current? (assoc :work-state outcome
-                                 :meta {:ticket {:id (:id t) :parent (:parent t) :tier (get-in t' [:mandate :tier]) :phase next-phase
-                                                 :executor (:executor asgn)}})
-                 (and active? (:summary args)) (assoc :preview (first-line (:summary args)) :final (:summary args)
-                                                      :final-from (name (:executor asgn)))
-                 (and current? (= :failed outcome)) (assoc :trouble (or (:summary args) "assignment failed")))
-        ended (event :assignment-ended tid {:assignment (assoc asgn :state :ended :outcome outcome :ended-at (iso now-ms))
-                                            :ticket t' :thread-fields fields
-                                            :milestone (and active? (not= :cancelled outcome))})]
-    (if (= :ended (:state asgn))
-      {:events [] :result {:assignment aid :ticket (:id t) :phase (:phase t) :outcome (:outcome asgn)}}
-      {:events (into [ended] (roll-up (fold-all state [ended]) now-ms t'))
-       :result {:assignment aid :ticket (:id t) :phase next-phase :outcome outcome}})))
-
-(defn- decide-pass-verify [state now-ms args]
-  (let [t (resolve-ticket state (:ticket args))
-        done (finish-ticket now-ms t [:pass-verify])
-        st (fold-all state [done])]
-    {:events (into [done] (roll-up st now-ms t))
-     :result {:ticket (:id t) :phase (get-in st [:tickets (:id t) :phase])}}))
-
-(defn decide
-  "What COMMAND {:command :args} does to STATE at NOW-MS:
-  {:events [...] :result value :outbound decision-or-vec-or-nil}, or a refusal
-  (ex-info with :error). Owner card actions and super-agent ticket/mandate
-  transitions go through Z3-verified utkik.core."
-  [state now-ms {:keys [command args]}]
-  (let [command (kw command)
-        args (or args {})]
-    (case command
-      :upsert-thread!
-      (let [{:keys [tid events]} (upsert-thread state now-ms args)
-            st (fold-all state events)
-            msg (when-let [m (:message args)] [(message-event now-ms tid (if (string? m) {:text m} m))])]
-        {:events (:events (reduce (fn [{:keys [st events]} c]
-                                    (let [{es :events} (upsert-card st now-ms tid c)]
-                                      {:st (fold-all st es) :events (into events es)}))
-                                  {:st (fold-all st msg) :events (into (vec events) msg)}
-                                  (:cards args)))
-         :result tid})
-
-      :append-message!
-      (let [tid (resolve-thread state (:thread args))]
-        {:events [(message-event now-ms tid args)] :result {:thread tid}})
-
-      :upsert-card!
-      (let [tid (resolve-thread state (:thread args))
-            {:keys [card events]} (upsert-card state now-ms tid args)]
-        {:events (vec events) :result {:card card}})
-
-      :resolve-card!
-      (let [tid (resolve-thread state (:thread args))
-            card (pick-card state tid (:card args) live? "live")
-            s (or (some->> (:state args) kw (check-enum "resolution" [:resolved :dismissed])) :resolved)]
-        {:events (if (= s (:state card))
-                   []
-                   [(event :card-resolved tid {:card (-> card (assoc :state s) (update :version inc))
-                                               :thread-fields {:updated-at (iso now-ms)}})])
-         :result {:card (:id card) :state s}})
-
-      :ingest! (decide-ingest state now-ms args)
-      :propose-plan! (decide-propose-plan state now-ms args)
-      :approve-design! (decide-approve-design state now-ms args)
-      :dispatch-assignment! (decide-dispatch-assignment state now-ms args)
-      :assignment-started! (decide-assignment-started state now-ms args)
-      :assignment-ended! (decide-assignment-ended state now-ms args)
-      :pass-verify! (decide-pass-verify state now-ms args)
-      :escalate-design! (decide-escalate-design state now-ms args)
-      :stop-ticket! (decide-stop-ticket state now-ms args)
-      :record-usage!
-      (let [prov (check-enum "provider" [:claude :agy] (kw (:provider args)))
-            entry (cond-> {:provider prov :at-ms (long (or (:at-ms args) now-ms))}
-                    (:tokens args) (assoc :tokens (long (:tokens args)))
-                    (:teq args) (assoc :teq (long (:teq args)))
-                    (:thread args) (assoc :thread (str (:thread args))))]
-        {:events [(event :usage-recorded (:thread entry) {:usage entry})]
-         :result entry})
-      :policy-changed!
-      (let [change {:policy-ver (:policy-ver args)
-                    :accept-mode (check-enum "accept mode" core/accept-modes (kw (:accept-mode args)))}]
-        {:events [(event :policy-changed nil change)] :result change})
-
-      (:pick! :answer! :discard-draft! :send! :approve! :triage! :dismiss! :note! :snooze! :archive!
-              :reopen! :read! :unread! :cancel! :open!)
-      (owner-command state now-ms command args)
-
-      (refuse! :unknown-command (str "unknown command " (pr-str command))))))
-
-(defn decide-all
-  "DECIDE each of COMMANDS in turn, each against the state the earlier ones
-  leave: {:events :result :outbound}, with the first command's result and the
-  outbound decisions in order."
-  [state now-ms commands]
-  (loop [st state [c & more] commands acc {:events [] :results [] :outbound []}]
-    (if-not c
-      {:events (:events acc) :result (first (:results acc)) :outbound (:outbound acc)}
-      (let [{:keys [events result outbound]} (decide st now-ms c)
-            st (fold-all st events)
-            outs (cond (nil? outbound) [] (vector? outbound) outbound :else [outbound])]
-        (recur st more (-> acc
-                           (update :events into events)
-                           (update :results conj result)
-                           (update :outbound into outs)))))))
+  [state {:keys [seq at kind subject signal-id data]}]
+  (let [s (assoc state :seq (max (long (or (:seq state) 0)) (long (or seq 0))))]
+    (case kind
+      :signal/recorded
+      (update s :signals append-bounded data 200)
+
+      :desk/entry
+      (update s :desk append-bounded (assoc data :at at :signal-id signal-id) 300)
+
+      :policy/mode-set
+      (assoc-in s [:policy :accept-mode] (:mode data))
+
+      :policy/default-provider-set
+      (assoc-in s [:policy :default-provider] (:provider data))
+
+      :provider/health-set
+      (update-in s [:providers (:provider data)] merge (dissoc data :provider))
+
+      :sensor/fleet-synced
+      (update s :fleet-snapshot #(merge % data {:updated-at at}))
+
+      :sensor/agy-hook-seen
+      (let [{:keys [conversation-id phase cwd title]} data]
+        (assoc-in s [:fleet-snapshot :hooks conversation-id]
+                  {:handle (subs (str conversation-id) 0 (min 8 (count (str conversation-id))))
+                   :conversation-id conversation-id
+                   :source "agy"
+                   :status (case (keyword phase) :stop "idle" :tool "waiting" "working")
+                   :cwd cwd
+                   :title (or title (str "agy " (subs (str conversation-id) 0 (min 8 (count (str conversation-id))))))
+                   :updated-at at}))
+
+      :mission/created
+      (let [{:keys [id title project cwd phase provider]} data
+            m {:id id
+               :title title
+               :project project
+               :cwd cwd
+               :phase (or phase :idle)
+               :preferred-provider provider
+               :archived false
+               :created-at at
+               :updated-at at
+               :runs []
+               :active-run-id nil
+               :queue []
+               :gate nil
+               :timeline [{:at at :kind :created :from :human :text title}]
+               :checkpoints []}]
+        (-> s
+            (assoc-in [:missions id] m)
+            (update :next-mission #(max (inc (or % 1)) (inc (or (parse-long (subs id 1)) 0))))))
+
+      :mission/phase-changed
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (-> m
+                         (assoc :phase (:phase data) :updated-at at)
+                         (add-timeline {:at at :kind :phase :from :utkik
+                                        :text (str "Phase -> " (name (:phase data))
+                                                   (when-let [r (:reason data)] (str " (" r ")")))})))))
+
+      :mission/archived
+      (update-in s [:missions subject] #(when % (assoc % :archived (boolean (:archived data)) :updated-at at)))
+
+      :mission/prompt-queued
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (-> m
+                         (update :queue conj {:id (:id data) :text (:text data) :at at :signal-id signal-id})
+                         (assoc :updated-at at)
+                         (add-timeline {:at at :kind :queued :from :human :text (str "[queued] " (:text data))})))))
+
+      :mission/queue-popped
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (-> m
+                         (update :queue #(vec (rest %)))
+                         (assoc :updated-at at)))))
+
+      :run/created
+      (let [{:keys [run-id provider role prompt workspace]} data
+            run {:id run-id
+                 :provider provider
+                 :role (or role :worker)
+                 :prompt prompt
+                 :workspace workspace
+                 :status :starting
+                 :started-at at
+                 :settled-at nil
+                 :output ""
+                 :error nil
+                 :external-ref nil}]
+        (-> s
+            (update-in [:missions subject]
+                       (fn [m]
+                         (when m
+                           (-> m
+                               (update :runs conj run)
+                               (assoc :active-run-id run-id :updated-at at)
+                               (add-timeline {:at at :kind :run-start :from :utkik :run-id run-id :provider provider
+                                              :text (str "Started " run-id " [" (name provider) " · " (name (or role :worker)) "]: " prompt)})))))
+            (update :next-run #(max (inc (or % 1)) (inc (or (parse-long (subs run-id 1)) 0))))))
+
+      :run/started
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (-> m
+                         (update :runs update-run (:run-id data)
+                                 #(assoc % :status :running :external-ref (or (:external-ref data) (:external-ref %))))
+                         (assoc :updated-at at)))))
+
+      :run/delta
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (-> m
+                         (update :runs update-run (:run-id data)
+                                 #(update % :output str (:chunk data)))
+                         (assoc :updated-at at)))))
+
+      :run/steered
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (-> m
+                         (assoc :updated-at at)
+                         (add-timeline {:at at :kind :steer :from :human :run-id (:run-id data)
+                                        :text (:text data)})))))
+
+      :run/settled
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (let [rid (:run-id data)
+                           out (:output data)
+                           summary (or (:summary data)
+                                       (let [t (str/trim (str out))]
+                                         (if (> (count t) 280) (str (subs t 0 279) "…") t)))]
+                       (-> m
+                           (update :runs update-run rid
+                                   #(assoc % :status :done :settled-at at
+                                           :output (if (not (str/blank? out)) out (:output %))))
+                           (assoc :active-run-id (when (not= rid (:active-run-id m)) (:active-run-id m))
+                                  :updated-at at)
+                           (cond-> (:checkpoint data)
+                             (update :checkpoints conj (assoc (:checkpoint data) :at at :run-id rid)))
+                           (add-timeline {:at at :kind :run-done :from :agent :run-id rid :provider (:provider data)
+                                          :text summary}))))))
+
+      :run/failed
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (let [rid (:run-id data)]
+                       (-> m
+                           (update :runs update-run rid
+                                   #(assoc % :status :failed :settled-at at :error (:error data)))
+                           (assoc :active-run-id (when (not= rid (:active-run-id m)) (:active-run-id m))
+                                  :updated-at at)
+                           (add-timeline {:at at :kind :run-failed :from :system :run-id rid :provider (:provider data)
+                                          :text (str "Failed: " (:error data))}))))))
+
+      :run/cancelled
+      (update-in s [:missions subject]
+                 (fn [m]
+                   (when m
+                     (let [rid (:run-id data)]
+                       (-> m
+                           (update :runs update-run rid
+                                   #(assoc % :status :cancelled :settled-at at))
+                           (assoc :active-run-id (when (not= rid (:active-run-id m)) (:active-run-id m))
+                                  :updated-at at)
+                           (add-timeline {:at at :kind :run-cancelled :from :utkik :run-id rid
+                                          :text (str "Cancelled " rid)}))))))
+
+      :gate/opened
+      (let [{:keys [id kind title details options recommended spec]} data
+            g {:id id :version 1 :kind kind :state :open
+               :title title :details details :options (vec options) :recommended recommended
+               :spec spec :answer nil :opened-at at :resolved-at nil}]
+        (-> s
+            (update-in [:missions subject]
+                       (fn [m]
+                         (when m
+                           (-> m
+                               (assoc :gate g :updated-at at)
+                               (add-timeline {:at at :kind :gate-open :from :agent
+                                              :text (str "[" (name kind) "] " title)})))))
+            (update :next-gate #(max (inc (or % 1)) (inc (or (parse-long (subs id 1)) 0))))))
+
+      :gate/resolved
+      (let [{:keys [state action text option]} data]
+        (update-in s [:missions subject]
+                   (fn [m]
+                     (when m
+                       (-> m
+                           (update :gate #(when % (assoc % :state state :version (inc (:version %))
+                                                         :answer {:action action :text text :option option}
+                                                         :resolved-at at)))
+                           (assoc :updated-at at)
+                           (add-timeline {:at at :kind :gate-resolved :from :human
+                                          :text (str (name action)
+                                                     (when (not (str/blank? (str text))) (str ": " text)))}))))))
+
+      s)))
+
+;; --- Pure Command / Directive Construction ---
+
+(defn- ev [signal kind subject data]
+  {:at (:at signal)
+   :kind kind
+   :subject subject
+   :signal-id (:id signal)
+   :causation-id (:causation-id signal)
+   :correlation-id (:correlation-id signal)
+   :data data})
+
+(defn- dir [state signal lane kind subject payload]
+  (let [n (:next-directive state 1)]
+    [{:id (format "dir-%s-%04d" (:id signal) n)
+      :lane lane
+      :kind kind
+      :subject subject
+      :payload (assoc payload
+                      :signal-id (:id signal)
+                      :correlation-id (:correlation-id signal))}
+     (update state :next-directive (fnil inc 1))]))
+
+(defn- apply-events [state events]
+  (reduce fold state events))
+
+(defn- select-provider
+  [state requested {:keys [needs-workspace needs-fork needs-steer]
+                    :or {needs-workspace false needs-fork false needs-steer false}}]
+  (let [req {:needs-workspace needs-workspace :needs-fork needs-fork :needs-steer needs-steer}
+        order (distinct (remove nil? [requested
+                                      (get-in state [:policy :default-provider])
+                                      :claude :agy :varv :pi :replay]))]
+    (or (some (fn [pid]
+                (when-let [caps (get-in state [:providers pid])]
+                  (when (:ok (core/can-use-provider caps req))
+                    pid)))
+              order)
+        (throw (ex-info "No eligible provider matches required capabilities"
+                        {:error :provider-unavailable :requested requested :req req})))))
+
+(defn parse-desk-text
+  [state text]
+  (let [t (str/trim (str text))
+        low (str/lower-case t)
+        mission-ids (set (keys (:missions state)))
+        m-ref (some-> (re-find #"(?i)(?:^|\s|@)(M\d+)\b" t) second str/upper-case)
+        m-ref (when (contains? mission-ids m-ref) m-ref)
+        p-ref (some-> (re-find #"(?i)@(replay|agy|varv|claude|pi)\b" t) second str/lower-case keyword)
+        clean-text (str/trim (str/replace t #"(?i)@(replay|agy|varv|claude|pi)\b" ""))
+        is-status? (boolean (re-matches #"(?i)(?:status|fleet|list|ls|external|what'?s\s+(?:running|stuck|waiting|happening|up|on my plate).*|show\s+(?:missions|status|fleet|all).*)" low))
+        is-inspect? (boolean (and m-ref (re-find #"(?i)^(?:show|open|inspect|detail|details|timeline|runs|what'?s?\s+(?:up\s+with|is|happening\s+with))\b" low)))
+        is-retry? (boolean (and m-ref (re-find #"(?i)\b(?:retry|restart|rerun)\b" low)))
+        is-restart-stuck? (boolean (and (nil? m-ref) (re-find #"(?i)\b(?:restart|retry|resume)\s+(?:all\s+)?(?:stuck|failed|threads|runs|missions)\b" low)))
+        is-sync? (boolean (re-matches #"(?i)(?:sync|refresh)(?:\s+fleet)?" low))
+        is-mode? (when-let [[_ m] (re-find #"(?i)\b(?:mode|policy)\s+(off|observe|auto)\b" low)] (keyword m))
+        is-default-prov? (when-let [[_ p] (re-find #"(?i)\b(?:use|default)\s+(replay|agy|varv|claude|pi)\b" low)] (keyword p))
+        is-approve? (boolean (re-find #"(?i)\b(?:approve|lgtm|ship|accept)\b" low))
+        is-dismiss? (boolean (re-find #"(?i)\b(?:dismiss|reject|skip)\b" low))
+        is-cancel? (boolean (re-find #"(?i)\b(?:cancel|stop|kill|abort)\b" low))
+        is-reopen? (boolean (re-find #"(?i)\b(?:reopen|unarchive)\b" low))
+        is-archive? (boolean (re-find #"(?i)\b(?:archive)\b" low))
+        is-orchestrate? (boolean (or (re-find #"(?i)#design\b" low)
+                                     (re-find #"(?i)\bdesign\s+(?:then|and\s+then|before)\s+(?:build|implement)\b" low)
+                                     (re-find #"(?i)\b(?:propose|plan)\s+first\b" low)))
+        open-gate-missions (vec (for [m (sorted-missions state)
+                                      :when (= :needs-you (:attention m))]
+                                  (:id m)))
+        inferred-gate-target (when (and (nil? m-ref) (or is-approve? is-dismiss?) (= 1 (count open-gate-missions)))
+                               (first open-gate-missions))
+        target (or m-ref inferred-gate-target)
+        is-ops? (boolean (or is-status? is-restart-stuck? is-sync? is-mode? is-default-prov?))]
+    {:raw t
+     :clean clean-text
+     :target target
+     :provider p-ref
+     :is-ops is-ops?
+     :op-kind (cond
+                is-restart-stuck? :restart-stuck
+                is-mode? :set-mode
+                is-default-prov? :set-default-provider
+                is-sync? :sync-fleet
+                is-status? :status
+                :else nil)
+     :mode is-mode?
+     :default-provider is-default-prov?
+     :is-approve is-approve?
+     :is-inspect is-inspect?
+     :is-retry is-retry?
+     :is-dismiss is-dismiss?
+     :is-cancel is-cancel?
+     :is-reopen is-reopen?
+     :is-archive is-archive?
+     :explicit-orchestrate is-orchestrate?
+     :explicit-spawn (boolean (and (nil? target) (not is-ops?)))}))
+
+(defn- format-status-summary [state]
+  (let [c (fleet-counts state)
+        ms (sorted-missions state)
+        mode (get-in state [:policy :accept-mode])
+        def-p (get-in state [:policy :default-provider])
+        header (format "Fleet: %d need you · %d stuck · %d working · %d quiet  (mode:%s default:%s)"
+                       (:needs-you c) (:stuck c) (:working c) (:quiet c) (name mode) (name def-p))
+        lines (for [m (take 10 ms)]
+                (let [g (case (:attention m) :needs-you "●" :stuck "✖" :working "◐" :quiet "·" "▪")
+                      last-r (last (:runs m))
+                      ptag (if last-r (str "[" (name (:provider last-r)) "]") "[—]")
+                      gate-hint (when (= :open (get-in m [:gate :state]))
+                                  (str "  <- " (name (get-in m [:gate :kind])) ": " (get-in m [:gate :title])))]
+                  (format "  %s %-4s %-10s %-10s %s%s"
+                          g (:id m) ptag (name (:phase m)) (:title m) (or gate-hint ""))))
+        ext (:fleet-snapshot state)
+        ext-line (when (or (:updated-at ext) (seq (:hooks ext)))
+                   (format "Sensors: agy:%d  varv:%d  hooks:%d"
+                           (count (:agy ext)) (count (:varv ext)) (count (:hooks ext))))]
+    (str/join "\n" (concat [header] (when (seq lines) lines) (when ext-line [ext-line])))))
+
+(defn- admit-or-throw! [state signal]
+  (let [src-cfg (get-in state [:policy :sources (:source signal)] {:enabled false :owner false})
+        rules (get-in state [:policy :rules])
+        sev (get-in signal [:data :severity])
+        matched-rule (some (fn [r]
+                             (when (and (= (:source r) (:source signal))
+                                        (or (nil? sev) (contains? (:severities r) sev)))
+                               r))
+                           rules)
+        verdict (core/admit-signal {:source-enabled (boolean (:enabled src-cfg))
+                                    :actor-owner (and (boolean (:owner src-cfg)) (= :owner (:actor signal)))
+                                    :is-explicit (boolean (:explicit? signal))
+                                    :accept-mode (get-in state [:policy :accept-mode])
+                                    :rule-matched (boolean matched-rule)})]
+    {:verdict verdict :rule matched-rule}))
+
+(defn- start-run-for-mission
+  [state signal mid {:keys [provider role prompt cwd needs-workspace]
+                     :or {role :worker needs-workspace false}}]
+  (let [m (get-in state [:missions mid])
+        pid (select-provider state (or provider (:preferred-provider m))
+                             {:needs-workspace needs-workspace})
+        rid (str "R" (:next-run state))
+        e-run (ev signal :run/created mid {:run-id rid :provider pid :role role :prompt prompt})
+        s1 (apply-events state [e-run])
+        [d-start s2] (dir s1 signal :provider :provider/start mid
+                          {:run-id rid :provider pid :role role :prompt prompt
+                           :cwd (or cwd (:cwd m)) :mission-title (:title m)})]
+    {:state s2 :events [e-run] :directives [d-start] :run-id rid :provider pid}))
+
+(defn- handle-steer-mission
+  [state signal mid parsed]
+  (let [m (get-in state [:missions mid])]
+    (when-not m
+      (throw (ex-info (str "Unknown mission: " mid) {:error :not-found :mission mid})))
+    (let [owner? (= :owner (:actor signal))
+          gate (:gate m)
+          open-gate? (and gate (= :open (:state gate)))]
+      (cond
+        (:is-inspect parsed)
+        (let [runs-txt (str/join "\n"
+                                 (for [r (:runs m)]
+                                   (format "  %s [%s · %s] %s%s"
+                                           (:id r) (name (:provider r)) (name (:role r)) (name (:status r))
+                                           (when (:error r) (str " — " (:error r))))))
+              g-txt (when open-gate? (str "\n  OPEN GATE [" (name (:kind gate)) "]: " (:title gate)))
+              reply (str (:id m) " (" (name (:phase m)) ") — " (:title m) g-txt
+                         (when-not (str/blank? runs-txt) (str "\n" runs-txt)))
+              e1 (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})]
+          {:state (apply-events state [e1]) :events [e1] :directives [] :reply reply})
+
+        (:is-retry parsed)
+        (let [last-r (last (:runs m))
+              prompt (or (:prompt last-r) (:title m))
+              prov (or (:provider parsed) (:provider last-r) (:preferred-provider m))
+              mres (core/step-mission (:phase m) :start-run owner?)
+              e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "retried by owner"}))
+              s0 (if e-ph (apply-events state [e-ph]) state)
+              res (start-run-for-mission s0 signal mid {:provider prov :role (or (:role last-r) :worker) :prompt prompt})
+              reply (str "Retried " mid " -> " (:run-id res) " [" (name (:provider res)) "]")
+              e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+              s1 (apply-events (:state res) [e-d])]
+          {:state s1 :events (vec (concat (when e-ph [e-ph]) (:events res) [e-d]))
+           :directives (:directives res) :reply reply})
+
+        (:is-cancel parsed)
+        (let [res (core/step-mission (:phase m) :cancel-mission owner?)]
+          (when-let [e (:error res)]
+            (throw (ex-info (str "Cannot cancel " mid ": " (name e)) {:error e})))
+          (let [ar (active-run m)
+                e1 (ev signal :mission/phase-changed mid {:phase (:ok res) :reason "cancelled by owner"})
+                e2 (ev signal :desk/entry nil {:from :utkik :mission-id mid
+                                               :text (str "Cancelled " mid (when ar (str " (stopping " (:id ar) ")")))})
+                s1 (apply-events state [e1 e2])
+                [dirs s2] (if ar
+                            (let [[d sx] (dir s1 signal :control :provider/cancel mid
+                                              {:run-id (:id ar) :provider (:provider ar)})]
+                              [[d] sx])
+                            [[] s1])]
+            {:state s2 :events [e1 e2] :directives dirs :reply (str "Cancelled " mid)}))
+
+        (:is-archive parsed)
+        (let [e1 (ev signal :mission/archived mid {:archived true})
+              e2 (ev signal :desk/entry nil {:from :utkik :mission-id mid :text (str "Archived " mid)})
+              s1 (apply-events state [e1 e2])]
+          {:state s1 :events [e1 e2] :directives [] :reply (str "Archived " mid)})
+
+        (:is-reopen parsed)
+        (let [res (core/step-mission (:phase m) :reopen-mission owner?)]
+          (when-let [e (:error res)]
+            (throw (ex-info (str "Cannot reopen " mid ": " (name e)) {:error e})))
+          (let [e1 (ev signal :mission/phase-changed mid {:phase (:ok res) :reason "reopened"})
+                e2 (ev signal :mission/archived mid {:archived false})
+                e3 (ev signal :desk/entry nil {:from :utkik :mission-id mid :text (str "Reopened " mid)})
+                s1 (apply-events state [e1 e2 e3])]
+            {:state s1 :events [e1 e2 e3] :directives [] :reply (str "Reopened " mid)}))
+
+        (and open-gate? (or (:is-approve parsed) (:is-dismiss parsed) (not= :approval (:kind gate))))
+        (let [action (cond (:is-dismiss parsed) :dismiss
+                           (:is-approve parsed) :approve
+                           :else :reply)
+              gres (core/step-gate (:state gate) (:kind gate) action (:version gate) (:version gate) owner?)]
+          (when-let [e (:error gres)]
+            (throw (ex-info (str "Gate refused (" (name e) "): " mid) {:error e})))
+          (let [e-gate (ev signal :gate/resolved mid {:state (:ok gres) :action action :text (:clean parsed)})
+                s0 (apply-events state [e-gate])]
+            (if (and (= :resolved (:ok gres)) (= :awaiting-approval (:phase m)))
+              (let [mres (core/step-mission (:phase m) :approve-plan owner?)]
+                (when-let [e (:error mres)]
+                  (throw (ex-info (str "Mission transition refused: " (name e)) {:error e})))
+                (let [e-ph (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "plan approved"})
+                      s1 (apply-events s0 [e-ph])
+                      def-p (get-in state [:policy :default-provider])
+                      impl-prov (or (:provider parsed)
+                                    (when (= :replay def-p) :replay)
+                                    (get-in state [:policy :implementer-provider]))
+                      owner-note (str/trim (str/replace (str (:clean parsed))
+                                                        #"(?i)^(?:approve|lgtm|ship|accept)\s*(?:@?M\d+)?\s*[:,-]?\s*" ""))
+                      prompt (str "Implement the approved plan for " mid " (" (:title m) ").\n"
+                                  (when-let [sp (:spec gate)] (str "Plan:\n" sp "\n"))
+                                  (when-not (str/blank? owner-note) (str "Owner note: " owner-note)))
+                      {:keys [state events directives run-id provider]}
+                      (start-run-for-mission s1 signal mid {:provider impl-prov :role :implementer :prompt prompt})
+                      reply (str "Approved " mid " -> dispatched " run-id " [" (name provider) "] on same mission.")
+                      e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                      s2 (apply-events state [e-d])]
+                  {:state s2 :events (vec (concat [e-gate e-ph] events [e-d]))
+                   :directives directives :reply reply}))
+              (let [reply (str (str/capitalize (name action)) "d gate on " mid ".")
+                    e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                    s1 (apply-events s0 [e-d])]
+                (if (and (= :resolved (:ok gres)) (= :triage (:kind gate)))
+                  (let [mres (core/step-mission (:phase m) :start-run owner?)
+                        e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "triage accepted"}))
+                        s2 (if e-ph (apply-events s1 [e-ph]) s1)
+                        {:keys [state events directives run-id provider]}
+                        (start-run-for-mission s2 signal mid {:provider (:provider parsed) :role :worker :prompt (:title m)})]
+                    {:state state
+                     :events (vec (concat [e-gate e-d] (when e-ph [e-ph]) events))
+                     :directives directives
+                     :reply (str "Accepted " mid " -> started " run-id " [" (name provider) "]")})
+                  {:state s1 :events [e-gate e-d] :directives [] :reply reply})))))
+
+        :else
+        (let [ar (active-run m)
+              active? (boolean (and ar (contains? #{:starting :running} (:status ar))))
+              caps (when ar (get-in state [:providers (:provider ar)]))
+              delivery (core/select-delivery active? (boolean (:can-steer caps)) false)
+              msg (str/trim (str/replace (:clean parsed) #"(?i)^@?M\d+\s*[:,-]?\s*" ""))
+              msg (if (str/blank? msg) (:clean parsed) msg)]
+          (case delivery
+            :steer-live
+            (let [e1 (ev signal :run/steered mid {:run-id (:id ar) :text msg})
+                  reply (str "Steered " mid "/" (:id ar) " [" (name (:provider ar)) "] live.")
+                  e2 (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                  s1 (apply-events state [e1 e2])
+                  [d s2] (dir s1 signal :provider :provider/steer mid
+                              {:run-id (:id ar) :provider (:provider ar) :text msg})]
+              {:state s2 :events [e1 e2] :directives [d] :reply reply})
+
+            :queue-after-turn
+            (let [qid (str "Q-" (:id signal))
+                  e1 (ev signal :mission/prompt-queued mid {:id qid :text msg})
+                  reply (str "Queued follow-up on " mid " (" (name (:provider ar)) " queues until " (:id ar) " settles).")
+                  e2 (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                  s1 (apply-events state [e1 e2])]
+              {:state s1 :events [e1 e2] :directives [] :reply reply})
+
+            :start-turn
+            (let [mres (core/step-mission (:phase m) :start-run owner?)
+                  e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "follow-up turn"}))
+                  s0 (if e-ph (apply-events state [e-ph]) state)
+                  {:keys [state events directives run-id provider]}
+                  (start-run-for-mission s0 signal mid {:provider (:provider parsed) :role :worker :prompt msg})
+                  reply (str "Started follow-up " run-id " [" (name provider) "] on " mid ".")
+                  e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                  s1 (apply-events state [e-d])]
+              {:state s1
+               :events (vec (concat (when e-ph [e-ph]) events [e-d]))
+               :directives directives
+               :reply reply})))))))
+
+(defn- handle-ops
+  [state signal parsed]
+  (case (:op-kind parsed)
+    :status
+    (let [reply (format-status-summary state)
+          e1 (ev signal :desk/entry nil {:from :utkik :text reply})
+          s1 (apply-events state [e1])]
+      {:state s1 :events [e1] :directives [] :reply reply})
+
+    :set-mode
+    (let [m (:mode parsed)
+          e1 (ev signal :policy/mode-set nil {:mode m})
+          reply (str "Accept mode -> " (name m))
+          e2 (ev signal :desk/entry nil {:from :utkik :text reply})
+          s1 (apply-events state [e1 e2])]
+      {:state s1 :events [e1 e2] :directives [] :reply reply})
+
+    :set-default-provider
+    (let [p (:default-provider parsed)
+          e1 (ev signal :policy/default-provider-set nil {:provider p})
+          reply (str "Default provider -> " (name p))
+          e2 (ev signal :desk/entry nil {:from :utkik :text reply})
+          s1 (apply-events state [e1 e2])]
+      {:state s1 :events [e1 e2] :directives [] :reply reply})
+
+    :sync-fleet
+    (let [reply "Syncing external fleet sensors (agy, varv)..."
+          e1 (ev signal :desk/entry nil {:from :utkik :text reply})
+          s1 (apply-events state [e1])
+          [d s2] (dir s1 signal :sensor :sensor/sync-fleet nil {})]
+      {:state s2 :events [e1] :directives [d] :reply reply})
+
+    :restart-stuck
+    (let [stuck (filterv #(= :stuck (:attention %)) (sorted-missions state))]
+      (if (empty? stuck)
+        (let [reply "No stuck missions to restart."
+              e1 (ev signal :desk/entry nil {:from :utkik :text reply})]
+          {:state (apply-events state [e1]) :events [e1] :directives [] :reply reply})
+        (let [{:keys [state events directives restarted]}
+              (reduce (fn [{:keys [state events directives restarted]} m]
+                        (let [mid (:id m)
+                              last-r (last (:runs m))
+                              prompt (or (:prompt last-r) (:title m))
+                              mres (core/step-mission (:phase m) :start-run true)
+                              e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "restarted by desk"}))
+                              s0 (if e-ph (apply-events state [e-ph]) state)
+                              res (start-run-for-mission s0 signal mid {:provider (:provider last-r) :role (:role last-r) :prompt prompt})]
+                          {:state (:state res)
+                           :events (into events (concat (when e-ph [e-ph]) (:events res)))
+                           :directives (into directives (:directives res))
+                           :restarted (conj restarted (str mid "/" (:run-id res) " [" (name (:provider res)) "]"))}))
+                      {:state state :events [] :directives [] :restarted []}
+                      stuck)
+              reply (str "Restarted " (count restarted) " stuck mission(s): " (str/join ", " restarted))
+              e-d (ev signal :desk/entry nil {:from :utkik :text reply})
+              s2 (apply-events state [e-d])]
+          {:state s2 :events (conj events e-d) :directives directives :reply reply})))))
+
+(defn- handle-spawn-mission
+  [state signal {:keys [title project cwd provider orchestrate? prompt]}]
+  (let [mid (str "M" (:next-mission state))
+        phase (if orchestrate? :designing :running)
+        def-p (get-in state [:policy :default-provider])
+        chosen-prov (or provider
+                        (if orchestrate?
+                          (if (= :replay def-p) :replay (get-in state [:policy :architect-provider]))
+                          def-p))
+        e-m (ev signal :mission/created mid {:id mid :title title :project project :cwd cwd
+                                             :phase phase :provider chosen-prov})
+        s0 (apply-events state [e-m])
+        role (if orchestrate? :architect :worker)
+        {:keys [state events directives run-id provider]}
+        (start-run-for-mission s0 signal mid {:provider chosen-prov :role role :prompt (or prompt title) :cwd cwd})
+        reply (format "Opened %s (%s) -> %s [%s · %s]"
+                      mid title run-id (name provider) (name role))
+        e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+        s1 (apply-events state [e-d])]
+    {:state s1
+     :events (vec (concat [e-m] events [e-d]))
+     :directives directives
+     :mission-id mid
+     :run-id run-id
+     :reply reply}))
+
+(defn cmd
+  "Pure Jido `cmd(state, signal)` entrypoint.
+   Returns {:state next-state :events [...] :directives [...] :reply ...}."
+  [state signal]
+  (let [{:keys [verdict rule]} (admit-or-throw! state signal)]
+    (when (= :reject verdict)
+      (throw (ex-info (str "Signal rejected by Z3 policy gate: " (:type signal) " from " (:source signal))
+                      {:error :policy-rejected :signal signal})))
+    (let [e-sig (when (not= :run/delta (:type signal))
+                  (ev signal :signal/recorded (:subject signal) (dissoc signal :data)))
+          s0 (if e-sig (apply-events state [e-sig]) state)
+          out
+          (case (:type signal)
+            :desk/message
+            (let [{:keys [text project cwd]} (:data signal)
+                  e-human (ev signal :desk/entry nil {:from :human :text text})
+                  s1 (apply-events s0 [e-human])
+                  parsed (parse-desk-text s1 text)
+                  intent (core/classify-intent {:targets-mission (boolean (:target parsed))
+                                                :is-ops (:is-ops parsed)
+                                                :explicit-orchestrate (:explicit-orchestrate parsed)
+                                                :explicit-spawn (:explicit-spawn parsed)})
+                  res (case intent
+                        :ops (handle-ops s1 signal parsed)
+                        :steer-mission (handle-steer-mission s1 signal (:target parsed) parsed)
+                        :orchestrate (handle-spawn-mission s1 signal {:title (:clean parsed)
+                                                                      :prompt (:clean parsed)
+                                                                      :project project :cwd cwd
+                                                                      :provider (:provider parsed)
+                                                                      :orchestrate? true})
+                        :spawn-run (handle-spawn-mission s1 signal {:title (:clean parsed)
+                                                                    :prompt (:clean parsed)
+                                                                    :project project :cwd cwd
+                                                                    :provider (:provider parsed)
+                                                                    :orchestrate? false}))]
+              (update res :events #(into [e-human] %)))
+
+            :mission/create
+            (let [{:keys [title prompt project cwd provider orchestrate?]} (:data signal)]
+              (handle-spawn-mission s0 signal {:title title :prompt (or prompt title)
+                                               :project project :cwd cwd :provider provider
+                                               :orchestrate? (boolean orchestrate?)}))
+
+            :mission/steer
+            (let [mid (:subject signal)
+                  text (get-in signal [:data :text])]
+              (handle-steer-mission s0 signal mid (assoc (parse-desk-text s0 text) :target mid :clean text)))
+
+            :mission/cancel
+            (handle-steer-mission s0 signal (:subject signal) {:is-cancel true :clean "cancel"})
+
+            :mission/reopen
+            (handle-steer-mission s0 signal (:subject signal) {:is-reopen true :clean "reopen"})
+
+            :mission/archive
+            (handle-steer-mission s0 signal (:subject signal) {:is-archive true :clean "archive"})
+
+            :mission/propose-plan
+            (let [mid (:subject signal)
+                  m (get-in s0 [:missions mid])
+                  {:keys [summary spec]} (:data signal)
+                  mres (core/step-mission (:phase m) :propose-plan false)]
+              (when-let [e (:error mres)]
+                (throw (ex-info (str "Cannot propose plan on " mid ": " (name e)) {:error e})))
+              (let [gid (str "G" (:next-gate s0))
+                    e1 (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "plan proposed"})
+                    e2 (ev signal :gate/opened mid {:id gid :kind :approval :title (str "Approve plan for " mid)
+                                                    :details summary :spec spec :options ["Approve & build" "Revise"]})
+                    reply (str "● " mid " needs approval: " summary " (reply 'approve " mid "' to launch)")
+                    e3 (ev signal :desk/entry nil {:from :utkik :mission-id mid :gate-ref gid :text reply})
+                    s1 (apply-events s0 [e1 e2 e3])]
+                {:state s1 :events [e1 e2 e3] :directives [] :reply reply}))
+
+            :mission/escalate
+            (let [mid (:subject signal)
+                  m (get-in s0 [:missions mid])
+                  {:keys [reason]} (:data signal)
+                  mres (core/step-mission (:phase m) :escalate-gap false)]
+              (when-let [e (:error mres)]
+                (throw (ex-info (str "Cannot escalate " mid ": " (name e)) {:error e})))
+              (let [e1 (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason (str "escalated: " reason)})
+                    s1 (apply-events s0 [e1])
+                    arch-p (get-in s1 [:policy :architect-provider])
+                    res (start-run-for-mission s1 signal mid
+                                               {:provider arch-p :role :architect
+                                                :prompt (str "Design gap escalated on " mid ": " reason)})
+                    reply (str "Escalated " mid " back to architect (" (:run-id res) " [" (name (:provider res)) "]): " reason)
+                    e2 (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                    s2 (apply-events (:state res) [e2])]
+                {:state s2 :events (vec (concat [e1] (:events res) [e2]))
+                 :directives (:directives res) :reply reply}))
+
+            :gate/open
+            (let [mid (:subject signal)
+                  {:keys [kind title details options recommended spec]} (:data signal)
+                  gid (str "G" (:next-gate s0))
+                  e1 (ev signal :gate/opened mid {:id gid :kind (or kind :question) :title title
+                                                  :details details :options (or options [])
+                                                  :recommended recommended :spec spec})
+                  reply (str "● " mid " asks [" (name (or kind :question)) "]: " title)
+                  e2 (ev signal :desk/entry nil {:from :utkik :mission-id mid :gate-ref gid :text reply})
+                  s1 (apply-events s0 [e1 e2])]
+              {:state s1 :events [e1 e2] :directives [] :reply reply})
+
+            :gate/resolve
+            (let [mid (:subject signal)
+                  m (get-in s0 [:missions mid])
+                  gate (:gate m)
+                  {:keys [action text expected-version]} (:data signal)
+                  act (keyword action)
+                  exp (or expected-version (:version gate) 1)
+                  owner? (= :owner (:actor signal))
+                  gres (core/step-gate (or (:state gate) :resolved) (or (:kind gate) :question)
+                                       act exp (or (:version gate) 0) owner?)]
+              (when-let [e (:error gres)]
+                (throw (ex-info (str "Gate action refused: " (name e)) {:error e})))
+              (handle-steer-mission s0 signal mid
+                                    {:target mid
+                                     :clean (or text (name act))
+                                     :is-approve (= :approve act)
+                                     :is-dismiss (= :dismiss act)}))
+
+            :run/started
+            (let [e1 (ev signal :run/started (:subject signal) (:data signal))]
+              {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply :ok})
+
+            :run/delta
+            (let [e1 (ev signal :run/delta (:subject signal) (:data signal))]
+              {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply :ok})
+
+            :run/settled
+            (let [mid (:subject signal)
+                  {:keys [run-id provider output summary proposed-plan question]} (:data signal)
+                  e-set (ev signal :run/settled mid (:data signal))
+                  s1 (apply-events s0 [e-set])
+                  m1 (get-in s1 [:missions mid])]
+              (cond
+                (and proposed-plan (= :designing (:phase m1)))
+                (let [mres (core/step-mission :designing :propose-plan false)
+                      gid (str "G" (:next-gate s1))
+                      e-ph (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "design proposed"})
+                      e-g (ev signal :gate/opened mid {:id gid :kind :approval
+                                                       :title (str "Approve design for " mid)
+                                                       :details (or summary "Design ready for approval")
+                                                       :spec proposed-plan
+                                                       :options ["Approve & build" "Request changes"]})
+                      reply (str "● " mid " design ready (" run-id "). Approve to build.")
+                      e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :gate-ref gid :text reply})
+                      s2 (apply-events s1 [e-ph e-g e-d])]
+                  {:state s2 :events [e-set e-ph e-g e-d] :directives [] :reply reply})
+
+                question
+                (let [gid (str "G" (:next-gate s1))
+                      e-g (ev signal :gate/opened mid {:id gid :kind :question
+                                                       :title (:title question)
+                                                       :details (:details question)
+                                                       :options (or (:options question) [])
+                                                       :recommended (:recommended question)})
+                      reply (str "● " mid " asks: " (:title question))
+                      e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :gate-ref gid :text reply})
+                      s2 (apply-events s1 [e-g e-d])]
+                  {:state s2 :events [e-set e-g e-d] :directives [] :reply reply})
+
+                (seq (:queue m1))
+                (let [next-q (first (:queue m1))
+                      e-pop (ev signal :mission/queue-popped mid {:id (:id next-q)})
+                      s2 (apply-events s1 [e-pop])
+                      res (start-run-for-mission s2 signal mid {:provider provider :role :worker :prompt (:text next-q)})
+                      reply (str "✓ " mid "/" run-id " settled; auto-started queued follow-up " (:run-id res) ".")
+                      e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                      s3 (apply-events (:state res) [e-d])]
+                  {:state s3
+                   :events (vec (concat [e-set e-pop] (:events res) [e-d]))
+                   :directives (:directives res)
+                   :reply reply})
+
+                :else
+                (let [ev-fin (cond (= :running (:phase m1)) :finish-run
+                                   (= :designing (:phase m1)) :finish-run
+                                   :else nil)
+                      mres (when ev-fin (core/step-mission (:phase m1) ev-fin false))
+                      e-ph1 (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres)}))
+                      s2 (if e-ph1 (apply-events s1 [e-ph1]) s1)
+                      mres2 (when (= :verifying (:ok mres)) (core/step-mission :verifying :pass-verify false))
+                      e-ph2 (when (:ok mres2) (ev signal :mission/phase-changed mid {:phase (:ok mres2)}))
+                      s3 (if e-ph2 (apply-events s2 [e-ph2]) s2)
+                      short-sum (let [t (str/trim (str (or summary output "Done.")))]
+                                  (if (> (count t) 180) (str (subs t 0 179) "…") t))
+                      reply (str "✓ " mid " finished (" run-id " [" (name provider) "]): " short-sum)
+                      e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                      s4 (apply-events s3 [e-d])]
+                  {:state s4
+                   :events (vec (remove nil? [e-set e-ph1 e-ph2 e-d]))
+                   :directives []
+                   :reply reply})))
+
+            :run/failed
+            (let [mid (:subject signal)
+                  m (get-in s0 [:missions mid])
+                  {:keys [run-id provider error]} (:data signal)
+                  e-f (ev signal :run/failed mid (:data signal))
+                  mres (core/step-mission (:phase m) :fail-run false)
+                  e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason error}))
+                  reply (str "✖ " mid " failed (" run-id " [" (name provider) "]): " error)
+                  e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                  s1 (apply-events s0 (remove nil? [e-f e-ph e-d]))]
+              {:state s1 :events (vec (remove nil? [e-f e-ph e-d])) :directives [] :reply reply})
+
+            :run/cancelled
+            (let [e1 (ev signal :run/cancelled (:subject signal) (:data signal))]
+              {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply :ok})
+
+            :policy/set-mode
+            (handle-ops s0 signal {:op-kind :set-mode :mode (keyword (get-in signal [:data :mode]))})
+
+            :provider/health
+            (let [e1 (ev signal :provider/health-set nil (:data signal))]
+              {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply :ok})
+
+            :sensor/fleet-sync
+            (let [e1 (ev signal :sensor/fleet-synced nil (:data signal))
+                  {:keys [agy varv]} (:data signal)
+                  reply (format "Fleet synced: %d agy · %d varv active items."
+                                (count agy) (count varv))
+                  e2 (ev signal :desk/entry nil {:from :system :text reply})
+                  s1 (apply-events s0 [e1 e2])]
+              {:state s1 :events [e1 e2] :directives [] :reply reply})
+
+            :sensor/agy-hook
+            (let [e1 (ev signal :sensor/agy-hook-seen nil (:data signal))]
+              {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply :ok})
+
+            :sensor/anomaly
+            (let [{:keys [title details]} (:data signal)
+                  mid (str "M" (:next-mission s0))]
+              (case verdict
+                :observe-only
+                (let [gid (str "G" (:next-gate s0))
+                      e1 (ev signal :mission/created mid {:id mid :title title :phase :idle :provider (:provider rule)})
+                      e2 (ev signal :gate/opened mid {:id gid :kind :triage :title (str "Triage: " title)
+                                                      :details (str details " (observe mode; accept to dispatch)")
+                                                      :options ["Accept" "Dismiss"]})
+                      reply (str "● [observe] " mid " anomaly: " title " (approve/accept to run)")
+                      e3 (ev signal :desk/entry nil {:from :system :mission-id mid :gate-ref gid :text reply})
+                      s1 (apply-events s0 [e1 e2 e3])]
+                  {:state s1 :events [e1 e2 e3] :directives [] :reply reply :mission-id mid :verdict :observe-only})
+
+                :admit-inferred
+                (assoc (handle-spawn-mission s0 signal {:title title :prompt (str title "\n" details)
+                                                        :provider (:provider rule) :orchestrate? false})
+                       :verdict :admit-inferred))))]
+      (if e-sig (update out :events #(into [e-sig] %)) out))))

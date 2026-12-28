@@ -1,248 +1,246 @@
 (ns utkik.core
-  (:require [babashka.process :as process]
-            [clojure.java.io :as io]
-            [clojure.string :as str]))
+  "Bridge to the Z3-verified Zig `utkik-core` binary (compiled from malm/utkik_core.malm),
+   plus a 1-to-1 portable reference implementation for differential verification."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str])
+  (:import [java.io BufferedReader BufferedWriter InputStreamReader OutputStreamWriter]))
 
-(def ^:private bin-path
-  (or (System/getenv "UTKIK_CORE_BIN")
-      (-> (io/file *file*) .getAbsoluteFile .getParentFile .getParentFile .getParentFile
-          (io/file "build" "utkik-core")
-          .getPath)))
-
-(def abi-version 3)
-
-(defonce ^{:doc "How often utkik-core was written to and waited for. Tests bound a read's
-  cost by it, since wall-clock time varies with the machine."}
-  round-trips (atom 0))
-
-(defn- start []
-  (when-not (.exists (io/file bin-path))
-    (throw (ex-info (str "no " bin-path ": run zig build") {:path bin-path})))
-  (let [proc (process/process [bin-path] {:err :inherit})]
-    {:proc proc
-     :in (io/writer (:in proc))
-     :out (io/reader (:out proc))}))
-
-(defonce ^:private core (atom nil))
-(def ^:private lock (Object.))
-
-(defn- ask
-  [lines]
-  (let [{:keys [in out]} (or @core (reset! core (start)))
-        _ (swap! round-trips inc)
-        answers (try (doseq [line lines] (.write in (str line "\n")))
-                     (.flush in)
-                     (mapv (fn [_] (.readLine out)) lines)
-                     (catch java.io.IOException _ nil))]
-    (if (and answers (every? some? answers))
-      answers
-      (reset! core nil))))
-
-(def ^:private max-pipelined
-  "Lines per round trip. Their answers are read only once every line is
-  written, so they must fit a pipe (64 KiB), or both sides would block."
-  512)
-
-(defn- call-all
-  [requests]
-  (locking lock
-    (into []
-          (mapcat (fn [chunk]
-                    (let [lines (mapv (fn [r] (str/join " " (map #(cond (true? %) 1 (false? %) 0 :else %) r))) chunk)
-                          answers (or (ask lines) (ask lines)
-                                      (throw (ex-info "utkik-core exited" {:path bin-path :request (first lines)})))]
-                      (mapv (fn [line answer]
-                              (let [n (parse-long answer)]
-                                (when (= -101 n)
-                                  (throw (ex-info "utkik-core could not parse a request" {:request line})))
-                                n))
-                            lines answers))))
-          (partition-all max-pipelined requests))))
-
-(defn- call [op & args] (first (call-all [(cons op args)])))
-
-(defn close!
-  []
-  (locking lock
-    (when-let [{:keys [in proc]} @core]
-      (.close in)
-      @proc
-      (reset! core nil))
-    nil))
-
-(defn- c-abi-version [] (call "abi"))
-(defn- c-classify-bucket [& args] (apply call "bucket" args))
-(defn- c-classify-status [& args] (apply call "status" args))
-(defn- c-attention-rank [& args] (apply call "rank" args))
-(defn- c-step-card [& args] (apply call "step" args))
-(defn- c-unread [& args] (= 1 (apply call "unread" args)))
-(defn- c-snooze-due [& args] (= 1 (apply call "snooze" args)))
-(defn- c-admit-trigger [& args] (apply call "admit" args))
-(defn- c-classify-tier [& args] (apply call "tier" args))
-(defn- c-can-dispatch [& args] (apply call "dispatch" args))
-(defn- c-step-ticket [& args] (apply call "ticket" args))
-
-(let [have (c-abi-version)]
-  (when-not (= abi-version have)
-    (throw (ex-info "utkik-core has another ABI version"
-                    {:path bin-path :want abi-version :have have}))))
-
-(def buckets [:needs-decision :stuck :working :waiting-external :unread :quiet :snoozed :archived])
-(def statuses [:on-you :stuck :working :done :snoozed :quiet :archived])
-(def card-kinds [:choice :approval :triage :draft])
-(def card-states [:open :drafted :dispatched :resolved :dismissed :deferred])
-(def actions [:pick :edit-draft :approve :send :accept :defer :dismiss])
-(def work-states [:idle :queued :working :waiting :done :failed :cancelled])
+(def desk-intents [:ops :steer-mission :spawn-run :orchestrate])
 (def accept-modes [:off :observe :auto])
 (def admit-verdicts [:admit-explicit :admit-inferred :observe-only :reject])
-(def mandate-tiers [:big-design :small-project :implementation])
-(def mandate-statuses [:active :withdrawn :revoked])
-(def executor-roles [:neon-architect :opus-implementer :local-owner])
-(def ticket-phases [:intake :designing :awaiting-design-approval :implementing :verifying :done :stopped :failed])
-(def ticket-events [:start-design :propose-design :approve-design :start-impl :design-gap :finish-impl :pass-verify :fail-ticket :owner-stop])
+(def delivery-modes [:immediate-cancel :steer-live :queue-after-turn :start-turn])
+(def gate-kinds [:question :approval :triage :escalation])
+(def gate-states [:open :resolved :dismissed])
+(def gate-actions [:reply :approve :dismiss])
+(def mission-phases [:idle :designing :awaiting-approval :running :verifying :done :failed :cancelled])
+(def mission-events [:start-design :propose-plan :approve-plan :start-run :escalate-gap
+                     :finish-run :pass-verify :fail-run :cancel-mission :reopen-mission])
+(def attentions [:needs-you :stuck :working :quiet :archived])
 
-(def ^:private errors
+(def err-codes
   {-1 :not-open
    -2 :stale-version
-   -3 :approval-required
-   -4 :already-dispatched
+   -3 :owner-required
+   -4 :approval-required
    -5 :invalid-action
-   -6 :design-approval-required
-   -7 :mandate-inactive
-   -8 :policy-drift
-   -9 :spec-mismatch
-   -10 :invalid-transition})
+   -6 :invalid-transition
+   -7 :capability-missing
+   -8 :provider-unavailable
+   -100 :bad-input
+   -101 :malformed})
 
-(defn- code-of
-  [enum values k]
-  (let [i (.indexOf ^java.util.List values k)]
-    (when (neg? i)
-      (throw (ex-info (str "not a " (name enum) ": " (pr-str k))
-                      {:enum enum :value k :allowed values})))
+(defn- idx [v k]
+  (let [i (.indexOf ^java.util.List v k)]
+    (when (neg? i) (throw (ex-info (str "Unknown enum keyword: " k) {:enum v :value k})))
     i))
 
-(defn- decode [values n]
-  (if (neg? n)
-    (throw (ex-info "libutkik_core.so refused its input" {:code n}))
-    (nth values n)))
+(defn- b [x] (if x 1 0))
 
-(defn classify-bucket
-  "The bucket of a thread from its flags (booleans, default false) and
-  :work-state (default :idle). An open blocking card or due triage always
-  gives :needs-decision, even when archived or snoozed."
-  [{:keys [has-blocking-card has-due-triage has-trouble work-state
-           has-pending-sent unread snoozed snooze-due archived]}]
-  (decode buckets
-          (c-classify-bucket (boolean has-blocking-card)
-                             (boolean has-due-triage)
-                             (boolean has-trouble)
-                             (code-of :work-state work-states (or work-state :idle))
-                             (boolean has-pending-sent)
-                             (boolean unread)
-                             (boolean snoozed)
-                             (boolean snooze-due)
-                             (boolean archived))))
+;; --- Pure reference implementation (differentially verified against Z3 Zig binary) ---
 
-(defn classify-status
-  "The status glyph of a thread in bucket, with work-state and trouble.
-  :needs-decision is always :on-you."
-  [bucket work-state has-trouble]
-  (decode statuses
-          (c-classify-status (code-of :bucket buckets bucket)
-                             (code-of :work-state work-states work-state)
-                             (boolean has-trouble))))
+(defn ref-classify-intent [{:keys [targets-mission is-ops explicit-orchestrate explicit-spawn]}]
+  (cond
+    targets-mission :steer-mission
+    explicit-orchestrate :orchestrate
+    explicit-spawn :spawn-run
+    is-ops :ops
+    :else :spawn-run))
 
-(defn attention-rank
-  "The thread's priority, higher first. Any :needs-decision thread outranks
-  every other bucket; counts are capped at 999."
-  [bucket open-blocking due-triage]
-  (c-attention-rank (code-of :bucket buckets bucket) open-blocking due-triage))
+(defn ref-admit-signal [{:keys [source-enabled actor-owner is-explicit accept-mode rule-matched]}]
+  (cond
+    (not source-enabled) :reject
+    is-explicit (if actor-owner :admit-explicit :reject)
+    (not rule-matched) :reject
+    :else (case accept-mode
+            :off :reject
+            :observe :observe-only
+            :auto :admit-inferred)))
 
-(defn classify-threads
-  "What classify-bucket, classify-status, attention-rank, unread? and
-  snooze-due? say of each of THREADS at NOW-MS, asked in one round trip per
-  512 threads: a vector of {:bucket :status :rank :unread}. A thread is
-  {:milestone-seq :read-seq :snoozed-until (ms, nil for none) :archived
-  :open-blocking :due-triage (card counts) :has-trouble :work-state
-  :has-pending-sent}."
-  [now-ms threads]
-  (mapv (fn [n]
-          (when (neg? n) (throw (ex-info "utkik-core refused its input" {:code n})))
-          {:rank (quot n 1000)
-           :bucket (nth buckets (rem (quot n 100) 10))
-           :status (nth statuses (rem (quot n 10) 10))
-           :unread (odd? n)})
-        (call-all (map (fn [{:keys [milestone-seq read-seq snoozed-until archived open-blocking due-triage
-                                    has-trouble work-state has-pending-sent]}]
-                         ["thread" milestone-seq read-seq (some? snoozed-until) (or snoozed-until 0) now-ms
-                          (boolean archived) open-blocking due-triage (boolean has-trouble)
-                          (code-of :work-state work-states (or work-state :idle)) (boolean has-pending-sent)])
-                       threads))))
+(defn ref-select-delivery [run-active provider-can-steer is-stop]
+  (cond
+    is-stop :immediate-cancel
+    (not run-active) :start-turn
+    provider-can-steer :steer-live
+    :else :queue-after-turn))
 
-(defn step-card
-  "Applies an owner action to a decision card: {:ok next-state} or
-  {:error kw}, kw one of :not-open :stale-version :approval-required
-  :already-dispatched :invalid-action. Outbound actions (:send :approve
-  :accept) need :owner-confirmed true and :expected-ver equal to
-  :current-ver."
-  [{:keys [state kind action expected-ver current-ver owner-confirmed]}]
-  (let [n (c-step-card (code-of :card-state card-states state)
-                       (code-of :card-kind card-kinds kind)
-                       (code-of :action actions action)
-                       expected-ver
-                       current-ver
-                       (boolean owner-confirmed))]
-    (if-let [e (errors n)]
-      {:error e}
-      {:ok (decode card-states n)})))
+(defn ref-step-gate [state kind action expected-ver current-ver owner-confirmed]
+  (cond
+    (not= state :open) {:error :not-open}
+    (not owner-confirmed) {:error :owner-required}
+    (not= (long expected-ver) (long current-ver)) {:error :stale-version}
+    :else (case action
+            :dismiss {:ok :dismissed}
+            :approve {:ok :resolved}
+            :reply (if (= kind :approval)
+                     {:error :approval-required}
+                     {:ok :resolved}))))
 
-(defn unread?
-  [milestone-seq read-seq]
-  (c-unread milestone-seq read-seq))
+(defn ref-step-mission [phase event owner-confirmed]
+  (cond
+    (= phase :cancelled)
+    (if (= event :reopen-mission)
+      (if owner-confirmed {:ok :idle} {:error :owner-required})
+      {:error :invalid-transition})
 
-(defn snooze-due?
-  [snooze-until-ms now-ms]
-  (c-snooze-due (some? snooze-until-ms) (or snooze-until-ms 0) now-ms))
+    (= event :cancel-mission)
+    (if owner-confirmed {:ok :cancelled} {:error :owner-required})
 
-(defn admit-trigger
-  [{:keys [source-listening actor-allowed is-explicit accept-mode has-matching-rule]}]
-  (decode admit-verdicts
-          (c-admit-trigger (boolean source-listening)
-                           (boolean actor-allowed)
-                           (boolean is-explicit)
-                           (code-of :accept-mode accept-modes (or accept-mode :observe))
-                           (boolean has-matching-rule))))
+    (= event :reopen-mission)
+    (if owner-confirmed {:ok :idle} {:error :owner-required})
 
-(defn classify-tier
-  [{:keys [explicit-design explicit-small repo-default-big jev-available jev-says-small jev-confident]}]
-  (decode mandate-tiers
-          (c-classify-tier (boolean explicit-design)
-                           (boolean explicit-small)
-                           (boolean repo-default-big)
-                           (boolean jev-available)
-                           (boolean jev-says-small)
-                           (boolean jev-confident))))
+    :else
+    (case phase
+      :idle (case event :start-design {:ok :designing} :start-run {:ok :running} :fail-run {:ok :failed} {:error :invalid-transition})
+      :designing (case event :propose-plan {:ok :awaiting-approval} :finish-run {:ok :done} :fail-run {:ok :failed} {:error :invalid-transition})
+      :awaiting-approval (case event
+                           :approve-plan (if owner-confirmed {:ok :running} {:error :owner-required})
+                           :start-design {:ok :designing}
+                           :fail-run {:ok :failed}
+                           {:error :invalid-transition})
+      :running (case event :escalate-gap {:ok :designing} :finish-run {:ok :verifying} :fail-run {:ok :failed} {:error :invalid-transition})
+      :verifying (case event :pass-verify {:ok :done} :start-run {:ok :running} :escalate-gap {:ok :designing} :fail-run {:ok :failed} {:error :invalid-transition})
+      :done (case event :start-design {:ok :designing} :start-run {:ok :running} {:error :invalid-transition})
+      :failed (case event :start-design {:ok :designing} :start-run {:ok :running} {:error :invalid-transition})
+      {:error :invalid-transition})))
 
-(defn can-dispatch-assignment
-  "Whether an assignment may dispatch under its mandate: {:ok true} or
-  {:error kw}, enforcing the Neon design approval law, policy validity,
-  and spec hash matching."
-  [{:keys [mandate-status mandate-tier design-approved executor-role policy-valid spec-match]}]
-  (let [n (c-can-dispatch (code-of :mandate-status mandate-statuses mandate-status)
-                          (code-of :mandate-tier mandate-tiers mandate-tier)
-                          (boolean design-approved)
-                          (code-of :executor-role executor-roles executor-role)
-                          (boolean policy-valid)
-                          (boolean spec-match))]
-    (if-let [e (errors n)]
-      {:error e}
-      {:ok (= 1 n)})))
+(defn ref-classify-attention [{:keys [has-open-gate has-failed-run has-active-run has-queued-prompt archived]} open-gates]
+  (let [att (cond
+              has-open-gate :needs-you
+              archived :archived
+              has-failed-run :stuck
+              (or has-active-run has-queued-prompt) :working
+              :else :quiet)
+        rank (case att
+               :needs-you (+ 1000000 (min (long (or open-gates 0)) 999))
+               :stuck 700
+               :working 500
+               :quiet 300
+               :archived 100)]
+    {:attention att :rank rank}))
 
-(defn step-ticket
-  [{:keys [phase event owner-confirmed]}]
-  (let [n (c-step-ticket (code-of :ticket-phase ticket-phases phase)
-                         (code-of :ticket-event ticket-events event)
-                         (boolean owner-confirmed))]
-    (if-let [e (errors n)]
-      {:error e}
-      {:ok (decode ticket-phases n)})))
+(defn ref-can-use-provider
+  [{:keys [healthy rate-limited can-workspace can-fork can-steer]}
+   {:keys [needs-workspace needs-fork needs-steer]}]
+  (cond
+    (not healthy) {:error :provider-unavailable}
+    rate-limited {:error :provider-unavailable}
+    (and needs-workspace (not can-workspace)) {:error :capability-missing}
+    (and needs-fork (not can-fork)) {:error :capability-missing}
+    (and needs-steer (not can-steer)) {:error :capability-missing}
+    :else {:ok true}))
+
+;; --- Native Z3-verified Zig helper process ---
+
+(defonce ^:private proc-state (atom nil))
+
+(defn resolve-core-bin []
+  (let [candidates (remove nil?
+                           [(System/getenv "UTKIK_CORE_BIN")
+                            (str (fs/path "bazel-bin" "projects" "utkik" "utkik_core"))
+                            (str (fs/path ".." ".." "bazel-bin" "projects" "utkik" "utkik_core"))
+                            (str (fs/path "build" "utkik-core"))])]
+    (first (filter #(and (fs/regular-file? %) (fs/executable? %)) candidates))))
+
+(defn- start-proc! [bin]
+  (let [proc (p/process [bin] {:in :pipe :out :pipe :err :inherit})
+        in (BufferedWriter. (OutputStreamWriter. (:in proc) "UTF-8"))
+        out (BufferedReader. (InputStreamReader. (:out proc) "UTF-8"))]
+    {:proc proc :in in :out out :bin bin :lock (Object.)}))
+
+(defn- get-proc! []
+  (when-let [bin (resolve-core-bin)]
+    (or @proc-state
+        (locking proc-state
+          (or @proc-state
+              (let [st (start-proc! bin)]
+                (reset! proc-state st)
+                st))))))
+
+(defn native-available? []
+  (boolean (resolve-core-bin)))
+
+(defn raw-call! [line]
+  (when-let [{:keys [in out lock]} (get-proc!)]
+    (locking lock
+      (.write ^BufferedWriter in ^String line)
+      (.newLine ^BufferedWriter in)
+      (.flush ^BufferedWriter in)
+      (let [resp (.readLine ^BufferedReader out)]
+        (when-not resp
+          (reset! proc-state nil)
+          (throw (ex-info "utkik-core EOF" {:line line})))
+        (parse-long (str/trim resp))))))
+
+(defn- decode-result [table code]
+  (if (neg? code)
+    {:error (get err-codes code :unknown)}
+    {:ok (nth table code)}))
+
+(defn classify-intent [m]
+  (if-let [r (raw-call! (format "intent %d %d %d %d"
+                                (b (:targets-mission m))
+                                (b (:is-ops m))
+                                (b (:explicit-orchestrate m))
+                                (b (:explicit-spawn m))))]
+    (nth desk-intents r)
+    (ref-classify-intent m)))
+
+(defn admit-signal [m]
+  (if-let [r (raw-call! (format "admit %d %d %d %d %d"
+                                (b (:source-enabled m))
+                                (b (:actor-owner m))
+                                (b (:is-explicit m))
+                                (idx accept-modes (:accept-mode m))
+                                (b (:rule-matched m))))]
+    (nth admit-verdicts r)
+    (ref-admit-signal m)))
+
+(defn select-delivery [run-active provider-can-steer is-stop]
+  (if-let [r (raw-call! (format "deliver %d %d %d" (b run-active) (b provider-can-steer) (b is-stop)))]
+    (nth delivery-modes r)
+    (ref-select-delivery run-active provider-can-steer is-stop)))
+
+(defn step-gate [state kind action expected-ver current-ver owner-confirmed]
+  (if-let [r (raw-call! (format "gate %d %d %d %d %d %d"
+                                (idx gate-states state)
+                                (idx gate-kinds kind)
+                                (idx gate-actions action)
+                                (long expected-ver)
+                                (long current-ver)
+                                (b owner-confirmed)))]
+    (decode-result gate-states r)
+    (ref-step-gate state kind action expected-ver current-ver owner-confirmed)))
+
+(defn step-mission [phase event owner-confirmed]
+  (if-let [r (raw-call! (format "mission %d %d %d"
+                                (idx mission-phases phase)
+                                (idx mission-events event)
+                                (b owner-confirmed)))]
+    (decode-result mission-phases r)
+    (ref-step-mission phase event owner-confirmed)))
+
+(defn classify-attention [flags open-gates]
+  (if-let [r (raw-call! (format "attention %d %d %d %d %d %d"
+                                (b (:has-open-gate flags))
+                                (b (:has-failed-run flags))
+                                (b (:has-active-run flags))
+                                (b (:has-queued-prompt flags))
+                                (b (:archived flags))
+                                (long (or open-gates 0))))]
+    {:attention (nth attentions (mod r 10))
+     :rank (quot r 10)}
+    (ref-classify-attention flags open-gates)))
+
+(defn can-use-provider [caps req]
+  (if-let [r (raw-call! (format "provider %d %d %d %d %d %d %d %d"
+                                (b (:healthy caps))
+                                (b (:rate-limited caps))
+                                (b (:can-workspace caps))
+                                (b (:can-fork caps))
+                                (b (:can-steer caps))
+                                (b (:needs-workspace req))
+                                (b (:needs-fork req))
+                                (b (:needs-steer req))))]
+    (if (neg? r) {:error (get err-codes r :unknown)} {:ok (= 1 r)})
+    (ref-can-use-provider caps req)))

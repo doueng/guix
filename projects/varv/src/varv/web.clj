@@ -1368,60 +1368,42 @@
                          (throw e)))))))
 
 (def ^:private utkik-allowed-posts
-  #{:pick! :answer! :discard-draft! :send! :approve! :triage! :dismiss! :note!
-    :snooze! :archive! :reopen! :read! :unread! :cancel! :ingest! :set-accept-mode!
-    :approve-design! :stop-ticket!})
+  #{:ingest! :set-accept-mode! :desk! :signal! :ping :policy :state})
 
 (defn- utkik-api
   [dir {:keys [uri request-method] :as request}]
-  (let [q (params request)
-        opts {:archived? (= "1" (:archived q))
-              :source (not-empty (:source q))
-              :limit (if (re-matches #"[1-9]\d{0,3}" (str (:limit q))) (parse-long (:limit q)) 60)}
-        body #(let [b (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil))]
+  (let [body #(let [b (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil))]
                 (when (map? b) b))
         reply (fn [r]
                 (if (contains? r :ok)
                   (json-response 200 (:ok r))
                   (json-response (case (:error r) :down 503 :not-found 404 :unauthorized 401
+                                   :policy-rejected 403
                                    (:stale-version :not-open :already-dispatched) 409
                                    400)
                                  {:error (or (:message r) (some-> (:error r) name) "utkik error")
                                   :code (some-> (:error r) name)})))]
     (cond
-      (and (= uri "/api/utkik/inbox") (= :get request-method))
-      (reply (utkik/inbox dir opts))
+      (and (= uri "/api/utkik/state") (= :get request-method))
+      (reply (utkik/state dir))
 
-      (and (= uri "/api/utkik/stream") (= :get request-method))
-      (utkik/stream dir request opts (:rev q))
-
-      (and (= uri "/api/utkik/evidence") (= :get request-method))
-      (reply (utkik/evidence dir (:thread q) (:card q)))
-
-      (and (= uri "/api/utkik/sections") (= :get request-method))
-      (reply (utkik/call dir :sections (cond-> {:include-archived (= "1" (:all q))}
-                                         (not-empty (:source q)) (assoc :source (keyword (:source q))))))
-
-      (and (= uri "/api/utkik/thread") (= :get request-method))
-      (if-let [id (not-empty (:id q))]
-        (reply (utkik/thread dir id))
-        (json-response 400 {:error "id required"}))
-
-      (and (= uri "/api/utkik/tickets") (= :get request-method))
-      (reply (utkik/call dir :tickets {}))
+      (and (= uri "/api/utkik/events") (= :get request-method))
+      (utkik/stream dir request)
 
       (and (= uri "/api/utkik/policy") (= :get request-method))
-      (reply (utkik/call dir :policy {}))
+      (reply (utkik/policy dir))
 
-      (#{"/api/utkik/cmd" "/api/utkik/decide"} uri)
+      (#{"/api/utkik/desk" "/api/utkik/signal" "/api/utkik/cmd"} uri)
       (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
             (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
-            :else (let [body (body)
-                        cmd (some-> (:command body) str keyword)]
-                    (cond (nil? body) (json-response 400 {:error "Bad JSON"})
-                          (= uri "/api/utkik/decide") (reply (utkik/decide! dir body))
-                          (not (contains? utkik-allowed-posts cmd)) (json-response 403 {:error (str "Disallowed command " cmd)})
-                          :else (reply (utkik/call dir cmd (or (:args body) {}))))))
+            :else (let [b (body)]
+                    (cond (nil? b) (json-response 400 {:error "Bad JSON"})
+                          (= uri "/api/utkik/desk") (reply (utkik/desk! dir b))
+                          (= uri "/api/utkik/signal") (reply (utkik/signal! dir b))
+                          :else (let [cmd (some-> (:command b) str keyword)]
+                                  (if (contains? utkik-allowed-posts cmd)
+                                    (reply (utkik/call dir cmd (or (:args b) {})))
+                                    (json-response 403 {:error (str "Disallowed command " cmd)}))))))
 
       :else (json-response 404 {:error "Not found"}))))
 

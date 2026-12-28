@@ -1,0 +1,165 @@
+(ns utkik.lanes
+  "Isolated EffectWorker lanes (T3 Code pattern) + live Utkik Engine coordinator.
+   Separates :control (cancel), :provider (start/steer), and :sensor lanes so a slow
+   provider call NEVER blocks Stop, UI updates, or Desk replies."
+  (:require [utkik.model :as model]
+            [utkik.provider :as provider]
+            [utkik.signal :as sig]
+            [utkik.store :as store])
+  (:import [java.util.concurrent Executors ExecutorService]))
+
+(defn create-engine
+  [{:keys [db-path initial-provider]}]
+  (let [db (store/open db-path)
+        replayed (reduce model/fold model/empty-state (store/all-events db))
+        st (cond-> replayed
+             (and initial-provider (zero? (:seq replayed)))
+             (assoc-in [:policy :default-provider] (keyword initial-provider)))]
+    {:db db
+     :state (atom st)
+     :cmd-lock (Object.)
+     :listeners (atom {})
+     :cancels (atom {})
+     :running-dirs (atom #{})
+     :lanes {:control (Executors/newFixedThreadPool 2)
+             :provider (Executors/newFixedThreadPool 4)
+             :sensor (Executors/newFixedThreadPool 2)}
+     :stopped (atom false)}))
+
+(defn subscribe! [engine id f]
+  (swap! (:listeners engine) assoc id f))
+
+(defn unsubscribe! [engine id]
+  (swap! (:listeners engine) dissoc id))
+
+(defn- notify-listeners! [engine payload]
+  (doseq [[_ f] @(:listeners engine)]
+    (try (f payload) (catch Throwable _))))
+
+(declare dispatch-signal! drain-lane!)
+
+(defn- execute-directive! [engine {:keys [id kind subject payload]}]
+  (let [now (System/currentTimeMillis)
+        parent-sig {:id (:signal-id payload)
+                    :correlation-id (:correlation-id payload)
+                    :subject subject}]
+    (try
+      (case kind
+        :provider/start
+        (let [{:keys [run-id provider]} payload]
+          (provider/run!
+           payload
+           {:register-cancel! (fn [cf] (swap! (:cancels engine) assoc run-id cf))
+            :on-started (fn [info]
+                          (dispatch-signal!
+                           engine
+                           (sig/child-signal parent-sig
+                                             {:type :run/started :source :desk :actor :owner :subject subject
+                                              :data (merge {:run-id run-id :provider provider} info)})))
+            :on-delta (fn [chunk]
+                        (dispatch-signal!
+                         engine
+                         (sig/child-signal parent-sig
+                                           {:type :run/delta :source :desk :actor :owner :subject subject
+                                            :data {:run-id run-id :provider provider :chunk chunk}})))
+            :on-settled (fn [res]
+                          (swap! (:cancels engine) dissoc run-id)
+                          (dispatch-signal!
+                           engine
+                           (sig/child-signal parent-sig
+                                             {:type :run/settled :source :desk :actor :owner :subject subject
+                                              :data (merge {:run-id run-id :provider provider} res)})))
+            :on-failed (fn [err]
+                         (swap! (:cancels engine) dissoc run-id)
+                         (dispatch-signal!
+                          engine
+                          (sig/child-signal parent-sig
+                                            {:type :run/failed :source :desk :actor :owner :subject subject
+                                             :data {:run-id run-id :provider provider :error (str err)}})))
+            :on-cancelled (fn []
+                            (swap! (:cancels engine) dissoc run-id)
+                            (dispatch-signal!
+                             engine
+                             (sig/child-signal parent-sig
+                                               {:type :run/cancelled :source :desk :actor :owner :subject subject
+                                                :data {:run-id run-id :provider provider}})))})
+          (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
+
+        :provider/steer
+        (let [{:keys [run-id provider text]} payload
+              m (get-in @(:state engine) [:missions subject])
+              r (some #(when (= run-id (:id %)) %) (:runs m))]
+          (provider/steer! {:run-id run-id :provider provider :text text :external-ref (:external-ref r)} {})
+          (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
+
+        :provider/cancel
+        (let [{:keys [run-id]} payload]
+          (when-let [cf (get @(:cancels engine) run-id)]
+            (try (cf) (catch Throwable _)))
+          (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
+
+        :sensor/sync-fleet
+        (let [snap (provider/sync-fleet!)]
+          (dispatch-signal!
+           engine
+           (sig/child-signal parent-sig
+                             {:type :sensor/fleet-sync :source :desk :actor :owner :data snap}))
+          (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
+
+        (store/mark-directive-done! (:db engine) id now))
+      (catch Throwable e
+        (store/mark-directive-dead! (:db engine) id (or (ex-message e) (str e)) (System/currentTimeMillis)))
+      (finally
+        (swap! (:running-dirs engine) disj id)))))
+
+(defn drain-lane! [engine lane]
+  (when-not @(:stopped engine)
+    (let [due (store/due-directives (:db engine) {:lane lane :now-ms (System/currentTimeMillis) :limit 32})
+          ^ExecutorService exec (get-in engine [:lanes lane] (get-in engine [:lanes :provider]))]
+      (doseq [d due]
+        (when-not (contains? @(:running-dirs engine) (:id d))
+          (swap! (:running-dirs engine) conj (:id d))
+          (.submit exec ^Runnable #(execute-directive! engine d)))))))
+
+(defn dispatch-signal!
+  [engine signal & [{:keys [receipt-id]}]]
+  (let [committed
+        (locking (:cmd-lock engine)
+          (if-let [cached (and receipt-id (store/receipt (:db engine) receipt-id))]
+            {:cached true :result cached}
+            (let [s0 @(:state engine)
+                  res (model/cmd s0 signal)
+                  {:keys [seq events]} (store/commit! (:db engine)
+                                                      {:events (:events res)
+                                                       :directives (:directives res)
+                                                       :receipt-id receipt-id
+                                                       :receipt-result {:reply (:reply res)
+                                                                        :mission-id (:mission-id res)
+                                                                        :run-id (:run-id res)
+                                                                        :verdict (:verdict res)}
+                                                       :now-ms (:at signal)})
+                  s1 (assoc (:state res) :seq seq)]
+              (reset! (:state engine) s1)
+              {:seq seq
+               :events events
+               :directives (:directives res)
+               :reply (:reply res)
+               :mission-id (:mission-id res)
+               :run-id (:run-id res)
+               :verdict (:verdict res)})))]
+    (when-not (:cached committed)
+      (notify-listeners! engine {:seq (:seq committed)
+                                 :signal-type (:type signal)
+                                 :subject (:subject signal)
+                                 :reply (:reply committed)})
+      (doseq [lane (distinct (map :lane (:directives committed)))]
+        (drain-lane! engine lane)))
+    committed))
+
+(defn shutdown! [engine]
+  (reset! (:stopped engine) true)
+  (doseq [[_ cf] @(:cancels engine)]
+    (try (cf) (catch Throwable _)))
+  (doseq [[_ ^ExecutorService exec] (:lanes engine)]
+    (.shutdownNow exec))
+  (store/close! (:db engine)))

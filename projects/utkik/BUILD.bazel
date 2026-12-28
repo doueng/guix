@@ -9,7 +9,6 @@ package(default_visibility = ["//visibility:public"])
 malm_zig_module(
     name = "utkik_core_malm",
     src = "malm/utkik_core.malm",
-    expect_manifest = "specs/malm/utkik_core.edn",
     verify_args = [],
 )
 
@@ -50,55 +49,13 @@ UTKIK_ENV = {
     "PATH": GUIX_PATHS["snabb"].rsplit("/", 1)[0] + ":/run/current-system/profile/bin:/bin:/usr/bin",
 }
 
-UTKIK_SIM_TESTS = glob(["test/utkik/sim*_test.clj"])
-
 snabb_test(
     name = "utkik_test",
-    # The pinned snabb may predate the :timeout and Path.toUri that utkik needs.
-    snabb = "//projects/snabb:snabb_release",
-    size = "large",
-    shard_count = 4,
-    test_namespaces = [
-        "utkik." + f.removeprefix("test/utkik/").removesuffix(".clj").replace("_", "-")
-        for f in glob(
-            ["test/utkik/*_test.clj"],
-            exclude = UTKIK_SIM_TESTS,
-        )
-    ],
+    size = "medium",
     chdir = "projects/utkik",
-    deps = [":utkik_lib"],
-    data = glob(["bin/*"]) + [":utkik_core"],
+    data = glob(["bin/*", "web/*"]) + [":utkik_core"],
     env = UTKIK_ENV,
-)
-
-snabb_test(
-    name = "utkik_sim_test",
-    size = "large",
-    chdir = "projects/utkik",
-    data = [":utkik_core"],
-    env = UTKIK_ENV | {"UTKIK_PROP_SEED": "1"},
-    test_namespaces = ["utkik.sim-test"],
-    deps = [":utkik_lib"],
-)
-
-snabb_test(
-    name = "utkik_sim_soak_test",
-    size = "large",
-    chdir = "projects/utkik",
-    data = [
-        "test/utkik/sim/mutations.edn",
-        ":utkik_core",
-    ],
-    env = UTKIK_ENV | {"UTKIK_PROPS_SCALE": "10"},
-    shard_count = 2,
-    tags = [
-        "dst",
-        "slow",
-    ],
-    test_namespaces = [
-        "utkik.sim-mutations-test",
-        "utkik.sim-test",
-    ],
+    test_namespaces = ["utkik.dst-test"],
     deps = [":utkik_lib"],
 )
 

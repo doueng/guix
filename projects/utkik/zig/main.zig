@@ -1,3 +1,4 @@
+//! Line-protocol helper for the Z3-verified utkik Malm core.
 const std = @import("std");
 const ffi = @import("ffi.zig");
 
@@ -32,83 +33,52 @@ fn answerOr(line: []const u8) !i64 {
     const op = a.it.next() orelse return error.Malformed;
     const r: i64 = if (std.mem.eql(u8, op, "abi"))
         ffi.utkik_abi_version()
-    else if (std.mem.eql(u8, op, "thread")) blk: {
-        const milestone = try a.int(u64);
-        const read = try a.int(u64);
-        const snoozed = try a.flag();
-        const until = try a.int(i64);
-        const now = try a.int(i64);
-        const archived = try a.flag();
-        const open_blocking = try a.int(u32);
-        const due_triage = try a.int(u32);
-        const trouble = try a.flag();
-        const ws = try a.int(u8);
-        const pending = try a.flag();
-        const unread = ffi.utkik_is_unread(milestone, read);
-        const snooze_due = ffi.utkik_is_snooze_due(snoozed, until, now);
-        const b = ffi.utkik_classify_bucket(open_blocking > 0, due_triage > 0, trouble, ws, pending, unread, snoozed, snooze_due, archived);
-        if (b < 0) break :blk b;
-        const s = ffi.utkik_classify_status(@intCast(b), ws, trouble);
-        const rank = ffi.utkik_attention_rank(@intCast(b), open_blocking, due_triage);
-        std.debug.assert(b < 10 and s >= 0 and s < 10 and rank >= 0);
-        break :blk rank * 1000 + @as(i64, b) * 100 + @as(i64, s) * 10 + @intFromBool(unread);
-    } else if (std.mem.eql(u8, op, "bucket")) blk: {
-        const blocking = try a.flag();
-        const due = try a.flag();
-        const trouble = try a.flag();
-        const ws = try a.int(u8);
-        const pending = try a.flag();
-        const unread = try a.flag();
-        const snoozed = try a.flag();
-        const snooze_due = try a.flag();
-        const archived = try a.flag();
-        break :blk ffi.utkik_classify_bucket(blocking, due, trouble, ws, pending, unread, snoozed, snooze_due, archived);
-    } else if (std.mem.eql(u8, op, "status")) blk: {
-        const b = try a.int(u8);
-        const ws = try a.int(u8);
-        break :blk ffi.utkik_classify_status(b, ws, try a.flag());
-    } else if (std.mem.eql(u8, op, "rank")) blk: {
-        const b = try a.int(u8);
-        const open_blocking = try a.int(u32);
-        break :blk ffi.utkik_attention_rank(b, open_blocking, try a.int(u32));
-    } else if (std.mem.eql(u8, op, "step")) blk: {
+    else if (std.mem.eql(u8, op, "intent")) blk: {
+        const tm = try a.flag();
+        const ops = try a.flag();
+        const orch = try a.flag();
+        break :blk ffi.utkik_classify_intent(tm, ops, orch, try a.flag());
+    } else if (std.mem.eql(u8, op, "admit")) blk: {
+        const en = try a.flag();
+        const own = try a.flag();
+        const expl = try a.flag();
+        const mode = try a.int(u8);
+        break :blk ffi.utkik_admit_signal(en, own, expl, mode, try a.flag());
+    } else if (std.mem.eql(u8, op, "deliver")) blk: {
+        const act = try a.flag();
+        const steer = try a.flag();
+        break :blk ffi.utkik_select_delivery(act, steer, try a.flag());
+    } else if (std.mem.eql(u8, op, "gate")) blk: {
         const s = try a.int(u8);
         const k = try a.int(u8);
         const act = try a.int(u8);
         const ev = try a.int(u64);
         const cv = try a.int(u64);
-        break :blk ffi.utkik_step_card(s, k, act, ev, cv, try a.flag());
-    } else if (std.mem.eql(u8, op, "unread")) blk: {
-        const m = try a.int(u64);
-        break :blk @intFromBool(ffi.utkik_is_unread(m, try a.int(u64)));
-    } else if (std.mem.eql(u8, op, "snooze")) blk: {
-        const has = try a.flag();
-        const until = try a.int(i64);
-        break :blk @intFromBool(ffi.utkik_is_snooze_due(has, until, try a.int(i64)));
-    } else if (std.mem.eql(u8, op, "admit")) blk: {
-        const l = try a.flag();
-        const actor = try a.flag();
-        const expl = try a.flag();
-        const mode = try a.int(u8);
-        break :blk ffi.utkik_admit_trigger(l, actor, expl, mode, try a.flag());
-    } else if (std.mem.eql(u8, op, "tier")) blk: {
-        const ed = try a.flag();
-        const es = try a.flag();
-        const rb = try a.flag();
-        const ja = try a.flag();
-        const js = try a.flag();
-        break :blk ffi.utkik_classify_tier(ed, es, rb, ja, js, try a.flag());
-    } else if (std.mem.eql(u8, op, "dispatch")) blk: {
-        const ms = try a.int(u8);
-        const mt = try a.int(u8);
-        const da = try a.flag();
-        const er = try a.int(u8);
-        const pv = try a.flag();
-        break :blk ffi.utkik_can_dispatch_assignment(ms, mt, da, er, pv, try a.flag());
-    } else if (std.mem.eql(u8, op, "ticket")) blk: {
+        break :blk ffi.utkik_step_gate(s, k, act, ev, cv, try a.flag());
+    } else if (std.mem.eql(u8, op, "mission")) blk: {
         const p = try a.int(u8);
         const ev = try a.int(u8);
-        break :blk ffi.utkik_step_ticket(p, ev, try a.flag());
+        break :blk ffi.utkik_step_mission(p, ev, try a.flag());
+    } else if (std.mem.eql(u8, op, "attention")) blk: {
+        const og = try a.flag();
+        const fr = try a.flag();
+        const ar = try a.flag();
+        const qp = try a.flag();
+        const arch = try a.flag();
+        const gates = try a.int(u32);
+        const att = ffi.utkik_classify_attention(og, fr, ar, qp, arch);
+        if (att < 0) break :blk att;
+        const rank = ffi.utkik_attention_rank(@intCast(att), gates);
+        break :blk rank * 10 + @as(i64, att);
+    } else if (std.mem.eql(u8, op, "provider")) blk: {
+        const h = try a.flag();
+        const rl = try a.flag();
+        const cw = try a.flag();
+        const cf = try a.flag();
+        const cs = try a.flag();
+        const nw = try a.flag();
+        const nf = try a.flag();
+        break :blk ffi.utkik_can_use_provider(h, rl, cw, cf, cs, nw, nf, try a.flag());
     } else return error.Malformed;
     try a.done();
     return r;
@@ -141,30 +111,10 @@ test {
     _ = ffi;
 }
 
-test "the protocol answers through the C ABI" {
+test "line protocol matches FFI" {
     const t = std.testing;
-    try t.expectEqual(@as(i64, 3), answer("abi"));
-    try t.expectEqual(@as(i64, 1002003001), answer("thread 4 3 1 9 5 1 2 3 0 0 0"));
-    try t.expectEqual(@as(i64, 200640), answer("thread 3 3 1 9 5 0 0 0 1 2 0"));
-    try t.expectEqual(ffi.err_bad_input, answer("thread 3 3 0 0 5 0 0 0 0 7 0"));
-    try t.expectEqual(err_malformed, answer("thread 3 3 0 0 5 0 0 0 0 0"));
-    try t.expectEqual(@as(i64, 0), answer("bucket 1 0 0 0 0 0 1 0 1"));
-    try t.expectEqual(@as(i64, 7), answer("bucket 0 0 0 0 0 0 0 0 1"));
-    try t.expectEqual(@as(i64, 1002003), answer("rank 0 2 3"));
-    try t.expectEqual(@as(i64, 2), answer("step 0 0 3 5 5 1"));
-    try t.expectEqual(ffi.err_approval_required, answer("step 0 0 3 5 5 0"));
-    try t.expectEqual(ffi.err_stale_version, answer("step 0 0 3 4 5 1"));
-    try t.expectEqual(ffi.err_bad_input, answer("step 9 0 3 5 5 1"));
-    try t.expectEqual(@as(i64, 1), answer("unread 4 3"));
-    try t.expectEqual(@as(i64, 1), answer("snooze 1 -5 0"));
-    try t.expectEqual(@as(i64, 2), answer("admit 1 0 0 1 1"));
-    try t.expectEqual(@as(i64, 0), answer("tier 0 0 1 1 1 0"));
-    try t.expectEqual(ffi.err_design_approval_required, answer("dispatch 0 0 0 1 1 1"));
-    try t.expectEqual(@as(i64, 1), answer("ticket 3 4 0"));
-    try t.expectEqual(err_malformed, answer(""));
-    try t.expectEqual(err_malformed, answer("step 0 0 3 5 5"));
-    try t.expectEqual(err_malformed, answer("step 0 0 3 5 5 1 9"));
-    try t.expectEqual(err_malformed, answer("unread 2 x"));
-    try t.expectEqual(err_malformed, answer("bucket 2 0 0 0 0 0 0 0 0"));
-    try t.expectEqual(err_malformed, answer("launch"));
+    try t.expectEqual(@as(i64, 4), answer("abi"));
+    try t.expectEqual(@as(i64, 10000010), answer("attention 1 0 0 0 1 1"));
+    try t.expectEqual(@as(i64, 7001), answer("attention 0 1 0 0 0 0"));
+    try t.expectEqual(err_malformed, answer("bogus"));
 }

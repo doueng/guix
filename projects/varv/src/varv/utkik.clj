@@ -1,203 +1,79 @@
 (ns varv.utkik
-  "The local utkik daemon as the phone's page uses it: its loopback protocol,
-  a compact inbox, one decision in one request, and a stream of changes."
-  (:require [babashka.fs :as fs]
+  "Bridge between varv.web (Tailscale-authenticated phone/desktop UI) and the
+   local utkik Super-Agent Desk HTTP+SSE daemon."
+  (:require [babashka.http-client :as http]
             [cheshire.core :as json]
-            [clojure.java.io :as io]
             [clojure.string :as str]
             [org.httpkit.server :as server]
-            [varv.utkik-client :as client]
-            [varv.web.utkik :as view]))
+            [varv.utkik-client :as client])
+  (:import [java.io BufferedReader InputStreamReader]))
 
 (def data-dir client/data-dir)
-
 (def call client/call)
 
-(def ^:private cut-sections
-  "The sections that grow without end, so a page gets their first rows only."
-  #{:unread :quiet :snoozed :archived})
+(defn state [dir]
+  (client/get-json dir "/api/state"))
 
-(defn- row [{:keys [meta cards preview] :as t}]
-  (let [live (filterv view/live-card? cards)
-        ask (first live)]
-    (into {} (filter (comp some? val))
-          (assoc (select-keys t [:id :source :handle :title :project :work-state :trouble :updated-at
-                                 :status :unread :badge :snoozed-until :archived-at])
-                 :preview (when preview (subs preview 0 (min 200 (count preview))))
-                 :ticket (some-> (:ticket meta) (select-keys [:id :tier :phase]))
-                 :live-count (when (seq live) (count live))
-                 :ask (some-> ask (select-keys [:id :version :kind :state :severity :text :options :recommended]))))))
+(defn policy [dir]
+  (client/get-json dir "/api/policy"))
 
-(defn inbox
-  "utkik's sections as compact rows, {:ok {:rev :badge :sources :sections}} or
-  its error. :rev names the content, so equal inboxes have equal revs."
-  [dir {:keys [limit archived? source]}]
-  (let [{:keys [ok] :as r} (call dir :sections (cond-> {:include-archived (boolean archived?)}
-                                                 source (assoc :source (keyword source))))]
-    (if-not ok
-      r
-      (let [body {:badge (:badge ok)
-                  :sources (:sources ok)
-                  :sections (vec (for [{:keys [bucket title threads]} (:sections ok)
-                                       :let [n (count threads)
-                                             kept (if (cut-sections bucket) (min n limit) n)]]
-                                   {:section bucket :title title :total n :more (< kept n)
-                                    :threads (mapv row (take kept threads))}))}]
-        {:ok (assoc body :rev (Integer/toHexString (hash (json/generate-string body))))}))))
+(defn desk! [dir body]
+  (client/post-json dir "/api/desk"
+                    (merge {:source "phone"} (select-keys body [:text :project :cwd :source :receipt_id]))))
 
-(def ^:private messages-shown 60)
+(defn signal! [dir body]
+  (client/post-json dir "/api/signal"
+                    (merge {:source "phone"} (select-keys body [:type :subject :data :source :actor :explicit :receipt_id]))))
 
-(defn thread
-  "Thread ID whole, with its ticket when it is one. The kaj token that jumps
-  to its pane stays on this machine."
-  [dir id]
-  (let [{t :ok :as r} (call dir :thread {:id id})]
-    (if-not t
-      r
-      (let [ticket (when-let [u (get-in t [:meta :ticket :id])] (:ok (call dir :ticket {:id u})))]
-        {:ok (cond-> (-> t
-                         (update :jump select-keys [:kind :thread :worker])
-                         (update :messages #(vec (take-last messages-shown %))))
-               ticket (assoc :ticket ticket))}))))
-
-(defn- card-of [{:keys [cards]} id] (some #(when (= id (:id %)) %) cards))
-
-(def ^:private evidence-bytes (* 64 1024))
-
-(defn evidence
-  "The start of the text file that card CARD of thread ID names as evidence.
-  The page names the card and never the path, so it can read nothing else."
-  [dir id card]
-  (let [{t :ok :as r} (call dir :thread {:id id})
-        path (some-> (card-of t card) :evidence str str/trim)]
-    (cond (nil? t) r
-          (str/blank? path) {:error :not-found :message "This card names no evidence"}
-          (not (and (fs/absolute? path) (fs/regular-file? path)))
-          {:error :not-found :message (str "No file at " path)}
-          :else
-          (let [bs (with-open [in (io/input-stream path)] (.readNBytes in (inc evidence-bytes)))]
-            (if (some zero? (take 8000 bs))
-              {:error :invalid :message (str path " is not text")}
-              {:ok {:path path :truncated (> (alength bs) evidence-bytes)
-                    :text (String. bs 0 (min evidence-bytes (alength bs)) "UTF-8")}})))))
-
-(def ^:private changed-card
-  {:error :stale-version :message "The card changed since you saw it. Read it again, then decide."})
-
-(defn decide!
-  "Take one owner decision on VERSION of CARD, the version the page showed.
-  A pick or an answer is a draft and a send in utkik; both happen here, so a
-  phone that drops off in between leaves no half-made decision. utkik drafts
-  on any version, so the draft's own version shows whether the card moved."
-  [dir {id :thread :keys [card version action option text until]}]
-  (let [{t :ok :as r} (call dir :thread {:id id})
-        shown (card-of t card)
-        args {:thread id :card card}
-        draft-and-send! (fn [command more]
-                          (let [{d :ok :as r} (call dir command (merge args more))]
-                            (if (nil? d)
-                              r
-                              (let [sent (if (= (inc version) (:version d))
-                                           (call dir :send! (assoc args :version (:version d)))
-                                           changed-card)]
-                                (when (:error sent) (call dir :discard-draft! args))
-                                sent))))]
-    (cond (nil? t) r
-          (nil? shown) {:error :not-found :message "That card is gone"}
-          (not= version (:version shown)) changed-card
-          :else (case (some-> action name)
-                  "pick" (draft-and-send! :pick! {:option option})
-                  "answer" (draft-and-send! :answer! {:text text})
-                  "send" (call dir :send! (assoc args :version version))
-                  "discard" (call dir :discard-draft! args)
-                  "approve" (call dir :approve! (assoc args :version version))
-                  ("accept" "defer") (call dir :triage! (cond-> (assoc args :version version :decision action)
-                                                          until (assoc :until until)))
-                  "dismiss" (call dir :dismiss! args)
-                  {:error :invalid :message (str "No such decision: " (pr-str action))}))))
-
-(defonce ^:private streams
-  (atom {}))
-
-(def ^:private wait-s
-  "How long one wait on utkik lasts. Each ends in a ping, so it stays under
-  the page's quiet-ms."
-  5)
-
-(def ^:private settle-ms
-  "utkik commits in bursts while agents work; a burst is pushed as one change."
-  500)
-
-(defn- send-event! [ch event data]
-  (server/send! ch (str "event: " event "\ndata: " (json/generate-string data) "\n\n") false))
-
-(defn- push!
-  [read-inbox {:keys [ch opts held]}]
-  (locking held
-    (let [{now :ok :keys [message]} (read-inbox opts)
-          {:keys [inbox told]} @held]
-      (cond (nil? now) (do (send-event! ch "down" {:error (or message "utkik did not answer")})
-                           (swap! held assoc :told false))
-            (= (:rev inbox) (:rev now)) (when-not told (send-event! ch "synced" {:rev (:rev now)}))
-            :else (if-let [p (view/patch inbox now)]
-                    (send-event! ch "patch" p)
-                    (send-event! ch "inbox" now)))
-      (when now (reset! held {:inbox now :told true})))))
-
-(defn- push-all! [dir]
-  (let [read-inbox (memoize #(inbox dir %))]
-    (run! #(push! read-inbox %) (vals (get @streams dir)))))
-
-(defn- follow!
-  [dir]
-  (loop [cursor nil]
-    (when (seq (get @streams dir))
-      (let [{:keys [ok]} (if cursor
-                           (call dir :wait {:after cursor :timeout-s wait-s :limit 200})
-                           (call dir :ping {}))]
-        (cond (nil? ok) (do (push-all! dir) (Thread/sleep 2000))
-              (nil? cursor) (push-all! dir)
-              (seq (:events ok))
-              (let [ids (distinct (keep :thread (:events ok)))]
-                (Thread/sleep settle-ms)
-                (push-all! dir)
-                (doseq [ch (keys (get @streams dir))] (send-event! ch "touched" ids)))
-              :else (push-all! dir))
-        (doseq [ch (keys (get @streams dir))] (send-event! ch "ping" 1))
-        (recur (or (:cursor ok) (:seq ok)))))))
-
-(defn- follower! [dir]
-  (doto (Thread. ^Runnable
-                 (fn []
-                   (when (try (follow! dir) false
-                              (catch Throwable e
-                                (binding [*out* *err*] (println "varv web: utkik stream:" (str e)))
-                                true))
-                     (Thread/sleep 1000))
-                   (locking streams
-                     (if (seq (get @streams dir)) (follower! dir) (swap! streams dissoc dir))))
-                 "varv-utkik-stream")
-    (.setDaemon true)
-    (.start)))
+(defn- send-sse! [ch event data]
+  (server/send! ch (str "event: " event "\ndata: " (if (string? data) data (json/generate-string data)) "\n\n") false))
 
 (defn stream
-  "Answer REQUEST with an SSE stream of the inbox under OPTS, starting from
-  what the page holds, REV."
-  [dir request opts rev]
-  (server/as-channel
-   request
-   {:on-open (fn [ch]
-               (server/send! ch {:status 200
-                                 :headers {"Content-Type" "text/event-stream"
-                                           "Cache-Control" "no-store"
-                                           "X-Accel-Buffering" "no"}
-                                 :body "retry: 1000\n\n"}
-                             false)
-               (let [sub {:ch ch :opts opts :held (atom {:inbox {:rev rev} :told false})}
-                     following? (locking streams
-                                  (let [on? (contains? @streams dir)]
-                                    (swap! streams assoc-in [dir ch] sub)
-                                    (when-not on? (follower! dir))
-                                    on?))]
-                 (when following? (future (push! #(inbox dir %) sub)))))
-    :on-close (fn [ch _] (swap! streams #(if (contains? % dir) (update % dir dissoc ch) %)))}))
+  "Proxies live SSE state events from local utkik serve to the phone client,
+   with periodic keepalive pings for iOS Safari."
+  [dir request]
+  (let [closed (atom false)]
+    (server/as-channel
+     request
+     {:on-open
+      (fn [ch]
+        (server/send! ch {:status 200
+                          :headers {"Content-Type" "text/event-stream; charset=utf-8"
+                                    "Cache-Control" "no-cache"
+                                    "Connection" "keep-alive"
+                                    "X-Accel-Buffering" "no"}}
+                      false)
+        (if-let [{:keys [url token]} (client/endpoint dir)]
+          (do
+            ;; Keepalive pings every 7s so iOS Safari link-step stays green
+            (future
+              (while (not @closed)
+                (Thread/sleep 7000)
+                (when-not @closed
+                  (try (send-sse! ch "ping" {:at (System/currentTimeMillis)})
+                       (catch Throwable _ (reset! closed true))))))
+            ;; Proxy upstream SSE stream from utkik serve
+            (future
+              (try
+                (let [resp (http/get (str url "/api/events")
+                                     {:headers {"Authorization" (str "Bearer " token)}
+                                      :as :stream
+                                      :throw false})]
+                  (with-open [rdr (BufferedReader. (InputStreamReader. (:body resp) "UTF-8"))]
+                    (loop [ev nil]
+                      (when-not @closed
+                        (when-let [line (.readLine rdr)]
+                          (cond
+                            (str/starts-with? line "event:") (recur (str/trim (subs line 6)))
+                            (str/starts-with? line "data:")
+                            (do (send-sse! ch (or ev "state") (str/trim (subs line 5)))
+                                (recur nil))
+                            :else (recur ev)))))))
+                (catch Throwable e
+                  (when-not @closed
+                    (try (send-sse! ch "down" {:error (or (ex-message e) "utkik stream closed")})
+                         (catch Throwable _)))))))
+          (do
+            (send-sse! ch "down" {:error "utkik daemon is not running"})
+            (server/close ch))))
+      :on-close (fn [_ _] (reset! closed true))})))

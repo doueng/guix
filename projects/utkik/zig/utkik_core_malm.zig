@@ -21,808 +21,140 @@ const mlength = _rt.mlength;
 const mnormalize = _rt.mnormalize;
 const msign = _rt.msign;
 const msmoothstep = _rt.msmoothstep;
-pub const Bucket = enum(u8) { needs_decision, stuck, working, waiting_external, unread, quiet, snoozed, archived };
-pub const Status = enum(u8) { on_you, stuck, working, done, snoozed, quiet, archived };
-pub const CardKind = enum(u8) { choice, approval, triage, draft };
-pub const CardState = enum(u8) { open, drafted, dispatched, resolved, dismissed, deferred };
-pub const Action = enum(u8) { pick, edit_draft, approve, send, accept, defer_card, dismiss };
-pub const WorkState = enum(u8) { idle, queued, working, waiting, done, failed, cancelled };
+pub const DeskIntent = enum(u8) { ops, steer_mission, spawn_run, orchestrate };
 pub const AcceptMode = enum(u8) { off, observe, auto };
 pub const AdmitVerdict = enum(u8) { admit_explicit, admit_inferred, observe_only, reject };
-pub const MandateTier = enum(u8) { big_design, small_project, implementation };
-pub const MandateStatus = enum(u8) { active, withdrawn, revoked };
-pub const ExecutorRole = enum(u8) { neon_architect, opus_implementer, local_owner };
-pub const TicketPhase = enum(u8) { intake, designing, awaiting_design_approval, implementing, verifying, done, stopped, failed };
-pub const TicketEvent = enum(u8) { start_design, propose_design, approve_design, start_impl, design_gap, finish_impl, pass_verify, fail_ticket, owner_stop };
-pub const CoreErr = error{ NotOpen, StaleVersion, ApprovalRequired, AlreadyDispatched, InvalidAction, DesignApprovalRequired, MandateInactive, PolicyDrift, SpecMismatch, InvalidTransition };
-pub const decision_base: u32 = 1000000;
-pub const count_cap: u32 = 999;
-pub const TriggerGate = struct {
-    source_listening: bool,
-    actor_allowed: bool,
+pub const DeliveryMode = enum(u8) { immediate_cancel, steer_live, queue_after_turn, start_turn };
+pub const GateKind = enum(u8) { question, approval, triage, escalation };
+pub const GateState = enum(u8) { open, resolved, dismissed };
+pub const GateAction = enum(u8) { reply, approve, dismiss };
+pub const MissionPhase = enum(u8) { idle, designing, awaiting_approval, running, verifying, done, failed, cancelled };
+pub const MissionEvent = enum(u8) { start_design, propose_plan, approve_plan, start_run, escalate_gap, finish_run, pass_verify, fail_run, cancel_mission, reopen_mission };
+pub const Attention = enum(u8) { needs_you, stuck, working, quiet, archived };
+pub const CoreErr = error { NotOpen, StaleVersion, OwnerRequired, ApprovalRequired, InvalidAction, InvalidTransition, CapabilityMissing, ProviderUnavailable };
+pub const needs_you_base: u32 = 1000000;
+pub const IntentSignals = struct {
+    targets_mission: bool,
+    is_ops: bool,
+    explicit_orchestrate: bool,
+    explicit_spawn: bool,
+};
+pub const SignalGate = struct {
+    source_enabled: bool,
+    actor_owner: bool,
     is_explicit: bool,
     accept_mode: AcceptMode,
-    has_matching_rule: bool,
+    rule_matched: bool,
 };
-pub const TierSignals = struct {
-    explicit_design: bool,
-    explicit_small: bool,
-    repo_default_big: bool,
-    jev_available: bool,
-    jev_says_small: bool,
-    jev_confident: bool,
+pub const ProviderCaps = struct {
+    healthy: bool,
+    rate_limited: bool,
+    can_workspace: bool,
+    can_fork: bool,
+    can_steer: bool,
 };
-pub const DispatchCheck = struct {
-    mandate_status: MandateStatus,
-    mandate_tier: MandateTier,
-    design_approved: bool,
-    executor_role: ExecutorRole,
-    policy_valid: bool,
-    spec_match: bool,
+pub const DispatchReq = struct {
+    needs_workspace: bool,
+    needs_fork: bool,
+    needs_steer: bool,
 };
-pub const ThreadFlags = struct {
-    has_blocking_card: bool,
-    has_due_triage: bool,
-    has_trouble: bool,
-    work_state: WorkState,
-    has_pending_sent: bool,
-    unread: bool,
-    snoozed: bool,
-    snooze_due: bool,
+pub const MissionFlags = struct {
+    has_open_gate: bool,
+    has_failed_run: bool,
+    has_active_run: bool,
+    has_queued_prompt: bool,
     archived: bool,
 };
-fn m_needs_decision_1(f_18: ThreadFlags) bool {
-    return ((f_18).has_blocking_card or (f_18).has_due_triage);
-}
-fn m_classify_bucket_2(f_20: ThreadFlags) Bucket {
-    const ret_21: Bucket = blk1: {
-        {
-            const ws_22: WorkState = (f_20).work_state;
-            if (m_needs_decision_1(f_20)) {
-                break :blk1 Bucket.needs_decision;
-            } else {
-                if ((f_20).archived) {
-                    break :blk1 Bucket.archived;
-                } else {
-                    if (((f_20).snoozed and !(f_20).snooze_due)) {
-                        break :blk1 Bucket.snoozed;
-                    } else {
-                        if ((std.meta.eql(ws_22, WorkState.failed) or (f_20).has_trouble)) {
-                            break :blk1 Bucket.stuck;
-                        } else {
-                            if ((f_20).has_pending_sent) {
-                                break :blk1 Bucket.waiting_external;
-                            } else {
-                                if ((f_20).unread) {
-                                    break :blk1 Bucket.unread;
-                                } else {
-                                    if ((std.meta.eql(ws_22, WorkState.working) or std.meta.eql(ws_22, WorkState.queued))) {
-                                        break :blk1 Bucket.working;
-                                    } else {
-                                        break :blk1 Bucket.quiet;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    };
+fn m_classify_intent_1(s_10: IntentSignals) DeskIntent {
+    const ret_11: DeskIntent = blk1: { if ((s_10).targets_mission) { break :blk1 DeskIntent.steer_mission; } else { if ((s_10).explicit_orchestrate) { break :blk1 DeskIntent.orchestrate; } else { if ((s_10).explicit_spawn) { break :blk1 DeskIntent.spawn_run; } else { if ((s_10).is_ops) { break :blk1 DeskIntent.ops; } else { break :blk1 DeskIntent.spawn_run; } } } } };
     if (comptime safe_mode) {
-        if (!((std.meta.eql(ret_21, Bucket.needs_decision) == m_needs_decision_1(f_20)))) @panic("postcondition failed");
-        if (!((m_needs_decision_1(f_20) or (!(f_20).archived or std.meta.eql(ret_21, Bucket.archived))))) @panic("postcondition failed");
-        if (!((m_needs_decision_1(f_20) or ((f_20).archived or (!(f_20).snoozed or ((f_20).snooze_due or std.meta.eql(ret_21, Bucket.snoozed))))))) @panic("postcondition failed");
-        if (!((m_needs_decision_1(f_20) or ((f_20).archived or (((f_20).snoozed and !(f_20).snooze_due) or (!((f_20).has_trouble or std.meta.eql((f_20).work_state, WorkState.failed)) or std.meta.eql(ret_21, Bucket.stuck))))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(ret_21, Bucket.archived)) or (f_20).archived))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(ret_21, Bucket.snoozed)) or ((f_20).snoozed and !(f_20).snooze_due)))) @panic("postcondition failed");
+        if (!((!(s_10).targets_mission or std.meta.eql(ret_11, DeskIntent.steer_mission)))) @panic("postcondition failed");
+        if (!(((s_10).targets_mission or (!(s_10).is_ops or ((s_10).explicit_spawn or ((s_10).explicit_orchestrate or std.meta.eql(ret_11, DeskIntent.ops))))))) @panic("postcondition failed");
+        if (!(((s_10).targets_mission or (!(s_10).explicit_orchestrate or std.meta.eql(ret_11, DeskIntent.orchestrate))))) @panic("postcondition failed");
     }
-    return ret_21;
+    return ret_11;
 }
-fn m_work_status_3(ws_23: WorkState, has_trouble_24: bool) Status {
-    const ret_25: Status = blk2: {
-        if (has_trouble_24) {
-            break :blk2 Status.stuck;
-        } else {
-            switch (ws_23) {
-                .idle => {
-                    break :blk2 Status.quiet;
-                },
-                .queued => {
-                    break :blk2 Status.working;
-                },
-                .working => {
-                    break :blk2 Status.working;
-                },
-                .waiting => {
-                    break :blk2 Status.working;
-                },
-                .done => {
-                    break :blk2 Status.done;
-                },
-                .failed => {
-                    break :blk2 Status.stuck;
-                },
-                .cancelled => {
-                    break :blk2 Status.quiet;
-                },
-            }
-        }
-    };
+fn m_admit_signal_2(g_12: SignalGate) AdmitVerdict {
+    const ret_13: AdmitVerdict = blk2: { if (!(g_12).source_enabled) { break :blk2 AdmitVerdict.reject; } else { if ((g_12).is_explicit) { if ((g_12).actor_owner) { break :blk2 AdmitVerdict.admit_explicit; } else { break :blk2 AdmitVerdict.reject; } } else { if (!(g_12).rule_matched) { break :blk2 AdmitVerdict.reject; } else { switch ((g_12).accept_mode) { .off => { break :blk2 AdmitVerdict.reject; }, .observe => { break :blk2 AdmitVerdict.observe_only; }, .auto => { break :blk2 AdmitVerdict.admit_inferred; }, } } } } };
     if (comptime safe_mode) {
-        if (!((!has_trouble_24 or std.meta.eql(ret_25, Status.stuck)))) @panic("postcondition failed");
-        if (!((!std.meta.eql(ret_25, Status.on_you)))) @panic("postcondition failed");
+        if (!(((g_12).source_enabled or std.meta.eql(ret_13, AdmitVerdict.reject)))) @panic("postcondition failed");
+        if (!((!(g_12).is_explicit or (std.meta.eql(ret_13, AdmitVerdict.admit_explicit) == ((g_12).source_enabled and (g_12).actor_owner))))) @panic("postcondition failed");
+        if (!((!((g_12).source_enabled and ((g_12).is_explicit and (g_12).actor_owner)) or std.meta.eql(ret_13, AdmitVerdict.admit_explicit)))) @panic("postcondition failed");
+        if (!(((g_12).is_explicit or ((!std.meta.eql((g_12).accept_mode, AcceptMode.off)) or std.meta.eql(ret_13, AdmitVerdict.reject))))) @panic("postcondition failed");
+        if (!(((g_12).is_explicit or ((!std.meta.eql((g_12).accept_mode, AcceptMode.observe)) or (!std.meta.eql(ret_13, AdmitVerdict.admit_inferred)))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(ret_13, AdmitVerdict.admit_inferred)) or ((g_12).source_enabled and (!(g_12).is_explicit and ((g_12).rule_matched and std.meta.eql((g_12).accept_mode, AcceptMode.auto))))))) @panic("postcondition failed");
     }
-    return ret_25;
+    return ret_13;
 }
-fn m_classify_status_4(b_26: Bucket, ws_27: WorkState, has_trouble_28: bool) Status {
-    const ret_29: Status = blk3: {
-        switch (b_26) {
-            .needs_decision => {
-                break :blk3 Status.on_you;
-            },
-            .stuck => {
-                break :blk3 Status.stuck;
-            },
-            .working => {
-                break :blk3 Status.working;
-            },
-            .waiting_external => {
-                if (has_trouble_28) {
-                    break :blk3 Status.stuck;
-                } else {
-                    break :blk3 Status.working;
-                }
-            },
-            .unread => {
-                break :blk3 m_work_status_3(ws_27, has_trouble_28);
-            },
-            .quiet => {
-                break :blk3 m_work_status_3(ws_27, has_trouble_28);
-            },
-            .snoozed => {
-                break :blk3 Status.snoozed;
-            },
-            .archived => {
-                break :blk3 Status.archived;
-            },
-        }
-    };
+fn m_select_delivery_3(run_active_14: bool, provider_can_steer_15: bool, is_stop_16: bool) DeliveryMode {
+    const ret_17: DeliveryMode = blk3: { if (is_stop_16) { break :blk3 DeliveryMode.immediate_cancel; } else { if (!run_active_14) { break :blk3 DeliveryMode.start_turn; } else { if (provider_can_steer_15) { break :blk3 DeliveryMode.steer_live; } else { break :blk3 DeliveryMode.queue_after_turn; } } } };
     if (comptime safe_mode) {
-        if (!((std.meta.eql(ret_29, Status.on_you) == std.meta.eql(b_26, Bucket.needs_decision)))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(b_26, Bucket.stuck)) or std.meta.eql(ret_29, Status.stuck)))) @panic("postcondition failed");
-        if (!((std.meta.eql(ret_29, Status.snoozed) == std.meta.eql(b_26, Bucket.snoozed)))) @panic("postcondition failed");
-        if (!((std.meta.eql(ret_29, Status.archived) == std.meta.eql(b_26, Bucket.archived)))) @panic("postcondition failed");
+        if (!((!is_stop_16 or std.meta.eql(ret_17, DeliveryMode.immediate_cancel)))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(ret_17, DeliveryMode.steer_live)) or (run_active_14 and (provider_can_steer_15 and !is_stop_16))))) @panic("postcondition failed");
+        if (!((is_stop_16 or (!run_active_14 or (provider_can_steer_15 or std.meta.eql(ret_17, DeliveryMode.queue_after_turn)))))) @panic("postcondition failed");
+        if (!((is_stop_16 or (run_active_14 or std.meta.eql(ret_17, DeliveryMode.start_turn))))) @panic("postcondition failed");
     }
-    return ret_29;
+    return ret_17;
 }
-fn m_attention_rank_5(b_30: Bucket, open_blocking_31: u32, due_triage_32: u32) u32 {
-    const ret_33: u32 = blk4: {
-        switch (b_30) {
-            .needs_decision => {
-                break :blk4 ((rt(u32, 1000000) + (@min(open_blocking_31, rt(u32, 999)) * rt(u32, 1000))) + @min(due_triage_32, rt(u32, 999)));
-            },
-            .stuck => {
-                break :blk4 rt(u32, 700);
-            },
-            .unread => {
-                break :blk4 rt(u32, 600);
-            },
-            .working => {
-                break :blk4 rt(u32, 500);
-            },
-            .waiting_external => {
-                break :blk4 rt(u32, 400);
-            },
-            .quiet => {
-                break :blk4 rt(u32, 300);
-            },
-            .snoozed => {
-                break :blk4 rt(u32, 200);
-            },
-            .archived => {
-                break :blk4 rt(u32, 100);
-            },
-        }
-    };
+fn m_step_gate_4(s_18: GateState, k_19: GateKind, a_20: GateAction, expected_ver_21: u64, current_ver_22: u64, owner_confirmed_23: bool) CoreErr!GateState {
+    const ret_24: CoreErr!GateState = blk4: { if ((!std.meta.eql(s_18, GateState.open))) { break :blk4 @as(CoreErr!GateState, CoreErr.NotOpen); } else { if (!owner_confirmed_23) { break :blk4 @as(CoreErr!GateState, CoreErr.OwnerRequired); } else { if ((expected_ver_21 != current_ver_22)) { break :blk4 @as(CoreErr!GateState, CoreErr.StaleVersion); } else { switch (a_20) { .dismiss => { break :blk4 @as(CoreErr!GateState, GateState.dismissed); }, .approve => { break :blk4 @as(CoreErr!GateState, GateState.resolved); }, .reply => { switch (k_19) { .approval => { break :blk4 @as(CoreErr!GateState, CoreErr.ApprovalRequired); }, .question => { break :blk4 @as(CoreErr!GateState, GateState.resolved); }, .triage => { break :blk4 @as(CoreErr!GateState, GateState.resolved); }, .escalation => { break :blk4 @as(CoreErr!GateState, GateState.resolved); }, } }, } } } } };
     if (comptime safe_mode) {
-        if (!(((ret_33 >= rt(u32, 1000000)) == std.meta.eql(b_30, Bucket.needs_decision)))) @panic("postcondition failed");
-        if (!((ret_33 <= rt(u32, 1999999)))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(b_30, Bucket.needs_decision)) or (ret_33 >= (rt(u32, 1000000) + (@min(open_blocking_31, rt(u32, 999)) * rt(u32, 1000))))))) @panic("postcondition failed");
+        if (!((std.meta.eql(s_18, GateState.open) or (if (ret_24) |_| rt(bool, false) else |e_25| std.meta.eql(e_25, CoreErr.NotOpen))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(s_18, GateState.open)) or (owner_confirmed_23 or (if (ret_24) |_| rt(bool, false) else |e_26| std.meta.eql(e_26, CoreErr.OwnerRequired)))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(s_18, GateState.open)) or (!owner_confirmed_23 or ((expected_ver_21 == current_ver_22) or (if (ret_24) |_| rt(bool, false) else |e_27| std.meta.eql(e_27, CoreErr.StaleVersion))))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(s_18, GateState.open)) or ((!std.meta.eql(k_19, GateKind.approval)) or ((!std.meta.eql(a_20, GateAction.reply)) or (if (ret_24) |_| rt(bool, false) else |_| rt(bool, true))))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(k_19, GateKind.approval)) or (if (ret_24) |n_28| ((!std.meta.eql(n_28, GateState.resolved)) or std.meta.eql(a_20, GateAction.approve)) else |_| rt(bool, true))))) @panic("postcondition failed");
+        if (!((if (ret_24) |n_29| (!std.meta.eql(n_29, GateState.open)) else |_| rt(bool, true)))) @panic("postcondition failed");
+    }
+    return ret_24;
+}
+fn m_step_mission_5(p_30: MissionPhase, ev_31: MissionEvent, owner_confirmed_32: bool) CoreErr!MissionPhase {
+    const ret_33: CoreErr!MissionPhase = blk5: { if (std.meta.eql(p_30, MissionPhase.cancelled)) { if (std.meta.eql(ev_31, MissionEvent.reopen_mission)) { if (owner_confirmed_32) { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.idle); } else { break :blk5 @as(CoreErr!MissionPhase, CoreErr.OwnerRequired); } } else { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); } } else { if (std.meta.eql(ev_31, MissionEvent.cancel_mission)) { if (owner_confirmed_32) { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.cancelled); } else { break :blk5 @as(CoreErr!MissionPhase, CoreErr.OwnerRequired); } } else { if (std.meta.eql(ev_31, MissionEvent.reopen_mission)) { if (owner_confirmed_32) { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.idle); } else { break :blk5 @as(CoreErr!MissionPhase, CoreErr.OwnerRequired); } } else { switch (p_30) { .idle => { switch (ev_31) { .start_design => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.designing); }, .start_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.running); }, .fail_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.failed); }, .propose_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .approve_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .escalate_gap => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .finish_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .pass_verify => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .cancel_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .reopen_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } }, .designing => { switch (ev_31) { .propose_plan => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.awaiting_approval); }, .finish_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.done); }, .fail_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.failed); }, .start_design => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .approve_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .start_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .escalate_gap => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .pass_verify => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .cancel_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .reopen_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } }, .awaiting_approval => { switch (ev_31) { .approve_plan => { if (owner_confirmed_32) { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.running); } else { break :blk5 @as(CoreErr!MissionPhase, CoreErr.OwnerRequired); } }, .start_design => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.designing); }, .fail_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.failed); }, .propose_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .start_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .escalate_gap => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .finish_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .pass_verify => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .cancel_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .reopen_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } }, .running => { switch (ev_31) { .escalate_gap => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.designing); }, .finish_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.verifying); }, .fail_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.failed); }, .start_design => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .propose_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .approve_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .start_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .pass_verify => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .cancel_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .reopen_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } }, .verifying => { switch (ev_31) { .pass_verify => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.done); }, .start_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.running); }, .escalate_gap => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.designing); }, .fail_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.failed); }, .start_design => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .propose_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .approve_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .finish_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .cancel_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .reopen_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } }, .done => { switch (ev_31) { .start_design => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.designing); }, .start_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.running); }, .propose_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .approve_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .escalate_gap => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .finish_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .pass_verify => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .fail_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .cancel_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .reopen_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } }, .failed => { switch (ev_31) { .start_design => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.designing); }, .start_run => { break :blk5 @as(CoreErr!MissionPhase, MissionPhase.running); }, .propose_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .approve_plan => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .escalate_gap => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .finish_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .pass_verify => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .fail_run => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .cancel_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, .reopen_mission => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } }, .cancelled => { break :blk5 @as(CoreErr!MissionPhase, CoreErr.InvalidTransition); }, } } } } };
+    if (comptime safe_mode) {
+        if (!(((!std.meta.eql(ev_31, MissionEvent.cancel_mission)) or (owner_confirmed_32 or (if (ret_33) |_| rt(bool, false) else |_| rt(bool, true)))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(ev_31, MissionEvent.approve_plan)) or (owner_confirmed_32 or (if (ret_33) |_| rt(bool, false) else |_| rt(bool, true)))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(ev_31, MissionEvent.reopen_mission)) or (owner_confirmed_32 or (if (ret_33) |_| rt(bool, false) else |_| rt(bool, true)))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(p_30, MissionPhase.cancelled)) or (if (ret_33) |n_34| (std.meta.eql(ev_31, MissionEvent.reopen_mission) and (owner_confirmed_32 and std.meta.eql(n_34, MissionPhase.idle))) else |_| rt(bool, true))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(p_30, MissionPhase.awaiting_approval)) or (if (ret_33) |n_35| ((!std.meta.eql(n_35, MissionPhase.running)) or (std.meta.eql(ev_31, MissionEvent.approve_plan) and owner_confirmed_32)) else |_| rt(bool, true))))) @panic("postcondition failed");
+        if (!(((!std.meta.eql(p_30, MissionPhase.running)) or ((!std.meta.eql(ev_31, MissionEvent.escalate_gap)) or (if (ret_33) |n_36| std.meta.eql(n_36, MissionPhase.designing) else |_| rt(bool, false)))))) @panic("postcondition failed");
     }
     return ret_33;
 }
-fn m_outbound_6(a_34: Action) bool {
-    return (std.meta.eql(a_34, Action.send) or (std.meta.eql(a_34, Action.approve) or std.meta.eql(a_34, Action.accept)));
-}
-fn m_terminal_7(s_36: CardState) bool {
-    return (std.meta.eql(s_36, CardState.dispatched) or (std.meta.eql(s_36, CardState.resolved) or std.meta.eql(s_36, CardState.dismissed)));
-}
-fn m_live_8(k_38: CardKind, s_39: CardState) bool {
-    switch (k_38) {
-        .choice => {
-            return (std.meta.eql(s_39, CardState.open) or std.meta.eql(s_39, CardState.drafted));
-        },
-        .draft => {
-            return (std.meta.eql(s_39, CardState.open) or std.meta.eql(s_39, CardState.drafted));
-        },
-        .approval => {
-            return (std.meta.eql(s_39, CardState.open) or std.meta.eql(s_39, CardState.drafted));
-        },
-        .triage => {
-            return (std.meta.eql(s_39, CardState.open) or std.meta.eql(s_39, CardState.deferred));
-        },
-    }
-}
-fn m_target_9(k_41: CardKind, a_42: Action) CoreErr!CardState {
-    switch (k_41) {
-        .choice => {
-            switch (a_42) {
-                .pick => {
-                    return @as(CoreErr!CardState, CardState.drafted);
-                },
-                .edit_draft => {
-                    return @as(CoreErr!CardState, CardState.drafted);
-                },
-                .send => {
-                    return @as(CoreErr!CardState, CardState.dispatched);
-                },
-                .dismiss => {
-                    return @as(CoreErr!CardState, CardState.dismissed);
-                },
-                .approve => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .accept => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .defer_card => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-            }
-        },
-        .draft => {
-            switch (a_42) {
-                .pick => {
-                    return @as(CoreErr!CardState, CardState.drafted);
-                },
-                .edit_draft => {
-                    return @as(CoreErr!CardState, CardState.drafted);
-                },
-                .send => {
-                    return @as(CoreErr!CardState, CardState.dispatched);
-                },
-                .dismiss => {
-                    return @as(CoreErr!CardState, CardState.dismissed);
-                },
-                .approve => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .accept => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .defer_card => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-            }
-        },
-        .approval => {
-            switch (a_42) {
-                .approve => {
-                    return @as(CoreErr!CardState, CardState.dispatched);
-                },
-                .send => {
-                    return @as(CoreErr!CardState, CoreErr.ApprovalRequired);
-                },
-                .dismiss => {
-                    return @as(CoreErr!CardState, CardState.dismissed);
-                },
-                .pick => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .edit_draft => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .accept => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .defer_card => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-            }
-        },
-        .triage => {
-            switch (a_42) {
-                .accept => {
-                    return @as(CoreErr!CardState, CardState.dispatched);
-                },
-                .defer_card => {
-                    return @as(CoreErr!CardState, CardState.deferred);
-                },
-                .dismiss => {
-                    return @as(CoreErr!CardState, CardState.dismissed);
-                },
-                .pick => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .edit_draft => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .approve => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-                .send => {
-                    return @as(CoreErr!CardState, CoreErr.InvalidAction);
-                },
-            }
-        },
-    }
-}
-fn m_step_card_10(s_44: CardState, k_45: CardKind, a_46: Action, expected_ver_47: u64, current_ver_48: u64, owner_confirmed_49: bool) CoreErr!CardState {
-    const ret_50: CoreErr!CardState = blk5: {
-        if (std.meta.eql(s_44, CardState.dispatched)) {
-            break :blk5 @as(CoreErr!CardState, CoreErr.AlreadyDispatched);
-        } else {
-            if (m_terminal_7(s_44)) {
-                break :blk5 @as(CoreErr!CardState, CoreErr.NotOpen);
-            } else {
-                if (!m_live_8(k_45, s_44)) {
-                    break :blk5 @as(CoreErr!CardState, CoreErr.NotOpen);
-                } else {
-                    if (m_target_9(k_45, a_46)) |n_56| {
-                        if (!m_outbound_6(a_46)) {
-                            break :blk5 @as(CoreErr!CardState, n_56);
-                        } else {
-                            if (!owner_confirmed_49) {
-                                break :blk5 @as(CoreErr!CardState, CoreErr.ApprovalRequired);
-                            } else {
-                                if ((expected_ver_47 != current_ver_48)) {
-                                    break :blk5 @as(CoreErr!CardState, CoreErr.StaleVersion);
-                                } else {
-                                    break :blk5 @as(CoreErr!CardState, n_56);
-                                }
-                            }
-                        }
-                    } else |e_55| {
-                        break :blk5 @as(CoreErr!CardState, e_55);
-                    }
-                }
-            }
-        }
-    };
+fn m_classify_attention_6(f_37: MissionFlags) Attention {
+    const ret_38: Attention = blk6: { if ((f_37).has_open_gate) { break :blk6 Attention.needs_you; } else { if ((f_37).archived) { break :blk6 Attention.archived; } else { if ((f_37).has_failed_run) { break :blk6 Attention.stuck; } else { if (((f_37).has_active_run or (f_37).has_queued_prompt)) { break :blk6 Attention.working; } else { break :blk6 Attention.quiet; } } } } };
     if (comptime safe_mode) {
-        if (!((!m_terminal_7(s_44) or (if (ret_50) |_| rt(bool, false) else |_| rt(bool, true))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(s_44, CardState.dispatched)) or (if (ret_50) |_| rt(bool, false) else |e_51| std.meta.eql(e_51, CoreErr.AlreadyDispatched))))) @panic("postcondition failed");
-        if (!((if (ret_50) |n_52| ((!std.meta.eql(n_52, CardState.dispatched)) or (owner_confirmed_49 and ((expected_ver_47 == current_ver_48) and m_outbound_6(a_46)))) else |_| rt(bool, true)))) @panic("postcondition failed");
-        if (!((!m_outbound_6(a_46) or (owner_confirmed_49 or (if (ret_50) |_| rt(bool, false) else |_| rt(bool, true)))))) @panic("postcondition failed");
-        if (!((!m_outbound_6(a_46) or ((expected_ver_47 == current_ver_48) or (if (ret_50) |_| rt(bool, false) else |_| rt(bool, true)))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(k_45, CardKind.approval)) or (if (ret_50) |n_53| ((!std.meta.eql(n_53, CardState.dispatched)) or std.meta.eql(a_46, Action.approve)) else |_| rt(bool, true))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(k_45, CardKind.approval)) or ((!std.meta.eql(a_46, Action.send)) or (!m_live_8(k_45, s_44) or (if (ret_50) |_| rt(bool, false) else |e_54| std.meta.eql(e_54, CoreErr.ApprovalRequired))))))) @panic("postcondition failed");
-        if (!((if (ret_50) |_| m_live_8(k_45, s_44) else |_| rt(bool, true)))) @panic("postcondition failed");
+        if (!((std.meta.eql(ret_38, Attention.needs_you) == (f_37).has_open_gate))) @panic("postcondition failed");
+        if (!(((f_37).has_open_gate or (!(f_37).archived or std.meta.eql(ret_38, Attention.archived))))) @panic("postcondition failed");
+        if (!(((f_37).has_open_gate or ((f_37).archived or (!(f_37).has_failed_run or std.meta.eql(ret_38, Attention.stuck)))))) @panic("postcondition failed");
+        if (!(((f_37).has_open_gate or ((f_37).archived or ((f_37).has_failed_run or (!((f_37).has_active_run or (f_37).has_queued_prompt) or std.meta.eql(ret_38, Attention.working))))))) @panic("postcondition failed");
     }
-    return ret_50;
+    return ret_38;
 }
-fn m_is_unread_11(milestone_seq_57: u64, read_seq_58: u64) bool {
-    const ret_59: bool = blk6: {
-        break :blk6 (milestone_seq_57 > read_seq_58);
-    };
+fn m_attention_rank_7(a_39: Attention, open_gates_40: u32) u32 {
+    const ret_41: u32 = blk7: { switch (a_39) { .needs_you => { break :blk7 (rt(u32, 1000000) + @min(open_gates_40, rt(u32, 999))); }, .stuck => { break :blk7 rt(u32, 700); }, .working => { break :blk7 rt(u32, 500); }, .quiet => { break :blk7 rt(u32, 300); }, .archived => { break :blk7 rt(u32, 100); }, } };
     if (comptime safe_mode) {
-        if (!((ret_59 == (milestone_seq_57 > read_seq_58)))) @panic("postcondition failed");
+        if (!(((ret_41 >= rt(u32, 1000000)) == std.meta.eql(a_39, Attention.needs_you)))) @panic("postcondition failed");
+        if (!((ret_41 <= rt(u32, 1000999)))) @panic("postcondition failed");
     }
-    return ret_59;
+    return ret_41;
 }
-fn m_is_snooze_due_12(has_snooze_60: bool, snooze_until_ms_61: i64, now_ms_62: i64) bool {
-    const ret_63: bool = blk7: {
-        break :blk7 (has_snooze_60 and (snooze_until_ms_61 <= now_ms_62));
-    };
+fn m_can_use_provider_8(caps_42: ProviderCaps, req_43: DispatchReq) CoreErr!bool {
+    const ret_44: CoreErr!bool = blk8: { if (!(caps_42).healthy) { break :blk8 @as(CoreErr!bool, CoreErr.ProviderUnavailable); } else { if ((caps_42).rate_limited) { break :blk8 @as(CoreErr!bool, CoreErr.ProviderUnavailable); } else { if (((req_43).needs_workspace and !(caps_42).can_workspace)) { break :blk8 @as(CoreErr!bool, CoreErr.CapabilityMissing); } else { if (((req_43).needs_fork and !(caps_42).can_fork)) { break :blk8 @as(CoreErr!bool, CoreErr.CapabilityMissing); } else { if (((req_43).needs_steer and !(caps_42).can_steer)) { break :blk8 @as(CoreErr!bool, CoreErr.CapabilityMissing); } else { break :blk8 @as(CoreErr!bool, rt(bool, true)); } } } } } };
     if (comptime safe_mode) {
-        if (!((has_snooze_60 or !ret_63))) @panic("postcondition failed");
-        if (!((ret_63 == (has_snooze_60 and (snooze_until_ms_61 <= now_ms_62))))) @panic("postcondition failed");
+        if (!(((caps_42).healthy or (if (ret_44) |_| rt(bool, false) else |e_45| std.meta.eql(e_45, CoreErr.ProviderUnavailable))))) @panic("postcondition failed");
+        if (!((!(caps_42).healthy or (!(caps_42).rate_limited or (if (ret_44) |_| rt(bool, false) else |e_46| std.meta.eql(e_46, CoreErr.ProviderUnavailable)))))) @panic("postcondition failed");
+        if (!((if (ret_44) |_| ((caps_42).healthy and (!(caps_42).rate_limited and ((!(req_43).needs_workspace or (caps_42).can_workspace) and ((!(req_43).needs_fork or (caps_42).can_fork) and (!(req_43).needs_steer or (caps_42).can_steer))))) else |_| rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_63;
+    return ret_44;
 }
-fn m_admit_trigger_13(g_64: TriggerGate) AdmitVerdict {
-    const ret_65: AdmitVerdict = blk8: {
-        if (!(g_64).source_listening) {
-            break :blk8 AdmitVerdict.reject;
-        } else {
-            if ((g_64).is_explicit) {
-                if ((g_64).actor_allowed) {
-                    break :blk8 AdmitVerdict.admit_explicit;
-                } else {
-                    break :blk8 AdmitVerdict.reject;
-                }
-            } else {
-                if (!(g_64).has_matching_rule) {
-                    break :blk8 AdmitVerdict.reject;
-                } else {
-                    switch ((g_64).accept_mode) {
-                        .off => {
-                            break :blk8 AdmitVerdict.reject;
-                        },
-                        .observe => {
-                            break :blk8 AdmitVerdict.observe_only;
-                        },
-                        .auto => {
-                            break :blk8 AdmitVerdict.admit_inferred;
-                        },
-                    }
-                }
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(((g_64).source_listening or std.meta.eql(ret_65, AdmitVerdict.reject)))) @panic("postcondition failed");
-        if (!((!(g_64).is_explicit or (std.meta.eql(ret_65, AdmitVerdict.admit_explicit) == ((g_64).source_listening and (g_64).actor_allowed))))) @panic("postcondition failed");
-        if (!((!((g_64).source_listening and ((g_64).is_explicit and (g_64).actor_allowed)) or std.meta.eql(ret_65, AdmitVerdict.admit_explicit)))) @panic("postcondition failed");
-        if (!(((g_64).is_explicit or ((!std.meta.eql((g_64).accept_mode, AcceptMode.off)) or std.meta.eql(ret_65, AdmitVerdict.reject))))) @panic("postcondition failed");
-        if (!(((g_64).is_explicit or ((!std.meta.eql((g_64).accept_mode, AcceptMode.observe)) or (!std.meta.eql(ret_65, AdmitVerdict.admit_inferred)))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(ret_65, AdmitVerdict.admit_inferred)) or ((g_64).source_listening and (!(g_64).is_explicit and ((g_64).has_matching_rule and std.meta.eql((g_64).accept_mode, AcceptMode.auto))))))) @panic("postcondition failed");
-    }
-    return ret_65;
+fn m_main_9() u8 {
+    { const i_ok_49: bool = std.meta.eql(m_classify_intent_1(IntentSignals{ .targets_mission = rt(bool, true), .is_ops = rt(bool, true), .explicit_orchestrate = rt(bool, false), .explicit_spawn = rt(bool, false) }), DeskIntent.steer_mission); const d_ok_50: bool = std.meta.eql(m_select_delivery_3(rt(bool, true), rt(bool, false), rt(bool, false)), DeliveryMode.queue_after_turn); const g_ok_51: bool = (if (m_step_gate_4(GateState.open, GateKind.approval, GateAction.reply, rt(u64, 1), rt(u64, 1), rt(bool, true))) |_| rt(bool, false) else |e_52| std.meta.eql(e_52, CoreErr.ApprovalRequired)); const a_ok_53: bool = std.meta.eql(m_classify_attention_6(MissionFlags{ .has_open_gate = rt(bool, true), .has_failed_run = rt(bool, false), .has_active_run = rt(bool, false), .has_queued_prompt = rt(bool, false), .archived = rt(bool, true) }), Attention.needs_you); const p_ok_54: bool = (if (m_can_use_provider_8(ProviderCaps{ .healthy = rt(bool, true), .rate_limited = rt(bool, false), .can_workspace = rt(bool, false), .can_fork = rt(bool, false), .can_steer = rt(bool, false) }, DispatchReq{ .needs_workspace = rt(bool, true), .needs_fork = rt(bool, false), .needs_steer = rt(bool, false) })) |_| rt(bool, false) else |e_55| std.meta.eql(e_55, CoreErr.CapabilityMissing)); if ((i_ok_49 and (d_ok_50 and (g_ok_51 and (a_ok_53 and p_ok_54))))) { return rt(u8, 0); } else { return rt(u8, 1); } }
 }
-fn m_classify_tier_14(s_66: TierSignals) MandateTier {
-    const ret_67: MandateTier = blk9: {
-        if ((s_66).explicit_design) {
-            break :blk9 MandateTier.big_design;
-        } else {
-            if ((s_66).explicit_small) {
-                break :blk9 MandateTier.small_project;
-            } else {
-                if (((s_66).jev_available and (s_66).jev_confident)) {
-                    if ((s_66).jev_says_small) {
-                        break :blk9 MandateTier.small_project;
-                    } else {
-                        break :blk9 MandateTier.big_design;
-                    }
-                } else {
-                    if ((s_66).repo_default_big) {
-                        break :blk9 MandateTier.big_design;
-                    } else {
-                        break :blk9 MandateTier.small_project;
-                    }
-                }
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!((!(s_66).explicit_design or std.meta.eql(ret_67, MandateTier.big_design)))) @panic("postcondition failed");
-        if (!(((s_66).explicit_design or (!(s_66).explicit_small or std.meta.eql(ret_67, MandateTier.small_project))))) @panic("postcondition failed");
-        if (!((!std.meta.eql(ret_67, MandateTier.implementation)))) @panic("postcondition failed");
-        if (!(((s_66).explicit_small or (!(s_66).repo_default_big or (((s_66).jev_available and (s_66).jev_confident) or std.meta.eql(ret_67, MandateTier.big_design)))))) @panic("postcondition failed");
-        if (!(((s_66).explicit_small or (!((s_66).jev_available and ((s_66).jev_confident and !(s_66).jev_says_small)) or std.meta.eql(ret_67, MandateTier.big_design))))) @panic("postcondition failed");
-    }
-    return ret_67;
-}
-fn m_can_dispatch_assignment_15(d_68: DispatchCheck) CoreErr!bool {
-    const ret_69: CoreErr!bool = blk10: {
-        if ((!std.meta.eql((d_68).mandate_status, MandateStatus.active))) {
-            break :blk10 @as(CoreErr!bool, CoreErr.MandateInactive);
-        } else {
-            if (!(d_68).policy_valid) {
-                break :blk10 @as(CoreErr!bool, CoreErr.PolicyDrift);
-            } else {
-                switch ((d_68).executor_role) {
-                    .neon_architect => {
-                        break :blk10 @as(CoreErr!bool, rt(bool, true));
-                    },
-                    .local_owner => {
-                        break :blk10 @as(CoreErr!bool, rt(bool, true));
-                    },
-                    .opus_implementer => {
-                        switch ((d_68).mandate_tier) {
-                            .small_project => {
-                                break :blk10 @as(CoreErr!bool, rt(bool, true));
-                            },
-                            .big_design => {
-                                if (!(d_68).design_approved) {
-                                    break :blk10 @as(CoreErr!bool, CoreErr.DesignApprovalRequired);
-                                } else {
-                                    if (!(d_68).spec_match) {
-                                        break :blk10 @as(CoreErr!bool, CoreErr.SpecMismatch);
-                                    } else {
-                                        break :blk10 @as(CoreErr!bool, rt(bool, true));
-                                    }
-                                }
-                            },
-                            .implementation => {
-                                if ((d_68).spec_match) {
-                                    break :blk10 @as(CoreErr!bool, rt(bool, true));
-                                } else {
-                                    break :blk10 @as(CoreErr!bool, CoreErr.SpecMismatch);
-                                }
-                            },
-                        }
-                    },
-                }
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!((std.meta.eql((d_68).mandate_status, MandateStatus.active) or (if (ret_69) |_| rt(bool, false) else |e_70| std.meta.eql(e_70, CoreErr.MandateInactive))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql((d_68).mandate_status, MandateStatus.active)) or ((d_68).policy_valid or (if (ret_69) |_| rt(bool, false) else |e_71| std.meta.eql(e_71, CoreErr.PolicyDrift)))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql((d_68).executor_role, ExecutorRole.opus_implementer)) or ((!std.meta.eql((d_68).mandate_tier, MandateTier.big_design)) or (if (ret_69) |_| ((d_68).design_approved and ((d_68).spec_match and (std.meta.eql((d_68).mandate_status, MandateStatus.active) and (d_68).policy_valid))) else |_| rt(bool, true)))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql((d_68).executor_role, ExecutorRole.opus_implementer)) or ((!std.meta.eql((d_68).mandate_tier, MandateTier.implementation)) or (if (ret_69) |_| (d_68).spec_match else |_| rt(bool, true)))))) @panic("postcondition failed");
-        if (!((!(std.meta.eql((d_68).mandate_status, MandateStatus.active) and ((d_68).policy_valid and (std.meta.eql((d_68).executor_role, ExecutorRole.opus_implementer) and std.meta.eql((d_68).mandate_tier, MandateTier.small_project)))) or (if (ret_69) |b_74| b_74 else |_| rt(bool, false))))) @panic("postcondition failed");
-    }
-    return ret_69;
-}
-fn m_step_ticket_16(p_75: TicketPhase, ev_76: TicketEvent, owner_confirmed_77: bool) CoreErr!TicketPhase {
-    const ret_78: CoreErr!TicketPhase = blk11: {
-        if (std.meta.eql(p_75, TicketPhase.stopped)) {
-            break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-        } else {
-            if (std.meta.eql(ev_76, TicketEvent.owner_stop)) {
-                if (owner_confirmed_77) {
-                    break :blk11 @as(CoreErr!TicketPhase, TicketPhase.stopped);
-                } else {
-                    break :blk11 @as(CoreErr!TicketPhase, CoreErr.ApprovalRequired);
-                }
-            } else {
-                switch (p_75) {
-                    .intake => {
-                        switch (ev_76) {
-                            .start_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.designing);
-                            },
-                            .start_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.implementing);
-                            },
-                            .fail_ticket => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.failed);
-                            },
-                            .propose_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .approve_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .design_gap => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .finish_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .pass_verify => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .owner_stop => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                        }
-                    },
-                    .designing => {
-                        switch (ev_76) {
-                            .propose_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.awaiting_design_approval);
-                            },
-                            .fail_ticket => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.failed);
-                            },
-                            .start_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .approve_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .start_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .design_gap => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .finish_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .pass_verify => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .owner_stop => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                        }
-                    },
-                    .awaiting_design_approval => {
-                        switch (ev_76) {
-                            .approve_design => {
-                                if (owner_confirmed_77) {
-                                    break :blk11 @as(CoreErr!TicketPhase, TicketPhase.implementing);
-                                } else {
-                                    break :blk11 @as(CoreErr!TicketPhase, CoreErr.ApprovalRequired);
-                                }
-                            },
-                            .start_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.designing);
-                            },
-                            .fail_ticket => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.failed);
-                            },
-                            .propose_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .start_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .design_gap => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .finish_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .pass_verify => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .owner_stop => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                        }
-                    },
-                    .implementing => {
-                        switch (ev_76) {
-                            .design_gap => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.designing);
-                            },
-                            .finish_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.verifying);
-                            },
-                            .fail_ticket => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.failed);
-                            },
-                            .start_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .propose_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .approve_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .start_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .pass_verify => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .owner_stop => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                        }
-                    },
-                    .verifying => {
-                        switch (ev_76) {
-                            .pass_verify => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.done);
-                            },
-                            .start_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.implementing);
-                            },
-                            .design_gap => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.designing);
-                            },
-                            .fail_ticket => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.failed);
-                            },
-                            .start_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .propose_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .approve_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .finish_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .owner_stop => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                        }
-                    },
-                    .done => {
-                        switch (ev_76) {
-                            .start_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.designing);
-                            },
-                            .start_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.implementing);
-                            },
-                            .propose_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .approve_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .design_gap => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .finish_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .pass_verify => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .fail_ticket => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .owner_stop => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                        }
-                    },
-                    .failed => {
-                        switch (ev_76) {
-                            .start_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.designing);
-                            },
-                            .start_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, TicketPhase.implementing);
-                            },
-                            .propose_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .approve_design => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .design_gap => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .finish_impl => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .pass_verify => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .fail_ticket => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                            .owner_stop => {
-                                break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                            },
-                        }
-                    },
-                    .stopped => {
-                        break :blk11 @as(CoreErr!TicketPhase, CoreErr.InvalidTransition);
-                    },
-                }
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(((!std.meta.eql(p_75, TicketPhase.stopped)) or (if (ret_78) |_| rt(bool, false) else |_| rt(bool, true))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(ev_76, TicketEvent.owner_stop)) or (owner_confirmed_77 or (if (ret_78) |_| rt(bool, false) else |_| rt(bool, true)))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(ev_76, TicketEvent.approve_design)) or (owner_confirmed_77 or (if (ret_78) |_| rt(bool, false) else |_| rt(bool, true)))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(p_75, TicketPhase.implementing)) or ((!std.meta.eql(ev_76, TicketEvent.design_gap)) or (if (ret_78) |n_79| std.meta.eql(n_79, TicketPhase.designing) else |_| rt(bool, false)))))) @panic("postcondition failed");
-        if (!(((!std.meta.eql(p_75, TicketPhase.awaiting_design_approval)) or (if (ret_78) |n_80| ((!std.meta.eql(n_80, TicketPhase.implementing)) or (std.meta.eql(ev_76, TicketEvent.approve_design) and owner_confirmed_77)) else |_| rt(bool, true))))) @panic("postcondition failed");
-    }
-    return ret_78;
-}
-fn m_main_17() u8 {
-    {
-        const f_82: ThreadFlags = ThreadFlags{ .has_blocking_card = rt(bool, true), .has_due_triage = rt(bool, false), .has_trouble = rt(bool, false), .work_state = WorkState.idle, .has_pending_sent = rt(bool, false), .unread = rt(bool, false), .snoozed = rt(bool, true), .snooze_due = rt(bool, false), .archived = rt(bool, true) };
-        const bucket_ok_83: bool = std.meta.eql(m_classify_bucket_2(f_82), Bucket.needs_decision);
-        const send_refused_84: bool = (if (m_step_card_10(CardState.open, CardKind.choice, Action.send, rt(u64, 1), rt(u64, 1), rt(bool, false))) |_| rt(bool, false) else |e_85| std.meta.eql(e_85, CoreErr.ApprovalRequired));
-        const opus_blocked_86: bool = (if (m_can_dispatch_assignment_15(DispatchCheck{ .mandate_status = MandateStatus.active, .mandate_tier = MandateTier.big_design, .design_approved = rt(bool, false), .executor_role = ExecutorRole.opus_implementer, .policy_valid = rt(bool, true), .spec_match = rt(bool, true) })) |_| rt(bool, false) else |e_87| std.meta.eql(e_87, CoreErr.DesignApprovalRequired));
-        if ((bucket_ok_83 and (send_refused_84 and opus_blocked_86))) {
-            return rt(u8, 0);
-        } else {
-            return rt(u8, 1);
-        }
-    }
-}
-pub const needs_decision = m_needs_decision_1;
-pub const classify_bucket = m_classify_bucket_2;
-pub const work_status = m_work_status_3;
-pub const classify_status = m_classify_status_4;
-pub const attention_rank = m_attention_rank_5;
-pub const outbound = m_outbound_6;
-pub const terminal = m_terminal_7;
-pub const live = m_live_8;
-pub const target = m_target_9;
-pub const step_card = m_step_card_10;
-pub const is_unread = m_is_unread_11;
-pub const is_snooze_due = m_is_snooze_due_12;
-pub const admit_trigger = m_admit_trigger_13;
-pub const classify_tier = m_classify_tier_14;
-pub const can_dispatch_assignment = m_can_dispatch_assignment_15;
-pub const step_ticket = m_step_ticket_16;
+pub const classify_intent = m_classify_intent_1;
+pub const admit_signal = m_admit_signal_2;
+pub const select_delivery = m_select_delivery_3;
+pub const step_gate = m_step_gate_4;
+pub const step_mission = m_step_mission_5;
+pub const classify_attention = m_classify_attention_6;
+pub const attention_rank = m_attention_rank_7;
+pub const can_use_provider = m_can_use_provider_8;

@@ -937,3 +937,89 @@ button:disabled { opacity: 0.5; }
 .uk-msg.owner { padding-left: 10px; border-left: 2px solid var(--accent); }
 .uk-msg .md { color: var(--text); font: 14px/1.6 var(--serif); overflow-wrap: anywhere; }
 .uk-settled summary { padding: 10px 0; color: var(--text-dim); font: 600 12.5px/1 var(--sans); cursor: pointer; }
+
+/* --- Utkik Super-Agent Desk (desktop dark theme) --- */
+.frame:has(.ud-shell) .tell { display: none !important; }
+.ud-shell {
+  display: flex; flex-direction: column; height: 100dvh; min-height: 0;
+  background: var(--bg); color: var(--text); max-width: 980px; margin: 0 auto; width: 100%;
+  border-left: 1px solid var(--line); border-right: 1px solid var(--line);
+}
+.ud-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--mantle);
+}
+.ud-brand { display: flex; align-items: center; gap: 10px; }
+.ud-brand h1 { margin: 0; font: 700 15px/1 var(--mono); color: var(--text); }
+.ud-live { font: 600 11px/1 var(--mono); padding: 3px 7px; border-radius: 999px; border: 1px solid var(--outline); color: var(--text-dim); }
+.ud-live.on { border-color: var(--ok); color: var(--ok); }
+.ud-counts { font: 12px/1 var(--mono); color: var(--text-dim); }
+.ud-top-acts { display: flex; gap: 8px; }
+
+.ud-pills {
+  display: flex; gap: 6px; overflow-x: auto; padding: 8px 16px;
+  border-bottom: 1px solid var(--line); background: var(--mantle); flex: none;
+}
+.ud-pill {
+  flex: none; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--outline);
+  background: var(--card); color: var(--text); font: 600 12px/1 var(--mono);
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer; max-width: 210px;
+}
+.ud-pill.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.ud-pill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.ud-dot.needs-you { color: var(--warn); }
+.ud-dot.stuck { color: var(--danger); }
+.ud-dot.working { color: var(--current); }
+.ud-dot.quiet { color: var(--ok); }
+.ud-pill.active .ud-dot { color: var(--on-accent); }
+
+.ud-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.ud-pinned { display: flex; flex-direction: column; gap: 10px; }
+.ud-gate {
+  background: var(--card); border: 1px solid var(--warn); border-left: 4px solid var(--warn);
+  border-radius: var(--radius); padding: 14px 16px;
+}
+.ud-gate-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.ud-badge { font: 700 11px/1 var(--mono); color: var(--warn); }
+.ud-gate-title { margin: 0 0 6px; font: 700 14px/1.3 var(--mono); color: var(--text); }
+.ud-gate-details { margin: 0 0 8px; color: var(--text-dim); }
+.ud-spec { font: 12px/1.45 var(--mono); background: var(--bg-deep); border: 1px solid var(--line); border-radius: 5px; padding: 10px; white-space: pre-wrap; margin: 8px 0; }
+
+.ud-stream { display: flex; flex-direction: column; gap: 10px; }
+.ud-msg { padding: 10px 14px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--card); white-space: pre-wrap; word-break: break-word; max-width: 780px; }
+.ud-msg.human { align-self: flex-end; background: var(--raised); border-color: var(--outline); }
+.ud-msg.utkik { align-self: flex-start; }
+.ud-msg.system { align-self: flex-start; background: var(--mantle); border-style: dashed; color: var(--text-dim); font-size: 12px; }
+.ud-msg-meta { display: flex; gap: 10px; font: 11px/1 var(--mono); color: var(--text-dim); margin-bottom: 4px; }
+.ud-link { background: none; border: 0; padding: 0; color: var(--current); font: 11px/1 var(--mono); text-decoration: underline; cursor: pointer; }
+
+.ud-mission-head { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.ud-mission-title { margin: 0; font-size: 15px; }
+.ud-mission-meta { font-size: 12px; color: var(--text-dim); }
+.ud-runs { display: flex; flex-direction: column; gap: 10px; }
+.ud-run { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+.ud-run-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+.ud-run-head b { color: var(--text); }
+.ud-run-prompt { font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+.ud-run-out { font: 12px/1.45 var(--mono); background: var(--bg-deep); padding: 10px; border-radius: 5px; white-space: pre-wrap; margin: 0; max-height: 260px; overflow-y: auto; }
+.ud-err { color: var(--danger); margin-top: 6px; font-size: 12px; }
+.ud-queued { background: var(--mantle); border: 1px solid var(--outline); border-radius: var(--radius); padding: 10px 12px; font-size: 12px; }
+.ud-sensors { border-top: 1px solid var(--line); padding-top: 8px; font-size: 12px; color: var(--text-dim); }
+.ud-sensor-row { padding: 3px 0; }
+
+.ud-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.ud-btn { padding: 7px 12px; border-radius: var(--radius-sm); border: 1px solid var(--outline); background: var(--raised); color: var(--text); font: 600 12px/1 var(--mono); cursor: pointer; }
+.ud-btn.primary { background: var(--current); border-color: var(--current); color: var(--on-accent); }
+.ud-btn.approve { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
+.ud-btn.danger { background: transparent; border-color: var(--danger); color: var(--danger); }
+
+.ud-chips { display: flex; gap: 8px; padding: 6px 18px 2px; background: var(--mantle); flex: none; }
+.ud-chip { padding: 4px 9px; border-radius: var(--radius-sm); border: 1px solid var(--outline); background: var(--card); color: var(--text-dim); font: 11px/1 var(--mono); cursor: pointer; }
+.ud-chip:hover { color: var(--text); border-color: var(--accent); }
+.ud-chip.auto { border-color: var(--ok); color: var(--ok); }
+.ud-chip.observe { border-color: var(--warn); color: var(--warn); }
+
+.ud-compose { display: flex; gap: 10px; padding: 10px 18px; border-top: 1px solid var(--line); background: var(--mantle); flex: none; }
+.ud-compose input { flex: 1; padding: 9px 12px; border-radius: var(--radius-sm); border: 1px solid var(--outline); background: var(--bg-deep); color: var(--text); font: 13px var(--mono); }
+.ud-error { padding: 8px 18px; background: rgba(243, 139, 168, 0.16); color: var(--danger); font-size: 12px; }
+.ud-empty { padding: 24px 20px; color: var(--text-dim); }
