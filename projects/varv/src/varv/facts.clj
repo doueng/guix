@@ -95,3 +95,21 @@
             (when open-threads (push! rh se :varv/open-threads (vec (map str open-threads)) :keyframe))
             (when focused-thread (push! rh se :varv/focused-thread (str focused-thread) :keyframe)))
           (catch Throwable _ nil))))))
+
+(defn mirror-self-event!
+  "Mirror a varv.self telemetry event (:define, :exercise, :discard, :probe,
+  :promote) into virke.facts when the ring is active."
+  [{:keys [event id symbol vent passed ok ms action]}]
+  (when-let [rh (ensure-ring!)]
+    (when-let [push! (fvar 'ring-push!)]
+      (when-let [eid-fn (fvar 'entity-id)]
+        (try
+          (let [eid (eid-fn "varv/self" (str (or id symbol event)))]
+            (when event (push! rh eid :varv/self-event (str event)))
+            (when symbol (push! rh eid :varv/self-symbol (str symbol)))
+            (when vent (push! rh eid :varv/self-vent (str vent)))
+            (when (some? passed) (push! rh eid :varv/self-passed? (boolean passed)))
+            (when (some? ok) (push! rh eid :varv/self-probe-ok? (boolean ok)))
+            (when ms (push! rh eid :varv/self-ms (long ms)))
+            (when action (push! rh eid :varv/self-action (str action))))
+          (catch Throwable _ nil))))))

@@ -28,6 +28,7 @@
 - Edits: (edit! path old new [:all true :force true]) or (edit! path [[old new] ...]) tolerates whitespace/indent drift, preserves BOM/CRLF, checks Clojure/EDN syntax and prints a diff; (write! path text [:force true]) writes whole files with syntax check and diff.
 - Jobs: (job cmd) starts a detached command that survives restarts. For long builds/checks/tests, call (job-yield! id) and END YOUR TURN instead of polling (job-wait ...) in a loop — the controller wakes you automatically with exit status and log tail when the job finishes (0 tokens burned while waiting). Use (job-wait id [:ms 60000 :lines 20]) only for short waits under a minute; also job-status, job-kill! and jobs. p/shell, http and Thread/sleep DO count against the budget.
 - Context & visuals: (history pattern :max 20) searches this rollover chain's transcripts; (shot url) screenshots with headless Chrome; (look question & paths) inspects PNGs via delegate; (delegate brief) runs a fresh read-only agent.
+- Live self-mod (`self` aliases `varv.self`, session-scoped, exact undo): `(self/inspect 'varv.tools/clip)`, `(self/define! 'varv.tools/clip \"(defn ...)\" {:vent \"v1\"})`, `(self/exercise! \"(assert ...)\")`, `(self/diff)`, `(self/discard! [id|:all])`, `(self/probe!)`, `(self/promote! id {:repo \"...\"})` (checks shadow hash, parinfer, and clean-process snabb load before patching your workspace).
 - Globs: (fs/glob root pattern) needs both args; \"**\" includes root-level files while \"**/*\" omits them; results include directories.")
 
 (def super-helpers
@@ -247,6 +248,7 @@ Prefer these helpers to shell commands for files: their output is capped and pag
             [quint.core :as quint]
             [varv.env :refer [jev-classify-task]]
             [varv.explainer :as explainer]
+            [varv.self :as self]
             [varv.tools :refer [delegate clip slice outline read-lines history write! edit! job job-file job-status job-wait job-yield! job-kill!
                                 jobs pwd sh $ grep ls shot-dir shot explainer! doc-state doc-set-state! image! look]]))
 
