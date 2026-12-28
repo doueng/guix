@@ -1,19 +1,12 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="How utkik, the decision inbox, works and how to use it: threads, cards, connectors, policy, tickets, budget and the CLI, with real output from this machine.">
-<meta name="varv-doc" content="T1055">
-<meta name="doc-kind" content="guide">
+<meta name="description" content="How the new utkik Super-Agent Desk works from the ground up: one desk, one mission per wish, honest providers, one-move gates, Z3-proved rules, and the phone and terminal surfaces, with real output from this machine.">
+<meta name="varv-doc" content="guix">
+<meta name="doc-kind" content="explainer">
 <meta name="doc-status" content="living">
 <title>utkik, from the ground up</title>
 <link rel="stylesheet" href="assets/tufte-fonts.css">
 <style>
-/* Fonts, all SIL OFL 1.1, as WOFF2 Latin subsets: Source Serif 4 (Adobe, https://github.com/adobe-fonts/source-serif) at opsz 20
-   for text, standing in for the FT's Metric; Newsreader (Production Type, https://github.com/productiontype/Newsreader)
-   at opsz 60 for the title, standing in for Financier Display. */
-
-
-
-
 :root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--paper:#fff1e5;
  --serif:'Source Serif 4',Georgia,'Noto Serif',serif;
  --display:'Newsreader Display','Source Serif 4',Georgia,serif;
@@ -33,13 +26,11 @@ p{margin:.7em 0}ul,ol{margin:.7em 0;padding-left:1.4rem}li{margin:.25em 0}
 a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.05em}a:hover{color:var(--ink)}
 .newthought{font-variant:small-caps;letter-spacing:.03em;font-size:1.1em}
 b,strong{font-weight:600}
-/* Sidenotes: numbered notes in the right margin on wide screens, inline blocks on a phone. */
 .sn{counter-increment:sn}
 .sn::after{content:counter(sn);font-size:.75rem;vertical-align:super;line-height:0;margin-left:.1rem;font-variant-numeric:lining-nums}
 .sidenote::before{content:counter(sn) ' ';font-size:.8rem;vertical-align:super;line-height:0;font-variant-numeric:lining-nums}
 .sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1.05rem;line-height:1.25;position:relative;color:var(--ink)}
 .sidenote code,.marginnote code{font-size:.85rem}
-/* Code is set off by a hairline, not a box. Output is grey. */
 code{font-family:var(--mono);font-size:.85em;overflow-wrap:break-word}
 pre{font-family:var(--mono);font-size:1rem;line-height:1.35;margin:.8rem 0;padding:.1rem 0 .1rem 1rem;border-left:1px solid var(--ink);overflow-x:auto;max-width:80%}
 pre code{font-size:inherit}
@@ -51,7 +42,6 @@ figure svg{display:block;width:100%;height:auto;max-width:560px;overflow:visible
 figcaption{float:right;clear:right;margin-right:-60%;width:50%;font-size:1.05rem;line-height:1.25}
 svg text{font-family:var(--serif);fill:var(--ink)}
 svg .mono{font-family:var(--mono)}
-/* Small multiples: the same little picture repeated, one change each. */
 .multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem 1.4rem;margin:1.5rem 0}
 .multiples figure{width:auto;margin:0}
 .multiples svg{max-width:none}
@@ -60,8 +50,6 @@ table{border-collapse:collapse;font-size:1.1rem;line-height:1.35;margin:1rem 0;m
 th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.2rem 1rem .2rem 0}
 td{padding:.2rem 1rem .2rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
 td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
-.contents{font-size:1.05rem;line-height:1.4}
-.contents ol{width:auto;padding-left:1.2rem;margin:.3rem 0}.contents li{font-size:1.05rem;margin:0}
 .dim{color:var(--soft)}.red{color:var(--accent)}
 @media (max-width:760px){
  html{font-size:14px}
@@ -81,71 +69,218 @@ td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
 </head>
 <body><article>
 <h1>utkik, from the ground up</h1>
-<p class=subtitle>Thirteen short steps from one inbox to the policy and budget that run it. Each uses only the steps before it, and every example was run on this machine on 2026-12-27.</p>
+<p class=subtitle>Fourteen short steps from one place to write down to the Z3-proved core and phone page that run it. Every example was run on this machine on 2026-12-28.</p>
+
 <section id=s1>
-<h2>1. The inbox for things that need you</h2>
-<p><span class=newthought>You already have a phone and a laptop that ping you.</span> Agents, alarms and builds all want an answer, and each pings in its own way. <b>utkik</b> (Swedish: lookout) is one inbox that collects all of them, so you look in one place.</p><p>Ask it how it is doing:</p><pre><code>utkik status</code></pre><pre class=out><code>utkik serving /home/engstrand/.local/share/utkik: 1304 threads, 1 need you, event 14821</code></pre><p class=so><b>So:</b> utkik is one inbox, and <code>utkik status</code> tells you whether it runs and how many things wait.</p>
+<h2>1. One place to write</h2>
+<p><span class=newthought>You already run more than one coding agent on this laptop.</span><span class=sn></span><span class=sidenote>Replaces the old 1,336-thread inbox. Draws its attention rule from <code>dsh-superagent</code>, adapters/lanes from <code>t3code</code>, and pure directives from <code>jido</code>.</span> You open <code>agy</code> for big designs, <code>claude</code> or <code>varv</code> to edit code, and <code>pi</code> for fast checks. Each has its own window, history, and habit for interrupting you. <b>utkik</b> (Swedish: lookout) puts a single <b>desk</b> in front of all of them: one persistent conversation where you write in plain English and let utkik decide which agent runs, while staying quiet until something needs you.</p>
+<p>Ask the live daemon what sits on the desk right now:</p>
+<pre><code>utkik status</code></pre>
+<pre class=out><code>utkik  Z3-Zig  0 need · 0 stuck · 0 working · 1 quiet
+  [mode:off default:claude web:http://127.0.0.1:45673]
+  ✓ M1  [claude]  done  create an /explain doc about the new utkik…</code></pre>
+<p class=so><b>So:</b> instead of juggling separate agent windows, you write to one desk.</p>
 </section>
+
 <section id=s2>
-<h2>2. Threads and cards</h2>
-<p>Each conversation or alert is a <b>thread</b>. It has an id such as <code>L1</code> (a local thread) or <code>T1052</code> (a varv thread), a title and a source.<span class=sn></span><span class=sidenote>You may type the short handle (L1) when it matches one thread, or the full id (local:L1).</span> Inside a thread, each thing that wants a decision is a <b>card</b>: a question with options, an approval, or a triage item to accept, defer or dismiss.</p><pre><code>utkik list</code></pre><pre class=out><code>1 need you  (agy 202, obs 8, ticket 44, varv 1050)
-NEEDS YOU
-  T1052  varv  on-you  tern_e2e: the Router step waits for a message Tern no longer shows  [1]</code></pre><p class=so><b>So:</b> a thread is a conversation, and a card is the one decision inside it that waits for you.</p>
+<h2>2. One wish, one mission</h2>
+<p>In the old inbox, a single request multiplied across the list: one ticket (<code>U38</code>), a child ticket (<code>U38.1</code>), a <code>varv</code> worker (<code>T1053</code>), and an <code>agy</code> session all appeared as separate rows. In the new utkik, each piece of work you ask for becomes one <b>mission</b> with one short handle: <code>M1</code>, <code>M2</code>, and so on. That handle stays the same for the whole life of the work, even when several agents take turns on it.</p>
+<p>Inspecting <code>M1</code> shows its whole story in one place:</p>
+<pre><code>utkik show M1</code></pre>
+<pre class=out><code>M1  ✓ create an /explain doc about the new utkik…
+phase=done  runs=1  queued=0
+
+RUNS
+  R1  [claude · worker]  done  claude:R1
+      I couldn't save the page. Every write was refused…</code></pre>
+<p class=so><b>So:</b> one wish creates one mission, and its number never splits into duplicate rows.</p>
 </section>
+
 <section id=s3>
-<h2>3. Buckets: where a thread sits</h2>
-<p>The list groups threads into <b>buckets</b>. <i>Needs you</i> holds threads with an open card or a reply due. Others are working, snoozed and archived. A fixed rule picks the bucket, and an open decision is never hidden by archiving or snoozing it.<span class=sn></span><span class=sidenote>The rule lives in the verified core, /home/engstrand/guix/projects/utkik/malm/utkik_core.malm, and Z3 proves its guarantees.</span></p><table><tr><th>command</th><th>effect</th></tr><tr><td><code>utkik list --all</code></td><td>adds archived threads and previews</td></tr><tr><td><code>utkik snooze ID tomorrow</code></td><td>hides until then (also <code>next week</code>, a date, epoch ms)</td></tr><tr><td><code>utkik archive ID</code></td><td>puts it away; <code>--dismiss</code> also dismisses its cards</td></tr><tr><td><code>utkik reopen ID</code></td><td>brings it back</td></tr><tr><td><code>utkik read ID</code> / <code>unread ID</code></td><td>marks it seen or not</td></tr></table><p class=so><b>So:</b> buckets say what to do next, and a question or approval stays until you answer or dismiss it.</p>
+<h2>3. Attempts inside a mission</h2>
+<p>Agents crash, hit rate limits, or hand work from an architect to an implementer. Inside a mission, each attempt by one agent is a <b>run</b> (<code>R1</code>, <code>R2</code>, …). A run has a short life—starting, running, done, failed, or cancelled—while the mission keeps every run's prompt, output, and timeline together.<span class=sn></span><span class=sidenote>If <code>R1</code> fails because Wi-Fi dropped, retrying starts <code>R2</code> inside the same <code>M1</code>. You never lose the link between the first attempt and the retry.</span></p>
+<figure>
+<svg viewBox="0 0 360 112" role="img" aria-label="Old four-row sprawl versus one mission holding sequential runs">
+<text x="4" y="16" font-size="12" fill="#66605c">Before: 4 separate rows</text>
+<rect x="4" y="24" width="66" height="20" rx="2" fill="none" stroke="#ccc1b7" stroke-width="1"/>
+<text x="12" y="38" class="mono" font-size="12">U38</text>
+<rect x="76" y="24" width="66" height="20" rx="2" fill="none" stroke="#ccc1b7" stroke-width="1"/>
+<text x="84" y="38" class="mono" font-size="12">U38.1</text>
+<rect x="148" y="24" width="76" height="20" rx="2" fill="none" stroke="#ccc1b7" stroke-width="1"/>
+<text x="156" y="38" class="mono" font-size="12">T1053</text>
+<rect x="230" y="24" width="84" height="20" rx="2" fill="none" stroke="#ccc1b7" stroke-width="1"/>
+<text x="238" y="38" class="mono" font-size="12">agy:37b1</text>
+<line x1="4" y1="56" x2="356" y2="56" stroke="#ccc1b7" stroke-width="1"/>
+<text x="4" y="72" font-size="12" fill="#0d7680">Now: 1 mission</text>
+<rect x="4" y="80" width="352" height="26" rx="3" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+<text x="12" y="97" class="mono" font-size="12" font-weight="600">M1</text>
+<text x="46" y="97" class="mono" font-size="12">R1 [agy]</text>
+<text x="124" y="97" font-size="12" fill="#66605c">→</text>
+<text x="142" y="97" class="mono" font-size="12" fill="#990f3d">Gate</text>
+<text x="184" y="97" font-size="12" fill="#66605c">→</text>
+<text x="202" y="97" class="mono" font-size="12">R2 [varv]</text>
+</svg>
+<figcaption>One mission owns every run and decision for a task, instead of scattering four handles across the list.</figcaption>
+</figure>
+<p class=so><b>So:</b> runs are disposable attempts; the mission is the durable home that holds them.</p>
 </section>
+
 <section id=s4>
-<h2>4. Answering a card</h2>
-<p>You answer in two moves: <b>draft</b>, then <b>send</b>. Nothing leaves until you send, and a send is refused if the card changed after you drafted.<span class=sn></span><span class=sidenote>The refusals are numbers in the core: stale version, approval required, already dispatched.</span></p><pre><code>utkik show L1
-utkik pick L1 2        # option 2 (a dot picks the recommended one)
-utkik answer L1 CARD "free text"
-utkik send L1
-utkik approve T1052 CARD   # an approval card sends only by approve</code></pre><p>Triage cards take <code>utkik triage ID CARD accept|defer|dismiss [WHEN]</code>. <code>utkik note ID TEXT</code> adds a note without deciding anything.</p><p class=so><b>So:</b> draft, then send, and an approval needs its own approve.</p>
+<h2>4. Questions about the desk start no work</h2>
+<p>Before this rewrite, writing <i>"start all threads again, on wifi again"</i> created a real ticket (<code>U49</code>) that got stuck trying to run an agent on a housekeeping sentence. The desk now checks whether your message is an <b>op</b>—a control action on the desk itself—before spawning anything.<span class=sn></span><span class=sidenote>Ops run in milliseconds without calling an LLM: <code>status</code>, <code>restart all stuck</code>, <code>sync fleet</code>, <code>mode observe</code>, <code>use claude</code>, and read-only inspection like <code>show M1</code>.</span> An op answers right in the desk stream and never creates a mission.</p>
+<p class=so><b>So:</b> housekeeping commands run at once on the desk and never litter the list with junk missions.</p>
 </section>
+
 <section id=s5>
-<h2>5. The same inbox in Tern, on the phone and by voice</h2>
-<p>The CLI is one door. The inbox opens in Tern with <code>utkik inbox</code>. The phone, a popup, voice and the CLI are other <b>sources</b> that may act, and policy lets only you (the owner) do so.<span class=sn></span><span class=sidenote>The list is :sources in /home/engstrand/guix/desktop/configs/utkik/policy.edn.</span> Every tap in the phone view waits four seconds for Undo, and leaving the page sends it.</p><p class=so><b>So:</b> use whichever door is nearest; they all show the same threads.</p>
+<h2>5. What each agent can honestly do</h2>
+<p>Utkik does not hardcode model names inside its rules. Each coding runtime sits behind a <b>provider</b> adapter that declares its real <b>capabilities</b>: whether it can accept a mid-turn steer, manage an isolated workspace, fork a session, or stream output. The core checks those flags and refuses to dispatch a provider that is unhealthy, rate-limited, or missing a needed capability.<span class=sn></span><span class=sidenote>You can pick a provider explicitly in any message with <code>@claude</code>, <code>@agy</code>, <code>@varv</code>, <code>@pi</code>, or <code>@replay</code>. The rule lives in <code>projects/utkik/src/utkik/provider.clj</code>.</span></p>
+<table>
+<tr><th>provider</th><th>role</th><th>steer</th><th>workspace</th><th>fork</th></tr>
+<tr><td><code>agy</code></td><td>architect</td><td>no</td><td>no</td><td>yes</td></tr>
+<tr><td><code>varv</code></td><td>implementer</td><td>yes</td><td>yes</td><td>no</td></tr>
+<tr><td><code>claude</code></td><td>implementer</td><td>no</td><td>yes</td><td>no</td></tr>
+<tr><td><code>pi</code></td><td>fast</td><td>no</td><td>yes</td><td>no</td></tr>
+<tr><td><code>replay</code></td><td>test / dev</td><td>yes</td><td>no</td><td>yes</td></tr>
+</table>
+<p class=so><b>So:</b> utkik routes by what a provider honestly supports, never by pretending every CLI works the same way.</p>
 </section>
+
 <section id=s6>
-<h2>6. Where threads come from: connectors</h2>
-<p>A <b>connector</b> brings one kind of thread in and sends your answers back out. <b>local</b> makes threads L1, L2 by hand (<code>utkik new TITLE [BODY]</code>). <b>varv</b> brings in the Workers and Routers of the agent system. <b>agy</b> brings in Antigravity sessions through one <code>agy acp</code> process. <b>obs</b>, <b>sim</b> and <b>dedup</b> bring in alerts.</p><pre><code>utkik new --source agy --cwd ~/guix --model M --effort E "title" "first prompt"
-utkik fork ID [TITLE]   # copy an agy session with its history</code></pre><p>agy sessions you run in a terminal appear too, through the hook <code>utkik-agy-hook</code> set up in /home/engstrand/guix/desktop/configs/antigravity/hooks.json.</p><p class=so><b>So:</b> every source of work or alarms is a connector feeding the same list.</p>
+<h2>6. Steering without pretending</h2>
+<p>When you write a message that names an existing mission—such as <code>M1 also check resize</code>—utkik never opens a second mission. Instead it checks whether a run is busy and whether that run's provider can steer mid-turn. If it can, utkik sends a <b>live steer</b> right into the running turn. If the provider is busy and cannot steer, utkik places your note in a <b>queued follow-up</b> and starts it automatically the moment the current run settles. If the mission is idle, it starts a fresh run. Stopping is different: a cancel never queues behind a busy turn; it interrupts at once.</p>
+<p class=so><b>So:</b> talking to a mission always steers it honestly—live when supported, queued when not, and stopped immediately on cancel.</p>
 </section>
+
 <section id=s7>
-<h2>7. Inferred work and the policy gate</h2>
-<p>Some sources (obs, sim, dedup) are <b>inferred</b>: nobody asked, a machine noticed. These go through a <b>policy gate</b> before anything starts. <code>utkik ingest</code> sends a trigger in; a rule must match its source and severity, and a cooldown stops repeats.</p><pre><code>utkik ingest --source obs --inferred --project guix --severity high "disk nearly full"</code></pre><p>Three rules ship in /home/engstrand/guix/desktop/configs/utkik/policy.edn:</p><table><tr><th>rule</th><th>source</th><th class=r>cooldown</th></tr><tr><td>obs-high-anomaly</td><td>obs, high or medium</td><td class=r>2 h</td></tr><tr><td>sim-finding</td><td>sim, high or medium</td><td class=r>4 h</td></tr><tr><td>dedup-gc</td><td>dedup, any</td><td class=r>7 days</td></tr></table><p class=so><b>So:</b> machine-noticed work starts only when a rule allows it, and not more often than its cooldown.</p>
+<h2>7. Stopping for one human decision</h2>
+<p>When an agent needs a choice, a plan sign-off, or triage on an alarm, it opens a <b>gate</b> on its mission. A gate has one of four kinds: <code>question</code>, <code>approval</code>, <code>triage</code>, or <code>escalation</code>. Unlike the old two-step draft-then-send cards, a gate closes in one move—tap <b>Approve &amp; Launch</b> on your phone or run <code>utkik approve M1</code>—while still guarding against two mistakes: only the owner can close a gate, a stale screen version is refused with HTTP 409, and an <code>approval</code> gate refuses plain text so a casual reply can never silently approve a plan.<span class=sn></span><span class=sidenote>If only one mission has an open gate, typing <code>approve</code> or <code>dismiss</code> alone targets it without making you type its handle.</span></p>
+<p class=so><b>So:</b> a gate asks for one clear decision, closes in one move, and cannot be bypassed by accident.</p>
 </section>
+
 <section id=s8>
-<h2>8. Accept mode: the master switch</h2>
-<p>The <b>accept mode</b> decides what the gate may start by itself. <code>off</code> starts nothing. <code>observe</code> shows everything and does what you decide, but starts nothing alone. <code>auto</code> lets admitted work begin.</p><pre><code>utkik policy
-utkik mode observe</code></pre><pre class=out><code>policy 9bf58dfaabee63e0  accept-mode=auto  spec-dir=/home/engstrand/.local/share/utkik/specs</code></pre><p><code>utkik mode</code> is written to the log, so it outlives restarts and overrides the file.</p><p class=so><b>So:</b> <code>utkik mode observe</code> is the brake, and it works at once.</p>
+<h2>8. Five buckets of attention</h2>
+<p>Human attention is the scarce resource, so every mission lands in one of five <b>attention</b> buckets: <code>needs-you</code> (an open gate), <code>stuck</code> (a failed run), <code>working</code> (an active run or queued follow-up), <code>quiet</code> (settled), or <code>archived</code>. An open gate always places its mission at the top in <code>needs-you</code> with a rank above 1,000,000; archiving a mission can never hide an unanswered gate.</p>
+<p class=so><b>So:</b> what needs your decision always floats to the top, and healthy finished work stays out of your way.</p>
 </section>
+
 <section id=s9>
-<h2>9. Tickets: from request to done</h2>
-<p>An admitted request becomes a <b>ticket</b> (U1, U10, ...). A classifier called Jev sorts it into a <b>tier</b>: <i>trivial</i> and <i>small-project</i> go straight to a varv Worker on the quick workflow with Sonnet. <i>big-design</i> goes to agy first.</p><pre><code>utkik tickets
-utkik ticket U40</code></pre><pre class=out><code>U1     done                     big-design     Dogfood: add a short Dogfooding log section ...
-U11    awaiting-design-approval big-design     investigate adapting</code></pre><p class=so><b>So:</b> small things go straight to a Worker, and big ones get a design first.</p>
+<h2>9. Design first, then build</h2>
+<p>Small requests go straight to your default provider. When you write <code>design then build ...</code> (or add <code>#design</code>), utkik runs a two-stage flow inside a single mission: first an architect run (<code>agy</code>) drafts the plan and opens an approval gate; once you approve, utkik transitions the same mission to running and launches an implementer run (<code>varv</code>). If the implementer hits a design contradiction, escalating returns that same mission to designing instead of guessing past your approval.</p>
+<p class=so><b>So:</b> multi-agent handoffs happen cleanly inside one mission with one approval gate in the middle.</p>
 </section>
+
 <section id=s10>
-<h2>10. Big designs: Neon designs, Opus builds</h2>
-<p>For a big ticket, <b>Gemini Neon</b> (the agy model) writes a design spec in the spec directory, outside the repo. It submits it with <code>propose-plan ID SPEC SUMMARY</code>. The ticket waits as <i>awaiting-design-approval</i> until you run <code>utkik approve-design ID</code>. Then an Opus Worker carries the same ticket on, on the change workflow. Only a design with two or more parts gets a child ticket per part; the parent then waits quietly until the parts end.</p><p>The Worker works only inside the approved design. If it hits a gap, it runs <code>utkik escalate ID REASON</code>, and the question goes back to Neon at higher effort. To end a ticket and its children for good, run <code>utkik stop-ticket ID [REASON]</code>.</p><p class=so><b>So:</b> you approve the design once, and workers cannot improvise past it.</p>
+<h2>10. Machine-noticed alarms and the brake</h2>
+<p>Not every event comes from you. Read-only <b>sensors</b> watch the rest of the machine—<code>obs</code> anomalies, simulator findings, weekly <code>dedup</code> scans, <code>varv</code> workers, and <code>agy</code> terminal sessions via <code>utkik-agy-hook</code>—without mutating external databases.<span class=sn></span><span class=sidenote><code>utkik-agy-hook</code> prints <code>{}</code> and exits 0 even if the daemon is down, so it can never stall a terminal <code>agy</code> session.</span> Because nobody asked for those alarms, a policy switch called the <b>accept mode</b> gates them: <code>off</code> rejects all inferred alarms, <code>observe</code> turns them into a triage gate for you to accept or dismiss, and <code>auto</code> lets rule-matched alarms start at once. Your own explicit requests always admit in every mode.</p>
+<pre><code>utkik policy</code></pre>
+<pre class=out><code>accept-mode=off  default=claude  architect=agy  implementer=varv</code></pre>
+<div class=multiples>
+<figure>
+<svg viewBox="0 0 110 76" role="img" aria-label="Accept mode off">
+<text x="4" y="14" class="mono" font-size="12" font-weight="600">off</text>
+<line x1="4" y1="20" x2="106" y2="20" stroke="#ccc1b7" stroke-width="1"/>
+<text x="4" y="38" font-size="12">you →</text><text x="44" y="38" class="mono" font-size="12" fill="#0d7680">run</text>
+<text x="4" y="60" font-size="12">alarm →</text><text x="54" y="60" class="mono" font-size="12" fill="#990f3d">drop</text>
+</svg>
+<figcaption>Safe brake: only you start work.</figcaption>
+</figure>
+<figure>
+<svg viewBox="0 0 110 76" role="img" aria-label="Accept mode observe">
+<text x="4" y="14" class="mono" font-size="12" font-weight="600">observe</text>
+<line x1="4" y1="20" x2="106" y2="20" stroke="#ccc1b7" stroke-width="1"/>
+<text x="4" y="38" font-size="12">you →</text><text x="44" y="38" class="mono" font-size="12" fill="#0d7680">run</text>
+<text x="4" y="60" font-size="12">alarm →</text><text x="54" y="60" class="mono" font-size="12">gate</text>
+</svg>
+<figcaption>Alarms ask before running.</figcaption>
+</figure>
+<figure>
+<svg viewBox="0 0 110 76" role="img" aria-label="Accept mode auto">
+<text x="4" y="14" class="mono" font-size="12" font-weight="600">auto</text>
+<line x1="4" y1="20" x2="106" y2="20" stroke="#ccc1b7" stroke-width="1"/>
+<text x="4" y="38" font-size="12">you →</text><text x="44" y="38" class="mono" font-size="12" fill="#0d7680">run</text>
+<text x="4" y="60" font-size="12">alarm →</text><text x="54" y="60" class="mono" font-size="12" fill="#0d7680">run</text>
+</svg>
+<figcaption>Rule-matched alarms run.</figcaption>
+</figure>
+</div>
+<p class=so><b>So:</b> sensors keep the desk aware of your whole fleet, and accept mode controls how much starts without you.</p>
 </section>
+
 <section id=s11>
-<h2>11. Budget: the governor</h2>
-<p>Agents cost tokens, so a <b>governor</b> watches a rolling 24 hours. At 70% of the daily limit it steps models down (Sonnet for varv, Neon Low for agy). At 85% it pauses inferred work.</p><pre><code>utkik budget</code></pre><pre class=out><code>claude: 0 / 45000000 teq (0%)  agy: 1993820 / 25000000 tok (8%)  downgrade-varv=false  downgrade-agy=false  pause-inferred=false</code></pre><p>The live agy quota comes from <code>agy usage --json</code>; when agy is signed out it shows <i>unknown</i>.</p><p class=so><b>So:</b> the more you spend, the cheaper and quieter utkik gets, on its own.</p>
+<h2>11. Every input is a causal envelope</h2>
+<p>Nothing edits state in place. Every desk message, phone tap, hook ping, and provider callback enters utkik as a typed <b>signal</b> carrying its source, target mission, and the id of the signal that caused it. Keeping that lineage makes it obvious why a run started or failed:</p>
+<pre><code>utkik signals | tail -n 6</code></pre>
+<pre class=out><code>sig-1a2be5539dc-0001 message [phone]
+sig-1a2be553c59-0002 fleet-sync [desk]
+sig-1a2be553f9f-0003 message [phone]
+sig-1a2be5650e3-0005 message [desk]
+sig-1a2be5650ea-0006 started [desk] -> M1
+sig-1a2be5a611a-0014 settled [desk] -> M1</code></pre>
+<p class=so><b>So:</b> every change arrives as a traceable signal, never as hidden side-channel mutation.</p>
 </section>
+
 <section id=s12>
-<h2>12. Under the hood: the log and the daemon</h2>
-<p>The daemon (<code>utkik serve</code>, a Shepherd service) listens on 127.0.0.1 and keeps an append-only SQLite log of events in <code>~/.local/share/utkik/utkik.db</code>. State is the fold of that log, so nothing is edited in place. Every effect that leaves, such as a send to varv, goes through an <b>outbox</b> row with a request id so a retry runs once.</p><pre><code>utkik outbox [--state pending|done|dead]</code></pre><p>The rules for buckets and card transitions are proved with Z3 in Malm, compiled to Zig and called through a small helper process.<span class=sn></span><span class=sidenote>See /home/engstrand/guix/projects/utkik/README.md for the build and the checks.</span></p><p class=so><b>So:</b> a crash or retry cannot lose or repeat a decision.</p>
+<h2>12. Atomic writes and separate lanes</h2>
+<p>When a signal arrives, pure code computes the next state plus a list of outbound <b>directives</b>—plain data describing work to do next, such as starting a run, steering it, or stopping it. Utkik writes the event, the directives, and the command receipt into <code>~/.local/share/utkik/utkik.db</code> in one SQLite WAL transaction before touching any external process.<span class=sn></span><span class=sidenote>The v3 tables (<code>desk_events</code>, <code>desk_directives</code>, <code>desk_receipts</code>) live beside the old v2 tables so upgrading never clobbers old history.</span> Worker pools then drain directives on separate <b>lanes</b>: <code>:provider</code> runs agents, <code>:sensor</code> syncs fleet snapshots, and <code>:control</code> runs cancels, so a slow or hung provider can never block Stop.</p>
+<figure>
+<svg viewBox="0 0 360 116" role="img" aria-label="Signal flows through pure Z3 core into SQLite transaction and isolated control, provider, and sensor lanes">
+<rect x="4" y="38" width="58" height="28" rx="2" fill="none" stroke="#33302e" stroke-width="1"/>
+<text x="12" y="56" font-size="12">Signal</text>
+<line x1="62" y1="52" x2="82" y2="52" stroke="#33302e" stroke-width="1"/>
+<rect x="82" y="34" width="76" height="36" rx="2" fill="none" stroke="#0d7680" stroke-width="1.5"/>
+<text x="90" y="50" font-size="12" fill="#0d7680">Z3 Core</text>
+<text x="90" y="64" class="mono" font-size="11" fill="#66605c">pure cmd</text>
+<line x1="158" y1="52" x2="178" y2="52" stroke="#33302e" stroke-width="1"/>
+<rect x="178" y="34" width="72" height="36" rx="2" fill="none" stroke="#33302e" stroke-width="1"/>
+<text x="186" y="50" font-size="12">SQLite</text>
+<text x="186" y="64" class="mono" font-size="11" fill="#66605c">1 tx WAL</text>
+<line x1="250" y1="42" x2="274" y2="20" stroke="#990f3d" stroke-width="1.5"/>
+<line x1="250" y1="52" x2="274" y2="52" stroke="#33302e" stroke-width="1"/>
+<line x1="250" y1="62" x2="274" y2="86" stroke="#66605c" stroke-width="1"/>
+<text x="278" y="24" class="mono" font-size="12" fill="#990f3d">:control</text>
+<text x="278" y="56" class="mono" font-size="12">:provider</text>
+<text x="278" y="90" class="mono" font-size="12" fill="#66605c">:sensor</text>
+<text x="278" y="106" font-size="11" fill="#66605c">results → Signal</text>
+</svg>
+<figcaption>State commits first; side effects run after commit on isolated lanes and feed results back as new signals.</figcaption>
+</figure>
+<p class=so><b>So:</b> a crash cannot lose a decision, and a hung agent cannot block a cancel.</p>
 </section>
+
 <section id=s13>
-<h2>13. When something looks wrong</h2>
-<table><tr><th>you see</th><th>try</th></tr><tr><td>nothing updates</td><td><code>utkik status</code>, then <code>herd status utkik</code></td></tr><tr><td>a send is refused as stale</td><td><code>utkik show ID</code>, then draft again</td></tr><tr><td>work starts that you did not want</td><td><code>utkik mode observe</code>, then <code>utkik stop-ticket ID</code></td></tr><tr><td>inferred work stopped by itself</td><td><code>utkik budget</code>: pause-inferred is on</td></tr><tr><td>an effect never arrives</td><td><code>utkik outbox --state dead</code></td></tr></table><p class=so><b>So:</b> status, show, budget and outbox answer most questions.</p>
+<h2>13. Rules proved in code, not prompts</h2>
+<p>Prompts are advice; code enforces authority. Every core rule of utkik lives in a small <b>verified core</b> written in Malm (<code>projects/utkik/malm/utkik_core.malm</code>), proved unconditionally by Z3 and compiled to the native Zig binary <code>utkik-core</code>.<span class=sn></span><span class=sidenote><code>bazel test --config=fast //projects/utkik/...</code> runs the Z3 proof check, the Zig ABI test, an exhaustive differential check comparing Zig against Clojure, and a 250-step deterministic simulation that verifies exact SQLite replay.</span></p>
+<table>
+<tr><th>function</th><th>law proved by Z3</th></tr>
+<tr><td><code>classify-intent</code></td><td>ops never spawn a mission; naming a mission never duplicates it</td></tr>
+<tr><td><code>admit-signal</code></td><td>owner requests always admit; <code>off</code> and <code>observe</code> never auto-run alarms</td></tr>
+<tr><td><code>select-delivery</code></td><td>stop cancels at once; busy non-steerable providers queue instead of faking steer</td></tr>
+<tr><td><code>step-gate</code></td><td>only owner closes an open gate on current version; <code>approval</code> refuses plain reply</td></tr>
+<tr><td><code>step-mission</code></td><td>plan approval requires owner; gaps escalate back to design; cancel is terminal until reopen</td></tr>
+<tr><td><code>classify-attention</code></td><td>an open gate always sorts into <code>needs-you</code>, even when archived</td></tr>
+<tr><td><code>can-use-provider</code></td><td>unhealthy, rate-limited, or missing-capability providers are refused</td></tr>
+</table>
+<p class=so><b>So:</b> the safety and attention guarantees are mathematical invariants in compiled Zig, not prompt wishes.</p>
 </section>
+
+<section id=s14>
+<h2>14. Four doors, one daemon</h2>
+<p>One Shepherd service (<code>utkik serve</code>) holds the SQLite log and serves HTTP plus live Server-Sent Events on <code>127.0.0.1</code> with an owner token in <code>~/.local/share/utkik/token</code>. Four surfaces talk to it: the CLI (<code>utkik ask</code>, <code>status</code>, <code>show</code>, <code>approve</code>, <code>cancel</code>), the interactive terminal desk (<code>utkik desk</code>), the local desktop web workspace on utkik's loopback port, and your phone paper page served over Tailscale by <code>varv-host</code> at <code>#utkik</code>.<span class=sn></span><span class=sidenote>Four sharp edges worth knowing today: (1) writing <code>use claude</code> anywhere in a sentence switches the default provider—use <code>@claude …</code> to open a mission; (2) words like <code>stop</code> or <code>cancel</code> in a message to <code>M1</code> cancel <code>M1</code>; (3) <code>utkik desk</code> starts its own embedded server on the same data folder unless you pass <code>--data</code>, so prefer <code>utkik ask</code> against the running Shepherd daemon; (4) headless <code>claude -p</code> runs without interactive tool-approval prompts, so file-writing work is best sent via <code>@varv</code> or <code>design then build</code>.</span></p>
+<table>
+<tr><th>you want to</th><th>command or message</th></tr>
+<tr><td>check the fleet</td><td><code>utkik status</code> or write <code>status</code></td></tr>
+<tr><td>pull live agy &amp; varv snapshot</td><td><code>utkik sync</code> or tap <b>Sync</b></td></tr>
+<tr><td>start work on a provider</td><td><code>utkik ask "@varv fix the flicker"</code></td></tr>
+<tr><td>design first, approve, build</td><td><code>utkik ask "design then build ..."</code></td></tr>
+<tr><td>approve a waiting gate</td><td><code>utkik approve M1</code> or tap <b>Approve &amp; Launch</b></td></tr>
+<tr><td>retry every failed mission</td><td><code>utkik ask "restart all stuck"</code></td></tr>
+<tr><td>pause inferred alarms</td><td><code>utkik mode off</code> (or <code>observe</code> / <code>auto</code>)</td></tr>
+</table>
+<p class=so><b>So:</b> whether you are at the shell, on the desktop page, or on your phone over Tailscale, every door drives the same desk.</p>
+</section>
+
 <section id=whole>
 <h2>The whole picture</h2>
-<p>utkik is one inbox of <b>threads</b>, each with <b>cards</b> that wait for you. Connectors (local, varv, agy, obs, sim, dedup) feed it. You answer from the CLI, Tern or the phone, by draft then send. Machine-noticed work passes a rule gate, then becomes a <b>ticket</b>: small ones go to a Sonnet Worker, big ones get a Neon design you approve before Opus builds it. Accept mode and the budget governor limit how much starts alone, and an append-only log keeps every decision.</p>
+<p><b>utkik</b> is now four small ideas working together on your laptop and phone: one <b>desk</b> you write to in plain English, one <b>mission</b> per wish holding its <b>runs</b> and one-move <b>gates</b> across honest <b>providers</b>, typed <b>signals</b> from you and read-only <b>sensors</b>, and a Z3-proved Zig <b>verified core</b> that commits events and <b>directives</b> atomically to SQLite WAL before draining them on isolated <b>lanes</b>.</p>
 </section>
 </article></body></html>

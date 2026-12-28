@@ -28,9 +28,9 @@ code{font-family:var(--mono);font-size:.85em}
 </style></head>
 <body><article>
 <h1>~/guix docs</h1>
-<p class=subtitle>47 active docs (16 guides, 19 explainers, 13 designs), 45 archived notes.</p>
+<p class=subtitle>47 active docs (15 guides, 20 explainers, 13 designs), 45 archived notes.</p>
 <p>Human-facing HTML library for this M1 Guix setup (compositor: segel, input: roder, multiplexer: kaj). One-off thread reports and benchmarks live in workflow <code>evidence/</code> or <code>/tmp/</code> rather than here; in-flight design specs live in <code>~/.local/share/utkik/specs</code>.</p>
-<p class=nav><a href='#guides'>Living guides (16)</a><a href='#explainers'>Evergreen explainers (19)</a><a href='#designs'>Architecture designs (13)</a><a href='#archive'>Archive (45)</a></p>
+<p class=nav><a href='#guides'>Living guides (15)</a><a href='#explainers'>Evergreen explainers (20)</a><a href='#designs'>Architecture designs (13)</a><a href='#archive'>Archive (45)</a></p>
 <section id=guides>
 <h2>Living guides</h2>
 <table>
@@ -49,7 +49,6 @@ code{font-family:var(--mono);font-size:.85em}
 <tr><td><a href="post-quantum.html">Post-quantum crypto across your setup</a> <span class=badge>living</span><br><span class=file>post-quantum.html</span></td><td>What negotiates crypto in the laptop, builder and services; what is ML-KEM now, what changed (Tailscale 1.106.3, ML-DSA hybrid host keys offered) and what stays classical upstream.</td></tr>
 <tr><td><a href="jobhunt.html">Job Hunt HQ: how to use it</a> <span class=badge>living</span><br><span class=file>jobhunt.html</span></td><td>Your Notion Job Hunt HQ: the five databases, the 07:30 brief and scan, the diary, how fit scores work and what could be automated next.</td></tr>
 <tr><td><a href="colab-cli.html">Colab CLI on the laptop</a> <span class=badge>living</span><br><span class=file>colab-cli.html</span></td><td>How the colab command is installed, how to sign in once, and how to run the T445 notebooks on a Colab GPU.</td></tr>
-<tr><td><a href="utkik-explained.html">utkik, from the ground up</a> <span class=badge>living</span><br><span class=file>utkik-explained.html</span></td><td>How utkik, the decision inbox, works and how to use it: threads, cards, connectors, policy, tickets, budget and the CLI, with real output from this machine.</td></tr>
 <tr><td><a href="../desktop/configs/keybindings/reference.html">Keybindings reference (generated)</a> <span class=badge>generated</span><br><span class=file>desktop/configs/keybindings/reference.html</span></td><td>Every live leader, palette, segel, roder and Vimium binding, generated from leader.edn and checked by lint.</td></tr>
 </table>
 </section>
@@ -76,6 +75,7 @@ code{font-family:var(--mono);font-size:.85em}
 <tr><td><a href="zig-perf-tooling.html">Performance tooling for the Zig projects</a> <span class=badge>evergreen</span><br><span class=file>zig-perf-tooling.html</span></td><td>Which tool answers which performance question on the M1, the bench, perf, check-allocations and profile steps in every Zig project, the regression gate, and what the first numbers say</td></tr>
 <tr><td><a href="kernel-optimizations-explained.html">Your M1 kernel optimizations, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>kernel-optimizations-explained.html</span></td><td>Your M1 MacBook Air kernel optimizations explained from the ground up: Kconfig, tickless idle governors, DEBUG_PREEMPT, zstd zram, MGLRU, 32 MiB huge pages, BBR/fq, and Asahi vs Aurora.</td></tr>
 <tr><td><a href="continuation-vs-compaction.html">Continuing instead of compacting, from the ground up</a> <span class=badge>evergreen</span><br><span class=file>continuation-vs-compaction.html</span></td><td>How varv continues a full Router or Worker session instead of compacting it, measured over 74 real rollovers, with the Router's notice bug, the invented commit ids, and a tested handoff spike</td></tr>
+<tr><td><a href="utkik-explained.html">utkik, from the ground up</a> <span class=badge>living</span><br><span class=file>utkik-explained.html</span></td><td>How the new utkik Super-Agent Desk works from the ground up: one desk, one mission per wish, honest providers, one-move gates, Z3-proved rules, and the phone and terminal surfaces, with real output from this machine.</td></tr>
 </table>
 </section>
 <section id=designs>
