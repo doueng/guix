@@ -47,8 +47,8 @@ build:local --remote_cache=
 build:builder --remote_cache=grpc://127.0.0.1:9092
 build:builder --disk_cache=
 build:builder --remote_download_outputs=minimal
-build:builder --jobs=4
-build:builder --local_resources=cpu=2
+build:builder --jobs=8
+build:builder --local_resources=cpu=4
 test:builder --keep_going
 
 try-import %workspace%/local/bazelrc

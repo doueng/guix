@@ -91,7 +91,7 @@
                (user "offload")
                (host-key #$%builder-host-key)
                (private-key "/etc/guix/offload/id_ed25519")
-               (parallel-builds 2)
+               (parallel-builds 4)
                (overload-threshold #f)))
       '()))
 

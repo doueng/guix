@@ -113,7 +113,7 @@ cd $W || exit 70
 load=$(cut -d' ' -f1 /proc/loadavg)
 avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 free=$(df -BM --output=avail /var/lib/prebuild | tail -1 | tr -dc 0-9)
-if awk -v l=$load 'BEGIN{exit !(l>2.5)}' || [ $avail -lt 5000 ] || [ $free -lt 5000 ]; then
+if awk -v l=$load 'BEGIN{exit !(l>6.0)}' || [ $avail -lt 4000 ] || [ $free -lt 5000 ]; then
   echo \"builder-run: builder busy (load $load, avail ${avail}M, free ${free}M)\" >&2
   exit 75
 fi
@@ -128,7 +128,7 @@ mkdir -p $HOME
 ( echo $BASHPID > $G/cgroup.procs; cd " dir " && exec taskset -c 0-" (dec cores) " ionice -c 3 nice -n 10 " (str/join " " (map pr-str cmd)) " )
 rc=$?
 oom=$(grep -c '^oom_kill [1-9]' $G/memory.events 2>/dev/null)
-[ \"$oom\" = 1 ] && echo 'builder-run: killed by the 3.5 GB memory cap' >&2
+[ \"$oom\" = 1 ] && echo 'builder-run: killed by the " mem-mb " MB memory cap' >&2
 exit $rc
 "))
 
@@ -198,7 +198,7 @@ exit $rc
       (println "usage: builder-run sim-test segel|roder|varv [--seeds N] [--seed-base B] [--rev REV] [--local] [--zig ZIG]")
       (System/exit 2))
     (let [o {:rev (or (:rev f) "@") :seeds (or (:seeds f) "16") :base (or (:seed-base f) "0")
-             :cores (or (some-> (:cores f) parse-long) 2) :mem-mb (or (some-> (:mem-mb f) parse-long) 3584)
+             :cores (or (some-> (:cores f) parse-long) 4) :mem-mb (or (some-> (:mem-mb f) parse-long) 6144)
              :zig (or (:zig f) "zig")}
           r (if (:local f) (run-local! suite o) (run-remote! suite o))
           r (if (and (= 75 (:exit r)) (not (:local f)))

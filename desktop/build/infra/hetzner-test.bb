@@ -144,7 +144,7 @@
 
 (deftest decode-live-maps-hcloud-json-schema
   (let [raw {:ssh-keys [{:id 1 :name "guix-builder" :public_key "ssh-ed25519 AAAA k" :labels {}}]
-             :servers [{:id 42 :name "guix-builder" :server_type {:name "cax21"}
+             :servers [{:id 42 :name "guix-builder" :server_type {:name "cax31"}
                         :datacenter {:location {:name "hel1"}}
                         :protection {:delete true} :labels {"managed-by" "guix-infra"}}]
              :firewalls [{:id 7 :name "guix-builder"
@@ -160,7 +160,7 @@
 (deftest decode-live-hcloud-171-shapes
   (let [raw {:ssh-keys [{:id 1 :name "guix-builder" :public_key "ssh-ed25519 BBBB k2"
                          :labels {:managed-by "guix-infra"}}]
-             :servers [{:id 42 :name "guix-builder" :server_type {:name "cax21"}
+             :servers [{:id 42 :name "guix-builder" :server_type {:name "cax31"}
                         :location {:name "hel1"} :datacenter nil
                         :protection {:delete true} :labels {:managed-by "guix-infra"}}]
              :firewalls [{:id 7 :name "guix-builder" :rules []

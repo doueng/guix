@@ -47,7 +47,7 @@
   #:export (%builder-server-type
             make-builder-os))
 
-(define %builder-server-type "cax21")
+(define %builder-server-type "cax31")
 (define %prebuild-home "/var/lib/prebuild")
 (define %publish-cache-ttl (* 2 3600))
 
@@ -73,7 +73,7 @@
                          (cdr (command-line)))))
 
 (define %background-prefix
-  #~(list #$(file-append util-linux "/bin/taskset") "-c" "0,1"
+  #~(list #$(file-append util-linux "/bin/taskset") "-c" "0-3"
           #$(file-append util-linux "/bin/ionice") "-c" "3"
           #$(file-append coreutils "/bin/nice") "-n" "15"))
 
@@ -316,6 +316,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                              (append (filter-map builder-key-file
                                                  '("laptop-signing.pub"))
                                      (guix-configuration-authorized-keys config)))
-                            (extra-options '("--max-jobs=2" "--cores=4"
+                            (extra-options '("--max-jobs=4" "--cores=8"
+                                             "--gc-keep-outputs"
                                              "--timeout=21600"
                                              "--max-silent-time=3600")))))))))))

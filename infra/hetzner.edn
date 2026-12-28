@@ -16,7 +16,7 @@
 
  :servers
  [{:name "guix-builder"
-   :server-type "cax21"
+   :server-type "cax31"
    :location "hel1"
    :protect? true}]
 

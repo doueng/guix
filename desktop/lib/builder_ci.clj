@@ -72,8 +72,8 @@
     (cond
       (not (and load avail-mb)) "it did not answer"
       (= :running (:state status)) (str "it runs CI for " (:rev status))
-      (> load 8.0) (str "load " load)
-      (< avail-mb 5000) (str avail-mb " MB memory available"))))
+      (> load 14.0) (str "load " load)
+      (< avail-mb 4000) (str avail-mb " MB memory available"))))
 
 (defn- hours-since [^Instant now t]
   (when t

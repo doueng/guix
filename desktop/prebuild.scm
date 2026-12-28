@@ -148,7 +148,8 @@
 (define (build-and-report! store roots rev dry-run? fast-names fast-only? with-builder?)
   (set-build-options store
                      #:use-substitutes? #t
-                     #:fallback? #t)
+                     #:fallback? #t
+                     #:keep-going? #t)
   (let* ((fast-drvs (if (pair? fast-names)
                         (lower-pairs store
                                      (map (lambda (n)
