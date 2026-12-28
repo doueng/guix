@@ -997,7 +997,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                 (do (spit (str (:base x) ".exit") "137\n") true)
                 false)
     :promote (do (promote! c) true)
-    :mailbox/send (let [{:keys [message-id text] delivery :kind} y
+    :mailbox/send (let [{:keys [message-id text] delivery :kind} (update y :kind #(some-> % name))
                         deliver-direct! (get-in c [:launch :deliver!])
                         delivered? (when deliver-direct!
                                      (try (deliver-direct! {:conversation x :id message-id :kind (or delivery "mail") :text text})
