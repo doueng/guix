@@ -3,7 +3,10 @@
          '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[cheshire.core :as json]
+         '[clojure.edn :as edn]
          '[clojure.string :as str])
+(import '[java.net StandardProtocolFamily UnixDomainSocketAddress]
+        '[java.nio.channels Channels ServerSocketChannel])
 
 (def root (str (fs/canonicalize (fs/path (fs/parent (fs/real-path *file*)) "../../.."))))
 (classpath/add-classpath (str root "/desktop/lib"))
@@ -136,23 +139,63 @@
                      (asked calls))))
           (finally (te/stop! bystander)))))))
 
-(defn restart! [ctx] ((:snabb ctx) "desktop/bin/mux-terminal" "--restart"))
+(defn restart! [ctx & extra] (apply (:snabb ctx) "desktop/bin/mux-terminal" "--restart" extra))
 (defn tab-count [ctx] (count (:tabs ((:status ctx)))))
+
+(defn with-toast-sock
+  "Bind a temp SEGEL_SOCKET in (:runtime ctx) and record incoming IPC forms."
+  [ctx f]
+  (let [sock (str (:runtime ctx) "/segel-toast.sock")
+        srv (doto (ServerSocketChannel/open StandardProtocolFamily/UNIX)
+              (.bind (UnixDomainSocketAddress/of ^String sock)))
+        forms (atom [])
+        worker (future
+                 (try
+                   (loop []
+                     (let [ch (.accept srv)
+                           in (java.io.BufferedReader. (java.io.InputStreamReader. (Channels/newInputStream ch) "UTF-8"))
+                           line (.readLine in)
+                           out (Channels/newOutputStream ch)]
+                       (when line (swap! forms conj (edn/read-string line)))
+                       (.write out (.getBytes "1\n" "UTF-8"))
+                       (.flush out)
+                       (.close ch)
+                       (recur)))
+                   (catch Exception _ nil)))
+        ctx' (assoc ctx :snabb (fn [& args] (apply p/sh {:env (assoc (:env ctx) "SEGEL_SOCKET" sock) :dir root} "snabb" args)))]
+    (try
+      (f ctx' forms)
+      (finally
+        (.close srv)
+        (future-cancel worker)))))
 
 (with-server
   (fn [{:keys [pid pid-file] :as ctx}]
-    (let [before (:tabs ((:status ctx))) r (restart! ctx)]
-      (check "Restart Kaj on the running build keeps the server, its tabs and shells"
-             (and (zero? (:exit r)) (alive? pid) (= pid (str/trim (slurp pid-file)))
-                  (= (map :id before) (map :id (:tabs ((:status ctx))))))
-             r))))
+    (with-toast-sock ctx
+      (fn [ctx forms]
+        (let [before (:tabs ((:status ctx))) r (restart! ctx "--notify")]
+          (check "Kaj Restart on the running build keeps the server, its tabs and shells, and toasts"
+                 (and (zero? (:exit r)) (alive? pid) (= pid (str/trim (slurp pid-file)))
+                      (= (map :id before) (map :id (:tabs ((:status ctx)))))
+                      (some #(and (= 'segel.main/notify! (first %))
+                                  (= "Kaj" (second %))
+                                  (str/includes? (str (nth % 2)) "current build"))
+                            @forms))
+                 {:r r :forms @forms}))))))
 
 (with-server
   (fn [{:keys [pid bin calls] :as ctx}]
     (install-kaj! bin calls pid :unknown true)
-    (let [n (tab-count ctx) r (restart! ctx)]
-      (check "when kaj reload refuses, the server quits and a new one has the tabs back"
-             (and (zero? (:exit r)) (not (alive? pid)) (= 2 n (tab-count ctx))) [n (tab-count ctx) r]))))
+    (with-toast-sock ctx
+      (fn [ctx forms]
+        (let [n (tab-count ctx) r (restart! ctx "--notify")]
+          (check "when kaj reload refuses, the server quits, a new one has the tabs back, and it toasts"
+                 (and (zero? (:exit r)) (not (alive? pid)) (= 2 n (tab-count ctx))
+                      (some #(and (= 'segel.main/notify! (first %))
+                                  (= "Kaj" (second %))
+                                  (str/includes? (str (nth % 2)) "Restarted"))
+                            @forms))
+                 [n (tab-count ctx) r @forms]))))))
 
 (with-server
   (fn [{:keys [pid runtime] :as ctx}]

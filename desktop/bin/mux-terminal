@@ -3,18 +3,36 @@
          '[babashka.fs :as fs])
 (def here (fs/parent (fs/real-path *file*)))
 (classpath/add-classpath (str (fs/path here "../lib")))
-(require '[mux])
+(require '[mux]
+         '[segel-ipc :as segel])
+
+(def restart-toast
+  {:already-current "Already on the current build (tabs and shells kept)."
+   :reloaded "Reloaded onto the new build (tabs, shells and scrollback kept)."
+   :restarted "Restarted Kaj (tabs restored from checkpoint; fresh shells)."
+   :stopped "Started Kaj server."})
+
+(defn- notify! [body]
+  (try
+    (when (segel/running?) (segel/notify! "Kaj" body))
+    (catch Exception _ nil)))
 
 (let [argv (into ["kaj" "server"] *command-line-args*)]
   (if (System/getenv "MUX_TERMINAL_DRY_RUN")
     (prn argv)
-    (do
-      (when (some #{"--restart"} *command-line-args*) (mux/restart-kaj-server!))
+    (let [restart? (some #{"--restart"} *command-line-args*)
+          notify? (some #{"--notify"} *command-line-args*)
+          outcome (when restart? (mux/restart-kaj-server!))]
       (if-let [[_ & tab-args] (seq (drop-while (complement #{"--new" "tab.new"}) *command-line-args*))]
         (do (mux/ensure-kaj-server! "--empty")
             (let [{:keys [ok error]} (apply mux/kaj-ctl! "tab.new" tab-args)]
               (when-not ok
                 (binding [*out* *err*] (println "mux-terminal: kaj opened no tab:" error))
                 (System/exit 1))))
-        (do (mux/ensure-kaj-server!)
-            (mux/kaj-ctl! "focus"))))))
+        (if (mux/ensure-kaj-server!)
+          (do (mux/kaj-ctl! "focus")
+              (when (and restart? notify?)
+                (notify! (restart-toast outcome))))
+          (do (when (and restart? notify?)
+                (notify! "Could not start Kaj server."))
+              (System/exit 1)))))))

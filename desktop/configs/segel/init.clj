@@ -289,7 +289,7 @@
 (defn- open-kaj! [] (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- restart-segel! [] (sh! "segel restart"))
 (defn- restart-kaj! []
-  (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal --restart"))
+  (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal --restart --notify"))
 
 (swap! vm/keyreg
        (fn [r]
@@ -372,9 +372,9 @@
       :shortcut "kaj"
       :source "app"
       :on-select open-kaj!}
-     {:label "Restart Kaj"
-      :keys "restart-kaj"
-      :shortcut "restart-kaj"
+     {:label "Kaj Restart"
+      :keys "kaj restart"
+      :shortcut "kaj-restart"
       :source "app"
       :on-select restart-kaj!}
      {:label "Segel Restart"

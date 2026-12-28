@@ -89,10 +89,26 @@
 (defn restart-kaj-server!
   "Move the server to the installed build. `kaj reload` keeps tabs, shells and scrollback.
   Only when it cannot (another state layout, or a server that stopped answering) does the
-  server quit; the next one brings the tabs back from the checkpoint with fresh shells."
+  server quit; the next one brings the tabs back from the checkpoint with fresh shells.
+  Returns :already-current, :reloaded, :restarted, or :stopped (no server was running)."
   []
-  (let [{:keys [exit]} @(p/process ["timeout" "15" "kaj" "reload"] {:out :inherit :err :inherit})]
-    (when-not (and (zero? exit) (kaj-status)) (stop-kaj-server!))))
+  (let [before (kaj-status)
+        had-server? (boolean (or before (kaj-pid)))
+        {:keys [exit]} @(p/process ["timeout" "15" "kaj" "reload"] {:out :inherit :err :inherit})
+        after (when (zero? exit) (kaj-status))]
+    (cond
+      (and before after
+           (= (:pid before) (:pid after))
+           (= (:reloads before) (:reloads after))
+           (= (:exe before) (:exe after)))
+      :already-current
+
+      (and (zero? exit) after)
+      :reloaded
+
+      :else
+      (do (stop-kaj-server!)
+          (if had-server? :restarted :stopped)))))
 
 (defn kaj-send!
   "Write raw UTF-8 / VT bytes to Kaj pane PANE-ID via `kaj ctl input`."
