@@ -13,4 +13,4 @@
                    (permit-root-login #f)
                    (password-authentication? #f)
                    (allow-empty-passwords? #f)
-                   (extra-content "AllowUsers engstrand\nHostKeyAlgorithms +ssh-mldsa44-ed25519@openssh.com\n"))))))
+                   (extra-content "AllowUsers engstrand\nHostKeyAlgorithms +ssh-mldsa44-ed25519\n"))))))

@@ -39,7 +39,7 @@
     {:kex (second (re-find #"kex: algorithm: (\S+)" text))
      :host-key (second (re-find #"kex: host key algorithm: ([^(\s]\S*)" text))}))
 
-(def mldsa "ssh-mldsa44-ed25519@openssh.com")
+(def mldsa "ssh-mldsa44-ed25519")
 
 (defn ssh-mldsa-offered
   [host port]

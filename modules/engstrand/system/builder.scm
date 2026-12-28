@@ -265,7 +265,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                         (port-number (if bootstrap? 22 %builder-ssh-port))
                         (permit-root-login 'prohibit-password)
                         (password-authentication? #f)
-                        (extra-content "ClientAliveInterval 30\nClientAliveCountMax 4\nHostKeyAlgorithms +ssh-mldsa44-ed25519@openssh.com\n")
+                        (extra-content "ClientAliveInterval 30\nClientAliveCountMax 4\nHostKeyAlgorithms +ssh-mldsa44-ed25519\n")
                         (authorized-keys
                          (append (authorized '(("root" "deploy.pub")
                                                ("prebuild" "deploy.pub")
