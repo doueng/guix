@@ -354,13 +354,31 @@
   (when-let [caps (get-in state [:providers pid])]
     (boolean (:ok (core/can-use-provider caps req)))))
 
+(def ^:private model-aliases
+  {"neon-high"   "gemini-4-neon-high"
+   "neon-xhigh"  "gemini-4-neon-xhigh"
+   "neon-med"    "gemini-4-neon-medium"
+   "neon-medium" "gemini-4-neon-medium"
+   "neon-low"    "gemini-4-neon-low"
+   "carbon-high" "gemini-4-carbon-high"
+   "carbon-med"  "gemini-4-carbon-medium"
+   "carbon-low"  "gemini-4-carbon-low"
+   "helium-high" "gemini-helium-high"
+   "helium-med"  "gemini-helium-medium"
+   "helium-low"  "gemini-helium-low"})
+
+(defn resolve-model-alias [m]
+  (when-let [s (some-> m str str/trim not-empty)]
+    (get model-aliases (str/lower-case s) s)))
+
 (defn auto-route-task
   "Automatically chooses the best healthy {:provider :model :reason} for a task.
-   Honors explicit @provider overrides and :replay test mode."
-  [state {:keys [requested role prompt title needs-workspace]
-          :or {role :worker needs-workspace false}}]
+   Honors explicit @provider[/model] overrides, #fast mode, and :replay test mode."
+  [state {:keys [requested requested-model fast? role prompt title needs-workspace]
+          :or {role :worker needs-workspace false fast? false}}]
   (let [req {:needs-workspace needs-workspace :needs-fork false :needs-steer false}
         def-p (get-in state [:policy :default-provider])
+        req-model (resolve-model-alias requested-model)
         text (str (or title "") " " (or prompt ""))
         pick (fn [candidates]
                (or (some (fn [[pid model reason]]
@@ -375,44 +393,55 @@
                                    {:error :provider-unavailable :requested requested :req req}))))]
     (cond
       (and requested (not= :auto requested))
-      (pick [[requested (case requested
-                          :agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
-                          :claude (if (re-find deep-research-re text) "opus" "sonnet")
-                          nil)
-              (str "explicit @" (name requested))]
-             [:claude "sonnet" "fallback -> claude/sonnet"]
-             [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
-             [:pi nil "fallback -> pi"]])
+      (let [m (or req-model
+                  (case requested
+                    :agy (cond fast? "gemini-4-neon-low"
+                               (= :architect role) "gemini-4-neon-high"
+                               :else "gemini-4-neon-medium")
+                    :claude (cond fast? "sonnet"
+                                  (re-find deep-research-re text) "opus"
+                                  :else "sonnet")
+                    nil))]
+        (pick [[requested m (str "explicit @" (name requested) (when m (str "/" m)))]
+               [:claude "sonnet" "fallback -> claude/sonnet"]
+               [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
+               [:pi nil "fallback -> pi"]]))
 
       (= :replay def-p)
-      (pick [[:replay nil "replay mode"]])
+      (pick [[:replay req-model "replay mode"]])
 
       (and def-p (not= :auto def-p))
-      (pick [[def-p (case def-p
-                      :agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
-                      :claude "opus"
-                      nil)
-              (str "default provider " (name def-p))]
-             [:claude "sonnet" "fallback -> claude/sonnet"]
-             [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
-             [:pi nil "fallback -> pi"]])
+      (let [m (or req-model
+                  (case def-p
+                    :agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
+                    :claude (if fast? "sonnet" "opus")
+                    nil))]
+        (pick [[def-p m (str "default provider " (name def-p))]
+               [:claude "sonnet" "fallback -> claude/sonnet"]
+               [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
+               [:pi nil "fallback -> pi"]]))
+
+      fast?
+      (pick [[:claude (or req-model "sonnet") "fast mode -> claude sonnet"]
+             [:pi req-model "fast mode -> pi"]
+             [:agy (or req-model "gemini-4-neon-low") "fast mode -> agy Neon (Low)"]])
 
       (or (= :architect role) (re-find deep-research-re text))
-      (pick [[:agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
+      (pick [[:agy (or req-model (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium"))
               "auto: design/research/analysis -> agy Neon"]
-             [:claude "opus" "auto fallback: design/research -> claude opus"]
+             [:claude (or req-model "opus") "auto fallback: design/research -> claude opus"]
              [:pi nil "auto fallback -> pi"]])
 
       (or (= :implementer role) (re-find repo-impl-re text))
-      (pick [[:varv "opus" "auto: repo implementation in isolated jj workspace -> varv (Opus)"]
-             [:claude "opus" "auto: direct repo implementation -> claude opus"]
-             [:agy "gemini-4-neon-medium" "auto fallback -> agy Neon"]
+      (pick [[:varv (or req-model "opus") "auto: repo implementation in isolated jj workspace -> varv (Opus)"]
+             [:claude (or req-model "opus") "auto: direct repo implementation -> claude opus"]
+             [:agy (or req-model "gemini-4-neon-medium") "auto fallback -> agy Neon"]
              [:pi nil "auto fallback -> pi"]])
 
       :else
-      (pick [[:claude "sonnet" "auto: general task -> claude sonnet"]
-             [:pi nil "auto: fast lightweight -> pi"]
-             [:agy "gemini-4-neon-low" "auto fallback -> agy Neon (Low)"]]))))
+      (pick [[:claude (or req-model "sonnet") "auto: general task -> claude sonnet"]
+             [:pi req-model "auto: fast lightweight -> pi"]
+             [:agy (or req-model "gemini-4-neon-low") "auto fallback -> agy Neon (Low)"]]))))
 
 (def ^:private work-verb-re
   #"(?i)^(?:please\s+)?(?:build|create|write|implement|fix|refactor|edit|update|add|remove|delete|migrate|convert|port|deploy|test|debug|investigate|audit|optimize|clean\s*up|setup|set\s+up|configure|install|land|ship|make|generate|draft|design|rewrite|replace|rename|move|split|merge|run)\b")
@@ -432,8 +461,16 @@
                         (some-> (re-find #"(?i)^/?(?:show|open|inspect|detail|details|timeline|runs|approve|lgtm|ship|accept|dismiss|reject|skip|cancel|stop|kill|abort|retry|restart|rerun|reopen|unarchive|archive)\s+@?(M\d+)\b" t)
                                 second str/upper-case)))
         m-ref (when (contains? mission-ids m-ref-raw) m-ref-raw)
-        p-ref (some-> (re-find #"(?i)@(replay|agy|varv|claude|pi)\b" t) second str/lower-case keyword)
-        clean-text (str/trim (str/replace t #"(?i)@(replay|agy|varv|claude|pi)\b" ""))
+        [_ p-str m-str] (re-find #"(?i)@(replay|agy|varv|claude|pi)(?:/([a-z0-9._-]+))?\b" t)
+        p-ref (some-> p-str str/lower-case keyword)
+        model-ref (resolve-model-alias m-str)
+        is-fast? (boolean (re-find #"(?i)#fast\b" low))
+        force-chat? (boolean (re-find #"(?i)#chat\b" low))
+        force-mission? (boolean (re-find #"(?i)#mission\b" low))
+        clean-text (-> t
+                       (str/replace #"(?i)@(replay|agy|varv|claude|pi)(?:/[a-z0-9._-]+)?\b" "")
+                       (str/replace #"(?i)#(?:fast|chat|mission)\b" "")
+                       str/trim)
         ;; Ops commands are STRICTLY anchored single-line commands so pasted logs never hijack
         is-status? (and single-line?
                         (boolean (re-matches #"(?i)^/?(?:status|fleet|list|ls|external|what'?s\s+(?:running|stuck|waiting|happening|up|on my plate)\??|show\s+(?:missions|status|fleet|all))$" low)))
@@ -459,6 +496,7 @@
                                      (re-find #"(?i)\bdesign\s+(?:then|and\s+then|before)\s+(?:build|implement)\b" low)
                                      (re-find #"(?i)\b(?:propose|plan)\s+first\b" low)))
         explicit-mission? (boolean (or p-ref
+                                       force-mission?
                                        is-orchestrate?
                                        (re-find #"(?i)^/(?:mission|run|work|do)\b" low)
                                        (re-find work-verb-re clean-text)))
@@ -472,14 +510,17 @@
         first-line (first (str/split-lines clean-text))
         is-chat? (boolean (and (nil? target)
                                (not is-ops?)
-                               (not explicit-mission?)
-                               (or (str/ends-with? (str/trim (str first-line)) "?")
-                                   (str/ends-with? clean-text "?")
-                                   (re-find chat-lead-re clean-text))))]
+                               (or force-chat?
+                                   (and (not explicit-mission?)
+                                        (or (str/ends-with? (str/trim (str first-line)) "?")
+                                            (str/ends-with? clean-text "?")
+                                            (re-find chat-lead-re clean-text))))))]
     {:raw t
      :clean (str/trim (str/replace clean-text #"(?i)^/(?:mission|run|work|do)\s+" ""))
      :target target
      :provider p-ref
+     :model model-ref
+     :is-fast is-fast?
      :is-ops is-ops?
      :is-chat is-chat?
      :op-kind (cond
@@ -775,11 +816,12 @@
           {:state s2 :events (conj events e-d) :directives directives :reply reply})))))
 
 (defn- handle-spawn-mission
-  [state signal {:keys [title project cwd provider orchestrate? prompt]}]
+  [state signal {:keys [title project cwd provider model fast? orchestrate? prompt]}]
   (let [mid (str "M" (:next-mission state))
         phase (if orchestrate? :designing :running)
         role (if orchestrate? :architect :worker)
-        route (auto-route-task state {:requested provider :role role :prompt (or prompt title) :title title})
+        route (auto-route-task state {:requested provider :requested-model model :fast? (boolean fast?)
+                                      :role role :prompt (or prompt title) :title title})
         e-m (ev signal :mission/created mid {:id mid :title title :project project :cwd cwd
                                              :phase phase :provider (:provider route)})
         s0 (apply-events state [e-m])
@@ -812,33 +854,57 @@
           out
           (case (:type signal)
             :desk/message
-            (let [{:keys [text project cwd]} (:data signal)
+            (let [{:keys [text project cwd provider model orchestrate fast chat mission]} (:data signal)
                   parsed (parse-desk-text s0 text)
-                  silent-op? (and (:is-ops parsed) (= :sync-fleet (:op-kind parsed)))
+                  ov-provider (or (some-> provider keyword) (:provider parsed))
+                  ov-model (or (resolve-model-alias model) (:model parsed))
+                  ov-orch (or (boolean orchestrate) (:explicit-orchestrate parsed))
+                  ov-fast (or (boolean fast) (:is-fast parsed))
+                  ov-target (or (when (and mission (contains? (:missions s0) (str mission))) (str mission))
+                                (:target parsed))
+                  ov-chat (cond
+                            (true? chat) true
+                            (false? chat) false
+                            (or ov-orch ov-target (and ov-provider (not= :auto ov-provider))) false
+                            :else (:is-chat parsed))
+                  parsed' (assoc parsed
+                                 :provider ov-provider
+                                 :model ov-model
+                                 :target ov-target
+                                 :is-fast ov-fast
+                                 :explicit-orchestrate ov-orch
+                                 :is-chat ov-chat
+                                 :explicit-spawn (boolean (and (nil? ov-target) (not (:is-ops parsed)) (not ov-chat))))
+                  silent-op? (and (:is-ops parsed') (= :sync-fleet (:op-kind parsed')))
                   e-human (when-not silent-op? (ev signal :desk/entry nil {:from :human :text text}))
                   s1 (if e-human (apply-events s0 [e-human]) s0)
-                  res (if (:is-chat parsed)
+                  res (if (:is-chat parsed')
                         (let [[d s2] (dir s1 signal :provider :desk/chat nil
-                                          {:text text
-                                           :provider (get-in s1 [:policy :default-provider])
+                                          {:text (:clean parsed')
+                                           :provider (or ov-provider (get-in s1 [:policy :default-provider]))
+                                           :model ov-model
                                            :cwd cwd})]
                           {:state s2 :events [] :directives [d] :reply "Thinking…"})
-                        (let [intent (core/classify-intent {:targets-mission (boolean (:target parsed))
-                                                            :is-ops (:is-ops parsed)
-                                                            :explicit-orchestrate (:explicit-orchestrate parsed)
-                                                            :explicit-spawn (:explicit-spawn parsed)})]
+                        (let [intent (core/classify-intent {:targets-mission (boolean (:target parsed'))
+                                                            :is-ops (:is-ops parsed')
+                                                            :explicit-orchestrate (:explicit-orchestrate parsed')
+                                                            :explicit-spawn (:explicit-spawn parsed')})]
                           (case intent
-                            :ops (handle-ops s1 signal parsed)
-                            :steer-mission (handle-steer-mission s1 signal (:target parsed) parsed)
-                            :orchestrate (handle-spawn-mission s1 signal {:title (:clean parsed)
-                                                                          :prompt (:clean parsed)
+                            :ops (handle-ops s1 signal parsed')
+                            :steer-mission (handle-steer-mission s1 signal (:target parsed') parsed')
+                            :orchestrate (handle-spawn-mission s1 signal {:title (:clean parsed')
+                                                                          :prompt (:clean parsed')
                                                                           :project project :cwd cwd
-                                                                          :provider (:provider parsed)
+                                                                          :provider (:provider parsed')
+                                                                          :model (:model parsed')
+                                                                          :fast? (:is-fast parsed')
                                                                           :orchestrate? true})
-                            :spawn-run (handle-spawn-mission s1 signal {:title (:clean parsed)
-                                                                        :prompt (:clean parsed)
+                            :spawn-run (handle-spawn-mission s1 signal {:title (:clean parsed')
+                                                                        :prompt (:clean parsed')
                                                                         :project project :cwd cwd
-                                                                        :provider (:provider parsed)
+                                                                        :provider (:provider parsed')
+                                                                        :model (:model parsed')
+                                                                        :fast? (:is-fast parsed')
                                                                         :orchestrate? false}))))]
               (if e-human (update res :events #(into [e-human] %)) res))
 

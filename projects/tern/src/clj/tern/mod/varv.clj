@@ -1248,11 +1248,18 @@
   (some-> (detail-window) :index tern.core/select-window!))
 
 (defn- utkik-ingest!
-  [text origin images]
+  [text origin images & [opts]]
   (let [source (if (#{:popup :tern :cli :phone :voice :local} origin) origin :tern)
         req-id (utkik-client/new-id)
+        {:keys [provider model orchestrate fast chat mission]} opts
         args (cond-> {:source source :actor :owner :kind :explicit :text text :async true}
-               (seq images) (assoc :attachments (vec images)))
+               (seq images) (assoc :attachments (vec images))
+               provider (assoc :provider (name provider))
+               model (assoc :model (str model))
+               orchestrate (assoc :orchestrate true)
+               fast (assoc :fast true)
+               (some? chat) (assoc :chat (boolean chat))
+               mission (assoc :mission (str mission)))
         r (loop [attempt 0]
             (let [res (try (let [resp (utkik-client/call! (utkik-client/data-dir) :ingest! args {:id req-id})]
                              (if (contains? resp :ok)
@@ -1278,10 +1285,10 @@
   (boolean (re-find #"^(?:T|t)\d+(?:[\s,:;.-]|$)" (str/trim (str text)))))
 
 (defn say!
-  [text to & [origin images]]
+  [text to & [origin images opts]]
   (let [target-thread? (or (string? to) (varv-thread-handle? text))]
     (if-not target-thread?
-      (utkik-ingest! text (or origin :tern) images)
+      (utkik-ingest! text (or origin :tern) images opts)
       (let [text (if (string? to) (str to " " text) text)
             go (fn [origin] (call! {:command :say! :args (cond-> {:text text :origin origin} (seq images) (assoc :images (vec images)))}))
             old? (fn [e] (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e)))))]
@@ -1292,7 +1299,7 @@
                     :else (recur more))))
           (catch clojure.lang.ExceptionInfo e
             (if (= :router-disabled (:error (ex-data e)))
-              (utkik-ingest! text (or origin :tern) images)
+              (utkik-ingest! text (or origin :tern) images opts)
               (throw e))))))))
 
 (defn- sent-message [{:keys [to thread ticket old-controller]}]
@@ -1435,20 +1442,118 @@
   (drop-shot!)
   (t/ex! "qa!"))
 
+(def ^:private popup-providers
+  [nil :varv :agy :claude :pi])
+
+(def ^:private popup-models
+  {nil     [nil "opus" "sonnet" "gemini-4-neon-high" "gemini-4-neon-medium"]
+   :agy    [nil "gemini-4-neon-high" "gemini-4-neon-medium" "gemini-4-neon-low"]
+   :claude [nil "opus" "sonnet" "haiku"]
+   :varv   [nil "opus" "sonnet"]
+   :pi     [nil]})
+
+(def ^:private popup-kinds
+  [nil :fast :chat :mission])
+
+(defn- cycle-in [xs cur]
+  (let [v (vec xs)
+        i (.indexOf ^java.util.List v cur)]
+    (if (neg? i) (first v) (get v (mod (inc i) (count v))))))
+
+(defn popup-opts
+  "Builds the structured utkik override map from the current popup controls, or nil when all default."
+  [{:keys [provider model design? kind mission]}]
+  (let [m (cond-> {}
+            provider (assoc :provider provider)
+            model (assoc :model model)
+            design? (assoc :orchestrate true)
+            (= :fast kind) (assoc :fast true)
+            (= :chat kind) (assoc :chat true)
+            (= :mission kind) (assoc :chat false)
+            mission (assoc :mission mission))]
+    (when (seq m) m)))
+
+(defn popup-status-line
+  [{:keys [provider model design? kind mission image extra-files]}]
+  (let [p-tag (str (if provider (name provider) "auto")
+                   (when model (str "/" model)))
+        chips (remove nil?
+                      [p-tag
+                       (when design? "#design")
+                       (when kind (str "#" (name kind)))
+                       (when image "shot")
+                       (when (seq extra-files) (str "+" (count extra-files) "f"))])
+        target (if mission (str "utkik → " mission) "utkik")
+        custom? (or provider model design? kind mission (seq extra-files))]
+    (str target " [" (str/join " · " chips) "]  ·  "
+         (if custom?
+           "M-p prov  M-m model  M-d design  M-k mode  M-t mission  M-r reset  C-n send"
+           "M-p provider  M-m model  M-d design  M-k mode  M-t mission  C-n send"))))
+
+(defn- popup-refresh-status! []
+  (when-let [st @popup]
+    (tern.core/status! (popup-status-line st))))
+
+(defn popup-cycle-provider! []
+  (swap! popup (fn [st]
+                 (let [nxt (cycle-in popup-providers (:provider st))
+                       allowed (set (get popup-models nxt [nil]))
+                       m (when (contains? allowed (:model st)) (:model st))]
+                   (assoc st :provider nxt :model m))))
+  (popup-refresh-status!))
+
+(defn popup-cycle-model! []
+  (swap! popup (fn [st]
+                 (let [ms (get popup-models (:provider st) [nil])]
+                   (assoc st :model (cycle-in ms (:model st))))))
+  (popup-refresh-status!))
+
+(defn popup-toggle-design! []
+  (swap! popup update :design? not)
+  (popup-refresh-status!))
+
+(defn popup-cycle-kind! []
+  (swap! popup update :kind #(cycle-in popup-kinds %))
+  (popup-refresh-status!))
+
+(defn popup-cycle-mission! []
+  (swap! popup (fn [st]
+                 (let [ms (into [nil] (or (:missions st) []))]
+                   (assoc st :mission (cycle-in ms (:mission st))))))
+  (popup-refresh-status!))
+
+(defn popup-attach-file! []
+  (when-let [typed (some-> (t/read-line* "Attach file: ") str/trim not-empty)]
+    (let [path (str/replace-first typed #"^~(?=/)" (System/getProperty "user.home"))
+          path (if (str/starts-with? path "/") path (str (System/getProperty "user.dir") "/" path))]
+      (if-not (.isFile (java.io.File. path))
+        (t/message (str "no file: " path))
+        (do (swap! popup update :extra-files #(vec (distinct (conj (vec %) path))))
+            (popup-refresh-status!))))))
+
+(defn popup-reset-opts! []
+  (swap! popup assoc :provider nil :model nil :design? false :kind nil :mission nil :extra-files [])
+  (popup-refresh-status!))
+
 (defn popup-send!
   []
   (let [raw (popup-text)
         text (str/trim raw)
-        image (:image @popup)]
+        {:keys [image extra-files] :as st} @popup
+        files (vec (remove nil? (concat (when image [image]) extra-files)))
+        opts (popup-opts st)]
     (cond
-      (:sending @popup) (t/message "sending...")
-      (and (str/blank? text) (not image)) (t/message "write something first")
+      (:sending st) (t/message "sending...")
+      (and (str/blank? text) (empty? files)) (t/message "write something first")
       :else
       (do (save-draft!)
           (swap! popup assoc :sending true)
           (t/message "sending...")
-          (async! #(if image (say! text :router :popup [image]) (say! text :router :popup))
-                  (fn [r]
+          (async! #(cond
+                     opts (say! text :router :popup (when (seq files) files) opts)
+                     (seq files) (say! text :router :popup files)
+                     :else (say! text :router :popup))
+                  (fn [_r]
                     (when image (swap! popup assoc :sent true :image nil))
                     (let [unchanged? (= (str/trim (popup-text)) text)]
                       (if unchanged?
@@ -1472,12 +1577,26 @@
   [key f]
   (fn [] (if (= :normal (tern.core/mode)) (f) (tern.core/feed (tern.core/parse-key key)))))
 
+(defn- fetch-popup-missions! []
+  (future
+    (try
+      (when-let [st (utkik-client/state!)]
+        (let [ids (->> (:missions st)
+                       (remove :archived)
+                       (map :id)
+                       (take 10)
+                       vec)]
+          (t/post! #(when (and @popup (not (:done @popup)))
+                      (swap! popup assoc :missions ids)))))
+      (catch Throwable _ nil))))
+
 (defn open-popup!
   []
   (let [f (java.io.File. (popup-draft-file))
         draft (if (.exists f) (slurp f) "")
         image (popup-image)]
-    (reset! popup {:saved draft :image image})
+    (reset! popup {:saved draft :image image :provider nil :model nil
+                   :design? false :kind nil :mission nil :missions [] :extra-files []})
     (t/ex! "only")
     (when image
       (show-shot! image)
@@ -1485,12 +1604,19 @@
     (tern.core/scratch! popup-buf draft)
     (tern.core/readonly! false)
     (tern.core/set-lang! "markdown")
-    (glass! :cursor true)
+    (t/ex! "setlocal status noeob glass cursor nocursorline echo")
     (t/wrap! true :local)
     (tern.core/set-cursor! (tern.core/buf-len))
     (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
   (doseq [[k f] [["C-n" popup-send!] ["RET" (in-normal "RET" popup-send!)] ["ESC" (in-normal "ESC" popup-close!)]
-                 ["C-c C-c" popup-close!] ["C-c C-k" popup-discard!]]]
+                 ["C-c C-c" popup-close!] ["C-c C-k" popup-discard!]
+                 ["M-p" popup-cycle-provider!] ["C-c p" popup-cycle-provider!]
+                 ["M-m" popup-cycle-model!] ["C-c m" popup-cycle-model!]
+                 ["M-d" popup-toggle-design!] ["C-c d" popup-toggle-design!]
+                 ["M-k" popup-cycle-kind!] ["C-c f" popup-cycle-kind!]
+                 ["M-t" popup-cycle-mission!] ["C-c t" popup-cycle-mission!]
+                 ["M-a" popup-attach-file!] ["C-c a" popup-attach-file!]
+                 ["M-r" popup-reset-opts!] ["C-c r" popup-reset-opts!]]]
     (t/bind! [:buffer popup-buf] k f))
   (t/every! ::popup-draft 300 save-draft!)
   (t/add-hook! :quit ::popup-draft #(do (t/cancel! ::popup-shot)
@@ -1498,10 +1624,9 @@
                                         (persist-draft! (popup-text))
                                         (tern.core/flush-writes! 1000))
                                       (drop-shot!)))
-  (future (try (load-varv!) (catch Throwable _ nil)))
-  (t/message (if (:image @popup)
-                "To utkik with the shot: C-n sends; ESC drops it"
-                "To utkik (#design / #small optional): C-n, or RET in Normal, sends; ESC closes and keeps it; C-c C-k discards")))
+  (popup-refresh-status!)
+  (fetch-popup-missions!)
+  (future (try (load-varv!) (catch Throwable _ nil))))
 
 (defonce docs (atom []))
 

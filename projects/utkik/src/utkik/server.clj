@@ -131,7 +131,13 @@
                             (str (str/trim (str (:text args))) "\n\nAttached files:\n" (str/join "\n" atts))
                             (str (:text args)))]
                   (sig/make-signal {:type :desk/message :source src :actor act :explicit? true
-                                    :data {:text txt :project (:project args) :cwd (:cwd args)}})))
+                                    :data (cond-> {:text txt :project (:project args) :cwd (:cwd args)}
+                                            (:provider args) (assoc :provider (:provider args))
+                                            (:model args) (assoc :model (:model args))
+                                            (some? (:orchestrate args)) (assoc :orchestrate (boolean (:orchestrate args)))
+                                            (some? (:fast args)) (assoc :fast (boolean (:fast args)))
+                                            (some? (:chat args)) (assoc :chat (boolean (:chat args)))
+                                            (:mission args) (assoc :mission (:mission args)))})))
             res (lanes/dispatch-signal! engine s {:receipt-id id})]
         {:ok (assoc res :verdict (or (:verdict res) :admit-explicit) :ticket (:mission-id res))})
       :desk!

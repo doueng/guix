@@ -226,6 +226,32 @@
       (doseq [k [:agy :varv :claude :pi :fallback]]
         (is (contains? @reach k) (str "auto-route reach missed " k)))))
 
+  (testing "Inline @provider/model aliases, #chat/#mission/#fast tags, and structured Cmd+i popup overrides"
+    (let [p1 (model/parse-desk-text model/empty-state "@agy/neon-high #design build scheduler")
+          p2 (model/parse-desk-text model/empty-state "@claude/opus #fast quick tweak")
+          p3 (model/parse-desk-text model/empty-state "#chat fix nothing, just explain")
+          p4 (model/parse-desk-text model/empty-state "#mission what is broken in foo?")]
+      (is (= :agy (:provider p1)))
+      (is (= "gemini-4-neon-high" (:model p1)))
+      (is (true? (:explicit-orchestrate p1)))
+      (is (= :claude (:provider p2)))
+      (is (= "opus" (:model p2)))
+      (is (true? (:is-fast p2)))
+      (is (true? (:is-chat p3)))
+      (is (false? (:is-chat p4)))
+      (is (true? (:explicit-spawn p4))))
+    (let [res (model/cmd model/empty-state
+                         (sig/make-signal {:type :desk/message :source :popup :actor :owner
+                                           :data {:text "refactor auth"
+                                                  :provider "agy"
+                                                  :model "neon-high"
+                                                  :orchestrate true}}))
+          r1 (first (get-in res [:state :missions "M1" :runs]))]
+      (is (= :agy (:provider r1)))
+      (is (= "gemini-4-neon-high" (:model r1)))
+      (is (= :architect (:role r1)))
+      (is (= :designing (get-in res [:state :missions "M1" :phase])))))
+
   (testing "Operational signals (sync, mode) update state without polluting Conversation"
     (let [s1 (:state (model/cmd model/empty-state
                                 (sig/make-signal {:type :policy/set-mode :source :tern :actor :owner
@@ -269,6 +295,8 @@
                           "case \"$2\" in\n"
                           "  thread!) printf '{:ok \"T901\"}\\n';;\n"
                           "  start-worker!) printf '{:ok {:worker \"W901\" :state :working}}\\n';;\n"
+                          "  wait) printf '{:ok {:events [{:kind :milestone :text \"tests passed\"}] :cursor 5}}\\n';;\n"
+                          "  thread) printf '{:ok {:id \"T901\" :execution :done :summary \"W901 done\" :final \"Fixed make doctor cleanly.\"}}\\n';;\n"
                           "  steer!) printf '{:ok :steered}\\n';;\n"
                           "  cancel!) printf '{:ok :cancelled}\\n';;\n"
                           "  threads) printf '{:ok [{:id \"T901\" :status :working :title \"stub thread\"}]}\\n';;\n"
@@ -319,6 +347,7 @@
                             :register-cancel! (fn [_])})
             (is (= {:external-ref "T901"} @started))
             (is (= :ok (first @res)))
+            (is (= "Fixed make doctor cleanly." (:output (second @res))))
             (is (= {:ok true} (provider/steer! {:provider :varv :external-ref "T901" :text "also check lint"} {})))
             (let [snap (provider/sync-fleet!)]
               (is (= [{:handle "T901" :source "varv" :status "working" :title "stub thread"}]

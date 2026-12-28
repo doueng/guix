@@ -198,7 +198,30 @@
                    {:source :tern :actor :owner :kind :explicit
                     :text "quick question" :async true}]
                   [r2 (:command (second @seen)) (:args (second @seen))])
-               [r2 (second @seen)])))
+               [r2 (second @seen)])
+        ;; Popup provider/model/design/mode/mission hotkeys send structured overrides
+        (let [r3 (varv/say! "build feature" :router :popup nil
+                            {:provider :agy :model "gemini-4-neon-high" :orchestrate true :mission "M7"})]
+          (check "say! forwards popup provider/model/orchestrate/mission overrides to :ingest!"
+                 (= [{:to :utkik :verdict :admit-explicit :ticket "U42"}
+                     {:source :popup :actor :owner :kind :explicit
+                      :text "build feature" :async true
+                      :provider "agy" :model "gemini-4-neon-high"
+                      :orchestrate true :mission "M7"}]
+                    [r3 (:args (nth @seen 2))])
+                 [r3 (nth @seen 2)])))
+      ;; Hotkey cycling inside Cmd+i popup (works in Insert mode!)
+      (varv/open-popup!)
+      (swap! varv/popup assoc :missions ["M7" "M6"])
+      (press "M-p M-p M-m M-d M-k M-t")
+      (check "popup hotkeys cycle provider->agy, model->neon-high, design->true, kind->fast, mission->M7"
+             (= {:provider :agy :model "gemini-4-neon-high" :orchestrate true :fast true :mission "M7"}
+                (varv/popup-opts @varv/popup))
+             (varv/popup-opts @varv/popup))
+      (press "M-r")
+      (check "M-r resets all popup overrides back to auto (nil)"
+             (nil? (varv/popup-opts @varv/popup))
+             (varv/popup-opts @varv/popup)))
     (finally
       (.close ss)
       (.delete (java.io.File. shot))
