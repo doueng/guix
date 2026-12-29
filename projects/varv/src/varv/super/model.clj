@@ -1554,6 +1554,46 @@
       (assoc-in [:threads thread :asks-version] seq)
       (update-in [:threads thread] dissoc :draft)))
 
+(def ^:private index-cache (atom nil))
+
+(defn- state-indices
+  "Pointer-cached derived indices for STATE. Because state maps are immutable,
+  identical? guarantees exact reuse across :thread, :threads, :sections, and
+  repeated linked lookups in O(1) instead of O(A*R log R)."
+  [state]
+  (let [c @index-cache]
+    (if (and c (identical? (:state c) state))
+      c
+      (let [replies-sorted (sort-by :seq (vals (:replies state)))
+            ask->reply (reduce (fn [m p]
+                                 (let [pid (:id p)
+                                       put (fn [acc aid] (if (contains? acc aid) acc (assoc acc aid pid)))]
+                                   (as-> m acc
+                                     (reduce put acc (keys (:picks p)))
+                                     (reduce put acc (keys (:answers p)))
+                                     (reduce put acc (keys (:approved p)))
+                                     (reduce put acc (:dismiss p)))))
+                               {}
+                               replies-sorted)
+            worker->asks (reduce-kv (fn [m w xs] (assoc m w (vec (sort (map :id xs)))))
+                                    {}
+                                    (group-by :worker (vals (:asks state))))
+            worker->replies (reduce-kv (fn [m w xs] (assoc m w (vec (sort (map :id xs)))))
+                                       {}
+                                       (group-by :worker (vals (:replies state))))
+            ix {:workers (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
+                :asks (group-by :thread (vals (:asks state)))
+                :replies (group-by :thread (vals (:replies state)))
+                :followups (group-by :thread (vals (:followups state)))
+                :worker-asks (group-by :worker (vals (:asks state)))}
+            entry {:state state
+                   :index ix
+                   :ask->reply ask->reply
+                   :worker->asks worker->asks
+                   :worker->replies worker->replies}]
+        (reset! index-cache entry)
+        entry))))
+
 (defn linked
   "The record KIND/ID of STATE with the ids it links, so a reader can hop from
   one to the next: an ask's :reply, a reply's :asks, a Worker's :asks and
@@ -1561,11 +1601,12 @@
   [state kind id]
   (when-let [r (get-in state [kind id])]
     (case kind
-      :asks (assoc r :reply (some (fn [p] (when (or (contains? (:picks p) id) (contains? (:answers p) id) (contains? (:approved p) id) (contains? (set (:dismiss p)) id)) (:id p)))
-                                  (sort-by :seq (vals (:replies state)))))
+      :asks (assoc r :reply (get (:ask->reply (state-indices state)) id))
       :replies (assoc r :asks (vec (sort (distinct (concat (keys (:picks r)) (keys (:answers r)) (keys (:approved r)) (:dismiss r))))))
-      :workers (assoc r :state (shown-state state r) :asks (vec (sort (keep #(when (= id (:worker %)) (:id %)) (vals (:asks state)))))
-                        :replies (vec (sort (keep #(when (= id (:worker %)) (:id %)) (vals (:replies state))))))
+      :workers (let [{:keys [worker->asks worker->replies]} (state-indices state)]
+                 (assoc r :state (shown-state state r)
+                        :asks (get worker->asks id [])
+                        :replies (get worker->replies id [])))
       r)))
 
 (def section-order [:stopped :waiting :followups :needs-attention :sent :new :working :quiet :archived])
@@ -1648,11 +1689,7 @@
 
 (defn- index
   [state]
-  {:workers (group-by :thread (sort-by (comp - id-order :id) (vals (:workers state))))
-   :asks (group-by :thread (vals (:asks state)))
-   :replies (group-by :thread (vals (:replies state)))
-   :followups (group-by :thread (vals (:followups state)))
-   :worker-asks (group-by :worker (vals (:asks state)))})
+  (:index (state-indices state)))
 
 (defn- open-followups-in
   [ix thread-id now]

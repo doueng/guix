@@ -1,5 +1,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
+const neon_q8 = @import("malm_neon_q8");
 const Pool = @import("pool.zig");
 
 pub const BlockQ8 = extern struct {
@@ -48,15 +49,7 @@ inline fn load(comptime V: type, p: anytype) V {
 
 pub fn quantizeRow(x: []const f32, out: []BlockQ8) void {
     assert(x.len == out.len * 32);
-    for (out, 0..) |*b, i| {
-        const v = x[i * 32 ..][0..32];
-        var amax: f32 = 0;
-        for (v) |e| amax = @max(amax, @abs(e));
-        const d = amax / 127.0;
-        const id: f32 = if (d != 0) 1.0 / d else 0;
-        b.d = @floatCast(d);
-        for (v, &b.qs) |e, *q| q.* = @intFromFloat(@round(e * id));
-    }
+    neon_q8.quantizeRowQ8(std.mem.sliceAsBytes(out), x, x.len);
 }
 
 pub const Q8Weight = struct {

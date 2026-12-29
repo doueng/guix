@@ -4,6 +4,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const template = @import("template.zig");
+const neon_q8 = @import("malm_neon_q8");
 
 pub const Kind = enum(u32) { f16 = 0, q8_0 = 1 };
 
@@ -38,11 +39,9 @@ pub const Source = struct {
             },
             .q8_0 => {
                 assert(s.col0 % q8_block == 0 and k % q8_block == 0);
-                const blocks: [*]align(1) const BlockQ8 = @ptrCast(r + s.col0 / q8_block * @sizeOf(BlockQ8));
-                for (0..k / q8_block) |b| {
-                    const d: f32 = blocks[b].d;
-                    for (blocks[b].qs, 0..) |q, j| out[b * q8_block + j] = @floatCast(d * @as(f32, @floatFromInt(q)));
-                }
+                const byte_off = s.col0 / q8_block * @sizeOf(BlockQ8);
+                const byte_len = k / q8_block * @sizeOf(BlockQ8);
+                neon_q8.dequantRowQ8ToF16((r + byte_off)[0..byte_len], k, out);
             },
         }
     }
@@ -76,6 +75,35 @@ pub const Geometry = struct {
 pub fn packPlanes(g: Geometry, src: Source, dst: []f16, p0: u32, p1: u32) void {
     assert(dst.len == @as(u64, g.k) * g.n);
     assert(p1 <= g.groups);
+    if (g.group == 16 and (g.k % 8) == 0 and g.k <= 2048) {
+        // Fast tiled SIMD transpose path: dequantize 16 rows into L1 scratch,
+        // then transpose 8x8 f16 tiles in registers to emit contiguous 16-lane stores.
+        var rows_buf: [16][2048]f16 = undefined;
+        var plane = p0;
+        while (plane < p1) : (plane += 1) {
+            const base = @as(u64, g.slot(plane)) * g.k * 16;
+            for (0..16) |c| {
+                src.row(plane * 16 + @as(u32, @intCast(c)), g.k, rows_buf[c][0..g.k]);
+            }
+            var ki: usize = 0;
+            while (ki < g.k) : (ki += 8) {
+                var lo_tile: [8]@Vector(8, f16) = undefined;
+                var hi_tile: [8]@Vector(8, f16) = undefined;
+                inline for (0..8) |c| {
+                    lo_tile[c] = rows_buf[c][ki..][0..8].*;
+                    hi_tile[c] = rows_buf[c + 8][ki..][0..8].*;
+                }
+                const tr_lo = neon_q8.transpose8x8F16(lo_tile);
+                const tr_hi = neon_q8.transpose8x8F16(hi_tile);
+                inline for (0..8) |dk| {
+                    const out_off = base + (ki + dk) * 16;
+                    dst[out_off..][0..8].* = tr_lo[dk];
+                    dst[out_off + 8 ..][0..8].* = tr_hi[dk];
+                }
+            }
+        }
+        return;
+    }
     var buf: [2048]f16 = undefined;
     const w = buf[0..g.k];
     var plane = p0;

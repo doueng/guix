@@ -10,18 +10,30 @@
    "ex" "01;32" "do" "01;35" "su" "37;41" "sg" "30;43" "st" "37;44" "ow" "34;42"
    "tw" "30;42"})
 
+(defn- single-dot-ext? [^String sfx]
+  (and (> (count sfx) 1)
+       (= \. (.charAt sfx 0))
+       (= -1 (.indexOf sfx (int \.) 1))))
+
 (defn parse
-  "An LS_COLORS string as {:kinds {\"di\" \"01;34\" ...} :suffixes [[\".tar\" \"01;31\"] ...]},
-  suffixes lower-cased in the order given. A kind left out keeps GNU's
-  own colour, as in GNU ls."
+  "An LS_COLORS string as {:kinds {\"di\" \"01;34\" ...} :suffixes [[\".tar\" \"01;31\"] ...]
+  :ext-map {\".tar\" [ord \"01;31\"]} :other-suffixes [[ord \"~\" \"00;90\"] ...]},
+  suffixes lower-cased in the order given. Single-dot extensions get O(1) map
+  lookup while preserving exact last-wins precedence with non-dot suffixes."
   [s]
-  (reduce (fn [acc entry]
-            (let [[k v] (str/split entry #"=" 2)]
-              (cond (or (str/blank? k) (nil? v)) acc
-                    (str/starts-with? k "*") (update acc :suffixes conj [(str/lower-case (subs k 1)) v])
-                    :else (assoc-in acc [:kinds k] v))))
-          {:kinds builtin-kinds :suffixes []}
-          (str/split (or s "") #":")))
+  (let [base (reduce (fn [acc entry]
+                       (let [[k v] (str/split entry #"=" 2)]
+                         (cond (or (str/blank? k) (nil? v)) acc
+                               (str/starts-with? k "*")
+                               (let [sfx (str/lower-case (subs k 1))
+                                     ord (count (:suffixes acc))]
+                                 (cond-> (update acc :suffixes conj [sfx v])
+                                   (single-dot-ext? sfx) (assoc-in [:ext-map sfx] [ord v])
+                                   (not (single-dot-ext? sfx)) (update :other-suffixes conj [ord sfx v])))
+                               :else (assoc-in acc [:kinds k] v))))
+                     {:kinds builtin-kinds :suffixes [] :ext-map {} :other-suffixes []}
+                     (str/split (or s "") #":"))]
+    (update base :other-suffixes (comp vec rseq))))
 
 (defn table
   ([] (table (System/getenv "LS_COLORS")))
@@ -30,9 +42,18 @@
 (defn- no-colour? [code] (or (nil? code) (re-matches #"0*" code)))
 
 (defn- suffix-code
-  [{:keys [suffixes]} name]
+  [{:keys [suffixes ext-map other-suffixes]} ^String name]
   (let [lower (str/lower-case name)]
-    (some (fn [[sfx code]] (when (str/ends-with? lower sfx) code)) (rseq suffixes))))
+    (if (nil? ext-map)
+      (some (fn [[sfx code]] (when (str/ends-with? lower sfx) code)) (rseq suffixes))
+      (let [dot (.lastIndexOf lower (int \.))
+            ext-hit (when (>= dot 0) (get ext-map (subs lower dot)))
+            other-hit (some (fn [[ord sfx code]] (when (str/ends-with? lower sfx) [ord code])) other-suffixes)]
+        (cond
+          (and ext-hit other-hit) (if (> (first ext-hit) (first other-hit)) (second ext-hit) (second other-hit))
+          ext-hit (second ext-hit)
+          other-hit (second other-hit)
+          :else nil)))))
 
 (defn code
   "The SGR code GNU ls draws entry's name in, nil for none. entry:

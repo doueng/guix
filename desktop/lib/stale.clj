@@ -414,12 +414,43 @@
     (or (after "--id") (after "--resume"))))
 
 (defn- reload-order [files ns-of deps]
-  (loop [out [] todo (set files)]
-    (if (empty? todo)
-      (mapv ns-of out)
-      (let [ready (or (seq (sort (filter (fn [f] (not-any? #(and (todo %) (not= f %)) (get deps f #{}))) todo)))
-                      (sort todo))]
-        (recur (into out ready) (reduce disj todo ready))))))
+  ;; Kahn's algorithm with sorted-set ready queue: O((V + E) log V) instead of O(V^2 * D).
+  (let [nodes (set files)
+        indeg0 (reduce (fn [m f]
+                         (assoc m f (count (filter #(and (contains? nodes %) (not= f %)) (get deps f #{})))))
+                       {}
+                       nodes)
+        rdeps (reduce (fn [m f]
+                        (reduce (fn [acc d]
+                                  (if (and (contains? nodes d) (not= f d))
+                                    (assoc acc d (conj (get acc d []) f))
+                                    acc))
+                                m
+                                (get deps f #{})))
+                      {}
+                      nodes)
+        ready0 (into (sorted-set) (keep (fn [[f d]] (when (zero? d) f)) indeg0))]
+    (loop [out (transient [])
+           rem-nodes nodes
+           indeg indeg0
+           ready ready0]
+      (if (empty? rem-nodes)
+        (mapv ns-of (persistent! out))
+        (let [batch (if (seq ready) (vec ready) (vec (sort rem-nodes)))
+              out (reduce conj! out batch)
+              rem-nodes (reduce disj rem-nodes batch)
+              [indeg next-ready]
+              (reduce (fn [[ind rdy] u]
+                        (reduce (fn [[ind rdy] v]
+                                  (if (contains? rem-nodes v)
+                                    (let [nd (dec (get ind v 0))]
+                                      [(assoc ind v nd) (if (zero? nd) (conj rdy v) rdy)])
+                                    [ind rdy]))
+                                [ind rdy]
+                                (get rdeps u)))
+                      [indeg (sorted-set)]
+                      batch)]
+          (recur out rem-nodes indeg next-ready))))))
 
 (defn varv-rows [{:keys [varv procs stamps] :as facts}]
   (let [{:keys [src loads reloadable ports router-request host-follows] ns-of :ns deps :deps} varv

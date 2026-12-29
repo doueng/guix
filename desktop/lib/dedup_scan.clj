@@ -108,16 +108,39 @@
                                  :when (>= (count ls) 40)]
                              [f ls]))
         fs-vec (vec (sort (keys line-sets)))
-        clones (for [i (range (count fs-vec))
-                     j (range (inc i) (count fs-vec))
-                     :let [a (nth fs-vec i)
+        ;; Inverted index line -> [file-idx ...] avoids O(F^2 * L) all-pairs set intersections.
+        inv (reduce-kv (fn [m idx f]
+                         (reduce (fn [acc ln] (assoc acc ln (conj (get acc ln []) idx)))
+                                 m
+                                 (get line-sets f)))
+                       {}
+                       fs-vec)
+        pair-counts (reduce-kv (fn [counts _ fids]
+                                 (let [k (count fids)]
+                                   (if (< k 2)
+                                     counts
+                                     (loop [p 0 counts counts]
+                                       (if (>= p (dec k))
+                                         counts
+                                         (let [fi (nth fids p)
+                                               counts (loop [q (inc p) counts counts]
+                                                        (if (>= q k)
+                                                          counts
+                                                          (let [fj (nth fids q)
+                                                                key (+ (* fi 65536) fj)]
+                                                            (recur (inc q) (assoc counts key (inc (get counts key 0)))))))]
+                                           (recur (inc p) counts)))))))
+                               {}
+                               inv)
+        clones (for [[pair-key shared] (sort-by key pair-counts)
+                     :when (>= shared 40)
+                     :let [i (quot pair-key 65536)
+                           j (rem pair-key 65536)
+                           a (nth fs-vec i)
                            b (nth fs-vec j)
-                           sa (get line-sets a)
-                           sb (get line-sets b)
-                           shared (count (set/intersection sa sb))
-                           denom (min (count sa) (count sb))
+                           denom (min (count (get line-sets a)) (count (get line-sets b)))
                            ratio (if (pos? denom) (/ (double shared) denom) 0.0)]
-                     :when (and (>= shared 40) (>= ratio 0.50))]
+                     :when (>= ratio 0.50)]
                  [a b shared ratio])
         ipc-files (for [f clj-files
                         :when (not (#{"desktop/lib/segel_ipc.clj" "desktop/lib/dedup_scan.clj" "projects/varv/src/varv/kaj.clj"} f))

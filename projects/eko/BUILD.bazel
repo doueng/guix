@@ -33,6 +33,7 @@ zig_binary(
     zigopts = ["-mcpu=apple_m1"],
     deps = [
         ":options",
+        "//projects/malm:ds_neon_q8",
         "//projects/virke:facts",
         "//projects/virke:sys",
         "@rules_zig//zig/lib:libc",
@@ -47,6 +48,7 @@ zig_test(
     zigopts = ["-mcpu=apple_m1"],
     deps = [
         ":options",
+        "//projects/malm:ds_neon_q8",
         "//projects/virke:facts",
         "//projects/virke:sys",
         "@rules_zig//zig/lib:libc",

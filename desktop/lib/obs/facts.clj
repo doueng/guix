@@ -163,12 +163,13 @@
 
 (defn- host-rows
   "Reconstruct host sample maps {:at ms, <attr-name> v ...} since SINCE-MS,
-  anchored on each :obs/mem-avail-kb transaction timestamp (ns) so back-to-back
-  samples within the same millisecond never collide."
+  anchored on each :obs/mem-avail-kb transaction timestamp (ns) using O(N + M)
+  two-pointer merge over sorted anchors and sorted attribute series."
   [attrs since-ms query]
   (let [anchors (raw-series :obs/mem-avail-kb since-ms query)]
     (when (seq anchors)
       (let [anchor-ts (mapv :t-ns anchors)
+            n-anc (count anchor-ts)
             max-diff-ns (ns-of sample-ms)
             init (reduce (fn [m {:keys [t-ns t v]}]
                            (assoc m t-ns {:at t :mem-avail-kb v}))
@@ -177,13 +178,22 @@
             by-t (reduce (fn [m a]
                            (if (= a :obs/mem-avail-kb)
                              m
-                             (let [k (keyword (name a))]
-                               (reduce (fn [m {:keys [t-ns v]}]
-                                         (if-let [anc (floor-anchor anchor-ts t-ns max-diff-ns)]
-                                           (assoc m anc (assoc (get m anc) k v))
-                                           m))
-                                       m
-                                       (raw-series a since-ms query)))))
+                             (let [k (keyword (name a))
+                                   series (raw-series a since-ms query)]
+                               (loop [i 0 cur 0 m m]
+                                 (if (>= i (count series))
+                                   m
+                                   (let [{:keys [t-ns v]} (nth series i)
+                                         cur (loop [c cur]
+                                               (let [nxt (inc c)]
+                                                 (if (and (< nxt n-anc) (<= (nth anchor-ts nxt) t-ns))
+                                                   (recur nxt)
+                                                   c)))
+                                         anc (nth anchor-ts cur)
+                                         m (if (and (<= anc t-ns) (<= (- t-ns anc) max-diff-ns))
+                                             (assoc m anc (assoc (get m anc) k v))
+                                             m)]
+                                     (recur (inc i) cur m)))))))
                          init
                          attrs)]
         (mapv by-t (dedupe anchor-ts))))))
@@ -343,12 +353,19 @@
 
 (defn proc-history
   "LABEL's {:pss-kb [{:t :v}] :cpu-ms [{:t :v}]} since SINCE-MS, summed over the
-  processes that share the label; nil when no sample names it."
+  processes that share the label; nil when no sample names it. Batches into 2
+  attribute queries instead of 2*|es| N+1 queries and sorts once per series."
   ([label since-ms] (proc-history label since-ms q))
   ([label since-ms query]
    (when-let [es (seq (keep (fn [[e l]] (when (= l label) e)) (labels since-ms query)))]
-     (into {} (for [[k attr] {:pss-kb :proc/pss-kb :cpu-ms :proc/cpu-ms}]
-                [k (sample-sums (sort-by :t (mapcat #(entity-samples % attr since-ms query) es)))])))))
+     (let [es-set (set es)]
+       (into {} (for [[k attr] {:pss-kb :proc/pss-kb :cpu-ms :proc/cpu-ms}]
+                  [k (sample-sums
+                      (->> (query {:find '[?e ?v ?t] :since (ns-of since-ms) :where [['?e attr '?v '?t]]})
+                           (keep (fn [{:keys [e v t]}]
+                                   (when (contains? es-set e)
+                                     {:t (quot t 1000000) :v v})))
+                           (sort-by :t)))]))))))
 
 (defn procs-latest
   "The newest process sample by label, largest PSS first: [{:label :count :pss-kb}], or nil."

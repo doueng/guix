@@ -159,45 +159,126 @@
         to (loop [i l] (if (and (< i (dec (count lines))) (open-after? i)) (recur (inc i)) i))]
     [from to]))
 
+(defn- scan-line-step
+  "Advance incremental reader state {:stack :in-string?} across a single LINE
+  at line-index L-IDX (no full-buffer rejoin or rescan from offset 0).
+  Each stack frame stores {:open-col :ch :kids} where each kid has
+  {:line :col :kind :sym?}."
+  [state ^String line l-idx]
+  (let [n (count line)
+        add-kid (fn [stack kid]
+                  (if (seq stack)
+                    (update-in stack [(dec (count stack)) :kids] conj kid)
+                    stack))]
+    (loop [i 0
+           stack (:stack state)
+           in-str? (:in-string? state)
+           str-start (:str-start state)
+           cmt nil]
+      (if (>= i n)
+        (let [code? (not (str/blank? (subs line 0 (or cmt n))))]
+          {:stack stack
+           :in-string? in-str?
+           :str-start str-start
+           :comment cmt
+           :code? (and code? (not in-str?))})
+        (let [c (.charAt line i)]
+          (if in-str?
+            (cond
+              (= c \\) (recur (+ i 2) stack true str-start cmt)
+              (= c \") (recur (inc i)
+                              (add-kid stack {:line (or (:line str-start) l-idx)
+                                              :col (or (:col str-start) i)
+                                              :kind :string})
+                              false nil cmt)
+              :else (recur (inc i) stack true str-start cmt))
+            (cond
+              (= c \;) (recur n stack false nil i)
+              (= c \") (recur (inc i) stack true {:line l-idx :col i} cmt)
+              (#{\( \[ \{} c) (recur (inc i) (conj stack {:open-col i :ch c :kids []}) false nil cmt)
+              (#{\) \] \}} c)
+              (if (and (seq stack) (= c (closer (:ch (peek stack)))))
+                (let [f (peek stack)]
+                  (recur (inc i) (add-kid (pop stack) {:line l-idx :col (:open-col f) :kind :coll}) false nil cmt))
+                (recur (inc i) stack false nil cmt))
+              (or (Character/isWhitespace c) (= c \,)) (recur (inc i) stack false nil cmt)
+              :else
+              (let [e (loop [j (if (= c \\) (+ i 2) (inc i))]
+                        (if (and (< j n) (not (delim? (.charAt line j)))) (recur (inc j)) j))]
+                (recur (min e n)
+                       (add-kid stack {:line l-idx :col i :kind :atom :sym (subs line i (min e n))})
+                       false nil
+                       cmt)))))))))
+
+(defn- want-indent-from-stack
+  [stack]
+  (if-let [{:keys [open-col ch kids]} (peek stack)]
+    (let [[head second] kids]
+      (cond (not= ch \() (inc open-col)
+            (or (nil? head) (not= :atom (:kind head))) (inc open-col)
+            :else (let [sym (:sym head)]
+                    (cond (body-form? sym) (+ open-col 2)
+                          (str/starts-with? sym ":") (inc open-col)
+                          (and second (= (:line second) (:line head))) (:col second)
+                          :else (inc open-col)))))
+    0))
+
 (defn- join-closer-lines
+  "O(N) single-pass closer-line joiner carrying incremental scanner state."
   [lines from to]
-  (loop [lines lines i 0 last-code nil dropped 0]
-    (if (= i (count lines))
-      [lines (- to dropped)]
-      (let [text (str/join "\n" lines)
-            line (nth lines i)
-            {:keys [start comment code?]} (line-info text lines (line-offsets lines) i)
-            closers (when (and (not (:in-string? start)) (re-matches #"\s*[\)\]\}]+\s*" line)) (str/trim line))]
-        (if (and closers last-code (<= from (:i last-code)) (<= (+ i dropped) to))
-          (recur (-> lines
-                     (update (:i last-code) append-closers (:comment last-code) [closers])
-                     (as-> v (into (subvec v 0 i) (subvec v (inc i)))))
-                 i
-                 (cond-> last-code (:comment last-code) (update :comment + (count closers)))
-                 (inc dropped))
-          (recur lines (inc i) (if code? {:i i :comment comment} last-code) dropped))))))
+  (let [n (count lines)]
+    (loop [i 0
+           orig-i 0
+           state {:stack [] :in-string? false}
+           out []
+           last-code nil
+           dropped 0]
+      (if (= i n)
+        [out (- to dropped)]
+        (let [line (nth lines i)
+              start-in-str? (:in-string? state)
+              closers (when (and (not start-in-str?) (re-matches #"\s*[\)\]\}]+\s*" line))
+                        (str/trim line))]
+          (if (and closers last-code (<= from (:i last-code)) (<= orig-i to))
+            (let [lc-idx (:i last-code)
+                  prev-line (nth out lc-idx)
+                  merged (append-closers prev-line (:comment last-code) [closers])
+                  out (assoc out lc-idx merged)
+                  next-st (scan-line-step state closers lc-idx)
+                  next-lc (cond-> last-code (:comment last-code) (update :comment + (count closers)))]
+              (recur (inc i) (inc orig-i) next-st out next-lc (inc dropped)))
+            (let [out-idx (count out)
+                  next-st (scan-line-step state line out-idx)
+                  next-lc (if (:code? next-st) {:i out-idx :comment (:comment next-st)} last-code)]
+              (recur (inc i) (inc orig-i) next-st (conj out line) next-lc dropped))))))))
 
 (defn reindent
-  "s with lines from..to formatted: each line that only closes forms joins
-  the code line above it, each line starts at want-indent and loses trailing
-  spaces. Lines inside a multi-line string keep their text. Returns the new
-  text; line from keeps its index."
+  "s with lines from..to formatted in a single O(N) pass: each line that only
+  closes forms joins the code line above it, each line starts at want-indent
+  and loses trailing spaces. Lines inside a multi-line string keep their text.
+  Returns the new text; line from keeps its index."
   [s from to]
   (let [lines (vec (str/split s #"\n" -1))
-        [lines to] (join-closer-lines lines from (min to (dec (count lines))))]
-    (loop [l from lines lines]
-      (if (> l to)
-        (str/join "\n" lines)
-        (let [offs (line-offsets lines)
-              text (str/join "\n" lines)
-              start-in-string? (:in-string? (scan text (offs l)))
-              line (nth lines l)
-              end-in-string? (:in-string? (scan text (+ (offs l) (count line))))
-              line (cond-> line (not end-in-string?) str/trimr)
-              line (cond start-in-string? line
-                         (str/blank? line) ""
-                         :else (str (apply str (repeat (want-indent text (offs l)) \space)) (str/triml line)))]
-          (recur (inc l) (assoc lines l line)))))))
+        [lines to] (join-closer-lines lines from (min to (dec (count lines))))
+        n (count lines)]
+    (loop [l 0
+           state {:stack [] :in-string? false}
+           out (transient [])]
+      (if (= l n)
+        (str/join "\n" (persistent! out))
+        (let [raw-line (nth lines l)
+              line (if (and (>= l from) (<= l to))
+                     (let [start-in-str? (:in-string? state)
+                           end-probe (scan-line-step state raw-line l)
+                           end-in-str? (:in-string? end-probe)
+                           trimmed (cond-> raw-line (not end-in-str?) str/trimr)]
+                       (cond start-in-str? trimmed
+                             (str/blank? trimmed) ""
+                             :else (str (apply str (repeat (want-indent-from-stack (:stack state)) \space))
+                                        (str/triml trimmed))))
+                     raw-line)
+              next-st (scan-line-step state line l)]
+          (recur (inc l) next-st (conj! out line)))))))
 
 (def ^:private opener-of {\) \( \] \[ \} \{})
 

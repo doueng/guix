@@ -61,6 +61,7 @@ ANE_TEMPLATES = glob(["src/templates/*.anec"])
 
 ANE_DEPS = [
     ":governor_core",
+    "//projects/malm:ds_neon_q8",
     "@rules_zig//zig/lib:libc",
 ]
 

@@ -11,39 +11,66 @@
 (def ^:private bonus-boundary-white bonus-boundary)
 (def ^:private bonus-boundary-delimiter bonus-boundary)
 
+;; Compact integer char classes + 128-entry ASCII lookup table (zero keyword allocs per char).
+(def ^:private cls-white 0)
+(def ^:private cls-lower 1)
+(def ^:private cls-upper 2)
+(def ^:private cls-number 3)
+(def ^:private cls-letter 4)
+(def ^:private cls-delimiter 5)
+(def ^:private cls-non-word 6)
+
+(def ^:private ascii-class-lut
+  (vec (for [i (range 128)]
+         (let [c (char i)]
+           (cond (Character/isWhitespace c) cls-white
+                 (and (>= i 97) (<= i 122)) cls-lower
+                 (and (>= i 65) (<= i 90)) cls-upper
+                 (and (>= i 48) (<= i 57)) cls-number
+                 (#{\/ \, \: \; \|} c) cls-delimiter
+                 :else cls-non-word)))))
+
 (defn- char-class
   [c]
-  (let [c (char c)]
-    (cond (Character/isWhitespace c) :white
-          (Character/isLowerCase c) :lower
-          (Character/isUpperCase c) :upper
-          (Character/isDigit c) :number
-          (Character/isLetter c) :letter
-          (#{\/ \, \: \; \|} c) :delimiter
-          :else :non-word)))
+  (let [code (int c)]
+    (if (< code 128)
+      (nth ascii-class-lut code)
+      (let [ch (char c)]
+        (cond (Character/isWhitespace ch) cls-white
+              (Character/isLowerCase ch) cls-lower
+              (Character/isUpperCase ch) cls-upper
+              (Character/isDigit ch) cls-number
+              (Character/isLetter ch) cls-letter
+              :else cls-non-word)))))
+
+(def ^:private bonus-lut
+  ;; 7x7 flattened lookup table: prev * 7 + cls
+  (vec (for [prev (range 7) cls (range 7)]
+         (cond
+           (and (not= cls cls-white) (= prev cls-white)) bonus-boundary-white
+           (and (not= cls cls-white) (= prev cls-delimiter)) bonus-boundary-delimiter
+           (and (not= cls cls-white) (= prev cls-non-word)) bonus-boundary
+           (or (and (= prev cls-lower) (= cls cls-upper))
+               (and (not= prev cls-number) (= cls cls-number))) bonus-camel
+           (or (= cls cls-non-word) (= cls cls-delimiter)) bonus-non-word
+           (= cls cls-white) bonus-boundary-white
+           :else 0))))
 
 (defn- bonus
   [prev cls]
-  (cond
-    (and (not= cls :white) (= prev :white)) bonus-boundary-white
-    (and (not= cls :white) (= prev :delimiter)) bonus-boundary-delimiter
-    (and (not= cls :white) (= prev :non-word)) bonus-boundary
-    (or (and (= prev :lower) (= cls :upper)) (and (not= prev :number) (= cls :number))) bonus-camel
-    (#{:non-word :delimiter} cls) bonus-non-word
-    (= cls :white) bonus-boundary-white
-    :else 0))
+  (nth bonus-lut (+ (* prev 7) cls)))
 
 (defn- score-span
   [^String text ^String folded ^String pat from to]
   (let [m (count pat)]
     (loop [i from, pi 0, score 0, gap? false, run 0, first-bonus 0
-           prev (if (pos? from) (char-class (.charAt text (dec from))) :white)
+           prev (if (pos? from) (char-class (.charAt text (dec from))) cls-white)
            pos (transient [])]
       (if (or (>= i to) (>= pi m))
         [score (persistent! pos)]
         (let [cls (char-class (.charAt text i))]
           (if (= (.charAt folded i) (.charAt pat pi))
-            (let [b (bonus prev cls)
+            (let [b (nth bonus-lut (+ (* prev 7) cls))
                   fb (cond (zero? run) b
                            (and (>= b bonus-boundary) (> b first-bonus)) b
                            :else first-bonus)
@@ -128,17 +155,35 @@
   (fold text), given to save folding it again at each key."
   ([sets text] (match sets text (fold text)))
   ([sets text lower]
-   (loop [ss sets score 0 pos []]
-     (if-let [s (first ss)]
-       (when-let [[sc p] (reduce (fn [acc t]
-                                   (let [m (match-term t text lower)]
-                                     (cond (and m (:not? t)) acc
-                                           m (reduced m)
-                                           (:not? t) [0 []]
-                                           :else acc)))
-                                 nil s)]
-         (recur (next ss) (+ score sc) (into pos p)))
-       {:score score :pos (vec (distinct (sort pos)))}))))
+   (let [single? (= 1 (count sets))]
+     (if single?
+       (let [s (first sets)]
+         (when-let [[sc p] (if (= 1 (count s))
+                             (let [t (first s)
+                                   m (match-term t text lower)]
+                               (cond (and m (:not? t)) nil
+                                     m m
+                                     (:not? t) [0 []]
+                                     :else nil))
+                             (reduce (fn [acc t]
+                                       (let [m (match-term t text lower)]
+                                         (cond (and m (:not? t)) acc
+                                               m (reduced m)
+                                               (:not? t) [0 []]
+                                               :else acc)))
+                                     nil s))]
+           {:score sc :pos p}))
+       (loop [ss sets score 0 pos []]
+         (if-let [s (first ss)]
+           (when-let [[sc p] (reduce (fn [acc t]
+                                       (let [m (match-term t text lower)]
+                                         (cond (and m (:not? t)) acc
+                                               m (reduced m)
+                                               (:not? t) [0 []]
+                                               :else acc)))
+                                     nil s)]
+             (recur (next ss) (+ score sc) (into pos p)))
+           {:score score :pos (vec (distinct (sort pos)))}))))))
 
 (defn candidates
   [lines]
