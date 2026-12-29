@@ -1604,7 +1604,7 @@
     (tern.core/scratch! popup-buf draft)
     (tern.core/readonly! false)
     (tern.core/set-lang! "markdown")
-    (t/ex! "setlocal status noeob glass cursor nocursorline echo")
+    (t/ex! "setlocal nostatus noeob glass cursor nocursorline echo")
     (t/wrap! true :local)
     (tern.core/set-cursor! (tern.core/buf-len))
     (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
