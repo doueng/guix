@@ -1,0 +1,54 @@
+;; Z3-verified circular row-index ring for O(1) terminal/grid scroll
+;; (avoids O(rows*cols) memmove in kaj vt_pane.zig).
+
+(defstruct RingGrid
+  [^usize head ^usize rows]
+  {:invariant [(or (= rows 0usize) (< head rows))]
+   :defaults {:head 0usize :rows 0usize}})
+
+(defn ^:total ^RingGrid ring-grid-init [^usize rows]
+  {:ensures {:zero-head (= (. % :head) 0usize)
+             :rows-match (= (. % :rows) rows)}}
+  (RingGrid 0usize rows))
+
+;; Map logical row y in [0, rows) to physical backing row index in O(1).
+(defn ^:total ^usize ring-grid-phys
+  [^RingGrid g ^usize y]
+  {:requires {:non-empty (> (. g :rows) 0usize)
+              :in-bounds (< y (. g :rows))}
+   :ensures {:valid (< % (. g :rows))}}
+  (let [rows (. g :rows)
+        head (. g :head)
+        rem-to-end (- rows head)]
+    (if (< y rem-to-end)
+      (+ head y)
+      (- y rem-to-end))))
+
+;; Advance head forward by n rows (0 <= n <= rows) in O(1).
+(defn ^:total ^RingGrid ring-grid-scroll-up
+  [^RingGrid g ^usize n]
+  {:requires {:bounded (<= n (. g :rows))}
+   :ensures {:same-rows (= (. % :rows) (. g :rows))}}
+  (let [rows (. g :rows)]
+    (if (or (= rows 0usize) (= n 0usize) (= n rows))
+      g
+      (let [head (. g :head)
+            rem-to-end (- rows head)
+            next-head (if (< n rem-to-end)
+                        (+ head n)
+                        (- n rem-to-end))]
+        (RingGrid next-head rows)))))
+
+;; Retreat head backward by n rows (0 <= n <= rows) in O(1).
+(defn ^:total ^RingGrid ring-grid-scroll-down
+  [^RingGrid g ^usize n]
+  {:requires {:bounded (<= n (. g :rows))}
+   :ensures {:same-rows (= (. % :rows) (. g :rows))}}
+  (let [rows (. g :rows)]
+    (if (or (= rows 0usize) (= n 0usize) (= n rows))
+      g
+      (let [head (. g :head)
+            next-head (if (>= head n)
+                        (- head n)
+                        (+ head (- rows n)))]
+        (RingGrid next-head rows)))))

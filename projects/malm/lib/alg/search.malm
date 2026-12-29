@@ -1,0 +1,96 @@
+;; Z3-verified binary search & sorted-sequence alignment primitives.
+
+(defn ^:total ^usize lower-bound-u64 [^(slice u64) xs ^u64 target]
+  {:ensures {:in-bounds (<= % (len xs))}}
+  (let [n (len xs)]
+    (loop [^usize lo 0usize ^usize hi n]
+      {:invariant {:ordered (<= lo hi)
+                   :hi-in-bounds (<= hi n)}
+       :variant (- hi lo)}
+      (if (< lo hi)
+        (let [mid (+ lo (quot (- hi lo) 2usize))]
+          (if (< (aget xs mid) target)
+            (recur (+ mid 1usize) hi)
+            (recur lo mid)))
+        lo))))
+
+(defn ^:total ^usize upper-bound-u64 [^(slice u64) xs ^u64 target]
+  {:ensures {:in-bounds (<= % (len xs))}}
+  (let [n (len xs)]
+    (loop [^usize lo 0usize ^usize hi n]
+      {:invariant {:ordered (<= lo hi)
+                   :hi-in-bounds (<= hi n)}
+       :variant (- hi lo)}
+      (if (< lo hi)
+        (let [mid (+ lo (quot (- hi lo) 2usize))]
+          (if (<= (aget xs mid) target)
+            (recur (+ mid 1usize) hi)
+            (recur lo mid)))
+        lo))))
+
+(defn ^:total ^usize lower-bound-i64 [^(slice i64) xs ^i64 target]
+  {:ensures {:in-bounds (<= % (len xs))}}
+  (let [n (len xs)]
+    (loop [^usize lo 0usize ^usize hi n]
+      {:invariant {:ordered (<= lo hi)
+                   :hi-in-bounds (<= hi n)}
+       :variant (- hi lo)}
+      (if (< lo hi)
+        (let [mid (+ lo (quot (- hi lo) 2usize))]
+          (if (< (aget xs mid) target)
+            (recur (+ mid 1usize) hi)
+            (recur lo mid)))
+        lo))))
+
+(defn ^:total ^usize upper-bound-i64 [^(slice i64) xs ^i64 target]
+  {:ensures {:in-bounds (<= % (len xs))}}
+  (let [n (len xs)]
+    (loop [^usize lo 0usize ^usize hi n]
+      {:invariant {:ordered (<= lo hi)
+                   :hi-in-bounds (<= hi n)}
+       :variant (- hi lo)}
+      (if (< lo hi)
+        (let [mid (+ lo (quot (- hi lo) 2usize))]
+          (if (<= (aget xs mid) target)
+            (recur (+ mid 1usize) hi)
+            (recur lo mid)))
+        lo))))
+
+;; Greatest index i in sorted slice ANCHORS with anchors[i] <= t-ns and
+;; t-ns - anchors[i] <= max-diff-ns, or nil. Handles full i64 range without
+;; overflow or negative-cast traps.
+(defn ^:total ^(? usize) floor-anchor-i64
+  [^(slice i64) anchors ^i64 t-ns ^u64 max-diff-ns]
+  {:ensures {:valid-idx (if-some [idx %] (< idx (len anchors)) true)}}
+  (let [ub (upper-bound-i64 anchors t-ns)]
+    (if (= ub 0usize)
+      nil
+      (let [idx (- ub 1usize)
+            anc (aget anchors idx)]
+        (if (<= anc t-ns)
+          (let [diff (if (or (>= anc 0i64) (< t-ns 0i64))
+                       (as u64 (- t-ns anc))
+                       (+ (+ (as u64 t-ns) (as u64 (- -1i64 anc))) 1u64))]
+            (if (<= diff max-diff-ns)
+              (some idx)
+              nil))
+          nil)))))
+
+;; Advance sorted cursor CUR while anchors[cur + 1] <= t-ns. Amortized O(1)
+;; per element when matching two sorted sequences (two-pointer merge).
+(defn ^:total ^usize floor-step-i64
+  [^(slice i64) anchors ^usize cur ^i64 t-ns]
+  {:requires {:cur-valid (or (= (len anchors) 0usize) (< cur (len anchors)))}
+   :ensures {:in-bounds (or (= (len anchors) 0usize) (< % (len anchors)))
+             :monotone (>= % cur)}}
+  (let [n (len anchors)]
+    (if (= n 0usize)
+      cur
+      (loop [^usize i cur]
+        {:invariant {:ge-cur (>= i cur)
+                     :lt-n (< i n)}
+         :variant (- n i)}
+        (let [nxt (+ i 1usize)]
+          (if (and (< nxt n) (<= (aget anchors nxt) t-ns))
+            (recur nxt)
+            i))))))

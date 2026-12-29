@@ -172,7 +172,8 @@
               "and" (every? true? a) "or" (boolean (some true? a)) "not" (not (first a))
               "<" (apply < a) "<=" (apply <= a) ">" (apply > a) ">=" (apply >= a)
               "=" (apply = a) "not=" (apply not= a)
-              "+" (apply +' a) "-" (apply -' a) "*" (apply *' a)))))
+              "+" (apply +' a) "-" (apply -' a) "*" (apply *' a)
+              "bit-and" (apply bit-and a)))))
 
 (defn struct-of
   "The struct a type is, or nil: a defstruct, or a generic's struct with
@@ -186,11 +187,20 @@
                         (assoc st :ty t :fields fields
                                :field-map (into {} (map (fn [[fnm fz fty]] [fnm {:z fz :ty fty}]) fields))))))))
 
-(defn opaque?
-  "A value = cannot compare: a type parameter, a buf (whose elements are
-  not its value), or anything holding one."
+(defn tparam-constraint
+  "The constraint (:eq, :ord, or nil) on a generic type parameter in ctx."
   [ctx t]
-  (cond (or (tparam? t) (buf? t)) true
+  (when (tparam? t)
+    (when-let [gi (or (when (= (second t) (:name (:gscope ctx))) (:gscope ctx))
+                      (get (:generics ctx) (second t)))]
+      (some #(when (= (:var %) t) (:constraint %)) (:params gi)))))
+
+(defn opaque?
+  "A value = cannot compare: an unconstrained type parameter, a buf (whose
+  elements are not its value), or anything holding one."
+  [ctx t]
+  (cond (buf? t) true
+        (tparam? t) (not (#{:eq :ord} (tparam-constraint ctx t)))
         (opt? t) (opaque? ctx (second t))
         (get (:arrays ctx) t) (opaque? ctx (:elem (get (:arrays ctx) t)))
         (get (:unions ctx) t) (boolean (some #(and % (opaque? ctx %)) (vals (:payload (get (:unions ctx) t)))))
@@ -238,6 +248,11 @@
                                          (let [t (parse-type-node ctx x n)]
                                            (when (or (opt? t) (slice? t) (err-union? t))
                                              (fail :E206 (str (tname t) " cannot be a type argument: no optional, slice or error union") n))
+                                           (when (and (= :eq (:constraint p)) (opaque? ctx t))
+                                             (fail :E206 (str (tname t) " does not satisfy ^:eq on " (:name p) " of " (:name gi)) n))
+                                           (when (and (= :ord (:constraint p))
+                                                      (not (or (int-type? t) (float-type? t) (= :ord (tparam-constraint ctx t)))))
+                                             (fail :E206 (str (tname t) " does not satisfy ^:ord on " (:name p) " of " (:name gi)) n))
                                            t)
                                          (let [gp (when (and gs (= :sym (:k x))) (first (filter #(= (:v x) (:name %)) (:params gs))))]
                                            (cond (and gp (= :value (:kind gp)) (= (:ty gp) (:ty p))) (:var gp)
@@ -1281,6 +1296,7 @@
                   (when (and (arith op) (not (float-arith op)))
                     (fail :E203 (str op " wants integers, found " (tname t)) n))
                   (= op "/") (fail :E203 (str "/ wants floats, found " (tname t) ": use quot") n)
+                  (and (compare-ops op) (= :ord (tparam-constraint ctx t))) nil
                   (and (or (arith op) (compare-ops op)) (not (int-type? t)))
                   (fail :E203 (str op " wants integers, found " (tname t)) n))
             (expect n {:op :prim :f op :args [a b] :ty (if (arith op) t :bool)} expected)))
@@ -1549,9 +1565,17 @@
               params (mapv (fn [p]
                              (if-let [tg (:tag p)]
                                (let [t (keyword tg)]
+                                 (when (seq (:flags p))
+                                   (fail :E220 (str "generic value parameter " (:v p) " takes no flags") p))
                                  (when-not (int-type? t) (fail :E204 "a value parameter wants an integer type" p))
                                  {:name (:v p) :kind :value :ty t :var [:cparam g (:v p)] :z (gparam-z g (:v p))})
-                               {:name (:v p) :kind :type :var [:tparam g (:v p)] :z (gparam-z g (:v p))}))
+                               (do
+                                 (doseq [fl (:flags p) :when (not (#{"eq" "ord"} fl))]
+                                   (fail :E220 (str "unknown flag ^:" fl " on generic type parameter " (:v p) ": use ^:eq or ^:ord") p))
+                                 (when (> (count (:flags p)) 1)
+                                   (fail :E220 (str "generic type parameter " (:v p) " takes at most one of ^:eq or ^:ord") p))
+                                 (cond-> {:name (:v p) :kind :type :var [:tparam g (:v p)] :z (gparam-z g (:v p))}
+                                   (seq (:flags p)) (assoc :constraint (keyword (first (:flags p))))))))
                            (:items pv))
               [opt forms] (if (= :map (:k (first body))) [(first body) (rest body)] [nil body])]
           {:kind :generic :name g
@@ -1927,8 +1951,8 @@
     (doseq [x (tree-seq coll? seq reqs)
             :when (and (map? x) (:op x))
             :when (not (or (#{:lit :cparam} (:op x))
-                           (and (= :prim (:op x)) (contains? (into (into compare-ops eq-ops) #{"and" "or" "not" "+" "-" "*"}) (:f x)))))]
-      (fail :E220 "a generic's :requires uses its value parameters, literals, comparisons, and, or, not and + - * only" rv))
+                           (and (= :prim (:op x)) (contains? (into (into compare-ops eq-ops) #{"and" "or" "not" "+" "-" "*" "bit-and"}) (:f x)))))]
+      (fail :E220 "a generic's :requires uses its value parameters, literals, comparisons, and, or, not, + - * and bit-and only" rv))
     (assoc gi :requires reqs)))
 
 (defn generic-struct

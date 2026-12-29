@@ -1,0 +1,66 @@
+;; Z3-verified 2D damage-rect row clipping (segel SGTG2) and
+;; multi-slot dirty-row bitmask tracker (kaj SlabWriter).
+
+(defstruct RowSpan
+  [^usize start ^usize end]
+  {:invariant [(<= start end)]
+   :defaults {:start 0usize :end 0usize}})
+
+;; Given a grid of ROWS rows starting at ORIGIN-Y with row height CELL-H (> 0),
+;; clipped vertically to [CLIP-Y0, CLIP-Y1], return the minimal [start, end)
+;; row range intersecting the clip interval.
+(defn ^:total ^RowSpan clip-row-range
+  [^usize rows ^i32 origin-y ^i32 cell-h ^i32 clip-y0 ^i32 clip-y1]
+  {:ensures {:ordered (<= (. % :start) (. % :end))
+             :bounded (<= (. % :end) rows)}}
+  (if (or (= rows 0usize) (<= cell-h 0i32) (>= clip-y0 clip-y1))
+    (RowSpan 0usize 0usize)
+    (let [s (if (<= clip-y0 origin-y)
+              0usize
+              (let [dy (- (as i64 clip-y0) (as i64 origin-y))
+                    r (as usize (quot dy (as i64 cell-h)))]
+                (if (>= r rows) rows r)))
+          e (if (<= clip-y1 origin-y)
+              0usize
+              (let [dy (- (as i64 clip-y1) (as i64 origin-y))
+                    ch64 (as i64 cell-h)
+                    r (as usize (quot (+ dy (- ch64 1i64)) ch64))]
+                (if (>= r rows) rows r)))]
+      (if (< s e)
+        (RowSpan s e)
+        (RowSpan 0usize 0usize)))))
+
+;; 3-slot dirty-row bitmask tracker (up to 64 rows in fast bitmask; overflow flag for >64 rows).
+(defstruct DirtySlots
+  [^u64 s0 ^u64 s1 ^u64 s2 ^bool all0 ^bool all1 ^bool all2]
+  {:defaults {:s0 0u64 :s1 0u64 :s2 0u64 :all0 true :all1 true :all2 true}})
+
+(defn ^:total ^DirtySlots dirty-mark-row [^DirtySlots d ^usize row]
+  (if (< row 64usize)
+    (let [bit (shl 1u64 (as u64 row))]
+      (DirtySlots (bit-or (. d :s0) bit)
+                  (bit-or (. d :s1) bit)
+                  (bit-or (. d :s2) bit)
+                  (. d :all0) (. d :all1) (. d :all2)))
+    (DirtySlots (. d :s0) (. d :s1) (. d :s2) true true true)))
+
+(defn ^:total ^DirtySlots dirty-mark-all [^DirtySlots d]
+  (DirtySlots (. d :s0) (. d :s1) (. d :s2) true true true))
+
+(defn ^:total ^bool dirty-slot-needs-row [^DirtySlots d ^u8 slot ^usize row]
+  (let [all (if (= slot 0u8) (. d :all0)
+              (if (= slot 1u8) (. d :all1) (. d :all2)))
+        mask (if (= slot 0u8) (. d :s0)
+               (if (= slot 1u8) (. d :s1) (. d :s2)))]
+    (if all
+      true
+      (if (< row 64usize)
+        (not= (bit-and mask (shl 1u64 (as u64 row))) 0u64)
+        true))))
+
+(defn ^:total ^DirtySlots dirty-clear-slot [^DirtySlots d ^u8 slot]
+  (if (= slot 0u8)
+    (DirtySlots 0u64 (. d :s1) (. d :s2) false (. d :all1) (. d :all2))
+    (if (= slot 1u8)
+      (DirtySlots (. d :s0) 0u64 (. d :s2) (. d :all0) false (. d :all2))
+      (DirtySlots (. d :s0) (. d :s1) 0u64 (. d :all0) (. d :all1) false))))

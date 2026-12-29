@@ -1,0 +1,70 @@
+load("@rules_zig//zig:defs.bzl", "zig_library", "zig_test")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_library")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_library(
+    name = "alg_malm",
+    srcs = glob(["alg/*.malm"]),
+)
+
+[
+    malm_emit(
+        name = name + "_zig",
+        src = "alg/" + name + ".malm",
+        out_name = name + "_malm.zig",
+        rt = "malm_rt",
+    )
+    for name in [
+        "search",
+        "prefix_index",
+        "ring_grid",
+        "dirty_clip",
+        "fuzzy_core",
+        "containers",
+    ]
+]
+
+[
+    zig_library(
+        name = name,
+        import_name = "malm_" + name,
+        main = ":" + name + "_zig",
+        deps = ["//projects/virke:malm_rt"],
+    )
+    for name in [
+        "search",
+        "prefix_index",
+        "ring_grid",
+        "dirty_clip",
+        "fuzzy_core",
+        "containers",
+    ]
+]
+
+[
+    zig_library(
+        name = name,
+        import_name = "malm_" + name,
+        main = "ds/" + name + ".zig",
+    )
+    for name in [
+        "static_int_map",
+        "byte_ring",
+        "diff_screen",
+        "neon_q8",
+    ]
+]
+
+[
+    zig_test(
+        name = name + "_test",
+        main = "ds/" + name + ".zig",
+    )
+    for name in [
+        "static_int_map",
+        "byte_ring",
+        "diff_screen",
+        "neon_q8",
+    ]
+]

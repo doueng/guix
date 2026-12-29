@@ -1,0 +1,118 @@
+;; Generic containers using Malm's new defgeneric features:
+;; - Pow2Ring: power-of-2 bitmask ring enforced statically via `bit-and` in :requires
+;; - MinHeap: binary min-heap using constrained `^:ord K` generic type parameter
+
+(defgeneric Pow2Ring [T ^usize cap]
+  {:requires [(> cap 0usize) (= (bit-and cap (- cap 1usize)) 0usize)]}
+
+  (defstruct Pow2Ring [^(buf T) items ^usize head ^usize count ^u64 dropped]
+    {:invariant [(<= count cap)
+                 (or (= (len items) 0usize) (= (len items) cap))
+                 (< head cap)]
+     :defaults {:items (empty-buf T) :head 0usize :count 0usize :dropped 0u64}})
+
+  (defn ^:alloc ^bool push [^(&mut Pow2Ring) self ^T item]
+    (let [mask (- cap 1usize)]
+      (if (= (len (. self :items)) 0usize)
+        (if-some [fresh (alloc T cap)]
+          (do (set! (. self :items) fresh)
+              (set! (aget (. self :items) 0usize) item)
+              (set! (. self :head) 0usize)
+              (set! (. self :count) 1usize)
+              true)
+          (do (set! (. self :dropped) (+% (. self :dropped) 1u64))
+              false))
+        (if (= (. self :count) cap)
+          (do (set! (. self :dropped) (+% (. self :dropped) 1u64))
+              false)
+          (let [slot (bit-and (+% (. self :head) (. self :count)) mask)]
+            (set! (aget (. self :items) slot) item)
+            (set! (. self :count) (+ (. self :count) 1usize))
+            true)))))
+
+  (defn ^(? T) pop [^(&mut Pow2Ring) self]
+    (if (= (. self :count) 0usize)
+      nil
+      (let [mask (- cap 1usize)
+            item (aget (. self :items) (. self :head))]
+        (set! (. self :head) (bit-and (+% (. self :head) 1usize) mask))
+        (set! (. self :count) (- (. self :count) 1usize))
+        (some item))))
+
+  (defn ^:alloc ^void deinit [^(&mut Pow2Ring) self]
+    (free! (. self :items))
+    (set! self (Pow2Ring (empty-buf T) 0usize 0usize 0u64))))
+
+(defgeneric MinHeap [^:ord K V ^usize cap]
+  {:requires [(> cap 0usize)]}
+
+  (defstruct MinHeap [^(buf K) keys ^(buf V) vals ^usize len]
+    {:invariant [(<= len cap)]
+     :defaults {:keys (empty-buf K) :vals (empty-buf V) :len 0usize}})
+
+  (defn ^:alloc ^bool init [^(&mut MinHeap) self]
+    (if-some [ks (alloc K cap)]
+      (if-some [vs (alloc V cap)]
+        (do (set! (. self :keys) ks)
+            (set! (. self :vals) vs)
+            (set! (. self :len) 0usize)
+            true)
+        (do (free! ks) false))
+      false))
+
+  (defn ^bool push [^(&mut MinHeap) self ^K key ^V val]
+    (if (or (>= (. self :len) cap) (< (len (. self :keys)) cap))
+      false
+      (let [idx (. self :len)]
+        (set! (aget (. self :keys) idx) key)
+        (set! (aget (. self :vals) idx) val)
+        (set! (. self :len) (+ idx 1usize))
+        (loop [^usize i idx] {:bound i}
+          (if (> i 0usize)
+            (let [p (quot (- i 1usize) 2usize)
+                  pk (aget (. self :keys) p)
+                  ik (aget (. self :keys) i)]
+              (if (< ik pk)
+                (let [pv (aget (. self :vals) p)
+                      iv (aget (. self :vals) i)]
+                  (set! (aget (. self :keys) p) ik)
+                  (set! (aget (. self :vals) p) iv)
+                  (set! (aget (. self :keys) i) pk)
+                  (set! (aget (. self :vals) i) pv)
+                  (recur p))
+                true))
+            true)))))
+
+  (defn ^(? V) pop-min [^(&mut MinHeap) self]
+    (if (= (. self :len) 0usize)
+      nil
+      (let [top (aget (. self :vals) 0usize)
+            last-idx (- (. self :len) 1usize)]
+        (set! (. self :len) last-idx)
+        (if (> last-idx 0usize)
+          (do (set! (aget (. self :keys) 0usize) (aget (. self :keys) last-idx))
+              (set! (aget (. self :vals) 0usize) (aget (. self :vals) last-idx))
+              (loop [^usize i 0usize] {:bound (- last-idx i)}
+                (let [l (+ (* 2usize i) 1usize)]
+                  (if (< l last-idx)
+                    (let [r (+ l 1usize)
+                          best (if (and (< r last-idx)
+                                        (< (aget (. self :keys) r) (aget (. self :keys) l)))
+                                 r l)]
+                      (if (< (aget (. self :keys) best) (aget (. self :keys) i))
+                        (let [ik (aget (. self :keys) i)
+                              iv (aget (. self :vals) i)]
+                          (set! (aget (. self :keys) i) (aget (. self :keys) best))
+                          (set! (aget (. self :vals) i) (aget (. self :vals) best))
+                          (set! (aget (. self :keys) best) ik)
+                          (set! (aget (. self :vals) best) iv)
+                          (recur best))
+                        true))
+                    true))))
+          true)
+        (some top))))
+
+  (defn ^:alloc ^void deinit [^(&mut MinHeap) self]
+    (free! (. self :keys))
+    (free! (. self :vals))
+    (set! self (MinHeap (empty-buf K) (empty-buf V) 0usize))))

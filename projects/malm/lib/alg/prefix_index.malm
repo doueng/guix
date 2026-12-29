@@ -1,0 +1,135 @@
+;; Z3-verified prefix-sum virtual-list & interval-rank index.
+;; Powers O(log N) virtual list viewport lookup (jjui) and O(log F) fold navigation (tern).
+
+(defconst ^u64 U64-MAX 0xffffffffffffffffu64)
+
+(defstruct PrefixRange
+  [^u64 a ^u64 z ^u64 hidden-before])
+
+(defstruct RowHit
+  [^usize idx ^u64 sub-offset])
+
+;; Given prefix-sum offsets of length N+1 where offsets[i] is the starting
+;; virtual row of item i and offsets[N] is total rows, locate item i such that
+;; offsets[i] <= target < offsets[i+1] in O(log N).
+(defn ^:total ^(? RowHit) locate-offset
+  [^(slice u64) offsets ^u64 target]
+  {:ensures {:valid (if-some [h %] (and (> (len offsets) 1usize) (< (+ (. h :idx) 1usize) (len offsets))) true)}}
+  (let [m (len offsets)]
+    (if (<= m 1usize)
+      nil
+      (let [n (- m 1usize)
+            total (aget offsets n)]
+        (if (>= target total)
+          nil
+          (loop [^usize lo 0usize ^usize hi n]
+            {:invariant {:ordered (<= lo hi)
+                         :hi-bound (<= hi n)}
+             :variant (- hi lo)}
+            (if (< lo hi)
+              (let [mid (+ lo (quot (- hi lo) 2usize))]
+                (if (<= (aget offsets (+ mid 1usize)) target)
+                  (recur (+ mid 1usize) hi)
+                  (recur lo mid)))
+              (if (< lo n)
+                (let [base (aget offsets lo)
+                      sub (if (>= target base) (- target base) 0u64)]
+                  (some (RowHit lo sub)))
+                nil))))))))
+
+;; Smallest index i in sorted disjoint PrefixRange slice with ranges[i].z >= l.
+(defn ^:total ^usize range-lower-bound-z
+  [^(slice PrefixRange) ranges ^u64 l]
+  {:ensures {:in-bounds (<= % (len ranges))}}
+  (let [n (len ranges)]
+    (loop [^usize lo 0usize ^usize hi n]
+      {:invariant {:ordered (<= lo hi)
+                   :hi-in-bounds (<= hi n)}
+       :variant (- hi lo)}
+      (if (< lo hi)
+        (let [mid (+ lo (quot (- hi lo) 2usize))
+              r (aget ranges mid)]
+          (if (< (. r :z) l)
+            (recur (+ mid 1usize) hi)
+            (recur lo mid)))
+        lo))))
+
+;; Total number of hidden lines strictly before line L, in O(log F).
+;; Assumes ranges are sorted, disjoint, a <= z, and r.hidden-before equals the
+;; sum of (z_j - a_j + 1) for j < i.
+(defn ^:total ^u64 hidden-before-line
+  [^(slice PrefixRange) ranges ^u64 l]
+  {:ensures {:le-l (<= % l)}}
+  (let [n (len ranges)
+        idx (range-lower-bound-z ranges l)]
+    (if (= idx n)
+      (if (= n 0usize)
+        0u64
+        (let [last-r (aget ranges (- n 1usize))
+              la (. last-r :a)
+              lz (. last-r :z)
+              span (if (<= la lz)
+                     (let [d (- lz la)]
+                       (if (= d U64-MAX) U64-MAX (+ d 1u64)))
+                     0u64)
+              hb (. last-r :hidden-before)
+              tot (if (> span (- U64-MAX hb)) U64-MAX (+ hb span))]
+          (min tot l)))
+      (let [r (aget ranges idx)
+            hb (. r :hidden-before)
+            ra (. r :a)]
+        (if (<= l ra)
+          (min hb l)
+          (let [partial (- l ra)
+                tot (if (> partial (- U64-MAX hb)) U64-MAX (+ hb partial))]
+            (min tot l)))))))
+
+;; Number of visible (unhidden) lines in [a, b) in O(log F).
+(defn ^:total ^u64 visible-count
+  [^(slice PrefixRange) ranges ^u64 a ^u64 b]
+  {:ensures {:at-most-span (<= % (if (<= b a) 0u64 (- b a)))}}
+  (if (<= b a)
+    0u64
+    (let [span (- b a)
+          ha (hidden-before-line ranges a)
+          hb (hidden-before-line ranges b)
+          hid (if (>= hb ha) (- hb ha) 0u64)]
+      (if (>= span hid) (- span hid) 0u64))))
+
+;; Line index L such that visible-count(ranges, 0, L) == rank (or clamped to last),
+;; in O(log F). For a fold range r at index i, the number of visible lines strictly
+;; before r.a is r.a - r.hidden-before.
+(defn ^:total ^u64 nth-visible-line
+  [^(slice PrefixRange) ranges ^u64 rank ^u64 last-line]
+  {:ensures {:bounded (<= % last-line)}}
+  (let [n (len ranges)]
+    (if (= n 0usize)
+      (min rank last-line)
+      ;; Binary search for the first range i whose visible lines before r.a > rank.
+      (let [idx (loop [^usize lo 0usize ^usize hi n]
+                  {:invariant {:ordered (<= lo hi)
+                               :hi-in-bounds (<= hi n)}
+                   :variant (- hi lo)}
+                  (if (< lo hi)
+                    (let [mid (+ lo (quot (- hi lo) 2usize))
+                          r (aget ranges mid)
+                          ra (. r :a)
+                          hb (. r :hidden-before)
+                          vis-before (if (>= ra hb) (- ra hb) 0u64)]
+                      (if (<= vis-before rank)
+                        (recur (+ mid 1usize) hi)
+                        (recur lo mid)))
+                    lo))
+            hidden-total (if (= idx 0usize)
+                           0u64
+                           (let [prev-r (aget ranges (- idx 1usize))
+                                 pa (. prev-r :a)
+                                 pz (. prev-r :z)
+                                 pspan (if (<= pa pz)
+                                         (let [d (- pz pa)]
+                                           (if (= d U64-MAX) U64-MAX (+ d 1u64)))
+                                         0u64)
+                                 phb (. prev-r :hidden-before)]
+                             (if (> pspan (- U64-MAX phb)) U64-MAX (+ phb pspan))))
+            cand (if (> hidden-total (- U64-MAX rank)) U64-MAX (+ rank hidden-total))]
+        (min cand last-line)))))

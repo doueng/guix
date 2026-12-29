@@ -120,6 +120,10 @@
    ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [x (Box/mk 1)] 1))" "error E241: Box/mk: cannot tell T, n of Box here"]
    ["(defgeneric Box [T ^u8 n] {:requires [(> n 0)]} (defstruct Box [^T v]) (defn ^Box mk [^T v] (Box v)) (defn ^T get [^Box x] (. x :v)) (defn- ^T hid [^Box x] (. x :v)))\n(defn ^i32 main [] (let [^(Box i32 2) x (Box/mk 1)] (Box/get x 1)))" "error E209"]
    ["(defgeneric G [T] (defstruct G [^T v]) (defn ^bool same [^G a ^T x] (= (. a :v) x)))\n(defn ^i32 main [] 1)" "error E203: = cannot compare T"]
+   ["(defgeneric G [^:ord K] (defstruct G [^K v]) (defn ^bool lt [^G a ^K x] (< (. a :v) x)))\n(defstruct P [^i32 x])\n(defn ^i32 main [] (let [^(G P) g (G (P 1))] 1))" "error E206: P does not satisfy ^:ord"]
+   ["(defgeneric G [^:eq K] (defstruct G [^K v]) (defn ^bool same [^G a ^K x] (= (. a :v) x)))\n(defn ^i32 main [] (let [^(G (buf u8)) g (G (empty-buf u8))] 1))" "error E206: (buf u8) does not satisfy ^:eq"]
+   ["(defgeneric G [^:pow T] (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E220: unknown flag ^:pow"]
+   ["(defgeneric G [T ^u8 n] {:requires [(> n 0) (= (bit-and n (- n 1)) 0)]} (defstruct G [^T v]))\n(defn ^i32 main [] (let [^(G i32 3) g (G 1)] 1))" "error E231: (G i32 3) breaks G's :requires"]
    ["(defgeneric G [T] (defn ^i32 f [] 1))\n(defn ^i32 main [] 1)" "error E207: defgeneric G wants one (defstruct G ...)"]
    ["(defgeneric G [T ^f32 x] (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E204: a value parameter wants an integer type"]
    ["(defgeneric G [T ^u8 n] {:requires [(> (quot n 2) 0)]} (defstruct G [^T v]))\n(defn ^i32 main [] 1)" "error E220: a generic's :requires"]
@@ -183,7 +187,8 @@
    "(defunion U [:a] [:b i32])\n(defn ^bool f [^U u] (and (= :a u) (not= [:b 1] u)))\n(defn ^i32 main [] 1)"
    "(defunion U [:a] [:b i32])\n(defn ^U f [^bool c] (if c [:b 1] :a))\n(defn ^i32 main [] 1)"
    "(defenum K u8 [:a :b])\n(defstruct P [^K k ^i32 n])\n(defarray Ps 3 P)\n(defstruct Q [^Ps ps ^(? u16) l] {:defaults {:ps (array-repeat Ps (P :b 0)) :l nil}})\n(defn ^i32 main [] 1)"
-   "(deferror E [:x :y])\n(defn ^(! void E) f [^i32 a] (if (> a 0) (ok) (err :y)))\n(defn ^(! i32 E) g [] (try! (f 1)) (ok 2))\n(defn ^i32 main [] (match (g) [:ok v] v [:err e] (match e :x 0 :y 1)))"])
+   "(deferror E [:x :y])\n(defn ^(! void E) f [^i32 a] (if (> a 0) (ok) (err :y)))\n(defn ^(! i32 E) g [] (try! (f 1)) (ok 2))\n(defn ^i32 main [] (match (g) [:ok v] v [:err e] (match e :x 0 :y 1)))"
+   "(defgeneric OrdBox [^:ord K V ^usize cap] {:requires [(> cap 0usize) (= (bit-and cap (- cap 1usize)) 0usize)]} (defstruct OrdBox [^K k ^V v]) (defn ^OrdBox mk [^K k ^V v] (OrdBox k v)) (defn ^bool lt [^OrdBox a ^OrdBox b] (< (. a :k) (. b :k))) (defn ^bool eqk [^OrdBox a ^OrdBox b] (= (. a :k) (. b :k))))\n(defn ^i32 main [] (let [^(OrdBox i32 u64 4) a (OrdBox/mk 1 10) ^(OrdBox i32 u64 4) b (OrdBox/mk 2 20)] (if (and (OrdBox/lt a b) (not (OrdBox/eqk a b))) 1 0)))"])
 
 (defn outcome [src]
   (try (m/checked src) "accepted"
