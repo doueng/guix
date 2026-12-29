@@ -510,6 +510,12 @@ pub const Compositor = struct {
         if (self.animating) wait = @min(wait, 8);
         if (self.nc.wl.clipReadActive()) wait = @min(wait, 4);
         if (self.nc.sao.state == .settling) wait = @min(wait, 50);
+        if (!self.cursor_hidden and self.cursor_hide_idle_ms > 0) {
+            const elapsed = self.nowMs() - self.cursor_last_move_ms;
+            const left = self.cursor_hide_idle_ms - elapsed;
+            const clamped: i32 = if (left <= 0) 0 else @intCast(@min(left, @as(i64, wait)));
+            wait = @min(wait, clamped);
+        }
         for (self.windows) |w| {
             if (w.used and w.awaiting_initial) wait = @min(wait, @as(i32, @intCast(limits.initial_configure_ms)));
         }

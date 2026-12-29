@@ -745,6 +745,22 @@ fn waitpidAmongFibers(x: X) E!Value {
     const status: ?*c_int = @ptrFromInt(x[1]);
     const flags: c_int = @truncate(@as(i64, @bitCast(x[2])));
     const nohang: c_int = 1;
+    const wuntraced: c_int = 2;
+    if (flags & nohang == 0 and fiber.others() and pid > 0) {
+        const pfd_rc = std.os.linux.syscall2(.pidfd_open, @as(usize, @intCast(pid)), 0);
+        if (std.os.linux.errno(pfd_rc) == .SUCCESS) {
+            const pfd: std.posix.fd_t = @intCast(pfd_rc);
+            defer _ = std.os.linux.close(pfd);
+            // pidfd wakes immediately on exit; when WUNTRACED is requested, also check
+            // at a gentle 250 ms cadence (4 Hz instead of 50 Hz) for SIGTSTP stops.
+            const wait_ms: i64 = if (flags & wuntraced != 0) 250 else -1;
+            while (fiber.others()) {
+                const rc = shims.waitpid_(pid, status, flags | nohang);
+                if (rc != 0) return num.makeLong(rc);
+                _ = try fiber.park(0, pfd, std.posix.POLL.IN, wait_ms);
+            }
+        }
+    }
     var ms: i64 = 1;
     while (flags & nohang == 0 and fiber.others()) {
         const rc = shims.waitpid_(pid, status, flags | nohang);

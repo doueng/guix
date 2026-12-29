@@ -1382,11 +1382,33 @@
     (core/set-leader-active! nil)
     (sync-scene!)))
 
+(defn next-wait-ms
+  "Compute the epoll timeout for segel's main loop: 500 ms when idle, clamped
+  to the nearest active UI/dropdown/housekeeping deadline so idle CPU wakeups
+  drop from 62.5 Hz to ~2 Hz without adding latency to animations or timers."
+  [now last-housekeeping ui drop-at drop-ms]
+  (let [clamp (fn [cur deadline]
+                (if deadline
+                  (min cur (max 0 (- deadline now)))
+                  cur))
+        {:keys [osd osd-until notifications leader-panel]} ui
+        w (clamp 500 (+ last-housekeeping 500))
+        w (if osd (clamp w osd-until) w)
+        w (clamp w (:until leader-panel))
+        w (reduce (fn [acc n] (clamp acc (:expires-at n))) w notifications)
+        w (if drop-at
+            (let [drop-done-ms (+ (quot drop-at 1000) drop-ms 40)]
+              (min w (max 0 (- drop-done-ms (quot (core/clock-us) 1000)))))
+            w)]
+    (int (max 0 (min 500 w)))))
+
 (defn main []
   (init-runtime!)
-  (loop [tick 0]
+  (loop [last-housekeeping 0]
     (when (core/running?)
-      (let [events (core/step! 16)]
+      (let [wait-ms (next-wait-ms (System/currentTimeMillis) last-housekeeping @ui-state
+                                  @dropdown-leaving-at (state/drop-ms @wm))
+            events (core/step! wait-ms)]
         (doseq [ev events]
           (handle-event! ev))
         (poll-clipboard!)
@@ -1403,10 +1425,12 @@
                        osd-expired? (assoc :osd nil)
                        notif-expired? (update :notifications
                                               #(vec (remove (fn [n] (and (:expires-at n) (>= now (:expires-at n)))) %))))))
-            (sync-scene!)))
-        (when (zero? (mod tick 30))
-          (maybe-hot-reload!)
-          (save-snapshot!)
-          (expire-restore!)
-          (release-awaiting!))
-        (recur (inc tick))))))
+            (sync-scene!))
+          (if (>= (- now last-housekeeping) 500)
+            (do
+              (maybe-hot-reload!)
+              (save-snapshot!)
+              (expire-restore!)
+              (release-awaiting!)
+              (recur now))
+            (recur last-housekeeping)))))))

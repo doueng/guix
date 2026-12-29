@@ -269,7 +269,9 @@
 
 (defn- wait-future
   [f ms]
-  (try (if (= ::pending (deref f ms ::pending)) ::pending ::done)
+  (try (if ms
+         (if (= ::pending (deref f ms ::pending)) ::pending ::done)
+         (do (deref f) ::done))
        (catch java.util.concurrent.ExecutionException _ ::done)
        (catch java.util.concurrent.CancellationException _ ::done)))
 
@@ -278,7 +280,7 @@
   (let [^Thread t @(:thread job)]
     (swap! st/current-threads conj t)
     (try
-      (loop [] (when (= ::pending (wait-future (:future job) 50)) (recur)))
+      (wait-future (:future job) nil)
       (catch InterruptedException _
         (.interrupt t)
         (loop [n 0]

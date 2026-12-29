@@ -77,7 +77,9 @@
               (interrupt!)
               (when-let [w @worker] (.interrupt ^Thread w))))
     (let [r (loop []
-              (let [r (try (deref fut 50 ::pending)
+              (let [r (try (if @interrupted-at
+                             (deref fut 50 ::pending)
+                             (deref fut))
                            (catch InterruptedException _
                              (when-let [f @st/interrupt-hook] (f))
                              ::pending))]
