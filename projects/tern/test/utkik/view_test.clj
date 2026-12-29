@@ -152,6 +152,8 @@
                           (:missions st)))
               (and (covers? ov-doc (count ov-lines))
                    (covers? ch-doc (count ch-lines))
+                   (every? #(not (str/includes? % "\n")) ov-lines)
+                   (every? #(not (str/includes? % "\n")) ch-lines)
                    (every? #(<= 0 % (dec (count ov-lines))) (keys ov-targets))
                    (every? #(<= 0 % (dec (count ch-lines))) (keys ch-targets))
                    (= expect-ids mission-target-ids)

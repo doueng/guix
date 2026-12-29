@@ -137,11 +137,12 @@
 
 (defn- add-row! [b {:keys [id title right source tone unseen?]} target]
   (let [g (get glyphs tone "·")
-        text (str (if unseen? "•" " ") g " " id " " (when (seq source) (str "[" source "] ")) title (when (seq right) (str "  " right)))]
+        clean-title (one-line title)
+        text (str (if unseen? "•" " ") g " " id " " (when (seq source) (str "[" source "] ")) clean-title (when (seq right) (str "  " right)))]
     (add-entry! b [text]
                 (fn [line _]
                   (doc/block :row line {:tone tone :flags (if unseen? doc/flag-unseen 0)}
-                             (str id) (one-line title) (str (or right "")) (str (or source ""))))
+                             (str id) clean-title (str (or right "")) (str (or source ""))))
                 target)))
 
 (defn- add-card! [b {:keys [kind id title depth] :or {depth 1}} target]
@@ -151,9 +152,10 @@
 
 (defn- add-option! [b {:keys [n text recommended? picked? depth] :or {depth 1}} target]
   (let [flags (bit-or (if recommended? doc/flag-recommended 0) (if picked? doc/flag-picked 0))
-        line-s (str "   " n ". " text (when recommended? " (recommended)") (when picked? " <- picked"))]
+        clean (one-line text)
+        line-s (str "   " n ". " clean (when recommended? " (recommended)") (when picked? " <- picked"))]
     (add-entry! b [line-s]
-                (fn [line _] (doc/block :option line {:depth depth :flags flags} (str n ".") (one-line text)))
+                (fn [line _] (doc/block :option line {:depth depth :flags flags} (str n ".") clean))
                 target)))
 
 (defn- add-prose! [b text & [{:keys [bullet indent depth target] :or {bullet "" indent 0 depth 0}}]]

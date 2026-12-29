@@ -115,6 +115,7 @@
     (swap! desk assoc :overview-view rendered)
     (show-glass! overview-buf (:text rendered)
                  :doc (:doc rendered)
+                 :wrap false
                  :cursor-line target-line
                  :reset-top? (not (:loaded? st)))))
 
@@ -164,7 +165,7 @@
    - Bottom Kaj-paired pane: `*utkik overview*` (fixed height, never scrolls away)."
   []
   (when-not (handle-of chat-buf) (show-glass! chat-buf ""))
-  (when-not (handle-of overview-buf) (show-glass! overview-buf "Connecting to utkik…"))
+  (when-not (handle-of overview-buf) (show-glass! overview-buf "Connecting to utkik…" :wrap false))
   (let [top-name (if (:help? @desk) help-buf chat-buf)
         top-h (or (handle-of top-name) (handle-of chat-buf))]
     (if (laid-out?)
