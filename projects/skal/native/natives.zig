@@ -8,6 +8,7 @@ const Value = api.value.Value;
 const E = api.err.Error;
 pub const width = @import("width.zig");
 const sgtg2 = @import("sgtg2.zig");
+const fuzzy = @import("malm_fuzzy");
 
 fn keymapEdnF(args: []Value) E!Value {
     if (args.len != 0) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/keymap-edn", .{args.len});
@@ -163,6 +164,80 @@ fn sgtg2HandOffF(args: []Value) E!Value {
     return if (sgtg2.global.handOff()) .true else .false;
 }
 
+fn fuzzySearchF(args: []Value) E!Value {
+    if (args.len < 2 or args.len > 3) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/fuzzy-search", .{args.len});
+    const cands_v = args[0];
+    if (!cands_v.is(.vector)) return api.err.throwf(.IllegalArgumentException, "fuzzy-search expects a vector of candidates", .{});
+    if (!args[1].is(.string)) return api.err.throwf(.IllegalArgumentException, "fuzzy-search expects a query string", .{});
+    const limit: usize = if (args.len == 3 and args[2] != .nil) blk: {
+        if (!args[2].isFix()) return api.err.throwf(.IllegalArgumentException, "fuzzy-search limit must be an integer", .{});
+        const lv = args[2].fix();
+        break :blk if (lv > 0) @intCast(lv) else 0;
+    } else 0;
+
+    const n = api.coll.vecCount(cands_v);
+    const query = api.str.bytesOf(args[1]);
+    const kw_line = try api.ns.kw("line");
+    const kw_lower = try api.ns.kw("lower");
+    const kw_score = try api.ns.kw("score");
+    const kw_pos = try api.ns.kw("pos");
+
+    const alloc = std.heap.page_allocator;
+    const lines = alloc.alloc([]const u8, n) catch return api.err.throwf(.OutOfMemoryError, "fuzzy-search: oom", .{});
+    defer alloc.free(lines);
+    const lowers = alloc.alloc([]const u8, n) catch return api.err.throwf(.OutOfMemoryError, "fuzzy-search: oom", .{});
+    defer alloc.free(lowers);
+    const line_vals = alloc.alloc(Value, n) catch return api.err.throwf(.OutOfMemoryError, "fuzzy-search: oom", .{});
+    defer alloc.free(line_vals);
+
+    for (0..n) |i| {
+        const item = api.coll.vecNth(cands_v, @intCast(i));
+        if (item.is(.string)) {
+            line_vals[i] = item;
+            const b = api.str.bytesOf(item);
+            lines[i] = b;
+            lowers[i] = b;
+        } else {
+            const lv = try api.coll.mapGet(item, kw_line, .nil);
+            const lowv = try api.coll.mapGet(item, kw_lower, lv);
+            line_vals[i] = lv;
+            lines[i] = if (lv.is(.string)) api.str.bytesOf(lv) else "";
+            lowers[i] = if (lowv.is(.string)) api.str.bytesOf(lowv) else lines[i];
+        }
+    }
+
+    var hits = fuzzy.searchTopK(alloc, lines, lowers, query, limit) catch return api.err.throwf(.OutOfMemoryError, "fuzzy-search: oom", .{});
+    defer hits.deinit(alloc);
+
+    var parsed = fuzzy.parseQuery(alloc, query) catch return api.err.throwf(.OutOfMemoryError, "fuzzy-search: oom", .{});
+    defer parsed.deinit(alloc);
+
+    var pos_u32: std.ArrayList(u32) = .empty;
+    defer pos_u32.deinit(alloc);
+    var pos_vals: std.ArrayList(Value) = .empty;
+    defer pos_vals.deinit(alloc);
+
+    const out_vals = alloc.alloc(Value, hits.items.len) catch return api.err.throwf(.OutOfMemoryError, "fuzzy-search: oom", .{});
+    defer alloc.free(out_vals);
+
+    for (hits.items, 0..) |hit, hi| {
+        pos_u32.clearRetainingCapacity();
+        if (parsed.sets.items.len > 0) {
+            _ = fuzzy.matchParsed(&parsed, lines[hit.idx], lowers[hit.idx], &pos_u32, alloc) catch {};
+        }
+        pos_vals.clearRetainingCapacity();
+        pos_vals.ensureTotalCapacity(alloc, pos_u32.items.len) catch return api.err.throwf(.OutOfMemoryError, "fuzzy-search: oom", .{});
+        for (pos_u32.items) |p| pos_vals.appendAssumeCapacity(Value.makeFix(@intCast(p)));
+        const pos_vec = try api.coll.vectorFrom(pos_vals.items);
+        out_vals[hi] = try api.coll.mapFromKvs(&.{
+            kw_line,  line_vals[hit.idx],
+            kw_score, Value.makeFix(hit.score),
+            kw_pos,   pos_vec,
+        }, false);
+    }
+    return api.coll.vectorFrom(out_vals);
+}
+
 fn sgtg2TakeBackF(args: []Value) E!Value {
     if (args.len != 1) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/sgtg2-take-back!", .{args.len});
     if (!args[0].isFix()) return api.err.throwf(.IllegalArgumentException, "sgtg2-take-back! takes an fd", .{});
@@ -177,6 +252,7 @@ pub fn register() !void {
     _ = try api.ns.defNative(native_ns, "proc-info", try api.builtins.makeNative("skal.native/proc-info", procInfoF));
     _ = try api.ns.defNative(native_ns, "display-width", try api.builtins.makeNative("skal.native/display-width", displayWidthF));
     _ = try api.ns.defNative(native_ns, "cut", try api.builtins.makeNative("skal.native/cut", cutF));
+    _ = try api.ns.defNative(native_ns, "fuzzy-search", try api.builtins.makeNative("skal.native/fuzzy-search", fuzzySearchF));
     _ = try api.ns.defNative(native_ns, "sgtg2-active?", try api.builtins.makeNative("skal.native/sgtg2-active?", sgtg2ActiveF));
     _ = try api.ns.defNative(native_ns, "sgtg2-put-value!", try api.builtins.makeNative("skal.native/sgtg2-put-value!", sgtg2PutValueF));
     _ = try api.ns.defNative(native_ns, "sgtg2-hand-off!", try api.builtins.makeNative("skal.native/sgtg2-hand-off!", sgtg2HandOffF));

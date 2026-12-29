@@ -75,90 +75,6 @@
      :closes? (and code? (not (:in-string? start)))
      :code? (and code? (not (:in-string? end)))}))
 
-(defn close
-  "s with each open form closed at the end of the last line before a line
-  indented at or left of its opening bracket, or at the very end. nil when a
-  string is still open."
-  [s]
-  (loop [lines (vec (str/split s #"\n" -1)) i 0 last-code nil]
-    (let [text (str/join "\n" lines)
-          offs (line-offsets lines)]
-      (if (= i (count lines))
-        (let [st (scan text (count text))]
-          (when-not (:in-string? st)
-            (let [closers (map (comp closer :ch) (rseq (:stack st)))]
-              (str/join "\n" (cond-> lines last-code (update (:i last-code) append-closers (:comment last-code) closers))))))
-        (let [{:keys [start comment closes? code?]} (line-info text lines offs i)
-              line (nth lines i)
-              shut (when (and closes? last-code)
-                     (let [k (indent-of line)
-                           raw-shut (vec (drop-while #(< (col text (:open %)) k) (:stack start)))
-                           lead (leading-closers line)]
-                       (if (empty? lead)
-                         (rseq raw-shut)
-                         (let [rstack (vec (rseq (:stack start)))
-                               s (count raw-shut)
-                               l (count lead)
-                               matches? (fn [m]
-                                          (and (<= (+ m l) (count rstack))
-                                               (every? (fn [idx]
-                                                         (= (nth lead idx) (closer (:ch (nth rstack (+ m idx))))))
-                                                       (range l))))
-                               base (max 0 (- s l))
-                               m (or (first (filter matches? (range base -1 -1)))
-                                     (first (filter matches? (range (inc base) (inc s)))))]
-                           (if m (take m (rseq raw-shut)) ())))))]
-          (recur (cond-> lines (seq shut) (update (:i last-code) append-closers (:comment last-code) (map (comp closer :ch) shut)))
-                 (inc i)
-                 (if code? {:i i :comment comment} last-code)))))))
-
-(def body-forms
-  #{"def" "defn" "defn-" "defmacro" "defmethod" "defmulti" "defonce" "defprotocol"
-    "defrecord" "deftype" "deftest" "defspec" "fn" "let" "letfn" "loop"
-    "binding" "when" "when-not" "when-let" "when-some" "when-first" "if-let" "if-some"
-    "if" "if-not" "do" "doseq" "dotimes" "doto" "for" "case"
-    "cond" "condp" "cond->" "cond->>" "try" "catch" "finally" "ns"
-    "with-open" "with-redefs" "testing" "comment" "future" "locking" "reify" "proxy"
-    "extend-type" "extend-protocol" "go" "go-loop" "thread" "while" "with-out-str"})
-
-(defn- body-form? [^String sym]
-  (let [bare (if-let [i (str/last-index-of sym "/")] (subs sym (inc i)) sym)]
-    (or (contains? body-forms bare) (str/starts-with? bare "def") (str/starts-with? bare "with-"))))
-
-
-(defn want-indent
-  "The column for the line starting at ls in s, from the forms before it:
-  two in for a body form such as defn or let, under the first argument when
-  it shares the head's line, else one in; one in under [ or {; 0 outside."
-  [^String s ls]
-  (if-let [{:keys [open ch kids]} (peek (:stack (scan s ls)))]
-    (let [ocol (col s open)
-          [head second] kids]
-      (cond (not= ch \() (inc ocol)
-            (or (nil? head) (not= :atom (:kind head))) (inc ocol)
-            :else (let [sym (subs s (:start head) (:end head))]
-                    (cond (body-form? sym) (+ ocol 2)
-                          (str/starts-with? sym ":") (inc ocol)
-                          (and second (= (line-start-of s (:start second)) (line-start-of s (:start head))))
-                          (col s (:start second))
-                          :else (inc ocol)))))
-    0))
-
-(defn indent
-  [s]
-  (want-indent (str s "\n") (inc (count s))))
-
-(defn form-lines
-  [s l]
-  (let [lines (vec (str/split s #"\n" -1))
-        offs (line-offsets lines)
-        open-after? (fn [i] (and (<= 0 i)
-                                 (let [e (scan s (+ (offs i) (count (nth lines i))))]
-                                   (or (seq (:stack e)) (:in-string? e)))))
-        from (loop [i l] (if (open-after? (dec i)) (recur (dec i)) i))
-        to (loop [i l] (if (and (< i (dec (count lines))) (open-after? i)) (recur (inc i)) i))]
-    [from to]))
-
 (defn- scan-line-step
   "Advance incremental reader state {:stack :in-string?} across a single LINE
   at line-index L-IDX (no full-buffer rejoin or rescan from offset 0).
@@ -209,6 +125,113 @@
                        (add-kid stack {:line l-idx :col i :kind :atom :sym (subs line i (min e n))})
                        false nil
                        cmt)))))))))
+
+(defn close
+  "s with each open form closed at the end of the last line before a line
+  indented at or left of its opening bracket, or at the very end. nil when a
+  string is still open. Single-pass O(N) incremental scan."
+  [s]
+  (let [raw-lines (vec (str/split s #"\n" -1))
+        nlines (count raw-lines)]
+    (loop [lines raw-lines
+           i 0
+           st {:stack [] :in-string? false :str-start nil}
+           last-code nil]
+      (if (= i nlines)
+        (when-not (:in-string? st)
+          (let [closers (map (comp closer :ch) (rseq (:stack st)))]
+            (str/join "\n" (cond-> lines
+                             (and last-code (seq closers))
+                             (update (:i last-code) append-closers (:comment last-code) closers)))))
+        (let [line (nth lines i)
+              st-end0 (scan-line-step st line i)
+              cmt (:comment st-end0)
+              has-code? (not (str/blank? (subs line 0 (or cmt (count line)))))
+              closes? (and has-code? (not (:in-string? st)))
+              shut (when (and closes? last-code (seq (:stack st)))
+                     (let [k (indent-of line)
+                           raw-shut (vec (drop-while #(< (:open-col %) k) (:stack st)))
+                           lead (leading-closers line)]
+                       (if (empty? lead)
+                         (vec (rseq raw-shut))
+                         (let [rstack (vec (rseq (:stack st)))
+                               sc (count raw-shut)
+                               lc (count lead)
+                               matches? (fn [m]
+                                          (and (<= (+ m lc) (count rstack))
+                                               (every? (fn [idx]
+                                                         (= (nth lead idx) (closer (:ch (nth rstack (+ m idx))))))
+                                                       (range lc))))
+                               base (max 0 (- sc lc))
+                               m (or (first (filter matches? (range base -1 -1)))
+                                     (first (filter matches? (range (inc base) (inc sc)))))]
+                           (if m (vec (take m (rseq raw-shut))) [])))))
+              nshut (count shut)
+              lines' (if (pos? nshut)
+                       (update lines (:i last-code) append-closers (:comment last-code) (map (comp closer :ch) shut))
+                       lines)
+              st-next (if (pos? nshut)
+                        (let [popped (subvec (:stack st) 0 (- (count (:stack st)) nshut))]
+                          (scan-line-step (assoc st :stack popped) line i))
+                        st-end0)
+              code? (and has-code? (not (:in-string? st-next)))
+              last-code' (cond
+                           code? {:i i :comment (:comment st-next)}
+                           (and (pos? nshut) (:comment last-code)) (update last-code :comment + nshut)
+                           :else last-code)]
+          (recur lines' (inc i) st-next last-code'))))))
+
+(def body-forms
+  #{"def" "defn" "defn-" "defmacro" "defmethod" "defmulti" "defonce" "defprotocol"
+    "defrecord" "deftype" "deftest" "defspec" "fn" "let" "letfn" "loop"
+    "binding" "when" "when-not" "when-let" "when-some" "when-first" "if-let" "if-some"
+    "if" "if-not" "do" "doseq" "dotimes" "doto" "for" "case"
+    "cond" "condp" "cond->" "cond->>" "try" "catch" "finally" "ns"
+    "with-open" "with-redefs" "testing" "comment" "future" "locking" "reify" "proxy"
+    "extend-type" "extend-protocol" "go" "go-loop" "thread" "while" "with-out-str"})
+
+(defn- body-form? [^String sym]
+  (let [bare (if-let [i (str/last-index-of sym "/")] (subs sym (inc i)) sym)]
+    (or (contains? body-forms bare) (str/starts-with? bare "def") (str/starts-with? bare "with-"))))
+
+
+(defn want-indent
+  "The column for the line starting at ls in s, from the forms before it:
+  two in for a body form such as defn or let, under the first argument when
+  it shares the head's line, else one in; one in under [ or {; 0 outside."
+  [^String s ls]
+  (if-let [{:keys [open ch kids]} (peek (:stack (scan s ls)))]
+    (let [ocol (col s open)
+          [head second] kids]
+      (cond (not= ch \() (inc ocol)
+            (or (nil? head) (not= :atom (:kind head))) (inc ocol)
+            :else (let [sym (subs s (:start head) (:end head))]
+                    (cond (body-form? sym) (+ ocol 2)
+                          (str/starts-with? sym ":") (inc ocol)
+                          (and second (= (line-start-of s (:start second)) (line-start-of s (:start head))))
+                          (col s (:start second))
+                          :else (inc ocol)))))
+    0))
+
+(defn indent
+  [s]
+  (want-indent (str s "\n") (inc (count s))))
+
+(defn form-lines
+  [s l]
+  (let [lines (vec (str/split s #"\n" -1))
+        nlines (count lines)
+        open-after (loop [i 0
+                          st {:stack [] :in-string? false :str-start nil}
+                          acc (transient [])]
+                     (if (= i nlines)
+                       (persistent! acc)
+                       (let [st' (scan-line-step st (nth lines i) i)]
+                         (recur (inc i) st' (conj! acc (boolean (or (seq (:stack st')) (:in-string? st'))))))))
+        open-after? (fn [i] (and (<= 0 i) (< i nlines) (nth open-after i)))
+        from (loop [i l] (if (open-after? (dec i)) (recur (dec i)) i))
+        to (loop [i l] (if (and (< i (dec nlines)) (open-after? i)) (recur (inc i)) i))]
+    [from to]))
 
 (defn- want-indent-from-stack
   [stack]

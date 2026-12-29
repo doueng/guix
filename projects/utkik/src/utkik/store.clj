@@ -185,7 +185,7 @@
            :step-idx (:step_idx row)
            :at (:at row)
            :node (keyword (:node row))
-           :has-prompt (boolean (:rendered_prompt row))
-           :has-output (boolean (:raw_output row))})
-        (sq/query db ["select loop_id, step_idx, at, node, rendered_prompt, raw_output from loop_artifacts where loop_id = ? order by step_idx"
+           :has-prompt (= 1 (:has_prompt row))
+           :has-output (= 1 (:has_output row))})
+        (sq/query db ["select loop_id, step_idx, at, node, (rendered_prompt is not null) as has_prompt, (raw_output is not null) as has_output from loop_artifacts where loop_id = ? order by step_idx"
                       (str loop-id)])))

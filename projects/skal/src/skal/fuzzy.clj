@@ -191,16 +191,31 @@
     (into [] (comp (filter #(.add seen %)) (map (fn [l] {:line l :lower (fold l)})))
           (rseq (vec lines)))))
 
+(defn- ascii-str? [^String s]
+  (let [n (count s)]
+    (loop [i 0]
+      (cond (>= i n) true
+            (>= (int (.charAt s i)) 128) false
+            :else (recur (inc i))))))
+
+(def ^:private native-fuzzy-search
+  (delay (resolve 'skal.native/fuzzy-search)))
+
 (defn search
   "The candidates matching query as [{:line :score :pos}], best first and,
-  at equal scores, newest first; for a blank query all of them, newest first."
-  [cands query]
-  (let [terms (parse query)]
-    (if (empty? terms)
-      (mapv (fn [{:keys [line]}] {:line line :score 0 :pos []}) cands)
-      (->> cands
-           (keep-indexed (fn [i {:keys [line lower]}]
-                           (when-let [m (match terms line lower)]
-                             (assoc m :line line :i i))))
-           (sort-by (juxt (comp - :score) :i))
-           (mapv #(dissoc % :i))))))
+  at equal scores, newest first; for a blank query all of them, newest first.
+  Optional LIMIT bounds results via O(N*L + M log K) native top-K selection."
+  ([cands query] (search cands query 0))
+  ([cands query limit]
+   (if-let [nf (and (vector? cands) (ascii-str? query) @native-fuzzy-search)]
+     (nf cands query limit)
+     (let [terms (parse query)]
+       (if (empty? terms)
+         (let [src (if (pos? limit) (take limit cands) cands)]
+           (mapv (fn [{:keys [line]}] {:line line :score 0 :pos []}) src))
+         (let [res (->> cands
+                        (keep-indexed (fn [i {:keys [line lower]}]
+                                        (when-let [m (match terms line lower)]
+                                          (assoc m :line line :i i))))
+                        (sort-by (juxt (comp - :score) :i)))]
+           (mapv #(dissoc % :i) (if (pos? limit) (take limit res) res))))))))

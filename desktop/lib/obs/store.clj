@@ -95,11 +95,14 @@
     (apply q db (str "with per as (select at, " k " name, sum(coalesce(pss_kb, rss_kb)) kb, sum(swap_kb) swap, count(*) n
                 from proc where at >= ? " (when label (str "and " k " = ?")) " group by at, " k "),
               last as (select max(at) at from proc where at >= ?)
-         select name, max(kb) / 1024 peak_mb, cast(avg(kb) / 1024 as integer) mean_mb,
-                (select kb / 1024 from per p where p.name = per.name and p.at = (select at from last)) now_mb,
-                max(swap) / 1024 swap_peak_mb, max(n) procs,
-                (select at from per p where p.name = per.name order by kb desc limit 1) peak_at
-         from per group by name order by peak_mb desc limit ?")
+         select per.name name,
+                max(per.kb) / 1024 peak_mb,
+                cast(avg(per.kb) / 1024 as integer) mean_mb,
+                max(case when per.at = last.at then per.kb end) / 1024 now_mb,
+                max(per.swap) / 1024 swap_peak_mb,
+                max(per.n) procs,
+                cast(substr(max(printf('%015d:%d', per.kb, per.at)), 17) as integer) peak_at
+         from per, last group by per.name order by peak_mb desc limit ?")
        (concat [since-ms] (when label [label]) [since-ms n]))))
 
 (defn cpu-top [db since-ms {:keys [by n] :or {by :label n 15}}]

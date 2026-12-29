@@ -259,15 +259,19 @@ FROM items i")
                       item ", " (lit t) ", " (lit tag-origin) ");\n"))))))
 
 (defn record-saves!
-  "Record SAVES in one transaction and refresh the index: one row for a single
-  save, all of it for an import. Returns counts."
+  "Record SAVES in one transaction and incrementally refresh only the touched
+  items' FTS5 rows (avoiding O(N_total) full FTS5 rebuilds on batch saves).
+  Returns counts."
   [saves]
   (init!)
   (let [before (first (query "SELECT (SELECT count(*) FROM items) AS items, (SELECT count(*) FROM saves) AS saves"))]
-    (if (= 1 (count saves))
-      (exec! (str "BEGIN;\n" (save-sql (first saves)) (reindex-sql (item-id-sql (:norm-url (first saves)))) "COMMIT;\n"))
-      (do (exec! (str "BEGIN;\n" (str/join (map save-sql saves)) "COMMIT;\n"))
-          (reindex!)))
+    (when (seq saves)
+      (let [urls (vec (distinct (keep :norm-url saves)))
+            reindex-part (str/join
+                          (for [chunk (partition-all 400 urls)]
+                            (reindex-sql (str "SELECT id FROM items WHERE norm_url IN ("
+                                              (str/join ", " (map lit chunk)) ")"))))]
+        (exec! (str "BEGIN;\n" (str/join (map save-sql saves)) reindex-part "COMMIT;\n"))))
     (let [after (first (query "SELECT (SELECT count(*) FROM items) AS items, (SELECT count(*) FROM saves) AS saves"))]
       {:items (:items after) :saves (:saves after)
        :new-items (- (:items after) (:items before))

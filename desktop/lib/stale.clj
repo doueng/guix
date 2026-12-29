@@ -37,9 +37,21 @@
 
 (defn- package [item] (second (re-find #"^(.*?)(-[0-9][^-]*)*$" (or (short-name item) ""))))
 
-(defn- current-of [closure item]
+(defn- index-closure [closure]
+  (reduce (fn [m item]
+            (if-let [p (package item)]
+              (let [prev (get m p)]
+                (if (or (nil? prev) (pos? (compare item prev)))
+                  (assoc m p item)
+                  m))
+              m))
+          {} closure))
+
+(defn- current-of [closure-or-idx item]
   (let [p (package item)]
-    (some->> closure (filter #(= p (package %))) sort last short-name)))
+    (if (map? closure-or-idx)
+      (some-> (get closure-or-idx p) short-name)
+      (some->> closure-or-idx (filter #(= p (package %))) sort last short-name))))
 
 (defn- by-pid [facts] (into {} (map (juxt :pid identity)) (:procs facts)))
 
@@ -273,7 +285,7 @@
                          :why (str "crash-looping: " (count recent) " exits in the last 5 min (" (:reason (last recent)) ")")
                          :fix {:cmd (str "check ~/.local/state/" name ".log") :manual (or (first-setup name) "fix crash loop")})
                   (and (< (count recent) crash-threshold) why)
-                  (-> (assoc :why why :current (some->> (old-items facts proc) first (current-of (:closure facts))))
+                  (-> (assoc :why why :current (some->> (old-items facts proc) first (current-of (or (:closure-idx facts) (:closure facts)))))
                       (with-fix :stale (service-fix facts svc))))))))
      (:services facts))))
 
@@ -325,7 +337,7 @@
           (seq procs)
           (let [r {:id id :label label :group :session :pid (str/join "," (map :pid procs)) :note note
                    :running (short-name (apply first-item (mapcat #(cons (:exe %) (:argv %)) procs)))}
-                current (some->> (mapcat #(old-items facts %) procs) first (current-of (:closure facts)))]
+                current (some->> (mapcat #(old-items facts %) procs) first (current-of (or (:closure-idx facts) (:closure facts))))]
             (row (cond
                    (empty? stale) r
                    (:by-build spec) (cond-> (by-build-row facts r (ffirst stale) (second (first stale)))
@@ -564,7 +576,7 @@
        [(row (cond-> {:id (str "tern:" pid) :label what :group :session :pid pid
                       :running (short-name (first-item (:exe p)))}
                why (assoc :state :stale :why why
-                          :current (some->> (old-items facts p) first (current-of (:closure facts)))
+                          :current (some->> (old-items facts p) first (current-of (or (:closure-idx facts) (:closure facts))))
                           :fix (if r
                                  {:cmd "it restarts on the new build in place, keeping its files (SPC q r in it)"
                                   :run [:tern-restart pid]}
@@ -598,7 +610,8 @@
            (assoc r :state :stale :why (second (first stale)) :fix fix :current current)))))
 
 (defn assess [facts]
-  (let [specs (remove #(or (:of %) (:of-service %)) components)
+  (let [facts (assoc facts :closure-idx (index-closure (:closure facts)))
+        specs (remove #(or (:of %) (:of-service %)) components)
         procs-of (into {} (for [s specs] [(:id s) (component-procs facts s)]))
         claimed (conj (set (keep :service components)) "varv-super" "varv-host" "switch-restarts")
         service-pids (set (keep :pid (:services facts)))

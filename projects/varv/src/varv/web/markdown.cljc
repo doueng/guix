@@ -10,8 +10,11 @@
   URL (and/or). Not a lookbehind: Safari before 16.4 cannot parse one."
   "(?:^|[\\s(\\[{\"'])~?/[\\w.@+~-]+(?:/[\\w.@+~-]*)*")
 
-(def ^:private inline-token
-  (re-pattern (str "`[^`]+`|\\*\\*[^*]+\\*\\*|\\[[^\\]]+\\]\\(https?://[^)\\s]+\\)|https?://[^\\s)>]+|\\b[TW]\\d+\\b|" path-re)))
+(def ^:private path-full-re (re-pattern (str "^" path-re "$")))
+(def ^:private path-exact-re (re-pattern path-re))
+(def ^:private inline-token-str
+  (str "`[^`]+`|\\*\\*[^*]+\\*\\*|\\[[^\\]]+\\]\\(https?://[^)\\s]+\\)|https?://[^\\s)>]+|\\b[TW]\\d+\\b|" path-re))
+(def ^:private inline-token (re-pattern inline-token-str))
 
 (defn- link [href text]
   [:a {:href href :target "_blank" :rel "noopener noreferrer"} text])
@@ -33,12 +36,12 @@
 
 (defn- token-nodes
   [t]
-  (cond (re-matches (re-pattern (str "^" path-re "$")) t)
+  (cond (re-matches path-full-re t)
         (let [[_ lead path] (re-matches #"^([^~/]?)([\s\S]*)$" t)
               [path trail] (trailing path)]
           (cond-> (if (seq lead) [lead] []) true (conj (path-node path)) (seq trail) (conj trail)))
         (str/starts-with? t "`") (let [code (subs t 1 (dec (count t)))]
-                                   [(if (re-matches (re-pattern path-re) code) [:code.path code] [:code code])])
+                                   [(if (re-matches path-exact-re code) [:code.path code] [:code code])])
         (str/starts-with? t "**") [[:strong (subs t 2 (- (count t) 2))]]
         (str/starts-with? t "[") (let [[_ text href] (re-matches #"\[([\s\S]+)\]\(([\s\S]+)\)" t)] [(link href text)])
         (re-matches #"[TW]\d+" t) [(ref-link t)]
@@ -46,18 +49,36 @@
                 (cond-> [(link url url)] (seq trail) (conj trail)))))
 
 (defn inline
-  "S with its code spans, bold and links as hiccup, as a vector of children."
+  "S with its code spans, bold and links as hiccup, as a vector of children.
+  Single-pass O(N) scan with precompiled regexes."
   [s]
-  (let [add (fn [out node]
+  (let [s (or s "")
+        n (count s)
+        add (fn [out node]
               (if (and (string? node) (string? (peek out)))
                 (conj (pop out) (str (peek out) node))
                 (conj out node)))]
-    (loop [s (or s "") out []]
-      (if-let [[at t] #?(:clj (let [m (re-matcher inline-token s)] (when (.find m) [(.start m) (.group m)]))
-                         :cljs (when-let [m (.exec inline-token s)] [(.-index m) (aget m 0)]))]
-        (recur (subs s (+ at (count t)))
-               (reduce add (cond-> out (pos? at) (add (subs s 0 at))) (token-nodes t)))
-        (cond-> out (seq s) (add s))))))
+    #?(:clj
+       (let [m (re-matcher inline-token s)]
+         (loop [pos 0 out []]
+           (if (.find m pos)
+             (let [at (.start m)
+                   end (.end m)
+                   t (.group m)]
+               (recur end
+                      (reduce add (cond-> out (> at pos) (add (subs s pos at))) (token-nodes t))))
+             (cond-> out (< pos n) (add (subs s pos n))))))
+       :cljs
+       (let [re (js/RegExp. inline-token-str "g")]
+         (loop [pos 0 out []]
+           (set! (.-lastIndex re) pos)
+           (if-let [m (.exec re s)]
+             (let [at (.-index m)
+                   t (aget m 0)
+                   end (+ at (count t))]
+               (recur end
+                      (reduce add (cond-> out (> at pos) (add (subs s pos at))) (token-nodes t))))
+             (cond-> out (< pos n) (add (subs s pos n)))))))))
 
 (defn- rule? [line]
   (and (str/includes? line "-") (re-matches #"\s*\|?[\s:|-]+\|?\s*" line)))

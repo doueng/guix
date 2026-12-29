@@ -43,6 +43,7 @@ zig_binary(
     deps = [
         ":embedded",
         ":width_core_malm",
+        "//projects/malm:ds_fuzzy",
         "//projects/snabb:runtime_no_sqlite",
         "//projects/virke:malm_rt",
         "//projects/virke:sgtg2",
