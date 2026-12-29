@@ -55,7 +55,7 @@ pub fn main(init_: std.process.Init.Minimal) !void {
         .app_id = "proofroom-lens",
         .title = "Proofroom Lens",
         .width = 760,
-        .height = 84,
+        .height = 300,
     } else .{
         .app_id = "proofroom",
         .title = "Proofroom Studio",

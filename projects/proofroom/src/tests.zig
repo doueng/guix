@@ -151,13 +151,13 @@ test "sgtg2 headless render invariants: Studio 3-column (Obsidian + FT), hunk, X
     // 2. Floating Cmd+I Lens: empty Lens emits 0 static text spans; Shift+Enter requests open_studio_and_quit
     var lens = try app_mod.App.init(alloc, true, true);
     defer lens.deinit();
-    render.drawFrame(&writer, &lens, 760, 84, 192);
+    render.drawFrame(&writer, &lens, 760, 300, 192);
     const empty_lens = sgtg2.beginRead(slab).?;
     try std.testing.expectEqual(@as(u32, 0), empty_lens.meta.span_count);
     _ = try lens.handleKey(.{ .char = 'f' });
     _ = try lens.handleKey(.{ .char = 'i' });
     _ = try lens.handleKey(.{ .char = 'x' });
-    render.drawFrame(&writer, &lens, 760, 84, 192);
+    render.drawFrame(&writer, &lens, 760, 300, 192);
     try std.testing.expectEqual(@as(u32, 1), sgtg2.beginRead(slab).?.meta.span_count);
     try std.testing.expectEqual(app_mod.Action.open_studio_and_quit, try lens.handleKey(.shift_enter));
 }

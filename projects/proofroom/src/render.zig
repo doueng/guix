@@ -256,20 +256,43 @@ pub fn drawFrame(
 }
 
 fn drawLens(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
-    // Ultra-minimal pure Liquid Glass bar: zero static chrome, zero placeholder text,
-    // zero hint footer — only the user's live input and a crisp accent caret.
+    // Ultra-minimal 760x300 pure Liquid Glass canvas: zero static text,
+    // clean top-left multi-line wrapping with accent caret at end of text.
     const pad = sc(24, scale);
-    const input_px = fpx(18, scale);
+    const input_px = fpx(16, scale);
     const input_h: f32 = @floatFromInt(input_px);
-    const text_y = @round((fh - input_h) * 0.5);
+    const line_h = sc(25, scale);
     const tw = @max(sc(80, scale), fw - pad * 2);
-
-    if (app.lens_input.items.len > 0) {
-        addSpanTop(slot, pad, text_y, tw - sc(10, scale), app.lens_input.items, pal.fg, input_px, .prose_regular, 0);
-    }
+    const max_y = fh - sc(28, scale);
     const char_w = input_h * 0.60;
-    const caret_x = @min(fw - pad - sc(4, scale), pad + @as(f32, @floatFromInt(app.lens_input.items.len)) * char_w);
-    addRect(slot, caret_x, text_y - sc(2, scale), sc(2.2, scale), input_h + sc(4, scale), pal.accent, 0, 0, sc(1, scale), 1);
+    const max_chars: usize = @max(10, @as(usize, @intFromFloat(@floor(tw / char_w))));
+
+    var cy = pad;
+    var last_len: usize = 0;
+    if (app.lens_input.items.len > 0) {
+        const txt = app.lens_input.items;
+        var i: usize = 0;
+        while (i < txt.len and cy + line_h <= max_y) {
+            const rem = txt[i..];
+            var take = @min(rem.len, max_chars);
+            if (take < rem.len) {
+                var back = take;
+                while (back > 6 and rem[back] != ' ') : (back -= 1) {}
+                if (rem[back] == ' ') take = back + 1;
+            }
+            const seg = rem[0..take];
+            addSpanTop(slot, pad, cy, tw, seg, pal.fg, input_px, .prose_regular, 0);
+            last_len = seg.len;
+            i += take;
+            if (i < txt.len) {
+                cy += line_h;
+                last_len = 0;
+            }
+        }
+    }
+
+    const caret_x = @min(fw - pad - sc(4, scale), pad + @as(f32, @floatFromInt(last_len)) * char_w);
+    addRect(slot, caret_x, cy - sc(1, scale), sc(2.2, scale), input_h + sc(3, scale), pal.accent, 0, 0, sc(1, scale), 1);
 
     if (app.statusText().len > 0) {
         addSpanTop(slot, pad, fh - sc(22, scale), tw, app.statusText(), pal.red, fpx(11, scale), .mono_regular, 0);

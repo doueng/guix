@@ -253,7 +253,7 @@ pub const App = struct {
                 return .open_studio_and_quit;
             },
             .char => |c| {
-                if (c >= 0x20 and c < 0x7f and self.lens_input.items.len < 240) {
+                if (c >= 0x20 and c < 0x7f and self.lens_input.items.len < 1024) {
                     try self.lens_input.append(self.alloc, c);
                 }
             },
