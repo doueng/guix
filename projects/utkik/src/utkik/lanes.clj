@@ -63,6 +63,12 @@
                          (sig/child-signal parent-sig
                                            {:type :run/delta :source :desk :actor :owner :subject subject
                                             :data {:run-id run-id :provider provider :chunk chunk}})))
+            :on-ask (fn [q]
+                      (dispatch-signal!
+                       engine
+                       (sig/child-signal parent-sig
+                                         {:type :gate/open :source :desk :actor :owner :subject subject
+                                          :data (assoc q :kind :question)})))
             :on-settled (fn [res]
                           (swap! (:cancels engine) dissoc run-id)
                           (dispatch-signal!
@@ -93,6 +99,21 @@
           (provider/steer! {:run-id run-id :provider provider :text text :external-ref (:external-ref r)} {})
           (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
 
+        :provider/reply-ask
+        (let [{:keys [run-id provider external-ref ask-id action answer text]} payload
+              m (get-in @(:state engine) [:missions subject])
+              r (when run-id (some #(when (= run-id (:id %)) %) (:runs m)))
+              ref (or external-ref (:external-ref r))
+              res (provider/reply-ask! {:provider provider :external-ref ref
+                                        :ask-id ask-id :action action :answer answer :text text} {})]
+          (when (:error res)
+            (dispatch-signal!
+             engine
+             (sig/child-signal parent-sig
+                               {:type :desk/reply :source :desk :actor :owner
+                                :data {:text (str "⚠ Failed to deliver answer to " (or ref subject) ": " (:error res))}})))
+          (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
+
         :provider/cancel
         (let [{:keys [run-id]} payload]
           (when-let [cf (get @(:cancels engine) run-id)]
@@ -101,11 +122,21 @@
 
         :desk/chat
         (let [{:keys [provider text cwd]} payload
-              snap (let [st @(:state engine)]
+              snap (let [st @(:state engine)
+                         ms (model/sorted-missions st)
+                         active-varv (into {}
+                                           (for [m ms
+                                                 :let [ar (model/active-run m)]
+                                                 :when (and ar (= :varv (:provider ar)) (:external-ref ar))
+                                                 :let [th (when (not= :replay (keyword (or provider :auto)))
+                                                            (provider/varv-thread-detail (:external-ref ar)))]
+                                                 :when th]
+                                             [(:external-ref ar) th]))]
                      {:counts (model/fleet-counts st)
                       :policy (:policy st)
                       :providers (:providers st)
-                      :missions (model/sorted-missions st)
+                      :missions ms
+                      :active-varv active-varv
                       :fleet-snapshot (:fleet-snapshot st)
                       :desk (:desk st)})]
           (provider/desk-chat!

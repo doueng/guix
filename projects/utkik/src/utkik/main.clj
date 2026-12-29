@@ -70,7 +70,7 @@ usage:
                  (:id m)
                  ptag
                  (name (keyword (:phase m)))
-                 (:title m)
+                 (model/sanitize-mission-title (:title m))
                  (if (pos? q-cnt) (str " " ansi-dim "(+" q-cnt " queued)" ansi-reset) "")
                  (or g-str "")))))))
 

@@ -47,6 +47,7 @@
                     {:id :idea-forge :source :second-brain :severities #{:high :medium :low} :provider :replay}]}
    :providers default-providers
    :desk []
+   :pending-proposal nil
    :missions {}
    :loops {}
    :fleet-snapshot {:updated-at nil :agy [] :varv [] :hooks {}}
@@ -154,7 +155,15 @@
       (update s :signals append-bounded data 200)
 
       :desk/entry
-      (update s :desk append-bounded (assoc data :at at :signal-id signal-id) 300)
+      (let [s1 (update s :desk append-bounded (assoc data :at at :signal-id signal-id) 300)]
+        (cond
+          (not (str/blank? (str (:proposed-cmd data))))
+          (assoc s1 :pending-proposal (:proposed-cmd data))
+
+          (= :human (:from data))
+          (assoc s1 :pending-proposal nil)
+
+          :else s1))
 
       :policy/mode-set
       (assoc-in s [:policy :accept-mode] (:mode data))
@@ -341,10 +350,15 @@
                                           :text (str "Cancelled " rid)}))))))
 
       :gate/opened
-      (let [{:keys [id kind title details options recommended spec]} data
-            g {:id id :version 1 :kind kind :state :open
-               :title title :details details :options (vec options) :recommended recommended
-               :spec spec :answer nil :opened-at at :resolved-at nil}]
+      (let [{:keys [id kind title details options recommended spec
+                    varv-thread varv-ask-id varv-asks-version varv-options]} data
+            g (cond-> {:id id :version 1 :kind kind :state :open
+                       :title title :details details :options (vec options) :recommended recommended
+                       :spec spec :answer nil :opened-at at :resolved-at nil}
+                varv-thread (assoc :varv-thread varv-thread)
+                varv-ask-id (assoc :varv-ask-id varv-ask-id)
+                varv-asks-version (assoc :varv-asks-version varv-asks-version)
+                (clojure.core/seq varv-options) (assoc :varv-options (vec varv-options)))]
         (-> s
             (update-in [:missions subject]
                        (fn [m]
@@ -457,8 +471,36 @@
 (def ^:private deep-research-re
   #"(?i)\b(?:/explain|explain|research|investigate|architecture|architect|design|plan\s+first|review|audit|compare|first\s+impressions|analy[sz]e|philosophy|deep\s+dive|benchmark|profile|spec)\b")
 
+(def ^:private build-error-re
+  #"(?i)(?:build\s+summary|transitive\s+failure|compile\s+exe|exit-status:\s*[1-9]|failed\s+with\s+status|make:\s*\*\*\*|cannot\s+build\s+derivation|phase\s+`[^`]+'\s+failed|\bfix\s+w*warnings?\b|WARNING:|\bstack\s*trace\b|\btraceback\b|\bexception\b)")
+
 (def ^:private repo-impl-re
   #"(?i)\b(?:fix|implement|refactor|build|create|add|remove|delete|migrate|convert|port|make\s+doctor|button|iphone|phone|app|ui|window|bug|test|service|endpoint|schema|land|ship|patch|rewrite|replace|split|merge)\b")
+
+(defn sanitize-mission-title
+  "Derives a single-line, compact mission title from RAW (<= 96 chars) so multi-line
+   build logs or command outputs stay in :prompt instead of blowing up titles and lists."
+  [raw]
+  (let [lines (->> (str/split-lines (str (or raw "")))
+                   (map #(str/trim (str/replace % #"\s+" " ")))
+                   (remove str/blank?))
+        lead (or (first lines) "Untitled mission")]
+    (if (> (count lead) 96)
+      (str (subs lead 0 95) "…")
+      lead)))
+
+(defn- lead-text
+  "First non-blank line (up to 240 chars) for intent/research keyword routing so
+   pasted build paths like `-profile.drv` never hijack routing."
+  [title prompt]
+  (let [s (first (remove str/blank? [title prompt]))
+        line (some->> (str/split-lines (str (or s "")))
+                      (map str/trim)
+                      (remove str/blank?)
+                      first)]
+    (if (and line (> (count line) 240))
+      (subs line 0 240)
+      (or line ""))))
 
 (defn- provider-eligible? [state pid req]
   (when-let [caps (get-in state [:providers pid])]
@@ -613,7 +655,14 @@
              [:pi req-model "fast mode -> pi"]
              [:agy (or (strip-agy-prefix req-model) "gemini-4-neon-low") "fast mode -> agy Neon (Low)"]])
 
-      (or (= :architect role) (re-find deep-research-re text))
+      (and (not= :architect role) (re-find build-error-re text))
+      (let [vm (varv-model-for (or req-model "opus") role fast?)]
+        (pick [[:varv vm (str "auto: build/error fix in isolated jj workspace -> varv (" vm ")")]
+               [:claude (or (strip-claude-prefix req-model) "opus") "auto fallback: build/error fix -> claude opus"]
+               [:agy "gemini-4-neon-medium" "auto fallback -> agy Neon"]
+               [:pi nil "auto fallback -> pi"]]))
+
+      (or (= :architect role) (re-find deep-research-re (lead-text title prompt)))
       (let [agy-m (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
             vm (str "agy/" agy-m)]
         (pick [[:varv vm (str "auto: design/research in isolated jj workspace -> varv (" vm ")")]
@@ -629,9 +678,11 @@
                [:pi nil "auto fallback -> pi"]]))
 
       :else
-      (pick [[:claude (or (strip-claude-prefix req-model) "sonnet") "auto: general task -> claude sonnet"]
-             [:pi req-model "auto: fast lightweight -> pi"]
-             [:agy "gemini-4-neon-low" "auto fallback -> agy Neon (Low)"]]))))
+      (let [vm (varv-model-for (or req-model "opus") role fast?)]
+        (pick [[:varv vm (str "auto: isolated jj workspace -> varv (" vm ")")]
+               [:claude (or (strip-claude-prefix req-model) "sonnet") "auto fallback: general task -> claude sonnet"]
+               [:pi req-model "auto fallback: fast lightweight -> pi"]
+               [:agy "gemini-4-neon-low" "auto fallback -> agy Neon (Low)"]])))))
 
 (def ^:private work-verb-re
   #"(?i)^(?:please\s+)?(?:build|create|write|implement|fix|refactor|edit|update|add|remove|delete|migrate|convert|port|deploy|test|debug|investigate|audit|optimize|clean\s*up|setup|set\s+up|configure|install|land|ship|make|generate|draft|design|rewrite|replace|rename|move|split|merge|run)\b")
@@ -651,15 +702,16 @@
                         (some-> (re-find #"(?i)^/?(?:show|open|inspect|detail|details|timeline|runs|approve|lgtm|ship|accept|dismiss|reject|skip|revise|answer|reply|cancel|stop|kill|abort|retry|restart|rerun|reopen|unarchive|archive)\s+@?(M\d+)\b" t)
                                 second str/upper-case)))
         m-ref (when (contains? mission-ids m-ref-raw) m-ref-raw)
-        [_ p-str m-str] (re-find #"(?i)@(replay|agy|varv|claude|pi)(?:/([a-z0-9._/-]+))?\b" t)
+        [_ p-str m-str] (re-find #"(?i)@(?:provider\s+)?(replay|agy|varv|claude|pi)(?:/([a-z0-9._/-]+))?\b" t)
         p-ref (some-> p-str str/lower-case keyword)
         model-ref (resolve-model-alias m-str)
         is-fast? (boolean (re-find #"(?i)#fast\b" low))
         force-chat? (boolean (re-find #"(?i)#chat\b" low))
         force-mission? (boolean (re-find #"(?i)#mission\b" low))
         clean-text (-> t
-                       (str/replace #"(?i)@(replay|agy|varv|claude|pi)(?:/[a-z0-9._/-]+)?\b" "")
+                       (str/replace #"(?i)@(?:provider\s+)?(replay|agy|varv|claude|pi)(?:/[a-z0-9._/-]+)?\b" "")
                        (str/replace #"(?i)#(?:fast|chat|mission)\b" "")
+                       (str/replace #"^[,:\s-]+" "")
                        str/trim)
         ;; Ops commands are STRICTLY anchored single-line commands so pasted logs never hijack
         is-status? (and single-line?
@@ -700,11 +752,14 @@
         target (or m-ref inferred-gate-target)
         is-ops? (boolean (or is-status? is-restart-stuck? is-sync? is-mode? is-freeze? is-unfreeze? is-default-prov?))
         first-line (first (str/split-lines clean-text))
+        word-count (count (remove str/blank? (str/split clean-text #"\s+")))
+        ambiguous-short? (and single-line? (<= word-count 3) (not (re-find build-error-re clean-text)))
         is-chat? (boolean (and (nil? target)
                                (not is-ops?)
                                (or force-chat?
                                    (and (not explicit-mission?)
-                                        (or (str/ends-with? (str/trim (str first-line)) "?")
+                                        (or ambiguous-short?
+                                            (str/ends-with? (str/trim (str first-line)) "?")
                                             (str/ends-with? clean-text "?")
                                             (re-find chat-lead-re clean-text))))))]
     {:raw t
@@ -750,7 +805,7 @@
                       gate-hint (when (= :open (get-in m [:gate :state]))
                                   (str "  <- " (name (get-in m [:gate :kind])) ": " (get-in m [:gate :title])))]
                   (format "  %s %-4s %-10s %-10s %s%s"
-                          g (:id m) ptag (name (:phase m)) (:title m) (or gate-hint ""))))
+                          g (:id m) ptag (name (:phase m)) (sanitize-mission-title (:title m)) (or gate-hint ""))))
         ext (:fleet-snapshot state)
         ext-line (when (or (:updated-at ext) (seq (:hooks ext)))
                    (format "Sensors: agy:%d  varv:%d  hooks:%d"
@@ -802,7 +857,7 @@
     {:verdict verdict :rule matched-rule}))
 
 (defn- start-run-for-mission
-  [state signal mid {:keys [provider model reason role prompt cwd needs-workspace]
+  [state signal mid {:keys [provider model reason role prompt cwd needs-workspace resume-thread reply-ask]
                      :or {role :worker needs-workspace false}}]
   (let [m (get-in state [:missions mid])
         route (if (and provider reason)
@@ -817,8 +872,10 @@
                                           :route-reason reason :role role :prompt prompt})
         s1 (apply-events state [e-run])
         [d-start s2] (dir s1 signal :provider :provider/start mid
-                          {:run-id rid :mission-id mid :provider provider :model model :role role :prompt prompt
-                           :cwd (or cwd (:cwd m)) :mission-title (:title m)})]
+                          (cond-> {:run-id rid :mission-id mid :provider provider :model model :role role :prompt prompt
+                                   :cwd (or cwd (:cwd m)) :mission-title (:title m)}
+                            resume-thread (assoc :resume-thread resume-thread)
+                            reply-ask (assoc :reply-ask reply-ask)))]
     {:state s2 :events [e-run] :directives [d-start] :run-id rid :provider provider :model model :reason reason}))
 
 (defn- handle-steer-mission
@@ -972,25 +1029,80 @@
 
               (and (= :resolved (:ok gres)) (contains? #{:question :escalation} (:kind gate)))
               (let [last-r (last (:runs m))
+                    ar (active-run m)
                     reply-body (if (str/blank? answer-text) "Proceed with recommended option" answer-text)
-                    prompt (str "Continue " mid " (" (:title m) ").\n"
-                                "Question: " (:title gate) "\n"
-                                "Owner answer: " reply-body)
-                    mres (core/step-mission (:phase m) :start-run owner?)
-                    e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "question answered"}))
-                    s1 (if e-ph (apply-events s0 [e-ph]) s0)
-                    {:keys [state events directives run-id provider]}
-                    (start-run-for-mission s1 signal mid {:provider (or (:provider parsed) (:provider last-r))
-                                                          :model (:model parsed)
-                                                          :role (or (:role last-r) :worker)
-                                                          :prompt prompt})
-                    reply (str "Answered " mid " (" reply-body ") -> resumed " run-id " [" (name provider) "].")
+                    target-prov (or (:provider parsed) (:provider last-r))
+                    varv-thread (or (:varv-thread gate)
+                                    (when (= :varv (:provider last-r)) (:external-ref last-r)))
+                    live-varv? (boolean (and varv-thread
+                                             (= :varv target-prov)
+                                             ar
+                                             (contains? #{:starting :running} (:status ar))
+                                             (= :varv (:provider ar))
+                                             (= varv-thread (:external-ref ar))))]
+                (cond
+                  live-varv?
+                  (let [reply (str "Answered " mid " (" reply-body ") -> replied live on " varv-thread ".")
+                        e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                        s1 (apply-events s0 [e-d])
+                        [d s2] (dir s1 signal :provider :provider/reply-ask mid
+                                    {:run-id (:id ar) :provider :varv :external-ref varv-thread
+                                     :ask-id (:varv-ask-id gate) :action action :answer reply-body})]
+                    {:state s2 :events [e-gate e-d] :directives [d] :reply reply})
+
+                  (and varv-thread (= :varv target-prov))
+                  (let [prompt (str "Continue " mid " (" (:title m) ").\n"
+                                    "Question: " (:title gate) "\n"
+                                    "Owner answer: " reply-body)
+                        mres (core/step-mission (:phase m) :start-run owner?)
+                        e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "question answered"}))
+                        s1 (if e-ph (apply-events s0 [e-ph]) s0)
+                        {:keys [state events directives run-id]}
+                        (start-run-for-mission s1 signal mid
+                                               {:provider :varv
+                                                :model (:model parsed)
+                                                :role (or (:role last-r) :worker)
+                                                :prompt prompt
+                                                :resume-thread varv-thread
+                                                :reply-ask {:ask-id (:varv-ask-id gate)
+                                                            :action action
+                                                            :answer reply-body}})
+                        reply (str "Answered " mid " (" reply-body ") -> resumed " varv-thread " (" run-id ").")
+                        e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                        s2 (apply-events state [e-d])]
+                    {:state s2
+                     :events (vec (concat [e-gate] (when e-ph [e-ph]) events [e-d]))
+                     :directives directives
+                     :reply reply})
+
+                  :else
+                  (let [prompt (str "Continue " mid " (" (:title m) ").\n"
+                                    "Question: " (:title gate) "\n"
+                                    "Owner answer: " reply-body)
+                        mres (core/step-mission (:phase m) :start-run owner?)
+                        e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "question answered"}))
+                        s1 (if e-ph (apply-events s0 [e-ph]) s0)
+                        {:keys [state events directives run-id provider]}
+                        (start-run-for-mission s1 signal mid {:provider target-prov
+                                                              :model (:model parsed)
+                                                              :role (or (:role last-r) :worker)
+                                                              :prompt prompt})
+                        reply (str "Answered " mid " (" reply-body ") -> resumed " run-id " [" (name provider) "].")
+                        e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                        s2 (apply-events state [e-d])]
+                    {:state s2
+                     :events (vec (concat [e-gate] (when e-ph [e-ph]) events [e-d]))
+                     :directives directives
+                     :reply reply})))
+
+              (and (= :dismissed (:ok gres)) (:varv-thread gate) (:varv-ask-id gate))
+              (let [reply (str verb " gate on " mid " (" (:varv-thread gate) ").")
                     e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
-                    s2 (apply-events state [e-d])]
-                {:state s2
-                 :events (vec (concat [e-gate] (when e-ph [e-ph]) events [e-d]))
-                 :directives directives
-                 :reply reply})
+                    s1 (apply-events s0 [e-d])
+                    [d s2] (dir s1 signal :provider :provider/reply-ask mid
+                                {:provider :varv :external-ref (:varv-thread gate)
+                                 :ask-id (:varv-ask-id gate) :action :dismiss :answer answer-text})]
+                {:state s2 :events [e-gate e-d] :directives [d] :reply reply})
 
               :else
               (let [reply (str verb " gate on " mid ".")
@@ -1138,19 +1250,21 @@
 (defn- handle-spawn-mission
   [state signal {:keys [title project cwd provider model fast? orchestrate? prompt]}]
   (let [mid (str "M" (:next-mission state))
+        short-title (sanitize-mission-title (or title prompt))
+        full-prompt (or prompt title short-title)
         phase (if orchestrate? :designing :running)
         role (if orchestrate? :architect :worker)
         route (auto-route-task state {:requested provider :requested-model model :fast? (boolean fast?)
-                                      :role role :prompt (or prompt title) :title title})
-        e-m (ev signal :mission/created mid {:id mid :title title :project project :cwd cwd
+                                      :role role :prompt full-prompt :title short-title})
+        e-m (ev signal :mission/created mid {:id mid :title short-title :project project :cwd cwd
                                              :phase phase :provider (:provider route)})
         s0 (apply-events state [e-m])
         {:keys [state events directives run-id provider model reason]}
         (start-run-for-mission s0 signal mid {:provider (:provider route) :model (:model route) :reason (:reason route)
-                                              :role role :prompt (or prompt title) :cwd cwd})
+                                              :role role :prompt full-prompt :cwd cwd})
         tag (str (name provider) (when model (str "/" model)) " · " (name role))
         reply (format "Opened %s (%s) -> %s [%s] — %s"
-                      mid title run-id tag reason)
+                      mid short-title run-id tag reason)
         e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
         s1 (apply-events state [e-d])]
     {:state s1
@@ -1159,6 +1273,25 @@
      :mission-id mid
      :run-id run-id
      :reply reply}))
+
+(def ^:private confirm-proposal-re
+  #"(?i)^(?:go|yes|yep|yeah|do\s+it|proceed|run\s+it|run\s+that|ok|okay|sure)[.!]?$")
+
+(defn extract-proposed-cmd
+  "Extracts an optional confirmable desk command from an orchestrator reply.
+   Returns {:text cleaned-text :proposed-cmd cmd-or-nil}."
+  [reply]
+  (let [raw (str/trim (str (or reply "")))]
+    (if-let [m (re-find #"(?im)^[ \t]*PROPOSED_CMD:[ \t]*`?([^\n`]+?)`?[ \t]*$" raw)]
+      (let [cmd (str/trim (second m))
+            cleaned (str/trim (str/replace raw #"(?im)\n?[ \t]*PROPOSED_CMD:[ \t]*`?[^\n`]+?`?[ \t]*$" ""))]
+        {:text (if (str/blank? cleaned)
+                 (str "Proposed command (reply `go` to run): `" cmd "`")
+                 (str cleaned "\n\nReply `go` to run: `" cmd "`"))
+         :proposed-cmd (not-empty cmd)})
+      (if-let [m2 (re-find #"(?is)\*\*(?:recommended command|run this on the desk)[^*]*\*\*[^\n]*\n+`([^\n`]+)`" raw)]
+        {:text raw :proposed-cmd (not-empty (str/trim (second m2)))}
+        {:text raw :proposed-cmd nil}))))
 
 (defn cmd
   "Pure Jido `cmd(state, signal)` entrypoint.
@@ -1175,7 +1308,15 @@
           (case (:type signal)
             :desk/message
             (let [{:keys [text project cwd provider model orchestrate fast chat mission]} (:data signal)
-                  parsed (parse-desk-text s0 text)
+                  pending-prop (:pending-proposal s0)
+                  open-gates? (boolean (some #(= :needs-you (:attention %)) (sorted-missions s0)))
+                  confirm-prop? (and (not (str/blank? (str pending-prop)))
+                                     (nil? provider) (nil? model) (nil? mission)
+                                     (not orchestrate) (not fast) (not (true? chat))
+                                     (not open-gates?)
+                                     (boolean (re-matches confirm-proposal-re (str/trim (str text)))))
+                  effective-text (if confirm-prop? pending-prop text)
+                  parsed (parse-desk-text s0 effective-text)
                   ov-provider (or (some-> provider keyword) (:provider parsed))
                   ov-model (or (resolve-model-alias model) (:model parsed))
                   ov-orch (or (boolean orchestrate) (:explicit-orchestrate parsed))
@@ -1185,6 +1326,7 @@
                   ov-chat (cond
                             (true? chat) true
                             (false? chat) false
+                            confirm-prop? false
                             (or ov-orch ov-target (and ov-provider (not= :auto ov-provider))) false
                             :else (:is-chat parsed))
                   parsed' (assoc parsed
@@ -1229,11 +1371,12 @@
               (if e-human (update res :events #(into [e-human] %)) res))
 
             :desk/reply
-            (let [reply (str/trim (str (get-in signal [:data :text] "")))
-                  e1 (when-not (str/blank? reply)
-                       (ev signal :desk/entry nil {:from :utkik :text reply}))]
+            (let [{:keys [text proposed-cmd]} (extract-proposed-cmd (get-in signal [:data :text] ""))
+                  e1 (when-not (str/blank? text)
+                       (ev signal :desk/entry nil (cond-> {:from :utkik :text text}
+                                                    proposed-cmd (assoc :proposed-cmd proposed-cmd))))]
               (if e1
-                {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply reply}
+                {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply text}
                 {:state s0 :events [] :directives [] :reply :ok}))
 
             :mission/create
@@ -1294,12 +1437,18 @@
 
             :gate/open
             (let [mid (:subject signal)
-                  {:keys [kind title details options recommended spec]} (:data signal)
+                  {:keys [kind title details options recommended spec
+                          varv-thread varv-ask-id varv-asks-version varv-options]} (:data signal)
                   gid (str "G" (:next-gate s0))
-                  e1 (ev signal :gate/opened mid {:id gid :kind (or kind :question) :title title
-                                                  :details details :options (or options [])
-                                                  :recommended recommended :spec spec})
-                  reply (str "● " mid " asks [" (name (or kind :question)) "]: " title)
+                  e1 (ev signal :gate/opened mid
+                         (cond-> {:id gid :kind (or kind :question) :title title
+                                  :details details :options (or options [])
+                                  :recommended recommended :spec spec}
+                           varv-thread (assoc :varv-thread varv-thread)
+                           varv-ask-id (assoc :varv-ask-id varv-ask-id)
+                           varv-asks-version (assoc :varv-asks-version varv-asks-version)
+                           (seq varv-options) (assoc :varv-options (vec varv-options))))
+                  reply (str "● " mid " asks: " title)
                   e2 (ev signal :desk/entry nil {:from :utkik :mission-id mid :gate-ref gid :text reply})
                   s1 (apply-events s0 [e1 e2])]
               {:state s1 :events [e1 e2] :directives [] :reply reply})
@@ -1332,7 +1481,7 @@
 
             :run/settled
             (let [mid (:subject signal)
-                  {:keys [run-id provider output summary proposed-plan question]} (:data signal)
+                  {:keys [run-id provider output summary proposed-plan question keep-open-gate]} (:data signal)
                   e-set (ev signal :run/settled mid (:data signal))
                   s1 (apply-events s0 [e-set])
                   m1 (get-in s1 [:missions mid])]
@@ -1353,15 +1502,23 @@
 
                 question
                 (let [gid (str "G" (:next-gate s1))
-                      e-g (ev signal :gate/opened mid {:id gid :kind :question
-                                                       :title (:title question)
-                                                       :details (:details question)
-                                                       :options (or (:options question) [])
-                                                       :recommended (:recommended question)})
+                      e-g (ev signal :gate/opened mid
+                              (cond-> {:id gid :kind :question
+                                       :title (:title question)
+                                       :details (:details question)
+                                       :options (or (:options question) [])
+                                       :recommended (:recommended question)}
+                                (:varv-thread question) (assoc :varv-thread (:varv-thread question))
+                                (:varv-ask-id question) (assoc :varv-ask-id (:varv-ask-id question))
+                                (:varv-asks-version question) (assoc :varv-asks-version (:varv-asks-version question))
+                                (seq (:varv-options question)) (assoc :varv-options (vec (:varv-options question)))))
                       reply (str "● " mid " asks: " (:title question))
                       e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :gate-ref gid :text reply})
                       s2 (apply-events s1 [e-g e-d])]
                   {:state s2 :events [e-set e-g e-d] :directives [] :reply reply})
+
+                (or keep-open-gate (= :open (get-in m1 [:gate :state])))
+                {:state s1 :events [e-set] :directives [] :reply :ok}
 
                 (seq (:queue m1))
                 (let [next-q (first (:queue m1))

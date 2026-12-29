@@ -88,6 +88,13 @@
 
 (defmethod steer! :default [_ _] {:error :capability-missing})
 
+(defmulti reply-ask!
+  "Sends a reply/approval/dismissal for an open ask on an existing provider thread.
+   Returns {:ok true} or {:error ...}."
+  (fn [opts _callbacks] (keyword (:provider opts))))
+
+(defmethod reply-ask! :default [_ _] {:error :capability-missing})
+
 ;; --- 1. Replay Provider (Deterministic for DST / E2E / Offline Dogfooding) ---
 
 (defonce ^:private replay-steers (atom {}))
@@ -341,6 +348,117 @@
     (when (zero? (:exit r))
       (:ok (edn/read-string (:out r))))))
 
+(defn varv-thread-detail
+  "Best-effort read-only snapshot of a single varv thread for Desk visibility."
+  [tid]
+  (try
+    (when-let [bin (and (not (str/blank? (str tid))) (resolve-bin "varv"))]
+      (varv-thread-state bin (proc-env) tid))
+    (catch Throwable _ nil)))
+
+(defn- varv-open-ask [th ask-id]
+  (let [opens (filter #(= :open (keyword (or (:state %) :open))) (:asks th))]
+    (or (when ask-id (first (filter #(= ask-id (:id %)) opens)))
+        (first opens))))
+
+(defn- match-varv-option
+  "Matches owner ANSWER against a varv ask's :options by 1-based index, :id, or :label."
+  [options answer]
+  (let [s (str/trim (str (or answer "")))
+        low (str/lower-case s)
+        opts (vec options)]
+    (when (and (seq opts) (not (str/blank? s)))
+      (or (when-let [n (when (re-matches #"\d+" s) (parse-long s))]
+            (when (and (<= 1 n) (<= n (count opts)))
+              (let [o (nth opts (dec n))]
+                (if (map? o) (:id o) (str o)))))
+          (some (fn [o]
+                  (when (map? o)
+                    (let [oid (some-> (:id o) str)
+                          lbl (some-> (or (:label o) (:text o)) str)]
+                      (when (or (and oid (= low (str/lower-case oid)))
+                                (and lbl (= low (str/lower-case lbl))))
+                        oid))))
+                opts)))))
+
+(defn- varv-ask->question [tid th open-ask]
+  {:title (or (:text open-ask) (:title open-ask) (str "Question on " tid))
+   :details (:details open-ask)
+   :options (vec (map #(if (map? %) (or (:label %) (:text %) (pr-str %)) (str %))
+                      (:options open-ask)))
+   :recommended (:recommended open-ask)
+   :varv-thread tid
+   :varv-ask-id (:id open-ask)
+   :varv-asks-version (:asks-version th)
+   :varv-options (vec (:options open-ask))})
+
+(defn- send-varv-reply!
+  [bin env tid {:keys [ask-id action answer text]}]
+  (let [body (str/trim (str (or answer text "")))
+        act (keyword (or action :reply))]
+    (loop [attempt 0]
+      (let [th (varv-thread-state bin env tid)
+            open-ask (varv-open-ask th ask-id)]
+        (cond
+          (nil? th)
+          {:error (str "varv thread " tid " not found")}
+
+          (nil? open-ask)
+          ;; Ask was already answered/cleared externally; steer if we have text, else ok.
+          (if (not (str/blank? body))
+            (let [r (p/sh {:extra-env env :continue true}
+                          bin "super" "steer!" (pr-str {:thread tid :text body}))]
+              (if (zero? (:exit r))
+                {:ok true :steered true}
+                {:error (str/trim (first (remove str/blank? [(:err r) (:out r) "steer failed"])))}))
+            {:ok true :already-answered true})
+
+          (and (= :approve act) (:revision open-ask) (:evidence-sha open-ask))
+          (let [r (p/sh {:extra-env env :continue true}
+                        bin "super" "approve!"
+                        (pr-str {:thread tid :ask (:id open-ask)
+                                 :revision (:revision open-ask)
+                                 :evidence-sha (:evidence-sha open-ask)}))]
+            (if (zero? (:exit r))
+              {:ok true}
+              {:error (str/trim (first (remove str/blank? [(:err r) (:out r) "approve failed"])))}))
+
+          :else
+          (let [aid (:id open-ask)
+                ver (:asks-version th)
+                opt-id (when (not= :dismiss act)
+                         (match-varv-option (:options open-ask) body))
+                payload (cond
+                          (= :dismiss act)
+                          (cond-> {:thread tid :asks-version ver :dismiss [aid]}
+                            (not (str/blank? body)) (assoc :note body))
+
+                          opt-id
+                          {:thread tid :asks-version ver :picks {aid opt-id}}
+
+                          (not (str/blank? body))
+                          {:thread tid :asks-version ver :answers {aid body}}
+
+                          (:recommended open-ask)
+                          {:thread tid :asks-version ver :picks {aid (:recommended open-ask)}}
+
+                          :else
+                          {:thread tid :asks-version ver :note "Proceed"})
+                r (p/sh {:extra-env env :continue true}
+                        bin "super" "reply!" (pr-str payload))]
+            (if (zero? (:exit r))
+              {:ok true}
+              (let [err (str/trim (first (remove str/blank? [(:err r) (:out r) "reply failed"])))]
+                (if (and (< attempt 2) (str/includes? err ":stale"))
+                  (recur (inc attempt))
+                  {:error err})))))))))
+
+(defmethod reply-ask! :varv
+  [{:keys [external-ref ask-id action answer text]} _cbs]
+  (if-let [bin (and external-ref (resolve-bin "varv"))]
+    (send-varv-reply! bin (proc-env) external-ref {:ask-id ask-id :action action :answer answer :text text})
+    {:error :missing-ref}))
+
 (defn- varv-thread-written
   "The thread's state once its finished Worker has written its report, which it
    does after it marks the thread done. varv ends a session that writes for too
@@ -352,27 +470,91 @@
         (do (Thread/sleep 1000) (recur))
         th))))
 
+(defn- varv-wait-loop!
+  [bin env tid role cancelled wait-proc {:keys [on-delta on-settled on-failed on-cancelled on-ask]}]
+  (loop [cursor nil
+         idle-polls 0
+         surfaced-asks #{}
+         last-summary nil]
+    (if @cancelled
+      (on-cancelled)
+      (let [w-arg (cond-> {:threads [tid] :timeout-s 120}
+                    cursor (assoc :after cursor))
+            wp (p/process [bin "super" "wait" (pr-str w-arg)]
+                          {:out :pipe :err :pipe :in :pipe :extra-env env})
+            _ (reset! wait-proc wp)
+            _ (try (.close ^java.io.OutputStream (:in wp)) (catch Throwable _))
+            w-out (try (slurp (:out wp)) (catch Throwable _ ""))
+            w-res @wp
+            _ (reset! wait-proc nil)
+            parsed (when (zero? (:exit w-res))
+                     (try (:ok (edn/read-string w-out)) (catch Throwable _ nil)))
+            next-cur (or (:cursor parsed) cursor)]
+        (doseq [ev (:events parsed)]
+          (when-let [msg (or (:text ev) (:summary ev) (:title ev) (some-> (:kind ev) name))]
+            (on-delta (str "• " msg "\n"))))
+        (if @cancelled
+          (on-cancelled)
+          (let [th (varv-thread-written bin env tid cancelled)
+                exec (keyword (or (:execution th) :working))
+                final-txt (first (remove str/blank? [(:final th) (:summary th)]))
+                cur-summary (some-> (:summary th) str str/trim not-empty)
+                _ (when (and cur-summary (not= cur-summary last-summary) (= :working exec))
+                    (on-delta (str "… " cur-summary "\n")))
+                open-ask (varv-open-ask th nil)
+                aid (:id open-ask)
+                already-surfaced? (and aid (contains? surfaced-asks aid))]
+            (cond
+              @cancelled
+              (on-cancelled)
+
+              (= :done exec)
+              (on-settled (cond-> {:output (or final-txt (str "Completed " tid))
+                                   :summary (or (:final-preview th) final-txt (str "Completed " tid))}
+                            (= :architect (keyword role))
+                            (assoc :proposed-plan (or final-txt (str "Completed " tid)))))
+
+              (= :failed exec)
+              (on-failed (or final-txt (str "Varv worker failed on " tid)))
+
+              (= :cancelled exec)
+              (on-cancelled)
+
+              (and open-ask (contains? #{:waiting :needs-you :stopped} exec))
+              (let [q (varv-ask->question tid th open-ask)]
+                (if already-surfaced?
+                  (on-settled {:output (or final-txt (str "Worker on " tid " waiting for answer"))
+                               :summary (:title q)
+                               :keep-open-gate true})
+                  (on-settled {:output (or final-txt (str "Worker on " tid " asked a question"))
+                               :summary (:title q)
+                               :question q})))
+
+              (and open-ask on-ask (not already-surfaced?))
+              (do
+                (on-ask (varv-ask->question tid th open-ask))
+                (recur next-cur 0 (conj surfaced-asks aid) (or cur-summary last-summary)))
+
+              (> idle-polls 60)
+              (on-failed (str "Timed out waiting for varv worker on " tid))
+
+              :else
+              (recur next-cur
+                     (if (:timeout parsed) (inc idle-polls) 0)
+                     surfaced-asks
+                     (or cur-summary last-summary)))))))))
+
 (defmethod run! :varv
-  [{:keys [role model prompt cwd mission-title]}
-   {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
+  [{:keys [role model prompt cwd mission-title resume-thread reply-ask]}
+   {:keys [on-started on-delta on-settled on-failed on-cancelled on-ask register-cancel!] :as cbs}]
   (let [cancelled (atom false)
         wait-proc (atom nil)]
     (try
       (let [bin (or (resolve-bin "varv")
                     (throw (ex-info "varv CLI not found on PATH or ~/.local/bin" {:error :missing-bin})))
-            env (proc-env)
-            title (or mission-title (subs (str prompt) 0 (min 60 (count (str prompt)))))
-            repo (or (not-empty (str cwd)) (str (home-dir) "/guix"))
-            vm (varv-model-id model)
-            wf (cond
-                 (= :architect (keyword role)) :investigation
-                 (re-find #"(?i)\b(?:fix|bug|doctor|broken|error|fail)\b" (str prompt)) :bug-fix
-                 :else :change)
-            t-res (p/sh {:extra-env env :continue true}
-                        bin "super" "thread!" (pr-str {:title title}))]
-        (if-not (zero? (:exit t-res))
-          (on-failed (str "varv thread! failed: " (str/trim (first (remove str/blank? [(:err t-res) (:out t-res) "unknown"])))))
-          (let [tid (:ok (edn/read-string (:out t-res)))]
+            env (proc-env)]
+        (if (not (str/blank? (str resume-thread)))
+          (let [tid (str resume-thread)]
             (register-cancel! (fn []
                                 (reset! cancelled true)
                                 (when-let [wp @wait-proc]
@@ -381,74 +563,51 @@
                                            bin "super" "cancel!" (pr-str {:thread tid :reason "Cancelled from utkik"}))
                                      (catch Throwable _))))
             (on-started {:external-ref tid})
-            (on-delta (str "Dispatched varv thread " tid " (repo=" repo ", workflow=" (name wf)
-                           (when vm (str ", model=" vm)) ")\n"))
-            (let [start-args (cond-> {:thread tid :workflow wf :repo repo :brief (str prompt)}
-                               vm (assoc :model vm))
-                  s-res (p/sh {:extra-env env :continue true}
-                              bin "super" "start-worker!"
-                              (pr-str start-args))]
+            (let [r-res (if reply-ask
+                          (send-varv-reply! bin env tid reply-ask)
+                          {:ok true})]
               (cond
                 @cancelled (on-cancelled)
-                (not (zero? (:exit s-res)))
-                (on-failed (str "varv start-worker! failed: " (str/trim (first (remove str/blank? [(:err s-res) (:out s-res) "unknown"])))))
+                (:error r-res) (on-failed (str "varv reply! failed on " tid ": " (:error r-res)))
                 :else
                 (do
-                  (on-delta (str "Worker live on " tid " — waiting for completion...\n"))
-                  (loop [cursor nil
-                         idle-polls 0]
-                    (if @cancelled
-                      (on-cancelled)
-                      (let [w-arg (cond-> {:threads [tid] :timeout-s 120}
-                                    cursor (assoc :after cursor))
-                            wp (p/process [bin "super" "wait" (pr-str w-arg)]
-                                          {:out :pipe :err :pipe :in :pipe :extra-env env})
-                            _ (reset! wait-proc wp)
-                            _ (try (.close ^java.io.OutputStream (:in wp)) (catch Throwable _))
-                            w-out (try (slurp (:out wp)) (catch Throwable _ ""))
-                            w-res @wp
-                            _ (reset! wait-proc nil)
-                            parsed (when (zero? (:exit w-res))
-                                     (try (:ok (edn/read-string w-out)) (catch Throwable _ nil)))
-                            next-cur (or (:cursor parsed) cursor)]
-                        (doseq [ev (:events parsed)]
-                          (when-let [msg (or (:text ev) (:summary ev) (:title ev) (some-> (:kind ev) name))]
-                            (on-delta (str "• " msg "\n"))))
-                        (if @cancelled
-                          (on-cancelled)
-                          (let [th (varv-thread-written bin env tid cancelled)
-                                exec (keyword (or (:execution th) :working))
-                                final-txt (first (remove str/blank? [(:final th) (:summary th)]))
-                                open-ask (first (filter #(= :open (keyword (or (:state %) :open))) (:asks th)))]
-                            (cond
-                              @cancelled
-                              (on-cancelled)
-
-                              (= :done exec)
-                              (on-settled (cond-> {:output (or final-txt (str "Completed " tid))
-                                                   :summary (or (:final-preview th) final-txt (str "Completed " tid))}
-                                            (= :architect (keyword role))
-                                            (assoc :proposed-plan (or final-txt (str "Completed " tid)))))
-
-                              (= :failed exec)
-                              (on-failed (or final-txt (str "Varv worker failed on " tid)))
-
-                              (= :cancelled exec)
-                              (on-cancelled)
-
-                              (and open-ask (contains? #{:waiting :needs-you :stopped} exec))
-                              (on-settled {:output (or final-txt (str "Worker on " tid " asked a question"))
-                                           :summary (or (:text open-ask) (:title open-ask) (str "Question on " tid))
-                                           :question {:title (or (:text open-ask) (:title open-ask) (str "Question on " tid))
-                                                      :details (:details open-ask)
-                                                      :options (vec (map #(if (map? %) (or (:label %) (:text %) (pr-str %)) (str %))
-                                                                         (:options open-ask)))}})
-
-                              (> idle-polls 60)
-                              (on-failed (str "Timed out waiting for varv worker on " tid))
-
-                              :else
-                              (recur next-cur (if (:timeout parsed) (inc idle-polls) 0))))))))))))))
+                  (on-delta (str "Replied on varv thread " tid " — waiting for completion...\n"))
+                  (varv-wait-loop! bin env tid role cancelled wait-proc cbs)))))
+          (let [title (or mission-title (subs (str prompt) 0 (min 80 (count (str prompt)))))
+                repo (or (not-empty (str cwd)) (str (home-dir) "/guix"))
+                vm (varv-model-id model)
+                wf (cond
+                     (= :architect (keyword role)) :investigation
+                     (re-find #"(?i)\b(?:fix|bug|doctor|broken|error|fail|warning|warnings)\b" (str prompt)) :bug-fix
+                     :else :change)
+                t-res (p/sh {:extra-env env :continue true}
+                            bin "super" "thread!" (pr-str {:title title}))]
+            (if-not (zero? (:exit t-res))
+              (on-failed (str "varv thread! failed: " (str/trim (first (remove str/blank? [(:err t-res) (:out t-res) "unknown"])))))
+              (let [tid (:ok (edn/read-string (:out t-res)))]
+                (register-cancel! (fn []
+                                    (reset! cancelled true)
+                                    (when-let [wp @wait-proc]
+                                      (try (p/destroy-tree wp) (catch Throwable _)))
+                                    (try (p/sh {:extra-env env :continue true}
+                                               bin "super" "cancel!" (pr-str {:thread tid :reason "Cancelled from utkik"}))
+                                         (catch Throwable _))))
+                (on-started {:external-ref tid})
+                (on-delta (str "Dispatched varv thread " tid " (repo=" repo ", workflow=" (name wf)
+                               (when vm (str ", model=" vm)) ")\n"))
+                (let [start-args (cond-> {:thread tid :workflow wf :repo repo :brief (str prompt)}
+                                   vm (assoc :model vm))
+                      s-res (p/sh {:extra-env env :continue true}
+                                  bin "super" "start-worker!"
+                                  (pr-str start-args))]
+                  (cond
+                    @cancelled (on-cancelled)
+                    (not (zero? (:exit s-res)))
+                    (on-failed (str "varv start-worker! failed: " (str/trim (first (remove str/blank? [(:err s-res) (:out s-res) "unknown"])))))
+                    :else
+                    (do
+                      (on-delta (str "Worker live on " tid " — waiting for completion...\n"))
+                      (varv-wait-loop! bin env tid role cancelled wait-proc cbs)))))))))
       (catch Throwable e
         (if @cancelled (on-cancelled) (on-failed (or (ex-message e) (str e))))))))
 
@@ -458,14 +617,14 @@
   (try
     (if-let [bin (resolve-bin "varv")]
       (let [r (p/sh {:extra-env (proc-env) :continue true}
-                    bin "super" "threads" "{:limit 12}")]
+                    bin "super" "threads" "{:limit 24}")]
         (if-not (zero? (:exit r))
           []
           (let [parsed (edn/read-string (:out r))
                 rows (let [ok (:ok parsed)]
                        (if (sequential? ok) ok (concat (:needs-you ok) (:active ok) (:recent ok) (:threads ok))))]
             (->> rows
-                 (take 12)
+                 (take 24)
                  (mapv (fn [t]
                          {:handle (str (:id t))
                           :source "varv"

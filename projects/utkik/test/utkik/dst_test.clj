@@ -331,6 +331,73 @@
       (is (= :architect (:role r1)))
       (is (= :designing (get-in res [:state :missions "M1" :phase])))))
 
+  (testing "Regressions from live chat: build logs with -profile.drv, @provider alias, clipped titles, proposals, short follow-ups"
+    (let [p-alias (model/parse-desk-text model/empty-state "@provider agy, check perf results")]
+      (is (= :agy (:provider p-alias)))
+      (is (= "check perf results" (:clean p-alias))))
+    (let [build-log (str "Build Summary: 5/10 steps succeeded (1 failed)\n"
+                         "cannot build derivation '/gnu/store/abc-profile.drv'\n"
+                         "make: *** [Makefile:137: switch] Error 1")
+          res (model/cmd model/empty-state
+                         (sig/make-signal {:type :desk/message :source :tern :actor :owner
+                                           :data {:text build-log}}))
+          m1 (get-in res [:state :missions "M1"])
+          r1 (first (:runs m1))]
+      (is (= "Build Summary: 5/10 steps succeeded (1 failed)" (:title m1)))
+      (is (= build-log (:prompt r1)))
+      (is (= :varv (:provider r1)))
+      (is (= "claude/claude-opus-5-6" (:model r1)) "Build failure with -profile.drv must not route to agy design/research"))
+    (let [short-res (model/cmd model/empty-state
+                               (sig/make-signal {:type :desk/message :source :tern :actor :owner
+                                                 :data {:text "missions in utkik"}}))]
+      (is (empty? (:missions (:state short-res))))
+      (is (= [:desk/chat] (mapv :kind (:directives short-res)))))
+    ;; Confirmable desk proposal: reply "go" executes proposed command instead of spawning Mission "go"
+    (let [s1 (:state (model/cmd model/empty-state
+                                (sig/make-signal {:type :desk/reply :source :desk :actor :owner
+                                                  :data {:text "Switch default to varv?\nPROPOSED_CMD: use varv"}})))
+          r2 (model/cmd s1 (sig/make-signal {:type :desk/message :source :tern :actor :owner
+                                             :data {:text "go"}}))]
+      (is (= "use varv" (:pending-proposal s1)))
+      (is (= :varv (get-in r2 [:state :policy :default-provider])))
+      (is (empty? (:missions (:state r2))))
+      (is (nil? (:pending-proposal (:state r2))))))
+
+  (testing "Varv gate reply reuses existing varv thread (both live non-stopping ask and stopped ask)"
+    ;; 1. Live non-stopping ask while run is still :running -> reply emits :provider/reply-ask without spawning new run
+    (let [s0 (:state (model/cmd model/empty-state
+                                (sig/make-signal {:type :desk/message :source :tern :actor :owner
+                                                  :data {:text "land T1070"}})))
+          s1 (:state (model/cmd s0 (sig/make-signal {:type :run/started :source :desk :actor :owner :subject "M1"
+                                                     :data {:run-id "R1" :provider :varv :external-ref "T1086"}})))
+          s2 (:state (model/cmd s1 (sig/make-signal {:type :gate/open :source :desk :actor :owner :subject "M1"
+                                                     :data {:kind :question :title "Raise builder limit?"
+                                                            :options ["Yes" "No"]
+                                                            :varv-thread "T1086" :varv-ask-id "a731"}})))
+          r3 (model/cmd s2 (sig/make-signal {:type :gate/resolve :source :tern :actor :owner :subject "M1"
+                                             :data {:action :reply :text "Yes" :expected-version 1}}))]
+      (is (= :needs-you (:attention (model/mission-attention (get-in s2 [:missions "M1"])))))
+      (is (= 1 (count (get-in r3 [:state :missions "M1" :runs]))) "Must not spawn a second run while T1086 is live")
+      (is (= [:provider/reply-ask] (mapv :kind (:directives r3))))
+      (is (= "T1086" (get-in (first (:directives r3)) [:payload :external-ref])))
+      (is (= "a731" (get-in (first (:directives r3)) [:payload :ask-id]))))
+    ;; 2. Stopped ask -> answering resumes the SAME varv thread via :resume-thread + :reply-ask
+    (let [s0 (:state (model/cmd model/empty-state
+                                (sig/make-signal {:type :desk/message :source :tern :actor :owner
+                                                  :data {:text "land T1070"}})))
+          s1 (:state (model/cmd s0 (sig/make-signal {:type :run/started :source :desk :actor :owner :subject "M1"
+                                                     :data {:run-id "R1" :provider :varv :external-ref "T1078"}})))
+          s2 (:state (model/cmd s1 (sig/make-signal {:type :run/settled :source :desk :actor :owner :subject "M1"
+                                                     :data {:run-id "R1" :provider :varv :output "Need OK"
+                                                            :question {:title "Stop cquery?" :options ["Yes" "No"]
+                                                                       :varv-thread "T1078" :varv-ask-id "a729"}}})))
+          r3 (model/cmd s2 (sig/make-signal {:type :gate/resolve :source :tern :actor :owner :subject "M1"
+                                             :data {:action :reply :text "Yes" :expected-version 1}}))
+          d (first (:directives r3))]
+      (is (= :provider/start (:kind d)))
+      (is (= "T1078" (get-in d [:payload :resume-thread])))
+      (is (= "a729" (get-in d [:payload :reply-ask :ask-id])))))
+
   (testing "Operational signals (sync, mode) update state without polluting Conversation"
     (let [s1 (:state (model/cmd model/empty-state
                                 (sig/make-signal {:type :policy/set-mode :source :tern :actor :owner
@@ -380,6 +447,7 @@
                           "  else touch " dir "/asked\n"
                           "    printf '{:ok {:id \"T901\" :execution :done :writing true :summary \"W901 done\" :final \"Waiting for the review.\"}}\\n'; fi;;\n"
                           "  steer!) printf '{:ok :steered}\\n';;\n"
+                          "  reply!) printf '{:ok :replied}\\n';;\n"
                           "  cancel!) printf '{:ok :cancelled}\\n';;\n"
                           "  threads) printf '{:ok [{:id \"T901\" :status :working :title \"stub thread\"}]}\\n';;\n"
                           "  *) echo \"bad subcmd $2\" >&2; exit 2;;\n"
@@ -447,6 +515,55 @@
                             :register-cancel! (fn [_])})
             (is (= :ok (first @res)))
             (is (= "Fixed make doctor cleanly." (:proposed-plan (second @res)))))
+
+          ;; 4c. Varv non-stopping live ask (:working + open ask) surfaces via :on-ask, and :resume-thread calls reply! (not thread!)
+          (let [ask-dir (str (fs/path dir "varv-live-ask"))
+                ask-log (str (fs/path ask-dir "calls.log"))]
+            (fs/create-dirs ask-dir)
+            (write-stub! ask-dir "varv"
+                         (str "#!/bin/sh\n"
+                              "printf '%s\\n' \"$*\" >> " ask-log "\n"
+                              "case \"$2\" in\n"
+                              "  thread!) printf '{:ok \"T999\"}\\n';;\n"
+                              "  start-worker!) printf '{:ok {:worker \"W999\" :state :working}}\\n';;\n"
+                              "  wait) printf '{:ok {:events [{:kind :ask-opened}] :cursor 9}}\\n';;\n"
+                              "  reply!) printf '{:ok :replied}\\n';;\n"
+                              "  thread) if [ -e " ask-dir "/done ]; then\n"
+                              "    printf '{:ok {:id \"T999\" :execution :done :final \"All green.\"}}\\n'\n"
+                              "  else touch " ask-dir "/done\n"
+                              "    printf '{:ok {:id \"T999\" :execution :working :asks-version 42 :asks [{:id \"a731\" :state :open :stopped false :text \"Raise limit?\" :options [{:id \"yes\" :label \"Yes, 1 MB\"} {:id \"no\" :label \"No\"}]}]}}\\n'\n"
+                              "  fi;;\n"
+                              "esac\n"))
+            (binding [provider/*bin-dirs* [ask-dir]]
+              (let [asks (atom [])
+                    res (atom nil)]
+                (provider/run! {:run-id "R4c" :provider :varv :mission-title "Land T1070" :prompt "land T1070" :cwd "/tmp/repo"}
+                               {:on-started (fn [_]) :on-delta (fn [_])
+                                :on-ask #(swap! asks conj %)
+                                :on-settled #(reset! res [:ok %])
+                                :on-failed #(reset! res [:fail %])
+                                :on-cancelled #(reset! res [:cancel])
+                                :register-cancel! (fn [_])})
+                (is (= 1 (count @asks)))
+                (is (= "a731" (:varv-ask-id (first @asks))))
+                (is (= "T999" (:varv-thread (first @asks))))
+                (is (= :ok (first @res))))
+              ;; Reset state so thread has open ask a731, then resume-thread with reply-ask
+              (fs/delete-if-exists (fs/path ask-dir "done"))
+              (spit ask-log "")
+              (let [res (atom nil)]
+                (provider/run! {:run-id "R4d" :provider :varv :resume-thread "T999"
+                                :reply-ask {:ask-id "a731" :action :reply :answer "Yes, 1 MB"}}
+                               {:on-started (fn [_]) :on-delta (fn [_])
+                                :on-settled #(reset! res [:ok %])
+                                :on-failed #(reset! res [:fail %])
+                                :on-cancelled #(reset! res [:cancel])
+                                :register-cancel! (fn [_])})
+                (let [calls (slurp ask-log)]
+                  (is (= :ok (first @res)))
+                  (is (not (str/includes? calls "super thread!")) "Must reuse T999 instead of creating a new thread")
+                  (is (str/includes? calls "super reply!"))
+                  (is (str/includes? calls ":picks {\"a731\" \"yes\"}"))))))
 
           ;; 5. Desk conversational chat (must use read-only plan mode + rich --system-prompt on claude)
           (let [reply (atom nil)]

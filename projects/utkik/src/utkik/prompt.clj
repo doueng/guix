@@ -79,7 +79,7 @@ You are Utkik, the owner's single conversational Super-Agent Desk and Chief of S
 
 This conversational turn is READ-ONLY (plan mode):
 - Never edit files, run destructive commands, or claim you mutated state or dispatched a run.
-- Answer directly from the live desk state supplied in the user prompt. When action is needed, give the owner the exact copyable desk command or Cmd+i hotkey sequence."
+- Answer directly from the live desk state supplied in the user prompt. When one concrete desk command should be run next, end your reply with a final line `PROPOSED_CMD: <exact desk command>` so the owner can simply reply `go` to execute it."
 
       "# Utkik Architecture & Vocabulary
 
@@ -103,9 +103,10 @@ This conversational turn is READ-ONLY (plan mode):
            "- :claude (standalone CLI): headless `claude -p` (used for #fast/general lightweight tasks and read-only desk chat).\n"
            "- :pi (standalone CLI): lightweight fallback.\n"
            "- Automatic routing (default: auto):\n"
+           "  - Build failures, warnings, and errors -> :varv (claude/claude-opus-5-6, :bug-fix).\n"
            "  - Design, architecture, research, audits, /explain -> :varv (agy/gemini-4-neon-high or medium), fallback standalone :agy -> :claude/opus -> :pi.\n"
-           "  - Repo implementation, bug fixes, features -> :varv (claude/claude-opus-5-6), fallback :claude/opus -> :agy -> :pi.\n"
-           "  - #fast or general non-repo tasks -> :claude (sonnet) -> :pi -> :agy (gemini-4-neon-low).\n"
+           "  - Repo implementation and general tasks -> :varv (claude/claude-opus-5-6), fallback :claude -> :pi -> :agy.\n"
+           "  - #fast -> :claude (sonnet) -> :pi -> :agy (gemini-4-neon-low).\n"
            "  - Conversational questions -> this read-only desk chat (no Mission spawned).")
 
       "# Exact Desk Commands & Inline Syntax
@@ -141,6 +142,29 @@ Always quote these exact forms (never invent syntax like `@provider agy`):
       (str (subs t 0 (dec max-len)) "…")
       t)))
 
+(defn- clip-tail [s max-len]
+  (let [t (str/trim (str/replace (str (or s "")) #"\s+" " "))]
+    (if (> (count t) max-len)
+      (str "…" (subs t (- (count t) (dec max-len))))
+      t)))
+
+(defn- format-active-varv [th]
+  (when th
+    (let [exec (some-> (:execution th) name)
+          summary (some-> (:summary th) str str/trim not-empty)
+          open-asks (filter #(= :open (keyword (or (:state %) :open))) (:asks th))
+          running-jobs (for [w (:workers th)
+                             j (get-in w [:health :jobs])
+                             :when (= :running (keyword (:state j)))]
+                         (:id j))]
+      (str/join "; "
+                (remove nil?
+                        [(when exec (str "varv=" exec))
+                         (when summary (str "summary=" (clip-one-line summary 160)))
+                         (when (seq running-jobs) (str "running-jobs=" (count running-jobs)))
+                         (when (seq open-asks)
+                           (str "open-asks=" (str/join ", " (map #(str (:id %) ": " (clip-one-line (:text %) 80)) open-asks))))])))))
+
 (defn desk-turn-prompt
   "Formats the live Utkik desk snapshot plus the owner's message for a conversational turn."
   [state question]
@@ -148,6 +172,7 @@ Always quote these exact forms (never invent syntax like `@provider agy`):
         p (:policy state)
         provs (:providers state)
         ms (take 15 (:missions state))
+        active-varv (:active-varv state)
         snap (:fleet-snapshot state)
         recent (take-last 12 (:desk state))
         asked (set (map str/upper-case (re-seq #"(?i)\bM\d+\b" (str question))))]
@@ -185,18 +210,26 @@ Always quote these exact forms (never invent syntax like `@provider agy`):
                            (str (some-> (:provider last-r) name)
                                 (when-not (str/blank? (str (:model last-r)))
                                   (str "/" (:model last-r)))))
+                    ext-ref (:external-ref last-r)
+                    live-v (when ext-ref (format-active-varv (get active-varv ext-ref)))
                     gate (:gate m)
                     open-gate? (and gate (= :open (:state gate)))
+                    active? (contains? #{:starting :running} (:status last-r))
                     detail (cond
-                             (:error last-r) (str "err=" (clip-one-line (:error last-r) 120))
-                             (not (str/blank? (str (:output last-r)))) (str "last=" (clip-one-line (:output last-r) (if (asked (:id m)) 6000 120)))
+                             (:error last-r) (str "err=" (clip-one-line (:error last-r) 160))
+                             (and active? (not (str/blank? (str (:output last-r)))))
+                             (str "progress=" (clip-tail (:output last-r) (if (asked (:id m)) 1200 240)))
+                             (not (str/blank? (str (:output last-r))))
+                             (str "last=" (clip-one-line (:output last-r) (if (asked (:id m)) 6000 140)))
                              :else nil)]]
           (str "  * " (:id m)
                " [" (some-> (:phase m) name) "/" (some-> (:attention m) name)
-               (when ptag (str " · " ptag)) "] "
+               (when ptag (str " · " ptag))
+               (when ext-ref (str " · " ext-ref)) "] "
                (clip-one-line (:title m) 120)
                (when open-gate?
                  (str " | OPEN GATE (" (some-> (:kind gate) name) "): " (clip-one-line (:title gate) 100)))
+               (when (not (str/blank? (str live-v))) (str " | " live-v))
                (when detail (str " | " detail)))))
        "  (none)")
      (when (or (seq (:varv snap)) (seq (:agy snap)) (seq (:hooks snap)))
