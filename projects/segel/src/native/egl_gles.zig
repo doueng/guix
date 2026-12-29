@@ -439,6 +439,7 @@ const GlApi = struct {
     pub extern fn glUniform1f(loc: i32, v: f32) callconv(.c) void;
     pub extern fn glUniform1i(loc: i32, v: i32) callconv(.c) void;
     pub extern fn glUniform2f(loc: i32, a: f32, b: f32) callconv(.c) void;
+    pub extern fn glUniform3f(loc: i32, a: f32, b: f32, c: f32) callconv(.c) void;
     pub extern fn glUniform4f(loc: i32, a: f32, b: f32, c: f32, d: f32) callconv(.c) void;
     pub extern fn glEnableVertexAttribArray(index: u32) callconv(.c) void;
     pub extern fn glDisableVertexAttribArray(index: u32) callconv(.c) void;

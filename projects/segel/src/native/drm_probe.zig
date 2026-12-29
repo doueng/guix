@@ -87,8 +87,9 @@ pub fn run(card_path: []const u8, frames: u64) !Report {
     var out: native_comp.OutputRenderer = .{};
     try out.init(.gpu, rep.width, rep.height, drm.fd);
     defer out.deinit(&drm);
-    try out.setupScanout(&drm, pipe);
+    try out.setupScanout(&drm, pipe, 1.0);
 
+    var ov_plan: drm_dcp.DcpPlanePlan = .{};
     const ov_size: u32 = @max(@min(rep.width, rep.height) / 4, 16);
     if (pipe.overlay != null) {
         const slot = drm_dcp.ScanoutState.SLOTS - 1;
@@ -98,7 +99,7 @@ pub fn run(card_path: []const u8, frames: u64) !Report {
         out.list.reset(ov_size, ov_size, .{ .r = 0.95, .g = 0.75, .b = 0.05, .a = 1 });
         _ = out.gpu.draw(&out.list, &out.scanout[slot].target, null);
         out.gpu.finish();
-        out.plan = .{
+        ov_plan = .{
             .overlay_active = true,
             .overlay_fb_id = out.fb_ids[slot],
             .overlay_src = .{ .x = 0, .y = 0, .w = @floatFromInt(ov_size), .h = @floatFromInt(ov_size) },
@@ -110,19 +111,47 @@ pub fn run(card_path: []const u8, frames: u64) !Report {
     while (i < frames) : (i += 1) {
         const t: f32 = @as(f32, @floatFromInt(i % 60)) / 60.0;
         out.list.reset(rep.width, rep.height, .{ .r = 0.1 + 0.5 * t, .g = 0.2, .b = 0.6 - 0.5 * t, .a = 1 });
-        if (out.plan.overlay_active) {
+        if (ov_plan.overlay_active) {
             const span = rep.width - ov_size;
-            out.plan.overlay_dst = .{ .x = @intCast((i * 8) % @max(span, 1)), .y = @intCast((rep.height - ov_size) / 2), .w = @intCast(ov_size), .h = @intCast(ov_size) };
+            ov_plan.overlay_dst = .{ .x = @intCast((i * 8) % @max(span, 1)), .y = @intCast((rep.height - ov_size) / 2), .w = @intCast(ov_size), .h = @intCast(ov_size) };
         }
         var waits: u32 = 0;
-        while (out.state.acquire() == null and waits < 20) : (waits += 1) drainFlips(&drm, &out, &rep, 50);
-        out.dirty = true;
-        const fr = out.render(&drm);
-        if (!fr.committed) break;
+        var slot_opt = out.state.acquire();
+        while (slot_opt == null and waits < 20) : (waits += 1) {
+            drainFlips(&drm, &out, &rep, 50);
+            slot_opt = out.state.acquire();
+        }
+        const slot = slot_opt orelse break;
+        _ = out.gpu.draw(&out.list, &out.scanout[slot].target, null);
+        const in_fence = out.gpu.createFenceFd();
+        defer if (in_fence >= 0) {
+            _ = linux.close(in_fence);
+        };
+        if (in_fence < 0) out.gpu.finish();
+        var out_fence: i32 = -1;
+        const frame: drm_dcp.FrameCommit = .{
+            .primary_fb_id = out.fb_ids[slot],
+            .plan = ov_plan,
+            .in_fence_fd = in_fence,
+            .out_fence = &out_fence,
+        };
+        var batch: drm_dcp.AtomicBatch = .{};
+        const built = if (out.state.needs_modeset)
+            drm_dcp.buildModeset(&batch, &pipe, out.mode_blob, frame)
+        else
+            drm_dcp.buildPageFlip(&batch, &pipe, frame);
+        if (!built or !drm.commitBatchUser(&batch, out.state.commitFlags(), slot)) {
+            if (out_fence >= 0) _ = linux.close(out_fence);
+            out.state.commitFailed();
+            break;
+        }
+        if (out.out_fences[slot] >= 0) _ = linux.close(out.out_fences[slot]);
+        out.out_fences[slot] = out_fence;
+        out.state.committed(slot);
         if (i == 0) rep.modeset_ok = true;
-        if (fr.in_fence) rep.in_fences += 1;
-        if (fr.out_fence) rep.out_fences += 1;
-        if (out.plan.overlay_active) rep.overlay_frames += 1;
+        if (in_fence >= 0) rep.in_fences += 1;
+        if (out_fence >= 0) rep.out_fences += 1;
+        if (ov_plan.overlay_active) rep.overlay_frames += 1;
     }
     var waits: u32 = 0;
     while (out.state.pending != null and waits < 20) : (waits += 1) drainFlips(&drm, &out, &rep, 50);
