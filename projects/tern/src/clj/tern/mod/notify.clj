@@ -18,12 +18,16 @@
   (str/trim (str/replace (str s) #"\s*\n\s*" " · ")))
 
 (defn item-line
-  [{:keys [summary body urgency app at]}]
+  [{:keys [summary body urgency app at action-cmd action-label]}]
   (str (if (= 2 urgency) "! " "  ")
-       (str/join "  " (remove str/blank? [(clock at) (when app (str "[" app "]"))
-                                           (one-line summary) (when-not (str/blank? body) (str "— " (one-line body)))]))))
+       (str/join "  " (remove str/blank? [(clock at)
+                                          (when-not (str/blank? app) (str "[" app "]"))
+                                          (one-line summary)
+                                          (when-not (str/blank? body) (str "— " (one-line body)))
+                                          (when-not (str/blank? action-cmd)
+                                            (str "[▸ " (if-not (str/blank? action-label) action-label "Open") "]"))]))))
 
-(def help "RET open  d dismiss  c clear all  r refresh  q quit")
+(def help "RET act  v view  d dismiss  c clear all  r refresh  q quit")
 
 (defn render
   [items]
@@ -32,11 +36,23 @@
     {:text (str (str/join "\n" (concat head (if (seq items) (map item-line items) ["  Nothing to show."]))) "\n")
      :rows (into {} (map-indexed (fn [i it] [(+ (count head) i) it]) items))}))
 
+(defn- detail-text [{:keys [summary body app action-label action-cmd]}]
+  (str (when-not (str/blank? app) (str "[" app "] "))
+       summary "\n\n" body
+       (when-not (str/blank? action-cmd)
+         (str "\n\nAction" (when-not (str/blank? action-label) (str " (" action-label ")")) ":\n  " action-cmd))
+       "\n"))
+
 (defn action
-  [{:keys [summary body app]}]
-  (if-let [[_ thread] (and (or (nil? app) (= "varv" app)) (re-find #"^(T\d+)\b" (str summary)))]
-    [:goto thread]
-    [:show (str summary "\n\n" body "\n")]))
+  [{:keys [summary body app action-cmd action-label] :as it}]
+  (cond
+    (not (str/blank? action-cmd))
+    [:run action-cmd (if-not (str/blank? action-label) action-label "action")]
+
+    :else
+    (if-let [[_ thread] (and (or (nil? app) (= "varv" app)) (re-find #"^(T\d+)\b" (str summary)))]
+      [:goto thread]
+      [:show (detail-text it)])))
 
 (defn segel-sockets
   ([] (segel-sockets (System/getenv "SEGEL_SOCKET") (System/getenv "WAYLAND_DISPLAY")
@@ -68,7 +84,10 @@
    :dismiss (fn [{:keys [id at]}] (segel-ctl (list 'if-let '[f (resolve 'forget-notification!)] (list 'f id at) (list 'dismiss-notification! id))))
    :clear #(segel-ctl '(if-let [f (resolve 'clear-notification-history!)]
                          (f)
-                         (doseq [n (:notifications @ui-state)] (dismiss-notification! (:id n)))))})
+                         (doseq [n (:notifications @ui-state)] (dismiss-notification! (:id n)))))
+   :run (fn [cmd]
+          (or (segel-ctl (list 'segel.default/spawn! "sh" "-c" cmd))
+              ((requiring-resolve 'babashka.process/process) ["sh" "-c" cmd] {:out :discard :err :discard})))})
 
 (defonce source (atom segel-source))
 
@@ -91,12 +110,18 @@
     (draw!)
     (t/keys! (str (inc l) "G"))))
 
-(defcommand notifications-open "In *notifications*, act on the item here: open a varv thread, else show it whole." []
+(defcommand notifications-open "In *notifications*, act on the item here: run its action, open a varv thread, else show it whole." []
   (when-let [it (here)]
-    (let [[kind x] (action it)]
+    (let [[kind x label] (action it)]
       (case kind
         :goto ((requiring-resolve 'tern.mod.varv/open-view!) (str "goto " x))
+        :run (do (when-let [run! (:run @source)] (run! x))
+                 (t/message "Running:" label))
         :show (t/show-text! "*notification*" x)))))
+
+(defcommand notifications-view "In *notifications*, show the full notification text and action command." []
+  (when-let [it (here)]
+    (t/show-text! "*notification*" (detail-text it))))
 
 (defcommand notifications-dismiss "In *notifications*, dismiss the item here." []
   (when-let [it (here)]
@@ -112,8 +137,8 @@
 
 (defn init! []
   (t/bind! [:normal :visual] "SPC n" "notifications" "Notifications")
-  (doseq [[k cmd] [["RET" "notifications-open"] ["d" "notifications-dismiss"] ["c" "notifications-clear"]
-                   ["r" "notifications-refresh"]]]
+  (doseq [[k cmd] [["RET" "notifications-open"] ["v" "notifications-view"] ["d" "notifications-dismiss"]
+                   ["c" "notifications-clear"] ["r" "notifications-refresh"]]]
     (t/bind! [:buffer buffer-name] k cmd)))
 
 (t/module! :notify "Desktop notifications from segel under SPC n." init!)
