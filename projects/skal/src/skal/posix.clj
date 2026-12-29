@@ -1,5 +1,6 @@
 (ns skal.posix
-  (:require [babashka.ffi :as ffi]))
+  (:require [babashka.ffi :as ffi]
+            [babashka.process :as p]))
 
 (def SIGINT 2) (def SIGQUIT 3) (def SIGKILL 9) (def SIGPIPE 13) (def SIGTERM 15)
 (def SIGCHLD 17) (def SIGCONT 18) (def SIGSTOP 19) (def SIGTSTP 20) (def SIGTTIN 21) (def SIGTTOU 22)
@@ -37,6 +38,9 @@
    :tcsetpgrp ["tcsetpgrp" [:int :int] :int]
    :isatty ["isatty" [:int] :int]
    :chdir ["chdir" [:string] :int]
+   :open ["open" [:string :int :int] :int]
+   :dup2 ["dup2" [:int :int] :int]
+   :sigprocmask ["sigprocmask" [:int :pointer :pointer] :int]
    :signal ["signal" [:int :pointer] :pointer]})
 
 (def ^:private cfns (atom {}))
@@ -72,6 +76,11 @@
                      (throw (ex-info "dup failed" {:fd fd :min-fd min-fd})))
         (>= r min-fd) (do (doseq [x low] (c :close x)) r)
         :else (recur (conj low r))))))
+
+(defn open
+  [path flags mode]
+  (let [fd (c :open path (bit-or flags O_CLOEXEC) mode)]
+    (if (neg? fd) (throw (ex-info (str path ": cannot open") {:path path :exit 1})) fd)))
 
 (defn pipe
   []
@@ -151,3 +160,26 @@
             (throw (ex-info (str (first argv) ": " (if (= rc 2) "command not found" (c :strerror rc)))
                             {:argv argv :errno rc}))))
         (finally (c :fa-destroy fa) (c :attr-destroy attr))))))
+
+(def ^:private SIG_SETMASK 2)
+
+(defn exec!
+  "Replaces this process with argv (its first word a path), with the clean
+  signals spawn! gives a child. skal's own descriptors are close-on-exec.
+  Returns only by throwing, and by then the process is no longer fit to go on
+  as a shell.
+
+  opts: :env  map of the whole environment
+        :cwd  directory to start in
+        :dup2 [[from-fd to-fd] ...], in order"
+  [argv {:keys [env cwd dup2]}]
+  (when (neg? (c :chdir cwd)) (throw (ex-info (str cwd ": cannot change to it") {:cwd cwd})))
+  (doseq [[from to] dup2]
+    (when (neg? (c :dup2 from to)) (throw (ex-info (str from ": bad file descriptor") {:fd from}))))
+  ;; An ignored signal stays ignored across execve, and so does the mask.
+  (doseq [s default-sigs] (c :signal s (ffi/segment 0)))
+  (with-open [a (ffi/confined-arena)]
+    (let [mask (ffi/alloc a 256)]
+      (c :sigemptyset mask)
+      (c :sigprocmask SIG_SETMASK mask (ffi/segment 0))))
+  (apply p/exec {:env env :escape identity} argv))

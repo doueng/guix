@@ -5,6 +5,7 @@
 (def shell-docs
   {"cd" "cd [DIR]: change folder; cd - goes back, cd alone goes home."
    "exit" "exit [CODE]: leave skal. With jobs left the first exit warns; the second hangs them up."
+   "exec" "exec PROGRAM [ARG ...]: replace skal with a program, as exec fish. Jobs are treated as by exit."
    "jobs" "jobs: the background and stopped jobs, as maps; finished ones are reported first."
    "fg" "fg [%N]: bring a job to the foreground; a Clojure job's value is printed."
    "bg" "bg [%N]: let a stopped job run in the background."

@@ -194,6 +194,7 @@
       "parse" (when (= 1 nth-arg) (pick "kinds" (sort (map name (keys @(requiring-resolve 'skal.parsers/parsers))))))
       ("from" "to") (when (= 1 nth-arg) (pick "formats" ["json" "jsonl" "edn" "csv" "tsv" "toml" "lines"]))
       "http" (when (= 1 nth-arg) (pick "methods" ["get" "post" "put" "patch" "delete" "head"]))
+      "exec" (when (= 1 nth-arg) (pick "programs" (sort ((requiring-resolve 'skal.programs/names)))))
       ("fg" "bg") (pick "jobs" (map #(str "%" %) (keys @st/jobs)))
       "help" (pick "commands" (sort (distinct (concat (keys @st/commands) exec/shell-builtins))))
       nil)))

@@ -228,7 +228,7 @@
                   dur (- (System/currentTimeMillis) t0)
                   exit-code (cond
                               (and (instance? clojure.lang.ExceptionInfo res) (contains? (ex-data res) :skal/exit))
-                              (:skal/exit (ex-data res))
+                              (let [code (:skal/exit (ex-data res))] (if (map? code) 0 code))
                               (instance? Throwable res)
                               (or (:exit (ex-data res)) (when (instance? InterruptedException res) 130) 1)
                               :else (or @st/last-exit 0))]

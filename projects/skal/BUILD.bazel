@@ -169,6 +169,7 @@ snabb_test(
     test_namespaces = [
         "skal.parse-test",
         "skal.exec-test",
+        "skal.exec-replace-property-test",
         "skal.builtins-test",
         "skal.parse-property-test",
         "skal.prompt-test",
@@ -219,6 +220,7 @@ write_file(
         '"{snabb}" test/clipboard_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
         '"{snabb}" test/paren_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
         '"{snabb}" test/hangup_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
+        '"{snabb}" test/exec_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
         '"{snabb}" test/values_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
         'exec test/day_in_the_life.sh',
     ],

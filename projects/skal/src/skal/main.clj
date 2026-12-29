@@ -100,6 +100,14 @@
     (try ((requiring-resolve 'skal.repl/repl))
          (finally ((pv 'restore-tty!))))))
 
+(defn- become!
+  "Turns this process into the program exec named (skal.exec/become!).
+  Returns an exit code only when the kernel refuses it."
+  [{:keys [argv] :as opts}]
+  (flush)
+  (try ((requiring-resolve 'skal.posix/exec!) argv opts)
+       (catch Exception e (complain! (str "skal: " (ex-message e))) 126)))
+
 (defn -main [& args]
   (reset! st/env (into (sorted-map) (System/getenv)))
   (reset! st/cwd (System/getProperty "user.dir"))
@@ -113,6 +121,7 @@
                nil (if (= 1 (libc "isatty" [:int] :int 0))
                      (interactive! nil)
                      (do (setup-user-ns!) (run-lines (line-seq (java.io.BufferedReader. *in*)))))
-               (run-lines (clojure.string/split-lines (slurp (first args)))))]
+               (run-lines (clojure.string/split-lines (slurp (first args)))))
+        code (if (map? code) (become! code) code)]
     (shutdown-agents)
     (System/exit (or code 0))))

@@ -116,7 +116,7 @@
 
 (def shell-builtins
   #{"cd" "exit" "jobs" "fg" "bg" "export" "unset" "pwd" "source" "alias" "history" "nrepl"
-    "prevd" "nextd" "dirh" "z"})
+    "prevd" "nextd" "dirh" "z" "exec"})
 
 (defn- read-arg
   [s]
@@ -454,6 +454,21 @@
     (throw (ex-info (str (str/join " " ks) ": needs a map or a table of maps, got " (pr-str (if (sequential? in) (first in) in)))
                     {:exit 2}))))
 
+(defn- program-stage
+  [path args assigns redirs]
+  (let [argv (into [path] args)]
+    {:run :ext :argv argv :env assigns :redirs redirs
+     :flat-out (and (ipc/flat-available?) (ipc/flat-capable-cmd? argv (merge @st/env assigns)))}))
+
+(defn- exec-stage
+  [argv assigns redirs]
+  (let [[word & args] (if (= "--" (first argv)) (rest argv) argv)
+        _ (when-not word (throw (ex-info "exec: needs a program, as in exec fish" {:cmd "exec" :exit 2})))
+        name (if (str/starts-with? word "^") (subs word 1) word)
+        path (or (which name true)
+                 (throw (ex-info (str name ": command not found") {:cmd name :exit 127})))]
+    (assoc (program-stage path args assigns redirs) :become? true)))
+
 (defn- classify-stage
   [prev stage]
   (if (= :clj (:op stage))
@@ -488,10 +503,10 @@
                                                      (boolean (:flat-out prev)))
                                      true)]
              (case (:kind r)
-               :external (let [av (into [(or (:path r) (:name r))] (rest argv))]
-                           {:run :ext :argv av :env assigns :redirs redirs
-                            :flat-out (and (ipc/flat-available?) (ipc/flat-capable-cmd? av (merge @st/env assigns)))})
-               :shell {:run :shell :argv argv :redirs redirs}
+               :external (program-stage (or (:path r) (:name r)) (rest argv) assigns redirs)
+               :shell (if (= "exec" (:name r))
+                        (exec-stage (rest argv) assigns redirs)
+                        {:run :shell :argv argv :redirs redirs})
                :command (let [f (command-fn r)]
                           {:run :clj :redirs redirs :f (apply-to-cell f (rest argv))})
                :clj-fn (let [f @(:var r)
@@ -503,22 +518,27 @@
 (defn- file-lines [path]
   (value/reader-lines (value/stream-reader (FileInputStream. ^String (st/resolve-path path))) nil))
 
-(declare run-plan run-plan*)
+(declare run-plan run-plan* become!)
 
 (defn run-pipeline
   "Runs one pipeline. mode :interactive lets a trailing program write to the
   terminal; :capture collects stdout of a trailing program as a string.
   Returns {:exit n} for a trailing program, {:value v :exit 0 :cleanup f}
-  for a trailing Clojure stage (call cleanup after using v)."
+  for a trailing Clojure stage (call cleanup after using v). exec replaces
+  the shell only as a whole foreground line; in a pipeline, a job or a
+  capture it runs its program as a child, as in the subshell sh forks there."
   [{:keys [stages]} {:keys [mode bg? cmd plan]}]
   (let [plan (or plan (reduce (fn [plan s] (conj plan (classify-stage (peek plan) s))) [] stages))]
-    (if (and bg? (not= :ext (:run (peek plan))))
+    (cond
+      (and (:become? (peek plan)) (= 1 (count plan)) (not bg?) (= mode :interactive))
+      (become! (peek plan))
+      (and bg? (not= :ext (:run (peek plan))))
       (do (start-clj-job! cmd (fn []
                                 (let [{:keys [value cleanup]} (run-pipeline nil {:mode :capture :cmd cmd :plan plan})]
                                   (try (if (seq? value) (doall value) value)
                                        (finally (when cleanup (cleanup)))))))
           {:exit 0})
-      (run-plan plan mode bg? cmd))))
+      :else (run-plan plan mode bg? cmd))))
 
 (def ^:const native-child-fd 3)
 
@@ -728,7 +748,7 @@
 
 (defn may-exit?
   "Whether an interactive shell may exit now. With jobs left it warns once,
-  as fish does, and the next exit or Ctrl+D ends them (hangup-jobs!)."
+  as fish does, and the next exit, exec or Ctrl+D ends them (hangup-jobs!)."
   []
   (doseq [l (reap-jobs!)] (binding [*out* *err*] (println l)))
   (if (or (nil? @st/tty) (empty? @st/jobs) @exit-warned)
@@ -736,7 +756,7 @@
     (do (reset! exit-warned true)
         (binding [*out* *err*]
           (println (str "skal: " (count @st/jobs) " job" (when (> (count @st/jobs) 1) "s")
-                        " still running or stopped; exit again to end them")))
+                        " still running or stopped; repeat to end them")))
         false)))
 
 (defn hangup-jobs!
@@ -756,6 +776,24 @@
   (doseq [g @st/current-pgids :when (pos-int? g)]
     (px/kill (- g) 1)
     (px/kill (- g) px/SIGCONT)))
+
+(defn- open-redirect [redir]
+  (let [[[_ path flags mode]] (redirect-opens [redir])] (px/open path flags mode)))
+
+(defn- become!
+  "Leaves the shell for stage's program. It unwinds as exit does, so the line
+  reaches the history and the terminal is restored, and skal.main makes the
+  switch last. The files are opened here, where a bad path still costs only
+  the line and not the shell."
+  [{:keys [argv env redirs]}]
+  (if-not (may-exit?)
+    {:exit 1}
+    (let [dup2 (mapv (fn [{:keys [fd op target] :as r}] [(if (= :dup op) target (open-redirect r)) fd]) redirs)
+          native (native-fd)]
+      (when native (native! 'sgtg2-hand-off!))
+      (throw (ex-info "exec" {:skal/exit {:argv argv :cwd @st/cwd :dup2 dup2
+                                          :env (cond-> (merge (dissoc @st/env "KAJ_NATIVE_FD") env)
+                                                 native (assoc "KAJ_NATIVE_FD" (str native)))}})))))
 
 (defn- set-cwd!
   [target]
