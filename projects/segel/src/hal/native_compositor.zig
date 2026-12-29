@@ -235,6 +235,11 @@ pub const OutputRenderer = struct {
     gamut_active: bool = false,
     gamut_mat: [9]f32 = drm_dcp.srgb_to_p3_linear,
     gamut_offscreen_full: bool = true,
+    /// Retina 2x supersampling state (`SEGEL_SUPERSAMPLE_2X=1|2`):
+    /// `supersample_hw` scans out a 2x FB directly via DCP plane scaling;
+    /// `supersample_gpu` draws 2x into `offscreen` and downscales via Catmull-Rom.
+    supersample_hw: bool = false,
+    supersample_gpu: bool = false,
     share: ?*OutputRenderer = null,
 
     damage: ?dl.Rect = null,
@@ -808,32 +813,81 @@ pub const OutputRenderer = struct {
         return n;
     }
 
-    pub fn setupScanout(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, pipe: drm_dcp.OutputPipe) !void {
+    pub fn setupScanout(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, pipe: drm_dcp.OutputPipe, nominal_scale: f32) !void {
         if (!self.gpu_ready) return error.NoGpu;
         self.pipe = pipe;
         self.mode_blob = drm.createModeBlob(&pipe.mode) orelse return error.ModeBlobFailed;
         self.state = .{ .slot_count = 2 };
         self.slot_full = @splat(true);
-        for (0..self.state.slot_count) |i| {
-            self.scanout[i] = try self.gpu.allocScanout(pipe.width(), pipe.height(), egl.DRM_FORMAT_XRGB8888);
-            const d = &self.scanout[i].desc;
-            self.fb_ids[i] = drm.addFb2(d.width, d.height, d.format, self.scanout[i].handle, d.planes[0].pitch, d.planes[0].offset, d.planes[0].modifier) orelse return error.AddFbFailed;
-        }
+        self.supersample_hw = false;
+        self.supersample_gpu = false;
+
         const gamut_mode = drm_dcp.parseGamutMode(if (std.c.getenv("SEGEL_GAMUT")) |v| std.mem.span(v) else null);
         const want_gamut = switch (gamut_mode) {
             .srgb => false,
             .p3 => true,
             .auto => drm_dcp.isWideGamutApple(pipe.connector_type, pipe.edid),
         };
-        if (want_gamut and self.gpu.hasGamut()) {
+        const ss_mode = drm_dcp.parseSupersampleMode(if (std.c.getenv("SEGEL_SUPERSAMPLE_2X")) |v| std.mem.span(v) else null);
+        const ss = drm_dcp.planSupersample2x(pipe.width(), pipe.height(), nominal_scale, ss_mode);
+
+        // Try zero-cost hardware KMS plane downscaling first when gamut post-pass is off.
+        if (ss.active and ss_mode == .auto and !want_gamut) {
+            if (self.gpu.allocScanout(ss.render_w, ss.render_h, egl.DRM_FORMAT_XRGB8888)) |sb0| {
+                const d0 = &sb0.desc;
+                if (drm.addFb2(d0.width, d0.height, d0.format, sb0.handle, d0.planes[0].pitch, d0.planes[0].offset, d0.planes[0].modifier)) |fb0| {
+                    if (drm.testPrimaryScale(&pipe, self.mode_blob, fb0, ss.render_w, ss.render_h)) {
+                        if (self.gpu.allocScanout(ss.render_w, ss.render_h, egl.DRM_FORMAT_XRGB8888)) |sb1| {
+                            const d1 = &sb1.desc;
+                            if (drm.addFb2(d1.width, d1.height, d1.format, sb1.handle, d1.planes[0].pitch, d1.planes[0].offset, d1.planes[0].modifier)) |fb1| {
+                                self.scanout[0] = sb0;
+                                self.scanout[1] = sb1;
+                                self.fb_ids[0] = fb0;
+                                self.fb_ids[1] = fb1;
+                                self.width = ss.render_w;
+                                self.height = ss.render_h;
+                                self.supersample_hw = true;
+                                std.debug.print("segel: supersample_2x: hw-kms ({d}x{d} -> {d}x{d})\n", .{ ss.render_w, ss.render_h, pipe.width(), pipe.height() });
+                                return;
+                            }
+                            var tmp1 = sb1;
+                            self.gpu.freeScanout(&tmp1);
+                        } else |_| {}
+                    }
+                    _ = drm.rmFb(fb0);
+                }
+                var tmp0 = sb0;
+                self.gpu.freeScanout(&tmp0);
+            } else |_| {}
+        }
+
+        for (0..self.state.slot_count) |i| {
+            self.scanout[i] = try self.gpu.allocScanout(pipe.width(), pipe.height(), egl.DRM_FORMAT_XRGB8888);
+            const d = &self.scanout[i].desc;
+            self.fb_ids[i] = drm.addFb2(d.width, d.height, d.format, self.scanout[i].handle, d.planes[0].pitch, d.planes[0].offset, d.planes[0].modifier) orelse return error.AddFbFailed;
+        }
+
+        const want_gpu_ss = ss.active and self.gpu.hasDownscale();
+        const off_w = if (want_gpu_ss) ss.render_w else pipe.width();
+        const off_h = if (want_gpu_ss) ss.render_h else pipe.height();
+        if (want_gpu_ss or (want_gamut and self.gpu.hasGamut())) {
             if (self.offscreen.fbo != 0) self.gpu.destroyTarget(&self.offscreen);
-            if (self.gpu.createOffscreenTarget(pipe.width(), pipe.height())) |t| {
+            if (self.gpu.createOffscreenTarget(off_w, off_h)) |t| {
                 self.offscreen = t;
-                self.gamut_mat = drm_dcp.srgbToPanelMatrix(pipe.edid);
-                self.gamut_active = true;
                 self.gamut_offscreen_full = true;
+                if (want_gamut) {
+                    self.gamut_mat = drm_dcp.srgbToPanelMatrix(pipe.edid);
+                    self.gamut_active = true;
+                }
+                if (want_gpu_ss) {
+                    self.width = ss.render_w;
+                    self.height = ss.render_h;
+                    self.supersample_gpu = true;
+                    std.debug.print("segel: supersample_2x: gpu-catmull ({d}x{d} -> {d}x{d})\n", .{ ss.render_w, ss.render_h, pipe.width(), pipe.height() });
+                }
             } else |_| {
                 self.gamut_active = false;
+                self.supersample_gpu = false;
             }
         }
     }
@@ -842,7 +896,7 @@ pub const OutputRenderer = struct {
         const none: drm_dcp.FrameCommit = .{ .primary_fb_id = 0 };
         const wl = self.wl orelse return .{ .{}, none };
         const pipe = &self.pipe.?;
-        if (self.planes.dev.fd < 0 or self.locked or self.sao_active or self.gamut_active or self.draw_all or self.shot_due or self.state.needs_modeset) return .{ .{}, none };
+        if (self.planes.dev.fd < 0 or self.locked or self.sao_active or self.gamut_active or self.supersample_hw or self.supersample_gpu or self.draw_all or self.shot_due or self.state.needs_modeset) return .{ .{}, none };
         const plan = sp.planFrame(&self.list, .{ .ctx = @ptrCast(wl), .func = clientBuffer }, &pipe.primary.formats, if (pipe.overlay) |*o| &o.formats else null);
         if (plan.primary == null and (plan.overlay == null or self.video_plane_off)) return .{ .{}, none };
         const key = plan.key();
@@ -969,8 +1023,9 @@ pub const OutputRenderer = struct {
             c.glass.rebuild = true;
         };
         self.planes.glass_stale = false;
+        const use_offscreen = (self.gamut_active or self.supersample_gpu) and self.offscreen.fbo != 0;
         const slot_dmg: ?dl.Rect = if (self.slot_full[slot]) null else self.slot_damage[slot];
-        if (self.gamut_active and self.offscreen.fbo != 0) {
+        if (use_offscreen) {
             self.limitList(if (self.gamut_offscreen_full) null else frame_damage, &rep);
             self.gamut_offscreen_full = false;
         } else {
@@ -989,9 +1044,13 @@ pub const OutputRenderer = struct {
             closeFd(&self.gpu_sample_fence);
         }
         const t0 = monoNs();
-        const st = if (self.gamut_active and self.offscreen.fbo != 0) blk: {
+        const st = if (use_offscreen) blk: {
             const s = self.gpu.drawCached(&self.list, &self.offscreen, self.atlas, self.cache_glass);
-            self.gpu.blitGamut(&self.offscreen, &self.scanout[slot].target, self.gamut_mat, slot_dmg);
+            if (self.supersample_gpu) {
+                self.gpu.blitDownscale(&self.offscreen, &self.scanout[slot].target, self.gamut_mat, self.gamut_active, slot_dmg);
+            } else {
+                self.gpu.blitGamut(&self.offscreen, &self.scanout[slot].target, self.gamut_mat, slot_dmg);
+            }
             break :blk s;
         } else self.gpu.drawCached(&self.list, &self.scanout[slot].target, self.atlas, self.cache_glass);
         rep.skipped = st.skipped;
@@ -1014,7 +1073,8 @@ pub const OutputRenderer = struct {
             self.gpu_sample_ns = t0 + std.time.ns_per_s;
         }
         var out_fence: i32 = -1;
-        const frame: drm_dcp.FrameCommit = .{ .primary_fb_id = self.fb_ids[slot], .plan = if (plan.overlay != null) planes.plan else .{}, .in_fence_fd = in_fence, .out_fence = &out_fence };
+        const primary_src: ?plane.FBox = if (self.supersample_hw) .{ .x = 0, .y = 0, .w = @floatFromInt(self.width), .h = @floatFromInt(self.height) } else null;
+        const frame: drm_dcp.FrameCommit = .{ .primary_fb_id = self.fb_ids[slot], .primary_src = primary_src, .plan = if (plan.overlay != null) planes.plan else .{}, .in_fence_fd = in_fence, .out_fence = &out_fence };
         var batch: drm_dcp.AtomicBatch = .{};
         const built = if (self.state.needs_modeset)
             drm_dcp.buildModeset(&batch, pipe, self.mode_blob, frame)
@@ -1079,7 +1139,7 @@ pub const OutputRenderer = struct {
                 }
                 break :blk true;
             },
-            .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixelsRegion(if (self.pipe != null and !(self.gamut_active and self.offscreen.fbo != 0)) &self.scanout[self.state.front orelse 0].target else &self.offscreen, x, y, w, h, out),
+            .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixelsRegion(if (self.pipe != null and !((self.gamut_active or self.supersample_gpu) and self.offscreen.fbo != 0)) &self.scanout[self.state.front orelse 0].target else &self.offscreen, x, y, w, h, out),
         };
     }
 
@@ -1468,7 +1528,14 @@ pub const NativeCompositor = struct {
         try self.initRenderer(cfg, if (cfg.render == .gpu) self.drm.fd else -1);
         if (cfg.render == .gpu) {
             const pipe = drm_dcp.selectOutputPipe(&topo) orelse return error.NoOutputPipe;
-            try self.out.setupScanout(&self.drm, pipe);
+            const nominal_scale = @as(f32, @floatFromInt(cfg.output_scale_120)) / 120.0;
+            try self.out.setupScanout(&self.drm, pipe, nominal_scale);
+            if (self.out.supersample_hw or self.out.supersample_gpu) {
+                self.wl.output_w = @intCast(self.out.width);
+                self.wl.output_h = @intCast(self.out.height);
+                self.wl.output_scale = 2;
+                self.wl.output_scale_120 = 240;
+            }
             self.offerPlanes(&pipe);
         }
 

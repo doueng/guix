@@ -401,6 +401,9 @@ pub const Compositor = struct {
                     return error.NestedUnsupported;
                 }
                 try self.nc.initDrm(cfg);
+                if (self.nc.out.supersample_hw or self.nc.out.supersample_gpu) {
+                    self.scale = 2.0;
+                }
                 self.output_name = "eDP-1";
                 self.internal = true;
             },

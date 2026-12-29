@@ -550,6 +550,58 @@ pub const srgb_to_p3_linear: [9]f32 = .{
 
 pub const GamutMode = enum { auto, p3, srgb };
 
+pub const SupersampleMode = enum { off, auto, gpu };
+
+pub const SupersamplePlan = struct {
+    active: bool = false,
+    render_w: u32 = 0,
+    render_h: u32 = 0,
+    logical_w: u32 = 0,
+    logical_h: u32 = 0,
+    client_scale: f32 = 1.0,
+    client_scale_120: u32 = 120,
+};
+
+pub fn parseSupersampleMode(val: ?[]const u8) SupersampleMode {
+    const s = val orelse return .off;
+    if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "auto") or std.mem.eql(u8, s, "hw")) return .auto;
+    if (std.mem.eql(u8, s, "2") or std.mem.eql(u8, s, "gpu")) return .gpu;
+    return .off;
+}
+
+/// Plans Retina-style 2x supersampling for fractional scales (1.01 < scale < 1.99):
+/// clients render at integer 2x logical resolution and DCP KMS or GPU downscales
+/// to the physical panel (e.g. 2560x1600 @ 1.6x -> 3200x2000 -> 2560x1600).
+pub fn planSupersample2x(phys_w: u32, phys_h: u32, scale: f32, mode: SupersampleMode) SupersamplePlan {
+    if (mode == .off or phys_w == 0 or phys_h == 0 or !(scale > 1.01 and scale < 1.99)) {
+        return .{
+            .active = false,
+            .render_w = phys_w,
+            .render_h = phys_h,
+            .logical_w = if (scale > 0) @intFromFloat(@max(1.0, @round(@as(f32, @floatFromInt(phys_w)) / scale))) else phys_w,
+            .logical_h = if (scale > 0) @intFromFloat(@max(1.0, @round(@as(f32, @floatFromInt(phys_h)) / scale))) else phys_h,
+            .client_scale = if (scale > 0) scale else 1.0,
+            .client_scale_120 = if (scale > 0) @intFromFloat(@max(1.0, @round(scale * 120.0))) else 120,
+        };
+    }
+    const lw: u32 = @intFromFloat(@max(1.0, @round(@as(f32, @floatFromInt(phys_w)) / scale)));
+    const lh: u32 = @intFromFloat(@max(1.0, @round(@as(f32, @floatFromInt(phys_h)) / scale)));
+    const rw = lw * 2;
+    const rh = lh * 2;
+    if (rw > 8192 or rh > 8192) {
+        return .{ .active = false, .render_w = phys_w, .render_h = phys_h, .logical_w = lw, .logical_h = lh, .client_scale = scale, .client_scale_120 = @intFromFloat(@round(scale * 120.0)) };
+    }
+    return .{
+        .active = true,
+        .render_w = rw,
+        .render_h = rh,
+        .logical_w = lw,
+        .logical_h = lh,
+        .client_scale = 2.0,
+        .client_scale_120 = 240,
+    };
+}
+
 pub fn parseGamutMode(val: ?[]const u8) GamutMode {
     const s = val orelse return .auto;
     if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "srgb") or std.mem.eql(u8, s, "off")) return .srgb;
@@ -1146,6 +1198,17 @@ pub const DrmDevice = struct {
         }
         self.topology = topo;
         return topo;
+    }
+
+    pub fn testPrimaryScale(self: *const DrmDevice, pipe: *const OutputPipe, mode_blob_id: u32, fb_id: u32, src_w: u32, src_h: u32) bool {
+        if (self.fd < 0 or fb_id == 0 or mode_blob_id == 0) return false;
+        var batch: AtomicBatch = .{};
+        const frame: FrameCommit = .{
+            .primary_fb_id = fb_id,
+            .primary_src = .{ .x = 0, .y = 0, .w = @floatFromInt(src_w), .h = @floatFromInt(src_h) },
+        };
+        if (!buildModeset(&batch, pipe, mode_blob_id, frame)) return false;
+        return self.commitBatch(&batch, DRM_MODE_ATOMIC_TEST_ONLY | DRM_MODE_ATOMIC_ALLOW_MODESET);
     }
 
     fn connectorEdid(self: *const DrmDevice, conn_id: u32) EdidInfo {

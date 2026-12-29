@@ -4415,6 +4415,19 @@ test "Native Wayland XML scanner, live socketpair Wayland server + SCM_RIGHTS, A
     @memcpy(ext_srgb.name_buf[0..13], "StudioDisplay");
     ext_srgb.name_len = 13;
     try std.testing.expect(drm_dcp.isWideGamutApple(11, ext_srgb));
+
+    // 2x Retina supersampling plan for M1 Air 2560x1600 @ 1.6x -> 3200x2000 -> 2560x1600.
+    const ss_off = drm_dcp.planSupersample2x(2560, 1600, 1.6, .off);
+    try std.testing.expect(!ss_off.active);
+    const ss_int = drm_dcp.planSupersample2x(2560, 1600, 2.0, .auto);
+    try std.testing.expect(!ss_int.active);
+    const ss_m1 = drm_dcp.planSupersample2x(2560, 1600, 1.6, .auto);
+    try std.testing.expect(ss_m1.active);
+    try std.testing.expectEqual(@as(u32, 1600), ss_m1.logical_w);
+    try std.testing.expectEqual(@as(u32, 1000), ss_m1.logical_h);
+    try std.testing.expectEqual(@as(u32, 3200), ss_m1.render_w);
+    try std.testing.expectEqual(@as(u32, 2000), ss_m1.render_h);
+    try std.testing.expectEqual(@as(u32, 240), ss_m1.client_scale_120);
     try std.testing.expectEqual(@as(u32, 2560), ei.pref_w);
     try std.testing.expectEqual(@as(u32, 1600), ei.pref_h);
 
