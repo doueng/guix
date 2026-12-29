@@ -240,12 +240,40 @@
    (fs/create-dirs state-dir)
    (spit (str state-dir "/" filename) target)))
 
+(defn fonts-fingerprint
+  "Fingerprint resolved font directories and fontconfig files so fc-cache -f
+  only runs when font packages, fontconfig rules, or cache presence changed."
+  ([] (fonts-fingerprint ["/run/current-system/profile/share/fonts"
+                          (str home "/.guix-home/profile/share/fonts")
+                          "/run/current-system/profile/etc/fonts"
+                          (str home "/.config/fontconfig")
+                          (str home "/.var/app/com.google.Chrome/config/fontconfig/fonts.conf")]
+                         (str (env "XDG_CACHE_HOME" (str home "/.cache")) "/fontconfig")))
+  ([paths cache-dir]
+   (when (and (fs/directory? cache-dir)
+              (seq (fs/glob cache-dir "*.cache-*")))
+     (str/join "\n"
+               (for [p paths
+                     :let [r (real p)]
+                     :when r]
+                 (str p "=" r ":" (try (.toMillis (fs/last-modified-time r)) (catch Exception _ 0))))))))
+
 ;; fontconfig's cache misses newly activated Guix profile dirs until rebuilt.
 (defn refresh-fonts!
   []
-  (try (sh! {} "/run/current-system/profile/bin/fc-cache" "-f")
-       (catch Exception e
-         (binding [*out* *err*] (println "switch: warning: fc-cache:" (ex-message e))))))
+  (let [fp-file (str state-dir "/fonts-fingerprint")
+        fp (fonts-fingerprint)
+        saved (when (fs/regular-file? fp-file) (try (str/trim (slurp fp-file)) (catch Exception _ nil)))]
+    (if (and (not force?) fp (= fp saved))
+      {:skipped true}
+      (try
+        (sh! {} "/run/current-system/profile/bin/fc-cache" "-f")
+        (when-let [after-fp (fonts-fingerprint)]
+          (fs/create-dirs state-dir)
+          (spit fp-file (str after-fp "\n")))
+        {:skipped false}
+        (catch Exception e
+          (binding [*out* *err*] (println "switch: warning: fc-cache:" (ex-message e))))))))
 
 (defn system-plan!
   [snap snap-modules eval-env]
@@ -504,23 +532,39 @@
         {snap :repo snap-env :env} (step "snapshot" #(snapshot! snapshot-dir))
         eval-env (assoc snap-env "GC_FREE_SPACE_DIVISOR" (env "GC_FREE_SPACE_DIVISOR" "1"))
         snap-modules (str snap "/" modules)
-        _ (step "sources" #(sources! snap snap-modules eval-env))]
-    (let [system? (#{:both :system} mode)
-          home? (#{:both :home} mode)
-          plan (when system? (system-plan! snap snap-modules eval-env))
-          [system built-home] (both #(when system? (system-build! snap eval-env jobs-flag plan))
-                                    #(when home? (home-build! snap snap-modules eval-env jobs-flag)))]
-      (step "kaj-smoke" #(kaj-smoke! (:system system) built-home))
-      (let [sys-act? (when system?
-                       (let [a (system-activate! plan system)]
-                         (release-roots! "plan" "build")
-                         a))
-            home-act? (when home?
-                        (let [a (home-activate! built-home)]
-                          (release-roots! "home")
-                          a))]
-        (when (or sys-act? home-act?)
-          (step "fonts" refresh-fonts!))))
+        system? (#{:both :system} mode)
+        home? (#{:both :home} mode)
+        unwrap (fn [fut]
+                 (try @fut
+                      (catch java.util.concurrent.ExecutionException e (throw (.getCause e)))))
+        sources-fut (future (step "sources" #(sources! snap snap-modules eval-env)))
+        home-fut (when home? (future (home-build! snap snap-modules eval-env jobs-flag)))
+        [plan system built-home]
+        (try
+          (let [plan (when system? (system-plan! snap snap-modules eval-env))
+                _ (unwrap sources-fut)
+                system (when system? (system-build! snap eval-env jobs-flag plan))
+                built-home (when home-fut (unwrap home-fut))]
+            [plan system built-home])
+          (catch Throwable e
+            (doseq [f [sources-fut home-fut] :when f]
+              (let [err (try @f nil
+                             (catch java.util.concurrent.ExecutionException ge (.getCause ge))
+                             (catch Throwable ge ge))]
+                (when err
+                  (binding [*out* *err*] (println "switch: parallel step also failed:" (ex-message err))))))
+            (throw e)))]
+    (step "kaj-smoke" #(kaj-smoke! (:system system) built-home))
+    (let [sys-act? (when system?
+                     (let [a (system-activate! plan system)]
+                       (release-roots! "plan" "build")
+                       a))
+          home-act? (when home?
+                      (let [a (home-activate! built-home)]
+                        (release-roots! "home")
+                        a))]
+      (when (or sys-act? home-act?)
+        (step "fonts" refresh-fonts!)))
     (step "refresh" refresh!)
     (step "survive" #(when-not (survivors/report! running (survivors/await-problems running))
                        (die "the switch took down work in progress (above)")))))

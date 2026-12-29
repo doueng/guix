@@ -184,7 +184,15 @@
                                    "e\thttps://a/gone\tcached" ""]
                                   {"https://a/ok" 200 "https://a/gone" 404 "https://a/slow" :error "https://a/old" 410}))]
              ["switch.bb has one sudo that may prompt, sudo -v"
-              (= ["\"sudo\" \"-v\""] (remove #(str/includes? % "-n") (re-seq #"\"sudo\"\s+[^\s)]+" source)))]]]
+              (= ["\"sudo\" \"-v\""] (remove #(str/includes? % "-n") (re-seq #"\"sudo\"\s+[^\s)]+" source)))]
+             ["fonts-fingerprint changes when font targets change and returns nil when fontconfig cache is empty"
+              (let [fd (str d "/fonts") f1 (mk fd "a/f.ttf" "1") f2 (mk fd "b/f.ttf" "2")
+                    fc (str d "/fcache")
+                    empty-fp (fonts-fingerprint [f1] fc)
+                    _ (mk fc "abc.cache-9" "x")
+                    fp1 (fonts-fingerprint [f1] fc)
+                    fp2 (fonts-fingerprint [f2] fc)]
+                (and (nil? empty-fp) (string? fp1) (not= fp1 fp2)))]]]
       (fs/delete-tree d)
       r)))
 

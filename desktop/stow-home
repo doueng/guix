@@ -68,8 +68,8 @@
          (str "--target=" target) "--no-folding" "--ignore=node_modules"
          (concat (for [i ignores] (str "--ignore=" i)) ["--restow" package])))
 
-(doseq [pkg packages]
-  (stow-package! pkg))
+;; Target disjointness was verified above via `collisions`, so packages can restow concurrently.
+(doall (pmap stow-package! packages))
 
 (def owned-roots
   (into [(fs/path repo) (fs/path (fs/parent repo) "projects")] (comp (filter fs/directory?) (map fs/path)) [varv-checkout utkik-checkout]))

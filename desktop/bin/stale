@@ -228,24 +228,30 @@
 (def only (seq (rest *command-line-args*)))
 
 (defn refresh-pass! [tried]
-  (let [{:keys [auto]} (stale/summary (stale/assess (collect/facts ctx)))]
-    (doall
-     (for [r auto :when (and (not (tried (:id r))) (or (not only) (some #(str/starts-with? (:id r) %) only)))]
-       (let [t0 (System/currentTimeMillis)
-             _ (do (print (str "refresh: " (:label r) ": " (get-in r [:fix :cmd]) " ... ")) (flush))
-             {:keys [exit out err scheduled]} (perform! (get-in r [:fix :run]))]
-         (span/record! "stale.refresh-fix" t0 (- (System/currentTimeMillis) t0)
-                       {:status (if (zero? exit) "ok" "error") :attrs {:component (:id r) :cmd (get-in r [:fix :cmd])}})
-         (cond (not (zero? exit)) (println (str "failed: " (str/trim (str err out))))
-               scheduled (println scheduled)
-               :else (do (collect/stamp! ctx (or (get-in r [:fix :stamp]) (:id r)) t0) (println "ok")))
-         {:id (:id r) :ok? (zero? exit)})))))
+  (let [rows (stale/assess (collect/facts ctx))
+        {:keys [auto]} (stale/summary rows)
+        runs (doall
+              (for [r auto :when (and (not (tried (:id r))) (or (not only) (some #(str/starts-with? (:id r) %) only)))]
+                (let [t0 (System/currentTimeMillis)
+                      _ (do (print (str "refresh: " (:label r) ": " (get-in r [:fix :cmd]) " ... ")) (flush))
+                      {:keys [exit out err scheduled]} (perform! (get-in r [:fix :run]))]
+                  (span/record! "stale.refresh-fix" t0 (- (System/currentTimeMillis) t0)
+                                {:status (if (zero? exit) "ok" "error") :attrs {:component (:id r) :cmd (get-in r [:fix :cmd])}})
+                  (cond (not (zero? exit)) (println (str "failed: " (str/trim (str err out))))
+                        scheduled (println scheduled)
+                        :else (do (collect/stamp! ctx (or (get-in r [:fix :stamp]) (:id r)) t0) (println "ok")))
+                  {:id (:id r) :ok? (zero? exit)})))]
+    {:rows rows :runs runs}))
 
 (defn refresh! []
-  (let [first-runs (refresh-pass! #{})
-        first-ids (set (map :id first-runs))
-        all-runs (concat first-runs (refresh-pass! first-ids))
-        rows (stale/assess (collect/facts ctx))]
+  (let [{first-rows :rows first-runs :runs} (refresh-pass! #{})
+        ;; Only run a second pass + final collect when pass 1 actually restarted/fixed something.
+        [all-runs rows]
+        (if (empty? first-runs)
+          [first-runs first-rows]
+          (let [first-ids (set (map :id first-runs))
+                {second-runs :runs} (refresh-pass! first-ids)]
+            [(concat first-runs second-runs) (stale/assess (collect/facts ctx))]))]
     (when (seq all-runs) (println))
     (print-stale rows)
     (when (some (complement :ok?) all-runs) (System/exit 1))))
