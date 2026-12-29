@@ -18,12 +18,12 @@
   "usage: spejare annotate PROMPT [--dry-run] [--image PATH]
        spejare clear
        spejare control PROMPT [--allow-test-cap]
-       spejare voice [--asr eko|moonshine] [--mode annotate|control] [--toggle]
+       spejare voice [--asr eko|moonshine] [--mode annotate|control] [--toggle|--snapshot]
 options: --segel-socket PATH (else SEGEL_SOCKET, runtime session socket, or /tmp/segel.sock)
 exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or said")
 
 (def ^:private valued #{"--segel-socket" "--image" "--asr" "--mode"})
-(def ^:private flags #{"--dry-run" "--allow-test-cap" "--toggle"})
+(def ^:private flags #{"--dry-run" "--allow-test-cap" "--toggle" "--snapshot"})
 
 (def ^:private options
   {"annotate" #{"--segel-socket" "--image" "--dry-run"}
@@ -125,7 +125,7 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
      :audit! #(facts/audit! task %1 %2)}))
 
 (def ^:private exit-of
-  {:drawn 0 :dry-run 0 :cleared 0 :done 0 :listening 0 :unsupported 1 :refused 3 :nothing-found 4 :nothing-said 4})
+  {:drawn 0 :dry-run 0 :cleared 0 :done 0 :listening 0 :snapshotted 0 :unsupported 1 :refused 3 :nothing-found 4 :nothing-said 4})
 
 (defn- explain [{:keys [status refusal reason missing]}]
   (case status
@@ -158,6 +158,12 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
         (throw (ex-info "eko did not start a dictation" {:error :unavailable})))
       true)))
 
+(defn- snapshot-now!
+  [env opts]
+  (let [{:keys [secrets]} (perceive/config env)]
+    (try (save-snapshot! env (segel/observe (or (:segel-socket opts) (session-socket env)) secrets))
+         (catch clojure.lang.ExceptionInfo _ (take-snapshot! env)))))
+
 (defn- begin!
   [env opts]
   (let [secrets (try
@@ -184,14 +190,16 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                   (broker/control! (port env opts task (perceive/config env)) task steps))
       "voice" (let [mode (:mode opts "annotate")]
                 (when-not (#{"annotate" "control"} mode) (usage! "--mode is annotate or control"))
+                (when (and (:toggle opts) (:snapshot opts)) (usage! "use either --toggle or --snapshot"))
                 (when (and (:toggle opts) (not= "eko" (:asr opts "eko"))) (usage! "--toggle works with eko only"))
-                (if (and (:toggle opts) (begin! env opts))
-                  {:status :listening}
-                  (let [then (take-snapshot! env)]
-                    (if-let [said (listen env (:asr opts "eko"))]
-                      (run env (assoc opts :command mode :prompt (local/spoken (str/replace said #"[.!?]+$" ""))
-                                      :snapshot (when (:toggle opts) then)))
-                      {:status :nothing-said})))))))
+                (cond
+                  (:snapshot opts) (do (snapshot-now! env opts) {:status :snapshotted})
+                  (and (:toggle opts) (begin! env opts)) {:status :listening}
+                  :else (let [then (take-snapshot! env)]
+                          (if-let [said (listen env (:asr opts "eko"))]
+                            (run env (assoc opts :command mode :prompt (local/spoken (str/replace said #"[.!?]+$" ""))
+                                            :snapshot then))
+                            {:status :nothing-said})))))))
 
 (defn -main [& argv]
   (let [env (into {} (System/getenv))

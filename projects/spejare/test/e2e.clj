@@ -74,6 +74,19 @@
                 (= [0 :drawn ["dictation start" "dictation stop --print"] 1]
                    [(:exit r) (:status r) (:calls r) (count (marks))])
                 r)))
+    (spejare v "clear")
+    (let [run-voice (fn [& args]
+                      (let [{:keys [exit out err]}
+                            (apply p/sh {:extra-env {"PATH" (str bin ":" (System/getenv "PATH")) "EKO_SOCKET" sock
+                                                     "VIRKE_FACTS_DISABLE" "1" "SPEJARE_GATE_BIN" gate-bin
+                                                     "OPENROUTER_API_KEY" "" "TYPESAFE_API_KEY" ""}}
+                                   "timeout" "60" (str root "/bin/spejare") "voice" "--mode" "annotate" "--segel-socket" (:socket v) args)]
+                        {:exit exit :err err :status (:status (edn/read-string out))}))
+          s (run-voice "--snapshot")
+          r (run-voice)]
+      (expect "hold flow: --snapshot saves cursor and voice stops eko and marks"
+              (= [0 :snapshotted 0 :drawn 1] [(:exit s) (:status s) (:exit r) (:status r) (count (marks))])
+              [s r (marks)]))
     (spejare v "clear")))
 
 (defn run [v]

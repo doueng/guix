@@ -13,7 +13,8 @@ pointer and types. This is phase 1, Mode B. The caged background desktop
     bin/spejare clear
     bin/spejare control "click budget; type 42; press enter"
     bin/spejare voice --asr moonshine --mode annotate
-    bin/spejare voice --mode annotate --toggle        # Cmd+Space o a
+    bin/spejare voice --mode annotate --toggle        # Cmd+Space oa
+    # Hold Cmd+Alt+M: press starts eko + --snapshot, release runs voice --mode annotate
 
 - `annotate` only draws. The prompt's words pick the shape (circle, box,
   arrow, label). It prints the marks and draws them with
@@ -133,11 +134,12 @@ notes, as the verb need not be said again. The pause has to be there as punctuat
 "What I actually said" keeps its name. Quoted text and what a `type` step types
 stay as you said them.
 
-With `--toggle`, the first press notes where the cursor is and the hashes of
-what is there, without window names, in spejare-voice.edn in XDG_RUNTIME_DIR
-(else in /tmp), readable by you alone. The second press reads and removes it.
-If what you pointed at still looks the same, "this" means that, wherever the
-cursor went as you spoke; else it means where the cursor is now.
+With `--toggle` (or `--snapshot` before a hold-to-talk `voice` call), the first
+press notes where the cursor is and the hashes of what is there, without window
+names, in spejare-voice.edn in XDG_RUNTIME_DIR (else in /tmp), readable by you
+alone. The stop/second press reads and removes it. If what you pointed at still
+looks the same, "this" means that, wherever the cursor went as you spoke; else
+it means where the cursor is now.
 
 ## Parts
 
