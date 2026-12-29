@@ -807,7 +807,8 @@ const Lay = struct {
                 _ = l.clip(y, 3, s0, b.wa, .bold, col_current, bi, .label);
                 var x: u16 = 3 + b.wa + 1;
                 var rw = cols(s2);
-                var bw: u16 = if (s3.len > 0) @min(cols(s3), 8) + 2 else 0;
+                // Fixed-width pill so titles align across rows (claude/varv/agy differ).
+                var bw: u16 = if (s3.len > 0) 8 else 0;
                 if (@as(u32, x) + bw + 1 + 6 + rw + 2 > w) rw = 0;
                 if (x + bw + 1 + 6 > w) bw = 0;
                 if (bw > 0) {
