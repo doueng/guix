@@ -1985,7 +1985,8 @@
 
 (defn- swipeable? [event x]
   (let [node (.-target event)]
-    (and (= 1 (.. event -touches -length))
+    (and (= :session (first (:view @state)))
+         (= 1 (.. event -touches -length))
          (.closest node "#thread")
          (< edge-px x (- js/innerWidth edge-px))
          (not (scrolls-sideways? node)))))

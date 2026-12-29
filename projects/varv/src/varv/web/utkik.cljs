@@ -160,7 +160,11 @@
   (let [gates (u/open-gates (:missions st))
         entries (:desk st)
         snap (:fleet-snapshot st)]
-    [:div.ud-body
+    ;; The id opts into app/paint-now!, which keeps #thread at its foot as messages
+    ;; arrive; the key stops a mission's scroll position carrying over to the Desk.
+    [:div#thread.ud-body {:replicant/key "desk"
+                          :replicant/on-mount (fn [{:replicant/keys [node]}]
+                                                (set! (.-scrollTop node) (.-scrollHeight node)))}
      (when (seq gates)
        [:section.ud-pinned
         (for [m gates] (render-gate-card m busy?))])
@@ -189,7 +193,7 @@
   (let [runs (:runs m)
         q (:queue m)
         active? (some #(contains? #{"starting" "running"} (:status %)) runs)]
-    [:div.ud-body
+    [:div.ud-body {:replicant/key (:id m)}
      [:div.ud-mission-head
       [:div
        [:h2.ud-mission-title (str (:id m) " · " (:title m))]
