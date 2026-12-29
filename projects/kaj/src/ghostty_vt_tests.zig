@@ -50,14 +50,16 @@ fn initTestPane(alloc: std.mem.Allocator, cols: u16, rows: u16) !vt_pane.Pane {
 fn plainString(pane: *const vt_pane.Pane, alloc: std.mem.Allocator) ![]u8 {
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(alloc);
-    const grid = if (pane.cur.alt_screen and pane.alt_cells.len == pane.cells.len) pane.alt_cells else pane.cells;
+    const use_alt = pane.cur.alt_screen and pane.alt_cells.len == pane.cells.len;
+    const grid = if (use_alt) pane.alt_cells else pane.cells;
     const cols: usize = pane.cur.cols;
     const rows: usize = pane.cur.rows;
 
     var last_row: ?usize = null;
     for (0..rows) |r| {
+        const pr = pane.physRow(use_alt, r);
         for (0..cols) |c| {
-            const cell = grid[r * cols + c];
+            const cell = grid[pr * cols + c];
             if (cell.cp != 0 and cell.cp != ' ') {
                 last_row = r;
                 break;
@@ -67,15 +69,16 @@ fn plainString(pane: *const vt_pane.Pane, alloc: std.mem.Allocator) ![]u8 {
     const max_r = last_row orelse return out.toOwnedSlice(alloc);
 
     for (0..max_r + 1) |r| {
+        const pr = pane.physRow(use_alt, r);
         if (r > 0) try out.append(alloc, '\n');
         var last_col: ?usize = null;
         for (0..cols) |c| {
-            const cell = grid[r * cols + c];
+            const cell = grid[pr * cols + c];
             if (cell.cp != 0 and cell.cp != ' ') last_col = c;
         }
         const end_c = last_col orelse continue;
         for (0..end_c + 1) |c| {
-            const cell = grid[r * cols + c];
+            const cell = grid[pr * cols + c];
             if ((cell.attrs & vt_pane.cell_attr_spacer) != 0) continue;
             const cp: u21 = if (cell.cp == 0) ' ' else @intCast(@min(cell.cp, 0x10FFFF));
             var tmp: [4]u8 = undefined;

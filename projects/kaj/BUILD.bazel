@@ -46,7 +46,9 @@ KAJ_COMMON_SRCS = glob(
 
 KAJ_DEPS = [":limits"] + [":" + name for name in MALM_MODULES] + [
     "//projects/malm:ds_byte_ring",
+    "//projects/malm:ds_simd_ascii",
     "//projects/malm:lib_dirty_clip",
+    "//projects/malm:lib_ring_grid",
     "//projects/virke:malm_rt",
     "//projects/virke:sgtg2",
     "//projects/virke:sys",

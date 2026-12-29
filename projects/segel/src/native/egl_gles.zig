@@ -378,6 +378,8 @@ const GlApi = struct {
     pub const GL_LINK_STATUS = 0x8B82;
     pub const GL_TEXTURE0 = 0x84C0;
     pub const GL_TEXTURE1 = 0x84C1;
+    pub const GL_STATIC_DRAW = 0x88E4;
+    pub const GL_DYNAMIC_DRAW = 0x88E8;
     pub const GL_VENDOR = 0x1F00;
     pub const GL_RENDERER = 0x1F01;
     pub const GL_VERSION = 0x1F02;
@@ -433,7 +435,10 @@ const GlApi = struct {
     pub extern fn glEnableVertexAttribArray(index: u32) callconv(.c) void;
     pub extern fn glDisableVertexAttribArray(index: u32) callconv(.c) void;
     pub extern fn glVertexAttribPointer(index: u32, size: i32, type: u32, normalized: u8, stride: i32, ptr: ?*const anyopaque) callconv(.c) void;
+    pub extern fn glGenBuffers(n: i32, bufs: *u32) callconv(.c) void;
+    pub extern fn glDeleteBuffers(n: i32, bufs: *const u32) callconv(.c) void;
     pub extern fn glBindBuffer(target: u32, buf: u32) callconv(.c) void;
+    pub extern fn glBufferData(target: u32, size: isize, data: ?*const anyopaque, usage: u32) callconv(.c) void;
     pub extern fn glDrawArrays(mode: u32, first: i32, count: i32) callconv(.c) void;
     pub extern fn glCopyTexSubImage2D(target: u32, level: i32, xoff: i32, yoff: i32, x: i32, y: i32, w: i32, h: i32) callconv(.c) void;
     pub extern fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, type: u32, pixels: *anyopaque) callconv(.c) void;
@@ -539,10 +544,50 @@ const Prog = struct {
 };
 
 const rect_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_pad", "u_radius", "u_border_w", "u_fill_col", "u_border_col", "u_shadow_sigma", "u_shadow_col", "u_clip", "u_clip_radius" };
+const flat_rect_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius" };
 const tex_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_uv", "u_size", "u_radius", "u_border_w", "u_border_col", "u_opacity", "u_has_alpha", "u_tex", "u_clip", "u_clip_radius" };
 const glyph_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius", "u_is_color", "u_atlas", "u_text_curve" };
 const edge_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_radius", "u_bezel", "u_refr", "u_sharp_k", "u_spec", "u_opacity", "u_mode", "u_blur_rect", "u_sharp_rect", "u_tint", "u_light", "u_blur", "u_sharp" };
 const kawase_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_halfpixel", "u_uvxf", "u_tex" };
+
+const flat_rect_vert: [:0]const u8 =
+    \\#version 100
+    \\attribute vec2 a_pos;
+    \\attribute vec4 a_col;
+    \\uniform vec4 u_proj;
+    \\uniform vec4 u_clip_rect;
+    \\varying vec2 v_local;
+    \\varying vec4 v_col;
+    \\void main() {
+    \\    v_local = a_pos - u_clip_rect.xy;
+    \\    v_col = a_col;
+    \\    gl_Position = vec4(a_pos * u_proj.xy + u_proj.zw, 0.0, 1.0);
+    \\}
+;
+
+const flat_rect_frag: [:0]const u8 =
+    \\#version 100
+    \\precision highp float;
+    \\varying vec2 v_local;
+    \\varying vec4 v_col;
+    \\uniform vec4 u_clip_rect;
+    \\uniform float u_clip_radius;
+    \\float sd_round_box(vec2 p, vec2 b, float r) {
+    \\    vec2 q = abs(p) - b + vec2(r);
+    \\    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
+    \\}
+    \\void main() {
+    \\    float a = v_col.a;
+    \\    if (u_clip_radius > 0.0) {
+    \\        vec2 h = u_clip_rect.zw * 0.5;
+    \\        float r = min(u_clip_radius, min(h.x, h.y));
+    \\        float d = sd_round_box(v_local - h, h, r);
+    \\        a *= (1.0 - smoothstep(-0.5, 0.5, d));
+    \\    }
+    \\    if (a <= 0.001) discard;
+    \\    gl_FragColor = vec4(v_col.rgb * a, a);
+    \\}
+;
 
 const BlurLevel = struct { fb: u32 = 0, tex: u32 = 0, w: i32 = 0, h: i32 = 0 };
 
@@ -569,6 +614,7 @@ const SurfTex = struct {
 
 const unit_quad = [8]f32{ 0, 0, 1, 0, 0, 1, 1, 1 };
 const GLYPH_BATCH = 512;
+const FLAT_RECT_BATCH = 512;
 
 const RealGpu = struct {
     dpy: ?*anyopaque = null,
@@ -581,12 +627,16 @@ const RealGpu = struct {
     has_fence: bool = false,
     has_external: bool = false,
     p_rect: Prog = .{},
+    p_flat_rect: Prog = .{},
     p_tex: Prog = .{},
     p_ext: Prog = .{},
     p_glyph: Prog = .{},
     p_edge: Prog = .{},
     p_down: Prog = .{},
     p_up: Prog = .{},
+    quad_vbo: u32 = 0,
+    batch_vbo: u32 = 0,
+    bg_scratch_fbo: u32 = 0,
     panes: [dl.GLASS_SLOTS]GlassPane = @splat(.{}),
     slot_pane: [dl.GLASS_SLOTS]?*GlassPane = @splat(null),
     bg: GlassPane = .{},
@@ -607,6 +657,7 @@ const RealGpu = struct {
     has_npot_mipmap: bool = false,
     surfaces: [MAX_SURFACES]SurfTex = @splat(.{}),
     glyph_verts: [GLYPH_BATCH * 6 * 8]f32 = undefined,
+    rect_verts: [FLAT_RECT_BATCH * 6 * 6]f32 = undefined,
     scratch: ?[]u8 = null,
 
     pub fn init(self: *RealGpu, opts: InitOptions) GpuError!void {
@@ -666,12 +717,19 @@ const RealGpu = struct {
         self.has_external = hasExtension(gl_exts, "GL_OES_EGL_image_external");
 
         self.p_rect = try Prog.build(shaders.quad_vert, shaders.ui_sdf_frag, &rect_uniforms);
+        self.p_flat_rect = Prog.build(flat_rect_vert, flat_rect_frag, &flat_rect_uniforms) catch .{};
         self.p_tex = try Prog.build(shaders.window_vert, shaders.window_2d_frag, &tex_uniforms);
         if (self.has_external) self.p_ext = Prog.build(shaders.window_vert, shaders.window_ext_frag, &tex_uniforms) catch .{};
         self.p_glyph = try Prog.build(shaders.term_glyph_vert, shaders.term_glyph_frag, &glyph_uniforms);
         self.p_edge = Prog.build(shaders.quad_vert, glass_glsl.edge_frag, &edge_uniforms) catch .{};
         self.p_down = Prog.build(shaders.quad_vert, glass_glsl.down_frag, &kawase_uniforms) catch .{};
         self.p_up = Prog.build(shaders.quad_vert, glass_glsl.up_frag, &kawase_uniforms) catch .{};
+
+        G.glGenBuffers(1, &self.quad_vbo);
+        G.glBindBuffer(G.GL_ARRAY_BUFFER, self.quad_vbo);
+        G.glBufferData(G.GL_ARRAY_BUFFER, @sizeOf(@TypeOf(unit_quad)), &unit_quad, G.GL_STATIC_DRAW);
+        G.glGenBuffers(1, &self.batch_vbo);
+        G.glBindBuffer(G.GL_ARRAY_BUFFER, 0);
     }
 
     pub fn deinit(self: *RealGpu) void {
@@ -680,6 +738,12 @@ const RealGpu = struct {
             for (0..MAX_SURFACES) |i| self.dropSurface(@intCast(i));
             for (&self.panes) |*pn| freePane(pn);
             self.invalidateGlass();
+            if (self.bg_scratch_fbo != 0) GlApi.glDeleteFramebuffers(1, &self.bg_scratch_fbo);
+            self.bg_scratch_fbo = 0;
+            if (self.quad_vbo != 0) GlApi.glDeleteBuffers(1, &self.quad_vbo);
+            self.quad_vbo = 0;
+            if (self.batch_vbo != 0) GlApi.glDeleteBuffers(1, &self.batch_vbo);
+            self.batch_vbo = 0;
             if (self.wp_tex != 0) GlApi.glDeleteTextures(1, &self.wp_tex);
             if (self.cursor_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_tex);
             if (self.cursor_atlas_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_atlas_tex);
@@ -691,7 +755,7 @@ const RealGpu = struct {
             self.wp_tex = 0;
             if (self.cursor_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_tex);
             self.cursor_tex = 0;
-            for ([_]*Prog{ &self.p_rect, &self.p_tex, &self.p_ext, &self.p_glyph, &self.p_edge, &self.p_down, &self.p_up }) |p| {
+            for ([_]*Prog{ &self.p_rect, &self.p_flat_rect, &self.p_tex, &self.p_ext, &self.p_glyph, &self.p_edge, &self.p_down, &self.p_up }) |p| {
                 if (p.id != 0) GlApi.glDeleteProgram(p.id);
                 p.* = .{};
             }
@@ -944,9 +1008,16 @@ const RealGpu = struct {
         var batch_clip: dl.Rect = .{};
         var batch_radius: f32 = 0;
         var batch_color = false;
+        var rect_batch: usize = 0;
+        var rect_clip: dl.Rect = .{};
+        var rect_clip_radius: f32 = 0;
         for (list.items()) |cmd| {
             switch (cmd) {
                 .glyph => |gc| {
+                    if (rect_batch > 0) {
+                        self.flushFlatRects(proj, rect_clip, rect_clip_radius, bounds, rect_batch, &stats);
+                        rect_batch = 0;
+                    }
                     const a = atlas orelse {
                         stats.skipped += 1;
                         continue;
@@ -967,12 +1038,46 @@ const RealGpu = struct {
                     batch += 1;
                     stats.cmds += 1;
                 },
+                .rect => |rc| {
+                    if (self.p_flat_rect.id != 0 and rc.radius == 0 and rc.border_w == 0) {
+                        if (batch > 0) {
+                            self.flushGlyphs(proj, batch_clip, batch_radius, bounds, batch_color, atlas.?, batch, list.text_curve, &stats);
+                            batch = 0;
+                        }
+                        if (rect_batch > 0 and (rect_batch >= FLAT_RECT_BATCH or rc.clip_radius != rect_clip_radius or !std.meta.eql(rc.clip, rect_clip))) {
+                            self.flushFlatRects(proj, rect_clip, rect_clip_radius, bounds, rect_batch, &stats);
+                            rect_batch = 0;
+                        }
+                        rect_clip = rc.clip;
+                        rect_clip_radius = rc.clip_radius;
+                        self.pushFlatRect(rect_batch, rc);
+                        rect_batch += 1;
+                        stats.cmds += 1;
+                    } else {
+                        if (batch > 0) {
+                            self.flushGlyphs(proj, batch_clip, batch_radius, bounds, batch_color, atlas.?, batch, list.text_curve, &stats);
+                            batch = 0;
+                        }
+                        if (rect_batch > 0) {
+                            self.flushFlatRects(proj, rect_clip, rect_clip_radius, bounds, rect_batch, &stats);
+                            rect_batch = 0;
+                        }
+                        if (self.drawOne(cmd, proj, out, bounds, target.fbo)) {
+                            stats.cmds += 1;
+                            stats.draw_calls += 1;
+                        } else stats.skipped += 1;
+                    }
+                },
                 else => {
                     if (batch > 0) {
                         self.flushGlyphs(proj, batch_clip, batch_radius, bounds, batch_color, atlas.?, batch, list.text_curve, &stats);
                         batch = 0;
                     }
-                    if (self.drawOne(cmd, proj, out, bounds)) {
+                    if (rect_batch > 0) {
+                        self.flushFlatRects(proj, rect_clip, rect_clip_radius, bounds, rect_batch, &stats);
+                        rect_batch = 0;
+                    }
+                    if (self.drawOne(cmd, proj, out, bounds, target.fbo)) {
                         stats.cmds += 1;
                         stats.draw_calls += 1;
                     } else stats.skipped += 1;
@@ -980,6 +1085,8 @@ const RealGpu = struct {
             }
         }
         if (batch > 0) self.flushGlyphs(proj, batch_clip, batch_radius, bounds, batch_color, atlas.?, batch, list.text_curve, &stats);
+        if (rect_batch > 0) self.flushFlatRects(proj, rect_clip, rect_clip_radius, bounds, rect_batch, &stats);
+        G.glBindBuffer(G.GL_ARRAY_BUFFER, 0);
         G.glDisable(G.GL_SCISSOR_TEST);
         return stats;
     }
@@ -998,16 +1105,23 @@ const RealGpu = struct {
         GlApi.glUniform1f(radius_u, radius);
     }
 
-    fn bindQuad() void {
+    fn bindQuad(self: *const RealGpu) void {
         const G = GlApi;
         G.glEnableVertexAttribArray(0);
         G.glEnableVertexAttribArray(1);
         G.glDisableVertexAttribArray(2);
-        G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 0, &unit_quad);
-        G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 0, &unit_quad);
+        if (self.quad_vbo != 0) {
+            G.glBindBuffer(G.GL_ARRAY_BUFFER, self.quad_vbo);
+            G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 0, null);
+            G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 0, null);
+        } else {
+            G.glBindBuffer(G.GL_ARRAY_BUFFER, 0);
+            G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 0, &unit_quad);
+            G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 0, &unit_quad);
+        }
     }
 
-    fn drawOne(self: *RealGpu, cmd: dl.Cmd, proj: [4]f32, out: dl.Rect, bounds: dl.Rect) bool {
+    fn drawOne(self: *RealGpu, cmd: dl.Cmd, proj: [4]f32, out: dl.Rect, bounds: dl.Rect, target_fbo: u32) bool {
         const G = GlApi;
         switch (cmd) {
             .rect => |rc| {
@@ -1025,7 +1139,7 @@ const RealGpu = struct {
                 G.glUniform1f(p.u[8], 0);
                 G.glUniform4f(p.u[9], 0, 0, 0, 0);
                 roundClip(p.u[10], p.u[11], rc.rect, rc.clip, rc.clip_radius);
-                bindQuad();
+                self.bindQuad();
                 G.glDrawArrays(G.GL_TRIANGLE_STRIP, 0, 4);
                 return true;
             },
@@ -1075,12 +1189,12 @@ const RealGpu = struct {
                 G.glUniform1f(p.u[8], if (has_alpha) 1 else 0);
                 G.glUniform1i(p.u[9], 0);
                 roundClip(p.u[10], p.u[11], tc.rect, tc.clip, tc.clip_radius);
-                bindQuad();
+                self.bindQuad();
                 G.glDrawArrays(G.GL_TRIANGLE_STRIP, 0, 4);
                 return true;
             },
             .glyph => return false,
-            .glass => |gc| return self.drawGlass(gc, proj, out, bounds),
+            .glass => |gc| return self.drawGlass(gc, proj, out, bounds, target_fbo),
         }
     }
 
@@ -1144,18 +1258,16 @@ const RealGpu = struct {
         G.glDrawArrays(G.GL_TRIANGLE_STRIP, 0, 4);
     }
 
-    fn buildPane(self: *RealGpu, pn: *GlassPane, box: [4]i32, levels: u8, out: dl.Rect) bool {
+    fn buildPane(self: *RealGpu, pn: *GlassPane, box: [4]i32, levels: u8, out: dl.Rect, target_fbo: u32) bool {
         const G = GlApi;
         pn.valid = false;
-        var target_fbo: i32 = 0;
-        G.glGetIntegerv(G.GL_FRAMEBUFFER_BINDING, &target_fbo);
         if (!ensurePane(pn, box[2], box[3])) return false;
-        G.glBindFramebuffer(G.GL_FRAMEBUFFER, @intCast(target_fbo));
+        G.glBindFramebuffer(G.GL_FRAMEBUFFER, target_fbo);
         G.glActiveTexture(G.GL_TEXTURE0);
         G.glBindTexture(G.GL_TEXTURE_2D, pn.src);
         G.glCopyTexSubImage2D(G.GL_TEXTURE_2D, 0, 0, 0, box[0], box[1], box[2], box[3]);
         self.runChain(pn, levels);
-        G.glBindFramebuffer(G.GL_FRAMEBUFFER, @intCast(target_fbo));
+        G.glBindFramebuffer(G.GL_FRAMEBUFFER, target_fbo);
         G.glViewport(0, 0, @intFromFloat(out.w), @intFromFloat(out.h));
         pn.box = box;
         pn.valid = true;
@@ -1166,7 +1278,7 @@ const RealGpu = struct {
         const G = GlApi;
         G.glDisable(G.GL_SCISSOR_TEST);
         G.glDisable(G.GL_BLEND);
-        bindQuad();
+        self.bindQuad();
         const n: usize = std.math.clamp(levels, 1, 3);
         for (0..n) |i| {
             const d = pn.lv[i];
@@ -1183,7 +1295,7 @@ const RealGpu = struct {
         G.glEnable(G.GL_SCISSOR_TEST);
     }
 
-    fn backgroundPane(self: *RealGpu, levels: u8, proj: [4]f32, out: dl.Rect) ?*GlassPane {
+    fn backgroundPane(self: *RealGpu, levels: u8, proj: [4]f32, out: dl.Rect, target_fbo: u32) ?*GlassPane {
         const G = GlApi;
         const w: i32 = @intFromFloat(out.w);
         const h: i32 = @intFromFloat(out.h);
@@ -1191,17 +1303,13 @@ const RealGpu = struct {
         const lv = if (self.use_cache) &self.bg_levels else &self.bg_scratch_levels;
         if (pn.valid and lv.* == levels and pn.src_w == w and pn.src_h == h) return pn;
         pn.valid = false;
-        var target_fbo: i32 = 0;
-        G.glGetIntegerv(G.GL_FRAMEBUFFER_BINDING, &target_fbo);
         defer {
-            G.glBindFramebuffer(G.GL_FRAMEBUFFER, @intCast(target_fbo));
+            G.glBindFramebuffer(G.GL_FRAMEBUFFER, target_fbo);
             G.glViewport(0, 0, w, h);
         }
         if (!ensurePane(pn, w, h)) return null;
-        var fb: u32 = 0;
-        G.glGenFramebuffers(1, &fb);
-        defer G.glDeleteFramebuffers(1, &fb);
-        G.glBindFramebuffer(G.GL_FRAMEBUFFER, fb);
+        if (self.bg_scratch_fbo == 0) G.glGenFramebuffers(1, &self.bg_scratch_fbo);
+        G.glBindFramebuffer(G.GL_FRAMEBUFFER, self.bg_scratch_fbo);
         G.glFramebufferTexture2D(G.GL_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0, G.GL_TEXTURE_2D, pn.src, 0);
         if (G.glCheckFramebufferStatus(G.GL_FRAMEBUFFER) != G.GL_FRAMEBUFFER_COMPLETE) return null;
         G.glViewport(0, 0, w, h);
@@ -1213,7 +1321,7 @@ const RealGpu = struct {
         if (self.wallpaper_cmd) |wp| {
             var c = wp;
             c.clip = out;
-            _ = self.drawOne(.{ .texture = c }, proj, out, out);
+            _ = self.drawOne(.{ .texture = c }, proj, out, out, self.bg_scratch_fbo);
         }
         self.runChain(pn, levels);
         pn.box = .{ 0, 0, w, h };
@@ -1261,14 +1369,14 @@ const RealGpu = struct {
         return free orelse oldest;
     }
 
-    fn drawGlass(self: *RealGpu, gc: dl.GlassCmd, proj: [4]f32, out: dl.Rect, bounds: dl.Rect) bool {
+    fn drawGlass(self: *RealGpu, gc: dl.GlassCmd, proj: [4]f32, out: dl.Rect, bounds: dl.Rect, target_fbo: u32) bool {
         const G = GlApi;
         if (self.p_edge.id == 0 or self.p_down.id == 0 or self.p_up.id == 0) return false;
         const si = gc.slot % dl.GLASS_SLOTS;
         if (!gc.rim) {
             self.slot_pane[si] = null;
             if (gc.bg) {
-                self.slot_pane[si] = self.backgroundPane(gc.prm.levels, proj, out);
+                self.slot_pane[si] = self.backgroundPane(gc.prm.levels, proj, out, target_fbo);
             } else {
                 const box = gc.blurBox(@intFromFloat(out.w), @intFromFloat(out.h)) orelse return false;
                 const kept = if (self.use_cache and gc.key != 0) self.liveFor(gc.key) else null;
@@ -1276,13 +1384,13 @@ const RealGpu = struct {
                     const reuse = !gc.rebuild and l.pane.valid and l.key == gc.key and std.mem.eql(i32, &l.pane.box, &box);
                     if (!reuse) {
                         l.key = gc.key;
-                        if (!self.buildPane(&l.pane, box, gc.prm.levels, out)) return false;
+                        if (!self.buildPane(&l.pane, box, gc.prm.levels, out, target_fbo)) return false;
                     }
                     l.used = self.glass_frame;
                     self.slot_pane[si] = &l.pane;
                 } else {
                     const pn = &self.panes[si];
-                    if (!self.buildPane(pn, box, gc.prm.levels, out)) return false;
+                    if (!self.buildPane(pn, box, gc.prm.levels, out, target_fbo)) return false;
                     self.slot_pane[si] = pn;
                 }
             }
@@ -1315,7 +1423,7 @@ const RealGpu = struct {
         G.glUniform1i(p.u[14], 0);
         G.glUniform1i(p.u[15], 1);
         if (gc.rim) G.glBlendFunc(G.GL_ONE, G.GL_ONE);
-        bindQuad();
+        self.bindQuad();
         G.glDrawArrays(G.GL_TRIANGLE_STRIP, 0, 4);
         if (gc.rim) G.glBlendFunc(G.GL_ONE, G.GL_ONE_MINUS_SRC_ALPHA);
         return true;
@@ -1411,6 +1519,48 @@ const RealGpu = struct {
         }
         self.cursor_atlas_tex = uploadRgbaTex(dl.cursor_atlas.ATLAS_W, dl.cursor_atlas.ATLAS_H, rgba.ptr);
     }
+    fn pushFlatRect(self: *RealGpu, i: usize, rc: dl.RectCmd) void {
+        const x0 = rc.rect.x;
+        const y0 = rc.rect.y;
+        const x1 = x0 + rc.rect.w;
+        const y1 = y0 + rc.rect.h;
+        const pts = [6][2]f32{
+            .{ x0, y0 }, .{ x1, y0 }, .{ x0, y1 },
+            .{ x1, y0 }, .{ x1, y1 }, .{ x0, y1 },
+        };
+        for (pts, 0..) |pt, k| {
+            const v = self.rect_verts[(i * 6 + k) * 6 ..][0..6];
+            v.* = .{ pt[0], pt[1], rc.fill.r, rc.fill.g, rc.fill.b, rc.fill.a };
+        }
+    }
+
+    fn flushFlatRects(self: *RealGpu, proj: [4]f32, clip: dl.Rect, clip_radius: f32, bounds: dl.Rect, n: usize, stats: *DrawStats) void {
+        const G = GlApi;
+        if (!scissor(clip, bounds)) return;
+        const p = &self.p_flat_rect;
+        G.glUseProgram(p.id);
+        G.glUniform4f(p.u[0], proj[0], proj[1], proj[2], proj[3]);
+        G.glUniform4f(p.u[1], clip.x, clip.y, clip.w, clip.h);
+        G.glUniform1f(p.u[2], clip_radius);
+        G.glEnableVertexAttribArray(0);
+        G.glDisableVertexAttribArray(1);
+        G.glEnableVertexAttribArray(2);
+        const bytes: isize = @intCast(n * 6 * 6 * @sizeOf(f32));
+        if (self.batch_vbo != 0) {
+            G.glBindBuffer(G.GL_ARRAY_BUFFER, self.batch_vbo);
+            G.glBufferData(G.GL_ARRAY_BUFFER, bytes, &self.rect_verts, G.GL_DYNAMIC_DRAW);
+            G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 6 * @sizeOf(f32), null);
+            G.glVertexAttribPointer(2, 4, G.GL_FLOAT, G.GL_FALSE, 6 * @sizeOf(f32), @ptrFromInt(2 * @sizeOf(f32)));
+        } else {
+            G.glBindBuffer(G.GL_ARRAY_BUFFER, 0);
+            const v: [*]const f32 = &self.rect_verts;
+            G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 6 * @sizeOf(f32), v);
+            G.glVertexAttribPointer(2, 4, G.GL_FLOAT, G.GL_FALSE, 6 * @sizeOf(f32), v + 2);
+        }
+        G.glDrawArrays(G.GL_TRIANGLES, 0, @intCast(n * 6));
+        stats.draw_calls += 1;
+    }
+
     fn pushGlyph(self: *RealGpu, i: usize, gc: dl.GlyphCmd) void {
         const x0 = gc.rect.x;
         const y0 = gc.rect.y;
@@ -1442,10 +1592,19 @@ const RealGpu = struct {
         G.glEnableVertexAttribArray(0);
         G.glEnableVertexAttribArray(1);
         G.glEnableVertexAttribArray(2);
-        const v: [*]const f32 = &self.glyph_verts;
-        G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), v);
-        G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), v + 2);
-        G.glVertexAttribPointer(2, 4, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), v + 4);
+        if (self.batch_vbo != 0) {
+            G.glBindBuffer(G.GL_ARRAY_BUFFER, self.batch_vbo);
+            G.glBufferData(G.GL_ARRAY_BUFFER, @intCast(n * 6 * 8 * @sizeOf(f32)), &self.glyph_verts, G.GL_DYNAMIC_DRAW);
+            G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), null);
+            G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), @ptrFromInt(2 * @sizeOf(f32)));
+            G.glVertexAttribPointer(2, 4, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), @ptrFromInt(4 * @sizeOf(f32)));
+        } else {
+            G.glBindBuffer(G.GL_ARRAY_BUFFER, 0);
+            const v: [*]const f32 = &self.glyph_verts;
+            G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), v);
+            G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), v + 2);
+            G.glVertexAttribPointer(2, 4, G.GL_FLOAT, G.GL_FALSE, 8 * @sizeOf(f32), v + 4);
+        }
         G.glDrawArrays(G.GL_TRIANGLES, 0, @intCast(n * 6));
         stats.draw_calls += 1;
     }

@@ -2955,7 +2955,7 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
                 const old_cy = if (pane.cur.alt_screen) pane.saved_main_cur.cy else pane.cur.cy;
                 var old_cur_row: [256]sgtg2.TermCell = undefined;
                 if (cols == old_cols) {
-                    @memcpy(old_cur_row[0..old_cols], pane.cells[@as(usize, old_cy) * old_cols ..][0..old_cols]);
+                    @memcpy(old_cur_row[0..old_cols], pane.cells[pane.physRow(false, old_cy) * old_cols ..][0..old_cols]);
                 }
                 if (cols != pane.cols) {
                     reach.set(.reflow, true);
@@ -2970,7 +2970,7 @@ fn resizeCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArray(Res
                     const new_cy = if (pane.cur.alt_screen) pane.saved_main_cur.cy else pane.cur.cy;
                     try std.testing.expectEqual(old_cx, new_cx);
                     try std.testing.expect(new_cy < pane.rows);
-                    try std.testing.expectEqualSlices(sgtg2.TermCell, old_cur_row[0..old_cols], pane.cells[@as(usize, new_cy) * old_cols ..][0..old_cols]);
+                    try std.testing.expectEqualSlices(sgtg2.TermCell, old_cur_row[0..old_cols], pane.cells[pane.physRow(false, new_cy) * old_cols ..][0..old_cols]);
                 }
                 shrunk = pane.rows < old_rows;
                 if (offset > 0) reach.set(if (offset > pane.sbCount()) .scrolled_past_history else .while_scrolled, true);
@@ -3013,7 +3013,7 @@ fn trimRowText(pane: *const vt_pane.Pane, row: usize, out: []u8) []const u8 {
     const cols: usize = pane.cols;
     var n: usize = 0;
     for (0..cols) |c| {
-        const cp = pane.cells[row * cols + c].cp;
+        const cp = pane.cells[pane.physRow(false, row) * cols + c].cp;
         if (n < out.len) {
             out[n] = if (cp >= 0x20 and cp < 0x7f) @intCast(cp) else ' ';
             n += 1;
@@ -3051,7 +3051,7 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
     try std.testing.expectEqual(target_cx, pane.cur.cx);
 
     var old_cells: [256]sgtg2.TermCell = undefined;
-    @memcpy(old_cells[0..cols], pane.cells[@as(usize, target_cy) * cols ..][0..cols]);
+    @memcpy(old_cells[0..cols], pane.cells[pane.physRow(false, target_cy) * cols ..][0..cols]);
     var old_txt_buf: [256]u8 = undefined;
     const old_txt = trimRowText(&pane, target_cy, &old_txt_buf);
     const sb_before = pane.sbCount();
@@ -3069,7 +3069,7 @@ fn resizeCursorCase(gpa: std.mem.Allocator, rnd: std.Random, reach: *std.EnumArr
     try std.testing.expectEqualStrings(old_txt, new_txt);
 
     if (!change_width) {
-        try std.testing.expectEqualSlices(sgtg2.TermCell, old_cells[0..cols], pane.cells[@as(usize, pane.cur.cy) * cols ..][0..cols]);
+        try std.testing.expectEqualSlices(sgtg2.TermCell, old_cells[0..cols], pane.cells[pane.physRow(false, pane.cur.cy) * cols ..][0..cols]);
         if (with_sb) {
             try std.testing.expect(pane.sbCount() <= sb_before + target_cy);
             if (used_before -| new_rows > target_cy) reach.set(.cursor_above_content_height_shrink, true);

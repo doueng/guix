@@ -13,6 +13,8 @@ const phone = @import("phone.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
 const scrollback = @import("scrollback.zig");
 const dirty_clip = @import("malm_dirty_clip");
+const ring_grid = @import("malm_ring_grid");
+const simd_ascii = @import("malm_simd_ascii");
 
 pub fn argbToRgba(argb: u32) u32 {
     const a = (argb >> 24) & 0xFF;
@@ -418,6 +420,8 @@ pub const Pane = struct {
     reattach_due: bool = false,
     cells: []sgtg2.TermCell = &.{},
     alt_cells: []sgtg2.TermCell = &.{},
+    main_ring: ring_grid.RingGrid = .{},
+    alt_ring: ring_grid.RingGrid = .{},
     row_wrapped: []bool = &.{},
     dirty_rows: [8]u64 = @splat(0),
     full_dirty: bool = true,
@@ -861,14 +865,16 @@ pub const Pane = struct {
         if (self.mode == .native_sgtg2) return self.readSurfaceText(out_buf);
         const cols: usize = self.cur.cols;
         const rows: usize = self.cur.rows;
-        const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
+        const grid = if (use_alt) self.alt_cells else self.cells;
         const sb_take: usize = if (self.cur.alt_screen) 0 else @min(extra_scrollback, self.sbCount());
         var row_buf: scrollback.RowBuf = undefined;
 
         var last_vis_row: ?usize = null;
         for (0..rows) |r| {
+            const pr = self.physRow(use_alt, r);
             for (0..cols) |c| {
-                const idx = r * cols + c;
+                const idx = pr * cols + c;
                 if (idx < grid.len and grid[idx].cp != 0 and grid[idx].cp != ' ') {
                     last_vis_row = r;
                     break;
@@ -888,7 +894,7 @@ pub const Pane = struct {
                 break :blk sb.read(sb.count - sb_take + ri, &row_buf).cells;
             } else blk: {
                 const vr = ri - sb_take;
-                const start = vr * cols;
+                const start = self.physRow(use_alt, vr) * cols;
                 if (start >= grid.len) break :blk &.{};
                 break :blk grid[start..@min(start + cols, grid.len)];
             };
@@ -913,8 +919,9 @@ pub const Pane = struct {
 
         var last_vis_row: ?usize = null;
         for (0..rows) |r| {
+            const pr = self.physRow(false, r);
             for (0..cols) |c| {
-                const idx = r * cols + c;
+                const idx = pr * cols + c;
                 if (idx < grid.len and grid[idx].cp != 0 and grid[idx].cp != ' ') {
                     last_vis_row = r;
                     break;
@@ -930,7 +937,7 @@ pub const Pane = struct {
                 break :blk self.scrollback.?.read(ri, &row_buf).cells;
             } else blk: {
                 const vr = ri - sb_take;
-                const start = vr * cols;
+                const start = self.physRow(false, vr) * cols;
                 if (start >= grid.len) break :blk &.{};
                 break :blk grid[start..@min(start + cols, grid.len)];
             };
@@ -1071,8 +1078,9 @@ pub const Pane = struct {
             const cells = self.viewedHistoryRow(sb_off, row, &row_buf);
             return if (col < cells.len) cells[col] else scrollback.blank;
         }
-        const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
-        const idx = (row - sb_off) * c_usize + col;
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
+        const grid = if (use_alt) self.alt_cells else self.cells;
+        const idx = self.physRow(use_alt, row - sb_off) * c_usize + col;
         if (idx < grid.len) return grid[idx];
         return self.blankCell();
     }
@@ -1216,10 +1224,22 @@ pub const Pane = struct {
         return (cell.cp == 0 or cell.cp == ' ') and cell.bg_rgba == vt.default_bg and (cell.attrs & (vt.attr_underline | vt.attr_strikethrough | vt.attr_overline | sgtg2.ATTR_UNDERLINE_MASK | cell_link_mask)) == 0;
     }
 
+    pub fn physRow(self: *const Pane, alt: bool, row: usize) usize {
+        const rg = if (alt) self.alt_ring else self.main_ring;
+        if (rg.rows == 0 or rg.head == 0 or row >= rg.rows) return row;
+        return ring_grid.ring_grid_phys(rg, row);
+    }
+
     fn setRowWrapped(self: *Pane, row: usize, wrapped: bool) void {
-        if (!self.cur.alt_screen and row < self.row_wrapped.len) {
-            self.row_wrapped[row] = wrapped;
+        if (!self.cur.alt_screen) {
+            const pr = self.physRow(false, row);
+            if (pr < self.row_wrapped.len) self.row_wrapped[pr] = wrapped;
         }
+    }
+
+    fn rowWrappedAt(self: *const Pane, row: usize) bool {
+        const pr = self.physRow(false, row);
+        return if (pr < self.row_wrapped.len) self.row_wrapped[pr] else false;
     }
 
     fn usedRows(self: *const Pane, cy: usize) usize {
@@ -1227,7 +1247,7 @@ pub const Pane = struct {
         const rows: usize = self.rows;
         var last: usize = cy;
         for (0..rows) |r| {
-            const roff = r * cols;
+            const roff = self.physRow(false, r) * cols;
             if (roff + cols > self.cells.len) break;
             for (self.cells[roff..][0..cols]) |cell| {
                 if (!isBlankCellForTrim(cell)) {
@@ -1235,7 +1255,7 @@ pub const Pane = struct {
                     break;
                 }
             }
-            if (r < self.row_wrapped.len and self.row_wrapped[r] and r + 1 < rows) last = @max(last, r + 1);
+            if (self.rowWrappedAt(r) and r + 1 < rows) last = @max(last, r + 1);
         }
         return @min(last + 1, rows);
     }
@@ -1265,7 +1285,7 @@ pub const Pane = struct {
         const copy_rows = @min(@as(usize, self.rows), @as(usize, new_rows));
         const copy_cols = @min(@as(usize, self.cols), @as(usize, new_cols));
         for (0..copy_rows) |r| {
-            const old_off = r * @as(usize, self.cols);
+            const old_off = self.physRow(true, r) * @as(usize, self.cols);
             const new_off = r * @as(usize, new_cols);
             if (old_off + copy_cols <= self.alt_cells.len and new_off + copy_cols <= new_alt.len) {
                 @memcpy(new_alt[new_off .. new_off + copy_cols], self.alt_cells[old_off .. old_off + copy_cols]);
@@ -1288,7 +1308,10 @@ pub const Pane = struct {
             const sb_n = self.sbCount();
             const pull = @min(@as(usize, new_rows) -| used, sb_n);
             if (self.scrollback) |*sb| {
-                for (0..push) |r| self.pushScrollbackRow(self.cells[r * cols ..][0..cols], self.row_wrapped[r]);
+                for (0..push) |r| {
+                    const pr = self.physRow(false, r);
+                    self.pushScrollbackRow(self.cells[pr * cols ..][0..cols], self.rowWrappedAt(r));
+                }
                 for (0..pull) |i| {
                     const r = pull - 1 - i;
                     const row = sb.pop(&row_buf).?;
@@ -1298,8 +1321,12 @@ pub const Pane = struct {
                 }
             }
             const keep = @min(used - push, @as(usize, new_rows) - pull);
-            @memcpy(new_cells[pull * cols ..][0 .. keep * cols], self.cells[push * cols ..][0 .. keep * cols]);
-            @memcpy(new_wrapped[pull..][0..keep], self.row_wrapped[push..][0..keep]);
+            for (0..keep) |i| {
+                const src_r = self.physRow(false, push + i);
+                const dst_r = pull + i;
+                @memcpy(new_cells[dst_r * cols ..][0..cols], self.cells[src_r * cols ..][0..cols]);
+                new_wrapped[dst_r] = self.rowWrappedAt(push + i);
+            }
             main_cy = @intCast(cy_clamped - push + pull);
         } else {
             const old_cols: usize = self.cols;
@@ -1338,7 +1365,7 @@ pub const Pane = struct {
                         break :blk self.scrollback.?.isWrapped(p_end);
                     } else blk: {
                         const sr = p_end - sb_n;
-                        break :blk if (sr < self.row_wrapped.len) self.row_wrapped[sr] else false;
+                        break :blk self.rowWrappedAt(sr);
                     };
                     if (!is_wrapped) break;
                     p_end += 1;
@@ -1352,7 +1379,7 @@ pub const Pane = struct {
                         break :blk self.scrollback.?.read(r, &row_buf).cells;
                     } else blk: {
                         const sr = r - sb_n;
-                        const roff = sr * old_cols;
+                        const roff = self.physRow(false, sr) * old_cols;
                         break :blk self.cells[roff..@min(roff + old_cols, self.cells.len)];
                     };
 
@@ -1372,7 +1399,7 @@ pub const Pane = struct {
                                 break :blk if (next.len > 0) next[0] else null;
                             } else blk: {
                                 const nsr = (r + 1) - sb_n;
-                                const nroff = nsr * old_cols;
+                                const nroff = self.physRow(false, nsr) * old_cols;
                                 break :blk if (nroff < self.cells.len) self.cells[nroff] else null;
                             };
                             if (next_first) |nf| {
@@ -1486,6 +1513,8 @@ pub const Pane = struct {
         if (self.row_wrapped.len > 0) gpa.free(self.row_wrapped);
         self.cells = new_cells;
         self.alt_cells = new_alt;
+        self.main_ring = ring_grid.ring_grid_init(new_rows);
+        self.alt_ring = ring_grid.ring_grid_init(new_rows);
         self.row_wrapped = new_wrapped;
         self.cols = new_cols;
         self.rows = new_rows;
@@ -2061,8 +2090,9 @@ pub const Pane = struct {
         const tbl = self.hyperlinks orelse return null;
         const c_usize: usize = self.cur.cols;
         if (row >= self.cur.rows or col >= c_usize) return null;
-        const grid = if (self.cur.alt_screen and self.alt_cells.len == self.cells.len) self.alt_cells else self.cells;
-        const idx = row * c_usize + col;
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
+        const grid = if (use_alt) self.alt_cells else self.cells;
+        const idx = self.physRow(use_alt, row) * c_usize + col;
         if (idx >= grid.len) return null;
         const lid: u32 = (grid[idx].attrs & cell_link_mask) >> cell_link_shift;
         if (lid == 0 or lid > tbl.len) return null;
@@ -2086,9 +2116,67 @@ pub const Pane = struct {
         return kg;
     }
 
+    fn putAsciiRun(self: *Pane, run: []const u8) usize {
+        if (run.len == 0 or self.cur.pending_wrap or self.cur.cx >= self.cur.cols) return 0;
+        const c_usize: usize = self.cur.cols;
+        const rem: usize = c_usize - self.cur.cx;
+        const n: usize = @min(run.len, rem);
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
+        const grid = self.activeCells();
+        const row_off = self.physRow(use_alt, self.cur.cy) * c_usize;
+        if (row_off + self.cur.cx + n > grid.len) return 0;
+
+        self.handed_back_ms = null;
+        const inv = (self.cur_attrs & vt.attr_inverse) != 0;
+        const hidden = (self.cur_attrs & vt.attr_invisible) != 0;
+        const cell_fg = if (inv) self.bg_rgba else self.fg_rgba;
+        const cell_bg = if (inv) self.fg_rgba else self.bg_rgba;
+        const link_bits: u32 = (@as(u32, self.cur_link_id) << cell_link_shift) & cell_link_mask;
+        const attrs = self.cur_attrs | link_bits;
+
+        const cx0: usize = self.cur.cx;
+        self.clearWidePartner(grid, row_off, cx0, c_usize);
+        if (n > 1) self.clearWidePartner(grid, row_off, cx0 + n - 1, c_usize);
+        const dst = grid[row_off + cx0 ..][0..n];
+        for (run[0..n], 0..) |ch, k| {
+            dst[k] = .{
+                .cp = if (hidden) ' ' else ch,
+                .fg_rgba = cell_fg,
+                .bg_rgba = cell_bg,
+                .attrs = attrs,
+            };
+        }
+        self.last_printed_cp = run[n - 1];
+        self.markRowDirty(self.cur.cy);
+        if (cx0 + n < c_usize) {
+            self.cur.cx = @intCast(cx0 + n);
+            self.cur.pending_wrap = false;
+        } else {
+            self.cur.cx = self.cur.cols - 1;
+            self.cur.pending_wrap = self.cur.auto_wrap;
+        }
+        return n;
+    }
+
     pub fn feedVt(self: *Pane, bytes: []const u8, now_ms: i64) void {
         const capped = bytes[0..@min(bytes.len, limits.drain_max_bytes)];
-        for (capped) |b| {
+        var i: usize = 0;
+        while (i < capped.len) {
+            if (self.parser.state == .ground and !self.parser.utf8_replay and self.parser.utf8_rem == 0 and !self.cur.pending_wrap) {
+                const active_cs = if (self.gl_is_g1) self.g1_charset else self.g0_charset;
+                if (active_cs == .ascii) {
+                    const run_len = simd_ascii.printableAsciiPrefixLen(capped[i..]);
+                    if (run_len > 0) {
+                        const wrote = self.putAsciiRun(capped[i .. i + run_len]);
+                        if (wrote > 0) {
+                            i += wrote;
+                            continue;
+                        }
+                    }
+                }
+            }
+            const b = capped[i];
+            i += 1;
             var guard: u8 = 0;
             while (guard < 2) : (guard += 1) {
                 const step = vt.vt_feed_byte(&self.parser, b);
@@ -2189,6 +2277,7 @@ pub const Pane = struct {
                 self.scrollRegionUp(self.cur.scroll_top, self.cur.scroll_bottom, 1);
             }
         }
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
         const grid = self.activeCells();
         const c_usize: usize = self.cur.cols;
         const inv = (self.cur_attrs & vt.attr_inverse) != 0;
@@ -2201,9 +2290,10 @@ pub const Pane = struct {
         if (w == 2 and self.cur.cols >= 2) {
             if (self.cur.cx + 1 >= self.cur.cols) {
                 if (self.cur.auto_wrap) {
-                    const end_idx = vt.cursor_cell_index(&self.cur);
+                    const pre_row_off = self.physRow(use_alt, self.cur.cy) * c_usize;
+                    const end_idx = pre_row_off + self.cur.cx;
                     if (end_idx < grid.len) {
-                        self.clearWidePartner(grid, @as(usize, self.cur.cy) * c_usize, self.cur.cx, c_usize);
+                        self.clearWidePartner(grid, pre_row_off, self.cur.cx, c_usize);
                         grid[end_idx] = self.blankCell();
                         self.markRowDirty(self.cur.cy);
                     }
@@ -2217,7 +2307,7 @@ pub const Pane = struct {
                     return;
                 }
             }
-            const row_off = @as(usize, self.cur.cy) * c_usize;
+            const row_off = self.physRow(use_alt, self.cur.cy) * c_usize;
             const idx = row_off + self.cur.cx;
             if (idx + 1 < grid.len) {
                 self.clearWidePartner(grid, row_off, self.cur.cx, c_usize);
@@ -2246,7 +2336,7 @@ pub const Pane = struct {
             return;
         }
 
-        const row_off = @as(usize, self.cur.cy) * c_usize;
+        const row_off = self.physRow(use_alt, self.cur.cy) * c_usize;
         const idx = row_off + self.cur.cx;
         if (idx < grid.len) {
             self.clearWidePartner(grid, row_off, self.cur.cx, c_usize);
@@ -2362,6 +2452,8 @@ pub const Pane = struct {
                 self.resetTabstops();
                 self.clearSlice(self.cells);
                 self.clearSlice(self.alt_cells);
+                self.main_ring = ring_grid.ring_grid_init(self.cur.rows);
+                self.alt_ring = ring_grid.ring_grid_init(self.cur.rows);
                 if (self.row_wrapped.len > 0) @memset(self.row_wrapped, false);
                 self.full_dirty = true;
             },
@@ -2372,33 +2464,52 @@ pub const Pane = struct {
     fn scrollRegionUp(self: *Pane, top: u16, bottom: u16, count_in: u16) void {
         if (bottom < top) return;
         const c: usize = self.cur.cols;
+        const rows_u: usize = self.cur.rows;
         const region_rows: usize = @as(usize, bottom - top) + 1;
         const n: usize = @min(@max(@as(usize, count_in), 1), region_rows);
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
         const grid = self.activeCells();
-        const start = @as(usize, top) * c;
-        const end = (@as(usize, bottom) + 1) * c;
-        if (end > grid.len) return;
+        if ((@as(usize, bottom) + 1) * c > grid.len) return;
+
         if (!self.cur.alt_screen and top == 0 and self.scrollback != null) {
             for (0..n) |ri| {
-                const roff = ri * c;
+                const pr = self.physRow(false, ri);
+                const roff = pr * c;
                 if (roff + c <= grid.len) {
-                    const wr = if (ri < self.row_wrapped.len) self.row_wrapped[ri] else false;
+                    const wr = if (pr < self.row_wrapped.len) self.row_wrapped[pr] else false;
                     self.pushScrollbackRow(grid[roff .. roff + c], wr);
                 }
             }
         }
-        const shift = n * c;
-        if (shift < end - start) {
-            std.mem.copyForwards(sgtg2.TermCell, grid[start .. end - shift], grid[start + shift .. end]);
-        }
-        self.clearSlice(grid[end - shift .. end]);
-        if (!self.cur.alt_screen and @as(usize, bottom) < self.row_wrapped.len) {
-            const t_u: usize = top;
-            const b_u: usize = bottom;
-            if (n < region_rows) {
-                std.mem.copyForwards(bool, self.row_wrapped[t_u .. b_u + 1 - n], self.row_wrapped[t_u + n .. b_u + 1]);
+
+        // O(n*cols) Z3-verified RingGrid rotation for full-screen scroll!
+        if (top == 0 and @as(usize, bottom) + 1 == rows_u and rows_u > 0) {
+            const rg = if (use_alt) &self.alt_ring else &self.main_ring;
+            if (rg.rows != rows_u) rg.* = ring_grid.ring_grid_init(rows_u);
+            rg.* = ring_grid.ring_grid_scroll_up(rg.*, n);
+            for (rows_u - n .. rows_u) |r| {
+                const pr = self.physRow(use_alt, r);
+                self.clearSlice(grid[pr * c ..][0..c]);
+                if (!self.cur.alt_screen and pr < self.row_wrapped.len) self.row_wrapped[pr] = false;
             }
-            @memset(self.row_wrapped[b_u + 1 - n .. b_u + 1], false);
+            self.full_dirty = true;
+            return;
+        }
+
+        const t_u: usize = top;
+        const b_u: usize = bottom;
+        for (t_u .. b_u + 1 - n) |r| {
+            const dst_p = self.physRow(use_alt, r);
+            const src_p = self.physRow(use_alt, r + n);
+            @memcpy(grid[dst_p * c ..][0..c], grid[src_p * c ..][0..c]);
+            if (!self.cur.alt_screen and dst_p < self.row_wrapped.len and src_p < self.row_wrapped.len) {
+                self.row_wrapped[dst_p] = self.row_wrapped[src_p];
+            }
+        }
+        for (b_u + 1 - n .. b_u + 1) |r| {
+            const pr = self.physRow(use_alt, r);
+            self.clearSlice(grid[pr * c ..][0..c]);
+            if (!self.cur.alt_screen and pr < self.row_wrapped.len) self.row_wrapped[pr] = false;
         }
         self.full_dirty = true;
     }
@@ -2406,24 +2517,43 @@ pub const Pane = struct {
     fn scrollRegionDown(self: *Pane, top: u16, bottom: u16, count_in: u16) void {
         if (bottom < top) return;
         const c: usize = self.cur.cols;
+        const rows_u: usize = self.cur.rows;
         const region_rows: usize = @as(usize, bottom - top) + 1;
         const n: usize = @min(@max(@as(usize, count_in), 1), region_rows);
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
         const grid = self.activeCells();
-        const start = @as(usize, top) * c;
-        const end = (@as(usize, bottom) + 1) * c;
-        if (end > grid.len) return;
-        const shift = n * c;
-        if (shift < end - start) {
-            std.mem.copyBackwards(sgtg2.TermCell, grid[start + shift .. end], grid[start .. end - shift]);
-        }
-        self.clearSlice(grid[start .. start + shift]);
-        if (!self.cur.alt_screen and @as(usize, bottom) < self.row_wrapped.len) {
-            const t_u: usize = top;
-            const b_u: usize = bottom;
-            if (n < region_rows) {
-                std.mem.copyBackwards(bool, self.row_wrapped[t_u + n .. b_u + 1], self.row_wrapped[t_u .. b_u + 1 - n]);
+        if ((@as(usize, bottom) + 1) * c > grid.len) return;
+
+        // O(n*cols) Z3-verified RingGrid rotation for full-screen scroll!
+        if (top == 0 and @as(usize, bottom) + 1 == rows_u and rows_u > 0) {
+            const rg = if (use_alt) &self.alt_ring else &self.main_ring;
+            if (rg.rows != rows_u) rg.* = ring_grid.ring_grid_init(rows_u);
+            rg.* = ring_grid.ring_grid_scroll_down(rg.*, n);
+            for (0..n) |r| {
+                const pr = self.physRow(use_alt, r);
+                self.clearSlice(grid[pr * c ..][0..c]);
+                if (!self.cur.alt_screen and pr < self.row_wrapped.len) self.row_wrapped[pr] = false;
             }
-            @memset(self.row_wrapped[t_u .. t_u + n], false);
+            self.full_dirty = true;
+            return;
+        }
+
+        const t_u: usize = top;
+        const b_u: usize = bottom;
+        var r: usize = b_u + 1;
+        while (r > t_u + n) {
+            r -= 1;
+            const dst_p = self.physRow(use_alt, r);
+            const src_p = self.physRow(use_alt, r - n);
+            @memcpy(grid[dst_p * c ..][0..c], grid[src_p * c ..][0..c]);
+            if (!self.cur.alt_screen and dst_p < self.row_wrapped.len and src_p < self.row_wrapped.len) {
+                self.row_wrapped[dst_p] = self.row_wrapped[src_p];
+            }
+        }
+        for (t_u .. t_u + n) |cr| {
+            const pr = self.physRow(use_alt, cr);
+            self.clearSlice(grid[pr * c ..][0..c]);
+            if (!self.cur.alt_screen and pr < self.row_wrapped.len) self.row_wrapped[pr] = false;
         }
         self.full_dirty = true;
     }
@@ -2634,6 +2764,7 @@ pub const Pane = struct {
         }
         if (p.intermediate != 0) return;
 
+        const use_alt = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
         const grid = self.activeCells();
         const c: usize = self.cur.cols;
         switch (final) {
@@ -2737,26 +2868,43 @@ pub const Pane = struct {
             'J' => {
                 self.cur.pending_wrap = false;
                 const mode = vt.parser_param_raw(p, 0, 0);
-                const cur_idx = vt.cursor_cell_index(&self.cur);
+                const rows_u: usize = self.cur.rows;
                 switch (mode) {
                     0 => {
-                        if (cur_idx < grid.len) self.clearSlice(grid[cur_idx..]);
-                        if (!self.cur.alt_screen and self.cur.cy < self.row_wrapped.len) {
-                            @memset(self.row_wrapped[self.cur.cy..], false);
+                        const cy_u: usize = self.cur.cy;
+                        if (cy_u < rows_u) {
+                            const roff = self.physRow(use_alt, cy_u) * c;
+                            const row_end = @min(roff + c, grid.len);
+                            const start = @min(roff + self.cur.cx, row_end);
+                            self.clearSlice(grid[start..row_end]);
+                            self.setRowWrapped(cy_u, false);
+                            for (cy_u + 1 .. rows_u) |r| {
+                                const pr = self.physRow(use_alt, r);
+                                if (pr * c + c <= grid.len) self.clearSlice(grid[pr * c ..][0..c]);
+                                self.setRowWrapped(r, false);
+                            }
                         }
                         self.full_dirty = true;
                     },
                     1 => {
-                        const end = @min(cur_idx + 1, grid.len);
-                        self.clearSlice(grid[0..end]);
-                        if (!self.cur.alt_screen and self.row_wrapped.len > 0) {
-                            const upto = @min(@as(usize, self.cur.cy) + 1, self.row_wrapped.len);
-                            @memset(self.row_wrapped[0..upto], false);
+                        const cy_u: usize = @min(@as(usize, self.cur.cy), rows_u -| 1);
+                        for (0..cy_u) |r| {
+                            const pr = self.physRow(use_alt, r);
+                            if (pr * c + c <= grid.len) self.clearSlice(grid[pr * c ..][0..c]);
+                            self.setRowWrapped(r, false);
+                        }
+                        if (cy_u < rows_u) {
+                            const roff = self.physRow(use_alt, cy_u) * c;
+                            const row_end = @min(roff + c, grid.len);
+                            const end = @min(roff + self.cur.cx + 1, row_end);
+                            self.clearSlice(grid[roff..end]);
+                            self.setRowWrapped(cy_u, false);
                         }
                         self.full_dirty = true;
                     },
                     2 => {
                         self.clearSlice(grid);
+                        if (use_alt) self.alt_ring = ring_grid.ring_grid_init(rows_u) else self.main_ring = ring_grid.ring_grid_init(rows_u);
                         if (!self.cur.alt_screen and self.row_wrapped.len > 0) {
                             @memset(self.row_wrapped, false);
                         }
@@ -2775,7 +2923,7 @@ pub const Pane = struct {
             'K' => {
                 self.cur.pending_wrap = false;
                 const mode = vt.parser_param_raw(p, 0, 0);
-                const row_off = @as(usize, self.cur.cy) * c;
+                const row_off = self.physRow(use_alt, self.cur.cy) * c;
                 const row_end = @min(row_off + c, grid.len);
                 const cx_off = @min(row_off + self.cur.cx, row_end);
                 switch (mode) {
@@ -2795,7 +2943,7 @@ pub const Pane = struct {
             'X' => {
                 self.cur.pending_wrap = false;
                 const n: usize = vt.parser_param(p, 0, 1);
-                const row_off = @as(usize, self.cur.cy) * c;
+                const row_off = self.physRow(use_alt, self.cur.cy) * c;
                 const start = @min(row_off + self.cur.cx, grid.len);
                 const end = @min(start + n, @min(row_off + c, grid.len));
                 self.clearSlice(grid[start..end]);
@@ -2804,7 +2952,7 @@ pub const Pane = struct {
             '@' => {
                 self.cur.pending_wrap = false;
                 const n: usize = @min(@as(usize, vt.parser_param(p, 0, 1)), c - self.cur.cx);
-                const row_off = @as(usize, self.cur.cy) * c;
+                const row_off = self.physRow(use_alt, self.cur.cy) * c;
                 const row_end = @min(row_off + c, grid.len);
                 const pos = @min(row_off + self.cur.cx, row_end);
                 if (pos + n < row_end) {
@@ -2816,7 +2964,7 @@ pub const Pane = struct {
             'P' => {
                 self.cur.pending_wrap = false;
                 const n: usize = @min(@as(usize, vt.parser_param(p, 0, 1)), c - self.cur.cx);
-                const row_off = @as(usize, self.cur.cy) * c;
+                const row_off = self.physRow(use_alt, self.cur.cy) * c;
                 const row_end = @min(row_off + c, grid.len);
                 const pos = @min(row_off + self.cur.cx, row_end);
                 if (pos + n < row_end) {
@@ -3226,7 +3374,8 @@ pub const Pane = struct {
                     };
                 }
             } else {
-                const src_row = (row - sb_off) * c_usize;
+                const use_alt_pub = self.cur.alt_screen and self.alt_cells.len == self.cells.len;
+                const src_row = self.physRow(use_alt_pub, row - sb_off) * c_usize;
                 for (0..c_usize) |col| {
                     const cell = grid[src_row + col];
                     const selected = self.isSelected(row, col);

@@ -630,6 +630,7 @@ pub const Surface = struct {
     current: SurfaceState = .{},
     held_buffer: u32 = 0,
     held_serial: u64 = 0,
+    held_buffer_slot: ?u16 = null,
     buf_w: i32 = 0,
     buf_h: i32 = 0,
     commit_count: u64 = 0,
@@ -1309,6 +1310,8 @@ pub const Client = struct {
     errored: bool = false,
     objects: [MAX_OBJECTS]ObjEntry = @splat(.{}),
     obj_index: static_int_map.StaticIntMap(u32, u16, 512, 512) = .{},
+    output_objs: [16]u16 = @splat(0),
+    output_obj_count: u8 = 0,
     free_hint: u16 = 1,
     next_server_id: u32 = wire.wl_server_id_min,
     rx_buf: [16384]u8 = undefined,
@@ -1375,6 +1378,10 @@ pub const Client = struct {
             if (!o.used) {
                 if (!self.obj_index.putNew(id, @intCast(idx))) return false;
                 o.* = .{ .used = true, .id = id, .kind = kind, .version = version, .slot_idx = slot_idx, .surface_gen = surface_gen };
+                if (kind == .output and self.output_obj_count < self.output_objs.len) {
+                    self.output_objs[self.output_obj_count] = @intCast(idx);
+                    self.output_obj_count += 1;
+                }
                 self.free_hint = @intCast((idx + 1) % MAX_OBJECTS);
                 return true;
             }
@@ -1386,6 +1393,16 @@ pub const Client = struct {
         if (id <= 1) return;
         if (self.obj_index.getPtr(id)) |slot_ptr| {
             const slot = slot_ptr.*;
+            if (self.objects[slot].kind == .output) {
+                var i: usize = 0;
+                while (i < self.output_obj_count) : (i += 1) {
+                    if (self.output_objs[i] == slot) {
+                        self.output_obj_count -= 1;
+                        self.output_objs[i] = self.output_objs[self.output_obj_count];
+                        break;
+                    }
+                }
+            }
             self.objects[slot] = .{};
             _ = self.obj_index.remove(id);
             self.free_hint = slot;
@@ -2111,6 +2128,11 @@ pub const NativeWaylandServer = struct {
         return if (self.dmabuf_device != 0) self.dmabuf_device else self.scanout_formats.device;
     }
 
+    fn bufferSlot(self: *const NativeWaylandServer, cl: *Client, buffer_obj_id: u32) ?u16 {
+        const o = cl.findObj(buffer_obj_id) orelse return null;
+        return if (o.kind == .buffer and o.slot_idx < self.buffers.len) o.slot_idx else null;
+    }
+
     fn bufferSerial(self: *const NativeWaylandServer, cl: *Client, buffer_obj_id: u32) u64 {
         const o = cl.findObj(buffer_obj_id) orelse return 0;
         return if (o.kind == .buffer and o.slot_idx < self.buffers.len) self.buffers[o.slot_idx].serial else 0;
@@ -2124,7 +2146,10 @@ pub const NativeWaylandServer = struct {
     fn forgetBuffer(self: *NativeWaylandServer, ci: usize, buffer_obj_id: u32) void {
         for (&self.surfaces) |*s| {
             if (!s.used or s.client_idx != ci) continue;
-            if (s.held_buffer == buffer_obj_id) s.held_buffer = 0;
+            if (s.held_buffer == buffer_obj_id) {
+                s.held_buffer = 0;
+                s.held_buffer_slot = null;
+            }
             if (s.pending.buffer_obj_id == buffer_obj_id) s.pending.attached = false;
         }
         self.oweNoRelease(ci, buffer_obj_id);
@@ -2147,6 +2172,9 @@ pub const NativeWaylandServer = struct {
         if (si >= self.surfaces.len or !self.surfaces[si].used) return null;
         const s = &self.surfaces[si];
         if (s.held_buffer == 0 or s.held_serial == 0) return null;
+        if (s.held_buffer_slot) |slot| {
+            if (slot < self.buffers.len and self.buffers[slot].used and self.buffers[slot].serial == s.held_serial) return slot;
+        }
         for (&self.buffers, 0..) |*b, i| if (b.used and b.serial == s.held_serial) return @intCast(i);
         return null;
     }
@@ -2331,7 +2359,8 @@ pub const NativeWaylandServer = struct {
         const cl = &self.clients[s.client_idx];
         if (!cl.used) return;
         var now: u8 = 0;
-        for (cl.objects) |o| {
+        for (cl.output_objs[0..cl.output_obj_count]) |slot| {
+            const o = cl.objects[slot];
             if (!o.used or o.kind != .output or !self.outputActive(o.slot_idx)) continue;
             const bit = @as(u8, 1) << @intCast(o.slot_idx);
             const want = (s.out_mask & bit) != 0 and ((self.power_off | self.dark) & bit) == 0;
@@ -4054,10 +4083,12 @@ pub const NativeWaylandServer = struct {
             self.retireBuffer(ci, surf.held_serial, replaced, old_point);
             self.oweNoRelease(ci, state.buffer_obj_id);
             surf.held_buffer = state.buffer_obj_id;
+            surf.held_buffer_slot = self.bufferSlot(cl, state.buffer_obj_id);
             surf.held_serial = self.bufferSerial(cl, state.buffer_obj_id);
             if (self.isShmBuffer(cl, state.buffer_obj_id)) {
                 self.sendBufferRelease(ci, state.buffer_obj_id);
                 surf.held_buffer = 0;
+                surf.held_buffer_slot = null;
             }
         }
 

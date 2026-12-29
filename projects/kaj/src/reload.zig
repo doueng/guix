@@ -394,9 +394,41 @@ pub fn serializeToMemfd(
         rec.setInputWakeFd(p.input_wake_fd);
         try writeAllFd(fd, std.mem.asBytes(&rec));
 
-        if (p.cells.len > 0) try writeAllFd(fd, std.mem.sliceAsBytes(p.cells));
-        if (p.alt_cells.len > 0) try writeAllFd(fd, std.mem.sliceAsBytes(p.alt_cells));
-        if (p.row_wrapped.len > 0) try writeAllFd(fd, std.mem.sliceAsBytes(p.row_wrapped));
+        if (p.cells.len > 0) {
+            if (p.main_ring.head == 0 or p.cur.cols == 0) {
+                try writeAllFd(fd, std.mem.sliceAsBytes(p.cells));
+            } else {
+                const c: usize = p.cur.cols;
+                const rows_u: usize = p.cells.len / c;
+                for (0..rows_u) |r| {
+                    const pr = p.physRow(false, r);
+                    try writeAllFd(fd, std.mem.sliceAsBytes(p.cells[pr * c ..][0..c]));
+                }
+            }
+        }
+        if (p.alt_cells.len > 0) {
+            if (p.alt_ring.head == 0 or p.cur.cols == 0) {
+                try writeAllFd(fd, std.mem.sliceAsBytes(p.alt_cells));
+            } else {
+                const c: usize = p.cur.cols;
+                const rows_u: usize = p.alt_cells.len / c;
+                for (0..rows_u) |r| {
+                    const pr = p.physRow(true, r);
+                    try writeAllFd(fd, std.mem.sliceAsBytes(p.alt_cells[pr * c ..][0..c]));
+                }
+            }
+        }
+        if (p.row_wrapped.len > 0) {
+            if (p.main_ring.head == 0) {
+                try writeAllFd(fd, std.mem.sliceAsBytes(p.row_wrapped));
+            } else {
+                for (0..p.row_wrapped.len) |r| {
+                    const pr = p.physRow(false, r);
+                    const b: [1]bool = .{if (pr < p.row_wrapped.len) p.row_wrapped[pr] else false};
+                    try writeAllFd(fd, std.mem.sliceAsBytes(&b));
+                }
+            }
+        }
 
         var row_buf: scrollback.RowBuf = undefined;
         for (0..sb_n) |ri| {
