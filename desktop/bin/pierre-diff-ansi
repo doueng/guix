@@ -1,4 +1,7 @@
 #!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p])
-(let [here (fs/parent (fs/real-path *file*))]
-  (apply p/exec "bun" (str here "/../build/pierre-diff-ansi/main.ts") *command-line-args*))
+(let [here (fs/parent (fs/real-path *file*))
+      native (str here "/../build/pierre-diff-ansi/pierre-diff-ansi-native")]
+  (if (fs/executable? native)
+    (apply p/exec native *command-line-args*)
+    (apply p/exec "bun" (str here "/../build/pierre-diff-ansi/main.ts") *command-line-args*)))

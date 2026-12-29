@@ -1,0 +1,90 @@
+;; Z3-verified diff & color-mixing primitives inspired by @pierre/diffs:
+;; - Exact sRGB channel blending (Catppuccin Mocha 16% add/del tint)
+;; - Unified diff line classifier
+;; - O(L) intraline common-prefix / common-suffix span trimmer
+
+(defenum DiffKind u8 [:context :add :del :hunk :file_hdr :meta :text])
+
+(defstruct Rgb
+  [^u8 r ^u8 g ^u8 b]
+  {:defaults {:r 0u8 :g 0u8 :b 0u8}})
+
+(defstruct IntralineBounds
+  [^usize a-lo ^usize a-hi ^usize b-lo ^usize b-hi]
+  {:invariant [(<= a-lo a-hi) (<= b-lo b-hi)]
+   :defaults {:a-lo 0usize :a-hi 0usize :b-lo 0usize :b-hi 0usize}})
+
+;; Mix channel `fg` over `bg` with numerator `num` out of 100 (rounded half-up).
+;; Proved overflow-free and always in [0, 255].
+(defn ^:total ^u8 mix-chan [^u8 fg ^u8 bg ^u8 pct]
+  {:requires {:valid-pct (<= pct 100u8)}}
+  (let [p (as u32 pct)
+        inv (- 100u32 p)
+        num (+ (+ (* (as u32 fg) p) (* (as u32 bg) inv)) 50u32)
+        res (quot num 100u32)]
+    (if (> res 255u32) 255u8 (as u8 res))))
+
+(defn ^:total ^Rgb rgb-mix [^Rgb fg ^Rgb bg ^u8 pct]
+  {:requires {:valid-pct (<= pct 100u8)}}
+  (Rgb (mix-chan (. fg :r) (. bg :r) pct)
+       (mix-chan (. fg :g) (. bg :g) pct)
+       (mix-chan (. fg :b) (. bg :b) pct)))
+
+;; Classify a line inside a unified git diff hunk/file.
+(defn ^:total ^DiffKind classify-line [^(slice u8) line ^bool in-file ^bool in-hunk]
+  (let [n (len line)]
+    (if (and (>= n 11usize)
+             (= (aget line 0usize) 100u8)  ;; 'd'
+             (= (aget line 1usize) 105u8)  ;; 'i'
+             (= (aget line 2usize) 102u8)  ;; 'f'
+             (= (aget line 3usize) 102u8)  ;; 'f'
+             (= (aget line 4usize) 32u8)   ;; ' '
+             (= (aget line 5usize) 45u8)   ;; '-'
+             (= (aget line 6usize) 45u8)   ;; '-'
+             (= (aget line 7usize) 103u8)  ;; 'g'
+             (= (aget line 8usize) 105u8)  ;; 'i'
+             (= (aget line 9usize) 116u8)  ;; 't'
+             (= (aget line 10usize) 32u8)) ;; ' '
+      :file_hdr
+      (if (not in-file)
+        :text
+        (if (and (>= n 2usize) (= (aget line 0usize) 64u8) (= (aget line 1usize) 64u8)) ;; "@@"
+          :hunk
+          (if (and in-hunk (>= n 1usize))
+            (let [c (aget line 0usize)]
+              (if (= c 43u8)       ;; '+'
+                :add
+                (if (= c 45u8)     ;; '-'
+                  :del
+                  (if (= c 32u8)   ;; ' '
+                    :context
+                    :meta))))
+            :meta))))))
+
+;; O(L) intraline diff span trimmer: strips maximal common prefix & common suffix
+;; from deleted line `a` and added line `b`, returning the minimal changed slices
+;; [a-lo, a-hi) and [b-lo, b-hi).
+(defn ^:total ^IntralineBounds intraline-bounds [^(slice u8) a ^(slice u8) b]
+  {:ensures {:a-in-bounds (<= (. % :a-hi) (len a))
+             :b-in-bounds (<= (. % :b-hi) (len b))}}
+  (let [na (len a)
+        nb (len b)
+        min-n (min na nb)
+        pre (loop [^usize i 0usize]
+              {:invariant {:bound (<= i min-n)}
+               :variant (- min-n i)}
+              (if (and (< i min-n) (= (aget a i) (aget b i)))
+                (recur (+ i 1usize))
+                i))
+        rem-a (- na pre)
+        rem-b (- nb pre)
+        max-suf (min rem-a rem-b)
+        suf (loop [^usize s 0usize]
+              {:invariant {:bound (<= s max-suf)}
+               :variant (- max-suf s)}
+              (if (and (< s max-suf)
+                       (= (aget a (- (- na 1usize) s))
+                          (aget b (- (- nb 1usize) s))))
+                (recur (+ s 1usize))
+                s))]
+    (IntralineBounds pre (- na suf) pre (- nb suf))))

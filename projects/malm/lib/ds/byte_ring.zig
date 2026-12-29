@@ -19,6 +19,7 @@ pub fn ByteRing(comptime Meta: type) type {
         gpa: std.mem.Allocator,
         slots: []Slot,
         buf: []u8,
+        max_bytes: usize,
         slot_head: usize = 0,
         slot_count: usize = 0,
         byte_head: usize = 0,
@@ -26,14 +27,22 @@ pub fn ByteRing(comptime Meta: type) type {
         byte_used: usize = 0,
 
         pub fn init(gpa: std.mem.Allocator, max_slots: usize, byte_cap: usize) !Self {
-            std.debug.assert(max_slots > 0 and byte_cap > 0);
+            return initGrowable(gpa, max_slots, byte_cap, byte_cap);
+        }
+
+        /// Starts with `initial_bytes` and doubles up to `max_bytes` while
+        /// `slot_count < max_slots`, avoiding early eviction and keeping small
+        /// rings compact; once at `max_slots`, steady-state pushes are zero-alloc.
+        pub fn initGrowable(gpa: std.mem.Allocator, max_slots: usize, initial_bytes: usize, max_bytes: usize) !Self {
+            std.debug.assert(max_slots > 0 and initial_bytes > 0 and initial_bytes <= max_bytes);
             const slots = try gpa.alloc(Slot, max_slots);
             errdefer gpa.free(slots);
-            const buf = try gpa.alloc(u8, byte_cap);
+            const buf = try gpa.alloc(u8, initial_bytes);
             return .{
                 .gpa = gpa,
                 .slots = slots,
                 .buf = buf,
+                .max_bytes = max_bytes,
             };
         }
 
@@ -76,17 +85,40 @@ pub fn ByteRing(comptime Meta: type) type {
             }
         }
 
-        /// Appends a contiguous slice `data` + `meta` to the ring. Evicts oldest
-        /// entries as needed to make contiguous space. Returns false only if
-        /// `data.len > buf.len`.
+        fn growBytes(self: *Self, need_extra: usize) bool {
+            const min_cap = self.byte_used + need_extra;
+            if (min_cap > self.max_bytes) return false;
+            var new_cap = @max(self.buf.len * 2, min_cap);
+            if (new_cap > self.max_bytes) new_cap = self.max_bytes;
+            const fresh = self.gpa.alloc(u8, new_cap) catch return false;
+            var cursor: usize = 0;
+            for (0..self.slot_count) |i| {
+                const sidx = (self.slot_head + i) % self.slots.len;
+                const s = &self.slots[sidx];
+                @memcpy(fresh[cursor .. cursor + s.len], self.buf[s.off .. s.off + s.len]);
+                s.off = @intCast(cursor);
+                cursor += s.len;
+            }
+            self.gpa.free(self.buf);
+            self.buf = fresh;
+            self.byte_head = 0;
+            self.byte_tail = cursor;
+            self.byte_used = cursor;
+            return true;
+        }
+
+        /// Appends a contiguous slice `data` + `meta` to the ring. Grows up to
+        /// `max_bytes` if needed while below `max_slots`; evicts oldest entries
+        /// once full. Returns false only if `data.len > max_bytes`.
         pub fn push(self: *Self, data: []const u8, meta: Meta) bool {
-            if (data.len > self.buf.len) return false;
+            if (data.len > self.max_bytes) return false;
+            if (data.len > self.buf.len and !self.growBytes(data.len)) return false;
 
             if (self.slot_count == self.slots.len) {
                 self.evictOldest();
             }
 
-            // Ensure contiguous space at byte_tail (wrap to 0 if needed).
+            // Ensure contiguous space at byte_tail (grow if below max_bytes, else wrap/evict).
             while (true) {
                 if (self.slot_count == 0) {
                     self.byte_head = 0;
@@ -96,7 +128,6 @@ pub fn ByteRing(comptime Meta: type) type {
                 }
                 const tail_space = self.buf.len - self.byte_tail;
                 if (data.len <= tail_space) {
-                    // Fits before end of buffer if enough total free space (and doesn't overwrite head).
                     const free_contiguous = if (self.byte_tail >= self.byte_head)
                         tail_space
                     else
@@ -104,11 +135,16 @@ pub fn ByteRing(comptime Meta: type) type {
                     if (data.len <= free_contiguous and self.byte_used + data.len <= self.buf.len) {
                         break;
                     }
+                    if (self.buf.len < self.max_bytes and self.growBytes(data.len)) continue;
                     self.evictOldest();
                 } else {
-                    // Must wrap to 0; drop any oldest slots occupying [byte_tail..buf.len)
-                    // or [0..data.len).
                     if (self.byte_tail >= self.byte_head) {
+                        if (self.byte_head >= data.len and self.byte_used + tail_space + data.len <= self.buf.len) {
+                            self.byte_tail = 0;
+                            self.byte_used += tail_space;
+                            break;
+                        }
+                        if (self.buf.len < self.max_bytes and self.growBytes(data.len)) continue;
                         const pad = self.buf.len - self.byte_tail;
                         while (self.slot_count > 0 and self.byte_head < data.len) {
                             self.evictOldest();
@@ -123,6 +159,7 @@ pub fn ByteRing(comptime Meta: type) type {
                         self.byte_used += pad;
                         break;
                     } else {
+                        if (self.buf.len < self.max_bytes and self.growBytes(data.len)) continue;
                         self.evictOldest();
                     }
                 }

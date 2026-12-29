@@ -377,22 +377,26 @@ fn m_forward_12(hidden_88: []const Range, l_89: u64, n_90: u64, last_91: u64) u6
                 if ((start_93 > last_91)) {
                     break :blk12 l_89;
                 } else {
-                    {
-                        const vis_before_start_94: u64 = (start_93 - m_hidden_before_8(hidden_88, start_93));
-                        const rem_steps_95: u64 = (n_90 - rt(u64, 1));
-                        const target_rank_96: u64 = m_sat_add_2(vis_before_start_94, rem_steps_95);
-                        const cand_97: u64 = m_nth_visible_10(hidden_88, target_rank_96, last_91);
-                        if (((cand_97 < l_89) or (if (m_at_5(hidden_88, cand_97)) |_| rt(bool, true) else rt(bool, false)))) {
-                            {
-                                const v_last_99: u64 = m_prev_7(hidden_88, m_sat_inc_1(last_91));
-                                if (((v_last_99 >= l_89) and ((v_last_99 <= last_91) and (if (m_at_5(hidden_88, v_last_99)) |_| rt(bool, false) else rt(bool, true))))) {
-                                    break :blk12 v_last_99;
-                                } else {
-                                    break :blk12 l_89;
+                    if ((start_93 == rt(u64, 18446744073709551615))) {
+                        break :blk12 start_93;
+                    } else {
+                        {
+                            const vis_before_start_94: u64 = (start_93 - m_hidden_before_8(hidden_88, start_93));
+                            const rem_steps_95: u64 = (n_90 - rt(u64, 1));
+                            const target_rank_96: u64 = m_sat_add_2(vis_before_start_94, rem_steps_95);
+                            const cand_97: u64 = m_nth_visible_10(hidden_88, target_rank_96, last_91);
+                            if (((cand_97 < l_89) or (if (m_at_5(hidden_88, cand_97)) |_| rt(bool, true) else rt(bool, false)))) {
+                                {
+                                    const v_last_99: u64 = m_prev_7(hidden_88, m_sat_inc_1(last_91));
+                                    if (((v_last_99 >= l_89) and ((v_last_99 <= last_91) and (if (m_at_5(hidden_88, v_last_99)) |_| rt(bool, false) else rt(bool, true))))) {
+                                        break :blk12 v_last_99;
+                                    } else {
+                                        break :blk12 l_89;
+                                    }
                                 }
+                            } else {
+                                break :blk12 cand_97;
                             }
-                        } else {
-                            break :blk12 cand_97;
                         }
                     }
                 }

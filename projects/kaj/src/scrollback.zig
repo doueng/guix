@@ -21,14 +21,15 @@ const flag_fill: u32 = 8;
 const fill_min = 4;
 const packed_max = 2 + MAX_COLS * (1 + 4 + 4 + 5 + 5);
 
-pub const BYTE_CAP: usize = 2 * 1024 * 1024;
+pub const INITIAL_BYTE_CAP: usize = 16 * 1024;
+pub const MAX_BYTE_CAP: usize = 16 * 1024 * 1024;
 
 pub const Scrollback = struct {
     ring: byte_ring.ByteRing(bool),
     count: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) !Scrollback {
-        return .{ .ring = try byte_ring.ByteRing(bool).init(gpa, LINES, BYTE_CAP) };
+        return .{ .ring = try byte_ring.ByteRing(bool).initGrowable(gpa, LINES, INITIAL_BYTE_CAP, MAX_BYTE_CAP) };
     }
 
     pub fn deinit(self: *Scrollback) void {

@@ -55,7 +55,7 @@ test "fold walks visible lines" {
     defer rs.deinit(std.testing.allocator);
     try rs.appendSlice(std.testing.allocator, &.{ .{ .a = 5, .z = 9 }, .{ .a = 1, .z = 2 }, .{ .a = 6, .z = 7 }, .{ .a = 3, .z = 3 } });
     normalize(&rs);
-    try std.testing.expectEqualSlices(Range, &.{ .{ .a = 1, .z = 3 }, .{ .a = 5, .z = 9 } }, rs.items);
+    try std.testing.expectEqualSlices(Range, &.{ .{ .a = 1, .z = 3, .hidden_before = 0 }, .{ .a = 5, .z = 9, .hidden_before = 3 } }, rs.items);
 }
 
 test "fold helpers agree with a walk over a bitmap" {

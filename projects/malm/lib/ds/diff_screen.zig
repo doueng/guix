@@ -53,6 +53,9 @@ pub fn DiffTracker(comptime Cell: type, comptime eqlFn: fn (Cell, Cell) bool) ty
                 const row_off = y * wu;
                 if (full) {
                     emitRun(ctx, @intCast(y), 0, w);
+                    if (self.prev.len == wu * hu) {
+                        @memcpy(self.prev[row_off .. row_off + wu], cells[row_off .. row_off + wu]);
+                    }
                 } else {
                     var x: usize = 0;
                     while (x < wu) {
@@ -61,11 +64,11 @@ pub fn DiffTracker(comptime Cell: type, comptime eqlFn: fn (Cell, Cell) bool) ty
                         const x0 = x;
                         while (x < wu and !eqlFn(cells[row_off + x], self.prev[row_off + x])) : (x += 1) {}
                         emitRun(ctx, @intCast(y), @intCast(x0), @intCast(x));
+                        @memcpy(self.prev[row_off + x0 .. row_off + x], cells[row_off + x0 .. row_off + x]);
                     }
                 }
             }
             if (self.prev.len == wu * hu) {
-                @memcpy(self.prev, cells[0 .. wu * hu]);
                 self.force_full = false;
             }
         }

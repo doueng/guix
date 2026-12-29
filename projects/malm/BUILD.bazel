@@ -162,6 +162,9 @@ malm_library(
         "dirty_clip",
         "fuzzy_core",
         "containers",
+        "fenwick",
+        "diff_core",
+        "syntax_core",
     ]
 ]
 
@@ -179,6 +182,9 @@ malm_library(
         "dirty_clip",
         "fuzzy_core",
         "containers",
+        "fenwick",
+        "diff_core",
+        "syntax_core",
     ]
 ]
 
@@ -193,6 +199,7 @@ malm_library(
         "byte_ring",
         "diff_screen",
         "neon_q8",
+        "soa_tree",
     ]
 ]
 
@@ -206,5 +213,6 @@ malm_library(
         "byte_ring",
         "diff_screen",
         "neon_q8",
+        "soa_tree",
     ]
 ]

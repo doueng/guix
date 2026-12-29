@@ -1,0 +1,194 @@
+;; Z3-verified zero-alloc streaming syntax tokenizer core inspired by @pierre/highlights.
+;; Produces one token span per call with proved strict forward progress and bounds safety.
+
+(defenum Lang u8 [:plain :zig :clojure :c :rust :go :python :js :sh :json :toml :yaml :nix :make :markdown :diff :quint])
+
+(defenum TokKind u8 [:text :comment :string :number :keyword :constant :builtin_fn :type_ :punct :heading :diff_add :diff_del :ident])
+
+(defenum LexState u8 [:normal :in_string :in_block_comment])
+
+(defstruct TokenSpan
+  [^usize start ^usize end ^TokKind kind ^LexState next-state]
+  {:invariant [(<= start end)]
+   :defaults {:start 0usize :end 0usize :kind :text :next-state :normal}})
+
+(defn- ^:total ^bool is-ws [^u8 c]
+  (or (= c 32u8) (= c 9u8) (= c 13u8)))
+
+(defn- ^:total ^bool is-digit [^u8 c]
+  (and (>= c 48u8) (<= c 57u8)))
+
+(defn- ^:total ^bool is-alpha [^u8 c]
+  (or (and (>= c 65u8) (<= c 90u8))
+      (and (>= c 97u8) (<= c 122u8))))
+
+(defn- ^:total ^bool is-word [^u8 c]
+  (or (is-alpha c) (is-digit c) (= c 95u8) (>= c 128u8)))
+
+(defn- ^:total ^bool is-lisp-delim [^u8 c]
+  (or (is-ws c) (= c 40u8) (= c 41u8) (= c 91u8) (= c 93u8) (= c 123u8) (= c 125u8)
+      (= c 34u8) (= c 59u8) (= c 44u8) (= c 39u8) (= c 96u8) (= c 64u8) (= c 94u8)))
+
+(defn- ^:total ^bool is-lisp-lang [^Lang lang]
+  (= lang :clojure))
+
+(defn- ^:total ^bool uses-slash-comment [^Lang lang]
+  (or (= lang :zig) (= lang :c) (= lang :rust) (= lang :go) (= lang :js) (= lang :quint)))
+
+(defn- ^:total ^bool uses-hash-comment [^Lang lang]
+  (or (= lang :python) (= lang :sh) (= lang :toml) (= lang :yaml) (= lang :nix) (= lang :make)))
+
+(defn- ^:total ^bool uses-block-comment [^Lang lang]
+  (or (= lang :c) (= lang :rust) (= lang :go) (= lang :js) (= lang :nix) (= lang :quint)))
+
+;; Scan double-quoted string from `pos` (after opening quote or continuing across line).
+(defn- ^:total ^:opaque ^TokenSpan scan-string [^(slice u8) line ^usize start ^usize pos]
+  {:requires {:ordered (<= start pos) :pos-bound (<= pos (len line))}
+   :ensures {:valid-end (<= (. % :end) (len line))
+             :starts-at (= (. % :start) start)
+             :ordered (<= (. % :start) (. % :end))
+             :ge-pos (>= (. % :end) pos)
+             :advances (or (= pos (len line)) (> (. % :end) pos))}}
+  (let [n (len line)]
+    (loop [^usize i pos ^bool esc false]
+      {:invariant {:ge-pos (>= i pos) :le-n (<= i n)}
+       :variant (- n i)}
+      (if (>= i n)
+        (TokenSpan start n :string :in_string)
+        (let [c (aget line i)]
+          (if esc
+            (recur (+ i 1usize) false)
+            (if (= c 92u8) ;; '\\'
+              (recur (+ i 1usize) true)
+              (if (= c 34u8) ;; '"'
+                (TokenSpan start (+ i 1usize) :string :normal)
+                (recur (+ i 1usize) false)))))))))
+
+;; Scan C-style block comment until "*/" or end of line.
+(defn- ^:total ^:opaque ^TokenSpan scan-block-comment [^(slice u8) line ^usize start ^usize pos]
+  {:requires {:ordered (<= start pos) :pos-bound (<= pos (len line))}
+   :ensures {:valid-end (<= (. % :end) (len line))
+             :starts-at (= (. % :start) start)
+             :ordered (<= (. % :start) (. % :end))
+             :ge-pos (>= (. % :end) pos)
+             :advances (or (= pos (len line)) (> (. % :end) pos))}}
+  (let [n (len line)]
+    (loop [^usize i pos]
+      {:invariant {:ge-pos (>= i pos) :le-n (<= i n)}
+       :variant (- n i)}
+      (if (>= i n)
+        (TokenSpan start n :comment :in_block_comment)
+        (if (and (< (+ i 1usize) n) (= (aget line i) 42u8) (= (aget line (+ i 1usize)) 47u8))
+          (TokenSpan start (+ i 2usize) :comment :normal)
+          (recur (+ i 1usize)))))))
+
+;; Produce the next token span starting at `pos` in `line`.
+;; Proved to strictly advance `end > pos` whenever `pos < len(line)`.
+(defn ^:total ^TokenSpan next-token [^Lang lang ^(slice u8) line ^usize pos ^LexState state]
+  {:requires {:in-bounds (< pos (len line))}
+   :ensures {:advances (> (. % :end) pos)
+             :valid-end (<= (. % :end) (len line))
+             :starts-at (= (. % :start) pos)}}
+  (let [n (len line)]
+    (if (= lang :plain)
+      (TokenSpan pos n :text :normal)
+      (match state
+        :in_string (scan-string line pos pos)
+        :in_block_comment (scan-block-comment line pos pos)
+        :normal
+        (let [c (aget line pos)]
+          (if (= lang :markdown)
+            (if (and (= pos 0usize) (= c 35u8))
+              (TokenSpan pos n :heading :normal)
+              (TokenSpan pos n :text :normal))
+            (if (= lang :diff)
+              (if (and (= pos 0usize) (= c 43u8))
+                (TokenSpan pos n :diff_add :normal)
+                (if (and (= pos 0usize) (= c 45u8))
+                  (TokenSpan pos n :diff_del :normal)
+                  (if (and (= pos 0usize) (= c 64u8))
+                    (TokenSpan pos n :heading :normal)
+                    (TokenSpan pos n :text :normal))))
+              (if (is-ws c)
+                (let [e (loop [^usize i (+ pos 1usize)]
+                          {:invariant {:gt-pos (> i pos) :le-n (<= i n)}
+                           :variant (- n i)}
+                          (if (and (< i n) (is-ws (aget line i)))
+                            (recur (+ i 1usize))
+                            i))]
+                  (TokenSpan pos e :text :normal))
+                ;; Line comments: ; for lisp, // for C/Zig/Rust/Go/JS, # for Py/Sh/Toml/Yaml/Nix/Make
+                (if (or (and (is-lisp-lang lang) (= c 59u8))
+                        (and (uses-hash-comment lang) (= c 35u8))
+                        (and (uses-slash-comment lang) (= c 47u8)
+                             (< (+ pos 1usize) n) (= (aget line (+ pos 1usize)) 47u8)))
+                  (TokenSpan pos n :comment :normal)
+                  ;; Block comment /* ... */
+                  (if (and (uses-block-comment lang) (= c 47u8)
+                           (< (+ pos 1usize) n) (= (aget line (+ pos 1usize)) 42u8))
+                    (scan-block-comment line pos (+ pos 2usize))
+                    ;; Double-quoted string
+                    (if (= c 34u8)
+                      (scan-string line pos (+ pos 1usize))
+                      ;; Single-quoted char/string for non-Lisp languages
+                      (if (and (not (is-lisp-lang lang)) (= c 39u8))
+                        (let [e (loop [^usize i (+ pos 1usize) ^bool esc false]
+                                  {:invariant {:gt-pos (> i pos) :le-n (<= i n)}
+                                   :variant (- n i)}
+                                  (if (>= i n)
+                                    n
+                                    (let [ch (aget line i)]
+                                      (if esc
+                                        (recur (+ i 1usize) false)
+                                        (if (= ch 92u8)
+                                          (recur (+ i 1usize) true)
+                                          (if (= ch 39u8)
+                                            (+ i 1usize)
+                                            (recur (+ i 1usize) false)))))))]
+                          (TokenSpan pos e :string :normal))
+                        ;; Numbers
+                        (if (is-digit c)
+                          (let [e (loop [^usize i (+ pos 1usize)]
+                                    {:invariant {:gt-pos (> i pos) :le-n (<= i n)}
+                                     :variant (- n i)}
+                                    (if (< i n)
+                                      (let [ch (aget line i)]
+                                        (if (or (is-word ch) (= ch 46u8))
+                                          (recur (+ i 1usize))
+                                          i))
+                                      n))]
+                            (TokenSpan pos e :number :normal))
+                          ;; Clojure keywords (:foo)
+                          (if (and (is-lisp-lang lang) (= c 58u8)
+                                   (< (+ pos 1usize) n) (not (is-lisp-delim (aget line (+ pos 1usize)))))
+                            (let [e (loop [^usize i (+ pos 1usize)]
+                                      {:invariant {:gt-pos (> i pos) :le-n (<= i n)}
+                                       :variant (- n i)}
+                                      (if (and (< i n) (not (is-lisp-delim (aget line i))))
+                                        (recur (+ i 1usize))
+                                        i))]
+                              (TokenSpan pos e :constant :normal))
+                            ;; Zig builtins (@foo)
+                            (if (and (= lang :zig) (= c 64u8)
+                                     (< (+ pos 1usize) n) (is-word (aget line (+ pos 1usize))))
+                              (let [e (loop [^usize i (+ pos 1usize)]
+                                        {:invariant {:gt-pos (> i pos) :le-n (<= i n)}
+                                         :variant (- n i)}
+                                        (if (and (< i n) (is-word (aget line i)))
+                                          (recur (+ i 1usize))
+                                          i))]
+                                (TokenSpan pos e :builtin_fn :normal))
+                              ;; Identifiers / symbols
+                              (if (if (is-lisp-lang lang) (not (is-lisp-delim c)) (is-word c))
+                                (let [e (loop [^usize i (+ pos 1usize)]
+                                          {:invariant {:gt-pos (> i pos) :le-n (<= i n)}
+                                           :variant (- n i)}
+                                          (if (and (< i n)
+                                                   (if (is-lisp-lang lang)
+                                                     (not (is-lisp-delim (aget line i)))
+                                                     (is-word (aget line i))))
+                                            (recur (+ i 1usize))
+                                            i))]
+                                  (TokenSpan pos e :ident :normal))
+                                ;; Punctuation / operators
+                                (TokenSpan pos (+ pos 1usize) :punct :normal)))))))))))))))))

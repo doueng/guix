@@ -1,0 +1,70 @@
+;; Z3-verified Fenwick / Binary Indexed Tree primitives (inspired by @pierre/trees
+;; dynamic visible-row indexing for million-node collapsible trees and virtual lists).
+;; Uses 1-based indexing inside slice `tree` (index 0 unused; valid indices 1..n-1).
+
+(defn ^:total ^usize lsb [^usize i]
+  {:requires {:pos (> i 0usize)}
+   :ensures {:pos (> % 0usize)
+             :le-i (<= % i)}}
+  (bit-and i (-% 0usize i)))
+
+;; Prefix sum of elements [1..idx] in O(log N) using wrapping u64 accumulation.
+(defn ^:total ^u64 fenwick-prefix-sum [^(slice u64) tree ^usize idx]
+  (let [n (len tree)]
+    (if (or (= n 0usize) (= idx 0usize))
+      0u64
+      (let [start (if (< idx n) idx (- n 1usize))]
+        (loop [^usize i start ^u64 acc 0u64]
+          {:invariant {:in-bounds (< i n)}
+           :variant i}
+          (if (> i 0usize)
+            (let [step (bit-and i (-% 0usize i))]
+              (recur (- i step) (+% acc (aget tree i))))
+            acc))))))
+
+;; Range sum over [lo..hi] (1-based inclusive) in O(log N).
+(defn ^:total ^u64 fenwick-range-sum [^(slice u64) tree ^usize lo ^usize hi]
+  (if (or (> lo hi) (= hi 0usize))
+    0u64
+    (let [s-hi (fenwick-prefix-sum tree hi)
+          s-lo (if (<= lo 1usize) 0u64 (fenwick-prefix-sum tree (- lo 1usize)))]
+      (-% s-hi s-lo))))
+
+;; Largest power of two <= n (for O(log N) Fenwick binary lifting).
+(defn ^:total ^usize highest-pow2-le [^usize n]
+  {:ensures {:bounded (<= % n)}}
+  (if (= n 0usize)
+    0usize
+    (loop [^usize p 1usize]
+      {:invariant {:pos (> p 0usize)
+                   :le-n (<= p n)}
+       :variant (- n p)}
+      (if (<= p (quot n 2usize))
+        (recur (* p 2usize))
+        p))))
+
+;; O(log N) binary lifting: smallest 1-based index i in [1, n-1] whose prefix sum
+;; strictly exceeds `target` (i.e. 0-based visible row rank `target` maps to item i-1).
+;; Returns n when total sum <= target.
+(defn ^:total ^usize fenwick-find-kth [^(slice u64) tree ^u64 target]
+  {:ensures {:in-bounds (<= % (len tree))}}
+  (let [n (len tree)]
+    (if (<= n 1usize)
+      n
+      (let [max-idx (- n 1usize)
+            bit0 (highest-pow2-le max-idx)]
+        (let [pos (loop [^usize bit bit0 ^usize pos 0usize ^u64 acc 0u64]
+                    {:invariant {:pos-bound (<= pos max-idx)}
+                     :variant bit}
+                    (if (> bit 0usize)
+                      (let [nxt (+% pos bit)
+                            next-bit (quot bit 2usize)]
+                        (if (and (>= nxt pos) (<= nxt max-idx))
+                          (let [cand (+% acc (aget tree nxt))]
+                            (if (and (>= cand acc) (<= cand target))
+                              (recur next-bit nxt cand)
+                              (recur next-bit pos acc)))
+                          (recur next-bit pos acc)))
+                      pos))]
+          (let [res (+ pos 1usize)]
+            (if (<= res max-idx) res n)))))))

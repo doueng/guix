@@ -136,15 +136,17 @@
     (let [start (next hidden l)]
       (if (> start last)
         l
-        (let [vis-before-start (- start (hidden-before hidden start))
-              rem-steps (- n 1u64)
-              target-rank (sat-add vis-before-start rem-steps)
-              cand (nth-visible hidden target-rank last)]
-          (if (or (< cand l) (if-some [_ (at hidden cand)] true false))
-            ;; If clamping to `last` landed inside a trailing fold, step back to
-            ;; the last visible line <= last (or l if none).
-            (let [v-last (prev hidden (sat-inc last))]
-              (if (and (>= v-last l) (<= v-last last) (if-some [_ (at hidden v-last)] false true))
-                v-last
-                l))
-            cand))))))
+        (if (= start U64-MAX)
+          start
+          (let [vis-before-start (- start (hidden-before hidden start))
+                rem-steps (- n 1u64)
+                target-rank (sat-add vis-before-start rem-steps)
+                cand (nth-visible hidden target-rank last)]
+            (if (or (< cand l) (if-some [_ (at hidden cand)] true false))
+              ;; If clamping to `last` landed inside a trailing fold, step back to
+              ;; the last visible line <= last (or start if none).
+              (let [v-last (prev hidden (sat-inc last))]
+                (if (and (>= v-last l) (<= v-last last) (if-some [_ (at hidden v-last)] false true))
+                  v-last
+                  l))
+              cand)))))))

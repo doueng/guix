@@ -1,0 +1,21 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_test")
+
+package(default_visibility = ["//visibility:public"])
+
+zig_binary(
+    name = "pierre_diff_ansi",
+    main = "src/main.zig",
+    deps = [
+        "//projects/malm:lib_diff_core",
+        "//projects/malm:lib_syntax_core",
+    ],
+)
+
+zig_test(
+    name = "pierre_diff_ansi_test",
+    main = "src/main.zig",
+    deps = [
+        "//projects/malm:lib_diff_core",
+        "//projects/malm:lib_syntax_core",
+    ],
+)
