@@ -199,6 +199,7 @@
                  {:title "design then build zero-flicker tabs" :role :architect}
                  {:title "fix issues shown in make doctor" :role :worker}
                  {:title "summarize recent commits" :role :worker}
+                 {:title "audit memory usage" :requested-model "agy/gemini-4-neon-high" :role :worker}
                  {:title "run quick check" :requested :pi :role :worker}]]
       (doseq [h-cl [true false] rl-cl [false true]
               h-ag [true false]
@@ -214,23 +215,35 @@
                      (assoc-in [:providers :replay :healthy] false))
               any-ok? (or (and h-cl (not rl-cl)) h-ag h-va h-pi)]
           (if any-ok?
-            (let [{:keys [provider reason]} (model/auto-route-task st task)
+            (let [{:keys [provider model reason]} (model/auto-route-task st task)
                   caps (get-in st [:providers provider])]
               (swap! reach conj provider)
+              (when (and (= :varv provider) (str/starts-with? (str model) "agy/"))
+                (swap! reach conj :varv-agy))
               (when (str/includes? (str reason) "fallback") (swap! reach conj :fallback))
               (is (:healthy caps) (str "routed to unhealthy " provider))
               (is (not (:rate-limited caps)) (str "routed to rate-limited " provider))
-              (is (:ok (core/can-use-provider caps {:needs-workspace false :needs-fork false :needs-steer false}))))
+              (is (:ok (core/can-use-provider caps {:needs-workspace false :needs-fork false :needs-steer false})))
+              ;; Cross-provider model hygiene invariants
+              (when (= :agy provider)
+                (is (not (str/starts-with? (str model) "agy/"))
+                    (str "standalone agy must not receive prefixed model: " model)))
+              (when (= :claude provider)
+                (is (not (or (str/starts-with? (str model) "agy/")
+                             (str/starts-with? (str model) "gemini-")))
+                    (str "claude CLI must not receive gemini/agy model: " model))))
             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"No eligible provider"
                                   (model/auto-route-task st task))))))
-      (doseq [k [:agy :varv :claude :pi :fallback]]
+      (doseq [k [:agy :varv :varv-agy :claude :pi :fallback]]
         (is (contains? @reach k) (str "auto-route reach missed " k)))))
 
   (testing "Inline @provider/model aliases, #chat/#mission/#fast tags, and structured Cmd+i popup overrides"
     (let [p1 (model/parse-desk-text model/empty-state "@agy/neon-high #design build scheduler")
           p2 (model/parse-desk-text model/empty-state "@claude/opus #fast quick tweak")
           p3 (model/parse-desk-text model/empty-state "#chat fix nothing, just explain")
-          p4 (model/parse-desk-text model/empty-state "#mission what is broken in foo?")]
+          p4 (model/parse-desk-text model/empty-state "#mission what is broken in foo?")
+          p5 (model/parse-desk-text model/empty-state "@varv/agy/neon-high build feature")
+          p6 (model/parse-desk-text model/empty-state "@varv/helium-high refactor core")]
       (is (= :agy (:provider p1)))
       (is (= "gemini-4-neon-high" (:model p1)))
       (is (true? (:explicit-orchestrate p1)))
@@ -239,7 +252,11 @@
       (is (true? (:is-fast p2)))
       (is (true? (:is-chat p3)))
       (is (false? (:is-chat p4)))
-      (is (true? (:explicit-spawn p4))))
+      (is (true? (:explicit-spawn p4)))
+      (is (= :varv (:provider p5)))
+      (is (= "agy/gemini-4-neon-high" (:model p5)))
+      (is (= :varv (:provider p6)))
+      (is (= "gemini-helium-high" (:model p6))))
     (let [res (model/cmd model/empty-state
                          (sig/make-signal {:type :desk/message :source :popup :actor :owner
                                            :data {:text "refactor auth"
@@ -249,6 +266,17 @@
           r1 (first (get-in res [:state :missions "M1" :runs]))]
       (is (= :agy (:provider r1)))
       (is (= "gemini-4-neon-high" (:model r1)))
+      (is (= :architect (:role r1)))
+      (is (= :designing (get-in res [:state :missions "M1" :phase]))))
+    (let [res (model/cmd model/empty-state
+                         (sig/make-signal {:type :desk/message :source :popup :actor :owner
+                                           :data {:text "design new cache"
+                                                  :provider "varv"
+                                                  :model "neon-high"
+                                                  :orchestrate true}}))
+          r1 (first (get-in res [:state :missions "M1" :runs]))]
+      (is (= :varv (:provider r1)))
+      (is (= "agy/gemini-4-neon-high" (:model r1)))
       (is (= :architect (:role r1)))
       (is (= :designing (get-in res [:state :missions "M1" :phase])))))
 
@@ -336,10 +364,11 @@
             (is (= :ok (first @res)))
             (is (= "hello from pi" (:output (second @res)))))
 
-          ;; 4. Varv adapter (run!, steer!, and sync-fleet! EDN)
+          ;; 4. Varv adapter (Claude Opus + Agy Neon-High architect, steer!, and sync-fleet! EDN)
           (let [res (atom nil)
                 started (atom nil)]
-            (provider/run! {:run-id "R4" :provider :varv :mission-title "Fix doctor" :prompt "fix make doctor" :cwd "/tmp/repo"}
+            (provider/run! {:run-id "R4" :provider :varv :model "opus"
+                            :mission-title "Fix doctor" :prompt "fix make doctor" :cwd "/tmp/repo"}
                            {:on-started #(reset! started %) :on-delta (fn [_])
                             :on-settled #(reset! res [:ok %])
                             :on-failed #(reset! res [:fail %])
@@ -352,6 +381,18 @@
             (let [snap (provider/sync-fleet!)]
               (is (= [{:handle "T901" :source "varv" :status "working" :title "stub thread"}]
                      (:varv snap)))))
+
+          ;; 4b. Varv.agy architect worker (passes :model "agy/gemini-4-neon-high", :workflow :investigation, sets :proposed-plan)
+          (let [res (atom nil)]
+            (provider/run! {:run-id "R4b" :provider :varv :role :architect :model "agy/gemini-4-neon-high"
+                            :mission-title "Design cache" :prompt "design new cache" :cwd "/tmp/repo"}
+                           {:on-started (fn [_]) :on-delta (fn [_])
+                            :on-settled #(reset! res [:ok %])
+                            :on-failed #(reset! res [:fail %])
+                            :on-cancelled #(reset! res [:cancel])
+                            :register-cancel! (fn [_])})
+            (is (= :ok (first @res)))
+            (is (= "Fixed make doctor cleanly." (:proposed-plan (second @res)))))
 
           ;; 5. Desk conversational chat (must use read-only plan mode on claude)
           (let [reply (atom nil)]
@@ -375,7 +416,15 @@
                               (and (= "T901" (:thread arg))
                                    (= :bug-fix (:workflow arg))
                                    (= "/tmp/repo" (:repo arg))
-                                   (= :claude (:backend arg))))) calls))))
+                                   (= "claude/claude-opus-5-6" (:model arg))
+                                   (nil? (:backend arg))))) calls))
+            (is (some #(and (str/starts-with? % "varv:super start-worker! ")
+                            (let [arg (edn/read-string (subs % (count "varv:super start-worker! ")))]
+                              (and (= "T901" (:thread arg))
+                                   (= :investigation (:workflow arg))
+                                   (= "/tmp/repo" (:repo arg))
+                                   (= "agy/gemini-4-neon-high" (:model arg))
+                                   (nil? (:backend arg))))) calls))))
 
         ;; 6. Missing binary -> on-failed fires cleanly AND startup-reconcile! marks orphaned running runs failed
         (binding [provider/*bin-dirs* [(str (fs/path dir "empty-bin"))]]

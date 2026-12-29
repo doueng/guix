@@ -1446,10 +1446,13 @@
   [nil :varv :agy :claude :pi])
 
 (def ^:private popup-models
-  {nil     [nil "opus" "sonnet" "gemini-4-neon-high" "gemini-4-neon-medium"]
-   :agy    [nil "gemini-4-neon-high" "gemini-4-neon-medium" "gemini-4-neon-low"]
+  {nil     [nil "opus" "sonnet" "agy/gemini-4-neon-high" "agy/gemini-4-neon-medium" "agy/gemini-helium-high"]
+   :varv   [nil "claude/claude-opus-5-6" "claude/claude-sonnet-5-5"
+            "agy/gemini-4-neon-high" "agy/gemini-4-neon-medium" "agy/gemini-4-neon-low"
+            "agy/gemini-helium-high" "agy/gemini-4-carbon-high"]
+   :agy    [nil "gemini-4-neon-high" "gemini-4-neon-medium" "gemini-4-neon-low"
+            "gemini-helium-high" "gemini-4-carbon-high"]
    :claude [nil "opus" "sonnet" "haiku"]
-   :varv   [nil "opus" "sonnet"]
    :pi     [nil]})
 
 (def ^:private popup-kinds

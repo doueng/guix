@@ -9,7 +9,7 @@
             :can-workspace false :can-fork true :can-steer true :can-stream true}
    :agy    {:id :agy :label "Antigravity" :role :architect :healthy true :rate-limited false
             :can-workspace false :can-fork true :can-steer false :can-stream true}
-   :varv   {:id :varv :label "Varv (Opus)" :role :implementer :healthy true :rate-limited false
+   :varv   {:id :varv :label "Varv (Claude + Agy)" :role :implementer :healthy true :rate-limited false
             :can-workspace true :can-fork false :can-steer true :can-stream true}
    :claude {:id :claude :label "Claude CLI" :role :implementer :healthy true :rate-limited false
             :can-workspace true :can-fork false :can-steer false :can-stream true}
@@ -20,7 +20,7 @@
   {:seq 0
    :policy {:accept-mode :auto
             :default-provider :auto
-            :architect-provider :agy
+            :architect-provider :varv
             :implementer-provider :varv
             :sources {:desk  {:enabled true :owner true}
                       :cli   {:enabled true :owner true}
@@ -367,13 +367,69 @@
    "helium-med"  "gemini-helium-medium"
    "helium-low"  "gemini-helium-low"})
 
+(def ^:private claude-short-models
+  {"opus"            "claude-opus-5-6"
+   "opus-5-6"        "claude-opus-5-6"
+   "opus-5-5"        "claude-opus-5-5"
+   "sonnet"          "claude-sonnet-5-5"
+   "fable"           "claude-fable-5-2"})
+
 (defn resolve-model-alias [m]
   (when-let [s (some-> m str str/trim not-empty)]
-    (get model-aliases (str/lower-case s) s)))
+    (let [low (str/lower-case s)]
+      (cond
+        (contains? model-aliases low) (get model-aliases low)
+        (str/starts-with? low "agy/")
+        (let [sub (subs low 4)]
+          (str "agy/" (get model-aliases sub (subs s 4))))
+        (str/starts-with? low "claude/")
+        (let [sub (subs low 7)]
+          (str "claude/" (get claude-short-models sub (subs s 7))))
+        :else s))))
+
+(defn- agy-model? [m]
+  (when-let [low (some-> m str str/lower-case)]
+    (or (str/starts-with? low "agy/")
+        (str/starts-with? low "gemini-"))))
+
+(defn- claude-model? [m]
+  (when-let [low (some-> m str str/lower-case)]
+    (or (str/starts-with? low "claude/")
+        (contains? #{"opus" "sonnet" "haiku" "fable"} low))))
+
+(defn- strip-agy-prefix [m]
+  (when-let [s (some-> m str not-empty)]
+    (if (str/starts-with? (str/lower-case s) "agy/") (subs s 4) s)))
+
+(defn- strip-claude-prefix [m]
+  (when-let [s (some-> m str not-empty)]
+    (let [low (str/lower-case s)]
+      (cond
+        (str/starts-with? low "claude/claude-opus") "opus"
+        (str/starts-with? low "claude/claude-sonnet") "sonnet"
+        (str/starts-with? low "claude/claude-haiku") "haiku"
+        (str/starts-with? low "claude/") (subs s 7)
+        :else s))))
+
+(defn- varv-model-for [req-model role fast?]
+  (if-let [s (some-> req-model str not-empty)]
+    (let [low (str/lower-case s)]
+      (cond
+        (or (str/starts-with? low "agy/") (str/starts-with? low "claude/")) s
+        (str/starts-with? low "gemini-") (str "agy/" s)
+        (contains? claude-short-models low) (str "claude/" (get claude-short-models low))
+        (str/starts-with? low "claude-") (str "claude/" s)
+        :else s))
+    (cond
+      (= :architect role) "agy/gemini-4-neon-high"
+      fast? "claude/claude-sonnet-5-5"
+      :else "claude/claude-opus-5-6")))
 
 (defn auto-route-task
   "Automatically chooses the best healthy {:provider :model :reason} for a task.
-   Honors explicit @provider[/model] overrides, #fast mode, and :replay test mode."
+   Honors explicit @provider[/model] overrides, #fast mode, and :replay test mode.
+   Routes both Claude and Antigravity (agy/*) workspace tasks through varv when healthy,
+   falling back cleanly to standalone agy / claude / pi CLIs when varv is unavailable."
   [state {:keys [requested requested-model fast? role prompt title needs-workspace]
           :or {role :worker needs-workspace false fast? false}}]
   (let [req {:needs-workspace needs-workspace :needs-fork false :needs-steer false}
@@ -393,55 +449,79 @@
                                    {:error :provider-unavailable :requested requested :req req}))))]
     (cond
       (and requested (not= :auto requested))
-      (let [m (or req-model
-                  (case requested
-                    :agy (cond fast? "gemini-4-neon-low"
+      (let [m (case requested
+                :varv (varv-model-for req-model role fast?)
+                :agy (or (strip-agy-prefix req-model)
+                         (cond fast? "gemini-4-neon-low"
                                (= :architect role) "gemini-4-neon-high"
-                               :else "gemini-4-neon-medium")
-                    :claude (cond fast? "sonnet"
+                               :else "gemini-4-neon-medium"))
+                :claude (or (strip-claude-prefix req-model)
+                            (cond fast? "sonnet"
                                   (re-find deep-research-re text) "opus"
-                                  :else "sonnet")
-                    nil))]
-        (pick [[requested m (str "explicit @" (name requested) (when m (str "/" m)))]
-               [:claude "sonnet" "fallback -> claude/sonnet"]
-               [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
-               [:pi nil "fallback -> pi"]]))
+                                  :else "sonnet"))
+                req-model)
+            fallbacks (if (or (= :agy requested) (agy-model? m))
+                        [[:agy (or (strip-agy-prefix m) "gemini-4-neon-medium") "fallback -> standalone agy"]
+                         [:claude "opus" "fallback -> claude/opus"]
+                         [:pi nil "fallback -> pi"]]
+                        [[:claude (or (strip-claude-prefix m) "sonnet") "fallback -> claude"]
+                         [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
+                         [:pi nil "fallback -> pi"]])]
+        (pick (into [[requested m (str "explicit @" (name requested) (when m (str "/" m)))]] fallbacks)))
 
       (= :replay def-p)
       (pick [[:replay req-model "replay mode"]])
 
       (and def-p (not= :auto def-p))
-      (let [m (or req-model
-                  (case def-p
-                    :agy (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
-                    :claude (if fast? "sonnet" "opus")
-                    nil))]
+      (let [m (case def-p
+                :varv (varv-model-for req-model role fast?)
+                :agy (or (strip-agy-prefix req-model)
+                         (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium"))
+                :claude (or (strip-claude-prefix req-model) (if fast? "sonnet" "opus"))
+                req-model)]
         (pick [[def-p m (str "default provider " (name def-p))]
                [:claude "sonnet" "fallback -> claude/sonnet"]
                [:agy "gemini-4-neon-medium" "fallback -> agy/neon-medium"]
                [:pi nil "fallback -> pi"]]))
 
+      (agy-model? req-model)
+      (let [vm (varv-model-for req-model role fast?)
+            am (strip-agy-prefix req-model)]
+        (pick [[:varv vm (str "auto: agy model in isolated jj workspace -> varv (" vm ")")]
+               [:agy am (str "auto fallback: standalone agy (" am ")")]
+               [:claude "opus" "auto fallback -> claude opus"]
+               [:pi nil "auto fallback -> pi"]]))
+
+      (and (claude-model? req-model) (str/starts-with? (str/lower-case req-model) "claude/"))
+      (pick [[:varv req-model (str "auto: claude model in isolated jj workspace -> varv (" req-model ")")]
+             [:claude (strip-claude-prefix req-model) "auto fallback -> claude CLI"]
+             [:agy "gemini-4-neon-medium" "auto fallback -> agy Neon"]
+             [:pi nil "auto fallback -> pi"]])
+
       fast?
-      (pick [[:claude (or req-model "sonnet") "fast mode -> claude sonnet"]
+      (pick [[:claude (or (strip-claude-prefix req-model) "sonnet") "fast mode -> claude sonnet"]
              [:pi req-model "fast mode -> pi"]
-             [:agy (or req-model "gemini-4-neon-low") "fast mode -> agy Neon (Low)"]])
+             [:agy (or (strip-agy-prefix req-model) "gemini-4-neon-low") "fast mode -> agy Neon (Low)"]])
 
       (or (= :architect role) (re-find deep-research-re text))
-      (pick [[:agy (or req-model (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium"))
-              "auto: design/research/analysis -> agy Neon"]
-             [:claude (or req-model "opus") "auto fallback: design/research -> claude opus"]
-             [:pi nil "auto fallback -> pi"]])
+      (let [agy-m (if (= :architect role) "gemini-4-neon-high" "gemini-4-neon-medium")
+            vm (str "agy/" agy-m)]
+        (pick [[:varv vm (str "auto: design/research in isolated jj workspace -> varv (" vm ")")]
+               [:agy agy-m "auto fallback: design/research -> standalone agy Neon"]
+               [:claude (or (strip-claude-prefix req-model) "opus") "auto fallback: design/research -> claude opus"]
+               [:pi nil "auto fallback -> pi"]]))
 
       (or (= :implementer role) (re-find repo-impl-re text))
-      (pick [[:varv (or req-model "opus") "auto: repo implementation in isolated jj workspace -> varv (Opus)"]
-             [:claude (or req-model "opus") "auto: direct repo implementation -> claude opus"]
-             [:agy (or req-model "gemini-4-neon-medium") "auto fallback -> agy Neon"]
-             [:pi nil "auto fallback -> pi"]])
+      (let [vm (varv-model-for (or req-model "opus") role fast?)]
+        (pick [[:varv vm (str "auto: repo implementation in isolated jj workspace -> varv (" vm ")")]
+               [:claude (or (strip-claude-prefix req-model) "opus") "auto: direct repo implementation -> claude opus"]
+               [:agy "gemini-4-neon-medium" "auto fallback -> agy Neon"]
+               [:pi nil "auto fallback -> pi"]]))
 
       :else
-      (pick [[:claude (or req-model "sonnet") "auto: general task -> claude sonnet"]
+      (pick [[:claude (or (strip-claude-prefix req-model) "sonnet") "auto: general task -> claude sonnet"]
              [:pi req-model "auto: fast lightweight -> pi"]
-             [:agy (or req-model "gemini-4-neon-low") "auto fallback -> agy Neon (Low)"]]))))
+             [:agy "gemini-4-neon-low" "auto fallback -> agy Neon (Low)"]]))))
 
 (def ^:private work-verb-re
   #"(?i)^(?:please\s+)?(?:build|create|write|implement|fix|refactor|edit|update|add|remove|delete|migrate|convert|port|deploy|test|debug|investigate|audit|optimize|clean\s*up|setup|set\s+up|configure|install|land|ship|make|generate|draft|design|rewrite|replace|rename|move|split|merge|run)\b")
@@ -461,14 +541,14 @@
                         (some-> (re-find #"(?i)^/?(?:show|open|inspect|detail|details|timeline|runs|approve|lgtm|ship|accept|dismiss|reject|skip|cancel|stop|kill|abort|retry|restart|rerun|reopen|unarchive|archive)\s+@?(M\d+)\b" t)
                                 second str/upper-case)))
         m-ref (when (contains? mission-ids m-ref-raw) m-ref-raw)
-        [_ p-str m-str] (re-find #"(?i)@(replay|agy|varv|claude|pi)(?:/([a-z0-9._-]+))?\b" t)
+        [_ p-str m-str] (re-find #"(?i)@(replay|agy|varv|claude|pi)(?:/([a-z0-9._/-]+))?\b" t)
         p-ref (some-> p-str str/lower-case keyword)
         model-ref (resolve-model-alias m-str)
         is-fast? (boolean (re-find #"(?i)#fast\b" low))
         force-chat? (boolean (re-find #"(?i)#chat\b" low))
         force-mission? (boolean (re-find #"(?i)#mission\b" low))
         clean-text (-> t
-                       (str/replace #"(?i)@(replay|agy|varv|claude|pi)(?:/[a-z0-9._-]+)?\b" "")
+                       (str/replace #"(?i)@(replay|agy|varv|claude|pi)(?:/[a-z0-9._/-]+)?\b" "")
                        (str/replace #"(?i)#(?:fast|chat|mission)\b" "")
                        str/trim)
         ;; Ops commands are STRICTLY anchored single-line commands so pasted logs never hijack
@@ -586,6 +666,7 @@
         route (if (and provider reason)
                 {:provider provider :model model :reason reason}
                 (auto-route-task state {:requested (or provider (:preferred-provider m))
+                                        :requested-model model
                                         :role role :prompt prompt :title (:title m)
                                         :needs-workspace needs-workspace}))
         {:keys [provider model reason]} route
@@ -631,7 +712,7 @@
               mres (core/step-mission (:phase m) :start-run owner?)
               e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "retried by owner"}))
               s0 (if e-ph (apply-events state [e-ph]) state)
-              res (start-run-for-mission s0 signal mid {:provider prov :role (or (:role last-r) :worker) :prompt prompt})
+              res (start-run-for-mission s0 signal mid {:provider prov :model (:model parsed) :role (or (:role last-r) :worker) :prompt prompt})
               tag (str (name (:provider res)) (when (:model res) (str "/" (:model res))))
               reply (str "Retried " mid " -> " (:run-id res) " [" tag "] — " (:reason res))
               e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
@@ -747,7 +828,7 @@
                   e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "follow-up turn"}))
                   s0 (if e-ph (apply-events state [e-ph]) state)
                   {:keys [state events directives run-id provider]}
-                  (start-run-for-mission s0 signal mid {:provider (:provider parsed) :role :worker :prompt msg})
+                  (start-run-for-mission s0 signal mid {:provider (:provider parsed) :model (:model parsed) :role :worker :prompt msg})
                   reply (str "Started follow-up " run-id " [" (name provider) "] on " mid ".")
                   e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
                   s1 (apply-events state [e-d])]
@@ -961,7 +1042,8 @@
                 (throw (ex-info (str "Cannot escalate " mid ": " (name e)) {:error e})))
               (let [e1 (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason (str "escalated: " reason)})
                     s1 (apply-events s0 [e1])
-                    arch-p (get-in s1 [:policy :architect-provider])
+                    def-p (get-in s1 [:policy :default-provider])
+                    arch-p (if (= :replay def-p) :replay (get-in s1 [:policy :architect-provider]))
                     res (start-run-for-mission s1 signal mid
                                                {:provider arch-p :role :architect
                                                 :prompt (str "Design gap escalated on " mid ": " reason)})

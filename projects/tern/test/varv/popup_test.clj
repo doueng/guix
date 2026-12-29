@@ -221,6 +221,11 @@
       (press "M-r")
       (check "M-r resets all popup overrides back to auto (nil)"
              (nil? (varv/popup-opts @varv/popup))
+             (varv/popup-opts @varv/popup))
+      (press "M-p M-m M-m M-m")
+      (check "varv provider cycles through Claude and varv.agy models (agy/gemini-4-neon-high)"
+             (= {:provider :varv :model "agy/gemini-4-neon-high"}
+                (varv/popup-opts @varv/popup))
              (varv/popup-opts @varv/popup)))
     (finally
       (.close ss)

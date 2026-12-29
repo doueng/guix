@@ -209,7 +209,9 @@
       (for [r runs]
         [:article.ud-run {:replicant/key (:id r)}
          [:div.ud-run-head
-          [:b (str (:id r) " · " (:provider r) " (" (:role r) ")")]
+          [:b (str (:id r) " · " (:provider r)
+                   (when-not (str/blank? (str (:model r))) (str "/" (:model r)))
+                   " (" (:role r) ")")]
           [:span (:status r)]]
          [:div.ud-run-prompt (:prompt r)]
          (when-not (str/blank? (str (:output r)))

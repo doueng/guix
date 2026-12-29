@@ -291,6 +291,37 @@
 
 ;; --- 5. Varv Super-Agent Worker Host Provider ---
 
+(def ^:private varv-model-map
+  {"opus"                 "claude/claude-opus-5-6"
+   "opus-5-6"             "claude/claude-opus-5-6"
+   "opus-5-5"             "claude/claude-opus-5-5"
+   "claude-opus-5-6"      "claude/claude-opus-5-6"
+   "claude-opus-5-5"      "claude/claude-opus-5-5"
+   "sonnet"               "claude/claude-sonnet-5-5"
+   "claude-sonnet-5-5"    "claude/claude-sonnet-5-5"
+   "fable"                "claude/claude-fable-5-2"
+   "claude-fable-5-2"     "claude/claude-fable-5-2"
+   "neon-high"            "agy/gemini-4-neon-high"
+   "neon-med"             "agy/gemini-4-neon-medium"
+   "neon-medium"          "agy/gemini-4-neon-medium"
+   "neon-low"             "agy/gemini-4-neon-low"
+   "helium-high"          "agy/gemini-helium-high"
+   "carbon-high"          "agy/gemini-4-carbon-high"
+   "gemini-4-neon-high"   "agy/gemini-4-neon-high"
+   "gemini-4-neon-medium" "agy/gemini-4-neon-medium"
+   "gemini-4-neon-low"    "agy/gemini-4-neon-low"
+   "gemini-helium-high"   "agy/gemini-helium-high"
+   "gemini-4-carbon-high" "agy/gemini-4-carbon-high"})
+
+(defn varv-model-id
+  "Maps an utkik model name or alias to a varv policy.edn :worker-models PROVIDER/MODEL ID,
+   or nil if blank."
+  [model]
+  (when-let [s (some-> model str str/trim not-empty)]
+    (if (or (str/starts-with? s "agy/") (str/starts-with? s "claude/"))
+      s
+      (get varv-model-map (str/lower-case s) s))))
+
 (defmethod steer! :varv [{:keys [external-ref text]} _cbs]
   (if-let [bin (and external-ref (resolve-bin "varv"))]
     (let [r (p/sh {:extra-env (proc-env) :continue true}
@@ -304,7 +335,7 @@
       (:ok (edn/read-string (:out r))))))
 
 (defmethod run! :varv
-  [{:keys [prompt cwd mission-title]}
+  [{:keys [role model prompt cwd mission-title]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
   (let [cancelled (atom false)
         wait-proc (atom nil)]
@@ -314,9 +345,11 @@
             env (proc-env)
             title (or mission-title (subs (str prompt) 0 (min 60 (count (str prompt)))))
             repo (or (not-empty (str cwd)) (str (home-dir) "/guix"))
-            wf (if (re-find #"(?i)\b(?:fix|bug|doctor|broken|error|fail)\b" (str prompt))
-                 :bug-fix
-                 :change)
+            vm (varv-model-id model)
+            wf (cond
+                 (= :architect (keyword role)) :investigation
+                 (re-find #"(?i)\b(?:fix|bug|doctor|broken|error|fail)\b" (str prompt)) :bug-fix
+                 :else :change)
             t-res (p/sh {:extra-env env :continue true}
                         bin "super" "thread!" (pr-str {:title title}))]
         (if-not (zero? (:exit t-res))
@@ -330,10 +363,13 @@
                                            bin "super" "cancel!" (pr-str {:thread tid :reason "Cancelled from utkik"}))
                                      (catch Throwable _))))
             (on-started {:external-ref tid})
-            (on-delta (str "Dispatched varv thread " tid " (repo=" repo ", workflow=" (name wf) ")\n"))
-            (let [s-res (p/sh {:extra-env env :continue true}
+            (on-delta (str "Dispatched varv thread " tid " (repo=" repo ", workflow=" (name wf)
+                           (when vm (str ", model=" vm)) ")\n"))
+            (let [start-args (cond-> {:thread tid :workflow wf :repo repo :brief (str prompt)}
+                               vm (assoc :model vm))
+                  s-res (p/sh {:extra-env env :continue true}
                               bin "super" "start-worker!"
-                              (pr-str {:thread tid :workflow wf :repo repo :backend :claude :brief (str prompt)}))]
+                              (pr-str start-args))]
               (cond
                 @cancelled (on-cancelled)
                 (not (zero? (:exit s-res)))
@@ -368,8 +404,10 @@
                                 open-ask (first (filter #(= :open (keyword (or (:state %) :open))) (:asks th)))]
                             (cond
                               (= :done exec)
-                              (on-settled {:output (or final-txt (str "Completed " tid))
-                                           :summary (or (:summary th) final-txt (str "Completed " tid))})
+                              (on-settled (cond-> {:output (or final-txt (str "Completed " tid))
+                                                   :summary (or (:summary th) final-txt (str "Completed " tid))}
+                                            (= :architect (keyword role))
+                                            (assoc :proposed-plan (or final-txt (str "Completed " tid)))))
 
                               (= :failed exec)
                               (on-failed (or final-txt (str "Varv worker failed on " tid)))
