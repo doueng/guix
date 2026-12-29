@@ -4,10 +4,11 @@
   #:use-module (gnu home services shepherd)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
+  #:use-module (gnu packages linux)
+  #:use-module (gnu packages package-management)
   #:use-module (gnu services)
   #:use-module (gnu services base)
-  #:use-module (gnu services linux)
-  #:use-module (gnu services mcron)
+  #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
   #:export (feature-familiar-disk))
 
@@ -60,9 +61,41 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                     #$%core-dir)))
         (chmod #$output #o555))))
 
-(define %store-gc-jobs
-  (list #~(job "23 * * * *" "guix gc --free-space=25G")
-        #~(job "40 12 * * *" #$%core-prune)))
+(define (root-timer-service name cron command documentation max-duration)
+  (shepherd-service
+   (provision (list name))
+   (requirement '(file-systems))
+   (documentation documentation)
+   (modules (cons* '(shepherd service timer) %default-modules))
+   (start #~(make-timer-constructor
+             (cron-string->calendar-event #$cron)
+             (command (list #$@command))
+             #:log-file #$(string-append "/var/log/" (symbol->string name) ".log")
+             #:max-duration #$max-duration
+             #:wait-for-termination? #t))
+   (stop #~(make-timer-destructor))
+   (actions (list shepherd-trigger-action))))
+
+(define %disk-root-timers
+  (simple-service 'familiar-disk-timers shepherd-root-service-type
+    (list (root-timer-service
+           'guix-store-gc
+           "23 * * * *"
+           (list (file-append guix "/bin/guix") "gc" "--free-space=25G")
+           "Periodically reclaim GNU store space up to 25 GiB free."
+           1800)
+          (root-timer-service
+           'core-prune
+           "40 12 * * *"
+           (list %core-prune)
+           "Delete old or empty core dumps from /var/lib/cores."
+           300)
+          (root-timer-service
+           'btrfs-scrub
+           "0 12 * * *"
+           (list (file-append btrfs-progs "/bin/btrfs") "scrub" "start" "-B" "/")
+           "Run daily Btrfs scrub on the root filesystem."
+           7200))))
 
 (define %core-pattern-activation
   (simple-service 'familiar-core-pattern activation-service-type
@@ -110,8 +143,5 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
    #:system-services (list %core-pattern-activation
                            %nvme-scheduler-service
                            %mglru-activation
-                           (simple-service 'familiar-store-gc mcron-service-type %store-gc-jobs)
-                           (service btrfs-scrub-service-type
-                                    (btrfs-scrub-configuration
-                                     (schedule "0 12 * * *"))))
+                           %disk-root-timers)
    #:home-services (list %disk-prune-service)))

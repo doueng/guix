@@ -22,7 +22,6 @@
   #:use-module (gnu services dbus)
   #:use-module (gnu services desktop)
   #:use-module (gnu services linux)
-  #:use-module (gnu services mcron)
   #:use-module (gnu services networking)
   #:use-module (gnu services ssh)
   #:use-module (gnu services sysctl)
