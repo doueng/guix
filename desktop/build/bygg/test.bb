@@ -62,6 +62,9 @@
       (#{:graft :hook} type) (let [name (if (<= 1 i 3) (first (names i)) (str "grafted-" i))]
                                (assoc item :type :graft :name name :shown (str "graft:" name) :words (str "applying " grafts " graft" s " for " name " ...")))
       :else (assoc item :shown name))))
+;; Guix prints the first for every package, so it tells nobody anything; the second names a module to fix, so it must show.
+(def builder-prologue "WARNING: (guile-user): imported module (guix build utils) overrides core binding `delete'")
+(def builder-warning "WARNING: Use of `load' in declarative module (guix ui).  Add #:declarative? #f to your define-module invocation.")
 (def gen-build
   (gen/let [n (gen/frequency [[1 (gen/choose 1 2)] [4 (gen/choose 3 40)]])
             items (gen/vector gen-item n)
@@ -75,7 +78,7 @@
                                                   (gen/tuple (gen/return :offload) (gen/choose 0 (dec n)) (gen/elements hosts))
                                                   (gen/tuple (gen/return :end) (gen/choose 0 (dec n)) (gen/frequency [[4 (gen/return true)] [1 (gen/return false)]]))
                                                   (gen/tuple (gen/return :again) (gen/choose 0 (dec n)))
-                                                  (gen/tuple (gen/return :output) (gen/elements ["[1/7] CC foo.o" "checking for gcc... yes" "  /usr/include" "...." "日本語" ""]))]))
+                                                  (gen/tuple (gen/return :output) (gen/elements ["[1/7] CC foo.o" "checking for gcc... yes" "  /usr/include" "...." "日本語" "" builder-prologue builder-warning]))]))
                             (gen/elements [1 2 7 40 80 400]) (gen/elements [0 1 2 3 5 14 60]))
                  steps)]
     {:items (vec (map-indexed (fn [i item] (let [item (typed i item)] (assoc item :path (format "/gnu/store/%032d-%s%s" i (:name item) (if (:substitute? item) "" ".drv"))))) items))
@@ -160,7 +163,7 @@
                        (= (empty? (:running model')) (empty? whole))
                        (or (empty? whole) (not (< built total)) (str/includes? (last whole) (str "built " built "/" total)))
                        (case (when told (first op))
-                         :output (= where (if (seq (:running model)) :hide :show))
+                         :output (= where (condp = (op 1) builder-prologue :hide builder-warning :show (if (seq (:running model)) :hide :show)))
                          :end (= where (if (op 2) :hide :show))
                          (nil :start :again :offload) (not= :show where)))
                 (recur state model' now more)

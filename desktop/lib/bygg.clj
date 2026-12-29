@@ -117,6 +117,8 @@
    [#"(?:Analyzing|Loading|Computing main repo mapping|Waiting for remote cache):.*" (fn [[text]] [:bar text nil])]
    [#"INFO: ([\d,]+ process(?:es)?: .*)\." (fn [[_ text]] [:processes (parse-processes (second (str/split text #": " 2)))])]
    [#"INFO:\s*" (fn [_] [:redraw])]
+   ;; Guix's own builder code prints this at the start of every package build.
+   [#"WARNING: \(guile-user\): imported module \(guix build utils\) overrides core binding `delete'" (fn [_] [:noise])]
    [#"(?:switch|make(?:\[\d+\])?|guix [\w-]+|hint|error|warning|ERROR|WARNING|FAILED|INFO): .*" (fn [_] [:message])]
    [#"View build log at '.*'\." (fn [_] [:message])]])
 

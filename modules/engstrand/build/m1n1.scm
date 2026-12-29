@@ -1,13 +1,11 @@
 ;; Copied from the asahi-guix channel (https://codeberg.org/asahi-guix/channel,
 ;; b9132769, modules/asahi/guix/build/bootloader/m1n1.scm), GPL-3.0-or-later.
 (define-module (engstrand build m1n1)
-  #:use-module (gnu build image)
   #:use-module (guix build utils)
   #:use-module (ice-9 popen)
   #:use-module (ice-9 binary-ports)
   #:use-module (srfi srfi-1)
-  #:export (install-m1n1-u-boot-grub
-            m1n1-initialize-efi-partition))
+  #:export (install-m1n1-u-boot-grub))
 
 (define (append-file-to-port path out)
   (call-with-input-file path
@@ -76,10 +74,3 @@
 (define (install-m1n1-u-boot-grub bootloader efi-dir mount-point)
   (install-m1n1-u-boot bootloader efi-dir mount-point)
   (install-grub-efi-removable bootloader efi-dir mount-point))
-
-(define* (m1n1-initialize-efi-partition
-          root
-          #:key bootloader-package grub-efi
-          #:allow-other-keys)
-  (initialize-efi-partition root #:grub-efi grub-efi)
-  (install-bootloader-to-esp bootloader-package root))
