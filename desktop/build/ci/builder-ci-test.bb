@@ -159,5 +159,38 @@ fi
         (p/shell "chmod" "-R" "u+rwX" root)
         (fs/delete-tree root)))))
 
+(deftest fast-worker-resets-warm-server-only-on-server-errors
+  (let [root (str (fs/create-temp-dir {:dir "/var/tmp" :prefix "builder-ci-reset"}))
+        src (str root "/src")
+        log-calls (str root "/calls")
+        bazel (str root "/bazel")
+        git (fn [& args] (apply p/shell {:out :string :err :string} "git" "-c" "user.email=t@t" "-c" "user.name=t" args))]
+    (try
+      (spit bazel (str "#!/usr/bin/env bash\n"
+                       "echo \"$1\" >> \"$CALLS\"\n"
+                       "if [ \"$1\" = test ]; then exit \"$FAKE_EXIT\"; fi\n"
+                       "exit 0\n"))
+      (fs/set-posix-file-permissions bazel "rwx------")
+      (git "init" "-q" src)
+      (git "-C" src "commit" "-q" "--allow-empty" "-m" "one")
+      (doseq [[code expect-reset?] [[0 false] [3 false] [36 true] [37 true]]]
+        (fs/delete-if-exists log-calls)
+        (let [state (str root "/state-" code)
+              {:keys [exit out err]} (p/shell {:continue true :out :string :err :string
+                                               :extra-env {"CALLS" log-calls "FAKE_EXIT" (str code)}}
+                                              "snabb" (str repo "/desktop/bin/builder-ci") "worker" "--rev" "HEAD"
+                                              "--state" state "--git-dir" (str src "/.git")
+                                              "--bazel" bazel "--config" "fast")
+              calls (str/split-lines (str/trim (slurp log-calls)))
+              rec (edn/read-string (slurp (str state "/ci/last-fast-run.edn")))]
+          (is (= code exit) (str "code " code ": " out err))
+          (is (= expect-reset? (boolean (some #{"shutdown"} calls)))
+              (str "code " code " calls=" calls))
+          (is (= expect-reset? (boolean (:server-reset? rec)))
+              (str "code " code " rec=" rec))))
+      (finally
+        (p/shell "chmod" "-R" "u+rwX" root)
+        (fs/delete-tree root)))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

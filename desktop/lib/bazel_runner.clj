@@ -16,10 +16,11 @@
   4. Rewrites runner workspace paths back to the Worker workspace path in output."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.string :as str])
   (:import [java.io BufferedReader InputStreamReader PrintStream]
            [java.nio.channels FileChannel OverlappingFileLockException]
-           [java.nio.file OpenOption StandardOpenOption]
+           [java.nio.file Files OpenOption StandardOpenOption]
            [java.security MessageDigest]))
 
 (def default-slots 2)
@@ -59,6 +60,65 @@
         v (bit-and (long (BigInteger. 1 (byte-array (take 4 b)))) 0x7fffffff)]
     (int (mod v n))))
 
+(def lock-files
+  "Files whose change invalidates Bazel's external/ repository cache."
+  ["MODULE.bazel.lock" "guix-tools.lock.json"])
+
+(defn lock-digest
+  "Short SHA-256 over the Bazel/Guix lock files present in DIR, or nil when none
+  exist. Used to keep workspaces on differing locks from trashing a warm slot's
+  external/ tree."
+  [dir]
+  (let [paths (mapv #(fs/path dir %) lock-files)]
+    (when (some fs/regular-file? paths)
+      (let [md (MessageDigest/getInstance "SHA-256")]
+        (doseq [[name p] (map vector lock-files paths)]
+          (.update md (.getBytes (str name "\0") "UTF-8"))
+          (if (fs/regular-file? p)
+            (try
+              (.update md (Files/readAllBytes p))
+              (catch Exception _
+                (.update md (.getBytes "<unreadable>" "UTF-8"))))
+            (.update md (.getBytes "<absent>" "UTF-8")))
+          (.update md (.getBytes "\0" "UTF-8")))
+        (subs (format "%064x" (BigInteger. 1 (.digest md))) 0 16)))))
+
+(def ^:private score-same-commit 100)
+(def ^:private score-same-worker 95)
+(def ^:private score-warm 90)
+(def ^:private score-cold 20)
+(def ^:private score-lock-differs 10)
+
+(defn score-slot
+  "Score a candidate slot's META against WANT ({:commit :lock-digest :worker-dir}).
+  Higher wins: a warm slot with matching lock beats a cold slot (avoiding an extra
+  JVM), while a cold slot beats trashing a warm slot on a differing lock."
+  [meta want]
+  (let [want-lock (:lock-digest want)
+        slot-lock (:lock-digest meta)]
+    (cond
+      (not (:warm? meta)) score-cold
+      (and want-lock slot-lock (not= want-lock slot-lock)) score-lock-differs
+      (and (:commit want) (= (:commit want) (:last-commit meta))) score-same-commit
+      (and (:worker-dir want) (= (:worker-dir want) (:last-worker meta))) score-same-worker
+      :else score-warm)))
+
+(defn slot-meta-path [pool-dir slug i]
+  (fs/path pool-dir (str slug "-" i ".edn")))
+
+(defn read-slot-meta [path]
+  (when (fs/regular-file? path)
+    (try
+      (let [m (edn/read-string (slurp (str path)))]
+        (when (map? m) m))
+      (catch Exception _ nil))))
+
+(defn write-slot-meta! [path meta]
+  (fs/create-dirs (fs/parent path))
+  (let [tmp (fs/path (fs/parent path) (str (fs/file-name path) "." (System/nanoTime) ".tmp"))]
+    (spit (str tmp) (str (pr-str meta) "\n"))
+    (fs/move tmp path {:replace-existing true :atomic-move true})))
+
 (defn slot-order
   "Ordered vector of slot indices to try for WORKER-DIR, starting with its
   sticky preferred slot."
@@ -66,6 +126,23 @@
   (let [n (max 1 (long (or num-slots default-slots)))
         pref (preferred-slot worker-dir num-slots)]
     (mapv #(int (mod (+ pref %) n)) (range n))))
+
+(defn ranked-slot-order
+  "Ordered vector of slot indices for WORKER-DIR ranked by lock-digest, commit,
+  and worker affinity against each slot's recorded metadata, breaking ties by
+  sticky slot order."
+  [pool-dir slug worker-dir num-slots want]
+  (let [n (max 1 (long (or num-slots default-slots)))
+        pref (preferred-slot worker-dir num-slots)]
+    (->> (range n)
+         (sort-by (fn [i]
+                    (let [slot-dir (fs/path pool-dir (str slug "-" i))
+                          raw (read-slot-meta (slot-meta-path pool-dir slug i))
+                          meta (assoc (or raw {}) :warm? (boolean (and raw (fs/directory? slot-dir))))]
+                      [(- (score-slot meta want))
+                       (if (= i pref) 0 1)
+                       (mod (- i pref) n)])))
+         (mapv int))))
 
 (defn rewrite-line
   "Rewrite occurrences of RUNNER-DIR (and its canonical form) in LINE to
@@ -169,35 +246,40 @@
 
 (defn acquire-slot!
   "Acquire an OS flock on a runner slot in POOL-DIR for WORKER-DIR + REPO-SLUG,
-  trying sticky-affinity slots non-blocking first and blocking on the preferred
-  slot if all are busy. Returns {:slot i :channel ch :lock fl :dir runner-dir :ws-name ws-name}."
-  [pool-dir slug worker-dir num-slots]
-  (fs/create-dirs pool-dir)
-  (let [order (slot-order worker-dir num-slots)
-        slot-info (fn [i]
-                    (let [ws-name (str "bazel-runner-" slug "-" i)]
-                      {:slot i
-                       :ws-name ws-name
-                       :lock-path (fs/path pool-dir (str slug "-" i ".lock"))
-                       :dir (str (fs/path pool-dir (str slug "-" i)))}))
-        try-one (fn [i]
-                  (let [{:keys [lock-path] :as info} (slot-info i)
-                        ch (FileChannel/open lock-path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
-                    (try
-                      (if-let [fl (.tryLock ch)]
-                        (assoc info :channel ch :lock fl)
-                        (do (.close ch) nil))
-                      (catch OverlappingFileLockException _
-                        (.close ch) nil)
-                      (catch Throwable t
-                        (.close ch) (throw t)))))]
-    (or (some try-one order)
-        (let [{:keys [lock-path] :as info} (slot-info (first order))
-              ch (FileChannel/open lock-path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
-          (try
-            (assoc info :channel ch :lock (.lock ch))
-            (catch Throwable t
-              (.close ch) (throw t)))))))
+  trying ranked (or sticky-affinity) slots non-blocking first and blocking on the
+  top-ranked slot if all are busy. Returns {:slot i :channel ch :lock fl :dir runner-dir :ws-name ws-name :meta-path p}."
+  ([pool-dir slug worker-dir num-slots]
+   (acquire-slot! pool-dir slug worker-dir num-slots nil))
+  ([pool-dir slug worker-dir num-slots want]
+   (fs/create-dirs pool-dir)
+   (let [order (if want
+                 (ranked-slot-order pool-dir slug worker-dir num-slots want)
+                 (slot-order worker-dir num-slots))
+         slot-info (fn [i]
+                     (let [ws-name (str "bazel-runner-" slug "-" i)]
+                       {:slot i
+                        :ws-name ws-name
+                        :lock-path (fs/path pool-dir (str slug "-" i ".lock"))
+                        :meta-path (slot-meta-path pool-dir slug i)
+                        :dir (str (fs/path pool-dir (str slug "-" i)))}))
+         try-one (fn [i]
+                   (let [{:keys [lock-path] :as info} (slot-info i)
+                         ch (FileChannel/open lock-path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+                     (try
+                       (if-let [fl (.tryLock ch)]
+                         (assoc info :channel ch :lock fl)
+                         (do (.close ch) nil))
+                       (catch OverlappingFileLockException _
+                         (.close ch) nil)
+                       (catch Throwable t
+                         (.close ch) (throw t)))))]
+     (or (some try-one order)
+         (let [{:keys [lock-path] :as info} (slot-info (first order))
+               ch (FileChannel/open lock-path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+           (try
+             (assoc info :channel ch :lock (.lock ch))
+             (catch Throwable t
+               (.close ch) (throw t))))))))
 
 (defn release-slot! [{:keys [channel lock]}]
   (try (when lock (.release ^java.nio.channels.FileLock lock)) (catch Exception _ nil))
@@ -237,9 +319,22 @@
       (:exit (apply p/shell {:dir worker-dir :continue true :out :inherit :err :inherit
                              :extra-env {"BAZEL_NO_RUNNER" "1"}}
                     bazel-bin bazel-args))
-      (let [slot (acquire-slot! pool-dir (repo-slug repo-root) ws-root num-slots)]
+      (let [hint-commit (let [{:keys [exit out]}
+                              (jj-shell ws-root "--ignore-working-copy" "log" "--no-graph" "-r" "@" "-T"
+                                        "if(empty && parents.len() == 1, parents.map(|p| p.commit_id()).join(''), commit_id)")]
+                          (when (zero? exit) (not-empty (str/trim out))))
+            want {:worker-dir ws-root
+                  :lock-digest (lock-digest ws-root)
+                  :commit hint-commit}
+            slot (acquire-slot! pool-dir (repo-slug repo-root) ws-root num-slots want)]
         (try
-          (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) (snapshot-worker! ws-root))
+          (let [cid (snapshot-worker! ws-root)]
+            (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) cid)
+            (write-slot-meta! (:meta-path slot)
+                              {:last-commit cid
+                               :lock-digest (lock-digest (:dir slot))
+                               :last-worker ws-root
+                               :updated-ms (System/currentTimeMillis)}))
           (let [sub-path (when rel-subdir (fs/path (:dir slot) rel-subdir))
                 run-dir (if (and sub-path (fs/directory? sub-path)) (str sub-path) (:dir slot))
                 proc (apply p/process {:dir run-dir :in :inherit

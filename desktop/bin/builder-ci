@@ -264,14 +264,22 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                            (finally
                              (when-not fast?
                                (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown"))))
+                      server-reset? (boolean (and fast? (ci/server-error-exit? rc)))
+                      _ (when server-reset?
+                          (let [msg (str "builder-ci: bazel exited " rc " (server/environmental error); resetting warm server in " work "\n")]
+                            (print msg)
+                            (flush)
+                            (spit log msg :append true)
+                            (p/shell {:dir work :continue true :out :discard :err :discard} bazel-bin "shutdown")))
                       dur (/ (- (System/currentTimeMillis) t0) 1000.0)
                       finished (str (Instant/now))
                       summary (ci/parse-bazel-summary (slurp log))
                       ok? (zero? rc)
-                      rec (merge summary
-                                 {:rev sha :state (if ok? :ok :failed) :ok? ok?
-                                  :exit rc :config cfg :targets tgts :trigger trig
-                                  :started started :finished finished :duration-s dur :log log})]
+                      rec (cond-> (merge summary
+                                         {:rev sha :state (if ok? :ok :failed) :ok? ok?
+                                          :exit rc :config cfg :targets tgts :trigger trig
+                                          :started started :finished finished :duration-s dur :log log})
+                            server-reset? (assoc :server-reset? true))]
                   (write-edn! last-file rec)
                   (spit history-file (str (json/generate-string (select-keys rec [:rev :ok? :config :trigger :passed :failed :duration-s :finished])) "\n")
                         :append true)

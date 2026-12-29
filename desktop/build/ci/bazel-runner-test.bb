@@ -253,5 +253,73 @@
             (is (str/includes? out (str "CWD=" (br/canonical agy-ws) "/sub/pkg")) out)
             (is (str/includes? out "ARGS=test :all") out)))))))
 
+(deftest property-lock-digest-slot-scoring-ordering
+  (let [reached (atom #{})
+        gen-case (gen/let [n (gen/choose 2 4)
+                           want-lock (gen/elements ["lockA" "lockB"])
+                           want-commit (gen/elements ["c1" "c2"])
+                           want-worker (gen/elements ["/w/1" "/w/2"])
+                           slots (gen/vector
+                                  (gen/hash-map
+                                   :warm? gen/boolean
+                                   :lock-digest (gen/elements ["lockA" "lockB" nil])
+                                   :last-commit (gen/elements ["c1" "c2" "c3"])
+                                   :last-worker (gen/elements ["/w/1" "/w/2" "/w/3"]))
+                                  n)]
+                   {:want {:lock-digest want-lock :commit want-commit :worker-dir want-worker}
+                    :slots slots})
+        classify (fn [m w]
+                   (cond
+                     (not (:warm? m)) :cold
+                     (and (:lock-digest w) (:lock-digest m) (not= (:lock-digest w) (:lock-digest m))) :lock-differs
+                     (= (:commit w) (:last-commit m)) :same-commit
+                     (= (:worker-dir w) (:last-worker m)) :same-worker
+                     :else :warm))
+        rank {:same-commit 4 :same-worker 3 :warm 2 :cold 1 :lock-differs 0}
+        res (tc/quick-check
+             100
+             (prop/for-all [{:keys [want slots]} gen-case]
+               (let [classes (mapv #(classify % want) slots)
+                     scores (mapv #(br/score-slot % want) slots)]
+                 (swap! reached into classes)
+                 (every? true?
+                         (for [i (range (count slots)) j (range (count slots))]
+                           (let [ci (rank (classes i)) cj (rank (classes j))]
+                             (cond
+                               (> ci cj) (> (scores i) (scores j))
+                               (< ci cj) (< (scores i) (scores j))
+                               :else (= (scores i) (scores j))))))))
+             :seed (or (some-> (System/getenv "BAZEL_RUNNER_SEED") parse-long) 20261229))]
+    (is (:pass? res) (pr-str res))
+    (is (= #{:same-commit :same-worker :warm :cold :lock-differs} @reached))))
+
+(deftest real-jj-lock-digest-isolates-differing-locks-across-slots
+  (with-repo
+    (fn [{:keys [at repo pool]}]
+      (let [record (script! (at "record")
+                            (str "printf '%s\\n' \"$PWD\" >> " (at "runs")))
+            slot-of (fn [] (last (str/split-lines (slurp (at "runs")))))]
+        (spit (at "repo/MODULE.bazel.lock") "{\"v\":1}\n")
+        (jj! repo "commit" "-m" "add lock v1")
+        (jj! repo "bookmark" "set" "main" "-r" "@-")
+        (jj! (at "a") "new" "main")
+        (jj! (at "b") "new" "main")
+        ;; Give b a distinct MODULE.bazel.lock so it should avoid trashing a's warm slot.
+        (spit (at "b/MODULE.bazel.lock") "{\"v\":2}\n")
+        ;; Also add workspace c on the same lock v1 as a.
+        (jj! repo "workspace" "add" "--name" "c" "-r" "main" (at "c"))
+        (is (not= (br/lock-digest (at "a")) (br/lock-digest (at "b"))))
+        (is (= (br/lock-digest (at "a")) (br/lock-digest (at "c"))))
+        (is (zero? (br/run-in-pool! {:worker-dir (at "a") :pool-dir pool :bazel-bin record :bazel-args ["test" "//..."]})))
+        (let [slot-a (slot-of)]
+          (is (zero? (br/run-in-pool! {:worker-dir (at "b") :pool-dir pool :bazel-bin record :bazel-args ["test" "//..."]})))
+          (let [slot-b (slot-of)]
+            (is (not= slot-a slot-b) "differing lock should take the cold slot instead of trashing lock v1's warm slot")
+            (is (zero? (br/run-in-pool! {:worker-dir (at "c") :pool-dir pool :bazel-bin record :bazel-args ["test" "//..."]})))
+            (is (= slot-a (slot-of)) "another workspace on lock v1 should land on lock v1's warm slot")
+            (is (zero? (br/run-in-pool! {:worker-dir (at "b") :pool-dir pool :bazel-bin record :bazel-args ["test" "//..."]})))
+            (is (= slot-b (slot-of)) "lock v2 workspace should stay on lock v2's warm slot")))
+        (is (= "" (leaked repo)))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

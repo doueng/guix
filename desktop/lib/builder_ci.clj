@@ -12,6 +12,17 @@
 (def min-free-gb 5)
 (def min-cache-idle-hours 24)
 
+(def server-error-exits
+  "Bazel exit codes indicating a wedged or poisoned server/sandbox
+  (LOCAL_ENVIRONMENTAL_ERROR = 36, BLAZE_INTERNAL_ERROR = 37)."
+  #{36 37})
+
+(defn server-error-exit?
+  "True when Bazel exit code RC warrants shutting down a persistent warm server
+  so subsequent fast runs do not inherit a poisoned JVM or sandbox."
+  [rc]
+  (contains? server-error-exits rc))
+
 (defn status-cache-path
   "Local cache of guix-builder's last Tier 2 CI status, written by
   `builder-prebuild alert` and `builder-ci status` so `doctor` stays local."
