@@ -839,7 +839,11 @@
   Reasoning, evidence and risk go in :details or the :evidence file."
   160)
 
-(defmethod decide* :ask! [state {{:keys [thread worker kind text options recommended stopped supersedes revision evidence-sha details evidence]} :args}]
+(def reversibility-classes
+  "Choice Contract reversibility classes for asks."
+  #{:undoable :rollback :irreversible})
+
+(defmethod decide* :ask! [state {{:keys [thread worker kind text options recommended stopped supersedes revision evidence-sha details evidence reversibility default ttl-s assumptions]} :args}]
   (let [t (thread-of state thread)
         worker (or worker (:worker t))
         open (open-asks state thread)]
@@ -851,18 +855,30 @@
       (refuse :invalid :field :revision :message "a review ask names the revision to approve"))
     (when (and (seq options) (not (apply distinct? (map :id options))))
       (refuse :invalid :field :options :message "ask option ids must be distinct"))
+    (when (and (some? reversibility) (not (reversibility-classes (keyword reversibility))))
+      (refuse :invalid :field :reversibility :message "reversibility must be :undoable, :rollback, or :irreversible"))
+    (when (and (some? default) (seq options) (not (some #(= default (:id %)) options)))
+      (refuse :invalid :field :default :message "ask :default must match an option :id"))
+    (when (and (some? ttl-s) (not (and (integer? ttl-s) (pos? ttl-s))))
+      (refuse :invalid :field :ttl-s :message "ask :ttl-s must be a positive integer of seconds"))
     (when-not (= worker (:worker t)) (refuse :no-active-worker :thread thread))
     (let [ws (get-in state [:workers worker :state])]
       (when (= :cancelling ws) (refuse :cancelling :worker worker :message (str worker " is being cancelled")))
       (when-not (#{:starting :working} ws) (refuse :no-active-worker :thread thread)))
     (doseq [a supersedes] (when-not (open a) (refuse :no-such-ask :ask a)))
-    (let [id (next-id state :asks "a")]
+    (let [id (next-id state :asks "a")
+          clean-assumptions (when (sequential? assumptions)
+                              (->> assumptions (map #(str/trim (str %))) (remove str/blank?) vec not-empty))]
       {:events [{:kind :ask-opened :thread thread
                  :data (cond-> {:id id :worker worker :kind kind :text (str/trim text) :options (vec options)
                                 :stopped (boolean stopped) :supersedes (vec supersedes)}
                          recommended (assoc :recommended recommended)
                          (not (str/blank? details)) (assoc :details (str/trim details))
                          (not (str/blank? evidence)) (assoc :evidence (str/trim evidence))
+                         (some? reversibility) (assoc :reversibility (keyword reversibility))
+                         (some? default) (assoc :default default)
+                         (some? ttl-s) (assoc :ttl-s ttl-s)
+                         clean-assumptions (assoc :assumptions clean-assumptions)
                          (= :review kind) (assoc :revision revision :evidence-sha evidence-sha))}]
        :result id})))
 

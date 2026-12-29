@@ -11,6 +11,7 @@
             [varv.jj :as jj]
             [varv.kaj :as kaj]
             [varv.machine :as machine]
+            [varv.proofroom :as proofroom]
             [varv.queue :as queue]
             [varv.super.client :as super]
             [varv.super.host :as host]
@@ -1415,6 +1416,43 @@
 
       :else (json-response 404 {:error "Not found"}))))
 
+(defn- proofroom-api
+  [super-dir repos {:keys [uri request-method query-string] :as request}]
+  (let [parse-body #(let [b (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil))]
+                      (when (map? b) b))
+        reply (fn [r & [ok-status]]
+                (if (contains? r :ok)
+                  (json-response (or ok-status 200) (:ok r))
+                  (json-response (case (:error r) :not-found 404 :stale 409 :unauthorized 401 400)
+                                 {:error (or (:message r) (some-> (:error r) name) "proofroom error")})))]
+    (cond
+      (and (= uri "/api/proofroom/state") (= :get request-method))
+      (let [lim (or (some->> query-string (re-find #"(?:^|&)limit=(\d{1,3})") second parse-long) 28)]
+        (reply (proofroom/state-view super-dir (repos) :limit lim)))
+
+      (and (= uri "/api/proofroom/diff") (= :get request-method))
+      (let [tid (some->> query-string (re-find #"(?:^|&)id=(T\d+)") second)]
+        (if tid
+          (reply (proofroom/diff-view super-dir (repos) tid))
+          (json-response 400 {:error "Missing id=T<n>"})))
+
+      (#{"/api/proofroom/capture" "/api/proofroom/choose" "/api/proofroom/land"
+         "/api/proofroom/unland" "/api/proofroom/brief" "/api/proofroom/bay"} uri)
+      (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+            (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+            :else (let [b (parse-body)]
+                    (if-not b
+                      (json-response 400 {:error "Bad JSON"})
+                      (case uri
+                        "/api/proofroom/capture" (reply (proofroom/capture! super-dir b) 202)
+                        "/api/proofroom/choose" (reply (proofroom/choose! super-dir b) 202)
+                        "/api/proofroom/land" (reply (proofroom/land! super-dir b) 202)
+                        "/api/proofroom/unland" (reply (proofroom/unland! super-dir b) 200)
+                        "/api/proofroom/brief" (reply (proofroom/patch-brief! super-dir b) 202)
+                        "/api/proofroom/bay" (reply (proofroom/open-bay! super-dir (repos) b) 200)))))
+
+      :else (json-response 404 {:error "Not found"}))))
+
 (defn handler
   "The app for the conversations under CONVERSATIONS, open to tailnet user OWNER,
   a function so that a slow Tailscale start does not stick. SUPER-DIR is the
@@ -1433,6 +1471,7 @@
           request
           (cond (or (nil? login) (not= login (owner))) (json-response 403 {:error "Tailnet owner only"})
                 (str/starts-with? uri "/api/super/") (super-api super-dir request)
+                (str/starts-with? uri "/api/proofroom/") (proofroom-api super-dir repos request)
                 (re-matches #"/api/vents(/.*)?" uri) (vents-api super-dir request)
                 (str/starts-with? uri "/api/utkik/") (utkik-api utkik-dir request)
                 (= uri "/api/docs") (if (= :get (:request-method request))

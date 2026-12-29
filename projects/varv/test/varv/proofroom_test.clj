@@ -1,0 +1,140 @@
+(ns varv.proofroom-test
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [varv.hermetic :as hermetic]
+            [varv.proofroom :as pr]
+            [varv.super :as super]
+            [varv.super.model :as model]
+            [varv.web :as web]
+            [varv.web-assets :as assets]))
+
+(use-fixtures :once hermetic/fixture)
+
+(deftest choice-contract-and-parsers-invariants
+  (testing "project inference and human slugify strip machine noise"
+    (is (= "jjui" (pr/infer-project "alt+j should scroll preview in jjui")))
+    (is (= "oilfm" (pr/infer-project "[U54] removed oilfm from launcher")))
+    (is (= "guix" (pr/infer-project "fix guile switch warnings")))
+    (is (= "fix-guile-switch-warnings" (pr/slugify "[T1084] Fix Guile switch warnings!"))))
+
+  (testing "compress-question always respects <= 15 words"
+    (is (= "Short question?" (pr/compress-question "Short question?")))
+    (let [long-q (str/join " " (map #(str "word" %) (range 1 35)))
+          shortened (pr/compress-question long-q)]
+      (is (<= (count (str/split shortened #"\s+")) 15))
+      (is (str/ends-with? shortened "…"))))
+
+  (testing "parse-blast parses real jj diff --stat output"
+    (let [stat (str " projects/varv/src/varv/acp.clj | 10 +++++++---\n"
+                    " desktop/bin/bazel              | 18 +++++++++++++++++-\n"
+                    " 2 files changed, 24 insertions(+), 4 deletions(-)\n")
+          parsed (pr/parse-blast stat)]
+      (is (= 24 (:adds parsed)))
+      (is (= 4 (:dels parsed)))
+      (is (= 2 (count (:blast parsed))))
+      (is (= "projects/varv/src/varv/acp.clj" (:file (first (:blast parsed)))))))
+
+  (testing "model :ask! enforces Choice Contract metadata cleanly"
+    (let [s0 {:counters {:threads 1 :workers 1 :asks 0}
+              :threads {"T1" {:id "T1" :title "Test" :worker "W1" :asks-version 0}}
+              :workers {"W1" {:id "W1" :thread "T1" :state :working}}
+              :asks {}}
+          ok (model/decide* s0 {:command :ask!
+                                :args {:thread "T1" :worker "W1" :kind :question
+                                       :text "Fail over to Gemini after 90s?"
+                                       :options [{:id "yes" :label "Fail over"} {:id "wait" :label "Wait"}]
+                                       :recommended "yes" :default "yes" :ttl-s 1800
+                                       :reversibility :undoable
+                                       :assumptions ["Keep local jj sandbox untouched"]}})
+          data (get-in ok [:events 0 :data])]
+      (is (= :undoable (:reversibility data)))
+      (is (= "yes" (:default data)))
+      (is (= 1800 (:ttl-s data)))
+      (is (= ["Keep local jj sandbox untouched"] (:assumptions data)))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"reversibility"
+                            (model/decide* s0 {:command :ask!
+                                               :args {:thread "T1" :worker "W1" :kind :question
+                                                      :text "Bad rev?" :reversibility :bogus}})))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #":default"
+                            (model/decide* s0 {:command :ask!
+                                               :args {:thread "T1" :worker "W1" :kind :question
+                                                      :text "Bad def?"
+                                                      :options [{:id "a" :label "A"}]
+                                                      :default "missing"}}))))))
+
+(deftest proofroom-assets-and-strict-csp-contract
+  (let [html-entry (assets/lookup "/proofroom")
+        css-entry (assets/lookup "/proofroom.css")
+        js-entry (assets/lookup "/proofroom.js")]
+    (is (some? html-entry))
+    (is (some? css-entry))
+    (is (some? js-entry))
+    (let [html (String. ^bytes (:bytes html-entry) "UTF-8")
+          js (String. ^bytes (:bytes js-entry) "UTF-8")]
+      (is (re-find #"/proofroom\.css\?v=" html) "CSS is cache-busted")
+      (is (re-find #"/proofroom\.js\?v=" html) "JS is cache-busted")
+      (is (not (str/includes? html "style=")) "strict CSP: zero inline styles in HTML")
+      (is (not (str/includes? html "onclick=")) "strict CSP: zero inline handlers in HTML")
+      (is (not (str/includes? js "style=\"")) "strict CSP: zero inline styles in JS"))))
+
+(defn- body-stream [m]
+  (java.io.ByteArrayInputStream. (.getBytes (json/generate-string m) "UTF-8")))
+
+(deftest proofroom-http-real-boundary-flow
+  (let [tmp (str (fs/create-temp-dir {:prefix "proofroom-test"}))
+        super-dir (str (fs/path tmp "super"))
+        conv-dir (str (fs/path tmp "convs"))
+        _ (fs/create-dirs super-dir)
+        _ (fs/create-dirs conv-dir)
+        srv (super/start! {:dir super-dir :policy {:router-enabled false :projects {"guix" {:repo tmp}}}
+                           :spawn (fn [& _] {:ok true})})
+        app (web/handler conv-dir (constantly "owner@ts") super-dir (constantly []) (constantly {"guix" tmp}) (str (fs/path tmp "utkik")))
+        req (fn [method uri & [body headers]]
+              (let [[path qs] (str/split uri #"\?" 2)
+                    r (app (cond-> {:request-method method :uri path
+                                    :headers (merge {"tailscale-user-login" "owner@ts"
+                                                     "host" "box.ts.net:8443"
+                                                     "origin" "https://box.ts.net:8443"
+                                                     "content-type" "application/json"}
+                                                    headers)}
+                             qs (assoc :query-string qs)
+                             body (assoc :body (body-stream body))))]
+                (if (instance? java.io.InputStream (:body r))
+                  (assoc r :body (slurp (:body r)))
+                  r)))
+        parse #(json/parse-string (:body %) true)]
+    (try
+      (testing "rejects non-owner and cross-origin POSTs"
+        (is (= 403 (:status (req :get "/api/proofroom/state" nil {"tailscale-user-login" "stranger@ts"}))))
+        (is (= 403 (:status (req :post "/api/proofroom/capture" {:text "hi"} {"origin" "https://evil.example"})))))
+
+      (testing "serves /proofroom HTML with CSP"
+        (let [r (req :get "/proofroom")]
+          (is (= 200 (:status r)))
+          (is (str/includes? (get-in r [:headers "Content-Security-Policy"]) "script-src 'self'"))))
+
+      (testing "capture -> state projection -> land -> unland end-to-end"
+        (let [c (req :post "/api/proofroom/capture" {:text "Fix preview flicker in jjui" :workflow "quick"})
+              cd (parse c)
+              tid (:thread cd)]
+          (is (= 202 (:status c)) (:body c))
+          (is (re-matches #"T\d+" (str tid)))
+          (let [st (req :get "/api/proofroom/state")
+                sd (parse st)
+                item (first (filter #(= tid (:id %)) (:items sd)))]
+            (is (= 200 (:status st)))
+            (is (some? item))
+            (is (= "jjui" (:project item)))
+            (is (= "fix-preview-flicker-in-jjui" (:slug item))))
+          (let [d (req :get (str "/api/proofroom/diff?id=" tid))]
+            (is (= 200 (:status d)))
+            (is (= tid (:id (parse d)))))
+          (let [l (req :post "/api/proofroom/land" {:thread tid})]
+            (is (= 202 (:status l)) (:body l)))
+          (let [u (req :post "/api/proofroom/unland" {:thread tid})]
+            (is (= 200 (:status u)) (:body u)))))
+      (finally
+        (super/stop! srv)
+        (fs/delete-tree tmp)))))
