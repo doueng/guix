@@ -1,7 +1,5 @@
 #!/usr/bin/env snabb
-;; Desktop launcher for Proofroom (/proofroom on varv.web over Tailscale HTTPS).
-;; Prefers WebKitGTK (stays off earlyoom's Chromium kill list); falls back to
-;; chrome-unified --app with a dedicated isolated profile.
+;; Native Zig + segel sgtg2 launcher for Proofroom Studio and floating Cmd+I Lens.
 (ns proofroom-launcher
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
@@ -18,51 +16,37 @@
               (get-in [:Self :DNSName])
               (str/replace #"\.$" "")))))
 
-(defn proofroom-url [lens?]
-  (let [base (or (env "PROOFROOM_URL")
-                 (when-let [dns (tailscale-dns)] (str "https://" dns ":8443/"))
-                 "http://127.0.0.1:8766/")]
-    (if lens?
-      (str base (if (str/includes? base "?") "&" "?") "mode=lens")
-      base)))
+(defn proofroom-url []
+  (or (env "PROOFROOM_URL")
+      (when-let [dns (tailscale-dns)] (str "https://" dns ":8443/"))
+      "http://127.0.0.1:8766/"))
 
-(defn- find-webkit []
-  (or (env "PROOFROOM_WEBKIT")
-      (some #(some-> (fs/which %) str) ["MiniBrowser" "epiphany" "surf"])))
-
-(defn- find-chrome []
-  (let [bin-dir (str (fs/parent (fs/real-path *file*)))
-        local-chrome (str (fs/path bin-dir "chrome-unified"))]
-    (or (env "PROOFROOM_CHROME")
-        (when (fs/executable? local-chrome) local-chrome)
-        (some #(some-> (fs/which %) str) ["chrome-unified" "chromium" "google-chrome"]))))
+(defn- find-native-bin []
+  (let [home (str (fs/home))
+        candidates (remove nil?
+                           [(env "PROOFROOM_BIN")
+                            (str home "/.guix-home/profile/bin/proofroom")
+                            (str home "/guix/bazel-bin/projects/proofroom/proofroom")
+                            (some-> (fs/which "proofroom-native") str)])]
+    (first (filter #(and (fs/regular-file? %) (fs/executable? %)) candidates))))
 
 (defn -main [& args]
-  (let [arg-set (set args)
-        lens? (boolean (arg-set "--lens"))
-        url (proofroom-url lens?)]
+  (let [arg-set (set args)]
     (cond
       (or (arg-set "-h") (arg-set "--help"))
-      (do (println "Usage: proofroom [--lens] [--url]")
+      (do (println "Usage: proofroom [--lens] [--demo] [--url]")
           (System/exit 0))
 
       (arg-set "--url")
-      (do (println url) (System/exit 0))
+      (do (println (proofroom-url)) (System/exit 0))
 
       :else
-      (if-let [wk (find-webkit)]
-        (apply p/exec wk url)
-        (if-let [ch (find-chrome)]
-          (let [state-dir (or (env "XDG_STATE_HOME") (str (fs/home) "/.local/state"))
-                profile (str (fs/path state-dir "proofroom" (if lens? "lens-profile" "chrome-profile")))]
-            (fs/create-dirs profile)
-            (apply p/exec ch
-                   (str "--user-data-dir=" profile)
-                   (str "--app=" url)
-                   (if lens? ["--window-size=740,220"] ["--window-size=1280,820"])))
-          (do (binding [*out* *err*]
-                (println "proofroom: neither WebKitGTK nor Chrome found. Open:" url))
-              (System/exit 1)))))))
+      (if-let [bin (find-native-bin)]
+        (apply p/exec bin args)
+        (do (binding [*out* *err*]
+              (println "proofroom: native binary not built yet.")
+              (println "Run: cd ~/guix && desktop/bin/bazel-runner build //projects/proofroom:proofroom"))
+            (System/exit 1))))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (apply -main *command-line-args*))

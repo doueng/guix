@@ -57,6 +57,9 @@
             "oilfm" {:repo "~/guix" :subdir "projects/oilfm"
                      :check "desktop/bin/bazel-runner test --config=fast //projects/oilfm/..." :merge-check "desktop/bin/monorepo-check"
                      :about "oilfm, a GPUI file manager in Rust edited as oil.nvim: core property tests, the vim editor, headless window tests"}
+            "proofroom" {:repo "~/guix" :subdir "projects/proofroom"
+                         :check "desktop/bin/bazel-runner test --config=fast //projects/proofroom/..." :merge-check "desktop/bin/monorepo-check"
+                         :about "Proofroom, the native Zig + segel sgtg2 3-column verification Studio and floating Cmd+I Lens"}
             "cljs-platformer" {:repo "~/src/cljs-platformer" :check "./check.sh"
                                :about "Mario-style canvas platformer in ClojureScript and shadow-cljs"}}
  :stale-delivery-minutes 30

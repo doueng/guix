@@ -71,6 +71,7 @@
             "second-brain" {:tier :small-project :repo "~/guix" :subdir "projects/second-brain"}
             "socratic" {:tier :small-project :repo "~/guix" :subdir "projects/socratic"}
             "oilfm" {:tier :small-project :repo "~/guix" :subdir "projects/oilfm"}
+            "proofroom" {:tier :small-project :repo "~/guix" :subdir "projects/proofroom"}
             "cv" {:tier :small-project :repo "~/projects/cv"}
             "iphone-agents" {:tier :small-project :repo "~/projects/iphone_agents"}
             "lca-lc-foundations" {:tier :small-project :repo "~/projects/langchain/lca-lc-foundations"}

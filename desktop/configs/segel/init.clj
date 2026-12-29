@@ -274,15 +274,20 @@
 
 (defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
+(def ^:private proofroom-ws 3)
+
 (defn- proofroom-lens!
-  "Cmd+I: open Proofroom Glass Lens for silent 1-line capture."
+  "Cmd+I: open floating native sgtg2 Proofroom Glass Lens over current workspace."
   []
   (sh! "~/.local/bin/proofroom --lens"))
 
 (defn- proofroom-open!
-  "Cmd+Shift+I: open the Proofroom Deck."
+  "Cmd+Shift+I / WS 3: switch to dedicated Proofroom Studio workspace and ensure it is running."
   []
-  (sh! "~/.local/bin/proofroom"))
+  (vm/switch-workspace! proofroom-ws)
+  (if-let [w (some #(when (= "proofroom" (:class %)) %) (vm/windows))]
+    (vm/focus! (:id w))
+    (sh! "~/.local/bin/proofroom")))
 
 (defn- open-kaj! [] (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- restart-segel! [] (sh! "segel restart"))
@@ -294,7 +299,7 @@
          (-> r
              (keys/register-bind "SUPER+RETURN" {:label "Kaj tab 1" :on-press #(kaj-tab! 1)})
              (keys/register-bind "SUPER+U" {:label "Workspace 2 (Chrome)" :on-press #(vm/switch-workspace! 2)})
-             (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
+             (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3 (Proofroom Studio)" :on-press proofroom-open!})
              (keys/register-bind "SUPER+O" {:label "Workspace 5 (YouTube)" :on-press youtube-workspace!})
              (keys/register-bind "SUPER+A" {:label "Workspace 6 (Gemini)" :on-press gemini-workspace!})
              (keys/register-bind "SUPER+E" {:label "Kaj tab 2" :on-press #(kaj-tab! 2)})
@@ -366,8 +371,9 @@
 (vm/set-rule! {:name "youtube-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "gemini-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-gemini\\.google\\.com__app-Default$" :workspace gemini-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
-(vm/set-rule! {:name "proofroom-lens" :title "mode=lens"
-               :float true :w 760 :h 260 :center true
+(vm/set-rule! {:name "proofroom-studio" :class "^proofroom$" :workspace proofroom-ws :glass false})
+(vm/set-rule! {:name "proofroom-lens" :class "^proofroom-lens$"
+               :float true :w 760 :h 150 :center true
                :border-w (or (token :border :card) 1) :border-color (or (token :color :outline) "#45475a")
                :glass (or (token :glass :lens :popup) {:bezel 28 :tint-alpha 0.2})})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
@@ -432,7 +438,12 @@
       :keys "oilfm"
       :shortcut "oilfm"
       :source "app"
-      :on-select #(defaults/spawn! (executable "oilfm") home)}]))
+      :on-select #(defaults/spawn! (executable "oilfm") home)}
+     {:label "Open Proofroom Studio"
+      :keys "Cmd+Shift+I"
+      :shortcut "proofroom"
+      :source "app"
+      :on-select proofroom-open!}]))
 
 ;; Wait for old Flatpak Chrome to exit or it absorbs --restore-last-session,
 ;; then relaunch the unified Chrome session (and ensure YouTube/Gemini app windows return).

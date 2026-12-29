@@ -21,7 +21,6 @@
          :launcher nil
          :leader-panel nil
          :winhints nil
-         :proofroom-glyph nil
          :ipc-reply nil
          :error-msg nil}))
 
@@ -151,21 +150,6 @@
 (defn active-workspace [] (:active-ws @wm))
 (defn focused [] (:focused @wm))
 (defn perf [] (core/perf))
-
-(defn set-proofroom-glyph!
-  "Set or clear the passive-pull Proofroom corner glyph ({:ripe :choices :fire :frozen?}).
-  Never steals focus or keyboard grab; passing nil or all-zero clears it for direct scanout."
-  [glyph]
-  (let [clean (when (and (map? glyph)
-                         (or (:frozen? glyph)
-                             (pos? (long (or (:fire glyph) 0)))
-                             (pos? (long (or (:choices glyph) 0)))
-                             (pos? (long (or (:ripe glyph) 0)))))
-                (select-keys glyph [:ripe :choices :fire :frozen?]))]
-    (when (not= clean (:proofroom-glyph @ui-state))
-      (swap! ui-state assoc :proofroom-glyph clean)
-      (sync-scene!))
-    (boolean clean)))
 
 (defn set-annotations!
   "Replaces the marks drawn over every window, at most 64. An op is

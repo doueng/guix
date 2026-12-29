@@ -1110,24 +1110,6 @@
                  (state/move-to-workspace 1 4))]
       (is (= 4 (:kaj-home-ws st))))))
 
-(deftest proofroom-corner-glyph-test
-  (testing "empty glyph returns nil so direct scanout stays engaged"
-    (is (nil? (ui/build-ui-tree {:proofroom-glyph nil} [1600 1000])))
-    (is (nil? (ui/build-ui-tree {:proofroom-glyph {:ripe 0 :choices 0 :fire 0}} [1600 1000]))))
-  (testing "priority matches proofroom_safety.malm: frozen/fire > choice (amber) > ripe (neutral)"
-    (let [node #(first (:children (ui/build-ui-tree {:proofroom-glyph %} [1600 1000])))
-          txt #(get-in (node %) [:children 0 :text])
-          clr #(get-in (node %) [:border-color])
-          tok (:color (ui/tokens))]
-      (is (= "◆ 3" (txt {:ripe 3 :choices 0 :fire 0})))
-      (is (= (:outline tok) (clr {:ripe 3 :choices 0 :fire 0})))
-      (is (= "△ 2 · ◆ 3" (txt {:ripe 3 :choices 2 :fire 0})))
-      (is (= (:warn tok) (clr {:ripe 3 :choices 2 :fire 0})))
-      (is (= "! 1" (txt {:ripe 3 :choices 2 :fire 1})))
-      (is (= (:danger tok) (clr {:ripe 3 :choices 2 :fire 1})))
-      (is (= "❄ FROZEN" (txt {:ripe 3 :choices 2 :fire 0 :frozen? true})))
-      (is (= (:danger tok) (clr {:ripe 3 :choices 2 :fire 0 :frozen? true}))))))
-
 (let [{:keys [fail error]} (run-tests)]
   (when (pos? (+ fail error))
     (System/exit 1)))

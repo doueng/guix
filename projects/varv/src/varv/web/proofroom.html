@@ -1,147 +1,74 @@
 <!doctype html>
-<html lang="en" data-theme="obsidian">
+<html lang="en" data-theme="ft">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#11111b">
-  <title>Proofroom</title>
+  <meta name="theme-color" content="#fff1e5">
+  <title>Proofroom Pocket</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/proofroom.css">
 </head>
 <body>
-  <header class="topbar" id="topbar">
-    <div class="topbar-left">
-      <span class="brand">PROOFROOM</span>
-      <span id="live-dot" class="live-pill">connecting</span>
-      <div class="filter-pills" id="filter-pills" role="tablist" aria-label="Deck filter">
-        <button class="fpill active" data-filter="all">All</button>
-        <button class="fpill" data-filter="proof">Proofs</button>
-        <button class="fpill" data-filter="choice">Choices</button>
-        <button class="fpill" data-filter="thread">Working</button>
-        <button class="fpill" data-filter="l3">L3 🔒</button>
+  <div class="pocket-shell">
+    <header class="pocket-bar">
+      <div class="bar-left">
+        <span class="brand">PROOFROOM</span>
+        <span id="live-dot" class="live-pill">sync</span>
       </div>
-    </div>
-    <div class="topbar-right">
-      <button id="btn-lens" class="pill-btn accent" title="Silent Glass Lens (Cmd+I or /)">⌘I Flick</button>
-      <button id="btn-freeze" class="pill-btn" title="Toggle Z3 Freeze brake (F)">Freeze</button>
-      <button id="btn-pulse" class="pill-btn" title="Peek Tufte Pulse Strip (p)">Pulse</button>
-      <button id="btn-ops" class="pill-btn" title="Secondary Bay / Ops Drawer (O)">Bay/Ops</button>
-      <button id="btn-theme" class="pill-btn" title="Toggle Obsidian / FT Warm Broadsheet (t)">FT Paper</button>
-      <button id="btn-refresh" class="pill-btn subtle" title="Reload (r)">↻</button>
-    </div>
-  </header>
+      <div class="bar-right">
+        <button id="btn-freeze" class="chip-btn" title="Freeze brake">Freeze</button>
+        <button id="btn-ops" class="chip-btn" title="Ops & Terminal">Ops</button>
+        <button id="btn-theme" class="chip-btn" title="Toggle Dark / FT Paper">Dark</button>
+      </div>
+    </header>
 
-  <section id="pulse-strip" class="pulse-strip hidden" aria-label="Tufte Pulse Strip"></section>
-  <section id="reentry-bar" class="reentry-bar"></section>
-  <section id="biogate-banner" class="biogate-banner hidden"></section>
+    <nav class="filter-strip" id="filter-pills" role="tablist" aria-label="Pocket filter">
+      <button class="fpill active" data-filter="all">All</button>
+      <button class="fpill" data-filter="choice">Choices</button>
+      <button class="fpill" data-filter="proof">Ready</button>
+      <button class="fpill" data-filter="l3">L3 🔒</button>
+    </nav>
 
-  <main id="app" class="app-stage"></main>
+    <section id="biogate-banner" class="biogate-banner hidden"></section>
+    <section id="summary-strip" class="summary-strip"></section>
 
-  <footer class="joy-footer" id="joy-footer">
-    <div class="joy-metrics">
-      <span id="m-wasm" class="muted mono">Malm WASM…</span>
-      <span>TTD avg: <strong id="m-ttd">—</strong></span>
-      <span>TTC: <strong id="m-ttc">—</strong></span>
-      <span>HOK: <strong id="m-hok">0</strong></span>
-      <span>Decided: <strong id="m-decided">0</strong></span>
-    </div>
-    <div class="joy-hints">
-      <span><kbd>j</kbd>/<kbd>k</kbd> move</span>
-      <span><kbd>Enter</kbd> Brief</span>
-      <span><kbd>L</kbd> land</span>
-      <span><kbd>u</kbd> undo</span>
-      <span><kbd>1</kbd>–<kbd>3</kbd>/<kbd>.</kbd> choose</span>
-      <span><kbd>b</kbd> Bay</span>
-      <span><kbd>x</kbd> diff</span>
-      <span><kbd>f</kbd> filter</span>
-      <span><kbd>⌘I</kbd> flick</span>
-      <span><kbd>?</kbd> keys</span>
-    </div>
-  </footer>
+    <main id="deck" class="pocket-deck" aria-live="polite"></main>
+
+    <!-- 1-line silent pocket capture -->
+    <form id="capture-bar" class="capture-bar" autocomplete="off">
+      <input id="capture-input" type="text" placeholder="1-line silent capture…" aria-label="Capture task" />
+      <button type="submit" class="send-btn">Send</button>
+    </form>
+  </div>
 
   <div id="undo-toast" class="undo-toast hidden"></div>
 
-  <!-- Silent-First Glass Lens Capture Overlay -->
-  <div id="lens-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Glass Lens Capture">
-    <div class="glass-lens">
-      <div class="lens-input-row">
-        <span class="lens-caret">▸</span>
-        <input id="lens-input" type="text" autocomplete="off"
-               placeholder="Silent flick: type 1 line → Enter (auto-infers project & starts Worker)" />
-      </div>
-      <div class="lens-meta">
-        <div class="lens-chips">
-          <select id="lens-project" class="chip-select" aria-label="Project">
-            <option value="">[auto project]</option>
-          </select>
-          <select id="lens-workflow" class="chip-select" aria-label="Workflow">
-            <option value="change">change</option>
-            <option value="quick">quick</option>
-            <option value="bug-fix">bug-fix</option>
-            <option value="investigation">investigation</option>
-          </select>
-          <span id="lens-status" class="muted mono"></span>
-        </div>
-        <div class="lens-keys">
-          <span><kbd>Enter</kbd> send</span>
-          <span><kbd>Esc</kbd> close</span>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Touch ID / Face ID Capability Seal Overlay (L3 / L4) -->
-  <div id="seal-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Biometric Seal">
-    <div class="seal-card">
-      <div class="seal-eyebrow">BIOGATE · L3 CAPABILITY SEAL</div>
-      <h2 id="seal-title" class="serif">Confirm L3 Action</h2>
+  <!-- L3 / Face ID Capability Seal Overlay -->
+  <div id="seal-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="L3 Seal">
+    <div class="modal-card">
+      <div class="eyebrow">L3 CAPABILITY SEAL</div>
+      <h2 id="seal-title" class="serif">Confirm L3 Land</h2>
+      <p id="seal-risk" class="modal-risk"></p>
       <pre id="seal-hashes" class="seal-hashes mono"></pre>
-      <button id="seal-ring" class="seal-ring">
-        <span class="seal-icon">◉</span>
-        <span id="seal-label">Confirm Seal (Space / Enter / Tap)</span>
-      </button>
-      <div class="seal-foot">Bound to commit &amp; evidence hash · <kbd>Esc</kbd> cancel</div>
+      <button id="seal-confirm" class="btn-danger full-w">Confirm Seal &amp; Land</button>
+      <button id="seal-cancel" class="btn-ghost full-w">Cancel</button>
     </div>
   </div>
 
-  <!-- Secondary Bay / Ops Drawer -->
-  <div id="ops-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Secondary Bay and Ops">
-    <div class="ops-drawer">
+  <!-- Secondary Ops Drawer -->
+  <div id="ops-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Ops">
+    <div class="modal-card">
       <div class="drawer-head">
-        <h2 class="mono">BAY / OPS · LIVE VARV.WEB TOOLS</h2>
-        <button id="ops-close" class="pill-btn">Close (<kbd>Esc</kbd>)</button>
+        <span class="eyebrow">SECONDARY OPS</span>
+        <button id="ops-close" class="chip-btn">Close</button>
       </div>
-      <div class="ops-grid">
-        <a class="ops-card" href="/ops#jj"><h3>#jj</h3><p>Revset graph, squash, rebase, bookmark push, undo.</p></a>
-        <a class="ops-card" href="/ops#heavy"><h3>#heavy</h3><p>Heavy-job slots, Bazel pool &amp; guix-builder queue.</p></a>
-        <a class="ops-card" href="/ops#term"><h3>#term (Kaj)</h3><p>Live terminal WebSocket — mobile Mechanic's Bay.</p></a>
-        <a class="ops-card" href="/ops#docs"><h3>#docs</h3><p>Tufte HTML explainers, specs &amp; verify.html reports.</p></a>
-        <a class="ops-card" href="/ops#machine"><h3>#machine</h3><p>Laptop RAM, swap, services &amp; reboot controls.</p></a>
-        <a class="ops-card" href="/ops#inbox"><h3>Legacy Inbox</h3><p>Classic varv.web view if ever needed.</p></a>
-      </div>
-    </div>
-  </div>
-
-  <!-- Keyboard Cheatsheet -->
-  <div id="help-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
-    <div class="help-card">
-      <div class="drawer-head">
-        <h2 class="serif">Zero-Mouse Proofroom Grammar</h2>
-        <button id="help-close" class="pill-btn">Close</button>
-      </div>
-      <div class="help-grid mono">
-        <div><kbd>j</kbd> / <kbd>k</kbd></div><div>Move through Deck</div>
-        <div><kbd>Enter</kbd></div><div>Toggle inline Living Brief (edit Intent / flip Assumptions)</div>
-        <div><kbd>L</kbd></div><div>Land / Approve Proof (L3 opens Biometric Seal)</div>
-        <div><kbd>Shift+L</kbd></div><div>Batch-land overnight healed Proofs</div>
-        <div><kbd>u</kbd></div><div>Undo last Land / Archive</div>
-        <div><kbd>1</kbd>–<kbd>4</kbd> / <kbd>.</kbd></div><div>Pick Choice option / Accept ★ recommended</div>
-        <div><kbd>b</kbd></div><div>Open Mechanic's Bay (Kaj tab in thread jj workspace)</div>
-        <div><kbd>x</kbd></div><div>Lazy-load unified jj diff &amp; raw trace</div>
-        <div><kbd>f</kbd></div><div>Cycle Deck filter (All / Proofs / Choices / Working / L3)</div>
-        <div><kbd>Cmd+I</kbd> or <kbd>/</kbd></div><div>Open silent Glass Lens capture bar</div>
-        <div><kbd>t</kbd> / <kbd>p</kbd> / <kbd>O</kbd></div><div>Toggle FT Paper / Pulse Strip / Bay &amp; Ops drawer</div>
+      <div class="ops-list">
+        <a class="ops-link" href="/ops#term"><strong>#term (Kaj)</strong><span>Live terminal</span></a>
+        <a class="ops-link" href="/ops#jj"><strong>#jj</strong><span>Revset &amp; bookmarks</span></a>
+        <a class="ops-link" href="/ops#heavy"><strong>#heavy</strong><span>Bazel &amp; builder slots</span></a>
+        <a class="ops-link" href="/ops#docs"><strong>#docs</strong><span>Tufte explainers</span></a>
+        <a class="ops-link" href="/ops#machine"><strong>#machine</strong><span>Laptop health &amp; power</span></a>
       </div>
     </div>
   </div>
