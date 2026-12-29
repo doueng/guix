@@ -320,8 +320,49 @@
      :pause! #(Thread/sleep 30)
      :audit! #(facts/audit! task %1 %2)}))
 
-(defn -main [& _]
+(defn status-map
+  [env]
+  (let [sock (segel/session-socket env)
+        tiers (try (perceive/config env) (catch Exception _ {}))]
+    {:server "spejare-mcp"
+     :protocolVersions protocol-versions
+     :tools (mapv :name tools)
+     :segelSocket sock
+     :segelListening (wire/listening? sock)
+     :screenshotsAllowed (= "1" (get env "SPEJARE_MCP_ALLOW_SCREENSHOT"))
+     :tiers {:jev (boolean (:jev tiers))
+             :ocr (boolean (:ocr tiers))
+             :localVlm (boolean (:local-vlm tiers))
+             :d1 (boolean (:d1 tiers))}}))
+
+(defn print-config-snippet
+  [client bin-path]
+  (let [cmd (or (not-empty bin-path) "spejare-mcp")
+        entry {:command cmd :args []}]
+    (case (str/lower-case (str client))
+      ("claude" "cursor" "agy" "antigravity")
+      (json/generate-string {:mcpServers {:spejare entry}} {:pretty true})
+      "opencode"
+      (json/generate-string {:mcp {:spejare {:type "local" :command [cmd]}}} {:pretty true})
+      "codex"
+      (str "[mcp_servers.spejare]\ncommand = " (pr-str cmd) "\nargs = []\n")
+      nil)))
+
+(defn -main [& argv]
   (let [env (into {} (System/getenv))]
-    (try (serve {:env env :port #(live-port env %)} (java.io.BufferedReader. *in*) *out*)
-         (finally (gate/close!) (wire/close-all!)))
-    (shutdown-agents)))
+    (cond
+      (= "--status" (first argv))
+      (println (json/generate-string (status-map env) {:pretty true}))
+
+      (= "--print-config" (first argv))
+      (if-let [snippet (print-config-snippet (second argv) (get env "SPEJARE_MCP_BIN"))]
+        (println snippet)
+        (do (binding [*out* *err*]
+              (println "usage: spejare-mcp --print-config claude|codex|cursor|opencode|agy"))
+            (System/exit 2)))
+
+      :else
+      (do
+        (try (serve {:env env :port #(live-port env %)} (java.io.BufferedReader. *in*) *out*)
+             (finally (gate/close!) (wire/close-all!)))
+        (shutdown-agents)))))

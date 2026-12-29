@@ -6,30 +6,49 @@
             [spejare.biogate :as biogate]
             [spejare.broker :as broker]
             [spejare.controls :as controls]
+            [spejare.ctrl.computer :as computer]
+            [spejare.ctrl.protocol :as proto]
             [spejare.facts :as facts]
             [spejare.gate :as gate]
             [spejare.local :as local]
+            [spejare.loop :as sloop]
             [spejare.paths :as paths]
             [spejare.perceive :as perceive]
+            [spejare.prefs :as prefs]
             [spejare.redact :as redact]
+            [spejare.router :as router]
             [spejare.segel :as segel]
+            [spejare.session :as session]
             [spejare.wire :as wire]))
 
 (def usage
   "usage: spejare annotate PROMPT [--dry-run] [--image PATH]
        spejare clear
        spejare control PROMPT [--controls EDN-FILE] [--allow-test-cap]
-       spejare voice [--asr eko|moonshine] [--mode annotate|control] [--toggle|--snapshot]
+       spejare do GOAL [--approval smart|per-step|dry-run] [--speed default|fastest] [--privacy hybrid|local-only] [--max-steps N] [--allow-test-cap]
+       spejare guide GOAL [--privacy hybrid|local-only] [--max-steps N]
+       spejare steer TEXT | pause | resume [NOTE] | abort | status | daemon
+       spejare voice [--asr eko|moonshine] [--mode annotate|control|do|guide] [--toggle|--snapshot]
 options: --segel-socket PATH (else SEGEL_SOCKET, runtime session socket, or /tmp/segel.sock)
+         --session-socket PATH (else SPEJARE_SESSION_SOCKET or $XDG_RUNTIME_DIR/spejare-session.sock)
 exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or said")
 
-(def ^:private valued #{"--segel-socket" "--image" "--asr" "--mode" "--controls"})
+(def ^:private valued #{"--segel-socket" "--session-socket" "--image" "--asr" "--mode" "--controls"
+                        "--approval" "--speed" "--privacy" "--max-steps"})
 (def ^:private flags #{"--dry-run" "--allow-test-cap" "--toggle" "--snapshot"})
 
 (def ^:private options
   {"annotate" #{"--segel-socket" "--image" "--dry-run"}
    "clear" #{"--segel-socket"}
    "control" #{"--segel-socket" "--allow-test-cap" "--controls"}
+   "do" #{"--segel-socket" "--session-socket" "--allow-test-cap" "--approval" "--speed" "--privacy" "--max-steps"}
+   "guide" #{"--segel-socket" "--session-socket" "--privacy" "--max-steps"}
+   "steer" #{"--session-socket"}
+   "pause" #{"--session-socket"}
+   "resume" #{"--session-socket"}
+   "abort" #{"--session-socket"}
+   "status" #{"--session-socket"}
+   "daemon" #{"--segel-socket" "--session-socket" "--allow-test-cap"}
    "voice" (into valued flags)})
 
 (defn- usage! [& msg]
@@ -126,15 +145,78 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
      :audit! #(facts/audit! task %1 %2)}))
 
 (def ^:private exit-of
-  {:drawn 0 :dry-run 0 :cleared 0 :done 0 :listening 0 :snapshotted 0 :unsupported 1 :refused 3 :nothing-found 4 :nothing-said 4})
+  {:drawn 0 :dry-run 0 :cleared 0 :done 0 :listening 0 :snapshotted 0 :steered 0 :ok 0
+   :paused 0 :asking 0 :aborted 0 :stopped 0 :timeout 1 :failed 1 :unsupported 1
+   :refused 3 :nothing-found 4 :nothing-said 4})
 
-(defn- explain [{:keys [status refusal reason missing]}]
+(defn- explain [{:keys [status refusal reason missing answer question]}]
   (case status
     :unsupported (str "this segel build has no " missing " yet; nothing was drawn. Update segel, or use --dry-run.")
     :refused (str "refused: " (name refusal) (when reason (str " (" reason ")")))
     :nothing-found "found nothing on the screen for that prompt"
     :nothing-said "nothing was said"
+    :done (when answer answer)
+    :asking (when question (str "question: " question))
+    :paused "paused by human input; run `spejare resume` to continue"
+    :aborted (str "aborted" (when reason (str " (" (name reason) ")")))
+    :failed (str "failed" (when reason (str ": " reason)))
     nil))
+
+(defn- pref-overrides [opts]
+  (cond-> {}
+    (:approval opts) (assoc :approval (keyword (str/lower-case (:approval opts))))
+    (:speed opts) (assoc :speed (keyword (str/lower-case (:speed opts))))
+    (:privacy opts) (assoc :privacy (keyword (str/lower-case (:privacy opts))))
+    (:max-steps opts) (assoc :max-steps (or (parse-long (:max-steps opts))
+                                            (usage! "--max-steps must be an integer")))))
+
+(defn- loop-port
+  [env opts task rcfg hooks]
+  (let [segel-socket (or (:segel-socket opts) (session-socket env))
+        ctrl (computer/make segel-socket (:secrets rcfg))
+        observe! #(proto/observe! ctrl {})
+        rcfg (assoc-in rcfg [:tiers :observe!] observe!)
+        p (:prefs rcfg)]
+    (merge
+     {:observe! observe!
+      :locate (fn [prompt obs] (router/ground rcfg prompt obs nil))
+      :plan! (fn [req] (router/plan! rcfg req))
+      :verify-visual (fn [b a cond-text] (router/verify-visual rcfg b a cond-text false))
+      :second-opinion (when (get-in rcfg [:tiers :local-vlm]) #(router/safety-vet rcfg %))
+      :capture-png! (fn [obs]
+                      (let [[ow oh] (:output obs)]
+                        (:bytes (proto/capture! ctrl obs {:x 0 :y 0 :w ow :h oh} {:format :png}))))
+      :focus-window! #(proto/focus-window! ctrl %)
+      :annotate! #(segel/set-annotations! segel-socket %)
+      :clear! #(segel/clear-annotations! segel-socket)
+      :arm! #(segel/arm-agent-seat! segel-socket %)
+      :disarm! #(segel/disarm-agent-seat! segel-socket)
+      :act! #(proto/act! ctrl %1 %2)
+      :approve! (if (:allow-test-cap opts)
+                  (fn [_ _] {:ok true})
+                  #(biogate/approve! biogate/socket %1 %2))
+      :speak! (when (:speak? p) #(session/speak-via-tala! (:secrets rcfg) %))
+      :now-ms #(quot (System/nanoTime) 1000000)
+      :sleep! #(Thread/sleep (long %))
+      :audit! #(facts/audit! task %1 %2)}
+     hooks)))
+
+(defn- run-loop-session!
+  [env opts req hooks]
+  (let [rcfg (router/config env (merge (pref-overrides opts)
+                                       (select-keys req [:approval :speed :privacy :max-steps])))
+        task (:task req)
+        lport (loop-port env opts task rcfg hooks)]
+    (if (= :guide (:mode req))
+      (sloop/guide! lport {:goal (:goal req) :prefs (:prefs rcfg)})
+      (sloop/drive! lport {:task task
+                           :goal (:goal req)
+                           :mode (or (:mode req) :assisted-control)
+                           :cage-isolated (boolean (:cage-isolated req))
+                           :prefs (:prefs rcfg)}))))
+
+(defn- session-sock [env opts]
+  (or (:session-socket opts) (session/socket-path env)))
 
 (defn- listen
   [env asr]
@@ -200,8 +282,46 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                   (if (empty? steps)
                     {:status :done :actions 0}
                     (broker/control! (port env opts task (perceive/config env)) task steps)))
+      "do" (do
+             (when (str/blank? prompt) (usage! "do needs a goal"))
+             (when (and (:allow-test-cap opts) (not (isolated? env opts)))
+               (usage! "--allow-test-cap needs the --segel-socket of an isolated test desktop"))
+             (let [rcfg (router/config env (pref-overrides opts))
+                   lport (loop-port env opts task rcfg {})]
+               (sloop/drive! lport {:task task
+                                    :goal prompt
+                                    :mode :assisted-control
+                                    :prefs (:prefs rcfg)})))
+      "guide" (do
+                (when (str/blank? prompt) (usage! "guide needs a goal"))
+                (let [rcfg (router/config env (pref-overrides opts))
+                      lport (loop-port env opts task rcfg {})]
+                  (sloop/guide! lport {:goal prompt :prefs (:prefs rcfg)})))
+      "steer" (do
+                (when (str/blank? prompt) (usage! "steer needs text"))
+                (let [r (session/request! (session-sock env opts) {:op :steer :text prompt})]
+                  (assoc r :status (if (:ok r) :steered :failed))))
+      "pause" (let [r (session/request! (session-sock env opts) {:op :pause})]
+                (assoc r :status (if (:ok r) :paused :failed)))
+      "resume" (let [r (session/request! (session-sock env opts)
+                                         (cond-> {:op :resume}
+                                           (not (str/blank? prompt)) (assoc :note prompt)))]
+                 (assoc r :status (if (:ok r) :ok :failed)))
+      "abort" (let [r (session/request! (session-sock env opts) {:op :abort})]
+                (assoc r :status (if (:ok r) :aborted :failed)))
+      "status" (let [sock (session-sock env opts)]
+                 (if (wire/listening? sock)
+                   (assoc (session/request! sock {:op :status}) :status :ok)
+                   {:status :ok :running false :state :stopped :socket sock}))
+      "daemon" (do
+                 (when (and (:allow-test-cap opts) (not (isolated? env opts)))
+                   (usage! "--allow-test-cap needs the --segel-socket of an isolated test desktop"))
+                 (session/serve! (session-sock env opts)
+                                 (fn [req hooks] (run-loop-session! env opts req hooks))
+                                 {:block? true})
+                 {:status :done})
       "voice" (let [mode (:mode opts "annotate")]
-                (when-not (#{"annotate" "control"} mode) (usage! "--mode is annotate or control"))
+                (when-not (#{"annotate" "control" "do" "guide"} mode) (usage! "--mode is annotate, control, do or guide"))
                 (when (and (:toggle opts) (:snapshot opts)) (usage! "use either --toggle or --snapshot"))
                 (when (and (:toggle opts) (not= "eko" (:asr opts "eko"))) (usage! "--toggle works with eko only"))
                 (cond
@@ -209,8 +329,13 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                   (and (:toggle opts) (begin! env opts)) {:status :listening}
                   :else (let [then (take-snapshot! env)]
                           (if-let [said (listen env (:asr opts "eko"))]
-                            (run env (assoc opts :command mode :prompt (local/spoken (str/replace said #"[.!?]+$" ""))
-                                            :snapshot then))
+                            (let [spoken (local/spoken (str/replace said #"[.!?]+$" ""))
+                                  sock (session-sock env opts)]
+                              (if (session/active-session? sock)
+                                (let [r (session/request! sock (cond-> {:op :steer :text spoken}
+                                                                 (:cursor then) (assoc :cursor (:cursor then))))]
+                                  (assoc r :status (if (:ok r) :steered :failed) :text spoken))
+                                (run env (assoc opts :command mode :prompt spoken :snapshot then))))
                             {:status :nothing-said})))))))
 
 (defn -main [& argv]

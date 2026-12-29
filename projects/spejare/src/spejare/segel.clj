@@ -149,12 +149,28 @@
 (defn disarm-agent-seat! [socket]
   (call-if-there socket 'segel.main/set-agent-seat! false))
 
-(defn- dispatch-form [{:keys [move click keys]}]
+(defn focus-window!
+  "Focuses window ID directly in segel when supported."
+  [socket win-id]
+  (call-if-there socket 'segel.main/focus-window! win-id))
+
+(defn- dispatch-form [{:keys [move click button scroll drag keys]}]
   (cond
+    drag (let [{:keys [from to] btn :button} drag
+               btn (or btn 272)]
+           (list 'and
+                 (list* 'segel.main/agent-pointer! from)
+                 (list 'segel.main/agent-button! btn true)
+                 (list* 'segel.main/agent-pointer! to)
+                 (list 'segel.main/agent-button! btn false)))
     (and move click) (list 'and (list* 'segel.main/agent-pointer! move)
                            (list 'segel.main/agent-click! click))
+    (and move scroll) (list 'and (list* 'segel.main/agent-pointer! move)
+                            (list* 'segel.main/agent-scroll! scroll))
     move (list* 'segel.main/agent-pointer! move)
     click (list 'segel.main/agent-click! click)
+    button (list* 'segel.main/agent-button! button)
+    scroll (list* 'segel.main/agent-scroll! scroll)
     keys (list 'every? '(fn [[mods code]] (segel.main/agent-key! mods code)) (list 'quote (vec keys)))))
 
 (defn act!
