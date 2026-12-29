@@ -22,6 +22,58 @@
                                 (swap! ui assoc :error (or (:message d) (:error d) "Request failed")))))))))
       (.catch (fn [e] (swap! ui assoc :error (str e))))))
 
+(defn- md-inline
+  "Inline markdown -> hiccup children: `code`, **bold**, *italic*, [text](http-url)."
+  [text]
+  (let [re #"`([^`]+)`|\*\*(.+?)\*\*|__(.+?)__|\*([^*\s][^*]*?)\*|\[([^\]]+)\]\((https?://[^)\s]+)\)"
+        s (str text)]
+    (loop [pos 0 out []]
+      (let [rx (js/RegExp. (.-source re) "g")
+              _ (set! (.-lastIndex rx) pos)
+              mm (.exec rx s)]
+          (if-not mm
+            (conj out (subs s pos))
+            (let [i (.-index mm)
+                  pre (subs s pos i)
+                  [_ code b1 b2 em lt lu] (vec mm)
+                  node (cond code [:code code]
+                             (or b1 b2) [:strong (or b1 b2)]
+                             em [:em em]
+                             :else [:a {:href lu :target "_blank" :rel "noopener noreferrer"} lt])]
+              (recur (+ i (count (aget mm 0)))
+                     (cond-> out (seq pre) (conj pre) true (conj node)))))))))
+
+(defn- md-heading [[_ hashes txt]]
+  [(keyword (str "h" (min 6 (+ 2 (count hashes))))) (into [:span] (md-inline txt))])
+
+(defn- md-list-item [l] (re-matches #"\s*(?:[-*•]|\d+[.)])\s+(.*)" l))
+
+(defn- md-block [lines]
+  (if (md-list-item (first lines))
+    (into [(if (re-matches #"\s*\d.*" (first lines)) :ol :ul)]
+          (map (fn [l] [:li (into [:span] (md-inline (second (md-list-item l))))]) lines))
+    (into [:p] (interpose [:br] (map #(into [:span] (md-inline %)) lines)))))
+
+(defn- md-block-split [para]
+  (map md-block (partition-by (comp boolean md-list-item) para)))
+
+(defn- md->hiccup
+  "Small safe markdown renderer (no innerHTML): fences, headings, lists, paragraphs."
+  [text]
+  (let [flush (fn [out para] (if (seq para) (into out (md-block-split para)) out))]
+    (loop [ls (str/split-lines (str text)) para [] out []]
+      (if (empty? ls)
+        (into [:div.md] (flush out para))
+        (let [l (first ls)
+              h (re-matches #"(#{1,6})\s+(.*)" l)]
+          (cond
+            (re-matches #"\s*```.*" l)
+            (let [[code more] (split-with #(not (re-matches #"\s*```\s*" %)) (rest ls))]
+              (recur (rest more) [] (conj (flush out para) [:pre.md-code (str/join "\n" code)])))
+            h (recur (rest ls) [] (conj (flush out para) (md-heading h)))
+            (str/blank? l) (recur (rest ls) [] (flush out para))
+            :else (recur (rest ls) (conj para l) out)))))))
+
 (defn- send-desk! [text]
   (when-not (str/blank? text)
     (swap! ui assoc :draft "")
@@ -168,14 +220,14 @@
       (when (empty? (:desk st))
         [:div.msg.utkik
          [:div.msg-head [:span "utkik"]]
-         "Write naturally to one Super-Agent.\n• \"status\" or \"restart all stuck\" -> instant ops (zero tickets).\n• \"design then build <task>\" -> Architect -> Approval -> Implementer under ONE Mission.\n• \"M1 <note>\" / \"approve M1\" -> direct steer or 1-move gate."])
+         (md->hiccup "Write naturally to one Super-Agent.\n• \"status\" or \"restart all stuck\" -> instant ops (zero tickets).\n• \"design then build <task>\" -> Architect -> Approval -> Implementer under ONE Mission.\n• \"M1 <note>\" / \"approve M1\" -> direct steer or 1-move gate.")])
       (for [[i entry] (map-indexed vector (:desk st))]
         [:div.msg {:key i :class (:from entry)}
          [:div.msg-head
           [:span (:from entry)]
           (when-let [mid (:mission-id entry)]
             [:button.msg-link {:on {:click (fn [_] (select-view! mid))}} (str "Open " mid " →")])]
-         (:text entry)])]
+         (md->hiccup (:text entry))])]
      [:div.hint-bar
       (for [s ["status" "sync fleet" "restart all stuck" "design then build zero-flicker tabs"]]
         [:button.chip {:key s :on {:click (fn [_] (send-desk! s))}} s])]
@@ -212,7 +264,7 @@
           [:span (str (:status r) (when (:external-ref r) (str " · " (:external-ref r))))]]
          [:div {:style {:font-size "12.5px" :margin-bottom "6px" :color "var(--muted)"}} (:prompt r)]
          (when-not (str/blank? (str (:output r)))
-           [:pre.run-out (:output r)])
+           (md->hiccup (:output r)))
          (when (:error r)
            [:div {:style {:color "var(--red)" :margin-top "6px" :font-family "var(--mono)"}} (str "ERROR: " (:error r))])])
       (when (seq q)
