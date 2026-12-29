@@ -256,27 +256,24 @@ pub fn drawFrame(
 }
 
 fn drawLens(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
-    // Pure Liquid Glass floating bar: segel supplies the frosted refraction lens,
-    // rounded corner clip, and rim — keep the interior minimal and borderless.
+    // Ultra-minimal pure Liquid Glass bar: zero static chrome, zero placeholder text,
+    // zero hint footer — only the user's live input and a crisp accent caret.
     const pad = sc(24, scale);
     const input_px = fpx(18, scale);
-    const prompt_y = @round(fh * 0.34 - @as(f32, @floatFromInt(input_px)) * 0.35);
+    const input_h: f32 = @floatFromInt(input_px);
+    const text_y = @round((fh - input_h) * 0.5);
+    const tw = @max(sc(80, scale), fw - pad * 2);
 
-    addSpanTop(slot, pad, prompt_y, sc(24, scale), "▸", pal.accent, input_px, .mono_bold, 0);
-    const tx = pad + sc(26, scale);
-    const tw = @max(sc(80, scale), fw - tx - pad);
-    if (app.lens_input.items.len == 0) {
-        addSpanTop(slot, tx, prompt_y, tw, "Capture a task, or Shift+Enter to co-design…", pal.muted, input_px, .prose_italic, 0);
-    } else {
-        addSpanTop(slot, tx, prompt_y, tw - sc(10, scale), app.lens_input.items, pal.fg, input_px, .prose_regular, 0);
-        const char_w = @as(f32, @floatFromInt(input_px)) * 0.60;
-        const caret_x = @min(fw - pad - sc(6, scale), tx + @as(f32, @floatFromInt(app.lens_input.items.len)) * char_w);
-        addRect(slot, caret_x, prompt_y - sc(2, scale), sc(2.2, scale), sc(24, scale), pal.accent, 0, 0, sc(1, scale), 1);
+    if (app.lens_input.items.len > 0) {
+        addSpanTop(slot, pad, text_y, tw - sc(10, scale), app.lens_input.items, pal.fg, input_px, .prose_regular, 0);
     }
+    const char_w = input_h * 0.60;
+    const caret_x = @min(fw - pad - sc(4, scale), pad + @as(f32, @floatFromInt(app.lens_input.items.len)) * char_w);
+    addRect(slot, caret_x, text_y - sc(2, scale), sc(2.2, scale), input_h + sc(4, scale), pal.accent, 0, 0, sc(1, scale), 1);
 
-    // Subtle hairline & minimal keybind cue along the bottom of the glass bar
-    addRect(slot, pad, fh - sc(40, scale), fw - pad * 2, sc(1, scale), pal.border, 0, 0, 0, 0);
-    addSpanTop(slot, pad, fh - sc(29, scale), fw - pad * 2, app.statusText(), pal.muted, fpx(11.5, scale), .mono_regular, 0);
+    if (app.statusText().len > 0) {
+        addSpanTop(slot, pad, fh - sc(22, scale), tw, app.statusText(), pal.red, fpx(11, scale), .mono_regular, 0);
+    }
 }
 
 fn drawPaneFrame(

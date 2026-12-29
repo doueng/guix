@@ -373,7 +373,7 @@
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
 (vm/set-rule! {:name "proofroom-studio" :class "^proofroom$" :workspace proofroom-ws :glass true})
 (vm/set-rule! {:name "proofroom-lens" :class "^proofroom-lens$"
-               :float true :w 760 :h 136 :center true
+               :float true :w 760 :h 84 :center true
                :border-w (or (token :border :card) 1) :border-color (or (token :color :outline) "#45475a")
                :glass (or (token :glass :lens :popup) {:bezel 28 :tint-alpha 0.2})})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"

@@ -74,7 +74,6 @@ pub const App = struct {
             .demo_mode = demo_mode,
         };
         if (lens_mode) {
-            self.setStatus("Enter: dispatch now · Shift+Enter: co-design in Studio · Esc: cancel");
             return self;
         }
         if (demo_mode) {
