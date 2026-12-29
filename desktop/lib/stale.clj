@@ -21,10 +21,9 @@
     :sources ["src/**" "build.zig" "build.zig.zon" "guix.scm" "protocols/**"]
     :by-build true}
    {:id "roder-config" :label "roder remaps" :of-service "roder"
-    :inputs ["/etc/roder"]
-    :fix {:cmd "roder reload" :run [:sh "roder" "reload"]}}
-   {:id "kaj" :label "kaj server" :argv0 #"^kaj$" :arg #"^server$" :profile-bin "kaj"
-    :fix {:cmd "kaj reload (tabs, shells and scrollback stay)" :run [:kaj-reload]}}
+    :inputs ["~/.config/keybindings/remap.edn" "/etc/roder/remap.edn" "/etc/roder"]
+    :fix {:cmd "roder reload" :run [:sh "roder" "reload"] :stamp "roder-config"}}
+   {:id "kaj" :label "kaj server" :argv0 #"^kaj$" :arg #"^server$" :profile-bin "kaj" :own-rows true}
    {:id "tern" :label "Tern" :exe #"/bin/tern$" :profile-bin "tern" :own-rows true}])
 
 (defn store-items [s]
@@ -135,14 +134,24 @@
 
 (def obs-late-ms (* 3 60 1000))
 
-(defn obs-row [{:keys [obs now-ms]}]
+(defn obs-row [{:keys [obs now-ms services]}]
   (when obs
-    (let [age (- now-ms (:last-ms obs))]
-      (row (cond-> {:id "obs-collector" :label "obs collector" :group :home
-                    :running (str "last sample " (quot age 1000) " s ago")}
-             (> age obs-late-ms)
-             (assoc :state :down :why "no sample in the last three minutes"
-                    :fix {:cmd "herd restart obs-collector" :run [:herd :home "obs-collector"]}))))))
+    (let [age (- now-ms (:last-ms obs))
+          has-svc? (some #(and (= :home (:scope %)) (= "obs-collector" (:name %))) services)]
+      (when (or (> age obs-late-ms) (not has-svc?))
+        (row (cond-> {:id "obs-collector" :label "obs collector" :group :home
+                      :running (str "last sample " (quot age 1000) " s ago")}
+               (> age obs-late-ms)
+               (assoc :state :down :why "no sample in the last three minutes"
+                      :fix {:cmd "herd restart obs-collector" :run [:herd :home "obs-collector"]})))))))
+
+(defn system-herd-row [{:keys [system-herd-error]}]
+  (when system-herd-error
+    (row {:id "system:herd" :label "system Shepherd status" :group :system
+          :state :stale
+          :why (str "could not query system services via sudo herd: " system-herd-error)
+          :fix {:cmd "/run/privileged/bin/sudo -n /run/current-system/profile/bin/herd status"
+                :manual "check sudoers / setuid sudo path"}})))
 
 (defn home-row [{:keys [home home-config]}]
   (let [{:keys [active latest verified-ms]} home
@@ -329,11 +338,32 @@
   [argv]
   (boolean (and (some #(str/ends-with? % "/varv-popup") argv) (some #{"--warm"} argv))))
 
+(def ^:private script-interpreters #{"snabb" "bb" "guile" "python3" "node" "bash"})
+
+(defn- script-label [argv]
+  (let [base #(str/replace (str %) #".*/" "")
+        parts (if (and (script-interpreters (base (first argv))) (next argv))
+                (rest argv)
+                argv)]
+    (str/join " " (take 2 (map base parts)))))
+
+(defn- descendant-pids
+  "PIDs in PROCS whose ancestor chain includes any PID in ROOTS."
+  [procs roots]
+  (let [parent-of (into {} (map (juxt :pid :ppid)) procs)]
+    (into (set roots)
+          (for [{:keys [pid]} procs
+                :when (loop [p (parent-of pid) n 0]
+                        (cond (or (nil? p) (<= p 1) (> n 16)) false
+                              (contains? roots p) true
+                              :else (recur (parent-of p) (inc n))))]
+            pid))))
+
 (defn script-rows [facts claimed-pids]
   (for [proc (:procs facts)
         :when (and (seq (:files proc)) (not (claimed-pids (:pid proc))))
         :let [why (proc-why facts nil proc)]]
-    (row (cond-> {:id (str "script:" (:pid proc)) :label (str/join " " (take 2 (map #(str/replace % #".*/" "") (rest (:argv proc)))))
+    (row (cond-> {:id (str "script:" (:pid proc)) :label (script-label (:argv proc))
                   :group :session :pid (:pid proc)}
            why (assoc :state :stale :why why
                       :fix (if (popup-loop? (:argv proc))
@@ -550,18 +580,37 @@
                         :fix {:cmd "fix init.clj and save it: Tern loads it then" :manual "fix init.clj"}))))]))
    procs))
 
+(defn kaj-rows [facts procs]
+  (for [[prof ps] (sort-by (fn [[p _]] (or p "")) (group-by :kaj-profile procs))
+        :let [id (if prof (str "kaj:" prof) "kaj")
+              label (if prof (str "kaj server (" prof ")") "kaj server")
+              stale (keep #(when-let [why (or (profile-why facts "kaj" %) (proc-why facts "kaj" %))] [% why]) ps)
+              r {:id id :label label :group :session :pid (str/join "," (sort (map :pid ps)))
+                 :running (short-name (apply first-item (mapcat #(cons (:exe %) (:argv %)) ps)))}
+              current (some->> (mapcat #(old-items facts %) ps) first (current-of (:closure facts)))
+              fix (if prof
+                    {:cmd (str "KAJ_PROFILE=" prof " kaj reload (tabs, shells and scrollback stay)")
+                     :run [:kaj-reload prof]}
+                    {:cmd "kaj reload (tabs, shells and scrollback stay)"
+                     :run [:kaj-reload]})]]
+    (row (if (empty? stale)
+           r
+           (assoc r :state :stale :why (second (first stale)) :fix fix :current current)))))
+
 (defn assess [facts]
   (let [specs (remove #(or (:of %) (:of-service %)) components)
         procs-of (into {} (for [s specs] [(:id s) (component-procs facts s)]))
         claimed (conj (set (keep :service components)) "varv-super" "varv-host" "switch-restarts")
-        claimed-pids (-> (set (keep :pid (:services facts)))
+        service-pids (set (keep :pid (:services facts)))
+        claimed-pids (-> (descendant-pids (:procs facts) service-pids)
                          (into (map :pid (apply concat (vals procs-of))))
                          (into (keep #(when (varv-role (:argv %)) (:pid %)) (:procs facts))))]
     (vec (concat [(boot-row facts) (system-row facts) (home-row facts)]
-                 (keep identity [(links-row facts) (ca-env-row facts) (obs-row facts) (runtime-row facts)])
+                 (keep identity [(system-herd-row facts) (links-row facts) (ca-env-row facts) (obs-row facts) (runtime-row facts)])
                  (retired-rows facts)
                  (service-rows (update facts :services (partial remove #(and (= :home (:scope %)) (contains? (:retired facts) (:name %))))) claimed)
                  (keep #(component-row facts % procs-of) (remove :own-rows components))
+                 (kaj-rows facts (get procs-of "kaj"))
                  (keep identity (tern-rows facts (get procs-of "tern")))
                  (extension-rows facts)
                  (varv-rows facts)

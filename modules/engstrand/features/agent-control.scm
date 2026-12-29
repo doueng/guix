@@ -27,6 +27,7 @@
       "engstrand ALL=(root) NOPASSWD: "
       (string-join
        (append (list (string-append %herd " status")
+                     (string-append %herd " detailed-status")
                      (string-append %herd " status *")
                      (string-append %guix " offload test /etc/guix/machines.scm")
                      (string-append %guix " offload status /etc/guix/machines.scm"))

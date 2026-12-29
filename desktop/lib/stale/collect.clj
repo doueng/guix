@@ -29,7 +29,8 @@
   (let [s (slurp-or (path ctx "run" which "parameters") "")]
     {:kernel (second (re-find #"\(kernel \"([^\"]+)\"\)" s))
      :initrd (second (re-find #"\(initrd \"([^\"]+)\"\)" s))
-     :args (second (re-find #"\(kernel-arguments \(([^)]*)\)\)" s))}))
+     :args (second (re-find #"\(kernel-arguments \(([^)]*)\)\)" s))
+     :firmware (real (path ctx "run" which "kernel"))}))
 
 (defn- start-ms [ctx btime pid]
   (let [stat (slurp-or (path ctx "proc" (str pid) "stat") nil)
@@ -54,11 +55,17 @@
                :when pid
                :let [argv (remove str/blank? (str/split (slurp-or (str d "/cmdline") "") #"\x00"))]
                :when (seq argv)
-               :let [exe (try (str (fs/read-link (str d "/exe"))) (catch Exception _ nil))
-                     ppid (some->> (slurp-or (str d "/status") "") (re-find #"(?m)^PPid:\s+(\d+)") second parse-long)]]
-           (cond-> {:pid pid :ppid ppid :argv (vec argv) :start-ms (start-ms ctx btime pid) :files (repo-files ctx argv)}
+               :let [argv (vec argv)
+                     exe (try (str (fs/read-link (str d "/exe"))) (catch Exception _ nil))
+                     ppid (some->> (slurp-or (str d "/status") "") (re-find #"(?m)^PPid:\s+(\d+)") second parse-long)
+                     kaj-prof (when (and (= "kaj" (str/replace (first argv) #".*/" "")) (= "server" (second argv)))
+                                (some-> (slurp-or (str d "/environ") "")
+                                        (#(re-find #"(?:^|\x00)KAJ_PROFILE=([^\x00]+)" %))
+                                        second not-empty))]]
+           (cond-> {:pid pid :ppid ppid :argv argv :start-ms (start-ms ctx btime pid) :files (repo-files ctx argv)}
              exe (assoc :exe (str/replace exe #" \(deleted\)$" ""))
-             (and exe (str/ends-with? exe " (deleted)")) (assoc :deleted? true))))))
+             (and exe (str/ends-with? exe " (deleted)")) (assoc :deleted? true)
+             kaj-prof (assoc :kaj-profile kaj-prof))))))
 
 (defn ca-env [ctx procs]
   (vec (for [{:keys [pid argv]} procs
@@ -90,35 +97,77 @@
               names))
           #{} (str/split-lines (slurp-or (path ctx (:home ctx) ".local/state/shepherd/shepherd.log") ""))))
 
+(defn parse-detailed-status
+  "Parse `herd detailed-status` output into {:services [...] :info {name {...}}}.
+  Returns nil when OUT is nil or does not match detailed-status format."
+  [out scope own]
+  (when (and out (re-find #"(?m)^(?:●|\*) Status of \S+:" out))
+    (let [blocks (remove str/blank? (str/split out #"(?m)^(?=(?:●|\*) Status of )"))
+          parsed (for [b blocks
+                       :let [head (first (str/split-lines b))
+                             name (second (re-find #"^(?:●|\*) Status of (\S+):" head))]
+                       :when name
+                       :let [body (first (str/split b #"\nRecent messages"))
+                             running? (boolean (re-find #"(?m)^  It is (?:transient, )?running" body))
+                             transient? (str/includes? body "It is transient")
+                             stopped? (boolean (re-find #"(?m)^  It is stopped\." body))
+                             disabled? (boolean (re-find #"It is disabled\." body))
+                             pid (some->> body (re-find #"(?m)^  Main PID: (\d+)") second parse-long)
+                             command (some->> body (re-find #"(?m)^  Command: (.*)") second)
+                             provides (some->> body (re-find #"(?m)^  Provides: (.*)$") second (re-seq #"\S+"))
+                             requires (some->> body (re-find #"(?m)^  Requires: (.*)$") second (re-seq #"\S+"))
+                             exits (parse-exits body)]]
+                   {:name name
+                    :info {:up? running? :transient? transient? :provides provides :requires requires}
+                    :svc (cond
+                           (and running? pid)
+                           (cond-> {:scope scope :name name :pid pid :command command}
+                             (seq exits) (assoc :exits exits))
+                           stopped?
+                           (cond-> {:scope scope :name name :stopped? true :disabled? disabled?}
+                             (and disabled? (contains? @own name)) (assoc :gave-up? true)
+                             (seq exits) (assoc :exits exits)))})]
+      {:services (vec (keep :svc parsed))
+       :info (into {} (map (juxt :name :info)) parsed)})))
+
+(defn- services-for-scope [ctx scope]
+  (let [herd (fn [& args] (apply (:herd ctx) scope args))
+        own (delay (when (= scope :home) (gave-up ctx)))]
+    (or (try (parse-detailed-status (herd "detailed-status") scope own)
+             (catch Exception _ nil))
+        (let [;; -n caps the exits listed as well as the log lines, so -n 0 would
+              ;; hide a crash loop. Run per-service queries in parallel when falling back.
+              status-of (fn [name] (some-> (herd "status" name "-n" "5") (str/split #"\nRecent messages") first))
+              status (herd "status")
+              started (some->> status (re-find #"(?s)Started:\n(.*?)(\n\S|$)") second
+                               (re-seq #"(?m)^ \+ (\S+)") (map second))
+              stopped (some->> status (re-find #"(?s)Stopped:\n(.*?)(\n\S|$)") second
+                               (re-seq #"(?m)^ - (\S+)") (map second))
+              all-names (distinct (concat started stopped))
+              details (into {} (pmap (fn [n] [n (status-of n)]) all-names))]
+          {:services
+           (vec (concat
+                 (for [name started
+                       :let [out (get details name)
+                             pid (some->> out (re-find #"Main PID: (\d+)") second parse-long)
+                             exits (parse-exits out)]
+                       :when pid]
+                   (cond-> {:scope scope :name name :pid pid
+                            :command (some->> out (re-find #"Command: (.*)") second)}
+                     (seq exits) (assoc :exits exits)))
+                 (for [name stopped
+                       :let [out (get details name)
+                             exits (parse-exits out)
+                             disabled? (boolean (re-find #"It is disabled\." (or out "")))]]
+                   (cond-> {:scope scope :name name :stopped? true :disabled? disabled?}
+                     (and disabled? (contains? @own name)) (assoc :gave-up? true)
+                     (seq exits) (assoc :exits exits)))))
+           :info nil}))))
+
 (defn services [ctx]
-  (vec (for [scope [:system :home]
-             :let [herd (fn [& args] (apply (:herd ctx) scope args))
-                   ;; -n caps the exits listed as well as the log lines, so -n 0 would
-                   ;; hide a crash loop.
-                   status-of (fn [name] (some-> (herd "status" name "-n" "5") (str/split #"\nRecent messages") first))
-                   status (herd "status")
-                   own (delay (when (= scope :home) (gave-up ctx)))
-                   started (some->> status (re-find #"(?s)Started:\n(.*?)(\n\S|$)") second
-                                    (re-seq #"(?m)^ \+ (\S+)") (map second))
-                   stopped (some->> status (re-find #"(?s)Stopped:\n(.*?)(\n\S|$)") second
-                                    (re-seq #"(?m)^ - (\S+)") (map second))]
-             entry (concat
-                    (for [name started
-                          :let [out (status-of name)
-                                pid (some->> out (re-find #"Main PID: (\d+)") second parse-long)
-                                exits (parse-exits out)]
-                          :when pid]
-                      (cond-> {:scope scope :name name :pid pid
-                               :command (some->> out (re-find #"Command: (.*)") second)}
-                        (seq exits) (assoc :exits exits)))
-                    (for [name stopped
-                          :let [out (status-of name)
-                                exits (parse-exits out)
-                                disabled? (boolean (re-find #"It is disabled\." (or out "")))]]
-                      (cond-> {:scope scope :name name :stopped? true :disabled? disabled?}
-                        (and disabled? (contains? @own name)) (assoc :gave-up? true)
-                        (seq exits) (assoc :exits exits))))]
-         entry)))
+  (let [sys (future (services-for-scope ctx :system))
+        home (future (services-for-scope ctx :home))]
+    (into (:services @sys) (:services @home))))
 
 (defn- defined-home-services
   "The names the active Home generation's shepherd.conf defines, or nil when it
@@ -135,38 +184,53 @@
                                                second (re-seq #"\S+")))))
            files))))
 
+(defn- compute-retired [defined listed info]
+  (when-let [unknown (seq (remove (conj defined "root") listed))]
+    (let [gone (set (remove #(or (get-in info [% :transient?])
+                                 (empty? (get-in info [% :provides]))
+                                 (some defined (get-in info [% :provides]))
+                                 (defined (str/join "-" (get-in info [% :provides]))))
+                            unknown))
+          canonical (into {} (for [[n {:keys [provides]}] info, p provides] [p n]))
+          needs (fn needs [seen n]
+                  (reduce (fn [seen r] (if (seen r) seen (needs (conj seen r) r)))
+                          seen (keep canonical (get-in info [n :requires]))))
+          holders (for [n listed :when (and (get-in info [n :up?]) (not (gone n))), r (needs #{} n)] [r n])]
+      (into {} (for [g gone] [g (vec (sort (for [[r n] holders :when (= r g)] n)))])))))
+
 (defn retired
   "Home services the running Shepherd still holds though the active generation
   dropped them (Guix Home only loads the new definitions): a map of name to the
   running services that stay and still need it, directly or not."
-  [ctx]
-  (when-let [defined (defined-home-services ctx)]
-    (let [herd (fn [& args] (apply (:herd ctx) :home args))
-          listed (map second (re-seq #"(?m)^ [-+*!^v] (\S+)" (or (herd "status") "")))]
-      (when-let [unknown (seq (remove (conj defined "root") listed))]
-        (let [info (into {} (for [n listed
-                                  :let [out (or (herd "status" n "-n" "0") "")]]
-                              [n {:up? (boolean (re-find #"(?m)^  It is (transient, )?running" out))
-                                  :transient? (str/includes? out "It is transient")
-                                  :provides (some->> (re-find #"(?m)^  Provides: (.*)$" out) second (re-seq #"\S+"))
-                                  :requires (some->> (re-find #"(?m)^  Requires: (.*)$" out) second (re-seq #"\S+"))}]))
-              gone (set (remove #(or (get-in info [% :transient?])
-                                     (empty? (get-in info [% :provides]))
-                                     (some defined (get-in info [% :provides]))
-                                     (defined (str/join "-" (get-in info [% :provides]))))
-                                unknown))
-              canonical (into {} (for [[n {:keys [provides]}] info, p provides] [p n]))
-              needs (fn needs [seen n]
-                      (reduce (fn [seen r] (if (seen r) seen (needs (conj seen r) r)))
-                              seen (keep canonical (get-in info [n :requires]))))
-              holders (for [n listed :when (and (get-in info [n :up?]) (not (gone n))), r (needs #{} n)] [r n])]
-          (into {} (for [g gone] [g (vec (sort (for [[r n] holders :when (= r g)] n)))])))))))
+  ([ctx] (retired ctx nil))
+  ([ctx home-info]
+   (when-let [defined (defined-home-services ctx)]
+     (if (seq home-info)
+       (compute-retired defined (keys home-info) home-info)
+       (let [herd (fn [& args] (apply (:herd ctx) :home args))
+             listed (map second (re-seq #"(?m)^ [-+*!^v] (\S+)" (or (herd "status") "")))]
+         (when (seq (remove (conj defined "root") listed))
+           (let [info (into {} (pmap (fn [n]
+                                       (let [out (or (herd "status" n "-n" "0") "")]
+                                         [n {:up? (boolean (re-find #"(?m)^  It is (transient, )?running" out))
+                                             :transient? (str/includes? out "It is transient")
+                                             :provides (some->> (re-find #"(?m)^  Provides: (.*)$" out) second (re-seq #"\S+"))
+                                             :requires (some->> (re-find #"(?m)^  Requires: (.*)$" out) second (re-seq #"\S+"))}]))
+                                     listed))]
+             (compute-retired defined listed info))))))))
 
 (defn obs [ctx]
   (let [dir (path ctx (:home ctx) ".local/state/obs")
+        now-ms (System/currentTimeMillis)
         facts-ms (when (= "/" (:root ctx))
-                   (try ((requiring-resolve 'obs.facts/latest-sample-ms))
-                        (catch Exception _ nil)))
+                   (when-let [q (resolve 'snabb.facts/q)]
+                     (try
+                       (or (some-> (q {:find '[(max ?t)] :since (* 1000000 (- now-ms (* 10 60000)))
+                                       :where '[[_ :obs/mem-avail-kb _ ?t]]})
+                                   first :max-t (quot 1000000))
+                           (some-> (q {:find '[(max ?t)] :where '[[_ :obs/mem-avail-kb _ ?t]]})
+                                   first :max-t (quot 1000000)))
+                       (catch Exception _ nil))))
         ts (keep identity (cons facts-ms (keep mtime [(str dir "/obs.db") (str dir "/obs.db-wal")])))]
     (when (seq ts) {:last-ms (apply max ts)})))
 
@@ -243,21 +307,32 @@
 
 (defn- service-code
   "The repo files a daemon's script SCRIPT loads, by mtime: the namespaces it
-  reaches in the lib or src beside its bin, and a project's built helpers,
-  which its src starts by path."
+  reaches in the lib or src beside its bin (plus desktop/lib for project
+  daemons), a project's built helpers, and static web/config assets it reads."
   [ctx script]
-  (let [top (fs/parent (fs/parent (fs/path (:repo ctx) script)))
+  (let [repo-dir (:repo ctx)
+        top (fs/parent (fs/parent (fs/path repo-dir script)))
+        roots (distinct [(fs/path top "lib") (fs/path top "src") (fs/path repo-dir "desktop" "lib")])
         ns-file (memoize (fn [n]
                            (let [rel (str (str/replace (str n) #"[.-]" {"." "/" "-" "_"}) ".clj")]
-                             (some #(let [f (fs/path top % rel)] (when (fs/regular-file? f) (str f))) ["lib" "src"]))))
-        code (loop [seen #{} todo [(str (fs/path (:repo ctx) script))]]
+                             (some #(let [f (fs/path % rel)] (when (fs/regular-file? f) (str f))) roots))))
+        code (loop [seen #{} todo [(str (fs/path repo-dir script))]]
                (if-let [f (peek todo)]
                  (recur (conj seen f)
                         (into (pop todo) (remove seen (keep ns-file (ns-deps (slurp-or f "") ns-file)))))
                  seen))
-        built (when (fs/directory? (fs/path top "src")) (filter fs/regular-file? (fs/glob top "build/*")))]
-    (into {} (for [f (concat code (map str built))]
-               [(str (fs/relativize (:repo ctx) f)) (mtime f)]))))
+        built (when (fs/directory? (fs/path top "src")) (filter fs/regular-file? (fs/glob top "build/*")))
+        extra (cond
+                (= script "desktop/bin/ext-reload")
+                (filter fs/regular-file?
+                        (concat (fs/glob (fs/path repo-dir "desktop/build/chrome/ext-reload/reloader") "**")
+                                [(fs/path repo-dir "desktop/build/chrome/extensions.edn")
+                                 (fs/path repo-dir "desktop/build/chrome/icons/sites.edn")]))
+                (str/ends-with? script "/bin/utkik")
+                (when (fs/directory? (fs/path top "web"))
+                  (filter fs/regular-file? (fs/glob (fs/path top "web") "**"))))]
+    (into {} (for [f (concat code (map str built) (map str extra))]
+               [(str (fs/relativize repo-dir f)) (mtime f)]))))
 
 (defn- with-service-code [ctx services procs]
   (let [service-pid? (set (keep :pid services))]
@@ -304,14 +379,16 @@
                       seen)))
         bb-edn (some-> root (fs/path "bb.edn") rel)
         init (real (path ctx (:home ctx) ".config/varv/init.clj"))
+        web-assets (when (and root (fs/directory? (fs/path root "src/varv/web")))
+                     (map rel (filter fs/regular-file? (fs/glob (fs/path root "src/varv/web") "**"))))
         configs (distinct (map rel (concat (filter fs/regular-file? (fs/glob (fs/path (:repo ctx) "desktop/configs/varv") "**"))
                                            (when (and init (fs/regular-file? init)) [init]))))
         with-edn #(cond-> % bb-edn (conj bb-edn))]
-    {:src (into {} (map (fn [f] [f (mtime (abs f))])) (concat (keys texts) (when bb-edn [bb-edn]) configs))
+    {:src (into {} (map (fn [f] [f (mtime (abs f))])) (concat (keys texts) web-assets (when bb-edn [bb-edn]) configs))
      :ns by-ns
      :deps (into {} (map (fn [[f ns]] [f (set (keep file-of ns))])) deps)
      :reloadable (set (remove #(re-find varv-unsafe (texts %)) (keys texts)))
-     :loads {:controller (with-edn (closure ['varv.main]))
+     :loads {:controller (-> (closure ['varv.main]) with-edn (into web-assets))
              :host (with-edn (closure ['varv.main]))
              :acp (with-edn (closure ['varv.main]))
              :mcp (with-edn (closure ['varv.mcp]))
@@ -337,20 +414,29 @@
 
 (def system-config-globs
   ["modules/engstrand/system/**" "modules/engstrand/asahi/**" "modules/engstrand/build/**"
-   "modules/engstrand/packages/**" "modules/engstrand/config.scm"
-   "modules/engstrand/features/{agent-control,desktop,input,packages,remote-access,socratic,system-design-prep,tailnet-index,tailscale,terminal-mux,video}.scm"
+   "modules/engstrand/packages/**" "modules/engstrand/services/**"
+   "modules/engstrand/config.scm" "modules/engstrand/topology.scm"
+   "modules/engstrand/features/{agent-control,audio,bazel,desktop,disk,input,j313-sched,packages,perf,remote-access,socratic,system-design-prep,tailnet-index,tailscale,terminal-mux,touchid,varv,video}.scm"
    "modules/engstrand/features/tailnet-index.html"
    "desktop/configs/keybindings/remap.edn" "desktop/configs/design/tokens.edn"
    "desktop/configs/segel/wallpaper.jpg"
-   "desktop/build/{greeter,roder,root-helper,segel}/**"
+   "desktop/build/{biogate,greeter,j313-sched,roder,root-helper,segel}/**"
+   "projects/segel/{src,protocols}/**" "projects/segel/{build.zig,build.zig.zon,guix.scm}"
+   "projects/virke/src/**" "projects/virke/{build.zig,build.zig.zon}"
    "desktop/system.scm" "channels.scm" "checkouts.lock" "pins.lock"])
 
 (def home-config-globs
   ["modules/engstrand/features/**" "modules/engstrand/packages/**"
-   "modules/engstrand/asahi/{home-sound,beatdrop,sound,video}.scm"
+   "modules/engstrand/asahi/{home-sound,beatdrop,sound,touchid,video}.scm"
    "modules/engstrand/config.scm"
    "desktop/build/home/fonts.conf"
-   "desktop/build/{beatdrop/pw,obs-sampler}/**"
+   "desktop/build/{beatdrop/pw,factd,obs-sampler}/**"
+   "desktop/build/j313-sched/src/handoff.zig"
+   "desktop/lib/sqlite.clj"
+   "projects/{ane-d,eko,jjui,kaj,skal,snabb,tern,virke}/src/**"
+   "projects/{ane-d,eko,jjui,kaj,skal,snabb,tern,virke}/{build.zig,build.zig.zon,guix.scm}"
+   "projects/snabb/runtime/**"
+   "projects/socratic/{src,resources,subjects}/**"
    "desktop/home.scm" "channels.scm" "checkouts.lock" "pins.lock"])
 
 (defn facts [ctx]
@@ -360,13 +446,33 @@
         home-gen (try (str (fs/read-link home-link)) (catch Exception _ nil))
         current (real (path ctx "run/current-system"))
         home-active (real (path ctx (:home ctx) ".guix-home"))
-        procs (future (procs ctx))
-        services (future (services ctx))
-        procs (future (with-service-code ctx @services @procs))
-        system-closure (future (some-> current ((:requisites ctx)) set))
-        closure (future (let [sc @system-closure
-                              hc (some-> home-active ((:requisites ctx)))]
-                          (when (or sc hc) (into (or sc #{}) hc))))]
+        procs-f (future (procs ctx))
+        sys-svc-f (future (services-for-scope ctx :system))
+        home-svc-f (future (services-for-scope ctx :home))
+        services-f (future (into (:services @sys-svc-f) (:services @home-svc-f)))
+        retired-f (future (retired ctx (:info @home-svc-f)))
+        procs-enriched-f (future (with-service-code ctx @services-f @procs-f))
+        closure-f (if-let [both-fn (:requisites-both ctx)]
+                    (future (some-> (both-fn current home-active) set))
+                    (let [sc-f (future (some-> current ((:requisites ctx)) set))
+                          hc-f (future (some-> home-active ((:requisites ctx)) set))]
+                      (future (let [sc @sc-f hc @hc-f]
+                                (when (or sc hc) (into (or sc #{}) hc))))))
+        config-f (future (newest (:repo ctx) system-config-globs))
+        home-config-f (future (newest (:repo ctx) home-config-globs))
+        agy-turns-f (future (cond
+                              (:agy-turns ctx) ((:agy-turns ctx))
+                              (:utkik-list ctx) (agy-turns ((:utkik-list ctx)))))
+        links-f (future (links ctx))
+        obs-f (future (obs ctx))
+        extensions-f (future (extensions ctx))
+        runtime-f (future (when-let [f (:runtime ctx)] (f)))
+        segel-f (future (when-let [f (:segel-builds ctx)] (f)))
+        tern-f (future (tern ctx))
+        varv-f (future (varv ctx @procs-enriched-f))
+        ca-env-f (future (ca-env ctx @procs-enriched-f))
+        services-val @services-f
+        sys-herd-err (when-let [err-atom (:system-herd-error ctx)] @err-atom)]
     {:now-ms (System/currentTimeMillis)
      :boot {:current (boot-params ctx "current-system") :booted (boot-params ctx "booted-system")}
      :system (let [verified (path ctx (:home ctx) ".local/state/guix-switch/system-verified")]
@@ -374,20 +480,21 @@
                 :generation-ms (when gen (mtime (str (fs/path (fs/parent system-link) gen))))
                 :verified-ms (when (and current (= current (str/trim (slurp-or verified ""))))
                                (mtime verified))})
-     :config (newest (:repo ctx) system-config-globs)
-     :home-config (newest (:repo ctx) home-config-globs)
+     :config @config-f
+     :home-config @home-config-f
      :home (let [verified (path ctx (:home ctx) ".local/state/guix-switch/home-verified")]
              {:active home-active
               :latest (real home-link)
               :generation-ms (when home-gen (mtime (str (fs/path (fs/parent home-link) home-gen))))
               :verified-ms (when (and home-active (= home-active (str/trim (slurp-or verified ""))))
                              (mtime verified))})
-     :closure @closure
-     :services @services
-     :retired (retired ctx)
-     :agy-turns (when-let [f (:utkik-list ctx)] (agy-turns (f)))
-     :procs @procs
-     :ca-env (ca-env ctx @procs)
+     :closure @closure-f
+     :services services-val
+     :system-herd-error sys-herd-err
+     :retired @retired-f
+     :agy-turns @agy-turns-f
+     :procs @procs-enriched-f
+     :ca-env @ca-env-f
      :sources (into {} (for [{:keys [id sources inputs source-root source-env]} stale/components
                              :let [root (or (some-> source-env System/getenv not-empty)
                                             (some->> source-root (expand ctx)))
@@ -395,8 +502,10 @@
                                    hit (or (when (and sources root (fs/directory? root))
                                              (some-> (newest root sources) (update 0 #(str root "/" %))))
                                            (when (and sources (not source-root)) (newest (:repo ctx) sources))
-                                           (last (sort-by second (keep (fn [p] (let [p (path ctx (expand ctx p))]
-                                                                                 (some->> (mtime p) (vector p))))
+                                           (last (sort-by second (keep (fn [p]
+                                                                         (let [p (path ctx (expand ctx p))
+                                                                               target (or (real p) p)]
+                                                                           (some->> (mtime target) (vector p))))
                                                                        inputs))))]
                              :when hit]
                          [id hit]))
@@ -405,13 +514,13 @@
                                   :let [r (real (path ctx (:home ctx) ".guix-home/profile/bin" b))]
                                   :when r]
                               [b r]))
-     :links (links ctx)
+     :links @links-f
      :restartable (restartable (:repo ctx))
      :switch-restarted (switch-restarted (:repo ctx))
      :switch-restarts (switch-restarts ctx)
-     :obs (obs ctx)
-     :extensions (extensions ctx)
-     :runtime (when-let [f (:runtime ctx)] (f))
-     :segel (when-let [f (:segel-builds ctx)] (f))
-     :varv (varv ctx @procs)
-     :tern (tern ctx)}))
+     :obs @obs-f
+     :extensions @extensions-f
+     :runtime @runtime-f
+     :segel @segel-f
+     :varv @varv-f
+     :tern @tern-f}))

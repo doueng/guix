@@ -293,7 +293,58 @@
       (let [l (runtime-dir/leftovers d "chrome --user-data-dir=/tmp/held-1/profile" (System/currentTimeMillis))]
         (fs/delete-tree d)
         (= #{["roder-e2e1" 3]}
-           (set (map (juxt #(str (fs/file-name (:path %))) :bytes) l)))))]])
+           (set (map (juxt #(str (fs/file-name (:path %))) :bytes) l)))))]
+
+   ["per-profile kaj rows reload default and named profiles independently, script-rows skips service children and names native binaries, system-herd-error surfaces, and parse-detailed-status handles running/stopped/timers"
+    (let [kaj-cur (str (item "kaj-0.1") "/bin/kaj")
+          kaj-old (str (str/replace (item "kaj-0.1") "aaaa" "cccc") "/bin/kaj")
+          f-kaj (-> base
+                    (update :closure conj (item "kaj-0.1"))
+                    (assoc-in [:profile-bins "kaj"] kaj-cur)
+                    (update :procs conj {:pid 30 :start-ms 1 :exe kaj-cur :argv [kaj-cur "server"]})
+                    (update :procs conj {:pid 31 :start-ms 1 :exe kaj-old :argv [kaj-old "server"] :kaj-profile "drop"}))
+          f-kids (-> base
+                     (with-service :home "utkik")
+                     (update :procs conj {:pid 101 :ppid 100 :start-ms 1000 :argv ["/r/projects/utkik/build/utkik-core"]
+                                          :files {"projects/utkik/build/utkik-core" 500}})
+                     (update :procs conj {:pid 102 :ppid 1 :start-ms 1000 :argv ["/r/projects/tool/bin/helper"]
+                                          :files {"projects/tool/bin/helper" 500}}))
+          f-herr (assoc base :system-herd-error "sudo: must be owned by uid 0")
+          f-obs-dedup (-> (with-service (assoc base :now-ms 1000000 :obs {:last-ms 990000}) :home "obs-collector"))
+          det (collect/parse-detailed-status
+               (str "● Status of view:\n  It is running since 03:38:05 AM.\n  Main PID: 42\n  Command: /bin/view serve\n  Provides: view\n  Requires: dbus\n"
+                    "● Status of builder-alert:\n  Timed service.\n  It is enabled.\n  Provides: builder-alert\n"
+                    "● Status of oneshot-x:\n  It is stopped (one-shot).\n  Provides: oneshot-x\n"
+                    "● Status of bad:\n  It is stopped.\n  It is disabled.\n  Provides: bad\n")
+               :home (delay #{"bad"}))]
+      (and (not (stale? (row f-kaj "kaj")))
+           (stale? (row f-kaj "kaj:drop"))
+           (= [:kaj-reload "drop"] (get-in (row f-kaj "kaj:drop") [:fix :run]))
+           (nil? (row f-kids "script:101"))
+           (= "helper" (:label (row f-kids "script:102")))
+           (stale? (row f-herr "system:herd"))
+           (nil? (row f-obs-dedup "obs-collector"))
+           (= 2 (count (:services det)))
+           (= #{42} (set (keep :pid (:services det))))
+           (= #{"bad"} (set (map :name (filter :stopped? (:services det)))))
+           (:gave-up? (first (filter :stopped? (:services det))))
+           (= #{"view" "builder-alert" "oneshot-x" "bad"} (set (keys (:info det))))))]
+
+   ["roder-config follows symlink target mtime for ~/.config/keybindings/remap.edn"
+    (let [d (str (fs/create-temp-dir {:prefix "roder-sym"}))]
+      (try
+        (let [target (str d "/repo/remap.edn")
+              link (str d "/home/me/.config/keybindings/remap.edn")]
+          (fs/create-dirs (str d "/proc"))
+          (fs/create-dirs (fs/parent target))
+          (fs/create-dirs (fs/parent link))
+          (spit target "{}")
+          (fs/create-sym-link link target)
+          (fs/set-last-modified-time target (java.nio.file.attribute.FileTime/fromMillis 9000))
+          (let [f (collect/facts {:root d :repo (str d "/repo") :home "/home/me" :user "me"
+                                  :herd (fn [_ & _] nil) :requisites (fn [_] [])})]
+            (= 9000 (second (get-in f [:sources "roder-config"])))))
+        (finally (fs/delete-tree d))))]])
 
 (def fake (str (fs/create-temp-dir {:prefix "stale-test"})))
 (def repo (str fake "/repo"))

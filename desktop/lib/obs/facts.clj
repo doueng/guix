@@ -23,11 +23,16 @@
           first :min-t (quot 1000000)))
 
 (defn latest-sample-ms
-  "Epoch ms of the newest :obs/mem-avail-kb fact, or nil."
-  ([] (latest-sample-ms q))
-  ([query]
-   (some-> (query {:find '[(max ?t)] :where '[[_ :obs/mem-avail-kb _ ?t]]})
-           first :max-t (quot 1000000))))
+  "Epoch ms of the newest :obs/mem-avail-kb fact, or nil.
+  Queries the recent 10-minute window first before falling back to an unbounded
+  scan so fresh hosts avoid scanning full fact history."
+  ([] (latest-sample-ms q (System/currentTimeMillis)))
+  ([query] (latest-sample-ms query (System/currentTimeMillis)))
+  ([query now-ms]
+   (or (some-> (query {:find '[(max ?t)] :since (ns-of (- now-ms (* 10 60000))) :where '[[_ :obs/mem-avail-kb _ ?t]]})
+               first :max-t (quot 1000000))
+       (some-> (query {:find '[(max ?t)] :where '[[_ :obs/mem-avail-kb _ ?t]]})
+               first :max-t (quot 1000000)))))
 
 (defn- labels
   "Entity to process label. Every sample asserts the label again, so joining it

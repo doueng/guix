@@ -36,7 +36,7 @@
   (boolean (or (re-matches #"com\.google\.Chrome\.[A-Za-z0-9]{6}" name)
               (re-matches #"\.X11-unix|\.ICE-unix" name))))
 
-(defn leftovers [dir held now-ms]
+(defn- candidate-leftovers [dir now-ms]
   (let [cutoff (- now-ms idle-ms)]
     (vec (for [app (try (fs/list-dir (fs/path dir ".flatpak")) (catch Exception _ []))
                :let [tmp (fs/path app "tmp")]
@@ -44,14 +44,22 @@
                e (try (fs/list-dir tmp) (catch Exception _ []))
                :let [name (str (fs/file-name e))]
                :when (and (not (singleton? name))
-                          (< (mtime e) cutoff)
-                          (not (str/includes? held name)))]
-           {:path (str e) :bytes (bytes-of e)}))))
+                          (< (mtime e) cutoff))]
+           [e name]))))
+
+(defn leftovers [dir held now-ms]
+  (let [cands (candidate-leftovers dir now-ms)]
+    (if (empty? cands)
+      []
+      (let [held-str (if (fn? held) (held) held)]
+        (vec (for [[e name] cands
+                   :when (not (str/includes? held-str name))]
+               {:path (str e) :bytes (bytes-of e)}))))))
 
 (defn facts
   ([] (facts (dir) "/proc"))
   ([dir proc-root]
    (when (fs/directory? dir)
-     (let [l (leftovers dir (held proc-root) (System/currentTimeMillis))]
+     (let [l (leftovers dir #(held proc-root) (System/currentTimeMillis))]
        (merge {:dir dir :leftover-bytes (reduce + 0 (map :bytes l)) :leftover-count (count l)}
               (usage dir))))))

@@ -1,5 +1,6 @@
 #!/usr/bin/env snabb
 (require '[babashka.classpath :as classpath]
+         '[babashka.http-client :as http]
          '[bencode.core :as bencode]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
@@ -13,15 +14,72 @@
               (some-> (try (fs/real-path (fs/path (System/getenv "HOME") ".local/bin/stale")) (catch Exception _ nil))
                       fs/parent fs/parent fs/parent str)
               here))
-(require '[stale] '[stale.collect :as collect] '[session] '[obs.span :as span])
+(require '[stale] '[stale.collect :as collect] '[segel-ipc] '[session] '[obs.span :as span])
 
 (defn run [argv & [opts]]
   (try (apply p/sh (merge {:continue true :in ""} opts) argv)
        (catch Exception e {:exit 127 :out "" :err (ex-message e)})))
 
 (def herd-bin "/run/current-system/profile/bin/herd")
+(def sudo-bin (if (fs/executable? "/run/privileged/bin/sudo") "/run/privileged/bin/sudo" "sudo"))
+(def cache-dir (str (or (not-empty (System/getenv "XDG_CACHE_HOME"))
+                        (str (System/getenv "HOME") "/.cache"))
+                    "/stale"))
+(def system-herd-error (atom nil))
 
 (declare segel-builds)
+
+(defn- store-hash [p]
+  (when (and p (>= (count p) 43) (str/starts-with? p "/gnu/store/"))
+    (subs p 11 43)))
+
+(defn- requisites-sqlite [paths]
+  (when (and (seq paths) (fs/readable? "/var/guix/db/db.sqlite"))
+    (let [quoted (str/join ", " (map #(str "'" (str/replace % "'" "''") "'") paths))
+          q (str "WITH RECURSIVE req(id) AS ("
+                 "SELECT id FROM ValidPaths WHERE path IN (" quoted ") "
+                 "UNION SELECT r.reference FROM Refs r JOIN req ON r.referrer = req.id) "
+                 "SELECT v.path FROM ValidPaths v JOIN req ON v.id = req.id;")
+          {:keys [exit out]} (run ["sqlite3" "-readonly" "/var/guix/db/db.sqlite" q])]
+      (when (and (zero? exit) (not (str/blank? out)))
+        (remove str/blank? (str/split-lines out))))))
+
+(defn- requisites-both [sys-path home-path]
+  (let [paths (vec (remove str/blank? [sys-path home-path]))]
+    (when (seq paths)
+      (let [key (str/join "-" (map #(or (store-hash %) "none") paths))
+            cache-file (str cache-dir "/closure-" key ".txt")]
+        (or (when (fs/regular-file? cache-file)
+              (try (let [lines (remove str/blank? (str/split-lines (slurp cache-file)))]
+                     (when (seq lines) lines))
+                   (catch Exception _ nil)))
+            (let [guix (or (System/getenv "GUIX") (str (System/getenv "HOME") "/.config/guix/current/bin/guix"))
+                  lines (or (requisites-sqlite paths)
+                            (let [{:keys [exit out]} (run (into [guix "gc" "-R"] paths))]
+                              (when (zero? exit) (remove str/blank? (str/split-lines out)))))]
+              (when (seq lines)
+                (try
+                  (fs/create-dirs cache-dir)
+                  (let [tmp (str cache-file "." (.pid (java.lang.ProcessHandle/current)) ".tmp")]
+                    (spit tmp (str (str/join "\n" lines) "\n"))
+                    (fs/move tmp cache-file {:replace-existing true :atomic-move true}))
+                  (catch Exception _ nil))
+                lines)))))))
+
+(defn- agy-turns-http []
+  (try
+    (let [data (or (not-empty (System/getenv "XDG_DATA_HOME")) (str (System/getenv "HOME") "/.local/share"))
+          dir (str data "/utkik")
+          port (some-> (try (slurp (str dir "/port")) (catch Exception _ nil)) str/trim parse-long)
+          tok (some-> (try (slurp (str dir "/token")) (catch Exception _ nil)) str/trim)]
+      (when (and port tok)
+        (let [{:keys [status body]} (http/get (str "http://127.0.0.1:" port "/api/state")
+                                              {:headers {"Authorization" (str "Bearer " tok)}
+                                               :timeout 2000 :throw false})]
+          (when (= 200 status)
+            (let [items (get-in (json/parse-string body true) [:fleet-snapshot :agy])]
+              (count (filter #(#{"working" "on-you"} (:status %)) items)))))))
+    (catch Exception _ nil)))
 
 (def ctx
   {:root "/" :repo repo :home (System/getenv "HOME")
@@ -31,12 +89,22 @@
    :super-dir (let [data (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share"))]
                 (str (if (and (not (fs/exists? (str data "/varv"))) (fs/exists? (str data "/bbh"))) (str data "/bbh") (str data "/varv"))
                      "/super"))
+   :system-herd-error system-herd-error
    :herd (fn [scope & args]
-           (let [{:keys [exit out]} (run (if (= scope :system) (into ["sudo" "-n" herd-bin] args) (into ["herd"] args)))]
-             (when (zero? exit) out)))
+           (let [{:keys [exit out err]} (run (if (= scope :system) (into [sudo-bin "-n" herd-bin] args) (into ["herd"] args)))]
+             (if (zero? exit)
+               (do (when (= scope :system) (reset! system-herd-error nil))
+                   out)
+               (do (when (and (= scope :system) (= ["status"] (vec args)))
+                     (reset! system-herd-error (or (not-empty (str/trim (str err out))) (str "exit " exit))))
+                   nil))))
    :runtime (fn [] ((requiring-resolve 'runtime-dir/facts)))
    :segel-builds (fn [] (segel-builds))
-   :utkik-list (fn [] (let [{:keys [exit out]} (run ["timeout" "5" "utkik" "list" "--source" "agy"])] (when (zero? exit) out)))
+   :agy-turns (fn []
+                (or (agy-turns-http)
+                    (let [{:keys [exit out]} (run ["timeout" "5" "utkik" "list" "--source" "agy"])]
+                      (when (zero? exit) (collect/agy-turns out)))))
+   :requisites-both requisites-both
    :requisites (fn [item]
                  (let [guix (or (System/getenv "GUIX") (str (System/getenv "HOME") "/.config/guix/current/bin/guix"))
                        {:keys [exit out]} (run [guix "gc" "-R" item])]
@@ -50,12 +118,34 @@
   (let [v (try (clojure.edn/read-string (str s)) (catch Exception _ nil))]
     (when (and (map? v) (:core v)) v)))
 
+(defn- cached-segel-profile-build []
+  (when-let [real-bin (try (str (fs/real-path segel-bin)) (catch Exception _ nil))]
+    (let [h (or (store-hash real-bin) "local")
+          cache-file (str cache-dir "/segel-build-" h ".edn")]
+      (or (when (fs/regular-file? cache-file)
+            (edn-map (try (slurp cache-file) (catch Exception _ nil))))
+          (when-let [v (edn-map (:err (run [real-bin "--build-info"])))]
+            (try (fs/create-dirs cache-dir) (spit cache-file (pr-str v)) (catch Exception _ nil))
+            v)))))
+
+(defn- segel-running-build []
+  (when-let [sock (get env "SEGEL_SOCKET")]
+    (or (try (binding [segel-ipc/*socket* sock]
+               (edn-map (segel-ipc/ctl '(segel.main/build-info))))
+             (catch Exception _ nil))
+        (edn-map (:out (run ["timeout" "3" segel-bin "ctl" "(segel.main/build-info)"] {:extra-env env}))))))
+
 (defn segel-builds []
   (when (fs/exists? segel-bin)
-    {:profile (when (zero? (:exit (run ["grep" "-qaF" "-e" "--build-info" segel-bin])))
-                (edn-map (:err (run [segel-bin "--build-info"]))))
-     :running (when (get env "SEGEL_SOCKET")
-                (edn-map (:out (run ["timeout" "3" segel-bin "ctl" "(segel.main/build-info)"] {:extra-env env}))))}))
+    {:profile (cached-segel-profile-build)
+     :running (segel-running-build)}))
+
+(defn- snapshot-segel-windows! [spec]
+  (when-let [sock (get env "SEGEL_SOCKET")]
+    (try (binding [segel-ipc/*socket* sock]
+           (segel-ipc/ctl (list 'when-let ['f '(resolve 'segel.main/snapshot-for-reload!)]
+                                (list 'f spec))))
+         (catch Exception _ nil))))
 
 (defn shown [s n] (let [s (str s)] (if (> (count s) n) (str (subs s 0 (dec n)) "…") s)))
 
@@ -104,10 +194,18 @@
       {:exit 1 :err "no live segel session to start it in"}
       :else
       (do @(p/process (into ["setsid" "-f"] argv) {:extra-env env :out :discard :err :discard :in ""})
-          (Thread/sleep 2000)
-          (if (seq (remove (disj before (str pid)) (running)))
-            {:exit 0}
-            {:exit 1 :err (str "it exited at once: " (str/join " " argv))})))))
+          (let [deadline (+ (System/currentTimeMillis) 2000)
+                old (disj before (str pid))
+                fresh (loop []
+                        (let [seen (seq (remove old (running)))]
+                          (cond
+                            seen seen
+                            (< (System/currentTimeMillis) deadline) (do (Thread/sleep 50) (recur))
+                            :else nil)))]
+            (when fresh (Thread/sleep 200))
+            (if (and fresh (seq (remove old (running))))
+              {:exit 0}
+              {:exit 1 :err (str "it exited at once: " (str/join " " argv))}))))))
 
 (defn nrepl-eval [port-file code]
   (try
@@ -204,9 +302,9 @@
 (defn perform! [[op & args]]
   (case op
     :herd (let [[scope name] args]
-            (run (if (= scope :system) ["sudo" "-n" herd-bin "restart" name] ["herd" "restart" name])))
+            (run (if (= scope :system) [sudo-bin "-n" herd-bin "restart" name] ["herd" "restart" name])))
     :herd-enable-start (let [[scope name] args
-                             cmd (fn [action] (if (= scope :system) ["sudo" "-n" herd-bin action name] ["herd" action name]))
+                             cmd (fn [action] (if (= scope :system) [sudo-bin "-n" herd-bin action name] ["herd" action name]))
                              r (run (cmd "enable"))]
                          (if (zero? (:exit r)) (run (cmd "start")) r))
     :herd-unload (run ["herd" "unload" "root" (first args)])
@@ -220,38 +318,65 @@
     :tern-restart (tern-restart! (first args))
     :tern-reload (tern-reload! (first args))
     :segel-reload (run [segel-bin "reload"] {:extra-env env})
-    :kaj-reload (let [r (run ["kaj" "reload"] {:extra-env env})]
+    :kaj-reload (let [prof (first args)
+                      e (cond-> env prof (assoc "KAJ_PROFILE" prof))
+                      _ (when (nil? prof) (snapshot-segel-windows! {:classes ["dev.engstrand.KajPane"]}))
+                      r (run ["kaj" "reload"] {:extra-env e})]
                   (if (= kaj-reload-no-handoff-exit (:exit r))
                     {:exit 0 :scheduled (str (str/trim (str (:out r))) "; " stale/kaj-restart-manual)}
                     r))))
 
 (def only (seq (rest *command-line-args*)))
 
+(def ^:private pass2-trigger-ops #{:stow :herd-unload :segel-reload :kaj-reload})
+
+(defn- run-fix! [r]
+  (let [t0 (System/currentTimeMillis)
+        res (perform! (get-in r [:fix :run]))
+        {:keys [exit out err scheduled]} res]
+    (span/record! "stale.refresh-fix" t0 (- (System/currentTimeMillis) t0)
+                  {:status (if (zero? exit) "ok" "error") :attrs {:component (:id r) :cmd (get-in r [:fix :cmd])}})
+    (when (and (zero? exit) (not scheduled))
+      (when-let [stamp-id (get-in r [:fix :stamp])]
+        (collect/stamp! ctx stamp-id t0)))
+    (locking *out*
+      (println (str "refresh: " (:label r) ": " (get-in r [:fix :cmd]) " ... "
+                    (cond (not (zero? exit)) (str "failed: " (str/trim (str err out)))
+                          scheduled scheduled
+                          :else "ok")))
+      (flush))
+    {:id (:id r) :op (first (get-in r [:fix :run])) :ok? (zero? exit)}))
+
 (defn refresh-pass! [tried]
+  (reset! tern-asked {})
   (let [rows (stale/assess (collect/facts ctx))
         {:keys [auto]} (stale/summary rows)
-        runs (doall
-              (for [r auto :when (and (not (tried (:id r))) (or (not only) (some #(str/starts-with? (:id r) %) only)))]
-                (let [t0 (System/currentTimeMillis)
-                      _ (do (print (str "refresh: " (:label r) ": " (get-in r [:fix :cmd]) " ... ")) (flush))
-                      {:keys [exit out err scheduled]} (perform! (get-in r [:fix :run]))]
-                  (span/record! "stale.refresh-fix" t0 (- (System/currentTimeMillis) t0)
-                                {:status (if (zero? exit) "ok" "error") :attrs {:component (:id r) :cmd (get-in r [:fix :cmd])}})
-                  (cond (not (zero? exit)) (println (str "failed: " (str/trim (str err out))))
-                        scheduled (println scheduled)
-                        :else (do (collect/stamp! ctx (or (get-in r [:fix :stamp]) (:id r)) t0) (println "ok")))
-                  {:id (:id r) :ok? (zero? exit)})))]
-    {:rows rows :runs runs}))
+        todo (vec (for [r auto :when (and (not (tried (:id r))) (or (not only) (some #(str/starts-with? (:id r) %) only)))] r))
+        ;; Run :stow first (linking configs can affect later reloads), then run
+        ;; :tern-restart before :tern-reload (shared request.edn), and run independent fixes concurrently.
+        stow-fixes (filterv #(= :stow (first (get-in % [:fix :run]))) todo)
+        rest-fixes (remove #(= :stow (first (get-in % [:fix :run]))) todo)
+        tern-reloads (filterv #(= :tern-reload (first (get-in % [:fix :run]))) rest-fixes)
+        parallel-fixes (vec (remove #(= :tern-reload (first (get-in % [:fix :run]))) rest-fixes))
+        runs1 (mapv run-fix! stow-fixes)
+        futs (mapv #(future (run-fix! %)) parallel-fixes)
+        runs2 (mapv deref futs)
+        runs3 (mapv run-fix! tern-reloads)]
+    {:rows rows :runs (vec (concat runs1 runs2 runs3))}))
 
 (defn refresh! []
   (let [{first-rows :rows first-runs :runs} (refresh-pass! #{})
-        ;; Only run a second pass + final collect when pass 1 actually restarted/fixed something.
+        ;; Only run a second pass when pass 1 executed a fix that can unlock follow-up work
+        ;; (e.g. :stow linking new configs, :herd-unload, or :segel-reload/:kaj-reload).
         [all-runs rows]
-        (if (empty? first-runs)
-          [first-runs first-rows]
+        (cond
+          (empty? first-runs) [first-runs first-rows]
+          (some #(pass2-trigger-ops (:op %)) first-runs)
           (let [first-ids (set (map :id first-runs))
                 {second-runs :runs} (refresh-pass! first-ids)]
-            [(concat first-runs second-runs) (stale/assess (collect/facts ctx))]))]
+            [(concat first-runs second-runs) (stale/assess (collect/facts ctx))])
+          :else
+          [first-runs (stale/assess (collect/facts ctx))])]
     (when (seq all-runs) (println))
     (print-stale rows)
     (when (some (complement :ok?) all-runs) (System/exit 1))))
