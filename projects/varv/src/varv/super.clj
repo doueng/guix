@@ -408,6 +408,10 @@
         (.update md (fs/read-all-bytes f)))
       (apply str (map #(format "%02x" %) (.digest md))))))
 
+(defn- conversation-root [{:keys [conversations]} id]
+  (let [dir (conversation/dir conversations id)]
+    (if (fs/exists? dir) (conversation/root dir) dir)))
+
 (defn- final-worker
   [st t]
   (let [w (get-in st [:workers (or (:worker t) (peek (:history t)))])]
@@ -427,6 +431,16 @@
     (cond-> (assoc t :final-from worker :final-preview preview)
       full (assoc :final text))
     t))
+
+(defn- with-writing
+  "T with :writing true while its finished Worker is still in the turn that ended
+  it. A Worker writes its report after super-done!, so until then :final is
+  missing or an earlier message."
+  [c st t]
+  (let [w (final-worker st t)
+        agent (when w (try (inbox/agent (conversation-root c (:conversation w)))
+                           (catch java.io.IOException _ nil)))]
+    (cond-> t (:busy agent) (assoc :writing true))))
 
 (defn- with-final-marker
   [st t]
@@ -520,7 +534,9 @@
                     t (some->> (get-in st [:threads id]) (model/thread-view st))
                     of (fn [kind order] (vec (sort-by order (keep #(when (= id (:thread %)) (model/linked st kind (:id %))) (vals (kind st))))))]
                 (when t
-                  (cond-> (assoc (with-final c st true t) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation)
+                  ;; :writing before :final: read the other way round, a turn that
+                  ;; ends in between would pass off an old message as the report.
+                  (cond-> (assoc (with-final c st true (with-writing c st t)) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation)
                                  :followups (model/followups-view st {:thread id :now ((:now c))}))
                     events (assoc :events (locking db (store/events db 0 id))))))
       :followups (model/followups-view st (assoc args :now ((:now c))))
@@ -831,10 +847,6 @@
       (.write out (pr-str response))
       (.write out "\n")
       (.flush out))))
-
-(defn- conversation-root [{:keys [conversations]} id]
-  (let [dir (conversation/dir conversations id)]
-    (if (fs/exists? dir) (conversation/root dir) dir)))
 
 (defn- repl-dirs
   [c id]

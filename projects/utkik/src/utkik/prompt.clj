@@ -149,7 +149,8 @@ Always quote these exact forms (never invent syntax like `@provider agy`):
         provs (:providers state)
         ms (take 15 (:missions state))
         snap (:fleet-snapshot state)
-        recent (take-last 12 (:desk state))]
+        recent (take-last 12 (:desk state))
+        asked (set (map str/upper-case (re-seq #"(?i)\bM\d+\b" (str question))))]
     (str
      "# Live Desk State\n"
      "- Policy: accept-mode=" (some-> (:accept-mode p) name)
@@ -188,7 +189,7 @@ Always quote these exact forms (never invent syntax like `@provider agy`):
                     open-gate? (and gate (= :open (:state gate)))
                     detail (cond
                              (:error last-r) (str "err=" (clip-one-line (:error last-r) 120))
-                             (not (str/blank? (str (:output last-r)))) (str "last=" (clip-one-line (:output last-r) 120))
+                             (not (str/blank? (str (:output last-r)))) (str "last=" (clip-one-line (:output last-r) (if (asked (:id m)) 6000 120)))
                              :else nil)]]
           (str "  * " (:id m)
                " [" (some-> (:phase m) name) "/" (some-> (:attention m) name)

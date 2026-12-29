@@ -1147,9 +1147,9 @@
                       mres2 (when (= :verifying (:ok mres)) (core/step-mission :verifying :pass-verify false))
                       e-ph2 (when (:ok mres2) (ev signal :mission/phase-changed mid {:phase (:ok mres2)}))
                       s3 (if e-ph2 (apply-events s2 [e-ph2]) s2)
-                      short-sum (let [t (str/trim (str (or summary output "Done.")))]
-                                  (if (> (count t) 180) (str (subs t 0 179) "…") t))
-                      reply (str "✓ " mid " finished (" run-id " [" (name provider) "]): " short-sum)
+                      result (str/trim (or (first (remove str/blank? [output summary])) "Done."))
+                      reply (str "✓ " mid " finished (" run-id " [" (name provider) "]):"
+                                 (if (str/includes? result "\n") "\n\n" " ") result)
                       e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
                       s4 (apply-events s3 [e-d])]
                   {:state s4

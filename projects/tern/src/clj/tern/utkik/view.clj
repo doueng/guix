@@ -241,7 +241,8 @@
                           (str/includes? low "stuck") "stuck"
                           (str/includes? low "approv") "ask"
                           :else "system")
-      (= :utkik f) (cond (or (str/starts-with? (str text) "✖ ")
+      (= :utkik f) (cond (str/starts-with? (str text) "✓ ") "utkik"
+                         (or (str/starts-with? (str text) "✖ ")
                              (str/starts-with? low "error")
                              (str/starts-with? low "desk assistant error")
                              (str/includes? low " failed ")) "error"

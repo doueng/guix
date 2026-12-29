@@ -341,6 +341,17 @@
     (when (zero? (:exit r))
       (:ok (edn/read-string (:out r))))))
 
+(defn- varv-thread-written
+  "The thread's state once its finished Worker has written its report, which it
+   does after it marks the thread done. varv ends a session that writes for too
+   long, so :writing always clears."
+  [bin env tid cancelled]
+  (loop []
+    (let [th (varv-thread-state bin env tid)]
+      (if (and (:writing th) (not= :cancelled (keyword (:execution th))) (not @cancelled))
+        (do (Thread/sleep 1000) (recur))
+        th))))
+
 (defmethod run! :varv
   [{:keys [role model prompt cwd mission-title]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
@@ -405,14 +416,17 @@
                             (on-delta (str "• " msg "\n"))))
                         (if @cancelled
                           (on-cancelled)
-                          (let [th (varv-thread-state bin env tid)
+                          (let [th (varv-thread-written bin env tid cancelled)
                                 exec (keyword (or (:execution th) :working))
                                 final-txt (first (remove str/blank? [(:final th) (:summary th)]))
                                 open-ask (first (filter #(= :open (keyword (or (:state %) :open))) (:asks th)))]
                             (cond
+                              @cancelled
+                              (on-cancelled)
+
                               (= :done exec)
                               (on-settled (cond-> {:output (or final-txt (str "Completed " tid))
-                                                   :summary (or (:summary th) final-txt (str "Completed " tid))}
+                                                   :summary (or (:final-preview th) final-txt (str "Completed " tid))}
                                             (= :architect (keyword role))
                                             (assoc :proposed-plan (or final-txt (str "Completed " tid)))))
 

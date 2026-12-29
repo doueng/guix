@@ -112,10 +112,15 @@
                           m (get-in st [:missions mid])
                           ar (model/active-run m)
                           kind (.nextInt rng 3)
-                          data (cond-> {:run-id (:id ar) :provider (:provider ar) :output "output text" :summary "done"}
+                          data (cond-> {:run-id (:id ar) :provider (:provider ar) :summary "W1 done"
+                                        :output (str/join "\n" (repeatedly (inc (.nextInt rng 40)) #(str "finding " (.nextInt rng 1000000))))}
                                  (and (not= 2 kind) (= :designing (:phase m))) (assoc :proposed-plan "Plan v1")
                                  (and (= 1 kind) (not= :designing (:phase m))) (assoc :question {:title "Pick path" :options ["A" "B"]}))]
                       (apply-sig! (sig/make-signal {:type :run/settled :subject mid :at (next-ts) :data data}))
+                      (when (and (= :done (get-in @state [:missions mid :phase])) (not= :done (:phase m)))
+                        (is (str/ends-with? (:text (peek (:desk @state))) (:output data))
+                            "the message that ends a mission carries its whole result")
+                        (swap! reached conj :result-shown))
                       (swap! reached conj :run-settled))))
 
               5 (when-let [mid (pick-mid)]
@@ -168,7 +173,7 @@
                                                  :subject mid :at (next-ts)}))))))
 
         (doseq [k [:ops-no-spawn :spawn-orchestrate :spawn-direct :steer-no-dup
-                   :run-settled :run-failed :open-gate-needs-you :multi-run-single-mission
+                   :run-settled :result-shown :run-failed :open-gate-needs-you :multi-run-single-mission
                    :queued-followup :plan-approved-same-mission :approval-required :cancelled-mission]]
           (is (contains? @reached k) (str "DST failed to reach state: " k)))
 
@@ -325,7 +330,10 @@
                           "  thread!) printf '{:ok \"T901\"}\\n';;\n"
                           "  start-worker!) printf '{:ok {:worker \"W901\" :state :working}}\\n';;\n"
                           "  wait) printf '{:ok {:events [{:kind :milestone :text \"tests passed\"}] :cursor 5}}\\n';;\n"
-                          "  thread) printf '{:ok {:id \"T901\" :execution :done :summary \"W901 done\" :final \"Fixed make doctor cleanly.\"}}\\n';;\n"
+                          "  thread) if [ -e " dir "/asked ]; then rm " dir "/asked\n"
+                          "    printf '{:ok {:id \"T901\" :execution :done :summary \"W901 done\" :final \"Fixed make doctor cleanly.\"}}\\n'\n"
+                          "  else touch " dir "/asked\n"
+                          "    printf '{:ok {:id \"T901\" :execution :done :writing true :summary \"W901 done\" :final \"Waiting for the review.\"}}\\n'; fi;;\n"
                           "  steer!) printf '{:ok :steered}\\n';;\n"
                           "  cancel!) printf '{:ok :cancelled}\\n';;\n"
                           "  threads) printf '{:ok [{:id \"T901\" :status :working :title \"stub thread\"}]}\\n';;\n"
@@ -377,7 +385,7 @@
                             :register-cancel! (fn [_])})
             (is (= {:external-ref "T901"} @started))
             (is (= :ok (first @res)))
-            (is (= "Fixed make doctor cleanly." (:output (second @res))))
+            (is (= {:output "Fixed make doctor cleanly." :summary "Fixed make doctor cleanly."} (second @res)))
             (is (= {:ok true} (provider/steer! {:provider :varv :external-ref "T901" :text "also check lint"} {})))
             (let [snap (provider/sync-fleet!)]
               (is (= [{:handle "T901" :source "varv" :status "working" :title "stub thread"}]

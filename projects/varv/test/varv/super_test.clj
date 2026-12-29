@@ -12,6 +12,7 @@
             [clojure.test.check.properties :as prop]
             [varv.props :as props]
             [sqlite :as sq]
+            [varv.inbox :as inbox]
             [varv.super :as super]
             [varv.super.client :as client]
             [varv.super.model :as model]
@@ -1298,7 +1299,17 @@
         (spit transcript (str (cheshire.core/generate-string {:role "assistant" :content "Detailed report."}) "\n"))
         (testing "working thread has no :final-from under :final :none"
           (is (nil? (:final-from (row {:final :none})))))
-        (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done :override "test"}})
+        (testing "a finished thread is :writing until its Worker's turn ends, and a working one never is"
+          (let [root (str (fs/path conversations "super-W1"))
+                writing #(:writing (:ok (call dir {:command :thread :args {:id "T1"}})))]
+            (inbox/announce! {:root root :project "p"} true)
+            (is (nil? (writing)))
+            (call dir {:command :finish-worker! :args {:worker "W1" :state-after :done :override "test"}})
+            (is (true? (writing)))
+            (inbox/announce! {:root root :project "p"} false)
+            (is (nil? (writing)))
+            (inbox/withdraw! root)
+            (is (nil? (writing)))))
         (testing "finished thread under :final :none carries :final-from without :final or :final-preview"
           (let [r (row {:final :none})]
             (is (= "W1" (:final-from r)))
