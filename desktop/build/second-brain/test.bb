@@ -44,6 +44,22 @@
          (b/owner-login {"Self" {"UserID" 42}
                          "User" {"42" {"LoginName" "me@example.com"}
                                  "7" {"LoginName" "other@example.com"}}})))
+  ;; Tagged server node (e.g. tag:builder): Self.UserID is synthetic DNSName,
+  ;; so resolve the single unambiguous human user and ignore tagged-devices.
+  (is (= "me@example.com"
+         (b/owner-login {"Self" {"UserID" 4812 "Tags" ["tag:builder"]}
+                         "User" {"4812" {"LoginName" "guix-builder.tailbf68ad.ts.net"}
+                                 "9999" {"LoginName" "tagged-devices"}
+                                 "42" {"LoginName" "me@example.com"}}})))
+  ;; Fail closed when a tagged node sees multiple human users or none.
+  (is (nil? (b/owner-login {"Self" {"UserID" 4812 "Tags" ["tag:builder"]}
+                            "User" {"4812" {"LoginName" "guix-builder.tailbf68ad.ts.net"}
+                                    "42" {"LoginName" "me@example.com"}
+                                    "7" {"LoginName" "other@example.com"}}})))
+  (is (nil? (b/owner-login {"Self" {"UserID" 4812 "Tags" ["tag:builder"]}
+                            "User" {"4812" {"LoginName" "guix-builder.tailbf68ad.ts.net"}}})))
+  (is (nil? (b/owner-login {"Self" {"UserID" 4812}
+                            "User" {"4812" {"LoginName" "tagged-devices"}}})))
   (is (nil? (b/owner-login {"Self" {}}))))
 
 (def fake-gh "#!/bin/sh

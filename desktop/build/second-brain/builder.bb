@@ -13,10 +13,28 @@
 
 (defn die [& msg] (binding [*out* *err*] (apply println msg)) (System/exit 1))
 
+(defn human-login? [login]
+  (and (string? login)
+       (not= login "tagged-devices")
+       (str/includes? login "@")))
+
 (defn owner-login
+  "The single human tailnet login allowed to read second-brain.
+  On untagged nodes this is Self's own LoginName. On tagged server nodes
+  (e.g. tag:builder), Self.UserID is a synthetic node identity whose
+  LoginName is the node's DNS name or \"tagged-devices\"; fall back to the
+  single unambiguous human login in User, or nil when ambiguous."
   [status]
-  (let [uid (get-in status ["Self" "UserID"])]
-    (get-in status ["User" (str uid) "LoginName"])))
+  (let [self (get status "Self")
+        users (get status "User")]
+    (if (seq (get self "Tags"))
+      (let [humans (->> (vals users)
+                        (map #(get % "LoginName"))
+                        (filter human-login?)
+                        distinct)]
+        (when (= 1 (count humans)) (first humans)))
+      (let [login (get-in users [(str (get self "UserID")) "LoginName"])]
+        (when (human-login? login) login)))))
 
 (defn tailnet-owner []
   (try (owner-login (json/parse-string (:out (p/sh "tailscale" "status" "--json"))))
@@ -24,8 +42,11 @@
 
 (defn serve []
   (let [file (str home "/owner")
-        owner (or (some (fn [_] (or (tailnet-owner) (do (Thread/sleep 1000) nil))) (range 30))
-                  (when (fs/exists? file) (not-empty (str/trim (slurp file)))))]
+        cached (when (fs/exists? file) (not-empty (str/trim (slurp file))))
+        env-owner (System/getenv "BRAIN_OWNER")
+        owner (or (when (human-login? env-owner) env-owner)
+                  (some (fn [_] (or (tailnet-owner) (do (Thread/sleep 1000) nil))) (range 30))
+                  (when (human-login? cached) cached))]
     (when-not owner (die "second-brain: no tailnet owner known; refusing to serve"))
     (spit file owner)
     (println "second-brain: serving to the builder's tailnet owner")
