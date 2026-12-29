@@ -5,6 +5,8 @@
   #:export (repo-zig-source
             virke-source
             add-virke-phase
+            malm-source
+            add-malm-phase
             j313-handoff-flags
             zig-warm-cache-phases))
 
@@ -29,6 +31,26 @@
   #~(lambda _
       (mkdir-p "deps")
       (copy-recursively #$(virke-source) "deps/virke"
+                        #:log (%make-void-port "w"))))
+
+(define (malm-source)
+  "Return a local-file for the in-repo (or MALM_DIR) malm Zig library package."
+  (let ((dir (checkout-dir "MALM_DIR" "malm")))
+    (local-file dir "malm-lib-src"
+                #:recursive? #t
+                #:select?
+                (lambda (file _stat)
+                  (or (string=? file dir)
+                      (let ((rel (string-drop file (+ 1 (string-length dir)))))
+                        (and (member (car (string-split rel #\/))
+                                     '("build.zig" "build.zig.zon" "lib"))
+                             (not (member (basename file) '(".zig-cache" "zig-out"))))))))))
+
+(define (add-malm-phase)
+  "Phase body that installs malm-source under deps/malm."
+  #~(lambda _
+      (mkdir-p "deps")
+      (copy-recursively #$(malm-source) "deps/malm"
                         #:log (%make-void-port "w"))))
 
 (define* (repo-zig-source relative-dir name #:optional (allowed '("build.zig" "src")))

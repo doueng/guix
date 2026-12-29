@@ -5,6 +5,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
 
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize });
+    const malm = b.dependency("malm", .{ .target = target, .optimize = optimize });
     const sys = virke.module("sys");
     const malm_rt = virke.module("malm_rt");
 
@@ -18,7 +19,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "malm_rt", .module = malm_rt },
         },
     });
-    addMalmImports(b, mod, malm_rt);
+    addMalmImports(b, mod, malm_rt, malm);
 
     const exe = b.addExecutable(.{
         .name = "jjui",
@@ -37,12 +38,12 @@ pub fn build(b: *std.Build) void {
             .{ .name = "malm_rt", .module = malm_rt },
         },
     });
-    addMalmImports(b, tmod, malm_rt);
+    addMalmImports(b, tmod, malm_rt, malm);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Unit, PBT, OSC 7577, and Malm tests");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(@import("virke").guard(b, virke, &.{"deps/virke"}));
+    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/virke", "deps/malm" }));
 
     const malm_bin = b.option([]const u8, "malm", "Path to malm binary") orelse "malm";
     const malm_step = b.step("malm", "Regenerate Zig modules from Malm sources");
@@ -68,7 +69,9 @@ pub fn build(b: *std.Build) void {
     malm_step.dependOn(&gen_km.step);
 }
 
-fn addMalmImports(b: *std.Build, mod: *std.Build.Module, malm_rt: *std.Build.Module) void {
+fn addMalmImports(b: *std.Build, mod: *std.Build.Module, malm_rt: *std.Build.Module, malm: *std.Build.Dependency) void {
+    mod.addImport("malm_diff_screen", malm.module("malm_diff_screen"));
+    mod.addImport("malm_prefix_index", malm.module("malm_prefix_index"));
     var op_core_mod: ?*std.Build.Module = null;
     for (standalone_malm_modules) |m| {
         const name = std.fs.path.stem(m[1]);

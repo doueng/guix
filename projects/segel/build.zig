@@ -31,6 +31,7 @@ pub fn build(b: *std.Build) void {
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy, .sim = sim });
     const virke_sgtg2 = b.dependency("virke_sgtg2", .{ .target = target, .optimize = optimize, .sim = sim });
     const virke_sim = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = false, .sim = true });
+    const malm = b.dependency("malm", .{ .target = target, .optimize = optimize });
     const sys = virke.module("sys");
     const native_sys = virke_sgtg2.module("sys");
     const trace = virke.module("trace");
@@ -48,7 +49,7 @@ pub fn build(b: *std.Build) void {
     native_mod.addImport("trace", trace);
     native_mod.addImport("sgtg2", sgtg2);
     addVirkeShared(b, native_mod, virke);
-    addMalmImports(b, native_mod);
+    addMalmImports(b, native_mod, malm);
     native_mod.addOptions("native_options", native_opts);
     if (native_gpu) {
         for ([_][]const u8{ "EGL", "GLESv2", "gbm" }) |lib| native_mod.linkSystemLibrary(lib, .{});
@@ -89,7 +90,7 @@ pub fn build(b: *std.Build) void {
         mod.addImport("facts", snabb.import_table.get("facts").?);
         mod.addImport("sgtg2", sgtg2);
         addVirkeShared(b, mod, virke);
-        addMalmImports(b, mod);
+        addMalmImports(b, mod, malm);
         mod.addOptions("native_options", native_opts);
 
         if (native_gpu) {
@@ -115,6 +116,7 @@ pub fn build(b: *std.Build) void {
             treeArg(b, b.root, "src protocols build.zig build.zig.zon"),
             treeArg(b, snabb_dep.builder.root, "runtime build.zig build.zig.zon"),
             treeArg(b, virke.builder.root, "src build.zig build.zig.zon"),
+            treeArg(b, malm.builder.root, "lib build.zig build.zig.zon"),
         });
         mod.addAnonymousImport("build_info", .{ .root_source_file = core_id_zig });
 
@@ -153,14 +155,14 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("trace", trace);
     tmod.addImport("sgtg2", sgtg2);
     addVirkeShared(b, tmod, virke);
-    addMalmImports(b, tmod);
+    addMalmImports(b, tmod, malm);
     tmod.addOptions("native_options", test_native_opts);
     const tests = b.addTest(.{ .root_module = tmod });
     const run_tests = b.addRunArtifact(tests);
     if (b.graph.environ_map.get("SEGEL_TOUCH_CORPUS") != null) run_tests.has_side_effects = true;
     const test_step = b.step("test", "Zig unit and invariant tests, and that segel reaches into no other project");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke" }));
+    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke", "deps/malm" }));
 
     const native_tmod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
@@ -172,7 +174,7 @@ pub fn build(b: *std.Build) void {
     native_tmod.addImport("trace", trace);
     native_tmod.addImport("sgtg2", sgtg2);
     addVirkeShared(b, native_tmod, virke);
-    addMalmImports(b, native_tmod);
+    addMalmImports(b, native_tmod, malm);
     native_tmod.addOptions("native_options", test_native_opts);
     const native_tests = b.addTest(.{ .root_module = native_tmod });
     const run_native_tests = b.addRunArtifact(native_tests);
@@ -192,7 +194,7 @@ pub fn build(b: *std.Build) void {
     sim_tmod.addImport("sgtg2", virke_sim.module("sgtg2"));
     sim_tmod.addImport("facts", virke_sim.module("facts"));
     addVirkeShared(b, sim_tmod, virke_sim);
-    addMalmImports(b, sim_tmod);
+    addMalmImports(b, sim_tmod, malm);
     sim_tmod.addOptions("native_options", test_native_opts);
     const sim_opts = b.addOptions();
     sim_opts.addOption(u64, "seed_base", b.option(u64, "sim-seed-base", "Offset added to the compositor DST's seeds (default 0)") orelse 0);
@@ -231,7 +233,7 @@ pub fn build(b: *std.Build) void {
     });
     bench_segel_mod.addImport("sgtg2", virke_sgtg2.module("sgtg2"));
     bench_segel_mod.addImport("malm_rt", b.createModule(.{ .root_source_file = virke.path("src/malm_rt.zig") }));
-    addMalmImports(b, bench_segel_mod);
+    addMalmImports(b, bench_segel_mod, malm);
     @import("virke").benchSteps(b, virke, .{
         .project = "segel",
         .root_source_file = b.path("bench/main.zig"),
@@ -276,8 +278,10 @@ fn addVirkeShared(b: *std.Build, mod: *std.Build.Module, virke: *std.Build.Depen
     }));
 }
 
-fn addMalmImports(b: *std.Build, mod: *std.Build.Module) void {
+fn addMalmImports(b: *std.Build, mod: *std.Build.Module, malm: *std.Build.Dependency) void {
     const imports = &mod.import_table;
+    mod.addImport("malm_static_int_map", malm.module("malm_static_int_map"));
+    mod.addImport("malm_dirty_clip", malm.module("malm_dirty_clip"));
     for ([_][]const u8{ "ui_measure", "ui_motion_ease" }) |name| {
         mod.addImport(name, b.createModule(.{ .root_source_file = b.path(b.fmt("src/render/{s}.zig", .{name})) }));
     }

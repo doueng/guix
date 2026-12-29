@@ -97,7 +97,7 @@ zig_build_script_test()
 snabb_only_test()
 
 virke_guard_test(
-    allow_paths = ["deps/virke"],
+    allow_paths = ["deps/virke", "deps/malm"],
     srcs = JJUI_SRCS + [
         "build.zig",
         "build.zig.zon",

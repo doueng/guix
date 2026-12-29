@@ -191,20 +191,52 @@ in checkouts.lock."
                     (mkdir-p "deps/snabb/deps")
                     (symlink "../../virke" "deps/snabb/deps/virke")))))))))))
 
+(define (malm-path-dep? dir)
+  (let ((zon (string-append dir "/build.zig.zon")))
+    (and (file-exists? zon)
+         (string-contains (call-with-input-file zon (@ (ice-9 textual-ports) get-string-all))
+                          "\"deps/malm\""))))
+
+(define (with-malm pkg)
+  (let ((mdir (checkout-dir "MALM_DIR" "malm")))
+    (package
+      (inherit pkg)
+      (arguments
+       (substitute-keyword-arguments (package-arguments pkg)
+         ((#:phases phases)
+          #~(modify-phases #$phases
+              (add-after 'unpack-dependencies 'add-malm
+                (lambda _
+                  (unless (file-exists? "deps/malm")
+                    (mkdir-p "deps")
+                    (copy-recursively
+                     #$(local-file mdir "malm-lib-checkout"
+                                   #:recursive? #t
+                                   #:select? (lambda (file _)
+                                               (or (string=? file mdir)
+                                                   (let ((rel (string-drop file (+ 1 (string-length mdir)))))
+                                                     (and (member (car (string-split rel #\/))
+                                                                  '("build.zig" "build.zig.zon" "lib"))
+                                                          (not (member (basename file) '(".zig-cache" "zig-out"))))))))
+                     "deps/malm"
+                     #:log (%make-void-port "w"))))))))))))
+
 (define* (checkout-package label dir #:key (symbol #f))
   "Load guix.scm from checkout DIR in a fresh module and return its package
 (or the variable bound to SYMBOL in that module when SYMBOL is given).
-Its snabb is SNABB_DIR, the pinned snabb unless set; its deps/virke, when
-build.zig.zon names it, is VIRKE_DIR, the pinned virke unless set."
+Its snabb is SNABB_DIR, the pinned snabb unless set; its deps/virke and
+deps/malm, when build.zig.zon names them, come from VIRKE_DIR and MALM_DIR."
   (let ((recipe (string-append dir "/guix.scm"))
         (snabb (getenv "SNABB_DIR"))
-        (virke (getenv "VIRKE_DIR")))
+        (virke (getenv "VIRKE_DIR"))
+        (malm (getenv "MALM_DIR")))
     (unless (file-exists? recipe)
       (error (string-append label ": no package recipe at") recipe))
     (dynamic-wind
       (lambda ()
         (setenv "SNABB_DIR" (checkout-dir "SNABB_DIR" "snabb"))
-        (setenv "VIRKE_DIR" (checkout-dir "VIRKE_DIR" "virke")))
+        (setenv "VIRKE_DIR" (checkout-dir "VIRKE_DIR" "virke"))
+        (setenv "MALM_DIR" (checkout-dir "MALM_DIR" "malm")))
       (lambda ()
         (let ((pkg (save-module-excursion
                     (lambda ()
@@ -216,10 +248,13 @@ build.zig.zon names it, is VIRKE_DIR, the pinned virke unless set."
                               val)))))))
           (unless (package? pkg)
             (error (string-append label ": recipe did not end in a package:") recipe pkg))
-          (if (virke-path-dep? dir) (with-virke pkg) pkg)))
+          (let* ((pkg (if (virke-path-dep? dir) (with-virke pkg) pkg))
+                 (pkg (if (malm-path-dep? dir) (with-malm pkg) pkg)))
+            pkg)))
       (lambda ()
         (if snabb (setenv "SNABB_DIR" snabb) (unsetenv "SNABB_DIR"))
-        (if virke (setenv "VIRKE_DIR" virke) (unsetenv "VIRKE_DIR"))))))
+        (if virke (setenv "VIRKE_DIR" virke) (unsetenv "VIRKE_DIR"))
+        (if malm (setenv "MALM_DIR" malm) (unsetenv "MALM_DIR"))))))
 
 (define* (package-asset relative #:optional (name (basename relative))
                         #:key (recursive? #f))

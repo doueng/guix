@@ -91,7 +91,7 @@ zig_build_script_test()
 snabb_only_test()
 
 virke_guard_test(
-    allow_paths = ["deps/virke"],
+    allow_paths = ["deps/virke", "deps/malm"],
     srcs = KAJ_COMMON_SRCS + [
         "src/ghostty_vt_tests.zig",
         "src/main.zig",

@@ -39,6 +39,7 @@
       #~(modify-phases %standard-phases
           (delete 'configure)
           (add-after 'unpack 'add-virke #$(add-virke-phase))
+          (add-after 'unpack 'add-malm #$(add-malm-phase))
           (replace 'build
             (lambda _
               (setenv "ZIG_GLOBAL_CACHE_DIR" "/tmp/kaj-zig-cache")
