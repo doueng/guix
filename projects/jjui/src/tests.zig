@@ -49,6 +49,69 @@ test "property: sched_core guarantees 0 Hz infinite sleep whenever idle or unfoc
     try std.testing.expectEqual(@as(usize, 6), reached.count());
 }
 
+test "property: sched_core focus-refresh fires only on clean focus-gain edge respecting cooldown" {
+    var prng = std.Random.DefaultPrng.init(0x7711_0004);
+    const r = prng.random();
+    var reached = std.EnumSet(enum {
+        refresh,
+        disabled,
+        already_focused,
+        focus_out,
+        suspended,
+        child_running,
+        busy_overlay,
+        non_revisions,
+        throttled,
+    }).empty;
+
+    for (0..1000) |_| {
+        const enabled = r.boolean();
+        const was_focused = r.boolean();
+        const focused = r.boolean();
+        const suspended = r.boolean();
+        const child_running = r.boolean();
+        const busy_overlay = r.boolean();
+        const in_revisions = r.boolean();
+        const min_ms: u64 = r.intRangeAtMost(u64, 0, 500);
+        const elapsed_ms: u64 = r.intRangeAtMost(u64, 0, 1000);
+
+        const got = sched_core.should_refresh_on_focus(
+            enabled,
+            was_focused,
+            focused,
+            suspended,
+            child_running,
+            busy_overlay,
+            in_revisions,
+            elapsed_ms,
+            min_ms,
+        );
+        const expected = enabled and !was_focused and focused and !suspended and !child_running and !busy_overlay and in_revisions and elapsed_ms >= min_ms;
+        try std.testing.expectEqual(expected, got);
+
+        if (got) {
+            reached.insert(.refresh);
+        } else if (!enabled) {
+            reached.insert(.disabled);
+        } else if (was_focused) {
+            reached.insert(.already_focused);
+        } else if (!focused) {
+            reached.insert(.focus_out);
+        } else if (suspended) {
+            reached.insert(.suspended);
+        } else if (child_running) {
+            reached.insert(.child_running);
+        } else if (busy_overlay) {
+            reached.insert(.busy_overlay);
+        } else if (!in_revisions) {
+            reached.insert(.non_revisions);
+        } else {
+            reached.insert(.throttled);
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 9), reached.count());
+}
+
 test "property: layout_core auto placement and non-overlapping bounds across terminal sizes" {
     var prng = std.Random.DefaultPrng.init(0x7711_0002);
     const r = prng.random();
@@ -200,6 +263,7 @@ test "codec: config.toml parser reads preview, revisions, ui, and color tokens" 
     var cfg = try config.Config.initDefault(alloc);
     defer cfg.deinit();
 
+    try std.testing.expect(cfg.refresh_on_focus);
     cfg.parseToml(
         \\[revisions]
         \\revset = "connected(log)"
@@ -210,12 +274,14 @@ test "codec: config.toml parser reads preview, revisions, ui, and color tokens" 
         \\revision_command = ["jjui-show-fancy", "$change_id"]
         \\[ui]
         \\auto_refresh_interval = 0
+        \\refresh_on_focus = false
         \\[ui.colors]
         \\"status title" = { fg = "#123456", bg = "#654321", bold = true }
     );
     try std.testing.expectEqualStrings("connected(log)", cfg.revset);
     try std.testing.expectEqual(@as(u32, 20), cfg.log_batch_size);
     try std.testing.expect(cfg.preview_show_at_start);
+    try std.testing.expect(!cfg.refresh_on_focus);
     try std.testing.expectEqual(layout_core.PreviewPos.auto, cfg.preview_pos);
     try std.testing.expectEqual(@as(usize, 2), cfg.revision_cmd.items.len);
     try std.testing.expectEqualStrings("jjui-show-fancy", cfg.revision_cmd.items[0]);

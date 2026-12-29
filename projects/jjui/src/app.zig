@@ -14,6 +14,7 @@ const osc7577 = @import("osc7577.zig");
 const lru_mod = @import("malm_lru");
 
 const PreviewCache = lru_mod.LruCache([]u8, [][]u8, std.hash_map.StringContext);
+const focus_refresh_min_interval_ms: u64 = 250;
 
 fn freePreviewCacheEntry(alloc: std.mem.Allocator, k: *[]u8, v: *[][]u8) void {
     alloc.free(k.*);
@@ -236,6 +237,9 @@ pub const App = struct {
     flash_is_error: bool = false,
     flash_set_ms: u64 = 0,
     last_refresh_ms: u64 = 0,
+    last_log_hash: u64 = 0,
+    last_log_len: usize = 0,
+    has_log_hash: bool = false,
 
     pub fn init(alloc: std.mem.Allocator, cfg: config.Config, cwd: []const u8, term: *term_mod.Term, cli: config.CliArgs) !App {
         var runner = try jj.Runner.init(alloc, cwd);
@@ -456,8 +460,10 @@ pub const App = struct {
     }
 
     pub fn reloadRevisions(self: *App, select_wc: bool) !void {
-        if (self.preview_cache) |*pc| pc.clear(freePreviewCacheEntry);
-        self.quick_search_prev.clearRetainingCapacity();
+        _ = try self.reloadRevisionsInternal(select_wc, false, true);
+    }
+
+    fn reloadRevisionsInternal(self: *App, select_wc: bool, skip_if_unchanged: bool, refresh_preview: bool) !bool {
         var prev_id: ?[]u8 = null;
         defer if (prev_id) |id| self.alloc.free(id);
         if (!select_wc and self.rev_cursor < self.revisions.items.len) {
@@ -485,8 +491,20 @@ pub const App = struct {
 
         if (!res.ok()) {
             self.setFlash(if (res.stderr.len > 0) res.stderr else "jj log failed", true);
-            return;
+            return false;
         }
+
+        self.last_refresh_ms = nowMs();
+        const log_hash = std.hash.Wyhash.hash(0, res.stdout);
+        if (skip_if_unchanged and self.has_log_hash and self.last_log_len == res.stdout.len and self.last_log_hash == log_hash and self.revisions.items.len > 0) {
+            return false;
+        }
+        self.last_log_hash = log_hash;
+        self.last_log_len = res.stdout.len;
+        self.has_log_hash = true;
+
+        if (self.preview_cache) |*pc| pc.clear(freePreviewCacheEntry);
+        self.quick_search_prev.clearRetainingCapacity();
 
         self.clearRevisions();
         self.revisions = try parser.parseLogOutput(self.alloc, res.stdout);
@@ -513,8 +531,17 @@ pub const App = struct {
             }
         }
         self.recomputeQuickSearchMatches();
-        if (self.preview_visible) self.refreshPreview();
+        if (refresh_preview and self.preview_visible) self.refreshPreview();
         self.dirty = true;
+        return true;
+    }
+
+    fn refreshOnFocus(self: *App) void {
+        const in_details = self.overlay == .details;
+        const changed = self.reloadRevisionsInternal(false, true, !in_details) catch return;
+        if (changed and in_details) {
+            self.refreshDetailsPreservingCursor();
+        }
     }
 
     pub fn currentCommit(self: *const App) ?*const parser.Commit {
@@ -705,7 +732,21 @@ pub const App = struct {
                 self.dirty = true;
             },
             .focus => |f| {
+                const was_focused = self.focused;
                 self.focused = f;
+                if (sched_core.should_refresh_on_focus(
+                    self.cfg.refresh_on_focus,
+                    was_focused,
+                    self.focused,
+                    self.suspended,
+                    false,
+                    self.overlay != .none and self.overlay != .details,
+                    self.topView() == .revisions,
+                    nowMs() -| self.last_refresh_ms,
+                    focus_refresh_min_interval_ms,
+                )) {
+                    self.refreshOnFocus();
+                }
                 self.dirty = true;
             },
             .wheel => |dir| {
@@ -1457,7 +1498,24 @@ pub const App = struct {
     // ---- Details ----
 
     fn openDetails(self: *App) void {
-        const c = self.currentCommit() orelse return;
+        self.loadDetails(false);
+    }
+
+    fn refreshDetailsPreservingCursor(self: *App) void {
+        self.loadDetails(true);
+    }
+
+    fn loadDetails(self: *App, preserve_cursor: bool) void {
+        const c = self.currentCommit() orelse {
+            self.clearDetails();
+            self.overlay = .none;
+            return;
+        };
+        var prev_path: ?[]u8 = null;
+        defer if (prev_path) |p| self.alloc.free(p);
+        if (preserve_cursor and self.details_cursor < self.details_files.items.len) {
+            prev_path = self.alloc.dupe(u8, self.details_files.items[self.details_cursor].path) catch null;
+        }
         const res = self.runner.runJj(&.{
             "log",        "-r",                                                                        c.effectiveId(),         "--summary", "--no-graph", "--color", "never", "--quiet",
             "--template", "separate(\";\", diff.files().map(|x| x.target().conflict())) ++ \" $\\n\"", "--ignore-working-copy",
@@ -1465,9 +1523,22 @@ pub const App = struct {
         defer res.deinit(self.alloc);
         self.clearDetails();
         self.details_files = parser.parseSummaryOutput(self.alloc, res.stdout) catch .empty;
-        self.details_cursor = 0;
+        if (prev_path) |pp| {
+            var found = false;
+            for (self.details_files.items, 0..) |f, i| {
+                if (std.mem.eql(u8, f.path, pp)) {
+                    self.details_cursor = @intCast(i);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) self.details_cursor = nav_core.clamp_cursor(@intCast(self.details_files.items.len), self.details_cursor);
+        } else {
+            self.details_cursor = 0;
+        }
         self.overlay = .details;
         if (self.preview_visible) self.refreshPreview();
+        self.dirty = true;
     }
 
     fn execDetailsRestore(self: *App) void {

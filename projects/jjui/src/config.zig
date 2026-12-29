@@ -49,6 +49,7 @@ pub const Config = struct {
     file_cmd: std.ArrayList([]u8) = .empty,
     // UI
     auto_refresh_sec: u32 = 0,
+    refresh_on_focus: bool = true,
     flash_display_sec: u32 = 4,
     set_window_title: bool = false,
     theme: []u8,
@@ -164,6 +165,8 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, section, "ui")) {
                 if (std.mem.eql(u8, key, "auto_refresh_interval")) {
                     if (std.fmt.parseInt(u32, val, 10)) |v| self.auto_refresh_sec = v else |_| {}
+                } else if (std.mem.eql(u8, key, "refresh_on_focus")) {
+                    self.refresh_on_focus = std.mem.eql(u8, val, "true");
                 } else if (std.mem.eql(u8, key, "flash_message_display_seconds")) {
                     if (std.fmt.parseInt(u32, val, 10)) |v| self.flash_display_sec = v else |_| {}
                 } else if (std.mem.eql(u8, key, "theme")) {

@@ -83,6 +83,31 @@
                  (and (<= refresh-rem-ms 0i32)
                       (and (not child-running) (not dialog-open)))))))
 
+(defn ^:total ^bool should-refresh-on-focus
+  [^bool enabled
+   ^bool was-focused
+   ^bool focused
+   ^bool suspended
+   ^bool child-running
+   ^bool busy-overlay
+   ^bool in-revisions-view
+   ^u64 elapsed-since-refresh-ms
+   ^u64 min-interval-ms]
+  {:ensures {:disabled-never-refreshes (if (not enabled) (not %) true)
+             :requires-focus-gain (if (or was-focused (not focused)) (not %) true)
+             :suspended-never-refreshes (if suspended (not %) true)
+             :busy-never-refreshes (if (or child-running busy-overlay) (not %) true)
+             :revisions-only (if (not in-revisions-view) (not %) true)
+             :throttled (if (< elapsed-since-refresh-ms min-interval-ms) (not %) true)}}
+  (and enabled
+       (and (not was-focused)
+            (and focused
+                 (and (not suspended)
+                      (and (not child-running)
+                           (and (not busy-overlay)
+                                (and in-revisions-view
+                                     (>= elapsed-since-refresh-ms min-interval-ms)))))))))
+
 (defn ^:total ^bool flash-expired
   [^bool has-flash
    ^u32 display-sec

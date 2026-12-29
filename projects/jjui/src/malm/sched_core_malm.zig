@@ -40,27 +40,27 @@ inline fn inv_WaitPlan(inv_s: *const WaitPlan) void {
         if (!((if (std.meta.eql(kind, WaitKind.infinite)) (timeout_ms == rt(i32, -1)) else rt(bool, true)))) @panic("struct invariant failed");
     }
 }
-fn m_plan_wait_1(dirty_4: bool, has_flash_5: bool, flash_rem_ms_6: i32, auto_refresh_sec_7: u32, refresh_rem_ms_8: i32, focused_9: bool, suspended_10: bool) WaitPlan {
-    const ret_11: WaitPlan = blk1: {
-        if (dirty_4) {
+fn m_plan_wait_1(dirty_5: bool, has_flash_6: bool, flash_rem_ms_7: i32, auto_refresh_sec_8: u32, refresh_rem_ms_9: i32, focused_10: bool, suspended_11: bool) WaitPlan {
+    const ret_12: WaitPlan = blk1: {
+        if (dirty_5) {
             break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.immediate, .timeout_ms = rt(i32, 0) });
         } else {
-            if (suspended_10) {
+            if (suspended_11) {
                 break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.infinite, .timeout_ms = rt(i32, -1) });
             } else {
                 {
-                    const want_flash_12: bool = has_flash_5;
-                    const fms_13: i32 = (if (want_flash_12) (if ((flash_rem_ms_6 > rt(i32, 0))) flash_rem_ms_6 else rt(i32, 1)) else rt(i32, -1));
-                    const want_refresh_14: bool = (focused_9 and (auto_refresh_sec_7 > rt(u32, 0)));
-                    const rms_15: i32 = (if (want_refresh_14) (if ((refresh_rem_ms_8 > rt(i32, 0))) refresh_rem_ms_8 else rt(i32, 1)) else rt(i32, -1));
-                    if ((want_flash_12 and want_refresh_14)) {
-                        break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.timed, .timeout_ms = (if ((fms_13 < rms_15)) fms_13 else rms_15) });
+                    const want_flash_13: bool = has_flash_6;
+                    const fms_14: i32 = (if (want_flash_13) (if ((flash_rem_ms_7 > rt(i32, 0))) flash_rem_ms_7 else rt(i32, 1)) else rt(i32, -1));
+                    const want_refresh_15: bool = (focused_10 and (auto_refresh_sec_8 > rt(u32, 0)));
+                    const rms_16: i32 = (if (want_refresh_15) (if ((refresh_rem_ms_9 > rt(i32, 0))) refresh_rem_ms_9 else rt(i32, 1)) else rt(i32, -1));
+                    if ((want_flash_13 and want_refresh_15)) {
+                        break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.timed, .timeout_ms = (if ((fms_14 < rms_16)) fms_14 else rms_16) });
                     } else {
-                        if (want_flash_12) {
-                            break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.timed, .timeout_ms = fms_13 });
+                        if (want_flash_13) {
+                            break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.timed, .timeout_ms = fms_14 });
                         } else {
-                            if (want_refresh_14) {
-                                break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.timed, .timeout_ms = rms_15 });
+                            if (want_refresh_15) {
+                                break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.timed, .timeout_ms = rms_16 });
                             } else {
                                 break :blk1 check_WaitPlan(WaitPlan{ .kind = WaitKind.infinite, .timeout_ms = rt(i32, -1) });
                             }
@@ -71,43 +71,58 @@ fn m_plan_wait_1(dirty_4: bool, has_flash_5: bool, flash_rem_ms_6: i32, auto_ref
         }
     };
     if (comptime safe_mode) {
-        if (!((if (dirty_4) (std.meta.eql((ret_11).kind, WaitKind.immediate) and ((ret_11).timeout_ms == rt(i32, 0))) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((!dirty_4 and suspended_10)) (std.meta.eql((ret_11).kind, WaitKind.infinite) and ((ret_11).timeout_ms == rt(i32, -1))) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((!dirty_4 and (!has_flash_5 and ((auto_refresh_sec_7 == rt(u32, 0)) or !focused_9)))) (std.meta.eql((ret_11).kind, WaitKind.infinite) and ((ret_11).timeout_ms == rt(i32, -1))) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((!dirty_4 and (!has_flash_5 and !focused_9))) (std.meta.eql((ret_11).kind, WaitKind.infinite) and ((ret_11).timeout_ms == rt(i32, -1))) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if (std.meta.eql((ret_11).kind, WaitKind.timed)) ((ret_11).timeout_ms > rt(i32, 0)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (dirty_5) (std.meta.eql((ret_12).kind, WaitKind.immediate) and ((ret_12).timeout_ms == rt(i32, 0))) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!dirty_5 and suspended_11)) (std.meta.eql((ret_12).kind, WaitKind.infinite) and ((ret_12).timeout_ms == rt(i32, -1))) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!dirty_5 and (!has_flash_6 and ((auto_refresh_sec_8 == rt(u32, 0)) or !focused_10)))) (std.meta.eql((ret_12).kind, WaitKind.infinite) and ((ret_12).timeout_ms == rt(i32, -1))) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!dirty_5 and (!has_flash_6 and !focused_10))) (std.meta.eql((ret_12).kind, WaitKind.infinite) and ((ret_12).timeout_ms == rt(i32, -1))) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (std.meta.eql((ret_12).kind, WaitKind.timed)) ((ret_12).timeout_ms > rt(i32, 0)) else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_11;
+    return ret_12;
 }
-fn m_should_auto_refresh_2(focused_16: bool, suspended_17: bool, auto_refresh_sec_18: u32, refresh_rem_ms_19: i32, child_running_20: bool, dialog_open_21: bool) bool {
-    const ret_22: bool = blk2: {
-        break :blk2 (focused_16 and (!suspended_17 and ((auto_refresh_sec_18 > rt(u32, 0)) and ((refresh_rem_ms_19 <= rt(i32, 0)) and (!child_running_20 and !dialog_open_21)))));
+fn m_should_auto_refresh_2(focused_17: bool, suspended_18: bool, auto_refresh_sec_19: u32, refresh_rem_ms_20: i32, child_running_21: bool, dialog_open_22: bool) bool {
+    const ret_23: bool = blk2: {
+        break :blk2 (focused_17 and (!suspended_18 and ((auto_refresh_sec_19 > rt(u32, 0)) and ((refresh_rem_ms_20 <= rt(i32, 0)) and (!child_running_21 and !dialog_open_22)))));
     };
     if (comptime safe_mode) {
-        if (!((if (!focused_16) !ret_22 else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if (suspended_17) !ret_22 else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((auto_refresh_sec_18 == rt(u32, 0))) !ret_22 else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((child_running_20 or dialog_open_21)) !ret_22 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (!focused_17) !ret_23 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (suspended_18) !ret_23 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((auto_refresh_sec_19 == rt(u32, 0))) !ret_23 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((child_running_21 or dialog_open_22)) !ret_23 else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_22;
+    return ret_23;
 }
-fn m_flash_expired_3(has_flash_23: bool, display_sec_24: u32, elapsed_ms_25: u64) bool {
+fn m_should_refresh_on_focus_3(enabled_24: bool, was_focused_25: bool, focused_26: bool, suspended_27: bool, child_running_28: bool, busy_overlay_29: bool, in_revisions_view_30: bool, elapsed_since_refresh_ms_31: u64, min_interval_ms_32: u64) bool {
+    const ret_33: bool = blk3: {
+        break :blk3 (enabled_24 and (!was_focused_25 and (focused_26 and (!suspended_27 and (!child_running_28 and (!busy_overlay_29 and (in_revisions_view_30 and (elapsed_since_refresh_ms_31 >= min_interval_ms_32))))))));
+    };
     if (comptime safe_mode) {
-        if (!((display_sec_24 <= rt(u32, 3600)))) @panic("precondition failed");
+        if (!((if (!enabled_24) !ret_33 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((was_focused_25 or !focused_26)) !ret_33 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (suspended_27) !ret_33 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((child_running_28 or busy_overlay_29)) !ret_33 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (!in_revisions_view_30) !ret_33 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((elapsed_since_refresh_ms_31 < min_interval_ms_32)) !ret_33 else rt(bool, true)))) @panic("postcondition failed");
     }
-    const ret_26: bool = blk3: {
-        if ((!has_flash_23 or (display_sec_24 == rt(u32, 0)))) {
-            break :blk3 rt(bool, false);
+    return ret_33;
+}
+fn m_flash_expired_4(has_flash_34: bool, display_sec_35: u32, elapsed_ms_36: u64) bool {
+    if (comptime safe_mode) {
+        if (!((display_sec_35 <= rt(u32, 3600)))) @panic("precondition failed");
+    }
+    const ret_37: bool = blk4: {
+        if ((!has_flash_34 or (display_sec_35 == rt(u32, 0)))) {
+            break :blk4 rt(bool, false);
         } else {
-            break :blk3 (elapsed_ms_25 >= (@as(u64, @intCast(display_sec_24)) * rt(u64, 1000)));
+            break :blk4 (elapsed_ms_36 >= (@as(u64, @intCast(display_sec_35)) * rt(u64, 1000)));
         }
     };
     if (comptime safe_mode) {
-        if (!((if (!has_flash_23) !ret_26 else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((display_sec_24 == rt(u32, 0))) !ret_26 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (!has_flash_34) !ret_37 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((display_sec_35 == rt(u32, 0))) !ret_37 else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_26;
+    return ret_37;
 }
 pub const plan_wait = m_plan_wait_1;
 pub const should_auto_refresh = m_should_auto_refresh_2;
-pub const flash_expired = m_flash_expired_3;
+pub const should_refresh_on_focus = m_should_refresh_on_focus_3;
+pub const flash_expired = m_flash_expired_4;

@@ -79,6 +79,8 @@
                      "ctrl+n" "\u000e"
                      "ctrl+p" "\u0010"
                      "ctrl+t" "\u0014"
+                     "focus-in" "\u001b[I"
+                     "focus-out" "\u001b[O"
                      k)))))
 
 (defn make-repo [slug & {:keys [config-toml jj-extra]}]
@@ -177,12 +179,17 @@
              (and (some? ckpt) (str/includes? ckpt "jjui") (str/includes? ckpt (:repo bg-repo)))
              ckpt))
     (def bg-pid (te/eventually #(find-child-jjui-pid kaj-pid)))
+    ;; Simulate tab blur (CSI O) just like Kaj's Wayland focus-out, then switch to work tab.
+    (press bg-pane "focus-out")
     (let [nt (kctl "tab.new")]
       (def work-pane (or (:pane_id nt) (:id nt) (:id (second (:tabs (kctl "status")))))))
     ;; Allow focus-out frame to settle, then record background jjui wakeup count & wall time.
     (te/eventually #(let [s (kctl "status")] (= work-pane (:id (second (:tabs s))))))
     (def bg-t0 (System/nanoTime))
     (def bg-sw0 (when bg-pid (proc-ctxt-switches bg-pid)))
+    ;; Mutate bg-repo externally while bg-pane is unfocused; jjui must stay asleep until focused.
+    (spit (str (:repo bg-repo) "/external.txt") "changed while unfocused\n")
+    (sh! (:repo bg-repo) (:env bg-repo) "jj" "commit" "-m" "bg external change")
 
     ;; 1. Selection & New Revision Parent Order (scenario_selection_test + scenario_new_revision_parent_order_test)
     (let [r (make-repo "sel-order")]
@@ -430,7 +437,7 @@
       (check "annotation: esc closes cleanly" (boolean (wait-gone work-pane "0 annotations")))
       (quit-jjui work-pane))
 
-    ;; 9. Background tab idle wakeups check (NO Thread/sleep — elapsed across all 8 E2E scenarios!)
+    ;; 9. Background tab idle wakeups + focus-gain auto-refresh check (NO Thread/sleep — elapsed across all 8 E2E scenarios!)
     (let [bg-t1 (System/nanoTime)
           bg-sw1 (when bg-pid (proc-ctxt-switches bg-pid))
           dur-s (/ (double (- bg-t1 bg-t0)) 1e9)
@@ -441,7 +448,28 @@
              (and (some? bg-pid) (>= dsw 0) (< hz 0.5))
              (format "got %.2f Hz (%d switches / %.2fs)" hz dsw dur-s)))
 
+    (check "unfocused bg jjui did not poll external commit before focus"
+           (not (str/includes? (screen bg-pane) "bg external change")))
     (kctl "tab.select" "1")
+    (press bg-pane "focus-in")
+    (check "focus-in automatically refreshes revisions and shows external commit"
+           (boolean (wait-for bg-pane "bg external change")))
+
+    ;; Focus-in must not disrupt an open dialog (inline describe)
+    (press bg-pane "enter" "draft-in-progress")
+    (check "focus-in dialog guard: inline describe open"
+           (boolean (wait-for bg-pane "draft-in-progress")))
+    (press bg-pane "focus-out")
+    (spit (str (:repo bg-repo) "/during-dialog.txt") "x\n")
+    (sh! (:repo bg-repo) (:env bg-repo) "jj" "commit" "-m" "commit during dialog")
+    (press bg-pane "focus-in")
+    (let [s (screen bg-pane)]
+      (check "focus-in dialog guard: preserves open inline describe text"
+             (and (str/includes? s "draft-in-progress")
+                  (not (str/includes? s "commit during dialog")))
+             s))
+    (press bg-pane "esc" "y")
+    (wait-gone bg-pane "draft-in-progress")
     (quit-jjui bg-pane)
     (kctl "checkpoint")
     (let [ckpt-path (str khome "/.local/state/kaj/checkpoint.edn")
