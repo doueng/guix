@@ -712,15 +712,57 @@
             [{:kind :box :position :absolute :left x :top y :width w :height h
               :bg "#00000000" :border 2 :border-color (color :accent)}])))))))
 
+(defn proofroom-glyph-node
+  "Read-only passive-pull corner glyph for Proofroom (Stage 3).
+  Returns nil when nothing awaits (so direct scanout stays engaged).
+  Matches proofroom_safety.malm priority: frozen/fire > choice (amber) > ripe (neutral)."
+  [glyph vw top-y]
+  (when (map? glyph)
+    (let [ripe (long (or (:ripe glyph) 0))
+          choices (long (or (:choices glyph) 0))
+          fire (long (or (:fire glyph) 0))
+          frozen? (boolean (:frozen? glyph))]
+      (when (or frozen? (pos? fire) (pos? choices) (pos? ripe))
+        (let [[text fg border-c]
+              (cond
+                frozen? ["❄ FROZEN" (color :danger) (color :danger)]
+                (pos? fire) [(str "! " fire) (color :danger) (color :danger)]
+                (pos? choices) [(if (pos? ripe) (str "△ " choices " · ◆ " ripe) (str "△ " choices))
+                                (color :warn) (color :warn)]
+                :else [(str "◆ " ripe) (color :text) (color :outline)])
+              pad-x (space :4)
+              h 24
+              w (max 52 (+ (* 2 pad-x) (long (* 8.2 (count text)))))
+              x (max (space :overlay) (- vw w (space :overlay)))]
+          {:kind :box
+           :position :absolute
+           :left x :top top-y :width w :height h
+           :radius (rad :md)
+           :bg (hex-alpha (color :bg) (alpha :card))
+           :border (tok :border :card)
+           :border-color border-c
+           :glass (tok :glass :lens :pill)
+           :children [{:kind :text
+                       :position :absolute
+                       :left pad-x :top 4 :width (- w (* 2 pad-x)) :height 16
+                       :text text
+                       :font-size (size :xs)
+                       :bold true
+                       :color fg}]})))))
+
 (defn build-ui-tree
   "Assemble the single unified declarative UI tree for the current frame.
   Returns nil when no UI element is visible (so direct scanout can engage!)."
-  [{:keys [tab-bars chrome-rails chrome-tabs windows notifications osd launcher leader-panel winhints region-picker error-msg hud viewer]} [vw vh]]
-  (let [children (vec (concat
+  [{:keys [tab-bars chrome-rails chrome-tabs windows notifications osd launcher leader-panel winhints region-picker error-msg hud viewer proofroom-glyph]} [vw vh]]
+  (let [glyph-top (top-clear tab-bars (- vw 140 (space :overlay)) vw)
+        glyph-el (proofroom-glyph-node proofroom-glyph vw glyph-top)
+        notif-top (if glyph-el (+ glyph-top 30) (top-clear tab-bars (- vw notification-width (space :overlay)) vw))
+        children (vec (concat
                        (tab-bars-nodes tab-bars windows)
                        (chrome-rail-nodes chrome-rails chrome-tabs)
                        (keep identity
-                             [(notifications-node notifications vw (top-clear tab-bars (- vw notification-width (space :overlay)) vw))
+                             [glyph-el
+                              (notifications-node notifications vw notif-top)
                               (osd-node osd vw vh (top-clear tab-bars (quot (- vw (first osd-size)) 2) (quot (+ vw (first osd-size)) 2)) (not (str/blank? error-msg)) (boolean (or launcher (seq (:rows leader-panel)))))
                               (hud-node hud vw vh)
                               (viewer-node viewer vw vh)
