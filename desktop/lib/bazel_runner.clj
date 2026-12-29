@@ -78,20 +78,30 @@
       (and (seq r2) (not= r2 w)) (str/replace r2 w)
       (and (seq r1) (not= r1 r2) (not= r1 w)) (str/replace r1 w))))
 
+(defn workspace-root-of
+  "Walk up from DIR to find the nearest jj workspace root, or nil."
+  [dir]
+  (loop [cur (fs/path (canonical dir))]
+    (when cur
+      (if (fs/exists? (fs/path cur ".jj" "repo"))
+        (canonical cur)
+        (recur (fs/parent cur))))))
+
 (defn repo-root-of
   "Backing jj repository root for WORKER-DIR, or nil if not a jj workspace."
   [worker-dir]
-  (let [ptr (fs/path worker-dir ".jj" "repo")]
-    (cond
-      (fs/regular-file? ptr)
-      (let [target (str/trim (slurp (str ptr)))
-            resolved (if (fs/absolute? target) target (str (fs/path (fs/parent ptr) target)))]
-        (canonical (fs/parent (fs/parent resolved))))
+  (when-let [ws-root (workspace-root-of worker-dir)]
+    (let [ptr (fs/path ws-root ".jj" "repo")]
+      (cond
+        (fs/regular-file? ptr)
+        (let [target (str/trim (slurp (str ptr)))
+              resolved (if (fs/absolute? target) target (str (fs/path (fs/parent ptr) target)))]
+          (canonical (fs/parent (fs/parent resolved))))
 
-      (fs/directory? ptr)
-      (canonical worker-dir)
+        (fs/directory? ptr)
+        ws-root
 
-      :else nil)))
+        :else nil))))
 
 (defn repo-slug [repo-root]
   (let [real (canonical repo-root)]
@@ -212,24 +222,31 @@
   [{:keys [worker-dir bazel-bin bazel-args pool-dir num-slots]
     :or {num-slots default-slots}}]
   (let [worker-dir (canonical worker-dir)
+        ws-root (or (workspace-root-of worker-dir) worker-dir)
+        rel-subdir (let [r (str (fs/relativize ws-root worker-dir))]
+                     (when-not (str/blank? r) r))
         pool-dir (canonical (or pool-dir (default-pool-dir)))
-        repo-root (repo-root-of worker-dir)
+        repo-root (repo-root-of ws-root)
         bazel-bin (or bazel-bin (System/getenv "BAZEL") (some-> (fs/which "bazel") str) "bazel")
         bypass? (or (= "1" (System/getenv "BAZEL_NO_RUNNER"))
                     (nil? repo-root)
                     (not (poolable-bazel-cmd? bazel-args))
-                    (str/starts-with? worker-dir (str pool-dir "/"))
-                    (not (fs/exists? (fs/path worker-dir "MODULE.bazel"))))]
+                    (str/starts-with? ws-root (str pool-dir "/"))
+                    (not (fs/exists? (fs/path ws-root "MODULE.bazel"))))]
     (if bypass?
-      (:exit (apply p/shell {:dir worker-dir :continue true :out :inherit :err :inherit}
+      (:exit (apply p/shell {:dir worker-dir :continue true :out :inherit :err :inherit
+                             :extra-env {"BAZEL_NO_RUNNER" "1"}}
                     bazel-bin bazel-args))
-      (let [slot (acquire-slot! pool-dir (repo-slug repo-root) worker-dir num-slots)]
+      (let [slot (acquire-slot! pool-dir (repo-slug repo-root) ws-root num-slots)]
         (try
-          (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) (snapshot-worker! worker-dir))
-          (let [proc (apply p/process {:dir (:dir slot) :in :inherit}
+          (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) (snapshot-worker! ws-root))
+          (let [sub-path (when rel-subdir (fs/path (:dir slot) rel-subdir))
+                run-dir (if (and sub-path (fs/directory? sub-path)) (str sub-path) (:dir slot))
+                proc (apply p/process {:dir run-dir :in :inherit
+                                       :extra-env {"BAZEL_NO_RUNNER" "1"}}
                             bazel-bin bazel-args)
-                out-f (pump-rewritten! (:out proc) System/out (:dir slot) worker-dir)
-                err-f (pump-rewritten! (:err proc) System/err (:dir slot) worker-dir)
+                out-f (pump-rewritten! (:out proc) System/out (:dir slot) ws-root)
+                err-f (pump-rewritten! (:err proc) System/err (:dir slot) ws-root)
                 {:keys [exit]} @proc]
             @out-f
             @err-f

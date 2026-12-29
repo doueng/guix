@@ -203,5 +203,55 @@
         (is (= "after\n" (slurp (at "seen"))))
         (is (= "" (leaked repo)))))))
 
+(deftest bazel-shim-pools-secondary-workspaces-and-preserves-subdirs
+  (with-repo
+    (fn [{:keys [at repo pool]}]
+      (let [real-dir (at "real-bin")
+            shim-dir (at "shim-bin")
+            _ (fs/create-dirs real-dir)
+            _ (fs/create-dirs shim-dir)
+            _ (fs/create-dirs (at "repo/sub/pkg"))
+            _ (fs/create-dirs (at "repo/desktop/bin"))
+            _ (fs/create-sym-link (at "repo/desktop/bin/bazel-runner") (str repo-dir "/desktop/bin/bazel-runner"))
+            _ (fs/create-sym-link (str shim-dir "/bazel") (str repo-dir "/desktop/bin/bazel"))
+            _ (spit (at "repo/sub/pkg/msg.txt") "from-sub\n")
+            _ (jj! repo "commit" "-m" "add subdir and runner link")
+            _ (jj! repo "bookmark" "set" "main" "-r" "@-")
+            _ (fs/create-dirs (at "repo/.jj-workspaces"))
+            agy-ws (at "repo/.jj-workspaces/agy-shim-test")
+            _ (jj! repo "workspace" "add" "--name" "agy-shim-test" "-r" "main" agy-ws)
+            _ (script! (str real-dir "/bazel")
+                       "printf 'CWD=%s ARGS=%s\\n' \"$PWD\" \"$*\"")
+            env-path (str shim-dir ":" real-dir ":" (System/getenv "PATH"))
+            run-shim (fn [dir & args]
+                       (apply p/shell {:dir dir :out :string :err :string :continue true
+                                       :extra-env {"PATH" env-path "BAZEL_RUNNER_DIR" pool}}
+                              (str shim-dir "/bazel") args))]
+        (testing "primary checkout bypasses the runner pool"
+          (let [{:keys [exit out err]} (run-shim repo "test" "//...")]
+            (is (zero? exit) (str out err))
+            (is (str/includes? out (str "CWD=" (br/canonical repo))) out)
+            (is (not (fs/exists? pool)) "primary checkout must not touch the runner pool")))
+        (testing "non-poolable subcommands and explicit --output_base bypass"
+          (let [{:keys [exit out err]} (run-shim agy-ws "info" "server_pid")]
+            (is (zero? exit) (str out err))
+            (is (str/includes? out (str "CWD=" (br/canonical agy-ws))) out)
+            (is (not (fs/exists? pool))))
+          (let [{:keys [exit out err]} (run-shim agy-ws "--output_base=/tmp/custom" "test" "//...")]
+            (is (zero? exit) (str out err))
+            (is (str/includes? out "ARGS=--output_base=/tmp/custom test //...") out)
+            (is (not (fs/exists? pool)))))
+        (testing "secondary workspace root routes through the runner pool"
+          (let [{:keys [exit out err]} (run-shim agy-ws "test" "//sub/pkg/...")]
+            (is (zero? exit) (str out err))
+            (is (str/includes? out (str "CWD=" (br/canonical agy-ws))) out)
+            (is (not (str/includes? out pool)) out)
+            (is (seq (fs/glob pool "*.lock")) "runner pool slot was actually used")))
+        (testing "subdirectory inside secondary workspace runs in matching subdir of the slot"
+          (let [{:keys [exit out err]} (run-shim (str agy-ws "/sub/pkg") "test" ":all")]
+            (is (zero? exit) (str out err))
+            (is (str/includes? out (str "CWD=" (br/canonical agy-ws) "/sub/pkg")) out)
+            (is (str/includes? out "ARGS=test :all") out)))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -532,7 +532,7 @@
           "guix build -L modules -e '(@ (engstrand packages bazel) bazel)' -e '(@ (engstrand packages bazel) bazel-remote)'"]}
   {:name "monorepo ci"
    :paths ["desktop/bin/monorepo-check" "desktop/lib/monorepo_check.clj"
-           "desktop/bin/bazel-runner" "desktop/lib/bazel_runner.clj"
+           "desktop/bin/bazel" "desktop/bin/bazel-runner" "desktop/lib/bazel_runner.clj"
            "desktop/bin/builder-ci" "desktop/lib/builder_ci.clj"
            "desktop/build/ci/**" "docs/ci-cd-design.html"]
    :checks ["snabb desktop/build/ci/monorepo-check-test.bb"
