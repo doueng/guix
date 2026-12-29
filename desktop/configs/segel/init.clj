@@ -633,9 +633,12 @@
     (defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --warm")
     ;; Unified Chrome session: main browser first, then YouTube (Cmd+O) and Gemini (Cmd+A)
     ;; app windows inside the same browser/GPU process (serialized by chrome-unified's start lock).
-    (defaults/spawn! (executable "chrome-unified")) ; Cmd+U Chrome
-    (yt-play! "start")
-    (defaults/spawn! (or (not-empty (System/getenv "GEMINI_APP_BIN"))
-                         (str (System/getenv "HOME") "/.local/bin/gemini-app"))
-                     "start")
+    ;; On segel restart, relaunch-on-restart! waits for the old Flatpak Chrome to exit first
+    ;; and restores the session with --restore-last-session, so skip fresh-login autostart here.
+    (when (nil? (System/getenv "SEGEL_RESTARTED"))
+      (defaults/spawn! (executable "chrome-unified")) ; Cmd+U Chrome
+      (yt-play! "start")
+      (defaults/spawn! (or (not-empty (System/getenv "GEMINI_APP_BIN"))
+                           (str (System/getenv "HOME") "/.local/bin/gemini-app"))
+                       "start"))
     true))

@@ -37,6 +37,47 @@
            (not (str/includes? off-str "VaapiIgnoreDriverChecks"))
            off-str)))
 
+;; Regression tests for stale Singleton* symlinks after segel restart / crash.
+(let [dir (str (fs/create-temp-dir {:prefix "chrome-singleton-test-"}))
+      mk-links! (fn [sock cookie]
+                  (doseq [n ["SingletonSocket" "SingletonLock" "SingletonCookie"]]
+                    (fs/delete-if-exists (str dir "/" n)))
+                  (fs/create-sym-link (str dir "/SingletonSocket") sock)
+                  (fs/create-sym-link (str dir "/SingletonLock") "asahi-guix-2")
+                  (fs/create-sym-link (str dir "/SingletonCookie") cookie))]
+  (try
+    (mk-links! "/tmp/com.google.Chrome.stale/SingletonSocket" "111111")
+    (check "clear-stale-singletons! leaves links intact when Chrome is running"
+           (and (false? (clear-stale-singletons! dir true))
+                (= ["/tmp/com.google.Chrome.stale/SingletonSocket" "111111"]
+                   (singleton-state dir))))
+    (check "clear-stale-singletons! leaves links intact when Chrome state is unknown"
+           (and (false? (clear-stale-singletons! dir nil))
+                (= ["/tmp/com.google.Chrome.stale/SingletonSocket" "111111"]
+                   (singleton-state dir))))
+    (let [prev (singleton-state dir)
+          sleeper (p/process ["sleep" "5"])]
+      (try
+        (future
+          (Thread/sleep 150)
+          (mk-links! "/tmp/com.google.Chrome.fresh/SingletonSocket" "222222"))
+        (let [t0 (System/currentTimeMillis)
+              res (wait-for-singleton! sleeper 2000 {:profile-dir dir :prev-state prev})
+              dt (- (System/currentTimeMillis) t0)]
+          (check "wait-for-singleton! ignores unchanged stale SingletonSocket and waits for fresh targets"
+                 (and (= :ready res) (>= dt 100))
+                 (str "res=" res " dt=" dt "ms")))
+        (finally (p/destroy sleeper))))
+    (let [prev (singleton-state dir)
+          handoff (p/process ["sh" "-c" "sleep 0.1"])]
+      (check "wait-for-singleton! returns :exited when a warm handoff exits with unchanged socket"
+             (= :exited (wait-for-singleton! handoff 2000 {:profile-dir dir :prev-state prev}))))
+    (check "clear-stale-singletons! removes all three Singleton* symlinks on cold start"
+           (and (true? (clear-stale-singletons! dir false))
+                (nil? (singleton-state dir))
+                (not (fs/exists? (str dir "/SingletonLock") {:nofollow-links true}))))
+    (finally (fs/delete-tree dir))))
+
 (when (:unit opts)
   (System/exit (if (zero? @failures) 0 1)))
 

@@ -96,13 +96,45 @@
                true (into ["Chrome did not start" message]))]
     (apply p/sh argv)))
 
-(defn- default-singleton-socket []
-  (str home "/.var/app/" flatpak-app "/config/google-chrome/SingletonSocket"))
+(defn default-profile-dir []
+  (str home "/.var/app/" flatpak-app "/config/google-chrome"))
+
+(defn- singleton-files [profile-dir]
+  (mapv #(str profile-dir "/" %) ["SingletonSocket" "SingletonLock" "SingletonCookie"]))
+
+(defn- read-symlink [path]
+  (try (str (fs/read-link path)) (catch Exception _ nil)))
+
+(defn singleton-state
+  "Returns [socket-target cookie-target] when both SingletonSocket and SingletonCookie
+  symlinks exist in PROFILE-DIR, else nil."
+  [profile-dir]
+  (let [sock (read-symlink (str profile-dir "/SingletonSocket"))
+        cookie (read-symlink (str profile-dir "/SingletonCookie"))]
+    (when (and sock cookie) [sock cookie])))
+
+(defn chrome-running?
+  "True when flatpak reports a live com.google.Chrome instance, false when none
+  runs, or nil if flatpak ps failed."
+  []
+  (let [{:keys [exit out]} (p/sh "flatpak" "ps" "--columns=application")]
+    (when (zero? exit)
+      (boolean (some #{flatpak-app} (remove str/blank? (str/split-lines out)))))))
+
+(defn clear-stale-singletons!
+  "Remove leftover Singleton* symlinks when no Flatpak Chrome instance is running.
+  Returns true when cleared (cold start), false when Chrome is running or unknown."
+  [profile-dir running?]
+  (if (false? running?)
+    (do (doseq [f (singleton-files profile-dir)]
+          (fs/delete-if-exists f))
+        true)
+    false))
 
 (defn- with-shared-start-lock
   "Serialize concurrent launches sharing the default Chrome data dir until
-  SingletonSocket exists (or handoff exits) so autostarted apps never race
-  xdg-document-portal restarts or SingletonLock."
+  a fresh SingletonSocket+SingletonCookie pair is live (or handoff exits) so
+  autostarted apps never race xdg-document-portal restarts or SingletonLock."
   [shared? f]
   (if-not shared?
     (f nil)
@@ -121,15 +153,19 @@
           (try (f release!)
                (finally (release!))))))))
 
-(defn- wait-for-singleton! [proc max-ms]
-  (let [sock (default-singleton-socket)
-        end (+ (System/currentTimeMillis) max-ms)]
+(defn wait-for-singleton!
+  "Wait until PROC exits (handoff completed or failed) or PROFILE-DIR gets a
+  fresh SingletonSocket+SingletonCookie symlink pair distinct from PREV-STATE."
+  [proc max-ms & [{:keys [profile-dir prev-state]
+                   :or {profile-dir (default-profile-dir)}}]]
+  (let [end (+ (System/currentTimeMillis) max-ms)]
     (loop []
-      (cond
-        (not (.isAlive ^Process (:proc proc))) :exited
-        (fs/exists? sock {:nofollow-links true}) :ready
-        (>= (System/currentTimeMillis) end) :timeout
-        :else (do (Thread/sleep 50) (recur))))))
+      (let [cur (singleton-state profile-dir)]
+        (cond
+          (not (.isAlive ^Process (:proc proc))) :exited
+          (and cur (not= cur prev-state)) :ready
+          (>= (System/currentTimeMillis) end) :timeout
+          :else (do (Thread/sleep 50) (recur)))))))
 
 (defn main [& args]
   (if (and (seq args) (#{"--help" "-h"} (first args)))
@@ -143,7 +179,10 @@
           proc (with-shared-start-lock
                  shared?
                  (fn [release!]
-                   (let [plan (plan!)
+                   (let [profile-dir (when shared? (default-profile-dir))
+                         prev-state (when shared? (singleton-state profile-dir))
+                         _ (when shared? (clear-stale-singletons! profile-dir (chrome-running?)))
+                         plan (plan!)
                          argv (cond-> (command args {:plan plan
                                                      :hwdec? (not= "1" (System/getenv "CHROME_NO_HWDEC"))
                                                      :devtools? (some? pipe)
@@ -151,7 +190,7 @@
                                 pipe (devtools/wrap pipe))
                          p (p/process argv {:in :inherit :out :inherit :err :write :err-file (fs/file log)})]
                      (when shared?
-                       (wait-for-singleton! p 5000))
+                       (wait-for-singleton! p 10000 {:profile-dir profile-dir :prev-state prev-state}))
                      (when release! (release!))
                      p)))
           _ (when pipe
