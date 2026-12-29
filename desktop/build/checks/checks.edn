@@ -204,9 +204,9 @@
    :checks ["snabb desktop/build/updates/test.bb"]}
   {:name "jobhunt"
    :paths ["desktop/bin/jobhunt" "desktop/lib/jobhunt/**" "desktop/build/jobhunt/**"
-           "modules/engstrand/features/jobhunt.scm" "modules/engstrand/packages/ntn.scm" "docs/jobhunt.html"]
+           "modules/engstrand/features/jobhunt.scm" "docs/jobhunt.html"]
    :checks ["snabb desktop/build/jobhunt/test.bb"]
-   :slow ["guix build -L modules -e '(@ (engstrand packages ntn) ntn)'" "desktop/bin/jobhunt scan --dry-run"]}
+   :slow ["desktop/bin/jobhunt scan --dry-run"]}
   {:name "ext-reload"
    :paths ["desktop/bin/{ext-reload,chrome-unified}" "desktop/lib/chrome_devtools.clj" "desktop/build/chrome/extensions.edn"
            "desktop/build/chrome/ext-reload/**" "modules/engstrand/features/chrome-extensions.scm"]

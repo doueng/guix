@@ -1,7 +1,6 @@
 (define-module (engstrand features dotfiles)
   #:use-module (engstrand features packages)
   #:use-module (gnu home services)
-  #:use-module (gnu packages)
   #:use-module (gnu services)
   #:export (feature-familiar-dotfiles))
 
@@ -45,5 +44,4 @@
 (define (feature-familiar-dotfiles)
   (feature-package-set
    'familiar-dotfiles
-   #:home-packages (list (specification->package "stow"))
    #:home-services (list %home-environment-service)))

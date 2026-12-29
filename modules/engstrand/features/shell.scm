@@ -14,8 +14,7 @@
    (list fzf zoxide fd skal)
    (map specification->package
         '("ripgrep"
-          "git"
-          "jq"))))
+          "git"))))
 
 (define (feature-familiar-shell)
   (feature-package-set

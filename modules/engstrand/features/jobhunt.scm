@@ -1,7 +1,6 @@
 (define-module (engstrand features jobhunt)
   #:use-module (engstrand features packages)
   #:use-module (engstrand features shepherd)
-  #:use-module (engstrand packages ntn)
   #:use-module (gnu home services shepherd)
   #:use-module (gnu services)
   #:export (feature-familiar-jobhunt))
@@ -18,5 +17,4 @@
 (define (feature-familiar-jobhunt)
   (feature-package-set
    'familiar-jobhunt
-   #:home-packages (list ntn)
    #:home-services (list %jobhunt-services)))

@@ -19,7 +19,6 @@
   (cons spejare-gate
         (map specification->package
              '("foot"
-               "xdg-utils"
                "xdg-desktop-portal"
                "xdg-desktop-portal-gtk"
                "xdg-desktop-portal-wlr"

@@ -1,10 +1,10 @@
 (ns hetzner-infra
-  "Declarative Hetzner Cloud reconciler over `hcloud` JSON output.
+  "Declarative Hetzner Cloud reconciler over the Hetzner Cloud REST API v1.
   Pure core (`plan`, `simulate-apply`, `check-sync-problems`) is separated from
-  the thin `hcloud` execution boundary so convergence, idempotency, and safety
+  the thin HTTP execution boundary so convergence, idempotency, and safety
   invariants are property-tested offline."
   (:require [babashka.fs :as fs]
-            [babashka.process :as p]
+            [babashka.http-client :as http]
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.set :as set]
@@ -389,20 +389,44 @@
                   (str (fs/home) "/.config/guix-builder/hcloud-token"))]
         (when (fs/exists? f) (str/trim (slurp f))))))
 
-(defn- hcloud! [token & args]
-  (when (str/blank? token)
-    (throw (ex-info "HCLOUD_TOKEN not set and ~/.config/guix-builder/hcloud-token not found" {})))
-  (let [res (apply p/shell {:out :string :err :string :continue true
-                            :extra-env {"HCLOUD_TOKEN" token}}
-                   "hcloud" args)]
-    (when-not (zero? (:exit res))
-      (throw (ex-info (str "hcloud " (str/join " " args) " failed: " (str/trim (:err res)))
-                      {:exit (:exit res) :out (:out res) :err (:err res)})))
-    (:out res)))
+(defn- hcloud-base-url []
+  (str/replace (or (not-empty (System/getenv "HCLOUD_ENDPOINT")) "https://api.hetzner.cloud/v1")
+               #"/+$" ""))
 
-(defn- hcloud-json! [token & args]
-  (let [out (apply hcloud! token (concat args ["-o" "json"]))]
-    (if (str/blank? out) [] (json/parse-string out true))))
+(defn- hcloud-api!
+  ([token method path] (hcloud-api! token method path nil))
+  ([token method path body]
+   (when (str/blank? token)
+     (throw (ex-info "HCLOUD_TOKEN not set and ~/.config/guix-builder/hcloud-token not found" {})))
+   (let [url (str (hcloud-base-url) path)
+         headers (cond-> {"Authorization" (str "Bearer " token)}
+                   body (assoc "Content-Type" "application/json"))
+         {:keys [status] resp-body :body}
+         (http/request (cond-> {:method method
+                                :uri url
+                                :headers headers
+                                :throw false}
+                         body (assoc :body (json/generate-string body))))]
+     (if (and status (<= 200 status 299))
+       (when-not (str/blank? resp-body) (json/parse-string resp-body true))
+       (throw (ex-info (str "Hetzner API " (str/upper-case (name method)) " " path
+                            " failed (HTTP " status "): " (str/trim (str resp-body)))
+                       {:status status :path path :body resp-body}))))))
+
+(defn- hcloud-list! [token path k]
+  (loop [page 1 acc []]
+    (let [sep (if (str/includes? path "?") "&" "?")
+          resp (hcloud-api! token :get (str path sep "per_page=50&page=" page))
+          items (get resp k [])
+          acc (into acc items)
+          next-page (get-in resp [:meta :pagination :next_page])]
+      (if next-page (recur next-page acc) acc))))
+
+(defn- find-id-by-name! [token path k name]
+  (let [item (first (filter #(= name (:name %)) (hcloud-list! token path k)))]
+    (when-not (:id item)
+      (throw (ex-info (str "Hetzner resource not found: " path " name=" name) {:path path :name name})))
+    (:id item)))
 
 (defn- lbls
   "Labels with string keys (hcloud JSON is parsed with keywordized keys)."
@@ -458,92 +482,93 @@
 
 (defn fetch-live! [token]
   (decode-live
-   {:ssh-keys (hcloud-json! token "ssh-key" "list")
-    :firewalls (hcloud-json! token "firewall" "list")
-    :servers (hcloud-json! token "server" "list")
-    :volumes (hcloud-json! token "volume" "list")}))
+   {:ssh-keys (hcloud-list! token "/ssh_keys" :ssh_keys)
+    :firewalls (hcloud-list! token "/firewalls" :firewalls)
+    :servers (hcloud-list! token "/servers" :servers)
+    :volumes (hcloud-list! token "/volumes" :volumes)}))
 
-(defn- rules-json [rules]
-  (json/generate-string
-   (mapv (fn [r]
-           (cond-> {:direction (:direction r) :protocol (:protocol r)}
-             (:port r) (assoc :port (str (:port r)))
-             (seq (:source-ips r)) (assoc :source_ips (vec (:source-ips r)))
-             (seq (:destination-ips r)) (assoc :destination_ips (vec (:destination-ips r)))
-             (:description r) (assoc :description (:description r))))
-         rules)))
-
-(defn- with-rules-file [rules f]
-  (let [tmp (fs/create-temp-file {:prefix "hetzner-fw-" :suffix ".json"})]
-    (try
-      (spit (str tmp) (rules-json rules))
-      (f (str tmp))
-      (finally (fs/delete-if-exists tmp)))))
+(defn- rules-payload [rules]
+  (mapv (fn [r]
+          (cond-> {:direction (:direction r) :protocol (:protocol r)}
+            (:port r) (assoc :port (str (:port r)))
+            (seq (:source-ips r)) (assoc :source_ips (vec (:source-ips r)))
+            (seq (:destination-ips r)) (assoc :destination_ips (vec (:destination-ips r)))
+            (:description r) (assoc :description (:description r))))
+        rules))
 
 (defn execute-op! [token op]
   (case (:op op)
     :create-ssh-key
-    (apply hcloud! token
-           (concat ["ssh-key" "create" "--name" (:name op) "--public-key" (:public-key op)]
-                   (mapcat (fn [[k v]] ["--label" (str (name k) "=" v)]) (:labels op))))
+    (hcloud-api! token :post "/ssh_keys"
+                 {:name (:name op) :public_key (:public-key op) :labels (:labels op)})
 
     :create-firewall
-    (with-rules-file (:rules op)
-      (fn [f]
-        (apply hcloud! token
-               (concat ["firewall" "create" "--name" (:name op) "--rules-file" f]
-                       (mapcat (fn [[k v]] ["--label" (str (name k) "=" v)]) (:labels op))))))
+    (hcloud-api! token :post "/firewalls"
+                 {:name (:name op) :rules (rules-payload (:rules op)) :labels (:labels op)})
 
     :set-firewall-rules
-    (with-rules-file (:rules op)
-      (fn [f] (hcloud! token "firewall" "replace-rules" (:name op) "--rules-file" f)))
+    (let [id (find-id-by-name! token "/firewalls" :firewalls (:name op))]
+      (hcloud-api! token :post (str "/firewalls/" id "/actions/set_rules")
+                   {:rules (rules-payload (:rules op))}))
 
     :set-firewall-labels
-    (doseq [[k v] (:labels op)]
-      (hcloud! token "firewall" "add-label" "--overwrite" (:name op) (str (name k) "=" v)))
+    (let [id (find-id-by-name! token "/firewalls" :firewalls (:name op))]
+      (hcloud-api! token :put (str "/firewalls/" id) {:labels (:labels op)}))
 
     :apply-firewall-to-server
-    (hcloud! token "firewall" "apply-to-resource" (:name op) "--type" "server" "--server" (:server op))
+    (let [fw-id (find-id-by-name! token "/firewalls" :firewalls (:name op))
+          srv-id (find-id-by-name! token "/servers" :servers (:server op))]
+      (hcloud-api! token :post (str "/firewalls/" fw-id "/actions/apply_to_resources")
+                   {:apply_to [{:type "server" :server {:id srv-id}}]}))
 
     :remove-firewall-from-server
-    (hcloud! token "firewall" "remove-from-resource" (:name op) "--type" "server" "--server" (:server op))
+    (let [fw-id (find-id-by-name! token "/firewalls" :firewalls (:name op))
+          srv-id (find-id-by-name! token "/servers" :servers (:server op))]
+      (hcloud-api! token :post (str "/firewalls/" fw-id "/actions/remove_from_resources")
+                   {:remove_from [{:type "server" :server {:id srv-id}}]}))
 
     :delete-firewall
-    (hcloud! token "firewall" "delete" (:name op))
+    (let [id (find-id-by-name! token "/firewalls" :firewalls (:name op))]
+      (hcloud-api! token :delete (str "/firewalls/" id)))
 
     :set-server-labels
-    (doseq [[k v] (:labels op)]
-      (hcloud! token "server" "add-label" "--overwrite" (:name op) (str (name k) "=" v)))
+    (let [id (find-id-by-name! token "/servers" :servers (:name op))]
+      (hcloud-api! token :put (str "/servers/" id) {:labels (:labels op)}))
 
     :enable-server-protection
-    (hcloud! token "server" "enable-protection" (:name op) "delete" "rebuild")
+    (let [id (find-id-by-name! token "/servers" :servers (:name op))]
+      (hcloud-api! token :post (str "/servers/" id "/actions/change_protection")
+                   {:delete true :rebuild true}))
 
     :create-volume
-    (apply hcloud! token
-           (concat ["volume" "create" "--name" (:name op)
-                    "--size" (str (:size op))
-                    "--location" (:location op)
-                    "--format" (:format op)]
-                   (mapcat (fn [[k v]] ["--label" (str (name k) "=" v)]) (:labels op))))
+    (hcloud-api! token :post "/volumes"
+                 {:name (:name op) :size (:size op) :location (:location op)
+                  :format (:format op) :labels (:labels op)})
 
     :resize-volume
-    (hcloud! token "volume" "resize" (:name op) "--size" (str (:to op)))
+    (let [id (find-id-by-name! token "/volumes" :volumes (:name op))]
+      (hcloud-api! token :post (str "/volumes/" id "/actions/resize") {:size (:to op)}))
 
     :set-volume-labels
-    (doseq [[k v] (:labels op)]
-      (hcloud! token "volume" "add-label" "--overwrite" (:name op) (str (name k) "=" v)))
+    (let [id (find-id-by-name! token "/volumes" :volumes (:name op))]
+      (hcloud-api! token :put (str "/volumes/" id) {:labels (:labels op)}))
 
     :enable-volume-protection
-    (hcloud! token "volume" "enable-protection" (:name op) "delete")
+    (let [id (find-id-by-name! token "/volumes" :volumes (:name op))]
+      (hcloud-api! token :post (str "/volumes/" id "/actions/change_protection") {:delete true}))
 
     :attach-volume
-    (hcloud! token "volume" "attach" (:name op) "--server" (:server op))
+    (let [vol-id (find-id-by-name! token "/volumes" :volumes (:name op))
+          srv-id (find-id-by-name! token "/servers" :servers (:server op))]
+      (hcloud-api! token :post (str "/volumes/" vol-id "/actions/attach") {:server srv-id}))
 
     :detach-volume
-    (hcloud! token "volume" "detach" (:name op))
+    (let [vol-id (find-id-by-name! token "/volumes" :volumes (:name op))]
+      (hcloud-api! token :post (str "/volumes/" vol-id "/actions/detach") {}))
 
     :delete-volume
-    (hcloud! token "volume" "delete" (:name op))
+    (let [id (find-id-by-name! token "/volumes" :volumes (:name op))]
+      (hcloud-api! token :delete (str "/volumes/" id)))
 
     nil))
 

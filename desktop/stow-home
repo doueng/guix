@@ -2,7 +2,6 @@
 (ns stow-home
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
-            [babashka.process :as process]
             [clojure.java.io :as io]))
 
 (def repo (-> *file* io/file .getCanonicalFile .getParentFile .getPath))
@@ -10,7 +9,6 @@
 (require '[stow])
 
 (def home (or (System/getenv "HOME") (throw (ex-info "HOME is not set" {}))))
-(def stow-bin (or (System/getenv "STOW") (str home "/.guix-home/profile/bin/stow")))
 
 (def varv-checkout (stow/checkout home :varv))
 (def utkik-checkout (stow/checkout home :utkik))
@@ -35,12 +33,32 @@
              (or (not external?) (fs/directory? (fs/path dir package))))
            all-packages))
 
+(defn ignored? [rel ignores]
+  (let [s (str rel)]
+    (or (re-find #"(^|/)node_modules(/|$)" s)
+        (some #(re-find (re-pattern %) s) ignores))))
+
+(defn package-files [{:keys [dir package ignores]}]
+  (let [src (fs/path dir package)
+        found (atom [])]
+    (fs/walk-file-tree
+     src
+     {:pre-visit-dir (fn [p _]
+                       (if (= p src)
+                         :continue
+                         (let [rel (fs/relativize src p)]
+                           (if (ignored? rel ignores) :skip-subtree :continue))))
+      :visit-file (fn [p _]
+                    (let [rel (fs/relativize src p)]
+                      (when-not (ignored? rel ignores)
+                        (swap! found conj [p rel])))
+                    :continue)
+      :visit-file-failed (fn [_ _] :skip-subtree)})
+    @found))
+
 (def collisions
-  (let [entries (for [{:keys [dir target package]} packages
-                      :let [src (fs/path dir package)]
-                      f (fs/glob src "**" {:hidden true})
-                      :when (fs/regular-file? f)
-                      :let [rel (str (fs/relativize src f))]]
+  (let [entries (for [{:keys [dir target package] :as pkg} packages
+                      [_ rel] (package-files pkg)]
                   [(str target "/" rel) (str dir "/" package "/" rel)])]
     (for [[dst srcs] (group-by first entries) :when (> (count srcs) 1)]
       [dst (mapv second srcs)])))
@@ -62,23 +80,45 @@
   (println "stow-home:" (count packages) "packages present")
   (System/exit 0))
 
-(defn stow-package! [{:keys [dir target package ignores]}]
+(def owned-roots
+  (into [(fs/path repo) (fs/path (fs/parent repo) "projects")]
+        (comp (filter fs/directory?) (map fs/path))
+        [varv-checkout utkik-checkout]))
+
+(defn owned-target? [link-path]
+  (let [target (fs/normalize (fs/path (fs/parent link-path) (fs/read-link link-path)))]
+    (some #(.startsWith target %) owned-roots)))
+
+(defn stow-package! [{:keys [target] :as pkg}]
   (fs/create-dirs target)
-  (apply process/shell {:inherit true} stow-bin (str "--dir=" dir)
-         (str "--target=" target) "--no-folding" "--ignore=node_modules"
-         (concat (for [i ignores] (str "--ignore=" i)) ["--restow" package])))
+  (doseq [[src-file rel] (package-files pkg)
+          :let [dst (fs/path target rel)
+                dst-parent (fs/parent dst)
+                src-abs (fs/normalize (fs/absolutize src-file))
+                link-rel (fs/relativize (fs/normalize (fs/absolutize dst-parent)) src-abs)]]
+    (fs/create-dirs dst-parent)
+    (cond
+      (fs/sym-link? dst)
+      (let [cur (fs/normalize (fs/path (fs/normalize (fs/absolutize dst-parent)) (fs/read-link dst)))]
+        (when (not= cur src-abs)
+          (if (or (not (fs/exists? dst)) (owned-target? dst))
+            (do (fs/delete dst)
+                (fs/create-sym-link dst link-rel))
+            (throw (ex-info (str "stow-home: refusing to overwrite foreign symlink " dst " -> " cur) {})))))
+
+      (fs/exists? dst)
+      (throw (ex-info (str "stow-home: refusing to overwrite existing file " dst) {}))
+
+      :else
+      (fs/create-sym-link dst link-rel))))
 
 ;; Target disjointness was verified above via `collisions`, so packages can restow concurrently.
 (doall (pmap stow-package! packages))
 
-(def owned-roots
-  (into [(fs/path repo) (fs/path (fs/parent repo) "projects")] (comp (filter fs/directory?) (map fs/path)) [varv-checkout utkik-checkout]))
-
 (defn dangling-repo-link? [path]
   (and (fs/sym-link? path)
        (not (fs/exists? path))
-       (let [target (fs/normalize (fs/path (fs/parent path) (fs/read-link path)))]
-         (some #(.startsWith target %) owned-roots))))
+       (owned-target? path)))
 
 (defn prune! [root recursive?]
   (when (fs/directory? root)

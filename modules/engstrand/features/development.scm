@@ -27,7 +27,6 @@
                 "make"
                 "gcc-toolchain"
                 "pkg-config"
-                "hetznercloud-cli"
                 "sqlite"
                 "unzip"
                 "zip"))))

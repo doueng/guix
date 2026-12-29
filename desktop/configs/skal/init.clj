@@ -72,12 +72,22 @@
 
 (defcmd "paste" (fn [& _] (clip)))
 
+(defn- json-path-step [v seg]
+  (cond
+    (nil? v) nil
+    (= seg "[]") (if (sequential? v) (vec v) (vals v))
+    (re-matches #"^\d+$" seg) (let [i (parse-long seg)]
+                                (if (sequential? v) (nth v i nil) (get v seg)))
+    (map? v) (or (get v (keyword seg)) (get v seg))
+    (sequential? v) (mapv #(json-path-step % seg) v)
+    :else nil))
+
 (defcmd "pj" (fn [& [filt]]
                (let [text (clip)]
-                 (try (if filt
-                        (let [vs (mapv #(from :json %) (str/split-lines (:out (proc/sh {:env (getenv) :in text} "jq" "-c" filt))))]
-                          (if (= 1 (count vs)) (first vs) vs))
-                        (from :json text))
+                 (try (let [v (from :json text)]
+                        (if (and filt (not (str/blank? filt)) (not= "." filt))
+                          (reduce json-path-step v (remove str/blank? (str/split (str/replace filt #"^\." "") #"\.")))
+                          v))
                       (catch Exception _ text)))))
 
 (defcmd "coln" (fn [n & [in]]

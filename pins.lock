@@ -122,13 +122,6 @@
   (rebuild "home"))
 
 (package
-  (name "ntn")
-  (version "0.23.38")
-  (hash "0kxw0pi3r28ykff62sfvrhw44xjicq7skb911vrcx78gckckg8w5")
-  (check (npm (package "ntn")))
-  (rebuild "home"))
-
-(package
   (name "omarchy-ane")
   (version "0.5.15")
   (commit "ead83c9452b6ee0e3c19b69cae3a7773be74995b")

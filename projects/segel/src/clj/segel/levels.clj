@@ -32,18 +32,57 @@
   (when-let [[_ pct] (and text (re-find #"(?m)^[^,]*,backlight,[^,]*,([0-9]+)%" text))]
     (clamp-percent (parse-long pct))))
 
+(defn- backlight-dir
+  "First readable backlight directory under DIR (default /sys/class/backlight,
+  or $SEGEL_BACKLIGHT_DIR), or nil."
+  ([] (backlight-dir (or (System/getenv "SEGEL_BACKLIGHT_DIR") "/sys/class/backlight")))
+  ([dir]
+   (some (fn [d]
+           (when (and (fs/readable? (str d "/brightness"))
+                      (fs/readable? (str d "/max_brightness")))
+             d))
+         (try (sort (map str (fs/list-dir dir))) (catch Exception _ nil)))))
+
 (defn backlight-percent
   "Percent of the first backlight under DIR (default /sys/class/backlight,
   or $SEGEL_BACKLIGHT_DIR), from brightness / max_brightness, or nil."
   ([] (backlight-percent (or (System/getenv "SEGEL_BACKLIGHT_DIR") "/sys/class/backlight")))
   ([dir]
-   (some (fn [d]
-           (let [read-n #(try (parse-long (str/trim (slurp (str d "/" %)))) (catch Exception _ nil))
-                 cur (read-n "brightness")
-                 mx (read-n "max_brightness")]
-             (when (and cur mx (pos? mx))
-               (clamp-percent (Math/round (/ (* 100.0 cur) mx))))))
-         (try (sort (map str (fs/list-dir dir))) (catch Exception _ nil)))))
+   (when-let [d (backlight-dir dir)]
+     (let [read-n #(try (parse-long (str/trim (slurp (str d "/" %)))) (catch Exception _ nil))
+           cur (read-n "brightness")
+           mx (read-n "max_brightness")]
+       (when (and cur mx (pos? mx))
+         (clamp-percent (Math/round (/ (* 100.0 cur) mx))))))))
+
+(defn parse-brightness-step
+  "Parse STEP like \"+5%\", \"5%-\", or \"50%\" against CUR and MX into the
+  new clamped raw brightness integer, or nil."
+  [step cur mx]
+  (when (and (string? step) cur mx (pos? mx))
+    (when-let [[_ pre num post] (re-matches #"^([+-]?)([0-9]+)%([+-]?)$" (str/trim step))]
+      (let [delta (quot (* mx (parse-long num)) 100)
+            target (cond
+                     (or (= pre "+") (= post "+")) (+ cur delta)
+                     (or (= pre "-") (= post "-")) (- cur delta)
+                     :else delta)]
+        (long (min mx (max 0 target)))))))
+
+(defn set-backlight-step!
+  "Adjust the first backlight under DIR directly via sysfs and return the new
+  clamped percent, or nil when no writable backlight is present."
+  ([step] (set-backlight-step! (or (System/getenv "SEGEL_BACKLIGHT_DIR") "/sys/class/backlight") step))
+  ([dir step]
+   (when-let [d (backlight-dir dir)]
+     (try
+       (let [read-n #(parse-long (str/trim (slurp (str d "/" %))))
+             cur (read-n "brightness")
+             mx (read-n "max_brightness")
+             nxt (parse-brightness-step step cur mx)]
+         (when nxt
+           (spit (str d "/brightness") (str nxt "\n"))
+           (clamp-percent (Math/round (/ (* 100.0 nxt) mx)))))
+       (catch Exception _ nil)))))
 
 (defn volume-icon
   "The OSD's volume icon for PERCENT, which segel.ui draws: :volume-muted when
@@ -85,10 +124,9 @@
   (volume! show "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"))
 
 (defn brightness!
-  "Run `brightnessctl -m set STEP` and pass the level it reports to SHOW,
-  or, when it reports none, the backlight's own. Returns the percent."
+  "Adjust backlight sysfs directly by STEP and pass the new percent to SHOW."
   [show step]
-  (when-let [pct (or (parse-brightnessctl (run "brightnessctl" "-m" "set" step))
+  (when-let [pct (or (set-backlight-step! step)
                      (backlight-percent))]
     (show (brightness-icon pct) pct false)
     pct))

@@ -208,7 +208,7 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
      (packages
       (map fast-relocs-package
            (cons* flatpak/stable-exports ncurses
-                  brightnessctl alsa-utils network-manager
+                  alsa-utils network-manager
                   (remove (lambda (p)
                             (member (package-name p) %unused-base-packages))
                           %base-packages))))

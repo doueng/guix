@@ -44,8 +44,8 @@ bindsym $mod+u workspace number 2
 bindsym XF86AudioRaiseVolume exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
 bindsym XF86AudioLowerVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
 bindsym XF86AudioMute exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
-bindsym XF86MonBrightnessUp exec brightnessctl set +5%
-bindsym XF86MonBrightnessDown exec brightnessctl set 5%-
+bindsym XF86MonBrightnessUp exec snabb -e '(load-file (str (System/getenv "HOME") "/guix/projects/segel/src/clj/segel/levels.clj")) (segel.levels/set-backlight-step! "+5%")'
+bindsym XF86MonBrightnessDown exec snabb -e '(load-file (str (System/getenv "HOME") "/guix/projects/segel/src/clj/segel/levels.clj")) (segel.levels/set-backlight-step! "5%-")'
 
 bar {
     position top

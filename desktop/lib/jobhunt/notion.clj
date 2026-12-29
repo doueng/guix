@@ -1,10 +1,14 @@
 (ns jobhunt.notion
   (:require [babashka.fs :as fs]
-            [babashka.process :as p]
+            [babashka.http-client :as http]
             [cheshire.core :as json]
             [clojure.string :as str]))
 
 (def api-version "2026-12-01")
+
+(defn base-url []
+  (str/replace (or (not-empty (System/getenv "JOBHUNT_NOTION_URL")) "https://api.notion.com")
+               #"/+$" ""))
 
 (defn token-file [] (str (fs/expand-home "~/.config/jobhunt/notion-token")))
 
@@ -14,21 +18,23 @@
         (when (fs/exists? f) (not-empty (str/trim (slurp f)))))
       (throw (ex-info (str "No Notion token: put it in " (token-file) " (see docs/jobhunt.html)") {}))))
 
-(defn ntn-bin [] (or (System/getenv "JOBHUNT_NTN") "ntn"))
-
 (defn api
   ([method path] (api method path nil))
   ([method path body]
-   (let [{:keys [exit out err]}
-         (apply p/shell {:out :string :err :string :continue true
-                         ;; ntn treats non-empty stdin as a request body; pass "" on bodyless calls.
-                         :in (if body (json/generate-string body) "")
-                         :extra-env {"NOTION_API_TOKEN" (token) "NOTION_API_VERSION" api-version}}
-                (ntn-bin) "api" path "-X" (str/upper-case (name method))
-                (when body ["--data" "@-"]))]
-     (if (zero? exit)
-       (when-not (str/blank? out) (json/parse-string out true))
-       (throw (ex-info (str "Notion " (name method) " " path ": " (str/trim err)) {:path path}))))))
+   (let [url (str (base-url) "/" (str/replace (str path) #"^/+" ""))
+         headers (cond-> {"Authorization" (str "Bearer " (token))
+                          "Notion-Version" api-version}
+                   body (assoc "Content-Type" "application/json"))
+         {:keys [status] resp-body :body}
+         (http/request (cond-> {:method method
+                                :uri url
+                                :headers headers
+                                :throw false}
+                         body (assoc :body (json/generate-string body))))]
+     (if (and status (<= 200 status 299))
+       (when-not (str/blank? resp-body) (json/parse-string resp-body true))
+       (throw (ex-info (str "Notion " (name method) " " path " (HTTP " status "): " (str/trim (str resp-body)))
+                       {:path path :status status}))))))
 
 (defn- chunks [s] (map #(apply str %) (partition-all 1900 (str s))))
 

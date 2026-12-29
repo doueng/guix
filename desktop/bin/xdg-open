@@ -1,0 +1,106 @@
+#!/usr/bin/env snabb
+(ns xdg-open
+  "Minimal XDG opener replacing xdg-utils: resolves URI schemes and file MIME
+  types against ~/.config/mimeapps.list and XDG .desktop files."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
+
+(def ^:private ext->mime
+  {"html" "text/html" "htm" "text/html"
+   "md" "text/markdown" "markdown" "text/markdown" "org" "text/markdown"
+   "jpg" "image/jpeg" "jpeg" "image/jpeg" "png" "image/png" "webp" "image/webp"
+   "gif" "image/gif" "svg" "image/svg+xml" "pdf" "application/pdf"})
+
+(defn- parse-mimeapps [path]
+  (when (fs/regular-file? path)
+    (loop [[line & more] (str/split-lines (slurp (str path)))
+           section nil
+           acc {}]
+      (if-not line
+        acc
+        (let [l (str/trim line)]
+          (cond
+            (or (str/blank? l) (str/starts-with? l "#")) (recur more section acc)
+            (and (str/starts-with? l "[") (str/ends-with? l "]")) (recur more l acc)
+            (= section "[Default Applications]")
+            (let [[k v] (str/split l #"=" 2)]
+              (recur more section
+                     (if (and k v)
+                       (assoc acc (str/trim k) (first (remove str/blank? (str/split (str/trim v) #";"))))
+                       acc)))
+            :else (recur more section acc)))))))
+
+(defn- mime-for [target]
+  (cond
+    (re-find #"^[a-zA-Z][a-zA-Z0-9+.-]*://" target)
+    (let [[_ scheme] (re-find #"^([a-zA-Z][a-zA-Z0-9+.-]*):" target)]
+      (if (= "file" (str/lower-case scheme))
+        (mime-for (subs target 7))
+        (str "x-scheme-handler/" (str/lower-case scheme))))
+
+    (fs/directory? target) "inode/directory"
+
+    :else
+    (or (ext->mime (some-> (fs/extension target) str/lower-case))
+        "application/octet-stream")))
+
+(defn- xdg-data-dirs []
+  (let [home (str (fs/home))
+        data-home (or (not-empty (System/getenv "XDG_DATA_HOME")) (str home "/.local/share"))
+        extra (or (not-empty (System/getenv "XDG_DATA_DIRS"))
+                  (str home "/.guix-home/profile/share:/run/current-system/profile/share:"
+                       home "/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share"))]
+    (into [data-home] (remove str/blank? (str/split extra #":")))))
+
+(defn- find-desktop-exec [desktop-id]
+  (some (fn [d]
+          (let [f (fs/path d "applications" desktop-id)]
+            (when (fs/regular-file? f)
+              (some (fn [line]
+                      (when (str/starts-with? line "Exec=")
+                        (subs line 5)))
+                    (str/split-lines (slurp (str f)))))))
+        (xdg-data-dirs)))
+
+(defn- split-exec [cmd target]
+  (let [tokens (re-seq #"\"[^\"]*\"|'[^']*'|\S+" cmd)
+        unquote #(if (and (>= (count %) 2)
+                          (or (and (str/starts-with? % "\"") (str/ends-with? % "\""))
+                              (and (str/starts-with? % "'") (str/ends-with? % "'"))))
+                   (subs % 1 (dec (count %)))
+                   %)]
+    (loop [[t & more] (map unquote tokens) out [] substituted? false]
+      (if-not t
+        (if substituted? out (conj out target))
+        (case t
+          ("%u" "%U" "%f" "%F") (recur more (conj out target) true)
+          ("%i" "%c" "%k") (recur more out substituted?)
+          (recur more (conj out t) substituted?))))))
+
+(defn -main [& args]
+  (when-not (= 1 (count args))
+    (binding [*out* *err*] (println "usage: xdg-open <file-or-url>"))
+    (System/exit 1))
+  (let [target (first args)
+        home (str (fs/home))
+        cfg-home (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str home "/.config"))
+        apps (parse-mimeapps (fs/path cfg-home "mimeapps.list"))
+        mime (mime-for target)
+        desktop-id (get apps mime)
+        exec-line (when desktop-id (find-desktop-exec desktop-id))
+        argv (cond
+               exec-line (split-exec exec-line target)
+               (re-find #"^https?://" target) [(str home "/.local/bin/chrome-unified") target]
+               (fs/directory? target) [(str home "/.local/bin/oilfm") target]
+               (= mime "text/markdown") [(str home "/.local/bin/view") target]
+               (str/starts-with? mime "image/") [(str home "/.local/bin/imgview") target]
+               :else nil)]
+    (when-not argv
+      (binding [*out* *err*] (println "xdg-open: no handler for" mime target))
+      (System/exit 3))
+    (apply p/process {:out :discard :err :discard :in :null} argv)
+    (System/exit 0)))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))
