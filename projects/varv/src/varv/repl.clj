@@ -196,7 +196,8 @@
    :cold-wake-minutes 55
    :cold-wake-tokens 60000
    :repl-heap "256m"
-   :claude-idle-ms 3300000})
+   :claude-idle-ms 3300000
+   :agy-idle-ms 3300000})
 
 (def ^:private checks
   {:system [string? "a string"]
@@ -209,7 +210,8 @@
    :cold-wake-minutes [pos-int? "a positive integer"]
    :cold-wake-tokens [pos-int? "a positive integer"]
    :repl-heap [#(and (string? %) (re-matches #"\d+[kmg]" %)) "a heap size such as \"512m\""]
-   :claude-idle-ms [pos-int? "a positive integer"]})
+   :claude-idle-ms [pos-int? "a positive integer"]
+   :agy-idle-ms [pos-int? "a positive integer"]})
 
 (defn- validate [m]
   (if-not (map? m)

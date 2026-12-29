@@ -1,6 +1,7 @@
 (ns varv.models
   "Model ids are PROVIDER/MODEL. The provider decides which engine runs turns."
   (:require [varv.sysenv :as sysenv]
+            [varv.agy]
             [varv.claude]
             [varv.codex :as codex]
             [varv.llm :as llm]
@@ -15,6 +16,8 @@
 
 (def available
   [opus "claude/claude-opus-5-5" "claude/claude-fable-5-2" "claude/claude-haiku-5-5" "claude/claude-sonnet-5-5"
+   "agy/gemini-4-neon-high" "agy/gemini-4-neon-medium" "agy/gemini-4-neon-low"
+   "agy/gemini-helium-high" "agy/gemini-4-carbon-high"
    "openrouter/deepseek/deepseek-v4.1-flash"
    "codex/gpt-6.1-sol"])
 
@@ -44,7 +47,8 @@
   (let [[provider model] (str/split id #"/" 2)]
     (case provider
       "claude" {:kind :claude :model model}
+      "agy" {:kind :agy :model model}
       "openrouter" {:kind :loop :sample (llm/openrouter model)}
       "codex" {:kind :loop :sample (codex/sample model)}
       "script" {:kind :loop :sample (script model)}
-      (throw (ex-info (str "Unknown provider in " id "; use claude/, codex/, openrouter/ or script/") {})))))
+      (throw (ex-info (str "Unknown provider in " id "; use claude/, agy/, codex/, openrouter/ or script/") {})))))
