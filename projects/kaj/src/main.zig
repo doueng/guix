@@ -200,6 +200,8 @@ pub const Daemon = struct {
     refocus_pane: u32 = 0,
     reconcile_retries: u8 = 0,
     reconcile_retry_raise: bool = false,
+    awaiting_wl_map: bool = false,
+    awaiting_wl_deadline_ms: i64 = 0,
     life: lifecycle.Session = .{},
     desktop: Desktop = .{},
     reload_target: [512]u8 = @splat(0),
@@ -295,6 +297,10 @@ pub const Daemon = struct {
         d.life = lifecycle.session_new(wantsWayland(), res.generation);
         _ = d.connectDesktop();
         d.segel = segel_ipc.SegelIpc.init();
+        const reload_t0 = nowMs();
+        d.segel.reload_min_mapped_ms = reload_t0;
+        d.awaiting_wl_map = d.waylandLive() and d.strip.count > 0;
+        d.awaiting_wl_deadline_ms = reload_t0 + 1000;
         d.attachAllPanes();
         d.publishWindowsAndScheduleReconcile(false);
         return d;
@@ -913,6 +919,7 @@ pub const Daemon = struct {
                 .close => |cl| self.dropPane(cl.pane_id),
                 .tags_synced => {
                     if (self.life.reconcile_due and wl.allGroupedMapped()) {
+                        self.awaiting_wl_map = false;
                         self.reconcileNow(self.life.reconcile_raise);
                     } else {
                         self.publishWindowsAndScheduleReconcile(self.life.reconcile_raise);
@@ -1971,7 +1978,15 @@ pub const Daemon = struct {
             if (self.life.reload == .requested and self.freeCtlClient() == .all) self.performExecReload();
 
             if (self.life.reconcile_due and t_ms >= self.reconcile_due_ms) {
-                self.reconcileNow(self.life.reconcile_raise);
+                const wl_ready = !self.awaiting_wl_map or
+                    t_ms >= self.awaiting_wl_deadline_ms or
+                    if (self.wl) |*wl| wl.allGroupedMapped() else true;
+                if (wl_ready) {
+                    self.awaiting_wl_map = false;
+                    self.reconcileNow(self.life.reconcile_raise);
+                } else {
+                    self.reconcile_due_ms = t_ms + 25;
+                }
             }
 
             if (t_ms - self.last_meta_ms >= 500) {

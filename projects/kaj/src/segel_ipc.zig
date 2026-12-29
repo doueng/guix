@@ -37,7 +37,19 @@ pub fn ownedTabs(active_idx: usize, tabs: []const TabSnapshot, out: []TabSnapsho
 /// naming any other tab here would switch the user to it.
 /// Two windows can carry one tag while Kaj replaces a pane's window, so the newest id wins.
 pub fn writeReconcileForm(w: *checkpoint.BufWriter, tabs: []const TabSnapshot, active_pane: u32, raise: bool, focus_pane_override: u32) error{NoSpaceLeft}!void {
-    try w.writeAll("(let [by-tag (into {} (keep (fn [[id w]] (when-let [t (:tag w)] [t id])) (sort-by key (:windows @segel.main/wm)))) ");
+    return writeReconcileFormWithMinMapped(w, tabs, active_pane, raise, focus_pane_override, 0);
+}
+
+/// Like writeReconcileForm, but when `min_mapped_ms > 0` (immediately after an
+/// exec-reload), ignores windows whose `:mapped-at` timestamp predates the new
+/// Kaj process. That prevents pre-reload windows whose Wayland disconnect EOF
+/// has not drained yet from producing a false `:settled` reply.
+pub fn writeReconcileFormWithMinMapped(w: *checkpoint.BufWriter, tabs: []const TabSnapshot, active_pane: u32, raise: bool, focus_pane_override: u32, min_mapped_ms: i64) error{NoSpaceLeft}!void {
+    if (min_mapped_ms > 0) {
+        try w.print("(let [by-tag (into {{}} (keep (fn [[id w]] (when-let [t (:tag w)] (when (or (nil? (:mapped-at w)) (>= (:mapped-at w) {d})) [t id]))) (sort-by key (:windows @segel.main/wm)))) ", .{min_mapped_ms});
+    } else {
+        try w.writeAll("(let [by-tag (into {} (keep (fn [[id w]] (when-let [t (:tag w)] [t id])) (sort-by key (:windows @segel.main/wm)))) ");
+    }
     try w.writeAll("tags [");
     for (tabs, 0..) |t, i| {
         if (i > 0) try w.writeByte(' ');
@@ -92,6 +104,7 @@ pub const SegelIpc = struct {
     reconcile_deadline_ms: i64 = 0,
     reconcile_rx: [256]u8 = @splat(0),
     reconcile_rx_len: usize = 0,
+    reload_min_mapped_ms: i64 = 0,
 
     pub fn init() SegelIpc {
         var self: SegelIpc = .{};
@@ -286,7 +299,7 @@ pub const SegelIpc = struct {
 
         var cmd_buf: [16384]u8 = undefined;
         var w: checkpoint.BufWriter = .{ .buf = &cmd_buf };
-        writeReconcileForm(&w, tabs, active_pane, raise, focus_pane_override) catch return false;
+        writeReconcileFormWithMinMapped(&w, tabs, active_pane, raise, focus_pane_override, self.reload_min_mapped_ms) catch return false;
 
         const msg = w.written();
         var off: usize = 0;
@@ -345,6 +358,7 @@ pub const SegelIpc = struct {
         if (done or self.reconcile_rx_len == self.reconcile_rx.len) {
             const settled = std.mem.indexOf(u8, self.reconcile_rx[0..self.reconcile_rx_len], ":settled") != null;
             self.unsettled = !settled;
+            if (settled) self.reload_min_mapped_ms = 0;
             self.closeReconcileFd();
             return if (settled) .settled else .unsettled;
         }

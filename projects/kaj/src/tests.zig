@@ -1833,6 +1833,12 @@ test "segel reconcile: nothing is sent without a live Wayland connection or for 
     try std.testing.expect(std.mem.indexOf(u8, msg, "segel.main/reconcile-kaj-auto!") != null);
     try std.testing.expect(std.mem.indexOf(u8, msg, "\"kaj-pane-1\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, msg, "kaj-pane-2") == null);
+    try std.testing.expect(std.mem.indexOf(u8, msg, ":mapped-at") == null);
+
+    ipc.reload_min_mapped_ms = 123456789;
+    try std.testing.expect(ipc.reconcileTabs(true, 1, &.{ stranger, ours }, false, 0));
+    const msg2 = testAcceptRead(lfd, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, msg2, "(>= (:mapped-at w) 123456789)") != null);
 }
 
 fn testListen(path: []const u8) !i32 {
