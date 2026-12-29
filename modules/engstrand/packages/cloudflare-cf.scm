@@ -55,7 +55,7 @@
                     (string-append modules "/@cloudflare/workerd-linux-arm64/bin/workerd"))
             (for-each (lambda (file)
                         (invoke patchelf "--add-rpath"
-                                (string-append #$(this-package-input "gcc") "/lib") file))
+                                #$(file-append gcc "lib" "/lib") file))
                       (append (find-files (string-append modules "/@img/sharp-linux-arm64") "\\.node$")
                               (find-files (string-append modules "/@img/sharp-libvips-linux-arm64")
                                           "\\.so")))

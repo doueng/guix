@@ -141,6 +141,8 @@ pub fn build(b: *std.Build) void {
 
     if (b.option(bool, "image", "append pre-booted skal core image (default true)") orelse true) {
         const dump = b.addRunArtifact(exe);
+        // Never capture build-sandbox PATH/LIBRARY_PATH (which leaks zig/gcc into Guix closure).
+        dump.clearEnvironment();
         dump.addArg("--dump-image");
         const img = dump.addOutputFileArg("skal.img");
         const join = b.addSystemCommand(&.{ "sh", "-c", "cp \"$1\" \"$3\" && chmod u+w \"$3\" && truncate -s %65536 \"$3\" && cat \"$2\" >> \"$3\"", "_" });

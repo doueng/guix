@@ -42,6 +42,8 @@
                       (string-append #$(this-package-input "libbpf") "/include"))
                      (bpf-obj "/tmp/j313_sched.bpf.o"))
                 (invoke "clang" "-target" "bpf" "-O2" "-g" "-Wall" "-Werror"
+                        (string-append "-fdebug-prefix-map=" vmlinux-dir "=/vmlinux")
+                        (string-append "-fdebug-prefix-map=" libbpf-inc "=/libbpf")
                         "-D__TARGET_ARCH_arm64"
                         "-isystem" vmlinux-dir
                         "-isystem" libbpf-inc
