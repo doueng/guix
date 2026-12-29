@@ -1370,12 +1370,14 @@ fn subvecF(args: []Value) E!Value {
     const start = try num.toLong(args[1]);
     const end = if (args.len == 3) try num.toLong(args[2]) else n;
     if (start < 0 or end > n or start > end) return err.throwf(.IndexOutOfBoundsException, "", .{});
+    if (v.is(.vector)) return coll.vecSubvec(v, @intCast(start), @intCast(end));
     const items = try seq.toSlice(v);
     return coll.vectorFrom(items[@intCast(start)..@intCast(end)]);
 }
 fn rseqF(args: []Value) E!Value {
     try arity(args, 1, 1, "rseq");
     const c = args[0];
+    if (c.is(.vector)) return seq.vecRSeq(c.as(value.Vector));
     const items = try seq.toSlice(c);
     if (items.len == 0) return .nil;
     std.mem.reverse(Value, items);

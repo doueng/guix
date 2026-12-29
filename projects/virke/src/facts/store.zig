@@ -343,7 +343,7 @@ pub const StoreWriter = struct {
         hdr.dict_off = layout.dict_off;
         hdr.eavt_off = layout.checks_off;
         hdr.src_off = layout.src_off;
-        hdr.flags = fmt.SEG_FLAG_PRODUCER_NS_V2 | (if (self.cfg.tx_clock == .server) fmt.SEG_FLAG_SERVER_TX_NS else 0);
+        hdr.flags = fmt.SEG_FLAG_PRODUCER_NS_V2 | fmt.SEG_FLAG_TOMBSTONE_TRACKED | (if (self.cfg.tx_clock == .server) fmt.SEG_FLAG_SERVER_TX_NS else 0);
         hdr.max_datoms = self.cfg.hot_max_datoms;
         hdr.max_arena = self.cfg.hot_max_arena;
         hdr.max_dict = self.cfg.hot_max_dict;
@@ -553,6 +553,17 @@ pub const StoreWriter = struct {
         hdr.max_tx_ns = max_ns;
         hdr.min_tx_seq = min_seq;
         hdr.max_tx_seq = max_seq;
+        {
+            var rec_has_tomb = false;
+            for (tlog_base[0..@intCast(valid_datoms)]) |d| {
+                if (d.op == .tombstone) {
+                    rec_has_tomb = true;
+                    break;
+                }
+            }
+            hdr.flags |= fmt.SEG_FLAG_TOMBSTONE_TRACKED;
+            if (rec_has_tomb) hdr.flags |= fmt.SEG_FLAG_HAS_TOMBSTONES else hdr.flags &= ~fmt.SEG_FLAG_HAS_TOMBSTONES;
+        }
         @atomicStore(u64, &hdr.commit_seq, seq + 2, .release);
 
         if (max_seq >= self.manifest.next_tx_seq) {
@@ -795,6 +806,7 @@ pub const StoreWriter = struct {
         var min_seq: u64 = hdr.min_tx_seq;
         var max_seq: u64 = hdr.max_tx_seq;
         var last_tx_seq: u64 = 0;
+        var batch_has_tombstone: bool = false;
 
         for (items) |it| {
             if ((it.flags & fmt.FLAG_REDACTION_EXEMPT) == 0 and !privacy.isAttrAllowed(it.attr_ns, it.attr_name)) {
@@ -891,6 +903,7 @@ pub const StoreWriter = struct {
                 .producer = it.producer,
                 .flags = it.flags | (if (durable_sync) fmt.FLAG_DURABLE_SYNC else 0),
             };
+            if (it.op == .tombstone) batch_has_tombstone = true;
             fmt.bloomAdd(fmt.segmentBloomMut(hdr), it.entity);
             datom_cursor += 1;
         }
@@ -930,6 +943,7 @@ pub const StoreWriter = struct {
         hdr.max_tx_ns = max_ns;
         hdr.min_tx_seq = min_seq;
         hdr.max_tx_seq = max_seq;
+        if (batch_has_tombstone) hdr.flags |= fmt.SEG_FLAG_HAS_TOMBSTONES;
         @atomicStore(u64, &hdr.commit_seq, seq + 2, .release);
 
         return last_tx_seq;
@@ -1044,8 +1058,10 @@ pub const StoreWriter = struct {
         var bloom: [fmt.BLOOM_BYTES]u8 = @splat(0);
         var zones: [fmt.MAX_ZONES]fmt.ZoneEntry = std.mem.zeroes([fmt.MAX_ZONES]fmt.ZoneEntry);
         var zone_count: u32 = 0;
+        var has_tombstone: bool = false;
 
         for (tlog, 0..) |d, i| {
+            if (d.op == .tombstone) has_tombstone = true;
             const vk = fmt.datomValKey(d, arena);
             eavt[i] = .{ .entity = d.entity, .tx_ns = d.tx_ns, .attr_id = d.attr_id, .datom_idx = @intCast(i) };
             avet[i] = .{ .val_key = vk, .tx_ns = d.tx_ns, .attr_id = d.attr_id, .datom_idx = @intCast(i) };
@@ -1159,7 +1175,10 @@ pub const StoreWriter = struct {
         hdr.avet_fence_count = @intCast(avet_fence_count);
         hdr.zone_count = zone_count;
         hdr.src_off = tail_offs[5];
-        hdr.flags = fmt.SEG_FLAG_PRODUCER_NS_V2 | origin_flags | (if (self.cfg.sort_tlog_at_seal) fmt.SEG_FLAG_TLOG_TIME_SORTED else 0);
+        hdr.flags = fmt.SEG_FLAG_PRODUCER_NS_V2 | fmt.SEG_FLAG_TOMBSTONE_TRACKED |
+            (if (has_tombstone) fmt.SEG_FLAG_HAS_TOMBSTONES else 0) |
+            origin_flags |
+            (if (self.cfg.sort_tlog_at_seal) fmt.SEG_FLAG_TLOG_TIME_SORTED else 0);
         hdr.file_crc32 = file_crc.final();
         hdr.bloom = bloom;
         hdr.zones = zones;

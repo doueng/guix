@@ -27,8 +27,17 @@ pub fn arrSeqCopy(items: []const Value) E!Value {
 
 fn vecSeq(vec: *value.Vector, i: u32) E!Value {
     if (i >= vec.count) return .nil;
+    const src = vec.base orelse vec;
     const s = try heap.alloc(value.VecSeq, 0);
-    s.* = .{ .h = .{ .tag = .vec_seq }, .vec = vec, .i = i, .end = vec.count, .meta = .nil };
+    s.* = .{ .h = .{ .tag = .vec_seq }, .vec = src, .i = vec.start + i, .end = vec.start + vec.count, .rev = 0, .meta = .nil };
+    return Value.fromObj(s);
+}
+
+pub fn vecRSeq(vec: *value.Vector) E!Value {
+    if (vec.count == 0) return .nil;
+    const src = vec.base orelse vec;
+    const s = try heap.alloc(value.VecSeq, 0);
+    s.* = .{ .h = .{ .tag = .vec_seq }, .vec = src, .i = vec.start, .end = vec.start + vec.count, .rev = 1, .meta = .nil };
     return Value.fromObj(s);
 }
 
@@ -255,7 +264,8 @@ pub fn first(v: Value) E!Value {
         },
         .vec_seq => blk: {
             const a = s.as(value.VecSeq);
-            break :blk coll.vecNth(Value.fromObj(a.vec), a.i);
+            const idx = if (a.rev != 0) a.end - 1 else a.i;
+            break :blk coll.vecNth(Value.fromObj(a.vec), idx);
         },
         .str_seq => Value.makeChar(strSeqChar(s.as(value.StrSeq))),
         .range => Value.makeFix(s.as(value.Range).start),
@@ -329,9 +339,15 @@ fn more(s: Value) E!Value {
         },
         .vec_seq => {
             const a = s.as(value.VecSeq);
+            if (a.rev != 0) {
+                if (a.end <= a.i + 1) return coll.empty_list;
+                const r = try heap.alloc(value.VecSeq, 0);
+                r.* = .{ .h = .{ .tag = .vec_seq }, .vec = a.vec, .i = a.i, .end = a.end - 1, .rev = 1, .meta = .nil };
+                return Value.fromObj(r);
+            }
             if (a.i + 1 >= a.end) return coll.empty_list;
             const r = try heap.alloc(value.VecSeq, 0);
-            r.* = .{ .h = .{ .tag = .vec_seq }, .vec = a.vec, .i = a.i + 1, .end = a.end, .meta = .nil };
+            r.* = .{ .h = .{ .tag = .vec_seq }, .vec = a.vec, .i = a.i + 1, .end = a.end, .rev = 0, .meta = .nil };
             return Value.fromObj(r);
         },
         .str_seq => {
@@ -379,7 +395,8 @@ fn chunkView(ch: *value.Chunk, off: u32) E!Value {
 
 pub fn isChunked(s: Value) bool {
     const t = s.tag() orelse return false;
-    return t == .chunked_cons or t == .vec_seq or t == .range;
+    if (t == .vec_seq) return s.as(value.VecSeq).rev == 0;
+    return t == .chunked_cons or t == .range;
 }
 
 pub fn chunkFirst(s: Value) E!Value {
@@ -476,17 +493,24 @@ fn vecSeqSlice(vs: *value.VecSeq) E![]Value {
         @memcpy(p[i - vs.i ..][0..k], leaf[from..][0..k]);
         i += @intCast(k);
     }
+    if (vs.rev != 0) std.mem.reverse(Value, p[0..len]);
     return p[0..len];
 }
 
 pub fn toSlice(v: Value) E![]Value {
     if (v.is(.vector)) {
         const vec = v.as(value.Vector);
+        const src = vec.base orelse vec;
+        const start = vec.start;
+        const end = start + vec.count;
         const p: [*]Value = @ptrCast(@alignCast(try heap.bytes(@as(usize, vec.count) * 8 + 8)));
-        var i: u32 = 0;
-        while (i < vec.count) : (i += 32) {
-            const leaf = coll.vecLeaf(vec, i);
-            @memcpy(p[i .. i + leaf.len], leaf);
+        var i: u32 = start;
+        while (i < end) {
+            const leaf = coll.vecLeaf(src, i);
+            const from = i & 31;
+            const k = @min(leaf.len - from, end - i);
+            @memcpy(p[i - start ..][0..k], leaf[from..][0..k]);
+            i += @intCast(k);
         }
         return p[0..vec.count];
     }

@@ -271,6 +271,7 @@ const VarTable = struct {
 const BindingRow = struct {
     vals: [MAX_VARS]Value = @splat(.unbound),
     bound_mask: u32 = 0,
+    opt_src: u32 = 0,
 
     inline fn isBound(self: *const BindingRow, idx: usize) bool {
         return (self.bound_mask & (@as(u32, 1) << @intCast(idx))) != 0;
@@ -940,19 +941,66 @@ fn evalClauses(
                 rows.shrinkRetainingCapacity(kept);
             },
             .optional => |sub| {
-                var next_rows: RowList = .{};
-
-                for (rows.items()) |row| {
-                    var sub_rows: RowList = .{};
-                    try sub_rows.append(row);
-                    try evalClauses(ectx, sub, &sub_rows);
-                    if (sub_rows.len == 0) {
-                        try next_rows.append(row);
-                    } else {
-                        for (sub_rows.items()) |sr| try next_rows.append(sr);
+                if (rows.len <= 1) {
+                    var next_rows: RowList = .{};
+                    for (rows.items()) |row| {
+                        var sub_rows: RowList = .{};
+                        try sub_rows.append(row);
+                        try evalClauses(ectx, sub, &sub_rows);
+                        if (sub_rows.len == 0) {
+                            try next_rows.append(row);
+                        } else {
+                            for (sub_rows.items()) |sr| try next_rows.append(sr);
+                        }
                     }
+                    rows.* = next_rows;
+                } else {
+                    // Batched left-outer join: tag each input row with its index so inner
+                    // patterns can trigger hashJoin instead of O(N*D) row-by-row nested loops.
+                    var arena = raw.Arena.init(gpa);
+                    defer arena.deinit();
+                    const alloc = arena.allocator();
+
+                    const n = rows.len;
+                    const saved_src = alloc.alloc(u32, n) catch return oom();
+                    var sub_rows: RowList = .{};
+                    try sub_rows.ensureCapacity(n);
+                    for (rows.items(), 0..) |row, idx| {
+                        saved_src[idx] = row.opt_src;
+                        var tagged = row;
+                        tagged.opt_src = @intCast(idx);
+                        try sub_rows.append(tagged);
+                    }
+                    try evalClauses(ectx, sub, &sub_rows);
+
+                    const counts = alloc.alloc(u32, n) catch return oom();
+                    @memset(counts, 0);
+                    for (sub_rows.items()) |*sr| counts[sr.opt_src] += 1;
+
+                    const offsets = alloc.alloc(usize, n) catch return oom();
+                    var total: usize = 0;
+                    for (counts, 0..) |c, idx| {
+                        offsets[idx] = total;
+                        total += if (c == 0) 1 else c;
+                    }
+
+                    var next_rows: RowList = .{};
+                    try next_rows.ensureCapacity(total);
+                    next_rows.len = total;
+                    for (rows.items(), 0..) |row, idx| {
+                        if (counts[idx] == 0) {
+                            next_rows.set(offsets[idx], row);
+                        }
+                    }
+                    for (sub_rows.items()) |sr| {
+                        const idx = sr.opt_src;
+                        var restored = sr;
+                        restored.opt_src = saved_src[idx];
+                        next_rows.set(offsets[idx], restored);
+                        offsets[idx] += 1;
+                    }
+                    rows.* = next_rows;
                 }
-                rows.* = next_rows;
             },
             .pattern => |pat| try evalPattern(ectx, pat, if (ci + 1 < clauses.len) clauses[ci + 1] else null, rows),
         }

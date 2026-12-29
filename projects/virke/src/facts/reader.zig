@@ -85,6 +85,106 @@ pub const ResolvedDatom = struct {
     }
 };
 
+pub const SegCache = struct {
+    const NONE: u32 = std.math.maxInt(u32);
+    gpa: std.mem.Allocator,
+    // Incremental open-addressed (ns, name) -> attr_id + 1 table.
+    dict_indexed: u32 = 0,
+    attr_buckets: []u32 = &.{},
+
+    // Hot-segment incremental entity-chain index (reverse chronological).
+    hot_indexed: u32 = 0,
+    hot_has_tombstone: bool = false,
+    hot_prev: std.ArrayListUnmanaged(u32) = .empty,
+    hot_head: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+
+    pub fn create(gpa: std.mem.Allocator) ?*SegCache {
+        const c = gpa.create(SegCache) catch return null;
+        c.* = .{ .gpa = gpa };
+        return c;
+    }
+
+    pub fn destroy(self: *SegCache) void {
+        if (self.attr_buckets.len > 0) self.gpa.free(self.attr_buckets);
+        self.hot_prev.deinit(self.gpa);
+        self.hot_head.deinit(self.gpa);
+        self.gpa.destroy(self);
+    }
+
+    inline fn hashAttr(ns: []const u8, name: []const u8) u64 {
+        var h = std.hash.Wyhash.init(0x9e3779b97f4a7c15);
+        h.update(ns);
+        h.update("\x00");
+        h.update(name);
+        return h.final();
+    }
+
+    fn syncDict(self: *SegCache, seg: *const MappedSegment, wm: fmt.Watermark) void {
+        if (wm.dict_count < self.dict_indexed) {
+            if (self.attr_buckets.len > 0) @memset(self.attr_buckets, 0);
+            self.dict_indexed = 0;
+        }
+        if (self.dict_indexed >= wm.dict_count) return;
+        const dict = seg.dictSlice(wm.dict_count);
+        const arena = seg.arenaBytes(wm.arena_used);
+
+        // Grow bucket table if needed (maintain <= 50% load).
+        const want_cap = std.math.ceilPowerOfTwo(usize, @max(@as(usize, 16), @as(usize, wm.dict_count) * 2)) catch return;
+        if (want_cap > self.attr_buckets.len) {
+            const fresh = self.gpa.alloc(u32, want_cap) catch return;
+            @memset(fresh, 0);
+            if (self.attr_buckets.len > 0) self.gpa.free(self.attr_buckets);
+            self.attr_buckets = fresh;
+            self.dict_indexed = 0;
+        }
+        const mask = self.attr_buckets.len - 1;
+        var i: u32 = self.dict_indexed;
+        while (i < wm.dict_count) : (i += 1) {
+            const ds = dict[i];
+            const start: usize = ds.str_off;
+            if (start + ds.ns_len + ds.name_len > arena.len) continue;
+            const ns_s = arena[start .. start + ds.ns_len];
+            const nm_s = arena[start + ds.ns_len .. start + ds.ns_len + ds.name_len];
+            var slot: usize = @truncate(hashAttr(ns_s, nm_s) & mask);
+            var probes: usize = 0;
+            while (self.attr_buckets[slot] != 0 and probes < self.attr_buckets.len) : (probes += 1) {
+                slot = (slot + 1) & mask;
+            }
+            if (probes < self.attr_buckets.len) self.attr_buckets[slot] = i + 1;
+        }
+        self.dict_indexed = wm.dict_count;
+    }
+
+    fn resetHot(self: *SegCache) void {
+        self.hot_indexed = 0;
+        self.hot_has_tombstone = false;
+        self.hot_prev.clearRetainingCapacity();
+        self.hot_head.clearRetainingCapacity();
+    }
+
+    fn syncHot(self: *SegCache, seg: *const MappedSegment, datom_count: u64) bool {
+        const target: u32 = @intCast(datom_count);
+        if (target < self.hot_indexed) self.resetHot();
+        if (self.hot_indexed >= target) return true;
+        const tlog = seg.hotTlog(datom_count);
+        self.hot_prev.ensureTotalCapacity(self.gpa, target) catch return false;
+        var i: u32 = self.hot_indexed;
+        while (i < target) : (i += 1) {
+            const d = tlog[i];
+            if (d.op == .tombstone) self.hot_has_tombstone = true;
+            const gop = self.hot_head.getOrPut(self.gpa, d.entity) catch {
+                self.resetHot();
+                return false;
+            };
+            const prev = if (gop.found_existing) gop.value_ptr.* else NONE;
+            gop.value_ptr.* = i;
+            self.hot_prev.appendAssumeCapacity(prev);
+        }
+        self.hot_indexed = target;
+        return true;
+    }
+};
+
 pub const MappedSegment = struct {
     seg_id: u64,
     is_hot: bool,
@@ -93,6 +193,8 @@ pub const MappedSegment = struct {
     hdr: *const fmt.SegmentHeader,
     /// Optional opaque pointer for consumer-attached LUT (e.g. snabb's kw_lut).
     user_ctx: usize = 0,
+    /// Optional incremental reader index cache (attr dict hash + hot entity chain).
+    cache: ?*SegCache = null,
     fs: fsmod.Fs = fsmod.real,
     /// The whole T-log of a sealed segment. Empty for a hot one, whose length
     /// is whatever watermark the caller read; see hotTlog.
@@ -165,6 +267,10 @@ pub const MappedSegment = struct {
     }
 
     pub fn unmap(self: *MappedSegment) void {
+        if (self.cache) |c| {
+            c.destroy();
+            self.cache = null;
+        }
         if (self.len > 0) {
             self.fs.unmap(@constCast(self.base)[0..self.len]);
             self.len = 0;
@@ -205,6 +311,16 @@ pub const MappedSegment = struct {
 
     /// Every tombstone the segment holds, in T-log order.
     pub fn scanTombstones(self: *const MappedSegment, ctx: anytype, comptime cb: fn (@TypeOf(ctx), entity: u64, tx_ns: i64) bool) void {
+        if (!self.is_hot and (self.hdr.flags & fmt.SEG_FLAG_TOMBSTONE_TRACKED) != 0 and (self.hdr.flags & fmt.SEG_FLAG_HAS_TOMBSTONES) == 0) {
+            return;
+        }
+        if (self.is_hot) {
+            const wm = self.watermark();
+            if (wm.datom_count == 0) return;
+            if (self.cache) |c| {
+                if (c.syncHot(self, wm.datom_count) and !c.hot_has_tombstone) return;
+            }
+        }
         const log = self.committedTlog();
         var it = log.rows(0, log.count(), null, .tombstones);
         while (it.next()) |i| if (!cb(ctx, log.entityAt(i), log.txNs(i))) return;
@@ -254,11 +370,38 @@ pub const MappedSegment = struct {
         };
     }
 
-    /// Resolves (ns, name) -> attr_id within this segment (linear scan over compact dict, zero-alloc).
+    /// Resolves (ns, name) -> attr_id within this segment in O(1) via incremental
+    /// hash table when `cache` is attached, falling back to linear scan otherwise.
     pub fn findAttrId(self: *const MappedSegment, ns: []const u8, name: []const u8) ?u32 {
         const wm = self.watermark();
+        if (wm.dict_count == 0) return null;
         const dict = self.dictSlice(wm.dict_count);
         const arena = self.arenaBytes(wm.arena_used);
+        if (self.cache) |c| {
+            c.syncDict(self, wm);
+            if (c.attr_buckets.len > 0 and c.dict_indexed == wm.dict_count) {
+                const mask = c.attr_buckets.len - 1;
+                var slot: usize = @truncate(SegCache.hashAttr(ns, name) & mask);
+                var probes: usize = 0;
+                while (probes < c.attr_buckets.len) : (probes += 1) {
+                    const enc = c.attr_buckets[slot];
+                    if (enc == 0) return null;
+                    const idx = enc - 1;
+                    const ds = dict[idx];
+                    if (ds.ns_len == ns.len and ds.name_len == name.len) {
+                        const start: usize = ds.str_off;
+                        if (start + ds.ns_len + ds.name_len <= arena.len and
+                            std.mem.eql(u8, arena[start .. start + ds.ns_len], ns) and
+                            std.mem.eql(u8, arena[start + ds.ns_len .. start + ds.ns_len + ds.name_len], name))
+                        {
+                            return idx;
+                        }
+                    }
+                    slot = (slot + 1) & mask;
+                }
+                return null;
+            }
+        }
         for (dict, 0..) |ds, i| {
             if (ds.ns_len != ns.len or ds.name_len != name.len) continue;
             const start: usize = ds.str_off;
@@ -446,6 +589,7 @@ pub const StoreReader = struct {
                 if (old.seg_id == me.seg_id and old.len > 0) {
                     reused = old.*;
                     old.len = 0;
+                    old.cache = null;
                     break;
                 }
             }
@@ -454,8 +598,12 @@ pub const StoreReader = struct {
             } else {
                 var pbuf: [sys.max_path_bytes]u8 = undefined;
                 const path = store.formatSegPath(&pbuf, self.dir, me.seg_id, "sealed") catch return error.PathTooLong;
-                const seg = MappedSegment.mapFileFs(self.fs, path, me.seg_id, false, self.verify_crc_on_open) catch continue;
-                next_sealed.append(self.gpa, seg) catch return error.OutOfMemory;
+                var seg = MappedSegment.mapFileFs(self.fs, path, me.seg_id, false, self.verify_crc_on_open) catch continue;
+                seg.cache = SegCache.create(self.gpa);
+                next_sealed.append(self.gpa, seg) catch {
+                    seg.unmap();
+                    return error.OutOfMemory;
+                };
             }
         }
 
@@ -470,7 +618,13 @@ pub const StoreReader = struct {
             }
             var hbuf: [sys.max_path_bytes]u8 = undefined;
             const hpath = store.formatSegPath(&hbuf, self.dir, loaded.slot.hot_seg_id, "hot") catch return error.PathTooLong;
-            self.hot = MappedSegment.mapFileFs(self.fs, hpath, loaded.slot.hot_seg_id, true, false) catch null;
+            if (MappedSegment.mapFileFs(self.fs, hpath, loaded.slot.hot_seg_id, true, false)) |seg_val| {
+                var seg = seg_val;
+                seg.cache = SegCache.create(self.gpa);
+                self.hot = seg;
+            } else |_| {
+                self.hot = null;
+            }
         }
 
         self.manifest_gen = loaded.slot.gen;
@@ -495,12 +649,35 @@ pub const StoreReader = struct {
         if (self.hot) |*h| {
             const wm = h.watermark();
             if (wm.datom_count > 0 and fmt.bloomMayContain(fmt.segmentBloom(h.hdr), entity)) {
-                const tlog = h.hotTlog(wm.datom_count);
-                var i = tlog.len;
-                while (i > 0) {
-                    i -= 1;
-                    const d = tlog[i];
-                    if (d.entity == entity and d.op == .tombstone and d.tx_ns <= as_of_ns) return true;
+                if (h.cache) |c| {
+                    if (c.syncHot(h, wm.datom_count)) {
+                        if (c.hot_has_tombstone) {
+                            const tlog = h.hotTlog(wm.datom_count);
+                            var idx_opt = c.hot_head.get(entity);
+                            while (idx_opt) |idx| {
+                                const d = tlog[idx];
+                                if (d.op == .tombstone and d.tx_ns <= as_of_ns) return true;
+                                const prev = c.hot_prev.items[idx];
+                                idx_opt = if (prev == SegCache.NONE) null else prev;
+                            }
+                        }
+                    } else {
+                        const tlog = h.hotTlog(wm.datom_count);
+                        var i = tlog.len;
+                        while (i > 0) {
+                            i -= 1;
+                            const d = tlog[i];
+                            if (d.entity == entity and d.op == .tombstone and d.tx_ns <= as_of_ns) return true;
+                        }
+                    }
+                } else {
+                    const tlog = h.hotTlog(wm.datom_count);
+                    var i = tlog.len;
+                    while (i > 0) {
+                        i -= 1;
+                        const d = tlog[i];
+                        if (d.entity == entity and d.op == .tombstone and d.tx_ns <= as_of_ns) return true;
+                    }
                 }
             }
         }
@@ -508,6 +685,7 @@ pub const StoreReader = struct {
         while (si > 0) {
             si -= 1;
             const s = &self.sealed.items[si];
+            if ((s.hdr.flags & fmt.SEG_FLAG_TOMBSTONE_TRACKED) != 0 and (s.hdr.flags & fmt.SEG_FLAG_HAS_TOMBSTONES) == 0) continue;
             if (s.hdr.min_tx_ns > as_of_ns) continue;
             if (!fmt.bloomMayContain(fmt.segmentBloom(s.hdr), entity)) continue;
             const eavt = s.eavtSlice();
@@ -562,6 +740,37 @@ pub const StoreReader = struct {
             else
                 null;
             const tlog = h.hotTlog(wm.datom_count);
+            if (h.cache) |c| {
+                if (c.syncHot(h, wm.datom_count)) {
+                    var stack_buf: [128]u32 = undefined;
+                    var count: usize = 0;
+                    var overflowed = false;
+                    var idx_opt = c.hot_head.get(entity);
+                    while (idx_opt) |idx| {
+                        const d = tlog[idx];
+                        const ok = (wanted_attr == null or d.attr_id == wanted_attr.?) and d.tx_ns <= limit_ns;
+                        if (ok) {
+                            if (count < stack_buf.len) {
+                                stack_buf[count] = idx;
+                                count += 1;
+                            } else {
+                                overflowed = true;
+                                break;
+                            }
+                        }
+                        const prev = c.hot_prev.items[idx];
+                        idx_opt = if (prev == SegCache.NONE) null else prev;
+                    }
+                    if (!overflowed) {
+                        var k = count;
+                        while (k > 0) {
+                            k -= 1;
+                            if (!cb(ctx, .{ .seg = h, .datom = tlog[stack_buf[k]] })) return;
+                        }
+                        return;
+                    }
+                }
+            }
             for (tlog) |d| {
                 if (d.entity != entity) continue;
                 if (wanted_attr) |aid| {
@@ -584,11 +793,28 @@ pub const StoreReader = struct {
     ) ?ResolvedDatom {
         if (self.isTombstoned(entity, as_of_ns)) return null;
 
-        if (self.hot) |*h| {
-            const wm = h.watermark();
-            if (wm.datom_count > 0 and fmt.bloomMayContain(fmt.segmentBloom(h.hdr), entity)) {
-                if (h.findAttrId(attr_ns, attr_name)) |aid| {
+        hot_lookup: {
+            if (self.hot) |*h| {
+                const wm = h.watermark();
+                if (wm.datom_count > 0 and fmt.bloomMayContain(fmt.segmentBloom(h.hdr), entity)) {
+                    if (h.findAttrId(attr_ns, attr_name)) |aid| {
                     const tlog = h.hotTlog(wm.datom_count);
+                    if (h.cache) |c| {
+                        if (c.syncHot(h, wm.datom_count)) {
+                            var idx_opt = c.hot_head.get(entity);
+                            while (idx_opt) |idx| {
+                                const d = tlog[idx];
+                                if (d.attr_id == aid and d.tx_ns <= as_of_ns) {
+                                    if (d.op == .retract or d.op == .tombstone) return null;
+                                    return .{ .seg = h, .datom = d };
+                                }
+                                const prev = c.hot_prev.items[idx];
+                                idx_opt = if (prev == SegCache.NONE) null else prev;
+                            }
+                            // Not in hot segment; continue to sealed segments.
+                            break :hot_lookup;
+                        }
+                    }
                     var i = tlog.len;
                     while (i > 0) {
                         i -= 1;
@@ -599,6 +825,7 @@ pub const StoreReader = struct {
                         }
                     }
                 }
+            }
             }
         }
 

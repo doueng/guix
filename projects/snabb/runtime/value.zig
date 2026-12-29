@@ -93,6 +93,7 @@ pub const Tag = enum(u8) {
     cnode,
     hash_set,
     sorted_map,
+    sm_node,
     sorted_set,
     arr_seq,
     vec_seq,
@@ -268,6 +269,9 @@ pub const Vector = extern struct {
     root: *VNode,
     tail: *VNode,
     meta: Value,
+    start: u32 = 0,
+    _pad_sv: u32 = 0,
+    base: ?*Vector = null,
 };
 
 pub const VNode = extern struct {
@@ -370,17 +374,25 @@ pub const HashSet = extern struct {
     meta: Value,
 };
 
+pub const SMNode = extern struct {
+    pub const tag = Tag.sm_node;
+    h: Obj,
+    red: u8,
+    _pad: [7]u8 = @splat(0),
+    key: Value,
+    val: Value,
+    left: ?*SMNode,
+    right: ?*SMNode,
+};
+
 pub const SortedMap = extern struct {
     pub const tag = Tag.sorted_map;
     h: Obj,
     len: u32,
     _pad: u32 = 0,
+    root: ?*SMNode,
     cmp: Value,
     meta: Value,
-    pub const T = Trailing(SortedMap, Value);
-    pub inline fn kvs(self: *SortedMap) []Value {
-        return T.items(self);
-    }
 };
 
 pub const SortedSet = extern struct {
@@ -406,6 +418,8 @@ pub const VecSeq = extern struct {
     vec: *Vector,
     i: u32,
     end: u32,
+    rev: u32 = 0,
+    _pad_rev: u32 = 0,
     meta: Value,
 };
 

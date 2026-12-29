@@ -1,5 +1,7 @@
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_zig//zig:defs.bzl", "zig_library", "zig_test")
 load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test")
+load("//tools/malm:defs.bzl", "malm_emit", "malm_library")
 load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -140,3 +142,69 @@ snabb_test(
 )
 
 test_hygiene_test()
+
+malm_library(
+    name = "alg_malm",
+    srcs = glob(["lib/alg/*.malm"]),
+)
+
+[
+    malm_emit(
+        name = "lib_" + name + "_zig",
+        src = "lib/alg/" + name + ".malm",
+        out_name = "lib_" + name + "_malm.zig",
+        rt = "malm_rt",
+    )
+    for name in [
+        "search",
+        "prefix_index",
+        "ring_grid",
+        "dirty_clip",
+        "fuzzy_core",
+        "containers",
+    ]
+]
+
+[
+    zig_library(
+        name = "lib_" + name,
+        import_name = "malm_" + name,
+        main = ":lib_" + name + "_zig",
+        deps = ["//projects/virke:malm_rt"],
+    )
+    for name in [
+        "search",
+        "prefix_index",
+        "ring_grid",
+        "dirty_clip",
+        "fuzzy_core",
+        "containers",
+    ]
+]
+
+[
+    zig_library(
+        name = "ds_" + name,
+        import_name = "malm_" + name,
+        main = "lib/ds/" + name + ".zig",
+    )
+    for name in [
+        "static_int_map",
+        "byte_ring",
+        "diff_screen",
+        "neon_q8",
+    ]
+]
+
+[
+    zig_test(
+        name = "ds_" + name + "_test",
+        main = "lib/ds/" + name + ".zig",
+    )
+    for name in [
+        "static_int_map",
+        "byte_ring",
+        "diff_screen",
+        "neon_q8",
+    ]
+]

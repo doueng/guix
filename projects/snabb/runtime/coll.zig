@@ -116,7 +116,30 @@ pub fn vecNth(v: Value, i: u32) Value {
         return if (i == 0) e.key else e.val;
     }
     const vec = v.as(value.Vector);
-    return vecLeaf(vec, i)[i & 31];
+    const src = vec.base orelse vec;
+    const idx = vec.start + i;
+    return vecLeaf(src, idx)[idx & 31];
+}
+
+pub fn vecSubvec(v: Value, start: u32, end: u32) E!Value {
+    const vec = v.as(value.Vector);
+    const src = vec.base orelse vec;
+    const abs_start = vec.start + start;
+    const cnt = end - start;
+    if (cnt == 0) return empty_vector;
+    if (abs_start == 0 and cnt == src.count and vec.meta == .nil) return Value.fromObj(src);
+    const r = try heap.alloc(value.Vector, 0);
+    r.* = .{
+        .h = .{ .tag = .vector },
+        .count = cnt,
+        .shift = src.shift,
+        .root = src.root,
+        .tail = src.tail,
+        .meta = .nil,
+        .start = abs_start,
+        .base = src,
+    };
+    return Value.fromObj(r);
 }
 
 fn newPath(level: u32, node: *value.VNode) E!*value.VNode {
@@ -148,6 +171,22 @@ pub fn vecConj(v: Value, x: Value) E!Value {
         return vectorFrom(&.{ e.key, e.val, x });
     }
     const vec = v.as(value.Vector);
+    if (vec.base) |b| {
+        const updated = try vecAssoc(Value.fromObj(b), vec.start + vec.count, x);
+        const ub = updated.as(value.Vector);
+        const r = try heap.alloc(value.Vector, 0);
+        r.* = .{
+            .h = .{ .tag = .vector },
+            .count = vec.count + 1,
+            .shift = ub.shift,
+            .root = ub.root,
+            .tail = ub.tail,
+            .meta = vec.meta,
+            .start = vec.start,
+            .base = ub,
+        };
+        return Value.fromObj(r);
+    }
     const n = vec.count;
     if (n - tailoff(n) < 32) {
         const t = try vnodeCopy(vec.tail, vec.tail.len + 1);
@@ -194,6 +233,22 @@ pub fn vecAssoc(v: Value, i: u32, x: Value) E!Value {
     const vec = v.as(value.Vector);
     std.debug.assert(i <= vec.count);
     if (i == vec.count) return vecConj(v, x);
+    if (vec.base) |b| {
+        const updated = try vecAssoc(Value.fromObj(b), vec.start + i, x);
+        const ub = updated.as(value.Vector);
+        const r = try heap.alloc(value.Vector, 0);
+        r.* = .{
+            .h = .{ .tag = .vector },
+            .count = vec.count,
+            .shift = ub.shift,
+            .root = ub.root,
+            .tail = ub.tail,
+            .meta = vec.meta,
+            .start = vec.start,
+            .base = ub,
+        };
+        return Value.fromObj(r);
+    }
     if (i >= tailoff(vec.count)) {
         const t = try vnodeCopy(vec.tail, vec.tail.len);
         t.slots()[i & 31] = x;
@@ -219,6 +274,20 @@ pub fn vecPop(v: Value) E!Value {
     const vec = v.as(value.Vector);
     std.debug.assert(vec.count > 0);
     if (vec.count == 1) return withMetaVec(empty_vector, vec.meta);
+    if (vec.base) |b| {
+        const r = try heap.alloc(value.Vector, 0);
+        r.* = .{
+            .h = .{ .tag = .vector },
+            .count = vec.count - 1,
+            .shift = b.shift,
+            .root = b.root,
+            .tail = b.tail,
+            .meta = vec.meta,
+            .start = vec.start,
+            .base = b,
+        };
+        return Value.fromObj(r);
+    }
     if (vec.count - tailoff(vec.count) > 1) {
         return newVector(vec.count - 1, vec.shift, vec.root, try vnodeCopy(vec.tail, vec.tail.len - 1), vec.meta);
     }
@@ -1346,7 +1415,7 @@ pub fn mapCount(v: Value) u64 {
         .array_map => v.as(value.ArrayMap).len / 2,
         .shape_map => v.as(value.ShapeMap).shape.len,
         .hash_map => v.as(value.HashMap).count,
-        .sorted_map => v.as(value.SortedMap).len / 2,
+        .sorted_map => v.as(value.SortedMap).len,
         else => unreachable,
     };
 }
@@ -1364,11 +1433,7 @@ pub fn mapFind(v: Value, k: Value) E!?*Value {
             return &m.vals()[i];
         },
         .hash_map => return hmFind(v.as(value.HashMap), k),
-        .sorted_map => {
-            const m = v.as(value.SortedMap);
-            const i = (try smIndex(m, k)).found orelse return null;
-            return &m.kvs()[i + 1];
-        },
+        .sorted_map => return smFind(v.as(value.SortedMap), k),
         else => unreachable,
     }
 }
@@ -1421,8 +1486,7 @@ pub fn withMetaMap(v: Value, meta: Value) E!Value {
         },
         .sorted_map => {
             const m = v.as(value.SortedMap);
-            const r = try newSorted(m.len, m.cmp, meta);
-            @memcpy(r.kvs(), m.kvs());
+            const r = try newSorted(m.len, m.root, m.cmp, meta);
             return Value.fromObj(r);
         },
         else => unreachable,
@@ -1444,7 +1508,15 @@ pub fn mapKvs(v: Value) E![]Value {
             }
             return p[0 .. 2 * n];
         },
-        .sorted_map => return v.as(value.SortedMap).kvs(),
+        .sorted_map => {
+            const m = v.as(value.SortedMap);
+            const n: usize = m.len;
+            const p: [*]Value = @ptrCast(@alignCast(try heap.bytes(n * 16 + 8)));
+            var st = Fill{ .out = p[0 .. 2 * n], .i = 0 };
+            smInOrder(m.root, &st);
+            std.debug.assert(st.i == 2 * n);
+            return st.out;
+        },
         .hash_map => {
             const n = v.as(value.HashMap).count;
             const p: [*]Value = @ptrCast(@alignCast(try heap.bytes(n * 16)));
@@ -1504,58 +1576,184 @@ pub fn setFrom(items: []const Value) E!Value {
     return s;
 }
 
-fn newSorted(len: u32, cmp: Value, meta: Value) E!*value.SortedMap {
-    const m = try heap.alloc(value.SortedMap, @as(usize, len) * 8);
-    m.len = len;
-    m.cmp = cmp;
-    m.meta = meta;
+fn newSorted(len: u32, root: ?*value.SMNode, cmp: Value, meta: Value) E!*value.SortedMap {
+    const m = try heap.alloc(value.SortedMap, 0);
+    m.* = .{ .h = .{ .tag = .sorted_map }, .len = len, .root = root, .cmp = cmp, .meta = meta };
     return m;
 }
 
 pub fn sortedMap(cmp: Value) E!Value {
-    return Value.fromObj(try newSorted(0, cmp, .nil));
+    return Value.fromObj(try newSorted(0, null, cmp, .nil));
 }
 
-const SmPos = struct { found: ?usize, at: usize };
+inline fn smIsRed(n: ?*value.SMNode) bool {
+    return if (n) |x| x.red != 0 else false;
+}
 
-fn smIndex(m: *value.SortedMap, k: Value) E!SmPos {
-    const kvs = m.kvs();
-    var lo: usize = 0;
-    var hi: usize = kvs.len / 2;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        const c = try eq.compareWith(m.cmp, kvs[2 * mid], k);
-        if (c == 0) return .{ .found = 2 * mid, .at = 2 * mid };
-        if (c < 0) lo = mid + 1 else hi = mid;
+fn smNode(red: bool, k: Value, v: Value, left: ?*value.SMNode, right: ?*value.SMNode) E!*value.SMNode {
+    const n = try heap.alloc(value.SMNode, 0);
+    n.* = .{
+        .h = .{ .tag = .sm_node },
+        .red = if (red) 1 else 0,
+        .key = k,
+        .val = v,
+        .left = left,
+        .right = right,
+    };
+    return n;
+}
+
+fn smRotateLeft(h: *value.SMNode) E!*value.SMNode {
+    const x = h.right.?;
+    const nh = try smNode(true, h.key, h.val, h.left, x.left);
+    return smNode(h.red != 0, x.key, x.val, nh, x.right);
+}
+
+fn smRotateRight(h: *value.SMNode) E!*value.SMNode {
+    const x = h.left.?;
+    const nh = try smNode(true, h.key, h.val, x.right, h.right);
+    return smNode(h.red != 0, x.key, x.val, x.left, nh);
+}
+
+fn smFlipColors(h: *value.SMNode) E!*value.SMNode {
+    const l = h.left.?;
+    const r = h.right.?;
+    const nl = try smNode(l.red == 0, l.key, l.val, l.left, l.right);
+    const nr = try smNode(r.red == 0, r.key, r.val, r.left, r.right);
+    return smNode(h.red == 0, h.key, h.val, nl, nr);
+}
+
+fn smFixUp(h_in: *value.SMNode) E!*value.SMNode {
+    var h = h_in;
+    if (smIsRed(h.right) and !smIsRed(h.left)) h = try smRotateLeft(h);
+    if (smIsRed(h.left) and smIsRed(h.left.?.left)) h = try smRotateRight(h);
+    if (smIsRed(h.left) and smIsRed(h.right)) h = try smFlipColors(h);
+    return h;
+}
+
+fn smMoveRedLeft(h_in: *value.SMNode) E!*value.SMNode {
+    var h = try smFlipColors(h_in);
+    if (h.right != null and smIsRed(h.right.?.left)) {
+        const nr = try smRotateRight(h.right.?);
+        h = try smNode(h.red != 0, h.key, h.val, h.left, nr);
+        h = try smRotateLeft(h);
+        h = try smFlipColors(h);
     }
-    return .{ .found = null, .at = 2 * lo };
+    return h;
+}
+
+fn smMoveRedRight(h_in: *value.SMNode) E!*value.SMNode {
+    var h = try smFlipColors(h_in);
+    if (h.left != null and smIsRed(h.left.?.left)) {
+        h = try smRotateRight(h);
+        h = try smFlipColors(h);
+    }
+    return h;
+}
+
+fn smMin(h_in: *value.SMNode) *value.SMNode {
+    var h = h_in;
+    while (h.left) |l| h = l;
+    return h;
+}
+
+fn smDeleteMin(h_in: *value.SMNode) E!?*value.SMNode {
+    if (h_in.left == null) return null;
+    var h = h_in;
+    if (!smIsRed(h.left) and !smIsRed(h.left.?.left)) h = try smMoveRedLeft(h);
+    const nl = try smDeleteMin(h.left.?);
+    return try smFixUp(try smNode(h.red != 0, h.key, h.val, nl, h.right));
+}
+
+fn smFind(m: *value.SortedMap, k: Value) E!?*Value {
+    var cur = m.root;
+    while (cur) |n| {
+        const c = try eq.compareWith(m.cmp, k, n.key);
+        if (c == 0) return &n.val;
+        cur = if (c < 0) n.left else n.right;
+    }
+    return null;
+}
+
+fn smInsert(cmp: Value, h_opt: ?*value.SMNode, k: Value, x: Value, added: *bool, changed: *bool) E!*value.SMNode {
+    const h = h_opt orelse {
+        added.* = true;
+        changed.* = true;
+        return smNode(true, k, x, null, null);
+    };
+    const c = try eq.compareWith(cmp, k, h.key);
+    if (c == 0) {
+        if (h.val == x) return h;
+        changed.* = true;
+        return smNode(h.red != 0, h.key, x, h.left, h.right);
+    }
+    var n: *value.SMNode = undefined;
+    if (c < 0) {
+        const nl = try smInsert(cmp, h.left, k, x, added, changed);
+        if (!changed.*) return h;
+        n = try smNode(h.red != 0, h.key, h.val, nl, h.right);
+    } else {
+        const nr = try smInsert(cmp, h.right, k, x, added, changed);
+        if (!changed.*) return h;
+        n = try smNode(h.red != 0, h.key, h.val, h.left, nr);
+    }
+    return smFixUp(n);
+}
+
+fn smDelete(cmp: Value, h_in: *value.SMNode, k: Value) E!?*value.SMNode {
+    var h = h_in;
+    if ((try eq.compareWith(cmp, k, h.key)) < 0) {
+        if (!smIsRed(h.left) and !smIsRed(h.left.?.left)) h = try smMoveRedLeft(h);
+        const nl = try smDelete(cmp, h.left.?, k);
+        h = try smNode(h.red != 0, h.key, h.val, nl, h.right);
+    } else {
+        if (smIsRed(h.left)) h = try smRotateRight(h);
+        if ((try eq.compareWith(cmp, k, h.key)) == 0 and h.right == null) return null;
+        if (!smIsRed(h.right) and !smIsRed(h.right.?.left)) h = try smMoveRedRight(h);
+        if ((try eq.compareWith(cmp, k, h.key)) == 0) {
+            const min_n = smMin(h.right.?);
+            const nr = try smDeleteMin(h.right.?);
+            h = try smNode(h.red != 0, min_n.key, min_n.val, h.left, nr);
+        } else {
+            const nr = try smDelete(cmp, h.right.?, k);
+            h = try smNode(h.red != 0, h.key, h.val, h.left, nr);
+        }
+    }
+    return try smFixUp(h);
+}
+
+fn smInOrder(node: ?*value.SMNode, st: *Fill) void {
+    const n = node orelse return;
+    smInOrder(n.left, st);
+    st.out[st.i] = n.key;
+    st.out[st.i + 1] = n.val;
+    st.i += 2;
+    smInOrder(n.right, st);
 }
 
 fn smAssoc(v: Value, k: Value, x: Value) E!Value {
     const m = v.as(value.SortedMap);
-    const pos = try smIndex(m, k);
-    if (pos.found) |i| {
-        const r = try newSorted(m.len, m.cmp, m.meta);
-        @memcpy(r.kvs(), m.kvs());
-        r.kvs()[i + 1] = x;
-        return Value.fromObj(r);
-    }
-    const r = try newSorted(m.len + 2, m.cmp, m.meta);
-    const i = pos.at;
-    @memcpy(r.kvs()[0..i], m.kvs()[0..i]);
-    r.kvs()[i] = k;
-    r.kvs()[i + 1] = x;
-    @memcpy(r.kvs()[i + 2 ..], m.kvs()[i..]);
-    return Value.fromObj(r);
+    var added = false;
+    var changed = false;
+    var root = try smInsert(m.cmp, m.root, k, x, &added, &changed);
+    if (!changed) return v;
+    if (root.red != 0) root = try smNode(false, root.key, root.val, root.left, root.right);
+    return Value.fromObj(try newSorted(m.len + @as(u32, if (added) 1 else 0), root, m.cmp, m.meta));
 }
 
 fn smDissoc(v: Value, k: Value) E!Value {
     const m = v.as(value.SortedMap);
-    const i = (try smIndex(m, k)).found orelse return v;
-    const r = try newSorted(m.len - 2, m.cmp, m.meta);
-    @memcpy(r.kvs()[0..i], m.kvs()[0..i]);
-    @memcpy(r.kvs()[i..], m.kvs()[i + 2 ..]);
-    return Value.fromObj(r);
+    if (try smFind(m, k) == null) return v;
+    const r0 = m.root.?;
+    const start = if (!smIsRed(r0.left) and !smIsRed(r0.right))
+        try smNode(true, r0.key, r0.val, r0.left, r0.right)
+    else
+        r0;
+    var nr = try smDelete(m.cmp, start, k);
+    if (nr) |n| {
+        if (n.red != 0) nr = try smNode(false, n.key, n.val, n.left, n.right);
+    }
+    return Value.fromObj(try newSorted(m.len - 1, nr, m.cmp, m.meta));
 }
 
 pub fn sortedSet(map: Value, meta: Value) E!Value {
@@ -1567,13 +1765,14 @@ pub fn sortedSet(map: Value, meta: Value) E!Value {
 
 pub fn sortedSetConj(v: Value, x: Value) E!Value {
     const s = v.as(value.SortedSet);
-    if (try mapFind(s.map, x) != null) return v;
-    return sortedSet(try mapAssoc(s.map, x, x), s.meta);
+    const m = try smAssoc(s.map, x, x);
+    if (m == s.map) return v;
+    return sortedSet(m, s.meta);
 }
 
 pub fn sortedSetDisj(v: Value, x: Value) E!Value {
     const s = v.as(value.SortedSet);
-    const m = try mapDissoc(s.map, x);
+    const m = try smDissoc(s.map, x);
     if (m == s.map) return v;
     return sortedSet(m, s.meta);
 }

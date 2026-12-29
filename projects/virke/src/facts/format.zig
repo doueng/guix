@@ -522,6 +522,11 @@ pub const SEG_FLAG_PRODUCER_NS_V2: u32 = 1 << 3;
 /// maintenance leaves the file alone. Readers need not know: a rolled-up
 /// segment is an ordinary one with fewer datoms.
 pub const SEG_FLAG_ROLLED_UP: u32 = 1 << 4;
+/// Segment header tracks whether any `.tombstone` datom is present in this segment.
+pub const SEG_FLAG_TOMBSTONE_TRACKED: u32 = 1 << 5;
+/// At least one `.tombstone` datom exists in this segment (only authoritative when
+/// SEG_FLAG_TOMBSTONE_TRACKED is also set).
+pub const SEG_FLAG_HAS_TOMBSTONES: u32 = 1 << 6;
 
 /// True for segments written during the T709 window (before T789 moved src_off
 /// after zones): legacy SEG_FLAG_PRODUCER_NS is set without V2, and post-zones

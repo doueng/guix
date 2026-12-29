@@ -285,13 +285,18 @@ pub fn reduceFrom(f: Value, init_: Value, c: Value) E!Value {
     }
     if (c.is(.vector)) {
         const v = c.as(value.Vector);
-        var i: u32 = 0;
-        while (i < v.count) : (i += 32) {
-            const leaf = coll.vecLeaf(v, i);
-            for (leaf) |x| {
+        const src = v.base orelse v;
+        const end = v.start + v.count;
+        var i: u32 = v.start;
+        while (i < end) {
+            const leaf = coll.vecLeaf(src, i);
+            const from = i & 31;
+            const k = @min(leaf.len - from, end - i);
+            for (leaf[from..][0..k]) |x| {
                 acc = try eval.call(f, &.{ acc, x });
                 if (isReduced(acc)) return unreduced(acc);
             }
+            i += @intCast(k);
         }
         return acc;
     }
