@@ -575,6 +575,7 @@ test {
     _ = @import("uring.zig");
     _ = @import("lib_crypto.zig");
     _ = @import("lib_facts.zig");
+    _ = @import("lib_flat.zig");
     _ = @import("lib_time.zig");
     _ = @import("deflate.zig");
 }

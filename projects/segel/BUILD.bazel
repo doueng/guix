@@ -916,6 +916,27 @@ sh_test(
     tags = ["glsl"],
 )
 
+snabb_test(
+    name = "segel_facts_restart_e2e_test",
+    args = [
+        "$(rootpath :segel_soft_gnu)",
+        "$(rootpath //projects/snabb:facts_daemon)",
+    ],
+    data = [
+        ":segel_soft_gnu",
+        "//projects/snabb:facts_daemon",
+    ],
+    env = {
+        "SEGEL_EMOJI_FONT": GUIX_PATHS["font_noto_emoji"] + "/NotoColorEmoji.ttf",
+        "SEGEL_FONT": GUIX_PATHS["font_jetbrains_mono"] + "/JetBrainsMono-Regular.ttf",
+        "SEGEL_FONT_BOLD": GUIX_PATHS["font_jetbrains_mono"] + "/JetBrainsMono-Bold.ttf",
+    },
+    main = "test/facts_restart_e2e.clj",
+    snabb = "//projects/snabb:snabb",
+    tags = ["e2e"],
+    timeout = "moderate",
+)
+
 test_hygiene_test(
     max_poll_loops = 6,
     max_thread_sleep = 12,

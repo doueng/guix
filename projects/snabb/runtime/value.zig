@@ -70,6 +70,8 @@ pub const Value = enum(u64) {
 pub const fix_min: i64 = -(1 << 60);
 pub const fix_max: i64 = (1 << 60) - 1;
 
+/// Object heap tags. Existing tag indices are part of the FBBFLAT ABI
+/// (enforced by lib_flat.current_abi_hash); append new tags at the end.
 pub const Tag = enum(u8) {
     long,
     double,
@@ -93,7 +95,6 @@ pub const Tag = enum(u8) {
     cnode,
     hash_set,
     sorted_map,
-    sm_node,
     sorted_set,
     arr_seq,
     vec_seq,
@@ -120,6 +121,7 @@ pub const Tag = enum(u8) {
     anode,
     shape,
     shape_map,
+    sm_node,
 };
 
 pub const Obj = extern struct {
