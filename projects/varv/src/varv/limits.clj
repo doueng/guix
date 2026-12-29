@@ -159,3 +159,32 @@
   "The limit WINDOW as words: 5-hour limit, weekly limit, Opus limit, usage limit."
   [window]
   (str (or window "usage") " limit"))
+
+(defn model-family
+  "Provider family keyword for MODEL string (:claude, :agy, :codex, :openrouter, :other)."
+  [model]
+  (let [s (str/lower-case (str model))]
+    (cond
+      (str/starts-with? s "claude/") :claude
+      (or (str/starts-with? s "agy/") (str/includes? s "gemini")) :agy
+      (str/starts-with? s "codex/") :codex
+      (str/starts-with? s "openrouter/") :openrouter
+      :else :other)))
+
+(def ^:private default-failover-pool
+  ["claude/claude-opus-5-6" "agy/gemini-4-neon-high" "agy/gemini-4-neon-medium" "claude/claude-sonnet-5-5"])
+
+(defn failover-model
+  "Pick the first healthy alternate-family model from POLICY's :worker-models
+  (or default pool) when CURRENT-MODEL hits a provider usage limit, avoiding
+  same-family and fable models. Returns nil when no alternate family is available."
+  [current-model policy]
+  (let [cur-fam (model-family current-model)
+        pool (or (not-empty (:worker-models policy)) default-failover-pool)]
+    (first
+     (for [m pool
+           :let [fam (model-family m)]
+           :when (and (not= fam :other)
+                      (not= fam cur-fam)
+                      (not (str/includes? (str/lower-case (str m)) "fable")))]
+       m))))

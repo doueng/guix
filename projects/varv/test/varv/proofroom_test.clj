@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [varv.hermetic :as hermetic]
+            [varv.limits :as limits]
             [varv.proofroom :as pr]
             [varv.super :as super]
             [varv.super.model :as model]
@@ -62,7 +63,26 @@
                                                :args {:thread "T1" :worker "W1" :kind :question
                                                       :text "Bad def?"
                                                       :options [{:id "a" :label "A"}]
-                                                      :default "missing"}}))))))
+                                                      :default "missing"}})))))
+
+  (testing "quota failover switches model family once and never ping-pongs"
+    (let [pol {:quota-failover true
+               :worker-models ["claude/claude-opus-5-6" "agy/gemini-4-neon-high"]}
+          s0 {:counters {:outbox 0}
+              :workers {"W1" {:id "W1" :thread "T1" :state :working :conversation "super-W1"
+                              :model "claude/claude-opus-5-6"}}
+              :outbox {}}
+          r1 (model/decide* s0 {:command :limit-hit! :policy pol
+                                :args {:subject "W1" :at 1000 :until 9000 :window "5-hour" :text "hit"}})
+          ev1 (first (:events r1))]
+      (is (= "agy/gemini-4-neon-high" (limits/failover-model "claude/claude-opus-5-6" pol)))
+      (is (= "claude/claude-opus-5-6" (limits/failover-model "agy/gemini-4-neon-high" pol)))
+      (is (= :worker-failed-over (:kind ev1)))
+      (is (= "agy/gemini-4-neon-high" (get-in ev1 [:data :to])))
+      (let [s1 (model/fold* s0 ev1)
+            r2 (model/decide* s1 {:command :limit-hit! :policy pol
+                                  :args {:subject "W1" :at 2000 :until 9000 :window "5-hour" :text "hit again"}})]
+        (is (= :session-paused (get-in r2 [:events 0 :kind])) "second limit pauses instead of ping-ponging")))))
 
 (deftest proofroom-assets-and-strict-csp-contract
   (let [html-entry (assets/lookup "/proofroom")

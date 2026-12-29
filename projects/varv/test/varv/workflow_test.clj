@@ -11,7 +11,7 @@
             [varv.workflow :as wf]
             [clojure.set :as set]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is use-fixtures]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]))
 
@@ -258,7 +258,18 @@
   (is (= "claude/sonnet" (wf/review-model "claude/sonnet")))
   (let [env {"VARV_MODEL" "claude/claude-fable-5-2"}]
     (is (= "claude/claude-fable-5-2" (wf/review-model nil {:env env})))
-    (is (= "claude/claude-fable-5-2" (wf/review-model nil {:small-low-risk? true :env env})))))
+    (is (= "claude/claude-fable-5-2" (wf/review-model nil {:small-low-risk? true :env env}))))
+  (testing "cross-family review pairs Claude <-> Gemini by default"
+    (is (= wf/gemini-review-model
+           (wf/review-model nil {:env {"VARV_MODEL" "claude/claude-opus-5-6"}})))
+    (is (= wf/gemini-fast-review-model
+           (wf/review-model nil {:small-low-risk? true :env {"VARV_MODEL" "claude/claude-opus-5-6"}})))
+    (is (= wf/default-review-model
+           (wf/review-model nil {:env {"VARV_MODEL" "agy/gemini-4-neon-high"}})))
+    (is (= wf/sonnet-review-model
+           (wf/review-model nil {:small-low-risk? true :env {"VARV_MODEL" "agy/gemini-4-neon-medium"}})))
+    (is (= wf/default-review-model
+           (wf/review-model nil {:env {"VARV_MODEL" "claude/claude-opus-5-6" "WF_CROSS_FAMILY_REVIEW" "0"}})))))
 
 (deftest small-low-risk-diff-boundary-cases
   (let [small-diff "--- a/src/foo.clj\n+++ b/src/foo.clj\n@@ -1 +1 @@\n-a\n+b\n"

@@ -289,17 +289,28 @@
                (+' (if until (max until at) (+' at probe-ms))
                    grace-ms (*' rank stagger-ms) (mod (hash [subject at]) jitter-ms))))))
 
-(defmethod decide* :limit-hit! [state {{:keys [subject at until window text]} :args}]
+(defmethod decide* :limit-hit! [state {{:keys [subject at until window text]} :args :keys [policy]}]
   (when-not (and (string? subject) (integer? at)) (refuse :invalid :field :at))
   (when-not (or (nil? until) (integer? until)) (refuse :invalid :field :until))
   (let [router? (= "router" subject)
         holder (if router? (get-in state [:router :router]) (get-in state [:workers subject]))
-        live? (if router? (some? holder) (= :working (:state holder)))]
-    {:events (if (or (not live?) (<= at (or (:limit-seen holder) 0)))
-               []
-               [{:kind :session-paused :thread (:thread holder)
-                 :data {:subject subject :at at :until until :window window :text (str text)
-                        :resume-at (resume-at state subject at until)}}])
+        live? (if router? (some? holder) (= :working (:state holder)))
+        alt (when (and (not router?) live? (:quota-failover policy) (nil? (:failover-from holder))
+                       (:conversation holder))
+              (limits/failover-model (or (:model holder) "claude/claude-opus-5-6") policy))]
+    {:events (cond
+               (or (not live?) (<= at (or (:limit-seen holder) 0))) []
+               alt [{:kind :worker-failed-over :thread (:thread holder)
+                     :data {:subject subject :at at :window window
+                            :from (or (:model holder) "claude/claude-opus-5-6") :to alt
+                            :outbox (next-id state :outbox "o")
+                            :conversation (:conversation holder)
+                            :text (str "/model " alt "\n\n[Failover] " (limits/label window)
+                                       " hit on " (or (:model holder) "claude/claude-opus-5-6")
+                                       "; switched to " alt ". Continue where you left off.")}}]
+               :else [{:kind :session-paused :thread (:thread holder)
+                       :data {:subject subject :at at :until until :window window :text (str text)
+                              :resume-at (resume-at state subject at until)}}])
      :result subject}))
 
 (defn- pause-subject
@@ -1904,6 +1915,13 @@
 (defmethod fold* :session-paused [state {{:keys [subject at] :as data} :data}]
   (update-in state (if (= "router" subject) [:router :router] [:workers subject])
              assoc :paused (dissoc data :subject) :limit-seen at))
+
+(defmethod fold* :worker-failed-over [state {{:keys [subject at from to outbox conversation text]} :data :keys [thread]}]
+  (-> state
+      (bump :outbox)
+      (update-in [:workers subject] assoc :model to :failover-from from :limit-seen at :paused nil)
+      (assoc-in [:outbox outbox] {:id outbox :thread thread :reply nil :conversation conversation
+                                  :text text :state :pending :message nil})))
 
 (defmethod fold* :session-resumed [state {{:keys [subject outbox conversation text]} :data :keys [thread at]}]
   (cond-> (-> state

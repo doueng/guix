@@ -1,4 +1,6 @@
 {:router-enabled false
+ :quota-failover true
+ :cross-family-review true
  :router-model "claude/claude-sonnet-5-5"
  :quick-model "claude/claude-sonnet-5-5"
  :skill-review {:model "claude/claude-sonnet-5-5"}

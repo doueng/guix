@@ -505,6 +505,22 @@
   surfaces, or cross-boundary shape.md contracts."
   "claude/claude-sonnet-5-5")
 
+(def gemini-review-model
+  "Cross-family reviewer for Claude-authored diffs (ends Opus-reviewing-Opus)."
+  "agy/gemini-4-neon-high")
+
+(def gemini-fast-review-model
+  "Cross-family reviewer for small, low-risk Claude-authored diffs."
+  "agy/gemini-4-neon-medium")
+
+(defn- author-family [model]
+  (let [s (str/lower-case (str model))]
+    (cond
+      (str/starts-with? s "claude/") :claude
+      (or (str/starts-with? s "agy/") (str/includes? s "gemini")) :agy
+      (str/starts-with? s "codex/") :codex
+      :else nil)))
+
 (def ^:private high-risk-review-path-re
   #"(?i)(\.malm$|\.qnt$|policy\.edn$|biogate|sandbox|auth|security|MODULE\.bazel$)")
 
@@ -538,15 +554,23 @@
 
 (defn review-model
   "The model `wf review` runs on: explicit MODEL, else WF_REVIEW_MODEL, else
-  VARV_MODEL when the Worker itself runs on a Fable model (so a Fable Worker is
-  not reviewed by a weaker Opus), else sonnet-review-model when :small-low-risk?
+  VARV_MODEL when the Worker itself runs on a Fable model, else cross-family
+  review (Claude author -> Gemini reviewer, Gemini author -> Claude reviewer)
+  unless WF_CROSS_FAMILY_REVIEW=0, else sonnet-review-model when :small-low-risk?
   holds, else default-review-model."
   ([model] (review-model model nil))
   ([model {:keys [small-low-risk? env] :or {env sysenv/getenv}}]
    (or model
        (env "WF_REVIEW_MODEL")
-       (let [wm (env "VARV_MODEL")]
-         (when (and wm (str/includes? wm "fable")) wm))
+       (let [wm (env "VARV_MODEL")
+             cross? (not= "0" (env "WF_CROSS_FAMILY_REVIEW"))]
+         (cond
+           (and wm (str/includes? wm "fable")) wm
+           (and cross? (= :claude (author-family wm)))
+           (if small-low-risk? gemini-fast-review-model gemini-review-model)
+           (and cross? (= :agy (author-family wm)))
+           (if small-low-risk? sonnet-review-model default-review-model)
+           :else nil))
        (when small-low-risk? sonnet-review-model)
        default-review-model)))
 
