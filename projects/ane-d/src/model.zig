@@ -251,7 +251,7 @@ pub const ModelSlot = struct {
                     .col0 = mat.col0,
                 };
                 const w: [*]f16 = @ptrCast(@alignCast(dst.ptr + t.stream.len));
-                const g = pack.Geometry.of(t.k, t.n);
+                const g = pack.Geometry.of(t.rows, t.k, t.n);
                 pack.packPlanes(g, src, w[0 .. @as(usize, t.k) * t.n], 0, g.groups);
             }
         }
@@ -1218,7 +1218,7 @@ const PackJob = struct {
             };
             @memcpy(code[0..t.stream.len], t.stream);
             const w: [*]f16 = @ptrCast(@alignCast(code.ptr + t.stream.len));
-            const g = pack.Geometry.of(t.k, t.n);
+            const g = pack.Geometry.of(t.rows, t.k, t.n);
             pack.packPlanes(g, src, w[0 .. @as(usize, t.k) * t.n], 0, g.groups);
         }
     }

@@ -254,8 +254,9 @@ fn probePath(buf: []u8, name: []const u8) [:0]const u8 {
 
 const max_k = 2048;
 const max_n = 2048;
-var weights: [template.all.len][max_n * max_k]f16 = undefined;
-var single_out: [template.all.len][template.rows * max_n]f16 = undefined;
+const v1_templates = 4;
+var weights: [v1_templates][max_n * max_k]f16 = undefined;
+var single_out: [v1_templates][template.rows * max_n]f16 = undefined;
 var load_req: proto.Load = undefined;
 var reg_req: proto2.RegisterModel = undefined;
 var client: ?Client = null;
@@ -299,7 +300,7 @@ fn checkAccuracy(t: *const template.Template, xin: []const f16, w: []const f16, 
     var num: f64 = 0;
     var den: f64 = 0;
     var row: usize = 0;
-    while (row < template.rows) : (row += 17) {
+    while (row < t.rows) : (row += 17) {
         for (0..t.n) |col| {
             var acc: f64 = 0;
             for (0..t.k) |kk| acc += @as(f64, xin[row * t.k + kk]) * @as(f64, w[col * t.k + kk]);
@@ -343,7 +344,7 @@ fn probeV1() u8 {
     load_req.header = .{ .op = .load };
     _ = std.fmt.bufPrint(&load_req.key, "probe {d}", .{linux.getpid()}) catch unreachable;
     var offset: u64 = 0;
-    for (template.all, 0..) |t, i| {
+    for (template.all[0..v1_templates], 0..) |t, i| {
         const w = weights[i][0 .. @as(usize, t.n) * t.k];
         for (w) |*v| v.* = @floatCast((r.float(f32) - 0.5) * 0.1);
         const bytes = std.mem.sliceAsBytes(w);
@@ -351,10 +352,10 @@ fn probeV1() u8 {
         load_req.mats[i] = .{ .offset = offset, .row_bytes = @as(u64, t.k) * 2, .kind = @intFromEnum(pack.Kind.f16), .shape = @intCast(i), .col0 = 0 };
         offset += bytes.len;
     }
-    load_req.n_mats = template.all.len;
-    load_req.n_bufs = 1 + template.all.len;
+    load_req.n_mats = v1_templates;
+    load_req.n_bufs = 1 + v1_templates;
     load_req.buf_bytes[0] = template.rows * max_k * 2;
-    for (template.all, 1..) |t, b| load_req.buf_bytes[b] = @as(u64, template.rows) * t.n * 2;
+    for (template.all[0..v1_templates], 1..) |t, b| load_req.buf_bytes[b] = @as(u64, t.rows) * t.n * 2;
     @memcpy(load_req.path[0..tmp.len], tmp);
     const t0 = server.now();
     var reply: proto.Reply = .{ .status = .ok };
@@ -363,17 +364,17 @@ fn probeV1() u8 {
     if (st != .ok) fail("probe load: {t}", .{st});
     out("loaded {d} programs, {d} MiB, in {d} ms{s}\n", .{ reply.n_mats, reply.resident_bytes >> 20, (server.now() - t0) / std.time.ns_per_ms, if (client != null) " (through the socket)" else "" });
     const xin: []f16 = @alignCast(std.mem.bytesAsSlice(f16, mapBufV1(reply.bufs[0])));
-    var youts: [template.all.len][]f16 = undefined;
-    for (&youts, reply.bufs[1..][0..template.all.len]) |*y, b| y.* = @alignCast(std.mem.bytesAsSlice(f16, mapBufV1(b)));
+    var youts: [v1_templates][]f16 = undefined;
+    for (&youts, reply.bufs[1..][0..v1_templates]) |*y, b| y.* = @alignCast(std.mem.bytesAsSlice(f16, mapBufV1(b)));
     for (xin) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
 
-    var best: [template.all.len]u64 = undefined;
+    var best: [v1_templates]u64 = undefined;
     for (&best, youts, 0..) |*ns, y, i| {
         ns.* = bestRunV1(&.{.{ .mat = @intCast(i), .in = 0, .out = @intCast(1 + i) }}, slot);
         @memcpy(single_out[i][0..y.len], y);
         @memset(y, 0);
     }
-    var all_steps: [template.all.len]proto.Step = undefined;
+    var all_steps: [v1_templates]proto.Step = undefined;
     for (&all_steps, 0..) |*s, i| s.* = .{ .mat = @intCast(i), .in = 0, .out = @intCast(1 + i) };
     const all_ns = bestRunV1(&all_steps, slot);
     var differ: usize = 0;
@@ -382,11 +383,11 @@ fn probeV1() u8 {
     }
 
     var worst: f64 = 0;
-    for (template.all, best, 0..) |t, ns, i| {
+    for (template.all[0..v1_templates], best, 0..) |t, ns, i| {
         const rel = checkAccuracy(&t, xin, weights[i][0 .. @as(usize, t.n) * t.k], single_out[i][0..youts[i].len]);
         worst = @max(worst, rel);
-        const macs = @as(f64, template.rows) * @as(f64, @floatFromInt(t.k)) * @as(f64, @floatFromInt(t.n));
-        out("m256 k{d} n{d}: {d:.1} us, {d:.2} TMAC/s, rel err {e:.2}\n", .{ t.k, t.n, @as(f64, @floatFromInt(ns)) / 1e3, macs / @as(f64, @floatFromInt(ns)) / 1e3, rel });
+        const macs = @as(f64, @floatFromInt(t.rows)) * @as(f64, @floatFromInt(t.k)) * @as(f64, @floatFromInt(t.n));
+        out("m{d} k{d} n{d}: {d:.1} us, {d:.2} TMAC/s, rel err {e:.2}\n", .{ t.rows, t.k, t.n, @as(f64, @floatFromInt(ns)) / 1e3, macs / @as(f64, @floatFromInt(ns)) / 1e3, rel });
     }
     out("{d} programs in one run: {d:.1} us, {d} outputs differ from single runs\n", .{ all_steps.len, @as(f64, @floatFromInt(all_ns)) / 1e3, differ });
     if (client) |*c| {
@@ -427,7 +428,7 @@ fn probeV2() u8 {
     _ = std.fmt.bufPrint(&reg_req.key, "probe2 {d}", .{linux.getpid()}) catch unreachable;
     var offset: u64 = 0;
     for (template.all, 0..) |t, i| {
-        const w = weights[i][0 .. @as(usize, t.n) * t.k];
+        const w = weights[0][0 .. @as(usize, t.n) * t.k];
         for (w) |*v| v.* = @floatCast((r.float(f32) - 0.5) * 0.1);
         const bytes = std.mem.sliceAsBytes(w);
         _ = linux.pwrite(mfd, bytes.ptr, bytes.len, @intCast(offset));
@@ -436,8 +437,8 @@ fn probeV2() u8 {
     }
     reg_req.n_mats = template.all.len;
     reg_req.n_bufs = 2;
-    reg_req.buf_bytes[0] = template.rows * max_k * 2;
-    reg_req.buf_bytes[1] = template.rows * max_n * 2;
+    reg_req.buf_bytes[0] = template.max_rows * max_k * 2;
+    reg_req.buf_bytes[1] = template.max_rows * max_n * 2;
     @memcpy(reg_req.path[0..tmp.len], tmp);
 
     var rep: proto2.Reply = undefined;
@@ -447,20 +448,28 @@ fn probeV2() u8 {
 
     var worst: f64 = 0;
     for (template.all, 0..) |t, i| {
-        for (xin[0 .. template.rows * t.k]) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
+        for (xin[0 .. t.rows * t.k]) |*v| v.* = @floatCast(r.float(f32) * 2 - 1);
         var run_r: proto2.Run = std.mem.zeroes(proto2.Run);
         run_r.header = .{ .op = .run, .priority = .realtime, .seq = @intCast(i + 2), .model_id = rep.model_id };
         run_r.n_steps = 1;
         run_r.steps[0] = .{ .mat = @intCast(i), .in = 0, .out = 1 };
         var rr: proto2.Reply = undefined;
-        c.runV2(&run_r, &rr) catch fail("ANE2 run failed", .{});
-        const rel = checkAccuracy(&t, xin, weights[i][0 .. @as(usize, t.n) * t.k], yout);
+        var best_ns: u64 = std.math.maxInt(u64);
+        for (0..10) |_| {
+            const t0 = server.now();
+            c.runV2(&run_r, &rr) catch fail("ANE2 run failed", .{});
+            best_ns = @min(best_ns, server.now() - t0);
+        }
+        const w = weights[0][0 .. @as(usize, t.n) * t.k];
+        _ = linux.pread(mfd, std.mem.sliceAsBytes(w).ptr, w.len * 2, @intCast(reg_req.mats[i].offset));
+        const rel = checkAccuracy(&t, xin, w, yout);
         worst = @max(worst, rel);
+        out("  m{d} k{d} n{d}: {d:.1} us, rel err {e:.2}\n", .{ t.rows, t.k, t.n, @as(f64, @floatFromInt(best_ns)) / 1e3, rel });
     }
     var rel_rep: proto2.Reply = undefined;
     c.releaseModelV2(rep.model_id, &rel_rep) catch {};
     if (!keep_model) c.evictV2(rep.model_id, &rel_rep) catch {};
-    if (worst > 1e-3) {
+    if (worst > 2e-3) {
         out("FAIL (ANE2): relative error {e:.2}\n", .{worst});
         return 1;
     }

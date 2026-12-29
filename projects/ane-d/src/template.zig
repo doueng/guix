@@ -3,6 +3,7 @@ const assert = std.debug.assert;
 const drm = @import("drm.zig");
 
 pub const rows = 256;
+pub const max_rows = 256;
 pub const ch_code = 0;
 pub const ch_scratch = 3;
 pub const ch_out = 4;
@@ -16,9 +17,18 @@ pub const Shape = enum(u32) {
     k1024_n2048 = 1,
     k2048_n1024 = 2,
     k2048_n2048 = 3,
+    m64_k1024_n1024 = 4,
+    m64_k1024_n2048 = 5,
+    m64_k2048_n1024 = 6,
+    m64_k2048_n2048 = 7,
+    m128_k1024_n1024 = 8,
+    m128_k1024_n2048 = 9,
+    m128_k2048_n1024 = 10,
+    m128_k2048_n2048 = 11,
 };
 
 pub const Template = struct {
+    rows: u32,
     k: u32,
     n: u32,
     stream: []const u8,
@@ -31,17 +41,17 @@ pub const Template = struct {
         return @as(u64, t.k) * t.n * 2;
     }
     pub fn inBytes(t: *const Template) u64 {
-        return @as(u64, rows) * t.k * 2;
+        return @as(u64, t.rows) * t.k * 2;
     }
     pub fn outBytes(t: *const Template) u64 {
-        return @as(u64, rows) * t.n * 2;
+        return @as(u64, t.rows) * t.n * 2;
     }
     pub fn codeBytes(t: *const Template) u64 {
         return @max(t.tiles[ch_code], t.stream.len + t.weightBytes());
     }
 };
 
-fn parse(comptime file: []const u8, comptime k: u32, comptime n: u32) Template {
+fn parse(comptime file: []const u8, comptime m: u32, comptime k: u32, comptime n: u32) Template {
     @setEvalBranchQuota(100_000);
     const le = std.mem.readInt;
     const size = le(u64, file[0..8], .little);
@@ -57,16 +67,24 @@ fn parse(comptime file: []const u8, comptime k: u32, comptime n: u32) Template {
     assert(krn_size == @as(u64, k) * n * 2);
     assert(size == stream.len + krn_size);
     for (tiles, 0..) |t, i| assert((t != 0) == (i == ch_code or i == ch_scratch or i == ch_in or i == ch_out));
-    assert(tiles[ch_in] == @as(u64, rows) * k * 2);
-    assert(tiles[ch_out] == @as(u64, rows) * n * 2);
-    return .{ .k = k, .n = n, .stream = stream, .tsk_size = tsk_size, .td_count = td_count, .td_size = td_size, .tiles = tiles };
+    assert(tiles[ch_in] == @as(u64, m) * k * 2);
+    assert(tiles[ch_out] == @as(u64, m) * n * 2);
+    return .{ .rows = m, .k = k, .n = n, .stream = stream, .tsk_size = tsk_size, .td_count = td_count, .td_size = td_size, .tiles = tiles };
 }
 
 pub const all = [_]Template{
-    parse(@embedFile("templates/m256-k1024-n1024.anec"), 1024, 1024),
-    parse(@embedFile("templates/m256-k1024-n2048.anec"), 1024, 2048),
-    parse(@embedFile("templates/m256-k2048-n1024.anec"), 2048, 1024),
-    parse(@embedFile("templates/m256-k2048-n2048.anec"), 2048, 2048),
+    parse(@embedFile("templates/m256-k1024-n1024.anec"), 256, 1024, 1024),
+    parse(@embedFile("templates/m256-k1024-n2048.anec"), 256, 1024, 2048),
+    parse(@embedFile("templates/m256-k2048-n1024.anec"), 256, 2048, 1024),
+    parse(@embedFile("templates/m256-k2048-n2048.anec"), 256, 2048, 2048),
+    parse(@embedFile("templates/m64-k1024-n1024.anec"), 64, 1024, 1024),
+    parse(@embedFile("templates/m64-k1024-n2048.anec"), 64, 1024, 2048),
+    parse(@embedFile("templates/m64-k2048-n1024.anec"), 64, 2048, 1024),
+    parse(@embedFile("templates/m64-k2048-n2048.anec"), 64, 2048, 2048),
+    parse(@embedFile("templates/m128-k1024-n1024.anec"), 128, 1024, 1024),
+    parse(@embedFile("templates/m128-k1024-n2048.anec"), 128, 1024, 2048),
+    parse(@embedFile("templates/m128-k2048-n1024.anec"), 128, 2048, 1024),
+    parse(@embedFile("templates/m128-k2048-n2048.anec"), 128, 2048, 2048),
 };
 
 pub fn get(s: Shape) *const Template {

@@ -167,7 +167,7 @@ const BuildJob = struct {
                 .col0 = mat.col0,
             };
             const w: [*]f16 = @ptrCast(@alignCast(j.dst_bytes + j.offsets[i]));
-            const g = pack.Geometry.of(t.k, t.n);
+            const g = pack.Geometry.of(t.rows, t.k, t.n);
             pack.packPlanes(g, src, w[0 .. @as(usize, t.k) * t.n], 0, g.groups);
         }
     }
@@ -260,7 +260,7 @@ test "anep cache builds, hits, and matches direct packPlanes bytes" {
 
     const direct = try gpa.alloc(f16, n_elems);
     defer gpa.free(direct);
-    const g = pack.Geometry.of(t.k, t.n);
+    const g = pack.Geometry.of(t.rows, t.k, t.n);
     pack.packPlanes(g, .{
         .kind = .f16,
         .base = @ptrCast(src_f16.ptr),

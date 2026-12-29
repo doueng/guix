@@ -10,7 +10,8 @@ const max_bufs = 16;
 const max_steps = 64;
 const reply_flag_dmabuf_io: u32 = 1 << 0;
 
-pub const rows = 256;
+pub var rows: usize = 256;
+pub const default_rows: usize = 64;
 
 pub const Kind = enum(u32) { f16 = 0, q8_0 = 1 };
 pub const Shape = enum(u32) { k1024_n1024 = 0, k1024_n2048 = 1, k2048_n1024 = 2, k2048_n2048 = 3 };
@@ -129,7 +130,41 @@ comptime {
 }
 
 pub const Buf = enum(u16) { x1024, x2048, o0, o1, o2, u0, u1 };
-const buf_bytes = [_]u64{ rows * 1024 * 2, rows * 2048 * 2, rows * 1024 * 2, rows * 1024 * 2, rows * 1024 * 2, rows * 2048 * 2, rows * 2048 * 2 };
+const buf_cols = [_]u64{ 1024, 2048, 1024, 1024, 1024, 2048, 2048 };
+var active_buf_bytes: [buf_cols.len]u64 = undefined;
+
+fn configuredRows() usize {
+    if (std.c.getenv("EKO_ANE_ROWS")) |v| {
+        const s = std.mem.span(v);
+        if (std.mem.eql(u8, s, "256")) return 256;
+        if (std.mem.eql(u8, s, "128")) return 128;
+        if (std.mem.eql(u8, s, "64")) return 64;
+    }
+    return default_rows;
+}
+
+fn shapeOffsetFor(r: usize) u32 {
+    return switch (r) {
+        64 => 4,
+        128 => 8,
+        else => 0,
+    };
+}
+
+fn fillBufBytes(r: usize, out_bytes: *[buf_cols.len]u64) void {
+    for (buf_cols, 0..) |cols, i| out_bytes[i] = @as(u64, r) * cols * 2;
+}
+
+fn makeKey(r: usize, hash: u64) [32]u8 {
+    var key: [32]u8 = @splat(0);
+    const prefix = switch (r) {
+        64 => "eko1m64",
+        128 => "eko1m128",
+        else => "eko1",
+    };
+    _ = std.fmt.bufPrint(&key, "{s} {x:0>16}", .{ prefix, hash }) catch unreachable;
+    return key;
+}
 
 pub fn inBuf(k: usize) Buf {
     return if (k == 1024) .x1024 else .x2048;
@@ -142,7 +177,8 @@ var pending = false;
 var use_v2 = true;
 var model_id: u16 = 0;
 var seq: u32 = 1;
-var maps: [buf_bytes.len][]align(16384) u8 = @splat(&.{});
+var maps: [buf_cols.len][]align(16384) u8 = @splat(&.{});
+var model_hash: u64 = 0;
 var on = false;
 var reg_v2_req: RegisterModelV2 = undefined;
 var load_v1_req: LoadV1 = undefined;
@@ -232,33 +268,37 @@ pub fn begin(path: [*:0]const u8, file_bytes: u64, mtime_ns: i128, mats: []const
     h.update(std.mem.asBytes(&file_bytes));
     h.update(std.mem.asBytes(&mtime_ns));
     h.update(std.mem.sliceAsBytes(mats));
-    var key: [32]u8 = @splat(0);
-    _ = std.fmt.bufPrint(&key, "eko1 {x:0>16}", .{h.final()}) catch unreachable;
+    model_hash = h.final();
 
+    var v1_buf_bytes: [buf_cols.len]u64 = undefined;
+    fillBufBytes(256, &v1_buf_bytes);
     load_v1_req = std.mem.zeroes(LoadV1);
     load_v1_req.header = .{ .op = .load };
-    load_v1_req.key = key;
+    load_v1_req.key = makeKey(256, model_hash);
     @memcpy(load_v1_req.path[0..p.len], p);
     load_v1_req.n_mats = @intCast(mats.len);
     @memcpy(load_v1_req.mats[0..mats.len], mats);
-    load_v1_req.n_bufs = buf_bytes.len;
-    @memcpy(load_v1_req.buf_bytes[0..buf_bytes.len], &buf_bytes);
+    load_v1_req.n_bufs = buf_cols.len;
+    @memcpy(load_v1_req.buf_bytes[0..buf_cols.len], &v1_buf_bytes);
 
+    rows = configuredRows();
+    fillBufBytes(rows, &active_buf_bytes);
+    const shape_off = shapeOffsetFor(rows);
     reg_v2_req = std.mem.zeroes(RegisterModelV2);
     reg_v2_req.header = .{ .op = .register_model, .priority = .realtime, .seq = nextSeq() };
-    reg_v2_req.key = key;
+    reg_v2_req.key = makeKey(rows, model_hash);
     @memcpy(reg_v2_req.path[0..p.len], p);
     reg_v2_req.residency = .slab_stream;
     reg_v2_req.group_size = group_size;
     reg_v2_req.n_mats = @intCast(mats.len);
-    reg_v2_req.n_bufs = buf_bytes.len;
-    @memcpy(reg_v2_req.buf_bytes[0..buf_bytes.len], &buf_bytes);
+    reg_v2_req.n_bufs = buf_cols.len;
+    @memcpy(reg_v2_req.buf_bytes[0..buf_cols.len], &active_buf_bytes);
     for (mats, 0..) |m, i| {
         reg_v2_req.mats[i] = .{
             .offset = m.offset,
             .row_bytes = m.row_bytes,
             .kind = @intCast(@intFromEnum(m.kind)),
-            .shape = @intFromEnum(m.shape),
+            .shape = @intFromEnum(m.shape) + shape_off,
             .col0 = m.col0,
         };
     }
@@ -334,15 +374,30 @@ pub fn ready(timeout_ms: i32) bool {
     const got_magic = std.mem.readInt(u32, raw[0..4], .little);
 
     if (got_magic == magic_v2 and n == @sizeOf(ReplyV2)) {
-        const r = std.mem.bytesToValue(ReplyV2, raw[0..@sizeOf(ReplyV2)]);
-        if (r.status != .ok or r.n_bufs != buf_bytes.len) return fail();
+        var r = std.mem.bytesToValue(ReplyV2, raw[0..@sizeOf(ReplyV2)]);
+        // Older ane-d daemons only support M=256 shapes (0..3); transparently
+        // fall back when a smaller-M registration is rejected with bad_request.
+        if (r.status == .bad_request and rows != 256) {
+            rows = 256;
+            fillBufBytes(256, &active_buf_bytes);
+            reg_v2_req.header.seq = nextSeq();
+            reg_v2_req.key = makeKey(256, model_hash);
+            @memcpy(reg_v2_req.buf_bytes[0..buf_cols.len], &active_buf_bytes);
+            for (0..reg_v2_req.n_mats) |i| reg_v2_req.mats[i].shape &= 3;
+            const n2 = @offsetOf(RegisterModelV2, "mats") + @as(usize, reg_v2_req.n_mats) * @sizeOf(MatV2);
+            if (linux.errno(linux.sendto(sock, @ptrCast(&reg_v2_req), n2, linux.MSG.NOSIGNAL, null, 0)) != .SUCCESS) return fail();
+            const nr2 = recvRaw(&raw, true) orelse return fail();
+            if (nr2 != @sizeOf(ReplyV2) or std.mem.readInt(u32, raw[0..4], .little) != magic_v2) return fail();
+            r = std.mem.bytesToValue(ReplyV2, raw[0..@sizeOf(ReplyV2)]);
+        }
+        if (r.status != .ok or r.n_bufs != buf_cols.len) return fail();
         load_ns = r.engine_ns;
         model_id = r.model_id;
         const is_dmabuf = (r.reply_flags & reply_flag_dmabuf_io) != 0;
-        if (is_dmabuf and n_buf_fds < buf_bytes.len) return fail();
+        if (is_dmabuf and n_buf_fds < buf_cols.len) return fail();
         if (!is_dmabuf and n_buf_fds != 1) return fail();
         for (&maps, 0..) |*m, i| {
-            if (r.buf_bytes[i] < buf_bytes[i]) return fail();
+            if (r.buf_bytes[i] < active_buf_bytes[i]) return fail();
             const fd = buf_fds[if (is_dmabuf) i else 0];
             const off: i64 = if (is_dmabuf) 0 else @intCast(r.buf_offsets[i]);
             const rc = linux.mmap(null, r.buf_bytes[i], .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, off);
@@ -355,15 +410,17 @@ pub fn ready(timeout_ms: i32) bool {
     }
 
     if (got_magic == magic_v1 and n == @sizeOf(ReplyV1)) {
+        rows = 256;
+        fillBufBytes(256, &active_buf_bytes);
         const n1 = @offsetOf(LoadV1, "mats") + load_v1_req.n_mats * @sizeOf(Mat);
         if (linux.errno(linux.sendto(sock, @ptrCast(&load_v1_req), n1, linux.MSG.NOSIGNAL, null, 0)) != .SUCCESS) return fail();
         var r1: ReplyV1 = undefined;
         const nr = recvRaw(std.mem.asBytes(&r1), true) orelse return fail();
         if (nr != @sizeOf(ReplyV1) or r1.magic != magic_v1 or r1.status != .ok) return fail();
         load_ns = r1.ns;
-        if (n_buf_fds != 1 or r1.n_bufs != buf_bytes.len) return fail();
+        if (n_buf_fds != 1 or r1.n_bufs != buf_cols.len) return fail();
         for (&maps, 0..) |*m, i| {
-            if (r1.bufs[i].bytes < buf_bytes[i]) return fail();
+            if (r1.bufs[i].bytes < active_buf_bytes[i]) return fail();
             const rc = linux.mmap(null, r1.bufs[i].bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, buf_fds[0], @intCast(r1.bufs[i].offset));
             if (linux.errno(rc) != .SUCCESS) return fail();
             m.* = @as([*]align(16384) u8, @ptrFromInt(rc))[0..r1.bufs[i].bytes];
