@@ -6,7 +6,8 @@
       fleet/policy/providers/sensors, open gates, missions, external fleet) —
       never scrolls away. Messages are sent via Cmd+i popup."
   (:require [clojure.string :as str]
-            [tern.doc :as doc]))
+            [tern.doc :as doc]
+            [tern.varv.md :as md]))
 
 (def glyphs
   {:needs-you "●" :on-you "●" :stuck "✖" :working "◐" :quiet "✓" :done "✓" :archived "▪" :snoozed "◷"})
@@ -160,10 +161,20 @@
               (fn [line _] (doc/block :prose line {:depth depth :indent indent} (str text) (str bullet)))
               target))
 
-(defn- add-progress! [b time kind text & [{:keys [depth target] :or {depth 0}}]]
-  (add-entry! b [(str "  " time "  " kind "  " text)]
+(defn- md-line
+  "Chat/timeline text is markdown from the agent: turn `**bold**`, `code` and links
+   into the org-style markup Tern styles, and `## Heading` into a bold line."
+  [text]
+  (let [s (str text)]
+    (if-let [[_ _ title] (re-matches #" {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*" s)]
+      (md/inline (str "**" title "**"))
+      (md/inline s))))
+
+(defn- add-progress! [b time kind raw-text & [{:keys [depth target] :or {depth 0}}]]
+  (let [text (md-line raw-text)]
+   (add-entry! b [(str "  " time "  " kind "  " text)]
               (fn [line _] (doc/block :progress line {:depth depth} (str time) (str kind) (str text)))
-              target))
+              target)))
 
 (defn- add-code! [b label body-text & [{:keys [depth max-lines target] :or {depth 0 max-lines 24}}]]
   (let [raw-lines (str/split-lines (str/trimr (str body-text)))

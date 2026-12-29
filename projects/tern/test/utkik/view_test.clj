@@ -187,7 +187,13 @@
                                             {:at now-ms :from :utkik :text "✖ M4 failed (R4): boom"}]} {}))]
     (is (covers? doc (count lines)))
     (is (some #(= "kv" (first %)) doc))
-    (is (= ["utkik" "error"] (mapv #(nth % 8) (filter #(= "progress" (first %)) chat-doc))))))
+    (is (= ["utkik" "error"] (mapv #(nth % 8) (filter #(= "progress" (first %)) chat-doc)))))
+  ;; markdown from the agent must not show as literal ** / ` / ## in the chat
+  (let [{:keys [lines doc]} (v/chat-view {:desk [{:at now-ms :from :utkik
+                                                  :text "## Plan\nDo **this** with `code` now"}]} {})
+        texts (mapv #(nth % 9) (filter #(= "progress" (first %)) doc))]
+    (is (= ["Plan" "Do this with code now"] texts))
+    (is (every? #(seq (nth % 10)) (filter #(= "progress" (first %)) doc)) "styled runs kept")))
 
 ;; Thin real-boundary integration test: HTTP JSON + chunked SSE against ServerSocket
 (deftest http-and-chunked-sse-client-boundary
