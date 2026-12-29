@@ -6,11 +6,13 @@ const max_types_bytes = 4096;
 const max_snap_bytes = 64 * 1024;
 const paste_timeout_ms = 200;
 const restore_delay_ms = 120;
+const lock_ex: u32 = 2;
 
 var types_buf: [max_types_bytes]u8 = undefined;
 var snap_buf: [max_snap_bytes]u8 = undefined;
 var snap_mime_buf: [128]u8 = undefined;
 var check_buf: [max_snap_bytes]u8 = undefined;
+var lock_path_buf: [256]u8 = undefined;
 
 pub fn fnv1a64(bytes: []const u8) u64 {
     var h: u64 = 0xcbf29ce484222325;
@@ -69,6 +71,14 @@ pub fn selectTextMime(types: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Selects a non-secret MIME type worth preserving across transient paste:
+/// copied file lists first, then UTF-8/plain text.
+pub fn selectSnapshotMime(types: []const u8) ?[]const u8 {
+    if (typesAreSecret(types)) return null;
+    if (findType(types, "text/uri-list")) |found| return found;
+    return selectTextMime(types);
+}
+
 pub fn restoreAllowed(expected_hash: u64, current: ?[]const u8) bool {
     const cur = current orelse return false;
     return fnv1a64(cur) == expected_hash;
@@ -83,55 +93,96 @@ const Snapshot = struct {
     }
 };
 
-fn readClipboardText(wl_paste: [*:0]const u8, out_buf: []u8, mime_out: ?[]u8) ?struct { data: []const u8, mime_len: usize } {
+fn acquirePasteLock() ?proc.fd_t {
+    const path: [:0]const u8 = if (std.c.getenv("XDG_RUNTIME_DIR")) |d| blk: {
+        const dir = std.mem.span(d);
+        if (dir.len == 0) break :blk std.fmt.bufPrintSentinel(&lock_path_buf, "/tmp/eko-paste-{d}.lock", .{linux.getuid()}, 0) catch return null;
+        break :blk std.fmt.bufPrintSentinel(&lock_path_buf, "{s}/eko-paste.lock", .{dir}, 0) catch return null;
+    } else std.fmt.bufPrintSentinel(&lock_path_buf, "/tmp/eko-paste-{d}.lock", .{linux.getuid()}, 0) catch return null;
+
+    const rc = linux.open(path.ptr, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600);
+    if (linux.errno(rc) != .SUCCESS) return null;
+    const fd: proc.fd_t = @intCast(rc);
+    while (true) {
+        switch (linux.errno(linux.syscall2(.flock, @bitCast(@as(isize, fd)), lock_ex))) {
+            .SUCCESS => return fd,
+            .INTR => continue,
+            else => {
+                proc.close(fd);
+                return null;
+            },
+        }
+    }
+}
+
+fn readClipboardSnapshot(wl_paste: [*:0]const u8, out_buf: []u8, mime_out: []u8) ?struct { data: []const u8, mime_len: usize } {
     const list_argv = [_:null]?[*:0]const u8{ wl_paste, "--list-types" };
     const types = proc.spawnCapture(&list_argv, &types_buf, paste_timeout_ms) orelse return null;
-    const mime = selectTextMime(types) orelse return null;
-    if (mime.len >= snap_mime_buf.len) return null;
+    const mime = selectSnapshotMime(types) orelse return null;
+    if (mime.len >= snap_mime_buf.len or mime.len + 1 > mime_out.len) return null;
     var mime_z: [128]u8 = undefined;
     @memcpy(mime_z[0..mime.len], mime);
     mime_z[mime.len] = 0;
     const read_argv = [_:null]?[*:0]const u8{ wl_paste, "--no-newline", "--type", @ptrCast(&mime_z) };
     const data = proc.spawnCapture(&read_argv, out_buf, paste_timeout_ms) orelse return null;
-    if (mime_out) |mo| {
-        if (mime.len + 1 > mo.len) return null;
-        @memcpy(mo[0..mime.len], mime);
-        mo[mime.len] = 0;
-    }
+    @memcpy(mime_out[0..mime.len], mime);
+    mime_out[mime.len] = 0;
     return .{ .data = data, .mime_len = mime.len };
 }
 
-fn writeClipboard(wl_copy: [*:0]const u8, mime_z: [*:0]const u8, data: []const u8) bool {
+/// Reads back the transient `--sensitive` UTF-8 text we wrote, without
+/// rejecting our own `x-kde-passwordManagerHint` marker.
+fn readTransientText(wl_paste: [*:0]const u8, out_buf: []u8) ?[]const u8 {
+    const read_argv = [_:null]?[*:0]const u8{ wl_paste, "--no-newline", "--type", "text/plain;charset=utf-8" };
+    return proc.spawnCapture(&read_argv, out_buf, paste_timeout_ms);
+}
+
+fn writeClipboard(wl_copy: [*:0]const u8, mime_z: [*:0]const u8, data: []const u8, sensitive: bool) bool {
+    if (sensitive) {
+        const argv = [_:null]?[*:0]const u8{ wl_copy, "--sensitive", "--type", mime_z };
+        const status = proc.spawnWriteStdin(&argv, data) catch return false;
+        return status == 0;
+    }
     const argv = [_:null]?[*:0]const u8{ wl_copy, "--type", mime_z };
     const status = proc.spawnWriteStdin(&argv, data) catch return false;
     return status == 0;
 }
 
-fn spawnRestore(wl_copy: [*:0]const u8, wl_paste: [*:0]const u8, expected_hash: u64, snap: Snapshot) void {
-    if (!snap.valid()) return;
-    const pid = proc.fork() catch return;
-    if (pid != 0) return;
+fn spawnRestore(wl_copy: [*:0]const u8, wl_paste: [*:0]const u8, expected_hash: u64, snap: Snapshot, lock_fd: ?proc.fd_t) bool {
+    if (!snap.valid()) return false;
+    const pid = proc.fork() catch return false;
+    if (pid != 0) return true;
     // Double-fork so the parent never has to reap us and exits immediately.
+    // The inner child inherits lock_fd (O_CLOEXEC keeps wl-copy/wl-paste from
+    // holding it) so consecutive pastes wait until restore completes.
     const inner = proc.fork() catch std.c._exit(0);
     if (inner != 0) std.c._exit(0);
     _ = linux.setsid();
     proc.sleepMs(restore_delay_ms);
-    const cur = if (readClipboardText(wl_paste, &check_buf, null)) |r| r.data else null;
+    const cur = readTransientText(wl_paste, &check_buf);
     if (restoreAllowed(expected_hash, cur)) {
         const mime_z: [*:0]const u8 = @ptrCast(&snap_mime_buf);
-        _ = writeClipboard(wl_copy, mime_z, snap_buf[0..snap.data_len]);
+        _ = writeClipboard(wl_copy, mime_z, snap_buf[0..snap.data_len], false);
     }
+    if (lock_fd) |fd| proc.close(fd);
     std.c._exit(0);
 }
 
-/// Fast Wayland paste: snapshots clipboard (skipping secrets), writes UTF-8 via
-/// `wl-copy`, sends one universal `Shift+Insert` chord via `wtype` (works in
-/// Chrome, Kaj, Tern, Emacs, Neovim, GTK, JetBrains on this desktop), and
-/// restores the previous clipboard asynchronously once settled.
+/// Fast Wayland paste: acquires an exclusive flock so back-to-back pastes do
+/// not clobber each other's saved clipboard, snapshots non-secret clipboard
+/// contents, writes UTF-8 via `wl-copy --sensitive` (out of clipboard history),
+/// sends one universal `Shift+Insert` chord via `wtype`, and restores the
+/// previous clipboard asynchronously once settled.
 pub fn paste(text: []const u8, wtype: [*:0]const u8, wl_copy: [*:0]const u8, wl_paste: [*:0]const u8) bool {
     if (std.c.getenv("EKO_PASTE")) |v| if (v[0] == '0') return false;
     const wd = std.c.getenv("WAYLAND_DISPLAY") orelse return false;
     if (wd[0] == 0) return false;
+
+    const lock_fd = acquirePasteLock();
+    var lock_handed_off = false;
+    defer if (!lock_handed_off) {
+        if (lock_fd) |fd| proc.close(fd);
+    };
 
     const want_restore = blk: {
         if (std.c.getenv("EKO_PASTE_RESTORE")) |v| if (v[0] == '0') break :blk false;
@@ -139,12 +190,12 @@ pub fn paste(text: []const u8, wtype: [*:0]const u8, wl_copy: [*:0]const u8, wl_
     };
     var snap: Snapshot = .{};
     if (want_restore) {
-        if (readClipboardText(wl_paste, &snap_buf, &snap_mime_buf)) |r| {
+        if (readClipboardSnapshot(wl_paste, &snap_buf, &snap_mime_buf)) |r| {
             snap = .{ .mime_len = r.mime_len, .data_len = r.data.len };
         }
     }
 
-    if (!writeClipboard(wl_copy, "text/plain;charset=utf-8", text)) return false;
+    if (!writeClipboard(wl_copy, "text/plain;charset=utf-8", text, true)) return false;
 
     // Single chord instead of per-character typing (~10 ms/char -> ~15 ms flat).
     const chord = [_:null]?[*:0]const u8{ wtype, "-M", "shift", "-k", "Insert", "-m", "shift" };
@@ -152,15 +203,17 @@ pub fn paste(text: []const u8, wtype: [*:0]const u8, wl_copy: [*:0]const u8, wl_
     if (proc.wait(child.pid) != 0) return false;
 
     if (snap.valid()) {
-        spawnRestore(wl_copy, wl_paste, fnv1a64(text), snap);
+        lock_handed_off = spawnRestore(wl_copy, wl_paste, fnv1a64(text), snap, lock_fd);
     }
     return true;
 }
 
-test "selectTextMime rejects secret clipboards and prefers utf-8 plain text" {
+test "selectTextMime and selectSnapshotMime reject secrets and prefer uri-list then utf-8 text" {
     try std.testing.expectEqual(@as(?[]const u8, null), selectTextMime("text/plain;charset=utf-8\nx-kde-passwordManagerHint\n"));
     try std.testing.expectEqual(@as(?[]const u8, null), selectTextMime("org.nspasteboard.ConcealedType\nUTF8_STRING\n"));
+    try std.testing.expectEqual(@as(?[]const u8, null), selectSnapshotMime("text/uri-list\nx-kde-passwordManagerHint\n"));
     try std.testing.expectEqual(@as(?[]const u8, null), selectTextMime("image/png\nimage/jpeg\n"));
+    try std.testing.expectEqualStrings("text/uri-list", selectSnapshotMime("text/plain;charset=utf-8\ntext/uri-list\n").?);
     try std.testing.expectEqualStrings("text/plain;charset=utf-8", selectTextMime("STRING\ntext/plain\ntext/plain;charset=utf-8\n").?);
     try std.testing.expectEqualStrings("UTF8_STRING", selectTextMime("image/png\nUTF8_STRING\n").?);
     try std.testing.expectEqualStrings("TEXT/PLAIN;CHARSET=UTF-8", selectTextMime("TEXT/PLAIN;CHARSET=UTF-8\n").?);
