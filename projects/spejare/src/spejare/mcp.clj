@@ -299,7 +299,7 @@
 
 (defn- live-port
   [env task]
-  (let [socket (or (not-empty (get env "SEGEL_SOCKET")) "/tmp/segel.sock")
+  (let [socket (segel/session-socket env)
         tiers0 (perceive/config env)
         observe! #(segel/observe socket (:secrets tiers0))
         tiers (assoc tiers0 :observe! observe!)]

@@ -952,9 +952,11 @@
                                     (<= (:w z) (* 2 (:h z)))
                                     (<= (:h z) (* 2 (:w z))))))))))
 
-(deftest openrouter-key-reads-env-file-respects-override-and-redacts
-  (props/check "openrouter key file" 80 #{:env-wins :disabled :from-file :from-kv-file :missing}
-               (prop/for-all [file-kind (gen/elements [:plain :kv-quoted :blank :absent])
+(deftest env-key-files-read-respect-override-and-redact
+  (props/check "env key files" 120 #{:env-wins :disabled :from-file :from-kv-file :missing}
+               (prop/for-all [[tier var-name filename] (gen/elements [[:d1 "OPENROUTER_API_KEY" "open_router"]
+                                                                      [:jev "TYPESAFE_API_KEY" "jev"]])
+                              file-kind (gen/elements [:plain :kv-quoted :blank :absent])
                               env-mode (gen/elements [:unset :set :empty])
                               file-key gen-secret
                               env-key gen-secret]
@@ -962,16 +964,16 @@
                    (fn [dir]
                      (when (not= :absent file-kind)
                        (fs/create-dirs (str dir "/.env"))
-                       (spit (str dir "/.env/open_router")
+                       (spit (str dir "/.env/" filename)
                              (case file-kind
                                :plain (str "  " file-key "\n")
-                               :kv-quoted (str "OPENROUTER_API_KEY=\"" file-key "\"\n")
+                               :kv-quoted (str var-name "=\"" file-key "\"\n")
                                :blank "   \n")))
                      (let [env (cond-> {"HOME" dir}
-                                 (= :set env-mode) (assoc "OPENROUTER_API_KEY" env-key)
-                                 (= :empty env-mode) (assoc "OPENROUTER_API_KEY" ""))
+                                 (= :set env-mode) (assoc var-name env-key)
+                                 (= :empty env-mode) (assoc var-name ""))
                            cfg (perceive/config env)
-                           got (get-in cfg [:d1 :key])
+                           got (get-in cfg [tier :key])
                            want (case env-mode
                                   :set env-key
                                   :empty nil
@@ -985,3 +987,32 @@
                        (and (= want got)
                             (or (nil? want)
                                 (some #{want} (:secrets cfg))))))))))
+
+(deftest session-socket-discovers-runtime-segel-socket
+  (props/check "session socket" 120 #{:explicit :display-file :wayland :stale-display-to-wayland :fallback}
+               (prop/for-all [explicit? gen/boolean
+                              display-file (gen/elements [:live :stale :absent])
+                              wayland (gen/elements [:live :stale :absent])]
+                 (with-dir
+                   (fn [dir]
+                     (let [rt (str dir "/run")
+                           disp-sock (str rt "/segel-wayland-1.sock")
+                           wl-sock (str rt "/segel-wayland-2.sock")
+                           custom (str dir "/custom.sock")]
+                       (fs/create-dirs rt)
+                       (when (#{:live :stale} display-file)
+                         (spit (str rt "/segel-session.display") "wayland-1\n"))
+                       (when (= :live display-file) (spit disp-sock ""))
+                       (when (= :live wayland) (spit wl-sock ""))
+                       (let [env (cond-> {"XDG_RUNTIME_DIR" rt}
+                                   explicit? (assoc "SEGEL_SOCKET" custom)
+                                   (#{:live :stale} wayland) (assoc "WAYLAND_DISPLAY" "wayland-2"))
+                             got (segel/session-socket env)
+                             [branch want] (cond
+                                             explicit? [:explicit custom]
+                                             (= :live display-file) [:display-file disp-sock]
+                                             (and (= :stale display-file) (= :live wayland)) [:stale-display-to-wayland wl-sock]
+                                             (= :live wayland) [:wayland wl-sock]
+                                             :else [:fallback "/tmp/segel.sock"])]
+                         (props/reached! branch)
+                         (= want got))))))))

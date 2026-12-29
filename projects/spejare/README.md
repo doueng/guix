@@ -32,7 +32,7 @@ One EDN map on stdout says what happened, and a sentence for people goes to
 stderr. Exit codes: 0 done, 1 failed or unavailable, 2 usage, 3 refused,
 4 nothing found or said.
 
-The segel socket is `--segel-socket`, else SEGEL_SOCKET, else /tmp/segel.sock.
+The segel socket is `--segel-socket`, else `SEGEL_SOCKET`, else the live session socket under `XDG_RUNTIME_DIR` (`segel-session.display` or `WAYLAND_DISPLAY`), else `/tmp/segel.sock`.
 
 ## What control needs
 
@@ -75,7 +75,7 @@ click on `900,400` is an ordinary click, whatever is there.
 | tier | when | sees |
 |---|---|---|
 | local | the prompt gives numbers or points with the cursor, or no other tier answers | window names |
-| jev | TYPESAFE_API_KEY is set, and no `--image` | window names |
+| jev | TYPESAFE_API_KEY or `~/.env/jev` is present, and no `--image` | window names |
 | ocr | `tesseract` is on PATH, or SPEJARE_OCR_BIN names it | one cropped PPM picture, on this machine |
 | local-vlm | SPEJARE_LOCAL_VLM_URL is set | one cropped PNG picture, on this machine |
 | d1 | OPENROUTER_API_KEY or `~/.env/open_router` is present (`liquid/d1.3` -> `liquid/d1.3-ultra` via OpenRouter Decisions API + 2x zoom + batch grounding) | one cropped PNG picture |

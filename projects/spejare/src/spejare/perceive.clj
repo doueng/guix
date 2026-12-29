@@ -42,19 +42,29 @@
     {:provider :local :endpoint url
      :model (or (not-empty (get env "SPEJARE_LOCAL_VLM_MODEL")) "gemma-4-E2B-it")}))
 
-(defn openrouter-key
-  "Resolves the OpenRouter key from OPENROUTER_API_KEY, else $HOME/.env/open_router.
-  An explicit empty OPENROUTER_API_KEY disables it, whatever the file holds."
-  [env]
-  (if (contains? env "OPENROUTER_API_KEY")
-    (not-empty (get env "OPENROUTER_API_KEY"))
+(defn- env-key
+  [env var-name filename]
+  (if (contains? env var-name)
+    (not-empty (get env var-name))
     (when-let [home (not-empty (get env "HOME"))]
-      (let [f (fs/path home ".env" "open_router")]
+      (let [f (fs/path home ".env" filename)]
         (when (fs/regular-file? f)
           (try
             (let [text (str/trim (slurp (str f)))]
               (not-empty (str/replace (last (str/split text #"=" 2)) #"^[\"']|[\"']$" "")))
             (catch Exception _ nil)))))))
+
+(defn openrouter-key
+  "Resolves the OpenRouter key from OPENROUTER_API_KEY, else $HOME/.env/open_router.
+  An explicit empty OPENROUTER_API_KEY disables it, whatever the file holds."
+  [env]
+  (env-key env "OPENROUTER_API_KEY" "open_router"))
+
+(defn jev-key
+  "Resolves the Jev key from TYPESAFE_API_KEY, else $HOME/.env/jev.
+  An explicit empty TYPESAFE_API_KEY disables it, whatever the file holds."
+  [env]
+  (env-key env "TYPESAFE_API_KEY" "jev"))
 
 (defn- openrouter-d1 [env]
   (when-let [k (openrouter-key env)]
@@ -76,10 +86,12 @@
   carry. Throws when a local model URL is not on this host."
   [env]
   (let [d1 (openrouter-d1 env)
-        secrets (cond-> (redact/env-secrets env)
-                  (and (:key d1) (>= (count (:key d1)) 8)
-                       (not (some #{(:key d1)} (redact/env-secrets env))))
-                  (->> (cons (:key d1)) (sort-by (comp - count)) vec))]
+        jev (when-let [k (jev-key env)] {:key k :endpoint jev-endpoint})
+        extra-keys (keep #(when (and % (>= (count %) 8)) %) [(:key d1) (:key jev)])
+        secrets (->> (concat (redact/env-secrets env) extra-keys)
+                     distinct
+                     (sort-by (comp - count))
+                     vec)]
     {:secrets secrets
      :cache process-cache
      :photograph capture
@@ -88,8 +100,7 @@
                   str)
      :d1 d1
      :local-vlm (local-vlm env)
-     :jev (when-let [k (not-empty (get env "TYPESAFE_API_KEY"))]
-            {:key k :endpoint jev-endpoint})}))
+     :jev jev}))
 
 (def ^:private stay-put
   (delay (http/client (assoc http/default-client-opts :follow-redirects :never))))

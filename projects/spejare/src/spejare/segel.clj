@@ -1,11 +1,34 @@
 (ns spejare.segel
-  (:require [clojure.edn :as edn]
+  (:require [babashka.fs :as fs]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
             [spejare.redact :as redact]
             [spejare.wire :as wire]))
 
 (def ^:private timeout-ms 5000)
 (def guard-margin 16)
 (def noise-denom 3)
+
+(defn- runtime-socket [env]
+  (when-let [rt (not-empty (get env "XDG_RUNTIME_DIR"))]
+    (let [disp-file (fs/path rt "segel-session.display")
+          from-file (when (fs/regular-file? disp-file)
+                      (try (not-empty (str/trim (slurp (str disp-file)))) (catch Exception _ nil)))
+          candidates (keep identity
+                           [(when (and from-file (not (str/includes? from-file "/")))
+                              (str (fs/path rt (str "segel-" from-file ".sock"))))
+                            (when-let [wl (not-empty (get env "WAYLAND_DISPLAY"))]
+                              (when-not (str/includes? wl "/")
+                                (str (fs/path rt (str "segel-" wl ".sock")))))])]
+      (first (filter fs/exists? candidates)))))
+
+(defn session-socket
+  "Resolves the live segel IPC socket: SEGEL_SOCKET, else the runtime dir's
+  segel-session.display or WAYLAND_DISPLAY socket when present, else /tmp/segel.sock."
+  [env]
+  (or (not-empty (get env "SEGEL_SOCKET"))
+      (runtime-socket env)
+      "/tmp/segel.sock"))
 
 (defn ctl
   ([socket form] (ctl socket form true))

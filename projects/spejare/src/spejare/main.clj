@@ -19,7 +19,7 @@
        spejare clear
        spejare control PROMPT [--allow-test-cap]
        spejare voice [--asr eko|moonshine] [--mode annotate|control] [--toggle]
-options: --segel-socket PATH (else SEGEL_SOCKET, else /tmp/segel.sock)
+options: --segel-socket PATH (else SEGEL_SOCKET, runtime session socket, or /tmp/segel.sock)
 exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or said")
 
 (def ^:private valued #{"--segel-socket" "--image" "--asr" "--mode"})
@@ -48,7 +48,7 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                      (usage! a " needs a value"))
         :else (recur more opts (conj words a))))))
 
-(defn- session-socket [env] (or (not-empty (get env "SEGEL_SOCKET")) "/tmp/segel.sock"))
+(defn- session-socket [env] (segel/session-socket env))
 
 (defn isolated?
   "Whether the test approval may stand in for biogate: only on a segel named on
