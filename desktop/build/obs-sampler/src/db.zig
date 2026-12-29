@@ -11,6 +11,8 @@ extern fn sqlite3_bind_double(s: *Stmt, i: c_int, v: f64) c_int;
 extern fn sqlite3_bind_text(s: *Stmt, i: c_int, v: [*]const u8, n: c_int, destructor: isize) c_int;
 extern fn sqlite3_bind_null(s: *Stmt, i: c_int) c_int;
 extern fn sqlite3_step(s: *Stmt) c_int;
+extern fn sqlite3_reset(s: *Stmt) c_int;
+extern fn sqlite3_clear_bindings(s: *Stmt) c_int;
 extern fn sqlite3_finalize(s: *Stmt) c_int;
 extern fn sqlite3_column_text(s: *Stmt, i: c_int) ?[*:0]const u8;
 extern fn sqlite3_errmsg(db: *Handle) [*:0]const u8;
@@ -26,19 +28,37 @@ pub const Value = union(enum) { null, int: i64, real: f64, text: []const u8 };
 
 pub const Db = struct {
     h: *Handle,
+    host_stmt: ?*Stmt = null,
+    proc_stmt: ?*Stmt = null,
+    cmd_stmt: ?*Stmt = null,
 
     pub fn open(path: [*:0]const u8) !Db {
         var h: ?*Handle = null;
         if (sqlite3_open_v2(path, &h, OPEN_READWRITE | OPEN_CREATE, null) != 0) return error.Open;
-        const db = Db{ .h = h.? };
+        var db = Db{ .h = h.? };
         _ = sqlite3_busy_timeout(db.h, 5000);
         for (schema) |s| try db.exec(s);
         try db.addPressureColumns();
+        db.host_stmt = try db.prepare(host_insert);
+        db.proc_stmt = try db.prepare(proc_insert);
+        db.cmd_stmt = try db.prepare(cmd_insert);
         return db;
     }
 
     pub fn close(db: Db) void {
+        if (db.host_stmt) |s| _ = sqlite3_finalize(s);
+        if (db.proc_stmt) |s| _ = sqlite3_finalize(s);
+        if (db.cmd_stmt) |s| _ = sqlite3_finalize(s);
         _ = sqlite3_close_v2(db.h);
+    }
+
+    fn prepare(db: Db, sql: []const u8) !*Stmt {
+        var s: ?*Stmt = null;
+        if (sqlite3_prepare_v2(db.h, sql.ptr, @intCast(sql.len), &s, null) != 0) {
+            std.debug.print("obs-sampler: sqlite: {s}\n", .{sqlite3_errmsg(db.h)});
+            return error.Sql;
+        }
+        return s.?;
     }
 
     pub fn exec(db: Db, sql: [*:0]const u8) !void {
@@ -48,25 +68,27 @@ pub const Db = struct {
         }
     }
 
-    pub fn run(db: Db, sql: []const u8, values: []const Value) !void {
-        var s: ?*Stmt = null;
-        if (sqlite3_prepare_v2(db.h, sql.ptr, @intCast(sql.len), &s, null) != 0) {
-            std.debug.print("obs-sampler: sqlite: {s}\n", .{sqlite3_errmsg(db.h)});
-            return error.Sql;
-        }
-        defer _ = sqlite3_finalize(s.?);
+    pub fn runStmt(db: Db, s: *Stmt, values: []const Value) !void {
+        _ = sqlite3_reset(s);
+        _ = sqlite3_clear_bindings(s);
         for (values, 1..) |v, i| _ = switch (v) {
-            .null => sqlite3_bind_null(s.?, @intCast(i)),
-            .int => |n| sqlite3_bind_int64(s.?, @intCast(i), n),
-            .real => |r| sqlite3_bind_double(s.?, @intCast(i), r),
-            .text => |t| sqlite3_bind_text(s.?, @intCast(i), t.ptr, @intCast(t.len), TRANSIENT),
+            .null => sqlite3_bind_null(s, @intCast(i)),
+            .int => |n| sqlite3_bind_int64(s, @intCast(i), n),
+            .real => |r| sqlite3_bind_double(s, @intCast(i), r),
+            .text => |t| sqlite3_bind_text(s, @intCast(i), t.ptr, @intCast(t.len), TRANSIENT),
         };
-        var rc = sqlite3_step(s.?);
-        while (rc == ROW) rc = sqlite3_step(s.?);
+        var rc = sqlite3_step(s);
+        while (rc == ROW) rc = sqlite3_step(s);
         if (rc != DONE) {
             std.debug.print("obs-sampler: sqlite: {s}\n", .{sqlite3_errmsg(db.h)});
             return error.Sql;
         }
+    }
+
+    pub fn run(db: Db, sql: []const u8, values: []const Value) !void {
+        const s = try db.prepare(sql);
+        defer _ = sqlite3_finalize(s);
+        try db.runStmt(s, values);
     }
 
     fn addPressureColumns(db: Db) !void {
@@ -91,6 +113,9 @@ pub const Db = struct {
 pub const schema = [_][*:0]const u8{
     "pragma journal_mode=wal",
     "pragma synchronous=normal",
+    "pragma mmap_size=67108864",
+    "pragma cache_size=-8000",
+    "pragma temp_store=memory",
     "create table if not exists host (at integer primary key, mem_total_kb integer, mem_avail_kb integer, swap_used_kb integer, cpu_pct real, load1 real, bat_pct integer, bat_status text, power_mw integer, heatpipe_mw integer, temp_max_c real, collector_ms integer, collector_rss_kb integer)",
     "create table if not exists proc (at integer not null, pid integer not null, start integer, label text not null, grp text not null, rss_kb integer, pss_kb integer, swap_kb integer, cpu_ms integer)",
     "create index if not exists proc_at on proc (at)",

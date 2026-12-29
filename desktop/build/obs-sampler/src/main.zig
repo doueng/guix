@@ -237,7 +237,10 @@ const Host = struct {
 
 var bat_status_buf: [32]u8 = undefined;
 
+var cached_page_kb: u64 = 0;
+
 fn pageKb() u64 {
+    if (cached_page_kb != 0) return cached_page_kb;
     var a: [4096]u8 = undefined;
     var b: [256]u8 = undefined;
     const kb = kvKb(readAt(&a, "/proc/self/status", .{}) orelse "", "VmRSS") orelse return 4;
@@ -246,32 +249,87 @@ fn pageKb() u64 {
     _ = it.next();
     const pages = parseU(it.next() orelse return 4) orelse return 4;
     if (pages == 0) return 4;
-    return @max(4, (kb + pages / 2) / pages);
+    cached_page_kb = @max(4, (kb + pages / 2) / pages);
+    return cached_page_kb;
 }
+
+const HwCache = struct {
+    const max_temps = 32;
+    ready: bool = false,
+    power_path: [path_max]u8 = undefined,
+    power_len: usize = 0,
+    heatpipe_path: [path_max]u8 = undefined,
+    heatpipe_len: usize = 0,
+    temp_paths: [max_temps][path_max]u8 = undefined,
+    temp_lens: [max_temps]usize = @splat(0),
+    temp_n: usize = 0,
+
+    fn setPath(dst: *[path_max]u8, dst_len: *usize, dir: []const u8, stem: []const u8) void {
+        const s = std.fmt.bufPrintSentinel(dst, "{s}/sys/class/hwmon/{s}/{s}_input", .{ root, dir, stem }, 0) catch return;
+        dst_len.* = s.len;
+    }
+
+    fn scanDir(self: *HwCache, name: []const u8) void {
+        const Files = struct {
+            cache: *HwCache,
+            dir: []const u8,
+            fn file(fctx: @This(), f: []const u8) void {
+                if (!mem.endsWith(u8, f, "_label")) return;
+                var lb: [64]u8 = undefined;
+                const l = mem.trim(u8, readAt(&lb, "/sys/class/hwmon/{s}/{s}", .{ fctx.dir, f }) orelse return, " \n");
+                const stem = f[0 .. f.len - 6];
+                if (mem.eql(u8, l, "Total System Power")) setPath(&fctx.cache.power_path, &fctx.cache.power_len, fctx.dir, stem);
+                if (mem.eql(u8, l, "Heatpipe Power")) setPath(&fctx.cache.heatpipe_path, &fctx.cache.heatpipe_len, fctx.dir, stem);
+                if ((std.ascii.findIgnoreCase(l, "temp") != null or std.ascii.findIgnoreCase(l, "hotspot") != null) and fctx.cache.temp_n < max_temps) {
+                    var len: usize = 0;
+                    setPath(&fctx.cache.temp_paths[fctx.cache.temp_n], &len, fctx.dir, stem);
+                    if (len > 0) {
+                        fctx.cache.temp_lens[fctx.cache.temp_n] = len;
+                        fctx.cache.temp_n += 1;
+                    }
+                }
+            }
+        };
+        var p: [path_max]u8 = undefined;
+        eachEntry(at(&p, "/sys/class/hwmon/{s}", .{name}), Files{ .cache = self, .dir = name }, Files.file);
+    }
+
+    fn discover(self: *HwCache) void {
+        self.power_len = 0;
+        self.heatpipe_len = 0;
+        self.temp_n = 0;
+        var p: [path_max]u8 = undefined;
+        eachEntry(at(&p, "/sys/class/hwmon", .{}), self, HwCache.scanDir);
+        self.ready = true;
+    }
+
+    fn sample(self: *HwCache) Hw {
+        if (!self.ready) self.discover();
+        var hw = Hw{};
+        var vb: [32]u8 = undefined;
+        var failed = false;
+        if (self.power_len > 0) {
+            if (parseU(readFile(self.power_path[0..self.power_len :0], &vb) orelse "")) |v| hw.power = v / 1000 else failed = true;
+        }
+        if (self.heatpipe_len > 0) {
+            if (parseU(readFile(self.heatpipe_path[0..self.heatpipe_len :0], &vb) orelse "")) |v| hw.heatpipe = v / 1000 else failed = true;
+        }
+        for (0..self.temp_n) |i| {
+            if (parseU(readFile(self.temp_paths[i][0..self.temp_lens[i] :0], &vb) orelse "")) |v| {
+                hw.temp_max = @max(hw.temp_max orelse 0, v);
+            } else failed = true;
+        }
+        if (failed) self.ready = false;
+        return hw;
+    }
+};
+
+var hw_cache = HwCache{};
 
 const Hw = struct {
     power: ?u64 = null,
     heatpipe: ?u64 = null,
     temp_max: ?u64 = null,
-    fn dir(hw: *Hw, name: []const u8) void {
-        const Files = struct {
-            hw: *Hw,
-            dir: []const u8,
-            fn file(self: @This(), f: []const u8) void {
-                if (!mem.endsWith(u8, f, "_label")) return;
-                var lb: [64]u8 = undefined;
-                const l = mem.trim(u8, readAt(&lb, "/sys/class/hwmon/{s}/{s}", .{ self.dir, f }) orelse return, " \n");
-                var vb: [32]u8 = undefined;
-                const v = parseU(readAt(&vb, "/sys/class/hwmon/{s}/{s}_input", .{ self.dir, f[0 .. f.len - 6] }) orelse return) orelse return;
-                if (mem.eql(u8, l, "Total System Power")) self.hw.power = v / 1000;
-                if (mem.eql(u8, l, "Heatpipe Power")) self.hw.heatpipe = v / 1000;
-                if (std.ascii.findIgnoreCase(l, "temp") != null or std.ascii.findIgnoreCase(l, "hotspot") != null)
-                    self.hw.temp_max = @max(self.hw.temp_max orelse 0, v);
-            }
-        };
-        var p: [path_max]u8 = undefined;
-        eachEntry(at(&p, "/sys/class/hwmon/{s}", .{name}), Files{ .hw = hw, .dir = name }, Files.file);
-    }
 };
 
 const Battery = struct {
@@ -347,9 +405,8 @@ fn sampleHost(h: *Host, page: u64) void {
             h.int("zram_used_kb", used.? / 1024);
         }
     }
-    var hw = Hw{};
+    const hw = hw_cache.sample();
     var p: [path_max]u8 = undefined;
-    eachEntry(at(&p, "/sys/class/hwmon", .{}), &hw, Hw.dir);
     h.int("power_mw", hw.power);
     h.int("heatpipe_mw", hw.heatpipe);
     if (hw.temp_max) |t| h.set("temp_max_c", .{ .real = @as(f64, @floatFromInt(t)) / 1000.0 });
@@ -384,6 +441,9 @@ const Scan = struct {
     fn entry(self: Scan, name: []const u8) void {
         const pid = std.fmt.parseInt(u32, name, 10) catch return;
         if (procs_len == procs.len) return;
+        // Skip ~200 kernel threads with one syscall before reading stat/statm.
+        var cb: [8]u8 = undefined;
+        if ((readAt(&cb, "/proc/{d}/cmdline", .{pid}) orelse return).len == 0) return;
         var sbuf: [1024]u8 = undefined;
         const st = readAt(&sbuf, "/proc/{d}/stat", .{pid}) orelse return;
         // The comm can hold spaces and parentheses: fields count from the last ')'.
@@ -397,8 +457,6 @@ const Scan = struct {
             f[n] = w;
         }
         if (n < 20) return;
-        var cb: [8]u8 = undefined;
-        if ((readAt(&cb, "/proc/{d}/cmdline", .{pid}) orelse return).len == 0) return;
         var mb: [256]u8 = undefined;
         const statm = readAt(&mb, "/proc/{d}/statm", .{pid}) orelse return;
         var sit = mem.tokenizeScalar(u8, statm, ' ');
@@ -432,7 +490,7 @@ fn byPid(_: void, a: Tick, b: Tick) bool {
     return a.pid < b.pid;
 }
 
-fn sampleProcs(page: u64) []Proc {
+fn sampleProcs(page: u64, with_smaps: bool) []Proc {
     procs_len = 0;
     var p: [path_max]u8 = undefined;
     eachEntry(at(&p, "/proc", .{}), Scan{ .page = page }, Scan.entry);
@@ -442,13 +500,24 @@ fn sampleProcs(page: u64) []Proc {
     for (procs[0..procs_len], 0..) |r, i| ticks_prev[i] = .{ .pid = r.pid, .start = r.start, .ticks = r.ticks };
     ticks_prev_len = procs_len;
     std.sort.pdq(Tick, ticks_prev[0..ticks_prev_len], {}, byPid);
-    const candidates = keepProcs(procs[0..procs_len], 60);
-    for (candidates) |*r| {
-        const roll = readAt(&big, "/proc/{d}/smaps_rollup", .{r.pid}) orelse continue;
-        if (kvKb(roll, "Pss")) |pss| {
-            r.pss_kb = pss;
-            r.rss_kb = kvKb(roll, "Rss") orelse r.rss_kb;
-            r.swap_kb = kvKb(roll, "Swap") orelse 0;
+    const candidates = keepProcs(procs[0..procs_len], 40);
+    if (!with_smaps) return candidates;
+    // Full smaps_rollup walks VMA/PTEs (~2-3 ms/proc on Chrome/agy); restrict it to the
+    // top 20 largest processes where shared RSS/PSS diverges, and use fast O(1) status
+    // for ranks 20..40 (obs queries coalesce(pss_kb, rss_kb)).
+    for (candidates, 0..) |*r, idx| {
+        if (idx < 20) {
+            const roll = readAt(&big, "/proc/{d}/smaps_rollup", .{r.pid}) orelse continue;
+            if (kvKb(roll, "Pss")) |pss| {
+                r.pss_kb = pss;
+                r.rss_kb = kvKb(roll, "Rss") orelse r.rss_kb;
+                r.swap_kb = kvKb(roll, "Swap") orelse 0;
+            }
+        } else {
+            var stbuf: [4096]u8 = undefined;
+            const st = readAt(&stbuf, "/proc/{d}/status", .{r.pid}) orelse continue;
+            r.rss_kb = kvKb(st, "VmRSS") orelse r.rss_kb;
+            r.swap_kb = kvKb(st, "VmSwap") orelse 0;
         }
     }
     return keepProcs(candidates, 40);
@@ -467,11 +536,26 @@ fn argvOf(pid: u32, buf: []u8, out: *[label.args_max][]const u8) [][]const u8 {
     return out[0..n];
 }
 
+const CmdKey = struct { pid: u32, start: u64 };
+var seen_cmds: [256]CmdKey = undefined;
+var seen_cmds_len: usize = 0;
+
+fn cmdRecorded(pid: u32, start: u64) bool {
+    for (seen_cmds[0..seen_cmds_len]) |k| if (k.pid == pid and k.start == start) return true;
+    return false;
+}
+
+fn noteCmdRecorded(pid: u32, start: u64) void {
+    if (seen_cmds_len == seen_cmds.len) seen_cmds_len = 0;
+    seen_cmds[seen_cmds_len] = .{ .pid = pid, .start = start };
+    seen_cmds_len += 1;
+}
+
 fn writeSample(db: sql.Db, at_ms: i64, h: *Host, kept: ?[]Proc) !void {
     h.set("at", .{ .int = at_ms });
     try db.exec("begin");
     errdefer db.exec("rollback") catch {};
-    try db.run(sql.host_insert, &h.vals);
+    try db.runStmt(db.host_stmt.?, &h.vals);
     if (kept) |rows| for (rows) |r| {
         var ab: [64 * 1024]u8 = undefined;
         var args: [label.args_max][]const u8 = undefined;
@@ -483,9 +567,12 @@ fn writeSample(db: sql.Db, at_ms: i64, h: *Host, kept: ?[]Proc) !void {
                 return if (x) |n| .{ .int = @intCast(n) } else .null;
             }
         };
-        try db.run(sql.proc_insert, &.{ .{ .int = at_ms }, .{ .int = r.pid }, .{ .int = @intCast(r.start) }, .{ .text = l }, .{ .text = label.group(l) }, .{ .int = @intCast(r.rss_kb) }, opt.v(r.pss_kb), opt.v(r.swap_kb), opt.v(r.cpu_ms) });
-        var sb: [label.argv_max * 2]u8 = undefined;
-        try db.run(sql.cmd_insert, &.{ .{ .int = r.pid }, .{ .int = @intCast(r.start) }, .{ .int = at_ms }, .{ .text = l }, .{ .text = label.scrub(&sb, argv) } });
+        try db.runStmt(db.proc_stmt.?, &.{ .{ .int = at_ms }, .{ .int = r.pid }, .{ .int = @intCast(r.start) }, .{ .text = l }, .{ .text = label.group(l) }, .{ .int = @intCast(r.rss_kb) }, opt.v(r.pss_kb), opt.v(r.swap_kb), opt.v(r.cpu_ms) });
+        if (!cmdRecorded(r.pid, r.start)) {
+            var sb: [label.argv_max * 2]u8 = undefined;
+            try db.runStmt(db.cmd_stmt.?, &.{ .{ .int = r.pid }, .{ .int = @intCast(r.start) }, .{ .int = at_ms }, .{ .text = l }, .{ .text = label.scrub(&sb, argv) } });
+            noteCmdRecorded(r.pid, r.start);
+        }
     };
     try db.exec("commit");
     emitSampleFacts(at_ms, h, kept);
@@ -545,7 +632,7 @@ fn sampleOnce(db: sql.Db, with_procs: bool) !Host {
     const page = pageKb();
     var h = Host{};
     sampleHost(&h, page);
-    const kept = if (with_procs) sampleProcs(page) else null;
+    const kept = if (with_procs) sampleProcs(page, true) else null;
     h.set("collector_ms", .{ .int = @divFloor(monoNs() - t0, 1_000_000) });
     try writeSample(db, at_ms, &h, kept);
     return h;
@@ -716,13 +803,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
     }
     if (now) {
-        _ = sampleProcs(pageKb());
+        _ = sampleProcs(pageKb(), false);
         var h0 = Host{};
         sampleHost(&h0, pageKb());
         sleepUntilMono(monoNs() + 1_000_000_000);
         var h = Host{};
         sampleHost(&h, pageKb());
-        printJson(h, sampleProcs(pageKb()));
+        printJson(h, sampleProcs(pageKb(), true));
         return;
     }
     const path = db_path orelse return error.Usage;
