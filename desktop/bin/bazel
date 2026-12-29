@@ -10,11 +10,27 @@
 (defn- canon [p]
   (try (str (fs/real-path p)) (catch Exception _ (str (fs/normalize (fs/absolutize p))))))
 
+(defn- bazel-wrapper? [cand self]
+  (let [c (canon cand)]
+    (or (= c self)
+        (= "heavy-shims" (some-> (fs/parent cand) fs/file-name str))
+        (= "heavy-shims" (some-> (fs/parent c) fs/file-name str))
+        (try
+          (let [bytes (with-open [in (java.io.FileInputStream. (str c))]
+                        (let [buf (byte-array 512)
+                              n (.read in buf)]
+                          (when (pos? n) (String. buf 0 n "UTF-8"))))]
+            (boolean (and bytes
+                          (str/starts-with? bytes "#!")
+                          (or (str/includes? bytes "varv-heavy-shim:")
+                              (str/includes? bytes "(ns bazel-shim")))))
+          (catch Exception _ false)))))
+
 (defn- find-real-bazel [self]
   (let [env-b (not-empty (System/getenv "BAZEL"))
         valid? (fn [cand]
                  (and cand (fs/executable? cand) (not (fs/directory? cand))
-                      (not= (canon cand) self)))]
+                      (not (bazel-wrapper? cand self))))]
     (or (when (valid? env-b) env-b)
         (some (fn [d]
                 (when (seq d)

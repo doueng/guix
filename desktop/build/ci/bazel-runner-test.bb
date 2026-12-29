@@ -321,5 +321,61 @@
             (is (= slot-b (slot-of)) "lock v2 workspace should stay on lock v2's warm slot")))
         (is (= "" (leaked repo)))))))
 
+(deftest bazel-shim-does-not-loop-with-heavy-shims-and-reports-slot-wait
+  (with-repo
+    (fn [{:keys [at repo pool]}]
+      (let [heavy-dir (at "heavy-shims")
+            local-dir (at "local-bin")
+            real-dir (at "real-bin")
+            _ (doseq [d [heavy-dir local-dir real-dir]] (fs/create-dirs d))
+            ;; Minimal replica of heavy-shims/bazel ahead of desktop/bin/bazel on PATH (v168).
+            _ (script! (str heavy-dir "/bazel")
+                       (str "shim_dir=" heavy-dir)
+                       "real="
+                       "old_ifs=$IFS; IFS=:"
+                       "for d in $PATH; do"
+                       "  [ \"$d\" = \"$shim_dir\" ] && continue"
+                       "  if [ -x \"$d/bazel\" ] && [ ! -d \"$d/bazel\" ]; then real=\"$d/bazel\"; break; fi"
+                       "done"
+                       "IFS=$old_ifs"
+                       "[ -n \"$real\" ] || { echo 'varv-heavy-shim: bazel not found on PATH' >&2; exit 127; }"
+                       "if [ -n \"${VARV_HEAVY_SLOT:-}\" ]; then exec \"$real\" \"$@\"; fi"
+                       "exec \"$real\" \"$@\"")
+            _ (fs/create-sym-link (str local-dir "/bazel") (str repo-dir "/desktop/bin/bazel"))
+            _ (script! (str real-dir "/bazel") "printf 'REAL-OK %s\\n' \"$*\"")
+            env-path (str heavy-dir ":" local-dir ":" real-dir ":" (System/getenv "PATH"))]
+        (testing "v168: desktop/bin/bazel skips heavy-shims/bazel when VARV_HEAVY_SLOT=1 BAZEL_NO_RUNNER=1"
+          (let [{:keys [exit out err]}
+                (p/shell {:dir (at "a") :out :string :err :string :continue true
+                          :extra-env {"PATH" env-path
+                                      "VARV_HEAVY_SLOT" "1"
+                                      "BAZEL_NO_RUNNER" "1"
+                                      "BAZEL" ""}}
+                         (str heavy-dir "/bazel") "cquery" "//...")]
+            (is (zero? exit) (str out err))
+            (is (= "REAL-OK cquery //..." (str/trim out)))))
+        (testing "v168: bazel-runner finds real bazel even with both wrappers ahead on PATH"
+          (is (= (str real-dir "/bazel") (br/find-real-bazel nil env-path))))
+        (testing "v167: slot contention reports holder on stderr and honors BAZEL_RUNNER_WAIT_S"
+          (let [holds (script! (at "holds") (str "touch " (at "held")) (str "while [ ! -e " (at "go") " ]; do sleep 0.05; done"))
+                holder (p/process {:dir (at "a") :out :string :err :string
+                                   :extra-env {"BAZEL" holds "BAZEL_RUNNER_DIR" pool}}
+                                  "snabb" (str repo-dir "/desktop/bin/bazel-runner") "--slots" "1" "test" "//...")]
+            (try
+              (wait-for "holder to acquire slot" #(fs/exists? (at "held")))
+              (let [{:keys [exit err]}
+                    (p/shell {:dir (at "b") :out :string :err :string :continue true
+                              :extra-env {"BAZEL" (str real-dir "/bazel")
+                                          "BAZEL_RUNNER_DIR" pool
+                                          "BAZEL_RUNNER_WAIT_S" "1"}}
+                             "snabb" (str repo-dir "/desktop/bin/bazel-runner") "--slots" "1" "test" "//...")]
+                (is (= 75 exit) err)
+                (is (str/includes? err "waiting for slot") err)
+                (is (str/includes? err "held by pid") err)
+                (is (str/includes? err "timed out after 1s") err))
+              (finally
+                (spit (at "go") "")
+                @holder))))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -244,10 +244,61 @@
       (jj-shell repo-root "--ignore-working-copy" "workspace" "forget" ws-name)
       (jj-out repo-root "workspace" "add" "--name" ws-name "-r" commit-id (str runner-dir)))))
 
+(defn- bazel-wrapper? [cand]
+  (let [c (canonical cand)]
+    (or (= "heavy-shims" (some-> (fs/parent cand) fs/file-name str))
+        (= "heavy-shims" (some-> (fs/parent c) fs/file-name str))
+        (try
+          (let [bytes (with-open [in (java.io.FileInputStream. (str c))]
+                        (let [buf (byte-array 512)
+                              n (.read in buf)]
+                          (when (pos? n) (String. buf 0 n "UTF-8"))))]
+            (boolean (and bytes
+                          (str/starts-with? bytes "#!")
+                          (or (str/includes? bytes "varv-heavy-shim:")
+                              (str/includes? bytes "(ns bazel-shim")))))
+          (catch Exception _ false)))))
+
+(defn find-real-bazel
+  "Find the real Bazel executable, skipping varv heavy-shims and desktop/bin/bazel
+  wrappers so bazel-runner never enters a wrapper exec loop (v168)."
+  ([] (find-real-bazel (System/getenv "BAZEL") (System/getenv "PATH")))
+  ([env-b path-str]
+   (let [valid? (fn [cand]
+                  (and cand (fs/executable? cand) (not (fs/directory? cand))
+                       (not (bazel-wrapper? cand))))]
+     (or (when (valid? (not-empty env-b)) env-b)
+         (some (fn [d]
+                 (when (seq d)
+                   (let [cand (str (fs/path d "bazel"))]
+                     (when (valid? cand) cand))))
+               (str/split (or path-str "") #":"))))))
+
+(def default-wait-s 600)
+
+(defn- holder-path [pool-dir slug i]
+  (fs/path pool-dir (str slug "-" i ".holder.edn")))
+
+(defn- write-holder! [path worker-dir]
+  (try
+    (write-slot-meta! path {:pid (.pid (java.lang.ProcessHandle/current))
+                            :worker (str worker-dir)
+                            :since-ms (System/currentTimeMillis)})
+    (catch Exception _ nil)))
+
+(defn- format-holder [path]
+  (if-let [{:keys [pid worker since-ms]} (read-slot-meta path)]
+    (let [secs (when since-ms (quot (max 0 (- (System/currentTimeMillis) (long since-ms))) 1000))]
+      (str "pid " pid
+           (when worker (str ", worker " worker))
+           (when secs (str ", " secs "s"))))
+    "unknown holder"))
+
 (defn acquire-slot!
   "Acquire an OS flock on a runner slot in POOL-DIR for WORKER-DIR + REPO-SLUG,
   trying ranked (or sticky-affinity) slots non-blocking first and blocking on the
-  top-ranked slot if all are busy. Returns {:slot i :channel ch :lock fl :dir runner-dir :ws-name ws-name :meta-path p}."
+  top-ranked slot if all are busy (reporting the waiter/holder to stderr and
+  honoring BAZEL_RUNNER_WAIT_S, default 600s). Returns {:slot i :channel ch :lock fl :dir runner-dir :ws-name ws-name :meta-path p :holder-path h}."
   ([pool-dir slug worker-dir num-slots]
    (acquire-slot! pool-dir slug worker-dir num-slots nil))
   ([pool-dir slug worker-dir num-slots want]
@@ -255,33 +306,70 @@
    (let [order (if want
                  (ranked-slot-order pool-dir slug worker-dir num-slots want)
                  (slot-order worker-dir num-slots))
+         wait-s (or (:wait-s want)
+                    (some-> (not-empty (System/getenv "BAZEL_RUNNER_WAIT_S")) parse-long)
+                    default-wait-s)
          slot-info (fn [i]
                      (let [ws-name (str "bazel-runner-" slug "-" i)]
                        {:slot i
                         :ws-name ws-name
                         :lock-path (fs/path pool-dir (str slug "-" i ".lock"))
                         :meta-path (slot-meta-path pool-dir slug i)
+                        :holder-path (holder-path pool-dir slug i)
                         :dir (str (fs/path pool-dir (str slug "-" i)))}))
          try-one (fn [i]
-                   (let [{:keys [lock-path] :as info} (slot-info i)
+                   (let [{:keys [lock-path holder-path] :as info} (slot-info i)
                          ch (FileChannel/open lock-path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
                      (try
                        (if-let [fl (.tryLock ch)]
-                         (assoc info :channel ch :lock fl)
+                         (do (write-holder! holder-path worker-dir)
+                             (assoc info :channel ch :lock fl))
                          (do (.close ch) nil))
                        (catch OverlappingFileLockException _
                          (.close ch) nil)
                        (catch Throwable t
                          (.close ch) (throw t)))))]
      (or (some try-one order)
-         (let [{:keys [lock-path] :as info} (slot-info (first order))
-               ch (FileChannel/open lock-path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
-           (try
-             (assoc info :channel ch :lock (.lock ch))
-             (catch Throwable t
-               (.close ch) (throw t))))))))
+         (let [{:keys [lock-path holder-path ws-name] :as info} (slot-info (first order))
+               _ (binding [*out* *err*]
+                   (println (str "bazel-runner: waiting for slot " ws-name
+                                 " (held by " (format-holder holder-path)
+                                 (when (and wait-s (pos? wait-s)) (str ", timeout " wait-s "s"))
+                                 ")")))
+               deadline (when (and wait-s (pos? wait-s))
+                          (+ (System/currentTimeMillis) (* (long wait-s) 1000)))]
+           (loop []
+             (if-let [got (some try-one order)]
+               got
+               (let [rem-ms (if deadline (- deadline (System/currentTimeMillis)) 60000)]
+                 (if (and deadline (<= rem-ms 0))
+                   (throw (ex-info (str "bazel-runner: timed out after " wait-s "s waiting for slot " ws-name
+                                        " (held by " (format-holder holder-path) ")")
+                                   {:error :slot-timeout :slot ws-name :wait-s wait-s}))
+                   (let [rem-s (max 1 (quot (+ rem-ms 999) 1000))
+                         wait-cmd (if deadline
+                                    ["timeout" (str rem-s) "snabb" "-e"
+                                     "(import (java.nio.channels FileChannel) (java.nio.file OpenOption StandardOpenOption)) (with-open [c (FileChannel/open (babashka.fs/path (first *command-line-args*)) (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))] (.lock c))"
+                                     (str lock-path)]
+                                    nil)]
+                     (if wait-cmd
+                       (let [{:keys [exit]} (apply p/shell {:continue true :out :discard :err :discard} wait-cmd)]
+                         (when (= 124 exit)
+                           (throw (ex-info (str "bazel-runner: timed out after " wait-s "s waiting for slot " ws-name
+                                                " (held by " (format-holder holder-path) ")")
+                                           {:error :slot-timeout :slot ws-name :wait-s wait-s})))
+                         (recur))
+                       (let [ch (FileChannel/open lock-path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+                         (try
+                           (let [fl (.lock ch)]
+                             (write-holder! holder-path worker-dir)
+                             (assoc info :channel ch :lock fl))
+                           (catch Throwable t
+                             (try (.close ch) (catch Exception _ nil))
+                             (throw t)))))))))))))))
 
-(defn release-slot! [{:keys [channel lock]}]
+(defn release-slot! [{:keys [channel lock holder-path]}]
+  (when holder-path (try (fs/delete-if-exists holder-path) (catch Exception _ nil)))
   (try (when lock (.release ^java.nio.channels.FileLock lock)) (catch Exception _ nil))
   (try (when channel (.close ^FileChannel channel)) (catch Exception _ nil)))
 
@@ -309,7 +397,7 @@
                      (when-not (str/blank? r) r))
         pool-dir (canonical (or pool-dir (default-pool-dir)))
         repo-root (repo-root-of ws-root)
-        bazel-bin (or bazel-bin (System/getenv "BAZEL") (some-> (fs/which "bazel") str) "bazel")
+        bazel-bin (or bazel-bin (find-real-bazel) "bazel")
         bypass? (or (= "1" (System/getenv "BAZEL_NO_RUNNER"))
                     (nil? repo-root)
                     (not (poolable-bazel-cmd? bazel-args))
@@ -326,25 +414,33 @@
             want {:worker-dir ws-root
                   :lock-digest (lock-digest ws-root)
                   :commit hint-commit}
-            slot (acquire-slot! pool-dir (repo-slug repo-root) ws-root num-slots want)]
-        (try
-          (let [cid (snapshot-worker! ws-root)]
-            (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) cid)
-            (write-slot-meta! (:meta-path slot)
-                              {:last-commit cid
-                               :lock-digest (lock-digest (:dir slot))
-                               :last-worker ws-root
-                               :updated-ms (System/currentTimeMillis)}))
-          (let [sub-path (when rel-subdir (fs/path (:dir slot) rel-subdir))
-                run-dir (if (and sub-path (fs/directory? sub-path)) (str sub-path) (:dir slot))
-                proc (apply p/process {:dir run-dir :in :inherit
-                                       :extra-env {"BAZEL_NO_RUNNER" "1"}}
-                            bazel-bin bazel-args)
-                out-f (pump-rewritten! (:out proc) System/out (:dir slot) ws-root)
-                err-f (pump-rewritten! (:err proc) System/err (:dir slot) ws-root)
-                {:keys [exit]} @proc]
-            @out-f
-            @err-f
-            exit)
-          (finally
-            (release-slot! slot)))))))
+            slot (try
+                   (acquire-slot! pool-dir (repo-slug repo-root) ws-root num-slots want)
+                   (catch clojure.lang.ExceptionInfo e
+                     (if (= :slot-timeout (:error (ex-data e)))
+                       (do (binding [*out* *err*] (println (ex-message e)))
+                           ::timeout)
+                       (throw e))))]
+        (if (= ::timeout slot)
+          75
+          (try
+            (let [cid (snapshot-worker! ws-root)]
+              (ensure-runner-at! repo-root (:ws-name slot) (:dir slot) cid)
+              (write-slot-meta! (:meta-path slot)
+                                {:last-commit cid
+                                 :lock-digest (lock-digest (:dir slot))
+                                 :last-worker ws-root
+                                 :updated-ms (System/currentTimeMillis)}))
+            (let [sub-path (when rel-subdir (fs/path (:dir slot) rel-subdir))
+                  run-dir (if (and sub-path (fs/directory? sub-path)) (str sub-path) (:dir slot))
+                  proc (apply p/process {:dir run-dir :in :inherit
+                                         :extra-env {"BAZEL_NO_RUNNER" "1"}}
+                              bazel-bin bazel-args)
+                  out-f (pump-rewritten! (:out proc) System/out (:dir slot) ws-root)
+                  err-f (pump-rewritten! (:err proc) System/err (:dir slot) ws-root)
+                  {:keys [exit]} @proc]
+              @out-f
+              @err-f
+              exit)
+            (finally
+              (release-slot! slot))))))))
