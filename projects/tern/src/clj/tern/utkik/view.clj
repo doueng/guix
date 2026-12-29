@@ -217,10 +217,11 @@
 
 (defn- compact-status-line
   [{:keys [needs-you stuck working quiet archived] :or {needs-you 0 stuck 0 working 0 quiet 0 archived 0}}
-   {:keys [accept-mode default-provider]}
+   {:keys [accept-mode default-provider frozen]}
    providers
    {:keys [updated-at agy varv]}
-   now-ms]
+   now-ms
+   & [loop-sc]]
   (let [cnt-parts (remove nil?
                           [(when (pos? needs-you) (str "● " needs-you " need you"))
                            (when (pos? stuck) (str "✖ " stuck " stuck"))
@@ -229,7 +230,8 @@
                            (when (pos? archived) (str "▪ " archived " arch"))])
         cnt-str (if (seq cnt-parts) (str/join " · " cnt-parts) "all clear")
         pol-parts (remove nil?
-                          [(when accept-mode (str "mode:" (name (kw accept-mode))))
+                          [(when frozen "FROZEN")
+                           (when accept-mode (str "mode:" (name (kw accept-mode))))
                            (when default-provider (str "default:" (name (kw default-provider))))])
         warns (keep (fn [{:keys [id healthy rate-limited]}]
                       (let [pid (kw id)]
@@ -241,9 +243,16 @@
         na (count agy)
         nv (count varv)
         sens-str (when (or updated-at (pos? na) (pos? nv))
-                   (str "fleet:" na "a/" nv "v" (when updated-at (str " " (age updated-at now-ms)))))]
+                   (str "fleet:" na "a/" nv "v" (when updated-at (str " " (age updated-at now-ms)))))
+        loops-str (when (pos? (long (or (:total loop-sc) 0)))
+                    (str "loops:"
+                         (when (pos? (long (or (:running loop-sc) 0)))
+                           (str (:running loop-sc) "◐ "))
+                         (long (or (:pitched loop-sc) 0)) "↑/"
+                         (long (or (:dropped loop-sc) 0)) "↓"))]
     (str/join "  ·  " (remove str/blank? [cnt-str
                                           (str/join " " pol-parts)
+                                          loops-str
                                           (when (seq warns) (str/join " " warns))
                                           sens-str]))))
 
@@ -375,11 +384,13 @@
             gated (filterv gate-open? active)
             snap (:fleet-snapshot state)
             sensor-items (vec (concat (:agy snap) (:varv snap)))
+            frozen? (boolean (get-in state [:policy :frozen]))
             fleet-tone (cond (pos? (:needs-you counts 0)) :on-you
-                             (pos? (:stuck counts 0)) :stuck
+                             (or frozen? (pos? (:stuck counts 0))) :stuck
                              :else :quiet)]
-        (add-heading! b {:tone pill-tone :title "Super-Agent Desk" :pill pill-text :badge "utkik"} nil)
-        (add-kv! b "Status" (compact-status-line counts (:policy state) (:providers state) snap now-ms) {:tone fleet-tone})
+        (add-heading! b {:tone pill-tone :title "Super-Agent Desk" :pill pill-text
+                         :badge (if frozen? "utkik · FROZEN" "utkik")} nil)
+        (add-kv! b "Status" (compact-status-line counts (:policy state) (:providers state) snap now-ms (:loop-scorecard state)) {:tone fleet-tone})
         (when filtered?
           (add-kv! b "Filter"
                    (str/join "  " (remove nil? [(when filter-provider (str "provider:" (name filter-provider)))
