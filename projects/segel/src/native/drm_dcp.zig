@@ -53,6 +53,7 @@ pub const DRM_MODE_OBJECT_PLANE: u32 = 0xEEEE_EEEE;
 pub const DRM_PLANE_TYPE_OVERLAY: u64 = 0;
 pub const DRM_PLANE_TYPE_PRIMARY: u64 = 1;
 pub const DRM_PLANE_TYPE_CURSOR: u64 = 2;
+pub const DRM_MODE_CONNECTOR_eDP: u32 = 14;
 
 pub const DRM_EVENT_VBLANK: u32 = 0x01;
 pub const DRM_EVENT_FLIP_COMPLETE: u32 = 0x02;
@@ -457,6 +458,8 @@ pub const DrmCrtcInfo = struct {
     prop_active: u32 = 0,
     prop_mode_id: u32 = 0,
     prop_gamma_lut: u32 = 0,
+    prop_degamma_lut: u32 = 0,
+    prop_ctm: u32 = 0,
     prop_out_fence_ptr: u32 = 0,
 };
 
@@ -471,6 +474,7 @@ pub const DrmConnectorInfo = struct {
     pref_vrefresh: u32 = 60,
     pref_mode: DrmModeModeInfo = .{},
     prop_crtc_id: u32 = 0,
+    edid: EdidInfo = .{},
 };
 
 pub const DrmTopology = struct {
@@ -520,11 +524,118 @@ pub const EdidInfo = struct {
     pref_refresh_mhz: u32 = 60000,
     name_buf: [13]u8 = @splat(0),
     name_len: usize = 0,
+    has_primaries: bool = false,
+    rx: f32 = 0,
+    ry: f32 = 0,
+    gx: f32 = 0,
+    gy: f32 = 0,
+    bx: f32 = 0,
+    by: f32 = 0,
+    wx: f32 = 0,
+    wy: f32 = 0,
 
     pub fn name(self: *const EdidInfo) []const u8 {
         return self.name_buf[0..self.name_len];
     }
 };
+
+/// Exact linear sRGB -> Display P3 (D65) 3x3 row-major matrix.
+/// Row sums equal 1.0 (preserving neutral grays/D65 white) and all entries
+/// are non-negative since sRGB lies strictly inside Display P3.
+pub const srgb_to_p3_linear: [9]f32 = .{
+    0.8224620, 0.1775380, 0.0000000,
+    0.0331942, 0.9668058, 0.0000000,
+    0.0170826, 0.0723974, 0.9105200,
+};
+
+pub const GamutMode = enum { auto, p3, srgb };
+
+pub fn parseGamutMode(val: ?[]const u8) GamutMode {
+    const s = val orelse return .auto;
+    if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "srgb") or std.mem.eql(u8, s, "off")) return .srgb;
+    if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "p3") or std.mem.eql(u8, s, "on")) return .p3;
+    return .auto;
+}
+
+pub fn isWideGamutApple(connector_type: u32, info: EdidInfo) bool {
+    if (connector_type == DRM_MODE_CONNECTOR_eDP) {
+        if (!info.valid) return true;
+        if (std.mem.eql(u8, &info.manufacturer, "APP")) return true;
+        if (info.has_primaries and info.rx >= 0.665 and info.gy >= 0.670) return true;
+        return false;
+    }
+    if (!info.valid or !std.mem.eql(u8, &info.manufacturer, "APP")) return false;
+    const nm = info.name();
+    return std.mem.startsWith(u8, nm, "StudioDisplay") or
+        std.mem.startsWith(u8, nm, "Studio XDR") or
+        std.mem.startsWith(u8, nm, "ProDisplayXDR") or
+        (info.has_primaries and info.rx >= 0.665 and info.gy >= 0.670);
+}
+
+fn invert3x3(m: [9]f64) ?[9]f64 {
+    const c00 = m[4] * m[8] - m[5] * m[7];
+    const c01 = -(m[3] * m[8] - m[5] * m[6]);
+    const c02 = m[3] * m[7] - m[4] * m[6];
+    const det = m[0] * c00 + m[1] * c01 + m[2] * c02;
+    if (@abs(det) < 1e-9) return null;
+    const inv = 1.0 / det;
+    return .{
+        c00 * inv,
+        -(m[1] * m[8] - m[2] * m[7]) * inv,
+        (m[1] * m[5] - m[2] * m[4]) * inv,
+        c01 * inv,
+        (m[0] * m[8] - m[2] * m[6]) * inv,
+        -(m[0] * m[5] - m[2] * m[3]) * inv,
+        c02 * inv,
+        -(m[0] * m[7] - m[1] * m[6]) * inv,
+        (m[0] * m[4] - m[1] * m[3]) * inv,
+    };
+}
+
+fn rgbToXyzMatrix(rx: f64, ry: f64, gx: f64, gy: f64, bx: f64, by: f64, wx: f64, wy: f64) ?[9]f64 {
+    if (ry <= 0.01 or gy <= 0.01 or by <= 0.01 or wy <= 0.01) return null;
+    const prim = [9]f64{
+        rx / ry,              gx / gy,              bx / by,
+        1.0,                  1.0,                  1.0,
+        (1.0 - rx - ry) / ry, (1.0 - gx - gy) / gy, (1.0 - bx - by) / by,
+    };
+    const inv = invert3x3(prim) orelse return null;
+    const W = [3]f64{ wx / wy, 1.0, (1.0 - wx - wy) / wy };
+    const sr = inv[0] * W[0] + inv[1] * W[1] + inv[2] * W[2];
+    const sg = inv[3] * W[0] + inv[4] * W[1] + inv[5] * W[2];
+    const sb = inv[6] * W[0] + inv[7] * W[1] + inv[8] * W[2];
+    if (sr <= 0 or sg <= 0 or sb <= 0) return null;
+    return .{
+        prim[0] * sr, prim[1] * sg, prim[2] * sb,
+        prim[3] * sr, prim[4] * sg, prim[5] * sb,
+        prim[6] * sr, prim[7] * sg, prim[8] * sb,
+    };
+}
+
+/// Computes the 3x3 relative-colorimetric linear sRGB -> panel RGB matrix from
+/// EDID primaries (using D65 white so neutral grays map 1:1 without quantization
+/// tint), falling back to exact Display P3 when EDID primaries are absent/invalid.
+pub fn srgbToPanelMatrix(info: EdidInfo) [9]f32 {
+    if (!info.valid or !info.has_primaries) return srgb_to_p3_linear;
+    const srgb_xyz = rgbToXyzMatrix(0.6400, 0.3300, 0.3000, 0.6000, 0.1500, 0.0600, 0.3127, 0.3290) orelse return srgb_to_p3_linear;
+    const panel_xyz = rgbToXyzMatrix(info.rx, info.ry, info.gx, info.gy, info.bx, info.by, 0.3127, 0.3290) orelse return srgb_to_p3_linear;
+    const xyz_to_panel = invert3x3(panel_xyz) orelse return srgb_to_p3_linear;
+    var out: [9]f32 = undefined;
+    for (0..3) |r| {
+        for (0..3) |c| {
+            var sum: f64 = 0;
+            for (0..3) |k| sum += xyz_to_panel[r * 3 + k] * srgb_xyz[k * 3 + c];
+            if (!std.math.isFinite(sum)) return srgb_to_p3_linear;
+            out[r * 3 + c] = @floatCast(sum);
+        }
+    }
+    return out;
+}
+
+fn edidChroma(hi: u8, lo: u8, shift: u3) f32 {
+    const raw: u16 = (@as(u16, hi) << 2) | ((lo >> shift) & 0x3);
+    return @as(f32, @floatFromInt(raw)) / 1024.0;
+}
 
 pub fn parseEdid(edid: []const u8) EdidInfo {
     if (edid.len < 128) return .{};
@@ -541,6 +652,16 @@ pub fn parseEdid(edid: []const u8) EdidInfo {
     info.manufacturer[2] = @intCast((mfg & 0x1F) + 'A' - 1);
     info.width_mm = @as(u32, edid[21]) * 10;
     info.height_mm = @as(u32, edid[22]) * 10;
+
+    info.rx = edidChroma(edid[27], edid[25], 6);
+    info.ry = edidChroma(edid[28], edid[25], 4);
+    info.gx = edidChroma(edid[29], edid[25], 2);
+    info.gy = edidChroma(edid[30], edid[25], 0);
+    info.bx = edidChroma(edid[31], edid[26], 6);
+    info.by = edidChroma(edid[32], edid[26], 4);
+    info.wx = edidChroma(edid[33], edid[26], 2);
+    info.wy = edidChroma(edid[34], edid[26], 0);
+    info.has_primaries = info.rx > 0.5 and info.ry > 0.2 and info.gx > 0.1 and info.gy > 0.4 and info.bx > 0.05 and info.by > 0.01 and info.wx > 0.2 and info.wy > 0.2;
 
     const pclk_10khz = std.mem.readInt(u16, edid[54..56], .little);
     if (pclk_10khz > 0) {
@@ -626,6 +747,8 @@ pub fn planAppleDcpPlanes(
 pub const OutputPipe = struct {
     connector_id: u32 = 0,
     conn_prop_crtc_id: u32 = 0,
+    connector_type: u32 = 0,
+    edid: EdidInfo = .{},
     crtc: DrmCrtcInfo = .{},
     primary: DrmPlaneInfo = .{},
     overlay: ?DrmPlaneInfo = null,
@@ -656,6 +779,8 @@ pub fn selectOutputPipe(topo: *const DrmTopology) ?OutputPipe {
         return .{
             .connector_id = conn.connector_id,
             .conn_prop_crtc_id = conn.prop_crtc_id,
+            .connector_type = conn.connector_type,
+            .edid = conn.edid,
             .crtc = crtc,
             .primary = primary,
             .overlay = overlay,
@@ -946,6 +1071,8 @@ pub const DrmDevice = struct {
                 if (self.findObjProp(crtc.crtc_id, DRM_MODE_OBJECT_CRTC, "ACTIVE")) |p| ci.prop_active = p.prop_id;
                 if (self.findObjProp(crtc.crtc_id, DRM_MODE_OBJECT_CRTC, "MODE_ID")) |p| ci.prop_mode_id = p.prop_id;
                 if (self.findObjProp(crtc.crtc_id, DRM_MODE_OBJECT_CRTC, "GAMMA_LUT")) |p| ci.prop_gamma_lut = p.prop_id;
+                if (self.findObjProp(crtc.crtc_id, DRM_MODE_OBJECT_CRTC, "DEGAMMA_LUT")) |p| ci.prop_degamma_lut = p.prop_id;
+                if (self.findObjProp(crtc.crtc_id, DRM_MODE_OBJECT_CRTC, "CTM")) |p| ci.prop_ctm = p.prop_id;
                 if (self.findObjProp(crtc.crtc_id, DRM_MODE_OBJECT_CRTC, "OUT_FENCE_PTR")) |p| ci.prop_out_fence_ptr = p.prop_id;
                 topo.crtcs[topo.crtc_count] = ci;
                 topo.crtc_count += 1;
@@ -975,6 +1102,7 @@ pub const DrmDevice = struct {
                     info.pref_mode = modes[0];
                 }
                 if (self.findObjProp(conn.connector_id, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID")) |p| info.prop_crtc_id = p.prop_id;
+                info.edid = self.connectorEdid(conn.connector_id);
                 topo.connectors[topo.connector_count] = info;
                 topo.connector_count += 1;
             }
@@ -1018,6 +1146,18 @@ pub const DrmDevice = struct {
         }
         self.topology = topo;
         return topo;
+    }
+
+    fn connectorEdid(self: *const DrmDevice, conn_id: u32) EdidInfo {
+        const p = self.findObjProp(conn_id, DRM_MODE_OBJECT_CONNECTOR, "EDID") orelse return .{};
+        if (p.value == 0) return .{};
+        var blob: [512]u8 align(8) = undefined;
+        var req: DrmGetBlob = .{ .blob_id = @truncate(p.value), .length = 0, .data = 0 };
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETPROPBLOB, @intFromPtr(&req)))) < 0) return .{};
+        if (req.length < 128 or req.length > blob.len) return .{};
+        req.data = @intFromPtr(&blob);
+        if (@as(isize, @bitCast(self.ioctl(self.fd, DRM_IOCTL_MODE_GETPROPBLOB, @intFromPtr(&req)))) < 0) return .{};
+        return parseEdid(blob[0..req.length]);
     }
 
     fn planeFormats(self: *const DrmDevice, plane_id: u32) PlaneFormats {

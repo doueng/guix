@@ -230,6 +230,11 @@ pub const OutputRenderer = struct {
     /// True whenever biogate SAO is active: disables Apple DCP hardware overlay
     /// plane and direct scanout so no video subsurface can occlude SAO in hardware.
     sao_active: bool = false,
+    /// True on Apple wide-gamut panels (e.g. M1 Display P3 eDP) when sRGB->panel
+    /// gamut conversion runs from `offscreen` (sRGB) into `scanout` (panel gamut).
+    gamut_active: bool = false,
+    gamut_mat: [9]f32 = drm_dcp.srgb_to_p3_linear,
+    gamut_offscreen_full: bool = true,
     share: ?*OutputRenderer = null,
 
     damage: ?dl.Rect = null,
@@ -788,13 +793,30 @@ pub const OutputRenderer = struct {
             const d = &self.scanout[i].desc;
             self.fb_ids[i] = drm.addFb2(d.width, d.height, d.format, self.scanout[i].handle, d.planes[0].pitch, d.planes[0].offset, d.planes[0].modifier) orelse return error.AddFbFailed;
         }
+        const gamut_mode = drm_dcp.parseGamutMode(if (std.c.getenv("SEGEL_GAMUT")) |v| std.mem.span(v) else null);
+        const want_gamut = switch (gamut_mode) {
+            .srgb => false,
+            .p3 => true,
+            .auto => drm_dcp.isWideGamutApple(pipe.connector_type, pipe.edid),
+        };
+        if (want_gamut and self.gpu.hasGamut()) {
+            if (self.offscreen.fbo != 0) self.gpu.destroyTarget(&self.offscreen);
+            if (self.gpu.createOffscreenTarget(pipe.width(), pipe.height())) |t| {
+                self.offscreen = t;
+                self.gamut_mat = drm_dcp.srgbToPanelMatrix(pipe.edid);
+                self.gamut_active = true;
+                self.gamut_offscreen_full = true;
+            } else |_| {
+                self.gamut_active = false;
+            }
+        }
     }
 
     fn planPlanes(self: *OutputRenderer, drm: *const drm_dcp.DrmDevice, rep: *FrameReport) struct { sp.Plan, drm_dcp.FrameCommit } {
         const none: drm_dcp.FrameCommit = .{ .primary_fb_id = 0 };
         const wl = self.wl orelse return .{ .{}, none };
         const pipe = &self.pipe.?;
-        if (self.planes.dev.fd < 0 or self.locked or self.sao_active or self.draw_all or self.shot_due or self.state.needs_modeset) return .{ .{}, none };
+        if (self.planes.dev.fd < 0 or self.locked or self.sao_active or self.gamut_active or self.draw_all or self.shot_due or self.state.needs_modeset) return .{ .{}, none };
         const plan = sp.planFrame(&self.list, .{ .ctx = @ptrCast(wl), .func = clientBuffer }, &pipe.primary.formats, if (pipe.overlay) |*o| &o.formats else null);
         if (plan.primary == null and (plan.overlay == null or self.video_plane_off)) return .{ .{}, none };
         const key = plan.key();
@@ -893,8 +915,9 @@ pub const OutputRenderer = struct {
         if (!drm_dcp.fenceSignaled(self.out_fences[slot])) return rep;
         closeFd(&self.out_fences[slot]);
         var plan, const planes = self.planPlanes(drm, &rep);
+        const frame_damage = self.damage;
         for (&self.slot_damage, &self.slot_full) |*sd, *sf| {
-            if (self.damage) |d| sd.* = sd.unite(d) else sf.* = true;
+            if (frame_damage) |d| sd.* = sd.unite(d) else sf.* = true;
         }
         self.damage = null;
         const base = if (self.wl) |wl| self.baseHash(wl, if (plan.direct()) null else if (plan.overlay) |u| u.cmd else null) else 0;
@@ -920,7 +943,13 @@ pub const OutputRenderer = struct {
             c.glass.rebuild = true;
         };
         self.planes.glass_stale = false;
-        self.limitList(if (self.slot_full[slot]) null else self.slot_damage[slot], &rep);
+        const slot_dmg: ?dl.Rect = if (self.slot_full[slot]) null else self.slot_damage[slot];
+        if (self.gamut_active and self.offscreen.fbo != 0) {
+            self.limitList(if (self.gamut_offscreen_full) null else frame_damage, &rep);
+            self.gamut_offscreen_full = false;
+        } else {
+            self.limitList(slot_dmg, &rep);
+        }
         self.slot_full[slot] = false;
         self.slot_damage[slot] = .{};
         // Harvest previous async GPU fence timing sample without blocking the render thread.
@@ -934,7 +963,11 @@ pub const OutputRenderer = struct {
             closeFd(&self.gpu_sample_fence);
         }
         const t0 = monoNs();
-        const st = self.gpu.drawCached(&self.list, &self.scanout[slot].target, self.atlas, self.cache_glass);
+        const st = if (self.gamut_active and self.offscreen.fbo != 0) blk: {
+            const s = self.gpu.drawCached(&self.list, &self.offscreen, self.atlas, self.cache_glass);
+            self.gpu.blitGamut(&self.offscreen, &self.scanout[slot].target, self.gamut_mat, slot_dmg);
+            break :blk s;
+        } else self.gpu.drawCached(&self.list, &self.scanout[slot].target, self.atlas, self.cache_glass);
         rep.skipped = st.skipped;
         rep.bg_built = st.bg_built;
         rep.rendered = true;
@@ -1020,7 +1053,7 @@ pub const OutputRenderer = struct {
                 }
                 break :blk true;
             },
-            .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixelsRegion(if (self.pipe != null) &self.scanout[self.state.front orelse 0].target else &self.offscreen, x, y, w, h, out),
+            .gpu => self.res().gpu_ready and self.state.front != drm_dcp.ScanoutState.DIRECT and self.res().gpu.readPixelsRegion(if (self.pipe != null and !(self.gamut_active and self.offscreen.fbo != 0)) &self.scanout[self.state.front orelse 0].target else &self.offscreen, x, y, w, h, out),
         };
     }
 

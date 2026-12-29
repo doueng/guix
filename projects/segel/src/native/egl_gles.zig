@@ -299,6 +299,10 @@ const NoGpu = struct {
     pub fn drawCached(_: *NoGpu, _: *const dl.DrawList, _: *const Target, _: ?*font.FontAtlas, _: bool) DrawStats {
         return .{};
     }
+    pub fn hasGamut(_: *const NoGpu) bool {
+        return false;
+    }
+    pub fn blitGamut(_: *NoGpu, _: *const Target, _: *const Target, _: [9]f32, _: ?dl.Rect) void {}
     pub fn glassCached(_: *const NoGpu, _: u64, _: [4]i32) bool {
         return false;
     }
@@ -549,6 +553,33 @@ const tex_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_uv", "u_size", "u_r
 const glyph_uniforms = [_][:0]const u8{ "u_proj", "u_clip_rect", "u_clip_radius", "u_is_color", "u_atlas", "u_text_curve" };
 const edge_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_size", "u_radius", "u_bezel", "u_refr", "u_sharp_k", "u_spec", "u_opacity", "u_mode", "u_blur_rect", "u_sharp_rect", "u_tint", "u_light", "u_blur", "u_sharp" };
 const kawase_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_halfpixel", "u_uvxf", "u_tex" };
+const gamut_uniforms = [_][:0]const u8{ "u_proj", "u_rect", "u_tex", "u_mat_r", "u_mat_g", "u_mat_b" };
+
+const gamut_frag: [:0]const u8 =
+    \\#version 100
+    \\precision highp float;
+    \\varying vec2 v_uv;
+    \\uniform sampler2D u_tex;
+    \\uniform vec3 u_mat_r;
+    \\uniform vec3 u_mat_g;
+    \\uniform vec3 u_mat_b;
+    \\vec3 srgb_to_linear(vec3 c) {
+    \\    vec3 lo = c / 12.92;
+    \\    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    \\    return mix(lo, hi, step(vec3(0.04045), c));
+    \\}
+    \\vec3 linear_to_srgb(vec3 c) {
+    \\    vec3 lo = c * 12.92;
+    \\    vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+    \\    return mix(lo, hi, step(vec3(0.0031308), c));
+    \\}
+    \\void main() {
+    \\    vec3 s = clamp(texture2D(u_tex, v_uv).rgb, 0.0, 1.0);
+    \\    vec3 lin = srgb_to_linear(s);
+    \\    vec3 dst = clamp(vec3(dot(u_mat_r, lin), dot(u_mat_g, lin), dot(u_mat_b, lin)), 0.0, 1.0);
+    \\    gl_FragColor = vec4(linear_to_srgb(dst), 1.0);
+    \\}
+;
 
 const flat_rect_vert: [:0]const u8 =
     \\#version 100
@@ -634,6 +665,7 @@ const RealGpu = struct {
     p_edge: Prog = .{},
     p_down: Prog = .{},
     p_up: Prog = .{},
+    p_gamut: Prog = .{},
     quad_vbo: u32 = 0,
     batch_vbo: u32 = 0,
     bg_scratch_fbo: u32 = 0,
@@ -724,6 +756,7 @@ const RealGpu = struct {
         self.p_edge = Prog.build(shaders.quad_vert, glass_glsl.edge_frag, &edge_uniforms) catch .{};
         self.p_down = Prog.build(shaders.quad_vert, glass_glsl.down_frag, &kawase_uniforms) catch .{};
         self.p_up = Prog.build(shaders.quad_vert, glass_glsl.up_frag, &kawase_uniforms) catch .{};
+        self.p_gamut = Prog.build(shaders.quad_vert, gamut_frag, &gamut_uniforms) catch .{};
 
         G.glGenBuffers(1, &self.quad_vbo);
         G.glBindBuffer(G.GL_ARRAY_BUFFER, self.quad_vbo);
@@ -755,7 +788,7 @@ const RealGpu = struct {
             self.wp_tex = 0;
             if (self.cursor_tex != 0) GlApi.glDeleteTextures(1, &self.cursor_tex);
             self.cursor_tex = 0;
-            for ([_]*Prog{ &self.p_rect, &self.p_flat_rect, &self.p_tex, &self.p_ext, &self.p_glyph, &self.p_edge, &self.p_down, &self.p_up }) |p| {
+            for ([_]*Prog{ &self.p_rect, &self.p_flat_rect, &self.p_tex, &self.p_ext, &self.p_glyph, &self.p_edge, &self.p_down, &self.p_up, &self.p_gamut }) |p| {
                 if (p.id != 0) GlApi.glDeleteProgram(p.id);
                 p.* = .{};
             }
@@ -1607,6 +1640,53 @@ const RealGpu = struct {
         }
         G.glDrawArrays(G.GL_TRIANGLES, 0, @intCast(n * 6));
         stats.draw_calls += 1;
+    }
+
+    pub fn hasGamut(self: *const RealGpu) bool {
+        return self.p_gamut.id != 0;
+    }
+
+    pub fn blitGamut(self: *RealGpu, src: *const Target, dst: *const Target, mat: [9]f32, scissor_box: ?dl.Rect) void {
+        const G = GlApi;
+        if (self.p_gamut.id == 0 or src.tex == 0 or dst.fbo == 0) return;
+        const w: f32 = @floatFromInt(dst.width);
+        const h: f32 = @floatFromInt(dst.height);
+        const proj = [4]f32{ 2.0 / w, 2.0 / h, -1.0, -1.0 };
+        G.glBindFramebuffer(G.GL_FRAMEBUFFER, dst.fbo);
+        G.glViewport(0, 0, @intCast(dst.width), @intCast(dst.height));
+        G.glDisable(G.GL_BLEND);
+        if (scissor_box) |sb| {
+            const x0: i32 = @intFromFloat(@max(0.0, @floor(sb.x)));
+            const y0: i32 = @intFromFloat(@max(0.0, @floor(sb.y)));
+            const x1: i32 = @intFromFloat(@min(w, @ceil(sb.x + sb.w)));
+            const y1: i32 = @intFromFloat(@min(h, @ceil(sb.y + sb.h)));
+            if (x1 <= x0 or y1 <= y0) return;
+            G.glEnable(G.GL_SCISSOR_TEST);
+            G.glScissor(x0, y0, x1 - x0, y1 - y0);
+        } else {
+            G.glDisable(G.GL_SCISSOR_TEST);
+        }
+        const p = &self.p_gamut;
+        G.glUseProgram(p.id);
+        G.glUniform4f(p.u[0], proj[0], proj[1], proj[2], proj[3]);
+        G.glUniform4f(p.u[1], 0, 0, w, h);
+        G.glActiveTexture(G.GL_TEXTURE0);
+        G.glBindTexture(G.GL_TEXTURE_2D, src.tex);
+        G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER, G.GL_NEAREST);
+        G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MAG_FILTER, G.GL_NEAREST);
+        G.glUniform1i(p.u[2], 0);
+        G.glUniform3f(p.u[3], mat[0], mat[1], mat[2]);
+        G.glUniform3f(p.u[4], mat[3], mat[4], mat[5]);
+        G.glUniform3f(p.u[5], mat[6], mat[7], mat[8]);
+        G.glBindBuffer(G.GL_ARRAY_BUFFER, self.quad_vbo);
+        G.glEnableVertexAttribArray(0);
+        G.glEnableVertexAttribArray(1);
+        G.glDisableVertexAttribArray(2);
+        G.glVertexAttribPointer(0, 2, G.GL_FLOAT, G.GL_FALSE, 0, null);
+        G.glVertexAttribPointer(1, 2, G.GL_FLOAT, G.GL_FALSE, 0, null);
+        G.glDrawArrays(G.GL_TRIANGLE_STRIP, 0, 4);
+        G.glDisable(G.GL_SCISSOR_TEST);
+        G.glEnable(G.GL_BLEND);
     }
 
     pub fn readPixelsRegion(_: *RealGpu, target: *const Target, x: u32, y: u32, w: u32, h: u32, out: []u32) bool {

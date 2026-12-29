@@ -4376,6 +4376,45 @@ test "Native Wayland XML scanner, live socketpair Wayland server + SCM_RIGHTS, A
     const ei = drm_dcp.parseEdid(&edid);
     try std.testing.expect(ei.valid);
     try std.testing.expectEqualStrings("APP", &ei.manufacturer);
+
+    // Display P3 EDID chromaticity decoding and exact sRGB -> P3 gamut matrix invariants.
+    var p3_edid = edid;
+    const encodeChroma = struct {
+        fn set(buf: []u8, crx: u10, cry: u10, cgx: u10, cgy: u10, cbx: u10, cby: u10, cwx: u10, cwy: u10) void {
+            buf[25] = @intCast(((crx & 3) << 6) | ((cry & 3) << 4) | ((cgx & 3) << 2) | (cgy & 3));
+            buf[26] = @intCast(((cbx & 3) << 6) | ((cby & 3) << 4) | ((cwx & 3) << 2) | (cwy & 3));
+            buf[27] = @intCast(crx >> 2);
+            buf[28] = @intCast(cry >> 2);
+            buf[29] = @intCast(cgx >> 2);
+            buf[30] = @intCast(cgy >> 2);
+            buf[31] = @intCast(cbx >> 2);
+            buf[32] = @intCast(cby >> 2);
+            buf[33] = @intCast(cwx >> 2);
+            buf[34] = @intCast(cwy >> 2);
+            buf[127] = 0;
+            var s: u8 = 0;
+            for (buf[0..127]) |b| s +%= b;
+            buf[127] = 0 -% s;
+        }
+    }.set;
+    encodeChroma(&p3_edid, 696, 328, 271, 707, 154, 61, 320, 337);
+    const p3_ei = drm_dcp.parseEdid(&p3_edid);
+    try std.testing.expect(p3_ei.valid and p3_ei.has_primaries);
+    try std.testing.expect(drm_dcp.isWideGamutApple(drm_dcp.DRM_MODE_CONNECTOR_eDP, p3_ei));
+    const mat = drm_dcp.srgbToPanelMatrix(p3_ei);
+    for (0..3) |row| {
+        const rsum = mat[row * 3] + mat[row * 3 + 1] + mat[row * 3 + 2];
+        try std.testing.expect(@abs(rsum - 1.0) < 1e-4);
+    }
+    for (mat, drm_dcp.srgb_to_p3_linear) |got, want| {
+        try std.testing.expect(@abs(got - want) < 5e-3);
+    }
+    var ext_srgb: drm_dcp.EdidInfo = .{ .valid = true, .manufacturer = .{ 'D', 'E', 'L' }, .has_primaries = true, .rx = 0.64, .ry = 0.33, .gx = 0.30, .gy = 0.60, .bx = 0.15, .by = 0.06, .wx = 0.3127, .wy = 0.3290 };
+    try std.testing.expect(!drm_dcp.isWideGamutApple(11, ext_srgb));
+    ext_srgb.manufacturer = .{ 'A', 'P', 'P' };
+    @memcpy(ext_srgb.name_buf[0..13], "StudioDisplay");
+    ext_srgb.name_len = 13;
+    try std.testing.expect(drm_dcp.isWideGamutApple(11, ext_srgb));
     try std.testing.expectEqual(@as(u32, 2560), ei.pref_w);
     try std.testing.expectEqual(@as(u32, 1600), ei.pref_h);
 
