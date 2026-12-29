@@ -179,6 +179,47 @@
          (for [d [:old :new nil] c [:live :empty nil] :when (or d c)] [d c])
          prune-agrees?))
 
+(deftest download-cache-rule-prunes-only-old-hex-entries-while-cache-is-active
+  (with-tmp
+    (fn [tmp]
+      (let [cas (str tmp "/var/lib/prebuild/.cache/bazel/_bazel_prebuild/cache/repos/v1/content_addressable/sha256")
+            contents (str tmp "/var/lib/prebuild/.cache/bazel/_bazel_prebuild/cache/repos/v1/contents")
+            old-hex (apply str (repeat 64 "a"))
+            fresh-hex (apply str (repeat 64 "b"))
+            bad-name "not-hex"]
+        (run! fs/create-dirs [(str cas "/" old-hex) (str cas "/" bad-name) contents])
+        (spit (str cas "/" old-hex "/file") "old")
+        (spit (str cas "/" bad-name "/file") "bad")
+        (let [t (cutoff! tmp)
+              made (inc (long (parse-double t)))]
+          ;; Keep cache/ active via contents/ and a fresh sha256 entry so the 24h cache rule leaves cache/ alone.
+          (fs/create-dirs (str cas "/" fresh-hex))
+          (spit (str cas "/" fresh-hex "/file") "fresh")
+          (spit (str contents "/active") "now")
+          ;; Hold contents/ open so cache/ is in-use while testing the 30-day (720h) boundary on old-hex.
+          (let [holder (p/process {:out :stream :err :inherit :dir contents}
+                                  "sh" "-c" "echo ready; read x")]
+            (.readLine (io/reader (:out holder)))
+            (try
+              (let [r29 (p/shell {:out :string :err :string :continue true}
+                                 (str bin "/builder-reap") "--root" tmp "--now" (str (+ made (* 3600 24 29))))]
+                (is (zero? (:exit r29)) (:err r29))
+                (is (fs/exists? (str cas "/" old-hex)) "kept at 29 days"))
+              (let [r31 (p/shell {:out :string :err :string :continue true}
+                                 (str bin "/builder-reap") "--root" tmp "--before" t)]
+                (is (zero? (:exit r31)) (:err r31))
+                (is (not (fs/exists? (str cas "/" old-hex))) "old hex entry pruned")
+                (is (fs/exists? (str cas "/" fresh-hex)) "fresh hex entry kept")
+                (is (fs/exists? (str cas "/" bad-name)) "non-hex dir kept")
+                (is (fs/exists? (str contents "/active")) "contents sibling kept"))
+              ;; Also verify --now at 31 days prunes fresh-hex (which was created right after made).
+              (let [r-now31 (p/shell {:out :string :err :string :continue true}
+                                     (str bin "/builder-reap") "--root" tmp "--now" (str (+ made (* 3600 24 31))))]
+                (is (zero? (:exit r-now31)) (:err r-now31))
+                (is (not (fs/exists? (str cas "/" fresh-hex))) "pruned at 31 days")
+                (is (fs/exists? (str cas "/" bad-name)) "non-hex dir still kept"))
+              (finally (p/destroy-tree holder)))))))))
+
 (when (= *file* (System/getProperty "babashka.file"))
   (let [{:keys [fail error]} (run-tests 'builder.reap-test)]
     (System/exit (if (zero? (+ fail error)) 0 1))))

@@ -115,7 +115,9 @@
         control (future (control-loop-items))
         plans (future (edn-of "jj-tidy" "--all" "--edn" "--no-snabb-only"))
         triage (future (edn-of "obs" "triage"))
-        bazel (future (try {:ok (bazel-bases/orphans (bazel-bases/default-root))}
+        bazel (future (try (let [root (bazel-bases/default-root)]
+                             {:ok {:orphans (bazel-bases/orphans root)
+                                   :stale-downloads (bazel-bases/stale-downloads root)}})
                            (catch Exception e {:error (or (ex-message e) (str e))})))
         files (checks/tracked-files)
         root (java.io.File. "/")
@@ -135,7 +137,9 @@
      :tidy (:ok plans-res) :tidy-error (:error plans-res)
      :anomalies (:anomalies (:ok triage-res)) :recovered (set (:recovered (:ok triage-res)))
      :triage-error (:error triage-res)
-     :bazel-orphans (:ok bazel-res) :bazel-error (:error bazel-res)
+     :bazel-orphans (:orphans (:ok bazel-res))
+     :bazel-stale-downloads (:stale-downloads (:ok bazel-res))
+     :bazel-error (:error bazel-res)
      :loops @control}))
 
 (defn- run-argv! [& argv]
@@ -143,12 +147,20 @@
   (zero? (:exit @(p/process argv {:inherit true}))))
 
 (defn- remove-orphaned-bases! []
-  (println "doctor --fix: remove orphaned Bazel output bases")
-  (let [results (mapv #(bazel-bases/remove! "bazel" (:path %))
-                      (bazel-bases/orphans (bazel-bases/default-root)))]
+  (println "doctor --fix: remove orphaned Bazel output bases and stale downloads")
+  (let [root (bazel-bases/default-root)
+        results (mapv #(bazel-bases/remove! "bazel" (:path %))
+                      (bazel-bases/orphans root))
+        dl (bazel-bases/prune-downloads! root)]
     (doseq [{:keys [path error]} results]
       (println (if error (str "  kept " path ": " error) (str "  removed " path))))
-    (not-any? :error results)))
+    (when (pos? (:removed dl))
+      (println (format "  pruned %d stale download-cache entr%s (%.1f MB)"
+                       (:removed dl) (if (= 1 (:removed dl)) "y" "ies")
+                       (/ (double (:bytes dl)) 1e6))))
+    (doseq [{:keys [path error]} (:errors dl)]
+      (println (str "  kept download " path ": " error)))
+    (and (not-any? :error results) (empty? (:errors dl)))))
 
 (defn- acknowledge-events! []
   (doseq [k doctor/event-alerts

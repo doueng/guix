@@ -68,14 +68,26 @@
                 x)]
        (if (seq xs) (vec xs) [(item :ok "no stale workspaces or leftover folders")])))))
 
-(defn bazel-items [bases error]
-  (cond
-    error [(item :bad (str "Bazel output-base check failed: " error))]
-    (empty? bases) [(item :ok "no orphaned Bazel output bases")]
-    :else [(item :warn (format "%d orphaned Bazel output base%s, %s: the workspace directory is gone"
-                               (count bases) (if (= 1 (count bases)) "" "s") (size (reduce + (map :bytes bases))))
-                 {:cmd "desktop/bin/doctor --fix" :auto :bazel-bases
-                  :why "stops each base's server, then deletes it"})]))
+(defn bazel-items
+  ([bases error] (bazel-items bases error nil))
+  ([bases error stale-downloads]
+   (cond
+     error [(item :bad (str "Bazel output-base check failed: " error))]
+     (and (empty? bases) (empty? stale-downloads))
+     [(item :ok "no orphaned Bazel output bases or stale downloads")]
+     :else
+     (cond-> []
+       (seq bases)
+       (conj (item :warn (format "%d orphaned Bazel output base%s, %s: the workspace directory is gone"
+                                 (count bases) (if (= 1 (count bases)) "" "s") (size (reduce + (map :bytes bases))))
+                   {:cmd "desktop/bin/doctor --fix" :auto :bazel-bases
+                    :why "stops each base's server, then deletes it"}))
+       (seq stale-downloads)
+       (conj (item :warn (format "%d stale Bazel download-cache entr%s, %s: unused for >30d"
+                                 (count stale-downloads) (if (= 1 (count stale-downloads)) "y" "ies")
+                                 (size (reduce + (map :bytes stale-downloads))))
+                   {:cmd "desktop/bin/doctor --fix" :auto :bazel-bases
+                    :why "prunes unused entries from cache/repos/v1/content_addressable"}))))))
 
 (defn check-items [problems uncovered]
   (let [xs (concat (for [p problems] (item :bad p {:cmd "make lint" :why "fix the Makefile or checks.edn"}))
@@ -117,14 +129,14 @@
 
 (defn report [{:keys [disk disk-alerts cores stale-rows stale-error tidy tidy-error describe-action describe-flag
                       check-problems uncovered alerts alerts-since anomalies triage-error recovered loops
-                      bazel-orphans bazel-error]}]
+                      bazel-orphans bazel-stale-downloads bazel-error]}]
   (let [[components services] (stale-items stale-rows stale-error)]
     [{:section "disk" :items (vec (disk-items disk disk-alerts))}
      {:section "core dumps" :items (vec (core-items cores))}
      {:section "stale" :items components}
      {:section "services" :items services}
      {:section "workspaces" :items (tidy-items tidy describe-action describe-flag tidy-error)}
-     {:section "bazel" :items (bazel-items bazel-orphans bazel-error)}
+     {:section "bazel" :items (bazel-items bazel-orphans bazel-error bazel-stale-downloads)}
      {:section "checks" :items (check-items check-problems uncovered)}
      {:section "anomalies" :items (anomaly-items anomalies triage-error)}
      {:section "control loops" :items (if (seq loops) (vec loops) [(item :ok "no control-loop check ran")])}
@@ -160,7 +172,7 @@
        (cond (and (zero? warn) (zero? bad)) "All well."
              (seq auto) (str bad " problem(s), " warn " warning(s). make doctor FIX=1 runs the [auto] fixes: "
                              (str/join ", " (map {:stale-refresh "stale refresh" :jj-tidy "jj-tidy --apply --yes --all"
-                                                  :bazel-bases "orphaned Bazel output bases"
+                                                  :bazel-bases "Bazel output bases & stale downloads"
                                                   :alert-ack "mark past events read"} auto))
                              "; the rest need you.")
              :else (str bad " problem(s), " warn " warning(s); none has an auto fix."))]))))

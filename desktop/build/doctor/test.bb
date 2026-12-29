@@ -99,4 +99,9 @@
     (is (= [:bad] (map :level (section r "anomalies"))))
     (is (= 4 (:bad (d/summary r))))))
 
+(deftest stale-bazel-downloads-warn-with-auto-fix
+  (let [r (d/report (assoc base :bazel-stale-downloads [{:path "/x/sha256/aaaa" :bytes (* 120 1000000)}]))]
+    (is (= [:warn] (map :level (section r "bazel"))))
+    (is (= [:bazel-bases] (d/auto-fixes r)))))
+
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (pos? (+ fail error)) 1 0)))
