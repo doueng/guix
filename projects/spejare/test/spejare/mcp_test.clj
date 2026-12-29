@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [spejare.apps :as apps]
             [spejare.keys :as keys]
             [spejare.mcp :as mcp]
             [spejare.paths :as paths]
@@ -58,7 +59,7 @@
   (props/check "policy" 400 #{:refuse :confirm :allow :mixed}
                (prop/for-all [windows (gen/vector gen-named-window 0 4)]
                  (let [want (set (map first windows))
-                       {:keys [verdict refusal]} (mcp/policy (map second windows))]
+                       {:keys [verdict refusal]} (apps/policy (map second windows))]
                    (props/reached! verdict)
                    (when (every? want [:refuse :confirm :allow]) (props/reached! :mixed))
                    (and (= verdict (or (when (empty? windows) :refuse) (some want [:refuse :confirm :allow])))
@@ -335,9 +336,14 @@
                         (not-any? #{:approve :arm :act} (map :call (:log @world))))))))
 
 (deftest a-private-window-leaves-no-pixel-reading-tier
-  (let [tiers {:ocr :o :local-vlm :l :d1 :d :secrets ["s"]}]
-    (is (= {:secrets ["s"]} (#'mcp/locate-tiers tiers true)))
-    (is (= tiers (#'mcp/locate-tiers tiers false)))))
+  (let [tiers {:ocr :o :local-vlm :l :d1 :d :jev :j :secrets ["s"]}
+        obs (fn [focus] {:output output
+                         :elements (mapv #(assoc % :focused (= focus (:window %))) screen)})]
+    (is (= {:jev :j :secrets ["s"]} (perceive/pixel-tiers tiers (obs 4) nil)) "the vault has the focus")
+    (is (= {:jev :j :secrets ["s"]} (perceive/pixel-tiers tiers (obs 0) nil)) "the vault overlaps the focused window")
+    (is (= {:jev :j :secrets ["s"]} (perceive/pixel-tiers tiers (obs nil) nil)) "nothing has the focus, so all of it would be read")
+    (is (= tiers (perceive/pixel-tiers tiers (obs 2) nil)) "the focused window shows no vault")
+    (is (= tiers (perceive/pixel-tiers tiers (obs 4) "given.png")) "a picture the person gives is theirs to show")))
 
 (deftest the-second-opinion-is-wired-only-with-a-local-vision-model
   (let [port (fn [env] (#'mcp/live-port (merge {"SEGEL_SOCKET" "/nonexistent/segel.sock"} env) "t"))]

@@ -6,7 +6,6 @@
             [clojure.test :refer [deftest is]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
-            [spejare.ctrl.protocol :as proto]
             [spejare.loop :as sloop]
             [spejare.mcp :as mcp]
             [spejare.planner :as planner]
@@ -115,7 +114,7 @@
                                         (assoc-in [:seat :preempted] true))
                                     nxt))))
                  :ok))))
-   :wait-resume! (fn []
+   :wait-resume! (fn [& _]
                    (swap! world update :paused-count inc)
                    (if (:resume-after-pause? @world)
                      {:op :resume :note "human done"}
@@ -227,10 +226,10 @@
        (every? #(and (get-in % [:seat :active]) (not (get-in % [:seat :preempted]))) (:landed w))
        ;; 2. Dry-run never mutates
        (or (not= :dry-run approval) (zero? (count (:landed w))))
-       ;; 3. Per-step mode approves every landed action
+       ;; 3. Per-step mode approves every landed input; the pointer's way there is none
        (or (not= :per-step approval)
            (>= (count (filter #(and (not= :cua.live_control (:rule %)) (:ok %)) (:approvals w)))
-               (count (:landed w))))
+               (count (remove #(= [:move] (keys (:action %))) (:landed w)))))
        ;; 4. Done on a mutating run ALWAYS has verified evidence
        (or (not= :done (:status res))
            (zero? (:actions res))
@@ -358,46 +357,46 @@
              (zero? ms)
              (pos? ms)))))))
 
-(deftest session-daemon-real-unix-socket-integration
+(deftest a-running-session-hears-the-person-on-its-socket
   (let [dir (fs/create-temp-dir {:prefix "spejare-sess-"})
         sock (str (fs/path dir "session.sock"))
         started-p (promise)
         check-steer-p (promise)
         steered-seen (promise)
-        done-p (promise)
-        srv (session/serve!
-             sock
-             (fn [req hooks]
-               (deliver started-p true)
-               ;; Wait deterministically for steering & pause/abort signals via promise
-               (deref check-steer-p 2000 nil)
-               (deliver steered-seen ((:drain-steering! hooks)))
-               (let [res ((:wait-resume! hooks))
-                     r {:status (if (or ((:cancelled? hooks)) (= :abort (:op res))) :aborted :done)
-                        :goal (:goal req)}]
-                 (deliver done-p r)
-                 r))
-             {:block? false})]
+        paused-seen (promise)
+        run (future
+              (session/run!
+               sock {:task "t1" :mode :do :goal "demo"}
+               (fn [req hooks]
+                 (deliver started-p true)
+                 (deref check-steer-p 2000 nil)
+                 (deliver steered-seen ((:drain-steering! hooks)))
+                 (deliver paused-seen ((:paused? hooks)))
+                 (let [res ((:wait-resume! hooks) :pause-requested)]
+                   {:status (if (or ((:cancelled? hooks)) (= :abort (:op res))) :aborted :done)
+                    :goal (:goal req)}))))]
     (try
-      ;; serve! binds synchronously before returning, so socket is immediately ready
-      (is (false? (:running (session/request! sock {:op :status}))))
-      (let [started (session/request! sock {:op :start :mode :assisted-control :goal "demo"})]
-        (is (true? (:ok started)))
-        (is (true? (deref started-p 2000 false)))
-        (is (true? (session/active-session? sock)))
-        ;; Ordinary steer queues without cancelling
-        (let [st1 (session/request! sock {:op :steer :text "pick second tab"})]
-          (is (true? (:ok st1)))
-          (is (false? (:interrupt st1))))
-        (deliver check-steer-p true)
-        (is (= ["pick second tab"] (deref steered-seen 2000 nil)))
-        ;; Hush phrase interrupts and cancels cleanly
-        (let [st2 (session/request! sock {:op :steer :text "stop"})]
-          (is (true? (:ok st2)))
-          (is (true? (:interrupt st2))))
-        (is (= :aborted (:status (deref done-p 2000 nil)))))
+      (is (true? (deref started-p 2000 false)))
+      (is (true? (session/active-session? sock)))
+      (is (= "demo" (:goal (session/request! sock {:op :status}))))
+      (is (= :unknown-op (:error (session/request! sock {:op :start :goal "sneak" :mode :caged-background :cage-isolated true})))
+          "the socket steers a session; it starts none")
+      (is (= :session-running (:refusal (session/run! sock {:goal "second"} (fn [_ _] {:status :done}))))
+          "one session at a time")
+      (let [st1 (session/request! sock {:op :steer :text "pick second tab" :cursor [40 50]})]
+        (is (true? (:ok st1)))
+        (is (false? (:interrupt st1))))
+      (is (= :paused (:state (session/request! sock {:op :pause}))))
+      (deliver check-steer-p true)
+      (is (= ["pick second tab [pointing at 40,50]"] (deref steered-seen 2000 nil)))
+      (is (true? (deref paused-seen 2000 nil)) "a pause reaches the loop")
+      (let [st2 (session/request! sock {:op :steer :text "stop"})]
+        (is (true? (:ok st2)))
+        (is (true? (:interrupt st2))))
+      (is (= :aborted (:status (deref run 2000 nil))))
+      (is (false? (session/active-session? sock)) "the socket goes when the session does")
+      (is (thrown? clojure.lang.ExceptionInfo (session/request! sock {:op :status})))
       (finally
-        ((:close! srv))
         (fs/delete-tree dir))))
 
   ;; Thin contract check for MCP config snippet generation

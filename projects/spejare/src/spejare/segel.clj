@@ -149,11 +149,6 @@
 (defn disarm-agent-seat! [socket]
   (call-if-there socket 'segel.main/set-agent-seat! false))
 
-(defn focus-window!
-  "Focuses window ID directly in segel when supported."
-  [socket win-id]
-  (call-if-there socket 'segel.main/focus-window! win-id))
-
 (defn- dispatch-form [{:keys [move click button scroll drag keys]}]
   (cond
     drag (let [{:keys [from to] btn :button} drag
@@ -182,8 +177,10 @@
 
   When ALLOW-REBASE is true on a window-scoped action with SINCE-SEQ, WIN-RECT
   and TARGET-RECT, a changed hash whose damage since SINCE-SEQ is purely
-  off-target noise or a blinking caret rebases cleanly onto the fresh window
-  hash. Answers :ok, :stale or :dropped."
+  off-target noise or a blinking caret rebases onto the fresh window hash.
+  That hash is read before the damage, so the damage list covers every change
+  the hash holds, and any change after it makes the second try stale as well.
+  Answers :ok, :stale or :dropped."
   [socket {:keys [window hash since-seq win-rect target-rect allow-rebase]} action]
   (let [run-now (fn [expected]
                   (ctl socket
@@ -193,9 +190,9 @@
                        false))
         first-try (run-now hash)]
     (if (and (= :stale first-try) allow-rebase window since-seq win-rect target-rect)
-      (let [dmg (window-damage socket window since-seq)]
+      (let [fresh (:frame-hash (ctl socket (list 'segel.main/frame-state window)))
+            dmg (when fresh (window-damage socket window since-seq))]
         (if (and (map? dmg) (not (:missing dmg)) (damage-noise-only? win-rect target-rect dmg))
-          (let [fresh (:frame-hash (ctl socket (list 'segel.main/frame-state window)))]
-            (if fresh (run-now fresh) :stale))
+          (run-now fresh)
           :stale))
       first-try)))

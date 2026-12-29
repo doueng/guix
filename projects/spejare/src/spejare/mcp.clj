@@ -2,6 +2,8 @@
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.walk :as walk]
+            [spejare.agent :as agent]
+            [spejare.apps :as apps]
             [spejare.biogate :as biogate]
             [spejare.broker :as broker]
             [spejare.facts :as facts]
@@ -14,53 +16,7 @@
             [spejare.wire :as wire])
   (:import [java.util Base64]))
 
-(def off-limits
-  {:terminal ["kaj" "varvpopup" "foot" "ghostty" "alacritty" "kitty" "wezterm" "xterm" "tmux"]
-   :password-manager ["keepass" "keepassxc" "1password" "bitwarden" "pass" "gopass"]
-   :system-prompt ["polkit" "pinentry" "biogate" "greetd"]})
-
-(def editors ["code" "cursor" "emacs" "nvim" "vim" "zed" "intellij" "idea"])
-
-(defn- whole-word? [s word]
-  (boolean (re-find (re-pattern (str "(?<![\\p{L}\\p{N}])" word "(?![\\p{L}\\p{N}])")) s)))
-
-(defn off-limits-kind
-  [{:keys [class label]}]
-  (let [class (str/lower-case (str class))
-        title (str/lower-case (str label))]
-    (some (fn [[kind names]]
-            (when (some #(or (str/includes? class %) (whole-word? title %)) names) kind))
-          off-limits)))
-
-(defn- editor? [{:keys [class]}]
-  (let [class (str/lower-case (str class))]
-    (boolean (some #(whole-word? class %) editors))))
-
-(defn policy
-  "What an agent may do to WINDOWS, those one action touches: {:verdict :allow},
-  {:verdict :confirm} when each step needs its own biogate approval, or
-  {:verdict :refuse :refusal :reason}. A window nobody can name is nil and
-  refused, since it may be anything."
-  [windows]
-  (if-let [[id kind] (some #(when-let [k (off-limits-kind %)] [(:id %) k]) windows)]
-    {:verdict :refuse :refusal :off-limits-app
-     :reason (str id " is a " (str/replace (name kind) "-" " ") ", which agents may not control")}
-    (cond
-      (or (empty? windows) (some nil? windows))
-      {:verdict :refuse :refusal :unknown-window :reason "no known window is there"}
-      (some editor? windows) {:verdict :confirm}
-      :else {:verdict :allow})))
-
-(defn- private?
-  [w]
-  (or (:hidden w) (contains? #{:password-manager :system-prompt} (off-limits-kind w))))
-
-(defn- mask [w] (if (private? w) (assoc w :label "[hidden]" :hidden true) w))
-
 (defn- focused [{:keys [elements]}] (some #(when (:focused %) %) elements))
-
-(defn- window-at [{:keys [elements]} [px py]]
-  (last (filter (fn [{:keys [x y w h]}] (and (<= x px (+ x w -1)) (<= y py (+ y h -1)))) elements)))
 
 (defn- focused-region
   [{[out-w out-h] :output :as obs}]
@@ -70,69 +26,11 @@
           h (- (min out-h (+ y h)) y1)]
       (when (and (pos? w) (pos? h)) {:x x1 :y y1 :w w :h h}))))
 
-(defn- shows-private?
-  [{:keys [elements]} {:keys [x y w h]}]
-  (boolean (some #(and (private? %)
-                       (< (:x %) (+ x w)) (< x (+ (:x %) (:w %)))
-                       (< (:y %) (+ y h)) (< y (+ (:y %) (:h %))))
-                 elements)))
-
-(def ^:private chunk 16)
-(def ^:private frame-tries 5)
-
-(defn- escalate
-  [{:keys [do kind text] :as step}]
-  (if (= :type do)
-    (for [part (partition-all chunk (map vector (:keys step) text))]
-      {:do :press :keys (mapv first part) :kind :form-submit
-       :label (str "type \"" (apply str (map second part)) "\"")})
-    [(cond-> step (not= :payment-confirm kind) (assoc :kind :form-submit))]))
-
-(defn- guard
-  [{:keys [observe! act! approve!] :as port} confirmed]
-  (assoc port
-         :approve! (fn [rule payload]
-                     (approve! rule (cond-> payload (and confirmed (:host payload)) (assoc :host confirmed))))
-         :act! (fn [{:keys [window hash]} action]
-                 (loop [tries frame-tries]
-                   (let [obs (observe!)
-                         now (if window
-                               (some #(when (= window (:window %)) (:hash %)) (:elements obs))
-                               (:hash obs))
-                         {:keys [verdict refusal reason]}
-                         (policy [(if (:keys action) (focused obs) (window-at obs (or (:move action) (:cursor obs))))])]
-                     (cond
-                       (not= hash now) :stale
-                       (= :refuse verdict) (throw (ex-info (name refusal) {:refusal refusal :reason reason}))
-                       (and (= :confirm verdict) (not confirmed) (not (:move action)))
-                       (throw (ex-info "approval-required" {:refusal :approval-required
-                                                           :reason "a code editor came up; ask again"}))
-                       :else (let [answer (act! {:window nil :hash (:hash obs)} action)]
-                               (if (and (= :stale answer) (< 1 tries))
-                                 (recur (dec tries))
-                                 answer))))))))
-
-(defn- aim
-  [{:keys [locate]} obs {:keys [do target]}]
-  (if (= :click do)
-    (let [{:keys [rects]} (locate target obs)]
-      {:places (count rects)
-       :windows (vec (mapcat (fn [{:keys [id x y w h]}]
-                               (cons (window-at obs [(+ x (quot (or w 0) 2)) (+ y (quot (or h 0) 2))])
-                                     (when id (filter #(= id (:id %)) (:elements obs)))))
-                             rects))})
-    {:places 1 :windows [(focused obs)]}))
-
 (defn- control! [{:keys [observe!] :as port} task step]
-  (let [{:keys [places windows]} (aim port (observe!) step)
-        {:keys [verdict refusal reason]} (policy windows)]
-    (cond
-      (= :off-limits-app refusal) {:status :refused :refusal refusal :reason reason :actions 0}
-      (not= 1 places) {:status :refused :refusal :target-unclear :actions 0
-                       :reason (str places " places match: " (:target step))}
-      (= :refuse verdict) {:status :refused :refusal refusal :reason reason :actions 0}
-      (= :confirm verdict) (broker/control! (guard port (:class (some #(when (editor? %) %) windows))) task (escalate step))
-      :else (broker/control! (guard port nil) task [step]))))
+  (let [{:keys [refusal reason steps] guarded :port} (agent/admit port (observe!) step)]
+    (if refusal
+      {:status :refused :refusal refusal :reason reason :actions 0}
+      (broker/control! guarded task steps))))
 
 (defn- invalid! [message] (throw (ex-info message {:rpc -32602})))
 
@@ -145,7 +43,7 @@
   (let [{:keys [output elements]} (observe!)
         wanted (str/lower-case (or find ""))]
     {:output output
-     :windows (for [{:keys [id label class focused x y w h]} (map mask elements)
+     :windows (for [{:keys [id label class focused x y w h]} (map apps/mask elements)
                     :when (some #(str/includes? (str/lower-case (str %)) wanted) [label class])]
                 {:id id :title label :class class :focused (boolean focused) :geometry {:x x :y y :w w :h h}})}))
 
@@ -157,13 +55,13 @@
           region (focused-region obs)]
       (cond
         (nil? region) {:status :refused :refusal :unknown-window :reason "no window on the screen has the focus"}
-        (shows-private? obs region) {:status :refused :refusal :off-limits-app
+        (apps/private-in? obs region) {:status :refused :refusal :off-limits-app
                                      :reason "a password manager or system prompt is in view"}
         :else (let [png (capture! obs region)
                     after (observe!)]
                 (cond
                   (nil? png) {:status :failed :reason "segel capture took no picture"}
-                  (or (not= region (focused-region after)) (shows-private? after region))
+                  (or (not= region (focused-region after)) (apps/private-in? after region))
                   {:status :refused :refusal :stale-version :reason "the windows changed during the picture"}
                   :else {:status :done :png png}))))))
 
@@ -214,14 +112,14 @@
 
 (defn- run-tool [{:keys [port env]} tool args]
   (let [task (subs (str (random-uuid)) 0 8)
-        port (update (port task) :locate (fn [locate] (fn [prompt obs] (locate prompt (update obs :elements #(mapv mask %))))))]
+        port (port task)]
     (case tool
       "look" (look port args)
       "annotate" (broker/annotate! port (get args "prompt") {})
       "clear" (broker/clear! port)
       "click" (control! port task (only-step (str "click " (get args "target"))))
       "type" (let [text (get args "text")]
-               (control! port task {:do :type :text text
+               (control! port task {:do :type :text text :label (str "type " (pr-str text))
                                     :keys (or (keys/text text) (invalid! "text has a character no key here types"))}))
       "press" (control! port task (only-step (str "press " (get args "chord"))))
       "screenshot" (screenshot port env))))
@@ -293,10 +191,6 @@
           (.flush out)))
       (recur))))
 
-(defn- locate-tiers
-  [tiers private]
-  (cond-> tiers private (dissoc :local-vlm :d1 :ocr)))
-
 (defn- live-port
   [env task]
   (let [socket (segel/session-socket env)
@@ -305,10 +199,7 @@
         tiers (assoc tiers0 :observe! observe!)]
     {:observe! observe!
      :second-opinion (when (:local-vlm tiers) #(perceive/second-opinion tiers %))
-     :locate (fn [prompt obs]
-               (let [region (focused-region obs)
-                     private (or (nil? region) (shows-private? obs region))]
-                 (perceive/locate (locate-tiers tiers private) prompt obs nil)))
+     :locate (fn [prompt obs] (perceive/locate tiers prompt obs nil))
      :annotate! #(segel/set-annotations! socket %)
      :clear! #(segel/clear-annotations! socket)
      :arm! #(segel/arm-agent-seat! socket %)

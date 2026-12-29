@@ -1,7 +1,9 @@
 (ns spejare.session
-  "Persistent session daemon (`spejare-daemon`) listening on a private Unix
-  domain socket for mid-flight voice/text steering, pause/resume, abort, and
-  status queries."
+  "The person's line to a running `do` or `guide`. The process that runs the
+  loop listens on a private Unix socket for as long as it runs, and
+  `spejare steer`, `pause`, `resume`, `abort` and `status` talk to it. The
+  socket steers a session the person started; it cannot start one, or change
+  what the session may do."
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [clojure.edn :as edn]
@@ -13,6 +15,9 @@
            [java.nio ByteBuffer]
            [java.nio.channels Channels ServerSocketChannel SocketChannel]
            [java.nio.charset StandardCharsets]))
+
+(def ^:private resume-wait-ms 300000)
+(def ^:private answer-wait-ms 120000)
 
 (def hush-phrases
   #{"stop" "quiet" "hush" "silence" "shut up" "be quiet" "never mind" "nevermind"
@@ -37,9 +42,10 @@
       (str "/tmp/spejare-session-" (System/getProperty "user.name") ".sock")))
 
 (defn speak-via-tala!
-  "Best-effort redacted spoken reply via `tala`. Never throws if tala is absent."
+  "Says TEXT through `tala`, scrubbed, without waiting. Nothing happens when
+  tala is not there."
   [secrets text]
-  (let [clean (some-> text (redact/scrub secrets) str/trim not-empty)]
+  (let [clean (some-> text (redact/scrub secrets) (str/replace #"^[\s-]+" "") str/trim not-empty)]
     (when clean
       (future
         (try
@@ -47,28 +53,66 @@
           (catch Exception _ nil))))))
 
 (defn make-state
-  "Pure session coordinator state for one daemon instance (testable without sockets)."
   []
   (atom {:active nil
          :steering []
          :cancelled false
+         :pause-requested false
          :resume-promise nil
          :answer-promise nil
          :events []
          :last-result nil}))
 
 (defn- resolve-promise! [st k val]
-  (when-let [p (get @st k)]
-    (deliver p val)
-    (swap! st assoc k nil)))
+  (let [[old _] (swap-vals! st assoc k nil)]
+    (when-let [p (get old k)]
+      (deliver p val))))
+
+(defn- said
+  [{:keys [text cursor]}]
+  (if (and (= 2 (count cursor)) (every? integer? cursor))
+    (str text " [pointing at " (first cursor) "," (second cursor) "]")
+    text))
+
+(defn hooks
+  "What a loop asks of the session state ST: whether the person paused it or
+  called it off, what they said meanwhile, and the waits for them to resume
+  or to answer."
+  [st]
+  {:cancelled? #(true? (:cancelled @st))
+   :paused? #(true? (:pause-requested @st))
+   :has-steering? #(boolean (seq (:steering @st)))
+   :drain-steering! (fn []
+                      (let [[old _] (swap-vals! st assoc :steering [])]
+                        (mapv said (:steering old))))
+   :on-event! (fn [ev]
+                (swap! st (fn [s]
+                            (cond-> (update s :events #(vec (take-last 64 (conj % ev))))
+                              (= :paused (:event ev)) (assoc-in [:active :state] :paused)
+                              (= :resumed (:event ev)) (assoc-in [:active :state] :running)
+                              (= :ask (:event ev)) (assoc-in [:active :state] :asking)))))
+   :wait-resume! (fn [& [why]]
+                   (let [p (promise)
+                         now (swap! st assoc :resume-promise p)]
+                     (cond
+                       (:cancelled now) {:op :abort :reason :user-abort}
+                       (and (= :pause-requested why) (not (:pause-requested now))) {:op :resume}
+                       :else (deref p resume-wait-ms {:op :abort :reason :pause-timeout}))))
+   :wait-answer! (fn [_]
+                   (let [p (promise)
+                         now (swap! st assoc :answer-promise p)]
+                     (if (:cancelled now)
+                       {:cancelled true}
+                       (deref p answer-wait-ms {:cancelled true}))))})
 
 (defn handle-command!
-  "Processes one EDN control command against session state atom ST and optional
-  RUN-SESSION! callback (fn [req hooks]). Returns EDN reply map."
-  [st req & [run-session!]]
-  (let [op (:op req)]
-    (case op
-      :status
+  "One command of the person's, REQ, against the session state ST. Answers a
+  map with :ok."
+  [st req]
+  (let [op (:op req)
+        active? (some? (:active @st))]
+    (cond
+      (= :status op)
       (let [{:keys [active steering cancelled events last-result]} @st]
         {:ok true
          :running (boolean active)
@@ -81,147 +125,99 @@
          :recent-events (vec (take-last 10 events))
          :last-result last-result})
 
-      :steer
-      (let [text (str/trim (str (:text req)))
-            is-hush (hush? text)]
-        (cond
-          (not (:active @st))
-          {:ok false :error :no-active-session}
+      (not (#{:steer :pause :resume :abort} op))
+      {:ok false :error :unknown-op :op op}
 
-          is-hush
-          (do
-            (swap! st assoc :cancelled true)
-            (resolve-promise! st :resume-promise {:op :abort :reason :hush})
-            (resolve-promise! st :answer-promise {:cancelled true})
-            {:ok true :interrupt true :reason :hush})
+      (not active?)
+      {:ok false :error :no-active-session}
 
-          (:answer-promise @st)
-          (do
-            (resolve-promise! st :answer-promise {:text text})
-            {:ok true :answered true})
+      (or (= :abort op) (and (= :steer op) (hush? (:text req))))
+      (do
+        (swap! st assoc :cancelled true :pause-requested false)
+        (resolve-promise! st :resume-promise {:op :abort :reason (if (= :abort op) :user-abort :hush)})
+        (resolve-promise! st :answer-promise {:cancelled true})
+        (if (= :abort op)
+          {:ok true :aborted true}
+          {:ok true :interrupt true :reason :hush}))
 
-          :else
-          (let [next (swap! st update :steering conj
-                            (cond-> {:text text}
-                              (:cursor req) (assoc :cursor (:cursor req))))]
+      (= :steer op)
+      (let [text (str/trim (str (:text req)))]
+        (if (:answer-promise @st)
+          (do (resolve-promise! st :answer-promise {:text text})
+              {:ok true :answered true})
+          (let [next (swap! st update :steering conj (cond-> {:text text}
+                                                        (:cursor req) (assoc :cursor (:cursor req))))]
             {:ok true :queued (count (:steering next)) :interrupt false})))
 
-      :pause
-      (if-not (:active @st)
-        {:ok false :error :no-active-session}
-        (do
-          (swap! st assoc-in [:active :state] :paused)
-          {:ok true :state :paused}))
+      (= :pause op)
+      (do
+        (swap! st #(-> % (assoc :pause-requested true) (assoc-in [:active :state] :paused)))
+        {:ok true :state :paused})
 
-      :resume
-      (if-not (:active @st)
-        {:ok false :error :no-active-session}
-        (do
-          (swap! st assoc-in [:active :state] :running)
-          (resolve-promise! st :resume-promise {:op :resume :note (:note req)})
-          {:ok true :state :running}))
-
-      :abort
-      (if-not (:active @st)
-        {:ok false :error :no-active-session}
-        (do
-          (swap! st assoc :cancelled true)
-          (resolve-promise! st :resume-promise {:op :abort :reason :user-abort})
-          (resolve-promise! st :answer-promise {:cancelled true})
-          {:ok true :aborted true}))
-
-      :start
-      (cond
-        (:active @st)
-        {:ok false :error :session-already-running :task (get-in @st [:active :task])}
-
-        (not run-session!)
-        {:ok false :error :no-runner}
-
-        :else
-        (let [task (or (:task req) (subs (str (random-uuid)) 0 8))
-              hooks {:cancelled? #(true? (:cancelled @st))
-                     :has-steering? #(boolean (seq (:steering @st)))
-                     :drain-steering! (fn []
-                                        (let [items (:steering @st)]
-                                          (swap! st assoc :steering [])
-                                          (mapv :text items)))
-                     :on-event! (fn [ev]
-                                  (swap! st (fn [s]
-                                              (cond-> (update s :events #(vec (take-last 64 (conj % ev))))
-                                                (= :paused (:event ev)) (assoc-in [:active :state] :paused)
-                                                (= :resumed (:event ev)) (assoc-in [:active :state] :running)
-                                                (= :ask (:event ev)) (assoc-in [:active :state] :asking)))))
-                     :wait-resume! (fn []
-                                     (let [p (promise)]
-                                       (swap! st assoc :resume-promise p)
-                                       (deref p 300000 {:op :abort :reason :pause-timeout})))
-                     :wait-answer! (fn [_]
-                                     (let [p (promise)]
-                                       (swap! st assoc :answer-promise p)
-                                       (deref p 120000 {:cancelled true})))}]
-          (swap! st assoc
-                 :active {:task task :mode (:mode req) :goal (:goal req) :state :running}
-                 :steering []
-                 :cancelled false
-                 :events []
-                 :last-result nil)
-          (future
-            (let [res (try (run-session! (assoc req :task task) hooks)
-                           (catch Exception e {:status :failed :reason (ex-message e)}))]
-              (swap! st assoc :active nil :last-result res :resume-promise nil :answer-promise nil)))
-          {:ok true :task task :state :running}))
-
-      {:ok false :error :unknown-op :op op})))
+      :else
+      (do
+        (swap! st #(-> % (assoc :pause-requested false) (assoc-in [:active :state] :running)))
+        (resolve-promise! st :resume-promise {:op :resume :note (:note req)})
+        {:ok true :state :running}))))
 
 (defn- write-line! [^SocketChannel ch ^String s]
   (let [buf (ByteBuffer/wrap (.getBytes (str s "\n") StandardCharsets/UTF_8))]
     (while (.hasRemaining buf) (.write ch buf))))
 
 (defn serve!
-  "Starts the Unix domain socket server at PATH. Returns a map with :close! and
-  :state (blocks only when :block? is true)."
-  [path run-session! & [{:keys [block?] :or {block? true}}]]
-  (let [st (make-state)
+  "Listens at PATH for commands against ST until :close! is called."
+  [path st]
+  (fs/delete-if-exists path)
+  (let [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)
         running (atom true)]
-    (fs/delete-if-exists path)
-    (let [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
-      (.bind server (UnixDomainSocketAddress/of (str path)))
-      (let [accept-loop
-            (fn []
+    (.bind server (UnixDomainSocketAddress/of (str path)))
+    (future
+      (try
+        (while @running
+          (let [client (.accept server)]
+            (future
               (try
-                (while @running
-                  (let [client (.accept server)]
-                    (future
-                      (try
-                        (with-open [ch client
-                                    in (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) StandardCharsets/UTF_8))]
-                          (when-let [line (.readLine in)]
-                            (let [req (try (edn/read-string line) (catch Exception _ nil))
-                                  reply (if (map? req)
-                                          (handle-command! st req run-session!)
-                                          {:ok false :error :malformed-edn})]
-                              (write-line! ch (pr-str reply)))))
-                        (catch Exception _ nil)))))
-                (catch Exception _ nil)
-                (finally
-                  (try (.close server) (catch Exception _ nil))
-                  (fs/delete-if-exists path))))]
-        (if block?
-          (do (accept-loop) {:state st})
-          (let [f (future (accept-loop))]
-            {:state st
-             :future f
-             :close! (fn []
-                       (reset! running false)
-                       (try (.close server) (catch Exception _ nil))
-                       (fs/delete-if-exists path))}))))))
+                (with-open [ch client
+                            in (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) StandardCharsets/UTF_8))]
+                  (when-let [line (.readLine in)]
+                    (let [req (try (edn/read-string line) (catch Exception _ nil))]
+                      (write-line! ch (pr-str (if (map? req)
+                                                (handle-command! st req)
+                                                {:ok false :error :malformed-edn}))))))
+                (catch Exception _ nil)))))
+        (catch Exception _ nil)))
+    {:close! (fn []
+               (reset! running false)
+               (try (.close server) (catch Exception _ nil))
+               (fs/delete-if-exists path))}))
+
+(defn run!
+  "Runs one session here, (RUN-SESSION! req hooks), and listens at PATH for
+  the person while it runs. Refused when another session already listens
+  there. A socket that cannot be bound costs the steering, not the session."
+  [path req run-session!]
+  (if (wire/listening? path)
+    {:status :refused :refusal :session-running
+     :reason (str "another spejare session is running; `spejare abort` ends it")}
+    (let [st (make-state)
+          server (try (serve! path st) (catch java.io.IOException _ nil))]
+      (swap! st assoc :active (assoc (select-keys req [:task :mode :goal]) :state :running))
+      (try
+        (let [result (run-session! req (hooks st))]
+          (swap! st assoc :active nil :last-result result)
+          result)
+        (finally
+          (when server ((:close! server))))))))
 
 (defn request!
-  "Sends one EDN command map to a running spejare-daemon at PATH."
+  "Sends one command, MSG, to the session that listens at PATH."
   ([path msg] (request! path msg 5000))
   ([path msg timeout-ms]
-   (edn/read-string (wire/ask path (pr-str msg) timeout-ms))))
+   (try
+     (edn/read-string (wire/ask path (pr-str msg) timeout-ms))
+     (catch java.io.IOException _
+       (throw (ex-info "no spejare session is running: `spejare do` or `spejare guide` starts one"
+                       {:error :unavailable}))))))
 
 (defn active-session?
   [path]

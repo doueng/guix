@@ -1,6 +1,7 @@
 (ns spejare.local
   (:require [clojure.string :as str]
-            [spejare.keys :as keys]))
+            [spejare.keys :as keys]
+            [spejare.risk :as risk]))
 
 (defn words [s] (re-seq #"[\p{L}\p{N}]+" (str/lower-case (str s))))
 
@@ -66,11 +67,24 @@
       (some #{"this" "focused" "active" "current"} asked) (filterv :focused elements)
       :else [])))
 
+(defn named-window
+  "The one window PROMPT asks for by name, when it says that it means a window
+  (window, app, pane) and every other word it names is in that window's title
+  or class. Such a prompt needs no model and no picture. Nil when it quotes
+  text, names something no window holds, or fits several."
+  [prompt elements]
+  (let [asked (words prompt)
+        named (distinct (remove filler asked))]
+    (when (and (some #{"window" "windows" "app" "pane"} asked)
+               (seq named)
+               (empty? (quotes prompt))
+               (not-any? #{"every" "all" "each"} asked))
+      (let [holds? (fn [e] (every? (set (words (str (:label e) " " (:class e)))) named))
+            [hit & more] (filter holds? elements)]
+        (when (and hit (not more)) hit)))))
+
 (def step-help
   "steps separated by ';' or 'then': click TARGET | move TARGET | type TEXT | press CHORD (TARGET is a window's name or X,Y)")
-
-(def ^:private submits #"(?i)\b(submit|send|publish|post|confirm|delete|sign|apply|accept)\b")
-(def ^:private pays #"(?i)\b(pay|payment|buy|purchase|checkout|order|subscribe)\b")
 
 (def ^:private separator #";|(?i),?\s+then\s+(?=(?:click|move|type|press)\b)")
 
@@ -78,16 +92,11 @@
   (let [[_ verb arg] (re-matches #"(?s)(?i)(click|move|type|press)\s+(.+)" s)
         verb (some-> verb str/lower-case)]
     (case verb
-      "click" {:do :click :target arg
-               :kind (cond (re-find pays arg) :payment-confirm
-                           (re-find submits arg) :form-submit
-                           :else :pointer-click)
-               :amount (re-find #"[$€£]?\d+(?:\.\d\d)?(?:\s?(?:usd|eur|sek|gbp))?" (str/lower-case (or (second (re-find #"(?i)\bfor\s+(.+)" arg)) "")))}
+      "click" {:do :click :target arg :kind (risk/click-kind arg) :amount (risk/spoken-amount arg)}
       "move" {:do :move :target arg}
       "type" (when-let [ks (keys/text arg)] {:do :type :keys ks :label (str "type " (pr-str arg))})
       "press" (when-let [k (keys/chord arg)]
-                {:do :press :keys [k] :label (str "press " (str/lower-case arg))
-                 :kind (if (keys/enter? k) :form-submit :key-chord)})
+                {:do :press :keys [k] :label (str "press " (str/lower-case arg)) :kind (risk/key-kind k)})
       nil)))
 
 (defn steps

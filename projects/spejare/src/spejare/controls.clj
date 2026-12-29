@@ -4,19 +4,11 @@
   commitment boundaries for `spejare.broker` / `spejare-gate`."
   (:require [clojure.string :as str]
             [spejare.keys :as keys]
-            [spejare.redact :as redact]))
+            [spejare.redact :as redact]
+            [spejare.risk :as risk]))
 
 (def ^:private secret-control-re
   #"(?i)\b(?:passw(?:or)?d|passcode|pin|cvv|cvc|security\s+code|secret|api[\s_-]?key|token|credit\s+card|card\s+number)\b")
-
-(def ^:private submits-re
-  #"(?i)\b(submit|send|publish|post|confirm|delete|remove|sign|apply|accept|revoke|transfer)\b")
-
-(def ^:private pays-re
-  #"(?i)\b(pay|payment|buy|purchase|checkout|place\s+order|order|subscribe|donate)\b")
-
-(def ^:private amount-re
-  #"(?:[$€£]\s*\d+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?\s*(?:usd|eur|sek|gbp|kr))")
 
 (defn- escape-quoted [s]
   (-> (str s)
@@ -171,9 +163,6 @@
   (when (and (number? x) (number? y) (number? w) (number? h) (pos? w) (pos? h))
     [(long (+ x (quot w 2))) (long (+ y (quot h 2)))]))
 
-(defn- extract-amount [s]
-  (some-> (re-find amount-re (str/lower-case (str s))) str/trim))
-
 (defn- lookup-control
   "Strictly resolve (:id, :name, optional :row) against NORMALIZED controls.
   Never falls back to fuzzy matching if index, name, or row disagrees."
@@ -216,7 +205,7 @@
     (if-let [k (keys/chord chord)]
       {:broker [{:do :press :keys [k]
                  :label (str "press " (str/lower-case chord))
-                 :kind (if (keys/enter? k) :form-submit :key-chord)}]
+                 :kind (risk/key-kind k)}]
        :meta []}
       {:error :invalid-key-chord :chord chord})
 
@@ -225,13 +214,10 @@
         found
         (case op
           :press
-          (let [kind (cond
-                       (re-find pays-re name) :payment-confirm
-                       (re-find submits-re name) :form-submit
-                       :else :pointer-click)
+          (let [kind (risk/click-kind name)
                 c (click-step control kind (str "press \"" name "\"")
                               (when (= :payment-confirm kind)
-                                {:amount (extract-amount name)}))]
+                                {:amount (risk/amount name)}))]
             (if (:error c) c {:broker [(:ok c)] :meta []}))
 
           :check
@@ -251,14 +237,15 @@
               (nil? ks) {:error :untypeable-text :id (:id control) :name name}
               :else
               {:broker (cond-> [(:ok c)
-                                {:do :press :keys [sel-all] :kind :key-chord :label "select all"}
-                                {:do :press :keys [bs] :kind :key-chord :label "clear field"}
-                                {:do :type :keys ks :kind :key-type
-                                 :label (if (secret-control? control)
-                                          (str "type [redacted] into \"" name "\"")
-                                          (str "fill \"" name "\""))}]
+                                {:do :press :keys [sel-all] :kind (risk/key-kind sel-all) :label "select all"}
+                                {:do :press :keys [bs] :kind (risk/key-kind bs) :label "clear field"}
+                                (cond-> {:do :type :keys ks :kind :key-type
+                                         :label (if (secret-control? control)
+                                                  (str "type [redacted] into \"" name "\"")
+                                                  (str "fill \"" name "\""))}
+                                  (not (secret-control? control)) (assoc :text value))]
                          (= op :enter)
-                         (conj {:do :press :keys [enter-k] :kind :form-submit :label "press enter"}))
+                         (conj {:do :press :keys [enter-k] :kind (risk/key-kind enter-k) :label "press enter"}))
                :meta []}))
 
           :choose
@@ -270,8 +257,9 @@
               (nil? ks) {:error :untypeable-text :id (:id control) :name name}
               :else
               {:broker [(:ok c)
-                        {:do :type :keys ks :kind :key-type :label (str "choose \"" value "\"")}
-                        {:do :press :keys [enter-k] :kind :key-chord :label "confirm choice"}]
+                        {:do :type :keys ks :text value :kind :key-type :label (str "choose \"" value "\"")}
+                        {:do :press :keys [enter-k] :kind (risk/key-kind enter-k)
+                         :label (str "press enter to choose \"" value "\"")}]
                :meta []}))
 
           :password
@@ -291,7 +279,7 @@
                :meta []}))
 
           :buy
-          (let [amount (extract-amount item)
+          (let [amount (risk/amount item)
                 label (str "buy: " item " via \"" name "\"")
                 c (click-step control :payment-confirm label
                               (cond-> {:item item}
@@ -323,3 +311,19 @@
      (if-not (:ok parsed)
        parsed
        (resolve-steps (:steps parsed) controls opts)))))
+
+(defn from-windows
+  "The numbered snapshot of an observation's windows, for a desktop that has
+  no control tree to offer. A private window keeps its number and its place,
+  and loses its name."
+  [{:keys [elements]}]
+  (normalize-controls
+   (map-indexed
+    (fn [i {:keys [label class x y w h hidden]}]
+      {:id (inc i)
+       :role :window
+       :name (if hidden "[hidden]" (or (not-empty label) (not-empty class) (str "window-" (inc i))))
+       :row (when (and (not hidden) (not-empty class) (not= label class)) class)
+       :rect {:x x :y y :w w :h h}
+       :secret (boolean hidden)})
+    elements)))

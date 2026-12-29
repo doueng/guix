@@ -1,7 +1,9 @@
 (ns spejare.broker
-  "The host broker: turns a prompt into proposals and runs only what
-  spejare-gate allows. The world is a map of functions (a port), so the same
-  code runs against segel and biogate or against a simulation:
+  "The host broker: the only code that sends input. Every front end, the
+  command line, the planner of `do` and the MCP server, hands it steps as
+  data, and it runs only what spejare-gate allows. The world is a map of
+  functions (a port), so the same code runs against segel and biogate or
+  against a simulation:
 
     :observe!   -> an observation (spejare.segel/observation)
     :locate     prompt obs -> {:tier :rects}
@@ -17,7 +19,8 @@
     :audit!     n facts -> nil"
   (:require [clojure.string :as str]
             [spejare.gate :as gate]
-            [spejare.local :as local]))
+            [spejare.local :as local]
+            [spejare.risk :as risk]))
 
 (def session-ttl-s 120)
 (def ^:private settle-polls 40)
@@ -107,6 +110,18 @@
   [obs e]
   (if (:hash e) {:window (:window e) :hash (:hash e)} {:window nil :hash (:hash obs)}))
 
+(defn aim-point
+  "Where a rect is clicked: its :at, else its middle."
+  [{:keys [x y w h at]}]
+  (or at [(+ x (quot (or w 0) 2)) (+ y (quot (or h 0) 2))]))
+
+(defn seen
+  "What RECT was found under on OBS: the window at its aim and that window's
+  hash. A step that carries it with its :rect runs only while the same window
+  still shows the same thing there."
+  [obs rect]
+  (scope obs (local/window-at obs (aim-point rect))))
+
 (defn- hash-now
   [obs {:keys [window]}]
   (or (when window (some #(when (= window (:window %)) (:hash %)) (:elements obs)))
@@ -122,25 +137,31 @@
         next
         (recur next (dec n))))))
 
-(def ^:private rule-of
-  {:form-submit :cua.submit :payment-confirm :cua.payment :credential-inject :cua.credential})
+(def ^:private vetted-kinds #{:pointer-click :pointer-scroll :pointer-drag :key-type :key-chord})
 
 (defn- vet
-  [{:keys [second-opinion]} obs on {:keys [kind label] :as step}]
-  (if (and second-opinion
-           (#{:pointer-click :key-type :key-chord} kind)
-           (not= :ordinary (second-opinion {:app (:class on) :window (:label on) :step (if (= :pointer-click kind) (str "click " label) label)
-                                            :nearby (vec (take 8 (keep :label (remove #(= (:id on) (:id %)) (:elements obs)))))})))
+  "STEP, or STEP as a submit when it needs an approval of its own after all:
+  the session asks for one at every step, or the second opinion does not call
+  it ordinary. A step that already commits, and a pointer that only moves,
+  stay as they are."
+  [{:keys [second-opinion]} {:keys [every-step]} obs on {:keys [kind label] :as step}]
+  (cond
+    (not (vetted-kinds kind)) step
+    every-step (assoc step :kind :form-submit :escalated true)
+    (and second-opinion
+         (not= :ordinary (second-opinion {:app (:class on) :window (:label on) :step (if (= :pointer-click kind) (str "click " label) label)
+                                          :nearby (vec (take 8 (keep :label (remove #(= (:id on) (:id %)) (:elements obs)))))})))
     (assoc step :kind :form-submit :escalated true)
-    step))
+    :else step))
 
 (defn- clip
   [label]
-  (if (< 80 (count label)) (str (subs label 0 79) "…") label))
+  (let [label (str label)]
+    (if (< 80 (count label)) (str (subs label 0 79) "…") label)))
 
 (defn- rebase-context
   [obs on target-rect {:keys [kind escalated]}]
-  (when (and (:hash on) (:damage-seq obs) (not (rule-of kind)) (not escalated))
+  (when (and (:hash on) (:damage-seq obs) (not (risk/rule-of kind)) (not escalated))
     (cond-> {:since-seq (:damage-seq obs)
              :win-rect (select-keys on [:x :y :w :h])
              :allow-rebase true}
@@ -149,6 +170,7 @@
 (defn- attempt!
   [{:keys [observe! act! approve! now-ms audit!]} {:keys [task deadline n]} planned {:keys [kind action label amount escalated] :as step}]
   (let [t0 (now-ms)
+        rule (risk/rule-of kind)
         ask (fn [cap]
               (let [now (observe!)
                     session (gate/enter-mode :assisted-control (< (now-ms) deadline))]
@@ -158,9 +180,10 @@
                                 :preempted (preempted? now) :valid-cap cap})
                   session)))
         first-answer (ask false)
-        approval (when (and (= :approval-required first-answer) (rule-of kind) (< (now-ms) deadline))
-                   (approve! (rule-of kind) {:task-id task :host "desktop" :action-label (clip label)
-                                             :state-hash (:hash planned) :amount amount}))
+        approval (when (and (= :approval-required first-answer) rule (< (now-ms) deadline))
+                   (approve! rule {:task-id task :host "desktop" :action-label (clip label)
+                                   :state-hash (:hash planned) :amount amount
+                                   :vault-entry (when (= :credential-inject kind) (clip label))}))
         decision (if (:ok approval) (ask true) first-answer)
         i (swap! n inc)]
     (audit! i {:spejare/mode :assisted-control :spejare/kind kind
@@ -169,7 +192,7 @@
                :spejare/escalated escalated
                :spejare/step-ms (- (now-ms) t0)})
     (when (not= :ok decision) (refuse! decision (:reason approval)))
-    (case (act! (cond-> planned (or (rule-of kind) escalated) (dissoc :allow-rebase)) action)
+    (case (act! (cond-> planned (or rule escalated) (dissoc :allow-rebase)) action)
       :ok nil
       :stale (refuse! :stale-version)
       (refuse! (if (preempted? (observe!)) :human-preempted :executor-failed)))))
@@ -177,20 +200,26 @@
 (defn- place [element] (select-keys element [:id :x :y :w :h]))
 
 (defn- reach!
-  [{:keys [locate] :as port} session target]
+  "Moves the pointer to what STEP aims at, its :target as the tiers find it or
+  the :rect it brings, and answers what is there once the pointer has
+  arrived. A :rect comes with :seen, and is refused when its window no longer
+  shows what it was found on."
+  [{:keys [locate] :as port} session {:keys [target rect] was :seen}]
   (let [start (settle port (constantly nil))
-        {:keys [rects tier ocr-ms]} (locate target start)
+        {:keys [rects tier ocr-ms]} (if rect {:rects [rect] :tier :given} (locate target start))
         _ (when (not= 1 (count rects)) (refuse! :target-unclear (str (count rects) " places match: " target)))
-        {:keys [x y w h at]} (first rects)
         [out-w out-h] (:output start)
-        [tx ty] (or at [(+ x (quot (or w 0) 2)) (+ y (quot (or h 0) 2))])
+        [tx ty] (aim-point (first rects))
+        _ (when-not (and (integer? tx) (integer? ty) (< -1 tx out-w) (< -1 ty out-h))
+            (refuse! :invalid-action "the target is off the screen"))
         under (local/window-at start [tx ty])
+        _ (when (and rect (not= was (scope start under)))
+            (refuse! :stale-version "the screen changed since the target was found"))
         target-rect (when under
                       {:x (max 0 (- tx (:x under) 8))
                        :y (max 0 (- ty (:y under) 8))
                        :w 16 :h 16})
         move-step {:kind :pointer-move :action {:move [tx ty]}}]
-    (when-not (and (< -1 tx out-w) (< -1 ty out-h)) (refuse! :invalid-action "the target is off the screen"))
     ((:audit! port) @(:n session) (cond-> {:spejare/tier tier}
                                     (some? ocr-ms) (assoc :spejare/ocr-ms ocr-ms)))
     (attempt! port session (merge (scope start under) (rebase-context start under target-rect move-step)) move-step)
@@ -208,64 +237,124 @@
         on (focused obs)]
     {:obs obs :on on :scope (scope obs on)}))
 
+(defn- pointer-aim
+  [port]
+  (let [under #(when-let [at (:cursor %)] (local/window-at % at))
+        obs (settle port under)
+        on (under obs)]
+    {:obs obs :on on :scope (scope obs on)}))
+
 (defn- type!
   [port session keys label & [kind]]
   (let [step-kind (or kind :key-type)
-        chunks (if (= :credential-inject step-kind) [keys] (partition-all type-chunk keys))]
+        whole? (or (= :credential-inject step-kind) (:every-step session))
+        chunks (if whole? [keys] (partition-all type-chunk keys))]
     (reduce (fn [vetted chunk]
               (let [{:keys [obs on scope]} (key-aim port)
                     step {:kind step-kind :action {:keys chunk} :label label}]
                 (attempt! port session scope
-                          (if (and vetted (= vetted (:id on))) step (vet port obs on step)))
+                          (if (and vetted (= vetted (:id on))) step (vet port session obs on step)))
                 (:id on)))
             nil chunks)))
 
-(defn- run-step! [port session {:keys [do target keys label kind amount]}]
-  (let [go! (fn [{:keys [obs on scope target-rect]} step]
-              (let [vetted (vet port obs on step)]
-                (attempt! port session (merge scope (rebase-context obs on target-rect vetted)) vetted)))]
-    (case do
-      :move (reach! port session target)
-      :click (go! (reach! port session target)
-                  {:kind kind :action {:click left-button} :label (or label target) :amount amount})
-      :type (type! port session keys label kind)
-      :press (go! (key-aim port) {:kind kind :action {:keys keys} :label label}))))
+(def ^:private buttons #{272 273 274})
 
-(defn control!
-  "Runs STEPS (spejare.local/steps) as TASK, one approved session long. The
-  first refusal ends it."
-  [{:keys [observe! approve! arm! disarm! now-ms audit!] :as port} task steps]
-  (let [n (atom 0)
-        acted (atom 0)
-        port (assoc port :act! (fn [planned action]
-                                 (let [answer ((:act! port) planned action)]
-                                   (when (= :ok answer) (swap! acted inc))
-                                   answer)))
-        finish (fn [m] (assoc m :actions @acted))
-        obs (observe!)]
+(defn- point? [p] (and (vector? p) (= 2 (count p)) (every? integer? p)))
+
+(defn- run-step! [port session {:keys [do target rect keys label kind amount button dx dy from to] :as step}]
+  (let [go! (fn [{:keys [obs on scope target-rect]} step]
+              (let [vetted (vet port session obs on step)]
+                (attempt! port session (merge scope (rebase-context obs on target-rect vetted)) vetted)))
+        button (or button left-button)]
+    (when-not (buttons button) (refuse! :invalid-action "no such pointer button"))
+    (case do
+      :move (reach! port session step)
+      :click (go! (reach! port session step)
+                  {:kind (or kind :pointer-click) :action {:click button} :label (or label target) :amount amount})
+      :scroll (do
+                (when-not (and (number? dx) (number? dy)) (refuse! :invalid-action "scroll takes two numbers"))
+                (go! (if (or target rect) (reach! port session step) (pointer-aim port))
+                     {:kind :pointer-scroll :action {:scroll [(double dx) (double dy)]} :label (or label "scroll")}))
+      :drag (do
+              (when-not (and (point? from) (point? to)) (refuse! :invalid-action "drag takes two points"))
+              (let [{:keys [obs] :as there} (reach! port session (assoc step :rect {:x (first from) :y (second from)}))
+                    [out-w out-h] (:output obs)]
+                (when-not (and (< -1 (first to) out-w) (< -1 (second to) out-h))
+                  (refuse! :invalid-action "the drag ends off the screen"))
+                (go! there {:kind :pointer-drag :action {:drag {:from from :to to :button button}} :label (or label "drag")})))
+      :type (type! port session keys label kind)
+      :press (go! (key-aim port) {:kind kind :action {:keys keys} :label label})
+      (refuse! :invalid-action (str "no such step: " do)))))
+
+(defn open!
+  "Asks for one live session for TASK: biogate's approval, then segel's agent
+  seat armed with its token. {:ok true :session s}, or {:ok false :refusal
+  :reason}. OPTS: :every-step, so that each step asks for an approval of its
+  own; :resume, an earlier session whose counts go on."
+  [{:keys [observe! approve! arm! disarm! now-ms audit!]} task {:keys [every-step resume]}]
+  (let [obs (observe!)]
     (if-not (and (gate/hash-hex (:hash obs)) (:seat obs))
-      (finish {:status :refused :refusal :unavailable
-               :reason "this segel has no frame hash or agent seat, so control cannot be made safe"})
+      {:ok false :refusal :unavailable
+       :reason "this segel has no frame hash or agent seat, so control cannot be made safe"}
       (let [deadline (+ (now-ms) (* 1000 session-ttl-s))
             approval (approve! :cua.live_control {:task-id task :ttl-s session-ttl-s})
             decision (gate/enter-mode :assisted-control (:ok approval))]
         (audit! 0 {:spejare/mode :assisted-control :spejare/approved (boolean (:ok approval))
                    :spejare/refusal (when (not= :ok decision) decision)})
         (if (not= :ok decision)
-          (finish {:status :refused :refusal decision :reason (:reason approval)})
-          (try
-            (let [answer (arm! (:token approval))]
-              (when (:missing answer) (refuse! :unavailable "this segel has no agent seat"))
-              (when-let [why (:refused answer)] (refuse! :approval-required (str "segel: " why))))
-            (when-let [warm! (:warm-batch! port)]
-              (let [targets (vec (keep :target steps))]
-                (when (>= (count targets) 2)
-                  (warm! targets (settle port (constantly nil))))))
-            (doseq [s steps] (run-step! port {:task task :deadline deadline :n n} s))
-            (finish {:status :done})
-            (catch clojure.lang.ExceptionInfo e
-              (if-let [r (:refusal (ex-data e))]
-                (finish (cond-> {:status :refused :refusal r}
-                          (:reason (ex-data e)) (assoc :reason (:reason (ex-data e)))))
-                (throw e)))
-            (finally (disarm!))))))))
+          {:ok false :refusal decision :reason (:reason approval)}
+          (let [answer (arm! (:token approval))
+                refused (cond (:missing answer) [:unavailable "this segel has no agent seat"]
+                              (:refused answer) [:approval-required (str "segel: " (:refused answer))])]
+            (if-let [[refusal reason] refused]
+              (do (disarm!) {:ok false :refusal refusal :reason reason})
+              {:ok true
+               :session {:task task :deadline deadline :every-step (boolean every-step)
+                         :n (or (:n resume) (atom 0))
+                         :acted (or (:acted resume) (atom 0))}})))))))
+
+(defn step!
+  "Runs one STEP of SESSION: {:ok true}, or {:ok false :refusal :reason} at
+  the first thing that holds it back. A step is {:do :click|:move|:scroll
+  :target} or the same with :rect and :seen, {:do :drag :from :to}, {:do :type
+  :keys} or {:do :press :keys}, with :kind, :label, :amount and :button."
+  [port {:keys [acted] :as session} step]
+  (let [port (update port :act! (fn [act!]
+                                  (fn [planned action]
+                                    (let [answer (act! planned action)]
+                                      (when (= :ok answer) (swap! acted inc))
+                                      answer))))]
+    (try
+      (run-step! port session step)
+      {:ok true}
+      (catch clojure.lang.ExceptionInfo e
+        (if-let [r (:refusal (ex-data e))]
+          (cond-> {:ok false :refusal r}
+            (:reason (ex-data e)) (assoc :reason (:reason (ex-data e))))
+          (throw e))))))
+
+(defn close!
+  "Ends SESSION: the agent seat is disarmed."
+  [{:keys [disarm!]} _session]
+  (disarm!))
+
+(defn control!
+  "Runs STEPS (spejare.local/steps) as TASK, one approved session long. The
+  first refusal ends it."
+  [port task steps]
+  (let [{:keys [ok session refusal reason]} (open! port task {})]
+    (if-not ok
+      {:status :refused :refusal refusal :reason reason :actions 0}
+      (try
+        (when-let [warm! (:warm-batch! port)]
+          (let [targets (vec (keep :target steps))]
+            (when (>= (count targets) 2)
+              (warm! targets (settle port (constantly nil))))))
+        (loop [[s & more] steps]
+          (if-not s
+            {:status :done :actions @(:acted session)}
+            (let [r (step! port session s)]
+              (if (:ok r)
+                (recur more)
+                (-> (dissoc r :ok) (assoc :status :refused :actions @(:acted session)))))))
+        (finally (close! port session))))))

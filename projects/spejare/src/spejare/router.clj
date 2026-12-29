@@ -6,7 +6,7 @@
   (:require [babashka.http-client :as http]
             [cheshire.core :as json]
             [clojure.walk :as walk]
-            [spejare.ctrl.protocol :as proto]
+            [spejare.apps :as apps]
             [spejare.perceive :as perceive]
             [spejare.prefs :as prefs]
             [spejare.redact :as redact])
@@ -104,9 +104,8 @@
       (if error
         {:ok false :error error :reason reason :route route}
         (let [clean-sys (when system (redact/scrub secrets system))
-              clean-msgs (scrub-deep secrets (if (and png (not private?))
-                                               (attach-image (vec messages) png)
-                                               (vec messages)))
+              clean-msgs (cond-> (scrub-deep secrets (vec messages))
+                           (and png (not private?)) (attach-image png))
               t0 (System/nanoTime)
               res (post-chat backend clean-sys clean-msgs max-tokens local?)
               ms (long (quot (- (System/nanoTime) t0) 1000000))]
@@ -115,12 +114,12 @@
             (assoc res :route route :ms ms)))))))
 
 (defn ground
-  "Routes UI grounding through perceive/locate, stripping cloud vision when a
-  private window is visible or privacy is :local-only."
+  "Grounds PROMPT through perceive/locate, which shows no tier a private
+  window. Under :local-only no cloud tier is asked at all, and none is while
+  a private window shows anywhere."
   [{:keys [tiers privacy]} prompt obs image]
-  (let [private? (or (= :local-only privacy) (proto/private-visible? obs nil))
-        safe-tiers (cond-> tiers private? (dissoc :d1 :jev))]
-    (perceive/locate safe-tiers prompt (proto/mask-private obs) image)))
+  (let [private? (or (= :local-only privacy) (apps/private-in? obs nil))]
+    (perceive/locate (cond-> tiers private? (dissoc :d1 :jev)) prompt obs image)))
 
 (defn verify-visual
   "Routes 2-image visual postcondition verification, refusing cloud egress when
