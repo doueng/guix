@@ -1,0 +1,57 @@
+#!/usr/bin/env snabb
+(ns notify-send
+  "Lightweight notify-send replacement in snabb speaking directly to segel's
+  in-process notification daemon via `segel ctl` (replaces libnotify in system profile)."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
+            [clojure.string :as str]))
+
+(defn- parse-args [args]
+  (loop [[a & more :as xs] args
+         opts {:print-id? false :id nil :urgency 1 :timeout-ms -1 :app nil :transient? false :pos []}]
+    (cond
+      (empty? xs) opts
+      (or (= a "-p") (= a "--print-id")) (recur more (assoc opts :print-id? true))
+      (or (= a "-r") (= a "--replace-id")) (recur (rest more) (assoc opts :id (parse-long (first more))))
+      (or (= a "-a") (= a "--app-name")) (recur (rest more) (assoc opts :app (first more)))
+      (or (= a "-t") (= a "--expire-time")) (recur (rest more) (assoc opts :timeout-ms (parse-long (first more))))
+      (or (= a "-u") (= a "--urgency"))
+      (let [u (case (some-> (first more) str/lower-case) "low" 0 "critical" 2 1)]
+        (recur (rest more) (assoc opts :urgency u)))
+      (or (= a "-i") (= a "--icon") (= a "-c") (= a "--category")) (recur (rest more) opts)
+      (or (= a "-h") (= a "--hint"))
+      (let [h (or (first more) "")]
+        (recur (rest more)
+               (if (str/includes? h "transient:1") (assoc opts :transient? true) opts)))
+      (= a "-e") (recur more (assoc opts :transient? true))
+      (= a "--") (update opts :pos into more)
+      (str/starts-with? a "-") (recur more opts)
+      :else (recur more (update opts :pos conj a)))))
+
+(defn -main [& args]
+  (let [{:keys [print-id? id urgency timeout-ms app transient? pos]} (parse-args args)
+        [summary body] pos]
+    (when-not summary
+      (binding [*out* *err*] (println "usage: notify-send [OPTIONS] <SUMMARY> [BODY]"))
+      (System/exit 1))
+    (let [expr (str "(segel.main/notify! " (pr-str summary) " " (pr-str (or body ""))
+                    (when id (str " :id " id))
+                    " :urgency " urgency
+                    " :timeout-ms " timeout-ms
+                    (when app (str " :app " (pr-str app)))
+                    (when transient? " :transient? true")
+                    ")")
+          segel (or (some-> (fs/which "segel") str) "/run/current-system/profile/bin/segel")
+          r (p/sh {:continue true :in ""} segel "ctl" expr)]
+      (if (zero? (:exit r))
+        (when print-id?
+          (let [v (try (edn/read-string (str/trim (:out r))) (catch Exception _ nil))
+                nid (if (map? v) (:value v) v)]
+            (println (or nid id 1))))
+        (do
+          (binding [*out* *err*] (println "notify-send:" (str/trim (str (:err r) (:out r)))))
+          (System/exit 1))))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

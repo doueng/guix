@@ -2,14 +2,11 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand packages antigravity-cli)
   #:use-module (engstrand packages bombadil)
-  #:use-module (engstrand packages cloudflare-cf)
-  #:use-module (engstrand packages colab-cli)
   #:use-module (engstrand packages snabb)
   #:use-module (engstrand packages github-cli)
   #:use-module (engstrand packages pandoc)
   #:use-module (engstrand packages pi-coding-agent)
   #:use-module (engstrand packages quint)
-  #:use-module (engstrand packages hyperfine)
   #:use-module (engstrand packages uv)
   #:use-module (gnu home services)
   #:use-module (gnu packages)
@@ -17,8 +14,8 @@
   #:export (feature-familiar-development))
 
 (define %development-home-packages
-  (cons* %bb antigravity-cli bombadil cloudflare-cf colab-cli github-cli pi-coding-agent quint quint-language-server
-         hyperfine pandoc uv
+  (cons* %bb antigravity-cli bombadil github-cli pi-coding-agent quint quint-language-server
+         pandoc uv
          (map specification->package
               '("curl"
                 "file"

@@ -195,9 +195,8 @@
            "desktop/build/antigravity/threads-test.bb"]
    :checks ["snabb desktop/build/antigravity/threads-test.bb"]}
   {:name "colab cli"
-   :paths ["modules/engstrand/packages/colab-cli.scm" "docs/colab-cli.html"]
-   :slow ["guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)'"
-          "$(guix build -L modules -e '(@ (engstrand packages colab-cli) colab-cli)')/bin/colab version"]}
+   :paths ["desktop/bin/colab" "docs/colab-cli.html"]
+   :checks ["snabb desktop/bin/colab version"]}
   {:name "updates"
    :paths ["pins.lock" "modules/engstrand/packages/pins.scm" "modules/engstrand/packages/latest.scm"
            "desktop/bin/updates" "desktop/lib/updates/**" "desktop/build/updates/**"]
@@ -420,10 +419,9 @@
    :paths ["desktop/build/quint/**" "modules/engstrand/packages/{quint,quint-language-server}.scm"]
    :checks ["cd desktop/build/quint && snabb test"]
    :slow ["snabb desktop/build/quint/lsp/test.bb"]}
-  {:name "cloudflare cf"
-   :paths ["modules/engstrand/packages/cloudflare-cf*.scm" "desktop/build/cloudflare-cf/**" "infra/cloudflare/guix-substitutes/deploy.bb"]
-   :checks ["guix build -d -L modules -e '(@ (engstrand packages cloudflare-cf) cloudflare-cf)'"]
-   :slow ["PATH=$(guix build -L modules -e '(@ (engstrand packages cloudflare-cf) cloudflare-cf)' | tail -1)/bin:$PATH snabb infra/cloudflare/guix-substitutes/deploy.bb --dry-run"]}
+  {:name "cloudflare deploy"
+   :paths ["infra/cloudflare/guix-substitutes/deploy.bb"]
+   :checks ["snabb infra/cloudflare/guix-substitutes/deploy.bb --dry-run"]}
   {:name "varv tern frontend"
    :paths ["modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
    :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e"]
@@ -511,7 +509,7 @@
             "snabb desktop/build/biogate/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages biogate) biogate)'"]}
   {:name "desktop scripts"
-   :paths ["desktop/bin/{claude,claude-bridge-cli,connect-airpods,custom-launcher,dmabuf-snapshot,notify-replace,oilfm,system-info}"
+   :paths ["desktop/bin/{claude,claude-bridge-cli,connect-airpods,custom-launcher,dmabuf-snapshot,hyperfine,notify-replace,notify-send,oilfm,system-info,xdg-open}"
            "desktop/lib/airpods.clj" "desktop/build/desktop-scripts/**"]
    :checks ["snabb desktop/build/desktop-scripts/test.bb"]}
   {:name "malm verify"

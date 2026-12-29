@@ -32,7 +32,6 @@
                      '("bluez"
                        "sway"
                        "polkit-gnome"
-                       "libnotify"
                        "adwaita-icon-theme")))))
 
 ;; Full path: reconfigure evaluates this as root, so $HOME would not be the user's.

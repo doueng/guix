@@ -1,0 +1,79 @@
+#!/usr/bin/env snabb
+(ns hyperfine
+  "Minimal hyperfine-compatible command benchmarker in snabb.
+  Supports -N/--shell=none, -w/--warmup, -r/--runs, -n/--command-name,
+  and --export-json FILE."
+  (:require [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str]))
+
+(defn- parse-cmd [s shell?]
+  (if shell?
+    ["sh" "-c" s]
+    ;; Split respecting single/double quotes when -N / --shell=none is set.
+    (let [toks (re-seq #"'[^']*'|\"[^\"]*\"|\S+" s)]
+      (mapv (fn [t]
+              (if (and (>= (count t) 2)
+                       (or (and (str/starts-with? t "'") (str/ends-with? t "'"))
+                           (and (str/starts-with? t "\"") (str/ends-with? t "\""))))
+                (subs t 1 (dec (count t)))
+                t))
+            toks))))
+
+(defn- time-one [argv]
+  (let [t0 (System/nanoTime)
+        {:keys [exit err]} (apply p/sh {:out :discard :err :string :continue true} argv)
+        dt (/ (- (System/nanoTime) t0) 1e9)]
+    (when-not (zero? exit)
+      (throw (ex-info (str "Command exited with " exit ": " (str/join " " argv) "\n" err) {:exit exit})))
+    dt))
+
+(defn- stats [xs]
+  (let [s (vec (sort xs))
+        n (count s)
+        mean (/ (reduce + 0.0 s) n)
+        med (if (odd? n)
+              (nth s (quot n 2))
+              (/ (+ (nth s (dec (quot n 2))) (nth s (quot n 2))) 2.0))
+        var (if (> n 1)
+              (/ (reduce + 0.0 (map #(let [d (- % mean)] (* d d)) s)) (dec n))
+              0.0)]
+    {:mean mean :median med :min (first s) :max (peek s) :stddev (Math/sqrt var) :times (vec xs)}))
+
+(defn- parse-args [args]
+  (loop [[a & more :as xs] args
+         opts {:shell? true :warmup 0 :runs 10 :export-json nil :names [] :cmds []}]
+    (cond
+      (empty? xs) opts
+      (or (= a "-N") (= a "--shell=none")) (recur more (assoc opts :shell? false))
+      (or (= a "-w") (= a "--warmup")) (recur (rest more) (assoc opts :warmup (parse-long (first more))))
+      (or (= a "-r") (= a "--runs")) (recur (rest more) (assoc opts :runs (parse-long (first more))))
+      (or (= a "-n") (= a "--command-name")) (recur (rest more) (update opts :names conj (first more)))
+      (= a "--export-json") (recur (rest more) (assoc opts :export-json (first more)))
+      (or (= a "-h") (= a "--help")) (do (println "usage: hyperfine [-N] [-w N] [-r N] [-n NAME] [--export-json FILE] CMD...") (System/exit 0))
+      (str/starts-with? a "-") (recur more opts)
+      :else (recur more (update opts :cmds conj a)))))
+
+(defn -main [& args]
+  (let [{:keys [shell? warmup runs export-json names cmds]} (parse-args args)]
+    (when (empty? cmds)
+      (binding [*out* *err*] (println "hyperfine: no commands given"))
+      (System/exit 2))
+    (let [results
+          (vec
+           (map-indexed
+            (fn [i cmd]
+              (let [argv (parse-cmd cmd shell?)
+                    label (or (nth names i nil) cmd)]
+                (dotimes [_ warmup] (time-one argv))
+                (let [ts (vec (for [_ (range runs)] (time-one argv)))
+                      st (stats ts)]
+                  (println (format "Benchmark %d: %s\n  Time (mean ± σ): %8.1f ms ± %6.1f ms  [median: %.1f ms]"
+                                   (inc i) label (* 1000 (:mean st)) (* 1000 (:stddev st)) (* 1000 (:median st))))
+                  (assoc st :command cmd :name label))))
+            cmds))]
+      (when export-json
+        (spit export-json (json/generate-string {:results results} {:pretty true}))))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

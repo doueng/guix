@@ -68,14 +68,6 @@
   (rebuild "home"))
 
 (package
-  (name "colab-cli")
-  (version "0.8.1")
-  (hash "08zxs7y2lsq8wzplqv03zzi5kw1y4920s98l5w4gyw6rihdril80")
-  (check (github-release (repo "googlecolab/google-colab-cli") (prefix "v")))
-  (hash-mode source)
-  (rebuild "home"))
-
-(package
   (name "fd")
   (version "10.5.2")
   (hash "0ylhrwa9gbwsaxxz1w2a1iynrwa2smrnvw52xyc6svjq675m5sk3")
@@ -99,13 +91,6 @@
   (check (git-head (url "https://github.com/GravityLinux/scripts")))
   (apply manual)
   (rebuild "home" "system"))
-
-(package
-  (name "hyperfine")
-  (version "2.0.0")
-  (hash "1qdjwpzy795rh9f95y9mp5yad6fwjv7pjffj4hk2svznp0n1qngh")
-  (check (github-release (repo "sharkdp/hyperfine") (prefix "v")))
-  (rebuild "home"))
 
 (package
   (name "jujutsu")

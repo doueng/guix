@@ -1,0 +1,408 @@
+#!/usr/bin/env snabb
+(ns colab
+  "Lightweight Google Colab CLI in snabb (replaces the 1.3 GiB Python/LLVM colab-cli).
+  Speaks Google OAuth2 PKCE, the Colab /tun/m tunnel API, Jupyter Contents API,
+  and Jupyter Kernels WebSocket protocol directly."
+  (:require [babashka.fs :as fs]
+            [babashka.http-client :as http]
+            [babashka.http-client.websocket :as ws]
+            [cheshire.core :as json]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [org.httpkit.server :as srv])
+  (:import (java.net URLEncoder)
+           (java.security MessageDigest SecureRandom)
+           (java.util Base64 UUID)))
+
+(def version "0.1.0-snabb")
+(def colab-domain "https://colab.research.google.com")
+(def tun-endpoint "/tun/m")
+(def xssi-prefix ")]}'\n")
+
+(def oauth-client-id "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com")
+(def oauth-client-secret "d-FL95Q19q7MQmFpd7hHD0Ty")
+(def oauth-auth-uri "https://accounts.google.com/o/oauth2/auth")
+(def oauth-token-uri "https://oauth2.googleapis.com/token")
+(def oauth-scopes
+  ["openid"
+   "https://www.googleapis.com/auth/userinfo.profile"
+   "https://www.googleapis.com/auth/userinfo.email"
+   "https://www.googleapis.com/auth/cloud-platform"
+   "https://www.googleapis.com/auth/colaboratory"
+   "https://www.googleapis.com/auth/drive.file"])
+
+(defn- die [& xs]
+  (binding [*out* *err*] (apply println "colab:" xs))
+  (System/exit 1))
+
+(defn- cfg-dir []
+  (str (or (not-empty (System/getenv "XDG_CONFIG_HOME")) (str (fs/home) "/.config")) "/colab-cli"))
+
+(defn- state-dir []
+  (str (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (fs/home) "/.local/state")) "/colab"))
+
+(defn- token-file [] (str (cfg-dir) "/token.json"))
+(defn- sessions-file [] (str (state-dir) "/sessions.edn"))
+
+(defn- b64url [bs]
+  (.encodeToString (.withoutPadding (Base64/getUrlEncoder)) ^bytes bs))
+
+(defn- sha256 [s]
+  (.digest (MessageDigest/getInstance "SHA-256") (.getBytes (str s) "UTF-8")))
+
+(defn- random-verifier []
+  (let [bs (byte-array 32)]
+    (.nextBytes (SecureRandom.) bs)
+    (b64url bs)))
+
+(defn- url-enc [s] (URLEncoder/encode (str s) "UTF-8"))
+
+(defn- form-encode [m]
+  (str/join "&" (for [[k v] m :when (some? v)] (str (url-enc (name k)) "=" (url-enc v)))))
+
+(defn- import-keyring-token []
+  (let [kp (str (or (not-empty (System/getenv "XDG_DATA_HOME")) (str (fs/home) "/.local/share"))
+                "/python_keyring/keyring_pass.cfg")]
+    (when (fs/regular-file? kp)
+      (try
+        (let [txt (slurp kp)
+              [_ raw] (re-find #"(?ms)^\[google-colab-cli\].*?^oauth_token\s*=\s*(.+)$" txt)]
+          (when raw
+            (let [s (str/trim raw)
+                  decoded (try (String. (.decode (Base64/getDecoder) s) "UTF-8")
+                               (catch Exception _ s))]
+              (json/parse-string decoded true))))
+        (catch Exception _ nil)))))
+
+(defn- load-token []
+  (let [f (token-file)]
+    (cond
+      (fs/regular-file? f) (json/parse-string (slurp f) true)
+      :else (when-let [t (import-keyring-token)]
+              (fs/create-dirs (cfg-dir))
+              (spit f (json/generate-string t {:pretty true}))
+              (fs/set-posix-file-permissions f "rw-------")
+              t))))
+
+(defn- save-token! [tok]
+  (fs/create-dirs (cfg-dir))
+  (spit (token-file) (json/generate-string tok {:pretty true}))
+  (fs/set-posix-file-permissions (token-file) "rw-------")
+  tok)
+
+(defn- refresh-token! [tok]
+  (when-not (:refresh_token tok)
+    (die "token expired and no refresh_token; run `colab auth login`"))
+  (let [{:keys [status body]}
+        (http/post oauth-token-uri
+                   {:headers {"Content-Type" "application/x-www-form-urlencoded"}
+                    :body (form-encode {:client_id oauth-client-id
+                                        :client_secret oauth-client-secret
+                                        :refresh_token (:refresh_token tok)
+                                        :grant_type "refresh_token"})
+                    :throw false})]
+    (when-not (= 200 status)
+      (die "OAuth token refresh failed (HTTP" status "):" body))
+    (let [r (json/parse-string body true)
+          now (quot (System/currentTimeMillis) 1000)
+          merged (merge tok r {:expires_at (+ now (long (or (:expires_in r) 3500)))})]
+      (save-token! merged))))
+
+(defn- access-token []
+  (let [tok (or (load-token) (die "not signed in; run `colab auth login`"))
+        now (quot (System/currentTimeMillis) 1000)
+        exp (long (or (:expires_at tok) 0))]
+    (if (and (:token tok) (> exp (+ now 60)))
+      (:token tok)
+      (let [tok' (if (and (:access_token tok) (> exp (+ now 60)))
+                   tok
+                   (refresh-token! tok))]
+        (or (:access_token tok') (:token tok'))))))
+
+(defn- cmd-auth-login []
+  (let [verifier (random-verifier)
+        challenge (b64url (sha256 verifier))
+        state (str (UUID/randomUUID))
+        code-p (promise)
+        port (+ 18080 (mod (Math/abs (.hashCode state)) 20000))
+        redirect-uri (str "http://localhost:" port "/")
+        stop! (srv/run-server
+               (fn [req]
+                 (let [qs (or (:query-string req) "")
+                       params (into {} (for [kv (str/split qs #"&")
+                                             :let [[k v] (str/split kv #"=" 2)]
+                                             :when (and k v)]
+                                         [k (java.net.URLDecoder/decode v "UTF-8")]))]
+                   (when (= state (get params "state"))
+                     (deliver code-p (get params "code")))
+                   {:status 200
+                    :headers {"Content-Type" "text/plain"}
+                    :body "Signed in to colab. You can close this tab.\n"}))
+               {:ip "127.0.0.1" :port port})
+        auth-url (str oauth-auth-uri "?"
+                      (form-encode {:client_id oauth-client-id
+                                    :redirect_uri redirect-uri
+                                    :response_type "code"
+                                    :scope (str/join " " oauth-scopes)
+                                    :access_type "offline"
+                                    :prompt "consent"
+                                    :state state
+                                    :code_challenge challenge
+                                    :code_challenge_method "S256"}))]
+    (println "Open this URL to sign in:")
+    (println auth-url)
+    (let [code (deref code-p 180000 nil)]
+      (stop!)
+      (when-not code (die "timed out waiting for OAuth callback"))
+      (let [{:keys [status body]}
+            (http/post oauth-token-uri
+                       {:headers {"Content-Type" "application/x-www-form-urlencoded"}
+                        :body (form-encode {:client_id oauth-client-id
+                                            :client_secret oauth-client-secret
+                                            :code code
+                                            :code_verifier verifier
+                                            :redirect_uri redirect-uri
+                                            :grant_type "authorization_code"})
+                        :throw false})]
+        (when-not (= 200 status)
+          (die "token exchange failed (HTTP" status "):" body))
+        (let [r (json/parse-string body true)
+              now (quot (System/currentTimeMillis) 1000)]
+          (save-token! (assoc r :expires_at (+ now (long (or (:expires_in r) 3500)))))
+          (println "Signed in successfully."))))))
+
+(defn- strip-xssi [s]
+  (if (and (string? s) (str/starts-with? s xssi-prefix))
+    (subs s (count xssi-prefix))
+    s))
+
+(defn- colab-req
+  ([method path] (colab-req method path {}))
+  ([method path {:keys [query headers body]}]
+   (let [q (assoc (or query {}) :authuser "0")
+         url (str colab-domain path "?" (form-encode q))
+         hdrs (merge {"Authorization" (str "Bearer " (access-token))
+                      "Accept" "application/json"
+                      "X-Colab-Client-Agent" "colab-cli"}
+                     headers)
+         req (cond-> {:method method :uri url :headers hdrs :throw false}
+               body (assoc :body body)
+               (and (= method :post) (nil? body)) (assoc :body "{}"))
+         {:keys [status] rb :body} (http/request req)]
+     (when-not (and status (<= 200 status 299))
+       (die (str/upper-case (name method)) path "failed (HTTP" status "):" (str/trim (str rb))))
+     (let [clean (strip-xssi rb)]
+       (when-not (str/blank? clean) (json/parse-string clean true))))))
+
+(defn- load-sessions []
+  (let [f (sessions-file)]
+    (if (fs/regular-file? f) (or (edn/read-string (slurp f)) {}) {})))
+
+(defn- save-sessions! [m]
+  (fs/create-dirs (state-dir))
+  (spit (sessions-file) (pr-str m))
+  m)
+
+(defn- uuid->nbh [u]
+  (let [s (str/replace (str u) "-" "_")]
+    (str s (apply str (repeat (max 0 (- 44 (count s))) ".")))))
+
+(defn- resolve-session [name-or-ep]
+  (let [local (load-sessions)
+        s (or (get local name-or-ep)
+              (some (fn [[_ v]] (when (= (:endpoint v) name-or-ep) v)) local)
+              (when (nil? name-or-ep) (val (first local))))]
+    (when-not s (die "unknown session:" name-or-ep))
+    s))
+
+(defn- cmd-usage []
+  (let [ccu (colab-req :get (str tun-endpoint "/ccu-info"))
+        bal (or (:currentBalance ccu) (:current_balance ccu) 0.0)
+        rate (or (:consumptionRateHourly ccu) (:consumption_rate_hourly ccu) 0.0)]
+    (println (format "balance: %.2f units (rate: %.2f/hr)" (double bal) (double rate)))))
+
+(defn- cmd-sessions []
+  (let [local (load-sessions)
+        by-ep (into {} (for [[n s] local] [(:endpoint s) n]))
+        resp (colab-req :get (str tun-endpoint "/assignments"))
+        asgns (or (:assignments resp) [])]
+    (if (empty? asgns)
+      (println "No active sessions.")
+      (doseq [a asgns
+              :let [ep (:endpoint a)
+                    nm (get by-ep ep ep)]]
+        (println (format "[%s] %s (%s %s)" nm ep (or (:variant a) "cpu") (or (:accelerator a) "NONE")))))))
+
+(defn- cmd-new [{:keys [session gpu tpu high-ram?]}]
+  (let [sname (or session (str "s-" (quot (System/currentTimeMillis) 1000)))
+        nbh (uuid->nbh (UUID/randomUUID))
+        q (cond-> {:nbh nbh}
+            gpu (assoc :variant "gpu" :accelerator (str/upper-case gpu))
+            tpu (assoc :variant "tpu" :accelerator (str/upper-case tpu))
+            high-ram? (assoc :shape "hm"))
+        g (colab-req :get (str tun-endpoint "/assign") {:query q})
+        res (if (:endpoint g)
+              g
+              (colab-req :post (str tun-endpoint "/assign")
+                         {:query q :headers {"X-Goog-Colab-Token" (:token g)}}))
+        ep (:endpoint res)
+        rpi (:runtimeProxyInfo res)
+        entry {:name sname :endpoint ep :url (:url rpi) :token (:token rpi)}]
+    (when-not (and ep (:url rpi) (:token rpi))
+      (die "assign returned unexpected payload:" (pr-str res)))
+    (save-sessions! (assoc (load-sessions) sname entry))
+    (println (format "[%s] %s ready (%s)" sname ep (:url rpi)))))
+
+(defn- cmd-stop [{:keys [session]}]
+  (let [local (load-sessions)
+        ep (or (:endpoint (get local session)) session)]
+    (when-not ep (die "stop requires -s <session-or-endpoint>"))
+    (let [g (colab-req :get (str tun-endpoint "/unassign/" ep))]
+      (colab-req :post (str tun-endpoint "/unassign/" ep)
+                 {:headers {"X-Goog-Colab-Token" (:token g)}}))
+    (save-sessions! (into {} (remove (fn [[k v]] (or (= k session) (= (:endpoint v) ep))) local)))
+    (println "Stopped" ep)))
+
+(defn- contents-req [sess method path {:keys [query body]}]
+  (let [clean (str/replace (or path "") #"^/+" "")
+        url (str (str/replace (:url sess) #"/+$" "") "/api/contents/" clean
+                 "?" (form-encode (merge {:authuser "0" :colab-runtime-proxy-token (:token sess)} query)))
+        {:keys [status] rb :body}
+        (http/request (cond-> {:method method :uri url :throw false}
+                        body (assoc :headers {"Content-Type" "application/json"}
+                                    :body (json/generate-string body))))]
+    (when-not (and status (<= 200 status 299))
+      (die "contents" (name method) clean "failed (HTTP" status "):" (str/trim (str rb))))
+    (when-not (str/blank? rb) (json/parse-string rb true))))
+
+(defn- cmd-ls [{:keys [session]} path]
+  (let [sess (resolve-session session)
+        data (contents-req sess :get (or path "") {})]
+    (if (= "directory" (:type data))
+      (doseq [item (:content data)] (println (:name item)))
+      (println (:name data)))))
+
+(defn- cmd-upload [{:keys [session]} local-path remote-path]
+  (let [sess (resolve-session session)
+        b64 (.encodeToString (Base64/getEncoder) (fs/read-all-bytes local-path))
+        fname (last (str/split remote-path #"/"))]
+    (contents-req sess :put remote-path
+                  {:body {:name fname :path remote-path :type "file"
+                          :format "base64" :content b64 :chunk 1}})
+    (println "Uploaded" local-path "->" remote-path)))
+
+(defn- cmd-download [{:keys [session]} remote-path local-path]
+  (let [sess (resolve-session session)
+        data (contents-req sess :get remote-path {:query {:content "1"}})
+        fmt (:format data)
+        content (:content data)
+        bs (case fmt
+             "base64" (.decode (Base64/getDecoder) (str content))
+             "json" (.getBytes (json/generate-string content {:pretty true}) "UTF-8")
+             (.getBytes (str content) "UTF-8"))]
+    (when-let [p (fs/parent local-path)] (fs/create-dirs p))
+    (fs/write-bytes local-path bs)
+    (println "Downloaded" remote-path "->" local-path)))
+
+(defn- cmd-rm [{:keys [session]} remote-path]
+  (contents-req (resolve-session session) :delete remote-path {})
+  (println "Removed" remote-path))
+
+(defn- ensure-kernel! [sess]
+  (let [base (str/replace (:url sess) #"/+$" "")
+        q (form-encode {:authuser "0" :colab-runtime-proxy-token (:token sess)})
+        list-r (http/get (str base "/api/kernels?" q) {:throw false})
+        ks (when (= 200 (:status list-r)) (json/parse-string (:body list-r) true))]
+    (if (seq ks)
+      (:id (first ks))
+      (let [r (http/post (str base "/api/kernels?" q)
+                         {:headers {"Content-Type" "application/json"}
+                          :body (json/generate-string {:name "python3"})
+                          :throw false})]
+        (when-not (<= 200 (:status r) 299)
+          (die "failed to start kernel (HTTP" (:status r) "):" (:body r)))
+        (:id (json/parse-string (:body r) true))))))
+
+(defn- cmd-exec [{:keys [session file timeout]} code-arg]
+  (let [sess (resolve-session session)
+        code (if file (slurp file) code-arg)
+        _ (when-not code (die "exec requires -f FILE or CODE"))
+        kid (ensure-kernel! sess)
+        msg-id (str (UUID/randomUUID))
+        ws-url (str (str/replace (str/replace (:url sess) #"/+$" "") #"^https://" "wss://")
+                    "/api/kernels/" kid "/channels?"
+                    (form-encode {:authuser "0" :colab-runtime-proxy-token (:token sess)}))
+        done (promise)
+        err-flag (atom false)
+        sock (ws/websocket
+              {:uri ws-url
+               :on-message
+               (fn [_ data _]
+                 (let [m (try (json/parse-string (str data) true) (catch Exception _ nil))
+                       pid (get-in m [:parent_header :msg_id])
+                       mt (:msg_type m)
+                       c (:content m)]
+                   (when (= pid msg-id)
+                     (case mt
+                       "stream" (do (print (:text c)) (flush))
+                       "execute_result" (when-let [t (get-in c [:data :text/plain])] (println t))
+                       "error" (do (reset! err-flag true)
+                                   (binding [*out* *err*]
+                                     (println (str (:ename c) ": " (:evalue c)))))
+                       "status" (when (= "idle" (:execution_state c)) (deliver done :ok))
+                       nil))))
+               :on-error (fn [_ e] (reset! err-flag true) (deliver done [:err e]))
+               :on-close (fn [_ _ _] (deliver done :closed))})]
+    (ws/send! sock (json/generate-string
+                    {:header {:msg_id msg-id :username "colab" :session (str (UUID/randomUUID))
+                              :msg_type "execute_request" :version "5.3"}
+                     :parent_header {}
+                     :metadata {}
+                     :content {:code code :silent false :store_history true
+                               :user_expressions {} :allow_stdin false}
+                     :channel "shell"}))
+    (let [ms (if (and timeout (pos? timeout)) (* 1000 timeout) 3600000)
+          res (deref done ms :timeout)]
+      (try (ws/close! sock) (catch Exception _ nil))
+      (when (= :timeout res) (die "exec timed out"))
+      (when @err-flag (System/exit 1)))))
+
+(defn- parse-flags [args]
+  (loop [[a & more :as xs] args opts {} pos []]
+    (cond
+      (empty? xs) [opts pos]
+      (or (= a "-s") (= a "--session")) (recur (rest more) (assoc opts :session (first more)) pos)
+      (= a "--gpu") (recur (rest more) (assoc opts :gpu (first more)) pos)
+      (= a "--tpu") (recur (rest more) (assoc opts :tpu (first more)) pos)
+      (= a "--high-ram") (recur more (assoc opts :high-ram? true) pos)
+      (or (= a "-f") (= a "--file")) (recur (rest more) (assoc opts :file (first more)) pos)
+      (= a "--timeout") (recur (rest more) (assoc opts :timeout (parse-long (first more))) pos)
+      :else (recur more opts (conj pos a)))))
+
+(defn -main [& args]
+  (let [[cmd & rest-args] args
+        [opts pos] (parse-flags rest-args)]
+    (case cmd
+      ("version" "--version" "-v") (println "colab" version)
+      "auth" (case (first pos)
+               "login" (cmd-auth-login)
+               "status" (println (if (load-token) "signed in" "not signed in"))
+               (die "usage: colab auth [login|status]"))
+      "whoami" (let [{:keys [status body]}
+                     (http/get (str "https://oauth2.googleapis.com/tokeninfo?access_token=" (url-enc (access-token)))
+                               {:throw false})]
+                 (if (= 200 status) (println body) (die "tokeninfo failed:" body)))
+      "usage" (cmd-usage)
+      "sessions" (cmd-sessions)
+      "new" (cmd-new opts)
+      "stop" (cmd-stop opts)
+      "ls" (cmd-ls opts (first pos))
+      "upload" (cmd-upload opts (first pos) (second pos))
+      "download" (cmd-download opts (first pos) (second pos))
+      "rm" (cmd-rm opts (first pos))
+      "exec" (cmd-exec opts (first pos))
+      (do (println "usage: colab <version|auth|whoami|usage|sessions|new|stop|ls|upload|download|rm|exec> [args...]")
+          (when cmd (System/exit 2))))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))

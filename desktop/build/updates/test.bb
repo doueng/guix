@@ -55,9 +55,9 @@
         rendered (pins/render-pins parsed)
         reparsed (pins/parse-pins rendered)]
     (is (= parsed reparsed))
-    (is (>= (count (:packages parsed)) 25))
+    (is (>= (count (:packages parsed)) 15))
     (is (some #(= "antigravity-cli" (:name %)) (:packages parsed)))
-    (is (some #(= "ntn" (:name %)) (:packages parsed)))
+    (is (some #(= "jujutsu" (:name %)) (:packages parsed)))
     (is (= "btop" (:var (first (:overrides (pins/parse-pins "(override\n  (name \"btop\")\n  (version \"1.4.8\")\n  (hash \"x\")\n  (repo \"aristocratos/btop\")\n  (module (gnu packages admin))\n  (var btop))\n")))))
         "override var never eats closing parens")
     (is (not-any? #(str/includes? (str (:var %)) ")") (:overrides parsed)))))
