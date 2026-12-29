@@ -1061,6 +1061,9 @@
          "mkdir -p \"$(dirname \"$lock\")\"\n"
          "exec 9>>\"$lock\"\n"
          "flock 9\n"
+         "if [ -w '/run/root-helper/requests' ] && touch \"/run/root-helper/requests/heavy-$$\" 2>/dev/null; then\n"
+         "  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^0::/heavy/' \"/proc/$$/cgroup\" 2>/dev/null && break; sleep 0.05; done\n"
+         "fi\n"
          "export " held-var "=1\n"
          (if (= tool "bazel")
            (str "if [ -z \"${BAZEL_NO_RUNNER:-}\" ]; then\n"
