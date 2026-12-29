@@ -113,6 +113,16 @@ test "sgtg2 headless render invariants: Studio 3-column (Obsidian + FT), hunk, X
     try std.testing.expect(snap1.meta.span_count > 10);
     try std.testing.expect(snap1.meta.rect_count >= 5);
     try std.testing.expectEqual(@as(u32, 0xFF11111B), snap1.meta.bg_rgba);
+    // Regression invariant: every span baseline y_px must leave full ascender & descender room inside its clip rect,
+    // and Retina scale (192/120 = 1.6x) must scale font_px proportionally (>= 16px physical).
+    for (snap1.slot.spans[0..snap1.meta.span_count]) |sp| {
+        const fp: f32 = @floatFromInt(sp.font_px);
+        const clip_top: f32 = @floatFromInt(sp.clip_y);
+        const clip_bot: f32 = @floatFromInt(@as(i32, sp.clip_y) + @as(i32, sp.clip_h));
+        try std.testing.expect(sp.font_px >= 16);
+        try std.testing.expect(sp.y_px - fp * 0.80 >= clip_top - 1.5);
+        try std.testing.expect(sp.y_px + fp * 0.25 <= clip_bot + 1.5);
+    }
 
     // Toggle FT Warm Broadsheet (#fff1e5) and open Evidence hunk drill-down
     _ = try app.handleKey(.{ .char = 't' });

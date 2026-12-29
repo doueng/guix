@@ -1,12 +1,16 @@
 //! 120Hz SGTG v2 renderer for Proofroom:
 //! 1) 3-Column Studio (Deck Rail · Evidence & Hunk/X-Ray Canvas · Inline Interrogation Chat)
 //!    in Catppuccin Obsidian dark (#11111b/#1e1e2e) + FT Warm Broadsheet (#fff1e5) light mode.
-//! 2) Floating `Cmd+I` Glass Lens single-line quick-capture bar (`760x150`).
+//! 2) Floating `Cmd+I` Glass Lens single-line quick-capture bar (`760x150` logical).
+//!
+//! Coordinate contract with `segel/src/native/draw_list.zig`:
+//! - All coordinates, sizes, and `font_px` are in PHYSICAL pixels (`logical * scale`).
+//! - `TextSpan.y_px` is the glyph BASELINE (`base_y`), so ascenders draw at `base_y - bearing_y`
+//!   (~0.82 * font_px above `y_px`) and descenders draw ~0.25 * font_px below `y_px`.
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const core = @import("studio_core_malm");
 const app_mod = @import("app.zig");
-const client = @import("client.zig");
 
 pub const Palette = struct {
     bg: u32,
@@ -28,7 +32,6 @@ pub const Palette = struct {
 
 pub fn paletteFor(theme: core.Theme) Palette {
     return switch (theme) {
-        // Catppuccin Obsidian (Mocha Crust/Base)
         .obsidian => .{
             .bg = 0xFF11111B,
             .surface = 0xFF181825,
@@ -46,7 +49,6 @@ pub fn paletteFor(theme: core.Theme) Palette {
             .diff_del_bg = 0x26F38BA8,
             .modal_bg = 0xF5181825,
         },
-        // FT Warm Broadsheet (#fff1e5)
         .ft => .{
             .bg = 0xFFFFF1E5,
             .surface = 0xFFFCE7D6,
@@ -67,6 +69,18 @@ pub fn paletteFor(theme: core.Theme) Palette {
     };
 }
 
+inline fn sc(logical: f32, scale: f32) f32 {
+    return @round(logical * scale);
+}
+
+inline fn fpx(logical: f32, scale: f32) u16 {
+    return @intFromFloat(@max(10.0, @round(logical * scale)));
+}
+
+pub fn leftColWidth(fw: f32, scale: f32) f32 {
+    return @min(sc(340, scale), @max(sc(230, scale), fw * 0.22));
+}
+
 fn addRect(slot: *sgtg2.FrameSlot, x: f32, y: f32, w: f32, h: f32, fill: u32, border: u32, bw: f32, r: f32, layer: u8) void {
     const idx = slot.meta.rect_count;
     if (idx >= sgtg2.MAX_RECTS or w <= 0 or h <= 0) return;
@@ -85,10 +99,13 @@ fn addRect(slot: *sgtg2.FrameSlot, x: f32, y: f32, w: f32, h: f32, fill: u32, bo
     slot.meta.rect_count = idx + 1;
 }
 
-fn addSpanClipped(
+/// Place a text span whose visual TOP is `y_top` (physical px).
+/// Computes the proper font baseline (`y_top + 0.82 * font_px`) for `segel`'s glyph
+/// renderer and sets a generous clip rect covering full ascenders and descenders.
+fn addSpanTop(
     slot: *sgtg2.FrameSlot,
     x: f32,
-    y: f32,
+    y_top: f32,
     max_w: f32,
     txt: []const u8,
     fg: u32,
@@ -105,13 +122,19 @@ fn addSpanClipped(
     const n = @min(txt.len, avail);
     @memcpy(slot.utf8_arena[off .. off + n], txt[0..n]);
     slot.meta.utf8_len = @intCast(off + n);
+
+    const fp: f32 = @floatFromInt(font_px);
+    const baseline_y = @round(y_top + fp * 0.82);
+    const clip_top = @max(0.0, @floor(y_top - fp * 0.18));
+    const clip_h = @min(32000.0, @ceil(fp * 1.48));
+
     slot.spans[sidx] = .{
-        .x_px = x,
-        .y_px = y,
-        .clip_x = @intFromFloat(@max(0, x)),
-        .clip_y = @intFromFloat(@max(0, y - 4)),
-        .clip_w = @intFromFloat(@min(max_w, 32000)),
-        .clip_h = @intCast(font_px + 12),
+        .x_px = @round(x),
+        .y_px = baseline_y,
+        .clip_x = @intFromFloat(@max(0.0, @floor(x - 2.0))),
+        .clip_y = @intFromFloat(clip_top),
+        .clip_w = @intFromFloat(@min(@max(8.0, max_w + 4.0), 32000.0)),
+        .clip_h = @intFromFloat(clip_h),
         .utf8_off = off,
         .utf8_len = @intCast(n),
         .font_px = font_px,
@@ -123,7 +146,7 @@ fn addSpanClipped(
     slot.meta.span_count = sidx + 1;
 }
 
-fn addWrappedProse(
+fn addWrappedText(
     slot: *sgtg2.FrameSlot,
     x: f32,
     start_y: f32,
@@ -136,15 +159,16 @@ fn addWrappedProse(
     face: sgtg2.FontFaceId,
     layer: u8,
 ) f32 {
-    const char_w: f32 = @as(f32, @floatFromInt(font_px)) * 0.56;
-    const max_chars: usize = @max(12, @as(usize, @intFromFloat(@floor(max_w / char_w))));
+    // JetBrains Mono advance is ~0.60 * font_px; use 0.62 for clean right breathing room.
+    const char_w: f32 = @as(f32, @floatFromInt(font_px)) * 0.62;
+    const max_chars: usize = @max(10, @as(usize, @intFromFloat(@floor(max_w / char_w))));
     var y = start_y;
     var paras = std.mem.splitScalar(u8, txt, '\n');
     while (paras.next()) |para| {
         if (y + line_h > max_y) break;
         const trimmed = std.mem.trim(u8, para, "\r");
         if (trimmed.len == 0) {
-            y += line_h * 0.5;
+            y += line_h * 0.45;
             continue;
         }
         var i: usize = 0;
@@ -153,12 +177,12 @@ fn addWrappedProse(
             var take = @min(rem.len, max_chars);
             if (take < rem.len) {
                 var back = take;
-                while (back > 8 and rem[back] != ' ') : (back -= 1) {}
+                while (back > 6 and rem[back] != ' ') : (back -= 1) {}
                 if (rem[back] == ' ') take = back;
             }
             const seg = std.mem.trim(u8, rem[0..take], " ");
             if (seg.len > 0) {
-                addSpanClipped(slot, x, y, max_w, seg, fg, font_px, face, layer);
+                addSpanTop(slot, x, y, max_w, seg, fg, font_px, face, layer);
                 y += line_h;
             }
             i += take;
@@ -175,12 +199,13 @@ pub fn drawFrame(
     height_logical: u32,
     scale_120: u32,
 ) void {
-    const scale: f32 = @as(f32, @floatFromInt(scale_120)) / 120.0;
+    const scale: f32 = @max(0.5, @as(f32, @floatFromInt(scale_120)) / 120.0);
     const phys_w: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(width_logical)) * scale))));
     const phys_h: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(height_logical)) * scale))));
     const fw: f32 = @floatFromInt(phys_w);
     const fh: f32 = @floatFromInt(phys_h);
     const pal = paletteFor(app.theme);
+    const base_px = fpx(14, scale);
 
     const slot = writer.beginFrame();
     slot.meta = .{
@@ -193,49 +218,53 @@ pub fn drawFrame(
         .phys_h = phys_h,
         .scale_num = @intCast(scale_120),
         .scale_den = 120,
-        .base_font_px = 19,
-        .cell_w = 11,
-        .cell_h = 24,
+        .base_font_px = base_px,
+        .cell_w = @intFromFloat(@round(@as(f32, @floatFromInt(base_px)) * 0.60)),
+        .cell_h = @intFromFloat(@round(@as(f32, @floatFromInt(base_px)) * 1.40)),
+        .asc = @intFromFloat(@round(@as(f32, @floatFromInt(base_px)) * 0.82)),
     });
 
     if (app.lens_mode) {
-        drawLens(slot, app, pal, fw, fh);
+        drawLens(slot, app, pal, fw, fh, scale);
     } else {
-        drawStudio(slot, app, pal, fw, fh);
+        drawStudio(slot, app, pal, fw, fh, scale);
     }
     _ = writer.commitFrame();
 }
 
-fn drawLens(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32) void {
-    const pad: f32 = 22;
-    addRect(slot, 6, 6, fw - 12, fh - 12, pal.surface, pal.border_focus, 2, 14, 0);
-    addSpanClipped(slot, pad, 20, fw - pad * 2, "PROOFROOM LENS · SILENT CAPTURE", pal.accent, 14, .mono_bold, 0);
+fn drawLens(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
+    const pad = sc(20, scale);
+    const m = sc(4, scale);
+    addRect(slot, m, m, fw - m * 2, fh - m * 2, pal.surface, pal.border_focus, sc(2, scale), sc(12, scale), 0);
+    addSpanTop(slot, pad, sc(16, scale), fw - pad * 2, "PROOFROOM LENS · SILENT CAPTURE", pal.accent, fpx(12, scale), .mono_bold, 0);
 
-    // Input field box
-    const box_y: f32 = 52;
-    const box_h: f32 = 54;
-    addRect(slot, pad, box_y, fw - pad * 2, box_h, pal.surface_alt, pal.border, 1, 8, 0);
+    const box_y = sc(44, scale);
+    const box_h = sc(52, scale);
+    const input_px = fpx(16, scale);
+    addRect(slot, pad, box_y, fw - pad * 2, box_h, pal.surface_alt, pal.border, sc(1, scale), sc(8, scale), 0);
+
+    const text_y = box_y + @round((box_h - @as(f32, @floatFromInt(input_px))) * 0.5);
     if (app.lens_input.items.len == 0) {
-        addSpanClipped(slot, pad + 14, box_y + 15, fw - pad * 2 - 28, "Describe work to dispatch, or press Shift+Enter to co-design a Brief...", pal.muted, 20, .prose_italic, 0);
+        addSpanTop(slot, pad + sc(12, scale), text_y, fw - pad * 2 - sc(24, scale), "Describe work to dispatch, or Shift+Enter to co-design...", pal.muted, input_px, .prose_italic, 0);
     } else {
-        addSpanClipped(slot, pad + 14, box_y + 15, fw - pad * 2 - 36, app.lens_input.items, pal.fg, 20, .prose_regular, 0);
-        const caret_x = @min(fw - pad - 18, pad + 14 + @as(f32, @floatFromInt(app.lens_input.items.len)) * 10.8);
-        addRect(slot, caret_x, box_y + 12, 2.5, 30, pal.accent, 0, 0, 1, 1);
+        addSpanTop(slot, pad + sc(12, scale), text_y, fw - pad * 2 - sc(32, scale), app.lens_input.items, pal.fg, input_px, .prose_regular, 0);
+        const char_w = @as(f32, @floatFromInt(input_px)) * 0.60;
+        const caret_x = @min(fw - pad - sc(14, scale), pad + sc(12, scale) + @as(f32, @floatFromInt(app.lens_input.items.len)) * char_w);
+        addRect(slot, caret_x, box_y + sc(10, scale), sc(2, scale), box_h - sc(20, scale), pal.accent, 0, 0, sc(1, scale), 1);
     }
 
-    // Hint strip
-    addSpanClipped(slot, pad, fh - 36, fw - pad * 2, app.statusText(), pal.muted, 15, .mono_regular, 0);
+    addSpanTop(slot, pad, fh - sc(34, scale), fw - pad * 2, app.statusText(), pal.muted, fpx(12, scale), .mono_regular, 0);
 }
 
-fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32) void {
-    const header_h: f32 = 46;
-    const status_h: f32 = 38;
+fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
+    const header_h = sc(44, scale);
+    const status_h = sc(36, scale);
     const body_y = header_h;
-    const body_h = @max(100, fh - header_h - status_h);
+    const body_h = @max(sc(100, scale), fh - header_h - status_h);
 
     // Top bar
-    addRect(slot, 0, 0, fw, header_h, pal.surface, pal.border, 1, 0, 0);
-    addSpanClipped(slot, 18, 12, 220, "PROOFROOM", pal.fg, 19, .prose_bold, 0);
+    addRect(slot, 0, 0, fw, header_h, pal.surface, pal.border, sc(1, scale), 0, 0);
+    addSpanTop(slot, sc(18, scale), sc(13, scale), sc(160, scale), "PROOFROOM", pal.fg, fpx(15, scale), .mono_bold, 0);
 
     var hdr_buf: [160]u8 = undefined;
     const hdr_meta = std.fmt.bufPrint(&hdr_buf, "◆ {d} proof   △ {d} choice   ◐ {d} working{s}", .{
@@ -244,67 +273,66 @@ fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw:
         app.state.working,
         if (app.state.frozen) "   [FROZEN]" else "",
     }) catch "";
-    addSpanClipped(slot, 180, 14, fw - 440, hdr_meta, if (app.state.frozen) pal.red else pal.muted, 16, .mono_regular, 0);
+    addSpanTop(slot, sc(165, scale), sc(15, scale), fw - sc(380, scale), hdr_meta, if (app.state.frozen) pal.red else pal.muted, fpx(13, scale), .mono_regular, 0);
 
     const theme_lbl = if (app.theme == .obsidian) "[t] Obsidian" else "[t] FT Paper";
-    addSpanClipped(slot, @max(220, fw - 230), 14, 210, theme_lbl, pal.muted, 15, .mono_regular, 0);
+    addSpanTop(slot, @max(sc(180, scale), fw - sc(170, scale)), sc(15, scale), sc(154, scale), theme_lbl, pal.muted, fpx(13, scale), .mono_regular, 0);
 
-    // 3-Column geometry: Left Deck (~20%, min 260px), Center Evidence (~46%), Right Chat (~34%)
-    const left_w: f32 = @min(360, @max(240, fw * 0.21));
-    const center_w: f32 = @max(320, (fw - left_w) * 0.56);
+    // 3-Column geometry
+    const left_w = leftColWidth(fw, scale);
+    const center_w = @max(sc(320, scale), (fw - left_w) * 0.56);
     const right_x = left_w + center_w;
-    const right_w = @max(220, fw - right_x);
+    const right_w = @max(sc(220, scale), fw - right_x);
 
-    // Column backgrounds + active focus top accent bar
-    addRect(slot, 0, body_y, left_w, body_h, pal.surface, pal.border, 1, 0, 0);
-    addRect(slot, left_w, body_y, center_w, body_h, pal.bg, pal.border, 1, 0, 0);
-    addRect(slot, right_x, body_y, right_w, body_h, pal.surface, pal.border, 1, 0, 0);
+    addRect(slot, 0, body_y, left_w, body_h, pal.surface, pal.border, sc(1, scale), 0, 0);
+    addRect(slot, left_w, body_y, center_w, body_h, pal.bg, pal.border, sc(1, scale), 0, 0);
+    addRect(slot, right_x, body_y, right_w, body_h, pal.surface, pal.border, sc(1, scale), 0, 0);
 
+    const bar_h = sc(3, scale);
     switch (app.col) {
-        .deck => addRect(slot, 0, body_y, left_w, 3, pal.border_focus, 0, 0, 0, 1),
-        .evidence => addRect(slot, left_w, body_y, center_w, 3, pal.border_focus, 0, 0, 0, 1),
-        .chat => addRect(slot, right_x, body_y, right_w, 3, pal.border_focus, 0, 0, 0, 1),
+        .deck => addRect(slot, 0, body_y, left_w, bar_h, pal.border_focus, 0, 0, 0, 1),
+        .evidence => addRect(slot, left_w, body_y, center_w, bar_h, pal.border_focus, 0, 0, 0, 1),
+        .chat => addRect(slot, right_x, body_y, right_w, bar_h, pal.border_focus, 0, 0, 0, 1),
     }
 
-    drawDeckRail(slot, app, pal, 0, body_y, left_w, body_h);
-    drawEvidenceCanvas(slot, app, pal, left_w, body_y, center_w, body_h);
-    drawChatPane(slot, app, pal, right_x, body_y, right_w, body_h);
+    drawDeckRail(slot, app, pal, 0, body_y, left_w, body_h, scale);
+    drawEvidenceCanvas(slot, app, pal, left_w, body_y, center_w, body_h, scale);
+    drawChatPane(slot, app, pal, right_x, body_y, right_w, body_h, scale);
 
     // Bottom Vim status bar
     const sy = fh - status_h;
-    addRect(slot, 0, sy, fw, status_h, pal.surface, pal.border, 1, 0, 0);
+    addRect(slot, 0, sy, fw, status_h, pal.surface, pal.border, sc(1, scale), 0, 0);
     const mode_lbl = if (app.mode == .insert) "INSERT" else "NORMAL";
     const mode_col = if (app.mode == .insert) pal.green else pal.accent;
-    addRect(slot, 12, sy + 7, 82, 24, pal.surface_alt, mode_col, 1, 5, 0);
-    addSpanClipped(slot, 22, sy + 10, 72, mode_lbl, mode_col, 15, .mono_bold, 0);
+    addRect(slot, sc(12, scale), sy + sc(6, scale), sc(76, scale), sc(24, scale), pal.surface_alt, mode_col, sc(1, scale), sc(5, scale), 0);
+    addSpanTop(slot, sc(22, scale), sy + sc(11, scale), sc(60, scale), mode_lbl, mode_col, fpx(12, scale), .mono_bold, 0);
 
     const status = if (app.statusText().len > 0)
         app.statusText()
     else
         "h/l cols · j/k move · Enter hunk · i chat · L land · u undo · x xray · b bay · f filter · t theme";
-    addSpanClipped(slot, 108, sy + 10, fw - 124, status, pal.muted, 15, .mono_regular, 0);
+    addSpanTop(slot, sc(102, scale), sy + sc(11, scale), fw - sc(116, scale), status, pal.muted, fpx(12.5, scale), .mono_regular, 0);
 
-    // L3 explicit seal confirmation modal
     if (app.show_seal_modal) {
-        drawSealModal(slot, app, pal, fw, fh);
+        drawSealModal(slot, app, pal, fw, fh, scale);
     }
 }
 
-fn drawDeckRail(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32) void {
-    const pad: f32 = 14;
+fn drawDeckRail(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32, scale: f32) void {
+    const pad = sc(12, scale);
     var fbuf: [64]u8 = undefined;
     const ftxt = std.fmt.bufPrint(&fbuf, "[f] {s} ({d})", .{ app_mod.filterLabel(app.filter), app.filtered.items.len }) catch "All";
-    addRect(slot, x + pad, y + 12, w - pad * 2, 28, pal.surface_alt, pal.border, 1, 6, 0);
-    addSpanClipped(slot, x + pad + 10, y + 17, w - pad * 2 - 20, ftxt, pal.accent, 15, .mono_bold, 0);
+    addRect(slot, x + pad, y + sc(12, scale), w - pad * 2, sc(28, scale), pal.surface_alt, pal.border, sc(1, scale), sc(6, scale), 0);
+    addSpanTop(slot, x + pad + sc(10, scale), y + sc(19, scale), w - pad * 2 - sc(20, scale), ftxt, pal.accent, fpx(12.5, scale), .mono_bold, 0);
 
-    var cy = y + 52;
-    const max_y = y + h - 10;
-    const row_h: f32 = 58;
+    var cy = y + sc(52, scale);
+    const max_y = y + h - sc(10, scale);
+    const row_h = sc(56, scale);
     const max_rows: usize = @max(1, @as(usize, @intFromFloat(@floor((max_y - cy) / row_h))));
     const start_i: usize = if (app.selected_idx >= max_rows) app.selected_idx - max_rows + 1 else 0;
 
     if (app.filtered.items.len == 0) {
-        addSpanClipped(slot, x + pad, cy + 12, w - pad * 2, "Deck clear. Press Cmd+I to capture.", pal.muted, 16, .prose_italic, 0);
+        addSpanTop(slot, x + pad, cy + sc(10, scale), w - pad * 2, "Deck clear. Cmd+I to capture.", pal.muted, fpx(13, scale), .prose_italic, 0);
         return;
     }
 
@@ -313,7 +341,7 @@ fn drawDeckRail(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x
         const it = &app.state.items.items[app.filtered.items[idx]];
         const selected = idx == app.selected_idx;
         if (selected) {
-            addRect(slot, x + 8, cy, w - 16, row_h - 6, pal.selected, pal.border_focus, 1, 7, 0);
+            addRect(slot, x + sc(8, scale), cy, w - sc(16, scale), row_h - sc(6, scale), pal.selected, pal.border_focus, sc(1, scale), sc(7, scale), 0);
         }
 
         const glyph: []const u8 = if (std.mem.eql(u8, it.kind, "choice"))
@@ -332,94 +360,96 @@ fn drawDeckRail(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x
         var top_buf: [96]u8 = undefined;
         const lock_s = if (std.mem.eql(u8, it.tier, "L3") or std.mem.eql(u8, it.tier, "L4")) " L3" else "";
         const top = std.fmt.bufPrint(&top_buf, "{s} {s}/{s}{s}", .{ glyph, it.project, it.slug, lock_s }) catch it.slug;
-        addSpanClipped(slot, x + pad, cy + 8, w - pad * 2, top, if (selected) pal.fg else gcol, 16, .prose_bold, 0);
+        addSpanTop(slot, x + pad + sc(2, scale), cy + sc(8, scale), w - pad * 2 - sc(4, scale), top, if (selected) pal.fg else gcol, fpx(13, scale), .prose_bold, 0);
 
         var sub_buf: [96]u8 = undefined;
         const jj_short = it.jj[0..@min(it.jj.len, 6)];
         const sub = std.fmt.bufPrint(&sub_buf, "{s} · +{d}/-{d} · {s}", .{ jj_short, it.adds, it.dels, it.status }) catch jj_short;
-        addSpanClipped(slot, x + pad + 14, cy + 31, w - pad * 2 - 14, sub, pal.muted, 13, .mono_regular, 0);
+        addSpanTop(slot, x + pad + sc(16, scale), cy + sc(29, scale), w - pad * 2 - sc(18, scale), sub, pal.muted, fpx(11.5, scale), .mono_regular, 0);
         cy += row_h;
     }
 }
 
-fn drawEvidenceCanvas(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32) void {
-    const pad: f32 = 24;
-    const inner_w = @max(120, w - pad * 2);
-    const max_y = y + h - 14;
+fn drawEvidenceCanvas(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32, scale: f32) void {
+    const pad = sc(22, scale);
+    const inner_w = @max(sc(120, scale), w - pad * 2);
+    const max_y = y + h - sc(14, scale);
     const it = app.currentItem() orelse {
-        addSpanClipped(slot, x + pad, y + 32, inner_w, "Nothing awaiting verification.", pal.muted, 20, .prose_italic, 0);
+        addSpanTop(slot, x + pad, y + sc(28, scale), inner_w, "Nothing awaiting verification.", pal.muted, fpx(16, scale), .prose_italic, 0);
         return;
     };
 
-    var cy = y + 20;
+    var cy = y + sc(18, scale);
 
-    // Eyebrow: project · slug · quiet jj handle · tier
     var eye_buf: [140]u8 = undefined;
     const eye = std.fmt.bufPrint(&eye_buf, "{s} · {s}   jj:{s}   {s}   +{d}/-{d}", .{
         it.project, it.slug, it.jj[0..@min(it.jj.len, 8)], it.tier, it.adds, it.dels,
     }) catch it.slug;
-    addSpanClipped(slot, x + pad, cy, inner_w, eye, pal.muted, 14, .mono_regular, 0);
-    cy += 24;
+    addSpanTop(slot, x + pad, cy, inner_w, eye, pal.muted, fpx(12, scale), .mono_regular, 0);
+    cy += sc(24, scale);
 
-    // Editorial proportional Claim headline
-    cy = addWrappedProse(slot, x + pad, cy, inner_w, max_y, it.claim, pal.fg, 22, 30, .prose_bold, 0);
-    cy += 10;
+    // Editorial claim headline
+    const claim_px = fpx(18, scale);
+    cy = addWrappedText(slot, x + pad, cy, inner_w, max_y, it.claim, pal.fg, claim_px, sc(27, scale), .prose_bold, 0);
+    cy += sc(10, scale);
 
-    // Verification facts ribbon (checks)
+    // Verification facts ribbon
     var cx = x + pad;
+    const badge_px = fpx(12, scale);
+    const badge_h = sc(26, scale);
     for (it.checks.items) |chk| {
-        if (cx + 120 > x + w - pad) break;
-        const badge_w: f32 = @min(140, @as(f32, @floatFromInt(chk.name.len)) * 9.5 + 34);
+        const btxt_w = @as(f32, @floatFromInt(chk.name.len + 2)) * @as(f32, @floatFromInt(badge_px)) * 0.62 + sc(18, scale);
+        const badge_w = @min(sc(170, scale), btxt_w);
+        if (cx + badge_w > x + w - pad) break;
         const col = if (chk.ok) pal.green else pal.red;
-        addRect(slot, cx, cy, badge_w, 26, pal.surface_alt, col, 1, 6, 0);
+        addRect(slot, cx, cy, badge_w, badge_h, pal.surface_alt, col, sc(1, scale), sc(6, scale), 0);
         var bbuf: [48]u8 = undefined;
         const btxt = std.fmt.bufPrint(&bbuf, "{s} {s}", .{ if (chk.ok) "✓" else "✗", chk.name }) catch chk.name;
-        addSpanClipped(slot, cx + 8, cy + 5, badge_w - 14, btxt, col, 14, .mono_bold, 0);
-        cx += badge_w + 8;
+        addSpanTop(slot, cx + sc(8, scale), cy + sc(6, scale), badge_w - sc(12, scale), btxt, col, badge_px, .mono_bold, 0);
+        cx += badge_w + sc(8, scale);
     }
-    cy += 38;
+    cy += badge_h + sc(14, scale);
 
-    // Live X-Ray overlay inside Evidence column (`x`)
     if (app.show_xray) {
-        drawXrayPanel(slot, app, pal, x + pad, cy, inner_w, max_y - cy);
+        drawXrayPanel(slot, app, pal, x + pad, cy, inner_w, max_y - cy, scale);
         return;
     }
 
-    // Hunk drill-down view (`Enter` on a blast-radius file)
     if (app.hunk_file) |hf| {
-        drawHunkPanel(slot, app, pal, hf, x + pad, cy, inner_w, max_y - cy);
+        drawHunkPanel(slot, app, pal, hf, x + pad, cy, inner_w, max_y - cy, scale);
         return;
     }
 
-    // Choice Contract card (when open Choice)
+    // Choice Contract card
     if (it.choice) |*ch| {
-        const ch_h: f32 = @min(190, 62 + @as(f32, @floatFromInt(ch.options.items.len)) * 30);
+        const opt_row_h = sc(28, scale);
+        const ch_h = @min(sc(210, scale), sc(58, scale) + @as(f32, @floatFromInt(ch.options.items.len)) * opt_row_h);
         if (cy + ch_h < max_y) {
-            addRect(slot, x + pad, cy, inner_w, ch_h, pal.surface_alt, pal.amber, 1, 8, 0);
-            addSpanClipped(slot, x + pad + 14, cy + 12, inner_w - 28, ch.question, pal.fg, 17, .prose_bold, 0);
-            var oy = cy + 42;
+            addRect(slot, x + pad, cy, inner_w, ch_h, pal.surface_alt, pal.amber, sc(1, scale), sc(8, scale), 0);
+            addSpanTop(slot, x + pad + sc(14, scale), cy + sc(12, scale), inner_w - sc(28, scale), ch.question, pal.fg, fpx(14, scale), .prose_bold, 0);
+            var oy = cy + sc(42, scale);
             for (ch.options.items, 0..) |opt, oi| {
-                if (oy + 26 > cy + ch_h) break;
+                if (oy + opt_row_h > cy + ch_h) break;
                 var obuf: [128]u8 = undefined;
                 const rec = if (opt.recommended) " ★ [.]" else "";
                 const otxt = std.fmt.bufPrint(&obuf, "[{d}] {s}{s}", .{ oi + 1, opt.label, rec }) catch opt.label;
-                addSpanClipped(slot, x + pad + 18, oy, inner_w - 36, otxt, if (opt.recommended) pal.amber else pal.fg, 15, .mono_regular, 0);
-                oy += 28;
+                addSpanTop(slot, x + pad + sc(16, scale), oy, inner_w - sc(32, scale), otxt, if (opt.recommended) pal.amber else pal.fg, fpx(13, scale), .mono_regular, 0);
+                oy += opt_row_h;
             }
-            cy += ch_h + 14;
+            cy += ch_h + sc(14, scale);
         }
     }
 
-    // Inline GPU Visual Proofs (rounded RGBA thumbnails attached to segel)
-    if (app.uploaded_visuals.items.len > 0 and cy + 150 < max_y) {
-        addSpanClipped(slot, x + pad, cy, inner_w, "VISUAL PROOFS", pal.muted, 13, .mono_bold, 0);
-        cy += 22;
+    // Inline GPU Visual Proofs
+    if (app.uploaded_visuals.items.len > 0 and cy + sc(160, scale) < max_y) {
+        addSpanTop(slot, x + pad, cy, inner_w, "VISUAL PROOFS", pal.muted, fpx(11.5, scale), .mono_bold, 0);
+        cy += sc(20, scale);
         var ix = x + pad;
+        const thumb_h = sc(128, scale);
         for (app.uploaded_visuals.items) |vis| {
             const idx = slot.meta.image_count;
             if (idx >= sgtg2.MAX_IMAGES) break;
-            const thumb_w: f32 = @min(260, (inner_w - 14) * 0.5);
-            const thumb_h: f32 = 136;
+            const thumb_w = @min(sc(250, scale), (inner_w - sc(12, scale)) * 0.5);
             slot.images[idx] = .{
                 .image_id = vis.image_id,
                 .layer = 1,
@@ -428,77 +458,76 @@ fn drawEvidenceCanvas(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Pale
                 .dst_y = cy,
                 .dst_w = thumb_w,
                 .dst_h = thumb_h,
-                .radius_px = 8,
+                .radius_px = sc(8, scale),
             };
             slot.meta.image_count = idx + 1;
-            addSpanClipped(slot, ix + 4, cy + thumb_h + 4, thumb_w - 8, vis.label, pal.muted, 12, .mono_regular, 0);
-            ix += thumb_w + 14;
+            addSpanTop(slot, ix + sc(4, scale), cy + thumb_h + sc(4, scale), thumb_w - sc(8, scale), vis.label, pal.muted, fpx(11, scale), .mono_regular, 0);
+            ix += thumb_w + sc(12, scale);
         }
-        cy += 164;
-    } else if (it.visuals.items.len > 0 and cy + 36 < max_y) {
+        cy += thumb_h + sc(28, scale);
+    } else if (it.visuals.items.len > 0 and cy + sc(32, scale) < max_y) {
         var vbuf: [120]u8 = undefined;
-        const vtxt = std.fmt.bufPrint(&vbuf, "Visual proof attached: {s}", .{std.fs.path.basename(it.visuals.items[0])}) catch "";
-        addSpanClipped(slot, x + pad, cy, inner_w, vtxt, pal.accent, 14, .mono_regular, 0);
-        cy += 28;
+        const vtxt = std.fmt.bufPrint(&vbuf, "Visual proof: {s}", .{std.fs.path.basename(it.visuals.items[0])}) catch "";
+        addSpanTop(slot, x + pad, cy, inner_w, vtxt, pal.accent, fpx(12.5, scale), .mono_regular, 0);
+        cy += sc(26, scale);
     }
 
-    // Caveats & Assumptions
-    if (it.assumptions.items.len > 0 and cy + 40 < max_y) {
-        addSpanClipped(slot, x + pad, cy, inner_w, "ASSUMPTIONS & RISK", pal.muted, 13, .mono_bold, 0);
-        cy += 20;
+    // Assumptions & Risk
+    if (it.assumptions.items.len > 0 and cy + sc(42, scale) < max_y) {
+        addSpanTop(slot, x + pad, cy, inner_w, "ASSUMPTIONS & RISK", pal.muted, fpx(11.5, scale), .mono_bold, 0);
+        cy += sc(20, scale);
         for (it.assumptions.items) |a| {
-            if (cy + 24 > max_y) break;
-            addSpanClipped(slot, x + pad + 8, cy, inner_w - 12, a, pal.amber, 15, .prose_regular, 0);
-            cy += 23;
+            if (cy + sc(24, scale) > max_y) break;
+            cy = addWrappedText(slot, x + pad + sc(6, scale), cy, inner_w - sc(10, scale), max_y, a, pal.amber, fpx(13, scale), sc(21, scale), .prose_regular, 0);
         }
-        cy += 8;
+        cy += sc(10, scale);
     }
 
-    // Blast-Radius File list (select with j/k, Enter drills into file-scoped hunk!)
-    if (cy + 40 < max_y) {
-        addSpanClipped(slot, x + pad, cy, inner_w, "BLAST RADIUS  (j/k select · Enter opens hunk)", pal.muted, 13, .mono_bold, 0);
-        cy += 24;
+    // Blast-Radius files
+    const footer_reserve = sc(34, scale);
+    if (cy + sc(44, scale) < max_y - footer_reserve) {
+        addSpanTop(slot, x + pad, cy, inner_w, "BLAST RADIUS  (j/k select · Enter opens hunk)", pal.muted, fpx(11.5, scale), .mono_bold, 0);
+        cy += sc(24, scale);
+        const brow_h = sc(30, scale);
         for (it.blast.items, 0..) |bf, bi| {
-            if (cy + 30 > max_y) break;
+            if (cy + brow_h > max_y - footer_reserve) break;
             const focused = app.col == .evidence and bi == app.blast_idx;
             if (focused) {
-                addRect(slot, x + pad - 6, cy - 3, inner_w + 12, 28, pal.selected, pal.border_focus, 1, 5, 0);
+                addRect(slot, x + pad - sc(6, scale), cy - sc(3, scale), inner_w + sc(12, scale), brow_h - sc(2, scale), pal.selected, pal.border_focus, sc(1, scale), sc(5, scale), 0);
             }
             var fbuf: [160]u8 = undefined;
             const ftxt = std.fmt.bufPrint(&fbuf, "{s} {s}  (+{d}/-{d})", .{
                 if (focused) "▸" else " ", bf.file, bf.adds, bf.dels,
             }) catch bf.file;
-            addSpanClipped(slot, x + pad, cy + 2, inner_w, ftxt, if (focused) pal.fg else pal.muted, 15, .mono_regular, 0);
-            cy += 30;
+            addSpanTop(slot, x + pad, cy + sc(4, scale), inner_w, ftxt, if (focused) pal.fg else pal.muted, fpx(13, scale), .mono_regular, 0);
+            cy += brow_h;
         }
     }
 
-    // Action cue at bottom of evidence column
-    if (cy + 36 < max_y) {
-        const land_cue = if (std.mem.eql(u8, it.tier, "L3")) "[L] Seal & Land (L3)   [x] Live X-Ray   [b] Kaj Bay" else "[L] Land   [u] Undo   [x] Live X-Ray   [b] Kaj Bay";
-        addSpanClipped(slot, x + pad, max_y - 24, inner_w, land_cue, pal.accent, 14, .mono_bold, 0);
-    }
+    const land_cue = if (std.mem.eql(u8, it.tier, "L3")) "[L] Seal & Land (L3)   [x] Live X-Ray   [b] Kaj Bay" else "[L] Land   [u] Undo   [x] Live X-Ray   [b] Kaj Bay";
+    addSpanTop(slot, x + pad, max_y - sc(22, scale), inner_w, land_cue, pal.accent, fpx(12.5, scale), .mono_bold, 0);
 }
 
-fn drawHunkPanel(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, file_path: []const u8, x: f32, y: f32, w: f32, h: f32) void {
-    addRect(slot, x, y, w, h, pal.surface, pal.border_focus, 1, 8, 0);
+fn drawHunkPanel(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, file_path: []const u8, x: f32, y: f32, w: f32, h: f32, scale: f32) void {
+    addRect(slot, x, y, w, h, pal.surface, pal.border_focus, sc(1, scale), sc(8, scale), 0);
     var hbuf: [180]u8 = undefined;
     const hdr = std.fmt.bufPrint(&hbuf, "HUNK · {s}   (j/k scroll · Esc back)", .{file_path}) catch file_path;
-    addSpanClipped(slot, x + 12, y + 10, w - 24, hdr, pal.accent, 15, .mono_bold, 0);
+    addSpanTop(slot, x + sc(12, scale), y + sc(10, scale), w - sc(24, scale), hdr, pal.accent, fpx(13, scale), .mono_bold, 0);
 
     const diff_txt = if (app.diff_data) |*d| d.diff else "";
     if (diff_txt.len == 0) {
-        addSpanClipped(slot, x + 12, y + 40, w - 24, "No unified diff hunks for this file.", pal.muted, 15, .mono_regular, 0);
+        addSpanTop(slot, x + sc(12, scale), y + sc(38, scale), w - sc(24, scale), "No unified diff hunks for this file.", pal.muted, fpx(13, scale), .mono_regular, 0);
         return;
     }
 
-    var cy = y + 38;
-    const max_y = y + h - 10;
+    var cy = y + sc(36, scale);
+    const line_h = sc(21, scale);
+    const max_y = y + h - sc(10, scale);
     var lines = std.mem.splitScalar(u8, diff_txt, '\n');
     var line_no: usize = 0;
     while (lines.next()) |line| : (line_no += 1) {
         if (line_no < app.evidence_scroll) continue;
-        if (cy + 20 > max_y) break;
+        if (cy + line_h > max_y) break;
         const col: u32 = if (std.mem.startsWith(u8, line, "+") and !std.mem.startsWith(u8, line, "+++"))
             pal.green
         else if (std.mem.startsWith(u8, line, "-") and !std.mem.startsWith(u8, line, "---"))
@@ -508,23 +537,23 @@ fn drawHunkPanel(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, 
         else
             pal.fg;
         if (col == pal.green) {
-            addRect(slot, x + 4, cy - 2, w - 8, 20, pal.diff_add_bg, 0, 0, 2, 0);
+            addRect(slot, x + sc(4, scale), cy - sc(1, scale), w - sc(8, scale), line_h, pal.diff_add_bg, 0, 0, sc(2, scale), 0);
         } else if (col == pal.red) {
-            addRect(slot, x + 4, cy - 2, w - 8, 20, pal.diff_del_bg, 0, 0, 2, 0);
+            addRect(slot, x + sc(4, scale), cy - sc(1, scale), w - sc(8, scale), line_h, pal.diff_del_bg, 0, 0, sc(2, scale), 0);
         }
-        addSpanClipped(slot, x + 12, cy, w - 24, line, col, 14, .mono_regular, 0);
-        cy += 21;
+        addSpanTop(slot, x + sc(12, scale), cy + sc(2, scale), w - sc(24, scale), line, col, fpx(12, scale), .mono_regular, 0);
+        cy += line_h;
     }
 }
 
-fn drawXrayPanel(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32) void {
-    addRect(slot, x, y, w, h, pal.surface, pal.accent, 1, 8, 0);
-    addSpanClipped(slot, x + 14, y + 12, w - 28, "LIVE X-RAY  (x / Esc to close)", pal.accent, 15, .mono_bold, 0);
-    var cy = y + 40;
-    const max_y = y + h - 12;
+fn drawXrayPanel(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32, scale: f32) void {
+    addRect(slot, x, y, w, h, pal.surface, pal.accent, sc(1, scale), sc(8, scale), 0);
+    addSpanTop(slot, x + sc(14, scale), y + sc(12, scale), w - sc(28, scale), "LIVE X-RAY  (x / Esc to close)", pal.accent, fpx(13, scale), .mono_bold, 0);
+    var cy = y + sc(38, scale);
+    const max_y = y + h - sc(12, scale);
 
     const xp = if (app.xray_data) |*d| d else {
-        addSpanClipped(slot, x + 14, cy, w - 28, "Loading live worker telemetry...", pal.muted, 15, .mono_regular, 0);
+        addSpanTop(slot, x + sc(14, scale), cy, w - sc(28, scale), "Loading live worker telemetry...", pal.muted, fpx(13, scale), .mono_regular, 0);
         return;
     };
 
@@ -532,40 +561,40 @@ fn drawXrayPanel(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, 
     const meta = std.fmt.bufPrint(&mbuf, "Worker {s} · {s} · {s} · phase:{s}", .{
         xp.worker, xp.state, xp.model, if (xp.wf_phase.len > 0) xp.wf_phase else "-",
     }) catch "";
-    addSpanClipped(slot, x + 14, cy, w - 28, meta, pal.fg, 15, .mono_bold, 0);
-    cy += 26;
+    addSpanTop(slot, x + sc(14, scale), cy, w - sc(28, scale), meta, pal.fg, fpx(13, scale), .mono_bold, 0);
+    cy += sc(26, scale);
 
-    if (xp.workspace.len > 0 and cy + 24 < max_y) {
-        addSpanClipped(slot, x + 14, cy, w - 28, xp.workspace, pal.muted, 14, .mono_regular, 0);
-        cy += 26;
+    if (xp.workspace.len > 0 and cy + sc(24, scale) < max_y) {
+        addSpanTop(slot, x + sc(14, scale), cy, w - sc(28, scale), xp.workspace, pal.muted, fpx(12, scale), .mono_regular, 0);
+        cy += sc(24, scale);
     }
-    if (xp.recent_tools.items.len > 0 and cy + 30 < max_y) {
-        addSpanClipped(slot, x + 14, cy, w - 28, "RECENT TOOL CALLS", pal.muted, 13, .mono_bold, 0);
-        cy += 20;
+    if (xp.recent_tools.items.len > 0 and cy + sc(30, scale) < max_y) {
+        addSpanTop(slot, x + sc(14, scale), cy, w - sc(28, scale), "RECENT TOOL CALLS", pal.muted, fpx(11.5, scale), .mono_bold, 0);
+        cy += sc(20, scale);
         for (xp.recent_tools.items) |tool| {
-            if (cy + 22 > max_y) break;
-            addSpanClipped(slot, x + 18, cy, w - 34, tool, pal.fg, 14, .mono_regular, 0);
-            cy += 22;
+            if (cy + sc(22, scale) > max_y) break;
+            addSpanTop(slot, x + sc(18, scale), cy, w - sc(34, scale), tool, pal.fg, fpx(12, scale), .mono_regular, 0);
+            cy += sc(22, scale);
         }
-        cy += 10;
+        cy += sc(10, scale);
     }
-    if (xp.dirty_stat.len > 0 and cy + 30 < max_y) {
-        addSpanClipped(slot, x + 14, cy, w - 28, "DIRTY WORKSPACE DIFF STAT", pal.muted, 13, .mono_bold, 0);
-        cy += 20;
+    if (xp.dirty_stat.len > 0 and cy + sc(30, scale) < max_y) {
+        addSpanTop(slot, x + sc(14, scale), cy, w - sc(28, scale), "DIRTY WORKSPACE DIFF STAT", pal.muted, fpx(11.5, scale), .mono_bold, 0);
+        cy += sc(20, scale);
         var lines = std.mem.splitScalar(u8, xp.dirty_stat, '\n');
         while (lines.next()) |ln| {
-            if (cy + 20 > max_y) break;
-            addSpanClipped(slot, x + 18, cy, w - 34, ln, pal.amber, 14, .mono_regular, 0);
-            cy += 20;
+            if (cy + sc(20, scale) > max_y) break;
+            addSpanTop(slot, x + sc(18, scale), cy, w - sc(34, scale), ln, pal.amber, fpx(12, scale), .mono_regular, 0);
+            cy += sc(20, scale);
         }
     }
 }
 
-fn drawChatPane(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32) void {
-    const pad: f32 = 16;
-    const inner_w = @max(120, w - pad * 2);
-    const composer_h: f32 = 78;
-    const msg_max_y = y + h - composer_h - 14;
+fn drawChatPane(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x: f32, y: f32, w: f32, h: f32, scale: f32) void {
+    const pad = sc(16, scale);
+    const inner_w = @max(sc(120, scale), w - pad * 2);
+    const composer_h = sc(76, scale);
+    const msg_max_y = y + h - composer_h - sc(16, scale);
 
     var title_buf: [96]u8 = undefined;
     const title = if (app.chat_data) |*cd|
@@ -575,47 +604,46 @@ fn drawChatPane(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x
         }) catch "LIVE SESSION"
     else
         "LIVE SESSION · warm worker";
-    addSpanClipped(slot, x + pad, y + 14, inner_w, title, pal.accent, 14, .mono_bold, 0);
+    addSpanTop(slot, x + pad, y + sc(14, scale), inner_w, title, pal.accent, fpx(12, scale), .mono_bold, 0);
 
-    var cy = y + 44;
+    var cy = y + sc(42, scale);
     if (app.chat_data) |*cd| {
         const start_i = @min(app.chat_scroll, cd.messages.items.len);
         for (cd.messages.items[start_i..]) |*msg| {
-            if (cy + 36 > msg_max_y) break;
+            if (cy + sc(34, scale) > msg_max_y) break;
             const is_user = std.mem.eql(u8, msg.role, "user");
             const role_lbl = if (is_user) "YOU" else "WORKER";
             const role_col = if (is_user) pal.accent else pal.green;
-            addSpanClipped(slot, x + pad, cy, inner_w, role_lbl, role_col, 12, .mono_bold, 0);
-            cy += 18;
-            cy = addWrappedProse(slot, x + pad, cy, inner_w, msg_max_y, msg.text, pal.fg, 16, 22, .prose_regular, 0);
-            cy += 12;
+            addSpanTop(slot, x + pad, cy, inner_w, role_lbl, role_col, fpx(11, scale), .mono_bold, 0);
+            cy += sc(18, scale);
+            cy = addWrappedText(slot, x + pad, cy, inner_w, msg_max_y, msg.text, pal.fg, fpx(13.5, scale), sc(21, scale), .prose_regular, 0);
+            cy += sc(12, scale);
         }
     } else {
-        addSpanClipped(slot, x + pad, cy, inner_w, "Press i to interrogate or steer this Thread's warm Worker.", pal.muted, 16, .prose_italic, 0);
+        _ = addWrappedText(slot, x + pad, cy, inner_w, msg_max_y, "Press i to interrogate or steer this Thread's warm Worker.", pal.muted, fpx(13.5, scale), sc(21, scale), .prose_italic, 0);
     }
 
-    // Composer box at bottom of Right Column
-    const comp_y = y + h - composer_h - 8;
+    const comp_y = y + h - composer_h - sc(10, scale);
     const comp_border = if (app.mode == .insert) pal.green else pal.border;
-    addRect(slot, x + pad, comp_y, inner_w, composer_h, pal.surface_alt, comp_border, if (app.mode == .insert) 2 else 1, 8, 0);
+    addRect(slot, x + pad, comp_y, inner_w, composer_h, pal.surface_alt, comp_border, sc(if (app.mode == .insert) 2 else 1, scale), sc(8, scale), 0);
     if (app.composer.items.len == 0) {
-        const ph = if (app.mode == .insert) "Ask a question or request an edit... (Enter sends · Esc normal)" else "[i] Interrogate or edit via warm Worker...";
-        addSpanClipped(slot, x + pad + 12, comp_y + 14, inner_w - 24, ph, pal.muted, 15, .prose_italic, 0);
+        const ph = if (app.mode == .insert) "Ask or edit via warm Worker... (Enter sends · Esc normal)" else "[i] Interrogate or edit via warm Worker...";
+        _ = addWrappedText(slot, x + pad + sc(10, scale), comp_y + sc(12, scale), inner_w - sc(20, scale), comp_y + composer_h - sc(8, scale), ph, pal.muted, fpx(13, scale), sc(20, scale), .prose_italic, 0);
     } else {
-        _ = addWrappedProse(slot, x + pad + 12, comp_y + 12, inner_w - 24, comp_y + composer_h - 6, app.composer.items, pal.fg, 16, 22, .prose_regular, 0);
+        _ = addWrappedText(slot, x + pad + sc(10, scale), comp_y + sc(12, scale), inner_w - sc(20, scale), comp_y + composer_h - sc(8, scale), app.composer.items, pal.fg, fpx(13.5, scale), sc(21, scale), .prose_regular, 0);
     }
 }
 
-fn drawSealModal(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32) void {
-    const mw: f32 = @min(fw - 80, 620);
-    const mh: f32 = 210;
+fn drawSealModal(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
+    const mw = @min(fw - sc(80, scale), sc(560, scale));
+    const mh = sc(200, scale);
     const mx = (fw - mw) * 0.5;
     const my = (fh - mh) * 0.5;
-    addRect(slot, mx, my, mw, mh, pal.modal_bg, pal.red, 2, 12, 2);
-    addSpanClipped(slot, mx + 22, my + 20, mw - 44, "L3 EXPLICIT SEAL REQUIRED", pal.red, 18, .mono_bold, 2);
+    addRect(slot, mx, my, mw, mh, pal.modal_bg, pal.red, sc(2, scale), sc(12, scale), 2);
+    addSpanTop(slot, mx + sc(22, scale), my + sc(20, scale), mw - sc(44, scale), "L3 EXPLICIT SEAL REQUIRED", pal.red, fpx(15, scale), .mono_bold, 2);
     if (app.currentItem()) |it| {
-        addSpanClipped(slot, mx + 22, my + 56, mw - 44, it.claim, pal.fg, 18, .prose_bold, 2);
-        addSpanClipped(slot, mx + 22, my + 92, mw - 44, it.risk, pal.amber, 15, .prose_regular, 2);
+        addSpanTop(slot, mx + sc(22, scale), my + sc(54, scale), mw - sc(44, scale), it.claim, pal.fg, fpx(15, scale), .prose_bold, 2);
+        addSpanTop(slot, mx + sc(22, scale), my + sc(90, scale), mw - sc(44, scale), it.risk, pal.amber, fpx(13, scale), .prose_regular, 2);
     }
-    addSpanClipped(slot, mx + 22, my + 150, mw - 44, "[y / Enter] Seal & Land      [n / Esc] Cancel", pal.accent, 16, .mono_bold, 2);
+    addSpanTop(slot, mx + sc(22, scale), my + sc(146, scale), mw - sc(44, scale), "[y / Enter] Seal & Land      [n / Esc] Cancel", pal.accent, fpx(13.5, scale), .mono_bold, 2);
 }

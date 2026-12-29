@@ -103,11 +103,11 @@ pub fn main(init_: std.process.Init.Minimal) !void {
                 },
                 .pointer_press => |pe| {
                     if (!lens_mode and pe.button == 272) {
-                        const scale: f32 = @as(f32, @floatFromInt(wl.scale_120)) / 120.0;
+                        const scale: f32 = @max(0.5, @as(f32, @floatFromInt(wl.scale_120)) / 120.0);
                         const px = pe.x * scale;
                         const fw: f32 = @as(f32, @floatFromInt(wl.width)) * scale;
-                        const left_w: f32 = @min(360, @max(240, fw * 0.21));
-                        const center_w: f32 = @max(320, (fw - left_w) * 0.56);
+                        const left_w = render.leftColWidth(fw, scale);
+                        const center_w = @max(@round(320.0 * scale), (fw - left_w) * 0.56);
                         if (px < left_w) {
                             app.col = .deck;
                         } else if (px < left_w + center_w) {
