@@ -22,7 +22,16 @@
   "The biogate rule a kind of step needs an approval of its own for."
   {:form-submit :cua.submit :payment-confirm :cua.payment :credential-inject :cua.credential})
 
+(def ^:private severity
+  {:pointer-move 0 :pointer-click 1 :pointer-scroll 1 :pointer-drag 1 :key-type 1 :key-chord 1
+   :form-submit 2 :payment-confirm 3 :credential-inject 4})
+
 (defn commits? [kind] (contains? rule-of kind))
+
+(defn raise
+  "The stricter of two step kinds: risk only goes up."
+  [a b]
+  (if (> (get severity b 0) (get severity a 0)) b a))
 
 (defn click-kind
   "The kind of a click that TEXTS describe: what the person or the planner

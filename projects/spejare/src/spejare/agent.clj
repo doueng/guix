@@ -27,6 +27,17 @@
                    parts))
     [(cond-> step (not (risk/commits? kind)) (assoc :kind :form-submit))]))
 
+(defn- action-windows
+  "The windows ACTION lands in on OBS."
+  [obs action]
+  (cond
+    (:keys action) [(focused obs)]
+    (:drag action) (let [{:keys [from to]} (:drag action)]
+                     [(when from (local/window-at obs from))
+                      (when to (local/window-at obs to))])
+    :else (let [at (or (:move action) (:cursor obs))]
+            [(when at (local/window-at obs at))])))
+
 (defn guard
   "PORT for an agent's steps. Each input is checked against the policy of the
   window it lands in, as that window is at that moment, and is bound to the
@@ -42,13 +53,16 @@
                          now (if window
                                (some #(when (= window (:window %)) (:hash %)) (:elements obs))
                                (:hash obs))
-                         at (or (:move action) (get-in action [:drag :from]) (:cursor obs))
-                         {:keys [verdict refusal reason]}
-                         (apps/policy [(if (:keys action) (focused obs) (when at (local/window-at obs at)))])]
+                         wins (action-windows obs action)
+                         {:keys [verdict refusal reason]} (apps/policy wins)
+                         move-only? (and (:move action) (= 1 (count action)))
+                         unconfirmed-editor? (and (= :confirm verdict)
+                                                  (not move-only?)
+                                                  (some #(and (apps/editor? %) (not= confirmed (:class %))) wins))]
                      (cond
                        (not= hash now) :stale
                        (= :refuse verdict) (throw (ex-info (name refusal) {:refusal refusal :reason reason}))
-                       (and (= :confirm verdict) (not confirmed) (not (:move action)))
+                       unconfirmed-editor?
                        (throw (ex-info "approval-required" {:refusal :approval-required
                                                            :reason "a code editor came up; ask again"}))
                        :else (let [answer (act! {:window nil :hash (:hash obs)} action)]

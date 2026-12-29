@@ -195,6 +195,19 @@
                 extra)}
     {:error :missing-control-rect :id (:id ctrl) :name (:name ctrl)}))
 
+(def ^:private checkable-roles
+  #{:checkbox :toggle :switch :radio :menuitemcheckbox :menuitemradio :check})
+
+(defn- checkable? [ctrl]
+  (or (some? (:checked ctrl)) (contains? checkable-roles (:role ctrl))))
+
+(defn- risky-click [ctrl label & [extra]]
+  (let [kind (risk/click-kind (:name ctrl))]
+    (click-step ctrl kind label
+                (merge (when (= :payment-confirm kind)
+                         {:amount (risk/amount (:name ctrl))})
+                       extra))))
+
 (defn- resolve-one
   [controls {:keys [op name value item chord checked] :as step} {:keys [secret-resolver]}]
   (case op
@@ -214,20 +227,23 @@
         found
         (case op
           :press
-          (let [kind (risk/click-kind name)
-                c (click-step control kind (str "press \"" name "\"")
-                              (when (= :payment-confirm kind)
-                                {:amount (risk/amount name)}))]
+          (let [c (risky-click control (str "press \"" name "\""))]
             (if (:error c) c {:broker [(:ok c)] :meta []}))
 
           :check
-          (if (and (some? (:checked control)) (= (boolean checked) (boolean (:checked control))))
+          (cond
+            (not (checkable? control))
+            {:error :wrong-control-role :id (:id control) :name name :role (:role control)}
+
+            (and (some? (:checked control)) (= (boolean checked) (boolean (:checked control))))
             {:broker [] :meta [(assoc step :noop true)]}
-            (let [c (click-step control :pointer-click (str "check \"" name "\" " (if checked "on" "off")))]
+
+            :else
+            (let [c (risky-click control (str "check \"" name "\" " (if checked "on" "off")))]
               (if (:error c) c {:broker [(:ok c)] :meta []})))
 
           (:fill :enter)
-          (let [c (click-step control :pointer-click (str "focus \"" name "\""))
+          (let [c (risky-click control (str "focus \"" name "\""))
                 ks (keys/text value)
                 sel-all (keys/chord "ctrl+a")
                 bs (keys/chord "backspace")
@@ -249,7 +265,7 @@
                :meta []}))
 
           :choose
-          (let [c (click-step control :pointer-click (str "open \"" name "\""))
+          (let [c (risky-click control (str "open \"" name "\""))
                 ks (keys/text value)
                 enter-k (keys/chord "enter")]
             (cond
@@ -263,7 +279,7 @@
                :meta []}))
 
           :password
-          (let [c (click-step control :pointer-click (str "focus \"" name "\""))
+          (let [c (risky-click control (str "focus \"" name "\""))
                 secret (when secret-resolver (secret-resolver control))
                 ks (when (and (string? secret) (not (str/blank? secret))) (keys/text secret))]
             (cond

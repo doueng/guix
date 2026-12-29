@@ -18,6 +18,7 @@
     :pause!     waits a moment for the screen to settle
     :audit!     n facts -> nil"
   (:require [clojure.string :as str]
+            [spejare.apps :as apps]
             [spejare.gate :as gate]
             [spejare.local :as local]
             [spejare.risk :as risk]))
@@ -95,8 +96,8 @@
         (if (:missing answer) {:status :unsupported :missing (:missing answer)} {:status :cleared}))
       {:status :refused :refusal decision})))
 
-(defn- refuse! [refusal & [reason]]
-  (throw (ex-info (name refusal) {:refusal refusal :reason reason})))
+(defn- refuse! [refusal & [reason extra]]
+  (throw (ex-info (name refusal) (merge {:refusal refusal :reason reason} extra))))
 
 (defn- preempted?
   [{:keys [seat]}]
@@ -149,8 +150,11 @@
     (not (vetted-kinds kind)) step
     every-step (assoc step :kind :form-submit :escalated true)
     (and second-opinion
-         (not= :ordinary (second-opinion {:app (:class on) :window (:label on) :step (if (= :pointer-click kind) (str "click " label) label)
-                                          :nearby (vec (take 8 (keep :label (remove #(= (:id on) (:id %)) (:elements obs)))))})))
+         (let [obs (apps/mask-all obs)
+               on (when on (apps/mask on))]
+           (not= :ordinary (second-opinion {:app (:class on) :window (:label on)
+                                            :step (if (= :pointer-click kind) (str "click " label) label)
+                                            :nearby (vec (take 8 (keep :label (remove #(= (:id on) (:id %)) (:elements obs)))))}))))
     (assoc step :kind :form-submit :escalated true)
     :else step))
 
@@ -173,25 +177,33 @@
         rule (risk/rule-of kind)
         ask (fn [cap]
               (let [now (observe!)
-                    session (gate/enter-mode :assisted-control (< (now-ms) deadline))]
+                    live? (< (now-ms) deadline)
+                    session (gate/enter-mode :assisted-control live?)]
                 (if (= :ok session)
-                  (gate/decide {:mode :assisted-control :kind kind
-                                :expected-hash (:hash planned) :current-hash (hash-now now planned)
-                                :preempted (preempted? now) :valid-cap cap})
-                  session)))
-        first-answer (ask false)
-        approval (when (and (= :approval-required first-answer) rule (< (now-ms) deadline))
+                  [(gate/decide {:mode :assisted-control :kind kind
+                                 :expected-hash (:hash planned) :current-hash (hash-now now planned)
+                                 :preempted (preempted? now) :valid-cap cap})
+                   false]
+                  [session (not live?)])))
+        [first-answer first-expired?] (ask false)
+        needs-approval? (and (= :approval-required first-answer) rule (not first-expired?))
+        live-to-ask? (when needs-approval? (< (now-ms) deadline))
+        approval (when live-to-ask?
                    (approve! rule {:task-id task :host "desktop" :action-label (clip label)
                                    :state-hash (:hash planned) :amount amount
                                    :vault-entry (when (= :credential-inject kind) (clip label))}))
-        decision (if (:ok approval) (ask true) first-answer)
+        [decision expired?] (cond
+                              (:ok approval) (ask true)
+                              (and needs-approval? (not live-to-ask?)) [:approval-required true]
+                              :else [first-answer first-expired?])
         i (swap! n inc)]
     (audit! i {:spejare/mode :assisted-control :spejare/kind kind
                :spejare/refusal (when (not= :ok decision) decision)
                :spejare/approved (:ok approval)
                :spejare/escalated escalated
                :spejare/step-ms (- (now-ms) t0)})
-    (when (not= :ok decision) (refuse! decision (:reason approval)))
+    (when (not= :ok decision)
+      (refuse! decision (:reason approval) (when expired? {:expired true})))
     (case (act! (cond-> planned (or rule escalated) (dissoc :allow-rebase)) action)
       :ok nil
       :stale (refuse! :stale-version)
@@ -213,7 +225,7 @@
         _ (when-not (and (integer? tx) (integer? ty) (< -1 tx out-w) (< -1 ty out-h))
             (refuse! :invalid-action "the target is off the screen"))
         under (local/window-at start [tx ty])
-        _ (when (and rect (not= was (scope start under)))
+        _ (when (and rect (not= ::direct was) (not= was (scope start under)))
             (refuse! :stale-version "the screen changed since the target was found"))
         target-rect (when under
                       {:x (max 0 (- tx (:x under) 8))
@@ -274,16 +286,18 @@
       :scroll (do
                 (when-not (and (number? dx) (number? dy)) (refuse! :invalid-action "scroll takes two numbers"))
                 (go! (if (or target rect) (reach! port session step) (pointer-aim port))
-                     {:kind :pointer-scroll :action {:scroll [(double dx) (double dy)]} :label (or label "scroll")}))
+                     {:kind (or kind :pointer-scroll) :action {:scroll [(double dx) (double dy)]} :label (or label "scroll")}))
       :drag (do
               (when-not (and (point? from) (point? to)) (refuse! :invalid-action "drag takes two points"))
-              (let [{:keys [obs] :as there} (reach! port session (assoc step :rect {:x (first from) :y (second from)}))
+              (let [{:keys [obs] :as there} (reach! port session (assoc step
+                                                                        :rect {:x (first from) :y (second from)}
+                                                                        :seen (or (:seen step) ::direct)))
                     [out-w out-h] (:output obs)]
                 (when-not (and (< -1 (first to) out-w) (< -1 (second to) out-h))
                   (refuse! :invalid-action "the drag ends off the screen"))
-                (go! there {:kind :pointer-drag :action {:drag {:from from :to to :button button}} :label (or label "drag")})))
+                (go! there {:kind (or kind :pointer-drag) :action {:drag {:from from :to to :button button}} :label (or label "drag")})))
       :type (type! port session keys label kind)
-      :press (go! (key-aim port) {:kind kind :action {:keys keys} :label label})
+      :press (go! (key-aim port) {:kind (or kind :key-chord) :action {:keys keys} :label label})
       (refuse! :invalid-action (str "no such step: " do)))))
 
 (defn open!
@@ -330,7 +344,8 @@
       (catch clojure.lang.ExceptionInfo e
         (if-let [r (:refusal (ex-data e))]
           (cond-> {:ok false :refusal r}
-            (:reason (ex-data e)) (assoc :reason (:reason (ex-data e))))
+            (:reason (ex-data e)) (assoc :reason (:reason (ex-data e)))
+            (:expired (ex-data e)) (assoc :expired true))
           (throw e))))))
 
 (defn close!
@@ -356,5 +371,5 @@
             (let [r (step! port session s)]
               (if (:ok r)
                 (recur more)
-                (-> (dissoc r :ok) (assoc :status :refused :actions @(:acted session)))))))
+                (-> (dissoc r :ok :expired) (assoc :status :refused :actions @(:acted session)))))))
         (finally (close! port session))))))

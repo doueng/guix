@@ -145,11 +145,22 @@
                                 "unknown"))))))
 
 (defn- from-dsl
-  "A step compiled from the controls DSL, its click bound to OBS like any
-  other."
-  [obs step]
-  (if-let [rect (and (= :click (:do step)) (local/literal-rect (:target step)))]
-    (aimed obs rect step)
+  "A step compiled from the controls DSL, its click bound to OBS and judged
+  from the screen's words and the planner's intent like any other click."
+  [port obs intent controls {:keys [do target kind label amount control-id] :as step}]
+  (if-let [pt (and (= :click do) (local/literal-rect target))]
+    (let [ctrl-rect (some #(when (= control-id (:id %)) (:rect %)) controls)
+          read (when-let [f (:read-at port)] (f obs (or ctrl-rect pt)))
+          kind (risk/raise kind (risk/click-kind label intent read))
+          shown (or (not-empty read) label)]
+      (aimed obs pt
+             (cond-> (assoc step :kind kind
+                            :label (str shown (when (and intent (not= intent shown) (not (str/includes? (str shown) intent)))
+                                                (str " (agent: " intent ")"))))
+               (= :payment-confirm kind)
+               (assoc :amount (or amount
+                                  (risk/amount (str/join " " (remove nil? [read label intent])))
+                                  "unknown")))))
     step))
 
 (defn- compile-turn
@@ -160,7 +171,7 @@
     (let [res (controls/compile-dsl dsl (:controls obs) {:secret-resolver (:secret-resolver port)})]
       (if (:ok res)
         (let [first-id (some :control-id (:steps res))]
-          {:ok true :steps (mapv #(from-dsl obs %) (:steps res)) :intent intent
+          {:ok true :steps (mapv #(from-dsl port obs intent (:controls obs) %) (:steps res)) :intent intent
            :preview-rect (some #(when (= first-id (:id %)) (:rect %)) (:controls obs))})
         {:ok false :error :dsl-mismatch :detail (dissoc res :ok)}))
 
@@ -358,8 +369,7 @@
                             (end {:status :asking :question (:question parsed)})))
 
                         :done
-                        (let [ledger (cond-> ledger png (assoc :after-png png))
-                              verdict (evidence/judge-done port ledger obs (:evidence parsed))]
+                        (let [verdict (evidence/judge-done port (cond-> ledger png (assoc :after-png png)) obs (:evidence parsed))]
                           (cond
                             (:ok verdict)
                             (do
@@ -403,36 +413,44 @@
                                       (show-overlay! port obs ops)
                                       (emit! port {:event :preview :step turn :intent intent :ops ops})
                                       (when (and (pos? preview-ms) (:sleep! port))
-                                        ((:sleep! port) preview-ms)))
-                                  before (acted)
-                                  {:keys [ok refusal reason]} (run-steps! port @session steps)
-                                  ledger (cond-> (assoc ledger :actions (acted)) png (assoc :before-png png))
-                                  expired? (>= ((:now-ms port)) (:deadline @session))]
+                                        ((:sleep! port) preview-ms)))]
                               (cond
-                                ok
-                                (do
-                                  (emit! port {:event :acted :step turn :intent intent
-                                               :actions (- (acted) before) :reconciles reconciles})
-                                  (recur (inc turn) history ledger {:status :ok :intent intent} 0 ev-rejects 0))
+                                (hook? port :cancelled?)
+                                (do (emit! port {:event :aborted :step turn :reason :cancelled})
+                                    (end {:status :aborted :reason :cancelled}))
 
-                                (= :human-preempted refusal)
-                                (recur turn history ledger {:status :paused-by-human} reconciles ev-rejects 0)
-
-                                (and (= :approval-required refusal) expired?)
-                                (let [again (reopen!)]
-                                  (if (:ok again)
-                                    (recur turn history ledger {:status :session-renewed} reconciles ev-rejects 0)
-                                    (end {:status :refused :refusal (:refusal again) :reason (:reason again) :steps turn})))
-
-                                (replannable refusal)
-                                (let [[op outcome] (replan {:status :reconcile :error refusal :reason reason})]
-                                  (emit! port {:event :reconcile :step turn :attempt (inc reconciles) :reason refusal})
-                                  (if (= :recur op)
-                                    (recur turn history ledger outcome (inc reconciles) ev-rejects 0)
-                                    (end (assoc outcome :steps turn))))
+                                (hook? port :paused?)
+                                (recur turn history ledger {:status :pause-requested} reconciles ev-rejects 0)
 
                                 :else
-                                (end {:status :refused :refusal refusal :reason reason :steps turn})))))
+                                (let [before (acted)
+                                      {:keys [ok refusal reason expired]} (run-steps! port @session steps)
+                                      ledger (cond-> (assoc ledger :actions (acted)) png (assoc :before-png png))]
+                                  (cond
+                                    ok
+                                    (do
+                                      (emit! port {:event :acted :step turn :intent intent
+                                                   :actions (- (acted) before) :reconciles reconciles})
+                                      (recur (inc turn) history ledger {:status :ok :intent intent} 0 ev-rejects 0))
+
+                                    (= :human-preempted refusal)
+                                    (recur turn history ledger {:status :paused-by-human} reconciles ev-rejects 0)
+
+                                    (and (= :approval-required refusal) expired)
+                                    (let [again (reopen!)]
+                                      (if (:ok again)
+                                        (recur turn history ledger {:status :session-renewed} reconciles ev-rejects 0)
+                                        (end {:status :refused :refusal (:refusal again) :reason (:reason again) :steps turn})))
+
+                                    (replannable refusal)
+                                    (let [[op outcome] (replan {:status :reconcile :error refusal :reason reason})]
+                                      (emit! port {:event :reconcile :step turn :attempt (inc reconciles) :reason refusal})
+                                      (if (= :recur op)
+                                        (recur turn history ledger outcome (inc reconciles) ev-rejects 0)
+                                        (end (assoc outcome :steps turn))))
+
+                                    :else
+                                    (end {:status :refused :refusal refusal :reason reason :steps turn})))))))
 
                         (if (>= (inc invalid-turns) max-invalid-turns)
                           (end {:status :failed :error :invalid-planner-output
@@ -452,6 +470,7 @@
     (loop []
       (cond
         (hook? port :cancelled?) {:status :cancelled}
+        (hook? port :paused?) {:status :paused}
         (hook? port :has-steering?) {:status :steered}
         (>= (- ((:now-ms port)) t0) timeout-ms) {:status :timeout}
         :else
@@ -484,6 +503,19 @@
           (> turn max-steps)
           (do (clear-overlay! port)
               {:status :stopped :reason :max-steps :steps max-steps})
+
+          (hook? port :paused?)
+          (do
+            (emit! port {:event :paused :step turn :reason :pause-requested})
+            (if-let [wait! (:wait-resume! port)]
+              (let [res (wait! :pause-requested)]
+                (if (= :resume (:op res))
+                  (do (emit! port {:event :resumed :step turn :note (:note res)})
+                      (recur turn history {:status :resumed-after-human :note (:note res)} invalid-turns))
+                  (do (clear-overlay! port)
+                      {:status :aborted :reason (or (:reason res) :aborted-while-paused) :steps (dec turn)})))
+              (do (clear-overlay! port)
+                  {:status :paused :reason :pause-requested :steps (dec turn)})))
 
           :else
           (let [obs (watch port)
@@ -523,7 +555,13 @@
                     (show-overlay! port obs (callout-op obs (:question parsed)))
                     (emit! port {:event :ask :step turn :question (:question parsed)})
                     (speak! port (:question parsed))
-                    {:status :asking :question (:question parsed) :steps turn})
+                    (if-let [wait-answer! (:wait-answer! port)]
+                      (let [answer (wait-answer! (:question parsed))]
+                        (if (:cancelled answer)
+                          (do (clear-overlay! port)
+                              {:status :aborted :reason :cancelled :steps (dec turn)})
+                          (recur (inc turn) history {:status :user-answered :answer (:text answer)} 0)))
+                      {:status :asking :question (:question parsed) :steps turn}))
 
                   :guide
                   (let [{:keys [rects]} ((:locate port) (:target parsed) obs)]
@@ -540,6 +578,7 @@
                             (case (:status (wait-for-human-change! port obs (:guide-poll-ms prefs) (:guide-timeout-ms prefs)))
                               :changed (recur (inc turn) history {:status :user-acted} 0)
                               :steered (recur (inc turn) history {:status :user-steered} 0)
+                              :paused (recur turn history {:status :pause-requested} 0)
                               :cancelled (do (clear-overlay! port)
                                              {:status :aborted :reason :cancelled :steps turn})
                               :timeout (do (clear-overlay! port)

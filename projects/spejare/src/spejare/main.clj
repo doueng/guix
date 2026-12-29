@@ -29,7 +29,7 @@
        spejare voice [--asr eko|moonshine] [--mode annotate|control|do|guide] [--toggle|--snapshot]
 options: --segel-socket PATH (else SEGEL_SOCKET, runtime session socket, or /tmp/segel.sock)
          --session-socket PATH (else SPEJARE_SESSION_SOCKET or $XDG_RUNTIME_DIR/spejare-session.sock)
-exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or said")
+exit: 0 done, 1 failed, unavailable or stopped short, 2 usage, 3 refused, 4 nothing found or said")
 
 (def ^:private valued #{"--segel-socket" "--session-socket" "--image" "--asr" "--mode" "--controls"
                         "--approval" "--speed" "--privacy" "--max-steps"})
@@ -173,7 +173,7 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
   back to the looser default."
   [opts]
   (cond-> {}
-    (:approval opts) (assoc :approval (choice opts :approval prefs/valid-approvals))
+    (:approval opts) (assoc :approval (choice opts :approval #{:smart :per-step :dry-run}))
     (:speed opts) (assoc :speed (choice opts :speed prefs/valid-speeds))
     (:privacy opts) (assoc :privacy (choice opts :privacy prefs/valid-privacies))
     (:max-steps opts) (assoc :max-steps (or (some-> (parse-long (:max-steps opts)) (#(when (pos? %) %)))

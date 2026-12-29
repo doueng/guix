@@ -8,8 +8,11 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [spejare.agent :as agent]
+            [spejare.apps :as apps]
+            [spejare.broker :as broker]
             [spejare.controls :as controls]
             [spejare.evidence :as evidence]
+            [spejare.keys :as keys]
             [spejare.local :as local]
             [spejare.loop :as sloop]
             [spejare.main :as main]
@@ -17,7 +20,8 @@
             [spejare.perceive :as perceive]
             [spejare.planner :as planner]
             [spejare.props :as props]
-            [spejare.risk :as risk]))
+            [spejare.risk :as risk]
+            [spejare.session :as session]))
 
 (def ^:private windows
   [{:id "w1" :window 1 :label "Shop" :class "browser" :x 0 :y 0 :w 800 :h 600 :focused true}
@@ -222,6 +226,8 @@
         (is (false? (got {:filename-glob "*"})))
         (is (false? (got {:filename-glob "*" :dir (str elsewhere)})) "the planner does not pick the folder")
         (is (false? (got {:filename-glob (str "../" (fs/file-name elsewhere) "/*")})) "nor climb out of it")
+        (is (false? (got {:filename-glob "["})) "a malformed glob is rejected, not thrown")
+        (is (false? (got {:filename-glob "**"})) "recursive globs are rejected")
         (spit (str (fs/path dir "report.pdf")) "x")
         (is (true? (got {:filename-glob "*.pdf"})))
         (is (false? (:verified (evidence/verify-claim {} (assoc ledger :started-wall-ms (+ (System/currentTimeMillis) 60000))
@@ -234,6 +240,7 @@
     (is (= {:privacy :local-only :approval :per-step} (overrides {:privacy "local-only" :approval "Per-Step"})))
     (is (= :usage (overrides {:privacy "local"})))
     (is (= :usage (overrides {:approval "perstep"})))
+    (is (= :usage (overrides {:approval "guide"})))
     (is (= :usage (overrides {:speed "fast"})))
     (is (= :usage (overrides {:max-steps "0"})))
     (is (= :usage (overrides {:max-steps "many"})))))
@@ -262,3 +269,217 @@
         reply (binding [*err* (java.io.StringWriter.)] (mcp/answer ctx line))]
     (is (false? (get-in reply [:result :isError])))
     (is (= ["type \"hello there\""] (map :step (:opinions @world))))))
+
+(deftest editor-scroll-drag-and-guard-races-are-held-to-policy
+  (props/check
+   "editor and guard policy" 200
+   #{:editor-scroll-ok :editor-scroll-denied :editor-drag-ok :editor-drag-denied
+     :drag-to-terminal-refused :drag-to-editor-refused :editor-swap-refused}
+   (prop/for-all [scenario (gen/elements [:scroll-editor :drag-editor :drag-to-terminal :drag-to-editor :editor-swap])
+                  deny? gen/boolean]
+     (let [ed1 {:id "w3" :window 3 :label "main.clj" :class "dev.zed.Zed" :x 0 :y 600 :w 800 :h 400}
+           ed2 {:id "w4" :window 4 :label "other.clj" :class "code" :x 0 :y 600 :w 800 :h 400 :focused true}
+           term {:id "w2" :window 2 :label "Notes" :class "foot" :x 800 :y 0 :w 800 :h 600}
+           shop {:id "w1" :window 1 :label "Shop" :class "browser" :x 0 :y 0 :w 800 :h 600 :focused true}
+           shop2 {:id "w5" :window 5 :label "Docs" :class "browser" :x 800 :y 0 :w 800 :h 600}
+           base-wins (case scenario
+                       (:scroll-editor :drag-editor) [shop ed1]
+                       (:drag-to-terminal :drag-to-editor) [shop shop2]
+                       :editor-swap [(assoc ed1 :focused true)])
+           world (new-world {:deny (if deny? #{:cua.submit} #{}) :wins base-wins :acts 0})
+           obs! (fn []
+                  (let [w @world
+                        h (format "%016x" (long (:frame w)))]
+                    {:output [1600 1000] :cursor (:cursor w) :hash h :seat (:seat w)
+                     :elements (mapv #(assoc % :hash h) (:wins w))}))
+           proposal (case scenario
+                      :scroll-editor {:type "propose" :intent "scroll code"
+                                      :action {:do "scroll" :target "main.clj" :dx 0 :dy -120}}
+                      :drag-editor {:type "propose" :intent "select code"
+                                    :action {:do "drag" :from [100 700] :to [300 700]}}
+                      (:drag-to-terminal :drag-to-editor)
+                      {:type "propose" :intent "drag item"
+                       :action {:do "drag" :from [100 100] :to [900 100]}}
+                      :editor-swap {:type "propose" :intent "type long text"
+                                    :action {:do "type" :text "0123456789abcdef0123456789"}})
+           port (assoc (port-of world (if (= :drag-to-terminal scenario) (vec (repeat 3 proposal)) [proposal]))
+                       :observe! obs!
+                       :act! (fn [planned action]
+                               (let [w @world]
+                                 (cond
+                                   (or (not (get-in w [:seat :active])) (get-in w [:seat :preempted])) :dropped
+                                   (not= (:hash planned) (:hash (obs!))) :stale
+                                   :else
+                                   (do
+                                     (swap! world
+                                            (fn [cur]
+                                              (let [nxt (-> cur (update :frame inc) (update :acts inc)
+                                                            (update :landed conj action))]
+                                                (cond
+                                                  (and (= :drag-to-terminal scenario) (:move action))
+                                                  (assoc nxt :wins [shop term])
+                                                  (and (= :drag-to-editor scenario) (:move action))
+                                                  (assoc nxt :wins [shop (assoc ed1 :x 800 :y 0 :w 800 :h 600)])
+                                                  (and (= :editor-swap scenario) (= 1 (:acts nxt)))
+                                                  (assoc nxt :wins [ed2])
+                                                  :else nxt))))
+                                     :ok)))))
+           res (sloop/drive! port {:task "t" :goal "g" :prefs {:approval :smart :speed :fastest :max-steps 4 :max-reconciles 1}})
+           submits (asked @world :cua.submit)
+           inputs (remove :move (:landed @world))]
+       (case scenario
+         :scroll-editor
+         (do (props/reached! (if deny? :editor-scroll-denied :editor-scroll-ok))
+             (and (= 1 (count submits))
+                  (= "dev.zed.Zed" (get-in (first submits) [:payload :host]))
+                  (= (if deny? 0 1) (count inputs))))
+
+         :drag-editor
+         (do (props/reached! (if deny? :editor-drag-denied :editor-drag-ok))
+             (and (= 1 (count submits))
+                  (= "dev.zed.Zed" (get-in (first submits) [:payload :host]))
+                  (= (if deny? 0 1) (count inputs))))
+
+         :drag-to-terminal
+         (do (props/reached! :drag-to-terminal-refused)
+             (and (= :off-limits-app (:refusal res)) (empty? inputs)))
+
+         :drag-to-editor
+         (do (props/reached! :drag-to-editor-refused)
+             (and (= :approval-required (:refusal res)) (empty? inputs)))
+
+         :editor-swap
+         (do (props/reached! :editor-swap-refused)
+             (and (= :approval-required (:refusal res))
+                  (if deny? (empty? inputs) (= 1 (count inputs))))))))))
+
+(deftest masked-title-private-window-is-refused-upfront
+  (let [vault-tab {:id "w1" :window 1 :label "Bitwarden Web Vault" :class "firefox"
+                   :x 0 :y 0 :w 800 :h 600 :focused true}
+        masked (apps/mask vault-tab)]
+    (is (= :off-limits-app (:refusal (apps/policy [masked]))))
+    (let [world (new-world {})
+          port (assoc (port-of world (vec (repeat 3 {:type "propose" :intent "submit" :action {:do "press" :chord "enter"}})))
+                      :observe! #(let [h (format "%016x" (long (:frame @world)))]
+                                   {:output [1600 1000] :cursor [10 10] :hash h :seat (:seat @world)
+                                    :elements [(assoc vault-tab :hash h)]}))
+          res (sloop/drive! port {:task "t" :goal "g" :prefs {:approval :smart :speed :fastest :max-steps 2 :max-reconciles 1}})]
+      (is (= :off-limits-app (:refusal res)))
+      (is (empty? (asked @world :cua.submit)) "no per-step biogate prompt fires for an off-limits tab")
+      (is (empty? (:landed @world))))))
+
+(deftest dsl-proposals-cannot-bypass-risk-or-screen-ocr
+  (let [snap [{:id 1 :role :button :name "Pay now $20" :rect {:x 100 :y 100 :w 80 :h 30}}
+              {:id 2 :role :button :name "the blue button" :rect {:x 200 :y 100 :w 80 :h 30}}]]
+    (is (= :wrong-control-role (:error (controls/compile-dsl "check 1 \"Pay now $20\" on" snap)))
+        "check cannot click a button or window")
+    (is (= :payment-confirm (:kind (first (:steps (controls/compile-dsl "fill 1 \"Pay now $20\" = \"x\"" snap)))))
+        "fill on a risky control still classifies its click")
+    (let [world (new-world {:reads {{:x 200 :y 100} "Pay now $45"}})
+          port (assoc (port-of world [{:type "propose" :intent "continue" :dsl "press 2 \"the blue button\""}])
+                      :observe! #(assoc (obs-of @world) :controls snap))
+          res (sloop/drive! port {:task "t" :goal "g" :prefs {:approval :smart :speed :fastest :max-steps 4}})
+          [pay] (asked @world :cua.payment)]
+      (is (= :done (:status res)))
+      (is (some? pay) "OCR on a DSL button still raises a payment")
+      (is (= "$45" (get-in pay [:payload :amount])))
+      (is (str/starts-with? (get-in pay [:payload :action-label]) "Pay now $45")))))
+
+(deftest warm-batch-and-second-opinion-hide-private-windows
+  (let [photographed (atom 0)
+        vault {:id "w1" :window 1 :label "hunter2 - KeePassXC" :class "vault"
+               :x 0 :y 0 :w 800 :h 600 :focused true :hash "0000000000000001"}
+        obs {:output [1600 1000] :cursor [10 10] :hash "0000000000000001"
+             :elements [vault]}
+        tiers {:cache (atom []) :secrets [] :d1 {:key "k" :endpoint "http://127.0.0.1:9/never" :model "m"}
+               :photograph (fn [_ _] (swap! photographed inc) (.getBytes "png"))}]
+    (is (= 0 (perceive/warm-batch! tiers ["alpha" "beta"] obs)))
+    (is (= 0 @photographed) "warm-batch! takes no picture while a private window shows"))
+  (let [opinions (atom [])
+        vault {:id "w2" :window 2 :label "hunter2 - KeePassXC" :class "vault" :x 800 :y 0 :w 800 :h 600}
+        shop {:id "w1" :window 1 :label "Shop" :class "browser" :x 0 :y 0 :w 800 :h 600 :focused true}
+        world (new-world {})
+        port (assoc (port-of world [])
+                    :observe! #(let [h (format "%016x" (long (:frame @world)))]
+                                 {:output [1600 1000] :cursor [10 10] :hash h :seat (:seat @world)
+                                  :elements (mapv (fn [w] (assoc w :hash h)) [shop vault])})
+                    :pause! (constantly nil)
+                    :second-opinion (fn [ctx] (swap! opinions conj ctx) :ordinary))]
+    (is (= :done (:status (broker/control! port "t" [{:do :type :keys (keys/text "hi") :label "type \"hi\""}]))))
+    (is (= [["[hidden]"]] (map :nearby @opinions)) "second-opinion never sees a private window's title")))
+
+(deftest a-slow-denial-past-the-deadline-does-not-reopen
+  (let [world (new-world {:places {"pay" {:x 100 :y 100 :w 80 :h 30}}
+                          :reads {{:x 100 :y 100} "Pay now $20"}})
+        base (port-of world [(click "pay" "pay")])
+        port (assoc base
+                    :approve! (fn [rule payload]
+                                (let [ok (= rule :cua.live_control)]
+                                  (when-not ok (swap! world update :t + 200000))
+                                  (swap! world update :approvals conj {:rule rule :payload payload :ok ok})
+                                  (if ok {:ok true :token "t"} {:ok false :reason "biogate: DENIED"}))))
+        res (sloop/drive! port {:task "t" :goal "g" :prefs {:approval :smart :speed :fastest :max-steps 4}})]
+    (is (= :refused (:status res)))
+    (is (= :approval-required (:refusal res)))
+    (is (= "biogate: DENIED" (:reason res)))
+    (is (= 1 (count (asked @world :cua.live_control))) "denying a payment does not ask for a fresh session")
+    (is (empty? (clicks @world)))))
+
+(deftest pause-and-cancel-during-preview-and-in-guide
+  ;; 1. Pausing during preview dwell stops the step before it lands
+  (let [world (new-world {})
+        res (sloop/drive!
+             (assoc (port-of world [(click "Shop")])
+                    :sleep! (fn [ms]
+                              (swap! world #(-> % (update :t + ms) (assoc :pause true))))
+                    :wait-resume! (fn [why]
+                                    (swap! world #(-> % (update :waits conj {:why why :landed (count (:landed %))})
+                                                      (assoc :pause false)))
+                                    {:op :abort :reason :user-abort}))
+             {:task "t" :goal "g" :prefs {:approval :smart :speed :default :max-steps 4}})]
+    (is (= :aborted (:status res)))
+    (is (= [{:why :pause-requested :landed 0}] (:waits @world)))
+    (is (empty? (:landed @world))))
+  ;; 2. Guide honors :wait-answer! on :ask and :paused?/:wait-resume!
+  (let [state (atom {:calls 0 :paused true :resumed 0 :answered 0})
+        obs {:output [1600 1000] :cursor [10 10] :hash "0000000000000001"
+             :elements [{:id "w1" :window 1 :label "Shop" :class "browser" :x 0 :y 0 :w 800 :h 600 :focused true :hash "0000000000000001"}]}
+        port {:observe! (constantly obs)
+              :locate (fn [_ o] {:tier :local :rects [(first (:elements o))]})
+              :annotate! (constantly {:ok true})
+              :clear! (constantly {:ok true})
+              :now-ms (constantly 0)
+              :paused? #(:paused @state)
+              :wait-resume! (fn [why]
+                              (swap! state #(-> % (assoc :paused false) (update :resumed inc)))
+                              {:op :resume :note (name why)})
+              :wait-answer! (fn [_]
+                              (swap! state update :answered inc)
+                              {:text "the second one"})
+              :plan! (fn [_]
+                       (let [n (:calls (swap! state update :calls inc))]
+                         {:ok true
+                          :text (json/generate-string
+                                 (if (= 1 n)
+                                   {:type "ask" :question "Which sheet?"}
+                                   {:type "done" :answer "Done" :evidence {:kind "read-only"}}))}))}
+        res (sloop/guide! port {:goal "g" :prefs {:max-steps 4}})]
+    (is (= :done (:status res)))
+    (is (= 1 (:resumed @state)))
+    (is (= 1 (:answered @state))))
+  ;; 3. session/run! with an unbindable socket path passes empty hooks instead of blocking promises
+  (let [got (atom nil)]
+    (is (= {:status :done}
+           (session/run! "/nonexistent-spejare-dir/session.sock" {:goal "g"}
+                         (fn [_ hooks] (reset! got hooks) {:status :done}))))
+    (is (= {} @got))))
+
+(deftest read-at-reads-around-a-pointed-cursor
+  (let [obs {:output [1600 1000]}]
+    (is (= {:x 408 :y 372 :w 184 :h 56}
+           (perceive/read-region obs {:x 0 :y 0 :w 1600 :h 1000 :at [500 400]}))
+        "a pointed window rect crops around :at")
+    (is (nil? (perceive/read-region obs {:x 0 :y 0 :w 1600 :h 1000}))
+        "a bare window rect without :at is too large to OCR")
+    (is (= {:x 88 :y 88 :w 104 :h 54}
+           (perceive/read-region obs {:x 100 :y 100 :w 80 :h 30})))))

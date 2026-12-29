@@ -203,7 +203,7 @@
           server (try (serve! path st) (catch java.io.IOException _ nil))]
       (swap! st assoc :active (assoc (select-keys req [:task :mode :goal]) :state :running))
       (try
-        (let [result (run-session! req (hooks st))]
+        (let [result (run-session! req (if server (hooks st) {}))]
           (swap! st assoc :active nil :last-result result)
           result)
         (finally

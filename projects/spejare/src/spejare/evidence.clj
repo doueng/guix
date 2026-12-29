@@ -39,11 +39,13 @@
     (boolean
      (and download-dir started-wall-ms
           (fs/directory? download-dir)
-          (not (re-find #"[/\\]|\.\." glob))
-          (some (fn [p]
-                  (and (fs/regular-file? p)
-                       (>= (.toMillis (fs/last-modified-time p)) (long started-wall-ms))))
-                (fs/glob download-dir glob))))))
+          (not (re-find #"[/\\]|\.\.|\*\*" glob))
+          (try
+            (some (fn [p]
+                    (and (fs/regular-file? p)
+                         (>= (.toMillis (fs/last-modified-time p)) (long started-wall-ms))))
+                  (fs/glob download-dir glob))
+            (catch java.util.regex.PatternSyntaxException _ false))))))
 
 (defn verify-claim
   "Checks CLAIM against LEDGER and fresh OBS (plus optional PORT :verify-visual).

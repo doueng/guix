@@ -15,12 +15,13 @@
   (boolean (re-find (re-pattern (str "(?<![\\p{L}\\p{N}])" word "(?![\\p{L}\\p{N}])")) s)))
 
 (defn off-limits-kind
-  [{:keys [class label]}]
+  [{:keys [class label hidden]}]
   (let [class (str/lower-case (str class))
         title (str/lower-case (str label))]
-    (some (fn [[kind names]]
-            (when (some #(or (str/includes? class %) (whole-word? title %)) names) kind))
-          off-limits)))
+    (or (some (fn [[kind names]]
+                (when (some #(or (str/includes? class %) (whole-word? title %)) names) kind))
+              off-limits)
+        (when hidden :private-window))))
 
 (defn editor? [{:keys [class]}]
   (let [class (str/lower-case (str class))]
