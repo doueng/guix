@@ -24,6 +24,9 @@ pub const Palette = struct {
     bg: u32,
     lens_bg: u32,
     surface: u32,
+    inactive_pane: u32,
+    focus_hdr: u32,
+    focus_hdr_insert: u32,
     surface_alt: u32,
     selected: u32,
     border: u32,
@@ -45,11 +48,14 @@ pub fn paletteFor(theme: core.Theme) Palette {
         .obsidian => .{
             .bg = rgba(0x1E1E2E, 0x8C),
             .lens_bg = rgba(0x1E1E2E, 0x48),
-            .surface = rgba(0x11111B, 0x5C),
+            .surface = rgba(0x11111B, 0x54),
+            .inactive_pane = rgba(0x11111B, 0x6E),
+            .focus_hdr = rgba(0x89B4FA, 0x26),
+            .focus_hdr_insert = rgba(0xA6E3A1, 0x28),
             .surface_alt = rgba(0x313244, 0x70),
-            .selected = rgba(0x89B4FA, 0x2E),
-            .border = rgba(0x585B70, 0x88),
-            .border_focus = rgba(0x89B4FA, 0xE0),
+            .selected = rgba(0x89B4FA, 0x32),
+            .border = rgba(0x585B70, 0x78),
+            .border_focus = rgba(0x89B4FA, 0xF5),
             .fg = rgba(0xCDD6F4, 0xFF),
             .muted = rgba(0xA6ADC8, 0xD8),
             .accent = rgba(0x89B4FA, 0xFF),
@@ -64,11 +70,14 @@ pub fn paletteFor(theme: core.Theme) Palette {
         .ft => .{
             .bg = rgba(0xFFF1E5, 0xD8),
             .lens_bg = rgba(0xFFF1E5, 0xB8),
-            .surface = rgba(0xF6E2D1, 0xA8),
+            .surface = rgba(0xF6E2D1, 0x9C),
+            .inactive_pane = rgba(0xEAD3BE, 0xB8),
+            .focus_hdr = rgba(0x990F3D, 0x1E),
+            .focus_hdr_insert = rgba(0x09814A, 0x22),
             .surface_alt = rgba(0xEED6C2, 0xA4),
-            .selected = rgba(0x990F3D, 0x20),
-            .border = rgba(0xC9AE97, 0xB0),
-            .border_focus = rgba(0x990F3D, 0xE8),
+            .selected = rgba(0x990F3D, 0x22),
+            .border = rgba(0xC9AE97, 0xA8),
+            .border_focus = rgba(0x990F3D, 0xF5),
             .fg = rgba(0x262A33, 0xFF),
             .muted = rgba(0x66605C, 0xE6),
             .accent = rgba(0x0D7680, 0xFF),
@@ -270,11 +279,57 @@ fn drawLens(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f
     addSpanTop(slot, pad, fh - sc(29, scale), fw - pad * 2, app.statusText(), pal.muted, fpx(11.5, scale), .mono_regular, 0);
 }
 
+fn drawPaneFrame(
+    slot: *sgtg2.FrameSlot,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    title: []const u8,
+    focused: bool,
+    insert_active: bool,
+    pal: Palette,
+    scale: f32,
+) f32 {
+    const hdr_h = sc(32, scale);
+    const rad = sc(10, scale);
+    const focus_col = if (insert_active) pal.green else pal.border_focus;
+    const fill = if (focused) @as(u32, 0) else pal.inactive_pane;
+    const border_col = if (focused) focus_col else pal.border;
+    const bw = if (focused) sc(2.5, scale) else sc(1, scale);
+
+    // Full rounded pane border & subtle inactive scrim so the active pane lifts off the glass
+    addRect(slot, x, y, w, h, fill, border_col, bw, rad, 0);
+
+    // Illuminated pane header bar on the focused column
+    const hdr_fill = if (focused) (if (insert_active) pal.focus_hdr_insert else pal.focus_hdr) else pal.surface;
+    addRect(slot, x + bw, y + bw, @max(0, w - bw * 2), hdr_h, hdr_fill, 0, 0, sc(7, scale), 0);
+
+    var tbuf: [96]u8 = undefined;
+    const lbl = if (focused)
+        std.fmt.bufPrint(&tbuf, "● {s}", .{title}) catch title
+    else
+        title;
+    addSpanTop(
+        slot,
+        x + sc(14, scale),
+        y + sc(10, scale),
+        @max(24, w - sc(28, scale)),
+        lbl,
+        if (focused) focus_col else pal.muted,
+        fpx(12, scale),
+        if (focused) .mono_bold else .mono_regular,
+        0,
+    );
+    return y + bw + hdr_h;
+}
+
 fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
     const header_h = sc(44, scale);
     const status_h = sc(36, scale);
-    const body_y = header_h;
-    const body_h = @max(sc(100, scale), fh - header_h - status_h);
+    const gap = sc(8, scale);
+    const body_y = header_h + gap;
+    const body_h = @max(sc(100, scale), fh - header_h - status_h - gap * 2);
 
     // Top bar
     addRect(slot, 0, 0, fw, header_h, pal.surface, pal.border, sc(1, scale), 0, 0);
@@ -292,30 +347,29 @@ fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw:
     const theme_lbl = if (app.theme == .obsidian) "[t] Obsidian" else "[t] FT Paper";
     addSpanTop(slot, @max(sc(180, scale), fw - sc(170, scale)), sc(15, scale), sc(154, scale), theme_lbl, pal.muted, fpx(13, scale), .mono_regular, 0);
 
-    // 3-Column geometry
-    const left_w = leftColWidth(fw, scale);
-    const center_w = @max(sc(320, scale), (fw - left_w) * 0.56);
-    const right_x = left_w + center_w;
-    const right_w = @max(sc(220, scale), fw - right_x);
+    // 3-Column inset Liquid Glass pane geometry
+    const usable_w = @max(sc(600, scale), fw - gap * 4);
+    const left_x = gap;
+    const left_w = leftColWidth(usable_w, scale);
+    const center_x = left_x + left_w + gap;
+    const center_w = @max(sc(280, scale), (usable_w - left_w) * 0.56);
+    const right_x = center_x + center_w + gap;
+    const right_w = @max(sc(200, scale), fw - right_x - gap);
 
-    // Translucent side rails + clear center glass pane with crisp 1px hairlines
-    addRect(slot, 0, body_y, left_w, body_h, pal.surface, 0, 0, 0, 0);
-    addRect(slot, right_x, body_y, right_w, body_h, pal.surface, 0, 0, 0, 0);
-    addRect(slot, left_w, body_y, sc(1, scale), body_h, pal.border, 0, 0, 0, 0);
-    addRect(slot, right_x, body_y, sc(1, scale), body_h, pal.border, 0, 0, 0, 0);
+    const deck_y = drawPaneFrame(slot, left_x, body_y, left_w, body_h, "DECK", app.col == .deck, false, pal, scale);
+    const ev_y = drawPaneFrame(slot, center_x, body_y, center_w, body_h, "EVIDENCE", app.col == .evidence, false, pal, scale);
+    var chat_hdr_buf: [64]u8 = undefined;
+    const chat_hdr = if (app.chat_data) |*cd|
+        std.fmt.bufPrint(&chat_hdr_buf, "LIVE SESSION · {s}", .{if (cd.worker.len > 0) cd.worker else "warm"}) catch "LIVE SESSION"
+    else
+        "LIVE SESSION";
+    const chat_y = drawPaneFrame(slot, right_x, body_y, right_w, body_h, chat_hdr, app.col == .chat, app.col == .chat and app.mode == .insert, pal, scale);
 
-    const bar_h = sc(3, scale);
-    switch (app.col) {
-        .deck => addRect(slot, 0, body_y, left_w, bar_h, pal.border_focus, 0, 0, 0, 1),
-        .evidence => addRect(slot, left_w, body_y, center_w, bar_h, pal.border_focus, 0, 0, 0, 1),
-        .chat => addRect(slot, right_x, body_y, right_w, bar_h, pal.border_focus, 0, 0, 0, 1),
-    }
+    drawDeckRail(slot, app, pal, left_x, deck_y, left_w, body_y + body_h - deck_y, scale);
+    drawEvidenceCanvas(slot, app, pal, center_x, ev_y, center_w, body_y + body_h - ev_y, scale);
+    drawChatPane(slot, app, pal, right_x, chat_y, right_w, body_y + body_h - chat_y, scale);
 
-    drawDeckRail(slot, app, pal, 0, body_y, left_w, body_h, scale);
-    drawEvidenceCanvas(slot, app, pal, left_w, body_y, center_w, body_h, scale);
-    drawChatPane(slot, app, pal, right_x, body_y, right_w, body_h, scale);
-
-    // Bottom Vim status bar
+    // Bottom Vim status bar with active mode + active pane pill
     const sy = fh - status_h;
     addRect(slot, 0, sy, fw, status_h, pal.surface, pal.border, sc(1, scale), 0, 0);
     const mode_lbl = if (app.mode == .insert) "INSERT" else "NORMAL";
@@ -323,11 +377,19 @@ fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw:
     addRect(slot, sc(12, scale), sy + sc(6, scale), sc(76, scale), sc(24, scale), pal.surface_alt, mode_col, sc(1, scale), sc(5, scale), 0);
     addSpanTop(slot, sc(22, scale), sy + sc(11, scale), sc(60, scale), mode_lbl, mode_col, fpx(12, scale), .mono_bold, 0);
 
+    const col_lbl: []const u8 = switch (app.col) {
+        .deck => "▸ DECK",
+        .evidence => "▸ EVIDENCE",
+        .chat => "▸ CHAT",
+    };
+    addRect(slot, sc(96, scale), sy + sc(6, scale), sc(112, scale), sc(24, scale), pal.surface_alt, mode_col, sc(1, scale), sc(5, scale), 0);
+    addSpanTop(slot, sc(106, scale), sy + sc(11, scale), sc(96, scale), col_lbl, mode_col, fpx(12, scale), .mono_bold, 0);
+
     const status = if (app.statusText().len > 0)
         app.statusText()
     else
-        "h/l cols · j/k move · Enter hunk · i chat · L land · u undo · x xray · b bay · f filter · t theme";
-    addSpanTop(slot, sc(102, scale), sy + sc(11, scale), fw - sc(116, scale), status, pal.muted, fpx(12.5, scale), .mono_regular, 0);
+        "h/l switch pane · j/k move · Enter hunk · i chat · L land · u undo · x xray · b bay · f filter · t theme";
+    addSpanTop(slot, sc(220, scale), sy + sc(11, scale), fw - sc(234, scale), status, pal.muted, fpx(12.5, scale), .mono_regular, 0);
 
     if (app.show_seal_modal) {
         drawSealModal(slot, app, pal, fw, fh, scale);
@@ -612,17 +674,7 @@ fn drawChatPane(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, x
     const composer_h = sc(76, scale);
     const msg_max_y = y + h - composer_h - sc(16, scale);
 
-    var title_buf: [96]u8 = undefined;
-    const title = if (app.chat_data) |*cd|
-        std.fmt.bufPrint(&title_buf, "LIVE SESSION · {s} ({s})", .{
-            if (cd.worker.len > 0) cd.worker else "warm",
-            cd.state,
-        }) catch "LIVE SESSION"
-    else
-        "LIVE SESSION · warm worker";
-    addSpanTop(slot, x + pad, y + sc(14, scale), inner_w, title, pal.accent, fpx(12, scale), .mono_bold, 0);
-
-    var cy = y + sc(42, scale);
+    var cy = y + sc(14, scale);
     if (app.chat_data) |*cd| {
         const start_i = @min(app.chat_scroll, cd.messages.items.len);
         for (cd.messages.items[start_i..]) |*msg| {
