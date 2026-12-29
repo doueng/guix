@@ -18,6 +18,7 @@ const ipc_mod = @import("../bridge/ipc.zig");
 const dbus_mod = @import("../bridge/dbus.zig");
 const greetd_mod = @import("../bridge/greetd.zig");
 const touchpad_mod = @import("../input/touchpad.zig");
+const scroll_physics = @import("../input/scroll_physics.zig");
 const evdev = @import("../input/evdev.zig");
 const keymap = @import("keymap_malm");
 const nc_mod = @import("native_compositor.zig");
@@ -254,6 +255,7 @@ pub const Compositor = struct {
     dismiss_buttons: u8 = 0,
     popup_gen_seen: u32 = 0,
     touchpad: touchpad_mod.Config = .{},
+    scroll_momentum: scroll_physics.ScrollMomentum = .{},
     animating: bool = false,
     gliding: bool = false,
     was_gliding: bool = false,
@@ -367,6 +369,9 @@ pub const Compositor = struct {
         self.scene.corner_radius = 11.0;
         self.scene.resetVisuals();
         if (sys.getenv("SEGEL_TEXT_RENDERING")) |m| self.scene.text_rendering = @intFromEnum(ttf_mod.parseTextRendering(m));
+        if (sys.getenv("SEGEL_SCROLL_MOMENTUM")) |v| {
+            self.scroll_momentum.enabled = std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "true") or std.mem.eql(u8, v, "on");
+        }
         self.scene.barrier_timeout_ms = limits.barrier_timeout_ms;
         self.ipc.listen_fd = -1;
         for (&self.ipc.clients) |*cl| cl.fd = -1;
@@ -515,7 +520,7 @@ pub const Compositor = struct {
         if (!self.running) return;
         var wait: i32 = if (self.events.len() > 0 or self.ipc.busy) 0 else timeout_ms;
         if (self.scene.msUntilDeadline(self.nowMs())) |left| wait = @min(wait, @as(i32, @intCast(@min(left + 1, 1000))));
-        if (self.animating) wait = @min(wait, 8);
+        if (self.animating or self.scroll_momentum.coasting) wait = @min(wait, 8);
         if (self.nc.wl.clipReadActive()) wait = @min(wait, 4);
         if (self.nc.sao.state == .settling) wait = @min(wait, 50);
         if (!self.cursor_hidden and self.cursor_hide_idle_ms > 0) {
@@ -527,7 +532,7 @@ pub const Compositor = struct {
         for (self.windows) |w| {
             if (w.used and w.awaiting_initial) wait = @min(wait, @as(i32, @intCast(limits.initial_configure_ms)));
         }
-        if (self.animating) self.nc.out.dirty = true;
+        if (self.animating or self.scroll_momentum.coasting) self.nc.out.dirty = true;
         self.flushClients();
         self.ipcWatch();
         const stats = self.nc.stepOnce(wait);
@@ -1163,7 +1168,8 @@ pub const Compositor = struct {
         const now = self.nowMs();
         const gliding = self.scene.tickMotion(now);
         const springing = self.scene.tickUi(now, self.scale);
-        self.animating = gliding or springing;
+        const coasting = self.tickScrollMomentum(now);
+        self.animating = gliding or springing or coasting;
         self.gliding = gliding;
         self.syncSchedFocus();
         self.sched_focus.publishFrame(self.refreshMhz(), self.animating);
@@ -1866,21 +1872,59 @@ pub const Compositor = struct {
                 }
             },
             .pointer_motion => |m| self.pointerMotion(m.dx, m.dy, t),
-            .pointer_button => |b| self.handlePointerButton(t, b.button, b.pressed),
+            .pointer_button => |b| {
+                self.cancelScrollMomentum(t);
+                self.handlePointerButton(t, b.button, b.pressed);
+            },
             .scroll => |s| {
+                if (s.source == .finger) {
+                    self.scroll_momentum.feedFinger(s.dx, s.dy, s.natural, self.nowMs());
+                } else {
+                    self.cancelScrollMomentum(t);
+                }
                 if (self.nc.wl.pointerClient()) |ci| {
                     self.nc.wl.sendPointerAxisBundle(ci, t, @intFromEnum(s.source), s.natural, s.dx, s.dy, s.v120_x, s.v120_y);
                 }
             },
             .scroll_stop => |st| {
-                if (self.nc.wl.pointerClient()) |ci| {
+                if (st.source == .finger and self.scroll_momentum.startCoast(st.vertical, st.horizontal, self.nowMs())) {
+                    self.animating = true;
+                    self.scheduleAllOutputs();
+                } else if (self.nc.wl.pointerClient()) |ci| {
                     self.nc.wl.sendPointerAxisStopBundle(ci, t, @intFromEnum(st.source), st.vertical, st.horizontal);
                 }
             },
-            .hold_begin, .hold_end, .swipe, .pinch, .gesture_end => self.nc.gestures.feed(&self.nc.wl, self.nc.wl.pointerClient(), self.ptrSurfaceId(), t, ev),
+            .hold_begin => {
+                self.cancelScrollMomentum(t);
+                self.nc.gestures.feed(&self.nc.wl, self.nc.wl.pointerClient(), self.ptrSurfaceId(), t, ev);
+            },
+            .hold_end, .swipe, .pinch, .gesture_end => self.nc.gestures.feed(&self.nc.wl, self.nc.wl.pointerClient(), self.ptrSurfaceId(), t, ev),
             .lid => |l| self.setLid(l.closed),
             .force_click => {},
         };
+    }
+
+    fn cancelScrollMomentum(self: *Compositor, time_ms: u32) void {
+        if (!self.scroll_momentum.cancel()) return;
+        if (self.nc.wl.pointerClient()) |ci| {
+            self.nc.wl.sendPointerAxisStopBundle(ci, time_ms, @intFromEnum(evdev.ScrollSource.finger), true, true);
+        }
+    }
+
+    fn tickScrollMomentum(self: *Compositor, now_ms: i64) bool {
+        const tick = self.scroll_momentum.tick(now_ms) orelse return false;
+        const ci = self.nc.wl.pointerClient() orelse {
+            _ = self.scroll_momentum.cancel();
+            return false;
+        };
+        const t = self.timeMs();
+        if (tick.dx != 0 or tick.dy != 0) {
+            self.nc.wl.sendPointerAxisBundle(ci, t, @intFromEnum(evdev.ScrollSource.finger), tick.natural, tick.dx, tick.dy, 0, 0);
+        }
+        if (tick.stop_v or tick.stop_h) {
+            self.nc.wl.sendPointerAxisStopBundle(ci, t, @intFromEnum(evdev.ScrollSource.finger), tick.stop_v, tick.stop_h);
+        }
+        return tick.active;
     }
 
     fn ptrSurfaceId(self: *const Compositor) u32 {
