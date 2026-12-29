@@ -1,0 +1,10 @@
+line-length = 100
+
+[lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "PTH", "RUF"]
+ignore = [
+  "PTH123",
+]
+
+[lint.per-file-ignores]
+"src/tala/phonemes.py" = ["RUF001"]

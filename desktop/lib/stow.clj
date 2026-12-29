@@ -14,7 +14,7 @@
    {:name :utkik :env "UTKIK_CHECKOUT" :default "guix/projects/utkik" :fallback "projects/utkik"
     :links [["bin" ".local/bin"]]}])
 
-(def project-bins ["spejare"])
+(def project-bins ["spejare" "tala"])
 
 (defn checkout
   "Where checkout `name` lives: its env var, else ~/<default> when present

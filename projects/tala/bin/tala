@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+export PYTHONPATH=$root/src PYTHONDONTWRITEBYTECODE=1
+if [ -n "${TALA_ENV:-}" ]; then exec python3 -m tala "$@"; fi
+if ! cmp -s "$root/manifest.scm" "$root/.env/manifest.scm"; then
+  mkdir -p "$root/.env"
+  rm -f "$root/.env/profile"
+  guix shell --rebuild-cache -m "$root/manifest.scm" --root="$root/.env/profile" -- true >&2
+  cp "$root/manifest.scm" "$root/.env/manifest.scm"
+fi
+site=("$root"/.env/profile/lib/python3.*/site-packages)
+export GUIX_PYTHONPATH=${site[0]}
+export PATH="$root/.env/profile/bin:$PATH"
+exec "$root/.env/profile/bin/python3" -m tala "$@"
