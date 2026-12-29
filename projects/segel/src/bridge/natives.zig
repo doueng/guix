@@ -721,7 +721,7 @@ fn agentSeatStateF(args: []Value) E!Value {
 fn setAgentSeatF(args: []Value) E!Value {
     if (args.len != 2) try arity(args, 1, "set-agent-seat!");
     if (!asBool(args[0])) {
-        comp.router.setAgentSeat(false);
+        comp.disarmAgentSeat();
     } else {
         const token = if (args.len == 2 and args[1] != .nil) try asBytes(args[1], "set-agent-seat!") else "";
         if (comp.armAgentSeat(token)) |why| return api.coll.mapAssoc(try agentSeatStateF(&.{}), try kwV("refused"), try strV(why));
@@ -748,6 +748,21 @@ fn agentClickF(args: []Value) E!Value {
     try arity(args, 1, "agent-click!");
     const button = std.math.cast(u32, try asInt(args[0], "agent-click!")) orelse return .false;
     return if (comp.agentClick(button)) .true else .false;
+}
+
+fn agentButtonF(args: []Value) E!Value {
+    try arity(args, 2, "agent-button!");
+    const button = std.math.cast(u32, try asInt(args[0], "agent-button!")) orelse return .false;
+    const pressed = asBool(args[1]);
+    return if (comp.agentButton(button, pressed)) .true else .false;
+}
+
+fn agentScrollF(args: []Value) E!Value {
+    try arity(args, 2, "agent-scroll!");
+    const dx = try asFloat(args[0], "agent-scroll!");
+    const dy = try asFloat(args[1], "agent-scroll!");
+    if (!std.math.isFinite(dx) or !std.math.isFinite(dy)) return fail("segel.core/agent-scroll!: expected finite numbers", .{});
+    return if (comp.agentScroll(dx, dy)) .true else .false;
 }
 
 fn injectEvdevF(args: []Value) E!Value {
@@ -1684,6 +1699,8 @@ pub fn define() !void {
     try defN(n, "agent-key!", agentKeyF);
     try defN(n, "agent-pointer!", agentPointerF);
     try defN(n, "agent-click!", agentClickF);
+    try defN(n, "agent-button!", agentButtonF);
+    try defN(n, "agent-scroll!", agentScrollF);
     try defN(n, "inject-evdev!", injectEvdevF);
     try defN(n, "tick-input-deadlines!", tickInputDeadlinesF);
     try defN(n, "dump-input-trace!", dumpInputTraceF);

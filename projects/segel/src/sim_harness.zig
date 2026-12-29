@@ -1207,6 +1207,8 @@ const SeatReach = struct {
     rearmed: u64 = 0,
     marks_cleared: u64 = 0,
     marks_kept: u64 = 0,
+    agent_scroll: u64 = 0,
+    agent_button_released: u64 = 0,
 };
 
 const code_agent: u16 = 30;
@@ -1232,10 +1234,12 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
     const wc = s.typing() orelse return error.NoFocusedClient;
 
     var rng = s.rng.fork("seat");
-    var weights: [9]u64 = undefined;
+    var weights: [11]u64 = undefined;
     for (&weights) |*w| w.* = rng.range(0, 6);
     weights[0] += 1;
     weights[3] += 1;
+    weights[9] += 1;
+    weights[10] += 1;
     var total: u64 = 0;
     for (weights) |w| total += w;
 
@@ -1261,7 +1265,8 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
                 preempted = false;
             },
             1 => if (rng.range(0, 3) == 0) {
-                comp.router.setAgentSeat(false);
+                if (comp.agent_held_buttons_len > 0) reach.agent_button_released += 1;
+                comp.disarmAgentSeat();
                 active = false;
             },
             2 => {
@@ -1288,6 +1293,7 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
                     },
                 }
                 if (what < 4) {
+                    if (comp.agent_held_buttons_len == 0 and active and !preempted) {}
                     if (active and !preempted) {
                         if (what < 2) reach.preempted_by_key += 1 else reach.preempted_by_pointer += 1;
                         if (blocked) reach.preempted_while_blocked += 1;
@@ -1317,7 +1323,8 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
             },
             5 => {
                 const seq = comp.ptr_buttons;
-                ok = comp.agentClick(0x110) == lands and comp.ptr_buttons == seq;
+                const want_btns: u8 = if (lands) seq & ~@as(u8, 1) else seq;
+                ok = comp.agentClick(0x110) == lands and comp.ptr_buttons == want_btns;
                 if (lands) reach.agent_click += 1;
             },
             6 => {
@@ -1330,12 +1337,25 @@ fn seatSeed(seed: u64, reach: *SeatReach) !void {
                 0 => comp.setOverlayGrab(!comp.nc.wl.seat.overlay),
                 else => if (comp.nc.wl.seat.sao) s.saoEnd() else s.saoShow(),
             },
-            else => {
+            8 => {
                 marks = @intCast(rng.range(0, 65));
                 comp.setAnnotations(@as([64]annotations.Annotation, @splat(.{ .kind = .ring, .p = .{ 50, 50, 20, 0 } }))[0..marks]);
             },
+            9 => {
+                const dx: f64 = @as(f64, @floatFromInt(@as(i32, @intCast(rng.range(0, 5))) - 2)) * 15.0;
+                const dy: f64 = @as(f64, @floatFromInt(@as(i32, @intCast(rng.range(0, 5))) - 2)) * 15.0;
+                ok = comp.agentScroll(dx, dy) == lands;
+                if (lands) reach.agent_scroll += 1;
+            },
+            else => {
+                const pressed = rng.range(0, 2) == 0;
+                const held_before = comp.agent_held_buttons_len;
+                ok = comp.agentButton(0x110, pressed) == lands;
+                if (lands and !pressed and held_before > 0) reach.agent_button_released += 1;
+            },
         }
-        if (op >= 3 and op <= 5) {
+        if ((!active or preempted) and comp.agent_held_buttons_len != 0) ok = false;
+        if ((op >= 3 and op <= 5) or op == 9 or op == 10) {
             if (touched and active) reach.raced_same_step += 1;
             if (!lands) {
                 if (!active) reach.dropped_unarmed += 1 else if (preempted) reach.dropped_preempted += 1 else reach.dropped_blocked += 1;

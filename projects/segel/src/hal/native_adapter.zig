@@ -269,6 +269,8 @@ pub const Compositor = struct {
 
     router: router_mod.Router = .{},
     seat_cap: sao_mod.SeatCap = .{},
+    agent_held_buttons: [8]u32 = @splat(0),
+    agent_held_buttons_len: u8 = 0,
     annotations: annotations_mod.Annotations = .{},
     content_len: usize = 0,
     damage_seq: u64 = 0,
@@ -1794,6 +1796,7 @@ pub const Compositor = struct {
     fn onPhysical(ctx: ?*anyopaque, ie: evdev.InputEvent) void {
         const self: *Compositor = @ptrCast(@alignCast(ctx.?));
         self.router.physicalInput();
+        self.releaseAgentButtons();
         if (ie.type == evdev.EV_KEY and ie.code == router_mod.Key.esc and ie.value == 1) self.setAnnotations(&.{});
     }
 
@@ -1801,10 +1804,47 @@ pub const Compositor = struct {
         return self.router.admitAgent() and self.nc.wl.seat.route(.virtual) == .focus;
     }
 
+    pub fn releaseAgentButtons(self: *Compositor) void {
+        const n = self.agent_held_buttons_len;
+        if (n == 0) return;
+        const held = self.agent_held_buttons;
+        self.agent_held_buttons_len = 0;
+        const t = self.timeMs();
+        for (held[0..n]) |btn| {
+            self.handlePointerButton(t, btn, false);
+        }
+    }
+
+    fn trackAgentButton(self: *Compositor, button: u32, pressed: bool) void {
+        if (pressed) {
+            for (self.agent_held_buttons[0..self.agent_held_buttons_len]) |b| {
+                if (b == button) return;
+            }
+            if (self.agent_held_buttons_len < self.agent_held_buttons.len) {
+                self.agent_held_buttons[self.agent_held_buttons_len] = button;
+                self.agent_held_buttons_len += 1;
+            }
+        } else {
+            var i: usize = 0;
+            while (i < self.agent_held_buttons_len) : (i += 1) {
+                if (self.agent_held_buttons[i] == button) {
+                    self.agent_held_buttons_len -= 1;
+                    self.agent_held_buttons[i] = self.agent_held_buttons[self.agent_held_buttons_len];
+                    return;
+                }
+            }
+        }
+    }
+
     pub fn armAgentSeat(self: *Compositor, token: []const u8) ?[]const u8 {
         if (self.seat_cap.refusal(self.mode, sys.getenv("SEGEL_BIOGATE_PUBKEY"), token, sao_mod.boottimeNs())) |why| return why;
         self.router.setAgentSeat(true);
         return null;
+    }
+
+    pub fn disarmAgentSeat(self: *Compositor) void {
+        self.releaseAgentButtons();
+        self.router.setAgentSeat(false);
     }
 
     pub fn agentKey(self: *Compositor, mods: u8, keycode: u32) bool {
@@ -1825,6 +1865,23 @@ pub const Compositor = struct {
         const t = self.timeMs();
         self.handlePointerButton(t, button, true);
         self.handlePointerButton(t +% 1, button, false);
+        self.trackAgentButton(button, false);
+        return true;
+    }
+
+    pub fn agentButton(self: *Compositor, button: u32, pressed: bool) bool {
+        if (!self.agentAdmitted()) return false;
+        self.trackAgentButton(button, pressed);
+        self.handlePointerButton(self.timeMs(), button, pressed);
+        return true;
+    }
+
+    pub fn agentScroll(self: *Compositor, dx: f64, dy: f64) bool {
+        if (!self.agentAdmitted()) return false;
+        if (!std.math.isFinite(dx) or !std.math.isFinite(dy)) return false;
+        if (self.nc.wl.pointerClient()) |ci| {
+            self.nc.wl.sendPointerAxisBundle(ci, self.timeMs(), @intFromEnum(evdev.ScrollSource.wheel), false, @floatCast(dx), @floatCast(dy), 0, 0);
+        }
         return true;
     }
 

@@ -232,6 +232,18 @@
   [button]
   (core/agent-click! button))
 
+(defn agent-button!
+  "Presses or releases an evdev button (left 272, right 273, middle 274) under
+  the pointer. Held buttons are released on disarm or physical preemption.
+  False when dropped."
+  [button pressed?]
+  (core/agent-button! button (boolean pressed?)))
+
+(defn agent-scroll!
+  "Emits pointer wheel scroll (dx, dy) under the pointer. False when dropped."
+  [dx dy]
+  (core/agent-scroll! (double dx) (double dy)))
+
 (def await-place-ms
   "How long a window an :await-place rule holds waits for a reconcile
   before it shows anyway."
