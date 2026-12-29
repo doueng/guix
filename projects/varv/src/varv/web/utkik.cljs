@@ -18,6 +18,9 @@
   (when (= :utkik (first view))
     (some-> (u/sub-route (second view)) js/decodeURIComponent)))
 
+(defn- loops-view? [{:keys [view]}]
+  (and (= :utkik (first view)) (u/loops-route? (second view))))
+
 (defn- hold! [desk-state]
   (put! :desk-state desk-state :error nil)
   (try (.setItem js/localStorage store-key (js/JSON.stringify (clj->js desk-state)))
@@ -97,7 +100,23 @@
   (post! "/api/utkik/signal" (assoc payload :source "phone")))
 
 (defn- goto-desk! [] (app/go! "#utkik"))
+(defn- goto-loops! [] (app/go! "#utkik/loops"))
 (defn- goto-mission! [mid] (app/go! (str "#utkik/m/" (enc mid))))
+
+(defn- fetch-artifact! [lid step-idx]
+  (if (and (= lid (:selected-loop (uk))) (= step-idx (:selected-step (uk))))
+    (put! :selected-step nil :artifact nil)
+    (do
+      (put! :selected-loop lid :selected-step step-idx :artifact {:loading true})
+      (-> (app/request (str "/api/utkik/loops/" (enc lid) "/step/" step-idx) {})
+          (.then (fn [art] (put! :artifact art)))
+          (.catch (fn [e] (put! :artifact {:error (.-message e)})))))))
+
+(defn- run-idea-forge! []
+  (post! "/api/utkik/loops/run" {:loop_kind "idea-forge" :source "phone"}
+         (fn [r]
+           (when (:loop-id r)
+             (put! :selected-loop (:loop-id r) :selected-step nil :artifact nil)))))
 
 (defn- dot-glyph [att]
   (case (str att)
@@ -142,11 +161,25 @@
                                                                     :text "Dismissed"}}))}}
          "Dismiss"]]])))
 
-(defn- render-pill-strip [missions active-id]
+(defn- render-pill-strip [missions active-id loops? sc frozen?]
   [:nav.ud-pills {:aria-label "Missions"}
-   [:button.ud-pill {:type "button" :class (when (nil? active-id) "active")
+   [:button.ud-pill {:type "button" :class (when (and (nil? active-id) (not loops?)) "active")
                      :on {:click (fn [_] (goto-desk!))}}
     "Desk"]
+   [:button.ud-pill {:type "button"
+                     :class (str (when frozen? "stuck ") (when loops? "active"))
+                     :on {:click (fn [_] (goto-loops!))}}
+    [:span.ud-dot {:class (cond frozen? "stuck"
+                                (pos? (:running sc 0)) "working"
+                                (pos? (:awaiting-gate sc 0)) "needs-you"
+                                :else "quiet")}
+     (dot-glyph (cond frozen? "stuck"
+                      (pos? (:running sc 0)) "working"
+                      (pos? (:awaiting-gate sc 0)) "needs-you"
+                      :else "quiet"))]
+    [:span "Loops"]
+    (when (pos? (:total sc 0))
+      [:span.ud-pill-title (str (:pitched sc 0) "↑/" (:dropped sc 0) "↓")])]
    (for [m (u/active-missions missions)]
      [:button.ud-pill {:type "button"
                        :replicant/key (:id m)
@@ -228,17 +261,92 @@
         (for [[i item] (map-indexed vector q)]
           [:div {:replicant/key i} (str "· " (:text item))])])]))
 
+(defn- render-loops-body [st {:keys [selected-loop selected-step artifact busy]}]
+  (let [loops (:loops st)
+        sc (:loop-scorecard st)
+        frozen? (boolean (get-in st [:policy :frozen]))
+        cur (or (some #(when (= selected-loop (:id %)) %) loops) (first loops))
+        acc-pct (if-let [r (:acceptance-rate sc)] (str (.round js/Math (* 100 r)) "%") "n/a")]
+    [:div.ud-body
+     [:div.ud-mission-head
+      [:div
+       [:h2.ud-mission-title "Loops · idea-forge"]
+       [:div.ud-mission-meta
+        (str (:total sc 0) " runs · " (:pitched sc 0) "↑ " (:dropped sc 0) "↓ · "
+             "acc " acc-pct " · today " (:today-count sc 0) "/" (:daily-cap sc 12))]]
+      [:div.ud-actions
+       [:button.ud-btn.primary {:type "button" :disabled (or busy frozen?)
+                                :on {:click (fn [_] (run-idea-forge!))}}
+        "Run"]]]
+     (if (empty? loops)
+       [:div.ud-msg.utkik
+        [:div.ud-msg-meta "idea-forge v0"]
+        [:div.ud-msg-text "No loop runs yet. Tap Run to test the tool-less sensor → synth ↔ critic pipeline."]]
+       (list
+        [:div.ud-loop-chips {:replicant/key "loop-chips"}
+         (for [l (take 10 loops)]
+           [:button.ud-chip {:type "button"
+                             :replicant/key (:id l)
+                             :class (when (= (:id l) (:id cur)) "active")
+                             :on {:click (fn [_] (put! :selected-loop (:id l) :selected-step nil :artifact nil))}}
+            (str (:id l) " · " (:status l) (when (:outcome l) (str " (" (:outcome l) ")")))])]
+        (when cur
+          [:section.ud-loop-flow {:replicant/key (str "flow-" (:id cur))}
+           [:div.ud-run-head
+            [:b (str (:id cur) " · " (or (:pitch-title cur) (:title cur)))]
+            [:span (str (:active-ms cur 0) "ms · " (:tokens cur 0) " tok")]]
+           (when (:reason cur)
+             [:div.ud-run-prompt (:reason cur)])
+           (for [[i step] (map-indexed vector (:steps cur))]
+             (let [open? (and (= (:id cur) selected-loop) (= (:idx step) selected-step))]
+               [:div.ud-step-wrap {:replicant/key (:idx step)}
+                (when (pos? i)
+                  [:div.ud-step-arrow (if (and (= "synth" (:node step)) (> i 1)) "↺ revise" "↓")])
+                [:button.ud-step-card {:type "button"
+                                       :class (str (:status step) (when open? " open"))
+                                       :on {:click (fn [_] (fetch-artifact! (:id cur) (:idx step)))}}
+                 [:div.ud-step-top
+                  [:b (str "#" (:idx step) " · " (:node step))]
+                  [:span (str (:verdict step) " · " (:elapsed-ms step) "ms")]]
+                 [:div.ud-step-sum (:summary step)]]
+                (when open?
+                  [:div.ud-artifact
+                   (cond
+                     (:loading artifact) [:div.ud-run-prompt "Loading scrubbed step artifact…"]
+                     (:error artifact) [:div.ud-err (:error artifact)]
+                     :else
+                     (list
+                      (when (:rendered-prompt artifact)
+                        [:div {:replicant/key "p"}
+                         [:div.ud-msg-meta "Rendered prompt"]
+                         [:pre.ud-run-out (:rendered-prompt artifact)]])
+                      (when (:raw-output artifact)
+                        [:div {:replicant/key "o"}
+                         [:div.ud-msg-meta "Raw output"]
+                         [:pre.ud-run-out (:raw-output artifact)]])))])]))
+           (when-let [mid (:mission-id cur)]
+             [:div.ud-step-wrap {:replicant/key "gate-link"}
+              [:div.ud-step-arrow "↓ pitched"]
+              [:button.ud-step-card.gate {:type "button" :on {:click (fn [_] (goto-mission! mid))}}
+               [:div.ud-step-top
+                [:b (str "Triage Gate → " mid)]
+                [:span (or (:gate-outcome cur) "open →")]]
+               [:div.ud-step-sum (or (:pitch-title cur) "Open mission gate")]]])])))]))
+
 (defn view [s]
-  (let [{:keys [desk-state draft busy live error]} (:utkik s)
+  (let [{:keys [desk-state draft busy live error] :as uk-st} (:utkik s)
         mid (open-mission-id s)
+        loops? (loops-view? s)
         m (when (and desk-state mid) (u/mission-by-id (:missions desk-state) mid))
         counts (:counts desk-state)
+        sc (:loop-scorecard desk-state)
         mode (get-in desk-state [:policy :accept-mode] "auto")
+        frozen? (boolean (get-in desk-state [:policy :frozen]))
         next-mode (case mode "auto" "observe" "observe" "off" "auto")]
     [:section.ud-shell
      [:header.ud-top
       [:div.ud-brand
-       [:h1 (if m (:id m) "Utkik")]
+       [:h1 (cond m (:id m) loops? "Loops" :else "Utkik")]
        [:span.ud-live {:class (if live "on" "off")} (if live "Z3" "offline")]
        (when counts
          [:span.ud-counts
@@ -247,33 +355,38 @@
        [:button.ud-chip {:type "button" :on {:click (fn [_] (send-signal! {:type "sensor/request-sync" :data {}}))}} "Sync"]
        [:button.ud-chip {:type "button" :class mode
                          :on {:click (fn [_] (send-signal! {:type "policy/set-mode" :data {:mode next-mode}}))}}
-        mode]]]
+        mode]
+       [:button.ud-chip {:type "button" :class (when frozen? "frozen")
+                         :on {:click (fn [_] (send-signal! {:type "policy/set-frozen" :data {:frozen (not frozen?)}}))}}
+        (if frozen? "FROZEN" "Freeze")]]]
      (when error [:div.ud-error error])
      (if-not desk-state
        [:div.ud-empty "Connecting to utkik…"]
        (list
-        (render-pill-strip (:missions desk-state) (when m (:id m)))
-        (if m
-          (render-mission-body m busy)
-          (render-desk-body desk-state busy))))
-     (when-not m
+        (render-pill-strip (:missions desk-state) (when m (:id m)) loops? sc frozen?)
+        (cond
+          m (render-mission-body m busy)
+          loops? (render-loops-body desk-state uk-st)
+          :else (render-desk-body desk-state busy))))
+     (when (and (not m) (not loops?))
        [:div.ud-chips
         (for [q ["status" "restart all stuck" "sync fleet"]]
           [:button.ud-chip {:type "button" :replicant/key q
                             :on {:click (fn [_] (send-desk! q))}} q])])
-     [:form.ud-compose {:on {:submit (fn [e]
-                                       (.preventDefault e)
-                                       (let [txt (:draft (uk))]
-                                         (when-not (str/blank? txt)
-                                           (if m
-                                             (do (put! :draft "")
-                                                 (send-signal! {:type "mission/steer" :subject (:id m) :data {:text txt}}))
-                                             (send-desk! txt)))))}}
-      [:input {:type "text"
-               :placeholder (if m (str "Steer or queue on " (:id m) "…") "Write to your Super-Agent…")
-               :value (or draft "")
-               :on {:input (fn [e] (put! :draft (.. e -target -value)))}}]
-      [:button.ud-btn.primary {:type "submit" :disabled busy} "Send"]]]))
+     (when-not loops?
+       [:form.ud-compose {:on {:submit (fn [e]
+                                         (.preventDefault e)
+                                         (let [txt (:draft (uk))]
+                                           (when-not (str/blank? txt)
+                                             (if m
+                                               (do (put! :draft "")
+                                                   (send-signal! {:type "mission/steer" :subject (:id m) :data {:text txt}}))
+                                               (send-desk! txt)))))}}
+        [:input {:type "text"
+                 :placeholder (if m (str "Steer or queue on " (:id m) "…") "Write to your Super-Agent…")
+                 :value (or draft "")
+                 :on {:input (fn [e] (put! :draft (.. e -target -value)))}}]
+        [:button.ud-btn.primary {:type "submit" :disabled busy} "Send"]])]))
 
 (defn route! [_r]
   (step-link!)

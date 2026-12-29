@@ -17,6 +17,17 @@
 (defn policy [dir]
   (client/get-json dir "/api/policy"))
 
+(defn loops [dir]
+  (client/get-json dir "/api/loops"))
+
+(defn loop-artifact [dir lid step-idx]
+  (client/get-json dir (str "/api/loops/" lid "/step/" step-idx)))
+
+(defn run-loop! [dir body]
+  (client/post-json dir "/api/loops/run"
+                    (merge {:source "phone"}
+                           (select-keys body [:loop_kind :title :items :dedup_key :cooldown_ms :backend :limits :source :actor :explicit :receipt_id]))))
+
 (defn desk! [dir body]
   (client/post-json dir "/api/desk"
                     (merge {:source "phone"} (select-keys body [:text :project :cwd :source :receipt_id]))))

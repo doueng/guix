@@ -1393,13 +1393,21 @@
       (and (= uri "/api/utkik/policy") (= :get request-method))
       (reply (utkik/policy dir))
 
-      (#{"/api/utkik/desk" "/api/utkik/signal" "/api/utkik/cmd"} uri)
+      (and (= uri "/api/utkik/loops") (= :get request-method))
+      (reply (utkik/loops dir))
+
+      (and (= :get request-method) (re-matches #"^/api/utkik/loops/(L\d+)/step/(\d+)$" uri))
+      (let [[_ lid idx-s] (re-matches #"^/api/utkik/loops/(L\d+)/step/(\d+)$" uri)]
+        (reply (utkik/loop-artifact dir lid idx-s)))
+
+      (#{"/api/utkik/desk" "/api/utkik/signal" "/api/utkik/cmd" "/api/utkik/loops/run"} uri)
       (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
             (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
             :else (let [b (body)]
                     (cond (nil? b) (json-response 400 {:error "Bad JSON"})
                           (= uri "/api/utkik/desk") (reply (utkik/desk! dir b))
                           (= uri "/api/utkik/signal") (reply (utkik/signal! dir b))
+                          (= uri "/api/utkik/loops/run") (reply (utkik/run-loop! dir b))
                           :else (let [cmd (some-> (:command b) str keyword)]
                                   (if (contains? utkik-allowed-posts cmd)
                                     (reply (utkik/call dir cmd (or (:args b) {})))

@@ -7,6 +7,12 @@
   [r]
   (not-empty (second (re-matches #"/(?:m|t)/(.*)" (str r)))))
 
+(defn loops-route?
+  "True when sub-route R selects the mobile/desktop Loops trace view (#utkik/loops)."
+  [r]
+  (let [s (str r)]
+    (or (= "/loops" s) (str/starts-with? s "/loops/"))))
+
 (defn link-step
   "What to do at NOW about SSE stream LINK {:phase :closed/:connecting/:open,
    :at ms, :heard ms, :retry-at ms}: :open, :close or nil."

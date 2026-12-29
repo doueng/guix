@@ -1089,6 +1089,22 @@ button:disabled { opacity: 0.5; }
 }
 .ud-chip.auto { border-color: var(--teal); color: var(--teal-dark); }
 .ud-chip.observe { border-color: var(--claret); color: var(--claret); }
+.ud-chip.frozen { background: var(--claret); border-color: var(--claret); color: #fff; }
+.ud-chip.active { background: var(--black); border-color: var(--black); color: var(--paper); }
+
+.ud-loop-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.ud-loop-flow { display: flex; flex-direction: column; gap: 4px; background: #fff; border: 1px solid var(--rule); border-radius: 8px; padding: 12px; }
+.ud-step-wrap { display: flex; flex-direction: column; gap: 4px; }
+.ud-step-arrow { text-align: center; font: 600 11px/1.2 var(--mono); color: var(--muted); padding: 2px 0; }
+.ud-step-card { width: 100%; text-align: left; min-height: 50px; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--rule); background: var(--paper); color: var(--black); }
+.ud-step-card.done { border-left: 3px solid var(--teal); }
+.ud-step-card.failed { border-left: 3px solid var(--claret); }
+.ud-step-card.gate { border: 1px solid var(--claret); border-left: 4px solid var(--claret); background: var(--wheat); }
+.ud-step-card.open { border-color: var(--black); }
+.ud-step-top { display: flex; justify-content: space-between; font: 600 12px/1.2 var(--mono); color: var(--muted); margin-bottom: 3px; }
+.ud-step-top b { color: var(--black); }
+.ud-step-sum { font: 13px/1.35 var(--sans); color: var(--ink); }
+.ud-artifact { padding: 8px 0 4px 10px; border-left: 2px solid var(--rule); display: flex; flex-direction: column; gap: 6px; }
 
 .ud-compose {
   display: flex; gap: 8px; padding: 8px 12px calc(8px + var(--foot));
