@@ -127,6 +127,11 @@ def _zig_shared_compiler_rt_impl(ctx):
         "-fno-lto",
         "-fcompiler-rt",
         "-OReleaseFast",
+        # Strip DWARF !DIFile metadata so the sandbox's absolute --cache-dir
+        # path is not embedded in shared_compiler_rt.raw.bc (which otherwise
+        # changes shared_compiler_rt.o and invalidates every Zig link across
+        # machines and sandboxes).
+        "-fstrip",
         "-fno-stack-protector",
         "-fllvm",
         "-fno-libllvm",
