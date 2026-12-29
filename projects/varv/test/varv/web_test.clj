@@ -150,10 +150,13 @@
 
 (deftest the-page-loads-with-a-content-security-policy
   (let [{:keys [app]} (site)
-        {:keys [status headers body]} (app {:uri "/" :request-method :get :headers owner-headers})]
+        {:keys [status headers body]} (app {:uri "/" :request-method :get :headers owner-headers})
+        ops (app {:uri "/ops" :request-method :get :headers owner-headers})]
     (is (= 200 status))
-    (is (str/includes? (slurp body) "(ns app"))
-    (is (str/includes? (headers "Content-Security-Policy") "default-src 'none'"))))
+    (is (str/includes? (slurp body) "PROOFROOM"))
+    (is (str/includes? (headers "Content-Security-Policy") "default-src 'none'"))
+    (is (= 200 (:status ops)))
+    (is (str/includes? (slurp (:body ops)) "(ns app"))))
 
 (deftest pages-merge-into-one-ordered-conversation
   (let [m (fn [& is] (mapv (fn [i] {:i i}) is))

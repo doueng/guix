@@ -123,11 +123,14 @@
 (defn- build []
   (let [by-path (into {} (for [[path [file type]] files] [path (entry (resource-bytes file) type)]))
         etags (into {} (for [[path e] by-path] [path (:etag e)]))
-        index (index-html etags)
-        proofroom (versioned-html "proofroom.html" etags)]
+        legacy-index (index-html etags)
+        proofroom (versioned-html "proofroom.html" etags)
+        proofroom-entry (entry (.getBytes ^String proofroom "UTF-8") "text/html")
+        legacy-entry (entry (.getBytes ^String legacy-index "UTF-8") "text/html")]
     (assoc by-path
-           "/" (entry (.getBytes ^String index "UTF-8") "text/html")
-           "/proofroom" (entry (.getBytes ^String proofroom "UTF-8") "text/html"))))
+           "/" proofroom-entry
+           "/proofroom" proofroom-entry
+           "/ops" legacy-entry)))
 
 (def ^:private built (delay (build)))
 

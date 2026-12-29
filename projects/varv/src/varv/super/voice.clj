@@ -10,15 +10,28 @@
     (when error (throw (ex-info (or message (name error)) response)))
     ok))
 
-(defn- ingest-utkik!
+(defn- infer-project-name [text projects]
+  (let [s (str/lower-case (str text))
+        names (remove #(= "guix" %) (map name (keys projects)))]
+    (or (some (fn [p]
+                (when (re-find (re-pattern (str "(?:^|[^a-z0-9-])" (java.util.regex.Pattern/quote p) "(?:$|[^a-z0-9-])")) s)
+                  p))
+              names)
+        "guix")))
+
+(defn- capture-direct!
+  "When varv's Router is disabled, capture spoken input directly as a Proofroom
+  Thread + Worker in super.db (no utkik daemon required)."
   [origin text]
-  (let [source (if (#{:voice :phone :tern :cli :popup :local :obs :sim :dedup} origin) origin :cli)
-        {:keys [ok error message] :as r}
-        (utkik/call (utkik/data-dir) :ingest!
-                    {:source source :actor :owner :kind :explicit :text text :async true})]
-    (when error (throw (ex-info (or message (name error)) r)))
-    (cond-> {:to :utkik :verdict (:verdict ok)}
-      (:ticket ok) (assoc :ticket (:ticket ok)))))
+  (let [projects (try (:ok (client/call! {:command :projects :args {}})) (catch Exception _ {}))
+        project (infer-project-name text projects)
+        title (let [l (str/trim (or (first (str/split-lines (str text))) ""))]
+                (if (> (count l) 96) (str (subs l 0 93) "…") l))
+        tid (call! {:command :thread! :args {:title title}})
+        wid (call! {:command :start-worker!
+                    :args {:thread tid :workflow :change :project project
+                           :brief (str "[" (name origin) "] " text)}})]
+    {:to :proofroom :thread tid :worker wid :project project}))
 
 (defn- say-or-ingest!
   [origin text]
@@ -28,7 +41,7 @@
       (let [err (:error (ex-data e))
             [handle] (model/parse-handle text)]
         (if (or (= :router-disabled err) (and (nil? handle) (= :down err)))
-          (ingest-utkik! origin text)
+          (capture-direct! origin text)
           (throw e))))))
 
 (defn- plain

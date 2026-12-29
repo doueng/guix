@@ -20,8 +20,8 @@
 
 (defn proofroom-url [lens?]
   (let [base (or (env "PROOFROOM_URL")
-                 (when-let [dns (tailscale-dns)] (str "https://" dns ":8443/proofroom"))
-                 "http://127.0.0.1:8766/proofroom")]
+                 (when-let [dns (tailscale-dns)] (str "https://" dns ":8443/"))
+                 "http://127.0.0.1:8766/")]
     (if lens?
       (str base (if (str/includes? base "?") "&" "?") "mode=lens")
       base)))

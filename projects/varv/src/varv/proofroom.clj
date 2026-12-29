@@ -489,10 +489,10 @@
                  (str (fs/home) "/guix"))
           kaj-bin (some-> (fs/which "kaj") str)]
       (if-not kaj-bin
-        {:ok {:opened false :cwd ws :title tab-title :mobile_kaj "/#term"}}
+        {:ok {:opened false :cwd ws :title tab-title :mobile_kaj "/ops#term"}}
         (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true} kaj-bin "ctl" "tab.new")]
           (if-not (zero? exit)
-            {:ok {:opened false :cwd ws :title tab-title :mobile_kaj "/#term" :reason (str/trim (str err out))}}
+            {:ok {:opened false :cwd ws :title tab-title :mobile_kaj "/ops#term" :reason (str/trim (str err out))}}
             (let [parsed (try (json/parse-string out true) (catch Exception _ {}))
                   pane-id (or (:pane_id parsed) (:id parsed))]
               (p/shell {:out :discard :err :discard :continue true} kaj-bin "ctl" "tab.rename" tab-title)
