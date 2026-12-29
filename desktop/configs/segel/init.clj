@@ -329,6 +329,15 @@
                                   :on-release (fn [_]
                                                 (defaults/spawn! (str (System/getenv "HOME") "/.local/bin/spejare")
                                                                  "voice" "--mode" "annotate"))})
+             (keys/register-bind "SUPER+CTRL+M"
+                                 {:label "Voice OS (hold)"
+                                  :on-press (fn []
+                                              (let [tid (str (quot (System/currentTimeMillis) 1000) "-" (swap! take-counter inc))]
+                                                (sh! (str "~/.local/bin/voice-os start " tid))
+                                                tid))
+                                  :on-release (fn [tid]
+                                                (when tid
+                                                  (sh! (str "~/.local/bin/voice-os stop " tid))))})
              (keys/register-bind "XF86AudioMicMute" {:label "System info" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "F20" {:label "System info (F20)" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "XF86LaunchA" {:label "Connect AirPods" :on-press #(sh! "~/.local/bin/connect-airpods")})

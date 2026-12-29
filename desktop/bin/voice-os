@@ -1,0 +1,262 @@
+#!/usr/bin/env snabb
+;; Local Voice OS loop: eko (M1 ANE STT) + local intent router & destructive-action
+;; confirmation + tala (Kokoro-82M local TTS) + varv/spejare + PipeWire ducking & barge-in.
+
+(require '[babashka.classpath :as classpath]
+         '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.edn :as edn]
+         '[clojure.string :as str])
+
+(def repo-root
+  (str (fs/canonicalize (fs/path (fs/parent (fs/real-path *file*)) "../.."))))
+
+(classpath/add-classpath (str repo-root "/desktop/lib"))
+(require '[voice-os :as vos])
+
+(def home (System/getProperty "user.home"))
+(def profile-bin (str home "/.guix-home/profile/bin"))
+(def local-bin (str home "/.local/bin"))
+
+(defn executable [env-var name]
+  (or (not-empty (System/getenv env-var))
+      (some-> (fs/which name) str)
+      (some (fn [path] (when (fs/exists? path) path))
+            [(str local-bin "/" name)
+             (str profile-bin "/" name)
+             (str "/run/current-system/profile/bin/" name)])))
+
+(defn state-dir []
+  (let [base (or (not-empty (System/getenv "VOICE_OS_STATE_DIR"))
+                 (when-let [rt (not-empty (System/getenv "XDG_RUNTIME_DIR"))]
+                   (str (fs/path rt "voice-os")))
+                 (str "/tmp/voice-os-" (System/getProperty "user.name")))]
+    (fs/create-dirs base)
+    (try (fs/set-posix-file-permissions base "rwx------") (catch Throwable _ nil))
+    base))
+
+(defn state-file [name] (str (fs/path (state-dir) name)))
+(defn speak-pid-file [] (state-file "speak.pid"))
+(defn duck-file [] (state-file "duck.edn"))
+(defn pending-file [] (state-file "pending.edn"))
+
+(defn safe-read-edn [path]
+  (try
+    (when (fs/regular-file? path {:nofollow-links true})
+      (edn/read-string (slurp path)))
+    (catch Throwable _ nil)))
+
+(defn atomic-write! [path content]
+  (let [tmp (str path ".tmp." (.pid (java.lang.ProcessHandle/current)))]
+    (spit tmp content)
+    (fs/move tmp path {:replace-existing true :atomic-move true})))
+
+(defn notify! [title body]
+  (when-let [nr (executable "VOICE_OS_NOTIFY" "notify-replace")]
+    (try
+      @(p/process [nr "voice-os" "-u" "low" title body] {:out :string :err :string})
+      (catch Throwable _ nil))))
+
+(defn hush-speech!
+  "Barge-in: terminate any active tala speech process immediately."
+  []
+  (let [pf (speak-pid-file)]
+    (when (fs/regular-file? pf {:nofollow-links true})
+      (when-let [pid (try (parse-long (str/trim (slurp pf))) (catch Throwable _ nil))]
+        (try
+          (when-let [ph (.orElse (java.lang.ProcessHandle/of pid) nil)]
+            (.destroy ph)
+            (doseq [child (iterator-seq (.iterator (.descendants ph)))]
+              (try (.destroy child) (catch Throwable _ nil))))
+          (catch Throwable _ nil)))
+      (fs/delete-if-exists pf))))
+
+(defn duck-audio!
+  "Lower PipeWire default sink volume while capturing voice; idempotent so
+  repeated starts never overwrite the saved original volume."
+  []
+  (when-not (= "1" (System/getenv "VOICE_OS_NO_DUCK"))
+    (let [df (duck-file)]
+      (when-not (fs/exists? df)
+        (when-let [wpctl (executable "VOICE_OS_WPCTL" "wpctl")]
+          (try
+            (let [{:keys [exit out]} @(p/process [wpctl "get-volume" "@DEFAULT_AUDIO_SINK@"]
+                                                 {:out :string :err :string})]
+              (when (zero? exit)
+                (when-let [{:keys [volume muted]} (vos/parse-wpctl-volume out)]
+                  (when (and (not muted) (pos? volume))
+                    (let [target (vos/duck-target volume)]
+                      (atomic-write! df (pr-str {:volume volume :at-ms (System/currentTimeMillis)}))
+                      @(p/process [wpctl "set-volume" "@DEFAULT_AUDIO_SINK@" (format "%.3f" target)]
+                                  {:out :string :err :string}))))))
+            (catch Throwable _ nil)))))))
+
+(defn unduck-audio! []
+  (let [df (duck-file)]
+    (when-let [{:keys [volume]} (safe-read-edn df)]
+      (fs/delete-if-exists df)
+      (when-let [wpctl (executable "VOICE_OS_WPCTL" "wpctl")]
+        (try
+          @(p/process [wpctl "set-volume" "@DEFAULT_AUDIO_SINK@" (format "%.3f" (double volume))]
+                      {:out :string :err :string})
+          (catch Throwable _ nil))))))
+
+(defn speak!
+  "Speak TEXT via local Kokoro-82M `tala` in fast chunks, tracking PID for barge-in."
+  [text]
+  (let [chunks (vos/prose-chunks text)]
+    (when (seq chunks)
+      (hush-speech!)
+      (if (= "1" (System/getenv "VOICE_OS_NO_TTS"))
+        (println (str/join " " chunks))
+        (if-let [tala (executable "VOICE_OS_TALA" "tala")]
+          (let [pf (speak-pid-file)]
+            (try
+              (loop [[chunk & more] chunks]
+                (when chunk
+                  (let [proc (p/process [tala "--no-download" chunk]
+                                        {:out :inherit :err :string})
+                        pid (.pid (:proc proc))]
+                    (atomic-write! pf (str pid "\n"))
+                    (let [{:keys [exit]} @proc]
+                      ;; Stop remaining chunks if interrupted (barge-in killed tala).
+                      (when (and (zero? exit) (seq more) (fs/exists? pf))
+                        (recur more))))))
+              (finally
+                (fs/delete-if-exists pf))))
+          (binding [*out* *err*]
+            (println "voice-os: tala not found; text:" (str/join " " chunks))))))))
+
+(defn execute-intent! [{:keys [action text prompt]}]
+  (case action
+    :varv
+    (if-let [varv (executable "VOICE_OS_VARV" "varv")]
+      (let [{:keys [exit out err]} @(p/process [varv "say" text] {:out :string :err :string})]
+        (if (zero? exit)
+          (let [summary (or (not-empty (str/trim out)) "Sent to varv.")]
+            {:ok true :reply (if (str/starts-with? summary "{") "Sent to varv." summary)})
+          {:ok false :reply (str "Varv error: " (or (not-empty (str/trim err)) (str "exit " exit)))}))
+      {:ok false :reply "Varv is not installed."})
+
+    :annotate
+    (if-let [spejare (executable "VOICE_OS_SPEJARE" "spejare")]
+      (let [{:keys [exit err]} @(p/process [spejare "annotate" prompt] {:out :string :err :string})]
+        (if (zero? exit)
+          {:ok true :reply "Annotated."}
+          {:ok false :reply (str "Spejare could not annotate: " (or (not-empty (str/trim err)) (str "exit " exit)))}))
+      {:ok false :reply "Spejare is not installed."})
+
+    :status
+    (if-let [varv (executable "VOICE_OS_VARV" "varv")]
+      (let [{:keys [exit out]} @(p/process [varv "inbox" "--summary"] {:out :string :err :string})]
+        (if (and (zero? exit) (not (str/blank? out)))
+          {:ok true :reply out}
+          {:ok true :reply "Voice OS is ready."}))
+      {:ok true :reply "Voice OS is ready."})
+
+    {:ok true :reply nil}))
+
+(defn handle-utterance! [text]
+  (let [pf (pending-file)
+        pending (safe-read-edn pf)
+        route (vos/route-utterance text {:pending pending :now-ms (System/currentTimeMillis)})]
+    (when (:clear-pending route)
+      (fs/delete-if-exists pf))
+    (case (:action route)
+      :noop {:status :silence}
+      :hush (do (hush-speech!) (unduck-audio!) {:status :hushed})
+      :cancelled (do (speak! (:reply route)) {:status :cancelled})
+      :confirm-needed (do (atomic-write! pf (pr-str (:pending route)))
+                          (notify! "Voice OS — Confirm" (:reply route))
+                          (speak! (:reply route))
+                          {:status :confirm-needed :summary (get-in route [:pending :summary])})
+      :confirmed (let [res (execute-intent! (:intent route))]
+                   (when-let [r (:reply res)] (speak! r))
+                   (assoc res :status :confirmed))
+      (let [res (execute-intent! route)]
+        (when-let [r (:reply res)] (speak! r))
+        (assoc res :status (:action route))))))
+
+(defn stop-capture! []
+  (unduck-audio!)
+  (let [eko (or (executable "VOICE_OS_EKO" "eko")
+                (throw (ex-info "eko not found" {:exit 1})))
+        {:keys [exit out err]} @(p/process [eko "dictation" "stop" "--print"]
+                                           {:out :string :err :string})]
+    (case (long exit)
+      0 (handle-utterance! out)
+      4 {:status :silence}
+      (throw (ex-info (str "eko failed: " (str/trim (str err))) {:exit 1})))))
+
+(defn take-capture! [take]
+  (let [stop-f (state-file (str (fs/file-name take) ".stop"))
+        eko (or (executable "VOICE_OS_EKO" "eko")
+                (throw (ex-info "eko not found" {:exit 1})))]
+    (hush-speech!)
+    (duck-audio!)
+    (try
+      (let [{:keys [exit err]} @(p/process [eko "dictation" "start"] {:out :string :err :string})]
+        (when-not (zero? exit)
+          (fs/delete-if-exists stop-f)
+          (unduck-audio!)
+          (throw (ex-info (str "eko start failed: " (str/trim (str err))) {:exit 1}))))
+      (loop [waited 0]
+        (when (and (not (fs/exists? stop-f)) (< waited 600000))
+          (Thread/sleep 20)
+          (recur (+ waited 20))))
+      (fs/delete-if-exists stop-f)
+      (stop-capture!)
+      (catch Throwable t
+        (fs/delete-if-exists stop-f)
+        (unduck-audio!)
+        (throw t)))))
+
+(defn -main [& args]
+  (let [[cmd & more] args]
+    (try
+      (case cmd
+        "start"
+        (if-let [take (first more)]
+          (prn (take-capture! take))
+          (do
+            (hush-speech!)
+            (duck-audio!)
+            (let [eko (or (executable "VOICE_OS_EKO" "eko")
+                          (throw (ex-info "eko not found" {:exit 1})))
+                  {:keys [exit err]} @(p/process [eko "dictation" "start"] {:out :string :err :string})]
+              (when-not (zero? exit)
+                (unduck-audio!)
+                (throw (ex-info (str "eko start failed: " (str/trim (str err))) {:exit 1})))
+              (prn {:status :listening}))))
+
+        "stop"
+        (if-let [take (first more)]
+          (do (spit (state-file (str (fs/file-name take) ".stop")) "")
+              (prn {:status :stopping :take take}))
+          (prn (stop-capture!)))
+
+        "ask"
+        (let [text (if (seq more) (str/join " " more) (slurp *in*))]
+          (hush-speech!)
+          (prn (handle-utterance! text)))
+
+        "speak"
+        (let [text (if (seq more) (str/join " " more) (slurp *in*))]
+          (speak! text)
+          (prn {:status :spoken}))
+
+        "hush"
+        (do (hush-speech!)
+            (unduck-audio!)
+            (fs/delete-if-exists (pending-file))
+            (prn {:status :hushed}))
+
+        (do
+          (binding [*out* *err*]
+            (println "usage: voice-os start [TAKE] | stop [TAKE] | ask TEXT... | speak [TEXT...] | hush"))
+          (System/exit 2)))
+      (catch Throwable e
+        (binding [*out* *err*] (println "voice-os:" (ex-message e)))
+        (System/exit (or (:exit (ex-data e)) 1))))))
+
+(apply -main *command-line-args*)

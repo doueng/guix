@@ -509,8 +509,8 @@
             "snabb desktop/build/biogate/test.bb"]
    :slow ["guix build -L modules -e '(@ (engstrand packages biogate) biogate)'"]}
   {:name "desktop scripts"
-   :paths ["desktop/bin/{claude,claude-bridge-cli,connect-airpods,custom-launcher,dmabuf-snapshot,hyperfine,notify-replace,notify-send,oilfm,system-info,xdg-open}"
-           "desktop/lib/airpods.clj" "desktop/build/desktop-scripts/**"]
+   :paths ["desktop/bin/{claude,claude-bridge-cli,connect-airpods,custom-launcher,dmabuf-snapshot,hyperfine,notify-replace,notify-send,oilfm,qr-capture,system-info,voice-os,xdg-open}"
+           "desktop/lib/airpods.clj" "desktop/lib/voice_os.clj" "desktop/build/desktop-scripts/**"]
    :checks ["snabb desktop/build/desktop-scripts/test.bb"]}
   {:name "malm verify"
    :paths ["desktop/build/checks/malm-verify.bb"]
