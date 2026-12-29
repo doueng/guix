@@ -5,6 +5,7 @@
             [clojure.string :as str]
             [spejare.biogate :as biogate]
             [spejare.broker :as broker]
+            [spejare.controls :as controls]
             [spejare.facts :as facts]
             [spejare.gate :as gate]
             [spejare.local :as local]
@@ -17,18 +18,18 @@
 (def usage
   "usage: spejare annotate PROMPT [--dry-run] [--image PATH]
        spejare clear
-       spejare control PROMPT [--allow-test-cap]
+       spejare control PROMPT [--controls EDN-FILE] [--allow-test-cap]
        spejare voice [--asr eko|moonshine] [--mode annotate|control] [--toggle|--snapshot]
 options: --segel-socket PATH (else SEGEL_SOCKET, runtime session socket, or /tmp/segel.sock)
 exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or said")
 
-(def ^:private valued #{"--segel-socket" "--image" "--asr" "--mode"})
+(def ^:private valued #{"--segel-socket" "--image" "--asr" "--mode" "--controls"})
 (def ^:private flags #{"--dry-run" "--allow-test-cap" "--toggle" "--snapshot"})
 
 (def ^:private options
   {"annotate" #{"--segel-socket" "--image" "--dry-run"}
    "clear" #{"--segel-socket"}
-   "control" #{"--segel-socket" "--allow-test-cap"}
+   "control" #{"--segel-socket" "--allow-test-cap" "--controls"}
    "voice" (into valued flags)})
 
 (defn- usage! [& msg]
@@ -184,10 +185,21 @@ exit: 0 done, 1 failed or unavailable, 2 usage, 3 refused, 4 nothing found or sa
                      (when-not (and (fs/regular-file? image) (fs/readable? image)) (usage! "cannot read the picture " image)))
                    (broker/annotate! (port env opts task (perceive/config env)) prompt opts))
       "clear" (broker/clear! (port env opts task nil))
-      "control" (let [steps (or (local/steps prompt) (usage! "control takes " local/step-help))]
+      "control" (let [steps (if-let [cfile (:controls opts)]
+                              (do
+                                (when-not (and (fs/regular-file? cfile) (fs/readable? cfile))
+                                  (usage! "cannot read controls file " cfile))
+                                (let [snap (edn/read-string (slurp cfile))
+                                      res (controls/compile-dsl prompt snap)]
+                                  (if (:ok res)
+                                    (:steps res)
+                                    (usage! "invalid control DSL: " (pr-str (dissoc res :ok))))))
+                              (or (local/steps prompt) (usage! "control takes " local/step-help)))]
                   (when (and (:allow-test-cap opts) (not (isolated? env opts)))
                     (usage! "--allow-test-cap needs the --segel-socket of an isolated test desktop"))
-                  (broker/control! (port env opts task (perceive/config env)) task steps))
+                  (if (empty? steps)
+                    {:status :done :actions 0}
+                    (broker/control! (port env opts task (perceive/config env)) task steps)))
       "voice" (let [mode (:mode opts "annotate")]
                 (when-not (#{"annotate" "control"} mode) (usage! "--mode is annotate or control"))
                 (when (and (:toggle opts) (:snapshot opts)) (usage! "use either --toggle or --snapshot"))

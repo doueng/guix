@@ -209,14 +209,16 @@
     {:obs obs :on on :scope (scope obs on)}))
 
 (defn- type!
-  [port session keys label]
-  (reduce (fn [vetted chunk]
-            (let [{:keys [obs on scope]} (key-aim port)
-                  step {:kind :key-type :action {:keys chunk} :label label}]
-              (attempt! port session scope
-                        (if (and vetted (= vetted (:id on))) step (vet port obs on step)))
-              (:id on)))
-          nil (partition-all type-chunk keys)))
+  [port session keys label & [kind]]
+  (let [step-kind (or kind :key-type)
+        chunks (if (= :credential-inject step-kind) [keys] (partition-all type-chunk keys))]
+    (reduce (fn [vetted chunk]
+              (let [{:keys [obs on scope]} (key-aim port)
+                    step {:kind step-kind :action {:keys chunk} :label label}]
+                (attempt! port session scope
+                          (if (and vetted (= vetted (:id on))) step (vet port obs on step)))
+                (:id on)))
+            nil chunks)))
 
 (defn- run-step! [port session {:keys [do target keys label kind amount]}]
   (let [go! (fn [{:keys [obs on scope target-rect]} step]
@@ -225,8 +227,8 @@
     (case do
       :move (reach! port session target)
       :click (go! (reach! port session target)
-                  {:kind kind :action {:click left-button} :label target :amount amount})
-      :type (type! port session keys label)
+                  {:kind kind :action {:click left-button} :label (or label target) :amount amount})
+      :type (type! port session keys label kind)
       :press (go! (key-aim port) {:kind kind :action {:keys keys} :label label}))))
 
 (defn control!
