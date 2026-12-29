@@ -11,7 +11,8 @@
 (defenum Attention u8 [:needs-you :stuck :working :quiet :archived])
 
 (deferror CoreErr [:NotOpen :StaleVersion :OwnerRequired :ApprovalRequired :InvalidAction
-                   :InvalidTransition :CapabilityMissing :ProviderUnavailable])
+                   :InvalidTransition :CapabilityMissing :ProviderUnavailable
+                   :Frozen :StepBudgetExceeded :RetryBudgetExceeded :WallTimeExceeded])
 
 (defstruct IntentSignals
   [^bool targets-mission
@@ -24,7 +25,22 @@
    ^bool actor-owner
    ^bool is-explicit
    ^AcceptMode accept-mode
-   ^bool rule-matched])
+   ^AcceptMode loop-accept-mode
+   ^bool rule-matched
+   ^bool frozen
+   ^bool dedup-active
+   ^bool cooldown-active
+   ^bool daily-cap-hit])
+
+(defstruct LoopStepBudget
+  [^bool frozen
+   ^u32 step-count
+   ^u32 max-steps
+   ^bool is-retry
+   ^u32 retries
+   ^u32 max-retries
+   ^u64 active-ms
+   ^u64 max-active-ms])
 
 (defstruct ProviderCaps
   [^bool healthy
@@ -63,6 +79,18 @@
     (. s :is-ops) :ops
     :else :spawn-run))
 
+(defn ^:total ^AcceptMode effective-accept-mode [^AcceptMode global-mode ^AcceptMode loop-mode]
+  {:ensures {:off-dominates (= (= % :off) (or (= global-mode :off) (= loop-mode :off)))
+             :auto-needs-both (= (= % :auto) (and (= global-mode :auto) (= loop-mode :auto)))
+             :observe-otherwise (or (= % :off) (= % :auto)
+                                    (and (not= global-mode :off)
+                                         (not= loop-mode :off)
+                                         (or (= global-mode :observe) (= loop-mode :observe))))}}
+  (cond
+    (or (= global-mode :off) (= loop-mode :off)) :off
+    (and (= global-mode :auto) (= loop-mode :auto)) :auto
+    :else :observe))
+
 (defn ^:total ^AdmitVerdict admit-signal [^SignalGate g]
   {:ensures {:disabled-rejects (or (. g :source-enabled) (= % :reject))
              :explicit-needs-owner (or (not (. g :is-explicit))
@@ -72,25 +100,77 @@
                                                          (. g :is-explicit)
                                                          (. g :actor-owner)))
                                                (= % :admit-explicit))
+             :frozen-blocks-inferred (or (. g :is-explicit)
+                                         (not (. g :frozen))
+                                         (= % :reject))
+             :dedup-blocks-inferred (or (. g :is-explicit)
+                                        (not (. g :dedup-active))
+                                        (= % :reject))
+             :cooldown-blocks-inferred (or (. g :is-explicit)
+                                           (not (. g :cooldown-active))
+                                           (= % :reject))
+             :daily-cap-blocks-inferred (or (. g :is-explicit)
+                                            (not (. g :daily-cap-hit))
+                                            (= % :reject))
              :off-blocks-inferred (or (. g :is-explicit)
-                                      (not= (. g :accept-mode) :off)
+                                      (and (not= (. g :accept-mode) :off)
+                                           (not= (. g :loop-accept-mode) :off))
                                       (= % :reject))
              :observe-never-runs-inferred (or (. g :is-explicit)
-                                              (not= (. g :accept-mode) :observe)
+                                              (not= (effective-accept-mode (. g :accept-mode) (. g :loop-accept-mode)) :observe)
                                               (not= % :admit-inferred))
-             :inferred-needs-auto-and-rule (or (not= % :admit-inferred)
-                                               (and (. g :source-enabled)
-                                                    (not (. g :is-explicit))
-                                                    (. g :rule-matched)
-                                                    (= (. g :accept-mode) :auto)))}}
+             :inferred-needs-auto-and-guards (or (not= % :admit-inferred)
+                                                 (and (. g :source-enabled)
+                                                      (not (. g :is-explicit))
+                                                      (. g :rule-matched)
+                                                      (not (. g :frozen))
+                                                      (not (. g :dedup-active))
+                                                      (not (. g :cooldown-active))
+                                                      (not (. g :daily-cap-hit))
+                                                      (= (. g :accept-mode) :auto)
+                                                      (= (. g :loop-accept-mode) :auto)))}}
   (cond
     (not (. g :source-enabled)) :reject
     (. g :is-explicit) (if (. g :actor-owner) :admit-explicit :reject)
-    (not (. g :rule-matched)) :reject
-    :else (match (. g :accept-mode)
+    (or (not (. g :rule-matched))
+        (. g :frozen)
+        (. g :dedup-active)
+        (. g :cooldown-active)
+        (. g :daily-cap-hit)) :reject
+    :else (match (effective-accept-mode (. g :accept-mode) (. g :loop-accept-mode))
             :off :reject
             :observe :observe-only
             :auto :admit-inferred)))
+
+(defn ^:total ^(! bool CoreErr) step-loop-guard [^LoopStepBudget b]
+  {:ensures {:frozen-stops-loop (or (not (. b :frozen))
+                                    (match % :ok false [:err e] (= e :Frozen)))
+             :steps-bounded (or (. b :frozen)
+                                (< (. b :step-count) (. b :max-steps))
+                                (match % :ok false [:err e] (= e :StepBudgetExceeded)))
+             :retries-bounded (or (. b :frozen)
+                                  (>= (. b :step-count) (. b :max-steps))
+                                  (not (. b :is-retry))
+                                  (< (. b :retries) (. b :max-retries))
+                                  (match % :ok false [:err e] (= e :RetryBudgetExceeded)))
+             :wall-bounded (or (. b :frozen)
+                               (>= (. b :step-count) (. b :max-steps))
+                               (and (. b :is-retry) (>= (. b :retries) (. b :max-retries)))
+                               (< (. b :active-ms) (. b :max-active-ms))
+                               (match % :ok false [:err e] (= e :WallTimeExceeded)))
+             :ok-implies-all-within-bounds
+             (match %
+               [:ok _] (and (not (. b :frozen))
+                            (< (. b :step-count) (. b :max-steps))
+                            (or (not (. b :is-retry)) (< (. b :retries) (. b :max-retries)))
+                            (< (. b :active-ms) (. b :max-active-ms)))
+               :err true)}}
+  (cond
+    (. b :frozen) (err :Frozen)
+    (>= (. b :step-count) (. b :max-steps)) (err :StepBudgetExceeded)
+    (and (. b :is-retry) (>= (. b :retries) (. b :max-retries))) (err :RetryBudgetExceeded)
+    (>= (. b :active-ms) (. b :max-active-ms)) (err :WallTimeExceeded)
+    :else (ok true)))
 
 (defn ^:total ^DeliveryMode select-delivery [^bool run-active ^bool provider-can-steer ^bool is-stop]
   {:ensures {:stop-never-queued (or (not is-stop) (= % :immediate-cancel))
@@ -307,5 +387,8 @@
         a-ok (= (classify-attention (MissionFlags true false false false true)) :needs-you)
         p-ok (match (can-use-provider (ProviderCaps true false false false false) (DispatchReq true false false))
                :ok false
-               [:err e] (= e :CapabilityMissing))]
-    (if (and i-ok d-ok g-ok a-ok p-ok) 0u8 1u8)))
+               [:err e] (= e :CapabilityMissing))
+        l-ok (match (step-loop-guard (LoopStepBudget true 0u32 4u32 false 0u32 1u32 0u64 1000u64))
+               :ok false
+               [:err e] (= e :Frozen))]
+    (if (and i-ok d-ok g-ok a-ok p-ok l-ok) 0u8 1u8)))

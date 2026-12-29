@@ -27,6 +27,10 @@
    -6 :invalid-transition
    -7 :capability-missing
    -8 :provider-unavailable
+   -9 :frozen
+   -10 :step-budget-exceeded
+   -11 :retry-budget-exceeded
+   -12 :wall-time-exceeded
    -100 :bad-input
    -101 :malformed})
 
@@ -47,15 +51,33 @@
     is-ops :ops
     :else :spawn-run))
 
-(defn ref-admit-signal [{:keys [source-enabled actor-owner is-explicit accept-mode rule-matched]}]
+(defn ref-effective-accept-mode [global-mode loop-mode]
   (cond
-    (not source-enabled) :reject
-    is-explicit (if actor-owner :admit-explicit :reject)
-    (not rule-matched) :reject
-    :else (case accept-mode
-            :off :reject
-            :observe :observe-only
-            :auto :admit-inferred)))
+    (or (= global-mode :off) (= loop-mode :off)) :off
+    (and (= global-mode :auto) (= loop-mode :auto)) :auto
+    :else :observe))
+
+(defn ref-admit-signal
+  [{:keys [source-enabled actor-owner is-explicit accept-mode loop-accept-mode
+           rule-matched frozen dedup-active cooldown-active daily-cap-hit]}]
+  (let [lmode (or loop-accept-mode :auto)]
+    (cond
+      (not source-enabled) :reject
+      is-explicit (if actor-owner :admit-explicit :reject)
+      (or (not rule-matched) frozen dedup-active cooldown-active daily-cap-hit) :reject
+      :else (case (ref-effective-accept-mode accept-mode lmode)
+              :off :reject
+              :observe :observe-only
+              :auto :admit-inferred))))
+
+(defn ref-step-loop-guard
+  [{:keys [frozen step-count max-steps is-retry retries max-retries active-ms max-active-ms]}]
+  (cond
+    frozen {:error :frozen}
+    (>= (long step-count) (long max-steps)) {:error :step-budget-exceeded}
+    (and is-retry (>= (long retries) (long max-retries))) {:error :retry-budget-exceeded}
+    (>= (long active-ms) (long max-active-ms)) {:error :wall-time-exceeded}
+    :else {:ok true}))
 
 (defn ref-select-delivery [run-active provider-can-steer is-stop]
   (cond
@@ -189,15 +211,41 @@
     (nth desk-intents r)
     (ref-classify-intent m)))
 
+(defn effective-accept-mode [global-mode loop-mode]
+  (if-let [r (raw-call! (format "effmode %d %d"
+                                (idx accept-modes global-mode)
+                                (idx accept-modes loop-mode)))]
+    (nth accept-modes r)
+    (ref-effective-accept-mode global-mode loop-mode)))
+
 (defn admit-signal [m]
-  (if-let [r (raw-call! (format "admit %d %d %d %d %d"
-                                (b (:source-enabled m))
-                                (b (:actor-owner m))
-                                (b (:is-explicit m))
-                                (idx accept-modes (:accept-mode m))
-                                (b (:rule-matched m))))]
-    (nth admit-verdicts r)
-    (ref-admit-signal m)))
+  (let [lmode (or (:loop-accept-mode m) :auto)]
+    (if-let [r (raw-call! (format "admit %d %d %d %d %d %d %d %d %d %d"
+                                  (b (:source-enabled m))
+                                  (b (:actor-owner m))
+                                  (b (:is-explicit m))
+                                  (idx accept-modes (:accept-mode m))
+                                  (idx accept-modes lmode)
+                                  (b (:rule-matched m))
+                                  (b (:frozen m))
+                                  (b (:dedup-active m))
+                                  (b (:cooldown-active m))
+                                  (b (:daily-cap-hit m))))]
+      (nth admit-verdicts r)
+      (ref-admit-signal m))))
+
+(defn step-loop-guard [m]
+  (if-let [r (raw-call! (format "loopguard %d %d %d %d %d %d %d %d"
+                                (b (:frozen m))
+                                (long (:step-count m))
+                                (long (:max-steps m))
+                                (b (:is-retry m))
+                                (long (:retries m))
+                                (long (:max-retries m))
+                                (long (:active-ms m))
+                                (long (:max-active-ms m))))]
+    (if (neg? r) {:error (get err-codes r :unknown)} {:ok (= 1 r)})
+    (ref-step-loop-guard m)))
 
 (defn select-delivery [run-active provider-can-steer is-stop]
   (if-let [r (raw-call! (format "deliver %d %d %d" (b run-active) (b provider-can-steer) (b is-stop)))]
