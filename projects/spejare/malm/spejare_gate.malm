@@ -1,6 +1,7 @@
 (defenum SessionMode u8 [:read-only-annotate :assisted-control :caged-background])
 (defenum ActionKind u8 [:annotate :clear-annotations
-                        :pointer-click :pointer-move :key-type :key-chord
+                        :pointer-click :pointer-move :pointer-scroll :pointer-drag
+                        :key-type :key-chord
                         :form-submit :credential-inject :payment-confirm])
 (defenum Decision u8 [:ok :read-only-violation :stale-version :human-preempted
                       :approval-required :invalid-action])
@@ -33,6 +34,8 @@
     :clear-annotations true
     :pointer-click false
     :pointer-move false
+    :pointer-scroll false
+    :pointer-drag false
     :key-type false
     :key-chord false
     :form-submit false
@@ -49,21 +52,30 @@
     :clear-annotations false
     :pointer-click false
     :pointer-move false
+    :pointer-scroll false
+    :pointer-drag false
     :key-type false
     :key-chord false
     :form-submit true
     :credential-inject true
     :payment-confirm true))
 
-(defn ^:total ^Decision enter-mode [^SessionMode m ^bool valid-cap-token]
+(defn ^:total ^Decision enter-mode [^SessionMode m ^bool valid-cap-token ^bool cage-isolated]
   {:ensures {:control-needs-approval (or (not= m :assisted-control)
                                          (= % (if valid-cap-token :ok :approval-required)))
              :read-only-is-free (or (not= m :read-only-annotate) (= % :ok))
-             :no-caged-desktop (or (not= m :caged-background) (= % :invalid-action))}}
+             :caged-needs-isolation (or (not= m :caged-background)
+                                        (= % (if cage-isolated :ok :invalid-action)))}}
   (match m
     :read-only-annotate :ok
     :assisted-control (if valid-cap-token :ok :approval-required)
-    :caged-background :invalid-action))
+    :caged-background (if cage-isolated :ok :invalid-action)))
+
+(defn ^:total ^Decision decide-complete [^bool mutated ^bool evidence-verified]
+  {:ensures {:mutated-needs-evidence (or (not mutated)
+                                         (= % (if evidence-verified :ok :invalid-action)))
+             :read-only-may-finish (or mutated (= % :ok))}}
+  (if (and mutated (not evidence-verified)) :invalid-action :ok))
 
 (defn ^:total ^Decision decide [^Proposal p]
   {:ensures {:read-only-only-draws (or (not= (. p :mode) :read-only-annotate)
@@ -144,6 +156,10 @@
 (defn- ^u8 main []
   (if (and (= (decide (Proposal :read-only-annotate :pointer-click 1u64 1u64 false true)) :read-only-violation)
            (= (decide (Proposal :assisted-control :pointer-click 1u64 2u64 false true)) :stale-version)
-           (= (decide (Proposal :assisted-control :form-submit 1u64 1u64 false false)) :approval-required))
+           (= (decide (Proposal :assisted-control :form-submit 1u64 1u64 false false)) :approval-required)
+           (= (decide-complete true false) :invalid-action)
+           (= (decide-complete true true) :ok)
+           (= (enter-mode :caged-background false false) :invalid-action)
+           (= (enter-mode :caged-background false true) :ok))
     0u8
     1u8))

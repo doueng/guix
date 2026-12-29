@@ -1,7 +1,7 @@
 const std = @import("std");
 const core = @import("spejare_gate_malm");
 
-pub const abi_version: i64 = 1;
+pub const abi_version: i64 = 2;
 pub const err_malformed: i64 = -101;
 
 const Error = error{ Malformed, UnknownCode };
@@ -52,8 +52,14 @@ fn answerOr(line: []const u8) Error!i64 {
     const d: core.Decision = if (std.mem.eql(u8, op, "enter")) blk: {
         const mode = try a.code(core.SessionMode);
         const cap = try a.flag();
+        const cage = try a.flag();
         try a.done();
-        break :blk core.enter_mode(mode, cap);
+        break :blk core.enter_mode(mode, cap, cage);
+    } else if (std.mem.eql(u8, op, "complete")) blk: {
+        const mutated = try a.flag();
+        const verified = try a.flag();
+        try a.done();
+        break :blk core.decide_complete(mutated, verified);
     } else if (std.mem.eql(u8, op, "decide")) blk: {
         const p = core.Proposal{
             .mode = try a.code(core.SessionMode),

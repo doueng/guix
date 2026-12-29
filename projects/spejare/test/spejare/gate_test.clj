@@ -56,7 +56,7 @@
 
 (deftest a-garbled-request-is-never-ok
   (props/check "garbled requests" 800 #{:malformed :out-of-range}
-               (prop/for-all [op (gen/elements ["decide" "mark" "enter" ""])
+               (prop/for-all [op (gen/elements ["decide" "mark" "enter" "complete" ""])
                               args (gen/one-of [(gen/vector gen-token 0 7)
                                                 (gen/fmap #(vec (repeat % "1")) (gen/elements [9 2100 5000]))])]
                  (let [words (remove str/blank? (mapcat #(str/split % #"\s+") (cons op args)))
@@ -66,10 +66,32 @@
                    (when (= 5 a) (props/reached! :out-of-range))
                    (or (not= 0 a)
                        (case (first words)
-                         "enter" (and (= 2 (count ints)) (contains? #{[0 0] [0 1] [1 1]} (vec ints)))
-                         "decide" (and (= 6 (count ints)) (<= 0 (first ints) 2) (<= 0 (second ints) 8)
+                         "enter" (and (= 3 (count ints))
+                                      (contains? #{[0 0 0] [0 0 1] [0 1 0] [0 1 1] [1 1 0] [1 1 1] [2 0 1] [2 1 1]}
+                                                 (vec ints)))
+                         "complete" (and (= 2 (count ints))
+                                         (contains? #{[0 0] [0 1] [1 1]} (vec ints)))
+                         "decide" (and (= 6 (count ints)) (<= 0 (first ints) 2) (<= 0 (second ints) 10)
                                        (or (< (second ints) 2) (= (nth words 3) (nth words 4))))
                          false))))))
+
+(deftest enter-and-complete-contracts
+  (props/check "enter-mode and decide-complete" 300 #{:enter-ok :enter-refused :complete-ok :complete-refused}
+               (prop/for-all [mode (gen/elements gate/modes)
+                              cap gen/boolean
+                              cage gen/boolean
+                              mutated gen/boolean
+                              verified gen/boolean]
+                 (let [em (gate/enter-mode mode cap cage)
+                       dc (gate/decide-complete mutated verified)
+                       want-em (case mode
+                                 :read-only-annotate :ok
+                                 :assisted-control (if cap :ok :approval-required)
+                                 :caged-background (if cage :ok :invalid-action))
+                       want-dc (if (and mutated (not verified)) :invalid-action :ok)]
+                   (props/reached! (if (= :ok em) :enter-ok :enter-refused))
+                   (props/reached! (if (= :ok dc) :complete-ok :complete-refused))
+                   (and (= em want-em) (= dc want-dc))))))
 
 (def out-size [1600 1000])
 

@@ -1,12 +1,13 @@
 {:counts
- {:proved 7,
+ {:proved 8,
   :failed 0,
   :unknown 0,
   :skipped 0,
-  :total-flagged 6,
-  :proved-unconditional 7},
+  :total-flagged 7,
+  :proved-unconditional 8},
  :proved-unconditional
  #{"decide"
+   "decide-complete"
    "decide-mark"
    "drawing"
    "enter-mode"
@@ -26,6 +27,10 @@
      ":read-only-only-draws (or (not= (. p :mode) :read-only-annotate) (= % (if (drawing (. p :kind)) :ok :read-only-violation)))"
      ":read-only-violation-only-there (or (not= % :read-only-violation) (= (. p :mode) :read-only-annotate))"
      ":stale-input-refused (or (= (. p :mode) :read-only-annotate) (or (drawing (. p :kind)) (or (high-risk (. p :kind)) (or (. p :human-preempted) (or (= (. p :expected-hash) (. p :current-hash)) (= % :stale-version))))))"}},
+  "decide-complete"
+  {:ensures
+   #{":mutated-needs-evidence (or (not mutated) (= % (if evidence-verified :ok :invalid-action)))"
+     ":read-only-may-finish (or mutated (= % :ok))"}},
   "decide-mark"
   {:ensures
    #{":anchored (or (not= % :ok) (on-output (. m :a) (. m :b) (. m :out-w) (. m :out-h)))"
@@ -39,8 +44,8 @@
    #{":only-the-two (= % (or (= k :annotate) (= k :clear-annotations)))"}},
   "enter-mode"
   {:ensures
-   #{":control-needs-approval (or (not= m :assisted-control) (= % (if valid-cap-token :ok :approval-required)))"
-     ":no-caged-desktop (or (not= m :caged-background) (= % :invalid-action))"
+   #{":caged-needs-isolation (or (not= m :caged-background) (= % (if cage-isolated :ok :invalid-action)))"
+     ":control-needs-approval (or (not= m :assisted-control) (= % (if valid-cap-token :ok :approval-required)))"
      ":read-only-is-free (or (not= m :read-only-annotate) (= % :ok))"}},
   "high-risk"
   {:ensures
@@ -52,6 +57,7 @@
  :rlimit 40000000,
  :verdicts
  {"decide" :proved,
+  "decide-complete" :proved,
   "decide-mark" :proved,
   "drawing" :proved,
   "enter-mode" :proved,

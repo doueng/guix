@@ -6,13 +6,14 @@
 
 (def modes [:read-only-annotate :assisted-control :caged-background])
 (def kinds [:annotate :clear-annotations
-            :pointer-click :pointer-move :key-type :key-chord
+            :pointer-click :pointer-move :pointer-scroll :pointer-drag
+            :key-type :key-chord
             :form-submit :credential-inject :payment-confirm])
 (def decisions [:ok :read-only-violation :stale-version :human-preempted
                 :approval-required :invalid-action])
 (def shapes [:ring :box :arrow :label])
 
-(def abi-version 1)
+(def abi-version 2)
 
 (def ^:private bin-path (delay (paths/gate (System/getenv) paths/project)))
 
@@ -70,8 +71,13 @@
     (str (subs "0000000000000000" (count digits)) (str/lower-case digits))))
 
 (defn enter-mode
-  [mode valid-cap]
-  (question "enter" (code modes mode) (flag valid-cap)))
+  ([mode valid-cap] (enter-mode mode valid-cap false))
+  ([mode valid-cap cage-isolated]
+   (question "enter" (code modes mode) (flag valid-cap) (flag cage-isolated))))
+
+(defn decide-complete
+  [mutated evidence-verified]
+  (question "complete" (flag mutated) (flag evidence-verified)))
 
 (defn decide
   "The Decision on one proposed action. A missing hash is a stale frame's
