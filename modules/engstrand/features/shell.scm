@@ -2,8 +2,6 @@
   #:use-module (engstrand features packages)
   #:use-module (engstrand packages skal)
   #:use-module (engstrand packages fd)
-  #:use-module (engstrand packages fzf)
-  #:use-module (engstrand packages zoxide)
   #:use-module (gnu home services shells)
   #:use-module (gnu packages)
   #:use-module (gnu services)
@@ -11,7 +9,7 @@
 
 (define %shell-home-packages
   (append
-   (list fzf zoxide fd skal)
+   (list fd skal)
    (map specification->package
         '("ripgrep"
           "git"))))

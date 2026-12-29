@@ -9,6 +9,7 @@ const E = api.err.Error;
 pub const width = @import("width.zig");
 const sgtg2 = @import("sgtg2.zig");
 const fuzzy = @import("malm_fuzzy");
+const frecency_core = @import("frecency_core_malm");
 
 fn keymapEdnF(args: []Value) E!Value {
     if (args.len != 0) return api.err.throwf(.ArityException, "Wrong number of args ({d}) passed to: skal.native/keymap-edn", .{args.len});
@@ -245,6 +246,38 @@ fn sgtg2TakeBackF(args: []Value) E!Value {
     return if (sgtg2.global.takeBack(if (fd >= 0 and fd <= std.math.maxInt(i32)) @intCast(fd) else -1)) .true else .false;
 }
 
+fn frecencyBumpF(args: []Value) E!Value {
+    if (args.len != 2 or !args[0].isFix() or !args[1].isFix())
+        return api.err.throwf(.IllegalArgumentException, "frecency-bump takes two integers", .{});
+    const s: u64 = @intCast(@max(0, args[0].fix()));
+    const a: u64 = @intCast(@max(0, args[1].fix()));
+    return Value.makeFix(@intCast(frecency_core.bump_score(@min(s, frecency_core.max_score), @min(a, frecency_core.max_score))));
+}
+
+fn frecencyScoreF(args: []Value) E!Value {
+    if (args.len != 2 or !args[0].isFix() or !args[1].isFix())
+        return api.err.throwf(.IllegalArgumentException, "frecency-score takes two integers", .{});
+    const s: u64 = @intCast(@max(0, args[0].fix()));
+    const age: u64 = @intCast(@max(0, args[1].fix()));
+    return Value.makeFix(@intCast(frecency_core.frecency_score(@min(s, frecency_core.max_score), age)));
+}
+
+fn frecencyAgingScaleF(args: []Value) E!Value {
+    if (args.len != 2 or !args[0].isFix() or !args[1].isFix())
+        return api.err.throwf(.IllegalArgumentException, "frecency-aging-scale takes two integers", .{});
+    const total: u64 = @intCast(@max(0, args[0].fix()));
+    const max_t: u64 = @intCast(@max(1, @min(args[1].fix(), 1_000_000_000_000)));
+    return Value.makeFix(@intCast(frecency_core.aging_scale(total, max_t)));
+}
+
+fn frecencyApplyAgingF(args: []Value) E!Value {
+    if (args.len != 2 or !args[0].isFix() or !args[1].isFix())
+        return api.err.throwf(.IllegalArgumentException, "frecency-apply-aging takes two integers", .{});
+    const s: u64 = @intCast(@max(0, args[0].fix()));
+    const k: u64 = @intCast(@max(0, args[1].fix()));
+    return Value.makeFix(@intCast(frecency_core.apply_aging(@min(s, frecency_core.max_score), @min(k, frecency_core.scale_unit))));
+}
+
 pub fn register() !void {
     const native_ns = try api.ns.findOrCreateNs(try api.ns.intern(null, "skal.native"));
     _ = try api.ns.defNative(native_ns, "keymap-edn", try api.builtins.makeNative("skal.native/keymap-edn", keymapEdnF));
@@ -253,6 +286,10 @@ pub fn register() !void {
     _ = try api.ns.defNative(native_ns, "display-width", try api.builtins.makeNative("skal.native/display-width", displayWidthF));
     _ = try api.ns.defNative(native_ns, "cut", try api.builtins.makeNative("skal.native/cut", cutF));
     _ = try api.ns.defNative(native_ns, "fuzzy-search", try api.builtins.makeNative("skal.native/fuzzy-search", fuzzySearchF));
+    _ = try api.ns.defNative(native_ns, "frecency-bump", try api.builtins.makeNative("skal.native/frecency-bump", frecencyBumpF));
+    _ = try api.ns.defNative(native_ns, "frecency-score", try api.builtins.makeNative("skal.native/frecency-score", frecencyScoreF));
+    _ = try api.ns.defNative(native_ns, "frecency-aging-scale", try api.builtins.makeNative("skal.native/frecency-aging-scale", frecencyAgingScaleF));
+    _ = try api.ns.defNative(native_ns, "frecency-apply-aging", try api.builtins.makeNative("skal.native/frecency-apply-aging", frecencyApplyAgingF));
     _ = try api.ns.defNative(native_ns, "sgtg2-active?", try api.builtins.makeNative("skal.native/sgtg2-active?", sgtg2ActiveF));
     _ = try api.ns.defNative(native_ns, "sgtg2-put-value!", try api.builtins.makeNative("skal.native/sgtg2-put-value!", sgtg2PutValueF));
     _ = try api.ns.defNative(native_ns, "sgtg2-hand-off!", try api.builtins.makeNative("skal.native/sgtg2-hand-off!", sgtg2HandOffF));

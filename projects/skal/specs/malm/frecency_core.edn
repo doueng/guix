@@ -1,0 +1,44 @@
+{:counts
+ {:proved 5,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 5,
+  :proved-unconditional 5},
+ :proved-unconditional
+ #{"aging-scale"
+   "apply-aging"
+   "bump-score"
+   "frecency-score"
+   "recency-weight"},
+ :assumptions [],
+ :contracts
+ {"aging-scale"
+  {:ensures #{":range (and (>= % 1u64) (<= % scale-unit))"},
+   :requires
+   #{":max-pos (> max-total-milli 0u64)"
+     ":max-safe (<= max-total-milli 1000000000000u64)"}},
+  "apply-aging"
+  {:ensures
+   #{":capped (<= % max-score)" ":non-increasing (<= % score-milli)"},
+   :requires
+   #{":scale-bounded (<= scale-milli scale-unit)"
+     ":score-bounded (<= score-milli max-score)"}},
+  "bump-score"
+  {:ensures
+   #{":capped (<= % max-score)" ":monotonic (>= % score-milli)"},
+   :requires
+   #{":add-bounded (<= add-milli max-score)"
+     ":bounded (<= score-milli max-score)"}},
+  "frecency-score"
+  {:ensures #{":bounded (<= % (* max-score 4u64))"},
+   :requires #{":bounded (<= score-milli max-score)"}},
+  "recency-weight"
+  {:ensures #{":range (and (>= % 1u64) (<= % 16u64))"}}},
+ :rlimit 40000000,
+ :verdicts
+ {"aging-scale" :proved,
+  "apply-aging" :proved,
+  "bump-score" :proved,
+  "frecency-score" :proved,
+  "recency-weight" :proved}}

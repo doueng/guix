@@ -35,6 +35,8 @@
 (lazy-fn help skal.help/help "(help), (help \"where\"), (help \"commands\"): the rules, one doc, or all commands.")
 (lazy-fn describe skal.help/describe "What a value is: (describe (ls)) gives \"lazy seq of 23 maps {:name string, ...}\".")
 (lazy-fn explore skal.explore/explore "Interactive TUI explorer for structured values (defaults to *1). Also bound to Alt+E.")
+(lazy-fn pick skal.pick/pick "Interactive fuzzy picker backed by malm_fuzzy: (pick items {:multi? true :header ...}).")
+(lazy-fn frecency-dirs skal.frecency/query-all "Ranked directory paths matching args from skal's Malm-verified frecency DB.")
 
 (defn sh
   "Runs a command line and returns its stdout as a string. Throws on a

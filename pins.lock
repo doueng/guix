@@ -83,13 +83,6 @@
   (rebuild "home"))
 
 (package
-  (name "fzf")
-  (version "0.77.0")
-  (hash "0gicylifzs70kkywk1gzp22x9viipyg0xwhzn1ay609g7dwyj4cl")
-  (check (github-release (repo "junegunn/fzf") (prefix "v")))
-  (rebuild "home"))
-
-(package
   (name "github-cli")
   (version "2.108.0")
   (hash "00nzcr22z2pdfd5shqbgq7kcgmz1ngpc2kd1nqbyhk68il3ipfs6")
@@ -177,13 +170,6 @@
   (check (github-release (repo "ziglang/zig") (prefix "")))
   (apply manual)
   (rebuild "home" "system"))
-
-(package
-  (name "zoxide")
-  (version "0.11.0")
-  (hash "1x8vxvq7w3b19hgw1c36kbq4z8rliq51i050zpnqmvxr72yr6mz4")
-  (check (github-release (repo "ajeetdsouza/zoxide") (prefix "v")))
-  (rebuild "home"))
 
 (override
   (name "wtype")

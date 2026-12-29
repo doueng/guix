@@ -17,6 +17,8 @@ pub const libs = [_]Lib{
     .{ .name = "skal.table", .src = @embedFile("skal/table.clj") },
     .{ .name = "skal.stream", .src = @embedFile("skal/stream.clj") },
     .{ .name = "skal.dirs", .src = @embedFile("skal/dirs.clj") },
+    .{ .name = "skal.frecency", .src = @embedFile("skal/frecency.clj") },
+    .{ .name = "skal.pick", .src = @embedFile("skal/pick.clj") },
     .{ .name = "skal.ipc", .src = @embedFile("skal/ipc.clj") },
     .{ .name = "skal.std", .src = @embedFile("skal/std.clj") },
     .{ .name = "skal.parsers", .src = @embedFile("skal/parsers.clj") },

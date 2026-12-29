@@ -1,0 +1,50 @@
+;; Z3-verified directory frecency scoring and aging core for skal (replaces zoxide).
+;; Fixed-point binary units (1024 = 1.0) so every multiply/shift stays linear for QF_BV Z3 proofs.
+
+(defconst ^u64 scale-unit 1024u64)
+(defconst ^u64 max-score 1000000000u64)
+(defconst ^u64 secs-hour 3600u64)
+(defconst ^u64 secs-day 86400u64)
+(defconst ^u64 secs-week 604800u64)
+
+(defn ^:total ^u64 recency-weight [^u64 age-secs]
+  {:ensures {:range (and (>= % 1u64) (<= % 16u64))}}
+  (cond
+    (< age-secs secs-hour) 16u64
+    (< age-secs secs-day) 8u64
+    (< age-secs secs-week) 2u64
+    :else 1u64))
+
+(defn ^:total ^u64 bump-score [^u64 score-milli ^u64 add-milli]
+  {:requires {:bounded (<= score-milli max-score)
+              :add-bounded (<= add-milli max-score)}
+   :ensures {:monotonic (>= % score-milli)
+             :capped (<= % max-score)}}
+  (let [^u64 sum (+ score-milli add-milli)]
+    (if (> sum max-score) max-score sum)))
+
+(defn ^:total ^u64 frecency-score [^u64 score-milli ^u64 age-secs]
+  {:requires {:bounded (<= score-milli max-score)}
+   :ensures {:bounded (<= % (* max-score 4u64))}}
+  (let [^u64 w (recency-weight age-secs)]
+    (shr (* score-milli w) 2u64)))
+
+(defn ^:total ^u64 aging-scale [^u64 total-milli ^u64 max-total-milli]
+  {:requires {:max-pos (> max-total-milli 0u64)
+              :max-safe (<= max-total-milli 1000000000000u64)}
+   :ensures {:range (and (>= % 1u64) (<= % scale-unit))}}
+  (if (<= total-milli max-total-milli)
+    scale-unit
+    (let [^u64 num (* 922u64 max-total-milli)
+          ^u64 q (quot num total-milli)]
+      (cond
+        (< q 1u64) 1u64
+        (> q scale-unit) scale-unit
+        :else q))))
+
+(defn ^:total ^u64 apply-aging [^u64 score-milli ^u64 scale-milli]
+  {:requires {:score-bounded (<= score-milli max-score)
+              :scale-bounded (<= scale-milli scale-unit)}
+   :ensures {:non-increasing (<= % score-milli)
+             :capped (<= % max-score)}}
+  (shr (* score-milli scale-milli) 10u64))

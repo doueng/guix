@@ -803,15 +803,14 @@
   nil)
 
 (defn cd!
-  "cd: to target (a path as typed), remembered in the folder history and,
-  when zoxide is installed, in zoxide's database for z."
+  "cd: to target (a path as typed), remembered in the folder history and in
+  skal's native frecency database for z / zi."
   [cmd target]
   (let [target (st/resolve-path target)]
     (when-not (fs/directory? target) (throw (ex-info (str cmd ": no such directory: " target) {:exit 1})))
     (when (not= target @st/cwd)
       (swap! st/dirs #(dissoc (dirs/visit (assoc % :cwd @st/cwd) target) :cwd))
-      (when (which "zoxide")
-        (future (try (p/sh {:dir target} "zoxide" "add" "--" target) (catch Exception _ nil)))))
+      (future (try ((requiring-resolve 'skal.frecency/add!) target) (catch Exception _ nil))))
     (set-cwd! target)))
 
 (defn- walk-dirs!
@@ -830,11 +829,9 @@
                      (for [d (rseq (vec fwd))] {:dir d :where :forward})))
     "z" (if (empty? args)
           (cd! "z" (st/home))
-          (let [_ (when-not (which "zoxide") (throw (ex-info "z: needs zoxide on PATH" {:exit 127})))
-                r (apply p/sh {:dir @st/cwd} "zoxide" "query" "--exclude" @st/cwd "--" args)]
-            (if (and (zero? (:exit r)) (seq (str/trim (:out r))))
-              (cd! "z" (str/trim (:out r)))
-              (throw (ex-info (str "z: no match for " (str/join " " args)) {:exit 1})))))
+          (if-let [target ((requiring-resolve 'skal.frecency/query) @st/cwd args)]
+            (cd! "z" target)
+            (throw (ex-info (str "z: no match for " (str/join " " args)) {:exit 1}))))
     "pwd" @st/cwd
     "exit" (if (may-exit?)
              (throw (ex-info "exit" {:skal/exit (or (some-> (first args) parse-long) @st/last-exit)}))

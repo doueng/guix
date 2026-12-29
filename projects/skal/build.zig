@@ -38,6 +38,13 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "malm_rt", .module = virke.module("malm_rt") }},
     });
 
+    const frecency_core_malm = b.createModule(.{
+        .root_source_file = b.path("native/frecency_core_malm.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "malm_rt", .module = virke.module("malm_rt") }},
+    });
+
     const root_mod = b.createModule(.{
         .root_source_file = b.path("native/main.zig"),
         .target = target,
@@ -53,6 +60,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "malm_rt", .module = virke.module("malm_rt") },
             .{ .name = "malm_fuzzy", .module = malm.module("malm_fuzzy") },
             .{ .name = "width_core_malm", .module = width_core_malm },
+            .{ .name = "frecency_core_malm", .module = frecency_core_malm },
             .{ .name = "embedded", .module = skal_src_mod },
         },
     });
@@ -85,6 +93,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "malm_rt", .module = virke.module("malm_rt") },
             .{ .name = "malm_fuzzy", .module = malm.module("malm_fuzzy") },
             .{ .name = "width_core_malm", .module = width_core_malm },
+            .{ .name = "frecency_core_malm", .module = frecency_core_malm },
             .{ .name = "embedded", .module = bench_skal_src },
         },
     });
@@ -159,4 +168,5 @@ pub fn build(b: *std.Build) void {
 
 pub const malm_modules = [_][2][]const u8{
     .{ "native/width_core.malm", "native/width_core_malm.zig" },
+    .{ "native/frecency_core.malm", "native/frecency_core_malm.zig" },
 };

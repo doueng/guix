@@ -37,7 +37,7 @@
                                (let [field #(clojure.string/trim (slurp (java.io.File. dir %)))]
                                  (str (field "capacity") "% " (clojure.string/lower-case (field "status")))))))
 
-(require '[babashka.fs :as fs] '[babashka.process :as proc] '[clojure.string :as str])
+(require '[babashka.classpath :as classpath] '[babashka.fs :as fs] '[babashka.process :as proc] '[clojure.edn :as edn] '[clojure.string :as str])
 
 (defn shq [words]
   (str/join " " (for [w words] (str "'" (str/replace (str w) "'" "'\\''") "'"))))
@@ -54,19 +54,23 @@
     (throw (ex-info "wl-copy: could not copy" {:exit 1})))
   s)
 
-;; zoxide's default preview runs `command -p ls`, which fails on Guix PATH.
-(def zi-fzf-opts
-  (str "--exact --no-sort --bind=ctrl-z:ignore,btab:up,tab:down --cycle --keep-right"
-       " --border=sharp --height=45% --info=inline --layout=reverse --tabstop=1 --exit-0"
-       " --preview='ls -Cp --color=always --group-directories-first {2..}'"
-       " --preview-window=down,30%,sharp"))
+(def ^:private init-dir (str (fs/parent (fs/real-path *file*))))
+
+(defn- resolve-skal-fn [sym file]
+  (or (resolve sym)
+      (let [skal-src (str (fs/normalize (fs/path init-dir ".." ".." ".." "projects" "skal" "src")))]
+        (when (fs/directory? skal-src)
+          (classpath/add-classpath skal-src)
+          (requiring-resolve (symbol (str "skal." file) (name sym)))))))
 
 (defcmd "zi" (fn [& words]
-               (let [r (apply proc/sh {:dir (cwd) :env (merge {"_ZO_FZF_OPTS" zi-fzf-opts} (getenv))
-                                       :in :inherit :err :inherit}
-                                "zoxide" "query" "-i" "--exclude" (cwd) "--" words)
-                     dir (str/trim (:out r))]
-                 (when (and (zero? (:exit r)) (seq dir)) (cd! dir)))))
+               (let [fdirs (or (resolve-skal-fn 'frecency-dirs "frecency")
+                               (requiring-resolve 'skal.frecency/query-all))
+                     picker (or (resolve-skal-fn 'pick "pick")
+                                (requiring-resolve 'skal.pick/pick))
+                     dirs (fdirs (cwd) words)]
+                 (when-let [dir (picker dirs {:header "Jump to directory" :prompt "z> "})]
+                   (cd! dir)))))
 
 (defcmd "mk" (fn [dir] (fs/create-dirs (fs/path (cwd) dir)) (cd! (str (fs/path (cwd) dir)))))
 
@@ -129,8 +133,6 @@
 ;; chrome-guard: ok, user-invoked logout.
 (defcmd "logout" (fn [& _] (proc/shell {:env (getenv)} "segel" "ctl" "(segel.core/quit!)") nil))
 
-(require '[babashka.classpath :as classpath] '[clojure.edn :as edn])
-
 (let [lib-dir (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".." "lib")))]
   (when (fs/directory? lib-dir)
     (classpath/add-classpath lib-dir)))
@@ -157,15 +159,15 @@
     (or (some-> (jjws/main-checkout (cwd) (getenv)) vector)
         (throw (ex-info "jjws: not in a jj repo (-a for all of ~/projects and ~/guix)" {:exit 1})))))
 
-(defn- fzf! [lines & opts]
-  (let [r (apply proc/sh {:in (str/join "\n" lines) :err :inherit :dir (cwd)
-                          :env (assoc (getenv) "SHELL" (str (or (fs/which "bash") "/bin/sh")))}
-                 "fzf" opts)]
-    (if (zero? (:exit r)) (remove str/blank? (str/split-lines (:out r))) [])))
+(defn- pick-items [items opts]
+  (let [picker (or (resolve 'pick)
+                   (do (let [skal-src (str (fs/normalize (fs/path init-dir ".." ".." ".." "projects" "skal" "src")))]
+                         (when (fs/directory? skal-src) (classpath/add-classpath skal-src)))
+                       (requiring-resolve 'skal.pick/pick)))]
+    (picker items opts)))
 
 (defn- ask! [header choices]
-  (first (fzf! choices "--height=~10" "--layout=reverse" "--border=sharp" "--no-sort"
-               (str "--header=" header) "--prompt=? ")))
+  (pick-items choices {:header header :prompt "? " :height 10}))
 
 (def ^:private answers
   [["skip" nil] ["forget, keep the folder" :forget] ["forget and delete the folder" :delete]])
@@ -192,15 +194,12 @@
                 (subs desc 0 (min 50 (count desc))) path])
         widths (apply map (fn [& cs] (apply max (map count cs))) cols)
         pad (fn [s w] (str s (apply str (repeat (- w (count s)) \space))))
-        line (fn [i {:keys [name repo]} cs]
-               (str/join "\t" [i repo name (str/join " " (map pad cs widths))]))
-        picked (fzf! (map line (range) rows cols) "--multi" "--delimiter=\t" "--with-nth=4" "--layout=reverse"
-                     "--height=80%" "--border=sharp"
-                     "--header=Tab marks, Enter removes; 🔒 rows are kept"
-                     (str "--preview=jj --no-pager --ignore-working-copy --color=always -R {2} log -r 'ancestors('{3}'@, 6)';"
-                          " jj --no-pager --ignore-working-copy --color=always -R {2} show --stat -r {3}@")
-                     "--preview-window=right,50%,sharp,<120(down,50%,sharp)")]
-    (mapv #(rows (parse-long (first (str/split % #"\t" 2)))) picked)))
+        entries (mapv (fn [r cs] {:row r :label (str/join " " (map pad cs widths))}) rows cols)
+        picked (pick-items entries {:multi? true
+                                    :display :label
+                                    :height 20
+                                    :header "Tab marks, Enter removes; 🔒 rows are kept"})]
+    (mapv :row picked)))
 
 (defcmd "jjws" (fn [& args]
                  (refresh-jjws!)

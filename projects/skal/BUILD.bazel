@@ -23,6 +23,20 @@ malm_zig_module(
     verify_args = ["--manifest"],
 )
 
+malm_zig_module(
+    name = "frecency_core_malm",
+    src = "native/frecency_core.malm",
+    expect_manifest = "specs/malm/frecency_core.edn",
+    forbid_effects = [
+        "allocates",
+        "syscall",
+        "extern_call",
+    ],
+    rt = "malm_rt",
+    rt_dep = "//projects/virke:malm_rt",
+    verify_args = ["--manifest"],
+)
+
 zig_library(
     name = "embedded",
     main = "src/embedded.zig",
@@ -42,6 +56,7 @@ zig_binary(
     zigopts = ["-fno-stack-check"],
     deps = [
         ":embedded",
+        ":frecency_core_malm",
         ":width_core_malm",
         "//projects/malm:ds_fuzzy",
         "//projects/snabb:runtime_no_sqlite",
