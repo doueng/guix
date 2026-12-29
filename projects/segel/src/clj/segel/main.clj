@@ -384,14 +384,19 @@
         wins-map (:windows st)
         shown (vec (concat tabs tiled))
         known-set (set known)
+        awaiting (:awaiting st)
+        placed-known (remove awaiting (filter known-set shown))
         pick-home (fn [ids]
                     (let [wss (keep #(get-in wins-map [% :ws]) ids)
                           freqs (frequencies wss)]
                       (when (seq wss)
                         (reduce (fn [best w] (if (> (freqs w) (freqs best)) w best)) wss))))
-        ws (or (pick-home (filter known-set shown))
+        ws (or (pick-home placed-known)
                (when remembered (parse-long (str remembered)))
+               (when (some awaiting shown) (:kaj-home-ws st))
+               (pick-home (filter known-set shown))
                (pick-home shown)
+               (:kaj-home-ws st)
                (:active-ws st)
                1)
         f (:focused st)
@@ -405,6 +410,15 @@
     (sync-scene!)
     (broadcast-focus-if-changed! prev)
     {:ok true :home (str ws)}))
+
+(defn snapshot-for-reload!
+  "Record currently open windows matching SPEC ({:classes [...] :tags [...]})
+  into :restore for TTL-MS (default 30 s) so an external app reload/respawn
+  remaps them onto their original workspace instead of (:active-ws @wm)."
+  ([spec] (snapshot-for-reload! spec 30000))
+  ([spec ttl-ms]
+   (swap! wm state/snapshot-windows-for-restore spec (System/currentTimeMillis) ttl-ms)
+   {:ok true :restore-count (count (:restore @wm))}))
 
 (defn set-layout!
   "Set an explicit declarative layout tree for workspace WS (defaults to active)."
@@ -1248,7 +1262,7 @@
 
       (:window-unmap :window-destroy)
       (let [prev (:focused @wm)]
-        (swap! wm state/unmap-window id)
+        (swap! wm state/unmap-window id (System/currentTimeMillis))
         (sync-scene!)
         (core/ipc-broadcast! (str (pr-str {:event kind :id id}) "\n"))
         (broadcast-focus-if-changed! prev))

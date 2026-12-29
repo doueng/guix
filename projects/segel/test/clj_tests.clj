@@ -1063,6 +1063,53 @@
     (is (:pass? r) (pr-str (-> (select-keys r [:seed :shrunk :result]) (update :shrunk :smallest))))
     (is (= #{:empty :all-fit :overflow :active-far :pins-overflow :divided :over-live-blurs} @reached) (str "seed " seed))))
 
+(deftest recent-tags-and-reload-snapshot-preserve-workspace-test
+  (let [seed (or (some-> (System/getenv "SEGEL_PROPS_SEED") parse-long) 20261229)
+        reached (atom #{})
+        reach! (fn [k v] (when v (swap! reached conj k)) true)
+        p (prop/for-all [orig-ws (gen/choose 1 6)
+                         cur-ws (gen/choose 1 6)
+                         floating? gen/boolean
+                         dt (gen/one-of [(gen/choose 0 14000) (gen/choose 16000 30000)])
+                         tag-num (gen/choose 1 20)]
+            (let [tag (str "kaj-pane-" tag-num)
+                  t0 1000000
+                  st0 (-> (state/initial-state)
+                          (state/switch-workspace orig-ws)
+                          (state/map-window {:id 10 :class "dev.engstrand.KajPane" :title "sh" :tag tag :at t0})
+                          (cond-> floating? (state/toggle-float 10)))
+                  st1 (-> st0
+                          (state/switch-workspace cur-ws)
+                          (state/unmap-window 10 (+ t0 100)))
+                  st2 (state/map-window st1 {:id 20 :class "dev.engstrand.KajPane" :title "sh" :tag tag :at (+ t0 100 dt)})
+                  w2 (get-in st2 [:windows 20])
+                  within-ttl? (<= dt state/recent-tag-ttl-ms)]
+              (reach! :same-ws (= orig-ws cur-ws))
+              (reach! :diff-ws (not= orig-ws cur-ws))
+              (reach! :restored (and within-ttl? (not= orig-ws cur-ws)))
+              (reach! :expired (and (not within-ttl?) (not= orig-ws cur-ws)))
+              (and (= (:ws w2) (if within-ttl? orig-ws cur-ws))
+                   (= (:floating w2) (if within-ttl? floating? false))
+                   (= (+ t0 100 dt) (:mapped-at w2)))))
+        r (tc/quick-check 200 p :seed seed)]
+    (is (:pass? r) (pr-str (:shrunk r)))
+    (is (= #{:same-ws :diff-ws :restored :expired} @reached))
+    ;; Explicit snapshot-windows-for-restore preserves untagged app windows across workspaces
+    (let [st (-> (state/initial-state)
+                 (state/switch-workspace 3)
+                 (state/map-window {:id 1 :class "google-chrome" :title "Docs" :at 1000})
+                 (state/switch-workspace 2)
+                 (state/snapshot-windows-for-restore {:classes ["google-chrome"]} 2000 30000)
+                 (state/unmap-window 1 2100)
+                 (state/map-window {:id 2 :class "google-chrome" :title "Docs" :at 2200}))]
+      (is (= 3 (get-in st [:windows 2 :ws]))))
+    ;; :kaj-home-ws tracks Kaj workspace across reconcile and move-to-workspace
+    (let [st (-> (state/initial-state)
+                 (state/map-window {:id 1 :class "dev.engstrand.KajPane" :tag "kaj-pane-1" :at 1000})
+                 (state/reconcile-kaj-tabs {:workspace 1 :tabs [1] :active 1 :focus 1})
+                 (state/move-to-workspace 1 4))]
+      (is (= 4 (:kaj-home-ws st))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (when (pos? (+ fail error))
     (System/exit 1)))

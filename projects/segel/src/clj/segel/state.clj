@@ -27,9 +27,11 @@
     :ws-trees {}
     :ws-hidden {}
     :ws-kaj-tabs {}
+    :kaj-home-ws nil
     :ws-tab-labels {}
     :awaiting {}
     :pending-tags {}
+    :recent-tags {}
     :stashed {}
     :ws-focus {}
     :focus-history {}
@@ -453,35 +455,70 @@
         (map-dropdown (update st :pending-tags dissoc id) (assoc w :tag tag) rule)
         (map-workspace-window st w)))))
 
+(def recent-tag-ttl-ms
+  "How long unmap-window remembers a tagged window's workspace and float state
+  so an in-place reload (e.g. kaj reload) remaps the pane onto its original
+  workspace even when the user switched workspaces mid-reload."
+  15000)
+
+(defn- prune-recent-tags [recent now]
+  (if (and now (seq recent))
+    (into {} (filter (fn [[_ {:keys [at]}]] (or (nil? at) (<= (- now at) recent-tag-ttl-ms)))) recent)
+    (or recent {})))
+
+(defn snapshot-windows-for-restore
+  "Record currently open windows matching CLASSES (set of strings) or TAGS
+  (set of strings) into :restore with a TTL-MS deadline at NOW, so an external
+  app restart (e.g. make refresh) remaps them onto their original workspace."
+  [st {:keys [classes tags]} now ttl-ms]
+  (let [cls-set (when (seq classes) (set classes))
+        tag-set (when (seq tags) (set tags))
+        hits (vec (for [w (vals (:windows st))
+                        :when (or (and cls-set (contains? cls-set (:class w)))
+                                  (and tag-set (not (str/blank? (:tag w))) (contains? tag-set (:tag w))))]
+                    (select-keys w [:class :title :tag :ws :floating])))]
+    (if (empty? hits)
+      st
+      (-> st
+          (update :restore #(into hits (or % [])))
+          (assoc :restore-until (max (or (:restore-until st) 0) (+ now (or ttl-ms 30000))))))))
+
 (defn- map-workspace-window
   [st {:keys [id class title tag at show dialog w h]}]
   (let [tag (or (not-empty tag) (get-in st [:pending-tags id]) "")
           st (update st :pending-tags dissoc id)
           [slot restore] (take-restore (:restore st) {:class (or class "") :title (or title "") :tag tag})
           st (if slot (assoc st :restore restore) st)
+          recent (when (and (nil? slot) (not (str/blank? tag)))
+                   (let [e (get-in st [:recent-tags tag])]
+                     (when (and e (or (nil? at) (nil? (:at e)) (<= (- at (:at e)) recent-tag-ttl-ms)))
+                       e)))
+          st (if recent (update st :recent-tags dissoc tag) st)
           rule (match-rule (:rules st) {:class class :title title :tag tag})
-          ws (clamp-ws (or (:ws slot) (:workspace rule) (:active-ws st)))
+          ws (clamp-ws (or (:ws slot) (:ws recent) (:workspace rule) (:active-ws st)))
           floating? (boolean (cond
                               slot (:floating slot)
+                              recent (:floating recent)
                               (contains? rule :float) (:float rule)
                               :else (and dialog (not (:await-place rule)) (not (:fullscreen rule)))))
           own-size? (boolean (and dialog (not (:w rule)) (not (:h rule))))
-          win {:id id
-               :class (or class "")
-               :title (or title "")
-               :tag (or tag "")
-               :ws ws
-               :floating floating?
-               :w (if own-size? w (:w rule))
-               :h (if own-size? h (:h rule))
-               :own-size own-size?
-               :center (:center rule)
-               :border-w (:border-w rule 0)
-               :border-color (:border-color rule)
-               :glass (:glass rule false)
-               :chromeless (boolean (:chromeless rule))
-               :chrome-rail-width (:chrome-rail-width rule)
-               :urgent false}
+          win (cond-> {:id id
+                       :class (or class "")
+                       :title (or title "")
+                       :tag (or tag "")
+                       :ws ws
+                       :floating floating?
+                       :w (if own-size? w (:w rule))
+                       :h (if own-size? h (:h rule))
+                       :own-size own-size?
+                       :center (:center rule)
+                       :border-w (:border-w rule 0)
+                       :border-color (:border-color rule)
+                       :glass (:glass rule false)
+                       :chromeless (boolean (:chromeless rule))
+                       :chrome-rail-width (:chrome-rail-width rule)
+                       :urgent false}
+                at (assoc :mapped-at at))
           await? (and (:await-place rule) (not floating?))]
       (if (and (:stash rule) (not slot) (not show))
         (assoc-in st [:stashed id] (dissoc win :ws))
@@ -569,29 +606,36 @@
 (declare unmap-dropdown)
 
 (defn unmap-window
-  "Remove a closed/unmapped window cleanly from all workspaces, trees, and focus."
-  [st id]
-  (if-let [w (when-not (dropdown? st id) (get-in st [:windows id]))]
-    (let [ws (:ws w)
-          st (-> st
-                 (update :windows dissoc id)
-                 (update-in [:ws-order ws] #(vec (remove #{id} %)))
-                 (leave-tree ws id)
-                 (update :ws-fullscreen #(if (= (get % ws) id) (dissoc % ws) %))
-                 (update :awaiting dissoc id)
-                 (update :pending-tags dissoc id)
-                 (update-in [:ws-tab-labels ws] dissoc id)
-                 (forget-focus ws id))
-          new-focus (if (= (:focused st) id)
-                      (pick-focus st (:active-ws st))
-                      (:focused st))]
-      (-> st
-          (assoc :focused new-focus)
-          (cond-> new-focus (note-focus (:active-ws st) new-focus))))
-    (cond
-      (dropdown? st id) (unmap-dropdown st id)
-      (contains? (:stashed st) id) (-> st (update :stashed dissoc id) (update :pending-tags dissoc id))
-      :else st)))
+  "Remove a closed/unmapped window cleanly from all workspaces, trees, and focus.
+  When NOW (epoch ms) is given and the window carried a :tag, remembers its
+  workspace and floating state briefly in :recent-tags so a live reload remaps
+  it onto the same workspace."
+  ([st id] (unmap-window st id nil))
+  ([st id now]
+   (if-let [w (when-not (dropdown? st id) (get-in st [:windows id]))]
+     (let [ws (:ws w)
+           tag (:tag w)
+           st (-> st
+                  (cond-> (and now (not (str/blank? tag)))
+                    (update :recent-tags #(assoc (prune-recent-tags % now) tag {:ws ws :floating (boolean (:floating w)) :at now})))
+                  (update :windows dissoc id)
+                  (update-in [:ws-order ws] #(vec (remove #{id} %)))
+                  (leave-tree ws id)
+                  (update :ws-fullscreen #(if (= (get % ws) id) (dissoc % ws) %))
+                  (update :awaiting dissoc id)
+                  (update :pending-tags dissoc id)
+                  (update-in [:ws-tab-labels ws] dissoc id)
+                  (forget-focus ws id))
+           new-focus (if (= (:focused st) id)
+                       (pick-focus st (:active-ws st))
+                       (:focused st))]
+       (-> st
+           (assoc :focused new-focus)
+           (cond-> new-focus (note-focus (:active-ws st) new-focus))))
+     (cond
+       (dropdown? st id) (unmap-dropdown st id)
+       (contains? (:stashed st) id) (-> st (update :stashed dissoc id) (update :pending-tags dissoc id))
+       :else st))))
 
 (declare focus-window)
 
@@ -727,11 +771,15 @@
 (defn move-to-workspace [st id ws]
   (let [ws (max 1 (min 10 (long ws)))]
     (if-let [w (get-in st [:windows id])]
-      (let [old-ws (:ws w)]
+      (let [old-ws (:ws w)
+            kaj-tab? (boolean (or (kaj-tab-owner st old-ws id)
+                                  (and (= old-ws (:kaj-home-ws st))
+                                       (re-find #"^kaj-pane-" (or (:tag w) "")))))]
         (if (= old-ws ws)
           st
           (let [st (-> st
                        (assoc-in [:windows id :ws] ws)
+                       (cond-> kaj-tab? (assoc :kaj-home-ws ws))
                        (update-in [:ws-order old-ws] #(vec (remove #{id} %)))
                        (leave-tree old-ws id)
                        (update :ws-fullscreen #(if (= (get % old-ws) id) (dissoc % old-ws) %))
@@ -1005,6 +1053,7 @@
              (-> st
                  (assoc-in [:ws-trees ws] tree)
                  (assoc-in [:ws-hidden ws] (into (set hidden) waiting))
+                 (cond-> (seq tabs) (assoc :kaj-home-ws ws))
                  (as-> s
                    (if norm-layouts
                      (assoc-in s [:ws-kaj-tabs ws] {:tabs tabs :layouts norm-layouts})
