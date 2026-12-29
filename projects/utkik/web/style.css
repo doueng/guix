@@ -87,6 +87,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); f
 .hint-bar { padding: 6px 20px 8px; background: var(--rail); font: 11.5px var(--mono); color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
 .chip { background: var(--panel); border: 1px solid var(--border); color: var(--muted); border-radius: 5px; padding: 3px 8px; font: 11px var(--mono); cursor: pointer; }
 .chip:hover { color: var(--fg); border-color: var(--accent); }
+.chip.active-chip { color: #d8eeff; background: #1e364c; border-color: var(--accent); }
+
+.loop-svg { width: 100%; max-width: 760px; height: auto; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.svg-node { cursor: pointer; }
+.svg-node:hover rect { filter: brightness(1.15); }
+.artifact-box { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
 
 .inspector { background: var(--rail); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 12px; gap: 14px; }
 .insp-box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }

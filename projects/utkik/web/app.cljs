@@ -6,6 +6,9 @@
                    :view :desk
                    :draft ""
                    :inspector true
+                   :selected-loop nil
+                   :selected-step nil
+                   :artifact nil
                    :error nil}))
 
 (defn- fetch-json! [url opts on-ok]
@@ -36,8 +39,24 @@
                (fn [d] (when (:state d) (swap! ui assoc :state (:state d))))))
 
 (defn- select-view! [v]
-  (set! (.-hash js/window.location) (if (= :desk v) "#desk" (str "#" v)))
+  (set! (.-hash js/window.location) (cond (= :desk v) "#desk"
+                                          (= :loops v) "#loops"
+                                          :else (str "#" v)))
   (swap! ui assoc :view v))
+
+(defn- fetch-artifact! [lid step-idx]
+  (swap! ui assoc :selected-loop lid :selected-step step-idx :artifact {:loading true})
+  (fetch-json! (str "/api/loops/" lid "/step/" step-idx) {}
+               (fn [d] (swap! ui assoc :artifact d))))
+
+(defn- run-idea-forge-web! []
+  (fetch-json! "/api/loops/run"
+               {:method "POST"
+                :headers {"Content-Type" "application/json"}
+                :body (js/JSON.stringify (clj->js {:loop_kind "idea-forge" :source "web"}))}
+               (fn [d]
+                 (when (:state d) (swap! ui assoc :state (:state d)))
+                 (when (:loop-id d) (swap! ui assoc :selected-loop (:loop-id d) :selected-step nil :artifact nil)))))
 
 (defn- mission-by-id [st mid]
   (some #(when (= mid (:id %)) %) (:missions st)))
@@ -49,6 +68,8 @@
         working (filter #(= "working" (:attention %)) ms)
         quiet (filter #(= "quiet" (:attention %)) ms)
         mode (get-in st [:policy :accept-mode] "auto")
+        frozen? (boolean (get-in st [:policy :frozen]))
+        sc (:loop-scorecard st)
         counts (:counts st)
         nav-mission (fn [m]
                       (let [last-r (last (:runs m))
@@ -65,7 +86,9 @@
     [:aside.rail
      [:div.brand
       [:h1 "utkik " [:span.pill "Z3"]]
-      [:span.pill {:class mode} mode]]
+      [:div {:style {:display "flex" :gap "5px"}}
+       (when frozen? [:span.pill.off "FROZEN"])
+       [:span.pill {:class mode} mode]]]
      [:div.rail-list
       [:button.nav-item {:class (when (= view :desk) "active")
                          :on {:click (fn [_] (select-view! :desk))}}
@@ -75,6 +98,17 @@
        [:div.nav-sub
         [:span "Write to ONE agent"]
         [:span (str (:needs-you counts 0) "● " (:working counts 0) "◐")]]]
+      [:button.nav-item {:class (when (= view :loops) "active")
+                         :on {:click (fn [_] (select-view! :loops))}}
+       [:div.nav-top
+        [:span.dot {:class (cond frozen? "stuck"
+                                 (pos? (:running sc 0)) "working"
+                                 (pos? (:awaiting-gate sc 0)) "needs-you"
+                                 :else "quiet")}]
+        [:span.nav-title "Loops · Trace"]]
+       [:div.nav-sub
+        [:span (str "idea-forge · " (:today-count sc 0) "/" (:daily-cap sc 12))]
+        [:span (str (:pitched sc 0) "↑ " (:dropped sc 0) "↓")]]]
       (when (seq needs) (cons [:div.sec-label "Needs You"] (map nav-mission needs)))
       (when (seq stuck) (cons [:div.sec-label "Stuck"] (map nav-mission stuck)))
       (when (seq working) (cons [:div.sec-label "Active"] (map nav-mission working)))
@@ -86,7 +120,11 @@
        [:button.btn {:on {:click (fn [_]
                                    (let [nxt (case mode "auto" "observe" "observe" "off" "auto")]
                                      (send-signal! {:type "policy/set-mode" :data {:mode nxt}})))}}
-        (str "Mode: " mode)]]]]))
+        (str "Mode: " mode)]
+       [:button.btn {:class (when frozen? "danger")
+                     :on {:click (fn [_]
+                                   (send-signal! {:type "policy/set-frozen" :data {:frozen (not frozen?)}}))}}
+        (if frozen? "Unfreeze" "Freeze")]]]]))
 
 (defn- render-gate-card [m]
   (let [g (:gate m)]
@@ -193,6 +231,151 @@
                :on {:input (fn [e] (swap! ui assoc :draft (.. e -target -value)))}}]
       [:button.btn.primary {:type "submit"} "Send"]]]))
 
+(defn- node-steps [loop-rec node-name]
+  (filterv #(= node-name (:node %)) (:steps loop-rec)))
+
+(defn- node-fill [st]
+  (case st
+    "done" "#1d3524"
+    "running" "#1e364c"
+    "awaiting-gate" "#252119"
+    "failed" "#3a1f24"
+    "dropped" "#232531"
+    "#1b1f2a"))
+
+(defn- node-stroke [st selected?]
+  (cond
+    selected? "#67b0e8"
+    (= st "done") "#7bc275"
+    (= st "awaiting-gate") "#e5b567"
+    (= st "running") "#67b0e8"
+    (= st "failed") "#e06c75"
+    (= st "dropped") "#8c96ad"
+    :else "#2b3245"))
+
+(defn- render-loop-svg [l selected-step]
+  (let [s-steps (node-steps l "sensor")
+        sy-steps (node-steps l "synth")
+        cr-steps (node-steps l "critic")
+        last-of (fn [xs] (last xs))
+        gate-active? (boolean (or (:mission-id l) (= "pitched" (:outcome l))))
+        drop-active? (contains? #{"dropped" "retry-exhausted" "frozen" "failed"} (:outcome l))
+        retries (long (or (:retries l) 0))
+        node-box (fn [x y w h title sub status step-rec on-click]
+                   (let [sel? (and step-rec (= selected-step (:idx step-rec)))]
+                     [:g {:class "svg-node" :on {:click on-click}}
+                      [:rect {:x x :y y :width w :height h :rx 8
+                              :fill (node-fill status)
+                              :stroke (node-stroke status sel?)
+                              :stroke-width (if sel? 2.2 1.4)}]
+                      [:text {:x (+ x 12) :y (+ y 22) :fill "#e7ebf4" :font-size 12.5 :font-weight 600} title]
+                      [:text {:x (+ x 12) :y (+ y 41) :fill "#8c96ad" :font-size 10.5 :font-family "monospace"} sub]]))]
+    [:svg.loop-svg {:viewBox "0 0 760 210"}
+     ;; Edges
+     [:line {:x1 150 :y1 90 :x2 195 :y2 90 :stroke (if (seq sy-steps) "#7bc275" "#2b3245") :stroke-width 2}]
+     [:line {:x1 335 :y1 90 :x2 380 :y2 90 :stroke (if (seq cr-steps) "#7bc275" "#2b3245") :stroke-width 2}]
+     ;; Revise back-edge (Critic -> Synth)
+     [:path {:d "M 450 62 C 450 18, 265 18, 265 62"
+             :fill "none"
+             :stroke (if (pos? retries) "#e5b567" "#2b3245")
+             :stroke-width (if (pos? retries) 2 1.2)
+             :stroke-dasharray (when (zero? retries) "4 4")}]
+     [:text {:x 325 :y 26 :fill (if (pos? retries) "#e5b567" "#8c96ad") :font-size 10 :font-family "monospace"}
+      (if (pos? retries) (str "revise ×" retries) "revise (max 1)")]
+     ;; Outgoing edges to Gate / Quiet Log
+     [:path {:d "M 520 82 C 550 82, 550 54, 580 54"
+             :fill "none"
+             :stroke (if gate-active? "#e5b567" "#2b3245")
+             :stroke-width (if gate-active? 2.2 1.2)}]
+     [:path {:d "M 520 98 C 550 98, 550 144, 580 144"
+             :fill "none"
+             :stroke (if drop-active? "#8c96ad" "#2b3245")
+             :stroke-width (if drop-active? 2 1.2)}]
+     ;; Nodes
+     (let [r (last-of s-steps)]
+       (node-box 20 62 130 56 "1. Sensor" (if r (str (:elapsed-ms r) "ms · scrubbed") "idle")
+                 (:status r) r (fn [_] (when r (fetch-artifact! (:id l) (:idx r))))))
+     (let [r (last-of sy-steps)]
+       (node-box 195 62 140 56 (str "2. Synth" (when (> (count sy-steps) 1) (str " ×" (count sy-steps))))
+                 (if r (str "tool-less · " (:elapsed-ms r) "ms") "waiting")
+                 (:status r) r (fn [_] (when r (fetch-artifact! (:id l) (:idx r))))))
+     (let [r (last-of cr-steps)]
+       (node-box 380 62 140 56 (str "3. Critic" (when (> (count cr-steps) 1) (str " ×" (count cr-steps))))
+                 (if r (str (:verdict r) " · " (:elapsed-ms r) "ms") "waiting")
+                 (:status r) r (fn [_] (when r (fetch-artifact! (:id l) (:idx r))))))
+     (node-box 580 26 160 56
+               (if (:mission-id l) (str "4. Gate → " (:mission-id l)) "4. Triage Gate")
+               (or (:gate-outcome l) (if gate-active? "open in inbox" "not reached"))
+               (if gate-active? "awaiting-gate" nil) nil
+               (fn [_] (when-let [mid (:mission-id l)] (select-view! mid))))
+     (node-box 580 116 160 56 "Quiet Log"
+               (if drop-active? (str (:outcome l)) "drop / exhausted")
+               (when drop-active? "dropped") nil (fn [_] nil))]))
+
+(defn- render-loops-stage [st selected-loop selected-step artifact]
+  (let [loops (:loops st)
+        sc (:loop-scorecard st)
+        frozen? (boolean (get-in st [:policy :frozen]))
+        cur (or (some #(when (= selected-loop (:id %)) %) loops) (first loops))
+        acc-pct (if-let [r (:acceptance-rate sc)] (str (.round js/Math (* 100 r)) "%") "n/a")]
+    [:main.stage
+     [:header.stage-head
+      [:div
+       [:h2 "Autonomous Loops · Read-Only Trace"]
+       [:div.stage-meta
+        [:span (str "Runs: " (:total sc 0))]
+        [:span (str "Pitched: " (:pitched sc 0))]
+        [:span (str "Dropped: " (:dropped sc 0))]
+        [:span (str "Accepted: " (:gate-accepted sc 0) " (" acc-pct ")")]
+        [:span (str "Today: " (:today-count sc 0) "/" (:daily-cap sc 12))]]]
+      [:div.row-btns
+       [:button.btn.primary {:disabled frozen? :on {:click (fn [_] (run-idea-forge-web!))}} "Run idea-forge"]
+       [:button.btn {:class (when frozen? "danger")
+                     :on {:click (fn [_] (send-signal! {:type "policy/set-frozen" :data {:frozen (not frozen?)}}))}}
+        (if frozen? "Unfreeze" "Freeze")]
+       [:button.btn {:on {:click (fn [_] (select-view! :desk))}} "← Desk"]]]
+     [:div.stream
+      (if (empty? loops)
+        [:div.msg.utkik
+         [:div.msg-head [:span "idea-forge v0"]]
+         "No loop runs yet. Click 'Run idea-forge' (or run `utkik loop run idea-forge`) to test the sequential tool-less pipeline and inspect each step."]
+        [:div {:style {:display "flex" :flex-direction "column" :gap "12px"}}
+         [:div.row-btns
+          (for [l (take 12 loops)]
+            [:button.chip {:key (:id l)
+                           :class (when (= (:id l) (:id cur)) "active-chip")
+                           :on {:click (fn [_] (swap! ui assoc :selected-loop (:id l) :selected-step nil :artifact nil))}}
+             (str (:id l) " · " (:status l)
+                  (when (:outcome l) (str " (" (:outcome l) ")")))])]
+         (when cur
+           [:div.run-card
+            [:div.run-head
+             [:span (str (:id cur) " · " (:kind cur) " · " (or (:pitch-title cur) (:title cur)))]
+             [:span (str (:status cur) " · " (:active-ms cur 0) "ms · " (:tokens cur 0) " tok")]]
+            (when (:reason cur)
+              [:div {:style {:font-size "12px" :color "var(--muted)" :margin-bottom "8px"}} (:reason cur)])
+            (render-loop-svg cur selected-step)
+            [:div.row-btns {:style {:margin-top "10px"}}
+             (for [s (:steps cur)]
+               [:button.chip {:key (:idx s)
+                              :class (when (= selected-step (:idx s)) "active-chip")
+                              :on {:click (fn [_] (fetch-artifact! (:id cur) (:idx s)))}}
+                (str "#" (:idx s) " " (:node s) " [" (:verdict s) "] " (:elapsed-ms s) "ms")])]
+            (when artifact
+              [:div.artifact-box
+               (if (:loading artifact)
+                 [:div {:style {:color "var(--muted)"}} "Loading off-snapshot step artifact…"]
+                 [:div
+                  [:div.msg-head [:span (str "Step #" (:step-idx artifact) " · " (:node artifact) " (privacy-scrubbed, fetched on demand)")]]
+                  (when (:rendered-prompt artifact)
+                    [:div
+                     [:div.sec-label {:style {:padding "4px 0"}} "Rendered Prompt"]
+                     [:pre.run-out (:rendered-prompt artifact)]])
+                  (when (:raw-output artifact)
+                    [:div
+                     [:div.sec-label {:style {:padding "4px 0"}} "Raw Output"]
+                     [:pre.run-out (:raw-output artifact)]])])])])])]]))
+
 (defn- render-inspector [st]
   (let [snap (:fleet-snapshot st)]
     [:aside.inspector
@@ -220,17 +403,18 @@
          (str " (" (:source s) ")")])]]))
 
 (defn- render! []
-  (let [{:keys [state view draft inspector error]} @ui
+  (let [{:keys [state view draft inspector selected-loop selected-step artifact error]} @ui
         root (js/document.getElementById "app")]
     (if-not state
       (r/render root [:div.boot "Loading utkik state…"])
       (let [m (when (string? view) (mission-by-id state view))]
         (r/render root
                   [:div.shell {:class (when-not inspector "no-inspector")}
-                   (render-rail state (if m view :desk))
-                   (if m
-                     (render-mission-stage state m draft)
-                     (render-desk-stage state draft))
+                   (render-rail state (cond m view (= :loops view) :loops :else :desk))
+                   (cond
+                     m (render-mission-stage state m draft)
+                     (= :loops view) (render-loops-stage state selected-loop selected-step artifact)
+                     :else (render-desk-stage state draft))
                    (when inspector (render-inspector state))
                    (when error
                      [:div {:style {:position "fixed" :bottom "14px" :right "14px" :background "#3a1f24"
@@ -241,14 +425,16 @@
 
 (add-watch ui ::render (fn [_ _ _ _] (render!)))
 
+(defn- hash->view [h]
+  (cond
+    (= h "#loops") :loops
+    (and h (re-matches #"^#M\d+$" h)) (subs h 1)
+    :else :desk))
+
 (defn- boot! []
-  (let [h (.-hash js/window.location)]
-    (when (and h (re-matches #"^#M\d+$" h))
-      (swap! ui assoc :view (subs h 1))))
+  (swap! ui assoc :view (hash->view (.-hash js/window.location)))
   (js/window.addEventListener "hashchange"
-                              (fn [_]
-                                (let [h (.-hash js/window.location)]
-                                  (swap! ui assoc :view (if (re-matches #"^#M\d+$" h) (subs h 1) :desk)))))
+                              (fn [_] (swap! ui assoc :view (hash->view (.-hash js/window.location)))))
   (fetch-json! "/api/state" {} (fn [d] (swap! ui assoc :state d)))
   (when-not (str/includes? (str (.-search js/window.location)) "nosse=1")
     (let [es (js/EventSource. "/api/events")]
