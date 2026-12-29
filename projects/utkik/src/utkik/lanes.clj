@@ -2,7 +2,8 @@
   "Isolated EffectWorker lanes (T3 Code pattern) + live Utkik Engine coordinator.
    Separates :control (cancel), :provider (start/steer), and :sensor lanes so a slow
    provider call NEVER blocks Stop, UI updates, or Desk replies."
-  (:require [utkik.model :as model]
+  (:require [utkik.loop :as loop-runner]
+            [utkik.model :as model]
             [utkik.provider :as provider]
             [utkik.signal :as sig]
             [utkik.store :as store])
@@ -117,6 +118,27 @@
                                             :data {:text reply}})))})
           (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
 
+        :loop/run-idea-forge
+        (let [lid (:loop-id payload)
+              backend (loop-runner/choose-backend @(:state engine) (:backend payload))]
+          (loop-runner/run-idea-forge!
+           (assoc payload :backend backend)
+           {:frozen? #(boolean (get-in @(:state engine) [:policy :frozen]))
+            :on-artifact (fn [art] (store/save-loop-artifact! (:db engine) art))
+            :on-step (fn [step]
+                       (dispatch-signal!
+                        engine
+                        (sig/child-signal parent-sig
+                                          {:type :loop/step :source :desk :actor :owner :subject lid
+                                           :data step})))
+            :on-complete (fn [res]
+                           (dispatch-signal!
+                            engine
+                            (sig/child-signal parent-sig
+                                              {:type :loop/complete :source :desk :actor :owner :subject lid
+                                               :data res})))})
+          (store/mark-directive-done! (:db engine) id (System/currentTimeMillis)))
+
         :sensor/sync-fleet
         (let [snap (provider/sync-fleet!)]
           (dispatch-signal!
@@ -146,6 +168,13 @@
                (sig/child-signal parent-sig
                                  {:type :desk/reply :source :desk :actor :owner
                                   :data {:text (str "Desk assistant error: " err-msg)}}))
+
+              :loop/run-idea-forge
+              (dispatch-signal!
+               engine
+               (sig/child-signal parent-sig
+                                 {:type :loop/complete :source :desk :actor :owner :subject subject
+                                  :data {:outcome :failed :verdict :error :reason err-msg}}))
 
               nil)
             (catch Throwable _))))
@@ -181,7 +210,15 @@
           (dispatch-signal! engine
                             (sig/make-signal {:type :run/failed :source :desk :actor :owner :subject mid
                                               :data {:run-id rid :provider (:provider r) :error reason}}))
-          (catch Throwable _))))))
+          (catch Throwable _))))
+    (doseq [[lid l] (:loops st)
+            :when (= :running (:status l))]
+      (try
+        (dispatch-signal! engine
+                          (sig/make-signal {:type :loop/complete :source :desk :actor :owner :subject lid
+                                            :data {:outcome :failed :verdict :interrupted
+                                                   :reason "Loop interrupted by daemon restart"}}))
+        (catch Throwable _)))))
 
 (defn drain-lane! [engine lane]
   (when-not @(:stopped engine)
@@ -207,6 +244,7 @@
                                                        :receipt-result {:reply (:reply res)
                                                                         :mission-id (:mission-id res)
                                                                         :run-id (:run-id res)
+                                                                        :loop-id (:loop-id res)
                                                                         :verdict (:verdict res)}
                                                        :now-ms (:at signal)})
                   s1 (assoc (:state res) :seq seq)]
@@ -217,6 +255,7 @@
                :reply (:reply res)
                :mission-id (:mission-id res)
                :run-id (:run-id res)
+               :loop-id (:loop-id res)
                :verdict (:verdict res)})))]
     (when-not (:cached committed)
       (notify-listeners! engine {:seq (:seq committed)

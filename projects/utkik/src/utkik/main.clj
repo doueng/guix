@@ -29,6 +29,8 @@ usage:
   utkik approve M1 [TEXT...]                one-move Z3-gated approval on M1
   utkik cancel M1                           immediately stop M1 (preempts slow providers)
   utkik mode off|observe|auto               switch inferred-signal accept mode
+  utkik freeze | unfreeze                   freeze or unfreeze autonomous loops
+  utkik loop run|list|stats                 run or inspect idea-forge v0 loop & scorecard
   utkik policy                              show policy mode and default providers
   utkik ingest [--source S] [--inferred] [--project P] [--severity S] ... TEXT
                                             ingest explicit or inferred trigger via Z3 policy gate
@@ -340,10 +342,49 @@ usage:
         (let [r (client/post-json "/api/signal" {:type "policy/set-mode" :source "cli" :data {:mode (first rest-pos)}} copts)]
           (println (:reply r)))
 
+        "freeze"
+        (let [r (client/post-json "/api/signal" {:type "policy/set-frozen" :source "cli" :data {:frozen true}} copts)]
+          (println (:reply r)))
+
+        "unfreeze"
+        (let [r (client/post-json "/api/signal" {:type "policy/set-frozen" :source "cli" :data {:frozen false}} copts)]
+          (println (:reply r)))
+
+        "loop"
+        (let [[sub & more] rest-pos]
+          (case (or sub "list")
+            "run"
+            (let [r (client/post-json "/api/loops/run"
+                                      (cond-> {:loop_kind (or (first more) "idea-forge")
+                                               :source (or (:source opts) (if (:inferred opts) "second-brain" "cli"))
+                                               :explicit (not (:inferred opts))}
+                                        (:provider opts) (assoc :backend (:provider opts))
+                                        (:title opts) (assoc :title (:title opts)))
+                                      copts)]
+              (println (:reply r)))
+            "stats"
+            (let [{:keys [scorecard frozen]} (client/get-json "/api/loops" copts)]
+              (println (format "Loops: total=%d  pitched=%d  dropped=%d  retry-exhausted=%d  frozen-stopped=%d  failed=%d"
+                               (:total scorecard 0) (:pitched scorecard 0) (:dropped scorecard 0)
+                               (:retry-exhausted scorecard 0) (:frozen-stopped scorecard 0) (:failed scorecard 0)))
+              (println (format "Gates: accepted=%d  parked=%d  dismissed=%d  acceptance=%s  today=%d/%d  frozen=%s"
+                               (:gate-accepted scorecard 0) (:gate-parked scorecard 0) (:gate-dismissed scorecard 0)
+                               (if-let [ar (:acceptance-rate scorecard)] (format "%.0f%%" (* 100.0 (double ar))) "n/a")
+                               (:today-count scorecard 0) (:daily-cap scorecard 12) (boolean frozen))))
+            (let [{:keys [loops]} (client/get-json "/api/loops" copts)]
+              (if (empty? loops)
+                (println "No loop runs yet. Run `utkik loop run idea-forge`.")
+                (doseq [l loops]
+                  (println (format "  %-4s %-11s %-13s steps=%d active=%dms %s"
+                                   (:id l) (:kind l) (:status l) (count (:steps l))
+                                   (long (or (:active-ms l) 0))
+                                   (or (:pitch-title l) (:reason l) (:title l) ""))))))))
+
         "policy"
         (let [p (client/get-json "/api/policy" copts)]
-          (println (format "accept-mode=%s  default=%s  architect=%s  implementer=%s"
-                           (:accept-mode p) (:default-provider p) (:architect-provider p) (:implementer-provider p))))
+          (println (format "accept-mode=%s  frozen=%s  daily-cap=%s  default=%s  architect=%s  implementer=%s"
+                           (:accept-mode p) (boolean (:frozen p)) (:daily-loop-cap p)
+                           (:default-provider p) (:architect-provider p) (:implementer-provider p))))
 
         "sync"
         (let [r (client/post-json "/api/signal" {:type "sensor/request-sync" :source "cli"} copts)]

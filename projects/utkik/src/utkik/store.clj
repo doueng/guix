@@ -6,7 +6,7 @@
             [clojure.edn :as edn]
             [sqlite :as sq]))
 
-(def ^:private schema-version 3)
+(def ^:private schema-version 4)
 
 (def ^:private schema-v3
   ["create table if not exists desk_events (
@@ -36,7 +36,16 @@
    "create table if not exists desk_receipts (
       id text primary key,
       at integer not null,
-      result text not null)"])
+      result text not null)"
+   "create table if not exists loop_artifacts (
+      loop_id text not null,
+      step_idx integer not null,
+      at integer not null,
+      node text not null,
+      rendered_prompt text,
+      raw_output text,
+      meta text not null,
+      primary key (loop_id, step_idx))"])
 
 (defn open
   [path & [opts]]
@@ -145,3 +154,38 @@
 (defn mark-directive-dead! [db id err now-ms]
   (sq/execute! db ["update desk_directives set state = 'dead', last_error = ?, updated_at = ? where id = ?"
                    (str err) (long now-ms) id]))
+
+(defn save-loop-artifact!
+  "Persists heavy per-step loop prompt/output off the main event stream and SSE snapshot."
+  [db {:keys [loop-id step-idx at node rendered-prompt raw-output meta]}]
+  (sq/execute! db
+               ["insert or replace into loop_artifacts (loop_id, step_idx, at, node, rendered_prompt, raw_output, meta) values (?, ?, ?, ?, ?, ?, ?)"
+                (str loop-id) (long step-idx) (long (or at (System/currentTimeMillis)))
+                (name (keyword node))
+                (when rendered-prompt (str rendered-prompt))
+                (when raw-output (str raw-output))
+                (pr-str (or meta {}))]))
+
+(defn get-loop-artifact
+  [db loop-id step-idx]
+  (when-let [row (first (sq/query db ["select * from loop_artifacts where loop_id = ? and step_idx = ?"
+                                      (str loop-id) (long step-idx)]))]
+    {:loop-id (:loop_id row)
+     :step-idx (:step_idx row)
+     :at (:at row)
+     :node (keyword (:node row))
+     :rendered-prompt (:rendered_prompt row)
+     :raw-output (:raw_output row)
+     :meta (try (edn/read-string (:meta row)) (catch Throwable _ {}))}))
+
+(defn list-loop-artifacts
+  [db loop-id]
+  (mapv (fn [row]
+          {:loop-id (:loop_id row)
+           :step-idx (:step_idx row)
+           :at (:at row)
+           :node (keyword (:node row))
+           :has-prompt (boolean (:rendered_prompt row))
+           :has-output (boolean (:raw_output row))})
+        (sq/query db ["select loop_id, step_idx, at, node, rendered_prompt, raw_output from loop_artifacts where loop_id = ? order by step_idx"
+                      (str loop-id)])))

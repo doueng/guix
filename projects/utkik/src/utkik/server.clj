@@ -40,12 +40,18 @@
     {:seq (:seq st)
      :counts (model/fleet-counts st)
      :policy {:accept-mode (get-in st [:policy :accept-mode])
+              :frozen (boolean (get-in st [:policy :frozen]))
+              :daily-loop-cap (long (get-in st [:policy :daily-loop-cap] 12))
+              :loop-modes (get-in st [:policy :loop-modes])
               :default-provider (get-in st [:policy :default-provider])
               :architect-provider (get-in st [:policy :architect-provider])
               :implementer-provider (get-in st [:policy :implementer-provider])}
      :providers (vec (vals (:providers st)))
      :desk (vec (take-last 80 (:desk st)))
      :missions ms
+     ;; Compact event-projected loop summaries only; rendered prompts/outputs stay off-snapshot in loop_artifacts.
+     :loops (vec (take 40 (model/sorted-loops st)))
+     :loop-scorecard (model/loop-scorecard st)
      :fleet-snapshot {:updated-at (:updated-at snap)
                       :agy (vec (concat hook-items (:agy snap)))
                       :varv (vec (:varv snap))}
@@ -186,6 +192,36 @@
 
           (and (= :get meth) (= "/api/directives" uri))
           (json-resp 200 {:directives (store/directives-by-state (:db engine))})
+
+          (and (= :get meth) (= "/api/loops" uri))
+          (let [st @(:state engine)]
+            (json-resp 200 {:loops (model/sorted-loops st)
+                            :scorecard (model/loop-scorecard st)
+                            :frozen (boolean (get-in st [:policy :frozen]))}))
+
+          (and (= :get meth) (re-matches #"^/api/loops/(L\d+)/step/(\d+)$" uri))
+          (let [[_ lid idx-s] (re-matches #"^/api/loops/(L\d+)/step/(\d+)$" uri)
+                art (store/get-loop-artifact (:db engine) lid (parse-long idx-s))]
+            (if art
+              (json-resp 200 art)
+              (json-resp 404 {:error :not-found :message (str "Artifact not found for " lid " step " idx-s)})))
+
+          (and (= :post meth) (= "/api/loops/run" uri))
+          (let [{:keys [loop_kind title items dedup_key cooldown_ms backend limits source actor explicit receipt_id]} (parse-body req)
+                inferred? (= false explicit)
+                s (sig/make-signal {:type :loop/trigger
+                                    :source (keyword (or source (if inferred? :second-brain :web)))
+                                    :actor (keyword (or actor (if inferred? :system :owner)))
+                                    :explicit? (not inferred?)
+                                    :data (cond-> {:loop-kind (keyword (or loop_kind :idea-forge))}
+                                            title (assoc :title title)
+                                            items (assoc :items items)
+                                            dedup_key (assoc :dedup-key dedup_key)
+                                            cooldown_ms (assoc :cooldown-ms (long cooldown_ms))
+                                            backend (assoc :backend (keyword backend))
+                                            limits (assoc :limits limits))})
+                res (lanes/dispatch-signal! engine s {:receipt-id receipt_id})]
+            (json-resp 200 (assoc res :state (snapshot engine))))
 
           (and (= :post meth) (= "/api/desk" uri))
           (let [{:keys [text project cwd source receipt_id]} (parse-body req)

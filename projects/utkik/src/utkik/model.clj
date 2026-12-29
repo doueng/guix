@@ -19,6 +19,9 @@
 (def empty-state
   {:seq 0
    :policy {:accept-mode :auto
+            :frozen false
+            :daily-loop-cap 12
+            :loop-modes {:idea-forge :auto}
             :default-provider :auto
             :architect-provider :varv
             :implementer-provider :varv
@@ -34,20 +37,24 @@
                       :sensor {:enabled true :owner false :inferred true}
                       :obs   {:enabled true :owner false :inferred true}
                       :sim   {:enabled true :owner false :inferred true}
-                      :dedup {:enabled true :owner false :inferred true}}
+                      :dedup {:enabled true :owner false :inferred true}
+                      :second-brain {:enabled true :owner false :inferred true}}
             :rules [{:id :obs-anomaly :source :obs :severities #{:high :medium} :provider :varv}
                     {:id :sim-finding :source :sim :severities #{:high :medium} :provider :varv}
                     {:id :dedup-gc :source :dedup :severities #{:high :medium :low} :provider :varv}
                     {:id :agy-hook :source :agy :severities #{:high :medium :low} :provider :agy}
-                    {:id :sensor-stuck :source :sensor :severities #{:high :medium} :provider :agy}]}
+                    {:id :sensor-stuck :source :sensor :severities #{:high :medium} :provider :agy}
+                    {:id :idea-forge :source :second-brain :severities #{:high :medium :low} :provider :replay}]}
    :providers default-providers
    :desk []
    :missions {}
+   :loops {}
    :fleet-snapshot {:updated-at nil :agy [] :varv [] :hooks {}}
    :signals []
    :next-mission 1
    :next-run 1
    :next-gate 1
+   :next-loop 1
    :next-directive 1})
 
 (defn- append-bounded [v x limit]
@@ -85,6 +92,42 @@
        (sort-by (fn [m] [(- (:rank m)) (- (long (or (:updated-at m) 0)))]))
        vec))
 
+(defn sorted-loops [state]
+  (->> (vals (:loops state))
+       (sort-by (fn [l] [(- (long (or (:started-at l) 0))) (:id l)]))
+       vec))
+
+(defn loops-today-count [state now-ms]
+  (let [day-ms (* 24 3600 1000)
+        cutoff (- (long (or now-ms (System/currentTimeMillis))) day-ms)]
+    (count (filter #(>= (long (or (:started-at %) 0)) cutoff) (vals (:loops state))))))
+
+(defn loop-scorecard
+  "Measures whether autonomous loops are earning owner attention."
+  [state & [now-ms]]
+  (let [ls (vals (:loops state))
+        pitched (filter #(or (:mission-id %) (= :pitched (:outcome %)) (= :awaiting-gate (:status %))) ls)
+        accepted (count (filter #(= :accepted (:gate-outcome %)) ls))
+        parked (count (filter #(= :parked (:gate-outcome %)) ls))
+        dismissed (count (filter #(= :dismissed (:gate-outcome %)) ls))
+        decided (+ accepted parked dismissed)
+        active-ms-vals (keep :active-ms ls)]
+    {:total (count ls)
+     :running (count (filter #(= :running (:status %)) ls))
+     :awaiting-gate (count (filter #(= :awaiting-gate (:status %)) ls))
+     :pitched (count pitched)
+     :dropped (count (filter #(= :dropped (:outcome %)) ls))
+     :retry-exhausted (count (filter #(= :retry-exhausted (:outcome %)) ls))
+     :frozen-stopped (count (filter #(= :frozen (:outcome %)) ls))
+     :failed (count (filter #(= :failed (:status %)) ls))
+     :gate-accepted accepted
+     :gate-parked parked
+     :gate-dismissed dismissed
+     :acceptance-rate (if (pos? decided) (double (/ accepted decided)) nil)
+     :avg-active-ms (if (seq active-ms-vals) (quot (reduce + 0 active-ms-vals) (count active-ms-vals)) 0)
+     :today-count (loops-today-count state now-ms)
+     :daily-cap (long (get-in state [:policy :daily-loop-cap] 12))}))
+
 (defn fleet-counts [state]
   (let [ms (vals (:missions state))
         atts (map (comp :attention mission-attention) ms)]
@@ -116,6 +159,12 @@
       :policy/mode-set
       (assoc-in s [:policy :accept-mode] (:mode data))
 
+      :policy/frozen-set
+      (assoc-in s [:policy :frozen] (boolean (:frozen data)))
+
+      :policy/loop-mode-set
+      (assoc-in s [:policy :loop-modes (:loop-id data)] (:mode data))
+
       :policy/default-provider-set
       (assoc-in s [:policy :default-provider] (:provider data))
 
@@ -137,13 +186,14 @@
                    :updated-at at}))
 
       :mission/created
-      (let [{:keys [id title project cwd phase provider]} data
+      (let [{:keys [id title project cwd phase provider loop-id]} data
             m {:id id
                :title title
                :project project
                :cwd cwd
                :phase (or phase :idle)
                :preferred-provider provider
+               :loop-id loop-id
                :archived false
                :created-at at
                :updated-at at
@@ -151,7 +201,7 @@
                :active-run-id nil
                :queue []
                :gate nil
-               :timeline [{:at at :kind :created :from :human :text title}]
+               :timeline [{:at at :kind :created :from (if loop-id :system :human) :text title}]
                :checkpoints []}]
         (-> s
             (assoc-in [:missions id] m)
@@ -306,18 +356,76 @@
             (update :next-gate #(max (inc (or % 1)) (inc (or (parse-long (subs id 1)) 0))))))
 
       :gate/resolved
-      (let [{:keys [state action text option]} data]
-        (update-in s [:missions subject]
-                   (fn [m]
-                     (when m
-                       (-> m
-                           (update :gate #(when % (assoc % :state state :version (inc (:version %))
-                                                         :answer {:action action :text text :option option}
-                                                         :resolved-at at)))
-                           (assoc :updated-at at)
-                           (add-timeline {:at at :kind :gate-resolved :from :human
-                                          :text (str (name action)
-                                                     (when (not (str/blank? (str text))) (str ": " text)))}))))))
+      (let [{:keys [state action text option gate-outcome]} data
+            lid (get-in s [:missions subject :loop-id])
+            s1 (update-in s [:missions subject]
+                          (fn [m]
+                            (when m
+                              (-> m
+                                  (update :gate #(when % (assoc % :state state :version (inc (:version %))
+                                                                :answer {:action action :text text :option option}
+                                                                :resolved-at at)))
+                                  (assoc :updated-at at)
+                                  (add-timeline {:at at :kind :gate-resolved :from :human
+                                                 :text (str (name action)
+                                                            (when (not (str/blank? (str text))) (str ": " text)))})))))]
+        (if (and lid (contains? (:loops s1) lid) gate-outcome)
+          (update-in s1 [:loops lid] assoc
+                     :gate-outcome gate-outcome
+                     :status :done
+                     :updated-at at)
+          s1))
+
+      :loop/started
+      (let [{:keys [id kind title source dedup-key backend limits]} data
+            rec {:id id
+                 :kind (or kind :idea-forge)
+                 :title (or title (name (or kind :idea-forge)))
+                 :source source
+                 :dedup-key dedup-key
+                 :backend backend
+                 :limits limits
+                 :status :running
+                 :outcome nil
+                 :gate-outcome nil
+                 :mission-id nil
+                 :reason nil
+                 :active-ms 0
+                 :tokens 0
+                 :retries 0
+                 :steps []
+                 :started-at at
+                 :updated-at at
+                 :settled-at nil}]
+        (-> s
+            (assoc-in [:loops id] rec)
+            (update :next-loop #(max (inc (or % 1)) (inc (or (parse-long (subs id 1)) 0))))))
+
+      :loop/step-finished
+      (update-in s [:loops subject]
+                 (fn [l]
+                   (when l
+                     (-> l
+                         (update :steps conj (select-keys data [:idx :node :status :verdict :summary :elapsed-ms :tokens :has-artifact :at]))
+                         (assoc :active-ms (long (or (:active-ms data) (:active-ms l) 0))
+                                :retries (long (or (:retries data) (:retries l) 0))
+                                :updated-at at)
+                         (update :tokens (fnil + 0) (long (or (:tokens data) 0)))))))
+
+      :loop/settled
+      (update-in s [:loops subject]
+                 (fn [l]
+                   (when l
+                     (assoc l
+                            :status (:status data)
+                            :outcome (:outcome data)
+                            :mission-id (or (:mission-id data) (:mission-id l))
+                            :pitch-title (or (:pitch-title data) (:pitch-title l))
+                            :reason (:reason data)
+                            :active-ms (long (or (:active-ms data) (:active-ms l) 0))
+                            :tokens (long (or (:tokens data) (:tokens l) 0))
+                            :settled-at at
+                            :updated-at at))))
 
       s)))
 
@@ -565,6 +673,8 @@
         is-mode? (when single-line?
                    (when-let [[_ m] (re-matches #"(?i)^/?(?:mode|policy)\s+(off|observe|auto)$" low)]
                      (keyword m)))
+        is-freeze? (and single-line? (boolean (re-matches #"(?i)^/?freeze$" low)))
+        is-unfreeze? (and single-line? (boolean (re-matches #"(?i)^/?unfreeze$" low)))
         is-default-prov? (when single-line?
                            (when-let [[_ p] (re-matches #"(?i)^/?(?:use|default)\s+(auto|replay|agy|varv|claude|pi)$" low)]
                              (keyword p)))
@@ -588,7 +698,7 @@
         inferred-gate-target (when (and (nil? m-ref) (or is-approve? is-dismiss?) (= 1 (count open-gate-missions)))
                                (first open-gate-missions))
         target (or m-ref inferred-gate-target)
-        is-ops? (boolean (or is-status? is-restart-stuck? is-sync? is-mode? is-default-prov?))
+        is-ops? (boolean (or is-status? is-restart-stuck? is-sync? is-mode? is-freeze? is-unfreeze? is-default-prov?))
         first-line (first (str/split-lines clean-text))
         is-chat? (boolean (and (nil? target)
                                (not is-ops?)
@@ -607,6 +717,8 @@
      :is-chat is-chat?
      :op-kind (cond
                 is-restart-stuck? :restart-stuck
+                is-freeze? :freeze
+                is-unfreeze? :unfreeze
                 is-mode? :set-mode
                 is-default-prov? :set-default-provider
                 is-sync? :sync-fleet
@@ -645,6 +757,19 @@
                            (count (:agy ext)) (count (:varv ext)) (count (:hooks ext))))]
     (str/join "\n" (concat [header] (when (seq lines) lines) (when ext-line [ext-line])))))
 
+(defn- loop-dedup-active? [state dedup-key]
+  (when dedup-key
+    (boolean (some #(and (= dedup-key (:dedup-key %))
+                         (contains? #{:running :awaiting-gate} (:status %)))
+                   (vals (:loops state))))))
+
+(defn- loop-cooldown-active? [state dedup-key cooldown-ms now-ms]
+  (when (and dedup-key (pos? (long (or cooldown-ms 0))))
+    (let [cutoff (- (long now-ms) (long cooldown-ms))]
+      (boolean (some #(and (= dedup-key (:dedup-key %))
+                           (> (long (or (:started-at %) 0)) cutoff))
+                     (vals (:loops state)))))))
+
 (defn- admit-or-throw! [state signal]
   (let [src-cfg (get-in state [:policy :sources (:source signal)] {:enabled false :owner false})
         rules (get-in state [:policy :rules])
@@ -654,11 +779,26 @@
                                         (or (nil? sev) (contains? (:severities r) sev)))
                                r))
                            rules)
+        loop-id (get-in signal [:data :loop-kind])
+        loop-mode (if loop-id
+                    (get-in state [:policy :loop-modes (keyword loop-id)] :auto)
+                    :auto)
+        dedup-key (get-in signal [:data :dedup-key])
+        cooldown-ms (get-in signal [:data :cooldown-ms])
+        now-ms (long (or (:at signal) (System/currentTimeMillis)))
+        daily-cap (long (get-in state [:policy :daily-loop-cap] 12))
+        cap-hit? (and (= :loop/trigger (:type signal))
+                      (>= (loops-today-count state now-ms) daily-cap))
         verdict (core/admit-signal {:source-enabled (boolean (:enabled src-cfg))
                                     :actor-owner (and (boolean (:owner src-cfg)) (= :owner (:actor signal)))
                                     :is-explicit (boolean (:explicit? signal))
                                     :accept-mode (get-in state [:policy :accept-mode])
-                                    :rule-matched (boolean matched-rule)})]
+                                    :loop-accept-mode loop-mode
+                                    :rule-matched (boolean (or matched-rule (= :loop/trigger (:type signal))))
+                                    :frozen (boolean (get-in state [:policy :frozen]))
+                                    :dedup-active (boolean (loop-dedup-active? state dedup-key))
+                                    :cooldown-active (boolean (loop-cooldown-active? state dedup-key cooldown-ms now-ms))
+                                    :daily-cap-hit (boolean cap-hit?)})]
     {:verdict verdict :rule matched-rule}))
 
 (defn- start-run-for-mission
@@ -763,8 +903,18 @@
             (throw (ex-info (str "Gate refused (" (name e) "): " mid) {:error e})))
           (let [answer-text (str/trim (str/replace (str (:clean parsed))
                                                    #"(?i)^/?(?:approve|lgtm|ship|accept|dismiss|reject|skip|answer|reply)\s*(?:@?M\d+)?\s*[:,-]?\s*" ""))
-                e-gate (ev signal :gate/resolved mid {:state (:ok gres) :action action
-                                                      :text (when-not (str/blank? answer-text) answer-text)})
+                park? (and (= :resolved (:ok gres))
+                           (= :triage (:kind gate))
+                           (boolean (re-find #"(?i)^park\b" answer-text)))
+                gate-outcome (when (= :triage (:kind gate))
+                               (cond
+                                 (= :dismissed (:ok gres)) :dismissed
+                                 park? :parked
+                                 (= :resolved (:ok gres)) :accepted
+                                 :else nil))
+                e-gate (ev signal :gate/resolved mid (cond-> {:state (:ok gres) :action action
+                                                              :text (when-not (str/blank? answer-text) answer-text)}
+                                                       gate-outcome (assoc :gate-outcome gate-outcome)))
                 s0 (apply-events state [e-gate])
                 verb (case action :approve "Approved" :dismiss "Dismissed" :reply "Answered" (str/capitalize (name action)))]
             (cond
@@ -789,12 +939,22 @@
                   {:state s2 :events (vec (concat [e-gate e-ph] events [e-d]))
                    :directives directives :reply reply}))
 
+              park?
+              (let [e-arch (ev signal :mission/archived mid {:archived true})
+                    reply (str "Parked & archived " mid ".")
+                    e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                    s1 (apply-events s0 [e-arch e-d])]
+                {:state s1 :events [e-gate e-arch e-d] :directives [] :reply reply})
+
               (and (= :resolved (:ok gres)) (= :triage (:kind gate)))
               (let [mres (core/step-mission (:phase m) :start-run owner?)
                     e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "triage accepted"}))
                     s1 (if e-ph (apply-events s0 [e-ph]) s0)
+                    prompt (if-let [sp (:spec gate)]
+                             (str (:title m) "\n\n" sp)
+                             (:title m))
                     {:keys [state events directives run-id provider]}
-                    (start-run-for-mission s1 signal mid {:provider (:provider parsed) :role :worker :prompt (:title m)})
+                    (start-run-for-mission s1 signal mid {:provider (:provider parsed) :role :worker :prompt prompt})
                     reply (str "Accepted " mid " -> started " run-id " [" (name provider) "]")
                     e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
                     s2 (apply-events state [e-d])]
@@ -919,6 +1079,16 @@
     (let [m (:mode parsed)
           e1 (ev signal :policy/mode-set nil {:mode m})
           reply (str "Accept mode -> " (name m))
+          quiet? (not= :desk/message (:type signal))
+          e2 (when-not quiet? (ev signal :desk/entry nil {:from :utkik :text reply}))
+          evs (vec (remove nil? [e1 e2]))]
+      {:state (apply-events state evs) :events evs :directives [] :reply reply})
+
+    (:freeze :unfreeze)
+    (let [fr (= :freeze (:op-kind parsed))
+          e1 (ev signal :policy/frozen-set nil {:frozen fr})
+          reply (if fr "Autonomous loops FROZEN (in-flight steps finish; no new steps/triggers)."
+                    "Autonomous loops UNFROZEN.")
           quiet? (not= :desk/message (:type signal))
           e2 (when-not quiet? (ev signal :desk/entry nil {:from :utkik :text reply}))
           evs (vec (remove nil? [e1 e2]))]
@@ -1244,6 +1414,94 @@
 
             :policy/set-mode
             (handle-ops s0 signal {:op-kind :set-mode :mode (keyword (get-in signal [:data :mode]))})
+
+            :policy/set-frozen
+            (handle-ops s0 signal {:op-kind (if (get-in signal [:data :frozen]) :freeze :unfreeze)})
+
+            :policy/set-loop-mode
+            (let [lk (keyword (or (get-in signal [:data :loop-id]) :idea-forge))
+                  m (keyword (get-in signal [:data :mode]))
+                  e1 (ev signal :policy/loop-mode-set nil {:loop-id lk :mode m})]
+              {:state (apply-events s0 [e1]) :events [e1] :directives []
+               :reply (str "Loop " (name lk) " mode -> " (name m))})
+
+            :loop/trigger
+            (let [{:keys [loop-kind title items earlier-pitches dedup-key backend limits repo-root focus-path db-path]} (:data signal)
+                  lk (keyword (or loop-kind :idea-forge))]
+              (case verdict
+                :observe-only
+                (let [mid (str "M" (:next-mission s0))
+                      gid (str "G" (:next-gate s0))
+                      t (or title (str "Run " (name lk)))
+                      e1 (ev signal :mission/created mid {:id mid :title t :phase :idle :provider :replay})
+                      e2 (ev signal :gate/opened mid {:id gid :kind :triage :title (str "Observe: " t)
+                                                      :details "Loop triggered in observe mode; accept to run."
+                                                      :options ["Accept" "Dismiss"]})
+                      reply (str "● [observe] " mid " loop trigger: " t)
+                      e3 (ev signal :desk/entry nil {:from :system :mission-id mid :gate-ref gid :text reply})
+                      s1 (apply-events s0 [e1 e2 e3])]
+                  {:state s1 :events [e1 e2 e3] :directives [] :reply reply :mission-id mid :verdict :observe-only})
+
+                (let [lid (str "L" (:next-loop s0))
+                      t (or title (str (name lk) " run"))
+                      e1 (ev signal :loop/started lid {:id lid :kind lk :title t
+                                                       :source (:source signal) :dedup-key dedup-key
+                                                       :backend backend :limits limits})
+                      s1 (apply-events s0 [e1])
+                      [d s2] (dir s1 signal :provider :loop/run-idea-forge lid
+                                  {:loop-id lid :loop-kind lk :title t :items items
+                                   :earlier-pitches (or earlier-pitches
+                                                        (vec (keep :pitch-title (vals (:loops s1)))))
+                                   :backend backend :limits limits
+                                   :repo-root repo-root :focus-path focus-path :db-path db-path})]
+                  {:state s2 :events [e1] :directives [d]
+                   :loop-id lid :verdict verdict
+                   :reply (str "Started loop " lid " (" (name lk) ")")})))
+
+            :loop/step
+            (let [e1 (ev signal :loop/step-finished (:subject signal) (:data signal))]
+              {:state (apply-events s0 [e1]) :events [e1] :directives [] :reply :ok})
+
+            :loop/complete
+            (let [lid (:subject signal)
+                  {:keys [outcome verdict pitch critic reason active-ms tokens]} (:data signal)]
+              (if (and (= :pitched outcome) (map? pitch))
+                (let [mid (str "M" (:next-mission s0))
+                      gid (str "G" (:next-gate s0))
+                      ptitle (str (:title pitch))
+                      spec (str (when (:target_project pitch) (str "Project: " (:target_project pitch) "\n"))
+                                (when (:rationale pitch) (str (:rationale pitch) "\n"))
+                                (when (seq (:reasons critic))
+                                  (str "\nCritic (" (or (:score critic) "?") "/10): " (str/join "; " (:reasons critic)))))
+                      e-m (ev signal :mission/created mid {:id mid :title ptitle
+                                                           :project (:target_project pitch)
+                                                           :phase :idle :provider :auto :loop-id lid})
+                      e-g (ev signal :gate/opened mid {:id gid :kind :triage
+                                                       :title (str "Idea pitch (" lid "): " ptitle)
+                                                       :details (or (:rationale pitch) "")
+                                                       :spec spec
+                                                       :options ["Build (spawn mission)" "Park"]
+                                                       :recommended "Park"})
+                      e-l (ev signal :loop/settled lid {:status :awaiting-gate :outcome :pitched
+                                                        :mission-id mid :pitch-title ptitle
+                                                        :active-ms active-ms :tokens tokens})
+                      reply (str "● " lid " pitched " mid ": " ptitle)
+                      e-d (ev signal :desk/entry nil {:from :system :mission-id mid :gate-ref gid :text reply})
+                      s1 (apply-events s0 [e-m e-g e-l e-d])]
+                  {:state s1 :events [e-m e-g e-l e-d] :directives [] :mission-id mid :loop-id lid :reply reply})
+                (let [st (case outcome
+                           :dropped :dropped
+                           :retry-exhausted :dropped
+                           :frozen :cancelled
+                           :failed)]
+                  (let [e-l (ev signal :loop/settled lid {:status st :outcome outcome
+                                                          :pitch-title (:title pitch)
+                                                          :reason reason
+                                                          :active-ms active-ms :tokens tokens})
+                        s1 (apply-events s0 [e-l])]
+                    {:state s1 :events [e-l] :directives [] :loop-id lid
+                     :reply (str "Loop " lid " ended (" (name outcome) ")"
+                                 (when reason (str ": " reason)))}))))
 
             :provider/health
             (let [e1 (ev signal :provider/health-set nil (:data signal))]

@@ -29,6 +29,11 @@
     :run/failed
     :run/cancelled
     :policy/set-mode
+    :policy/set-frozen
+    :policy/set-loop-mode
+    :loop/trigger
+    :loop/step
+    :loop/complete
     :provider/health
     :sensor/request-sync
     :sensor/fleet-sync
