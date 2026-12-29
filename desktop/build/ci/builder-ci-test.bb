@@ -3,6 +3,7 @@
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
             [babashka.process :as p]
+            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is run-tests testing]])
@@ -191,6 +192,25 @@ fi
       (finally
         (p/shell "chmod" "-R" "u+rwX" root)
         (fs/delete-tree root)))))
+
+(deftest guix-bazel-lock-repair-preserves-existing-paths-and-repairs-missing
+  (let [tmp (str (fs/create-temp-dir {:prefix "guix-bazel-lock-test"}))
+        lock (str tmp "/guix-tools.lock.json")
+        keep-bin (str tmp "/keep-snabb")
+        missing-bin (str tmp "/definitely-missing-pipewire")]
+    (try
+      (spit keep-bin "#!/bin/sh\n")
+      (spit lock (str "{\"snabb\": \"" keep-bin "\", \"pipewire\": \"" missing-bin "\"}\n"))
+      (let [{:keys [exit out err]} (p/shell {:continue true :out :string :err :string}
+                                            "snabb" (str repo "/desktop/bin/guix-bazel-lock")
+                                            "--repair" "--out" lock)
+            after (json/parse-string (slurp lock))]
+        (is (zero? exit) (str out err))
+        (is (= keep-bin (get after "snabb")) "--repair must preserve existing paths verbatim")
+        (is (not= missing-bin (get after "pipewire")) "--repair must replace missing paths")
+        (is (str/ends-with? (get after "zig") "/bin/zig") "zig path must normalize to /bin/zig, not /lib/zig/zig"))
+      (finally
+        (fs/delete-tree tmp)))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

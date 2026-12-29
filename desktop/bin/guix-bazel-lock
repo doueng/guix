@@ -10,72 +10,107 @@
   (loop [[a & more :as all] args acc {}]
     (cond
       (empty? all) acc
+      (= a "--repair") (recur more (assoc acc :repair? true))
       (= a "--out") (recur (rest more) (assoc acc :out (first more)))
       (= a "--profile") (recur (rest more) (assoc acc :profile (first more)))
       :else (recur more acc))))
 
-(defn- store-bin [profile cmd pattern bin-name]
-  (or (when profile
-        (let [p (fs/path profile "bin" bin-name)]
-          (when (fs/executable? p)
-            (let [r (str (fs/real-path p))]
-              (when (str/starts-with? r "/gnu/store/") r)))))
-      (some-> (fs/which cmd) fs/real-path str (#(when (str/starts-with? % "/gnu/store/") %)))
-      (when-let [dir (->> (fs/list-dir "/gnu/store")
-                          (map str)
-                          (filter #(and (re-find pattern %)
-                                        (not (str/ends-with? % ".drv"))
-                                        (not (str/ends-with? % "-builder"))
-                                        (fs/executable? (fs/path % "bin" bin-name))))
-                          sort last)]
-        (str dir "/bin/" bin-name))))
+(defn- canonical-store-bin
+  "Normalize a resolved /gnu/store/<drv>/... path back to /gnu/store/<drv>/bin/BIN-NAME
+  when executable, so package-internal symlinks (e.g. bin/zig -> ../lib/zig/zig)
+  produce identical lock paths across hosts regardless of whether found via PATH
+  or /gnu/store scan."
+  [resolved pattern bin-name]
+  (when (and resolved
+             (str/starts-with? resolved "/gnu/store/")
+             (re-find pattern resolved))
+    (if-let [[_ store-root] (re-matches #"^(/gnu/store/[^/]+)/.*" resolved)]
+      (let [cand (str store-root "/bin/" bin-name)]
+        (if (fs/executable? cand) cand resolved))
+      resolved)))
 
-(defn- store-dir [pattern subpath]
-  (when-let [dir (->> (fs/list-dir "/gnu/store")
-                      (map str)
-                      (filter #(and (re-find pattern %)
-                                    (not (str/ends-with? % ".drv"))
-                                    (not (str/ends-with? % "-builder"))
-                                    (fs/directory? (if subpath (fs/path % subpath) %))))
-                      sort last)]
-    (if subpath (str dir "/" subpath) dir)))
+(defn- store-root-of [p]
+  (when (string? p)
+    (second (re-matches #"^(/gnu/store/[^/]+)(?:/.*|$)" p))))
 
-(defn- store-prefix [pattern]
-  (some-> (store-dir pattern "include") fs/parent str))
+(defn- store-sort-key
+  "Order /gnu/store candidates by semantic version (not random base32 hash),
+  preferring PREV-ROOT among equal versions so lock paths stay stable across hosts."
+  [prev-root dir]
+  (let [base (str (fs/file-name dir))
+        pkg (if (> (count base) 33) (subs base 33) base)
+        ver (mapv parse-long (re-seq #"\d+" pkg))]
+    [ver (if (= dir prev-root) 1 0) dir]))
 
-(let [{:keys [out profile]} (parse-args *command-line-args*)
+(defn- store-bin [profile cmd pattern bin-name prev-path]
+  (let [prev-root (store-root-of prev-path)]
+    (or (when profile
+          (let [p (fs/path profile "bin" bin-name)]
+            (when (fs/executable? p)
+              (canonical-store-bin (str (fs/real-path p)) pattern bin-name))))
+        (some-> (fs/which cmd) fs/real-path str (canonical-store-bin pattern bin-name))
+        (when-let [dir (->> (fs/list-dir "/gnu/store")
+                            (map str)
+                            (filter #(and (re-find pattern %)
+                                          (not (str/ends-with? % ".drv"))
+                                          (not (str/ends-with? % "-builder"))
+                                          (fs/executable? (fs/path % "bin" bin-name))))
+                            (sort-by #(store-sort-key prev-root %)) last)]
+          (str dir "/bin/" bin-name)))))
+
+(defn- store-dir [pattern subpath prev-path]
+  (let [prev-root (store-root-of prev-path)]
+    (when-let [dir (->> (fs/list-dir "/gnu/store")
+                        (map str)
+                        (filter #(and (re-find pattern %)
+                                      (not (str/ends-with? % ".drv"))
+                                      (not (str/ends-with? % "-builder"))
+                                      (fs/directory? (if subpath (fs/path % subpath) %))))
+                        (sort-by #(store-sort-key prev-root %)) last)]
+      (if subpath (str dir "/" subpath) dir))))
+
+(defn- store-prefix [pattern prev-path]
+  (some-> (store-dir pattern "include" prev-path) fs/parent str))
+
+(let [{:keys [out profile repair?]} (parse-args *command-line-args*)
       lock-path (or out (str repo "/guix-tools.lock.json"))
       prev (if (fs/exists? lock-path) (json/parse-string (slurp lock-path)) {})
+      pick (fn [k resolve-fn]
+             (let [existing (get prev k)]
+               (if (and repair? (string? existing) (fs/exists? existing))
+                 existing
+                 (or (resolve-fn existing) existing))))
       next-lock
-      {"snabb" (or (store-bin profile "snabb" #"-snabb-\d" "snabb") (get prev "snabb"))
-       "quint" (or (store-bin profile "quint" #"-quint-\d" "quint") (get prev "quint"))
-       "apalache" (or (store-bin profile "apalache-mc" #"-apalache-\d" "apalache-mc") (get prev "apalache"))
-       "z3" (or (store-bin profile "z3" #"-z3-\d" "z3") (get prev "z3"))
-       "babashka" (or (store-bin profile "bb" #"-babashka-\d" "bb") (get prev "babashka"))
-       "glslang" (or (store-bin profile "glslangValidator" #"-glslang-\d" "glslangValidator") (get prev "glslang"))
-       "wayland_scanner" (or (store-bin profile "wayland-scanner" #"-wayland-1\." "wayland-scanner") (get prev "wayland_scanner"))
-       "wayland_prefix" (or (store-prefix #"/[0-9a-z]{32}-wayland-1\.") (get prev "wayland_prefix"))
-       "wayland_protocols" (or (store-dir #"-wayland-protocols-\d" "share/wayland-protocols") (get prev "wayland_protocols"))
-       "wlr_protocols" (or (store-dir #"-wlr-protocols-\d" "share/wlr-protocols") (get prev "wlr_protocols"))
-       "mesa_prefix" (or (store-prefix #"-mesa-26\.") (get prev "mesa_prefix"))
-       "zig" (or (store-bin profile "zig" #"-zig-0\.17\.1" "zig") (get prev "zig"))
-       "git" (or (store-bin profile "git" #"-git-\d" "git") (get prev "git"))
-       "jj" (or (store-bin profile "jj" #"-jujutsu-\d" "jj") (get prev "jj"))
-       "python3" (or (store-bin profile "python3" #"-python-3\." "python3") (get prev "python3"))
-       "sqlite3" (or (store-bin profile "sqlite3" #"-sqlite-3\." "sqlite3") (get prev "sqlite3"))
-       "rg" (or (store-bin profile "rg" #"-ripgrep-\d" "rg") (get prev "rg"))
-       "fd" (or (store-bin profile "fd" #"-fd-\d" "fd") (get prev "fd"))
-       "grim" (or (store-bin profile "grim" #"-grim-\d" "grim") (get prev "grim"))
-       "slurp" (or (store-bin profile "slurp" #"-slurp-\d" "slurp") (get prev "slurp"))
-       "wtype" (or (store-bin profile "wtype" #"-wtype-\d" "wtype") (get prev "wtype"))
-       "cjpeg" (or (store-bin profile "cjpeg" #"-libjpeg-turbo-\d" "cjpeg") (get prev "cjpeg"))
-       "pipewire" (or (store-bin profile "pipewire" #"-pipewire-\d" "pipewire") (get prev "pipewire"))
-       "wireplumber" (or (store-bin profile "wireplumber" #"-wireplumber-\d" "wireplumber") (get prev "wireplumber"))
-       "dbus_daemon" (or (store-bin profile "dbus-daemon" #"-dbus-\d" "dbus-daemon") (get prev "dbus_daemon"))
-       "notify_send" (or (store-bin profile "notify-send" #"-libnotify-\d" "notify-send") (get prev "notify_send"))
-       "xkbcommon_prefix" (or (store-prefix #"-libxkbcommon-\d") (get prev "xkbcommon_prefix"))
-       "font_jetbrains_mono" (or (store-dir #"-font-jetbrains-mono-\d" "share/fonts/truetype") (get prev "font_jetbrains_mono"))
-       "font_noto_emoji" (or (store-dir #"-font-google-noto-emoji-\d" "share/fonts/truetype") (get prev "font_noto_emoji"))
-       "getent" (or (store-bin profile "getent" #"-glibc-\d" "getent") (get prev "getent"))}]
+      (into (sorted-map)
+            {"snabb" (pick "snabb" #(store-bin profile "snabb" #"-snabb-\d" "snabb" %))
+             "quint" (pick "quint" #(store-bin profile "quint" #"-quint-\d" "quint" %))
+             "apalache" (pick "apalache" #(store-bin profile "apalache-mc" #"-apalache-\d" "apalache-mc" %))
+             "z3" (pick "z3" #(store-bin profile "z3" #"-z3-\d" "z3" %))
+             "babashka" (pick "babashka" #(store-bin profile "bb" #"-babashka-\d" "bb" %))
+             "glslang" (pick "glslang" #(store-bin profile "glslangValidator" #"-glslang-\d" "glslangValidator" %))
+             "wayland_scanner" (pick "wayland_scanner" #(store-bin profile "wayland-scanner" #"-wayland-1\." "wayland-scanner" %))
+             "wayland_prefix" (pick "wayland_prefix" #(store-prefix #"/[0-9a-z]{32}-wayland-1\." %))
+             "wayland_protocols" (pick "wayland_protocols" #(store-dir #"-wayland-protocols-\d" "share/wayland-protocols" %))
+             "wlr_protocols" (pick "wlr_protocols" #(store-dir #"-wlr-protocols-\d" "share/wlr-protocols" %))
+             "mesa_prefix" (pick "mesa_prefix" #(store-prefix #"-mesa-26\." %))
+             "zig" (pick "zig" #(store-bin profile "zig" #"-zig-0\.17\.1" "zig" %))
+             "git" (pick "git" #(store-bin profile "git" #"-git-\d" "git" %))
+             "jj" (pick "jj" #(store-bin profile "jj" #"-jujutsu-\d" "jj" %))
+             "python3" (pick "python3" #(store-bin profile "python3" #"-python-3\." "python3" %))
+             "sqlite3" (pick "sqlite3" #(store-bin profile "sqlite3" #"-sqlite-3\." "sqlite3" %))
+             "rg" (pick "rg" #(store-bin profile "rg" #"-ripgrep-\d" "rg" %))
+             "fd" (pick "fd" #(store-bin profile "fd" #"-fd-\d" "fd" %))
+             "grim" (pick "grim" #(store-bin profile "grim" #"-grim-\d" "grim" %))
+             "slurp" (pick "slurp" #(store-bin profile "slurp" #"-slurp-\d" "slurp" %))
+             "wtype" (pick "wtype" #(store-bin profile "wtype" #"-wtype-\d" "wtype" %))
+             "cjpeg" (pick "cjpeg" #(store-bin profile "cjpeg" #"-libjpeg-turbo-\d" "cjpeg" %))
+             "pipewire" (pick "pipewire" #(store-bin profile "pipewire" #"-pipewire-\d" "pipewire" %))
+             "wireplumber" (pick "wireplumber" #(store-bin profile "wireplumber" #"-wireplumber-\d" "wireplumber" %))
+             "dbus_daemon" (pick "dbus_daemon" #(store-bin profile "dbus-daemon" #"-dbus-\d" "dbus-daemon" %))
+             "notify_send" (pick "notify_send" #(store-bin profile "notify-send" #"-libnotify-\d" "notify-send" %))
+             "xkbcommon_prefix" (pick "xkbcommon_prefix" #(store-prefix #"-libxkbcommon-\d" %))
+             "font_jetbrains_mono" (pick "font_jetbrains_mono" #(store-dir #"-font-jetbrains-mono-\d" "share/fonts/truetype" %))
+             "font_noto_emoji" (pick "font_noto_emoji" #(store-dir #"-font-google-noto-emoji-\d" "share/fonts/truetype" %))
+             "getent" (pick "getent" #(store-bin profile "getent" #"-glibc-\d" "getent" %))})]
   (spit lock-path (str (json/generate-string next-lock {:pretty true}) "\n"))
   (println "Wrote" lock-path))

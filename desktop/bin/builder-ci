@@ -241,7 +241,7 @@ exec unshare --user --map-user=\"$uid\" --map-group=\"$gid\" -- \"$@\"")
                   (when (and (fs/exists? lock-file) (not (lock-paths-present? lock-file)))
                     (let [args (cond-> [(or (some-> (fs/which "snabb") str) "snabb")
                                         (str work "/desktop/bin/guix-bazel-lock")
-                                        "--out" lock-file]
+                                        "--repair" "--out" lock-file]
                                  ci-profile (into ["--profile" ci-profile]))]
                       (apply p/shell {:dir work} args))))
                 (spit log (str "=== builder-ci " short " (" cfg " " (str/join " " tgts) ") started " started " ===\n"))
