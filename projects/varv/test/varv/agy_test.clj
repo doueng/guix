@@ -51,6 +51,11 @@
             (is (some #(and (= :thought (:type %)) (= "checking repl" (:text %))) @events))
             (is (some #(and (= :text (:type %)) (str/includes? (:text %) "computed => 42")) @events))
             (is (= "computed => 42" (:content (last (:messages @s)))))
+            (let [notes (atom [])]
+              (binding [agy/*progress-interval-ms* 0
+                        agy/*on-progress-note* #(swap! notes conj %)]
+                (is (= :end-turn (session/prompt! s "compute again"))))
+              (is (= ["agy (1 calls): clojure"] @notes)))
             (let [reqs (mapv #(json/parse-string % true) (str/split-lines (slurp log)))
                   new-req (some #(when (= "session/new" (:method %)) %) reqs)
                   set-m (some #(when (= "session/set_model" (:method %)) %) reqs)]

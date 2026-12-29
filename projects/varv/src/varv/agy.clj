@@ -251,6 +251,43 @@
              :cost 0.0}
       size (assoc :size size))))
 
+(def ^:dynamic *progress-interval-ms*
+  "Minimum interval between throttled :note! progress heartbeats from an agy ACP
+  turn to the varv super controller (only when VARV_SUPER_TOKEN is set)."
+  30000)
+
+(def ^:dynamic *on-progress-note*
+  "Optional override (fn [text]) for progress heartbeats (used by ACP tests)."
+  nil)
+
+(defn- progress-label
+  [upd calls]
+  (let [raw (or (:title upd)
+                (some-> (:kind upd) name)
+                (get-in upd [:content :text]))
+        clean (some-> raw str (str/replace #"\s+" " ") str/trim not-empty)
+        clipped (when clean
+                  (if (> (count clean) 90) (str (subs clean 0 89) "…") clean))]
+    (if clipped
+      (str "agy (" calls " calls): " clipped)
+      (str "agy: working (" calls " tool calls)"))))
+
+(defn- maybe-report-progress!
+  [last-note-ms text]
+  (when (and (or *on-progress-note* (not-empty (sysenv/getenv "VARV_SUPER_TOKEN")))
+             (not (str/blank? text)))
+    (let [now (System/currentTimeMillis)
+          prev @last-note-ms]
+      (when (and (>= (- now prev) (long *progress-interval-ms*))
+                 (compare-and-set! last-note-ms prev now))
+        (if-let [f *on-progress-note*]
+          (try (f text) (catch Throwable _ nil))
+          (future
+            (try
+              (when-let [call! (requiring-resolve 'varv.super.client/call!)]
+                (call! {:command :note! :args {:text text}}))
+              (catch Throwable _ nil))))))))
+
 (defmethod session/turn! :agy [s]
   (let [system (session/system-prompt! s)
         prior (pop (:messages @s))
@@ -272,7 +309,8 @@
         req-start (System/currentTimeMillis)
         acc (StringBuilder.)
         ctx-size (atom nil)
-        tool-calls (atom 0)]
+        tool-calls (atom 0)
+        last-note-ms (atom 0)]
     (swap! s assoc-in [:agy :fresh] false)
     (swap! s assoc :cancel #(try (send-rpc! in {:method "session/cancel" :params {:sessionId session-id}})
                                  (catch Throwable _)))
@@ -292,7 +330,8 @@
                        (session/emit! s {:type :thought :text t}))
 
                      "tool_call"
-                     (swap! tool-calls inc)
+                     (let [n (swap! tool-calls inc)]
+                       (maybe-report-progress! last-note-ms (progress-label upd n)))
 
                      "usage_update"
                      (when (number? size) (reset! ctx-size size))
