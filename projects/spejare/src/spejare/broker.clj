@@ -65,7 +65,7 @@
   [{:keys [observe! locate annotate! now-ms audit!]} prompt {:keys [dry-run]}]
   (let [t0 (now-ms)
         {:keys [output] :as obs} (observe!)
-        {:keys [tier rects]} (locate prompt obs)
+        {:keys [tier rects ocr-ms]} (locate prompt obs)
         ops (mapv #(mark (local/shape-of prompt) % output) rects)
         decision (draw-decision :annotate ops output)
         result (cond
@@ -76,9 +76,11 @@
                          (if (:missing answer)
                            {:status :unsupported :missing (:missing answer) :ops ops}
                            {:status :drawn :ops ops})))]
-    (audit! 0 {:spejare/mode :read-only-annotate :spejare/tier tier
-               :spejare/refusal (:refusal result) :spejare/step-ms (- (now-ms) t0)})
-    (assoc result :tier tier)))
+    (audit! 0 (cond-> {:spejare/mode :read-only-annotate :spejare/tier tier
+                       :spejare/refusal (:refusal result) :spejare/step-ms (- (now-ms) t0)}
+                (some? ocr-ms) (assoc :spejare/ocr-ms ocr-ms)))
+    (cond-> (assoc result :tier tier)
+      (some? ocr-ms) (assoc :ocr-ms ocr-ms))))
 
 (defn clear!
   [{:keys [clear! audit!]}]
@@ -177,7 +179,7 @@
 (defn- reach!
   [{:keys [locate] :as port} session target]
   (let [start (settle port (constantly nil))
-        {:keys [rects tier]} (locate target start)
+        {:keys [rects tier ocr-ms]} (locate target start)
         _ (when (not= 1 (count rects)) (refuse! :target-unclear (str (count rects) " places match: " target)))
         {:keys [x y w h at]} (first rects)
         [out-w out-h] (:output start)
@@ -189,7 +191,8 @@
                        :w 16 :h 16})
         move-step {:kind :pointer-move :action {:move [tx ty]}}]
     (when-not (and (< -1 tx out-w) (< -1 ty out-h)) (refuse! :invalid-action "the target is off the screen"))
-    ((:audit! port) @(:n session) {:spejare/tier tier})
+    ((:audit! port) @(:n session) (cond-> {:spejare/tier tier}
+                                    (some? ocr-ms) (assoc :spejare/ocr-ms ocr-ms)))
     (attempt! port session (merge (scope start under) (rebase-context start under target-rect move-step)) move-step)
     (let [there (settle port #(same-window % under))
           now-under (local/window-at there [tx ty])]

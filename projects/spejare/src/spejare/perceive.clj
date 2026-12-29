@@ -410,8 +410,12 @@
 (defn- ocr-find
   [{:keys [ocr secrets]} prompt img region]
   (when ocr
-    (when-let [r (some-> (ocr/read-tsv ocr img) ocr/parse-tsv (ocr/find-text prompt region))]
-      {:tier :ocr :rects [(update r :label #(redact/scrub secrets %))]})))
+    (let [t0 (System/nanoTime)]
+      (when-let [r (some-> (ocr/read-tsv ocr img) ocr/parse-tsv (ocr/find-text prompt region))]
+        (cond-> {:tier :ocr
+                 :ocr-ms (long (quot (- (System/nanoTime) t0) 1000000))
+                 :rects [(-> r (dissoc :conf) (update :label #(redact/scrub secrets %)))]}
+          (some? (:conf r)) (assoc :ocr-conf (:conf r)))))))
 
 (defn- vision-find
   [{:keys [local-vlm d1 secrets] :as tiers} obs prompt png region]

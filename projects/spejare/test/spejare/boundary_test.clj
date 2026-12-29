@@ -502,7 +502,10 @@
 (def gen-junk
   (gen/vector (gen/elements ["" "5\t1" "5\t1\t1\t1\t1\t9\t1\t1\t9\t9\t95\t " "5\t1\t1\t1\t1\t9\tx\t1\t9\t9\t95\tsave"
                              "5\t1\t1\t1\t1\t9\t1\t1\t0\t9\t95\tsave" "5\t1\t1\t1\t1\t9\t-4\t1\t9\t9\t95\tsave"
-                             "5\t1\t1\t1\t1\t9\t1\t1\t9000\t9\t95\tsave"])
+                             "5\t1\t1\t1\t1\t9\t1\t1\t9000\t9\t95\tsave"
+                             "5\t1\t1\t1\t1\t9\t1\t1\t9\t9\t12.0\tsave"
+                             "5\t1\t1\t1\t1\t9\t1\t1\t9\t9\t-1\tsave"
+                             "5\t1\t1\t1\t1\t9\t1\t1\t9\t9\tnan\tsave"])
               0 3))
 
 (def gen-asked
@@ -554,10 +557,12 @@
                          (fn [url]
                            (let [config (-> (perceive/config {"SPEJARE_OCR_BIN" bin "OPENROUTER_API_KEY" "key-of-the-tier"})
                                             (assoc :cache nil) (assoc-in [:d1 :endpoint] url))
-                                 {:keys [tier rects]} (perceive/locate config "arrow to the save button" {:output [1600 1000] :elements []} image)]
+                                 {:keys [tier rects ocr-ms ocr-conf]} (perceive/locate config "arrow to the save button" {:output [1600 1000] :elements []} image)]
                              (props/reached! (if (= :reads program) :read :fell-through))
                              (if (= :reads program)
                                (and (= :ocr tier) (zero? @cloud)
+                                    (integer? ocr-ms) (<= 0 ocr-ms)
+                                    (= 91.5 ocr-conf)
                                     (= [{:x 160 :y 100 :w 80 :h 20 :label "Save"}] rects))
                                (and (= :d1 tier) (= 1 @cloud))))))))))))
 
