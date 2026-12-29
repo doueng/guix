@@ -324,6 +324,29 @@ pub fn armFiberWrite(slot: usize, fd: posix.fd_t, data: []const u8) void {
     if (slot + 1 > fiber_poll_high) fiber_poll_high = slot + 1;
 }
 
+var refusals: u32 = 0;
+
+/// EAGAIN and EBUSY pass once memory is free or completions are reaped, so
+/// the caller must drain and come round again instead of failing a thread
+/// that only happened to be the one waiting.
+/// Only a wait that gets through resets the count: a call with nothing to
+/// submit succeeds without asking the kernel, and if that counted, every
+/// failed wait would start the whole limit over.
+fn enterOrRetryLater(min_complete: u32, timeout_ns: i64) !void {
+    uring.enter(min_complete, timeout_ns) catch |e| {
+        if (e != error.SystemResources or refusals == limits.uring_refusals_max) return e;
+        refusals += 1;
+        if (uring.ring.cq_ready() == 0) sys.sleep(std.time.ns_per_ms);
+        return;
+    };
+    if (min_complete > 0) refusals = 0;
+}
+
+fn enterRing(min_complete: u32, timeout_ns: i64) E!void {
+    enterOrRetryLater(min_complete, timeout_ns) catch |e|
+        return err.throwf(.IOException, "io_uring enter failed: {t}", .{e});
+}
+
 fn cancelAndWaitFiberIo(slot: usize) void {
     const fp = &fiber_polls[slot];
     std.debug.assert(fp.armed and fp.op != .poll);
@@ -333,7 +356,9 @@ fn cancelAndWaitFiberIo(slot: usize) void {
     var rounds: u32 = 0;
     while (fp.armed and rounds < 1_000_000) : (rounds += 1) {
         const min_c: u32 = if (uring.ring.cq_ready() == 0) 1 else 0;
-        uring.enter(min_c, -1) catch break;
+        // This also runs while a thread unwinds, so it must leave the
+        // exception being thrown alone.
+        enterOrRetryLater(min_c, -1) catch break;
         drainUringCqesNoSpawn();
     }
     if (fp.armed) {
@@ -646,7 +671,7 @@ pub fn uringRound(ms: i32) E!bool {
     defer sweepChildren();
     armPendingUring();
     if (ms == 0) {
-        uring.enter(0, 0) catch return err.throwf(.IOException, "io_uring enter failed", .{});
+        try enterRing(0, 0);
         const eff = try drainUringCqes();
         return eff.woke_fiber or eff.pump_progress;
     }
@@ -673,7 +698,7 @@ pub fn uringRound(ms: i32) E!bool {
                 if (now >= deadline_ns) return false;
                 rem_ns = @intCast(@min(deadline_ns - now, @as(u64, std.math.maxInt(i64))));
             }
-            uring.enter(1, rem_ns) catch return err.throwf(.IOException, "io_uring enter failed", .{});
+            try enterRing(1, rem_ns);
         }
         const eff = try drainUringCqes();
         if (eff.woke_fiber) return true;

@@ -48,6 +48,8 @@ pub const pump_wait_ms: i64 = 60_000;
 pub const watch_fds_max: usize = 256;
 pub const uring_sq_entries: u16 = 256;
 pub const uring_cq_entries: u32 = 1024;
+/// Failures in a row, a millisecond apart, before a refused wait is an error.
+pub const uring_refusals_max: u32 = 1000;
 pub const capture_bytes_max: usize = 1 << 30;
 pub const proc_args_max: usize = 1 << 16;
 pub const classpath_added_bytes_max: usize = 16 << 10;

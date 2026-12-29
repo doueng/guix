@@ -166,8 +166,31 @@ fn fiberMain(i: usize) callconv(.c) noreturn {
         if (nondaemon == 0) _ = unpark(@intFromPtr(&nondaemon_obj));
     }
     _ = unpark(@intFromPtr(f));
-    schedule() catch {};
-    unreachable;
+    scheduleNext();
+}
+
+/// A finished thread has no caller to throw to, and the others still need it
+/// to wait for them: whichever thread stops last does the waiting.
+fn scheduleNext() noreturn {
+    var failures: u32 = 0;
+    while (failures < limits.uring_refusals_max) : (failures += 1) {
+        schedule() catch {
+            if (std.math.isPowerOfTwo(failures + 1)) reportThrown(failures + 1);
+            err.thrown = .nil;
+            sys.sleep(std.time.ns_per_ms);
+            continue;
+        };
+        @panic("a finished thread was scheduled again");
+    }
+    @panic("a finished thread could not wait for the others; the errors are above");
+}
+
+fn reportThrown(times: u32) void {
+    const msg: []const u8 = if (err.thrown.is(.exception) and err.thrown.as(value.Exception).msg.is(.string))
+        err.thrown.as(value.Exception).msg.as(value.Str).bytes()
+    else
+        "no message";
+    std.debug.print("snabb: a finished thread failed to wait for the others ({d} times): {s}\n", .{ times, msg });
 }
 
 fn mapStacks(f: *Fiber) E!void {

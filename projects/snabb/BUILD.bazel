@@ -252,6 +252,17 @@ snabb_test(
     snabb = ":snabb_sim",
 )
 
+snabb_test(
+    name = "uring_faults_props_test",
+    args = ["$(rootpath :snabb_sim)"],
+    data = [
+        "test/runtime/uring_faults_child.clj",
+        ":snabb_sim",
+    ],
+    main = "test/runtime/uring_faults_props.clj",
+    snabb = ":snabb",
+)
+
 zig_binary(
     name = "facts_daemon",
     main = "test/runtime/facts_daemon.zig",

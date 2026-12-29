@@ -2,6 +2,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const sys = @import("sys");
 const limits = @import("limits.zig");
+const build_options = @import("build_options");
 
 pub const Kind = enum(u8) {
     none = 0,
@@ -87,6 +88,27 @@ pub fn needsGetEvents(r: *linux.IoUring) bool {
     return (flags & (linux.IORING_SQ_CQ_OVERFLOW | IORING_SQ_TASKRUN)) != 0;
 }
 
+var sim_enters: u32 = 0;
+
+/// Only the test build has this: the kernel's failures cannot be brought on
+/// from outside. FBB_SIM_URING_FAULTS is `first:count:errno,...`, over the
+/// calls that reach the kernel, counted from 0.
+fn simFault() ?linux.E {
+    if (comptime !build_options.sim) return null;
+    const plan = sys.getenv("FBB_SIM_URING_FAULTS") orelse return null;
+    const at = sim_enters;
+    sim_enters +%= 1;
+    var bursts = std.mem.tokenizeScalar(u8, plan, ',');
+    while (bursts.next()) |b| {
+        var part = std.mem.splitScalar(u8, b, ':');
+        const first = std.fmt.parseInt(u32, part.first(), 10) catch @panic("FBB_SIM_URING_FAULTS: bad first");
+        const count = std.fmt.parseInt(u32, part.next() orelse "", 10) catch @panic("FBB_SIM_URING_FAULTS: bad count");
+        const errno = std.fmt.parseInt(u16, part.next() orelse "", 10) catch @panic("FBB_SIM_URING_FAULTS: bad errno");
+        if (at >= first and at - first < count) return @fromBackingInt(errno);
+    }
+    return null;
+}
+
 const IORING_ENTER_NO_IOWAIT: u32 = 1 << 7;
 const IORING_FEAT_NO_IOWAIT: u32 = 1 << 17;
 
@@ -102,6 +124,7 @@ pub fn enterRing(r: *linux.IoUring, min_complete: u32, timeout_ns: i64) !void {
     if ((flags & linux.IORING_ENTER_GETEVENTS) != 0 and (r.features & IORING_FEAT_NO_IOWAIT) != 0)
         flags |= IORING_ENTER_NO_IOWAIT;
 
+    if (simFault()) |e| return enterError(e);
     const rc = if (min_complete > 0 and timeout_ns > 0) blk: {
         flags |= linux.IORING_ENTER_EXT_ARG;
         const ts = linux.kernel_timespec{
@@ -125,7 +148,11 @@ pub fn enterRing(r: *linux.IoUring, min_complete: u32, timeout_ns: i64) !void {
         );
     } else linux.io_uring_enter(r.fd, to_submit, min_complete, flags, null);
 
-    switch (linux.errno(rc)) {
+    return enterError(linux.errno(rc));
+}
+
+fn enterError(e: linux.E) !void {
+    switch (e) {
         .SUCCESS, .TIME, .INTR => return,
         .AGAIN, .BUSY => return error.SystemResources,
         else => return error.IoUringEnterFailed,
