@@ -170,6 +170,23 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 @intFromBool(sr.flags.p3_paused),
                 sr.abi_minor,
             });
+            if (drm.readDriverHealth(device)) |dh| {
+                out("driver: wedged={d} iova={d}/{d} MiB (preserved={d} MiB)", .{
+                    @intFromBool(dh.wedged),
+                    dh.space_held >> 20,
+                    dh.space_total >> 20,
+                    dh.space_preserved >> 20,
+                });
+                if (dh.has_stats) {
+                    out(" jobs={d} busy={d}ms dvfs={d} boost={d}", .{
+                        dh.jobs,
+                        dh.busy_ns / std.time.ns_per_ms,
+                        dh.dvfs_level,
+                        dh.boost_held,
+                    });
+                }
+                out("\n", .{});
+            }
             std.c._exit(0);
         } else |_| {}
         var r: proto.Reply = .{ .status = .ok };

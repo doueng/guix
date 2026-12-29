@@ -902,6 +902,15 @@ pub const Manager = struct {
         return .ok;
     }
 
+    pub fn slabBatchEnd(steps: []const proto2.Step, group_size: u16, start: usize) usize {
+        assert(start < steps.len and group_size > 0);
+        const g: u16 = steps[start].mat / group_size;
+        const limit = @min(steps.len, start + drm.max_batch);
+        var end = start + 1;
+        while (end < limit and (steps[end].mat / group_size) == g) : (end += 1) {}
+        return end;
+    }
+
     pub fn runSteps(
         m: *Manager,
         model_id: u16,
@@ -919,24 +928,57 @@ pub const Manager = struct {
             if (first_g == slab_group_hint) _ = m.ensureSlabGroup(s, slab_group_hint);
         }
 
-        if (m.dev.hasAbi11() and steps.len > 1 and !s.isSlab()) {
+        if (m.dev.hasAbi11() and steps.len > 1) {
             var subs: [proto2.max_steps]drm.Submit = undefined;
-            for (steps, 0..) |st, i| {
-                const shape = s.matShape(st.mat);
-                const t = template.get(shape);
-                subs[i] = .{
-                    .tsk_size = t.tsk_size,
-                    .td_count = t.td_count,
-                    .td_size = t.td_size,
-                    .handles = @splat(0),
-                    .btsp_handle = m.shared.btsp[@intFromEnum(shape)].handle,
-                };
-                subs[i].handles[template.ch_code] = s.programs[st.mat].code.handle;
-                subs[i].handles[template.ch_scratch] = m.shared.scratch.handle;
-                subs[i].handles[template.ch_in] = io.bufs[st.in].handle;
-                subs[i].handles[template.ch_out] = io.bufs[st.out].handle;
+            if (!s.isSlab()) {
+                for (steps, 0..) |st, i| {
+                    const shape = s.matShape(st.mat);
+                    const t = template.get(shape);
+                    subs[i] = .{
+                        .tsk_size = t.tsk_size,
+                        .td_count = t.td_count,
+                        .td_size = t.td_size,
+                        .handles = @splat(0),
+                        .btsp_handle = m.shared.btsp[@intFromEnum(shape)].handle,
+                    };
+                    subs[i].handles[template.ch_code] = s.programs[st.mat].code.handle;
+                    subs[i].handles[template.ch_scratch] = m.shared.scratch.handle;
+                    subs[i].handles[template.ch_in] = io.bufs[st.in].handle;
+                    subs[i].handles[template.ch_out] = io.bufs[st.out].handle;
+                }
+                m.dev.submitBatch(subs[0..steps.len]) catch return .device;
+                return .ok;
             }
-            m.dev.submitBatch(subs[0..steps.len]) catch return .device;
+
+            var i: usize = 0;
+            while (i < steps.len) {
+                const end = slabBatchEnd(steps, s.group_size, i);
+                const g: u16 = steps[i].mat / s.group_size;
+                const active_slab = m.ensureSlabGroup(s, g);
+                const count = end - i;
+                for (steps[i..end], 0..) |st, j| {
+                    const shape = s.matShape(st.mat);
+                    const t = template.get(shape);
+                    const pos: u16 = st.mat % s.group_size;
+                    subs[j] = .{
+                        .tsk_size = t.tsk_size,
+                        .td_count = t.td_count,
+                        .td_size = t.td_size,
+                        .handles = @splat(0),
+                        .btsp_handle = m.shared.btsp[@intFromEnum(shape)].handle,
+                    };
+                    subs[j].handles[template.ch_code] = s.slabs[active_slab].bos[pos].handle;
+                    subs[j].handles[template.ch_scratch] = m.shared.scratch.handle;
+                    subs[j].handles[template.ch_in] = io.bufs[st.in].handle;
+                    subs[j].handles[template.ch_out] = io.bufs[st.out].handle;
+                }
+                if (count > 1) {
+                    m.dev.submitBatch(subs[0..count]) catch return .device;
+                } else {
+                    m.dev.submit(&subs[0]) catch return .device;
+                }
+                i = end;
+            }
             return .ok;
         }
 
@@ -1388,4 +1430,40 @@ test "MappedFile maps a file only when the directory it really lies in is allowe
 
     try std.testing.expect(Allowlist.inside(Allowlist.store, "/gnu/store/abc-model/m.gguf"));
     try std.testing.expect(!Allowlist.inside(Allowlist.store, "/gnu/store-other/m.gguf"));
+}
+
+test "PBT: slabBatchEnd partitions steps into maximal same-group batches within max_batch" {
+    var prng = std.Random.DefaultPrng.init(0x51ab_ba7c);
+    const rng = prng.random();
+    var steps: [proto2.max_steps]proto2.Step = undefined;
+    var saw_multi: usize = 0;
+    var saw_split: usize = 0;
+    var saw_single: usize = 0;
+    for (0..300) |_| {
+        const gs: u16 = rng.intRangeAtMost(u16, 1, 16);
+        const n: usize = rng.intRangeAtMost(usize, 1, proto2.max_steps);
+        for (steps[0..n]) |*st| {
+            const g: u16 = rng.intRangeAtMost(u16, 0, 3);
+            st.* = .{ .mat = g * gs + rng.intRangeLessThan(u16, 0, gs), .in = 0, .out = 1 };
+        }
+        var i: usize = 0;
+        var chunks: usize = 0;
+        while (i < n) {
+            const end = Manager.slabBatchEnd(steps[0..n], gs, i);
+            try std.testing.expect(end > i and end <= n);
+            try std.testing.expect(end - i <= drm.max_batch);
+            const g = steps[i].mat / gs;
+            for (steps[i..end]) |st| try std.testing.expectEqual(g, st.mat / gs);
+            if (end < n and (end - i) < drm.max_batch) {
+                try std.testing.expect(steps[end].mat / gs != g);
+                saw_split += 1;
+            }
+            if (end - i > 1) saw_multi += 1 else saw_single += 1;
+            i = end;
+            chunks += 1;
+        }
+        try std.testing.expectEqual(n, i);
+        try std.testing.expect(chunks >= 1);
+    }
+    try std.testing.expect(saw_multi > 0 and saw_split > 0 and saw_single > 0);
 }
