@@ -1,13 +1,14 @@
 {:counts
- {:proved 7,
+ {:proved 12,
   :failed 0,
   :unknown 0,
   :skipped 0,
-  :total-flagged 7,
-  :proved-unconditional 1},
- :proved-unconditional #{"sat-inc"},
+  :total-flagged 12,
+  :proved-unconditional 3},
+ :proved-unconditional #{"range-span" "sat-add" "sat-inc"},
  :assumptions
- [{:fn "at", :kind :slice-max, :limit 8}
+ [{:fn "lower-bound-z", :kind :slice-max, :limit 8}
+  {:fn "at", :kind :slice-max, :limit 8}
   {:fn "next", :kind :slice-max, :limit 8}
   {:kind :opaque-call,
    :fn "at",
@@ -20,50 +21,40 @@
    :mode :opaque,
    :caller "prev",
    :callee-status :proved}
+  {:fn "hidden-before", :kind :slice-max, :limit 8}
+  {:fn "count", :kind :slice-max, :limit 8}
+  {:fn "nth-visible", :kind :slice-max, :limit 8}
   {:fn "back", :kind :slice-max, :limit 8}
-  {:kind :opaque-call,
-   :fn "at",
-   :mode :opaque,
-   :caller "back",
-   :callee-status :proved}
   {:fn "forward", :kind :slice-max, :limit 8}
   {:kind :opaque-call,
    :fn "at",
    :mode :opaque,
    :caller "forward",
-   :callee-status :proved}
-  {:fn "count", :kind :slice-max, :limit 8}],
+   :callee-status :proved}],
  :contracts
  {"at"
   {:ensures
-   #{":contains-l (if-some [r %] (and (<= (. r :a) l) (<= l (. r :z))) true)"},
-   :invariant
-   #{":hi-ge-l (or (= hi total) (>= (. (aget hidden hi) :z) l))"
-     ":hi-in-range (<= hi total)"
-     ":ordered (<= lo hi)"}},
+   #{":contains-l (if-some [r %] (and (<= (. r :a) l) (<= l (. r :z))) true)"}},
   "back"
   {:ensures
-   #{":bounded (<= % l)" ":zero-steps (or (not= n 0u64) (= % l))"},
-   :invariant
-   #{":line-bounded (<= x l)"
-     ":origin (or (> k 0u64) (= x l))"
-     ":step-range (<= k n)"}},
+   #{":bounded (<= % l)" ":zero-steps (or (not= n 0u64) (= % l))"}},
   "count"
-  {:ensures #{":at-most-span (<= % (if (<= b a) 0u64 (- b a)))"},
-   :invariant #{":bounded (<= n span)" ":idx-range (<= i total)"}},
+  {:ensures #{":at-most-span (<= % (if (<= b a) 0u64 (- b a)))"}},
   "forward"
   {:ensures
    #{":at-least-start (>= % l)"
      ":at-most-bound (<= % (max l last))"
-     ":zero-steps (or (not= n 0u64) (= % l))"},
-   :invariant
-   #{":line-lower (>= x l)"
-     ":line-upper (<= x (max l last))"
-     ":origin (or (> k 0u64) (= x l))"
-     ":step-range (<= k n)"}},
+     ":zero-steps (or (not= n 0u64) (= % l))"}},
+  "hidden-before" {:ensures #{":le-l (<= % l)"}},
+  "lower-bound-z"
+  {:ensures #{":in-bounds (<= % (len hidden))"},
+   :invariant #{":hi-in-range (<= hi total)" ":ordered (<= lo hi)"}},
   "next"
   {:ensures
    #{":advances (or (= l U64-MAX) (> % l))" ":monotone (>= % l)"}},
+  "nth-visible"
+  {:ensures #{":le-bound (<= % bound)"},
+   :invariant #{":hi-in-range (<= hi total)" ":ordered (<= lo hi)"}},
   "prev" {:ensures #{":monotone (<= % l)"}},
   "sat-inc" {:ensures #{":ge-input (>= % x)"}}},
  :rlimit 40000000,
@@ -72,6 +63,11 @@
   "back" :proved,
   "count" :proved,
   "forward" :proved,
+  "hidden-before" :proved,
+  "lower-bound-z" :proved,
   "next" :proved,
+  "nth-visible" :proved,
   "prev" :proved,
+  "range-span" :proved,
+  "sat-add" :proved,
   "sat-inc" :proved}}
