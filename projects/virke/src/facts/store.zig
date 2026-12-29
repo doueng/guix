@@ -1426,10 +1426,39 @@ pub const StoreWriter = struct {
     /// samples rollup.zig does not keep; days go warm one by one before their
     /// month merges, so a month of raw samples is never held at once.
     /// Returns how many manifest entries it freed.
+    pub const CompactStats = struct {
+        freed: usize = 0,
+        upgraded: usize = 0,
+    };
+
     pub fn compactFinishedDays(self: *StoreWriter, now_ns: i64) StoreError!usize {
         const freed = try self.rollUp(.day, now_ns);
         try self.thinWarmSegments(now_ns);
         return freed + try self.rollUp(.month, now_ns);
+    }
+
+    /// Upgrade sealed segments written with an older format version (e.g. v1 AoS)
+    /// to v2 columnar SoA. When `limit > 0`, upgrades at most `limit` segments per call.
+    pub fn compactV1Segments(self: *StoreWriter, now_ns: i64, limit: usize) StoreError!usize {
+        if (self.cfg.seal_version < fmt.FORMAT_VERSION_V2) return 0;
+        var upgraded: usize = 0;
+        var i: usize = 0;
+        while (i < self.manifest.seg_count) : (i += 1) {
+            const entry = self.manifest.segments[i];
+            if (try self.sealedVersion(entry.seg_id) < fmt.FORMAT_VERSION_V2) {
+                try self.mergeSegments(i, i + 1, now_ns);
+                upgraded += 1;
+                if (limit > 0 and upgraded >= limit) break;
+            }
+        }
+        return upgraded;
+    }
+
+    /// Run day/month rollups plus full v1 -> v2 columnar upgrade across all sealed segments.
+    pub fn compact(self: *StoreWriter, now_ns: i64) StoreError!CompactStats {
+        const freed = try self.compactFinishedDays(now_ns);
+        const upgraded = try self.compactV1Segments(now_ns, 0);
+        return .{ .freed = freed, .upgraded = upgraded };
     }
 
     fn thinWarmSegments(self: *StoreWriter, now_ns: i64) StoreError!void {
@@ -1439,6 +1468,16 @@ pub const StoreWriter = struct {
             if (try self.sealedFlags(entry.seg_id) & fmt.SEG_FLAG_ROLLED_UP != 0) continue;
             try self.mergeSegments(i, i + 1, now_ns);
         }
+    }
+
+    fn sealedVersion(self: *StoreWriter, seg_id: u64) StoreError!u32 {
+        var pbuf: [sys.max_path_bytes]u8 = undefined;
+        const path = try formatSegPath(&pbuf, self.dir, seg_id, "sealed");
+        const fd = self.fs.open(path, .read) catch |e| return ioErr(e, error.OpenFailed);
+        defer self.fs.close(fd);
+        var buf: [4]u8 = undefined;
+        const n = self.fs.pread(fd, &buf, @offsetOf(fmt.SegmentHeader, "version")) catch |e| return ioErr(e, error.OpenFailed);
+        return if (n == buf.len) std.mem.readInt(u32, &buf, .little) else error.CorruptSegment;
     }
 
     fn sealedFlags(self: *StoreWriter, seg_id: u64) StoreError!u32 {

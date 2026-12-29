@@ -27,6 +27,8 @@ pub const WireOp = enum(u16) {
     /// The connection stays open for the ring's life; its close is the
     /// producer's goodbye, so factd can drain and drop the ring.
     ring_attach = 8,
+    /// Run day/month rollup + v1 -> v2 columnar segment compaction.
+    compact = 9,
 };
 
 pub const WireHeader = extern struct {
@@ -315,6 +317,22 @@ pub fn clientSeal(sock_path: []const u8) WireError!void {
     try readExactSock(fd, std.mem.asBytes(&rep));
     if (rep.magic != WIRE_MAGIC) return error.BadMagic;
     if (rep.status != 0) return error.ServerError;
+}
+
+pub const CompactReply = struct {
+    freed: u64,
+    upgraded: u64,
+};
+
+pub fn clientCompact(sock_path: []const u8) WireError!CompactReply {
+    const fd = try connectUnix(sock_path);
+    defer sys.close(fd);
+    try sendFrame(fd, .compact, 0, &.{});
+    var rep: WireReply = undefined;
+    try readExactSock(fd, std.mem.asBytes(&rep));
+    if (rep.magic != WIRE_MAGIC) return error.BadMagic;
+    if (rep.status != 0) return error.ServerError;
+    return .{ .freed = rep.val0, .upgraded = rep.val1 };
 }
 
 const FdCmsg = extern struct {

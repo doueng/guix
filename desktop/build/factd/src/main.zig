@@ -266,6 +266,9 @@ const Server = struct {
         const cutoff = now_ns - self.retention_days * 86400 * std.time.ns_per_s;
         _ = self.writer.pruneOlderThan(cutoff) catch |e| printStderr("factd: retention prune failed: {s}\n", .{@errorName(e)});
         _ = self.writer.compactFinishedDays(now_ns) catch |e| printStderr("factd: day compaction failed: {s}\n", .{@errorName(e)});
+        // Upgrade at most 1 legacy v1 segment per hourly maintenance tick so old stores
+        // converge to v2 columnar format automatically without stalling live ingest.
+        _ = self.writer.compactV1Segments(now_ns, 1) catch |e| printStderr("factd: v1 upgrade failed: {s}\n", .{@errorName(e)});
     }
 
     fn handleClient(self: *Server, cfd: sys.fd_t) void {
@@ -325,6 +328,18 @@ const Server = struct {
                     rep.status = 3;
                 };
                 rep.val0 = self.writer.manifest.seg_count;
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
+            .compact => {
+                var rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 0, .val1 = 0 };
+                const now_ns: i64 = @intCast(sys.nanoTimestamp());
+                if (self.writer.compact(now_ns)) |st| {
+                    rep.val0 = st.freed;
+                    rep.val1 = st.upgraded;
+                } else |_| {
+                    rep.status = 6;
+                }
                 wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
                 sys.close(cfd);
             },
@@ -425,6 +440,7 @@ const usage =
     \\                        prints "factd: ready" once its socket listens
     \\  status                print counters as EDN
     \\  seal                  seal the hot segment now
+    \\  compact               compact finished days and upgrade v1 segments to v2 columnar
     \\  ping                  check the daemon answers
     \\  forget <entity-id>    physically remove an entity
     \\  forget-key <ns> <key> physically remove the entity for ns/key
@@ -432,7 +448,7 @@ const usage =
 ;
 
 fn commandArity(name: []const u8) ?usize {
-    const table = .{ .{ "serve", 0 }, .{ "status", 0 }, .{ "seal", 0 }, .{ "ping", 0 }, .{ "forget", 1 }, .{ "forget-key", 2 } };
+    const table = .{ .{ "serve", 0 }, .{ "status", 0 }, .{ "seal", 0 }, .{ "compact", 0 }, .{ "ping", 0 }, .{ "forget", 1 }, .{ "forget-key", 2 } };
     inline for (table) |entry| {
         if (std.mem.eql(u8, name, entry[0])) return entry[1];
     }
@@ -590,6 +606,15 @@ pub fn main(init: std.process.Init) !u8 {
             return 1;
         };
         printStdout("sealed\n", .{});
+        return 0;
+    }
+
+    if (std.mem.eql(u8, command, "compact")) {
+        const rep = wire_mod.clientCompact(sock_path) catch |e| {
+            printStderr("factd compact failed: {s}\n", .{@errorName(e)});
+            return 1;
+        };
+        printStdout("{{:freed {d} :upgraded {d}}}\n", .{ rep.freed, rep.upgraded });
         return 0;
     }
 

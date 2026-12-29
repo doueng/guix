@@ -1524,6 +1524,18 @@ fn sealF(args: []Value) E!Value {
     return .true;
 }
 
+fn compactF(args: []Value) E!Value {
+    if (args.len > 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/compact!", .{args.len});
+    var sbuf: [sys.max_path_bytes]u8 = undefined;
+    const sock = if (args.len == 1) str.bytesOf(args[0]) else wire_mod.defaultSockPath(&sbuf) catch return err.throwf(.IOException, "sock path too long", .{});
+    const rep = wire_mod.clientCompact(sock) catch |e| return err.throwf(.IOException, "snabb.facts/compact!: {s}", .{@errorName(e)});
+    const kvs = [_]Value{
+        try makeKw("", "freed"),    try num.makeLong(@intCast(rep.freed)),
+        try makeKw("", "upgraded"), try num.makeLong(@intCast(rep.upgraded)),
+    };
+    return coll.mapFromKvs(&kvs, false);
+}
+
 fn statusF(args: []Value) E!Value {
     if (args.len > 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/status", .{args.len});
     var sbuf: [sys.max_path_bytes]u8 = undefined;
@@ -1712,6 +1724,7 @@ pub const entries = [_]Entry{
     .{ .name = "snabb.facts/emit-sync!", .f = emitSyncF },
     .{ .name = "snabb.facts/forget!", .f = forgetF },
     .{ .name = "snabb.facts/seal!", .f = sealF },
+    .{ .name = "snabb.facts/compact!", .f = compactF },
     .{ .name = "snabb.facts/status", .f = statusF },
     .{ .name = "snabb.facts/watch", .f = watchF },
     .{ .name = "snabb.facts/ring-open", .f = ringOpenF },

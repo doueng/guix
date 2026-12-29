@@ -2120,3 +2120,81 @@ test "ManifestSlot.last_server_tx_ns persists across restarts and falls back cle
         }
     }
 }
+
+test "compact upgrades legacy v1 sealed segments (including already-rolled-up) to v2 columnar with identical reads" {
+    const gpa = std.testing.allocator;
+    var dbuf: [256]u8 = undefined;
+    const dir = try makeTempDir(&dbuf, "compact-v1-v2");
+    defer cleanupDir(dir);
+
+    const e1 = fmt.entityId("obs/host", "local");
+    var now_ns: i64 = 0;
+
+    // Seed two v1 sealed segments and roll them up while still on v1.
+    {
+        var w = try store.StoreWriter.open(gpa, dir, .{ .seal_version = fmt.FORMAT_VERSION });
+        defer w.close();
+        _ = try w.appendBatch(&.{
+            .{ .tx_ns = 0, .entity = e1, .attr_ns = "obs", .attr_name = "cpu-pct", .val_kind = .f64_inline, .val_raw = @bitCast(@as(f64, 12.5)), .op = .assert, .producer = 1 },
+        }, true);
+        try w.sealCurrentHot();
+        _ = try w.appendBatch(&.{
+            .{ .tx_ns = 0, .entity = e1, .attr_ns = "obs", .attr_name = "cpu-pct", .val_kind = .f64_inline, .val_raw = @bitCast(@as(f64, 24.0)), .op = .assert, .producer = 1 },
+        }, true);
+        try w.sealCurrentHot();
+        now_ns = w.last_tx_ns + 4 * 86400 * std.time.ns_per_s;
+        _ = try w.compactFinishedDays(now_ns);
+    }
+
+    // Snapshot pre-compaction datoms via StoreReader (compactFinishedDays merged the
+    // two same-day v1 segments into 1 warm rolled-up v1 segment).
+    var want_seqs: std.ArrayListUnmanaged(u64) = .empty;
+    defer want_seqs.deinit(gpa);
+    {
+        var rd = try reader.StoreReader.open(gpa, dir);
+        defer rd.close();
+        for (rd.sealed.items) |*sg| for (0..sg.tlog.count()) |i| {
+            try want_seqs.append(gpa, sg.readDatom(i).tx_seq);
+        };
+        try std.testing.expectEqual(@as(usize, 2), want_seqs.items.len);
+    }
+
+    // Reopen with default v2 seal_version and compact: the rolled-up v1 segment upgrades to v2.
+    {
+        var w = try store.StoreWriter.open(gpa, dir, .{ .seal_version = fmt.FORMAT_VERSION_V2 });
+        defer w.close();
+        const st = try w.compact(now_ns);
+        try std.testing.expectEqual(@as(usize, 1), st.upgraded);
+        try std.testing.expectEqual(@as(usize, 0), try w.compactV1Segments(now_ns, 0));
+
+        // Verify every sealed segment file on disk now carries FORMAT_VERSION_V2 and preserves ROLLED_UP.
+        for (w.manifest.segments[0..w.manifest.seg_count]) |seg| {
+            var pbuf: [512]u8 = undefined;
+            const path = try store.formatSegPath(&pbuf, dir, seg.seg_id, "sealed");
+            const fd = try sys.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+            defer sys.close(fd);
+            var hdr: fmt.SegmentHeader = undefined;
+            try std.testing.expectEqual(@sizeOf(fmt.SegmentHeader), try sys.pread(fd, std.mem.asBytes(&hdr), 0));
+            try std.testing.expectEqual(fmt.FORMAT_VERSION_V2, hdr.version);
+            try std.testing.expect((hdr.flags & fmt.SEG_FLAG_ROLLED_UP) != 0);
+        }
+    }
+
+    // Verify reads remain bit-identical after v1 -> v2 upgrade.
+    {
+        var rd = try reader.StoreReader.open(gpa, dir);
+        defer rd.close();
+        var got_seqs: std.ArrayListUnmanaged(u64) = .empty;
+        defer got_seqs.deinit(gpa);
+        var vals: std.ArrayListUnmanaged(f64) = .empty;
+        defer vals.deinit(gpa);
+        for (rd.sealed.items) |*sg| for (0..sg.tlog.count()) |i| {
+            const d = sg.readDatom(i);
+            try got_seqs.append(gpa, d.tx_seq);
+            try vals.append(gpa, @as(f64, @bitCast(d.val_raw)));
+        };
+        try std.testing.expectEqualSlices(u64, want_seqs.items, got_seqs.items);
+        try std.testing.expectEqual(@as(f64, 12.5), vals.items[0]);
+        try std.testing.expectEqual(@as(f64, 24.0), vals.items[1]);
+    }
+}

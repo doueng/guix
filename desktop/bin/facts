@@ -31,6 +31,7 @@
   (println "  forget --entity <id>           Physically redact entity from disk")
   (println "  forget --key <ns> <key>        Physically redact entity by (ns, key)")
   (println "  seal                           Seal current hot segment")
+  (println "  compact                        Compact finished days and upgrade v1 segments to v2 columnar")
   (println "  checkpoint                     Capture Desktop Time Machine keyframe")
   (println "  restore [t-ns]                 Restore desktop from latest/as-of keyframe"))
 
@@ -144,6 +145,13 @@
         (println (pr-str {:entity eid :removed (call-f 'forget! eid)})))
       "seal"
       (do (call-f 'seal!) (println "sealed"))
+      "compact"
+      (if-let [f (get (require-facts!) 'compact!)]
+        (emit (f))
+        (let [{:keys [exit out err]} (proc/sh ["factd" "compact"])]
+          (if (zero? exit)
+            (print out)
+            (do (binding [*out* *err*] (print err)) (System/exit exit)))))
       "checkpoint"
       (capture-checkpoint!)
       "restore"
