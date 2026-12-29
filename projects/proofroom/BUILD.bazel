@@ -1,0 +1,58 @@
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "virke_guard_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_zig_module(
+    name = "studio_core",
+    src = "src/studio_core.malm",
+    expect_manifest = "specs/malm/studio_core.edn",
+    import_name = "studio_core_malm",
+    verify = True,
+)
+
+PROOFROOM_SRCS = [
+    "src/keymap.zig",
+    "src/wayland.zig",
+    "src/client.zig",
+    "src/app.zig",
+    "src/render.zig",
+]
+
+PROOFROOM_DEPS = [
+    ":studio_core",
+    "//projects/virke:malm_rt",
+    "//projects/virke:sgtg2",
+    "//projects/virke:sys",
+]
+
+zig_binary(
+    name = "proofroom",
+    main = "src/main.zig",
+    srcs = PROOFROOM_SRCS,
+    deps = PROOFROOM_DEPS,
+)
+
+zig_configure_binary(
+    name = "proofroom_release",
+    actual = ":proofroom",
+    mode = "release_safe",
+    tags = ["manual"],
+)
+
+zig_test(
+    name = "proofroom_test",
+    main = "src/tests.zig",
+    srcs = PROOFROOM_SRCS,
+    deps = PROOFROOM_DEPS,
+)
+
+snabb_only_test()
+
+virke_guard_test(
+    srcs = PROOFROOM_SRCS + [
+        "src/main.zig",
+        "src/tests.zig",
+    ],
+)

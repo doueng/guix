@@ -1,0 +1,46 @@
+{:counts
+ {:proved 7,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 7,
+  :proved-unconditional 7},
+ :proved-unconditional
+ #{"may-capture"
+   "may-land"
+   "next-filter"
+   "step-column"
+   "step-mode"
+   "tier-rank"
+   "toggle-theme"},
+ :assumptions [],
+ :contracts
+ {"may-capture"
+  {:ensures #{":freeze-blocks-capture (= (= % :deny-frozen) frozen)"}},
+  "may-land"
+  {:ensures
+   #{":freeze-always-denies (or (not frozen) (= % :deny-frozen))"
+     ":inferred-capped-at-l2 (or frozen (or (not= origin :inferred) (or (< (tier-rank tier) 3) (= % :deny-inferred-cap))))"
+     ":l3-plus-requires-owner-bound-seal (or (not= % :allow) (and (not frozen) (or (< (tier-rank tier) 3) (and (= origin :owner) (and sealed hash-bound)))))"}},
+  "next-filter" {:ensures #{":always-changes (not= % f)"}},
+  "step-column"
+  {:ensures
+   #{":enter-insert-focuses-chat (if (= k :enter-insert) (= % :chat) true)"
+     ":left-from-deck-clamps (if (and (= col :deck) (= k :col-left)) (= % :deck) true)"
+     ":other-preserves (if (or (= k :esc) (= k :other)) (= % col) true)"
+     ":right-from-chat-clamps (if (and (= col :chat) (= k :col-right)) (= % :chat) true)"}},
+  "step-mode"
+  {:ensures
+   #{":enter-insert-enters (if (= k :enter-insert) (= % :insert) true)"
+     ":esc-always-normal (if (= k :esc) (= % :normal) true)"
+     ":insert-stays-on-other (if (and (= mode :insert) (not= k :esc)) (= % :insert) true)"}},
+  "toggle-theme" {:ensures #{":always-changes (not= % t)"}}},
+ :rlimit 40000000,
+ :verdicts
+ {"may-capture" :proved,
+  "may-land" :proved,
+  "next-filter" :proved,
+  "step-column" :proved,
+  "step-mode" :proved,
+  "tier-rank" :proved,
+  "toggle-theme" :proved}}
