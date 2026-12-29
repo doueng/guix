@@ -23,7 +23,6 @@
                "xdg-desktop-portal"
                "xdg-desktop-portal-gtk"
                "xdg-desktop-portal-wlr"
-               "wlr-randr"
                "wl-clipboard"))))
 
 (define %desktop-system-packages
@@ -34,7 +33,6 @@
                      '("bluez"
                        "sway"
                        "polkit-gnome"
-                       "tesseract-ocr"
                        "libnotify"
                        "adwaita-icon-theme")))))
 

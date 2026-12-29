@@ -5,9 +5,7 @@ def _guix_tools_repo_impl(rctx):
     bins = [
         ("snabb", "bin/snabb"),
         ("quint", "bin/quint"),
-        ("apalache", "bin/apalache"),
         ("z3", "bin/z3"),
-        ("babashka", "bin/bb"),
         ("glslang", "bin/glslangValidator"),
         ("wayland_scanner", "bin/wayland-scanner"),
         ("zig", "bin/zig"),
@@ -21,7 +19,6 @@ def _guix_tools_repo_impl(rctx):
         ("wayland_protocols", "wayland-protocols"),
         ("wlr_protocols", "wlr-protocols"),
         ("wayland_prefix", "wayland"),
-        ("mesa_prefix", "mesa"),
         ("xkbcommon_prefix", "xkbcommon"),
     ]
     for key, dst in dirs:
@@ -41,9 +38,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "bin/snabb",
     "bin/quint",
-    "bin/apalache",
     "bin/z3",
-    "bin/bb",
     "bin/glslangValidator",
     "bin/wayland-scanner",
     "bin/zig",
@@ -74,16 +69,6 @@ filegroup(
 filegroup(
     name = "xkbcommon",
     srcs = glob(["xkbcommon/include/**/*.h", "xkbcommon/lib/libxkbcommon.so*"]),
-)
-
-filegroup(
-    name = "mesa_headers",
-    srcs = glob(["mesa/include/**/*.h"]),
-)
-
-filegroup(
-    name = "mesa_libs",
-    srcs = glob(["mesa/lib/libEGL*", "mesa/lib/libGLESv2*", "mesa/lib/libgbm*"]),
 )
 """,
     )

@@ -2,7 +2,7 @@
 (require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.string :as str])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
-(def varv (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
+(def repo (str (fs/normalize (fs/path here ".." ".." ".."))))
 (def diff "diff --git a/x.clj b/x.clj
 index 1111111..2222222 100644
 --- a/x.clj
@@ -15,17 +15,16 @@ index 1111111..2222222 100644
 
 (defn fail [msg] (binding [*out* *err*] (println "pierre-diff-ansi:" msg)) (System/exit 1))
 
-(let [out (:out (p/shell {:dir here :in diff :out :string} "bun" "main.ts" "--width" "60"))
-      plain (str/replace out #"\x1b\[[0-9;]*m" "")]
-  (when-not (str/includes? plain "x.clj") (fail (str "no file header in " (pr-str plain))))
-  (when-not (re-find #"(?m)^\+.*\(def a 2\)" plain) (fail (str "no added line in " (pr-str plain))))
-  (when-not (re-find #"\x1b\[38;2;" out) (fail "no colour in the output")))
+(p/shell {:dir repo} "bazel" "test" "--config=fast" "//desktop/build/pierre-diff-ansi:pierre_diff_ansi_test")
 
-(let [tmp (str (fs/create-temp-file {:suffix ".js"}))]
-  (try
-    (p/shell {:dir here :out :string :err :string}
-             "bun" "build" "browser.ts" "--target=browser" "--format=iife" "--minify" (str "--outfile=" tmp))
-    (when-not (= (slurp tmp) (slurp (str varv "/src/varv/web/highlights.js")))
-      (fail (str varv "/src/varv/web/highlights.js is stale; run make build NAME=varv-web-highlights")))
-    (finally (fs/delete-if-exists tmp))))
-(println "pierre-diff-ansi: highlighted diff and bundle ok")
+(when-let [bin (some #(when (and % (fs/executable? %)) %)
+                     [(System/getenv "PIERRE_DIFF_BIN")
+                      (str here "/pierre-diff-ansi-native")
+                      (str repo "/bazel-bin/desktop/build/pierre-diff-ansi/pierre_diff_ansi")])]
+  (let [out (:out (p/shell {:dir here :in diff :out :string} bin "--width" "60"))
+        plain (str/replace out #"\x1b\[[0-9;]*m" "")]
+    (when-not (str/includes? plain "x.clj") (fail (str "no file header in " (pr-str plain))))
+    (when-not (re-find #"(?m)^\+.*\(def a 2\)" plain) (fail (str "no added line in " (pr-str plain))))
+    (when-not (re-find #"\x1b\[38;2;" out) (fail "no colour in the output"))))
+
+(println "pierre-diff-ansi: native highlighted diff ok")

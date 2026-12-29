@@ -68,13 +68,6 @@
   (rebuild "home"))
 
 (package
-  (name "bun")
-  (version "1.5.0")
-  (hash "0ngic9q7z9xncjks70b3cdkps1afp8i7l690i7s7qx3hrc5j7w14")
-  (check (github-release (repo "oven-sh/bun") (prefix "bun-v")))
-  (rebuild "home"))
-
-(package
   (name "colab-cli")
   (version "0.8.1")
   (hash "08zxs7y2lsq8wzplqv03zzi5kw1y4920s98l5w4gyw6rihdril80")
@@ -167,20 +160,6 @@
   (rebuild "home"))
 
 (package
-  (name "shellcheck")
-  (version "0.12.0")
-  (hash "14alydfkq2rh4pk82cij50r4cvblh0nyw238zid0dhc8ln1qa7ff")
-  (check (github-release (repo "koalaman/shellcheck") (prefix "v")))
-  (rebuild "home"))
-
-(package
-  (name "shfmt")
-  (version "3.15.0")
-  (hash "0nj3pmlhqzbpm194m32yadry93b7jaml4f53hv0qi825i1l6pmw0")
-  (check (github-release (repo "mvdan/sh") (prefix "v")))
-  (rebuild "home"))
-
-(package
   (name "tailscale")
   (version "1.106.6")
   (hash "0a0cxm9pilsbm2xl0w89w6wxhi31k1p9j3h384ia07n54x8w5b3n")
@@ -188,27 +167,6 @@
            (url "https://pkgs.tailscale.com/stable/?mode=json")
            (format "tailscale")))
   (rebuild "home" "system"))
-
-(package
-  (name "tree-sitter")
-  (version "0.27.3")
-  (hash "1rdipgpp46kf76v4vwg4bka7vvbjglh040djmkap1x8jr7x43x76")
-  (check (github-release (repo "tree-sitter/tree-sitter") (prefix "v")))
-  (rebuild "home"))
-
-(package
-  (name "ty")
-  (version "1.5.0")
-  (hash "0cg4q8ysk217lh1ym1q2m7zkm3h597bag6s7yk03h7bvlqx34ink")
-  (check (github-release (repo "astral-sh/ty") (prefix "")))
-  (rebuild "home"))
-
-(package
-  (name "typst")
-  (version "0.15.1")
-  (hash "1vnw4c6a34z38nkq4wddrca1pvwfgzrw4sm62bm60vlh7m5dga2s")
-  (check (github-release (repo "typst/typst") (prefix "v")))
-  (rebuild "home"))
 
 (package
   (name "uv")
@@ -235,28 +193,12 @@
   (rebuild "home"))
 
 (override
-  (name "direnv")
-  (version "2.38.2")
-  (hash "1l0nb0pv2700g8xx1g3b4ljqb7vxbg8svcvylc14kan48i1nwdfi")
-  (repo "direnv/direnv")
-  (module (gnu packages shellutils))
-  (var direnv))
-
-(override
   (name "wtype")
   (version "0.5")
   (hash "1klib837nkl9l10ndzc6cq5agydx4v62v7jm7yncns6z2gjzf1ym")
   (repo "atx/wtype")
   (module (gnu packages freedesktop))
   (var wtype))
-
-(override
-  (name "xxd")
-  (version "9.2.1600")
-  (hash "0izzkn9scqglqx6r8jcx4l233mn26hamvc7scykbqzfy495gi3ch")
-  (repo "vim/vim")
-  (module (gnu packages vim))
-  (var xxd))
 
 (vendored
   (dir "pi/agent/extensions/pi-vent")

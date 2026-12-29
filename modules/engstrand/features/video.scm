@@ -4,7 +4,6 @@
   #:use-module (engstrand features packages)
   #:use-module (gnu home services)
   #:use-module (gnu home services shepherd)
-  #:use-module ((gnu packages video) #:select (libva-utils))
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
@@ -72,7 +71,7 @@
   (feature-package-set
    'familiar-video
    #:kernel-modules (list make-avd-module)
-   #:home-packages (list libva-v4l2-request-avd libva-utils)
+   #:home-packages (list libva-v4l2-request-avd)
    #:system-services (list %avd-firmware-service)
    #:home-services (list %libva-drivers-service
                          %chrome-libva-service

@@ -41,26 +41,7 @@
                 (file-name (and file-name (replace-version file-name old version)))
                 (sha256 (base32 hash)))))))
 
-(define (skip-go-test file test)
-  #~(lambda _
-      (substitute* #$file
-        (((string-append "func " #$test "\\(t \\*testing\\.T\\) \\{") all)
-         (string-append all "\n\tt.Skip(\"not in the build sandbox\")")))))
-
-(define %tweaks
-  `(("direnv"
-     . ,(lambda (p)
-          (package
-            (inherit p)
-            (arguments
-             (substitute-keyword-arguments (package-arguments p)
-               ((#:phases phases)
-                ;; 2.38 runs the hook through a shebang the sandbox lacks.
-                #~(modify-phases #$phases
-                    (add-before 'check 'skip-self-path-test
-                      #$(skip-go-test
-                         "src/github.com/direnv/direnv/internal/cmd/self_path_test.go"
-                         "TestBashHookEscapesSelfPath")))))))))))
+(define %tweaks '())
 
 ;; Guard against package-input-rewriting/spec infinite recursion once Guix matches or passes the pin.
 (define %bumped

@@ -237,7 +237,7 @@
   "moduleExtensions": {
     "//tools/guix:extensions.bzl%guix_tools": {
       "general": {
-        "bzlTransitiveDigest": "vQH5PuGe21our36+g3bMzqHTwbKb0qzme/1nHdwkTQk=",
+        "bzlTransitiveDigest": "I3TUhGxAZ1Oq3a40XUjjMAdVu+Ka1br4YHU2w3MrI0w=",
         "usagesDigest": "SVZwbHU0/mmsYX7R66E4EC/2X0/o9HXT1y6ddQ5L+Hw=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

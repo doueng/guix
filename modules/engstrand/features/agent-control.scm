@@ -1,6 +1,5 @@
 (define-module (engstrand features agent-control)
   #:use-module (engstrand features packages)
-  #:use-module (gnu packages window-management)
   #:use-module (gnu services)
   #:use-module (gnu services shepherd)
   #:use-module (guix gexp)
@@ -49,5 +48,4 @@
 (define (feature-familiar-agent-control)
   (feature-package-set
    'familiar-agent-control
-   #:home-packages (list sway)
    #:system-services (list %agent-sudoers)))

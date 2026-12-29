@@ -30,7 +30,7 @@ help:
 	@echo 'switch        build, check, and activate both system and Home only when changed (Touch ID via biogate/cap-execd, or sudo fallback / USE_SUDO=1; FORCE=1 always), link configs, then refresh'
 	@echo 'system        build and activate system only when changed (Touch ID via biogate/cap-execd, or sudo fallback / USE_SUDO=1; writes ESP; FORCE=1 always), then refresh'
 	@echo 'home          build, check Shepherd, and activate Home only when changed (no sudo; survives reboot; FORCE=1 always), link configs, then refresh'
-	@echo 'build         build without activating: the system, or NAME=home|oilfm|pi-sci|pierre-diff-ansi|varv-web-highlights; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
+	@echo 'build         build without activating: the system, or NAME=home|oilfm|pi-sci|pierre-diff-ansi; DRY=1 shows what it would fetch, REPRO=1 uses the pinned channels'
 	@echo '              (switch, system, home, build and bazel-test draw a live view on a terminal, docs/bygg.html; VERBOSE=1 scrolls the log too, PLAIN=1 turns it off)'
 	@echo 'lint          fast checks for every change: Scheme compiles, scripts parse, Lisp is parinfer-stable, docs agree'
 	@echo 'perf          the timing budgets make lint leaves out, since a machine loaded by other work misses them: vimium-cljs rank latency; run by hand on a quiet machine'
@@ -99,10 +99,6 @@ endif
 
 PIERRE_DIFF := desktop/build/pierre-diff-ansi
 
-$(PIERRE_DIFF)/node_modules: $(PIERRE_DIFF)/package.json $(PIERRE_DIFF)/bun.lock
-	cd $(PIERRE_DIFF) && bun install --frozen-lockfile
-	touch $@
-
 VARV ?= $(or $(VARV_CHECKOUT),projects/varv)
 
 build:
@@ -122,10 +118,7 @@ else ifeq ($(NAME),oilfm)
 else ifeq ($(NAME),pi-sci)
 	$(if $(PI_SCI_OUTPUTS),$(MAKE) $(PI_SCI_OUTPUTS),@echo 'No pi-sci checkout at $(PI_SCI)' >&2; exit 1)
 else ifeq ($(NAME),pierre-diff-ansi)
-	$(MAKE) $(PIERRE_DIFF)/node_modules
-else ifeq ($(NAME),varv-web-highlights)
-	$(MAKE) $(PIERRE_DIFF)/node_modules
-	cd $(PIERRE_DIFF) && bun build browser.ts --target=browser --format=iife --minify --outfile=$(VARV)/src/varv/web/highlights.js
+	$(LIVE) bazel build //desktop/build/pierre-diff-ansi:pierre_diff_ansi
 else
 	@echo 'No component $(NAME); make help lists them' >&2; exit 2
 endif
@@ -133,13 +126,13 @@ endif
 SWITCH_ENV = GUIX="$(GUIX)" BB="$(BB)" CONFIG="$(CONFIG)" HOME_CONFIG="$(HOME_CONFIG)" \
 	MODULES="$(MODULES)" JOBS="$(JOBS)" FORCE="$(FORCE)"
 
-switch: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
+switch: $(PI_SCI_OUTPUTS)
 	$(SWITCH_ENV) MODE=both $(LIVE) $(BB) desktop/build/switch/switch.bb
 
 system:
 	$(SWITCH_ENV) MODE=system $(LIVE) $(BB) desktop/build/switch/switch.bb
 
-home: $(PI_SCI_OUTPUTS) $(PIERRE_DIFF)/node_modules
+home: $(PI_SCI_OUTPUTS)
 	$(SWITCH_ENV) MODE=home $(LIVE) $(BB) desktop/build/switch/switch.bb
 
 status:

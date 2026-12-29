@@ -13,7 +13,6 @@
   #:use-module (gnu)
   #:use-module (gnu packages base)
   #:use-module (gnu packages bash)
-  #:use-module (gnu packages dns)
   #:use-module (gnu packages gnome)
   #:use-module (gnu packages linux)
   #:use-module (gnu packages ncurses)
@@ -152,7 +151,8 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
                                   "ENV{ID_SEAT}=\"seat-vkms\", TAG-=\"seat\", TAG-=\"master-of-seat\", TAG-=\"uaccess\"\n"))))
 
 (define %unused-base-packages
-  '("nano" "mg" "nvi" "info-reader" "wireless-tools" "dhcpcd" "lzip"))
+  '("nano" "mg" "nvi" "info-reader" "wireless-tools" "dhcpcd" "lzip"
+    "wget" "man-db"))
 
 (define* (make-base-os #:key root-uuid esp-uuid channels (features '()))
   (unless (and (string? root-uuid) (string? esp-uuid) (pair? channels))
@@ -209,7 +209,6 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
       (map fast-relocs-package
            (cons* flatpak/stable-exports ncurses
                   brightnessctl alsa-utils network-manager
-                  (list isc-bind "utils")
                   (remove (lambda (p)
                             (member (package-name p) %unused-base-packages))
                           %base-packages))))
@@ -259,7 +258,6 @@ printf '%(%Y-%m-%dT%H:%M:%S%z)T pid=%s uid=%s name=%s\\n' -1 \"${EARLYOOM_PID}\"
              polkit-wheel-service
              (simple-service 'polkit-nm-global-dns polkit-service-type
                              (list %global-dns-polkit))
-             (service udisks-service-type)
              (service upower-service-type)
              (service ntp-service-type)
              (service x11-socket-directory-service-type))

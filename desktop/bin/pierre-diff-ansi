@@ -1,7 +1,12 @@
 #!/usr/bin/env snabb
 (require '[babashka.fs :as fs] '[babashka.process :as p])
-(let [here (fs/parent (fs/real-path *file*))
-      native (str here "/../build/pierre-diff-ansi/pierre-diff-ansi-native")]
-  (if (fs/executable? native)
-    (apply p/exec native *command-line-args*)
-    (apply p/exec "bun" (str here "/../build/pierre-diff-ansi/main.ts") *command-line-args*)))
+(let [repo (str (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))
+      candidates [(System/getenv "PIERRE_DIFF_BIN")
+                  (str repo "/desktop/build/pierre-diff-ansi/pierre-diff-ansi-native")
+                  (str repo "/bazel-bin/desktop/build/pierre-diff-ansi/pierre_diff_ansi")]
+      bin (some #(when (and % (fs/executable? %)) %) candidates)]
+  (when-not bin
+    (binding [*out* *err*]
+      (println "pierre-diff-ansi is not built: run `make build NAME=pierre-diff-ansi`"))
+    (System/exit 1))
+  (apply p/exec bin *command-line-args*))

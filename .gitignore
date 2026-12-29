@@ -12,6 +12,7 @@ zig-out/
 zig-pkg/
 desktop/build/*/deps/
 target/
+desktop/build/pierre-diff-ansi/pierre-diff-ansi-native
 node_modules/
 .shadow-cljs/
 .cpcache/

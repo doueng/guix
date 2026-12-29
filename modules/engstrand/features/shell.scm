@@ -15,7 +15,6 @@
    (map specification->package
         '("ripgrep"
           "git"
-          "direnv"
           "jq"))))
 
 (define (feature-familiar-shell)

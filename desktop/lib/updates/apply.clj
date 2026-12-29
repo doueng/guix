@@ -322,7 +322,7 @@
   {:status :updated})
 
 (defn apply-skills! [{:keys [repo]} items]
-  (apply p/shell {:dir repo} "bun" "x" "skills" "update" "-p" "-y" (map :name items))
+  (apply p/shell {:dir repo} "npx" "--yes" "skills" "update" "-p" "-y" (map :name items))
   {:updated (vec items) :failed [] :skipped [] :conflicts []})
 
 (defn builder-reachable? []
