@@ -1,0 +1,130 @@
+;; nav_core.malm — Revision/list cursor, viewport scrolling, batching, and search cycling.
+
+(defconst ^u32 MAX_ITEMS 1000000u32)
+
+(defn ^:total ^u32 clamp-cursor [^u32 count ^u32 cur]
+  {:requires [(<= count MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= count 0u32) (= % 0u32) true)
+             :in-bounds (if (> count 0u32) (< % count) true)}}
+  (if (= count 0u32)
+    0u32
+    (if (>= cur count)
+      (- count 1u32)
+      cur)))
+
+(defn ^:total ^u32 move-up [^u32 count ^u32 cur]
+  {:requires [(<= count MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= count 0u32) (= % 0u32) true)
+             :in-bounds (if (> count 0u32) (< % count) true)
+             :never-increases (if (< cur count) (<= % cur) true)}}
+  (if (= count 0u32)
+    0u32
+    (let [^u32 c (clamp-cursor count cur)]
+      (if (= c 0u32) 0u32 (- c 1u32)))))
+
+(defn ^:total ^u32 move-down [^u32 count ^u32 cur]
+  {:requires [(<= count MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= count 0u32) (= % 0u32) true)
+             :in-bounds (if (> count 0u32) (< % count) true)
+             :never-decreases (if (< cur count) (>= % cur) true)}}
+  (if (= count 0u32)
+    0u32
+    (let [^u32 c (clamp-cursor count cur)
+          ^u32 last (- count 1u32)]
+      (if (< c last) (+ c 1u32) last))))
+
+(defn ^:total ^u32 page-up [^u32 count ^u32 cur ^u32 step]
+  {:requires [(<= count MAX_ITEMS) (<= step MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= count 0u32) (= % 0u32) true)
+             :in-bounds (if (> count 0u32) (< % count) true)}}
+  (if (= count 0u32)
+    0u32
+    (let [^u32 c (clamp-cursor count cur)]
+      (if (> c step) (- c step) 0u32))))
+
+(defn ^:total ^u32 page-down [^u32 count ^u32 cur ^u32 step]
+  {:requires [(<= count MAX_ITEMS) (<= step MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= count 0u32) (= % 0u32) true)
+             :in-bounds (if (> count 0u32) (< % count) true)}}
+  (if (= count 0u32)
+    0u32
+    (let [^u32 c (clamp-cursor count cur)
+          ^u32 last (- count 1u32)]
+      (if (> (- last c) step) (+ c step) last))))
+
+(defn ^:total ^u32 go-to-bottom [^u32 count]
+  {:requires [(<= count MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= count 0u32) (= % 0u32) true)
+             :last-when-nonempty (if (> count 0u32) (= % (- count 1u32)) true)}}
+  (if (= count 0u32) 0u32 (- count 1u32)))
+
+(defn ^:total ^u32 scroll-clamp [^u32 offset ^u32 content-lines ^u32 view-h]
+  {:requires [(<= content-lines MAX_ITEMS) (<= view-h MAX_ITEMS)]
+   :ensures {:fits-in-range
+             (if (<= content-lines view-h)
+               (= % 0u32)
+               (<= % (- content-lines view-h)))}}
+  (if (<= content-lines view-h)
+    0u32
+    (let [^u32 max-off (- content-lines view-h)]
+      (if (> offset max-off) max-off offset))))
+
+;; Keeps a target span [target-start, target-end) visible within [scroll, scroll + view-h),
+;; without moving scroll if target is already fully in view (preserves scroll position on up/down).
+(defn ^:total ^u32 ensure-span-visible
+  [^u32 scroll ^u32 target-start ^u32 target-end ^u32 view-h ^u32 total-lines]
+  {:requires [(<= total-lines MAX_ITEMS)
+              (<= view-h MAX_ITEMS)
+              (<= target-start target-end)
+              (<= target-end total-lines)]
+   :ensures {:zero-view-unchanged (if (= view-h 0u32) (= % 0u32) true)
+             :start-not-above (if (> view-h 0u32) (<= % target-start) true)
+             :in-scroll-range (if (> view-h 0u32)
+                                (if (<= total-lines view-h)
+                                  (= % 0u32)
+                                  (<= % (- total-lines view-h)))
+                                true)}}
+  (if (= view-h 0u32)
+    0u32
+    (if (<= total-lines view-h)
+      0u32
+      (let [^u32 s0 (scroll-clamp scroll total-lines view-h)
+            ^u32 span-len (- target-end target-start)]
+        (if (< target-start s0)
+          (scroll-clamp target-start total-lines view-h)
+          (if (>= span-len view-h)
+            (scroll-clamp target-start total-lines view-h)
+            (if (> target-end (+ s0 view-h))
+              (scroll-clamp (- target-end view-h) total-lines view-h)
+              s0)))))))
+
+(defn ^:total ^u32 search-next [^u32 match-count ^u32 cur]
+  {:requires [(<= match-count MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= match-count 0u32) (= % 0u32) true)
+             :in-bounds (if (> match-count 0u32) (< % match-count) true)}}
+  (if (= match-count 0u32)
+    0u32
+    (if (>= cur (- match-count 1u32))
+      0u32
+      (+ cur 1u32))))
+
+(defn ^:total ^u32 search-prev [^u32 match-count ^u32 cur]
+  {:requires [(<= match-count MAX_ITEMS)]
+   :ensures {:empty-is-zero (if (= match-count 0u32) (= % 0u32) true)
+             :in-bounds (if (> match-count 0u32) (< % match-count) true)}}
+  (if (= match-count 0u32)
+    0u32
+    (if (or (= cur 0u32) (>= cur match-count))
+      (- match-count 1u32)
+      (- cur 1u32))))
+
+(defn ^:total ^bool should-load-batch
+  [^u32 cursor ^u32 loaded ^u32 margin ^bool has-more ^bool loading]
+  {:requires [(<= loaded MAX_ITEMS) (<= margin 1000u32)]
+   :ensures {:no-more-never-loads (if (not has-more) (not %) true)
+             :loading-never-duplicates (if loading (not %) true)}}
+  (if (or (not has-more) loading)
+    false
+    (if (<= loaded margin)
+      true
+      (>= cursor (- loaded margin)))))

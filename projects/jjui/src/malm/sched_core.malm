@@ -1,0 +1,95 @@
+;; sched_core.malm — Zero-idle-wakeup event loop scheduler.
+;; Proved by Z3: when idle (not dirty, no active flash, and either
+;; auto-refresh is disabled or the terminal tab is unfocused), epoll_wait
+;; sleeps indefinitely (-1 ms) => guaranteed 0 Hz idle wakeups.
+
+(defenum WaitKind u8
+  [:immediate
+   :timed
+   :infinite])
+
+(defstruct WaitPlan
+  [^WaitKind kind
+   ^i32 timeout-ms]
+  {:invariant [(if (= kind :immediate) (= timeout-ms 0i32) true)
+               (if (= kind :timed) (> timeout-ms 0i32) true)
+               (if (= kind :infinite) (= timeout-ms -1i32) true)]
+   :defaults {:kind :infinite :timeout-ms -1i32}})
+
+(defn ^:total ^WaitPlan plan-wait
+  [^bool dirty
+   ^bool has-flash
+   ^i32 flash-rem-ms
+   ^u32 auto-refresh-sec
+   ^i32 refresh-rem-ms
+   ^bool focused
+   ^bool suspended]
+  {:ensures {:dirty-immediate
+             (if dirty
+               (and (= (. % :kind) :immediate) (= (. % :timeout-ms) 0i32))
+               true)
+             :suspended-infinite
+             (if (and (not dirty) suspended)
+               (and (= (. % :kind) :infinite) (= (. % :timeout-ms) -1i32))
+               true)
+             :idle-sleeps-forever
+             (if (and (not dirty)
+                      (and (not has-flash)
+                           (or (= auto-refresh-sec 0u32) (not focused))))
+               (and (= (. % :kind) :infinite) (= (. % :timeout-ms) -1i32))
+               true)
+             :background-tab-never-polls-refresh
+             (if (and (not dirty) (and (not has-flash) (not focused)))
+               (and (= (. % :kind) :infinite) (= (. % :timeout-ms) -1i32))
+               true)
+             :timed-always-positive
+             (if (= (. % :kind) :timed)
+               (> (. % :timeout-ms) 0i32)
+               true)}}
+  (if dirty
+    (WaitPlan :immediate 0i32)
+    (if suspended
+      (WaitPlan :infinite -1i32)
+      (let [^bool want-flash has-flash
+            ^i32 fms (if want-flash
+                       (if (> flash-rem-ms 0i32) flash-rem-ms 1i32)
+                       -1i32)
+            ^bool want-refresh (and focused (> auto-refresh-sec 0u32))
+            ^i32 rms (if want-refresh
+                       (if (> refresh-rem-ms 0i32) refresh-rem-ms 1i32)
+                       -1i32)]
+        (if (and want-flash want-refresh)
+          (WaitPlan :timed (if (< fms rms) fms rms))
+          (if want-flash
+            (WaitPlan :timed fms)
+            (if want-refresh
+              (WaitPlan :timed rms)
+              (WaitPlan :infinite -1i32))))))))
+
+(defn ^:total ^bool should-auto-refresh
+  [^bool focused
+   ^bool suspended
+   ^u32 auto-refresh-sec
+   ^i32 refresh-rem-ms
+   ^bool child-running
+   ^bool dialog-open]
+  {:ensures {:unfocused-never-refreshes (if (not focused) (not %) true)
+             :suspended-never-refreshes (if suspended (not %) true)
+             :disabled-never-refreshes (if (= auto-refresh-sec 0u32) (not %) true)
+             :busy-never-refreshes (if (or child-running dialog-open) (not %) true)}}
+  (and focused
+       (and (not suspended)
+            (and (> auto-refresh-sec 0u32)
+                 (and (<= refresh-rem-ms 0i32)
+                      (and (not child-running) (not dialog-open)))))))
+
+(defn ^:total ^bool flash-expired
+  [^bool has-flash
+   ^u32 display-sec
+   ^u64 elapsed-ms]
+  {:requires [(<= display-sec 3600u32)]
+   :ensures {:no-flash-never-expires (if (not has-flash) (not %) true)
+             :zero-sec-sticks (if (= display-sec 0u32) (not %) true)}}
+  (if (or (not has-flash) (= display-sec 0u32))
+    false
+    (>= elapsed-ms (* (as u64 display-sec) 1000u64))))

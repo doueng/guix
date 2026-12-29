@@ -1,0 +1,198 @@
+;; op_core.malm — View stack, overlay, and modal operation state machine.
+;; Z3 verifies view-stack escape order, dialog isolation, preview hotkey gating,
+;; help gating over diff, and flash suppression under command history.
+
+(defenum ViewKind u8
+  [:revisions
+   :diff
+   :oplog
+   :evolog
+   :annotation
+   :command-history])
+
+(defenum OverlayKind u8
+  [:none
+   :details
+   :inline-describe
+   :inline-describe-confirm
+   :rebase
+   :squash
+   :revert
+   :duplicate
+   :abandon
+   :absorb
+   :set-parents
+   :new-between
+   :diff-range
+   :set-bookmark
+   :revset-edit
+   :quick-search-input
+   :bookmarks
+   :git
+   :choose
+   :confirm
+   :help
+   :exec-jj
+   :exec-shell
+   :password
+   :file-search
+   :target-picker
+   :annotation-editor
+   :annotation-confirm])
+
+(defenum RebaseSource u8
+  [:revision
+   :branch
+   :source])
+
+(defenum RebaseTarget u8
+  [:onto
+   :after
+   :before
+   :insert])
+
+(defenum EscapeAction u8
+  [:close-status-help
+   :close-overlay
+   :pop-view
+   :clear-quick-search
+   :clear-selection
+   :noop])
+
+(defn ^:total ^bool is-dialog-overlay [^OverlayKind ov]
+  (match ov
+    :none false
+    :details false
+    :inline-describe true
+    :inline-describe-confirm true
+    :rebase false
+    :squash false
+    :revert false
+    :duplicate false
+    :abandon false
+    :absorb false
+    :set-parents false
+    :new-between false
+    :diff-range false
+    :set-bookmark true
+    :revset-edit true
+    :quick-search-input true
+    :bookmarks true
+    :git true
+    :choose true
+    :confirm true
+    :help true
+    :exec-jj true
+    :exec-shell true
+    :password true
+    :file-search true
+    :target-picker true
+    :annotation-editor true
+    :annotation-confirm true))
+
+(defn ^:total ^bool is-text-input-overlay [^OverlayKind ov]
+  (match ov
+    :none false
+    :details false
+    :inline-describe true
+    :inline-describe-confirm false
+    :rebase false
+    :squash false
+    :revert false
+    :duplicate false
+    :abandon false
+    :absorb false
+    :set-parents false
+    :new-between false
+    :diff-range false
+    :set-bookmark true
+    :revset-edit true
+    :quick-search-input true
+    :bookmarks false
+    :git false
+    :choose false
+    :confirm false
+    :help false
+    :exec-jj true
+    :exec-shell true
+    :password true
+    :file-search true
+    :target-picker true
+    :annotation-editor true
+    :annotation-confirm false))
+
+(defn ^:total ^EscapeAction plan-escape
+  [^bool status-expanded
+   ^OverlayKind overlay
+   ^u8 view-depth
+   ^bool has-quick-search
+   ^bool has-selection]
+  {:ensures {:help-closes-first
+             (if status-expanded (= % :close-status-help) true)
+             :overlay-closes-before-view
+             (if (and (not status-expanded) (not= overlay :none))
+               (= % :close-overlay)
+               true)
+             :view-pops-before-search
+             (if (and (not status-expanded) (and (= overlay :none) (> view-depth 1u8)))
+               (= % :pop-view)
+               true)
+             :selection-clears-at-base
+             (if (and (not status-expanded)
+                      (and (= overlay :none)
+                           (and (<= view-depth 1u8)
+                                (and (not has-quick-search) has-selection))))
+               (= % :clear-selection)
+               true)}}
+  (if status-expanded
+    :close-status-help
+    (if (not= overlay :none)
+      :close-overlay
+      (if (> view-depth 1u8)
+        :pop-view
+        (if has-quick-search
+          :clear-quick-search
+          (if has-selection
+            :clear-selection
+            :noop))))))
+
+(defn ^:total ^bool can-open-help [^ViewKind view ^OverlayKind overlay]
+  {:ensures {:never-over-diff (if (= view :diff) (not %) true)
+             :never-in-text-input (if (is-text-input-overlay overlay) (not %) true)}}
+  (if (or (= view :diff) (is-text-input-overlay overlay))
+    false
+    (not= overlay :help)))
+
+(defn ^:total ^bool preview-hotkeys-active
+  [^ViewKind view ^OverlayKind overlay ^bool preview-visible]
+  {:ensures {:never-when-hidden (if (not preview-visible) (not %) true)
+             :never-under-diff (if (= view :diff) (not %) true)
+             :never-in-dialog (if (is-dialog-overlay overlay) (not %) true)}}
+  (if (or (not preview-visible) (is-dialog-overlay overlay))
+    false
+    (match view
+      :revisions true
+      :oplog true
+      :evolog true
+      :diff false
+      :annotation false
+      :command-history false)))
+
+(defn ^:total ^bool flash-visible [^ViewKind view ^bool has-flash]
+  {:ensures {:hidden-in-command-history (if (= view :command-history) (not %) true)
+             :requires-flash (if (not has-flash) (not %) true)}}
+  (and has-flash (not= view :command-history)))
+
+(defn ^:total ^bool dialog-blocks-revisions [^OverlayKind overlay]
+  {:ensures {:matches-dialog (= % (is-dialog-overlay overlay))}}
+  (is-dialog-overlay overlay))
+
+(defn ^:total ^u8 confirm-move-choice [^u8 cur ^u8 count ^bool next]
+  {:requires [(<= count 8u8)]
+   :ensures {:in-bounds (if (> count 0u8) (< % count) (= % 0u8))}}
+  (if (= count 0u8)
+    0u8
+    (let [^u8 c (if (>= cur count) (- count 1u8) cur)]
+      (if next
+        (if (< (+ c 1u8) count) (+ c 1u8) 0u8)
+        (if (= c 0u8) (- count 1u8) (- c 1u8))))))

@@ -1,0 +1,10 @@
+.{
+    .name = .jjui,
+    .version = "0.1.0",
+    .fingerprint = 0x56b9d2c22873de1f,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .virke = .{ .path = "deps/virke" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "test" },
+}

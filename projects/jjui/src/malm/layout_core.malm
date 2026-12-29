@@ -1,0 +1,143 @@
+;; layout_core.malm — Split-pane and modal layout geometry (Z3-verified non-overlapping bounds).
+
+(defconst ^u16 MAX_DIM 4096u16)
+(defconst ^u16 MIN_PREVIEW_PCT 10u16)
+(defconst ^u16 MAX_PREVIEW_PCT 95u16)
+
+(defenum PreviewPos u8
+  [:auto
+   :bottom
+   :right])
+
+(defenum ResolvedSplit u8
+  [:none
+   :bottom
+   :right])
+
+(defstruct Rect
+  [^u16 x
+   ^u16 y
+   ^u16 w
+   ^u16 h]
+  {:invariant [(<= x MAX_DIM)
+               (<= y MAX_DIM)
+               (<= w MAX_DIM)
+               (<= h MAX_DIM)]
+   :defaults {:x 0u16 :y 0u16 :w 0u16 :h 0u16}})
+
+(defstruct FrameLayout
+  [^ResolvedSplit split
+   ^Rect topbar
+   ^Rect main
+   ^Rect sep
+   ^Rect preview
+   ^Rect status]
+  {:defaults {:split :none
+              :topbar (Rect 0u16 0u16 0u16 0u16)
+              :main (Rect 0u16 0u16 0u16 0u16)
+              :sep (Rect 0u16 0u16 0u16 0u16)
+              :preview (Rect 0u16 0u16 0u16 0u16)
+              :status (Rect 0u16 0u16 0u16 0u16)}})
+
+(defn ^:total ^ResolvedSplit resolve-preview-pos
+  [^PreviewPos cfg ^bool visible ^u16 cols ^u16 rows]
+  {:requires [(<= cols MAX_DIM) (<= rows MAX_DIM)]
+   :ensures {:hidden-is-none (if (not visible) (= % :none) true)
+             :auto-wide-is-right
+             (if (and visible (and (= cfg :auto) (>= (as u32 cols) (* (as u32 rows) 2u32))))
+               (= % :right)
+               true)
+             :auto-tall-is-bottom
+             (if (and visible (and (= cfg :auto) (< (as u32 cols) (* (as u32 rows) 2u32))))
+               (= % :bottom)
+               true)}}
+  (if (not visible)
+    :none
+    (match cfg
+      :bottom :bottom
+      :right :right
+      :auto (if (>= (as u32 cols) (* (as u32 rows) 2u32))
+              :right
+              :bottom))))
+
+(defn ^:total ^u16 adjust-preview-pct [^u16 pct ^i16 delta]
+  {:requires [(<= pct 100u16) (>= delta -100i16) (<= delta 100i16)]
+   :ensures {:in-bounds (and (>= % MIN_PREVIEW_PCT) (<= % MAX_PREVIEW_PCT))}}
+  (let [^i32 raw (+ (as i32 pct) (as i32 delta))]
+    (if (< raw (as i32 MIN_PREVIEW_PCT))
+      MIN_PREVIEW_PCT
+      (if (> raw (as i32 MAX_PREVIEW_PCT))
+        MAX_PREVIEW_PCT
+        (as u16 raw)))))
+
+(defn ^:total ^FrameLayout compute-layout
+  [^u16 cols ^u16 rows ^ResolvedSplit split ^u16 preview-pct ^u16 topbar-h ^u16 status-h]
+  {:requires [(<= cols MAX_DIM)
+              (<= rows MAX_DIM)
+              (>= preview-pct MIN_PREVIEW_PCT)
+              (<= preview-pct MAX_PREVIEW_PCT)
+              (<= topbar-h 4u16)
+              (<= status-h 16u16)]
+   :ensures {:main-within-x (<= (+ (as u32 (. (. % :main) :x)) (as u32 (. (. % :main) :w))) (as u32 cols))
+             :main-within-y (<= (+ (as u32 (. (. % :main) :y)) (as u32 (. (. % :main) :h))) (as u32 rows))
+             :preview-within-x (<= (+ (as u32 (. (. % :preview) :x)) (as u32 (. (. % :preview) :w))) (as u32 cols))
+             :preview-within-y (<= (+ (as u32 (. (. % :preview) :y)) (as u32 (. (. % :preview) :h))) (as u32 rows))
+             :sep-right-width (if (and (= (. % :split) :right) (>= cols 3u16))
+                                (= (. (. % :sep) :w) 1u16)
+                                true)
+             :sep-bottom-height (if (and (= (. % :split) :bottom) (>= rows (+ (+ topbar-h status-h) 3u16)))
+                                  (= (. (. % :sep) :h) 1u16)
+                                  true)}}
+  (let [^u16 st-h (if (> status-h rows) rows status-h)
+        ^u16 avail-after-st (- rows st-h)
+        ^u16 tb-h (if (> topbar-h avail-after-st) avail-after-st topbar-h)
+        ^u16 body-y tb-h
+        ^u16 body-h (- avail-after-st tb-h)
+        ^Rect top-r (Rect 0u16 0u16 cols tb-h)
+        ^Rect st-r (Rect 0u16 (- rows st-h) cols st-h)
+        ^Rect empty-r (Rect 0u16 0u16 0u16 0u16)]
+    (match split
+      :none
+      (FrameLayout :none top-r (Rect 0u16 body-y cols body-h) empty-r empty-r st-r)
+
+      :right
+      (if (< cols 3u16)
+        (FrameLayout :none top-r (Rect 0u16 body-y cols body-h) empty-r empty-r st-r)
+        (let [^u16 usable (- cols 1u16)
+              ^u32 raw-pw (quot (* (as u32 usable) (as u32 preview-pct)) 100u32)
+              ^u16 pw0 (as u16 raw-pw)
+              ^u16 pw (if (= pw0 0u16) 1u16 (if (>= pw0 usable) (- usable 1u16) pw0))
+              ^u16 mw (- usable pw)]
+          (FrameLayout :right
+                       top-r
+                       (Rect 0u16 body-y mw body-h)
+                       (Rect mw body-y 1u16 body-h)
+                       (Rect (+ mw 1u16) body-y pw body-h)
+                       st-r)))
+
+      :bottom
+      (if (< body-h 3u16)
+        (FrameLayout :none top-r (Rect 0u16 body-y cols body-h) empty-r empty-r st-r)
+        (let [^u16 usable (- body-h 1u16)
+              ^u32 raw-ph (quot (* (as u32 usable) (as u32 preview-pct)) 100u32)
+              ^u16 ph0 (as u16 raw-ph)
+              ^u16 ph (if (= ph0 0u16) 1u16 (if (>= ph0 usable) (- usable 1u16) ph0))
+              ^u16 mh (- usable ph)]
+          (FrameLayout :bottom
+                       top-r
+                       (Rect 0u16 body-y cols mh)
+                       (Rect 0u16 (+ body-y mh) cols 1u16)
+                       (Rect 0u16 (+ (+ body-y mh) 1u16) cols ph)
+                       st-r))))))
+
+(defn ^:total ^Rect center-modal-rect [^u16 cols ^u16 rows ^u16 want-w ^u16 want-h]
+  {:requires [(<= cols MAX_DIM) (<= rows MAX_DIM) (<= want-w MAX_DIM) (<= want-h MAX_DIM)]
+   :ensures {:within-x (<= (+ (as u32 (. % :x)) (as u32 (. % :w))) (as u32 cols))
+             :within-y (<= (+ (as u32 (. % :y)) (as u32 (. % :h))) (as u32 rows))}}
+  (let [^u16 max-w (if (> cols 4u16) (- cols 4u16) cols)
+        ^u16 max-h (if (> rows 4u16) (- rows 4u16) rows)
+        ^u16 w (if (> want-w max-w) max-w want-w)
+        ^u16 h (if (> want-h max-h) max-h want-h)
+        ^u16 x (quot (- cols w) 2u16)
+        ^u16 y (quot (- rows h) 2u16)]
+    (Rect x y w h)))

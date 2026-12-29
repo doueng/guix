@@ -1,0 +1,746 @@
+;; keymap_core.malm — Modal keybinding dispatch table.
+;; All upstream jjui bindings + user's built-in workspace/repo/monorepo/rebase actions.
+;; Z3 verifies dialog isolation, diff preview-scroll gating, and F1 gating over diff.
+
+(use "op_core.malm" :as op :zig "op_core_malm")
+
+(defenum KeyKind u8
+  [:none
+   :char
+   :enter
+   :esc
+   :tab
+   :backtab
+   :backspace
+   :delete
+   :up
+   :down
+   :left
+   :right
+   :pgup
+   :pgdown
+   :home
+   :end
+   :f1
+   :f12])
+
+(defenum ActionId u8
+  [:noop
+   :quit
+   :cancel
+   :expand-status
+   :open-help
+   :suspend-app
+   :focus-next-pane
+   ;; Navigation
+   :move-up
+   :move-down
+   :page-up
+   :page-down
+   :half-page-up
+   :half-page-down
+   :go-to-top
+   :go-to-bottom
+   :scroll-left
+   :scroll-right
+   :jump-to-parent
+   :jump-to-children
+   :jump-to-wc
+   ;; Preview
+   :preview-toggle
+   :preview-toggle-bottom
+   :preview-expand
+   :preview-shrink
+   :preview-scroll-up
+   :preview-scroll-down
+   :preview-half-page-up
+   :preview-half-page-down
+   ;; Revisions core
+   :refresh
+   :toggle-select
+   :open-details
+   :open-inline-describe
+   :open-evolog
+   :open-bookmarks
+   :open-git
+   :open-oplog
+   :open-annotation
+   :open-command-history
+   :revset-edit
+   :quick-search
+   :quick-search-next
+   :quick-search-prev
+   :file-search-toggle
+   :exec-jj
+   :exec-shell
+   ;; Revision operations
+   :rev-new
+   :rev-new-between
+   :rev-commit
+   :rev-edit
+   :rev-force-edit
+   :rev-diff-edit
+   :rev-describe
+   :rev-split
+   :rev-split-parallel
+   :rev-diff
+   :rev-diff-range
+   :rev-open-abandon
+   :rev-open-rebase
+   :rev-open-squash
+   :rev-open-revert
+   :rev-open-duplicate
+   :rev-open-absorb
+   :rev-open-set-parents
+   :rev-open-set-bookmark
+   :open-undo
+   :open-redo
+   ;; Sub-mode controls
+   :apply
+   :force-apply
+   :rebase-src-rev
+   :rebase-src-branch
+   :rebase-src-source
+   :rebase-dst-onto
+   :rebase-dst-after
+   :rebase-dst-before
+   :rebase-dst-insert
+   :rebase-skip-emptied
+   :squash-keep-emptied
+   :squash-use-dest-msg
+   :squash-interactive
+   :toggle-descendants
+   :toggle-wrap
+   :toggle-presentation
+   :prev-file
+   :next-file
+   :prev-rev
+   :next-rev
+   :select-up
+   :select-down
+   :annot-add
+   :annot-delete
+   :annot-copy
+   :annot-clear
+   :annot-comment-picker
+   :target-picker
+   :details-restore
+   :details-invert-select
+   :bm-move
+   :bm-delete
+   :bm-forget
+   :bm-track
+   :bm-untrack
+   :git-push
+   :git-fetch
+   :cycle-remote
+   :cycle-remote-back
+   :oplog-restore
+   :oplog-revert
+   :confirm-prev
+   :confirm-next
+   :confirm-yes
+   :filter-open
+   :text-input
+   :text-newline
+   :text-backspace
+   :text-delete
+   :text-left
+   :text-right
+   :text-home
+   :text-end
+   :text-clear
+   :text-tab
+   :text-backtab
+   ;; Built-in user workflow actions (ported from desktop/configs/jjui/config.lua)
+   :stacks-rebase-all
+   :workspace-remove
+   :repos-pick
+   :repos-next
+   :repos-prev
+   :repos-pending])
+
+(defn- ^:total ^ActionId dispatch-preview-hotkey
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt]
+  (if (and ctrl (and (not alt) (= kind :char)))
+    (cond
+      (= ch 104u32) :preview-expand       ;; ctrl+h
+      (= ch 108u32) :preview-shrink       ;; ctrl+l
+      (= ch 112u32) :preview-scroll-up    ;; ctrl+p
+      (= ch 110u32) :preview-scroll-down  ;; ctrl+n
+      (= ch 117u32) :preview-half-page-up ;; ctrl+u
+      (= ch 100u32) :preview-half-page-down ;; ctrl+d
+      :else :noop)
+    :noop))
+
+(defn- ^:total ^ActionId dispatch-text-input
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt ^bool multiline]
+  (if (= kind :esc)
+    :cancel
+    (if (and ctrl (and (= kind :char) (= ch 99u32))) ;; ctrl+c
+      :cancel
+      (if (and alt (= kind :enter))
+        :apply
+        (if (and ctrl (and (= kind :char) (= ch 115u32))) ;; ctrl+s
+          :apply
+          (if (and ctrl (and (= kind :char) (= ch 120u32))) ;; ctrl+x
+            :text-clear
+            (if (and ctrl (and (= kind :char) (= ch 112u32))) ;; ctrl+p
+              :move-up
+              (if (and ctrl (and (= kind :char) (= ch 110u32))) ;; ctrl+n
+                :move-down
+                (match kind
+                  :enter (if multiline :text-newline :apply)
+                  :backspace :text-backspace
+                  :delete :text-delete
+                  :left :text-left
+                  :right :text-right
+                  :up :move-up
+                  :down :move-down
+                  :home :text-home
+                  :end :text-end
+                  :tab :text-tab
+                  :backtab :text-backtab
+                  :char (if (and (not ctrl) (not alt)) :text-input :noop)
+                  :none :noop
+                  :esc :cancel
+                  :pgup :page-up
+                  :pgdown :page-down
+                  :f1 :noop
+                  :f12 :noop)))))))))
+
+(defn- ^:total ^ActionId dispatch-common-nav
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt]
+  (if (or ctrl alt)
+    :noop
+    (match kind
+      :up :move-up
+      :down :move-down
+      :pgup :page-up
+      :pgdown :page-down
+      :home :go-to-top
+      :end :go-to-bottom
+      :char (cond
+              (= ch 107u32) :move-up    ;; k
+              (= ch 106u32) :move-down  ;; j
+              (= ch 64u32) :jump-to-wc  ;; @
+              :else :noop)
+      :none :noop
+      :enter :noop
+      :esc :noop
+      :tab :noop
+      :backtab :noop
+      :backspace :noop
+      :delete :noop
+      :left :noop
+      :right :noop
+      :f1 :noop
+      :f12 :noop)))
+
+(defn- ^:total ^ActionId dispatch-confirm [^KeyKind kind ^u32 ch ^bool alt]
+  (match kind
+    :esc :cancel
+    :enter (if alt :force-apply :apply)
+    :left :confirm-prev
+    :right :confirm-next
+    :char (cond
+            (= ch 104u32) :confirm-prev ;; h
+            (= ch 108u32) :confirm-next ;; l
+            (= ch 121u32) :confirm-yes  ;; y
+            (= ch 110u32) :cancel       ;; n
+            :else :noop)
+    :none :noop
+    :tab :confirm-next
+    :backtab :confirm-prev
+    :backspace :noop
+    :delete :noop
+    :up :noop
+    :down :noop
+    :pgup :noop
+    :pgdown :noop
+    :home :noop
+    :end :noop
+    :f1 :noop
+    :f12 :noop))
+
+(defn- ^:total ^ActionId dispatch-dialog
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt ^op/OverlayKind ov]
+  (if (op/is-text-input-overlay ov)
+    (dispatch-text-input kind ch ctrl alt
+                         (or (= ov :inline-describe) (= ov :annotation-editor)))
+    (if (or (= ov :confirm) (or (= ov :inline-describe-confirm) (= ov :annotation-confirm)))
+      (dispatch-confirm kind ch alt)
+      (if (= kind :esc)
+        :cancel
+        (if (= kind :enter)
+          :apply
+          (if (and (= kind :char) (and (not ctrl) (and (not alt) (= ch 63u32)))) ;; ?
+            :expand-status
+            (match ov
+              :bookmarks
+              (cond
+                (= kind :tab) :cycle-remote
+                (= kind :backtab) :cycle-remote-back
+                (and (= kind :char) (and (not ctrl) (not alt)))
+                (cond
+                  (= ch 107u32) :move-up
+                  (= ch 106u32) :move-down
+                  (= ch 109u32) :bm-move
+                  (= ch 100u32) :bm-delete
+                  (= ch 102u32) :bm-forget
+                  (= ch 116u32) :bm-track
+                  (= ch 117u32) :bm-untrack
+                  (= ch 47u32) :filter-open
+                  :else :noop)
+                :else (dispatch-common-nav kind ch ctrl alt))
+
+              :git
+              (cond
+                (= kind :tab) :cycle-remote
+                (= kind :backtab) :cycle-remote-back
+                (and (= kind :char) (and (not ctrl) (not alt)))
+                (cond
+                  (= ch 107u32) :move-up
+                  (= ch 106u32) :move-down
+                  (= ch 112u32) :git-push
+                  (= ch 102u32) :git-fetch
+                  (= ch 47u32) :filter-open
+                  :else :noop)
+                :else (dispatch-common-nav kind ch ctrl alt))
+
+              :choose
+              (if (and (= kind :char) (and (not ctrl) (and (not alt) (= ch 47u32))))
+                :filter-open
+                (dispatch-common-nav kind ch ctrl alt))
+
+              :help
+              (cond
+                (and (= kind :char) (and (not ctrl) (and (not alt) (= ch 103u32)))) :go-to-top
+                (and (= kind :char) (and (not ctrl) (and (not alt) (= ch 71u32)))) :go-to-bottom
+                (and (= kind :char) (and (not ctrl) (and (not alt) (= ch 47u32)))) :filter-open
+                :else (dispatch-common-nav kind ch ctrl alt))
+
+              ;; Other dialog variants already handled above
+              :none :noop
+              :details :noop
+              :inline-describe :noop
+              :inline-describe-confirm :noop
+              :rebase :noop
+              :squash :noop
+              :revert :noop
+              :duplicate :noop
+              :abandon :noop
+              :absorb :noop
+              :set-parents :noop
+              :new-between :noop
+              :diff-range :noop
+              :set-bookmark :noop
+              :revset-edit :noop
+              :quick-search-input :noop
+              :confirm :noop
+              :exec-jj :noop
+              :exec-shell :noop
+              :password :noop
+              :file-search :noop
+              :target-picker :noop
+              :annotation-editor :noop
+              :annotation-confirm :noop)))))))
+
+(defn- ^:total ^ActionId dispatch-revisions-op
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt ^op/OverlayKind ov]
+  (if (= kind :esc)
+    :cancel
+    (if (= kind :enter)
+      (if alt :force-apply :apply)
+      (if (and (= kind :char) (and (not ctrl) (not alt)))
+        (match ov
+          :rebase
+          (cond
+            (= ch 114u32) :rebase-src-rev      ;; r
+            (= ch 66u32) :rebase-src-branch    ;; B
+            (= ch 115u32) :rebase-src-source   ;; s
+            (= ch 111u32) :rebase-dst-onto     ;; o
+            (= ch 97u32) :rebase-dst-after     ;; a
+            (= ch 98u32) :rebase-dst-before    ;; b
+            (= ch 105u32) :rebase-dst-insert   ;; i
+            (= ch 101u32) :rebase-skip-emptied ;; e
+            (= ch 116u32) :target-picker       ;; t
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :squash
+          (cond
+            (= ch 101u32) :squash-keep-emptied ;; e
+            (= ch 100u32) :squash-use-dest-msg ;; d
+            (= ch 105u32) :squash-interactive  ;; i
+            (= ch 116u32) :target-picker       ;; t
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :revert
+          (cond
+            (= ch 111u32) :rebase-dst-onto
+            (= ch 97u32) :rebase-dst-after
+            (= ch 98u32) :rebase-dst-before
+            (= ch 105u32) :rebase-dst-insert
+            (= ch 116u32) :target-picker
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :duplicate
+          (cond
+            (= ch 111u32) :rebase-dst-onto
+            (= ch 97u32) :rebase-dst-after
+            (= ch 98u32) :rebase-dst-before
+            (= ch 105u32) :rebase-dst-insert
+            (= ch 116u32) :target-picker
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :abandon
+          (cond
+            (= ch 32u32) :toggle-select
+            (= ch 115u32) :toggle-descendants
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :absorb
+          (cond
+            (= ch 32u32) :toggle-select
+            (= ch 115u32) :toggle-descendants
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :set-parents
+          (if (= ch 32u32)
+            :toggle-select
+            (dispatch-common-nav kind ch ctrl alt))
+
+          :new-between
+          (if (= ch 32u32)
+            :toggle-select
+            (dispatch-common-nav kind ch ctrl alt))
+
+          :diff-range
+          (cond
+            (= ch 120u32) :toggle-select ;; x swap
+            (= ch 116u32) :target-picker
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :details
+          (cond
+            (= ch 104u32) :cancel              ;; h
+            (= ch 100u32) :rev-diff            ;; d
+            (= ch 32u32) :toggle-select        ;; space
+            (= ch 109u32) :toggle-select       ;; m
+            (= ch 105u32) :details-invert-select ;; i
+            (= ch 115u32) :rev-split           ;; s
+            (= ch 83u32) :rev-open-squash      ;; S
+            (= ch 114u32) :details-restore     ;; r
+            (= ch 65u32) :rev-open-absorb      ;; A
+            (= ch 112u32) :preview-toggle      ;; p
+            (= ch 80u32) :preview-toggle-bottom ;; P
+            (= ch 47u32) :filter-open          ;; /
+            (= ch 63u32) :expand-status        ;; ?
+            (= ch 113u32) :quit                ;; q
+            :else (dispatch-common-nav kind ch ctrl alt))
+
+          :none :noop
+          :inline-describe :noop
+          :inline-describe-confirm :noop
+          :set-bookmark :noop
+          :revset-edit :noop
+          :quick-search-input :noop
+          :bookmarks :noop
+          :git :noop
+          :choose :noop
+          :confirm :noop
+          :help :noop
+          :exec-jj :noop
+          :exec-shell :noop
+          :password :noop
+          :file-search :noop
+          :target-picker :noop
+          :annotation-editor :noop
+          :annotation-confirm :noop)
+        (if (and (= ov :details) (= kind :left))
+          :cancel
+          (if (and (= ov :details) (and ctrl (and (= kind :char) (= ch 114u32))))
+            :refresh
+            (dispatch-common-nav kind ch ctrl alt)))))))
+
+(defn- ^:total ^ActionId dispatch-diff
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt]
+  (if (= kind :esc)
+    :cancel
+    (if (and ctrl (not alt))
+      (if (= kind :char)
+        (cond
+          (= ch 117u32) :half-page-up
+          (= ch 100u32) :half-page-down
+          (= ch 116u32) :target-picker
+          :else :noop)
+        :noop)
+      (if (not alt)
+        (match kind
+          :up :move-up
+          :down :move-down
+          :left :scroll-left
+          :right :scroll-right
+          :pgup :page-up
+          :pgdown :page-down
+          :home :go-to-top
+          :end :go-to-bottom
+          :char (cond
+                  (= ch 113u32) :quit          ;; q
+                  (= ch 107u32) :move-up       ;; k
+                  (= ch 106u32) :move-down     ;; j
+                  (= ch 104u32) :scroll-left   ;; h
+                  (= ch 108u32) :scroll-right  ;; l
+                  (= ch 98u32) :page-up        ;; b
+                  (= ch 102u32) :page-down     ;; f
+                  (= ch 32u32) :page-down      ;; space
+                  (= ch 117u32) :half-page-up  ;; u
+                  (= ch 100u32) :half-page-down ;; d
+                  (= ch 103u32) :go-to-top     ;; g
+                  (= ch 71u32) :go-to-bottom   ;; G
+                  (= ch 119u32) :toggle-wrap   ;; w
+                  (= ch 91u32) :prev-file      ;; [
+                  (= ch 93u32) :next-file      ;; ]
+                  (= ch 63u32) :expand-status  ;; ?
+                  :else :noop)
+          :none :noop
+          :enter :noop
+          :esc :cancel
+          :tab :noop
+          :backtab :noop
+          :backspace :noop
+          :delete :noop
+          :f1 :noop
+          :f12 :noop)
+        :noop))))
+
+(defn- ^:total ^ActionId dispatch-annotation
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt]
+  (if (= kind :esc)
+    :cancel
+    (if (and ctrl (not alt))
+      (if (= kind :char)
+        (cond
+          (= ch 117u32) :half-page-up
+          (= ch 100u32) :half-page-down
+          (= ch 116u32) :target-picker
+          :else :noop)
+        :noop)
+      (if (not alt)
+        (match kind
+          :up :move-up
+          :down :move-down
+          :left :scroll-left
+          :right :scroll-right
+          :pgup :page-up
+          :pgdown :page-down
+          :home :go-to-top
+          :end :go-to-bottom
+          :char (cond
+                  (= ch 113u32) :quit
+                  (= ch 107u32) :move-up
+                  (= ch 106u32) :move-down
+                  (= ch 75u32) :select-up       ;; K
+                  (= ch 74u32) :select-down     ;; J
+                  (= ch 104u32) :scroll-left
+                  (= ch 108u32) :scroll-right
+                  (= ch 98u32) :page-up
+                  (= ch 102u32) :page-down
+                  (= ch 32u32) :page-down
+                  (= ch 117u32) :half-page-up
+                  (= ch 100u32) :half-page-down
+                  (= ch 103u32) :go-to-top
+                  (= ch 71u32) :go-to-bottom
+                  (= ch 119u32) :toggle-wrap
+                  (= ch 118u32) :toggle-presentation ;; v
+                  (= ch 91u32) :prev-file       ;; [
+                  (= ch 93u32) :next-file       ;; ]
+                  (= ch 123u32) :prev-rev       ;; {
+                  (= ch 125u32) :next-rev       ;; }
+                  (= ch 99u32) :annot-add       ;; c
+                  (= ch 120u32) :annot-delete   ;; x
+                  (= ch 121u32) :annot-copy     ;; y
+                  (= ch 88u32) :annot-clear     ;; X
+                  (= ch 116u32) :annot-comment-picker ;; t
+                  (= ch 63u32) :expand-status   ;; ?
+                  :else :noop)
+          :none :noop
+          :enter :noop
+          :esc :cancel
+          :tab :noop
+          :backtab :noop
+          :backspace :noop
+          :delete :noop
+          :f1 :noop
+          :f12 :noop)
+        :noop))))
+
+(defn- ^:total ^ActionId dispatch-oplog
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt ^bool has-qs]
+  (if (= kind :esc)
+    :cancel
+    (if (and (= kind :char) (and (not ctrl) (not alt)))
+      (cond
+        (= ch 113u32) :quit
+        (= ch 100u32) :rev-diff
+        (= ch 114u32) :oplog-restore
+        (= ch 82u32) :oplog-revert
+        (= ch 112u32) :preview-toggle
+        (= ch 80u32) :preview-toggle-bottom
+        (= ch 47u32) :quick-search
+        (= ch 63u32) :expand-status
+        (and has-qs (= ch 39u32)) :quick-search-next
+        (and has-qs (= ch 34u32)) :quick-search-prev
+        :else (dispatch-common-nav kind ch ctrl alt))
+      (dispatch-common-nav kind ch ctrl alt))))
+
+(defn- ^:total ^ActionId dispatch-evolog
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt]
+  (if (= kind :esc)
+    :cancel
+    (if (= kind :enter)
+      :apply
+      (if (and (= kind :char) (and (not ctrl) (not alt)))
+        (cond
+          (= ch 113u32) :quit
+          (= ch 100u32) :rev-diff
+          (= ch 114u32) :oplog-restore
+          (= ch 115u32) :rev-split
+          (= ch 112u32) :preview-toggle
+          (= ch 80u32) :preview-toggle-bottom
+          (= ch 63u32) :expand-status
+          :else (dispatch-common-nav kind ch ctrl alt))
+        (dispatch-common-nav kind ch ctrl alt)))))
+
+(defn- ^:total ^ActionId dispatch-cmd-history
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt]
+  (if (= kind :esc)
+    :cancel
+    (if (and (= kind :char) (and (not ctrl) (not alt)))
+      (cond
+        (= ch 87u32) :cancel ;; W
+        (= ch 113u32) :quit
+        :else (dispatch-common-nav kind ch ctrl alt))
+      (dispatch-common-nav kind ch ctrl alt))))
+
+(defn- ^:total ^ActionId dispatch-revisions
+  [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt ^bool has-qs]
+  (cond
+    (= kind :esc) :cancel
+    (= kind :f12) :repos-pending
+    (= kind :enter) :open-inline-describe
+    (= kind :right) :open-details
+    (= kind :tab) :focus-next-pane
+
+    ;; Ctrl chords
+    (and ctrl (and (not alt) (= kind :char)))
+    (cond
+      (= ch 114u32) :refresh            ;; ctrl+r
+      (= ch 116u32) :file-search-toggle ;; ctrl+t
+      (= ch 122u32) :suspend-app        ;; ctrl+z
+      (= ch 99u32) :quit                ;; ctrl+c
+      :else :noop)
+
+    ;; Alt chords
+    (and alt (and (not ctrl) (= kind :char)))
+    (cond
+      (= ch 114u32) :stacks-rebase-all  ;; alt+r (built-in user action)
+      (= ch 101u32) :rev-force-edit     ;; alt+e
+      (= ch 100u32) :rev-diff-range     ;; alt+d
+      (= ch 110u32) :rev-new-between    ;; alt+n
+      (= ch 115u32) :rev-split-parallel ;; alt+s
+      :else :noop)
+
+    ;; Plain chars
+    (and (not ctrl) (and (not alt) (= kind :char)))
+    (cond
+      (= ch 113u32) :quit                  ;; q
+      (= ch 63u32) :expand-status          ;; ?
+      (= ch 32u32) :toggle-select          ;; space
+      (= ch 108u32) :open-details          ;; l
+      (= ch 74u32) :jump-to-parent         ;; J
+      (= ch 75u32) :jump-to-children       ;; K
+      (= ch 112u32) :preview-toggle        ;; p
+      (= ch 80u32) :preview-toggle-bottom  ;; P
+      (= ch 76u32) :revset-edit            ;; L
+      (= ch 47u32) :quick-search           ;; /
+      (and has-qs (= ch 39u32)) :quick-search-next ;; '
+      (and has-qs (= ch 34u32)) :quick-search-prev ;; "
+      (= ch 118u32) :open-evolog           ;; v
+      (= ch 98u32) :open-bookmarks         ;; b
+      (= ch 103u32) :open-git              ;; g
+      (= ch 111u32) :open-oplog            ;; o
+      (= ch 67u32) :open-annotation        ;; C
+      (= ch 87u32) :open-command-history   ;; W
+      (= ch 58u32) :exec-jj                ;; :
+      (= ch 36u32) :exec-shell             ;; $
+      (= ch 114u32) :rev-open-rebase       ;; r
+      (= ch 83u32) :rev-open-squash        ;; S
+      (= ch 77u32) :rev-open-set-parents   ;; M
+      (= ch 82u32) :rev-open-revert        ;; R
+      (= ch 121u32) :rev-open-duplicate    ;; y
+      (= ch 100u32) :rev-diff              ;; d
+      (= ch 97u32) :rev-open-abandon       ;; a
+      (= ch 110u32) :rev-new               ;; n
+      (= ch 115u32) :rev-split             ;; s
+      (= ch 66u32) :rev-open-set-bookmark  ;; B
+      (= ch 68u32) :rev-describe           ;; D
+      (= ch 101u32) :rev-edit              ;; e
+      (= ch 99u32) :rev-commit             ;; c
+      (= ch 69u32) :rev-diff-edit          ;; E
+      (= ch 65u32) :rev-open-absorb        ;; A
+      (= ch 117u32) :open-undo             ;; u
+      (= ch 85u32) :open-redo              ;; U
+      ;; Built-in user workflow actions (from desktop/configs/jjui/config.lua)
+      (= ch 88u32) :workspace-remove       ;; X (shift+x)
+      (= ch 119u32) :repos-pick            ;; w
+      (= ch 93u32) :repos-next             ;; ]
+      (= ch 91u32) :repos-prev             ;; [
+      :else (dispatch-common-nav kind ch ctrl alt))
+
+    :else (dispatch-common-nav kind ch ctrl alt)))
+
+(defn ^:total ^ActionId dispatch-key
+  [^KeyKind kind
+   ^u32 ch
+   ^bool ctrl
+   ^bool alt
+   ^op/ViewKind view
+   ^op/OverlayKind overlay
+   ^bool status-expanded
+   ^bool preview-visible
+   ^bool has-quick-search]
+  {:ensures {:quit-never-in-text-input
+             (if (op/is-text-input-overlay overlay) (not= % :quit) true)
+             :diff-blocks-preview-scroll
+             (if (= view :diff)
+               (and (not= % :preview-scroll-down) (not= % :preview-scroll-up))
+               true)
+             :diff-blocks-f1-help
+             (if (and (= view :diff) (= kind :f1))
+               (not= % :open-help)
+               true)
+             :dialog-blocks-rev-new
+             (if (op/is-dialog-overlay overlay)
+               (not= % :rev-new)
+               true)}}
+  (if (and status-expanded (= kind :esc))
+    :cancel
+    (if (and (= kind :f1) (op/can-open-help view overlay))
+      :open-help
+      (if (op/is-dialog-overlay overlay)
+        (dispatch-dialog kind ch ctrl alt overlay)
+        (let [^ActionId prev-act (if (op/preview-hotkeys-active view overlay preview-visible)
+                                   (dispatch-preview-hotkey kind ch ctrl alt)
+                                   :noop)]
+          (if (not= prev-act :noop)
+            prev-act
+            (if (not= overlay :none)
+              (dispatch-revisions-op kind ch ctrl alt overlay)
+              (match view
+                :revisions (dispatch-revisions kind ch ctrl alt has-quick-search)
+                :diff (dispatch-diff kind ch ctrl alt)
+                :annotation (dispatch-annotation kind ch ctrl alt)
+                :oplog (dispatch-oplog kind ch ctrl alt has-quick-search)
+                :evolog (dispatch-evolog kind ch ctrl alt)
+                :command-history (dispatch-cmd-history kind ch ctrl alt)))))))))

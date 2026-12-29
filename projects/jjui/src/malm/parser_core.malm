@@ -1,0 +1,120 @@
+;; parser_core.malm — ANSI SGR/OSC state machine, 8-col tab expansion, oplog hex ID,
+;; and jj log graph gutter rune classification.
+
+(defenum AnsiState u8
+  [:normal
+   :esc
+   :csi
+   :osc
+   :osc-esc])
+
+(defstruct AnsiStep
+  [^AnsiState next
+   ^bool visible]
+  {:defaults {:next :normal :visible false}})
+
+(defn ^:total ^AnsiStep ansi-step [^AnsiState st ^u8 b]
+  {:ensures {:esc-byte-never-visible (if (= b 27u8) (not (. % :visible)) true)}}
+  (match st
+    :normal
+    (if (= b 27u8)
+      (AnsiStep :esc false)
+      (AnsiStep :normal true))
+
+    :esc
+    (if (= b 91u8) ;; '['
+      (AnsiStep :csi false)
+      (if (= b 93u8) ;; ']'
+        (AnsiStep :osc false)
+        (AnsiStep :normal false)))
+
+    :csi
+    (if (and (>= b 64u8) (<= b 126u8)) ;; '@' .. '~' final byte
+      (AnsiStep :normal false)
+      (AnsiStep :csi false))
+
+    :osc
+    (if (= b 7u8) ;; BEL
+      (AnsiStep :normal false)
+      (if (= b 27u8) ;; ESC (start of ST)
+        (AnsiStep :osc-esc false)
+        (AnsiStep :osc false)))
+
+    :osc-esc
+    (if (= b 92u8) ;; '\'
+      (AnsiStep :normal false)
+      (AnsiStep :osc false))))
+
+(defn ^:total ^u16 tab-advance [^u16 col]
+  {:requires [(<= col 4096u16)]
+   :ensures {:range (and (>= % 1u16) (<= % 8u16))
+             :aligns-to-8 (= (rem (+ col %) 8u16) 0u16)}}
+  (- 8u16 (rem col 8u16)))
+
+(defn ^:total ^bool is-hex-lower [^u8 b]
+  {:ensures {:digits-ok (if (and (>= b 48u8) (<= b 57u8)) % true)
+             :af-ok (if (and (>= b 97u8) (<= b 102u8)) % true)
+             :upper-rejected (if (and (>= b 65u8) (<= b 70u8)) (not %) true)}}
+  (or (and (>= b 48u8) (<= b 57u8))
+      (and (>= b 97u8) (<= b 102u8))))
+
+(defn ^:total ^bool is-op-id-valid [^(slice u8) s]
+  (if (not= (len s) 12usize)
+    false
+    (loop [^usize i 0usize] {:bound (- 12usize i)}
+      (if (< i 12usize)
+        (if (is-hex-lower (aget s i))
+          (recur (+ i 1usize))
+          false)
+        true))))
+
+(defenum GutterKind u8
+  [:other
+   :node
+   :elided
+   :extend
+   :stop
+   :carry])
+
+(defn ^:total ^GutterKind classify-gutter-cp [^u32 cp]
+  {:ensures {:at-is-node (if (= cp 64u32) (= % :node) true)
+             :tilde-is-elided (if (= cp 126u32) (= % :elided) true)
+             :vbar-is-extend (if (= cp 0x2502u32) (= % :extend) true)}}
+  (cond
+    ;; '@' (64), '○' (0x25CB), '◆' (0x25C6), '×' (0x00D7)
+    (or (= cp 64u32) (or (= cp 0x25CBu32) (or (= cp 0x25C6u32) (= cp 0x00D7u32))))
+    :node
+
+    ;; '~' (126)
+    (= cp 126u32)
+    :elided
+
+    ;; '│' (0x2502), '|' (124), '╭' (0x256D), '├' (0x251C), '┐' (0x2510),
+    ;; '┤' (0x2524), '┌' (0x250C), '╮' (0x256E), '┬' (0x252C), '┼' (0x253C),
+    ;; '+' (43), '\' (92), '.' (46)
+    (or (= cp 0x2502u32)
+        (or (= cp 124u32)
+            (or (= cp 0x256Du32)
+                (or (= cp 0x251Cu32)
+                    (or (= cp 0x2510u32)
+                        (or (= cp 0x2524u32)
+                            (or (= cp 0x250Cu32)
+                                (or (= cp 0x256Eu32)
+                                    (or (= cp 0x252Cu32)
+                                        (or (= cp 0x253Cu32)
+                                            (or (= cp 43u32) (or (= cp 92u32) (= cp 46u32)))))))))))))
+    :extend
+
+    ;; '╯' (0x256F), '╰' (0x2570), '└' (0x2514), '┴' (0x2534), '┘' (0x2518), '/' (47)
+    (or (= cp 0x256Fu32)
+        (or (= cp 0x2570u32)
+            (or (= cp 0x2514u32)
+                (or (= cp 0x2534u32)
+                    (or (= cp 0x2518u32) (= cp 47u32))))))
+    :stop
+
+    ;; '─' (0x2500), '-' (45)
+    (or (= cp 0x2500u32) (= cp 45u32))
+    :carry
+
+    :else :other))

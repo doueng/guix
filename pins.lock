@@ -122,13 +122,6 @@
   (rebuild "home"))
 
 (package
-  (name "jjui")
-  (version "0.10.14")
-  (hash "0xa4ivfs37z20pwbd5knsl3wk1v36p9hh0dda4jprzam5dg62rdm")
-  (check (github-release (repo "idursun/jjui") (prefix "v")))
-  (rebuild "home"))
-
-(package
   (name "jujutsu")
   (version "0.48.0")
   (hash "1n9xc23ii8r2rbvijwhbi379m77zkf5rb5pqp2xgcpkzndr6grvh")

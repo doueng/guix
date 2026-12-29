@@ -1,0 +1,158 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test", "virke_guard_test", "zig_build_script_test", "zig_fmt_test")
+load("//tools/malm:defs.bzl", "malm_library", "malm_zig_module")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["build.zig"])
+
+malm_library(
+    name = "op_core_malm_lib",
+    srcs = ["src/malm/op_core.malm"],
+    include_dirs = ["src/malm"],
+)
+
+MALM_STANDALONE = [
+    "sched_core",
+    "nav_core",
+    "layout_core",
+    "op_core",
+    "parser_core",
+]
+
+[
+    malm_zig_module(
+        name = name,
+        src = "src/malm/" + name + ".malm",
+        import_name = name + "_malm",
+        verify = True,
+        verify_args = [],
+    )
+    for name in MALM_STANDALONE
+]
+
+malm_zig_module(
+    name = "keymap_core",
+    src = "src/malm/keymap_core.malm",
+    deps = [":op_core_malm_lib"],
+    import_name = "keymap_core_malm",
+    include_dirs = ["src/malm"],
+    verify = True,
+    verify_args = [],
+    zig_deps = [":op_core"],
+    zig_import_names = {":op_core": "op_core_malm"},
+)
+
+JJUI_SRCS = [
+    "src/config.zig",
+    "src/jj.zig",
+    "src/osc7577.zig",
+    "src/parser.zig",
+    "src/term.zig",
+    "src/screen.zig",
+    "src/render.zig",
+    "src/app.zig",
+]
+
+JJUI_DEPS = [
+    ":sched_core",
+    ":nav_core",
+    ":layout_core",
+    ":op_core",
+    ":parser_core",
+    ":keymap_core",
+    "//projects/virke:malm_rt",
+    "//projects/virke:sys",
+]
+
+zig_binary(
+    name = "jjui",
+    main = "src/main.zig",
+    srcs = JJUI_SRCS,
+    deps = JJUI_DEPS,
+)
+
+zig_configure_binary(
+    name = "jjui_release",
+    actual = ":jjui",
+    mode = "release_safe",
+    tags = ["manual"],
+)
+
+zig_test(
+    name = "jjui_test",
+    main = "src/tests.zig",
+    srcs = JJUI_SRCS,
+    deps = JJUI_DEPS,
+)
+
+zig_build_script_test()
+
+snabb_only_test()
+
+virke_guard_test(
+    allow_paths = ["deps/virke"],
+    srcs = JJUI_SRCS + [
+        "build.zig",
+        "build.zig.zon",
+        "src/main.zig",
+        "src/tests.zig",
+    ],
+)
+
+zig_fmt_test(
+    srcs = JJUI_SRCS + [
+        "build.zig",
+        "src/main.zig",
+        "src/tests.zig",
+    ] + glob(["src/malm/*_malm.zig"]),
+    paths = [
+        "build.zig",
+        "src",
+    ],
+)
+
+test_hygiene_test(
+    max_poll_loops = 0,
+    max_thread_sleep = 0,
+    max_with_redefs = 0,
+)
+
+write_file(
+    name = "e2e_oracle_test_sh",
+    out = "e2e_oracle_test.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "unset WAYLAND_DISPLAY SEGEL_SOCKET SGTG2_SOCKET KAJ_SOCKET KAJ_PANE KAJ_NATIVE_FD OSC7577_TOKEN HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK",
+        'export JJUI_BIN="$PWD/$1"',
+        'export KAJ_BIN="$PWD/$2"',
+        'export REPO_ROOT="$PWD"',
+        'export PATH="{jj_dir}:{git_dir}:{snabb_dir}:/run/current-system/profile/bin:/usr/bin:/bin"'.format(
+            jj_dir = GUIX_PATHS["jj"].rsplit("/", 1)[0],
+            git_dir = GUIX_PATHS["git"].rsplit("/", 1)[0],
+            snabb_dir = GUIX_PATHS["snabb"].rsplit("/", 1)[0],
+        ),
+        'exec "{snabb}" projects/jjui/test/e2e_oracle.bb'.format(snabb = GUIX_PATHS["snabb"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "e2e_oracle_test",
+    size = "large",
+    srcs = [":e2e_oracle_test_sh"],
+    args = [
+        "$(location :jjui)",
+        "$(location //projects/kaj)",
+    ],
+    data = [
+        ":jjui",
+        "//projects/kaj",
+        "test/e2e_oracle.bb",
+    ],
+    tags = ["e2e", "local", "manual"],
+)

@@ -69,7 +69,8 @@
            "desktop/build/home/jjws-agy-test.bb" "desktop/build/home/jjws-owner-test.bb"]
    :checks ["snabb desktop/build/home/skal-jjws-test.bb" "snabb desktop/build/home/jjws-agy-test.bb" "snabb desktop/build/home/jjws-owner-test.bb"]}
   {:name "jjui workspaces"
-   :paths ["desktop/configs/jjui/**" "desktop/configs/jj/config.toml" "desktop/configs/skal/init.clj" "desktop/bin/jj-rebase-all"
+   :paths ["modules/engstrand/packages/jjui.scm"
+           "desktop/configs/jjui/**" "desktop/configs/jj/config.toml" "desktop/configs/skal/init.clj" "desktop/bin/jj-rebase-all"
            "desktop/build/home/jjui-workspaces-test.bb"]
    :checks ["snabb desktop/build/home/jjui-workspaces-test.bb"]}
   {:name "session path"
@@ -245,7 +246,7 @@
            "modules/engstrand/packages/{kaj,segel}.scm"]
    :slow ["snabb desktop/build/kaj/tab-focus-e2e.bb"]}
   {:name "resume"
-   :paths ["desktop/build/resume/**" "desktop/lib/resume.clj" "desktop/bin/jjui"
+   :paths ["desktop/build/resume/**" "desktop/lib/resume.clj"
            "desktop/lib/agy_resume.clj" "desktop/bin/agy-resume" "desktop/configs/antigravity/hooks.json"
            "desktop/pi/agent/extensions/kaj-resume.ts"]
    :checks ["cd desktop/build/resume && snabb test"]}

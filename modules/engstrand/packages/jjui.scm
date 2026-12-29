@@ -1,32 +1,53 @@
 (define-module (engstrand packages jjui)
-  #:use-module (engstrand packages pins)
-  #:use-module (gnu packages compression)
-  #:use-module (guix build-system copy)
-  #:use-module (guix download)
+  #:use-module (engstrand packages assets)
+  #:use-module (engstrand packages zig)
+  #:use-module (engstrand packages zig-helpers)
+  #:use-module (guix build-system gnu)
   #:use-module (guix gexp)
+  #:use-module ((guix licenses) #:prefix license:)
   #:use-module (guix packages)
-  #:use-module ((guix licenses) #:prefix license:))
+  #:export (jjui))
 
-(define jjui-version (pin 'jjui 'version))
+(define (jjui-source-dir)
+  (checkout-dir "JJUI_DIR" "jjui"))
+
+(define (path-has-dir? file dir)
+  (or (string-contains file (string-append "/" dir "/"))
+      (string-suffix? (string-append "/" dir) file)))
+
+(define (keep-jjui-file? file _stat)
+  (not (or (path-has-dir? file ".jj")
+           (path-has-dir? file ".git")
+           (path-has-dir? file ".zig-cache")
+           (path-has-dir? file "zig-out")
+           (path-has-dir? file "deps"))))
 
 (define-public jjui
   (package
     (name "jjui")
-    (version jjui-version)
-    (source
-     (origin
-       (method url-fetch)
-       (uri (string-append "https://github.com/idursun/jjui/releases/download/v"
-                           version "/jjui-" version "-linux-arm64.zip"))
-       (sha256
-        (base32 (pin 'jjui 'hash)))))
-    (build-system copy-build-system)
+    (version "0.1.0")
+    (source (local-file (jjui-source-dir) "jjui-src"
+                        #:recursive? #t
+                        #:select? keep-jjui-file?))
+    (build-system gnu-build-system)
     (supported-systems '("aarch64-linux"))
-    (native-inputs (list unzip))
+    (native-inputs (list zig-0.17))
     (arguments
-     (list #:install-plan
-           #~'((#$(string-append "jjui-" version "-linux-arm64") "bin/jjui"))))
-    (synopsis "Terminal user interface for Jujutsu")
-    (description "A terminal user interface for the Jujutsu version control system.")
-    (home-page "https://github.com/idursun/jjui")
+     (list
+      #:tests? #f
+      #:phases
+      #~(modify-phases %standard-phases
+          (delete 'configure)
+          (add-after 'unpack 'add-virke #$(add-virke-phase))
+          (replace 'build
+            (lambda _
+              (setenv "ZIG_GLOBAL_CACHE_DIR" "/tmp/jjui-zig-cache")
+              (setenv "ZIG_LOCAL_CACHE_DIR" "/tmp/jjui-zig-local")
+              (invoke "zig" "build" "-Drelease=true" "--prefix" #$output)))
+          (delete 'install))))
+    (synopsis "Zero-idle-wakeup Malm/Zig terminal user interface for Jujutsu")
+    (description "Terminal user interface for Jujutsu with Z3-verified Malm core
+modules, native OSC 7577 resume reporting, and blocking epoll event loop with
+0 Hz idle wakeups.")
+    (home-page "https://github.com/doueng/guix")
     (license license:expat)))
