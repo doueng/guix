@@ -3,6 +3,7 @@ const std = @import("std");
 const layout_core = @import("layout_core_malm");
 const nav_core = @import("nav_core_malm");
 const op_core = @import("op_core_malm");
+const prefix_index = @import("malm_prefix_index");
 const screen_mod = @import("screen.zig");
 const Screen = screen_mod.Screen;
 const Style = screen_mod.Style;
@@ -129,71 +130,24 @@ fn drawRevisions(scr: *Screen, app: *App, rect: layout_core.Rect) void {
         return;
     }
 
-    // Build flattened display lines (ensuring inline details render BEFORE elided lines,
-    // and inline describe renders right below commit header!).
-    var vlines: std.ArrayList(RenderLine) = .empty;
-    defer vlines.deinit(app.alloc);
+    // O(log N + H) virtual list rendering via prefix-sum offsets + Z3-verified
+    // malm_prefix_index.locate_offset (materializes only visible `rect.h` rows).
+    const offsets = app.ensureRevOffsets();
+    const n_revs = app.revisions.items.len;
+    const cur_valid = app.rev_cursor < n_revs;
+    const cur_idx: usize = if (cur_valid) app.rev_cursor else 0;
+    const has_op_marker: u64 = if (cur_valid and (app.overlay == .rebase or app.overlay == .squash or app.overlay == .revert or app.overlay == .duplicate or app.overlay == .abandon)) 1 else 0;
+    const cur_insert_at: usize = if (cur_valid) app.revisions.items[cur_idx].insertBeforeElidedIdx() else 0;
+    const extra_desc: u64 = if (cur_valid and cur_insert_at > 0 and (app.overlay == .inline_describe or app.overlay == .inline_describe_confirm)) app.inlineDescLineCount() else 0;
+    const extra_details: u64 = if (cur_valid and app.overlay == .details) app.details_files.items.len else 0;
+    const cur_extra: u64 = has_op_marker + extra_desc + extra_details;
 
-    var target_start: u32 = 0;
-    var target_end: u32 = 1;
-    var desc_cursor_vline: u32 = 0;
+    const total_lines_u64: u64 = if (offsets.len == n_revs + 1) offsets[n_revs] + cur_extra else 0;
+    const total_lines: u32 = @intCast(total_lines_u64);
+    const target_start: u32 = if (cur_valid and offsets.len == n_revs + 1) @intCast(offsets[cur_idx]) else 0;
+    const target_end: u32 = if (cur_valid and offsets.len == n_revs + 1) @intCast(offsets[cur_idx + 1] + cur_extra) else 1;
+    const desc_cursor_vline: u32 = if (extra_desc > 0) @intCast(@as(u64, target_start) + has_op_marker + 1 + app.inlineDescCursorLine()) else 0;
 
-    for (app.revisions.items, 0..) |*row, ridx| {
-        const is_cur = (ridx == app.rev_cursor);
-        const start_vl: u32 = @intCast(vlines.items.len);
-        const insert_at = row.insertBeforeElidedIdx();
-
-        // Optional operation target marker line before commit
-        if (is_cur and (app.overlay == .rebase or app.overlay == .squash or app.overlay == .revert or app.overlay == .duplicate or app.overlay == .abandon)) {
-            vlines.append(app.alloc, .{ .kind = .op_marker_line, .rev_idx = ridx }) catch {};
-        }
-
-        // Lines before elided marker
-        var li: usize = 0;
-        while (li < insert_at) : (li += 1) {
-            vlines.append(app.alloc, .{ .kind = .rev_line, .rev_idx = ridx, .sub_idx = li }) catch {};
-            // If inline describe is active on this revision, insert editor lines right after line 0 (header).
-            if (is_cur and li == 0 and (app.overlay == .inline_describe or app.overlay == .inline_describe_confirm)) {
-                const desc_lines = app.inlineDescLineCount();
-                const cur_line = app.inlineDescCursorLine();
-                var dl: usize = 0;
-                while (dl < desc_lines) : (dl += 1) {
-                    const is_cl = (dl == cur_line);
-                    if (is_cl) desc_cursor_vline = @intCast(vlines.items.len);
-                    vlines.append(app.alloc, .{
-                        .kind = .inline_desc_line,
-                        .rev_idx = ridx,
-                        .sub_idx = dl,
-                        .is_cursor_line = is_cl,
-                    }) catch {};
-                }
-            }
-        }
-
-        // Inline details file list renders BEFORE elided revisions marker!
-        if (is_cur and app.overlay == .details) {
-            for (app.details_files.items, 0..) |_, fi| {
-                vlines.append(app.alloc, .{
-                    .kind = .detail_file_line,
-                    .rev_idx = ridx,
-                    .sub_idx = fi,
-                    .is_cursor_line = (fi == app.details_cursor),
-                }) catch {};
-            }
-        }
-
-        // Remaining lines (including elided markers)
-        while (li < row.lines.items.len) : (li += 1) {
-            vlines.append(app.alloc, .{ .kind = .rev_line, .rev_idx = ridx, .sub_idx = li }) catch {};
-        }
-
-        if (is_cur) {
-            target_start = start_vl;
-            target_end = @intCast(vlines.items.len);
-        }
-    }
-
-    const total_lines: u32 = @intCast(vlines.items.len);
     if (app.overlay == .inline_describe or app.overlay == .inline_describe_confirm) {
         if (!app.desc_manual_scroll) {
             app.rev_scroll = nav_core.ensure_span_visible(
@@ -210,13 +164,94 @@ fn drawRevisions(scr: *Screen, app: *App, rect: layout_core.Rect) void {
         app.rev_scroll = nav_core.ensure_span_visible(app.rev_scroll, target_start, target_end, rect.h, total_lines);
     }
 
+    const scroll_u64: u64 = app.rev_scroll;
+    var start_ridx: usize = n_revs;
+    var skip_in_rev: u64 = 0;
+    if (offsets.len == n_revs + 1 and scroll_u64 < total_lines_u64) {
+        if (cur_valid and scroll_u64 >= target_start and scroll_u64 < target_end) {
+            start_ridx = cur_idx;
+            skip_in_rev = scroll_u64 - target_start;
+        } else {
+            const base_q = if (cur_valid and scroll_u64 >= target_end) scroll_u64 - cur_extra else scroll_u64;
+            if (prefix_index.locate_offset(offsets, base_q)) |hit| {
+                start_ridx = hit.idx;
+                skip_in_rev = hit.sub_offset;
+            }
+        }
+    }
+
+    var vlines: std.ArrayList(RenderLine) = .empty;
+    defer vlines.deinit(app.alloc);
+    vlines.ensureTotalCapacity(app.alloc, rect.h) catch {};
+
+    var ridx: usize = start_ridx;
+    while (ridx < n_revs and vlines.items.len < rect.h) : (ridx += 1) {
+        const row = &app.revisions.items[ridx];
+        const is_cur = (ridx == app.rev_cursor);
+        const insert_at = row.insertBeforeElidedIdx();
+        var emitted: u64 = 0;
+
+        if (is_cur and has_op_marker > 0) {
+            if (emitted >= skip_in_rev and vlines.items.len < rect.h) {
+                vlines.append(app.alloc, .{ .kind = .op_marker_line, .rev_idx = ridx }) catch {};
+            }
+            emitted += 1;
+        }
+
+        var li: usize = 0;
+        while (li < insert_at and vlines.items.len < rect.h) : (li += 1) {
+            if (emitted >= skip_in_rev and vlines.items.len < rect.h) {
+                vlines.append(app.alloc, .{ .kind = .rev_line, .rev_idx = ridx, .sub_idx = li }) catch {};
+            }
+            emitted += 1;
+            if (is_cur and li == 0 and (app.overlay == .inline_describe or app.overlay == .inline_describe_confirm)) {
+                const desc_lines = app.inlineDescLineCount();
+                const cur_line = app.inlineDescCursorLine();
+                var dl: usize = 0;
+                while (dl < desc_lines and vlines.items.len < rect.h) : (dl += 1) {
+                    if (emitted >= skip_in_rev and vlines.items.len < rect.h) {
+                        vlines.append(app.alloc, .{
+                            .kind = .inline_desc_line,
+                            .rev_idx = ridx,
+                            .sub_idx = dl,
+                            .is_cursor_line = (dl == cur_line),
+                        }) catch {};
+                    }
+                    emitted += 1;
+                }
+            }
+        }
+
+        if (is_cur and app.overlay == .details) {
+            for (app.details_files.items, 0..) |_, fi| {
+                if (vlines.items.len >= rect.h) break;
+                if (emitted >= skip_in_rev) {
+                    vlines.append(app.alloc, .{
+                        .kind = .detail_file_line,
+                        .rev_idx = ridx,
+                        .sub_idx = fi,
+                        .is_cursor_line = (fi == app.details_cursor),
+                    }) catch {};
+                }
+                emitted += 1;
+            }
+        }
+
+        while (li < row.lines.items.len and vlines.items.len < rect.h) : (li += 1) {
+            if (emitted >= skip_in_rev) {
+                vlines.append(app.alloc, .{ .kind = .rev_line, .rev_idx = ridx, .sub_idx = li }) catch {};
+            }
+            emitted += 1;
+        }
+        skip_in_rev = 0;
+    }
+
     const sel_bg: Color = if (app.cfg.selected_style.bg) |bg| .{ .rgb = bg } else .{ .ansi256 = 237 };
 
     var row_y: u16 = 0;
     while (row_y < rect.h) : (row_y += 1) {
-        const vl_idx = @as(usize, app.rev_scroll) + @as(usize, row_y);
-        if (vl_idx >= vlines.items.len) break;
-        const vl = vlines.items[vl_idx];
+        if (row_y >= vlines.items.len) break;
+        const vl = vlines.items[row_y];
         const rev = &app.revisions.items[vl.rev_idx];
         const y = rect.y + row_y;
         const is_cur = (vl.rev_idx == app.rev_cursor);

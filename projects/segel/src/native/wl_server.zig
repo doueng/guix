@@ -13,6 +13,7 @@ const xkb_text = @import("xkb_text.zig");
 const presence = @import("../hal/presence.zig");
 const seat_mod = @import("../input/seat.zig");
 const event_since = @import("wl_event_since.zig");
+const static_int_map = @import("malm_static_int_map");
 
 pub const MAX_CLIENTS = 32;
 pub const MAX_OBJECTS = 256;
@@ -1307,6 +1308,8 @@ pub const Client = struct {
     doomed: bool = false,
     errored: bool = false,
     objects: [MAX_OBJECTS]ObjEntry = @splat(.{}),
+    obj_index: static_int_map.StaticIntMap(u32, u16, 512, 512) = .{},
+    free_hint: u16 = 1,
     next_server_id: u32 = wire.wl_server_id_min,
     rx_buf: [16384]u8 = undefined,
     rx_len: usize = 0,
@@ -1323,6 +1326,7 @@ pub const Client = struct {
     pub fn init(fd: i32) Client {
         var cl: Client = .{ .used = true, .fd = fd, .pid = peerPid(fd) };
         cl.objects[0] = .{ .used = true, .id = 1, .kind = .display, .version = 1 };
+        _ = cl.obj_index.putNew(1, 0);
         return cl;
     }
 
@@ -1342,8 +1346,9 @@ pub const Client = struct {
     }
 
     pub fn findObj(self: *Client, id: u32) ?*ObjEntry {
-        for (&self.objects) |*o| if (o.used and o.id == id) return o;
-        return null;
+        const slot = self.obj_index.getPtr(id) orelse return null;
+        const o = &self.objects[slot.*];
+        return if (o.used and o.id == id) o else null;
     }
 
     pub fn findFirstObjOfKind(self: *const Client, kind: ObjKind) ?u32 {
@@ -1352,7 +1357,7 @@ pub const Client = struct {
     }
 
     fn newIdFree(self: *Client, id: u32) bool {
-        if (id != 0 and self.findObj(id) == null) return true;
+        if (id != 0 and !self.obj_index.contains(id)) return true;
         NativeWaylandServer.postError(self, 1, 0, "invalid new id");
         return false;
     }
@@ -1363,9 +1368,14 @@ pub const Client = struct {
 
     fn addObjGen(self: *Client, id: u32, kind: ObjKind, version: u32, slot_idx: u16, surface_gen: u48) bool {
         if (!self.newIdFree(id)) return false;
-        for (&self.objects) |*o| {
+        const start: usize = self.free_hint;
+        for (0..MAX_OBJECTS) |step| {
+            const idx = (start + step) % MAX_OBJECTS;
+            const o = &self.objects[idx];
             if (!o.used) {
+                if (!self.obj_index.putNew(id, @intCast(idx))) return false;
                 o.* = .{ .used = true, .id = id, .kind = kind, .version = version, .slot_idx = slot_idx, .surface_gen = surface_gen };
+                self.free_hint = @intCast((idx + 1) % MAX_OBJECTS);
                 return true;
             }
         }
@@ -1374,11 +1384,11 @@ pub const Client = struct {
 
     fn removeObj(self: *Client, id: u32) void {
         if (id <= 1) return;
-        for (&self.objects) |*o| {
-            if (o.used and o.id == id) {
-                o.* = .{};
-                break;
-            }
+        if (self.obj_index.getPtr(id)) |slot_ptr| {
+            const slot = slot_ptr.*;
+            self.objects[slot] = .{};
+            _ = self.obj_index.remove(id);
+            self.free_hint = slot;
         }
     }
 

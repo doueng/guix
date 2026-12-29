@@ -12,6 +12,7 @@ const segel_ipc = @import("segel_ipc.zig");
 const phone = @import("phone.zig");
 const kitty_gfx = @import("kitty_gfx.zig");
 const scrollback = @import("scrollback.zig");
+const dirty_clip = @import("malm_dirty_clip");
 
 pub fn argbToRgba(argb: u32) u32 {
     const a = (argb >> 24) & 0xFF;
@@ -420,6 +421,9 @@ pub const Pane = struct {
     row_wrapped: []bool = &.{},
     dirty_rows: [8]u64 = @splat(0),
     full_dirty: bool = true,
+    slot_dirty: dirty_clip.DirtySlots = .{},
+    last_sb_off: usize = 0,
+    last_had_sel: bool = false,
 
     osc_buf: [limits.osc7577_max_bytes]u8 = @splat(0),
     osc_len: usize = 0,
@@ -2007,6 +2011,7 @@ pub const Pane = struct {
 
     fn markRowDirty(self: *Pane, r: usize) void {
         if (r < sgtg2.MAX_ROWS) self.dirty_rows[r >> 6] |= (@as(u64, 1) << @intCast(r & 63));
+        self.slot_dirty = dirty_clip.dirty_mark_row(self.slot_dirty, r);
     }
 
     pub fn kittyKbFlags(self: *const Pane) u8 {
@@ -3190,8 +3195,16 @@ pub const Pane = struct {
         slot.meta.row_dirty = if (self.full_dirty) @splat(std.math.maxInt(u64)) else self.dirty_rows;
 
         const sb_off = self.viewOffset();
+        const had_sel = self.normalizedSelection() != null;
+        if (self.full_dirty or sb_off != self.last_sb_off or had_sel or self.last_had_sel) {
+            self.slot_dirty = dirty_clip.dirty_mark_all(self.slot_dirty);
+        }
+        self.last_sb_off = sb_off;
+        self.last_had_sel = had_sel;
+        const slot_idx: u8 = @intCast(self.writer.writing_slot orelse 0);
         var row_buf: scrollback.RowBuf = undefined;
         for (0..r_usize) |row| {
+            if (!dirty_clip.dirty_slot_needs_row(self.slot_dirty, slot_idx, row)) continue;
             const dst_row = row * c_usize;
             if (dst_row + c_usize > n) break;
             if (row < sb_off) {
@@ -3241,6 +3254,7 @@ pub const Pane = struct {
 
         const pub_full = self.full_dirty;
         const pub_dirty = slot.meta.row_dirty;
+        self.slot_dirty = dirty_clip.dirty_clear_slot(self.slot_dirty, slot_idx);
         const gen = self.writer.commitFrame();
         self.phone_client.onPaneUpdated(gen, pub_dirty, pub_full);
         self.full_dirty = false;

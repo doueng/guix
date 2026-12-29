@@ -1,6 +1,7 @@
 const std = @import("std");
 const sgtg2 = @import("sgtg2");
 const vt = @import("vt_malm");
+const byte_ring = @import("malm_byte_ring");
 
 const Cell = sgtg2.TermCell;
 
@@ -20,56 +21,46 @@ const flag_fill: u32 = 8;
 const fill_min = 4;
 const packed_max = 2 + MAX_COLS * (1 + 4 + 4 + 5 + 5);
 
+pub const BYTE_CAP: usize = 2 * 1024 * 1024;
+
 pub const Scrollback = struct {
-    gpa: std.mem.Allocator,
-    slots: [][]u8,
-    head: usize = 0,
+    ring: byte_ring.ByteRing(bool),
     count: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) !Scrollback {
-        return .{ .gpa = gpa, .slots = try gpa.alloc([]u8, LINES) };
+        return .{ .ring = try byte_ring.ByteRing(bool).init(gpa, LINES, BYTE_CAP) };
     }
 
     pub fn deinit(self: *Scrollback) void {
-        self.clear();
-        self.gpa.free(self.slots);
-    }
-
-    pub fn clear(self: *Scrollback) void {
-        for (0..self.count) |i| self.gpa.free(self.slot(i).*);
-        self.head = 0;
+        self.ring.deinit();
         self.count = 0;
     }
 
-    fn slot(self: *const Scrollback, i: usize) *[]u8 {
-        std.debug.assert(i < self.count);
-        return &self.slots[(self.head + LINES - self.count + i) % LINES];
+    pub fn clear(self: *Scrollback) void {
+        self.ring.clear();
+        self.count = 0;
     }
 
     pub fn push(self: *Scrollback, cells: []const Cell, wrapped: bool) bool {
         var buf: [packed_max]u8 = undefined;
-        const row = self.gpa.dupe(u8, pack(&buf, cells[0..@min(cells.len, MAX_COLS)], wrapped)) catch return false;
-        if (self.count == LINES) self.gpa.free(self.slots[self.head]) else self.count += 1;
-        self.slots[self.head] = row;
-        self.head = (self.head + 1) % LINES;
-        return true;
+        const packed_row = pack(&buf, cells[0..@min(cells.len, MAX_COLS)], wrapped);
+        const ok = self.ring.push(packed_row, wrapped);
+        self.count = self.ring.len();
+        return ok;
     }
 
     pub fn pop(self: *Scrollback, buf: *RowBuf) ?Row {
-        if (self.count == 0) return null;
-        const bytes = self.slot(self.count - 1).*;
-        defer self.gpa.free(bytes);
-        self.head = (self.head + LINES - 1) % LINES;
-        self.count -= 1;
-        return unpack(bytes, buf);
+        const item = self.ring.popNewest() orelse return null;
+        self.count = self.ring.len();
+        return unpack(item.data, buf);
     }
 
     pub fn read(self: *const Scrollback, i: usize, buf: *RowBuf) Row {
-        return unpack(self.slot(i).*, buf);
+        return unpack(self.ring.get(i).data, buf);
     }
 
     pub fn isWrapped(self: *const Scrollback, i: usize) bool {
-        return std.mem.readInt(u16, self.slot(i).*[0..2], .little) & wrapped_bit != 0;
+        return self.ring.get(i).meta;
     }
 };
 

@@ -13,20 +13,27 @@ pub const st_fence: State = 5;
 pub const st_tag: State = 6;
 
 const kw = struct {
-    const zig = [_][]const u8{ "const", "var", "fn", "pub", "return", "if", "else", "while", "for", "switch", "break", "continue", "try", "catch", "defer", "errdefer", "struct", "enum", "union", "error", "orelse", "and", "or", "comptime", "inline", "test", "export", "extern", "packed", "usingnamespace", "anytype", "unreachable", "noreturn", "callconv", "threadlocal", "align", "opaque", "suspend", "resume", "nosuspend", "asm", "volatile", "linksection", "allowzero" };
-    const python = [_][]const u8{ "def", "class", "return", "if", "elif", "else", "while", "for", "in", "not", "and", "or", "is", "import", "from", "as", "with", "try", "except", "finally", "raise", "pass", "break", "continue", "lambda", "yield", "global", "nonlocal", "assert", "del", "async", "await", "match", "case" };
-    const go = [_][]const u8{ "func", "package", "import", "return", "if", "else", "for", "range", "switch", "case", "default", "break", "continue", "go", "defer", "select", "chan", "map", "struct", "interface", "type", "var", "const", "fallthrough", "goto" };
-    const js = [_][]const u8{ "function", "const", "let", "var", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "new", "class", "extends", "import", "export", "from", "try", "catch", "finally", "throw", "async", "await", "typeof", "instanceof", "in", "of", "yield", "this", "super", "delete", "void", "interface", "type", "enum" };
-    const sh = [_][]const u8{ "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "return", "local", "export", "set", "exit", "end", "begin", "and", "or", "not", "switch" };
-    const c = [_][]const u8{ "int", "char", "void", "long", "short", "unsigned", "signed", "float", "double", "struct", "union", "enum", "typedef", "static", "const", "extern", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "goto", "sizeof", "volatile", "inline", "#include", "#define", "#if", "#ifdef", "#ifndef", "#endif", "#else" };
-    const nix = [_][]const u8{ "let", "in", "with", "rec", "inherit", "if", "then", "else", "assert", "import" };
-    const quint = [_][]const u8{ "module", "import", "const", "var", "val", "def", "pure", "action", "temporal", "run", "type", "if", "else", "all", "any", "nondet", "export", "from", "as", "and", "or", "not", "iff", "implies", "match" };
-    const lisp = [_][]const u8{ "def", "defn", "defn-", "defmacro", "defmulti", "defmethod", "defonce", "defprotocol", "defrecord", "deftype", "deftest", "fn", "let", "letfn", "loop", "recur", "if", "if-let", "if-not", "when", "when-let", "when-not", "when-some", "if-some", "cond", "condp", "case", "do", "doseq", "dotimes", "for", "try", "catch", "finally", "throw", "ns", "require", "import", "quote", "var", "binding", "and", "or", "not", "->", "->>", "some->", "cond->", "as->", "doto", "define", "lambda", "let*", "letrec", "begin", "set!", "defun", "defvar", "setq", "progn", "use-modules", "define-module", "define-public", "unless" };
-    const rust = [_][]const u8{ "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while", "Self" };
-    const constants = [_][]const u8{ "true", "false", "nil", "null", "None", "True", "False", "undefined", "NaN", "self" };
+    fn mapOf(comptime words: []const []const u8) std.StaticStringMap(void) {
+        comptime var kvs: [words.len]struct { []const u8 } = undefined;
+        inline for (words, 0..) |w, idx| kvs[idx] = .{w};
+        return std.StaticStringMap(void).initComptime(kvs);
+    }
+
+    const empty = std.StaticStringMap(void).initComptime(.{});
+    const zig = mapOf(&.{ "const", "var", "fn", "pub", "return", "if", "else", "while", "for", "switch", "break", "continue", "try", "catch", "defer", "errdefer", "struct", "enum", "union", "error", "orelse", "and", "or", "comptime", "inline", "test", "export", "extern", "packed", "usingnamespace", "anytype", "unreachable", "noreturn", "callconv", "threadlocal", "align", "opaque", "suspend", "resume", "nosuspend", "asm", "volatile", "linksection", "allowzero" });
+    const python = mapOf(&.{ "def", "class", "return", "if", "elif", "else", "while", "for", "in", "not", "and", "or", "is", "import", "from", "as", "with", "try", "except", "finally", "raise", "pass", "break", "continue", "lambda", "yield", "global", "nonlocal", "assert", "del", "async", "await", "match", "case" });
+    const go = mapOf(&.{ "func", "package", "import", "return", "if", "else", "for", "range", "switch", "case", "default", "break", "continue", "go", "defer", "select", "chan", "map", "struct", "interface", "type", "var", "const", "fallthrough", "goto" });
+    const js = mapOf(&.{ "function", "const", "let", "var", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "new", "class", "extends", "import", "export", "from", "try", "catch", "finally", "throw", "async", "await", "typeof", "instanceof", "in", "of", "yield", "this", "super", "delete", "void", "interface", "type", "enum" });
+    const sh = mapOf(&.{ "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "return", "local", "export", "set", "exit", "end", "begin", "and", "or", "not", "switch" });
+    const c = mapOf(&.{ "int", "char", "void", "long", "short", "unsigned", "signed", "float", "double", "struct", "union", "enum", "typedef", "static", "const", "extern", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "goto", "sizeof", "volatile", "inline", "#include", "#define", "#if", "#ifdef", "#ifndef", "#endif", "#else" });
+    const nix = mapOf(&.{ "let", "in", "with", "rec", "inherit", "if", "then", "else", "assert", "import" });
+    const quint = mapOf(&.{ "module", "import", "const", "var", "val", "def", "pure", "action", "temporal", "run", "type", "if", "else", "all", "any", "nondet", "export", "from", "as", "and", "or", "not", "iff", "implies", "match" });
+    const lisp = mapOf(&.{ "def", "defn", "defn-", "defmacro", "defmulti", "defmethod", "defonce", "defprotocol", "defrecord", "deftype", "deftest", "fn", "let", "letfn", "loop", "recur", "if", "if-let", "if-not", "when", "when-let", "when-not", "when-some", "if-some", "cond", "condp", "case", "do", "doseq", "dotimes", "for", "try", "catch", "finally", "throw", "ns", "require", "import", "quote", "var", "binding", "and", "or", "not", "->", "->>", "some->", "cond->", "as->", "doto", "define", "lambda", "let*", "letrec", "begin", "set!", "defun", "defvar", "setq", "progn", "use-modules", "define-module", "define-public", "unless" });
+    const rust = mapOf(&.{ "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while", "Self" });
+    const constants = mapOf(&.{ "true", "false", "nil", "null", "None", "True", "False", "undefined", "NaN", "self" });
 };
 
-fn keywords(l: Lang) []const []const u8 {
+fn keywords(l: Lang) *const std.StaticStringMap(void) {
     return switch (l) {
         .zig => &kw.zig,
         .python => &kw.python,
@@ -38,7 +45,7 @@ fn keywords(l: Lang) []const []const u8 {
         .quint => &kw.quint,
         .rust => &kw.rust,
         .clojure, .scheme, .elisp => &kw.lisp,
-        else => &.{},
+        else => &kw.empty,
     };
 }
 
@@ -67,9 +74,8 @@ fn isLispSym(c: u8) bool {
     return !(c == ' ' or c == '\t' or c == '(' or c == ')' or c == '[' or c == ']' or c == '{' or c == '}' or c == '"' or c == ';' or c == ',' or c == '\'' or c == '`' or c == '@' or c == '^');
 }
 
-fn member(w: []const u8, list: []const []const u8) bool {
-    for (list) |k| if (std.mem.eql(u8, k, w)) return true;
-    return false;
+inline fn member(w: []const u8, map: *const std.StaticStringMap(void)) bool {
+    return map.has(w);
 }
 
 pub fn line(lang: Lang, s: []const u8, start_state: State, cls: []Class) State {

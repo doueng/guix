@@ -64,6 +64,8 @@ JJUI_DEPS = [
     ":op_core",
     ":parser_core",
     ":keymap_core",
+    "//projects/malm:lib_prefix_index",
+    "//projects/malm:ds_diff_screen",
     "//projects/virke:malm_rt",
     "//projects/virke:sys",
 ]

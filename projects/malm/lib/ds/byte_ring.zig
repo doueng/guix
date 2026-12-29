@@ -153,6 +153,29 @@ pub fn ByteRing(comptime Meta: type) type {
                 .meta = s.meta,
             };
         }
+
+        /// Removes and returns the newest entry (copies payload into `out_buf`
+        /// or returns null if empty). Note: returned slice aliases internal
+        /// buffer until the next `push`.
+        pub fn popNewest(self: *Self) ?struct { data: []const u8, meta: Meta } {
+            if (self.slot_count == 0) return null;
+            const last_idx = (self.slot_head + self.slot_count - 1) % self.slots.len;
+            const s = self.slots[last_idx];
+            self.slot_count -= 1;
+            if (self.slot_count == 0) {
+                self.slot_head = 0;
+                self.byte_head = 0;
+                self.byte_tail = 0;
+                self.byte_used = 0;
+            } else {
+                self.byte_tail = s.off;
+                self.byte_used -|= s.len;
+            }
+            return .{
+                .data = self.buf[s.off .. s.off + s.len],
+                .meta = s.meta,
+            };
+        }
     };
 }
 

@@ -198,6 +198,8 @@ SEGEL_SHARED_MODULES = [
 ] + [
     ":ui_measure",
     ":ui_motion_ease",
+    "//projects/malm:ds_static_int_map",
+    "//projects/malm:lib_dirty_clip",
 ]
 
 SEGEL_MODULES = SEGEL_SHARED_MODULES + [

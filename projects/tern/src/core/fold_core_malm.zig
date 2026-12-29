@@ -23,65 +23,393 @@ const msign = _rt.msign;
 const msmoothstep = _rt.msmoothstep;
 pub const U64_MAX: u64 = 18446744073709551615;
 pub const Range = struct {
-    a: u64,
-    z: u64,
+    a: u64 = 0,
+    z: u64 = 0,
+    hidden_before: u64 = 0,
 };
-fn m_sat_inc_1(x_8: u64) u64 {
-    const ret_9: u64 = blk1: { if ((x_8 == rt(u64, 18446744073709551615))) { break :blk1 rt(u64, 18446744073709551615); } else { break :blk1 (x_8 + rt(u64, 1)); } };
+fn m_sat_inc_1(x_13: u64) u64 {
+    const ret_14: u64 = blk1: {
+        if ((x_13 == rt(u64, 18446744073709551615))) {
+            break :blk1 rt(u64, 18446744073709551615);
+        } else {
+            break :blk1 (x_13 + rt(u64, 1));
+        }
+    };
     if (comptime safe_mode) {
-        if (!((ret_9 >= x_8))) @panic("postcondition failed");
+        if (!((ret_14 >= x_13))) @panic("postcondition failed");
     }
-    return ret_9;
+    return ret_14;
 }
-fn m_at_2(hidden_10: []const Range, l_11: u64) ?Range {
-    const ret_12: ?Range = blk2: { { const total_14: usize = @as(usize, (hidden_10).len); { var lo_15: usize = rt(usize, 0); _ = &lo_15; var hi_16: usize = total_14; _ = &hi_16; if (comptime safe_mode) { if (!((lo_15 <= hi_16))) @panic("loop invariant failed"); if (!((hi_16 <= total_14))) @panic("loop invariant failed"); if (!(((hi_16 == total_14) or ((msget(hidden_10, hi_16)).z >= l_11)))) @panic("loop invariant failed"); } var _bd17: usize = if (comptime safe_mode) (hi_16 - lo_15) else 0; _ = &_bd17; if (comptime safe_mode) { if (mneg(_bd17)) @panic("loop bound exceeded"); } lp17: while (true) { if ((lo_15 < hi_16)) { { const m_18: usize = (lo_15 + @divTrunc((hi_16 - lo_15), rt(usize, 2))); const r_19: Range = msget(hidden_10, m_18); if (((r_19).z < l_11)) { { const t17_0 = (m_18 + rt(usize, 1)); const t17_1 = hi_16; lo_15 = t17_0; hi_16 = t17_1; if (comptime safe_mode) { if (!((lo_15 <= hi_16))) @panic("loop invariant failed"); if (!((hi_16 <= total_14))) @panic("loop invariant failed"); if (!(((hi_16 == total_14) or ((msget(hidden_10, hi_16)).z >= l_11)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb17 = (hi_16 - lo_15); if (mneg(_nb17) or _nb17 >= _bd17) @panic("loop bound exceeded"); _bd17 = _nb17; } continue :lp17; } } else { { const t17_0 = lo_15; const t17_1 = m_18; lo_15 = t17_0; hi_16 = t17_1; if (comptime safe_mode) { if (!((lo_15 <= hi_16))) @panic("loop invariant failed"); if (!((hi_16 <= total_14))) @panic("loop invariant failed"); if (!(((hi_16 == total_14) or ((msget(hidden_10, hi_16)).z >= l_11)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb17 = (hi_16 - lo_15); if (mneg(_nb17) or _nb17 >= _bd17) @panic("loop bound exceeded"); _bd17 = _nb17; } continue :lp17; } } } } else { if ((lo_15 < total_14)) { { const r_20: Range = msget(hidden_10, lo_15); if (((r_20).a <= l_11)) { break :blk2 @as(?Range, r_20); } else { break :blk2 @as(?Range, null); } } } else { break :blk2 @as(?Range, null); } } } } } };
+fn m_sat_add_2(a_15: u64, b_16: u64) u64 {
+    if ((b_16 > (rt(u64, 18446744073709551615) - a_15))) {
+        return rt(u64, 18446744073709551615);
+    } else {
+        return (a_15 + b_16);
+    }
+}
+fn m_range_span_3(a_18: u64, z_19: u64) u64 {
+    if ((a_18 <= z_19)) {
+        {
+            const d_21: u64 = (z_19 - a_18);
+            if ((d_21 == rt(u64, 18446744073709551615))) {
+                return rt(u64, 18446744073709551615);
+            } else {
+                return (d_21 + rt(u64, 1));
+            }
+        }
+    } else {
+        return rt(u64, 0);
+    }
+}
+fn m_lower_bound_z_4(hidden_22: []const Range, l_23: u64) usize {
+    const ret_24: usize = blk2: {
+        {
+            const total_25: usize = @as(usize, (hidden_22).len);
+            {
+                var lo_26: usize = rt(usize, 0);
+                _ = &lo_26;
+                var hi_27: usize = total_25;
+                _ = &hi_27;
+                if (comptime safe_mode) {
+                    if (!((lo_26 <= hi_27))) @panic("loop invariant failed");
+                    if (!((hi_27 <= total_25))) @panic("loop invariant failed");
+                }
+                var _bd28: usize = if (comptime safe_mode) (hi_27 - lo_26) else 0;
+                _ = &_bd28;
+                if (comptime safe_mode) {
+                    if (mneg(_bd28)) @panic("loop bound exceeded");
+                }
+                lp28: while (true) {
+                    if ((lo_26 < hi_27)) {
+                        {
+                            const m_29: usize = (lo_26 + @divTrunc((hi_27 - lo_26), rt(usize, 2)));
+                            const r_30: Range = msget(hidden_22, m_29);
+                            if (((r_30).z < l_23)) {
+                                {
+                                    const t28_0 = (m_29 + rt(usize, 1));
+                                    const t28_1 = hi_27;
+                                    lo_26 = t28_0;
+                                    hi_27 = t28_1;
+                                    if (comptime safe_mode) {
+                                        if (!((lo_26 <= hi_27))) @panic("loop invariant failed");
+                                        if (!((hi_27 <= total_25))) @panic("loop invariant failed");
+                                    }
+                                    if (comptime safe_mode) {
+                                        const _nb28 = (hi_27 - lo_26);
+                                        if (mneg(_nb28) or _nb28 >= _bd28) @panic("loop bound exceeded");
+                                        _bd28 = _nb28;
+                                    }
+                                    continue :lp28;
+                                }
+                            } else {
+                                {
+                                    const t28_0 = lo_26;
+                                    const t28_1 = m_29;
+                                    lo_26 = t28_0;
+                                    hi_27 = t28_1;
+                                    if (comptime safe_mode) {
+                                        if (!((lo_26 <= hi_27))) @panic("loop invariant failed");
+                                        if (!((hi_27 <= total_25))) @panic("loop invariant failed");
+                                    }
+                                    if (comptime safe_mode) {
+                                        const _nb28 = (hi_27 - lo_26);
+                                        if (mneg(_nb28) or _nb28 >= _bd28) @panic("loop bound exceeded");
+                                        _bd28 = _nb28;
+                                    }
+                                    continue :lp28;
+                                }
+                            }
+                        }
+                    } else {
+                        break :blk2 lo_26;
+                    }
+                }
+            }
+        }
+    };
     if (comptime safe_mode) {
-        if (!((if (ret_12) |r_13| (((r_13).a <= l_11) and (l_11 <= (r_13).z)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((ret_24 <= @as(usize, (hidden_22).len)))) @panic("postcondition failed");
     }
-    return ret_12;
+    return ret_24;
 }
-fn m_next_3(hidden_21: []const Range, l_22: u64) u64 {
-    const ret_23: u64 = blk3: { { const n_24: u64 = m_sat_inc_1(l_22); if (m_at_2(hidden_21, n_24)) |r_25| { break :blk3 m_sat_inc_1((r_25).z); } else { break :blk3 n_24; } } };
+fn m_at_5(hidden_31: []const Range, l_32: u64) ?Range {
+    const ret_33: ?Range = blk3: {
+        {
+            const total_35: usize = @as(usize, (hidden_31).len);
+            const lo_36: usize = m_lower_bound_z_4(hidden_31, l_32);
+            if ((lo_36 < total_35)) {
+                {
+                    const r_37: Range = msget(hidden_31, lo_36);
+                    if ((((r_37).a <= l_32) and (l_32 <= (r_37).z))) {
+                        break :blk3 @as(?Range, r_37);
+                    } else {
+                        break :blk3 @as(?Range, null);
+                    }
+                }
+            } else {
+                break :blk3 @as(?Range, null);
+            }
+        }
+    };
     if (comptime safe_mode) {
-        if (!((ret_23 >= l_22))) @panic("postcondition failed");
-        if (!(((l_22 == rt(u64, 18446744073709551615)) or (ret_23 > l_22)))) @panic("postcondition failed");
+        if (!((if (ret_33) |r_34| (((r_34).a <= l_32) and (l_32 <= (r_34).z)) else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_23;
+    return ret_33;
 }
-fn m_prev_4(hidden_26: []const Range, l_27: u64) u64 {
-    const ret_28: u64 = blk4: { if ((l_27 == rt(u64, 0))) { break :blk4 rt(u64, 0); } else { { const p_29: u64 = (l_27 - rt(u64, 1)); if (m_at_2(hidden_26, p_29)) |r_30| { if (((r_30).a == rt(u64, 0))) { break :blk4 l_27; } else { break :blk4 ((r_30).a - rt(u64, 1)); } } else { break :blk4 p_29; } } } };
+fn m_next_6(hidden_38: []const Range, l_39: u64) u64 {
+    const ret_40: u64 = blk4: {
+        {
+            const n_41: u64 = m_sat_inc_1(l_39);
+            if (m_at_5(hidden_38, n_41)) |r_42| {
+                break :blk4 m_sat_inc_1((r_42).z);
+            } else {
+                break :blk4 n_41;
+            }
+        }
+    };
     if (comptime safe_mode) {
-        if (!((ret_28 <= l_27))) @panic("postcondition failed");
+        if (!((ret_40 >= l_39))) @panic("postcondition failed");
+        if (!(((l_39 == rt(u64, 18446744073709551615)) or (ret_40 > l_39)))) @panic("postcondition failed");
     }
-    return ret_28;
+    return ret_40;
 }
-fn m_back_5(hidden_31: []const Range, l_32: u64, n_33: u64) u64 {
-    const ret_34: u64 = blk5: { { var x_35: u64 = l_32; _ = &x_35; var k_36: u64 = rt(u64, 0); _ = &k_36; if (comptime safe_mode) { if (!((k_36 <= n_33))) @panic("loop invariant failed"); if (!((x_35 <= l_32))) @panic("loop invariant failed"); if (!(((k_36 > rt(u64, 0)) or (x_35 == l_32)))) @panic("loop invariant failed"); } var _bd37: u64 = if (comptime safe_mode) (n_33 - k_36) else 0; _ = &_bd37; if (comptime safe_mode) { if (mneg(_bd37)) @panic("loop bound exceeded"); } lp37: while (true) { if (((k_36 < n_33) and (x_35 > rt(u64, 0)))) { { const y_38: u64 = m_prev_4(hidden_31, x_35); if ((y_38 == x_35)) { break :blk5 x_35; } else { { const t37_0 = y_38; const t37_1 = (k_36 + rt(u64, 1)); x_35 = t37_0; k_36 = t37_1; if (comptime safe_mode) { if (!((k_36 <= n_33))) @panic("loop invariant failed"); if (!((x_35 <= l_32))) @panic("loop invariant failed"); if (!(((k_36 > rt(u64, 0)) or (x_35 == l_32)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb37 = (n_33 - k_36); if (mneg(_nb37) or _nb37 >= _bd37) @panic("loop bound exceeded"); _bd37 = _nb37; } continue :lp37; } } } } else { break :blk5 x_35; } } } };
+fn m_prev_7(hidden_43: []const Range, l_44: u64) u64 {
+    const ret_45: u64 = blk5: {
+        if ((l_44 == rt(u64, 0))) {
+            break :blk5 rt(u64, 0);
+        } else {
+            {
+                const p_46: u64 = (l_44 - rt(u64, 1));
+                if (m_at_5(hidden_43, p_46)) |r_47| {
+                    if (((r_47).a == rt(u64, 0))) {
+                        break :blk5 l_44;
+                    } else {
+                        break :blk5 ((r_47).a - rt(u64, 1));
+                    }
+                } else {
+                    break :blk5 p_46;
+                }
+            }
+        }
+    };
     if (comptime safe_mode) {
-        if (!((ret_34 <= l_32))) @panic("postcondition failed");
-        if (!(((n_33 != rt(u64, 0)) or (ret_34 == l_32)))) @panic("postcondition failed");
+        if (!((ret_45 <= l_44))) @panic("postcondition failed");
     }
-    return ret_34;
+    return ret_45;
 }
-fn m_forward_6(hidden_39: []const Range, l_40: u64, n_41: u64, last_42: u64) u64 {
-    const ret_43: u64 = blk6: { { var x_44: u64 = l_40; _ = &x_44; var k_45: u64 = rt(u64, 0); _ = &k_45; if (comptime safe_mode) { if (!((k_45 <= n_41))) @panic("loop invariant failed"); if (!((x_44 >= l_40))) @panic("loop invariant failed"); if (!((x_44 <= @max(l_40, last_42)))) @panic("loop invariant failed"); if (!(((k_45 > rt(u64, 0)) or (x_44 == l_40)))) @panic("loop invariant failed"); } var _bd46: u64 = if (comptime safe_mode) (n_41 - k_45) else 0; _ = &_bd46; if (comptime safe_mode) { if (mneg(_bd46)) @panic("loop bound exceeded"); } lp46: while (true) { if ((k_45 < n_41)) { { const y_47: u64 = m_next_3(hidden_39, x_44); if (((y_47 <= x_44) or (y_47 > last_42))) { break :blk6 x_44; } else { { const t46_0 = y_47; const t46_1 = (k_45 + rt(u64, 1)); x_44 = t46_0; k_45 = t46_1; if (comptime safe_mode) { if (!((k_45 <= n_41))) @panic("loop invariant failed"); if (!((x_44 >= l_40))) @panic("loop invariant failed"); if (!((x_44 <= @max(l_40, last_42)))) @panic("loop invariant failed"); if (!(((k_45 > rt(u64, 0)) or (x_44 == l_40)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb46 = (n_41 - k_45); if (mneg(_nb46) or _nb46 >= _bd46) @panic("loop bound exceeded"); _bd46 = _nb46; } continue :lp46; } } } } else { break :blk6 x_44; } } } };
+fn m_hidden_before_8(hidden_48: []const Range, l_49: u64) u64 {
+    const ret_50: u64 = blk6: {
+        {
+            const total_51: usize = @as(usize, (hidden_48).len);
+            const idx_52: usize = m_lower_bound_z_4(hidden_48, l_49);
+            if ((idx_52 == total_51)) {
+                if ((total_51 == rt(usize, 0))) {
+                    break :blk6 rt(u64, 0);
+                } else {
+                    {
+                        const last_r_53: Range = msget(hidden_48, (total_51 - rt(usize, 1)));
+                        const tot_54: u64 = m_sat_add_2((last_r_53).hidden_before, m_range_span_3((last_r_53).a, (last_r_53).z));
+                        break :blk6 @min(tot_54, l_49);
+                    }
+                }
+            } else {
+                {
+                    const r_55: Range = msget(hidden_48, idx_52);
+                    const hb_56: u64 = (r_55).hidden_before;
+                    const ra_57: u64 = (r_55).a;
+                    if ((l_49 <= ra_57)) {
+                        break :blk6 @min(hb_56, l_49);
+                    } else {
+                        break :blk6 @min(m_sat_add_2(hb_56, (l_49 - ra_57)), l_49);
+                    }
+                }
+            }
+        }
+    };
     if (comptime safe_mode) {
-        if (!((ret_43 >= l_40))) @panic("postcondition failed");
-        if (!((ret_43 <= @max(l_40, last_42)))) @panic("postcondition failed");
-        if (!(((n_41 != rt(u64, 0)) or (ret_43 == l_40)))) @panic("postcondition failed");
+        if (!((ret_50 <= l_49))) @panic("postcondition failed");
     }
-    return ret_43;
+    return ret_50;
 }
-fn m_count_7(hidden_48: []const Range, a_49: u64, b_50: u64) u64 {
-    const ret_51: u64 = blk7: { if ((b_50 <= a_49)) { break :blk7 rt(u64, 0); } else { { const span_52: u64 = (b_50 - a_49); const b_last_53: u64 = (b_50 - rt(u64, 1)); const total_54: usize = @as(usize, (hidden_48).len); { var i_55: usize = rt(usize, 0); _ = &i_55; var n_56: u64 = span_52; _ = &n_56; if (comptime safe_mode) { if (!((i_55 <= total_54))) @panic("loop invariant failed"); if (!((n_56 <= span_52))) @panic("loop invariant failed"); } var _bd57: usize = if (comptime safe_mode) (total_54 - i_55) else 0; _ = &_bd57; if (comptime safe_mode) { if (mneg(_bd57)) @panic("loop bound exceeded"); } lp57: while (true) { if ((i_55 < total_54)) { { const r_58: Range = msget(hidden_48, i_55); const ra_59: u64 = (r_58).a; const rz_60: u64 = (r_58).z; if (((ra_59 > rz_60) or ((rz_60 < a_49) or (ra_59 >= b_50)))) { { const t57_0 = (i_55 + rt(usize, 1)); const t57_1 = n_56; i_55 = t57_0; n_56 = t57_1; if (comptime safe_mode) { if (!((i_55 <= total_54))) @panic("loop invariant failed"); if (!((n_56 <= span_52))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb57 = (total_54 - i_55); if (mneg(_nb57) or _nb57 >= _bd57) @panic("loop bound exceeded"); _bd57 = _nb57; } continue :lp57; } } else { { const hi_61: u64 = @min(rz_60, b_last_53); const lo_62: u64 = @max(ra_59, a_49); const overlap_63: u64 = ((hi_61 - lo_62) + rt(u64, 1)); const next_n_64: u64 = (if ((n_56 > overlap_63)) (n_56 - overlap_63) else rt(u64, 0)); { const t57_0 = (i_55 + rt(usize, 1)); const t57_1 = next_n_64; i_55 = t57_0; n_56 = t57_1; if (comptime safe_mode) { if (!((i_55 <= total_54))) @panic("loop invariant failed"); if (!((n_56 <= span_52))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb57 = (total_54 - i_55); if (mneg(_nb57) or _nb57 >= _bd57) @panic("loop bound exceeded"); _bd57 = _nb57; } continue :lp57; } } } } } else { break :blk7 n_56; } } } } } };
+fn m_count_9(hidden_58: []const Range, a_59: u64, b_60: u64) u64 {
+    const ret_61: u64 = blk7: {
+        if ((b_60 <= a_59)) {
+            break :blk7 rt(u64, 0);
+        } else {
+            {
+                const span_62: u64 = (b_60 - a_59);
+                const ha_63: u64 = m_hidden_before_8(hidden_58, a_59);
+                const hb_64: u64 = m_hidden_before_8(hidden_58, b_60);
+                const hid_65: u64 = (if ((hb_64 >= ha_63)) (hb_64 - ha_63) else rt(u64, 0));
+                if ((span_62 >= hid_65)) {
+                    break :blk7 (span_62 - hid_65);
+                } else {
+                    break :blk7 rt(u64, 0);
+                }
+            }
+        }
+    };
     if (comptime safe_mode) {
-        if (!((ret_51 <= (if ((b_50 <= a_49)) rt(u64, 0) else (b_50 - a_49))))) @panic("postcondition failed");
+        if (!((ret_61 <= (if ((b_60 <= a_59)) rt(u64, 0) else (b_60 - a_59))))) @panic("postcondition failed");
     }
-    return ret_51;
+    return ret_61;
 }
-pub const at = m_at_2;
-pub const next = m_next_3;
-pub const prev = m_prev_4;
-pub const back = m_back_5;
-pub const forward = m_forward_6;
-pub const count = m_count_7;
+fn m_nth_visible_10(hidden_66: []const Range, rank_67: u64, bound_68: u64) u64 {
+    const ret_69: u64 = blk8: {
+        {
+            const total_70: usize = @as(usize, (hidden_66).len);
+            if ((total_70 == rt(usize, 0))) {
+                break :blk8 @min(rank_67, bound_68);
+            } else {
+                {
+                    const idx_71: usize = blk9: {
+                        {
+                            var lo_72: usize = rt(usize, 0);
+                            _ = &lo_72;
+                            var hi_73: usize = total_70;
+                            _ = &hi_73;
+                            if (comptime safe_mode) {
+                                if (!((lo_72 <= hi_73))) @panic("loop invariant failed");
+                                if (!((hi_73 <= total_70))) @panic("loop invariant failed");
+                            }
+                            var _bd74: usize = if (comptime safe_mode) (hi_73 - lo_72) else 0;
+                            _ = &_bd74;
+                            if (comptime safe_mode) {
+                                if (mneg(_bd74)) @panic("loop bound exceeded");
+                            }
+                            lp74: while (true) {
+                                if ((lo_72 < hi_73)) {
+                                    {
+                                        const m_75: usize = (lo_72 + @divTrunc((hi_73 - lo_72), rt(usize, 2)));
+                                        const r_76: Range = msget(hidden_66, m_75);
+                                        const ra_77: u64 = (r_76).a;
+                                        const hb_78: u64 = (r_76).hidden_before;
+                                        const vis_before_79: u64 = (if ((ra_77 >= hb_78)) (ra_77 - hb_78) else rt(u64, 0));
+                                        if ((vis_before_79 <= rank_67)) {
+                                            {
+                                                const t74_0 = (m_75 + rt(usize, 1));
+                                                const t74_1 = hi_73;
+                                                lo_72 = t74_0;
+                                                hi_73 = t74_1;
+                                                if (comptime safe_mode) {
+                                                    if (!((lo_72 <= hi_73))) @panic("loop invariant failed");
+                                                    if (!((hi_73 <= total_70))) @panic("loop invariant failed");
+                                                }
+                                                if (comptime safe_mode) {
+                                                    const _nb74 = (hi_73 - lo_72);
+                                                    if (mneg(_nb74) or _nb74 >= _bd74) @panic("loop bound exceeded");
+                                                    _bd74 = _nb74;
+                                                }
+                                                continue :lp74;
+                                            }
+                                        } else {
+                                            {
+                                                const t74_0 = lo_72;
+                                                const t74_1 = m_75;
+                                                lo_72 = t74_0;
+                                                hi_73 = t74_1;
+                                                if (comptime safe_mode) {
+                                                    if (!((lo_72 <= hi_73))) @panic("loop invariant failed");
+                                                    if (!((hi_73 <= total_70))) @panic("loop invariant failed");
+                                                }
+                                                if (comptime safe_mode) {
+                                                    const _nb74 = (hi_73 - lo_72);
+                                                    if (mneg(_nb74) or _nb74 >= _bd74) @panic("loop bound exceeded");
+                                                    _bd74 = _nb74;
+                                                }
+                                                continue :lp74;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    break :blk9 lo_72;
+                                }
+                            }
+                        }
+                    };
+                    const ht_80: u64 = (if ((idx_71 == rt(usize, 0))) rt(u64, 0) else blk10: {
+                        {
+                            const pr_81: Range = msget(hidden_66, (idx_71 - rt(usize, 1)));
+                            break :blk10 m_sat_add_2((pr_81).hidden_before, m_range_span_3((pr_81).a, (pr_81).z));
+                        }
+                    });
+                    break :blk8 @min(m_sat_add_2(rank_67, ht_80), bound_68);
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((ret_69 <= bound_68))) @panic("postcondition failed");
+    }
+    return ret_69;
+}
+fn m_back_11(hidden_82: []const Range, l_83: u64, n_84: u64) u64 {
+    const ret_85: u64 = blk11: {
+        if (((n_84 == rt(u64, 0)) or (l_83 == rt(u64, 0)))) {
+            break :blk11 l_83;
+        } else {
+            {
+                const vis_before_l_86: u64 = (l_83 - m_hidden_before_8(hidden_82, l_83));
+                if ((vis_before_l_86 == rt(u64, 0))) {
+                    break :blk11 l_83;
+                } else {
+                    {
+                        const target_rank_87: u64 = (if ((vis_before_l_86 >= n_84)) (vis_before_l_86 - n_84) else rt(u64, 0));
+                        break :blk11 m_nth_visible_10(hidden_82, target_rank_87, l_83);
+                    }
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((ret_85 <= l_83))) @panic("postcondition failed");
+        if (!(((n_84 != rt(u64, 0)) or (ret_85 == l_83)))) @panic("postcondition failed");
+    }
+    return ret_85;
+}
+fn m_forward_12(hidden_88: []const Range, l_89: u64, n_90: u64, last_91: u64) u64 {
+    const ret_92: u64 = blk12: {
+        if (((n_90 == rt(u64, 0)) or (l_89 >= last_91))) {
+            break :blk12 l_89;
+        } else {
+            {
+                const start_93: u64 = m_next_6(hidden_88, l_89);
+                if ((start_93 > last_91)) {
+                    break :blk12 l_89;
+                } else {
+                    {
+                        const vis_before_start_94: u64 = (start_93 - m_hidden_before_8(hidden_88, start_93));
+                        const rem_steps_95: u64 = (n_90 - rt(u64, 1));
+                        const target_rank_96: u64 = m_sat_add_2(vis_before_start_94, rem_steps_95);
+                        const cand_97: u64 = m_nth_visible_10(hidden_88, target_rank_96, last_91);
+                        if (((cand_97 < l_89) or (if (m_at_5(hidden_88, cand_97)) |_| rt(bool, true) else rt(bool, false)))) {
+                            {
+                                const v_last_99: u64 = m_prev_7(hidden_88, m_sat_inc_1(last_91));
+                                if (((v_last_99 >= l_89) and ((v_last_99 <= last_91) and (if (m_at_5(hidden_88, v_last_99)) |_| rt(bool, false) else rt(bool, true))))) {
+                                    break :blk12 v_last_99;
+                                } else {
+                                    break :blk12 l_89;
+                                }
+                            }
+                        } else {
+                            break :blk12 cand_97;
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((ret_92 >= l_89))) @panic("postcondition failed");
+        if (!((ret_92 <= @max(l_89, last_91)))) @panic("postcondition failed");
+        if (!(((n_90 != rt(u64, 0)) or (ret_92 == l_89)))) @panic("postcondition failed");
+    }
+    return ret_92;
+}
+pub const at = m_at_5;
+pub const next = m_next_6;
+pub const prev = m_prev_7;
+pub const hidden_before = m_hidden_before_8;
+pub const count = m_count_9;
+pub const back = m_back_11;
+pub const forward = m_forward_12;

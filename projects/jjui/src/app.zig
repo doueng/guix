@@ -108,9 +108,11 @@ pub const App = struct {
 
     // Revisions list & ordered multi-selection
     revisions: std.ArrayList(parser.RevisionRow) = .empty,
+    rev_offsets: std.ArrayList(u64) = .empty,
     rev_cursor: u32 = 0,
     rev_scroll: u32 = 0,
     selected_ids: std.ArrayList([]u8) = .empty,
+    selected_set: std.StringHashMapUnmanaged(void) = .empty,
 
     // Quick search
     quick_search_query: std.ArrayList(u8) = .empty,
@@ -139,6 +141,7 @@ pub const App = struct {
 
     // Operations (rebase / squash / abandon / revert / duplicate)
     op_sources: std.ArrayList([]u8) = .empty,
+    op_source_set: std.StringHashMapUnmanaged(void) = .empty,
     rebase_source: op_core.RebaseSource = .revision,
     rebase_target: op_core.RebaseTarget = .onto,
     rebase_skip_emptied: bool = false,
@@ -286,8 +289,10 @@ pub const App = struct {
         self.alloc.free(self.jj_log_template);
         self.clearRevisions();
         self.revisions.deinit(self.alloc);
+        self.rev_offsets.deinit(self.alloc);
         self.clearSelected();
         self.selected_ids.deinit(self.alloc);
+        self.selected_set.deinit(self.alloc);
         self.quick_search_query.deinit(self.alloc);
         self.quick_search_matches.deinit(self.alloc);
         self.clearPreview();
@@ -298,6 +303,7 @@ pub const App = struct {
         self.details_files.deinit(self.alloc);
         self.clearOpSources();
         self.op_sources.deinit(self.alloc);
+        self.op_source_set.deinit(self.alloc);
         if (self.rebase_insert_after_id.len > 0) self.alloc.free(self.rebase_insert_after_id);
         self.clearDiff();
         self.diff_lines.deinit(self.alloc);
@@ -466,6 +472,7 @@ pub const App = struct {
 
         self.clearRevisions();
         self.revisions = try parser.parseLogOutput(self.alloc, res.stdout);
+        self.rebuildRevOffsets();
 
         // Restore cursor to previous ID or working copy.
         if (prev_id) |pid| {
@@ -499,30 +506,49 @@ pub const App = struct {
         return null;
     }
 
-    pub fn isSelected(self: *const App, id: []const u8) bool {
-        for (self.selected_ids.items) |s| {
-            if (std.mem.eql(u8, s, id)) return true;
+    pub fn rebuildRevOffsets(self: *App) void {
+        self.rev_offsets.clearRetainingCapacity();
+        self.rev_offsets.ensureTotalCapacity(self.alloc, self.revisions.items.len + 1) catch return;
+        var acc: u64 = 0;
+        self.rev_offsets.appendAssumeCapacity(0);
+        for (self.revisions.items) |*r| {
+            acc += r.lines.items.len;
+            self.rev_offsets.appendAssumeCapacity(acc);
         }
-        return false;
+    }
+
+    pub fn ensureRevOffsets(self: *App) []const u64 {
+        if (self.rev_offsets.items.len != self.revisions.items.len + 1) {
+            self.rebuildRevOffsets();
+        }
+        return self.rev_offsets.items;
+    }
+
+    pub fn isSelected(self: *const App, id: []const u8) bool {
+        return self.selected_set.contains(id);
     }
 
     fn toggleSelected(self: *App, id: []const u8) void {
-        for (self.selected_ids.items, 0..) |s, i| {
-            if (std.mem.eql(u8, s, id)) {
-                self.alloc.free(s);
-                _ = self.selected_ids.orderedRemove(i);
-                return;
+        if (self.selected_set.remove(id)) {
+            for (self.selected_ids.items, 0..) |s, i| {
+                if (std.mem.eql(u8, s, id)) {
+                    self.alloc.free(s);
+                    _ = self.selected_ids.orderedRemove(i);
+                    return;
+                }
             }
+            return;
         }
         const dup = self.alloc.dupe(u8, id) catch return;
-        self.selected_ids.append(self.alloc, dup) catch self.alloc.free(dup);
+        self.selected_ids.append(self.alloc, dup) catch {
+            self.alloc.free(dup);
+            return;
+        };
+        self.selected_set.put(self.alloc, dup, {}) catch {};
     }
 
     pub fn isOpSource(self: *const App, id: []const u8) bool {
-        for (self.op_sources.items) |s| {
-            if (std.mem.eql(u8, s, id)) return true;
-        }
-        return false;
+        return self.op_source_set.contains(id);
     }
 
     fn snapshotTargetSources(self: *App) void {
@@ -530,11 +556,19 @@ pub const App = struct {
         if (self.selected_ids.items.len > 0) {
             for (self.selected_ids.items) |id| {
                 const dup = self.alloc.dupe(u8, id) catch continue;
-                self.op_sources.append(self.alloc, dup) catch self.alloc.free(dup);
+                self.op_sources.append(self.alloc, dup) catch {
+                    self.alloc.free(dup);
+                    continue;
+                };
+                self.op_source_set.put(self.alloc, dup, {}) catch {};
             }
         } else if (self.currentCommit()) |c| {
             const dup = self.alloc.dupe(u8, c.effectiveId()) catch return;
-            self.op_sources.append(self.alloc, dup) catch self.alloc.free(dup);
+            self.op_sources.append(self.alloc, dup) catch {
+                self.alloc.free(dup);
+                return;
+            };
+            self.op_source_set.put(self.alloc, dup, {}) catch {};
         }
     }
 
@@ -2579,9 +2613,11 @@ pub const App = struct {
     fn clearRevisions(self: *App) void {
         for (self.revisions.items) |*r| r.deinit(self.alloc);
         self.revisions.clearRetainingCapacity();
+        self.rev_offsets.clearRetainingCapacity();
     }
 
     fn clearSelected(self: *App) void {
+        self.selected_set.clearRetainingCapacity();
         for (self.selected_ids.items) |s| self.alloc.free(s);
         self.selected_ids.clearRetainingCapacity();
     }
@@ -2597,6 +2633,7 @@ pub const App = struct {
     }
 
     fn clearOpSources(self: *App) void {
+        self.op_source_set.clearRetainingCapacity();
         for (self.op_sources.items) |s| self.alloc.free(s);
         self.op_sources.clearRetainingCapacity();
     }

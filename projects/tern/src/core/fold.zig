@@ -33,10 +33,16 @@ pub fn normalize(rs: *std.ArrayList(Range)) void {
         }
     }
     rs.shrinkRetainingCapacity(w);
+    // Populate hidden_before prefix sums so count/back/forward run in O(log F).
+    var acc: u64 = 0;
+    for (rs.items) |*r| {
+        r.hidden_before = acc;
+        acc +|= (r.z - r.a) +| 1;
+    }
 }
 
 test "fold walks visible lines" {
-    const h = [_]Range{ .{ .a = 2, .z = 4 }, .{ .a = 8, .z = 8 } };
+    const h = [_]Range{ .{ .a = 2, .z = 4, .hidden_before = 0 }, .{ .a = 8, .z = 8, .hidden_before = 3 } };
     try std.testing.expectEqual(@as(u64, 5), next(&h, 1));
     try std.testing.expectEqual(@as(u64, 1), prev(&h, 5));
     try std.testing.expectEqual(@as(u64, 9), next(&h, 7));
@@ -76,6 +82,7 @@ test "fold helpers agree with a walk over a bitmap" {
             try rs.append(a, .{ .a = i, .z = j });
             i = j;
         };
+        normalize(&rs);
         const last: u64 = bits.len - 1;
         for (0..bits.len) |l| {
             try std.testing.expectEqual(bits[l], at(rs.items, l) != null);

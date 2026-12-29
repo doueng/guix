@@ -1,18 +1,30 @@
+;; Z3-verified O(log F) prefix-summed fold navigation core.
+;; Upgraded from O(F) count / O(n log F) back & forward using hidden-before prefix sums.
+
 (defconst ^u64 U64-MAX 0xffffffffffffffffu64)
 
-(defstruct Range [^u64 a ^u64 z])
+(defstruct Range [^u64 a ^u64 z ^u64 hidden-before]
+  {:defaults {:a 0u64 :z 0u64 :hidden-before 0u64}})
 
 (defn- ^:total ^u64 sat-inc [^u64 x]
   {:ensures {:ge-input (>= % x)}}
   (if (= x U64-MAX) U64-MAX (+ x 1u64)))
 
-(defn ^:total ^:opaque ^(? Range) at [^(slice Range) hidden ^u64 l]
-  {:ensures {:contains-l (if-some [r %] (and (<= (. r :a) l) (<= l (. r :z))) true)}}
+(defn- ^:total ^u64 sat-add [^u64 a ^u64 b]
+  (if (> b (- U64-MAX a)) U64-MAX (+ a b)))
+
+(defn- ^:total ^u64 range-span [^u64 a ^u64 z]
+  (if (<= a z)
+    (let [d (- z a)]
+      (if (= d U64-MAX) U64-MAX (+ d 1u64)))
+    0u64))
+
+(defn- ^:total ^usize lower-bound-z [^(slice Range) hidden ^u64 l]
+  {:ensures {:in-bounds (<= % (len hidden))}}
   (let [total (len hidden)]
     (loop [^usize lo 0usize ^usize hi total]
       {:invariant {:ordered (<= lo hi)
-                   :hi-in-range (<= hi total)
-                   :hi-ge-l (or (= hi total) (>= (. (aget hidden hi) :z) l))}
+                   :hi-in-range (<= hi total)}
        :variant (- hi lo)}
       (if (< lo hi)
         (let [m (+ lo (quot (- hi lo) 2usize))
@@ -20,12 +32,18 @@
           (if (< (. r :z) l)
             (recur (+ m 1usize) hi)
             (recur lo m)))
-        (if (< lo total)
-          (let [r (aget hidden lo)]
-            (if (<= (. r :a) l)
-              (some r)
-              nil))
-          nil)))))
+        lo))))
+
+(defn ^:total ^:opaque ^(? Range) at [^(slice Range) hidden ^u64 l]
+  {:ensures {:contains-l (if-some [r %] (and (<= (. r :a) l) (<= l (. r :z))) true)}}
+  (let [total (len hidden)
+        lo (lower-bound-z hidden l)]
+    (if (< lo total)
+      (let [r (aget hidden lo)]
+        (if (and (<= (. r :a) l) (<= l (. r :z)))
+          (some r)
+          nil))
+      nil)))
 
 (defn ^:total ^u64 next [^(slice Range) hidden ^u64 l]
   {:ensures {:monotone (>= % l)
@@ -46,58 +64,87 @@
           (- (. r :a) 1u64))
         p))))
 
-(defn ^:total ^u64 back [^(slice Range) hidden ^u64 l ^u64 n]
-  {:ensures {:bounded (<= % l)
-             :zero-steps (or (not= n 0u64) (= % l))}}
-  (loop [^u64 x l ^u64 k 0u64]
-    {:invariant {:step-range (<= k n)
-                 :line-bounded (<= x l)
-                 :origin (or (> k 0u64) (= x l))}
-     :variant (- n k)}
-    (if (and (< k n) (> x 0u64))
-      (let [y (prev hidden x)]
-        (if (= y x)
-          x
-          (recur y (+ k 1u64))))
-      x)))
-
-(defn ^:total ^u64 forward [^(slice Range) hidden ^u64 l ^u64 n ^u64 last]
-  {:ensures {:at-least-start (>= % l)
-             :at-most-bound (<= % (max l last))
-             :zero-steps (or (not= n 0u64) (= % l))}}
-  (loop [^u64 x l ^u64 k 0u64]
-    {:invariant {:step-range (<= k n)
-                 :line-lower (>= x l)
-                 :line-upper (<= x (max l last))
-                 :origin (or (> k 0u64) (= x l))}
-     :variant (- n k)}
-    (if (< k n)
-      (let [y (next hidden x)]
-        (if (or (<= y x) (> y last))
-          x
-          (recur y (+ k 1u64))))
-      x)))
+(defn ^:total ^u64 hidden-before [^(slice Range) hidden ^u64 l]
+  {:ensures {:le-l (<= % l)}}
+  (let [total (len hidden)
+        idx (lower-bound-z hidden l)]
+    (if (= idx total)
+      (if (= total 0usize)
+        0u64
+        (let [last-r (aget hidden (- total 1usize))
+              tot (sat-add (. last-r :hidden-before) (range-span (. last-r :a) (. last-r :z)))]
+          (min tot l)))
+      (let [r (aget hidden idx)
+            hb (. r :hidden-before)
+            ra (. r :a)]
+        (if (<= l ra)
+          (min hb l)
+          (min (sat-add hb (- l ra)) l))))))
 
 (defn ^:total ^u64 count [^(slice Range) hidden ^u64 a ^u64 b]
   {:ensures {:at-most-span (<= % (if (<= b a) 0u64 (- b a)))}}
   (if (<= b a)
     0u64
     (let [span (- b a)
-          b-last (- b 1u64)
-          total (len hidden)]
-      (loop [^usize i 0usize ^u64 n span]
-        {:invariant {:idx-range (<= i total)
-                     :bounded (<= n span)}
-         :variant (- total i)}
-        (if (< i total)
-          (let [r (aget hidden i)
-                ra (. r :a)
-                rz (. r :z)]
-            (if (or (> ra rz) (or (< rz a) (>= ra b)))
-              (recur (+ i 1usize) n)
-              (let [hi (min rz b-last)
-                    lo (max ra a)
-                    overlap (+ (- hi lo) 1u64)
-                    next-n (if (> n overlap) (- n overlap) 0u64)]
-                (recur (+ i 1usize) next-n))))
-          n)))))
+          ha (hidden-before hidden a)
+          hb (hidden-before hidden b)
+          hid (if (>= hb ha) (- hb ha) 0u64)]
+      (if (>= span hid) (- span hid) 0u64))))
+
+(defn- ^:total ^u64 nth-visible [^(slice Range) hidden ^u64 rank ^u64 bound]
+  {:ensures {:le-bound (<= % bound)}}
+  (let [total (len hidden)]
+    (if (= total 0usize)
+      (min rank bound)
+      (let [idx (loop [^usize lo 0usize ^usize hi total]
+                  {:invariant {:ordered (<= lo hi)
+                               :hi-in-range (<= hi total)}
+                   :variant (- hi lo)}
+                  (if (< lo hi)
+                    (let [m (+ lo (quot (- hi lo) 2usize))
+                          r (aget hidden m)
+                          ra (. r :a)
+                          hb (. r :hidden-before)
+                          vis-before (if (>= ra hb) (- ra hb) 0u64)]
+                      (if (<= vis-before rank)
+                        (recur (+ m 1usize) hi)
+                        (recur lo m)))
+                    lo))
+            ht (if (= idx 0usize)
+                 0u64
+                 (let [pr (aget hidden (- idx 1usize))]
+                   (sat-add (. pr :hidden-before) (range-span (. pr :a) (. pr :z)))))]
+        (min (sat-add rank ht) bound)))))
+
+(defn ^:total ^u64 back [^(slice Range) hidden ^u64 l ^u64 n]
+  {:ensures {:bounded (<= % l)
+             :zero-steps (or (not= n 0u64) (= % l))}}
+  (if (or (= n 0u64) (= l 0u64))
+    l
+    (let [vis-before-l (- l (hidden-before hidden l))]
+      (if (= vis-before-l 0u64)
+        l
+        (let [target-rank (if (>= vis-before-l n) (- vis-before-l n) 0u64)]
+          (nth-visible hidden target-rank l))))))
+
+(defn ^:total ^u64 forward [^(slice Range) hidden ^u64 l ^u64 n ^u64 last]
+  {:ensures {:at-least-start (>= % l)
+             :at-most-bound (<= % (max l last))
+             :zero-steps (or (not= n 0u64) (= % l))}}
+  (if (or (= n 0u64) (>= l last))
+    l
+    (let [start (next hidden l)]
+      (if (> start last)
+        l
+        (let [vis-before-start (- start (hidden-before hidden start))
+              rem-steps (- n 1u64)
+              target-rank (sat-add vis-before-start rem-steps)
+              cand (nth-visible hidden target-rank last)]
+          (if (or (< cand l) (if-some [_ (at hidden cand)] true false))
+            ;; If clamping to `last` landed inside a trailing fold, step back to
+            ;; the last visible line <= last (or l if none).
+            (let [v-last (prev hidden (sat-inc last))]
+              (if (and (>= v-last l) (<= v-last last) (if-some [_ (at hidden v-last)] false true))
+                v-last
+                l))
+            cand))))))
