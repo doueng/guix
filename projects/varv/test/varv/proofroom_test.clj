@@ -191,6 +191,22 @@
           (let [d (req :get (str "/api/proofroom/diff?id=" tid))]
             (is (= 200 (:status d)))
             (is (= tid (:id (parse d)))))
+          (let [ch (req :get (str "/api/proofroom/chat?id=" tid))
+                xr (req :get (str "/api/proofroom/xray?id=" tid))]
+            (is (= 200 (:status ch)))
+            (is (vector? (:messages (parse ch))))
+            (is (= 200 (:status xr)))
+            (is (= tid (:id (parse xr)))))
+          (let [tok (str/trim (slurp (str (fs/path super-dir "token"))))
+                ok-local (app {:request-method :get :uri "/api/proofroom/state"
+                               :headers {"x-varv-token" tok}})
+                bad-origin (app {:request-method :get :uri "/api/proofroom/state"
+                                 :headers {"x-varv-token" tok "origin" "https://evil.example"}})]
+            (is (= 200 (:status ok-local)) "loopback native client with X-Varv-Token succeeds")
+            (is (= 403 (:status bad-origin)) "browser Origin header cannot use X-Varv-Token"))
+          (let [cd-res (req :post "/api/proofroom/capture" {:text "Design new cache" :co_design true})]
+            (is (= 202 (:status cd-res)))
+            (is (true? (:co_design (parse cd-res)))))
           (let [l (req :post "/api/proofroom/land" {:thread tid})]
             (is (= 202 (:status l)) (:body l)))
           (let [u (req :post "/api/proofroom/unland" {:thread tid})]

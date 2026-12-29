@@ -1416,10 +1416,33 @@
 
       :else (json-response 404 {:error "Not found"}))))
 
+(defn- valid-local-token?
+  "Constant-time check of X-Varv-Token against SUPER-DIR/token for native
+  loopback clients (e.g. Zig sgtg2 Proofroom). Rejected whenever Origin header
+  is present so browser pages cannot bypass Tailscale/same-origin checks."
+  [super-dir headers]
+  (when (and super-dir (nil? (headers "origin")))
+    (when-let [given (not-empty (str (headers "x-varv-token")))]
+      (let [f (fs/path super-dir "token")]
+        (when (fs/regular-file? f)
+          (let [want (str/trim (slurp (str f)))]
+            (and (not (str/blank? want))
+                 (java.security.MessageDigest/isEqual
+                  (.getBytes given "UTF-8")
+                  (.getBytes want "UTF-8")))))))))
+
 (defn- proofroom-api
-  [super-dir repos {:keys [uri request-method query-string] :as request}]
+  [super-dir conversations repos local-ok? {:keys [uri request-method query-string] :as request}]
   (let [parse-body #(let [b (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil))]
                       (when (map? b) b))
+        q-param (fn [k]
+                  (some->> query-string
+                           (re-find (re-pattern (str "(?:^|&)" k "=([^&]+)")))
+                           second
+                           (#(java.net.URLDecoder/decode % "UTF-8"))))
+        post-ok? (or (same-origin? request)
+                     (and local-ok?
+                          (str/starts-with? (str (get-in request [:headers "content-type"])) "application/json")))
         reply (fn [r & [ok-status]]
                 (if (contains? r :ok)
                   (json-response (or ok-status 200) (:ok r))
@@ -1433,20 +1456,33 @@
                                   :code (some-> (:error r) name)})))]
     (cond
       (and (= uri "/api/proofroom/state") (= :get request-method))
-      (let [lim (or (some->> query-string (re-find #"(?:^|&)limit=(\d{1,3})") second parse-long) 28)]
+      (let [lim (or (some-> (q-param "limit") parse-long) 28)]
         (reply (proofroom/state-view super-dir (repos) :limit lim)))
 
       (and (= uri "/api/proofroom/diff") (= :get request-method))
-      (let [tid (some->> query-string (re-find #"(?:^|&)id=(T\d+)") second)]
-        (if tid
-          (reply (proofroom/diff-view super-dir (repos) tid))
+      (let [tid (q-param "id")
+            file (q-param "file")]
+        (if (and tid (re-matches #"T\d+" tid))
+          (reply (proofroom/diff-view super-dir (repos) tid file))
+          (json-response 400 {:error "Missing id=T<n>"})))
+
+      (and (= uri "/api/proofroom/chat") (= :get request-method))
+      (let [tid (q-param "id")]
+        (if (and tid (re-matches #"T\d+" tid))
+          (reply (proofroom/chat-view super-dir conversations tid))
+          (json-response 400 {:error "Missing id=T<n>"})))
+
+      (and (= uri "/api/proofroom/xray") (= :get request-method))
+      (let [tid (q-param "id")]
+        (if (and tid (re-matches #"T\d+" tid))
+          (reply (proofroom/xray-view super-dir conversations tid))
           (json-response 400 {:error "Missing id=T<n>"})))
 
       (#{"/api/proofroom/capture" "/api/proofroom/choose" "/api/proofroom/land"
          "/api/proofroom/unland" "/api/proofroom/brief" "/api/proofroom/bay"
-         "/api/proofroom/freeze"} uri)
+         "/api/proofroom/freeze" "/api/proofroom/chat"} uri)
       (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
-            (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+            (not post-ok?) (json-response 403 {:error "Cross-origin request"})
             :else (let [b (parse-body)]
                     (if-not b
                       (json-response 400 {:error "Bad JSON"})
@@ -1457,7 +1493,8 @@
                         "/api/proofroom/unland" (reply (proofroom/unland! super-dir b) 200)
                         "/api/proofroom/brief" (reply (proofroom/patch-brief! super-dir b) 202)
                         "/api/proofroom/bay" (reply (proofroom/open-bay! super-dir (repos) b) 200)
-                        "/api/proofroom/freeze" (reply (proofroom/set-frozen! (:frozen b)) 200)))))
+                        "/api/proofroom/freeze" (reply (proofroom/set-frozen! (:frozen b)) 200)
+                        "/api/proofroom/chat" (reply (proofroom/chat-send! super-dir b) 202)))))
 
       :else (json-response 404 {:error "Not found"}))))
 
@@ -1473,13 +1510,14 @@
   ([conversations owner super-dir doc-roots repos utkik-dir]
    (super/on-change! super-dir ::stream #(notify-stream-change! super-dir))
    (fn [{:keys [uri headers] :as request}]
-     (let [login (headers "tailscale-user-login")]
+     (let [login (headers "tailscale-user-login")
+           local-ok? (valid-local-token? super-dir headers)]
        (try
          (assets/compress
           request
-          (cond (or (nil? login) (not= login (owner))) (json-response 403 {:error "Tailnet owner only"})
+          (cond (not (or local-ok? (and login (= login (owner))))) (json-response 403 {:error "Tailnet owner only"})
                 (str/starts-with? uri "/api/super/") (super-api super-dir request)
-                (str/starts-with? uri "/api/proofroom/") (proofroom-api super-dir repos request)
+                (str/starts-with? uri "/api/proofroom/") (proofroom-api super-dir conversations repos local-ok? request)
                 (re-matches #"/api/vents(/.*)?" uri) (vents-api super-dir request)
                 (str/starts-with? uri "/api/utkik/") (utkik-api utkik-dir request)
                 (= uri "/api/docs") (if (= :get (:request-method request))

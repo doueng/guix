@@ -11,7 +11,7 @@ const state = {
   frozen: false,
   wasm: null,
   filter: "all",
-  theme: window.innerWidth <= 760 ? "ft" : (localStorage.getItem("proofroom-theme") || "obsidian"),
+  theme: localStorage.getItem("proofroom-theme") || "ft",
   selectedId: null,
   briefOpen: false,
   diffOpen: false,

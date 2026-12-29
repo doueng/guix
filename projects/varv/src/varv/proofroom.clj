@@ -8,6 +8,7 @@
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]
+            [varv.conversation :as conversation]
             [varv.super.client :as super]))
 
 (def ^:private stat-cache
@@ -122,13 +123,33 @@
           (swap! stat-cache (fn [m] (assoc (if (> (count m) 256) {} m) k parsed)))
           parsed)))))
 
-(defn- jj-diff-text [repo rev]
-  (when (and repo rev (not (str/blank? rev)) (fs/directory? repo))
-    (let [{:keys [exit out]} (p/shell {:dir repo :out :string :err :string :continue true}
-                                      "jj" "--ignore-working-copy" "diff" "--git" "-r" rev)]
-      (when (zero? exit)
-        (let [lines (str/split-lines out)]
-          (str/join "\n" (take 140 lines)))))))
+(defn- jj-diff-text
+  ([repo rev] (jj-diff-text repo rev nil))
+  ([repo rev file-path]
+   (when (and repo rev (not (str/blank? rev)) (fs/directory? repo))
+     (let [argv (cond-> ["jj" "--ignore-working-copy" "diff" "--git" "-r" rev]
+                  (and file-path (not (str/blank? file-path))) (conj "--" file-path))
+           {:keys [exit out]} (apply p/shell {:dir repo :out :string :err :string :continue true} argv)]
+       (when (zero? exit)
+         (let [lines (str/split-lines out)]
+           (str/join "\n" (take 140 lines))))))))
+
+(defn- discover-visuals [detail]
+  (let [ev-paths (concat (keep :evidence (vals (:asks detail)))
+                         (keep :evidence (vals (:workers detail))))
+        roots (->> ev-paths
+                   (keep (fn [p]
+                           (when (and (string? p) (fs/exists? p))
+                             (if (fs/directory? p) p (str (fs/parent p))))))
+                   distinct)]
+    (->> roots
+         (mapcat (fn [d]
+                   (try
+                     (map str (concat (fs/glob d "*.png") (fs/glob d "*.jpg") (fs/glob d "*.jpeg")))
+                     (catch Exception _ []))))
+         distinct
+         (take 4)
+         vec)))
 
 (defn- first-nonblank-line [s]
   (some->> (str/split-lines (str s))
@@ -259,6 +280,7 @@
      :brief {:intent title
              :non_goals ["Preserve existing keybindings" "No unrelated refactors"]
              :context_pack (mapv :file (take 4 (:blast stat)))}
+     :visuals (discover-visuals detail)
      :choice choice
      :followups followups}))
 
@@ -324,64 +346,171 @@
               :items items}}))))
 
 (defn diff-view
-  "Lazy-load unified jj diff and raw trace for thread ID."
-  [super-dir repos thread-id]
+  "Lazy-load unified jj diff (optionally narrowed to FILE-PATH for blast-radius
+  hunk drill-down) and raw trace for thread ID."
+  ([super-dir repos thread-id] (diff-view super-dir repos thread-id nil))
+  ([super-dir repos thread-id file-path]
+   (let [res (super/call! super-dir {:command :thread :args {:id thread-id :events false}})]
+     (if-let [detail (:ok res)]
+       (let [project (or (:project detail) (infer-project (str (:title detail) " " (:summary detail))))
+             repo (or (get repos project) (get repos "guix") (first (vals repos)))
+             rev (extract-rev detail (:summary detail))
+             diff (or (jj-diff-text repo rev file-path) "")
+             workers (vec (vals (:workers detail)))
+             latest-w (last workers)
+             milestones (map #(str "  • " (or (:text %) (:summary %) (pr-str %))) (take-last 8 (:milestones detail)))
+             trace (str/join "\n"
+                             (remove nil?
+                                     [(str "Thread " thread-id " · jj " (or rev "unlanded")
+                                           " · " (name (or (:workflow latest-w) :change))
+                                           " · " (or (:model latest-w) "unknown"))
+                                      (when (:workspace latest-w) (str "Workspace: " (:workspace latest-w)))
+                                      (str "Summary: " (or (:summary detail) ""))
+                                      (when (seq (:final detail)) (str "\nFinal Report:\n" (:final detail)))
+                                      (when (seq milestones) (str "\nMilestones:\n" (str/join "\n" milestones)))]))]
+         {:ok {:id thread-id :rev rev :file file-path :diff diff :raw_trace trace}})
+       {:error :not-found :message (str "No thread " thread-id)}))))
+
+(defn- clean-msg-text [content]
+  (let [s (cond
+            (string? content) content
+            (sequential? content) (str/join "\n" (keep :text content))
+            :else (str content))
+        after-skills (last (str/split s #"</skill>" -1))]
+    (-> after-skills
+        str/trim
+        (str/replace-first #"^\[varv\] .*\n+" "")
+        (str/replace-first #"^\[(Mail|Steering) [^\]]+\]\s*" "")
+        str/trim)))
+
+(defn- read-conv-messages [conv-base conv-id]
+  (when (and conv-base conv-id)
+    (let [root (let [d (conversation/dir conv-base conv-id)]
+                 (if (fs/exists? d) (conversation/root d) d))
+          f (fs/path root "messages.jsonl")]
+      (when (fs/regular-file? f)
+        (try
+          (->> (fs/read-all-lines f)
+               (keep #(try (json/parse-string % true) (catch Exception _ nil)))
+               vec)
+          (catch Exception _ []))))))
+
+(defn chat-view
+  "Return the thread's continuous inline interrogation chat (last 24 human/agent
+  turns from the warm Worker's messages.jsonl, plus fallback summary/final)."
+  [super-dir conv-base thread-id]
   (let [res (super/call! super-dir {:command :thread :args {:id thread-id :events false}})]
     (if-let [detail (:ok res)]
-      (let [project (or (:project detail) (infer-project (str (:title detail) " " (:summary detail))))
-            repo (or (get repos project) (get repos "guix") (first (vals repos)))
-            rev (extract-rev detail (:summary detail))
-            diff (or (jj-diff-text repo rev) "")
-            workers (vec (vals (:workers detail)))
-            latest-w (last workers)
-            milestones (map #(str "  • " (or (:text %) (:summary %) (pr-str %))) (take-last 8 (:milestones detail)))
-            trace (str/join "\n"
-                            (remove nil?
-                                    [(str "Thread " thread-id " · jj " (or rev "unlanded")
-                                          " · " (name (or (:workflow latest-w) :change))
-                                          " · " (or (:model latest-w) "unknown"))
-                                     (when (:workspace latest-w) (str "Workspace: " (:workspace latest-w)))
-                                     (str "Summary: " (or (:summary detail) ""))
-                                     (when (seq (:final detail)) (str "\nFinal Report:\n" (:final detail)))
-                                     (when (seq milestones) (str "\nMilestones:\n" (str/join "\n" milestones)))]))]
-        {:ok {:id thread-id :rev rev :diff diff :raw_trace trace}})
+      (let [latest-w (last (vals (:workers detail)))
+            raw-msgs (or (read-conv-messages conv-base (:conversation latest-w)) [])
+            turns (->> raw-msgs
+                       (filter #(#{"user" "assistant"} (:role %)))
+                       (keep (fn [{:keys [role content]}]
+                               (let [t (clean-msg-text content)]
+                                 (when-not (str/blank? t)
+                                   {:role role
+                                    :text (if (> (count t) 800) (str (subs t 0 797) "…") t)}))))
+                       (take-last 24)
+                       vec)
+            fallback (if (seq turns)
+                       turns
+                       (vec (remove nil?
+                                    [{:role "user" :text (or (:title detail) thread-id)}
+                                     (when-let [f (not-empty (str (or (:final detail) (:summary detail))))]
+                                       {:role "assistant" :text (if (> (count f) 800) (str (subs f 0 797) "…") f)})])))]
+        {:ok {:id thread-id
+              :worker (:id latest-w)
+              :model (or (:model latest-w) "claude/claude-opus-5-6")
+              :state (name (or (:state latest-w) :done))
+              :messages fallback}})
+      {:error :not-found :message (str "No thread " thread-id)})))
+
+(defn chat-send!
+  "Send an inline interrogation question or steering command directly to the
+  thread's continuous warm Worker."
+  [super-dir {:keys [thread text id]}]
+  (let [txt (str/trim (str text))]
+    (cond
+      @frozen-state {:error :frozen :message "Proofroom is frozen; unfreeze before messaging"}
+      (not (and (string? thread) (re-matches #"T\d+" thread))) {:error :invalid :message "Missing thread id"}
+      (str/blank? txt) {:error :invalid :message "Empty chat message"}
+      :else
+      (super/call! super-dir {:command :steer!
+                              :id (or (not-empty (str id)) (str "pr-chat-" (System/currentTimeMillis)))
+                              :args {:thread thread :text txt}}))))
+
+(defn xray-view
+  "One-key Live X-Ray ('x'): live worker state, recent tool calls, active jobs,
+  and uncommitted jj workspace diff stat."
+  [super-dir conv-base thread-id]
+  (let [res (super/call! super-dir {:command :thread :args {:id thread-id :events false}})]
+    (if-let [detail (:ok res)]
+      (let [latest-w (last (vals (:workers detail)))
+            ws (:workspace latest-w)
+            raw-msgs (or (read-conv-messages conv-base (:conversation latest-w)) [])
+            tools (->> raw-msgs
+                       (filter #(= "tool" (:role %)))
+                       (take-last 8)
+                       (mapv (fn [m]
+                               (let [s (str (or (:name m) "tool") ": " (clean-msg-text (:content m)))]
+                                 (if (> (count s) 140) (str (subs s 0 137) "…") s)))))
+            dirty-stat (when (and ws (fs/directory? ws))
+                         (let [{:keys [exit out]} (p/shell {:dir ws :out :string :err :string :continue true}
+                                                           "jj" "--ignore-working-copy" "diff" "--stat")]
+                           (when (zero? exit) (str/trim out))))]
+        {:ok {:id thread-id
+              :worker (:id latest-w)
+              :state (name (or (:state latest-w) :done))
+              :model (or (:model latest-w) "claude/claude-opus-5-6")
+              :workflow (name (or (:workflow latest-w) :change))
+              :workspace ws
+              :wf_phase (some-> (get-in latest-w [:health :workflow :phase]) name)
+              :busy (boolean (get-in latest-w [:health :busy]))
+              :recent_tools tools
+              :dirty_stat (or dirty-stat "")
+              :milestones (mapv #(or (:text %) (:summary %) "") (take-last 6 (:milestones detail)))}})
       {:error :not-found :message (str "No thread " thread-id)})))
 
 (defn capture!
   "Glass Lens silent capture: create a Thread and start a Worker (or steer an
-  existing Thread) with auto-inferred project."
-  [super-dir {:keys [text project workflow model thread context]}]
+  existing Thread) with auto-inferred project. When :co_design is true
+  (Shift+Enter in Cmd+I Lens), starts an investigation/co-design turn so the
+  Studio opens directly on the warm session before execution."
+  [super-dir {:keys [text project workflow model thread context co_design]}]
   (if @frozen-state
     {:error :frozen :message "Proofroom is frozen; unfreeze before capturing new work"}
     (let [text (str/trim (str text))
-        full-text (if (not (str/blank? (str context)))
-                    (str text "\n\nContext:\n" (str/trim (str context)))
-                    text)]
-    (cond
-      (str/blank? text)
-      {:error :invalid :message "Capture text cannot be empty"}
+          full-text (if (not (str/blank? (str context)))
+                      (str text "\n\nContext:\n" (str/trim (str context)))
+                      text)]
+      (cond
+        (str/blank? text)
+        {:error :invalid :message "Capture text cannot be empty"}
 
-      (and (string? thread) (re-matches #"T\d+" thread))
-      (let [r (super/call! super-dir {:command :steer! :args {:thread thread :text full-text}})]
-        (if (:error r) r {:ok {:action "steered" :thread thread :result (:ok r)}}))
+        (and (string? thread) (re-matches #"T\d+" thread))
+        (let [r (super/call! super-dir {:command :steer! :args {:thread thread :text full-text}})]
+          (if (:error r) r {:ok {:action "steered" :thread thread :result (:ok r)}}))
 
-      :else
-      (let [projects-res (:ok (super/call! super-dir {:command :projects :args {}}))
-            proj (or (not-empty (str project)) (infer-project text projects-res))
-            title (let [l (first-nonblank-line text)]
-                    (if (> (count l) 96) (str (subs l 0 93) "…") l))
-            wf (keyword (or (not-empty (str workflow)) "change"))
-            t-res (super/call! super-dir {:command :thread! :args {:title title}})]
-        (if (:error t-res)
-          t-res
-          (let [tid (:ok t-res)
-                w-args (cond-> {:thread tid :workflow wf :project proj :brief full-text}
-                         (not (str/blank? (str model))) (assoc :model (str model)))
-                w-res (super/call! super-dir {:command :start-worker! :args w-args})]
-            (if (:error w-res)
-              {:ok {:action "thread-created" :thread tid :project proj :slug (slugify title)
-                    :warning (or (:message w-res) (str (:error w-res)))}}
-              {:ok {:action "started" :thread tid :worker (:ok w-res) :project proj :slug (slugify title)}}))))))))
+        :else
+        (let [projects-res (:ok (super/call! super-dir {:command :projects :args {}}))
+              proj (or (not-empty (str project)) (infer-project text projects-res))
+              title (let [l (first-nonblank-line text)]
+                      (if (> (count l) 96) (str (subs l 0 93) "…") l))
+              wf (keyword (or (not-empty (str workflow)) (if co_design "investigation" "change")))
+              t-res (super/call! super-dir {:command :thread! :args {:title title}})]
+          (if (:error t-res)
+            t-res
+            (let [tid (:ok t-res)
+                  brief (if co_design
+                          (str "[Co-Design Brief] Before editing code, propose a tight brief (goal, non-goals, key tradeoffs) and wait for confirmation.\n\n" full-text)
+                          full-text)
+                  w-args (cond-> {:thread tid :workflow wf :project proj :brief brief}
+                           (not (str/blank? (str model))) (assoc :model (str model)))
+                  w-res (super/call! super-dir {:command :start-worker! :args w-args})]
+              (if (:error w-res)
+                {:ok {:action "thread-created" :thread tid :project proj :slug (slugify title) :co_design (boolean co_design)
+                      :warning (or (:message w-res) (str (:error w-res)))}}
+                {:ok {:action "started" :thread tid :worker (:ok w-res) :project proj :slug (slugify title) :co_design (boolean co_design)}}))))))))
 
 (defn choose!
   "Answer a Choice option, send a freeform answer, or send a quick silent steer."
