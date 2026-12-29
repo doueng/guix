@@ -275,15 +275,16 @@
     (focus! :chat)
     (focus! :overview)))
 
+;; delta is in PAGES (scroll-window! pages are rows-2, so each page keeps 2 lines of overlap).
 (defn- scroll-chat! [delta]
   (when-let [w (top-window)]
     (tern.core/scroll-window! (:index w) delta)))
 
 (defcommand utkik-page-down "Scroll the top Conversation/Mission pane down (M-j)." []
-  (scroll-chat! 6))
+  (scroll-chat! 1))
 
 (defcommand utkik-page-up "Scroll the top Conversation/Mission pane up (M-k)." []
-  (scroll-chat! -6))
+  (scroll-chat! -1))
 
 (defn open-mission! [mid]
   (when mid
