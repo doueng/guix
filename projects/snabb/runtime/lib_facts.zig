@@ -983,20 +983,58 @@ fn estimatePatternCost(ectx: *EvalCtx, pat: *const PatternClause, bound: u32) u6
     return cost;
 }
 
-fn planClauses(ectx: *EvalCtx, clauses: []const Clause, initial_bound: u32, out_buf: *[64]Clause) []const Clause {
-    if (clauses.len <= 1 or clauses.len > 64) return clauses;
+fn patternEntityVarMask(pat: *const PatternClause) u32 {
+    return termVarMask(pat.e);
+}
+
+fn patternNonIntVarMask(pat: *const PatternClause) u32 {
+    var m = termVarMask(pat.v);
+    if (pat.a_var) |av| m |= @as(u32, 1) << @intCast(av);
+    return m;
+}
+
+fn planSegment(ectx: *EvalCtx, clauses: []const Clause, initial_bound: u32, out_buf: []Clause) u32 {
+    if (clauses.len == 0) return initial_bound;
     var used: [64]bool = @splat(false);
     var masks: [64]u32 = undefined;
-    for (clauses, 0..) |cl, i| masks[i] = clauseVarMask(cl);
+    var may_be_non_int: u32 = initial_bound;
+    for (clauses, 0..) |cl, i| {
+        masks[i] = clauseVarMask(cl);
+        if (cl == .pattern) may_be_non_int |= patternNonIntVarMask(&cl.pattern);
+    }
+
+    // Never reorder across clauses that could throw on a non-numeric entity/near
+    // var or that reference a variable unbound at their original position.
+    var pinned: [64]bool = @splat(false);
+    var orig_bound: u32 = initial_bound;
+    for (clauses, 0..) |cl, i| {
+        pinned[i] = switch (cl) {
+            .pattern => |pat| (patternEntityVarMask(&pat) & may_be_non_int) != 0,
+            .pred => (masks[i] & orig_bound) != masks[i],
+            .near => ((masks[i] & orig_bound) != masks[i]) or ((masks[i] & may_be_non_int) != 0),
+            .optional => true,
+        };
+        orig_bound |= masks[i];
+    }
+
+    var deps: [64]u64 = @splat(0);
+    for (0..clauses.len) |j| {
+        for (0..j) |i| {
+            if (pinned[i] or pinned[j]) {
+                deps[j] |= @as(u64, 1) << @intCast(i);
+            }
+        }
+    }
 
     var bound = initial_bound;
+    var done_mask: u64 = 0;
     var out_len: usize = 0;
 
     while (out_len < clauses.len) {
         // 1. Immediately schedule any ready .pred or .near whose vars are all bound.
         var picked: ?usize = null;
         for (clauses, 0..) |cl, i| {
-            if (used[i]) continue;
+            if (used[i] or (done_mask & deps[i]) != deps[i]) continue;
             switch (cl) {
                 .pred, .near => {
                     if ((masks[i] & bound) == masks[i]) {
@@ -1011,7 +1049,7 @@ fn planClauses(ectx: *EvalCtx, clauses: []const Clause, initial_bound: u32, out_
         if (picked == null) {
             var best_cost: u64 = std.math.maxInt(u64);
             for (clauses, 0..) |cl, i| {
-                if (used[i]) continue;
+                if (used[i] or (done_mask & deps[i]) != deps[i]) continue;
                 if (cl == .pattern) {
                     const c = estimatePatternCost(ectx, &cl.pattern, bound);
                     if (c < best_cost) {
@@ -1021,24 +1059,10 @@ fn planClauses(ectx: *EvalCtx, clauses: []const Clause, initial_bound: u32, out_
                 }
             }
         }
-        // 3. Once no patterns remain (or when ready), schedule next .optional in order.
-        if (picked == null) {
-            var rem_pat_vars: u32 = 0;
-            for (clauses, 0..) |cl, i| {
-                if (!used[i] and cl == .pattern) rem_pat_vars |= masks[i];
-            }
-            for (clauses, 0..) |cl, i| {
-                if (used[i]) continue;
-                if (cl == .optional and (masks[i] & rem_pat_vars) == 0) {
-                    picked = i;
-                    break;
-                }
-            }
-        }
-        // 4. Fallback: pick first remaining clause in original order.
+        // 3. Fallback: pick first remaining ready clause in original order.
         if (picked == null) {
             for (0..clauses.len) |i| {
-                if (!used[i]) {
+                if (!used[i] and (done_mask & deps[i]) == deps[i]) {
                     picked = i;
                     break;
                 }
@@ -1046,11 +1070,35 @@ fn planClauses(ectx: *EvalCtx, clauses: []const Clause, initial_bound: u32, out_
         }
         const idx = picked.?;
         used[idx] = true;
+        done_mask |= @as(u64, 1) << @intCast(idx);
         out_buf[out_len] = clauses[idx];
         out_len += 1;
         bound |= masks[idx];
     }
-    return out_buf[0..out_len];
+    return bound;
+}
+
+fn planClauses(ectx: *EvalCtx, clauses: []const Clause, initial_bound: u32, out_buf: *[64]Clause) []const Clause {
+    if (clauses.len <= 1 or clauses.len > 64) return clauses;
+    // Left-outer-join (.optional) does not commute with patterns/preds across it;
+    // plan each contiguous inner-join segment independently while preserving
+    // every .optional as an ordering barrier. Do not add optional's vars to
+    // guaranteed `bound` because non-matching rows keep their prior bound_mask.
+    var bound = initial_bound;
+    var seg_start: usize = 0;
+    for (clauses, 0..) |cl, i| {
+        if (cl == .optional) {
+            if (i > seg_start) {
+                bound = planSegment(ectx, clauses[seg_start..i], bound, out_buf[seg_start..i]);
+            }
+            out_buf[i] = cl;
+            seg_start = i + 1;
+        }
+    }
+    if (seg_start < clauses.len) {
+        _ = planSegment(ectx, clauses[seg_start..], bound, out_buf[seg_start..clauses.len]);
+    }
+    return out_buf[0..clauses.len];
 }
 
 fn evalClauses(
