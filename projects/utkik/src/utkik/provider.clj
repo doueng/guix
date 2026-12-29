@@ -12,7 +12,8 @@
             [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [sqlite :as sq])
+            [sqlite :as sq]
+            [utkik.prompt :as prompt])
   (:import [java.io BufferedReader InputStreamReader]))
 
 ;; --- Binary resolution & PATH hygiene (works even under minimal Shepherd PATH) ---
@@ -162,16 +163,18 @@
 (defmethod steer! :claude [_ _] {:error :capability-missing})
 
 (defmethod run! :claude
-  [{:keys [run-id model prompt cwd]}
+  [{:keys [run-id mission-id mission-title role model prompt cwd]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
   (let [cancelled (atom false)]
     (try
       (let [bin (or (resolve-bin "claude")
                     (throw (ex-info "claude CLI not found on PATH or ~/.local/bin" {:error :missing-bin})))
+            sys-ctx (prompt/worker-system-context {:mission-id mission-id :mission-title mission-title :role role})
             argv (cond-> [bin "-p" (str prompt)
                           "--output-format" "stream-json"
                           "--verbose"
-                          "--dangerously-skip-permissions"]
+                          "--dangerously-skip-permissions"
+                          "--append-system-prompt" sys-ctx]
                    (not (str/blank? (str model))) (into ["--model" (str model)]))
             proc (p/process argv (cond-> {:out :pipe :err :pipe :in :pipe :extra-env (proc-env)}
                                    cwd (assoc :dir cwd)))]
@@ -217,13 +220,15 @@
 (defmethod steer! :pi [_ _] {:error :capability-missing})
 
 (defmethod run! :pi
-  [{:keys [run-id model prompt cwd]}
+  [{:keys [run-id mission-id mission-title role model prompt cwd]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
   (let [cancelled (atom false)]
     (try
       (let [bin (or (resolve-bin "pi")
                     (throw (ex-info "pi CLI not found on PATH or ~/.local/bin" {:error :missing-bin})))
-            argv (cond-> [bin "-p" (str prompt)]
+            full-prompt (str (prompt/worker-system-context {:mission-id mission-id :mission-title mission-title :role role})
+                             "\n\nTask:\n" (str prompt))
+            argv (cond-> [bin "-p" full-prompt]
                    (not (str/blank? (str model))) (into ["--model" (str model)]))
             proc (p/process argv (cond-> {:out :pipe :err :pipe :in :pipe :extra-env (proc-env)}
                                    cwd (assoc :dir cwd)))]
@@ -253,7 +258,7 @@
 (defmethod steer! :agy [_ _] {:error :capability-missing})
 
 (defmethod run! :agy
-  [{:keys [run-id role model prompt cwd]}
+  [{:keys [run-id mission-id mission-title role model prompt cwd]}
    {:keys [on-started on-delta on-settled on-failed on-cancelled register-cancel!]}]
   (let [cancelled (atom false)]
     (try
@@ -261,7 +266,9 @@
                     (throw (ex-info "agy CLI not found on PATH" {:error :missing-bin})))
             m (or (not-empty (str model))
                   (if (= :architect (keyword role)) "gemini-4-neon-high" "gemini-4-neon-medium"))
-            argv [bin "-p" (str prompt)
+            full-prompt (str (prompt/worker-system-context {:mission-id mission-id :mission-title mission-title :role role})
+                             "\n\nTask:\n" (str prompt))
+            argv [bin "-p" full-prompt
                   "--output-format" "text"
                   "--dangerously-skip-permissions"
                   "--model" m]
@@ -482,37 +489,6 @@
 
 ;; --- Conversational Super-Agent Desk Turn (read-only Chief of Staff) ---
 
-(defn- build-desk-context
-  [state question]
-  (let [c (:counts state)
-        p (:policy state)
-        ms (take 10 (:missions state))
-        recent (take-last 10 (:desk state))]
-    (str "You are Utkik, the owner's single conversational Super-Agent Desk on their Linux laptop.\n"
-         "Answer the owner's question concisely, directly, and helpfully using the live state below.\n"
-         "Do NOT edit files or run destructive commands in this conversational turn. If the owner wants\n"
-         "you to execute a coding task, tell them they can ask with an action verb (e.g. 'build ...' or '@claude ...').\n\n"
-         "Live Desk State:\n"
-         "- Policy: accept-mode=" (some-> (:accept-mode p) name)
-         " default=" (some-> (:default-provider p) name)
-         " arch=" (some-> (:architect-provider p) name)
-         " impl=" (some-> (:implementer-provider p) name) "\n"
-         "- Fleet counts: " (pr-str c) "\n"
-         "- Missions:\n"
-         (if (seq ms)
-           (str/join "\n"
-                     (for [m ms]
-                       (str "  * " (:id m) " [" (some-> (:phase m) name) "/" (some-> (:attention m) name) "] "
-                            (:title m)
-                            (when (= :open (get-in m [:gate :state]))
-                              (str " (OPEN GATE: " (get-in m [:gate :title]) ")")))))
-           "  (none)")
-         "\n- Recent conversation:\n"
-         (if (seq recent)
-           (str/join "\n" (for [d recent] (str "  " (some-> (:from d) name) ": " (:text d))))
-           "  (none)")
-         "\n\nOwner says:\n" question)))
-
 (defn desk-chat!
   "Runs a conversational read-only Super-Agent Desk turn without spawning a Mission."
   [{:keys [provider text state cwd]} {:keys [on-reply]}]
@@ -527,14 +503,24 @@
                          (str " (missions: " (str/join ", " (map :id (take 5 ms))) ")"))
                        ". Re: " (subs (str/trim (str text)) 0 (min 80 (count (str/trim (str text))))))]
         (on-reply reply))
-      (let [prompt (build-desk-context state text)
+      (let [sys-prompt (prompt/orchestrator-system-prompt)
+            turn-prompt (prompt/desk-turn-prompt state text)
+            combined-prompt (str sys-prompt "\n\n" turn-prompt)
             claude-bin (resolve-bin "claude")
             pi-bin (resolve-bin "pi")
             agy-bin (resolve-bin "agy")
             cmd (cond
-                  claude-bin [claude-bin "-p" prompt "--model" "sonnet" "--output-format" "stream-json" "--verbose" "--permission-mode" "plan"]
-                  pi-bin [pi-bin "-p" prompt]
-                  agy-bin [agy-bin "-p" prompt "--output-format" "text" "--mode" "plan" "--model" "gemini-4-neon-low"]
+                  claude-bin [claude-bin "-p" turn-prompt
+                              "--system-prompt" sys-prompt
+                              "--model" "sonnet"
+                              "--output-format" "stream-json"
+                              "--verbose"
+                              "--permission-mode" "plan"]
+                  pi-bin [pi-bin "-p" combined-prompt]
+                  agy-bin [agy-bin "-p" combined-prompt
+                           "--output-format" "text"
+                           "--mode" "plan"
+                           "--model" "gemini-4-neon-low"]
                   :else nil)]
         (if-not cmd
           (on-reply "No conversational LLM CLI (claude/pi/agy) found on PATH or ~/.local/bin.")

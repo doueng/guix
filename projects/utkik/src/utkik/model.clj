@@ -675,7 +675,7 @@
                                           :route-reason reason :role role :prompt prompt})
         s1 (apply-events state [e-run])
         [d-start s2] (dir s1 signal :provider :provider/start mid
-                          {:run-id rid :provider provider :model model :role role :prompt prompt
+                          {:run-id rid :mission-id mid :provider provider :model model :role role :prompt prompt
                            :cwd (or cwd (:cwd m)) :mission-title (:title m)})]
     {:state s2 :events [e-run] :directives [d-start] :run-id rid :provider provider :model model :reason reason}))
 

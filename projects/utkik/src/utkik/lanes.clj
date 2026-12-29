@@ -103,7 +103,9 @@
               snap (let [st @(:state engine)]
                      {:counts (model/fleet-counts st)
                       :policy (:policy st)
+                      :providers (:providers st)
                       :missions (model/sorted-missions st)
+                      :fleet-snapshot (:fleet-snapshot st)
                       :desk (:desk st)})]
           (provider/desk-chat!
            {:provider provider :text text :state snap :cwd cwd}

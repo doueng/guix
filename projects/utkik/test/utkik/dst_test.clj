@@ -10,6 +10,7 @@
             [utkik.core :as core]
             [utkik.lanes :as lanes]
             [utkik.model :as model]
+            [utkik.prompt :as prompt]
             [utkik.provider :as provider]
             [utkik.server :as server]
             [utkik.signal :as sig]
@@ -394,23 +395,33 @@
             (is (= :ok (first @res)))
             (is (= "Fixed make doctor cleanly." (:proposed-plan (second @res)))))
 
-          ;; 5. Desk conversational chat (must use read-only plan mode on claude)
+          ;; 5. Desk conversational chat (must use read-only plan mode + rich --system-prompt on claude)
           (let [reply (atom nil)]
-            (provider/desk-chat! {:provider :auto :text "what is running?" :state {:counts {:working 1} :policy {} :missions [] :desk []}}
+            (provider/desk-chat! {:provider :auto :text "what is running?"
+                                  :state {:counts {:working 1 :stuck 1}
+                                          :policy {:accept-mode :auto :default-provider :auto}
+                                          :providers {:varv {:healthy true} :agy {:healthy true} :claude {:healthy true}}
+                                          :missions [{:id "M2" :phase :failed :attention :stuck :title "fix doctor"
+                                                      :runs [{:provider :varv :model "claude/claude-opus-5-6" :error "boom"}]}]
+                                          :fleet-snapshot {:varv [{:handle "T901" :status "working" :title "stub"}]}
+                                          :desk []}}
                                  {:on-reply #(reset! reply %)})
             (is (= "hello from claude" @reply)))
 
           ;; Verify recorded argv contracts
           (let [log-text (slurp log-file)
                 calls (str/split-lines log-text)]
-            (is (some #(and (str/starts-with? % "claude:")
-                            (str/includes? % "--dangerously-skip-permissions")
-                            (str/includes? % "--model opus")) calls))
-            (is (and (str/includes? log-text "claude:-p You are Utkik")
+            (is (and (str/includes? log-text "claude:-p fix bug --output-format stream-json --verbose --dangerously-skip-permissions --append-system-prompt ")
+                     (str/includes? log-text "dispatched by Utkik")
+                     (str/includes? log-text "--model opus")))
+            (is (and (str/includes? log-text "claude:-p # Live Desk State")
+                     (str/includes? log-text "--system-prompt # Role: Utkik Orchestrator")
+                     (str/includes? log-text "# Exact Desk Commands & Inline Syntax")
+                     (str/includes? log-text "M2 [failed/stuck · varv/claude/claude-opus-5-6]")
+                     (str/includes? log-text "T901 [working] stub")
                      (str/includes? log-text "--model sonnet --output-format stream-json --verbose --permission-mode plan")))
-            (is (some #(and (str/starts-with? % "agy:-p ")
-                            (str/includes? % "--dangerously-skip-permissions")
-                            (str/includes? % "--model gemini-4-neon-high")) calls))
+            (is (and (str/includes? log-text "agy:-p You are a worker dispatched by Utkik")
+                     (str/includes? log-text "--dangerously-skip-permissions --model gemini-4-neon-high")))
             (is (some #(and (str/starts-with? % "varv:super start-worker! ")
                             (let [arg (edn/read-string (subs % (count "varv:super start-worker! ")))]
                               (and (= "T901" (:thread arg))
@@ -425,6 +436,20 @@
                                    (= "/tmp/repo" (:repo arg))
                                    (= "agy/gemini-4-neon-high" (:model arg))
                                    (nil? (:backend arg))))) calls))))
+
+        ;; 5b. Prompt contract: dynamically loads policy.edn projects/models and falls back cleanly when missing
+        (let [pol-file (str (fs/path dir "policy.edn"))]
+          (spit pol-file (pr-str {:worker-models ["claude/claude-opus-5-6" "agy/gemini-4-neon-high"]
+                                  :projects {"demo-proj" {:repo "~/guix" :subdir "projects/demo" :about "demo subsystem"}}}))
+          (binding [prompt/*policy-path* pol-file]
+            (let [sp (prompt/orchestrator-system-prompt)]
+              (is (str/includes? sp "demo-proj (~/guix/projects/demo): demo subsystem"))
+              (is (str/includes? sp "agy/gemini-4-neon-high"))
+              (is (str/includes? sp "standalone ~/projects/utkik is retired"))))
+          (binding [prompt/*policy-path* (str (fs/path dir "missing-policy.edn"))]
+            (let [sp (prompt/orchestrator-system-prompt)]
+              (is (str/includes? sp "# Role: Utkik Orchestrator"))
+              (is (str/includes? sp "utkik (~/guix/projects/utkik)")))))
 
         ;; 6. Missing binary -> on-failed fires cleanly AND startup-reconcile! marks orphaned running runs failed
         (binding [provider/*bin-dirs* [(str (fs/path dir "empty-bin"))]]
