@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<meta name="description" content="Design for Spejare, a local-first Wayland computer-use agent: an untrusted planner proposes and a host broker decides. Phase 1 starts with Mode B, the co-pilot: live desktop annotations, a Z3 gate, biogate capability tokens, and voice steering via eko and moonshine-mini.">
+<meta name="description" content="Architecture RFC for Spejare: Skydive-grade interactive co-pilot UX on NVIDIA NOCA's three-domain security architecture, with a hybrid host Model Router, live AT-SPI2/CDP/Kaj controllers, Z3-verified Malm gate, and biogate Touch ID tokens.">
 <meta name="varv-doc" content="T819">
 <meta name="doc-kind" content="design">
 <meta name="doc-status" content="living">
-<title>Spejare: a local computer-use agent, design</title>
+<title>Spejare: Skydive UX on NOCA's architecture, design &amp; RFC</title>
 <link rel="stylesheet" href="assets/tufte-fonts.css">
 <style>
-:root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--paper:#fff1e5;
+:root{--ink:#33302e;--soft:#66605c;--out:#4d4845;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--accent:#990f3d;--ok:#2a6f4e;--paper:#fff1e5;
  --serif:'Source Serif 4',Georgia,'Noto Serif','DejaVu Serif',serif;
  --display:'Newsreader Display','Source Serif 4',Georgia,serif;
  --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}
@@ -16,294 +16,481 @@ html{font-size:15px;-webkit-text-size-adjust:100%}
 body{margin:0 auto;max-width:1400px;width:87.5%;padding:0 0 4rem 12.5%;background:var(--paper);color:var(--ink);
  font-family:var(--serif);counter-reset:sn;font-variant-numeric:oldstyle-nums}
 h1{font-family:var(--display);font-weight:400;font-size:3.2rem;line-height:1.05;margin:3rem 0 .8rem}
-h2{font-weight:400;font-style:italic;font-size:2rem;line-height:1.1;margin:2.2rem 0 .4rem}
-h3{font-weight:400;font-style:italic;font-size:1.5rem;line-height:1.2;margin:1.5rem 0 .3rem}
+h2{font-weight:400;font-style:italic;font-size:2rem;line-height:1.1;margin:2.4rem 0 .5rem}
+h3{font-weight:400;font-style:italic;font-size:1.5rem;line-height:1.2;margin:1.6rem 0 .35rem}
 h1,h2,h3{text-wrap:balance}
-.subtitle{font-style:italic;font-size:1.6rem;line-height:1.2;margin:0 0 1.5rem;width:55%}
+.subtitle{font-style:italic;font-size:1.55rem;line-height:1.25;margin:0 0 1.5rem;width:55%}
 p,ul,ol,dl,.so,.multiples,figure{width:55%}
-p,li,dd,.so{font-size:1.3rem;line-height:1.35}
+p,li,dd,.so{font-size:1.28rem;line-height:1.38}
 p{margin:.7em 0}ul,ol{margin:.7em 0;padding-left:1.4rem}li{margin:.25em 0}
 a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.05em}a:hover{color:var(--ink)}
 .newthought{font-variant:small-caps;letter-spacing:.03em;font-size:1.1em}
 b,strong{font-weight:600}
-/* Sidenotes: numbered notes in the right margin on wide screens, inline blocks on a phone. */
 .sn{counter-increment:sn}
 .sn::after{content:counter(sn);font-size:.75rem;vertical-align:super;line-height:0;margin-left:.1rem;font-variant-numeric:lining-nums}
 .sidenote::before{content:counter(sn) ' ';font-size:.8rem;vertical-align:super;line-height:0;font-variant-numeric:lining-nums}
-.sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1.05rem;line-height:1.25;position:relative;color:var(--ink)}
+.sidenote,.marginnote{float:right;clear:right;margin-right:-60%;width:50%;margin-top:.2rem;font-size:1.02rem;line-height:1.28;position:relative;color:var(--ink)}
 .sidenote code,.marginnote code{font-size:.85rem}
-/* Code is set off by a hairline, not a box. Output is grey. */
-code{font-family:var(--mono);font-size:.85em;overflow-wrap:break-word}
-pre{font-family:var(--mono);font-size:1rem;line-height:1.35;margin:.8rem 0;padding:.1rem 0 .1rem 1rem;border-left:1px solid var(--ink);overflow-x:auto;max-width:80%}
+code{font-family:var(--mono);font-size:.84em;overflow-wrap:break-word}
+pre{font-family:var(--mono);font-size:.92rem;line-height:1.38;margin:.85rem 0;padding:.15rem 0 .15rem 1rem;border-left:1.5px solid var(--ink);overflow-x:auto;max-width:78%}
 pre code{font-size:inherit}
 pre.out{color:var(--out);border-left-color:var(--rule)}
-.so{margin:.9rem 0 .3rem;padding-top:.4rem;border-top:1px solid var(--rule);font-style:italic}
+.so{margin:.95rem 0 .35rem;padding-top:.45rem;border-top:1px solid var(--rule);font-style:italic}
 .so b{font-style:normal;font-variant:small-caps;font-weight:400;letter-spacing:.05em;font-size:1.05em}
-figure{margin:1.2rem 0;padding:0}
-figure svg{display:block;width:100%;height:auto;max-width:560px;overflow:visible}
-figcaption{float:right;clear:right;margin-right:-60%;width:50%;font-size:1.05rem;line-height:1.25}
+figure{margin:1.3rem 0;padding:0}
+figure svg{display:block;width:100%;height:auto;max-width:580px;overflow:visible}
+figcaption{float:right;clear:right;margin-right:-60%;width:50%;font-size:1.02rem;line-height:1.28}
 svg text{font-family:var(--serif);fill:var(--ink)}
 svg .mono{font-family:var(--mono)}
-/* Small multiples: the same little picture repeated, one change each. */
-.multiples{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1rem 1.4rem;margin:1.5rem 0}
-.multiples figure{width:auto;margin:0}
-.multiples svg{max-width:none}
-.multiples figcaption{float:none;margin:.2rem 0 0;padding:0;border:0;width:auto;font-size:1rem}
-table{border-collapse:collapse;font-size:1.1rem;line-height:1.35;margin:1rem 0;max-width:55%}
-th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.2rem 1rem .2rem 0}
-td{padding:.2rem 1rem .2rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
+table{border-collapse:collapse;font-size:1.05rem;line-height:1.35;margin:1rem 0;max-width:68%;width:55%}
+table.wide{max-width:85%;width:72%}
+th{font-weight:400;font-style:italic;text-align:left;border-bottom:1px solid var(--ink);padding:.25rem 1rem .25rem 0}
+td{padding:.3rem 1rem .3rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
 td.r,th.r{text-align:right;font-variant-numeric:lining-nums tabular-nums}
-.contents{font-size:1.05rem;line-height:1.4}
-.contents ol{width:auto;padding-left:1.2rem;margin:.3rem 0}.contents li{font-size:1.05rem;margin:0}
-.dim{color:var(--soft)}.red{color:var(--accent)}
+.contents{font-size:1.05rem;line-height:1.45}
+.dim{color:var(--soft)}.red{color:var(--accent)}.ok{color:var(--ok)}
+.tag{display:inline-block;font-family:var(--mono);font-size:.72rem;padding:.05rem .35rem;border:1px solid var(--rule);border-radius:3px;vertical-align:1px}
+.tag.done{border-color:var(--ok);color:var(--ok)}
+.tag.next{border-color:var(--accent);color:var(--accent)}
 @media (max-width:760px){
  html{font-size:14px}
  body{width:100%;padding:0 1.1rem 3rem}
  h1{font-size:2.1rem;margin-top:2rem}h2{font-size:1.6rem}
- .subtitle,p,ul,ol,dl,.so,.multiples,figure{width:100%}
- table{max-width:100%}
- p,li,dd,.so{font-size:1.2rem;line-height:1.35}
+ .subtitle,p,ul,ol,dl,.so,.multiples,figure,table,table.wide{width:100%;max-width:100%}
+ p,li,dd,.so{font-size:1.18rem;line-height:1.35}
  .sidenote,.marginnote,figcaption{display:block;float:none;width:auto;margin:.5rem 0 .5rem 1rem;padding-left:.7rem;border-left:1px solid var(--rule)}
  figure{display:flex;flex-direction:column}figure figcaption{order:2}
- .multiples{grid-template-columns:repeat(auto-fit,minmax(6rem,1fr))}
- .multiples figcaption{margin:.2rem 0 0;padding:0;border:0}
- pre{font-size:.85rem;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
- table{display:block;overflow-x:auto}
+ pre{font-size:.82rem;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+ table,table.wide{display:block;overflow-x:auto}
 }
 </style></head>
 <body><article>
-<h1>Spejare: a computer-use agent that proposes while the host decides</h1>
-<p class=subtitle>Design for a local-first, Wayland-native agent that can point at your screen, act on it when you allow it, and never hold a key or a password. Draft 0.1, 23 December 2026.</p>
-<p class=contents>Contents: <a href='#why'>Why</a> · <a href='#split'>Proposal and authority</a> · <a href='#modes'>Two modes</a> · <a href='#controllers'>Controllers</a> · <a href='#latency'>Latency</a> · <a href='#voice'>Voice</a> · <a href='#security'>Security</a> · <a href='#proof'>Proof and tests</a> · <a href='#phases'>Phases</a> · <a href='#open'>Open questions</a></p>
-<p><span class=newthought>Phase 1 starts with Mode B,</span> the co-pilot on your live desktop. It has four parts: annotations drawn over your real windows, a Z3-proved gate that every action passes, single-use capability tokens from biogate, and voice steering through either eko or moonshine-mini. The caged background mode comes second.<span class=sn></span><span class=sidenote>The first draft built the caged browser first. You chose Mode B on 23 December, so the phases below are reordered; the architecture is unchanged.</span></p>
+<h1>Spejare: Skydive UX on NOCA's architecture</h1>
+<p class=subtitle>Architecture RFC for turning Spejare from a scripted co-pilot into an autonomous, voice-steered computer-use agent with a hybrid host Model Router, live AT-SPI2/CDP/Kaj controllers, and deterministic host authority. Draft 0.2, 29 December 2026.</p>
+<p class=contents>Contents: <a href='#why'>1. Why</a> · <a href='#domains'>2. Three domains</a> · <a href='#ux'>3. Skydive UX</a> · <a href='#protocols'>4. Wire &amp; router protocols</a> · <a href='#controllers'>5. Three controllers</a> · <a href='#security'>6. Gate, sandbox &amp; secrets</a> · <a href='#layout'>7. Module layout</a> · <a href='#proof'>8. Proofs, DST &amp; E2E</a> · <a href='#roadmap'>9. Phased slices</a> · <a href='#open'>10. Open questions</a></p>
+
+<p><span class=newthought>Phase 1 shipped the floor.</span> Spejare can already annotate your live desktop by voice, execute Touch-ID-gated steps through <code>segel</code>'s agent seat, rebase around blinking carets and off-target damage, ground UI controls via <code>jev</code>, <code>tesseract</code>, local VLMs, or OpenRouter's <code>liquid/d1.3</code> Decisions API (with 2× zoom and 2-image <code>noul</code> postcondition checks), parse a strict numbered AT-SPI/DOM control DSL, and expose itself over MCP.<span class=sn></span><span class=sidenote>Shipped in <code>projects/spejare/</code> between 23 and 29 December 2026: <code>spejare_gate.malm</code>, <code>broker.clj</code>, <code>perceive.clj</code>, <code>controls.clj</code>, <code>segel.clj</code>, <code>biogate.clj</code>, <code>mcp.clj</code>, and native <code>segel.core/capture!</code>.</span> What it lacks is the <b>autonomous loop</b> that turns a goal into iterative observations, live previews, reconciled actions, and verified completion.</p>
 
 <section id=why>
 <h2>1. Two problems, solved separately elsewhere</h2>
-<p><span class=newthought>Computer-use agents fail in two ways.</span> Some are too slow to sit beside. A loop of screenshot, vision model and click takes 3 to 8 seconds per action, shows nothing while it thinks and is hard to interrupt. Others are too trusting. An agent with your desktop, Chrome profile, credentials and shell turns any injected line on a web page into control of the machine.</p>
-<p>OpenAI's Skydive addresses the first: a continuous low-latency loop, live annotations, voice steering and instant takeover. It is macOS-only, cloud-only, blocked in the EU, and streams your raw screen away. NVIDIA's NOCA addresses the second: an untrusted sandbox <i>proposes</i>, and host controllers outside the model <i>authorise</i>.<span class=sn></span><span class=sidenote>What this page says about Skydive and NOCA comes from the first draft's reading of their announcements. It was not measured here.</span></p>
-<p>Spejare combines the two on Linux, because this laptop already has most of the parts:</p>
-<table>
-<tr><th>part</th><th>what it brings</th></tr>
-<tr><td>segel</td><td>the compositor: screen capture, overlays, an input seat for the agent, headless nested sessions, and the biogate secure overlay</td></tr>
-<tr><td>biogate</td><td>Touch ID or iPhone approval that signs one token for one exact action</td></tr>
-<tr><td>utkik</td><td>the decision inbox: a Z3-verified core for approvals and stale versions, and the client for the Jev classifier</td></tr>
-<tr><td>Kaj</td><td>terminals that can be read and typed into through <code>kaj ctl</code></td></tr>
-<tr><td>eko, ane-d</td><td>push-to-talk speech recognition on the Neural Engine</td></tr>
-<tr><td>virke.facts</td><td>a fact store that can be queried as of any past moment</td></tr>
+<p><span class=newthought>Computer-use agents still split into two camps.</span> OpenAI's <b>Skydive</b> solved responsiveness and presence: it streams live H.264 video and microphone audio into a cloud model (GPT-6.1 Terra), acts 10–26× faster than screenshot-polling loops, draws live annotations over your apps while it works, adapts mid-sentence as you speak, and yields instantly when you take over. Yet it is proprietary, macOS/Windows-only, streams your raw desktop to the cloud, and executes directly inside your authenticated OS session behind model-level safety checks and OS permission prompts.</p>
+<p>NVIDIA's <b>NOCA</b> (NVIDIA-Labs Open Computer Agent) solved the trust boundary: an untrusted agent runtime executes inside an isolated sandbox with no secrets and no direct target access, while a deterministic host broker, model router, and three narrow target controllers enforce five structural invariants outside the model.<span class=sn></span><span class=sidenote>See <code>github.com/NVIDIA/NOCA</code>: Operator Host + OpenShell Sandbox + Target Machine with Computer (8000), Browser (8001), and Terminal (8002) controllers, strict action-to-observation binding, <code>StrictReconciler</code>, and evidence-gated completion.</span></p>
+<p>Spejare combines <b>Skydive's live co-pilot loop</b> with <b>NOCA's deterministic harness</b> on Linux/Wayland, built from the programs already running on this M1 laptop:</p>
+<table class=wide>
+<tr><th>NOCA / Skydive concept</th><th>Spejare primitive on this laptop</th><th>status</th></tr>
+<tr><td>Live overlays, capture, instant preemption</td><td><code>segel</code>: <code>set-annotations!</code>, native <code>capture!</code>, <code>frame-state</code>, <code>window-damage</code>, agent seat</td><td><span class="tag done">shipped</span> (needs scroll/drag)</td></tr>
+<tr><td>Cryptographic exact-argument approval</td><td><code>biogate</code>: 192-byte Ed25519 <code>CapTokenV1</code> (Touch ID / tailnet phone, 10 s TTL, single use)</td><td><span class="tag done">shipped</span></td></tr>
+<tr><td>Deterministic policy harness</td><td><code>spejare_gate.malm</code> (Z3-proved) → <code>spejare-gate</code> Zig binary + <code>spejare.broker</code></td><td><span class="tag done">shipped</span> (extend for scroll/cage/done)</td></tr>
+<tr><td>Fast grounding &amp; postcondition judge</td><td><code>perceive.clj</code>: <code>local</code> → <code>jev</code> → <code>ocr</code> → <code>local-vlm</code> → <code>liquid/d1.3</code> + 2× zoom + <code>verify-change</code></td><td><span class="tag done">shipped</span></td></tr>
+<tr><td>Numbered control DSL + commitment verbs</td><td><code>controls.clj</code>: <code>press</code>, <code>fill</code>, <code>check</code>, <code>choose</code>, <code>password</code>, <code>buy</code>, <code>done:</code>, <code>ask:</code></td><td><span class="tag done">parser shipped</span> (unwired)</td></tr>
+<tr><td>Voice steering &amp; spoken replies</td><td><code>eko</code> / <code>moonshine-mini</code> (local ASR) + <code>tala</code> (Kokoro TTS + barge-in chunking in <code>voice_os.clj</code>)</td><td><span class="tag done">parts shipped</span> (needs session queue)</td></tr>
+<tr><td>Audit trail &amp; time-travel replay</td><td><code>virke.facts</code> (<code>:spejare/*</code> ring producer 11)</td><td><span class="tag done">shipped</span></td></tr>
+<tr><td>Autonomous planner + Hybrid Model Router</td><td><code>spejare.session</code>, <code>spejare.loop</code>, <code>spejare.router</code>, <code>spejare.sandbox</code></td><td><span class="tag next">this RFC</span></td></tr>
+<tr><td>Live 3-controller layer + Mode A cage</td><td><code>spejare-atspi</code>, <code>spejare.ctrl.{computer,browser,terminal}</code>, <code>nested_segel.clj</code></td><td><span class="tag next">this RFC</span></td></tr>
 </table>
-<p>Three things are out of scope. Spejare does not run unguarded on your personal Chrome profile or credentials. It does not rebuild varv; it plugs into varv, utkik and virke.facts. It does not depend on macOS frameworks, or stream the screen to a cloud by default.</p>
-<p class=so><b>So:</b> Spejare aims for Skydive's responsiveness with NOCA's split of powers, built from programs you already run.</p>
+<p class=so><b>So:</b> Skydive sets the bar for how Spejare should feel; NOCA sets the rules for what the planner is allowed to know and touch.</p>
 </section>
 
-<section id=split>
-<h2>2. The agent proposes, the host decides</h2>
-<p><span class=newthought>The system has three domains.</span> The planner lives in the first and is assumed to be compromised. It holds no secrets, never touches raw <code>evdev</code> and never connects to your main Wayland socket. The second is the host broker, which holds the keys and makes every decision. The third is whatever is being controlled.</p>
+<section id=domains>
+<h2>2. Three domains: the planner proposes, the host decides</h2>
+<p><span class=newthought>Nothing in the autonomous loop changes the security invariant:</span> the planner is assumed to be prompt-injected by the first web page, email, or PDF it reads. It holds no API keys, no passwords, no SSH material, no raw <code>evdev</code>, no Wayland socket, and no direct internet access. Every model call and every target action crosses the host boundary.</p>
 <figure>
-<figcaption>Proposals go down, observations come back up. Red marks the only place where an action can be authorised. No line runs from the sandbox to a target.</figcaption>
-<svg viewBox='0 0 360 330' role='img' aria-label='Three domains: an untrusted sandbox proposes to a host broker, which alone calls the browser, terminal and computer controllers'>
+<figcaption>Three isolated domains. The planner sandbox speaks only one newline-delimited EDN pipe to the host daemon. Red marks the sole authority boundary: Model Router, Malm gate, biogate, credential vault, and evidence judge.</figcaption>
+<svg viewBox='0 0 420 390' role='img' aria-label='Three domains: untrusted planner sandbox proposes to host authority daemon with model router, Z3 gate, biogate, credential broker and evidence judge, which calls computer, browser and terminal controllers'>
 <defs><marker id='a1' viewBox='0 0 8 8' refX='7' refY='4' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,1 L7,4 L0,7' fill='none' stroke='#33302e'/></marker></defs>
-<g font-size='12'>
-<rect x='4' y='4' width='352' height='58' fill='none' stroke='#66605c' stroke-dasharray='4 3'/>
-<text x='12' y='22' font-size='13'>1. Sandbox</text><text x='348' y='22' text-anchor='end' style='fill:#66605c'>untrusted</text>
-<text x='12' y='40'>planner and policy loop, perception client</text>
-<text x='12' y='55' style='fill:#66605c'>no keys, no evdev, no Wayland socket</text>
-<line x1='80' y1='62' x2='80' y2='102' stroke='#33302e' marker-end='url(#a1)'/><text x='88' y='80'>proposed action</text><text x='88' y='94' class='mono'>+ state_hash</text>
-<line x1='230' y1='104' x2='230' y2='64' stroke='#33302e' marker-end='url(#a1)'/><text x='238' y='80'>redacted</text><text x='238' y='94'>observation</text>
-<rect x='4' y='104' width='352' height='116' fill='none' stroke='#990f3d' stroke-width='1.5'/>
-<text x='12' y='122' font-size='13' style='fill:#990f3d'>2. Host broker</text><text x='348' y='122' text-anchor='end' style='fill:#66605c'>authority</text>
-<text x='12' y='142'>policy gate</text><text x='130' y='142' style='fill:#66605c'>Z3: stale? approval needed?</text>
-<text x='12' y='159'>biogate</text><text x='130' y='159' style='fill:#66605c'>one token for one action</text>
-<text x='12' y='176'>model gateway</text><text x='130' y='176' style='fill:#66605c'>holds the API keys</text>
-<text x='12' y='193'>credential broker</text><text x='130' y='193' style='fill:#66605c'>types secrets itself</text>
-<text x='12' y='210'>virke.facts</text><text x='130' y='210' style='fill:#66605c'>audit log</text>
-<line x1='80' y1='220' x2='80' y2='258' stroke='#33302e' marker-end='url(#a1)'/><text x='88' y='243'>authorised call</text>
-<line x1='230' y1='260' x2='230' y2='222' stroke='#33302e' marker-end='url(#a1)'/><text x='238' y='238'>observation</text><text x='238' y='252' class='mono'>+ state_hash</text>
-<rect x='4' y='260' width='352' height='66' fill='none' stroke='#33302e'/>
-<text x='12' y='278' font-size='13'>3. Targets</text><text x='348' y='278' text-anchor='end' style='fill:#66605c'>caged or live</text>
-<text x='12' y='299'>browser</text><text x='12' y='316' style='fill:#66605c'>CDP, own Chrome</text>
-<text x='130' y='299'>terminal</text><text x='130' y='316' style='fill:#66605c'>own Kaj</text>
-<text x='238' y='299'>computer</text><text x='238' y='316' style='fill:#66605c'>segel</text>
+<g font-size='11.5'>
+<rect x='4' y='4' width='412' height='68' fill='none' stroke='#66605c' stroke-dasharray='4 3'/>
+<text x='12' y='21' font-size='13'>1. Planner Sandbox</text><text x='408' y='21' text-anchor='end' style='fill:#66605c'>untrusted · container / Landlock · --network=none</text>
+<text x='12' y='39'>spejare.planner: observe → reason → propose controls.clj DSL / ask / done</text>
+<text x='12' y='56' style='fill:#66605c'>zero API keys, zero ~/.env, zero Wayland/CDP/Kaj sockets, tmpfs scratch only</text>
+
+<line x1='86' y1='72' x2='86' y2='112' stroke='#33302e' marker-end='url(#a1)'/>
+<text x='94' y='90'>propose / model-call</text><text x='94' y='103' class='mono' font-size='10.5'>+ expected-hash</text>
+<line x1='286' y1='114' x2='286' y2='74' stroke='#33302e' marker-end='url(#a1)'/>
+<text x='294' y='90'>redacted obs</text><text x='294' y='103' style='fill:#66605c'>+ steering + outcome</text>
+
+<rect x='4' y='114' width='412' height='154' fill='none' stroke='#990f3d' stroke-width='1.5'/>
+<text x='12' y='132' font-size='13' style='fill:#990f3d'>2. Host Authority (spejare-daemon)</text><text x='408' y='132' text-anchor='end' style='fill:#66605c'>trusted host process</text>
+<text x='12' y='152'><b>Session &amp; Voice</b></text><text x='140' y='152' style='fill:#66605c'>steering queue (eko/moonshine), tala TTS, pause/resume</text>
+<text x='12' y='170'><b>Hybrid Model Router</b></text><text x='140' y='170' style='fill:#66605c'>holds API keys; frontier planner + jev / ocr / local-vlm / d1.3</text>
+<text x='12' y='188'><b>Reconciler &amp; Gate</b></text><text x='140' y='188' style='fill:#66605c'>controls.clj strict resolver + Z3 spejare-gate + noise rebase</text>
+<text x='12' y='206'><b>biogate &amp; Vault</b></text><text x='140' y='206' style='fill:#66605c'>Touch ID CapTokenV1; host types passwords directly</text>
+<text x='12' y='224'><b>Evidence Judge</b></text><text x='140' y='224' style='fill:#66605c'>verifies state delta / verify-change before accepting done:</text>
+<text x='12' y='242'><b>Audit &amp; Redact</b></text><text x='140' y='242' style='fill:#66605c'>scrubs secrets out; records :spejare/* facts in virke.facts</text>
+<text x='12' y='260'><b>Overlay Preview</b></text><text x='140' y='260' style='fill:#66605c'>draws target ring/box + intent on segel before acting</text>
+
+<line x1='86' y1='268' x2='86' y2='308' stroke='#33302e' marker-end='url(#a1)'/>
+<text x='94' y='292'>authorised verb + hash</text>
+<line x1='286' y1='310' x2='286' y2='270' stroke='#33302e' marker-end='url(#a1)'/>
+<text x='294' y='286'>numbered controls</text><text x='294' y='299' class='mono' font-size='10.5'>+ state_hash / crop</text>
+
+<rect x='4' y='310' width='412' height='74' fill='none' stroke='#33302e'/>
+<text x='12' y='328' font-size='13'>3. Target Controllers</text><text x='408' y='328' text-anchor='end' style='fill:#66605c'>Mode B (live) or Mode A (caged)</text>
+<text x='12' y='349'><b>Computer</b></text><text x='12' y='365' style='fill:#66605c'>segel seat + capture!</text><text x='12' y='378' style='fill:#66605c'>+ spejare-atspi</text>
+<text x='152' y='349'><b>Browser</b></text><text x='152' y='365' style='fill:#66605c'>CDP (isolated Chrome)</text><text x='152' y='378' style='fill:#66605c'>numbered DOM + dom_rev</text>
+<text x='292' y='349'><b>Terminal</b></text><text x='292' y='365' style='fill:#66605c'>kaj ctl (scoped tab)</text><text x='292' y='378' style='fill:#66605c'>screen + pane_rev</text>
 </g></svg>
 </figure>
-<p>NOCA asks for approval in an ordinary host prompt. Spejare sends risky actions through biogate instead. While biogate's overlay is up, segel turns off the display chip's hardware overlay and direct scanout, so nothing can be drawn over it. The overlay shows your trust phrase, and approval yields a 192-byte Ed25519 <code>CapTokenV1</code> that works once and is bound to the exact arguments you saw.<span class=sn></span><span class=sidenote>The overlay suppression is in <code>/home/engstrand/guix/projects/segel/src/hal/native_compositor.zig</code>, and the token layout in <code>/home/engstrand/guix/desktop/build/biogate/src/cap.zig</code>. The full design is <a href='touch-id-capability-design.html'>Touch ID as a capability gate</a>. The iPhone fallback is served on the tailnet at port 8446.</span></p>
-<p class=so><b>So:</b> a hijacked planner can only ask, and the part that answers runs outside it.</p>
+<p>Three NOCA mechanisms carry directly over into Domain 2:</p>
+<ol>
+<li><b>Strict action-to-observation binding.</b> Every proposed action references both the exact <code>expected-hash</code> (<code>frame-hash</code>, <code>dom_rev</code>, or <code>pane_rev</code>) and, for control verbs, the exact <code>(id, name, row)</code> tuple from the numbered snapshot. Disagreement is refused immediately without fuzzy guessing.</li>
+<li><b>Reconcile instead of replay.</b> When the screen changes between plan and execution, Spejare never replays stale coordinates. Off-target noise or a blinking caret rebases cleanly via <code>segel/window-damage</code>; real layout movement or a popup triggers a fresh observation passed back to the planner (capped at 3 reconciles per step).</li>
+<li><b>Evidence before done.</b> A planner returning <code>done: "Invoice cancelled"</code> is not trusted on its word. The broker requires verifiable evidence—a post-action state delta matching the expected predicate, a DOM/AT-SPI/terminal confirmation, or a 2-image <code>perceive/verify-change</code> check (<code>p ≥ 0.70</code>)—before closing the task.</li>
+</ol>
+<p class=so><b>So:</b> even a frontier planner model running autonomously for twenty steps has zero ambient authority.</p>
 </section>
 
-<section id=modes>
-<h2>3. Two modes: beside you, or in a cage</h2>
-<h3>Mode B: co-pilot on the live desktop (Phase 1)</h3>
-<p><span class=newthought>By default the co-pilot is read-only.</span> It injects no input at all. It draws rings, arrows, boxes and labels over your windows, and clicks pass through them. You ask it to <i>show me where this setting is</i>, or to <i>circle every cell whose formula differs from its row</i>.</p>
-<p>Assisted control is a separate step that you opt into for each session, by touching the sensor for a biogate token (<code>:cua.live_control</code>). Then the agent may also click and type, and you steer it by voice. Any touch of the real mouse, trackpad or keyboard suspends the agent's input inside segel, before its next event can be delivered.</p>
-<h3>Mode A: caged in the background (Phase 2)</h3>
-<p>The caged agent gets a headless segel of its own, with its own <code>WAYLAND_DISPLAY</code>, <code>SEGEL_LISTEN_SOCKET</code> and <code>RODER_SOCKET</code>, its own Chrome <code>--user-data-dir</code> and its own headless Kaj.<span class=sn></span><span class=sidenote>This extends <code>/home/engstrand/guix/desktop/lib/nested_segel.clj</code>, which the desktop tests already use. chrome-guard keeps your main Chrome profile out of reach.</span> It suits unattended work: pre-filling job applications for <a href='jobhunt.html'>jobhunt</a>, collecting monthly invoices, comparing vendor quotes, or auditing your own web apps.</p>
-<p>Super+0 shows one to four caged desktops as live tiles. Click a tile and your keyboard and pointer go into that cage, to solve a CAPTCHA or log in by hand. Double-tap Esc to hand it back.</p>
-<table>
-<tr><th></th><th>B, read-only</th><th>B, assisted</th><th>A, caged</th></tr>
-<tr><td>sees</td><td>your desktop</td><td>your desktop</td><td>its own desktop</td></tr>
-<tr><td>can do</td><td>annotate</td><td>annotate, click, type</td><td>click, type, browse</td></tr>
-<tr><td>needs</td><td>nothing</td><td>your finger</td><td>nothing</td></tr>
-<tr><td>stop it by</td><td>pressing Esc</td><td>touching any input</td><td>clicking its tile</td></tr>
+<section id=ux>
+<h2>3. Skydive UX: how the live co-pilot feels</h2>
+<p><span class=newthought>Skydive feels collaborative rather than robotic</span> for four concrete reasons: you start with natural intent, you can see what it is about to touch, you can interrupt or redirect it mid-flight by voice, and taking the mouse back is frictionless. Spejare reproduces all four without giving up host control.</p>
+
+<table class=wide>
+<tr><th>mode</th><th>entry</th><th>sees</th><th>can do</th><th>human takeover</th></tr>
+<tr><td><b>B0 · Read-only</b> <span class="tag done">shipped</span></td><td><code>Cmd+Alt+M</code> or <code>spejare annotate</code></td><td>live desktop</td><td>draw marks only</td><td><code>Esc</code> clears</td></tr>
+<tr><td><b>B1 · Scripted / MCP</b> <span class="tag done">shipped</span></td><td><code>spejare control</code> / <code>spejare-mcp</code></td><td>live desktop</td><td>explicit step list / single MCP call</td><td>any input ends session</td></tr>
+<tr><td><b>B2 · Co-pilot loop</b> <span class="tag next">Slice 2</span></td><td><code>spejare do "…"</code> or voice trigger</td><td>live desktop (private windows masked)</td><td>autonomous loop, annotate-before-act, voice steering</td><td>any input <b>pauses</b>; re-arm chord resumes &amp; reconciles</td></tr>
+<tr><td><b>A · Caged desktop</b> <span class="tag next">Slice 4</span></td><td><code>spejare cage "…"</code></td><td>its own nested <code>segel</code> + Chrome + Kaj</td><td>unattended multi-minute runs; <code>Super+0</code> live tile</td><td>click tile to take over; double-<code>Esc</code> hands back</td></tr>
 </table>
-<p class=so><b>So:</b> the co-pilot starts by pointing, needs your finger before it touches anything, and stops when you move.</p>
+
+<h3>The five UX loops of Mode B2</h3>
+<ol>
+<li><b>Show before acting (live preview overlays).</b> Before dispatching any click, fill, or scroll on the live desktop, the broker draws a preview overlay via <code>segel.main/set-annotations!</code>: a ring or box around the resolved target rect with a short verb label (e.g. <code>fill "Search"</code>) plus a compact corner pill showing the session state (<code>step 3 · planning</code>, <code>awaiting touch</code>, <code>paused</code>). While the preview is up (a configurable 150–300 ms grace beat on ordinary steps, or held until approved on high-risk steps), you see exactly where it aims before any input event is emitted.</li>
+<li><b>Mid-flight voice steering.</b> A running session listens on <code>$XDG_RUNTIME_DIR/spejare-session.sock</code>. Holding <code>Cmd+Alt+M</code> (or speaking through <code>voice-os</code>) while a session is active appends the transcript to the session's steering queue instead of starting a one-off annotation:
+  <ul>
+  <li><em>Hush / stop phrases</em> (reusing <code>voice-os/hush-phrases</code>: <code>"stop"</code>, <code>"cancel"</code>, <code>"never mind"</code>) immediately cancel any in-flight model call, disarm <code>segel</code>'s agent seat, clear previews, and abort or pause.</li>
+  <li><em>Course corrections</em> (<code>"no, click the second tab"</code>, <code>"stop before submitting"</code>) are injected into the very next planner observation as high-priority user steering.</li>
+  <li><em>Deictic pointing</em> (<code>"click this one instead"</code>) attaches the cursor snapshot from press time via the existing <code>as-pointed</code> mechanism.</li>
+  </ul>
+</li>
+<li><b>Short spoken feedback via <code>tala</code>.</b> When the planner emits <code>ask: "Which card ending in 4242 or 9811?"</code> or finishes a verified <code>done:</code>, the daemon speaks the redacted summary through <code>tala</code> (chunked via <code>voice-os/prose-chunks</code> for fast time-to-first-audio and barge-in). Answers can come back by voice, keyboard, or Proofroom card. Approvals never use voice—they always require <code>biogate</code>.</li>
+<li><b>Pause and resume on human preemption.</b> In Mode B1, touching the trackpad or keyboard ends the session with <code>:human-preempted</code>. In Mode B2, physical input still immediately preempts <code>segel</code>'s agent seat inside the compositor (the Z3 invariant is untouched), so zero stray events leak through—but the session daemon transitions to <code>:paused-by-human</code> instead of exiting. You can scroll past a weird widget, dismiss a popup, or solve a CAPTCHA; pressing the resume chord (or running <code>spejare resume</code>) requests a fresh <code>cua_live_control</code> Touch ID token, re-arms the seat, re-observes the desktop, and lets the planner <b>reconcile</b> from the new reality.</li>
+<li><b>One-shot vs persistent session.</b> <code>spejare do "…"</code> starts a session on the daemon (auto-spawning <code>spejare-daemon</code> if absent) and streams live step events to stdout/stderr until <code>:done</code>, <code>:aborted</code>, or TTL expiry (default 120 s per <code>cua_live_control</code> lease, renewable by touch).</li>
+</ol>
+<p class=so><b>So:</b> Mode B2 feels like sitting next to a fast co-pilot you can steer by voice and interrupt with a single twitch of the wrist.</p>
+</section>
+
+<section id=protocols>
+<h2>4. Wire, session &amp; Hybrid Model Router protocols</h2>
+<p><span class=newthought>Every boundary speaks newline-delimited EDN</span> over Unix domain sockets or stdio pipes, matching <code>segel</code>, <code>biogate</code>, and <code>spejare.wire</code>—no HTTP servers on localhost ports, no CORS or port-collision surface, and peer-credentialable socket paths in <code>$XDG_RUNTIME_DIR</code> (mode <code>0600</code>).</p>
+
+<h3>4.1 Session daemon control socket</h3>
+<p><code>spejare-daemon</code> listens on <code>$XDG_RUNTIME_DIR/spejare-session.sock</code>. Clients (<code>spejare do</code>, <code>spejare steer</code>, <code>spejare pause</code>, <code>spejare resume</code>, <code>spejare abort</code>, <code>voice-os</code>, Proofroom) send one EDN request map per line:</p>
+<pre><code>;; Start a live or caged session
+{:op :start
+ :mode :assisted-control          ;; :read-only-annotate | :assisted-control | :caged-background
+ :goal "Find the March AWS invoice in Chrome and download the PDF"
+ :privacy :hybrid                 ;; :hybrid | :local-only
+ :controllers [:browser :computer]
+ :max-steps 25}
+;; =&gt; {:ok true :task "a1b2c3d4" :state :running}
+
+;; Inject mid-flight voice or text steering (or hush)
+{:op :steer :task "a1b2c3d4" :text "no, the February one" :cursor [640 380]}
+;; =&gt; {:ok true :queued 1 :interrupt false}
+
+;; Resume after :paused-by-human (prompts biogate for a fresh cua_live_control token)
+{:op :resume :task "a1b2c3d4" :note "I solved the CAPTCHA"}
+;; =&gt; {:ok true :state :running}
+
+;; Subscribe to live step events (kept open; one EDN event per line)
+{:op :events :task "a1b2c3d4"}
+;; =&gt; {:event :preview :step 3 :intent "click Invoices" :ops [{:kind :ring ...}]}
+;; =&gt; {:event :acted   :step 3 :controller :browser :ms 142 :reconciles 0}
+;; =&gt; {:event :paused  :step 4 :reason :human-preempted}
+;; =&gt; {:event :done    :step 6 :answer "Saved aws-2026-02.pdf" :evidence {:kind :download ...}}</code></pre>
+
+<h3>4.2 Planner ↔ Broker pipe protocol</h3>
+<p>The sandboxed planner communicates with the host broker strictly over stdin/stdout (or a pre-opened Unix socketpair passed as fd 3). The broker drives the turn clock; the planner never polls or sleeps on its own.</p>
+<pre><code>;; 1. Broker -&gt; Planner: redacted observation of current state
+{:type :obs
+ :task "a1b2c3d4"
+ :step 3
+ :goal "Find the February AWS invoice and download the PDF"
+ :steering ["no, the February one"]
+ :active-controller :browser
+ :state-hash "7f9a01c4e82b1031"
+ :window {:id "w12" :class "chromium" :title "AWS Billing Console" :url "https://..."}
+ :controls-text "1 link \"Bills\"\n2 link \"February 2026\" in \"Billing Periods\"\n3 button \"Download PDF\""
+ :has-screenshot false
+ :last-outcome {:status :ok :step 2 :note "navigated to Billing"}}
+
+;; 2. Planner -&gt; Broker: request a routed model inference (planner holds no API keys)
+{:type :model-call
+ :role :planner                   ;; :planner | :grounder | :verifier
+ :messages [...]                  ;; text + optional {:screenshot-ref "shot-3"} handle
+ :max-tokens 512}
+;; Broker -&gt; Planner: {:type :model-result :model "claude-sonnet-..." :text "..." :ms 480}
+
+;; 3a. Planner -&gt; Broker: propose 1..N atomic DSL steps bound to expected-hash
+{:type :propose
+ :expected-hash "7f9a01c4e82b1031"
+ :controller :browser
+ :intent "Open February 2026 bill"
+ :dsl "press 2 \"February 2026\" in \"Billing Periods\""
+ :expect {:kind :hash-change :postcondition "February 2026 billing summary is shown"}}
+
+;; 3b. Planner -&gt; Broker: ask for a fresh visual crop / zoomed read (read-only)
+{:type :propose :expected-hash "7f9a01c4e82b1031" :dsl "read" :zoom {:x 100 :y 200 :w 400 :h 240}}
+
+;; 3c. Planner -&gt; Broker: ask the human a clarifying question (spoken via tala)
+{:type :ask :question "Save the PDF to ~/Downloads or ~/Documents/invoices?"}
+
+;; 3d. Planner -&gt; Broker: claim completion (gated by Evidence Judge)
+{:type :done
+ :answer "Downloaded February 2026 AWS invoice PDF."
+ :evidence {:kind :download :filename-glob "*2026-02*.pdf"}}</code></pre>
+<p class=marginnote>Notice the <code>:screenshot-ref</code> handle: the planner never touches raw image bytes unless it explicitly requests a visual step, and the host scrubs/masks private windows before attaching pixels to any upstream model call.</p>
+
+<h3>4.3 Hybrid Host Model Router (<code>spejare.router</code>)</h3>
+<p>Rather than streaming raw 30 fps video to one monolithic cloud model, <code>spejare.router</code> splits work across four roles—matching NOCA's planner/executor separation while reusing every perception tier already built in <code>perceive.clj</code>:</p>
+<table class=wide>
+<tr><th>role</th><th>primary route (<code>:hybrid</code>)</th><th>local-only route (<code>:local-only</code>)</th><th>sees</th><th>target latency</th></tr>
+<tr><td><code>:planner</code></td><td>Frontier cloud model (Claude / GPT / Gemini via OpenRouter or host API key)</td><td><code>SPEJARE_LOCAL_VLM_URL</code> (e.g. <code>llama-server</code>)</td><td>goal, steering, redacted <code>controls-text</code>, history; cropped PNG only on <code>read</code> or canvas fallback</td><td>300–900 ms</td></tr>
+<tr><td><code>:grounder</code></td><td>Existing cascade: <code>local</code> → <code>jev</code> → <code>ocr</code> → <code>local-vlm</code> → <code>liquid/d1.3</code> → <code>d1.3-ultra</code> + 2× zoom</td><td><code>local</code> → <code>ocr</code> → <code>local-vlm</code></td><td>window names / cropped focused window (private windows hard-excluded)</td><td>20–250 ms</td></tr>
+<tr><td><code>:verifier</code></td><td>Deterministic DOM/AT-SPI/pane diff first; <code>perceive/verify-change</code> (2-image <code>noul</code>) for visual checks</td><td>Deterministic diff + local OCR/VLM</td><td>before/after control diff or 2 cropped PNGs</td><td>5–300 ms</td></tr>
+<tr><td><code>:safety-vet</code></td><td>Local VLM second opinion (<code>perceive/second-opinion</code>, loopback-only); fail-closed to <code>biogate</code></td><td>Same (always local)</td><td>app class, window title, proposed step text (no pixels)</td><td>40–120 ms</td></tr>
+</table>
+<p><b>Automatic privacy downgrade:</b> if any visible window in the capture region is a password manager, system prompt, or marked <code>:hidden</code>, <code>spejare.router</code> refuses cloud image egress even in <code>:hybrid</code> mode—matching the guard already enforced in <code>spejare.mcp</code>. Secrets matching <code>redact/env-secrets</code> and <code>voice-os/secret-patterns</code> are scrubbed from every outbound prompt and control value before leaving the host.</p>
+
+<h3>4.4 Strict Reconciler &amp; Evidence Judge</h3>
+<figure>
+<figcaption>One turn of <code>spejare.loop</code>. Reconcile handles benign drift without aborting; Evidence Judge rejects premature <code>done:</code> claims and hands the planner the missing proof.</figcaption>
+<svg viewBox='0 0 420 355' role='img' aria-label='Flow of one autonomous loop turn: observe, plan, resolve and preview, gate and biogate, execute, reconcile on stale, verify postcondition, evidence judge before done'>
+<defs><marker id='a2' viewBox='0 0 8 8' refX='7' refY='4' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,1 L7,4 L0,7' fill='none' stroke='#33302e'/></marker>
+<marker id='a2r' viewBox='0 0 8 8' refX='7' refY='4' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,1 L7,4 L0,7' fill='none' stroke='#990f3d'/></marker></defs>
+<g font-size='11.5'>
+<rect x='110' y='4' width='200' height='28' fill='none' stroke='#33302e'/><text x='210' y='22' text-anchor='middle'>1. Observe target (+ state-hash)</text>
+<line x1='210' y1='32' x2='210' y2='52' stroke='#33302e' marker-end='url(#a2)'/>
+
+<rect x='110' y='54' width='200' height='28' fill='none' stroke='#33302e'/><text x='210' y='72' text-anchor='middle'>2. Sandbox Planner (+ steering)</text>
+<line x1='210' y1='82' x2='210' y2='106' stroke='#33302e' marker-end='url(#a2)'/>
+<line x1='310' y1='68' x2='350' y2='68' stroke='#33302e'/><line x1='350' y1='68' x2='350' y2='290' stroke='#33302e' marker-end='url(#a2)'/>
+<text x='356' y='168' style='fill:#66605c'>done:</text>
+
+<rect x='110' y='108' width='200' height='32' fill='none' stroke='#990f3d'/><text x='210' y='128' text-anchor='middle' style='fill:#990f3d'>3. Resolve DSL + Preview Overlay</text>
+<line x1='210' y1='140' x2='210' y2='162' stroke='#33302e' marker-end='url(#a2)'/>
+
+<rect x='110' y='164' width='200' height='32' fill='none' stroke='#990f3d'/><text x='210' y='184' text-anchor='middle' style='fill:#990f3d'>4. Z3 Gate + Safety Vet + biogate</text>
+<line x1='210' y1='196' x2='210' y2='218' stroke='#33302e' marker-end='url(#a2)'/>
+
+<rect x='110' y='220' width='200' height='28' fill='none' stroke='#33302e'/><text x='210' y='238' text-anchor='middle'>5. Execute on Controller (atomic hash)</text>
+
+<line x1='110' y1='234' x2='34' y2='234' stroke='#990f3d'/><line x1='34' y1='234' x2='34' y2='18' stroke='#990f3d'/><line x1='34' y1='18' x2='108' y2='18' stroke='#990f3d' marker-end='url(#a2r)'/>
+<text x='38' y='118' style='fill:#990f3d'>stale /</text><text x='38' y='132' style='fill:#990f3d'>mismatch:</text><text x='38' y='146' style='fill:#990f3d'>reconcile</text><text x='38' y='160' style='fill:#66605c'>(≤ 3×)</text>
+
+<line x1='210' y1='248' x2='210' y2='270' stroke='#33302e' marker-end='url(#a2)'/>
+<rect x='110' y='272' width='200' height='28' fill='none' stroke='#33302e'/><text x='210' y='290' text-anchor='middle'>6. Verify Postcondition (diff / noul)</text>
+<line x1='110' y1='286' x2='68' y2='286' stroke='#33302e'/><line x1='68' y1='286' x2='68' y2='32' stroke='#33302e'/><line x1='68' y1='32' x2='108' y2='32' stroke='#33302e' marker-end='url(#a2)'/>
+<text x='72' y='265' style='fill:#66605c'>next turn</text>
+
+<rect x='295' y='292' width='120' height='48' fill='none' stroke='#990f3d' stroke-width='1.5'/>
+<text x='355' y='311' text-anchor='middle' style='fill:#990f3d'>7. Evidence Judge</text>
+<text x='355' y='328' text-anchor='middle' style='fill:#66605c' font-size='10.5'>pass → done · fail → obs</text>
+</g></svg>
+</figure>
+<p><b>Evidence Judge rules:</b> a mutating task (at least one executed action or goal implies change) may finish with <code>:done</code> only when the broker holds recorded evidence in the session ledger matching one of:</p>
+<ul>
+<li><code>{:kind :control-match :role ... :text-re ...}</code> — verified against the live post-action AT-SPI2 / DOM / terminal observation.</li>
+<li><code>{:kind :download :filename-glob ...}</code> — verified on the host filesystem / browser downloads list with mtime after task start.</li>
+<li><code>{:kind :visual :condition ...}</code> — verified by <code>perceive/verify-change</code> returning <code>{:yes true}</code> (<code>p ≥ 0.70</code>).</li>
+<li><code>{:kind :read-only}</code> — allowed only when zero mutating actions were executed and at least one fresh observation was read.</li>
+</ul>
+<p>If evidence fails, the broker rejects <code>:done</code>, returns <code>{:status :evidence-missing :reason ...}</code> in the next observation, and forces the planner to verify or ask the user instead of hallucinating success.</p>
+<p class=so><b>So:</b> the planner can be as smart as a frontier model, while every control lookup, API key, stale check, and completion proof remains deterministic host code.</p>
 </section>
 
 <section id=controllers>
-<h2>4. Three controllers, each with a short list of verbs</h2>
-<p><span class=newthought>The broker reaches targets only through controllers.</span> Each one is a small strict RPC on a Unix socket, never exposed to the sandbox. Every observation carries a hash of the state it describes.</p>
-<table>
-<tr><th>controller</th><th>returns</th><th>accepts</th></tr>
-<tr><td><b>Browser</b>: isolated Chrome over CDP, with an element extractor in the style of vimium-cljs</td><td>interactive elements (id, role, name, value, box, visible), the URL, a <code>dom_rev</code> hash</td><td>navigate, click, type, select, scroll, wait until idle, list downloads</td></tr>
-<tr><td><b>Terminal</b>: isolated Kaj through <code>kaj ctl</code></td><td>screen text, cursor, foreground process, exit status, <code>pane_rev</code></td><td>input, paste, key, wait for text, new tab</td></tr>
-<tr><td><b>Computer</b>: segel, for capture, control and input through its agent seat</td><td>window list, a cropped image of the active window, <code>frame-hash</code>, optional AT-SPI2 or OCR boxes</td><td>move, click, type, chord, annotate, clear</td></tr>
+<h2>5. Three target controllers (feeding <code>controls.clj</code> live)</h2>
+<p><span class=newthought>Skydive buys speed with video streaming; Spejare buys speed by avoiding pixels whenever a target can describe itself.</span> All three controllers implement one Clojure protocol (<code>spejare.ctrl/Controller</code>) with four methods—<code>(observe! c opts)</code>, <code>(act! c planned action)</code>, <code>(capture! c region opts)</code>, and <code>(close! c)</code>—and emit normalized <code>controls.clj</code> snapshots plus an authoritative <code>:state-hash</code>.</p>
+
+<table class=wide>
+<tr><th>controller</th><th>transport &amp; target</th><th>observation &amp; hash</th><th>verbs</th></tr>
+<tr>
+  <td><b>Computer</b><br><code>spejare.ctrl.computer</code></td>
+  <td><code>segel</code> Unix socket + <code>spejare-atspi</code> D-Bus reader (PID-scoped to focused/target window)</td>
+  <td>Window list, numbered AT-SPI2 controls (role, name, row, value, checked, screen rect, <code>:secret</code>), <code>frame-hash</code>, <code>damage-seq</code>; visual fallback via <code>d1.3</code>/OCR when AT-SPI2 is empty</td>
+  <td><code>move</code>, <code>click</code> (L/R/M/double), <code>drag</code>, <code>scroll</code>, <code>type</code>, <code>press</code>, <code>annotate</code>, <code>clear</code></td>
+</tr>
+<tr>
+  <td><b>Browser</b><br><code>spejare.ctrl.browser</code></td>
+  <td>Chrome DevTools Protocol (CDP) over local WebSocket to an isolated Chrome (Mode A) or explicitly opted-in debug profile (never ambient personal Chrome)</td>
+  <td>URL, title, tabs, Vimium-style numbered interactive DOM controls (links, buttons, inputs, selects, checkboxes, ARIA roles, row/table context, <code>type="password"</code> masked), <code>dom_rev</code> SHA-256 hash</td>
+  <td><code>navigate</code>, <code>press</code>, <code>fill</code>, <code>choose</code>, <code>check</code>, <code>scroll</code>, <code>back</code>, <code>wait-idle</code>, <code>downloads</code>, <code>screenshot</code></td>
+</tr>
+<tr>
+  <td><b>Terminal</b><br><code>spejare.ctrl.terminal</code></td>
+  <td><code>kaj ctl</code> scoped to a single designated tab/pane (Mode A headless Kaj, or an explicitly granted tab ID; personal terminals remain hard-refused in Mode B)</td>
+  <td>Visible viewport text, cursor position, foreground process, last exit status, <code>pane_rev</code> hash</td>
+  <td><code>input</code>, <code>paste</code>, <code>key</code>, <code>wait-text</code>, <code>new-tab</code></td>
+</tr>
 </table>
-<p>Mode B needs only the computer controller, and segel gained three small additions for it:</p>
+
+<h3>Required additions to <code>segel</code></h3>
+<p><code>segel</code> already provides <code>set-annotations!</code>, <code>clear-annotations!</code>, <code>frame-state</code>, <code>window-damage</code>, <code>capture!</code>, <code>set-agent-seat!</code>, <code>agent-pointer!</code>, <code>agent-click!</code>, and <code>agent-key!</code> in <code>projects/segel/src/bridge/natives.zig</code>. Closing the gap to Skydive requires three small, Z3-covered additions to the agent seat:</p>
 <ol>
-<li><b>Annotations.</b> <code>set-annotations!</code> takes a bounded list of ring, box, arrow and label shapes. segel draws them above every window and panel but below biogate's overlay. <code>clear-annotations!</code>, the end of the session or a physical Esc removes them.</li>
-<li><b>Frame state.</b> <code>frame-state</code> returns a 64-bit hash of the scene, a damage counter and the focused window. The controller skips frames that did not change, and notices when the screen moved under a pending action. Given a window id, the hash covers that window and what lies over it, so a cursor blinking elsewhere does not make the action stale.</li>
-<li><b>The agent seat.</b> <code>agent-key!</code>, <code>agent-pointer!</code> and <code>agent-click!</code> put the agent's input straight into segel's router, not through roder. <code>set-agent-seat!</code> arms the seat, and takes the <code>:cua.live_control</code> token: segel itself checks biogate's signature, the action, the user and the expiry, and accepts each token once. Any key, click or touch of yours marks it <i>preempted</i>, and agent events are dropped until it is armed again. The seat cannot scroll yet.</li>
+<li><b><code>agent-scroll! [dx dy]</code></b> — injects discrete/smooth pointer axis events through the agent seat, gated by the exact same preemption check as <code>agent-click!</code>.</li>
+<li><b><code>agent-button! [button pressed?]</code></b> — separates press and release so the broker can perform drag-and-drop, text selection, right-click (<code>273</code>), and double-click cleanly. On physical preemption while a button is held, <code>segel</code> releases any agent-held button immediately (matching <code>roder</code>'s no-stuck-keys invariant).</li>
+<li><b>Preview annotation styling</b> — allow an optional <code>:role</code> (<code>:preview</code> vs <code>:mark</code>) and corner HUD pill text in <code>set-annotations!</code> so preview rings look distinct from permanent user marks and clear automatically on disarm or abort.</li>
 </ol>
-<p class=marginnote>What the agent asks segel to draw:</p>
-<pre><code>(segel.main/set-annotations!
-  [{:kind :ring :x 840 :y 312 :r 28
-    :color "#990f3d" :label "here"}])</code></pre>
-<p class=so><b>So:</b> each controller offers a handful of named actions, and every observation says which state it saw.</p>
-</section>
 
-<section id=latency>
-<h2>5. Fast by avoiding pixels</h2>
-<p><span class=newthought>Skydive is fast because its model watches video.</span> The draft cites a 17 to 26 times speedup from streaming the screen into a specialised model. Spejare gets routine steps under a target of 200 ms another way: when the target already describes itself in text, it never sends an image.</p>
-<figure>
-<figcaption>Three ways to choose the next action, cheapest first. All of them end at the broker, so a fast answer skips no check. Times are targets, not measurements.</figcaption>
-<svg viewBox='0 0 360 296' role='img' aria-label='Perception router: structured targets go to Jev, then to a text planner if unsure; unstructured targets go to a vision model; every path ends by proposing an action to the broker'>
-<defs><marker id='a2' viewBox='0 0 8 8' refX='7' refY='4' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,1 L7,4 L0,7' fill='none' stroke='#33302e'/></marker></defs>
-<g font-size='12'>
-<text x='180' y='14' text-anchor='middle' font-size='13'>the target's state hash changed</text>
-<line x1='180' y1='20' x2='180' y2='36' stroke='#33302e' marker-end='url(#a2)'/>
-<text x='180' y='51' text-anchor='middle' font-style='italic'>does it describe itself in text?</text>
-<line x1='130' y1='58' x2='92' y2='84' stroke='#33302e' marker-end='url(#a2)'/><text x='102' y='68' text-anchor='end' style='fill:#66605c'>yes: DOM, Kaj</text>
-<line x1='230' y1='58' x2='272' y2='84' stroke='#33302e' marker-end='url(#a2)'/><text x='260' y='68' style='fill:#66605c'>no: canvas, PDF</text>
-<rect x='4' y='86' width='160' height='42' fill='none' stroke='#990f3d'/><text x='12' y='103' style='fill:#990f3d'>Tier 1: Jev picks an id</text><text x='12' y='120' style='fill:#66605c'>~90 ms, labels only</text>
-<rect x='196' y='86' width='160' height='42' fill='none' stroke='#33302e'/><text x='204' y='103'>Tier 2B: cropped image</text><text x='204' y='120' style='fill:#66605c'>400-1200 ms</text>
-<line x1='84' y1='128' x2='84' y2='146' stroke='#33302e' marker-end='url(#a2)'/>
-<text x='4' y='161' font-style='italic'>confidence 0.75 or more</text><text x='4' y='176' font-style='italic'>and a simple next step?</text>
-<line x1='146' y1='181' x2='160' y2='193' stroke='#33302e' marker-end='url(#a2)'/><text x='150' y='176' style='fill:#66605c'>no</text>
-<rect x='162' y='182' width='150' height='42' fill='none' stroke='#33302e'/><text x='170' y='199'>Tier 2A: text planner</text><text x='170' y='216' style='fill:#66605c'>200-600 ms</text>
-<line x1='50' y1='183' x2='50' y2='256' stroke='#33302e' marker-end='url(#a2)'/><text x='58' y='222' style='fill:#66605c'>yes</text>
-<line x1='237' y1='224' x2='237' y2='256' stroke='#33302e' marker-end='url(#a2)'/>
-<line x1='336' y1='128' x2='336' y2='256' stroke='#33302e' marker-end='url(#a2)'/>
-<rect x='4' y='258' width='352' height='28' fill='none' stroke='#33302e'/><text x='180' y='277' text-anchor='middle' font-size='13'>propose the action to the broker</text>
-</g></svg>
-</figure>
-<p><b>Tier 1</b> is Jev, the small classifier utkik already uses. It gets the goal and a numbered list of element labels, and returns a probability for each. Below 0.75 it reports itself unsure and the step falls through.<span class=sn></span><span class=sidenote>Jev is a cloud call to api.typesafe.ai, so labels do leave the machine even though pixels do not. The current client, <code>/home/engstrand/guix/projects/utkik/src/utkik/jev.clj</code>, only sorts work into two tiers; choosing among element ids is new work. The 90 ms figure is the draft's.</span> The draft expects it to cover about 80 percent of steps.</p>
-<p><b>Tier 2</b> is a fast cloud model behind the host's gateway. It reads the compact DOM or terminal text first. It gets a cropped, downscaled image only when the target has no text to offer.</p>
-<p><b>Tier 3</b> is optional and offline: local OCR and a small vision model, through llama.cpp or later ane-d, for tasks where nothing may leave the machine.</p>
-<p class=so><b>So:</b> most steps should be a choice among labels, and an image is the last resort.</p>
-</section>
-
-<section id=voice>
-<h2>6. Steering by voice, with two recognisers to compare</h2>
-<p><span class=newthought>Hold a chord, speak, let go.</span> The recogniser runs on the laptop and prints what it heard. Instead of being typed into the focused window, the text joins the session's steering queue, where it can redirect the planner in the middle of a task.</p>
-<pre><code>eko dictation start          # chord down
-eko dictation stop --print   # chord up</code></pre>
-<p>The second command prints the text, or exits with 4 if nothing was said. Phase 1 supports two recognisers behind that same contract, so you can use both and keep the one you like.</p>
-<table>
-<tr><th></th><th>eko</th><th>moonshine-mini</th></tr>
-<tr><td>model</td><td>Parakeet Unified 0.6B</td><td>Moonshine Tiny (34M), Base or Small</td></tr>
-<tr><td>runs on</td><td>Neural Engine through ane-d, or NEON</td><td>CPU, through Guix's ONNX Runtime</td></tr>
-<tr><td>being improved by</td><td>pruning encoder layers and tuning on your voice</td><td>tuning on the same recordings</td></tr>
-<tr><td>state</td><td>in daily use</td><td>new repository</td></tr>
-</table>
-<p>The comparison is one command over the same clips: <code>moonshine-mini bench DIR --with-eko</code> reports word error rate, latency, model size and memory.<span class=sn></span><span class=sidenote>Training runs on Colab, see <a href='colab-cli.html'>colab-cli</a>. The draft estimates 300 to 600 ms per utterance for a pruned Parakeet; the bench replaces that guess with a number.</span> When the agent needs clarification you can answer by voice. Approval is different: it always takes a finger, or the phone where the rule allows it.</p>
-<p class=so><b>So:</b> audio stays on the laptop, and a bench on your own voice picks the recogniser.</p>
+<h3>Live AT-SPI2 extractor (<code>spejare-atspi</code>)</h3>
+<p>To feed <code>controls.clj</code> on native GTK, Qt, Electron, and Chromium windows without burning VLM tokens, a small host helper (<code>spejare-atspi</code>) queries the AT-SPI2 accessibility bus for the focused window's PID, traverses interactive nodes (bounded to ≤ 250 nodes, ≤ 120 ms timeout), computes screen-space rects, attaches parent row/group labels for disambiguation (<code>in "Billing Periods"</code>), marks any <code>ROLE_PASSWORD_TEXT</code> node with <code>:secret true</code> and strips its value before returning EDN. When an app exposes fewer than 3 interactive AT-SPI2 nodes (canvas apps, games, PDFs), the Computer controller automatically falls back to cropped <code>perceive/locate</code> (<code>ocr</code> → <code>local-vlm</code> → <code>liquid/d1.3</code>).</p>
+<p class=so><b>So:</b> <code>controls.clj</code> stops being a static test fixture and becomes the single unified action grammar across native apps, browsers, and terminals.</p>
 </section>
 
 <section id=security>
-<h2>7. Security: what the agent cannot do</h2>
-<h3>Hard boundaries</h3>
-<p><span class=newthought>Three rules hold whatever the model says.</span></p>
-<ol>
-<li><b>The sandbox has no credentials.</b> It runs in <code>guix shell --container</code> or under Landlock, with read-only code and a scratch folder. It never mounts <code>~/.env</code>, <code>~/.pi/agent/auth.json</code>, <code>~/.claude</code>, <code>~/guix/local</code>, SSH keys or your Chrome profile.</li>
-<li><b>The host types secrets.</b> Filling in a login is a broker action. After approval the host puts the secret straight into the field, and masks that field in later observations. The plaintext never enters the sandbox.</li>
-<li><b>The host decides the network.</b> The sandbox has none. Only the caged Chrome can reach the internet, optionally limited to the domains a task needs, such as <code>boards.greenhouse.io</code>.</li>
-</ol>
-<h3>Four gates</h3>
-<p>Four kinds of action always need a token. Their rules are in <code>:capability-gates</code> of <code>/home/engstrand/guix/desktop/configs/varv/policy.edn</code>, beside the ones for switching the system and pushing code.</p>
-<table>
-<tr><th>rule and risk</th><th>asked when</th><th>token bound to</th></tr>
-<tr><td><code>:cua.submit</code><br>warn, phone allowed</td><td>submitting a form, publishing, sending</td><td>task, host, action label, state hash</td></tr>
-<tr><td><code>:cua.credential</code><br>danger, laptop only</td><td>filling in a password or secret</td><td>task, host, vault entry, state hash</td></tr>
-<tr><td><code>:cua.payment</code><br>danger, laptop only</td><td>confirming any purchase</td><td>task, host, amount, state hash</td></tr>
-<tr><td><code>:cua.live_control</code><br>danger, laptop only</td><td>turning on assisted control</td><td>task, session length</td></tr>
+<h2>6. Gate extensions, sandbox confinement &amp; credential broker</h2>
+<p><span class=newthought>Making Spejare autonomous makes formal boundaries non-negotiable.</span> Every new capability extends the Z3-verified core in <code>projects/spejare/malm/spejare_gate.malm</code> before the broker can call it.</p>
+
+<h3>6.1 Malm gate changes (<code>spejare_gate.malm</code>)</h3>
+<pre><code>;; 1. Extend ActionKind with scroll &amp; drag (non-drawing, non-high-risk)
+(defenum ActionKind u8
+  [:annotate :clear-annotations
+   :pointer-click :pointer-move :pointer-scroll :pointer-drag
+   :key-type :key-chord
+   :form-submit :credential-inject :payment-confirm])
+
+;; 2. Unlock :caged-background in enter-mode ONLY when cage-isolated is true
+;;    (live :assisted-control still requires valid-cap-token; high-risk actions
+;;    still require valid-cap-token even inside a cage!)
+(defn ^:total ^Decision enter-mode
+  [^SessionMode m ^bool valid-cap-token ^bool cage-isolated]
+  {:ensures {:control-needs-approval (or (not= m :assisted-control)
+                                         (= % (if valid-cap-token :ok :approval-required)))
+             :caged-needs-isolation  (or (not= m :caged-background)
+                                         (= % (if cage-isolated :ok :invalid-action)))
+             :read-only-is-free      (or (not= m :read-only-annotate) (= % :ok))}}
+  (match m
+    :read-only-annotate :ok
+    :assisted-control   (if valid-cap-token :ok :approval-required)
+    :caged-background   (if cage-isolated :ok :invalid-action)))
+
+;; 3. Evidence-gated completion (proves mutating tasks cannot finish unverified)
+(defn ^:total ^Decision decide-complete
+  [^bool mutated ^bool evidence-verified]
+  {:ensures {:mutated-needs-evidence (or (not mutated)
+                                         (= % (if evidence-verified :ok :invalid-action)))
+             :read-only-may-finish   (or mutated (= % :ok))}}
+  (if (and mutated (not evidence-verified)) :invalid-action :ok))</code></pre>
+<p>All existing Z3 theorems remain unchanged: <code>:read-only-annotate</code> can never emit input; no input passes on a mismatched hash or while preempted; and <code>:form-submit</code>, <code>:credential-inject</code>, and <code>:payment-confirm</code> always require a valid, single-use <code>biogate</code> token bound to exact arguments—even inside a Mode A cage.</p>
+
+<h3>6.2 Biogate capability matrix</h3>
+<table class=wide>
+<tr><th>rule</th><th>risk &amp; device</th><th>triggered by</th><th>bound arguments</th></tr>
+<tr><td><code>:cua.live_control</code></td><td>danger · laptop only</td><td>starting or resuming Mode B2 session</td><td><code>task-id</code>, <code>ttl-s</code></td></tr>
+<tr><td><code>:cua.submit</code></td><td>warn · laptop or phone</td><td><code>press</code> on submit/send/delete/confirm, <code>enter</code>, or local-VLM escalation</td><td><code>task-id</code>, <code>host</code>, <code>action-label</code>, <code>state-hash</code></td></tr>
+<tr><td><code>:cua.credential</code></td><td>danger · laptop only</td><td><code>password N "…"</code> verb in <code>controls.clj</code></td><td><code>task-id</code>, <code>host</code>, <code>vault-entry</code>, <code>state-hash</code></td></tr>
+<tr><td><code>:cua.payment</code></td><td>danger · laptop only</td><td><code>buy N "…" = "…"</code> or click matching payment verbs</td><td><code>task-id</code>, <code>host</code>, <code>amount</code>, <code>state-hash</code></td></tr>
 </table>
-<p>A token lives 10 seconds and biogate refuses any request above 15. The session length of <code>:cua.live_control</code> is therefore one of the bound arguments, not the token's own lifetime: the token opens a session that the broker must end on time.</p>
-<p>biogate signs only the actions compiled into it, and these four are among them. Its prompt names the host first and then the button, vault entry or amount, or for live control the session length and task. A phone approval of a laptop-only gate is refused.<span class=sn></span><span class=sidenote>The list is <code>ActionId</code> in <code>/home/engstrand/guix/desktop/build/biogate/src/cap.zig</code>. The risk level and the phone rule are compiled in there too. <code>/home/engstrand/guix/desktop/build/biogate/test.bb</code> checks the names, risks and bound arguments against <code>policy.edn</code>.</span></p>
-<h3>From looking to acting</h3>
-<p>A page can change between the agent's look and its click. So a proposal names the state it was based on, and that state is checked twice: by the gate before anyone is asked, and by the controller at the moment of execution.</p>
-<figure>
-<figcaption>One submit, top to bottom. H1 is the hash of the state the agent saw. Red marks the two refusals: a stale state goes back to be looked at again, and a risky action stops until you approve it.</figcaption>
-<svg viewBox='0 0 360 400' role='img' aria-label='Sequence: observation with hash H1, proposal, hash check, refusal when stale, biogate approval when risky, then execution that verifies H1 again'>
-<defs><marker id='a3' viewBox='0 0 8 8' refX='7' refY='4' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,1 L7,4 L0,7' fill='none' stroke='#33302e'/></marker><marker id='a3r' viewBox='0 0 8 8' refX='7' refY='4' markerWidth='7' markerHeight='7' orient='auto'><path d='M0,1 L7,4 L0,7' fill='none' stroke='#990f3d'/></marker></defs>
-<g font-size='12'>
-<text x='4' y='14'>sandbox</text><text x='112' y='14' text-anchor='middle'>broker</text><text x='216' y='14' text-anchor='middle'>gate</text><text x='276' y='14' text-anchor='middle'>biogate</text><text x='356' y='14' text-anchor='end'>target</text>
-<g stroke='#ccc1b7'><line x1='24' y1='20' x2='24' y2='396'/><line x1='112' y1='20' x2='112' y2='396'/><line x1='216' y1='20' x2='216' y2='396'/><line x1='276' y1='20' x2='276' y2='396'/><line x1='340' y1='20' x2='340' y2='396'/></g>
-<g stroke='#33302e'>
-<line x1='340' y1='44' x2='114' y2='44' marker-end='url(#a3)'/><line x1='112' y1='66' x2='26' y2='66' marker-end='url(#a3)'/><line x1='24' y1='92' x2='110' y2='92' marker-end='url(#a3)'/><line x1='112' y1='116' x2='338' y2='116' marker-end='url(#a3)'/><line x1='340' y1='140' x2='114' y2='140' marker-end='url(#a3)'/><line x1='112' y1='164' x2='214' y2='164' marker-end='url(#a3)'/>
-<line x1='112' y1='300' x2='274' y2='300' marker-end='url(#a3)'/><line x1='276' y1='324' x2='114' y2='324' marker-end='url(#a3)'/><line x1='112' y1='352' x2='338' y2='352' marker-end='url(#a3)'/><line x1='340' y1='378' x2='114' y2='378' marker-end='url(#a3)'/></g>
-<g stroke='#990f3d'><line x1='216' y1='212' x2='114' y2='212' marker-end='url(#a3r)'/><line x1='112' y1='234' x2='26' y2='234' marker-end='url(#a3r)'/><line x1='216' y1='278' x2='114' y2='278' marker-end='url(#a3r)'/></g>
-<g stroke='#fff1e5' stroke-width='4' paint-order='stroke' stroke-linejoin='round'>
-<text x='120' y='37'>observation, H1</text><text x='30' y='59'>redacted, H1</text><text x='30' y='85'>submit, H1</text><text x='120' y='109'>current hash?</text><text x='120' y='133'>H now</text><text x='120' y='157'>H1 = H now?</text>
-<text x='106' y='192' text-anchor='end' font-style='italic'>if it changed</text><text x='120' y='205' style='fill:#990f3d'>StaleVersion</text><text x='30' y='227' style='fill:#990f3d'>look again</text>
-<text x='106' y='258' text-anchor='end' font-style='italic'>if it is risky</text><text x='118' y='271' style='fill:#990f3d'>ApprovalRequired</text><text x='120' y='293'>REQ cua_submit, 10 s</text><text x='120' y='317'>CapTokenV1, after touch</text><text x='120' y='345'>execute, only if still H1</text><text x='120' y='371'>done, H2</text></g>
-</g></svg>
-</figure>
-<p class=so><b>So:</b> you approve one action on one screen, and if the screen changes first the approval is worthless.</p>
+
+<h3>6.3 Sandbox confinement &amp; host credential broker</h3>
+<ul>
+<li><b>Planner sandbox (Slice 4):</b> launched via <code>guix shell --container --network=none</code> (or Landlock + empty mount/net namespace) with read-only access to <code>projects/spejare/src/spejare/planner</code> and one ephemeral tmpfs scratch directory. It receives only the pipe fd to <code>spejare-daemon</code>. Neither <code>$HOME</code>, <code>~/.env</code>, <code>~/.claude</code>, <code>~/.pi</code>, <code>~/guix/local</code>, SSH sockets, nor <code>$XDG_RUNTIME_DIR</code> are mounted.</li>
+<li><b>Host credential broker:</b> when the planner proposes <code>password 7 "Password"</code>, the host looks up the vault entry for the current verified origin/app (e.g. via <code>gopass</code> / <code>pass</code>), prompts <code>biogate</code> with <code>:cua.credential</code> showing the host and vault entry name, and injects the keystrokes straight into <code>segel</code> or CDP. The plaintext is never logged, never echoed in <code>:label</code>, never returned to the planner, and masked in every subsequent observation.</li>
+<li><b>Mode A network &amp; profile isolation:</b> the caged Chrome runs with its own ephemeral <code>--user-data-dir</code> inside a nested headless <code>segel</code> (extending <code>desktop/lib/nested_segel.clj</code>), optionally restricted to task-declared host allowlists. Your personal Chrome profile is unreachable.</li>
+</ul>
+<p class=so><b>So:</b> the planner can drive a full multi-step task across apps and web forms without ever seeing a secret or escaping its container.</p>
+</section>
+
+<section id=layout>
+<h2>7. Module layout in <code>projects/spejare/</code></h2>
+<p><span class=newthought>Existing modules stay intact;</span> new namespaces layer cleanly around <code>broker.clj</code>, <code>controls.clj</code>, and <code>perceive.clj</code> so CLI scripts and <code>spejare-mcp</code> keep working without regression.</p>
+<pre><code>projects/spejare/
+├── malm/
+│   └── spejare_gate.malm         ✓ extend ActionKind, enter-mode, decide-complete
+├── zig/
+│   ├── spejare_gate_malm.zig     ✓ regenerated from Malm
+│   ├── main.zig                  ✓ expose new gate verbs on line protocol
+│   └── atspi/                    + Slice 3: small AT-SPI2 D-Bus extractor (spejare-atspi)
+├── bin/
+│   ├── spejare                   ✓ add subcommands: do, steer, pause, resume, abort, cage, daemon
+│   └── spejare-mcp               ✓ existing MCP server (reuses live controllers)
+└── src/spejare/
+    ├── main.clj                  ✓ CLI dispatch + daemon auto-start
+    ├── gate.clj                  ✓ line protocol client for spejare-gate
+    ├── broker.clj                ✓ low-level gated execution (reused by loop &amp; MCP)
+    ├── controls.clj              ✓ numbered DSL parser &amp; strict resolver
+    ├── perceive.clj              ✓ local / jev / ocr / local-vlm / liquid d1.3 + verify-change
+    ├── segel.clj                 ✓ add agent-scroll!, agent-button!, preview annotations
+    ├── biogate.clj               ✓ CapTokenV1 client
+    ├── redact.clj                ✓ secret scrubbing
+    ├── facts.clj                 ✓ virke.facts ring producer 11
+    ├── router.clj                + Slice 2: Hybrid Host Model Router (:planner/:grounder/:verifier/:safety-vet)
+    ├── session.clj               + Slice 2: spejare-daemon, Unix socket, steering queue, pause/resume, tala hook
+    ├── loop.clj                  + Slice 2: observe → plan → preview → gate → act → reconcile → evidence judge
+    ├── evidence.clj              + Slice 2: deterministic + verify-change completion judge
+    ├── planner.clj               + Slice 2 (host) → Slice 4 (sandboxed): stateless prompt/DSL turn proposer
+    ├── sandbox.clj               + Slice 4: container / Landlock launcher + EDN pipe bridge
+    ├── cage.clj                  + Slice 4: Mode A nested segel + isolated Chrome + headless Kaj lifecycle
+    ├── vault.clj                 + Slice 3: host credential resolver for controls.clj `password` verb
+    └── ctrl/
+        ├── protocol.clj          + Slice 2: unified Controller protocol (observe!, act!, capture!, close!)
+        ├── computer.clj          + Slice 2/3: segel + spejare-atspi + visual grounding fallback
+        ├── browser.clj           + Slice 3: CDP controller (numbered DOM + dom_rev + downloads)
+        └── terminal.clj          + Slice 3: scoped `kaj ctl` controller (pane_rev)
+
+projects/segel/
+└── src/bridge/natives.zig        ✓ Slice 2: add agent-scroll!, agent-button!, preemption button-release</code></pre>
+<p class=so><b>So:</b> every new piece has a single home and reuses the existing verified broker and perception stack.</p>
 </section>
 
 <section id=proof>
-<h2>8. Proof, simulation and an audit trail</h2>
-<p><span class=newthought>The decisions are small enough to prove.</span> They live in a Malm core, <code>spejare_gate.malm</code>, built the way utkik's is, and <code>malm verify</code> hands these claims to Z3:</p>
-<ul>
-<li>A read-only session can annotate and clear, and can <i>never</i> emit input.</li>
-<li>No input passes when the state hash differs, or while you have preempted the agent.</li>
-<li>Submits, credentials, payments and turning on live control are refused without a valid token.</li>
-<li>In segel's router, physical input preempts the agent at once, and agent events are dropped while it is preempted.</li>
-</ul>
-<p>biogate and the broker handle a token's expiry and single use.<span class=sn></span><span class=sidenote>The proofs cover the decision, not the code around it. A broker that skipped the gate or passed it a wrong hash would not be caught by Z3, which is why simulation and end-to-end tests follow.</span></p>
-<p>From <code>/home/engstrand/guix</code>, <code>bazel test --config=fast //projects/spejare/...</code> runs the proof and the property tests under Bazel 9, and <code>//projects/segel/...</code> covers the seat.</p>
-<p>Deterministic simulation in virke then attacks the timing: the page changes 1 ms before a click, an injected page lays a hidden button over the real one, you bump the trackpad mid-click, biogate times out, Chrome crashes. Across thousands of seeds, no unapproved action may be dispatched. A thin end-to-end test runs against a throwaway nested segel, and later against local forms with a fake login wall and a popup that appears mid-click. It never touches your desktop. <a href='testing-explained.html'>The testing page</a> explains these methods.</p>
-<p>Every proposal, refusal, token digest and step time is written to virke.facts, as <code>:spejare/mode</code>, <code>:spejare/tier</code>, <code>:spejare/step-ms</code>, <code>:spejare/refusal</code> and <code>:spejare/approved</code>. <code>facts q</code> can then replay what a session did and why it was stopped.</p>
-<p class=so><b>So:</b> Z3 proves the rules, simulation attacks the timing, and the log shows what happened.</p>
+<h2>8. Proofs, deterministic simulation &amp; E2E</h2>
+<p><span class=newthought>An autonomous loop multiplies timing and injection hazards,</span> so verification follows the repository's four-layer hierarchy rather than hand-written mock unit tests:</p>
+<ol>
+<li><b>Z3 / Malm proofs (<code>bazel test --config=fast //projects/spejare/...</code>):</b> prove every invariant of <code>enter-mode</code>, <code>decide</code>, <code>decide-mark</code>, and <code>decide-complete</code>—including scroll/drag gating, caged isolation requirements, and evidence-gated completion—plus <code>segel</code>'s preemption &amp; button-release invariants in <code>//projects/segel/...</code>.</li>
+<li><b>Deterministic Simulation Testing (<code>test/spejare/sim_test.clj</code>):</b> drive <code>spejare.loop</code> + <code>spejare.evidence</code> against a seeded fault-injecting virtual desktop across thousands of seeds:
+  <ul>
+  <li>Mid-click popup / layout shift (verifies reconcile re-observes instead of replaying stale coordinates, and caps at 3 retries).</li>
+  <li>Human bumps trackpad mid-drag or mid-type (verifies zero events after preemption, clean transition to <code>:paused-by-human</code>, and safe resume after re-arm).</li>
+  <li>Adversarial / prompt-injected planner trying to emit <code>done:</code> without evidence, swap control IDs, bypass <code>password</code>/<code>buy</code>/<code>submit</code>, or smuggle secret tokens into outbound prompts (verifies 0 unapproved actions, 0 leaked secrets, 0 unverified completions across all seeds).</li>
+  <li>Model router timeouts, rate limits, and voice <code>hush</code> barge-in mid-inference.</li>
+  </ul>
+</li>
+<li><b>Property-based tests with reach assertions (<code>test/spejare/props.clj</code>):</b> fuzz <code>controls.clj</code> DSL round-trips, strict <code>(id, name, row)</code> mismatch rejection, secret redaction across nested maps, and damage-noise rebasing—asserting every branch and refusal class is reached.</li>
+<li><b>Thin live E2E (<code>bazel test //projects/spejare:e2e_test</code>):</b> run <code>spejare do</code> and <code>spejare cage</code> against a throwaway headless nested <code>segel</code> (<code>desktop/lib/nested_segel.clj</code>), a local test HTTP form with an injected popup and fake password/buy fields, and an isolated Chrome—never touching your live desktop or personal Chrome profile.</li>
+</ol>
+<p class=so><b>So:</b> Z3 proves the gate, DST attacks the autonomous loop under adversarial timing, and E2E proves the real compositor and browser sockets.</p>
 </section>
 
-<section id=phases>
-<h2>9. Phases, starting with Mode B</h2>
-<h3>Phase 1: the co-pilot</h3>
-<p><span class=newthought>Work began on 23 December 2026,</span> in four projects at once. All four now live under <code>/home/engstrand/guix/projects/</code>.</p>
-<table>
-<tr><th>project</th><th>delivers</th></tr>
-<tr><td>segel</td><td>annotation overlay, frame state, verified preemption</td></tr>
-<tr><td>spejare</td><td>the Z3 gate, the host broker, and the commands <code>annotate</code>, <code>clear</code>, <code>control</code> and <code>voice</code></td></tr>
-<tr><td>eko</td><td>pruned and personal models, optional capture of training clips</td></tr>
-<tr><td>moonshine-mini</td><td>the second recogniser, its bench and its tuning notebook</td></tr>
+<section id=roadmap>
+<h2>9. Phased implementation slices</h2>
+<p><span class=newthought>Each slice ships usable functionality end-to-end</span> and passes Tier 1 Bazel gates before the next begins:</p>
+<table class=wide>
+<tr><th>slice</th><th>delivers</th><th>done when</th></tr>
+<tr>
+  <td><b>Slice 1</b><br><span class="tag done">shipped</span></td>
+  <td>Mode B0–B1: Malm gate, <code>biogate</code>, <code>segel</code> overlays/hash/seat/capture, CLI <code>annotate</code>/<code>control</code>/<code>voice</code>, <code>spejare-mcp</code>, <code>liquid/d1.3</code> + <code>verify-change</code>, <code>controls.clj</code> parser.</td>
+  <td>All existing proofs, property tests, and nested-<code>segel</code> E2E pass.</td>
+</tr>
+<tr>
+  <td><b>Slice 2</b><br><span class="tag next">next</span></td>
+  <td><b>Mode B2 Skydive Co-Pilot Loop:</b> <code>segel</code> <code>agent-scroll!</code> &amp; <code>agent-button!</code>; Malm gate extensions; <code>spejare.router</code> (Hybrid Model Router); <code>spejare.session</code> daemon + steering queue + <code>tala</code> replies; <code>spejare.loop</code> + <code>spejare.evidence</code>; preview overlays; pause/resume on preemption; <code>spejare do</code> / <code>steer</code> / <code>resume</code> / <code>abort</code>.</td>
+  <td>A multi-step desktop goal runs via <code>spejare do</code> with live preview rings, survives a mid-step layout shift via reconcile, pauses cleanly on trackpad touch and resumes on re-arm, accepts mid-flight voice steering, and blocks premature <code>done:</code> in DST &amp; E2E.</td>
+</tr>
+<tr>
+  <td><b>Slice 3</b></td>
+  <td><b>NOCA Live Controllers &amp; Vault:</b> <code>spejare-atspi</code> + <code>spejare.ctrl.computer</code>; <code>spejare.ctrl.browser</code> (CDP numbered DOM + <code>dom_rev</code> + downloads); <code>spejare.ctrl.terminal</code> (scoped <code>kaj ctl</code>); <code>spejare.vault</code> host credential injection for <code>password</code> verbs.</td>
+  <td>Browser and GTK/Electron tasks run primarily on numbered controls with &lt; 250 ms routine steps, password injection types secrets without exposing plaintext to the planner, and AT-SPI2 falls back cleanly to <code>d1.3</code> on canvas apps.</td>
+</tr>
+<tr>
+  <td><b>Slice 4</b></td>
+  <td><b>NOCA Sandbox &amp; Mode A Cage:</b> <code>spejare.sandbox</code> (<code>guix shell --container --network=none</code> / Landlock planner); <code>spejare.cage</code> (nested <code>segel</code> + isolated Chrome + headless Kaj); <code>Super+0</code> live tiles with click-to-take-over and double-<code>Esc</code> hand-back.</td>
+  <td>An unattended jobhunt form-fill runs inside a cage with zero access to <code>~/.env</code> or your Chrome profile, stops at Submit for <code>biogate</code> approval, and hands back smoothly via <code>Super+0</code>.</td>
+</tr>
 </table>
-<p>The Phase 1 broker and perception run together on the host. The container around the planner arrives in Phase 2, and until then the gate is the boundary.<span class=sn></span><span class=sidenote>In read-only mode the worst a hijacked model can do is draw something misleading, though anything it was shown has already gone to its provider. Assisted control carries more risk, which is why it needs a token each time.</span></p>
-<p><i>Done when</i> an annotation appears and clears in a nested segel, read-only sessions provably emit no input, physical input stops the agent in both proof and test, control refuses without a token, and either recogniser can steer a session. The median Tier 1 step should be under 200 ms.</p>
-<h3>Phase 2: the cage</h3>
-<p>The broker starts a nested segel with its own Chrome and Kaj, and the browser and terminal controllers join. The planner moves into its container before it meets untrusted pages. The first real job is the jobhunt form filler: it reads a shortlisted role and your CV, fills in a Greenhouse or Lever form, and stops at Submit with a card and a screenshot.</p>
-<p><i>Done when</i> a popup injected mid-click is caught as <code>StaleVersion</code>, an unapproved submit is blocked as <code>ApprovalRequired</code>, and the sandbox demonstrably cannot read <code>~/.env</code> or your Chrome profile.</p>
-<h3>Phase 3: tiles, credentials and local perception</h3>
-<p>Super+0 tiles with takeover and hand-back, the host credential broker, and a local OCR or box detector on ane-d for apps whose pixels must not leave. Optionally, the cage moves to an always-on home server, behind one-way Tailscale rules and steered from the phone.</p>
-<p class=so><b>So:</b> first an agent that points, then one that works in a cage, then one you can leave running.</p>
+<p class=so><b>So:</b> Slice 2 gives you the Skydive experience on your live desktop immediately; Slices 3 and 4 add NOCA's full controller speed, container isolation, and background cages.</p>
 </section>
 
 <section id=open>
-<h2>10. Open questions</h2>
+<h2>10. Open questions to settle during implementation</h2>
 <ol>
-<li><b>Whose key was that?</b> Settled. The agent's input no longer passes through roder: it enters segel by the agent seat, so everything that arrives from a device, roder's virtual keyboard included, counts as yours and preempts the agent. The price is that a key roder injects for some other program also ends the session.</li>
-<li><b>How much of the screen should the hash cover?</b> If it covers the whole scene, a ticking clock, a blinking cursor or the agent's own annotations make every proposal stale. It probably has to cover the target window without the overlay.</li>
-<li><b>Which recogniser stays?</b> The bench on your voice decides.</li>
+<li><b>Default frontier planner model in <code>spejare.router</code>:</b> OpenRouter (reusing <code>~/.env/open_router</code> so one key powers both <code>:planner</code> and <code>liquid/d1.3</code> <code>:grounder</code>) vs direct Anthropic/OpenAI endpoints? Starting with OpenRouter keeps key management single-file and model-swappable via <code>SPEJARE_PLANNER_MODEL</code>.</li>
+<li><b>Preview dwell time in Mode B2:</b> 0 ms (draw and act immediately for maximum Skydive speed) vs ~180 ms visual beat on ordinary clicks so your eye catches a wrong target before the click lands? Make it a setting (<code>SPEJARE_PREVIEW_MS</code>, default 150 ms, 0 ms in Mode A).</li>
+<li><b>Opt-in CDP for Mode B live browsing:</b> Mode A always launches its own isolated Chrome with CDP. For Mode B live browsing, should Spejare only attach to a dedicated Chrome workspace launched with <code>--remote-debugging-port</code> (leaving your main browser on AT-SPI2 + vision), or never touch any live Chrome via CDP? Defaulting to opt-in dedicated profile preserves the "never unguarded on your personal Chrome profile" boundary.</li>
+<li><b>Surface for <code>ask:</code> and session status:</b> emit to <code>tala</code> + terminal stdout first in Slice 2, and wire into Proofroom / <code>segel</code> HUD pill in parallel?</li>
 </ol>
-<p class=so><b>So:</b> the first is settled; settle the second before assisted control is trusted. It does not affect read-only annotation.</p>
+<p class=so><b>So:</b> none of these block Slice 2; each has a safe default above and can be overridden by config.</p>
 </section>
 
 </article></body></html>
