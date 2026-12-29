@@ -319,6 +319,16 @@
                                  {:label "Dictation (hold)"
                                   :on-press #(do (defaults/spawn! "eko" "dictation" "start") :eko)
                                   :on-release (fn [_] (defaults/spawn! "eko" "dictation" "stop"))})
+             (keys/register-bind "SUPER+ALT+M"
+                                 {:label "Annotate by voice (spejare)"
+                                  :on-press (fn []
+                                              (defaults/spawn! "eko" "dictation" "start")
+                                              (defaults/spawn! (str (System/getenv "HOME") "/.local/bin/spejare")
+                                                               "voice" "--mode" "annotate" "--snapshot")
+                                              :spejare)
+                                  :on-release (fn [_]
+                                                (defaults/spawn! (str (System/getenv "HOME") "/.local/bin/spejare")
+                                                                 "voice" "--mode" "annotate"))})
              (keys/register-bind "XF86AudioMicMute" {:label "System info" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "F20" {:label "System info (F20)" :on-press #(sh! "~/.local/bin/system-info")})
              (keys/register-bind "XF86LaunchA" {:label "Connect AirPods" :on-press #(sh! "~/.local/bin/connect-airpods")})
@@ -403,6 +413,11 @@
       :shortcut "bluetooth"
       :source "app"
       :on-select #(defaults/spawn! (executable "bluetooth"))}
+     {:label "Annotate by voice (spejare)"
+      :keys "Cmd+Alt+M"
+      :shortcut "oa"
+      :source "app"
+      :on-select #(defaults/spawn! (executable "spejare") "voice" "--mode" "annotate" "--toggle")}
      {:label "Open oilfm"
       :keys "oilfm"
       :shortcut "oilfm"
