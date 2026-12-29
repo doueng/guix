@@ -172,6 +172,7 @@ test {
     _ = @import("wav.zig");
     _ = @import("proc.zig");
     _ = control;
+    _ = session;
     _ = @import("hud.zig");
     _ = @import("paste.zig");
     _ = @import("vad.zig");

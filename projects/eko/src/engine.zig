@@ -240,6 +240,13 @@ pub const Stream = struct {
         return ran;
     }
 
+    /// Detokenizes all tokens committed by completed `feed` chunks so far.
+    pub fn committedText(s: *const Stream, e: *Engine) []const u8 {
+        assert(e.loaded);
+        if (s.n_tokens == 0) return "";
+        return parakeet.detokenize(&e.model, e.work.tokens[0..s.n_tokens], &e.text);
+    }
+
     /// Flushes remaining unconsumed audio + right-context lookahead and detokenizes.
     pub fn finish(s: *Stream, e: *Engine, pcm: []const f32) []const u8 {
         assert(e.loaded);

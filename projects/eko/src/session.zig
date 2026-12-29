@@ -78,6 +78,7 @@ var capture: [limits.max_samples]i16 = undefined;
 var pcm: [limits.max_samples]f32 = undefined;
 var argv_text: [limits.max_text_bytes + 1]u8 = undefined;
 var spec_text_buf: [limits.max_text_bytes]u8 = undefined;
+var live_emitted_buf: [limits.max_text_bytes]u8 = undefined;
 
 const Loader = struct {
     model: [*:0]const u8,
@@ -161,6 +162,34 @@ fn readDir(client: proc.fd_t) ?training.Dir {
     return null;
 }
 
+fn liveTypeEnabled() bool {
+    if (std.c.getenv("EKO_LIVE_TYPE")) |v| {
+        const s = std.mem.span(v);
+        return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
+    }
+    return false;
+}
+
+/// Returns the end byte offset of the last complete space-delimited word at or
+/// after `emitted`, so incremental live typing never splits a BPE subword.
+pub fn liveCommitBoundary(emitted: usize, committed: []const u8) usize {
+    if (committed.len <= emitted) return emitted;
+    if (std.mem.lastIndexOfScalar(u8, committed[emitted..], ' ')) |rel| {
+        return emitted + rel + 1;
+    }
+    return emitted;
+}
+
+/// Returns the untyped suffix of `final_text` after already-emitted `prefix`.
+pub fn liveSuffix(prefix: []const u8, final_text: []const u8) []const u8 {
+    if (prefix.len == 0) return final_text;
+    if (std.mem.startsWith(u8, final_text, prefix)) return final_text[prefix.len..];
+    var common: usize = 0;
+    const lim = @min(prefix.len, final_text.len);
+    while (common < lim and prefix[common] == final_text[common]) : (common += 1) {}
+    return final_text[common..];
+}
+
 fn streamConfig() struct { enabled: bool, force: bool } {
     if (std.c.getenv("EKO_STREAM")) |v| {
         const s = std.mem.span(v);
@@ -200,6 +229,8 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
 
     const scfg = streamConfig();
     var stream_on = scfg.enabled;
+    const live_type = stream_on and liveTypeEnabled();
+    var live_emitted_len: usize = 0;
     var stream = Engine.Stream.init();
     var loader_joined = false;
     var accel_polled_ready = false;
@@ -282,8 +313,18 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
                             (stream.chunk_frames + stream.right_frames) * @import("parakeet.zig").samples_per_enc_frame
                         else
                             stream.chunk_frames * @import("parakeet.zig").samples_per_enc_frame;
-                        _ = stream.feed(&engine, pcm[0 .. stream.next_audio_read + need]);
-                    } else if (!spec_ready and stream.chunks_run > 0 and tracker.heard_speech and tracker.quietMs() >= speculative_quiet_ms) {
+                        if (stream.feed(&engine, pcm[0 .. stream.next_audio_read + need]) > 0 and live_type) {
+                            const committed = stream.committedText(&engine);
+                            const next_end = liveCommitBoundary(live_emitted_len, committed);
+                            if (next_end > live_emitted_len and next_end <= live_emitted_buf.len) {
+                                const delta = committed[live_emitted_len..next_end];
+                                if (typeText(delta)) |_| {
+                                    @memcpy(live_emitted_buf[0..next_end], committed[0..next_end]);
+                                    live_emitted_len = next_end;
+                                } else |_| {}
+                            }
+                        }
+                    } else if (!spec_ready and !live_type and stream.chunks_run > 0 and tracker.heard_speech and tracker.quietMs() >= speculative_quiet_ms) {
                         // Speculative pre-finalize on a value copy of `stream` so resumed
                         // speech can discard it and keep streaming without losing state.
                         var spec_copy = stream;
@@ -371,10 +412,13 @@ pub fn run(listener: proc.fd_t, socket_path: [*:0]const u8, model: [*:0]const u8
     const t_done = proc.now();
     var status: Status = if (text.len == 0) .silence else .ok;
     if (command == .stop and text.len > 0) {
-        typeText(text) catch |e| {
-            log("eko: typing: {t}", .{e});
-            status = .error_;
-        };
+        const to_type = if (live_emitted_len > 0) liveSuffix(live_emitted_buf[0..live_emitted_len], text) else text;
+        if (to_type.len > 0) {
+            typeText(to_type) catch |e| {
+                log("eko: typing: {t}", .{e});
+                status = .error_;
+            };
+        }
     }
     const t_typed = proc.now();
     hud.hide();
@@ -409,4 +453,13 @@ fn reply(client: proc.fd_t, status: Status, text: []const u8) void {
     proc.writeAll(client, &.{@intFromEnum(status)}) catch {};
     proc.writeAll(client, text) catch {};
     proc.close(client);
+}
+
+test "liveCommitBoundary emits only complete words and liveSuffix avoids duplicates" {
+    try std.testing.expectEqual(@as(usize, 0), liveCommitBoundary(0, "hello"));
+    try std.testing.expectEqual(@as(usize, 6), liveCommitBoundary(0, "hello wor"));
+    try std.testing.expectEqual(@as(usize, 12), liveCommitBoundary(6, "hello world how"));
+    try std.testing.expectEqualStrings("world!", liveSuffix("hello ", "hello world!"));
+    try std.testing.expectEqualStrings("", liveSuffix("done", "done"));
+    try std.testing.expectEqualStrings("there", liveSuffix("hello ", "hello there"));
 }

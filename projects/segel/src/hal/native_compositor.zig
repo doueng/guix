@@ -554,6 +554,16 @@ pub const OutputRenderer = struct {
         }
     };
 
+    pub fn hasLayerNamespace(wl: *const wl_server.NativeWaylandServer, ns: []const u8) bool {
+        for (wl.layer_surfaces) |ls| {
+            if (!ls.used) continue;
+            if (ls.namespace_len != ns.len) continue;
+            if (!std.mem.eql(u8, ls.namespace_buf[0..ls.namespace_len], ns)) continue;
+            if (ls.surface_idx < wl.surfaces.len and wl.surfaces[ls.surface_idx].used and wl.surfaces[ls.surface_idx].buf_w > 0) return true;
+        }
+        return false;
+    }
+
     pub fn composeWith(self: *OutputRenderer, wl: *const wl_server.NativeWaylandServer, pool: *sgtg2_pool.Sgtg2Pool, wins: []const scene_mod.PlacedWindow, scale: f32, radius: f32, surface_of: SurfaceOf, ui_tree: ?*const ui.UiTree, glass: GlassLook) void {
         self.locked = wl.seat.locked;
         self.fullscreen_surface = null;
@@ -578,6 +588,8 @@ pub const OutputRenderer = struct {
             self.list.addTexture(wp);
         }
         self.addLayers(wl, s, 1);
+        const dictating = hasLayerNamespace(wl, "eko");
+        const dictation_rim: dl.Color = .{ .r = 0.96, .g = 0.45, .b = 0.30, .a = 0.85 };
         for (wins) |w| {
             self.fullscreen_surface = null;
             const rect: dl.Rect = .{
@@ -593,6 +605,20 @@ pub const OutputRenderer = struct {
             const r = if (w.fullscreen) 0 else radius * s;
             const pane = if (glass.windows) |base| (if (w.glass and !w.fullscreen) self.list.addGlassKeyed(rect, r, w.opacity, dl.scaledGlass(w.glass_over.apply(base), s), self.list.output(), w.win_id, !w.floating) else null) else null;
             defer self.list.addGlassRim(pane);
+            const win_sidx = surface_of.get(wl, w.win_id);
+            const is_dictation_target = dictating and !w.fullscreen and wl.seat.window != 0 and
+                win_sidx != null and win_sidx.? < wl.surfaces.len and
+                wl_server.SurfaceHandle.bits(wl.surfaceHandle(win_sidx.?)) == wl.seat.window;
+            defer if (is_dictation_target) {
+                self.list.addRect(.{
+                    .rect = rect,
+                    .radius = r,
+                    .border_w = 2.0 * s,
+                    .fill = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+                    .border = dictation_rim,
+                    .clip = self.list.output(),
+                });
+            };
             if (pool.snapshotFor(w.win_id)) |snap| {
                 const before = self.list.len;
                 self.list.addSgtg2(.{ .surface_id = snap.surface_id, .hdr = &snap.slab.hdr, .meta = snap.res.meta, .slot = snap.res.slot }, rect, r, 1.0, self.atlas, images);
@@ -602,7 +628,7 @@ pub const OutputRenderer = struct {
                 }
                 continue;
             }
-            const sidx = surface_of.get(wl, w.win_id) orelse continue;
+            const sidx = win_sidx orelse continue;
             if (sidx >= wl.surfaces.len or !wl.surfaces[sidx].used) continue;
             const surf = &wl.surfaces[sidx];
             if (w.fullscreen) self.fullscreen_surface = sidx;
