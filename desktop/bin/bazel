@@ -1,92 +1,86 @@
-#!/bin/sh
-# Route poolable Bazel commands from secondary jj workspaces (e.g. .jj-workspaces/agy-*)
-# through desktop/bin/bazel-runner so ephemeral workspaces share the warm 2-slot JVM pool
-# instead of spawning per-workspace JVMs and leaving orphaned output bases behind.
-set -eu
+#!/usr/bin/env snabb
+;; Route poolable Bazel commands from secondary jj workspaces (e.g. .jj-workspaces/agy-*)
+;; through desktop/bin/bazel-runner so ephemeral workspaces share the warm 2-slot JVM pool
+;; instead of spawning per-workspace JVMs and leaving orphaned output bases behind.
+(ns bazel-shim
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]))
 
-self=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
-real=
-if [ -n "${BAZEL:-}" ] && [ -x "$BAZEL" ] && [ ! -d "$BAZEL" ]; then
-  cand=$(readlink -f "$BAZEL" 2>/dev/null || printf '%s' "$BAZEL")
-  if [ "$cand" != "$self" ]; then
-    real="$BAZEL"
-  fi
-fi
-if [ -z "$real" ]; then
-  old_ifs=$IFS
-  IFS=:
-  for d in $PATH; do
-    [ -n "$d" ] || continue
-    if [ -x "$d/bazel" ] && [ ! -d "$d/bazel" ]; then
-      cand=$(readlink -f "$d/bazel" 2>/dev/null || printf '%s' "$d/bazel")
-      if [ "$cand" != "$self" ]; then
-        real="$d/bazel"
-        break
-      fi
-    fi
-  done
-  IFS=$old_ifs
-fi
-[ -n "$real" ] || { echo "desktop/bin/bazel: real bazel not found on PATH" >&2; exit 127; }
+(defn- canon [p]
+  (try (str (fs/real-path p)) (catch Exception _ (str (fs/normalize (fs/absolutize p))))))
 
-if [ "${BAZEL_NO_RUNNER:-}" = 1 ]; then
-  exec "$real" "$@"
-fi
+(defn- find-real-bazel [self]
+  (let [env-b (not-empty (System/getenv "BAZEL"))
+        valid? (fn [cand]
+                 (and cand (fs/executable? cand) (not (fs/directory? cand))
+                      (not= (canon cand) self)))]
+    (or (when (valid? env-b) env-b)
+        (some (fn [d]
+                (when (seq d)
+                  (let [cand (str (fs/path d "bazel"))]
+                    (when (valid? cand) cand))))
+              (str/split (or (System/getenv "PATH") "") #":")))))
 
-# Classify the subcommand and bypass explicit output-base/help/batch startup options.
-sub=
-skip_next=0
-for a in "$@"; do
-  if [ "$skip_next" = 1 ]; then
-    skip_next=0
-    continue
-  fi
-  case "$a" in
-    --help|-h|--version|--batch|--output_base|--output_base=*|--output_user_root|--output_user_root=*)
-      exec "$real" "$@" ;;
-    --bazelrc|--blazerc|--host_jvm_args|--server_javabase)
-      skip_next=1 ;;
-    --)
-      break ;;
-    -*)
-      ;;
-    *)
-      sub="$a"
-      break ;;
-  esac
-done
+(def ^:private bypass-startup-flags
+  #{"--help" "-h" "--version" "--batch" "--output_base" "--output_user_root"})
 
-case "$sub" in
-  build|test|query|cquery|aquery|coverage) ;;
-  *) exec "$real" "$@" ;;
-esac
+(def ^:private val-startup-flags
+  #{"--bazelrc" "--blazerc" "--host_jvm_args" "--server_javabase"})
 
-# Only pool secondary jj workspaces (.jj/repo is a file, not the primary checkout's directory).
-ws_root=
-dir=$PWD
-while [ -n "$dir" ]; do
-  if [ -f "$dir/.jj/repo" ]; then
-    ws_root="$dir"
-    break
-  elif [ -d "$dir/.jj/repo" ]; then
-    break
-  fi
-  parent=$(dirname "$dir")
-  [ "$parent" != "$dir" ] || break
-  dir="$parent"
-done
+(def ^:private poolable-cmds
+  #{"build" "test" "query" "cquery" "aquery" "coverage"})
 
-[ -n "$ws_root" ] || exec "$real" "$@"
+(defn- poolable-args? [args]
+  (loop [[a & more] args skip? false]
+    (cond
+      (nil? a) false
+      skip? (recur more false)
+      (or (bypass-startup-flags a)
+          (str/starts-with? a "--output_base=")
+          (str/starts-with? a "--output_user_root=")) false
+      (val-startup-flags a) (recur more true)
+      (= a "--") false
+      (str/starts-with? a "-") (recur more false)
+      :else (boolean (poolable-cmds a)))))
 
-pool_dir="${BAZEL_RUNNER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bbh/super/bazel-runners}"
-case "$ws_root/" in
-  "$pool_dir"/*|*/bbh/super/train/*)
-    exec "$real" "$@" ;;
-esac
+(defn- secondary-workspace-root [dir]
+  (loop [cur (fs/path (canon dir))]
+    (when cur
+      (let [repo-entry (fs/path cur ".jj" "repo")]
+        (cond
+          (fs/regular-file? repo-entry) (canon cur)
+          (fs/directory? repo-entry) nil
+          :else (recur (fs/parent cur)))))))
 
-if [ -f "$ws_root/MODULE.bazel" ] && [ -x "$ws_root/desktop/bin/bazel-runner" ]; then
-  export BAZEL="$real"
-  exec "$ws_root/desktop/bin/bazel-runner" --repo "$PWD" -- "$@"
-fi
+(defn- default-pool-dir []
+  (canon (or (not-empty (System/getenv "BAZEL_RUNNER_DIR"))
+             (str (fs/path (or (not-empty (System/getenv "XDG_DATA_HOME"))
+                               (fs/path (fs/home) ".local" "share"))
+                           "bbh" "super" "bazel-runners")))))
 
-exec "$real" "$@"
+(defn -main [& args]
+  (let [self (canon *file*)
+        real (find-real-bazel self)]
+    (when-not real
+      (binding [*out* *err*] (println "desktop/bin/bazel: real bazel not found on PATH"))
+      (System/exit 127))
+    (let [args (vec args)
+          cwd (str (fs/cwd))
+          ws-root (when (and (not= "1" (System/getenv "BAZEL_NO_RUNNER"))
+                             (poolable-args? args))
+                    (secondary-workspace-root cwd))
+          pool-dir (when ws-root (default-pool-dir))
+          in-pool? (when ws-root
+                     (or (str/starts-with? (str ws-root "/") (str pool-dir "/"))
+                         (str/includes? (str ws-root "/") "/bbh/super/train/")))
+          runner (when (and ws-root (not in-pool?)
+                            (fs/regular-file? (fs/path ws-root "MODULE.bazel")))
+                   (let [r (str (fs/path ws-root "desktop" "bin" "bazel-runner"))]
+                     (when (fs/executable? r) r)))]
+      (if runner
+        (apply p/exec {:extra-env {"BAZEL" real}} runner "--repo" cwd "--" args)
+        (apply p/exec real args)))))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (apply -main *command-line-args*))
