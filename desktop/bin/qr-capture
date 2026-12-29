@@ -1,0 +1,71 @@
+#!/usr/bin/env snabb
+
+(require '[babashka.fs :as fs]
+         '[babashka.process :as p]
+         '[clojure.string :as str])
+
+(def home (System/getProperty "user.home"))
+(def profile-bin (str home "/.guix-home/profile/bin"))
+(def local-bin (str home "/.local/bin"))
+
+(defn executable [name]
+  (or (some-> (fs/which name) str)
+      (some (fn [path] (when (fs/exists? path) path))
+            [(str local-bin "/" name)
+             (str profile-bin "/" name)
+             (str "/run/current-system/profile/bin/" name)])))
+
+(defn notify! [urgency body]
+  (when-let [nr (executable "notify-replace")]
+    (try
+      @(p/process [nr "qr-capture" "-u" urgency "QR capture" body]
+                  {:out :string :err :string})
+      (catch Throwable _ nil))))
+
+(defn decode-qr
+  "Decode QR codes only (disabling 1D symbologies to prevent dense UI text from
+  false-positiving as EAN/Code 39). Returns trimmed decoded string or nil."
+  [zbar-bin image-path]
+  (let [{:keys [exit out]}
+        @(p/process [zbar-bin "-q" "--raw" "-Sdisable" "-Sqrcode.enable" image-path]
+                    {:out :string :err :string})]
+    (when (zero? exit)
+      (not-empty (str/replace (or out "") #"[\r\n]+\z" "")))))
+
+(defn copy-sensitive! [wl-copy-bin text]
+  ;; Pipe into `wl-copy --sensitive` so 2FA otpauth:// URIs and Wi-Fi secrets
+  ;; never enter clipboard history, logs, or notifications.
+  (let [{:keys [exit]}
+        @(p/process [wl-copy-bin "--sensitive"]
+                    {:in text :out :string :err :string})]
+    (zero? exit)))
+
+(defn -main [& args]
+  (let [unlink? (boolean (some #{"--unlink"} args))
+        pos (remove #{"--unlink"} args)
+        image-path (first pos)]
+    (when (or (nil? image-path) (next pos))
+      (binding [*out* *err*]
+        (println "usage: qr-capture [--unlink] <image-path>"))
+      (System/exit 2))
+    (let [exit-code
+          (try
+            (let [zbar-bin (or (System/getenv "QR_ZBARIMG") (executable "zbarimg"))
+                  wl-copy-bin (or (System/getenv "QR_WL_COPY") (executable "wl-copy"))]
+              (cond
+                (not zbar-bin)
+                (do (notify! "critical" "zbarimg not found (run make home)") 1)
+                (not wl-copy-bin)
+                (do (notify! "critical" "wl-copy not found") 1)
+                :else
+                (if-let [decoded (decode-qr zbar-bin image-path)]
+                  (if (copy-sensitive! wl-copy-bin decoded)
+                    (do (notify! "low" "Copied QR code to clipboard (sensitive)") 0)
+                    (do (notify! "critical" "Failed to copy QR code to clipboard") 1))
+                  (do (notify! "low" "No QR code found in selection") 1))))
+            (finally
+              (when (and unlink? (fs/exists? image-path))
+                (try (fs/delete image-path) (catch Throwable _ nil)))))]
+      (System/exit exit-code))))
+
+(apply -main *command-line-args*)

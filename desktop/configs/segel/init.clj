@@ -580,6 +580,16 @@
       (defaults/spawn! "sh" "-c" "exec \"$1\" --type image/png < \"$2\""
                        "sh" (executable "wl-copy") path))))
 
+(defn- qr-capture!
+  "Capture REGION to a private runtime PNG, decode any QR code via qr-capture
+  into `wl-copy --sensitive`, and delete the temporary image immediately."
+  [region]
+  (let [dir (or (not-empty (System/getenv "XDG_RUNTIME_DIR")) "/tmp")
+        path (str dir "/qr-capture-" (System/nanoTime) ".png")]
+    (when (core/capture! path {:region region})
+      (try (fs/set-posix-file-permissions path "rw-------") (catch Throwable _ nil))
+      (defaults/spawn! (str home "/.local/bin/qr-capture") "--unlink" path))))
+
 (swap! vm/keyreg
        (fn [r]
          (-> r
@@ -592,6 +602,12 @@
                                                (@pick {:on-pick (fn [region]
                                                                   (when region
                                                                     (screenshot! region)))}))})
+             (keys/register-bind "CTRL+SHIFT+PRINT"
+                                 {:label "Scan QR code (sensitive)"
+                                  :on-press #(when-let [pick (resolve 'segel.main/open-region-picker!)]
+                                               (@pick {:on-pick (fn [region]
+                                                                  (when region
+                                                                    (qr-capture! region)))}))})
              (keys/register-bind "SUPER+SHIFT+I"
                                  {:label "Screenshot to varv's Router"
                                   :on-press #(defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --shot pick")}))))

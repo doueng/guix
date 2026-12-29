@@ -22,7 +22,8 @@
                "xdg-desktop-portal"
                "xdg-desktop-portal-gtk"
                "xdg-desktop-portal-wlr"
-               "wl-clipboard"))))
+               "wl-clipboard"
+               "zbar-minimal"))))
 
 (define %desktop-system-packages
   (cons segel
