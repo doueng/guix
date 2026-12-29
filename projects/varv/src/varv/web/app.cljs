@@ -1020,6 +1020,9 @@
            [:a.sheet-row (assoc (place-link view) :replicant/key label)
             [:b label] [:span note]])]])
      [:nav.dock {:aria-label "Views"}
+      ;; Proofroom is a page of its own at /, with this same dock under it.
+      [:a.dock-tab {:href "/" :replicant/key "Proofroom"}
+       (icon [[:path {:d "M9 12l2 2 4-4"}] [:rect {:x 3 :y 4 :width 18 :height 16 :rx 2}]]) "Proofroom"]
       (tab :inbox "Inbox" [[:path {:d "M22 12h-6l-2 3h-4l-2-3H2"}] [:path {:d "M5.5 5 2 12v7h20v-7l-3.5-7z"}]])
       (for [{:keys [view label icon]} main] (tab view label icon))
       [:button.dock-tab {:type "button" :aria-expanded (str (= :more sheet))

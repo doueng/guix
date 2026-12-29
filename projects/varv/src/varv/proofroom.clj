@@ -8,14 +8,11 @@
             [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]
-            [varv.conversation :as conversation]
             [varv.super.client :as super]))
 
 (def ^:private stat-cache
   "Bounded cache of [repo rev] -> {:adds :dels :blast} so SSE refreshes stay fast."
   (atom {}))
-
-(defonce frozen-state (atom false))
 
 (defn tier->code [tier]
   (case (str/lower-case (str tier))
@@ -43,10 +40,6 @@
     (pos? (long (or choices 0))) :choice
     (pos? (long (or ripe 0))) :ripe
     :else :hidden))
-
-(defn set-frozen! [v]
-  (reset! frozen-state (boolean v))
-  {:ok {:frozen @frozen-state}})
 
 (def ^:private known-projects
   ["jjui" "skal" "tern" "segel" "utkik" "varv" "oilfm" "malm" "ane-d" "spejare" "snabb" "kaj" "eko" "virke" "second-brain" "socratic" "guix"])
@@ -143,23 +136,6 @@
     (sequential? x) x
     :else []))
 
-(defn- discover-visuals [detail]
-  (let [ev-paths (concat (keep :evidence (seq-items (:asks detail)))
-                         (keep :evidence (seq-items (:workers detail))))
-        roots (->> ev-paths
-                   (keep (fn [p]
-                           (when (and (string? p) (fs/exists? p))
-                             (if (fs/directory? p) p (str (fs/parent p))))))
-                   distinct)]
-    (->> roots
-         (mapcat (fn [d]
-                   (try
-                     (map str (concat (fs/glob d "*.png") (fs/glob d "*.jpg") (fs/glob d "*.jpeg")))
-                     (catch Exception _ []))))
-         distinct
-         (take 4)
-         vec)))
-
 (defn- first-nonblank-line [s]
   (some->> (str/split-lines (str s))
            (map str/trim)
@@ -183,17 +159,6 @@
           (str/includes? s "biogate")
           (str/includes? s "system.switch")) "L3"
       :else "L2")))
-
-(defn- derive-checks [summary execution rev detail]
-  (let [s (str/lower-case (str summary " " (:final detail)))
-        ok? (not (or (= :failed execution) (str/includes? s "failed:")))]
-    (vec
-     (keep identity
-           [{:name "check" :ok ok?}
-            (when (or rev (= :done execution)) {:name "merge-check" :ok ok?})
-            (when (re-find #"pbt|prop|fold" s) {:name "pbt-reach" :ok ok?})
-            (when (re-find #"malm|z3|proof" s) {:name "malm" :ok ok?})
-            (when (re-find #"e2e|doctor|ci" s) {:name "e2e" :ok ok?})]))))
 
 (defn project-thread
   "Project a super.db summary row + optional thread detail into the 3-noun
@@ -226,9 +191,7 @@
         claim (-> claim-raw
                   (str/replace #"\*\*" "")
                   (#(if (> (count %) 150) (str (subs % 0 147) "…") %)))
-        assumptions (or (not-empty (:assumptions open-choice))
-                        (when rev ["Rebase cleanly onto trunk before landing"])
-                        [])
+        assumptions (or (not-empty (:assumptions open-choice)) [])
         choice (when open-choice
                  (let [raw-words (count (remove str/blank? (str/split (str (:text open-choice) " " (:details open-choice)) #"\s+")))
                        opts (if (seq (:options open-choice))
@@ -268,9 +231,8 @@
      :status status
      :unread (boolean (:unread row))
      :archived (boolean (:resolved-at detail))
-     :healed (boolean (and (= "proof" kind) (re-find #"obs|sim|dedup|doctor|ci" (str/lower-case title))))
      :updated_at (or (:updated-at detail) (:updated-at row))
-     :model (or (:model latest-w) "claude/claude-opus-5-6")
+     :model (:model latest-w)
      :workflow (name (or (:workflow latest-w) :change))
      :workspace (:workspace latest-w)
      :claim claim
@@ -279,17 +241,12 @@
      :adds (:adds stat)
      :dels (:dels stat)
      :blast (:blast stat)
-     :checks (derive-checks summary execution rev detail)
      :assumptions assumptions
-     :risk (if (= "L3" tier)
-             "Touches Guix Home/system or external capability — requires Touch ID seal."
-             (if (seq (:blast stat))
-               (str "Touches " (count (:blast stat)) " file(s) starting at " (:file (first (:blast stat))) "; reversible via jj op restore.")
-               "Reversible local change; 1-key undo."))
-     :brief {:intent title
-             :non_goals ["Preserve existing keybindings" "No unrelated refactors"]
-             :context_pack (mapv :file (take 4 (:blast stat)))}
-     :visuals (discover-visuals detail)
+     ;; Only what is known: why it is flagged, or what it touches.
+     :risk (cond
+             (= "L3" tier) "Flagged L3: it asks to authorize an action, or its text names a system change."
+             (seq (:blast stat)) (str "Touches " (count (:blast stat)) " file(s), starting at " (:file (first (:blast stat))) ".")
+             :else nil)
      :choice choice
      :followups followups}))
 
@@ -326,32 +283,15 @@
                                          (:unread it) 2
                                          :else 3)
                                    (or (:updated_at it) "")]))
-                       vec)
-            pulse (->> items
-                       (take 8)
-                       (mapv (fn [it]
-                               {:project (:project it)
-                                :slug (:slug it)
-                                :glyph (case (:kind it)
-                                         "choice" "△"
-                                         "thread" "◐"
-                                         "◆")
-                                :spark (case (:kind it)
-                                         "choice" [2 4 6 3]
-                                         "thread" [3 6 7 5]
-                                         [2 5 8 4])})))]
+                       vec)]
         {:ok {:generated_at (System/currentTimeMillis)
-              :frozen @frozen-state
               :glyph (name (glyph-state (count (filter #(= "proof" (:kind %)) items))
                                         (count (filter #(= "choice" (:kind %)) items))
                                         0))
               :projects (vec (sort (map name (keys policy-projects))))
               :reentry {:ripe (count (filter #(= "proof" (:kind %)) items))
                         :choices (count (filter #(= "choice" (:kind %)) items))
-                        :working (count (filter #(= "thread" (:kind %)) items))
-                        :healed_overnight (count (filter :healed items))
-                        :stuck 0}
-              :pulse pulse
+                        :working (count (filter #(= "thread" (:kind %)) items))}
               :items items}}))))
 
 (defn diff-view
@@ -380,146 +320,43 @@
          {:ok {:id thread-id :rev rev :file file-path :diff diff :raw_trace trace}})
        {:error :not-found :message (str "No thread " thread-id)}))))
 
-(defn- clean-msg-text [content]
-  (let [s (cond
-            (string? content) content
-            (sequential? content) (str/join "\n" (keep :text content))
-            :else (str content))
-        after-skills (last (str/split s #"</skill>" -1))]
-    (-> after-skills
-        str/trim
-        (str/replace-first #"^\[varv\] .*\n+" "")
-        (str/replace-first #"^\[(Mail|Steering) [^\]]+\]\s*" "")
-        str/trim)))
-
-(defn- read-conv-messages [conv-base conv-id]
-  (when (and conv-base conv-id)
-    (let [root (let [d (conversation/dir conv-base conv-id)]
-                 (if (fs/exists? d) (conversation/root d) d))
-          f (fs/path root "messages.jsonl")]
-      (when (fs/regular-file? f)
-        (try
-          (->> (fs/read-all-lines f)
-               (keep #(try (json/parse-string % true) (catch Exception _ nil)))
-               vec)
-          (catch Exception _ []))))))
-
-(defn chat-view
-  "Return the thread's continuous inline interrogation chat (last 24 human/agent
-  turns from the warm Worker's messages.jsonl, plus fallback summary/final)."
-  [super-dir conv-base thread-id]
-  (let [res (super/call! super-dir {:command :thread :args {:id thread-id :events false}})]
-    (if-let [detail (:ok res)]
-      (let [latest-w (last (seq-items (:workers detail)))
-            raw-msgs (or (read-conv-messages conv-base (:conversation latest-w)) [])
-            turns (->> raw-msgs
-                       (filter #(#{"user" "assistant"} (:role %)))
-                       (keep (fn [{:keys [role content]}]
-                               (let [t (clean-msg-text content)]
-                                 (when-not (str/blank? t)
-                                   {:role role
-                                    :text (if (> (count t) 800) (str (subs t 0 797) "…") t)}))))
-                       (take-last 24)
-                       vec)
-            fallback (if (seq turns)
-                       turns
-                       (vec (remove nil?
-                                    [{:role "user" :text (or (:title detail) thread-id)}
-                                     (when-let [f (not-empty (str (or (:final detail) (:summary detail))))]
-                                       {:role "assistant" :text (if (> (count f) 800) (str (subs f 0 797) "…") f)})])))]
-        {:ok {:id thread-id
-              :worker (:id latest-w)
-              :model (or (:model latest-w) "claude/claude-opus-5-6")
-              :state (name (or (:state latest-w) :done))
-              :messages fallback}})
-      {:error :not-found :message (str "No thread " thread-id)})))
-
-(defn chat-send!
-  "Send an inline interrogation question or steering command directly to the
-  thread's continuous warm Worker."
-  [super-dir {:keys [thread text id]}]
-  (let [txt (str/trim (str text))]
-    (cond
-      @frozen-state {:error :frozen :message "Proofroom is frozen; unfreeze before messaging"}
-      (not (and (string? thread) (re-matches #"T\d+" thread))) {:error :invalid :message "Missing thread id"}
-      (str/blank? txt) {:error :invalid :message "Empty chat message"}
-      :else
-      (super/call! super-dir {:command :steer!
-                              :id (or (not-empty (str id)) (str "pr-chat-" (System/currentTimeMillis)))
-                              :args {:thread thread :text txt}}))))
-
-(defn xray-view
-  "One-key Live X-Ray ('x'): live worker state, recent tool calls, active jobs,
-  and uncommitted jj workspace diff stat."
-  [super-dir conv-base thread-id]
-  (let [res (super/call! super-dir {:command :thread :args {:id thread-id :events false}})]
-    (if-let [detail (:ok res)]
-      (let [latest-w (last (seq-items (:workers detail)))
-            ws (:workspace latest-w)
-            raw-msgs (or (read-conv-messages conv-base (:conversation latest-w)) [])
-            tools (->> raw-msgs
-                       (filter #(= "tool" (:role %)))
-                       (take-last 8)
-                       (mapv (fn [m]
-                               (let [s (str (or (:name m) "tool") ": " (clean-msg-text (:content m)))]
-                                 (if (> (count s) 140) (str (subs s 0 137) "…") s)))))
-            dirty-stat (when (and ws (fs/directory? ws))
-                         (let [{:keys [exit out]} (p/shell {:dir ws :out :string :err :string :continue true}
-                                                           "jj" "--ignore-working-copy" "diff" "--stat")]
-                           (when (zero? exit) (str/trim out))))]
-        {:ok {:id thread-id
-              :worker (:id latest-w)
-              :state (name (or (:state latest-w) :done))
-              :model (or (:model latest-w) "claude/claude-opus-5-6")
-              :workflow (name (or (:workflow latest-w) :change))
-              :workspace ws
-              :wf_phase (some-> (get-in latest-w [:health :workflow :phase]) name)
-              :busy (boolean (get-in latest-w [:health :busy]))
-              :recent_tools tools
-              :dirty_stat (or dirty-stat "")
-              :milestones (mapv #(or (:text %) (:summary %) "") (take-last 6 (:milestones detail)))}})
-      {:error :not-found :message (str "No thread " thread-id)})))
-
 (defn capture!
-  "Glass Lens silent capture: create a Thread and start a Worker (or steer an
-  existing Thread) with auto-inferred project. When :co_design is true
-  (Shift+Enter in Cmd+I Lens), starts an investigation/co-design turn so the
-  Studio opens directly on the warm session before execution."
+  "A one-line capture: create a Thread and start a Worker on it with an
+  inferred project, or, with :thread, steer that Thread's Worker. With
+  :co_design the Worker proposes a brief and waits before it edits."
   [super-dir {:keys [text project workflow model thread context co_design]}]
-  (if @frozen-state
-    {:error :frozen :message "Proofroom is frozen; unfreeze before capturing new work"}
-    (let [text (str/trim (str text))
-          full-text (if (not (str/blank? (str context)))
-                      (str text "\n\nContext:\n" (str/trim (str context)))
-                      text)]
-      (cond
-        (str/blank? text)
-        {:error :invalid :message "Capture text cannot be empty"}
+  (let [text (str/trim (str text))
+        full-text (if (not (str/blank? (str context)))
+                    (str text "\n\nContext:\n" (str/trim (str context)))
+                    text)]
+    (cond
+      (str/blank? text)
+      {:error :invalid :message "Capture text cannot be empty"}
 
-        (and (string? thread) (re-matches #"T\d+" thread))
-        (let [r (super/call! super-dir {:command :steer! :args {:thread thread :text full-text}})]
-          (if (:error r) r {:ok {:action "steered" :thread thread :result (:ok r)}}))
+      (and (string? thread) (re-matches #"T\d+" thread))
+      (let [r (super/call! super-dir {:command :steer! :args {:thread thread :text full-text}})]
+        (if (:error r) r {:ok {:action "steered" :thread thread :result (:ok r)}}))
 
-        :else
-        (let [projects-res (:ok (super/call! super-dir {:command :projects :args {}}))
-              proj (or (not-empty (str project)) (infer-project text projects-res))
-              title (let [l (first-nonblank-line text)]
-                      (if (> (count l) 96) (str (subs l 0 93) "…") l))
-              wf (keyword (or (not-empty (str workflow)) (if co_design "investigation" "change")))
-              t-res (super/call! super-dir {:command :thread! :args {:title title}})]
-          (if (:error t-res)
-            t-res
-            (let [tid (:ok t-res)
-                  brief (if co_design
-                          (str "[Co-Design Brief] Before editing code, propose a tight brief (goal, non-goals, key tradeoffs) and wait for confirmation.\n\n" full-text)
-                          full-text)
-                  w-args (cond-> {:thread tid :workflow wf :project proj :brief brief}
-                           (not (str/blank? (str model))) (assoc :model (str model)))
-                  w-res (super/call! super-dir {:command :start-worker! :args w-args})]
-              (if (:error w-res)
-                {:ok {:action "thread-created" :thread tid :project proj :slug (slugify title) :co_design (boolean co_design)
-                      :warning (or (:message w-res) (str (:error w-res)))}}
-                {:ok {:action "started" :thread tid :worker (:ok w-res) :project proj :slug (slugify title) :co_design (boolean co_design)}}))))))))
+      :else
+      (let [projects-res (:ok (super/call! super-dir {:command :projects :args {}}))
+            proj (or (not-empty (str project)) (infer-project text projects-res))
+            title (let [l (first-nonblank-line text)]
+                    (if (> (count l) 96) (str (subs l 0 93) "…") l))
+            wf (keyword (or (not-empty (str workflow)) (if co_design "investigation" "change")))
+            t-res (super/call! super-dir {:command :thread! :args {:title title}})]
+        (if (:error t-res)
+          t-res
+          (let [tid (:ok t-res)
+                brief (if co_design
+                        (str "[Co-Design Brief] Before editing code, propose a tight brief (goal, non-goals, key tradeoffs) and wait for confirmation.\n\n" full-text)
+                        full-text)
+                w-args (cond-> {:thread tid :workflow wf :project proj :brief brief}
+                         (not (str/blank? (str model))) (assoc :model (str model)))
+                w-res (super/call! super-dir {:command :start-worker! :args w-args})]
+            (if (:error w-res)
+              {:ok {:action "thread-created" :thread tid :project proj :slug (slugify title) :co_design (boolean co_design)
+                    :warning (or (:message w-res) (str (:error w-res)))}}
+              {:ok {:action "started" :thread tid :worker (:ok w-res) :project proj :slug (slugify title) :co_design (boolean co_design)}})))))))
 
 (defn choose!
   "Answer a Choice option, send a freeform answer, or send a quick silent steer."
@@ -542,51 +379,82 @@
       :else
       {:error :invalid :message "Provide :steer or :ask with :option/:answer"})))
 
+(defn effective-tier
+  "The tier a land is judged at, as a rank. The server's own reading of the
+  thread is the floor: a caller may claim a higher tier, never a lower one."
+  [claimed detected]
+  (max (tier->code detected) (if (str/blank? (str claimed)) 0 (tier->code claimed))))
+
+(defn land-plan
+  "What a land request does to a thread with OPEN-ASKS: {:op :approve ...},
+  {:op :archive} or {:error ...}.
+
+  A caller that states its :action gets exactly that. \"archive\" never
+  approves, even when a review has opened since the caller last looked, and
+  \"approve\" approves only the open review ask it names, at the revision and
+  evidence it names, so the controller can refuse it as stale. Without an
+  :action the request is read as before: approve the named or newest open
+  review at its own revision, else archive."
+  [{:keys [action ask revision evidence-sha]} open-asks]
+  (let [named (when ask (first (filter #(= ask (:id %)) open-asks)))]
+    (case (some-> action str)
+      "archive" {:op :archive}
+      "approve" (cond
+                  (not= :review (:kind named))
+                  {:error :stale :message "no open review ask by that id"}
+                  (or (str/blank? (str revision)) (str/blank? (str evidence-sha)))
+                  {:error :deny-unbound :message "an approval names the revision and evidence it is of"}
+                  :else {:op :approve :ask named :revision revision :evidence-sha evidence-sha})
+      (let [review (or named (last (filter #(= :review (:kind %)) open-asks)))]
+        (if (= :review (:kind review))
+          {:op :approve :ask review
+           :revision (or revision (:revision review))
+           :evidence-sha (or evidence-sha (:evidence-sha review))}
+          {:op :archive})))))
+
 (defn land!
-  "1-key Land / Approve on a Proof: enforces Z3 safety invariants (freeze,
-  inferred L2 cap, L3+ bound seal), then approves open review ask or marks read + archives."
-  [super-dir {:keys [thread ask revision evidence-sha sealed tier origin id]}]
+  "Land on a thread: approve its open review ask, or mark it read and archive
+  it, as `land-plan` reads the request. An approval, and a request that does
+  not say which it is, must pass the safety kernel (inferred L2 cap, L3+ bound
+  seal) at `effective-tier`. A stated archive lands nothing, so nothing gates it."
+  [super-dir {:keys [thread revision sealed tier origin id action] :as request}]
   (if-not (and (string? thread) (re-matches #"T\d+" thread))
     {:error :invalid :message "Missing thread id"}
     (let [cmd-id (or (not-empty (str id)) (str "pr-land-" (System/currentTimeMillis)))
           detail (:ok (super/call! super-dir {:command :thread :args {:id thread :events false}}))
           open-asks (filter #(= :open (:state %)) (seq-items (:asks detail)))
-          rev-ask (or (when ask (first (filter #(= ask (:id %)) open-asks)))
-                      (last (filter #(= :review (:kind %)) open-asks)))
-          eff-tier (or tier (detect-tier (:title detail) (:summary detail) rev-ask))
-          verdict (safety-verdict {:tier eff-tier
-                                   :origin (or (some-> origin keyword) :owner)
-                                   :sealed? (boolean sealed)
-                                   :hash-bound? (boolean (or (not (str/blank? (str revision)))
-                                                             (not (str/blank? (str (:revision rev-ask))))
-                                                             (boolean (extract-rev detail (:summary detail)))))
-                                   :frozen? @frozen-state})]
-      (if (not= :allow verdict)
+          {:keys [op ask] :as plan} (land-plan request open-asks)
+          verdict (cond
+                    (:error plan) nil
+                    (= "archive" (some-> action str)) :allow
+                    :else (safety-verdict
+                           {:tier (effective-tier tier (detect-tier (:title detail) (:summary detail) ask))
+                            :origin (or (some-> origin keyword) :owner)
+                            :sealed? (boolean sealed)
+                            :hash-bound? (boolean (or (not (str/blank? (str revision)))
+                                                      (not (str/blank? (str (:revision ask))))
+                                                      (boolean (extract-rev detail (:summary detail)))))
+                            :frozen? false}))]
+      (cond
+        (:error plan) plan
+
+        (not= :allow verdict)
         {:error verdict :message (str "Safety kernel refused land: " (name verdict))}
-        (cond
-          (and rev-ask (= :review (:kind rev-ask)))
-          (super/call! super-dir {:command :approve! :id cmd-id
-                                  :args {:thread thread
-                                         :ask (:id rev-ask)
-                                         :revision (or revision (:revision rev-ask))
-                                         :evidence-sha (or evidence-sha (:evidence-sha rev-ask))}})
 
-          :else
-          (do
-            (super/call! super-dir {:command :read! :args {:threads [thread] :read true}})
-            (let [ar (super/call! super-dir {:command :archive! :id cmd-id :args {:thread thread}})]
-              (if (:error ar)
-                {:ok {:thread thread :action "read"}}
-                {:ok {:thread thread :action "archived"}}))))))))
+        (= :approve op)
+        (super/call! super-dir {:command :approve! :id cmd-id
+                                :args {:thread thread
+                                       :ask (:id ask)
+                                       :revision (:revision plan)
+                                       :evidence-sha (:evidence-sha plan)}})
 
-(defn unland!
-  "1-key Undo for Proofroom triage (marks thread unread/active again)."
-  [super-dir {:keys [thread]}]
-  (if-not (and (string? thread) (re-matches #"T\d+" thread))
-    {:error :invalid :message "Missing thread id"}
-    (do
-      (super/call! super-dir {:command :read! :args {:threads [thread] :read false}})
-      {:ok {:thread thread :action "undone"}})))
+        :else
+        (do
+          (super/call! super-dir {:command :read! :args {:threads [thread] :read true}})
+          (let [ar (super/call! super-dir {:command :archive! :id cmd-id :args {:thread thread}})]
+            (if (:error ar)
+              {:ok {:thread thread :action "read"}}
+              {:ok {:thread thread :action "archived"}})))))))
 
 (defn patch-brief!
   "Apply an inline Living Brief intent edit or Assumption flip as a typed steer."

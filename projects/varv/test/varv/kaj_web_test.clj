@@ -88,7 +88,7 @@
           "only the same-origin requests are forwarded"))
 
     (testing "CSP allows wss: alongside 'self' in connect-src for iOS Safari / WebKit"
-      (let [idx (h {:uri "/" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}})
+      (let [idx (h {:uri "/ops" :request-method :get :headers {"tailscale-user-login" "alice@tailnet"}})
             csp (get-in idx [:headers "Content-Security-Policy"])]
         (is (= 200 (:status idx)))
         (is (str/includes? csp "connect-src 'self' wss:;"))

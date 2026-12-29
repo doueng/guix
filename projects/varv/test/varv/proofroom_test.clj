@@ -175,7 +175,7 @@
           (is (= 200 (:status r)))
           (is (str/includes? (get-in r [:headers "Content-Security-Policy"]) "script-src 'self'"))))
 
-      (testing "capture -> state projection -> land -> unland end-to-end"
+      (testing "capture -> state projection -> land end-to-end"
         (let [c (req :post "/api/proofroom/capture" {:text "Fix preview flicker in jjui" :workflow "quick"})
               cd (parse c)
               tid (:thread cd)]
@@ -191,35 +191,66 @@
           (let [d (req :get (str "/api/proofroom/diff?id=" tid))]
             (is (= 200 (:status d)))
             (is (= tid (:id (parse d)))))
-          (let [ch (req :get (str "/api/proofroom/chat?id=" tid))
-                xr (req :get (str "/api/proofroom/xray?id=" tid))]
-            (is (= 200 (:status ch)))
-            (is (vector? (:messages (parse ch))))
-            (is (= 200 (:status xr)))
-            (is (= tid (:id (parse xr)))))
-          (let [tok (str/trim (slurp (str (fs/path super-dir "token"))))
-                ok-local (app {:request-method :get :uri "/api/proofroom/state"
-                               :headers {"x-varv-token" tok}})
-                bad-origin (app {:request-method :get :uri "/api/proofroom/state"
-                                 :headers {"x-varv-token" tok "origin" "https://evil.example"}})]
-            (is (= 200 (:status ok-local)) "loopback native client with X-Varv-Token succeeds")
-            (is (= 403 (:status bad-origin)) "browser Origin header cannot use X-Varv-Token"))
           (let [cd-res (req :post "/api/proofroom/capture" {:text "Design new cache" :co_design true})]
             (is (= 202 (:status cd-res)))
             (is (true? (:co_design (parse cd-res)))))
           (let [l (req :post "/api/proofroom/land" {:thread tid})]
             (is (= 202 (:status l)) (:body l)))
-          (let [u (req :post "/api/proofroom/unland" {:thread tid})]
-            (is (= 200 (:status u)) (:body u)))
-          (testing "Z3 freeze brake blocks capture and land until unfrozen"
-            (is (= 200 (:status (req :post "/api/proofroom/freeze" {:frozen true}))))
-            (is (= 403 (:status (req :post "/api/proofroom/capture" {:text "should fail while frozen"}))))
-            (is (= 403 (:status (req :post "/api/proofroom/land" {:thread tid}))))
-            (is (= 200 (:status (req :post "/api/proofroom/freeze" {:frozen false})))))))
+          (testing "a stated approve needs an open review and names what it approves"
+            (let [none (req :post "/api/proofroom/land" {:thread tid :action "approve" :ask "A404"
+                                                         :revision "abcd1234" :evidence-sha "e1"})]
+              (is (= 409 (:status none)) (:body none))
+              (is (= "stale" (:code (parse none))))))
+          (testing "what the native client used is gone: its token, its routes, and the page-only freeze"
+            (let [tok (str/trim (slurp (str (fs/path super-dir "token"))))]
+              (is (= 403 (:status (app {:request-method :get :uri "/api/proofroom/state" :headers {"x-varv-token" tok}})))
+                  "the controller's token is not a way into the web app"))
+            (is (= 404 (:status (req :get (str "/api/proofroom/chat?id=" tid)))))
+            (is (= 404 (:status (req :get (str "/api/proofroom/xray?id=" tid)))))
+            (is (= 404 (:status (req :post "/api/proofroom/freeze" {:frozen true}))))
+            (is (= 404 (:status (req :post "/api/proofroom/unland" {:thread tid})))))
+          (testing "the deck carries no verdicts it did not get from anywhere"
+            (let [st (parse (req :get "/api/proofroom/state"))]
+              (is (seq (:items st)))
+              (is (not-any? #(or (contains? % :checks) (contains? % :healed) (contains? % :brief)) (:items st)))
+              (is (not (contains? st :frozen)))
+              (is (not (contains? st :pulse)))))
+          (testing "a stated archive archives"
+            (let [a (req :post "/api/proofroom/land" {:thread tid :action "archive"})]
+              (is (= 202 (:status a)) (:body a))
+              (is (= "archived" (:action (parse a))))))))
       (finally
-        (pr/set-frozen! false)
         (super/stop! srv)
         (fs/delete-tree tmp)))))
+
+(deftest land-plan-does-what-the-caller-said
+  (let [review {:id "A7" :kind :review :state :open :revision "abcd1234" :evidence-sha "e1"}
+        question {:id "A8" :kind :question :state :open}]
+    (testing "a stated archive never approves, even with a review open"
+      (is (= {:op :archive} (pr/land-plan {:action "archive"} [review])))
+      (is (= {:op :archive} (pr/land-plan {:action "archive" :ask "A7" :revision "abcd1234"} [review]))))
+    (testing "a stated approve approves only the review it names, as the caller saw it"
+      (is (= {:op :approve :ask review :revision "abcd1234" :evidence-sha "e1"}
+             (pr/land-plan {:action "approve" :ask "A7" :revision "abcd1234" :evidence-sha "e1"} [question review])))
+      (is (= {:op :approve :ask review :revision "old00000" :evidence-sha "e0"}
+             (pr/land-plan {:action "approve" :ask "A7" :revision "old00000" :evidence-sha "e0"} [review]))
+          "what the caller saw is passed on, so the controller refuses it as stale")
+      (is (= :stale (:error (pr/land-plan {:action "approve" :ask "A8" :revision "r" :evidence-sha "e"} [question review]))))
+      (is (= :stale (:error (pr/land-plan {:action "approve" :revision "r" :evidence-sha "e"} [review]))))
+      (is (= :deny-unbound (:error (pr/land-plan {:action "approve" :ask "A7"} [review]))))
+      (is (= :deny-unbound (:error (pr/land-plan {:action "approve" :ask "A7" :revision "abcd1234"} [review])))))
+    (testing "a request that does not say is read as before"
+      (is (= {:op :approve :ask review :revision "abcd1234" :evidence-sha "e1"} (pr/land-plan {} [question review])))
+      (is (= {:op :archive} (pr/land-plan {} [question])))
+      (is (= {:op :archive} (pr/land-plan {:ask "A8"} [question review]))))))
+
+(deftest the-server-reading-of-a-tier-is-the-floor
+  (is (= 3 (pr/effective-tier "L0" "L3")) "a caller cannot talk an L3 down")
+  (is (= 3 (pr/effective-tier nil "L3")))
+  (is (= 2 (pr/effective-tier nil "L2")))
+  (is (= 4 (pr/effective-tier "L4" "L2")) "a caller may ask for more care")
+  (is (= :need-seal (pr/safety-verdict {:tier (pr/effective-tier "L1" "L3") :origin :owner
+                                        :sealed? false :hash-bound? true :frozen? false}))))
 
 (deftest project-thread-handles-vector-workers-and-asks-regression
   (let [row {:id "T1071" :title "Fix iphone input" :summary "W1340 done, landed ppxpnltu" :status :done}

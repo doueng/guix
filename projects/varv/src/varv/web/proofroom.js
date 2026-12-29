@@ -1,17 +1,26 @@
-// Proofroom Pocket — Ultra-narrow FT Warm Broadsheet iPhone companion for varv.web `/`
-// Scope: Choices, Quick Approvals/Lands, Face ID seals (:8446), 1-line silent capture, /ops drawer.
-// Heavy code/diff inspection lives in the native Zig + segel sgtg2 Proofroom Studio on desktop.
+// Proofroom Pocket: the phone's deck of what waits on you.
+// It answers open questions, approves reviews, archives finished threads and
+// takes a one-line capture. Reading a thread in depth is the Inbox's job; the
+// dock at the bottom leads there and to the other views.
+//
+// Every button says what it does, and what the server refuses is shown as the
+// server worded it. Approving and archiving are not undone from here.
+
+// A link made for the tabbed app, as a notification's is, still finds it.
+if (/^#(T\d+$|s\/|doc\/|(inbox|router|utkik|jj|term|docs|heavy|laptop)(\/|$))/.test(location.hash)) {
+  location.replace("/ops" + location.hash);
+}
 
 const state = {
   items: [],
   reentry: {},
-  frozen: false,
   wasm: null,
   filter: "all",
   theme: localStorage.getItem("proofroom-theme") || "ft",
-  resolvedIds: new Set(),
-  lastUndone: null,
-  sealTarget: null,
+  // Threads acted on, by id, with how each looked then. A card stays hidden
+  // until the server's deck shows the thread changed or gone.
+  resolved: new Map(),
+  confirm: null,
 };
 
 const $ = (s) => document.querySelector(s);
@@ -22,38 +31,49 @@ const esc = (s) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
-async function apiGet(url) {
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
+async function api(url, options) {
+  const res = await fetch(url, options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-async function apiPost(url, body) {
-  const res = await fetch(url, {
+const apiGet = (url) => api(url, { headers: { Accept: "application/json" } });
+const apiPost = (url, body) =>
+  api(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
-}
 
 function tierCode(t) {
-  const s = String(t || "L2").toLowerCase();
+  const s = String(t || "").toLowerCase();
+  // A tier this page does not know is the most guarded one.
   return s === "l0" ? 0 : s === "l1" ? 1 : s === "l2" ? 2 : s === "l3" ? 3 : 4;
 }
+
+const isGuarded = (it) => tierCode(it.tier) >= 3;
+const isWorking = (it) => ["working", "starting", "queued"].includes(it.status);
+// An open review ask: approving it is what lands the work.
+const reviewOf = (it) => (it.choice && it.choice.kind === "review" ? it.choice : null);
+// An open question or action to answer.
+const questionOf = (it) => (it.choice && it.choice.kind !== "review" ? it.choice : null);
+const lookOf = (it) => [it.kind, it.status, it.choice && it.choice.ask_id, it.choice && it.choice.asks_version].join("|");
 
 async function loadSafetyWasm() {
   try {
     const res = await fetch("/proofroom_safety.wasm");
-    const bytes = await res.arrayBuffer();
-    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const { instance } = await WebAssembly.instantiate(await res.arrayBuffer(), {});
     state.wasm = instance.exports;
   } catch {
     state.wasm = null;
   }
+}
+
+// Whether the server's kernel would ask for a seal before this approval.
+function needsSeal(item, sealed) {
+  if (state.wasm) return state.wasm.may_land(tierCode(item.tier), 0, sealed, true, false) === 1;
+  return isGuarded(item) && !sealed;
 }
 
 function applyTheme() {
@@ -64,24 +84,20 @@ function applyTheme() {
   $("#btn-theme").textContent = state.theme === "ft" ? "Dark" : "FT Paper";
 }
 
-function showToast(msg, undoId = null) {
+function showToast(msg) {
   const el = $("#undo-toast");
-  el.innerHTML = undoId
-    ? `<span>${esc(msg)}</span><button id="toast-undo">Undo</button>`
-    : `<span>${esc(msg)}</span>`;
+  el.innerHTML = `<span>${esc(msg)}</span>`;
   el.classList.remove("hidden");
-  const btn = $("#toast-undo");
-  if (btn && undoId) btn.onclick = () => undoLand(undoId);
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => el.classList.add("hidden"), 6500);
 }
 
 function visibleItems() {
   return state.items.filter((it) => {
-    if (state.resolvedIds.has(it.id)) return false;
+    if (state.resolved.has(it.id)) return false;
     if (state.filter === "choice") return it.kind === "choice";
     if (state.filter === "proof") return it.kind === "proof";
-    if (state.filter === "l3") return it.tier === "L3" || it.tier === "L4";
+    if (state.filter === "l3") return isGuarded(it);
     return it.kind === "choice" || it.kind === "proof";
   });
 }
@@ -89,17 +105,21 @@ function visibleItems() {
 async function loadState(silent = false) {
   try {
     const data = await apiGet("/api/proofroom/state?limit=24");
-    state.items = data.items || [];
+    if (!Array.isArray(data.items)) throw new Error("the server sent no deck");
+    state.items = data.items;
     state.reentry = data.reentry || {};
-    state.frozen = Boolean(data.frozen);
-    $("#live-dot").textContent = state.frozen ? "FROZEN" : "live";
-    $("#live-dot").className = state.frozen ? "live-pill err" : "live-pill on";
-    $("#btn-freeze").textContent = state.frozen ? "Unfreeze" : "Freeze";
+    for (const [id, look] of state.resolved) {
+      const it = state.items.find((i) => i.id === id);
+      if (!it || lookOf(it) !== look) state.resolved.delete(id);
+    }
+    $("#live-dot").textContent = "live";
+    $("#live-dot").className = "live-pill on";
     render();
   } catch (e) {
-    $("#live-dot").textContent = "offline";
+    // What is on screen stays, marked as no longer confirmed.
+    $("#live-dot").textContent = "stale";
     $("#live-dot").className = "live-pill err";
-    if (!silent) showToast(`Sync failed: ${e.message}`);
+    if (!silent) showToast(`Not synced: ${e.message}`);
   }
 }
 
@@ -116,105 +136,128 @@ async function pollBiogate() {
     } else {
       banner.classList.add("hidden");
     }
-  } catch { /* ignore when offline */ }
+  } catch { /* the banner is only ever shown on the server's word */ }
 }
 
-async function pickOption(item, optId, label) {
-  if (!item || !item.choice) return;
+// Puts a question before an action that cannot be taken back.
+function ask({ eyebrow, title, body, facts, yes, run }) {
+  state.confirm = run;
+  $("#confirm-eyebrow").textContent = eyebrow;
+  $("#confirm-title").textContent = title;
+  $("#confirm-body").textContent = body || "";
+  $("#confirm-facts").textContent = facts || "";
+  $("#confirm-facts").classList.toggle("hidden", !facts);
+  $("#confirm-yes").textContent = yes;
+  $("#confirm-overlay").classList.remove("hidden");
+}
+
+function closeConfirm() {
+  state.confirm = null;
+  $("#confirm-overlay").classList.add("hidden");
+}
+
+// Sends one action for `item`, hiding its card until the server's deck says
+// what became of it, and putting it back if the server refuses.
+async function send(item, url, payload, done) {
   try {
-    state.resolvedIds.add(item.id);
+    state.resolved.set(item.id, lookOf(item));
     render();
-    await apiPost("/api/proofroom/choose", {
-      thread: item.id,
-      ask: item.choice.ask_id,
-      "asks-version": item.choice.asks_version,
-      option: optId,
-      id: `pr-mob-${Date.now()}`,
+    const res = await apiPost(url, payload);
+    showToast(done(res));
+    setTimeout(() => loadState(true), 400);
+  } catch (e) {
+    state.resolved.delete(item.id);
+    render();
+    showToast(`Not done: ${e.message}`);
+  }
+}
+
+function pickOption(item, optId, label, confirmed = false) {
+  const q = questionOf(item);
+  if (!q) return;
+  if (isGuarded(item) && !confirmed) {
+    ask({
+      eyebrow: `${item.tier} · CONFIRM`,
+      title: `Answer “${q.question}” with: ${label}`,
+      body: item.risk,
+      facts: `thread: ${item.id}\nask: ${q.ask_id}`,
+      yes: `Send “${label}”`,
+      run: () => pickOption(item, optId, label, true),
     });
-    showToast(`Picked: ${label}`);
-    setTimeout(() => loadState(true), 400);
-  } catch (e) {
-    state.resolvedIds.delete(item.id);
-    render();
-    showToast(`Choice failed: ${e.message}`);
-  }
-}
-
-function openSeal(item) {
-  state.sealTarget = item;
-  $("#seal-title").textContent = item.claim || item.title;
-  $("#seal-risk").textContent = item.risk || "L3 change requires explicit owner seal.";
-  $("#seal-hashes").textContent = `thread: ${item.id}\njj: ${item.jj}\ntier: ${item.tier}`;
-  $("#seal-overlay").classList.remove("hidden");
-}
-
-function closeSeal() {
-  state.sealTarget = null;
-  $("#seal-overlay").classList.add("hidden");
-}
-
-async function landItem(item, sealed = false) {
-  if (!item) return;
-  const tc = tierCode(item.tier);
-  if (state.wasm) {
-    const v = state.wasm.may_land(tc, 0, sealed, true, state.frozen);
-    if (v === 2) { showToast("Blocked: Proofroom is FROZEN"); return; }
-    if (v === 3) { showToast("Blocked: Inferred work capped at L2"); return; }
-    if (v === 1) { openSeal(item); return; }
-  } else if (state.frozen) {
-    showToast("Blocked: Proofroom is FROZEN");
-    return;
-  } else if ((item.tier === "L3" || item.tier === "L4") && !sealed) {
-    openSeal(item);
     return;
   }
-
-  try {
-    state.resolvedIds.add(item.id);
-    render();
-    const payload = { thread: item.id, tier: item.tier, sealed, id: `pr-land-${Date.now()}` };
-    if (item.choice && item.choice.ask_id) {
-      payload.ask = item.choice.ask_id;
-      if (item.choice.revision) payload.revision = item.choice.revision;
-      if (item.choice.evidence_sha) payload["evidence-sha"] = item.choice.evidence_sha;
-    } else if (item.rev) {
-      payload.revision = item.rev;
-    }
-    await apiPost("/api/proofroom/land", payload);
-    showToast(`Landed ${item.slug}`, item.id);
-    setTimeout(() => loadState(true), 400);
-  } catch (e) {
-    state.resolvedIds.delete(item.id);
-    render();
-    showToast(`Land failed: ${e.message}`);
-  }
+  send(
+    item,
+    "/api/proofroom/choose",
+    { thread: item.id, ask: q.ask_id, "asks-version": q.asks_version, option: optId, id: `pr-mob-${Date.now()}` },
+    () => `Answered: ${label}`
+  );
 }
 
-async function undoLand(id) {
-  try {
-    await apiPost("/api/proofroom/unland", { thread: id });
-    state.resolvedIds.delete(id);
-    showToast("Restored to deck");
-    loadState(true);
-  } catch (e) {
-    showToast(`Undo failed: ${e.message}`);
+function approve(item, sealed = false) {
+  const r = reviewOf(item);
+  if (!r) return;
+  if (needsSeal(item, sealed)) {
+    ask({
+      eyebrow: `${item.tier} · CONFIRM`,
+      title: item.claim || item.title,
+      body: item.risk,
+      facts: `thread: ${item.id}\nrevision: ${r.revision || "none named"}\nevidence: ${r.evidence_sha || "none named"}`,
+      yes: "Approve this review",
+      run: () => approve(item, true),
+    });
+    return;
   }
+  send(
+    item,
+    "/api/proofroom/land",
+    {
+      action: "approve",
+      thread: item.id,
+      ask: r.ask_id,
+      revision: r.revision,
+      "evidence-sha": r.evidence_sha,
+      sealed,
+      id: `pr-land-${Date.now()}`,
+    },
+    () => `Approved ${item.slug}`
+  );
+}
+
+function archive(item, confirmed = false) {
+  if (isWorking(item) && !confirmed) {
+    ask({
+      eyebrow: "CONFIRM",
+      title: `Archive ${item.slug}?`,
+      body: "Its Worker is still running and will be stopped.",
+      facts: `thread: ${item.id}`,
+      yes: "Archive it",
+      run: () => archive(item, true),
+    });
+    return;
+  }
+  send(
+    item,
+    "/api/proofroom/land",
+    { action: "archive", thread: item.id, id: `pr-land-${Date.now()}` },
+    (res) => (res.action === "archived" ? `Archived ${item.slug}` : `Marked ${item.slug} read; the server did not archive it`)
+  );
 }
 
 function renderCard(it) {
-  const isChoice = it.kind === "choice" && it.choice;
-  const isL3 = it.tier === "L3" || it.tier === "L4";
-  const checks = (it.checks || [])
-    .map((c) => `<span class="${c.ok ? "chk-ok" : "chk-fail"}">${c.ok ? "✓" : "✗"} ${esc(c.name)}</span>`)
-    .join("");
-  const badge = isChoice
+  const q = it.kind === "choice" ? questionOf(it) : null;
+  const r = reviewOf(it);
+  const guarded = isGuarded(it);
+  const badge = q
     ? `<span class="badge choice">△ Choice</span>`
-    : `<span class="badge proof">◆ Ready</span>`;
-  const l3Tag = isL3 ? `<span class="badge l3">L3 🔒</span>` : "";
+    : r
+      ? `<span class="badge proof">◆ Review</span>`
+      : `<span class="badge proof">◆ Done</span>`;
+  const tierTag = guarded ? `<span class="badge l3">${esc(it.tier)} 🔒</span>` : "";
 
-  let bodyHtml = "";
-  if (isChoice) {
-    const opts = (it.choice.options || [])
+  let bodyHtml;
+  if (q) {
+    const opts = (q.options || [])
       .map(
         (o, idx) =>
           `<button class="opt-btn ${o.recommended ? "rec" : ""}" data-act="pick" data-id="${esc(it.id)}" data-opt="${esc(o.id)}" data-label="${esc(o.label)}">
@@ -224,26 +267,31 @@ function renderCard(it) {
       )
       .join("");
     bodyHtml = `<div class="choice-opts">${opts}</div>`;
+  } else if (r) {
+    bodyHtml = `
+      <div class="card-actions">
+        <button class="${guarded ? "btn-danger" : "btn-primary"}" data-act="approve" data-id="${esc(it.id)}">
+          Approve review${r.revision ? ` @${esc(String(r.revision).slice(0, 8))}` : ""}
+        </button>
+      </div>`;
   } else {
     bodyHtml = `
       <div class="card-actions">
-        <button class="${isL3 ? "btn-danger" : "btn-primary"}" data-act="land" data-id="${esc(it.id)}">
-          ${isL3 ? "Seal & Land (L3)" : "Approve & Land"}
-        </button>
+        <button class="btn-ghost" data-act="archive" data-id="${esc(it.id)}">Archive</button>
       </div>`;
   }
 
   return `
-    <article class="p-card ${isChoice ? "choice" : ""} ${isL3 ? "l3" : ""}">
+    <article class="p-card ${q ? "choice" : ""} ${guarded ? "l3" : ""}">
       <div class="eyebrow">
         <span>${esc(it.project)} · ${esc(it.slug)}</span>
-        <span>${l3Tag} ${badge}</span>
+        <span>${tierTag} ${badge}</span>
       </div>
-      <h2 class="p-claim">${esc(isChoice ? it.choice.question : it.claim)}</h2>
+      <h2 class="p-claim">${esc(q ? q.question : it.claim)}</h2>
       <div class="p-checks">
-        ${checks}
         <span>+${Number(it.adds || 0)}/-${Number(it.dels || 0)}</span>
         <span>${esc(it.jj)}</span>
+        <span>${esc(it.status)}</span>
       </div>
       ${it.risk ? `<p class="p-risk">${esc(it.risk)}</p>` : ""}
       ${bodyHtml}
@@ -254,19 +302,15 @@ function render() {
   const list = visibleItems();
   const r = state.reentry || {};
   $("#summary-strip").innerHTML =
-    `<span>△ ${Number(r.choices || 0)} choices · ◆ ${Number(r.ripe || 0)} ready · ◐ ${Number(r.working || 0)} working</span>` +
-    `<span class="mono">${state.wasm ? "Z3 ✓" : ""}</span>`;
+    `<span>△ ${Number(r.choices || 0)} choices · ◆ ${Number(r.ripe || 0)} ready · ◐ ${Number(r.working || 0)} working</span>`;
 
   document.querySelectorAll(".fpill").forEach((b) => {
     b.classList.toggle("active", b.dataset.filter === state.filter);
   });
 
-  const deck = $("#deck");
-  if (!list.length) {
-    deck.innerHTML = `<div class="empty-state serif">All clear. Enjoy your day — heavy review waits on your desktop Studio.</div>`;
-    return;
-  }
-  deck.innerHTML = list.map(renderCard).join("");
+  $("#deck").innerHTML = list.length
+    ? list.map(renderCard).join("")
+    : `<div class="empty-state serif">Nothing waits on you here.</div>`;
 }
 
 function wireEvents() {
@@ -283,7 +327,8 @@ function wireEvents() {
     const item = state.items.find((i) => i.id === btn.dataset.id);
     if (!item) return;
     if (btn.dataset.act === "pick") pickOption(item, btn.dataset.opt, btn.dataset.label);
-    if (btn.dataset.act === "land") landItem(item, false);
+    if (btn.dataset.act === "approve") approve(item);
+    if (btn.dataset.act === "archive") archive(item);
   });
 
   $("#capture-bar").addEventListener("submit", async (e) => {
@@ -293,45 +338,41 @@ function wireEvents() {
     if (!text) return;
     input.disabled = true;
     try {
-      await apiPost("/api/proofroom/capture", { text, co_design: false });
+      const res = await apiPost("/api/proofroom/capture", { text, co_design: false });
       input.value = "";
-      showToast("Dispatched silently");
+      showToast(res.warning ? `Thread ${res.thread} created, but: ${res.warning}` : `Started ${res.thread || "a thread"}`);
       setTimeout(() => loadState(true), 400);
     } catch (err) {
-      showToast(`Capture failed: ${err.message}`);
+      showToast(`Not captured: ${err.message}`);
     } finally {
       input.disabled = false;
     }
   });
-
-  $("#btn-freeze").onclick = async () => {
-    try {
-      const res = await apiPost("/api/proofroom/freeze", { frozen: !state.frozen });
-      state.frozen = Boolean(res.frozen);
-      showToast(state.frozen ? "Frozen" : "Unfrozen");
-      loadState(true);
-    } catch (e) {
-      showToast(`Freeze failed: ${e.message}`);
-    }
-  };
 
   $("#btn-theme").onclick = () => {
     state.theme = state.theme === "ft" ? "obsidian" : "ft";
     applyTheme();
   };
 
-  $("#btn-ops").onclick = () => $("#ops-overlay").classList.remove("hidden");
-  $("#ops-close").onclick = () => $("#ops-overlay").classList.add("hidden");
-  $("#ops-overlay").addEventListener("click", (e) => {
-    if (e.target.id === "ops-overlay") $("#ops-overlay").classList.add("hidden");
+  const more = $("#more-sheet");
+  const setMore = (open) => {
+    more.classList.toggle("hidden", !open);
+    $("#btn-more").setAttribute("aria-expanded", String(open));
+  };
+  $("#btn-more").onclick = () => setMore(more.classList.contains("hidden"));
+  more.addEventListener("click", (e) => {
+    if (e.target === more) setMore(false);
   });
 
-  $("#seal-confirm").onclick = () => {
-    const t = state.sealTarget;
-    closeSeal();
-    if (t) landItem(t, true);
+  $("#confirm-yes").onclick = () => {
+    const run = state.confirm;
+    closeConfirm();
+    if (run) run();
   };
-  $("#seal-cancel").onclick = closeSeal;
+  $("#confirm-no").onclick = closeConfirm;
+  $("#confirm-overlay").addEventListener("click", (e) => {
+    if (e.target.id === "confirm-overlay") closeConfirm();
+  });
 }
 
 applyTheme();

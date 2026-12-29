@@ -17,8 +17,6 @@
         <span id="live-dot" class="live-pill">sync</span>
       </div>
       <div class="bar-right">
-        <button id="btn-freeze" class="chip-btn" title="Freeze brake">Freeze</button>
-        <button id="btn-ops" class="chip-btn" title="Ops & Terminal">Ops</button>
         <button id="btn-theme" class="chip-btn" title="Toggle Dark / FT Paper">Dark</button>
       </div>
     </header>
@@ -35,7 +33,7 @@
 
     <main id="deck" class="pocket-deck" aria-live="polite"></main>
 
-    <!-- 1-line silent pocket capture -->
+    <!-- One-line capture -->
     <form id="capture-bar" class="capture-bar" autocomplete="off">
       <input id="capture-input" type="text" placeholder="1-line silent capture…" aria-label="Capture task" />
       <button type="submit" class="send-btn">Send</button>
@@ -44,34 +42,34 @@
 
   <div id="undo-toast" class="undo-toast hidden"></div>
 
-  <!-- L3 / Face ID Capability Seal Overlay -->
-  <div id="seal-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="L3 Seal">
+  <!-- A question before something that cannot be taken back. It is a tap,
+       not Face ID: those are the banner above, raised by biogate itself. -->
+  <div id="confirm-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Confirm">
     <div class="modal-card">
-      <div class="eyebrow">L3 CAPABILITY SEAL</div>
-      <h2 id="seal-title" class="serif">Confirm L3 Land</h2>
-      <p id="seal-risk" class="modal-risk"></p>
-      <pre id="seal-hashes" class="seal-hashes mono"></pre>
-      <button id="seal-confirm" class="btn-danger full-w">Confirm Seal &amp; Land</button>
-      <button id="seal-cancel" class="btn-ghost full-w">Cancel</button>
+      <div id="confirm-eyebrow" class="eyebrow">CONFIRM</div>
+      <h2 id="confirm-title" class="serif"></h2>
+      <p id="confirm-body" class="modal-risk"></p>
+      <pre id="confirm-facts" class="seal-hashes mono"></pre>
+      <button id="confirm-yes" class="btn-danger full-w">Confirm</button>
+      <button id="confirm-no" class="btn-ghost full-w">Cancel</button>
     </div>
   </div>
 
-  <!-- Secondary Ops Drawer -->
-  <div id="ops-overlay" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Ops">
-    <div class="modal-card">
-      <div class="drawer-head">
-        <span class="eyebrow">SECONDARY OPS</span>
-        <button id="ops-close" class="chip-btn">Close</button>
-      </div>
-      <div class="ops-list">
-        <a class="ops-link" href="/ops#term"><strong>#term (Kaj)</strong><span>Live terminal</span></a>
-        <a class="ops-link" href="/ops#jj"><strong>#jj</strong><span>Revset &amp; bookmarks</span></a>
-        <a class="ops-link" href="/ops#heavy"><strong>#heavy</strong><span>Bazel &amp; builder slots</span></a>
-        <a class="ops-link" href="/ops#docs"><strong>#docs</strong><span>Tufte explainers</span></a>
-        <a class="ops-link" href="/ops#machine"><strong>#machine</strong><span>Laptop health &amp; power</span></a>
-      </div>
-    </div>
+  <!-- The other views of the phone app, as its own dock has them. -->
+  <div id="more-sheet" class="sheet-scrim hidden">
+    <nav class="sheet" aria-label="More views">
+      <a class="sheet-row" href="/ops#jj"><b>jj</b><span>Changes in every repo</span></a>
+      <a class="sheet-row" href="/ops#heavy"><b>Heavy</b><span>Heavy jobs running and waiting, here and on the builder</span></a>
+      <a class="sheet-row" href="/ops#laptop"><b>Laptop</b><span>Uptime and reboot</span></a>
+    </nav>
   </div>
+  <nav class="dock" aria-label="Views">
+    <a class="dock-tab" href="/" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M9 12l2 2 4-4"/><rect x="3" y="4" width="18" height="16" rx="2"/></svg>Proofroom</a>
+    <a class="dock-tab" href="/ops#inbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5 2 12v7h20v-7l-3.5-7z"/></svg>Inbox</a>
+    <a class="dock-tab" href="/ops#term"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 17l6-5-6-5M12 19h8"/></svg>Term</a>
+    <a class="dock-tab" href="/ops#docs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Docs</a>
+    <button id="btn-more" class="dock-tab" type="button" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3" stroke-linecap="round"/></svg>More</button>
+  </nav>
 
   <script type="module" src="/proofroom.js"></script>
 </body>
