@@ -1,7 +1,9 @@
 (define-module (engstrand features perf)
   #:use-module (engstrand features packages)
+  #:use-module (gnu packages linux)
   #:use-module (gnu services)
   #:use-module (gnu services base)
+  #:use-module (gnu services shepherd)
   #:use-module (gnu services sysctl)
   #:use-module (gnu system pam)
   #:use-module (guix gexp)
@@ -61,10 +63,40 @@
          ("128kB"   . "madvise\n")
          ("64kB"    . "madvise\n")))))
 
+;; Builder network tuning: BBR requires fq pacing (without it, bursty Tailscale
+;; UDP sends hit heavy retransmits), and Tailscale magicsock requests 7 MiB UDP
+;; buffers that get clamped at Linux's 4 MiB default.
+(define %builder-net-sysctl
+  (simple-service 'familiar-builder-net-sysctl sysctl-service-type
+                  '(("net.core.default_qdisc" . "fq")
+                    ("net.ipv4.tcp_congestion_control" . "bbr")
+                    ("net.core.rmem_max" . "16777216")
+                    ("net.core.wmem_max" . "16777216")
+                    ("net.ipv4.tcp_wmem" . "16384 131072 16777216")
+                    ("net.ipv4.tcp_slow_start_after_idle" . "0")
+                    ("net.ipv4.tcp_mtu_probing" . "1")
+                    ("net.core.netdev_max_backlog" . "4096"))))
+
+;; sysctl default_qdisc only affects interfaces initialized after it runs; apply
+;; fq to eth0 explicitly so both boot and live `guix deploy` enable pacing.
+(define %builder-eth0-fq-service
+  (simple-service 'familiar-builder-eth0-fq shepherd-root-service-type
+    (list (shepherd-service
+           (provision '(builder-eth0-fq))
+           (requirement '(networking sysctl))
+           (one-shot? #t)
+           (documentation "Attach fq qdisc to eth0 for BBR packet pacing.")
+           (start #~(lambda _
+                      (or (not (file-exists? "/sys/class/net/eth0"))
+                          (zero? (system* #$(file-append iproute "/sbin/tc")
+                                          "qdisc" "replace" "dev" "eth0" "root" "fq")))))))))
+
 (define (feature-familiar-perf)
   (feature-package-set
    'familiar-perf
    #:system-services (list %vm-perf-sysctl
                            %nofile-pam-limits
                            %writeback-limits-service
-                           %mthp-activation)))
+                           %mthp-activation)
+   #:builder-services (list %builder-net-sysctl
+                            %builder-eth0-fq-service)))

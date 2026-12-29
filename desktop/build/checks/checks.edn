@@ -85,7 +85,8 @@
   {:name "remote builder"
    :paths ["modules/engstrand/system/builder.scm" "modules/engstrand/system/builder-keys.scm" "modules/engstrand/builder/**"
            "desktop/builder.scm" "desktop/bootloader.scm" "desktop/prebuild.scm" "desktop/bin/builder-prebuild" "desktop/bin/builder-reap" "desktop/bin/builder-run" "desktop/lib/builder.clj" "desktop/lib/control_loops.clj" "desktop/lib/r2_s3.clj" "desktop/build/builder/**"
-           "modules/engstrand/features/builder-alert.scm" "modules/engstrand/system/reader.scm"
+           "modules/engstrand/features/builder-alert.scm" "modules/engstrand/features/builder-publish.scm"
+           "modules/engstrand/features/perf.scm" "modules/engstrand/system/reader.scm"
            "desktop/bin/reader-push"]
    :checks ["snabb desktop/build/builder/test.bb" "snabb desktop/build/builder/reap-test.bb" "snabb desktop/build/builder/r2-s3-test.bb" "guix build -L modules -d -f desktop/bootloader.scm"]
    :slow ["make builder"]}

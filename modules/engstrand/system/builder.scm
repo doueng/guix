@@ -38,7 +38,6 @@
   #:use-module (gnu services networking)
   #:use-module (gnu services shepherd)
   #:use-module (gnu services ssh)
-  #:use-module (gnu services sysctl)
   #:use-module (guix gexp)
   #:use-module ((guix utils) #:select (string-replace-substring))
   #:use-module (ice-9 textual-ports)
@@ -49,7 +48,6 @@
 
 (define %builder-server-type "cax31")
 (define %prebuild-home "/var/lib/prebuild")
-(define %publish-cache-ttl (* 2 3600))
 
 (define (authorized users+files)
   (filter-map (lambda (entry)
@@ -285,20 +283,10 @@ public SSH on port 22 for initial deploy before Tailscale is up."
                                           "    udp dport 41641 accept\n"
                                           "    udp dport 41641 accept\n    tcp dport 22 accept\n"))
                              (package-asset "modules/engstrand/builder/nftables.conf")))))
-              (service guix-publish-service-type
-                       (guix-publish-configuration
-                        (host "0.0.0.0")
-                        (port 8080)
-                        (compression '(("zstd" 3)))
-                        (cache #f)
-                        (ttl %publish-cache-ttl)
-                        (negative-ttl 60)))
               (service zram-device-service-type
                        (zram-device-configuration
                         (size "8G")
                         (compression-algorithm 'zstd)))
-              (simple-service 'tcp-bbr sysctl-service-type
-                              '(("net.ipv4.tcp_congestion_control" . "bbr")))
               (simple-service 'prebuild-activation activation-service-type
                               %prebuild-activation)
               (simple-service 'prebuild-jobs mcron-service-type %prebuild-jobs)
