@@ -33,10 +33,12 @@
     {:s s :events events}))
 
 (defn- await-tool-call [events]
-  (loop [n 200]
-    (cond (some #(= :tool-call (:type %)) @events) true
-          (zero? n) (throw (ex-info "No tool call observed" {:events @events}))
-          :else (do (Thread/sleep 25) (recur (dec n))))))
+  (let [seen (promise)
+        check #(when (some (comp #{:tool-call} :type) %) (deliver seen true))]
+    (add-watch events ::tool-call (fn [_ _ _ now] (check now)))
+    (check @events)
+    (when-not (deref seen 5000 nil)
+      (throw (ex-info "No tool call observed" {:events @events})))))
 
 (deftest agy-acp-runs-additive-mcp-streams-and-tears-down-cleanly
   (let [log (str (fs/create-temp-file {:prefix "fake-agy-log" :suffix ".jsonl"}))]
@@ -88,9 +90,8 @@
             (repl/eval! (:repl @s) "(create-ns 'varv.env) (intern 'varv.env 'manifest {:agy-idle-ms 250})" 5000)
             (is (= :end-turn (session/prompt! s "first")))
             (let [proc (get-in @s [:agy :proc])]
-              (Thread/sleep 1000)
-              (is (nil? (:agy @s)) "agy process stopped while idle")
-              (is (not (p/alive? proc))))
+              (is (hermetic/wait-for #(nil? (:agy @s))) "agy process stopped while idle")
+              (is (hermetic/wait-for #(not (p/alive? proc)))))
             (is (= :end-turn (session/prompt! s "second")))
             (let [reqs (mapv #(json/parse-string % true) (str/split-lines (slurp log)))
                   methods (mapv :method reqs)]

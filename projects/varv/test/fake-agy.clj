@@ -77,7 +77,7 @@
                                :params {:sessionId sid
                                         :update {:sessionUpdate "tool_call" :toolCallId "tc-sleep" :title "sleep"}}})
                        (when url
-                         (try (mcp-rpc url 10 "tools/call" {:name "clojure" :arguments {:code "(Thread/sleep 60000)"}})
+                         (try (mcp-rpc url 10 "tools/call" {:name "clojure" :arguments {:code "(deref (promise) 60000 nil)"}})
                               (catch Throwable _ nil)))
                        (send! {:id id :result {:stopReason "cancelled"
                                                :usage {:inputTokens 10 :outputTokens 2}}})))
