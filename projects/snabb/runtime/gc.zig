@@ -698,6 +698,7 @@ fn rescanMarked() void {
 }
 
 fn sweepMajor() usize {
+    @import("builtins.zig").clearProtoIc();
     const wlo = heap.granuleOf(heap.coll_lo) / 64;
     const whi = heap.granuleOf(heap.frontier) / 64;
     for (wlo..whi) |i| {
@@ -766,6 +767,7 @@ fn countLines(b: usize) u16 {
 }
 
 fn sweepMinor() usize {
+    @import("builtins.zig").clearProtoIc();
     const words_per_block = heap.block_bytes / 8 / 64;
     var added_live: usize = 0;
     var queued: u32 = 0;

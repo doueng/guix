@@ -541,6 +541,7 @@ pub const Class = extern struct {
     ifaces: Value,
     fields: Value,
     methods: Value,
+    field_kws: Value = .nil,
     record: bool,
     kind: u8,
 };

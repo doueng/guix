@@ -1057,6 +1057,7 @@ pub const StoreWriter = struct {
 
         var bloom: [fmt.BLOOM_BYTES]u8 = @splat(0);
         var zones: [fmt.MAX_ZONES]fmt.ZoneEntry = std.mem.zeroes([fmt.MAX_ZONES]fmt.ZoneEntry);
+        var attr_to_zone: [fmt.MAX_ZONES]u16 = @splat(std.math.maxInt(u16));
         var zone_count: u32 = 0;
         var has_tombstone: bool = false;
 
@@ -1067,17 +1068,25 @@ pub const StoreWriter = struct {
             avet[i] = .{ .val_key = vk, .tx_ns = d.tx_ns, .attr_id = d.attr_id, .datom_idx = @intCast(i) };
             fmt.bloomAdd(&bloom, d.entity);
 
-            var found_zone = false;
-            for (zones[0..zone_count]) |*z| {
-                if (z.attr_id == d.attr_id) {
-                    if (vk < z.min_val_key) z.min_val_key = vk;
-                    if (vk > z.max_val_key) z.max_val_key = vk;
-                    z.count += 1;
-                    found_zone = true;
-                    break;
+            var zi: ?usize = null;
+            if (d.attr_id < fmt.MAX_ZONES) {
+                const slot = attr_to_zone[d.attr_id];
+                if (slot != std.math.maxInt(u16)) zi = slot;
+            } else {
+                for (zones[0..zone_count], 0..) |*z, k| {
+                    if (z.attr_id == d.attr_id) {
+                        zi = k;
+                        break;
+                    }
                 }
             }
-            if (!found_zone and zone_count < fmt.MAX_ZONES) {
+            if (zi) |k| {
+                const z = &zones[k];
+                if (vk < z.min_val_key) z.min_val_key = vk;
+                if (vk > z.max_val_key) z.max_val_key = vk;
+                z.count += 1;
+            } else if (zone_count < fmt.MAX_ZONES) {
+                if (d.attr_id < fmt.MAX_ZONES) attr_to_zone[d.attr_id] = @intCast(zone_count);
                 zones[zone_count] = .{
                     .min_val_key = vk,
                     .max_val_key = vk,
@@ -1088,8 +1097,17 @@ pub const StoreWriter = struct {
             }
         }
 
-        std.mem.sort(fmt.EavtEntry, eavt, {}, eavtLess);
-        std.mem.sort(fmt.AvetEntry, avet, {}, avetLess);
+        if (n > 32) {
+            const eavt_scratch = self.gpa.alloc(fmt.EavtEntry, n) catch return error.OutOfMemory;
+            defer self.gpa.free(eavt_scratch);
+            radixSortU192(fmt.EavtEntry, eavtKey, eavt, eavt_scratch);
+            const avet_scratch = self.gpa.alloc(fmt.AvetEntry, n) catch return error.OutOfMemory;
+            defer self.gpa.free(avet_scratch);
+            radixSortU192(fmt.AvetEntry, avetKey, avet, avet_scratch);
+        } else {
+            std.mem.sort(fmt.EavtEntry, eavt, {}, eavtLess);
+            std.mem.sort(fmt.AvetEntry, avet, {}, avetLess);
+        }
 
         const eavt_fence_count: usize = if (n == 0) 0 else (n + fmt.FENCE_STRIDE - 1) / fmt.FENCE_STRIDE;
         const avet_fence_count: usize = if (n == 0) 0 else (n + fmt.FENCE_STRIDE - 1) / fmt.FENCE_STRIDE;
@@ -1772,6 +1790,71 @@ pub fn sealedSrc(hdr: *const fmt.SegmentHeader, base: [*]align(std.heap.page_siz
 fn tlogLess(_: void, a: fmt.Datom, b: fmt.Datom) bool {
     if (a.tx_ns != b.tx_ns) return a.tx_ns < b.tx_ns;
     return a.tx_seq < b.tx_seq;
+}
+
+inline fn i64ToSortable(x: i64) u64 {
+    return @as(u64, @bitCast(x)) ^ (@as(u64, 1) << 63);
+}
+
+fn eavtKey(a: fmt.EavtEntry) u192 {
+    return (@as(u192, a.entity) << 128) |
+        (@as(u192, a.attr_id) << 96) |
+        (@as(u192, i64ToSortable(a.tx_ns)) << 32) |
+        @as(u192, a.datom_idx);
+}
+
+fn avetKey(a: fmt.AvetEntry) u192 {
+    return (@as(u192, a.attr_id) << 160) |
+        (@as(u192, a.val_key) << 96) |
+        (@as(u192, i64ToSortable(a.tx_ns)) << 32) |
+        @as(u192, a.datom_idx);
+}
+
+fn radixSortU192(comptime T: type, comptime keyFn: fn (T) u192, items: []T, scratch: []T) void {
+    const n = items.len;
+    if (n <= 1) return;
+    const n_passes = 24;
+    var hists: [n_passes][256]usize = @splat(@splat(0));
+    for (items) |it| {
+        const k = keyFn(it);
+        inline for (0..n_passes) |p| {
+            const byte: u8 = @truncate(k >> @intCast(p * 8));
+            hists[p][byte] += 1;
+        }
+    }
+    var src = items;
+    var dst = scratch[0..n];
+    var in_scratch = false;
+    inline for (0..n_passes) |p| {
+        var trivial = false;
+        for (hists[p]) |c| {
+            if (c == n) {
+                trivial = true;
+                break;
+            }
+            if (c != 0) break;
+        }
+        if (!trivial) {
+            var sum: usize = 0;
+            for (&hists[p]) |*c| {
+                const cnt = c.*;
+                c.* = sum;
+                sum += cnt;
+            }
+            for (src) |it| {
+                const k = keyFn(it);
+                const byte: u8 = @truncate(k >> @intCast(p * 8));
+                const pos = hists[p][byte];
+                dst[pos] = it;
+                hists[p][byte] = pos + 1;
+            }
+            const tmp = src;
+            src = dst;
+            dst = tmp;
+            in_scratch = !in_scratch;
+        }
+    }
+    if (in_scratch) @memcpy(items, scratch[0..n]);
 }
 
 fn eavtLess(_: void, a: fmt.EavtEntry, b: fmt.EavtEntry) bool {

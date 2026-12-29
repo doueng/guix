@@ -213,9 +213,9 @@ fn recordHash(v: Value) E!u32 {
     }
     var h: u32 = 0;
     var n: u64 = 0;
-    const names = r.class.fields;
+    const kws = try @import("rt.zig").classFieldKws(r.class);
     for (r.fields(), 0..) |x, i| {
-        const k = try @import("ns.zig").keyword(.nil, coll.vecNth(names, @intCast(i)).as(value.Symbol).name);
+        const k = coll.vecNth(kws, @intCast(i));
         h +%= try entryHash(k, x);
         n += 1;
     }

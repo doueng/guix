@@ -338,6 +338,7 @@ fn classValueMember(nsname: []const u8, member: []const u8) E!?Value {
         c.ifaces = .nil;
         c.fields = .nil;
         c.methods = .nil;
+        c.field_kws = .nil;
         c.record = false;
         c.kind = 0;
         classes.addHost(c) catch return err.throwf(.OutOfMemoryError, "too many classes", .{});

@@ -394,13 +394,111 @@ fn intoF(args: []Value) E!Value {
     var to = args[0];
     const from = args[1];
     if (to == .nil) to = coll.empty_list;
-    if (to.is(.vector) and coll.vecCount(to) == 0 and !from.is(.vector)) {
-        const items = try seq.toSlice(from);
-        const v = try coll.vectorFrom(items);
+    if (to.is(.vector)) {
         const m = try rt.meta(to);
+        const base_n = coll.vecCount(to);
+        if (base_n == 0 and !from.is(.vector)) {
+            const items = try seq.toSlice(from);
+            const v = try coll.vectorFrom(items);
+            return if (m != .nil) rt.withMeta(v, m) else v;
+        }
+        var out: coll.ValueList = .{};
+        if (from.is(.vector)) {
+            const fn_cnt = coll.vecCount(from);
+            try out.ensureCapacity(base_n + fn_cnt);
+            for (0..base_n) |i| try out.append(coll.vecNth(to, @intCast(i)));
+            for (0..fn_cnt) |i| try out.append(coll.vecNth(from, @intCast(i)));
+        } else {
+            try out.ensureCapacity(base_n);
+            for (0..base_n) |i| try out.append(coll.vecNth(to, @intCast(i)));
+            var s = try seq.seq(from);
+            while (s != .nil) {
+                try out.append(try seq.first(s));
+                s = try seq.next(s);
+            }
+        }
+        const v = try coll.vectorFrom(out.items());
         return if (m != .nil) rt.withMeta(v, m) else v;
     }
-    if (to.is(.vector) or to.is(.list) or coll.isMap(to) or eq.isSet(to) or to.is(.record)) {
+    if (to.is(.hash_map) or to.is(.array_map) or to.is(.shape_map)) {
+        const edit = coll.newEdit();
+        var acc = to;
+        if (coll.isMap(from)) {
+            const kvs = try coll.mapKvs(from);
+            var i: usize = 0;
+            while (i < kvs.len) : (i += 2) acc = try coll.mapAssocEdit(acc, kvs[i], kvs[i + 1], edit);
+            coll.sealEdit(acc);
+            return acc;
+        }
+        if (from.is(.vector)) {
+            const fn_cnt = coll.vecCount(from);
+            for (0..fn_cnt) |vi| {
+                const x = coll.vecNth(from, @intCast(vi));
+                if (x == .nil) continue;
+                if (x.is(.vector) and coll.vecCount(x) == 2) {
+                    acc = try coll.mapAssocEdit(acc, coll.vecNth(x, 0), coll.vecNth(x, 1), edit);
+                } else if (x.is(.map_entry)) {
+                    const e = x.as(value.MapEntry);
+                    acc = try coll.mapAssocEdit(acc, e.key, e.val, edit);
+                } else if (coll.isMap(x)) {
+                    const kvs = try coll.mapKvs(x);
+                    var i: usize = 0;
+                    while (i < kvs.len) : (i += 2) acc = try coll.mapAssocEdit(acc, kvs[i], kvs[i + 1], edit);
+                } else {
+                    coll.sealEdit(acc);
+                    for (vi..fn_cnt) |rj| acc = try builtins.conj1(acc, coll.vecNth(from, @intCast(rj)));
+                    return acc;
+                }
+            }
+            coll.sealEdit(acc);
+            return acc;
+        }
+        var s = try seq.seq(from);
+        while (s != .nil) {
+            const x = try seq.first(s);
+            if (x == .nil) {
+                // conj nil onto map is a no-op
+            } else if (x.is(.map_entry)) {
+                const e = x.as(value.MapEntry);
+                acc = try coll.mapAssocEdit(acc, e.key, e.val, edit);
+            } else if (x.is(.vector) and coll.vecCount(x) == 2) {
+                acc = try coll.mapAssocEdit(acc, coll.vecNth(x, 0), coll.vecNth(x, 1), edit);
+            } else if (coll.isMap(x)) {
+                const kvs = try coll.mapKvs(x);
+                var i: usize = 0;
+                while (i < kvs.len) : (i += 2) acc = try coll.mapAssocEdit(acc, kvs[i], kvs[i + 1], edit);
+            } else {
+                coll.sealEdit(acc);
+                acc = try builtins.conj1(acc, x);
+                s = try seq.next(s);
+                while (s != .nil) {
+                    acc = try builtins.conj1(acc, try seq.first(s));
+                    s = try seq.next(s);
+                }
+                return acc;
+            }
+            s = try seq.next(s);
+        }
+        coll.sealEdit(acc);
+        return acc;
+    }
+    if (to.is(.hash_set)) {
+        const edit = coll.newEdit();
+        var acc = to;
+        if (from.is(.vector)) {
+            const n = coll.vecCount(from);
+            for (0..n) |i| acc = try coll.setConjEdit(acc, coll.vecNth(from, @intCast(i)), edit);
+        } else {
+            var s = try seq.seq(from);
+            while (s != .nil) {
+                acc = try coll.setConjEdit(acc, try seq.first(s), edit);
+                s = try seq.next(s);
+            }
+        }
+        coll.sealEdit(acc);
+        return acc;
+    }
+    if (to.is(.list) or coll.isMap(to) or eq.isSet(to) or to.is(.record)) {
         var s = try seq.seq(from);
         if (s != .nil and coll.isMap(from) and coll.isMap(to)) {
             const kvs = try coll.mapKvs(from);

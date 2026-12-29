@@ -1464,6 +1464,7 @@ fn makeRecordClass(args: []Value) E!Value {
     c.ifaces = ifaces;
     c.fields = args[1];
     c.methods = .nil;
+    c.field_kws = .nil;
     c.record = rec;
     c.kind = 1;
     const v = Value.fromObj(c);
@@ -1480,6 +1481,7 @@ fn hostClassF(args: []Value) E!Value {
     c.ifaces = if (args[2] == .nil or coll.vecCount(args[2]) == 0) .nil else args[2];
     c.fields = args[3];
     c.methods = args[4];
+    c.field_kws = .nil;
     c.record = false;
     c.kind = 1;
     classes.addHost(c) catch return err.throwf(.IllegalStateException, "more than {d} host classes (limits.host_classes_max)", .{limits.host_classes_max});
@@ -1559,6 +1561,7 @@ fn makeReifyClass(args: []Value) E!Value {
     c.ifaces = if (args[1] == .nil or coll.vecCount(args[1]) == 0) .nil else args[1];
     c.fields = fields_v;
     c.methods = .nil;
+    c.field_kws = .nil;
     c.record = false;
     c.kind = 2;
     return Value.fromObj(c);
@@ -1616,12 +1619,39 @@ var multi_kw: Value = .nil;
 
 var proto_kws: [3]Value = .{ .nil, .nil, .nil };
 
+const ProtoIcEntry = struct {
+    proto: Value = .nil,
+    mk: Value = .nil,
+    cls: Value = .nil,
+    impls_atom: ?*value.Atom = null,
+    inline_atom: ?*value.Atom = null,
+    impls_val: Value = .nil,
+    inline_val: Value = .nil,
+    fn_val: Value = .nil,
+};
+var proto_ic: [32]ProtoIcEntry = @splat(.{});
+
+pub fn clearProtoIc() void {
+    proto_ic = @splat(.{});
+}
+
 fn protocolHit(args: []Value) E!Value {
     try arity(args, 3, 3, "protocol-hit*");
     const proto = args[0];
     const mk = args[1];
     if (!mk.is(.keyword) or !coll.isMap(proto)) return .nil;
     if (try rt.objMethodKw(args[2], mk)) |f| return f;
+    const cls = try rt.classOf(args[2]);
+    const slot_idx: usize = @truncate(((@as(u64, @bitCast(proto)) *% 0x9e3779b97f4a7c15) ^
+        (@as(u64, @bitCast(mk)) *% 0xbf58476d1ce4e5b9) ^
+        (@as(u64, @bitCast(cls)) *% 0x94d049bb133111eb)) >> 59);
+    const e = &proto_ic[slot_idx];
+    if (e.proto == proto and e.mk == mk and e.cls == cls) {
+        if (e.impls_atom) |ia| if (e.inline_atom) |ina| {
+            if (ia.val == e.impls_val and ina.val == e.inline_val) return e.fn_val;
+        };
+    }
+
     if (proto_kws[0] == .nil) proto_kws = .{ try ns.kw("cache"), try ns.kw("impls"), try ns.kw("inline") };
     const cache = try coll.mapGet(proto, proto_kws[0], .nil);
     if (!cache.is(.volatile_)) return .nil;
@@ -1630,10 +1660,25 @@ fn protocolHit(args: []Value) E!Value {
     const impls = try coll.mapGet(proto, proto_kws[1], .nil);
     const inline_ = try coll.mapGet(proto, proto_kws[2], .nil);
     if (!impls.is(.atom) or !inline_.is(.atom)) return .nil;
-    if (coll.vecNth(k, 0) != impls.as(value.Atom).val or coll.vecNth(k, 1) != inline_.as(value.Atom).val) return .nil;
+    const ia = impls.as(value.Atom);
+    const ina = inline_.as(value.Atom);
+    if (coll.vecNth(k, 0) != ia.val or coll.vecNth(k, 1) != ina.val) return .nil;
     const by_mk = try coll.mapGet(coll.vecNth(k, 2), mk, .nil);
     if (by_mk == .nil) return .nil;
-    return coll.mapGet(by_mk, try rt.classOf(args[2]), .nil);
+    const res = try coll.mapGet(by_mk, cls, .nil);
+    if (res != .nil) {
+        e.* = .{
+            .proto = proto,
+            .mk = mk,
+            .cls = cls,
+            .impls_atom = ia,
+            .inline_atom = ina,
+            .impls_val = ia.val,
+            .inline_val = ina.val,
+            .fn_val = res,
+        };
+    }
+    return res;
 }
 
 fn methodOf(args: []Value) E!Value {

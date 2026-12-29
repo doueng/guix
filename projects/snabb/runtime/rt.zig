@@ -506,6 +506,7 @@ pub fn unboundMarker(v: *value.Var) E!Value {
         c.ifaces = .nil;
         c.fields = fields_v;
         c.methods = methods_v;
+        c.field_kws = .nil;
         c.record = false;
         c.kind = 1;
         unbound_cls = c;
@@ -590,6 +591,23 @@ fn notFn(f: Value) E {
     return err.throwf(.ClassCastException, "{s} cannot be cast to clojure.lang.IFn", .{b.slice()});
 }
 
+pub fn classFieldKws(cls: *value.Class) E!Value {
+    if (cls.field_kws != .nil) return cls.field_kws;
+    const names = cls.fields;
+    if (!names.is(.vector)) return .nil;
+    const n = coll.vecCount(names);
+    var out: coll.ValueList = .{};
+    try out.ensureCapacity(n);
+    for (0..n) |i| {
+        const sym = coll.vecNth(names, @intCast(i)).as(value.Symbol);
+        try out.append(try ns.keyword(.nil, sym.name));
+    }
+    const v = try coll.vectorFrom(out.items());
+    cls.field_kws = v;
+    @import("gc.zig").writeBarrier(@intFromPtr(cls));
+    return v;
+}
+
 pub fn get(c: Value, k: Value, nf: Value) E!Value {
     if (!c.isObj()) return nf;
     switch (c.obj().tag) {
@@ -616,13 +634,13 @@ pub fn get(c: Value, k: Value, nf: Value) E!Value {
             if (try objMethod(c, "valAt")) |f| return if (nf == .nil) callObjMethod(f, c, &.{k}) else callObjMethod(f, c, &.{ k, nf });
             if (!r.class.record and r.class.kind == 2) return nf;
             if (k.is(.keyword)) {
-                const names = r.class.fields;
-                const n = coll.vecCount(names);
-                const kn = k.as(value.Keyword).sym;
-                var i: u32 = 0;
-                while (i < n) : (i += 1) {
-                    if (kn.ns == .nil and coll.vecNth(names, i).as(value.Symbol).name == kn.name) return r.fields()[i];
-                    if (kn.ns == .nil and std.mem.eql(u8, ns.symName(coll.vecNth(names, i)), kn.name.as(value.Str).bytes())) return r.fields()[i];
+                const kws = try classFieldKws(r.class);
+                if (kws != .nil) {
+                    const n = coll.vecCount(kws);
+                    var i: u32 = 0;
+                    while (i < n) : (i += 1) {
+                        if (coll.vecNth(kws, i) == k) return r.fields()[i];
+                    }
                 }
             }
             if (r.ext != .nil) return coll.mapGet(r.ext, k, nf);

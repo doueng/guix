@@ -475,6 +475,7 @@ pub fn init() !void {
         c.ifaces = .nil;
         c.fields = .nil;
         c.methods = .nil;
+        c.field_kws = .nil;
         c.record = false;
         c.kind = 0;
         table[i] = c;

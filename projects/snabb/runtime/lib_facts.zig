@@ -733,6 +733,8 @@ const Tombstones = struct {
         if (!slot.found_existing) {
             var t = self.hot.get(entity) orelse never;
             for (self.rd.sealed.items) |*s| {
+                if ((s.hdr.flags & fmt.SEG_FLAG_TOMBSTONE_TRACKED) != 0 and
+                    (s.hdr.flags & fmt.SEG_FLAG_HAS_TOMBSTONES) == 0) continue;
                 if (!fmt.bloomMayContain(fmt.segmentBloom(s.hdr), entity)) continue;
                 const eavt = s.eavtSlice();
                 var i = s.eavtLowerBound(entity, null);
@@ -906,11 +908,160 @@ fn evalPattern(ectx: *EvalCtx, pat: PatternClause, next: ?Clause, rows: *RowList
     return nestedJoin(&ps, rows);
 }
 
+fn termVarMask(t: Term) u32 {
+    return switch (t) {
+        .var_idx => |i| @as(u32, 1) << @intCast(i),
+        else => 0,
+    };
+}
+
+fn patternVarMask(pat: *const PatternClause) u32 {
+    var m = termVarMask(pat.e) | termVarMask(pat.v) | termVarMask(pat.t);
+    if (pat.a_var) |ai| m |= @as(u32, 1) << @intCast(ai);
+    return m;
+}
+
+fn clauseVarMask(cl: Clause) u32 {
+    return switch (cl) {
+        .pattern => |p| patternVarMask(&p),
+        .pred => |p| termVarMask(p.lhs) | termVarMask(p.rhs),
+        .near => |n| termVarMask(n.t1) | termVarMask(n.t2),
+        .optional => |sub| blk: {
+            var m: u32 = 0;
+            for (sub) |sc| m |= clauseVarMask(sc);
+            break :blk m;
+        },
+    };
+}
+
+fn estimatePatternCost(ectx: *EvalCtx, pat: *const PatternClause, bound: u32) u64 {
+    var base: u64 = 100_000;
+    if (pat.attr_ns != null and pat.attr_name != null) {
+        var total: u64 = 0;
+        const rd = &ectx.h.rd;
+        for (rd.sealed.items) |*s| {
+            if (s.hdr.max_tx_ns < ectx.since_ns) continue;
+            if (s.hdr.min_tx_ns > ectx.until_ns) continue;
+            if (s.findAttrId(pat.attr_ns.?, pat.attr_name.?)) |aid| {
+                if (s.zoneForAttr(aid)) |z| {
+                    total += z.count;
+                } else {
+                    total += s.hdr.datom_count;
+                }
+            }
+        }
+        if (rd.hot) |*h| total += @max(@as(u64, 1), h.watermark().datom_count / 8);
+        base = @max(@as(u64, 1), total);
+    } else {
+        base = 10_000_000;
+    }
+
+    var cost: u64 = base * 1000;
+    const e_const = pat.e == .constant;
+    const v_const = pat.v == .constant;
+    const e_bound = switch (pat.e) {
+        .var_idx => |i| (bound & (@as(u32, 1) << @intCast(i))) != 0,
+        else => false,
+    };
+    const v_bound = switch (pat.v) {
+        .var_idx => |i| (bound & (@as(u32, 1) << @intCast(i))) != 0,
+        else => false,
+    };
+    const t_bound = switch (pat.t) {
+        .var_idx => |i| (bound & (@as(u32, 1) << @intCast(i))) != 0,
+        else => false,
+    };
+
+    if (e_const) cost = @max(@as(u64, 1), cost / 10_000) else if (e_bound) cost = @max(@as(u64, 1), cost / 500);
+    if (v_const) cost = @max(@as(u64, 1), cost / 1_000) else if (v_bound) cost = @max(@as(u64, 1), cost / 100);
+    if (t_bound) cost = @max(@as(u64, 1), cost / 10);
+
+    // Strongly avoid Cartesian products when a connected join exists.
+    if (bound != 0 and !e_const and !e_bound and !v_bound and !t_bound) {
+        cost = std.math.mul(u64, cost, 1000) catch std.math.maxInt(u64);
+    }
+    return cost;
+}
+
+fn planClauses(ectx: *EvalCtx, clauses: []const Clause, initial_bound: u32, out_buf: *[64]Clause) []const Clause {
+    if (clauses.len <= 1 or clauses.len > 64) return clauses;
+    var used: [64]bool = @splat(false);
+    var masks: [64]u32 = undefined;
+    for (clauses, 0..) |cl, i| masks[i] = clauseVarMask(cl);
+
+    var bound = initial_bound;
+    var out_len: usize = 0;
+
+    while (out_len < clauses.len) {
+        // 1. Immediately schedule any ready .pred or .near whose vars are all bound.
+        var picked: ?usize = null;
+        for (clauses, 0..) |cl, i| {
+            if (used[i]) continue;
+            switch (cl) {
+                .pred, .near => {
+                    if ((masks[i] & bound) == masks[i]) {
+                        picked = i;
+                        break;
+                    }
+                },
+                else => {},
+            }
+        }
+        // 2. Otherwise pick the lowest-cost remaining .pattern.
+        if (picked == null) {
+            var best_cost: u64 = std.math.maxInt(u64);
+            for (clauses, 0..) |cl, i| {
+                if (used[i]) continue;
+                if (cl == .pattern) {
+                    const c = estimatePatternCost(ectx, &cl.pattern, bound);
+                    if (c < best_cost) {
+                        best_cost = c;
+                        picked = i;
+                    }
+                }
+            }
+        }
+        // 3. Once no patterns remain (or when ready), schedule next .optional in order.
+        if (picked == null) {
+            var rem_pat_vars: u32 = 0;
+            for (clauses, 0..) |cl, i| {
+                if (!used[i] and cl == .pattern) rem_pat_vars |= masks[i];
+            }
+            for (clauses, 0..) |cl, i| {
+                if (used[i]) continue;
+                if (cl == .optional and (masks[i] & rem_pat_vars) == 0) {
+                    picked = i;
+                    break;
+                }
+            }
+        }
+        // 4. Fallback: pick first remaining clause in original order.
+        if (picked == null) {
+            for (0..clauses.len) |i| {
+                if (!used[i]) {
+                    picked = i;
+                    break;
+                }
+            }
+        }
+        const idx = picked.?;
+        used[idx] = true;
+        out_buf[out_len] = clauses[idx];
+        out_len += 1;
+        bound |= masks[idx];
+    }
+    return out_buf[0..out_len];
+}
+
 fn evalClauses(
     ectx: *EvalCtx,
-    clauses: []const Clause,
+    clauses_in: []const Clause,
     rows: *RowList,
 ) E!void {
+    var plan_buf: [64]Clause = undefined;
+    var init_bound: u32 = if (rows.len > 0) rows.items()[0].bound_mask else 0;
+    for (rows.items()) |*r| init_bound &= r.bound_mask;
+    const clauses = planClauses(ectx, clauses_in, init_bound, &plan_buf);
     for (clauses, 0..) |cl, ci| {
         if (rows.len == 0) return;
 
