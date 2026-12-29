@@ -274,7 +274,7 @@
 
 (defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
-(def ^:private proofroom-ws 3)
+(def ^:private proofroom-ws 7)
 
 (defn- proofroom-lens!
   "Cmd+I: open floating native sgtg2 Proofroom Glass Lens over current workspace."
@@ -282,7 +282,7 @@
   (sh! "~/.local/bin/proofroom --lens"))
 
 (defn- proofroom-open!
-  "Cmd+E: switch to dedicated Proofroom Studio workspace (WS 3) and ensure it is running."
+  "Cmd+E: switch to dedicated Proofroom Studio workspace (WS 7) and ensure it is running."
   []
   (vm/switch-workspace! proofroom-ws)
   (if-let [w (some #(when (= "proofroom" (:class %)) %) (vm/windows))]
@@ -302,7 +302,7 @@
              (keys/register-bind "SUPER+SHIFT+U" {:label "Workspace 3" :on-press #(vm/switch-workspace! 3)})
              (keys/register-bind "SUPER+O" {:label "Workspace 5 (YouTube)" :on-press youtube-workspace!})
              (keys/register-bind "SUPER+A" {:label "Workspace 6 (Gemini)" :on-press gemini-workspace!})
-             (keys/register-bind "SUPER+E" {:label "Workspace 3 (Proofroom Studio)" :on-press proofroom-open!})
+             (keys/register-bind "SUPER+E" {:label "Workspace 7 (Proofroom Studio)" :on-press proofroom-open!})
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
              (keys/register-bind "SUPER+B" {:label "Open Kaj" :on-press open-kaj!})
              (keys/register-bind "SUPER+I" {:label "Proofroom Glass Lens" :on-press proofroom-lens!})
