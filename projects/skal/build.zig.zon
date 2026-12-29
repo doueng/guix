@@ -7,6 +7,7 @@
         .snabb = .{ .path = "deps/snabb" },
         .virke = .{ .path = "deps/virke" },
         .virke_sgtg2 = .{ .path = "deps/virke" },
+        .malm = .{ .path = "deps/malm" },
     },
     .paths = .{ "build.zig", "build.zig.zon", "native", "src" },
 }

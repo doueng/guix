@@ -12,6 +12,7 @@ pub fn build(b: *std.Build) void {
     const prof = @import("virke").profileOption(b);
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy });
     const virke_sgtg2 = b.dependency("virke_sgtg2", .{ .target = target, .optimize = optimize });
+    const malm = b.dependency("malm", .{ .target = target, .optimize = optimize });
     const sys = snabb.import_table.get("sys").?;
     const trace = snabb.import_table.get("trace").?;
     const sgtg2 = virke_sgtg2.module("sgtg2");
@@ -44,6 +45,7 @@ pub fn build(b: *std.Build) void {
     mod.addImport("sys", sys);
     mod.addImport("sgtg2", sgtg2);
     mod.addImport("malm_rt", virke.module("malm_rt"));
+    mod.addImport("malm_simd_ascii", malm.module("malm_simd_ascii"));
     mod.addImport("fold_core_malm", fold_core_malm);
     mod.addImport("motion_kernel_malm", motion_kernel_malm);
     const exe = b.addExecutable(.{ .name = "tern", .root_module = mod, .linkage = .static });
@@ -69,6 +71,7 @@ pub fn build(b: *std.Build) void {
     tmod.addImport("trace", trace);
     tmod.addImport("sgtg2", sgtg2);
     tmod.addImport("malm_rt", virke.module("malm_rt"));
+    tmod.addImport("malm_simd_ascii", malm.module("malm_simd_ascii"));
     tmod.addImport("fold_core_malm", fold_core_malm);
     tmod.addImport("motion_kernel_malm", motion_kernel_malm);
     const tests = b.addTest(.{ .root_module = tmod });
@@ -81,7 +84,7 @@ pub fn build(b: *std.Build) void {
     }
     const test_step = b.step("test", "unit, model and property tests, and that Tern reaches into no other project");
     test_step.dependOn(&run_tests.step);
-    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke" }));
+    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke", "deps/malm" }));
 
     @import("virke").benchSteps(b, virke, .{
         .project = "tern",

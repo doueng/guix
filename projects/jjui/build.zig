@@ -72,6 +72,7 @@ pub fn build(b: *std.Build) void {
 fn addMalmImports(b: *std.Build, mod: *std.Build.Module, malm_rt: *std.Build.Module, malm: *std.Build.Dependency) void {
     mod.addImport("malm_diff_screen", malm.module("malm_diff_screen"));
     mod.addImport("malm_prefix_index", malm.module("malm_prefix_index"));
+    mod.addImport("malm_lru", malm.module("malm_lru"));
     var op_core_mod: ?*std.Build.Module = null;
     for (standalone_malm_modules) |m| {
         const name = std.fs.path.stem(m[1]);

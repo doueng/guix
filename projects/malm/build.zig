@@ -36,6 +36,10 @@ pub fn build(b: *std.Build) void {
         "diff_screen",
         "neon_q8",
         "soa_tree",
+        "radix_sort",
+        "lru",
+        "fuzzy",
+        "simd_ascii",
     };
     for (ds_modules) |name| {
         _ = b.addModule(b.fmt("malm_{s}", .{name}), .{

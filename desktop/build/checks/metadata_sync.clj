@@ -121,6 +121,57 @@
       (and tern-utkik (str/includes? tern-utkik "tern.mod.varv/design-faces!"))
       (conj "projects/tern/src/clj/tern/mod/utkik.clj: must not call tern.mod.varv/design-faces!; use tern.design/design-faces! instead"))))
 
+(defn malm-zig-wiring-problems
+  "Every @import(\"malm_<name>\") (other than malm_rt) in a project with a
+  build.zig must be exported by projects/malm/build.zig and wired in that
+  project's build.zig + build.zig.zon."
+  [root all-files]
+  (when-let [malm-bz (slurp-rel root "projects/malm/build.zig")]
+    (let [extract-list (fn [var-name]
+                         (let [pat (re-pattern (str "(?s)" var-name "\\s*=\\s*\\[_\\]\\[\\]const u8\\{(.*?)\\};"))
+                               blk (second (re-find pat malm-bz))]
+                           (set (map second (re-seq #"\"([a-z0-9_]+)\"" (or blk ""))))))
+          alg-mods (extract-list "alg_modules")
+          ds-mods (extract-list "ds_modules")
+          exported (set (map #(str "malm_" %) (set/union alg-mods ds-mods)))
+          missing-ds (for [f (sort all-files)
+                           :let [[_ stem] (re-matches #"^projects/malm/lib/ds/([a-z0-9_]+)\.zig$" f)]
+                           :when (and stem (not (contains? ds-mods stem)))]
+                       (str "projects/malm/build.zig: ds_modules missing " (pr-str stem) " for " f))
+          missing-alg (for [f (sort all-files)
+                            :let [[_ stem] (re-matches #"^projects/malm/lib/alg/([a-z0-9_]+)_malm\.zig$" f)]
+                            :when (and stem (not (contains? alg-mods stem)))]
+                        (str "projects/malm/build.zig: alg_modules missing " (pr-str stem) " for " f))
+          projs (sort (distinct (keep #(second (re-matches #"^projects/([^/]+)/build\.zig$" %)) all-files)))
+          proj-probs
+          (mapcat
+           (fn [p]
+             (when-not (#{"malm" "virke"} p)
+               (let [prefix-src (str "projects/" p "/src/")
+                     prefix-nat (str "projects/" p "/native/")
+                     imports (sort (distinct
+                                    (for [f all-files
+                                          :when (and (str/ends-with? f ".zig")
+                                                     (or (str/starts-with? f prefix-src)
+                                                         (str/starts-with? f prefix-nat)))
+                                          :let [txt (slurp-rel root f)]
+                                          :when txt
+                                          [_ m] (re-seq #"@import\(\"(malm_[a-z0-9_]+)\"\)" txt)
+                                          :when (not= m "malm_rt")]
+                                      m)))]
+                 (when (seq imports)
+                   (let [bz (or (slurp-rel root (str "projects/" p "/build.zig")) "")
+                         zon (or (slurp-rel root (str "projects/" p "/build.zig.zon")) "")]
+                     (concat
+                      (when-not (str/includes? zon "\"deps/malm\"")
+                        [(str "projects/" p "/build.zig.zon: missing .malm = .{ .path = \"deps/malm\" } for " (str/join ", " imports))])
+                      (for [m imports :when (not (contains? exported m))]
+                        (str "projects/malm/build.zig: missing module " (pr-str m) " imported by projects/" p))
+                      (for [m imports :when (not (str/includes? bz (str "\"" m "\"")))]
+                        (str "projects/" p "/build.zig: missing import " (pr-str m)))))))))
+           projs)]
+      (vec (concat missing-ds missing-alg proj-probs)))))
+
 (defn problems
   "All metadata-sync lint problems across ROOT and tracked ALL-FILES."
   [root all-files]
@@ -132,4 +183,5 @@
                (zig-version-parity-problems root)
                (segel-malm-verify-problems root)
                (dendritic-feature-problems root all-files)
-               (control-plane-cutover-problems root))))
+               (control-plane-cutover-problems root)
+               (malm-zig-wiring-problems root all-files))))

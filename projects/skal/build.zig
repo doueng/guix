@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
     }).module("snabb");
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy });
     const virke_sgtg2 = b.dependency("virke_sgtg2", .{ .target = target, .optimize = optimize });
+    const malm = b.dependency("malm", .{ .target = target, .optimize = optimize });
     const sys = snabb.import_table.get("sys").?;
     const sgtg2 = virke_sgtg2.module("sgtg2");
 
@@ -50,6 +51,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sys", .module = sys },
             .{ .name = "sgtg2", .module = sgtg2 },
             .{ .name = "malm_rt", .module = virke.module("malm_rt") },
+            .{ .name = "malm_fuzzy", .module = malm.module("malm_fuzzy") },
             .{ .name = "width_core_malm", .module = width_core_malm },
             .{ .name = "embedded", .module = skal_src_mod },
         },
@@ -81,6 +83,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sys", .module = snabb_rel.import_table.get("sys").? },
             .{ .name = "sgtg2", .module = virke_sgtg2.module("sgtg2") },
             .{ .name = "malm_rt", .module = virke.module("malm_rt") },
+            .{ .name = "malm_fuzzy", .module = malm.module("malm_fuzzy") },
             .{ .name = "width_core_malm", .module = width_core_malm },
             .{ .name = "embedded", .module = bench_skal_src },
         },
@@ -95,7 +98,7 @@ pub fn build(b: *std.Build) void {
     });
 
     const test_step = b.step("test", "that skal reaches into no other project, and native/width.zig + native/sgtg2.zig tests");
-    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke" }));
+    test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke", "deps/malm" }));
 
     const sgtg2_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("native/sgtg2.zig"),

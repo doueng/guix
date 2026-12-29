@@ -61,6 +61,8 @@ pub fn build(b: *std.Build) void {
 fn addMalmImports(b: *std.Build, mod: *std.Build.Module, malm_rt: *std.Build.Module, malm: *std.Build.Dependency) void {
     mod.addImport("malm_dirty_clip", malm.module("malm_dirty_clip"));
     mod.addImport("malm_byte_ring", malm.module("malm_byte_ring"));
+    mod.addImport("malm_ring_grid", malm.module("malm_ring_grid"));
+    mod.addImport("malm_simd_ascii", malm.module("malm_simd_ascii"));
     for (malm_modules) |m| {
         mod.addImport(std.fs.path.stem(m[1]), b.createModule(.{
             .root_source_file = b.path(m[1]),
