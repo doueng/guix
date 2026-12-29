@@ -138,7 +138,7 @@
                                                "2. Implement adapter + isolated effect lane.\n"
                                                "3. Verify with DST + live dogfooding.")})
 
-              (str/includes? low "[ask]")
+              (and (str/includes? low "[ask]") (not (str/includes? low "owner answer:")))
               (on-settled {:output (str acc extra)
                            :summary "Needs one decision before continuing."
                            :question {:title (str "How should we proceed on " (or mission-title "this") "?")

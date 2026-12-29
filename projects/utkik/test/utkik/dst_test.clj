@@ -132,12 +132,39 @@
               6 (let [open-mids (vec (for [[id m] (:missions st) :when (= :open (get-in m [:gate :state]))] id))]
                   (when (seq open-mids)
                     (let [mid (nth open-mids (.nextInt rng (count open-mids)))
-                          was-awaiting? (= :awaiting-approval (get-in st [:missions mid :phase]))
-                          before-runs (count (get-in st [:missions mid :runs]))]
-                      (apply-sig! (sig/make-signal {:type :desk/message :at (next-ts) :data {:text (str "approve " mid)}}))
-                      (when was-awaiting?
-                        (is (> (count (get-in @state [:missions mid :runs])) before-runs))
-                        (swap! reached conj :plan-approved-same-mission)))))
+                          m (get-in st [:missions mid])
+                          gkind (get-in m [:gate :kind])
+                          was-awaiting? (= :awaiting-approval (:phase m))
+                          before-runs (count (:runs m))]
+                      (cond
+                        (and (= :approval gkind) was-awaiting? (zero? (.nextInt rng 3)))
+                        (do
+                          (apply-sig! (sig/make-signal {:type :desk/message :at (next-ts)
+                                                        :data {:text (str "revise " mid " simplify design")}}))
+                          (is (= :designing (get-in @state [:missions mid :phase])))
+                          (is (> (count (get-in @state [:missions mid :runs])) before-runs))
+                          (swap! reached conj :approval-revised))
+
+                        (and (= :triage gkind) (zero? (.nextInt rng 2)))
+                        (do
+                          (apply-sig! (sig/make-signal {:type :desk/message :at (next-ts)
+                                                        :data {:text (str "dismiss " mid)}}))
+                          (is (true? (get-in @state [:missions mid :archived])))
+                          (swap! reached conj :triage-dismissed-archived))
+
+                        (= :question gkind)
+                        (do
+                          (apply-sig! (sig/make-signal {:type :desk/message :at (next-ts)
+                                                        :data {:text (str "reply " mid " Option A")}}))
+                          (is (> (count (get-in @state [:missions mid :runs])) before-runs))
+                          (swap! reached conj :question-answered-resumed))
+
+                        :else
+                        (do
+                          (apply-sig! (sig/make-signal {:type :desk/message :at (next-ts) :data {:text (str "approve " mid)}}))
+                          (when was-awaiting?
+                            (is (> (count (get-in @state [:missions mid :runs])) before-runs))
+                            (swap! reached conj :plan-approved-same-mission)))))))
 
               7 (let [app-mids (vec (for [[id m] (:missions st)
                                           :let [g (:gate m)]
@@ -174,7 +201,9 @@
 
         (doseq [k [:ops-no-spawn :spawn-orchestrate :spawn-direct :steer-no-dup
                    :run-settled :result-shown :run-failed :open-gate-needs-you :multi-run-single-mission
-                   :queued-followup :plan-approved-same-mission :approval-required :cancelled-mission]]
+                   :queued-followup :plan-approved-same-mission :approval-revised
+                   :question-answered-resumed :triage-dismissed-archived
+                   :approval-required :cancelled-mission]]
           (is (contains? @reached k) (str "DST failed to reach state: " k)))
 
         (let [replayed (reduce model/fold model/empty-state (store/all-events db))]

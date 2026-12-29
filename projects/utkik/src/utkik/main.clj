@@ -226,12 +226,13 @@ usage:
         (first (filter #(and % (fs/exists? (fs/path % "resume.clj"))) cands)))))
 
 (defn inbox! [{:keys [data]}]
-  (let [env (cond-> (assoc (into {} (System/getenv)) "TERN_UTKIK" "inbox")
+  (let [tern-bin (or (not-empty (System/getenv "UTKIK_TERN_BIN")) "tern")
+        env (cond-> (assoc (into {} (System/getenv)) "TERN_UTKIK" "inbox")
               data (assoc "UTKIK_DATA_DIR" (str data)))]
     (if-let [lib (desktop-lib)]
       (do (classpath/add-classpath lib)
-          ((requiring-resolve 'resume/exec!) {:argv ["tern"] :env env :report {:argv ["utkik" "inbox"]} :arg0 "utkik"}))
-      (proc/exec {:env env} "tern"))))
+          ((requiring-resolve 'resume/exec!) {:argv [tern-bin] :env env :report {:argv ["utkik" "inbox"]} :arg0 "utkik"}))
+      (proc/exec {:env env} tern-bin))))
 
 (defn- parse-flags [args]
   (let [val-flags #{"--data" "--port" "--provider" "--url" "--source" "--actor" "--project"

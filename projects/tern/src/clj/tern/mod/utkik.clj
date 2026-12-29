@@ -11,7 +11,6 @@
             [tern.api :as t :refer [defcommand]]
             [tern.control :as control]
             [tern.design :as design]
-            [tern.doc :as doc]
             [tern.pair :as pair]
             [tern.utkik.client :as client]
             [tern.utkik.view :as v]))
@@ -21,7 +20,7 @@
 (def help-buf "*utkik help*")
 
 (defonce config
-  (atom {:overview-rows 13
+  (atom {:overview-rows 15
          :panes nil}))
 
 (defn panes? []
@@ -33,6 +32,7 @@
          :chat-view nil
          :mission nil
          :help? false
+         :help-from :overview
          :show-archived? false
          :show-sensors? false
          :filter nil
@@ -181,7 +181,8 @@
                  :overview (window-of overview-buf)
                  :chat (top-window)
                  nil)]
-    (tern.core/select-window! (:index w))))
+    (tern.core/select-window! (:index w))
+    (pair/after-key!)))
 
 (defn async!
   ([f] (async! f (fn [_])))
@@ -295,30 +296,119 @@
   (lay-out!)
   (redraw! :reset-top? true))
 
+(defn- gate-kind-of [m]
+  (or (some-> (get-in m [:gate :kind]) keyword) :approval))
+
 (defn- approve-gate! [m & [option-label]]
   (let [mid (:id m)
         ver (get-in m [:gate :version] 1)
+        gkind (gate-kind-of m)
+        action (if (#{:question :escalation} gkind) "reply" "approve")
         note (or option-label "")]
-    (t/message (str "approving " mid "…"))
+    (t/message (str (if (= "reply" action) "answering " "approving ") mid "…"))
     (async! #(client/signal! {:type :gate/resolve
                               :source :tern
                               :subject mid
-                              :data {:action "approve" :expected-version ver :text note}})
+                              :data {:action action :expected-version ver :text note}})
             (fn [resp]
               (when-let [st (:state resp)] (apply-state! st))
-              (t/message (one-line-summary (or (:reply resp) (str "approved " mid))))))))
+              (t/message (one-line-summary (or (:reply resp) (str "resolved " mid))))))))
 
-(defn- dismiss-gate! [m]
+(defn- dismiss-gate! [m & [reason]]
   (let [mid (:id m)
         ver (get-in m [:gate :version] 1)]
     (t/message (str "dismissing gate on " mid "…"))
     (async! #(client/signal! {:type :gate/resolve
                               :source :tern
                               :subject mid
-                              :data {:action "dismiss" :expected-version ver :text "Dismissed from Tern"}})
+                              :data {:action "dismiss" :expected-version ver :text (or reason "Dismissed from Tern")}})
             (fn [resp]
               (when-let [st (:state resp)] (apply-state! st))
               (t/message (one-line-summary (or (:reply resp) (str "dismissed " mid))))))))
+
+(defn- revise-approval! [m]
+  (let [mid (:id m)
+        notes (some-> (t/read-line* (str "Revision notes for " mid ": ")) str/trim)]
+    (when-not (str/blank? notes)
+      (t/message (str "requesting revision on " mid "…"))
+      (async! #(client/signal! {:type :mission/steer
+                                :source :tern
+                                :subject mid
+                                :data {:text (str "revise " mid ": " notes)}})
+              (fn [resp]
+                (when-let [st (:state resp)] (apply-state! st))
+                (t/message (one-line-summary (or (:reply resp) (str "revising " mid)))))))))
+
+(defn- pick-gate-option! [m label]
+  (let [gkind (gate-kind-of m)
+        low (str/lower-case (str label))]
+    (cond
+      (and (= :triage gkind) (re-find #"\b(?:dismiss|reject|skip)\b" low))
+      (dismiss-gate! m label)
+
+      (and (= :approval gkind) (re-find #"\b(?:revise|request changes|changes|reject)\b" low))
+      (revise-approval! m)
+
+      :else
+      (approve-gate! m label))))
+
+(defcommand utkik-compose "Ask a question or send a task directly to the Super-Agent Desk (i / c)." []
+  (let [prompt (if-let [mid (:mission @desk)]
+                 (str "Ask utkik (or 's' to steer " mid "): ")
+                 "Ask utkik: ")
+        text (some-> (t/read-line* prompt) str/trim)]
+    (when-not (str/blank? text)
+      (t/message "sending to utkik…")
+      (async! #(client/desk! text {:source "tern"})
+              (fn [resp]
+                (when-let [st (:state resp)] (apply-state! st))
+                (t/message (one-line-summary (or (:reply resp) "sent"))))))))
+
+(defcommand utkik-steer "Steer, follow-up, or reply directly on the mission under cursor or focused Mission (s)." []
+  (if-let [mid (mission-here)]
+    (let [m (v/mission-by-id (:state @desk) mid)
+          open? (v/gate-open? m)
+          gkind (when open? (gate-kind-of m))
+          prompt (cond
+                   (= :approval gkind) (str "Revise " mid " plan: ")
+                   (#{:question :escalation} gkind) (str "Answer " mid ": ")
+                   :else (str "Steer " mid ": "))
+          text (some-> (t/read-line* prompt) str/trim)]
+      (when-not (str/blank? text)
+        (t/message (str "sending to " mid "…"))
+        (async! #(client/signal! {:type :mission/steer
+                                  :source :tern
+                                  :subject mid
+                                  :data {:text text}})
+                (fn [resp]
+                  (when-let [st (:state resp)] (apply-state! st))
+                  (t/message (one-line-summary (or (:reply resp) (str "updated " mid))))))))
+    (t/message "no mission to steer")))
+
+(defcommand utkik-reply "Reply to an open question gate or request revisions on an approval gate (r)." []
+  (if-let [m (open-gate-mission-here)]
+    (let [mid (:id m)
+          gkind (gate-kind-of m)]
+      (if (= :approval gkind)
+        (revise-approval! m)
+        (let [text (some-> (t/read-line* (str "Reply to " mid ": ")) str/trim)]
+          (when-not (str/blank? text)
+            (approve-gate! m text)))))
+    (t/message "no open gate to reply to")))
+
+(defcommand utkik-archive "Archive the mission under cursor (or reopen if archived) (a)." []
+  (if-let [mid (mission-here)]
+    (let [m (v/mission-by-id (:state @desk) mid)
+          archived? (boolean (:archived m))
+          sig-type (if archived? :mission/reopen :mission/archive)]
+      (t/message (str (if archived? "reopening " "archiving ") mid "…"))
+      (async! #(client/signal! {:type sig-type :source :tern :subject mid :data {}})
+              (fn [resp]
+                (when-let [st (:state resp)] (apply-state! st))
+                (when (and (not archived?) (= mid (:mission @desk)))
+                  (return-to-desk!))
+                (t/message (one-line-summary (or (:reply resp) (str (if archived? "reopened " "archived ") mid)))))))
+    (t/message "no mission to archive")))
 
 (defcommand utkik-ret "Open the mission under cursor, pick a gate option, or toggle a section (RET)." []
   (let [t (target-here)]
@@ -327,7 +417,7 @@
       :gate (open-mission! (:mission-id t))
       :option (when-let [m (v/mission-by-id (:state @desk) (:mission-id t))]
                 (if (v/gate-open? m)
-                  (approve-gate! m (:label t))
+                  (pick-gate-option! m (:label t))
                   (open-mission! (:mission-id t))))
       :archived-toggle (do (swap! desk update :show-archived? not) (draw-overview!))
       :sensors-toggle (do (swap! desk update :show-sensors? not) (draw-overview!))
@@ -347,14 +437,34 @@
     (dismiss-gate! m)
     (t/message "no open gate to dismiss")))
 
+(defn- focused-open-gate-mission []
+  (let [st (:state @desk)
+        t (target-here)]
+    (cond
+      ;; 1. Currently viewing a Mission Detail with an open gate
+      (when-let [m (v/mission-by-id st (:mission @desk))]
+        (when (v/gate-open? m) m))
+      (v/mission-by-id st (:mission @desk))
+
+      ;; 2. Cursor is explicitly on a gate or option row
+      (#{:gate :option} (:kind t))
+      (when-let [m (v/mission-by-id st (:mission-id t))]
+        (when (v/gate-open? m) m))
+
+      ;; 3. Cursor in Overview is NOT on a non-gated mission row -> first open gate
+      (and (current? overview-buf) (not= :mission (:kind t)))
+      (first (filter #(and (not (:archived %)) (v/gate-open? %)) (:missions st)))
+
+      :else nil)))
+
 (defn- pick-number! [n]
-  (let [m (open-gate-mission-here)
+  (let [m (focused-open-gate-mission)
         opts (when m (vec (get-in m [:gate :options])))]
     (cond
       (and m (<= 1 n (count opts)))
       (let [opt (nth opts (dec n))
             lbl (if (map? opt) (or (:label opt) (:text opt) (str opt)) (str opt))]
-        (approve-gate! m lbl))
+        (pick-gate-option! m lbl))
 
       (v/mission-by-id (:state @desk) (str "M" n))
       (open-mission! (str "M" n))
@@ -414,8 +524,13 @@
               (when-let [st (:state resp)] (apply-state! st))
               (t/message (str "utkik accept-mode: " (name nxt)))))))
 
-(defcommand utkik-filter "Cycle provider filter on Missions (f)." []
-  (let [nxt (v/next-filter (:filter @desk))]
+(defcommand utkik-filter "Cycle provider filter across providers present in missions (f)." []
+  (let [present (set (keep #(let [p (v/mission-provider %)] (when (not= "—" p) (keyword p)))
+                           (get-in @desk [:state :missions])))
+        choices (into [nil] (filter present (rest v/provider-filters)))
+        cur (:filter @desk)
+        i (.indexOf ^java.util.List choices cur)
+        nxt (get choices (mod (inc (if (neg? i) -1 i)) (count choices)))]
     (swap! desk assoc :filter nxt)
     (draw-overview!)
     (badge!)
@@ -435,6 +550,7 @@
       (let [nxt (if (pos? dir)
                   (or (first (filter #(> % cur) lines)) (first lines))
                   (or (last (filter #(< % cur) lines)) (last lines)))]
+        (focus! :overview)
         (when-let [w (window-of overview-buf)]
           (in-window w #(tern.core/set-cursor! (tern.core/pos nxt 0))))))))
 
@@ -451,7 +567,11 @@
 
 (defcommand utkik-quit "Return to Conversation from Mission/Help, or quit Utkik (q)." []
   (cond
-    (:help? @desk) (do (swap! desk assoc :help? false) (lay-out!) (draw-chat!))
+    (:help? @desk) (let [back (:help-from @desk :overview)]
+                     (swap! desk assoc :help? false)
+                     (lay-out!)
+                     (draw-chat!)
+                     (focus! back))
     (:mission @desk) (return-to-desk!)
     (standalone?) (t/ex! (if (some #(and (:dirty %) (not (:scratch %))) (tern.core/buffers)) "qa" "qa!"))
     :else (do (unlisten!)
@@ -464,6 +584,11 @@
 
 (def view-keys
   [["RET" "utkik-ret"]
+   ["i" "utkik-compose"]
+   ["c" "utkik-compose"]
+   ["s" "utkik-steer"]
+   ["r" "utkik-reply"]
+   ["a" "utkik-archive"]
    ["o" "utkik-other-pane"]
    ["TAB" "utkik-other-pane"]
    ["M-o" "utkik-other-pane"]
@@ -486,29 +611,10 @@
    ["q" "utkik-quit"]])
 
 (defcommand utkik-help "Show Utkik Super-Agent Desk keybindings (g ?)." []
-  (let [lines ["* [utkik] Super-Agent Desk Keys  q closes"
-               ""
-               "** Minimal 2-Pane Layout"
-               "  Top     *utkik chat*     — scrollable Conversation (or Mission Detail on RET)"
-               "  Bottom  *utkik overview* — pinned Fleet, Policy, Gates, Missions (Kaj-paired pane)"
-               "  Input   Cmd+i popup      — send messages / screenshots from anywhere"
-               ""
-               "** Keys"
-               "  RET       Open mission / pick gate option / toggle section"
-               "  o / TAB   Switch focus between Conversation and Overview"
-               "  M-j / M-k Scroll top Conversation/Mission pane from Overview"
-               "  A / D     Approve / dismiss open gate"
-               "  1-9       Pick gate option N (or open mission M<N>)"
-               "  x / R     Cancel mission / retry stuck (auto-routes best provider)"
-               "  S         Sync external agy/varv fleet sensors (silent)"
-               "  f / F     Cycle provider filter / search missions"
-               "  n / p     Next / previous gate or mission"
-               "  g m       Cycle inferred accept-mode (off/observe/auto)"
-               "  g r       Manual refresh"
-               "  0 / q     Back to Conversation (or quit)"]
-        text (str/join "\n" lines)]
-    (swap! desk assoc :help? true)
-    (show-glass! help-buf text :doc (doc/org-blocks lines) :cursor-line 0 :reset-top? true)
+  (let [rendered (v/help-view)
+        from (if (current? overview-buf) :overview :chat)]
+    (swap! desk assoc :help? true :help-from from)
+    (show-glass! help-buf (:text rendered) :doc (:doc rendered) :cursor-line 0 :reset-top? true)
     (lay-out!)
     (focus! :chat)))
 

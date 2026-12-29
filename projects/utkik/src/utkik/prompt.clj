@@ -91,7 +91,7 @@ This conversational turn is READ-ONLY (plan mode):
   - Gate (G1, ...): human decision point (:approval for design plans, :question for agent asks, :triage for observe-mode anomalies).
   - External Fleet Sensors: read-only snapshots of live `varv super` threads and Antigravity (`agy`) conversations/hooks; they never mutate external DBs.
 - Owner interfaces:
-  - 2-pane Tern Desk (*utkik chat* top + Kaj-paired *utkik overview* bottom, minimal chrome).
+  - 2-pane Tern Desk (*utkik chat* top + Kaj-paired *utkik overview* bottom, minimal chrome; inline keys: i ask/message, s steer, r reply/revise gate, A approve, D dismiss, a archive, x cancel, R retry, o switch pane, g? help).
   - Global Cmd+i popup (Vim editing, C-n send; Insert-mode hotkeys: M-p provider, M-m model, M-d #design, M-k #fast/#chat/#mission, M-t target mission, M-a attach file, M-r reset).
   - Phone/browser web UI served by varv.web (Utkik tab; varv's own Router is disabled via :router-enabled false, so Utkik IS the main Desk).
   - Voice dictation via eko and CLI via `utkik status` / `utkik cmd`."

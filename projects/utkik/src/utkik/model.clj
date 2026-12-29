@@ -202,7 +202,9 @@
                  :output ""
                  :error nil
                  :external-ref nil}
-            tag (str (name provider) (when model (str "/" model)) " · " (name (or role :worker)))]
+            tag (str (name provider) (when model (str "/" model)) " · " (name (or role :worker)))
+            p-line (str/trim (str/replace (str prompt) #"\s+" " "))
+            p-short (if (> (count p-line) 140) (str (subs p-line 0 139) "…") p-line)]
         (-> s
             (update-in [:missions subject]
                        (fn [m]
@@ -211,7 +213,7 @@
                                (update :runs conj run)
                                (assoc :active-run-id run-id :updated-at at)
                                (add-timeline {:at at :kind :run-start :from :utkik :run-id run-id :provider provider
-                                              :text (str "Started " run-id " [" tag "]: " prompt
+                                              :text (str "Started " run-id " [" tag "]: " p-short
                                                          (when route-reason (str " (" route-reason ")")))})))))
             (update :next-run #(max (inc (or % 1)) (inc (or (parse-long (subs run-id 1)) 0))))))
 
@@ -538,7 +540,7 @@
         ;; Only bind a mission target when addressed at the start or in a short single-line command
         m-ref-raw (or (some-> (re-find #"(?i)^@?(M\d+)\b" t) second str/upper-case)
                       (when single-line?
-                        (some-> (re-find #"(?i)^/?(?:show|open|inspect|detail|details|timeline|runs|approve|lgtm|ship|accept|dismiss|reject|skip|cancel|stop|kill|abort|retry|restart|rerun|reopen|unarchive|archive)\s+@?(M\d+)\b" t)
+                        (some-> (re-find #"(?i)^/?(?:show|open|inspect|detail|details|timeline|runs|approve|lgtm|ship|accept|dismiss|reject|skip|revise|answer|reply|cancel|stop|kill|abort|retry|restart|rerun|reopen|unarchive|archive)\s+@?(M\d+)\b" t)
                                 second str/upper-case)))
         m-ref (when (contains? mission-ids m-ref-raw) m-ref-raw)
         [_ p-str m-str] (re-find #"(?i)@(replay|agy|varv|claude|pi)(?:/([a-z0-9._/-]+))?\b" t)
@@ -759,9 +761,14 @@
               gres (core/step-gate (:state gate) (:kind gate) action (:version gate) (:version gate) owner?)]
           (when-let [e (:error gres)]
             (throw (ex-info (str "Gate refused (" (name e) "): " mid) {:error e})))
-          (let [e-gate (ev signal :gate/resolved mid {:state (:ok gres) :action action :text (:clean parsed)})
-                s0 (apply-events state [e-gate])]
-            (if (and (= :resolved (:ok gres)) (= :awaiting-approval (:phase m)))
+          (let [answer-text (str/trim (str/replace (str (:clean parsed))
+                                                   #"(?i)^/?(?:approve|lgtm|ship|accept|dismiss|reject|skip|answer|reply)\s*(?:@?M\d+)?\s*[:,-]?\s*" ""))
+                e-gate (ev signal :gate/resolved mid {:state (:ok gres) :action action
+                                                      :text (when-not (str/blank? answer-text) answer-text)})
+                s0 (apply-events state [e-gate])
+                verb (case action :approve "Approved" :dismiss "Dismissed" :reply "Answered" (str/capitalize (name action)))]
+            (cond
+              (and (= :resolved (:ok gres)) (= :awaiting-approval (:phase m)))
               (let [mres (core/step-mission (:phase m) :approve-plan owner?)]
                 (when-let [e (:error mres)]
                   (throw (ex-info (str "Mission transition refused: " (name e)) {:error e})))
@@ -771,11 +778,9 @@
                       impl-prov (or (:provider parsed)
                                     (when (= :replay def-p) :replay)
                                     (get-in state [:policy :implementer-provider]))
-                      owner-note (str/trim (str/replace (str (:clean parsed))
-                                                        #"(?i)^(?:approve|lgtm|ship|accept)\s*(?:@?M\d+)?\s*[:,-]?\s*" ""))
                       prompt (str "Implement the approved plan for " mid " (" (:title m) ").\n"
                                   (when-let [sp (:spec gate)] (str "Plan:\n" sp "\n"))
-                                  (when-not (str/blank? owner-note) (str "Owner note: " owner-note)))
+                                  (when-not (str/blank? answer-text) (str "Owner note: " answer-text)))
                       {:keys [state events directives run-id provider]}
                       (start-run-for-mission s1 signal mid {:provider impl-prov :role :implementer :prompt prompt})
                       reply (str "Approved " mid " -> dispatched " run-id " [" (name provider) "] on same mission.")
@@ -783,20 +788,84 @@
                       s2 (apply-events state [e-d])]
                   {:state s2 :events (vec (concat [e-gate e-ph] events [e-d]))
                    :directives directives :reply reply}))
-              (let [reply (str (str/capitalize (name action)) "d gate on " mid ".")
+
+              (and (= :resolved (:ok gres)) (= :triage (:kind gate)))
+              (let [mres (core/step-mission (:phase m) :start-run owner?)
+                    e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "triage accepted"}))
+                    s1 (if e-ph (apply-events s0 [e-ph]) s0)
+                    {:keys [state events directives run-id provider]}
+                    (start-run-for-mission s1 signal mid {:provider (:provider parsed) :role :worker :prompt (:title m)})
+                    reply (str "Accepted " mid " -> started " run-id " [" (name provider) "]")
+                    e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                    s2 (apply-events state [e-d])]
+                {:state s2
+                 :events (vec (concat [e-gate] (when e-ph [e-ph]) events [e-d]))
+                 :directives directives
+                 :reply reply})
+
+              (and (= :dismissed (:ok gres)) (= :triage (:kind gate)))
+              (let [e-arch (ev signal :mission/archived mid {:archived true})
+                    reply (str "Dismissed & archived " mid ".")
+                    e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                    s1 (apply-events s0 [e-arch e-d])]
+                {:state s1 :events [e-gate e-arch e-d] :directives [] :reply reply})
+
+              (and (= :resolved (:ok gres)) (contains? #{:question :escalation} (:kind gate)))
+              (let [last-r (last (:runs m))
+                    reply-body (if (str/blank? answer-text) "Proceed with recommended option" answer-text)
+                    prompt (str "Continue " mid " (" (:title m) ").\n"
+                                "Question: " (:title gate) "\n"
+                                "Owner answer: " reply-body)
+                    mres (core/step-mission (:phase m) :start-run owner?)
+                    e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "question answered"}))
+                    s1 (if e-ph (apply-events s0 [e-ph]) s0)
+                    {:keys [state events directives run-id provider]}
+                    (start-run-for-mission s1 signal mid {:provider (or (:provider parsed) (:provider last-r))
+                                                          :model (:model parsed)
+                                                          :role (or (:role last-r) :worker)
+                                                          :prompt prompt})
+                    reply (str "Answered " mid " (" reply-body ") -> resumed " run-id " [" (name provider) "].")
+                    e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                    s2 (apply-events state [e-d])]
+                {:state s2
+                 :events (vec (concat [e-gate] (when e-ph [e-ph]) events [e-d]))
+                 :directives directives
+                 :reply reply})
+
+              :else
+              (let [reply (str verb " gate on " mid ".")
                     e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
                     s1 (apply-events s0 [e-d])]
-                (if (and (= :resolved (:ok gres)) (= :triage (:kind gate)))
-                  (let [mres (core/step-mission (:phase m) :start-run owner?)
-                        e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "triage accepted"}))
-                        s2 (if e-ph (apply-events s1 [e-ph]) s1)
-                        {:keys [state events directives run-id provider]}
-                        (start-run-for-mission s2 signal mid {:provider (:provider parsed) :role :worker :prompt (:title m)})]
-                    {:state state
-                     :events (vec (concat [e-gate e-d] (when e-ph [e-ph]) events))
-                     :directives directives
-                     :reply (str "Accepted " mid " -> started " run-id " [" (name provider) "]")})
-                  {:state s1 :events [e-gate e-d] :directives [] :reply reply})))))
+                {:state s1 :events [e-gate e-d] :directives [] :reply reply}))))
+
+        (and open-gate? (= :approval (:kind gate)) (= :awaiting-approval (:phase m)))
+        (let [gres (core/step-gate (:state gate) :approval :dismiss (:version gate) (:version gate) owner?)]
+          (when-let [e (:error gres)]
+            (throw (ex-info (str "Gate refused (" (name e) "): " mid) {:error e})))
+          (let [mres (core/step-mission (:phase m) :start-design owner?)]
+            (when-let [e (:error mres)]
+              (throw (ex-info (str "Mission transition refused: " (name e)) {:error e})))
+            (let [feedback (str/trim (str/replace (str (:clean parsed)) #"(?i)^(?:@?M\d+\s*)?/?(?:revise|changes?)\s*(?:@?M\d+)?\s*[:,-]?\s*" ""))
+                  feedback (if (str/blank? feedback) "Revise the proposed plan" feedback)
+                  e-gate (ev signal :gate/resolved mid {:state (:ok gres) :action :dismiss :text feedback})
+                  e-ph (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason "revision requested"})
+                  s1 (apply-events state [e-gate e-ph])
+                  def-p (get-in state [:policy :default-provider])
+                  arch-p (or (:provider parsed)
+                             (when (= :replay def-p) :replay)
+                             (get-in state [:policy :architect-provider]))
+                  prompt (str "Revise the plan for " mid " (" (:title m) ").\n"
+                              (when-let [sp (:spec gate)] (str "Previous plan:\n" sp "\n"))
+                              "Owner revision notes: " feedback)
+                  {:keys [state events directives run-id provider]}
+                  (start-run-for-mission s1 signal mid {:provider arch-p :model (:model parsed) :role :architect :prompt prompt})
+                  reply (str "Revising " mid " -> dispatched " run-id " [" (name provider) " · architect].")
+                  e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
+                  s2 (apply-events state [e-d])]
+              {:state s2
+               :events (vec (concat [e-gate e-ph] events [e-d]))
+               :directives directives
+               :reply reply})))
 
         :else
         (let [ar (active-run m)
@@ -1163,7 +1232,7 @@
                   {:keys [run-id provider error]} (:data signal)
                   e-f (ev signal :run/failed mid (:data signal))
                   mres (core/step-mission (:phase m) :fail-run false)
-                  e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres) :reason error}))
+                  e-ph (when (:ok mres) (ev signal :mission/phase-changed mid {:phase (:ok mres)}))
                   reply (str "✖ " mid " failed (" run-id " [" (name provider) "]): " error)
                   e-d (ev signal :desk/entry nil {:from :utkik :mission-id mid :text reply})
                   s1 (apply-events s0 (remove nil? [e-f e-ph e-d]))]

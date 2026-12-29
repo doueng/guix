@@ -85,7 +85,8 @@
                              :title (str "Decision for M" (inc i))
                              :details "Review plan before applying"
                              :spec "1. Edit\n2. Verify"
-                             :options opts}))))
+                             :options opts
+                             :recommended (when (seq opts) 1)}))))
 
 (def gen-state
   (gen/let [n (gen/choose 0 8)
@@ -145,6 +146,10 @@
               (saw! :has-archived-expanded (and (seq archived) show-arch))
               (saw! :has-provider-filter (some? fprov))
               (saw! :has-conversation (seq (:desk st)))
+              (saw! :cancelled-not-done
+                    (some #(and (= :cancelled (:phase %)) (= :quiet (:attention %))
+                                (not= :done (v/mission-tone %)))
+                          (:missions st)))
               (and (covers? ov-doc (count ov-lines))
                    (covers? ch-doc (count ch-lines))
                    (every? #(<= 0 % (dec (count ov-lines))) (keys ov-targets))
@@ -155,7 +160,7 @@
                       (boolean (some #(= :archived-toggle (:kind %)) (vals ov-targets))))
                    (every? #(<= (count %) 11) row-blocks))))
           20261228)
-  (reached? [:has-gated :has-archived-collapsed :has-archived-expanded :has-provider-filter :has-conversation]))
+  (reached? [:has-gated :has-archived-collapsed :has-archived-expanded :has-provider-filter :has-conversation :cancelled-not-done]))
 
 (deftest mission-view-doc-coverage-and-gate-options
   (holds? 100
@@ -163,16 +168,26 @@
             (let [m (first (:missions st))
                   mid (or (:id m) "M99")
                   {:keys [lines doc targets]} (v/mission-view st mid {:now-ms now-ms})
-                  opt-blocks (filter #(= "option" (first %)) doc)]
+                  opt-blocks (filter #(= "option" (first %)) doc)
+                  legend-blocks (filter #(= "legend" (first %)) doc)
+                  has-rec? (and m (v/gate-open? m) (seq (get-in m [:gate :options])))]
               (saw! :missing-mission (nil? m))
               (saw! :open-gate-mission (and m (v/gate-open? m)))
+              (saw! :recommended-marked (and has-rec? (some #(pos? (bit-and 1 (nth % 5))) opt-blocks)))
               (and (covers? doc (count lines))
                    (every? #(<= 0 % (dec (count lines))) (keys targets))
+                   (<= (count legend-blocks) (if (and m (v/gate-open? m)) 2 1))
                    (if (and m (v/gate-open? m))
                      (= (count (get-in m [:gate :options])) (count opt-blocks))
                      (empty? opt-blocks)))))
           20261229)
-  (reached? [:missing-mission :open-gate-mission]))
+  (reached? [:missing-mission :open-gate-mission :recommended-marked])
+  (let [{:keys [lines doc]} (v/help-view)
+        chat-doc (:doc (v/chat-view {:desk [{:at now-ms :from :utkik :text "Fleet: M4 failed yesterday"}
+                                            {:at now-ms :from :utkik :text "✖ M4 failed (R4): boom"}]} {}))]
+    (is (covers? doc (count lines)))
+    (is (some #(= "kv" (first %)) doc))
+    (is (= ["utkik" "error"] (mapv #(nth % 8) (filter #(= "progress" (first %)) chat-doc))))))
 
 ;; Thin real-boundary integration test: HTTP JSON + chunked SSE against ServerSocket
 (deftest http-and-chunked-sse-client-boundary
