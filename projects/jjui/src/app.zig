@@ -89,11 +89,6 @@ pub const ConfirmCallback = enum {
     annotation_discard,
 };
 
-pub const GitSubmode = enum {
-    menu,
-    push,
-};
-
 pub const App = struct {
     alloc: std.mem.Allocator,
     cfg: config.Config,
@@ -178,8 +173,10 @@ pub const App = struct {
     bookmarks_cursor: u32 = 0,
     remotes: std.ArrayList([]u8) = .empty,
     remote_idx: usize = 0,
-    git_submode: GitSubmode = .menu,
-    git_cursor: usize = 0,
+    git_cursor: u32 = 0,
+    git_push_bookmarks: std.ArrayList(parser.GitPushBookmark) = .empty,
+    git_push_cursor: u32 = 0,
+    git_push_scroll: u32 = 0,
 
     // Annotation review view
     annot_rev_idx: usize = 0,
@@ -333,6 +330,8 @@ pub const App = struct {
         self.evolog_rows.deinit(self.alloc);
         self.clearBookmarks();
         self.bookmarks.deinit(self.alloc);
+        self.clearGitPushBookmarks();
+        self.git_push_bookmarks.deinit(self.alloc);
         self.clearRemotes();
         self.remotes.deinit(self.alloc);
         self.clearAnnotFiles();
@@ -654,7 +653,7 @@ pub const App = struct {
         const cache_key: ?[]const u8 = std.fmt.bufPrint(
             &key_buf,
             "{d}|{d}|{s}|{s}|{s}|{s}",
-            .{ @intFromEnum(view), @intFromEnum(self.overlay), repl.operation_id, repl.commit_id, repl.file, repl.preview_width },
+            .{ @backingInt(view), @backingInt(self.overlay), repl.operation_id, repl.commit_id, repl.file, repl.preview_width },
         ) catch null;
 
         if (cache_key) |ck| {
@@ -781,11 +780,15 @@ pub const App = struct {
     }
 
     fn handleKey(self: *App, k: term_mod.KeyEvent) void {
-        // Git push submode direct single-key shortcuts (`b`, `a`, `t`, `c`)
-        if (self.overlay == .git and self.git_submode == .push and k.kind == .char and !k.ctrl and !k.alt) {
-            if (k.ch == 'b' or k.ch == 'a' or k.ch == 't' or k.ch == 'c') {
-                self.executeGitPush(@intCast(k.ch));
-                return;
+        // Git push bookmark list quick numeric shortcuts 1-9 (when nothing is multi-selected)
+        if (self.overlay == .git_push and k.kind == .char and !k.ctrl and !k.alt and k.ch >= '1' and k.ch <= '9') {
+            if (!self.hasSelectedGitPushBookmarks()) {
+                const idx: u32 = k.ch - '1';
+                if (idx < self.git_push_bookmarks.items.len) {
+                    self.git_push_cursor = idx;
+                    self.executeGitPushSelected();
+                    return;
+                }
             }
         }
         // Choose ordered numeric shortcuts 1-9
@@ -1033,9 +1036,7 @@ pub const App = struct {
             .bm_forget => self.execBookmarkOp("forget"),
             .bm_track => self.execBookmarkTrack(true),
             .bm_untrack => self.execBookmarkTrack(false),
-            .git_push => {
-                self.git_submode = .push;
-            },
+            .git_push => self.openGitPushModal(),
             .git_fetch => self.executeGitFetch(),
             .cycle_remote => {
                 if (self.remotes.items.len > 0) self.remote_idx = (self.remote_idx + 1) % self.remotes.items.len;
@@ -1127,7 +1128,6 @@ pub const App = struct {
             .close_overlay => {
                 const was_details = (self.overlay == .details);
                 self.overlay = .none;
-                self.git_submode = .menu;
                 if (was_details and self.preview_visible) self.refreshPreview();
             },
             .pop_view => {
@@ -1161,7 +1161,17 @@ pub const App = struct {
             return;
         }
         if (self.overlay == .git) {
-            self.git_cursor = if (delta > 0) 1 else 0;
+            self.git_cursor = if (delta > 0) nav_core.move_down(2, self.git_cursor) else nav_core.move_up(2, self.git_cursor);
+            return;
+        }
+        if (self.overlay == .git_push) {
+            const n: u32 = @intCast(self.git_push_bookmarks.items.len);
+            if (is_page) {
+                const step: u32 = @intCast(@abs(delta));
+                self.git_push_cursor = if (delta > 0) nav_core.page_down(n, self.git_push_cursor, step) else nav_core.page_up(n, self.git_push_cursor, step);
+            } else {
+                self.git_push_cursor = if (delta > 0) nav_core.move_down(n, self.git_push_cursor) else nav_core.move_up(n, self.git_push_cursor);
+            }
             return;
         }
         if (self.overlay == .target_picker or self.overlay == .file_search) {
@@ -1230,6 +1240,10 @@ pub const App = struct {
     }
 
     fn handleGoEdge(self: *App, bottom: bool) void {
+        if (self.overlay == .git_push) {
+            self.git_push_cursor = if (bottom) nav_core.go_to_bottom(@intCast(self.git_push_bookmarks.items.len)) else 0;
+            return;
+        }
         switch (self.topView()) {
             .revisions => {
                 self.rev_cursor = if (bottom) nav_core.go_to_bottom(@intCast(self.revisions.items.len)) else 0;
@@ -1248,6 +1262,12 @@ pub const App = struct {
     }
 
     fn handleToggleSelect(self: *App) void {
+        if (self.overlay == .git_push) {
+            if (self.git_push_cursor < self.git_push_bookmarks.items.len) {
+                self.git_push_bookmarks.items[self.git_push_cursor].selected = !self.git_push_bookmarks.items[self.git_push_cursor].selected;
+            }
+            return;
+        }
         if (self.overlay == .details) {
             if (self.details_cursor < self.details_files.items.len) {
                 self.details_files.items[self.details_cursor].selected = !self.details_files.items[self.details_cursor].selected;
@@ -1324,12 +1344,9 @@ pub const App = struct {
             .choose => self.applyChoose(),
             .confirm, .inline_describe_confirm, .annotation_confirm => self.executeConfirm(),
             .git => {
-                if (self.git_submode == .menu) {
-                    if (self.git_cursor == 0) self.git_submode = .push else self.executeGitFetch();
-                } else {
-                    self.executeGitPush('b');
-                }
+                if (self.git_cursor == 0) self.openGitPushModal() else self.executeGitFetch();
             },
+            .git_push => self.executeGitPushSelected(),
             .exec_jj => self.execCustomJj(),
             .exec_shell => self.execCustomShell(),
             .annotation_editor => self.saveAnnotationEditor(),
@@ -1897,12 +1914,43 @@ pub const App = struct {
 
     fn openGitModal(self: *App) void {
         self.loadRemotes();
-        self.git_submode = .menu;
         self.git_cursor = 0;
         self.overlay = .git;
     }
 
-    fn executeGitPush(self: *App, mode: u8) void {
+    fn openGitPushModal(self: *App) void {
+        if (self.remotes.items.len == 0) self.loadRemotes();
+        const tmpl = "name ++ \"\\t\" ++ if(remote, remote, \".\") ++ \"\\t\" ++ present ++ \"\\t\" ++ tracked ++ \"\\t\" ++ conflict ++ \"\\t\" ++ synced ++ \"\\t\" ++ if(normal_target, normal_target.commit_id().shortest() ++ \"\\t\" ++ normal_target.description().first_line(), \"\\t\") ++ \"\\n\"";
+        const res = self.runner.runJj(&.{ "bookmark", "list", "-a", "--template", tmpl, "--color", "never", "--ignore-working-copy" }) catch return;
+        defer res.deinit(self.alloc);
+        self.clearGitPushBookmarks();
+        self.git_push_bookmarks = parser.parseGitPushBookmarksOutput(self.alloc, res.stdout) catch .empty;
+        self.git_push_cursor = 0;
+        self.git_push_scroll = 0;
+        if (self.currentCommit()) |c| {
+            for (self.git_push_bookmarks.items, 0..) |b, i| {
+                if (b.present and b.commit_id.len > 0 and std.mem.eql(u8, b.commit_id, c.commit_id)) {
+                    self.git_push_cursor = @intCast(i);
+                    break;
+                }
+            }
+        }
+        self.overlay = .git_push;
+    }
+
+    fn hasSelectedGitPushBookmarks(self: *const App) bool {
+        for (self.git_push_bookmarks.items) |b| {
+            if (b.selected) return true;
+        }
+        return false;
+    }
+
+    fn executeGitPushSelected(self: *App) void {
+        if (self.git_push_bookmarks.items.len == 0) {
+            self.overlay = .none;
+            self.setFlash("no bookmarks to push", true);
+            return;
+        }
         const rem = self.currentRemote();
         var args: std.ArrayList([]const u8) = .empty;
         defer args.deinit(self.alloc);
@@ -1912,46 +1960,48 @@ pub const App = struct {
             owned_args.deinit(self.alloc);
         }
         args.appendSlice(self.alloc, &.{ "git", "push", "--remote", rem }) catch return;
-        switch (mode) {
-            'a' => args.append(self.alloc, "--all") catch {},
-            't' => args.append(self.alloc, "--tracked") catch {},
-            'c' => {
-                if (self.currentCommit()) |c| args.appendSlice(self.alloc, &.{ "--change", c.effectiveId() }) catch {};
-            },
-            else => {
-                if (self.currentCommit()) |c| {
-                    // Push all local bookmarks pointing at the current revision via `--bookmark exact:"..."`
-                    var added_bm = false;
-                    if (self.runner.runJj(&.{ "log", "-r", c.effectiveId(), "--no-graph", "--color", "never", "--quiet", "--ignore-working-copy", "-T", "local_bookmarks.map(|b| b.name() ++ \"\\n\").join(\"\")" })) |bres| {
-                        defer bres.deinit(self.alloc);
-                        var it = std.mem.splitScalar(u8, bres.stdout, '\n');
-                        while (it.next()) |raw| {
-                            const bm = std.mem.trim(u8, raw, " \t\r");
-                            if (bm.len == 0) continue;
-                            const esc = jj.escapeExact(self.alloc, bm) catch continue;
-                            owned_args.append(self.alloc, esc) catch {
-                                self.alloc.free(esc);
-                                continue;
-                            };
-                            args.appendSlice(self.alloc, &.{ "--bookmark", esc }) catch {};
-                            added_bm = true;
-                        }
-                    } else |_| {}
-                    if (!added_bm) {
-                        args.appendSlice(self.alloc, &.{ "-r", c.effectiveId() }) catch {};
-                    }
-                }
-            },
+
+        var pushed_count: usize = 0;
+        var single_name: []const u8 = "";
+        const use_selected = self.hasSelectedGitPushBookmarks();
+        if (use_selected) {
+            for (self.git_push_bookmarks.items) |b| {
+                if (!b.selected) continue;
+                const esc = jj.escapeExact(self.alloc, b.name) catch continue;
+                owned_args.append(self.alloc, esc) catch {
+                    self.alloc.free(esc);
+                    continue;
+                };
+                args.appendSlice(self.alloc, &.{ "--bookmark", esc }) catch {};
+                single_name = b.name;
+                pushed_count += 1;
+            }
+        } else if (self.git_push_cursor < self.git_push_bookmarks.items.len) {
+            const b = &self.git_push_bookmarks.items[self.git_push_cursor];
+            const esc = jj.escapeExact(self.alloc, b.name) catch return;
+            owned_args.append(self.alloc, esc) catch {
+                self.alloc.free(esc);
+                return;
+            };
+            args.appendSlice(self.alloc, &.{ "--bookmark", esc }) catch return;
+            single_name = b.name;
+            pushed_count = 1;
         }
+        if (pushed_count == 0) return;
+
         self.recordCommand("jj git push");
         const res = self.runner.runJj(args.items) catch return;
         defer res.deinit(self.alloc);
         self.overlay = .none;
-        self.git_submode = .menu;
         if (!res.ok()) {
             self.setFlash(if (res.stderr.len > 0) res.stderr else "Git process failed", true);
         } else {
-            self.setFlash("pushed", false);
+            var fbuf: [192]u8 = undefined;
+            const msg = if (pushed_count == 1)
+                std.fmt.bufPrint(&fbuf, "pushed {s}", .{single_name}) catch "pushed"
+            else
+                std.fmt.bufPrint(&fbuf, "pushed {d} bookmarks", .{pushed_count}) catch "pushed";
+            self.setFlash(msg, false);
             self.reloadRevisions(false) catch {};
         }
     }
@@ -2819,6 +2869,11 @@ pub const App = struct {
     fn clearBookmarks(self: *App) void {
         for (self.bookmarks.items) |b| b.deinit(self.alloc);
         self.bookmarks.clearRetainingCapacity();
+    }
+
+    fn clearGitPushBookmarks(self: *App) void {
+        for (self.git_push_bookmarks.items) |*b| b.deinit(self.alloc);
+        self.git_push_bookmarks.clearRetainingCapacity();
     }
 
     fn clearRemotes(self: *App) void {

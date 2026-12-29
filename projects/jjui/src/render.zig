@@ -63,6 +63,7 @@ pub fn drawFrame(scr: *Screen, app: *App) void {
     switch (app.overlay) {
         .bookmarks => drawBookmarksModal(scr, app),
         .git => drawGitModal(scr, app),
+        .git_push => drawGitPushModal(scr, app),
         .choose => drawChooseModal(scr, app),
         .confirm, .inline_describe_confirm, .annotation_confirm => drawConfirmModal(scr, app),
         .help => drawHelpModal(scr, app),
@@ -557,35 +558,93 @@ fn drawBookmarksModal(scr: *Screen, app: *App) void {
 }
 
 fn drawGitModal(scr: *Screen, app: *App) void {
-    const rect = layout_core.center_modal_rect(scr.cols, scr.rows, 64, 14);
+    const rect = layout_core.center_modal_rect(scr.cols, scr.rows, 64, 9);
     const border_st = Style.fromColorSpec(app.cfg.choose_border);
     const title_st = Style.fromColorSpec(app.cfg.choose_title);
     const sel_st = Style.fromColorSpec(app.cfg.choose_selected);
     scr.drawBox(rect.x, rect.y, rect.w, rect.h, " Git Operations ", border_st, title_st, .{});
     if (rect.w <= 4 or rect.h <= 4) return;
     var rbuf: [128]u8 = undefined;
-    const rem = std.fmt.bufPrint(&rbuf, "Remotes: {s}", .{app.currentRemote()}) catch "Remotes: origin";
+    const rem = std.fmt.bufPrint(&rbuf, "Remote: {s}  (tab: remote)", .{app.currentRemote()}) catch "Remote: origin";
     _ = scr.writePlain(rect.x + 2, rect.y + 1, rect.w - 4, rem, .{ .bold = true });
 
-    if (app.git_submode == .push) {
-        _ = scr.writePlain(rect.x + 2, rect.y + 3, rect.w - 4, "git push", title_st);
-        const opts = [_][]const u8{
-            "b  push bookmark / current revision",
-            "a  push --all",
-            "t  push --tracked",
-            "c  push -c @",
-        };
-        for (opts, 0..) |o, i| {
-            _ = scr.writePlain(rect.x + 2, rect.y + 4 + @as(u16, @intCast(i)), rect.w - 4, o, if (i == 0) sel_st else .{});
-        }
-    } else {
-        const opts = [_][]const u8{
-            "p  git push",
-            "f  git fetch",
-        };
-        for (opts, 0..) |o, i| {
-            _ = scr.writePlain(rect.x + 2, rect.y + 3 + @as(u16, @intCast(i)), rect.w - 4, o, if (i == app.git_cursor) sel_st else .{});
-        }
+    const opts = [_][]const u8{
+        "p  git push",
+        "f  git fetch",
+    };
+    for (opts, 0..) |o, i| {
+        const y = rect.y + 3 + @as(u16, @intCast(i));
+        const is_cur = (i == app.git_cursor);
+        if (is_cur) scr.fillRect(rect.x + 1, y, rect.w - 2, 1, ' ', sel_st);
+        _ = scr.writePlain(rect.x + 2, y, rect.w - 4, o, if (is_cur) sel_st else .{});
+    }
+}
+
+fn drawGitPushModal(scr: *Screen, app: *App) void {
+    const total: u32 = @intCast(app.git_push_bookmarks.items.len);
+    const want_h: u16 = @intCast(@min(@max(total + 5, 8), 20));
+    const want_w: u16 = @intCast(@min(@max(scr.cols -| 8, 56), 84));
+    const rect = layout_core.center_modal_rect(scr.cols, scr.rows, want_w, want_h);
+    const border_st = Style.fromColorSpec(app.cfg.choose_border);
+    const title_st = Style.fromColorSpec(app.cfg.choose_title);
+    const sel_st = Style.fromColorSpec(app.cfg.choose_selected);
+    scr.drawBox(rect.x, rect.y, rect.w, rect.h, " Git Push ", border_st, title_st, .{});
+    if (rect.w <= 4 or rect.h <= 5) return;
+
+    const rem_name = app.currentRemote();
+    var rbuf: [160]u8 = undefined;
+    const header = std.fmt.bufPrint(&rbuf, "Remote: {s}  (enter:push space:select 1-9:quick tab:remote)", .{rem_name}) catch "Remote: origin";
+    _ = scr.writePlain(rect.x + 2, rect.y + 1, rect.w - 4, header, dim_style);
+
+    const list_y = rect.y + 3;
+    const list_h: u16 = rect.h - 4;
+    if (total == 0) {
+        _ = scr.writePlain(rect.x + 2, list_y, rect.w - 4, "(no local bookmarks)", dim_style);
+        return;
+    }
+
+    app.git_push_scroll = nav_core.ensure_span_visible(
+        app.git_push_scroll,
+        app.git_push_cursor,
+        app.git_push_cursor + 1,
+        list_h,
+        total,
+    );
+
+    var row: u16 = 0;
+    while (row < list_h) : (row += 1) {
+        const idx: usize = app.git_push_scroll + row;
+        if (idx >= app.git_push_bookmarks.items.len) break;
+        const b = &app.git_push_bookmarks.items[idx];
+        const is_cur = (idx == app.git_push_cursor);
+        const y = list_y + row;
+        if (is_cur) scr.fillRect(rect.x + 1, y, rect.w - 2, 1, ' ', sel_st);
+
+        const status = b.statusForRemote(rem_name);
+        const mark: []const u8 = if (b.selected) "[x]" else "[ ]";
+        var nbuf: [8]u8 = undefined;
+        const num_prefix: []const u8 = if (idx < 9)
+            std.fmt.bufPrint(&nbuf, "{d}. ", .{idx + 1}) catch "   "
+        else
+            "   ";
+
+        var lbuf: [320]u8 = undefined;
+        const line = if (b.present and b.commit_id.len > 0 and b.description.len > 0)
+            std.fmt.bufPrint(&lbuf, "{s}{s} {s}  [{s}]  {s} {s}", .{ num_prefix, mark, b.name, status, b.commit_id, b.description }) catch b.name
+        else if (b.present and b.commit_id.len > 0)
+            std.fmt.bufPrint(&lbuf, "{s}{s} {s}  [{s}]  {s}", .{ num_prefix, mark, b.name, status, b.commit_id }) catch b.name
+        else
+            std.fmt.bufPrint(&lbuf, "{s}{s} {s}  [{s}]", .{ num_prefix, mark, b.name, status }) catch b.name;
+
+        const row_st = if (is_cur)
+            sel_st
+        else if (b.selected)
+            check_style
+        else if (std.mem.eql(u8, status, "synced"))
+            dim_style
+        else
+            Style{};
+        _ = scr.writePlain(rect.x + 2, y, rect.w - 4, line, row_st);
     }
 }
 
@@ -705,6 +764,12 @@ fn drawStatusBar(scr: *Screen, app: *App, rect: layout_core.Rect) void {
         if (app.overlay == .bookmarks) {
             _ = scr.writePlain(rect.x + 1, rect.y, rect.w -| 1, "Bookmarks", .{ .bold = true });
             _ = scr.writePlain(rect.x + 1, rect.y + 1, rect.w -| 1, "m move   d delete   f forget   t track   u untrack   tab next remote   esc close help", help_key_style);
+        } else if (app.overlay == .git) {
+            _ = scr.writePlain(rect.x + 1, rect.y, rect.w -| 1, "Git", .{ .bold = true });
+            _ = scr.writePlain(rect.x + 1, rect.y + 1, rect.w -| 1, "p push bookmarks   f fetch   tab next remote   esc close help", help_key_style);
+        } else if (app.overlay == .git_push) {
+            _ = scr.writePlain(rect.x + 1, rect.y, rect.w -| 1, "Git Push", .{ .bold = true });
+            _ = scr.writePlain(rect.x + 1, rect.y + 1, rect.w -| 1, "j/k move   space select   enter push   1-9 quick push   tab next remote   esc close help", help_key_style);
         } else if (view == .annotation) {
             _ = scr.writePlain(rect.x + 1, rect.y, rect.w -| 1, "Annotation", .{ .bold = true });
             _ = scr.writePlain(rect.x + 1, rect.y + 1, rect.w -| 1, "c comment   x delete comment   y copy annotations   shift+x clear comments   esc close help", help_key_style);
@@ -725,6 +790,7 @@ fn drawStatusBar(scr: *Screen, app: *App, rect: layout_core.Rect) void {
         if (app.overlay == .inline_describe) break :blk "describe";
         if (app.overlay == .bookmarks) break :blk "bookmarks";
         if (app.overlay == .git) break :blk "git";
+        if (app.overlay == .git_push) break :blk "git push";
         break :blk switch (view) {
             .revisions => if (app.quick_search_query.items.len > 0) "quick search" else "revisions",
             .diff => "diff",
@@ -745,6 +811,8 @@ fn drawStatusBar(scr: *Screen, app: *App, rect: layout_core.Rect) void {
         if (app.overlay == .revset_edit) break :blk "  enter apply   esc cancel";
         if (app.overlay == .inline_describe) break :blk "  alt+enter save   esc cancel";
         if (app.overlay == .details) break :blk "  j/k move   d diff   s split   S squash   r restore   esc close";
+        if (app.overlay == .git) break :blk "  p push   f fetch   tab remote   esc cancel";
+        if (app.overlay == .git_push) break :blk "  enter push   space select   1-9 quick push   tab remote   esc cancel";
         break :blk switch (view) {
             .diff => "     ↑/k up   ↓/j down   w wrap   esc close",
             .oplog => "  d diff   r restore   R revert   esc close",

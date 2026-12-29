@@ -438,6 +438,125 @@ pub fn parseBookmarksOutput(alloc: std.mem.Allocator, stdout: []const u8) !std.A
     return items;
 }
 
+pub const GitPushRemoteState = struct {
+    remote: []u8,
+    tracked: bool = false,
+    synced: bool = false,
+
+    pub fn deinit(self: GitPushRemoteState, alloc: std.mem.Allocator) void {
+        alloc.free(self.remote);
+    }
+};
+
+pub const GitPushBookmark = struct {
+    name: []u8,
+    present: bool = true,
+    conflict: bool = false,
+    commit_id: []u8,
+    description: []u8,
+    selected: bool = false,
+    remotes: std.ArrayList(GitPushRemoteState) = .empty,
+
+    pub fn deinit(self: *GitPushBookmark, alloc: std.mem.Allocator) void {
+        alloc.free(self.name);
+        alloc.free(self.commit_id);
+        alloc.free(self.description);
+        for (self.remotes.items) |r| r.deinit(alloc);
+        self.remotes.deinit(alloc);
+    }
+
+    pub fn statusForRemote(self: *const GitPushBookmark, remote_name: []const u8) []const u8 {
+        if (!self.present) return "deleted";
+        if (self.conflict) return "conflict";
+        for (self.remotes.items) |r| {
+            if (std.mem.eql(u8, r.remote, remote_name)) {
+                return if (r.synced) "synced" else "ahead";
+            }
+        }
+        return "new";
+    }
+};
+
+/// Parse `jj bookmark list -a --color never --ignore-working-copy -T ...` tab-separated output
+/// into pushable local bookmarks (including locally-deleted tracked bookmarks) with per-remote state.
+pub fn parseGitPushBookmarksOutput(alloc: std.mem.Allocator, stdout: []const u8) !std.ArrayList(GitPushBookmark) {
+    var items: std.ArrayList(GitPushBookmark) = .empty;
+    errdefer {
+        for (items.items) |*b| b.deinit(alloc);
+        items.deinit(alloc);
+    }
+
+    var line_it = std.mem.splitScalar(u8, stdout, '\n');
+    while (line_it.next()) |raw_in| {
+        const line = std.mem.trimEnd(u8, raw_in, "\r");
+        if (line.len == 0) continue;
+
+        // First 7 tab-separated fields: name, remote, present, tracked, conflict, synced, commit_id
+        // Remainder (after 7th tab) is description first line (may contain arbitrary characters).
+        var fields: [7][]const u8 = @splat("");
+        var pos: usize = 0;
+        var nf: usize = 0;
+        while (nf < 7) : (nf += 1) {
+            if (std.mem.indexOfScalarPos(u8, line, pos, '\t')) |tab| {
+                fields[nf] = line[pos..tab];
+                pos = tab + 1;
+            } else {
+                fields[nf] = line[pos..];
+                pos = line.len;
+                nf += 1;
+                break;
+            }
+        }
+        if (nf < 2) continue;
+        const desc = if (pos < line.len) line[pos..] else "";
+
+        const name = try unquoteRefSymbol(alloc, fields[0]);
+        errdefer alloc.free(name);
+        const raw_rem = if (std.mem.eql(u8, fields[1], ".")) "" else fields[1];
+
+        if (raw_rem.len == 0) {
+            const commit_id = try alloc.dupe(u8, if (nf >= 7) fields[6] else "");
+            errdefer alloc.free(commit_id);
+            const description = try alloc.dupe(u8, desc);
+            errdefer alloc.free(description);
+            try items.append(alloc, .{
+                .name = name,
+                .present = nf < 3 or std.mem.eql(u8, fields[2], "true"),
+                .conflict = nf >= 5 and std.mem.eql(u8, fields[4], "true"),
+                .commit_id = commit_id,
+                .description = description,
+            });
+        } else {
+            defer alloc.free(name);
+            const rem = try unquoteRefSymbol(alloc, raw_rem);
+            errdefer alloc.free(rem);
+            if (std.mem.eql(u8, rem, "git")) {
+                alloc.free(rem);
+                continue;
+            }
+            var target: ?*GitPushBookmark = null;
+            var i: usize = items.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (std.mem.eql(u8, items.items[i].name, name)) {
+                    target = &items.items[i];
+                    break;
+                }
+            }
+            if (target) |bm| {
+                try bm.remotes.append(alloc, .{
+                    .remote = rem,
+                    .tracked = nf >= 4 and std.mem.eql(u8, fields[3], "true"),
+                    .synced = nf >= 6 and std.mem.eql(u8, fields[5], "true"),
+                });
+            } else {
+                alloc.free(rem);
+            }
+        }
+    }
+    return items;
+}
+
 fn unquoteRefSymbol(alloc: std.mem.Allocator, raw: []const u8) ![]u8 {
     if (raw.len >= 2 and raw[0] == '"' and raw[raw.len - 1] == '"') {
         var out: std.ArrayList(u8) = .empty;

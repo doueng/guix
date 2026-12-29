@@ -389,14 +389,27 @@
       (press work-pane "esc")
       (check "view stack: esc closes diff back to revisions" (boolean (wait-for work-pane "revisions")))
       (press work-pane "k")
-      ;; Git push to bare remote
+      ;; Git push to bare remote: g -> git modal -> p -> bookmark list -> push selected bookmark
       (press work-pane "g")
       (check "git: modal shows origin" (boolean (wait-for work-pane "origin")))
       (press work-pane "p")
-      (check "git: p shows git push" (boolean (wait-for work-pane "git push")))
-      (press work-pane "b")
-      (check "git: push updates remote refs/heads/main"
+      (check "git: p opens bookmark list with main and visible-bookmark"
+             (boolean (wait-for work-pane #(and (str/includes? % "Git Push")
+                                                (str/includes? % "main")
+                                                (str/includes? % "visible-bookmark")))))
+      (press work-pane "enter")
+      (check "git: enter pushes highlighted bookmark main"
              (boolean (te/eventually #(zero? (:exit (proc/sh {:dir (:dir r) :env (:env r) :continue true} "git" "--git-dir" bare "show-ref" "--verify" "--quiet" "refs/heads/main"))))))
+      (check "git: unpicked visible-bookmark was not pushed yet"
+             (not (zero? (:exit (proc/sh {:dir (:dir r) :env (:env r) :continue true} "git" "--git-dir" bare "show-ref" "--verify" "--quiet" "refs/heads/visible-bookmark")))))
+      (wait-for work-pane "revisions")
+      (press work-pane "g")
+      (wait-for work-pane "git push")
+      (press work-pane "p")
+      (wait-for work-pane "visible-bookmark")
+      (press work-pane "j" "enter")
+      (check "git: j + enter pushes second bookmark visible-bookmark"
+             (boolean (te/eventually #(zero? (:exit (proc/sh {:dir (:dir r) :env (:env r) :continue true} "git" "--git-dir" bare "show-ref" "--verify" "--quiet" "refs/heads/visible-bookmark"))))))
       (wait-for work-pane "revisions")
       ;; OpLog -> Diff -> OpLog -> Revisions stack
       (press work-pane "o")

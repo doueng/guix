@@ -412,6 +412,45 @@ fn m_dispatch_dialog_40(kind_69: KeyKind, ch_70: u32, ctrl_71: bool, alt_72: boo
                                     }
                                 }
                             },
+                            .git_push => {
+                                if (std.meta.eql(kind_69, KeyKind.tab)) {
+                                    return ActionId.cycle_remote;
+                                } else {
+                                    if (std.meta.eql(kind_69, KeyKind.backtab)) {
+                                        return ActionId.cycle_remote_back;
+                                    } else {
+                                        if ((std.meta.eql(kind_69, KeyKind.char) and (!ctrl_71 and !alt_72))) {
+                                            if ((ch_70 == rt(u32, 107))) {
+                                                return ActionId.move_up;
+                                            } else {
+                                                if ((ch_70 == rt(u32, 106))) {
+                                                    return ActionId.move_down;
+                                                } else {
+                                                    if ((ch_70 == rt(u32, 103))) {
+                                                        return ActionId.go_to_top;
+                                                    } else {
+                                                        if ((ch_70 == rt(u32, 71))) {
+                                                            return ActionId.go_to_bottom;
+                                                        } else {
+                                                            if ((ch_70 == rt(u32, 32))) {
+                                                                return ActionId.toggle_select;
+                                                            } else {
+                                                                if ((ch_70 == rt(u32, 47))) {
+                                                                    return ActionId.filter_open;
+                                                                } else {
+                                                                    return ActionId.noop;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            return m_dispatch_common_nav_38(kind_69, ch_70, ctrl_71, alt_72);
+                                        }
+                                    }
+                                }
+                            },
                             .choose => {
                                 if ((std.meta.eql(kind_69, KeyKind.char) and (!ctrl_71 and (!alt_72 and (ch_70 == rt(u32, 47)))))) {
                                     return ActionId.filter_open;
@@ -758,6 +797,9 @@ fn m_dispatch_revisions_op_41(kind_75: KeyKind, ch_76: u32, ctrl_77: bool, alt_7
                         return ActionId.noop;
                     },
                     .git => {
+                        return ActionId.noop;
+                    },
+                    .git_push => {
                         return ActionId.noop;
                     },
                     .choose => {

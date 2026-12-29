@@ -22,7 +22,7 @@ const mnormalize = _rt.mnormalize;
 const msign = _rt.msign;
 const msmoothstep = _rt.msmoothstep;
 pub const ViewKind = enum(u8) { revisions, diff, oplog, evolog, annotation, command_history };
-pub const OverlayKind = enum(u8) { none, details, inline_describe, inline_describe_confirm, rebase, squash, revert, duplicate, abandon, absorb, set_parents, new_between, diff_range, set_bookmark, revset_edit, quick_search_input, bookmarks, git, choose, confirm, help, exec_jj, exec_shell, password, file_search, target_picker, annotation_editor, annotation_confirm };
+pub const OverlayKind = enum(u8) { none, details, inline_describe, inline_describe_confirm, rebase, squash, revert, duplicate, abandon, absorb, set_parents, new_between, diff_range, set_bookmark, revset_edit, quick_search_input, bookmarks, git, git_push, choose, confirm, help, exec_jj, exec_shell, password, file_search, target_picker, annotation_editor, annotation_confirm };
 pub const RebaseSource = enum(u8) { revision, branch, source };
 pub const RebaseTarget = enum(u8) { onto, after, before, insert };
 pub const EscapeAction = enum(u8) { close_status_help, close_overlay, pop_view, clear_quick_search, clear_selection, noop };
@@ -80,6 +80,9 @@ fn m_is_dialog_overlay_1(ov_9: OverlayKind) bool {
             return rt(bool, true);
         },
         .git => {
+            return rt(bool, true);
+        },
+        .git_push => {
             return rt(bool, true);
         },
         .choose => {
@@ -168,6 +171,9 @@ fn m_is_text_input_overlay_2(ov_11: OverlayKind) bool {
             return rt(bool, false);
         },
         .git => {
+            return rt(bool, false);
+        },
+        .git_push => {
             return rt(bool, false);
         },
         .choose => {

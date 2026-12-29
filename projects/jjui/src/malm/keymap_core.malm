@@ -313,6 +313,21 @@
                   :else :noop)
                 :else (dispatch-common-nav kind ch ctrl alt))
 
+              :git-push
+              (cond
+                (= kind :tab) :cycle-remote
+                (= kind :backtab) :cycle-remote-back
+                (and (= kind :char) (and (not ctrl) (not alt)))
+                (cond
+                  (= ch 107u32) :move-up
+                  (= ch 106u32) :move-down
+                  (= ch 103u32) :go-to-top
+                  (= ch 71u32) :go-to-bottom
+                  (= ch 32u32) :toggle-select
+                  (= ch 47u32) :filter-open
+                  :else :noop)
+                :else (dispatch-common-nav kind ch ctrl alt))
+
               :choose
               (if (and (= kind :char) (and (not ctrl) (and (not alt) (= ch 47u32))))
                 :filter-open
@@ -452,6 +467,7 @@
           :quick-search-input :noop
           :bookmarks :noop
           :git :noop
+          :git-push :noop
           :choose :noop
           :confirm :noop
           :help :noop

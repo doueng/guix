@@ -305,6 +305,43 @@ test "codec: jj file and exact bookmark escaping" {
     try std.testing.expectEqualStrings("exact:\"1.3.63-+-json-length-fix\"", b1);
 }
 
+test "codec: git push bookmarks parser classifies local, remote, deleted, and ignores remote-only" {
+    const alloc = std.testing.allocator;
+    const sample =
+        "ahead-bm\t.\ttrue\tfalse\tfalse\tfalse\t8a357299\tcommit 2; with semi\n" ++
+        "ahead-bm\tgit\ttrue\ttrue\tfalse\ttrue\t8a357299\tcommit 2; with semi\n" ++
+        "ahead-bm\torigin\ttrue\ttrue\tfalse\tfalse\t9f9179cc\tcommit 1\n" ++
+        "deleted-bm\t.\tfalse\tfalse\tfalse\tfalse\t\t\n" ++
+        "deleted-bm\torigin\ttrue\ttrue\tfalse\tfalse\t9f9179cc\tcommit 1\n" ++
+        "\"1.3.63-+-fix\"\t.\ttrue\tfalse\tfalse\ttrue\tabcdef12\tspecial name\n" ++
+        "remote-only\torigin\ttrue\tfalse\tfalse\tfalse\t9f9179cc\tcommit 1\n" ++
+        "synced-bm\t.\ttrue\tfalse\tfalse\ttrue\t9f9179cc\tcommit 1\n" ++
+        "synced-bm\torigin\ttrue\ttrue\tfalse\ttrue\t9f9179cc\tcommit 1\n";
+
+    var items = try parser.parseGitPushBookmarksOutput(alloc, sample);
+    defer {
+        for (items.items) |*b| b.deinit(alloc);
+        items.deinit(alloc);
+    }
+
+    try std.testing.expectEqual(@as(usize, 4), items.items.len);
+    try std.testing.expectEqualStrings("ahead-bm", items.items[0].name);
+    try std.testing.expectEqualStrings("8a357299", items.items[0].commit_id);
+    try std.testing.expectEqualStrings("commit 2; with semi", items.items[0].description);
+    try std.testing.expectEqualStrings("ahead", items.items[0].statusForRemote("origin"));
+    try std.testing.expectEqualStrings("new", items.items[0].statusForRemote("upstream"));
+
+    try std.testing.expectEqualStrings("deleted-bm", items.items[1].name);
+    try std.testing.expect(!items.items[1].present);
+    try std.testing.expectEqualStrings("deleted", items.items[1].statusForRemote("origin"));
+
+    try std.testing.expectEqualStrings("1.3.63-+-fix", items.items[2].name);
+    try std.testing.expectEqualStrings("new", items.items[2].statusForRemote("origin"));
+
+    try std.testing.expectEqualStrings("synced-bm", items.items[3].name);
+    try std.testing.expectEqualStrings("synced", items.items[3].statusForRemote("origin"));
+}
+
 test "invariants: keymap_core blocks preview scroll and F1 under diff and blocks rev-new in dialogs" {
     // Ctrl+N in diff -> noop (never preview_scroll_down)
     try std.testing.expectEqual(
@@ -330,6 +367,43 @@ test "invariants: keymap_core blocks preview scroll and F1 under diff and blocks
     try std.testing.expectEqual(
         keymap_core.ActionId.noop,
         keymap_core.dispatch_key(.char, 'n', false, false, .revisions, .bookmarks, false, false, false),
+    );
+    // Git modal -> push bookmark picker keymap invariants
+    try std.testing.expectEqual(
+        keymap_core.ActionId.open_git,
+        keymap_core.dispatch_key(.char, 'g', false, false, .revisions, .none, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.git_push,
+        keymap_core.dispatch_key(.char, 'p', false, false, .revisions, .git, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.git_fetch,
+        keymap_core.dispatch_key(.char, 'f', false, false, .revisions, .git, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.toggle_select,
+        keymap_core.dispatch_key(.char, ' ', false, false, .revisions, .git_push, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.move_down,
+        keymap_core.dispatch_key(.char, 'j', false, false, .revisions, .git_push, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.move_up,
+        keymap_core.dispatch_key(.char, 'k', false, false, .revisions, .git_push, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.apply,
+        keymap_core.dispatch_key(.enter, 0, false, false, .revisions, .git_push, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.noop,
+        keymap_core.dispatch_key(.char, 'f', false, false, .revisions, .git_push, false, false, false),
+    );
+    try std.testing.expectEqual(
+        keymap_core.ActionId.noop,
+        keymap_core.dispatch_key(.char, 'n', false, false, .revisions, .git_push, false, false, false),
     );
     // Built-in user workflow actions in revisions
     try std.testing.expectEqual(

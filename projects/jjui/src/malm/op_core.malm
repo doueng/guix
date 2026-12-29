@@ -29,6 +29,7 @@
    :quick-search-input
    :bookmarks
    :git
+   :git-push
    :choose
    :confirm
    :help
@@ -79,6 +80,7 @@
     :quick-search-input true
     :bookmarks true
     :git true
+    :git-push true
     :choose true
     :confirm true
     :help true
@@ -110,6 +112,7 @@
     :quick-search-input true
     :bookmarks false
     :git false
+    :git-push false
     :choose false
     :confirm false
     :help false
