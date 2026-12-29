@@ -646,6 +646,7 @@ fn drawHelpModal(scr: *Screen, app: *App) void {
         "j/k         move down/up          Space   toggle select",
         "Enter       inline describe       l       details (files)",
         "p / P       toggle preview/bottom d       diff view",
+        "M-j / M-k   scroll preview",
         "n / c / e   new / commit / edit   a       abandon",
         "r / S       rebase / squash       u / U   undo / redo",
         "b / B / g   bookmarks / set / git o / v   oplog / evolog",

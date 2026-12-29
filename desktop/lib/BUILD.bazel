@@ -2,6 +2,12 @@ load("//tools/snabb:defs.bzl", "snabb_library")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files([
+    "mux.clj",
+    "session.clj",
+    "test_env.clj",
+])
+
 snabb_library(
     name = "sqlite",
     srcs = ["sqlite.clj"],

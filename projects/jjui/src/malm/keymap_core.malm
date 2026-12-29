@@ -171,7 +171,12 @@
       (= ch 117u32) :preview-half-page-up ;; ctrl+u
       (= ch 100u32) :preview-half-page-down ;; ctrl+d
       :else :noop)
-    :noop))
+    (if (and alt (and (not ctrl) (= kind :char)))
+      (cond
+        (= ch 106u32) :preview-scroll-down ;; alt+j
+        (= ch 107u32) :preview-scroll-up   ;; alt+k
+        :else :noop)
+      :noop)))
 
 (defn- ^:total ^ActionId dispatch-text-input
   [^KeyKind kind ^u32 ch ^bool ctrl ^bool alt ^bool multiline]

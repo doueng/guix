@@ -52,7 +52,19 @@ fn m_dispatch_preview_hotkey_36(kind_49: KeyKind, ch_50: u32, ctrl_51: bool, alt
             }
         }
     } else {
-        return ActionId.noop;
+        if ((alt_52 and (!ctrl_51 and std.meta.eql(kind_49, KeyKind.char)))) {
+            if ((ch_50 == rt(u32, 106))) {
+                return ActionId.preview_scroll_down;
+            } else {
+                if ((ch_50 == rt(u32, 107))) {
+                    return ActionId.preview_scroll_up;
+                } else {
+                    return ActionId.noop;
+                }
+            }
+        } else {
+            return ActionId.noop;
+        }
     }
 }
 fn m_dispatch_text_input_37(kind_54: KeyKind, ch_55: u32, ctrl_56: bool, alt_57: bool, multiline_58: bool) ActionId {

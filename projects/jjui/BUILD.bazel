@@ -151,6 +151,9 @@ sh_test(
     ],
     data = [
         ":jjui",
+        "//desktop/lib:mux.clj",
+        "//desktop/lib:session.clj",
+        "//desktop/lib:test_env.clj",
         "//projects/kaj",
         "test/e2e_oracle.bb",
     ],

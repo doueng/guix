@@ -67,6 +67,8 @@
           (mux/b64 (case k
                      "enter" "\r"
                      "alt+enter" "\u001b\r"
+                     "alt+j" "\u001bj"
+                     "alt+k" "\u001bk"
                      "esc" "\u001b"
                      "left" "\u001b[D"
                      "right" "\u001b[C"
@@ -269,13 +271,17 @@
       ;; Preview hotkeys under diff must NOT scroll preview!
       (press work-pane "d")
       (check "diff: opens diff mode" (boolean (wait-for work-pane "diff")))
-      (dotimes [_ 20] (press work-pane "ctrl+n"))
+      (dotimes [_ 20] (press work-pane "ctrl+n" "alt+j"))
       (press work-pane "esc")
-      (check "preview: ctrl+n under diff did NOT scroll preview"
+      (check "preview: ctrl+n and alt+j under diff did NOT scroll preview"
              (boolean (wait-for work-pane #(and (str/includes? % "revisions") (str/includes? % "preview-line-001")))))
       ;; Preview hotkeys in revisions DO scroll preview!
       (dotimes [_ 20] (press work-pane "ctrl+n"))
       (check "preview: ctrl+n in revisions scrolls preview" (boolean (wait-gone work-pane "preview-line-001")))
+      (dotimes [_ 20] (press work-pane "alt+k"))
+      (check "preview: alt+k scrolls back up" (boolean (wait-for work-pane "preview-line-001")))
+      (dotimes [_ 20] (press work-pane "alt+j"))
+      (check "preview: alt+j scrolls down" (boolean (wait-gone work-pane "preview-line-001")))
       ;; Quick search cycling updates preview
       (press work-pane "k" "/" "alpha" "enter")
       (check "quick search: shows quick search mode" (boolean (wait-for work-pane "quick search")))
