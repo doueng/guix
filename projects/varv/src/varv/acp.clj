@@ -147,17 +147,21 @@
           (send! {:id id :result {:configOptions (config-options (:model @s))}}))
 
       "session/prompt"
-      (let [text (prompt-text (:prompt params))]
+      (let [text (prompt-text (:prompt params))
+            trimmed (str/trim text)
+            mail? (or (true? (:mailbox params))
+                      (= session/mail-wake trimmed)
+                      (boolean (re-find #"^\[(Mail|Steering) [^\]]+\]" trimmed)))]
         (when-not (fs/directory? (:cwd @s))
           (throw (ex-info (str "This session's directory " (:cwd @s) " is gone, so varv runs nothing in it. "
                                "If it was a varv super Worker's workspace, that Worker is finished: ask the Router (SPC m r) to reopen its thread.")
                           {:rpc-code -32000})))
         (swap! s #(cond-> (assoc % :busy true)
-                    (not= session/mail-wake (str/trim text)) (assoc :prompted-at (System/currentTimeMillis))))
+                    (not mail?) (assoc :prompted-at (System/currentTimeMillis))))
         (announce! s true)
         (future
           (let [response (try
-                           (let [stop ({:end-turn "end_turn" :cancelled "cancelled"} (session/prompt! s text))]
+                           (let [stop ({:end-turn "end_turn" :cancelled "cancelled"} (session/prompt! s text :mailbox? mail?))]
                              {:id id :result (cond-> {:stopReason stop}
                                                (turn-usage (:turn-usage @s)) (assoc :usage (turn-usage (:turn-usage @s))))})
                            (catch Exception e

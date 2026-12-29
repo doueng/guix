@@ -65,16 +65,25 @@
       (finally (stop! c)))))
 
 (deftest agent-json-says-when-the-person-last-typed-a-prompt
-  (let [c (client ["a" "b"])
+  (let [c (client ["a" "b" "c" "d"])
         agent #(some-> (first (fs/glob (:dir c) "**/agent.json")) str slurp (json/parse-string true))]
     (try
       (let [sid (start! c)]
         (send! c 3 "session/prompt" {:sessionId sid :prompt [{:type "text" :text "[mail]"}]})
         (response! c 3)
         (is (nil? (:prompted-at (agent))))
+        ;; Durable controller mail deliveries must not look like human chat prompts (v164).
+        (send! c 4 "session/prompt" {:sessionId sid :mailbox true
+                                     :prompt [{:type "text" :text "[Mail d1] job exited"}]})
+        (response! c 4)
+        (is (nil? (:prompted-at (agent))))
+        (send! c 5 "session/prompt" {:sessionId sid
+                                     :prompt [{:type "text" :text "[Mail d2] recovery mail"}]})
+        (response! c 5)
+        (is (nil? (:prompted-at (agent))))
         (let [before (System/currentTimeMillis)]
-          (send! c 4 "session/prompt" {:sessionId sid :prompt [{:type "text" :text "go for it"}]})
-          (response! c 4)
+          (send! c 6 "session/prompt" {:sessionId sid :prompt [{:type "text" :text "go for it"}]})
+          (response! c 6)
           (is (<= before (:prompted-at (agent))))
           (is (false? (:busy (agent))))))
       (finally (stop! c)))))

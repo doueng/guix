@@ -220,7 +220,8 @@
           (if claimed
             (let [{:keys [delivery turn-id]} claimed
                   {:keys [error result]} (reply! s "session/prompt"
-                                                 {:sessionId sid :prompt [{:type "text" :text (format-delivery delivery)}]})
+                                                 {:sessionId sid :mailbox true
+                                                  :prompt [{:type "text" :text (format-delivery delivery)}]})
                   phase (cond error :failed
                               (= "cancelled" (:stopReason result)) :interrupted
                               :else :done)]
@@ -229,7 +230,8 @@
               (when error
                 (binding [*out* *err*]
                   (println "varv host:" conversation "turn failed:" (if (map? error) (:message error) error)))))
-            (let [{:keys [error]} (reply! s "session/prompt" {:sessionId sid :prompt [{:type "text" :text "[mail]"}]})]
+            (let [{:keys [error]} (reply! s "session/prompt" {:sessionId sid :mailbox true
+                                                              :prompt [{:type "text" :text "[mail]"}]})]
               (when error
                 (binding [*out* *err*]
                   (println "varv host:" conversation "turn failed:" (if (map? error) (:message error) error)))))))
