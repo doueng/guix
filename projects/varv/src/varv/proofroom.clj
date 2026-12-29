@@ -134,9 +134,18 @@
          (let [lines (str/split-lines out)]
            (str/join "\n" (take 140 lines))))))))
 
+(defn- seq-items
+  "Accept both vector (live varv.super :thread shape) and map shapes safely without
+  triggering snabb's panic on `(vals vector)`."
+  [x]
+  (cond
+    (map? x) (vals x)
+    (sequential? x) x
+    :else []))
+
 (defn- discover-visuals [detail]
-  (let [ev-paths (concat (keep :evidence (vals (:asks detail)))
-                         (keep :evidence (vals (:workers detail))))
+  (let [ev-paths (concat (keep :evidence (seq-items (:asks detail)))
+                         (keep :evidence (seq-items (:workers detail))))
         roots (->> ev-paths
                    (keep (fn [p]
                            (when (and (string? p) (fs/exists? p))
@@ -158,9 +167,9 @@
            first))
 
 (defn- extract-rev [thread-detail summary]
-  (let [workers (vals (:workers thread-detail))]
+  (let [workers (seq-items (:workers thread-detail))]
     (or (some :landed (reverse workers))
-        (some #(when (= :open (:state %)) (:revision %)) (vals (:asks thread-detail)))
+        (some #(when (= :open (:state %)) (:revision %)) (seq-items (:asks thread-detail)))
         (some-> (re-find #"landed\s+([a-z0-9]{8,})" (str summary)) second))))
 
 (defn- detect-tier [title summary open-ask]
@@ -195,11 +204,11 @@
         summary (or (:summary row) (:summary detail) "")
         project (or (:project detail) (infer-project (str title " " summary) policy-projects))
         repo (or (get repos project) (get repos "guix") (first (vals repos)))
-        asks (vec (sort-by :seq (vals (:asks detail))))
+        asks (vec (sort-by #(or (:seq %) 0) (seq-items (:asks detail))))
         open-asks (filterv #(= :open (:state %)) asks)
         open-review (last (filter #(= :review (:kind %)) open-asks))
         open-choice (or (last (remove #(= :review (:kind %)) open-asks)) open-review)
-        workers (vec (vals (:workers detail)))
+        workers (vec (seq-items (:workers detail)))
         latest-w (last workers)
         execution (or (:execution detail) (:execution row) (keyword (or (:status row) "done")))
         rev (extract-rev detail summary)
@@ -309,7 +318,7 @@
                       vec)
             items (->> rows
                        (mapv (fn [row]
-                               (let [det (:ok (super/call! super-dir {:command :thread :args {:id (:id row)}}))]
+                               (let [det (:ok (super/call! super-dir {:command :thread :args {:id (:id row) :events false}}))]
                                  (project-thread row det repos policy-projects))))
                        (sort-by (fn [it]
                                   [(cond (= "choice" (:kind it)) 0
@@ -356,7 +365,7 @@
              repo (or (get repos project) (get repos "guix") (first (vals repos)))
              rev (extract-rev detail (:summary detail))
              diff (or (jj-diff-text repo rev file-path) "")
-             workers (vec (vals (:workers detail)))
+             workers (vec (seq-items (:workers detail)))
              latest-w (last workers)
              milestones (map #(str "  • " (or (:text %) (:summary %) (pr-str %))) (take-last 8 (:milestones detail)))
              trace (str/join "\n"
@@ -401,7 +410,7 @@
   [super-dir conv-base thread-id]
   (let [res (super/call! super-dir {:command :thread :args {:id thread-id :events false}})]
     (if-let [detail (:ok res)]
-      (let [latest-w (last (vals (:workers detail)))
+      (let [latest-w (last (seq-items (:workers detail)))
             raw-msgs (or (read-conv-messages conv-base (:conversation latest-w)) [])
             turns (->> raw-msgs
                        (filter #(#{"user" "assistant"} (:role %)))
@@ -445,7 +454,7 @@
   [super-dir conv-base thread-id]
   (let [res (super/call! super-dir {:command :thread :args {:id thread-id :events false}})]
     (if-let [detail (:ok res)]
-      (let [latest-w (last (vals (:workers detail)))
+      (let [latest-w (last (seq-items (:workers detail)))
             ws (:workspace latest-w)
             raw-msgs (or (read-conv-messages conv-base (:conversation latest-w)) [])
             tools (->> raw-msgs
@@ -524,7 +533,7 @@
       (super/call! super-dir {:command :steer! :id cmd-id :args {:thread thread :text (str/trim (str steer))}})
 
       (and (string? ask) (or (string? option) (not (str/blank? (str answer)))))
-      (let [ver (or asks-version (get-in (super/call! super-dir {:command :thread :args {:id thread}}) [:ok :asks-version]))
+      (let [ver (or asks-version (get-in (super/call! super-dir {:command :thread :args {:id thread :events false}}) [:ok :asks-version]))
             args (cond-> {:thread thread :asks-version ver :note (str/trim (str note))}
                    (string? option) (assoc :picks {ask option})
                    (not (str/blank? (str answer))) (assoc :answers {ask (str/trim (str answer))}))]
@@ -540,8 +549,8 @@
   (if-not (and (string? thread) (re-matches #"T\d+" thread))
     {:error :invalid :message "Missing thread id"}
     (let [cmd-id (or (not-empty (str id)) (str "pr-land-" (System/currentTimeMillis)))
-          detail (:ok (super/call! super-dir {:command :thread :args {:id thread}}))
-          open-asks (filter #(= :open (:state %)) (vals (:asks detail)))
+          detail (:ok (super/call! super-dir {:command :thread :args {:id thread :events false}}))
+          open-asks (filter #(= :open (:state %)) (seq-items (:asks detail)))
           rev-ask (or (when ask (first (filter #(= ask (:id %)) open-asks)))
                       (last (filter #(= :review (:kind %)) open-asks)))
           eff-tier (or tier (detect-tier (:title detail) (:summary detail) rev-ask))
@@ -606,12 +615,12 @@
   [super-dir repos {:keys [thread]}]
   (if-not (and (string? thread) (re-matches #"T\d+" thread))
     {:error :invalid :message "Missing thread id"}
-    (let [detail (:ok (super/call! super-dir {:command :thread :args {:id thread}}))
+    (let [detail (:ok (super/call! super-dir {:command :thread :args {:id thread :events false}}))
           title (or (first-nonblank-line (:title detail)) thread)
           project (or (:project detail) (infer-project (str title " " (:summary detail))))
           slug (slugify title)
           tab-title (str project "·" (subs slug 0 (min 20 (count slug))))
-          latest-w (last (vals (:workers detail)))
+          latest-w (last (seq-items (:workers detail)))
           ws (or (when (and (:workspace latest-w) (fs/directory? (:workspace latest-w))) (:workspace latest-w))
                  (get repos project)
                  (get repos "guix")

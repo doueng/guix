@@ -220,3 +220,14 @@
         (pr/set-frozen! false)
         (super/stop! srv)
         (fs/delete-tree tmp)))))
+
+(deftest project-thread-handles-vector-workers-and-asks-regression
+  (let [row {:id "T1071" :title "Fix iphone input" :summary "W1340 done, landed ppxpnltu" :status :done}
+        det {:id "T1071" :title "Fix iphone input" :summary "W1340 done, landed ppxpnltu"
+             :workers [{:id "W1340" :state :done :workflow :change :landed "ppxpnltukpromvkx"}]
+             :asks [{:id "A1" :seq 1 :state :open :kind :question :text "Ship this now?"
+                     :options [{:id "y" :label "Yes"}]}]}
+        proj (pr/project-thread row det {} {})]
+    (is (= "T1071" (:id proj)))
+    (is (= "ppxpnltu" (:jj proj)))
+    (is (= "choice" (:kind proj)))))
