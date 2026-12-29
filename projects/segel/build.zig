@@ -26,6 +26,8 @@ pub fn build(b: *std.Build) void {
     native_opts.addOption(bool, "native_gpu", native_gpu);
     const test_native_opts = b.addOptions();
     test_native_opts.addOption(bool, "native_gpu", false);
+    const gpu_check_opts = b.addOptions();
+    gpu_check_opts.addOption(bool, "native_gpu", true);
 
     const prof = @import("virke").profileOption(b);
     const virke = b.dependency("virke", .{ .target = target, .optimize = optimize, .tracy = tracy, .sim = sim });
@@ -163,6 +165,28 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Zig unit and invariant tests, and that segel reaches into no other project");
     test_step.dependOn(&run_tests.step);
     test_step.dependOn(@import("virke").guard(b, virke, &.{ "deps/snabb", "deps/virke", "deps/malm" }));
+
+    const gpu_check_mod = b.createModule(.{
+        .root_source_file = b.path("src/gpu_compile_check.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    gpu_check_mod.addImport("sys", sys);
+    gpu_check_mod.addImport("trace", trace);
+    gpu_check_mod.addImport("facts", virke.module("facts"));
+    gpu_check_mod.addImport("sgtg2", sgtg2);
+    addVirkeShared(b, gpu_check_mod, virke);
+    addMalmImports(b, gpu_check_mod, malm);
+    gpu_check_mod.addOptions("native_options", gpu_check_opts);
+    const gpu_check_lib = b.addLibrary(.{
+        .name = "segel-gpu-compile-check",
+        .linkage = .static,
+        .root_module = gpu_check_mod,
+    });
+    const gpu_check_step = b.step("gpu-check", "Compile-check all native_gpu=true code paths without linking Mesa");
+    gpu_check_step.dependOn(&gpu_check_lib.step);
+    test_step.dependOn(&gpu_check_lib.step);
 
     const native_tmod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
