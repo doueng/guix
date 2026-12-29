@@ -8,6 +8,8 @@ const state = {
   projects: [],
   pulse: [],
   reentry: {},
+  frozen: false,
+  wasm: null,
   filter: "all",
   theme: window.innerWidth <= 760 ? "ft" : (localStorage.getItem("proofroom-theme") || "obsidian"),
   selectedId: null,
@@ -155,9 +157,11 @@ async function loadState(silent = false) {
     state.projects = data.projects || [];
     state.pulse = data.pulse || [];
     state.reentry = data.reentry || {};
+    state.frozen = Boolean(data.frozen);
     syncLensProjects();
-    $("#live-dot").textContent = "live";
-    $("#live-dot").className = "live-pill on";
+    $("#live-dot").textContent = state.frozen ? "FROZEN" : "live";
+    $("#live-dot").className = state.frozen ? "live-pill err" : "live-pill on";
+    $("#btn-freeze").textContent = state.frozen ? "Unfreeze" : "Freeze";
     render();
   } catch (e) {
     $("#live-dot").textContent = "offline";
@@ -195,18 +199,55 @@ async function loadDiff(item) {
   render();
 }
 
+function tierCode(t) {
+  const s = String(t || "L2").toLowerCase();
+  return s === "l0" ? 0 : s === "l1" ? 1 : s === "l2" ? 2 : s === "l3" ? 3 : 4;
+}
+
+async function loadSafetyWasm() {
+  try {
+    const res = await fetch("/proofroom_safety.wasm");
+    const bytes = await res.arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    state.wasm = instance.exports;
+    const el = $("#m-wasm");
+    if (el) { el.textContent = "Malm WASM ✓"; el.className = "chk ok mono"; }
+  } catch {
+    const el = $("#m-wasm");
+    if (el) el.textContent = "Malm fallback";
+  }
+}
+
+async function toggleFreeze() {
+  try {
+    const res = await apiPost("/api/proofroom/freeze", { frozen: !state.frozen });
+    state.frozen = Boolean(res.frozen);
+    showToast(state.frozen ? "Z3 Freeze active — mutations blocked" : "Unfrozen — normal operation resumed");
+    loadState(true);
+  } catch (e) {
+    showToast(`Freeze failed: ${e.message}`);
+  }
+}
+
 async function doLand(item) {
   if (!item || state.resolvedIds.has(item.id)) return;
-  if (item.tier === "L3" && !item._sealed) {
-    openSeal(item);
-    return;
+  const tc = tierCode(item.tier);
+  if (state.wasm) {
+    const verdict = state.wasm.may_land(tc, 0, Boolean(item._sealed), true, state.frozen);
+    if (verdict === 2) { showToast("Blocked by Malm WASM: Proofroom is FROZEN"); return; }
+    if (verdict === 3) { showToast("Blocked by Malm WASM: Inferred work capped at L2"); return; }
+    if (verdict === 1) { openSeal(item); return; }
+  } else if (state.frozen) {
+    showToast("Blocked: Proofroom is FROZEN"); return;
+  } else if (item.tier === "L3" && !item._sealed) {
+    openSeal(item); return;
   }
   try {
     state.resolvedIds.add(item.id);
     recordTTD();
     advanceAfterDecision(item.id);
     render();
-    const payload = { thread: item.id, id: `pr-land-${Date.now()}` };
+    const payload = { thread: item.id, tier: item.tier, sealed: Boolean(item._sealed), id: `pr-land-${Date.now()}` };
     if (item.choice?.revision) {
       payload.ask = item.choice.ask_id;
       payload.revision = item.choice.revision;
@@ -318,6 +359,10 @@ function syncLensProjects() {
 }
 
 function openLens() {
+  if (state.wasm && state.wasm.may_capture(0, state.frozen) !== 0) {
+    showToast("Blocked by Malm WASM: Proofroom is FROZEN");
+    return;
+  }
   state.lensOpenedAt = performance.now();
   $("#lens-status").textContent = "";
   $("#lens-overlay").classList.remove("hidden");
@@ -773,8 +818,10 @@ document.addEventListener("keydown", (e) => {
     localStorage.setItem("proofroom-theme", state.theme);
     render();
   }
+  else if (e.key === "F" && e.shiftKey) { e.preventDefault(); toggleFreeze(); }
   else if (e.key === "O") { e.preventDefault(); $("#ops-overlay").classList.toggle("hidden"); }
-  else if (e.key === "r") { e.preventDefault(); loadState(); }
+  else if (e.key === "r") { e.preventDefault(); loadSafetyWasm();
+loadState(); }
   else if (e.key === "?") { e.preventDefault(); $("#help-overlay").classList.toggle("hidden"); }
 });
 
@@ -782,6 +829,7 @@ document.querySelectorAll(".fpill").forEach((b) => {
   b.onclick = () => { state.filter = b.dataset.filter; render(); };
 });
 $("#btn-lens").onclick = () => openLens();
+$("#btn-freeze").onclick = () => toggleFreeze();
 $("#btn-pulse").onclick = () => $("#pulse-strip").classList.toggle("hidden");
 $("#btn-ops").onclick = () => $("#ops-overlay").classList.remove("hidden");
 $("#btn-theme").onclick = () => {
@@ -789,7 +837,8 @@ $("#btn-theme").onclick = () => {
   localStorage.setItem("proofroom-theme", state.theme);
   render();
 };
-$("#btn-refresh").onclick = () => loadState();
+$("#btn-refresh").onclick = () => loadSafetyWasm();
+loadState();
 $("#seal-ring").onclick = () => confirmSeal();
 $("#ops-close").onclick = () => $("#ops-overlay").classList.add("hidden");
 $("#help-close").onclick = () => $("#help-overlay").classList.add("hidden");
@@ -799,6 +848,7 @@ if (new URLSearchParams(location.search).get("mode") === "lens") {
   openLens();
 }
 
+loadSafetyWasm();
 loadState();
 pollBiogate();
 connectSSE();

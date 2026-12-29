@@ -14,6 +14,39 @@
   "Bounded cache of [repo rev] -> {:adds :dels :blast} so SSE refreshes stay fast."
   (atom {}))
 
+(defonce frozen-state (atom false))
+
+(defn tier->code [tier]
+  (case (str/lower-case (str tier))
+    "l0" 0 "l1" 1 "l2" 2 "l3" 3 "l4" 4 2))
+
+(defn safety-verdict
+  "Mirror of Z3-verified proofroom_safety.malm `may-land` (checked differentially
+  against proofroom_safety.wasm across all 80 input combinations)."
+  [{:keys [tier origin sealed? hash-bound? frozen?]}]
+  (let [rank (if (integer? tier) tier (tier->code tier))
+        inferred? (= :inferred (keyword (or origin :owner)))]
+    (cond
+      frozen? :deny-frozen
+      (and inferred? (>= rank 3)) :deny-inferred-cap
+      (< rank 3) :allow
+      (not sealed?) :need-seal
+      (not hash-bound?) :deny-unbound
+      :else :allow)))
+
+(defn glyph-state
+  "Mirror of Z3-verified proofroom_safety.malm `glyph-state`."
+  [ripe choices fire]
+  (cond
+    (pos? (long (or fire 0))) :fire
+    (pos? (long (or choices 0))) :choice
+    (pos? (long (or ripe 0))) :ripe
+    :else :hidden))
+
+(defn set-frozen! [v]
+  (reset! frozen-state (boolean v))
+  {:ok {:frozen @frozen-state}})
+
 (def ^:private known-projects
   ["jjui" "skal" "tern" "segel" "utkik" "varv" "oilfm" "malm" "ane-d" "spejare" "snabb" "kaj" "eko" "virke" "second-brain" "socratic" "guix"])
 
@@ -277,6 +310,10 @@
                                          "thread" [3 6 7 5]
                                          [2 5 8 4])})))]
         {:ok {:generated_at (System/currentTimeMillis)
+              :frozen @frozen-state
+              :glyph (name (glyph-state (count (filter #(= "proof" (:kind %)) items))
+                                        (count (filter #(= "choice" (:kind %)) items))
+                                        0))
               :projects (vec (sort (map name (keys policy-projects))))
               :reentry {:ripe (count (filter #(= "proof" (:kind %)) items))
                         :choices (count (filter #(= "choice" (:kind %)) items))
@@ -314,7 +351,9 @@
   "Glass Lens silent capture: create a Thread and start a Worker (or steer an
   existing Thread) with auto-inferred project."
   [super-dir {:keys [text project workflow model thread context]}]
-  (let [text (str/trim (str text))
+  (if @frozen-state
+    {:error :frozen :message "Proofroom is frozen; unfreeze before capturing new work"}
+    (let [text (str/trim (str text))
         full-text (if (not (str/blank? (str context)))
                     (str text "\n\nContext:\n" (str/trim (str context)))
                     text)]
@@ -342,7 +381,7 @@
             (if (:error w-res)
               {:ok {:action "thread-created" :thread tid :project proj :slug (slugify title)
                     :warning (or (:message w-res) (str (:error w-res)))}}
-              {:ok {:action "started" :thread tid :worker (:ok w-res) :project proj :slug (slugify title)}})))))))
+              {:ok {:action "started" :thread tid :worker (:ok w-res) :project proj :slug (slugify title)}}))))))))
 
 (defn choose!
   "Answer a Choice option, send a freeform answer, or send a quick silent steer."
@@ -366,31 +405,41 @@
       {:error :invalid :message "Provide :steer or :ask with :option/:answer"})))
 
 (defn land!
-  "1-key Land / Approve on a Proof: approves open review ask, accepts open
-  recommended ask, or marks read + archives an already-landed Proof."
-  [super-dir {:keys [thread ask revision evidence-sha id]}]
+  "1-key Land / Approve on a Proof: enforces Z3 safety invariants (freeze,
+  inferred L2 cap, L3+ bound seal), then approves open review ask or marks read + archives."
+  [super-dir {:keys [thread ask revision evidence-sha sealed tier origin id]}]
   (if-not (and (string? thread) (re-matches #"T\d+" thread))
     {:error :invalid :message "Missing thread id"}
     (let [cmd-id (or (not-empty (str id)) (str "pr-land-" (System/currentTimeMillis)))
           detail (:ok (super/call! super-dir {:command :thread :args {:id thread}}))
           open-asks (filter #(= :open (:state %)) (vals (:asks detail)))
           rev-ask (or (when ask (first (filter #(= ask (:id %)) open-asks)))
-                      (last (filter #(= :review (:kind %)) open-asks)))]
-      (cond
-        (and rev-ask (= :review (:kind rev-ask)))
-        (super/call! super-dir {:command :approve! :id cmd-id
-                                :args {:thread thread
-                                       :ask (:id rev-ask)
-                                       :revision (or revision (:revision rev-ask))
-                                       :evidence-sha (or evidence-sha (:evidence-sha rev-ask))}})
+                      (last (filter #(= :review (:kind %)) open-asks)))
+          eff-tier (or tier (detect-tier (:title detail) (:summary detail) rev-ask))
+          verdict (safety-verdict {:tier eff-tier
+                                   :origin (or (some-> origin keyword) :owner)
+                                   :sealed? (boolean sealed)
+                                   :hash-bound? (boolean (or (not (str/blank? (str revision)))
+                                                             (not (str/blank? (str (:revision rev-ask))))
+                                                             (boolean (extract-rev detail (:summary detail)))))
+                                   :frozen? @frozen-state})]
+      (if (not= :allow verdict)
+        {:error verdict :message (str "Safety kernel refused land: " (name verdict))}
+        (cond
+          (and rev-ask (= :review (:kind rev-ask)))
+          (super/call! super-dir {:command :approve! :id cmd-id
+                                  :args {:thread thread
+                                         :ask (:id rev-ask)
+                                         :revision (or revision (:revision rev-ask))
+                                         :evidence-sha (or evidence-sha (:evidence-sha rev-ask))}})
 
-        :else
-        (do
-          (super/call! super-dir {:command :read! :args {:threads [thread] :read true}})
-          (let [ar (super/call! super-dir {:command :archive! :id cmd-id :args {:thread thread}})]
-            (if (:error ar)
-              {:ok {:thread thread :action "read"}}
-              {:ok {:thread thread :action "archived"}})))))))
+          :else
+          (do
+            (super/call! super-dir {:command :read! :args {:threads [thread] :read true}})
+            (let [ar (super/call! super-dir {:command :archive! :id cmd-id :args {:thread thread}})]
+              (if (:error ar)
+                {:ok {:thread thread :action "read"}}
+                {:ok {:thread thread :action "archived"}}))))))))
 
 (defn unland!
   "1-key Undo for Proofroom triage (marks thread unread/active again)."

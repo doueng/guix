@@ -20,6 +20,7 @@
    "/proofroom" ["proofroom.html" "text/html"]
    "/proofroom.css" ["proofroom.css" "text/css"]
    "/proofroom.js" ["proofroom.js" "text/javascript"]
+   "/proofroom_safety.wasm" ["proofroom_safety.wasm" "application/wasm"]
    "/scittle.js" ["scittle.js" "text/javascript"]
    "/scittle.replicant.js" ["scittle.replicant.js" "text/javascript"]
    "/highlights.js" ["highlights.js" "text/javascript"]

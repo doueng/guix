@@ -1,5 +1,6 @@
 (ns varv.proofroom-test
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
@@ -87,10 +88,13 @@
 (deftest proofroom-assets-and-strict-csp-contract
   (let [html-entry (assets/lookup "/proofroom")
         css-entry (assets/lookup "/proofroom.css")
-        js-entry (assets/lookup "/proofroom.js")]
+        js-entry (assets/lookup "/proofroom.js")
+        wasm-entry (assets/lookup "/proofroom_safety.wasm")]
     (is (some? html-entry))
     (is (some? css-entry))
     (is (some? js-entry))
+    (is (some? wasm-entry))
+    (is (= "application/wasm" (:type wasm-entry)))
     (let [html (String. ^bytes (:bytes html-entry) "UTF-8")
           js (String. ^bytes (:bytes js-entry) "UTF-8")]
       (is (re-find #"/proofroom\.css\?v=" html) "CSS is cache-busted")
@@ -98,6 +102,42 @@
       (is (not (str/includes? html "style=")) "strict CSP: zero inline styles in HTML")
       (is (not (str/includes? html "onclick=")) "strict CSP: zero inline handlers in HTML")
       (is (not (str/includes? js "style=\"")) "strict CSP: zero inline styles in JS"))))
+
+(deftest differential-malm-wasm-matches-clojure-safety-kernel-exhaustively
+  (let [wasm-bytes (:bytes (assets/lookup "/proofroom_safety.wasm"))
+        tmp (str (fs/create-temp-file {:prefix "proofroom-safety-" :suffix ".wasm"}))
+        node (some-> (fs/which "node") str)
+        verdict->code {:allow 0 :need-seal 1 :deny-frozen 2 :deny-inferred-cap 3 :deny-unbound 4}
+        glyph->code {:hidden 0 :ripe 1 :choice 2 :fire 3}]
+    (try
+      (fs/write-bytes tmp wasm-bytes)
+      (when node
+        (let [script (str "const fs = require('fs');"
+                          "const bytes = fs.readFileSync(process.argv[1]);"
+                          "WebAssembly.instantiate(bytes, {}).then(({instance}) => {"
+                          "  const e = instance.exports;"
+                          "  const land = [];"
+                          "  for (let t=0; t<5; t++) for (let o=0; o<2; o++) for (let s=0; s<2; s++) for (let h=0; h<2; h++) for (let f=0; f<2; f++)"
+                          "    land.push([t,o,s,h,f,e.may_land(t,o,s,h,f)]);"
+                          "  const glyph = [];"
+                          "  for (const [r,c,f] of [[0,0,0],[3,0,0],[0,2,0],[3,2,0],[0,0,1],[3,2,1]])"
+                          "    glyph.push([r,c,f,e.glyph_state(r,c,f)]);"
+                          "  console.log(JSON.stringify({land, glyph}));"
+                          "});")
+              {:keys [exit out err]} (p/shell {:out :string :err :string :continue true} node "-e" script tmp)
+              res (do (is (zero? exit) err) (json/parse-string out true))]
+          (is (= 80 (count (:land res))))
+          (doseq [[t o s h f wcode] (:land res)]
+            (let [ccode (verdict->code (pr/safety-verdict {:tier t
+                                                           :origin (if (zero? o) :owner :inferred)
+                                                           :sealed? (= 1 s)
+                                                           :hash-bound? (= 1 h)
+                                                           :frozen? (= 1 f)}))]
+              (is (= wcode ccode) (str "mismatch on " [t o s h f]))))
+          (doseq [[r c f gcode] (:glyph res)]
+            (is (= gcode (glyph->code (pr/glyph-state r c f))) (str "glyph mismatch on " [r c f])))))
+      (finally
+        (fs/delete-if-exists tmp)))))
 
 (defn- body-stream [m]
   (java.io.ByteArrayInputStream. (.getBytes (json/generate-string m) "UTF-8")))
@@ -154,7 +194,13 @@
           (let [l (req :post "/api/proofroom/land" {:thread tid})]
             (is (= 202 (:status l)) (:body l)))
           (let [u (req :post "/api/proofroom/unland" {:thread tid})]
-            (is (= 200 (:status u)) (:body u)))))
+            (is (= 200 (:status u)) (:body u)))
+          (testing "Z3 freeze brake blocks capture and land until unfrozen"
+            (is (= 200 (:status (req :post "/api/proofroom/freeze" {:frozen true}))))
+            (is (= 403 (:status (req :post "/api/proofroom/capture" {:text "should fail while frozen"}))))
+            (is (= 403 (:status (req :post "/api/proofroom/land" {:thread tid}))))
+            (is (= 200 (:status (req :post "/api/proofroom/freeze" {:frozen false})))))))
       (finally
+        (pr/set-frozen! false)
         (super/stop! srv)
         (fs/delete-tree tmp)))))

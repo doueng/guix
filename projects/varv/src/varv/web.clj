@@ -1423,8 +1423,14 @@
         reply (fn [r & [ok-status]]
                 (if (contains? r :ok)
                   (json-response (or ok-status 200) (:ok r))
-                  (json-response (case (:error r) :not-found 404 :stale 409 :unauthorized 401 400)
-                                 {:error (or (:message r) (some-> (:error r) name) "proofroom error")})))]
+                  (json-response (case (:error r)
+                                   :not-found 404
+                                   :stale 409
+                                   :unauthorized 401
+                                   (:frozen :deny-frozen :deny-inferred-cap :need-seal :deny-unbound) 403
+                                   400)
+                                 {:error (or (:message r) (some-> (:error r) name) "proofroom error")
+                                  :code (some-> (:error r) name)})))]
     (cond
       (and (= uri "/api/proofroom/state") (= :get request-method))
       (let [lim (or (some->> query-string (re-find #"(?:^|&)limit=(\d{1,3})") second parse-long) 28)]
@@ -1437,7 +1443,8 @@
           (json-response 400 {:error "Missing id=T<n>"})))
 
       (#{"/api/proofroom/capture" "/api/proofroom/choose" "/api/proofroom/land"
-         "/api/proofroom/unland" "/api/proofroom/brief" "/api/proofroom/bay"} uri)
+         "/api/proofroom/unland" "/api/proofroom/brief" "/api/proofroom/bay"
+         "/api/proofroom/freeze"} uri)
       (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
             (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
             :else (let [b (parse-body)]
@@ -1449,7 +1456,8 @@
                         "/api/proofroom/land" (reply (proofroom/land! super-dir b) 202)
                         "/api/proofroom/unland" (reply (proofroom/unland! super-dir b) 200)
                         "/api/proofroom/brief" (reply (proofroom/patch-brief! super-dir b) 202)
-                        "/api/proofroom/bay" (reply (proofroom/open-bay! super-dir (repos) b) 200)))))
+                        "/api/proofroom/bay" (reply (proofroom/open-bay! super-dir (repos) b) 200)
+                        "/api/proofroom/freeze" (reply (proofroom/set-frozen! (:frozen b)) 200)))))
 
       :else (json-response 404 {:error "Not found"}))))
 
