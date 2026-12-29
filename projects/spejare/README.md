@@ -171,7 +171,7 @@ From /home/engstrand/guix:
 (sway, foot). It is tagged manual, so only its own name runs it.
 
 `bin/spejare` runs the gate at SPEJARE_GATE_BIN, else the one Bazel built, else
-build/spejare-gate. `voice --asr moonshine` runs SPEJARE_MOONSHINE_BIN, else
+build/spejare-gate, else `spejare-gate` on PATH. `voice --asr moonshine` runs SPEJARE_MOONSHINE_BIN, else
 /home/engstrand/guix/projects/moonshine-mini/bin/moonshine-mini, else
 `moonshine-mini` on PATH.
 

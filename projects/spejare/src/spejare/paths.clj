@@ -16,9 +16,12 @@
 
 (defn gate
   [env project]
-  (or (not-empty (get env "SPEJARE_GATE_BIN"))
-      (in-monorepo project "bazel-bin/projects/spejare/spejare_gate")
-      (str (fs/path project "build" "spejare-gate"))))
+  (let [local-build (str (fs/path project "build" "spejare-gate"))]
+    (or (not-empty (get env "SPEJARE_GATE_BIN"))
+        (in-monorepo project "bazel-bin/projects/spejare/spejare_gate")
+        (when (fs/exists? local-build) local-build)
+        (some-> (fs/which "spejare-gate" {:paths (fs/split-paths (get env "PATH" ""))}) str)
+        local-build)))
 
 (defn moonshine
   [env project]

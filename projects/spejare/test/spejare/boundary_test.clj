@@ -988,6 +988,40 @@
                             (or (nil? want)
                                 (some #{want} (:secrets cfg))))))))))
 
+(deftest gate-falls-back-to-path-when-unbuilt
+  (props/check "gate path lookup" 80 #{:named :bazel :local :on-path :missing}
+               (prop/for-all [named? gen/boolean
+                              bazel? gen/boolean
+                              local? gen/boolean
+                              on-path? gen/boolean]
+                 (with-dir
+                   (fn [dir]
+                     (let [root (str (fs/real-path dir))
+                           project (str root "/projects/spejare")
+                           bazel-bin (str root "/bazel-bin/projects/spejare/spejare_gate")
+                           local-bin (str project "/build/spejare-gate")
+                           path-dir (str root "/bin")
+                           path-bin (str path-dir "/spejare-gate")]
+                       (fs/create-dirs project)
+                       (spit (str root "/MODULE.bazel") "")
+                       (when bazel? (fs/create-dirs (fs/parent bazel-bin)) (spit bazel-bin ""))
+                       (when local? (fs/create-dirs (fs/parent local-bin)) (spit local-bin ""))
+                       (when on-path?
+                         (fs/create-dirs path-dir)
+                         (spit path-bin "")
+                         (fs/set-posix-file-permissions path-bin "rwxr-xr-x"))
+                       (let [env (cond-> {"PATH" path-dir}
+                                   named? (assoc "SPEJARE_GATE_BIN" "/opt/custom-gate"))
+                             got (paths/gate env project)
+                             [branch want] (cond
+                                             named? [:named "/opt/custom-gate"]
+                                             bazel? [:bazel bazel-bin]
+                                             local? [:local local-bin]
+                                             on-path? [:on-path path-bin]
+                                             :else [:missing local-bin])]
+                         (props/reached! branch)
+                         (= want got))))))))
+
 (deftest session-socket-discovers-runtime-segel-socket
   (props/check "session socket" 120 #{:explicit :display-file :wayland :stale-display-to-wayland :fallback}
                (prop/for-all [explicit? gen/boolean

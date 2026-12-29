@@ -3,6 +3,7 @@
   #:use-module (engstrand packages assets)
   #:use-module (engstrand packages fonts)
   #:use-module (engstrand packages segel)
+  #:use-module (engstrand packages spejare)
   #:use-module (gnu home services)
   #:use-module (gnu home services desktop)
   #:use-module (gnu home services fontutils)
@@ -15,14 +16,15 @@
   #:export (feature-familiar-desktop))
 
 (define %desktop-home-packages
-  (map specification->package
-       '("foot"
-         "xdg-utils"
-         "xdg-desktop-portal"
-         "xdg-desktop-portal-gtk"
-         "xdg-desktop-portal-wlr"
-         "wlr-randr"
-         "wl-clipboard")))
+  (cons spejare-gate
+        (map specification->package
+             '("foot"
+               "xdg-utils"
+               "xdg-desktop-portal"
+               "xdg-desktop-portal-gtk"
+               "xdg-desktop-portal-wlr"
+               "wlr-randr"
+               "wl-clipboard"))))
 
 (define %desktop-system-packages
   (cons segel
