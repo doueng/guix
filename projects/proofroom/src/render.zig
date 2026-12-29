@@ -12,8 +12,17 @@ const sgtg2 = @import("sgtg2");
 const core = @import("studio_core_malm");
 const app_mod = @import("app.zig");
 
+/// Pack RGB hex (e.g. `0x1E1E2E`) + alpha into `segel` sgtg2 `0xAABBGGRR` wire format.
+pub inline fn rgba(hex_rgb: u24, alpha: u8) u32 {
+    const r: u32 = (hex_rgb >> 16) & 0xFF;
+    const g: u32 = (hex_rgb >> 8) & 0xFF;
+    const b: u32 = hex_rgb & 0xFF;
+    return (@as(u32, alpha) << 24) | (b << 16) | (g << 8) | r;
+}
+
 pub const Palette = struct {
     bg: u32,
+    lens_bg: u32,
     surface: u32,
     surface_alt: u32,
     selected: u32,
@@ -32,39 +41,43 @@ pub const Palette = struct {
 
 pub fn paletteFor(theme: core.Theme) Palette {
     return switch (theme) {
+        // Catppuccin Mocha on segel Liquid Glass (matches tokens.edn :glass :pane alpha 0.55)
         .obsidian => .{
-            .bg = 0xFF11111B,
-            .surface = 0xFF181825,
-            .surface_alt = 0xFF1E1E2E,
-            .selected = 0xFF292B40,
-            .border = 0xFF313244,
-            .border_focus = 0xFF89B4FA,
-            .fg = 0xFFCDD6F4,
-            .muted = 0xFF9399B2,
-            .accent = 0xFF89B4FA,
-            .green = 0xFFA6E3A1,
-            .amber = 0xFFF9E2AF,
-            .red = 0xFFF38BA8,
-            .diff_add_bg = 0x26A6E3A1,
-            .diff_del_bg = 0x26F38BA8,
-            .modal_bg = 0xF5181825,
+            .bg = rgba(0x1E1E2E, 0x8C),
+            .lens_bg = rgba(0x1E1E2E, 0x48),
+            .surface = rgba(0x11111B, 0x5C),
+            .surface_alt = rgba(0x313244, 0x70),
+            .selected = rgba(0x89B4FA, 0x2E),
+            .border = rgba(0x585B70, 0x88),
+            .border_focus = rgba(0x89B4FA, 0xE0),
+            .fg = rgba(0xCDD6F4, 0xFF),
+            .muted = rgba(0xA6ADC8, 0xD8),
+            .accent = rgba(0x89B4FA, 0xFF),
+            .green = rgba(0xA6E3A1, 0xFF),
+            .amber = rgba(0xF9E2AF, 0xFF),
+            .red = rgba(0xF38BA8, 0xFF),
+            .diff_add_bg = rgba(0xA6E3A1, 0x28),
+            .diff_del_bg = rgba(0xF38BA8, 0x28),
+            .modal_bg = rgba(0x181825, 0xE8),
         },
+        // FT Warm Broadsheet (#fff1e5) frosted glass paper
         .ft => .{
-            .bg = 0xFFFFF1E5,
-            .surface = 0xFFFCE7D6,
-            .surface_alt = 0xFFF7DEC9,
-            .selected = 0xFFEFD2BC,
-            .border = 0xFFD9C0AC,
-            .border_focus = 0xFF990F3D,
-            .fg = 0xFF262A33,
-            .muted = 0xFF66605C,
-            .accent = 0xFF0D7680,
-            .green = 0xFF09814A,
-            .amber = 0xFFB06D00,
-            .red = 0xFF990F3D,
-            .diff_add_bg = 0x2209814A,
-            .diff_del_bg = 0x22990F3D,
-            .modal_bg = 0xFAFFF1E5,
+            .bg = rgba(0xFFF1E5, 0xD8),
+            .lens_bg = rgba(0xFFF1E5, 0xB8),
+            .surface = rgba(0xF6E2D1, 0xA8),
+            .surface_alt = rgba(0xEED6C2, 0xA4),
+            .selected = rgba(0x990F3D, 0x20),
+            .border = rgba(0xC9AE97, 0xB0),
+            .border_focus = rgba(0x990F3D, 0xE8),
+            .fg = rgba(0x262A33, 0xFF),
+            .muted = rgba(0x66605C, 0xE6),
+            .accent = rgba(0x0D7680, 0xFF),
+            .green = rgba(0x09814A, 0xFF),
+            .amber = rgba(0xB06D00, 0xFF),
+            .red = rgba(0x990F3D, 0xFF),
+            .diff_add_bg = rgba(0x09814A, 0x22),
+            .diff_del_bg = rgba(0x990F3D, 0x22),
+            .modal_bg = rgba(0xFFF1E5, 0xF5),
         },
     };
 }
@@ -209,9 +222,10 @@ pub fn drawFrame(
 
     const slot = writer.beginFrame();
     slot.meta = .{
-        .bg_rgba = pal.bg,
+        .bg_rgba = if (app.lens_mode) pal.lens_bg else pal.bg,
         .fg_rgba = pal.fg,
-        .flags = sgtg2.FLAG_READY | sgtg2.FLAG_FOCUSED | sgtg2.FLAG_OPAQUE | sgtg2.FLAG_FULL_DAMAGE,
+        // Omit FLAG_OPAQUE so segel composites live Liquid Glass blur & refraction underneath.
+        .flags = sgtg2.FLAG_READY | sgtg2.FLAG_FOCUSED | sgtg2.FLAG_FULL_DAMAGE,
     };
     slot.meta.setMetrics(.{
         .phys_w = phys_w,
@@ -233,27 +247,27 @@ pub fn drawFrame(
 }
 
 fn drawLens(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
-    const pad = sc(20, scale);
-    const m = sc(4, scale);
-    addRect(slot, m, m, fw - m * 2, fh - m * 2, pal.surface, pal.border_focus, sc(2, scale), sc(12, scale), 0);
-    addSpanTop(slot, pad, sc(16, scale), fw - pad * 2, "PROOFROOM LENS · SILENT CAPTURE", pal.accent, fpx(12, scale), .mono_bold, 0);
+    // Pure Liquid Glass floating bar: segel supplies the frosted refraction lens,
+    // rounded corner clip, and rim — keep the interior minimal and borderless.
+    const pad = sc(24, scale);
+    const input_px = fpx(18, scale);
+    const prompt_y = @round(fh * 0.34 - @as(f32, @floatFromInt(input_px)) * 0.35);
 
-    const box_y = sc(44, scale);
-    const box_h = sc(52, scale);
-    const input_px = fpx(16, scale);
-    addRect(slot, pad, box_y, fw - pad * 2, box_h, pal.surface_alt, pal.border, sc(1, scale), sc(8, scale), 0);
-
-    const text_y = box_y + @round((box_h - @as(f32, @floatFromInt(input_px))) * 0.5);
+    addSpanTop(slot, pad, prompt_y, sc(24, scale), "▸", pal.accent, input_px, .mono_bold, 0);
+    const tx = pad + sc(26, scale);
+    const tw = @max(sc(80, scale), fw - tx - pad);
     if (app.lens_input.items.len == 0) {
-        addSpanTop(slot, pad + sc(12, scale), text_y, fw - pad * 2 - sc(24, scale), "Describe work to dispatch, or Shift+Enter to co-design...", pal.muted, input_px, .prose_italic, 0);
+        addSpanTop(slot, tx, prompt_y, tw, "Capture a task, or Shift+Enter to co-design…", pal.muted, input_px, .prose_italic, 0);
     } else {
-        addSpanTop(slot, pad + sc(12, scale), text_y, fw - pad * 2 - sc(32, scale), app.lens_input.items, pal.fg, input_px, .prose_regular, 0);
+        addSpanTop(slot, tx, prompt_y, tw - sc(10, scale), app.lens_input.items, pal.fg, input_px, .prose_regular, 0);
         const char_w = @as(f32, @floatFromInt(input_px)) * 0.60;
-        const caret_x = @min(fw - pad - sc(14, scale), pad + sc(12, scale) + @as(f32, @floatFromInt(app.lens_input.items.len)) * char_w);
-        addRect(slot, caret_x, box_y + sc(10, scale), sc(2, scale), box_h - sc(20, scale), pal.accent, 0, 0, sc(1, scale), 1);
+        const caret_x = @min(fw - pad - sc(6, scale), tx + @as(f32, @floatFromInt(app.lens_input.items.len)) * char_w);
+        addRect(slot, caret_x, prompt_y - sc(2, scale), sc(2.2, scale), sc(24, scale), pal.accent, 0, 0, sc(1, scale), 1);
     }
 
-    addSpanTop(slot, pad, fh - sc(34, scale), fw - pad * 2, app.statusText(), pal.muted, fpx(12, scale), .mono_regular, 0);
+    // Subtle hairline & minimal keybind cue along the bottom of the glass bar
+    addRect(slot, pad, fh - sc(40, scale), fw - pad * 2, sc(1, scale), pal.border, 0, 0, 0, 0);
+    addSpanTop(slot, pad, fh - sc(29, scale), fw - pad * 2, app.statusText(), pal.muted, fpx(11.5, scale), .mono_regular, 0);
 }
 
 fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw: f32, fh: f32, scale: f32) void {
@@ -284,9 +298,11 @@ fn drawStudio(slot: *sgtg2.FrameSlot, app: *const app_mod.App, pal: Palette, fw:
     const right_x = left_w + center_w;
     const right_w = @max(sc(220, scale), fw - right_x);
 
-    addRect(slot, 0, body_y, left_w, body_h, pal.surface, pal.border, sc(1, scale), 0, 0);
-    addRect(slot, left_w, body_y, center_w, body_h, pal.bg, pal.border, sc(1, scale), 0, 0);
-    addRect(slot, right_x, body_y, right_w, body_h, pal.surface, pal.border, sc(1, scale), 0, 0);
+    // Translucent side rails + clear center glass pane with crisp 1px hairlines
+    addRect(slot, 0, body_y, left_w, body_h, pal.surface, 0, 0, 0, 0);
+    addRect(slot, right_x, body_y, right_w, body_h, pal.surface, 0, 0, 0, 0);
+    addRect(slot, left_w, body_y, sc(1, scale), body_h, pal.border, 0, 0, 0, 0);
+    addRect(slot, right_x, body_y, sc(1, scale), body_h, pal.border, 0, 0, 0, 0);
 
     const bar_h = sc(3, scale);
     switch (app.col) {

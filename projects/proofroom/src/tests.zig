@@ -112,7 +112,8 @@ test "sgtg2 headless render invariants: Studio 3-column (Obsidian + FT), hunk, X
     const snap1 = sgtg2.beginRead(slab).?;
     try std.testing.expect(snap1.meta.span_count > 10);
     try std.testing.expect(snap1.meta.rect_count >= 5);
-    try std.testing.expectEqual(@as(u32, 0xFF11111B), snap1.meta.bg_rgba);
+    try std.testing.expectEqual(render.rgba(0x1E1E2E, 0x8C), snap1.meta.bg_rgba);
+    try std.testing.expectEqual(@as(u32, 0), snap1.meta.flags & sgtg2.FLAG_OPAQUE);
     // Regression invariant: every span baseline y_px must leave full ascender & descender room inside its clip rect,
     // and Retina scale (192/120 = 1.6x) must scale font_px proportionally (>= 16px physical).
     for (snap1.slot.spans[0..snap1.meta.span_count]) |sp| {
@@ -131,7 +132,7 @@ test "sgtg2 headless render invariants: Studio 3-column (Obsidian + FT), hunk, X
     try std.testing.expect(app.hunk_file != null);
     render.drawFrame(&writer, &app, 1600, 1000, 192);
     const snap2 = sgtg2.beginRead(slab).?;
-    try std.testing.expectEqual(@as(u32, 0xFFFFF1E5), snap2.meta.bg_rgba);
+    try std.testing.expectEqual(render.rgba(0xFFF1E5, 0xD8), snap2.meta.bg_rgba);
 
     // Open Live X-Ray (`x`) and return to Normal after Insert (`i` -> type -> `Esc`)
     _ = try app.handleKey(.{ .char = 'x' });
