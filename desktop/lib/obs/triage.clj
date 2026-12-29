@@ -11,7 +11,7 @@
    :min-severity :medium
    :quiet-days 7
    :auto-fix false
-   :sink :utkik})
+   :sink :varv})
 
 (def severity-rank {:low 0 :medium 1 :high 2})
 

@@ -13,14 +13,7 @@
    'familiar-utkik
    #:home-services
    (list (simple-service 'familiar-utkik-services home-shepherd-service-type
-           (list (home-forkexec-service
-                  'utkik
-                  '("~/.local/bin/utkik" "serve")
-                  "The Utkik decision inbox daemon and its SQLite event log."
-                  #:respawn-delay 5
-                  #:respawn-limit #~'(20 . 60)
-                  #:extra-path '("~/.local/bin"))
-                 ;; agy exits at once when it is signed out or another shared
+           (list ;; agy exits at once when it is signed out or another shared
                  ;; server holds its lock. Both pass, so 30 s between tries
                  ;; keeps it under the respawn limit that would disable it.
                  (home-forkexec-service
@@ -32,6 +25,6 @@
                  (home-timer-service
                   'dedup-gc
                   "0 9 * * 1"
-                  '("~/.local/bin/dedup-scan" "--ingest" "--limit" "1")
-                  "Weekly #2861 duplicate-mechanism scan feeding utkik's :dedup-gc rule."
+                  '("~/.local/bin/dedup-scan" "--limit" "1")
+                  "Weekly #2861 duplicate-mechanism scan."
                   #:max-duration 120))))))

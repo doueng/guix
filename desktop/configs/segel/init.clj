@@ -274,17 +274,15 @@
 
 (defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
-(defn- varv-popup!
-  "Cmd+I: show the popup varv-popup --warm started ahead, here and at
-  once; with none to show (one shows already, or the next still starts),
-  the script opens or focuses one."
+(defn- proofroom-lens!
+  "Cmd+I: open Proofroom Glass Lens for silent 1-line capture."
   []
-  (let [stashed (resolve 'segel.main/stashed)
-        unstash! (resolve 'segel.main/unstash!)
-        warm (when (and stashed unstash!)
-               (some #(when (= "dev.engstrand.VarvPopup" (:class %)) (:id %)) (@stashed)))]
-    (when-not (and warm (@unstash! warm))
-      (sh! "~/.local/bin/varv-popup"))))
+  (sh! "~/.local/bin/proofroom --lens"))
+
+(defn- proofroom-open!
+  "Cmd+Shift+I: open the Proofroom Deck."
+  []
+  (sh! "~/.local/bin/proofroom"))
 
 (defn- open-kaj! [] (sh! "KAJ_FOCUS=1 ~/.local/bin/mux-terminal"))
 (defn- restart-segel! [] (sh! "segel restart"))
@@ -302,7 +300,7 @@
              (keys/register-bind "SUPER+E" {:label "Kaj tab 2" :on-press #(kaj-tab! 2)})
              (keys/register-bind "SUPER+G" {:label "jj tab (repos)" :on-press jj-tab!})
              (keys/register-bind "SUPER+B" {:label "Open Kaj" :on-press open-kaj!})
-             (keys/register-bind "SUPER+I" {:label "varv popup" :on-press varv-popup!})
+             (keys/register-bind "SUPER+I" {:label "Proofroom Glass Lens" :on-press proofroom-lens!})
              (keys/register-bind "SUPER+Y" {:label "Copy visible text by hint" :on-press copy-by-hint!})
              (keys/register-bind "SUPER+COMMA" {:label "Edit segel config" :on-press #(sh! "~/.local/bin/mux-terminal tab.new -- tern ~/.config/segel/init.clj")})
              (keys/register-bind "SUPER+SLASH" {:label "Key guide" :on-press #(sh! "~/.local/bin/keyguide")})
@@ -368,7 +366,10 @@
 (vm/set-rule! {:name "youtube-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "gemini-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-gemini\\.google\\.com__app-Default$" :workspace gemini-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
-(vm/set-rule! {:name "varv-popup-warm" :class "^dev\\.engstrand\\.VarvPopup$" :title "^varv: warm popup$" :stash true})
+(vm/set-rule! {:name "proofroom-lens" :title "mode=lens"
+               :float true :w 760 :h 260 :center true
+               :border-w (or (token :border :card) 1) :border-color (or (token :color :outline) "#45475a")
+               :glass (or (token :glass :lens :popup) {:bezel 28 :tint-alpha 0.2})})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true
                :border-w (or (token :border :card) 1) :border-color (or (token :color :outline) "#45475a")
@@ -618,8 +619,8 @@
                                                                   (when region
                                                                     (qr-capture! region)))}))})
              (keys/register-bind "SUPER+SHIFT+I"
-                                 {:label "Screenshot to varv's Router"
-                                  :on-press #(defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --shot pick")}))))
+                                 {:label "Open Proofroom Deck"
+                                  :on-press proofroom-open!}))))
 
 (defonce ^:private session-started
   (when (and (= "session" (System/getenv "SEGEL_MODE"))
@@ -630,7 +631,6 @@
                      "WAYLAND_DISPLAY" "SEGEL_SOCKET" "XDG_CURRENT_DESKTOP" "XDG_SESSION_TYPE")
     (defaults/spawn! "/run/current-system/profile/libexec/polkit-gnome-authentication-agent-1")
     (defaults/spawn! "sh" "-c" "~/.local/bin/mux-terminal")
-    (defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --warm")
     ;; Unified Chrome session: main browser first, then YouTube (Cmd+O) and Gemini (Cmd+A)
     ;; app windows inside the same browser/GPU process (serialized by chrome-unified's start lock).
     ;; On segel restart, relaunch-on-restart! waits for the old Flatpak Chrome to exit first
