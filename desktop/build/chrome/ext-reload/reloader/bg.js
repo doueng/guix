@@ -121,7 +121,7 @@ async function windowOp({ op, urls, windowId }) {
   return null;
 }
 
-async function handle({ op, extId, url, urls, windowId, tabId, name, action, matches = [], tabs = 'all' }) {
+async function handle({ op, extId, url, urls, hosts, windowId, tabId, name, action, matches = [], tabs = 'all' }) {
   if (op === 'list') return { ok: true, extensions: (await dev()).map(brief) };
   if (op === 'tab-activate') {
     const t = await chrome.tabs.update(tabId, { active: true });
@@ -131,6 +131,16 @@ async function handle({ op, extId, url, urls, windowId, tabId, name, action, mat
   if (op === 'tab-close') {
     await chrome.tabs.remove(tabId);
     return { ok: true };
+  }
+  if (op === 'tab-navigate') {
+    const hostList = Array.isArray(hosts) ? hosts.map((h) => String(h).toLowerCase()) : [];
+    const matchTab = (t) => hostList.includes(hostOf(t.pendingUrl || t.url || '').toLowerCase());
+    const appWins = await chrome.windows.getAll({ populate: true, windowTypes: ['app', 'popup'] });
+    const appTabs = appWins.flatMap((w) => w.tabs ?? []);
+    const pick = appTabs.find(matchTab) || (await chrome.tabs.query({})).find(matchTab);
+    if (!pick) return { ok: false, error: 'no-matching-tab' };
+    await chrome.tabs.update(pick.id, { url });
+    return { ok: true, tabId: pick.id, windowId: pick.windowId };
   }
   const w = await windowOp({ op, urls, windowId });
   if (w) return w;
@@ -239,18 +249,26 @@ function pushFullscreen(tab, fullscreen) {
   ws.send(JSON.stringify({ op: 'page-fullscreen', windowId: tab.windowId, title: tab.title || '', fullscreen }));
 }
 
+async function isNormalWindow(windowId) {
+  try { return (await chrome.windows.get(windowId))?.type === 'normal'; } catch { return false; }
+}
+
 // segel keeps Chrome in a fullscreen state to hide its toolbar, so Chrome asks segel for nothing when a
-// page goes fullscreen. fullscreen.js in the page says so instead.
+// page goes fullscreen. fullscreen.js in the page says so instead. Ignore app/popup windows (YouTube/Gemini).
 chrome.runtime.onMessage.addListener((msg, sender) => {
-  if (msg?.op === 'fullscreen' && sender.tab?.active) pushFullscreen(sender.tab, msg.on === true);
+  if (msg?.op === 'fullscreen' && sender.tab?.active) {
+    isNormalWindow(sender.tab.windowId).then((ok) => { if (ok) pushFullscreen(sender.tab, msg.on === true); });
+  }
 });
 
 // A page that navigates, crashes or closes while fullscreen sends no event; one that cannot answer is not fullscreen.
 async function recheckFullscreen() {
-  for (const t of await chrome.tabs.query({ active: true })) {
-    chrome.tabs.sendMessage(t.id, { op: 'fullscreen?' }, { frameId: 0 })
-      .then((on) => on === true, () => false)
-      .then((on) => pushFullscreen(t, on));
+  for (const w of await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] })) {
+    for (const t of (w.tabs ?? []).filter((x) => x.active)) {
+      chrome.tabs.sendMessage(t.id, { op: 'fullscreen?' }, { frameId: 0 })
+        .then((on) => on === true, () => false)
+        .then((on) => pushFullscreen(t, on));
+    }
   }
 }
 

@@ -23,17 +23,27 @@
       (is (= "other" (:targetId (y/pick-page-target (butlast ts))))))))
 
 (deftest browser
-  (with-redefs [y/home "/home/me" ; test-hygiene: ok, stub home and runtime-dir paths for browser-env isolation check
-                y/runtime-dir (constantly "/run/user/7")]
-    (let [e (screen/chrome-env (y/browser))
-          args (str/split (get e "CHROME_UNIFIED_ARGS") #" ")]
-      (is (some #{"--user-data-dir=/home/me/.var/app/com.google.Chrome/data/youtube-app"} args)
-          "a profile of its own: chrome-unified then gives it the pipe, never your default profile (T494)")
-      (is (some #{"--app=https://www.youtube.com"} args) "no tabs, no toolbar")
-      (is (not-any? #{"--mute-audio"} args) "the window plays the video itself, with sound")
-      (is (some #{"--test-type"} args) "no bar about the pipe's flag")
-      (is (= "/run/user/7/yt-chrome-devtools" (get e "CHROME_DEVTOOLS_DIR")))
-      (is (= "youtube" (get e "EXT_RELOAD_PROFILE")) "autoload: your extensions, no helper"))))
+  (testing "unified default mode shares the single Default Chrome browser/GPU process"
+    (with-redefs [y/browser-profile (constantly nil) ; test-hygiene: ok, check unified vs isolated chrome-env shape
+                  y/browser-pipe (constantly nil)]
+      (let [e (screen/chrome-env (y/browser))
+            args (str/split (get e "CHROME_UNIFIED_ARGS") #" ")]
+        (is (some #{"--profile-directory=Default"} args))
+        (is (not-any? #(str/starts-with? % "--user-data-dir=") args))
+        (is (some #{"--app=https://www.youtube.com"} args) "no tabs, no toolbar")
+        (is (not-any? #{"--mute-audio"} args) "the window plays the video itself, with sound")
+        (is (nil? (get e "CHROME_DEVTOOLS_DIR")))
+        (is (nil? (get e "EXT_RELOAD_PROFILE"))))))
+  (testing "isolated profile + pipe override mode (used by e2e tests)"
+    (with-redefs [y/browser-profile (constantly "/tmp/yt-iso") ; test-hygiene: ok, check isolated override shape
+                  y/browser-pipe (constantly "/run/user/7/yt-chrome-devtools")]
+      (let [e (screen/chrome-env (y/browser))
+            args (str/split (get e "CHROME_UNIFIED_ARGS") #" ")]
+        (is (some #{"--user-data-dir=/tmp/yt-iso"} args))
+        (is (some #{"--app=https://www.youtube.com"} args))
+        (is (some #{"--test-type"} args))
+        (is (= "/run/user/7/yt-chrome-devtools" (get e "CHROME_DEVTOOLS_DIR")))
+        (is (= "youtube" (get e "EXT_RELOAD_PROFILE")))))))
 
 (def segel-config (slurp "desktop/configs/segel/init.clj"))
 

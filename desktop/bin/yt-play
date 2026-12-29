@@ -4,6 +4,8 @@
   tabs or toolbar) for watching YouTube. goto steers it over its DevTools pipe."
   (:require [babashka.classpath :as classpath]
             [babashka.fs :as fs]
+            [babashka.http-client :as http]
+            [cheshire.core :as json]
             [clojure.string :as str])
   (:import (java.net URI)))
 
@@ -49,10 +51,10 @@
         (first (remove #(str/starts-with? (str (:url %)) "chrome-extension://") pages)))))
 
 (defn browser-profile []
-  (or (env "YT_PLAY_BROWSER_PROFILE") (str home "/.var/app/com.google.Chrome/data/youtube-app")))
+  (env "YT_PLAY_BROWSER_PROFILE"))
 
 (defn browser-pipe []
-  (or (env "YT_PLAY_BROWSER_PIPE") (str (runtime-dir) "/yt-chrome-devtools")))
+  (env "YT_PLAY_BROWSER_PIPE"))
 
 (defn browser []
   {:app "YouTube" :tool "yt-play" :rule "youtube-browser" :ext-profile "youtube"
@@ -66,25 +68,45 @@
 
 (defn notify! [msg] (screen/notify! (browser) msg))
 
+(defn- hub-navigate! [url]
+  (let [port (or (env "EXT_RELOAD_PORT") "7357")]
+    (try
+      (let [resp (http/post (str "http://127.0.0.1:" port "/command")
+                            {:headers {"x-ext-reload" "1" "content-type" "application/json"}
+                             :body (json/generate-string {:op "tab-navigate"
+                                                          :url url
+                                                          :hosts (vec (youtube-hosts))})
+                             :timeout 5000
+                             :throw false})
+            body (try (json/parse-string (:body resp) true) (catch Exception _ nil))]
+        (if (:ok body)
+          true
+          (do (notify! (str "Could not navigate YouTube tab: " (or (:error body) (:status resp)))) false)))
+      (catch Exception e
+        (notify! (str "ext-reload hub unreachable: " (.getMessage e)))
+        false))))
+
 (defn goto! [target]
   (let [url (or (section-url target)
                 (throw (ex-info (str "unknown YouTube section: " target) {})))
         pipe (browser-pipe)]
     (if-not (screen/running? (browser))
       (do (notify! "YouTube browser is not running.") false)
-      (let [targets (get-in (devtools/call! pipe "Target.getTargets" {} :timeout-ms 5000) [:result :targetInfos])
-            page (pick-page-target targets)]
-        (if-not page
-          (do (notify! "No YouTube page found.") false)
-          (when-let [sid (get-in (devtools/call! pipe "Target.attachToTarget"
-                                                 {:targetId (:targetId page) :flatten true} :timeout-ms 5000)
-                                 [:result :sessionId])]
-            (try
-              (let [r (devtools/call! pipe "Page.navigate" {:url url} :session sid :timeout-ms 5000)]
-                (boolean (and r (nil? (:error r)))))
-              (finally
-                (try (devtools/call! pipe "Target.detachFromTarget" {:sessionId sid} :timeout-ms 2000)
-                     (catch Exception _ nil))))))))))
+      (if-not pipe
+        (hub-navigate! url)
+        (let [targets (get-in (devtools/call! pipe "Target.getTargets" {} :timeout-ms 5000) [:result :targetInfos])
+              page (pick-page-target targets)]
+          (if-not page
+            (do (notify! "No YouTube page found.") false)
+            (when-let [sid (get-in (devtools/call! pipe "Target.attachToTarget"
+                                                   {:targetId (:targetId page) :flatten true} :timeout-ms 5000)
+                                   [:result :sessionId])]
+              (try
+                (let [r (devtools/call! pipe "Page.navigate" {:url url} :session sid :timeout-ms 5000)]
+                  (boolean (and r (nil? (:error r)))))
+                (finally
+                  (try (devtools/call! pipe "Target.detachFromTarget" {:sessionId sid} :timeout-ms 2000)
+                       (catch Exception _ nil)))))))))))
 
 (defn usage []
   (println "yt-play workspace | goto history|home|watch-later|URL"))

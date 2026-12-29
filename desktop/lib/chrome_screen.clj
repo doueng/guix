@@ -26,18 +26,27 @@
 (defn- window [{:keys [class]}]
   (first (filter #(let [c (str (:class %))] (or (= c class) (str/ends-with? c (str "." class)))) (segel/clients))))
 
-;; --test-type suppresses Chrome's infobar for --disable-blink-features.
+;; Share the default Chrome browser/GPU process when :profile is nil (normal
+;; desktop), or launch an isolated --user-data-dir + DevTools pipe when set (tests).
 (defn chrome-env [{:keys [profile url pipe ext-profile]}]
-  {"CHROME_UNIFIED_ARGS" (str/join " " [(str "--user-data-dir=" profile)
-                                        (str "--app=" url) "--test-type"
-                                        "--no-first-run" "--no-default-browser-check"])
-   "CHROME_DEVTOOLS_DIR" pipe
-   "EXT_RELOAD_PROFILE" ext-profile})
+  (if profile
+    (cond-> {"CHROME_UNIFIED_ARGS" (str/join " " [(str "--user-data-dir=" profile)
+                                                  (str "--app=" url) "--test-type"
+                                                  "--no-first-run" "--no-default-browser-check"])}
+      pipe (assoc "CHROME_DEVTOOLS_DIR" pipe)
+      ext-profile (assoc "EXT_RELOAD_PROFILE" ext-profile))
+    {"CHROME_UNIFIED_ARGS" (str/join " " ["--profile-directory=Default"
+                                          (str "--app=" url)
+                                          "--no-first-run" "--no-default-browser-check"])}))
 
-(defn running? [{:keys [pipe]}] (devtools/held? pipe))
+(defn running? [{:keys [pipe] :as screen}]
+  (if pipe
+    (devtools/held? pipe)
+    (boolean (and (not-empty (System/getenv "SEGEL_SOCKET"))
+                  (window screen)))))
 
 (defn start! [{:keys [profile log chrome] :as screen}]
-  (fs/create-dirs profile)
+  (when profile (fs/create-dirs profile))
   (fs/create-dirs (fs/parent log))
   (p/process [chrome] {:extra-env (chrome-env screen) :in "" :out :write :out-file (fs/file log) :err :out}))
 

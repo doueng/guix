@@ -19,9 +19,8 @@
    :workspace 6
    :url "https://gemini.google.com/app"
    :class "chrome-gemini.google.com__app-Default"
-   :profile (or (env "GEMINI_APP_PROFILE") (str home "/.var/app/com.google.Chrome/data/gemini-app"))
-   :pipe (or (env "GEMINI_APP_PIPE")
-             (str (or (env "XDG_RUNTIME_DIR") (session/login-runtime-dir)) "/gemini-chrome-devtools"))
+   :profile (env "GEMINI_APP_PROFILE")
+   :pipe (env "GEMINI_APP_PIPE")
    :log (str (or (env "XDG_STATE_HOME") (str home "/.local/state")) "/gemini-app/browser.log")
    :chrome (str bin-dir "/chrome-unified")})
 

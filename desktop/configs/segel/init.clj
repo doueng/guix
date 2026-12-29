@@ -409,12 +409,16 @@
       :source "app"
       :on-select #(defaults/spawn! (executable "oilfm") home)}]))
 
-;; Wait for old Flatpak Chrome to exit or it absorbs --restore-last-session.
+;; Wait for old Flatpak Chrome to exit or it absorbs --restore-last-session,
+;; then relaunch the unified Chrome session (and ensure YouTube/Gemini app windows return).
 (when-let [relaunch! (resolve 'segel.main/relaunch-on-restart!)]
   (relaunch! {"google-chrome"
               ["sh" "-c" (str "for i in $(seq 40); do flatpak ps --columns=application | grep -qx com.google.Chrome || break; sleep 0.5; done; "
-                              "exec \"$0\" --restore-last-session")
-               (executable "chrome-unified")]}))
+                              "\"$0\" --restore-last-session; "
+                              "\"$1\" start; \"$2\" start")
+               (executable "chrome-unified")
+               (or (not-empty (System/getenv "YT_PLAY_BIN")) (str home "/.local/bin/yt-play"))
+               (or (not-empty (System/getenv "GEMINI_APP_BIN")) (str home "/.local/bin/gemini-app"))]}))
 
 (def ^:private chrome-class "google-chrome")
 
@@ -586,9 +590,10 @@
     (defaults/spawn! "/run/current-system/profile/libexec/polkit-gnome-authentication-agent-1")
     (defaults/spawn! "sh" "-c" "~/.local/bin/mux-terminal")
     (defaults/spawn! "sh" "-c" "~/.local/bin/varv-popup --warm")
-    ;; Cmd+O / Cmd+A apps: start them in the background; the keys still show them.
-    (yt-play! "start")
+    ;; Unified Chrome session: main browser first, then YouTube (Cmd+O) and Gemini (Cmd+A)
+    ;; app windows inside the same browser/GPU process (serialized by chrome-unified's start lock).
     (defaults/spawn! (executable "chrome-unified")) ; Cmd+U Chrome
+    (yt-play! "start")
     (defaults/spawn! (or (not-empty (System/getenv "GEMINI_APP_BIN"))
                          (str (System/getenv "HOME") "/.local/bin/gemini-app"))
                      "start")

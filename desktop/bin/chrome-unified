@@ -83,20 +83,64 @@
 (defn notify! [message]
   (p/sh "notify-send" "-a" "Chrome" "Chrome did not start" message))
 
+(defn- default-singleton-socket []
+  (str home "/.var/app/" flatpak-app "/config/google-chrome/SingletonSocket"))
+
+(defn- with-shared-start-lock
+  "Serialize concurrent launches sharing the default Chrome data dir until
+  SingletonSocket exists (or handoff exits) so autostarted apps never race
+  xdg-document-portal restarts or SingletonLock."
+  [shared? f]
+  (if-not shared?
+    (f nil)
+    (let [rdir (runtime-dir)
+          lock-path (fs/path rdir "chrome-unified-start.lock")]
+      (fs/create-dirs rdir)
+      (with-open [ch (java.nio.channels.FileChannel/open
+                      lock-path
+                      (into-array java.nio.file.OpenOption
+                                  [java.nio.file.StandardOpenOption/CREATE
+                                   java.nio.file.StandardOpenOption/WRITE]))]
+        (let [fl (.lock ch)
+              released? (atom false)
+              release! #(when (compare-and-set! released? false true)
+                          (try (.release fl) (catch Exception _ nil)))]
+          (try (f release!)
+               (finally (release!))))))))
+
+(defn- wait-for-singleton! [proc max-ms]
+  (let [sock (default-singleton-socket)
+        end (+ (System/currentTimeMillis) max-ms)]
+    (loop []
+      (cond
+        (not (.isAlive ^Process (:proc proc))) :exited
+        (fs/exists? sock {:nofollow-links true}) :ready
+        (>= (System/currentTimeMillis) end) :timeout
+        :else (do (Thread/sleep 50) (recur))))))
+
 (defn main [& args]
   (if (and (seq args) (#{"--help" "-h"} (first args)))
     (show-help)
-    (let [plan (plan!)
-          extra (some-> (System/getenv "CHROME_UNIFIED_ARGS") str/trim not-empty (str/split #"\s+"))
-          pipe (when-let [d (pipe-dir (concat extra args))] (when-not (devtools/held? d) (devtools/prepare! d) d))
-          argv (cond-> (command args {:plan plan
-                                      :hwdec? (not= "1" (System/getenv "CHROME_NO_HWDEC"))
-                                      :devtools? (some? pipe)
-                                      :extra extra})
-                 pipe (devtools/wrap pipe))
+    (let [extra (some-> (System/getenv "CHROME_UNIFIED_ARGS") str/trim not-empty (str/split #"\s+"))
+          all-flags (concat extra args)
+          shared? (not (some #(str/starts-with? % "--user-data-dir") all-flags))
+          pipe (when-let [d (pipe-dir all-flags)] (when-not (devtools/held? d) (devtools/prepare! d) d))
           log (str (fs/create-dirs (fs/path (or (System/getenv "XDG_STATE_HOME") (str home "/.local/state")) "chrome-unified"))
                    "/" (.pid (java.lang.ProcessHandle/current)) ".log")
-          proc (p/process argv {:in :inherit :out :inherit :err :write :err-file (fs/file log)})
+          proc (with-shared-start-lock
+                 shared?
+                 (fn [release!]
+                   (let [plan (plan!)
+                         argv (cond-> (command args {:plan plan
+                                                     :hwdec? (not= "1" (System/getenv "CHROME_NO_HWDEC"))
+                                                     :devtools? (some? pipe)
+                                                     :extra extra})
+                                pipe (devtools/wrap pipe))
+                         p (p/process argv {:in :inherit :out :inherit :err :write :err-file (fs/file log)})]
+                     (when shared?
+                       (wait-for-singleton! p 5000))
+                     (when release! (release!))
+                     p)))
           _ (when pipe
               (p/process ["setsid" "-f" (str (fs/path bin-dir "ext-reload")) "autoload"]
                          {:in "" :out :write :out-file (fs/file (fs/parent log) "autoload.log") :err :out}))
