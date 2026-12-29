@@ -148,11 +148,18 @@
   for each sample, so every host and proc fact of that sample has t-ns >= its
   anchor and strictly < the next sample's anchor."
   [anchors t-ns max-diff-ns]
-  (when (seq anchors)
-    (let [anc (reduce (fn [best a] (if (<= a t-ns) a (reduced best)))
-                      nil
-                      anchors)]
-      (when (and anc (<= (- t-ns anc) max-diff-ns)) anc))))
+  (let [n (count anchors)]
+    (when (pos? n)
+      (loop [lo 0 hi (dec n) best -1]
+        (if (> lo hi)
+          (when (>= best 0)
+            (let [anc (nth anchors best)]
+              (when (<= (- t-ns anc) max-diff-ns) anc)))
+          (let [mid (quot (+ lo hi) 2)
+                a (nth anchors mid)]
+            (if (<= a t-ns)
+              (recur (inc mid) hi mid)
+              (recur lo (dec mid) best))))))))
 
 (defn- host-rows
   "Reconstruct host sample maps {:at ms, <attr-name> v ...} since SINCE-MS,
@@ -163,17 +170,23 @@
     (when (seq anchors)
       (let [anchor-ts (mapv :t-ns anchors)
             max-diff-ns (ns-of sample-ms)
-            by-t (atom (into (sorted-map)
-                             (for [{:keys [t-ns t v]} anchors]
-                               [t-ns {:at t :mem-avail-kb v}])))]
-        (doseq [a attrs
-                :when (not= a :obs/mem-avail-kb)
-                :let [k (keyword (name a))]
-                {:keys [t-ns v]} (raw-series a since-ms query)
-                :let [anc (floor-anchor anchor-ts t-ns max-diff-ns)]
-                :when anc]
-          (swap! by-t update anc assoc k v))
-        (vec (vals @by-t))))))
+            init (reduce (fn [m {:keys [t-ns t v]}]
+                           (assoc m t-ns {:at t :mem-avail-kb v}))
+                         {}
+                         anchors)
+            by-t (reduce (fn [m a]
+                           (if (= a :obs/mem-avail-kb)
+                             m
+                             (let [k (keyword (name a))]
+                               (reduce (fn [m {:keys [t-ns v]}]
+                                         (if-let [anc (floor-anchor anchor-ts t-ns max-diff-ns)]
+                                           (assoc m anc (assoc (get m anc) k v))
+                                           m))
+                                       m
+                                       (raw-series a since-ms query)))))
+                         init
+                         attrs)]
+        (mapv by-t (dedupe anchor-ts))))))
 
 (defn host-summary
   "obs.store/host-summary's map computed directly from :obs/* facts, or nil."
