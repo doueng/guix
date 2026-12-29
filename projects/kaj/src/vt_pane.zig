@@ -1667,6 +1667,8 @@ pub const Pane = struct {
         }
 
         self.mode = .native_sgtg2;
+        self.full_dirty = false;
+        self.dirty_rows = @splat(0);
         self.reattach_due = false;
         self.handed_back_ms = null;
         self.slab_fd = slab_fd;

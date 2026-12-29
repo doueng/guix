@@ -5229,3 +5229,49 @@ test "phone app kind follows the tty's foreground job, and a report holds while 
     _ = readUntil(p.pty_master_fd, &out, "front2");
     try std.testing.expectEqual(sgtg2.AppKind.agy, p.phoneState().app_kind);
 }
+
+test "pollTimeoutMs stays at 500ms for idle native_sgtg2 panes and polled ctl/reconcile FDs" {
+    const gpa = std.testing.allocator;
+    const d = try gpa.create(kaj_main.Daemon);
+    defer gpa.destroy(d);
+    d.* = .{ .gpa = gpa };
+
+    // Idle daemon with a native_sgtg2 pane (even if full_dirty were set) must sleep 500 ms.
+    d.panes[0] = .{ .used = true, .id = 1, .mode = .native_sgtg2, .full_dirty = true, .slab_rw = null };
+    try std.testing.expectEqual(@as(i32, 500), d.pollTimeoutMs(10_000));
+
+    // Already-polled ctl client and reconcile_fd clamp to their deadlines instead of busy-polling at 16 ms.
+    d.ctl_clients[0] = .{ .fd = 99, .deadline_ms = 15_000 };
+    d.segel.reconcile_fd = 98;
+    d.segel.reconcile_deadline_ms = 12_000;
+    try std.testing.expectEqual(@as(i32, 500), d.pollTimeoutMs(10_000));
+    d.segel.reconcile_deadline_ms = 10_080;
+    try std.testing.expectEqual(@as(i32, 80), d.pollTimeoutMs(10_000));
+    d.segel.reconcile_fd = -1;
+    d.ctl_clients[0].fd = -1;
+
+    // Scheduled reconcile_due clamps to remaining time.
+    d.life.reconcile_due = true;
+    d.reconcile_due_ms = 10_025;
+    try std.testing.expectEqual(@as(i32, 25), d.pollTimeoutMs(10_000));
+    d.life.reconcile_due = false;
+
+    // Active pty_vt pane with deferred full_dirty (and live slab) or reattach_due drops to 16 ms.
+    const fake_slab = try gpa.create(sgtg2.Sgtg2Slab);
+    defer gpa.destroy(fake_slab);
+    d.panes[1] = .{ .used = true, .id = 2, .mode = .pty_vt, .full_dirty = true, .slab_rw = fake_slab };
+    try std.testing.expectEqual(@as(i32, 16), d.pollTimeoutMs(10_000));
+    d.panes[1].full_dirty = false;
+    try std.testing.expectEqual(@as(i32, 500), d.pollTimeoutMs(10_000));
+    d.panes[1].reattach_due = true;
+    try std.testing.expectEqual(@as(i32, 16), d.pollTimeoutMs(10_000));
+    d.panes[1].reattach_due = false;
+
+    // bindNativeSgtg2 clears full_dirty so switching a pane to native mode cannot pin poll_ms=16.
+    const slab_fd = try sgtg2.createSealedMemfd("kaj-poll-test", @sizeOf(sgtg2.Sgtg2Slab));
+    d.panes[2] = .{ .used = true, .id = 3, .mode = .pty_vt, .full_dirty = true };
+    try d.panes[2].bindNativeSgtg2(slab_fd, -1, -1);
+    defer d.panes[2].deinit(gpa);
+    try std.testing.expect(!d.panes[2].full_dirty);
+    try std.testing.expectEqual(@as(i32, 500), d.pollTimeoutMs(10_000));
+}

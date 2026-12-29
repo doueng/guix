@@ -305,8 +305,10 @@ pub const Daemon = struct {
         for ([_]bool{ false, true }) |standalone| for (&self.panes) |*p| {
             if (!p.used or p.standalone != standalone or p.closing_by_ms != 0) continue;
             p.wl_surface_id = 0;
-            p.full_dirty = true;
-            if (p.mode == .pty_vt) _ = p.publishIfDue(t_ms);
+            if (p.mode == .pty_vt) {
+                p.full_dirty = true;
+                _ = p.publishIfDue(t_ms);
+            }
             _ = self.segel.attachPaneWithInput(p.id, 0, p.slab_fd, p.wake_fd, p.input_fd);
             if (self.wl) |*wl| {
                 if (wl.createWindow(p.id, p.title(), windowKind(p))) |surf_id| {
@@ -784,8 +786,10 @@ pub const Daemon = struct {
         for (&self.panes) |*p| {
             if (!p.used or p.closing_by_ms != 0) continue;
             panes_n += 1;
-            p.full_dirty = true;
-            if (p.publishIfDue(t_ms) != null) published += 1;
+            if (p.mode == .pty_vt) {
+                p.full_dirty = true;
+                if (p.publishIfDue(t_ms) != null) published += 1;
+            }
             _ = self.segel.attachPaneWithInput(p.id, p.wl_surface_id, p.slab_fd, p.wake_fd, p.input_fd);
             if (self.wl) |*wl| {
                 if (p.wl_surface_id != 0) wl.reassertTag(p.id);
@@ -1720,6 +1724,46 @@ pub const Daemon = struct {
         }
     }
 
+    fn clampDeadline(poll_ms: *i32, deadline_ms: i64, now_ms: i64) void {
+        const rem = deadline_ms - now_ms;
+        const wait_ms: i32 = if (rem <= 0) 0 else @intCast(@min(rem, @as(i64, poll_ms.*)));
+        poll_ms.* = @min(poll_ms.*, wait_ms);
+    }
+
+    /// Compute the main-loop poll timeout: 500 ms when idle, clamped to pending
+    /// deadlines for already-polled FDs, and 16 ms only for states without a
+    /// pollable FD (clipboard copy, reload drain, waiters, or deferred VT frames).
+    pub fn pollTimeoutMs(self: *const Daemon, now_ms: i64) i32 {
+        var poll_ms: i32 = 500;
+        if (self.life.reload == .requested or self.copy.pid > 0) {
+            poll_ms = 16;
+        }
+        if (self.segel.reconcile_fd >= 0) {
+            clampDeadline(&poll_ms, self.segel.reconcile_deadline_ms, now_ms);
+        }
+        for (&self.ctl_clients) |*c| {
+            if (c.fd >= 0) clampDeadline(&poll_ms, c.deadline_ms, now_ms);
+        }
+        for (&self.waiters) |*w| {
+            if (w.used) {
+                poll_ms = @min(poll_ms, 16);
+                clampDeadline(&poll_ms, w.deadline_ms, now_ms);
+            }
+        }
+        for (&self.panes) |*p| {
+            if (!p.used) continue;
+            if (p.closing_by_ms != 0) clampDeadline(&poll_ms, p.closing_by_ms, now_ms);
+            const vt_pending = p.mode == .pty_vt and p.slab_rw != null and p.full_dirty;
+            if (vt_pending or p.reattach_due or p.pty_hung_up) {
+                poll_ms = @min(poll_ms, 16);
+            }
+        }
+        if (self.life.reconcile_due) {
+            clampDeadline(&poll_ms, self.reconcile_due_ms, now_ms);
+        }
+        return poll_ms;
+    }
+
     fn run(self: *Daemon) !void {
         var sa = std.mem.zeroes(linux.Sigaction);
         sa.handler = .{ .handler = handleSignal };
@@ -1820,30 +1864,7 @@ pub const Daemon = struct {
             }
             const phone_end = nfds;
 
-            var poll_ms: i32 = 500;
-            if (self.segel.reconcile_fd >= 0 or self.life.reload == .requested or self.copy.running()) {
-                poll_ms = 16;
-            } else {
-                for (&self.ctl_clients) |*c| {
-                    if (c.fd >= 0) {
-                        poll_ms = 16;
-                        break;
-                    }
-                }
-                if (poll_ms > 16) {
-                    for (&self.panes) |*p| {
-                        if (p.used and (p.full_dirty or p.reattach_due or p.pty_hung_up)) {
-                            poll_ms = 16;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (self.life.reconcile_due) {
-                const rem = self.reconcile_due_ms - nowMs();
-                const wait_ms: i32 = if (rem <= 0) 0 else @intCast(@min(rem, @as(i64, poll_ms)));
-                poll_ms = @min(poll_ms, wait_ms);
-            }
+            const poll_ms = self.pollTimeoutMs(nowMs());
             _ = linux.poll(&pfds, nfds, poll_ms);
             const t_ms = nowMs();
             _ = self.copy.running();
