@@ -26,6 +26,7 @@
             [varv.super.store :as store]
             [varv.super.vents :as vents]
             [varv.super.workspace :as workspace]
+            [varv.telemetry :as telemetry]
             [varv.version :as version]
             [varv.wake :as wake]
             [varv.workflow :as workflow]
@@ -971,7 +972,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                       swept
                       {:at (now-ms c)})]
     (reset! machine report)
-    (run! c :controller {:id (next-id c) :command :machine-observed! :args report})
+    (when-let [ring (:telemetry c)]
+      (telemetry/push! ring :machine-observed report))
     report))
 
 (defn- reap-when-idle!
@@ -1071,7 +1073,13 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                                             [(:id o) ms]))}
                             now (* 60000 (:stale-delivery-minutes (policy c))))]]
         (when (model/health-changed? w health)
-          (run! c :controller {:id (next-id c) :command :health! :args {:worker (:id w) :health health :at now}}))
+          (let [answered (model/answered-in-chat @state w (:prompted-at health))]
+            (if (telemetry/routine-health? w health answered)
+              (do
+                (swap! state assoc-in [:workers (:id w) :health] health)
+                (when-let [ring (:telemetry c)]
+                  (telemetry/push! ring :health-observed {:worker (:id w) :health health :at now})))
+              (run! c :controller {:id (next-id c) :command :health! :args {:worker (:id w) :health health :at now}}))))
         (cond
           (and agent (= :starting (:state w)) (:wf-run w))
           (mark-running! c (merge (select-keys w [:conversation :wf-run :workspace :buffer :started-at]) {:worker (:id w)}))
@@ -1390,7 +1398,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                           launch)
            :policy policy
            :sessions (merge (if (:open! launch) stub-session-io session-io) sessions)
-           :machine (atom nil) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
+           :machine (atom nil) :telemetry (telemetry/make-ring) :stale-since (atom {}) :was-active (atom #{}) :last-machine (atom 0) :reap-grace-ms reap-grace-ms
            :scan-ms scan-ms :health-ms health-ms :machine-ms machine-ms :wake (when-not single-threaded? (wake/waker))
            :boot-at (now) :launching (atom #{}) :now now :rng rng :new-id new-id :notify-views! notify-views! :http-post http-post
            :single-threaded? (boolean single-threaded?)

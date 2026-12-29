@@ -44,6 +44,7 @@ VARV_LAYERS = {
             "src/varv/self.clj",
             "src/varv/super/final.clj",
             "src/varv/super/process.clj",
+            "src/varv/telemetry.clj",
             "src/varv/transcript.clj",
             "src/varv/utkik_client.clj",
             "src/varv/wake.clj",

@@ -11,6 +11,7 @@
             [varv.super.process :as process]
             [varv.super.sessions :as sessions]
             [varv.super.store :as store]
+            [varv.telemetry :as telemetry]
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
@@ -189,7 +190,10 @@
         (is (= ["super-W1"] (last @swept)) "the host is told which Workers ended, to end their sessions")
         (is (= {:mail-timers 1 :timers-swept 2} (select-keys @(:machine c) [:mail-timers :timers-swept]))
             "the health event counts the host's mailbox timers")
-        (is (some #(= :machine-observed (:kind %)) (store/events (:db c))) "the health pass logs the machine")
+        (is (some #(= :machine-observed (:kind %)) (:items (telemetry/snapshot (:telemetry c))))
+            "the health pass records the machine in the in-memory telemetry ring")
+        (is (not-any? #(= :machine-observed (:kind %)) (store/events (:db c)))
+            "ephemeral machine heartbeats do not bloat super.db")
         (is (= (:machine (:ok (client/call! dir {:command :sections}))) @(:machine c)) "varv super list shows it"))
       (finally
         (super/stop! c)
