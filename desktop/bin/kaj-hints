@@ -56,8 +56,20 @@
 
 (defn thread-id? [text] (boolean (re-matches #"T\d+" text)))
 
-(defn notify! [text]
-  (p/process ["notify-send" "-a" "Kaj" "-t" "2500" "Kaj" text] {:out :discard :err :discard}))
+(def ^:private bin-dir (str (fs/parent (fs/real-path *file*))))
+
+(defn- notify-replace-bin []
+  (let [sibling (str bin-dir "/notify-replace")
+        installed (str (fs/home) "/.local/bin/notify-replace")]
+    (cond (fs/executable? sibling) sibling
+          (fs/executable? installed) installed
+          :else (or (some-> (fs/which "notify-replace") str) "notify-replace"))))
+
+(defn notify! [text & {:keys [transient? timeout-ms] :or {transient? true timeout-ms 1500}}]
+  (let [argv (cond-> [(notify-replace-bin) "kaj-hints" "-a" "Kaj" "-t" (str timeout-ms)]
+               transient? (into ["-h" "boolean:transient:true"])
+               true (into ["Kaj" text]))]
+    (p/process argv {:out :discard :err :discard})))
 
 (defn pick! [ts]
   (let [reply (picker/request! {:op :request :name :window-hints
@@ -69,8 +81,8 @@
 (defn copy! [text]
   @(p/process ["wl-copy" "--" text] {:out :discard :err :discard})
   (cond (web-url? text) (p/process ["xdg-open" text] {:out :discard :err :discard})
-        (thread-id? text) (p/process ["varv" "inbox" "goto" text] {:out :discard :err :discard}))
-  (notify! (str (if (thread-id? text) "Opened in the Inbox: " "Copied: ") (subs text 0 (min 40 (count text))))))
+        (thread-id? text) (p/process ["varv" "inbox" "goto" text] {:out :discard :err :discard})
+        :else (notify! (str "Copied: " (subs text 0 (min 40 (count text)))))))
 
 (defn main! []
   (let [monitor (first (filter :focused (segel/monitors)))

@@ -63,9 +63,11 @@
     (spit seen-file (pr-str items))
     (when (seq new)
       (let [repos (distinct (map (comp str fs/file-name first) new))]
-        (p/shell {:continue true} (notify-replace-bin) "jj-tidy" "-a" "jj-tidy" "jj-tidy"
-                 (str (count new) " new item" (when (> (count new) 1) "s") " in " (str/join ", " repos)
-                      ": run jj-tidy --all"))))))
+        (p/shell {:continue true} (notify-replace-bin) "jj-tidy" "-a" "jj-tidy"
+                 "-h" "string:x-segel-cmd:KAJ_FOCUS=1 ~/.local/bin/mux-terminal tab.new -- sh -lc '~/.local/bin/jj-tidy --all; echo; read -r -p \"Press Enter to close...\" _'"
+                 "-h" "string:x-segel-label:Run jj-tidy --all"
+                 "jj-tidy"
+                 (str (count new) " new item" (when (> (count new) 1) "s") " in " (str/join ", " repos)))))))
 
 (let [args *command-line-args*
       flag (set (filter #(str/starts-with? % "--") args))

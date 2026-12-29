@@ -80,8 +80,21 @@
   (when (some #(str/starts-with? % "--user-data-dir") flags)
     (System/getenv "CHROME_DEVTOOLS_DIR")))
 
-(defn notify! [message]
-  (p/sh "notify-send" "-a" "Chrome" "Chrome did not start" message))
+(defn- shell-quote [s]
+  (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
+
+(defn- error-summary [err exit]
+  (let [lines (remove str/blank? (map str/trim (str/split-lines (str err))))
+        real-err (first (filter #(re-find #"(?i)\b(?:ERROR|FATAL)\b|failed to|cannot open" %) lines))
+        non-noise (last (remove #(re-find #"AT-SPI|dbind-WARNING" %) lines))]
+    (or real-err non-noise (last lines) (str "flatpak exited with " exit))))
+
+(defn notify! [message & [log-path]]
+  (let [argv (cond-> ["notify-send" "-a" "Chrome"]
+               log-path (into ["-h" (str "string:x-segel-cmd:KAJ_FOCUS=1 ~/.local/bin/mux-terminal tab.new -- tern " (shell-quote log-path))
+                               "-h" "string:x-segel-label:Open Chrome log"])
+               true (into ["Chrome did not start" message]))]
+    (apply p/sh argv)))
 
 (defn- default-singleton-socket []
   (str home "/.var/app/" flatpak-app "/config/google-chrome/SingletonSocket"))
@@ -149,8 +162,7 @@
             (zero? (:exit result)) (do (fs/delete-if-exists log) (System/exit 0))
             :else (let [err (slurp log)]
                     (binding [*out* *err*] (print err) (flush))
-                    (notify! (or (last (remove str/blank? (str/split-lines err)))
-                                 (str "flatpak exited with " (:exit result))))
+                    (notify! (error-summary err (:exit result)) log)
                     (System/exit (:exit result)))))))
 
 (when (= *file* (System/getProperty "babashka.file"))

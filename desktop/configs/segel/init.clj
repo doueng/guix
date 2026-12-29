@@ -476,7 +476,7 @@
         :else (if-let [id (chrome-window)]
                 (do (when (not= id (vm/focused)) (vm/focus! id))
                     (send-steps! (key-steps e)))
-                (vm/notify! "Chrome" "Chrome is not open."))))
+                (vm/notify! "Chrome" "Chrome is not open." :app "Chrome" :timeout-ms 2500 :transient? true))))
 
 (defn chrome-entries [all? global?]
   (for [e (chrome-rows)
@@ -525,7 +525,8 @@
                                   (format "p50=%dus p99=%dus direct=%d blur=%d/%d"
                                           (:p50-us p) (:p99-us p)
                                           (:direct-scanout p)
-                                          (:blur-run p) (:blur-skipped p)))))})
+                                          (:blur-run p) (:blur-skipped p))
+                                  :app "segel" :transient? true)))})
 
 (when (resolve 'segel.main/toggle-hud!)
   (let [bin (str (System/getenv "HOME") "/.local/bin/system-hud")

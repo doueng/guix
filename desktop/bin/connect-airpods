@@ -4,33 +4,67 @@
          '[babashka.fs :as fs]
          '[babashka.process :as p]
          '[clojure.string :as str])
-(classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) "../lib")))
-(require '[airpods])
+(def bin-dir (str (fs/parent (fs/real-path *file*))))
+(classpath/add-classpath (str (fs/path bin-dir "../lib")))
+(require '[airpods] '[bluetooth] '[session])
 
 (def address airpods/address)
+
+(defn- notify-replace-bin []
+  (let [sibling (str bin-dir "/notify-replace")
+        installed (str (fs/home) "/.local/bin/notify-replace")]
+    (cond (fs/executable? sibling) sibling
+          (fs/executable? installed) installed
+          :else (or (some-> (fs/which "notify-replace") str) "notify-replace"))))
 
 (defn bluetoothctl [& args]
   @(p/process (into ["bluetoothctl"] args)
               {:out :string :err :string}))
 
-(defn notify [title body]
-  @(p/process ["notify-send" title body]
-              {:out :string :err :string :continue true}))
+(defn notify [title body & {:keys [transient? timeout-ms] :or {transient? true timeout-ms 3500}}]
+  (let [argv (cond-> [(notify-replace-bin) "bluetooth" "-a" "Bluetooth" "-t" (str timeout-ms)]
+               transient? (into ["-h" "boolean:transient:true"])
+               true (into [title (or body "")]))]
+    @(p/process argv {:out :string :err :string :continue true})))
 
-(defn error-message [result]
-  (str/trim (str (:out result) (:err result))))
+(defn- with-connect-lock [f]
+  (let [rdir (session/runtime-dir)
+        lock-path (fs/path rdir "connect-airpods.lock")]
+    (fs/create-dirs rdir)
+    (with-open [ch (java.nio.channels.FileChannel/open
+                    lock-path
+                    (into-array java.nio.file.OpenOption
+                                [java.nio.file.StandardOpenOption/CREATE
+                                 java.nio.file.StandardOpenOption/WRITE]))]
+      (if-let [fl (.tryLock ch)]
+        (try (f) (finally (try (.release fl) (catch Exception _ nil))))
+        ;; Another connect attempt is already in flight; avoid BlueZ InProgress spam.
+        :busy))))
 
 (defn main []
-  (let [power (bluetoothctl "power" "on")]
-    (if-not (zero? (:exit power))
-      (do
-        (notify "Bluetooth could not be enabled" (error-message power))
-        (System/exit 1))
-      (let [connection (bluetoothctl "connect" address)]
-        (if (zero? (:exit connection))
-          (notify "AirPods connected" "")
-          (do
-            (notify "AirPods connection failed" (error-message connection))
-            (System/exit 1)))))))
+  (let [res (with-connect-lock
+              (fn []
+                (let [info (bluetoothctl "info" address)]
+                  (if (and (zero? (:exit info)) (str/includes? (:out info) "Connected: yes"))
+                    (do (notify "AirPods already connected" "" :timeout-ms 2000) :ok)
+                    (let [power (bluetoothctl "power" "on")]
+                      (if-not (zero? (:exit power))
+                        (do
+                          (notify "Bluetooth could not be enabled"
+                                  (bluetooth/failure (str (:out power) (:err power)))
+                                  :transient? false)
+                          :fail)
+                        (do
+                          (notify "Connecting to AirPods…" "" :timeout-ms 15000)
+                          (let [connection (bluetoothctl "connect" address)]
+                            (if (zero? (:exit connection))
+                              (do (notify "AirPods connected" "" :timeout-ms 2500) :ok)
+                              (do
+                                (notify "AirPods connection failed"
+                                        (bluetooth/failure (str (:out connection) (:err connection)))
+                                        :transient? false)
+                                :fail))))))))))]
+    (when (= :fail res)
+      (System/exit 1))))
 
 (main)

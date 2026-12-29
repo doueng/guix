@@ -115,10 +115,19 @@
     (when-not dry-run (add-roles! h new))
     {:new-count (count new) :errors errors}))
 
-(defn notify! [title body]
-  (try (p/shell {:continue true :out :discard :err :discard :in ""}
-                "notify-send" "-a" "Job Hunt" "-t" "30000" title body)
-       (catch Exception _ nil)))
+(defn- shell-quote [s]
+  (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
+
+(defn notify!
+  ([title body] (notify! title body nil))
+  ([title body {:keys [url]}]
+   (let [argv (cond-> ["notify-send" "-a" "Job Hunt" "-t" "30000"]
+                (and (string? url) (re-find #"^https?://" url))
+                (into ["-h" (str "string:x-segel-cmd:~/.local/bin/chrome-unified " (shell-quote url))
+                       "-h" "string:x-segel-label:Open brief in Notion"])
+                true (into [title body]))]
+     (try (apply p/shell {:continue true :out :discard :err :discard :in ""} argv)
+          (catch Exception _ nil)))))
 
 (defn brief! [{:keys [no-notify new-count errors]}]
   (let [h (hq)
@@ -135,7 +144,12 @@
                             (brief/markdown data))]
     (println (brief/summary data))
     (println (:url page))
-    (when-not no-notify (notify! "Job Hunt: today's brief" (str (brief/summary data) "\nIn Notion: Job Hunt HQ, Daily Brief")))
+    (when-not no-notify
+      (notify! "Job Hunt: today's brief"
+               (if (:url page)
+                 (brief/summary data)
+                 (str (brief/summary data) "\nIn Notion: Job Hunt HQ, Daily Brief"))
+               {:url (:url page)}))
     page))
 
 (defn morning! []

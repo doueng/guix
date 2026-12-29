@@ -57,8 +57,8 @@
 (defn spawn! [& argv]
   (ctl (apply list 'segel.default/spawn! argv)))
 
-(defn notify! [summary body]
-  (ctl (list 'segel.main/notify! summary body)))
+(defn notify! [summary body & kvs]
+  (ctl (apply list 'segel.main/notify! summary body kvs)))
 
 (defn capture!
   "Ask segel to capture the framebuffer (or a logical :region map) directly to PATH.

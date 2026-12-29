@@ -248,9 +248,36 @@
 
 (def builder-disk-path "guix-builder:/")
 
+(defn- shell-quote [s]
+  (str "'" (str/replace (str s) "'" "'\"'\"'") "'"))
+
+(defn- kaj-term-cmd [sh-cmd]
+  (str "KAJ_FOCUS=1 ~/.local/bin/mux-terminal tab.new -- sh -lc " (shell-quote sh-cmd)))
+
+(defn- remote-log-cmd [log-path]
+  (when (and (string? log-path) (re-matches #"/var/lib/prebuild/[A-Za-z0-9._/-]+" log-path))
+    (kaj-term-cmd (str "ssh -i " (shell-quote builder/deploy-key) " prebuild@" host
+                       " tail -n 120 " (shell-quote log-path)
+                       "; echo; read -r -p 'Press Enter to close...' _"))))
+
+(defn concise-error
+  "Trim verbose guix time-machine command prefixes and 32-char store hashes from
+  builder error strings so desktop notifications lead with what actually failed."
+  [err]
+  (let [s (str/trim (str err))]
+    (if-let [[_ tail] (re-find #"--with-builder:\s*(.+)$" s)]
+      (-> tail
+          (str/replace #"/gnu/store/[a-z0-9]{32}-" "")
+          (str/replace #"`([^']+)'" "$1"))
+      s)))
+
 (def builder-disk
-  {:low-gb 30 :critical-gb 20
-   :hint "guix gc --free-space=40G (hourly) and builder-reap (every 6 h) could not free it: CI roots and their build inputs hold the store. ssh root@ the builder and compare du -sh /var/cache/guix/publish with guix gc --list-live."})
+  {:low-gb 20 :critical-gb 10
+   :hint "Run builder-reap or compare /var/cache/guix/publish vs guix gc --list-live on guix-builder."
+   :action-label "Inspect builder disk"
+   :action-cmd (kaj-term-cmd (str "ssh -i " (shell-quote builder/deploy-key) " root@" host
+                                  " 'df -h /; echo; du -sh /var/cache/guix/publish /var/lib/prebuild /tmp 2>/dev/null'"
+                                  "; echo; read -r -p 'Press Enter to close...' _"))})
 
 (def min-build-gb 25)
 
@@ -320,6 +347,7 @@
 (def unreachable-hours 2)
 (def advance-after-hours 24)
 (def renotify-ms (* 6 3600000))
+(def daily-renotify-ms (* 24 3600000))
 
 (defn plan [status now {:keys [unreachable-since tip]}]
   (if unreachable-since
@@ -369,9 +397,10 @@
     (when disk
       (require 'obs.alert)
       (let [alerts ((resolve 'obs.alert/disk-alerts) disk builder-disk)]
-        (doseq [{:keys [key title text interval-ms urgency]} alerts]
+        (doseq [{:keys [key title text interval-ms urgency action-cmd action-label]} alerts]
           (println (str "builder disk: " title))
-          (when notify-flag ((resolve 'obs.alert/notify!) key title text interval-ms {:urgency urgency})))
+          (when notify-flag ((resolve 'obs.alert/notify!) key title text interval-ms
+                             {:urgency urgency :action-cmd action-cmd :action-label action-label})))
         (when notify-flag ((resolve 'obs.alert/resolve-disk!) disk builder-disk))))
     (when advance?
       (try (push! "@-" true {:live-pins? true})
@@ -384,7 +413,12 @@
         (do (println line)
             (when notify-flag
               (require 'obs.alert)
-              ((resolve 'obs.alert/notify!) :sim-hunter "sim-hunter nightly" line renotify-ms)))
+              (let [trace-log (second (re-find #"(/var/lib/prebuild/sim-hunter/traces/[A-Za-z0-9._/-]+)" line))
+                    cmd (or (remote-log-cmd trace-log)
+                            (kaj-term-cmd (str "ssh -i " (shell-quote builder/deploy-key) " prebuild@" host
+                                               " sim-hunter status; echo; read -r -p 'Press Enter to close...' _")))]
+                ((resolve 'obs.alert/notify!) :sim-hunter "sim-hunter nightly" line daily-renotify-ms
+                 {:urgency :normal :action-label "Inspect sim-hunter" :action-cmd cmd}))))
         (when notify-flag
           (require 'obs.alert)
           ((resolve 'obs.alert/resolve!) :sim-hunter)))
@@ -394,7 +428,10 @@
           (do (println ci-line)
               (when notify-flag
                 (require 'obs.alert)
-                ((resolve 'obs.alert/notify!) :builder-ci-bazel "Builder Tier 2 CI" ci-line renotify-ms)))
+                ((resolve 'obs.alert/notify!) :builder-ci-bazel "Builder Tier 2 CI" ci-line daily-renotify-ms
+                 {:urgency :normal
+                  :action-label "Open builder-ci logs"
+                  :action-cmd (kaj-term-cmd "~/.local/bin/builder-ci logs; echo; read -r -p 'Press Enter to close...' _")})))
           (when (and notify-flag ci-status)
             (require 'obs.alert)
             ((resolve 'obs.alert/resolve!) :builder-ci-bazel)))))
@@ -406,7 +443,10 @@
                (when (and notify-flag notify?)
                  (require 'obs.alert)
                  ((resolve 'obs.alert/notify!) (if unreachable :builder-unreachable :prebuild)
-                  (if unreachable "Builder unreachable" "Builder prebuild") line renotify-ms))
+                  (if unreachable "Builder unreachable" "Builder prebuild") line renotify-ms
+                  {:urgency (if unreachable :critical :normal)
+                   :action-label (when-not unreachable "Tail prebuild log")
+                   :action-cmd (when-not unreachable (remote-log-cmd (:log status)))}))
                (System/exit (if unreachable 2 1)))
       :else (println (ok-line status now)))))
 
@@ -418,7 +458,7 @@
         {:told told
          :line (if (= :ok state)
                  (str "builder ci: " short " built; make switch downloads it")
-                 (str "builder ci: " short " failed: " (:error status) "; log " (:log status)))
+                 (str "builder ci: " short " failed: " (concise-error (:error status)) "; log " (:log status)))
          :notify? (or (= :failed state) (= :failed (second last)))}))))
 
 (def pin-cooldown-minutes
@@ -430,8 +470,9 @@
 
 (defn tell!
   "Record what changed for `rev` since the told pair `prev`: told.edn, green.edn on
-  success, a span, and an obs alert. Only the newest outcome stands: it resolves every
-  other revision's alert, and a success is news, not a problem to keep open."
+  success, a span, and an obs alert. Failures coalesce under a single :builder-ci key
+  so iterating on a broken branch does not spam per-rev alerts; recovery resolves the
+  standing alert and sends one normal notification."
   [rev status prev told-file]
   (when-let [{:keys [told line notify?]} (ci-transition rev status prev)]
     (spit told-file (pr-str told))
@@ -442,10 +483,20 @@
     ((resolve 'obs.span/record!) "builder.ci" (System/currentTimeMillis) 0
      {:status (if (= :ok (second told)) "ok" "error") :attrs {:rev rev :line line}})
     (require 'obs.alert)
-    (when notify?
-      ((resolve 'obs.alert/notify!) [:builder-ci rev (second told)] "Builder CI" line renotify-ms))
-    (let [open (when (= :failed (second told)) [:builder-ci rev :failed])]
-      ((resolve 'obs.alert/resolve!) #(and (vector? %) (= :builder-ci (first %)) (not= open %))))
+    (if (= :failed (second told))
+      (do
+        ((resolve 'obs.alert/resolve!) #(and (vector? %) (= :builder-ci (first %))))
+        (when notify?
+          ((resolve 'obs.alert/notify!) :builder-ci "Builder CI" line renotify-ms
+           {:urgency :normal
+            :action-label "Tail build log"
+            :action-cmd (remote-log-cmd (:log status))})))
+      (do
+        ((resolve 'obs.alert/resolve!) #(or (= :builder-ci %) (and (vector? %) (= :builder-ci (first %)))))
+        (when notify?
+          ((resolve 'obs.alert/send-desktop!) "Builder CI" line :normal
+           {:action-label "Check make status"
+            :action-cmd (kaj-term-cmd "cd ~/guix && make status; echo; read -r -p 'Press Enter to close...' _")}))))
     told))
 
 (defn ci-push

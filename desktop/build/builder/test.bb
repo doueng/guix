@@ -141,6 +141,11 @@
           (is (fs/exists? (str dir "/green.edn")))))
       (finally (fs/delete-tree dir)))))
 
+(deftest concise-error-strips-guix-time-machine-prefix
+  (let [raw "/run/current-system/profile/bin/guix time-machine -C /var/lib/prebuild/channels.scm -- repl -L modules -- desktop/prebuild.scm --roots /var/lib/prebuild/roots --rev 3892b96878d05c974abec3e333abad08a85998ee --with-builder: guix repl: error: build of `/gnu/store/fzhmfmcqv3l80ppas8qkv7xpar1f5pa7-home.drv', `/gnu/store/x5h0x6s3g54v5ckxgi3hqvyv6w2p1y7f-system.drv' failed"]
+    (is (= "guix repl: error: build of home.drv, system.drv failed" (bp/concise-error raw)))
+    (is (= "guix home build" (bp/concise-error "guix home build")))))
+
 (deftest only-the-newest-outcome-stands
   (let [seen (atom #{})
         p (prop/for-all [outcomes (gen/vector (gen/tuple (gen/elements ["a" "b" "c"]) (gen/elements [:ok :failed :running])) 1 12)]
@@ -152,10 +157,10 @@
                     (with-out-str (reduce (fn [prev [r state]]
                                             (or (bp/tell! r {:state state :error "x"} prev (str dir "/told.edn")) prev))
                                           nil outcomes))
-                    (let [[r state] (last (remove #(= :running (second %)) outcomes))
+                    (let [[_ state] (last (remove #(= :running (second %)) outcomes))
                           open (set (keys (:sent (obs.alert/read-state))))]
                       (swap! seen conj state)
-                      (= open (if (= :failed state) #{[:builder-ci r :failed]} #{})))))
+                      (= open (if (= :failed state) #{:builder-ci} #{})))))
                 (finally (fs/delete-tree dir)))))
         res (tc/quick-check 100 p :seed (or (some-> (System/getenv "PROP_SEED") parse-long) (System/currentTimeMillis)))]
     (is (:pass? res) (pr-str (select-keys res [:seed :shrunk])))

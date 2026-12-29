@@ -12,10 +12,14 @@
    :restarted "Restarted Kaj (tabs restored from checkpoint; fresh shells)."
    :stopped "Started Kaj server."})
 
-(defn- notify! [body]
-  (try
-    (when (segel/running?) (segel/notify! "Kaj" body))
-    (catch Exception _ nil)))
+(defn- notify! [body & [transient?]]
+  (when body
+    (try
+      (when (segel/running?)
+        (if transient?
+          (segel/notify! "Kaj" body :app "Kaj" :timeout-ms 2000 :transient? true)
+          (segel/notify! "Kaj" body :app "Kaj")))
+      (catch Exception _ nil))))
 
 (let [argv (into ["kaj" "server"] *command-line-args*)]
   (if (System/getenv "MUX_TERMINAL_DRY_RUN")
@@ -32,7 +36,7 @@
         (if (mux/ensure-kaj-server!)
           (do (mux/kaj-ctl! "focus")
               (when (and restart? notify?)
-                (notify! (restart-toast outcome))))
+                (notify! (restart-toast outcome) true)))
           (do (when (and restart? notify?)
                 (notify! "Could not start Kaj server."))
               (System/exit 1)))))))
