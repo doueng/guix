@@ -138,12 +138,15 @@ pub const Session = struct {
     fn focusEntryName(self: *Session, fname: []const u8) void {
         const b = self.ed.curBuf();
         const total = tern.text.lastLine(b) + 1;
+        var stack_buf: [1024]u8 = undefined;
         var l: u64 = 0;
         while (l < total) : (l += 1) {
             const s = tern.text.start(b, l);
             const e = tern.text.nul(b, l);
-            const raw = tern.text.dupe(self.alloc, b, s, e) catch continue;
-            defer self.alloc.free(raw);
+            const len: usize = @intCast(e - s);
+            const heap_raw: ?[]u8 = if (len > stack_buf.len) (tern.text.dupe(self.alloc, b, s, e) catch continue) else null;
+            defer if (heap_raw) |hr| self.alloc.free(hr);
+            const raw: []const u8 = heap_raw orelse b.read(s, stack_buf[0..len]);
             if (listing.parseLine(@intCast(l + 1), raw)) |pl| {
                 if (std.mem.eql(u8, pl.name, fname)) {
                     const pref = listing.concealPrefixLen(raw);
@@ -162,8 +165,11 @@ pub const Session = struct {
         const l = tern.text.lineOf(b, w.cursor);
         const s = tern.text.start(b, l);
         const e = tern.text.nul(b, l);
-        const raw = tern.text.dupe(self.alloc, b, s, e) catch return;
-        defer self.alloc.free(raw);
+        const len: usize = @intCast(e - s);
+        var stack_buf: [1024]u8 = undefined;
+        const heap_raw: ?[]u8 = if (len > stack_buf.len) (tern.text.dupe(self.alloc, b, s, e) catch return) else null;
+        defer if (heap_raw) |hr| self.alloc.free(hr);
+        const raw: []const u8 = heap_raw orelse b.read(s, stack_buf[0..len]);
         const pref = listing.concealPrefixLen(raw);
         if (w.cursor < s + pref) {
             w.cursor = @min(s + pref, e);

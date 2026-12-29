@@ -362,9 +362,22 @@ var lex_cls: std.ArrayList(lex.Class) = .empty;
 
 fn lexState(slot: *ed_mod.BufSlot, b: *Buffer, l: u64) lex.State {
     if (slot.lex_edits != b.edits) {
+        if (!slot.lex_can_converge) {
+            slot.lex.shrinkRetainingCapacity(@min(slot.lex.items.len, slot.lex_valid + 1));
+        }
         slot.lex_valid = @min(slot.lex_valid, b.dirty_line);
         slot.lex_edits = b.edits;
+        if (b.dirty_line_shift) {
+            slot.lex.shrinkRetainingCapacity(@min(slot.lex.items.len, slot.lex_valid + 1));
+            slot.lex_can_converge = false;
+            slot.lex_dirty_end = std.math.maxInt(u64);
+        } else {
+            slot.lex_can_converge = true;
+            slot.lex_dirty_end = @max(slot.lex_dirty_end, b.dirty_end_line);
+        }
         b.dirty_line = std.math.maxInt(u64);
+        b.dirty_end_line = 0;
+        b.dirty_line_shift = false;
     }
     if (slot.lang == .text) return 0;
     if (l > slot.lex_valid + 20_000) return 0;
@@ -381,9 +394,26 @@ fn lexState(slot: *ed_mod.BufSlot, b: *Buffer, l: u64) lex.State {
         const s = b.read(ls, lex_line.items[0..n]);
         lex_cls.resize(gpa, s.len) catch return 0;
         const st = lex.line(slot.lang, s, slot.lex.items[k], lex_cls.items);
-        if (slot.lex.items.len <= k + 1) slot.lex.append(gpa, st) catch return 0 else slot.lex.items[k + 1] = st;
+        if (slot.lex.items.len <= k + 1) {
+            slot.lex.append(gpa, st) catch return 0;
+        } else if (slot.lex_can_converge and k >= slot.lex_dirty_end and slot.lex.items[k + 1] == st) {
+            // Lexer state converged past the last modified line without any line
+            // shifts: skip straight past all remaining cached lines!
+            slot.lex_valid = @max(slot.lex_valid, @as(u64, slot.lex.items.len - 1));
+            slot.lex_dirty_end = 0;
+            if (l < slot.lex.items.len) return slot.lex.items[l];
+            k = slot.lex.items.len - 2; // loop increment resumes at len - 1
+        } else {
+            slot.lex.items[k + 1] = st;
+        }
     }
     slot.lex_valid = @max(slot.lex_valid, l);
+    if (slot.lex_valid + 1 >= slot.lex.items.len) {
+        slot.lex_dirty_end = 0;
+    } else if (slot.lex_can_converge) {
+        // Did not converge yet: unpropagated state frontier is now at `slot.lex_valid`.
+        slot.lex_dirty_end = @max(slot.lex_dirty_end, slot.lex_valid);
+    }
     return slot.lex.items[l];
 }
 
@@ -588,8 +618,12 @@ fn drawGutter(c: *const Ctx, y: u16, l: u64, line_bg: Rgb, number: bool) void {
 }
 
 fn noteLexed(slot: *ed_mod.BufSlot, l: u64, next: lex.State) void {
-    if (slot.lex.items.len > l + 1) {
-        if (slot.lex.items[l + 1] != next and slot.lex_valid > l) slot.lex_valid = l + 1;
+    if (l < slot.lex_valid and slot.lex.items.len > l + 1) {
+        if (slot.lex.items[l + 1] != next) {
+            slot.lex_valid = l + 1;
+            slot.lex_can_converge = false;
+            slot.lex.shrinkRetainingCapacity(@intCast(l + 2));
+        }
         slot.lex.items[l + 1] = next;
     }
 }

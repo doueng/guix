@@ -183,12 +183,20 @@
            (or (.exists (java.io.File. d ".jj")) (.exists (java.io.File. d ".git"))) (.getPath d)
            :else (recur (.getParentFile d))))))
 
+(defn- matches-lower? [words lower-s]
+  (every? (fn [w] (if (str/starts-with? w "!")
+                    (or (= w "!") (not (str/includes? lower-s (subs w 1))))
+                    (str/includes? lower-s w)))
+          words))
+
 (defn matches? [words s]
-  (let [s (str/lower-case s)]
-    (every? (fn [w] (if (str/starts-with? w "!")
-                      (or (= w "!") (not (str/includes? s (subs w 1))))
-                      (str/includes? s w)))
-            words)))
+  (matches-lower? words (str/lower-case s)))
+
+(defn- filter-indexed [query indexed]
+  (let [words (remove str/blank? (str/split (str/lower-case query) #" +"))]
+    (if (empty? words)
+      indexed
+      (filterv #(matches-lower? words (nth % 2)) indexed))))
 
 (defn- filter-cands [query cands display]
   (let [words (remove str/blank? (str/split (str/lower-case query) #" +"))]
@@ -226,32 +234,39 @@
   turns a candidate into its line's [colour bold?] (popup!), or nil; it
   runs once per candidate shown, as a file picker's runs stat."
   [prompt cands & {:keys [display preview initial paint] :or {display str initial ""}}]
-  (let [cands (vec cands)
+  (let [indexed (mapv (fn [c] (let [s (display c)] [c s (str/lower-case s)])) cands)
+        total (count indexed)
         paint (when paint (memoize paint))
-        line (fn [c] (let [s (display c)] (if-let [[color bold?] (some-> paint (apply [c]))] [s color bold?] s)))]
-    (loop [query initial sel 0 last-sel nil]
-      (let [shown (filter-cands query cands display)
+        line (fn [[c s _]] (if-let [[color bold?] (some-> paint (apply [c]))] [s color bold?] s))
+        init-shown (filter-indexed initial indexed)]
+    (loop [query initial sel 0 last-sel nil last-q initial shown init-shown]
+      (let [shown (if (= query last-q)
+                    shown
+                    (let [narrow? (and (str/starts-with? query last-q)
+                                       (not (str/includes? query "!")))]
+                      (filter-indexed query (if narrow? shown indexed))))
             n (count shown)
-            sel (if (zero? n) 0 (max 0 (min sel (dec n))))]
-        (when (and preview (pos? n) (not= last-sel (nth shown sel)))
-          (try (preview (nth shown sel)) (catch Throwable _ nil)))
-        (tern.core/popup! (str prompt query "_   " n "/" (count cands))
+            sel (if (zero? n) 0 (max 0 (min sel (dec n))))
+            cur-entry (when (pos? n) (nth shown sel))
+            cur (when cur-entry (nth cur-entry 0))]
+        (when (and preview (pos? n) (not= last-sel cur))
+          (try (preview cur) (catch Throwable _ nil)))
+        (tern.core/popup! (str prompt query "_   " n "/" total)
                           (mapv line (take 1000 shown)) (if (pos? n) sel nil) false)
         (tern.core/redraw)
-        (let [k (tern.core/read-key -1)
-              cur (when (pos? n) (nth shown sel))]
+        (let [k (tern.core/read-key -1)]
           (cond
-            (nil? k) (recur query sel cur)
+            (nil? k) (recur query sel cur query shown)
             (= k k-enter) (do (tern.core/popup! nil [] nil false) cur)
             (or (= k k-esc) (= k k-cg)) (do (tern.core/popup! nil [] nil false) nil)
-            (= k k-tab) (recur (if cur (display cur) query) 0 cur)
-            (contains? nav-keys k) (recur query (+ sel (nav-keys k)) cur)
-            (k-del k) (recur (if (seq query) (subs query 0 (dec (count query))) query) 0 cur)
-            (= k k-cw) (recur (str/replace query #"\S*\s*$" "") 0 cur)
-            (= k k-cu) (recur "" 0 cur)
-            (= k k-paste) (recur (str query (pasted)) 0 cur)
-            (char-key? k) (recur (str query (key-char k)) 0 cur)
-            :else (recur query sel cur)))))))
+            (= k k-tab) (recur (if cur-entry (nth cur-entry 1) query) 0 cur query shown)
+            (contains? nav-keys k) (recur query (+ sel (nav-keys k)) cur query shown)
+            (k-del k) (recur (if (seq query) (subs query 0 (dec (count query))) query) 0 cur query shown)
+            (= k k-cw) (recur (str/replace query #"\S*\s*$" "") 0 cur query shown)
+            (= k k-cu) (recur "" 0 cur query shown)
+            (= k k-paste) (recur (str query (pasted)) 0 cur query shown)
+            (char-key? k) (recur (str query (key-char k)) 0 cur query shown)
+            :else (recur query sel cur query shown)))))))
 
 (defn read-line*
   "Reads a line of text in the popup; nil when cancelled. ON-CHANGE, when

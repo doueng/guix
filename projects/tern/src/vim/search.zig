@@ -2,6 +2,7 @@ const std = @import("std");
 const text = @import("../core/text.zig");
 const Buffer = @import("../core/buffer.zig").Buffer;
 const engine = @import("regex_engine");
+const simd_ascii = @import("malm_simd_ascii");
 
 const gpa = std.heap.page_allocator;
 const reg_alloc = std.heap.smp_allocator;
@@ -82,6 +83,10 @@ const kw_end = "(?<=" ++ kw ++ ")(?!" ++ kw ++ ")";
 pub const Regex = struct {
     prog: engine.Compiled,
     ov: []usize,
+    lit_buf: [64]u8 = undefined,
+    lit_len: u8 = 0,
+    lit_only: bool = false,
+    icase: bool = false,
 
     pub fn deinit(r: *Regex) void {
         reg_alloc.free(r.ov);
@@ -90,7 +95,22 @@ pub const Regex = struct {
 
     pub fn find(r: *const Regex, s: []const u8, from: usize) ?[2]usize {
         if (from > s.len) return null;
-        const ok = r.prog.match(s, from, .find, r.ov, 2_000_000) catch return null;
+        if (r.lit_only and r.lit_len > 0) {
+            const needle = r.lit_buf[0..r.lit_len];
+            const rel = simd_ascii.findLiteral(s[from..], needle, r.icase) orelse return null;
+            const start = from + rel;
+            const end = start + needle.len;
+            r.ov[0] = start;
+            r.ov[1] = end;
+            return .{ start, end };
+        }
+        var search_from = from;
+        if (r.lit_len >= 2) {
+            const needle = r.lit_buf[0..r.lit_len];
+            const rel = simd_ascii.findLiteral(s[from..], needle, r.icase) orelse return null;
+            search_from = from + rel;
+        }
+        const ok = r.prog.match(s, search_from, .find, r.ov, 2_000_000) catch return null;
         if (!ok) return null;
         return .{ r.ov[0], r.ov[1] };
     }
@@ -101,6 +121,85 @@ pub const Regex = struct {
         return .{ r.ov[2 * g], r.ov[2 * g + 1] };
     }
 };
+
+fn isRegexMeta(c: u8) bool {
+    return switch (c) {
+        '.', '*', '+', '?', '[', ']', '(', ')', '{', '}', '|', '^', '$', '\\' => true,
+        else => false,
+    };
+}
+
+/// Extract leading ASCII literal prefix from translated regex `re`.
+/// Sets `lit_only = true` when the entire regex is a plain literal string
+/// (no unescaped metacharacters, no alternations, no quantifiers).
+fn extractLiteral(re: []const u8, out_buf: *[64]u8) struct { len: u8, only: bool } {
+    // Any top-level `|` disables prefix extraction.
+    var depth: usize = 0;
+    var in_cls = false;
+    var esc = false;
+    for (re) |c| {
+        if (esc) {
+            esc = false;
+            continue;
+        }
+        if (c == '\\') {
+            esc = true;
+            continue;
+        }
+        if (in_cls) {
+            if (c == ']') in_cls = false;
+            continue;
+        }
+        if (c == '[') in_cls = true else if (c == '(') depth += 1 else if (c == ')' and depth > 0) depth -= 1 else if (c == '|' and depth == 0) return .{ .len = 0, .only = false };
+    }
+
+    var len: usize = 0;
+    var i: usize = 0;
+    var only = true;
+    while (i < re.len) {
+        const c = re[i];
+        var ch: u8 = 0;
+        var next_i: usize = i + 1;
+        if (c == '\\') {
+            if (i + 1 >= re.len) {
+                only = false;
+                break;
+            }
+            const n = re[i + 1];
+            // Only treat escaped punctuation/metacharacters as literal bytes (not \d, \w, \s, \b, \p, \x, etc.).
+            if (!isRegexMeta(n) and n != '/') {
+                only = false;
+                break;
+            }
+            ch = n;
+            next_i = i + 2;
+        } else if (isRegexMeta(c)) {
+            only = false;
+            break;
+        } else {
+            ch = c;
+        }
+        // Only accelerate 7-bit ASCII (UTF-8 case folding for non-ASCII falls back to regex VM).
+        if (ch >= 0x80) {
+            only = false;
+            break;
+        }
+        // If followed by *, ?, or {0,...}, this character is optional — stop before it!
+        if (next_i < re.len and (re[next_i] == '*' or re[next_i] == '?' or re[next_i] == '{')) {
+            only = false;
+            break;
+        }
+        if (len < out_buf.len) {
+            out_buf[len] = ch;
+            len += 1;
+        } else {
+            only = false;
+            break;
+        }
+        i = next_i;
+    }
+    return .{ .len = @intCast(len), .only = only and len > 0 };
+}
 
 pub fn compile(pattern: []const u8, ignorecase: bool, smartcase: bool) !Regex {
     var out: std.ArrayList(u8) = .empty;
@@ -122,7 +221,16 @@ pub fn compile(pattern: []const u8, ignorecase: bool, smartcase: bool) !Regex {
     errdefer prog.deinit(reg_alloc);
     const ov = try reg_alloc.alloc(usize, 2 * (@as(usize, prog.groupCount()) + 1));
     @memset(ov, engine.unset);
-    return .{ .prog = prog, .ov = ov };
+    var lit_buf: [64]u8 = undefined;
+    const lit = extractLiteral(out.items, &lit_buf);
+    return .{
+        .prog = prog,
+        .ov = ov,
+        .lit_buf = lit_buf,
+        .lit_len = lit.len,
+        .lit_only = lit.only,
+        .icase = icase,
+    };
 }
 
 pub fn lineText(b: *const Buffer, line: u64, buf: *std.ArrayList(u8)) ![]const u8 {

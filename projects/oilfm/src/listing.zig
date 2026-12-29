@@ -212,11 +212,14 @@ pub fn parseLine(line_no: usize, raw: []const u8) ?ParsedLine {
 pub fn formatBuffer(alloc: std.mem.Allocator, ds: *const DirSnapshot) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(alloc);
+    try out.ensureTotalCapacity(alloc, ds.entries.items.len * 32);
+    var num_buf: [24]u8 = undefined;
     for (ds.entries.items) |e| {
-        const suffix: []const u8 = if (e.kind == .dir) "/" else "";
-        const line = try std.fmt.allocPrint(alloc, "/{d} {s}{s}\n", .{ e.id, e.name, suffix });
-        defer alloc.free(line);
-        try out.appendSlice(alloc, line);
+        const id_s = std.fmt.bufPrint(&num_buf, "/{d} ", .{e.id}) catch unreachable;
+        try out.appendSlice(alloc, id_s);
+        try out.appendSlice(alloc, e.name);
+        if (e.kind == .dir) try out.append(alloc, '/');
+        try out.append(alloc, '\n');
     }
     return out.toOwnedSlice(alloc);
 }

@@ -11,6 +11,15 @@ const jj = @import("jj.zig");
 const parser = @import("parser.zig");
 const term_mod = @import("term.zig");
 const osc7577 = @import("osc7577.zig");
+const lru_mod = @import("malm_lru");
+
+const PreviewCache = lru_mod.LruCache([]u8, [][]u8, std.hash_map.StringContext);
+
+fn freePreviewCacheEntry(alloc: std.mem.Allocator, k: *[]u8, v: *[][]u8) void {
+    alloc.free(k.*);
+    for (v.*) |line| alloc.free(line);
+    alloc.free(v.*);
+}
 
 pub const AnnotLine = struct {
     old_line: u32 = 0,
@@ -218,6 +227,10 @@ pub const App = struct {
     // Help
     help_scroll: u32 = 0,
 
+    // Bounded O(1) LRU preview cache (invalidated on reloadRevisions)
+    preview_cache: ?PreviewCache = null,
+    quick_search_prev: std.ArrayList(u8) = .empty,
+
     // Flash & timers (only armed when active — 0 Hz idle!)
     flash_text: []u8 = &.{},
     flash_is_error: bool = false,
@@ -247,6 +260,7 @@ pub const App = struct {
         app.initial_revset = try alloc.dupe(u8, rs_init);
         app.active_revset = try alloc.dupe(u8, rs_init);
         app.jj_log_template = try app.detectJjLogTemplate();
+        app.preview_cache = PreviewCache.init(alloc, 64) catch null;
         app.last_refresh_ms = nowMs();
 
         try app.reloadRevisions(true);
@@ -294,7 +308,9 @@ pub const App = struct {
         self.selected_ids.deinit(self.alloc);
         self.selected_set.deinit(self.alloc);
         self.quick_search_query.deinit(self.alloc);
+        self.quick_search_prev.deinit(self.alloc);
         self.quick_search_matches.deinit(self.alloc);
+        if (self.preview_cache) |*pc| pc.deinit(freePreviewCacheEntry);
         self.clearPreview();
         self.preview_lines.deinit(self.alloc);
         self.desc_buf.deinit(self.alloc);
@@ -440,6 +456,8 @@ pub const App = struct {
     }
 
     pub fn reloadRevisions(self: *App, select_wc: bool) !void {
+        if (self.preview_cache) |*pc| pc.clear(freePreviewCacheEntry);
+        self.quick_search_prev.clearRetainingCapacity();
         var prev_id: ?[]u8 = null;
         defer if (prev_id) |id| self.alloc.free(id);
         if (!select_wc and self.rev_cursor < self.revisions.items.len) {
@@ -605,6 +623,28 @@ pub const App = struct {
             repl.commit_id = c.commit_id;
         }
 
+        var key_buf: [512]u8 = undefined;
+        const cache_key: ?[]const u8 = std.fmt.bufPrint(
+            &key_buf,
+            "{d}|{d}|{s}|{s}|{s}|{s}",
+            .{ @intFromEnum(view), @intFromEnum(self.overlay), repl.operation_id, repl.commit_id, repl.file, repl.preview_width },
+        ) catch null;
+
+        if (cache_key) |ck| {
+            if (self.preview_cache) |*pc| {
+                if (pc.getPtr(@constCast(ck))) |cached_lines| {
+                    for (cached_lines.*) |line| {
+                        const dup = self.alloc.dupe(u8, line) catch break;
+                        self.preview_lines.append(self.alloc, dup) catch {
+                            self.alloc.free(dup);
+                            break;
+                        };
+                    }
+                    return;
+                }
+            }
+        }
+
         const expanded = jj.expandTemplateArgs(self.alloc, tmpl, repl) catch return;
         defer {
             for (expanded) |s| self.alloc.free(s);
@@ -631,6 +671,30 @@ pub const App = struct {
                 self.alloc.free(dup);
                 break;
             };
+        }
+        if (cache_key) |ck| {
+            if (self.preview_cache) |*pc| {
+                const k_own = self.alloc.dupe(u8, ck) catch return;
+                const v_own = self.alloc.alloc([]u8, self.preview_lines.items.len) catch {
+                    self.alloc.free(k_own);
+                    return;
+                };
+                var filled: usize = 0;
+                for (self.preview_lines.items, 0..) |l, idx| {
+                    v_own[idx] = self.alloc.dupe(u8, l) catch {
+                        for (v_own[0..filled]) |fl| self.alloc.free(fl);
+                        self.alloc.free(v_own);
+                        self.alloc.free(k_own);
+                        return;
+                    };
+                    filled += 1;
+                }
+                pc.put(k_own, v_own, freePreviewCacheEntry) catch {
+                    var kk = k_own;
+                    var vv = v_own;
+                    freePreviewCacheEntry(self.alloc, &kk, &vv);
+                };
+            }
         }
     }
 
@@ -1243,19 +1307,47 @@ pub const App = struct {
     }
 
     fn recomputeQuickSearchMatches(self: *App) void {
-        self.quick_search_matches.clearRetainingCapacity();
         const q = self.quick_search_query.items;
-        if (q.len == 0) return;
-        for (self.revisions.items, 0..) |*row, ridx| {
-            var matched = false;
-            for (row.lines.items) |l| {
-                if (containsIgnoreCase(l.plain, q)) {
-                    matched = true;
-                    break;
+        if (q.len == 0) {
+            self.quick_search_matches.clearRetainingCapacity();
+            self.quick_search_prev.clearRetainingCapacity();
+            return;
+        }
+        const prev = self.quick_search_prev.items;
+        const can_narrow = prev.len > 0 and q.len > prev.len and std.mem.startsWith(u8, q, prev);
+        if (can_narrow) {
+            var kept: usize = 0;
+            for (self.quick_search_matches.items) |ridx| {
+                if (ridx >= self.revisions.items.len) continue;
+                const row = &self.revisions.items[ridx];
+                var matched = false;
+                for (row.lines.items) |l| {
+                    if (containsIgnoreCase(l.plain, q)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) {
+                    self.quick_search_matches.items[kept] = ridx;
+                    kept += 1;
                 }
             }
-            if (matched) self.quick_search_matches.append(self.alloc, @intCast(ridx)) catch {};
+            self.quick_search_matches.shrinkRetainingCapacity(kept);
+        } else {
+            self.quick_search_matches.clearRetainingCapacity();
+            for (self.revisions.items, 0..) |*row, ridx| {
+                var matched = false;
+                for (row.lines.items) |l| {
+                    if (containsIgnoreCase(l.plain, q)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) self.quick_search_matches.append(self.alloc, @intCast(ridx)) catch {};
+            }
         }
+        self.quick_search_prev.clearRetainingCapacity();
+        self.quick_search_prev.appendSlice(self.alloc, q) catch {};
     }
 
     fn cycleQuickSearch(self: *App, next: bool) void {

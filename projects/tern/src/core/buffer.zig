@@ -39,6 +39,8 @@ pub const Buffer = struct {
     marks: [marks_max]Mark = @splat(.{}),
     edits: u64 = 0,
     dirty_line: u64 = 0,
+    dirty_end_line: u64 = 0,
+    dirty_line_shift: bool = false,
     change_lo: u64 = 0,
     change_tail: u64 = 0,
     mtime_ns: i128 = 0,
@@ -153,17 +155,21 @@ pub const Buffer = struct {
         if (b.pending_at == null) b.pending_cursor = b.cursor_hint;
         b.pending_at = if (b.pending_at) |p| @min(p, pos) else pos;
         b.edits += 1;
-        b.dirty_line = @min(b.dirty_line, b.lineOf(@min(pos, b.len())));
+        const ln = b.lineOf(@min(pos, b.len()));
+        b.dirty_line = @min(b.dirty_line, ln);
+        b.dirty_end_line = @max(b.dirty_end_line, ln);
     }
 
     pub fn insert(b: *Buffer, pos: u64, text: []const u8) !void {
         if (text.len == 0) return;
         if (b.readonly) return error.ReadOnly;
         assert(pos <= b.len());
+        const prev_lines = b.lines();
         b.touch(if (text[0] == '\n') pos + 1 else pos);
         const r = try b.tree().insert(b.root, pos, text);
         b.pool.release(b.root);
         b.root = r;
+        if (b.lines() != prev_lines) b.dirty_line_shift = true;
         b.change_lo = @min(b.change_lo, pos);
         b.change_tail = @min(b.change_tail, b.len() - (pos + text.len));
         const nl_end = text[text.len - 1] == '\n';
@@ -182,10 +188,12 @@ pub const Buffer = struct {
         if (n == 0) return;
         if (b.readonly) return error.ReadOnly;
         assert(pos + n <= b.len());
+        const prev_lines = b.lines();
         b.touch(pos);
         const r = try b.tree().delete(b.root, pos, n);
         b.pool.release(b.root);
         b.root = r;
+        if (b.lines() != prev_lines) b.dirty_line_shift = true;
         b.change_lo = @min(b.change_lo, pos);
         b.change_tail = @min(b.change_tail, b.len() - pos);
         for (&b.marks) |*m| {
@@ -218,12 +226,23 @@ pub const Buffer = struct {
     }
 
     fn moveTo(b: *Buffer, idx: u32) void {
+        const prev_head = b.head;
         const r = b.pool.retain(b.versions.items[idx].root);
         b.pool.release(b.root);
         b.root = r;
         b.head = idx;
         b.edits += 1;
-        b.dirty_line = 0;
+        b.dirty_line_shift = true;
+        b.dirty_end_line = std.math.maxInt(u64);
+        if (b.versions.items[prev_head].parent == idx) {
+            const at = @min(b.versions.items[prev_head].at -| 1, b.len());
+            b.dirty_line = @min(b.dirty_line, b.lineOf(at));
+        } else if (b.versions.items[idx].parent == prev_head) {
+            const at = @min(b.versions.items[idx].at -| 1, b.len());
+            b.dirty_line = @min(b.dirty_line, b.lineOf(at));
+        } else {
+            b.dirty_line = 0;
+        }
         b.change_lo = 0;
         b.change_tail = 0;
     }

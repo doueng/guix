@@ -878,11 +878,31 @@ pub fn layout(d: *const Doc, v: View, out: *Out) void {
     var tb: ?u32 = null;
     var cb: ?u32 = null;
     var i: u32 = 0;
-    while (i < n) : (i += 1) {
-        const b = bs[i];
-        if (!visible(b, v.hidden)) continue;
-        if (tb == null and @as(u64, b.line) + b.lines > v.top) tb = i;
-        if (b.line <= v.cursor) cb = i;
+    if (v.hidden.len == 0) {
+        // Binary search monotonic bs[i].line in O(log B) when no folds are active.
+        var lo: u32 = 0;
+        var hi: u32 = n;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const b = bs[mid];
+            if (@as(u64, b.line) + b.lines > v.top) hi = mid else lo = mid + 1;
+        }
+        if (lo < n) tb = lo;
+
+        lo = 0;
+        hi = n;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (bs[mid].line <= v.cursor) lo = mid + 1 else hi = mid;
+        }
+        if (lo > 0) cb = lo - 1;
+    } else {
+        while (i < n) : (i += 1) {
+            const b = bs[i];
+            if (!visible(b, v.hidden)) continue;
+            if (tb == null and @as(u64, b.line) + b.lines > v.top) tb = i;
+            if (b.line <= v.cursor) cb = i;
+        }
     }
     var start: u32 = tb orelse (cb orelse return);
     if (cb) |c| if (c < start) {

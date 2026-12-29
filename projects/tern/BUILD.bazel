@@ -76,6 +76,7 @@ zig_library(
     deps = [
         ":fold_core_malm",
         ":motion_kernel_malm",
+        "//projects/malm:ds_simd_ascii",
         "//projects/snabb:regex_engine",
         "//projects/virke:malm_rt",
         "//projects/virke:sys",
@@ -90,6 +91,7 @@ TERN_EXTRA_SRCS = glob([
 TERN_DEPS = [
     ":fold_core_malm",
     ":motion_kernel_malm",
+    "//projects/malm:ds_simd_ascii",
     "//projects/snabb:regex_engine",
     "//projects/snabb:runtime_no_sqlite",
     "//projects/virke:malm_rt",

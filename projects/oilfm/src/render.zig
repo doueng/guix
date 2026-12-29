@@ -154,6 +154,7 @@ pub fn drawFrame(
         vis_hi = @max(a, cur_line);
     }
 
+    var stack_buf: [1024]u8 = undefined;
     var row: usize = 0;
     while (row < vis_rows and scroll_row + row < total_lines) : (row += 1) {
         const l = scroll_row + row;
@@ -166,8 +167,10 @@ pub fn drawFrame(
 
         const s = tern.text.start(b, l);
         const e = tern.text.nul(b, l);
-        const raw = tern.text.dupe(sess.alloc, b, s, e) catch continue;
-        defer sess.alloc.free(raw);
+        const len: usize = @intCast(e - s);
+        const heap_raw: ?[]u8 = if (len > stack_buf.len) (tern.text.dupe(sess.alloc, b, s, e) catch continue) else null;
+        defer if (heap_raw) |hr| sess.alloc.free(hr);
+        const raw: []const u8 = heap_raw orelse b.read(s, stack_buf[0..len]);
         const pref = listing.concealPrefixLen(raw);
         const visible = raw[pref..];
         const is_dir = visible.len > 0 and visible[visible.len - 1] == '/';
