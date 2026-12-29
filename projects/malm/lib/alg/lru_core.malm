@@ -1,0 +1,61 @@
+;; Z3-verified bounded intrusive doubly-linked LRU cache metadata transitions.
+;; Proves head/tail/len invariants hold across init, push-front, move-front,
+;; and tail-eviction without ever indexing >= cap.
+
+(defconst ^u32 LRU-NONE 4294967295u32)
+
+(defstruct LruMeta
+  [^u32 head ^u32 tail ^u32 len ^u32 cap]
+  {:invariant [(<= len cap)
+               (< cap LRU-NONE)
+               (if (= len 0u32)
+                 (and (= head LRU-NONE) (= tail LRU-NONE))
+                 (and (< head cap) (< tail cap)))]
+   :defaults {:head LRU-NONE :tail LRU-NONE :len 0u32 :cap 0u32}})
+
+(defn ^:total ^LruMeta lru-init [^u32 cap]
+  {:requires {:cap-valid (< cap LRU-NONE)}
+   :ensures {:empty (= (. % :len) 0u32)
+             :same-cap (= (. % :cap) cap)}}
+  (LruMeta LRU-NONE LRU-NONE 0u32 cap))
+
+;; Link a detached slot at the front of the list (when len < cap).
+(defn ^:total ^LruMeta lru-push-front [^LruMeta m ^u32 slot]
+  {:requires {:has-space (< (. m :len) (. m :cap))
+              :valid-slot (< slot (. m :cap))}
+   :ensures {:is-head (= (. % :head) slot)
+             :inc-len (= (. % :len) (+ (. m :len) 1u32))}}
+  (if (= (. m :len) 0u32)
+    (LruMeta slot slot 1u32 (. m :cap))
+    (LruMeta slot (. m :tail) (+ (. m :len) 1u32) (. m :cap))))
+
+;; Update head/tail when moving an existing slot with neighbours (prev, next)
+;; to the front. Caller updates the prev/next pointer arrays accordingly.
+(defn ^:total ^LruMeta lru-move-front
+  [^LruMeta m ^u32 slot ^u32 prev-of-slot ^u32 next-of-slot]
+  {:requires {:non-empty (> (. m :len) 0u32)
+              :valid-slot (< slot (. m :cap))
+              :prev-valid (or (= prev-of-slot LRU-NONE) (< prev-of-slot (. m :cap)))
+              :next-valid (or (= next-of-slot LRU-NONE) (< next-of-slot (. m :cap)))
+              :tail-has-prev (if (and (= slot (. m :tail)) (> (. m :len) 1u32))
+                               (< prev-of-slot (. m :cap))
+                               true)}
+   :ensures {:is-head (= (. % :head) slot)
+             :same-len (= (. % :len) (. m :len))}}
+  (if (= slot (. m :head))
+    m
+    (let [new-tail (if (= slot (. m :tail))
+                     (if (= (. m :len) 1u32) slot prev-of-slot)
+                     (. m :tail))]
+      (LruMeta slot new-tail (. m :len) (. m :cap)))))
+
+;; Remove the tail element (eviction), given prev-of-tail.
+(defn ^:total ^LruMeta lru-evict-tail [^LruMeta m ^u32 prev-of-tail]
+  {:requires {:non-empty (> (. m :len) 0u32)
+              :prev-valid (if (> (. m :len) 1u32)
+                            (< prev-of-tail (. m :cap))
+                            (= prev-of-tail LRU-NONE))}
+   :ensures {:dec-len (= (. % :len) (- (. m :len) 1u32))}}
+  (if (= (. m :len) 1u32)
+    (LruMeta LRU-NONE LRU-NONE 0u32 (. m :cap))
+    (LruMeta (. m :head) prev-of-tail (- (. m :len) 1u32) (. m :cap))))

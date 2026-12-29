@@ -1,0 +1,49 @@
+;; Z3-verified bounded min-heap top-K selection primitives.
+;; Orders entries so the "worst" entry sits at heap root 0:
+;; lower score is worse; at equal score, higher idx is worse (newest/lower idx wins).
+
+(defstruct TopKItem
+  [^i32 score ^u32 idx]
+  {:defaults {:score 0i32 :idx 0u32}})
+
+;; True iff a is strictly worse than b (so a should sit closer to min-heap root).
+(defn ^:total ^bool top-k-worse [^TopKItem a ^TopKItem b]
+  (if (< (. a :score) (. b :score))
+    true
+    (if (= (. a :score) (. b :score))
+      (> (. a :idx) (. b :idx))
+      false)))
+
+;; True iff candidate should replace the current worst root in a full top-K heap.
+(defn ^:total ^bool top-k-admit [^TopKItem root ^TopKItem cand]
+  (top-k-worse root cand))
+
+;; Binary heap parent index for i > 0.
+(defn ^:total ^usize heap-parent [^usize i]
+  {:requires {:non-root (> i 0usize)}
+   :ensures {:smaller (< % i)}}
+  (quot (- i 1usize) 2usize))
+
+;; Binary heap left child index (2*i + 1) when i < (usize_max / 2).
+(defn ^:total ^usize heap-left [^usize i ^usize len]
+  {:requires {:in-bounds (< i len)
+              :no-ovf (<= len 4611686018427387903usize)}
+   :ensures {:greater (> % i)}}
+  (+ (* 2usize i) 1usize))
+
+;; Choose the worse child index to sift down into, or i if heap property holds.
+(defn ^:total ^usize sift-down-step
+  [^(slice TopKItem) heap ^usize i ^usize n]
+  {:requires {:len-valid (<= n (len heap))
+              :i-valid (< i n)
+              :no-ovf (<= n 4611686018427387903usize)}
+   :ensures {:in-bounds (< % n)
+             :monotone (>= % i)}}
+  (let [l (+ (* 2usize i) 1usize)]
+    (if (>= l n)
+      i
+      (let [r (+ l 1usize)
+            best1 (if (top-k-worse (aget heap l) (aget heap i)) l i)]
+        (if (and (< r n) (top-k-worse (aget heap r) (aget heap best1)))
+          r
+          best1)))))

@@ -571,7 +571,7 @@
                         (let [e (nontail ctx (dissoc env2 :tail) bn nil)]
                           (when-not (int-type? (:ty e))
                             (fail :E203 (str lbl " wants an integer expression, found " (tname (:ty e))) bn))
-                          (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
+                          (when (:mut? e)
                             (fail :E224 (str lbl " may not set! a variable: fast builds skip it") bn))
                           e))
         bd (when-let [bn (get m "bound")] (check-measure bn ":bound"))
@@ -584,7 +584,7 @@
                                                       (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k) :clause-text (r/print-node v)))))
                           :else (fail :E220 ":invariant wants a vector or map of boolean expressions" iv))]
                  (doseq [e es]
-                   (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
+                   (when (:mut? e)
                      (fail :E224 ":invariant may not set! a variable: fast builds skip it" iv)))
                  es))]
     {:max mx :bound bd :variant vr :invariant invs}))
@@ -613,7 +613,8 @@
           (let [pl (place ctx env (first args))
                 _ (frozen-check env (:root pl) (first args))
                 v (nontail ctx env (second args) (:ty pl))]
-            (expect n (assoc pl :op :set :v v :ty (:ty v)) expected)))
+            (when-let [ms (:mut-seen ctx)] (vswap! ms inc))
+            (expect n (assoc pl :op :set :v v :ty (:ty v) :mut? true) expected)))
 
       (= op "do") (body ctx env n args expected)
 
@@ -672,7 +673,7 @@
                                                           (assoc (nontail ctx (dissoc env2 :tail) v :bool) :clause-name (:v k) :clause-text (r/print-node v)))))
                               :else (fail :E220 ":invariant wants a vector or map of boolean expressions" iv))]
                      (doseq [e es]
-                       (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq e))
+                       (when (:mut? e)
                          (fail :E224 ":invariant may not set! a variable: fast builds skip it" iv)))
                      es))
             b (body ctx env2 n forms nil)]
@@ -1027,7 +1028,7 @@
                                  [(:v (first args)) (second args)])
                            (fail :E209 "prove! takes 1 expression or a :label and 1 expression" n))
             p (nontail ctx (dissoc env :tail) pred-n :bool)]
-        (when (some #(and (map? %) (#{:set :ref} (:op %))) (tree-seq coll? seq p))
+        (when (:mut? p)
           (fail :E224 "prove! may not set! a variable: fast builds skip it" pred-n))
         (expect n (cond-> {:op :prove :e p :span (:span n) :ty :void}
                     lbl (assoc :label lbl))
@@ -1356,7 +1357,8 @@
                          (frozen-check env (:z l) a)
                          (let [b2 (if g (unify g b t (:ty l)) (when (= t (:ty l)) b))]
                            (when-not b2 (fail :E203 (str "expected " (tname (subst b t)) ", found " (tname (:ty l))) a))
-                           [b2 (cond-> {:op :ref :z (:z l) :ty (:ty l)} (:ptr l) (assoc :ptr true))]))
+                           (when-let [ms (:mut-seen ctx)] (vswap! ms inc))
+                           [b2 (cond-> {:op :ref :z (:z l) :ty (:ty l) :mut? true} (:ptr l) (assoc :ptr true))]))
                        (crefs i)
                        (let [e (if-not g
                                  (nontail ctx env a t)
@@ -1364,7 +1366,7 @@
                                    e))
                              b2 (if g (unify g b t (:ty e)) b)]
                          (when-not b2 (fail :E203 (str "expected " (tname (subst b t)) ", found " (tname (:ty e))) a))
-                         [b2 {:op :cref :e e :ty (:ty e)}])
+                         [b2 (cond-> {:op :cref :e e :ty (:ty e)} (:mut? e) (assoc :mut? true))])
                        :else
                        (if-not g
                          [b (nontail ctx env a t)]
@@ -1466,11 +1468,19 @@
                        (not (opt? expected)) (fail :E203 (str "expected " (tname expected) ", found nil") n)
                        :else {:op :none :ty expected})
                  :else (fail :E302 (str "unknown name " (:v n)) n)))
-    :list (infer-list ctx env n expected)
+    :list (if-let [ms (:mut-seen ctx)]
+            (let [m0 @ms
+                  e (infer-list ctx env n expected)]
+              (if (= m0 @ms) e (assoc e :mut? true)))
+            (infer-list ctx env n expected))
     :vec (let [un (get (:unions ctx) expected)]
            (cond (nil? expected) (fail :E202 (str "a union value here needs a type: " (r/print-node n)) n)
                  (nil? un) (fail :E203 (str "expected " (tname expected) ", found " (r/print-node n)) n)
-                 :else (union-value ctx env n un (:items n) expected)))
+                 :else (if-let [ms (:mut-seen ctx)]
+                         (let [m0 @ms
+                               e (union-value ctx env n un (:items n) expected)]
+                           (if (= m0 @ms) e (assoc e :mut? true)))
+                         (union-value ctx env n un (:items n) expected))))
     (fail :E216 (str "a " (name (:k n)) " is not an expression") n)))
 
 (defn const-default?
@@ -2609,7 +2619,7 @@
   "Typed program of the expanded top-level forms, in source order."
   ([forms] (check-program forms {:require-main? true}))
   ([forms {:keys [require-main? module? counter] :or {require-main? true}}]
-   (let [ctx0 {:counter (or counter (atom 0)) :structs {} :arrays {} :enums {} :unions {} :consts {} :generics {} :opaques {} :module? module?}
+   (let [ctx0 {:counter (or counter (atom 0)) :mut-seen (volatile! 0) :structs {} :arrays {} :enums {} :unions {} :consts {} :generics {} :opaques {} :module? module?}
          ns-forms (filter #(and (= :list (:k %)) (= "ns" (:v (first (:items %))))) forms)
          _ (when (next ns-forms) (fail :E207 "one ns form per file" (second ns-forms)))
          use-forms (concat (filter #(and (= :list (:k %)) (= "use" (:v (first (:items %))))) forms)
@@ -2872,4 +2882,5 @@
       :struct-map structs-checked
       :array-map arrays
       :generics generics
-      :generic-map (into {} (map (juxt :name identity) generics))})))
+      :generic-map (into {} (map (juxt :name identity) generics))
+      :mut-tagged? true})))

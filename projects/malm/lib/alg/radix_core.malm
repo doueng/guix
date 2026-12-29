@@ -1,0 +1,52 @@
+;; Z3-verified 8-bit LSB radix sort core: order-preserving signed key transform,
+;; byte bucket extraction, and exclusive prefix-sum offset computation.
+
+(defconst ^usize RADIX-BUCKETS 256usize)
+(defconst ^u64 SIGN-BIT-U64 9223372036854775808u64)
+(defarray Buckets256 256 usize)
+
+;; Map any i64 (including I64_MIN) bijectively and monotonically to u64 without cast traps.
+(defn ^:total ^u64 i64-to-sortable-u64 [^i64 x]
+  {:ensures {:order-sign (if (>= x 0i64) (>= % SIGN-BIT-U64) (< % SIGN-BIT-U64))}}
+  (if (>= x 0i64)
+    (+ (as u64 x) SIGN-BIT-U64)
+    (- (- SIGN-BIT-U64 1u64) (as u64 (- -1i64 x)))))
+
+;; Extract byte at bit offset shift (0, 8, 16, ..., 56) as bucket index in [0, 256).
+(defn ^:total ^usize radix-byte-u64 [^u64 key ^u64 shift]
+  {:requires {:valid-shift (<= shift 56u64)}
+   :ensures {:in-bounds (< % RADIX-BUCKETS)}}
+  (as usize (bit-and (shr key shift) 255u64)))
+
+;; Extract order-preserving byte from signed i64 key in [0, 256).
+(defn ^:total ^usize radix-byte-i64 [^i64 key ^u64 shift]
+  {:requires {:valid-shift (<= shift 56u64)}
+   :ensures {:in-bounds (< % RADIX-BUCKETS)}}
+  (radix-byte-u64 (i64-to-sortable-u64 key) shift))
+
+;; Convert 256 histogram counts in-place into exclusive prefix-sum start offsets,
+;; returning the total item count (wrapping sum avoids overflow traps on arbitrary arrays).
+(defn ^:total ^usize radix-prefix-sum [^(&mut Buckets256) counts]
+  (loop [^usize k 0usize ^usize sum 0usize]
+    {:invariant {:k-bound (<= k RADIX-BUCKETS)}
+     :variant (- RADIX-BUCKETS k)}
+    (if (< k RADIX-BUCKETS)
+      (let [c (aget counts k)]
+        (set! (aget counts k) sum)
+        (recur (+ k 1usize) (+% sum c)))
+      sum)))
+
+;; True when a single bucket holds all n items, so this byte pass is a no-op
+;; and can be skipped in O(1) without scattering.
+(defn ^:total ^bool radix-pass-trivial [^(slice usize) counts ^usize n]
+  {:requires {:len-256 (= (len counts) RADIX-BUCKETS)}}
+  (if (<= n 1usize)
+    true
+    (loop [^usize k 0usize]
+      {:invariant {:k-bound (<= k RADIX-BUCKETS)}
+       :variant (- RADIX-BUCKETS k)}
+      (if (< k RADIX-BUCKETS)
+        (if (= (aget counts k) n)
+          true
+          (recur (+ k 1usize)))
+        false))))
