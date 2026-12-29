@@ -204,9 +204,13 @@
      :width notification-width :gap (space :4)
      :children
      (vec
-      (for [{:keys [id summary body urgency]} (take 5 notifs)
+      (for [{:keys [id summary body urgency action-key action-label action-cmd]} (take 5 notifs)
             :let [sum-lines (when-not (str/blank? summary) (str/split-lines summary))
                   body-lines (when-not (str/blank? body) (str/split-lines body))
+                  actionable? (or (not (str/blank? action-cmd)) (not (str/blank? action-key)))
+                  action-hint (when actionable?
+                                (str "▸ " (if-not (str/blank? action-label) action-label "Open")
+                                     "  ·  right-click to dismiss"))
                   line-nodes
                   (vec
                    (concat
@@ -221,7 +225,9 @@
                           :color (color :text)}))
                      sum-lines)
                     (for [line body-lines]
-                      {:kind :text :width :full :text line :font-size (size :sm) :color (color :text-dim)})))]]
+                      {:kind :text :width :full :text line :font-size (size :sm) :color (color :text-dim)})
+                    (when action-hint
+                      [{:kind :text :width :full :text action-hint :font-size (size :xs) :bold true :color (color :accent)}])))]]
         (card {:kind :column
                :width :full :padding (space :card) :gap (space :2) :shadow :md
                :border-color (if (= urgency 2) (color :danger) (color :outline))

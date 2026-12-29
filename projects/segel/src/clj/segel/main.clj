@@ -481,24 +481,55 @@
 (defn- next-local-notif-id []
   (swap! local-notif-id #(let [n (inc %)] (if (>= n ui/click-band-size) 5000 n))))
 
-(defn notify! [summary body & {:keys [id urgency timeout-ms] :or {urgency 1 timeout-ms -1}}]
+(defn- non-blank [s]
+  (when (and (string? s) (not (str/blank? s))) s))
+
+(defn notify! [summary body & {:keys [id urgency timeout-ms app transient? action-key action-label action-cmd dbus?]
+                               :or {urgency 1 timeout-ms -1}}]
   (let [nid (or id (next-local-notif-id))
         effective-ms (cond
                        (nil? timeout-ms) 5000
                        (neg? timeout-ms) 5000
                        :else timeout-ms)
         expires-at (when (pos? effective-ms) (+ (System/currentTimeMillis) effective-ms))
-        item {:id nid :summary (or summary "") :body (or body "") :urgency urgency :expires-at expires-at}]
+        item (cond-> {:id nid :summary (or summary "") :body (or body "") :urgency urgency :expires-at expires-at}
+               (non-blank app) (assoc :app app)
+               dbus? (assoc :dbus? true)
+               (non-blank action-key) (assoc :action-key action-key)
+               (non-blank action-label) (assoc :action-label action-label)
+               (non-blank action-cmd) (assoc :action-cmd action-cmd))]
     (swap! ui-state update :notifications
            (fn [ns]
              (vec (take 8 (cons item (remove #(= (:id %) nid) ns))))))
-    (save-history! (swap! @history remember (-> item (dissoc :expires-at) (assoc :at (System/currentTimeMillis) :session @session)) history-limit))
+    (when-not transient?
+      (save-history! (swap! @history remember
+                            (-> item
+                                (dissoc :expires-at :dbus? :action-key)
+                                (assoc :at (System/currentTimeMillis) :session @session))
+                            history-limit)))
     (sync-scene!)
     nid))
 
-(defn dismiss-notification! [id]
-  (swap! ui-state update :notifications #(vec (remove (fn [n] (= (:id n) id)) %)))
-  (sync-scene!))
+(defn dismiss-notification!
+  ([id] (dismiss-notification! id nil))
+  ([id reason]
+   (let [cur (first (filter #(= (:id %) id) (:notifications @ui-state)))]
+     (swap! ui-state update :notifications #(vec (remove (fn [n] (= (:id n) id)) %)))
+     (when (and reason (:dbus? cur))
+       (when-let [f (resolve 'segel.core/dbus-notification-closed!)]
+         (@f id reason)))
+     (sync-scene!))))
+
+(defn activate-notification! [id]
+  (let [cur (first (filter #(= (:id %) id) (:notifications @ui-state)))]
+    (cond
+      (non-blank (:action-cmd cur))
+      (defaults/spawn! "sh" "-c" (:action-cmd cur))
+
+      (and (:dbus? cur) (non-blank (:action-key cur)))
+      (when-let [f (resolve 'segel.core/dbus-action-invoked!)]
+        (@f id (:action-key cur))))
+    (dismiss-notification! id 2)))
 
 (defn show-osd! [label percent muted?]
   (swap! ui-state assoc
@@ -931,7 +962,9 @@
           (chrome-rail-cmd! "tab" "close" (str (:id tab)))
           (chrome-rail-cmd! "tab" "activate" (str (:id tab)))))
       :pane (focus-tab-pane! n)
-      :notification (dismiss-notification! n)
+      :notification (if (= button 273)
+                      (dismiss-notification! n 2)
+                      (activate-notification! n))
       :choice
       (let [{:keys [matches on-pick]} (:launcher @ui-state)
             choice (get matches n)]
@@ -1233,7 +1266,7 @@
   "How long a leader's repeat mode waits for the next press."
   1500)
 
-(defn handle-event! [{:keys [kind id a b text extra]}]
+(defn handle-event! [{:keys [kind id a b text extra app transient? action-key action-label action-cmd]}]
   (try
     (case kind
       :window-new
@@ -1355,10 +1388,19 @@
 
       :notification
       (let [timeout-ms (if (>= b 0x80000000) (- b 0x100000000) b)]
-        (notify! text extra :id (when (pos? id) id) :urgency a :timeout-ms timeout-ms))
+        (notify! text extra
+                 :id (when (pos? id) id)
+                 :dbus? (boolean (pos? id))
+                 :urgency a
+                 :timeout-ms timeout-ms
+                 :app app
+                 :transient? (boolean transient?)
+                 :action-key action-key
+                 :action-label action-label
+                 :action-cmd action-cmd))
 
       :notification-close
-      (dismiss-notification! id)
+      (dismiss-notification! id nil)
 
       :ipc-eval
       (handle-ipc-eval! id text)
@@ -1383,8 +1425,12 @@
   (reload-config!)
   (when (System/getenv "SEGEL_RESTARTED") (restore-session!))
   (case (System/getenv "SEGEL_RESTARTED")
-    "upgrade" (notify! "segel restarted" "A new segel build took over; you are still logged in." :timeout-ms 5000)
-    "crash" (notify! "segel restarted after a crash" "You are still logged in. The log is in ~/.local/state/segel/session.log." :urgency 2 :timeout-ms 15000)
+    "upgrade" (notify! "segel restarted" "A new segel build took over; you are still logged in."
+                       :app "segel" :timeout-ms 4000 :transient? true)
+    "crash" (notify! "segel restarted after a crash" "You are still logged in. Click to view session.log."
+                     :app "segel" :urgency 2 :timeout-ms 15000
+                     :action-label "Open session.log"
+                     :action-cmd "KAJ_FOCUS=1 ~/.local/bin/mux-terminal tab.new -- tern ~/.local/state/segel/session.log")
     nil))
 
 (defn expire-leader!
@@ -1433,12 +1479,16 @@
           (release-dropdown!)
           (expire-leader!)
           (when (or osd-expired? notif-expired?)
-            (swap! ui-state
-                   (fn [u]
-                     (cond-> u
-                       osd-expired? (assoc :osd nil)
-                       notif-expired? (update :notifications
-                                              #(vec (remove (fn [n] (and (:expires-at n) (>= now (:expires-at n)))) %))))))
+            (let [expired (filter #(and (:expires-at %) (>= now (:expires-at %))) notifications)]
+              (swap! ui-state
+                     (fn [u]
+                       (cond-> u
+                         osd-expired? (assoc :osd nil)
+                         notif-expired? (update :notifications
+                                                #(vec (remove (fn [n] (and (:expires-at n) (>= now (:expires-at n)))) %))))))
+              (when-let [f (resolve 'segel.core/dbus-notification-closed!)]
+                (doseq [n expired :when (:dbus? n)]
+                  (@f (:id n) 1))))
             (sync-scene!))
           (if (>= (- now last-housekeeping) 500)
             (do

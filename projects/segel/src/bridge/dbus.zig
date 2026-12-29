@@ -9,9 +9,16 @@ pub const Notification = struct {
     app_len: usize = 0,
     summary_buf: [256]u8 = @splat(0),
     summary_len: usize = 0,
-    body_buf: [512]u8 = @splat(0),
+    body_buf: [1024]u8 = @splat(0),
     body_len: usize = 0,
+    action_key_buf: [64]u8 = @splat(0),
+    action_key_len: usize = 0,
+    action_label_buf: [64]u8 = @splat(0),
+    action_label_len: usize = 0,
+    action_cmd_buf: [512]u8 = @splat(0),
+    action_cmd_len: usize = 0,
     urgency: u8 = 1,
+    transient: bool = false,
     timeout_ms: i32 = 5000,
 
     pub fn appSlice(self: *const Notification) []const u8 {
@@ -22,6 +29,15 @@ pub const Notification = struct {
     }
     pub fn bodySlice(self: *const Notification) []const u8 {
         return self.body_buf[0..self.body_len];
+    }
+    pub fn actionKeySlice(self: *const Notification) []const u8 {
+        return self.action_key_buf[0..self.action_key_len];
+    }
+    pub fn actionLabelSlice(self: *const Notification) []const u8 {
+        return self.action_label_buf[0..self.action_label_len];
+    }
+    pub fn actionCmdSlice(self: *const Notification) []const u8 {
+        return self.action_cmd_buf[0..self.action_cmd_len];
     }
 };
 
@@ -464,6 +480,48 @@ pub const DbusNotifications = struct {
         self.sendMessage(wire.dbus_msg_method_return, ser, null, null, null, dest, req.serial, sig, body);
     }
 
+    pub fn emitActionInvoked(self: *DbusNotifications, id: u32, action_key: []const u8) void {
+        if (!self.connected or self.state != .owner or id == 0 or action_key.len == 0) return;
+        var body_buf: [256]u8 = undefined;
+        var bw: Writer = .{ .buf = &body_buf };
+        bw.putU32(id);
+        bw.putString(action_key);
+        const ser = self.allocSerial();
+        self.sendMessage(
+            wire.dbus_msg_signal,
+            ser,
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "ActionInvoked",
+            null,
+            null,
+            "us",
+            body_buf[0..bw.pos],
+        );
+        _ = self.flushTx();
+    }
+
+    pub fn emitNotificationClosed(self: *DbusNotifications, id: u32, reason: u32) void {
+        if (!self.connected or self.state != .owner or id == 0) return;
+        var body_buf: [16]u8 = undefined;
+        var bw: Writer = .{ .buf = &body_buf };
+        bw.putU32(id);
+        bw.putU32(reason);
+        const ser = self.allocSerial();
+        self.sendMessage(
+            wire.dbus_msg_signal,
+            ser,
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "NotificationClosed",
+            null,
+            null,
+            "uu",
+            body_buf[0..bw.pos],
+        );
+        _ = self.flushTx();
+    }
+
     fn readU32(buf: []const u8, pos: *usize) ?u32 {
         const aligned = wire.align4(pos.*);
         if (aligned + 4 > buf.len) return null;
@@ -683,7 +741,10 @@ pub const DbusNotifications = struct {
             var pos: usize = 0;
             const cid = readU32(body, &pos) orelse 0;
             self.sendReply(&hdr, null, &.{});
-            if (cid != 0) close_cb(ctx, cid);
+            if (cid != 0) {
+                self.emitNotificationClosed(cid, 3);
+                close_cb(ctx, cid);
+            }
             return;
         }
 
@@ -711,7 +772,20 @@ pub const DbusNotifications = struct {
             const actions_len = readU32(body, &pos) orelse return;
             pos = wire.align4(pos);
             if (pos + actions_len > body.len) return;
-            pos += actions_len;
+            const actions_end = pos + actions_len;
+            while (pos < actions_end) {
+                const akey = readString(body[0..actions_end], &pos) orelse break;
+                const alabel = readString(body[0..actions_end], &pos) orelse break;
+                if (notif.action_key_len == 0 or std.mem.eql(u8, akey, "default")) {
+                    const kn = @min(akey.len, notif.action_key_buf.len);
+                    @memcpy(notif.action_key_buf[0..kn], akey[0..kn]);
+                    notif.action_key_len = kn;
+                    const ln = @min(alabel.len, notif.action_label_buf.len);
+                    @memcpy(notif.action_label_buf[0..ln], alabel[0..ln]);
+                    notif.action_label_len = ln;
+                }
+            }
+            pos = actions_end;
 
             const hints_len = readU32(body, &pos) orelse return;
             pos = wire.align8(pos);
@@ -725,6 +799,22 @@ pub const DbusNotifications = struct {
                 if (std.mem.eql(u8, key, "urgency") and std.mem.eql(u8, vsig, "y") and pos < hints_end) {
                     notif.urgency = body[pos];
                     pos += 1;
+                } else if (std.mem.eql(u8, key, "transient") and std.mem.eql(u8, vsig, "b")) {
+                    const v = readU32(body[0..hints_end], &pos) orelse break;
+                    notif.transient = (v != 0);
+                } else if (std.mem.eql(u8, key, "transient") and std.mem.eql(u8, vsig, "y") and pos < hints_end) {
+                    notif.transient = (body[pos] != 0);
+                    pos += 1;
+                } else if (std.mem.eql(u8, key, "x-segel-cmd") and std.mem.eql(u8, vsig, "s")) {
+                    const cmd = readString(body[0..hints_end], &pos) orelse break;
+                    const cn = @min(cmd.len, notif.action_cmd_buf.len);
+                    @memcpy(notif.action_cmd_buf[0..cn], cmd[0..cn]);
+                    notif.action_cmd_len = cn;
+                } else if (std.mem.eql(u8, key, "x-segel-label") and std.mem.eql(u8, vsig, "s")) {
+                    const lbl = readString(body[0..hints_end], &pos) orelse break;
+                    const ln = @min(lbl.len, notif.action_label_buf.len);
+                    @memcpy(notif.action_label_buf[0..ln], lbl[0..ln]);
+                    notif.action_label_len = ln;
                 } else {
                     var si: usize = 0;
                     if (!skipOneType(vsig, &si, body[0..hints_end], &pos, 0)) break;

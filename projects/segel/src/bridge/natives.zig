@@ -84,6 +84,24 @@ fn kwV(s: []const u8) E!Value {
 fn eventToMap(ev: *const comp_mod.Event) E!Value {
     const kind_name: []const u8 = codecs.eventKindName(ev.kind);
     if (ev.kind == .ipc_eval and comp.ipc_queued > 0) comp.ipc_queued -= 1;
+    if (ev.kind == .notification and ev.aux > 0 and ev.aux <= comp.notif_slots.len) {
+        const slot = &comp.notif_slots[ev.aux - 1];
+        const n = slot.notif;
+        slot.used = false;
+        return api.coll.mapFromKvs(&.{
+            try kwV("kind"),         try kwV(kind_name),
+            try kwV("id"),           Value.makeFix(@intCast(ev.id)),
+            try kwV("a"),            Value.makeFix(@intCast(ev.a)),
+            try kwV("b"),            Value.makeFix(@intCast(ev.b)),
+            try kwV("text"),         try strV(n.summarySlice()),
+            try kwV("extra"),        try strV(n.bodySlice()),
+            try kwV("app"),          try strV(n.appSlice()),
+            try kwV("transient?"),   Value.bool_(n.transient),
+            try kwV("action-key"),   try strV(n.actionKeySlice()),
+            try kwV("action-label"), try strV(n.actionLabelSlice()),
+            try kwV("action-cmd"),   try strV(n.actionCmdSlice()),
+        }, false);
+    }
     const text_slice: []const u8 = if (ev.kind == .ipc_eval and ev.a > 0 and ev.a <= comp_mod.ipc_payload_slots) blk: {
         const slot = &comp.ipc_payloads[ev.a - 1];
         const s = slot.buf[0..slot.len];
@@ -98,6 +116,22 @@ fn eventToMap(ev: *const comp_mod.Event) E!Value {
         try kwV("text"),  try strV(text_slice),
         try kwV("extra"), try strV(ev.extraSlice()),
     }, false);
+}
+
+fn dbusActionInvokedF(args: []Value) E!Value {
+    try arity(args, 2, "dbus-action-invoked!");
+    const id: u32 = @intCast(std.math.clamp(try asInt(args[0], "dbus-action-invoked!"), 0, std.math.maxInt(u32)));
+    const key = try asBytes(args[1], "dbus-action-invoked!");
+    comp.dbusActionInvoked(id, key);
+    return .nil;
+}
+
+fn dbusNotificationClosedF(args: []Value) E!Value {
+    try arity(args, 2, "dbus-notification-closed!");
+    const id: u32 = @intCast(std.math.clamp(try asInt(args[0], "dbus-notification-closed!"), 0, std.math.maxInt(u32)));
+    const reason: u32 = @intCast(std.math.clamp(try asInt(args[1], "dbus-notification-closed!"), 0, std.math.maxInt(u32)));
+    comp.dbusNotificationClosed(id, reason);
+    return .nil;
 }
 
 fn stepF(args: []Value) E!Value {
@@ -1674,6 +1708,8 @@ pub fn define() !void {
     try defN(n, "last-pixel-hash", lastPixelHashF);
     try defN(n, "ipc-reply!", ipcReplyF);
     try defN(n, "ipc-broadcast!", ipcBroadcastF);
+    try defN(n, "dbus-action-invoked!", dbusActionInvokedF);
+    try defN(n, "dbus-notification-closed!", dbusNotificationClosedF);
     try defN(n, "perf", perfF);
     try defN(n, "frame-times", frameTimesF);
     try defN(n, "clock-us", clockUsF);

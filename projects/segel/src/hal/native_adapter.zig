@@ -285,12 +285,17 @@ pub const Compositor = struct {
     ipc_listen_watched: bool = false,
     ipc_client_fd: [limits.ipc_clients_max]i32 = @splat(-1),
     dbus: dbus_mod.DbusNotifications = .{},
+    notif_slots: [16]NotifSlot = @splat(.{}),
     greeter: bool = false,
     greetd: greetd_mod.Client = .{},
     greetd_fd: i32 = -1,
     events: EventQueue = .{},
     ipc_queued: usize = 0,
 
+    pub const NotifSlot = struct {
+        used: bool = false,
+        notif: dbus_mod.Notification = .{},
+    };
     pub const DamageEntry = nc_mod.DamageLog.Entry;
     pub const DamageQuery = nc_mod.DamageLog.Query;
 
@@ -635,14 +640,32 @@ pub const Compositor = struct {
     fn onDbusNotification(ctx: *anyopaque, notif: *const dbus_mod.Notification) void {
         const self: *Compositor = @ptrCast(@alignCast(ctx));
         var ev = Event{ .kind = .notification, .id = notif.id, .a = notif.urgency, .b = @bitCast(notif.timeout_ms) };
-        ev.setText(notif.summarySlice());
-        ev.setExtra(notif.bodySlice());
+        if (for (&self.notif_slots, 0..) |*slot, i| {
+            if (!slot.used) {
+                slot.used = true;
+                slot.notif = notif.*;
+                break i;
+            }
+        } else null) |sidx| {
+            ev.aux = @intCast(sidx + 1);
+        } else {
+            ev.setText(notif.summarySlice());
+            ev.setExtra(notif.bodySlice());
+        }
         self.events.push(ev);
     }
 
     fn onDbusNotificationClose(ctx: *anyopaque, id: u32) void {
         const self: *Compositor = @ptrCast(@alignCast(ctx));
         self.events.push(.{ .kind = .notification_close, .id = id });
+    }
+
+    pub fn dbusActionInvoked(self: *Compositor, id: u32, action_key: []const u8) void {
+        self.dbus.emitActionInvoked(id, action_key);
+    }
+
+    pub fn dbusNotificationClosed(self: *Compositor, id: u32, reason: u32) void {
+        self.dbus.emitNotificationClosed(id, reason);
     }
 
     pub fn greetdConnect(self: *Compositor, path: []const u8) !void {

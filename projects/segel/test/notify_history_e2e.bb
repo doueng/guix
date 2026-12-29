@@ -80,6 +80,57 @@
     (gate! (= :ok (ctl '(clear-notification-history!))) "clear-notification-history! answers :ok")
     (gate! (= [] (ctl '(notification-history))) "... and empties it")
     (gate! (= [] (ctl '(:notifications @ui-state))) "... and the toasts")
+
+    ;; App name, transient hint, long body (>256 B), and stateless x-segel-cmd hint
+    (let [long-body (apply str (repeat 40 "0123456789"))]
+      (notify! "-a" "obs" "-t" "30000"
+               "-h" "string:x-segel-cmd:touch /dev/null"
+               "-h" "string:x-segel-label:Run fix"
+               "long-msg" long-body)
+      (gate! (wait-until #(= ["long-msg"] (summaries)) segel.patience/hang-ms) "long-msg recorded")
+      (let [it (first (ctl '(notification-history)))]
+        (gate! (= "obs" (:app it)) "app name kept in history")
+        (gate! (= long-body (:body it)) "body >256 bytes not truncated")
+        (gate! (= "touch /dev/null" (:action-cmd it)) "x-segel-cmd persisted in history")
+        (gate! (= "Run fix" (:action-label it)) "x-segel-label persisted in history")))
+
+    (notify! "-a" "Kaj" "-h" "boolean:transient:true" "ephemeral" "should not enter history")
+    (gate! (wait-until #(some #{"ephemeral"} (map :summary (ctl '(:notifications @ui-state)))) segel.patience/hang-ms)
+           "transient notification still renders as a toast")
+    (gate! (= ["long-msg"] (summaries)) "transient notification stays out of history")
+
+    ;; D-Bus ActionInvoked on activate-notification!
+    (let [proc (p/process ["notify-send" "--print-id" "-a" "varv" "-t" "30000"
+                           "--action=default=Open" "--wait" "clickable" "open inbox"]
+                          {:env env :out :string :err :string})]
+      (gate! (wait-until #(some #{"clickable"} (map :summary (ctl '(:notifications @ui-state)))) segel.patience/hang-ms)
+             "actionable D-Bus notification arrived")
+      (let [item (first (filter #(= "clickable" (:summary %)) (ctl '(:notifications @ui-state))))]
+        (gate! (= "default" (:action-key item)) "D-Bus action key parsed")
+        (gate! (= "Open" (:action-label item)) "D-Bus action label parsed")
+        (ctl (list 'activate-notification! (:id item)))
+        (let [res (deref proc 5000 nil)]
+          (gate! (and res (zero? (:exit res))
+                      (= "default" (last (str/split-lines (str/trim (:out res))))))
+                 "activate-notification! emits ActionInvoked and wakes notify-send --wait"))))
+
+    ;; D-Bus NotificationClosed on expiry
+    (let [proc (p/process ["notify-send" "--print-id" "-t" "300" "--action=default=Open" "--wait" "expiring" "bye"]
+                          {:env env :out :string :err :string})
+          res (deref proc 5000 nil)]
+      (gate! (and res (zero? (:exit res)))
+             "expired notification emits NotificationClosed so notify-send --wait exits"))
+
+    ;; Stateless x-segel-cmd runs on activate-notification!
+    (let [marker (str dir "/cmd-ran")]
+      (notify! "-t" "30000" "-h" (str "string:x-segel-cmd:touch " marker) "stateless" "click me")
+      (gate! (wait-until #(some #{"stateless"} (map :summary (ctl '(:notifications @ui-state)))) segel.patience/hang-ms)
+             "stateless x-segel-cmd notification arrived")
+      (let [item (first (filter #(= "stateless" (:summary %)) (ctl '(:notifications @ui-state))))]
+        (ctl (list 'activate-notification! (:id item)))
+        (gate! (wait-until #(fs/exists? marker) segel.patience/hang-ms)
+               "activate-notification! spawns x-segel-cmd")))
+
     (stop-segel! s2))
   (finally
     (p/destroy daemon)))

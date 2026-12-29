@@ -12,6 +12,7 @@ pub const EventKind = @import("codecs_malm").EventKind;
 
 pub const Event = struct {
     kind: EventKind = .window_map,
+    aux: u8 = 0,
     id: u64 = 0,
     a: u32 = 0,
     b: u32 = 0,
