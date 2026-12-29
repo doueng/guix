@@ -41,7 +41,12 @@
    :caught-as :view-left-behind :sim varv.sim.controller
    :profile {:base "clean"} :seeds [1 12]}
   {:name "mail-acked-before-it-is-read" :file "src/varv/super.clj"
-   :line "(inbox/waiting-since (conversation-root c (:conversation o)) (:message o)))]"
+   :line "(inbox/waiting-since (conversation-root c (:conversation o)) (:message o))))]"
    :from "(inbox/waiting-since (conversation-root c (:conversation o)) (:message o))" :to "nil"
    :caught-as :mail-lost :sim varv.sim.controller
-   :profile {:base "clean"} :seeds [1 12]}]}
+   :profile {:base "clean"} :seeds [1 12]}
+  {:name "running-refused-kills-the-pass" :file "src/varv/super.clj"
+   :line "(when-not (= :not-starting (:error (ex-data e))) (throw e))"
+   :from "(when-not (= :not-starting (:error (ex-data e))) (throw e))" :to "(throw e)"
+   :caught-as :pass-died :sim varv.sim.controller
+   :profile {:base "clean"} :seeds [420 432]}]}

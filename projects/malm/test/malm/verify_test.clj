@@ -61,10 +61,10 @@
                  (= :proved (:status r-clip-sub))
                  (:pass? r-clip-pbt)
                  (= 2 (:reached r-clip-pbt))
-                 (= :unknown (:status r-log)))]
+                 (= :skipped (:status r-log)))]
     (if ok?
       (do (println "ok   SMT & hybrid PBT: proved safe-rem, box-intersect, subtract-one; caught buggy-quot (-128/-1); solved :reach") true)
-      (do (println "FAIL SMT & hybrid PBT:" {:safe r-safe :bug r-bug :pbt r-pbt :clip-int r-clip-int :clip-sub r-clip-sub :clip-pbt r-clip-pbt}) false))))
+      (do (println "FAIL SMT & hybrid PBT:" {:safe r-safe :bug r-bug :pbt r-pbt :clip-int r-clip-int :clip-sub r-clip-sub :clip-pbt r-clip-pbt :log r-log}) false))))
 
 (defn test-smt-m3 []
   (let [src "

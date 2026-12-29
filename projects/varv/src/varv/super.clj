@@ -165,6 +165,15 @@
 
 (declare run! promote!)
 
+(defn- mark-running!
+  "Commit that a starting Worker runs. It may finish, or be cancelled, after the
+  caller saw it starting; then there is nothing to record. The refusal rolls
+  back, so the command id stays free for a later resume."
+  [c {:keys [worker] :as args}]
+  (try (run! c :controller {:id (str "running-" worker) :command :worker-running! :args args})
+       (catch clojure.lang.ExceptionInfo e
+         (when-not (= :not-starting (:error (ex-data e))) (throw e)))))
+
 (defn- launch-steps! [{:keys [dir state launch] :as c} w token]
   (let [{:keys [workspace! wf-start! open!]} launch
         t (get-in @state [:threads (:thread w)])
@@ -182,10 +191,9 @@
         (when (= :starting (get-in @state [:workers (:id w) :state]))
           (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run)))
                               (catch Exception _ nil))]
-            (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
-                                 :args (cond-> {:started-at (now-ms c) :worker (:id w) :conversation (fs/file-name conversation)
-                                                :wf-run wf-run :workspace workspace :buffer buffer}
-                                         (seq wf-brief) (assoc :wf-brief wf-brief))})))))))
+            (mark-running! c (cond-> {:started-at (now-ms c) :worker (:id w) :conversation (fs/file-name conversation)
+                                      :wf-run wf-run :workspace workspace :buffer buffer}
+                               (seq wf-brief) (assoc :wf-brief wf-brief)))))))))
 
 (defn- launch!
   [c w token]
@@ -1066,8 +1074,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
           (run! c :controller {:id (next-id c) :command :health! :args {:worker (:id w) :health health :at now}}))
         (cond
           (and agent (= :starting (:state w)) (:wf-run w))
-          (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
-                               :args (merge (select-keys w [:conversation :wf-run :workspace :buffer :started-at]) {:worker (:id w)})})
+          (mark-running! c (merge (select-keys w [:conversation :wf-run :workspace :buffer :started-at]) {:worker (:id w)}))
 
           (= :cancelling (:state w))
           (perform-plan! c (model/cancel-plan @state w {:agent agent :jobs jobs}))
@@ -1098,8 +1105,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                             {:repo (:repo w) :workspace (:workspace w) :thread (:thread w) :worker (:id w) :model (:model w)
                              :title (get-in @state [:threads (:thread w) :title])
                              :conversation (:conversation w) :token token :wf-run (:wf-run w)})]
-                (run! c :controller {:id (str "running-" (:id w)) :command :worker-running!
-                                     :args (merge (select-keys w [:conversation :wf-run :workspace :started-at]) {:worker (:id w) :buffer buffer})}))
+                (mark-running! c (merge (select-keys w [:conversation :wf-run :workspace :started-at]) {:worker (:id w) :buffer buffer})))
               (catch Exception e
                 (run! c :controller {:id (str "launch-failed-" (:id w)) :command :finish-worker!
                                      :args {:worker (:id w) :state-after :failed :reason (str "Launch failed: " (ex-message e))}})

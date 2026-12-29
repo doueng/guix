@@ -274,7 +274,9 @@
 
 (defn- pass! [w]
   (try (super/step-pass! @(:controller w))
-       (catch Exception e (when-not (seq (faults-so-far w)) (throw e)))))
+       (catch Exception e
+         (when-not (seq (faults-so-far w))
+           (violate! w :pass-died (merge {:message (ex-message e)} (select-keys (ex-data e) [:error :worker])))))))
 
 (defn- act! [w {:keys [kind pick]}]
   (let [threads (remove :resolved-at (sort-by (comp model/id-order :id) (vals (:threads (state-of w)))))

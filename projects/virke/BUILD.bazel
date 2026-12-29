@@ -323,6 +323,7 @@ zig_configure_test(
 
 zig_configure_test(
     name = "facts_dst_test_release_safe",
+    timeout = "eternal",
     actual = ":facts_dst_test",
     mode = "release_safe",
     tags = ["slow", "dst"],

@@ -453,7 +453,7 @@ snabb_image_binary(
         ("gc_stress_test", "test/runtime/gc_stress.clj", [], [], {"FBB_GC_STRESS": "1"}, ["slow"]),
         ("gc_stress_verify_test", "test/runtime/gc_stress.clj", [], [], {"FBB_GC_VERIFY": "1", "FBB_GC_STRESS": "1"}, ["slow"]),
         ("vm_jit_gc_props_test", "test/runtime/vm_jit_gc_props.clj", ["$(rootpath :snabb)"], [":snabb"], {}, ["slow"]),
-        ("gc_roots_props_test", "test/runtime/gc_roots_props.clj", ["$(rootpath :snabb_gc_stress)", "$(rootpath :facts_daemon)"], [":snabb_gc_stress", ":facts_daemon"], {}, ["slow"]),
+        ("gc_roots_props_test", "test/runtime/gc_roots_props.clj", ["$(rootpath :snabb_gc_stress)", "$(rootpath :facts_daemon)"], [":snabb_gc_stress", ":facts_daemon", "test/runtime/gc_roots_child.clj"], {}, ["slow"]),
     ]
 ]
 

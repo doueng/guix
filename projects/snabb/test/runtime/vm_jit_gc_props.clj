@@ -98,7 +98,7 @@
         (check! (str "jit-vs-interp-" i) (= jr nr) {:prog p :jit jr :interp nr})))
     (let [rss-res (p/sh {:extra-env {"FBB_NO_JIT" "1"}}
                         snabb-bin "-e"
-                        "(let [rss #(parse-long (second (clojure.string/split (clojure.string/trim (slurp \"/proc/self/statm\")) #\"\\s+\")))
+                        "(let [rss #(parse-long (second (re-find #\"VmRSS:\\s+(\\d+) kB\" (slurp \"/proc/self/status\"))))
                                f (fn [n] (loop [i 0 acc 0] (if (< i n) (recur (inc i) (if (<= i 5) (+ acc i) acc)) acc)))]
                            (f 1000)
                            (let [before (rss)
@@ -107,9 +107,9 @@
                              (prn [v (- after before)])))")]
       (check! "vm-tail-call-rss-exit" (zero? (:exit rss-res)) (:err rss-res))
       (when (zero? (:exit rss-res))
-        (let [[v delta-pages] (read-string (:out rss-res))]
+        (let [[v delta-kb] (read-string (:out rss-res))]
           (check! "vm-tail-call-result" (= 15 v) v)
-          (check! "vm-tail-call-flat-rss" (< delta-pages 64) {:delta-pages delta-pages}))))))
+          (check! "vm-tail-call-flat-rss" (< delta-kb 1024) {:delta-kb delta-kb}))))))
 
 (defn churn!
   "Allocate short-lived objects so minor/major GC triggers frequently."

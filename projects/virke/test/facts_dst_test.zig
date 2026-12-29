@@ -410,6 +410,10 @@ const Sim = struct {
         }
     }
 
+    /// A sealed segment's header, T-log columns, arena, dict, EAVT, AVET, fences
+    /// and sources: sealing rounds each up to a whole page.
+    const seg_sections = 1 + fmt.col_count + 6;
+
     fn checkBudget(s: *Sim, now: i64) !void {
         const gpa = s.gpa;
         const Bucket = struct { entity: u64, attr: u8, hour: i64 };
@@ -452,7 +456,7 @@ const Sim = struct {
         }
         const cut_hours = warm_segs * 3 * burst_attrs.len;
         const datoms = must_stay + 3 * (counts.count() + cut_hours);
-        const budget = datoms * (48 + 24 + 24 + 8 + 1 + max_blob) + warm_segs * 9 * fmt.PAGE_SIZE;
+        const budget = datoms * (48 + 24 + 24 + 8 + 1 + max_blob) + warm_segs * seg_sections * fmt.PAGE_SIZE;
         if (bytes > budget) {
             std.debug.print("warm segments take {d} bytes, budget {d}\n", .{ bytes, budget });
             return error.OverBudget;
