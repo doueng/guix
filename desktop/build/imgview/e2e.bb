@@ -41,7 +41,13 @@
 (def codes {:esc 1 :one 2 :zero 11 :minus 12 :equal 13 :backspace 14 :q 16 :r 19 :p 25 :h 35 :j 36 :k 37 :l 38 :n 49 :space 57
             :up 103 :left 105 :right 106 :down 108})
 (defn key! [& ks]
-  (doseq [k ks] (nested/ctl v (list '#'segel.main/handle-event! {:kind :overlay-key :a (codes k) :b 1}))))
+  (doseq [k ks]
+    (nested/ctl v (list '#'segel.main/handle-event! {:kind :overlay-key :a (codes k) :b 1}))
+    ;; Pictures decode in the background: wait for the one a key asked for.
+    (loop [n 0]
+      (when (and (< n 500) (nested/ctl v '(:loading (:viewer @segel.main/ui-state))))
+        (Thread/sleep 20)
+        (recur (inc n))))))
 (defn plus! [] (nested/ctl v (list '#'segel.main/handle-event! {:kind :overlay-key :a (codes :equal) :b 3})))
 (defn viewer [] (nested/ctl v '(some-> @segel.main/ui-state :viewer (select-keys [:index :percent :error :over-x :over-y]))))
 (defn held? [] (nested/ctl v '(segel.core/viewer-held?)))

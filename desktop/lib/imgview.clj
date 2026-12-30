@@ -92,9 +92,7 @@ other images of its folder, for n and p to step through; a folder shows its imag
           :else {:paths (subvec paths lo hi) :index (- index lo)})))))
 
 (defn request
-  "The form to send segel: with WAIT? it answers when the viewer closes."
+  "The form to send segel: with WAIT? it answers when the viewer closes, otherwise when the first image shows (or fails)."
   [images {:keys [title wait?]}]
   (let [m (cond-> images title (assoc :title title))]
-    (if wait?
-      [:request {:op :image-view :args m}]
-      (list 'segel.main/open-image! m))))
+    [:request {:op :image-view :args (cond-> m (not wait?) (assoc :detach? true))}]))

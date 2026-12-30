@@ -726,15 +726,39 @@
     (swap! ui-state update :viewer merge (core/viewer-act! (name op) w h))
     (sync-scene!)))
 
+(defn- viewer-failed!
+  "Show ERROR for the viewer's image. Failing the first image closes the
+  viewer and answers the waiting IPC client with the error instead."
+  [error]
+  (let [{:keys [paths index first?]} (:viewer @ui-state)]
+    (if first?
+      (let [client-idx (:ipc-reply @ui-state)]
+        (swap! ui-state assoc :ipc-reply nil)
+        (close-overlays!)
+        (when client-idx
+          (core/ipc-reply! client-idx (pr-str {:ok false :error (str (nth paths index) ": " error)}))))
+      (swap! ui-state update :viewer assoc :error error :loading nil))))
+
 (defn- show-viewer-image!
-  "Load the image at INDEX of the viewer's paths, keeping the zoom and pan
-  when KEEP?."
+  "Start loading the image at INDEX of the viewer's paths on a worker thread,
+  keeping the zoom and pan when KEEP?. poll-viewer! shows it once decoded."
   [index keep?]
-  (let [{:keys [error] :as image} (core/viewer-load! (nth (:paths (:viewer @ui-state)) index) keep?)]
+  (let [error (:error (core/viewer-load! (nth (:paths (:viewer @ui-state)) index) keep?))]
     (swap! ui-state update :viewer
-           #(assoc (select-keys % [:paths :title]) :index index :error error :image (when-not error image)))
-    (act-viewer! :keep)
-    error))
+           #(assoc (select-keys % [:paths :title :first? :detach?]) :index index :loading (when-not error true)))
+    (when error (viewer-failed! error))))
+
+(defn poll-viewer!
+  "Take the viewer's finished load, if any, onto the screen."
+  []
+  (when (:loading (:viewer @ui-state))
+    (when-let [{:keys [error] :as image} (core/viewer-poll!)]
+      (if error
+        (viewer-failed! error)
+        (let [detach? (:detach? (:viewer @ui-state))]
+          (swap! ui-state update :viewer assoc :loading nil :first? nil :detach? nil :error nil :image image)
+          (act-viewer! :keep)
+          (when detach? (finish-ipc-reply! nil)))))))
 
 (defn open-image!
   "Open the image viewer on IMAGE: a path, or {:paths [...] :index 0 :title
@@ -742,20 +766,19 @@
   client to answer when the viewer closes. Returns {:ok true}, or
   {:ok false :error ...} with nothing opened when that image cannot load."
   [image]
-  (let [{:keys [paths index title ipc-reply]} (if (string? image) {:paths [image]} image)
+  (let [{:keys [paths index title ipc-reply detach?]} (if (string? image) {:paths [image]} image)
+        detach? (when (map? image) (:detach? image))
         paths (vec paths)
         index (or index 0)]
     (if-not (and (seq paths) (every? string? paths) (contains? paths index))
       {:ok false :error "no such image in :paths"}
       (do
         (close-overlays!)
-        (swap! ui-state assoc :viewer {:paths paths :index index :title title})
-        (if-let [error (show-viewer-image! index false)]
-          (do (close-overlays!)
-              {:ok false :error (str (nth paths index) ": " error)})
-          (do (swap! ui-state assoc :ipc-reply ipc-reply)
-              (core/set-overlay-grab! true)
-              {:ok true}))))))
+        (swap! ui-state assoc :viewer {:paths paths :index index :title title :first? true :detach? detach?}
+               :ipc-reply ipc-reply)
+        (core/set-overlay-grab! true)
+        (show-viewer-image! index false)
+        {:ok true}))))
 
 (defn- handle-viewer-key! [{:keys [key char ctrl? alt? super?]}]
   (let [{:keys [paths index over-x]} (:viewer @ui-state)
@@ -1254,7 +1277,7 @@
                                (some? boxes) (assoc :boxes boxes))))
 
       :image-view
-      (let [r (open-image! (assoc (select-keys args [:paths :index :title]) :ipc-reply client-idx))]
+      (let [r (open-image! (assoc (select-keys args [:paths :index :title :detach?]) :ipc-reply client-idx))]
         (when-not (:ok r) (core/ipc-reply! client-idx (pr-str r))))
 
       (core/ipc-reply! client-idx (pr-str {:ok false :error (str "unknown request: " req-name)})))))
@@ -1467,6 +1490,7 @@
         w (clamp 500 (+ last-housekeeping 500))
         w (if osd (clamp w osd-until) w)
         w (clamp w (:until leader-panel))
+        w (if (:loading (:viewer ui)) (min w 8) w)
         w (reduce (fn [acc n] (clamp acc (:expires-at n))) w notifications)
         w (if drop-at
             (let [drop-done-ms (+ (quot drop-at 1000) drop-ms 40)]
@@ -1484,6 +1508,7 @@
         (doseq [ev events]
           (handle-event! ev))
         (poll-clipboard!)
+        (poll-viewer!)
         (let [now (System/currentTimeMillis)
               {:keys [osd osd-until notifications]} @ui-state
               osd-expired? (and osd (>= now osd-until))

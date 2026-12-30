@@ -1355,7 +1355,14 @@ fn viewerLoadF(args: []Value) E!Value {
     try arity(args, 2, "viewer-load!");
     const path = try asBytes(args[0], "viewer-load!");
     const view: draw_list.viewer.View = if (asBool(args[1])) (if (comp.nc.out.viewer) |v| v.view else .{}) else .{};
-    const im = comp.loadViewer(path, view) catch |e| return api.coll.mapFromKvs(&.{ try kwV("error"), try strV(viewerProblem(e)) }, false);
+    comp.loadViewer(path, view) catch |e| return api.coll.mapFromKvs(&.{ try kwV("error"), try strV(viewerProblem(e)) }, false);
+    return .nil;
+}
+
+fn viewerPollF(args: []Value) E!Value {
+    try arity(args, 0, "viewer-poll!");
+    const res = comp.pollViewer() orelse return .nil;
+    const im = res catch |e| return api.coll.mapFromKvs(&.{ try kwV("error"), try strV(viewerProblem(e)) }, false);
     return api.coll.mapFromKvs(&.{
         try kwV("w"),     Value.makeFix(@intCast(im.w)),
         try kwV("h"),     Value.makeFix(@intCast(im.h)),
@@ -1717,6 +1724,7 @@ pub fn define() !void {
     try defN(n, "load-wallpaper!", loadWallpaperF);
     try defN(n, "upload-icon!", uploadIconF);
     try defN(n, "viewer-load!", viewerLoadF);
+    try defN(n, "viewer-poll!", viewerPollF);
     try defN(n, "viewer-clear!", viewerClearF);
     try defN(n, "viewer-act!", viewerActF);
     try defN(n, "viewer-held?", viewerHeldF);

@@ -986,21 +986,75 @@ pub const Compositor = struct {
 
     pub const ViewerError = Gpu.FileError || image.DecodeError || error{UploadFailed};
 
-    pub fn loadViewer(self: *Compositor, path: []const u8, view: viewer.View) ViewerError!viewer.Image {
+    /// One background decode. `state` hands ownership over: whoever swaps
+    /// second (the thread when done, the compositor when abandoning) frees it.
+    const ViewerJob = struct {
+        const running = 0;
+        const done = 1;
+        const abandoned = 2;
+        path: []u8,
+        view: viewer.View,
+        state: std.atomic.Value(u8) = std.atomic.Value(u8).init(running),
+        result: ViewerError!image.DecodedImage = error.Unreadable,
+        has_alpha: bool = false,
+
+        fn release(job: *ViewerJob) void {
+            const gpa = std.heap.page_allocator;
+            if (job.result) |*d| {
+                var dd = d.*;
+                dd.deinit(gpa);
+            } else |_| {}
+            gpa.free(job.path);
+            gpa.destroy(job);
+        }
+
+        fn run(job: *ViewerJob) void {
+            const gpa = std.heap.page_allocator;
+            job.result = blk: {
+                const bytes = Gpu.readImageFile(job.path) catch |e| break :blk e;
+                defer gpa.free(bytes);
+                break :blk image.decodeRgba(gpa, bytes);
+            };
+            if (job.result) |d| job.has_alpha = image.premultiply(d.pixels) else |_| {}
+            if (job.state.swap(done, .acq_rel) == abandoned) job.release();
+        }
+    };
+
+    var viewer_job: ?*ViewerJob = null;
+
+    fn abandonViewerJob() void {
+        const job = viewer_job orelse return;
+        viewer_job = null;
+        if (job.state.swap(ViewerJob.abandoned, .acq_rel) == ViewerJob.done) job.release();
+    }
+
+    /// Start decoding PATH on a worker thread; `pollViewer` uploads it. Drops
+    /// the viewer's picture and any earlier load still in flight.
+    pub fn loadViewer(self: *Compositor, path: []const u8, view: viewer.View) ViewerError!void {
         const gpa = std.heap.page_allocator;
         self.clearViewer();
-        var decoded = blk: {
-            const bytes = try Gpu.readImageFile(path);
-            defer gpa.free(bytes);
-            break :blk try image.decodeRgba(gpa, bytes);
-        };
-        defer decoded.deinit(gpa);
-        const has_alpha = image.premultiply(decoded.pixels);
-        if (!self.nc.out.setViewer(decoded.pixels, decoded.width, decoded.height, has_alpha, view)) return error.UploadFailed;
+        const job = try gpa.create(ViewerJob);
+        errdefer gpa.destroy(job);
+        job.* = .{ .path = try gpa.dupe(u8, path), .view = view };
+        errdefer gpa.free(job.path);
+        const th = std.Thread.spawn(.{}, ViewerJob.run, .{job}) catch return error.OutOfMemory;
+        th.detach();
+        viewer_job = job;
+    }
+
+    /// The finished load, if any, uploaded as the viewer's texture.
+    pub fn pollViewer(self: *Compositor) ?ViewerError!viewer.Image {
+        const job = viewer_job orelse return null;
+        if (job.state.load(.acquire) != ViewerJob.done) return null;
+        viewer_job = null;
+        defer job.release();
+        const decoded = job.result catch |e| return e;
+        if (!self.nc.out.setViewer(decoded.pixels, decoded.width, decoded.height, job.has_alpha, job.view)) return error.UploadFailed;
         return self.nc.out.viewer.?;
     }
 
     pub fn clearViewer(self: *Compositor) void {
+        abandonViewerJob();
         self.nc.out.clearViewer();
         self.scene.markFullDamage();
         self.scheduleAllOutputs();
