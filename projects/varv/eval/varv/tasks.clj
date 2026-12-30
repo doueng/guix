@@ -74,6 +74,32 @@
 
 (defn- lines [s] (when s (mapv str/trim (str/split-lines (str/trim s)))))
 
+(def ^:private store-node-bin
+  (delay
+    (when (fs/directory? "/gnu/store")
+      (some-> (->> (fs/list-dir "/gnu/store" "*-node-[0-9]*")
+                   (keep (fn [p]
+                           (let [s (str p)]
+                             (when (and (re-find #"^/gnu/store/[0-9a-z]{32}-node-\d" s)
+                                        (not (str/ends-with? s ".drv"))
+                                        (not (str/ends-with? s "-builder"))
+                                        (fs/executable? (str s "/bin/node")))
+                               s))))
+                   (sort-by (fn [d]
+                              (let [base (str (fs/file-name d))
+                                    pkg (if (> (count base) 33) (subs base 33) base)]
+                                [(mapv parse-long (re-seq #"\d+" pkg)) d])))
+                   last)
+              (str "/bin/node")))))
+
+(defn- node-bin
+  "Use node on PATH when present; Bazel's linux-sandbox omits the Guix home profile,
+  so fall back to the newest /gnu/store node binary instead of failing."
+  []
+  (or (some-> (fs/which "node") str)
+      @store-node-bin
+      "node"))
+
 (defn grade [task ws]
   (cond
     (:expected task)
@@ -93,7 +119,7 @@
           remaining (when (= "rename-function" (:id task))
                       (filterv #(str/includes? (or (read-file ws %) "parseConfig") "parseConfig")
                                (keys original)))
-          result @(p/process {:dir ws :out :string :err :string} "timeout" "30" "node" "--test")]
+          result @(p/process {:dir ws :out :string :err :string} "timeout" "30" (node-bin) "--test")]
       {:passed (and preserved (empty? remaining) (zero? (:exit result)))
        :tests-preserved preserved :remaining remaining :exit (:exit result)
        :stdout (:out result) :stderr (:err result)})))
@@ -117,5 +143,6 @@
                           (:expected-files task) (:expected-files task)
                           (:reference task) (:reference task)
                           :else (update-vals (:files task) #(str/replace % "parseConfig" "loadConfig"))))
-      (when-not (:passed (grade task ws)) (throw (ex-info "Reference solution failed" {:task (:id task)})))
+      (let [res (grade task ws)]
+        (when-not (:passed res) (throw (ex-info "Reference solution failed" {:task (:id task) :result res}))))
       (println "grader verified" (:id task)))))
