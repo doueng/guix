@@ -309,6 +309,9 @@ static void audio_reset_for_seek(AudioState *a) {
     pthread_mutex_unlock(&a->mu);
 }
 
+/* Audio shorter than video: a clock far behind the video pts is stale, not a reason to hold. */
+#define AUD_STALE_LAG_US 2000000LL
+
 static bool audio_clock_media_us(AudioState *a, int64_t now_us, int64_t *out_media_us) {
     if (!a->pw_active) return false;
     pthread_mutex_lock(&a->mu);
@@ -1640,6 +1643,14 @@ int main(int argc, char **argv) {
             }
         } else if (pkt->stream_index == as_in_vfmt && acc) {
             decode_audio_packet(acc, swr, atb_us, pkt, aframe, &audio, pstate.speed_pct);
+            AVStream *ms = vfmt->streams[as_in_vfmt];
+            if (ms->duration > 0 && pkt->pts != AV_NOPTS_VALUE &&
+                pkt->pts + pkt->duration >= ms->duration) {
+                /* Muxed audio track ended before video: stop counting underruns. */
+                pthread_mutex_lock(&audio.mu);
+                audio.eof = true;
+                pthread_mutex_unlock(&audio.mu);
+            }
             av_packet_unref(pkt);
             continue;
         } else if (pkt->stream_index != vs) {
@@ -1686,6 +1697,10 @@ int main(int argc, char **argv) {
 
             int64_t aud_media_us = 0;
             bool have_aud_clock = audio_clock_media_us(&audio, mono_us(), &aud_media_us);
+            if (have_aud_clock && pts_us - aud_media_us > AUD_STALE_LAG_US) {
+                have_aud_clock = false;
+                last_aud_media_us = pts_us;
+            }
             if (have_aud_clock) {
                 last_aud_media_us = aud_media_us;
             } else if (prev_have_aud_clock) {
