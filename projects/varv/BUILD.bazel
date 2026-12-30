@@ -230,6 +230,7 @@ VARV_ENV = {
 
 VARV_TESTS = {
     "acp_test": ([":varv"], []),
+    "agent_page_property_test": ([":varv_super", ":varv_web"], VARV_PRINCIPLES),
     "agy_test": ([":varv_session"], ["test/fake-agy.clj"]),
     "biogate_test": ([":varv_base"], []),
     "boundary_property_test": ([":varv_super", ":varv_tools"], VARV_PRINCIPLES),

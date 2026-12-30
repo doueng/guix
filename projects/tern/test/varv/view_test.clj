@@ -464,5 +464,47 @@
 (deftest wrap-thread-wraps-under-its-own-text
   (holds? 300 wrap-thread-property 706))
 
+(deftest agent-page-map-queue-goal-and-gates
+  (let [queue {:desk {:status :idle :enabled true}
+               :digest "2 landed, 1 stopped on a usage limit."
+               :calm? false
+               :counts {:needs-you 2 :running 1 :ready 1 :done-unread 1 :loose 2 :closed-this-week 1}
+               :goals [{:id "G4" :title "Phone page works offline" :state :active
+                        :done-when "Answer an ask in airplane mode."
+                        :moving-summary "2 of 3 moving"
+                        :strip [{:id "T1" :item-key "I1" :state :done}
+                                {:id "T2" :item-key "I2" :state :needs-you}
+                                {:id "f3" :item-key "I3" :state :waiting}]
+                        :counts {:total 3 :done 1 :running 0 :needs-you 1 :stopped 0 :ready 0 :waiting 1}
+                        :items [{:id "T1" :item-key "I1" :title "cache the shell" :state :done :landed "wr3qpl0x"}
+                                {:id "T2" :item-key "I2" :title "conflict rule" :state :needs-you}
+                                {:id "f3" :item-key "I3" :title "e2e slow phone" :state :waiting :after-keys ["I2"]}]
+                        :waves {:now [{:id "T1" :item-key "I1" :title "cache the shell" :state :done :landed "wr3qpl0x"}
+                                      {:id "T2" :item-key "I2" :title "conflict rule" :state :needs-you}]
+                                :next [{:id "f3" :item-key "I3" :title "e2e slow phone" :state :waiting :after-keys ["I2"]}]
+                                :later []}
+                        :log [{:text "Mon I1 landed wr3qpl0x."}]}]
+               :needs-you [{:kind :ask :ask-kind :question :glyph "?" :id "a1" :thread "T2"
+                            :label "G4·I2" :text "Which draft wins?" :blocking-count 2}
+                           {:kind :ask :ask-kind :review :glyph "◆" :id "a2" :thread "T5"
+                            :label "G2·I4" :text "Review split" :blocking-count 0
+                            :gates [{:name "check" :status :pass} {:name "verify" :status :pass} {:name "review" :status :unknown}]}]
+               :running [{:kind :running :thread "T9" :label "loose" :phase :verify :note "bazel test"}]
+               :ready [{:kind :ready :id "f9" :label "loose" :title "Tidy stale suites" :by "Desk" :severity :low :blocking-count 0}]
+               :done-unread [{:kind :done-unread :thread "T1" :label "G4·I1" :title "cache the shell" :landed "wr3qpl0x"}]}
+        m (v/map-lines queue "G4" 32)
+        q (v/queue-lines queue 64 {})
+        calm-q (v/queue-lines (assoc queue :needs-you [] :calm? true :calm-line "Nothing needs you. 1 running.") 64 {})
+        gp (v/goal-doc-page (first (:goals queue)) 64)]
+    (is (some #(str/includes? % "◉ Desk idle") (:lines m)))
+    (is (some #(str/includes? % "G4 Phone page works offline") (:lines m)))
+    (is (some #(str/includes? % "Loose · 2") (:lines m)))
+    (is (some #(str/includes? % "[blocks 2]") (:lines q)))
+    (is (some #(str/includes? % "gates: check ✓ verify ✓ review ?") (:lines q)))
+    (is (some #(str/includes? % "Nothing needs you. 1 running.") (:lines calm-q)))
+    (is (some #(str/includes? % "** NOW") (:lines gp)))
+    (is (some #(str/includes? % "** NEXT") (:lines gp)))
+    (is (some #(str/includes? % "after I2") (:lines gp)))))
+
 (let [{:keys [fail error]} (run-tests 'view-test)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
