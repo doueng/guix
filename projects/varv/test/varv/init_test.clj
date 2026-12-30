@@ -25,8 +25,8 @@
       (is (nil? (session/start-repl! s)) "init.clj should load in the child REPL")
       (let [conn (:repl @s)]
         (is (= "false" (:value (repl/eval! conn "(boolean (resolve 'wf-attest))" 30000))) "runs go through the wf command, under sh's budget")
-        (is (= "true" (:value (repl/eval! conn "(every? resolve '[shot look delegate])" 30000))))
-        (is (= "true" (:value (repl/eval! conn "(let [t (:system (varv.env/manifest))] (every? #(str/includes? t %) [\"(shot url)\" \"(look question\" \"(delegate brief)\"]))" 30000))))
+        (is (= "true" (:value (repl/eval! conn "(every? resolve '[shot look delegate memory-search])" 30000))))
+        (is (= "true" (:value (repl/eval! conn "(let [t (:system (varv.env/manifest))] (every? #(str/includes? t %) [\"(shot url)\" \"(look question\" \"(delegate brief)\" \"(memory-search query\"]))" 30000))))
         (is (= "true" (:value (repl/eval! conn "(boolean (resolve 'jev-classify-task))" 30000))))
         (is (= "true" (:value (repl/eval! conn (str "(str/includes? (:system (varv.env/manifest)) " (pr-str (str (fs/path hermetic/varv-dir "skills" "property-tests" "SKILL.md"))) ")") 30000)))
             "varv's own skills are listed for every Worker, wherever it works")
@@ -206,3 +206,33 @@ case \"$*\" in *hang*) wait;; *) printf png > \"$out\";; esac
             (fs/delete-tree profile)))
         (fs/delete-if-exists (str "/tmp/varv-shots/" name ".png"))
         (fs/delete-tree bin)))))
+
+(deftest memory-search-degrades-gracefully-and-calls-minne-boundary
+  (let [tmp (fs/create-temp-dir {:prefix "varv-minne-test"})
+        empty-state (fs/path tmp "empty-state")
+        ready-state (fs/path tmp "ready-state")
+        fake-bin (fs/path tmp "minne")
+        _ (fs/create-dirs empty-state)
+        _ (fs/create-dirs ready-state)
+        _ (spit (str (fs/path ready-state "minne.db")) "")
+        _ (spit (str fake-bin) "#!/usr/bin/env bash\nprintf '[minne fts5] args=%s\\n' \"$*\"\n")
+        _ (fs/set-posix-file-permissions fake-bin "rwx------")
+        s (session-with-deadline 60000)
+        run #(session/run-code! s (str (random-uuid)) %)]
+    (try
+      (is (str/includes? (run "(memory-search \"  \")") "non-empty query"))
+      (is (str/includes? (run (str "(memory-search \"zram\" :minne-bin " (pr-str (str (fs/path tmp "missing-minne"))) ")"))
+                         "minne CLI not found"))
+      (is (str/includes? (run (str "(memory-search \"zram\" :minne-bin " (pr-str (str fake-bin)) " :state-dir " (pr-str (str empty-state)) ")"))
+                         "minne index not built yet"))
+      (let [out (run (str "(memory-search \"segel netem\" :minne-bin " (pr-str (str fake-bin))
+                          " :state-dir " (pr-str (str ready-state))
+                          " :limit 3 :budget 800 :mode :fts5 :archived? false)"))]
+        (is (str/includes? out "[minne fts5]") out)
+        (is (str/includes? out "--limit 3 --budget 800 --caller varv") out)
+        (is (str/includes? out "--session ") out)
+        (is (str/includes? out "--no-archived") out)
+        (is (str/includes? out "-- segel netem") out))
+      (finally
+        (session/close! s)
+        (fs/delete-tree tmp)))))

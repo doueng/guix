@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+py="${MINNE_PYTHON:-python3}"
+
+extra_py="$root/src"
+
+if [ -z "${MINNE_NO_AUTO_ORT:-}" ]; then
+  if [ -d "$root/.env/profile" ]; then
+    for sp in "$root"/.env/profile/lib/python3.*/site-packages; do
+      [ -d "$sp" ] && extra_py="$extra_py:$sp"
+    done
+    [ -x "$root/.env/profile/bin/python3" ] && [ -z "${MINNE_PYTHON:-}" ] && py="$root/.env/profile/bin/python3"
+  else
+    # Discover already-built Guix onnxruntime and numpy without paying a guix-shell startup cost.
+    ort_sp=$(ls -d /gnu/store/*-onnxruntime-1.22.0-python/lib/python3.*/site-packages 2>/dev/null | head -n 1 || true)
+    np_sp=$(ls -d /gnu/store/*-python-numpy-*/lib/python3.*/site-packages 2>/dev/null | head -n 1 || true)
+    [ -n "$ort_sp" ] && extra_py="$extra_py:$ort_sp"
+    [ -n "$np_sp" ] && extra_py="$extra_py:$np_sp"
+  fi
+fi
+
+export PYTHONPATH="${extra_py}${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
+exec "$py" -m minne "$@"

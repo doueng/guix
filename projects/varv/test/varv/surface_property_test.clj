@@ -626,3 +626,63 @@
                    (props/reached! :too-far (and (seq ranked) (nil? want)))
                    (= want (#'tools/closest-line content old))))
                :reach #{:close :tie :too-far}))
+
+(def ^:private gen-memory-search-input
+  (gen/let [query (gen/frequency [[2 (gen/elements [nil "" "   " "\t\n"])]
+                                  [3 (gen/elements ["--no-archived" "-h" "--state-dir /etc"])]
+                                  [5 (gen/elements ["segel netem ipc" "zram 16kb mmap" "continuation rollover"])]])
+            limit (gen/frequency [[3 (gen/elements [-5 0 1 5 20 21 99])] [1 (gen/choose -10 40)]])
+            budget (gen/frequency [[3 (gen/elements [-1 0 31 32 1500 4000 4001 9999])] [1 (gen/choose 0 6000)]])
+            mode (gen/elements [:auto :fts5 :dense :hybrid :bogus "hybrid" nil])
+            archived? gen/boolean
+            verify? gen/boolean
+            status (gen/elements [nil "" "evergreen" "archived"])
+            state-dir (gen/elements [nil "/tmp/minne-state"])
+            telemetry-log (gen/elements [nil "/tmp/minne-tel.jsonl"])
+            session (gen/elements [nil "" "super-W1382"])
+            wf-run (gen/elements [nil "" "20261230-191442-825-change"])]
+    {:query query :opts {:limit limit :budget budget :mode mode :archived? archived?
+                         :verify? verify? :status status :state-dir state-dir
+                         :telemetry-log telemetry-log :session session :wf-run wf-run}}))
+
+(deftest property-memory-search-args-clamps-bounds-and-separates-query
+  (props/check "memory-search args" 400
+               (prop/for-all [{:keys [query opts]} gen-memory-search-input]
+                 (let [args (tools/memory-search-args query opts)
+                       q (str/trim (str (or query "")))]
+                   (props/reached! :blank-query (empty? q))
+                   (props/reached! :flag-like-query (str/starts-with? q "-"))
+                   (props/reached! :clamped-limit-low (and (seq q) (< (:limit opts) 1)))
+                   (props/reached! :clamped-limit-high (and (seq q) (> (:limit opts) 20)))
+                   (props/reached! :clamped-budget-low (and (seq q) (< (:budget opts) 32)))
+                   (props/reached! :clamped-budget-high (and (seq q) (> (:budget opts) 4000)))
+                   (props/reached! :invalid-mode-fallback (and (seq q) (= :bogus (:mode opts))))
+                   (props/reached! :no-archived (and (seq q) (not (:archived? opts))))
+                   (props/reached! :no-verify (and (seq q) (not (:verify? opts))))
+                   (props/reached! :with-session (and (seq q) (boolean (seq (:session opts)))))
+                   (props/reached! :with-wf-run (and (seq q) (boolean (seq (:wf-run opts)))))
+                   (if (empty? q)
+                     (nil? args)
+                     (let [sep-idx (.indexOf ^java.util.List args "--")
+                           flags (subvec args 0 sep-idx)
+                           flag-val (fn [flag]
+                                      (let [i (.indexOf ^java.util.List flags flag)]
+                                        (when (>= i 0) (nth flags (inc i) nil))))
+                           lim (parse-long (flag-val "--limit"))
+                           bud (parse-long (flag-val "--budget"))
+                           m (flag-val "--mode")]
+                       (and (= "search" (first flags))
+                            (<= 1 lim 20)
+                            (<= 32 bud 4000)
+                            (contains? #{"auto" "fts5" "dense" "hybrid"} m)
+                            (if (= :bogus (:mode opts)) (= "auto" m) true)
+                            (= (not (:archived? opts)) (boolean (some #{"--no-archived"} flags)))
+                            (= (not (:verify? opts)) (boolean (some #{"--no-verify"} flags)))
+                            (if (seq (:session opts)) (= (:session opts) (flag-val "--session")) true)
+                            (if (seq (:wf-run opts)) (= (:wf-run opts) (flag-val "--wf-run")) true)
+                            (= (- (count args) 2) sep-idx)
+                            (= q (peek args)))))))
+               :fast 200
+               :reach #{:blank-query :flag-like-query :clamped-limit-low :clamped-limit-high
+                        :clamped-budget-low :clamped-budget-high :invalid-mode-fallback
+                        :no-archived :no-verify :with-session :with-wf-run}))

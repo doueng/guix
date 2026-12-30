@@ -1,0 +1,65 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "srcs",
+    srcs = glob([
+        "bin/*",
+        "eval/*.json",
+        "src/**/*.py",
+    ]),
+)
+
+write_file(
+    name = "syntax_check_sh",
+    out = "syntax_check.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "cd projects/minne",
+        "bash -n bin/minne",
+        '"{py}" -m py_compile src/minne/*.py tests/*.py'.format(py = GUIX_PATHS["python3"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "syntax_test",
+    size = "small",
+    srcs = [":syntax_check_sh"],
+    data = glob([
+        "bin/*",
+        "src/**/*.py",
+        "tests/**/*.py",
+    ]),
+    tags = ["python"],
+)
+
+write_file(
+    name = "property_test_sh",
+    out = "property_test.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        "cd projects/minne",
+        'export PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1 MINNE_NO_AUTO_ORT=1 MINNE_PYTHON="{py}"'.format(py = GUIX_PATHS["python3"]),
+        'exec "{py}" tests/test_minne_properties.py'.format(py = GUIX_PATHS["python3"]),
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "property_test",
+    size = "medium",
+    srcs = [":property_test_sh"],
+    data = glob([
+        "bin/*",
+        "eval/*.json",
+        "src/**/*.py",
+        "tests/**/*.py",
+    ]),
+    tags = ["python"],
+)

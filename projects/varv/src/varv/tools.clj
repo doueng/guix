@@ -5,6 +5,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [cheshire.core :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [edamame.core :as edamame]
             [varv.boundary :as boundary]
@@ -255,6 +256,108 @@
                           (partition-by :session shown))
                   (when (> (count hits) max)
                     [(format "%d more; pass :max or narrow the pattern." (- (count hits) max))])))))))
+
+(defn default-minne-state-dir
+  "Resolve the directory holding minne.db and minne.vecidx."
+  []
+  (or (not-empty (System/getenv "MINNE_STATE_DIR"))
+      (let [xdg (or (not-empty (System/getenv "XDG_DATA_HOME"))
+                    (str (fs/path (fs/home) ".local" "share")))]
+        (str (fs/path xdg "minne")))))
+
+(defn resolve-minne-bin
+  "Locate the minne CLI executable: explicit BIN (strict when provided), MINNE_BIN env,
+  repo-relative projects/minne/bin/minne, or minne on PATH. Returns an absolute path string or nil."
+  ([] (resolve-minne-bin nil))
+  ([bin]
+   (let [exec? #(and (some? %) (not (str/blank? (str %))) (fs/executable? %))
+         ancestors (fn [start] (when start (take-while some? (iterate fs/parent (fs/canonicalize start)))))
+         src-root (some-> (io/resource "varv/tools.clj") io/file fs/parent)
+         repo-bins (keep #(let [cand (fs/path % "projects" "minne" "bin" "minne")]
+                            (when (exec? cand) (str cand)))
+                         (concat (ancestors (fs/cwd)) (ancestors src-root)))]
+     (if (some? bin)
+       (when (exec? bin) (str (fs/canonicalize bin)))
+       (cond
+         (exec? (System/getenv "MINNE_BIN")) (str (fs/canonicalize (System/getenv "MINNE_BIN")))
+         (seq repo-bins) (first repo-bins)
+         :else (some-> (fs/which "minne") str))))))
+
+(def ^:private memory-search-modes #{"auto" "fts5" "dense" "hybrid"})
+
+(defn- default-varv-session-id []
+  (or (some-> (System/getenv "MINNE_SESSION") str/trim not-empty)
+      (some-> (System/getenv "VARV_PORT_FILE") fs/parent fs/file-name str/trim not-empty)))
+
+(defn memory-search-args
+  "Build validated CLI arguments for `minne search` from QUERY and OPTS."
+  [query {:keys [limit budget mode archived? status state-dir model-dir telemetry-log verify? caller session wf-run]
+          :or {limit 5 budget 1500 mode :auto archived? true verify? true caller "varv"}}]
+  (let [q (str/trim (str (or query "")))
+        n-limit (clojure.core/max 1 (min 20 (long (or limit 5))))
+        n-budget (clojure.core/max 32 (min 4000 (long (or budget 1500))))
+        mode-str (let [m (name (or mode :auto))]
+                   (if (memory-search-modes m) m "auto"))
+        sess (or (some-> session str str/trim not-empty) (default-varv-session-id))
+        run-id (or (some-> wf-run str str/trim not-empty)
+                   (some-> (System/getenv "WF_RUN") str/trim not-empty))]
+    (when (seq q)
+      (cond-> ["search"
+               "--mode" mode-str
+               "--limit" (str n-limit)
+               "--budget" (str n-budget)
+               "--caller" (str (or (not-empty caller) "varv"))]
+        sess (conj "--session" sess)
+        run-id (conj "--wf-run" run-id)
+        (not archived?) (conj "--no-archived")
+        (not verify?) (conj "--no-verify")
+        (some-> status str/trim not-empty) (conj "--status" (str/trim (str status)))
+        (some-> state-dir str not-empty) (conj "--state-dir" (str state-dir))
+        (some-> model-dir str not-empty) (conj "--model-dir" (str model-dir))
+        (some-> telemetry-log str not-empty) (conj "--telemetry-log" (str telemetry-log))
+        true (conj "--" q)))))
+
+(defn memory-search
+  "Search local indexed repo docs, archive post-mortems and second-brain notes via minne
+  (FTS5 BM25 + optional CPU ONNX bge-small hybrid RRF), printing bounded read-only results
+  (default <= 1500 tokens) with exact paths, line/byte ranges, doc status, freshness date,
+  and Xanadu-verified snippets. Degrades gracefully if minne or its index is not built yet.
+  Options: :limit (default 5), :budget (default 1500), :mode (:auto|:fts5|:dense|:hybrid),
+  :archived? (default true), :status, :state-dir, :model-dir, :minne-bin, :telemetry-log, :verify?."
+  [query & {:keys [limit budget mode archived? status state-dir model-dir minne-bin telemetry-log verify?]
+            :or {limit 5 budget 1500 mode :auto archived? true verify? true}
+            :as opts}]
+  (let [args (memory-search-args query (assoc opts :limit limit :budget budget :mode mode
+                                              :archived? archived? :verify? verify?))]
+    (if-not args
+      (println "memory-search requires a non-empty query string.")
+      (let [bin (resolve-minne-bin minne-bin)
+            sdir (or (some-> state-dir str not-empty) (default-minne-state-dir))
+            db (fs/path sdir "minne.db")]
+        (cond
+          (nil? bin)
+          (println "minne CLI not found; install projects/minne/bin/minne or set MINNE_BIN.")
+
+          (not (fs/regular-file? db))
+          (println (format "minne index not built yet at %s. Run: %s index --state-dir %s"
+                           (str db) bin sdir))
+
+          :else
+          (let [full-args (if (some-> state-dir str not-empty)
+                            args
+                            (let [idx (.indexOf ^java.util.List args "--")]
+                              (into (subvec args 0 idx) (concat ["--state-dir" sdir] (subvec args idx)))))
+                timeout-ms (min 15000 (clojure.core/max 2000 (budget-ms)))
+                {:keys [exit out err]} (try
+                                         (apply p/shell {:continue true :out :string :err :string :timeout timeout-ms}
+                                                bin full-args)
+                                         (catch Exception e
+                                           {:exit -1 :out "" :err (ex-message e)}))]
+            (cond
+              (zero? exit) (println (str/trimr out))
+              (= -1 exit) (println (str "minne search unavailable: " err))
+              :else (println (str "minne search failed (exit " exit "): "
+                                  (str/trim (or (not-empty err) out)))))))))))
 
 (defn- decode-for-edit
   [path]

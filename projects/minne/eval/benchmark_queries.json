@@ -1,0 +1,207 @@
+{
+  "benchmark_version": "minne_stage1_eval_v1",
+  "boosts_used": 0,
+  "description": "Frozen 25-query unboosted retrieval benchmark spanning docs/, docs/archive/, and repo post-mortems/RFCs. Primary-source passages only.",
+  "queries": [
+    {
+      "id": "Q01",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How does varv continue a full context instead of compacting it and what did the 74 rollovers cost?",
+      "expected_docs": ["docs/continuation-vs-compaction.html"],
+      "evidence_terms": ["rollover", "continuation", "compaction", "74"]
+    },
+    {
+      "id": "Q02",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "What is the architecture of the mmap time-traveling OS fact store and its 16 KB segment layout?",
+      "expected_docs": ["docs/mmap-fact-store-design.html"],
+      "evidence_terms": ["mmap", "fact", "16", "ring"]
+    },
+    {
+      "id": "Q03",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How does ane-d govern Apple Neural Engine power watts and resident memory cap?",
+      "expected_docs": ["docs/ane-coprocessor-design.html", "docs/moonshot-07-minne-design.html"],
+      "evidence_terms": ["ane", "governor", "watts", "resident"]
+    },
+    {
+      "id": "Q04",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How does the J313 sched_ext BPF scheduler place tasks on Firestorm P-cores versus Icestorm E-cores?",
+      "expected_docs": ["docs/j313-sched-ext-design.html"],
+      "evidence_terms": ["sched_ext", "firestorm", "icestorm", "bpf"]
+    },
+    {
+      "id": "Q05",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How does two-tier monorepo CI separate fast laptop checks from guix-builder verification?",
+      "expected_docs": ["docs/ci-cd-design.html", "docs/guix-builder-explained.html"],
+      "evidence_terms": ["tier", "fast", "builder", "bazel"]
+    },
+    {
+      "id": "Q06",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How do kaj and segel restart cleanly without losing open windows or terminal sessions?",
+      "expected_docs": ["docs/kaj-segel-restart-design.html"],
+      "evidence_terms": ["kaj", "segel", "restart", "window"]
+    },
+    {
+      "id": "Q07",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "Why did SGTG v2 and kaj replace the VT100 PTY bottleneck and retire Rex?",
+      "expected_docs": ["docs/sgtg-and-kaj-design.html", "docs/terminal-stack-explained.html"],
+      "evidence_terms": ["sgtg", "pty", "kaj", "rex"]
+    },
+    {
+      "id": "Q08",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How is Touch ID wired as a hardware capability gate on the M1 Air?",
+      "expected_docs": ["docs/touch-id-capability-design.html", "docs/archive/touch-id-plan.html"],
+      "evidence_terms": ["touch", "capability", "biometric", "gate"]
+    },
+    {
+      "id": "Q09",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How does deterministic time-travel simulation test varv and other projects like Antithesis?",
+      "expected_docs": ["docs/deterministic-sim-design.html", "docs/testing-explained.html"],
+      "evidence_terms": ["deterministic", "simulation", "seed", "fault"]
+    },
+    {
+      "id": "Q10",
+      "category": "current_design",
+      "expect_archived": false,
+      "query": "How does unified memory work on Apple Silicon M1 with GPU pinned buffers and zram?",
+      "expected_docs": ["docs/unified-memory.html"],
+      "evidence_terms": ["unified", "memory", "gpu", "uma"]
+    },
+    {
+      "id": "Q11",
+      "category": "operational_guide",
+      "expect_archived": false,
+      "query": "How do I run off-screen live UI tests on the hidden test display without disturbing the desktop?",
+      "expected_docs": ["docs/test-display.html"],
+      "evidence_terms": ["test-display", "nested", "display", "segel"]
+    },
+    {
+      "id": "Q12",
+      "category": "operational_guide",
+      "expect_archived": false,
+      "query": "What needs reloading after editing a Shepherd service, Guix home config, or browser extension?",
+      "expected_docs": ["docs/reloading.html"],
+      "evidence_terms": ["reload", "shepherd", "home", "extension"]
+    },
+    {
+      "id": "Q13",
+      "category": "operational_guide",
+      "expect_archived": false,
+      "query": "How does the self-healing loop combine make doctor, obs auto-triage, and the green train?",
+      "expected_docs": ["docs/self-healing.html"],
+      "evidence_terms": ["doctor", "triage", "obs", "train"]
+    },
+    {
+      "id": "Q14",
+      "category": "operational_guide",
+      "expect_archived": false,
+      "query": "What is the keyboard input path from hardware key press through roder to a Wayland window?",
+      "expected_docs": ["docs/input-stack.html", "docs/runtime-explained.html"],
+      "evidence_terms": ["roder", "key", "wayland", "input"]
+    },
+    {
+      "id": "Q15",
+      "category": "operational_guide",
+      "expect_archived": false,
+      "query": "How do property tests use reach assertions, swarm generators, and mutation checks to hunt bugs?",
+      "expected_docs": ["docs/pbt-guide.html", "docs/agentic-pbt.html", "docs/testing-explained.html"],
+      "evidence_terms": ["reach", "generator", "property", "seed"]
+    },
+    {
+      "id": "Q16",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "Where did varv's memory go in the November postmortem and what caused the heap bloat?",
+      "expected_docs": ["docs/archive/varv-memory.html"],
+      "evidence_terms": ["varv", "memory", "heap", "rss"]
+    },
+    {
+      "id": "Q17",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "What seven IPC bugs broke in segel under netem fault injection?",
+      "expected_docs": ["docs/archive/segel-netem.html", "docs/archive/segel-netem-fixes.html"],
+      "evidence_terms": ["segel", "netem", "ipc", "seven"]
+    },
+    {
+      "id": "Q18",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "What did the December 13 M1 performance audit find about 16 GB RAM shortage and zram swap writes?",
+      "expected_docs": ["docs/archive/perf-audit-2026-12-13.html"],
+      "evidence_terms": ["zram", "swap", "memory", "audit"]
+    },
+    {
+      "id": "Q19",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "Why did the popup flicker in segel and what frame boundary contract stopped flicker everywhere?",
+      "expected_docs": ["docs/archive/flicker-architecture.html"],
+      "evidence_terms": ["flicker", "popup", "frame", "commit"]
+    },
+    {
+      "id": "Q20",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "Why did Cmd+C copy and paste sometimes do nothing across Wayland clipboard clients?",
+      "expected_docs": ["docs/archive/clipboard.html"],
+      "evidence_terms": ["clipboard", "copy", "paste", "wayland"]
+    },
+    {
+      "id": "Q21",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "How did AV1 video decoding on M1 wire dav1d behind Chrome VA-API?",
+      "expected_docs": ["docs/archive/av1-m1-t479.html", "docs/archive/avd-chrome-decode.html"],
+      "evidence_terms": ["av1", "dav1d", "chrome", "va-api"]
+    },
+    {
+      "id": "Q22",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "Why did multiple logins spawn duplicate Home Shepherd daemons and how was one Shepherd per user enforced?",
+      "expected_docs": ["docs/archive/shepherd-multi-login.html"],
+      "evidence_terms": ["shepherd", "login", "home", "user"]
+    },
+    {
+      "id": "Q23",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "What broke when bindgen met CONFIG_SCHEDSTATS and Rust struct layouts in the Asahi kernel?",
+      "expected_docs": ["docs/archive/bindgen-schedstats.html"],
+      "evidence_terms": ["bindgen", "schedstats", "rust", "kernel"]
+    },
+    {
+      "id": "Q24",
+      "category": "archived_postmortem",
+      "expect_archived": true,
+      "query": "What did varv super under netem fault testing find in controller and worker communication?",
+      "expected_docs": ["docs/archive/varv-netem.html"],
+      "evidence_terms": ["varv", "netem", "super", "worker"]
+    },
+    {
+      "id": "Q25",
+      "category": "cross_doc",
+      "expect_archived": false,
+      "query": "What post-quantum cryptography algorithms are deployed across SSH, Tailscale, and system tools?",
+      "expected_docs": ["docs/post-quantum.html", "docs/moonshot-10-skargard-design.html"],
+      "evidence_terms": ["quantum", "ml-kem", "ssh", "crypto"]
+    }
+  ]
+}
