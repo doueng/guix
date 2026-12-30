@@ -1,12 +1,10 @@
 (ns varv.telemetry
   "In-memory bounded telemetry ring for ephemeral controller heartbeats
-  (:machine-observed and routine :health-observed). Keeps durable work history
-  in super.db free of operational chatter while preserving live observability.")
+  (:machine-observed and :health-observed). Keeps durable work history in
+  super.db free of unchanged operational chatter while preserving live
+  observability.")
 
 (def default-capacity 256)
-
-(def ^:private durable-classifications
-  #{:needs-human :session-ended})
 
 (defn make-ring
   "Create a bounded thread-safe telemetry ring holding at most CAP samples."
@@ -35,12 +33,3 @@
       :items (if after-seq
                (filterv #(> (:seq %) (long after-seq)) xs)
                xs)})))
-
-(defn routine-health?
-  "True when updating worker W to HEALTH is pure operational heartbeat chatter
-  (no asks answered in chat and neither entering nor leaving trouble), so it can
-  update in-memory state + telemetry ring instead of bloating super.db."
-  [w health answered]
-  (and (empty? answered)
-       (not (durable-classifications (:classification health)))
-       (not (durable-classifications (get-in w [:health :classification])))))

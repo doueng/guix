@@ -8,6 +8,7 @@
   read. `bb test:phone-look-e2e` runs it; VARV_E2E_SHOTS names where its
   screenshots go."
   (:require [babashka.fs :as fs]
+            [varv.hermetic :as hermetic]
             [varv.laptop-e2e]
             [clojure.string :as str]))
 
@@ -51,7 +52,7 @@
   ((:eval d) observe))
 
 (defn- walk [d shots]
-  (let [port (+ 20000 (rand-int 20000))
+  (let [port (hermetic/free-port)
         stop (#'varv.laptop-e2e/serve! port)
         url (str "http://127.0.0.1:" port "/")
         results (atom [])

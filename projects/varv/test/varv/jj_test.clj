@@ -99,7 +99,7 @@
     (is (= 400 (first (get-json a "/api/jj/change" "repo=demo&commit=@"))) "only a commit id is taken")))
 
 (defn- serve! [r]
-  (let [port (+ 20000 (rand-int 20000))
+  (let [port (hermetic/free-port)
         stop (org.httpkit.server/run-server (app r) {:ip "127.0.0.1" :port port})]
     {:url (str "http://127.0.0.1:" port) :stop stop}))
 

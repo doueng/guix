@@ -1,6 +1,6 @@
 (ns varv.pause-mbt-test
   "The usage-limit pause of varv.super.model, driven through super.qnt's
-  limits actions (desktop/build/varv/verify/quint). A driver commits each
+  limits actions (projects/varv/verify/quint). A driver commits each
   action as the command the controller, the person or a session would send,
   runs model/outbox-plan as dispatch! does and model/due on a clock, and
   keeps each conversation's mailbox files and transcript. Two uses:
@@ -315,8 +315,8 @@
                 :else (recur w2 more (inc i))))))))
 
 (deftest quint-pause-traces-agree-with-the-model
-  (if-not (fs/which "quint")
-    (println "pause-mbt: quint is not on PATH; trace replay skipped")
+  (is (some? (fs/which "quint")) "quint must be on PATH for pause-mbt trace replay")
+  (when (fs/which "quint")
     (let [n (if (= "full" (System/getenv "VARV_PROPS")) 200 25)
           seed (or (some-> (System/getenv "VARV_PROP_SEED") parse-long) 7)
           traces (quint-traces n seed 25)

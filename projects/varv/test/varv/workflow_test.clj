@@ -231,7 +231,7 @@
         theirs (buggy-repo)
         sub (str (fs/create-dirs (fs/path mine "sub")))
         id (wf/start! :bug-fix {:cwd mine :repro repro})
-        _ (Thread/sleep 5)
+        _ (let [t (System/currentTimeMillis)] (while (= t (System/currentTimeMillis)) (Thread/yield)))
         other (wf/start! :bug-fix {:cwd theirs :repro repro})]
     (is (= other (wf/latest-id)))
     (is (= id (wf/latest-id mine)))
@@ -438,7 +438,7 @@
 (deftest an-abandoned-run-stops-and-is-no-longer-the-default
   (let [repo (buggy-repo)
         older (wf/start! :bug-fix {:cwd repo :repro repro})
-        _ (Thread/sleep 5)
+        _ (let [t (System/currentTimeMillis)] (while (= t (System/currentTimeMillis)) (Thread/yield)))
         newer (wf/start! :bug-fix {:cwd repo :repro repro})]
     (is (= newer (wf/latest-id repo)))
     (wf/abandon! newer "started without the right repro")

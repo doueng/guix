@@ -7,6 +7,7 @@
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [varv.conversation :as conversation]
+            [varv.hermetic :as hermetic]
             [varv.perf :as perf]
             [varv.transcript :as transcript]
             [varv.web :as web]
@@ -43,7 +44,7 @@
 
 (defn- serve!
   [root]
-  (let [port (+ 20000 (rand-int 20000))
+  (let [port (hermetic/free-port)
         super-dir (str (fs/create-temp-dir))
         h (web/handler root (constantly login) super-dir (constantly {}) (constantly {}))
         unwatch (web/watch-router! root super-dir)
@@ -55,7 +56,7 @@
     {:url (str "http://127.0.0.1:" port "/") :stop (fn [] (unwatch) (stop))}))
 
 (defn- chrome []
-  (let [port (+ 9400 (rand-int 400))
+  (let [port (hermetic/free-port)
         c (#'perf/chrome! port)
         target (json/parse-string (:body (http/put (str "http://127.0.0.1:" port "/json/new?about:blank"))) true)
         {:keys [send!] :as conn} (#'perf/cdp (:webSocketDebuggerUrl target))]

@@ -1,6 +1,6 @@
 (ns varv.workers-mbt-test
   "Model-based test of the Worker lifecycle against super.qnt's workers
-  module (desktop/build/varv/verify/quint). A driver commits each Quint action
+  module (projects/varv/verify/quint). A driver commits each Quint action
   as the command varv.super.model decides and folds, and ABSTRACT reads the
   real state back as Quint's record: each Worker's state, each thread's
   Worker and archived flag, whose session ended, and the cancel row each
@@ -162,8 +162,8 @@
          (finally (fs/delete-tree dir)))))
 
 (deftest quint-workers-traces-agree-with-the-model
-  (if-not (fs/which "quint")
-    (println "workers-mbt: quint is not on PATH; trace replay skipped")
+  (is (some? (fs/which "quint")) "quint must be on PATH for workers-mbt trace replay")
+  (when (fs/which "quint")
     (let [n (if (= "full" (System/getenv "VARV_PROPS")) 200 25)
           seed (or (some-> (System/getenv "VARV_PROP_SEED") parse-long) 7)
           traces (quint-traces n seed 25)

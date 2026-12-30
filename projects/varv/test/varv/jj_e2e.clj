@@ -9,6 +9,7 @@
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
             [babashka.process :as p]
+            [varv.hermetic :as hermetic]
             [varv.jj-fixture :as fx]
             [varv.perf :as perf]
             [varv.web :as web]
@@ -20,7 +21,7 @@
 
 (defn- serve!
   [repo]
-  (let [port (+ 20000 (rand-int 20000))
+  (let [port (hermetic/free-port)
         h (web/handler (str (fs/create-temp-dir)) (constantly login) (str (fs/create-temp-dir))
                        (constantly {}) (constantly {"demo" repo}))
         stop (server/run-server (fn [req]
@@ -31,7 +32,7 @@
     {:url (str "http://127.0.0.1:" port "/") :stop stop}))
 
 (defn- chrome []
-  (let [port (+ 9400 (rand-int 400))
+  (let [port (hermetic/free-port)
         c (#'perf/chrome! port)
         target (json/parse-string (:body (http/put (str "http://127.0.0.1:" port "/json/new?about:blank"))) true)
         {:keys [send!] :as conn} (#'perf/cdp (:webSocketDebuggerUrl target))]
@@ -56,7 +57,7 @@
 
 (defn- webkit []
   (let [root (webkit-root)
-        port (+ 4400 (rand-int 400))
+        port (hermetic/free-port)
         driver (p/process {:out :discard :err :discard} (str root "/bin/WebKitWebDriver") (str "--port=" port))
         base (str "http://127.0.0.1:" port)
         call (fn [method path & [body]]

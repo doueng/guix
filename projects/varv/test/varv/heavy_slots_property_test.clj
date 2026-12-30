@@ -8,6 +8,7 @@
   flock(1) holders and real bash wrappers, with the meminfo file drawn per case."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest use-fixtures]]
             [clojure.test.check.generators :as gen]
@@ -29,19 +30,23 @@
 
 (defn- fault-free?
   [failures run]
-  (or (some-> (:at @failures) (+ 120000) (< (System/currentTimeMillis)))
-      (let [bad (try (vec (run)) (catch Exception e [{:threw (str e)}]))]
-        (when (seq bad)
-          (swap! failures #(merge {:at (System/currentTimeMillis) :first bad} % {:smallest bad})))
-        (empty? bad))))
+  (let [bad (try (vec (run)) (catch Exception e [{:threw (str e)}]))]
+    (when (seq bad)
+      (swap! failures #(merge {:at (System/currentTimeMillis) :first bad} % {:smallest bad})))
+    (empty? bad)))
+
+(defn- write-atomic!
+  [path text]
+  (let [tmp (str path ".tmp." (System/nanoTime))]
+    (spit tmp text)
+    (fs/move tmp path {:replace-existing true :atomic-move true})))
 
 (defn- hold!
   [lock]
-  (let [proc (p/process {:err :string} "flock" lock "cat")
-        deadline (+ (System/currentTimeMillis) 120000)]
-    (while (and (not (:holder (heavy/queue-now lock))) (< (System/currentTimeMillis) deadline))
-      (Thread/sleep 20)) ; test-hygiene: ok, polls /proc/locks until flock holds
-    (when-not (:holder (heavy/queue-now lock))
+  (let [proc (p/process {:err :string} "flock" lock "sh" "-c" "echo ready; exec cat")
+        ready (future (.readLine (io/reader (:out proc))))]
+    (when-not (= "ready" (deref ready 120000 nil))
+      (p/destroy-tree proc)
       (throw (ex-info "flock never took the lock" {:lock lock})))
     proc))
 
@@ -110,13 +115,13 @@
             (when (or held? stale) (spit (heavy/holder-file l) (str (if held? tag "STALE") ": pre since 00:00:00, pid 1\n"))))
         holders (cond-> [] first-held (conj (hold! lock)) second-held (conj (hold! lock2)))
         probe (str "flock -n " lock " true && echo free1; flock -n " lock2 " true && echo free2; echo slot=$VARV_HEAVY_SLOT")
-        w (p/process {:out :string :err err} "bash" "-c"
+        w (p/process {:env (hermetic/env) :out :string :err err} "bash" "-c"
                      (heavy/wrap probe :who "W9" :lock lock
                                  :timeout-s (if (and (not late?) (= :timeout (expected (assoc c :late-room false)))) 0 600) :meminfo meminfo
                                  :second-min-mb min-mb :requests (str (fs/path tmp "none"))))]
     (when late?
       (patiently #(and (.exists err) (str/includes? (slurp err) "varv: waiting for")))
-      (spit meminfo (meminfo-text [:delta 0] min-kb)))
+      (write-atomic! meminfo (meminfo-text [:delta 0] min-kb)))
     (let [r (deref w 120000 :hung)
           names-us? #(and (fs/exists? %) (str/starts-with? (slurp %) "W9: "))
           lane (cond (= :hung r) :hung
@@ -200,12 +205,12 @@
   (let [tmp (str (fs/create-temp-dir {:prefix "heavy-order"}))
         file #(str (fs/path tmp %))
         lock (file "heavy.lock")
-        set-room! #(spit (file "meminfo") (str "MemAvailable: " (if % 2048 0) " kB\n"))
+        set-room! #(write-atomic! (file "meminfo") (str "MemAvailable: " (if % 2048 0) " kB\n"))
         started (fn [] (into #{} (map #(parse-long (str (fs/file-name %)))) (fs/glob (file "started") "*")))
         procs (atom [])
         seen (atom #{})
         start! (fn [i]
-                 (let [proc (p/process {:out :discard :err :discard :extra-env {"OBS_DIR" (file "obs")}} "bash" "-c"
+                 (let [proc (p/process {:env (assoc (hermetic/env) "OBS_DIR" (file "obs")) :out :discard :err :discard} "bash" "-c"
                                        (heavy/wrap (str ": > " (file "started") "/" i "; cat") :who (str "W" i) :lock lock :timeout-s 86400
                                                    :meminfo (file "meminfo") :second-min-mb 1 :requests (file "none")))
                        handle (.toHandle ^Process (:proc proc))
@@ -614,8 +619,10 @@
   (->> ways
        (mapv (fn [way] [way (future (announced-limit way override))]))
        (keep (fn [[[how _ :as way] got]]
-               (let [want (cond override (parse-long override) (= :job how) 86400 :else (heavy/default-timeout-s))]
-                 (when (not= want @got) {:way way :want want :got @got}))))
+               (let [want (cond override (parse-long override) (= :job how) 86400 :else (heavy/default-timeout-s))
+                     v @got]
+                 (props/reached! [how (boolean override)] (= want v))
+                 (when (not= want v) {:way way :want want :got v}))))
        vec))
 
 (deftest property-a-job-outwaits-the-queue-and-a-gate-gives-up
@@ -624,4 +631,5 @@
    (prop/for-all [override (gen/elements ["900" "1801" "100000"])]
      (empty? (mapcat wrong-limits [nil override])))
    :full 6
+   :reach #{[:plain false] [:plain true] [:job false] [:job true] [:gate false] [:gate true] [:gate-in-job false] [:gate-in-job true]}
    :explain (fn [override] (mapcat wrong-limits [nil override]))))

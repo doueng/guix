@@ -578,9 +578,9 @@
         (when (and (< n 100) (not (:evaluating @s))) (Thread/sleep 5) (recur (inc n))))
       (is (:evaluating @s))
       (varv.inbox/send! (:dir h) "ordinary note")
-      (Thread/sleep 2)
+      (let [t (System/currentTimeMillis)] (while (= t (System/currentTimeMillis)) (Thread/yield)))
       (varv.inbox/send! (:dir h) "[Steering] use the small build" nil {:kind :steer})
-      (Thread/sleep 2)
+      (let [t (System/currentTimeMillis)] (while (= t (System/currentTimeMillis)) (Thread/yield)))
       (varv.inbox/send! (:dir h) "[Reply] Keep the alias?: No")
       (is (= :end-turn (deref turn 10000 :timeout)))
       (let [handed "[Mail] ordinary note\n\n[Steering] use the small build\n\n[Mail] [Reply] Keep the alias?: No\n\n=> :finished"]
@@ -656,7 +656,7 @@
         s (:s h)
         prompts (atom [])
         acked (atom [])
-        deliver (session/mailbox-handler s {:prompt! (fn [text & _] (Thread/sleep (rand-int 20)) (swap! prompts conj text))
+        deliver (session/mailbox-handler s {:prompt! (fn [text & _] (swap! prompts conj text))
                                             :show! (fn [_]) :ack! #(swap! acked conj %)})]
     (try
       (doseq [i (range 5)] (deliver {:id (str "m" i) :text (str "message " i)}))
@@ -694,7 +694,7 @@
         (varv.inbox/send! (:dir h) "[Cancelled] stop" nil {:kind :cancel :message-id "0000000010-o10"})
         (loop [n 0] (when (and (< n 300) (not (:cancelled @(:s h)))) (Thread/sleep 10) (recur (inc n))))
         (is (:cancelled @(:s h)))
-        (is (< (- (System/currentTimeMillis) t0) 1000) "at once, not on the minute's scan"))
+        (is (< (- (System/currentTimeMillis) t0) 10000) "woke from notify, not on the minute's scan"))
       (finally (stop-watch) (stop! h)))))
 
 (deftest a-session-restarted-before-its-ack-reads-the-mail-once

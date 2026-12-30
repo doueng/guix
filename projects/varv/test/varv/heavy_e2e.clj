@@ -23,7 +23,7 @@
                                                                :meminfo "/nonexistent" :requests (str dir "/none")))]
                    (hermetic/wait-for #(some (fn [e] (str/includes? (str (:who e) (:text e)) who)) (concat (heavy/running lock) (heavy/waiting lock))))
                    proc))
-        port (+ 20000 (rand-int 20000))
+        port (hermetic/free-port)
         results (atom [])
         wait! (fn [js] (#'laptop/wait! d js))
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)

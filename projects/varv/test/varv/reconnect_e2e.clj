@@ -53,7 +53,7 @@
 
 (defn- proxy!
   [target-port]
-  (let [port (+ 20000 (rand-int 20000))
+  (let [port (hermetic/free-port)
         mode (atom :pass)
         conns (atom #{})
         listener (atom nil)
@@ -100,14 +100,14 @@
 
 (defn- site!
   [c]
-  (let [port (+ 20000 (rand-int 20000))
+  (let [port (hermetic/free-port)
         h (web/handler (:conversations c) (constantly login) (:dir c) (constantly {}) (constantly {}))
         stop (server/run-server #(h (assoc-in % [:headers "tailscale-user-login"] login)) {:ip "127.0.0.1" :port port})
         stop-pings (web/ping! (:dir c))]
     {:port port :stop! (fn [] (stop-pings) (stop))}))
 
 (defn- chrome []
-  (let [port (+ 9400 (rand-int 400))
+  (let [port (hermetic/free-port)
         c (#'perf/chrome! port)
         target (json/parse-string (:body (http/put (str "http://127.0.0.1:" port "/json/new?about:blank"))) true)
         {:keys [send!] :as conn} (#'perf/cdp (:webSocketDebuggerUrl target))]

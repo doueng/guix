@@ -65,6 +65,12 @@
       (into (dirs (root)))
       (assoc "VIRKE_FACTS_DISABLE" "1")))
 
+(defn free-port
+  "Ask the kernel for an unused localhost TCP port instead of guessing with rand-int."
+  []
+  (with-open [s (java.net.ServerSocket. 0)]
+    (.getLocalPort s)))
+
 (defn wait-for
   [pred]
   (loop [n 0]

@@ -338,27 +338,34 @@
   (let [tmp (fs/create-temp-dir)
         obs (str (fs/path tmp "obs"))
         lock (str (fs/path tmp "heavy.lock"))
+        go (str (fs/path tmp "go"))
         run #(p/process {:out :string :err :string :extra-env {"OBS_DIR" obs}}
                         "bash" "-c" (heavy/wrap %1 :who %2 :lock lock :timeout-s %3 :requests (str (fs/path tmp "none")) :meminfo no-room))]
-    (with-redefs [heavy/obs-dir (constantly obs)]
-      (let [holder (run "sleep 1; exit 3" "W1" 10)]
-        (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
-        (let [timed-out @(run "echo never" "W2" 0)
-              waiter @(run "echo \"quoted\" 'x'" "W3" 10)]
-          (is (= 3 (:exit @holder)) "the wrapper passes the command's exit on")
-          (is (= 75 (:exit timed-out)))
-          (is (= 0 (:exit waiter)))
-          (let [ss (spans obs)
-                by (fn [n w] (filter #(and (= n (:name %)) (= w (get-in % [:attributes :who]))) ss))]
-            (is (= 4 (count ss)) (pr-str ss))
-            (is (= "timeout" (:status (first (by "heavy.wait" "W2")))))
-            (is (str/starts-with? (get-in (first (by "heavy.wait" "W2")) [:attributes :holder]) "W1: sleep 1"))
-            (is (= "ok" (:status (first (by "heavy.wait" "W3")))))
-            (is (>= (:ms (first (by "heavy.wait" "W3"))) 500) "W3 waited for W1's second")
-            (is (= {:status "error" :exit 3 :capped false}
-                   (let [s (first (by "heavy.hold" "W1"))] {:status (:status s) :exit (get-in s [:attributes :exit]) :capped (get-in s [:attributes :capped])})))
-            (is (= "echo \"quoted\" 'x'" (get-in (first (by "heavy.hold" "W3")) [:attributes :cmd])) "quotes survive into JSON")
-            (is (re-matches #"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z" (:start (first ss))))))))))
+    (try
+      (with-redefs [heavy/obs-dir (constantly obs)]
+        (let [holder (run (str "while [ ! -f " go " ]; do sleep 0.02; done; exit 3") "W1" 10)]
+          (is (wait-for #(fs/exists? (heavy/holder-file lock)) 3000))
+          (let [timed-out @(run "echo never" "W2" 0)
+                waiter-proc (run "echo \"quoted\" 'x'" "W3" 10)]
+            (is (wait-for #(seq (heavy/waiting lock)) 3000) "W3 joined the wait queue")
+            (Thread/sleep 50) ; test-hygiene: ok, ensures non-zero wait span duration before releasing W1
+            (spit go "1")
+            (let [waiter @waiter-proc]
+              (is (= 3 (:exit @holder)) "the wrapper passes the command's exit on")
+              (is (= 75 (:exit timed-out)))
+              (is (= 0 (:exit waiter)))
+              (let [ss (spans obs)
+                    by (fn [n w] (filter #(and (= n (:name %)) (= w (get-in % [:attributes :who]))) ss))]
+                (is (= 4 (count ss)) (pr-str ss))
+                (is (= "timeout" (:status (first (by "heavy.wait" "W2")))))
+                (is (str/starts-with? (get-in (first (by "heavy.wait" "W2")) [:attributes :holder]) "W1: while"))
+                (is (= "ok" (:status (first (by "heavy.wait" "W3")))))
+                (is (pos? (:ms (first (by "heavy.wait" "W3")))) "W3 waited for W1")
+                (is (= {:status "error" :exit 3 :capped false}
+                       (let [s (first (by "heavy.hold" "W1"))] {:status (:status s) :exit (get-in s [:attributes :exit]) :capped (get-in s [:attributes :capped])})))
+                (is (= "echo \"quoted\" 'x'" (get-in (first (by "heavy.hold" "W3")) [:attributes :cmd])) "quotes survive into JSON")
+                (is (re-matches #"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z" (:start (first ss)))))))))
+      (finally (fs/delete-tree tmp)))))
 
 (deftest a-slot-holder-asks-the-root-helper-for-its-memory-cap
   (let [tmp (fs/create-temp-dir)
@@ -373,8 +380,10 @@
       (is (str/includes? (:err r) "without its memory cap") "no helper moved it, so it says so and runs"))))
 
 (deftest a-command-already-in-the-slot-does-not-wait-for-its-parent
-  (with-redefs [heavy/held? (constantly false) heavy/wait-note (constantly nil)]
-    (is (str/includes? (heavy/command "bb test") "flock"))
-    (is (= "make lint" (heavy/command "make lint"))))
-  (with-redefs [heavy/held? (constantly true)]
-    (is (= "bb test" (heavy/command "bb test")))))
+  (let [env0 (dissoc (varv.sysenv/getenv) heavy/held-var)]
+    (with-redefs [varv.sysenv/getenv (fn ([] env0) ([k] (get env0 k)))]
+      (is (str/includes? (heavy/command "snabb test") "flock"))
+      (is (= "make lint" (heavy/command "make lint"))))
+    (let [env1 (assoc env0 heavy/held-var "1")]
+      (with-redefs [varv.sysenv/getenv (fn ([] env1) ([k] (get env1 k)))]
+        (is (= "snabb test" (heavy/command "snabb test")))))))

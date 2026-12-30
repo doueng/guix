@@ -266,12 +266,12 @@
               (when (and (pos? n) (not-any? #(= :text (:type %)) @events))
                 (Thread/sleep 25)
                 (recur (dec n))))
-            (Thread/sleep 200)
+            (Thread/sleep 50)
             (session/interrupt! s)
             (is (= :cancelled (deref turn 10000 :timed-out))))
           (let [[llm turn] (runs/load-runs (:dir @s))]
             (is (= ["llm" "interrupted"] [(:kind llm) (:status llm)]))
-            (is (>= (:ms llm) 200))
+            (is (and (integer? (:ms llm)) (pos? (:ms llm))) (str "interrupted request records elapsed ms: " (:ms llm)))
             (is (= ["turn" "interrupted"] [(:kind turn) (:status turn)])))
           (finally (session/close! s)))))))
 

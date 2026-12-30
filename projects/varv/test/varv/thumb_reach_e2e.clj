@@ -294,7 +294,7 @@
                          :launch {:workspace! (fn [_ w] (str (fs/create-dirs (fs/path ws (str (:thread w) "-" (:generation w))))))
                                   :open! (fn [spec] (swap! opened conj spec) (str "buf-" (:conversation spec)))
                                   :land! (fn [_] {:landed nil}) :retire! (constantly nil) :release! (constantly nil)}})
-        port (+ 20000 (rand-int 20000))
+        port (hermetic/free-port)
         stop (#'varv.detail-layout-e2e/serve! port conversations dir)
         url (str "http://127.0.0.1:" port "/")
         rng (java.util.Random. seed)]

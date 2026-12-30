@@ -767,7 +767,7 @@
                 "first() { busy 8 && ! roomy && { flock -u 9; return 1; }; lane=1; }\n"
                 "runs() { local a b; a=$(holder_of 9 " (q holder) "); b=$(holder_of 8 " (q (holder-file lock2)) "); printf '%s' \"$a${a:+${b:+ and }}$b\"; }\n"
                 "lanes() { flock -n 9 && first || { roomy && flock -n 8 && lane=2; }; }\n"
-                "take() { ticket -n && { ! ahead || { flock -u 7; false; }; } && lanes; }\n"))
+                "take() { ticket -n && { ! ahead && lanes || { flock -u 7; false; }; }; }\n"))
          "lane=\n"
          (when-not light?
            (str "cancelled() {\n"

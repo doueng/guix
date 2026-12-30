@@ -9,6 +9,7 @@
   VARV_E2E_SHOTS names where its screenshots go."
   (:require [babashka.fs :as fs]
             [babashka.http-client :as http]
+            [varv.hermetic :as hermetic]
             [varv.machine :as machine]
             [varv.perf :as perf]
             [varv.web :as web]
@@ -29,7 +30,7 @@
                        {:ip "127.0.0.1" :port port})))
 
 (defn- chrome []
-  (let [port (+ 9400 (rand-int 400))
+  (let [port (hermetic/free-port)
         c (#'perf/chrome! port)
         target (json/parse-string (:body (http/put (str "http://127.0.0.1:" port "/json/new?about:blank"))) true)
         {:keys [send!] :as conn} (#'perf/cdp (:webSocketDebuggerUrl target))]
@@ -61,7 +62,7 @@
   [d shots]
   (let [m (str (fs/create-temp-dir {:prefix "varv-laptop-machine"}))
         f #(str (fs/path m %))
-        port (+ 20000 (rand-int 20000))
+        port (hermetic/free-port)
         url (str "http://127.0.0.1:" port "/")
         results (atom [])
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)

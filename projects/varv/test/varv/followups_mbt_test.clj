@@ -327,8 +327,8 @@
                 :else (recur w2 more (inc i))))))))
 
 (deftest quint-traces-agree-with-the-model
-  (if-not (fs/which "quint")
-    (println "followups-mbt: quint is not on PATH; trace replay skipped")
+  (is (some? (fs/which "quint")) "quint must be on PATH for followups-mbt trace replay")
+  (when (fs/which "quint")
     (let [n (if (= "full" (System/getenv "VARV_PROPS")) 400 40)
           seed (or (some-> (System/getenv "VARV_PROP_SEED") parse-long) 7)
           traces (quint-traces n seed 25)

@@ -3,12 +3,13 @@
          '[clojure.edn :as edn]
          '[clojure.string :as str])
 
-(def max-with-redefs 57)
-(def max-thread-sleep 106)
+(def max-with-redefs 56)
+(def max-thread-sleep 98)
 
 (def ^:private ok-marker-re #";\s*test-hygiene:\s*ok,\s*\S+")
 (def ^:private with-redefs-re #"\((?:[a-zA-Z0-9._-]+/)?with-redefs(?:-fn)?(?=[\s\[\{]|$)")
 (def ^:private thread-sleep-re #"\((?:java\.lang\.)?Thread/sleep(?=[\s\(]|$)")
+(def ^:private guessed-port-re #"\(\+\s+\d{4,5}\s+\(rand-int\b")
 
 (defn- strip-comment
   [line]
@@ -26,7 +27,9 @@
 
 (defn- hits? [line]
   (let [code (strip-comment line)]
-    (boolean (or (re-find with-redefs-re code) (re-find thread-sleep-re code)))))
+    (boolean (or (re-find with-redefs-re code)
+                 (re-find thread-sleep-re code)
+                 (re-find guessed-port-re code)))))
 
 (defn- stale-markers
   [lines]
@@ -39,19 +42,21 @@
 
 (defn- scan-lines
   [lines]
-  (loop [idx 0 prev "" wr [] ts []]
+  (loop [idx 0 prev "" wr [] ts [] gp []]
     (if (>= idx (count lines))
-      {:with-redefs wr :thread-sleep ts :stale (stale-markers lines)}
+      {:with-redefs wr :thread-sleep ts :guessed-ports gp :stale (stale-markers lines)}
       (let [line (nth lines idx)
             code (strip-comment line)
             approved? (boolean (or (re-find ok-marker-re line)
                                    (re-find ok-marker-re prev)))
             wr-hits (if approved? 0 (count (re-seq with-redefs-re code)))
-            ts-hits (if approved? 0 (count (re-seq thread-sleep-re code)))]
+            ts-hits (if approved? 0 (count (re-seq thread-sleep-re code)))
+            gp-hits (if approved? 0 (count (re-seq guessed-port-re code)))]
         (recur (inc idx)
                line
                (into wr (repeat wr-hits (inc idx)))
-               (into ts (repeat ts-hits (inc idx))))))))
+               (into ts (repeat ts-hits (inc idx)))
+               (into gp (repeat gp-hits (inc idx))))))))
 
 (defn- test-files [root]
   (->> (fs/glob (fs/path root "test") "**.{clj,cljc,bb}")
@@ -65,6 +70,7 @@
                        :let [res (scan-lines (str/split-lines (slurp f)))]]
                    (assoc res :file (str (fs/relativize root f))))
         stale (vec (for [{:keys [file stale]} per-file n stale] (str file ":" n)))
+        guessed-ports (vec (for [{:keys [file guessed-ports]} per-file n guessed-ports] (str file ":" n)))
         wr-total (reduce + 0 (map (comp count :with-redefs) per-file))
         ts-total (reduce + 0 (map (comp count :thread-sleep) per-file))
         quint-dir (fs/path root "verify" "quint")
@@ -85,6 +91,9 @@
                    (> ts-total ts-cap)
                    (conj (str "Thread/sleep count " ts-total " exceeds ratchet ceiling " ts-cap
                               " (use virtual clocks/step-pass!/wait-for, or annotate `; test-hygiene: ok, <reason>`)"))
+                   (seq guessed-ports)
+                   (conj (str "guessed port(s) via rand-int (use hermetic/free-port): "
+                              (str/join ", " guessed-ports)))
                    (seq stale)
                    (conj (str "test-hygiene ok marker(s) that excuse nothing on their line or the next; remove them: "
                               (str/join ", " stale)))
@@ -93,6 +102,7 @@
     {:ok? (empty? problems)
      :with-redefs wr-total
      :thread-sleep ts-total
+     :guessed-ports guessed-ports
      :wr-cap wr-cap
      :ts-cap ts-cap
      :unlinked unlinked
@@ -115,7 +125,7 @@
       (let [ok (check-test-hygiene (str tmp) :wr-cap 0 :ts-cap 0)]
         (assert (:ok? ok) (str "expected clean pass with comments + ok markers, got: " (pr-str ok))))
       (spit (str (fs/path tmp "test" "b_test.clj"))
-            "(with-redefs [foo/bar 1] (Thread/sleep 10))\n")
+            "(with-redefs [foo/bar 1] (Thread/sleep 10) (+ 20000 (rand-int 20000)))\n")
       (spit (str (fs/path tmp "verify" "quint" "orphan.qnt")) "module orphan {}")
       (spit (str (fs/path tmp "test" "c_test.clj"))
             "; test-hygiene: ok, the call it excused moved away\n(do :nothing)\n")
@@ -123,9 +133,10 @@
         (assert (not (:ok? bad)) "expected violation")
         (assert (= 1 (:with-redefs bad)))
         (assert (= 1 (:thread-sleep bad)))
+        (assert (= ["test/b_test.clj:1"] (:guessed-ports bad)))
         (assert (= ["orphan.qnt"] (:unlinked bad)))
         (assert (= ["test/c_test.clj:1"] (:stale bad)) (pr-str (:stale bad)))
-        (assert (= 4 (count (:problems bad)))))
+        (assert (= 5 (count (:problems bad)))))
       (println "test_hygiene: self-test ok")
       (finally (fs/delete-tree tmp)))))
 

@@ -457,7 +457,7 @@
 
 (deftest the-page-hears-each-change-of-the-controller-on-its-stream
   (let [c (start-super)
-        port (+ 20000 (rand-int 20000))
+        port (hermetic/free-port)
         {:keys [stop]} (web/serve! {:conversations (:conversations c) :super-dir (:dir c) :port port
                                     :owner (constantly "owner@example.com")})
         open (fn [login & [qs]]
@@ -778,7 +778,7 @@
 
 (deftest push-stream-sends-initial-inbox-synced-and-compact-delta-patches
   (let [c (start-super)
-        port (+ 20000 (rand-int 20000))
+        port (hermetic/free-port)
         {:keys [stop]} (web/serve! {:conversations (:conversations c) :super-dir (:dir c) :port port
                                     :owner (constantly "owner@example.com")})
         open-sse (fn [qs]
@@ -847,7 +847,7 @@
   (let [pending (atom {:id 42 :action "root_reboot" :risk "high" :summary "reboot laptop"
                        :trust_phrase "amber cedar" :rp_id "asahi-guix.tailbf68ad.ts.net"})
         denied (atom nil)
-        port (+ 20000 (rand-int 20000))
+        port (hermetic/free-port)
         stop (org.httpkit.server/run-server
               (fn [{:keys [uri request-method]}]
                 (cond

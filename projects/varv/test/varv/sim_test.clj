@@ -108,7 +108,7 @@
         (is (= (:events a) (:events b)))
         (is (= (:reach a) (:reach b)))))))
 
-(defn- hundred-thousand-hour-sweep
+(defn hundred-thousand-hour-sweep
   ([] (hundred-thousand-hour-sweep 35))
   ([n-seeds]
    (let [profile-rng (sim/make-rng 20261218)]
@@ -119,12 +119,6 @@
                    tape (sim/generate-tape (+ 5000 seed) 140 :idle-gap-ms (* 36 3600000))]
                (sim/run-tape {:seed (+ 5000 seed) :profile prof :tape tape})))
            (range n-seeds)))))
-
-(deftest ^:perf hundred-thousand-virtual-hours-run-within-two-minutes
-  (let [t0 (System/currentTimeMillis)
-        _ (hundred-thousand-hour-sweep)
-        elapsed-ms (- (System/currentTimeMillis) t0)]
-    (is (< elapsed-ms 120000) (str "100k virtual hours must run in < 2 min, took " elapsed-ms " ms"))))
 
 (deftest hundred-thousand-virtual-hours-pass-with-reach-coverage
   (let [fast? (= "fast" (System/getenv "VARV_TEST_BUDGET"))

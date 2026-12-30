@@ -1202,14 +1202,13 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                                                 :when ms]
                                             [(:id o) ms]))}
                             now (* 60000 (:stale-delivery-minutes (policy c))))]]
-        (when (model/health-changed? w health)
-          (let [answered (model/answered-in-chat @state w (:prompted-at health))]
-            (if (telemetry/routine-health? w health answered)
-              (do
-                (swap! state assoc-in [:workers (:id w) :health] health)
-                (when-let [ring (:telemetry c)]
-                  (telemetry/push! ring :health-observed {:worker (:id w) :health health :at now})))
-              (run! c :controller {:id (next-id c) :command :health! :args {:worker (:id w) :health health :at now}}))))
+        (if (model/health-changed? w health)
+          (do
+            (run! c :controller {:id (next-id c) :command :health! :args {:worker (:id w) :health health :at now}})
+            (when-let [ring (:telemetry c)]
+              (telemetry/push! ring :health-observed {:worker (:id w) :health health :at now})))
+          (when-let [ring (:telemetry c)]
+            (telemetry/push! ring :health-observed {:worker (:id w) :health health :at now})))
         (cond
           (and agent (= :starting (:state w)) (:wf-run w))
           (mark-running! c (merge (select-keys w [:conversation :wf-run :workspace :buffer :started-at]) {:worker (:id w)}))

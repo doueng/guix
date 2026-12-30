@@ -222,6 +222,7 @@ VARV_ENV = {
     "PATH": ":".join([
         GUIX_PATHS["git"].rsplit("/", 1)[0],
         GUIX_PATHS["jj"].rsplit("/", 1)[0],
+        GUIX_PATHS["quint"].rsplit("/", 1)[0],
         GUIX_PATHS["sqlite3"].rsplit("/", 1)[0],
         GUIX_PATHS["python3"].rsplit("/", 1)[0],
         GUIX_PATHS["rg"].rsplit("/", 1)[0],
@@ -289,6 +290,7 @@ VARV_TESTS = {
     "self_property_test": ([":varv_eval", ":varv_super"], VARV_PRINCIPLES),
     "session_test": ([":varv_tools", ":vendor_quint"], VARV_INIT),
     "sessions_test": ([":varv_super"], VARV_PRINCIPLES),
+    "sim_perf_test": ([":varv"], ["test/varv/sim_test.clj", "test/varv/faults.clj"] + glob(["test/varv/sim/**"]) + VARV_PRINCIPLES),
     "sim_test": ([":varv"], ["test/varv/faults.clj"] + glob(["test/varv/sim/**"]) + VARV_PRINCIPLES),
     "skill_review_test": ([":varv_super"], VARV_PRINCIPLES + glob(["skills/**"])),
     "speed_enhancements_test": ([":varv_workflow", ":varv_workspace"], []),
@@ -313,6 +315,7 @@ VARV_LARGE_TESTS = [
     "heavy_slots_property_test",
     "host_test",
     "session_test",
+    "sim_perf_test",
     "sim_test",
     "workflow_test",
 ]
@@ -336,6 +339,7 @@ VARV_TEST_TAGS = {
     "sandbox_test": ["no-sandbox"],
     "session_test": ["slow"],
     "sessions_test": ["no-sandbox"],
+    "sim_perf_test": ["perf", "dst", "manual"],
     "sim_test": ["slow", "dst"],
     "web_perf_test": ["perf"],
     "workflow_test": ["slow"],
@@ -447,6 +451,8 @@ write_file(
 
 sh_test(
     name = "varv_e2e_suite_test",
+    size = "large",
+    timeout = "eternal",
     srcs = [":varv_e2e_suite_sh"],
     data = ["bb.edn"],
     env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
