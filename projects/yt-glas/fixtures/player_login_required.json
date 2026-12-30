@@ -1,0 +1,12 @@
+{
+  "playabilityStatus": {
+    "status": "LOGIN_REQUIRED",
+    "reason": "Sign in to confirm you're not a bot"
+  },
+  "videoDetails": {
+    "videoId": "BotGate1234",
+    "title": "Bot-Gated Stream",
+    "author": "Test",
+    "lengthSeconds": "100"
+  }
+}

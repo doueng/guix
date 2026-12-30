@@ -1,0 +1,45 @@
+{
+  "contents": {
+    "twoColumnSearchResultsRenderer": {
+      "primaryContents": {
+        "sectionListRenderer": {
+          "contents": [
+            {
+              "itemSectionRenderer": {
+                "contents": [
+                  {
+                    "videoRenderer": {
+                      "videoId": "dQw4w9WgXcQ",
+                      "title": { "runs": [{ "text": "Apple M1 AVD Hardware Video Decode Deep Dive" }] },
+                      "ownerText": { "runs": [{ "text": "Asahi Engineering" }] },
+                      "lengthText": { "simpleText": "18:42" },
+                      "viewCountText": { "simpleText": "42,100 views" }
+                    }
+                  },
+                  {
+                    "videoRenderer": {
+                      "videoId": "z9Xy8Wv7Ut6",
+                      "title": { "runs": [{ "text": "Zero-Copy DRM PRIME DMA-BUF on Wayland" }] },
+                      "ownerText": { "runs": [{ "text": "Wayland Systems" }] },
+                      "lengthText": { "simpleText": "12:05" },
+                      "viewCountText": { "simpleText": "19,800 views" }
+                    }
+                  },
+                  {
+                    "videoRenderer": {
+                      "videoId": "AbCdEfGhIjK",
+                      "title": { "runs": [{ "text": "PipeWire Low-Latency Audio Sync Architecture" }] },
+                      "ownerText": { "runs": [{ "text": "Linux Audio" }] },
+                      "lengthText": { "simpleText": "24:11" },
+                      "viewCountText": { "simpleText": "8,430 views" }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

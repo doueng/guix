@@ -1,0 +1,33 @@
+{
+  "playabilityStatus": {
+    "status": "OK"
+  },
+  "videoDetails": {
+    "videoId": "AV1only1234",
+    "title": "AV1 Only Software Fallback Fixture",
+    "author": "Codec Lab",
+    "lengthSeconds": "60",
+    "isLiveContent": false
+  },
+  "streamingData": {
+    "adaptiveFormats": [
+      {
+        "itag": 399,
+        "url": "https://rr1.example.invalid/videoplayback?itag=399",
+        "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"",
+        "bitrate": 2900000,
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      {
+        "itag": 251,
+        "url": "https://rr1.example.invalid/videoplayback?itag=251",
+        "mimeType": "audio/webm; codecs=\"opus\"",
+        "bitrate": 128000,
+        "audioSampleRate": "48000",
+        "audioChannels": 2
+      }
+    ]
+  }
+}

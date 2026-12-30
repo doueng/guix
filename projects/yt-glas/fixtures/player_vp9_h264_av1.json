@@ -1,0 +1,70 @@
+{
+  "playabilityStatus": {
+    "status": "OK",
+    "playableInEmbed": true
+  },
+  "videoDetails": {
+    "videoId": "dQw4w9WgXcQ",
+    "title": "Synthetic M1 AVD Reference Stream 1080p60",
+    "author": "GLAS Reference Channel",
+    "lengthSeconds": "212",
+    "isLiveContent": false
+  },
+  "streamingData": {
+    "expiresInSeconds": "21540",
+    "adaptiveFormats": [
+      {
+        "itag": 399,
+        "url": "https://rr1.example.invalid/videoplayback?itag=399&mime=video/mp4",
+        "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"",
+        "bitrate": 4800000,
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      {
+        "itag": 303,
+        "url": "https://rr1.example.invalid/videoplayback?itag=303&mime=video/webm",
+        "mimeType": "video/webm; codecs=\"vp9\"",
+        "bitrate": 3400000,
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      {
+        "itag": 299,
+        "url": "https://rr1.example.invalid/videoplayback?itag=299&mime=video/mp4",
+        "mimeType": "video/mp4; codecs=\"avc1.64002a\"",
+        "bitrate": 4200000,
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+      },
+      {
+        "itag": 315,
+        "url": "https://rr1.example.invalid/videoplayback?itag=315&mime=video/webm",
+        "mimeType": "video/webm; codecs=\"vp09.00.51.08.01.01.01.01.00\"",
+        "bitrate": 16000000,
+        "width": 3840,
+        "height": 2160,
+        "fps": 60
+      },
+      {
+        "itag": 251,
+        "url": "https://rr1.example.invalid/videoplayback?itag=251&mime=audio/webm",
+        "mimeType": "audio/webm; codecs=\"opus\"",
+        "bitrate": 160000,
+        "audioSampleRate": "48000",
+        "audioChannels": 2
+      },
+      {
+        "itag": 140,
+        "url": "https://rr1.example.invalid/videoplayback?itag=140&mime=audio/mp4",
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "bitrate": 128000,
+        "audioSampleRate": "44100",
+        "audioChannels": 2
+      }
+    ]
+  }
+}

@@ -1,0 +1,305 @@
+;; M1 AVD stream selection policy, playback state machine, clock re-anchoring,
+;; audio ring watermark policy, and A/V sync controller.
+;; Every contract is proved in Z3 and linked directly into both yt-glas and yt-glas-player.
+
+(defconst ^u8 CODEC_UNKNOWN 0)
+(defconst ^u8 CODEC_AV1 1)
+(defconst ^u8 CODEC_H264 2)
+(defconst ^u8 CODEC_VP9 3)
+(defconst ^u8 CODEC_HEVC 4)
+
+(defconst ^u8 AUDIO_UNKNOWN 0)
+(defconst ^u8 AUDIO_AAC 1)
+(defconst ^u8 AUDIO_OPUS 2)
+
+;; Apple M1 AVD hardware dimension ceilings matching modules/engstrand/asahi/video.scm.
+;; H.264 is capped at 2560px because stock 7.3.7 apple_avd errors intermittently on 4K H.264.
+(defconst ^u32 AVD_MAX_H264_DIM 2560)
+(defconst ^u32 AVD_MAX_VP9_DIM 4096)
+(defconst ^u32 AVD_MAX_HEVC_DIM 16384)
+
+(defconst ^u32 HW_TIER_BONUS 1000000000)
+(defconst ^u32 FIT_HEIGHT_BONUS 200000000)
+(defconst ^u32 PREF_CODEC_BONUS 50000)
+(defconst ^u32 HIGH_FPS_BONUS 10000)
+
+(defconst ^u16 SPEED_MIN_PCT 25)
+(defconst ^u16 SPEED_MAX_PCT 400)
+(defconst ^u16 SPEED_DEFAULT_PCT 100)
+(defconst ^u16 SPEED_STEP_PCT 25)
+
+(defconst ^u8 VOL_MAX_PCT 150)
+(defconst ^u8 VOL_DEFAULT_PCT 100)
+(defconst ^u8 VOL_STEP_PCT 5)
+
+;; 24 hours in milliseconds avoids 32-bit overflow while covering all long-form videos.
+(defconst ^u64 MAX_DURATION_MS 86400000)
+(defconst ^i64 MAX_CLOCK_US 1000000000000)
+
+(defconst ^u8 SYNC_PRESENT 0)
+(defconst ^u8 SYNC_HOLD 1)
+(defconst ^u8 SYNC_DROP 2)
+
+;; Early/late thresholds in microseconds: pace smoothly above 2 ms ahead, drop if >25 ms behind.
+(defconst ^i64 SYNC_EARLY_US 2000)
+(defconst ^i64 SYNC_LATE_US -25000)
+(defconst ^u8 SYNC_MAX_CONSEC_DROPS 4)
+
+(defn ^bool avd-hw-eligible [^u8 codec ^u32 width ^u32 height]
+  {:ensures {:no-av1 (if (= codec CODEC_AV1) (not %) true)
+             :no-unknown (if (= codec CODEC_UNKNOWN) (not %) true)
+             :h264-cap (if (and (= codec CODEC_H264)
+                                (or (> width AVD_MAX_H264_DIM) (> height AVD_MAX_H264_DIM)))
+                         (not %)
+                         true)
+             :vp9-1080p (if (and (= codec CODEC_VP9) (= width 1920u32) (= height 1080u32)) % true)
+             :h264-1080p (if (and (= codec CODEC_H264) (= width 1920u32) (= height 1080u32)) % true)
+             :nonzero (if (or (= width 0u32) (= height 0u32)) (not %) true)}
+   :reach [(and (= codec CODEC_VP9) (= width 1920u32) (= height 1080u32))
+           (and (= codec CODEC_H264) (= width 1920u32) (= height 1080u32))
+           (and (= codec CODEC_H264) (> width AVD_MAX_H264_DIM))
+           (= codec CODEC_AV1)
+           (and (= codec CODEC_HEVC) (> width 0u32) (<= width AVD_MAX_HEVC_DIM) (> height 0u32) (<= height AVD_MAX_HEVC_DIM))]}
+  (if (or (= width 0u32) (= height 0u32))
+    false
+    (let [max-dim (if (>= width height) width height)]
+      (if (= codec CODEC_VP9)
+        (<= max-dim AVD_MAX_VP9_DIM)
+        (if (= codec CODEC_H264)
+          (<= max-dim AVD_MAX_H264_DIM)
+          (if (= codec CODEC_HEVC)
+            (<= max-dim AVD_MAX_HEVC_DIM)
+            false))))))
+
+(defn ^u32 video-stream-score [^u8 codec ^u32 width ^u32 height ^u32 fps
+                               ^u32 bitrate-kbps ^u32 max-height ^u8 prefer-codec]
+  {:ensures {:hw-beats-sw-ceiling (if (and (avd-hw-eligible codec width height)
+                                           (> height 0u32)
+                                           (<= height max-height))
+                                    (>= % (+ HW_TIER_BONUS FIT_HEIGHT_BONUS))
+                                    true)
+             :av1-below-hw (if (= codec CODEC_AV1) (< % HW_TIER_BONUS) true)
+             :zero-dim-zero (if (or (= width 0u32) (= height 0u32)) (= % 0u32) true)}
+   :reach [(and (= codec CODEC_VP9) (= width 1920u32) (= height 1080u32) (<= height max-height))
+           (and (= codec CODEC_H264) (= width 1920u32) (= height 1080u32) (<= height max-height))
+           (and (= codec CODEC_AV1) (= width 1920u32) (= height 1080u32) (<= height max-height))
+           (and (= codec CODEC_VP9) (> height max-height) (> max-height 0u32))
+           (= width 0u32)]}
+  (if (or (= width 0u32) (= height 0u32))
+    0u32
+    (let [hw (avd-hw-eligible codec width height)
+          eff-max (if (= max-height 0u32) 2160u32 max-height)
+          fits (<= height eff-max)
+          clamped-h (if (> height 8192u32) 8192u32 height)
+          clamped-br (if (> bitrate-kbps 100000u32) 100000u32 bitrate-kbps)
+          hw-pts (if hw HW_TIER_BONUS 0u32)
+          fit-pts (if fits FIT_HEIGHT_BONUS 0u32)
+          height-pts (if fits
+                       (* clamped-h 1000u32)
+                       ;; Prefer the smallest stream above cap when nothing fits under max-height.
+                       (* (- 8192u32 clamped-h) 100u32))
+          codec-pts (if (= codec prefer-codec)
+                      PREF_CODEC_BONUS
+                      (if (= codec CODEC_VP9)
+                        30000u32
+                        (if (= codec CODEC_H264)
+                          20000u32
+                          (if (= codec CODEC_HEVC) 10000u32 0u32))))
+          fps-pts (if (>= fps 50u32) HIGH_FPS_BONUS 0u32)
+          br-pts (quot clamped-br 100u32)]
+      (+ hw-pts (+ fit-pts (+ height-pts (+ codec-pts (+ fps-pts br-pts))))))))
+
+(defn ^u32 audio-stream-score [^u8 codec ^u32 bitrate-kbps]
+  {:ensures {:opus-beats-aac (if (= codec AUDIO_OPUS) (>= % 100000u32) true)
+             :aac-below-opus (if (= codec AUDIO_AAC) (< % 100000u32) true)
+             :unknown-zero (if (= codec AUDIO_UNKNOWN) (= % 0u32) true)}
+   :reach [(= codec AUDIO_OPUS)
+           (= codec AUDIO_AAC)
+           (= codec AUDIO_UNKNOWN)]}
+  (let [br (if (> bitrate-kbps 512u32) 512u32 bitrate-kbps)]
+    (if (= codec AUDIO_OPUS)
+      (+ 100000u32 br)
+      (if (= codec AUDIO_AAC)
+        (+ 50000u32 br)
+        0u32))))
+
+(defstruct PlaybackState
+  [^bool paused
+   ^bool fullscreen
+   ^bool muted
+   ^u8 volume-pct
+   ^u16 speed-pct
+   ^u64 pos-ms
+   ^u64 duration-ms]
+  {:invariant [(<= volume-pct VOL_MAX_PCT)
+               (>= speed-pct SPEED_MIN_PCT)
+               (<= speed-pct SPEED_MAX_PCT)
+               (<= duration-ms MAX_DURATION_MS)
+               (<= pos-ms duration-ms)]})
+
+(defn ^PlaybackState state-init [^u64 duration-ms ^bool start-fullscreen]
+  (let [dur (if (> duration-ms MAX_DURATION_MS) MAX_DURATION_MS duration-ms)]
+    (PlaybackState false start-fullscreen false VOL_DEFAULT_PCT SPEED_DEFAULT_PCT 0u64 dur)))
+
+(defn ^PlaybackState state-toggle-pause [^PlaybackState s]
+  (PlaybackState (not (. s :paused))
+                 (. s :fullscreen)
+                 (. s :muted)
+                 (. s :volume-pct)
+                 (. s :speed-pct)
+                 (. s :pos-ms)
+                 (. s :duration-ms)))
+
+(defn ^PlaybackState state-toggle-fullscreen [^PlaybackState s]
+  (PlaybackState (. s :paused)
+                 (not (. s :fullscreen))
+                 (. s :muted)
+                 (. s :volume-pct)
+                 (. s :speed-pct)
+                 (. s :pos-ms)
+                 (. s :duration-ms)))
+
+(defn ^PlaybackState state-toggle-mute [^PlaybackState s]
+  (PlaybackState (. s :paused)
+                 (. s :fullscreen)
+                 (not (. s :muted))
+                 (. s :volume-pct)
+                 (. s :speed-pct)
+                 (. s :pos-ms)
+                 (. s :duration-ms)))
+
+(defn ^PlaybackState state-seek-delta [^PlaybackState s ^bool forward ^u64 delta-ms]
+  {:reach [(and forward (> delta-ms 0u64) (< (. s :pos-ms) (. s :duration-ms)))
+           (and (not forward) (> delta-ms 0u64) (> (. s :pos-ms) 0u64))
+           (and (not forward) (> delta-ms 0u64) (= (. s :pos-ms) 0u64))
+           (= delta-ms 0u64)]}
+  (let [cur (. s :pos-ms)
+        dur (. s :duration-ms)
+        next-pos (if forward
+                   (let [rem (- dur cur)]
+                     (if (>= delta-ms rem) dur (+ cur delta-ms)))
+                   (if (>= delta-ms cur) 0u64 (- cur delta-ms)))]
+    (PlaybackState (. s :paused)
+                   (. s :fullscreen)
+                   (. s :muted)
+                   (. s :volume-pct)
+                   (. s :speed-pct)
+                   next-pos
+                   dur)))
+
+(defn ^PlaybackState state-step-speed [^PlaybackState s ^bool faster]
+  {:reach [(and faster (< (. s :speed-pct) SPEED_MAX_PCT))
+           (and (not faster) (> (. s :speed-pct) SPEED_MIN_PCT))
+           (and faster (= (. s :speed-pct) SPEED_MAX_PCT))
+           (and (not faster) (= (. s :speed-pct) SPEED_MIN_PCT))]}
+  (let [cur (. s :speed-pct)
+        nxt (if faster
+              (if (> (+ cur SPEED_STEP_PCT) SPEED_MAX_PCT) SPEED_MAX_PCT (+ cur SPEED_STEP_PCT))
+              (if (< cur (+ SPEED_MIN_PCT SPEED_STEP_PCT)) SPEED_MIN_PCT (- cur SPEED_STEP_PCT)))]
+    (PlaybackState (. s :paused)
+                   (. s :fullscreen)
+                   (. s :muted)
+                   (. s :volume-pct)
+                   nxt
+                   (. s :pos-ms)
+                   (. s :duration-ms))))
+
+(defn ^PlaybackState state-step-volume [^PlaybackState s ^bool louder]
+  {:reach [(and louder (< (. s :volume-pct) VOL_MAX_PCT))
+           (and (not louder) (> (. s :volume-pct) 0u8))
+           (and louder (= (. s :volume-pct) VOL_MAX_PCT))
+           (and (not louder) (= (. s :volume-pct) 0u8))]}
+  (let [cur (. s :volume-pct)
+        nxt (if louder
+              (if (> (+ cur VOL_STEP_PCT) VOL_MAX_PCT) VOL_MAX_PCT (+ cur VOL_STEP_PCT))
+              (if (< cur VOL_STEP_PCT) 0u8 (- cur VOL_STEP_PCT)))]
+    (PlaybackState (. s :paused)
+                   (. s :fullscreen)
+                   (. s :muted)
+                   nxt
+                   (. s :speed-pct)
+                   (. s :pos-ms)
+                   (. s :duration-ms))))
+
+;; Piecewise-linear media clock anchored at (anchor-wall-us, anchor-media-us) so speed
+;; changes never freeze or skip by rescaling past elapsed playback time.
+(defstruct SyncClock
+  [^i64 anchor-wall-us
+   ^i64 anchor-media-us
+   ^u16 speed-pct]
+  {:invariant [(>= speed-pct SPEED_MIN_PCT)
+               (<= speed-pct SPEED_MAX_PCT)
+               (>= anchor-wall-us 0i64)
+               (<= anchor-wall-us MAX_CLOCK_US)
+               (>= anchor-media-us 0i64)
+               (<= anchor-media-us MAX_CLOCK_US)]})
+
+(defn ^SyncClock clock-init [^i64 wall-us ^i64 media-us ^u16 speed-pct]
+  (let [w (if (< wall-us 0i64) 0i64 (if (> wall-us MAX_CLOCK_US) MAX_CLOCK_US wall-us))
+        m (if (< media-us 0i64) 0i64 (if (> media-us MAX_CLOCK_US) MAX_CLOCK_US media-us))
+        sp (if (< speed-pct SPEED_MIN_PCT)
+             SPEED_MIN_PCT
+             (if (> speed-pct SPEED_MAX_PCT) SPEED_MAX_PCT speed-pct))]
+    (SyncClock w m sp)))
+
+(defn ^i64 clock-media-us [^SyncClock c ^i64 now-us]
+  {:requires [(>= now-us (. c :anchor-wall-us))
+              (<= (- now-us (. c :anchor-wall-us)) MAX_CLOCK_US)]
+   :ensures {:at-anchor (if (= now-us (. c :anchor-wall-us)) (= % (. c :anchor-media-us)) true)
+             :monotone (>= % (. c :anchor-media-us))}
+   :reach [(= now-us (. c :anchor-wall-us))
+           (and (> now-us (. c :anchor-wall-us)) (= (. c :speed-pct) SPEED_DEFAULT_PCT))
+           (and (> now-us (. c :anchor-wall-us)) (> (. c :speed-pct) SPEED_DEFAULT_PCT))
+           (and (> now-us (. c :anchor-wall-us)) (< (. c :speed-pct) SPEED_DEFAULT_PCT))]}
+  (let [elapsed (- now-us (. c :anchor-wall-us))
+        sp (as i64 (. c :speed-pct))
+        scaled (quot (* elapsed sp) 100i64)
+        total (+ (. c :anchor-media-us) scaled)]
+    (if (> total MAX_CLOCK_US) MAX_CLOCK_US total)))
+
+(defn ^SyncClock clock-set-speed [^SyncClock c ^i64 now-us ^u16 new-speed-pct]
+  {:requires [(>= now-us (. c :anchor-wall-us))
+              (<= now-us MAX_CLOCK_US)
+              (>= new-speed-pct SPEED_MIN_PCT)
+              (<= new-speed-pct SPEED_MAX_PCT)]
+   :ensures {:continuous (= (clock-media-us % now-us) (clock-media-us c now-us))
+             :speed-updated (= (. % :speed-pct) new-speed-pct)}
+   :reach [(> new-speed-pct (. c :speed-pct))
+           (< new-speed-pct (. c :speed-pct))
+           (= new-speed-pct (. c :speed-pct))]}
+  (let [cur-media (clock-media-us c now-us)]
+    (SyncClock now-us cur-media new-speed-pct)))
+
+(defn ^bool audio-pump-needed [^u32 avail-frames ^u32 cap-frames ^u32 target-fill ^u32 min-free]
+  {:ensures {:no-overflow (if (or (>= avail-frames cap-frames)
+                                  (< (- cap-frames avail-frames) min-free))
+                            (not %)
+                            true)
+             :stops-at-target (if (>= avail-frames target-fill) (not %) true)}
+   :reach [(and (< avail-frames target-fill) (> cap-frames avail-frames) (>= (- cap-frames avail-frames) min-free))
+           (>= avail-frames target-fill)
+           (and (< avail-frames target-fill) (> cap-frames avail-frames) (< (- cap-frames avail-frames) min-free))]}
+  (if (>= avail-frames cap-frames)
+    false
+    (let [free (- cap-frames avail-frames)]
+      (and (< avail-frames target-fill)
+           (>= free min-free)))))
+
+(defn ^u8 av-sync-action [^i64 drift-us ^u8 consecutive-drops]
+  {:ensures {:valid-action (or (= % SYNC_PRESENT) (= % SYNC_HOLD) (= % SYNC_DROP))
+             :no-starvation (if (>= consecutive-drops SYNC_MAX_CONSEC_DROPS)
+                              (not= % SYNC_DROP)
+                              true)
+             :no-drop-early (if (> drift-us SYNC_EARLY_US) (= % SYNC_HOLD) true)
+             :in-window-present (if (and (>= drift-us SYNC_LATE_US) (<= drift-us SYNC_EARLY_US))
+                                  (= % SYNC_PRESENT)
+                                  true)}
+   :reach [(> drift-us SYNC_EARLY_US)
+           (and (>= drift-us SYNC_LATE_US) (<= drift-us SYNC_EARLY_US))
+           (and (< drift-us SYNC_LATE_US) (< consecutive-drops SYNC_MAX_CONSEC_DROPS))
+           (and (< drift-us SYNC_LATE_US) (>= consecutive-drops SYNC_MAX_CONSEC_DROPS))]}
+  (if (> drift-us SYNC_EARLY_US)
+    SYNC_HOLD
+    (if (and (< drift-us SYNC_LATE_US) (< consecutive-drops SYNC_MAX_CONSEC_DROPS))
+      SYNC_DROP
+      SYNC_PRESENT)))

@@ -1,0 +1,206 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test", "zig_fmt_test")
+load("//tools/malm:defs.bzl", "malm_emit_rt", "malm_zig_module")
+load("//tools/snabb:defs.bzl", "snabb_test")
+load("//tools/wayland:defs.bzl", "wayland_protocol")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_zig_module(
+    name = "playback_core",
+    src = "src/playback_core.malm",
+    forbid_effects = [
+        "allocates",
+        "syscall",
+        "extern_call",
+    ],
+    import_name = "playback_core_malm",
+    pbt = True,
+    verify = True,
+    verify_args = [],
+)
+
+malm_emit_rt(
+    name = "player_malm_rt_zig",
+    out_name = "player_malm_rt.zig",
+)
+
+YT_GLAS_SRCS = [
+    "src/cli.zig",
+    "src/innertube.zig",
+    "src/url.zig",
+]
+
+zig_binary(
+    name = "yt-glas",
+    main = "src/main.zig",
+    srcs = YT_GLAS_SRCS,
+    deps = [
+        ":playback_core",
+        "//projects/virke:malm_rt",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+zig_configure_binary(
+    name = "yt_glas_release",
+    actual = ":yt-glas",
+    mode = "release_safe",
+    tags = ["manual"],
+)
+
+zig_test(
+    name = "yt_glas_test",
+    main = "src/tests.zig",
+    srcs = YT_GLAS_SRCS,
+    data = glob(["fixtures/*.json"]),
+    deps = [
+        ":playback_core",
+        "//projects/virke:malm_rt",
+        "@rules_zig//zig/lib:libc",
+    ],
+)
+
+YT_GLAS_PROTOCOLS = {
+    "linux_dmabuf": ("@guix_tools//:wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml", "linux-dmabuf-v1"),
+    "presentation_time": ("@guix_tools//:wayland-protocols/stable/presentation-time/presentation-time.xml", "presentation-time"),
+    "viewporter": ("@guix_tools//:wayland-protocols/stable/viewporter/viewporter.xml", "viewporter"),
+    "xdg_decoration": ("@guix_tools//:wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml", "xdg-decoration-unstable-v1"),
+    "xdg_shell": ("@guix_tools//:wayland-protocols/stable/xdg-shell/xdg-shell.xml", "xdg-shell"),
+}
+
+[
+    wayland_protocol(
+        name = "proto_" + name,
+        xml = xml,
+        out_prefix = prefix + "-client-protocol",
+    )
+    for name, (xml, prefix) in YT_GLAS_PROTOCOLS.items()
+]
+
+_GLIBC_LIB = GUIX_PATHS["getent"].removesuffix("/bin/getent") + "/lib"
+_PIPEWIRE_PREFIX = GUIX_PATHS["pipewire"].removesuffix("/bin/pipewire")
+_WAYLAND_PREFIX = GUIX_PATHS["wayland_prefix"]
+_XKB_PREFIX = GUIX_PATHS["xkbcommon_prefix"]
+
+# Native Apple M1 AVD hardware video player linked against Guix FFmpeg + libva + PipeWire + Wayland
+# and the Z3-verified Malm playback core (compiled with ReleaseSafe contract checks active).
+genrule(
+    name = "yt-glas-player",
+    srcs = [
+        "player/yt_glas_core.h",
+        "player/yt_glas_player.c",
+        "src/player_core_abi.zig",
+        ":playback_core_zig",
+        ":player_malm_rt_zig",
+        ":proto_linux_dmabuf",
+        ":proto_presentation_time",
+        ":proto_viewporter",
+        ":proto_xdg_decoration",
+        ":proto_xdg_shell",
+        "@guix_tools//:wayland_client",
+        "@guix_tools//:xkbcommon",
+    ],
+    outs = ["yt-glas-player.bin/yt-glas-player"],
+    cmd = """
+set -eu
+FF_PREFIX=$$(ls -d /gnu/store/*-ffmpeg-8.* 2>/dev/null | grep -v -- '-builder$$' | grep -v '\\.drv$$' | head -n 1)
+VA_PREFIX=$$(ls -d /gnu/store/*-libva-2.24* 2>/dev/null | grep -v -- '-builder$$' | grep -v '\\.drv$$' | head -n 1)
+if [ -z "$$FF_PREFIX" ] || [ -z "$$VA_PREFIX" ]; then
+  echo "yt-glas-player: missing Guix ffmpeg-8.x or libva-2.24 in /gnu/store" >&2
+  exit 1
+fi
+c_srcs=""
+for f in $(locations player/yt_glas_player.c) $(locations :proto_linux_dmabuf) $(locations :proto_presentation_time) $(locations :proto_viewporter) $(locations :proto_xdg_decoration) $(locations :proto_xdg_shell); do
+  case "$$f" in *.c) c_srcs="$$c_srcs $$f" ;; esac
+done
+HOME=$$(mktemp -d)
+export HOME ZIG_GLOBAL_CACHE_DIR="$$HOME/zig" ZIG_LOCAL_CACHE_DIR="$$HOME/zig-local"
+trap 'rm -rf "$$HOME"' EXIT
+CORE_OBJ="$$HOME/playback_core_cabi.o"
+{zig} build-obj -target aarch64-linux-gnu.2.38 -OReleaseSafe \
+  -femit-bin="$$CORE_OBJ" \
+  --dep playback_core_malm \
+  -Mroot=$(location src/player_core_abi.zig) \
+  --dep malm_rt \
+  -Mplayback_core_malm=$(location :playback_core_zig) \
+  -Mmalm_rt=$(location :player_malm_rt_zig)
+{zig} cc -target aarch64-linux-gnu.2.38 -O2 -Wall -Wextra -Wno-unused-parameter \
+  -I$(RULEDIR) \
+  -Iprojects/yt-glas/player \
+  -I"$$FF_PREFIX/include" \
+  -I"$$VA_PREFIX/include" \
+  -I"{pw}/include/pipewire-0.3" -I"{pw}/include/spa-0.2" \
+  -I"{wl}/include" \
+  -I"{xkb}/include" \
+  $$c_srcs "$$CORE_OBJ" \
+  -Wl,--dynamic-linker={glibc}/ld-linux-aarch64.so.1 \
+  -L"$$FF_PREFIX/lib" -Wl,-rpath,"$$FF_PREFIX/lib" \
+  -L"$$VA_PREFIX/lib" -Wl,-rpath,"$$VA_PREFIX/lib" \
+  -L"{pw}/lib" -Wl,-rpath,"{pw}/lib" \
+  -L"{wl}/lib" -Wl,-rpath,"{wl}/lib" \
+  -L"{xkb}/lib" -Wl,-rpath,"{xkb}/lib" \
+  -lavformat -lavcodec -lavutil -lswresample \
+  -lva -lva-drm \
+  -lpipewire-0.3 -lwayland-client -lxkbcommon -lm -lpthread \
+  -o $@
+""".format(
+        zig = GUIX_PATHS["zig"],
+        glibc = _GLIBC_LIB,
+        pw = _PIPEWIRE_PREFIX,
+        wl = _WAYLAND_PREFIX,
+        xkb = _XKB_PREFIX,
+    ),
+    executable = True,
+    local = True,
+    message = "Building native yt-glas-player (Malm Z3 core + VA-API DMA-BUF + Wayland + PipeWire)",
+    tags = [
+        "apple-m1",
+        "local",
+    ],
+)
+
+write_file(
+    name = "player_binary_check_sh",
+    out = "player_binary_check.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'test -x "$1"',
+        # Usage check returns exit code 2 without touching Wayland or AVD hardware.
+        'rc=0; "$1" >/dev/null 2>&1 || rc=$?',
+        'test "$rc" -eq 2',
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "player_binary_test",
+    size = "small",
+    srcs = [":player_binary_check_sh"],
+    args = ["$(location :yt-glas-player)"],
+    data = [":yt-glas-player"],
+    tags = [
+        "apple-m1",
+        "local",
+    ],
+)
+
+snabb_test(
+    name = "cli_integration_test",
+    args = ["$(rootpath :yt-glas)"],
+    data = [":yt-glas"] + glob(["fixtures/*.json"]),
+    main = "test/cli_integration_test.clj",
+)
+
+zig_fmt_test(
+    paths = ["src"],
+    srcs = glob(["src/*.zig"]),
+)
+
+snabb_only_test()
+
+test_hygiene_test()
