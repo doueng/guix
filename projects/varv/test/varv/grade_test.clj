@@ -110,3 +110,48 @@
                      (finally (fs/delete-tree root)))))
                :fast 60
                :reach #{:rolled-over :rolled-over-twice :last-words-before-a-rollover}))
+
+(deftest property-swapped-judge-cancels-position-bias-and-tracks-verbosity
+  (props/check "order-swapped judging and verbosity accounting" 80
+               (prop/for-all [raw-a-first (gen/elements [:A :B :tie])
+                              raw-b-first (gen/elements [:A :B :tie])
+                              orig-len (gen/choose 0 400)
+                              replay-len (gen/choose 0 400)]
+                 (let [orig {:final (apply str (repeat orig-len "a"))}
+                       repl {:final (apply str (repeat replay-len "b"))}
+                       seen (atom [])
+                       ask (fn [_ _ input]
+                             (let [n (count (swap! seen conj input))
+                                   raw (if (= 1 n) raw-a-first raw-b-first)]
+                               (str "Pass " n ".\nVERDICT: " (name raw))))
+                       res (grade/judge "fix bug" orig repl {:ask ask})
+                       v1 (case raw-a-first :A :worse :B :better :tie :same)
+                       v2 (case raw-b-first :A :better :B :worse :tie :same)
+                       agree? (= v1 v2)]
+                   (props/reached! :agreed (and agree? (not= :same v1)))
+                   (props/reached! :position-bias-flipped (and (not agree?) (not= :same v1) (not= :same v2)))
+                   (props/reached! :winner-longer (true? (get-in res [:verbosity :winner-longer?])))
+                   (props/reached! :winner-shorter (false? (get-in res [:verbosity :winner-longer?])))
+                   (and (= 2 (count @seen))
+                        (= :swapped (:order res))
+                        (= (not agree?) (:order-flip? res))
+                        (= (if agree? v1 :same) (:verdict res))
+                        (= orig-len (get-in res [:verbosity :original-chars]))
+                        (= replay-len (get-in res [:verbosity :replay-chars])))))
+               :fast 80
+               :reach #{:agreed :position-bias-flipped :winner-longer :winner-shorter}))
+
+(deftest blinding-leaks-and-intention-to-treat-summary
+  (is (empty? (grade/blinding-leaks {:prompt "Fix the status line." :arm "trimmed" :init "/tmp/a.clj" :cwd "/work/app"})))
+  (is (= [{:field :arm :term "candidate"}
+          {:field :init :term "eval"}
+          {:field :prompt :term "rubric"}]
+         (grade/blinding-leaks {:prompt "Score against rubric." :arm "candidate-1" :init "/var/tmp/varv-eval/init.clj"})))
+  (let [m {:calls 1 :sh 0 :shell-share [0 1] :errors 0 :input 1000 :output 100 :minutes 0.1 :final "ok"}
+        md (grade/report {"W1/a" {:state :graded
+                                  :data {:arm "a" :trace "/tmp/W1" :original m :original-wf "done" :replay m :wf "done"
+                                         :blocked 0 :negative-control? true :blinding-leaks [{:field :arm :term "eval"}]
+                                         :judge {:verdict :same :order-flip? true :verbosity {:winner-longer? nil}}}}
+                          "W2/a" {:state :failed :data {:arm "a" :reason :lost}}})]
+    (is (str/includes? md "| arm | assigned | graded | non-graded | order flips | winner longer | neg-ctrl | leaks |"))
+    (is (str/includes? md "| a | 2 | 1 | 1 | 1 | - | 1 | 1 |"))))

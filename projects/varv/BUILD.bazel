@@ -252,6 +252,7 @@ VARV_TESTS = {
     "env_test": ([":varv_tools", ":vendor_quint"], VARV_INIT),
     "eval_test": ([":varv_eval"], ["bin/wf"] + VARV_PRINCIPLES),
     "final_test": ([":varv_base"], []),
+    "fixture_immutability_test": ([":varv_eval"], glob(["eval/**"]) + VARV_PRINCIPLES),
     "followups_mbt_test": ([":varv_model", ":vendor_quint"], ["verify/quint/followups.qnt"]),
     "fork_test": ([":varv_eval"], []),
     "frontend_test": ([":varv_notify"], []),

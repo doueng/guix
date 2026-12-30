@@ -117,12 +117,13 @@
     (run-locked! out dirs arms retry repo model run-item grade opts)))
 
 (defn -main [out & args]
-  (let [{:keys [arms dirs retry]}
+  (let [{:keys [arms dirs retry negative-control?]}
         (loop [[a v & more :as as] args o {:arms {} :dirs []}]
           (cond (empty? as) o
                 (= "--arm" a) (let [[k init] (str/split v #"=" 2)] (recur more (assoc-in o [:arms k] (str (fs/absolutize init)))))
                 (= "--retry" a) (recur (rest as) (assoc o :retry true))
+                (= "--negative-control" a) (recur (rest as) (assoc o :negative-control? true))
                 :else (recur (rest as) (update o :dirs conj a))))]
-    (let [md (grade/report (run-batch! out dirs arms {:retry retry}))]
+    (let [md (grade/report (run-batch! out dirs arms {:retry retry :negative-control? negative-control?}))]
       (spit (str (fs/path out "report.md")) md)
       (println md))))
