@@ -418,7 +418,7 @@
 (def ^:private row-keys
   "What the page shows of a thread in the list (app.cljs row-view and the
   thread's header). The thread's own request brings the rest."
-  [:id :title :line :status :execution :unread :updated-at :came-back :model :final-preview :now])
+  [:id :title :line :status :execution :unread :updated-at :came-back :model :final-preview :now :goal :item-key])
 
 (defn- light-list
   [answer]
@@ -427,7 +427,7 @@
         trim-items (fn [items]
                      (mapv (fn [{:keys [item] :as it}]
                              (assoc (select-keys it [:kind :id :thread :thread-title :text])
-                                    :item (select-keys item [:stopped :severity :why :brief :evidence :due :imported :by])))
+                                    :item (select-keys item [:kind :stopped :severity :why :brief :evidence :due :imported :by :revision :evidence-sha])))
                            items))]
     (-> answer
         (update :sections (fn [ss] (mapv (fn [s] (update s :threads #(mapv row %))) ss)))
