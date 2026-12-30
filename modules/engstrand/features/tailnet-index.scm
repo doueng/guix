@@ -80,11 +80,16 @@
     #~(begin
         (use-modules (ice-9 popen) (ice-9 rdelim) (srfi srfi-1))
         (let* ((urls '#$(map cadr %tailnet-sites))
+               (cacert (or (getenv "CURL_CA_BUNDLE")
+                           (getenv "SSL_CERT_FILE")
+                           (and (file-exists? "/etc/ssl/certs/ca-certificates.crt")
+                                "/etc/ssl/certs/ca-certificates.crt")))
                (pipe (apply open-pipe* OPEN_READ #$(file-append curl "/bin/curl")
-                            "--parallel" "--parallel-max" "16" "--silent"
-                            "--max-time" "8" "--write-out" "%{url} %{http_code}\n"
-                            (append-map (lambda (url) (list "--output" "/dev/null" url))
-                                        urls)))
+                            (append (if cacert (list "--cacert" cacert) '())
+                                    (list "--parallel" "--parallel-max" "16" "--silent"
+                                          "--max-time" "8" "--write-out" "%{url} %{http_code}\n")
+                                    (append-map (lambda (url) (list "--output" "/dev/null" url))
+                                                urls))))
                (codes (let loop ((acc '()))
                         (let ((line (read-line pipe)))
                           (if (eof-object? line)

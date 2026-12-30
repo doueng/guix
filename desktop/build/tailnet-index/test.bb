@@ -25,7 +25,9 @@
   (let [dir (str (fs/create-temp-dir {:prefix "tailnet-index"}))
         started (quot (System/currentTimeMillis) 1000)]
     (try
-      (shell "guile" "--no-auto-compile" probe dir)
+      ;; Run without user SSL_CERT_FILE/CURL_CA_BUNDLE to match root Shepherd's environment.
+      (shell {:env {"PATH" (or (System/getenv "PATH") "/run/current-system/profile/bin")}}
+             "guile" "--no-auto-compile" probe dir)
       (let [{:keys [checked codes]} (json/parse-string (slurp (str dir "/status.json")) true)
             codes (update-keys codes (comp str symbol))]
         (when-not (<= started checked (+ started 60)) (fail "checked" checked "not now"))
