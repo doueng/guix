@@ -11,6 +11,8 @@
 #include <string.h>
 #include <time.h>
 #include <vulkan/vulkan.h>
+#include <unistd.h>
+#include "glas_wl.h"
 
 #define VK_CHECK(expr) do { \
     VkResult _r = (expr); \
@@ -70,11 +72,16 @@ static uint32_t find_mem_type(const VkPhysicalDeviceMemoryProperties *mp, uint32
 static VkResult create_host_buffer(
     VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp,
     VkDeviceSize size, VkBufferUsageFlags usage,
-    VkBuffer *out_buf, VkDeviceMemory *out_mem, const void *init_data
+    VkBuffer *out_buf, VkDeviceMemory *out_mem, const void *init_data, int export_dmabuf
 ) {
     if (size == 0) size = 64;
+    VkExternalMemoryBufferCreateInfo ebci = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
     VkBufferCreateInfo bci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext = export_dmabuf ? &ebci : NULL,
         .size = size,
         .usage = usage,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
@@ -86,8 +93,13 @@ static VkResult create_host_buffer(
     uint32_t mt = find_mem_type(mp, mr.memoryTypeBits,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (mt == UINT32_MAX) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    VkExportMemoryAllocateInfo emai = {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
     VkMemoryAllocateInfo mai = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = export_dmabuf ? &emai : NULL,
         .allocationSize = mr.size,
         .memoryTypeIndex = mt,
     };
@@ -107,9 +119,12 @@ static VkResult create_host_buffer(
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "usage: %s <vello_glyph.spv> <scene.bin> <out_rgba.bin>\n", argv[0]);
+        fprintf(stderr, "usage: %s <vello_glyph.spv> <scene.bin> <out_rgba.bin> [--wayland [scroll_frames [win_h]]]\n", argv[0]);
         return 2;
     }
+    int wayland = argc > 4 && !strcmp(argv[4], "--wayland");
+    int wl_steps = (wayland && argc > 5) ? atoi(argv[5]) : 0;
+    uint32_t wl_win_h = (wayland && argc > 6) ? (uint32_t)atoi(argv[6]) : 1000;
     size_t spv_len = 0, scene_len = 0;
     uint8_t *spv = read_file(argv[1], &spv_len);
     uint8_t *scene = read_file(argv[2], &scene_len);
@@ -189,10 +204,13 @@ int main(int argc, char **argv) {
         .queueCount = 1,
         .pQueuePriorities = &prio,
     };
+    const char *dev_exts[2] = { "VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf" };
     VkDeviceCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &qci,
+        .enabledExtensionCount = wayland ? 2u : 0u,
+        .ppEnabledExtensionNames = dev_exts,
     };
     VkDevice dev = VK_NULL_HANDLE;
     VK_CHECK(vkCreateDevice(phys, &dci, NULL, &dev));
@@ -204,11 +222,11 @@ int main(int argc, char **argv) {
 
     VkBuffer seg_buf, run_buf, tile_buf, read_buf;
     VkDeviceMemory seg_mem, run_mem, tile_mem, read_mem;
-    VK_CHECK(create_host_buffer(dev, &mp, seg_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &seg_buf, &seg_mem, seg_ptr));
-    VK_CHECK(create_host_buffer(dev, &mp, run_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &run_buf, &run_mem, run_ptr));
-    VK_CHECK(create_host_buffer(dev, &mp, tile_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &tile_buf, &tile_mem, tile_ptr));
+    VK_CHECK(create_host_buffer(dev, &mp, seg_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &seg_buf, &seg_mem, seg_ptr, 0));
+    VK_CHECK(create_host_buffer(dev, &mp, run_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &run_buf, &run_mem, run_ptr, 0));
+    VK_CHECK(create_host_buffer(dev, &mp, tile_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &tile_buf, &tile_mem, tile_ptr, 0));
     VkDeviceSize fb_bytes = (VkDeviceSize)hdr.fb_w * (VkDeviceSize)hdr.fb_h * 4u;
-    VK_CHECK(create_host_buffer(dev, &mp, fb_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &read_buf, &read_mem, NULL));
+    VK_CHECK(create_host_buffer(dev, &mp, fb_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &read_buf, &read_mem, NULL, wayland));
 
     VkImageCreateInfo img_ci = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -423,6 +441,21 @@ int main(int argc, char **argv) {
     fclose(out);
     vkUnmapMemory(dev, read_mem);
 
+    int wl_rc = 0;
+    if (wayland) {
+        PFN_vkGetMemoryFdKHR get_fd = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(dev, "vkGetMemoryFdKHR");
+        VkMemoryGetFdInfoKHR gfi = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+            .memory = read_mem,
+            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        };
+        int dfd = -1;
+        VK_CHECK(get_fd(dev, &gfi, &dfd));
+        printf("[AGX GPU] exported frame as dma-buf fd (%ux%u, stride %u)\n", hdr.fb_w, hdr.fb_h, hdr.fb_w * 4u);
+        wl_rc = glas_wl_show(dfd, hdr.fb_w, hdr.fb_h, hdr.fb_w * 4u, wl_win_h, wl_steps);
+        close(dfd);
+    }
+
     vkDestroyFence(dev, fence, NULL);
     vkDestroyCommandPool(dev, cpool, NULL);
     vkDestroyDescriptorPool(dev, dpool, NULL);
@@ -441,5 +474,5 @@ int main(int argc, char **argv) {
     vkDestroyInstance(inst, NULL);
     free(spv);
     free(scene);
-    return 0;
+    return wl_rc;
 }
