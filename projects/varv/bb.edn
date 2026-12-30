@@ -105,6 +105,10 @@
                              :requires ([varv.heavy])
                              :task (do (varv.heavy/reexec-held! (concat ["bb"] (some->> (System/getProperty "babashka.config") (vector "--config")) ["test:term-bombadil"] *command-line-args*))
                                        (apply (requiring-resolve 'varv.term-bombadil/-main) *command-line-args*))}
+         test:agent-page-bombadil {:doc "Bombadil stress-tests the 3-column Agent Page in live Tern (140x40 PTY) against a churning multi-project controller and checks test/bombadil/agent-page-tern.ts on every screen. Args: [--time S] [--seed N] [--keep]."
+                                   :task (apply (requiring-resolve 'varv.agent-page-bombadil/-main) *command-line-args*)}
+         test:agent-page-web-bombadil {:doc "Bombadil stress-tests the Agent Page web UI in headless Chrome (iPhone 390x844 FT paper + Laptop 1280x800 dark) against a throwaway multi-project controller and checks test/bombadil/agent-page-web.ts. Args: [--time S] [--mode phone|desktop|both] [--keep]."
+                                       :task (apply (requiring-resolve 'varv.agent-page-web-bombadil/-main) *command-line-args*)}
          test:host-live {:doc "varv super host run live without Emacs (T258): its own process, a controller in a temp XDG root starting a real Router and a Worker there on the real model (two short turns), Tern showing the answer; fails if anything but the daemon probe calls emacsclient. Slow and spends model turns, so not in make test."
                          :task (apply (requiring-resolve 'varv.host-live/-main) *command-line-args*)}
          test:tern-e2e {:doc "Tern's varv module end to end on a pty against a controller in a temp root: answer an ask, write to the Router as [tern], steer a Worker, follow its transcript, open a doc, show an image, land a notification's click on its ask and answer it by voice, mark read and unread, approve, dismiss, archive, cancel, resume, jjui and do not disturb. VARV_TERN names the binary, else this repo's bazel build of //projects/tern, else tern on PATH. Not in bb test. Args: [--keep]."
