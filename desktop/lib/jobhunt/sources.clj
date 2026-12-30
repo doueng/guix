@@ -126,8 +126,8 @@
     (let [line (hn-first-line text)
           parts (map str/trim (str/split line #"\s*\|\s*"))]
       (when (>= (count parts) 3)
-        (let [role (some #(when (re-find #"(?i)engineer|developer|swe\b" %) %) (rest parts))
-              loc (str/join "; " (filter #(re-find #"(?i)london|remote|onsite|on-site|hybrid|uk\b|europe|emea|\b[A-Z][a-z]+, [A-Z]{2}\b" %) (rest parts)))
+        (let [role (some #(when (re-find #"(?i)(?:engineer|developer|swe\b)" %) %) (rest parts))
+              loc (str/join "; " (filter #(re-find #"(?i)(?:london|remote|onsite|on-site|hybrid|uk\b|europe|emea|\b[A-Z][a-z]+, [A-Z]{2}\b)" %) (rest parts)))
               full (html->text text)]
           {:company (first parts)
            :role (or role (second parts))

@@ -825,14 +825,12 @@ const Compiler = struct {
         var branches: std.ArrayList(NodeIdx) = .empty;
         defer branches.deinit(self.alloc);
 
-        const saved_flags = self.flags;
         while (true) {
             const branch = try self.parseConcat(stop_at_paren);
             try branches.append(self.alloc, branch);
             self.skipComments();
             if (self.pos < self.src.len and self.src[self.pos] == '|') {
                 self.pos += 1;
-                self.flags = saved_flags;
                 continue;
             }
             break;
@@ -2640,6 +2638,36 @@ test "regex_engine unicode classes, nested class unions, inline flags, invalid u
         var re = try Compiled.compile(alloc, "(?ix) foo # comment\n bar", .{}, 64, null);
         defer re.deinit(alloc);
         try std.testing.expect(try re.match("FoObAr", 0, .full, &ov, 10000));
+    }
+
+    // Inline flags persist across '|' within their enclosing group (Java/Clojure Pattern semantics).
+    {
+        var re = try Compiled.compile(alloc, "(?i)london|remote|uk\\b", .{}, 64, null);
+        defer re.deinit(alloc);
+        try std.testing.expect(try re.match("London", 0, .find, &ov, 10000));
+        try std.testing.expect(try re.match("REMOTE", 0, .find, &ov, 10000));
+        try std.testing.expect(try re.match("UK", 0, .find, &ov, 10000));
+    }
+    {
+        var re = try Compiled.compile(alloc, "(?:(?i)foo|bar)baz", .{}, 64, null);
+        defer re.deinit(alloc);
+        try std.testing.expect(try re.match("FOObaz", 0, .full, &ov, 10000));
+        try std.testing.expect(try re.match("BARbaz", 0, .full, &ov, 10000));
+        try std.testing.expect(!try re.match("FOOBAZ", 0, .full, &ov, 10000));
+    }
+    {
+        var re = try Compiled.compile(alloc, "foo|(?i)bar|baz", .{}, 64, null);
+        defer re.deinit(alloc);
+        try std.testing.expect(!try re.match("FOO", 0, .full, &ov, 10000));
+        try std.testing.expect(try re.match("BAR", 0, .full, &ov, 10000));
+        try std.testing.expect(try re.match("BAZ", 0, .full, &ov, 10000));
+    }
+    {
+        var re = try Compiled.compile(alloc, "(?i)foo|(?-i)bar|baz", .{}, 64, null);
+        defer re.deinit(alloc);
+        try std.testing.expect(try re.match("FOO", 0, .full, &ov, 10000));
+        try std.testing.expect(!try re.match("BAR", 0, .full, &ov, 10000));
+        try std.testing.expect(!try re.match("BAZ", 0, .full, &ov, 10000));
     }
 
     {
