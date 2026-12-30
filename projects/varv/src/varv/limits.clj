@@ -158,7 +158,14 @@
 (defn label
   "The limit WINDOW as words: 5-hour limit, weekly limit, Opus limit, usage limit."
   [window]
-  (str (or window "usage") " limit"))
+  (let [w (cond (keyword? window) (name window)
+                (string? window) window
+                :else nil)
+        w (case (some-> w str/lower-case)
+            "five-hour" "5-hour"
+            "5h" "5-hour"
+            w)]
+    (str (or (not-empty w) "usage") " limit")))
 
 (defn model-family
   "Provider family keyword for MODEL string (:claude, :agy, :codex, :openrouter, :other)."

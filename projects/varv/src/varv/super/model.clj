@@ -2743,6 +2743,15 @@
        (remove #(or (< (count %) 3) (#{"the" "and" "for" "with" "that" "this" "from" "into"} %)))
        set))
 
+(defn- repo-label [repo subdir]
+  (let [base (when repo
+               (let [s (str/replace (str repo) #"/+$" "")
+                     i (str/last-index-of s "/")]
+                 (if (and i (< (inc i) (count s))) (subs s (inc i)) s)))]
+    (cond (and base subdir) (str base "/" subdir)
+          subdir subdir
+          :else (or base "repo"))))
+
 (defn stewardship-findings
   "Deterministic stewardship checks over STATE at NOW: stalled/troubled Workers,
   duplicate open items, and active Workers overlapping on the same repo/subdir."
@@ -2778,7 +2787,7 @@
                          :when (and repo (> (count ws) 1))]
                      {:kind :conflict :repo repo :subdir subdir
                       :workers (mapv :id ws) :threads (mapv :thread ws)
-                      :text (str (count ws) " active Workers share " (or subdir repo) ": " (str/join ", " (map :thread ws)))})]
+                      :text (str (count ws) " active Workers share " (repo-label repo subdir) ": " (str/join ", " (map :thread ws)))})]
      (vec (concat stalled-w dups conflicts)))))
 
 (defn digest-line
@@ -2820,6 +2829,26 @@
                            :else :idle)}
       paused (assoc :paused paused :line (str "Desk " (pause-line paused))))))
 
+(defn item-ref-label
+  "Human-readable reference for canonical item ID relative to CONTEXT-GOAL:
+  'I4' when in the same goal, 'G2·I4' when in another goal, else ID."
+  ([state id] (item-ref-label state id nil))
+  ([state id context-goal]
+   (if-let [r (item-record state id)]
+     (cond (and context-goal (= context-goal (:goal r)) (:item-key r)) (:item-key r)
+           (and (:goal r) (:item-key r)) (str (:goal r) "·" (:item-key r))
+           :else id)
+     id)))
+
+(defn meaningful-gates
+  "Return GATES when REVIEW? is true or at least one gate has actually run
+  (:pass or :fail); otherwise nil so unrun 'check ? verify ? review ?' noise
+  never clutters non-review asks."
+  [gates review?]
+  (when (and (seq gates)
+             (or review? (some #(#{:pass :fail} (some-> (:status %) keyword)) gates)))
+    gates))
+
 (defn- ready-view-with
   [state blocks now policy]
   (let [items (for [f (vals (:followups state))
@@ -2834,7 +2863,8 @@
                  :title (:title f) :why (:why f) :brief (:brief f)
                  :severity (:severity f) :by (:by f) :evidence (:evidence f)
                  :due (followup-due? f now) :filed-at (:filed-at f) :seq (:seq f)
-                 :blocks blks :blocking-count (count blks)
+                 :blocks blks :blocks-labels (mapv #(item-ref-label state % (:goal f)) blks)
+                 :blocking-count (count blks)
                  :project (:project f) :workflow (:workflow f)})]
     (vec (sort-by (fn [it] [(- (:blocking-count it)) (if (:goal it) 0 1) (severity-rank (:severity it) 9) (:seq it)])
                   items))))
@@ -2863,7 +2893,7 @@
     :calm? / :calm-line / :counts / :digest / :stewardship / :desk"
   ([state] (queue state (System/currentTimeMillis) nil))
   ([state now] (queue state now nil))
-  ([state now {:keys [policy gates-by-worker since]}]
+  ([state now {:keys [policy gates-by-worker diff-stat-by-ask since]}]
    (let [ix (index state)
          dix (dep-index state ix now policy)
          blocks (:blocks dix)
@@ -2894,7 +2924,8 @@
            {:kind :trouble :glyph "!" :id (str "trouble-" tid) :thread tid :worker (:id last-w)
             :goal (:goal t) :item-key (:item-key t) :label (item-label t)
             :title (:title t) :text reason :resumable? (boolean (or paused (and w (session-ended? w))))
-            :blocks blks :blocking-count (count blks) :urgency urgency :at-ms at-ms :updated-at (:updated-at t)})
+            :blocks blks :blocks-labels (mapv #(item-ref-label state % (:goal t)) blks)
+            :blocking-count (count blks) :urgency urgency :at-ms at-ms :updated-at (:updated-at t)})
 
          ;; 2. Open ask rows (questions/actions before reviews; ordered by cost of delay)
          ask-rows
@@ -2908,7 +2939,8 @@
                      urgency (cond (and (:stopped a) (not review?)) 1
                                    (not review?) 2
                                    :else 4)
-                     gates (get gates-by-worker (or (:worker a) wid))]]
+                     gates (meaningful-gates (get gates-by-worker (or (:worker a) wid)) review?)
+                     ds (when review? (get diff-stat-by-ask (:id a)))]]
            (cond-> {:kind :ask :ask-kind ak :glyph (if review? "◆" "?")
                     :id (:id a) :ask (:id a) :thread tid :worker (or (:worker a) wid)
                     :goal (:goal t) :item-key (:item-key t) :label (item-label t)
@@ -2917,9 +2949,11 @@
                     :reversibility (:reversibility a)
                     :recommended (:recommended a)
                     :revision (:revision a) :evidence-sha (:evidence-sha a)
-                    :blocks blks :blocking-count (count blks)
+                    :blocks blks :blocks-labels (mapv #(item-ref-label state % (:goal t)) blks)
+                    :blocking-count (count blks)
                     :urgency urgency :at-ms (or (:opened-at a) 0) :updated-at (:updated-at t)}
-             (some? gates) (assoc :gates gates)))
+             (some? gates) (assoc :gates gates)
+             (some? ds) (assoc :diff-stat ds)))
 
          ;; 3. Proposed or due-again Desk goal plans
          open-plans (vec (filter #(plan-open? % now) (sort-by :seq (vals (:plans state)))))

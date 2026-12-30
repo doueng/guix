@@ -9,10 +9,12 @@
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [varv.limits :as limits]
             [varv.props :as props]
             [varv.super :as super]
             [varv.super.client :as client]
             [varv.super.model :as model]
+            [varv.super.workspace :as workspace]
             [varv.web :as web]
             [varv.workflow :as workflow]))
 
@@ -378,6 +380,22 @@
               later (+ t0 (* 20 24 3600 1000))
               q-later (model/queue (first st1) later {})]
           (is (= 1 (count (:ready q-later))) "loose items without a Goal log never vanish silently")))
+
+      (testing "UX & codec invariants: diff-stat parser, limits/label keywords, meaningful-gates anti-bloat, human blocks-labels"
+        (is (= {:files 2 :adds 37 :dels 4 :total 41 :summary "+37 −4"}
+               (workspace/parse-diff-stat "foo.clj | 30 ++++\nbar.clj | 11 ++--\n2 files changed, 37 insertions(+), 4 deletions(-)\n")))
+        (is (= {:files 1 :adds 1 :dels 0 :total 1 :summary "+1 −0"}
+               (workspace/parse-diff-stat "1 file changed, 1 insertion(+), 0 deletions(-)")))
+        (is (nil? (workspace/parse-diff-stat "0 changes")))
+        (is (= "5-hour limit" (limits/label :five-hour)))
+        (is (= "5-hour limit" (limits/label "5-hour")))
+        (is (= "weekly limit" (limits/label :weekly)))
+        (is (= "usage limit" (limits/label nil)))
+        (let [unrun [{:name "check" :status :unknown} {:name "verify" :status :unknown} {:name "review" :status :unknown}]
+              ran [{:name "check" :status :pass} {:name "verify" :status :unknown}]]
+          (is (nil? (model/meaningful-gates unrun false)) "unrun gates must not clutter non-review asks")
+          (is (= unrun (model/meaningful-gates unrun true)) "review asks always show gate status")
+          (is (= ran (model/meaningful-gates ran false)) "real pass/fail gates always surface")))
 
       (testing "Web/phone root serves unified Agent Page app and /api/super/queue serves canonical queue"
         (let [root-res (req :get "/")

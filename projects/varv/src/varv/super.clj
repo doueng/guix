@@ -608,6 +608,17 @@
                       [wid g]))))
           (:workers st))))
 
+(defn- diff-stat-by-ask
+  [st]
+  (into {}
+        (keep (fn [[aid a]]
+                (when (and (= :open (:state a)) (= :review (:kind a)) (:revision a))
+                  (let [w (get-in st [:workers (or (:worker a) (get-in st [:threads (:thread a) :worker]))])
+                        repo (or (:repo w) (:workspace w))]
+                    (when-let [ds (workspace/diff-stat repo (:revision a))]
+                      [aid ds])))))
+        (:asks st)))
+
 (defn- read-command
   [{:keys [db state] :as c} {:keys [command args]}]
   (let [st @state]
@@ -622,14 +633,30 @@
                   ;; ends in between would pass off an old message as the report.
                   (let [ws (of :workers :generation)
                         latest-w (or (some #(when (= (:worker t) (:id %)) %) ws) (last ws))
-                        gates (when-let [run (:wf-run latest-w)] (workflow/gate-summary (or (:wf-root c) (workflow/state-root)) run))
+                        asks0 (of :asks :seq)
+                        asks (mapv (fn [a]
+                                     (if (and (= :open (:state a)) (= :review (:kind a)) (:revision a))
+                                       (let [w (or (some #(when (= (:worker a) (:id %)) %) ws) latest-w)
+                                             ds (workspace/diff-stat (or (:repo w) (:workspace w)) (:revision a))]
+                                         (cond-> a ds (assoc :diff-stat ds)))
+                                       a))
+                                   asks0)
+                        has-review? (boolean (some #(and (= :open (:state %)) (= :review (:kind %))) asks))
+                        raw-gates (when-let [run (:wf-run latest-w)] (workflow/gate-summary (or (:wf-root c) (workflow/state-root)) run))
+                        gates (model/meaningful-gates raw-gates has-review?)
                         now ((:now c))
-                        pol (policy c)]
+                        pol (policy c)
+                        unmet (model/unmet-after st t)
+                        blks (model/blocks-of st id now pol)
+                        goal-title (when-let [gid (:goal t)] (get-in st [:goals gid :title]))]
                     (cond-> (assoc (with-final c st true (with-writing c st t))
-                                   :asks (of :asks :seq) :replies (of :replies :seq) :workers ws
+                                   :asks asks :replies (of :replies :seq) :workers ws
                                    :followups (model/followups-view st {:thread id :now now})
-                                   :unmet-after (model/unmet-after st t)
-                                   :blocks (model/blocks-of st id now pol))
+                                   :unmet-after unmet
+                                   :unmet-after-labels (mapv #(model/item-ref-label st % (:goal t)) unmet)
+                                   :blocks blks
+                                   :blocks-labels (mapv #(model/item-ref-label st % (:goal t)) blks))
+                      goal-title (assoc :goal-title goal-title)
                       gates (assoc :gates gates)
                       events (assoc :events (locking db (store/events db 0 id)))))))
       :followups (model/followups-view st (assoc args :now ((:now c))))
@@ -639,6 +666,7 @@
       :plans (vec (sort-by :seq (vals (:plans st))))
       :queue (model/queue st ((:now c)) {:policy (policy c)
                                          :gates-by-worker (gates-by-worker c st)
+                                         :diff-stat-by-ask (diff-stat-by-ask st)
                                          :since (:since args)})
       :events (locking db (store/events db (or (:after args) 0) (:thread args)))
       :cursor (locking db (store/last-seq db))
@@ -677,7 +705,9 @@
                            :backlog backlog
                            :fresh (or fresh 0)
                            :router {:enabled (not (false? (:router-enabled pol)))}}
-                    (:include-queue args) (assoc :queue (model/queue st now {:policy pol :gates-by-worker (gates-by-worker c st)}))
+                    (:include-queue args) (assoc :queue (model/queue st now {:policy pol
+                                                                             :gates-by-worker (gates-by-worker c st)
+                                                                             :diff-stat-by-ask (diff-stat-by-ask st)}))
                     (not compact?) (assoc :machine @(:machine c) :order (model/order sections))
                     compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))

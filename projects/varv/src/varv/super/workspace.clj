@@ -456,6 +456,44 @@
                :when (and (fs/directory? d) (retirable? st w))]
            {:workspace d :worker (:id w) :state (:state w) :repo (or (repo-of d) (:repo w))}))))
 
+(defn parse-diff-stat
+  "Parse the summary line of `jj diff --stat` into {:files :adds :dels :summary},
+  or nil when OUTPUT does not contain a summary line."
+  [output]
+  (when-let [s (some-> output str)]
+    (when-let [[_ files adds dels]
+               (re-find #"(\d+)\s+files?\s+changed,\s+(\d+)\s+insertions?\(\+\),\s+(\d+)\s+deletions?\(-\)" s)]
+      (let [f (parse-long files)
+            a (parse-long adds)
+            d (parse-long dels)]
+        {:files f :adds a :dels d :total (+ a d)
+         :summary (str "+" a " −" d)}))))
+
+(defonce ^:private diff-stat-cache (atom {}))
+
+(defn diff-stat
+  "Bounded cached diff summary {:files :adds :dels :total :summary} for REV in
+  REPO via `jj diff --ignore-working-copy -r REV --stat`. Returns nil when REPO
+  or REV is unavailable, never throwing."
+  [repo rev]
+  (when (and (string? repo) (not (str/blank? repo))
+             (string? rev) (not (str/blank? rev))
+             (fs/directory? repo))
+    (let [k [repo rev]
+          now (System/currentTimeMillis)
+          hit (get @diff-stat-cache k)]
+      (if (and hit (< (- now (:at hit)) 60000))
+        (:val hit)
+        (let [val (try
+                    (let [{:keys [exit out]} (p/shell {:dir repo :out :string :err :string :continue true}
+                                                      "jj" "--ignore-working-copy" "diff" "-r" rev "--stat")]
+                      (when (zero? exit) (parse-diff-stat out)))
+                    (catch Exception _ nil))]
+          (swap! diff-stat-cache (fn [m]
+                                   (let [m (if (> (count m) 128) {} m)]
+                                     (assoc m k {:at now :val val}))))
+          val)))))
+
 (def impl
   "The controller's default :launch steps for workspaces."
   {:workspace! workspace! :land! land! :advance! advance! :retire! retire!})
