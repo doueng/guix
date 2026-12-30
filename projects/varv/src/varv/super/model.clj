@@ -6,7 +6,7 @@
             [clojure.string :as str]))
 
 (def empty-state
-  {:counters {} :threads {} :workers {} :asks {} :replies {} :outbox {} :tokens {} :router {}})
+  {:counters {} :threads {} :workers {} :asks {} :replies {} :outbox {} :tokens {} :router {} :goals {} :plans {}})
 
 (defn- refuse [error & {:keys [message field] :as more}]
   (let [msg (or message
@@ -14,7 +14,8 @@
     (throw (ex-info msg (assoc (dissoc more :message) :error error)))))
 
 (def ^:private grants
-  {:router #{:thread! :start-worker! :steer! :cancel! :note! :milestone! :pause-ended! :file-followup! :triage-followups!}
+  {:router #{:thread! :start-worker! :steer! :cancel! :note! :milestone! :pause-ended! :file-followup! :triage-followups!
+             :goal! :update-goal! :close-goal! :reopen-goal! :plan-goal! :link-after! :assign-goal! :capture!}
    :worker #{:ask! :note! :milestone! :answered! :finish-worker! :file-followup!}
    :controller #{:promote-worker! :resume! :issue-token! :register-router! :outbox-sent! :outbox-acked! :outbox-dropped! :worker-running! :worker-prepared! :job-exited! :health! :machine-observed! :finish-worker! :landing-ended! :cancel-delivered! :effect-done! :timer-fired! :limit-hit! :pause-ended! :compact!}})
 
@@ -89,11 +90,24 @@
 
 (defmethod decide* :default [_ {:keys [command]}] (refuse :unknown-command :command command))
 
-(defmethod decide* :thread! [state {{:keys [title parent]} :args}]
+(declare goal-of normalize-after! check-no-cycle! next-goal-item-key)
+
+(defmethod decide* :thread! [state {{:keys [title parent goal item-key followup after]} :args}]
   (when (str/blank? title) (refuse :invalid :field :title))
   (when parent (thread-of state parent))
-  (let [id (next-id state :threads "T")]
-    {:events [{:kind :thread-created :thread id :data (cond-> {:id id :title title} parent (assoc :parent parent))}] :result id}))
+  (when goal (goal-of state goal))
+  (let [id (next-id state :threads "T")
+        after-vec (when (some? after) (normalize-after! state after))
+        _ (when (seq after-vec) (check-no-cycle! state id after-vec))
+        ikey (or item-key (when goal (next-goal-item-key state goal)))]
+    {:events [{:kind :thread-created :thread id
+               :data (cond-> {:id id :title title}
+                       parent (assoc :parent parent)
+                       goal (assoc :goal goal)
+                       ikey (assoc :item-key ikey)
+                       followup (assoc :followup followup)
+                       (seq after-vec) (assoc :after after-vec))}]
+     :result id}))
 
 (defn- open-asks [state thread]
   (into {} (filter (fn [[_ a]] (and (= thread (:thread a)) (= :open (:state a)))) (:asks state))))
@@ -214,6 +228,31 @@
 (def deadlines
   "How long a Worker may stay in a state, in ms, before the person is told."
   {:starting 600000 :cancelling 600000})
+
+(def phase-stall-ms
+  "Per-phase stall thresholds (ms) while a Worker is :working without waiting on
+  an open stopped ask. Overridable via policy :phase-stall-ms."
+  {:implement 2700000 :verify 1800000 :review 1200000 :investigate 1800000
+   :reproduce 1800000 :diagnose 1800000 :fix 2700000 :plan 1800000 :default 2700000})
+
+(defn stalled
+  "What to tell the person when working Worker W has stayed in its current wf
+  phase past POLICY's per-phase stall threshold at NOW (epoch ms), or nil.
+  Paused Workers and Workers waiting on an open stopped ask are not stalled."
+  ([state w now] (stalled state w now nil))
+  ([state w now policy]
+   (when (and w (= :working (:state w))
+              (nil? (:paused w))
+              (not (waiting? state w)))
+     (let [wf (get-in w [:health :workflow])
+           phase (some-> (:phase wf) keyword)
+           since (or (:phase-since wf) (get-in w [:health :since]) (:state-at w))
+           table (merge phase-stall-ms (:phase-stall-ms policy))
+           limit (get table phase (:default table))]
+       (when (and since limit (>= (- now since) limit))
+         (let [mins (quot (- now since) 60000)
+               label (if phase (name phase) "working")]
+           (format "%s has been in %s for %d minutes." (:id w) label mins)))))))
 
 (defn overdue
   "What to tell the person when Worker W has stayed past the deadline of the
@@ -1132,13 +1171,13 @@
         [resumed state] (if w (resuming-if-possible state cmd thread) [[] state])]
     (if w
       {:events (conj resumed {:kind :worker-steered :thread thread
-                 :data (cond-> {:id id :origin origin :text message :worker (:id w) :outbox (next-id state :outbox "o")
-                                :conversation (:conversation w)
-                                :mailbox-text (with-images (format "[%s from %s%s] %s" thread (name origin) (if (= :voice origin) ", dictated" "") message) origin images)}
-                         (not (false? (:router-enabled policy)))
-                         (merge (router-summary state (str (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)
-                                                           (case (count images) 0 "" 1 " (with a picture)" (str " (with " (count images) " pictures)")))
-                                                1)))})
+                              :data (cond-> {:id id :origin origin :text message :worker (:id w) :outbox (next-id state :outbox "o")
+                                             :conversation (:conversation w)
+                                             :mailbox-text (with-images (format "[%s from %s%s] %s" thread (name origin) (if (= :voice origin) ", dictated" "") message) origin images)}
+                                      (not (false? (:router-enabled policy)))
+                                      (merge (router-summary state (str (format "[routed to %s %s from %s] %s" thread (:id w) (name origin) message)
+                                                                        (case (count images) 0 "" 1 " (with a picture)" (str " (with " (count images) " pictures)")))
+                                                             1)))})
        :result {:thread thread :to (:id w)}}
       (do
         (when (false? (:router-enabled policy))
@@ -1171,7 +1210,7 @@
 (defn- followup-fields
   [m]
   (when-not (map? m) (refuse :invalid :field :followups :message "a follow-up is a map {:title :why :brief :severity}"))
-  (let [{:keys [title why brief severity evidence]} m
+  (let [{:keys [title why brief severity evidence goal project workflow]} m
         severity (some-> severity name keyword)
         title (str/trim (str title))]
     (when (or (str/blank? title) (str/includes? title "\n") (> (count title) ask-text-max))
@@ -1181,16 +1220,26 @@
     (when-not (some #{severity} followup-severities)
       (refuse :invalid :field :severity :message (str "follow-up " (pr-str title) " needs :severity, one of low, medium, high")))
     (cond-> {:title title :why (str/trim why) :brief (str/trim brief) :severity severity}
-      (not (str/blank? evidence)) (assoc :evidence (str/trim evidence)))))
+      (not (str/blank? evidence)) (assoc :evidence (str/trim evidence))
+      (not (str/blank? (str goal))) (assoc :goal (str/trim (str goal)))
+      (not (str/blank? (str project))) (assoc :project (str/trim (str project)))
+      workflow (assoc :workflow (keyword workflow)))))
 
 (defn- filings
   [state thread by ms & {:keys [imported]}]
   (let [n (get-in state [:counters :followups] 0)]
     (vec (map-indexed (fn [i m]
-                        {:kind :followup-filed :thread thread
-                         :data (cond-> (assoc (followup-fields m) :id (str "f" (+ n i 1)) :by by)
-                                 (str/starts-with? by "W") (assoc :worker by)
-                                 imported (assoc :imported true))})
+                        (let [fields (followup-fields m)
+                              goal (:goal fields)
+                              after (:after m)
+                              ikey (or (:item-key m) (when goal (next-goal-item-key state goal i)))]
+                          {:kind :followup-filed :thread thread
+                           :data (cond-> (assoc fields :id (str "f" (+ n i 1)) :by by)
+                                   (str/starts-with? by "W") (assoc :worker by)
+                                   ikey (assoc :item-key ikey)
+                                   (seq after) (assoc :after (vec after))
+                                   (:auto-start m) (assoc :auto-start true)
+                                   imported (assoc :imported true))}))
                       ms))))
 
 (defn- principal-label [principal]
@@ -1219,9 +1268,10 @@
             (refuse :duplicate :field :title :message (str "duplicate follow-up title " (pr-str (:title m)))))
           (recur more (conj seen k)))))))
 
-(defmethod decide* :file-followup! [state {{:keys [thread imported] :as args} :args :keys [principal]}]
-  (let [t (thread-of state thread)]
+(defmethod decide* :file-followup! [state {{:keys [thread imported goal after auto-start] :as args} :args :keys [principal]}]
+  (let [t (when thread (thread-of state thread))]
     (when (vector? principal)
+      (when-not t (refuse :no-such-thread :thread thread :message "only a running Worker files follow-ups on its thread"))
       (let [w (get-in state [:workers (second principal)])]
         (when-not (and (= (:id w) (:worker t)) (#{:starting :working} (:state w)))
           (refuse :no-active-worker :thread thread :message "only a running Worker files follow-ups on its thread"))
@@ -1229,7 +1279,14 @@
           (refuse :landing :worker (:id w) :message "cannot file follow-ups while your landing is queued"))
         (check-worker-filings! state (:id w) [(followup-fields args)])))
     (when (and imported (not= :owner principal)) (refuse :forbidden :field :imported))
-    (let [events (filings state thread (principal-label principal) [args] :imported imported)]
+    (when (and auto-start (not= :owner principal)) (refuse :forbidden :field :auto-start))
+    (let [goal (or goal (:goal t))
+          _ (when goal (goal-of state goal))
+          after-vec (when (some? after) (normalize-after! state after))
+          args' (cond-> args
+                  goal (assoc :goal goal)
+                  (seq after-vec) (assoc :after after-vec))
+          events (filings state thread (principal-label principal) [args'] :imported imported)]
       {:events events :result (get-in events [0 :data :id])})))
 
 (def ^:private triaged-states #{:accepted :dismissed})
@@ -1256,46 +1313,65 @@
 (defmethod decide* :triage-followups! [state {{:keys [ids to reason until after for]} :args :keys [principal]}]
   (let [to (some-> to name keyword)
         ids (followup-ids! state ids)
-        by (authority state principal for)]
+        by (authority state principal for)
+        after-vec (when (and (= :deferred to) (some? after))
+                    (if (string? after)
+                      (when (or (get-in state [:threads after]) (get-in state [:followups after]))
+                        [after])
+                      (try (normalize-after! state after) (catch clojure.lang.ExceptionInfo _ nil))))]
     (when (and (= :router principal) (nil? for))
       (refuse :invalid :field :for :message "the Router triages a follow-up for a message of the person's: pass :for, such as \"o12\""))
     (case to
       :dismissed nil
-      :deferred (when-not (if until (and (nil? after) (iso-date? until)) (and after (get-in state [:threads after])))
-                  (refuse :invalid :field :until
-                          :message "defer until a date (:until \"2026-12-20\") or until a thread's Worker finishes (:after \"T12\"), one of them"))
+      :deferred (do
+                  (when-not (if until (and (nil? after) (iso-date? until)) (seq after-vec))
+                    (refuse :invalid :field :until
+                            :message "defer until a date (:until \"2026-12-20\") or until a thread/item finishes (:after \"T12\"), one of them"))
+                  (doseq [id ids] (when (seq after-vec) (check-no-cycle! state id after-vec))))
       (refuse :invalid :field :to :message "triage :to :dismissed or :deferred; accepting starts a Worker (accept-followups!)"))
     {:events [{:kind :followup-triaged :thread (get-in state [:followups (first ids) :thread])
                :data (cond-> (merge {:ids ids :to to :by principal} by)
                        (and (= :dismissed to) (not (str/blank? reason))) (assoc :reason (str/trim reason))
                        until (assoc :until until)
-                       after (assoc :after after))}]
+                       (and (string? after) (= 1 (count after-vec))) (assoc :after (first after-vec))
+                       (and (sequential? after) (seq after-vec)) (assoc :after (vec after-vec)))}]
      :result ids}))
 
 (defn accept-plan
   "How accepting follow-ups IDS starts their Worker: {:ids :source :title
-  :brief}, the thread they came from, a title for a new thread and the brief,
-  the person's WORDS first, then each item. Refused like a triage when an id is
-  not still to triage."
+  :brief :goal :item-key :after :project :workflow}, the thread they came from
+  (if any), a title for a new thread and the brief, the person's WORDS first,
+  then each item. Refused like a triage when an id is not still to triage."
   [state ids words]
   (let [ids (followup-ids! state ids)
         fs (map #(get-in state [:followups %]) ids)
-        source (:thread (first fs))
-        t (get-in state [:threads source])
-        last-w (peek (:history t))]
-    {:ids ids :source source
-     :title (if (= 1 (count fs))
-              (:title (first fs))
-              (str (count fs) " follow-ups from " source ": " (:title (first fs))))
-     :brief (str/join "\n\n"
-                      (concat (remove str/blank? [words])
-                              [(str "Accepted follow-up" (when (next fs) "s") " from " source " (" (:title t) ")"
-                                    (when last-w (str ", whose last Worker was " last-w)) ":")]
-                              (for [{:keys [id title why brief severity evidence by]} fs]
-                                (str/join "\n" (remove nil? [(str id " (" (name severity) ", filed by " by "): " title)
-                                                             (str "Why: " why)
-                                                             brief
-                                                             (when evidence (str "Evidence: " evidence))])))))}))
+        f0 (first fs)
+        source (:thread f0)
+        t (when source (get-in state [:threads source]))
+        last-w (when t (peek (:history t)))
+        goal (or (:goal f0) (:goal t))
+        ikey (when (= 1 (count fs)) (:item-key f0))
+        after (vec (distinct (mapcat #(let [a (:after %)] (cond (string? a) [a] (sequential? a) a :else nil)) fs)))]
+    (cond-> {:ids ids :source source
+             :title (if (= 1 (count fs))
+                      (:title f0)
+                      (str (count fs) " follow-ups" (when source (str " from " source)) ": " (:title f0)))
+             :brief (str/join "\n\n"
+                              (concat (remove str/blank? [words])
+                                      [(str "Accepted follow-up" (when (next fs) "s")
+                                            (when source (str " from " source (when t (str " (" (:title t) ")"))))
+                                            (when last-w (str ", whose last Worker was " last-w)) ":")]
+                                      (for [{:keys [id title why brief severity evidence by]} fs]
+                                        (str/join "\n" (remove nil? [(str id " (" (name severity) ", filed by " by "): " title)
+                                                                     (str "Why: " why)
+                                                                     brief
+                                                                     (when evidence (str "Evidence: " evidence))])))))}
+      goal (assoc :goal goal)
+      ikey (assoc :item-key ikey)
+      (= 1 (count fs)) (assoc :followup (:id f0))
+      (seq after) (assoc :after after)
+      (:project f0) (assoc :project (:project f0))
+      (:workflow f0) (assoc :workflow (:workflow f0)))))
 
 (defmethod decide* :answered! [state {{:keys [thread reply]} :args}]
   (let [r (or (get-in state [:replies reply]) (refuse :no-such-reply :reply reply))]
@@ -1458,12 +1534,19 @@
 
 (defmethod fold* :machine-observed [state _] state)
 
-(defmethod fold* :thread-created [state {{:keys [id title parent]} :data :keys [seq]}]
+(defmethod fold* :thread-created [state {{:keys [id title parent goal item-key followup after]} :data :keys [seq]}]
   (-> state (bump :threads)
+      (cond-> (and goal item-key)
+        (update-in [:goals goal :item-counter]
+                   #(max (or % 0) (or (some-> (re-matches #"I(\d+)" (str item-key)) second parse-long) 0))))
       (assoc-in [:threads id] (cond-> {:id id :title title :resources #{} :worker nil :history []
                                        :asks-version seq :resolved-at nil :summary nil
                                        :milestone-seq seq}
-                                parent (assoc :parent parent)))))
+                                parent (assoc :parent parent)
+                                goal (assoc :goal goal)
+                                item-key (assoc :item-key item-key)
+                                followup (assoc :followup followup)
+                                (not-empty after) (assoc :after (vec after))))))
 
 (defn- add-summary
   [state thread {:keys [outbox conversation text]}]
@@ -1512,7 +1595,16 @@
         (update :asks #(into {} (map (fn [[aid a]] [aid (cond-> a (and (= id (:worker a)) (= :open (:state a))) (assoc :state :superseded))]) %)))
         (update :replies update-vals #(cond-> % (and (= id (:worker %)) (= :sent (:state %))) (assoc :state :closed)))
         (cond-> (not-empty (:followups state))
-          (update :followups update-vals #(cond-> % (and (= :deferred (:state %)) (= thread (:after %))) (assoc :due true))))
+          (update :followups update-vals
+                  (fn [f]
+                    (let [a (:after f)
+                          matched? (or (= thread a)
+                                       (and (sequential? a)
+                                            (some #(or (= thread %)
+                                                       (= (:followup t) %)
+                                                       (and (:goal t) (:item-key t) (= (str (:goal t) "·" (:item-key t)) %)))
+                                                  a)))]
+                      (cond-> f (and (= :deferred (:state f)) matched?) (assoc :due true))))))
         (cond-> (contains? #{id nil} (:worker t))
           (-> (assoc-in [:threads thread :worker] nil)
               (update-in [:threads thread :history] conj id)
@@ -1967,9 +2059,12 @@
                                                            (:health %) (update :health select-keys [:classification :problem]))))
                                         ws workers)))))
 
-(defmethod fold* :followup-filed [state {{:keys [id] :as f} :data :keys [thread seq at]}]
+(defmethod fold* :followup-filed [state {{:keys [id goal item-key] :as f} :data :keys [thread seq at]}]
   (-> state (bump :followups)
-      (assoc-in [:followups id] (assoc f :thread thread :seq seq :state :proposed :filed-at at))))
+      (cond-> (and goal item-key)
+        (update-in [:goals goal :item-counter]
+                   #(max (or % 0) (or (some-> (re-matches #"I(\d+)" (str item-key)) second parse-long) 0))))
+      (assoc-in [:followups id] (assoc f :thread thread :seq seq :state (if (:auto-start f) :waiting :proposed) :filed-at at))))
 
 (defmethod fold* :followup-triaged [state {{:keys [ids to by for reason until after into-thread into-worker]} :data :keys [seq at]}]
   (reduce (fn [state id]
@@ -1987,3 +2082,874 @@
     (-> state (assoc-in [:replies id :state] :answered)
         (cond-> (get-in state [:outbox (:outbox reply)]) (assoc-in [:outbox (:outbox reply) :state] :done))
         (set-states :asks (concat (keys (:picks reply)) (keys (:answers reply)) (keys (:approved reply))) :answered))))
+
+;; ---------------------------------------------------------------------------
+;; Goals, unified items ("part of -> goal", "after -> item"), Desk plans,
+;; two-week fade, stewardship, and the canonical Queue projection.
+;; ---------------------------------------------------------------------------
+
+(def fade-ms
+  "Two weeks in ms: an unaccepted proposed follow-up older than this folds into
+  one line of its goal's log instead of lingering in Ready to start."
+  (* 14 24 3600 1000))
+
+(def week-ms
+  "Seven days in ms, for 'Closed this week'."
+  (* 7 24 3600 1000))
+
+(defn goal-of
+  "Goal record ID in STATE, or a refusal."
+  [state id]
+  (or (get-in state [:goals id])
+      (refuse :no-such-goal :goal id :message (str "no goal " (pr-str id)))))
+
+(defn next-goal-item-key
+  "Next monotonic item key (I1, I2, ...) under goal GOAL in STATE, with optional OFFSET."
+  ([state goal] (next-goal-item-key state goal 0))
+  ([state goal offset]
+   (str "I" (+ (or (get-in state [:goals goal :item-counter]) 0) 1 offset))))
+
+(defn- canonical-item-id
+  "Resolve REF (a thread id T<n>, follow-up id f<n>, or goal-scoped key G<g>·I<i> / G<g>:I<i>)
+  to its live canonical item key in STATE: accepted follow-ups map to their
+  thread id so follow-up -> thread is one item all its life. Returns nil when unknown."
+  [state ref]
+  (when (string? ref)
+    (let [ref (str/trim ref)]
+      (cond
+        (get-in state [:threads ref]) ref
+        (get-in state [:followups ref])
+        (let [f (get-in state [:followups ref])]
+          (or (get-in f [:into :thread]) ref))
+        :else
+        (when-let [[_ g ik] (re-matches #"(G\d+)[·:./](I\d+)" ref)]
+          (or (some (fn [[tid t]] (when (and (= g (:goal t)) (= ik (:item-key t))) tid)) (:threads state))
+              (some (fn [[fid f]] (when (and (= g (:goal f)) (= ik (:item-key f))) (or (get-in f [:into :thread]) fid)))
+                    (:followups state))))))))
+
+(defn normalize-after!
+  "Normalize AFTER (a single ref string or sequence of ref strings) against STATE
+  into a distinct vector of valid item/thread/follow-up ids."
+  [state after]
+  (let [xs (cond (nil? after) []
+                 (string? after) [after]
+                 (sequential? after) (vec after)
+                 :else (refuse :invalid :field :after :message ":after must be an item id or vector of item ids"))]
+    (vec (distinct
+          (for [r xs]
+            (do
+              (when-not (and (string? r) (canonical-item-id state r))
+                (refuse :no-such-item :after r :message (str "no thread or item " (pr-str r) " for :after")))
+              (canonical-item-id state r)))))))
+
+(defn after-refs
+  "The canonical :after dependency ids of item X (thread or follow-up) in STATE."
+  [state x]
+  (let [a (:after x)
+        raw (cond (string? a) [a] (sequential? a) a :else nil)]
+    (vec (distinct (keep #(canonical-item-id state %) raw)))))
+
+(defn- item-record
+  [state cid]
+  (or (get-in state [:threads cid]) (get-in state [:followups cid])))
+
+(defn would-cycle?
+  "True when making ITEM-ID depend on AFTER-IDS in STATE would create a cycle
+  (including a self-loop)."
+  [state item-id after-ids]
+  (let [self (or (canonical-item-id state item-id) item-id)]
+    (loop [stack (vec after-ids) seen #{}]
+      (if (empty? stack)
+        false
+        (let [cur (peek stack)
+              more (pop stack)
+              cid (or (canonical-item-id state cur) cur)]
+          (cond (= cid self) true
+                (seen cid) (recur more seen)
+                :else (let [deps (when-let [r (item-record state cid)] (after-refs state r))]
+                        (recur (into more deps) (conj seen cid)))))))))
+
+(defn check-no-cycle!
+  [state item-id after-ids]
+  (when (would-cycle? state item-id after-ids)
+    (refuse :cycle :field :after :item item-id :after (vec after-ids)
+            :message (str "after link on " item-id " would create a dependency cycle"))))
+
+(defn item-done?
+  "Whether canonical item REF (thread, follow-up, or G·I) has finished as :done."
+  [state ref]
+  (when-let [cid (canonical-item-id state ref)]
+    (if-let [t (get-in state [:threads cid])]
+      (let [w (get-in state [:workers (or (:worker t) (peek (:history t)))])]
+        (or (= :done (:state w))
+            (and (some? (:resolved-at t)) (not (active-states (:state w))) (not= :failed (:state w)))))
+      false)))
+
+(defn unmet-after
+  "Canonical :after dependencies of item X in STATE that are not yet :done."
+  [state x]
+  (vec (remove #(item-done? state %) (after-refs state x))))
+
+(defn- item-state-of
+  "Derived state of a follow-up or thread in STATE at NOW (nobody sets a status)."
+  [state x now policy]
+  (if (contains? (:threads state) (:id x))
+    (let [tid (:id x)
+          ix (index state)
+          exec (execution-in state ix tid)
+          open (vec (open-asks-in ix tid))
+          w (get-in state [:workers (:worker x)])
+          last-w (get-in state [:workers (or (:worker x) (peek (:history x)))])
+          troubled? (or (= :failed exec)
+                        (boolean (and w (or (trouble w) (:paused w) (overdue w now) (stalled state w now policy)))))]
+      (cond
+        (some :stopped open) :needs-you
+        (seq open) :needs-you
+        troubled? :stopped
+        (#{:working :queued} exec) :running
+        (= :done exec) :done
+        (:resolved-at x) :done
+        (seq (unmet-after state x)) :waiting
+        :else :ready))
+    (let [st (:state x)]
+      (cond
+        (= :dismissed st) :dismissed
+        (and (= :accepted st) (get-in x [:into :thread]))
+        (if-let [t (get-in state [:threads (get-in x [:into :thread])])]
+          (item-state-of state t now policy)
+          :done)
+        (and (= :proposed st)
+             (let [filed (event-ms (:filed-at x))
+                   limit (* (or (:fade-days policy) 14) 24 3600 1000)]
+               (and filed (>= (- now filed) limit))))
+        :faded
+        (= :waiting st) (if (seq (unmet-after state x)) :waiting :ready)
+        (= :deferred st) (if (and (followup-due? x now) (empty? (unmet-after state x))) :ready :waiting)
+        (seq (unmet-after state x)) :waiting
+        :else :ready))))
+
+(defn faded?
+  "Whether proposed follow-up F has faded past the 2-week window at NOW."
+  ([f now] (faded? f now nil))
+  ([f now policy]
+   (boolean
+    (and (= :proposed (:state f))
+         (not (:auto-start f))
+         (let [filed (event-ms (:filed-at f))
+               limit (* (or (:fade-days policy) 14) 24 3600 1000)]
+           (and filed (>= (- now filed) limit)))))))
+
+(defn blocks-of
+  "Canonical ids of non-done, non-dismissed, non-faded items in STATE that wait
+  on TARGET-ID via :after."
+  ([state target-id] (blocks-of state target-id (System/currentTimeMillis) nil))
+  ([state target-id now policy]
+   (let [target (or (canonical-item-id state target-id) target-id)
+         live-threads (for [t (vals (:threads state))
+                            :let [st (item-state-of state t now policy)]
+                            :when (not= :done st)
+                            :when (some #{target} (after-refs state t))]
+                        (:id t))
+         live-fus (for [f (vals (:followups state))
+                        :when (not (get-in f [:into :thread]))
+                        :let [st (item-state-of state f now policy)]
+                        :when (not (#{:done :dismissed :faded} st))
+                        :when (some #{target} (after-refs state f))]
+                    (:id f))]
+     (vec (distinct (concat live-threads live-fus))))))
+
+(defn- item-label
+  "Compact human ref for an item: 'G4·I3' when under a goal, else 'loose'."
+  [x]
+  (if (and (:goal x) (:item-key x))
+    (str (:goal x) "·" (:item-key x))
+    (or (:goal x) "loose")))
+
+(defn auto-start-ready
+  "Follow-ups in STATE at NOW that the controller should start automatically:
+  1. Accepted :waiting items (from a goal plan or owner :auto-start) whose :after
+     dependencies are now all :done.
+  2. When POLICY enables :auto-start-rules ({:enabled true ...}), proposed
+     non-faded items matching the rule (e.g. :in-goal, :unguarded, :max-severity)."
+  [state now policy]
+  (let [rules (:auto-start-rules policy)
+        max-rank (severity-rank (or (:max-severity rules) :low) 2)
+        guarded? (fn [f] (or (= :high (:severity f))
+                             (boolean (re-find #"(?i)\b(make switch|make system|make home|biogate|push)\b"
+                                               (str (:title f) " " (:brief f))))))]
+    (vec (sort-by :seq
+                  (for [f (vals (:followups state))
+                        :when (not (get-in f [:into :thread]))
+                        :when (empty? (unmet-after state f))
+                        :when (or (and (= :waiting (:state f)) (:auto-start f))
+                                  (and (:enabled rules)
+                                       (= :proposed (:state f))
+                                       (not (faded? f now policy))
+                                       (or (not (:in-goal rules)) (some? (:goal f)))
+                                       (or (not (:unguarded rules)) (not (guarded? f)))
+                                       (<= (severity-rank (:severity f) 9) max-rank)))]
+                    f)))))
+
+;; --- Goal & Plan Commands (decide* / fold*) ---
+
+(defmethod decide* :goal! [state {{:keys [title done-when for]} :args :keys [principal]}]
+  (let [title (str/trim (str title))]
+    (when (or (str/blank? title) (str/includes? title "\n") (> (count title) ask-text-max))
+      (refuse :invalid :field :title :message (str "a goal's :title is one line of at most " ask-text-max " characters")))
+    (let [id (next-id state :goals "G")
+          by (authority state principal for)]
+      {:events [{:kind :goal-created
+                 :data (cond-> (merge {:id id :title title :by (principal-label principal)} by)
+                         (not (str/blank? (str done-when))) (assoc :done-when (str/trim (str done-when))))}]
+       :result id})))
+
+(defmethod decide* :update-goal! [state {{:keys [id title done-when for]} :args :keys [principal]}]
+  (goal-of state id)
+  (when (some? title)
+    (let [t (str/trim (str title))]
+      (when (or (str/blank? t) (str/includes? t "\n") (> (count t) ask-text-max))
+        (refuse :invalid :field :title :message (str "a goal's :title is one line of at most " ask-text-max " characters")))))
+  (let [by (authority state principal for)]
+    {:events [{:kind :goal-updated
+               :data (cond-> (merge {:id id :by (principal-label principal)} by)
+                       (some? title) (assoc :title (str/trim (str title)))
+                       (some? done-when) (assoc :done-when (str/trim (str done-when))))}]
+     :result id}))
+
+(defmethod decide* :close-goal! [state {{:keys [id reason for]} :args :keys [principal]}]
+  (let [g (goal-of state id)
+        by (authority state principal for)]
+    (if (= :closed (:state g))
+      {:events [] :result id}
+      {:events [{:kind :goal-closed
+                 :data (cond-> (merge {:id id :by (principal-label principal)} by)
+                         (not (str/blank? (str reason))) (assoc :reason (str/trim (str reason))))}]
+       :result id})))
+
+(defmethod decide* :reopen-goal! [state {{:keys [id for]} :args :keys [principal]}]
+  (let [g (goal-of state id)
+        by (authority state principal for)]
+    (if (= :active (:state g))
+      {:events [] :result id}
+      {:events [{:kind :goal-reopened :data (merge {:id id :by (principal-label principal)} by)}]
+       :result id})))
+
+(defmethod decide* :link-after! [state {{:keys [item after for]} :args :keys [principal]}]
+  (let [cid (or (canonical-item-id state item)
+                (refuse :no-such-item :item item :message (str "no thread or item " (pr-str item))))
+        after-vec (normalize-after! state after)
+        _ (check-no-cycle! state cid after-vec)
+        by (authority state principal for)
+        thread (when (get-in state [:threads cid]) cid)]
+    {:events [{:kind :after-linked :thread thread
+               :data (merge {:item cid :after after-vec :by (principal-label principal)} by)}]
+     :result {:item cid :after after-vec}}))
+
+(defmethod decide* :assign-goal! [state {{:keys [item goal for]} :args :keys [principal]}]
+  (let [cid (or (canonical-item-id state item)
+                (refuse :no-such-item :item item :message (str "no thread or item " (pr-str item))))
+        _ (when goal (goal-of state goal))
+        rec (item-record state cid)
+        ikey (when goal (if (= goal (:goal rec)) (:item-key rec) (next-goal-item-key state goal)))
+        by (authority state principal for)
+        thread (when (get-in state [:threads cid]) cid)]
+    {:events [{:kind :goal-assigned :thread thread
+               :data (cond-> (merge {:item cid :goal goal :by (principal-label principal)} by)
+                       ikey (assoc :item-key ikey))}]
+     :result {:item cid :goal goal :item-key ikey}}))
+
+(defn- validate-plan-items!
+  [state items]
+  (when-not (and (sequential? items) (seq items))
+    (refuse :invalid :field :items :message "a goal plan needs at least one item"))
+  (let [norm (mapv (fn [idx it]
+                     (when-not (map? it) (refuse :invalid :field :items :message "each plan item must be a map"))
+                     (let [ref (or (some-> (:ref it) str str/trim not-empty) (str "I" (inc idx)))
+                           title (str/trim (str (:title it)))
+                           brief (str/trim (str (or (:brief it) title)))
+                           why (str/trim (str (or (:why it) "Part of goal plan")))
+                           sev (or (some-> (:severity it) name keyword) :medium)
+                           after (let [a (:after it)]
+                                   (cond (nil? a) []
+                                         (string? a) [a]
+                                         (sequential? a) (mapv str a)
+                                         :else (refuse :invalid :field :after :message "plan item :after must be a ref or vector")))]
+                       (when (or (str/blank? title) (str/includes? title "\n") (> (count title) ask-text-max))
+                         (refuse :invalid :field :title :message (str "plan item " ref " needs a single-line :title")))
+                       (when-not (some #{sev} followup-severities)
+                         (refuse :invalid :field :severity :message (str "plan item " ref " has invalid :severity")))
+                       (cond-> {:ref ref :title title :brief brief :why why :severity sev :after (vec (distinct after))}
+                         (:project it) (assoc :project (str (:project it)))
+                         (:workflow it) (assoc :workflow (keyword (:workflow it)))
+                         (:needs-call it) (assoc :needs-call true))))
+                   (range) items)
+        refs (set (map :ref norm))]
+    (when (not= (count refs) (count norm))
+      (refuse :invalid :field :items :message "plan item :ref values must be distinct"))
+    (doseq [{:keys [ref after]} norm
+            dep after]
+      (when-not (or (refs dep) (canonical-item-id state dep))
+        (refuse :no-such-item :field :after :ref ref :dep dep
+                :message (str "plan item " ref " waits on unknown item " (pr-str dep)))))
+    ;; Cycle check within plan refs (DFS)
+    (let [adj (into {} (map (juxt :ref :after)) norm)]
+      (doseq [start (keys adj)]
+        (loop [stack (vec (adj start)) seen #{}]
+          (when (seq stack)
+            (let [cur (peek stack)
+                  more (pop stack)]
+              (when (= cur start)
+                (refuse :cycle :field :after :ref start :message (str "plan has a dependency cycle involving " start)))
+              (if (seen cur)
+                (recur more seen)
+                (recur (into more (filter refs (adj cur))) (conj seen cur))))))))
+    norm))
+
+(defmethod decide* :plan-goal! [state {{:keys [goal title done-when items for]} :args :keys [principal]}]
+  (when goal (goal-of state goal))
+  (let [title (str/trim (str (or title (when goal (get-in state [:goals goal :title])))))
+        _ (when (or (str/blank? title) (str/includes? title "\n") (> (count title) ask-text-max))
+            (refuse :invalid :field :title :message "a plan needs a single-line goal :title"))
+        clean-items (validate-plan-items! state items)
+        id (next-id state :plans "P")
+        by (authority state principal for)]
+    {:events [{:kind :plan-proposed
+               :data (cond-> (merge {:id id :title title :items clean-items :by (principal-label principal)} by)
+                       goal (assoc :goal goal)
+                       (not (str/blank? (str done-when))) (assoc :done-when (str/trim (str done-when))))}]
+     :result id}))
+
+(defmethod decide* :edit-plan! [state {{:keys [id title done-when items]} :args}]
+  (let [p (or (get-in state [:plans id]) (refuse :no-such-plan :plan id :message (str "no plan " (pr-str id))))]
+    (when-not (= :proposed (:state p))
+      (refuse :already-triaged :plan id :state (:state p) :message (str id " is already " (name (:state p)))))
+    (let [clean-items (when (some? items) (validate-plan-items! state items))]
+      (when (some? title)
+        (let [t (str/trim (str title))]
+          (when (or (str/blank? t) (str/includes? t "\n") (> (count t) ask-text-max))
+            (refuse :invalid :field :title :message "plan :title must be a single line"))))
+      {:events [{:kind :plan-updated
+                 :data (cond-> {:id id}
+                         (some? title) (assoc :title (str/trim (str title)))
+                         (some? done-when) (assoc :done-when (str/trim (str done-when)))
+                         clean-items (assoc :items clean-items))}]
+       :result id})))
+
+(defmethod decide* :dismiss-plan! [state {{:keys [id reason]} :args}]
+  (let [p (or (get-in state [:plans id]) (refuse :no-such-plan :plan id :message (str "no plan " (pr-str id))))]
+    (when-not (= :proposed (:state p))
+      (refuse :already-triaged :plan id :state (:state p) :message (str id " is already " (name (:state p)))))
+    {:events [{:kind :plan-dismissed
+               :data (cond-> {:id id} (not (str/blank? (str reason))) (assoc :reason (str/trim (str reason))))}]
+     :result id}))
+
+(defmethod decide* :accept-plan! [state {{:keys [id]} :args :keys [principal]}]
+  (let [p (or (get-in state [:plans id]) (refuse :no-such-plan :plan id :message (str "no plan " (pr-str id))))]
+    (when-not (= :proposed (:state p))
+      (refuse :already-triaged :plan id :state (:state p) :message (str id " is already " (name (:state p)))))
+    (let [goal-id (or (:goal p) (next-id state :goals "G"))
+          new-goal? (nil? (:goal p))
+          base-f (get-in state [:counters :followups] 0)
+          base-i (if new-goal? 0 (or (get-in state [:goals goal-id :item-counter]) 0))
+          ref->fid (into {} (map-indexed (fn [idx it] [(:ref it) (str "f" (+ base-f idx 1))]) (:items p)))
+          item-events (vec (map-indexed
+                            (fn [idx it]
+                              (let [fid (str "f" (+ base-f idx 1))
+                                    ikey (str "I" (+ base-i idx 1))
+                                    after-ids (mapv #(or (ref->fid %) (canonical-item-id state %) %) (:after it))
+                                    unmet? (boolean (some #(or (contains? (set (vals ref->fid)) %)
+                                                               (not (item-done? state %)))
+                                                          after-ids))]
+                                {:kind :followup-filed :thread nil
+                                 :data (cond-> {:id fid :title (:title it) :why (:why it) :brief (:brief it)
+                                                :severity (:severity it) :by (:by p)
+                                                :goal goal-id :item-key ikey :plan id}
+                                         (seq after-ids) (assoc :after after-ids)
+                                         (:project it) (assoc :project (:project it))
+                                         (:workflow it) (assoc :workflow (:workflow it))
+                                         (and (not (:needs-call it)) unmet?) (assoc :auto-start true))}))
+                            (:items p)))
+          ready-ids (vec (keep (fn [ev]
+                                 (let [d (:data ev)]
+                                   (when (and (empty? (:after d)) (not (:auto-start d))) (:id d))))
+                               item-events))
+          waiting-ids (vec (keep (fn [ev] (when (:auto-start (:data ev)) (:id (:data ev)))) item-events))
+          events (cond-> []
+                   new-goal? (conj {:kind :goal-created
+                                    :data (cond-> {:id goal-id :title (:title p) :by (principal-label principal)}
+                                            (:done-when p) (assoc :done-when (:done-when p)))})
+                   true (into item-events)
+                   true (conj {:kind :plan-accepted
+                               :data {:id id :goal goal-id :items (mapv #(get-in % [:data :id]) item-events)
+                                      :ready ready-ids :waiting waiting-ids}}))]
+      {:events events
+       :result {:id id :goal goal-id :items (mapv #(get-in % [:data :id]) item-events)
+                :ready ready-ids :waiting waiting-ids}})))
+
+(defmethod decide* :capture! [state {{:keys [text origin goal project workflow images]} :args :keys [id policy principal] :as cmd}]
+  (let [text (str/trim (str text))
+        origin (or (some-> origin keyword) :popup)]
+    (when (and (str/blank? text) (empty? images)) (refuse :invalid :field :text))
+    (when-not (say-origins origin) (refuse :invalid :field :origin))
+    (when goal (goal-of state goal))
+    (let [[thread _] (when-not (automatic-origins origin) (parse-handle text))
+          router-live? (and (not (false? (:router-enabled policy)))
+                            (some? (get-in state [:router :router :conversation])))]
+      (cond
+        ;; Explicit thread handle -> steer that thread via :say!
+        (and thread (get-in state [:threads thread]))
+        (decide* state (assoc cmd :command :say! :args {:text text :origin origin :images images}))
+
+        ;; Desk/Router is live -> queue to Desk
+        router-live?
+        (decide* state (assoc cmd :command :say! :args {:text text :origin origin :images images}))
+
+        ;; Desk is off -> capture lands directly as a Loose (or goal-attached) proposed item!
+        :else
+        (let [first-line (let [l (first (str/split-lines text))]
+                           (if (> (count l) ask-text-max) (str (subs l 0 (dec ask-text-max)) "…") l))
+              brief (if (seq images) (with-images text origin (image-paths! images)) text)
+              item (cond-> {:title first-line
+                            :why (str "Captured from " (name origin) " (Desk off)")
+                            :brief brief
+                            :severity :medium}
+                     goal (assoc :goal goal)
+                     project (assoc :project project)
+                     workflow (assoc :workflow (keyword workflow)))
+              events (filings state nil (principal-label principal) [item])
+              fid (get-in events [0 :data :id])]
+          {:events events
+           :result {:to (or goal :loose) :followup fid :captured true}})))))
+
+(defmethod fold* :goal-created [state {{:keys [id title done-when by]} :data :keys [seq at]}]
+  (-> state (bump :goals)
+      (assoc-in [:goals id] (cond-> {:id id :title title :state :active :by by
+                                     :created-at at :seq seq :item-counter 0 :log []}
+                              done-when (assoc :done-when done-when)))))
+
+(defmethod fold* :goal-updated [state {{:keys [id title done-when]} :data}]
+  (update-in state [:goals id]
+             (fn [g] (cond-> g
+                       (some? title) (assoc :title title)
+                       (some? done-when) (assoc :done-when done-when)))))
+
+(defmethod fold* :goal-closed [state {{:keys [id reason]} :data :keys [at]}]
+  (update-in state [:goals id]
+             (fn [g] (cond-> (assoc g :state :closed :closed-at at)
+                       reason (assoc :close-reason reason)))))
+
+(defmethod fold* :goal-reopened [state {{:keys [id]} :data}]
+  (update-in state [:goals id] #(-> (assoc % :state :active) (dissoc :closed-at :close-reason))))
+
+(defmethod fold* :after-linked [state {{:keys [item after]} :data}]
+  (cond
+    (get-in state [:threads item]) (assoc-in state [:threads item :after] (vec after))
+    (get-in state [:followups item]) (assoc-in state [:followups item :after] (vec after))
+    :else state))
+
+(defmethod fold* :goal-assigned [state {{:keys [item goal item-key]} :data}]
+  (let [state (if (and goal item-key)
+                (update-in state [:goals goal :item-counter]
+                           #(max (or % 0) (or (some-> (re-matches #"I(\d+)" (str item-key)) second parse-long) 0)))
+                state)
+        patch (fn [m] (if goal (assoc m :goal goal :item-key item-key) (dissoc m :goal :item-key)))]
+    (cond
+      (get-in state [:threads item]) (update-in state [:threads item] patch)
+      (get-in state [:followups item]) (update-in state [:followups item] patch)
+      :else state)))
+
+(defmethod fold* :plan-proposed [state {{:keys [id] :as p} :data :keys [seq at]}]
+  (-> state (bump :plans)
+      (assoc-in [:plans id] (assoc p :state :proposed :seq seq :proposed-at at))))
+
+(defmethod fold* :plan-updated [state {{:keys [id title done-when items]} :data}]
+  (update-in state [:plans id]
+             (fn [p] (cond-> p
+                       (some? title) (assoc :title title)
+                       (some? done-when) (assoc :done-when done-when)
+                       items (assoc :items items)))))
+
+(defmethod fold* :plan-dismissed [state {{:keys [id reason]} :data :keys [at]}]
+  (update-in state [:plans id]
+             (fn [p] (cond-> (assoc p :state :dismissed :triaged-at at)
+                       reason (assoc :reason reason)))))
+
+(defmethod fold* :plan-accepted [state {{:keys [id goal items]} :data :keys [at]}]
+  (-> state
+      (update-in [:plans id] assoc :state :accepted :goal goal :accepted-items items :triaged-at at)
+      (update-in [:goals goal :log] (fnil conj [])
+                 {:at at :kind :plan-accepted
+                  :text (str "Desk proposed " (count items) " items. Accepted.")})))
+
+;; --- Views: Goal map, Goal detail (NOW/NEXT/LATER waves), Ready, Stewardship, Digest, Queue ---
+
+(defn- unified-items
+  "All canonical items in STATE at NOW: every thread plus every follow-up that
+  has not been accepted into a thread (an accepted follow-up lives on as its
+  thread — same item all its life)."
+  [state now policy]
+  (let [ix (index state)
+        t-items (for [t (sort-by (comp id-order :id) (vals (:threads state)))
+                      :let [tid (:id t)
+                            w (get-in state [:workers (or (:worker t) (peek (:history t)))])
+                            st (item-state-of state t now policy)
+                            unmet (unmet-after state t)
+                            blocks (blocks-of state tid now policy)
+                            open (vec (open-asks-in ix tid))]]
+                  {:id tid :kind :thread :thread tid :followup (:followup t)
+                   :goal (:goal t) :item-key (:item-key t) :label (item-label t)
+                   :title (:title t) :state st :after (after-refs state t) :unmet-after unmet
+                   :blocks blocks :blocking-count (count blocks)
+                   :worker (:id w) :worker-state (:state w) :landed (:landed w)
+                   :asks open :unread (unread? t) :updated-at (:updated-at t)
+                   :summary (:summary t) :model (:model w) :workflow (:workflow w)})
+        f-items (for [f (sort-by :seq (vals (:followups state)))
+                      :when (not (get-in f [:into :thread]))
+                      :let [fid (:id f)
+                            st (item-state-of state f now policy)
+                            unmet (unmet-after state f)
+                            blocks (blocks-of state fid now policy)]]
+                  {:id fid :kind :followup :thread (:thread f) :followup fid
+                   :goal (:goal f) :item-key (:item-key f) :label (item-label f)
+                   :title (:title f) :state st :after (after-refs state f) :unmet-after unmet
+                   :blocks blocks :blocking-count (count blocks)
+                   :severity (:severity f) :by (:by f) :why (:why f) :brief (:brief f)
+                   :evidence (:evidence f) :filed-at (:filed-at f) :auto-start (boolean (:auto-start f))
+                   :due (followup-due? f now) :until (:until f) :project (:project f) :workflow (:workflow f)})]
+    (vec (concat t-items f-items))))
+
+(defn- wave-depth
+  "Topological wave depth of item ID within GOAL-ITEMS: 0 = NOW, 1 = NEXT, >=2 = LATER."
+  [by-id id]
+  (letfn [(depth [cur seen]
+            (if (seen cur)
+              0
+              (let [it (get by-id cur)
+                    deps (filter by-id (:after it))]
+                (if (empty? deps)
+                  0
+                  (inc (apply max (map #(depth % (conj seen cur)) deps)))))))]
+    (depth id #{})))
+
+(defn goal-view
+  "Detailed view of Goal GOAL-ID in STATE at NOW: its items, NOW/NEXT/LATER
+  waves computed from :after, square strip, counts, and event/fade log."
+  ([state goal-id] (goal-view state goal-id (System/currentTimeMillis) nil))
+  ([state goal-id now] (goal-view state goal-id now nil))
+  ([state goal-id now policy]
+   (when-let [g (get-in state [:goals goal-id])]
+     (let [all-its (filterv #(= goal-id (:goal %)) (unified-items state now policy))
+           active-its (filterv #(not (#{:dismissed :faded} (:state %))) all-its)
+           by-id (into {} (map (juxt :id identity)) active-its)
+           key-of (fn [ref] (or (:item-key (get by-id ref)) ref))
+           with-wave (mapv (fn [it]
+                             (let [d (wave-depth by-id (:id it))
+                                   wave (cond (zero? d) :now (= 1 d) :next :else :later)]
+                               (assoc it :wave wave
+                                      :after-keys (mapv key-of (:after it))
+                                      :unmet-keys (mapv key-of (:unmet-after it)))))
+                           (sort-by #(or (some-> (re-matches #"I(\d+)" (str (:item-key %))) second parse-long) 999999)
+                                    active-its))
+           counts (frequencies (map :state with-wave))
+           done-n (counts :done 0)
+           moving-n (+ done-n (counts :running 0) (counts :needs-you 0) (counts :stopped 0))
+           total (count with-wave)
+           faded-log (for [it all-its :when (= :faded (:state it))]
+                       {:at (:filed-at it) :kind :faded
+                        :text (str "Faded: " (:title it) " (filed by " (:by it) ", unaccepted >14d)")})
+           dismissed-log (for [f (vals (:followups state))
+                               :when (and (= goal-id (:goal f)) (= :dismissed (:state f)))]
+                           {:at (get-in f [:triaged :at]) :kind :dismissed
+                            :text (str (or (:by f) "item") " filed \"" (:title f) "\": dismissed"
+                                       (when (:reason f) (str " (" (:reason f) ")")))})
+           landed-log (for [it all-its :when (and (= :done (:state it)) (:landed it))]
+                        {:at (:updated-at it) :kind :landed
+                         :text (str (or (:item-key it) (:id it)) " landed "
+                                    (subs (:landed it) 0 (min 8 (count (:landed it)))))})
+           log (vec (sort-by #(or (:at %) "") (concat (:log g) landed-log dismissed-log faded-log)))]
+       (assoc g
+              :items with-wave
+              :waves {:now (filterv #(= :now (:wave %)) with-wave)
+                      :next (filterv #(= :next (:wave %)) with-wave)
+                      :later (filterv #(= :later (:wave %)) with-wave)}
+              :strip (mapv #(select-keys % [:id :item-key :state]) with-wave)
+              :counts {:total total
+                       :done done-n
+                       :running (counts :running 0)
+                       :needs-you (counts :needs-you 0)
+                       :stopped (counts :stopped 0)
+                       :ready (counts :ready 0)
+                       :waiting (counts :waiting 0)
+                       :moving moving-n}
+              :moving-summary (str moving-n " of " total " moving")
+              :log log)))))
+
+(defn goals-view
+  "All Goals in STATE at NOW, active first (newest id first), then closed."
+  ([state] (goals-view state (System/currentTimeMillis) nil))
+  ([state now] (goals-view state now nil))
+  ([state now policy]
+   (let [gs (mapv #(goal-view state % now policy) (keys (:goals state)))]
+     (vec (sort-by (fn [g] [(if (= :active (:state g)) 0 1) (- (id-order (:id g)))]) gs)))))
+
+(defn- token-set [s]
+  (->> (str/split (normalize-title s) #"[^a-z0-9]+")
+       (remove #(or (< (count %) 3) (#{"the" "and" "for" "with" "that" "this" "from" "into"} %)))
+       set))
+
+(defn stewardship-findings
+  "Deterministic stewardship checks over STATE at NOW: stalled/troubled Workers,
+  duplicate open items, and active Workers overlapping on the same repo/subdir."
+  ([state now] (stewardship-findings state now nil))
+  ([state now policy]
+   (let [stalled-w (for [w (vals (:workers state))
+                         :when (active-states (:state w))
+                         :let [msg (or (stalled state w now policy)
+                                       (overdue w now)
+                                       (when (trouble w) (get-in w [:health :problem])))]
+                         :when msg]
+                     {:kind :stalled :worker (:id w) :thread (:thread w) :text msg})
+         open-items (vec (concat
+                          (for [t (vals (:threads state)) :when (nil? (:resolved-at t))]
+                            {:id (:id t) :title (:title t) :norm (normalize-title (:title t)) :toks (token-set (:title t))})
+                          (for [f (vals (:followups state))
+                                :when (and (not (get-in f [:into :thread]))
+                                           (#{:proposed :deferred :waiting} (:state f))
+                                           (not (faded? f now policy)))]
+                            {:id (:id f) :title (:title f) :norm (normalize-title (:title f)) :toks (token-set (:title f))})))
+         dups (for [i (range (count open-items))
+                    j (range (inc i) (count open-items))
+                    :let [a (open-items i) b (open-items j)
+                          inter (count (filter (:toks a) (:toks b)))
+                          uni (count (into (:toks a) (:toks b)))]
+                    :when (or (= (:norm a) (:norm b))
+                              (and (>= inter 3) (pos? uni) (>= (/ (double inter) uni) 0.75)))]
+                {:kind :duplicate :items [(:id a) (:id b)]
+                 :text (str "Possible duplicate: " (:id a) " (\"" (:title a) "\") and " (:id b) " (\"" (:title b) "\")")})
+         live-ws (filter #(holds-slot? state %) (vals (:workers state)))
+         by-scope (group-by (fn [w] [(:repo w) (:subdir w)]) live-ws)
+         conflicts (for [[[repo subdir] ws] by-scope
+                         :when (and repo (> (count ws) 1))]
+                     {:kind :conflict :repo repo :subdir subdir
+                      :workers (mapv :id ws) :threads (mapv :thread ws)
+                      :text (str (count ws) " active Workers share " (or subdir repo) ": " (str/join ", " (map :thread ws)))})]
+     (vec (concat stalled-w dups conflicts)))))
+
+(defn digest-line
+  "One-line summary computed strictly from STATE's facts over the window since
+  SINCE-MS (default: last 72 hours) — never invented prose."
+  ([state now] (digest-line state now (- now (* 72 3600 1000))))
+  ([state now since-ms]
+   (let [since-ms (or since-ms (- now (* 72 3600 1000)))
+         recent? (fn [iso] (when-let [ms (event-ms iso)] (>= ms since-ms)))
+         landed (count (filter #(and (= :done (:state %)) (:landed %)
+                                     (recent? (get-in state [:threads (:thread %) :updated-at])))
+                               (vals (:workers state))))
+         paused (count (filter #(and (= :working (:state %)) (:paused %)) (vals (:workers state))))
+         failed (count (filter #(and (= :failed (:state %))
+                                     (recent? (get-in state [:threads (:thread %) :updated-at])))
+                               (vals (:workers state))))
+         filed (count (filter #(and (#{:proposed :waiting} (:state %))
+                                    (recent? (:filed-at %)))
+                              (vals (:followups state))))
+         parts (remove nil?
+                       [(when (pos? landed) (str landed " landed"))
+                        (when (pos? paused) (str paused " stopped on a usage limit"))
+                        (when (pos? failed) (str failed " failed"))
+                        (when (pos? filed) (str filed " new " (if (= 1 filed) "item" "items") " filed"))])]
+     (when (seq parts)
+       (str (str/join ", " parts) ".")))))
+
+(defn desk-view
+  "The Desk (super-agent) status as views show it."
+  [state policy]
+  (let [enabled? (not (false? (:router-enabled policy)))
+        r (get-in state [:router :router])
+        paused (:paused r)
+        pending (count (filter #(and (= (:conversation r) (:conversation %)) (= :pending (:state %))) (vals (:outbox state))))]
+    (cond-> {:enabled enabled?
+             :status (cond (not enabled?) :off
+                           paused :paused
+                           (pos? pending) :working
+                           :else :idle)}
+      paused (assoc :paused paused :line (str "Desk " (pause-line paused))))))
+
+(defn ready-view
+  "Items ready to start now in STATE at NOW: proposed/due follow-ups (and
+  unstarted threads if any) with all :after dependencies satisfied, not faded,
+  ordered by blocking-count desc, goal-attached first, oldest seq first."
+  ([state] (ready-view state (System/currentTimeMillis) nil))
+  ([state now] (ready-view state now nil))
+  ([state now policy]
+   (let [items (for [f (vals (:followups state))
+                     :when (not (get-in f [:into :thread]))
+                     :when (untriaged? f now)
+                     :when (not (faded? f now policy))
+                     :when (empty? (unmet-after state f))
+                     :let [fid (:id f)
+                           blocks (blocks-of state fid now policy)]]
+                 {:kind :ready :id fid :followup fid :thread (:thread f)
+                  :goal (:goal f) :item-key (:item-key f) :label (item-label f)
+                  :title (:title f) :why (:why f) :brief (:brief f)
+                  :severity (:severity f) :by (:by f) :evidence (:evidence f)
+                  :due (followup-due? f now) :filed-at (:filed-at f) :seq (:seq f)
+                  :blocks blocks :blocking-count (count blocks)
+                  :project (:project f) :workflow (:workflow f)})]
+     (vec (sort-by (fn [it] [(- (:blocking-count it)) (if (:goal it) 0 1) (severity-rank (:severity it) 9) (:seq it)])
+                   items)))))
+
+(defn queue
+  "The canonical unified Queue projection over STATE at NOW:
+    :needs-you   — ordered by cost of delay (who is blocked first, then stopped/
+                   stalled/question/action before plans and reviews, then oldest)
+    :running     — active Workers (starting, working, queued)
+    :ready       — untriaged non-faded items whose :after deps are satisfied
+    :done-unread — finished (:done) unread threads
+    :goals       — Goal map with strips and NOW/NEXT/LATER waves
+    :plans       — open Desk goal-plan proposals
+    :calm? / :calm-line / :counts / :digest / :stewardship / :desk
+
+  Optional OPTS: {:policy map :gates-by-worker {wid [...]} :since ms}."
+  ([state] (queue state (System/currentTimeMillis) nil))
+  ([state now] (queue state now nil))
+  ([state now {:keys [policy gates-by-worker since]}]
+   (let [ix (index state)
+         ts (vals (:threads state))
+         ;; 1. Trouble rows (stopped on limit, session-ended, needs-human, failed, overdue, phase-stalled)
+         trouble-rows
+         (for [t ts
+               :when (nil? (:resolved-at t))
+               :let [tid (:id t)
+                     w (get-in state [:workers (:worker t)])
+                     last-w (get-in state [:workers (or (:worker t) (peek (:history t)))])
+                     exec (execution-in state ix tid)
+                     open-asks (vec (open-asks-in ix tid))
+                     paused (:paused w)
+                     stall-msg (stalled state w now policy)
+                     over-msg (overdue w now)
+                     tr (when w (trouble w))
+                     reason (cond paused (str "Worker stopped: " (pause-line paused))
+                                  stall-msg stall-msg
+                                  over-msg over-msg
+                                  tr (or (get-in w [:health :problem]) (name tr))
+                                  (= :failed exec) (str "Worker failed" (when-let [r (:reason last-w)] (str ": " r))))]
+               :when (and reason (empty? open-asks))
+               :let [blocks (blocks-of state tid now policy)
+                     at-ms (or (:at paused) (get-in w [:health :since]) (:state-at w) (event-ms (:updated-at t)) 0)]]
+           {:kind :trouble :glyph "!" :id (str "trouble-" tid) :thread tid :worker (:id last-w)
+            :goal (:goal t) :item-key (:item-key t) :label (item-label t)
+            :title (:title t) :text reason :resumable? (boolean (or paused (and w (session-ended? w))))
+            :blocks blocks :blocking-count (count blocks) :urgency 0 :at-ms at-ms :updated-at (:updated-at t)})
+
+         ;; 2. Open ask rows (questions/actions before reviews; ordered by cost of delay)
+         ask-rows
+         (for [t ts
+               :let [tid (:id t)
+                     blocks (blocks-of state tid now policy)
+                     wid (or (:worker t) (peek (:history t)))]
+               a (open-asks-in ix tid)
+               :let [ak (or (:kind a) :question)
+                     review? (= :review ak)
+                     urgency (cond (and (:stopped a) (not review?)) 1
+                                   (not review?) 2
+                                   :else 4)
+                     gates (get gates-by-worker (or (:worker a) wid))]]
+           (cond-> {:kind :ask :ask-kind ak :glyph (if review? "◆" "?")
+                    :id (:id a) :ask (:id a) :thread tid :worker (or (:worker a) wid)
+                    :goal (:goal t) :item-key (:item-key t) :label (item-label t)
+                    :title (:title t) :text (:text a) :item a
+                    :stopped (boolean (:stopped a))
+                    :reversibility (:reversibility a)
+                    :recommended (:recommended a)
+                    :revision (:revision a) :evidence-sha (:evidence-sha a)
+                    :blocks blocks :blocking-count (count blocks)
+                    :urgency urgency :at-ms (or (:opened-at a) 0) :updated-at (:updated-at t)}
+             (some? gates) (assoc :gates gates)))
+
+         ;; 3. Proposed Desk goal plans (one reviewable/editable card per proposal)
+         plan-rows
+         (for [p (sort-by :seq (vals (:plans state)))
+               :when (= :proposed (:state p))
+               :let [ready-n (count (filter #(empty? (:after %)) (:items p)))]]
+           {:kind :plan :glyph "◈" :id (:id p) :plan (:id p) :goal (:goal p)
+            :label (or (:goal p) "Desk") :title (:title p)
+            :text (str "Plan for " (or (:goal p) (:title p)) " · " (count (:items p)) " items · " ready-n " can start now")
+            :item p :blocks [] :blocking-count 0 :urgency 3
+            :at-ms (or (event-ms (:proposed-at p)) 0) :updated-at (:proposed-at p)})
+
+         needs-you-items
+         (vec (sort-by (fn [it] [(- (:blocking-count it)) (:urgency it) (:at-ms it)])
+                       (concat trouble-rows ask-rows plan-rows)))
+
+         ;; 4. Running rows
+         running-items
+         (vec (sort-by :at-ms
+                       (for [t ts
+                             :when (nil? (:resolved-at t))
+                             :let [tid (:id t)
+                                   w (get-in state [:workers (:worker t)])
+                                   exec (execution-in state ix tid)]
+                             :when (and w (#{:working :queued} exec)
+                                        (nil? (:paused w))
+                                        (not (trouble w))
+                                        (not (overdue w now))
+                                        (not (stalled state w now policy))
+                                        (empty? (open-asks-in ix tid)))
+                             :let [phase (get-in w [:health :workflow :phase])
+                                   blocks (blocks-of state tid now policy)]]
+                         {:kind :running :glyph "●" :id tid :thread tid :worker (:id w)
+                          :goal (:goal t) :item-key (:item-key t) :label (item-label t)
+                          :title (:title t) :workflow (:workflow w) :phase phase
+                          :note (:summary t) :model (:model w)
+                          :blocks blocks :blocking-count (count blocks)
+                          :at-ms (or (:started-at w) (:state-at w) 0) :updated-at (:updated-at t)})))
+
+         ;; 5. Ready to start rows
+         ready-items (ready-view state now policy)
+
+         ;; 6. Done, unread rows
+         done-unread-items
+         (vec (sort-by (comp - id-order :thread)
+                       (for [t ts
+                             :when (and (nil? (:resolved-at t)) (unread? t))
+                             :let [tid (:id t)
+                                   exec (execution-in state ix tid)
+                                   w (get-in state [:workers (peek (:history t))])]
+                             :when (= :done exec)]
+                         {:kind :done-unread :glyph "✓" :id tid :thread tid :worker (:id w)
+                          :goal (:goal t) :item-key (:item-key t) :label (item-label t)
+                          :title (:title t) :landed (:landed w) :summary (:summary t)
+                          :updated-at (:updated-at t)})))
+
+         goals (goals-view state now policy)
+         loose-n (+ (count (filter #(and (nil? (:goal %)) (nil? (:resolved-at %))) ts))
+                    (count (filter #(and (nil? (:goal %)) (not (get-in % [:into :thread]))
+                                         (#{:proposed :deferred :waiting} (:state %))
+                                         (not (faded? % now policy)))
+                                   (vals (:followups state)))))
+         closed-week (count (filter #(and (= :closed (:state %))
+                                          (when-let [ms (event-ms (:closed-at %))]
+                                            (>= ms (- now week-ms))))
+                                    (vals (:goals state))))
+         calm? (empty? needs-you-items)
+         rc (count running-items)]
+     {:needs-you needs-you-items
+      :running running-items
+      :ready ready-items
+      :done-unread done-unread-items
+      :goals goals
+      :plans (vec (filter #(= :proposed (:state %)) (sort-by :seq (vals (:plans state)))))
+      :counts {:needs-you (count needs-you-items)
+               :running rc
+               :ready (count ready-items)
+               :done-unread (count done-unread-items)
+               :loose loose-n
+               :closed-this-week closed-week}
+      :calm? calm?
+      :calm-line (when calm?
+                   (if (pos? rc)
+                     (str "Nothing needs you. " rc " running.")
+                     "Nothing needs you."))
+      :digest (digest-line state now since)
+      :stewardship (stewardship-findings state now policy)
+      :desk (desk-view state policy)})))
