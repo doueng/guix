@@ -114,6 +114,92 @@
     (check! (= (str "-c " dir "/base.toml") (some-> (fs/exists? ran) (and (str/trim (slurp ran)))))
             "a config it cannot write still starts greetd, on the greeter alone" (str exit out err))))
 
+;; Every state the two token files can be in together, against what a login needs.
+(def token-kinds
+  {:absent nil
+   :fresh {}
+   :near-max {:age :near-max}
+   :other-boot {:other-boot? true}
+   :expired {:age :past-max}
+   :future {:age -30}
+   :malformed {:text "yes please\n"}
+   :writable {:perms "rw--w----"}
+   :link {:link? true}
+   :directory {:dir? true}})
+
+(defn lay-token! [root f boot max-age {:keys [other-boot? age text perms link? dir?]}]
+  ;; 15 s below the limit leaves a loaded machine time to start guile.
+  (let [age (case age :past-max (inc max-age) :near-max (- max-age 15) nil 0 age)
+        text (or text (str (- (now) age) " " (if other-boot? (if (= boot boot-after) boot-before boot-after) boot) "\n"))]
+    (cond
+      dir? (put (str f "/inside") "x")
+      link? (do (fs/create-dirs (fs/parent f))
+                (fs/create-sym-link f (put (str root "/target" (hash f)) text)))
+      :else (do (put f text) (fs/set-posix-file-permissions f (or perms "rw-------"))))))
+
+(def boot-ids
+  {:readable #(put % (str boot-after "\n"))
+   :missing (fn [_])
+   :empty #(put % "\n")
+   :unreadable #(put (str % "/inside") "x")})
+
+(defn both-tokens! [reboot login autologin boot-id]
+  (let [root (str (fs/create-temp-dir {:prefix "greetd-start-both-"}))
+        reboot-file (str root "/var/lib/remote-reboot/autologin")
+        login-file (str root "/var/lib/remote-reboot/login")
+        runfile (put (str root "/run/greetd.run") "")
+        probe (put (str root "/ready") (str "#!/bin/sh\n: > " root "/waited\n"))
+        start (fn []
+                (fs/delete-if-exists (str root "/waited"))
+                (let [r (p/sh guile "--no-auto-compile" script "--root" root
+                              "--base" (str dir "/base.toml") "--out" (str root "/greetd.toml")
+                              "--token" reboot-file "--max-age" "900"
+                              "--login-token" login-file "--login-max-age" "60"
+                              "--autologin" autologin "--user" "engstrand" "--command" session
+                              "--ready-command" probe)]
+                  {:exit (:exit r)
+                   :config (slurp (str root "/greetd.toml"))
+                   :waited? (fs/exists? (str root "/waited"))
+                   :runfile? (fs/exists? runfile)
+                   :left (set (keep (fn [[k f]] (when (fs/exists? f {:nofollow-links true}) k))
+                                    {:reboot reboot-file :login login-file}))}))]
+    (fs/set-posix-file-permissions probe "rwx------")
+    ((boot-ids boot-id) (str root "/proc/sys/kernel/random/boot_id"))
+    (some->> (token-kinds reboot) (lay-token! root reboot-file boot-before 900))
+    (some->> (token-kinds login) (lay-token! root login-file boot-after 60))
+    (let [first-start (start)
+          _ (put runfile "")
+          again (start)]
+      (fs/delete-tree root)
+      [first-start again])))
+
+(defn expected [reboot login autologin boot-id]
+  (let [on? (= "on" autologin)
+        valid? (if (= :readable boot-id) #{:fresh :near-max} #{})
+        in? (and on? (or (valid? reboot) (valid? login)))
+        left (set (keep (fn [[k kind]] (when (= :directory kind) k)) {:reboot reboot :login login}))
+        greeter {:exit 0 :config base :waited? false :runfile? true :left left}]
+    [(if in?
+       {:exit 0
+        :config (str base "[initial_session]\nuser = \"engstrand\"\ncommand = \"" session "\"\n")
+        :waited? (not (valid? login))
+        ;; greetd ignores [initial_session] while its runfile exists.
+        :runfile? false
+        :left left}
+       greeter)
+     greeter]))
+
+(let [cases (for [reboot (keys token-kinds) login (keys token-kinds) autologin ["on" "off"]
+                  boot-id (if (every? #{:fresh :near-max :other-boot} [reboot login]) (keys boot-ids) [:readable])]
+              [reboot login autologin boot-id])
+      wrong (->> (partition-all 8 cases)
+                 (mapcat (fn [batch] (mapv deref (mapv #(future [% (apply both-tokens! %) (apply expected %)]) batch))))
+                 (remove (fn [[_ got want]] (= got want)))
+                 vec)]
+  (check! (empty? wrong)
+          (str (count cases) " states of the two tokens and the boot id: only a valid one logs in, once, and only a reboot waits for Tailscale")
+          (str/join "\n" (map pr-str (take 3 wrong)))))
+
 (fs/delete-tree dir)
 (println (if (zero? @failures) "greetd-start: all passed" (str "greetd-start: " @failures " failed")))
 (System/exit (if (zero? @failures) 0 1))

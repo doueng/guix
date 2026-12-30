@@ -16,6 +16,8 @@
 (define out (arg "--out" #f))
 (define token (arg "--token" #f))
 (define max-age (string->number (arg "--max-age" "900")))
+(define login-token (arg "--login-token" #f))
+(define login-max-age (string->number (arg "--login-max-age" "60")))
 (define user (arg "--user" #f))
 (define session-command (arg "--command" #f))
 (define autologin? (string=? "on" (arg "--autologin" "on")))
@@ -32,9 +34,14 @@
   (catch #t (lambda () (call-with-input-file f get-string-all)) (const #f)))
 
 (define (boot-id)
-  (and=> (read-file (string-append root "/proc/sys/kernel/random/boot_id")) string-trim-both))
+  (let* ((text (read-file (string-append root "/proc/sys/kernel/random/boot_id")))
+         (id (and text (string-trim-both text))))
+    ;; An empty id would differ from every token's and pass for a reboot.
+    (and id (string-match "^[0-9a-f-]+$" id) id)))
 
-(define (token-verdict)
+;; MINTED is which boot TOKEN must come from: 'last-boot proves the reboot
+;; happened, 'this-boot that a same-boot login is not replayed after one.
+(define (token-verdict token max-age minted)
   (let ((st (catch #t (lambda () (lstat token)) (const #f))))
     (cond
      ((not st) '(#f . "no token"))
@@ -44,13 +51,19 @@
         (define m (and text (string-match "^([0-9]+) ([0-9a-f-]+)[ \n]*$" text)))
         (define written (and m (string->number (match:substring m 1))))
         (define age (and written (- (current-time) written)))
+        (define this-boot (boot-id))
+        (define from-this-boot? (and m (equal? (match:substring m 2) this-boot)))
         (cond
          ((not deleted) '(#f . "token could not be deleted, so it could be reused"))
          ((not (eq? 'regular (stat:type st))) '(#f . "token is not a regular file"))
          ((not (eqv? (stat:uid st) (geteuid))) '(#f . "token has the wrong owner"))
          ((not (zero? (logand (stat:perms st) #o022))) '(#f . "token is writable by others"))
          ((not m) '(#f . "token is malformed"))
-         ((equal? (match:substring m 2) (boot-id)) '(#f . "token is from this boot: the reboot did not happen"))
+         ((not this-boot) '(#f . "this boot's id is unreadable"))
+         ((and (eq? minted 'last-boot) from-this-boot?)
+          '(#f . "token is from this boot: the reboot did not happen"))
+         ((and (eq? minted 'this-boot) (not from-this-boot?))
+          '(#f . "token is from another boot"))
          ((< age 0) '(#f . "token is from the future: clock is wrong"))
          ((> age max-age) (cons #f (string-append "token expired: " (number->string age) " s old")))
          (else (cons #t (string-append "token valid: " (number->string age) " s old")))))))))
@@ -80,16 +93,28 @@
     (chmod tmp #o600)
     (rename-file tmp out)))
 
+;; greetd runs [initial_session] only while this file is missing, and the greeter
+;; now on screen made it.
+(define (forget-first-run!)
+  (let ((runfile (string-append root "/run/greetd.run")))
+    (when (file-exists? runfile) (delete-file runfile))))
+
 (define config
   (catch #t
     (lambda ()
-      (let* ((verdict (token-verdict))
-             (autologin (and (car verdict) autologin?)))
-        (say (cdr verdict) (cond (autologin "-> one auto-login")
-                                 ((car verdict) "-> auto-login is off: greeter")
-                                 (else "-> greeter")))
-        (when autologin (wait-ready!))
+      (let* ((reboot (token-verdict token max-age 'last-boot))
+             (login (token-verdict login-token login-max-age 'this-boot))
+             (valid? (or (car reboot) (car login)))
+             (autologin (and valid? autologin?)))
+        (say "reboot:" (cdr reboot))
+        (say "login:" (cdr login))
+        (say (cond (autologin "-> one auto-login")
+                   (valid? "-> auto-login is off: greeter")
+                   (else "-> greeter")))
+        ;; A login token came over the tailnet, so Tailscale is already up.
+        (when (and autologin (not (car login))) (wait-ready!))
         (write-config! autologin)
+        (when autologin (forget-first-run!))
         out))
     (lambda (key . args)
       (say "failed:" key args "-> greeter on" base)

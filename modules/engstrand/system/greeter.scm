@@ -50,10 +50,12 @@
   (vt segel-greeter-vt (default "7"))
   (ready-timeout segel-greeter-ready-timeout (default 15))
   (wallpaper segel-greeter-wallpaper (default %wallpaper))
-  (autologin? segel-greeter-autologin? (default #f)))
+  (autologin? segel-greeter-autologin? (default #t)))
 
 (define %autologin-token "/var/lib/remote-reboot/autologin")
 (define %autologin-max-age 900)
+(define %login-token "/var/lib/remote-reboot/login")
+(define %login-max-age 60)
 
 (define (greeter-edn config)
   (mixed-text-file
@@ -156,6 +158,8 @@
                          "--out" "/run/greetd.toml"
                          "--token" #$%autologin-token
                          "--max-age" #$(number->string %autologin-max-age)
+                         "--login-token" #$%login-token
+                         "--login-max-age" #$(number->string %login-max-age)
                          "--autologin" #$(if (segel-greeter-autologin? config) "on" "off")
                          "--user" #$(segel-greeter-user config)
                          "--command" #$(autologin-command config)

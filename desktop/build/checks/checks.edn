@@ -35,8 +35,9 @@
    :checks ["snabb desktop/build/segel/session-test.bb"]
    :slow ["snabb desktop/build/segel/session-test.bb --e2e"]}
   {:name "greeter"
-   :paths ["desktop/build/greeter/**" "modules/engstrand/system/greeter.scm"]
-   :checks ["snabb desktop/build/greeter/launcher-test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"]
+   :paths ["desktop/build/greeter/**" "modules/engstrand/system/greeter.scm" "modules/engstrand/features/home-at-boot.scm"]
+   :checks ["snabb desktop/build/greeter/launcher-test.bb" "snabb desktop/build/greeter/greetd-start-test.bb"
+            "snabb desktop/build/greeter/home-at-boot-test.bb"]
    :slow ["snabb desktop/build/greeter/vm-test.bb"]}
   {:name "firewall"
    :paths ["modules/engstrand/system/firewall*" "desktop/build/firewall/**"]
