@@ -1271,7 +1271,7 @@
               (if (contains? res :ok)
                 (:ok res)
                 (let [e (:err res)
-                      transient? (or (#{:down :timeout} (:error (ex-data e)))
+                      transient? (or (= :timeout (:error (ex-data e)))
                                      (instance? java.io.IOException e))]
                   (if (and transient? (< attempt 3))
                     (do (Thread/sleep (long (* 400 (inc attempt))))
@@ -1284,11 +1284,51 @@
   [text]
   (boolean (re-find #"^(?:T|t)\d+(?:[\s,:;.-]|$)" (str/trim (str text)))))
 
+(defn capture!
+  "Hand TEXT to the controller itself, as the phone's Proofroom page does:
+  a new thread with a Worker on it, or, with THREAD, a message to that
+  thread's Worker. A varv model in OPTS is passed on; utkik's other overrides
+  mean nothing here."
+  [text thread opts]
+  (load-varv!)
+  (let [dir ((requiring-resolve 'varv.super.client/super-dir))
+        model (when (= :varv (:provider opts)) (:model opts))
+        {:keys [ok error message]} ((requiring-resolve 'varv.proofroom/capture!)
+                                    dir (cond-> {:text text}
+                                          thread (assoc :thread thread)
+                                          model (assoc :model (str model))))]
+    (when error
+      (throw (ex-info (str (name error) (when message (str ": " message))) {:error error})))
+    (cond-> {:to :varv :thread (:thread ok)}
+      (:warning ok) (assoc :warning (:warning ok)))))
+
+(def ^:dynamic *capture*
+  "What takes a request when utkik cannot: `capture!`, unless bound."
+  nil)
+
+(defn thread-and-body
+  "A message that opens with a thread's handle, as [THREAD BODY]:
+  \"t12: keep going\" is [\"T12\" \"keep going\"]. Nil when it names none."
+  [text]
+  (when-let [[_ handle body] (re-find #"(?s)^\s*([Tt]\d+)[\s,:;.-]*(.*)$" (str text))]
+    [(str/upper-case handle) (str/trim body)]))
+
+(defn- request!
+  "Hand TEXT to utkik, or, when no utkik daemon runs, to the controller
+  itself (`capture!`). Attachments need utkik: without it the request is
+  refused, not sent without them."
+  [text thread origin images opts]
+  (try (utkik-ingest! (if thread (str thread " " text) text) origin images opts)
+       (catch clojure.lang.ExceptionInfo e
+         (cond (not= :down (:error (ex-data e))) (throw e)
+               (seq images) (throw (ex-info "utkik is not running, and only it takes attachments" {:error :down} e))
+               :else ((or *capture* capture!) text thread opts)))))
+
 (defn say!
   [text to & [origin images opts]]
   (let [target-thread? (or (string? to) (varv-thread-handle? text))]
     (if-not target-thread?
-      (utkik-ingest! text (or origin :tern) images opts)
+      (request! text nil (or origin :tern) images opts)
       (let [text (if (string? to) (str to " " text) text)
             go (fn [origin] (call! {:command :say! :args (cond-> {:text text :origin origin} (seq images) (assoc :images (vec images)))}))
             old? (fn [e] (and (= :invalid (:error (ex-data e))) (= :origin (:field (ex-data e)))))]
@@ -1299,15 +1339,18 @@
                     :else (recur more))))
           (catch clojure.lang.ExceptionInfo e
             (if (= :router-disabled (:error (ex-data e)))
-              (utkik-ingest! text (or origin :tern) images opts)
+              (let [[thread body] (thread-and-body text)]
+                (request! body thread (or origin :tern) images opts))
               (throw e))))))))
 
-(defn- sent-message [{:keys [to thread ticket old-controller]}]
+(defn- sent-message [{:keys [to thread ticket old-controller warning]}]
   (str "sent to " (cond (= :utkik to) (str "utkik" (when ticket (str " (" ticket ")")))
                         (= :router to) "the Router"
+                        (= :varv to) "varv"
                         to (str to)
                         :else "utkik")
        (when thread (str " about " thread))
+       (when warning (str " (" warning ")"))
        (when old-controller (str " (as " (name old-controller) ": varv runs code from before this origin)"))))
 
 (defcommand varv-compose-send "Send what the composer holds (C-n)." []

@@ -232,6 +232,38 @@
       (.delete (java.io.File. shot))
       (doseq [f ["port" "token"]] (.delete (java.io.File. (str dir "/" f))))
       (.delete (java.io.File. dir)))))
+;; With no utkik daemon the request goes to the controller itself.
+(let [dir (str (System/getProperty "java.io.tmpdir") "/tern-no-utkik-" (System/nanoTime))
+      captured (atom [])]
+  (.mkdirs (java.io.File. dir))
+  (try
+    (binding [tern.utkik.client/*data-dir* dir
+              varv/*capture* (fn [text thread opts]
+                               (swap! captured conj [text thread opts])
+                               {:to :varv :thread (or thread "T77")})]
+      (let [t0 (System/nanoTime)
+            r (varv/say! "fix the deck" :router :popup)
+            ms (/ (- (System/nanoTime) t0) 1e6)]
+        (check "with utkik down, say! hands the request to the controller"
+               (= [{:to :varv :thread "T77"} [["fix the deck" nil nil]]] [r @captured])
+               [r @captured])
+        (check "and does not wait for utkik to come back first" (< ms 1500) ms))
+      (reset! captured [])
+      (varv/say! "build it" :router :popup nil {:provider :varv :model "agy/gemini-4-neon-high"})
+      (check "the popup's varv model override reaches the capture"
+             (= [["build it" nil {:provider :varv :model "agy/gemini-4-neon-high"}]] @captured)
+             @captured)
+      (reset! captured [])
+      (let [e (try (varv/say! "look at this" :router :popup ["/tmp/shot.png"]) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (check "attachments are refused, not dropped, when only utkik could take them"
+               (and e (str/includes? (ex-message e) "attachments") (empty? @captured))
+               [(some-> e ex-message) @captured])))
+    (finally (.delete (java.io.File. dir)))))
+(check "a message that names a thread is split into the thread and what is said to it"
+       (= [["T12" "keep going"] ["T7" ""] nil nil]
+          (mapv varv/thread-and-body ["t12: keep going" " T7 " "fix T12 later" "Tea time"]))
+       (mapv varv/thread-and-body ["t12: keep going" " T7 " "fix T12 later" "Tea time"]))
 (if (seq @fails)
   (do (println "FAIL" (pr-str @fails)) (System/exit 1))
   (println "varv popup:" @passes "checks pass"))
