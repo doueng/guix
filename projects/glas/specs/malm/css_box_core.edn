@@ -1,0 +1,253 @@
+{:counts
+ {:proved 10,
+  :failed 0,
+  :unknown 0,
+  :skipped 0,
+  :total-flagged 10,
+  :proved-unconditional 10},
+ :proved-unconditional
+ #{"clamp-size"
+   "flex-grow-share"
+   "layout-block-child"
+   "layout-block-container"
+   "layout-flex-col-step"
+   "layout-flex-row-container"
+   "layout-flex-row-step"
+   "prove-adjacent-block-non-overlap"
+   "prove-adjacent-flex-non-overlap"
+   "resolve-content-box"},
+ :assumptions
+ [{:kind :opaque-call,
+   :fn "clamp-size",
+   :mode :opaque,
+   :caller "layout-block-child",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-size",
+   :mode :opaque,
+   :caller "layout-flex-col-step",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-size",
+   :mode :opaque,
+   :caller "layout-flex-row-step",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "resolve-content-box",
+   :mode :opaque,
+   :caller "layout-block-container",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "layout-block-child",
+   :mode :opaque,
+   :caller "layout-block-container",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "resolve-content-box",
+   :mode :opaque,
+   :caller "layout-flex-row-container",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "clamp-size",
+   :mode :opaque,
+   :caller "layout-flex-row-container",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "flex-grow-share",
+   :mode :opaque,
+   :caller "layout-flex-row-container",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "layout-flex-row-step",
+   :mode :opaque,
+   :caller "layout-flex-row-container",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "layout-flex-row-step",
+   :mode :opaque,
+   :caller "prove-adjacent-flex-non-overlap",
+   :callee-status :proved}
+  {:kind :opaque-call,
+   :fn "layout-block-child",
+   :mode :opaque,
+   :caller "prove-adjacent-block-non-overlap",
+   :callee-status :proved}],
+ :contracts
+ {"BlockStepResult"
+  {:invariant #{"(<= next-y MAX-COORD)" "(>= next-y 0i32)"}},
+  "ChildSpec"
+  {:invariant
+   #{"(<= explicit-h MAX-DIM)"
+     "(<= explicit-w MAX-DIM)"
+     "(<= flex-grow MAX-GROW)"
+     "(<= intrinsic-h MAX-DIM)"
+     "(<= intrinsic-w MAX-DIM)"
+     "(<= max-h MAX-DIM)"
+     "(<= max-w MAX-DIM)"
+     "(<= min-h MAX-DIM)"
+     "(<= min-w MAX-DIM)"
+     "(>= explicit-h -1i32)"
+     "(>= explicit-w -1i32)"
+     "(>= flex-grow 0i32)"
+     "(>= intrinsic-h 0i32)"
+     "(>= intrinsic-w 0i32)"
+     "(>= max-h 0i32)"
+     "(>= max-w 0i32)"
+     "(>= min-h 0i32)"
+     "(>= min-w 0i32)"}},
+  "ContainerLayoutResult"
+  {:invariant
+   #{"(<= count MAX-CHILDREN)"
+     "(<= used-height MAX-COORD)"
+     "(>= used-height 0i32)"}},
+  "FlexRowCursor"
+  {:invariant
+   #{"(<= items-on-line 100000i32)"
+     "(<= line-h MAX-DIM)"
+     "(<= line-x MAX-COORD)"
+     "(<= line-y MAX-COORD)"
+     "(<= max-right MAX-COORD)"
+     "(>= items-on-line 0i32)"
+     "(>= line-h 0i32)"
+     "(>= line-x 0i32)"
+     "(>= line-y 0i32)"
+     "(>= max-right 0i32)"}},
+  "Insets"
+  {:invariant
+   #{"(<= bottom MAX-INSET)"
+     "(<= left MAX-INSET)"
+     "(<= right MAX-INSET)"
+     "(<= top MAX-INSET)"
+     "(>= bottom 0i32)"
+     "(>= left 0i32)"
+     "(>= right 0i32)"
+     "(>= top 0i32)"}},
+  "LayoutBox"
+  {:invariant
+   #{"(<= (+ x w) (+ MAX-COORD MAX-DIM))"
+     "(<= (+ y h) (+ MAX-COORD MAX-DIM))"
+     "(<= h MAX-DIM)"
+     "(<= w MAX-DIM)"
+     "(<= x MAX-COORD)"
+     "(<= y MAX-COORD)"
+     "(>= h 0i32)"
+     "(>= w 0i32)"
+     "(>= x 0i32)"
+     "(>= y 0i32)"}},
+  "clamp-size"
+  {:ensures
+   #{":non-negative (>= % 0i32)"
+     ":respects-max-when-ordered (or (> min-v max-v) (<= % max-v))"
+     ":respects-min (>= % min-v)"
+     ":within-max-dim (<= % MAX-DIM)"},
+   :requires
+   #{":max-valid (and (>= max-v 0i32) (<= max-v MAX-DIM))"
+     ":min-valid (and (>= min-v 0i32) (<= min-v MAX-DIM))"
+     ":raw-bounded (and (>= raw -536870912i32) (<= raw 536870912i32))"}},
+  "flex-grow-share"
+  {:ensures
+   #{":bounded-by-free (<= % free-space)"
+     ":non-negative (>= % 0i32)"
+     ":zero-when-no-grow (or (and (> free-space 0i32) (and (> grow 0i32) (> total-grow 0i32))) (= % 0i32))"},
+   :requires
+   #{":free-bounded (and (>= free-space 0i32) (<= free-space MAX-FLEX-FREE))"
+     ":grow-bounded (and (>= grow 0i32) (<= grow MAX-GROW))"
+     ":total-bounded (and (>= total-grow 0i32) (<= total-grow MAX-TOTAL-GROW))"}},
+  "layout-block-child"
+  {:ensures
+   #{":cursor-clears-child (or (> (+ (. (. % :box) :y) (. (. % :box) :h)) MAX-COORD) (>= (. % :next-y) (+ (. (. % :box) :y) (. (. % :box) :h))))"
+     ":cursor-monotone (>= (. % :next-y) cursor-y)"
+     ":left-contained (>= (. (. % :box) :x) (. content :x))"
+     ":no-vertical-overlap (>= (. (. % :box) :y) cursor-y)"
+     ":non-neg-dims (and (>= (. (. % :box) :w) 0i32) (>= (. (. % :box) :h) 0i32))"
+     ":parent-contained-when-fits (or (not (. % :fits-parent)) (<= (+ (. (. % :box) :x) (. (. % :box) :w)) (+ (. content :x) (. content :w))))"
+     ":y-advance-bounded (<= (. (. % :box) :y) (+ cursor-y MAX-INSET))"},
+   :requires
+   #{":cursor-valid (and (>= cursor-y (. content :y)) (<= cursor-y MAX-COORD))"}},
+  "layout-block-container"
+  {:ensures
+   #{":count-preserved (= (. % :count) n)"
+     ":non-neg-height (>= (. % :used-height) 0i32)"},
+   :invariant
+   #{":cy-lower (>= cy (. content :y))"
+     ":cy-upper (<= cy MAX-COORD)"
+     ":idx-bound (<= i n)"},
+   :requires #{":count-valid (<= n MAX-CHILDREN)"}},
+  "layout-flex-col-step"
+  {:ensures
+   #{":cursor-clears-child (or (> (+ (. (. % :box) :y) (. (. % :box) :h)) MAX-COORD) (>= (. % :next-y) (+ (. (. % :box) :y) (. (. % :box) :h))))"
+     ":cursor-monotone (>= (. % :next-y) cursor-y)"
+     ":left-contained (>= (. (. % :box) :x) (. content :x))"
+     ":no-vertical-overlap (>= (. (. % :box) :y) cursor-y)"
+     ":non-neg-dims (and (>= (. (. % :box) :w) 0i32) (>= (. (. % :box) :h) 0i32))"
+     ":parent-contained-when-fits (or (not (. % :fits-parent)) (<= (+ (. (. % :box) :x) (. (. % :box) :w)) (+ (. content :x) (. content :w))))"},
+   :requires
+   #{":cursor-valid (and (>= cursor-y (. content :y)) (<= cursor-y MAX-COORD))"
+     ":gap-bounded (and (>= gap 0i32) (<= gap MAX-INSET))"
+     ":grow-bounded (and (>= extra-grow-h 0i32) (<= extra-grow-h MAX-DIM))"}},
+  "layout-flex-row-container"
+  {:ensures
+   #{":count-preserved (= (. % :count) n)"
+     ":non-neg-height (>= (. % :used-height) 0i32)"},
+   :invariant
+   #{":cur-x-valid (>= (. cur :line-x) (. content :x))"
+     ":cur-y-valid (>= (. cur :line-y) (. content :y))"
+     ":i-bound (<= i n)"
+     ":tb-nonneg (>= tb 0i32)"
+     ":tb-upper (<= tb MAX-COORD)"
+     ":tg-nonneg (>= tg 0i32)"
+     ":tg-upper (<= tg MAX-TOTAL-GROW)"
+     ":vis-nonneg (>= vis 0i32)"
+     ":vis-upper (<= vis 64i32)"},
+   :requires
+   #{":count-valid (<= n MAX-CHILDREN)"
+     ":gap-valid (and (>= gap 0i32) (<= gap MAX-INSET))"}},
+  "layout-flex-row-step"
+  {:ensures
+   #{":cursor-clears-box-x (or (> (+ (. (. % :box) :x) (. (. % :box) :w)) MAX-COORD) (>= (. (. % :cursor) :line-x) (+ (. (. % :box) :x) (. (. % :box) :w))))"
+     ":cursor-in-content-x (>= (. (. % :cursor) :line-x) (. content :x))"
+     ":cursor-in-content-y (>= (. (. % :cursor) :line-y) (. content :y))"
+     ":left-contained (>= (. (. % :box) :x) (. content :x))"
+     ":main-axis-non-overlap (or (. % :wrapped) (>= (. (. % :box) :x) (. cur :line-x)))"
+     ":non-neg-dims (and (>= (. (. % :box) :w) 0i32) (>= (. (. % :box) :h) 0i32))"
+     ":not-wrapped-when-disallowed (or allow-wrap (not (. % :wrapped)))"
+     ":parent-contained-when-fits (or (not (. % :fits-parent)) (<= (+ (. (. % :box) :x) (. (. % :box) :w)) (+ (. content :x) (. content :w))))"
+     ":top-contained (>= (. (. % :box) :y) (. content :y))"
+     ":wrap-line-non-overlap (or (not (. % :wrapped)) (or (> (+ (. cur :line-y) (. cur :line-h)) MAX-COORD) (>= (. (. % :box) :y) (+ (. cur :line-y) (. cur :line-h)))))"
+     ":x-advance-bounded (or (. % :wrapped) (<= (. (. % :box) :x) (+ (. cur :line-x) (+ MAX-INSET MAX-INSET))))"},
+   :requires
+   #{":cursor-in-content (and (>= (. cur :line-x) (. content :x)) (>= (. cur :line-y) (. content :y)))"
+     ":gap-bounded (and (>= gap 0i32) (<= gap MAX-INSET))"
+     ":grow-bounded (and (>= extra-grow-w 0i32) (<= extra-grow-w MAX-DIM))"}},
+  "prove-adjacent-block-non-overlap"
+  {:ensures #{":always-holds %"},
+   :requires
+   #{":cy-valid (and (>= cy0 (. content :y)) (<= cy0 (- MAX-COORD (+ MAX-DIM MAX-INSET))))"}},
+  "prove-adjacent-flex-non-overlap"
+  {:ensures #{":always-holds %"},
+   :requires
+   #{":cur-valid (and (>= (. cur0 :line-x) (. content :x)) (>= (. cur0 :line-y) (. content :y)))"
+     ":g0-valid (and (>= g0 0i32) (<= g0 MAX-DIM))"
+     ":g1-valid (and (>= g1 0i32) (<= g1 MAX-DIM))"
+     ":gap-valid (and (>= gap 0i32) (<= gap MAX-INSET))"
+     ":no-coord-sat (<= (+ (. cur0 :line-x) (+ MAX-DIM (+ MAX-INSET MAX-INSET))) MAX-COORD)"}},
+  "resolve-content-box"
+  {:ensures
+   #{":bottom-contained (<= (+ (. % :y) (. % :h)) (+ (. parent :y) (. parent :h)))"
+     ":left-contained (>= (. % :x) (. parent :x))"
+     ":non-neg-h (>= (. % :h) 0i32)"
+     ":non-neg-w (>= (. % :w) 0i32)"
+     ":right-contained (<= (+ (. % :x) (. % :w)) (+ (. parent :x) (. parent :w)))"
+     ":top-contained (>= (. % :y) (. parent :y))"}}},
+ :rlimit 40000000,
+ :verdicts
+ {"clamp-size" :proved,
+  "flex-grow-share" :proved,
+  "layout-block-child" :proved,
+  "layout-block-container" :proved,
+  "layout-flex-col-step" :proved,
+  "layout-flex-row-container" :proved,
+  "layout-flex-row-step" :proved,
+  "prove-adjacent-block-non-overlap" :proved,
+  "prove-adjacent-flex-non-overlap" :proved,
+  "resolve-content-box" :proved}}

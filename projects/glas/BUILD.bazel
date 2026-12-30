@@ -1,0 +1,160 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_configure_test", "zig_test")
+load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test", "zig_fmt_test")
+load("//tools/malm:defs.bzl", "malm_zig_module")
+load("//tools/snabb:defs.bzl", "snabb_test")
+
+package(default_visibility = ["//visibility:public"])
+
+malm_zig_module(
+    name = "css_box_core",
+    src = "src/css_box_core.malm",
+    expect_manifest = "specs/malm/css_box_core.edn",
+    import_name = "css_box_core_malm",
+    verify_args = [],
+)
+
+GLAS_LIB_ZIG = [
+    "src/css.zig",
+    "src/edn.zig",
+    "src/font.zig",
+    "src/html.zig",
+    "src/layout.zig",
+    "src/render.zig",
+]
+
+GLAS_FONT_ASSETS = glob(["assets/fonts/*.ttf"])
+
+GLAS_DEPS = [
+    ":css_box_core",
+    "//projects/virke:malm_rt",
+]
+
+zig_binary(
+    name = "docs_reader",
+    main = "src/docs_reader.zig",
+    srcs = GLAS_LIB_ZIG,
+    deps = GLAS_DEPS,
+)
+
+zig_configure_binary(
+    name = "docs_reader_release_safe",
+    actual = ":docs_reader",
+    mode = "release_safe",
+)
+
+zig_configure_binary(
+    name = "docs_reader_release_fast",
+    actual = ":docs_reader",
+    mode = "release_fast",
+)
+
+zig_test(
+    name = "glas_test_debug",
+    main = "src/tests.zig",
+    srcs = GLAS_LIB_ZIG,
+    data = GLAS_FONT_ASSETS,
+    deps = GLAS_DEPS,
+)
+
+zig_configure_test(
+    name = "glas_test_release_safe",
+    actual = ":glas_test_debug",
+    mode = "release_safe",
+)
+
+zig_configure_test(
+    name = "glas_test_release_fast",
+    actual = ":glas_test_debug",
+    mode = "release_fast",
+)
+
+genrule(
+    name = "vello_glyph_spv",
+    srcs = ["gpu/vello_glyph.comp"],
+    outs = ["vello_glyph.spv"],
+    cmd = "$(location //tools/toolchains:glslang) -V --target-env vulkan1.2 $(location gpu/vello_glyph.comp) -o $@",
+    tools = ["//tools/toolchains:glslang"],
+)
+
+write_file(
+    name = "vello_glyph_spv_test_sh",
+    out = "vello_glyph_spv_test.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'spv="$1"',
+        'test -s "$spv"',
+        # SPIR-V little-endian magic 0x07230203 -> bytes 03 02 23 07.
+        'magic=$(od -An -tx1 -N4 "$spv" | tr -d " \\n")',
+        'test "$magic" = "03022307"',
+    ],
+    is_executable = True,
+)
+
+sh_test(
+    name = "vello_glyph_spv_test",
+    size = "small",
+    srcs = [":vello_glyph_spv_test_sh"],
+    args = ["$(location :vello_glyph_spv)"],
+    data = [":vello_glyph_spv"],
+)
+
+snabb_test(
+    name = "query_dom_test",
+    data = [
+        "src/clj/glas/query_dom.clj",
+        ":docs_reader_release_safe",
+    ] + GLAS_FONT_ASSETS,
+    env = {
+        "DOCS_READER_BIN": "$RUNFILES_ROOT/$(rootpath :docs_reader_release_safe)",
+        "QUERY_DOM_CLJ": "$RUNFILES_ROOT/$(rootpath src/clj/glas/query_dom.clj)",
+        "FONTS_DIR": "$RUNFILES_ROOT/projects/glas/assets/fonts",
+        "SNABB_BIN": GUIX_PATHS["snabb"],
+    },
+    expr = """(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str])
+(let [tmp (str (fs/create-temp-dir {:prefix "glas-qdom-"}))
+      html (str tmp "/sample.html")
+      edn-out (str tmp "/sample.edn")
+      boxes-out (str tmp "/sample.boxes.json")
+      png-out (str tmp "/sample.png")
+      reader (System/getenv "DOCS_READER_BIN")
+      qdom (System/getenv "QUERY_DOM_CLJ")
+      fonts (System/getenv "FONTS_DIR")
+      snabb (System/getenv "SNABB_BIN")]
+  (try
+    (spit html "<!doctype html><html><head><title>GLAS Integration</title><style>body{margin:0;font-size:15px}h1{font-size:2rem}</style></head><body><h1>Heading</h1><p>Read <a href=\\"https://example.org/doc\\">spec</a></p><table><tr><th>K</th><th>V</th></tr><tr><td>1</td><td>2</td></tr></table><input type=\\"password\\" value=\\"topsecret\\"></body></html>")
+    (let [r1 (p/sh {:out :string :err :string :continue true}
+                   reader html "--fonts-dir" fonts "--edn-out" edn-out "--boxes-json" boxes-out "--png-out" png-out "--self-test")]
+      (when-not (zero? (:exit r1))
+        (binding [*out* *err*] (println "docs_reader failed:" (:out r1) (:err r1)))
+        (System/exit 1)))
+    (let [doc (edn/read-string (slurp edn-out))]
+      (assert (= :glas.dom/v1 (:schema doc)))
+      (assert (every? #(= :untrusted-web (:trust %)) (:nodes doc)))
+      (assert (not (str/includes? (slurp edn-out) "topsecret")))
+      (assert (pos? (fs/size png-out)))
+      (assert (pos? (fs/size boxes-out))))
+    (let [r2 (p/sh {:out :string :err :string :continue true}
+                   snabb qdom edn-out)]
+      (when-not (zero? (:exit r2))
+        (binding [*out* *err*] (println "query_dom failed:" (:out r2) (:err r2)))
+        (System/exit 1))
+      (assert (str/includes? (:out r2) "all-tainted=true")))
+    (finally
+      (fs/delete-tree tmp))))""",
+)
+
+zig_fmt_test(
+    paths = ["src"],
+    srcs = GLAS_LIB_ZIG + [
+        "src/docs_reader.zig",
+        "src/tests.zig",
+    ],
+)
+
+snabb_only_test()
+
+test_hygiene_test()

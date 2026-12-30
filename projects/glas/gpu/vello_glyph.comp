@@ -1,0 +1,378 @@
+#version 450
+// GLAS Prototype C — Vello-Style Apple AGX Compute Shader:
+//   Race-Free Screen-Tiled Analytical Quadratic Bezier Glyph Rasterizer
+//   with Per-Row Backdrop Winding, Exact Clipped Cubic-Polynomial Integration,
+//   and Clearstem Polarity-Aware Linear-Light Compositing.
+//
+// Target: Apple M1 AGX (G13G) via Vulkan 1.2 / SPIR-V 1.5 (Mesa Asahi Honeykrisp)
+// Workgroup: 16x16 = 256 invocations = 8 Apple AGX 32-wide SIMD-groups
+//            (verified on Honeykrisp Mesa 26.2.6: subgroupSize=32, maxComputeSharedMemorySize=32768).
+//
+// Audit Fixes (M2):
+//   1. 1 workgroup per DISJOINT 16x16 screen tile -> zero imageLoad/imageStore data race
+//      when adjacent glyphs overlap; all runs in the tile composite in private registers and
+//      perform exactly ONE race-free imageStore at the end.
+//   2. Per-row `int backdrop[16]` winding array on every GlyphRun -> exact multi-tile winding
+//      when contours cross a tile's left boundary.
+//   3. Exact analytical integration: splits Y-monotone quadratic sub-arcs at exact X roots
+//      x(t) = px and x(t) = px + 1, then applies degree-3-exact Simpson's rule to the
+//      unclamped cubic polynomial (1 - (x(t) - px)) * y'(t) on each sub-interval.
+//   4. Closed miter-joined stem darkening applied per-vertex on contours before binning
+//      (so sharp corners like 'H' stay watertight with zero cracks).
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Quadratic Bezier curve segment in tile-local physical pixel coordinates.
+// TrueType `glyf` contours are native quadratic Beziers (already miter-darkened per vertex).
+struct QuadSeg {
+    vec2 p0;
+    vec2 p1;
+    vec2 p2;
+    vec2 pad; // 32-byte aligned for coalesced AGX loads
+};
+
+// One glyph/path run touching a disjoint 16x16 screen tile (painter order).
+struct GlyphRun {
+    uint seg_offset;      // Offset into global QuadSeg buffer
+    uint seg_count;       // Number of quadratic segments in this run touching the tile
+    uint fg_rgba8;        // sRGB foreground color (RGBA8 little-endian)
+    uint curve_mode;      // 0=stock, 1=coretext(1.8/0.25), 2=retina(1.35/0.92), 3=oled(1.45/0.90)
+    int  backdrop[16];    // Per-scanline integer winding entering left edge of this 16x16 tile
+};
+
+// One disjoint 16x16 screen tile owned exclusively by a single workgroup.
+struct ScreenTile {
+    ivec2 origin_px;      // Physical framebuffer pixel origin (tile_x*16, tile_y*16)
+    uint  run_offset;     // Offset into global GlyphRun buffer
+    uint  run_count;      // Number of GlyphRuns binned into this screen tile
+    uint  bg_rgba8;       // Background sRGB color (RGBA8 little-endian)
+    uint  pad0;
+    uint  pad1;
+    uint  pad2;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer SegmentBuffer {
+    QuadSeg g_segs[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer RunBuffer {
+    GlyphRun g_runs[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer TileBuffer {
+    ScreenTile g_tiles[];
+};
+
+// Direct physical scanout target: writeonly guarantees zero read-modify-write hazard!
+layout(set = 0, binding = 3, rgba8) uniform writeonly image2D u_target;
+
+layout(push_constant) uniform PushParams {
+    ivec2 u_fb_size;      // Physical framebuffer size (e.g. 2560 x 1600 on M1 Air eDP-1)
+    uint  u_tile_count;   // Total disjoint active screen tiles in this dispatch
+    uint  u_pad;
+};
+
+// Cooperative on-chip threadgroup cache (Apple AGX 32 KB threadgroup SRAM).
+// 64 * 24 bytes = 1,536 bytes (4.7% of Honeykrisp's 32,768-byte shared memory limit).
+const uint MAX_SHARED_SEGS = 64u;
+shared vec2 s_p0[MAX_SHARED_SEGS];
+shared vec2 s_p1[MAX_SHARED_SEGS];
+shared vec2 s_p2[MAX_SHARED_SEGS];
+
+vec4 unpack_rgba8(uint c) {
+    return vec4(
+        float((c >>  0u) & 0xFFu),
+        float((c >>  8u) & 0xFFu),
+        float((c >> 16u) & 0xFFu),
+        float((c >> 24u) & 0xFFu)
+    ) * (1.0 / 255.0);
+}
+
+vec2 eval_quad(vec2 p0, vec2 p1, vec2 p2, float t) {
+    float mt = 1.0 - t;
+    return (mt * mt) * p0 + (2.0 * mt * t) * p1 + (t * t) * p2;
+}
+
+float eval_quad_y_deriv(float y0, float y1, float y2, float t) {
+    return 2.0 * ((1.0 - t) * (y1 - y0) + t * (y2 - y1));
+}
+
+// Solve monotonic quadratic y(t) = target_y for t in [0, 1].
+float solve_monotone_t_for_y(float y0, float y1, float y2, float target_y) {
+    float a = y0 - 2.0 * y1 + y2;
+    float b = 2.0 * (y1 - y0);
+    float c = y0 - target_y;
+
+    if (abs(a) < 1e-6) {
+        return (abs(b) > 1e-7) ? clamp(-c / b, 0.0, 1.0) : 0.0;
+    }
+    float disc = max(b * b - 4.0 * a * c, 0.0);
+    float s = sqrt(disc);
+    float r0 = (-b + s) / (2.0 * a);
+    float r1 = (-b - s) / (2.0 * a);
+    bool r0_ok = (r0 >= -1e-4 && r0 <= 1.0001);
+    bool r1_ok = (r1 >= -1e-4 && r1 <= 1.0001);
+    if (r0_ok && !r1_ok) return clamp(r0, 0.0, 1.0);
+    if (r1_ok && !r0_ok) return clamp(r1, 0.0, 1.0);
+    return clamp((abs(r0 - 0.5) < abs(r1 - 0.5)) ? r0 : r1, 0.0, 1.0);
+}
+
+// Append all real roots of x(t) = target_x strictly inside (t_lo, t_hi).
+void collect_x_roots(float x0, float x1, float x2, float target_x,
+                     float t_lo, float t_hi, inout float ts[6], inout int n_ts) {
+    float a = x0 - 2.0 * x1 + x2;
+    float b = 2.0 * (x1 - x0);
+    float c = x0 - target_x;
+    float eps = 1e-6;
+
+    if (abs(a) < 1e-6) {
+        if (abs(b) > 1e-7) {
+            float r = -c / b;
+            if (r > t_lo + eps && r < t_hi - eps && n_ts < 6) {
+                ts[n_ts++] = r;
+            }
+        }
+        return;
+    }
+    float disc = b * b - 4.0 * a * c;
+    if (disc < 0.0) {
+        return;
+    }
+    float s = sqrt(max(disc, 0.0));
+    float r0 = (-b - s) / (2.0 * a);
+    float r1 = (-b + s) / (2.0 * a);
+    if (r0 > t_lo + eps && r0 < t_hi - eps && n_ts < 6) {
+        ts[n_ts++] = r0;
+    }
+    if (abs(r1 - r0) > eps && r1 > t_lo + eps && r1 < t_hi - eps && n_ts < 6) {
+        ts[n_ts++] = r1;
+    }
+}
+
+// Exact signed pixel-area contribution of a Y-monotone quadratic Bezier sub-arc
+// to unit pixel square [px.x, px.x+1] x [px.y, px.y+1].
+// Splits [t0, t1] at exact roots of x(t) = px.x and x(t) = px.x + 1.0 so that on each
+// sub-interval the curve is wholly left of, inside, or right of the pixel column:
+//   - Left of pixel  : exact contribution = y(tb) - y(ta)
+//   - Right of pixel : exact contribution = 0
+//   - Inside pixel   : integrand (1 - (x(t) - px.x)) * y'(t) is degree <= 3 in t,
+//                      so Simpson's rule is mathematically exact!
+float integrate_monotone_quad_pixel(vec2 p0, vec2 p1, vec2 p2, vec2 px) {
+    float ymin = min(p0.y, p2.y);
+    float ymax = max(p0.y, p2.y);
+    if (ymax <= px.y || ymin >= px.y + 1.0) {
+        return 0.0;
+    }
+
+    float y_enter = clamp(p0.y, px.y, px.y + 1.0);
+    float y_exit  = clamp(p2.y, px.y, px.y + 1.0);
+    float dy_total = y_exit - y_enter;
+    if (abs(dy_total) < 1e-6) {
+        return 0.0;
+    }
+
+    float t0 = (y_enter == p0.y) ? 0.0 : solve_monotone_t_for_y(p0.y, p1.y, p2.y, y_enter);
+    float t1 = (y_exit  == p2.y) ? 1.0 : solve_monotone_t_for_y(p0.y, p1.y, p2.y, y_exit);
+    if (t1 <= t0 + 1e-7) {
+        return 0.0;
+    }
+
+    // Fast path: bounding box strictly left or right of pixel column [px.x, px.x + 1]
+    float xmin = min(p0.x, min(p1.x, p2.x));
+    float xmax = max(p0.x, max(p1.x, p2.x));
+    if (xmin >= px.x + 1.0) {
+        return 0.0;
+    }
+    if (xmax <= px.x) {
+        return dy_total;
+    }
+
+    float ts[6];
+    int n_ts = 2;
+    ts[0] = t0;
+    ts[1] = t1;
+    collect_x_roots(p0.x, p1.x, p2.x, px.x,       t0, t1, ts, n_ts);
+    collect_x_roots(p0.x, p1.x, p2.x, px.x + 1.0, t0, t1, ts, n_ts);
+
+    // Insertion sort up to 6 parameter stops
+    for (int i = 1; i < n_ts; ++i) {
+        float key = ts[i];
+        int j = i - 1;
+        while (j >= 0 && ts[j] > key) {
+            ts[j + 1] = ts[j];
+            j -= 1;
+        }
+        ts[j + 1] = key;
+    }
+
+    float area = 0.0;
+    for (int i = 0; i < n_ts - 1; ++i) {
+        float ta = ts[i];
+        float tb = ts[i + 1];
+        float dt = tb - ta;
+        if (dt <= 1e-7) continue;
+        float tm = 0.5 * (ta + tb);
+        vec2 pm = eval_quad(p0, p1, p2, tm);
+
+        if (pm.x >= px.x + 1.0) {
+            continue;
+        }
+        vec2 pa = eval_quad(p0, p1, p2, ta);
+        vec2 pb = eval_quad(p0, p1, p2, tb);
+        if (pm.x <= px.x) {
+            area += (pb.y - pa.y);
+        } else {
+            // Exact degree-3 Simpson integration of (1 - (x(t) - px.x)) * y'(t)
+            float fa = (1.0 - clamp(pa.x - px.x, 0.0, 1.0)) * eval_quad_y_deriv(p0.y, p1.y, p2.y, ta);
+            float fm = (1.0 - clamp(pm.x - px.x, 0.0, 1.0)) * eval_quad_y_deriv(p0.y, p1.y, p2.y, tm);
+            float fb = (1.0 - clamp(pb.x - px.x, 0.0, 1.0)) * eval_quad_y_deriv(p0.y, p1.y, p2.y, tb);
+            area += (dt * (1.0 / 6.0)) * (fa + 4.0 * fm + fb);
+        }
+    }
+    return area;
+}
+
+// Split general quadratic Bezier at its Y-extremum (de Casteljau) into Y-monotone halves.
+float integrate_quad_pixel(vec2 p0, vec2 p1, vec2 p2, vec2 px) {
+    float denom = p0.y - 2.0 * p1.y + p2.y;
+    if (abs(denom) > 1e-6) {
+        float t_crit = (p0.y - p1.y) / denom;
+        if (t_crit > 1e-5 && t_crit < 0.99999) {
+            vec2 q0 = mix(p0, p1, t_crit);
+            vec2 q1 = mix(p1, p2, t_crit);
+            vec2 sp = mix(q0, q1, t_crit);
+            return integrate_monotone_quad_pixel(p0, q0, sp, px)
+                 + integrate_monotone_quad_pixel(sp, q1, p2, px);
+        }
+    }
+    return integrate_monotone_quad_pixel(p0, p1, p2, px);
+}
+
+// Clearstem polarity-aware linear-light / perceptual glyph coverage curve.
+// Mirrors projects/segel/src/render/shaders.malm (`glyph-coverage`) on GPU.
+float gamma_to_linear(float gamma, float c) {
+    float x = clamp(c, 0.0, 1.0);
+    if (x <= 0.0) return 0.0;
+    if (x >= 1.0) return 1.0;
+    if (gamma <= 0.0) {
+        return (x <= 0.04045) ? (x / 12.92) : pow((x + 0.055) / 1.055, 2.4);
+    }
+    return pow(x, gamma);
+}
+
+float gamma_from_linear(float gamma, float y) {
+    float x = clamp(y, 0.0, 1.0);
+    if (x <= 0.0) return 0.0;
+    if (x >= 1.0) return 1.0;
+    if (gamma <= 0.0) {
+        return (x <= 0.0031308) ? (x * 12.92) : (1.055 * pow(x, 1.0 / 2.4) - 0.055);
+    }
+    return pow(x, 1.0 / gamma);
+}
+
+float apply_clearstem_coverage(float raw_cov, vec3 fg_srgb, uint mode) {
+    float a = clamp(raw_cov, 0.0, 1.0);
+    if (mode == 0u || a <= 0.0 || a >= 1.0) {
+        return a;
+    }
+    float y_lin = 0.2126 * gamma_to_linear(0.0, fg_srgb.r)
+                + 0.7152 * gamma_to_linear(0.0, fg_srgb.g)
+                + 0.0722 * gamma_to_linear(0.0, fg_srgb.b);
+    float luma = gamma_from_linear(0.0, y_lin);
+
+    if (mode == 1u) {
+        // CoreText / Skia SkMaskGamma linear-light (gamma 1.8, contrast 0.25)
+        float src = luma;
+        float dst = 1.0 - src;
+        float lin_src = gamma_to_linear(1.8, src);
+        float lin_dst = gamma_to_linear(1.8, dst);
+        float adj_contrast = 0.25 * lin_dst;
+        float srca = a + (1.0 - a) * adj_contrast * a;
+        float span = src - dst;
+        if (abs(span) >= (1.0 / 256.0)) {
+            float lin_out = clamp(lin_dst + (lin_src - lin_dst) * srca, 0.0, 1.0);
+            float srgb_out = gamma_from_linear(1.8, lin_out);
+            return clamp((srgb_out - dst) / span, 0.0, 1.0);
+        }
+        return clamp(srca, 0.0, 1.0);
+    }
+
+    // Perceptual polarity curves: mode 2 = retina (1.35 / 0.92), mode 3 = oled (1.45 / 0.90)
+    float p_dark  = (mode == 2u) ? 1.35 : 1.45;
+    float p_light = (mode == 2u) ? 0.92 : 0.90;
+    float g = mix(p_dark, p_light, luma);
+    return clamp(pow(a, 1.0 / g), 0.0, 1.0);
+}
+
+void main() {
+    uint tile_idx = gl_WorkGroupID.x;
+    if (tile_idx >= u_tile_count) {
+        return;
+    }
+
+    ScreenTile stile = g_tiles[tile_idx];
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    uint flat_id = gl_LocalInvocationIndex;
+    vec2 local_px = vec2(lid);
+
+    // Initialize pixel accumulator in linear light from tile background color
+    vec4 bg = unpack_rgba8(stile.bg_rgba8);
+    vec3 acc_lin = vec3(
+        gamma_to_linear(0.0, bg.r),
+        gamma_to_linear(0.0, bg.g),
+        gamma_to_linear(0.0, bg.b)
+    );
+    float acc_a = bg.a;
+
+    // Composite every glyph/path run touching this disjoint screen tile in painter order
+    for (uint r = 0u; r < stile.run_count; ++r) {
+        GlyphRun run = g_runs[stile.run_offset + r];
+        float winding = float(run.backdrop[lid.y]);
+
+        for (uint batch = 0u; batch < run.seg_count; batch += MAX_SHARED_SEGS) {
+            uint count = min(MAX_SHARED_SEGS, run.seg_count - batch);
+
+            if (flat_id < count) {
+                QuadSeg seg = g_segs[run.seg_offset + batch + flat_id];
+                s_p0[flat_id] = seg.p0;
+                s_p1[flat_id] = seg.p1;
+                s_p2[flat_id] = seg.p2;
+            }
+
+            memoryBarrierShared();
+            barrier();
+
+            for (uint i = 0u; i < count; ++i) {
+                winding += integrate_quad_pixel(s_p0[i], s_p1[i], s_p2[i], local_px);
+            }
+
+            barrier();
+        }
+
+        float raw_cov = clamp(abs(winding), 0.0, 1.0);
+        if (raw_cov > (0.5 / 255.0)) {
+            vec4 fg = unpack_rgba8(run.fg_rgba8);
+            float cov = apply_clearstem_coverage(raw_cov, fg.rgb, run.curve_mode);
+            float alpha = cov * fg.a;
+            vec3 fg_lin = vec3(
+                gamma_to_linear(0.0, fg.r),
+                gamma_to_linear(0.0, fg.g),
+                gamma_to_linear(0.0, fg.b)
+            );
+            acc_lin = mix(acc_lin, fg_lin, alpha);
+            acc_a = alpha + acc_a * (1.0 - alpha);
+        }
+    }
+
+    ivec2 dst_px = stile.origin_px + lid;
+    if (dst_px.x < 0 || dst_px.y < 0 || dst_px.x >= u_fb_size.x || dst_px.y >= u_fb_size.y) {
+        return;
+    }
+
+    vec3 out_srgb = vec3(
+        gamma_from_linear(0.0, acc_lin.r),
+        gamma_from_linear(0.0, acc_lin.g),
+        gamma_from_linear(0.0, acc_lin.b)
+    );
+    imageStore(u_target, dst_px, vec4(out_srgb, acc_a));
+}
