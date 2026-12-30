@@ -567,4 +567,8 @@
   {:name "fast relocs"
    :paths ["modules/engstrand/packages/fast-relocs.scm" "desktop/build/checks/fast-relocs-test.bb"]
    :checks ["snabb desktop/build/checks/fast-relocs-test.bb"]
-   :slow ["snabb desktop/build/checks/fast-relocs-test.bb --build"]}]}
+   :slow ["snabb desktop/build/checks/fast-relocs-test.bb --build"]}
+  {:name "runa tools"
+   :paths ["desktop/bin/jj-merge-sexpr" "desktop/bin/malm-hole"]
+   :checks ["snabb -cp projects/malm/src:projects/malm/test projects/malm/test/malm/hole_test.clj"
+            "snabb -e '(require (quote [babashka.process :as p]) (quote [babashka.fs :as fs])) (let [d (str (fs/create-temp-dir)) b (str d \"/b.clj\") l (str d \"/l.clj\") r (str d \"/r.clj\") o (str d \"/o.clj\")] (try (assert (= 2 (:exit (p/shell {:continue true :out :string :err :string} \"desktop/bin/jj-merge-sexpr\")))) (spit b \"(def a 1)\\n(def b 1)\\n\") (spit l \"(def a 2)\\n(def b 1)\\n\") (spit r \"(def a 1)\\n(def b 2)\\n\") (assert (= 0 (:exit (p/shell {:continue true :out :string :err :string} \"desktop/bin/jj-merge-sexpr\" b l r o)))) (assert (= \"(def a 2)\\n(def b 2)\\n\" (slurp o))) (spit l \"(def a 2)\\n\") (spit r \"(def a 3)\\n\") (assert (= 1 (:exit (p/shell {:continue true :out :string :err :string} \"desktop/bin/jj-merge-sexpr\" b l r o)))) (assert (.contains (slurp o) \"<<<<<<<\")) (finally (fs/delete-tree d))))'"]}]}

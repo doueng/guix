@@ -1,0 +1,12 @@
+#!/usr/bin/env snabb
+(ns malm-hole-cli
+  (:require [babashka.classpath :as classpath]
+            [babashka.fs :as fs]))
+
+(def ^:private repo-root
+  (str (fs/normalize (fs/path (fs/parent (fs/real-path *file*)) ".." ".."))))
+
+(classpath/add-classpath (str repo-root "/projects/malm/src"))
+(require '[malm.hole :as hole])
+
+(System/exit (apply hole/-main *command-line-args*))

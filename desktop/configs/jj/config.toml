@@ -92,9 +92,18 @@ prepare-branch = ["util", "exec", "--", "bash", "-c", """
   """, ""]
 isempty = [ "log", "-r", "@", "-T", """if(empty && description.first_line() == "", "true", "false")""", "--no-graph" ]
 
+[merge]
+# Word-level hunks resolve disjoint same-line S-expr edits that line-level hunks conflict on.
+hunk-level = "word"
+
 [merge-tools.pierre]
 program = "jj-diff-pierre"
 diff-args = ["$left", "$right"]
+
+[merge-tools.sexpr]
+# Omit merge-conflict-exit-codes so exit 1 aborts fail-closed instead of letting jj re-simplify markers via word merge.
+program = "jj-merge-sexpr"
+merge-args = ["$base", "$left", "$right", "$output"]
 
 [git]
 subprocess = true

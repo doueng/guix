@@ -1,0 +1,1206 @@
+#!/usr/bin/env snabb
+(ns jj-merge-sexpr
+  "Lossless CST 3-way S-expression merge driver for jj (`[merge-tools.sexpr]`).
+
+  Usage: jj-merge-sexpr BASE LEFT RIGHT OUTPUT
+
+  Exit 0 when cleanly auto-merged and verified to re-parse cleanly;
+  Exit 1 (writing standard 3-way conflict markers to OUTPUT) on any conflict,
+  parse error, or semantic hazard (variable capture, unbound renamed symbol,
+  or ambiguous ordering);
+  Exit 2 on CLI/IO usage error."
+  (:require [babashka.fs :as fs]
+            [clojure.set :as set]
+            [clojure.string :as str]))
+
+(def ^:private cst-token-pat
+  #"[\s,]+|(?:;|#!)[^\n]*|#\"(?:\\[\s\S]|[^\"\\])*\"|\"(?:\\[\s\S]|[^\"\\])*\"|#\{|#\(|#'|#_|\(|\)|\[|\]|\{|\}|\^|~@|['@`~]|\\[\s\S][^\s,\(\)\[\]\{\};\",\\]*|##[^\s,\(\)\[\]\{\};\"]+|#[^\s,\(\)\[\]\{\};\"]+|[^\s,\(\)\[\]\{\};\"\^]+|[\s\S]")
+
+(defn- classify-cst-token [^String s]
+  (let [c0 (.charAt s 0)]
+    (case c0
+      (\space \tab \return \newline \,) :ws
+      \; :comment
+      \( :lparen
+      \) :rparen
+      \[ :lbrack
+      \] :rbrack
+      \{ :lbrace
+      \} :rbrace
+      \^ :caret
+      \" :str
+      \\ :char
+      (\' \@ \` \~) :prefix
+      \# (if (> (count s) 1)
+           (case (.charAt s 1)
+             \{ :lset
+             \( :lfn
+             \" :regex
+             \! :comment
+             \# :atom
+             :prefix)
+           :atom)
+      :atom)))
+
+(defn tokenize-cst
+  "Lossless lexer preserving exact whitespace, commas, and comments."
+  [src]
+  (loop [ms (re-seq cst-token-pat src), line 1, toks (transient [])]
+    (if-let [^String s (first ms)]
+      (let [t (classify-cst-token s)
+            nl (if (or (= t :ws) (= t :str) (= t :regex))
+                 (loop [idx 0, acc line]
+                   (let [p (.indexOf s "\n" idx)]
+                     (if (>= p 0) (recur (inc p) (inc acc)) acc)))
+                 line)]
+        (recur (next ms) nl (conj! toks {:t t :v s :line line})))
+      (persistent! toks))))
+
+(defn parse-cst-forms
+  "Lossless CST parser attaching leading/inner trivia and stacked ^meta to every node.
+  Returns {:forms [...] :eof-trivia \"...\"} or throws ex-info on malformed syntax."
+  [src]
+  (let [toks (tokenize-cst src)
+        n (count toks)]
+    (letfn [(collect-trivia [idx]
+              (loop [i idx, sb (StringBuilder.)]
+                (if (and (< i n) (#{:ws :comment} (:t (nth toks i))))
+                  (do (.append sb ^String (:v (nth toks i)))
+                      (recur (inc i) sb))
+                  [(.toString sb) i])))
+            (parse-one [idx]
+              (let [[lead i] (collect-trivia idx)]
+                (when (< i n)
+                  (let [{:keys [t v line]} (nth toks i)]
+                    (case t
+                      :caret
+                      (let [[m-ast idx2] (parse-one (inc i))
+                            [target idx3] (parse-one idx2)]
+                        (when-not (and m-ast target)
+                          (throw (ex-info (str "Dangling ^meta at line " line) {:line line})))
+                        [(update target :metas (fnil #(into [(assoc m-ast :caret-lead lead)] %) []))
+                         idx3])
+
+                      :prefix
+                      (let [[inner idx2] (parse-one (inc i))]
+                        (when-not inner
+                          (throw (ex-info (str "Dangling prefix " v " at line " line) {:line line})))
+                        [{:kind :prefix :prefix v :leading-trivia lead :children [inner] :line line}
+                         idx2])
+
+                      :lparen (parse-seq (inc i) :rparen :list "(" ")" lead line)
+                      :lbrack (parse-seq (inc i) :rbrack :vec "[" "]" lead line)
+                      :lbrace (parse-seq (inc i) :rbrace :map "{" "}" lead line)
+                      :lset   (parse-seq (inc i) :rbrace :set "#{" "}" lead line)
+                      :lfn    (parse-seq (inc i) :rparen :fn "#(" ")" lead line)
+
+                      :str    [{:kind :str :val v :raw v :leading-trivia lead :line line} (inc i)]
+                      :regex  [{:kind :regex :val v :raw v :leading-trivia lead :line line} (inc i)]
+                      :char   [{:kind :char :val v :raw v :leading-trivia lead :line line} (inc i)]
+
+                      :atom
+                      (let [base (cond
+                                   (str/starts-with? v ":") {:kind :kw :val (keyword (subs v 1)) :raw v :line line}
+                                   (= v "true")             {:kind :bool :val true :raw v :line line}
+                                   (= v "false")            {:kind :bool :val false :raw v :line line}
+                                   (= v "nil")              {:kind :nil :val nil :raw v :line line}
+                                   (re-matches #"^-?(?:0x[0-9a-fA-F]+|0b[01]+|[0-9]+)(?:u8|u16|u32|u64|usize|i8|i16|i32|i64|isize)?$" v)
+                                   {:kind :lit :val v :raw v :line line}
+                                   (re-matches #"^-?[0-9]+\.[0-9]+(?:[eE][-+]?[0-9]+)?(?:f32|f64)?$" v)
+                                   {:kind :lit :val v :raw v :line line}
+                                   :else {:kind :sym :val v :raw v :line line})]
+                        [(assoc base :leading-trivia lead) (inc i)])
+
+                      (throw (ex-info (str "Unexpected token " t " (" v ") at line " line) {:tok (nth toks i)})))))))
+            (parse-seq [idx end-t kind open-s close-s lead line]
+              (loop [i idx, items (transient [])]
+                (let [[triv j] (collect-trivia i)]
+                  (when (>= j n)
+                    (throw (ex-info (str "Unterminated " kind " from line " line) {:line line})))
+                  (if (= end-t (:t (nth toks j)))
+                    [{:kind kind :open open-s :close close-s
+                      :leading-trivia lead :inner-tail-trivia triv
+                      :children (persistent! items) :line line}
+                     (inc j)]
+                    (let [[item next-i] (parse-one i)]
+                      (recur next-i (conj! items item)))))))]
+      (loop [i 0, forms []]
+        (let [[triv j] (collect-trivia i)]
+          (if (>= j n)
+            {:forms forms :eof-trivia triv}
+            (let [[f next-i] (parse-one i)]
+              (recur next-i (conj forms f)))))))))
+
+(defn cst-node->str
+  "Lossless CST printer reproducing exact trivia, commas, comments, and stacked ^meta."
+  [node]
+  (let [meta-str (when (seq (:metas node))
+                   (apply str (map (fn [m] (str (or (:caret-lead m) "") "^" (cst-node->str m)))
+                                   (:metas node))))
+        lead (or (:leading-trivia node) "")]
+    (str meta-str lead
+         (case (:kind node)
+           :prefix (str (:prefix node) (cst-node->str (first (:children node))))
+           (:list :vec :map :set :fn)
+           (str (:open node)
+                (apply str (map cst-node->str (:children node)))
+                (or (:inner-tail-trivia node) "")
+                (:close node))
+           (or (:raw node) (:val node) "")))))
+
+(defn cst->source [{:keys [forms eof-trivia]}]
+  (str (apply str (map cst-node->str forms)) (or eof-trivia "")))
+
+(defn canonical
+  "Trivia-free structural representation used to align equivalent subtrees."
+  [node]
+  (let [ms (when (seq (:metas node)) (mapv canonical (:metas node)))]
+    (cond-> (case (:kind node)
+              :prefix [:prefix (:prefix node) (canonical (first (:children node)))]
+              (:list :vec :map :set :fn) [(:kind node) (mapv canonical (:children node))]
+              [(:kind node) (or (:raw node) (:val node))])
+      ms (conj [:metas ms]))))
+
+(defn- node-head [node]
+  (when (and (= :list (:kind node)) (seq (:children node)))
+    (let [h (first (:children node))]
+      (when (= :sym (:kind h)) (:val h)))))
+
+(def ^:private binding-heads
+  #{"let" "let-mut" "loop" "binding" "when-let" "if-let" "if-some" "when-some"
+    "when-first" "with-open" "with-local-vars" "with-redefs"
+    "doseq" "for" "dotimes" "for-range"})
+
+(def ^:private def-heads
+  #{"ns" "def" "defn" "defn-" "defonce" "defmacro" "defstruct" "defenum" "defconst"
+    "defarray" "defunion" "defgeneric" "defprotocol" "defmulti" "deftest"})
+
+(defn- form-anchor-key
+  "Stable identity for top-level definitions so concurrent edits to the same defn align."
+  [node]
+  (when-let [h (node-head node)]
+    (when (and (contains? def-heads h) (>= (count (:children node)) 2))
+      (let [nm (second (:children node))]
+        (when (= :sym (:kind nm))
+          [:def h (:val nm)])))))
+
+(defn- binding-vec-node? [node]
+  (and (= :vec (:kind node)) (even? (count (:children node)))))
+
+(defn- all-syms [node]
+  (cond
+    (nil? node) #{}
+    (= :sym (:kind node)) #{(:val node)}
+    :else (reduce (fn [s ch] (into s (all-syms ch)))
+                  (reduce (fn [s m] (into s (all-syms m))) #{} (:metas node))
+                  (:children node))))
+
+(defn- let-wrapper-bindings
+  "When NODE is a `(let [...] body)` form, returns the set of bound symbol names, else nil."
+  [node]
+  (when (and (= "let" (node-head node))
+             (>= (count (:children node)) 3)
+             (binding-vec-node? (second (:children node))))
+    (let [bch (:children (second (:children node)))]
+      (set (for [i (range 0 (count bch) 2)
+                 :let [k (nth bch i)]
+                 :when (= :sym (:kind k))]
+             (:val k))))))
+
+(defn- find-unique-canonical-path
+  "Returns vector path of child indices from ROOT to the unique subtree whose canonical
+  equals TARGET-CANON, or nil if absent or ambiguous (more than one occurrence)."
+  [root target-canon]
+  (let [hits (atom [])]
+    (letfn [(walk [node path]
+              (if (= (canonical node) target-canon)
+                (swap! hits conj path)
+                (when (seq (:children node))
+                  (doseq [[i ch] (map-indexed vector (:children node))]
+                    (walk ch (conj path i))))))]
+      (walk root [])
+      (when (= 1 (count @hits))
+        (first @hits)))))
+
+(defn- get-at-path [node path]
+  (reduce (fn [cur idx] (nth (:children cur) idx)) node path))
+
+(defn- replace-at-path [node path replacement]
+  (if (empty? path)
+    replacement
+    (let [idx (first path)]
+      (update-in node [:children idx] #(replace-at-path % (subvec path 1) replacement)))))
+
+(defn- with-lead [node lead]
+  (if (seq (:metas node))
+    (-> node
+        (assoc-in [:metas 0 :caret-lead] lead)
+        (assoc :leading-trivia (or (:leading-trivia node) " ")))
+    (assoc node :leading-trivia lead)))
+
+(defn- leading-of [node]
+  (if (seq (:metas node))
+    (or (:caret-lead (first (:metas node))) "")
+    (or (:leading-trivia node) "")))
+
+(defn- substitute-syms
+  "Rename symbols in NODE according to REN-MAP, stopping when a nested binding shadows a key."
+  [node ren-map]
+  (if (empty? ren-map)
+    node
+    (case (:kind node)
+      :sym (if-let [nv (get ren-map (:val node))]
+             (assoc node :val nv :raw nv)
+             node)
+      :list (let [h (node-head node)
+                  chs (:children node)]
+              (if (and (contains? binding-heads h) (>= (count chs) 2) (binding-vec-node? (second chs)))
+                (let [bvec (second chs)
+                      [new-bch final-ren]
+                      (loop [i 0, acc [], rm ren-map]
+                        (if (>= i (count (:children bvec)))
+                          [acc rm]
+                          (let [kn (nth (:children bvec) i)
+                                vn (nth (:children bvec) (inc i))
+                                vn' (substitute-syms vn rm)
+                                rm' (if (= :sym (:kind kn)) (dissoc rm (:val kn)) rm)]
+                            (recur (+ i 2) (conj acc kn vn') rm'))))]
+                  (assoc node :children
+                         (into [(first chs) (assoc bvec :children new-bch)]
+                               (map #(substitute-syms % final-ren) (drop 2 chs)))))
+                (update node :children #(mapv (fn [c] (substitute-syms c ren-map)) %))))
+      (:vec :map :set :fn :prefix)
+      (update node :children #(mapv (fn [c] (substitute-syms c ren-map)) %))
+      node)))
+
+(defn- discover-local-renames
+  "Detects unambiguous local binding renames between BASE-BVEC and SIDE-BVEC when binding
+  arity is preserved and the renamed name is fresh."
+  [base-bvec side-bvec]
+  (when (and (binding-vec-node? base-bvec)
+             (binding-vec-node? side-bvec)
+             (= (count (:children base-bvec)) (count (:children side-bvec))))
+    (let [bp (partition 2 (:children base-bvec))
+          sp (partition 2 (:children side-bvec))
+          b-names (set (keep #(when (= :sym (:kind (first %))) (:val (first %))) bp))
+          s-names (set (keep #(when (= :sym (:kind (first %))) (:val (first %))) sp))]
+      (reduce (fn [m [[bk _] [sk _]]]
+                (if (and (= :sym (:kind bk)) (= :sym (:kind sk))
+                         (not= (:val bk) (:val sk))
+                         (not (contains? s-names (:val bk)))
+                         (not (contains? b-names (:val sk))))
+                  (assoc m (:val bk) (:val sk))
+                  m))
+              {}
+              (map vector bp sp)))))
+
+(defn- wrapper-context-syms
+  "Symbols appearing in WRAPPER outside PATH (used to detect capture or unbound-rename hazards)."
+  [wrapper path]
+  (let [placeholder {:kind :nil :val nil :raw "nil" :leading-trivia ""}]
+    (all-syms (replace-at-path wrapper path placeholder))))
+
+(defn- wrapper-introduced-bindings
+  "Lexical bindings introduced along PATH inside WRAPPER that would shadow free vars in the hole."
+  [wrapper path]
+  (loop [cur wrapper, p path, acc #{}]
+    (if (empty? p)
+      acc
+      (let [idx (first p)
+            bnds (when (and (= :list (:kind cur))
+                            (contains? binding-heads (node-head cur))
+                            (>= idx 2)
+                            (binding-vec-node? (second (:children cur))))
+                   (set (for [i (range 0 (count (:children (second (:children cur)))) 2)
+                              :let [k (nth (:children (second (:children cur))) i)]
+                              :when (= :sym (:kind k))]
+                          (:val k))))]
+        (recur (nth (:children cur) idx) (subvec p 1) (into acc bnds))))))
+
+(defn- ensure-leading-space [node]
+  (if (str/blank? (leading-of node))
+    (if (= "" (leading-of node)) (with-lead node " ") node)
+    node))
+
+(defn- ensure-leading-newline [node]
+  (let [l (leading-of node)]
+    (if (str/includes? l "\n")
+      node
+      (with-lead node (str "\n\n" l)))))
+
+(defn- ok [node] {:ok true :node node})
+(defn- conflict [reason] {:ok false :reason reason})
+
+(declare merge-node merge-seq-3way merge-pair-container)
+
+(defn- merge-trivia
+  "3-way merge of trivia strings; fails closed when both sides edit comments."
+  [b l r]
+  (let [b (or b "") l (or l "") r (or r "")]
+    (cond
+      (= l r) {:ok true :trivia l}
+      (= l b) {:ok true :trivia r}
+      (= r b) {:ok true :trivia l}
+      (and (str/blank? l) (str/blank? r)) {:ok true :trivia l}
+      :else (conflict :comment-trivia-conflict))))
+
+(defn- sym-frequencies
+  "Frequency map {sym-str -> count} of all `:sym` nodes in NODE (including metas)."
+  [node]
+  (let [acc (volatile! (transient {}))]
+    (letfn [(walk [n]
+              (when (some? n)
+                (when (= :sym (:kind n))
+                  (let [v (:val n)]
+                    (vswap! acc assoc! v (inc (get @acc v 0)))))
+                (doseq [m (:metas n)] (walk m))
+                (doseq [ch (:children n)] (walk ch))))]
+      (walk node)
+      (persistent! @acc))))
+
+(defn- count-sym-occurrences
+  "Count occurrences of symbol name SYM inside NODE."
+  [node sym]
+  (get (sym-frequencies node) sym 0))
+
+(defn- doc-sym-frequencies
+  "Frequency map {sym-str -> count} of all `:sym` nodes across a vector of top-level FORMS."
+  [forms]
+  (reduce (fn [acc f] (merge-with + acc (sym-frequencies f))) {} forms))
+
+(defn- symbol-conservation-hazard?
+  "Fail-closed scope invariant across any 3-way merged form or document: true when one side
+  reduced/eliminated a symbol S while the other side added occurrences of S, or when one side
+  eliminated S completely yet S still survives in MERGED."
+  [bc lc rc mc]
+  (boolean
+   (some (fn [s]
+           (let [b (get bc s 0)
+                 l (get lc s 0)
+                 r (get rc s 0)
+                 m (get mc s 0)]
+             (or (and (< l b) (> r b))
+                 (and (< r b) (> l b))
+                 (and (pos? b) (zero? l) (pos? m))
+                 (and (pos? b) (zero? r) (pos? m)))))
+         (set (concat (keys bc) (keys lc) (keys rc) (keys mc))))))
+
+(defn- extract-binding-syms
+  "Extract bound symbol names from a parameter or destructuring pattern node."
+  [node]
+  (cond
+    (nil? node) #{}
+    (= :sym (:kind node)) (if (= "&" (:val node)) #{} #{(:val node)})
+    (= :vec (:kind node)) (reduce into #{} (map extract-binding-syms (:children node)))
+    (= :map (:kind node))
+    (reduce (fn [acc [k v]]
+              (cond
+                (and (= :kw (:kind k)) (= "keys" (name (:val k))) (= :vec (:kind v)))
+                (into acc (keep #(when (= :sym (:kind %)) (last (str/split (:val %) #"/"))) (:children v)))
+                (= :kw (:kind k)) (if (= :as (:val k)) (into acc (extract-binding-syms v)) acc)
+                :else (into acc (extract-binding-syms k))))
+            #{}
+            (partition 2 (:children node)))
+    :else #{}))
+
+(defn- param-vec-index
+  "Index of the single-arity parameter vector in a `defn`/`defn-`/`defmacro`/`defmethod`/`fn` list node, or nil."
+  [node]
+  (let [h (node-head node)
+        chs (:children node)
+        n (count chs)]
+    (cond
+      (#{"defn" "defn-" "defmacro"} h)
+      (loop [i 2]
+        (when (< i n)
+          (let [k (:kind (nth chs i))]
+            (cond
+              (= :vec k) i
+              (#{:str :map} k) (recur (inc i))
+              :else nil))))
+      (= "defmethod" h)
+      (when (and (>= n 4) (= :vec (:kind (nth chs 3)))) 3)
+      (= "catch" h)
+      (when (and (>= n 4) (= :sym (:kind (nth chs 2)))) 2)
+      (= "fn" h)
+      (cond
+        (and (>= n 2) (= :vec (:kind (nth chs 1)))) 1
+        (and (>= n 3) (= :sym (:kind (nth chs 1))) (= :vec (:kind (nth chs 2)))) 2
+        :else nil)
+      :else nil)))
+
+(defn- arity-clause-node?
+  "True for a multi-arity clause `([params...] body...)` whose first child is a parameter vector."
+  [node]
+  (and (= :list (:kind node))
+       (>= (count (:children node)) 2)
+       (= :vec (:kind (first (:children node))))))
+
+(defn- pair-binding-syms
+  "Extract bound symbol names from an even-length binding vector (skipping comprehension
+  modifiers `:when`/`:while` and extracting `:let [...]` sub-bindings)."
+  [bvec]
+  (reduce (fn [acc [k v]]
+            (cond
+              (and (= :kw (:kind k)) (= :let (:val k)) (binding-vec-node? v))
+              (into acc (pair-binding-syms v))
+              (= :kw (:kind k)) acc
+              :else (into acc (extract-binding-syms k))))
+          #{}
+          (partition 2 (:children bvec))))
+
+(defn- top-level-def-name
+  "Return the defined symbol name of a top-level definition form, or nil."
+  [node]
+  (when-let [h (node-head node)]
+    (when (and (contains? def-heads h) (not= h "ns") (>= (count (:children node)) 2))
+      (let [nm (second (:children node))]
+        (when (= :sym (:kind nm)) (:val nm))))))
+
+(defn- merge-metas [bm lm rm]
+  (let [bs (mapv cst-node->str bm)
+        ls (mapv cst-node->str lm)
+        rs (mapv cst-node->str rm)]
+    (cond
+      (= ls rs) {:ok true :metas lm}
+      (= ls bs) {:ok true :metas rm}
+      (= rs bs) {:ok true :metas lm}
+      :else (conflict :meta-conflict))))
+
+(defn- merge-pair-container
+  "3-way merge of even-length key/value containers (map literals and let/loop binding vectors).
+  Merges independent pair additions/edits/deletions without token interleaving."
+  [base left right {:keys [ordered-pairs?]}]
+  (let [pairs-of (fn [n]
+                   (when (even? (count (:children n)))
+                     (vec (for [[k v] (partition 2 (:children n))]
+                            {:key-canon (canonical k)
+                             :key-node k
+                             :val-node v
+                             :raw (str (cst-node->str k) (cst-node->str v))}))))
+        bp (pairs-of base)
+        lp (pairs-of left)
+        rp (pairs-of right)]
+    (if-not (and bp lp rp)
+      (conflict :odd-pair-container)
+      (let [keys-distinct? (fn [ps] (= (count ps) (count (set (map :key-canon ps)))))]
+        (if-not (and (keys-distinct? bp) (keys-distinct? lp) (keys-distinct? rp))
+          (conflict :duplicate-pair-keys)
+          (let [b-idx (into {} (map-indexed (fn [i p] [(:key-canon p) (assoc p :idx i)]) bp))
+                l-idx (into {} (map-indexed (fn [i p] [(:key-canon p) (assoc p :idx i)]) lp))
+                r-idx (into {} (map-indexed (fn [i p] [(:key-canon p) (assoc p :idx i)]) rp))
+                ;; Determine insertions per gap relative to base anchors
+                collect-inserts
+                (fn [side-ps]
+                  (loop [ps side-ps, after-key ::start, ins {}]
+                    (if-let [p (first ps)]
+                      (if (contains? b-idx (:key-canon p))
+                        (recur (rest ps) (:key-canon p) ins)
+                        (recur (rest ps) after-key (update ins after-key (fnil conj []) p)))
+                      ins)))
+                l-ins (collect-inserts lp)
+                r-ins (collect-inserts rp)
+                emit-gap
+                (fn [gap-key]
+                  (let [li (get l-ins gap-key [])
+                        ri (get r-ins gap-key [])
+                        l-keys (set (map :key-canon li))
+                        r-keys (set (map :key-canon ri))
+                        overlap (set/intersection l-keys r-keys)]
+                    (cond
+                      (and (empty? li) (empty? ri)) {:ok true :pairs []}
+                      (empty? ri) {:ok true :pairs li}
+                      (empty? li) {:ok true :pairs ri}
+                      ;; Both sides added the exact same key(s) in the same gap
+                      (seq overlap)
+                      (if (every? (fn [k]
+                                    (= (:raw (first (filter #(= k (:key-canon %)) li)))
+                                       (:raw (first (filter #(= k (:key-canon %)) ri)))))
+                                  overlap)
+                        {:ok true :pairs (into li (remove #(contains? l-keys (:key-canon %)) ri))}
+                        (conflict :same-key-concurrent-add))
+                      ;; In let/loop binding vectors, concurrent additions at the same gap are safe
+                      ;; only when neither side's init expressions depend on the other's new bindings.
+                      ordered-pairs?
+                      (let [l-new-names (set (keep #(when (= :sym (:kind (:key-node %))) (:val (:key-node %))) li))
+                            r-new-names (set (keep #(when (= :sym (:kind (:key-node %))) (:val (:key-node %))) ri))
+                            l-refs (reduce into #{} (map #(all-syms (:val-node %)) li))
+                            r-refs (reduce into #{} (map #(all-syms (:val-node %)) ri))]
+                        (if (or (seq (set/intersection l-new-names r-refs))
+                                (seq (set/intersection r-new-names l-refs)))
+                          (conflict :binding-order-hazard)
+                          {:ok true :pairs (into li (map #(update % :key-node ensure-leading-space) ri))}))
+                      :else
+                      {:ok true :pairs (into li (map #(update % :key-node ensure-leading-space) ri))})))
+                start-gap (emit-gap ::start)]
+            (if-not (:ok start-gap)
+              start-gap
+              (loop [rem-b bp, out (:pairs start-gap)]
+                (if-let [bpair (first rem-b)]
+                  (let [k (:key-canon bpair)
+                        lpair (get l-idx k)
+                        rpair (get r-idx k)
+                        b-raw (:raw bpair)
+                        step (cond
+                               (and (nil? lpair) (nil? rpair)) {:ok true :pair nil}
+                               (nil? lpair) (if (= (:raw rpair) b-raw) {:ok true :pair nil} (conflict :delete-vs-modify))
+                               (nil? rpair) (if (= (:raw lpair) b-raw) {:ok true :pair nil} (conflict :modify-vs-delete))
+                               (= (:raw lpair) (:raw rpair)) {:ok true :pair lpair}
+                               (= (:raw lpair) b-raw) {:ok true :pair rpair}
+                               (= (:raw rpair) b-raw) {:ok true :pair lpair}
+                               :else
+                               (let [mv (merge-node (:val-node bpair) (:val-node lpair) (:val-node rpair))]
+                                 (if (:ok mv)
+                                   {:ok true :pair (assoc lpair :val-node (:node mv))}
+                                   mv)))]
+                    (if-not (:ok step)
+                      step
+                      (let [gap (emit-gap k)]
+                        (if-not (:ok gap)
+                          gap
+                          (recur (rest rem-b)
+                                 (into (cond-> out (:pair step) (conj (:pair step)))
+                                       (:pairs gap)))))))
+                  (let [children (vec (mapcat (fn [p] [(:key-node p) (:val-node p)]) out))
+                        l-added-keys (set/difference (set (keys l-idx)) (set (keys b-idx)))
+                        r-added-keys (set/difference (set (keys r-idx)) (set (keys b-idx)))
+                        both-added-same-key? (boolean (seq (set/intersection l-added-keys r-added-keys)))
+                        mt (merge-trivia (:inner-tail-trivia base)
+                                         (:inner-tail-trivia left)
+                                         (:inner-tail-trivia right))]
+                    (cond
+                      (and (not ordered-pairs?)
+                           (not= (count out) (count (set (map :key-canon out)))))
+                      (conflict :duplicate-map-key)
+
+                      (and ordered-pairs? both-added-same-key?)
+                      (conflict :duplicate-binding-add)
+
+                      (not (:ok mt))
+                      mt
+
+                      :else
+                      (ok (assoc left :children children :inner-tail-trivia (:trivia mt))))))))))))))
+
+(defn- merge-let-form
+  "Handles `let` / `loop` / `let-mut` forms, including local binding renames combined with
+  concurrent edits to the body, rejecting newly-introduced references to a renamed binding."
+  [base left right]
+  (let [bc (:children base)
+        lc (:children left)
+        rc (:children right)
+        bbv (second bc)
+        lbv (second lc)
+        rbv (second rc)
+        l-ren (or (discover-local-renames bbv lbv) {})
+        r-ren (or (discover-local-renames bbv rbv) {})]
+    (cond
+      ;; Both sides renamed overlapping bindings -> conflict
+      (seq (set/intersection (set (keys l-ren)) (set (keys r-ren))))
+      (conflict :concurrent-rename)
+
+      ;; Left renamed local binding(s) and Right did not rename
+      (and (seq l-ren) (empty? r-ren))
+      (let [b-body-syms (reduce into #{} (map all-syms (drop 2 bc)))
+            r-body-syms (reduce into #{} (map all-syms (drop 2 rc)))
+            renamed-olds (set (keys l-ren))
+            ;; If Right's body is structurally unchanged from base, Left wins outright
+            r-body-unchanged? (= (mapv cst-node->str (drop 2 bc)) (mapv cst-node->str (drop 2 rc)))
+            ;; Detect newly-introduced references to a renamed old binding inside a newly added subtree
+            b-body-nodes (subvec bc 2)
+            r-body-nodes (subvec rc 2)
+            l-body-nodes (subvec lc 2)]
+        (if (and r-body-unchanged? (= (cst-node->str bbv) (cst-node->str rbv)))
+          (ok left)
+          (let [count-sym (fn count-sym [n sym]
+                            (cond
+                              (= :sym (:kind n)) (if (= (:val n) sym) 1 0)
+                              :else (reduce + 0 (map #(count-sym % sym) (:children n)))))
+                b-val-nodes (map second (partition 2 (:children bbv)))
+                r-val-nodes (map second (partition 2 (:children rbv)))
+                b-exprs (concat b-val-nodes b-body-nodes)
+                r-exprs (concat r-val-nodes r-body-nodes)
+                ;; Reject when the concurrent side introduces any new occurrence of a renamed binding
+                ;; (in either a binding initializer or the body), which would become unbound or captured.
+                added-old-ref?
+                (some (fn [old-s]
+                        (> (reduce + 0 (map #(count-sym % old-s) r-exprs))
+                           (reduce + 0 (map #(count-sym % old-s) b-exprs))))
+                      renamed-olds)]
+            (if added-old-ref?
+              (conflict :unbound-rename-hazard)
+              ;; Apply Left's rename uniformly to Base and Right's body, then merge cleanly!
+              (let [b-bv-ren (assoc bbv :children
+                                    (vec (mapcat (fn [[k v]]
+                                                   [(if (and (= :sym (:kind k)) (contains? l-ren (:val k)))
+                                                      (let [nv (get l-ren (:val k))] (assoc k :val nv :raw nv))
+                                                      k)
+                                                    (substitute-syms v l-ren)])
+                                                 (partition 2 (:children bbv)))))
+                    r-bv-ren (assoc rbv :children
+                                    (vec (mapcat (fn [[k v]]
+                                                   [(if (and (= :sym (:kind k)) (contains? l-ren (:val k)))
+                                                      (let [nv (get l-ren (:val k))] (assoc k :val nv :raw nv))
+                                                      k)
+                                                    (substitute-syms v l-ren)])
+                                                 (partition 2 (:children rbv)))))
+                    mbv (merge-pair-container b-bv-ren lbv r-bv-ren {:ordered-pairs? true})]
+                (if-not (:ok mbv)
+                  mbv
+                  (let [b-bodies-ren (mapv #(substitute-syms % l-ren) b-body-nodes)
+                        r-bodies-ren (mapv #(substitute-syms % l-ren) r-body-nodes)]
+                    (if (= (count b-bodies-ren) (count l-body-nodes) (count r-bodies-ren))
+                      (let [mbs (mapv merge-node b-bodies-ren l-body-nodes r-bodies-ren)
+                            mt (merge-trivia (:inner-tail-trivia base)
+                                             (:inner-tail-trivia left)
+                                             (:inner-tail-trivia right))]
+                        (cond
+                          (not (every? :ok mbs)) (first (remove :ok mbs))
+                          (not (:ok mt)) mt
+                          :else (ok (assoc left
+                                           :children (into [(first lc) (:node mbv)] (map :node mbs))
+                                           :inner-tail-trivia (:trivia mt)))))
+                      (conflict :let-body-arity)))))))))
+
+      ;; Symmetric: Right renamed local binding(s) and Left did not
+      (and (seq r-ren) (empty? l-ren))
+      (merge-let-form base right left)
+
+      ;; Neither side renamed bindings: merge binding vector as ordered pairs + merge body forms
+      :else
+      (let [b-names (pair-binding-syms bbv)
+            l-names (pair-binding-syms lbv)
+            r-names (pair-binding-syms rbv)
+            l-removed (set/difference b-names l-names)
+            r-removed (set/difference b-names r-names)
+            mbv (merge-pair-container bbv lbv rbv {:ordered-pairs? true})]
+        (if-not (:ok mbv)
+          mbv
+          (let [b-bodies (subvec bc 2)
+                l-bodies (subvec lc 2)
+                r-bodies (subvec rc 2)
+                merged-bodies
+                (if (= (count b-bodies) (count l-bodies) (count r-bodies))
+                  (let [mbs (mapv merge-node b-bodies l-bodies r-bodies)]
+                    (if (every? :ok mbs)
+                      {:ok true :nodes (mapv :node mbs)}
+                      (first (remove :ok mbs))))
+                  (merge-seq-3way b-bodies l-bodies r-bodies {:allow-same-gap-defs? false}))]
+            (if-not (:ok merged-bodies)
+              merged-bodies
+              (let [m-nodes (:nodes merged-bodies)
+                    m-inits (map second (partition 2 (:children (:node mbv))))
+                    m-all (concat m-inits m-nodes)
+                    m-names (pair-binding-syms (:node mbv))
+                    deleted-still-used?
+                    (some (fn [sym]
+                            (and (not (contains? m-names sym))
+                                 (pos? (reduce + 0 (map #(count-sym-occurrences % sym) m-all)))))
+                          (set/union l-removed r-removed))
+                    mt (merge-trivia (:inner-tail-trivia base)
+                                     (:inner-tail-trivia left)
+                                     (:inner-tail-trivia right))]
+                (cond
+                  deleted-still-used? (conflict :deleted-binding-hazard)
+                  (not (:ok mt)) mt
+                  :else (ok (assoc left
+                                   :children (into [(first lc) (:node mbv)] m-nodes)
+                                   :inner-tail-trivia (:trivia mt))))))))))))
+
+(defn- merge-fn-form
+  "Merge parameter-bearing forms (`defn`/`defn-`/`defmacro`/`defmethod`/`fn`/`catch` and
+  multi-arity clauses), checking both parameter defaults and bodies for removed bindings."
+  [base left right p-idx]
+  (let [bc (:children base)
+        lc (:children left)
+        rc (:children right)
+        bp (nth bc p-idx)
+        lp (nth lc p-idx)
+        rp (nth rc p-idx)
+        b-syms (extract-binding-syms bp)
+        l-syms (extract-binding-syms lp)
+        r-syms (extract-binding-syms rp)
+        removed (set/union (set/difference b-syms l-syms)
+                           (set/difference b-syms r-syms))
+        mp (merge-node bp lp rp)]
+    (if-not (:ok mp)
+      mp
+      (let [b-head (subvec bc 0 p-idx)
+            l-head (subvec lc 0 p-idx)
+            r-head (subvec rc 0 p-idx)
+            mh (if (= (count b-head) (count l-head) (count r-head))
+                 (let [ms (mapv merge-node b-head l-head r-head)]
+                   (if (every? :ok ms) {:ok true :nodes (mapv :node ms)} (first (remove :ok ms))))
+                 (conflict :fn-header-conflict))]
+        (if-not (:ok mh)
+          mh
+          (let [b-body (subvec bc (inc p-idx))
+                l-body (subvec lc (inc p-idx))
+                r-body (subvec rc (inc p-idx))
+                mb (if (= (count b-body) (count l-body) (count r-body))
+                     (let [ms (mapv merge-node b-body l-body r-body)]
+                       (if (every? :ok ms) {:ok true :nodes (mapv :node ms)} (first (remove :ok ms))))
+                     (merge-seq-3way b-body l-body r-body {:allow-same-gap-defs? false}))]
+            (if-not (:ok mb)
+              mb
+              (let [m-syms (extract-binding-syms (:node mp))
+                    m-body (:nodes mb)
+                    m-all (cons (:node mp) m-body)
+                    dangling-param?
+                    (some (fn [sym]
+                            (and (not (contains? m-syms sym))
+                                 (pos? (reduce + 0 (map #(count-sym-occurrences % sym) m-all)))))
+                          removed)
+                    mt (merge-trivia (:inner-tail-trivia base)
+                                     (:inner-tail-trivia left)
+                                     (:inner-tail-trivia right))]
+                (cond
+                  dangling-param? (conflict :param-binding-hazard)
+                  (not (:ok mt)) mt
+                  :else (ok (assoc left
+                                   :children (vec (concat (:nodes mh) [(:node mp)] m-body))
+                                   :inner-tail-trivia (:trivia mt))))))))))))
+
+(defn- try-wrap-merge
+  "Detects when one side wraps BASE at a unique structural path while the other edits BASE
+  (or wraps BASE with an orthogonal binding/value wrapper), enforcing lexical capture and
+  unbound-symbol safety checks."
+  [base left right]
+  (let [b-canon (canonical base)
+        l-path (find-unique-canonical-path left b-canon)
+        r-path (find-unique-canonical-path right b-canon)
+        l-wraps? (and (some? l-path) (seq l-path))
+        r-wraps? (and (some? r-path) (seq r-path))]
+    (cond
+      ;; Left wraps BASE, Right edits BASE without wrapping
+      (and l-wraps? (not r-wraps?))
+      (let [intro-binds (wrapper-introduced-bindings left l-path)
+            b-syms (all-syms base)
+            r-syms (all-syms right)
+            new-r-syms (set/difference r-syms b-syms)
+            captured (set/intersection intro-binds new-r-syms)
+            ml (merge-trivia (leading-of base) (leading-of left) (leading-of right))]
+        (cond
+          (seq captured) (conflict :variable-capture-hazard)
+          (not (:ok ml)) ml
+          :else
+          (let [inner-lead (leading-of (get-at-path left l-path))
+                r-placed (with-lead right inner-lead)]
+            (ok (with-lead (replace-at-path left l-path r-placed) (:trivia ml))))))
+
+      ;; Right wraps BASE, Left edits BASE without wrapping
+      (and r-wraps? (not l-wraps?))
+      (let [intro-binds (wrapper-introduced-bindings right r-path)
+            b-syms (all-syms base)
+            l-syms (all-syms left)
+            new-l-syms (set/difference l-syms b-syms)
+            captured (set/intersection intro-binds new-l-syms)
+            ml (merge-trivia (leading-of base) (leading-of left) (leading-of right))]
+        (cond
+          (seq captured) (conflict :variable-capture-hazard)
+          (not (:ok ml)) ml
+          :else
+          (let [inner-lead (leading-of (get-at-path right r-path))
+                l-placed (with-lead left inner-lead)]
+            (ok (with-lead (replace-at-path right r-path l-placed) (:trivia ml))))))
+
+      ;; Both sides wrap BASE: unambiguous ONLY when one is a `let` binding wrapper (outer)
+      ;; and the other is a value expression wrapper (inner), with no capture hazard.
+      (and l-wraps? r-wraps?)
+      (let [l-let (let-wrapper-bindings left)
+            r-let (let-wrapper-bindings right)]
+        (cond
+          (and (some? l-let) (nil? r-let))
+          (let [r-ctx-syms (wrapper-context-syms right r-path)]
+            (if (seq (set/intersection l-let r-ctx-syms))
+              (conflict :dual-wrap-capture)
+              (let [inner-lead (leading-of (get-at-path left l-path))]
+                (ok (replace-at-path left l-path (with-lead right inner-lead))))))
+
+          (and (some? r-let) (nil? l-let))
+          (let [l-ctx-syms (wrapper-context-syms left l-path)]
+            (if (seq (set/intersection r-let l-ctx-syms))
+              (conflict :dual-wrap-capture)
+              (let [inner-lead (leading-of (get-at-path right r-path))]
+                (ok (replace-at-path right r-path (with-lead left inner-lead))))))
+
+          :else
+          (conflict :ambiguous-dual-wrap)))
+
+      :else nil)))
+
+(defn- lcs-match
+  "Longest common subsequence alignment between BASE-KEYS and SIDE-KEYS.
+  Returns vector of [bi si] pairs in strictly increasing order."
+  [base-keys side-keys]
+  (let [m (count base-keys)
+        n (count side-keys)
+        dp (make-array Integer/TYPE (inc m) (inc n))]
+    (doseq [i (range (dec m) -1 -1)
+            j (range (dec n) -1 -1)]
+      (aset-int dp i j
+                (if (= (nth base-keys i) (nth side-keys j))
+                  (inc (aget dp (inc i) (inc j)))
+                  (max (aget dp (inc i) j) (aget dp i (inc j))))))
+    (loop [i 0, j 0, acc []]
+      (if (or (>= i m) (>= j n))
+        acc
+        (cond
+          (= (nth base-keys i) (nth side-keys j)) (recur (inc i) (inc j) (conj acc [i j]))
+          (>= (aget dp (inc i) j) (aget dp i (inc j))) (recur (inc i) j acc)
+          :else (recur i (inc j) acc))))))
+
+(defn- item-key [node {:keys [use-anchors? require-clauses?]}]
+  (cond
+    require-clauses?
+    (if (and (= :vec (:kind node)) (seq (:children node)) (= :sym (:kind (first (:children node)))))
+      [:req (:val (first (:children node)))]
+      [:canon (canonical node)])
+
+    use-anchors?
+    (or (form-anchor-key node) [:canon (canonical node)])
+
+    :else [:canon (canonical node)]))
+
+(defn- merge-seq-3way
+  "3-way LCS-based ordered sequence merge over CST node vectors."
+  [base-nodes left-nodes right-nodes {:keys [use-anchors? allow-same-gap-defs? require-clauses?] :as opts}]
+  (let [bk (mapv #(item-key % opts) base-nodes)
+        lk (mapv #(item-key % opts) left-nodes)
+        rk (mapv #(item-key % opts) right-nodes)
+        lm (lcs-match bk lk)
+        rm (lcs-match bk rk)
+        b->l (into {} lm)
+        b->r (into {} rm)
+        ;; Collect slices between matched base indices for each side
+        side-gaps
+        (fn [matches side-nodes]
+          (let [n (count side-nodes)]
+            (loop [ms matches, prev-si -1, prev-bi -1, gaps {}]
+              (if-let [[bi si] (first ms)]
+                (recur (rest ms) si bi
+                       (assoc gaps prev-bi (subvec side-nodes (inc prev-si) si)))
+                (assoc gaps prev-bi (subvec side-nodes (inc prev-si) n))))))
+        ;; Only use anchor points matched in BOTH left and right for clean gap segmentation,
+        ;; while tracking base items deleted or modified-in-place by one side.
+        l-gaps (side-gaps lm left-nodes)
+        r-gaps (side-gaps rm right-nodes)
+        ;; For each base item index i, check if it's matched in L and/or R
+        emit-gap
+        (fn [l-ins r-ins]
+          (cond
+            (and (empty? l-ins) (empty? r-ins)) {:ok true :nodes []}
+            (empty? r-ins) {:ok true :nodes l-ins}
+            (empty? l-ins) {:ok true :nodes r-ins}
+            (= (mapv cst-node->str l-ins) (mapv cst-node->str r-ins)) {:ok true :nodes l-ins}
+            ;; Both sides inserted distinct named top-level defs or distinct :require clauses
+            (or (and allow-same-gap-defs?
+                     (every? form-anchor-key l-ins)
+                     (every? form-anchor-key r-ins)
+                     (empty? (set/intersection (set (map form-anchor-key l-ins))
+                                               (set (map form-anchor-key r-ins)))))
+                (and require-clauses?
+                     (empty? (set/intersection (set (map #(item-key % opts) l-ins))
+                                               (set (map #(item-key % opts) r-ins))))))
+            (let [r-adj (if allow-same-gap-defs?
+                          (vec (map-indexed (fn [idx n] (if (zero? idx) (ensure-leading-newline n) n)) r-ins))
+                          (vec (map-indexed (fn [idx n] (if (zero? idx) (ensure-leading-space n) n)) r-ins)))]
+              {:ok true :nodes (into l-ins r-adj)})
+            :else
+            (conflict :same-gap-concurrent-insert)))
+        ;; Walk base indices using chunks bounded by items matched on BOTH sides
+        common-bis (vec (sort (set/intersection (set (keys b->l)) (set (keys b->r)))))]
+    (loop [idx 0
+           prev-b -1, prev-l -1, prev-r -1
+           out []]
+      (let [next-b (if (< idx (count common-bis)) (nth common-bis idx) (count base-nodes))
+            next-l (if (< idx (count common-bis)) (get b->l next-b) (count left-nodes))
+            next-r (if (< idx (count common-bis)) (get b->r next-b) (count right-nodes))
+            b-seg (subvec base-nodes (inc prev-b) next-b)
+            l-seg (subvec left-nodes (inc prev-l) next-l)
+            r-seg (subvec right-nodes (inc prev-r) next-r)
+            seg-res
+            (cond
+              (and (empty? b-seg) (empty? l-seg) (empty? r-seg))
+              {:ok true :nodes []}
+
+              ;; Pure insertion gap (no base elements between common anchors)
+              (empty? b-seg)
+              (emit-gap l-seg r-seg)
+
+              ;; Segment had base elements; check if one side left the segment completely unchanged
+              (= (mapv cst-node->str b-seg) (mapv cst-node->str l-seg))
+              {:ok true :nodes r-seg}
+
+              (= (mapv cst-node->str b-seg) (mapv cst-node->str r-seg))
+              {:ok true :nodes l-seg}
+
+              (= (mapv cst-node->str l-seg) (mapv cst-node->str r-seg))
+              {:ok true :nodes l-seg}
+
+              ;; Both sides modified a single unmatched base form in place -> recurse into merge-node!
+              (= 1 (count b-seg) (count l-seg) (count r-seg))
+              (let [mn (merge-node (first b-seg) (first l-seg) (first r-seg))]
+                (if (:ok mn) {:ok true :nodes [(:node mn)]} mn))
+
+              :else
+              (conflict :segment-conflict))]
+        (if-not (:ok seg-res)
+          seg-res
+          (let [out1 (into out (:nodes seg-res))]
+            (if (>= idx (count common-bis))
+              {:ok true :nodes out1}
+              (let [bn (nth base-nodes next-b)
+                    ln (nth left-nodes next-l)
+                    rn (nth right-nodes next-r)
+                    mn (merge-node bn ln rn)]
+                (if-not (:ok mn)
+                  mn
+                  (recur (inc idx) next-b next-l next-r (conj out1 (:node mn))))))))))))
+
+(defn merge-node
+  "Recursive 3-way CST node merge. Returns {:ok true :node merged} or {:ok false :reason kw}."
+  [base left right]
+  (let [bs (cst-node->str base)
+        ls (cst-node->str left)
+        rs (cst-node->str right)]
+    (cond
+      (= ls rs) (ok left)
+      (= ls bs) (ok right)
+      (= rs bs) (ok left)
+      :else
+      ;; Try asymmetric or orthogonal wrapping first
+      (if-let [wrapped (try-wrap-merge base left right)]
+        wrapped
+        (if (and (= (:kind base) (:kind left) (:kind right))
+                 (= (:open base) (:open left) (:open right))
+                 (= (:close base) (:close left) (:close right))
+                 (= (:prefix base) (:prefix left) (:prefix right)))
+          (let [mm (merge-metas (:metas base) (:metas left) (:metas right))
+                ml (merge-trivia (:leading-trivia base) (:leading-trivia left) (:leading-trivia right))]
+            (cond
+              (not (:ok mm)) mm
+              (not (:ok ml)) ml
+              :else
+              (let [res
+                    (case (:kind base)
+                      :map
+                      (merge-pair-container base left right {:ordered-pairs? false})
+
+                      :prefix
+                      (let [mc (merge-node (first (:children base))
+                                           (first (:children left))
+                                           (first (:children right)))]
+                        (if (:ok mc)
+                          (ok (assoc left :children [(:node mc)]))
+                          mc))
+
+                      (:list :vec :set :fn)
+                      (let [h-b (node-head base)
+                            h-l (node-head left)
+                            h-r (node-head right)
+                            p-b (param-vec-index base)
+                            p-l (param-vec-index left)
+                            p-r (param-vec-index right)]
+                        (cond
+                          (and (= :list (:kind base))
+                               (= h-b h-l h-r)
+                               (contains? binding-heads h-b)
+                               (>= (count (:children base)) 3)
+                               (>= (count (:children left)) 3)
+                               (>= (count (:children right)) 3)
+                               (binding-vec-node? (second (:children base)))
+                               (binding-vec-node? (second (:children left)))
+                               (binding-vec-node? (second (:children right))))
+                          (merge-let-form base left right)
+
+                          (and (= :list (:kind base))
+                               (= h-b h-l h-r)
+                               (some? p-b) (= p-b p-l p-r))
+                          (merge-fn-form base left right p-b)
+
+                          (and (arity-clause-node? base)
+                               (arity-clause-node? left)
+                               (arity-clause-node? right))
+                          (merge-fn-form base left right 0)
+
+                          (and (= :list (:kind base))
+                               (seq (:children base)) (seq (:children left)) (seq (:children right))
+                               (= :kw (:kind (first (:children base))))
+                               (= :require (:val (first (:children base))))
+                               (= :require (:val (first (:children left))))
+                               (= :require (:val (first (:children right)))))
+                          (let [ms (merge-seq-3way (subvec (:children base) 1)
+                                                   (subvec (:children left) 1)
+                                                   (subvec (:children right) 1)
+                                                   {:require-clauses? true})
+                                mt (merge-trivia (:inner-tail-trivia base)
+                                                 (:inner-tail-trivia left)
+                                                 (:inner-tail-trivia right))]
+                            (cond
+                              (not (:ok ms)) ms
+                              (not (:ok mt)) mt
+                              :else (ok (assoc left
+                                               :children (into [(first (:children left))] (:nodes ms))
+                                               :inner-tail-trivia (:trivia mt)))))
+
+                          (= (count (:children base)) (count (:children left)) (count (:children right)))
+                          (let [mchs (mapv merge-node (:children base) (:children left) (:children right))]
+                            (if (every? :ok mchs)
+                              (let [mt (merge-trivia (:inner-tail-trivia base)
+                                                     (:inner-tail-trivia left)
+                                                     (:inner-tail-trivia right))]
+                                (if (:ok mt)
+                                  (ok (assoc left :children (mapv :node mchs) :inner-tail-trivia (:trivia mt)))
+                                  mt))
+                              (first (remove :ok mchs))))
+
+                          :else
+                          (let [ms (merge-seq-3way (:children base) (:children left) (:children right) {})
+                                mt (merge-trivia (:inner-tail-trivia base)
+                                                 (:inner-tail-trivia left)
+                                                 (:inner-tail-trivia right))]
+                            (cond
+                              (not (:ok ms)) ms
+                              (not (:ok mt)) mt
+                              :else (ok (assoc left :children (:nodes ms) :inner-tail-trivia (:trivia mt)))))))
+
+                      (conflict :atom-conflict))]
+                (if (:ok res)
+                  (let [merged-node (cond-> (assoc (:node res) :leading-trivia (:trivia ml))
+                                      (seq (:metas mm)) (assoc :metas (:metas mm))
+                                      (empty? (:metas mm)) (dissoc :metas))]
+                    (if (symbol-conservation-hazard? (sym-frequencies base)
+                                                     (sym-frequencies left)
+                                                     (sym-frequencies right)
+                                                     (sym-frequencies merged-node))
+                      (conflict :symbol-conservation-hazard)
+                      (ok merged-node)))
+                  res))))
+          (conflict :kind-mismatch))))))
+
+(defn- check-structural-safety!
+  "Post-merge gate: verifies re-parse, lossless round-trip, even maps without duplicate keys,
+  sets without duplicate elements, even let/loop vectors, and no new duplicate top-level defs."
+  [merged-src b-defs l-defs r-defs]
+  (let [reparsed (parse-cst-forms merged-src)]
+    (when-not (= merged-src (cst->source reparsed))
+      (throw (ex-info "Post-merge CST round-trip mismatch" {})))
+    (let [m-defs (frequencies (keep top-level-def-name (:forms reparsed)))]
+      (doseq [[nm cnt] m-defs]
+        (when (> cnt (max (get b-defs nm 0) (get l-defs nm 0) (get r-defs nm 0)))
+          (throw (ex-info (str "Post-merge duplicate top-level def: " nm) {:def nm})))))
+    (letfn [(walk [node]
+              (when (= :map (:kind node))
+                (when (odd? (count (:children node)))
+                  (throw (ex-info "Post-merge odd-length map literal" {:line (:line node)})))
+                (let [ks (map (comp canonical first) (partition 2 (:children node)))]
+                  (when (not= (count ks) (count (set ks)))
+                    (throw (ex-info "Post-merge duplicate map key" {:line (:line node)})))))
+              (when (= :set (:kind node))
+                (let [es (map canonical (:children node))]
+                  (when (not= (count es) (count (set es)))
+                    (throw (ex-info "Post-merge duplicate set element" {:line (:line node)})))))
+              (when (and (= :list (:kind node))
+                         (contains? binding-heads (node-head node))
+                         (>= (count (:children node)) 2)
+                         (= :vec (:kind (second (:children node))))
+                         (odd? (count (:children (second (:children node))))))
+                (throw (ex-info "Post-merge odd-length binding vector" {:line (:line node)})))
+              (doseq [ch (:children node)] (walk ch)))]
+      (doseq [f (:forms reparsed)] (walk f)))
+    true))
+
+(defn merge-sources
+  "3-way CST S-expression merge of BASE-SRC, LEFT-SRC, RIGHT-SRC.
+  Returns {:ok true :source merged-str} or {:ok false :reason kw :detail str?}."
+  [base-src left-src right-src]
+  (cond
+    (= left-src right-src) {:ok true :source left-src}
+    (= left-src base-src)  {:ok true :source right-src}
+    (= right-src base-src) {:ok true :source left-src}
+    :else
+    (try
+      (let [b-doc (parse-cst-forms base-src)
+            l-doc (parse-cst-forms left-src)
+            r-doc (parse-cst-forms right-src)
+            m-forms (merge-seq-3way (:forms b-doc) (:forms l-doc) (:forms r-doc)
+                                    {:use-anchors? true :allow-same-gap-defs? true})
+            meof (merge-trivia (:eof-trivia b-doc) (:eof-trivia l-doc) (:eof-trivia r-doc))]
+        (cond
+          (not (:ok m-forms)) m-forms
+          (not (:ok meof)) meof
+          :else
+          (let [b-defs (frequencies (keep top-level-def-name (:forms b-doc)))
+                l-defs (frequencies (keep top-level-def-name (:forms l-doc)))
+                r-defs (frequencies (keep top-level-def-name (:forms r-doc)))
+                m-defs (frequencies (keep top-level-def-name (:nodes m-forms)))
+                removed-top-defs (set/difference (set (keys b-defs)) (set (keys m-defs)))
+                bc (doc-sym-frequencies (:forms b-doc))
+                lc (doc-sym-frequencies (:forms l-doc))
+                rc (doc-sym-frequencies (:forms r-doc))
+                mc (doc-sym-frequencies (:nodes m-forms))
+                top-rename-hazard?
+                (some (fn [nm]
+                        (let [b (get bc nm 0) l (get lc nm 0) r (get rc nm 0) m (get mc nm 0)]
+                          (and (pos? m)
+                               (or (and (not (contains? l-defs nm)) (> r b))
+                                   (and (not (contains? r-defs nm)) (> l b))))))
+                      removed-top-defs)]
+            (cond
+              top-rename-hazard? (conflict :top-level-rename-hazard)
+              (symbol-conservation-hazard? bc lc rc mc) (conflict :symbol-conservation-hazard)
+              :else
+              (let [out-src (cst->source {:forms (:nodes m-forms) :eof-trivia (:trivia meof)})]
+                (check-structural-safety! out-src b-defs l-defs r-defs)
+                {:ok true :source out-src})))))
+      (catch Exception e
+        {:ok false :reason :parse-or-safety-error :detail (ex-message e)}))))
+
+(defn- ensure-trailing-nl [s]
+  (if (or (empty? s) (str/ends-with? s "\n")) s (str s "\n")))
+
+(defn format-conflict-markers
+  "Standard git/diff3 3-way conflict markers understood by jj's conflict-marker-style=\"git\"."
+  [base-src left-src right-src]
+  (let [max-run (reduce max 6
+                        (map count (re-seq #"[<|=>]{7,}" (str base-src left-src right-src))))
+        n (inc max-run)
+        rep #(apply str (repeat n %))]
+    (str (rep \<) " left\n"
+         (ensure-trailing-nl left-src)
+         (rep \|) " base\n"
+         (ensure-trailing-nl base-src)
+         (rep \=) "\n"
+         (ensure-trailing-nl right-src)
+         (rep \>) " right\n")))
+
+(defn -main [& args]
+  (if (not= 4 (count args))
+    (do
+      (binding [*out* *err*]
+        (println "usage: jj-merge-sexpr BASE LEFT RIGHT OUTPUT"))
+      2)
+    (let [[base-p left-p right-p out-p] args]
+      (if-not (and (fs/regular-file? base-p) (fs/regular-file? left-p) (fs/regular-file? right-p))
+        (do
+          (binding [*out* *err*]
+            (println "jj-merge-sexpr: missing input file(s)"))
+          2)
+        (let [base-src (slurp base-p)
+              left-src (slurp left-p)
+              right-src (slurp right-p)
+              res (merge-sources base-src left-src right-src)]
+          (if (:ok res)
+            (do
+              (spit out-p (:source res))
+              0)
+            (do
+              (spit out-p (format-conflict-markers base-src left-src right-src))
+              (binding [*out* *err*]
+                (println (str "jj-merge-sexpr: conflict (" (name (:reason res)) ")"
+                              (when (:detail res) (str ": " (:detail res))))))
+              1)))))))
+
+(when (= (System/getProperty "babashka.file") *file*)
+  (System/exit (apply -main *command-line-args*)))
