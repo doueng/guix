@@ -288,7 +288,8 @@ tar -xz -C \"$dir\" && cd \"$dir\" && TMPDIR=\"$dir\" timeout 300 nice -n 10 \"$
    ["makefile" #(when (any-changed? (fn [f] (#{"Makefile" "AGENTS.md" "desktop/build/checks/checks.edn" "docs/make-commands.html"} f)))
                   (c/makefile-problems))]
    ["checks.edn" #(when (any-changed? (fn [f] (= "desktop/build/checks/checks.edn" f)))
-                    (c/rule-problems all-files))]
+                    ;; all-files leaves out projects/, which rules may name.
+                    (c/rule-problems (c/tracked-files)))]
    ["uncovered" #(let [target (if (or (nil? changed-arg-files)
                                       (some #{"desktop/build/checks/checks.edn"} changed-arg-files))
                                 all-files
