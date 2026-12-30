@@ -11,6 +11,7 @@
             [varv.super.host :as host]
             [varv.super.notify :as notify]
             [varv.super.pane :as pane]
+            [varv.super.sandbox :as sandbox]
             [varv.super.voice :as voice]
             [varv.transcript :as transcript]
             [varv.web :as web]
@@ -61,10 +62,13 @@
 (defn- terminal [args]
   (let [{:keys [model resume id]} (parse-args args)
         dir (conversation-dir resume id)
+        router? (= "router" (sysenv/getenv "VARV_ROLE"))
         s (session/new-session {:dir dir
                                 :init (or (sysenv/getenv "VARV_INIT") (str (fs/path (sysenv/app-dir (fs/expand-home "~/.config")) "init.clj")))
                                 :model (or model (models/default-model))
                                 :make-engine models/engine
+                                :sandbox? router?
+                                :eval-wrapper (when router? sandbox/wrap-code)
                                 :emit print-event
                                 :notes (when resume ["This conversation resumed in a new REPL, so earlier live definitions are gone."])})
         _ (some-> (session/start-repl! s) println)
@@ -104,6 +108,7 @@
   (case command
     "serve" ((requiring-resolve 'varv.super/-main) {:serve-web! web/serve!})
     "host" (host/serve!)
+    "start-router" (prn (host/start-router! (super/super-dir)))
     "notify-test" (let [critical (some #{"--critical"} args) [t ask] (remove #{"--critical"} args)]
                     (notify/manual-check! t ask 60000 (if critical :critical :normal)))
     (apply super/-main all)))

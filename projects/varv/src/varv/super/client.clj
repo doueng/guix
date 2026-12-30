@@ -297,7 +297,7 @@
 
 (defn -main
   "Client-side `varv super` subcommands (`list`, `wait`, `help`, or `COMMAND`).
-  Daemon subcommands (`serve`, `host`, `notify-test`) are
+  Daemon subcommands (`serve`, `host`, `start-router`, `notify-test`) are
   dispatched by `varv.main` so client stays below server/host layers."
   [& [command & args]]
   (case command
@@ -309,6 +309,7 @@
       (println text)
       (println (str/join "\n" ["usage: varv super serve"
                                "       varv super list [--limit N] [--all]"
+                               "       varv super start-router"
                                "       varv super wait ['{:threads [\"T12\"] :after CURSOR :timeout-s 600}']   block until a Worker on those threads finishes, asks, files a follow-up or marks a milestone"
                                "       varv super notify-test [--critical] [T [ASK]]   send one real notification; a click opens the Inbox there"
                                "       varv super COMMAND [EDN-ARGS] [--id ID]"

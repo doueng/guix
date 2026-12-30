@@ -346,3 +346,23 @@
   "Whether a host answers."
   ([] (up? (client/super-dir)))
   ([super-dir] (try (true? (call! super-dir :alive {})) (catch Exception _ false))))
+
+(defn open-router!
+  "The Desk/Router session of CONVERSATION with TOKEN, MODEL (default Sonnet 5.5)
+  and VARV_ROLE=router, named Router, in the headless host (T258). Respects an
+  explicit VARV_MODEL in the environment (such as a test script)."
+  [{:keys [conversation token model]}]
+  (let [model (when-not (sysenv/getenv "VARV_MODEL") (or model "claude/claude-sonnet-5-5"))
+        spec {:conversation conversation :dir (System/getProperty "user.home") :title "Router"
+              :env (cond-> {"VARV_SUPER_TOKEN" token "VARV_ROLE" "router"}
+                     model (assoc "VARV_MODEL" model))}]
+    {:router (call! :open spec)}))
+
+(defn start-router!
+  "Start the Desk/Router now, as the controller does by itself when none runs.
+  Registers the Router first, which revokes an earlier Router token, so a
+  Router session already open is replaced."
+  [dir]
+  (let [{:keys [ok error message]} (client/call! dir {:command :register-router! :args {:conversation "router"}})]
+    (when error (throw (ex-info (str "register-router!: " (name error) " " message) {:error error})))
+    (open-router! {:conversation "router" :token (:token ok)})))

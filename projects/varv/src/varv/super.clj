@@ -712,7 +712,7 @@
                     compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))
 
-(declare reconcile! conversation-root conversation-jobs override-budget! delivery-waiting-since)
+(declare reconcile! ensure-router! conversation-root conversation-jobs override-budget! delivery-waiting-since)
 
 (def ^:private land-lock (Object.))
 
@@ -1250,7 +1250,63 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                 (promote! c))))))
       (doseq [w (vals (:workers @state)) :when (#{:done :failed} (:state w))]
         (stop-jobs! c (:id w)))
-      (auto-start-pass! c))))
+      (auto-start-pass! c)
+      (try (ensure-router! c)
+           (catch Exception e (binding [*out* *err*] (println "varv super: the Router did not start:" (ex-message e))))))))
+
+(defn- ensure-router!
+  [{:keys [state launch] :as c}]
+  (when (and (:manage-router c) (not= false (:router-enabled (policy c))))
+    (let [conversation (or (get-in @state [:router :router :conversation]) "router")
+          now (now-ms c)]
+      (when (and (not (inbox/agent (conversation-root c conversation)))
+                 (> (- now @(:router-tried c)) (or (:restart-grace-ms c) 30000))
+                 ((:host-up? launch)))
+        (reset! (:router-tried c) now)
+        (let [t (new-token (:rng c))]
+          (run! c :controller {:id (next-id c) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
+          ((:open-router! launch) {:conversation conversation :token t :model (:router-model (policy c))}))))))
+
+(def router-restart-file
+  "The file in the super directory that asks the controller to restart the
+  Router on new code once it is idle. make refresh writes it."
+  "restart-router")
+
+(defn restart-router-when-idle!
+  "With :manage-router, act on <dir>/restart-router: once the Router has been
+  idle on two looks at least :router-idle-ms (5 s) apart, with no turn running,
+  an empty mailbox and no prompt typed in the last minute, drop the request and
+  open the Router again on the current code. Returns :restarted, :dropped,
+  :waiting or nil."
+  [{:keys [dir state launch] :as c}]
+  (let [f (fs/path dir router-restart-file)
+        idle-ms (or (:router-idle-ms c) 5000)
+        quiet-ms 60000]
+    (when (and (:manage-router c) (not= false (:router-enabled (policy c))) (fs/exists? f))
+      (let [conversation (or (get-in @state [:router :router :conversation]) "router")
+            root (conversation-root c conversation)
+            a (inbox/agent root)
+            now (now-ms c)
+            idle? (and a (not (:busy a)) (empty? (inbox/pending root))
+                       (> (- now (or (:prompted-at a) 0)) quiet-ms))
+            since @(:router-idle-since c)]
+        (cond (nil? a) (do (fs/delete-if-exists f) (reset! (:router-idle-since c) nil) :dropped)
+              (not idle?) (do (reset! (:router-idle-since c) nil) :waiting)
+              (nil? since) (do (reset! (:router-idle-since c) now) :waiting)
+              (< (- now since) idle-ms) :waiting
+              (< (- now @(:router-tried c)) (or (:restart-grace-ms c) 30000)) :waiting
+              :else (let [t (new-token (:rng c))]
+                      (reset! (:router-idle-since c) nil)
+                      (reset! (:router-tried c) now)
+                      (println "varv super: restarting the idle Router on the current code")
+                      (run! c :controller {:id (next-id c) :command :register-router! :token-hash (sha256 t) :args {:conversation conversation}})
+                      ((:open-router! launch) {:conversation conversation :token t :model (:router-model (policy c))})
+                      (fs/delete-if-exists f)
+                      :restarted))))))
+
+(defn- router-busy?
+  [{:keys [state] :as c}]
+  (boolean (some->> (get-in @state [:router :router :conversation]) (conversation-root c) inbox/agent :busy)))
 
 (defn observe-limits!
   "Pause each session whose agent.json names a usage limit newer than the last
@@ -1323,11 +1379,13 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   1800000)
 
 (defn- cadence
-  [{:keys [state scan-ms]}]
+  [{:keys [dir state scan-ms] :as c}]
   (let [ws (vals (:workers @state))]
     (cond (some #(= :cancelling (:state %)) ws) (min scan-ms 1000)
           (or (some sessions/holds-session? ws)
-              (some #(= :sent (:state %)) (vals (:outbox @state))))
+              (some #(= :sent (:state %)) (vals (:outbox @state)))
+              (and (:manage-router c) (fs/exists? (fs/path dir router-restart-file)))
+              (router-busy? c))
           scan-ms)))
 
 (defn- review-limits
@@ -1468,6 +1526,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   (fire-timers! c)
   (try (compact! c)
        (catch Exception e (binding [*out* *err*] (println "varv super: compacting failed:" (ex-message e)))))
+  (try (restart-router-when-idle! c)
+       (catch Exception e (binding [*out* *err*] (println "varv super: restarting the Router failed:" (ex-message e)))))
   (try (review-pass! c)
        (catch Exception e (binding [*out* *err*] (println "varv super: the skill review pass failed:" (ex-message e))))))
 
@@ -1509,7 +1569,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   :rng, :new-id, :notify-views!, :http-post, :single-threaded?, :skip-lock?
   and :mirror!, called with each change of the super state's facts
   (varv.facts/mirror-super-state!); without it nothing is mirrored."
-  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms wf-root sessions reap-grace-ms notify now lock-opts skill-review
+  [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms router-idle-ms wf-root manage-router sessions reap-grace-ms notify now lock-opts skill-review
            db store-opts rng new-id notify-views! http-post mirror! single-threaded? skip-lock?]
     :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]
   (fs/create-dirs dir)
@@ -1521,6 +1581,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
         c {:dir dir :conversations (or conversations (conversation/base))
            :launch (merge workspace/impl
                           {:wf-start! wf-start! :wf-close! wf-close! :wf-status wf-status :open! open! :release! release!
+                           :open-router! host/open-router!
                            :host-up? (if (:open! launch) (constantly true) #(host/up?))
                            :wake-host! (if (:open! launch) (constantly nil) #(host/poke!))
                            :deliver! (when-not (:open! launch) #(host/call! :deliver %))}
@@ -1532,10 +1593,11 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :boot-at (now) :launching (atom #{}) :now now :rng rng :new-id new-id :notify-views! notify-views! :http-post http-post
            :single-threaded? (boolean single-threaded?)
            :recovery-lock (Object.) :restart-grace-ms restart-grace-ms
-           :last-health (atom (if (seq (:workers initial-state)) 0 (now)))
+           :last-health (atom (if (or manage-router (seq (:workers initial-state))) 0 (now)))
            :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom initial-state) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :landings (atom #{}) :auto-start-failures (atom {}) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :web (atom nil)
+           :in-flight (atom 0) :landings (atom #{}) :auto-start-failures (atom {}) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil)
+           :manage-router manage-router :router-tried (atom 0) :router-idle-since (atom nil) :router-idle-ms router-idle-ms :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (let [owner-tok (ensure-owner-token! c)]
       (mirror-changes! c #(facts/renewal @(:state c)))
@@ -1620,7 +1682,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   does not depend on varv.web)."
   ([] (-main {}))
   ([{:keys [serve-web!]}]
-   (serve! {:dir (super-dir) :data-dir (str (data-dir)) :skill-review true
+   (serve! {:dir (super-dir) :data-dir (str (data-dir)) :manage-router true :skill-review true
             :mirror! facts/mirror-super-state!
+            :notify notify/desktop
             :web (cond-> {:publish? true} serve-web! (assoc :serve-web! serve-web!))
             :interval-ms (some-> (sysenv/getenv "VARV_SUPER_FOLLOW_MS") parse-long)})))

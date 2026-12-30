@@ -125,6 +125,7 @@ VARV_LAYERS = {
             "src/varv/boundary.clj",
             "src/varv/image.clj",
             "src/varv/outline.clj",
+            "src/varv/super/sandbox.clj",
             "src/varv/tools.clj",
         ],
         [
