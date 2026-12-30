@@ -1,22 +1,32 @@
-{:schema :slip-morning-receipt/1
+{:schema :slip-ablation-receipt/2
+ :search-mode :pre-generated-ablation-sweep
+ :autonomous-evolution false
  :target "projects/malm/lib/alg/fuzzy_core.malm"
- :champion "g3_elite_compact"
- :description "Crossover (Compact): range_or + bitmask + branchless_bonus + hoisted early-exit loops"
- :geomean-cycle-speedup-pct 33.53
- :code-footprint {:total-bytes 1160 :text-bytes 1160 :rodata-bytes 0 :bloat-ratio 1.169}
- :hardware {:cpu 4 :pmu "apple_firestorm_pmu" :trials 30 :alpha 0.001}
+ :production-callers 0
+ :top-candidate "g3_elite_lut128"
+ :description "Hand-Authored Combo (LUT128): range_or + lut128 + branchless_bonus + hoisted loops"
+ :build-mode :ReleaseFast
+ :geomean-cycle-reduction-pct 47.17
+ :geomean-speedup-x 1.893
+ :code-footprint {:total-bytes 1100 :text-bytes 972 :rodata-bytes 128 :bloat-ratio 1.109}
+ :hardware {:cpu 4 :pmu-type 11 :trials 30 :alpha 0.001 :single-binary-layout-caveat true}
  :godel-gate
-   {:status :proved
-    :total-z3-ms 1114.6
-    :malm-verify-ms 94.2
-    :total-rlimit 6935658
+   {:status :proved-bounded
+    :proof-scope :bounded-only
+    :unconditional? false
+    :unbounded-loop-proof false
+    :malm-verify-slice-bounded true
+    :per-fn-scope {:ascii-lower :universal :ascii-class :universal :boundary-bonus :universal :is-subseq-ci :bounded-slice-8 :score-subseq-ci :bounded-slice-4}
+    :total-z3-ms 2786.0
+    :malm-verify-ms 208.3
+    :total-rlimit 6953299
     :mutants-rejected-before-compile 6
     :runtime-checksum-verified true}
- :measured-speedups
-   {:score-subseq-ci {:cycles-base 121.31 :cycles-opt 97.62 :cycles-speedup-pct 19.53 :insns-reduction-pct 23.75 :bmiss-reduction-pct -15.72 :ns-speedup-pct 61.56 :mw-p-one-sided 1.510e-11 :cliffs-delta 1.0}
-    :is-subseq-ci    {:cycles-base 333.87 :cycles-opt 90.93 :cycles-speedup-pct 72.77 :insns-reduction-pct 32.88 :bmiss-reduction-pct -82.24 :ns-speedup-pct 87.05 :mw-p-one-sided 1.510e-11 :cliffs-delta 1.0}
-    :ascii-class     {:cycles-base 2.61 :cycles-opt 2.40 :cycles-speedup-pct 7.99 :insns-reduction-pct 26.22 :bmiss-reduction-pct 68.79 :ns-speedup-pct 39.6 :mw-p-one-sided 1.498e-11 :cliffs-delta 1.0}
-    :boundary-bonus  {:cycles-base 2.91 :cycles-opt 2.82 :cycles-speedup-pct 3.19 :insns-reduction-pct 3.24 :bmiss-reduction-pct -173.61 :ns-speedup-pct 57.44 :mw-p-one-sided 1.509e-11 :cliffs-delta 1.0}}
- :map-elites-archive
-   {:compact-branchy "g2_subseq_hoist_early" :medium-branchy "g1_lower_branchless" :large_bloat-branchy "g1_bonus_lut25" :large_bloat-mid_branch "g1_class_lut256" :compact-low_branch "g2_score_hoist_early" :medium-low_branch "g3_elite_compact" :large_bloat-low_branch "g3_elite_lut128"}
- :action :ready-for-varv-approval}
+ :measured-deltas-releasefast-fixed-corpus
+   {:score-subseq-ci {:cycles-base 116.89 :cycles-opt 91.99 :cycle-reduction-pct 21.3 :speedup-x 1.271 :insns-delta-pct -24.78 :bmiss-delta-pct 28.72 :ns-delta-pct -26.06 :mw-approx-p-one-sided 1.510e-11 :cliffs-delta 1.0}
+    :is-subseq-ci    {:cycles-base 333.15 :cycles-opt 89.69 :cycle-reduction-pct 73.08 :speedup-x 3.714 :insns-delta-pct -32.88 :bmiss-delta-pct 74.33 :ns-delta-pct -75.65 :mw-approx-p-one-sided 1.510e-11 :cliffs-delta 1.0}
+    :ascii-class     {:cycles-base 2.68 :cycles-opt 1.02 :cycle-reduction-pct 62.05 :speedup-x 2.635 :insns-delta-pct -61.08 :bmiss-delta-pct -94.54 :ns-delta-pct -62.66 :mw-approx-p-one-sided 1.508e-11 :cliffs-delta 1.0}
+    :boundary-bonus  {:cycles-base 2.90 :cycles-opt 2.80 :cycle-reduction-pct 3.14 :speedup-x 1.032 :insns-delta-pct -3.24 :bmiss-delta-pct 387.68 :ns-delta-pct -12.28 :mw-approx-p-one-sided 1.510e-11 :cliffs-delta 1.0}}
+ :posthoc-grid-projection
+   {:compact-branchy "g2_subseq_hoist_early" :medium-branchy "g1_bonus_lut25" :medium-mid_branch "g1_class_lut256" :compact-low_branch "g2_score_hoist_early" :medium-low_branch "g3_elite_lut128" :large_bloat-low_branch "g3_elite_lut256"}
+ :action :human-review-required-bounded-proof}

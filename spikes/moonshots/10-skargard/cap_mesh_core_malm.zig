@@ -169,16 +169,28 @@ pub const RIGHT_BIO_MINT: u32 = 128;
 pub const RIGHT_ALL_MASK: u32 = 255;
 pub const BURST_ALLOWED_MASK: u32 = 111;
 pub const BURST_FORBIDDEN_MASK: u32 = 144;
+pub const SCOPE_PUBLIC_REPO: u32 = 1;
+pub const SCOPE_GUIX_BUILD: u32 = 2;
+pub const SCOPE_GPU_COMPUTE: u32 = 4;
+pub const SCOPE_SECOND_BRAIN: u32 = 8;
+pub const SCOPE_SOCRATIC: u32 = 16;
+pub const SCOPE_VIRKE_FACTS: u32 = 32;
+pub const SCOPE_LOCAL_SECRETS: u32 = 64;
+pub const SCOPE_ALL_MASK: u32 = 127;
+pub const BUILDER_ALLOWED_SCOPE_MASK: u32 = 63;
+pub const BURST_ALLOWED_SCOPE_MASK: u32 = 7;
+pub const BURST_FORBIDDEN_SCOPE_MASK: u32 = 120;
 pub const MeshCap = struct {
     cap_id: u64 = 1,
     parent_id: u64 = 0,
     sep_epoch: u64 = 1,
     rights: u32 = 255,
+    scope_mask: u32 = 127,
     issued_ns: u64 = 1000000000,
     expiry_ns: u64 = 16000000000,
     depth: u8 = 0,
     max_depth: u8 = 5,
-    min_rev_epoch: u64 = 0,
+    min_root_epoch: u64 = 1,
     node_tier: u8 = 0,
     pub const malm_inv = inv_MeshCap;
 };
@@ -189,6 +201,7 @@ fn check_MeshCap(inv_s: MeshCap) MeshCap {
 inline fn inv_MeshCap(inv_s: *const MeshCap) void {
     if (comptime safe_mode) {
         const rights = inv_s.rights;
+        const scope_mask = inv_s.scope_mask;
         const issued_ns = inv_s.issued_ns;
         const expiry_ns = inv_s.expiry_ns;
         const depth = inv_s.depth;
@@ -200,7 +213,10 @@ inline fn inv_MeshCap(inv_s: *const MeshCap) void {
         if (!((issued_ns <= expiry_ns))) @panic("struct invariant failed");
         if (!(((expiry_ns - issued_ns) <= rt(u64, 86400000000000)))) @panic("struct invariant failed");
         if (!(((rights & rt(u32, 255)) == rights))) @panic("struct invariant failed");
-        if (!(((node_tier != rt(u8, 2)) or (((rights & rt(u32, 144)) == rt(u32, 0)) and ((expiry_ns - issued_ns) <= rt(u64, 14400000000000)))))) @panic("struct invariant failed");
+        if (!((scope_mask != rt(u32, 0)))) @panic("struct invariant failed");
+        if (!(((scope_mask & rt(u32, 127)) == scope_mask))) @panic("struct invariant failed");
+        if (!(((node_tier != rt(u8, 1)) or ((scope_mask & rt(u32, 64)) == rt(u32, 0))))) @panic("struct invariant failed");
+        if (!(((node_tier != rt(u8, 2)) or (((rights & rt(u32, 144)) == rt(u32, 0)) and (((scope_mask & rt(u32, 120)) == rt(u32, 0)) and ((expiry_ns - issued_ns) <= rt(u64, 14400000000000))))))) @panic("struct invariant failed");
     }
 }
 pub const BiogateMeshState = struct {
@@ -209,9 +225,9 @@ pub const BiogateMeshState = struct {
     boot_pw_cleared: bool = false,
     locked_out: bool = false,
     sep_match_epoch: u64 = 1,
-    rev_epoch: u64 = 1,
+    root_fence_epoch: u64 = 1,
     minted_mesh_caps: u64 = 0,
-    revoked_count: u64 = 0,
+    tombstone_count: u64 = 0,
     redeemed_mesh_calls: u64 = 0,
     pub const malm_inv = inv_BiogateMeshState;
 };
@@ -224,235 +240,326 @@ inline fn inv_BiogateMeshState(inv_s: *const BiogateMeshState) void {
         const now_ns = inv_s.now_ns;
         const sao_state = inv_s.sao_state;
         const sep_match_epoch = inv_s.sep_match_epoch;
-        const rev_epoch = inv_s.rev_epoch;
+        const root_fence_epoch = inv_s.root_fence_epoch;
         const minted_mesh_caps = inv_s.minted_mesh_caps;
-        const revoked_count = inv_s.revoked_count;
+        const tombstone_count = inv_s.tombstone_count;
         const redeemed_mesh_calls = inv_s.redeemed_mesh_calls;
         if (!((sao_state <= rt(u8, 4)))) @panic("struct invariant failed");
         if (!((now_ns < rt(u64, 1000000000000000000)))) @panic("struct invariant failed");
         if (!((sep_match_epoch >= rt(u64, 1)))) @panic("struct invariant failed");
-        if (!((rev_epoch >= rt(u64, 1)))) @panic("struct invariant failed");
+        if (!((root_fence_epoch >= rt(u64, 1)))) @panic("struct invariant failed");
         if (!((minted_mesh_caps <= rt(u64, 1000000)))) @panic("struct invariant failed");
-        if (!((revoked_count <= rt(u64, 1000000)))) @panic("struct invariant failed");
+        if (!((tombstone_count <= rt(u64, 1000000)))) @panic("struct invariant failed");
         if (!((redeemed_mesh_calls <= rt(u64, 1000000)))) @panic("struct invariant failed");
-        if (!((revoked_count <= rev_epoch))) @panic("struct invariant failed");
     }
 }
-fn m_tier_max_ttl_1(tier_23: u8) u64 {
-    const ret_24: u64 = blk1: {
-        if ((tier_23 == rt(u8, 2))) {
+fn m_tier_max_ttl_1(tier_27: u8) u64 {
+    const ret_28: u64 = blk1: {
+        if ((tier_27 == rt(u8, 2))) {
             break :blk1 rt(u64, 14400000000000);
         } else {
             break :blk1 rt(u64, 86400000000000);
         }
     };
     if (comptime safe_mode) {
-        if (!((ret_24 <= rt(u64, 86400000000000)))) @panic("postcondition failed");
-        if (!(((tier_23 != rt(u8, 2)) or (ret_24 == rt(u64, 14400000000000))))) @panic("postcondition failed");
+        if (!((ret_28 <= rt(u64, 86400000000000)))) @panic("postcondition failed");
+        if (!(((tier_27 != rt(u8, 2)) or (ret_28 == rt(u64, 14400000000000))))) @panic("postcondition failed");
     }
-    return ret_24;
+    return ret_28;
 }
-fn m_tier_valid_2(tier_25: u8) bool {
-    const ret_26: bool = blk2: {
-        break :blk2 (tier_25 <= rt(u8, 2));
+fn m_tier_valid_2(tier_29: u8) bool {
+    const ret_30: bool = blk2: {
+        break :blk2 (tier_29 <= rt(u8, 2));
     };
     if (comptime safe_mode) {
-        if (!((ret_26 == (tier_25 <= rt(u8, 2))))) @panic("postcondition failed");
+        if (!((ret_30 == (tier_29 <= rt(u8, 2))))) @panic("postcondition failed");
     }
-    return ret_26;
+    return ret_30;
 }
-fn m_rights_well_formed_3(rights_27: u32, tier_28: u8) bool {
-    const ret_29: bool = blk3: {
-        if (((rights_27 & rt(u32, 255)) != rights_27)) {
+fn m_rights_well_formed_3(rights_31: u32, tier_32: u8) bool {
+    const ret_33: bool = blk3: {
+        if (((rights_31 & rt(u32, 255)) != rights_31)) {
             break :blk3 rt(bool, false);
         } else {
-            if ((tier_28 == rt(u8, 2))) {
-                break :blk3 ((rights_27 & rt(u32, 144)) == rt(u32, 0));
+            if ((tier_32 == rt(u8, 2))) {
+                break :blk3 ((rights_31 & rt(u32, 144)) == rt(u32, 0));
             } else {
                 break :blk3 rt(bool, true);
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((!ret_29 or ((rights_27 & rt(u32, 255)) == rights_27)))) @panic("postcondition failed");
-        if (!((!ret_29 or ((tier_28 != rt(u8, 2)) or ((rights_27 & rt(u32, 144)) == rt(u32, 0)))))) @panic("postcondition failed");
+        if (!((!ret_33 or ((rights_31 & rt(u32, 255)) == rights_31)))) @panic("postcondition failed");
+        if (!((!ret_33 or ((tier_32 != rt(u8, 2)) or ((rights_31 & rt(u32, 144)) == rt(u32, 0)))))) @panic("postcondition failed");
     }
-    return ret_29;
+    return ret_33;
 }
-fn m_rights_subset_4(child_30: u32, parent_31: u32) bool {
-    const ret_32: bool = blk4: {
-        break :blk4 ((child_30 & parent_31) == child_30);
+fn m_rights_subset_4(child_34: u32, parent_35: u32) bool {
+    const ret_36: bool = blk4: {
+        break :blk4 ((child_34 & parent_35) == child_34);
     };
     if (comptime safe_mode) {
-        if (!((ret_32 == ((child_30 & parent_31) == child_30)))) @panic("postcondition failed");
-    }
-    return ret_32;
-}
-fn m_attenuate_rights_5(parent_rights_33: u32, req_rights_34: u32, target_tier_35: u8) u32 {
-    if (comptime safe_mode) {
-        if (!(m_rights_well_formed_3(parent_rights_33, rt(u8, 0)))) @panic("precondition failed");
-    }
-    const ret_36: u32 = blk5: {
-        {
-            const base_37: u32 = ((parent_rights_33 & req_rights_34) & rt(u32, 255));
-            if ((target_tier_35 == rt(u8, 2))) {
-                break :blk5 (base_37 & rt(u32, 111));
-            } else {
-                break :blk5 base_37;
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(m_rights_subset_4(ret_36, parent_rights_33))) @panic("postcondition failed");
-        if (!(m_rights_subset_4(ret_36, req_rights_34))) @panic("postcondition failed");
-        if (!(m_rights_well_formed_3(ret_36, target_tier_35))) @panic("postcondition failed");
-        if (!(((target_tier_35 != rt(u8, 2)) or ((ret_36 & rt(u32, 144)) == rt(u32, 0))))) @panic("postcondition failed");
+        if (!((ret_36 == ((child_34 & parent_35) == child_34)))) @panic("postcondition failed");
     }
     return ret_36;
 }
-fn m_ttl_window_valid_6(issued_ns_38: u64, expiry_ns_39: u64, max_dur_ns_40: u64) bool {
-    const ret_41: bool = blk6: {
-        if ((issued_ns_38 > expiry_ns_39)) {
-            break :blk6 rt(bool, false);
-        } else {
-            break :blk6 ((expiry_ns_39 - issued_ns_38) <= max_dur_ns_40);
-        }
-    };
+fn m_attenuate_rights_5(parent_rights_37: u32, req_rights_38: u32, target_tier_39: u8) u32 {
     if (comptime safe_mode) {
-        if (!((ret_41 == ((issued_ns_38 <= expiry_ns_39) and ((expiry_ns_39 - issued_ns_38) <= max_dur_ns_40))))) @panic("postcondition failed");
+        if (!(m_rights_well_formed_3(parent_rights_37, rt(u8, 0)))) @panic("precondition failed");
     }
-    return ret_41;
-}
-fn m_ttl_active_at_7(issued_ns_42: u64, expiry_ns_43: u64, now_ns_44: u64) bool {
-    const ret_45: bool = blk7: {
-        if ((issued_ns_42 > expiry_ns_43)) {
-            break :blk7 rt(bool, false);
-        } else {
-            break :blk7 ((now_ns_44 >= issued_ns_42) and (now_ns_44 <= expiry_ns_43));
-        }
-    };
-    if (comptime safe_mode) {
-        if (!((ret_45 == ((issued_ns_42 <= expiry_ns_43) and ((now_ns_44 >= issued_ns_42) and (now_ns_44 <= expiry_ns_43)))))) @panic("postcondition failed");
-    }
-    return ret_45;
-}
-fn m_ttl_narrowed_8(p_issued_46: u64, p_expiry_47: u64, c_issued_48: u64, c_expiry_49: u64, c_tier_50: u8) bool {
-    const ret_51: bool = blk8: {
-        if (((p_issued_46 > p_expiry_47) or (c_issued_48 > c_expiry_49))) {
-            break :blk8 rt(bool, false);
-        } else {
-            if (((c_issued_48 < p_issued_46) or (c_expiry_49 > p_expiry_47))) {
-                break :blk8 rt(bool, false);
+    const ret_40: u32 = blk5: {
+        {
+            const base_41: u32 = ((parent_rights_37 & req_rights_38) & rt(u32, 255));
+            if ((target_tier_39 == rt(u8, 2))) {
+                break :blk5 (base_41 & rt(u32, 111));
             } else {
-                break :blk8 ((c_expiry_49 - c_issued_48) <= m_tier_max_ttl_1(c_tier_50));
+                break :blk5 base_41;
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((!ret_51 or ((p_issued_46 <= c_issued_48) and ((c_issued_48 <= c_expiry_49) and ((c_expiry_49 <= p_expiry_47) and ((c_expiry_49 - c_issued_48) <= m_tier_max_ttl_1(c_tier_50)))))))) @panic("postcondition failed");
+        if (!(m_rights_subset_4(ret_40, parent_rights_37))) @panic("postcondition failed");
+        if (!(m_rights_subset_4(ret_40, req_rights_38))) @panic("postcondition failed");
+        if (!(m_rights_well_formed_3(ret_40, target_tier_39))) @panic("postcondition failed");
+        if (!(((target_tier_39 != rt(u8, 2)) or ((ret_40 & rt(u32, 144)) == rt(u32, 0))))) @panic("postcondition failed");
     }
-    return ret_51;
+    return ret_40;
 }
-fn m_depth_narrowed_9(p_depth_52: u8, p_max_53: u8, c_depth_54: u8, c_max_55: u8) bool {
-    const ret_56: bool = blk9: {
-        if ((p_max_53 > rt(u8, 5))) {
-            break :blk9 rt(bool, false);
+fn m_scope_well_formed_6(scope_42: u32, tier_43: u8) bool {
+    const ret_44: bool = blk6: {
+        if (((scope_42 == rt(u32, 0)) or ((scope_42 & rt(u32, 127)) != scope_42))) {
+            break :blk6 rt(bool, false);
         } else {
-            if ((p_depth_52 >= p_max_53)) {
-                break :blk9 rt(bool, false);
+            if ((tier_43 == rt(u8, 2))) {
+                break :blk6 ((scope_42 & rt(u32, 120)) == rt(u32, 0));
             } else {
-                if ((c_depth_54 != (p_depth_52 + rt(u8, 1)))) {
-                    break :blk9 rt(bool, false);
+                if ((tier_43 == rt(u8, 1))) {
+                    break :blk6 ((scope_42 & rt(u32, 64)) == rt(u32, 0));
                 } else {
-                    break :blk9 ((c_max_55 <= p_max_53) and (c_depth_54 <= c_max_55));
+                    break :blk6 rt(bool, true);
                 }
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((!ret_56 or ((p_depth_52 < p_max_53) and ((p_max_53 <= rt(u8, 5)) and ((c_depth_54 == (p_depth_52 + rt(u8, 1))) and ((c_max_55 <= p_max_53) and (c_depth_54 <= c_max_55)))))))) @panic("postcondition failed");
+        if (!((!ret_44 or ((scope_42 & rt(u32, 127)) == scope_42)))) @panic("postcondition failed");
+        if (!((!ret_44 or (scope_42 != rt(u32, 0))))) @panic("postcondition failed");
+        if (!((!ret_44 or ((tier_43 != rt(u8, 1)) or ((scope_42 & rt(u32, 64)) == rt(u32, 0)))))) @panic("postcondition failed");
+        if (!((!ret_44 or ((tier_43 != rt(u8, 2)) or ((scope_42 & rt(u32, 120)) == rt(u32, 0)))))) @panic("postcondition failed");
     }
-    return ret_56;
+    return ret_44;
 }
-fn m_revocation_epoch_ok_10(cap_min_epoch_57: u64, node_rev_epoch_58: u64, ancestor_revoked_59: bool) bool {
-    const ret_60: bool = blk10: {
-        if (ancestor_revoked_59) {
-            break :blk10 rt(bool, false);
-        } else {
-            break :blk10 (cap_min_epoch_57 >= node_rev_epoch_58);
+fn m_scope_subset_7(child_45: u32, parent_46: u32) bool {
+    const ret_47: bool = blk7: {
+        break :blk7 ((child_45 & parent_46) == child_45);
+    };
+    if (comptime safe_mode) {
+        if (!((ret_47 == ((child_45 & parent_46) == child_45)))) @panic("postcondition failed");
+    }
+    return ret_47;
+}
+fn m_attenuate_scope_8(parent_scope_48: u32, req_scope_49: u32, target_tier_50: u8) u32 {
+    if (comptime safe_mode) {
+        if (!(((parent_scope_48 & rt(u32, 127)) == parent_scope_48))) @panic("precondition failed");
+    }
+    const ret_51: u32 = blk8: {
+        {
+            const base_52: u32 = ((parent_scope_48 & req_scope_49) & rt(u32, 127));
+            if ((target_tier_50 == rt(u8, 2))) {
+                break :blk8 (base_52 & rt(u32, 7));
+            } else {
+                if ((target_tier_50 == rt(u8, 1))) {
+                    break :blk8 (base_52 & rt(u32, 63));
+                } else {
+                    break :blk8 base_52;
+                }
+            }
         }
     };
     if (comptime safe_mode) {
-        if (!((!ancestor_revoked_59 or !ret_60))) @panic("postcondition failed");
-        if (!(((cap_min_epoch_57 >= node_rev_epoch_58) or !ret_60))) @panic("postcondition failed");
-        if (!((ret_60 == (!ancestor_revoked_59 and (cap_min_epoch_57 >= node_rev_epoch_58))))) @panic("postcondition failed");
+        if (!(m_scope_subset_7(ret_51, parent_scope_48))) @panic("postcondition failed");
+        if (!(m_scope_subset_7(ret_51, req_scope_49))) @panic("postcondition failed");
+        if (!(((target_tier_50 != rt(u8, 1)) or ((ret_51 & rt(u32, 64)) == rt(u32, 0))))) @panic("postcondition failed");
+        if (!(((target_tier_50 != rt(u8, 2)) or ((ret_51 & rt(u32, 120)) == rt(u32, 0))))) @panic("postcondition failed");
+    }
+    return ret_51;
+}
+fn m_ttl_window_valid_9(issued_ns_53: u64, expiry_ns_54: u64, max_dur_ns_55: u64) bool {
+    const ret_56: bool = blk9: {
+        if ((issued_ns_53 > expiry_ns_54)) {
+            break :blk9 rt(bool, false);
+        } else {
+            break :blk9 ((expiry_ns_54 - issued_ns_53) <= max_dur_ns_55);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((ret_56 == ((issued_ns_53 <= expiry_ns_54) and ((expiry_ns_54 - issued_ns_53) <= max_dur_ns_55))))) @panic("postcondition failed");
+    }
+    return ret_56;
+}
+fn m_ttl_active_at_10(issued_ns_57: u64, expiry_ns_58: u64, now_ns_59: u64) bool {
+    const ret_60: bool = blk10: {
+        if ((issued_ns_57 > expiry_ns_58)) {
+            break :blk10 rt(bool, false);
+        } else {
+            break :blk10 ((now_ns_59 >= issued_ns_57) and (now_ns_59 <= expiry_ns_58));
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((ret_60 == ((issued_ns_57 <= expiry_ns_58) and ((now_ns_59 >= issued_ns_57) and (now_ns_59 <= expiry_ns_58)))))) @panic("postcondition failed");
     }
     return ret_60;
 }
-fn m_verify_root_cap_11(root_61: MeshCap, now_ns_62: u64, node_rev_epoch_63: u64, root_revoked_64: bool) bool {
-    const ret_65: bool = blk11: {
-        if (((root_61).depth != rt(u8, 0))) {
+fn m_ttl_narrowed_11(p_issued_61: u64, p_expiry_62: u64, c_issued_63: u64, c_expiry_64: u64, c_tier_65: u8) bool {
+    const ret_66: bool = blk11: {
+        if (((p_issued_61 > p_expiry_62) or (c_issued_63 > c_expiry_64))) {
             break :blk11 rt(bool, false);
         } else {
-            if (((root_61).parent_id != rt(u64, 0))) {
+            if (((c_issued_63 < p_issued_61) or (c_expiry_64 > p_expiry_62))) {
                 break :blk11 rt(bool, false);
             } else {
-                if (((root_61).node_tier != rt(u8, 0))) {
-                    break :blk11 rt(bool, false);
+                break :blk11 ((c_expiry_64 - c_issued_63) <= m_tier_max_ttl_1(c_tier_65));
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_66 or ((p_issued_61 <= c_issued_63) and ((c_issued_63 <= c_expiry_64) and ((c_expiry_64 <= p_expiry_62) and ((c_expiry_64 - c_issued_63) <= m_tier_max_ttl_1(c_tier_65)))))))) @panic("postcondition failed");
+    }
+    return ret_66;
+}
+fn m_depth_narrowed_12(p_depth_67: u8, p_max_68: u8, c_depth_69: u8, c_max_70: u8) bool {
+    const ret_71: bool = blk12: {
+        if ((p_max_68 > rt(u8, 5))) {
+            break :blk12 rt(bool, false);
+        } else {
+            if ((p_depth_67 >= p_max_68)) {
+                break :blk12 rt(bool, false);
+            } else {
+                if ((c_depth_69 != (p_depth_67 + rt(u8, 1)))) {
+                    break :blk12 rt(bool, false);
                 } else {
-                    if (!m_revocation_epoch_ok_10((root_61).min_rev_epoch, node_rev_epoch_63, root_revoked_64)) {
-                        break :blk11 rt(bool, false);
+                    break :blk12 ((c_max_70 <= p_max_68) and (c_depth_69 <= c_max_70));
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_71 or ((p_depth_67 < p_max_68) and ((p_max_68 <= rt(u8, 5)) and ((c_depth_69 == (p_depth_67 + rt(u8, 1))) and ((c_max_70 <= p_max_68) and (c_depth_69 <= c_max_70)))))))) @panic("postcondition failed");
+    }
+    return ret_71;
+}
+fn m_revocation_ok_13(cap_min_root_epoch_72: u64, node_root_fence_epoch_73: u64, ancestor_tombstoned_74: bool) bool {
+    const ret_75: bool = blk13: {
+        if (ancestor_tombstoned_74) {
+            break :blk13 rt(bool, false);
+        } else {
+            break :blk13 (cap_min_root_epoch_72 >= node_root_fence_epoch_73);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ancestor_tombstoned_74 or !ret_75))) @panic("postcondition failed");
+        if (!(((cap_min_root_epoch_72 >= node_root_fence_epoch_73) or !ret_75))) @panic("postcondition failed");
+        if (!((ret_75 == (!ancestor_tombstoned_74 and (cap_min_root_epoch_72 >= node_root_fence_epoch_73))))) @panic("postcondition failed");
+    }
+    return ret_75;
+}
+fn m_verify_root_cap_14(root_76: MeshCap, now_ns_77: u64, node_root_fence_epoch_78: u64, root_tombstoned_79: bool) bool {
+    const ret_80: bool = blk14: {
+        if (((root_76).depth != rt(u8, 0))) {
+            break :blk14 rt(bool, false);
+        } else {
+            if (((root_76).max_depth > rt(u8, 5))) {
+                break :blk14 rt(bool, false);
+            } else {
+                if (((root_76).parent_id != rt(u64, 0))) {
+                    break :blk14 rt(bool, false);
+                } else {
+                    if (((root_76).node_tier != rt(u8, 0))) {
+                        break :blk14 rt(bool, false);
                     } else {
-                        break :blk11 m_ttl_active_at_7((root_61).issued_ns, (root_61).expiry_ns, now_ns_62);
+                        if (!m_rights_well_formed_3((root_76).rights, (root_76).node_tier)) {
+                            break :blk14 rt(bool, false);
+                        } else {
+                            if (!m_scope_well_formed_6((root_76).scope_mask, (root_76).node_tier)) {
+                                break :blk14 rt(bool, false);
+                            } else {
+                                if (!m_ttl_window_valid_9((root_76).issued_ns, (root_76).expiry_ns, rt(u64, 86400000000000))) {
+                                    break :blk14 rt(bool, false);
+                                } else {
+                                    if (!m_revocation_ok_13((root_76).min_root_epoch, node_root_fence_epoch_78, root_tombstoned_79)) {
+                                        break :blk14 rt(bool, false);
+                                    } else {
+                                        break :blk14 m_ttl_active_at_10((root_76).issued_ns, (root_76).expiry_ns, now_ns_77);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((!ret_65 or ((root_61).node_tier == rt(u8, 0))))) @panic("postcondition failed");
-        if (!((!ret_65 or ((root_61).depth == rt(u8, 0))))) @panic("postcondition failed");
-        if (!((!ret_65 or (!root_revoked_64 and ((root_61).min_rev_epoch >= node_rev_epoch_63))))) @panic("postcondition failed");
-        if (!((!ret_65 or ((now_ns_62 >= (root_61).issued_ns) and (now_ns_62 <= (root_61).expiry_ns))))) @panic("postcondition failed");
+        if (!((!ret_80 or ((root_76).node_tier == rt(u8, 0))))) @panic("postcondition failed");
+        if (!((!ret_80 or ((root_76).depth == rt(u8, 0))))) @panic("postcondition failed");
+        if (!((!ret_80 or (m_rights_well_formed_3((root_76).rights, (root_76).node_tier) and m_scope_well_formed_6((root_76).scope_mask, (root_76).node_tier))))) @panic("postcondition failed");
+        if (!((!ret_80 or (!root_tombstoned_79 and ((root_76).min_root_epoch >= node_root_fence_epoch_78))))) @panic("postcondition failed");
+        if (!((!ret_80 or ((now_ns_77 >= (root_76).issued_ns) and ((now_ns_77 <= (root_76).expiry_ns) and (((root_76).expiry_ns - (root_76).issued_ns) <= rt(u64, 86400000000000))))))) @panic("postcondition failed");
     }
-    return ret_65;
+    return ret_80;
 }
-fn m_verify_link_12(parent_66: MeshCap, child_67: MeshCap, now_ns_68: u64, node_rev_epoch_69: u64, parent_revoked_70: bool, child_revoked_71: bool) bool {
-    const ret_72: bool = blk12: {
-        if ((parent_revoked_70 or child_revoked_71)) {
-            break :blk12 rt(bool, false);
+fn m_verify_link_15(parent_81: MeshCap, child_82: MeshCap, now_ns_83: u64, node_root_fence_epoch_84: u64, parent_tombstoned_85: bool, child_tombstoned_86: bool) bool {
+    const ret_87: bool = blk15: {
+        if ((parent_tombstoned_85 or child_tombstoned_86)) {
+            break :blk15 rt(bool, false);
         } else {
-            if (((child_67).parent_id != (parent_66).cap_id)) {
-                break :blk12 rt(bool, false);
+            if (!(m_tier_valid_2((parent_81).node_tier) and m_tier_valid_2((child_82).node_tier))) {
+                break :blk15 rt(bool, false);
             } else {
-                if (((child_67).sep_epoch != (parent_66).sep_epoch)) {
-                    break :blk12 rt(bool, false);
+                if (!(m_rights_well_formed_3((parent_81).rights, (parent_81).node_tier) and m_rights_well_formed_3((child_82).rights, (child_82).node_tier))) {
+                    break :blk15 rt(bool, false);
                 } else {
-                    if ((((parent_66).rights & rt(u32, 32)) == rt(u32, 0))) {
-                        break :blk12 rt(bool, false);
+                    if (!(m_scope_well_formed_6((parent_81).scope_mask, (parent_81).node_tier) and m_scope_well_formed_6((child_82).scope_mask, (child_82).node_tier))) {
+                        break :blk15 rt(bool, false);
                     } else {
-                        if (!m_rights_subset_4((child_67).rights, (parent_66).rights)) {
-                            break :blk12 rt(bool, false);
+                        if (((child_82).parent_id != (parent_81).cap_id)) {
+                            break :blk15 rt(bool, false);
                         } else {
-                            if (((child_67).node_tier < (parent_66).node_tier)) {
-                                break :blk12 rt(bool, false);
+                            if (((child_82).sep_epoch != (parent_81).sep_epoch)) {
+                                break :blk15 rt(bool, false);
                             } else {
-                                if (!m_depth_narrowed_9((parent_66).depth, (parent_66).max_depth, (child_67).depth, (child_67).max_depth)) {
-                                    break :blk12 rt(bool, false);
+                                if ((((parent_81).rights & rt(u32, 32)) == rt(u32, 0))) {
+                                    break :blk15 rt(bool, false);
                                 } else {
-                                    if (!m_ttl_narrowed_8((parent_66).issued_ns, (parent_66).expiry_ns, (child_67).issued_ns, (child_67).expiry_ns, (child_67).node_tier)) {
-                                        break :blk12 rt(bool, false);
+                                    if (!m_rights_subset_4((child_82).rights, (parent_81).rights)) {
+                                        break :blk15 rt(bool, false);
                                     } else {
-                                        if (((child_67).min_rev_epoch < (parent_66).min_rev_epoch)) {
-                                            break :blk12 rt(bool, false);
+                                        if (!m_scope_subset_7((child_82).scope_mask, (parent_81).scope_mask)) {
+                                            break :blk15 rt(bool, false);
                                         } else {
-                                            if (!m_revocation_epoch_ok_10((parent_66).min_rev_epoch, node_rev_epoch_69, rt(bool, false))) {
-                                                break :blk12 rt(bool, false);
+                                            if (((child_82).node_tier < (parent_81).node_tier)) {
+                                                break :blk15 rt(bool, false);
                                             } else {
-                                                if (!m_revocation_epoch_ok_10((child_67).min_rev_epoch, node_rev_epoch_69, rt(bool, false))) {
-                                                    break :blk12 rt(bool, false);
+                                                if (!m_depth_narrowed_12((parent_81).depth, (parent_81).max_depth, (child_82).depth, (child_82).max_depth)) {
+                                                    break :blk15 rt(bool, false);
                                                 } else {
-                                                    break :blk12 m_ttl_active_at_7((child_67).issued_ns, (child_67).expiry_ns, now_ns_68);
+                                                    if (!m_ttl_narrowed_11((parent_81).issued_ns, (parent_81).expiry_ns, (child_82).issued_ns, (child_82).expiry_ns, (child_82).node_tier)) {
+                                                        break :blk15 rt(bool, false);
+                                                    } else {
+                                                        if (((child_82).min_root_epoch < (parent_81).min_root_epoch)) {
+                                                            break :blk15 rt(bool, false);
+                                                        } else {
+                                                            if (!m_revocation_ok_13((parent_81).min_root_epoch, node_root_fence_epoch_84, rt(bool, false))) {
+                                                                break :blk15 rt(bool, false);
+                                                            } else {
+                                                                if (!m_revocation_ok_13((child_82).min_root_epoch, node_root_fence_epoch_84, rt(bool, false))) {
+                                                                    break :blk15 rt(bool, false);
+                                                                } else {
+                                                                    break :blk15 m_ttl_active_at_10((child_82).issued_ns, (child_82).expiry_ns, now_ns_83);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -466,56 +573,66 @@ fn m_verify_link_12(parent_66: MeshCap, child_67: MeshCap, now_ns_68: u64, node_
         }
     };
     if (comptime safe_mode) {
-        if (!((!ret_72 or ((child_67).parent_id == (parent_66).cap_id)))) @panic("postcondition failed");
-        if (!((!ret_72 or m_rights_subset_4((child_67).rights, (parent_66).rights)))) @panic("postcondition failed");
-        if (!((!ret_72 or (((parent_66).rights & rt(u32, 32)) != rt(u32, 0))))) @panic("postcondition failed");
-        if (!((!ret_72 or (((parent_66).issued_ns <= (child_67).issued_ns) and ((child_67).expiry_ns <= (parent_66).expiry_ns))))) @panic("postcondition failed");
-        if (!((!ret_72 or (((child_67).depth == ((parent_66).depth + rt(u8, 1))) and (((child_67).max_depth <= (parent_66).max_depth) and ((child_67).depth <= (child_67).max_depth)))))) @panic("postcondition failed");
-        if (!((!ret_72 or ((child_67).node_tier >= (parent_66).node_tier)))) @panic("postcondition failed");
-        if (!((!ret_72 or ((child_67).min_rev_epoch >= (parent_66).min_rev_epoch)))) @panic("postcondition failed");
-        if (!((!ret_72 or ((child_67).sep_epoch == (parent_66).sep_epoch)))) @panic("postcondition failed");
-        if (!((!ret_72 or (!parent_revoked_70 and (!child_revoked_71 and (((parent_66).min_rev_epoch >= node_rev_epoch_69) and ((child_67).min_rev_epoch >= node_rev_epoch_69))))))) @panic("postcondition failed");
-        if (!((!ret_72 or ((now_ns_68 >= (child_67).issued_ns) and (now_ns_68 <= (child_67).expiry_ns))))) @panic("postcondition failed");
+        if (!((!ret_87 or ((child_82).parent_id == (parent_81).cap_id)))) @panic("postcondition failed");
+        if (!((!ret_87 or m_rights_subset_4((child_82).rights, (parent_81).rights)))) @panic("postcondition failed");
+        if (!((!ret_87 or m_rights_well_formed_3((child_82).rights, (child_82).node_tier)))) @panic("postcondition failed");
+        if (!((!ret_87 or (((child_82).node_tier != rt(u8, 2)) or (((child_82).rights & rt(u32, 144)) == rt(u32, 0)))))) @panic("postcondition failed");
+        if (!((!ret_87 or m_scope_subset_7((child_82).scope_mask, (parent_81).scope_mask)))) @panic("postcondition failed");
+        if (!((!ret_87 or m_scope_well_formed_6((child_82).scope_mask, (child_82).node_tier)))) @panic("postcondition failed");
+        if (!((!ret_87 or (((child_82).node_tier != rt(u8, 2)) or (((child_82).scope_mask & rt(u32, 120)) == rt(u32, 0)))))) @panic("postcondition failed");
+        if (!((!ret_87 or (((parent_81).rights & rt(u32, 32)) != rt(u32, 0))))) @panic("postcondition failed");
+        if (!((!ret_87 or (((parent_81).issued_ns <= (child_82).issued_ns) and (((child_82).expiry_ns <= (parent_81).expiry_ns) and (((child_82).expiry_ns - (child_82).issued_ns) <= m_tier_max_ttl_1((child_82).node_tier))))))) @panic("postcondition failed");
+        if (!((!ret_87 or (((child_82).depth == ((parent_81).depth + rt(u8, 1))) and (((child_82).max_depth <= (parent_81).max_depth) and ((child_82).depth <= (child_82).max_depth)))))) @panic("postcondition failed");
+        if (!((!ret_87 or (m_tier_valid_2((child_82).node_tier) and ((child_82).node_tier >= (parent_81).node_tier))))) @panic("postcondition failed");
+        if (!((!ret_87 or ((child_82).min_root_epoch >= (parent_81).min_root_epoch)))) @panic("postcondition failed");
+        if (!((!ret_87 or ((child_82).sep_epoch == (parent_81).sep_epoch)))) @panic("postcondition failed");
+        if (!((!ret_87 or (!parent_tombstoned_85 and (!child_tombstoned_86 and (((parent_81).min_root_epoch >= node_root_fence_epoch_84) and ((child_82).min_root_epoch >= node_root_fence_epoch_84))))))) @panic("postcondition failed");
+        if (!((!ret_87 or ((now_ns_83 >= (child_82).issued_ns) and (now_ns_83 <= (child_82).expiry_ns))))) @panic("postcondition failed");
     }
-    return ret_72;
+    return ret_87;
 }
-fn m_derive_attenuated_cap_13(parent_73: MeshCap, new_cap_id_74: u64, req_rights_75: u32, req_issued_76: u64, req_expiry_77: u64, req_max_depth_78: u8, target_tier_79: u8, now_ns_80: u64, node_rev_epoch_81: u64) ?MeshCap {
-    const ret_82: ?MeshCap = blk13: {
-        if (!m_tier_valid_2(target_tier_79)) {
-            break :blk13 @as(?MeshCap, null);
+fn m_derive_attenuated_cap_16(parent_88: MeshCap, new_cap_id_89: u64, req_rights_90: u32, req_scope_91: u32, req_issued_92: u64, req_expiry_93: u64, req_max_depth_94: u8, target_tier_95: u8, now_ns_96: u64, node_root_fence_epoch_97: u64) ?MeshCap {
+    const ret_98: ?MeshCap = blk16: {
+        if (!m_tier_valid_2(target_tier_95)) {
+            break :blk16 @as(?MeshCap, null);
         } else {
-            if ((target_tier_79 < (parent_73).node_tier)) {
-                break :blk13 @as(?MeshCap, null);
+            if ((target_tier_95 < (parent_88).node_tier)) {
+                break :blk16 @as(?MeshCap, null);
             } else {
-                if ((((parent_73).rights & rt(u32, 32)) == rt(u32, 0))) {
-                    break :blk13 @as(?MeshCap, null);
+                if ((((parent_88).rights & rt(u32, 32)) == rt(u32, 0))) {
+                    break :blk16 @as(?MeshCap, null);
                 } else {
-                    if (((parent_73).depth >= (parent_73).max_depth)) {
-                        break :blk13 @as(?MeshCap, null);
+                    if (((parent_88).depth >= (parent_88).max_depth)) {
+                        break :blk16 @as(?MeshCap, null);
                     } else {
                         {
-                            const next_depth_84: u8 = ((parent_73).depth + rt(u8, 1));
-                            const eff_max_85: u8 = (if ((req_max_depth_78 < (parent_73).max_depth)) req_max_depth_78 else (parent_73).max_depth);
-                            if ((eff_max_85 < next_depth_84)) {
-                                break :blk13 @as(?MeshCap, null);
+                            const next_depth_100: u8 = ((parent_88).depth + rt(u8, 1));
+                            const eff_max_101: u8 = (if ((req_max_depth_94 < (parent_88).max_depth)) req_max_depth_94 else (parent_88).max_depth);
+                            if ((eff_max_101 < next_depth_100)) {
+                                break :blk16 @as(?MeshCap, null);
                             } else {
                                 {
-                                    const eff_rights_86: u32 = m_attenuate_rights_5((parent_73).rights, req_rights_75, target_tier_79);
-                                    const eff_issued_87: u64 = (if ((req_issued_76 > (parent_73).issued_ns)) req_issued_76 else (parent_73).issued_ns);
-                                    const raw_expiry_88: u64 = (if ((req_expiry_77 < (parent_73).expiry_ns)) req_expiry_77 else (parent_73).expiry_ns);
-                                    const tier_cap_89: u64 = m_tier_max_ttl_1(target_tier_79);
-                                    const eff_expiry_90: u64 = (if (((eff_issued_87 <= raw_expiry_88) and ((raw_expiry_88 - eff_issued_87) > tier_cap_89))) (eff_issued_87 + tier_cap_89) else raw_expiry_88);
-                                    const eff_rev_91: u64 = (if ((node_rev_epoch_81 > (parent_73).min_rev_epoch)) node_rev_epoch_81 else (parent_73).min_rev_epoch);
-                                    if (!m_ttl_narrowed_8((parent_73).issued_ns, (parent_73).expiry_ns, eff_issued_87, eff_expiry_90, target_tier_79)) {
-                                        break :blk13 @as(?MeshCap, null);
+                                    const eff_rights_102: u32 = m_attenuate_rights_5((parent_88).rights, req_rights_90, target_tier_95);
+                                    const eff_scope_103: u32 = m_attenuate_scope_8((parent_88).scope_mask, req_scope_91, target_tier_95);
+                                    const eff_issued_104: u64 = (if ((req_issued_92 > (parent_88).issued_ns)) req_issued_92 else (parent_88).issued_ns);
+                                    const raw_expiry_105: u64 = (if ((req_expiry_93 < (parent_88).expiry_ns)) req_expiry_93 else (parent_88).expiry_ns);
+                                    const tier_cap_106: u64 = m_tier_max_ttl_1(target_tier_95);
+                                    const eff_expiry_107: u64 = (if (((eff_issued_104 <= raw_expiry_105) and ((raw_expiry_105 - eff_issued_104) > tier_cap_106))) (eff_issued_104 + tier_cap_106) else raw_expiry_105);
+                                    const eff_epoch_108: u64 = (if ((node_root_fence_epoch_97 > (parent_88).min_root_epoch)) node_root_fence_epoch_97 else (parent_88).min_root_epoch);
+                                    if ((eff_scope_103 == rt(u32, 0))) {
+                                        break :blk16 @as(?MeshCap, null);
                                     } else {
-                                        if (!m_revocation_epoch_ok_10((parent_73).min_rev_epoch, node_rev_epoch_81, rt(bool, false))) {
-                                            break :blk13 @as(?MeshCap, null);
+                                        if (!m_ttl_narrowed_11((parent_88).issued_ns, (parent_88).expiry_ns, eff_issued_104, eff_expiry_107, target_tier_95)) {
+                                            break :blk16 @as(?MeshCap, null);
                                         } else {
-                                            if (!m_ttl_active_at_7(eff_issued_87, eff_expiry_90, now_ns_80)) {
-                                                break :blk13 @as(?MeshCap, null);
+                                            if (!m_revocation_ok_13((parent_88).min_root_epoch, node_root_fence_epoch_97, rt(bool, false))) {
+                                                break :blk16 @as(?MeshCap, null);
                                             } else {
-                                                break :blk13 @as(?MeshCap, check_MeshCap(MeshCap{ .cap_id = new_cap_id_74, .parent_id = (parent_73).cap_id, .sep_epoch = (parent_73).sep_epoch, .rights = eff_rights_86, .issued_ns = eff_issued_87, .expiry_ns = eff_expiry_90, .depth = next_depth_84, .max_depth = eff_max_85, .min_rev_epoch = eff_rev_91, .node_tier = target_tier_79 }));
+                                                if (!m_ttl_active_at_10(eff_issued_104, eff_expiry_107, now_ns_96)) {
+                                                    break :blk16 @as(?MeshCap, null);
+                                                } else {
+                                                    break :blk16 @as(?MeshCap, check_MeshCap(MeshCap{ .cap_id = new_cap_id_89, .parent_id = (parent_88).cap_id, .sep_epoch = (parent_88).sep_epoch, .rights = eff_rights_102, .scope_mask = eff_scope_103, .issued_ns = eff_issued_104, .expiry_ns = eff_expiry_107, .depth = next_depth_100, .max_depth = eff_max_101, .min_root_epoch = eff_epoch_108, .node_tier = target_tier_95 }));
+                                                }
                                             }
                                         }
                                     }
@@ -528,221 +645,264 @@ fn m_derive_attenuated_cap_13(parent_73: MeshCap, new_cap_id_74: u64, req_rights
         }
     };
     if (comptime safe_mode) {
-        if (!((if (ret_82) |c_83| (m_verify_link_12(parent_73, c_83, now_ns_80, node_rev_epoch_81, rt(bool, false), rt(bool, false)) and (m_rights_subset_4((c_83).rights, (parent_73).rights) and ((c_83).expiry_ns <= (parent_73).expiry_ns))) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (ret_98) |c_99| (m_verify_link_15(parent_88, c_99, now_ns_96, node_root_fence_epoch_97, rt(bool, false), rt(bool, false)) and (m_rights_subset_4((c_99).rights, (parent_88).rights) and (m_scope_subset_7((c_99).scope_mask, (parent_88).scope_mask) and ((c_99).expiry_ns <= (parent_88).expiry_ns)))) else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_82;
+    return ret_98;
 }
-fn m_verify_chain_3_14(c0_92: MeshCap, c1_93: MeshCap, c2_94: MeshCap, now_ns_95: u64, node_rev_epoch_96: u64, rev0_97: bool, rev1_98: bool, rev2_99: bool) bool {
-    const ret_100: bool = blk14: {
-        if (!m_verify_root_cap_11(c0_92, now_ns_95, node_rev_epoch_96, rev0_97)) {
-            break :blk14 rt(bool, false);
+fn m_verify_chain_3_17(c0_109: MeshCap, c1_110: MeshCap, c2_111: MeshCap, now_ns_112: u64, node_root_fence_epoch_113: u64, rev0_114: bool, rev1_115: bool, rev2_116: bool) bool {
+    const ret_117: bool = blk17: {
+        if (!m_verify_root_cap_14(c0_109, now_ns_112, node_root_fence_epoch_113, rev0_114)) {
+            break :blk17 rt(bool, false);
         } else {
-            if (!m_verify_link_12(c0_92, c1_93, now_ns_95, node_rev_epoch_96, rev0_97, rev1_98)) {
-                break :blk14 rt(bool, false);
+            if (!m_verify_link_15(c0_109, c1_110, now_ns_112, node_root_fence_epoch_113, rev0_114, rev1_115)) {
+                break :blk17 rt(bool, false);
             } else {
-                break :blk14 m_verify_link_12(c1_93, c2_94, now_ns_95, node_rev_epoch_96, rev1_98, rev2_99);
+                break :blk17 m_verify_link_15(c1_110, c2_111, now_ns_112, node_root_fence_epoch_113, rev1_115, rev2_116);
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((!ret_100 or m_rights_subset_4((c2_94).rights, (c0_92).rights)))) @panic("postcondition failed");
-        if (!((!ret_100 or (((c0_92).issued_ns <= (c2_94).issued_ns) and ((c2_94).expiry_ns <= (c0_92).expiry_ns))))) @panic("postcondition failed");
-        if (!((!ret_100 or ((c2_94).depth == rt(u8, 2))))) @panic("postcondition failed");
-        if (!((!(rev0_97 or (rev1_98 or rev2_99)) or !ret_100))) @panic("postcondition failed");
+        if (!((!ret_117 or m_rights_subset_4((c2_111).rights, (c0_109).rights)))) @panic("postcondition failed");
+        if (!((!ret_117 or m_scope_subset_7((c2_111).scope_mask, (c0_109).scope_mask)))) @panic("postcondition failed");
+        if (!((!ret_117 or (((c0_109).issued_ns <= (c2_111).issued_ns) and ((c2_111).expiry_ns <= (c0_109).expiry_ns))))) @panic("postcondition failed");
+        if (!((!ret_117 or ((c2_111).depth == rt(u8, 2))))) @panic("postcondition failed");
+        if (!((!(rev0_114 or (rev1_115 or rev2_116)) or !ret_117))) @panic("postcondition failed");
     }
-    return ret_100;
+    return ret_117;
 }
-fn m_verify_chain_5_15(c0_101: MeshCap, c1_102: MeshCap, c2_103: MeshCap, c3_104: MeshCap, c4_105: MeshCap, now_ns_106: u64, node_rev_epoch_107: u64, rev0_108: bool, rev1_109: bool, rev2_110: bool, rev3_111: bool, rev4_112: bool) bool {
-    const ret_113: bool = blk15: {
-        if (!m_verify_chain_3_14(c0_101, c1_102, c2_103, now_ns_106, node_rev_epoch_107, rev0_108, rev1_109, rev2_110)) {
-            break :blk15 rt(bool, false);
+fn m_verify_chain_5_18(c0_118: MeshCap, c1_119: MeshCap, c2_120: MeshCap, c3_121: MeshCap, c4_122: MeshCap, now_ns_123: u64, node_root_fence_epoch_124: u64, rev0_125: bool, rev1_126: bool, rev2_127: bool, rev3_128: bool, rev4_129: bool) bool {
+    const ret_130: bool = blk18: {
+        if (!m_verify_chain_3_17(c0_118, c1_119, c2_120, now_ns_123, node_root_fence_epoch_124, rev0_125, rev1_126, rev2_127)) {
+            break :blk18 rt(bool, false);
         } else {
-            if (!m_verify_link_12(c2_103, c3_104, now_ns_106, node_rev_epoch_107, rev2_110, rev3_111)) {
-                break :blk15 rt(bool, false);
+            if (!m_verify_link_15(c2_120, c3_121, now_ns_123, node_root_fence_epoch_124, rev2_127, rev3_128)) {
+                break :blk18 rt(bool, false);
             } else {
-                break :blk15 m_verify_link_12(c3_104, c4_105, now_ns_106, node_rev_epoch_107, rev3_111, rev4_112);
+                break :blk18 m_verify_link_15(c3_121, c4_122, now_ns_123, node_root_fence_epoch_124, rev3_128, rev4_129);
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((!ret_113 or m_rights_subset_4((c4_105).rights, (c0_101).rights)))) @panic("postcondition failed");
-        if (!((!ret_113 or (((c0_101).issued_ns <= (c4_105).issued_ns) and ((c4_105).expiry_ns <= (c0_101).expiry_ns))))) @panic("postcondition failed");
-        if (!((!ret_113 or ((c4_105).depth == rt(u8, 4))))) @panic("postcondition failed");
-        if (!((!(rev0_108 or (rev1_109 or (rev2_110 or (rev3_111 or rev4_112)))) or !ret_113))) @panic("postcondition failed");
+        if (!((!ret_130 or m_rights_subset_4((c4_122).rights, (c0_118).rights)))) @panic("postcondition failed");
+        if (!((!ret_130 or m_scope_subset_7((c4_122).scope_mask, (c0_118).scope_mask)))) @panic("postcondition failed");
+        if (!((!ret_130 or (((c0_118).issued_ns <= (c4_122).issued_ns) and ((c4_122).expiry_ns <= (c0_118).expiry_ns))))) @panic("postcondition failed");
+        if (!((!ret_130 or ((c4_122).depth == rt(u8, 4))))) @panic("postcondition failed");
+        if (!((!(rev0_125 or (rev1_126 or (rev2_127 or (rev3_128 or rev4_129)))) or !ret_130))) @panic("postcondition failed");
     }
-    return ret_113;
+    return ret_130;
 }
-fn m_mesh_state_init_16() BiogateMeshState {
-    return check_BiogateMeshState(BiogateMeshState{ .now_ns = rt(u64, 1000000000), .sao_state = rt(u8, 0), .boot_pw_cleared = rt(bool, false), .locked_out = rt(bool, false), .sep_match_epoch = rt(u64, 1), .rev_epoch = rt(u64, 1), .minted_mesh_caps = rt(u64, 0), .revoked_count = rt(u64, 0), .redeemed_mesh_calls = rt(u64, 0) });
+fn m_mesh_state_init_19() BiogateMeshState {
+    return check_BiogateMeshState(BiogateMeshState{ .now_ns = rt(u64, 1000000000), .sao_state = rt(u8, 0), .boot_pw_cleared = rt(bool, false), .locked_out = rt(bool, false), .sep_match_epoch = rt(u64, 1), .root_fence_epoch = rt(u64, 1), .minted_mesh_caps = rt(u64, 0), .tombstone_count = rt(u64, 0), .redeemed_mesh_calls = rt(u64, 0) });
 }
-fn m_mesh_state_inv_17(s_115: BiogateMeshState) bool {
-    return (((s_115).sao_state <= rt(u8, 4)) and (((s_115).now_ns < rt(u64, 1000000000000000000)) and (((s_115).sep_match_epoch >= rt(u64, 1)) and (((s_115).rev_epoch >= rt(u64, 1)) and (((s_115).minted_mesh_caps <= rt(u64, 1000000)) and (((s_115).revoked_count <= rt(u64, 1000000)) and (((s_115).redeemed_mesh_calls <= rt(u64, 1000000)) and ((s_115).revoked_count <= (s_115).rev_epoch))))))));
-}
-fn m_clear_cold_boot_18(s_117: *BiogateMeshState) bool {
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_117);
-        }
-    }
-    const ret_118: bool = blk16: {
-        {
-            const vblk17: bool = rt(bool, true);
-            s_117.*.boot_pw_cleared = vblk17;
-        }
-        {
-            const vblk18: bool = rt(bool, false);
-            s_117.*.locked_out = vblk18;
-        }
-        break :blk16 rt(bool, true);
+fn m_mesh_state_inv_20(s_132: BiogateMeshState) bool {
+    const ret_133: bool = blk19: {
+        break :blk19 (((s_132).sao_state <= rt(u8, 4)) and (((s_132).now_ns < rt(u64, 1000000000000000000)) and (((s_132).sep_match_epoch >= rt(u64, 1)) and (((s_132).root_fence_epoch >= rt(u64, 1)) and (((s_132).minted_mesh_caps <= rt(u64, 1000000)) and (((s_132).tombstone_count <= rt(u64, 1000000)) and ((s_132).redeemed_mesh_calls <= rt(u64, 1000000))))))));
     };
     if (comptime safe_mode) {
-        if (!(((s_117.*).boot_pw_cleared and !(s_117.*).locked_out))) @panic("postcondition failed");
-    }
-    return ret_118;
-}
-fn m_mint_root_mesh_cap_19(s_120: *BiogateMeshState, auth_method_121: u8) bool {
-    const old_s_123: BiogateMeshState = if (comptime safe_mode) s_120.* else undefined;
-    _ = &old_s_123;
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_120);
-        }
-    }
-    const ret_122: bool = blk19: {
-        if (((s_120.*).locked_out or !(s_120.*).boot_pw_cleared)) {
-            break :blk19 rt(bool, false);
-        } else {
-            if (!((auth_method_121 == rt(u8, 1)) or (auth_method_121 == rt(u8, 2)))) {
-                break :blk19 rt(bool, false);
-            } else {
-                if (((s_120.*).minted_mesh_caps < rt(u64, 1000000))) {
-                    {
-                        const vblk20: u64 = ((s_120.*).minted_mesh_caps + rt(u64, 1));
-                        s_120.*.minted_mesh_caps = vblk20;
-                    }
-                    _ = (if (((s_120.*).sep_match_epoch < rt(u64, 1000000))) blk21: {
-                        const vblk21: u64 = ((s_120.*).sep_match_epoch + rt(u64, 1));
-                        s_120.*.sep_match_epoch = vblk21;
-                        break :blk21 vblk21;
-                    } else rt(u64, 0));
-                    break :blk19 rt(bool, true);
-                } else {
-                    break :blk19 rt(bool, false);
-                }
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!((!ret_122 or (auth_method_121 != rt(u8, 255))))) @panic("postcondition failed");
-        if (!((!ret_122 or ((auth_method_121 == rt(u8, 1)) or (auth_method_121 == rt(u8, 2)))))) @panic("postcondition failed");
-        if (!((!ret_122 or (old_s_123).boot_pw_cleared))) @panic("postcondition failed");
-        if (!((!ret_122 or ((s_120.*).minted_mesh_caps == ((old_s_123).minted_mesh_caps + rt(u64, 1)))))) @panic("postcondition failed");
-    }
-    return ret_122;
-}
-fn m_bump_revocation_epoch_20(s_124: *BiogateMeshState, remote_epoch_125: u64) bool {
-    const old_s_127: BiogateMeshState = if (comptime safe_mode) s_124.* else undefined;
-    _ = &old_s_127;
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_124);
-        }
-    }
-    const ret_126: bool = blk22: {
-        if (((s_124.*).revoked_count >= rt(u64, 1000000))) {
-            break :blk22 rt(bool, false);
-        } else {
-            if (((s_124.*).rev_epoch >= rt(u64, 1000000000))) {
-                break :blk22 rt(bool, false);
-            } else {
-                {
-                    const next_ep_128: u64 = (if ((remote_epoch_125 > (s_124.*).rev_epoch)) remote_epoch_125 else ((s_124.*).rev_epoch + rt(u64, 1)));
-                    if ((next_ep_128 > rt(u64, 1000000000))) {
-                        break :blk22 rt(bool, false);
-                    } else {
-                        {
-                            const vblk23: u64 = next_ep_128;
-                            s_124.*.rev_epoch = vblk23;
-                        }
-                        {
-                            const vblk24: u64 = ((s_124.*).revoked_count + rt(u64, 1));
-                            s_124.*.revoked_count = vblk24;
-                        }
-                        break :blk22 rt(bool, true);
-                    }
-                }
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!(((s_124.*).rev_epoch >= (old_s_127).rev_epoch))) @panic("postcondition failed");
-        if (!((!ret_126 or ((s_124.*).rev_epoch >= remote_epoch_125)))) @panic("postcondition failed");
-    }
-    return ret_126;
-}
-fn m_authorize_mesh_rpc_21(s_129: *BiogateMeshState, cap_130: MeshCap, required_rights_131: u32, ancestor_revoked_132: bool) bool {
-    const old_s_134: BiogateMeshState = if (comptime safe_mode) s_129.* else undefined;
-    _ = &old_s_134;
-    defer {
-        if (comptime safe_mode) {
-            mdeep(s_129);
-        }
-    }
-    const ret_133: bool = blk25: {
-        if (!m_rights_subset_4(required_rights_131, (cap_130).rights)) {
-            break :blk25 rt(bool, false);
-        } else {
-            if (!m_revocation_epoch_ok_10((cap_130).min_rev_epoch, (s_129.*).rev_epoch, ancestor_revoked_132)) {
-                break :blk25 rt(bool, false);
-            } else {
-                if (!m_ttl_active_at_7((cap_130).issued_ns, (cap_130).expiry_ns, (s_129.*).now_ns)) {
-                    break :blk25 rt(bool, false);
-                } else {
-                    if (((s_129.*).redeemed_mesh_calls < rt(u64, 1000000))) {
-                        {
-                            const vblk26: u64 = ((s_129.*).redeemed_mesh_calls + rt(u64, 1));
-                            s_129.*.redeemed_mesh_calls = vblk26;
-                        }
-                        break :blk25 rt(bool, true);
-                    } else {
-                        break :blk25 rt(bool, false);
-                    }
-                }
-            }
-        }
-    };
-    if (comptime safe_mode) {
-        if (!((!ret_133 or m_rights_subset_4(required_rights_131, (cap_130).rights)))) @panic("postcondition failed");
-        if (!((!ret_133 or (!ancestor_revoked_132 and ((cap_130).min_rev_epoch >= (old_s_134).rev_epoch))))) @panic("postcondition failed");
-        if (!((!ret_133 or m_ttl_active_at_7((cap_130).issued_ns, (cap_130).expiry_ns, (old_s_134).now_ns)))) @panic("postcondition failed");
-        if (!((ret_133 or ((s_129.*).redeemed_mesh_calls == (old_s_134).redeemed_mesh_calls)))) @panic("postcondition failed");
+        if (!(ret_133)) @panic("postcondition failed");
     }
     return ret_133;
 }
-fn m_mesh_tick_22(s_135: *BiogateMeshState, dt_ns_136: u64) void {
-    if (comptime safe_mode) {
-        if (!((dt_ns_136 <= rt(u64, 3600000000000)))) @panic("precondition failed");
-    }
-    const old_s_138: BiogateMeshState = if (comptime safe_mode) s_135.* else undefined;
-    _ = &old_s_138;
+fn m_clear_cold_boot_21(s_134: *BiogateMeshState) bool {
     defer {
         if (comptime safe_mode) {
-            mdeep(s_135);
+            mdeep(s_134);
         }
     }
-    _ = blk27: {
-        if ((((s_135.*).now_ns + dt_ns_136) < rt(u64, 1000000000000000000))) {
-            break :blk27 blk28: {
-                const vblk28: u64 = ((s_135.*).now_ns + dt_ns_136);
-                s_135.*.now_ns = vblk28;
-                break :blk28 vblk28;
-            };
+    const ret_135: bool = blk20: {
+        {
+            const vblk21: bool = rt(bool, true);
+            s_134.*.boot_pw_cleared = vblk21;
+        }
+        {
+            const vblk22: bool = rt(bool, false);
+            s_134.*.locked_out = vblk22;
+        }
+        break :blk20 rt(bool, true);
+    };
+    if (comptime safe_mode) {
+        if (!(((s_134.*).boot_pw_cleared and !(s_134.*).locked_out))) @panic("postcondition failed");
+    }
+    return ret_135;
+}
+fn m_mint_root_mesh_cap_22(s_137: *BiogateMeshState, auth_method_138: u8) bool {
+    const old_s_140: BiogateMeshState = if (comptime safe_mode) s_137.* else undefined;
+    _ = &old_s_140;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_137);
+        }
+    }
+    const ret_139: bool = blk23: {
+        if (((s_137.*).locked_out or !(s_137.*).boot_pw_cleared)) {
+            break :blk23 rt(bool, false);
         } else {
-            break :blk27 rt(u64, 0);
+            if (!((auth_method_138 == rt(u8, 1)) or (auth_method_138 == rt(u8, 2)))) {
+                break :blk23 rt(bool, false);
+            } else {
+                if (((s_137.*).minted_mesh_caps < rt(u64, 1000000))) {
+                    {
+                        const vblk24: u64 = ((s_137.*).minted_mesh_caps + rt(u64, 1));
+                        s_137.*.minted_mesh_caps = vblk24;
+                    }
+                    _ = (if (((s_137.*).sep_match_epoch < rt(u64, 1000000))) blk25: {
+                        const vblk25: u64 = ((s_137.*).sep_match_epoch + rt(u64, 1));
+                        s_137.*.sep_match_epoch = vblk25;
+                        break :blk25 vblk25;
+                    } else rt(u64, 0));
+                    break :blk23 rt(bool, true);
+                } else {
+                    break :blk23 rt(bool, false);
+                }
+            }
         }
     };
     if (comptime safe_mode) {
-        if (!(((s_135.*).now_ns >= (old_s_138).now_ns))) @panic("postcondition failed");
+        if (!((!ret_139 or (auth_method_138 != rt(u8, 255))))) @panic("postcondition failed");
+        if (!((!ret_139 or ((auth_method_138 == rt(u8, 1)) or (auth_method_138 == rt(u8, 2)))))) @panic("postcondition failed");
+        if (!((!ret_139 or (old_s_140).boot_pw_cleared))) @panic("postcondition failed");
+        if (!((!ret_139 or ((s_137.*).minted_mesh_caps == ((old_s_140).minted_mesh_caps + rt(u64, 1)))))) @panic("postcondition failed");
+    }
+    return ret_139;
+}
+fn m_record_tombstone_23(s_141: *BiogateMeshState) bool {
+    const old_s_143: BiogateMeshState = if (comptime safe_mode) s_141.* else undefined;
+    _ = &old_s_143;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_141);
+        }
+    }
+    const ret_142: bool = blk26: {
+        if (((s_141.*).tombstone_count < rt(u64, 1000000))) {
+            {
+                const vblk27: u64 = ((s_141.*).tombstone_count + rt(u64, 1));
+                s_141.*.tombstone_count = vblk27;
+            }
+            break :blk26 rt(bool, true);
+        } else {
+            break :blk26 rt(bool, false);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((s_141.*).root_fence_epoch == (old_s_143).root_fence_epoch))) @panic("postcondition failed");
+        if (!(((s_141.*).tombstone_count >= (old_s_143).tombstone_count))) @panic("postcondition failed");
+    }
+    return ret_142;
+}
+fn m_emergency_bump_root_fence_24(s_144: *BiogateMeshState, remote_epoch_145: u64) bool {
+    const old_s_147: BiogateMeshState = if (comptime safe_mode) s_144.* else undefined;
+    _ = &old_s_147;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_144);
+        }
+    }
+    const ret_146: bool = blk28: {
+        if (((s_144.*).root_fence_epoch >= rt(u64, 1000000000))) {
+            break :blk28 rt(bool, false);
+        } else {
+            {
+                const next_ep_148: u64 = (if ((remote_epoch_145 > (s_144.*).root_fence_epoch)) remote_epoch_145 else ((s_144.*).root_fence_epoch + rt(u64, 1)));
+                if ((next_ep_148 > rt(u64, 1000000000))) {
+                    break :blk28 rt(bool, false);
+                } else {
+                    {
+                        const vblk29: u64 = next_ep_148;
+                        s_144.*.root_fence_epoch = vblk29;
+                    }
+                    break :blk28 rt(bool, true);
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((s_144.*).root_fence_epoch >= (old_s_147).root_fence_epoch))) @panic("postcondition failed");
+        if (!((!ret_146 or ((s_144.*).root_fence_epoch >= remote_epoch_145)))) @panic("postcondition failed");
+    }
+    return ret_146;
+}
+fn m_authorize_mesh_rpc_25(s_149: *BiogateMeshState, cap_150: MeshCap, required_rights_151: u32, required_scope_152: u32, ancestor_tombstoned_153: bool) bool {
+    const old_s_155: BiogateMeshState = if (comptime safe_mode) s_149.* else undefined;
+    _ = &old_s_155;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_149);
+        }
+    }
+    const ret_154: bool = blk30: {
+        if (!m_tier_valid_2((cap_150).node_tier)) {
+            break :blk30 rt(bool, false);
+        } else {
+            if (!m_rights_well_formed_3((cap_150).rights, (cap_150).node_tier)) {
+                break :blk30 rt(bool, false);
+            } else {
+                if (!m_scope_well_formed_6((cap_150).scope_mask, (cap_150).node_tier)) {
+                    break :blk30 rt(bool, false);
+                } else {
+                    if (!m_rights_subset_4(required_rights_151, (cap_150).rights)) {
+                        break :blk30 rt(bool, false);
+                    } else {
+                        if (!m_scope_subset_7(required_scope_152, (cap_150).scope_mask)) {
+                            break :blk30 rt(bool, false);
+                        } else {
+                            if (!m_revocation_ok_13((cap_150).min_root_epoch, (s_149.*).root_fence_epoch, ancestor_tombstoned_153)) {
+                                break :blk30 rt(bool, false);
+                            } else {
+                                if (!m_ttl_active_at_10((cap_150).issued_ns, (cap_150).expiry_ns, (s_149.*).now_ns)) {
+                                    break :blk30 rt(bool, false);
+                                } else {
+                                    if (((s_149.*).redeemed_mesh_calls < rt(u64, 1000000))) {
+                                        {
+                                            const vblk31: u64 = ((s_149.*).redeemed_mesh_calls + rt(u64, 1));
+                                            s_149.*.redeemed_mesh_calls = vblk31;
+                                        }
+                                        break :blk30 rt(bool, true);
+                                    } else {
+                                        break :blk30 rt(bool, false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!((!ret_154 or (m_tier_valid_2((cap_150).node_tier) and (m_rights_well_formed_3((cap_150).rights, (cap_150).node_tier) and m_scope_well_formed_6((cap_150).scope_mask, (cap_150).node_tier)))))) @panic("postcondition failed");
+        if (!((!ret_154 or m_rights_subset_4(required_rights_151, (cap_150).rights)))) @panic("postcondition failed");
+        if (!((!ret_154 or m_scope_subset_7(required_scope_152, (cap_150).scope_mask)))) @panic("postcondition failed");
+        if (!((!ret_154 or (!ancestor_tombstoned_153 and ((cap_150).min_root_epoch >= (old_s_155).root_fence_epoch))))) @panic("postcondition failed");
+        if (!((!ret_154 or m_ttl_active_at_10((cap_150).issued_ns, (cap_150).expiry_ns, (old_s_155).now_ns)))) @panic("postcondition failed");
+        if (!((ret_154 or ((s_149.*).redeemed_mesh_calls == (old_s_155).redeemed_mesh_calls)))) @panic("postcondition failed");
+    }
+    return ret_154;
+}
+fn m_mesh_tick_26(s_156: *BiogateMeshState, dt_ns_157: u64) void {
+    if (comptime safe_mode) {
+        if (!((dt_ns_157 <= rt(u64, 3600000000000)))) @panic("precondition failed");
+    }
+    const old_s_159: BiogateMeshState = if (comptime safe_mode) s_156.* else undefined;
+    _ = &old_s_159;
+    defer {
+        if (comptime safe_mode) {
+            mdeep(s_156);
+        }
+    }
+    _ = blk32: {
+        if ((((s_156.*).now_ns + dt_ns_157) < rt(u64, 1000000000000000000))) {
+            break :blk32 blk33: {
+                const vblk33: u64 = ((s_156.*).now_ns + dt_ns_157);
+                s_156.*.now_ns = vblk33;
+                break :blk33 vblk33;
+            };
+        } else {
+            break :blk32 rt(u64, 0);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((s_156.*).now_ns >= (old_s_159).now_ns))) @panic("postcondition failed");
     }
 }
 pub const tier_max_ttl = m_tier_max_ttl_1;
@@ -750,20 +910,24 @@ pub const tier_valid = m_tier_valid_2;
 pub const rights_well_formed = m_rights_well_formed_3;
 pub const rights_subset = m_rights_subset_4;
 pub const attenuate_rights = m_attenuate_rights_5;
-pub const ttl_window_valid = m_ttl_window_valid_6;
-pub const ttl_active_at = m_ttl_active_at_7;
-pub const ttl_narrowed = m_ttl_narrowed_8;
-pub const depth_narrowed = m_depth_narrowed_9;
-pub const revocation_epoch_ok = m_revocation_epoch_ok_10;
-pub const verify_root_cap = m_verify_root_cap_11;
-pub const verify_link = m_verify_link_12;
-pub const derive_attenuated_cap = m_derive_attenuated_cap_13;
-pub const verify_chain_3 = m_verify_chain_3_14;
-pub const verify_chain_5 = m_verify_chain_5_15;
-pub const mesh_state_init = m_mesh_state_init_16;
-pub const mesh_state_inv = m_mesh_state_inv_17;
-pub const clear_cold_boot = m_clear_cold_boot_18;
-pub const mint_root_mesh_cap = m_mint_root_mesh_cap_19;
-pub const bump_revocation_epoch = m_bump_revocation_epoch_20;
-pub const authorize_mesh_rpc = m_authorize_mesh_rpc_21;
-pub const mesh_tick = m_mesh_tick_22;
+pub const scope_well_formed = m_scope_well_formed_6;
+pub const scope_subset = m_scope_subset_7;
+pub const attenuate_scope = m_attenuate_scope_8;
+pub const ttl_window_valid = m_ttl_window_valid_9;
+pub const ttl_active_at = m_ttl_active_at_10;
+pub const ttl_narrowed = m_ttl_narrowed_11;
+pub const depth_narrowed = m_depth_narrowed_12;
+pub const revocation_ok = m_revocation_ok_13;
+pub const verify_root_cap = m_verify_root_cap_14;
+pub const verify_link = m_verify_link_15;
+pub const derive_attenuated_cap = m_derive_attenuated_cap_16;
+pub const verify_chain_3 = m_verify_chain_3_17;
+pub const verify_chain_5 = m_verify_chain_5_18;
+pub const mesh_state_init = m_mesh_state_init_19;
+pub const mesh_state_inv = m_mesh_state_inv_20;
+pub const clear_cold_boot = m_clear_cold_boot_21;
+pub const mint_root_mesh_cap = m_mint_root_mesh_cap_22;
+pub const record_tombstone = m_record_tombstone_23;
+pub const emergency_bump_root_fence = m_emergency_bump_root_fence_24;
+pub const authorize_mesh_rpc = m_authorize_mesh_rpc_25;
+pub const mesh_tick = m_mesh_tick_26;

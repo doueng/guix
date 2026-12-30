@@ -145,9 +145,13 @@ pub const cont_suspended: u8 = 1;
 pub const cont_resumed: u8 = 2;
 pub const cont_finished: u8 = 3;
 pub const cont_err_double_resume: u8 = 255;
-pub const act_execute: u8 = 1;
+pub const row_none: u8 = 0;
+pub const row_pending: u8 = 1;
+pub const row_committed: u8 = 2;
+pub const act_write_intent_and_exec: u8 = 1;
 pub const act_replay: u8 = 2;
-pub const act_abort_divergence: u8 = 3;
+pub const act_reconcile_idempotent: u8 = 3;
+pub const act_abort_divergence: u8 = 4;
 pub const tailscale_rtt_ms: u64 = 41;
 fn m_cont_can_resume_1(state_7: u8, cur_gen_8: u64, expected_gen_9: u64, consumed_10: bool) bool {
     const ret_11: bool = blk1: { if (consumed_10) { break :blk1 rt(bool, false); } else { if (!(state_7 == rt(u8, 1))) { break :blk1 rt(bool, false); } else { break :blk1 (cur_gen_8 == expected_gen_9); } } };
@@ -163,44 +167,44 @@ fn m_cont_resume_step_2(state_12: u8, cur_gen_13: u64, expected_gen_14: u64, con
     }
     return ret_16;
 }
-fn m_trace_cutoff_hit_3(manifest_sig_ok_17: bool, cur_recipe_18: u64, rec_recipe_19: u64, cur_dep1_abi_20: u64, rec_dep1_abi_21: u64, cur_dep2_abi_22: u64, rec_dep2_abi_23: u64, cur_dyn_flag_24: u64, rec_dyn_flag_25: u64) bool {
-    const ret_26: bool = blk3: { if (!manifest_sig_ok_17) { break :blk3 rt(bool, false); } else { if (!(cur_recipe_18 == rec_recipe_19)) { break :blk3 rt(bool, false); } else { if (!(cur_dep1_abi_20 == rec_dep1_abi_21)) { break :blk3 rt(bool, false); } else { if (!(cur_dep2_abi_22 == rec_dep2_abi_23)) { break :blk3 rt(bool, false); } else { break :blk3 (cur_dyn_flag_24 == rec_dyn_flag_25); } } } } };
+fn m_trace_cache_hit_exact_3(manifest_sig_ok_17: bool, cur_recipe_18: u64, rec_recipe_19: u64, cur_dep_abi_20: u64, rec_dep_abi_21: u64, cur_dyn_flag_22: u64, rec_dyn_flag_23: u64, manifest_impl_hash_24: u64, trace_impl_hash_25: u64) bool {
+    const ret_26: bool = blk3: { if (!manifest_sig_ok_17) { break :blk3 rt(bool, false); } else { if (!(cur_recipe_18 == rec_recipe_19)) { break :blk3 rt(bool, false); } else { if (!(cur_dep_abi_20 == rec_dep_abi_21)) { break :blk3 rt(bool, false); } else { if (!(cur_dyn_flag_22 == rec_dyn_flag_23)) { break :blk3 rt(bool, false); } else { break :blk3 (manifest_impl_hash_24 == trace_impl_hash_25); } } } } };
     if (comptime safe_mode) {
-        if (!((ret_26 == (manifest_sig_ok_17 and ((cur_recipe_18 == rec_recipe_19) and ((cur_dep1_abi_20 == rec_dep1_abi_21) and ((cur_dep2_abi_22 == rec_dep2_abi_23) and (cur_dyn_flag_24 == rec_dyn_flag_25)))))))) @panic("postcondition failed");
+        if (!(((!ret_26 or (manifest_impl_hash_24 == trace_impl_hash_25)) and (ret_26 == (manifest_sig_ok_17 and ((cur_recipe_18 == rec_recipe_19) and ((cur_dep_abi_20 == rec_dep_abi_21) and ((cur_dyn_flag_22 == rec_dyn_flag_23) and (manifest_impl_hash_24 == trace_impl_hash_25))))))))) @panic("postcondition failed");
     }
     return ret_26;
 }
-fn m_journal_dispatch_4(has_committed_row_27: bool, cur_op_tag_28: u64, rec_op_tag_29: u64, cur_args_hash_30: u64, rec_args_hash_31: u64) u8 {
-    const ret_32: u8 = blk4: { if (!has_committed_row_27) { break :blk4 rt(u8, 1); } else { if (((cur_op_tag_28 == rec_op_tag_29) and (cur_args_hash_30 == rec_args_hash_31))) { break :blk4 rt(u8, 2); } else { break :blk4 rt(u8, 3); } } };
+fn m_twophase_journal_dispatch_4(row_state_27: u8, cur_op_tag_28: u64, rec_op_tag_29: u64, cur_args_hash_30: u64, rec_args_hash_31: u64, cur_idem_key_32: u64, rec_idem_key_33: u64) u8 {
+    const ret_34: u8 = blk4: { if ((row_state_27 == rt(u8, 0))) { break :blk4 rt(u8, 1); } else { if ((row_state_27 == rt(u8, 2))) { if (((cur_op_tag_28 == rec_op_tag_29) and (cur_args_hash_30 == rec_args_hash_31))) { break :blk4 rt(u8, 2); } else { break :blk4 rt(u8, 4); } } else { if ((row_state_27 == rt(u8, 1))) { if (((cur_op_tag_28 == rec_op_tag_29) and ((cur_args_hash_30 == rec_args_hash_31) and (cur_idem_key_32 == rec_idem_key_33)))) { break :blk4 rt(u8, 3); } else { break :blk4 rt(u8, 4); } } else { break :blk4 rt(u8, 4); } } } };
     if (comptime safe_mode) {
-        if (!(((!has_committed_row_27 or !(ret_32 == rt(u8, 1))) and ((!!has_committed_row_27 or (ret_32 == rt(u8, 1))) and ((!(has_committed_row_27 and ((cur_op_tag_28 == rec_op_tag_29) and (cur_args_hash_30 == rec_args_hash_31))) or (ret_32 == rt(u8, 2))) and (!(has_committed_row_27 and (!(cur_op_tag_28 == rec_op_tag_29) or !(cur_args_hash_30 == rec_args_hash_31))) or (ret_32 == rt(u8, 3)))))))) @panic("postcondition failed");
+        if (!(((!(row_state_27 == rt(u8, 0)) or (ret_34 == rt(u8, 1))) and ((!((row_state_27 == rt(u8, 2)) and ((cur_op_tag_28 == rec_op_tag_29) and (cur_args_hash_30 == rec_args_hash_31))) or (ret_34 == rt(u8, 2))) and ((!((row_state_27 == rt(u8, 1)) and ((cur_op_tag_28 == rec_op_tag_29) and ((cur_args_hash_30 == rec_args_hash_31) and (cur_idem_key_32 == rec_idem_key_33)))) or (ret_34 == rt(u8, 3))) and (!((row_state_27 == rt(u8, 2)) or (row_state_27 == rt(u8, 1))) or !(ret_34 == rt(u8, 1)))))))) @panic("postcondition failed");
     }
-    return ret_32;
+    return ret_34;
 }
-fn m_wave_rtt_savings_ms_5(total_ops_33: u64, wave_count_34: u64) u64 {
+fn m_wave_rtt_savings_ms_5(total_ops_35: u64, wave_count_36: u64) u64 {
     if (comptime safe_mode) {
-        if (!(((total_ops_33 <= rt(u64, 100000)) and (wave_count_34 <= total_ops_33)))) @panic("precondition failed");
+        if (!(((total_ops_35 <= rt(u64, 100000)) and (wave_count_36 <= total_ops_35)))) @panic("precondition failed");
     }
-    const ret_35: u64 = blk5: { break :blk5 (rt(u64, 41) * (total_ops_33 - wave_count_34)); };
+    const ret_37: u64 = blk5: { break :blk5 (rt(u64, 41) * (total_ops_35 - wave_count_36)); };
     if (comptime safe_mode) {
-        if (!((ret_35 <= (rt(u64, 41) * total_ops_33)))) @panic("postcondition failed");
-        if (!((((rt(u64, 41) * wave_count_34) + ret_35) == (rt(u64, 41) * total_ops_33)))) @panic("postcondition failed");
+        if (!((ret_37 <= (rt(u64, 41) * total_ops_35)))) @panic("postcondition failed");
+        if (!((((rt(u64, 41) * wave_count_36) + ret_37) == (rt(u64, 41) * total_ops_35)))) @panic("postcondition failed");
     }
-    return ret_35;
+    return ret_37;
 }
-fn m_fastcdc_delta_bytes_6(total_bytes_36: u64, reused_bytes_37: u64) u64 {
+fn m_fastcdc_delta_bytes_6(total_bytes_38: u64, reused_bytes_39: u64) u64 {
     if (comptime safe_mode) {
-        if (!((reused_bytes_37 <= total_bytes_36))) @panic("precondition failed");
+        if (!((reused_bytes_39 <= total_bytes_38))) @panic("precondition failed");
     }
-    const ret_38: u64 = blk6: { break :blk6 (total_bytes_36 - reused_bytes_37); };
+    const ret_40: u64 = blk6: { break :blk6 (total_bytes_38 - reused_bytes_39); };
     if (comptime safe_mode) {
-        if (!(((ret_38 <= total_bytes_36) and ((ret_38 + reused_bytes_37) == total_bytes_36)))) @panic("postcondition failed");
+        if (!(((ret_40 <= total_bytes_38) and ((ret_40 + reused_bytes_39) == total_bytes_38)))) @panic("postcondition failed");
     }
-    return ret_38;
+    return ret_40;
 }
 pub const cont_can_resume = m_cont_can_resume_1;
 pub const cont_resume_step = m_cont_resume_step_2;
-pub const trace_cutoff_hit = m_trace_cutoff_hit_3;
-pub const journal_dispatch = m_journal_dispatch_4;
+pub const trace_cache_hit_exact = m_trace_cache_hit_exact_3;
+pub const twophase_journal_dispatch = m_twophase_journal_dispatch_4;
 pub const wave_rtt_savings_ms = m_wave_rtt_savings_ms_5;
 pub const fastcdc_delta_bytes = m_fastcdc_delta_bytes_6;

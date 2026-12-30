@@ -1,22 +1,35 @@
 (ns malm-equiv
-  "Universal Z3 Semantic Equivalence & Refinement Prover for Malm kernels.
+  "Z3 Semantic Equivalence & Alive2 Refinement Prover for Malm kernels.
 
    Encodes two Malm functions (old_fn, new_fn) into a SINGLE QF_BV / QF_FPBV
    SMT-LIB2 query sharing universal symbolic inputs, then asks Z3 whether ANY
    input can cause:
      (a) new_fn to trap where old_fn does not trap (Alive2 trap refinement), OR
-     (b) new_fn to strengthen preconditions, OR
-     (c) new_fn to return a different value or leave any &mut cell in a
-         different state than old_fn.
+     (b) new_fn to strengthen preconditions (:precondition-strengthened), OR
+     (c) new_fn to return a different value (bit-exact for ints/structs and
+         IEEE sign-of-zero + NaN-aware `=` for floats) or leave any &mut cell
+         in a different state than old_fn.
+
+   Contract & Scope Guarantees:
+     - Rejects candidates that drop ^:opaque, ^:total, or any :ensures clause
+       unless --allow-contract-drop is explicitly passed (:contract-violation).
+     - Distinguishes :proof-scope strictly:
+         :universal               zero slices, zero unroll caps, zero :assumptions,
+                                  zero contract drops (:unconditional? true)
+         :bounded-slice-N         slice parameters bounded to len <= N (:unconditional? false)
+         :bounded-unroll-M        unannotated loop bounded by unroll=M (:unconditional? false)
+         :assumed                 depends on opaque/PBT callee contracts (:unconditional? false)
+         :bounded-slice-N-assumed both slice-bounded and assumption-dependent
 
    Usage:
      snabb -cp <malm/src> malm_equiv.clj OLD.malm OLD_FN NEW.malm NEW_FN [opts]
      opts: --rlimit N  --unroll N  --slice-max N  --timeout-ms N
-           --mode refine|strict  --edn  --dump-smt PATH
+           --mode refine|strict  --allow-contract-drop  --edn  --dump-smt PATH
            --suite SUITE.edn"
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.java.shell :as sh]
+            [clojure.set :as set]
             [clojure.string :as str]
             [malm.check :as c]
             [malm.core :as m]
@@ -64,7 +77,7 @@
            (parse-z3-stats combined))))
 
 ;; ---------------------------------------------------------------------------
-;; Cross-program type compatibility & symbolic value remapping
+;; Cross-program type compatibility, contract checking & bit-exact equality
 ;; ---------------------------------------------------------------------------
 
 (defn- types-compatible? [prog1 t1 prog2 t2]
@@ -106,6 +119,10 @@
                  [fz (remap-sym-val prog1 prog2 fty (get by-name fnm))])))
     (c/opt? t)
     (update sym-val ::smt/v #(remap-sym-val prog1 prog2 (second t) %))
+    (c/err-union? t)
+    (cond-> sym-val
+      (not= :void (second t))
+      (update ::smt/v #(remap-sym-val prog1 prog2 (second t) %)))
     (c/slice? t)
     (update sym-val ::smt/elems (fn [es] (mapv #(remap-sym-val prog1 prog2 (second t) %) es)))
     (contains? (:array-map prog1) t)
@@ -113,11 +130,81 @@
       (mapv #(remap-sym-val prog1 prog2 et %) sym-val))
     :else sym-val))
 
+(defn- smt-eq-equiv
+  "Equivalence predicate for Malm values in prog1's type system.
+   CRITICAL: For IEEE-754 floats (:f32/:f64), uses SMT-LIB2 structural `(= a b)`
+   rather than `(fp.eq a b)`:
+     - `(= +0.0 -0.0)` is FALSE (catches sign-of-zero discrepancies)
+     - `(= NaN NaN)`   is TRUE  (allows proving equivalence of NaN-returning fns)"
+  [prog t a b]
+  (cond
+    (and (string? a) (= a b))
+    "true"
+
+    (c/float-type? t)
+    (str "(= " a " " b ")")
+
+    (or (= t :bool) (c/int-type? t) (contains? (:enum-map prog) t))
+    (str "(= " a " " b ")")
+
+    (c/opt? t)
+    (smt/smt-or [(smt/smt-and [(str "(not " (::smt/some a) ")") (str "(not " (::smt/some b) ")")])
+                 (smt/smt-and [(::smt/some a) (::smt/some b) (smt-eq-equiv prog (second t) (::smt/v a) (::smt/v b))])])
+
+    (c/err-union? t)
+    (smt/smt-or [(smt/smt-and [(::smt/ok a) (::smt/ok b)
+                               (if (= :void (second t))
+                                 "true"
+                                 (smt-eq-equiv prog (second t) (::smt/v a) (::smt/v b)))])
+                 (smt/smt-and [(str "(not " (::smt/ok a) ")") (str "(not " (::smt/ok b) ")")
+                               (str "(= " (::smt/e a) " " (::smt/e b) ")")])])
+
+    (contains? (:union-map prog) t)
+    (let [un (get (:union-map prog) t)]
+      (smt/smt-and (cons (str "(= " (::smt/tag a) " " (::smt/tag b) ")")
+                         (for [[v pt] (:payload un)]
+                           (str "(=> (= " (::smt/tag a) " " (smt/bv-lit 8 (smt/union-idx prog t v)) ") "
+                                (smt-eq-equiv prog pt (get (::smt/p a) v) (get (::smt/p b) v)) ")")))))
+
+    (contains? (:struct-map prog) t)
+    (let [sd (get (:struct-map prog) t)]
+      (smt/smt-and (for [[_ fz fty] (:fields sd)]
+                     (smt-eq-equiv prog fty (get a fz) (get b fz)))))
+
+    (c/vec? t)
+    (smt/smt-and (map #(smt-eq-equiv prog (nth t 2) %1 %2) a b))
+
+    (contains? (:array-map prog) t)
+    (let [elem (:elem (get (:array-map prog) t))]
+      (smt/smt-and (map #(smt-eq-equiv prog elem %1 %2) a b)))
+
+    :else
+    (smt/smt-eq prog t a b)))
+
 (defn- smt-eq-cross
-  "Equality predicate between val1 (typed in prog1) and val2 (typed in prog2)."
+  "Equivalence predicate between val1 (typed in prog1) and val2 (typed in prog2)."
   [prog1 prog2 t val1 val2]
   (let [val2-aligned (remap-sym-val prog2 prog1 t val2)]
-    (smt/smt-eq prog1 t val1 val2-aligned)))
+    (smt-eq-equiv prog1 t val1 val2-aligned)))
+
+(defn- check-contract-preservation
+  "Verifies that new-fn does not silently drop ^:opaque, ^:total, or any :ensures
+   clause promised by old-fn. Returns a vector of drop descriptors (empty if ok)."
+  [chk-old f-old chk-new f-new]
+  (let [old-contracts (get (smt/contracts chk-old) (:name f-old) {})
+        new-contracts (get (smt/contracts chk-new) (:name f-new) {})
+        old-ensures   (or (:ensures old-contracts) #{})
+        new-ensures   (or (:ensures new-contracts) #{})
+        missing-ens   (sort (set/difference old-ensures new-ensures))]
+    (cond-> []
+      (and (:opaque f-old) (not (:opaque f-new)))
+      (conj {:kind :opaque-flag-dropped :fn (:name f-old)})
+
+      (and (:total f-old) (not (:total f-new)))
+      (conj {:kind :total-flag-dropped :fn (:name f-old)})
+
+      (seq missing-ens)
+      (into (map (fn [cl] {:kind :ensures-dropped :fn (:name f-old) :clause cl}) missing-ens)))))
 
 (defn- clone-state
   "Creates a branch encoding state sharing :id, :decls, :fp, :slices with base,
@@ -158,26 +245,74 @@
     (reduce + 0 (map (fn [[_ ty _]] (bits-of ty)) params))))
 
 ;; ---------------------------------------------------------------------------
-;; Concrete replay helper for validating Z3 counterexamples
+;; Concrete replay helper with bit-exact float (+0.0 != -0.0, NaN == NaN) eq
 ;; ---------------------------------------------------------------------------
+
+(defn- vals-bit-equal?
+  "Bit-exact structural value comparison matching SMT-LIB2 `=` on floats:
+   distinguishes +0.0 from -0.0 and treats NaN == NaN."
+  [a b]
+  (cond
+    (and (or (instance? Double a) (instance? Float a))
+         (or (instance? Double b) (instance? Float b)))
+    (let [da (double a)
+          db (double b)]
+      (or (and (Double/isNaN da) (Double/isNaN db))
+          (= (Double/doubleToRawLongBits da) (Double/doubleToRawLongBits db))))
+
+    (and (map? a) (map? b))
+    (and (= (count a) (count b))
+         (every? (fn [[k va]] (and (contains? b k) (vals-bit-equal? va (get b k)))) a))
+
+    (and (sequential? a) (sequential? b))
+    (and (= (count a) (count b))
+         (every? true? (map vals-bit-equal? a b)))
+
+    :else (= a b)))
 
 (defn- safe-replay [chk fn-name args]
   (try
-    (interp/call-fn chk fn-name args)
+    (interp/call-fn-with-refs chk fn-name args)
     (catch Exception e
       {:trap :replay-exception :message (ex-message e)})))
 
-(defn- replay-disagrees? [r-old r-new]
+(defn- replay-disagrees? [mode r-old r-new]
   (cond
-    ;; Old trapped -> in refine mode, new is unconstrained on old-trap inputs
+    ;; In :strict mode, even old trapping is a failure
+    (and (= mode :strict) (contains? r-old :trap)) :old-trap
+    ;; In :refine mode, old trapped -> new is unconstrained on old-trap inputs
     (contains? r-old :trap) false
-    ;; Old succeeded, new trapped -> genuine trap regression!
-    (contains? r-new :trap) :new-trap
-    ;; Return value mismatch
-    (not= (:value r-old) (:value r-new)) :value-mismatch
-    ;; &mut final state mismatch (malm.interp returns :refs if any)
-    (not= (:refs r-old) (:refs r-new)) :mut-state-mismatch
+    ;; Old succeeded, new trapped -> genuine trap regression (incl. strengthened :requires)
+    (contains? r-new :trap) (if (= :precondition (:trap r-new)) :precondition-strengthened :new-trap)
+    ;; Return value mismatch (bit-exact float aware)
+    (not (vals-bit-equal? (:value r-old) (:value r-new))) :value-mismatch
+    ;; &mut final state mismatch
+    (not (vals-bit-equal? (:refs r-old) (:refs r-new))) :mut-state-mismatch
     :else false))
+
+(defn- classify-proof-scope
+  "Strictly distinguishes universal proofs from slice-bounded, unroll-bounded,
+   assumption-dependent, or contract-dropped results."
+  [{:keys [slices? slice-max caps? unroll assumptions contract-drops]}]
+  (cond
+    slices?
+    (if (seq assumptions)
+      (keyword (str "bounded-slice-" slice-max "-assumed"))
+      (keyword (str "bounded-slice-" slice-max)))
+
+    caps?
+    (if (seq assumptions)
+      (keyword (str "bounded-unroll-" unroll "-assumed"))
+      (keyword (str "bounded-unroll-" unroll)))
+
+    (seq assumptions)
+    :assumed
+
+    (seq contract-drops)
+    :contract-dropped
+
+    :else
+    :universal))
 
 ;; ---------------------------------------------------------------------------
 ;; Main Equivalence & Refinement Prover
@@ -188,25 +323,29 @@
    and new-fn in new-src.
 
    opts:
-     :old-dir, :new-dir   directories for resolving imports
-     :rlimit              Z3 step limit (default 40,000,000)
-     :timeout-ms          wall-clock safety cap (default 30,000)
-     :unroll              loop unroll bound when no :invariant/:max (default 40)
-     :slice-max           max symbolic slice length (default 8)
-     :mode                :refine (default, Alive2) or :strict
-     :dump-smt            optional file path to write generated SMT-LIB2 script"
+     :old-dir, :new-dir      directories for resolving imports
+     :rlimit                 Z3 step limit (default 40,000,000)
+     :timeout-ms             wall-clock safety cap (default 30,000)
+     :unroll                 loop unroll bound when no :invariant/:max (default 40)
+     :slice-max              max symbolic slice length (default 8)
+     :mode                   :refine (default, Alive2) or :strict
+     :allow-contract-drop    when true, permit dropping ^:opaque/:ensures (default false)
+     :dump-smt               optional file path to write generated SMT-LIB2 script"
   [old-src old-fn new-src new-fn & [opts]]
   (let [t0 (System/nanoTime)
         mode (:mode opts :refine)
         unroll (:unroll opts 40)
         slice-max (:slice-max opts 8)
+        allow-drop? (boolean (:allow-contract-drop opts))
         z3-opts (merge {:rlimit 40000000 :timeout-ms 30000} opts)
         chk-old (m/checked-library old-src (:old-dir opts "."))
         chk-new (m/checked-library new-src (:new-dir opts "."))
         prog-old (interp/prepare chk-old)
         prog-new (interp/prepare chk-new)
         f-old (find-fn prog-old old-fn)
-        f-new (find-fn prog-new new-fn)]
+        f-new (find-fn prog-new new-fn)
+        contract-drops (when (and f-old f-new)
+                         (check-contract-preservation chk-old f-old chk-new f-new))]
     (cond
       (nil? f-old) {:status :error :reason (str "function not found in old: " old-fn)}
       (nil? f-new) {:status :error :reason (str "function not found in new: " new-fn)}
@@ -220,6 +359,19 @@
       {:status :incompatible :reason :param-type-mismatch}
       (not (types-compatible? prog-old (:ret f-old) prog-new (:ret f-new)))
       {:status :incompatible :reason :return-type-mismatch}
+      (and (seq contract-drops) (not allow-drop?))
+      {:status :contract-violation
+       :verdict :contract-dropped
+       :old-fn old-fn
+       :new-fn new-fn
+       :drops contract-drops
+       :reason (str "candidate dropped contract(s): "
+                    (str/join ", " (map (fn [d]
+                                          (if (:clause d)
+                                            (str (name (:kind d)) " " (:clause d))
+                                            (name (:kind d))))
+                                        contract-drops)))
+       :total-ms (/ (- (System/nanoTime) t0) 1e6)}
       :else
       (try
         (let [st-base (smt/new-state {:unroll unroll :slice-max slice-max})
@@ -331,8 +483,10 @@
                           (:sat-conflicts z3) (assoc :sat-conflicts (:sat-conflicts z3))
                           (:sat-vars z3)     (assoc :sat-vars (:sat-vars z3))
                           @(:slices st-base) (assoc :slice-max slice-max)
+                          (seq caps-all)     (assoc :unroll-checked unroll)
                           inductive?         (assoc :inductive true)
-                          (seq assumptions)  (assoc :assumptions assumptions))]
+                          (seq assumptions)  (assoc :assumptions assumptions)
+                          (seq contract-drops) (assoc :contract-drops contract-drops))]
           (case (:verdict z3)
             "unsat"
             (let [cap-check (when (seq caps-all)
@@ -341,26 +495,34 @@
                 (assoc base-info
                        :status :unknown
                        :verdict :loop-cap-exceeded
+                       :unconditional? false
                        :reason (str "loop without :max/:invariant may exceed unroll=" unroll
                                     " (cap query: " (:verdict cap-check) ")")
                        :cap-rlimit (:rlimit-count cap-check))
-                (assoc base-info
-                       :status :proved
-                       :verdict :unsat
-                       :domain (if @(:slices st-base)
-                                 (keyword (str "bounded-slice-" slice-max))
-                                 :universal))))
+                (let [scope (classify-proof-scope {:slices? (boolean @(:slices st-base))
+                                                   :slice-max slice-max
+                                                   :caps? (boolean (seq caps-all))
+                                                   :unroll unroll
+                                                   :assumptions assumptions
+                                                   :contract-drops contract-drops})]
+                  (assoc base-info
+                         :status :proved
+                         :verdict :unsat
+                         :proof-scope scope
+                         :domain scope
+                         :unconditional? (= scope :universal)))))
 
             "sat"
             (let [arg-vec (smt/parse-model-args prog-old pnames (:out z3))
                   arg-map (zipmap (map :name pnames) arg-vec)
                   r-old (safe-replay chk-old old-fn arg-vec)
                   r-new (safe-replay chk-new new-fn arg-vec)
-                  disagree (replay-disagrees? r-old r-new)]
+                  disagree (replay-disagrees? mode r-old r-new)]
               (if (and (not disagree) (or inductive? (seq assumptions)))
                 (assoc base-info
                        :status :unknown
                        :verdict :sat-spurious
+                       :unconditional? false
                        :reason "inductive loop havoc or opaque callee contract too weak for cross-fn equivalence (concrete replay agreed)"
                        :spurious-args arg-map
                        :old-replay r-old
@@ -368,6 +530,7 @@
                 (assoc base-info
                        :status :counterexample
                        :verdict :sat
+                       :unconditional? false
                        :kind (or disagree (if (contains? r-old :trap) :old-trap :trap-or-mismatch))
                        :args arg-map
                        :arg-vec arg-vec
@@ -378,6 +541,7 @@
             (assoc base-info
                    :status :unknown
                    :verdict (keyword (or (:verdict z3) "unknown"))
+                   :unconditional? false
                    :reason (if (= "unknown" (:verdict z3))
                              (str "Z3 rlimit " (:rlimit-budget z3) " exhausted")
                              (str "Z3 timeout after " (quot (:timeout-ms z3-opts) 1000) " s")))))
@@ -385,6 +549,7 @@
           {:status :skipped
            :old-fn old-fn
            :new-fn new-fn
+           :unconditional? false
            :reason (ex-message ex)
            :total-ms (/ (- (System/nanoTime) t0) 1e6)})))))
 
@@ -403,31 +568,43 @@
   (loop [xs args pos [] opts {}]
     (if-let [x (first xs)]
       (case x
-        "--rlimit"     (recur (nnext xs) pos (assoc opts :rlimit (parse-long (second xs))))
-        "--unroll"     (recur (nnext xs) pos (assoc opts :unroll (parse-long (second xs))))
-        "--slice-max"  (recur (nnext xs) pos (assoc opts :slice-max (parse-long (second xs))))
-        "--timeout-ms" (recur (nnext xs) pos (assoc opts :timeout-ms (parse-long (second xs))))
-        "--mode"       (recur (nnext xs) pos (assoc opts :mode (keyword (second xs))))
-        "--dump-smt"   (recur (nnext xs) pos (assoc opts :dump-smt (second xs)))
-        "--suite"      (recur (nnext xs) pos (assoc opts :suite (second xs)))
-        "--edn"        (recur (rest xs) pos (assoc opts :edn true))
+        "--rlimit"              (recur (nnext xs) pos (assoc opts :rlimit (parse-long (second xs))))
+        "--unroll"              (recur (nnext xs) pos (assoc opts :unroll (parse-long (second xs))))
+        "--slice-max"           (recur (nnext xs) pos (assoc opts :slice-max (parse-long (second xs))))
+        "--timeout-ms"          (recur (nnext xs) pos (assoc opts :timeout-ms (parse-long (second xs))))
+        "--mode"                (recur (nnext xs) pos (assoc opts :mode (keyword (second xs))))
+        "--dump-smt"            (recur (nnext xs) pos (assoc opts :dump-smt (second xs)))
+        "--suite"               (recur (nnext xs) pos (assoc opts :suite (second xs)))
+        "--allow-contract-drop" (recur (rest xs) pos (assoc opts :allow-contract-drop true))
+        "--edn"                 (recur (rest xs) pos (assoc opts :edn true))
         (recur (rest xs) (conj pos x) opts))
       {:pos pos :opts opts})))
 
 (defn- format-human [res]
-  (let [st (str/upper-case (name (:status res)))
+  (let [scope (or (:proof-scope res) (:domain res))
+        st (case (:status res)
+             :proved (cond
+                       (= scope :universal) "PROVED-UNIV"
+                       (= scope :assumed) "PROVED-ASSUMED"
+                       :else "PROVED-BOUNDED")
+             (str/upper-case (name (:status res))))
         ms (format "%.1f ms" (double (or (:z3-ms res) (:total-ms res) 0.0)))
-        rl (if (:rlimit-count res) (str "rlimit=" (:rlimit-count res)) "rlimit=n/a")]
+        rl (if (:rlimit-count res) (str "rlimit=" (:rlimit-count res)) "rlimit=n/a")
+        assump (when (seq (:assumptions res))
+                 (str ", assumptions=" (str/join "," (map #(str (name (:mode %)) ":" (:fn %)) (:assumptions res)))))]
     (case (:status res)
       :proved
-      (format "%-14s %s == %s  [2^%d space, %s, %s, %s, %d SMT lines]"
+      (format "%-18s %s == %s  [2^%d space, scope=%s%s, %s, %s, %d SMT lines]"
               st (:old-fn res) (:new-fn res) (or (:input-bits res) 0)
-              (name (or (:domain res) :universal)) ms rl (or (:smt-lines res) 0))
+              (name (or scope :unknown)) (or assump "") ms rl (or (:smt-lines res) 0))
       :counterexample
-      (format "%-14s %s != %s  [%s, %s, %s]  args=%s  old=%s  new=%s"
+      (format "%-18s %s != %s  [%s, %s, %s]  args=%s  old=%s  new=%s"
               st (:old-fn res) (:new-fn res) (name (or (:kind res) :mismatch))
               ms rl (pr-str (:args res)) (pr-str (:old-replay res)) (pr-str (:new-replay res)))
-      (format "%-14s %s ? %s  [%s, %s, %s]  %s"
+      :contract-violation
+      (format "%-18s %s !~ %s  [%s, %s]"
+              st (:old-fn res) (:new-fn res) (or (:reason res) "contract dropped") ms)
+      (format "%-18s %s ? %s  [%s, %s, %s]  %s"
               st (:old-fn res) (:new-fn res) (name (or (:verdict res) :unknown))
               ms rl (or (:reason res) "")))))
 
@@ -454,11 +631,11 @@
         (if (:edn opts)
           (prn res)
           (println (format-human res)))
-        (System/exit (case (:status res) :proved 0 :counterexample 1 2)))
+        (System/exit (case (:status res) :proved 0 :counterexample 1 :contract-violation 3 2)))
 
       :else
       (do (binding [*out* *err*]
-            (println "usage: malm_equiv.clj OLD.malm OLD_FN NEW.malm NEW_FN [--rlimit N] [--unroll N] [--slice-max N] [--timeout-ms N] [--mode refine|strict] [--edn] [--dump-smt PATH]"))
+            (println "usage: malm_equiv.clj OLD.malm OLD_FN NEW.malm NEW_FN [--rlimit N] [--unroll N] [--slice-max N] [--timeout-ms N] [--mode refine|strict] [--allow-contract-drop] [--edn] [--dump-smt PATH]"))
           (System/exit 64)))))
 
 (when (= *file* (System/getProperty "babashka.file"))

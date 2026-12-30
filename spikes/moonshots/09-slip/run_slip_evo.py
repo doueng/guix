@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """
-SLIP Prototype B: Live End-to-End Mini-SLIP Evolutionary Loop
-  - Target: Real production ~/guix kernel (projects/malm/lib/alg/fuzzy_core.malm)
-  - Gödel Gate: malm_equiv.clj (Universal Z3 Equivalence + Alive2 Trap Refinement)
-                + malm verify (Inductive Totality & Safety Proof)
-  - Compiler:   malm emit-module + zig build-exe -O ReleaseFast
-  - Evaluator:  Pinned Apple M1 Firestorm P-Core (CPU 4) with hardware PMU counters
-                (CPU_CYCLES, INSTRUCTIONS, BRANCH_INSTRUCTIONS, BRANCH_MISSES)
-                across 30 trials + Mann-Whitney U statistical gate (p < 0.001)
-  - Archive:    2D MAP-Elites grid (Code Size x Branch Density)
-  - Outputs:    results/evo_summary.json, results/morning_receipt.edn,
-                results/morning_receipt.md
+SLIP Prototype B: Pre-Generated 22-Candidate Ablation Sweep & Gödel-Gate Validation
+  - HONESTY NOTE (Audit C1/C2/M1): This script evaluates a STATIC, pre-generated
+    22-candidate gene matrix (baseline, 6 deliberately broken mutants, single-gene
+    helper rewrites, loop rewrites, and 4 hand-authored multi-gene combinations).
+    It performs NO stochastic evolution, NO parent selection from the archive, and
+    NO LLM synthesis. The 2D (ELF size x branch density) grid is a post-hoc
+    projection of the 22 pre-generated candidates.
+  - Target: Pre-oxzwoknn baseline of projects/malm/lib/alg/fuzzy_core.malm
+    (commit kpwkuuvo; note oxzwoknn already landed g3_elite_compact on master, and
+    fuzzy_core.malm currently has zero production callers — skal uses lib/ds/fuzzy.zig).
+  - Gödel Gate: malm_equiv.clj (strictly scoped: :universal vs :bounded-slice-N vs
+    :assumed; rejects contract drops) + malm verify --fail-on-unknown --no-cache.
+  - Single-Binary PMU Note (Audit M1/M2): This sweep builds -O ReleaseFast on a
+    fixed 64x16 corpus to reproduce the original ablation table; see run_calibration.py
+    (Experiment 1) for shipped -O ReleaseSafe + noinline + 2,935 real repo paths +
+    10-layout A/A null calibration!
+  - Outputs: results/evo_summary.json, results/morning_receipt.edn,
+             results/morning_receipt.md
 """
 
 import json
@@ -20,7 +27,6 @@ import re
 import statistics
 import struct
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -29,40 +35,41 @@ SPIKE_DIR = WS_ROOT / "spikes/moonshots/09-slip"
 WORK_DIR = SPIKE_DIR / "work/evo"
 RESULTS_DIR = SPIKE_DIR / "results"
 
-FUZZY_ORIG = WS_ROOT / "projects/malm/lib/alg/fuzzy_core.malm"
+REL_TARGET = "projects/malm/lib/alg/fuzzy_core.malm"
 MALM_SRC = WS_ROOT / "projects/malm/src"
 MALM_BIN = WS_ROOT / "projects/malm/bin/malm"
-MALM_RT_ZIG = WS_ROOT / "projects/malm/lib/malm_rt.zig"
 EQUIV_CLJ = SPIKE_DIR / "malm_equiv.clj"
 BENCH_ZIG = SPIKE_DIR / "bench_fuzzy.zig"
 
-ZIG = "/gnu/store/sjs9ris3fapl5g8dv2aa61zp6mrm9249-zig-0.17.1/bin/zig"
-Z3 = "/gnu/store/z58aam052rjj9fmzxq8rrfg1lhn3v1b5-z3-4.13.0/bin/z3"
-SNABB = "/gnu/store/7mrlh03s3dqjh011nqkyysqfi2xxqn20-snabb-0.5.0/bin/snabb"
-QUINT = "/gnu/store/46bgprhpxds4vll6zvw4y43hn0pwg49x-quint-0.34.0/bin/quint"
+ZIG = os.environ.get("ZIG", "/gnu/store/sjs9ris3fapl5g8dv2aa61zp6mrm9249-zig-0.17.1/bin/zig")
+Z3 = os.environ.get("Z3", "/gnu/store/z58aam052rjj9fmzxq8rrfg1lhn3v1b5-z3-4.13.0/bin/z3")
+SNABB = os.environ.get("SNABB", "/gnu/store/7mrlh03s3dqjh011nqkyysqfi2xxqn20-snabb-0.5.0/bin/snabb")
+QUINT = os.environ.get("QUINT", "/gnu/store/46bgprhpxds4vll6zvw4y43hn0pwg49x-quint-0.34.0/bin/quint")
 
 ENV = os.environ.copy()
 ENV["MALM_ZIG"] = ZIG
 ENV["MALM_Z3"] = Z3
 ENV["MALM_QUINT"] = QUINT
-ENV["PATH"] = f"/gnu/store/7mrlh03s3dqjh011nqkyysqfi2xxqn20-snabb-0.5.0/bin:{ENV.get('PATH', '')}"
+ENV["PATH"] = f"{Path(SNABB).parent}:{Path(ZIG).parent}:{ENV.get('PATH', '')}"
 
 
 # ---------------------------------------------------------------------------
-# Statistical Engine: Exact-rank Mann-Whitney U (with tie correction),
-# Cliff's delta effect size, and Hodges-Lehmann median shift
+# Statistical Engine: Continuity-corrected normal-approximation Mann-Whitney U
+# (with tie correction), Cliff's delta effect size, and Hodges-Lehmann shift.
+# NOTE (Audit M1): For n1 = n2 = 30 with complete separation (Cliff's d = 1.0),
+# the normal-approx floor is p_one = 1.51e-11; within-process trials of ONE
+# binary cannot distinguish real speedups from per-binary code-layout bias.
 # ---------------------------------------------------------------------------
 def mann_whitney_u(xs, ys):
     """
-    Compare candidate samples `ys` against baseline samples `xs`.
-    Tests whether `ys` is stochastically smaller (faster) than `xs`.
-    Returns dict with U, z, p_one_sided, p_two_sided, cliffs_delta, hl_shift_pct.
+    Compare candidate samples `ys` against baseline samples `xs` using the
+    continuity-corrected normal approximation to Mann-Whitney U (with tie correction).
+    Tests whether `ys` is stochastically smaller (fewer cycles/insns) than `xs`.
     """
     n1, n2 = len(xs), len(ys)
     combined = [(v, 0) for v in xs] + [(v, 1) for v in ys]
     combined.sort(key=lambda t: t[0])
 
-    # Assign midranks & track tie groups
     ranks_x = []
     tie_correction = 0.0
     i = 0
@@ -81,8 +88,6 @@ def mann_whitney_u(xs, ys):
         i = j
 
     r1 = sum(ranks_x)
-    # U1 = count of pairs (x_i, y_j) where x_i > y_j (plus 0.5 for ties)
-    # If candidate `ys` is faster (smaller values) than baseline `xs`, U1 is LARGE!
     u1 = r1 - n1 * (n1 + 1) / 2.0
     u2 = n1 * n2 - u1
     mu = n1 * n2 / 2.0
@@ -94,20 +99,20 @@ def mann_whitney_u(xs, ys):
         p_one = 0.5
         p_two = 1.0
     else:
-        # Continuity-corrected z for testing H1: ys < xs (u1 > mu)
         diff = u1 - mu
         z = (diff - 0.5 * (1.0 if diff > 0 else -1.0)) / sigma
-        # Normal tail using erfc
         p_one = 0.5 * math.erfc(z / math.sqrt(2.0))
         p_two = min(1.0, math.erfc(abs(z) / math.sqrt(2.0)))
 
-    # Cliff's delta: P(X > Y) - P(X < Y) in [-1, +1]; +1 means EVERY y < EVERY x!
     cliffs_delta = (2.0 * u1) / (n1 * n2) - 1.0
 
-    # Hodges-Lehmann median pairwise % improvement: median((x - y) / x) * 100
     med_x = statistics.median(xs)
     med_y = statistics.median(ys)
-    speedup_pct = ((med_x - med_y) / med_x * 100.0) if med_x > 0 else 0.0
+    # Positive reduction_pct means candidate uses FEWER cycles/insns/misses than baseline!
+    reduction_pct = ((med_x - med_y) / med_x * 100.0) if med_x > 0 else 0.0
+    # Signed delta_pct: negative = FEWER (better), positive = MORE (worse)
+    delta_pct = ((med_y - med_x) / med_x * 100.0) if med_x > 0 else 0.0
+    speedup_x = (med_x / med_y) if med_y > 0 else 0.0
     hl_diffs = sorted((x - y) for x in xs for y in ys)
     hl_med = hl_diffs[len(hl_diffs) // 2]
     hl_pct = (hl_med / med_x * 100.0) if med_x > 0 else 0.0
@@ -121,13 +126,15 @@ def mann_whitney_u(xs, ys):
         "cliffs_delta": round(cliffs_delta, 4),
         "median_baseline": med_x,
         "median_candidate": med_y,
-        "speedup_pct": round(speedup_pct, 2),
+        "cycle_reduction_pct": round(reduction_pct, 2),
+        "delta_pct": round(delta_pct, 2),
+        "speedup_x": round(speedup_x, 3),
         "hl_shift_pct": round(hl_pct, 2),
     }
 
 
 # ---------------------------------------------------------------------------
-# Malm Gene Library for fuzzy_core.malm Evolution
+# Hand-Authored Gene Matrix for Pre-oxzwoknn fuzzy_core.malm Ablation Sweep
 # ---------------------------------------------------------------------------
 def ascii_class_val(c: int) -> int:
     if c in (32, 9, 10, 13):
@@ -144,20 +151,12 @@ def ascii_class_val(c: int) -> int:
 LUT128 = " ".join(f"{ascii_class_val(c)}u8" for c in range(128))
 LUT256 = " ".join(f"{ascii_class_val(c)}u8" for c in range(256))
 
-HEADER_CONSTS = """
+BASE_CONSTS = """
 (defconst ^u8 CLS-WHITE 0u8)
 (defconst ^u8 CLS-DELIM 1u8)
 (defconst ^u8 CLS-LOWER 2u8)
 (defconst ^u8 CLS-UPPER 3u8)
 (defconst ^u8 CLS-DIGIT 4u8)
-(defconst ^u64 WS-MASK 4294977024u64)
-(defconst ^u64 WS-MASK-BUG 4294968832u64)
-(defconst ^u64 DIG-MASK-LO 287948901175001088u64)
-(defconst ^u64 UP-MASK-HI 134217726u64)
-(defconst ^u64 LO-MASK-HI 576460743713488896u64)
-(defarray ClsLut128 128 u8)
-(defarray ClsLut256 256 u8)
-(defarray BonusLut25 25 i32)
 """
 
 GENES_LOWER = {
@@ -215,7 +214,6 @@ GENES_CLASS = {
     "bitmask_4reg": """
 (defn ^:total ^u8 ascii-class [^u8 c]
   {:ensures {:valid (<= % CLS-DIGIT)}}
-  ;; Split ASCII at 64: lo half holds WS + DIGIT masks, hi half holds UPPER + LOWER masks
   (if (< c 64u8)
     (let [s (as u64 c)]
       (if (not= (bit-and (shr WS-MASK s) 1u64) 0u64)
@@ -486,8 +484,24 @@ GENES_SCORE = {
 
 
 def assemble_module(genes: dict, strip_invariant: bool = False) -> str:
-    src = "\n".join([
-        HEADER_CONSTS,
+    """Assemble only the constants/arrays actually needed by the selected genes."""
+    header = [BASE_CONSTS]
+    if genes["class"] in ("bitmask_range", "bitmask_4reg"):
+        header.append("(defconst ^u64 WS-MASK 4294977024u64)")
+    if genes["class"] == "bug_missing_cr":
+        header.append("(defconst ^u64 WS-MASK-BUG 4294968832u64)")
+    if genes["class"] == "bitmask_4reg":
+        header.append("(defconst ^u64 DIG-MASK-LO 287948901175001088u64)")
+        header.append("(defconst ^u64 UP-MASK-HI 134217726u64)")
+        header.append("(defconst ^u64 LO-MASK-HI 576460743713488896u64)")
+    if genes["class"] == "lut128":
+        header.append("(defarray ClsLut128 128 u8)")
+    if genes["class"] == "lut256":
+        header.append("(defarray ClsLut256 256 u8)")
+    if genes["bonus"] in ("guarded_lut25", "bug_unguarded_lut"):
+        header.append("(defarray BonusLut25 25 i32)")
+
+    src = "\n".join(header + [
         GENES_LOWER[genes["lower"]],
         GENES_CLASS[genes["class"]],
         GENES_BONUS[genes["bonus"]],
@@ -500,10 +514,9 @@ def assemble_module(genes: dict, strip_invariant: bool = False) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Subprocess helpers: Gödel Gate (malm_equiv + malm verify) & Compiler/Bench
+# Subprocess helpers: Gödel Gate (malm_equiv + malm verify --fail-on-unknown)
 # ---------------------------------------------------------------------------
 def parse_edn_simple(text: str) -> dict:
-    """Ask snabb to convert EDN output to JSON cleanly (no hand-rolled EDN parser)."""
     p = subprocess.run(
         [SNABB, "-e", "(require '[clojure.edn :as e] '[cheshire.core :as j]) (println (j/generate-string (e/read-string (slurp *in*))))"],
         input=text,
@@ -530,41 +543,57 @@ def run_malm_equiv(old_path: Path, fn_name: str, new_path: Path, extra_args=None
     return parse_edn_simple(p.stdout.strip())
 
 
-def run_malm_verify(malm_path: Path) -> tuple[bool, float, str]:
+def run_malm_verify(malm_path: Path) -> tuple[bool, float, str, bool]:
+    """Run `malm verify --fail-on-unknown --no-cache` (rejects SKIPPED and UNKNOWN too!).
+    Returns (ok, elapsed_ms, stdout, slice_bounded)."""
     t0 = time.monotonic()
     p = subprocess.run(
-        [str(MALM_BIN), "verify", str(malm_path), "--no-cache"],
+        [str(MALM_BIN), "verify", str(malm_path), "--no-cache", "--fail-on-unknown"],
         text=True,
         capture_output=True,
         env=ENV,
     )
     ms = (time.monotonic() - t0) * 1000.0
-    ok = (p.returncode == 0) and ("COUNTEREXAMPLE" not in p.stdout) and ("UNKNOWN" not in p.stdout)
-    return ok, ms, p.stdout.strip()
+    out = p.stdout.strip()
+    ok = (
+        p.returncode == 0
+        and ("FAILED" not in out)
+        and ("UNKNOWN" not in out)
+        and ("SKIPPED" not in out)
+        and ("STRICT" not in out)
+    )
+    slice_bounded = ("slices up to" in out)
+    return ok, ms, out, slice_bounded
 
 
-def godel_gate(cand_id: str, genes: dict, cand_path: Path, bounded_orig_path: Path, bounded_cand_path: Path) -> dict:
+def godel_gate(
+    cand_id: str,
+    genes: dict,
+    orig_path: Path,
+    cand_path: Path,
+    bounded_orig_path: Path,
+    bounded_cand_path: Path,
+) -> dict:
     """
-    Runs SLIP's Gödel Gate BEFORE compilation:
-      1. Universal Z3 equivalence (`malm_equiv.clj`) on every pure helper changed from Gen 0
-         (ascii-lower, ascii-class, boundary-bonus).
-      2. For loop functions (`is-subseq-ci`, `score-subseq-ci`):
-         - If loop AST changed: bounded Z3 equivalence (`slice-max=8` for is-subseq-ci,
-           `slice-max=4` for score-subseq-ci) + `malm verify` inductive totality/safety proof.
-         - If only helpers changed: compositional congruence (all callees universally proved!)
-           + `malm verify` inductive safety proof.
+    Runs SLIP's Gödel Gate BEFORE compilation, tracking HONEST per-function proof scope:
+      - Pure scalar helpers: :universal (:unconditional? true)
+      - Mutated loop bodies: :bounded-slice-8 (is-subseq-ci) / :bounded-slice-4 (score-subseq-ci)
+        with :unconditional? false (NEVER labeled universal!)
+      - Full-module `malm verify --fail-on-unknown --no-cache` (also slice-8 bounded on slice fns).
     """
     checks = []
+    per_fn_scope = {}
     total_z3_ms = 0.0
     total_rlimit = 0
 
-    # 1. Universal equivalence on pure helpers
     for gene_key, fn_name in [("lower", "ascii-lower"), ("class", "ascii-class"), ("bonus", "boundary-bonus")]:
         if genes[gene_key] != "orig":
-            res = run_malm_equiv(FUZZY_ORIG, fn_name, cand_path, ["--rlimit", "20000000"])
+            res = run_malm_equiv(orig_path, fn_name, cand_path, ["--rlimit", "20000000"])
             total_z3_ms += float(res.get("z3-ms", res.get("total-ms", 0.0)))
             total_rlimit += int(res.get("rlimit-count", 0) or 0)
-            checks.append({"fn": fn_name, "proof_kind": "universal_z3", "res": res})
+            scope = res.get("proof-scope") or res.get("domain") or "unknown"
+            checks.append({"fn": fn_name, "proof_scope": scope, "unconditional": bool(res.get("unconditional?")), "res": res})
+            per_fn_scope[fn_name] = scope
             if res.get("status") != "proved":
                 return {
                     "accepted": False,
@@ -577,15 +606,19 @@ def godel_gate(cand_id: str, genes: dict, cand_path: Path, bounded_orig_path: Pa
                     "reason": res.get("reason"),
                     "total_z3_ms": round(total_z3_ms, 1),
                     "total_rlimit": total_rlimit,
+                    "per_fn_scope": per_fn_scope,
                     "checks": checks,
                 }
+        else:
+            per_fn_scope[fn_name] = "unchanged"
 
-    # 2. Loop equivalence when loop body itself mutated
     if genes["subseq"] != "orig":
         res = run_malm_equiv(bounded_orig_path, "is-subseq-ci", bounded_cand_path, ["--slice-max", "8", "--unroll", "12", "--rlimit", "20000000"])
         total_z3_ms += float(res.get("z3-ms", res.get("total-ms", 0.0)))
         total_rlimit += int(res.get("rlimit-count", 0) or 0)
-        checks.append({"fn": "is-subseq-ci", "proof_kind": "bounded_slice8_z3", "res": res})
+        scope = res.get("proof-scope") or res.get("domain") or "unknown"
+        checks.append({"fn": "is-subseq-ci", "proof_scope": scope, "unconditional": bool(res.get("unconditional?")), "res": res})
+        per_fn_scope["is-subseq-ci"] = scope
         if res.get("status") != "proved":
             return {
                 "accepted": False,
@@ -598,24 +631,25 @@ def godel_gate(cand_id: str, genes: dict, cand_path: Path, bounded_orig_path: Pa
                 "reason": res.get("reason"),
                 "total_z3_ms": round(total_z3_ms, 1),
                 "total_rlimit": total_rlimit,
+                "per_fn_scope": per_fn_scope,
                 "checks": checks,
             }
+    else:
+        per_fn_scope["is-subseq-ci"] = "unchanged-body-congruent"
 
     if genes["score"] != "orig":
-        # Note: for loop-body equivalence, isolate loop change against orig helpers first so Z3 stays fast
-        # if helpers ALSO changed (compositional proof: orig_loop(orig_h) == new_loop(orig_h) == new_loop(new_h)!)
         if any(genes[k] != "orig" for k in ("lower", "class", "bonus")):
             iso_genes = {"lower": "orig", "class": "orig", "bonus": "orig", "subseq": "orig", "score": genes["score"]}
             iso_path = WORK_DIR / f"{cand_id}_score_iso_bounded.malm"
             iso_path.write_text(assemble_module(iso_genes, strip_invariant=True))
             res = run_malm_equiv(bounded_orig_path, "score-subseq-ci", iso_path, ["--slice-max", "4", "--unroll", "8", "--rlimit", "20000000"])
-            pkind = "compositional_congruence+bounded_slice4_z3"
         else:
             res = run_malm_equiv(bounded_orig_path, "score-subseq-ci", bounded_cand_path, ["--slice-max", "4", "--unroll", "8", "--rlimit", "20000000"])
-            pkind = "bounded_slice4_z3"
         total_z3_ms += float(res.get("z3-ms", res.get("total-ms", 0.0)))
         total_rlimit += int(res.get("rlimit-count", 0) or 0)
-        checks.append({"fn": "score-subseq-ci", "proof_kind": pkind, "res": res})
+        scope = res.get("proof-scope") or res.get("domain") or "unknown"
+        checks.append({"fn": "score-subseq-ci", "proof_scope": scope, "unconditional": bool(res.get("unconditional?")), "res": res})
+        per_fn_scope["score-subseq-ci"] = scope
         if res.get("status") != "proved":
             return {
                 "accepted": False,
@@ -628,11 +662,13 @@ def godel_gate(cand_id: str, genes: dict, cand_path: Path, bounded_orig_path: Pa
                 "reason": res.get("reason"),
                 "total_z3_ms": round(total_z3_ms, 1),
                 "total_rlimit": total_rlimit,
+                "per_fn_scope": per_fn_scope,
                 "checks": checks,
             }
+    else:
+        per_fn_scope["score-subseq-ci"] = "unchanged-body-congruent"
 
-    # 3. Full-module inductive safety/totality verification via `malm verify`
-    v_ok, v_ms, v_out = run_malm_verify(cand_path)
+    v_ok, v_ms, v_out, v_slice_bounded = run_malm_verify(cand_path)
     if not v_ok:
         return {
             "accepted": False,
@@ -641,29 +677,40 @@ def godel_gate(cand_id: str, genes: dict, cand_path: Path, bounded_orig_path: Pa
             "reason": v_out,
             "total_z3_ms": round(total_z3_ms + v_ms, 1),
             "total_rlimit": total_rlimit,
+            "per_fn_scope": per_fn_scope,
             "checks": checks,
         }
 
+    all_unconditional = all(c["unconditional"] for c in checks) if checks else True
+    any_bounded = any("bounded" in str(c["proof_scope"]) for c in checks)
+    any_assumed = any("assumed" in str(c["proof_scope"]) for c in checks)
+    overall_scope = (
+        "bounded-only" if any_bounded
+        else ("assumed" if any_assumed else "universal")
+    )
+
     return {
         "accepted": True,
-        "status": "proved",
+        "status": "proved-universal" if all_unconditional else "proved-bounded",
+        "overall_proof_scope": overall_scope,
+        "unconditional": all_unconditional,
+        "unbounded_loop_proof": not any_bounded,
+        "malm_verify_slice_bounded": v_slice_bounded,
         "total_z3_ms": round(total_z3_ms, 1),
         "malm_verify_ms": round(v_ms, 1),
         "total_rlimit": total_rlimit,
+        "per_fn_scope": per_fn_scope,
         "checks": checks,
     }
 
 
 def compile_and_bench(cand_id: str, cand_path: Path) -> dict:
-    """Compiles a Z3-proven candidate via malm emit-module + zig build-exe -O ReleaseFast,
-    measures compiled symbol/binary size, and runs the pinned Firestorm P-core benchmark."""
     cdir = WORK_DIR / f"build_{cand_id}"
     cdir.mkdir(parents=True, exist_ok=True)
     zig_mod = cdir / "candidate_malm.zig"
     bench_copy = cdir / "bench_fuzzy.zig"
     bin_path = cdir / f"bench_{cand_id}"
 
-    # 1. Emit standalone Zig module from verified .malm
     t_emit0 = time.monotonic()
     p_emit = subprocess.run(
         [str(MALM_BIN), "emit-module", str(cand_path), "-o", str(zig_mod), "--mode", "fast"],
@@ -675,7 +722,6 @@ def compile_and_bench(cand_id: str, cand_path: Path) -> dict:
         raise RuntimeError(f"malm emit-module failed for {cand_id}: {p_emit.stderr}\n{p_emit.stdout}")
     emit_ms = (time.monotonic() - t_emit0) * 1000.0
 
-    # 2. Copy harness alongside generated candidate_malm.zig and compile with Zig -O ReleaseFast
     bench_copy.write_text(BENCH_ZIG.read_text())
     t_zig0 = time.monotonic()
     zig_cache = WORK_DIR / "zig-cache"
@@ -695,7 +741,6 @@ def compile_and_bench(cand_id: str, cand_path: Path) -> dict:
         raise RuntimeError(f"zig build-exe failed for {cand_id}: {p_zig.stderr}")
     compile_ms = (time.monotonic() - t_zig0) * 1000.0
 
-    # Measure exact AArch64 kernel .text + .rodata footprint via exported-symbol size probe
     probe_zig = cdir / "size_probe.zig"
     probe_zig.write_text(
         'const cand = @import("candidate_malm.zig");\n'
@@ -720,7 +765,6 @@ def compile_and_bench(cand_id: str, cand_path: Path) -> dict:
     )
     code_bytes = measure_elf_code_and_rodata(obj_path)
 
-    # 3. Execute pinned Firestorm P-core (CPU 4) PMU benchmark (30 trials)
     p_run = subprocess.run([str(bin_path)], text=True, capture_output=True, env=ENV, check=True)
     meta = {}
     end_meta = {}
@@ -734,7 +778,7 @@ def compile_and_bench(cand_id: str, cand_path: Path) -> dict:
         elif "workload" in rec:
             wname = rec["workload"]
             ops = rec["ops"]
-            trials = rec["trials"]  # [ns, cycles, instructions, branches, branch_misses]
+            trials = rec["trials"]
             workloads[wname] = {
                 "ops": ops,
                 "checksum": rec["checksum"],
@@ -756,7 +800,6 @@ def compile_and_bench(cand_id: str, cand_path: Path) -> dict:
 
 
 def measure_elf_code_and_rodata(obj_path: Path) -> dict:
-    """Pure-Python ELF64 little-endian section header parser for .text* and .rodata* sizes."""
     res = {"text_bytes": 0, "rodata_bytes": 0, "total_bytes": 0}
     if not obj_path.exists():
         return res
@@ -788,7 +831,7 @@ def measure_elf_code_and_rodata(obj_path: Path) -> dict:
 
 
 def niche_for(cand_eval: dict) -> tuple[str, str]:
-    """2D MAP-Elites behavior descriptor: (ELF .text+.rodata footprint, score_subseq_ci branch density)."""
+    """Post-hoc 2D behavior descriptor: (ELF .text+.rodata footprint, score_subseq_ci branch density)."""
     tot = cand_eval["code_bytes"]["total_bytes"]
     if tot <= 1060:
         size_bin = "compact"
@@ -808,8 +851,6 @@ def niche_for(cand_eval: dict) -> tuple[str, str]:
 
 
 def geomean_cycle_ratio(stats_map: dict) -> float:
-    """Geometric mean of (candidate_median_cycles / baseline_median_cycles) across all 4 workloads.
-    Lower is better (< 1.0 means net speedup across the entire module)."""
     ratios = []
     for wname in ["score_subseq_ci", "is_subseq_ci", "ascii_class", "boundary_bonus"]:
         c = stats_map[wname]["cycles"]
@@ -821,81 +862,76 @@ def geomean_cycle_ratio(stats_map: dict) -> float:
     return prod ** (1.0 / len(ratios)) if ratios else 1.0
 
 
-# ---------------------------------------------------------------------------
-# Main Mini-SLIP Evolutionary Loop
-# ---------------------------------------------------------------------------
 def main():
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Write bounded baseline once for loop-mutation equivalence checks
+    orig_genes = {"lower": "orig", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "orig"}
+    orig_path = WORK_DIR / "gen0_baseline.malm"
     bounded_orig_path = WORK_DIR / "gen0_baseline_bounded.malm"
-    bounded_orig_path.write_text(
-        re.sub(r"\{:invariant[\s\S]*?:variant \(- hlen hi\)\}", "{:variant (- hlen hi)}", FUZZY_ORIG.read_text())
-    )
+    orig_path.write_text(assemble_module(orig_genes, strip_invariant=False))
+    bounded_orig_path.write_text(assemble_module(orig_genes, strip_invariant=True))
 
-    # Candidate plan across Gen 0 -> Gen 3 (including deliberate broken mutants in every gen!)
+    # Pre-generated 22-candidate ablation sweep (hand-authored gene matrix, NOT autonomous evolution!)
     candidates = [
-        # Gen 0: Production baseline
-        {"id": "g0_baseline", "gen": 0, "desc": "Production ~/guix fuzzy_core.malm baseline",
-         "genes": {"lower": "orig", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "orig"}},
+        {"id": "g0_baseline", "stage": 0, "desc": "Pre-oxzwoknn fuzzy_core.malm baseline (kpwkuuvo)",
+         "genes": orig_genes},
 
-        # Gen 1: Single-gene helper mutations (valid + 5 deliberately planted bugs!)
-        {"id": "g1_lower_bug_obo", "gen": 1, "desc": "[MUTANT-BUG] ascii-lower off-by-one (< 90 misses 'Z')",
+        {"id": "g1_lower_bug_obo", "stage": 1, "desc": "[MUTANT-BUG] ascii-lower off-by-one (< 90 misses 'Z')",
          "genes": {"lower": "bug_off_by_one", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_lower_bug_trap", "gen": 1, "desc": "[MUTANT-BUG] ascii-lower checked '-' underflow trap",
+        {"id": "g1_lower_bug_trap", "stage": 1, "desc": "[MUTANT-BUG] ascii-lower checked '-' underflow trap",
          "genes": {"lower": "bug_underflow_trap", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_lower_range_or", "gen": 1, "desc": "ascii-lower single unsigned range + bit-or 32",
+        {"id": "g1_lower_range_or", "stage": 1, "desc": "ascii-lower single unsigned range + bit-or 32",
          "genes": {"lower": "range_or", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_lower_branchless", "gen": 1, "desc": "ascii-lower zero-branch u16 borrow shift-mask",
+        {"id": "g1_lower_branchless", "stage": 1, "desc": "ascii-lower zero-branch u16 borrow shift-mask",
          "genes": {"lower": "pure_branchless", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_class_bug_cr", "gen": 1, "desc": "[MUTANT-BUG] ascii-class bitmask missing CR (13)",
+        {"id": "g1_class_bug_cr", "stage": 1, "desc": "[MUTANT-BUG] ascii-class bitmask missing CR (13)",
          "genes": {"lower": "orig", "class": "bug_missing_cr", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_class_bitmask", "gen": 1, "desc": "ascii-class 64-bit WS bitmask + unsigned ranges",
+        {"id": "g1_class_bitmask", "stage": 1, "desc": "ascii-class 64-bit WS bitmask + unsigned ranges",
          "genes": {"lower": "orig", "class": "bitmask_range", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_class_4mask", "gen": 1, "desc": "ascii-class 4x u64 register bitmasks (lo/hi split)",
+        {"id": "g1_class_4mask", "stage": 1, "desc": "ascii-class 4x u64 register bitmasks (lo/hi split)",
          "genes": {"lower": "orig", "class": "bitmask_4reg", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_class_lut128", "gen": 1, "desc": "ascii-class 128-byte LUT (exposes malm.emit rt() stack-init!)",
+        {"id": "g1_class_lut128", "stage": 1, "desc": "ascii-class 128-byte constant LUT (.rodata post-mqmzrspn)",
          "genes": {"lower": "orig", "class": "lut128", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_class_lut256", "gen": 1, "desc": "ascii-class 256-byte LUT (exposes malm.emit rt() stack-init!)",
+        {"id": "g1_class_lut256", "stage": 1, "desc": "ascii-class 256-byte constant LUT (.rodata post-mqmzrspn)",
          "genes": {"lower": "orig", "class": "lut256", "bonus": "orig", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_bonus_bug_prec", "gen": 1, "desc": "[MUTANT-BUG] boundary-bonus digit-before-white precedence",
+        {"id": "g1_bonus_bug_prec", "stage": 1, "desc": "[MUTANT-BUG] boundary-bonus digit-before-white precedence",
          "genes": {"lower": "orig", "class": "orig", "bonus": "bug_precedence", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_bonus_bug_oob", "gen": 1, "desc": "[MUTANT-BUG] boundary-bonus unguarded 25-entry LUT OOB",
+        {"id": "g1_bonus_bug_oob", "stage": 1, "desc": "[MUTANT-BUG] boundary-bonus unguarded 25-entry LUT OOB",
          "genes": {"lower": "orig", "class": "orig", "bonus": "bug_unguarded_lut", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_bonus_branchless", "gen": 1, "desc": "boundary-bonus flat branchless select network",
+        {"id": "g1_bonus_branchless", "stage": 1, "desc": "boundary-bonus flat branchless select network",
          "genes": {"lower": "orig", "class": "orig", "bonus": "branchless_select", "subseq": "orig", "score": "orig"}},
-        {"id": "g1_bonus_lut25", "gen": 1, "desc": "boundary-bonus guarded 25-entry LUT",
+        {"id": "g1_bonus_lut25", "stage": 1, "desc": "boundary-bonus guarded 25-entry LUT",
          "genes": {"lower": "orig", "class": "orig", "bonus": "guarded_lut25", "subseq": "orig", "score": "orig"}},
 
-        # Gen 2: Loop-level mutations (hoisting + early suffix-length exit + broken gap mutant)
-        {"id": "g2_score_bug_gap", "gen": 2, "desc": "[MUTANT-BUG] score-subseq-ci gap penalty off-by-one (+3+g vs +2+g)",
+        {"id": "g2_score_bug_gap", "stage": 2, "desc": "[MUTANT-BUG] score-subseq-ci gap penalty off-by-one (+3+g vs +2+g)",
          "genes": {"lower": "orig", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "bug_gap_off_by_one"}},
-        {"id": "g2_subseq_hoist", "gen": 2, "desc": "is-subseq-ci hoisted needle[ni] lowercase out of miss loop",
+        {"id": "g2_subseq_hoist", "stage": 2, "desc": "is-subseq-ci hoisted needle[ni] lowercase out of miss loop",
          "genes": {"lower": "orig", "class": "orig", "bonus": "orig", "subseq": "hoist_nc", "score": "orig"}},
-        {"id": "g2_subseq_hoist_early", "gen": 2, "desc": "is-subseq-ci hoisted needle[ni] + early remaining-length prune",
+        {"id": "g2_subseq_hoist_early", "stage": 2, "desc": "is-subseq-ci hoisted needle[ni] + early remaining-length prune",
          "genes": {"lower": "orig", "class": "orig", "bonus": "orig", "subseq": "hoist_nc_early", "score": "orig"}},
-        {"id": "g2_score_hoist_early", "gen": 2, "desc": "score-subseq-ci hoisted needle[ni] + early remaining-length prune",
+        {"id": "g2_score_hoist_early", "stage": 2, "desc": "score-subseq-ci hoisted needle[ni] + early remaining-length prune",
          "genes": {"lower": "orig", "class": "orig", "bonus": "orig", "subseq": "orig", "score": "hoist_nc_early_exit"}},
 
-        # Gen 3: MAP-Elites Crossovers combining top Z3-proven helpers + hoisted loops
-        {"id": "g3_elite_compact", "gen": 3, "desc": "Crossover (Compact): range_or + bitmask + branchless_bonus + hoisted early-exit loops",
+        # Hand-authored multi-gene combinations (NOT stochastically evolved)
+        {"id": "g3_elite_compact", "stage": 3, "desc": "Hand-Authored Combo (Compact): range_or + bitmask + branchless_bonus + hoisted loops",
          "genes": {"lower": "range_or", "class": "bitmask_range", "bonus": "branchless_select", "subseq": "hoist_nc_early", "score": "hoist_nc_early_exit"}},
-        {"id": "g3_elite_4mask", "gen": 3, "desc": "Crossover (4-Mask): range_or + 4x64bit_mask + branchless_bonus + hoisted early-exit loops",
+        {"id": "g3_elite_4mask", "stage": 3, "desc": "Hand-Authored Combo (4-Mask): range_or + 4x64bit_mask + branchless_bonus + hoisted loops",
          "genes": {"lower": "range_or", "class": "bitmask_4reg", "bonus": "branchless_select", "subseq": "hoist_nc_early", "score": "hoist_nc_early_exit"}},
-        {"id": "g3_elite_lut128", "gen": 3, "desc": "Crossover (LUT128): range_or + lut128 + branchless_bonus + hoisted early-exit loops",
+        {"id": "g3_elite_lut128", "stage": 3, "desc": "Hand-Authored Combo (LUT128): range_or + lut128 + branchless_bonus + hoisted loops",
          "genes": {"lower": "range_or", "class": "lut128", "bonus": "branchless_select", "subseq": "hoist_nc_early", "score": "hoist_nc_early_exit"}},
-        {"id": "g3_elite_lut256", "gen": 3, "desc": "Crossover (LUT256): pure_branchless + lut256 + branchless_bonus + hoisted early-exit loops",
+        {"id": "g3_elite_lut256", "stage": 3, "desc": "Hand-Authored Combo (LUT256): pure_branchless + lut256 + branchless_bonus + hoisted loops",
          "genes": {"lower": "pure_branchless", "class": "lut256", "bonus": "branchless_select", "subseq": "hoist_nc_early", "score": "hoist_nc_early_exit"}},
     ]
 
-    print("=" * 94)
-    print(" SLIP Prototype B: Live Mini-SLIP Evolutionary Loop on fuzzy_core.malm (Apple M1 P-Core 4)")
-    print("=" * 94)
+    print("=" * 108)
+    print(" SLIP Prototype B: Pre-Generated 22-Candidate Ablation Sweep (Hand-Authored Gene Matrix, ReleaseFast)")
+    print(" NOTE: Not autonomous evolution. See Experiment 1 (run_calibration.py) for ReleaseSafe + 10-layout A/A.")
+    print("=" * 108)
 
     records = []
     baseline_eval = None
-    archive = {}  # (size_bin, br_bin) -> record
+    archive = {}  # Post-hoc 2D behavior projection (never read for parent selection)
 
     for c in candidates:
         cid = c["id"]
@@ -904,29 +940,40 @@ def main():
         bounded_cand_path = WORK_DIR / f"{cid}_bounded.malm"
 
         if cid == "g0_baseline":
-            cand_path.write_text(FUZZY_ORIG.read_text())
+            cand_path.write_text(orig_path.read_text())
             bounded_cand_path.write_text(bounded_orig_path.read_text())
-            v_ok, v_ms, _ = run_malm_verify(cand_path)
-            gate = {"accepted": v_ok, "status": "baseline", "total_z3_ms": round(v_ms, 1), "total_rlimit": 0, "checks": []}
+            v_ok, v_ms, _, v_sb = run_malm_verify(cand_path)
+            gate = {
+                "accepted": v_ok,
+                "status": "baseline",
+                "overall_proof_scope": "baseline",
+                "unconditional": False,
+                "unbounded_loop_proof": False,
+                "malm_verify_slice_bounded": v_sb,
+                "total_z3_ms": round(v_ms, 1),
+                "malm_verify_ms": round(v_ms, 1),
+                "total_rlimit": 0,
+                "per_fn_scope": {},
+                "checks": [],
+            }
         else:
             cand_path.write_text(assemble_module(genes, strip_invariant=False))
             bounded_cand_path.write_text(assemble_module(genes, strip_invariant=True))
-            gate = godel_gate(cid, genes, cand_path, bounded_orig_path, bounded_cand_path)
+            gate = godel_gate(cid, genes, orig_path, cand_path, bounded_orig_path, bounded_cand_path)
 
         rec = {
             "id": cid,
-            "gen": c["gen"],
+            "stage": c["stage"],
             "desc": c["desc"],
             "genes": genes,
             "godel_gate": gate,
         }
 
         if not gate["accepted"]:
-            print(f"[Gen {c['gen']}] REJECTED (Gödel Gate)  {cid:22s} | failed={gate['failed_fn']} ({gate.get('kind') or gate['status']}) | z3={gate['total_z3_ms']:.1f}ms | cex={gate.get('counterexample')}")
+            print(f"[S{c['stage']}] REJECTED (Gödel Gate)  {cid:22s} | failed={gate['failed_fn']} ({gate.get('kind') or gate['status']}) | z3={gate['total_z3_ms']:.1f}ms | cex={gate.get('counterexample')}")
             records.append(rec)
             continue
 
-        # Passed Gödel Gate -> Compile & Benchmark on Pinned M1 Firestorm P-Core 4!
         ev = compile_and_bench(cid, cand_path)
         rec["eval"] = ev
 
@@ -934,24 +981,26 @@ def main():
             baseline_eval = ev
             rec["niche"] = list(niche_for(ev))
             rec["stats"] = {}
+            rec["runtime_checksum_verified"] = True
             archive[tuple(rec["niche"])] = rec
             sc_cyc = statistics.median(ev["workloads"]["score_subseq_ci"]["cycles_per_op"])
             ac_cyc = statistics.median(ev["workloads"]["ascii_class"]["cycles_per_op"])
             is_cyc = statistics.median(ev["workloads"]["is_subseq_ci"]["cycles_per_op"])
             print(
-                f"[Gen {c['gen']}] BASELINE               {cid:22s} | cpu={ev['meta']['cpu']} pmu={ev['meta']['pmu_type']} "
-                f"| score={sc_cyc:6.1f} cyc | subseq={is_cyc:5.1f} cyc | class={ac_cyc:4.2f} cyc | bytes={ev['code_bytes']['total_bytes']}"
+                f"[S{c['stage']}] BASELINE               {cid:22s} | cpu={ev['meta']['cpu']} pmu={ev['meta']['pmu_type']} "
+                f"| score={sc_cyc:6.1f} cyc | subseq={is_cyc:5.1f} cyc | class={ac_cyc:4.2f} cyc | {ev['code_bytes']['total_bytes']}B (ro={ev['code_bytes']['rodata_bytes']}B)"
             )
             records.append(rec)
             continue
 
-        # Belt-and-suspenders runtime checksum verification against baseline!
+        chk_ok = True
         for wname, wdata in ev["workloads"].items():
             base_chk = baseline_eval["workloads"][wname]["checksum"]
             if wdata["checksum"] != base_chk:
+                chk_ok = False
                 raise RuntimeError(f"CHECKSUM MISMATCH on {cid}/{wname}: got {wdata['checksum']} expected {base_chk}")
+        rec["runtime_checksum_verified"] = chk_ok
 
-        # Mann-Whitney U tests across all 4 workloads (cycles/op, insns/op, bmiss/op, ns/op)
         stats_map = {}
         for wname in ["ascii_class", "boundary_bonus", "score_subseq_ci", "is_subseq_ci"]:
             bw = baseline_eval["workloads"][wname]
@@ -967,145 +1016,162 @@ def main():
         niche = niche_for(ev)
         rec["niche"] = list(niche)
 
-        # Multi-workload geometric-mean fitness + anti-bloat + no-regression gate
         sc_stat = stats_map["score_subseq_ci"]["cycles"]
         is_stat = stats_map["is_subseq_ci"]["cycles"]
         ac_stat = stats_map["ascii_class"]["cycles"]
-        bb_stat = stats_map["boundary_bonus"]["cycles"]
         gm_ratio = geomean_cycle_ratio(stats_map)
-        gm_speedup_pct = round((1.0 - gm_ratio) * 100.0, 2)
+        gm_red_pct = round((1.0 - gm_ratio) * 100.0, 2)
         base_bytes = baseline_eval["code_bytes"]["total_bytes"]
         cand_bytes = ev["code_bytes"]["total_bytes"]
         bloat_ratio = (cand_bytes / base_bytes) if base_bytes > 0 else 1.0
-        within_size_budget = bloat_ratio <= 1.25  # max +25% code+rodata budget
+        within_size_budget = bloat_ratio <= 1.25
         any_regression = any(
-            stats_map[w]["cycles"]["speedup_pct"] < -2.0 and stats_map[w]["cycles"]["p_two_sided"] < 0.01
+            stats_map[w]["cycles"]["cycle_reduction_pct"] < -2.0 and stats_map[w]["cycles"]["p_two_sided"] < 0.01
             for w in ["score_subseq_ci", "is_subseq_ci", "ascii_class", "boundary_bonus"]
         )
-        promoted = (
+        # Note: in single-binary mode, flag whether a candidate meets the legacy gate,
+        # while explicitly preserving proof_scope (bounded-only candidates are NEVER unconditionally proved!)
+        passed_legacy_gate = (
             sc_stat["p_one_sided"] < 0.001
-            and sc_stat["speedup_pct"] > 0.0
-            and gm_speedup_pct > 0.0
+            and sc_stat["cycle_reduction_pct"] > 0.0
+            and gm_red_pct > 0.0
             and within_size_budget
             and not any_regression
         )
-        rec["geomean_speedup_pct"] = gm_speedup_pct
+        rec["geomean_cycle_reduction_pct"] = gm_red_pct
+        rec["geomean_speedup_x"] = round(1.0 / gm_ratio, 3) if gm_ratio > 0 else 1.0
         rec["bloat_ratio"] = round(bloat_ratio, 3)
         rec["within_size_budget"] = within_size_budget
         rec["any_regression"] = any_regression
-        rec["promoted_p001"] = promoted
+        rec["passed_legacy_single_bin_gate"] = passed_legacy_gate
 
-        # Update MAP-Elites archive cell if strictly better geomean cycle ratio
         prev = archive.get(niche)
-        prev_gm = 1.0 if (prev is None or prev["id"] == "g0_baseline") else (1.0 - prev["geomean_speedup_pct"] / 100.0)
+        prev_gm = 1.0 if (prev is None or prev["id"] == "g0_baseline") else (1.0 - prev["geomean_cycle_reduction_pct"] / 100.0)
         if prev is None or gm_ratio < prev_gm:
             archive[niche] = rec
 
-        tag = "PROMOTED*" if promoted else ("BLOAT-CAP" if not within_size_budget else "SURVIVOR ")
+        scope_tag = "UNIV" if gate["unconditional"] else "BNDD"
+        tag = f"PASS({scope_tag})" if passed_legacy_gate else ("BLOAT-CAP" if not within_size_budget else f"EVAL({scope_tag})")
         print(
-            f"[Gen {c['gen']}] {tag:10s} (Z3={gate['total_z3_ms']:6.1f}ms) {cid:21s} "
-            f"| gm {gm_speedup_pct:+6.2f}% | score {sc_stat['speedup_pct']:+6.2f}% (p={sc_stat['p_one_sided']:.1e}) "
-            f"| subseq {is_stat['speedup_pct']:+6.2f}% | class {ac_stat['speedup_pct']:+6.2f}% "
-            f"| {cand_bytes:4d}B | {niche[0]}/{niche[1]}"
+            f"[S{c['stage']}] {tag:10s} (Z3={gate['total_z3_ms']:6.1f}ms) {cid:21s} "
+            f"| gm {gm_red_pct:+6.2f}% | score {sc_stat['cycle_reduction_pct']:+6.2f}% "
+            f"| subseq {is_stat['cycle_reduction_pct']:+6.2f}% | class {ac_stat['cycle_reduction_pct']:+6.2f}% "
+            f"| {cand_bytes:4d}B(ro={ev['code_bytes']['rodata_bytes']:3d}B) | {niche[0]}/{niche[1]}"
         )
         records.append(rec)
 
-    # Identify overall champion among promoted (or all survivors if none promoted) by geomean speedup
     survivors = [r for r in records if r["godel_gate"]["accepted"] and r["id"] != "g0_baseline"]
     rejected = [r for r in records if not r["godel_gate"]["accepted"]]
-    promoted_list = [r for r in survivors if r.get("promoted_p001")]
-    pool = promoted_list if promoted_list else survivors
-    champion = max(pool, key=lambda r: r.get("geomean_speedup_pct", -999.0))
+    passed_list = [r for r in survivors if r.get("passed_legacy_single_bin_gate")]
+    pool = passed_list if passed_list else survivors
+    best = max(pool, key=lambda r: r.get("geomean_cycle_reduction_pct", -999.0))
 
     print("-" * 116)
-    print(f"Total candidates evaluated: {len(records)}  (1 baseline, {len(survivors)} Z3-proven survivors, {len(rejected)} Gödel-rejected bugs, {len(promoted_list)} promoted)")
-    print(f"Champion: {champion['id']} ({champion['desc']})  | geomean={champion['geomean_speedup_pct']:+.2f}% | bytes={champion['eval']['code_bytes']['total_bytes']}B ({champion['bloat_ratio']:.2f}x)")
+    print(f"Total pre-generated candidates: {len(records)}  (1 baseline, {len(survivors)} gate-accepted, {len(rejected)} Gödel-rejected bugs, {len(passed_list)} passed legacy single-bin gate)")
+    print(f"Top Ablation Combo: {best['id']} | proof_scope={best['godel_gate']['overall_proof_scope']} (unconditional={best['godel_gate']['unconditional']}) | geomean={best['geomean_cycle_reduction_pct']:+.2f}% ({best['geomean_speedup_x']:.2f}x) | {best['eval']['code_bytes']['total_bytes']}B ({best['bloat_ratio']:.2f}x)")
     for wname in ["score_subseq_ci", "is_subseq_ci", "ascii_class", "boundary_bonus"]:
-        cs = champion["stats"][wname]
+        cs = best["stats"][wname]
         print(
-            f"  {wname:16s}: cycles {cs['cycles']['median_baseline']:6.2f} -> {cs['cycles']['median_candidate']:6.2f} ({cs['cycles']['speedup_pct']:+6.2f}%, p={cs['cycles']['p_one_sided']:.2e}, Cliff's d={cs['cycles']['cliffs_delta']:+.3f}) | "
-            f"insns {cs['insns']['speedup_pct']:+6.2f}% | bmiss {cs['bmiss']['speedup_pct']:+6.2f}% | ns {cs['ns']['speedup_pct']:+6.2f}%"
+            f"  {wname:16s}: cycles {cs['cycles']['median_baseline']:6.2f} -> {cs['cycles']['median_candidate']:6.2f} "
+            f"(red {cs['cycles']['cycle_reduction_pct']:+6.2f}%, {cs['cycles']['speedup_x']:.2f}x, MW approx p={cs['cycles']['p_one_sided']:.2e}, d={cs['cycles']['cliffs_delta']:+.3f}) | "
+            f"insns {cs['insns']['delta_pct']:+6.2f}% | bmiss {cs['bmiss']['delta_pct']:+6.2f}% | ns {cs['ns']['delta_pct']:+6.2f}%"
         )
 
-    # Save full JSON summary
     summary = {
-        "target": str(FUZZY_ORIG),
-        "machine": "Apple M1 Air (J313), Linux 7.3.7-asahi-touchid, Firestorm P-core CPU 4",
+        "search_mode": "pre_generated_ablation_sweep",
+        "stochastic_parent_selection": False,
+        "llm_synthesizer": False,
+        "build_mode": "ReleaseFast",
+        "target": REL_TARGET,
+        "target_note": "Pre-oxzwoknn baseline (kpwkuuvo); fuzzy_core.malm currently has 0 production callers (skal uses lib/ds/fuzzy.zig).",
+        "machine": "Apple M1 Air (J313), Linux 7.3.7-asahi-touchid, Firestorm P-core",
         "trials_per_workload": 30,
         "alpha_gate": 0.001,
         "baseline_meta": baseline_eval["meta"],
-        "champion_id": champion["id"],
+        "top_combo_id": best["id"],
+        "top_combo_proof_scope": best["godel_gate"]["overall_proof_scope"],
         "counts": {
             "total": len(records),
             "rejected_by_godel_gate": len(rejected),
-            "proved_and_benchmarked": len(survivors),
-            "promoted_p001": sum(1 for r in survivors if r.get("promoted_p001")),
-            "map_elites_cells_filled": len(archive),
+            "accepted_and_benchmarked": len(survivors),
+            "passed_legacy_single_bin_gate": len(passed_list),
+            "posthoc_grid_cells_filled": len(archive),
         },
-        "archive": {f"{k[0]}/{k[1]}": v["id"] for k, v in archive.items()},
+        "posthoc_archive_projection": {f"{k[0]}/{k[1]}": v["id"] for k, v in archive.items()},
         "records": records,
     }
     (RESULTS_DIR / "evo_summary.json").write_text(json.dumps(summary, indent=2))
-
-    # Emit Morning Proof + Speedup Receipt (EDN + Markdown)
-    emit_morning_receipts(summary, champion, rejected, survivors, archive)
+    emit_morning_receipts(summary, best, rejected, survivors, archive)
     print(f"Saved receipts -> {RESULTS_DIR / 'morning_receipt.edn'} and {RESULTS_DIR / 'morning_receipt.md'}")
 
 
-def emit_morning_receipts(summary, champion, rejected, survivors, archive):
-    sc = champion["stats"]["score_subseq_ci"]
-    sub = champion["stats"]["is_subseq_ci"]
-    ac = champion["stats"]["ascii_class"]
-    bb = champion["stats"]["boundary_bonus"]
-    gate = champion["godel_gate"]
+def emit_morning_receipts(summary, best, rejected, survivors, archive):
+    sc = best["stats"]["score_subseq_ci"]
+    sub = best["stats"]["is_subseq_ci"]
+    ac = best["stats"]["ascii_class"]
+    bb = best["stats"]["boundary_bonus"]
+    gate = best["godel_gate"]
+    meta = summary["baseline_meta"]
 
+    per_fn_edn = " ".join(f":{k} :{v}" for k, v in gate["per_fn_scope"].items())
     edn_lines = [
-        "{:schema :slip-morning-receipt/1",
-        f" :target \"{FUZZY_ORIG}\"",
-        f" :champion \"{champion['id']}\"",
-        f" :description \"{champion['desc']}\"",
-        f" :geomean-cycle-speedup-pct {champion['geomean_speedup_pct']}",
-        f" :code-footprint {{:total-bytes {champion['eval']['code_bytes']['total_bytes']} :text-bytes {champion['eval']['code_bytes']['text_bytes']} :rodata-bytes {champion['eval']['code_bytes']['rodata_bytes']} :bloat-ratio {champion['bloat_ratio']}}}",
-        " :hardware {:cpu 4 :pmu \"apple_firestorm_pmu\" :trials 30 :alpha 0.001}",
+        "{:schema :slip-ablation-receipt/2",
+        " :search-mode :pre-generated-ablation-sweep",
+        " :autonomous-evolution false",
+        f" :target \"{REL_TARGET}\"",
+        " :production-callers 0",
+        f" :top-candidate \"{best['id']}\"",
+        f" :description \"{best['desc']}\"",
+        " :build-mode :ReleaseFast",
+        f" :geomean-cycle-reduction-pct {best['geomean_cycle_reduction_pct']}",
+        f" :geomean-speedup-x {best['geomean_speedup_x']}",
+        f" :code-footprint {{:total-bytes {best['eval']['code_bytes']['total_bytes']} :text-bytes {best['eval']['code_bytes']['text_bytes']} :rodata-bytes {best['eval']['code_bytes']['rodata_bytes']} :bloat-ratio {best['bloat_ratio']}}}",
+        f" :hardware {{:cpu {meta.get('cpu', 4)} :pmu-type {meta.get('pmu_type', 11)} :trials 30 :alpha 0.001 :single-binary-layout-caveat true}}",
         " :godel-gate",
-        f"   {{:status :proved",
+        f"   {{:status :{gate['status']}",
+        f"    :proof-scope :{gate['overall_proof_scope']}",
+        f"    :unconditional? {'true' if gate['unconditional'] else 'false'}",
+        f"    :unbounded-loop-proof {'true' if gate['unbounded_loop_proof'] else 'false'}",
+        f"    :malm-verify-slice-bounded {'true' if gate['malm_verify_slice_bounded'] else 'false'}",
+        f"    :per-fn-scope {{{per_fn_edn}}}",
         f"    :total-z3-ms {gate['total_z3_ms']}",
         f"    :malm-verify-ms {gate['malm_verify_ms']}",
         f"    :total-rlimit {gate['total_rlimit']}",
         f"    :mutants-rejected-before-compile {len(rejected)}",
-        "    :runtime-checksum-verified true}",
-        " :measured-speedups",
-        f"   {{:score-subseq-ci {{:cycles-base {sc['cycles']['median_baseline']:.2f} :cycles-opt {sc['cycles']['median_candidate']:.2f} :cycles-speedup-pct {sc['cycles']['speedup_pct']} :insns-reduction-pct {sc['insns']['speedup_pct']} :bmiss-reduction-pct {sc['bmiss']['speedup_pct']} :ns-speedup-pct {sc['ns']['speedup_pct']} :mw-p-one-sided {sc['cycles']['p_one_sided']:.3e} :cliffs-delta {sc['cycles']['cliffs_delta']}}}",
-        f"    :is-subseq-ci    {{:cycles-base {sub['cycles']['median_baseline']:.2f} :cycles-opt {sub['cycles']['median_candidate']:.2f} :cycles-speedup-pct {sub['cycles']['speedup_pct']} :insns-reduction-pct {sub['insns']['speedup_pct']} :bmiss-reduction-pct {sub['bmiss']['speedup_pct']} :ns-speedup-pct {sub['ns']['speedup_pct']} :mw-p-one-sided {sub['cycles']['p_one_sided']:.3e} :cliffs-delta {sub['cycles']['cliffs_delta']}}}",
-        f"    :ascii-class     {{:cycles-base {ac['cycles']['median_baseline']:.2f} :cycles-opt {ac['cycles']['median_candidate']:.2f} :cycles-speedup-pct {ac['cycles']['speedup_pct']} :insns-reduction-pct {ac['insns']['speedup_pct']} :bmiss-reduction-pct {ac['bmiss']['speedup_pct']} :ns-speedup-pct {ac['ns']['speedup_pct']} :mw-p-one-sided {ac['cycles']['p_one_sided']:.3e} :cliffs-delta {ac['cycles']['cliffs_delta']}}}",
-        f"    :boundary-bonus  {{:cycles-base {bb['cycles']['median_baseline']:.2f} :cycles-opt {bb['cycles']['median_candidate']:.2f} :cycles-speedup-pct {bb['cycles']['speedup_pct']} :insns-reduction-pct {bb['insns']['speedup_pct']} :bmiss-reduction-pct {bb['bmiss']['speedup_pct']} :ns-speedup-pct {bb['ns']['speedup_pct']} :mw-p-one-sided {bb['cycles']['p_one_sided']:.3e} :cliffs-delta {bb['cycles']['cliffs_delta']}}}}}",
-        " :map-elites-archive",
+        f"    :runtime-checksum-verified {'true' if best.get('runtime_checksum_verified') else 'false'}}}",
+        " :measured-deltas-releasefast-fixed-corpus",
+        f"   {{:score-subseq-ci {{:cycles-base {sc['cycles']['median_baseline']:.2f} :cycles-opt {sc['cycles']['median_candidate']:.2f} :cycle-reduction-pct {sc['cycles']['cycle_reduction_pct']} :speedup-x {sc['cycles']['speedup_x']} :insns-delta-pct {sc['insns']['delta_pct']} :bmiss-delta-pct {sc['bmiss']['delta_pct']} :ns-delta-pct {sc['ns']['delta_pct']} :mw-approx-p-one-sided {sc['cycles']['p_one_sided']:.3e} :cliffs-delta {sc['cycles']['cliffs_delta']}}}",
+        f"    :is-subseq-ci    {{:cycles-base {sub['cycles']['median_baseline']:.2f} :cycles-opt {sub['cycles']['median_candidate']:.2f} :cycle-reduction-pct {sub['cycles']['cycle_reduction_pct']} :speedup-x {sub['cycles']['speedup_x']} :insns-delta-pct {sub['insns']['delta_pct']} :bmiss-delta-pct {sub['bmiss']['delta_pct']} :ns-delta-pct {sub['ns']['delta_pct']} :mw-approx-p-one-sided {sub['cycles']['p_one_sided']:.3e} :cliffs-delta {sub['cycles']['cliffs_delta']}}}",
+        f"    :ascii-class     {{:cycles-base {ac['cycles']['median_baseline']:.2f} :cycles-opt {ac['cycles']['median_candidate']:.2f} :cycle-reduction-pct {ac['cycles']['cycle_reduction_pct']} :speedup-x {ac['cycles']['speedup_x']} :insns-delta-pct {ac['insns']['delta_pct']} :bmiss-delta-pct {ac['bmiss']['delta_pct']} :ns-delta-pct {ac['ns']['delta_pct']} :mw-approx-p-one-sided {ac['cycles']['p_one_sided']:.3e} :cliffs-delta {ac['cycles']['cliffs_delta']}}}",
+        f"    :boundary-bonus  {{:cycles-base {bb['cycles']['median_baseline']:.2f} :cycles-opt {bb['cycles']['median_candidate']:.2f} :cycle-reduction-pct {bb['cycles']['cycle_reduction_pct']} :speedup-x {bb['cycles']['speedup_x']} :insns-delta-pct {bb['insns']['delta_pct']} :bmiss-delta-pct {bb['bmiss']['delta_pct']} :ns-delta-pct {bb['ns']['delta_pct']} :mw-approx-p-one-sided {bb['cycles']['p_one_sided']:.3e} :cliffs-delta {bb['cycles']['cliffs_delta']}}}}}",
+        " :posthoc-grid-projection",
         "   {" + " ".join(f":{k[0]}-{k[1]} \"{v['id']}\"" for k, v in archive.items()) + "}",
-        " :action :ready-for-varv-approval}",
+        " :action :human-review-required-bounded-proof}",
     ]
     (RESULTS_DIR / "morning_receipt.edn").write_text("\n".join(edn_lines) + "\n")
 
     md = [
-        "# SLIP Morning Proof & Speedup Receipt",
+        "# SLIP Prototype B — Pre-Generated Ablation Sweep Receipt",
         "",
-        f"- **Target Kernel:** `projects/malm/lib/alg/fuzzy_core.malm`",
-        f"- **Champion Candidate:** `{champion['id']}` — {champion['desc']}",
-        f"- **Hardware:** Apple M1 Air (J313), Pinned Firestorm P-Core **CPU 4**, `apple_firestorm_pmu` (type {summary['baseline_meta']['pmu_type']}), 30 trials/workload",
-        f"- **Gödel Gate:** **PROVED** (Z3 equiv: `{gate['total_z3_ms']} ms`, rlimit `{gate['total_rlimit']}`, `malm verify`: `{gate['malm_verify_ms']} ms`, runtime checksum: **100% bit-exact**)",
-        f"- **Broken Mutants Blocked Pre-Compile:** `{len(rejected)}/{len(rejected)}` (100% caught by Z3 with concrete counterexamples)",
+        f"- **Search Mode:** Pre-generated 22-candidate ablation sweep (hand-authored gene matrix; NOT autonomous MAP-Elites evolution)",
+        f"- **Target Kernel:** `{REL_TARGET}` (pre-`oxzwoknn` baseline; note `fuzzy_core.malm` has 0 production callers — `skal` uses `lib/ds/fuzzy.zig`)",
+        f"- **Top Hand-Authored Combo:** `{best['id']}` — {best['desc']}",
+        f"- **Hardware:** Apple M1 Air (J313), Pinned Firestorm P-Core **CPU {meta.get('cpu', 4)}**, PMU type `{meta.get('pmu_type', 11)}`, `-O ReleaseFast`, 30 in-process trials/workload (see `results/calibration_summary.json` for `-O ReleaseSafe` + `noinline` + 2,935 real paths + 10-layout A/A calibration!)",
+        f"- **Gödel Gate Scope:** **`{gate['overall_proof_scope'].upper()}`** (`unconditional={gate['unconditional']}`, `unbounded_loop_proof={gate['unbounded_loop_proof']}`; per-fn: `{gate['per_fn_scope']}`; Z3 equiv `{gate['total_z3_ms']} ms`, rlimit `{gate['total_rlimit']}`, `malm verify` `{gate['malm_verify_ms']} ms`, runtime checksum verified: `{best.get('runtime_checksum_verified')}`)",
+        f"- **Broken Mutants Blocked Pre-Compile:** `{len(rejected)}/{len(rejected)}`",
         "",
-        "## Champion Hardware PMU Results (30 Trials, Mann-Whitney U Gate $p < 0.001$)",
+        "## Hardware PMU Deltas (`ReleaseFast`, Fixed 64x16 Corpus; Negative Δ = Fewer / Better)",
         "",
-        "| Workload | Base Cyc/op | Opt Cyc/op | Cycle Speedup | Insns Δ | Branch Miss Δ | Wall ns Δ | Mann-Whitney $p$ | Cliff's $\\delta$ |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Workload | Base Cyc/op | Opt Cyc/op | Cycle Reduction | Speedup | Insns Δ | Branch Miss Δ | Wall ns Δ | MW approx $p$ | Cliff's $\\delta$ |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for wname in ["score_subseq_ci", "is_subseq_ci", "ascii_class", "boundary_bonus"]:
-        cs = champion["stats"][wname]
+        cs = best["stats"][wname]
         md.append(
             f"| `{wname}` | {cs['cycles']['median_baseline']:.2f} | {cs['cycles']['median_candidate']:.2f} "
-            f"| **{cs['cycles']['speedup_pct']:+.2f}%** | {cs['insns']['speedup_pct']:+.2f}% "
-            f"| {cs['bmiss']['speedup_pct']:+.2f}% | {cs['ns']['speedup_pct']:+.2f}% "
-            f"| `{cs['cycles']['p_one_sided']:.2e}` | `{cs['cycles']['cliffs_delta']:+.3f}` |"
+            f"| **{cs['cycles']['cycle_reduction_pct']:+.2f}%** | {cs['cycles']['speedup_x']:.2f}x "
+            f"| {cs['insns']['delta_pct']:+.2f}% | {cs['bmiss']['delta_pct']:+.2f}% "
+            f"| {cs['ns']['delta_pct']:+.2f}% | `{cs['cycles']['p_one_sided']:.2e}` | `{cs['cycles']['cliffs_delta']:+.3f}` |"
         )
     md += [
         "",
@@ -1120,9 +1186,9 @@ def emit_morning_receipts(summary, champion, rejected, survivors, archive):
 
     md += [
         "",
-        "## MAP-Elites Archive (2D Footprint × Branch Density)",
+        "## Post-Hoc 2D Grid Projection (ELF Footprint x Branch Density — Not Used for Parent Selection)",
         "",
-        "| Niche Cell | Elite ID | Code+ROData Bytes | `score_subseq_ci` Speedup | `ascii_class` Speedup |",
+        "| Niche Cell | Best Candidate | Code+ROData Bytes | `score_subseq_ci` Cyc Red | `ascii_class` Cyc Red |",
         "|---|---|---:|---:|---:|",
     ]
     for (sb, bb_cell), r in sorted(archive.items()):
@@ -1131,8 +1197,8 @@ def emit_morning_receipts(summary, champion, rejected, survivors, archive):
         else:
             md.append(
                 f"| `{sb} / {bb_cell}` | `{r['id']}` | {r['eval']['code_bytes']['total_bytes']} B "
-                f"| {r['stats']['score_subseq_ci']['cycles']['speedup_pct']:+.2f}% "
-                f"| {r['stats']['ascii_class']['cycles']['speedup_pct']:+.2f}% |"
+                f"| {r['stats']['score_subseq_ci']['cycles']['cycle_reduction_pct']:+.2f}% "
+                f"| {r['stats']['ascii_class']['cycles']['cycle_reduction_pct']:+.2f}% |"
             )
     (RESULTS_DIR / "morning_receipt.md").write_text("\n".join(md) + "\n")
 

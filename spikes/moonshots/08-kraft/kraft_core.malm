@@ -1,6 +1,10 @@
-;; KRAFT Prototype D (Bonus Z3-Verified Kernel) — One-shot continuation linearity,
-;; constructive-trace early-cutoff admissibility, durable journal replay safety,
-;; and Haxl wave / FastCDC delta bounds. Verified via Malm + Z3 4.13.0.
+;; KRAFT Prototype D (Audit-Revised Z3-Verified Guard Kernels) —
+;; Small bounded decision guards verified universally via Malm + Z3 4.13.0:
+;;   1-2. CompCertFX affine one-shot continuation guard & step
+;;   3.   Exact store cache-hit guard (M1 fix: binds manifest impl-hash == trace impl-hash!)
+;;   4.   Two-phase intent + idempotency-key durable dispatch guard (M5 fix!)
+;;   5-6. Linear RTT & FastCDC byte conservation arithmetic bounds
+;; Note: These prove isolated decision guards (NOT whole-system runtime equivalence).
 
 (defmacro implies [a b]
   (list 'or (list 'not a) b))
@@ -11,9 +15,14 @@
 (defconst ^u8 cont-finished 3u8)
 (defconst ^u8 cont-err-double-resume 255u8)
 
-(defconst ^u8 act-execute 1u8)
+(defconst ^u8 row-none 0u8)
+(defconst ^u8 row-pending 1u8)
+(defconst ^u8 row-committed 2u8)
+
+(defconst ^u8 act-write-intent-and-exec 1u8)
 (defconst ^u8 act-replay 2u8)
-(defconst ^u8 act-abort-divergence 3u8)
+(defconst ^u8 act-reconcile-idempotent 3u8)
+(defconst ^u8 act-abort-divergence 4u8)
 
 ;; 1. CompCertFX One-Shot Affine Continuation Guard
 (defn ^:total ^bool cont-can-resume
@@ -40,53 +49,66 @@
     cont-resumed
     cont-err-double-resume))
 
-;; 3. Constructive-Trace Early-Cutoff Soundness Gate
-;;    Notice: impl-hash is intentionally NOT an input — only external signed ABI hashes!
-(defn ^:total ^bool trace-cutoff-hit
+;; 3. Exact Store Cache-Hit Guard (M1 Fix: verifies manifest-impl == trace-impl AND dep-abi!)
+;;    Prevents M1 cache poisoning where overwriting [node abi-hash] returns r1 for an r0 build!
+(defn ^:total ^bool trace-cache-hit-exact
   [^bool manifest-sig-ok
    ^u64 cur-recipe ^u64 rec-recipe
-   ^u64 cur-dep1-abi ^u64 rec-dep1-abi
-   ^u64 cur-dep2-abi ^u64 rec-dep2-abi
-   ^u64 cur-dyn-flag ^u64 rec-dyn-flag]
-  {:ensures {:sound-cutoff
-             (= % (and manifest-sig-ok
-                       (= cur-recipe rec-recipe)
-                       (= cur-dep1-abi rec-dep1-abi)
-                       (= cur-dep2-abi rec-dep2-abi)
-                       (= cur-dyn-flag rec-dyn-flag)))}}
+   ^u64 cur-dep-abi ^u64 rec-dep-abi
+   ^u64 cur-dyn-flag ^u64 rec-dyn-flag
+   ^u64 manifest-impl-hash ^u64 trace-impl-hash]
+  {:ensures {:exact-impl-bound
+             (and (implies % (= manifest-impl-hash trace-impl-hash))
+                  (= % (and manifest-sig-ok
+                            (= cur-recipe rec-recipe)
+                            (= cur-dep-abi rec-dep-abi)
+                            (= cur-dyn-flag rec-dyn-flag)
+                            (= manifest-impl-hash trace-impl-hash))))}}
   (if (not manifest-sig-ok)
     false
     (if (not (= cur-recipe rec-recipe))
       false
-      (if (not (= cur-dep1-abi rec-dep1-abi))
+      (if (not (= cur-dep-abi rec-dep-abi))
         false
-        (if (not (= cur-dep2-abi rec-dep2-abi))
+        (if (not (= cur-dyn-flag rec-dyn-flag))
           false
-          (= cur-dyn-flag rec-dyn-flag))))))
+          (= manifest-impl-hash trace-impl-hash))))))
 
-;; 4. Durable SQLite WAL Replay Dispatcher (Zero Duplicate Effect Execution)
-(defn ^:total ^u8 journal-dispatch
-  [^bool has-committed-row
+;; 4. Two-Phase Intent + Idempotency-Key Durable Replay Dispatcher (M5 Fix!)
+(defn ^:total ^u8 twophase-journal-dispatch
+  [^u8 row-state
    ^u64 cur-op-tag ^u64 rec-op-tag
-   ^u64 cur-args-hash ^u64 rec-args-hash]
-  {:ensures {:zero-dup-exec
-             (and (implies has-committed-row (not (= % act-execute)))
-                  (implies (not has-committed-row) (= % act-execute))
-                  (implies (and has-committed-row
+   ^u64 cur-args-hash ^u64 rec-args-hash
+   ^u64 cur-idem-key ^u64 rec-idem-key]
+  {:ensures {:safe-twophase-dispatch
+             (and (implies (= row-state row-none)
+                           (= % act-write-intent-and-exec))
+                  (implies (and (= row-state row-committed)
                                 (= cur-op-tag rec-op-tag)
                                 (= cur-args-hash rec-args-hash))
                            (= % act-replay))
-                  (implies (and has-committed-row
-                                (or (not (= cur-op-tag rec-op-tag))
-                                    (not (= cur-args-hash rec-args-hash))))
-                           (= % act-abort-divergence)))}}
-  (if (not has-committed-row)
-    act-execute
-    (if (and (= cur-op-tag rec-op-tag) (= cur-args-hash rec-args-hash))
-      act-replay
-      act-abort-divergence)))
+                  (implies (and (= row-state row-pending)
+                                (= cur-op-tag rec-op-tag)
+                                (= cur-args-hash rec-args-hash)
+                                (= cur-idem-key rec-idem-key))
+                           (= % act-reconcile-idempotent))
+                  (implies (or (= row-state row-committed) (= row-state row-pending))
+                           (not (= % act-write-intent-and-exec))))}}
+  (if (= row-state row-none)
+    act-write-intent-and-exec
+    (if (= row-state row-committed)
+      (if (and (= cur-op-tag rec-op-tag) (= cur-args-hash rec-args-hash))
+        act-replay
+        act-abort-divergence)
+      (if (= row-state row-pending)
+        (if (and (= cur-op-tag rec-op-tag)
+                 (= cur-args-hash rec-args-hash)
+                 (= cur-idem-key rec-idem-key))
+          act-reconcile-idempotent
+          act-abort-divergence)
+        act-abort-divergence))))
 
-;; 5. Haxl Applicative Wave RTT Bound (41 ms Tailscale RTT constant -> linear in QF_BV!)
+;; 5. Modelled Haxl Wave RTT Conservation Bound (linear in QF_BV at 41 ms constant)
 (defconst ^u64 tailscale-rtt-ms 41u64)
 
 (defn ^:total ^u64 wave-rtt-savings-ms

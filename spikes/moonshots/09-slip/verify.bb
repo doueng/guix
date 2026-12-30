@@ -28,6 +28,10 @@
          {"MALM_ZIG" zig
           "MALM_Z3" z3
           "MALM_QUINT" quint
+          "ZIG" zig
+          "Z3" z3
+          "SNABB" snabb-bin
+          "QUINT" quint
           "SQLITE_LIB" sqlite-lib
           "PATH" (str (fs/parent snabb-bin) ":" (fs/parent zig) ":" (fs/parent z3) ":" (fs/parent quint) ":" (System/getenv "PATH"))}))
 
@@ -46,8 +50,20 @@
   ([opts cmd]
    (apply p/sh (merge {:dir dir :extra-env base-env :continue true} opts) cmd)))
 
-(println "=== SLIP (Project 09) Verified Darwin Gödel Machine Suite ===")
-(run! {:dir repo-root}
-      [snabb-bin "-cp" (str repo-root "/projects/malm/src:" dir) (str dir "/run_equiv_stress.clj")])
-(run! {:dir repo-root} [py-bin (str dir "/run_slip_evo.py")])
+(def full-cal? (some #(= "--full-calibration" %) *command-line-args*))
+
+(println "=== SLIP (Project 09) Audited Equivalence, Contract-Safety & PMU Calibration Suite ===")
+(try
+  (run! {:dir repo-root}
+        [snabb-bin "-cp" (str repo-root "/projects/malm/src:" dir) (str dir "/run_equiv_stress.clj")])
+  (run! {:dir repo-root} [py-bin (str dir "/run_slip_evo.py")])
+  (run! {:dir repo-root}
+        (if full-cal?
+          [py-bin (str dir "/run_calibration.py")]
+          [py-bin (str dir "/run_calibration.py") "--smoke"]))
+  (finally
+    ;; Clean up compiled scratch binaries and caches so tracked tree stays clean
+    (let [work (fs/path dir "work")]
+      (when (fs/exists? work)
+        (fs/delete-tree work)))))
 (println "ALL SLIP CHECKS PASSED")

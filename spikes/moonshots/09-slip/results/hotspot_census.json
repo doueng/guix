@@ -1,0 +1,108 @@
+{
+  "experiment": "SLIP Experiment 2: Real Repo Hotspot Census & Production .malm Caller Audit",
+  "host": "Apple M1 Air (J313), Linux 7.3.7-asahi-touchid aarch64",
+  "malm_file_census": {
+    "total_non_spike_malm_files": 78,
+    "directly_imported_by_production_zig": 58,
+    "required_by_another_production_malm": 2,
+    "examples_bench_site_verify_fixtures": 11,
+    "zero_production_callers_dead_library": 7,
+    "zero_caller_files": [
+      "projects/malm/lib/alg/containers.malm",
+      "projects/malm/lib/alg/fenwick.malm",
+      "projects/malm/lib/alg/fuzzy_core.malm",
+      "projects/malm/lib/alg/lru_core.malm",
+      "projects/malm/lib/alg/radix_core.malm",
+      "projects/malm/lib/alg/top_k.malm",
+      "projects/malm/lib/snabb_bridge.malm"
+    ],
+    "skal_fuzzy_actual_implementation": "projects/malm/lib/ds/fuzzy.zig (imported by projects/skal/native/natives.zig:11)",
+    "prod_modules_with_slice_params_bounded_tier1": 14,
+    "prod_modules_with_floats": 16
+  },
+  "factd_symbol_sampling_check": {
+    "obs_sample_symbol_attr_exists_in_codebase": false,
+    "obs_db_granularity": "per-process cpu_ms (top 40 procs >= 20 MB or >= 100 ms CPU), no per-symbol PMU samples"
+  },
+  "obs_db_cpu_share": {
+    "span_utc": "2026-12-16T18:00:00Z to 2026-12-30T17:47:00Z (13.99 days)",
+    "all_14d": {
+      "total_sampled_cpu_s": 783736.9,
+      "top_groups": [
+        {"grp": "chrome", "cpu_s": 184152.7, "pct": 23.50},
+        {"grp": "snabb", "cpu_s": 95483.7, "pct": 12.18},
+        {"grp": "test", "cpu_s": 82156.9, "pct": 10.48},
+        {"grp": "varv", "cpu_s": 75472.2, "pct": 9.63},
+        {"grp": "zig", "cpu_s": 51549.8, "pct": 6.58},
+        {"grp": "agy", "cpu_s": 45867.3, "pct": 5.85},
+        {"grp": "segel", "cpu_s": 41424.9, "pct": 5.29}
+      ],
+      "prod_malm_linking_desktop_groups_pct": 6.97,
+      "prod_malm_linking_breakdown": {
+        "segel": {"cpu_s": 41424.88, "pct": 5.286},
+        "tern": {"cpu_s": 5412.48, "pct": 0.691},
+        "jjui": {"cpu_s": 4917.60, "pct": 0.627},
+        "beatdropd": {"cpu_s": 1501.30, "pct": 0.192},
+        "kaj": {"cpu_s": 370.91, "pct": 0.047},
+        "biogate": {"cpu_s": 290.51, "pct": 0.037},
+        "skal": {"cpu_s": 202.70, "pct": 0.026},
+        "obs-sampler": {"cpu_s": 45.81, "pct": 0.006},
+        "ane-d": {"cpu_s": 21.92, "pct": 0.003},
+        "roder": {"cpu_s": 10.09, "pct": 0.001}
+      }
+    },
+    "last_7d": {
+      "total_sampled_cpu_s": 427610.8,
+      "prod_malm_linking_desktop_groups_pct": 4.72,
+      "segel_pct": 2.897,
+      "tern_pct": 1.073,
+      "jjui_pct": 0.521,
+      "skal_pct": 0.016,
+      "kaj_pct": 0.008
+    },
+    "last_24h": {
+      "total_sampled_cpu_s": 38265.3,
+      "prod_malm_linking_desktop_groups_pct": 4.04,
+      "segel_pct": 2.917,
+      "beatdropd_pct": 0.922,
+      "skal_pct": 0.046,
+      "tern_pct": 0.041,
+      "jjui_pct": 0.021,
+      "kaj_pct": 0.005
+    }
+  },
+  "segel_malm_share_bound": {
+    "facts_24h_frame_count": 46434,
+    "facts_24h_mean_frame_draw_us": 511.0,
+    "facts_24h_min_frame_draw_us": 52,
+    "facts_24h_max_frame_draw_us": 95366,
+    "segel_bench_releasesafe_malm_us": {
+      "scene/frame-damage": 0.040,
+      "clip/glass-cut-3": 0.088,
+      "clip/glass-cut-12": 0.729,
+      "scene/frame-p99": 0.838,
+      "scene/relayout-24": 1.372
+    },
+    "inferred_malm_share_of_segel_frame_pct_upper_bound": 0.4,
+    "inferred_malm_share_of_laptop_cpu_pct": "0.01-0.05 (upper bound from segel 2.9-5.3% x <=0.4% frame share)"
+  },
+  "standalone_pierre_diff_ansi_releasesafe_perf": {
+    "event": "apple_firestorm_pmu/cycles/u",
+    "samples": 796,
+    "lost_samples": 0,
+    "approx_cycles": 400440909,
+    "malm_symbols_total_pct": 46.43,
+    "top_symbols": [
+      {"symbol": "main.paintLine", "pct": 34.51, "malm": false},
+      {"symbol": "syntax_core_malm.m_next_token_12", "pct": 24.21, "malm": true},
+      {"symbol": "syntax_core_malm.m_is_lisp_delim_5", "pct": 18.54, "malm": true},
+      {"symbol": "array_list.Aligned(u8,null).ensureTotalCapacity", "pct": 8.87, "malm": false},
+      {"symbol": "compiler_rt.fastMemset", "pct": 4.69, "malm": false},
+      {"symbol": "main.formatDiff", "pct": 2.89, "malm": false},
+      {"symbol": "syntax_core_malm.m_scan_string_10", "pct": 2.40, "malm": true},
+      {"symbol": "compiler_rt.memcpy.memcpyFast", "pct": 2.39, "malm": false},
+      {"symbol": "diff_core_malm.m_intraline_bounds_4", "pct": 1.28, "malm": true}
+    ],
+    "laptop_14d_cpu_share_pct": 0.0
+  }
+}

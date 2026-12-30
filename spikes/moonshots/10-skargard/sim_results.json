@@ -1,98 +1,146 @@
 {
-  "captp_eu_tailscale_35ms": {
-    "regime": "35ms +/- 10ms @ 100Mbps",
+  "captp_guix_builder_tailscale_45ms_model": {
+    "evidence_tag": "I/H (modelled; crypto timings [M] from skargard_bench.zig)",
+    "regime": "Measured guix-builder Tailscale RTT (44.91ms +/- 1.11ms [M ping], 100Mbps [H])",
     "trials": 1000,
     "naive_4rtt": {
-      "min_ms": 112.318,
-      "p50_ms": 144.216,
-      "p95_ms": 161.865,
-      "p99_ms": 169.612,
-      "max_ms": 174.654,
-      "mean_ms": 143.981
+      "min_ms": 176.633,
+      "p50_ms": 183.651,
+      "p95_ms": 187.534,
+      "p99_ms": 189.238,
+      "max_ms": 190.348,
+      "mean_ms": 183.599
+    },
+    "session_4rtt": {
+      "min_ms": 175.336,
+      "p50_ms": 182.353,
+      "p95_ms": 186.236,
+      "p99_ms": 187.941,
+      "max_ms": 189.05,
+      "mean_ms": 182.302
     },
     "captp_1rtt": {
-      "min_ms": 27.722,
-      "p50_ms": 37.812,
-      "p95_ms": 46.376,
-      "p99_ms": 47.35,
-      "max_ms": 47.674,
-      "mean_ms": 37.671
+      "min_ms": 45.334,
+      "p50_ms": 47.554,
+      "p95_ms": 49.438,
+      "p99_ms": 49.652,
+      "max_ms": 49.724,
+      "mean_ms": 47.523
     },
-    "speedup_p50": 3.81,
-    "saved_ms_p50": 106.404,
-    "crypto_ms_naive": 1.025,
-    "crypto_ms_captp": 0.597,
-    "crypto_pct_of_captp_p50": 1.58,
+    "speedup_vs_naive_p50": 3.86,
+    "speedup_vs_session4_p50": 3.83,
+    "saved_ms_vs_session4_p50": 134.799,
+    "crypto_ms_captp_cached": 0.529,
+    "crypto_ms_captp_wire": 0.632,
+    "crypto_pct_of_captp_p50": 1.11,
     "wire_bytes_naive_cached": 22865,
+    "wire_bytes_session4_cached": 12346,
     "wire_bytes_captp_cached": 11706,
-    "wire_bytes_naive_uncached": 32625,
     "wire_bytes_captp_uncached": 15610,
-    "ser_ms_captp_cached": 0.936,
-    "ser_ms_captp_uncached": 1.249,
-    "ref_chain_3hop_verify_ms": 0.487
+    "ref_chain_3hop_full_ms": 0.504,
+    "ref_chain_3hop_cached_ms": 0.313
   },
-  "captp_mobile_lte_120ms": {
-    "regime": "120ms +/- 25ms @ 10Mbps",
+  "captp_mobile_lte_120ms_model": {
+    "evidence_tag": "I/H (modelled; crypto timings [M] from skargard_bench.zig)",
+    "regime": "Hypothetical Mobile/Travel LTE (120ms +/- 25ms [H], 10Mbps [H])",
     "trials": 1000,
     "naive_4rtt": {
-      "min_ms": 421.251,
-      "p50_ms": 500.997,
-      "p95_ms": 545.12,
-      "p99_ms": 564.488,
-      "max_ms": 577.092,
-      "mean_ms": 500.409
+      "min_ms": 421.212,
+      "p50_ms": 500.958,
+      "p95_ms": 545.081,
+      "p99_ms": 564.448,
+      "max_ms": 577.053,
+      "mean_ms": 500.369
+    },
+    "session_4rtt": {
+      "min_ms": 412.34,
+      "p50_ms": 492.087,
+      "p95_ms": 536.21,
+      "p99_ms": 555.577,
+      "max_ms": 568.181,
+      "mean_ms": 491.498
     },
     "captp_1rtt": {
-      "min_ms": 106.207,
-      "p50_ms": 131.434,
-      "p95_ms": 152.842,
-      "p99_ms": 155.279,
-      "max_ms": 156.088,
-      "mean_ms": 131.08
+      "min_ms": 106.139,
+      "p50_ms": 131.366,
+      "p95_ms": 152.774,
+      "p99_ms": 155.211,
+      "max_ms": 156.021,
+      "mean_ms": 131.012
     },
-    "speedup_p50": 3.81,
-    "saved_ms_p50": 369.563,
-    "crypto_ms_naive": 1.025,
-    "crypto_ms_captp": 0.597,
-    "crypto_pct_of_captp_p50": 0.45,
+    "speedup_vs_naive_p50": 3.81,
+    "speedup_vs_session4_p50": 3.75,
+    "saved_ms_vs_session4_p50": 360.721,
+    "crypto_ms_captp_cached": 0.529,
+    "crypto_ms_captp_wire": 0.632,
+    "crypto_pct_of_captp_p50": 0.4,
     "wire_bytes_naive_cached": 22865,
+    "wire_bytes_session4_cached": 12346,
     "wire_bytes_captp_cached": 11706,
-    "wire_bytes_naive_uncached": 32625,
     "wire_bytes_captp_uncached": 15610,
-    "ser_ms_captp_cached": 9.365,
-    "ser_ms_captp_uncached": 12.488,
-    "ref_chain_3hop_verify_ms": 0.487
+    "ref_chain_3hop_full_ms": 0.504,
+    "ref_chain_3hop_cached_ms": 0.313
   },
-  "flight_partition_10h": {
+  "flight_partition_10h_model": {
+    "evidence_tag": "I/H (deterministic Python model with HMAC-SHA256 signatures; real Ed25519+ML-DSA-65 is in skargard_bench.zig)",
     "pre_flight_burst_authorized": true,
+    "partitioned_m1_pre_sync_accepted_before_ttl": true,
+    "partitioned_m1_pre_sync_reason": "AUTHORIZED",
     "offline_m1_ops": 25,
     "concurrent_iphone_ops": 18,
     "total_honest_ops_preserved": 43,
     "socratic_fsrs_reviews_preserved": 22,
     "second_brain_unique_items": 7,
     "virke_facts_preserved": 5,
-    "poison_ops_rejected": 1,
-    "poison_reject_reason": "ANCESTOR_REVOKED(cap=20)",
+    "poison_ops_rejected": 2,
+    "poison_reject_details": [
+      [
+        "burst-poison-0",
+        "ANCESTOR_REVOKED(cap=20)"
+      ],
+      [
+        "burst-spoof-m1",
+        "INVALID_OP_SIGNATURE"
+      ]
+    ],
     "converged_all_honest_nodes": true,
-    "converged_state_root_sha256": "4942f2f26189d987f2cbec56107bf8a591f331d1b6f8d499d5c4321906da6477",
-    "revocation_tombstone_epoch": 2,
+    "converged_state_root_sha256": "3de7f3a7d55bab98936eae6f236139cbf3f66b203f544ed6d76b7b195cdecd53",
+    "routine_tombstone_root_fence_epoch": 1,
     "sync_m1_delta_on_landing": {
-      "new_certs": 4,
-      "new_revs": 1,
-      "new_ops": 19
+      "new_certs": 0,
+      "rejected_certs": 0,
+      "new_revs": 2,
+      "new_ops": 20
     },
-    "attacks_tested": 6,
-    "attacks_rejected": 6,
+    "attacks_tested": 11,
+    "attacks_rejected": 11,
+    "distinct_attack_rejection_reasons": [
+      "ANCESTOR_REVOKED(cap=15)",
+      "ANCESTOR_REVOKED(cap=20)",
+      "BURST_FORBIDDEN_RIGHT",
+      "BURST_FORBIDDEN_SCOPE",
+      "BURST_TTL_EXCEEDED",
+      "INVALID_CERT_SIGNATURE",
+      "PARENT_LACKS_DELEGATE",
+      "SCOPE_PREFIX_ESCALATION",
+      "TIER_ESCALATION",
+      "TTL_EXPIRED_OR_NOT_YET_VALID"
+    ],
     "attack_results": [
-      {
-        "attack": "post_revocation_rpc",
-        "accepted": false,
-        "reason": "ANCESTOR_REVOKED(cap=20)"
-      },
       {
         "attack": "rights_escalation_crdt_sync",
         "accepted": false,
         "reason": "BURST_FORBIDDEN_RIGHT"
+      },
+      {
+        "attack": "scope_mask_second_brain_on_burst",
+        "accepted": false,
+        "reason": "BURST_FORBIDDEN_SCOPE"
+      },
+      {
+        "attack": "scope_prefix_widening",
+        "accepted": false,
+        "reason": "SCOPE_PREFIX_ESCALATION"
       },
       {
         "attack": "ttl_extension_attack",
@@ -102,19 +150,44 @@
       {
         "attack": "tier_escalation_to_personal",
         "accepted": false,
+        "reason": "TIER_ESCALATION"
+      },
+      {
+        "attack": "forged_root_signature",
+        "accepted": false,
+        "reason": "INVALID_CERT_SIGNATURE"
+      },
+      {
+        "attack": "non_delegatable_burst_subdelegate",
+        "accepted": false,
+        "reason": "PARENT_LACKS_DELEGATE"
+      },
+      {
+        "attack": "post_revocation_rpc_builder",
+        "accepted": false,
         "reason": "ANCESTOR_REVOKED(cap=20)"
       },
       {
         "attack": "cascading_subdelegation_launder",
         "accepted": false,
+        "reason": "ANCESTOR_REVOKED(cap=15)"
+      },
+      {
+        "attack": "post_flight_stale_replay_to_m1_at_t_atk",
+        "accepted": false,
         "reason": "ANCESTOR_REVOKED(cap=20)"
       },
       {
-        "attack": "post_flight_stale_replay_to_m1",
+        "attack": "post_flight_stale_replay_to_m1_at_t_land",
         "accepted": false,
-        "reason": "ANCESTOR_REVOKED(cap=20)"
+        "reason": "TTL_EXPIRED_OR_NOT_YET_VALID"
       }
     ],
+    "emergency_root_fence_test": {
+      "node_root_fence_epoch": 2,
+      "epoch1_builder_accepted": false,
+      "reason": "ROOT_FENCE_STALE(cap=1<node=2)"
+    },
     "clock_skew_probe": {
       "drift_seconds": -900,
       "real_past_expiry_seconds": 300,

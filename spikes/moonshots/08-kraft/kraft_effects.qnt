@@ -1,97 +1,143 @@
 // -*- mode: quint; -*-
-// KRAFT Prototype C — Formal Specification of Composition-Addressed Early Cutoff,
-// One-Shot Algebraic Effect Linearity, and Durable Crash-Resume Idempotency.
+// KRAFT Prototype C (Audit-Revised) — Formal Model of:
+//   1. Store A-B-A Revert Soundness & Boundary Separation (DylibAbi vs SourceModule)
+//   2. One-Shot Affine Continuation Linearity
+//   3. Non-Atomic Crash-Between-Exec-and-Commit (Naive At-Least-Once Refutation)
+//      vs Two-Phase Intent + Idempotency-Key Durable Recovery
+//
+// Checked with BOTH `quint verify` (bounded model checking) and `quint run`
+// (randomized simulation — NOT a proof).
 module kraft_effects {
-  pure val Nodes = Set("virke", "malm", "segel", "tern", "image")
-  pure val DownstreamOfVirke = Set("malm", "segel", "tern", "image")
-  pure val WorkflowSteps = 0.to(5)
+  pure val Nodes = Set("virke_so", "malm_so", "segel", "image")
+  pure val WorkflowSteps = 0.to(3)
 
   pure def deps(n: str): Set[str] =
-    if (n == "virke") Set()
-    else if (n == "malm") Set("virke")
-    else if (n == "segel") Set("virke", "malm")
-    else if (n == "tern") Set("virke", "malm")
-    else Set("segel", "tern") // image
+    if (n == "virke_so") Set()
+    else if (n == "malm_so") Set("virke_so")
+    else if (n == "segel") Set("virke_so", "malm_so")
+    else Set("segel") // image
 
-  type Trace = {
+  // Soundness boundary rule (C1 fix):
+  //   - "virke_so" models a Zig source module ONLY if treated conservatively (impl-keyed),
+  //     OR a binary .so/dylib when ABI-keyed. Here we explicitly model BOTH:
+  //     - "virke_so" is a binary .so/dylib boundary (ABI-keyed early cutoff is sound)
+  //     - "malm_so" -> "segel" is also a binary .so/dylib boundary (malm emit-dylib)
+  //     - "segel" -> "image" binds segel's exact builtImpl (source/whole-binary packaging)
+  pure def isBinaryAbiBoundary(dep: str): bool =
+    dep == "virke_so" or dep == "malm_so"
+
+  type TraceKey = {
+    node: str,
     srcImpl: int,
     srcAbi: int,
-    depAbis: str -> int,
+    depKeys: str -> int,
+  }
+
+  type Manifest = {
     outAbi: int,
     outImpl: int,
+    depKeys: str -> int,
   }
 
   type ContStatus = Suspended | Resumed | Finished
   type ErrKind = Ok | ErrDoubleResume
 
-  // --- Composition-Addressed Store & Constructive Trace State ---
-  var srcImpl: str -> int
-  var srcAbi: str -> int
-  var builtImpl: str -> int        // CAS blob IDs (1000+) — decoupled from ABI
-  var builtAbi: str -> int         // External signed interface manifest ABI IDs (1..999)
-  var traces: str -> Trace
+  // --- 1. Composition-Addressed Store (M1 Fixed: manifests keyed by (node, implId)) ---
+  var srcImpl: str -> int            // current source impl revision (can increment OR revert A-B-A!)
+  var srcAbi: str -> int             // current source ABI version (1..3)
+  var curBuiltImpl: str -> int       // active output impl ID for current sources
+  var curBuiltAbi: str -> int        // active output ABI ID for current sources
+  var manifests: (str, int) -> Manifest   // (node, implId) -> immutable manifest (NEVER overwritten!)
+  var traceCache: TraceKey -> int    // exact TraceKey -> implId (supports A-B-A revert!)
   var rebuildCount: str -> int
   var nextBlobId: int
   var cutoffHits: int
-
-  // Track pure impl-only edit window on virke to verify 0 downstream cascades
+  var revertHits: int
   var virkeImplOnlyWindow: bool
   var downstreamRebuildsInWindow: int
 
-  // --- One-Shot Algebraic Effect Continuation State ---
+  // --- 2. One-Shot Affine Continuation State ---
   var conts: int -> ContStatus
   var resumeCount: int -> int
   var nextContId: int
   var lastErr: ErrKind
 
-  // --- Durable SQLite WAL Effect Journal & Crash-Resume State ---
-  var journal: int -> int          // committed step_idx -> deterministic result hash
-  var execCount: int -> int        // physical execution count per step (must stay <= 1!)
-  var workflowStep: int            // volatile instruction pointer (wiped to 0 on crash)
-  var crashed: bool
-  var crashCount: int
-  var replayCount: int
+  // --- 3a. Naive Non-Atomic Durable Handler (M5: Crash allowed BETWEEN exec & commit!) ---
+  var naiveJournal: int -> int       // committed step -> result
+  var naiveExecCount: int -> int     // physical side-effect count per step (CAN REACH 2 on crash!)
+  var naiveStep: int                 // volatile PC
+  var naiveInFlight: int             // -1 if idle, else step executed at sink but NOT committed yet!
+  var naiveCrashed: bool
 
-  // --- Pure Predicates ---
-  pure def depAbisMatch(
-    n: str,
-    t: Trace,
-    bAbi: str -> int
-  ): bool =
-    deps(n).forall(d => bAbi.keys().contains(d) and t.depAbis.keys().contains(d) and t.depAbis.get(d) == bAbi.get(d))
+  // --- 3b. Two-Phase Intent + Idempotency-Key Durable Handler (M5 Fix!) ---
+  var tpPending: Set[int]            // Phase 1 durable SQLite intent rows (written BEFORE side effect)
+  var tpJournal: int -> int          // Phase 2 durable SQLite committed rows
+  var sinkApplied: Set[int]          // External idempotent sink dedup table (keyed by idem_key = step)
+  var sinkLogicalCount: int -> int   // Logical external side-effect applications (MUST stay <= 1!)
+  var sinkDedupHits: int             // Reconciled crash-window duplicates caught by idempotency key
+  var tpStep: int                    // volatile PC
+  var tpInFlight: int                // -1 if idle, else step executed at sink awaiting Phase-2 commit
+  var tpCrashed: bool
+  var tpCrashCount: int
+  var tpReplayCount: int
 
-  pure def nodeTraceValid(
+  // --- Pure Helpers ---
+  pure def effectiveDepKey(d: str, bAbi: str -> int, bImpl: str -> int): int =
+    if (isBinaryAbiBoundary(d)) bAbi.get(d) else bImpl.get(d)
+
+  pure def depsBuilt(n: str, bAbi: str -> int, bImpl: str -> int): bool =
+    deps(n).forall(d => bAbi.keys().contains(d) and bImpl.keys().contains(d))
+
+  pure def currentTraceKey(
     n: str,
     sImpl: str -> int,
     sAbi: str -> int,
     bAbi: str -> int,
-    trs: str -> Trace
+    bImpl: str -> int
+  ): TraceKey = {
+    node: n,
+    srcImpl: sImpl.get(n),
+    srcAbi: sAbi.get(n),
+    depKeys: deps(n).mapBy(d => effectiveDepKey(d, bAbi, bImpl)),
+  }
+
+  pure def nodeCurrentClean(
+    n: str,
+    sImpl: str -> int,
+    sAbi: str -> int,
+    bAbi: str -> int,
+    bImpl: str -> int,
+    tCache: TraceKey -> int
   ): bool =
-    trs.keys().contains(n) and
+    depsBuilt(n, bAbi, bImpl) and
+    bImpl.keys().contains(n) and
     bAbi.keys().contains(n) and
-    trs.get(n).srcImpl == sImpl.get(n) and
-    trs.get(n).srcAbi == sAbi.get(n) and
-    depAbisMatch(n, trs.get(n), bAbi)
+    val tk = currentTraceKey(n, sImpl, sAbi, bAbi, bImpl)
+    tCache.keys().contains(tk) and
+    bImpl.get(n) == tCache.get(tk)
 
-  pure def allDepsValid(
+  pure def allDepsClean(
     n: str,
     sImpl: str -> int,
     sAbi: str -> int,
     bAbi: str -> int,
-    trs: str -> Trace
+    bImpl: str -> int,
+    tCache: TraceKey -> int
   ): bool =
-    deps(n).forall(d => nodeTraceValid(d, sImpl, sAbi, bAbi, trs))
+    deps(n).forall(d => nodeCurrentClean(d, sImpl, sAbi, bAbi, bImpl, tCache))
 
   // --- Initialization ---
   action init = all {
     srcImpl' = Nodes.mapBy(_ => 1),
     srcAbi' = Nodes.mapBy(_ => 1),
-    builtImpl' = Map(),
-    builtAbi' = Map(),
-    traces' = Map(),
+    curBuiltImpl' = Map(),
+    curBuiltAbi' = Map(),
+    manifests' = Map(),
+    traceCache' = Map(),
     rebuildCount' = Nodes.mapBy(_ => 0),
     nextBlobId' = 1000,
     cutoffHits' = 0,
+    revertHits' = 0,
     virkeImplOnlyWindow' = false,
     downstreamRebuildsInWindow' = 0,
 
@@ -100,152 +146,173 @@ module kraft_effects {
     nextContId' = 0,
     lastErr' = Ok,
 
-    journal' = Map(),
-    execCount' = WorkflowSteps.mapBy(_ => 0),
-    workflowStep' = 0,
-    crashed' = false,
-    crashCount' = 0,
-    replayCount' = 0,
+    naiveJournal' = Map(),
+    naiveExecCount' = WorkflowSteps.mapBy(_ => 0),
+    naiveStep' = 0,
+    naiveInFlight' = -1,
+    naiveCrashed' = false,
+
+    tpPending' = Set(),
+    tpJournal' = Map(),
+    sinkApplied' = Set(),
+    sinkLogicalCount' = WorkflowSteps.mapBy(_ => 0),
+    sinkDedupHits' = 0,
+    tpStep' = 0,
+    tpInFlight' = -1,
+    tpCrashed' = false,
+    tpCrashCount' = 0,
+    tpReplayCount' = 0,
   }
 
-  // Keep store vars unchanged helper
   action keepStore = all {
-    srcImpl' = srcImpl,
-    srcAbi' = srcAbi,
-    builtImpl' = builtImpl,
-    builtAbi' = builtAbi,
-    traces' = traces,
-    rebuildCount' = rebuildCount,
-    nextBlobId' = nextBlobId,
-    cutoffHits' = cutoffHits,
+    srcImpl' = srcImpl, srcAbi' = srcAbi,
+    curBuiltImpl' = curBuiltImpl, curBuiltAbi' = curBuiltAbi,
+    manifests' = manifests, traceCache' = traceCache,
+    rebuildCount' = rebuildCount, nextBlobId' = nextBlobId,
+    cutoffHits' = cutoffHits, revertHits' = revertHits,
     virkeImplOnlyWindow' = virkeImplOnlyWindow,
     downstreamRebuildsInWindow' = downstreamRebuildsInWindow,
   }
 
-  // Keep continuation vars unchanged helper
   action keepConts = all {
-    conts' = conts,
-    resumeCount' = resumeCount,
-    nextContId' = nextContId,
-    lastErr' = lastErr,
+    conts' = conts, resumeCount' = resumeCount,
+    nextContId' = nextContId, lastErr' = lastErr,
   }
 
-  // Keep durable journal vars unchanged helper
-  action keepDurable = all {
-    journal' = journal,
-    execCount' = execCount,
-    workflowStep' = workflowStep,
-    crashed' = crashed,
-    crashCount' = crashCount,
-    replayCount' = replayCount,
+  action keepNaive = all {
+    naiveJournal' = naiveJournal, naiveExecCount' = naiveExecCount,
+    naiveStep' = naiveStep, naiveInFlight' = naiveInFlight,
+    naiveCrashed' = naiveCrashed,
   }
 
-  // --- Action 1: Mutate internal implementation of a node WITHOUT changing its ABI ---
+  action keepTwoPhase = all {
+    tpPending' = tpPending, tpJournal' = tpJournal,
+    sinkApplied' = sinkApplied, sinkLogicalCount' = sinkLogicalCount,
+    sinkDedupHits' = sinkDedupHits, tpStep' = tpStep,
+    tpInFlight' = tpInFlight, tpCrashed' = tpCrashed,
+    tpCrashCount' = tpCrashCount, tpReplayCount' = tpReplayCount,
+  }
+
+  // --- Store Actions (including A-B-A revert!) ---
   action mutateImplOnly(n: str): bool = all {
     Nodes.contains(n),
-    srcImpl.get(n) < 10,
+    srcImpl.get(n) < 3,
     srcImpl' = srcImpl.set(n, srcImpl.get(n) + 1),
     srcAbi' = srcAbi,
-    builtImpl' = builtImpl,
-    builtAbi' = builtAbi,
-    traces' = traces,
+    curBuiltImpl' = curBuiltImpl,
+    curBuiltAbi' = curBuiltAbi,
+    manifests' = manifests,
+    traceCache' = traceCache,
     rebuildCount' = rebuildCount,
     nextBlobId' = nextBlobId,
     cutoffHits' = cutoffHits,
-    // If all 5 nodes are already clean and we edit ONLY virke's internals, enter early-cutoff observation window!
-    virkeImplOnlyWindow' = if (n == "virke" and Nodes.forall(x => nodeTraceValid(x, srcImpl, srcAbi, builtAbi, traces)))
-                             true
-                           else if (n != "virke")
-                             false
-                           else
-                             virkeImplOnlyWindow,
-    downstreamRebuildsInWindow' = if (n == "virke" and Nodes.forall(x => nodeTraceValid(x, srcImpl, srcAbi, builtAbi, traces)))
-                                    0
-                                  else
-                                    downstreamRebuildsInWindow,
-    keepConts,
-    keepDurable,
+    revertHits' = revertHits,
+    virkeImplOnlyWindow' =
+      if (n == "virke_so" and Nodes.forall(x => nodeCurrentClean(x, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl, traceCache)))
+        true
+      else if (n != "virke_so") false
+      else virkeImplOnlyWindow,
+    downstreamRebuildsInWindow' =
+      if (n == "virke_so" and Nodes.forall(x => nodeCurrentClean(x, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl, traceCache)))
+        0
+      else downstreamRebuildsInWindow,
+    keepConts, keepNaive, keepTwoPhase,
   }
 
-  // --- Action 2: Breaking ABI mutation (bumps both impl and external interface ABI) ---
-  action mutateAbi(n: str): bool = all {
+  // A-B-A revert action: roll a node back to revision 1 (exposes M1 bug if manifests keyed by abi!)
+  action revertImplTo1(n: str): bool = all {
     Nodes.contains(n),
-    srcAbi.get(n) < 10,
-    srcImpl.get(n) < 10,
-    srcImpl' = srcImpl.set(n, srcImpl.get(n) + 1),
-    srcAbi' = srcAbi.set(n, srcAbi.get(n) + 1),
-    builtImpl' = builtImpl,
-    builtAbi' = builtAbi,
-    traces' = traces,
+    srcImpl.get(n) > 1,
+    srcImpl' = srcImpl.set(n, 1),
+    srcAbi' = srcAbi,
+    curBuiltImpl' = curBuiltImpl,
+    curBuiltAbi' = curBuiltAbi,
+    manifests' = manifests,
+    traceCache' = traceCache,
     rebuildCount' = rebuildCount,
     nextBlobId' = nextBlobId,
     cutoffHits' = cutoffHits,
+    revertHits' = revertHits,
     virkeImplOnlyWindow' = false,
     downstreamRebuildsInWindow' = 0,
-    keepConts,
-    keepDurable,
+    keepConts, keepNaive, keepTwoPhase,
   }
 
-  // --- Action 3: Constructive-Trace Check / Early Cutoff / Rebuild ---
+  action mutateAbi(n: str): bool = all {
+    Nodes.contains(n),
+    srcAbi.get(n) < 3,
+    srcImpl.get(n) < 3,
+    srcImpl' = srcImpl.set(n, srcImpl.get(n) + 1),
+    srcAbi' = srcAbi.set(n, srcAbi.get(n) + 1),
+    curBuiltImpl' = curBuiltImpl,
+    curBuiltAbi' = curBuiltAbi,
+    manifests' = manifests,
+    traceCache' = traceCache,
+    rebuildCount' = rebuildCount,
+    nextBlobId' = nextBlobId,
+    cutoffHits' = cutoffHits,
+    revertHits' = revertHits,
+    virkeImplOnlyWindow' = false,
+    downstreamRebuildsInWindow' = 0,
+    keepConts, keepNaive, keepTwoPhase,
+  }
+
   action buildOrCutoff(n: str): bool = all {
     Nodes.contains(n),
-    allDepsValid(n, srcImpl, srcAbi, builtAbi, traces),
-    if (nodeTraceValid(n, srcImpl, srcAbi, builtAbi, traces))
-      // Early cutoff / constructive trace hit! Zero rebuild!
+    allDepsClean(n, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl, traceCache),
+    val tk = currentTraceKey(n, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl)
+    if (traceCache.keys().contains(tk))
+      // Cache hit (either unchanged early cutoff OR A-B-A revert hit returning exact old implId!)
+      val cachedImpl = traceCache.get(tk)
+      val m = manifests.get((n, cachedImpl))
+      val wasRevert = curBuiltImpl.keys().contains(n) and curBuiltImpl.get(n) != cachedImpl
       all {
-        cutoffHits' = cutoffHits + 1,
         srcImpl' = srcImpl,
         srcAbi' = srcAbi,
-        builtImpl' = builtImpl,
-        builtAbi' = builtAbi,
-        traces' = traces,
+        curBuiltImpl' = curBuiltImpl.put(n, cachedImpl),
+        curBuiltAbi' = curBuiltAbi.put(n, m.outAbi),
+        manifests' = manifests,
+        traceCache' = traceCache,
         rebuildCount' = rebuildCount,
         nextBlobId' = nextBlobId,
+        cutoffHits' = cutoffHits + 1,
+        revertHits' = if (wasRevert) revertHits + 1 else revertHits,
         virkeImplOnlyWindow' = virkeImplOnlyWindow,
         downstreamRebuildsInWindow' = downstreamRebuildsInWindow,
       }
     else
-      // Rebuild node n, emit decoupled CAS blob (1000+) & external ABI manifest (1..999)
-      val newDepAbis = deps(n).mapBy(d => builtAbi.get(d))
-      val newTrace = {
-        srcImpl: srcImpl.get(n),
-        srcAbi: srcAbi.get(n),
-        depAbis: newDepAbis,
-        outAbi: srcAbi.get(n),
-        outImpl: nextBlobId,
-      }
+      // Cache miss -> rebuild, write immutable manifest keyed by (n, nextBlobId)!
+      val m = { outAbi: srcAbi.get(n), outImpl: nextBlobId, depKeys: tk.depKeys }
       all {
         srcImpl' = srcImpl,
         srcAbi' = srcAbi,
-        builtImpl' = builtImpl.put(n, nextBlobId),
-        builtAbi' = builtAbi.put(n, srcAbi.get(n)),
-        traces' = traces.put(n, newTrace),
+        curBuiltImpl' = curBuiltImpl.put(n, nextBlobId),
+        curBuiltAbi' = curBuiltAbi.put(n, srcAbi.get(n)),
+        manifests' = manifests.put((n, nextBlobId), m),
+        traceCache' = traceCache.put(tk, nextBlobId),
         rebuildCount' = rebuildCount.set(n, rebuildCount.get(n) + 1),
         nextBlobId' = nextBlobId + 1,
         cutoffHits' = cutoffHits,
+        revertHits' = revertHits,
         virkeImplOnlyWindow' = virkeImplOnlyWindow,
         downstreamRebuildsInWindow' =
-          if (virkeImplOnlyWindow and DownstreamOfVirke.contains(n))
+          if (virkeImplOnlyWindow and (n == "malm_so" or n == "segel"))
             downstreamRebuildsInWindow + 1
-          else
-            downstreamRebuildsInWindow,
+          else downstreamRebuildsInWindow,
       },
-    keepConts,
-    keepDurable,
+    keepConts, keepNaive, keepTwoPhase,
   }
 
-  // --- Action 4: Perform algebraic effect -> allocate suspended one-shot continuation ---
+  // --- One-Shot Continuation Actions ---
   action performEffect: bool = all {
-    nextContId < 8,
+    nextContId < 4,
     conts' = conts.put(nextContId, Suspended),
     resumeCount' = resumeCount.put(nextContId, 0),
     nextContId' = nextContId + 1,
     lastErr' = Ok,
-    keepStore,
-    keepDurable,
+    keepStore, keepNaive, keepTwoPhase,
   }
 
-  // --- Action 5: Resume continuation (CompCertFX one-shot affine guard) ---
   action resumeEffect(cid: int): bool = all {
     conts.keys().contains(cid),
     if (conts.get(cid) == Suspended)
@@ -256,18 +323,15 @@ module kraft_effects {
         lastErr' = Ok,
       }
     else
-      // Attempting a second resume is deterministically rejected!
       all {
         conts' = conts,
         resumeCount' = resumeCount,
         nextContId' = nextContId,
         lastErr' = ErrDoubleResume,
       },
-    keepStore,
-    keepDurable,
+    keepStore, keepNaive, keepTwoPhase,
   }
 
-  // --- Action 6: Complete resumed fiber ---
   action finishEffect(cid: int): bool = all {
     conts.keys().contains(cid),
     conts.get(cid) == Resumed,
@@ -275,69 +339,173 @@ module kraft_effects {
     resumeCount' = resumeCount,
     nextContId' = nextContId,
     lastErr' = Ok,
-    keepStore,
-    keepDurable,
+    keepStore, keepNaive, keepTwoPhase,
   }
 
-  // --- Action 7: Durable workflow step (SQLite WAL replay vs execute) ---
-  action durableStep: bool = all {
-    not(crashed),
-    workflowStep < 6,
-    if (journal.keys().contains(workflowStep))
-      // Replay committed effect from SQLite WAL with ZERO re-execution!
+  // --- 3a. Naive Non-Atomic Durable Handler (M5: exposes crash-between-exec-and-commit!) ---
+  action naiveReplayOrExec: bool = all {
+    not(naiveCrashed),
+    naiveInFlight == -1,
+    naiveStep < 4,
+    if (naiveJournal.keys().contains(naiveStep))
       all {
-        journal' = journal,
-        execCount' = execCount,
-        workflowStep' = workflowStep + 1,
-        crashed' = false,
-        crashCount' = crashCount,
-        replayCount' = replayCount + 1,
+        naiveJournal' = naiveJournal,
+        naiveExecCount' = naiveExecCount,
+        naiveStep' = naiveStep + 1,
+        naiveInFlight' = -1,
+        naiveCrashed' = false,
       }
     else
-      // Execute effect physically once and atomically commit to SQLite WAL
+      // Execute side effect FIRST, leaving commit for a separate step (real crash window!)
       all {
-        journal' = journal.put(workflowStep, workflowStep * 10 + 7),
-        execCount' = execCount.set(workflowStep, execCount.get(workflowStep) + 1),
-        workflowStep' = workflowStep + 1,
-        crashed' = false,
-        crashCount' = crashCount,
-        replayCount' = replayCount,
+        naiveJournal' = naiveJournal,
+        naiveExecCount' = naiveExecCount.set(naiveStep, naiveExecCount.get(naiveStep) + 1),
+        naiveStep' = naiveStep,
+        naiveInFlight' = naiveStep,
+        naiveCrashed' = false,
       },
-    keepStore,
-    keepConts,
+    keepStore, keepConts, keepTwoPhase,
   }
 
-  // --- Action 8: Hard OS process crash (wipes volatile workflowStep, preserves SQLite WAL) ---
-  action injectCrash: bool = all {
-    not(crashed),
-    crashCount < 6,
-    crashed' = true,
-    workflowStep' = 0, // volatile stack/PC lost!
-    journal' = journal, // SQLite WAL survives!
-    execCount' = execCount,
-    crashCount' = crashCount + 1,
-    replayCount' = replayCount,
-    keepStore,
-    keepConts,
+  action naiveCommit: bool = all {
+    not(naiveCrashed),
+    naiveInFlight >= 0,
+    naiveJournal' = naiveJournal.put(naiveInFlight, naiveInFlight * 10 + 7),
+    naiveExecCount' = naiveExecCount,
+    naiveStep' = naiveInFlight + 1,
+    naiveInFlight' = -1,
+    naiveCrashed' = false,
+    keepStore, keepConts, keepTwoPhase,
   }
 
-  // --- Action 9: Fresh process restart after crash ---
-  action restartAfterCrash: bool = all {
-    crashed,
-    crashed' = false,
-    workflowStep' = 0,
-    journal' = journal,
-    execCount' = execCount,
-    crashCount' = crashCount,
-    replayCount' = replayCount,
-    keepStore,
-    keepConts,
+  action naiveCrashAndRestart: bool = all {
+    not(naiveCrashed),
+    // SIGKILL can fire even while naiveInFlight >= 0 (between exec and commit!)
+    naiveJournal' = naiveJournal,
+    naiveExecCount' = naiveExecCount,
+    naiveStep' = 0,
+    naiveInFlight' = -1,
+    naiveCrashed' = false,
+    keepStore, keepConts, keepTwoPhase,
   }
 
-  // --- Combined Nondeterministic Step (biased to pick buildable nodes so DAG builds deeply) ---
+  // --- 3b. Two-Phase Intent + Idempotency-Key Durable Handler (M5 Fix!) ---
+  action tpStepReplayOrIntent: bool = all {
+    not(tpCrashed),
+    tpInFlight == -1,
+    tpStep < 4,
+    if (tpJournal.keys().contains(tpStep))
+      // Already Phase-2 committed -> replay from SQLite WAL
+      all {
+        tpPending' = tpPending,
+        tpJournal' = tpJournal,
+        sinkApplied' = sinkApplied,
+        sinkLogicalCount' = sinkLogicalCount,
+        sinkDedupHits' = sinkDedupHits,
+        tpStep' = tpStep + 1,
+        tpInFlight' = -1,
+        tpCrashed' = false,
+        tpCrashCount' = tpCrashCount,
+        tpReplayCount' = tpReplayCount + 1,
+      }
+    else if (not(tpPending.contains(tpStep)))
+      // Phase 1: durably write pending intent row BEFORE touching external sink
+      all {
+        tpPending' = tpPending.union(Set(tpStep)),
+        tpJournal' = tpJournal,
+        sinkApplied' = sinkApplied,
+        sinkLogicalCount' = sinkLogicalCount,
+        sinkDedupHits' = sinkDedupHits,
+        tpStep' = tpStep,
+        tpInFlight' = -1,
+        tpCrashed' = false,
+        tpCrashCount' = tpCrashCount,
+        tpReplayCount' = tpReplayCount,
+      }
+    else
+      // Pending intent exists: call external idempotent sink with idem_key = tpStep!
+      if (sinkApplied.contains(tpStep))
+        // Sink already applied this idem_key before a crash -> dedup, 0 duplicate logical exec!
+        all {
+          tpPending' = tpPending,
+          tpJournal' = tpJournal,
+          sinkApplied' = sinkApplied,
+          sinkLogicalCount' = sinkLogicalCount,
+          sinkDedupHits' = sinkDedupHits + 1,
+          tpStep' = tpStep,
+          tpInFlight' = tpStep,
+          tpCrashed' = false,
+          tpCrashCount' = tpCrashCount,
+          tpReplayCount' = tpReplayCount,
+        }
+      else
+        // First physical execution at external idempotent sink (still BEFORE Phase-2 commit!)
+        all {
+          tpPending' = tpPending,
+          tpJournal' = tpJournal,
+          sinkApplied' = sinkApplied.union(Set(tpStep)),
+          sinkLogicalCount' = sinkLogicalCount.set(tpStep, sinkLogicalCount.get(tpStep) + 1),
+          sinkDedupHits' = sinkDedupHits,
+          tpStep' = tpStep,
+          tpInFlight' = tpStep,
+          tpCrashed' = false,
+          tpCrashCount' = tpCrashCount,
+          tpReplayCount' = tpReplayCount,
+        },
+    keepStore, keepConts, keepNaive,
+  }
+
+  action tpCommitPhase2: bool = all {
+    not(tpCrashed),
+    tpInFlight >= 0,
+    tpPending' = tpPending.exclude(Set(tpInFlight)),
+    tpJournal' = tpJournal.put(tpInFlight, tpInFlight * 10 + 7),
+    sinkApplied' = sinkApplied,
+    sinkLogicalCount' = sinkLogicalCount,
+    sinkDedupHits' = sinkDedupHits,
+    tpStep' = tpInFlight + 1,
+    tpInFlight' = -1,
+    tpCrashed' = false,
+    tpCrashCount' = tpCrashCount,
+    tpReplayCount' = tpReplayCount,
+    keepStore, keepConts, keepNaive,
+  }
+
+  // Hard SIGKILL can fire at ANY moment: after Phase 1 intent, OR after sink exec before Phase 2 commit!
+  action tpInjectCrash: bool = all {
+    not(tpCrashed),
+    tpCrashCount < 4,
+    tpPending' = tpPending,
+    tpJournal' = tpJournal,
+    sinkApplied' = sinkApplied,
+    sinkLogicalCount' = sinkLogicalCount,
+    sinkDedupHits' = sinkDedupHits,
+    tpStep' = 0,
+    tpInFlight' = -1,
+    tpCrashed' = true,
+    tpCrashCount' = tpCrashCount + 1,
+    tpReplayCount' = tpReplayCount,
+    keepStore, keepConts, keepNaive,
+  }
+
+  action tpRestart: bool = all {
+    tpCrashed,
+    tpPending' = tpPending,
+    tpJournal' = tpJournal,
+    sinkApplied' = sinkApplied,
+    sinkLogicalCount' = sinkLogicalCount,
+    sinkDedupHits' = sinkDedupHits,
+    tpStep' = 0,
+    tpInFlight' = -1,
+    tpCrashed' = false,
+    tpCrashCount' = tpCrashCount,
+    tpReplayCount' = tpReplayCount,
+    keepStore, keepConts, keepNaive,
+  }
+
+  // --- Combined Step ---
   action step = {
-    val buildable = Nodes.filter(n => allDepsValid(n, srcImpl, srcAbi, builtAbi, traces))
-    val dirtyBuildable = buildable.filter(n => not(nodeTraceValid(n, srcImpl, srcAbi, builtAbi, traces)))
+    val buildable = Nodes.filter(n => allDepsClean(n, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl, traceCache))
     any {
       all {
         buildable.size() > 0,
@@ -345,13 +513,8 @@ module kraft_effects {
         buildOrCutoff(n),
       },
       all {
-        dirtyBuildable.size() > 0,
-        nondet n = dirtyBuildable.oneOf()
-        buildOrCutoff(n),
-      },
-      all {
         nondet n = Nodes.oneOf()
-        any { mutateImplOnly(n), mutateAbi(n) },
+        any { mutateImplOnly(n), revertImplTo1(n), mutateAbi(n) },
       },
       performEffect,
       all {
@@ -359,40 +522,72 @@ module kraft_effects {
         nondet cid = conts.keys().oneOf()
         any { resumeEffect(cid), finishEffect(cid) },
       },
-      durableStep,
-      injectCrash,
-      restartAfterCrash,
+      naiveReplayOrExec,
+      naiveCommit,
+      naiveCrashAndRestart,
+      tpStepReplayOrIntent,
+      tpCommitPhase2,
+      tpInjectCrash,
+      tpRestart,
+    }
+  }
+
+  // Dedicated per-protocol steps for fast exhaustive TLC model checking (`quint verify --backend=tlc`)
+  action naiveOnlyStep = any {
+    naiveReplayOrExec,
+    naiveCommit,
+    naiveCrashAndRestart,
+  }
+
+  action twoPhaseOnlyStep = any {
+    tpStepReplayOrIntent,
+    tpCommitPhase2,
+    tpInjectCrash,
+    tpRestart,
+  }
+
+  action storeOnlyStep = {
+    val buildable = Nodes.filter(n => allDepsClean(n, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl, traceCache))
+    any {
+      all {
+        buildable.size() > 0,
+        nondet n = buildable.oneOf()
+        buildOrCutoff(n),
+      },
+      all {
+        nondet n = Nodes.oneOf()
+        any { mutateImplOnly(n), revertImplTo1(n), mutateAbi(n) },
+      },
     }
   }
 
   // ==========================================================================
-  // Formal Safety Invariants (Verified via Quint 0.34.0)
+  // Invariants
   // ==========================================================================
 
-  // 1. Soundness of Early Cutoff: Any node passing trace validation has exact current ABI & dep ABIs.
-  val inv_sound_early_cutoff =
+  // M5 REFUTATION TARGET: Naive post-exec SQLite commit VIOLATES this invariant!
+  // (`quint verify --step=durableOnlyStep --invariant=inv_naive_no_duplicate` finds 3-step counterexample!)
+  val inv_naive_no_duplicate =
+    WorkflowSteps.forall(s => naiveExecCount.get(s) <= 1)
+
+  // 1. M1 Fixed Store Soundness: every clean node's active manifest matches its exact implId, ABI & depKeys!
+  val inv_store_exact_manifest =
     Nodes.forall(n =>
-      nodeTraceValid(n, srcImpl, srcAbi, builtAbi, traces) implies (
-        builtAbi.get(n) == srcAbi.get(n) and
-        traces.get(n).outAbi == srcAbi.get(n) and
-        deps(n).forall(d => traces.get(n).depAbis.get(d) == builtAbi.get(d))
+      nodeCurrentClean(n, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl, traceCache) implies (
+        val tk = currentTraceKey(n, srcImpl, srcAbi, curBuiltAbi, curBuiltImpl)
+        val implId = curBuiltImpl.get(n)
+        manifests.keys().contains((n, implId)) and
+        manifests.get((n, implId)).outImpl == implId and
+        manifests.get((n, implId)).outAbi == srcAbi.get(n) and
+        manifests.get((n, implId)).depKeys == tk.depKeys
       )
     )
 
-  // 2. Zero Cascading Rebuilds: During a pure impl-only edit of virke, 0 downstream nodes rebuild.
-  val inv_early_cutoff_zero_cascade =
+  // 2. Binary-ABI Boundary Zero Cascade (applies ONLY across isBinaryAbiBoundary edges!)
+  val inv_dylib_cutoff_zero_cascade =
     downstreamRebuildsInWindow == 0
 
-  // 3. External Interface Manifest Decoupling: CAS impl blobs (1000+) never collide with external ABI IDs (1..999).
-  val inv_manifest_decoupled =
-    builtImpl.keys().forall(n =>
-      builtAbi.keys().contains(n) and
-      builtImpl.get(n) >= 1000 and
-      builtAbi.get(n) < 1000 and
-      builtImpl.get(n) != builtAbi.get(n)
-    )
-
-  // 4. CompCertFX One-Shot Linearity: No continuation is EVER resumed more than once.
+  // 3. One-Shot Continuation Linearity
   val inv_one_shot_linear =
     conts.keys().forall(c =>
       resumeCount.get(c) <= 1 and
@@ -400,106 +595,90 @@ module kraft_effects {
       (conts.get(c) == Resumed implies resumeCount.get(c) == 1)
     )
 
-  // 5. Durable Crash-Resume Idempotency: Across arbitrary crashes/restarts, NO effect executes twice!
-  val inv_no_duplicate_effect_exec =
+  // 4. Two-Phase Intent + Idempotency Key: logical external side effects NEVER exceed 1,
+  //    even when SIGKILL hits between external sink execution and SQLite Phase-2 commit!
+  val inv_twophase_logical_once =
     WorkflowSteps.forall(s =>
-      execCount.get(s) <= 1 and
-      (journal.keys().contains(s) implies execCount.get(s) == 1) and
-      (not(journal.keys().contains(s)) implies execCount.get(s) == 0)
+      sinkLogicalCount.get(s) <= 1 and
+      (tpJournal.keys().contains(s) implies (sinkLogicalCount.get(s) == 1 and not(tpPending.contains(s))))
     )
 
-  // 6. SQLite WAL Journal Prefix Contiguity: Committed journal is always an exact prefix 0..k-1.
-  val inv_journal_contiguous =
+  // 5. Two-Phase Journal Prefix Contiguity
+  val inv_twophase_journal_contiguous =
     WorkflowSteps.forall(s =>
-      journal.keys().contains(s) == (s < journal.keys().size())
+      tpJournal.keys().contains(s) == (s < tpJournal.keys().size())
     )
 
-  val all_invariants = all {
-    inv_sound_early_cutoff,
-    inv_early_cutoff_zero_cascade,
-    inv_manifest_decoupled,
+  val all_sound_invariants = all {
+    inv_store_exact_manifest,
+    inv_dylib_cutoff_zero_cascade,
     inv_one_shot_linear,
-    inv_no_duplicate_effect_exec,
-    inv_journal_contiguous,
+    inv_twophase_logical_once,
+    inv_twophase_journal_contiguous,
   }
 
-  // Non-vacuity probe: verify random traces actively reach full builds + cutoffs + replays
-  val reach_cutoff_probe = not(cutoffHits >= 2 and rebuildCount.get("image") >= 1)
-  val reach_replay_probe = not(replayCount >= 2 and crashCount >= 1)
-  val reach_early_window_probe = not(virkeImplOnlyWindow and cutoffHits >= 1)
+  val durable_sound_invariants = all {
+    inv_twophase_logical_once,
+    inv_twophase_journal_contiguous,
+  }
+
+  // Non-vacuity reachability probes (negated; must trigger [violation] in quint run!)
+  val reach_revert_hit_probe = not(revertHits >= 1 and cutoffHits >= 2)
+  val reach_twophase_dedup_probe = not(sinkDedupHits >= 1 and tpReplayCount >= 1)
+  val reach_naive_dup_probe = not(WorkflowSteps.exists(s => naiveExecCount.get(s) >= 2))
 
   // ==========================================================================
-  // Witness / Reachability Scenarios (`quint test`)
+  // Witness Scenarios (`quint test`)
   // ==========================================================================
 
-  // Witness 1: Full build -> mutate virke internals -> rebuild virke -> 0 downstream rebuilds!
-  run earlyCutoffWitnessTest =
+  // Witness 1: M1 A-B-A Revert Soundness (build r1 -> edit to r2 -> revert to r1 returns EXACT r1 blob!)
+  run abaRevertSoundnessTest =
     init
-      .then(buildOrCutoff("virke"))
-      .then(buildOrCutoff("malm"))
+      .then(buildOrCutoff("virke_so"))
+      .then(buildOrCutoff("malm_so"))
       .then(buildOrCutoff("segel"))
-      .then(buildOrCutoff("tern"))
       .then(buildOrCutoff("image"))
-      .expect(rebuildCount.get("image") == 1)
-      .then(mutateImplOnly("virke"))
-      .expect(virkeImplOnlyWindow == true)
-      .then(buildOrCutoff("virke"))
-      .then(buildOrCutoff("malm"))
-      .then(buildOrCutoff("segel"))
-      .then(buildOrCutoff("tern"))
-      .then(buildOrCutoff("image"))
-      .expect(rebuildCount.get("virke") == 2)
-      .expect(rebuildCount.get("malm") == 1)
-      .expect(rebuildCount.get("segel") == 1)
-      .expect(rebuildCount.get("tern") == 1)
-      .expect(rebuildCount.get("image") == 1)
-      .expect(cutoffHits == 4)
-      .expect(downstreamRebuildsInWindow == 0)
+      .expect(curBuiltImpl.get("virke_so") == 1000)
+      .then(mutateImplOnly("virke_so"))
+      .then(buildOrCutoff("virke_so"))
+      .expect(curBuiltImpl.get("virke_so") == 1004)
+      .then(revertImplTo1("virke_so"))
+      .then(buildOrCutoff("virke_so"))
+      .expect(curBuiltImpl.get("virke_so") == 1000) // MUST return exact r1 blob 1000, NOT 1004!
+      .expect(revertHits == 1)
 
-  // Witness 2: Breaking ABI edit on virke MUST propagate and rebuild malm/segel/tern/image.
-  run abiCascadeSoundnessTest =
+  // Witness 2: Naive Post-Exec Commit Produces Duplicate on Crash Between Exec and Commit!
+  run naiveCrashProducesDuplicateTest =
     init
-      .then(buildOrCutoff("virke"))
-      .then(buildOrCutoff("malm"))
-      .then(buildOrCutoff("segel"))
-      .then(buildOrCutoff("tern"))
-      .then(buildOrCutoff("image"))
-      .then(mutateAbi("virke"))
-      .then(buildOrCutoff("virke"))
-      .then(buildOrCutoff("malm"))
-      .then(buildOrCutoff("segel"))
-      .then(buildOrCutoff("tern"))
-      .then(buildOrCutoff("image"))
-      .expect(rebuildCount.get("virke") == 2)
-      .expect(rebuildCount.get("malm") == 2)
-      .expect(rebuildCount.get("segel") == 2)
-      .expect(rebuildCount.get("tern") == 2)
-      .expect(rebuildCount.get("image") == 1) // image cuts off because segel/tern kept their ABIs!
+      .then(naiveReplayOrExec)     // executes step 0 at external sink (naiveExecCount[0] = 1, uncommitted!)
+      .then(naiveCrashAndRestart)  // SIGKILL BEFORE naiveCommit!
+      .then(naiveReplayOrExec)     // step 0 NOT in naiveJournal -> RE-EXECUTES (naiveExecCount[0] = 2!)
+      .expect(naiveExecCount.get(0) == 2)
+      .expect(not(inv_naive_no_duplicate))
 
-  // Witness 3: Crash twice mid-workflow and resume -> every step executes ONCE, 0 duplicates!
-  run durableCrashResumeWitnessTest =
+  // Witness 3: Two-Phase Intent + Idempotency Key Recovers From Exact Same Crash Window with 0 Duplicates!
+  run twoPhaseCrashRecoveryZeroDupTest =
     init
-      .then(durableStep) // exec 0
-      .then(durableStep) // exec 1
-      .then(injectCrash)
-      .then(restartAfterCrash)
-      .then(durableStep) // replay 0
-      .then(durableStep) // replay 1
-      .then(durableStep) // exec 2
-      .then(durableStep) // exec 3
-      .then(injectCrash)
-      .then(restartAfterCrash)
-      .then(durableStep) // replay 0
-      .then(durableStep) // replay 1
-      .then(durableStep) // replay 2
-      .then(durableStep) // replay 3
-      .then(durableStep) // exec 4
-      .then(durableStep) // exec 5
-      .expect(workflowStep == 6)
-      .expect(replayCount == 6)
-      .expect(WorkflowSteps.forall(s => execCount.get(s) == 1))
+      .then(tpStepReplayOrIntent)  // Phase 1: write pending intent for step 0
+      .then(tpStepReplayOrIntent)  // Execute step 0 at idempotent sink (sinkLogicalCount[0] = 1, uncommitted!)
+      .then(tpInjectCrash)         // SIGKILL BEFORE Phase-2 SQLite commit!
+      .then(tpRestart)
+      .then(tpStepReplayOrIntent)  // Reconciles pending intent 0 via idempotency key -> sinkDedupHits = 1!
+      .then(tpCommitPhase2)        // Phase 2 commits step 0
+      .then(tpStepReplayOrIntent)  // Phase 1 intent step 1
+      .then(tpStepReplayOrIntent)  // Exec step 1
+      .then(tpCommitPhase2)        // Commit step 1
+      .then(tpInjectCrash)
+      .then(tpRestart)
+      .then(tpStepReplayOrIntent)  // Replay step 0
+      .then(tpStepReplayOrIntent)  // Replay step 1
+      .expect(sinkLogicalCount.get(0) == 1)
+      .expect(sinkLogicalCount.get(1) == 1)
+      .expect(sinkDedupHits == 1)
+      .expect(tpReplayCount == 2)
+      .expect(inv_twophase_logical_once)
 
-  // Witness 4: One-shot continuation double-resume is deterministically rejected.
+  // Witness 4: One-Shot Continuation Double-Resume Rejected
   run oneShotDoubleResumeRejectedTest =
     init
       .then(performEffect)
