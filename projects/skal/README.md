@@ -1,53 +1,25 @@
 # skal
 
-An interactive shell where commands pass Clojure data instead of text, like
-Nushell with Clojure as the language.
+Interactive Clojure-data shell compiled as a static Zig 0.17 binary with embedded `snabb` and Malm/Z3-verified `width_core` and `frecency_core` (`specs/malm/`).
 
-    ls | where :size gt 10kb | sort-desc :size | select :name :size
-    ps | top 5 :mem
-    (->> (ps) (map :name) frequencies (sort-by val >) (take 3))
-    git status
+```sh
+ls | where :size gt 10kb | sort-desc :size | select :name :size
+ps | top 5 :mem
+(->> (ps) (map :name) frequencies (sort-by val >) (take 3))
+ls | :name :size
+```
 
-## Install
+Lines starting with `(` evaluate as Clojure; `(form)` stages receive pipeline data as their last argument; bare keywords select columns. Config lives in `~/.config/skal/init.clj` (template: `config/init.clj`; `set-prompt-symbol!`, `set-prompt!`). Type `help` at the prompt.
 
-Needs Linux and [babashka](https://github.com/babashka/babashka#installation)
-1.13.229 or newer.
+## Build & test
 
-    git clone https://github.com/doueng/skal ~/src/skal
-    ln -s ~/src/skal/bin/skal ~/.local/bin/skal
-    skal
+```sh
+bazel build //projects/skal:skal                 # or: guix build -f guix.scm
+bin/skal                                         # runs build/skal if present, else snabb
+bazel test --config=fast //projects/skal/...     # or: snabb test
+bazel test //projects/skal:skal_pty_e2e_test     # PTY E2E suite
+bazel test //projects/skal:skal_perf_test        # timing/budget gates (or: snabb bench)
+snabb test:mbt                                   # model-based tests
+```
 
-## Example
-
-    λ ls src/skal | stats :size
-    key     value
-    ──────  ───────
-    count   33
-    sum     233546
-    mean    7077.15
-    min     1181
-    median  5917
-    max     31265
-
-A line starting with `(` is Clojure; anything else is a command, and a
-`(form)` stage gets the data flowing in as its last argument. A bare keyword
-is a stage too: `ls | :name` gives the names, and `ls | :name :size` keeps
-those two columns, like `select :name :size`.
-
-## Learn more
-
-The guide, with examples and how it works: https://doueng.github.io/skal/
-
-The prompt leads with λ; `(set-prompt-symbol! "$")` in
-`~/.config/skal/init.clj` picks another symbol, and `set-prompt!` replaces
-the prompt.
-
-Type `help` at the prompt. `./check.sh` runs the tests. The timing gates
-(the microbenchmarks against bench/baseline.json, skal.width's 1 us budget and
-bench/bench.clj against fish and nu, held to bench/budgets.edn) fail on a
-machine loaded by other work, so they are not in it: run `./check.sh --perf`
-by hand on a quiet machine.
-
-## Licence
-
-MIT, see [LICENSE](LICENSE).
+Docs: `docs/index.html` (https://doueng.github.io/skal/). License: MIT ([LICENSE](LICENSE)).

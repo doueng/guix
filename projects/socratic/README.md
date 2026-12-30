@@ -1,68 +1,21 @@
 # Socratic
 
-A phone app that teaches by asking. A tutor session runs Jane Street's
-socratic-tutor method over a text, cites the text by line, and turns what you
-grasp or miss into flashcards; the cards come back on an FSRS schedule. The
-subjects are Shakespeare's Julius Caesar and Your laptop, a guide to this
-M1 MacBook Air and the software on it; Home switches between them.
+Phone PWA (ClojureScript + Replicant) and `snabb`/SQLite server for Socratic tutoring (`claude -p`, no tools) and FSRS-7/6 flashcards (`ts-fsrs` offline + `fsrs-rs` WASM fitter). Design: `docs/design.html`.
 
-The design: docs/design.html
+## Build, run & test
 
-- Tutor: Claude through Claude Code on your own subscription (`claude -p`,
-  stream-json, no tools), one process per session, as bbh runs it.
-- Scheduling: FSRS-7 by default, FSRS-6 as a setting, through ts-fsrs on the
-  phone (offline) and fsrs-rs (WebAssembly, under node) to fit your own
-  parameters once you have 400 reviews.
-- Stack: ClojureScript and Replicant on the phone, bb and SQLite on the
-  server, served on loopback and published on the tailnet by tailscale serve.
+```sh
+snabb build                                         # builds committed release/ bundle (run after editing app/ or js/)
+snabb serve                                         # http://127.0.0.1:8796 (data in ./data)
+bazel test --config=fast //projects/socratic/...    # or: snabb test
+bazel test //projects/socratic:e2e_test             # WebKit E2E (or: snabb e2e)
+bazel test //projects/socratic:js_fsrs_test         # node FSRS vector checks
+```
 
-## Use
+Guix Home (`modules/engstrand/packages/socratic.scm`, `features/socratic.scm`) runs the `socratic` Shepherd service on `127.0.0.1:8796` (`~/.local/share/socratic`) and publishes it on the tailnet at `https://asahi-guix.tailbf68ad.ts.net:8445/`.
 
-    snabb build       # release/: the phone app, the FSRS bundle, the optimiser (committed;
-                      # Guix Home packages it, so rebuild and commit after changing app/ or js/)
-    snabb serve       # http://127.0.0.1:8796, data in ./data
-    ./check.sh        # every check, including the WebKit e2e
+## Env & subjects
 
-Environment: SOCRATIC_PORT, SOCRATIC_DATA, SOCRATIC_STATIC, SOCRATIC_SUBJECTS,
-SOCRATIC_NODE, SOCRATIC_OPTIMISE, SOCRATIC_CLAUDE (the claude binary),
-SOCRATIC_CLAUDE_MODEL (default sonnet), SOCRATIC_OWNER (a Tailscale login
-allowed through tailscale serve), SOCRATIC_SQLITE_LIB.
-
-## Served
-
-Guix Home (modules/engstrand/packages/socratic.scm and features/socratic.scm in
-~/guix) installs it as the `socratic` Shepherd service on 127.0.0.1:8796, data
-in ~/.local/share/socratic, and `tailscale serve` publishes it on the tailnet
-at https://asahi-guix.tailbf68ad.ts.net:8445/
-
-## Layout
-
-- src/socratic: the server. refs (references into a text), tutor (the
-  prompt and the hidden app block), claude (Claude Code processes),
-  sessions, sync (merging the phone's changes), deck (queue and progress
-  numbers, shared with the phone), db, optimiser, server.
-- app/socratic/app: the phone app.
-- js/fsrs.mjs: the only door to FSRS; js/optimise.mjs: the parameter fit.
-- subjects/: one EDN file per subject, of a kind (socratic.vocab): a play,
-  in acts and scenes, or a guide, in chapters and sections. A reference is
-  always part.unit.line. tools/import_folger.clj builds a play from a Folger
-  TEIsimple file and a .meta.edn beside it:
-
-      snabb tools/import_folger.clj julius-caesar_TEIsimple_FolgerShakespeare.xml \
-        subjects/julius-caesar.edn subjects/julius-caesar.meta.edn
-
-  A guide is written by hand as text (the format is in src/socratic/guide.clj:
-  prose lines, ? questions, @figure diagrams, + starter cards that cite
-  {#anchors}) and compiled; the tests fail when the EDN is stale or a file it
-  names is gone:
-
-      snabb -cp src tools/import_guide.clj subjects/laptop.guide \
-        subjects/laptop.meta.edn subjects/laptop.edn
-
-- test/: bb tests (unit, property tests with generators in test/socratic/gens,
-  the server with test/fake_claude.clj), node tests against the FSRS
-  reference vectors in test/vectors, and the WebKit e2e.
-
-## Credits
-
-See NOTICE.md.
+- **Env:** `SOCRATIC_PORT`, `SOCRATIC_DATA`, `SOCRATIC_STATIC`, `SOCRATIC_SUBJECTS`, `SOCRATIC_NODE`, `SOCRATIC_OPTIMISE`, `SOCRATIC_CLAUDE`, `SOCRATIC_CLAUDE_MODEL` (default `sonnet`), `SOCRATIC_OWNER`, `SOCRATIC_SQLITE_LIB`.
+- **Subjects (`subjects/`):** Compiled EDN from Folger TEI XML (`snabb tools/import_folger.clj XML OUT.edn META.edn`) or hand-written guides (`snabb -cp src tools/import_guide.clj IN.guide META.edn OUT.edn`).
+- **Layout:** `src/socratic/` (server/tutor/sync/db), `app/socratic/app/` (PWA), `js/{fsrs,optimise}.mjs`, `test/`. Credits: `NOTICE.md`.

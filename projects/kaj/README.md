@@ -1,25 +1,32 @@
 # kaj
 
-Zig + Malm SGTG v2 session multiplexer daemon retiring closed-source `rex`, `brygga` hub, and `brygga-panes`.
+Single-threaded Zig + Malm SGTG v2 terminal session multiplexer daemon (`$XDG_RUNTIME_DIR/kaj/kaj.sock`, `kaj.pid`, `kaj.lock`).
 
 ## Commands
-- `kaj server` — runs the single-threaded multiplexer daemon (`$XDG_RUNTIME_DIR/kaj/kaj.sock`, `$XDG_RUNTIME_DIR/kaj/kaj.pid`); with `--empty` it opens no shell tab when there is none to restore. One runs per session: it holds an exclusive flock on `$XDG_RUNTIME_DIR/kaj/kaj.lock` until it dies, also across `kaj reload`. A second `kaj server` prints `kaj: already running (pid N)` and exits 0; if the holder does not answer within 60 s it exits 1 and touches nothing
-- `kaj status` — prints JSON status of active tab strip and panes, with the server's `pid`, `started_ms` (epoch ms; unchanged by a reload) and `wayland_state`: `connected`, `disconnected` (wants a compositor and has none) or `headless` (`wayland` stays true only while connected)
-- `kaj ctl <cmd>` — executes multiplexer commands (`tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.select N`, `checkpoint`, `phone.frame <id>`, `pane.edit_scrollback [id]`, `redraw`, `wait <ms> text <pane> <base64> | wayland <0|1> | reloads <n> | settled`, which replies once the condition holds or the deadline passes)
-- `kaj ctl tab.new [--env K=V ...] [--] [<exe> [args...]]` opens a tab, on a program instead of the shell when one is given; the tab closes with it
-- `kaj ctl window.new [--class C] [--title T] [--env K=V ...] [--wait] [--] <exe> [args...]` opens a window that is in no tab, with C as its app_id. It lasts as long as the program; closing it hangs the program up, and kills it 10 s later. Replies `{"ok":true,"pane_id":N}`, or with `--wait` once the program has ended `{"ok":true,"pane_id":N,"exit":E}` (128+signal when killed). `status` lists these under `windows`. Both commands take arguments with blanks; a raw socket client spells those `\s`, `\t`, `\n`, `\r`, `\\`, and `\0` for an empty argument (`src/ctl_args.zig`)
-- A program can set the clipboard with OSC 52 (up to 1 MiB, clipboard selection). Kaj never answers an OSC 52 query
-- Alt+Space e (`mx.leader.e`, or `kaj ctl pane.edit_scrollback [id]`) opens the pane's scrollback and screen as plain text in `$VISUAL`/`$EDITOR` (nvim/vim read-only at the last line) in a tab beside it. The tab closes with the editor, the 0600 temp file under `$XDG_RUNTIME_DIR/kaj` is deleted, and focus returns to the pane
-- `kaj restart` restarts Kaj safely (same as `mux-terminal --restart`): it first tries `kaj reload`, so shells and scrollback stay, and only when that fails quits the server with a checkpoint, so tabs come back through program resume (OSC 7577) with fresh shells. Opens the Kaj window when done
-- `kaj reload` (run from the new build, e.g. after `make switch`) moves the running daemon onto that build in place: the same pid execs it with every PTY, screen, scrollback and tab handed over in a memfd, so shells, agy/jjui sessions and scrollback stay. The daemon first asks the target for its state layout (`kaj reload-abi`) and refuses a non-kaj or a different layout (exit 2: only a restart picks that build up, with tabs from the checkpoint and fresh shells). A build that still cannot read the state execs the old one back (`--fallback`; exit 1). `kaj status` reports `exe`, `abi` and `reloads`
-- When segel restarts, Kaj keeps its shells and reconnects to the next segel on the same `WAYLAND_DISPLAY` within a second, reopening a window per pane
-- `kaj ctl redraw` (aliases `pane.redraw`, `relayout`) forces a full redraw: every pane republishes its SGTG v2 slab with full damage, re-attaches it to segel and reasserts its window tag, then kaj reconciles its tab group. Replies `{"ok":true,"panes":N,"published":N,"reconciled":bool}`
-- Restart restore: a program reports how to resume it with a signed OSC 7577 record (trusted: skal, tern, pi, jjui, varv, agy). kaj writes `~/.local/state/kaj/checkpoint.edn` as soon as a record changes (and on exit), so a crash or power loss still restores the tabs, and a restored pane keeps its record until its program reports a new one. Closing a tab does not checkpoint, so children dying at shutdown cannot drop tabs. jjui reports through the guix `jjui` launcher; agy through its PreInvocation hook (`agy --conversation <id>`)
-- `kaj ctl pane.resize <id> <cols> <rows>` sets a pane's grid and PTY size, and `kaj ctl cursor [id]` answers the cursor's 0-based `row` and `col`, whether it is `visible`, `alt` screen, and the pane's `cols` and `rows`; `status` gives each tab's `pair_focus`, the pair pane's id when it had the keyboard last (`pair.focus`), else 0. Headless tests use them through `drive/kajdrive.clj`
-- `drive/kajdrive.clj` runs a program in a pane of its own throwaway headless Kaj and drives it with steps that are data (keys, waits on the screen, the foreground process, a file, and goldens of the screen and cursor). skal's `test/kaj_session.clj` and Tern's `test/kaj_screen.clj` and `test/pair_e2e.clj` use it in place of Rex's rexdrive
-- Tab reconciliation over `$SEGEL_SOCKET` only runs while kaj holds a live Wayland connection, and names only panes whose windows this daemon created, so a headless or test daemon (`WAYLAND_DISPLAY=`) cannot rearrange the live segel tabs
 
-- Each pane keeps 4096 rows of scrollback, packed at about a byte per printed character (`src/scrollback.zig`)
+- `kaj server [--empty]` — run session daemon (exclusive `flock` on `kaj.lock`; one per session).
+- `kaj status` — JSON status (`pid`, `started_ms`, `exe`, `abi`, `reloads`, `wayland_state`, tabs, `windows`, `pair_focus`).
+- `kaj reload` / `kaj reload-abi` — in-place `exec` onto a new build, handing over PTYs, screens, 4096-row scrollback (`src/scrollback.zig`), and tabs via memfd (refuses ABI mismatch with exit 2; falls back on read error).
+- `kaj restart` — tries `kaj reload` first; falls back to checkpointed restart (same as `mux-terminal --restart`).
+- `kaj ctl <cmd>`:
+  - `tab.new [--env K=V ...] [--] [<exe> [args...]]`, `tab.{close,next,prev,select N}`
+  - `window.new [--class C] [--title T] [--env K=V ...] [--wait] [--] <exe> [args...]`
+  - `pane.edit_scrollback [id]`, `pane.resize <id> <cols> <rows>`, `cursor [id]`
+  - `redraw` (`pane.redraw`, `relayout`), `checkpoint`, `phone.frame <id>`
+  - `wait <ms> text <pane> <base64> | wayland <0|1> | reloads <n> | settled`
+  - Raw socket escapes for whitespace/empty args: `\s`, `\t`, `\n`, `\r`, `\\`, `\0` (`src/ctl_args.zig`).
 
-## Verification
-- `./check.sh` — runs `zig build test` (Zig unit, Malm invariant, OSC 7577 MAC/allowlist, tiny-finger hints (URLs, paths, hashes, varv thread ids), phone delta-sync tests + `virke-guard`), Malm freshness (`malm emit-module`) and verification (`malm verify`), and the isolated throwaway-daemon E2E suite (`test/e2e.bb`)
+## Runtime notes
+
+- **Resume & reconnect:** Signed OSC 7577 records (`skal`, `tern`, `pi`, `jjui`, `varv`, `agy`) persist to `~/.local/state/kaj/checkpoint.edn`. Reconnects automatically when `segel` restarts; tab reconciliation over `$SEGEL_SOCKET` runs only with a live Wayland connection.
+- **Clipboard:** Supports OSC 52 write (up to 1 MiB); never answers queries.
+- **Test driver:** `drive/kajdrive.clj` drives programs inside an isolated headless `kaj` (used by `skal` and `tern` E2E tests).
+
+## Build & test
+
+```sh
+bazel build //projects/kaj:kaj
+bazel test --config=fast //projects/kaj/...          # unit, Malm modules/diff, virke_guard, lint
+bazel test //projects/kaj:e2e_test                   # also reload_e2e_test, lock_e2e_test, segel_e2e_suite_test
+zig build test
+```
