@@ -293,7 +293,7 @@
     (fs/write-bytes (fs/path b "larch.png") (png 64 64))
     (spit (str (fs/path b "larch.edn")) (pr-str {:prompt "a larch at dawn"})))
   (let [bin (fs/create-dirs (fs/path root ".local" "bin"))]
-    (doseq [[stub out] [["view" "viewed.txt"] ["rex-jjui" "jjui.txt"]]
+    (doseq [[stub out] [["view" "viewed.txt"] ["repos" "jjui.txt"]]
             :let [f (fs/path bin stub)]]
       (spit (str f) (str "#!/bin/sh\necho \"$@\" >> " (fs/path root out) "\n"))
       (fs/set-posix-file-permissions f "rwxr-xr-x"))))
@@ -702,9 +702,7 @@
                      (type! tern "J")
                      (let [f (str (fs/path root "jjui.txt"))
                            ws (get-in @state [:workers w :workspace])]
-                       (until "rex-jjui on the workspace" (fn [] (and (fs/exists? f) (str/includes? (slurp f) (str ws)))))
-                       (type! tern "gJ")
-                       (until "rex-jjui --close" (fn [] (str/includes? (slurp f) "--close"))))))
+                       (until "repos show on the workspace" (fn [] (and (fs/exists? f) (str/includes? (slurp f) (str "show " ws))))))))
             (step results "a thread's mark follows its Worker: one odd health reading keeps ◐, a failed Worker shows ✖, done ✓, and a restart turns either back to ◐ (T395)"
                   #(let [{t :thread w :worker} (new-thread! "Tern e2e restart on elm")
                          mark (fn [g] (has (re-pattern (str g " " t "\\s"))))

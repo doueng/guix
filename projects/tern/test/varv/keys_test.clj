@@ -116,7 +116,21 @@
 (let [{:keys [top line last h]} (win varv/thread-buf)]
   (check "M-j stops with the last line on the bottom row, the cursor on it" (and (= line last) (= last (+ top h -2))) (win varv/thread-buf)))
 (t/run-command "varv-inbox-help")
-(check "g ? lists M-j" (re-find #"M-j +varv-page-down" (tern.core/text 0 (tern.core/buf-len))))
+(check "g ? opens a floating popup without replacing the current buffer"
+       (and (some? @t/modal-popup) (varv/current? varv/thread-buf))
+       [@t/modal-popup (:name (t/buffer))])
+(check "g ? lists M-j"
+       (some #(and (str/includes? % "M-j") (str/includes? % "Page the view down")) (:lines @t/modal-popup))
+       (:lines @t/modal-popup))
+(press "<escape>")
+(check "ESC dismisses the help popup cleanly without changing the buffer"
+       (and (nil? @t/modal-popup) (varv/current? varv/thread-buf))
+       [@t/modal-popup (:name (t/buffer))])
+(t/run-command "varv-inbox-help")
+(press "q")
+(check "q dismisses the help popup without quitting the inbox"
+       (and (nil? @t/modal-popup) (varv/current? varv/thread-buf) (some? (win varv/list-buf)))
+       [@t/modal-popup (:name (t/buffer))])
 
 (def reads (atom []))
 (def real-pane varv/pane)
@@ -142,7 +156,13 @@
 (when-not (win varv/list-buf) (varv/display! varv/list-buf))
 (tern.core/select-window! (:index (win varv/list-buf)))
 (t/run-command "varv-inbox-help")
-(check "g ? in the list shows r read" (re-find #"(?m)^r +varv-inbox-read +Mark the thread read" (tern.core/text 0 (tern.core/buf-len))))
+(check "g ? in the list shows r/m read in the popup"
+       (some #(and (str/includes? % "r/m") (str/includes? % "Mark the thread read")) (:lines @t/modal-popup))
+       (:lines @t/modal-popup))
+(press "?")
+(check "? dismisses the help popup cleanly"
+       (and (nil? @t/modal-popup) (varv/current? varv/list-buf))
+       [@t/modal-popup (:name (t/buffer))])
 
 (spit "/tmp/tern-varv-keys.org" "* a\n* b\n")
 (tern.core/open! "/tmp/tern-varv-keys.org")

@@ -101,32 +101,58 @@
 (defn- flush-to-engine! [ks]
   (doseq [k ks] (tern.core/feed k)))
 
+(defn- handle-modal-popup! [k]
+  (when-let [{:keys [title lines top]} @t/modal-popup]
+    (let [rows (max 4 (- (first (tern.core/size)) 5))
+          max-top (max 0 (- (count lines) rows))
+          scroll! (fn [t']
+                    (let [t' (max 0 (min max-top t'))]
+                      (swap! t/modal-popup assoc :top t')
+                      (tern.core/popup! title (subvec lines t') nil false)))]
+      (cond
+        (or (= k (tern.core/parse-key "j")) (= k (tern.core/parse-key "<down>")) (= k (tern.core/parse-key "C-n")))
+        (scroll! (inc top))
+        (or (= k (tern.core/parse-key "k")) (= k (tern.core/parse-key "<up>")) (= k (tern.core/parse-key "C-p")))
+        (scroll! (dec top))
+        (or (= k (tern.core/parse-key "C-d")) (= k (tern.core/parse-key "M-j")) (= k (tern.core/parse-key "<pagedown>")))
+        (scroll! (+ top (max 1 (quot rows 2))))
+        (or (= k (tern.core/parse-key "C-u")) (= k (tern.core/parse-key "M-k")) (= k (tern.core/parse-key "<pageup>")))
+        (scroll! (- top (max 1 (quot rows 2))))
+        (= k (tern.core/parse-key "g"))
+        (scroll! 0)
+        (= k (tern.core/parse-key "G"))
+        (scroll! max-top)
+        :else
+        (t/close-popup!))
+      true)))
+
 (defn handle-key
   [k]
   (when @t/tip
     (reset! t/tip false)
     (tern.core/popup! nil [] nil false))
-  (let [m (tern.core/mode)
-        b0 (:handle (t/buffer))
-        c0 (tern.core/cursor)
-        ours? (or (seq @pending)
-                  (#{:insert :replace} m)
-                  (and (#{:normal :visual :visual_line :visual_block} m) (= :idle (tern.core/state))))]
-    (if-not ours?
-      (do (tern.core/feed k)
-          (when (or (not= b0 (:handle (t/buffer)))
-                    (and (not= c0 (tern.core/cursor)) (str/starts-with? (str (:name (t/buffer))) "*")))
-            (t/run-hook :after-command)))
-      (let [ks (conj @pending k)
-            {:keys [exact prefix?]} (lookup ks)]
-        (cond
-          (and exact (not prefix?)) (do (reset! pending []) (tern.core/popup! nil [] nil false) (run-target exact) (t/run-hook :after-command))
-          prefix? (reset! pending ks)
-          :else (do (reset! pending []) (tern.core/popup! nil [] nil false) (flush-to-engine! ks)
-                    (when (= :insert m) (t/run-hook :insert-char k))
-                    (when (or (not= b0 (:handle (t/buffer)))
-                              (and (not= c0 (tern.core/cursor)) (str/starts-with? (str (:name (t/buffer))) "*")))
-                      (t/run-hook :after-command))))))))
+  (when-not (handle-modal-popup! k)
+    (let [m (tern.core/mode)
+          b0 (:handle (t/buffer))
+          c0 (tern.core/cursor)
+          ours? (or (seq @pending)
+                    (#{:insert :replace} m)
+                    (and (#{:normal :visual :visual_line :visual_block} m) (= :idle (tern.core/state))))]
+      (if-not ours?
+        (do (tern.core/feed k)
+            (when (or (not= b0 (:handle (t/buffer)))
+                      (and (not= c0 (tern.core/cursor)) (str/starts-with? (str (:name (t/buffer))) "*")))
+              (t/run-hook :after-command)))
+        (let [ks (conj @pending k)
+              {:keys [exact prefix?]} (lookup ks)]
+          (cond
+            (and exact (not prefix?)) (do (reset! pending []) (tern.core/popup! nil [] nil false) (run-target exact) (t/run-hook :after-command))
+            prefix? (reset! pending ks)
+            :else (do (reset! pending []) (tern.core/popup! nil [] nil false) (flush-to-engine! ks)
+                      (when (= :insert m) (t/run-hook :insert-char k))
+                      (when (or (not= b0 (:handle (t/buffer)))
+                                (and (not= c0 (tern.core/cursor)) (str/starts-with? (str (:name (t/buffer))) "*")))
+                        (t/run-hook :after-command)))))))))
 
 (defn- timeout-pending!
   []

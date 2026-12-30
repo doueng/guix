@@ -299,6 +299,24 @@
   (tern.core/popup! "" (vec (take 10 (str/split-lines s))) nil true)
   (reset! tip true))
 
+(defonce modal-popup
+  (atom nil))
+
+(defn close-popup!
+  "Dismiss the active floating popup without touching any buffer or window."
+  []
+  (reset! modal-popup nil)
+  (tern.core/popup! nil [] nil false))
+
+(defn show-popup!
+  "Show a non-blocking scrollable floating popup overlay. j/k/arrows/C-d/C-u
+  scroll; Esc, q, ?, RET, SPC, C-g (or any other key) dismiss immediately
+  without altering buffers or window layout."
+  [title lines]
+  (let [ls (vec lines)]
+    (reset! modal-popup {:title title :lines ls :top 0})
+    (tern.core/popup! title ls nil false)))
+
 (defn yes? [prompt]
   (= "yes" (select (str prompt " ") ["yes" "no"])))
 

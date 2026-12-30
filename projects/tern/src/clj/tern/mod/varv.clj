@@ -988,14 +988,15 @@
 
 (defcommand varv-inbox-answer "Answer the ask here in your own words; C-n sends, C-c C-c keeps it as a draft." []
   (let [{:keys [thread ask]} (here)]
-    (when thread
+    (if thread
       (async! #(let [t (call! {:command :thread :args {:id thread}})
                      a (or ask (first (open-ask-ids thread)))]
                  [a (get-in t [:draft :answers a])])
               (fn [[a text]]
                 (if a
                   (compose! {:kind :answer :thread thread :ask a :text text})
-                  (compose! {:kind :note :thread thread})))))))
+                  (compose! {:kind :note :thread thread}))))
+      (t/message "i answers an ask or notes on a thread; press a to accept, e to edit, d to defer"))))
 
 (defcommand varv-inbox-note "Write the thread's note, sent with its picks." []
   (when-let [thread (:thread (here))] (compose! {:kind :note :thread thread})))
@@ -1154,14 +1155,16 @@
              ((requiring-resolve 'varv.super.notify/toggle-dnd!) (when (.exists (.toFile f)) (edn/read-string (slurp (str f))))))
           #(t/message (if % "Do not disturb: varv notifications are off; gn turns them on" "varv notifications are on"))))
 
-(defn- rex-jjui [arg]
-  (async! #(let [{:keys [exit err]} (t/sh (System/getenv "HOME") "rex-jjui" arg)] (when-not (zero? exit) (throw (ex-info (str "rex-jjui: " err) {}))))))
+(defn- open-jjui! [workdir]
+  (async! #(let [home (System/getenv "HOME")
+                 bin (str home "/.local/bin/repos")
+                 cmd (if (.exists (java.io.File. bin)) [bin "show" workdir] ["repos" "show" workdir])
+                 {:keys [exit err]} (apply t/sh home cmd)]
+             (when-not (zero? exit) (throw (ex-info (str "repos show: " err) {}))))))
 
-(defcommand varv-inbox-jjui "jjui on the thread's workspace, or its repo once that is gone, in a Rex layer." []
+(defcommand varv-inbox-jjui "Open jjui on the thread's workspace (or repo) in Kaj." []
   (let [thread (thread-here)]
-    (async! #((pane 'workdir) (call! {:command :thread :args {:id thread}})) rex-jjui)))
-
-(defcommand varv-inbox-jjui-close "Close the jjui layer varv-inbox-jjui opened." [] (rex-jjui "--close"))
+    (async! #((pane 'workdir) (call! {:command :thread :args {:id thread}})) open-jjui!)))
 
 (defn conversations-dir []
   (str (app-dir (or (System/getenv "XDG_DATA_HOME") (str (System/getenv "HOME") "/.local/share"))) "/conversations"))
@@ -1407,13 +1410,19 @@
 (defcommand varv-open-at-point "Open the path or URL under the cursor: a file in Tern, a doc in Chrome, a URL in the browser." []
   (if-let [x (thing-here)] (open-thing! x) (t/message "no path or URL here")))
 
-(defcommand varv-inbox-ret "Pick the option here, toggle archived/loose, open a link, or open the thread's Worker." []
-  (let [{:keys [line thread key row map-target]} (here)]
+(defcommand varv-inbox-ret "Pick the option here, toggle archived/loose, open a link, open Desk, or focus detail / Worker." []
+  (let [{:keys [line thread key row entry map-target]} (here)]
     (cond (= :archived row) (do (swap! inbox update :show-archived not) (draw-list!))
           (or (= :loose row) (= :loose (:kind map-target)))
           (do (swap! inbox update :show-loose not)
               (draw-list!)
               (when (current? map-buf) (col-move! 1)))
+          (= :desk (:kind map-target)) (t/run-command "varv-router")
+          (and (current? map-buf) (#{:goal :item} (:kind map-target)))
+          (if (and (= :item (:kind map-target)) (:thread map-target))
+            (do (select! (:thread map-target)) (col-move! 1))
+            (col-move! 1))
+          (and (current? list-buf) (#{:plan :ready} (:kind entry))) (col-move! 1)
           (current? list-buf) (when thread (open-worker! thread))
           (and line (v/option-at line)) (pick! (v/option-at line))
           (thing-here) (open-thing! (thing-here))
@@ -1976,21 +1985,21 @@
    ["D" "varv-inbox-dismiss"] ["a" "varv-inbox-archive"] ["e" "varv-inbox-edit"] ["x" "varv-inbox-cancel"] ["d" "varv-inbox-defer"] ["u" "varv-inbox-resume"]
    ["h" "varv-col-left"] ["l" "varv-col-right"] ["g o" "varv-inbox-goal"]
    ["R" "varv-router"] ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"]
-   ["o" "varv-inbox-other-pane"] ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"]
+   ["o" "varv-inbox-other-pane"] ["J" "varv-inbox-jjui"]
    ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"] ["g a" "varv-inbox-accept-all-followups"]
    ["g x" "varv-inbox-dismiss-all-followups"] ["g ?" "varv-inbox-help"] ["TAB" "varv-inbox-fold"]
    ["S-TAB" "varv-inbox-fold-all"] ["n" "varv-inbox-note"] ["q" "varv-inbox-quit"]])
 
 (def list-keys
-  [["." "varv-inbox-pick-recommended"] ["s" "varv-inbox-send"]
-   ["j" "varv-threads-next"] ["k" "varv-threads-previous"] ["n" "varv-threads-next"] ["p" "varv-threads-previous"]
+  [["." "varv-inbox-pick-recommended"] ["s" "varv-inbox-send"] ["C-c C-k" "varv-inbox-clear"]
+   ["j" "varv-threads-next"] ["k" "varv-threads-previous"]
    ["<down>" "varv-threads-next"] ["<up>" "varv-threads-previous"]
    ["h" "varv-col-left"] ["l" "varv-col-right"] ["g o" "varv-inbox-goal"]
    ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"] ["o" "varv-inbox-other-pane"]
-   ["TAB" "varv-inbox-other-pane"] ["i" "varv-inbox-answer"] ["RET" "varv-inbox-ret"] ["A" "varv-inbox-approve"]
+   ["TAB" "varv-inbox-other-pane"] ["i" "varv-inbox-answer"] ["n" "varv-inbox-note"] ["RET" "varv-inbox-ret"] ["A" "varv-inbox-approve"]
    ["r" "varv-inbox-read"] ["m" "varv-inbox-read"] ["M" "varv-inbox-read-all"] ["U" "varv-inbox-unread"] ["D" "varv-inbox-dismiss"]
    ["a" "varv-inbox-archive"] ["e" "varv-inbox-edit"] ["d" "varv-inbox-defer"] ["x" "varv-inbox-cancel"] ["u" "varv-inbox-resume"] ["R" "varv-router"]
-   ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"] ["S" "varv-inbox-send-all"]
+   ["J" "varv-inbox-jjui"] ["S" "varv-inbox-send-all"]
    ["C-n" "varv-inbox-send"] ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"]
    ["g a" "varv-inbox-accept-all-followups"] ["g x" "varv-inbox-dismiss-all-followups"]
    ["g ?" "varv-inbox-help"] ["q" "varv-inbox-quit"]])
@@ -1998,7 +2007,9 @@
 (def map-keys
   [["j" "varv-map-next"] ["k" "varv-map-previous"] ["<down>" "varv-map-next"] ["<up>" "varv-map-previous"]
    ["h" "varv-col-left"] ["l" "varv-col-right"] ["o" "varv-col-right"] ["TAB" "varv-col-right"]
-   ["RET" "varv-inbox-ret"] ["g o" "varv-inbox-goal"] ["g ?" "varv-inbox-help"] ["g r" "varv-inbox-refresh"]
+   ["RET" "varv-inbox-ret"] ["a" "varv-inbox-archive"] ["d" "varv-inbox-defer"] ["x" "varv-inbox-cancel"]
+   ["R" "varv-router"] ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"]
+   ["g o" "varv-inbox-goal"] ["g n" "varv-inbox-do-not-disturb"] ["g ?" "varv-inbox-help"] ["g r" "varv-inbox-refresh"]
    ["q" "varv-inbox-quit"]])
 
 (def transcript-keys
@@ -2035,14 +2046,15 @@
 (def page-keys
   [["M-j" "varv-page-down"] ["M-k" "varv-page-up"]])
 
-(defcommand varv-inbox-help "The varv keys of this buffer." []
+(defn help-popup-data
+  "Build {:title :lines} for the current buffer's floating keybinding guide."
+  []
   (let [n (:name (t/buffer))
         ks (cond (= n map-buf) map-keys
                  (= n list-buf) list-keys
                  (#{"*varv docs*" "*varv images*"} n) (get page-list-keys n)
                  (str/starts-with? n "*varv ") (if (contains? @transcripts n) transcript-keys inbox-keys)
                  :else inbox-keys)
-        ;; Group duplicate aliases pointing to the same command into one crisp row without internal varv-* names.
         grouped (reduce (fn [acc [k c]]
                           (if-let [i (first (keep-indexed #(when (= c (:cmd %2)) %1) acc))]
                             (update-in acc [i :keys] conj k)
@@ -2053,15 +2065,19 @@
         status-line (if q-counts
                       (format "%d need you · %d running · %d ready"
                               (:needs-you q-counts 0) (:running q-counts 0) (:ready q-counts 0))
-                      (header-status (:header @inbox)))]
-    (t/show-text! "*varv help*"
-                  (str/join "\n"
-                            (list* "varv keys  (q closes, j/k scrolls)"
-                                   (str "status     " status-line)
-                                   ""
-                                   (for [{:keys [keys doc]} grouped]
-                                     (format "%-11s %s" (str/join "/" (take 2 keys)) doc)))))
-    (glass!)))
+                      (header-status (:header @inbox)))
+        title (str "varv keys"
+                   (when-not (str/blank? status-line) (str " · " status-line))
+                   "   (j/k scroll · Esc/q/? close)")
+        lines (mapv (fn [{:keys [keys doc]}]
+                      ;; Two spaces after key lets drawPopupLine highlight the key in bold which_key face.
+                      (str (format "%-11s" (str/join "/" (take 2 keys))) "  " doc))
+                    grouped)]
+    {:title title :lines lines}))
+
+(defcommand varv-inbox-help "Show the varv keybinding guide popup (Esc, q, or ? dismisses)." []
+  (let [{:keys [title lines]} (help-popup-data)]
+    (t/show-popup! title lines)))
 
 (defcommand varv-inbox-quit "Close the Inbox's views." []
   (close-transcript!)

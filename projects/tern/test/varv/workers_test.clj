@@ -64,7 +64,7 @@
   (settle))
 
 (open-inbox!)
-(check "the details name the latest Worker" (str/includes? (details) "W12's transcript") (details))
+(check "the details name the latest Worker" (str/includes? (details) "** Worker  W12") (details))
 (press "RET")
 (settle)
 (check "Enter opens the latest Worker, W12" (shows "W12") [(buf) (clip (text) 300)])
@@ -83,9 +83,13 @@
   (check (str "]w steps on to " w) (shows w) [(buf) (clip (text) 200)]))
 (press "] w") (settle)
 (check "]w on the latest stays there" (shows "W12") (buf))
-(check "the help lists [w and ]w"
+(check "the help lists [w and ]w in a dismissible popup"
        (do (t/run-command "varv-inbox-help")
-           (let [h (text)] (and (str/includes? h "varv-transcript-previous-worker") (str/includes? h "varv-transcript-next-worker")))))
+           (let [ls (:lines @t/modal-popup)
+                 ok (and (some #(str/includes? % "[ w") ls)
+                         (some #(str/includes? % "] w") ls))]
+             (press "<escape>")
+             (and ok (nil? @t/modal-popup)))))
 
 (reset! queued true)
 (open-inbox!)
@@ -95,7 +99,7 @@
 
 (reset! running "W12")
 (open-inbox!)
-(check "the details name the running Worker" (str/includes? (details) "W12's transcript") (details))
+(check "the details name the running Worker" (str/includes? (details) "** Worker  W12") (details))
 (press "RET")
 (settle)
 (check "Enter opens the running Worker, W12, not the queued W13" (shows "W12") (buf))
