@@ -5,8 +5,8 @@
   ["varv" "skal" "git" "jj" "jjui"
    "keybindings" "sway" "segel" "vimium" "design"])
 
-(def claude-skills ["explain" "kaj" "obs" "test-eval"])
-(def agy-skills ["kaj" "obs" "test-eval"])
+(def claude-skills ["arena" "explain" "kaj" "no-prose" "obs" "reframe" "ruminate" "sharpen" "test-eval"])
+(def agy-skills ["arena" "kaj" "no-prose" "obs" "reframe" "ruminate" "sharpen" "test-eval"])
 
 (def externals
   [{:name :varv :env "VARV_CHECKOUT" :default "guix/projects/varv" :fallback "projects/varv"

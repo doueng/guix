@@ -172,6 +172,23 @@
                 (= "2026-12-30T10:00:00Z\tframe\t'=SUM(A1)\twhy with break\t'+cmd\t'-ok" (nth lines 1))
                 (str/starts-with? (nth lines 2) "2026-12-30T10:05:00Z\tstart\tnew run after prior rows 2026-12-30T10:00:00Z\t")
                 (str/includes? (nth lines 2) "\tagy-run-2\topen"))))
+  (let [hook-run (fn [payload]
+                   (let [r (p/sh {:continue true :in payload} "snabb" (str root "/desktop/bin/block-sleep-hook"))]
+                     (assoc r :json (try (cheshire.core/parse-string (:out r) true) (catch Exception _ nil)))))
+        agy-deny (hook-run "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"sleep 30\"}}}")
+        agy-loop (hook-run "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"while true; do ls; sleep 5; done\"}}}")
+        agy-ok   (hook-run "{\"toolCall\":{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"grep -rn sleep src/\"}}}")
+        cc-block (hook-run "{\"tool_input\":{\"command\":\"sleep 10\"}}")
+        cc-ok    (hook-run "{\"tool_input\":{\"command\":\"git status\"}}")
+        bad-json (hook-run "not-json")]
+    (check "block-sleep-hook denies bare sleep and sleep polling loops for Antigravity and Claude Code, allows grep/normal commands, and fails open on bad JSON"
+           (and (= "deny" (get-in agy-deny [:json :decision]))
+                (= "deny" (get-in agy-loop [:json :decision]))
+                (= "allow" (get-in agy-ok [:json :decision]))
+                (= "block" (get-in cc-block [:json :decision]))
+                (= {} (:json cc-ok))
+                (= {} (:json bad-json))
+                (zero? (:exit bad-json)))))
   (finally (fs/delete-tree tmp)))
 
 (System/exit (if (zero? @failures) 0 1))

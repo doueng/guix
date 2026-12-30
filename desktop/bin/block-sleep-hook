@@ -1,0 +1,45 @@
+#!/usr/bin/env snabb
+;; PreToolUse hook adapted from poteto/noodle's block-sleep.sh.
+;; Supports both Antigravity PreToolUse (toolCall.args.CommandLine -> decision: deny)
+;; and Claude Code PreToolUse (tool_input.command -> decision: block).
+;; Fails open on malformed or unrecognized JSON.
+
+(ns block-sleep-hook
+  (:require [cheshire.core :as json]
+            [clojure.string :as str]))
+
+(def ^:private sleep-reason
+  "Shell sleep wastes agent turns; use event-driven waits (varv super wait, kaj ctl wait, schedule, or background tasks) instead.")
+
+(defn blocked-command?
+  "Return true when CMD is a bare sleep command or a shell polling loop using sleep."
+  [cmd]
+  (let [s (str/trim (or cmd ""))]
+    (boolean
+     (or (re-matches #"(?s)(?:command\s+)?sleep(?:\s+[^;&|\n]+)?" s)
+         (re-find #"(?s)(?:^|[;&|]\s*)while\b.*\bsleep\s+\d" s)
+         (re-find #"(?s)(?:^|[;&|]\s*)until\b.*\bsleep\s+\d" s)))))
+
+(defn evaluate
+  "Given parsed PreToolUse payload M, return the response map to emit on stdout."
+  [m]
+  (cond
+    (contains? m :toolCall)
+    (let [cmd (get-in m [:toolCall :args :CommandLine])]
+      (if (blocked-command? cmd)
+        {:decision "deny" :reason sleep-reason}
+        {:decision "allow"}))
+
+    (contains? m :tool_input)
+    (let [cmd (get-in m [:tool_input :command])]
+      (if (blocked-command? cmd)
+        {:decision "block" :reason sleep-reason}
+        {}))
+
+    :else {}))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (let [raw (slurp *in*)
+        parsed (try (when-not (str/blank? raw) (json/parse-string raw true))
+                    (catch Exception _ nil))]
+    (println (json/generate-string (if (map? parsed) (evaluate parsed) {})))))
