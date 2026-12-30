@@ -251,7 +251,9 @@ snabb_test(
             size = "medium",
             srcs = [":" + name + "_sh"],
             args = ["$(location :tern)"],
-            data = [":tern"] + glob(["test/**/*", "src/clj/**/*"], allow_empty = True),
+            data = [":tern"] + glob(["test/**/*", "src/clj/**/*"], allow_empty = True) +
+                   (["//projects/varv:tern_src"] if name == "varv_pane_split_prop" else []),
+            env = {"TERN_VARV_SRC": "../varv/src"} if name == "varv_pane_split_prop" else {},
             tags = tags,
         ),
     )
@@ -264,6 +266,7 @@ snabb_test(
         ("tree_test", "test/tree/tree_test.clj", []),
         ("lsp_test", "test/lsp.clj", ["slow"]),
         ("varv_popup_test", "test/varv/popup_test.clj", []),
+        ("varv_pane_split_prop", "test/varv/pane_split_prop.clj", []),
         ("utkik_inbox_bindings_test", "test/utkik/inbox_bindings_test.clj", []),
         ("varv_nav_popup_property_test", "test/varv/nav_popup_property_test.clj", ["slow"]),
     ]

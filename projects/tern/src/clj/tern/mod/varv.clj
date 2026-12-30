@@ -1402,12 +1402,13 @@
         utkik-back? (and (contains? @t/commands "utkik-return")
                          (not (handle-of thread-buf)) (not (handle-of list-buf)) (not (handle-of outline-buf))
                          (or (handle-of "*utkik thread*") (handle-of "*utkik threads*")))
-        split? (and (= :split (:view @inbox)) (handle-of thread-buf) (handle-of list-buf))]
+        view (when (and (handle-of thread-buf) (handle-of list-buf)) (:view @inbox))]
     (forget-transcript! router-buf)
     (cond utkik-back? (do (close-composer!) (t/run-command "utkik-return"))
-          split? (two-panes! thread-buf list-buf)
+          (= :three-col view) (layout-three-col!)
+          (= :split view) (two-panes! thread-buf list-buf)
           (handle-of outline-buf) (do (t/ex! "only") (display! outline-buf)))
-    (when (or split? (handle-of outline-buf)) (redraw!))
+    (when (or (#{:three-col :split} view) (handle-of outline-buf)) (redraw!))
     (tern.core/kill-buffer! h)))
 
 (defcommand varv-transcript-quit "Back from this page (q): to where RET opened the Worker, or from the Router to the Inbox." []
@@ -2294,9 +2295,17 @@
 (defn transcript-keys! [name]
   (doseq [[k c] (concat transcript-keys page-keys)] (t/bind! [:buffer name] k c)))
 
-(defn pane-rows
+(defn- list-below-detail?
   []
-  (when (or (and (window-of compose-buf) (chat?)) (and (window-of list-buf) (detail-window)))
+  (let [l (window-of list-buf)
+        d (detail-window)]
+    (and l d (> (:y l) (:y d)))))
+
+(defn pane-rows
+  "Rows for a Kaj pane of its own under this one, or nil: only a view stacked
+  over the full width has a bottom part to give it; three columns do not."
+  []
+  (when (or (and (window-of compose-buf) (chat?)) (list-below-detail?))
     (inc (:list-rows @config))))
 
 (defn sync-pane!

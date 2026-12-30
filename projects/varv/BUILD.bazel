@@ -7,6 +7,15 @@ load("//tools/snabb:defs.bzl", "snabb_library", "snabb_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# Tern loads varv from a source directory, not a library.
+filegroup(
+    name = "tern_src",
+    srcs = glob([
+        "src/varv/*.clj",
+        "src/varv/super/*.clj",
+    ]),
+)
+
 VARV_LAYERS = {
     "varv_sysenv": (
         ["src/varv/sysenv.clj"],
