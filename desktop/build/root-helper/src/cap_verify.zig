@@ -32,6 +32,7 @@ pub const ActionId = enum(u16) {
     root_herd_op = 0x0004,
     root_roder_grab = 0x0005,
     root_log_read = 0x0006,
+    root_login = 0x0007,
     segel_unlock = 0x0101,
     varv_vcs_push = 0x0201,
     varv_local_access = 0x0202,
@@ -106,7 +107,7 @@ pub fn decodeTokenHex(hex: []const u8) ?CapTokenV1 {
     if (AuthMethod.fromU8(raw[5]) == null) return null;
     const act_u16 = std.mem.readInt(u16, raw[6..8], .little);
     const valid_act = switch (act_u16) {
-        0x0001...0x0006, 0x0101, 0x0201...0x0204, 0x0301, 0x0302 => true,
+        0x0001...0x0007, 0x0101, 0x0201...0x0204, 0x0301, 0x0302 => true,
         else => false,
     };
     if (!valid_act) return null;

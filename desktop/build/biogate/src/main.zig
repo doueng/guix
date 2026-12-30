@@ -230,6 +230,7 @@ fn formatActionSummary(action: cap.ActionId, args: []const u8, out: []u8) []cons
     const arg_view = clean[0..safe_len];
     return switch (action) {
         .root_reboot => std.fmt.bufPrint(out, "Reboot laptop and arm auto-login", .{}) catch "reboot",
+        .root_login => "Log in to laptop session (locked)",
         .root_system_switch => if (cap.parseSystemSwitchArgs(args)) |sw|
             std.fmt.bufPrint(out, "Switch system: {s}", .{sw.programHash()}) catch "system switch"
         else
@@ -706,7 +707,7 @@ const Daemon = struct {
                 var sep_armed = false;
                 var sep_nonce: [sep_bio.SEP_BIO_NONCE_LEN]u8 = undefined;
                 cap.fillRandom(&sep_nonce) catch {};
-                const eff_timeout_ms: u64 = if (dev_opt == null and has_webauthn) @max(self.cfg.timeout_ms, 60_000) else self.cfg.timeout_ms;
+                const eff_timeout_ms: u64 = if (has_webauthn) @max(self.cfg.timeout_ms, 60_000) else self.cfg.timeout_ms;
                 const deadline_ns = cap.boottimeNs() + eff_timeout_ms * std.time.ns_per_ms;
 
                 while (cap.boottimeNs() < deadline_ns) {
@@ -1514,8 +1515,13 @@ fn cmdExec(args: []const [:0]const u8) !void {
     if (!cap.ok(linux.connect(fd2, @ptrCast(&addr2), @sizeOf(linux.sockaddr.un)))) return error.TargetConnectFailed;
 
     var cmd_buf: [1536]u8 = undefined;
-    const cmd_line = if (act_id == .root_reboot and std.mem.indexOf(u8, target_sock, "root-helper") != null)
-        try std.fmt.bufPrint(&cmd_buf, "cap {s} reboot\n", .{tok_hex})
+    const root_helper_verb: ?[]const u8 = if (std.mem.indexOf(u8, target_sock, "root-helper") == null) null else switch (act_id) {
+        .root_reboot => "reboot",
+        .root_login => "login",
+        else => null,
+    };
+    const cmd_line = if (root_helper_verb) |verb|
+        try std.fmt.bufPrint(&cmd_buf, "cap {s} {s}\n", .{ tok_hex, verb })
     else
         try std.fmt.bufPrint(&cmd_buf, "{s} {s} {s}\n", .{ tok_hex, act, payload });
     if (!writeAll(fd2, cmd_line)) return error.WriteFailed;

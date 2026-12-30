@@ -327,6 +327,34 @@
     (or (deref proc te/patience-ms nil)
         (do (te/stop! proc) {:exit :timeout :out "" :err "timed out"}))))
 
+(defn start-phone-key!
+  "A P-256 key in its own ssh-agent, which signs any bytes it is given with
+  ECDSA-SHA256, as a phone's passkey does: snabb has no EC signing. :point is
+  the public key, :sign answers DER."
+  [dir]
+  (let [key (str dir "/phone-key")
+        sock (str dir "/phone-agent.sock")
+        _ (p/check (p/sh "ssh-keygen" "-q" "-t" "ecdsa" "-b" "256" "-N" "" "-f" key))
+        blob (.decode (java.util.Base64/getDecoder) ^String (second (str/split (slurp (str key ".pub")) #" ")))
+        agent (p/process {:err :string :out :string} "ssh-agent" "-D" "-a" sock)
+        field (fn [^bytes bs at] (let [n (.getInt (java.nio.ByteBuffer/wrap bs at 4))]
+                                   [(java.util.Arrays/copyOfRange bs (+ at 4) (+ at 4 n)) (+ at 4 n)]))
+        tagged (fn [tag ^bytes bs] (concat-bytes (byte-array [tag (alength bs)]) bs))]
+    (te/eventually #(te/listening? sock))
+    (p/check (p/sh {:extra-env {"SSH_AUTH_SOCK" sock}} "ssh-add" "-q" key))
+    {:agent agent
+     :point (java.util.Arrays/copyOfRange blob (- (alength blob) 65) (alength blob))
+     :sign (fn [data]
+             (let [resp (agent-rpc sock (concat-bytes (byte-array [13]) (ssh-str blob) (ssh-str data) (byte-array 4)))
+                   [signature _] (field resp 1)
+                   [_ at] (field signature 0)
+                   [rs _] (field signature at)
+                   [r at] (field rs 0)
+                   [s _] (field rs at)]
+               (tagged 0x30 (concat-bytes (tagged 2 r) (tagged 2 s)))))}))
+
+(defn unhex [s] (byte-array (map #(unchecked-byte (Integer/parseInt (apply str %) 16)) (partition 2 s))))
+
 (let [tmp (str (fs/create-temp-dir {:prefix "biogate-e2e-"}))
       run-dir (str tmp "/run")
       mock-fast (str tmp "/mock-fast.sock")
@@ -505,13 +533,60 @@
           url (str "http://127.0.0.1:" port)
           store "/gnu/store/0123456789abcdfghijklmnpqrsvwxyz"
           b64 (fn [^bytes bs] (.encodeToString (.withoutPadding (java.util.Base64/getUrlEncoder)) bs))
-          point (str "04" "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
-                     "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+          phone (start-phone-key! tmp)
+          idle-sensor (str tmp "/sep-idle")
+          _ (spit idle-sensor "")
           curl (fn [& args] (:out (apply p/sh "curl" "-s" args)))
-          d (p/process {:err :string :out :string}
-                       bin "daemon" "--run-dir" dir "--uid" uid "--boot-pw-cleared"
-                       "--sep-device" (str tmp "/sep-missing") "--passkey-path" (str tmp "/passkey")
-                       "--webauthn-port" (str port))
+          daemon! (fn [sensor & opts]
+                    (apply p/process {:err :string :out :string}
+                           bin "daemon" "--run-dir" dir "--uid" uid "--boot-pw-cleared"
+                           "--sep-device" sensor "--passkey-path" (str tmp "/passkey")
+                           "--webauthn-port" (str port) opts))
+          d (atom (daemon! (str tmp "/sep-missing")))
+          rh-root (str tmp "/phone-rh-root")
+          rh-sock (str rh-root "/run/root-helper/socket")
+          ran (fn [verb] (let [f (str rh-root "/ran-" verb)] (if (fs/exists? f) (count (fs/read-all-lines f)) 0)))
+          command (fn [verb]
+                    (let [f (str rh-root "/" verb "-command")]
+                      (fs/create-dirs rh-root)
+                      (spit f (str "#!/bin/sh\necho ran >> " rh-root "/ran-" verb "\n"))
+                      (fs/set-posix-file-permissions f "rwx------")
+                      f))
+          rh (p/process {:err :string :out :string}
+                        root-helper-bin "--root" rh-root "--uid" uid "--heavy-max" "1000"
+                        "--reboot-command" (command "reboot") "--reboot-interval" "0"
+                        "--login-command" (command "login") "--login-interval" "0"
+                        "--biogate-pubkey" (str dir "/pubkey"))
+          pending #(curl (str url "/api/pending"))
+          field (fn [json k] (second (re-find (re-pattern (str "\"" k "\":\"?([^\",}]*)")) json)))
+          assertion (fn [offer flaw]
+                      (let [auth (concat-bytes (unhex (sha256-hex (.getBytes ^String (field offer "rp_id") "UTF-8")))
+                                               (byte-array [(if (= flaw :no-face) 1 5)]) (byte-array 4))
+                            challenge (if (= flaw :other-request) (b64 (byte-array 32)) (field offer "challenge_b64u"))
+                            client (.getBytes (str "{\"type\":\"webauthn.get\",\"challenge\":\"" challenge
+                                                   "\",\"origin\":\"https://" (field offer "rp_id") ":8446\"}") "UTF-8")
+                            signed (if (= flaw :other-bytes) (byte-array 32) (unhex (sha256-hex client)))]
+                        (str "{\"authenticatorData\":\"" (b64 auth) "\",\"clientDataJSON\":\"" (b64 client)
+                             "\",\"signature\":\"" (b64 ((:sign phone) (concat-bytes auth signed))) "\"}")))
+          post-assertion (fn [offer flaw]
+                           (str/trim (curl "-o" "/dev/null" "-w" "%{http_code}" "-X" "POST" "-d" (assertion offer flaw)
+                                           (str url "/api/assert/" (field offer "id")))))
+          asks {"reboot" "Reboot laptop and arm auto-login" "login" "Log in to laptop session (locked)"}
+          from-phone (fn [{:keys [verb flaws approve?]}]
+                       (let [action (str "root_" verb)
+                             before (into {} (for [v (keys asks)] [v (ran v)]))
+                             exec (future (p/sh bin "exec" "--socket" (str dir "/req.sock") "--target" rh-sock
+                                                "--action" action "--args" verb))
+                             offer (te/eventually #(let [o (pending)] (when (= action (field o "action")) o)))]
+                         (when offer
+                           (let [refused (mapv #(post-assertion offer %) flaws)
+                                 _ (if approve? (post-assertion offer nil) (curl "-X" "POST" (str url "/api/deny/" (field offer "id"))))
+                                 r (deref exec te/patience-ms {:exit :no-reply})
+                                 after (into {} (for [v (keys asks)] [v (ran v)]))]
+                             (and (= (asks verb) (field offer "summary"))
+                                  (every? #{"403"} refused)
+                                  (= approve? (= [0 "ok"] [(:exit r) (str/trim (str (:out r)))]))
+                                  (= after (cond-> before approve? (update verb inc))))))))
           approver (fn [action]
                      (let [args (if (= action "root_system_switch")
                                   (str store "-activate-system.scm " store "-system")
@@ -524,7 +599,7 @@
                        (when-not (nil? (deref reply te/patience-ms :no-reply))
                          (throw (ex-info "biogate signed or hung without an approval" {:action action})))
                        (if (string? id) :phone :laptop)))
-          expected (merge (zipmap ["root_reboot" "root_herd_op" "ssh_sign" "jj_commit_sign"] (repeat :phone))
+          expected (merge (zipmap ["root_reboot" "root_login" "root_herd_op" "ssh_sign" "jj_commit_sign"] (repeat :phone))
                           (zipmap ["root_firewall_apply" "root_roder_grab" "root_log_read" "segel_unlock"]
                                   (repeat :laptop))
                           (into {} (for [rule (vals (get-in shipped-policy [:capability-gates :rules]))]
@@ -534,18 +609,31 @@
         (let [ep (p/sh bin "enroll-passkey" "--run-dir" dir)
               tok (second (re-find #"/enroll/([0-9a-f]{32})" (:out ep)))
               body (str "{\"credId\":\"" (b64 (.getBytes "phone")) "\",\"pubkeySec1\":\""
-                        (b64 (byte-array (map #(unchecked-byte (Integer/parseInt (apply str %) 16)) (partition 2 point)))) "\"}")
+                        (b64 (:point phone)) "\"}")
               enrolled (curl "-X" "POST" "-d" body (str url "/api/enroll/" tok))]
           (check "the test phone's passkey is enrolled" (str/includes? enrolled "\"ok\":true") enrolled))
         (let [got (into {} (for [action (keys expected)] [action (approver action)]))]
           (check "the phone is offered exactly the actions it may approve" (= expected got)
                  (pr-str (into {} (remove (fn [[a who]] (= who (expected a))) got)))))
-        (finally (te/stop! d))))
+        ;; Lid open, and a laptop window that is over before anyone can answer:
+        ;; the phone gets its own.
+        (te/stop! @d)
+        (reset! d (daemon! idle-sensor "--timeout-ms" "1"))
+        (te/eventually #(and (te/listening? rh-sock) (te/listening? (str dir "/req.sock"))))
+        (run-property "with the lid open, biogate exec reboots or logs in when the phone's passkey says so, and only then" 8
+                      (gen/vector (gen/hash-map :verb (gen/elements ["login" "reboot"])
+                                                :flaws (gen/vector (gen/elements [:no-face :other-request :other-bytes]) 0 2)
+                                                :approve? gen/boolean)
+                                  1 3)
+                      (for [verb ["login" "reboot"] approve? [true false]]
+                        {:verb verb :approve? approve? :flaws [:no-face :other-request :other-bytes]})
+                      #(every? from-phone %))
+        (finally (te/stop! rh) (te/stop! @d) (te/stop! (:agent phone)))))
 
     (let [mock (str tmp "/mock-roles.sock")
           sensor (start-mock-sensor! mock 0 "DENY")
           signatures #{"ssh_sign" "jj_commit_sign"}
-          actions (into (conj signatures "root_reboot" "root_herd_op" "root_system_switch" "root_firewall_apply"
+          actions (into (conj signatures "root_reboot" "root_login" "root_herd_op" "root_system_switch" "root_firewall_apply"
                               "root_roder_grab" "root_log_read" "segel_unlock")
                         (map (comp name :action)) (vals (get-in shipped-policy [:capability-gates :rules])))
           store "/gnu/store/0123456789abcdfghijklmnpqrsvwxyz"]

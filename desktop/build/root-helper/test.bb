@@ -2,7 +2,10 @@
 (require '[babashka.classpath :as classpath]
          '[babashka.fs :as fs]
          '[babashka.process :as p]
-         '[clojure.string :as str])
+         '[clojure.string :as str]
+         '[clojure.test.check :as tc]
+         '[clojure.test.check.generators :as gen]
+         '[clojure.test.check.properties :as prop])
 
 (classpath/add-classpath (str (fs/parent (fs/canonicalize *file*)) "/../../lib"))
 (require '[test-env :as te])
@@ -226,6 +229,173 @@
       (finally
         (te/stop! daemon)
         (fs/delete-tree root)))))
+
+(def boot-id "0b1e5f0a-1111-2222-3333-444455556666")
+(def login-interval 1000)
+
+(defn login-root!
+  "A fresh root whose login command notes the token it was started with in
+  /ran, then exits with the number in /code."
+  [prefix]
+  (let [root (str (fs/create-temp-dir {:prefix prefix}))
+        cmd (str root "/login-cmd")]
+    (put root "/proc/sys/kernel/random/boot_id" (str boot-id "\n"))
+    (put root "/code" "0\n")
+    (put root "/ran" "")
+    (spit cmd (str "#!/bin/sh\nread -r token < " root "/var/lib/remote-reboot/login\necho \"$token\" >> " root
+                   "/ran\nread -r code < " root "/code\nexit $code\n"))
+    (fs/set-posix-file-permissions cmd "rwx------")
+    root))
+
+(defn login-daemon! [root & args]
+  (let [d (apply p/process {:err :string :out :string} bin "--root" root "--uid" uid "--heavy-max" "1000"
+                 "--login-command" (str root "/login-cmd") "--reboot-command" (str root "/login-cmd")
+                 "--login-interval" (str login-interval) args)]
+    (te/eventually #(te/listening? (str root "/run/root-helper/socket")))
+    d))
+
+(defn login-token [root] (str root "/var/lib/remote-reboot/login"))
+(defn helper-log [root]
+  (let [f (str root "/var/log/root-helper/system.log")] (if (fs/exists? f) (slurp f) "")))
+
+(defn drop-file!
+  "Drop request NAME and wait until the daemon is done with it: one thread serves
+  both doors, so an answer on the socket after the file is gone means it is."
+  [root name]
+  (put root (str "/run/root-helper/requests/" name) "")
+  (te/eventually #(not (fs/exists? (str root "/run/root-helper/requests/" name))))
+  (ask root "nonsense"))
+
+(def gen-session
+  (gen/hash-map :display (gen/frequency [[4 (gen/return "c2")] [1 (gen/elements [nil ""])]])
+                :file? (gen/frequency [[4 (gen/return true)] [1 (gen/return false)]])
+                :class (gen/frequency [[3 (gen/return "user")] [1 (gen/elements ["greeter" "manager"])]])
+                :state (gen/elements ["active" "online" "opening" "closing"])
+                :type (gen/elements ["wayland" "x11" "tty"])))
+
+(def gen-attempt
+  "One login request: the session elogind reports (nil: no user file), the age in
+  seconds of the last login on record (:keep leaves what the attempts so far
+  left) and the login command's exit code."
+  (gen/hash-map :session (gen/one-of [(gen/return nil) gen-session])
+                :age (gen/frequency [[3 (gen/return :keep)]
+                                     [3 (gen/elements [0 1 (- login-interval 100) (+ login-interval 100) -100 :junk])]])
+                :code (gen/elements [0 0 1 3])))
+
+(defn put-session! [root {:keys [display file? class state type] :as session}]
+  (fs/delete-tree (str root "/run/systemd"))
+  (when session
+    (put root (str "/run/systemd/users/" uid)
+         (str "NAME=u\nSTATE=active\n" (when display (str "DISPLAY=" display "\n")) "ACTIVE_SESSIONS=c9\n"))
+    (when file?
+      (put root "/run/systemd/sessions/c2"
+           (str "ACTIVE=1\nSTATE=" state "\nTYPE=" type "\nORIGINAL_TYPE=wayland\nCLASS=" class "\n")))))
+
+(defn login-expected
+  "What a person at the phone is promised: never restart greetd under a live
+  desktop, never twice in a row, and no token left behind by a failed start."
+  [{:keys [recent?]} {:keys [session age code]}]
+  (let [{:keys [display file? class state type]} session]
+    (cond
+      (and (not (str/blank? display)) file? (= class "user") (or (= state "active") (= type "wayland"))) :logged-in
+      (if (= age :keep) recent? (and (number? age) (<= 0 age) (< age login-interval))) :too-soon
+      (pos? code) :failed
+      :else :armed)))
+
+(def login-answers
+  {:logged-in "refused: already logged in\n" :too-soon "refused: login requested too recently\n"
+   :failed "refused: login failed\n" :armed "ok\n"})
+
+(def login-reached (atom #{}))
+
+(defn login-trial [root attempts]
+  (fs/delete-tree (str root "/var/lib/remote-reboot"))
+  (reduce
+   (fn [{:keys [armed?] :as m} {:keys [session age code] :as attempt}]
+     (let [want (login-expected m attempt)
+           last-file (str root "/var/lib/remote-reboot/last-login")]
+       (put-session! root session)
+       (when-not (= age :keep)
+         (put root "/var/lib/remote-reboot/last-login"
+              (if (= age :junk) "junk" (str (- (quot (System/currentTimeMillis) 1000) age)))))
+       (put root "/code" (str code "\n"))
+       (put root "/ran" "")
+       (let [before (when (fs/exists? last-file) (slurp last-file))
+             got (ask root "login")
+             ran (slurp (str root "/ran"))
+             token (when (fs/exists? (login-token root)) (slurp (login-token root)))
+             started? (contains? #{:armed :failed} want)
+             armed? (case want :armed true :failed false armed?)]
+         (swap! login-reached into (cond-> [want]
+                                     (and started? (:display session)) (conj :started-beside-a-harmless-session)
+                                     (and (= want :too-soon) (= age :keep)) (conj :refused-a-rapid-repeat)))
+         (if (and (= (login-answers want) got)
+                  (if started?
+                    (and (re-matches (re-pattern (str "\\d+ " boot-id "\n")) ran)
+                         (= (slurp last-file) (first (str/split ran #" "))))
+                    (and (= "" ran) (= before (when (fs/exists? last-file) (slurp last-file)))))
+                  (= armed? (some? token))
+                  (or (not= want :armed)
+                      (and (= ran token)
+                           (= (str uid " 600") (str/trim (:out (p/sh "stat" "-c" "%u %a" (login-token root))))))))
+           (assoc m :armed? armed?
+                  :recent? (cond started? true
+                                 (= age :keep) (:recent? m)
+                                 :else (and (number? age) (<= 0 age) (< age login-interval))))
+           (reduced {:bad {:attempt attempt :want want :got got :ran ran :token token}})))))
+   {:armed? false :recent? false}
+   attempts))
+
+(let [root (login-root! "root-helper-login-")
+      daemon (login-daemon! root)
+      live {:display "c2" :file? true :class "user" :state "active" :type "wayland"}
+      each-outcome [{:session (assoc live :class "greeter") :age :keep :code 3}
+                    {:session nil :age :keep :code 0}
+                    {:session nil :age (+ login-interval 100) :code 0}
+                    {:session live :age :junk :code 0}]
+      seed (or (some-> (System/getenv "ROOT_HELPER_SEED") parse-long) (System/currentTimeMillis))]
+  (try
+    (check "a login on the attempts that reach every outcome" (not (:bad (login-trial root each-outcome)))
+           (pr-str (login-trial root each-outcome)))
+    (check "those attempts reached every outcome"
+           (= #{:logged-in :too-soon :failed :armed :started-beside-a-harmless-session :refused-a-rapid-repeat} @login-reached)
+           (pr-str @login-reached))
+    (let [r (tc/quick-check 60 (prop/for-all [attempts (gen/vector gen-attempt 1 8)] (not (:bad (login-trial root attempts))))
+                            :seed seed)]
+      (check (str "a login arms once, spares a live session and disarms on failure (60 trials, seed " seed ")")
+             (:pass? r) (pr-str (select-keys r [:shrunk]) (some->> r :shrunk :smallest first (login-trial root)))))
+    (let [log (helper-log root)]
+      (check "each outcome is in the user's log"
+             (every? #(str/includes? log %) ["login refused: user already has an active session"
+                                             "login requested: one-shot login armed, restarting greetd"
+                                             "login failed (3); token disarmed"])
+             log))
+    (fs/delete-tree (str root "/var/lib/remote-reboot"))
+    (put-session! root nil)
+    (put root "/ran" "")
+    (drop-file! root "login")
+    (check "a dropped login file is refused even without biogate"
+           (and (= "" (slurp (str root "/ran"))) (not (fs/exists? (login-token root)))
+                (str/includes? (helper-log root) "login refused: file-drop")))
+    (finally (te/stop! daemon) (fs/delete-tree root))))
+
+(let [root (login-root! "root-helper-gated-")
+      daemon (login-daemon! root "--biogate-pubkey" (str root "/pubkey"))]
+  (put root "/pubkey" (str (apply str (repeat 64 "0")) "\n"))
+  (try
+    (doseq [verb ["login" "reboot"]]
+      (check (str "with biogate, a bare socket " verb " is refused")
+             (= (str "refused: " verb " requires CapTokenV1\n") (ask root verb)))
+      (drop-file! root verb)
+      (check (str "with biogate, a malformed or unsigned token does not " verb)
+             (every? #(str/starts-with? (ask root (str "cap " % " " verb)) "refused: ")
+                     ["00" (apply str (repeat 384 "0")) (apply str (repeat 384 "f"))]))
+      (check (str "both refusals of " verb " are in the user's log")
+             (every? #(str/includes? (helper-log root) (str verb " refused: " %)) ["unauthenticated socket" "file-drop"])
+             (helper-log root)))
+    (check "none of them ran a command or armed a token"
+           (and (= "" (slurp (str root "/ran"))) (not (fs/exists? (str root "/var/lib/remote-reboot")))))
+    (finally (te/stop! daemon) (fs/delete-tree root))))
 
 (p/destroy-tree job)
 (println (if (zero? @failures) "root-helper: all passed" (str "root-helper: " @failures " failed")))

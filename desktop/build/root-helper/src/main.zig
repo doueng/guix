@@ -17,8 +17,10 @@ const Config = struct {
     heavy_max: []const u8 = "6442450944",
     heavy_swap_max: []const u8 = "2147483648",
     heavy_uclamp_max: []const u8 = "40.00",
-    reboot_command: []const u8 = "/run/current-system/profile/sbin/reboot",
+    reboot_command: [:0]const u8 = "/run/current-system/profile/sbin/reboot",
     reboot_interval: i64 = 600,
+    login_command: ?[:0]const u8 = null,
+    login_interval: i64 = 10,
     biogate_pubkey: ?[:0]const u8 = null,
     allow_mock_tokens: bool = false,
     once: bool = false,
@@ -61,6 +63,10 @@ fn parseArgs(args: []const [:0]const u8) !void {
             cfg.reboot_command = v;
         } else if (std.mem.eql(u8, a, "--reboot-interval")) {
             cfg.reboot_interval = try std.fmt.parseInt(i64, v, 10);
+        } else if (std.mem.eql(u8, a, "--login-command")) {
+            cfg.login_command = v;
+        } else if (std.mem.eql(u8, a, "--login-interval")) {
+            cfg.login_interval = try std.fmt.parseInt(i64, v, 10);
         } else if (std.mem.eql(u8, a, "--biogate-pubkey")) {
             cfg.biogate_pubkey = v;
         } else if (std.mem.eql(u8, a, "--interval")) {
@@ -286,6 +292,7 @@ fn handle(req: Request, peer: ?i32) ?[]const u8 {
         .heavy_self => return if (peer) |pid| heavy(pid) else "heavy needs a pid",
         .protect_self => return if (peer) |pid| protectSelf(pid) else "protect-self needs a socket peer",
         .reboot => return reboot(),
+        .login => return login(),
         .dmabuf_snapshot => return dmabufSnapshot(),
         .charge_limit => |n| return chargeLimit(n),
     }
@@ -301,6 +308,11 @@ fn serveFile(_: void, name: []const u8) void {
     const req = parseRequest(name) orelse return;
     if (cfg.biogate_pubkey != null and req == .reboot) {
         logLine("reboot refused: file-drop requests/reboot retired when biogate is active", .{});
+        return;
+    }
+    // The helper cannot tell which program dropped a file, so a login never comes this way.
+    if (req == .login) {
+        logLine("login refused: file-drop requests/login is never accepted", .{});
         return;
     }
     if (handle(req, null)) |why| say("{s}: {s}", .{ name, why });
@@ -608,23 +620,20 @@ fn dmabufSnapshot() ?[]const u8 {
     return null;
 }
 
-fn reboot() ?[]const u8 {
+/// Seconds since the time recorded at `last_path`, when that is under `interval`.
+fn coolingDown(last_path: [:0]const u8, t: i64, interval: i64) ?i64 {
+    const last: i64 = readNumber(last_path) orelse return null;
+    const ago = t - last;
+    const cooling = if (interval >= 0 and interval < 86400 and t >= 0 and t < 4000000000)
+        !policy.reboot_cooldown_ok(t, last, interval)
+    else
+        ago >= 0 and ago < interval;
+    return if (cooling) ago else null;
+}
+
+/// Record `t` at `last_path` and write the one-shot token greetd's start reads.
+fn arm(last_path: [:0]const u8, token_path: [:0]const u8, t: i64) bool {
     var d_buf: [path_max]u8 = undefined;
-    const t = now();
-    var l_buf: [path_max]u8 = undefined;
-    const last_path = at(&l_buf, "/var/lib/remote-reboot/last", .{});
-    if (readNumber(last_path)) |last| {
-        const ago = t - @as(i64, last);
-        if (cfg.reboot_interval >= 0 and cfg.reboot_interval < 86400 and t >= 0 and t < 4000000000) {
-            if (!policy.reboot_cooldown_ok(t, @as(i64, last), cfg.reboot_interval)) {
-                logLine("reboot refused: the last was {d} s ago, under {d} s", .{ ago, cfg.reboot_interval });
-                return "rebooted too recently";
-            }
-        } else if (ago >= 0 and ago < cfg.reboot_interval) {
-            logLine("reboot refused: the last was {d} s ago, under {d} s", .{ ago, cfg.reboot_interval });
-            return "rebooted too recently";
-        }
-    }
     const dir = at(&d_buf, "/var/lib/remote-reboot", .{});
     mkdirP(dir);
     _ = linux.chmod(dir, 0o700);
@@ -635,12 +644,23 @@ fn reboot() ?[]const u8 {
     const boot_id = std.mem.trim(u8, readFile(at(&p_buf, "/proc/sys/kernel/random/boot_id", .{}), &b_buf) orelse "", " \n");
     var tok_buf: [128]u8 = undefined;
     const token = std.fmt.bufPrint(&tok_buf, "{d} {s}\n", .{ t, boot_id }) catch unreachable;
+    return writePrivate(token_path, token, 0o600, null);
+}
+
+fn reboot() ?[]const u8 {
+    const t = now();
+    var l_buf: [path_max]u8 = undefined;
+    const last_path = at(&l_buf, "/var/lib/remote-reboot/last", .{});
+    if (coolingDown(last_path, t, cfg.reboot_interval)) |ago| {
+        logLine("reboot refused: the last was {d} s ago, under {d} s", .{ ago, cfg.reboot_interval });
+        return "rebooted too recently";
+    }
     var a_buf: [path_max]u8 = undefined;
     const autologin = at(&a_buf, "/var/lib/remote-reboot/autologin", .{});
-    if (!writePrivate(autologin, token, 0o600, null)) return "cannot arm the auto-login";
+    if (!arm(last_path, autologin, t)) return "cannot arm the auto-login";
     logLine("reboot requested: auto-login armed, rebooting", .{});
     linux.sync();
-    const status = run(cfg.reboot_command);
+    const status = run(cfg.reboot_command, &.{cfg.reboot_command});
     if (status != 0) {
         _ = linux.unlink(autologin);
         logLine("reboot failed ({d}); auto-login disarmed", .{status});
@@ -649,17 +669,63 @@ fn reboot() ?[]const u8 {
     return null;
 }
 
-fn run(program: []const u8) i32 {
-    var p_buf: [path_max:0]u8 = undefined;
-    if (program.len >= p_buf.len) return -1;
-    @memcpy(p_buf[0..program.len], program);
-    p_buf[program.len] = 0;
-    const argv = [_:null]?[*:0]const u8{@ptrCast(&p_buf)};
+fn envField(text: []const u8, key: []const u8) []const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
+        if (std.mem.eql(u8, line[0..eq], key)) return std.mem.trim(u8, line[eq + 1 ..], " \r");
+    }
+    return "";
+}
+
+fn hasActiveSession() bool {
+    var p_buf: [path_max]u8 = undefined;
+    var u_buf: [8192]u8 = undefined;
+    const user = readFile(at(&p_buf, "/run/systemd/users/{d}", .{cfg.uid}), &u_buf) orelse return false;
+    const sid = envField(user, "DISPLAY");
+    if (sid.len == 0) return false;
+    var s_buf: [8192]u8 = undefined;
+    const session = readFile(at(&p_buf, "/run/systemd/sessions/{s}", .{sid}), &s_buf) orelse return false;
+    return std.mem.eql(u8, envField(session, "CLASS"), "user") and
+        (std.mem.eql(u8, envField(session, "STATE"), "active") or std.mem.eql(u8, envField(session, "TYPE"), "wayland"));
+}
+
+fn login() ?[]const u8 {
+    // Restarting greetd ends the session it started, with everything open in it.
+    if (hasActiveSession()) {
+        logLine("login refused: user already has an active session", .{});
+        return "already logged in";
+    }
+    const t = now();
+    var l_buf: [path_max]u8 = undefined;
+    const last_path = at(&l_buf, "/var/lib/remote-reboot/last-login", .{});
+    if (coolingDown(last_path, t, cfg.login_interval)) |ago| {
+        logLine("login refused: the last was {d} s ago, under {d} s", .{ ago, cfg.login_interval });
+        return "login requested too recently";
+    }
+    var a_buf: [path_max]u8 = undefined;
+    const token = at(&a_buf, "/var/lib/remote-reboot/login", .{});
+    if (!arm(last_path, token, t)) return "cannot arm the login";
+    logLine("login requested: one-shot login armed, restarting greetd", .{});
+    linux.sync();
+    const status = if (cfg.login_command) |program|
+        run(program, &.{program})
+    else
+        run("/run/current-system/profile/bin/herd", &.{ "herd", "restart", "greetd" });
+    if (status != 0) {
+        _ = linux.unlink(token);
+        logLine("login failed ({d}); token disarmed", .{status});
+        return "login failed";
+    }
+    return null;
+}
+
+fn run(program: [:0]const u8, argv: [:null]const ?[*:0]const u8) i32 {
     const envp = [_:null]?[*:0]const u8{"PATH=/run/current-system/profile/bin:/run/current-system/profile/sbin"};
     const pid_rc = linux.fork();
     if (!ok(pid_rc)) return -1;
     if (pid_rc == 0) {
-        _ = linux.execve(@ptrCast(&p_buf), &argv, &envp);
+        _ = linux.execve(program, argv.ptr, &envp);
         linux.exit_group(127);
     }
     var raw: i32 = 0;
@@ -982,6 +1048,17 @@ fn startSocket() void {
     listen_sock = s;
 }
 
+const Gate = struct { action: cap_verify.ActionId, verb: []const u8 };
+
+/// The approval a request needs once biogate is configured, or null for none.
+fn gateOf(req: Request) ?Gate {
+    return switch (req) {
+        .reboot => .{ .action = .root_reboot, .verb = "reboot" },
+        .login => .{ .action = .root_login, .verb = "login" },
+        .heavy, .heavy_self, .protect_self, .dmabuf_snapshot, .charge_limit => null,
+    };
+}
+
 const Ucred = extern struct { pid: i32, uid: u32, gid: u32 };
 var answer_buf: [96]u8 = undefined;
 
@@ -1023,7 +1100,7 @@ fn serveConnection(c: i32) []const u8 {
         const tok_hex = rest[0..sp];
         const act_str = rest[sp + 1 ..];
         const req = parseRequest(act_str) orelse return "refused: unknown request\n";
-        if (req != .reboot) return "refused: cap only gates reboot in root-helper\n";
+        const gate = gateOf(req) orelse return "refused: cap only gates reboot and login in root-helper\n";
         const pk_path = cfg.biogate_pubkey orelse return "refused: biogate not configured\n";
         if (cap_verify.loadPubkeyFile(pk_path)) |pk| {
             cap_verifier.pubkey = pk;
@@ -1034,23 +1111,23 @@ fn serveConnection(c: i32) []const u8 {
         const tok = cap_verify.decodeTokenHex(tok_hex) orelse return "refused: malformed token\n";
         const start = cap_verify.readPidStarttime(cred.pid) orelse return "refused: cannot read peer stat\n";
         const exe_h = cap_verify.readPidExeSha256(cred.pid) orelse return "refused: cannot hash peer exe\n";
-        const args_h = cap_verify.computeArgsHash(.root_reboot, "reboot");
-        if (cap_verifier.verifyAndConsume(&tok, cred.uid, cred.pid, start, exe_h, .root_reboot, args_h, cap_verify.boottimeNs())) |why| {
-            say("socket cap reboot: {s}", .{why});
+        const args_h = cap_verify.computeArgsHash(gate.action, gate.verb);
+        if (cap_verifier.verifyAndConsume(&tok, cred.uid, cred.pid, start, exe_h, gate.action, args_h, cap_verify.boottimeNs())) |why| {
+            say("socket cap {s}: {s}", .{ gate.verb, why });
             return std.fmt.bufPrint(&answer_buf, "refused: {s}\n", .{why}) catch "refused\n";
         }
         if (handle(req, cred.pid)) |why| {
-            say("socket cap reboot: {s}", .{why});
+            say("socket cap {s}: {s}", .{ gate.verb, why });
             return std.fmt.bufPrint(&answer_buf, "refused: {s}\n", .{why}) catch "refused\n";
         }
         return "ok\n";
     }
 
     const req = parseRequest(line) orelse return "refused: unknown request\n";
-    if (cfg.biogate_pubkey != null and req == .reboot) {
-        logLine("reboot refused: unauthenticated socket reboot blocked by biogate", .{});
-        return "refused: reboot requires CapTokenV1\n";
-    }
+    if (cfg.biogate_pubkey != null) if (gateOf(req)) |gate| {
+        logLine("{s} refused: unauthenticated socket {s} blocked by biogate", .{ gate.verb, gate.verb });
+        return std.fmt.bufPrint(&answer_buf, "refused: {s} requires CapTokenV1\n", .{gate.verb}) catch "refused\n";
+    };
     if (handle(req, cred.pid)) |why| {
         say("socket {s}: {s}", .{ line, why });
         return std.fmt.bufPrint(&answer_buf, "refused: {s}\n", .{why}) catch "refused\n";
@@ -1163,11 +1240,12 @@ test "the request grammar is exact" {
     try t.expectEqual(Request.heavy_self, parseRequest("heavy").?);
     try t.expectEqual(Request.protect_self, parseRequest("protect-self").?);
     try t.expectEqual(Request.reboot, parseRequest("reboot").?);
+    try t.expectEqual(Request.login, parseRequest("login").?);
     try t.expectEqual(Request.dmabuf_snapshot, parseRequest("dmabuf-snapshot").?);
     try t.expectEqual(Request{ .charge_limit = 80 }, parseRequest("charge-limit-80").?);
     try t.expectEqual(Request{ .charge_limit = 100 }, parseRequest("charge-limit-100").?);
     for ([_][]const u8{ "", "junk", "heavy-", "heavy-0", "heavy-1", "heavy-01", "heavy-99999999", "heavy--1",
-        "heavy-12 ", "Reboot", "reboot\n", "charge-limit-42", "charge-limit-080", "../reboot", "heavy-1/x" }) |bad|
+        "heavy-12 ", "Reboot", "reboot\n", "Login", "login ", "login-1000", "charge-limit-42", "charge-limit-080", "../reboot", "heavy-1/x" }) |bad|
         try t.expectEqual(@as(?Request, null), parseRequest(bad));
 }
 

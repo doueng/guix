@@ -43,6 +43,7 @@ pub const ActionId = enum(u16) {
     root_herd_op = 0x0004,
     root_roder_grab = 0x0005,
     root_log_read = 0x0006,
+    root_login = 0x0007,
     segel_unlock = 0x0101,
     varv_vcs_push = 0x0201,
     varv_local_access = 0x0202,
@@ -65,7 +66,7 @@ pub const ActionId = enum(u16) {
 
     pub fn riskLevel(self: ActionId) []const u8 {
         return switch (self) {
-            .root_reboot, .root_system_switch, .root_firewall_apply, .varv_local_access, .cua_credential, .cua_payment, .cua_live_control => "danger",
+            .root_reboot, .root_login, .root_system_switch, .root_firewall_apply, .varv_local_access, .cua_credential, .cua_payment, .cua_live_control => "danger",
             .root_herd_op, .root_roder_grab, .root_log_read, .varv_vcs_push, .varv_net_egress, .cua_submit => "warn",
             .segel_unlock, .varv_budget_override, .ssh_sign, .jj_commit_sign => "normal",
         };
@@ -74,6 +75,7 @@ pub const ActionId = enum(u16) {
     pub fn allowsPhoneWebAuthn(self: ActionId) bool {
         return switch (self) {
             .root_reboot,
+            .root_login,
             .root_herd_op,
             .varv_vcs_push,
             .varv_net_egress,
