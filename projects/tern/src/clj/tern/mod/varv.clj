@@ -269,6 +269,10 @@
   (let [c (or cols (text-cols))
         q (:queue sections)]
     (cond
+      (= :fold detail-mode)
+      (let [msg (or (:fold-hint st) "Press RET to expand or collapse.")]
+        {:lines [msg] :items [{:start 0 :end 1 :kind :prose :depth 0 :indent 0 :s [msg ""]}]})
+
       (= :goal detail-mode)
       (let [g (some #(when (= selected-goal (:id %)) %) (:goals q))]
         (v/goal-doc-page g c))
@@ -780,6 +784,16 @@
           (when (not= prev-goal next-goal) (draw-map!))
           (draw-thread!))
 
+      (= :loose row-id)
+      (do (swap! inbox assoc :detail-mode :fold :selected-entry nil
+                 :fold-hint "Loose / quiet threads — press RET to expand or collapse.")
+          (draw-thread!))
+
+      (= :archived row-id)
+      (do (swap! inbox assoc :detail-mode :fold :selected-entry nil
+                 :fold-hint "Archived threads — press RET to expand or collapse.")
+          (draw-thread!))
+
       (and (string? row-id) (str/starts-with? row-id "T"))
       (do (swap! inbox assoc :selected-entry entry :selected-goal next-goal)
           (when (not= prev-goal next-goal) (draw-map!))
@@ -991,25 +1005,26 @@
 (defcommand varv-col-left "Focus the column to the left (h)." [] (col-move! -1))
 (defcommand varv-col-right "Focus the column to the right (l)." [] (col-move! 1))
 
-(defcommand varv-inbox-goal "Toggle the Goal view for the current item (g)." []
+(defcommand varv-inbox-goal "Toggle the Goal view for the current item (g o)." []
   (let [st @inbox
-        {:keys [goal thread]} (here)
+        {:keys [goal thread entry]} (here)
         g (or goal
-              (get-in st [:threads-by-id (or thread (:selected st)) :row :goal])
-              (get-in st [:details (or thread (:selected st)) :goal])
-              (:selected-goal st)
-              (get-in st [:sections :queue :goals 0 :id]))]
+              (:goal entry)
+              (when (not= :plan (:kind entry))
+                (or (get-in st [:threads-by-id (or thread (:selected st)) :row :goal])
+                    (get-in st [:details (or thread (:selected st)) :goal]))))]
     (cond
       (= :goal (:detail-mode st))
-      (do (swap! inbox assoc :detail-mode :thread) (draw-thread!))
+      (do (swap! inbox assoc :detail-mode (or (:pre-goal-mode st) :thread))
+          (draw-thread!))
 
       g
-      (do (swap! inbox assoc :detail-mode :goal :selected-goal g)
+      (do (swap! inbox assoc :pre-goal-mode (:detail-mode st) :detail-mode :goal :selected-goal g)
           (draw-map!)
           (draw-thread!))
 
       :else
-      (t/message "this item is Loose (no goal)"))))
+      (t/message "this item has no goal"))))
 
 (defn other-pane! []
   (if-let [w (if (current? list-buf) (detail-window) (window-of list-buf))]
@@ -2222,10 +2237,30 @@
 
 (defcommand varv-inbox-help "The varv keys of this buffer." []
   (let [n (:name (t/buffer))
-        ks (cond (= n list-buf) list-keys (#{"*varv docs*" "*varv images*"} n) (get page-list-keys n)
-                 (str/starts-with? n "*varv ") (if (contains? @transcripts n) transcript-keys inbox-keys) :else inbox-keys)]
-    (t/show-text! "*varv help*" (str/join "\n" (list* "varv keys   q closes" (str "status     " (header-status (:header @inbox)))
-                                                    (for [[k c] (concat ks page-keys)] (format "%-10s %-28s %s" k c (first (str/split-lines (:doc (get @t/commands c) ""))))))))
+        ks (cond (= n map-buf) map-keys
+                 (= n list-buf) list-keys
+                 (#{"*varv docs*" "*varv images*"} n) (get page-list-keys n)
+                 (str/starts-with? n "*varv ") (if (contains? @transcripts n) transcript-keys inbox-keys)
+                 :else inbox-keys)
+        ;; Group duplicate aliases pointing to the same command into one crisp row without internal varv-* names.
+        grouped (reduce (fn [acc [k c]]
+                          (if-let [i (first (keep-indexed #(when (= c (:cmd %2)) %1) acc))]
+                            (update-in acc [i :keys] conj k)
+                            (conj acc {:cmd c :keys [k]
+                                       :doc (first (str/split-lines (:doc (get @t/commands c) "")))})))
+                        [] (concat ks page-keys))
+        q-counts (get-in @inbox [:sections :queue :counts])
+        status-line (if q-counts
+                      (format "%d need you · %d running · %d ready"
+                              (:needs-you q-counts 0) (:running q-counts 0) (:ready q-counts 0))
+                      (header-status (:header @inbox)))]
+    (t/show-text! "*varv help*"
+                  (str/join "\n"
+                            (list* "varv keys  (q closes, j/k scrolls)"
+                                   (str "status     " status-line)
+                                   ""
+                                   (for [{:keys [keys doc]} grouped]
+                                     (format "%-11s %s" (str/join "/" (take 2 keys)) doc)))))
     (glass!)))
 
 (defcommand varv-inbox-quit "Close the Inbox's views." []

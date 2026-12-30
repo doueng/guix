@@ -2662,20 +2662,42 @@
                   (inc (apply max (map #(depth % (conj seen cur)) deps)))))))]
     (depth id #{})))
 
+(defn- transitive-deps
+  "All strict transitive dependencies of ID within BY-ID (excluding direct edges
+  from ID itself when checking redundancy)."
+  [by-id start]
+  (loop [stack (vec (filter by-id (:after (get by-id start)))) seen #{}]
+    (if (empty? stack)
+      seen
+      (let [cur (peek stack) more (pop stack)]
+        (if (seen cur)
+          (recur more seen)
+          (recur (into more (filter by-id (:after (get by-id cur)))) (conj seen cur)))))))
+
+(defn- reduced-after
+  "Transitively reduce direct :after deps of IT within BY-ID so if I5 depends on
+  both I4 and I2 while I4 already depends on I2, only I4 is displayed."
+  [by-id it]
+  (let [deps (vec (:after it))
+        implied (reduce into #{} (map #(transitive-deps by-id %) (filter by-id deps)))]
+    (filterv #(not (implied %)) deps)))
+
 (defn- build-goal-view
   [state g all-its]
   (let [goal-id (:id g)
         active-its (filterv #(not (#{:dismissed :faded} (:state %))) all-its)
         by-id (into {} (map (juxt :id identity)) active-its)
         key-of (fn [ref] (or (:item-key (get by-id ref)) ref))
+        key-ord (fn [k] (or (some-> (re-matches #"I(\d+)" (str k)) second parse-long) 999999))
         with-wave (mapv (fn [it]
                           (let [d (wave-depth by-id (:id it))
-                                wave (cond (zero? d) :now (= 1 d) :next :else :later)]
+                                wave (cond (zero? d) :now (= 1 d) :next :else :later)
+                                red (reduced-after by-id it)
+                                red-unmet (filterv (set (:unmet-after it)) red)]
                             (assoc it :wave wave
-                                   :after-keys (mapv key-of (:after it))
-                                   :unmet-keys (mapv key-of (:unmet-after it)))))
-                        (sort-by #(or (some-> (re-matches #"I(\d+)" (str (:item-key %))) second parse-long) 999999)
-                                 active-its))
+                                   :after-keys (vec (sort-by key-ord (map key-of red)))
+                                   :unmet-keys (vec (sort-by key-ord (map key-of red-unmet))))))
+                        (sort-by #(key-ord (:item-key %)) active-its))
         counts (frequencies (map :state with-wave))
         done-n (counts :done 0)
         moving-n (+ done-n (counts :running 0) (counts :needs-you 0) (counts :stopped 0))
@@ -2753,41 +2775,68 @@
           :else (or base "repo"))))
 
 (defn stewardship-findings
-  "Deterministic stewardship checks over STATE at NOW: stalled/troubled Workers,
-  duplicate open items, and active Workers overlapping on the same repo/subdir."
+  "Deterministic stewardship checks over STATE at NOW:
+  - stalled/troubled Workers
+  - duplicate ACTIVE/ACTIONABLE items collapsed into one finding per cluster
+    (quiet/archived notes never flood the overview)
+  - genuinely active running Workers overlapping on the same repo/subdir, using
+    human G·I labels and repo basenames."
   ([state now] (stewardship-findings state now nil))
   ([state now policy]
-   (let [stalled-w (for [w (vals (:workers state))
+   (let [ix (index state)
+         ref-of (fn [id]
+                  (if-let [r (or (get-in state [:threads id]) (get-in state [:followups id]))]
+                    (if (and (:goal r) (:item-key r)) (str (:goal r) "·" (:item-key r)) id)
+                    id))
+         stalled-w (for [w (vals (:workers state))
                          :when (active-states (:state w))
                          :let [msg (or (stalled state w now policy)
                                        (overdue w now)
                                        (when (trouble w) (get-in w [:health :problem])))]
                          :when msg]
                      {:kind :stalled :worker (:id w) :thread (:thread w) :text msg})
-         open-items (vec (concat
-                          (for [t (vals (:threads state)) :when (nil? (:resolved-at t))]
-                            {:id (:id t) :title (:title t) :norm (normalize-title (:title t)) :toks (token-set (:title t))})
-                          (for [f (vals (:followups state))
-                                :when (and (not (get-in f [:into :thread]))
-                                           (#{:proposed :deferred :waiting} (:state f))
-                                           (not (faded? f now policy)))]
-                            {:id (:id f) :title (:title f) :norm (normalize-title (:title f)) :toks (token-set (:title f))})))
-         dups (for [i (range (count open-items))
-                    j (range (inc i) (count open-items))
-                    :let [a (open-items i) b (open-items j)
-                          inter (count (filter (:toks a) (:toks b)))
+         ;; Only check actionable items (active worker or open ask, or untriaged follow-up) — never quiet notes!
+         active-items (vec (concat
+                            (for [t (vals (:threads state))
+                                  :when (and (nil? (:resolved-at t))
+                                             (or (seq (open-asks-in ix (:id t)))
+                                                 (let [w (get-in state [:workers (:worker t)])]
+                                                   (and w (active-states (:state w))))))]
+                              {:id (:id t) :label (ref-of (:id t)) :title (:title t)
+                               :norm (normalize-title (:title t)) :toks (token-set (:title t))})
+                            (for [f (vals (:followups state))
+                                  :when (and (not (get-in f [:into :thread]))
+                                             (#{:proposed :deferred :waiting} (:state f))
+                                             (not (faded? f now policy)))]
+                              {:id (:id f) :label (ref-of (:id f)) :title (:title f)
+                               :norm (normalize-title (:title f)) :toks (token-set (:title f))})))
+         similar? (fn [a b]
+                    (let [inter (count (filter (:toks a) (:toks b)))
                           uni (count (into (:toks a) (:toks b)))]
-                    :when (or (= (:norm a) (:norm b))
-                              (and (>= inter 3) (pos? uni) (>= (/ (double inter) uni) 0.75)))]
-                {:kind :duplicate :items [(:id a) (:id b)]
-                 :text (str "Possible duplicate: " (:id a) " (\"" (:title a) "\") and " (:id b) " (\"" (:title b) "\")")})
-         live-ws (filter #(holds-slot? state %) (vals (:workers state)))
-         by-scope (group-by (fn [w] [(:repo w) (:subdir w)]) live-ws)
+                      (or (= (:norm a) (:norm b))
+                          (and (>= inter 3) (pos? uni) (>= (/ (double inter) uni) 0.75)))))
+         ;; Collapse duplicate pairs into connected clusters so N similar items produce 1 finding, not N*(N-1)/2.
+         clusters (loop [[it & more] active-items gs []]
+                    (if (nil? it)
+                      (filter #(> (count %) 1) gs)
+                      (let [hit (first (keep-indexed #(when (some (partial similar? it) %2) %1) gs))]
+                        (recur more (if hit (update gs hit conj it) (conj gs [it]))))))
+         dups (for [cl clusters]
+                {:kind :duplicate :items (mapv :id cl)
+                 :text (str "Possible duplicate (" (str/join ", " (map :label cl)) "): \"" (:title (first cl)) "\"")})
+         ;; Only count workers actively running (exclude workers paused or waiting on a human ask).
+         running-ws (filter (fn [w]
+                              (and (holds-slot? state w)
+                                   (nil? (:paused w))
+                                   (empty? (open-asks-in ix (:thread w)))))
+                            (vals (:workers state)))
+         by-scope (group-by (fn [w] [(:repo w) (:subdir w)]) running-ws)
          conflicts (for [[[repo subdir] ws] by-scope
                          :when (and repo (> (count ws) 1))]
                      {:kind :conflict :repo repo :subdir subdir
                       :workers (mapv :id ws) :threads (mapv :thread ws)
-                      :text (str (count ws) " active Workers share " (repo-label repo subdir) ": " (str/join ", " (map :thread ws)))})]
+                      :text (str (count ws) " running Workers share " (repo-label repo subdir) ": "
+                                 (str/join ", " (map #(ref-of (:thread %)) ws)))})]
      (vec (concat stalled-w dups conflicts)))))
 
 (defn digest-line
@@ -2913,10 +2962,10 @@
                      tr (when w (trouble w))
                      stall-msg (stalled state w now policy)
                      [urgency reason]
-                     (cond paused [0 (str "Worker stopped: " (pause-line paused))]
+                     (cond paused [0 (pause-line paused)]
                            over-msg [0 over-msg]
                            tr [0 (or (get-in w [:health :problem]) (name tr))]
-                           (= :failed exec) [0 (str "Worker failed" (when-let [r (:reason last-w)] (str ": " r)))]
+                           (= :failed exec) [0 (str "Failed" (when-let [r (:reason last-w)] (str ": " r)))]
                            stall-msg [3 stall-msg])]
                :when (and reason (empty? open-asks))
                :let [blks (blocks-for tid)

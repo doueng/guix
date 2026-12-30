@@ -16,6 +16,8 @@ type Facts = {
   hasGoalsView: boolean;
   hasDetailView: boolean;
   hasOpenPlanPreview: boolean;
+  duplicateNeedsYou: string[];
+  duplicateSendBtns: boolean;
   jsErrors: string[];
 };
 
@@ -59,6 +61,18 @@ const facts = extract((s): Facts => {
     if (g === "?" && /gates:|check \?/.test(meta)) questionGateBloat = true;
   }
 
+  const nyHrefs = new Set(
+    Array.from(d.querySelectorAll(".needs-you a[href^='#T']"))
+      .map((a) => a.getAttribute("href"))
+      .filter(Boolean) as string[],
+  );
+  const lowerHrefs = Array.from(d.querySelectorAll(".list > div:not(.needs-you) a.row[href^='#T']"))
+    .map((a) => a.getAttribute("href"))
+    .filter(Boolean) as string[];
+  const duplicateNeedsYou = lowerHrefs.filter((h) => nyHrefs.has(h));
+  const detailSendLabels = Array.from(d.querySelectorAll(".detail button.send")).map((b) => b.textContent?.trim() || "");
+  const duplicateSendBtns = detailSendLabels.filter((t) => t === "Send").length > 1;
+
   const bodyText = d.body?.textContent || "";
   return {
     ready: !!(d.querySelector(".list") || d.querySelector(".detail")),
@@ -74,6 +88,8 @@ const facts = extract((s): Facts => {
     hasGoalsView: d.querySelectorAll(".q-goal-card").length > 0,
     hasDetailView: !!d.querySelector(".detail .ask"),
     hasOpenPlanPreview: !!d.querySelector(".q-plan-items[open]"),
+    duplicateNeedsYou,
+    duplicateSendBtns,
     jsErrors: Array.isArray(w.__apErrors) ? w.__apErrors.slice(0, 5) : [],
   };
 });
@@ -95,6 +111,10 @@ export const phoneButtonsThumbSized = always(() => f().smallTouchTargets.length 
 export const noQuestionGateBloat = always(() => !f().questionGateBloat);
 
 export const noRawLimitKeywords = always(() => !f().rawLimitKeyword);
+
+export const noDuplicateNeedsYouThreads = always(() => f().duplicateNeedsYou.length === 0);
+
+export const noAmbiguousSendButtons = always(() => !f().duplicateSendBtns);
 
 export const noUncaughtJsErrors = always(() => f().jsErrors.length === 0);
 

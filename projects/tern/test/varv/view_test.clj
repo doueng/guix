@@ -503,7 +503,7 @@
     (is (some #(str/includes? % "G4 Phone page works offline") (:lines m)))
     (is (some #(str/includes? % "Loose · 2") (:lines m)))
     (is (some #(str/includes? % "[blocks 2]") (:lines q)))
-    (is (some #(str/includes? % "+37 −4 · check ✓ verify ✓ review ?") (:lines q)))
+    (is (some #(str/includes? % "+37 −4 · check ✓ verify ✓ pre-review ?") (:lines q)))
     (is (nil? (nth (:ids q) meta-idx)) "gate/diff subline must not duplicate selectable row id")
     (is (some #(= [:archived 1 nil "1 loose / quiet"] %) (:doc q)) "loose fold carries its own label")
     (is (some #(str/includes? % "Nothing needs you. 1 running.") (:lines calm-q)))

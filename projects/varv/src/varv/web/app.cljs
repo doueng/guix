@@ -840,8 +840,15 @@
 
 (defn- format-gates [gates]
   (when (seq gates)
-    (str/join " · " (for [{:keys [name status]} gates]
-                      (str name " " (case (clojure.core/name (or status :unknown)) "pass" "✓" "fail" "✗" "?"))))))
+    (str/join " · " (for [{:keys [name status]} gates
+                          :let [label (if (= "review" name) "pre-review" name)]]
+                      (str label " " (case (clojure.core/name (or status :unknown)) "pass" "✓" "fail" "✗" "?"))))))
+
+(defn- diff-stat-text [{:keys [summary files first-file]}]
+  (when summary
+    (str summary
+         (cond (and (= 1 files) first-file) (str " · " first-file)
+               files (str " · " files (if (= 1 files) " file" " files"))))))
 
 (defn- queue-trouble-item
   [{:keys [busy-super]} selected {:keys [id thread label text resumable? blocking-count]}]
@@ -854,14 +861,14 @@
       (when (pos? (or blocking-count 0))
         [:span.q-pill (str "holding up " blocking-count)])]
      [:a.q-title {:href (str "#" thread) :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}} text]
-     (when resumable?
-       [:div.q-acts
+     [:div.q-acts
+      (when resumable?
         [:button.q-btn.primary {:type "button" :disabled busy
                                 :on {:click #(post-super! thread "resume" {:id (str "r-" (random-uuid))})}}
-         "Resume"]
-        [:button.q-btn {:type "button"
-                        :on {:click #(go! (str "#" thread))}}
-         "Inspect"]])]))
+         "Resume"])
+      [:button.q-btn {:type "button"
+                      :on {:click #(go! (str "#" thread))}}
+       "Inspect"]]]))
 
 (defn- queue-plan-item
   [{:keys [busy-super]} {:keys [id title text item]}]
@@ -895,15 +902,15 @@
 (defn- ask-item [selected {:keys [id thread text item label blocking-count gates diff-stat ask-kind]}]
   (let [ak (clojure.core/name (or ask-kind (:kind item) :question))
         review? (= "review" ak)
-        gs (when review? (format-gates gates))
-        ds (:summary diff-stat)
+        gs (when review? (or (format-gates gates) "gates: not run"))
+        ds (when review? (diff-stat-text diff-stat))
         has-meta? (or (pos? (or blocking-count 0)) ds gs)]
     [:a.row.q-ask {:replicant/key id :href (str "#" thread) :class (when (= thread selected) "sel")
                    :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}}
      [:span.g.on-you (if review? "◆" "?")]
      [:span.id (if (and label (not= "loose" label)) label thread)]
      [:span.t text]
-     [:span.age (if (:stopped item) "stopped" (if review? "review" id))]
+     [:span.age (cond review? "review" (:stopped item) "waiting" :else id)]
      (when has-meta?
        [:span.q-meta
         (when (pos? (or blocking-count 0))
@@ -915,7 +922,7 @@
   (apply str (for [{:keys [state]} strip]
                (case (clojure.core/name (or state :ready))
                  "done" "■"
-                 "running" "■"
+                 "running" "◐"
                  "needs-you" "?"
                  "stopped" "!"
                  "□"))))
@@ -940,7 +947,7 @@
              [:div.q-wave-h wlabel]
              (for [{:keys [item-key title state thread after-keys landed] iid :id} xs
                    :let [st (clojure.core/name (or state :ready))
-                         g (case st "done" "✓" "running" "●" "needs-you" "?" "stopped" "!" "○")
+                         g (case st "done" "✓" "running" "◐" "needs-you" "?" "stopped" "!" "ready" "·" "□")
                          cls (case st "done" "done" "running" "working" "needs-you" "on-you" "stopped" "stuck" "quiet")
                          body (list [:span.g {:class cls} g] " " [:span.id (or item-key iid)] " " title
                                     (when landed [:span.q-after (str " · " (subs landed 0 (min 8 (count landed))))])
@@ -1203,13 +1210,31 @@
      (when (= f "backlog") (backlog-view s backlog))
      (when (= f "vents") (vents-view s))
      (when (#{"all" "you"} f) (needs-you-view s items selected))
-     (for [{:keys [section threads more]} shown]
-       [:div {:replicant/key section}
-        (map #(row-view selected %) threads)
-        (when more
-          [:button.more-rows {:type "button" :replicant/key (str "more-" section)
-                              :on {:click load-more!}}
-           "Show more"])])
+     (let [ny-threads (if (= "all" f)
+                        (set (concat (keep :thread (:needs-you q))
+                                     (keep #(when (not= "followup" (clojure.core/name (:kind %))) (:thread %)) items)))
+                        #{})
+           show-quiet? (:show-quiet s)]
+       (for [{:keys [section threads more]} shown
+             :let [ts (if (seq ny-threads) (remove #(contains? ny-threads (:id %)) threads) threads)]
+             :when (seq ts)]
+         (if (and (= "all" f) (= "quiet" section))
+           [:div {:replicant/key "quiet-fold"}
+            [:button.quiet-toggle {:type "button"
+                                   :aria-expanded (str (boolean show-quiet?))
+                                   :on {:click #(swap! state update :show-quiet not)}}
+             (str (if show-quiet? "▾ " "▸ ") (count ts) " loose / quiet")]
+            (when show-quiet? (map #(row-view selected %) ts))
+            (when (and show-quiet? more)
+              [:button.more-rows {:type "button" :replicant/key "more-quiet"
+                                  :on {:click load-more!}}
+               "Show more"])]
+           [:div {:replicant/key section}
+            (map #(row-view selected %) ts)
+            (when more
+              [:button.more-rows {:type "button" :replicant/key (str "more-" section)
+                                  :on {:click load-more!}}
+               "Show more"])])))
      (when-not (utkik/router-off? inbox)
        (say-view s))]))
 
@@ -1257,15 +1282,16 @@
   (let [waiting (when outgoing (some (fn [[k v]] (when (= (name k) id) v)) (get-in outgoing [:body :picks])))
         answer-key [:answer thread id]
         review? (= "review" (name kind))
-        gs (when review? (format-gates gates))
-        large-diff? (and review? (> (:total diff-stat 0) 120))]
+        gs (when review? (or (format-gates gates) "gates: not run"))
+        ds (when review? (diff-stat-text diff-stat))
+        large-diff? (and review? (> (:total diff-stat 0) 120))
+        demote-approve? (and large-diff? (or touch-device? (< (.-innerWidth js/window) 600)))]
     [:div.ask {:replicant/key id :class (when stopped "stopped")}
-     [:div.kind (str (name kind) (when stopped " · stopped"))]
+     [:div.kind (str (name kind) (when (and stopped (not review?)) " · waiting"))]
      [:div.q text]
-     (when (and review? (or diff-stat gs))
+     (when (and review? (or ds gs))
        [:div.q-review-meta
-        (when-let [s (:summary diff-stat)]
-          [:span.q-stat (str s (when-let [f (:files diff-stat)] (str " · " f (if (= 1 f) " file" " files"))))])
+        (when ds [:span.q-stat ds])
         (when gs [:span.q-gates gs])])
      (when large-diff?
        [:div.q-laptop-note "Large diff — best reviewed on the laptop."])
@@ -1274,10 +1300,11 @@
         (when details [:p.detail details])
         (when evidence [:p.evidence evidence])])
      (when review?
-       [:button.opt.rec {:type "button" :disabled busy
-                         :on {:click #(post-super! thread "approve" {:id (str "ap-" (random-uuid)) :ask id
-                                                                     :revision revision :evidence-sha evidence-sha})}}
-        (str "Approve " (subs (str revision) 0 (min 8 (count (str revision)))))])
+       [:button.opt {:type "button" :disabled busy
+                     :class (when-not demote-approve? "rec")
+                     :on {:click #(post-super! thread "approve" {:id (str "ap-" (random-uuid)) :ask id
+                                                                 :revision revision :evidence-sha evidence-sha})}}
+        (if demote-approve? "Approve anyway (large diff)" "Approve")])
      (into [:div.opts]
            (map (fn [{oid :id label :label}]
                   [:button.opt {:replicant/key oid :type "button" :disabled busy
@@ -1293,10 +1320,11 @@
                                     (swap! drafts dissoc answer-key)
                                     (set! (.-value (.querySelector (.-target e) "input")) "")
                                     (queue-reply! thread v {:answers {id v}}))))}}
-      [:input.txt {:placeholder "Your own answer" :aria-label (str "Answer to " id) :enterkeyhint "send"
+      [:input.txt {:placeholder (if review? "Request changes or comment" "Your own answer")
+                   :aria-label (str "Answer to " id) :enterkeyhint "send"
                    :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts answer-key "")))
                    :on {:input (fn [e] (swap! drafts assoc answer-key (.. e -target -value)))}}]
-      [:button.send {:type "submit" :disabled busy} "Send"]]]))
+      [:button.send {:type "submit" :disabled busy} (if review? "Request changes" "Send answer")]]]))
 
 (def progress-kinds
   {"milestone" "milestone" "note" "note" "ask-opened" "asked" "reply-sent" "replied" "worker-started" "started"
@@ -1343,20 +1371,29 @@
    [:textarea {:placeholder placeholder :aria-label "Note" :rows 2
                :replicant/on-mount (fn [{:replicant/keys [node]}] (set! (.-value node) (get @drafts [:note id] "")))
                :on {:input (fn [e] (swap! drafts assoc [:note id] (.. e -target -value)))}}]
-   [:button.send {:type "submit" :disabled busy} "Send"]])
+   [:button.send {:type "submit" :disabled busy} "Send note"]])
 
 (defn- status-text [{:keys [status execution]}]
   (case status "on-you" "waiting on you" "stuck" "needs attention" (or execution status)))
 
-(defn- detail-view [{:keys [threads conflicts busy-super inbox-error outgoing agents inbox live] :as s} id]
+(defn- detail-view [{:keys [threads conflicts busy-super inbox-error outgoing agents inbox live queue] :as s} id]
   (let [t (get threads id)
         row (some #(when (= id (:id %)) %) (mapcat :threads (:sections inbox)))
         busy (contains? busy-super id)
         open (sort-by :seq (filter #(= "open" (:state %)) (:asks t)))
+        has-review? (boolean (some #(= "review" (clojure.core/name (or (:kind %) :question))) open))
         w (last (:workers t))
+        paused (:paused w)
+        failed? (= "failed" (some-> (:state w) clojure.core/name))
+        trouble-row (some #(when (and (= "trouble" (clojure.core/name (:kind %))) (= id (:thread %))) %) (:needs-you queue))
         session (some #(when (= (:conversation w) (:id %)) (:id %)) agents)
         crumb (row-label (or t row {:id id}))
-        blks (or (not-empty (:blocks-labels t)) (:blocks t))]
+        blks (or (not-empty (:blocks-labels t)) (:blocks t))
+        standing-status (cond paused "stuck" failed? "stuck" :else (:status row))
+        standing-label (cond paused "paused"
+                             failed? "failed"
+                             has-review? "review waiting"
+                             :else (status-text (merge {:execution (:execution t)} row)))]
     [:section.detail
      [:header.dh
       [:div.top
@@ -1366,8 +1403,8 @@
        (live-view live)]
       [:h1 (or (:title t) (:title row))]
       [:div.meta
-       [:span.g {:class (:status row)} (glyphs (:status row) "·")] " " [:span.standing {:class (:status row)} (status-text (merge {:execution (:execution t)} row))]
-       (when w (str " · " (:id w) " " (name (:state w))))
+       [:span.g {:class standing-status} (glyphs standing-status "·")] " " [:span.standing {:class standing-status} standing-label]
+       (when w (str " · " (:id w) " " (cond paused "paused" :else (clojure.core/name (:state w)))))
        (when-let [gt (:goal-title t)] (str " · " (:goal t) " " gt))
        (when (seq blks) (list " · " [:span.q-pill (str "holding up " (count blks) ": " (str/join ", " blks))]))
        (when session
@@ -1380,9 +1417,19 @@
              (when-let [c (get conflicts id)]
                [:p.conflict (str "Already answered elsewhere" (when (empty? (:asks c)) "; nothing is open"))])
              (when inbox-error [:p.conflict inbox-error])
+             (when (or paused failed? trouble-row)
+               [:div.q-card.q-trouble {:replicant/key "detail-trouble"}
+                [:div.q-head [:span.g.stuck "!"] [:span.id (if paused "Worker paused" "Worker failed")]]
+                [:div.q-title (or (:text trouble-row) (:reason w) "Stopped")]
+                (when (or paused (:resumable? trouble-row))
+                  [:div.q-acts
+                   [:button.q-btn.primary {:type "button" :disabled busy
+                                           :on {:click #(post-super! id "resume" {:id (str "r-" (random-uuid))})}}
+                    "Resume"]])])
              (map #(ask-card id (get outgoing id) busy (:gates t) %) open)
-             (for [f (:followups t) :when (or (= "proposed" (:state f)) (:due f))]
-               (followup-item s {:id (:id f) :thread id :text (:title f) :item f}))
+             (when-not has-review?
+               (for [f (:followups t) :when (or (= "proposed" (:state f)) (:due f))]
+                 (followup-item s {:id (:id f) :thread id :text (:title f) :item f})))
              (when (and (empty? open) (:summary t)) [:p.summary (:summary t)])
              (when-let [text (:final t)]
                [:div.final [:h2 (str "Last message from " (:final-from t))] (into [:div.md] (markdown text))])

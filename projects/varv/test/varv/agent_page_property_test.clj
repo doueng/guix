@@ -382,7 +382,7 @@
           (is (= 1 (count (:ready q-later))) "loose items without a Goal log never vanish silently")))
 
       (testing "UX & codec invariants: diff-stat parser, limits/label keywords, meaningful-gates anti-bloat, human blocks-labels"
-        (is (= {:files 2 :adds 37 :dels 4 :total 41 :summary "+37 −4"}
+        (is (= {:files 2 :adds 37 :dels 4 :total 41 :summary "+37 −4" :first-file "foo.clj"}
                (workspace/parse-diff-stat "foo.clj | 30 ++++\nbar.clj | 11 ++--\n2 files changed, 37 insertions(+), 4 deletions(-)\n")))
         (is (= {:files 1 :adds 1 :dels 0 :total 1 :summary "+1 −0"}
                (workspace/parse-diff-stat "1 file changed, 1 insertion(+), 0 deletions(-)")))

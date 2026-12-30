@@ -457,17 +457,20 @@
            {:workspace d :worker (:id w) :state (:state w) :repo (or (repo-of d) (:repo w))}))))
 
 (defn parse-diff-stat
-  "Parse the summary line of `jj diff --stat` into {:files :adds :dels :summary},
-  or nil when OUTPUT does not contain a summary line."
+  "Parse `jj diff --stat` output into {:files :adds :dels :total :summary
+  :first-file}, or nil when OUTPUT does not contain a summary line."
   [output]
   (when-let [s (some-> output str)]
     (when-let [[_ files adds dels]
                (re-find #"(\d+)\s+files?\s+changed,\s+(\d+)\s+insertions?\(\+\),\s+(\d+)\s+deletions?\(-\)" s)]
       (let [f (parse-long files)
             a (parse-long adds)
-            d (parse-long dels)]
-        {:files f :adds a :dels d :total (+ a d)
-         :summary (str "+" a " −" d)}))))
+            d (parse-long dels)
+            first-file (some->> (str/split-lines s)
+                                (some #(second (re-matches #"^\s*(\S.*?)\s+\|\s+\d+.*" %))))]
+        (cond-> {:files f :adds a :dels d :total (+ a d)
+                 :summary (str "+" a " −" d)}
+          first-file (assoc :first-file first-file))))))
 
 (defonce ^:private diff-stat-cache (atom {}))
 

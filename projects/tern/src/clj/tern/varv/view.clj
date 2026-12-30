@@ -286,13 +286,21 @@
         {:lines (wrap-item-line s cols) :kind :prose :depth 0 :indent 0 :s [(str/trim s) ""]}))))
 
 (defn format-gates
-  "Render real workflow gate results [{:name :status}] as 'check ✓ verify ✓ review ?'.
-  Returns nil when GATES is empty so unknown/absent is never fabricated."
+  "Render real workflow gate results [{:name :status}] as 'check ✓ verify ✓ pre-review ?'.
+  Renders automated 'review' gate as 'pre-review' so it never contradicts a
+  pending human review ask. Returns nil when GATES is empty."
   [gates]
   (when (seq gates)
     (str/join " "
-              (for [{:keys [name status]} gates]
-                (str name " " (case (some-> status keyword) :pass "✓" :fail "✗" "?"))))))
+              (for [{:keys [name status]} gates
+                    :let [label (if (= "review" name) "pre-review" name)]]
+                (str label " " (case (some-> status keyword) :pass "✓" :fail "✗" "?"))))))
+
+(defn- diff-stat-label [{:keys [summary files first-file]}]
+  (when summary
+    (str summary
+         (cond (and (= 1 files) first-file) (str " (" first-file ")")
+               files (str " (" files (if (= 1 files) " file)" " files)"))))))
 
 (defn thread-doc-page
   [{:keys [section row progress latest age]} cols]
@@ -301,7 +309,13 @@
                 goal item-key goal-title gates unmet-after unmet-after-labels
                 blocks blocks-labels]} row
         sec-kw (keyword (or section :quiet))
-        exec-kw (when-not (contains? #{nil :none} execution) (keyword execution))
+        paused? (str/starts-with? (str line) "paused ")
+        failed? (= :failed (some-> execution keyword))
+        has-review? (boolean (some #(= :review (some-> (:kind %) keyword)) asks))
+        exec-kw (cond paused? :paused
+                      has-review? :review
+                      (not (contains? #{nil :none} execution)) (keyword execution)
+                      :else nil)
         tail (str/join " · " (remove str/blank? [(when goal id) (when exec-kw (name exec-kw)) age]))
         goal-crumb (when goal (str goal (when item-key (str "·" item-key)) " "))
         head-title (str (or goal-crumb (str id " ")) title
@@ -309,13 +323,17 @@
                         (when model (str " [" model "]")))
         head-line (str "* " (str/upper-case (name sec-kw)) " " head-title
                        (when-not (str/blank? tail) (str "  " tail)))
-        tone (or (thread-status-tones exec-kw)
-                 (thread-section-tones sec-kw)
-                 (when status (thread-status-tones (keyword status)))
-                 :quiet)
+        tone (cond paused? :stuck
+                   failed? :stuck
+                   has-review? :on-you
+                   :else (or (thread-status-tones exec-kw)
+                             (thread-section-tones sec-kw)
+                             (when status (thread-status-tones (keyword status)))
+                             :quiet))
         waits? (boolean (or (seq asks) (seq followups)))
         said? (boolean (and final-from (or final final-preview)))
-        needs-text (needs row sec-kw)
+        needs-text (cond failed? "Worker failed"
+                         :else (needs row sec-kw))
         gates-text (format-gates gates)
         u-labels (or (not-empty unmet-after-labels) unmet-after)
         b-labels (or (not-empty blocks-labels) blocks)
@@ -337,7 +355,7 @@
     (conj! items {:lines (wrap-item-line (str "  Needs you: " needs-text) cols)
                   :kind :kv :depth 0 :tone (if (= "nothing" needs-text) :quiet :on-you)
                   :s ["Needs you" needs-text]})
-    (when gates-text
+    (when (and gates-text (not has-review?))
       (conj! items {:lines (wrap-item-line (str "  Gates: " gates-text) cols)
                     :kind :kv :depth 0 :s ["Gates" gates-text]}))
     (when deps-text
@@ -354,10 +372,10 @@
         (conj! items {:lines note-lines :kind :kv :depth 0
                       :s ["Your note" (str/join " " (map str/trim note))]})))
     (when-not (seq asks)
-      (let [paused? (str/starts-with? (str line) "paused ")
+      (let [resumable? (or paused? (and (= :needs-attention sec-kw) (not failed?)))
             hints (str/join "  " (concat (when latest ["RET transcript"]) ["n note"]
                                          (when goal ["g o goal"])
-                                         (when (or paused? (= :needs-attention sec-kw)) ["u resume"])
+                                         (when resumable? ["u resume"])
                                          (if worker ["x cancel"] ["a archive"]) ["g? keys"]))]
         (conj! items {:lines (wrap-item-line (str "  Keys: " hints) cols)
                       :kind :legend :depth 0 :s [hints]})))
@@ -384,15 +402,14 @@
                     :kind :card :depth 1 :tone ask-kind
                     :s [(str aid) (str text)]})
       (when review?
-        (let [ds-str (when-let [s (:summary diff-stat)]
-                       (str s (when-let [f (:files diff-stat)] (str " (" f (if (= 1 f) " file)" " files)")))))
+        (let [ds-str (diff-stat-label diff-stat)
               rev-text (str/join "  ·  "
                                  (remove nil?
                                          [(str "rev " revision)
                                           ds-str
                                           (when (not (str/blank? (str evidence-sha)))
                                             (str "evidence " (subs (str evidence-sha "        ") 0 8)))
-                                          gates-text]))]
+                                          (or gates-text "gates: not run")]))]
           (conj! items {:lines (wrap-item-line (str "   " rev-text) cols)
                         :kind :prose :depth 1 :indent 0 :s [rev-text ""]})))
       (doseq [[i {oid :id label :label}] (map-indexed vector options)
@@ -406,7 +423,7 @@
                       :kind :option :depth 1 :recommended rec? :picked pick?
                       :s [num (str label)]}))
       (let [hints (str/join "  " (if review?
-                                   ["A approve" "i answer" "s send"]
+                                   ["A approve" "i request changes" "s send"]
                                    (concat (when (seq options)
                                              [(if (= 1 (count options)) "1 pick" (str "1-" (count options) " pick"))])
                                            (when (some #(and (some? recommended) (= (:id %) recommended)) options)
@@ -706,7 +723,7 @@
   (apply str (for [{:keys [state]} strip]
                (case (some-> state keyword)
                  :done "■"
-                 :running "■"
+                 :running "◐"
                  :needs-you "?"
                  :stopped "!"
                  "□"))))
@@ -714,11 +731,11 @@
 (defn- item-state-glyph [st]
   (case (some-> st keyword)
     :done "✓"
-    :running "●"
+    :running "◐"
     :needs-you "?"
     :stopped "!"
-    :ready "○"
-    :waiting "○"
+    :ready "·"
+    :waiting "□"
     "·"))
 
 (defn- item-state-tone [st]
@@ -737,14 +754,19 @@
   [queue expanded-goal width]
   (let [w (max 20 width)
         desk (:desk queue)
-        desk-status (name (or (:status desk) :idle))
+        plans-n (count (:plans queue))
+        desk-status (cond (pos? plans-n) (str plans-n (if (= 1 plans-n) " plan" " plans"))
+                          :else (name (or (:status desk) :idle)))
+        desk-tone (cond (= "paused" desk-status) :stuck
+                        (pos? plans-n) :on-you
+                        :else :working)
         goals (filter #(= :active (some-> (:state %) keyword)) (:goals queue))
         expanded (or expanded-goal (:id (first goals)))
         counts (:counts queue)
         rows (transient [])]
     (conj! rows ["MAP" nil [:section-head "MAP" ""]])
     (conj! rows [(str "◉ Desk " desk-status) {:kind :desk}
-                 {:id "Desk" :title desk-status :right "" :status (if (= "paused" desk-status) :stuck :working)}])
+                 {:id "Desk" :title desk-status :right "" :status desk-tone}])
     (conj! rows ["" nil nil])
     (if (empty? goals)
       (conj! rows ["  No active goals" nil [:calm "No active goals"]])
@@ -855,10 +877,11 @@
                      thread it
                      {:id (or label thread) :title body :right r-age :status :done :unseen true}])))
     (when (seq stewardship)
-      (conj! rows ["" nil nil nil])
-      (conj! rows ["STEWARDSHIP" nil nil [:section-head "STEWARDSHIP" (str (count stewardship))]])
-      (doseq [{:keys [text thread]} (take 4 stewardship)]
-        (conj! rows [(clip-str (str "  ! " text) w) thread nil [:calm (str "! " text)]])))
+      (let [shown-stew (vec (take 4 stewardship))]
+        (conj! rows ["" nil nil nil])
+        (conj! rows ["STEWARDSHIP" nil nil [:section-head "STEWARDSHIP" (str (count shown-stew))]])
+        (doseq [{:keys [text thread]} shown-stew]
+          (conj! rows [(clip-str (str "  ! " text) w) thread nil [:calm (str "! " text)]]))))
     (when (seq loose-rows)
       (conj! rows ["" nil nil nil])
       (conj! rows [(str "  " (if show-loose "▾" "▸") " " (count loose-rows) " loose / quiet")
@@ -873,7 +896,7 @@
       (when show-archived
         (doseq [r archived-rows]
           (conj! rows [(row-line r w) (:id r) {:kind :archived :thread (:id r)} (row-doc r)]))))
-    (let [legend "j/k move · h/l cols · 1-9 pick · s send · A approve · a accept · g o goal · g? keys"]
+    (let [legend "j/k move · h/l cols · g o goal · g? keys"]
       (conj! rows ["" nil nil nil])
       (conj! rows [legend nil nil [:legend legend]]))
     (let [xs (persistent! rows)]

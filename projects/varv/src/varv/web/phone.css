@@ -1186,3 +1186,10 @@ button:disabled { opacity: 0.5; }
   font: 14.5px/1.35 var(--serif);
 }
 .id.sub { opacity: 0.6; font-weight: 400; }
+.quiet-toggle {
+  display: block; width: 100%; min-height: 44px; padding: 10px 14px;
+  color: var(--muted); background: transparent; border: 0; border-bottom: 1px solid var(--rule);
+  font: 600 13.5px/1 var(--sans); text-align: left;
+}
+.quiet-toggle:active { background: var(--wheat); }
+.detail .q-card { margin: 0 0 16px; border: 1px solid var(--rule); border-left: 4px solid var(--claret); }

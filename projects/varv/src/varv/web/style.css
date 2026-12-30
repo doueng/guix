@@ -822,6 +822,13 @@ button:disabled { opacity: 0.5; }
 }
 .q-wave-item:hover { color: var(--text); }
 .id.sub { opacity: 0.6; font-weight: 400; }
+.quiet-toggle {
+  display: block; width: calc(100% - 16px); min-height: 36px; margin: 6px 8px; padding: 6px 10px;
+  color: var(--text-faint); background: transparent; border: 1px dashed var(--line); border-radius: var(--radius-sm);
+  font: 600 12.5px/1 var(--sans); text-align: left;
+}
+.quiet-toggle:hover { color: var(--text); border-color: var(--outline); }
+.detail .q-card { margin: 0 0 16px; }
 .kaj-copied-pill { padding: 2px 8px; color: var(--on-accent); background: var(--accent); font: 600 12px/1 var(--sans); border-radius: 3px; }
 .kaj-cmd-dock { flex: none; display: flex; flex-direction: column; margin: 6px 8px 0; border: 1px solid var(--outline); background: var(--bg-deep); }
 .kaj-cmd-strip { display: flex; align-items: center; gap: 6px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; }
