@@ -1,0 +1,73 @@
+#!/usr/bin/env snabb
+;; Append-only decisions.tsv logger adapted from pstack's show-me-your-work:
+;;   decisions-log <file> <phase> <decision> <why> <evidence> <result>
+;;   decisions-log --start <file> <agent-id>
+;; Strips tabs/newlines and escapes leading formula chars (=, +, -, @) with '.
+
+(ns decisions-log
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]))
+
+(def header "ts\tphase\tdecision\twhy\tevidence\tresult\n")
+
+(defn sanitize-cell
+  [s]
+  (let [clean (-> (str s)
+                  (str/replace #"[\t\r\n]+" " ")
+                  str/trim)]
+    (if (re-find #"^[=+\-@]" clean)
+      (str "'" clean)
+      clean)))
+
+(defn now-iso []
+  (or (System/getenv "DECISIONS_LOG_TS")
+      (-> (java.time.Instant/now) (.truncatedTo java.time.temporal.ChronoUnit/SECONDS) str)))
+
+(defn prior-range
+  [file]
+  (when (fs/exists? file)
+    (let [rows (->> (str/split-lines (slurp file))
+                    rest
+                    (remove str/blank?)
+                    (map #(first (str/split % #"\t" 2)))
+                    (remove str/blank?)
+                    vec)]
+      (when (seq rows)
+        (if (= 1 (count rows))
+          (first rows)
+          (str (first rows) ".." (peek rows)))))))
+
+(defn append-row!
+  [file cols]
+  (when-let [parent (fs/parent file)]
+    (fs/create-dirs parent))
+  (when-not (and (fs/exists? file) (pos? (fs/size file)))
+    (spit file header))
+  (let [line (str (str/join "\t" (map sanitize-cell cols)) "\n")]
+    (spit file line :append true)
+    line))
+
+(defn usage! []
+  (binding [*out* *err*]
+    (println "usage:")
+    (println "  decisions-log <file> <phase> <decision> <why> <evidence> <result>")
+    (println "  decisions-log --start <file> <agent-id>"))
+  (System/exit 2))
+
+(when (= *file* (System/getProperty "babashka.file"))
+  (let [args *command-line-args*]
+    (cond
+      (and (= 3 (count args)) (= "--start" (first args)))
+      (let [[_ file agent-id] args
+            rng (prior-range file)]
+        (print (append-row! file [(now-iso) "start"
+                                  (if rng (str "new run after prior rows " rng) "initial run")
+                                  "mark multi-run audit boundary"
+                                  agent-id
+                                  "open"])))
+
+      (= 6 (count args))
+      (let [[file phase decision why evidence result] args]
+        (print (append-row! file [(now-iso) phase decision why evidence result])))
+
+      :else (usage!))))

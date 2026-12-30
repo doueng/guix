@@ -155,6 +155,23 @@
             dt (- (System/currentTimeMillis) t0)]
         (check "voice-os hush barges in and terminates active tala playback promptly"
                (and (zero? (:exit h)) (< dt 3000))))))
+  (let [tsv (str tmp "/trail/decisions.tsv")
+        bad (run "decisions-log" {} tsv "only-two")
+        r1 (run "decisions-log" {"DECISIONS_LOG_TS" "2026-12-30T10:00:00Z"}
+                tsv "frame" "=SUM(A1)" "why\twith\nbreak" "+cmd" "-ok")
+        r2 (run "decisions-log" {"DECISIONS_LOG_TS" "2026-12-30T10:05:00Z"}
+                "--start" tsv "agy-run-2")
+        lines (str/split-lines (slurp tsv))]
+    (check "decisions-log rejects bad arity with exit 2"
+           (= 2 (:exit bad)))
+    (check "decisions-log writes header, escapes formula-prefix and control whitespace, and marks --start boundaries"
+           (and (zero? (:exit r1))
+                (zero? (:exit r2))
+                (= 3 (count lines))
+                (= "ts\tphase\tdecision\twhy\tevidence\tresult" (nth lines 0))
+                (= "2026-12-30T10:00:00Z\tframe\t'=SUM(A1)\twhy with break\t'+cmd\t'-ok" (nth lines 1))
+                (str/starts-with? (nth lines 2) "2026-12-30T10:05:00Z\tstart\tnew run after prior rows 2026-12-30T10:00:00Z\t")
+                (str/includes? (nth lines 2) "\tagy-run-2\topen"))))
   (finally (fs/delete-tree tmp)))
 
 (System/exit (if (zero? @failures) 0 1))

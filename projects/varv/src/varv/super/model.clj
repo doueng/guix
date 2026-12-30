@@ -3094,3 +3094,15 @@
       :digest (digest-line state now since)
       :stewardship (stewardship-findings state now policy)
       :desk (desk-view state policy)})))
+
+(defn effect-valid?
+  "Whether an async effect stamped at creation with {:worker :state :state-at :landing-seq}
+  is still valid against current STATE (stale effects after a cancel/finish/epoch change
+  must drop or release instead of committing)."
+  [state {:keys [worker state-at landing-seq] expected-state :state}]
+  (if-let [w (get-in state [:workers worker])]
+    (boolean
+     (and (or (nil? expected-state) (= expected-state (:state w)))
+          (or (nil? state-at) (= state-at (:state-at w)))
+          (or (nil? landing-seq) (= landing-seq (get-in w [:landing :seq])))))
+    false))

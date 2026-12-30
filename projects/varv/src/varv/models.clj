@@ -43,12 +43,39 @@
                                    :function {:name "clojure" :arguments (json/generate-string (select-keys step [:code]))}}]}
            :usage (:usage step)})))))
 
+(def capability-keys
+  "Canonical runtime capabilities queried by callers instead of branching on provider names."
+  #{:steerable? :persistent-process? :mcp-bridge? :effort? :resume? :usage-limits? :streaming?})
+
+(def provider-capabilities
+  "Typed capability contract per model provider."
+  {"claude"     {:steerable? true  :persistent-process? true  :mcp-bridge? true  :effort? true  :resume? true  :usage-limits? true  :streaming? true}
+   "agy"        {:steerable? true  :persistent-process? true  :mcp-bridge? true  :effort? false :resume? true  :usage-limits? false :streaming? true}
+   "codex"      {:steerable? false :persistent-process? false :mcp-bridge? false :effort? false :resume? false :usage-limits? false :streaming? true}
+   "openrouter" {:steerable? false :persistent-process? false :mcp-bridge? false :effort? false :resume? false :usage-limits? false :streaming? true}
+   "script"     {:steerable? false :persistent-process? false :mcp-bridge? false :effort? false :resume? false :usage-limits? false :streaming? true}})
+
+(defn capabilities
+  "Capability map for a provider name, full PROVIDER/MODEL id, or engine map."
+  [x]
+  (cond
+    (and (map? x) (:caps x)) (:caps x)
+    (and (map? x) (:provider x)) (get provider-capabilities (:provider x))
+    (string? x) (get provider-capabilities (first (str/split x #"/" 2)))
+    :else nil))
+
+(defn cap?
+  "Whether provider, model id, or engine X supports capability K."
+  [x k]
+  (boolean (get (capabilities x) k)))
+
 (defn engine [id]
-  (let [[provider model] (str/split id #"/" 2)]
+  (let [[provider model] (str/split id #"/" 2)
+        caps (get provider-capabilities provider)]
     (case provider
-      "claude" {:kind :claude :model model}
-      "agy" {:kind :agy :model model}
-      "openrouter" {:kind :loop :sample (llm/openrouter model)}
-      "codex" {:kind :loop :sample (codex/sample model)}
-      "script" {:kind :loop :sample (script model)}
+      "claude" {:kind :claude :provider provider :model model :caps caps}
+      "agy" {:kind :agy :provider provider :model model :caps caps}
+      "openrouter" {:kind :loop :provider provider :sample (llm/openrouter model) :caps caps}
+      "codex" {:kind :loop :provider provider :sample (codex/sample model) :caps caps}
+      "script" {:kind :loop :provider provider :sample (script model) :caps caps}
       (throw (ex-info (str "Unknown provider in " id "; use claude/, agy/, codex/, openrouter/ or script/") {})))))

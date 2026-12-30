@@ -185,16 +185,18 @@
         _ (run! c :controller {:id (str "prepared-" (:id w)) :command :worker-prepared!
                                 :args {:worker (:id w) :workspace workspace :wf-run wf-run
                                        :conversation (fs/file-name conversation) :started-at (now-ms c)}})]
-    (when (= :starting (get-in @state [:workers (:id w) :state]))
-      (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :worker (:id w) :title (:title t) :model (:model w)
-                           :workflow (:workflow w) :effort (:effort w)
-                           :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
-        (when (= :starting (get-in @state [:workers (:id w) :state]))
-          (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run)))
-                              (catch Exception _ nil))]
-            (mark-running! c (cond-> {:started-at (now-ms c) :worker (:id w) :conversation (fs/file-name conversation)
-                                      :wf-run wf-run :workspace workspace :buffer buffer}
-                               (seq wf-brief) (assoc :wf-brief wf-brief)))))))))
+    (let [epoch {:worker (:id w) :state :starting :state-at (get-in @state [:workers (:id w) :state-at])}]
+      (when (model/effect-valid? @state epoch)
+        (let [buffer (open! {:repo (:repo w) :workspace workspace :thread (:thread w) :worker (:id w) :title (:title t) :model (:model w)
+                             :workflow (:workflow w) :effort (:effort w)
+                             :conversation (fs/file-name conversation) :token token :wf-run wf-run})]
+          (if (model/effect-valid? @state epoch)
+            (let [wf-brief (try (str/trim (workflow/format-status (workflow/status wf-run)))
+                                (catch Exception _ nil))]
+              (mark-running! c (cond-> {:started-at (now-ms c) :worker (:id w) :conversation (fs/file-name conversation)
+                                        :wf-run wf-run :workspace workspace :buffer buffer}
+                                 (seq wf-brief) (assoc :wf-brief wf-brief))))
+            (release-session! c {:id (:id w) :conversation (fs/file-name conversation) :repo (:repo w)})))))))
 
 (defn- launch!
   [c w token]
@@ -1247,7 +1249,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                 (run! c :controller {:id (str "launch-failed-" (:id w)) :command :finish-worker!
                                      :args {:worker (:id w) :state-after :failed :reason (str "Launch failed: " (ex-message e))}})
                 (promote! c))))))
-      (doseq [w (vals (:workers @state)) :when (#{:done :failed} (:state w))]
+      (doseq [w (vals (:workers @state)) :when (#{:done :failed :cancelled} (:state w))]
         (stop-jobs! c (:id w)))
       (auto-start-pass! c)
       (try (ensure-router! c)

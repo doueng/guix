@@ -797,3 +797,39 @@
                :explain override-run
                :fast 100
                :reach #{:override-approved :override-taken-back :one-approved-other-not}))
+
+(deftest property-effect-valid-rejects-stale-epochs-and-states
+  (props/check "epoch-stamped async effect validation" 100
+               (prop/for-all [[cur-state stamp-state cur-at stamp-at cur-lseq stamp-lseq]
+                              (gen/bind (gen/tuple (gen/elements [:starting :working])
+                                                   (gen/choose 1 5)
+                                                   (gen/elements [nil 1 2]))
+                                        (fn [[base-state base-at base-lseq]]
+                                          (gen/frequency
+                                           [[3 (gen/return [base-state base-state base-at base-at base-lseq base-lseq])]
+                                            [2 (gen/tuple (gen/elements [:queued :cancelling :cancelled :done :failed])
+                                                          (gen/return base-state) (gen/return base-at) (gen/return base-at)
+                                                          (gen/return base-lseq) (gen/return base-lseq))]
+                                            [2 (gen/tuple (gen/return base-state) (gen/return base-state)
+                                                          (gen/return base-at) (gen/return (inc base-at))
+                                                          (gen/return base-lseq) (gen/return base-lseq))]
+                                            [2 (gen/tuple (gen/return base-state) (gen/return base-state)
+                                                          (gen/return base-at) (gen/return base-at)
+                                                          (gen/return (or base-lseq 1)) (gen/return (inc (or base-lseq 1))))]])))]
+                 (let [st {:workers {"W1" (cond-> {:id "W1" :state cur-state :state-at cur-at}
+                                            cur-lseq (assoc :landing {:seq cur-lseq}))}}
+                       stamp (cond-> {:worker "W1" :state stamp-state :state-at stamp-at}
+                               stamp-lseq (assoc :landing-seq stamp-lseq))
+                       ok? (model/effect-valid? st stamp)
+                       want? (and (= cur-state stamp-state)
+                                  (= cur-at stamp-at)
+                                  (or (nil? stamp-lseq) (= cur-lseq stamp-lseq)))]
+                   (props/reached! :valid ok?)
+                   (props/reached! :stale-state (not= cur-state stamp-state))
+                   (props/reached! :stale-epoch (and (= cur-state stamp-state) (not= cur-at stamp-at)))
+                   (props/reached! :stale-landing (and (= cur-state stamp-state) (= cur-at stamp-at)
+                                                       (some? stamp-lseq) (not= cur-lseq stamp-lseq)))
+                   (and (= want? ok?)
+                        (not (model/effect-valid? st (assoc stamp :worker "missing"))))))
+               :fast 100
+               :reach #{:valid :stale-state :stale-epoch :stale-landing}))
