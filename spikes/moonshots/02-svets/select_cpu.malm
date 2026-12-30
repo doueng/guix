@@ -1,0 +1,112 @@
+;; SVETS Prototype A — Verified Apple M1 (J313) sched_ext Routing Kernel in Malm.
+;; Modeled directly after desktop/build/j313-sched/src/{j313_sched.bpf.c,j313_route.h}.
+;; Topology: CPUs 0..3 Icestorm (E-cores, mask 0x0F), CPUs 4..7 Firestorm (P-cores, mask 0xF0).
+;; Classes: 0=RT_INTERACTIVE, 1=COMPOSITOR, 2=FOCUSED, 3=NORMAL, 4=BATCH_BG.
+;; Regimes: 0=COOL_AC, 1=COOL_BAT, 2=WARM, 3=HOT_STRESS.
+
+(defn ^:total ^i32 first-e-cpu [^u64 m]
+  {:ensures {:range (and (>= % -1i32) (< % 4i32))}}
+  (if (not= (bit-and m 1u64) 0u64) 0i32
+    (if (not= (bit-and m 2u64) 0u64) 1i32
+      (if (not= (bit-and m 4u64) 0u64) 2i32
+        (if (not= (bit-and m 8u64) 0u64) 3i32
+          -1i32)))))
+
+(defn ^:total ^i32 first-p-cpu [^u64 m]
+  {:ensures {:range (or (= % -1i32) (and (>= % 4i32) (< % 8i32)))}}
+  (if (not= (bit-and m 16u64) 0u64) 4i32
+    (if (not= (bit-and m 32u64) 0u64) 5i32
+      (if (not= (bit-and m 64u64) 0u64) 6i32
+        (if (not= (bit-and m 128u64) 0u64) 7i32
+          -1i32)))))
+
+(defn ^:total ^i32 first-any-cpu [^u64 m]
+  {:ensures {:range (and (>= % -1i32) (< % 8i32))}}
+  (let [e (first-e-cpu m)]
+    (if (>= e 0i32) e (first-p-cpu m))))
+
+(defn ^:total ^u32 j313-enqueue-dsq [^u32 cls]
+  {:ensures {:valid-dsq (and (>= % 1u32) (<= % 5u32))}}
+  (if (= cls 0u32) 1u32
+    (if (= cls 1u32) 2u32
+      (if (= cls 2u32) 3u32
+        (if (= cls 4u32) 5u32
+          4u32)))))
+
+(defn ^:total ^u32 j313-cpuperf-scaled [^u32 is-p ^u32 cls ^u32 e-cap ^u32 p-cap ^u32 util]
+  {:ensures {:bounded (and (>= % 256u32) (<= % 1024u32))
+             :latency-uncapped (if (<= cls 2u32) (= % 1024u32) true)}}
+  (let [cap (if (not= is-p 0u32)
+              (if (>= cls 3u32) p-cap 0u32)
+              (if (= cls 4u32) e-cap 0u32))
+        top (if (and (not= cap 0u32) (< cap 1024u32))
+              (if (< cap 256u32) 256u32 cap)
+              1024u32)]
+    (if (<= cls 2u32)
+      top
+      (let [u (if (> util 1024u32) 1024u32 util)
+            ;; 25% schedutil headroom: util + (util >> 2)
+            req (+ u (shr u 2u32))
+            clamped-lo (if (< req 256u32) 256u32 req)]
+        (if (> clamped-lo top) top clamped-lo)))))
+
+(defn ^:total ^i32 j313-select-cpu [^u32 cls ^u32 policy-bits ^u32 prev-cpu ^u64 idle-mask ^u64 allowed-mask]
+  {:requires [(< prev-cpu 8u32)
+              (not= (bit-and allowed-mask 255u64) 0u64)]
+   :ensures {:valid-cpu (and (>= % 0i32) (< % 8i32))
+             :respects-affinity (not= (bit-and allowed-mask (shl 1u64 (as u64 %))) 0u64)
+             :batch-no-p-leak (if (and (= cls 4u32)
+                                       (= (bit-and policy-bits 4u32) 0u32)
+                                       (not= (bit-and allowed-mask 15u64) 0u64))
+                                (< % 4i32)
+                                true)
+             :interactive-gets-idle-p (if (and (<= cls 2u32)
+                                               (not= (bit-and (bit-and allowed-mask idle-mask) 240u64) 0u64))
+                                        (>= % 4i32)
+                                        true)}}
+  (let [allowed (bit-and allowed-mask 255u64)
+        idle-allowed (bit-and allowed idle-mask)
+        prev-bit (shl 1u64 (as u64 prev-cpu))
+        prev-allowed (not= (bit-and allowed prev-bit) 0u64)
+        prev-idle (not= (bit-and idle-allowed prev-bit) 0u64)
+        ;; Single-CPU pinned fast path: allowed has exactly one bit set
+        single-cpu (= (bit-and allowed (-% allowed 1u64)) 0u64)]
+    (if single-cpu
+      (first-any-cpu allowed)
+      (let [reg (bit-and policy-bits 3u32)
+            spill-flag (not= (bit-and policy-bits 4u32) 0u32)
+            spill (and spill-flag (or (= reg 0u32) (= reg 2u32)))
+            can-e (not= (bit-and allowed 15u64) 0u64)
+            e-only (and (= cls 4u32) (and (not spill) can-e))
+            prefer-p (or (<= cls 2u32)
+                         (and (= cls 3u32) (or (= reg 0u32) (= reg 2u32))))
+            prev-is-p (>= prev-cpu 4u32)
+            prev-ok (if e-only
+                      (not prev-is-p)
+                      (if prefer-p prev-is-p (not prev-is-p)))]
+        (if (and prev-ok prev-idle)
+          (as i32 prev-cpu)
+          (if e-only
+            (let [ie (first-e-cpu idle-allowed)]
+              (if (>= ie 0i32)
+                ie
+                (if (and (not prev-is-p) prev-allowed)
+                  (as i32 prev-cpu)
+                  (first-e-cpu allowed))))
+            (if prefer-p
+              (let [ip (first-p-cpu idle-allowed)]
+                (if (>= ip 0i32)
+                  ip
+                  (let [ie (first-e-cpu idle-allowed)]
+                    (if (>= ie 0i32)
+                      ie
+                      (if prev-allowed (as i32 prev-cpu) (first-any-cpu allowed))))))
+              (let [ie (first-e-cpu idle-allowed)]
+                (if (>= ie 0i32)
+                  ie
+                  (if (or (not= cls 4u32) spill)
+                    (let [ip (first-p-cpu idle-allowed)]
+                      (if (>= ip 0i32)
+                        ip
+                        (if prev-allowed (as i32 prev-cpu) (first-any-cpu allowed))))
+                    (if prev-allowed (as i32 prev-cpu) (first-any-cpu allowed))))))))))))

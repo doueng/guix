@@ -1,0 +1,67 @@
+;; KÄRNA Scheduler Cell (DOUBLE-DEFECT NEGATIVE TEST)
+;; 1. Compile-time Z3 gate: `sched-buggy-tick` violates `SchedState`'s zero-dropped-ticks
+;;    invariant AND performs an unchecked out-of-bounds index into `cells`, so
+;;    `malm verify sched_cell_bad.malm` is REJECTED by Z3 with a concrete counterexample.
+;; 2. Runtime Ring-0 hot-swap gate: Even if someone bypasses `malm verify` and forces
+;;    `malm emit-module`, replacing `pad0` with `epoch-tag` yields a DIFFERENT Malm
+;;    `schema_hash` (0x6f62ed9f356fbdd3 != 0x231cc2145f6cefbd), so KÄRNA's Ring-0
+;;    hot-swap gate rejects it atomically with err_code=3 and zero state disturbance.
+
+(defconst ^usize max-cells 8usize)
+
+(defstruct CellSlot
+  [^u32 id
+   ^u8 state
+   ^u8 priority
+   ^u8 core-class
+   ^u8 pad0
+   ^u32 caps
+   ^u32 ticks
+   ^u64 vruntime]
+  {:extern true
+   :defaults {:id 0u32 :state 0u8 :priority 0u8 :core-class 0u8 :pad0 0u8
+              :caps 0u32 :ticks 0u32 :vruntime 0u64}})
+
+(defarray CellTable max-cells CellSlot)
+
+(defstruct SchedState
+  [^CellTable cells
+   ^usize count
+   ^usize current
+   ^u64 total-ticks
+   ^u64 switches
+   ^u32 generation
+   ^u32 policy-id
+   ^u32 dropped-ticks
+   ^u32 epoch-tag]
+  {:extern true
+   :invariant [(<= count max-cells)
+               (< current max-cells)
+               (= dropped-ticks 0u32)]
+   :defaults {:cells (uninit CellTable) :count 0usize :current 0usize
+              :total-ticks 0u64 :switches 0u64 :generation 0u32
+              :policy-id 99u32 :dropped-ticks 0u32 :epoch-tag 0u32}})
+
+(defstruct SchedDecision
+  [^u32 selected-id
+   ^u32 prev-id
+   ^u8 switched
+   ^u8 ok
+   ^u16 pad0
+   ^u32 policy-id]
+  {:extern true
+   :defaults {:selected-id 0u32 :prev-id 0u32 :switched 0u8 :ok 0u8
+              :pad0 0u16 :policy-id 99u32}})
+
+(defn ^u32 sched-policy-id [] 99u32)
+
+;; Intentionally defective Ring-0 tick: drops a tick and reads unchecked index `idx`.
+;; Z3 MUST reject this function with a concrete counterexample!
+(defn ^u32 sched-buggy-tick [^(&mut SchedState) s ^usize idx]
+  (set! (. s :dropped-ticks) 1u32)
+  (. (aget (. s :cells) idx) :id))
+
+(defhotswap SchedCellVTable
+  {:version 1
+   :state [CellSlot SchedState SchedDecision]
+   :exports {:policy-id sched-policy-id}})

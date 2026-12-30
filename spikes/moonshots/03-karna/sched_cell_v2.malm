@@ -1,0 +1,213 @@
+;; KÄRNA Scheduler Cell v2: Energy-Aware Priority-Weighted Min-VRuntime (Z3-verified)
+;; ABI-identical hot-swap replacement for sched_cell.malm (identical schema_hash!).
+
+(defconst ^usize max-cells 8usize)
+
+(defconst ^u8 state-empty 0u8)
+(defconst ^u8 state-ready 1u8)
+(defconst ^u8 state-running 2u8)
+(defconst ^u8 state-blocked 3u8)
+
+(defconst ^u32 cap-run 1u32)
+(defconst ^u32 cap-fb 2u32)
+(defconst ^u32 cap-repl 4u32)
+(defconst ^u32 cap-hotswap 8u32)
+
+(defconst ^u32 max-u32 4294967295u32)
+(defconst ^u64 max-u64-safe 18446744073709550000u64)
+
+(defstruct CellSlot
+  [^u32 id
+   ^u8 state
+   ^u8 priority
+   ^u8 core-class
+   ^u8 pad0
+   ^u32 caps
+   ^u32 ticks
+   ^u64 vruntime]
+  {:extern true
+   :invariant [(<= state state-blocked) (<= priority 15u8) (<= core-class 1u8)]
+   :defaults {:id 0u32 :state 0u8 :priority 0u8 :core-class 0u8 :pad0 0u8
+              :caps 0u32 :ticks 0u32 :vruntime 0u64}})
+
+(defarray CellTable max-cells CellSlot)
+
+(defstruct SchedState
+  [^CellTable cells
+   ^usize count
+   ^usize current
+   ^u64 total-ticks
+   ^u64 switches
+   ^u32 generation
+   ^u32 policy-id
+   ^u32 dropped-ticks
+   ^u32 pad0]
+  {:extern true
+   :invariant [(<= count max-cells)
+               (< current max-cells)
+               (= dropped-ticks 0u32)]
+   :defaults {:cells (uninit CellTable) :count 0usize :current 0usize
+              :total-ticks 0u64 :switches 0u64 :generation 0u32
+              :policy-id 2u32 :dropped-ticks 0u32 :pad0 0u32}})
+
+(defstruct SchedDecision
+  [^u32 selected-id
+   ^u32 prev-id
+   ^u8 switched
+   ^u8 ok
+   ^u16 pad0
+   ^u32 policy-id]
+  {:extern true
+   :defaults {:selected-id 0u32 :prev-id 0u32 :switched 0u8 :ok 0u8
+              :pad0 0u16 :policy-id 2u32}})
+
+(defn ^u32 sched-policy-id []
+  2u32)
+
+(defn ^void sched-init [^(&mut SchedState) s]
+  (loop [^usize i 0usize]
+    {:invariant [(<= i max-cells)]
+     :variant (- max-cells i)}
+    (if (< i max-cells)
+      (do
+        (set! (aget (. s :cells) i)
+              (CellSlot 0u32 state-empty 0u8 0u8 0u8 0u32 0u32 0u64))
+        (recur (+ i 1usize)))
+      false))
+  (set! (. s :count) 0usize)
+  (set! (. s :current) 0usize)
+  (set! (. s :total-ticks) 0u64)
+  (set! (. s :switches) 0u64)
+  (set! (. s :generation) 0u32)
+  (set! (. s :policy-id) 2u32)
+  (set! (. s :dropped-ticks) 0u32)
+  (set! (. s :pad0) 0u32))
+
+(defn ^u8 sched-register [^(&mut SchedState) s ^u32 id ^u8 priority ^u8 core-class ^u32 caps]
+  (if (or (>= (. s :count) max-cells) (or (> priority 15u8) (> core-class 1u8)))
+    0u8
+    (let [idx (. s :count)
+          init-state (if (not= (bit-and caps cap-run) 0u32) state-ready state-blocked)]
+      (set! (aget (. s :cells) idx)
+            (CellSlot id init-state priority core-class 0u8 caps 0u32 0u64))
+      (set! (. s :count) (+ idx 1usize))
+      1u8)))
+
+(defn ^u8 sched-validate [^(& SchedState) s]
+  (if (or (> (. s :count) max-cells)
+          (or (>= (. s :current) max-cells)
+              (not= (. s :dropped-ticks) 0u32)))
+    0u8
+    (loop [^usize i 0usize]
+      {:invariant [(<= i max-cells)]
+       :variant (- max-cells i)}
+      (if (< i (. s :count))
+        (let [c (aget (. s :cells) i)]
+          (if (or (> (. c :state) state-blocked)
+                  (or (> (. c :priority) 15u8) (> (. c :core-class) 1u8)))
+            0u8
+            (recur (+ i 1usize))))
+        1u8))))
+
+(defn ^u64 sched-checksum [^(& SchedState) s]
+  (let-mut [acc (bit-xor (. s :total-ticks)
+                         (bit-xor (shl (. s :switches) 1u64)
+                                  (as u64 (. s :count))))]
+    (loop [^usize i 0usize]
+      {:invariant [(<= i max-cells)]
+       :variant (- max-cells i)}
+      (if (< i (. s :count))
+        (let [c (aget (. s :cells) i)
+              mix (bit-xor (as u64 (. c :id))
+                           (bit-xor (shl (as u64 (. c :caps)) 16u64)
+                                    (bit-xor (shl (as u64 (. c :ticks)) 32u64)
+                                             (. c :vruntime))))]
+          (set! acc (bit-xor (shl (bit-and acc 4611686018427387903u64) 1u64) mix))
+          (recur (+ i 1usize)))
+        acc))))
+
+(defn- ^bool is-runnable [^CellSlot c]
+  (and (or (= (. c :state) state-ready) (= (. c :state) state-running))
+       (not= (bit-and (. c :caps) cap-run) 0u32)))
+
+(defn- ^u64 weighted-cost [^u8 priority ^u8 core-class]
+  {:requires [(<= priority 15u8) (<= core-class 1u8)]}
+  ;; Higher priority => smaller vruntime increment => larger CPU share.
+  ;; E-core interactive cells (core-class == 0) get a 10-unit energy-efficiency bonus.
+  (let [inv-prio (as u64 (- 16u8 priority))
+        base (* inv-prio 10u64)
+        ecore-bonus (if (= core-class 0u8) 0u64 10u64)]
+    (+ base ecore-bonus)))
+
+(defn- ^bool cell-beats [^CellSlot cand ^CellSlot best]
+  (if (< (. cand :vruntime) (. best :vruntime))
+    true
+    (if (> (. cand :vruntime) (. best :vruntime))
+      false
+      (if (> (. cand :priority) (. best :priority))
+        true
+        (if (< (. cand :priority) (. best :priority))
+          false
+          (< (. cand :core-class) (. best :core-class)))))))
+
+(defn ^SchedDecision sched-tick [^(&mut SchedState) s]
+  (set! (. s :policy-id) 2u32)
+  (let [n (. s :count)]
+    (if (= n 0usize)
+      (SchedDecision 0u32 0u32 0u8 0u8 0u16 2u32)
+      (let [cur (if (< (. s :current) n) (. s :current) 0usize)
+            prev-id (. (aget (. s :cells) cur) :id)
+            found (let-mut [best-idx max-cells]
+                    (loop [^usize i 0usize]
+                      {:invariant [(<= i n) (or (= best-idx max-cells) (< best-idx n))]
+                       :variant (- n i)}
+                      (if (< i n)
+                        (let [c (aget (. s :cells) i)]
+                          (if (is-runnable c)
+                            (if (= best-idx max-cells)
+                              (set! best-idx i)
+                              (if (cell-beats c (aget (. s :cells) best-idx))
+                                (set! best-idx i)
+                                best-idx))
+                            best-idx)
+                          (recur (+ i 1usize)))
+                        best-idx)))]
+        (if (>= found n)
+          (SchedDecision 0u32 prev-id 0u8 0u8 0u16 2u32)
+          (do
+            (let-mut [prev-cell (aget (. s :cells) cur)]
+              (if (= (. prev-cell :state) state-running)
+                (do
+                  (set! (. prev-cell :state) state-ready)
+                  (set! (aget (. s :cells) cur) prev-cell)
+                  0u8)
+                0u8))
+            (let-mut [next-cell (aget (. s :cells) found)]
+              (set! (. next-cell :state) state-running)
+              (if (< (. next-cell :ticks) max-u32)
+                (set! (. next-cell :ticks) (+ (. next-cell :ticks) 1u32))
+                (. next-cell :ticks))
+              (let [cost (weighted-cost (. next-cell :priority) (. next-cell :core-class))]
+                (if (< (. next-cell :vruntime) max-u64-safe)
+                  (set! (. next-cell :vruntime) (+ (. next-cell :vruntime) cost))
+                  (. next-cell :vruntime)))
+              (set! (aget (. s :cells) found) next-cell)
+              (let [did-switch (if (not= found cur) 1u8 0u8)]
+                (set! (. s :current) found)
+                (if (< (. s :total-ticks) max-u64-safe)
+                  (set! (. s :total-ticks) (+ (. s :total-ticks) 1u64))
+                  (. s :total-ticks))
+                (if (and (= did-switch 1u8) (< (. s :switches) max-u64-safe))
+                  (set! (. s :switches) (+ (. s :switches) 1u64))
+                  (. s :switches))
+                (SchedDecision (. next-cell :id) prev-id did-switch 1u8 0u16 2u32)))))))))
+
+(defhotswap SchedCellVTable
+  {:version 1
+   :state [CellSlot SchedState SchedDecision]
+   :exports {:init sched-init
+             :register sched-register
+             :tick sched-tick
+             :validate sched-validate
+             :policy-id sched-policy-id
+             :checksum sched-checksum}})

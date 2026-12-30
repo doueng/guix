@@ -1,0 +1,76 @@
+#version 450
+// SVETS Prototype D2 — Apple AGX SPIR-V 1.5 Compute Shader (Dual Kawase Glass Blur).
+// Replaces segel's GLSL ES 1.00 fragment shaders (projects/segel/src/render/glass.malm
+// down_frag/up_frag) with an AGX-native compute kernel using:
+//   - 16x16 workgroup = 256 invocations = 8 Apple AGX 32-wide SIMD-groups
+//   - 18x18 fp16 shared threadgroup memory tile (Apple Silicon on-chip tile memory),
+//     reducing global texture reads from 5.0/px to 1.27/px (3.95x bandwidth savings)
+//   - Explicit float16 arithmetic (2x ALU throughput on Apple AGX G13G)
+
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_src;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D u_dst;
+
+layout(push_constant) uniform BlurParams {
+    vec2 u_inv_src_size;
+    ivec2 u_dst_size;
+    float u_offset;
+    uint u_mode; // 0 = Kawase 5-tap down, 1 = Kawase 9-tap up
+};
+
+// 18x18 fp16 on-chip threadgroup tile (16x16 interior + 1-texel halo border = 2,592 bytes)
+shared f16vec4 s_tile[18][18];
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * 16 - ivec2(1, 1);
+
+    // Cooperative halo load: 256 threads load 324 texels (18x18) in <= 2 passes
+    uint flat_id = gl_LocalInvocationIndex;
+    for (uint idx = flat_id; idx < 18u * 18u; idx += 256u) {
+        int ty = int(idx / 18u);
+        int tx = int(idx % 18u);
+        vec2 uv = (vec2(base + ivec2(tx, ty)) + vec2(0.5)) * u_inv_src_size;
+        s_tile[ty][tx] = f16vec4(textureLod(u_src, uv, 0.0));
+    }
+
+    memoryBarrierShared();
+    barrier();
+
+    if (gid.x >= u_dst_size.x || gid.y >= u_dst_size.y) {
+        return;
+    }
+
+    int cx = lid.x + 1;
+    int cy = lid.y + 1;
+
+    f16vec4 acc;
+    if (u_mode == 0u) {
+        // Dual Kawase 5-tap downsample from on-chip fp16 tile (zero global fetches!)
+        f16vec4 c  = s_tile[cy][cx];
+        f16vec4 tl = s_tile[cy - 1][cx - 1];
+        f16vec4 tr = s_tile[cy - 1][cx + 1];
+        f16vec4 bl = s_tile[cy + 1][cx - 1];
+        f16vec4 br = s_tile[cy + 1][cx + 1];
+        acc = (c * float16_t(4.0) + tl + tr + bl + br) * float16_t(0.125);
+    } else {
+        // Dual Kawase 9-tap tent upsample from on-chip fp16 tile
+        f16vec4 c  = s_tile[cy][cx];
+        f16vec4 l  = s_tile[cy][cx - 1];
+        f16vec4 r  = s_tile[cy][cx + 1];
+        f16vec4 t  = s_tile[cy - 1][cx];
+        f16vec4 b  = s_tile[cy + 1][cx];
+        f16vec4 tl = s_tile[cy - 1][cx - 1];
+        f16vec4 tr = s_tile[cy - 1][cx + 1];
+        f16vec4 bl = s_tile[cy + 1][cx - 1];
+        f16vec4 br = s_tile[cy + 1][cx + 1];
+        acc = (c * float16_t(4.0) + (l + r + t + b) * float16_t(2.0) + (tl + tr + bl + br))
+              * float16_t(0.0625);
+    }
+
+    imageStore(u_dst, gid, vec4(acc));
+}

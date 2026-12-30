@@ -1,0 +1,26 @@
+# Generated binaries, images, and scratch outputs (recreated by each run.sh)
+out/
+work/
+.zig-cache/
+*.o
+*.bin
+*.elf
+*.spv
+*.ppm
+*.db
+*.db-wal
+*.db-shm
+*.vecidx
+*.dom.edn
+*.log
+
+# Compiled standalone spike executables
+01-kol/kvm_multiverse
+01-kol/pmu_determinism
+02-svets/probe_amx
+03-karna/boot_karna
+04-strom/strom_bench
+05-glas/glas_engine
+06-runa/grove_bench
+08-kraft/effect_switch
+10-skargard/skargard_bench
