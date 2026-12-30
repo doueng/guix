@@ -167,8 +167,13 @@
     (do (focus-popup! a)
         (when mode (quietly #(segel/notify! "varv" "Send or close the open popup first, then take the screenshot."))))
     (let [before (focused-window)
+          aw (quietly segel/active-window)
+          from-inbox? (boolean (re-find #"(?i)\bvarv\b" (str (:title aw))))
           shot (when mode (or (shoot! mode) (System/exit 1)))
-          {:keys [exit error]} (open! title (if shot {"TERN_VARV_POPUP_IMAGE" shot} {}))]
+          env (cond-> {}
+                shot (assoc "TERN_VARV_POPUP_IMAGE" shot)
+                from-inbox? (assoc "TERN_VARV_POPUP_FROM_INBOX" "1"))
+          {:keys [exit error]} (open! title env)]
       (refocus! before)
       (when error
         (binding [*out* *err*] (println "varv-popup: kaj:" error))

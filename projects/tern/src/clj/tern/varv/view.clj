@@ -771,9 +771,9 @@
 
 (defn queue-lines
   "Middle QUEUE column from QUEUE: digest line, NEEDS YOU (or calm state),
-  RUNNING, READY TO START, DONE UNREAD, optional archived rows, and key hint.
-  Returns {:lines :ids :entries :doc}."
-  [queue width {:keys [age-fn show-archived archived-rows]}]
+  RUNNING, READY TO START, DONE UNREAD, optional loose/quiet and archived rows,
+  and key hint. Returns {:lines :ids :entries :doc}."
+  [queue width {:keys [age-fn show-archived archived-rows show-loose loose-rows]}]
   (let [w (max 34 width)
         age-of (or age-fn (constantly ""))
         {:keys [needs-you running ready done-unread calm? calm-line digest stewardship]} queue
@@ -829,6 +829,13 @@
       (conj! rows ["STEWARDSHIP" nil nil [:section-head "STEWARDSHIP" (str (count stewardship))]])
       (doseq [{:keys [text thread]} (take 4 stewardship)]
         (conj! rows [(clip-str (str "  ! " text) w) thread nil [:calm (str "! " text)]])))
+    (when (seq loose-rows)
+      (conj! rows ["" nil nil nil])
+      (conj! rows [(str "  " (if show-loose "▾" "▸") " " (count loose-rows) " loose / quiet")
+                   :loose nil [:archived (count loose-rows) show-loose]])
+      (when show-loose
+        (doseq [r loose-rows]
+          (conj! rows [(row-line r w) (:id r) {:kind :loose :thread (:id r)} (row-doc r)]))))
     (when (seq archived-rows)
       (conj! rows ["" nil nil nil])
       (conj! rows [(str "  " (if show-archived "▾" "▸") " " (count archived-rows) " archived")
@@ -836,7 +843,7 @@
       (when show-archived
         (doseq [r archived-rows]
           (conj! rows [(row-line r w) (:id r) {:kind :archived :thread (:id r)} (row-doc r)]))))
-    (let [legend "j/k move · h/l cols · 1-9 pick · s send · A approve · a accept · g goal · ? keys"]
+    (let [legend "j/k move · h/l cols · 1-9 pick · s send · A approve · a accept · g o goal · g? keys"]
       (conj! rows ["" nil nil nil])
       (conj! rows [legend nil nil [:legend legend]]))
     (let [xs (persistent! rows)]

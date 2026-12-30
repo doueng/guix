@@ -307,13 +307,15 @@
                 (is (= 2 (count (filter #(= :thread (:kind %)) (:items g2))))
                     "dependent item I2 automatically promoted to a running thread when I1 finished"))))))
 
-      (testing "Real workflow gates come strictly from journal.edn; unknown reads as unknown"
-        (let [run-dir (fs/path wf-root "run-gates-1")]
+      (testing "Real workflow gates come strictly from journal.edn; skipped/non-verify/observe-only never claim pass"
+        (let [run-dir (fs/path wf-root "run-gates-1")
+              skip-dir (fs/path wf-root "run-gates-skip")]
           (fs/create-dirs run-dir)
+          (fs/create-dirs skip-dir)
           (spit (str (fs/path run-dir "journal.edn"))
-                (str (pr-str {:type :start :id "run-gates-1" :workflow :change :phase :implement :at "2026-01-01T00:00:00Z"}) "\n"
+                (str (pr-str {:type :start :id "run-gates-1" :workflow :change :phase :implement :check "bazel test" :at "2026-01-01T00:00:00Z"}) "\n"
                      (pr-str {:type :attest :phase :implement :visit 1
-                              :results [{:kind :command :cmd "check" :pass? true}
+                              :results [{:kind :command :cmd "bazel test" :pass? true}
                                         {:kind :artifact :file "verify.md" :pass? true}]}) "\n"))
           (let [gs (workflow/gate-summary wf-root "run-gates-1")]
             (is (= [{:name "check" :status :pass}
@@ -321,7 +323,61 @@
                     {:name "review" :status :unknown}]
                    gs))
             (is (= "check ✓ verify ✓ review ?" (workflow/format-gates gs))))
+          ;; Skipped command gate + mechanism.md artifact + observe-only fail verdict must all be :unknown, never :pass
+          (spit (str (fs/path skip-dir "journal.edn"))
+                (str (pr-str {:type :start :id "run-gates-skip" :workflow :bug-fix :phase :implement :check "bazel test" :repro "repro.sh" :at "2026-01-01T00:00:00Z"}) "\n"
+                     (pr-str {:type :attest :phase :implement :visit 1
+                              :results [{:kind :command :cmd "repro.sh" :pass? true}
+                                        {:kind :command :cmd "bazel test" :skipped? true :pass? true}
+                                        {:kind :artifact :file "mechanism.md" :pass? true}
+                                        {:kind :verdict :observed :fail :pass? true}]}) "\n"))
+          (is (= [{:name "check" :status :unknown}
+                  {:name "verify" :status :unknown}
+                  {:name "review" :status :unknown}]
+                 (workflow/gate-summary wf-root "run-gates-skip")))
           (is (nil? (workflow/gate-summary wf-root "missing-run")))))
+
+      (testing "Review regressions: archived prerequisite is not done, loose accept requires repo/project, :sections omits :queue by default, plan defer returns when due, loose items never silently fade"
+        (let [;; 1. Archiving an unworked thread does NOT make item-done? true
+              t-abandoned (:ok (client/call! super-dir {:command :thread! :args {:title "Abandoned prereq"}}))
+              _ (client/call! super-dir {:command :archive! :args {:thread t-abandoned}})
+              f-dep (:ok (client/call! super-dir {:command :file-followup!
+                                                  :args {:title "Depends on abandoned" :why "w" :brief "b" :severity :medium
+                                                         :after [t-abandoned] :auto-start true :project "guix"}}))
+              q-after-arch (:ok (client/call! super-dir {:command :queue}))]
+          (is (not-any? #(= f-dep (:id %)) (:ready q-after-arch))
+              "archiving an unworked thread must not release downstream dependent items"))
+
+        ;; 2. Accepting a loose item without :project or :repo refuses (never defaults to guix)
+        (let [f-loose (:ok (client/call! super-dir {:command :file-followup!
+                                                    :args {:title "Loose no project" :why "w" :brief "b" :severity :medium}}))
+              acc-err (client/call! super-dir {:command :accept-followups! :args {:ids [f-loose]}})]
+          (is (= :no-such-project (:error acc-err)) (pr-str acc-err)))
+
+        ;; 3. Default :sections omits :queue; :include-queue true includes it
+        (let [sec-default (:ok (client/call! super-dir {:command :sections}))
+              sec-with-q (:ok (client/call! super-dir {:command :sections :args {:include-queue true}}))]
+          (is (not (contains? sec-default :queue)))
+          (is (map? (:queue sec-with-q))))
+
+        ;; 4. Plan defer hides plan until :until date, then brings it back
+        (let [p2 (:ok (client/call! super-dir {:command :plan-goal!
+                                               :args {:title "Deferred plan"
+                                                      :items [{:ref "I1" :title "One" :brief "b" :project "guix"}]}}))
+              _ (client/call! super-dir {:command :defer-plan! :args {:id p2 :until "2099-01-01"}})
+              q-def (:ok (client/call! super-dir {:command :queue}))]
+          (is (not-any? #(= p2 (:id %)) (:plans q-def)))
+          (client/call! super-dir {:command :defer-plan! :args {:id p2 :until "2020-01-01"}})
+          (let [q-due (:ok (client/call! super-dir {:command :queue}))]
+            (is (some #(= p2 (:id %)) (:plans q-due)))))
+
+        ;; 5. Loose proposed items older than 14 days do NOT silently fade
+        (let [[st1 _] (commit [model/empty-state 0] :owner
+                              {:id "fl" :command :file-followup!
+                               :args {:title "Old loose item" :why "w" :brief "b" :severity :medium}} t0)
+              later (+ t0 (* 20 24 3600 1000))
+              q-later (model/queue (first st1) later {})]
+          (is (= 1 (count (:ready q-later))) "loose items without a Goal log never vanish silently")))
 
       (testing "Web/phone root serves unified Agent Page app and /api/super/queue serves canonical queue"
         (let [root-res (req :get "/")

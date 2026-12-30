@@ -357,9 +357,13 @@
                                           proj-arg (assoc :project proj-arg)))
                        :thread)
                (let [all-p (projects c)
-                     p (or (when proj-arg (get all-p (name proj-arg)))
-                           (get all-p "guix")
-                           (val (first all-p)))]
+                     p (when proj-arg
+                         (or (get all-p (name proj-arg))
+                             (throw (ex-info (str "no project " (pr-str (name proj-arg)) "; known: " (str/join ", " (sort (keys all-p))))
+                                             {:error :no-such-project :projects (vec (sort (keys all-p)))}))))]
+                 (when-not (or p (:repo args))
+                   (throw (ex-info "accepting a loose item requires :project or :repo (never defaults to guix)"
+                                   {:error :no-such-project :projects (vec (sort (keys all-p)))})))
                  (cond-> (merge (select-keys p [:repo :check :subdir]) (select-keys args [:repo :check :model]))
                    proj-arg (assoc :project (name proj-arg)))))
         workflow (or (some-> (:workflow args) keyword)
@@ -382,17 +386,33 @@
     (let [thread (or (:thread args) (:result (run! c principal thread-cmd)))]
       (assoc (start-worker* c principal (start thread)) :thread thread))))
 
+(def ^:private auto-start-backoff-ms
+  "Backoff schedule after failed auto-starts (60s, 5m, 15m); after 3 failures
+  auto-start pauses until the item is edited or retried manually."
+  [60000 300000 900000])
+
 (defn- auto-start-pass!
   "Start Workers for any accepted :waiting item (or policy-authorized item) whose
-  :after dependencies are now all :done."
-  [{:keys [state] :as c}]
+  :after dependencies are now all :done, with bounded backoff on failure."
+  [{:keys [state auto-start-failures] :as c}]
   (let [pol (policy c)
-        ready (model/auto-start-ready @state ((:now c)) pol)]
-    (doseq [{:keys [id]} ready]
+        now ((:now c))
+        ready (model/auto-start-ready @state now pol)
+        fails (when auto-start-failures @auto-start-failures)]
+    (doseq [{:keys [id]} ready
+            :let [{:keys [attempts next-at]} (get fails id)]
+            :when (and (< (or attempts 0) (count auto-start-backoff-ms))
+                       (>= now (or next-at 0)))]
       (try
         (accept* c :owner {:id (str "auto-start-" id) :command :accept-followups! :args {:ids [id]}})
+        (when auto-start-failures (swap! auto-start-failures dissoc id))
         (catch Exception e
-          (binding [*out* *err*] (println "varv super: auto-start of" id "failed:" (ex-message e))))))))
+          (let [n (inc (or attempts 0))
+                delay-ms (nth auto-start-backoff-ms (min (dec n) (dec (count auto-start-backoff-ms))))]
+            (when auto-start-failures
+              (swap! auto-start-failures assoc id {:attempts n :next-at (+ now delay-ms) :error (ex-message e)}))
+            (binding [*out* *err*]
+              (println "varv super: auto-start of" id "failed (attempt" n "):" (ex-message e)))))))))
 
 (defn- accept-plan*
   "Accept proposed Desk Goal Plan ID: commits Goal + items in one atomic event
@@ -650,15 +670,14 @@
                                          (assoc s :total (count threads) :more false))))
                                 base)
                       backlog (let [b (model/backlog-followups st now)]
-                                (if only (filterv (comp only :thread) b) b))
-                      q (model/queue st now {:policy pol :gates-by-worker (gates-by-worker c st)})]
+                                (if only (filterv (comp only :thread) b) b))]
                   (cond-> {:sections (sections-with-final c st trimmed (:final args))
                            :badge (model/badge sections)
                            :needs-you (model/needs-you sections)
                            :backlog backlog
-                           :queue q
                            :fresh (or fresh 0)
                            :router {:enabled (not (false? (:router-enabled pol)))}}
+                    (:include-queue args) (assoc :queue (model/queue st now {:policy pol :gates-by-worker (gates-by-worker c st)}))
                     (not compact?) (assoc :machine @(:machine c) :order (model/order sections))
                     compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))
@@ -1488,7 +1507,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
            :last-health (atom (if (seq (:workers initial-state)) 0 (now)))
            :last-compact (atom 0) :wf-root wf-root
            :db db :state (atom initial-state) :server nil :lock channel :stopped (atom false) :dispatcher (atom nil)
-           :in-flight (atom 0) :landings (atom #{}) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :web (atom nil)
+           :in-flight (atom 0) :landings (atom #{}) :auto-start-failures (atom {}) :skill-review skill-review :review-at (atom 0) :budget-warned (atom #{}) :budget-extra (atom {}) :mirror! mirror! :heavy-seen (atom nil) :web (atom nil)
            :notifier (some-> notify (notify/new-notifier (fs/path dir "notifications.edn") (- (now) notify/replay-grace-ms)))}]
     (let [owner-tok (ensure-owner-token! c)]
       (mirror-changes! c #(facts/renewal @(:state c)))

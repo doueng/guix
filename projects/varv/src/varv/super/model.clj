@@ -236,9 +236,12 @@
    :reproduce 1800000 :diagnose 1800000 :fix 2700000 :plan 1800000 :default 2700000})
 
 (defn stalled
-  "What to tell the person when working Worker W has stayed in its current wf
-  phase past POLICY's per-phase stall threshold at NOW (epoch ms), or nil.
-  Paused Workers and Workers waiting on an open stopped ask are not stalled."
+  "What to tell the person when working Worker W has had no recorded progress
+  in its current wf phase past POLICY's per-phase stall threshold at NOW
+  (epoch ms), or nil. Uses the latest activity timestamp (thread :updated-at,
+  :prompted-at, or :phase-since / :state-at) so long productive runs are not
+  flagged as stalled. Paused Workers and Workers waiting on a stopped ask are
+  not stalled."
   ([state w now] (stalled state w now nil))
   ([state w now policy]
    (when (and w (= :working (:state w))
@@ -246,13 +249,19 @@
               (not (waiting? state w)))
      (let [wf (get-in w [:health :workflow])
            phase (some-> (:phase wf) keyword)
-           since (or (:phase-since wf) (get-in w [:health :since]) (:state-at w))
+           t (get-in state [:threads (:thread w)])
+           last-act (apply max (keep identity [(:phase-since wf)
+                                               (get-in w [:health :prompted-at])
+                                               (when-let [u (:updated-at t)]
+                                                 (try (.toEpochMilli (java.time.Instant/parse u)) (catch Exception _ nil)))
+                                               (:state-at w)
+                                               0]))
            table (merge phase-stall-ms (:phase-stall-ms policy))
            limit (get table phase (:default table))]
-       (when (and since limit (>= (- now since) limit))
-         (let [mins (quot (- now since) 60000)
+       (when (and (pos? last-act) limit (>= (- now last-act) limit))
+         (let [mins (quot (- now last-act) 60000)
                label (if phase (name phase) "working")]
-           (format "%s has been in %s for %d minutes." (:id w) label mins)))))))
+           (format "%s has had no progress in %s for %d minutes." (:id w) label mins)))))))
 
 (defn overdue
   "What to tell the person when Worker W has stayed past the deadline of the
@@ -2176,13 +2185,13 @@
             :message (str "after link on " item-id " would create a dependency cycle"))))
 
 (defn item-done?
-  "Whether canonical item REF (thread, follow-up, or G·I) has finished as :done."
+  "Whether canonical item REF (thread, follow-up, or G·I) actually finished as
+  :done. Archiving an unworked or cancelled thread never counts as done."
   [state ref]
   (when-let [cid (canonical-item-id state ref)]
     (if-let [t (get-in state [:threads cid])]
       (let [w (get-in state [:workers (or (:worker t) (peek (:history t)))])]
-        (or (= :done (:state w))
-            (and (some? (:resolved-at t)) (not (active-states (:state w))) (not= :failed (:state w)))))
+        (= :done (:state w)))
       false)))
 
 (defn unmet-after
@@ -2190,16 +2199,28 @@
   [state x]
   (vec (remove #(item-done? state %) (after-refs state x))))
 
+(defn faded?
+  "Whether proposed follow-up F under a Goal has faded past the 2-week window
+  at NOW. Loose items (no :goal) do not fade silently because they have no
+  Goal log to preserve a record in."
+  ([f now] (faded? f now nil))
+  ([f now policy]
+   (boolean
+    (and (= :proposed (:state f))
+         (some? (:goal f))
+         (not (:auto-start f))
+         (let [filed (event-ms (:filed-at f))
+               limit (* (or (:fade-days policy) 14) 24 3600 1000)]
+           (and filed (>= (- now filed) limit)))))))
+
 (defn- item-state-of
   "Derived state of a follow-up or thread in STATE at NOW (nobody sets a status)."
-  [state x now policy]
+  [state ix x now policy]
   (if (contains? (:threads state) (:id x))
     (let [tid (:id x)
-          ix (index state)
           exec (execution-in state ix tid)
           open (vec (open-asks-in ix tid))
           w (get-in state [:workers (:worker x)])
-          last-w (get-in state [:workers (or (:worker x) (peek (:history x)))])
           troubled? (or (= :failed exec)
                         (boolean (and w (or (trouble w) (:paused w) (overdue w now) (stalled state w now policy)))))]
       (cond
@@ -2208,7 +2229,7 @@
         troubled? :stopped
         (#{:working :queued} exec) :running
         (= :done exec) :done
-        (:resolved-at x) :done
+        (:resolved-at x) :archived
         (seq (unmet-after state x)) :waiting
         :else :ready))
     (let [st (:state x)]
@@ -2216,28 +2237,32 @@
         (= :dismissed st) :dismissed
         (and (= :accepted st) (get-in x [:into :thread]))
         (if-let [t (get-in state [:threads (get-in x [:into :thread])])]
-          (item-state-of state t now policy)
+          (item-state-of state ix t now policy)
           :done)
-        (and (= :proposed st)
-             (let [filed (event-ms (:filed-at x))
-                   limit (* (or (:fade-days policy) 14) 24 3600 1000)]
-               (and filed (>= (- now filed) limit))))
-        :faded
+        (faded? x now policy) :faded
         (= :waiting st) (if (seq (unmet-after state x)) :waiting :ready)
         (= :deferred st) (if (and (followup-due? x now) (empty? (unmet-after state x))) :ready :waiting)
         (seq (unmet-after state x)) :waiting
         :else :ready))))
 
-(defn faded?
-  "Whether proposed follow-up F has faded past the 2-week window at NOW."
-  ([f now] (faded? f now nil))
-  ([f now policy]
-   (boolean
-    (and (= :proposed (:state f))
-         (not (:auto-start f))
-         (let [filed (event-ms (:filed-at f))
-               limit (* (or (:fade-days policy) 14) 24 3600 1000)]
-           (and filed (>= (- now filed) limit)))))))
+(defn- dep-index
+  "Single-pass O(N) reverse-dependency map {canonical-target -> [dependent-ids]}
+  and item-state map across STATE at NOW."
+  [state ix now policy]
+  (let [t-states (into {} (for [t (vals (:threads state))]
+                            [(:id t) (item-state-of state ix t now policy)]))
+        f-states (into {} (for [f (vals (:followups state))
+                                :when (not (get-in f [:into :thread]))]
+                            [(:id f) (item-state-of state ix f now policy)]))
+        add-deps (fn [acc id st x]
+                   (if (#{:done :archived :dismissed :faded} st)
+                     acc
+                     (reduce (fn [m dep] (update m dep (fnil conj []) id))
+                             acc (after-refs state x))))
+        blocks (as-> {} m
+                 (reduce-kv (fn [acc tid st] (add-deps acc tid st (get-in state [:threads tid]))) m t-states)
+                 (reduce-kv (fn [acc fid st] (add-deps acc fid st (get-in state [:followups fid]))) m f-states))]
+    {:t-states t-states :f-states f-states :blocks blocks}))
 
 (defn blocks-of
   "Canonical ids of non-done, non-dismissed, non-faded items in STATE that wait
@@ -2245,18 +2270,8 @@
   ([state target-id] (blocks-of state target-id (System/currentTimeMillis) nil))
   ([state target-id now policy]
    (let [target (or (canonical-item-id state target-id) target-id)
-         live-threads (for [t (vals (:threads state))
-                            :let [st (item-state-of state t now policy)]
-                            :when (not= :done st)
-                            :when (some #{target} (after-refs state t))]
-                        (:id t))
-         live-fus (for [f (vals (:followups state))
-                        :when (not (get-in f [:into :thread]))
-                        :let [st (item-state-of state f now policy)]
-                        :when (not (#{:done :dismissed :faded} st))
-                        :when (some #{target} (after-refs state f))]
-                    (:id f))]
-     (vec (distinct (concat live-threads live-fus))))))
+         {:keys [blocks]} (dep-index state (index state) now policy)]
+     (vec (distinct (get blocks target []))))))
 
 (defn- item-label
   "Compact human ref for an item: 'G4·I3' when under a goal, else 'loose'."
@@ -2270,13 +2285,13 @@
   1. Accepted :waiting items (from a goal plan or owner :auto-start) whose :after
      dependencies are now all :done.
   2. When POLICY enables :auto-start-rules ({:enabled true ...}), proposed
-     non-faded items matching the rule (e.g. :in-goal, :unguarded, :max-severity)."
+     non-faded items matching the rule (using structured fields, never prose regex)."
   [state now policy]
   (let [rules (:auto-start-rules policy)
         max-rank (severity-rank (or (:max-severity rules) :low) 2)
         guarded? (fn [f] (or (= :high (:severity f))
-                             (boolean (re-find #"(?i)\b(make switch|make system|make home|biogate|push)\b"
-                                               (str (:title f) " " (:brief f))))))]
+                             (boolean (:guarded f))
+                             (= :design (:workflow f))))]
     (vec (sort-by :seq
                   (for [f (vals (:followups state))
                         :when (not (get-in f [:into :thread]))
@@ -2421,7 +2436,7 @@
 
 (defmethod decide* :edit-plan! [state {{:keys [id title done-when items]} :args}]
   (let [p (or (get-in state [:plans id]) (refuse :no-such-plan :plan id :message (str "no plan " (pr-str id))))]
-    (when-not (= :proposed (:state p))
+    (when-not (#{:proposed :deferred} (:state p))
       (refuse :already-triaged :plan id :state (:state p) :message (str id " is already " (name (:state p)))))
     (let [clean-items (when (some? items) (validate-plan-items! state items))]
       (when (some? title)
@@ -2435,9 +2450,18 @@
                          clean-items (assoc :items clean-items))}]
        :result id})))
 
+(defmethod decide* :defer-plan! [state {{:keys [id until]} :args}]
+  (let [p (or (get-in state [:plans id]) (refuse :no-such-plan :plan id :message (str "no plan " (pr-str id))))]
+    (when-not (#{:proposed :deferred} (:state p))
+      (refuse :already-triaged :plan id :state (:state p) :message (str id " is already " (name (:state p)))))
+    (when-not (iso-date? until)
+      (refuse :invalid :field :until :message "defer-plan! needs an ISO date :until \"2026-12-20\""))
+    {:events [{:kind :plan-deferred :data {:id id :until until}}]
+     :result id}))
+
 (defmethod decide* :dismiss-plan! [state {{:keys [id reason]} :args}]
   (let [p (or (get-in state [:plans id]) (refuse :no-such-plan :plan id :message (str "no plan " (pr-str id))))]
-    (when-not (= :proposed (:state p))
+    (when-not (#{:proposed :deferred} (:state p))
       (refuse :already-triaged :plan id :state (:state p) :message (str id " is already " (name (:state p)))))
     {:events [{:kind :plan-dismissed
                :data (cond-> {:id id} (not (str/blank? (str reason))) (assoc :reason (str/trim (str reason))))}]
@@ -2445,7 +2469,7 @@
 
 (defmethod decide* :accept-plan! [state {{:keys [id]} :args :keys [principal]}]
   (let [p (or (get-in state [:plans id]) (refuse :no-such-plan :plan id :message (str "no plan " (pr-str id))))]
-    (when-not (= :proposed (:state p))
+    (when-not (#{:proposed :deferred} (:state p))
       (refuse :already-triaged :plan id :state (:state p) :message (str id " is already " (name (:state p)))))
     (let [goal-id (or (:goal p) (next-id state :goals "G"))
           new-goal? (nil? (:goal p))
@@ -2569,6 +2593,9 @@
                        (some? done-when) (assoc :done-when done-when)
                        items (assoc :items items)))))
 
+(defmethod fold* :plan-deferred [state {{:keys [id until]} :data :keys [at]}]
+  (update-in state [:plans id] assoc :state :deferred :until until :triaged-at at))
+
 (defmethod fold* :plan-dismissed [state {{:keys [id reason]} :data :keys [at]}]
   (update-in state [:plans id]
              (fn [p] (cond-> (assoc p :state :dismissed :triaged-at at)
@@ -2583,36 +2610,40 @@
 
 ;; --- Views: Goal map, Goal detail (NOW/NEXT/LATER waves), Ready, Stewardship, Digest, Queue ---
 
-(defn- unified-items
-  "All canonical items in STATE at NOW: every thread plus every follow-up that
-  has not been accepted into a thread (an accepted follow-up lives on as its
-  thread — same item all its life)."
-  [state now policy]
-  (let [ix (index state)
-        t-items (for [t (sort-by (comp id-order :id) (vals (:threads state)))
+(defn- plan-open?
+  [p now]
+  (or (= :proposed (:state p))
+      (and (= :deferred (:state p))
+           (when-let [u (:until p)]
+             (not (.isAfter (java.time.LocalDate/parse u) (local-date now)))))))
+
+(defn- unified-items-with
+  "Single-pass O(N) canonical items using precomputed IX and DEP-IX."
+  [state ix {:keys [t-states f-states blocks]} now policy]
+  (let [t-items (for [t (sort-by (comp id-order :id) (vals (:threads state)))
                       :let [tid (:id t)
                             w (get-in state [:workers (or (:worker t) (peek (:history t)))])
-                            st (item-state-of state t now policy)
+                            st (get t-states tid)
                             unmet (unmet-after state t)
-                            blocks (blocks-of state tid now policy)
+                            blks (vec (distinct (get blocks tid [])))
                             open (vec (open-asks-in ix tid))]]
                   {:id tid :kind :thread :thread tid :followup (:followup t)
                    :goal (:goal t) :item-key (:item-key t) :label (item-label t)
                    :title (:title t) :state st :after (after-refs state t) :unmet-after unmet
-                   :blocks blocks :blocking-count (count blocks)
+                   :blocks blks :blocking-count (count blks)
                    :worker (:id w) :worker-state (:state w) :landed (:landed w)
                    :asks open :unread (unread? t) :updated-at (:updated-at t)
                    :summary (:summary t) :model (:model w) :workflow (:workflow w)})
         f-items (for [f (sort-by :seq (vals (:followups state)))
                       :when (not (get-in f [:into :thread]))
                       :let [fid (:id f)
-                            st (item-state-of state f now policy)
+                            st (get f-states fid)
                             unmet (unmet-after state f)
-                            blocks (blocks-of state fid now policy)]]
+                            blks (vec (distinct (get blocks fid [])))]]
                   {:id fid :kind :followup :thread (:thread f) :followup fid
                    :goal (:goal f) :item-key (:item-key f) :label (item-label f)
                    :title (:title f) :state st :after (after-refs state f) :unmet-after unmet
-                   :blocks blocks :blocking-count (count blocks)
+                   :blocks blks :blocking-count (count blks)
                    :severity (:severity f) :by (:by f) :why (:why f) :brief (:brief f)
                    :evidence (:evidence f) :filed-at (:filed-at f) :auto-start (boolean (:auto-start f))
                    :due (followup-due? f now) :until (:until f) :project (:project f) :workflow (:workflow f)})]
@@ -2631,6 +2662,54 @@
                   (inc (apply max (map #(depth % (conj seen cur)) deps)))))))]
     (depth id #{})))
 
+(defn- build-goal-view
+  [state g all-its]
+  (let [goal-id (:id g)
+        active-its (filterv #(not (#{:dismissed :faded} (:state %))) all-its)
+        by-id (into {} (map (juxt :id identity)) active-its)
+        key-of (fn [ref] (or (:item-key (get by-id ref)) ref))
+        with-wave (mapv (fn [it]
+                          (let [d (wave-depth by-id (:id it))
+                                wave (cond (zero? d) :now (= 1 d) :next :else :later)]
+                            (assoc it :wave wave
+                                   :after-keys (mapv key-of (:after it))
+                                   :unmet-keys (mapv key-of (:unmet-after it)))))
+                        (sort-by #(or (some-> (re-matches #"I(\d+)" (str (:item-key %))) second parse-long) 999999)
+                                 active-its))
+        counts (frequencies (map :state with-wave))
+        done-n (counts :done 0)
+        moving-n (+ done-n (counts :running 0) (counts :needs-you 0) (counts :stopped 0))
+        total (count with-wave)
+        faded-log (for [it all-its :when (= :faded (:state it))]
+                    {:at (:filed-at it) :kind :faded
+                     :text (str "Faded: " (:title it) " (filed by " (:by it) ", unaccepted >14d)")})
+        dismissed-log (for [f (vals (:followups state))
+                            :when (and (= goal-id (:goal f)) (= :dismissed (:state f)))]
+                        {:at (get-in f [:triaged :at]) :kind :dismissed
+                         :text (str (or (:by f) "item") " filed \"" (:title f) "\": dismissed"
+                                    (when (:reason f) (str " (" (:reason f) ")")))})
+        landed-log (for [it all-its :when (and (= :done (:state it)) (:landed it))]
+                     {:at (:updated-at it) :kind :landed
+                      :text (str (or (:item-key it) (:id it)) " landed "
+                                 (subs (:landed it) 0 (min 8 (count (:landed it)))))})
+        log (vec (sort-by #(or (:at %) "") (concat (:log g) landed-log dismissed-log faded-log)))]
+    (assoc g
+           :items with-wave
+           :waves {:now (filterv #(= :now (:wave %)) with-wave)
+                   :next (filterv #(= :next (:wave %)) with-wave)
+                   :later (filterv #(= :later (:wave %)) with-wave)}
+           :strip (mapv #(select-keys % [:id :item-key :state]) with-wave)
+           :counts {:total total
+                    :done done-n
+                    :running (counts :running 0)
+                    :needs-you (counts :needs-you 0)
+                    :stopped (counts :stopped 0)
+                    :ready (counts :ready 0)
+                    :waiting (counts :waiting 0)
+                    :moving moving-n}
+           :moving-summary (str moving-n " of " total " moving")
+           :log log)))
+
 (defn goal-view
   "Detailed view of Goal GOAL-ID in STATE at NOW: its items, NOW/NEXT/LATER
   waves computed from :after, square strip, counts, and event/fade log."
@@ -2638,59 +2717,26 @@
   ([state goal-id now] (goal-view state goal-id now nil))
   ([state goal-id now policy]
    (when-let [g (get-in state [:goals goal-id])]
-     (let [all-its (filterv #(= goal-id (:goal %)) (unified-items state now policy))
-           active-its (filterv #(not (#{:dismissed :faded} (:state %))) all-its)
-           by-id (into {} (map (juxt :id identity)) active-its)
-           key-of (fn [ref] (or (:item-key (get by-id ref)) ref))
-           with-wave (mapv (fn [it]
-                             (let [d (wave-depth by-id (:id it))
-                                   wave (cond (zero? d) :now (= 1 d) :next :else :later)]
-                               (assoc it :wave wave
-                                      :after-keys (mapv key-of (:after it))
-                                      :unmet-keys (mapv key-of (:unmet-after it)))))
-                           (sort-by #(or (some-> (re-matches #"I(\d+)" (str (:item-key %))) second parse-long) 999999)
-                                    active-its))
-           counts (frequencies (map :state with-wave))
-           done-n (counts :done 0)
-           moving-n (+ done-n (counts :running 0) (counts :needs-you 0) (counts :stopped 0))
-           total (count with-wave)
-           faded-log (for [it all-its :when (= :faded (:state it))]
-                       {:at (:filed-at it) :kind :faded
-                        :text (str "Faded: " (:title it) " (filed by " (:by it) ", unaccepted >14d)")})
-           dismissed-log (for [f (vals (:followups state))
-                               :when (and (= goal-id (:goal f)) (= :dismissed (:state f)))]
-                           {:at (get-in f [:triaged :at]) :kind :dismissed
-                            :text (str (or (:by f) "item") " filed \"" (:title f) "\": dismissed"
-                                       (when (:reason f) (str " (" (:reason f) ")")))})
-           landed-log (for [it all-its :when (and (= :done (:state it)) (:landed it))]
-                        {:at (:updated-at it) :kind :landed
-                         :text (str (or (:item-key it) (:id it)) " landed "
-                                    (subs (:landed it) 0 (min 8 (count (:landed it)))))})
-           log (vec (sort-by #(or (:at %) "") (concat (:log g) landed-log dismissed-log faded-log)))]
-       (assoc g
-              :items with-wave
-              :waves {:now (filterv #(= :now (:wave %)) with-wave)
-                      :next (filterv #(= :next (:wave %)) with-wave)
-                      :later (filterv #(= :later (:wave %)) with-wave)}
-              :strip (mapv #(select-keys % [:id :item-key :state]) with-wave)
-              :counts {:total total
-                       :done done-n
-                       :running (counts :running 0)
-                       :needs-you (counts :needs-you 0)
-                       :stopped (counts :stopped 0)
-                       :ready (counts :ready 0)
-                       :waiting (counts :waiting 0)
-                       :moving moving-n}
-              :moving-summary (str moving-n " of " total " moving")
-              :log log)))))
+     (let [ix (index state)
+           dix (dep-index state ix now policy)
+           all-its (filterv #(= goal-id (:goal %)) (unified-items-with state ix dix now policy))]
+       (build-goal-view state g all-its)))))
+
+(defn- goals-view-with
+  [state items-by-goal]
+  (let [gs (mapv (fn [g] (build-goal-view state g (get items-by-goal (:id g) [])))
+                 (vals (:goals state)))]
+    (vec (sort-by (fn [g] [(if (= :active (:state g)) 0 1) (- (id-order (:id g)))]) gs))))
 
 (defn goals-view
-  "All Goals in STATE at NOW, active first (newest id first), then closed."
+  "All Goals in STATE at NOW, active first (newest id first), then closed. O(N)."
   ([state] (goals-view state (System/currentTimeMillis) nil))
   ([state now] (goals-view state now nil))
   ([state now policy]
-   (let [gs (mapv #(goal-view state % now policy) (keys (:goals state)))]
-     (vec (sort-by (fn [g] [(if (= :active (:state g)) 0 1) (- (id-order (:id g)))]) gs)))))
+   (let [ix (index state)
+         dix (dep-index state ix now policy)
+         by-goal (group-by :goal (unified-items-with state ix dix now policy))]
+     (goals-view-with state by-goal))))
 
 (defn- token-set [s]
   (->> (str/split (normalize-title s) #"[^a-z0-9]+")
@@ -2774,48 +2820,56 @@
                            :else :idle)}
       paused (assoc :paused paused :line (str "Desk " (pause-line paused))))))
 
+(defn- ready-view-with
+  [state blocks now policy]
+  (let [items (for [f (vals (:followups state))
+                    :when (not (get-in f [:into :thread]))
+                    :when (untriaged? f now)
+                    :when (not (faded? f now policy))
+                    :when (empty? (unmet-after state f))
+                    :let [fid (:id f)
+                          blks (vec (distinct (get blocks fid [])))]]
+                {:kind :ready :id fid :followup fid :thread (:thread f)
+                 :goal (:goal f) :item-key (:item-key f) :label (item-label f)
+                 :title (:title f) :why (:why f) :brief (:brief f)
+                 :severity (:severity f) :by (:by f) :evidence (:evidence f)
+                 :due (followup-due? f now) :filed-at (:filed-at f) :seq (:seq f)
+                 :blocks blks :blocking-count (count blks)
+                 :project (:project f) :workflow (:workflow f)})]
+    (vec (sort-by (fn [it] [(- (:blocking-count it)) (if (:goal it) 0 1) (severity-rank (:severity it) 9) (:seq it)])
+                  items))))
+
 (defn ready-view
-  "Items ready to start now in STATE at NOW: proposed/due follow-ups (and
-  unstarted threads if any) with all :after dependencies satisfied, not faded,
-  ordered by blocking-count desc, goal-attached first, oldest seq first."
+  "Items ready to start now in STATE at NOW: proposed/due follow-ups with all
+  :after dependencies satisfied, not faded, ordered by blocking-count desc,
+  goal-attached first, oldest seq first. O(N)."
   ([state] (ready-view state (System/currentTimeMillis) nil))
   ([state now] (ready-view state now nil))
   ([state now policy]
-   (let [items (for [f (vals (:followups state))
-                     :when (not (get-in f [:into :thread]))
-                     :when (untriaged? f now)
-                     :when (not (faded? f now policy))
-                     :when (empty? (unmet-after state f))
-                     :let [fid (:id f)
-                           blocks (blocks-of state fid now policy)]]
-                 {:kind :ready :id fid :followup fid :thread (:thread f)
-                  :goal (:goal f) :item-key (:item-key f) :label (item-label f)
-                  :title (:title f) :why (:why f) :brief (:brief f)
-                  :severity (:severity f) :by (:by f) :evidence (:evidence f)
-                  :due (followup-due? f now) :filed-at (:filed-at f) :seq (:seq f)
-                  :blocks blocks :blocking-count (count blocks)
-                  :project (:project f) :workflow (:workflow f)})]
-     (vec (sort-by (fn [it] [(- (:blocking-count it)) (if (:goal it) 0 1) (severity-rank (:severity it) 9) (:seq it)])
-                   items)))))
+   (let [{:keys [blocks]} (dep-index state (index state) now policy)]
+     (ready-view-with state blocks now policy))))
 
 (defn queue
-  "The canonical unified Queue projection over STATE at NOW:
+  "The canonical unified Queue projection over STATE at NOW, computed in O(N)
+  with one precomputed dependency index:
     :needs-you   — ordered by cost of delay (who is blocked first, then stopped/
-                   stalled/question/action before plans and reviews, then oldest)
+                   paused/failed workers [0], stopped asks [1], open questions [2],
+                   phase stalls & plans [3], reviews [4], then oldest)
     :running     — active Workers (starting, working, queued)
     :ready       — untriaged non-faded items whose :after deps are satisfied
     :done-unread — finished (:done) unread threads
     :goals       — Goal map with strips and NOW/NEXT/LATER waves
-    :plans       — open Desk goal-plan proposals
-    :calm? / :calm-line / :counts / :digest / :stewardship / :desk
-
-  Optional OPTS: {:policy map :gates-by-worker {wid [...]} :since ms}."
+    :plans       — open/due Desk goal-plan proposals
+    :calm? / :calm-line / :counts / :digest / :stewardship / :desk"
   ([state] (queue state (System/currentTimeMillis) nil))
   ([state now] (queue state now nil))
   ([state now {:keys [policy gates-by-worker since]}]
    (let [ix (index state)
+         dix (dep-index state ix now policy)
+         blocks (:blocks dix)
+         blocks-for (fn [id] (vec (distinct (get blocks id []))))
          ts (vals (:threads state))
-         ;; 1. Trouble rows (stopped on limit, session-ended, needs-human, failed, overdue, phase-stalled)
+         ;; 1. Trouble rows (stopped on limit, session-ended, needs-human, failed, overdue [0]; phase-stalled [3])
          trouble-rows
          (for [t ts
                :when (nil? (:resolved-at t))
@@ -2825,27 +2879,28 @@
                      exec (execution-in state ix tid)
                      open-asks (vec (open-asks-in ix tid))
                      paused (:paused w)
-                     stall-msg (stalled state w now policy)
                      over-msg (overdue w now)
                      tr (when w (trouble w))
-                     reason (cond paused (str "Worker stopped: " (pause-line paused))
-                                  stall-msg stall-msg
-                                  over-msg over-msg
-                                  tr (or (get-in w [:health :problem]) (name tr))
-                                  (= :failed exec) (str "Worker failed" (when-let [r (:reason last-w)] (str ": " r))))]
+                     stall-msg (stalled state w now policy)
+                     [urgency reason]
+                     (cond paused [0 (str "Worker stopped: " (pause-line paused))]
+                           over-msg [0 over-msg]
+                           tr [0 (or (get-in w [:health :problem]) (name tr))]
+                           (= :failed exec) [0 (str "Worker failed" (when-let [r (:reason last-w)] (str ": " r)))]
+                           stall-msg [3 stall-msg])]
                :when (and reason (empty? open-asks))
-               :let [blocks (blocks-of state tid now policy)
+               :let [blks (blocks-for tid)
                      at-ms (or (:at paused) (get-in w [:health :since]) (:state-at w) (event-ms (:updated-at t)) 0)]]
            {:kind :trouble :glyph "!" :id (str "trouble-" tid) :thread tid :worker (:id last-w)
             :goal (:goal t) :item-key (:item-key t) :label (item-label t)
             :title (:title t) :text reason :resumable? (boolean (or paused (and w (session-ended? w))))
-            :blocks blocks :blocking-count (count blocks) :urgency 0 :at-ms at-ms :updated-at (:updated-at t)})
+            :blocks blks :blocking-count (count blks) :urgency urgency :at-ms at-ms :updated-at (:updated-at t)})
 
          ;; 2. Open ask rows (questions/actions before reviews; ordered by cost of delay)
          ask-rows
          (for [t ts
                :let [tid (:id t)
-                     blocks (blocks-of state tid now policy)
+                     blks (blocks-for tid)
                      wid (or (:worker t) (peek (:history t)))]
                a (open-asks-in ix tid)
                :let [ak (or (:kind a) :question)
@@ -2862,14 +2917,14 @@
                     :reversibility (:reversibility a)
                     :recommended (:recommended a)
                     :revision (:revision a) :evidence-sha (:evidence-sha a)
-                    :blocks blocks :blocking-count (count blocks)
+                    :blocks blks :blocking-count (count blks)
                     :urgency urgency :at-ms (or (:opened-at a) 0) :updated-at (:updated-at t)}
              (some? gates) (assoc :gates gates)))
 
-         ;; 3. Proposed Desk goal plans (one reviewable/editable card per proposal)
+         ;; 3. Proposed or due-again Desk goal plans
+         open-plans (vec (filter #(plan-open? % now) (sort-by :seq (vals (:plans state)))))
          plan-rows
-         (for [p (sort-by :seq (vals (:plans state)))
-               :when (= :proposed (:state p))
+         (for [p open-plans
                :let [ready-n (count (filter #(empty? (:after %)) (:items p)))]]
            {:kind :plan :glyph "◈" :id (:id p) :plan (:id p) :goal (:goal p)
             :label (or (:goal p) "Desk") :title (:title p)
@@ -2896,16 +2951,16 @@
                                         (not (stalled state w now policy))
                                         (empty? (open-asks-in ix tid)))
                              :let [phase (get-in w [:health :workflow :phase])
-                                   blocks (blocks-of state tid now policy)]]
+                                   blks (blocks-for tid)]]
                          {:kind :running :glyph "●" :id tid :thread tid :worker (:id w)
                           :goal (:goal t) :item-key (:item-key t) :label (item-label t)
                           :title (:title t) :workflow (:workflow w) :phase phase
                           :note (:summary t) :model (:model w)
-                          :blocks blocks :blocking-count (count blocks)
+                          :blocks blks :blocking-count (count blks)
                           :at-ms (or (:started-at w) (:state-at w) 0) :updated-at (:updated-at t)})))
 
          ;; 5. Ready to start rows
-         ready-items (ready-view state now policy)
+         ready-items (ready-view-with state blocks now policy)
 
          ;; 6. Done, unread rows
          done-unread-items
@@ -2921,7 +2976,9 @@
                           :title (:title t) :landed (:landed w) :summary (:summary t)
                           :updated-at (:updated-at t)})))
 
-         goals (goals-view state now policy)
+         ;; Single-pass goals computation
+         all-unified (unified-items-with state ix dix now policy)
+         goals (goals-view-with state (group-by :goal all-unified))
          loose-n (+ (count (filter #(and (nil? (:goal %)) (nil? (:resolved-at %))) ts))
                     (count (filter #(and (nil? (:goal %)) (not (get-in % [:into :thread]))
                                          (#{:proposed :deferred :waiting} (:state %))
@@ -2938,7 +2995,7 @@
       :ready ready-items
       :done-unread done-unread-items
       :goals goals
-      :plans (vec (filter #(= :proposed (:state %)) (sort-by :seq (vals (:plans state)))))
+      :plans open-plans
       :counts {:needs-you (count needs-you-items)
                :running rc
                :ready (count ready-items)

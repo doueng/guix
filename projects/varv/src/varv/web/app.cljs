@@ -486,6 +486,11 @@
                   (catch :default _ nil)))
            0)))
 
+(defn- sync-queue! []
+  (-> (request "/api/super/queue" {})
+      (.then (fn [q] (swap! state assoc :queue q)))
+      (.catch (fn [_] nil))))
+
 (defn- apply-inbox!
   ([inbox] (apply-inbox! inbox nil))
   ([inbox raw-text]
@@ -494,7 +499,9 @@
                   (cond-> (assoc s :inbox inbox :inbox-rev (:rev inbox) :inbox-at (js/Date.now) :inbox-error nil)
                     (some? (:vents-open inbox)) (assoc-in [:vents :open] (:vents-open inbox)))))
    (show-badge! inbox)
-   (save-inbox-later! (or raw-text inbox))))
+   (save-inbox-later! (or raw-text inbox))
+   (when (#{:inbox :thread} (first (:view @state)))
+     (sync-queue!))))
 
 (defn- apply-patch!
   [patch]
@@ -851,7 +858,8 @@
 (defn- queue-plan-item
   [{:keys [busy-super]} {:keys [id title text item]}]
   (let [busy (contains? busy-super id)
-        ready-n (count (filter #(empty? (:after %)) (:items item)))]
+        ready-n (count (filter #(empty? (:after %)) (:items item)))
+        tomorrow (.slice (.toISOString (js/Date. (+ (js/Date.now) 86400000))) 0 10)]
     [:div.fu {:replicant/key id}
      [:div.fh
       [:span.g.on-you "◈"]
@@ -861,8 +869,10 @@
      [:div.acts
       [:button {:type "button" :disabled busy :on {:click #(post-plan! id "accept" {})}}
        (str "Accept & start " ready-n)]
-      [:button {:type "button" :disabled busy :on {:click #(post-plan! id "dismiss" {:reason "Not now"})}}
-       "Not now"]]]))
+      [:button {:type "button" :disabled busy :on {:click #(post-plan! id "defer" {:until tomorrow})}}
+       "Not now"]
+      [:button {:type "button" :disabled busy :on {:click #(post-plan! id "dismiss" {:reason "Dismissed"})}}
+       "Dismiss"]]]))
 
 (defn- ask-item [selected {:keys [id thread text item label blocking-count gates]}]
   (let [gs (format-gates gates)]
@@ -877,7 +887,7 @@
 
 (defn- needs-you-view
   [s items selected]
-  (let [q-ny (get-in s [:inbox :queue :needs-you])
+  (let [q-ny (get-in s [:queue :needs-you])
         troubles (filter #(= "trouble" (clojure.core/name (:kind %))) q-ny)
         plans (filter #(= "plan" (clojure.core/name (:kind %))) q-ny)
         q-asks (into {} (for [a q-ny :when (= "ask" (clojure.core/name (:kind a)))] [(:id a) a]))]
@@ -972,31 +982,37 @@
   []
   (let [text (str/trim (get @drafts :say ""))
         sheet? (= :say (:sheet @state))
-        utkik? (utkik/router-off? (:inbox @state))]
+        utkik? (utkik/router-off? (:inbox @state))
+        capture-fallback! (fn []
+                            (request "/api/super/capture"
+                                     {:method "POST" :headers {"Content-Type" "application/json"}
+                                      :body (js/JSON.stringify (clj->js {:id (str "c-" (random-uuid)) :text text}))}))]
     (when-not (str/blank? text)
       (swap! state assoc :saying true :say-error nil)
       (-> (if utkik?
-            (request "/api/utkik/cmd"
-                     {:method "POST" :headers {"Content-Type" "application/json"}
-                      :body (js/JSON.stringify (clj->js {:command "ingest!"
-                                                         :args {:source "phone" :actor "owner" :kind "explicit"
-                                                                :text text :async true}}))})
+            (-> (request "/api/utkik/cmd"
+                         {:method "POST" :headers {"Content-Type" "application/json"}
+                          :body (js/JSON.stringify (clj->js {:command "ingest!"
+                                                             :args {:source "phone" :actor "owner" :kind "explicit"
+                                                                    :text text :async true}}))})
+                (.catch (fn [_] (capture-fallback!))))
             (request "/api/super/say"
                      {:method "POST" :headers {"Content-Type" "application/json"}
                       :body (js/JSON.stringify (clj->js {:id (str "s-" (random-uuid)) :text text}))}))
           (.then (fn [r]
                    (swap! drafts dissoc :say)
                    (.forEach (.querySelectorAll js/document ".say input, .say textarea") (fn [el] (set! (.-value el) "")))
-                   (let [said (if utkik?
-                                (str "Sent to utkik" (when-let [t (:ticket r)] (str " (" t ")")))
-                                (if (:thread r) (str "Sent to " (:thread r)) "Sent to the Router"))]
+                   (let [said (cond (:followup r) "Filed in Loose"
+                                    utkik? (str "Sent to utkik" (when-let [t (:ticket r)] (str " (" t ")")))
+                                    (:thread r) (str "Sent to " (:thread r))
+                                    :else "Sent to the Router")]
                      (if sheet?
                        (let [toast {:text said}]
                          (swap! state (fn [s] (cond-> (assoc s :toast toast :say-closing false) (= :say (:sheet s)) (assoc :sheet nil))))
                          (js/setTimeout #(swap! state (fn [s] (cond-> s (identical? toast (:toast s)) (dissoc :toast)))) toast-ms))
                        (swap! state assoc :said said)))))
           (.catch (fn [e] (swap! state assoc (if sheet? :say-error :inbox-error) (.-message e))))
-          (.finally (fn [] (swap! state assoc :saying false) (when-not utkik? (sync-inbox!))))))))
+          (.finally (fn [] (swap! state assoc :saying false) (sync-inbox!)))))))
 
 (defn- say-view [{:keys [saying said sheet inbox]}]
   (let [placeholder (or said (if (utkik/router-off? inbox) "Tell the Router (#design / #small)…" "Tell the Router…"))]
@@ -1086,11 +1102,11 @@
                          :on {:click #(swap! state update :sheet (fn [open] (when-not (= :more open) :more)))}}
        (icon [[:path {:d "M5 12h.01M12 12h.01M19 12h.01" :stroke-width "3" :stroke-linecap "round"}]]) "More"]]]))
 
-(defn- list-view [{:keys [inbox inbox-error live] :as s}]
+(defn- list-view [{:keys [inbox inbox-error live queue] :as s}]
   (let [f (:filter s "all")
         items (:needs-you inbox)
         backlog (:backlog inbox)
-        q (:queue inbox)
+        q queue
         shown (shown-sections s)
         selected (open-thread s)]
     [:section.list

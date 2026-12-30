@@ -431,7 +431,13 @@
     [{:name \"check\" :status :pass|:fail|:unknown}
      {:name \"verify\" :status :pass|:fail|:unknown}
      {:name \"review\" :status :pass|:fail|:unknown}]
-  Never inferred from prose. Returns nil when ID is nil or its journal is missing."
+  Strictly reflects gates that actually ran:
+  - Skipped command gates (:skipped? true) are NEVER reported as :pass.
+  - \"check\" matches only non-repro :command gates (matching :check when set).
+  - \"verify\" matches only verify.* :artifact gates (not mechanism.md / proposals.md).
+  - \"review\" requires a real verdict (:pass/:fail); observe-only verdicts that
+    did not pass read as :unknown.
+  Returns nil when ID is nil or its journal is missing."
   ([id] (gate-summary (state-root) id))
   ([root id]
    (when (and root id)
@@ -439,19 +445,34 @@
        (let [jf (str (fs/path root id "journal.edn"))]
          (when (fs/exists? jf)
            (let [events (mapv edn/read-string (remove str/blank? (str/split-lines (slurp jf))))
+                 st (replay events)
+                 check-cmd (:check st)
+                 repro-cmd (:repro st)
                  results (mapcat :results (filter #(= :attest (:type %)) events))
                  verdicts (filter #(= :verdict (:type %)) events)
                  last-of (fn [pred] (last (filter pred results)))
                  gate-status (fn [g]
                                (cond (nil? g) :unknown
-                                     (:pass? g) :pass
+                                     (:skipped? g) :unknown
                                      (:pending? g) :unknown
+                                     (:observed g) (if (= :pass (:observed g)) :pass :unknown)
+                                     (:pass? g) :pass
                                      :else :fail))
-                 chk (gate-status (last-of #(= :command (:kind %))))
-                 vfy (gate-status (last-of #(= :artifact (:kind %))))
+                 check-gate? (fn [g]
+                               (and (= :command (:kind g))
+                                    (not (:skipped? g))
+                                    (cond check-cmd (= check-cmd (:cmd g))
+                                          repro-cmd (not= repro-cmd (:cmd g))
+                                          :else true)))
+                 verify-gate? (fn [g]
+                                (and (= :artifact (:kind g))
+                                     (boolean (re-find #"(?i)(?:^|/)verify\." (str (:file g))))))
+                 chk (gate-status (last-of check-gate?))
+                 vfy (gate-status (last-of verify-gate?))
                  rev (let [v (last verdicts)
                            gv (last-of #(= :verdict (:kind %)))]
-                       (cond (= :pass (:verdict v)) :pass
+                       (cond (and gv (:observed gv)) (gate-status gv)
+                             (= :pass (:verdict v)) :pass
                              (= :fail (:verdict v)) :fail
                              gv (gate-status gv)
                              :else :unknown))]

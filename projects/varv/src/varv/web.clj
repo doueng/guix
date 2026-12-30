@@ -759,7 +759,7 @@
   [dir {:keys [uri request-method] :as request}]
   (let [[_ id verb] (re-matches #"/api/super/threads/(T\d+)(?:/(reply|approve|dismiss|archive|read|draft|discard-draft|resume))?" uri)
         [_ goal-id] (re-matches #"/api/super/goals/(G\d+)" uri)
-        [_ plan-id plan-verb] (re-matches #"/api/super/plans/(P\d+)/(accept|edit|dismiss)" uri)
+        [_ plan-id plan-verb] (re-matches #"/api/super/plans/(P\d+)/(accept|edit|defer|dismiss)" uri)
         body (when (= :post request-method)
                (try (json/parse-string (slurp (:body request)) true) (catch Exception _ ::bad)))]
     (cond (= uri "/api/super/stream")
@@ -789,6 +789,7 @@
                        #(super-call dir {:command (case plan-verb
                                                     "accept" :accept-plan!
                                                     "edit" :edit-plan!
+                                                    "defer" :defer-plan!
                                                     "dismiss" :dismiss-plan!)
                                          :id (:id body)
                                          :args (merge {:id plan-id} (dissoc body :id))}
