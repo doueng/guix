@@ -130,10 +130,9 @@
 (defn worker-open? []
   (and (= varv/transcript-buf (buf)) (nil? (varv/handle-of varv/compose-buf)) (str/includes? (text) "I am W12")))
 
-(doseq [view [:split :outline], start ["T7" "T8"], held [:inbox :worker], moved (if (= :worker held) [false true] [false])
-        :let [at [view start held moved]]]
+(doseq [start ["T7" "T8"], held [:inbox :worker], moved (if (= :worker held) [false true] [false])
+        :let [at [:split start held moved]]]
   (reset! gates {})
-  (when (not= view (:view @varv/inbox)) (t/run-command "varv-inbox-toggle-view"))
   (t/run-command "varv-inbox")
   (settle)
   (on-thread! start)

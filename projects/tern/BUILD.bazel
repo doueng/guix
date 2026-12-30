@@ -141,20 +141,6 @@ snabb_library(
     classpath_roots = ["src/clj"],
 )
 
-[
-    snabb_test(
-        name = name,
-        size = size,
-        env = {"PATH": GUIX_PATHS["sqlite3"].rsplit("/", 1)[0] + ":/run/current-system/profile/bin:/bin:/usr/bin"},
-        main = main,
-        deps = [":tern_clj"],
-    )
-    for name, size, main in [
-        ("utkik_agy_test", "small", "test/utkik/agy_test.clj"),
-        ("utkik_view_test", "medium", "test/utkik/view_test.clj"),
-    ]
-]
-
 quint_test(
     name = "quint_modal_test",
     src = "specs/quint/modal.qnt",
@@ -267,7 +253,6 @@ snabb_test(
         ("lsp_test", "test/lsp.clj", ["slow"]),
         ("varv_popup_test", "test/varv/popup_test.clj", []),
         ("varv_pane_split_prop", "test/varv/pane_split_prop.clj", []),
-        ("utkik_inbox_bindings_test", "test/utkik/inbox_bindings_test.clj", []),
         ("varv_nav_popup_property_test", "test/varv/nav_popup_property_test.clj", ["slow"]),
     ]
 ]

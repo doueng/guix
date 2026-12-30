@@ -141,8 +141,8 @@
     (try (.mkdirs (java.io.File. (run-dir)))
          (write-atomic! (str (run-dir) "/" pid ".edn")
                         (pr-str (assoc m :config @status :restart @restart-status :handled @handled
-                                       :varv (or (System/getenv "TERN_VARV") (System/getenv "TERN_BBH"))
-                                       :utkik (System/getenv "TERN_UTKIK") :init (init-file))))
+                                       :varv (System/getenv "TERN_VARV")
+                                       :init (init-file))))
          (catch Throwable _ nil))))
 
 (defn unregister! []

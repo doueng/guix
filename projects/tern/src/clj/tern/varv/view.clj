@@ -113,57 +113,6 @@
         (and note (not said?)) (conj ["Last note" note]))
       (if (= "" line) [] [["Latest" line]]))))
 
-(defn- card-page
-  [[head & body]]
-  (let [followup? (re-find #"^\*\* f\d" head)
-        by (when followup? (some #(second (re-find #"^   Why: .*  \(from (\S+)\)" %)) body))
-        head (if by (str/replace head #"\]$" (str " · " by "]")) head)
-        review? (str/includes? head "  [review]")
-        body (map #(str/replace % #"(?:  \(from \S+\))?  (?:a accept  d defer  x dismiss|A approve)$" "") body)
-        [top subs] (split-with #(not (str/starts-with? % "*** ")) body)
-        options (count (filter #(re-find #"^   \d+\. " %) top))
-        answer (drop-while #(not= "*** Answer" %) subs)
-        subs (if (every? str/blank? (rest answer)) (take (- (count subs) (count answer)) subs) subs)
-        hints (cond followup? ["a accept" "d defer" "x dismiss"]
-                    review? ["A approve" "i answer" "s send"]
-                    :else (concat (when (pos? options) [(if (= 1 options) "1 pick" (str "1-" options " pick"))])
-                                  (when (some #(re-find #"  \(recommended\)" %) top) [". recommended"])
-                                  ["i answer" "s send"]))]
-    (concat [head] (remove str/blank? top) [(str "   Keys: " (str/join "  " hints))] subs)))
-
-(defn thread-page
-  [subtree {:keys [row section progress latest]}]
-  (let [[[heading & body] & parts] (reduce (fn [out l] (if (str/starts-with? l "** ") (conj out [l]) (conj (pop out) (conj (peek out) l))))
-                                           [[]] subtree)
-        note (remove str/blank? (str/split-lines (str (get-in row [:draft :note]))))
-        message? #(str/starts-with? (first %) "** Last message")
-        {:keys [line asks followups worker history]} row
-        waits? (or (seq asks) (seq followups))
-        said? (boolean (some message? parts))
-        trim-end (fn [ls] (reverse (drop-while str/blank? (reverse ls))))
-        earlier (remove #{latest} history)]
-    (concat
-     [heading]
-     (if (nil? row)
-       body
-       (concat [(str "  Needs you: " (needs row section))]
-               (for [[k v] (summary-rows (when-not (seq asks) line) said?)
-                     :when (not (and waits? (= "Latest" k)))]
-                 (str "  " k ": " v))
-               (when (seq note) (cons (str "  Your note: " (first note)) (map #(str "             " (str/trim %)) (rest note))))
-               (when-not (seq asks)
-                 [(str "  Keys: " (str/join "  " (concat (when latest ["RET transcript"]) ["n note"]
-                                                         (when (= :needs-attention (keyword section)) ["u resume"])
-                                                         (if worker ["x cancel"] ["a archive"]) ["g? all keys"])))])))
-     (mapcat #(cons "" (trim-end %)) (filter message? parts))
-     (mapcat #(cons "" (trim-end (card-page %))) (remove message? parts))
-     ["" (str "** History" (cond (nil? progress) "  loading"
-                               (seq progress) (str "  " (count progress) (if (= 1 (count progress)) " event" " events"))))]
-     (cond (nil? progress) ["   …"] (empty? progress) ["   nothing yet"] :else progress)
-     ["" (str "** Worker" (when latest (str "  " latest)))
-      (str "   " (if latest (str latest "'s transcript") "its Worker's transcript"))]
-     (when (seq earlier) [(str "   Before it: " (str/join ", " earlier))]))))
-
 (def progress-hang
   26)
 

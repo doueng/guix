@@ -4,7 +4,7 @@
             [clojure.test.check.properties :as prop]
             [tern.pair.owner :as owner]))
 
-(def views [:varv :utkik])
+(def views [:varv :other])
 
 (defn apply-step
   [held who action]
@@ -17,8 +17,8 @@
     [(apply-step held who a) a]))
 
 (def gen-run
-  (gen/let [start (gen/elements [nil :varv :utkik :manual])
-            phases (gen/vector (gen/tuple (gen/elements [nil :varv :utkik])
+  (gen/let [start (gen/elements [nil :varv :other :manual])
+            phases (gen/vector (gen/tuple (gen/elements [nil :varv :other])
                                           (gen/choose 3 40)
                                           (gen/vector (gen/elements views) 0 12))
                                1 8)]

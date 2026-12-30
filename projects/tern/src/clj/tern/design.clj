@@ -1,7 +1,5 @@
 (ns tern.design
-  "Shared design-token face mapping for Tern UI modules (tern.mod.utkik,
-  tern.mod.varv). Extracted so tern.mod.utkik has zero dependency on
-  tern.mod.varv."
+  "Shared design-token face mapping for Tern UI modules (tern.mod.varv)."
   (:require [clojure.edn :as edn]))
 
 (def token-faces

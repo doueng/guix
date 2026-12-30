@@ -159,7 +159,7 @@
 
 (defn start!
   [f]
-  (when-let [tok (and (not (System/getenv "TERN_VARV")) (not (System/getenv "TERN_BBH")) (not (System/getenv "TERN_UTKIK"))
+  (when-let [tok (and (not (System/getenv "TERN_VARV"))
                       (token (System/getenv)))]
     (let [f (or (when (and f (str/starts-with? (str f) (str (dir) "/"))) (str f)) (new-file))]
       (private-dir! (dir))

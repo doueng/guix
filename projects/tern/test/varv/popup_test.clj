@@ -138,128 +138,66 @@
       (check "but keeps the words on disk" (= "look" (kept-text)) (kept-text)))))
 
 (.delete draft)
-(let [dir (str (java.nio.file.Files/createTempDirectory "tern-utkik-popup" (make-array java.nio.file.attribute.FileAttribute 0)))
-      ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getLoopbackAddress))
-      seen (atom [])
-      shot (shot-file)]
-  (spit (str dir "/port") (str (.getLocalPort ss)))
-  (spit (str dir "/token") "test-token")
-  (future
-    (try
-      (loop []
-        (when-let [s (try (.accept ss) (catch Exception _ nil))]
-          (with-open [s s
-                      in (java.io.BufferedReader. (clojure.java.io/reader (.getInputStream s)))
-                      out (.getOutputStream s)]
-            (let [_req-line (.readLine in)
-                  cl (loop [len 0]
-                       (let [h (.readLine in)]
-                         (if (or (nil? h) (= "" h))
-                           len
-                           (let [low (clojure.string/lower-case h)]
-                             (recur (if (clojure.string/starts-with? low "content-length:")
-                                      (parse-long (clojure.string/trim (subs h 15)))
-                                      len))))))
-                  cbuf (char-array cl)
-                  _ (loop [off 0]
-                      (when (< off cl)
-                        (let [n (.read in cbuf off (- cl off))]
-                          (when (pos? n) (recur (+ off n))))))
-                  req ((requiring-resolve 'cheshire.core/parse-string) (String. cbuf) true)
-                  req' (-> req
-                           (update :command keyword)
-                           (update-in [:args :source] keyword)
-                           (update-in [:args :actor] keyword)
-                           (update-in [:args :kind] keyword))
-                  resp-body ((requiring-resolve 'cheshire.core/generate-string)
-                             {:ok {:verdict "admit-explicit" :ticket "U42"}})
-                  bs (.getBytes ^String resp-body "UTF-8")
-                  hdr (str "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " (alength bs) "\r\nConnection: close\r\n\r\n")]
-              (swap! seen conj req')
-              (.write out (.getBytes hdr "UTF-8"))
-              (.write out bs)
-              (.flush out)))
-          (recur)))
-      (catch Exception _ nil)))
+(let [seen (atom [])
+      captured (atom [])
+      shot (shot-file)
+      orig-call varv/call!]
   (try
-    (binding [tern.utkik.client/*data-dir* dir]
-      (let [r1 (varv/say! "check mouse glitch" :router :popup [shot])
-            r2 (varv/say! "quick question" :router :tern)]
-        (check "say! to :router routes popup with shot to utkik :ingest!"
-               (= [{:to :utkik :verdict :admit-explicit :ticket "U42"}
-                   :ingest!
-                   {:source :popup :actor :owner :kind :explicit
-                    :text "check mouse glitch" :attachments [shot] :async true}]
-                  [r1 (:command (first @seen)) (:args (first @seen))])
-               [r1 (first @seen)])
-        (check "say! to :router routes tern to utkik :ingest!"
-               (= [{:to :utkik :verdict :admit-explicit :ticket "U42"}
-                   :ingest!
-                   {:source :tern :actor :owner :kind :explicit
-                    :text "quick question" :async true}]
-                  [r2 (:command (second @seen)) (:args (second @seen))])
-               [r2 (second @seen)])
-        ;; Popup provider/model/design/mode/mission hotkeys send structured overrides
-        (let [r3 (varv/say! "build feature" :router :popup nil
-                            {:provider :agy :model "gemini-4-neon-high" :orchestrate true :mission "M7"})]
-          (check "say! forwards popup provider/model/orchestrate/mission overrides to :ingest!"
-                 (= [{:to :utkik :verdict :admit-explicit :ticket "U42"}
-                     {:source :popup :actor :owner :kind :explicit
-                      :text "build feature" :async true
-                      :provider "agy" :model "gemini-4-neon-high"
-                      :orchestrate true :mission "M7"}]
-                    [r3 (:args (nth @seen 2))])
-                 [r3 (nth @seen 2)])))
-      ;; Hotkey cycling inside Cmd+i popup (works in Insert mode!)
-      (varv/open-popup!)
-      (swap! varv/popup assoc :missions ["M7" "M6"])
-      (press "M-p M-p M-m M-d M-k M-t")
-      (check "popup hotkeys cycle provider->agy, model->neon-high, design->true, kind->fast, mission->M7"
-             (= {:provider :agy :model "gemini-4-neon-high" :orchestrate true :fast true :mission "M7"}
-                (varv/popup-opts @varv/popup))
-             (varv/popup-opts @varv/popup))
-      (press "M-r")
-      (check "M-r resets all popup overrides back to auto (nil)"
-             (nil? (varv/popup-opts @varv/popup))
-             (varv/popup-opts @varv/popup))
-      (press "M-p M-m M-m M-m")
-      (check "varv provider cycles through Claude and varv.agy models (agy/gemini-4-neon-high)"
-             (= {:provider :varv :model "agy/gemini-4-neon-high"}
-                (varv/popup-opts @varv/popup))
-             (varv/popup-opts @varv/popup)))
-    (finally
-      (.close ss)
-      (.delete (java.io.File. shot))
-      (doseq [f ["port" "token"]] (.delete (java.io.File. (str dir "/" f))))
-      (.delete (java.io.File. dir)))))
-;; With no utkik daemon the request goes to the controller itself.
-(let [dir (str (System/getProperty "java.io.tmpdir") "/tern-no-utkik-" (System/nanoTime))
-      captured (atom [])]
-  (.mkdirs (java.io.File. dir))
-  (try
-    (binding [tern.utkik.client/*data-dir* dir
-              varv/*capture* (fn [text thread opts]
-                               (swap! captured conj [text thread opts])
+    (alter-var-root #'varv/call! (constantly (fn [req]
+                                               (swap! seen conj req)
+                                               {:to :router})))
+    (let [r1 (varv/say! "check mouse glitch" :router :popup [shot])
+          r2 (varv/say! "quick question" :router :tern)
+          r3 (varv/say! "build feature" :router :popup nil {:model "agy/gemini-4-neon-high"})
+          r4 (varv/say! "keep going" "T12" :popup)]
+      (check "say! to :router sends popup with shot directly to varv :say!"
+             (= [{:to :router}
+                 {:command :say! :args {:text "check mouse glitch" :origin :popup :images [shot]}}]
+                [r1 (first @seen)])
+             [r1 (first @seen)])
+      (check "say! to :router sends tern directly to varv :say!"
+             (= [{:to :router}
+                 {:command :say! :args {:text "quick question" :origin :tern}}]
+                [r2 (second @seen)])
+             [r2 (second @seen)])
+      (check "say! prefixes popup model override for Desk"
+             (= [{:to :router}
+                 {:command :say! :args {:text "[model: agy/gemini-4-neon-high] build feature" :origin :popup}}]
+                [r3 (nth @seen 2)])
+             [r3 (nth @seen 2)])
+      (check "say! to a thread handle targets that thread"
+             (= [{:to :router}
+                 {:command :say! :args {:text "T12 keep going" :origin :popup}}]
+                [r4 (nth @seen 3)])
+             [r4 (nth @seen 3)]))
+    ;; Hotkey cycling inside Cmd+i popup (works in Insert mode!)
+    (varv/open-popup!)
+    (press "M-m M-m M-m")
+    (check "M-m cycles through varv worker models (agy/gemini-4-neon-high)"
+           (= {:model "agy/gemini-4-neon-high"}
+              (varv/popup-opts @varv/popup))
+           (varv/popup-opts @varv/popup))
+    (press "M-r")
+    (check "M-r resets popup overrides back to auto (nil)"
+           (nil? (varv/popup-opts @varv/popup))
+           (varv/popup-opts @varv/popup))
+    ;; With Desk disabled, say! falls back to :capture! (including images!)
+    (alter-var-root #'varv/call! (constantly (fn [_] (throw (ex-info "disabled" {:error :router-disabled})))))
+    (binding [varv/*capture* (fn [text thread images]
+                               (swap! captured conj [text thread images])
                                {:to :varv :thread (or thread "T77")})]
-      (let [t0 (System/nanoTime)
-            r (varv/say! "fix the deck" :router :popup)
-            ms (/ (- (System/nanoTime) t0) 1e6)]
-        (check "with utkik down, say! hands the request to the controller"
-               (= [{:to :varv :thread "T77"} [["fix the deck" nil nil]]] [r @captured])
-               [r @captured])
-        (check "and does not wait for utkik to come back first" (< ms 1500) ms))
+      (let [r (varv/say! "fix the deck" :router :popup [shot])]
+        (check "with Desk disabled, say! falls back to :capture! with images preserved"
+               (= [{:to :varv :thread "T77"} [["fix the deck" nil [shot]]]] [r @captured])
+               [r @captured]))
       (reset! captured [])
-      (varv/say! "build it" :router :popup nil {:provider :varv :model "agy/gemini-4-neon-high"})
-      (check "the popup's varv model override reaches the capture"
-             (= [["build it" nil {:provider :varv :model "agy/gemini-4-neon-high"}]] @captured)
-             @captured)
-      (reset! captured [])
-      (let [e (try (varv/say! "look at this" :router :popup ["/tmp/shot.png"]) nil
-                   (catch clojure.lang.ExceptionInfo e e))]
-        (check "attachments are refused, not dropped, when only utkik could take them"
-               (and e (str/includes? (ex-message e) "attachments") (empty? @captured))
-               [(some-> e ex-message) @captured])))
-    (finally (.delete (java.io.File. dir)))))
+      (varv/say! "T12: check this" :router :popup)
+      (check "thread handle is parsed on :capture! fallback"
+             (= [["check this" "T12" nil]] @captured)
+             @captured))
+    (finally
+      (alter-var-root #'varv/call! (constantly orig-call))
+      (.delete (java.io.File. shot)))))
 (check "a message that names a thread is split into the thread and what is said to it"
        (= [["T12" "keep going"] ["T7" ""] nil nil]
           (mapv varv/thread-and-body ["t12: keep going" " T7 " "fix T12 later" "Tea time"]))

@@ -17,9 +17,8 @@
   {:sections [{:section :new
                :threads [{:id "T401" :title "skal widths" :milestone-seq 1 :read-seq 0
                           :final-from "W552" :final message}]}]})
-(def raw (vec (str/split-lines ((varv/pane 'org-view) sections))))
-(alter-var-root #'varv/fetch (constantly (fn [] {:sections sections :header "Inbox" :lines raw})))
-(alter-var-root #'varv/fetch-progress (constantly (fn [_] [])))
+(alter-var-root #'varv/fetch (constantly (fn [] {:sections sections :header "Inbox"})))
+(alter-var-root #'varv/fetch-detail (constantly (fn [_] {:id "T401" :final message :final-from "W552" :progress []})))
 
 (defn settle []
   (loop [quiet 0 n 0]
@@ -68,10 +67,9 @@
 (def cols (varv/text-cols))
 (def thread (buffer-lines varv/thread-buf))
 (shows-markdown-as-org "thread pane" thread cols)
-(check "varv's text is kept as it came" (= raw (:raw-lines @varv/inbox)))
-(check "the outline's keys: the subheadings nest under the Last message"
-       (some #(str/starts-with? % "T401/Last message/Speed") (map :key (tern.varv.view/outline (:lines @varv/inbox))))
-       (map :key (tern.varv.view/outline (:lines @varv/inbox))))
+(check "the thread's outline keys: the subheadings nest under the Last message"
+       (some #(str/starts-with? % "T401/Last message/Speed") (map :key (tern.varv.view/outline (:thread-lines @varv/inbox))))
+       (map :key (tern.varv.view/outline (:thread-lines @varv/inbox))))
 
 (let [w (varv/window-of varv/thread-buf)]
   (tern.core/select-window! (:index w))
@@ -98,12 +96,6 @@
 (settle)
 (shows-markdown-as-org "thread pane at 64 columns" (buffer-lines varv/thread-buf) 64)
 (varv/rewrap! cols)
-
-(t/run-command "varv-inbox-toggle-view")
-(settle)
-(swap! varv/inbox update :folds disj "T401/Last message" "T401")
-(varv/redraw!)
-(shows-markdown-as-org "outline" (buffer-lines varv/outline-buf) cols)
 
 (swap! varv/transcripts assoc "*varv T401 W552*" {:msgs [{:role "user" :content "how fast is it now?"} {:role "assistant" :content message}]
                                                   :open #{} :title "T401 W552"})

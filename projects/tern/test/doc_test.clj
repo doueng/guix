@@ -5,7 +5,6 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [tern.doc :as doc]
-            [tern.utkik.view :as uv]
             [tern.varv.view :as vv]))
 
 (def trials (or (some-> *command-line-args* first parse-long) 200))
@@ -209,44 +208,14 @@
      :cards (vec (map-indexed #(assoc %2 :short-id (inc %1)) cards)) :messages msgs
      :updated-at "2026-12-21T12:00:00Z"}))
 
-(deftest utkik-thread
-  (holds? trials
-          (prop/for-all [t gen-thread cols (gen/choose 20 200)]
-            (let [lines (uv/thread-lines t {:now 1800000000000 :cols cols})
-                  bs (doc/org-blocks lines)
-                  cards (filter #(= "card" (first %)) bs)
-                  open (uv/open-cards t)]
-              (and (covers? bs (count lines))
-                   (= (map #(str (:short-id %)) open) (map #(nth % 7) cards))
-                   (= (map #(name (:kind %)) open) (map #(nth % 4) cards))
-                   (every? true?
-                           (for [c open
-                                 :let [i (.indexOf ^java.util.List (vec cards) (nth cards (.indexOf ^java.util.List (vec open) c)))
-                                       start (nth (nth cards i) 1)
-                                       opts (->> bs (drop-while #(<= (nth % 1) start)) (take-while #(not (#{"card" "section" "heading"} (first %)))) (filter #(= "option" (first %))))]]
-                             (and (= (count (:options c)) (count opts))
-                                  (= (some-> (uv/recommended-index c) str (str "."))
-                                     (some #(when (pos? (bit-and (nth % 5) doc/flag-recommended)) (nth % 7)) opts))))))))
-          713))
-
 (deftest thread-lists
   (holds? trials
           (prop/for-all [ts (gen/vector gen-thread 0 12) width (gen/choose 30 200) archived gen/boolean]
             (let [ts (vec (vals (into {} (map (juxt :id identity)) ts)))
-                  data {:sections [{:bucket :active :threads ts}]}
-                  {:keys [lines ids] rows :doc} (uv/list-lines data width 1800000000000 archived)
-                  bs (doc/list-blocks rows)
-                  by-id (into {} (map (juxt :id identity)) ts)
                   vrows (map-indexed (fn [i t] {:id (str "T" i) :title (:title t) :status (:status t) :section (if (= :archived (:bucket t)) :archived :waiting) :asks [] :age "1h" :unseen (:unread t)}) ts)
                   vl (vv/list-lines vrows width archived)
                   vbs (doc/list-blocks (:doc vl))]
-              (and (covers? bs (count lines))
-                   (covers? vbs (count (:lines vl)))
-                   (every? true? (for [[b id] (map vector bs ids) :when (string? id)]
-                                   (let [t (by-id id)]
-                                     (and (= "row" (first b)) (= (uv/handle-of t) (nth b 7)) (= (name (:status t)) (nth b 4))
-                                          (= (name (:source t)) (nth b 10))
-                                          (= (:unread t) (pos? (bit-and (nth b 5) doc/flag-unseen)))))))
+              (and (covers? vbs (count (:lines vl)))
                    (= (keep #(when (= "row" (first %)) [(nth % 7) (pos? (bit-and (nth % 5) doc/flag-unseen))]) vbs)
                       (let [unseen (into {} (map (juxt :id :unseen)) vrows)]
                         (map (juxt identity unseen) (filter string? (:ids vl))))))))

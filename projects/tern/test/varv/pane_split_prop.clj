@@ -30,15 +30,10 @@
   (varv/layout-split!)
   (varv/redraw!))
 
-(defn outline! []
-  (swap! varv/inbox assoc :view :outline)
-  (t/run-command "varv-inbox"))
-
 (defn step! [[op n]]
   (case op
     :columns (t/run-command "varv-agent-page")
     :stacked (stacked!)
-    :outline (outline!)
     :router (t/run-command "varv-router")
     :leave (when-let [w (varv/window-of varv/router-buf)]
              (tern.core/select-window! (:index w))
@@ -50,7 +45,7 @@
 
 (defn model [{:keys [base router] :as m} [op]]
   (case op
-    (:columns :stacked :outline) {:base op :router false}
+    (:columns :stacked) {:base op :router false}
     :router (assoc m :router true)
     :leave (assoc m :router false)
     m))
@@ -86,10 +81,10 @@
         (if-let [p (problem m m' op)] {:op op :model m' :problem p} (recur m' more))))))
 
 (def gen-ops
-  (gen/let [weights (gen/vector (gen/choose 1 6) 7)
+  (gen/let [weights (gen/vector (gen/choose 1 6) 6)
             size (gen/elements [3 12 30])
             ops (gen/vector (gen/tuple (gen/frequency (mapv (fn [w op] [w (gen/return op)]) weights
-                                                            [:columns :stacked :outline :router :leave :write :focus]))
+                                                            [:columns :stacked :router :leave :write :focus]))
                                        (gen/choose 0 5))
                             1 size)]
     ops))
@@ -98,8 +93,8 @@
       n (* 500 (or (some-> (System/getenv "PROPS_SCALE") parse-long) 1))
       r (tc/quick-check n (prop/for-all [ops gen-ops] (nil? (run-case ops))) :seed seed)
       small (first (get-in r [:shrunk :smallest]))
-      missed (remove @reached [:columns :stacked :outline [:router :columns] [:router :stacked] [:router :outline]
-                               [:left-router :columns] [:left-router :stacked] [:left-router :outline]
+      missed (remove @reached [:columns :stacked [:router :columns] [:router :stacked]
+                               [:left-router :columns] [:left-router :stacked]
                                [:write :columns] [:write :stacked]])]
   (cond (not (:pass? r)) (println "FAIL varv pane split: PROP_SEED=" seed (pr-str small) (pr-str (when small (run-case small))) (pr-str (:result r)))
         (seq missed) (println "FAIL varv pane split never reached" (pr-str missed) "PROP_SEED=" seed)

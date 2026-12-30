@@ -28,8 +28,8 @@
     :ok nil
     :slow (Thread/sleep 3000)
     :stopped (throw (ex-info "connection refused" {}))))
-(alter-var-root #'varv/fetch (constantly (fn [] (controller!) {:sections sections :header "Inbox" :lines lines})))
-(alter-var-root #'varv/fetch-progress (constantly (fn [_] (controller!) [])))
+(alter-var-root #'varv/fetch (constantly (fn [] (controller!) {:sections sections :header "Inbox"})))
+(alter-var-root #'varv/fetch-detail (constantly (fn [id] (controller!) {:id id :final (str/join "\n" w552) :final-from "W1" :progress []})))
 (alter-var-root #'varv/tell-selection! (constantly (fn [])))
 
 (defn ms [f] (let [t0 (System/nanoTime)] (f) (/ (- (System/nanoTime) t0) 1e6)))
@@ -54,7 +54,7 @@
 (varv/redraw!)
 (varv/refresh!)
 (run-loop! 3000)
-(check "the Inbox loaded" (= lines (:raw-lines @varv/inbox)) (count (:raw-lines @varv/inbox)))
+(check "the Inbox loaded" (:loaded? @varv/inbox) (:loaded? @varv/inbox))
 (check "it is wrapped to the window" (= (varv/text-cols) (:cols @varv/inbox)) [(varv/text-cols) (:cols @varv/inbox)])
 
 (doseq [cols [70 100 61]]
