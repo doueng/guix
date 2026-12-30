@@ -1963,7 +1963,7 @@ pub const Pane = struct {
     }
 
     pub fn deinit(self: *Pane, gpa: std.mem.Allocator) void {
-        if (self.pid > 0) pty.sendHup(self.pid);
+        if (self.pid > 0 and self.exit_code == null) pty.hangupAndReap(self.pid);
         _ = self.detachNativeSgtg2();
         if (self.cells.len > 0) gpa.free(self.cells);
         if (self.alt_cells.len > 0) gpa.free(self.alt_cells);

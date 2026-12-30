@@ -1932,6 +1932,7 @@ pub const Daemon = struct {
 
             for (closed_panes[0..closed_n]) |pid| self.dropPane(pid);
             self.reapStandalone(t_ms);
+            pty.reapOrphans();
 
             for (&self.panes) |*p| if (p.used) {
                 p.flushPendingImages(&self.segel);

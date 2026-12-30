@@ -341,6 +341,35 @@ pub fn pollExited(pid: i32) bool {
     return reap(pid) != null;
 }
 
+/// Programs of closed panes still to reap; SIGKILLed once their grace ends.
+const Orphan = struct { pid: i32 = -1, kill_at_ms: i64 = 0 };
+var orphans: [64]Orphan = @splat(.{});
+const orphan_grace_ms = 10_000;
+
+/// Hang up PID and keep it to reap (see reapOrphans). Past the table it is left be.
+pub fn hangupAndReap(pid: i32) void {
+    sendHup(pid);
+    if (pid <= 0 or reap(pid) != null) return;
+    for (&orphans) |*o| {
+        if (o.pid > 0) continue;
+        o.* = .{ .pid = pid, .kill_at_ms = monoMs() + orphan_grace_ms };
+        return;
+    }
+}
+
+pub fn reapOrphans() void {
+    const now = monoMs();
+    for (&orphans) |*o| {
+        if (o.pid <= 0) continue;
+        if (reap(o.pid) != null) {
+            o.pid = -1;
+        } else if (now >= o.kill_at_ms) {
+            _ = linux.kill(-o.pid, linux.SIG.KILL);
+            _ = linux.kill(o.pid, linux.SIG.KILL);
+        }
+    }
+}
+
 pub fn sendHup(pid: i32) void {
     if (pid <= 0) return;
     _ = linux.kill(-pid, linux.SIG.HUP);

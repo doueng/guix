@@ -47,10 +47,9 @@
 
 (defn shell-pids [] (map parse-long (re-seq #"\d+" (str/join " " (map (comp slurp str) (fs/glob tmp "pid-*"))))))
 (defn alive?
-  "Whether PID still runs. Kaj leaves the programs of closed tabs as zombies, which have ended."
+  "Whether PID still runs."
   [pid]
-  (let [stat (try (slurp (str "/proc/" pid "/stat")) (catch java.io.IOException _ nil))]
-    (boolean (and stat (not (re-find #"\) Z " stat))))))
+  (fs/exists? (str "/proc/" pid)))
 
 (defn open-kaj!
   "N tabs, the last one a pair when PAIR?; each program leaves its pid behind. The first
