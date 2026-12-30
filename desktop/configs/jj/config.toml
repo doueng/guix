@@ -17,6 +17,10 @@ behavior = "keep" # "own" would ask for a touch on every rewrite; `jj sign` sign
 backend = "ssh"
 key = "/var/lib/bio-ssh-agent/key.pub"
 
+[revsets]
+# Shortest unique id prefixes computed over all commits, not just the log revset (jjui showed ambiguous 2-letter ids).
+short-prefixes = "all()"
+
 [templates]
 log = 'separate(" ", change_id.shortest(8), working_copies.filter(|w| w.name() != "default").map(|w| label("working_copies", "⌂ " ++ w.name())).join(" "), committer.timestamp().local().format("%Y-%m-%d"), if(local_bookmarks, "[" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "]", ""), description.first_line())'
 
