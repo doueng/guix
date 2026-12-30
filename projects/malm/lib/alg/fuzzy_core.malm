@@ -6,35 +6,32 @@
 (defconst ^u8 CLS-LOWER 2u8)
 (defconst ^u8 CLS-UPPER 3u8)
 (defconst ^u8 CLS-DIGIT 4u8)
+;; Bitmask for ASCII whitespace: 9 (\t), 10 (\n), 13 (\r), 32 (space).
+(defconst ^u64 WS-MASK 4294977024u64)
 
 (defn ^:total ^u8 ascii-lower [^u8 c]
-  (if (and (>= c 65u8) (<= c 90u8))
-    (+ c 32u8)
+  (if (< (-% c 65u8) 26u8)
+    (bit-or c 32u8)
     c))
 
 (defn ^:total ^u8 ascii-class [^u8 c]
   {:ensures {:valid (<= % CLS-DIGIT)}}
-  (if (or (= c 32u8) (= c 9u8) (= c 10u8) (= c 13u8))
+  (if (and (< c 64u8) (not= (bit-and (shr WS-MASK (as u64 c)) 1u64) 0u64))
     CLS-WHITE
-    (if (and (>= c 97u8) (<= c 122u8))
+    (if (< (-% c 97u8) 26u8)
       CLS-LOWER
-      (if (and (>= c 65u8) (<= c 90u8))
+      (if (< (-% c 65u8) 26u8)
         CLS-UPPER
-        (if (and (>= c 48u8) (<= c 57u8))
+        (if (< (-% c 48u8) 10u8)
           CLS-DIGIT
           CLS-DELIM)))))
 
 (defn ^:total ^i32 boundary-bonus [^u8 prev-cls ^u8 cur-cls]
   {:ensures {:bounded (and (>= % 0i32) (<= % 10i32))}}
-  (if (= prev-cls CLS-WHITE)
-    10i32
-    (if (= prev-cls CLS-DELIM)
-      8i32
-      (if (and (= prev-cls CLS-LOWER) (= cur-cls CLS-UPPER))
-        6i32
-        (if (and (not= prev-cls CLS-DIGIT) (= cur-cls CLS-DIGIT))
-          5i32
-          0i32)))))
+  (let [b-dig (if (and (not= prev-cls CLS-DIGIT) (= cur-cls CLS-DIGIT)) 5i32 0i32)
+        b-cam (if (and (= prev-cls CLS-LOWER) (= cur-cls CLS-UPPER)) 6i32 b-dig)
+        b-del (if (= prev-cls CLS-DELIM) 8i32 b-cam)]
+    (if (= prev-cls CLS-WHITE) 10i32 b-del)))
 
 ;; Fast O(L) case-insensitive ASCII subsequence check.
 (defn ^:total ^bool is-subseq-ci
@@ -45,17 +42,19 @@
       true
       (if (> nlen hlen)
         false
-        (loop [^usize ni 0usize ^usize hi 0usize]
-          {:invariant {:ni-bound (<= ni nlen)
+        (loop [^usize ni 0usize ^usize hi 0usize ^u8 nc (ascii-lower (aget needle 0usize))]
+          {:invariant {:ni-bound (< ni nlen)
                        :hi-bound (<= hi hlen)}
            :variant (- hlen hi)}
-          (if (or (= ni nlen) (= hi hlen))
-            (= ni nlen)
-            (let [nc (ascii-lower (aget needle ni))
-                  hc (ascii-lower (aget hay hi))]
+          (if (> (- nlen ni) (- hlen hi))
+            false
+            (let [hc (ascii-lower (aget hay hi))]
               (if (= nc hc)
-                (recur (+ ni 1usize) (+ hi 1usize))
-                (recur ni (+ hi 1usize))))))))))
+                (let [ni2 (+ ni 1usize)]
+                  (if (= ni2 nlen)
+                    true
+                    (recur ni2 (+ hi 1usize) (ascii-lower (aget needle ni2)))))
+                (recur ni (+ hi 1usize) nc)))))))))
 
 ;; Greedy forward case-insensitive fuzzy score (match +16, consecutive +12,
 ;; gap penalty -1/-3, boundary bonus up to +10), or nil if not a subsequence.
@@ -67,27 +66,27 @@
       (some 0i32)
       (if (> nlen hlen)
         nil
-        (loop [^usize ni 0usize ^usize hi 0usize ^usize prev-hi hlen ^i32 score 0i32]
-          {:invariant {:ni-bound (<= ni nlen)
+        (loop [^usize ni 0usize ^usize hi 0usize ^usize prev-hi hlen ^i32 score 0i32 ^u8 nc (ascii-lower (aget needle 0usize))]
+          {:invariant {:ni-bound (< ni nlen)
                        :hi-bound (<= hi hlen)}
            :variant (- hlen hi)}
-          (if (= ni nlen)
-            (some score)
-            (if (= hi hlen)
-              nil
-              (let [raw-h (aget hay hi)
-                    nc (ascii-lower (aget needle ni))
-                    hc (ascii-lower raw-h)]
-                (if (= nc hc)
-                  (let [cur-cls (ascii-class raw-h)
-                        prev-cls (if (= hi 0usize) CLS-WHITE (ascii-class (aget hay (- hi 1usize))))
-                        b (boundary-bonus prev-cls cur-cls)
-                        consec (if (and (< prev-hi hlen) (= hi (+ prev-hi 1usize))) 12i32 0i32)
-                        gap (if (and (< prev-hi hlen) (> hi (+ prev-hi 1usize)))
-                              (let [g (- hi (+ prev-hi 1usize))
-                                    g32 (if (> g 1000usize) 1000i32 (as i32 g))]
-                                (+ 3i32 (* (- g32 1i32) 1i32)))
-                              0i32)
-                        next-score (-% (+% score (+ 16i32 (+ b consec))) gap)]
-                    (recur (+ ni 1usize) (+ hi 1usize) hi next-score))
-                  (recur ni (+ hi 1usize) prev-hi score))))))))))
+          (if (> (- nlen ni) (- hlen hi))
+            nil
+            (let [raw-h (aget hay hi)
+                  hc (ascii-lower raw-h)]
+              (if (= nc hc)
+                (let [cur-cls (ascii-class raw-h)
+                      prev-cls (if (= hi 0usize) CLS-WHITE (ascii-class (aget hay (- hi 1usize))))
+                      b (boundary-bonus prev-cls cur-cls)
+                      consec (if (and (< prev-hi hlen) (= hi (+ prev-hi 1usize))) 12i32 0i32)
+                      gap (if (and (< prev-hi hlen) (> hi (+ prev-hi 1usize)))
+                            (let [g (- hi (+ prev-hi 1usize))
+                                  g32 (if (> g 1000usize) 1000i32 (as i32 g))]
+                              (+ 2i32 g32))
+                            0i32)
+                      next-score (-% (+% score (+ 16i32 (+ b consec))) gap)
+                      ni2 (+ ni 1usize)]
+                  (if (= ni2 nlen)
+                    (some next-score)
+                    (recur ni2 (+ hi 1usize) hi next-score (ascii-lower (aget needle ni2)))))
+                (recur ni (+ hi 1usize) prev-hi score nc)))))))))

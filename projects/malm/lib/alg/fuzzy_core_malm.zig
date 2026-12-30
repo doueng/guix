@@ -26,25 +26,26 @@ pub const CLS_DELIM: u8 = 1;
 pub const CLS_LOWER: u8 = 2;
 pub const CLS_UPPER: u8 = 3;
 pub const CLS_DIGIT: u8 = 4;
+pub const WS_MASK: u64 = 4294977024;
 fn m_ascii_lower_1(c_6: u8) u8 {
-    if (((c_6 >= rt(u8, 65)) and (c_6 <= rt(u8, 90)))) {
-        return (c_6 + rt(u8, 32));
+    if (((c_6 -% rt(u8, 65)) < rt(u8, 26))) {
+        return (c_6 | rt(u8, 32));
     } else {
         return c_6;
     }
 }
 fn m_ascii_class_2(c_8: u8) u8 {
     const ret_9: u8 = blk1: {
-        if (((c_8 == rt(u8, 32)) or ((c_8 == rt(u8, 9)) or ((c_8 == rt(u8, 10)) or (c_8 == rt(u8, 13)))))) {
+        if (((c_8 < rt(u8, 64)) and ((mshr(rt(u64, 4294977024), @as(u64, @intCast(c_8))) & rt(u64, 1)) != rt(u64, 0)))) {
             break :blk1 rt(u8, 0);
         } else {
-            if (((c_8 >= rt(u8, 97)) and (c_8 <= rt(u8, 122)))) {
+            if (((c_8 -% rt(u8, 97)) < rt(u8, 26))) {
                 break :blk1 rt(u8, 2);
             } else {
-                if (((c_8 >= rt(u8, 65)) and (c_8 <= rt(u8, 90)))) {
+                if (((c_8 -% rt(u8, 65)) < rt(u8, 26))) {
                     break :blk1 rt(u8, 3);
                 } else {
-                    if (((c_8 >= rt(u8, 48)) and (c_8 <= rt(u8, 57)))) {
+                    if (((c_8 -% rt(u8, 48)) < rt(u8, 10))) {
                         break :blk1 rt(u8, 4);
                     } else {
                         break :blk1 rt(u8, 1);
@@ -60,21 +61,14 @@ fn m_ascii_class_2(c_8: u8) u8 {
 }
 fn m_boundary_bonus_3(prev_cls_10: u8, cur_cls_11: u8) i32 {
     const ret_12: i32 = blk2: {
-        if ((prev_cls_10 == rt(u8, 0))) {
-            break :blk2 rt(i32, 10);
-        } else {
-            if ((prev_cls_10 == rt(u8, 1))) {
-                break :blk2 rt(i32, 8);
+        {
+            const b_dig_13: i32 = (if (((prev_cls_10 != rt(u8, 4)) and (cur_cls_11 == rt(u8, 4)))) rt(i32, 5) else rt(i32, 0));
+            const b_cam_14: i32 = (if (((prev_cls_10 == rt(u8, 2)) and (cur_cls_11 == rt(u8, 3)))) rt(i32, 6) else b_dig_13);
+            const b_del_15: i32 = (if ((prev_cls_10 == rt(u8, 1))) rt(i32, 8) else b_cam_14);
+            if ((prev_cls_10 == rt(u8, 0))) {
+                break :blk2 rt(i32, 10);
             } else {
-                if (((prev_cls_10 == rt(u8, 2)) and (cur_cls_11 == rt(u8, 3)))) {
-                    break :blk2 rt(i32, 6);
-                } else {
-                    if (((prev_cls_10 != rt(u8, 4)) and (cur_cls_11 == rt(u8, 4)))) {
-                        break :blk2 rt(i32, 5);
-                    } else {
-                        break :blk2 rt(i32, 0);
-                    }
-                }
+                break :blk2 b_del_15;
             }
         }
     };
@@ -83,70 +77,82 @@ fn m_boundary_bonus_3(prev_cls_10: u8, cur_cls_11: u8) i32 {
     }
     return ret_12;
 }
-fn m_is_subseq_ci_4(needle_13: []const u8, hay_14: []const u8) bool {
+fn m_is_subseq_ci_4(needle_16: []const u8, hay_17: []const u8) bool {
     {
-        const nlen_16: usize = @as(usize, (needle_13).len);
-        const hlen_17: usize = @as(usize, (hay_14).len);
-        if ((nlen_16 == rt(usize, 0))) {
+        const nlen_19: usize = @as(usize, (needle_16).len);
+        const hlen_20: usize = @as(usize, (hay_17).len);
+        if ((nlen_19 == rt(usize, 0))) {
             return rt(bool, true);
         } else {
-            if ((nlen_16 > hlen_17)) {
+            if ((nlen_19 > hlen_20)) {
                 return rt(bool, false);
             } else {
                 {
-                    var ni_18: usize = rt(usize, 0);
-                    _ = &ni_18;
-                    var hi_19: usize = rt(usize, 0);
-                    _ = &hi_19;
+                    var ni_21: usize = rt(usize, 0);
+                    _ = &ni_21;
+                    var hi_22: usize = rt(usize, 0);
+                    _ = &hi_22;
+                    var nc_23: u8 = m_ascii_lower_1(msget(needle_16, rt(usize, 0)));
+                    _ = &nc_23;
                     if (comptime safe_mode) {
-                        if (!((ni_18 <= nlen_16))) @panic("loop invariant failed");
-                        if (!((hi_19 <= hlen_17))) @panic("loop invariant failed");
+                        if (!((ni_21 < nlen_19))) @panic("loop invariant failed");
+                        if (!((hi_22 <= hlen_20))) @panic("loop invariant failed");
                     }
-                    var _bd20: usize = if (comptime safe_mode) (hlen_17 - hi_19) else 0;
-                    _ = &_bd20;
+                    var _bd24: usize = if (comptime safe_mode) (hlen_20 - hi_22) else 0;
+                    _ = &_bd24;
                     if (comptime safe_mode) {
-                        if (mneg(_bd20)) @panic("loop bound exceeded");
+                        if (mneg(_bd24)) @panic("loop bound exceeded");
                     }
-                    lp20: while (true) {
-                        if (((ni_18 == nlen_16) or (hi_19 == hlen_17))) {
-                            return (ni_18 == nlen_16);
+                    lp24: while (true) {
+                        if (((nlen_19 - ni_21) > (hlen_20 - hi_22))) {
+                            return rt(bool, false);
                         } else {
                             {
-                                const nc_21: u8 = m_ascii_lower_1(msget(needle_13, ni_18));
-                                const hc_22: u8 = m_ascii_lower_1(msget(hay_14, hi_19));
-                                if ((nc_21 == hc_22)) {
+                                const hc_25: u8 = m_ascii_lower_1(msget(hay_17, hi_22));
+                                if ((nc_23 == hc_25)) {
                                     {
-                                        const t20_0 = (ni_18 + rt(usize, 1));
-                                        const t20_1 = (hi_19 + rt(usize, 1));
-                                        ni_18 = t20_0;
-                                        hi_19 = t20_1;
-                                        if (comptime safe_mode) {
-                                            if (!((ni_18 <= nlen_16))) @panic("loop invariant failed");
-                                            if (!((hi_19 <= hlen_17))) @panic("loop invariant failed");
+                                        const ni2_26: usize = (ni_21 + rt(usize, 1));
+                                        if ((ni2_26 == nlen_19)) {
+                                            return rt(bool, true);
+                                        } else {
+                                            {
+                                                const t24_0 = ni2_26;
+                                                const t24_1 = (hi_22 + rt(usize, 1));
+                                                const t24_2 = m_ascii_lower_1(msget(needle_16, ni2_26));
+                                                ni_21 = t24_0;
+                                                hi_22 = t24_1;
+                                                nc_23 = t24_2;
+                                                if (comptime safe_mode) {
+                                                    if (!((ni_21 < nlen_19))) @panic("loop invariant failed");
+                                                    if (!((hi_22 <= hlen_20))) @panic("loop invariant failed");
+                                                }
+                                                if (comptime safe_mode) {
+                                                    const _nb24 = (hlen_20 - hi_22);
+                                                    if (mneg(_nb24) or _nb24 >= _bd24) @panic("loop bound exceeded");
+                                                    _bd24 = _nb24;
+                                                }
+                                                continue :lp24;
+                                            }
                                         }
-                                        if (comptime safe_mode) {
-                                            const _nb20 = (hlen_17 - hi_19);
-                                            if (mneg(_nb20) or _nb20 >= _bd20) @panic("loop bound exceeded");
-                                            _bd20 = _nb20;
-                                        }
-                                        continue :lp20;
                                     }
                                 } else {
                                     {
-                                        const t20_0 = ni_18;
-                                        const t20_1 = (hi_19 + rt(usize, 1));
-                                        ni_18 = t20_0;
-                                        hi_19 = t20_1;
+                                        const t24_0 = ni_21;
+                                        const t24_1 = (hi_22 + rt(usize, 1));
+                                        const t24_2 = nc_23;
+                                        ni_21 = t24_0;
+                                        hi_22 = t24_1;
+                                        nc_23 = t24_2;
                                         if (comptime safe_mode) {
-                                            if (!((ni_18 <= nlen_16))) @panic("loop invariant failed");
-                                            if (!((hi_19 <= hlen_17))) @panic("loop invariant failed");
+                                            if (!((ni_21 < nlen_19))) @panic("loop invariant failed");
+                                            if (!((hi_22 <= hlen_20))) @panic("loop invariant failed");
                                         }
                                         if (comptime safe_mode) {
-                                            const _nb20 = (hlen_17 - hi_19);
-                                            if (mneg(_nb20) or _nb20 >= _bd20) @panic("loop bound exceeded");
-                                            _bd20 = _nb20;
+                                            const _nb24 = (hlen_20 - hi_22);
+                                            if (mneg(_nb24) or _nb24 >= _bd24) @panic("loop bound exceeded");
+                                            _bd24 = _nb24;
                                         }
-                                        continue :lp20;
+                                        continue :lp24;
                                     }
                                 }
                             }
@@ -157,101 +163,107 @@ fn m_is_subseq_ci_4(needle_13: []const u8, hay_14: []const u8) bool {
         }
     }
 }
-fn m_score_subseq_ci_5(needle_23: []const u8, hay_24: []const u8) ?i32 {
+fn m_score_subseq_ci_5(needle_27: []const u8, hay_28: []const u8) ?i32 {
     {
-        const nlen_26: usize = @as(usize, (needle_23).len);
-        const hlen_27: usize = @as(usize, (hay_24).len);
-        if ((nlen_26 == rt(usize, 0))) {
+        const nlen_30: usize = @as(usize, (needle_27).len);
+        const hlen_31: usize = @as(usize, (hay_28).len);
+        if ((nlen_30 == rt(usize, 0))) {
             return @as(?i32, rt(i32, 0));
         } else {
-            if ((nlen_26 > hlen_27)) {
+            if ((nlen_30 > hlen_31)) {
                 return @as(?i32, null);
             } else {
                 {
-                    var ni_28: usize = rt(usize, 0);
-                    _ = &ni_28;
-                    var hi_29: usize = rt(usize, 0);
-                    _ = &hi_29;
-                    var prev_hi_30: usize = hlen_27;
-                    _ = &prev_hi_30;
-                    var score_31: i32 = rt(i32, 0);
-                    _ = &score_31;
+                    var ni_32: usize = rt(usize, 0);
+                    _ = &ni_32;
+                    var hi_33: usize = rt(usize, 0);
+                    _ = &hi_33;
+                    var prev_hi_34: usize = hlen_31;
+                    _ = &prev_hi_34;
+                    var score_35: i32 = rt(i32, 0);
+                    _ = &score_35;
+                    var nc_36: u8 = m_ascii_lower_1(msget(needle_27, rt(usize, 0)));
+                    _ = &nc_36;
                     if (comptime safe_mode) {
-                        if (!((ni_28 <= nlen_26))) @panic("loop invariant failed");
-                        if (!((hi_29 <= hlen_27))) @panic("loop invariant failed");
+                        if (!((ni_32 < nlen_30))) @panic("loop invariant failed");
+                        if (!((hi_33 <= hlen_31))) @panic("loop invariant failed");
                     }
-                    var _bd32: usize = if (comptime safe_mode) (hlen_27 - hi_29) else 0;
-                    _ = &_bd32;
+                    var _bd37: usize = if (comptime safe_mode) (hlen_31 - hi_33) else 0;
+                    _ = &_bd37;
                     if (comptime safe_mode) {
-                        if (mneg(_bd32)) @panic("loop bound exceeded");
+                        if (mneg(_bd37)) @panic("loop bound exceeded");
                     }
-                    lp32: while (true) {
-                        if ((ni_28 == nlen_26)) {
-                            return @as(?i32, score_31);
+                    lp37: while (true) {
+                        if (((nlen_30 - ni_32) > (hlen_31 - hi_33))) {
+                            return @as(?i32, null);
                         } else {
-                            if ((hi_29 == hlen_27)) {
-                                return @as(?i32, null);
-                            } else {
-                                {
-                                    const raw_h_33: u8 = msget(hay_24, hi_29);
-                                    const nc_34: u8 = m_ascii_lower_1(msget(needle_23, ni_28));
-                                    const hc_35: u8 = m_ascii_lower_1(raw_h_33);
-                                    if ((nc_34 == hc_35)) {
-                                        {
-                                            const cur_cls_36: u8 = m_ascii_class_2(raw_h_33);
-                                            const prev_cls_37: u8 = (if ((hi_29 == rt(usize, 0))) rt(u8, 0) else m_ascii_class_2(msget(hay_24, (hi_29 - rt(usize, 1)))));
-                                            const b_38: i32 = m_boundary_bonus_3(prev_cls_37, cur_cls_36);
-                                            const consec_39: i32 = (if (((prev_hi_30 < hlen_27) and (hi_29 == (prev_hi_30 + rt(usize, 1))))) rt(i32, 12) else rt(i32, 0));
-                                            const gap_40: i32 = (if (((prev_hi_30 < hlen_27) and (hi_29 > (prev_hi_30 + rt(usize, 1))))) blk3: {
-                                                {
-                                                    const g_41: usize = (hi_29 - (prev_hi_30 + rt(usize, 1)));
-                                                    const g32_42: i32 = (if ((g_41 > rt(usize, 1000))) rt(i32, 1000) else @as(i32, @intCast(g_41)));
-                                                    break :blk3 (rt(i32, 3) + ((g32_42 - rt(i32, 1)) * rt(i32, 1)));
-                                                }
-                                            } else rt(i32, 0));
-                                            const next_score_43: i32 = ((score_31 +% (rt(i32, 16) + (b_38 + consec_39))) -% gap_40);
+                            {
+                                const raw_h_38: u8 = msget(hay_28, hi_33);
+                                const hc_39: u8 = m_ascii_lower_1(raw_h_38);
+                                if ((nc_36 == hc_39)) {
+                                    {
+                                        const cur_cls_40: u8 = m_ascii_class_2(raw_h_38);
+                                        const prev_cls_41: u8 = (if ((hi_33 == rt(usize, 0))) rt(u8, 0) else m_ascii_class_2(msget(hay_28, (hi_33 - rt(usize, 1)))));
+                                        const b_42: i32 = m_boundary_bonus_3(prev_cls_41, cur_cls_40);
+                                        const consec_43: i32 = (if (((prev_hi_34 < hlen_31) and (hi_33 == (prev_hi_34 + rt(usize, 1))))) rt(i32, 12) else rt(i32, 0));
+                                        const gap_44: i32 = (if (((prev_hi_34 < hlen_31) and (hi_33 > (prev_hi_34 + rt(usize, 1))))) blk3: {
                                             {
-                                                const t32_0 = (ni_28 + rt(usize, 1));
-                                                const t32_1 = (hi_29 + rt(usize, 1));
-                                                const t32_2 = hi_29;
-                                                const t32_3 = next_score_43;
-                                                ni_28 = t32_0;
-                                                hi_29 = t32_1;
-                                                prev_hi_30 = t32_2;
-                                                score_31 = t32_3;
+                                                const g_45: usize = (hi_33 - (prev_hi_34 + rt(usize, 1)));
+                                                const g32_46: i32 = (if ((g_45 > rt(usize, 1000))) rt(i32, 1000) else @as(i32, @intCast(g_45)));
+                                                break :blk3 (rt(i32, 2) + g32_46);
+                                            }
+                                        } else rt(i32, 0));
+                                        const next_score_47: i32 = ((score_35 +% (rt(i32, 16) + (b_42 + consec_43))) -% gap_44);
+                                        const ni2_48: usize = (ni_32 + rt(usize, 1));
+                                        if ((ni2_48 == nlen_30)) {
+                                            return @as(?i32, next_score_47);
+                                        } else {
+                                            {
+                                                const t37_0 = ni2_48;
+                                                const t37_1 = (hi_33 + rt(usize, 1));
+                                                const t37_2 = hi_33;
+                                                const t37_3 = next_score_47;
+                                                const t37_4 = m_ascii_lower_1(msget(needle_27, ni2_48));
+                                                ni_32 = t37_0;
+                                                hi_33 = t37_1;
+                                                prev_hi_34 = t37_2;
+                                                score_35 = t37_3;
+                                                nc_36 = t37_4;
                                                 if (comptime safe_mode) {
-                                                    if (!((ni_28 <= nlen_26))) @panic("loop invariant failed");
-                                                    if (!((hi_29 <= hlen_27))) @panic("loop invariant failed");
+                                                    if (!((ni_32 < nlen_30))) @panic("loop invariant failed");
+                                                    if (!((hi_33 <= hlen_31))) @panic("loop invariant failed");
                                                 }
                                                 if (comptime safe_mode) {
-                                                    const _nb32 = (hlen_27 - hi_29);
-                                                    if (mneg(_nb32) or _nb32 >= _bd32) @panic("loop bound exceeded");
-                                                    _bd32 = _nb32;
+                                                    const _nb37 = (hlen_31 - hi_33);
+                                                    if (mneg(_nb37) or _nb37 >= _bd37) @panic("loop bound exceeded");
+                                                    _bd37 = _nb37;
                                                 }
-                                                continue :lp32;
+                                                continue :lp37;
                                             }
                                         }
-                                    } else {
-                                        {
-                                            const t32_0 = ni_28;
-                                            const t32_1 = (hi_29 + rt(usize, 1));
-                                            const t32_2 = prev_hi_30;
-                                            const t32_3 = score_31;
-                                            ni_28 = t32_0;
-                                            hi_29 = t32_1;
-                                            prev_hi_30 = t32_2;
-                                            score_31 = t32_3;
-                                            if (comptime safe_mode) {
-                                                if (!((ni_28 <= nlen_26))) @panic("loop invariant failed");
-                                                if (!((hi_29 <= hlen_27))) @panic("loop invariant failed");
-                                            }
-                                            if (comptime safe_mode) {
-                                                const _nb32 = (hlen_27 - hi_29);
-                                                if (mneg(_nb32) or _nb32 >= _bd32) @panic("loop bound exceeded");
-                                                _bd32 = _nb32;
-                                            }
-                                            continue :lp32;
+                                    }
+                                } else {
+                                    {
+                                        const t37_0 = ni_32;
+                                        const t37_1 = (hi_33 + rt(usize, 1));
+                                        const t37_2 = prev_hi_34;
+                                        const t37_3 = score_35;
+                                        const t37_4 = nc_36;
+                                        ni_32 = t37_0;
+                                        hi_33 = t37_1;
+                                        prev_hi_34 = t37_2;
+                                        score_35 = t37_3;
+                                        nc_36 = t37_4;
+                                        if (comptime safe_mode) {
+                                            if (!((ni_32 < nlen_30))) @panic("loop invariant failed");
+                                            if (!((hi_33 <= hlen_31))) @panic("loop invariant failed");
                                         }
+                                        if (comptime safe_mode) {
+                                            const _nb37 = (hlen_31 - hi_33);
+                                            if (mneg(_nb37) or _nb37 >= _bd37) @panic("loop bound exceeded");
+                                            _bd37 = _nb37;
+                                        }
+                                        continue :lp37;
                                     }
                                 }
                             }
