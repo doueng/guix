@@ -2538,7 +2538,8 @@
                             :brief brief
                             :severity :medium}
                      goal (assoc :goal goal)
-                     project (assoc :project project)
+                     ;; Cmd+I's popup defaults to the guix repo.
+                     (or project (= :popup origin)) (assoc :project (or project "guix"))
                      workflow (assoc :workflow (keyword workflow)))
               events (filings state nil (principal-label principal) [item])
               fid (get-in events [0 :data :id])]
