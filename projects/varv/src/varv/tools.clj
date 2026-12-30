@@ -409,11 +409,23 @@
                        (when (and (<= (line-count old-lines) 200) (<= (line-count new-lines) 200))
                          (show-diff path content ls old-lines new-lines))))})))
 
+(defn- read-all [text]
+  (edamame/parse-string-all text {:all true :auto-resolve (fn [_] 'x) :readers (fn [_] identity)
+                                  :features #{:clj :bb} :read-cond :allow}))
+
+(defn- read-all-chunked
+  "Read TEXT like read-all, but one top-level chunk at a time: edamame's time grows much faster than linearly with
+  input size (a 2500-line file took ~50 s). A chunk starts at a line that begins in column 0 with an opening
+  bracket. A chunk that fails (a string holding such a line) falls back to reading the whole text."
+  [text]
+  (let [chunks (str/split text #"(?m)(?=^[(\[{])")]
+    (try (run! read-all chunks)
+         (catch Exception _ (read-all text)))))
+
 (defn- parse-error
   [path text]
   (when (re-find #"\.(clj|cljc|cljs|bb|edn)$" (str path))
-    (try (edamame/parse-string-all text {:all true :auto-resolve (fn [_] 'x) :readers (fn [_] identity)
-                                         :features #{:clj :bb} :read-cond :allow})
+    (try (read-all-chunked text)
          nil
          (catch Exception e
            (let [m (ex-message e) {:keys [row col]} (ex-data e)]
