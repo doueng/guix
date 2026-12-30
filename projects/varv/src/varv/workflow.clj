@@ -62,7 +62,8 @@
 (def comment-checklist
   "What `wf review` adds to every review brief, for the comment rules a script cannot judge. The :comments gate catches the mechanical ones."
   (str "Read every comment and docstring the diff adds or edits. "
-       "Fail only when a comment or docstring actively contradicts the code or names a thread or task (T123, W456); "
+       "Fail only when a comment or docstring actively contradicts the code or names a thread or task (T123, W456), "
+       "or when a long justification defends a workaround or non-obvious surprise in our own code that should be renamed, extracted, typed, or reshaped instead (keep comments only for external dependency, platform, or protocol constraints we cannot reshape); "
        "report minor comment wording, restatement, or verbosity issues as non-blocking nits rather than failing the review."))
 
 (defn principle-file [principle]
