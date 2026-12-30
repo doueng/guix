@@ -44,6 +44,8 @@ const Server = struct {
     rings_dir: []u8,
     sock_path: []u8,
     listen_fd: sys.socket_t,
+    wake_fd: sys.fd_t,
+    wake_count: u64 = 0,
     rings: std.ArrayListUnmanaged(OpenRing) = .empty,
     subscribers: [MAX_SUBSCRIBERS]sys.fd_t = @splat(-1),
     retention_days: i64 = 90,
@@ -77,12 +79,18 @@ const Server = struct {
         _ = linux.fchmodat(linux.AT.FDCWD, @ptrCast(&spz), 0o600);
         sys.listen(lfd, 32) catch return error.ListenFailed;
 
+        const efd_rc = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
+        if (linux.errno(efd_rc) != .SUCCESS) return error.EventFdFailed;
+        const wake_fd: sys.fd_t = @intCast(efd_rc);
+        errdefer sys.close(wake_fd);
+
         return .{
             .gpa = gpa,
             .writer = writer,
             .rings_dir = rings_dir,
             .sock_path = sock_path,
             .listen_fd = lfd,
+            .wake_fd = wake_fd,
             .retention_days = retention_days,
             .last_prune_ns = @intCast(sys.nanoTimestamp()),
         };
@@ -99,6 +107,10 @@ const Server = struct {
                 sys.close(fd.*);
                 fd.* = -1;
             }
+        }
+        if (self.wake_fd >= 0) {
+            sys.close(self.wake_fd);
+            self.wake_fd = -1;
         }
         if (self.listen_fd >= 0) {
             sys.close(self.listen_fd);
@@ -217,25 +229,30 @@ const Server = struct {
         var max_tx_ns: i64 = 0;
 
         for (self.rings.items) |*r| {
-            batch.clearRetainingCapacity();
-            var dctx = DrainCtx{ .gpa = self.gpa, .batch = &batch };
-            const n = r.ring.drain(2048, &dctx, DrainCtx.onRec);
-            const torn = r.ring.tornBytes();
-            if (torn != r.torn_logged) {
-                printStderr("factd: ring {s} lost {d} torn bytes (two writers on one ring?)\n", .{ r.name, torn - r.torn_logged });
-                r.torn_logged = torn;
-            }
-            if (n > 0 and batch.items.len > 0) {
-                if (self.append(batch.items, false)) |seq| {
-                    if (seq > max_tx_seq) {
-                        max_tx_seq = seq;
-                        max_tx_ns = batch.items[batch.items.len - 1].tx_ns;
-                    }
-                    total_drained += batch.items.len;
-                } else |e| {
-                    self.failed_ring_batches += 1;
-                    self.logFailure("dropped {d} datoms from {s}: {s} ({d} ring batches lost so far)", .{ batch.items.len, r.name, @errorName(e), self.failed_ring_batches });
+            // Bounded to 8 * 2048 > 256 KB ring capacity so one wake empties bursts without starving listen_fd.
+            var rounds: usize = 0;
+            while (rounds < 8) : (rounds += 1) {
+                batch.clearRetainingCapacity();
+                var dctx = DrainCtx{ .gpa = self.gpa, .batch = &batch };
+                const n = r.ring.drain(2048, &dctx, DrainCtx.onRec);
+                const torn = r.ring.tornBytes();
+                if (torn != r.torn_logged) {
+                    printStderr("factd: ring {s} lost {d} torn bytes (two writers on one ring?)\n", .{ r.name, torn - r.torn_logged });
+                    r.torn_logged = torn;
                 }
+                if (n > 0 and batch.items.len > 0) {
+                    if (self.append(batch.items, false)) |seq| {
+                        if (seq > max_tx_seq) {
+                            max_tx_seq = seq;
+                            max_tx_ns = batch.items[batch.items.len - 1].tx_ns;
+                        }
+                        total_drained += batch.items.len;
+                    } else |e| {
+                        self.failed_ring_batches += 1;
+                        self.logFailure("dropped {d} datoms from {s}: {s} ({d} ring batches lost so far)", .{ batch.items.len, r.name, @errorName(e), self.failed_ring_batches });
+                    }
+                }
+                if (n < 2048) break;
             }
         }
 
@@ -280,7 +297,7 @@ const Server = struct {
 
         switch (frame.hdr.op) {
             .ping => {
-                const rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 1, .val1 = 0 };
+                const rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 1, .val1 = wire_mod.WIRE_CAP_WAKE_FD };
                 wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
                 sys.close(cfd);
             },
@@ -389,6 +406,16 @@ const Server = struct {
                 }
                 if (!stored) sys.close(cfd);
             },
+            .wake_fd => {
+                self.scanRingsDir();
+                wire_mod.serveWakeFd(cfd, self.wake_fd) catch {};
+                sys.close(cfd);
+            },
+            else => {
+                const rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 1, .val0 = 0, .val1 = 0 };
+                wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                sys.close(cfd);
+            },
         }
     }
 
@@ -402,6 +429,7 @@ const Server = struct {
 
         var pfds = [_]posix.pollfd{
             .{ .fd = self.listen_fd, .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = self.wake_fd, .events = posix.POLL.IN, .revents = 0 },
         };
         _ = linux.poll(&pfds, pfds.len, poll_ms);
 
@@ -412,7 +440,21 @@ const Server = struct {
             }
         }
 
-        _ = self.drainAllRings();
+        var woke = false;
+        if ((pfds[1].revents & posix.POLL.IN) != 0) {
+            // Drain before reading ring tails so concurrent pushes re-arm poll instead of losing wakes.
+            var cnt: u64 = 0;
+            _ = linux.read(self.wake_fd, std.mem.asBytes(&cnt), @sizeOf(u64));
+            self.wake_count += 1;
+            woke = true;
+        }
+
+        const drained = self.drainAllRings();
+        if (woke and drained == 0) {
+            // A producer may have opened a new ring file after the last periodic directory scan.
+            self.scanRingsDir();
+            _ = self.drainAllRings();
+        }
 
         if (now_ns - self.last_prune_ns >= 3600 * std.time.ns_per_s) {
             self.maintain(now_ns);
@@ -839,4 +881,182 @@ test "status reads every ring's torn bytes from its header, and skips files that
     @atomicStore(u64, &a.hdr.torn_bytes, 7, .monotonic);
     @atomicStore(u64, &b.hdr.torn_bytes, 5, .monotonic);
     try std.testing.expectEqual(@as(u64, 12), ringsTornBytes(dir));
+}
+
+test "factd eventfd wake_fd breaks poll sleep, drains bursts, and keeps legacy rings compatible" {
+    var rnd: [8]u8 = undefined;
+    _ = linux.getrandom(&rnd, rnd.len, 0);
+    const tok = std.mem.readInt(u64, &rnd, .little);
+    var sbuf: [128]u8 = undefined;
+    var rbuf: [128]u8 = undefined;
+    const sdir = try std.fmt.bufPrint(&sbuf, "/tmp/factd-wake-s-{x}", .{tok});
+    const rdir = try std.fmt.bufPrint(&rbuf, "/tmp/factd-wake-r-{x}", .{tok});
+
+    var srv = try Server.init(std.testing.allocator, sdir, rdir, .{
+        .hot_max_datoms = 8192,
+        .hot_max_arena = 256 * 1024,
+        .hot_max_dict = 64,
+        .hot_max_batches = 64,
+        .fsync_enabled = false,
+    }, 90);
+    defer {
+        srv.deinit();
+        var pbuf: [256]u8 = undefined;
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/manifest.bin", .{sdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+        for (1..16) |id| {
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.hot", .{ sdir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.sealed", .{ sdir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+        }
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/rings/fast.ring", .{rdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/rings/legacy.ring", .{rdir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}/rings", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{rdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{sdir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+    }
+
+    var fast_buf: [256]u8 = undefined;
+    const fast_path = try std.fmt.bufPrint(&fast_buf, "{s}/rings/fast.ring", .{rdir});
+    var fast_ring = try ring_mod.SpscRing.openOrCreate(fast_path, .obs);
+    defer fast_ring.close();
+
+    // Register a subscriber and obtain factd's wakeup eventfd through the public clientWakeFd API.
+    const sub_fd = try wire_mod.connectUnix(srv.sock_path);
+    defer sys.close(sub_fd);
+    try wire_mod.sendFrame(sub_fd, .subscribe, 0, &.{});
+    srv.step(10);
+
+    const WakeClient = struct {
+        sock: []const u8,
+        wfd: sys.fd_t = -1,
+        err_seen: bool = false,
+        done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+        fn run(c: *@This()) void {
+            defer c.done.store(true, .release);
+            if (wire_mod.clientWakeFd(c.sock)) |fd| {
+                c.wfd = fd;
+            } else |_| {
+                c.err_seen = true;
+            }
+        }
+    };
+    var wc = WakeClient{ .sock = srv.sock_path };
+    const wth = try std.Thread.spawn(.{}, WakeClient.run, .{&wc});
+    while (!wc.done.load(.acquire)) {
+        srv.step(50);
+    }
+    wth.join();
+    try std.testing.expect(!wc.err_seen);
+    try std.testing.expect(wc.wfd >= 0);
+    fast_ring.setWakeFd(wc.wfd, true);
+
+    const host_e = fmt.entityId("obs/host", "wake-test");
+    const StepThread = struct {
+        fn run(s: *Server) void {
+            s.step(5000);
+        }
+    };
+
+    try std.testing.expectEqual(@as(u64, 0), srv.wake_count);
+    const t0: i64 = @intCast(sys.nanoTimestamp());
+    const th1 = try std.Thread.spawn(.{}, StepThread.run, .{&srv});
+    try std.testing.expect(fast_ring.pushInt(t0, host_e, "obs", "wake-lat", 77, .assert));
+    var note1: wire_mod.WireNotify = undefined;
+    try wire_mod.readExactSock(sub_fd, std.mem.asBytes(&note1));
+    th1.join();
+    try std.testing.expectEqual(wire_mod.WIRE_MAGIC, note1.magic);
+    try std.testing.expectEqual(@as(u64, 1), note1.tx_seq);
+    // Asserts eventfd readiness directly instead of wall-clock latency so stalled CI hosts cannot flake.
+    try std.testing.expectEqual(@as(u64, 1), srv.wake_count);
+
+    // Manual batch mode pushes >2048 datoms without per-push syscalls, then wakes once.
+    fast_ring.wake_on_push = false;
+    const burst_n: usize = 2500;
+    const t1: i64 = @intCast(sys.nanoTimestamp());
+    const th2 = try std.Thread.spawn(.{}, StepThread.run, .{&srv});
+    for (0..burst_n) |i| {
+        try std.testing.expect(fast_ring.pushInt(t1 + @as(i64, @intCast(i)), host_e, "obs", "burst", @intCast(i), .assert));
+    }
+    try std.testing.expect(fast_ring.wake());
+    var note2: wire_mod.WireNotify = undefined;
+    try wire_mod.readExactSock(sub_fd, std.mem.asBytes(&note2));
+    th2.join();
+    try std.testing.expectEqual(@as(u64, 1 + burst_n), note2.tx_seq);
+    try std.testing.expectEqual(@as(u64, 2), srv.wake_count);
+
+    // Legacy rings without wake_fd still drain via the periodic poll fallback.
+    var leg_buf: [256]u8 = undefined;
+    const leg_path = try std.fmt.bufPrint(&leg_buf, "{s}/rings/legacy.ring", .{rdir});
+    var leg_ring = try ring_mod.SpscRing.openOrCreate(leg_path, .obs);
+    defer leg_ring.close();
+    try std.testing.expect(!leg_ring.wake());
+    try std.testing.expect(leg_ring.pushInt(t1 + 9999, host_e, "obs", "legacy", 99, .assert));
+    srv.scanRingsDir();
+    srv.step(10);
+    var note3: wire_mod.WireNotify = undefined;
+    try wire_mod.readExactSock(sub_fd, std.mem.asBytes(&note3));
+    try std.testing.expectEqual(@as(u64, 2 + burst_n), note3.tx_seq);
+    try std.testing.expectEqual(@as(u64, 2), srv.wake_count);
+
+    // Unknown opcodes must return an explicit error reply instead of silent hangup or UB.
+    const unk_fd = try wire_mod.connectUnix(srv.sock_path);
+    defer sys.close(unk_fd);
+    try wire_mod.sendFrame(unk_fd, @enumFromInt(999), 0, &.{});
+    srv.step(10);
+    var unk_rep: wire_mod.WireReply = undefined;
+    try wire_mod.readExactSock(unk_fd, std.mem.asBytes(&unk_rep));
+    try std.testing.expectEqual(wire_mod.WIRE_MAGIC, unk_rep.magic);
+    try std.testing.expect(unk_rep.status != 0);
+
+    var rd = try facts.StoreReader.open(std.testing.allocator, sdir);
+    defer rd.close();
+    try std.testing.expectEqual(@as(u64, 2 + burst_n), rd.totalDatoms());
+}
+
+test "clientWakeFd never sends op 10 to a legacy factd whose ping reply has val1 == 0" {
+    var rnd: [8]u8 = undefined;
+    _ = linux.getrandom(&rnd, rnd.len, 0);
+    const tok = std.mem.readInt(u64, &rnd, .little);
+    var sp_buf: [128]u8 = undefined;
+    const sp = try std.fmt.bufPrint(&sp_buf, "/tmp/factd-legacy-ping-{x}.sock", .{tok});
+    sys.unlink(sp) catch {};
+    defer sys.unlink(sp) catch {};
+
+    const addr = try wire_mod.makeUnixAddr(sp);
+    const lfd = try sys.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK, 0);
+    defer sys.close(lfd);
+    try sys.bind(lfd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
+    try sys.listen(lfd, 8);
+
+    const LegacyServer = struct {
+        lfd: sys.socket_t,
+        stop: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+        pings_seen: usize = 0,
+        non_ping_seen: usize = 0,
+        fn run(s: *@This()) void {
+            while (!s.stop.load(.acquire)) {
+                var pfd = [_]posix.pollfd{.{ .fd = s.lfd, .events = posix.POLL.IN, .revents = 0 }};
+                _ = linux.poll(&pfd, 1, 20);
+                if ((pfd[0].revents & posix.POLL.IN) == 0) continue;
+                const cfd = sys.accept(s.lfd, null, null, posix.SOCK.CLOEXEC) catch continue;
+                defer sys.close(cfd);
+                const frame = wire_mod.recvFrame(cfd, std.testing.allocator) catch continue;
+                defer std.testing.allocator.free(frame.body);
+                if (frame.hdr.op == .ping) {
+                    s.pings_seen += 1;
+                    // Legacy pre-Phase-0.5 factd returns val0=1, val1=0 and would panic on op 10.
+                    const rep = wire_mod.WireReply{ .magic = wire_mod.WIRE_MAGIC, .status = 0, .val0 = 1, .val1 = 0 };
+                    wire_mod.writeAllSock(cfd, std.mem.asBytes(&rep)) catch {};
+                } else {
+                    s.non_ping_seen += 1;
+                }
+            }
+        }
+    };
+    var ls = LegacyServer{ .lfd = lfd };
+    const th = try std.Thread.spawn(.{}, LegacyServer.run, .{&ls});
+    try std.testing.expectError(error.ServerError, wire_mod.clientWakeFd(sp));
+    ls.stop.store(true, .release);
+    th.join();
+    try std.testing.expectEqual(@as(usize, 1), ls.pings_seen);
+    try std.testing.expectEqual(@as(usize, 0), ls.non_ping_seen);
 }

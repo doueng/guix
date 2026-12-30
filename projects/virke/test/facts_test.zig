@@ -2198,3 +2198,492 @@ test "compact upgrades legacy v1 sealed segments (including already-rolled-up) t
         try std.testing.expectEqual(@as(f64, 24.0), vals.items[1]);
     }
 }
+
+test "scanSinceSeq and SegAttrFilter differential model PBT across seals, forgets, dict growth, and overflow" {
+    const gpa = std.testing.allocator;
+    const seed = pbtSeed();
+
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rng = prng.random();
+
+    const Reach = struct {
+        hot_incremental: usize = 0,
+        dict_refresh: usize = 0,
+        sealed_spillover: usize = 0,
+        producer_clock_sealed: usize = 0,
+        forget_entity: usize = 0,
+        early_stop_resume: usize = 0,
+        overflow_attr_id: usize = 0,
+        overflow_saturated: usize = 0,
+        zero_match_skip: usize = 0,
+        tombstone_skipped: usize = 0,
+    };
+    var reach: Reach = .{};
+    errdefer std.debug.print("scanSinceSeq PBT seed: VIRKE_PBT_SEED={d} reach={}\n", .{ seed, reach });
+
+    // Build a deterministic 320-attribute vocabulary so trials can cross the 256-bit mask and 32-slot overflow boundaries.
+    var attr_names_buf: [320][12]u8 = undefined;
+    var attr_specs: [320]reader.AttrSpec = undefined;
+    for (0..320) |idx| {
+        const name = std.fmt.bufPrint(&attr_names_buf[idx], "a{d:0>3}", .{idx}) catch unreachable;
+        attr_specs[idx] = .{ .ns = "pbt", .name = name };
+    }
+
+    const SeqModelDatom = struct {
+        tx_seq: u64,
+        entity: u64,
+        attr_idx: u16,
+        val: i64,
+        op: fmt.OpKind,
+        forgotten: bool = false,
+    };
+
+    const Stratum = enum {
+        swarm,
+        high_dict_overflow,
+        high_dict_saturated,
+        producer_clock,
+        zero_match_then_grow,
+        forget_and_tombstone,
+    };
+
+    const trials: usize = 24;
+    for (0..trials) |trial| {
+        // First 6 trials guarantee every risky state stratum executes; remaining 18 sample swarm policies freely.
+        const stratum: Stratum = switch (trial) {
+            0 => .high_dict_overflow,
+            1 => .high_dict_saturated,
+            2 => .producer_clock,
+            3 => .zero_match_then_grow,
+            4 => .forget_and_tombstone,
+            else => .swarm,
+        };
+
+        var dbuf: [256]u8 = undefined;
+        const dir = try makeTempDir(&dbuf, "seq-pbt");
+        var max_seg_id: u64 = 32;
+        defer {
+            var pbuf: [512]u8 = undefined;
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}/manifest.bin", .{dir}, 0)) |p| _ = linux.unlink(p) else |_| {}
+            var id: u64 = 1;
+            while (id <= max_seg_id) : (id += 1) {
+                if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.hot", .{ dir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+                if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.sealed", .{ dir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+                if (std.fmt.bufPrintSentinel(&pbuf, "{s}/seg-{d:0>6}.sealed.tmp", .{ dir, id }, 0)) |p| _ = linux.unlink(p) else |_| {}
+            }
+            if (std.fmt.bufPrintSentinel(&pbuf, "{s}", .{dir}, 0)) |p| _ = linux.rmdir(p) else |_| {}
+        }
+
+        const use_producer_clock = (stratum == .producer_clock) or (stratum == .swarm and rng.uintLessThan(u8, 4) == 0);
+        const need_high_dict = (stratum == .high_dict_overflow or stratum == .high_dict_saturated);
+
+        var w = try store.StoreWriter.open(gpa, dir, .{
+            .hot_max_datoms = if (need_high_dict) 2048 else 64,
+            .hot_max_arena = 128 * 1024,
+            .hot_max_dict = if (need_high_dict) 512 else 64,
+            .hot_max_batches = if (need_high_dict) 512 else 32,
+            .fsync_enabled = false,
+            .tx_clock = if (use_producer_clock) .producer else .server,
+        });
+        defer w.close();
+
+        var rd = try reader.StoreReader.open(gpa, dir);
+        defer rd.close();
+
+        var model: std.ArrayListUnmanaged(SeqModelDatom) = .empty;
+        defer model.deinit(gpa);
+
+        const entities = [_]u64{
+            fmt.entityId("pbt/e", "0"),
+            fmt.entityId("pbt/e", "1"),
+            fmt.entityId("pbt/e", "2"),
+            fmt.entityId("pbt/e", "3"),
+            fmt.entityId("pbt/e", "4"),
+            fmt.entityId("pbt/e", "5"),
+        };
+
+        var wanted_buf: [64]reader.AttrSpec = undefined;
+        var wanted_bits: [320]bool = @splat(false);
+        var wanted_slice: ?[]const reader.AttrSpec = null;
+
+        switch (stratum) {
+            .high_dict_overflow => {
+                // Seed 265 distinct attributes before attaching the cursor so watched attrs land past the 256-bit mask.
+                var seed_batch: [265]store.InputDatom = undefined;
+                for (0..265) |k| {
+                    seed_batch[k] = .{
+                        .tx_ns = @intCast(1_000_000 + k),
+                        .entity = entities[k % entities.len],
+                        .attr_ns = attr_specs[k].ns,
+                        .attr_name = attr_specs[k].name,
+                        .val_kind = .snabb_imm,
+                        .val_raw = fmt.snabbMakeFix(@intCast(k)),
+                        .op = .assert,
+                        .producer = 1,
+                    };
+                }
+                _ = try w.appendBatch(&seed_batch, false);
+                try rd.refresh();
+                for (0..4) |j| {
+                    const idx: usize = 256 + j * 2;
+                    wanted_buf[j] = attr_specs[idx];
+                    wanted_bits[idx] = true;
+                }
+                wanted_slice = wanted_buf[0..4];
+            },
+            .high_dict_saturated => {
+                // Seed 310 attributes and watch 40 with attr_id >= 256 to overflow the 32-slot array into exact-name fallback.
+                var seed_batch: [310]store.InputDatom = undefined;
+                for (0..310) |k| {
+                    seed_batch[k] = .{
+                        .tx_ns = @intCast(1_000_000 + k),
+                        .entity = entities[k % entities.len],
+                        .attr_ns = attr_specs[k].ns,
+                        .attr_name = attr_specs[k].name,
+                        .val_kind = .snabb_imm,
+                        .val_raw = fmt.snabbMakeFix(@intCast(k)),
+                        .op = .assert,
+                        .producer = 1,
+                    };
+                }
+                _ = try w.appendBatch(&seed_batch, false);
+                try rd.refresh();
+                for (0..40) |j| {
+                    const idx: usize = 256 + j;
+                    wanted_buf[j] = attr_specs[idx];
+                    wanted_bits[idx] = true;
+                }
+                wanted_slice = wanted_buf[0..40];
+            },
+            .zero_match_then_grow => {
+                wanted_buf[0] = attr_specs[12];
+                wanted_bits[12] = true;
+                wanted_slice = wanted_buf[0..1];
+            },
+            .producer_clock, .forget_and_tombstone => {
+                wanted_buf[0] = attr_specs[1];
+                wanted_buf[1] = attr_specs[3];
+                wanted_bits[1] = true;
+                wanted_bits[3] = true;
+                wanted_slice = wanted_buf[0..2];
+            },
+            .swarm => {
+                const mode = rng.uintLessThan(u8, 4);
+                if (mode == 0) {
+                    wanted_slice = null;
+                } else if (mode == 1) {
+                    wanted_slice = wanted_buf[0..0];
+                } else if (mode == 2) {
+                    const idx = rng.uintLessThan(usize, 12);
+                    wanted_buf[0] = attr_specs[idx];
+                    wanted_bits[idx] = true;
+                    wanted_slice = wanted_buf[0..1];
+                } else {
+                    const count = 2 + rng.uintLessThan(usize, 5);
+                    var n_w: usize = 0;
+                    for (0..count) |_| {
+                        const idx = rng.uintLessThan(usize, 16);
+                        if (!wanted_bits[idx]) {
+                            wanted_bits[idx] = true;
+                            wanted_buf[n_w] = attr_specs[idx];
+                            n_w += 1;
+                        }
+                    }
+                    wanted_slice = wanted_buf[0..n_w];
+                }
+                // Half of swarm trials start from non-empty history so initAtTip is exercised across sealed and hot tips.
+                if (rng.boolean()) {
+                    const pre_n = 1 + rng.uintLessThan(usize, 8);
+                    for (0..pre_n) |k| {
+                        const aidx = rng.uintLessThan(usize, 10);
+                        _ = try w.appendBatch(&.{.{
+                            .tx_ns = @intCast(500_000 + k * 10),
+                            .entity = entities[rng.uintLessThan(usize, entities.len)],
+                            .attr_ns = attr_specs[aidx].ns,
+                            .attr_name = attr_specs[aidx].name,
+                            .val_kind = .snabb_imm,
+                            .val_raw = fmt.snabbMakeFix(@intCast(k)),
+                            .op = .assert,
+                            .producer = 1,
+                        }}, false);
+                    }
+                    if (rng.boolean()) try w.sealCurrentHot();
+                    try rd.refresh();
+                }
+            },
+        }
+
+        var cursor = reader.SeqCursor.initAtTip(&rd);
+        var model_cursor_seq: u64 = cursor.last_tx_seq;
+        var next_val: i64 = 1;
+        var base_ns: i64 = 10_000_000;
+
+        // Per-trial swarm action weights keep state trajectories diverse instead of averaging out.
+        const w_append: u32 = 3 + rng.uintLessThan(u32, 8);
+        const w_seal: u32 = 1 + rng.uintLessThan(u32, 4);
+        const w_forget: u32 = if (stratum == .forget_and_tombstone) 4 else rng.uintLessThan(u32, 3);
+        const w_tomb: u32 = if (stratum == .forget_and_tombstone) 4 else rng.uintLessThan(u32, 3);
+        const total_w = w_append + w_seal + w_forget + w_tomb;
+
+        const steps: usize = switch (stratum) {
+            .swarm => 8 + rng.uintLessThan(usize, 28),
+            else => 14,
+        };
+
+        for (0..steps) |step| {
+            // Deterministic phase progression in targeted strata guarantees the precondition executes before scanning.
+            const action: u8 = blk: {
+                if (stratum == .high_dict_overflow or stratum == .high_dict_saturated) {
+                    if (step < 4) break :blk 0;
+                }
+                if (stratum == .zero_match_then_grow) {
+                    if (step < 4) break :blk 0;
+                    if (step == 4) break :blk 4;
+                }
+                if (stratum == .producer_clock) {
+                    if (step == 3 or step == 4) break :blk 0;
+                    if (step == 5) break :blk 1;
+                }
+                if (stratum == .forget_and_tombstone) {
+                    if (step == 0) break :blk 0;
+                    if (step == 3) break :blk 3;
+                    if (step == 6) break :blk 1;
+                    if (step == 7) break :blk 2;
+                }
+                const draw = rng.uintLessThan(u32, total_w);
+                if (draw < w_append) break :blk 0;
+                if (draw < w_append + w_seal) break :blk 1;
+                if (draw < w_append + w_seal + w_forget) break :blk 2;
+                break :blk 3;
+            };
+
+            switch (action) {
+                0, 4 => {
+                    const batch_len: usize = if (stratum == .zero_match_then_grow and action == 4)
+                        2
+                    else
+                        1 + rng.uintLessThan(usize, 10);
+                    var batch_buf: [12]store.InputDatom = undefined;
+                    var batch_aidx: [12]u16 = undefined;
+                    for (0..batch_len) |bi| {
+                        const aidx: u16 = switch (stratum) {
+                            .high_dict_overflow => if (bi == 0) 256 else if (rng.boolean()) @intCast(256 + rng.uintLessThan(usize, 10)) else @intCast(rng.uintLessThan(usize, 256)),
+                            .high_dict_saturated => if (bi == 0) 295 else if (rng.boolean()) @intCast(256 + rng.uintLessThan(usize, 54)) else @intCast(rng.uintLessThan(usize, 256)),
+                            .zero_match_then_grow => if (action == 4) 12 else @intCast(rng.uintLessThan(usize, 8)),
+                            .producer_clock => if (step == 3 or step == 4) (if (bi == 0) 1 else if (bi == 1) 3 else @intCast(rng.uintLessThan(usize, 8))) else @intCast(rng.uintLessThan(usize, 16)),
+                            .forget_and_tombstone => if (step == 0 and bi == 0) 1 else @intCast(rng.uintLessThan(usize, 16)),
+                            else => @intCast(rng.uintLessThan(usize, 16)),
+                        };
+                        const op: fmt.OpKind = switch (rng.uintLessThan(u8, 6)) {
+                            0 => .retract,
+                            1 => .keyframe,
+                            else => .assert,
+                        };
+                        const ts: i64 = if (use_producer_clock)
+                            // Reversed producer timestamps force sealed T-log sorting to diverge from tx_seq order.
+                            base_ns - @as(i64, @intCast(rng.uintLessThan(usize, 5000)))
+                        else
+                            base_ns;
+                        base_ns += 1000;
+                        const ent = entities[rng.uintLessThan(usize, entities.len)];
+                        const val = next_val;
+                        next_val += 1;
+                        batch_aidx[bi] = aidx;
+                        batch_buf[bi] = .{
+                            .tx_ns = ts,
+                            .entity = ent,
+                            .attr_ns = attr_specs[aidx].ns,
+                            .attr_name = attr_specs[aidx].name,
+                            .val_kind = .snabb_imm,
+                            .val_raw = fmt.snabbMakeFix(val),
+                            .op = op,
+                            .producer = 1,
+                        };
+                    }
+                    const high_seq = w.appendBatch(batch_buf[0..batch_len], false) catch |e| switch (e) {
+                        error.SegmentFull, error.DictFull => blk2: {
+                            try w.sealCurrentHot();
+                            break :blk2 try w.appendBatch(batch_buf[0..batch_len], false);
+                        },
+                        else => return e,
+                    };
+                    const first_seq = high_seq - @as(u64, @intCast(batch_len)) + 1;
+                    for (0..batch_len) |bi| {
+                        try model.append(gpa, .{
+                            .tx_seq = first_seq + bi,
+                            .entity = batch_buf[bi].entity,
+                            .attr_idx = batch_aidx[bi],
+                            .val = fmt.snabbGetFix(batch_buf[bi].val_raw),
+                            .op = batch_buf[bi].op,
+                        });
+                    }
+                },
+                1 => {
+                    try w.sealCurrentHot();
+                },
+                2 => {
+                    const ent = entities[rng.uintLessThan(usize, entities.len)];
+                    _ = try w.forgetEntity(ent);
+                    for (model.items) |*md| {
+                        if (md.entity == ent) md.forgotten = true;
+                    }
+                    reach.forget_entity += 1;
+                },
+                3 => {
+                    const ent = entities[rng.uintLessThan(usize, entities.len)];
+                    base_ns += 1000;
+                    _ = w.appendBatch(&.{.{
+                        .tx_ns = base_ns,
+                        .entity = ent,
+                        .attr_ns = "facts",
+                        .attr_name = "tombstone",
+                        .val_kind = .snabb_imm,
+                        .val_raw = fmt.SNABB_TRUE,
+                        .op = .tombstone,
+                        .producer = 1,
+                        .flags = fmt.FLAG_REDACTION_EXEMPT,
+                    }}, false) catch |e| switch (e) {
+                        error.SegmentFull, error.DictFull => blk2: {
+                            try w.sealCurrentHot();
+                            break :blk2 try w.appendBatch(&.{.{
+                                .tx_ns = base_ns,
+                                .entity = ent,
+                                .attr_ns = "facts",
+                                .attr_name = "tombstone",
+                                .val_kind = .snabb_imm,
+                                .val_raw = fmt.SNABB_TRUE,
+                                .op = .tombstone,
+                                .producer = 1,
+                                .flags = fmt.FLAG_REDACTION_EXEMPT,
+                            }}, false);
+                        },
+                        else => return e,
+                    };
+                },
+                else => unreachable,
+            }
+
+            if (w.manifest.next_seg_id + 4 > max_seg_id) max_seg_id = w.manifest.next_seg_id + 4;
+
+            // Skip scanning on some steps so multi-batch bursts and cross-seal spillovers accumulate.
+            if (stratum == .producer_clock and (step == 3 or step == 4)) continue;
+            const force_scan = (step == steps - 1) or
+                (stratum == .zero_match_then_grow and (step == 3 or step == 4)) or
+                (stratum == .producer_clock and step == 5) or
+                (stratum == .forget_and_tombstone and step == 3) or
+                ((stratum == .high_dict_overflow or stratum == .high_dict_saturated) and step == 3);
+            if (!force_scan and rng.uintLessThan(u8, 3) == 0) continue;
+
+            try rd.refresh();
+
+            // Build the independent expected slice from the pure model.
+            var expected: std.ArrayListUnmanaged(SeqModelDatom) = .empty;
+            defer expected.deinit(gpa);
+            for (model.items) |md| {
+                if (md.forgotten or md.op == .tombstone) continue;
+                if (md.tx_seq <= model_cursor_seq) continue;
+                if (wanted_slice != null and !wanted_bits[md.attr_idx]) continue;
+                try expected.append(gpa, md);
+            }
+
+            const prev_hot_cursor = cursor.hot_cursor;
+            const prev_hot_seg = cursor.hot_seg_id;
+            const prev_manifest_gen = cursor.manifest_gen;
+            const early_limit: usize = if (expected.items.len >= 2 and rng.uintLessThan(u8, 3) == 0)
+                1 + rng.uintLessThan(usize, expected.items.len - 1)
+            else
+                std.math.maxInt(usize);
+
+            var got: std.ArrayListUnmanaged(SeqModelDatom) = .empty;
+            defer got.deinit(gpa);
+
+            const CollectCtx = struct {
+                gpa: std.mem.Allocator,
+                got: *std.ArrayListUnmanaged(SeqModelDatom),
+                limit: usize,
+                oom: bool = false,
+                fn onDatom(c: *@This(), rdm: reader.ResolvedDatom) bool {
+                    const an = rdm.attrName() orelse {
+                        c.oom = true;
+                        return false;
+                    };
+                    const aidx = std.fmt.parseInt(u16, an.name[1..], 10) catch {
+                        c.oom = true;
+                        return false;
+                    };
+                    c.got.append(c.gpa, .{
+                        .tx_seq = rdm.datom.tx_seq,
+                        .entity = rdm.datom.entity,
+                        .attr_idx = aidx,
+                        .val = rdm.intVal() orelse 0,
+                        .op = rdm.datom.op,
+                    }) catch {
+                        c.oom = true;
+                        return false;
+                    };
+                    return c.got.items.len < c.limit;
+                }
+            };
+            var cctx = CollectCtx{ .gpa = gpa, .got = &got, .limit = early_limit };
+            var st: reader.ScanStats = .{};
+            rd.scanSinceSeq(&cursor, wanted_slice, &st, &cctx, CollectCtx.onDatom);
+            try std.testing.expect(!cctx.oom);
+
+            const want_n = @min(expected.items.len, early_limit);
+            try std.testing.expectEqual(want_n, got.items.len);
+            for (0..want_n) |gi| {
+                try std.testing.expectEqual(expected.items[gi].tx_seq, got.items[gi].tx_seq);
+                try std.testing.expectEqual(expected.items[gi].entity, got.items[gi].entity);
+                try std.testing.expectEqual(expected.items[gi].attr_idx, got.items[gi].attr_idx);
+                try std.testing.expectEqual(expected.items[gi].val, got.items[gi].val);
+                try std.testing.expectEqual(expected.items[gi].op, got.items[gi].op);
+                if (gi > 0) try std.testing.expect(got.items[gi].tx_seq > got.items[gi - 1].tx_seq);
+            }
+
+            if (want_n < expected.items.len) {
+                model_cursor_seq = got.items[want_n - 1].tx_seq;
+                reach.early_stop_resume += 1;
+            } else {
+                model_cursor_seq = @max(model_cursor_seq, cursor.last_tx_seq);
+            }
+
+            if (st.dict_refreshes > 0 and prev_hot_cursor > 0 and prev_hot_seg == cursor.hot_seg_id) {
+                reach.dict_refresh += 1;
+            }
+            if (prev_hot_cursor > 0 and prev_hot_seg == cursor.hot_seg_id and prev_manifest_gen == rd.manifest_gen and st.datoms_scanned > 0) {
+                // Incremental cursor must never rescan datoms before prev_hot_cursor on the same hot segment.
+                try std.testing.expect(st.datoms_scanned <= cursor.hot_cursor - prev_hot_cursor);
+                reach.hot_incremental += 1;
+            }
+            if (st.tombstones_skipped > 0) {
+                reach.tombstone_skipped += st.tombstones_skipped;
+            }
+            if (st.sealed_spillovers > 0) {
+                reach.sealed_spillover += 1;
+                if (use_producer_clock and got.items.len > 0) reach.producer_clock_sealed += 1;
+            }
+            if (stratum == .high_dict_overflow and got.items.len > 0) {
+                for (got.items) |g| {
+                    if (g.attr_idx >= 256) reach.overflow_attr_id += 1;
+                }
+            }
+            if (stratum == .high_dict_saturated and cursor.hot_filter.overflow_saturated and got.items.len > 0) {
+                reach.overflow_saturated += 1;
+            }
+            if (stratum == .zero_match_then_grow and step == 3 and st.datoms_scanned == 0 and got.items.len == 0) {
+                reach.zero_match_skip += 1;
+            }
+        }
+    }
+
+    try std.testing.expect(reach.hot_incremental > 0);
+    try std.testing.expect(reach.dict_refresh > 0);
+    try std.testing.expect(reach.sealed_spillover > 0);
+    try std.testing.expect(reach.producer_clock_sealed > 0);
+    try std.testing.expect(reach.forget_entity > 0);
+    try std.testing.expect(reach.early_stop_resume > 0);
+    try std.testing.expect(reach.overflow_attr_id > 0);
+    try std.testing.expect(reach.overflow_saturated > 0);
+    try std.testing.expect(reach.zero_match_skip > 0);
+    try std.testing.expect(reach.tombstone_skipped > 0);
+}

@@ -428,6 +428,13 @@ pub const Tlog = union(enum) {
         };
     }
 
+    pub inline fn attrIdAt(t: *const Tlog, i: usize) u32 {
+        return switch (t.*) {
+            .aos => |a| a[i].attr_id,
+            .soa => |*c| c.attr_id[i],
+        };
+    }
+
     pub inline fn valueAt(t: *const Tlog, i: usize) struct { ValKind, u64 } {
         return switch (t.*) {
             .aos => |a| .{ a[i].val_kind, a[i].val_raw },

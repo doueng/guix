@@ -19,6 +19,7 @@ const ns = @import("ns.zig");
 const coll = @import("coll.zig");
 const eq = @import("eq.zig");
 const eval = @import("eval.zig");
+const seq_mod = @import("seq.zig");
 const lib_flat = @import("lib_flat.zig");
 const Entry = @import("builtins.zig").Entry;
 const Value = value.Value;
@@ -1815,78 +1816,143 @@ fn watchF(args: []Value) E!Value {
 
     const attrs_v = try coll.mapGet(opts, try makeKw("", "attrs"), .nil);
     const max_v = try coll.mapGet(opts, try makeKw("", "max-events"), .nil);
+    const stats_v = try coll.mapGet(opts, try makeKw("", "stats"), .nil);
+    const want_stats = stats_v != .nil and stats_v != .false;
     const max_events: usize = if (max_v == .nil) std.math.maxInt(usize) else @intCast(try num.toLong(max_v));
+
+    var tmp_arena = raw.Arena.init(gpa);
+    defer tmp_arena.deinit();
+    const ta = tmp_arena.allocator();
+
+    // Copy watched attribute names into a local arena so GC cycles inside `cb_fn` cannot invalidate slices.
+    var wanted_list: std.ArrayListUnmanaged(reader_mod.AttrSpec) = .empty;
+    var wanted_attrs: ?[]const reader_mod.AttrSpec = null;
+    if (attrs_v != .nil and eq.isSet(attrs_v)) {
+        var cur = try seq_mod.seq(attrs_v);
+        while (cur != .nil) : (cur = try seq_mod.next(cur)) {
+            const elem = try seq_mod.first(cur);
+            if (!elem.is(.keyword)) continue;
+            const kp = try kwParts(elem);
+            const ns_copy = ta.dupe(u8, kp.ns) catch return oom();
+            const name_copy = ta.dupe(u8, kp.name) catch return oom();
+            wanted_list.append(ta.stdAlloc(), .{ .ns = ns_copy, .name = name_copy }) catch return oom();
+        }
+        wanted_attrs = wanted_list.items;
+    }
 
     const hid = try allocHandle(dir);
     defer {
         closeHandle(&handles[hid]);
     }
     const h = &handles[hid];
-    var last_tx_seq: u64 = 0;
-    if (h.rd.hot) |*hot| last_tx_seq = hot.watermark().max_tx_seq;
+    var cursor = reader_mod.SeqCursor.initAtTip(&h.rd);
 
     const fd = wire_mod.connectUnix(sock) catch |e| return err.throwf(.IOException, "snabb.facts/watch connect: {s}", .{@errorName(e)});
     defer sys.close(fd);
     wire_mod.sendFrame(fd, .subscribe, 0, &.{}) catch |e| return err.throwf(.IOException, "snabb.facts/watch subscribe: {s}", .{@errorName(e)});
 
     var delivered: usize = 0;
+    var notifications: u64 = 0;
+    var maps_boxed: u64 = 0;
+    var scan_stats: reader_mod.ScanStats = .{};
+
+    const EmitCtx = struct {
+        h: *ReaderHandle,
+        cb_fn: Value,
+        delivered: *usize,
+        maps_boxed: *u64,
+        max_events: usize,
+        failed: ?E = null,
+        fn onDatom(c: *@This(), rd: reader_mod.ResolvedDatom) bool {
+            if (c.delivered.* >= c.max_events) return false;
+            const m = resolvedToMap(c.h, rd) catch |e| {
+                c.failed = e;
+                return false;
+            };
+            c.maps_boxed.* += 1;
+            _ = eval.call(c.cb_fn, &.{m}) catch |e| {
+                c.failed = e;
+                return false;
+            };
+            c.delivered.* += 1;
+            return c.delivered.* < c.max_events;
+        }
+    };
+
     while (delivered < max_events) {
         var note: wire_mod.WireNotify = undefined;
         wire_mod.readExactSock(fd, std.mem.asBytes(&note)) catch break;
         if (note.magic != wire_mod.WIRE_MAGIC) break;
+        notifications += 1;
+        // Coalesced notifications already covered by the previous scan need neither refresh nor scan.
+        if (note.tx_seq <= cursor.last_tx_seq) continue;
         h.rd.refresh() catch {};
 
-        const EmitCtx = struct {
-            h: *ReaderHandle,
-            floor_seq: u64,
-            last_seq: *u64,
-            attrs_v: Value,
-            cb_fn: Value,
-            delivered: *usize,
-            max_events: usize,
-            failed: ?E = null,
-            fn onDatom(c: *@This(), rd: reader_mod.ResolvedDatom) bool {
-                if (c.delivered.* >= c.max_events) return false;
-                if (rd.datom.tx_seq <= c.floor_seq) return true;
-                if (rd.datom.tx_seq > c.last_seq.*) c.last_seq.* = rd.datom.tx_seq;
-                const m = resolvedToMap(c.h, rd) catch |e| {
-                    c.failed = e;
-                    return false;
-                };
-                if (c.attrs_v != .nil) {
-                    const ak = coll.mapGet(m, makeKw("", "a") catch return false, .nil) catch return false;
-                    if (eq.isSet(c.attrs_v)) {
-                        const found = coll.mapGet(eq.setMap(c.attrs_v), ak, .nil) catch return false;
-                        if (found == .nil) return true;
-                    }
-                }
-                _ = eval.call(c.cb_fn, &.{m}) catch |e| {
-                    c.failed = e;
-                    return false;
-                };
-                c.delivered.* += 1;
-                return c.delivered.* < c.max_events;
-            }
-        };
         var ec = EmitCtx{
             .h = h,
-            .floor_seq = last_tx_seq,
-            .last_seq = &last_tx_seq,
-            .attrs_v = attrs_v,
             .cb_fn = cb_fn,
             .delivered = &delivered,
+            .maps_boxed = &maps_boxed,
             .max_events = max_events,
         };
-        h.rd.scanTimeRange(note.tx_ns - std.time.ns_per_s, std.math.maxInt(i64), null, null, &ec, EmitCtx.onDatom);
+        h.rd.scanSinceSeq(&cursor, wanted_attrs, if (want_stats) &scan_stats else null, &ec, EmitCtx.onDatom);
         if (ec.failed) |fe| return fe;
+    }
+    if (want_stats) {
+        const kvs = [_]Value{
+            try makeKw("", "delivered"),         try num.makeLong(@intCast(delivered)),
+            try makeKw("", "notifications"),     try num.makeLong(@intCast(notifications)),
+            try makeKw("", "datoms-scanned"),    try num.makeLong(@intCast(scan_stats.datoms_scanned)),
+            try makeKw("", "maps-boxed"),        try num.makeLong(@intCast(maps_boxed)),
+            try makeKw("", "dict-refreshes"),    try num.makeLong(@intCast(scan_stats.dict_refreshes)),
+            try makeKw("", "sealed-spillovers"), try num.makeLong(@intCast(scan_stats.sealed_spillovers)),
+        };
+        return coll.mapFromKvs(&kvs, false);
     }
     return Value.makeFix(@intCast(delivered));
 }
 
 fn ringOpenF(args: []Value) E!Value {
-    if (args.len < 1 or args.len > 2) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/ring-open", .{args.len});
+    if (args.len < 1 or args.len > 3) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/ring-open", .{args.len});
     const name = if (args[0].is(.string)) str.bytesOf(args[0]) else return err.throwf(.IllegalArgumentException, "ring-open: name must be string", .{});
-    const prod: u16 = if (args.len == 2) @intCast(try num.toLong(args[1])) else 0;
+    var prod: u16 = 0;
+    var opts: Value = .nil;
+    if (args.len == 2) {
+        if (coll.isMap(args[1])) {
+            opts = args[1];
+            const pv = try coll.mapGet(opts, try makeKw("", "producer"), .nil);
+            if (pv != .nil) prod = @intCast(try num.toLong(pv));
+        } else {
+            prod = @intCast(try num.toLong(args[1]));
+        }
+    } else if (args.len == 3) {
+        prod = @intCast(try num.toLong(args[1]));
+        if (!coll.isMap(args[2])) return err.throwf(.IllegalArgumentException, "ring-open: opts must be a map", .{});
+        opts = args[2];
+    }
+
+    var want_wake = false;
+    var wake_on_push = true;
+    var sbuf: [sys.max_path_bytes]u8 = undefined;
+    var wake_sock: []const u8 = &.{};
+    if (opts != .nil) {
+        const wv = try coll.mapGet(opts, try makeKw("", "wake"), .nil);
+        if (wv == .true) {
+            want_wake = true;
+            wake_on_push = true;
+        } else if (wv.is(.keyword) and std.mem.eql(u8, (try kwParts(wv)).name, "manual")) {
+            want_wake = true;
+            wake_on_push = false;
+        }
+        if (want_wake) {
+            const sv = try coll.mapGet(opts, try makeKw("", "sock"), .nil);
+            wake_sock = if (sv.is(.string))
+                str.bytesOf(sv)
+            else
+                wire_mod.defaultSockPath(&sbuf) catch return err.throwf(.IOException, "sock path too long", .{});
+        }
+    }
+
     var pbuf: [sys.max_path_bytes]u8 = undefined;
     const path = if (std.mem.indexOfScalar(u8, name, '/') != null)
         name
@@ -1896,11 +1962,24 @@ fn ringOpenF(args: []Value) E!Value {
         if (!rh.in_use) {
             rh.ring = ring_mod.SpscRing.openOrCreate(path, @fromBackingInt(@intCast(prod))) catch |e|
                 return err.throwf(.IOException, "snabb.facts/ring-open: {s}", .{@errorName(e)});
+            if (want_wake) {
+                // clientWakeFd probes `.ping` capabilities first so legacy factd daemons never receive op 10.
+                if (wire_mod.clientWakeFd(wake_sock)) |wfd| {
+                    rh.ring.setWakeFd(wfd, wake_on_push);
+                } else |_| {}
+            }
             rh.in_use = true;
             return Value.makeFix(@intCast(i));
         }
     }
     return err.throwf(.IllegalStateException, "snabb.facts: too many open rings", .{});
+}
+
+fn ringWakeF(args: []Value) E!Value {
+    if (args.len != 1) return err.throwf(.ArityException, "Wrong number of args ({d}) passed to: snabb.facts/ring-wake!", .{args.len});
+    const id = try num.toLong(args[0]);
+    if (id < 0 or id >= MAX_RINGS or !ring_handles[@intCast(id)].in_use) return err.throwf(.IllegalArgumentException, "invalid ring handle", .{});
+    return Value.bool_(ring_handles[@intCast(id)].ring.wake());
 }
 
 fn ringPushF(args: []Value) E!Value {
@@ -1976,6 +2055,7 @@ pub const entries = [_]Entry{
     .{ .name = "snabb.facts/watch", .f = watchF },
     .{ .name = "snabb.facts/ring-open", .f = ringOpenF },
     .{ .name = "snabb.facts/ring-push!", .f = ringPushF },
+    .{ .name = "snabb.facts/ring-wake!", .f = ringWakeF },
     .{ .name = "snabb.facts/ring-close!", .f = ringCloseF },
     .{ .name = "snabb.facts/scrub-url", .f = scrubUrlF },
     .{ .name = "snabb.facts/allowed-env?", .f = allowedEnvF },

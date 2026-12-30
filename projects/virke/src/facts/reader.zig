@@ -29,6 +29,114 @@ pub const AttrName = struct {
     name: []const u8,
 };
 
+pub const AttrSpec = AttrName;
+
+/// Per-segment resolved `attr_id` matcher so hot watch loops filter raw integer
+/// IDs before boxing values. Avoids heap allocation via a 256-bit mask plus a
+/// 32-slot overflow list, falling back to exact name comparison only if both saturate.
+pub const SegAttrFilter = struct {
+    bits: [4]u64 = .{ 0, 0, 0, 0 },
+    overflow: [32]u32 = undefined,
+    overflow_len: usize = 0,
+    match_count: u32 = 0,
+    single_id: u32 = 0,
+    overflow_saturated: bool = false,
+
+    pub fn resolve(seg: *const MappedSegment, wanted: []const AttrSpec) SegAttrFilter {
+        var f: SegAttrFilter = .{};
+        for (wanted) |w| {
+            const aid = seg.findAttrId(w.ns, w.name) orelse continue;
+            f.add(aid);
+        }
+        return f;
+    }
+
+    pub fn add(self: *SegAttrFilter, aid: u32) void {
+        if (aid < 256) {
+            const word = aid >> 6;
+            const mask = @as(u64, 1) << @intCast(aid & 63);
+            if ((self.bits[word] & mask) == 0) {
+                self.bits[word] |= mask;
+                self.match_count += 1;
+                self.single_id = aid;
+            }
+            return;
+        }
+        for (self.overflow[0..self.overflow_len]) |existing| {
+            if (existing == aid) return;
+        }
+        if (self.overflow_len < self.overflow.len) {
+            self.overflow[self.overflow_len] = aid;
+            self.overflow_len += 1;
+            self.match_count += 1;
+            self.single_id = aid;
+        } else {
+            self.overflow_saturated = true;
+            self.match_count += 1;
+        }
+    }
+
+    pub inline fn matches(self: *const SegAttrFilter, aid: u32) bool {
+        if (aid < 256) {
+            return (self.bits[aid >> 6] & (@as(u64, 1) << @intCast(aid & 63))) != 0;
+        }
+        for (self.overflow[0..self.overflow_len]) |existing| {
+            if (existing == aid) return true;
+        }
+        return self.overflow_saturated;
+    }
+
+    pub inline fn matchesExact(self: *const SegAttrFilter, seg: *const MappedSegment, aid: u32, wanted: []const AttrSpec) bool {
+        if (!self.matches(aid)) return false;
+        if (!self.overflow_saturated or aid < 256) return true;
+        const an = seg.attrName(aid) orelse return false;
+        for (wanted) |w| {
+            if (std.mem.eql(u8, an.ns, w.ns) and std.mem.eql(u8, an.name, w.name)) return true;
+        }
+        return false;
+    }
+};
+
+pub const ScanStats = struct {
+    datoms_scanned: u64 = 0,
+    dict_refreshes: u64 = 0,
+    sealed_spillovers: u64 = 0,
+    tombstones_skipped: u64 = 0,
+};
+
+/// Incremental watch position across notifications, segment seals, and forget_entity.
+pub const SeqCursor = struct {
+    last_tx_seq: u64 = 0,
+    manifest_gen: u64 = 0,
+    hot_seg_id: u64 = 0,
+    hot_cursor: usize = 0,
+    hot_dict_count: u32 = 0,
+    hot_filter_valid: bool = false,
+    hot_filter: SegAttrFilter = .{},
+
+    /// Snapshots sealed segments and one atomic hot watermark so `hot_cursor`
+    /// and `last_tx_seq` stay consistent even if the hot segment is empty right after seal.
+    pub fn initAtTip(rd: *const StoreReader) SeqCursor {
+        var best: u64 = 0;
+        for (rd.sealed.items) |*s| {
+            if (s.hdr.datom_count > 0 and s.hdr.max_tx_seq > best) best = s.hdr.max_tx_seq;
+        }
+        var c = SeqCursor{
+            .last_tx_seq = best,
+            .manifest_gen = rd.manifest_gen,
+        };
+        if (rd.hot) |*h| {
+            const wm = h.watermark();
+            if (wm.datom_count > 0 and wm.max_tx_seq > c.last_tx_seq) {
+                c.last_tx_seq = wm.max_tx_seq;
+            }
+            c.hot_seg_id = h.seg_id;
+            c.hot_cursor = @intCast(wm.datom_count);
+        }
+        return c;
+    }
+};
+
 pub const ResolvedDatom = struct {
     seg: *const MappedSegment,
     datom: fmt.Datom,
@@ -637,6 +745,18 @@ pub const StoreReader = struct {
         return total;
     }
 
+    pub fn maxTxSeq(self: *const StoreReader) u64 {
+        var best: u64 = 0;
+        for (self.sealed.items) |*s| {
+            if (s.hdr.datom_count > 0 and s.hdr.max_tx_seq > best) best = s.hdr.max_tx_seq;
+        }
+        if (self.hot) |*h| {
+            const wm = h.watermark();
+            if (wm.datom_count > 0 and wm.max_tx_seq > best) best = wm.max_tx_seq;
+        }
+        return best;
+    }
+
     pub fn totalMappedBytes(self: *const StoreReader) usize {
         var total: usize = 0;
         for (self.sealed.items) |*s| total += s.len;
@@ -925,6 +1045,171 @@ pub const StoreReader = struct {
         }
     }
 
+    /// Incrementally scans live datoms with `tx_seq > cursor.last_tx_seq`.
+    /// Only checks sealed segments when `manifest_gen` changed (seal or forget_entity),
+    /// resumes the hot segment directly at `hot_cursor`, and filters on raw per-segment
+    /// `attr_id` before invoking `cb`.
+    pub fn scanSinceSeq(
+        self: *const StoreReader,
+        cursor: *SeqCursor,
+        wanted_attrs: ?[]const AttrSpec,
+        stats: ?*ScanStats,
+        ctx: anytype,
+        comptime cb: fn (@TypeOf(ctx), ResolvedDatom) bool,
+    ) void {
+        if (self.manifest_gen != cursor.manifest_gen) {
+            for (self.sealed.items) |*s| {
+                if (s.hdr.datom_count == 0 or s.hdr.max_tx_seq <= cursor.last_tx_seq) continue;
+                if (stats) |st| st.sealed_spillovers += 1;
+
+                var filter: SegAttrFilter = .{};
+                if (wanted_attrs) |wa| {
+                    filter = SegAttrFilter.resolve(s, wa);
+                    if (stats) |st| st.dict_refreshes += 1;
+                    if (filter.match_count == 0) {
+                        if (s.hdr.max_tx_seq > cursor.last_tx_seq) cursor.last_tx_seq = s.hdr.max_tx_seq;
+                        continue;
+                    }
+                }
+
+                const n = s.tlog.count();
+                const single_aid: ?u32 = if (wanted_attrs != null and filter.match_count == 1 and !filter.overflow_saturated)
+                    filter.single_id
+                else
+                    null;
+                const seq_sorted = (s.hdr.flags & fmt.SEG_FLAG_TLOG_TIME_SORTED) == 0 or
+                    (s.hdr.flags & fmt.SEG_FLAG_SERVER_TX_NS) != 0;
+
+                if (seq_sorted) {
+                    const from = lowerBoundTlogSeq(&s.tlog, cursor.last_tx_seq +| 1);
+                    var rows = s.tlog.rows(from, n, single_aid, .live);
+                    var accounted = from;
+                    while (rows.next()) |i| {
+                        if (stats) |st| st.datoms_scanned += (i - accounted) + 1;
+                        accounted = i + 1;
+                        const seq = s.tlog.seqAt(i);
+                        if (seq <= cursor.last_tx_seq) continue;
+                        if (wanted_attrs) |wa| {
+                            if (single_aid == null and !filter.matchesExact(s, s.tlog.attrIdAt(i), wa)) {
+                                cursor.last_tx_seq = seq;
+                                continue;
+                            }
+                        }
+                        cursor.last_tx_seq = seq;
+                        if (!cb(ctx, .{ .seg = s, .datom = s.tlog.at(i) })) return;
+                    }
+                    if (stats) |st| st.datoms_scanned += n - accounted;
+                    if (s.hdr.max_tx_seq > cursor.last_tx_seq) cursor.last_tx_seq = s.hdr.max_tx_seq;
+                } else {
+                    // Producer-clock sealed segments sort T-log by tx_ns rather than tx_seq;
+                    // sort matching rows by tx_seq so early-stopping callbacks never skip older seqs.
+                    const RowRef = struct {
+                        seq: u64,
+                        row: usize,
+                        fn less(_: void, a: @This(), b: @This()) bool {
+                            return a.seq < b.seq;
+                        }
+                    };
+                    var matches: std.ArrayListUnmanaged(RowRef) = .empty;
+                    defer matches.deinit(self.gpa);
+                    var rows = s.tlog.rows(0, n, single_aid, .live);
+                    var oom_fallback = false;
+                    while (rows.next()) |i| {
+                        const seq = s.tlog.seqAt(i);
+                        if (seq <= cursor.last_tx_seq) continue;
+                        if (wanted_attrs) |wa| {
+                            if (single_aid == null and !filter.matchesExact(s, s.tlog.attrIdAt(i), wa)) continue;
+                        }
+                        matches.append(self.gpa, .{ .seq = seq, .row = i }) catch {
+                            oom_fallback = true;
+                            break;
+                        };
+                    }
+                    if (stats) |st| st.datoms_scanned += n;
+                    if (!oom_fallback) {
+                        std.mem.sort(RowRef, matches.items, {}, RowRef.less);
+                        for (matches.items) |m| {
+                            cursor.last_tx_seq = m.seq;
+                            if (!cb(ctx, .{ .seg = s, .datom = s.tlog.at(m.row) })) return;
+                        }
+                    } else {
+                        var fb = s.tlog.rows(0, n, single_aid, .live);
+                        while (fb.next()) |i| {
+                            const seq = s.tlog.seqAt(i);
+                            if (seq <= cursor.last_tx_seq) continue;
+                            if (wanted_attrs) |wa| {
+                                if (single_aid == null and !filter.matchesExact(s, s.tlog.attrIdAt(i), wa)) continue;
+                            }
+                            if (seq > cursor.last_tx_seq) cursor.last_tx_seq = seq;
+                            if (!cb(ctx, .{ .seg = s, .datom = s.tlog.at(i) })) return;
+                        }
+                    }
+                    if (s.hdr.max_tx_seq > cursor.last_tx_seq) cursor.last_tx_seq = s.hdr.max_tx_seq;
+                }
+            }
+        }
+
+        if (self.hot) |*h| {
+            const wm = h.watermark();
+            if (h.seg_id != cursor.hot_seg_id) {
+                cursor.hot_seg_id = h.seg_id;
+                cursor.hot_cursor = 0;
+                cursor.hot_dict_count = 0;
+                cursor.hot_filter_valid = false;
+            }
+            if (wm.datom_count == 0) {
+                cursor.hot_cursor = 0;
+                cursor.manifest_gen = self.manifest_gen;
+                return;
+            }
+            if (wm.max_tx_seq <= cursor.last_tx_seq) {
+                cursor.hot_cursor = @intCast(wm.datom_count);
+                cursor.manifest_gen = self.manifest_gen;
+                return;
+            }
+            if (wanted_attrs) |wa| {
+                if (!cursor.hot_filter_valid or wm.dict_count != cursor.hot_dict_count) {
+                    cursor.hot_filter = SegAttrFilter.resolve(h, wa);
+                    cursor.hot_dict_count = wm.dict_count;
+                    cursor.hot_filter_valid = true;
+                    if (stats) |st| st.dict_refreshes += 1;
+                }
+                if (cursor.hot_filter.match_count == 0) {
+                    cursor.hot_cursor = @intCast(wm.datom_count);
+                    if (wm.max_tx_seq > cursor.last_tx_seq) cursor.last_tx_seq = wm.max_tx_seq;
+                    cursor.manifest_gen = self.manifest_gen;
+                    return;
+                }
+            }
+
+            const tlog = h.hotTlog(wm.datom_count);
+            const start: usize = if (cursor.hot_cursor > 0 and cursor.hot_cursor <= tlog.len and tlog[cursor.hot_cursor - 1].tx_seq <= cursor.last_tx_seq)
+                cursor.hot_cursor
+            else if (cursor.hot_cursor == 0 and tlog.len > 0 and tlog[0].tx_seq > cursor.last_tx_seq)
+                0
+            else
+                lowerBoundHotSeq(tlog, cursor.last_tx_seq +| 1);
+
+            var i = start;
+            while (i < tlog.len) : (i += 1) {
+                if (stats) |st| st.datoms_scanned += 1;
+                const d = tlog[i];
+                cursor.hot_cursor = i + 1;
+                if (d.tx_seq <= cursor.last_tx_seq) continue;
+                cursor.last_tx_seq = d.tx_seq;
+                if (d.op == .tombstone) {
+                    if (stats) |st| st.tombstones_skipped += 1;
+                    continue;
+                }
+                if (wanted_attrs) |wa| {
+                    if (!cursor.hot_filter.matchesExact(h, d.attr_id, wa)) continue;
+                }
+                if (!cb(ctx, .{ .seg = h, .datom = d })) return;
+            }
+        }
+        cursor.manifest_gen = self.manifest_gen;
+    }
+
     /// `op` over the numbers asserted for an attribute in [since_ns, until_ns],
     /// in scanTimeRange order. Null when only the values themselves can answer:
     /// one is not a long or a double, or min/max would compare a long with a
@@ -989,6 +1274,26 @@ pub const Aggregate = struct {
         return true;
     }
 };
+
+inline fn lowerBoundHotSeq(tlog: []const fmt.Datom, min_seq: u64) usize {
+    var lo: usize = 0;
+    var hi: usize = tlog.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (tlog[mid].tx_seq < min_seq) lo = mid + 1 else hi = mid;
+    }
+    return lo;
+}
+
+inline fn lowerBoundTlogSeq(tlog: *const fmt.Tlog, min_seq: u64) usize {
+    var lo: usize = 0;
+    var hi: usize = tlog.count();
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (tlog.seqAt(mid) < min_seq) lo = mid + 1 else hi = mid;
+    }
+    return lo;
+}
 
 inline fn numberAt(seg: *const MappedSegment, tlog: *const fmt.Tlog, i: usize) ?Number {
     const kind, const raw = tlog.valueAt(i);

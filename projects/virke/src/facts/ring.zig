@@ -148,6 +148,8 @@ pub const SpscRing = struct {
     fd: sys.fd_t,
     producer_id: u16,
     is_owner: bool,
+    wake_fd: sys.fd_t = -1,
+    wake_on_push: bool = true,
 
     /// Producer open: claims `path`, or a per-process sibling when another
     /// process (or another handle in this one) already writes to `path`.
@@ -355,12 +357,33 @@ pub const SpscRing = struct {
     }
 
     pub fn close(self: *SpscRing) void {
+        if (self.wake_fd >= 0) {
+            sys.close(self.wake_fd);
+            self.wake_fd = -1;
+        }
         if (self.fd >= 0) {
             const base: [*]u8 = @ptrCast(self.hdr);
             _ = linux.munmap(base, RING_TOTAL_SIZE);
             sys.close(self.fd);
             self.fd = -1;
         }
+    }
+
+    /// Transfers ownership of a non-blocking wakeup eventfd to this ring.
+    /// Pass `wake_on_push = false` when a producer batches pushes and calls `wake()` manually.
+    pub fn setWakeFd(self: *SpscRing, fd: sys.fd_t, wake_on_push: bool) void {
+        if (self.wake_fd >= 0) sys.close(self.wake_fd);
+        self.wake_fd = fd;
+        self.wake_on_push = wake_on_push;
+    }
+
+    /// Signals factd's wakeup eventfd without blocking; errors are ignored so
+    /// real-time producers never stall if the daemon exited or saturated the counter.
+    pub inline fn wake(self: *const SpscRing) bool {
+        if (self.wake_fd < 0) return false;
+        var one: u64 = 1;
+        _ = linux.write(self.wake_fd, std.mem.asBytes(&one), @sizeOf(u64));
+        return true;
     }
 
     pub inline fn droppedCount(self: *const SpscRing) u64 {
@@ -444,6 +467,7 @@ pub const SpscRing = struct {
         }
 
         @atomicStore(u64, &self.hdr.tail, tail +% rec_len, .release);
+        if (self.wake_fd >= 0 and self.wake_on_push) _ = self.wake();
         return true;
     }
 

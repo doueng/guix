@@ -14,6 +14,9 @@ const ring = @import("ring.zig");
 
 pub const WIRE_MAGIC: u32 = 0x57464246;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// Capability bit advertised in `.ping` reply `val1` so clients never send op 10
+/// to pre-Phase-0.5 daemons whose exhaustive `WireOp` switch would panic.
+pub const WIRE_CAP_WAKE_FD: u64 = 1 << 0;
 
 pub const WireOp = enum(u16) {
     ping = 1,
@@ -29,6 +32,10 @@ pub const WireOp = enum(u16) {
     ring_attach = 8,
     /// Run day/month rollup + v1 -> v2 columnar segment compaction.
     compact = 9,
+    /// Reply carries factd's non-blocking wakeup eventfd via SCM_RIGHTS so
+    /// latency-sensitive ring producers can wake factd without waiting on poll.
+    wake_fd = 10,
+    _,
 };
 
 pub const WireHeader = extern struct {
@@ -465,6 +472,41 @@ pub fn serveRingAttach(conn: sys.socket_t, body: []const u8) WireError!RingPeer 
     const rep = WireReply{ .magic = WIRE_MAGIC, .status = 0, .val0 = @backingInt(producer), .val1 = ring.RING_TOTAL_SIZE };
     try sendWithFd(conn, std.mem.asBytes(&rep), r.fd);
     return .{ .ring = r, .conn = conn };
+}
+
+/// Probes factd's capability bitmask via `.ping` (`val1`). Legacy daemons
+/// return `val1 == 0`, allowing callers to avoid sending newer opcodes.
+pub fn clientPingCaps(sock_path: []const u8) WireError!u64 {
+    const sock = try connectUnix(sock_path);
+    defer sys.close(sock);
+    try sendFrame(sock, .ping, 0, &.{});
+    var rep: WireReply = undefined;
+    try readExactSock(sock, std.mem.asBytes(&rep));
+    if (rep.magic != WIRE_MAGIC) return error.BadMagic;
+    if (rep.status != 0) return error.ServerError;
+    return rep.val1;
+}
+
+/// Requests factd's shared wakeup eventfd via SCM_RIGHTS only after `.ping`
+/// advertises `WIRE_CAP_WAKE_FD`, so legacy daemons never receive op 10.
+pub fn clientWakeFd(sock_path: []const u8) WireError!sys.fd_t {
+    const caps = try clientPingCaps(sock_path);
+    if ((caps & WIRE_CAP_WAKE_FD) == 0) return error.ServerError;
+    const sock = try connectUnix(sock_path);
+    defer sys.close(sock);
+    try sendFrame(sock, .wake_fd, 0, &.{});
+    var rep: WireReply = undefined;
+    const fd = (try recvWithFd(sock, std.mem.asBytes(&rep))) orelse return error.ServerError;
+    errdefer sys.close(fd);
+    if (rep.magic != WIRE_MAGIC) return error.BadMagic;
+    if (rep.status != 0) return error.ServerError;
+    return fd;
+}
+
+/// Hands factd's wakeup eventfd to a producer over `conn` via SCM_RIGHTS.
+pub fn serveWakeFd(conn: sys.socket_t, wake_efd: sys.fd_t) WireError!void {
+    const rep = WireReply{ .magic = WIRE_MAGIC, .status = 0, .val0 = 0, .val1 = 0 };
+    try sendWithFd(conn, std.mem.asBytes(&rep), wake_efd);
 }
 
 /// Resolves default paths for virke.facts state & runtime directories.

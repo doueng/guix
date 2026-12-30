@@ -22,3 +22,17 @@ snabb_test(
     },
     main = "facts_query.clj",
 )
+
+snabb_test(
+    name = "facts_watch_test",
+    data = [
+        "//desktop/build/factd:factd",
+        "//projects/snabb",
+    ],
+    env = {
+        "FACTD_BIN": "$(rootpath //desktop/build/factd:factd)",
+        "SNABB_BIN": "$(rootpath //projects/snabb)",
+    },
+    main = "facts_watch.clj",
+    snabb = "//projects/snabb",
+)
