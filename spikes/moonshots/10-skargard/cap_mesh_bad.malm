@@ -1,0 +1,14 @@
+;; Negative Z3 Gate for SKARGARD: deliberately buggy capability attenuation
+;; using `bit-or` instead of `bit-and` (privilege escalation bug!).
+;; Z3 MUST reject this with a concrete counterexample!
+
+(defconst ^u32 RIGHT-ALL-MASK 255u32)
+
+(defn ^:total ^bool rights-subset [^u32 child ^u32 parent]
+  {:ensures {:exact (= % (= (bit-and child parent) child))}}
+  (= (bit-and child parent) child))
+
+(defn ^:total ^u32 buggy-attenuate-rights [^u32 parent-rights ^u32 req-rights]
+  {:ensures {:no-escalation (rights-subset % parent-rights)}}
+  ;; BUG: bit-or grants req-rights even when parent lacks them!
+  (bit-and (bit-or parent-rights req-rights) RIGHT-ALL-MASK))

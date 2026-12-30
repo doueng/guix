@@ -1,0 +1,127 @@
+{
+  "captp_eu_tailscale_35ms": {
+    "regime": "35ms +/- 10ms @ 100Mbps",
+    "trials": 1000,
+    "naive_4rtt": {
+      "min_ms": 112.318,
+      "p50_ms": 144.216,
+      "p95_ms": 161.865,
+      "p99_ms": 169.612,
+      "max_ms": 174.654,
+      "mean_ms": 143.981
+    },
+    "captp_1rtt": {
+      "min_ms": 27.722,
+      "p50_ms": 37.812,
+      "p95_ms": 46.376,
+      "p99_ms": 47.35,
+      "max_ms": 47.674,
+      "mean_ms": 37.671
+    },
+    "speedup_p50": 3.81,
+    "saved_ms_p50": 106.404,
+    "crypto_ms_naive": 1.025,
+    "crypto_ms_captp": 0.597,
+    "crypto_pct_of_captp_p50": 1.58,
+    "wire_bytes_naive_cached": 22865,
+    "wire_bytes_captp_cached": 11706,
+    "wire_bytes_naive_uncached": 32625,
+    "wire_bytes_captp_uncached": 15610,
+    "ser_ms_captp_cached": 0.936,
+    "ser_ms_captp_uncached": 1.249,
+    "ref_chain_3hop_verify_ms": 0.487
+  },
+  "captp_mobile_lte_120ms": {
+    "regime": "120ms +/- 25ms @ 10Mbps",
+    "trials": 1000,
+    "naive_4rtt": {
+      "min_ms": 421.251,
+      "p50_ms": 500.997,
+      "p95_ms": 545.12,
+      "p99_ms": 564.488,
+      "max_ms": 577.092,
+      "mean_ms": 500.409
+    },
+    "captp_1rtt": {
+      "min_ms": 106.207,
+      "p50_ms": 131.434,
+      "p95_ms": 152.842,
+      "p99_ms": 155.279,
+      "max_ms": 156.088,
+      "mean_ms": 131.08
+    },
+    "speedup_p50": 3.81,
+    "saved_ms_p50": 369.563,
+    "crypto_ms_naive": 1.025,
+    "crypto_ms_captp": 0.597,
+    "crypto_pct_of_captp_p50": 0.45,
+    "wire_bytes_naive_cached": 22865,
+    "wire_bytes_captp_cached": 11706,
+    "wire_bytes_naive_uncached": 32625,
+    "wire_bytes_captp_uncached": 15610,
+    "ser_ms_captp_cached": 9.365,
+    "ser_ms_captp_uncached": 12.488,
+    "ref_chain_3hop_verify_ms": 0.487
+  },
+  "flight_partition_10h": {
+    "pre_flight_burst_authorized": true,
+    "offline_m1_ops": 25,
+    "concurrent_iphone_ops": 18,
+    "total_honest_ops_preserved": 43,
+    "socratic_fsrs_reviews_preserved": 22,
+    "second_brain_unique_items": 7,
+    "virke_facts_preserved": 5,
+    "poison_ops_rejected": 1,
+    "poison_reject_reason": "ANCESTOR_REVOKED(cap=20)",
+    "converged_all_honest_nodes": true,
+    "converged_state_root_sha256": "4942f2f26189d987f2cbec56107bf8a591f331d1b6f8d499d5c4321906da6477",
+    "revocation_tombstone_epoch": 2,
+    "sync_m1_delta_on_landing": {
+      "new_certs": 4,
+      "new_revs": 1,
+      "new_ops": 19
+    },
+    "attacks_tested": 6,
+    "attacks_rejected": 6,
+    "attack_results": [
+      {
+        "attack": "post_revocation_rpc",
+        "accepted": false,
+        "reason": "ANCESTOR_REVOKED(cap=20)"
+      },
+      {
+        "attack": "rights_escalation_crdt_sync",
+        "accepted": false,
+        "reason": "BURST_FORBIDDEN_RIGHT"
+      },
+      {
+        "attack": "ttl_extension_attack",
+        "accepted": false,
+        "reason": "BURST_TTL_EXCEEDED"
+      },
+      {
+        "attack": "tier_escalation_to_personal",
+        "accepted": false,
+        "reason": "ANCESTOR_REVOKED(cap=20)"
+      },
+      {
+        "attack": "cascading_subdelegation_launder",
+        "accepted": false,
+        "reason": "ANCESTOR_REVOKED(cap=20)"
+      },
+      {
+        "attack": "post_flight_stale_replay_to_m1",
+        "accepted": false,
+        "reason": "ANCESTOR_REVOKED(cap=20)"
+      }
+    ],
+    "clock_skew_probe": {
+      "drift_seconds": -900,
+      "real_past_expiry_seconds": 300,
+      "accepted_without_tombstone_under_backward_skew": true,
+      "reason_without_tombstone": "AUTHORIZED",
+      "accepted_after_tombstone_under_backward_skew": false,
+      "reason_with_tombstone": "ANCESTOR_REVOKED(cap=20)"
+    }
+  }
+}

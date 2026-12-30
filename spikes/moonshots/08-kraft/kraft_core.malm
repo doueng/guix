@@ -1,0 +1,107 @@
+;; KRAFT Prototype D (Bonus Z3-Verified Kernel) — One-shot continuation linearity,
+;; constructive-trace early-cutoff admissibility, durable journal replay safety,
+;; and Haxl wave / FastCDC delta bounds. Verified via Malm + Z3 4.13.0.
+
+(defmacro implies [a b]
+  (list 'or (list 'not a) b))
+
+(defconst ^u8 cont-idle 0u8)
+(defconst ^u8 cont-suspended 1u8)
+(defconst ^u8 cont-resumed 2u8)
+(defconst ^u8 cont-finished 3u8)
+(defconst ^u8 cont-err-double-resume 255u8)
+
+(defconst ^u8 act-execute 1u8)
+(defconst ^u8 act-replay 2u8)
+(defconst ^u8 act-abort-divergence 3u8)
+
+;; 1. CompCertFX One-Shot Affine Continuation Guard
+(defn ^:total ^bool cont-can-resume
+  [^u8 state ^u64 cur-gen ^u64 expected-gen ^bool consumed]
+  {:ensures {:affine-guard (= % (and (= state cont-suspended)
+                                     (= cur-gen expected-gen)
+                                     (not consumed)))}}
+  (if consumed
+    false
+    (if (not (= state cont-suspended))
+      false
+      (= cur-gen expected-gen))))
+
+;; 2. One-Shot Continuation State Transition (double-resume deterministically rejected)
+(defn ^:total ^u8 cont-resume-step
+  [^u8 state ^u64 cur-gen ^u64 expected-gen ^bool consumed]
+  {:ensures {:no-double-resume
+             (and (implies (= % cont-resumed) (and (= state cont-suspended)
+                                                   (= cur-gen expected-gen)
+                                                   (not consumed)))
+                  (implies (or (= state cont-resumed) (= state cont-finished) consumed)
+                           (= % cont-err-double-resume)))}}
+  (if (cont-can-resume state cur-gen expected-gen consumed)
+    cont-resumed
+    cont-err-double-resume))
+
+;; 3. Constructive-Trace Early-Cutoff Soundness Gate
+;;    Notice: impl-hash is intentionally NOT an input — only external signed ABI hashes!
+(defn ^:total ^bool trace-cutoff-hit
+  [^bool manifest-sig-ok
+   ^u64 cur-recipe ^u64 rec-recipe
+   ^u64 cur-dep1-abi ^u64 rec-dep1-abi
+   ^u64 cur-dep2-abi ^u64 rec-dep2-abi
+   ^u64 cur-dyn-flag ^u64 rec-dyn-flag]
+  {:ensures {:sound-cutoff
+             (= % (and manifest-sig-ok
+                       (= cur-recipe rec-recipe)
+                       (= cur-dep1-abi rec-dep1-abi)
+                       (= cur-dep2-abi rec-dep2-abi)
+                       (= cur-dyn-flag rec-dyn-flag)))}}
+  (if (not manifest-sig-ok)
+    false
+    (if (not (= cur-recipe rec-recipe))
+      false
+      (if (not (= cur-dep1-abi rec-dep1-abi))
+        false
+        (if (not (= cur-dep2-abi rec-dep2-abi))
+          false
+          (= cur-dyn-flag rec-dyn-flag))))))
+
+;; 4. Durable SQLite WAL Replay Dispatcher (Zero Duplicate Effect Execution)
+(defn ^:total ^u8 journal-dispatch
+  [^bool has-committed-row
+   ^u64 cur-op-tag ^u64 rec-op-tag
+   ^u64 cur-args-hash ^u64 rec-args-hash]
+  {:ensures {:zero-dup-exec
+             (and (implies has-committed-row (not (= % act-execute)))
+                  (implies (not has-committed-row) (= % act-execute))
+                  (implies (and has-committed-row
+                                (= cur-op-tag rec-op-tag)
+                                (= cur-args-hash rec-args-hash))
+                           (= % act-replay))
+                  (implies (and has-committed-row
+                                (or (not (= cur-op-tag rec-op-tag))
+                                    (not (= cur-args-hash rec-args-hash))))
+                           (= % act-abort-divergence)))}}
+  (if (not has-committed-row)
+    act-execute
+    (if (and (= cur-op-tag rec-op-tag) (= cur-args-hash rec-args-hash))
+      act-replay
+      act-abort-divergence)))
+
+;; 5. Haxl Applicative Wave RTT Bound (41 ms Tailscale RTT constant -> linear in QF_BV!)
+(defconst ^u64 tailscale-rtt-ms 41u64)
+
+(defn ^:total ^u64 wave-rtt-savings-ms
+  [^u64 total-ops ^u64 wave-count]
+  {:requires {:bounded (and (<= total-ops 100000u64)
+                            (<= wave-count total-ops))}
+   :ensures {:non-negative (<= % (* tailscale-rtt-ms total-ops))
+             :exact-savings (= (+ (* tailscale-rtt-ms wave-count) %)
+                               (* tailscale-rtt-ms total-ops))}}
+  (* tailscale-rtt-ms (- total-ops wave-count)))
+
+;; 6. FastCDC Delta Transfer Conservation Law (overflow/underflow-free)
+(defn ^:total ^u64 fastcdc-delta-bytes
+  [^u64 total-bytes ^u64 reused-bytes]
+  {:requires {:le (<= reused-bytes total-bytes)}
+   :ensures {:conserved (and (<= % total-bytes)
+                             (= (+ % reused-bytes) total-bytes))}}
+  (- total-bytes reused-bytes))

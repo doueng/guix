@@ -1,0 +1,43 @@
+{
+  "self_tests_passed": 9,
+  "pinned_p_core": true,
+  "pinned_e_core": true,
+  "wire_bytes": {
+    "header_bytes": 144,
+    "mldsa65_pk_bytes": 1952,
+    "mldsa65_sig_bytes": 3309,
+    "mldsa44_pk_bytes": 1312,
+    "mldsa44_sig_bytes": 2420,
+    "ed25519_pk_bytes": 32,
+    "ed25519_sig_bytes": 64,
+    "xwing_ek_bytes": 1216,
+    "xwing_ct_bytes": 1120,
+    "cert_hop_full_bytes": 5501,
+    "cert_hop_pk_cached_bytes": 3549,
+    "cert_hop_classical_bytes": 240
+  },
+  "primitives": {
+    "sha256_cert_p50_us": 2.708,
+    "blake3_cert_p50_us": 5.042,
+    "ed25519_sign_p50_us": 57.624,
+    "ed25519_verify_p50_us": 61.874,
+    "ecdsa_p256_verify_p50_us": 144.372,
+    "mldsa44_sign_p50_us": 91.289,
+    "mldsa44_verify_p50_us": 30.916,
+    "mldsa65_sign_p50_us": 325.409,
+    "mldsa65_verify_p50_us": 44.958,
+    "hybrid_mldsa65_ed25519_sign_p50_us": 382.824,
+    "hybrid_mldsa65_ed25519_verify_p50_us": 106.998,
+    "xwing_encaps_p50_us": 102.165,
+    "xwing_decaps_p50_us": 119.914,
+    "malm_policy_5hop_p50_us": 0.0420
+  },
+  "chains": {
+    "hop1_full_verify_p50_us": 162.246,
+    "hop3_full_verify_p50_us": 486.530,
+    "hop5_full_verify_p50_us": 809.730,
+    "hop1_ecore_verify_p50_us": 440.156,
+    "hop3_ecore_verify_p50_us": 1458.256,
+    "hop5_ecore_verify_p50_us": 3097.633
+  }
+}

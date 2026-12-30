@@ -1,0 +1,453 @@
+;; SKARGARD (Project 10) — Z3-Verified Distributed Capability Attenuation & Chain Verifier
+;; Extends desktop/build/biogate/src/cap_policy.malm beyond the laptop boundary:
+;;   - Bitmask rights attenuation with zero privilege escalation
+;;   - Monotonic TTL window narrowing & tier-specific TTL caps (personal vs builder vs untrusted burst)
+;;   - Strict delegation-depth bounding (depth <= max_depth <= 5) & tier non-escalation
+;;   - Monotonic revocation-epoch checking & ancestor-revocation rejection
+;;   - Bounded multi-hop chain verification & BiogateMeshState root-minting integration
+
+(defmacro all [& xs]
+  (if (= 1 (count xs)) (first xs) (list 'and (first xs) (cons 'all (rest xs)))))
+
+;; ---- Biogate SAO constants (mirroring desktop/build/biogate/src/cap_policy.malm) ----
+(defconst ^u64 BIOGATE-LOCAL-TTL-NS 15000000000u64)       ;; 15 s (local biogate cap)
+(defconst ^u64 MESH-MAX-TTL-NS 86400000000000u64)         ;; 24 h (personal/builder mesh cap)
+(defconst ^u64 BURST-MAX-TTL-NS 14400000000000u64)        ;; 4 h (untrusted Hetzner/Colab burst cap)
+(defconst ^u64 SETTLE-GUARD-NS 500000000u64)              ;; 500 ms SAO settle guard
+(defconst ^u64 MAX-CLOCK-NS 1000000000000000000u64)
+
+(defconst ^u8 SAO-IDLE 0u8)
+(defconst ^u8 SAO-PROMPTING 1u8)
+(defconst ^u8 SAO-PW-FALLBACK 2u8)
+(defconst ^u8 SAO-SETTLING 3u8)
+(defconst ^u8 SAO-LOCKED 4u8)
+
+(defconst ^u8 AUTH-SEP 1u8)
+(defconst ^u8 AUTH-WEBAUTHN 2u8)
+(defconst ^u8 AUTH-PASSWORD 3u8)
+(defconst ^u8 AUTH-MOCK 255u8)
+
+;; ---- Node trust tiers (monotonic: child.tier >= parent.tier) ----
+(defconst ^u8 TIER-PERSONAL 0u8)    ;; M1 Air (SEP) / iPhone (Secure Enclave)
+(defconst ^u8 TIER-BUILDER 1u8)     ;; Persistent trusted guix-builder
+(defconst ^u8 TIER-BURST 2u8)       ;; Untrusted ephemeral Hetzner CAX / Colab GPU
+
+;; ---- Delegation depth ceiling ----
+(defconst ^u8 MAX-DELEGATION-DEPTH 5u8)
+
+;; ---- Capability Rights Bitmask (u32) ----
+(defconst ^u32 RIGHT-READ-FS 1u32)
+(defconst ^u32 RIGHT-WRITE-FS 2u32)
+(defconst ^u32 RIGHT-EXEC-BAZEL 4u32)
+(defconst ^u32 RIGHT-MOUNT-REPO 8u32)
+(defconst ^u32 RIGHT-CRDT-SYNC 16u32)
+(defconst ^u32 RIGHT-DELEGATE 32u32)
+(defconst ^u32 RIGHT-GPU-BURST 64u32)
+(defconst ^u32 RIGHT-BIO-MINT 128u32)
+
+(defconst ^u32 RIGHT-ALL-MASK 255u32)
+;; Untrusted burst workers can NEVER hold personal CRDT-sync or biometric root minting rights:
+(defconst ^u32 BURST-ALLOWED-MASK 111u32)      ;; READ|WRITE|EXEC|MOUNT|DELEGATE|GPU (no CRDT=16, no BIO=128)
+(defconst ^u32 BURST-FORBIDDEN-MASK 144u32)    ;; RIGHT-CRDT-SYNC (16) | RIGHT-BIO-MINT (128)
+
+;; ==================== PURE BITMASK & POLICY PRIMITIVES ====================
+
+(defn ^:total ^u64 tier-max-ttl [^u8 tier]
+  {:ensures {:bounded (<= % MESH-MAX-TTL-NS)
+             :burst-capped (or (not= tier TIER-BURST) (= % BURST-MAX-TTL-NS))}}
+  (if (= tier TIER-BURST)
+    BURST-MAX-TTL-NS
+    MESH-MAX-TTL-NS))
+
+(defn ^:total ^bool tier-valid [^u8 tier]
+  {:ensures {:valid-range (= % (<= tier TIER-BURST))}}
+  (<= tier TIER-BURST))
+
+(defn ^:total ^bool rights-well-formed [^u32 rights ^u8 tier]
+  {:ensures {:within-all (or (not %) (= (bit-and rights RIGHT-ALL-MASK) rights))
+             :burst-clean (or (not %) (not= tier TIER-BURST)
+                              (= (bit-and rights BURST-FORBIDDEN-MASK) 0u32))}}
+  (if (not= (bit-and rights RIGHT-ALL-MASK) rights)
+    false
+    (if (= tier TIER-BURST)
+      (= (bit-and rights BURST-FORBIDDEN-MASK) 0u32)
+      true)))
+
+(defn ^:total ^bool rights-subset [^u32 child ^u32 parent]
+  {:ensures {:exact (= % (= (bit-and child parent) child))}}
+  (= (bit-and child parent) child))
+
+(defn ^:total ^u32 attenuate-rights [^u32 parent-rights ^u32 req-rights ^u8 target-tier]
+  {:requires {:parent-valid (rights-well-formed parent-rights TIER-PERSONAL)}
+   :ensures {:no-escalation (rights-subset % parent-rights)
+             :within-req (rights-subset % req-rights)
+             :well-formed (rights-well-formed % target-tier)
+             :burst-forbids-secret (or (not= target-tier TIER-BURST)
+                                       (= (bit-and % BURST-FORBIDDEN-MASK) 0u32))}}
+  (let [base (bit-and (bit-and parent-rights req-rights) RIGHT-ALL-MASK)]
+    (if (= target-tier TIER-BURST)
+      (bit-and base BURST-ALLOWED-MASK)
+      base)))
+
+(defn ^:total ^bool ttl-window-valid [^u64 issued-ns ^u64 expiry-ns ^u64 max-dur-ns]
+  {:ensures {:exact (= % (and (<= issued-ns expiry-ns)
+                              (<= (- expiry-ns issued-ns) max-dur-ns)))}}
+  (if (> issued-ns expiry-ns)
+    false
+    (<= (- expiry-ns issued-ns) max-dur-ns)))
+
+(defn ^:total ^bool ttl-active-at [^u64 issued-ns ^u64 expiry-ns ^u64 now-ns]
+  {:ensures {:exact (= % (and (<= issued-ns expiry-ns)
+                              (>= now-ns issued-ns)
+                              (<= now-ns expiry-ns)))}}
+  (if (> issued-ns expiry-ns)
+    false
+    (and (>= now-ns issued-ns) (<= now-ns expiry-ns))))
+
+(defn ^:total ^bool ttl-narrowed [^u64 p-issued ^u64 p-expiry ^u64 c-issued ^u64 c-expiry ^u8 c-tier]
+  {:ensures {:contained (or (not %)
+                            (and (<= p-issued c-issued)
+                                 (<= c-issued c-expiry)
+                                 (<= c-expiry p-expiry)
+                                 (<= (- c-expiry c-issued) (tier-max-ttl c-tier))))}}
+  (if (or (> p-issued p-expiry) (> c-issued c-expiry))
+    false
+    (if (or (< c-issued p-issued) (> c-expiry p-expiry))
+      false
+      (<= (- c-expiry c-issued) (tier-max-ttl c-tier)))))
+
+(defn ^:total ^bool depth-narrowed [^u8 p-depth ^u8 p-max ^u8 c-depth ^u8 c-max]
+  {:ensures {:strict-hop (or (not %)
+                             (and (< p-depth p-max)
+                                  (<= p-max MAX-DELEGATION-DEPTH)
+                                  (= c-depth (+ p-depth 1u8))
+                                  (<= c-max p-max)
+                                  (<= c-depth c-max)))}}
+  (if (> p-max MAX-DELEGATION-DEPTH)
+    false
+    (if (>= p-depth p-max)
+      false
+      (if (not= c-depth (+ p-depth 1u8))
+        false
+        (and (<= c-max p-max) (<= c-depth c-max))))))
+
+(defn ^:total ^bool revocation-epoch-ok [^u64 cap-min-epoch ^u64 node-rev-epoch ^bool ancestor-revoked]
+  {:ensures {:rejects-revoked (or (not ancestor-revoked) (not %))
+             :rejects-stale-epoch (or (>= cap-min-epoch node-rev-epoch) (not %))
+             :exact (= % (and (not ancestor-revoked) (>= cap-min-epoch node-rev-epoch)))}}
+  (if ancestor-revoked
+    false
+    (>= cap-min-epoch node-rev-epoch)))
+
+;; ==================== MESH CAPABILITY STRUCT & CHAIN VERIFIER ====================
+
+(defstruct MeshCap
+  [^u64 cap-id
+   ^u64 parent-id
+   ^u64 sep-epoch
+   ^u32 rights
+   ^u64 issued-ns
+   ^u64 expiry-ns
+   ^u8 depth
+   ^u8 max-depth
+   ^u64 min-rev-epoch
+   ^u8 node-tier]
+  {:extern false
+   :defaults {:cap-id 1u64
+              :parent-id 0u64
+              :sep-epoch 1u64
+              :rights 255u32
+              :issued-ns 1000000000u64
+              :expiry-ns 16000000000u64
+              :depth 0u8
+              :max-depth 5u8
+              :min-rev-epoch 0u64
+              :node-tier 0u8}
+   :invariant [(<= node-tier TIER-BURST)
+               (<= max-depth MAX-DELEGATION-DEPTH)
+               (<= depth max-depth)
+               (<= issued-ns expiry-ns)
+               (<= (- expiry-ns issued-ns) MESH-MAX-TTL-NS)
+               (= (bit-and rights RIGHT-ALL-MASK) rights)
+               (or (not= node-tier TIER-BURST)
+                   (and (= (bit-and rights BURST-FORBIDDEN-MASK) 0u32)
+                        (<= (- expiry-ns issued-ns) BURST-MAX-TTL-NS)))]})
+
+(defn ^:total ^bool verify-root-cap
+  [^MeshCap root ^u64 now-ns ^u64 node-rev-epoch ^bool root-revoked]
+  {:ensures {:root-must-be-personal (or (not %) (= (. root :node-tier) TIER-PERSONAL))
+             :root-depth-zero (or (not %) (= (. root :depth) 0u8))
+             :not-revoked (or (not %) (and (not root-revoked)
+                                           (>= (. root :min-rev-epoch) node-rev-epoch)))
+             :within-ttl (or (not %) (and (>= now-ns (. root :issued-ns))
+                                          (<= now-ns (. root :expiry-ns))))}}
+  (if (not= (. root :depth) 0u8)
+    false
+    (if (not= (. root :parent-id) 0u64)
+      false
+      (if (not= (. root :node-tier) TIER-PERSONAL)
+        false
+        (if (not (revocation-epoch-ok (. root :min-rev-epoch) node-rev-epoch root-revoked))
+          false
+          (ttl-active-at (. root :issued-ns) (. root :expiry-ns) now-ns))))))
+
+(defn ^:total ^bool verify-link
+  [^MeshCap parent ^MeshCap child ^u64 now-ns ^u64 node-rev-epoch ^bool parent-revoked ^bool child-revoked]
+  {:ensures {:parent-linked (or (not %) (= (. child :parent-id) (. parent :cap-id)))
+             :zero-rights-escalation (or (not %) (rights-subset (. child :rights) (. parent :rights)))
+             :parent-can-delegate (or (not %) (not= (bit-and (. parent :rights) RIGHT-DELEGATE) 0u32))
+             :monotonic-ttl (or (not %) (and (<= (. parent :issued-ns) (. child :issued-ns))
+                                             (<= (. child :expiry-ns) (. parent :expiry-ns))))
+             :monotonic-depth (or (not %) (and (= (. child :depth) (+ (. parent :depth) 1u8))
+                                               (<= (. child :max-depth) (. parent :max-depth))
+                                               (<= (. child :depth) (. child :max-depth))))
+             :monotonic-tier (or (not %) (>= (. child :node-tier) (. parent :node-tier)))
+             :monotonic-rev-epoch (or (not %) (>= (. child :min-rev-epoch) (. parent :min-rev-epoch)))
+             :sep-epoch-pinned (or (not %) (= (. child :sep-epoch) (. parent :sep-epoch)))
+             :revocation-enforced (or (not %) (and (not parent-revoked)
+                                                   (not child-revoked)
+                                                   (>= (. parent :min-rev-epoch) node-rev-epoch)
+                                                   (>= (. child :min-rev-epoch) node-rev-epoch)))
+             :active-now (or (not %) (and (>= now-ns (. child :issued-ns))
+                                          (<= now-ns (. child :expiry-ns))))}}
+  (if (or parent-revoked child-revoked)
+    false
+    (if (not= (. child :parent-id) (. parent :cap-id))
+      false
+      (if (not= (. child :sep-epoch) (. parent :sep-epoch))
+        false
+        (if (= (bit-and (. parent :rights) RIGHT-DELEGATE) 0u32)
+          false
+          (if (not (rights-subset (. child :rights) (. parent :rights)))
+            false
+            (if (< (. child :node-tier) (. parent :node-tier))
+              false
+              (if (not (depth-narrowed (. parent :depth) (. parent :max-depth)
+                                       (. child :depth) (. child :max-depth)))
+                false
+                (if (not (ttl-narrowed (. parent :issued-ns) (. parent :expiry-ns)
+                                       (. child :issued-ns) (. child :expiry-ns)
+                                       (. child :node-tier)))
+                  false
+                  (if (< (. child :min-rev-epoch) (. parent :min-rev-epoch))
+                    false
+                    (if (not (revocation-epoch-ok (. parent :min-rev-epoch) node-rev-epoch false))
+                      false
+                      (if (not (revocation-epoch-ok (. child :min-rev-epoch) node-rev-epoch false))
+                        false
+                        (ttl-active-at (. child :issued-ns) (. child :expiry-ns) now-ns)))))))))))))
+
+;; Constructive attenuated derivation: if it returns (some child), Z3 proves verify-link holds!
+(defn ^:total ^(? MeshCap) derive-attenuated-cap
+  [^MeshCap parent ^u64 new-cap-id ^u32 req-rights ^u64 req-issued ^u64 req-expiry
+   ^u8 req-max-depth ^u8 target-tier ^u64 now-ns ^u64 node-rev-epoch]
+  {:ensures {:valid-when-some (if-some [c %]
+                                (and (verify-link parent c now-ns node-rev-epoch false false)
+                                     (rights-subset (. c :rights) (. parent :rights))
+                                     (<= (. c :expiry-ns) (. parent :expiry-ns)))
+                                true)}}
+  (if (not (tier-valid target-tier))
+    nil
+    (if (< target-tier (. parent :node-tier))
+      nil
+      (if (= (bit-and (. parent :rights) RIGHT-DELEGATE) 0u32)
+        nil
+        (if (>= (. parent :depth) (. parent :max-depth))
+          nil
+          (let [next-depth (+ (. parent :depth) 1u8)
+                eff-max (if (< req-max-depth (. parent :max-depth))
+                          req-max-depth
+                          (. parent :max-depth))]
+            (if (< eff-max next-depth)
+              nil
+              (let [eff-rights (attenuate-rights (. parent :rights) req-rights target-tier)
+                    eff-issued (if (> req-issued (. parent :issued-ns))
+                                 req-issued
+                                 (. parent :issued-ns))
+                    raw-expiry (if (< req-expiry (. parent :expiry-ns))
+                                 req-expiry
+                                 (. parent :expiry-ns))
+                    tier-cap (tier-max-ttl target-tier)
+                    eff-expiry (if (and (<= eff-issued raw-expiry)
+                                        (> (- raw-expiry eff-issued) tier-cap))
+                                 (+ eff-issued tier-cap)
+                                 raw-expiry)
+                    eff-rev (if (> node-rev-epoch (. parent :min-rev-epoch))
+                              node-rev-epoch
+                              (. parent :min-rev-epoch))]
+                (if (not (ttl-narrowed (. parent :issued-ns) (. parent :expiry-ns)
+                                       eff-issued eff-expiry target-tier))
+                  nil
+                  (if (not (revocation-epoch-ok (. parent :min-rev-epoch) node-rev-epoch false))
+                    nil
+                    (if (not (ttl-active-at eff-issued eff-expiry now-ns))
+                      nil
+                      (some (MeshCap new-cap-id
+                                     (. parent :cap-id)
+                                     (. parent :sep-epoch)
+                                     eff-rights
+                                     eff-issued
+                                     eff-expiry
+                                     next-depth
+                                     eff-max
+                                     eff-rev
+                                     target-tier)))))))))))))
+
+;; Bounded 3-hop chain verification with transitive zero-escalation proof
+(defn ^:total ^bool verify-chain-3
+  [^MeshCap c0 ^MeshCap c1 ^MeshCap c2 ^u64 now-ns ^u64 node-rev-epoch
+   ^bool rev0 ^bool rev1 ^bool rev2]
+  {:ensures {:transitive-rights (or (not %) (rights-subset (. c2 :rights) (. c0 :rights)))
+             :transitive-ttl (or (not %) (and (<= (. c0 :issued-ns) (. c2 :issued-ns))
+                                              (<= (. c2 :expiry-ns) (. c0 :expiry-ns))))
+             :transitive-depth (or (not %) (= (. c2 :depth) 2u8))
+             :any-revoked-fails (or (not (or rev0 rev1 rev2)) (not %))}}
+  (if (not (verify-root-cap c0 now-ns node-rev-epoch rev0))
+    false
+    (if (not (verify-link c0 c1 now-ns node-rev-epoch rev0 rev1))
+      false
+      (verify-link c1 c2 now-ns node-rev-epoch rev1 rev2))))
+
+;; Bounded 5-hop chain verification (matches MAX-DELEGATION-DEPTH = 5)
+(defn ^:total ^bool verify-chain-5
+  [^MeshCap c0 ^MeshCap c1 ^MeshCap c2 ^MeshCap c3 ^MeshCap c4
+   ^u64 now-ns ^u64 node-rev-epoch
+   ^bool rev0 ^bool rev1 ^bool rev2 ^bool rev3 ^bool rev4]
+  {:ensures {:transitive-rights (or (not %) (rights-subset (. c4 :rights) (. c0 :rights)))
+             :transitive-ttl (or (not %) (and (<= (. c0 :issued-ns) (. c4 :issued-ns))
+                                              (<= (. c4 :expiry-ns) (. c0 :expiry-ns))))
+             :transitive-depth (or (not %) (= (. c4 :depth) 4u8))
+             :any-revoked-fails (or (not (or rev0 rev1 rev2 rev3 rev4)) (not %))}}
+  (if (not (verify-chain-3 c0 c1 c2 now-ns node-rev-epoch rev0 rev1 rev2))
+    false
+    (if (not (verify-link c2 c3 now-ns node-rev-epoch rev2 rev3))
+      false
+      (verify-link c3 c4 now-ns node-rev-epoch rev3 rev4))))
+
+;; ==================== BIOGATE + MESH STATE MACHINE INTEGRATION ====================
+;; Extends BiogateState (desktop/build/biogate/src/cap_policy.malm) with distributed
+;; root-minting, monotonic Keyhive revocation epochs, and burst delegation counters.
+
+(defstruct BiogateMeshState
+  [^u64 now-ns
+   ^u8 sao-state
+   ^bool boot-pw-cleared
+   ^bool locked-out
+   ^u64 sep-match-epoch
+   ^u64 rev-epoch
+   ^u64 minted-mesh-caps
+   ^u64 revoked-count
+   ^u64 redeemed-mesh-calls]
+  {:extern false
+   :defaults {:now-ns 1000000000u64
+              :sao-state 0u8
+              :boot-pw-cleared false
+              :locked-out false
+              :sep-match-epoch 1u64
+              :rev-epoch 1u64
+              :minted-mesh-caps 0u64
+              :revoked-count 0u64
+              :redeemed-mesh-calls 0u64}
+   :invariant [(<= sao-state SAO-LOCKED)
+               (< now-ns MAX-CLOCK-NS)
+               (>= sep-match-epoch 1u64)
+               (>= rev-epoch 1u64)
+               (<= minted-mesh-caps 1000000u64)
+               (<= revoked-count 1000000u64)
+               (<= redeemed-mesh-calls 1000000u64)
+               (<= revoked-count rev-epoch)]})
+
+(defn ^:total ^BiogateMeshState mesh-state-init []
+  (BiogateMeshState 1000000000u64 SAO-IDLE false false 1u64 1u64 0u64 0u64 0u64))
+
+(defn ^:total ^bool mesh-state-inv [^BiogateMeshState s]
+  (all (<= (. s :sao-state) SAO-LOCKED)
+       (< (. s :now-ns) MAX-CLOCK-NS)
+       (>= (. s :sep-match-epoch) 1u64)
+       (>= (. s :rev-epoch) 1u64)
+       (<= (. s :minted-mesh-caps) 1000000u64)
+       (<= (. s :revoked-count) 1000000u64)
+       (<= (. s :redeemed-mesh-calls) 1000000u64)
+       (<= (. s :revoked-count) (. s :rev-epoch))))
+
+(defn ^:total ^bool clear-cold-boot [^(&mut BiogateMeshState) s]
+  {:ensures {:cleared (and (. s :boot-pw-cleared) (not (. s :locked-out)))}}
+  (set! (. s :boot-pw-cleared) true)
+  (set! (. s :locked-out) false)
+  true)
+
+;; Mint a hardware-attested root mesh capability only after cold-boot password cleared,
+;; not locked out, and backed by SEP Touch-ID or iPhone WebAuthn (never AUTH-MOCK).
+(defn ^:total ^bool mint-root-mesh-cap [^(&mut BiogateMeshState) s ^u8 auth-method]
+  {:ensures {:never-mock (or (not %) (not= auth-method AUTH-MOCK))
+             :requires-hw-auth (or (not %) (or (= auth-method AUTH-SEP)
+                                               (= auth-method AUTH-WEBAUTHN)))
+             :requires-boot-pw (or (not %) (. (old s) :boot-pw-cleared))
+             :increments-mint (or (not %) (= (. s :minted-mesh-caps)
+                                             (+ (. (old s) :minted-mesh-caps) 1u64)))}}
+  (if (or (. s :locked-out) (not (. s :boot-pw-cleared)))
+    false
+    (if (not (or (= auth-method AUTH-SEP) (= auth-method AUTH-WEBAUTHN)))
+      false
+      (if (< (. s :minted-mesh-caps) 1000000u64)
+        (do (set! (. s :minted-mesh-caps) (+ (. s :minted-mesh-caps) 1u64))
+            (if (< (. s :sep-match-epoch) 1000000u64)
+              (set! (. s :sep-match-epoch) (+ (. s :sep-match-epoch) 1u64))
+              0u64)
+            true)
+        false))))
+
+;; Monotonic revocation epoch advance (local Touch-ID/Face-ID revocation or merged remote tombstone)
+(defn ^:total ^bool bump-revocation-epoch [^(&mut BiogateMeshState) s ^u64 remote-epoch]
+  {:ensures {:monotonic (>= (. s :rev-epoch) (. (old s) :rev-epoch))
+             :dominates-remote (or (not %) (>= (. s :rev-epoch) remote-epoch))}}
+  (if (>= (. s :revoked-count) 1000000u64)
+    false
+    (if (>= (. s :rev-epoch) 1000000000u64)
+      false
+      (let [next-ep (if (> remote-epoch (. s :rev-epoch))
+                      remote-epoch
+                      (+ (. s :rev-epoch) 1u64))]
+        (if (> next-ep 1000000000u64)
+          false
+          (do (set! (. s :rev-epoch) next-ep)
+              (set! (. s :revoked-count) (+ (. s :revoked-count) 1u64))
+              true))))))
+
+;; Redeem a delegated MeshCap for an RPC call (checked against local monotonic rev-epoch + rights)
+(defn ^:total ^bool authorize-mesh-rpc
+  [^(&mut BiogateMeshState) s ^MeshCap cap ^u32 required-rights ^bool ancestor-revoked]
+  {:ensures {:enforces-rights (or (not %) (rights-subset required-rights (. cap :rights)))
+             :enforces-revocation (or (not %) (and (not ancestor-revoked)
+                                                   (>= (. cap :min-rev-epoch) (. (old s) :rev-epoch))))
+             :enforces-ttl (or (not %) (ttl-active-at (. cap :issued-ns) (. cap :expiry-ns) (. (old s) :now-ns)))
+             :unchanged-on-reject (or % (= (. s :redeemed-mesh-calls) (. (old s) :redeemed-mesh-calls)))}}
+  (if (not (rights-subset required-rights (. cap :rights)))
+    false
+    (if (not (revocation-epoch-ok (. cap :min-rev-epoch) (. s :rev-epoch) ancestor-revoked))
+      false
+      (if (not (ttl-active-at (. cap :issued-ns) (. cap :expiry-ns) (. s :now-ns)))
+        false
+        (if (< (. s :redeemed-mesh-calls) 1000000u64)
+          (do (set! (. s :redeemed-mesh-calls) (+ (. s :redeemed-mesh-calls) 1u64))
+              true)
+          false)))))
+
+(defn ^:total ^void mesh-tick [^(&mut BiogateMeshState) s ^u64 dt-ns]
+  {:requires {:dt-bounded (<= dt-ns 3600000000000u64)}
+   :ensures {:monotonic (>= (. s :now-ns) (. (old s) :now-ns))}}
+  (if (< (+ (. s :now-ns) dt-ns) MAX-CLOCK-NS)
+    (set! (. s :now-ns) (+ (. s :now-ns) dt-ns))
+    0u64))
+
+(defmachine SkargardMeshMachine
+  {:state BiogateMeshState
+   :init mesh-state-init
+   :invariant [mesh-state-inv]
+   :actions {:clear-cold-boot clear-cold-boot
+             :mint-root-mesh-cap mint-root-mesh-cap
+             :bump-revocation-epoch bump-revocation-epoch
+             :mesh-tick mesh-tick}
+   :domains {:mint-root-mesh-cap [[1 2 3 255]]
+             :bump-revocation-epoch [[1 2 5 10]]
+             :mesh-tick [[0 1000000000 60000000000]]}})
