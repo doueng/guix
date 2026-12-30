@@ -1,0 +1,326 @@
+#version 450
+// GLAS Prototype C — Vello-Style Apple AGX Compute Shader:
+//   Tiled Sparse-Strip Analytical Quadratic Bezier Glyph Rasterizer
+//   with Outline-Space Stem Darkening & Clearstem Polarity-Aware Coverage.
+//
+// Target: Apple M1 AGX (G13G) via Vulkan 1.2 / SPIR-V 1.5 (Mesa Asahi Honeykrisp)
+// Workgroup: 16x16 = 256 invocations = 8 Apple AGX 32-wide SIMD-groups.
+// Solves docs/archive/fonts.html (1.6x fractional-DPI blur + Linux thin stems) and
+// matches projects/segel/src/render/shaders.malm clearstem polarity curves directly on GPU.
+
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Quadratic Bezier curve segment in physical pixel coordinates (relative to tile origin).
+// TrueType `glyf` contours are native quadratic Beziers (no cubic approximation needed).
+struct QuadSeg {
+    vec2 p0;
+    vec2 p1;
+    vec2 p2;
+    vec2 pad; // 32-byte aligned for coalesced AGX vector loads
+};
+
+// One 16x16 sparse glyph tile emitted by GLAS's CPU/GPU coarse binning pass.
+struct GlyphTile {
+    ivec2 origin_px;       // Exact physical framebuffer pixel origin (already snapped at 1.6x)
+    uint  seg_offset;      // Offset into global QuadSeg buffer
+    uint  seg_count;       // Number of quadratic segments touching this tile
+    float backdrop;        // Pre-accumulated signed winding entering left edge of tile
+    float ppem_phys;       // Physical pixels-per-em (e.g. 15px * 1.6 = 24.0 ppem)
+    uint  fg_rgba8;        // Premultiplied/unpremultiplied sRGB foreground color (RGBA8)
+    uint  curve_mode;      // 0=stock, 1=coretext(1.8,0.25), 2=retina(1.35/0.92), 3=oled(1.45/0.90)
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer SegmentBuffer {
+    QuadSeg g_segs[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer TileBuffer {
+    GlyphTile g_tiles[];
+};
+
+// Direct physical scanout / compositor surface target (1:1 panel pixels, no 1px viewport squeeze).
+layout(set = 0, binding = 2, rgba8) uniform image2D u_target;
+
+layout(push_constant) uniform PushParams {
+    ivec2 u_fb_size;         // Physical framebuffer size (e.g. 2560 x 1600 on M1 Air eDP-1)
+    uint  u_tile_count;      // Total active sparse tiles in this dispatch
+    float u_stem_strength;   // Outline stem-darkening multiplier (1.0 = CoreText-matched default)
+};
+
+// Cooperative on-chip threadgroup cache (Apple AGX tile memory) for up to 64 segments/batch.
+// 64 * 24 bytes = 1,536 bytes of shared memory (fits cleanly inside AGX 32 KB threadgroup SRAM).
+const uint MAX_SHARED_SEGS = 64u;
+shared vec2 s_p0[MAX_SHARED_SEGS];
+shared vec2 s_p1[MAX_SHARED_SEGS];
+shared vec2 s_p2[MAX_SHARED_SEGS];
+
+// Unpack RGBA8 little-endian into normalized vec4.
+vec4 unpack_rgba8(uint c) {
+    return vec4(
+        float((c >>  0u) & 0xFFu),
+        float((c >>  8u) & 0xFFu),
+        float((c >> 16u) & 0xFFu),
+        float((c >> 24u) & 0xFFu)
+    ) * (1.0 / 255.0);
+}
+
+// Compute analytical stem-darkening horizontal/vertical dilation in physical pixels.
+// Following FreeType's CFF/autofit stem darkening & macOS CoreText weight perception:
+//   - Strongest at body text sizes (10..26 physical ppem, i.e. 6..16 CSS px @ 1.6x)
+//   - Smoothly tapers to 0.0 above 48 physical ppem so display headings stay geometrically pure.
+vec2 stem_darken_amount(float ppem_phys, float strength) {
+    if (strength <= 0.0 || ppem_phys >= 48.0) {
+        return vec2(0.0);
+    }
+    // Smooth piece-wise ramp matching FreeType stem darkening thresholds
+    float t = clamp((48.0 - ppem_phys) / (48.0 - 12.0), 0.0, 1.0);
+    float smooth_t = t * t * (3.0 - 2.0 * t);
+    // Horizontal dilation (~0.11 px per edge => +0.22 px total stem width ~ +10% ink at 22 ppem)
+    // Vertical dilation kept gentle (0.04 px) to preserve crisp baseline & x-height.
+    return vec2(0.115 * smooth_t * strength, 0.040 * smooth_t * strength);
+}
+
+// Evaluate quadratic Bezier B(t) = (1-t)^2 P0 + 2(1-t)t P1 + t^2 P2.
+vec2 eval_quad(vec2 p0, vec2 p1, vec2 p2, float t) {
+    float mt = 1.0 - t;
+    return (mt * mt) * p0 + (2.0 * mt * t) * p1 + (t * t) * p2;
+}
+
+// Evaluate quadratic Bezier derivative B'(t) = 2(1-t)(P1-P0) + 2t(P2-P1).
+vec2 eval_quad_deriv(vec2 p0, vec2 p1, vec2 p2, float t) {
+    return 2.0 * ((1.0 - t) * (p1 - p0) + t * (p2 - p1));
+}
+
+// Apply anisotropic outline-space stem darkening by shifting control points along outward normals.
+// TrueType clockwise outer contours have outward normal (+dy, -dx) in Y-down screen coordinates.
+void darken_quad_outline(inout vec2 p0, inout vec2 p1, inout vec2 p2, vec2 amount) {
+    if (amount.x <= 0.0 && amount.y <= 0.0) {
+        return;
+    }
+    vec2 t0 = p1 - p0;
+    vec2 t2 = p2 - p1;
+    vec2 tm = p2 - p0;
+
+    float l0 = length(t0);
+    float l2 = length(t2);
+    float lm = length(tm);
+
+    vec2 n0 = (l0 > 1e-5) ? vec2(t0.y, -t0.x) / l0 : vec2(0.0);
+    vec2 n2 = (l2 > 1e-5) ? vec2(t2.y, -t2.x) / l2 : vec2(0.0);
+    vec2 nm = (lm > 1e-5) ? vec2(tm.y, -tm.x) / lm : 0.5 * (n0 + n2);
+
+    p0 += n0 * amount;
+    p1 += nm * amount;
+    p2 += n2 * amount;
+}
+
+// Solve monotonic quadratic y(t) = target_y for t in [0, 1].
+// Uses numerically stable Citardauq formula when quadratic coefficient `a` is tiny.
+float solve_quad_t_for_y(float y0, float y1, float y2, float target_y) {
+    float a = y0 - 2.0 * y1 + y2;
+    float b = 2.0 * (y1 - y0);
+    float c = y0 - target_y;
+
+    if (abs(a) < 1e-5) {
+        return (abs(b) > 1e-6) ? clamp(-c / b, 0.0, 1.0) : 0.0;
+    }
+    float disc = max(b * b - 4.0 * a * c, 0.0);
+    float s = sqrt(disc);
+    // Select root in [0, 1] matching monotonic span direction
+    float r0 = (-b + s) / (2.0 * a);
+    float r1 = (-b - s) / (2.0 * a);
+    bool r0_ok = (r0 >= -1e-4 && r0 <= 1.0001);
+    bool r1_ok = (r1 >= -1e-4 && r1 <= 1.0001);
+    if (r0_ok && !r1_ok) return clamp(r0, 0.0, 1.0);
+    if (r1_ok && !r0_ok) return clamp(r1, 0.0, 1.0);
+    // Both roots near [0, 1]: pick the one closer to 0.5
+    return clamp((abs(r0 - 0.5) < abs(r1 - 0.5)) ? r0 : r1, 0.0, 1.0);
+}
+
+// Exact signed pixel-area contribution of a Y-monotone quadratic Bezier sub-arc
+// to unit pixel square [px, px+1] x [py, py+1].
+// Integrates horizontal ray winding from the left side of the pixel:
+//   - Pixels strictly right of the arc receive full signed `dy` winding.
+//   - Pixels crossed by the arc receive exact trapezoid area + Simpson parabolic curvature residual.
+float integrate_monotone_quad_pixel(vec2 p0, vec2 p1, vec2 p2, vec2 px) {
+    float ymin = min(p0.y, p2.y);
+    float ymax = max(p0.y, p2.y);
+
+    // Trivial vertical rejection against pixel row [px.y, px.y + 1]
+    if (ymax <= px.y || ymin >= px.y + 1.0) {
+        return 0.0;
+    }
+
+    // Clamp sub-arc to pixel row bounds [y_lo, y_hi] preserving traversal direction
+    float y_enter = clamp(p0.y, px.y, px.y + 1.0);
+    float y_exit  = clamp(p2.y, px.y, px.y + 1.0);
+    float dy = y_exit - y_enter;
+    if (abs(dy) < 1e-6) {
+        return 0.0;
+    }
+
+    float t0 = (y_enter == p0.y) ? 0.0 : solve_quad_t_for_y(p0.y, p1.y, p2.y, y_enter);
+    float t1 = (y_exit  == p2.y) ? 1.0 : solve_quad_t_for_y(p0.y, p1.y, p2.y, y_exit);
+    float tm = 0.5 * (t0 + t1);
+
+    float x0 = eval_quad(p0, p1, p2, t0).x;
+    float xm = eval_quad(p0, p1, p2, tm).x;
+    float x1 = eval_quad(p0, p1, p2, t1).x;
+
+    // Simpson's rule is EXACT for quadratic x(t) along linear-in-t y-spans:
+    //   avg_x = (x0 + 4*xm + x1) / 6
+    // Clamp each sample point into pixel column [px.x, px.x + 1] for exact partial coverage:
+    float c0 = clamp(x0 - px.x, 0.0, 1.0);
+    float cm = clamp(xm - px.x, 0.0, 1.0);
+    float c1 = clamp(x1 - px.x, 0.0, 1.0);
+
+    // Fraction of pixel width to the RIGHT of the curve is (1.0 - avg_clamped_x).
+    float avg_x_local = (c0 + 4.0 * cm + c1) * (1.0 / 6.0);
+    return dy * (1.0 - avg_x_local);
+}
+
+// Integrate a general (possibly Y-non-monotone) quadratic Bezier segment into pixel `px`
+// by splitting analytically at its Y-extremum (de Casteljau split at t_crit).
+float integrate_quad_pixel(vec2 p0, vec2 p1, vec2 p2, vec2 px) {
+    float denom = p0.y - 2.0 * p1.y + p2.y;
+    if (abs(denom) > 1e-6) {
+        float t_crit = (p0.y - p1.y) / denom;
+        if (t_crit > 1e-4 && t_crit < 0.9999) {
+            // Exact de Casteljau subdivision at t_crit into two Y-monotone quadratics
+            vec2 q0 = mix(p0, p1, t_crit);
+            vec2 q1 = mix(p1, p2, t_crit);
+            vec2 split_pt = mix(q0, q1, t_crit);
+            return integrate_monotone_quad_pixel(p0, q0, split_pt, px)
+                 + integrate_monotone_quad_pixel(split_pt, q1, p2, px);
+        }
+    }
+    return integrate_monotone_quad_pixel(p0, p1, p2, px);
+}
+
+// Clearstem polarity-aware linear-light / perceptual glyph coverage curve.
+// Mirrors projects/segel/src/render/shaders.malm (`glyph-coverage`) bit-for-bit on GPU.
+float gamma_to_linear(float gamma, float c) {
+    float x = clamp(c, 0.0, 1.0);
+    if (x <= 0.0) return 0.0;
+    if (x >= 1.0) return 1.0;
+    if (gamma <= 0.0) {
+        return (x <= 0.04045) ? (x / 12.92) : pow((x + 0.055) / 1.055, 2.4);
+    }
+    return pow(x, gamma);
+}
+
+float gamma_from_linear(float gamma, float y) {
+    float x = clamp(y, 0.0, 1.0);
+    if (x <= 0.0) return 0.0;
+    if (x >= 1.0) return 1.0;
+    if (gamma <= 0.0) {
+        return (x <= 0.0031308) ? (x * 12.92) : (1.055 * pow(x, 1.0 / 2.4) - 0.055);
+    }
+    return pow(x, 1.0 / gamma);
+}
+
+float apply_clearstem_coverage(float raw_cov, vec3 fg_srgb, uint mode) {
+    float a = clamp(raw_cov, 0.0, 1.0);
+    if (mode == 0u || a <= 0.0 || a >= 1.0) {
+        return a;
+    }
+    float y_lin = 0.2126 * gamma_to_linear(0.0, fg_srgb.r)
+                + 0.7152 * gamma_to_linear(0.0, fg_srgb.g)
+                + 0.0722 * gamma_to_linear(0.0, fg_srgb.b);
+    float luma = gamma_from_linear(0.0, y_lin);
+
+    if (mode == 1u) {
+        // CoreText / Skia SkMaskGamma linear-light (gamma 1.8, contrast 0.25)
+        float src = luma;
+        float dst = 1.0 - src;
+        float lin_src = gamma_to_linear(1.8, src);
+        float lin_dst = gamma_to_linear(1.8, dst);
+        float adj_contrast = 0.25 * lin_dst;
+        float srca = a + (1.0 - a) * adj_contrast * a;
+        float span = src - dst;
+        if (abs(span) >= (1.0 / 256.0)) {
+            float lin_out = clamp(lin_dst + (lin_src - lin_dst) * srca, 0.0, 1.0);
+            float srgb_out = gamma_from_linear(1.8, lin_out);
+            return clamp((srgb_out - dst) / span, 0.0, 1.0);
+        }
+        return clamp(srca, 0.0, 1.0);
+    }
+
+    // Perceptual polarity curves: mode 2 = retina (1.35 / 0.92), mode 3 = oled (1.45 / 0.90)
+    float p_dark  = (mode == 2u) ? 1.35 : 1.45;
+    float p_light = (mode == 2u) ? 0.92 : 0.90;
+    float g = mix(p_dark, p_light, luma);
+    return clamp(pow(a, 1.0 / g), 0.0, 1.0);
+}
+
+void main() {
+    uint tile_idx = gl_WorkGroupID.x;
+    if (tile_idx >= u_tile_count) {
+        return;
+    }
+
+    GlyphTile tile = g_tiles[tile_idx];
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    uint flat_id = gl_LocalInvocationIndex;
+    vec2 local_px = vec2(lid);
+    vec2 stem_amt = stem_darken_amount(tile.ppem_phys, u_stem_strength);
+
+    // Initialize signed area with sparse-strip backdrop winding entering tile's left edge
+    float winding = tile.backdrop;
+
+    // Stream quadratic segments touching this tile in 64-segment shared-memory batches
+    for (uint batch = 0u; batch < tile.seg_count; batch += MAX_SHARED_SEGS) {
+        uint count = min(MAX_SHARED_SEGS, tile.seg_count - batch);
+
+        if (flat_id < count) {
+            QuadSeg seg = g_segs[tile.seg_offset + batch + flat_id];
+            vec2 p0 = seg.p0;
+            vec2 p1 = seg.p1;
+            vec2 p2 = seg.p2;
+            darken_quad_outline(p0, p1, p2, stem_amt);
+            s_p0[flat_id] = p0;
+            s_p1[flat_id] = p1;
+            s_p2[flat_id] = p2;
+        }
+
+        memoryBarrierShared();
+        barrier();
+
+        for (uint i = 0u; i < count; ++i) {
+            winding += integrate_quad_pixel(s_p0[i], s_p1[i], s_p2[i], local_px);
+        }
+
+        barrier();
+    }
+
+    ivec2 dst_px = tile.origin_px + lid;
+    if (dst_px.x < 0 || dst_px.y < 0 || dst_px.x >= u_fb_size.x || dst_px.y >= u_fb_size.y) {
+        return;
+    }
+
+    // Non-zero winding rule -> analytical coverage in [0, 1]
+    float raw_cov = clamp(abs(winding), 0.0, 1.0);
+    if (raw_cov <= (0.5 / 255.0)) {
+        return;
+    }
+
+    vec4 fg = unpack_rgba8(tile.fg_rgba8);
+    float cov = apply_clearstem_coverage(raw_cov, fg.rgb, tile.curve_mode);
+    float alpha = cov * fg.a;
+
+    // Linear-light Porter-Duff SrcOver blend directly onto physical 1:1 scanout surface
+    vec4 dst = imageLoad(u_target, dst_px);
+    vec3 fg_lin  = vec3(gamma_to_linear(0.0, fg.r),  gamma_to_linear(0.0, fg.g),  gamma_to_linear(0.0, fg.b));
+    vec3 dst_lin = vec3(gamma_to_linear(0.0, dst.r), gamma_to_linear(0.0, dst.g), gamma_to_linear(0.0, dst.b));
+    vec3 out_lin = mix(dst_lin, fg_lin, alpha);
+    vec3 out_srgb = vec3(
+        gamma_from_linear(0.0, out_lin.r),
+        gamma_from_linear(0.0, out_lin.g),
+        gamma_from_linear(0.0, out_lin.b)
+    );
+    float out_a = alpha + dst.a * (1.0 - alpha);
+
+    imageStore(u_target, dst_px, vec4(out_srgb, out_a));
+}

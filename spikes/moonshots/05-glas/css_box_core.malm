@@ -1,0 +1,455 @@
+;; GLAS Prototype A — Cassius-Inspired Z3-Verified CSS Block + Flexbox Layout Core
+;; Fixed-point coordinate system: 1/64 CSS px (FX_SCALE = 64), matching Chromium LayoutUnit.
+;; Verified modularly (per-container / per-step Cassius decomposition) with Z3 via Malm.
+
+(defconst ^i32 FX-SCALE 64i32)
+(defconst ^i32 MAX-DIM 2097152i32)      ;; 32,768 px in 1/64 px
+(defconst ^i32 MAX-COORD 16777216i32)   ;; 262,144 px in 1/64 px
+(defconst ^i32 MAX-INSET 65536i32)      ;; 1,024 px in 1/64 px (padding/margin/gap)
+(defconst ^i32 MAX-GROW 1000i32)        ;; flex-grow weight (scaled x100, e.g. 1.0 = 100)
+(defconst ^i32 MAX-TOTAL-GROW 65536i32) ;; sum of flex-grow weights in one flex line
+(defconst ^usize MAX-CHILDREN 64usize)
+
+(defenum Display u8 [:block :flex-row :flex-col :flex-row-wrap :inline-block :none])
+
+;; Verified geometric rectangle: always non-negative dimensions, overflow-free endpoints.
+(defstruct LayoutBox
+  [^i32 x
+   ^i32 y
+   ^i32 w
+   ^i32 h]
+  {:invariant [(>= x 0i32) (<= x MAX-COORD)
+               (>= y 0i32) (<= y MAX-COORD)
+               (>= w 0i32) (<= w MAX-DIM)
+               (>= h 0i32) (<= h MAX-DIM)
+               (<= (+ x w) (+ MAX-COORD MAX-DIM))
+               (<= (+ y h) (+ MAX-COORD MAX-DIM))]
+   :defaults {:x 0i32 :y 0i32 :w 0i32 :h 0i32}})
+
+;; Verified padding / margin insets (non-negative, bounded).
+(defstruct Insets
+  [^i32 top
+   ^i32 right
+   ^i32 bottom
+   ^i32 left]
+  {:invariant [(>= top 0i32) (<= top MAX-INSET)
+               (>= right 0i32) (<= right MAX-INSET)
+               (>= bottom 0i32) (<= bottom MAX-INSET)
+               (>= left 0i32) (<= left MAX-INSET)]
+   :defaults {:top 0i32 :right 0i32 :bottom 0i32 :left 0i32}})
+
+;; Verified CSS box style specification for a child element.
+;; Explicit width/height = -1 means `auto`. max-w/max-h = MAX-DIM means `none`.
+(defstruct ChildSpec
+  [^Display display
+   ^i32 explicit-w
+   ^i32 explicit-h
+   ^i32 min-w
+   ^i32 max-w
+   ^i32 min-h
+   ^i32 max-h
+   ^i32 flex-grow
+   ^i32 intrinsic-w
+   ^i32 intrinsic-h
+   ^Insets margin]
+  {:invariant [(>= explicit-w -1i32) (<= explicit-w MAX-DIM)
+               (>= explicit-h -1i32) (<= explicit-h MAX-DIM)
+               (>= min-w 0i32) (<= min-w MAX-DIM)
+               (>= max-w 0i32) (<= max-w MAX-DIM)
+               (>= min-h 0i32) (<= min-h MAX-DIM)
+               (>= max-h 0i32) (<= max-h MAX-DIM)
+               (>= flex-grow 0i32) (<= flex-grow MAX-GROW)
+               (>= intrinsic-w 0i32) (<= intrinsic-w MAX-DIM)
+               (>= intrinsic-h 0i32) (<= intrinsic-h MAX-DIM)]
+   :defaults {:display :block
+              :explicit-w -1i32 :explicit-h -1i32
+              :min-w 0i32 :max-w MAX-DIM
+              :min-h 0i32 :max-h MAX-DIM
+              :flex-grow 0i32
+              :intrinsic-w 0i32 :intrinsic-h 0i32
+              :margin (Insets 0i32 0i32 0i32 0i32)}})
+
+;; Running cursor state for a Flex-Row (with optional line wrapping).
+;; Keeping line-x <= MAX-COORD ensures min(raw-x, MAX-COORD) >= line-x unconditionally.
+(defstruct FlexRowCursor
+  [^i32 line-x
+   ^i32 line-y
+   ^i32 line-h
+   ^i32 max-right
+   ^i32 items-on-line]
+  {:invariant [(>= line-x 0i32) (<= line-x MAX-COORD)
+               (>= line-y 0i32) (<= line-y MAX-COORD)
+               (>= line-h 0i32) (<= line-h MAX-DIM)
+               (>= max-right 0i32) (<= max-right MAX-COORD)
+               (>= items-on-line 0i32) (<= items-on-line 100000i32)]
+   :defaults {:line-x 0i32 :line-y 0i32 :line-h 0i32 :max-right 0i32 :items-on-line 0i32}})
+
+;; Result of laying out one child inside a Flex-Row container.
+(defstruct FlexStepResult
+  [^LayoutBox box
+   ^FlexRowCursor cursor
+   ^bool wrapped
+   ^bool fits-parent])
+
+;; Result of laying out one block or Flex-Column child.
+(defstruct BlockStepResult
+  [^LayoutBox box
+   ^i32 next-y
+   ^bool fits-parent]
+  {:invariant [(>= next-y 0i32) (<= next-y MAX-COORD)]})
+
+;; 1. Clamping primitive: CSS min/max constraint resolution (min wins over max per CSS 2.1 §10.4).
+(defn ^:total ^:opaque ^i32 clamp-size [^i32 raw ^i32 min-v ^i32 max-v]
+  {:requires {:raw-bounded (and (>= raw -16777216i32) (<= raw 16777216i32))
+              :min-valid (and (>= min-v 0i32) (<= min-v MAX-DIM))
+              :max-valid (and (>= max-v 0i32) (<= max-v MAX-DIM))}
+   :ensures {:non-negative (>= % 0i32)
+             :within-max-dim (<= % MAX-DIM)
+             :respects-min (>= % min-v)
+             :respects-max-when-ordered (or (> min-v max-v) (<= % max-v))}}
+  (let [clamped-nonneg (if (< raw 0i32) 0i32 (if (> raw MAX-DIM) MAX-DIM raw))
+        after-max (if (> clamped-nonneg max-v) max-v clamped-nonneg)]
+    (if (< after-max min-v) min-v after-max)))
+
+;; 2. Container content-box derivation from border-box minus padding.
+;;    Proves: non-negative w/h, zero overflow, and strict containment inside parent border-box.
+(defn ^:total ^:opaque ^LayoutBox resolve-content-box [^LayoutBox parent ^Insets pad]
+  {:ensures {:non-neg-w (>= (. % :w) 0i32)
+             :non-neg-h (>= (. % :h) 0i32)
+             :left-contained (>= (. % :x) (. parent :x))
+             :top-contained (>= (. % :y) (. parent :y))
+             :right-contained (<= (+ (. % :x) (. % :w)) (+ (. parent :x) (. parent :w)))
+             :bottom-contained (<= (+ (. % :y) (. % :h)) (+ (. parent :y) (. parent :h)))}}
+  (let [pad-h (+ (. pad :left) (. pad :right))
+        pad-v (+ (. pad :top) (. pad :bottom))
+        cw (if (> (. parent :w) pad-h) (- (. parent :w) pad-h) 0i32)
+        ch (if (> (. parent :h) pad-v) (- (. parent :h) pad-v) 0i32)
+        cx (if (> (. parent :w) pad-h)
+             (+ (. parent :x) (. pad :left))
+             (. parent :x))
+        cy (if (> (. parent :h) pad-v)
+             (+ (. parent :y) (. pad :top))
+             (. parent :y))
+        safe-cx (if (> cx MAX-COORD) MAX-COORD cx)
+        safe-cy (if (> cy MAX-COORD) MAX-COORD cy)]
+    (LayoutBox safe-cx safe-cy cw ch)))
+
+;; 3. Exact proportional flex-grow allocation for a single item (fixed-point, zero div-by-zero).
+;;    Proves: share in [0, free-space] whenever 0 <= grow <= total-grow and total-grow > 0.
+(defn ^:total ^:opaque ^i32 flex-grow-share [^i32 free-space ^i32 grow ^i32 total-grow]
+  {:requires {:free-bounded (and (>= free-space 0i32) (<= free-space MAX-DIM))
+              :grow-bounded (and (>= grow 0i32) (<= grow MAX-GROW))
+              :total-bounded (and (>= total-grow 0i32) (<= total-grow MAX-TOTAL-GROW))}
+   :ensures {:non-negative (>= % 0i32)
+             :bounded-by-free (<= % free-space)
+             :zero-when-no-grow (or (and (> free-space 0i32) (> grow 0i32) (> total-grow 0i32))
+                                    (= % 0i32))}}
+  (if (or (<= free-space 0i32) (<= grow 0i32) (<= total-grow 0i32))
+    0i32
+    (if (>= grow total-grow)
+      free-space
+      ;; free-space <= 2,097,152 and grow <= 1,000 => product <= 2,097,152,000 < i32::MAX (2,147,483,647)
+      (let [num (* free-space grow)
+            q (quot num total-grow)]
+        (if (< q 0i32) 0i32 (if (> q free-space) free-space q))))))
+
+;; 4. CSS Block child layout step (vertical normal flow).
+;;    Proves: non-negative dims, vertical non-overlap, horizontal containment when fitting.
+(defn ^:total ^:opaque ^BlockStepResult layout-block-child
+  [^LayoutBox content ^i32 cursor-y ^ChildSpec spec]
+  {:requires {:cursor-valid (and (>= cursor-y (. content :y)) (<= cursor-y MAX-COORD))}
+   :ensures {:non-neg-dims (and (>= (. (. % :box) :w) 0i32) (>= (. (. % :box) :h) 0i32))
+             :no-vertical-overlap (>= (. (. % :box) :y) cursor-y)
+             :y-advance-bounded (<= (. (. % :box) :y) (+ cursor-y MAX-INSET))
+             :cursor-monotone (>= (. % :next-y) cursor-y)
+             :cursor-clears-child (or (> (+ (. (. % :box) :y) (. (. % :box) :h)) MAX-COORD)
+                                      (>= (. % :next-y) (+ (. (. % :box) :y) (. (. % :box) :h))))
+             :left-contained (>= (. (. % :box) :x) (. content :x))
+             :parent-contained-when-fits
+               (or (not (. % :fits-parent))
+                   (<= (+ (. (. % :box) :x) (. (. % :box) :w))
+                       (+ (. content :x) (. content :w))))}}
+  (if (= (. spec :display) :none)
+    (BlockStepResult (LayoutBox (. content :x) cursor-y 0i32 0i32) cursor-y true)
+    (let [m (. spec :margin)
+          mh (+ (. m :left) (. m :right))
+          avail-w (if (> (. content :w) mh) (- (. content :w) mh) 0i32)
+          raw-w (if (>= (. spec :explicit-w) 0i32) (. spec :explicit-w) avail-w)
+          w (clamp-size raw-w (. spec :min-w) (. spec :max-w))
+          raw-h (if (>= (. spec :explicit-h) 0i32) (. spec :explicit-h) (. spec :intrinsic-h))
+          h (clamp-size raw-h (. spec :min-h) (. spec :max-h))
+          raw-x (+ (. content :x) (. m :left))
+          x (if (> raw-x MAX-COORD) MAX-COORD raw-x)
+          raw-y (+ cursor-y (. m :top))
+          y (if (> raw-y MAX-COORD) MAX-COORD raw-y)
+          fits (and (<= (+ x w) (+ (. content :x) (. content :w)))
+                    (<= (+ raw-x w) (+ (. content :x) (. content :w))))
+          end-y (+ (+ y h) (. m :bottom))
+          next-y (if (> end-y MAX-COORD) MAX-COORD end-y)]
+      (BlockStepResult (LayoutBox x y w h) next-y fits))))
+
+;; 5. CSS Flexbox Column child layout step (vertical main axis with flex-grow & gap).
+(defn ^:total ^:opaque ^BlockStepResult layout-flex-col-step
+  [^LayoutBox content ^i32 cursor-y ^ChildSpec spec ^i32 extra-grow-h ^i32 gap ^bool has-prev]
+  {:requires {:cursor-valid (and (>= cursor-y (. content :y)) (<= cursor-y MAX-COORD))
+              :grow-bounded (and (>= extra-grow-h 0i32) (<= extra-grow-h MAX-DIM))
+              :gap-bounded (and (>= gap 0i32) (<= gap MAX-INSET))}
+   :ensures {:non-neg-dims (and (>= (. (. % :box) :w) 0i32) (>= (. (. % :box) :h) 0i32))
+             :no-vertical-overlap (>= (. (. % :box) :y) cursor-y)
+             :cursor-monotone (>= (. % :next-y) cursor-y)
+             :cursor-clears-child (or (> (+ (. (. % :box) :y) (. (. % :box) :h)) MAX-COORD)
+                                      (>= (. % :next-y) (+ (. (. % :box) :y) (. (. % :box) :h))))
+             :left-contained (>= (. (. % :box) :x) (. content :x))
+             :parent-contained-when-fits
+               (or (not (. % :fits-parent))
+                   (<= (+ (. (. % :box) :x) (. (. % :box) :w))
+                       (+ (. content :x) (. content :w))))}}
+  (if (= (. spec :display) :none)
+    (BlockStepResult (LayoutBox (. content :x) cursor-y 0i32 0i32) cursor-y true)
+    (let [m (. spec :margin)
+          mh (+ (. m :left) (. m :right))
+          avail-w (if (> (. content :w) mh) (- (. content :w) mh) 0i32)
+          raw-w (if (>= (. spec :explicit-w) 0i32) (. spec :explicit-w) avail-w)
+          w (clamp-size raw-w (. spec :min-w) (. spec :max-w))
+          base-h (if (>= (. spec :explicit-h) 0i32) (. spec :explicit-h) (. spec :intrinsic-h))
+          h (clamp-size (+ base-h extra-grow-h) (. spec :min-h) (. spec :max-h))
+          item-gap (if has-prev gap 0i32)
+          raw-x (+ (. content :x) (. m :left))
+          x (if (> raw-x MAX-COORD) MAX-COORD raw-x)
+          raw-y (+ (+ cursor-y item-gap) (. m :top))
+          y (if (> raw-y MAX-COORD) MAX-COORD raw-y)
+          fits (and (<= (+ x w) (+ (. content :x) (. content :w)))
+                    (<= (+ raw-x w) (+ (. content :x) (. content :w))))
+          end-y (+ (+ y h) (. m :bottom))
+          next-y (if (> end-y MAX-COORD) MAX-COORD end-y)]
+      (BlockStepResult (LayoutBox x y w h) next-y fits))))
+
+;; 6. CSS Flexbox Row single-item placement with line-wrapping & gap.
+;;    Proves:
+;;      - non-negative dimensions
+;;      - sibling non-overlap along main axis (X) when on same line: box.x >= cur.line-x
+;;      - cross-axis non-overlap (Y) when wrapping: box.y >= cur.line-y + cur.line-h
+;;      - parent containment along X whenever fits-parent is true
+;;      - cursor stays within content bounds (enabling O(1) inductive container proof!)
+(defn ^:total ^:opaque ^FlexStepResult layout-flex-row-step
+  [^LayoutBox content ^FlexRowCursor cur ^ChildSpec spec ^i32 extra-grow-w ^i32 gap ^bool allow-wrap]
+  {:requires {:grow-bounded (and (>= extra-grow-w 0i32) (<= extra-grow-w MAX-DIM))
+              :gap-bounded (and (>= gap 0i32) (<= gap MAX-INSET))
+              :cursor-in-content (and (>= (. cur :line-x) (. content :x))
+                                      (>= (. cur :line-y) (. content :y)))}
+   :ensures {:non-neg-dims (and (>= (. (. % :box) :w) 0i32) (>= (. (. % :box) :h) 0i32))
+             :left-contained (>= (. (. % :box) :x) (. content :x))
+             :top-contained (>= (. (. % :box) :y) (. content :y))
+             :not-wrapped-when-disallowed (or allow-wrap (not (. % :wrapped)))
+             :main-axis-non-overlap (or (. % :wrapped)
+                                        (>= (. (. % :box) :x) (. cur :line-x)))
+             :x-advance-bounded (or (. % :wrapped)
+                                    (<= (. (. % :box) :x) (+ (. cur :line-x) (+ MAX-INSET MAX-INSET))))
+             :wrap-line-non-overlap (or (not (. % :wrapped))
+                                        (> (+ (. cur :line-y) (. cur :line-h)) MAX-COORD)
+                                        (>= (. (. % :box) :y) (+ (. cur :line-y) (. cur :line-h))))
+             :parent-contained-when-fits
+               (or (not (. % :fits-parent))
+                   (<= (+ (. (. % :box) :x) (. (. % :box) :w))
+                       (+ (. content :x) (. content :w))))
+             :cursor-in-content-x (>= (. (. % :cursor) :line-x) (. content :x))
+             :cursor-in-content-y (>= (. (. % :cursor) :line-y) (. content :y))
+             :cursor-clears-box-x
+               (or (> (+ (. (. % :box) :x) (. (. % :box) :w)) MAX-COORD)
+                   (>= (. (. % :cursor) :line-x) (+ (. (. % :box) :x) (. (. % :box) :w))))}}
+  (if (= (. spec :display) :none)
+    (FlexStepResult (LayoutBox (. cur :line-x) (. cur :line-y) 0i32 0i32)
+                    cur
+                    false
+                    (<= (. cur :line-x) (+ (. content :x) (. content :w))))
+    (let [m (. spec :margin)
+          base-w (if (>= (. spec :explicit-w) 0i32) (. spec :explicit-w) (. spec :intrinsic-w))
+          w (clamp-size (+ base-w extra-grow-w) (. spec :min-w) (. spec :max-w))
+          base-h (if (>= (. spec :explicit-h) 0i32) (. spec :explicit-h) (. spec :intrinsic-h))
+          h (clamp-size base-h (. spec :min-h) (. spec :max-h))
+          item-gap (if (> (. cur :items-on-line) 0i32) gap 0i32)
+          cand-x (+ (+ (. cur :line-x) item-gap) (. m :left))
+          cand-right (+ (+ cand-x w) (. m :right))
+          parent-right (+ (. content :x) (. content :w))
+          should-wrap (and allow-wrap
+                           (> (. cur :items-on-line) 0i32)
+                           (> cand-right parent-right))
+          raw-y (if should-wrap
+                  (+ (+ (+ (. cur :line-y) (. cur :line-h)) gap) (. m :top))
+                  (+ (. cur :line-y) (. m :top)))
+          y (if (> raw-y MAX-COORD) MAX-COORD raw-y)
+          raw-x (if should-wrap
+                  (+ (. content :x) (. m :left))
+                  cand-x)
+          x (if (> raw-x MAX-COORD) MAX-COORD raw-x)
+          box (LayoutBox x y w h)
+          fits (and (<= (+ x w) parent-right)
+                    (<= (+ raw-x w) parent-right))
+          outer-h (+ (+ (. m :top) h) (. m :bottom))
+          clamped-outer-h (if (> outer-h MAX-DIM) MAX-DIM outer-h)
+          new-line-y (if should-wrap
+                       (let [ny (+ (+ (. cur :line-y) (. cur :line-h)) gap)]
+                         (if (> ny MAX-COORD) MAX-COORD ny))
+                       (. cur :line-y))
+          new-line-h (if should-wrap
+                       clamped-outer-h
+                       (if (> clamped-outer-h (. cur :line-h)) clamped-outer-h (. cur :line-h)))
+          raw-next-x (+ (+ x w) (. m :right))
+          next-x (if (> raw-next-x MAX-COORD) MAX-COORD raw-next-x)
+          next-max-r (if (> next-x (. cur :max-right)) next-x (. cur :max-right))
+          next-items (if should-wrap
+                       1i32
+                       (if (< (. cur :items-on-line) 100000i32) (+ (. cur :items-on-line) 1i32) 100000i32))
+          next-cur (FlexRowCursor next-x new-line-y new-line-h next-max-r next-items)]
+      (FlexStepResult box next-cur should-wrap fits))))
+
+;; 7. Inductive full-container Block Stack Layout (arbitrary child count via 1-step invariant).
+(defarray ChildSpecArr 64 ChildSpec)
+(defarray LayoutBoxArr 64 LayoutBox)
+
+(defstruct ContainerLayoutResult
+  [^LayoutBoxArr boxes
+   ^usize count
+   ^i32 used-height
+   ^bool all-contained]
+  {:invariant [(<= count MAX-CHILDREN)
+               (>= used-height 0i32) (<= used-height MAX-COORD)]})
+
+(defn ^:total ^ContainerLayoutResult layout-block-container
+  [^LayoutBox container ^Insets pad ^ChildSpecArr specs ^usize n]
+  {:requires {:count-valid (<= n MAX-CHILDREN)}
+   :ensures {:count-preserved (= (. % :count) n)
+             :non-neg-height (>= (. % :used-height) 0i32)}}
+  (let [content (resolve-content-box container pad)
+        init-boxes (array-repeat LayoutBoxArr (LayoutBox 0i32 0i32 0i32 0i32))]
+    (loop [^usize i 0usize
+           ^i32 cy (. content :y)
+           ^LayoutBoxArr out init-boxes
+           ^bool all-ok true]
+      {:invariant {:idx-bound (<= i n)
+                   :cy-lower (>= cy (. content :y))
+                   :cy-upper (<= cy MAX-COORD)}
+       :variant (- n i)}
+      (if (< i n)
+        (let [step (layout-block-child content cy (aget specs i))
+              next-out (aset out i (. step :box))]
+          (recur (+ i 1usize)
+                 (. step :next-y)
+                 next-out
+                 (and all-ok (. step :fits-parent))))
+        (let [used (- cy (. content :y))]
+          (ContainerLayoutResult out n used all-ok))))))
+
+;; 8. Inductive Flex-Row Container Layout with two-pass flex-grow distribution + wrapping.
+(defn ^:total ^ContainerLayoutResult layout-flex-row-container
+  [^LayoutBox container ^Insets pad ^ChildSpecArr specs ^usize n ^i32 gap ^bool allow-wrap]
+  {:requires {:count-valid (<= n MAX-CHILDREN)
+              :gap-valid (and (>= gap 0i32) (<= gap MAX-INSET))}
+   :ensures {:count-preserved (= (. % :count) n)
+             :non-neg-height (>= (. % :used-height) 0i32)}}
+  (let [content (resolve-content-box container pad)
+        init-boxes (array-repeat LayoutBoxArr (LayoutBox 0i32 0i32 0i32 0i32))]
+    ;; Pass 1: total basis width and total flex-grow weight (inductive loops)
+    (let [total-grow
+          (loop [^usize i 0usize ^i32 tg 0i32]
+            {:invariant {:i-bound (<= i n)
+                         :tg-nonneg (>= tg 0i32)
+                         :tg-upper (<= tg MAX-TOTAL-GROW)}
+             :variant (- n i)}
+            (if (< i n)
+              (let [sp (aget specs i)
+                    g (if (= (. sp :display) :none) 0i32 (. sp :flex-grow))
+                    sum-g (+ tg g)
+                    clamped-g (if (> sum-g MAX-TOTAL-GROW) MAX-TOTAL-GROW sum-g)]
+                (recur (+ i 1usize) clamped-g))
+              tg))
+          total-basis
+          (loop [^usize i 0usize ^i32 tb 0i32 ^i32 vis 0i32]
+            {:invariant {:i-bound (<= i n)
+                         :tb-nonneg (>= tb 0i32)
+                         :tb-upper (<= tb MAX-COORD)
+                         :vis-nonneg (>= vis 0i32)
+                         :vis-upper (<= vis 64i32)}
+             :variant (- n i)}
+            (if (< i n)
+              (let [sp (aget specs i)]
+                (if (= (. sp :display) :none)
+                  (recur (+ i 1usize) tb vis)
+                  (let [m (. sp :margin)
+                        bw (if (>= (. sp :explicit-w) 0i32) (. sp :explicit-w) (. sp :intrinsic-w))
+                        cw (clamp-size bw (. sp :min-w) (. sp :max-w))
+                        add-gap (if (> vis 0i32) gap 0i32)
+                        item-span (+ (+ (+ cw (. m :left)) (. m :right)) add-gap)
+                        next-tb (+ tb item-span)
+                        clamped-tb (if (> next-tb MAX-COORD) MAX-COORD next-tb)
+                        next-vis (if (< vis 64i32) (+ vis 1i32) 64i32)]
+                    (recur (+ i 1usize) clamped-tb next-vis))))
+              tb))
+          free-space (if (and (not allow-wrap) (> (. content :w) total-basis))
+                       (- (. content :w) total-basis)
+                       0i32)
+          init-cur (FlexRowCursor (. content :x) (. content :y) 0i32 (. content :x) 0i32)]
+      ;; Pass 2: distribute flex-grow share & place each item via verified layout-flex-row-step
+      (loop [^usize i 0usize
+             ^FlexRowCursor cur init-cur
+             ^LayoutBoxArr out init-boxes
+             ^bool all-ok true]
+        {:invariant {:i-bound (<= i n)
+                     :cur-x-valid (>= (. cur :line-x) (. content :x))
+                     :cur-y-valid (>= (. cur :line-y) (. content :y))}
+         :variant (- n i)}
+        (if (< i n)
+          (let [sp (aget specs i)
+                extra (if (and (> free-space 0i32) (> total-grow 0i32))
+                        (flex-grow-share free-space (. sp :flex-grow) total-grow)
+                        0i32)
+                step (layout-flex-row-step content cur sp extra gap allow-wrap)
+                next-out (aset out i (. step :box))]
+            (recur (+ i 1usize)
+                   (. step :cursor)
+                   next-out
+                   (and all-ok (. step :fits-parent))))
+          (let [raw-h (+ (- (. cur :line-y) (. content :y)) (. cur :line-h))
+                used-h (if (> raw-h MAX-COORD) MAX-COORD raw-h)]
+            (ContainerLayoutResult out n used-h all-ok)))))))
+
+;; 9. Pairwise sibling non-overlap theorem (Cassius relational check for adjacent flex-row items):
+;;    Proves child[1].x >= child[0].x + child[0].w and parent containment when fitting.
+(defn ^:total ^bool prove-adjacent-flex-non-overlap
+  [^LayoutBox content ^FlexRowCursor cur0 ^ChildSpec s0 ^ChildSpec s1 ^i32 g0 ^i32 g1 ^i32 gap]
+  {:requires {:g0-valid (and (>= g0 0i32) (<= g0 MAX-DIM))
+              :g1-valid (and (>= g1 0i32) (<= g1 MAX-DIM))
+              :gap-valid (and (>= gap 0i32) (<= gap MAX-INSET))
+              :cur-valid (and (>= (. cur0 :line-x) (. content :x))
+                              (>= (. cur0 :line-y) (. content :y)))
+              :no-coord-sat (<= (+ (. cur0 :line-x) (+ MAX-DIM (+ MAX-INSET MAX-INSET))) MAX-COORD)}
+   :ensures {:always-holds %}}
+  (let [r0 (layout-flex-row-step content cur0 s0 g0 gap false)
+        b0 (. r0 :box)
+        c1 (. r0 :cursor)
+        r1 (layout-flex-row-step content c1 s1 g1 gap false)
+        b1 (. r1 :box)]
+    (and (>= (. b0 :w) 0i32)
+         (>= (. b1 :w) 0i32)
+         (>= (. b1 :x) (+ (. b0 :x) (. b0 :w)))
+         (or (not (. r0 :fits-parent))
+             (<= (+ (. b0 :x) (. b0 :w)) (+ (. content :x) (. content :w))))
+         (or (not (. r1 :fits-parent))
+             (<= (+ (. b1 :x) (. b1 :w)) (+ (. content :x) (. content :w)))))))
+
+;; 10. Pairwise block sibling non-overlap theorem (vertical flow):
+;;     Proves child[1].y >= child[0].y + child[0].h and non-negative dims.
+(defn ^:total ^bool prove-adjacent-block-non-overlap
+  [^LayoutBox content ^i32 cy0 ^ChildSpec s0 ^ChildSpec s1]
+  {:requires {:cy-valid (and (>= cy0 (. content :y))
+                             (<= cy0 (- MAX-COORD (+ MAX-DIM MAX-INSET))))}
+   :ensures {:always-holds %}}
+  (let [r0 (layout-block-child content cy0 s0)
+        b0 (. r0 :box)
+        r1 (layout-block-child content (. r0 :next-y) s1)
+        b1 (. r1 :box)]
+    (and (>= (. b0 :w) 0i32)
+         (>= (. b0 :h) 0i32)
+         (>= (. b1 :w) 0i32)
+         (>= (. b1 :h) 0i32)
+         (>= (. b1 :y) (+ (. b0 :y) (. b0 :h))))))

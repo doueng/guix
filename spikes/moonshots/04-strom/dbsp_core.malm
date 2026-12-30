@@ -1,0 +1,304 @@
+;; STRÖM (Project 4) — Z3-Verified DBSP Z-Set Algebra & Bounded Window Core
+;;
+;; Proves:
+;;   1. Abelian group laws on bounded Z-set weights (commutativity, associativity,
+;;      identity, additive inverse) + overflow-free saturating arithmetic.
+;;   2. Exact Fundamental Theorem of DBSP on stream steps: D(I(s)) == s and I(D(s)) == s,
+;;      linear invariance, bilinear incremental join delta formula, and time-travel
+;;      inverse round-trip equivalence.
+;;   3. Non-monotonic distinct_delta, threshold_delta, and TMS justification support_delta
+;;      exactness against full recomputation.
+;;   4. Bounded sliding-window ring invariant guaranteeing strictly capped memory
+;;      and exact eviction conservation (pushed == live_count + evicted) under
+;;      unbounded high-rate `obs` churn.
+
+(defconst ^i64 W-SAFE-MAX 1000000000i64)
+(defconst ^i64 W-SAFE-MIN -1000000000i64)
+(defconst ^i64 W-HALF-MAX 500000000i64)
+(defconst ^i64 W-HALF-MIN -500000000i64)
+
+;; Bounded 16-bit factor domain for bilinear join proofs (exact in i32, zero overflow;
+;; Z3 QF_BV bit-blasts 16x16->32 multiplication orders of magnitude faster than 64x64).
+(defconst ^i32 W-MUL-MAX 10000i32)
+(defconst ^i32 W-MUL-MIN -10000i32)
+(defconst ^i32 W-MUL-HALF 5000i32)
+(defconst ^i32 W-MUL-NHALF -5000i32)
+
+(defconst ^u32 WIN-MAX-CAP 65536u32)
+(defconst ^u64 WIN-MAX-EVENTS 1000000000000u64)
+(defconst ^u64 DATOM-BYTES 48u64)
+
+;; ---------------------------------------------------------------------------
+;; 1. Bounded Z-Set Weight Abelian Group & Overflow-Free Saturating Ops
+;; ---------------------------------------------------------------------------
+
+(defn ^:total ^i64 zset-clamp [^i64 x]
+  {:ensures {:ge-min (>= % W-SAFE-MIN)
+             :le-max (<= % W-SAFE-MAX)}}
+  (if (< x W-SAFE-MIN)
+    W-SAFE-MIN
+    (if (> x W-SAFE-MAX)
+      W-SAFE-MAX
+      x)))
+
+(defn ^:total ^i64 zset-add-sat [^i64 a ^i64 b]
+  {:requires {:a-min (>= a W-SAFE-MIN)
+              :a-max (<= a W-SAFE-MAX)
+              :b-min (>= b W-SAFE-MIN)
+              :b-max (<= b W-SAFE-MAX)}
+   :ensures {:ge-min (>= % W-SAFE-MIN)
+             :le-max (<= % W-SAFE-MAX)
+             :exact-in-range (if (and (>= (+ a b) W-SAFE-MIN) (<= (+ a b) W-SAFE-MAX))
+                               (= % (+ a b))
+                               true)}}
+  (zset-clamp (+ a b)))
+
+(defn ^:total ^i64 zset-add [^i64 a ^i64 b]
+  {:requires {:a-min (>= a W-SAFE-MIN)
+              :a-max (<= a W-SAFE-MAX)
+              :b-min (>= b W-SAFE-MIN)
+              :b-max (<= b W-SAFE-MAX)}
+   :ensures {:exact (= % (+ a b))}}
+  (+ a b))
+
+(defn ^:total ^i64 zset-neg [^i64 a]
+  {:requires {:a-min (>= a W-SAFE-MIN)
+              :a-max (<= a W-SAFE-MAX)}
+   :ensures {:in-min (>= % W-SAFE-MIN)
+             :in-max (<= % W-SAFE-MAX)
+             :inv (= (+ a %) 0i64)}}
+  (- 0i64 a))
+
+(defn ^:total ^i32 zset-mul [^i32 a ^i32 b]
+  {:requires {:a-min (>= a W-MUL-MIN)
+              :a-max (<= a W-MUL-MAX)
+              :b-min (>= b W-MUL-MIN)
+              :b-max (<= b W-MUL-MAX)}
+   :ensures {:exact (= % (* a b))}}
+  (* a b))
+
+;; Abelian group law proofs (verified universally over bounded Z-set weights)
+
+(defn ^:total ^bool thm-abelian-comm [^i64 a ^i64 b]
+  {:requires {:a-min (>= a W-SAFE-MIN) :a-max (<= a W-SAFE-MAX)
+              :b-min (>= b W-SAFE-MIN) :b-max (<= b W-SAFE-MAX)}
+   :ensures {:proven %}}
+  (= (zset-add a b) (zset-add b a)))
+
+(defn ^:total ^bool thm-abelian-assoc [^i64 a ^i64 b ^i64 c]
+  {:requires {:a-min (>= a W-HALF-MIN) :a-max (<= a W-HALF-MAX)
+              :b-min (>= b W-HALF-MIN) :b-max (<= b W-HALF-MAX)
+              :c-min (>= c W-HALF-MIN) :c-max (<= c W-HALF-MAX)}
+   :ensures {:proven %}}
+  (= (zset-add (zset-add a b) c)
+     (zset-add a (zset-add b c))))
+
+(defn ^:total ^bool thm-abelian-identity [^i64 a]
+  {:requires {:a-min (>= a W-SAFE-MIN) :a-max (<= a W-SAFE-MAX)}
+   :ensures {:proven %}}
+  (and (= (zset-add a 0i64) a)
+       (= (zset-add 0i64 a) a)))
+
+(defn ^:total ^bool thm-abelian-inverse [^i64 a]
+  {:requires {:a-min (>= a W-SAFE-MIN) :a-max (<= a W-SAFE-MAX)}
+   :ensures {:proven %}}
+  (and (= (zset-add a (zset-neg a)) 0i64)
+       (= (zset-neg (zset-neg a)) a)))
+
+(defn ^:total ^bool thm-mul-distributive [^i16 a ^i16 b ^i16 c]
+  {:requires {:a-min (>= a -90i16) :a-max (<= a 90i16)
+              :b-min (>= b -90i16) :b-max (<= b 90i16)
+              :c-min (>= c -90i16) :c-max (<= c 90i16)}
+   :ensures {:proven %}}
+  (= (* a (+ b c))
+     (+ (* a b) (* a c))))
+
+;; ---------------------------------------------------------------------------
+;; 2. Fundamental Theorem of DBSP: D(I(s)) == s, I(D(s)) == s, Bilinear Join
+;; ---------------------------------------------------------------------------
+
+(defn ^:total ^i64 dbsp-integrate-step [^i64 prev-acc ^i64 delta]
+  {:requires {:acc-min (>= prev-acc W-HALF-MIN) :acc-max (<= prev-acc W-HALF-MAX)
+              :d-min (>= delta W-HALF-MIN) :d-max (<= delta W-HALF-MAX)}
+   :ensures {:in-min (>= % W-SAFE-MIN)
+             :in-max (<= % W-SAFE-MAX)
+             :exact (= % (+ prev-acc delta))}}
+  (+ prev-acc delta))
+
+(defn ^:total ^i64 dbsp-diff-step [^i64 prev-val ^i64 curr-val]
+  {:requires {:p-min (>= prev-val W-SAFE-MIN) :p-max (<= prev-val W-SAFE-MAX)
+              :c-min (>= curr-val W-SAFE-MIN) :c-max (<= curr-val W-SAFE-MAX)}
+   :ensures {:exact (= % (- curr-val prev-val))}}
+  (- curr-val prev-val))
+
+(defn ^:total ^bool thm-dbsp-d-of-i [^i64 acc ^i64 s]
+  {:requires {:acc-min (>= acc W-HALF-MIN) :acc-max (<= acc W-HALF-MAX)
+              :s-min (>= s W-HALF-MIN) :s-max (<= s W-HALF-MAX)}
+   :ensures {:proven %}}
+  (= (dbsp-diff-step acc (dbsp-integrate-step acc s)) s))
+
+(defn ^:total ^bool thm-dbsp-i-of-d [^i64 prev ^i64 curr]
+  {:requires {:p-min (>= prev W-HALF-MIN) :p-max (<= prev W-HALF-MAX)
+              :c-min (>= curr W-HALF-MIN) :c-max (<= curr W-HALF-MAX)}
+   :ensures {:proven %}}
+  (= (+ prev (dbsp-diff-step prev curr)) curr))
+
+(defn ^:total ^bool thm-dbsp-linear-scale [^i16 k ^i16 acc ^i16 s]
+  {:requires {:k-min (>= k -90i16) :k-max (<= k 90i16)
+              :acc-min (>= acc -90i16) :acc-max (<= acc 90i16)
+              :s-min (>= s -90i16) :s-max (<= s 90i16)}
+   :ensures {:proven %}}
+  (= (- (* k (+ acc s)) (* k acc))
+     (* k s)))
+
+;; Exact DBSP bilinear join delta (2-term circuit form, PVLDB '23 Fig. 4):
+;; Delta(A join B) = DeltaA join z^-1(B) + I(A) join DeltaB
+;;                 = da * b + (a + da) * db == (a + da)*(b + db) - a*b
+(defn ^:total ^i16 dbsp-bilinear-delta [^i16 a ^i16 da ^i16 b ^i16 db]
+  {:requires {:a-min (>= a -90i16) :a-max (<= a 90i16)
+              :da-min (>= da -90i16) :da-max (<= da 90i16)
+              :b-min (>= b -90i16) :b-max (<= b 90i16)
+              :db-min (>= db -90i16) :db-max (<= db 90i16)}
+   :ensures {:exact-diff (= % (- (* (+ a da) (+ b db)) (* a b)))
+             :three-term (= % (+ (+ (* da b) (* a db)) (* da db)))}}
+  (+ (* da b) (* (+ a da) db)))
+
+;; Time-travel scrub inverse round-trip: applying +d1, +d2 then -d2, -d1 restores acc.
+(defn ^:total ^bool thm-dbsp-timetravel-inverse [^i64 acc ^i64 d1 ^i64 d2]
+  {:requires {:acc-min (>= acc -200000000i64) :acc-max (<= acc 200000000i64)
+              :d1-min (>= d1 -200000000i64) :d1-max (<= d1 200000000i64)
+              :d2-min (>= d2 -200000000i64) :d2-max (<= d2 200000000i64)}
+   :ensures {:proven %}}
+  (let [s1 (zset-add acc d1)
+        s2 (zset-add s1 d2)
+        b1 (zset-add s2 (zset-neg d2))
+        b0 (zset-add b1 (zset-neg d1))]
+    (= b0 acc)))
+
+;; ---------------------------------------------------------------------------
+;; 3. Non-Monotonic Distinct, Threshold, and TMS Justification Delta Operators
+;; ---------------------------------------------------------------------------
+
+(defn ^:total ^i64 distinct-weight [^i64 w]
+  {:ensures {:binary (or (= % 0i64) (= % 1i64))}}
+  (if (> w 0i64) 1i64 0i64))
+
+(defn ^:total ^i64 distinct-delta [^i64 prev-w ^i64 delta-w]
+  {:requires {:p-min (>= prev-w W-HALF-MIN) :p-max (<= prev-w W-HALF-MAX)
+              :d-min (>= delta-w W-HALF-MIN) :d-max (<= delta-w W-HALF-MAX)}
+   :ensures {:range (and (>= % -1i64) (<= % 1i64))
+             :sound (= (+ (distinct-weight prev-w) %)
+                       (distinct-weight (+ prev-w delta-w)))}
+   :reach [(and (<= prev-w 0i64) (> (+ prev-w delta-w) 0i64))
+           (and (> prev-w 0i64) (<= (+ prev-w delta-w) 0i64))
+           (and (> prev-w 0i64) (> (+ prev-w delta-w) 0i64))]}
+  (let [next-w (+ prev-w delta-w)]
+    (if (and (<= prev-w 0i64) (> next-w 0i64))
+      1i64
+      (if (and (> prev-w 0i64) (<= next-w 0i64))
+        -1i64
+        0i64))))
+
+(defn ^:total ^i64 threshold-weight [^i64 w ^i64 thresh]
+  {:ensures {:binary (or (= % 0i64) (= % 1i64))}}
+  (if (>= w thresh) 1i64 0i64))
+
+(defn ^:total ^i64 threshold-delta [^i64 prev-w ^i64 delta-w ^i64 thresh]
+  {:requires {:p-min (>= prev-w W-HALF-MIN) :p-max (<= prev-w W-HALF-MAX)
+              :d-min (>= delta-w W-HALF-MIN) :d-max (<= delta-w W-HALF-MAX)
+              :t-min (>= thresh W-SAFE-MIN) :t-max (<= thresh W-SAFE-MAX)}
+   :ensures {:range (and (>= % -1i64) (<= % 1i64))
+             :sound (= (+ (threshold-weight prev-w thresh) %)
+                       (threshold-weight (+ prev-w delta-w) thresh))}
+   :reach [(and (< prev-w thresh) (>= (+ prev-w delta-w) thresh))
+           (and (>= prev-w thresh) (< (+ prev-w delta-w) thresh))]}
+  (let [next-w (+ prev-w delta-w)]
+    (if (and (< prev-w thresh) (>= next-w thresh))
+      1i64
+      (if (and (>= prev-w thresh) (< next-w thresh))
+        -1i64
+        0i64))))
+
+;; Radul-Sussman TMS belief transition from active justification support count:
+;; Belief holds iff active support count > 0; retracting the last justification
+;; emits exact -1 retraction delta.
+(defn ^:total ^i64 tms-support-delta [^i64 prev-support ^i64 delta-support]
+  {:requires {:p-nonneg (>= prev-support 0i64)
+              :p-max (<= prev-support W-HALF-MAX)
+              :d-min (>= delta-support W-HALF-MIN)
+              :d-max (<= delta-support W-HALF-MAX)
+              :next-nonneg (>= (+ prev-support delta-support) 0i64)}
+   :ensures {:range (and (>= % -1i64) (<= % 1i64))
+             :sound (= (+ (distinct-weight prev-support) %)
+                       (distinct-weight (+ prev-support delta-support)))
+             :retract-when-cleared (if (and (> prev-support 0i64) (= (+ prev-support delta-support) 0i64))
+                                     (= % -1i64)
+                                     true)
+             :persist-when-redundant (if (and (> prev-support 0i64) (> (+ prev-support delta-support) 0i64))
+                                       (= % 0i64)
+                                       true)}}
+  (distinct-delta prev-support delta-support))
+
+;; ---------------------------------------------------------------------------
+;; 4. Bounded Sliding-Window Ring Capacity & Eviction Conservation Invariant
+;; ---------------------------------------------------------------------------
+
+(defstruct WindowRingState
+  [^u32 cap
+   ^u32 head
+   ^u32 count
+   ^u64 total-pushed
+   ^u64 total-evicted]
+  {:invariant [(> cap 0u32)
+               (<= cap WIN-MAX-CAP)
+               (<= count cap)
+               (< head cap)
+               (<= total-pushed WIN-MAX-EVENTS)
+               (<= total-evicted total-pushed)
+               (= total-pushed (+ (as u64 count) total-evicted))]
+   :defaults {:cap 4096u32
+              :head 0u32
+              :count 0u32
+              :total-pushed 0u64
+              :total-evicted 0u64}})
+
+(defn ^:total ^WindowRingState window-init [^u32 cap]
+  {:requires {:pos (> cap 0u32)
+              :bounded (<= cap WIN-MAX-CAP)}
+   :ensures {:empty (= (. % :count) 0u32)
+             :cap-set (= (. % :cap) cap)}}
+  (WindowRingState cap 0u32 0u32 0u64 0u64))
+
+;; Exact physical slot index to write/overwrite inside the ring buffer.
+(defn ^:total ^u32 window-write-slot [^(& WindowRingState) st]
+  {:ensures {:in-bounds (< % (. st :cap))}}
+  (if (= (. st :count) (. st :cap))
+    (. st :head)
+    (let [sum (+ (as u64 (. st :head)) (as u64 (. st :count)))
+          cap64 (as u64 (. st :cap))]
+      (as u32 (if (>= sum cap64) (- sum cap64) sum)))))
+
+;; Advances the bounded ring by 1 event. Returns true iff the oldest slot
+;; (at old head) was evicted and must be retracted (-weight) from downstream DBSP state.
+(defn ^:total ^bool window-push-step [^(&mut WindowRingState) st]
+  {:requires {:no-u64-wrap (< (. st :total-pushed) WIN-MAX-EVENTS)}
+   :ensures {:bounded (<= (. st :count) (. st :cap))
+             :cap-const (= (. st :cap) (. (old st) :cap))
+             :pushed-inc (= (. st :total-pushed) (+ (. (old st) :total-pushed) 1u64))
+             :evicted-iff-full (= % (= (. (old st) :count) (. (old st) :cap)))
+             :conserved (= (. st :total-pushed) (+ (as u64 (. st :count)) (. st :total-evicted)))}}
+  (if (= (. st :count) (. st :cap))
+    (let [next-head (if (= (+ (. st :head) 1u32) (. st :cap)) 0u32 (+ (. st :head) 1u32))]
+      (set! (. st :head) next-head)
+      (set! (. st :total-pushed) (+ (. st :total-pushed) 1u64))
+      (set! (. st :total-evicted) (+ (. st :total-evicted) 1u64))
+      true)
+    (do
+      (set! (. st :count) (+ (. st :count) 1u32))
+      (set! (. st :total-pushed) (+ (. st :total-pushed) 1u64))
+      false)))
+
+(defn ^:total ^u64 window-mem-bytes [^(& WindowRingState) st]
+  {:ensures {:bounded (<= % (* (as u64 (. st :cap)) DATOM-BYTES))
+             :global-cap (<= % (* (as u64 WIN-MAX-CAP) DATOM-BYTES))}}
+  (* (as u64 (. st :count)) DATOM-BYTES))

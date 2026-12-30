@@ -1,0 +1,297 @@
+{:runa/instrument-version 1,
+ :runa/sandbox
+ {:verifier :malm-z3,
+  :forbid-effects [:allocates :syscall :extern_call],
+  :rlimit-cpu-sec 1,
+  :hotswap-abi "MalmModuleHeader/v1"},
+ :sgtg2/surface
+ {:protocol "SGTG2",
+  :magic 844384083,
+  :version 2,
+  :caps [:grid :prose-spans :tables],
+  :triple-buffered true,
+  :tag "runa-micro-instrument:count",
+  :damage-policy :partial-row-dirty,
+  :input-ring {:spsc true, :click-dispatch :segel-click-id}},
+ :segel/ui-tree
+ {:children
+  [{:kind :row,
+    :width :full,
+    :gap 8,
+    :align :center,
+    :children
+    [{:kind :text,
+      :text "RUNA Live Instrument · count (fold_core.malm)",
+      :font-size 14.0,
+      :bold true,
+      :color "#cdd6f4ff"}
+     {:kind :box,
+      :padding [2 6 2 6],
+      :radius 4,
+      :bg "#313244e6",
+      :children
+      [{:kind :text,
+        :text "SEC sha256:e82108fb3c56",
+        :font-size 11.0,
+        :color "#a6e3a1ff"}]}]}
+   {:kind :row,
+    :width :full,
+    :gap 6,
+    :children
+    [{:kind :box,
+      :padding [2 6 2 6],
+      :radius 4,
+      :bg "#313244e6",
+      :children
+      [{:kind :text,
+        :text "varv-1: wrap(let)",
+        :font-size 11.0,
+        :color "#89b4faff"}]}
+     {:kind :box,
+      :padding [2 6 2 6],
+      :radius 4,
+      :bg "#313244e6",
+      :children
+      [{:kind :text,
+        :text "varv-2: rename+move",
+        :font-size 11.0,
+        :color "#cba6f7ff"}]}
+     {:kind :box,
+      :padding [2 6 2 6],
+      :radius 4,
+      :bg "#313244e6",
+      :children
+      [{:kind :text,
+        :text "varv-3: hole(? :i32)",
+        :font-size 11.0,
+        :color "#f9e2afff"}]}
+     {:kind :box,
+      :padding [2 6 2 6],
+      :radius 4,
+      :bg "#313244e6",
+      :children
+      [{:kind :text,
+        :text "human: guard-edit",
+        :font-size 11.0,
+        :color "#a6e3a1ff"}]}]}
+   {:children
+    [{:kind :row,
+      :width :full,
+      :gap 8,
+      :align :center,
+      :children
+      [{:kind :text,
+        :text "● TYPED HOLE :hole/span-bias ⇐ :i32",
+        :font-size 13.0,
+        :bold true,
+        :color "#f9e2afff"}
+       {:kind :text,
+        :text "live-eval: (apply-i32-bias 4 ⦇?hole/span-bias : i32⦈)",
+        :font-size 11.5,
+        :color "#a6adc8ff"}]}
+     {:kind :text,
+      :text "Captured Runtime Closure σ (Hazel Fill-and-Resume):",
+      :font-size 11.5,
+      :color "#a6adc8ff"}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "a",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text, :text "2", :font-size 12.5, :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "b",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text, :text "12", :font-size 12.5, :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "ha",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text, :text "0", :font-size 12.5, :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "hb",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text, :text "6", :font-size 12.5, :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "hidden",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text,
+        :text
+        "[{:a 3, :z 6, :hidden-before 0} {:a 10, :z 11, :hidden-before 4}]",
+        :font-size 12.5,
+        :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "hidden-span",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text, :text "6", :font-size 12.5, :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "span",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text, :text "10", :font-size 12.5, :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [2 6 2 6],
+      :children
+      [{:kind :text,
+        :text "visible-ok",
+        :font-size 12.5,
+        :bold true,
+        :color "#89b4faff"}
+       {:kind :text,
+        :text "true",
+        :font-size 12.5,
+        :color "#cdd6f4ff"}]}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [4 0 0 0],
+      :children
+      [{:kind :box,
+        :padding [4 10 4 10],
+        :radius 4,
+        :bg "#a6e3a1ff",
+        :click-id 1001,
+        :children
+        [{:kind :text,
+          :text "[Apply Varv Fill: 0i32 => 4u64]",
+          :font-size 11.5,
+          :bold true,
+          :color "#11111bf2"}]}
+       {:kind :box,
+        :padding [4 10 4 10],
+        :radius 4,
+        :bg "#313244e6",
+        :click-id 1002,
+        :children
+        [{:kind :text,
+          :text "[Ask Varv Worker to Resynthesize]",
+          :font-size 11.5,
+          :color "#cdd6f4ff"}]}]}],
+    :border-w 1,
+    :width :full,
+    :radius 7,
+    :kind :column,
+    :padding [10 12 10 12],
+    :gap 6,
+    :border-col "#f9e2afff",
+    :bg "#11111bf2"}
+   {:children
+    [{:kind :text,
+      :text
+      "✖ GROVE STRUCTURAL CONFLICTS (Acyclic Spanning Projection)",
+      :font-size 13.0,
+      :bold true,
+      :color "#f38ba8ff"}
+     {:kind :text,
+      :text
+      "Slot Conflict: slot (272, 9): ⟦ fast-next-B [clk=1551,rep=2] | fast-next-A [clk=1551,rep=1] ⟧",
+      :font-size 12.0,
+      :color "#cdd6f4ff"}
+     {:kind :text,
+      :text
+      "Cycle Conflict (Mutual Move Guard): edge 272->319 [clk=1550,rep=1] materialized as ⟳CYCLE (primary keeps 319->272)",
+      :font-size 12.0,
+      :color "#f9e2afff"}
+     {:kind :row,
+      :width :full,
+      :gap 8,
+      :padding [4 0 0 0],
+      :children
+      [{:kind :box,
+        :padding [4 10 4 10],
+        :radius 4,
+        :bg "#313244e6",
+        :click-id 2001,
+        :children
+        [{:kind :text,
+          :text "[Pick Branch A (clk-hi)]",
+          :font-size 11.5,
+          :color "#89b4faff"}]}
+       {:kind :box,
+        :padding [4 10 4 10],
+        :radius 4,
+        :bg "#313244e6",
+        :click-id 2002,
+        :children
+        [{:kind :text,
+          :text "[Pick Branch B (clk-lo)]",
+          :font-size 11.5,
+          :color "#cba6f7ff"}]}
+       {:kind :box,
+        :padding [4 10 4 10],
+        :radius 4,
+        :bg "#313244e6",
+        :click-id 2003,
+        :children
+        [{:kind :text,
+          :text "[Drop Cycle Edge ⟳]",
+          :font-size 11.5,
+          :color "#f38ba8ff"}]}]}],
+    :border-w 1,
+    :width :full,
+    :radius 7,
+    :kind :column,
+    :padding [10 12 10 12],
+    :gap 6,
+    :border-col "#f38ba8ff",
+    :bg "#11111bf2"}],
+  :border-w 1.5,
+  :top 24,
+  :width 680,
+  :glass :popup,
+  :radius 11,
+  :blur true,
+  :kind :column,
+  :padding [14 16 14 16],
+  :gap 10,
+  :position :absolute,
+  :border-col "#cba6f7ff",
+  :bg "#1e1e2ed9",
+  :left 24}}

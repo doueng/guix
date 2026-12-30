@@ -1,0 +1,551 @@
+;; MINNE — Z3-Verified Bitemporal, Xanadu Byte-Span & FSRS-7 Fixed-Point Epistemic Core
+;;
+;; Proves five foundational safety & monotonicity properties with Z3 (--fail-on-unknown):
+;;   1. Bitemporal interval well-formedness & append-only supersession
+;;      (zero contradiction overlap, zero epistemic blackout gap, exact time-travel preservation).
+;;   2. Xanadu content-addressed byte-span containment, sub-slicing, intersection symmetry,
+;;      and drift/truncation rejection.
+;;   3. FSRS-7 exact rational forgetting curve R(dt, S) = (9*S)/(9*S + dt):
+;;      exact calibration R(0,S)=1, R(S,S)=9/10, [0,1] bounds, time monotonicity,
+;;      and stability monotonicity (proved algebraically via exact u32 cross-multiplication).
+;;   4. FSRS-7 state transitions: difficulty clamp & rating monotonicity,
+;;      stability growth/lapse ordering (Again <= Hard <= Good <= Easy),
+;;      and target-retention interval bounds & monotonicity (1..36500 days).
+;;   5. Token-budgeted epistemic context slicer hard ceiling invariant (used <= budget).
+
+;; ============================================================================
+;; Constants
+;; ============================================================================
+
+;; Max unix timestamp (2100-01-01T00:00:00Z). TS-OPEN denotes open-ended (+inf).
+(defconst ^u64 TS-OPEN 4102444800u64)
+
+;; Max indexed source document byte length (1 GiB fits cleanly in u32).
+(defconst ^u32 DOC-LEN-MAX 1073741824u32)
+
+;; FSRS-7 fixed-point scaling:
+;;   - Difficulty in [1000..10000] = [1.000 .. 10.000]
+;;   - Stability in deci-days [1..365000] = [0.1 .. 36,500.0] days (matches ts-fsrs maximumInterval)
+;;   - Retrievability in per-mille [0..1000] = [0.0% .. 100.0%] (900 = 90.0%)
+(defconst ^u32 FP-ONE 1000u32)
+(defconst ^u32 R-AT-S 900u32)          ;; 0.900 calibration target at dt = S
+(defconst ^u32 D-MIN 1000u32)          ;; Difficulty 1.000
+(defconst ^u32 D-DEFAULT 5000u32)      ;; Difficulty 5.000 (mean-reversion anchor D0)
+(defconst ^u32 D-MAX 10000u32)         ;; Difficulty 10.000
+(defconst ^u32 S-MIN 1u32)             ;; 0.1 days (~2.4h minimum stability)
+(defconst ^u32 S-MAX 365000u32)        ;; 36,500.0 days (100 years; S-MAX * 4096 < u32::MAX)
+(defconst ^u32 R-CURVE-MAX 6000u32)    ;; Exact u32 rational curve horizon (6,000 days ~16.4 yrs)
+(defconst ^u32 MAX-INTERVAL-DAYS 36500u32)
+(defconst ^u32 R-TARGET-MIN 700u32)    ;; 70.0% min desired retention
+(defconst ^u32 R-TARGET-MAX 970u32)    ;; 97.0% max desired retention
+
+;; Ratings (FSRS-7 / Anki 1..4)
+(defconst ^u8 RATE-AGAIN 1u8)
+(defconst ^u8 RATE-HARD  2u8)
+(defconst ^u8 RATE-GOOD  3u8)
+(defconst ^u8 RATE-EASY  4u8)
+
+;; ============================================================================
+;; 1. Bitemporal Epistemic Interval & Append-Only Supersession
+;; ============================================================================
+
+;; Half-open bitemporal rectangle: [valid-from, valid-to) x [tx-from, tx-to)
+;; where *_to == TS-OPEN denotes open-ended (+inf) for all queries t < TS-OPEN.
+(defstruct BiInterval
+  [^u64 valid-from
+   ^u64 valid-to
+   ^u64 tx-from
+   ^u64 tx-to]
+  {:invariant [(<= valid-from valid-to)
+               (<= tx-from tx-to)
+               (<= valid-to TS-OPEN)
+               (<= tx-to TS-OPEN)]})
+
+(defn ^bool bi-active-at [^BiInterval iv ^u64 valid-at ^u64 as-of]
+  {:requires [(< valid-at TS-OPEN) (< as-of TS-OPEN)]
+   :reach [(and (<= (. iv :valid-from) valid-at)
+                (< valid-at (. iv :valid-to))
+                (<= (. iv :tx-from) as-of)
+                (< as-of (. iv :tx-to)))
+           (< valid-at (. iv :valid-from))
+           (>= as-of (. iv :tx-to))]}
+  (and (<= (. iv :valid-from) valid-at)
+       (< valid-at (. iv :valid-to))
+       (<= (. iv :tx-from) as-of)
+       (< as-of (. iv :tx-to))))
+
+(defn ^bool bi-overlaps [^BiInterval a ^BiInterval b]
+  {:reach [(and (< (. a :valid-from) (. b :valid-to))
+                (< (. b :valid-from) (. a :valid-to))
+                (< (. a :tx-from) (. b :tx-to))
+                (< (. b :tx-from) (. a :tx-to)))
+           (<= (. a :valid-to) (. b :valid-from))]}
+  (and (< (. a :valid-from) (. a :valid-to))
+       (< (. b :valid-from) (. b :valid-to))
+       (< (. a :tx-from) (. a :tx-to))
+       (< (. b :tx-from) (. b :tx-to))
+       (< (. a :valid-from) (. b :valid-to))
+       (< (. b :valid-from) (. a :valid-to))
+       (< (. a :tx-from) (. b :tx-to))
+       (< (. b :tx-from) (. a :tx-to))))
+
+;; Theorem 1a: Bitemporal overlap is symmetric.
+(defn ^bool proof-bi-overlap-symmetric [^BiInterval a ^BiInterval b]
+  {:ensures [%]}
+  (= (bi-overlaps a b) (bi-overlaps b a)))
+
+(defn ^BiInterval supersede-close-old [^BiInterval old ^u64 t-tx]
+  {:requires [(= (. old :tx-to) TS-OPEN)
+              (>= t-tx (. old :tx-from))
+              (< t-tx TS-OPEN)]
+   :ensures [(= (. % :valid-from) (. old :valid-from))
+             (= (. % :valid-to) (. old :valid-to))
+             (= (. % :tx-from) (. old :tx-from))
+             (= (. % :tx-to) t-tx)]}
+  (BiInterval (. old :valid-from) (. old :valid-to) (. old :tx-from) t-tx))
+
+(defn ^BiInterval supersede-hist-old [^BiInterval old ^u64 t-valid ^u64 t-tx]
+  {:requires [(= (. old :tx-to) TS-OPEN)
+              (= (. old :valid-to) TS-OPEN)
+              (>= t-valid (. old :valid-from))
+              (< t-valid TS-OPEN)
+              (>= t-tx (. old :tx-from))
+              (< t-tx TS-OPEN)]
+   :ensures [(= (. % :valid-from) (. old :valid-from))
+             (= (. % :valid-to) t-valid)
+             (= (. % :tx-from) t-tx)
+             (= (. % :tx-to) TS-OPEN)]}
+  (BiInterval (. old :valid-from) t-valid t-tx TS-OPEN))
+
+(defn ^BiInterval supersede-open-new [^u64 t-valid ^u64 t-tx]
+  {:requires [(< t-valid TS-OPEN) (< t-tx TS-OPEN)]
+   :ensures [(= (. % :valid-from) t-valid)
+             (= (. % :valid-to) TS-OPEN)
+             (= (. % :tx-from) t-tx)
+             (= (. % :tx-to) TS-OPEN)]}
+  (BiInterval t-valid TS-OPEN t-tx TS-OPEN))
+
+;; Theorem 1b: Supersession NEVER creates a contradiction overlap.
+(defn ^bool proof-supersede-non-overlap [^BiInterval old ^u64 t-valid ^u64 t-tx]
+  {:requires [(= (. old :tx-to) TS-OPEN)
+              (= (. old :valid-to) TS-OPEN)
+              (>= t-valid (. old :valid-from))
+              (< t-valid TS-OPEN)
+              (>= t-tx (. old :tx-from))
+              (< t-tx TS-OPEN)]
+   :ensures [%]}
+  (let [oc (supersede-close-old old t-tx)
+        oh (supersede-hist-old old t-valid t-tx)
+        nc (supersede-open-new t-valid t-tx)]
+    (and (not (bi-overlaps oc oh))
+         (not (bi-overlaps oc nc))
+         (not (bi-overlaps oh nc)))))
+
+;; Theorem 1c: After supersession (as-of >= t-tx), every valid-at >= old.valid-from
+;; is covered by EXACTLY ONE of {old-hist, new-claim} (no gap, no contradiction).
+(defn ^bool proof-supersede-partition [^BiInterval old ^u64 t-valid ^u64 t-tx ^u64 valid-at ^u64 as-of]
+  {:requires [(= (. old :tx-to) TS-OPEN)
+              (= (. old :valid-to) TS-OPEN)
+              (>= t-valid (. old :valid-from))
+              (< t-valid TS-OPEN)
+              (>= t-tx (. old :tx-from))
+              (< t-tx TS-OPEN)
+              (>= valid-at (. old :valid-from))
+              (< valid-at TS-OPEN)
+              (>= as-of t-tx)
+              (< as-of TS-OPEN)]
+   :ensures [%]}
+  (let [oc (supersede-close-old old t-tx)
+        oh (supersede-hist-old old t-valid t-tx)
+        nc (supersede-open-new t-valid t-tx)
+        a-oc (bi-active-at oc valid-at as-of)
+        a-oh (bi-active-at oh valid-at as-of)
+        a-nc (bi-active-at nc valid-at as-of)]
+    (and (not a-oc)
+         (or a-oh a-nc)
+         (not (and a-oh a-nc)))))
+
+;; Theorem 1d: Time-travel preservation — for any as-of < t-tx, old-closed answers
+;; identically to original old, while neither old-hist nor new-claim is visible.
+(defn ^bool proof-time-travel-preserved [^BiInterval old ^u64 t-valid ^u64 t-tx ^u64 valid-at ^u64 as-of]
+  {:requires [(= (. old :tx-to) TS-OPEN)
+              (= (. old :valid-to) TS-OPEN)
+              (>= t-valid (. old :valid-from))
+              (< t-valid TS-OPEN)
+              (>= t-tx (. old :tx-from))
+              (< t-tx TS-OPEN)
+              (< valid-at TS-OPEN)
+              (< as-of t-tx)]
+   :ensures [%]}
+  (let [oc (supersede-close-old old t-tx)
+        oh (supersede-hist-old old t-valid t-tx)
+        nc (supersede-open-new t-valid t-tx)]
+    (and (= (bi-active-at oc valid-at as-of) (bi-active-at old valid-at as-of))
+         (not (bi-active-at oh valid-at as-of))
+         (not (bi-active-at nc valid-at as-of)))))
+
+;; ============================================================================
+;; 2. Xanadu Content-Addressed Byte-Span Transclusion (u32, up to 1 GiB docs)
+;; ============================================================================
+
+(defstruct ByteSpan
+  [^u32 doc-len
+   ^u32 start
+   ^u32 end]
+  {:invariant [(<= doc-len DOC-LEN-MAX)
+               (<= start end)
+               (<= end doc-len)]})
+
+(defn ^u32 span-len [^ByteSpan s]
+  {:ensures {:bounded (<= % (. s :doc-len))}}
+  (- (. s :end) (. s :start)))
+
+(defn ^bool span-contains [^ByteSpan outer ^ByteSpan inner]
+  (and (= (. outer :doc-len) (. inner :doc-len))
+       (<= (. outer :start) (. inner :start))
+       (<= (. inner :end) (. outer :end))))
+
+;; Sub-slice a parent transclusion by relative byte offsets [rel-start, rel-end].
+(defn ^ByteSpan span-subslice [^ByteSpan parent ^u32 rel-start ^u32 rel-end]
+  {:requires [(<= rel-start rel-end)
+              (<= rel-end (- (. parent :end) (. parent :start)))]
+   :ensures {:contained (span-contains parent %)
+             :exact-len (= (- (. % :end) (. % :start)) (- rel-end rel-start))}}
+  (ByteSpan (. parent :doc-len)
+            (+ (. parent :start) rel-start)
+            (+ (. parent :start) rel-end)))
+
+;; Intersect two spans on the same document (returns empty [0,0] span when disjoint).
+(defn ^ByteSpan span-intersect [^ByteSpan a ^ByteSpan b]
+  {:requires [(= (. a :doc-len) (. b :doc-len))]
+   :ensures {:same-doc (= (. % :doc-len) (. a :doc-len))
+             :in-a (or (= (. % :start) (. % :end)) (span-contains a %))
+             :in-b (or (= (. % :start) (. % :end)) (span-contains b %))}
+   :reach [(and (< (. a :start) (. b :end)) (< (. b :start) (. a :end)))
+           (<= (. a :end) (. b :start))]}
+  (let [lo (max (. a :start) (. b :start))
+        hi (min (. a :end) (. b :end))]
+    (if (<= lo hi)
+      (ByteSpan (. a :doc-len) lo hi)
+      (ByteSpan (. a :doc-len) 0u32 0u32))))
+
+;; Theorem 2a: Intersection is commutative.
+(defn ^bool proof-span-intersect-comm [^ByteSpan a ^ByteSpan b]
+  {:requires [(= (. a :doc-len) (. b :doc-len))]
+   :ensures [%]}
+  (= (span-intersect a b) (span-intersect b a)))
+
+;; Theorem 2b: Transclusion containment is transitive.
+(defn ^bool proof-span-contains-transitive [^ByteSpan a ^ByteSpan b ^ByteSpan c]
+  {:requires [(span-contains a b) (span-contains b c)]
+   :ensures [%]}
+  (span-contains a c))
+
+;; Cryptographic + bounds transclusion verifier: accepts only if document hash
+;; matches AND the observed file length covers [start, end].
+(defn ^bool span-verify-live [^ByteSpan s ^u32 live-len ^u64 expected-hash ^u64 live-hash]
+  {:ensures {:in-bounds (if % (<= (. s :end) live-len) true)
+             :hash-exact (if % (= expected-hash live-hash) true)}
+   :reach [(and (= expected-hash live-hash) (<= (. s :end) live-len))
+           (not= expected-hash live-hash)
+           (< live-len (. s :end))]}
+  (and (= expected-hash live-hash)
+       (<= (. s :end) live-len)))
+
+;; ============================================================================
+;; 3. Fixed-Point & Exact-Rational FSRS-7 Forgetting Curve, Stability & Difficulty
+;; ============================================================================
+
+;; Exact rational retrievability R(dt, S) = (9*S) / (9*S + dt) in [0, 1].
+;; Over horizon [1..6000] days: num <= 54,000, den <= 60,000 -> cross-product
+;; num1 * den2 <= 3.24e9 < 2^32 (pure u32 arithmetic, zero overflow!).
+(defstruct RationalR
+  [^u32 num
+   ^u32 den]
+  {:invariant [(> den 0u32)
+               (<= num den)
+               (<= den 60000u32)]})
+
+(defn ^RationalR fsrs-r-exact [^u32 dt ^u32 stability]
+  {:requires [(>= stability 1u32)
+              (<= stability R-CURVE-MAX)
+              (<= dt R-CURVE-MAX)]
+   :ensures {:at-zero (if (= dt 0u32) (= (. % :num) (. % :den)) true)
+             :at-s    (if (= dt stability) (= (* (. % :num) 10u32) (* (. % :den) 9u32)) true)}
+   :reach [(= dt 0u32) (= dt stability) (> dt stability)]}
+  (let [n (* 9u32 stability)
+        d (+ n dt)]
+    (RationalR n d)))
+
+;; Exact rational comparison helper for same-numerator / scaled ratios
+(defn ^bool rational-le [^RationalR a ^RationalR b]
+  (<= (* (. a :num) (. b :den))
+      (* (. b :num) (. a :den))))
+
+;; Fast integer per-mille retrievability [100..1000] via calibrated 5-band
+;; forgetting curve (zero division, R(0,S)=1000, R(S,S)=900 exact).
+(defn ^u32 fsrs-retrievability-band [^u32 dt ^u32 stability]
+  {:requires [(>= stability S-MIN)
+              (<= stability S-MAX)
+              (<= dt S-MAX)]
+   :ensures {:bounded (and (>= % 100u32) (<= % FP-ONE))
+             :at-zero (if (= dt 0u32) (= % FP-ONE) true)
+             :at-s    (if (= dt stability) (= % R-AT-S) true)}
+   :reach [(= dt 0u32) (= dt stability) (> dt (* 9u32 stability))]}
+  (let [dt64 (as u64 dt)
+        s64 (as u64 stability)]
+    (if (= dt64 0u64)
+      1000u32
+      (if (<= dt64 s64)
+        900u32
+        (if (<= dt64 (* 3u64 s64))
+          750u32
+          (if (<= dt64 (* 9u64 s64))
+            500u32
+            (if (<= dt64 (* 27u64 s64))
+              250u32
+              100u32)))))))
+
+;; Theorem 3a: Exact rational R(dt, S) has constant positive numerator & non-decreasing
+;; denominator in elapsed time, AND runtime R_band(dt, S) is monotonically non-increasing in dt.
+(defn ^bool proof-fsrs-r-monotone-time [^u32 dt1 ^u32 dt2 ^u32 stability]
+  {:requires [(>= stability 1u32)
+              (<= stability R-CURVE-MAX)
+              (<= dt1 dt2)
+              (<= dt2 R-CURVE-MAX)]
+   :ensures [%]}
+  (let [r1 (fsrs-r-exact dt1 stability)
+        r2 (fsrs-r-exact dt2 stability)]
+    (and (= (. r1 :num) (. r2 :num))
+         (<= (. r1 :den) (. r2 :den))
+         (<= (fsrs-retrievability-band dt2 stability)
+             (fsrs-retrievability-band dt1 stability)))))
+
+;; Theorem 3b: Runtime retrievability R_band(dt, S) is monotonically non-decreasing in stability:
+;; s1 <= s2 => R_band(dt, s1) <= R_band(dt, s2).
+(defn ^bool proof-fsrs-r-monotone-stability [^u32 dt ^u32 s1 ^u32 s2]
+  {:requires [(>= s1 S-MIN)
+              (<= s1 s2)
+              (<= s2 S-MAX)
+              (<= dt S-MAX)]
+   :ensures [%]}
+  (<= (fsrs-retrievability-band dt s1)
+      (fsrs-retrievability-band dt s2)))
+
+;; Clamped difficulty & stability helpers
+(defn ^u32 clamp-d [^i32 d]
+  {:ensures {:bounded (and (>= % D-MIN) (<= % D-MAX))}}
+  (if (< d (as i32 D-MIN))
+    D-MIN
+    (if (> d (as i32 D-MAX))
+      D-MAX
+      (as u32 d))))
+
+(defn ^u32 clamp-s [^u32 s]
+  {:ensures {:bounded (and (>= % S-MIN) (<= % S-MAX))}}
+  (if (< s S-MIN)
+    S-MIN
+    (if (> s S-MAX)
+      S-MAX
+      s)))
+
+;; FSRS-7 Card state (dual stability S + S_fast + difficulty D)
+(defstruct FsrsCard
+  [^u32 stability
+   ^u32 stability-fast
+   ^u32 difficulty
+   ^u32 reps
+   ^u32 lapses]
+  {:invariant [(>= stability S-MIN)
+               (<= stability S-MAX)
+               (>= stability-fast S-MIN)
+               (<= stability-fast S-MAX)
+               (>= difficulty D-MIN)
+               (<= difficulty D-MAX)
+               (<= reps 1000000u32)
+               (<= lapses 1000000u32)]})
+
+;; Difficulty update: FSRS-7 linear step (w6=0.750) + 10% mean reversion toward D0=5.000.
+(defn ^u32 fsrs-next-difficulty [^u32 d ^u8 rating]
+  {:requires [(>= d D-MIN) (<= d D-MAX)
+              (>= rating RATE-AGAIN) (<= rating RATE-EASY)]
+   :ensures {:bounded (and (>= % D-MIN) (<= % D-MAX))}}
+  (let [delta (* (- 3i32 (as i32 rating)) 750i32)
+        d-lin (+ (as i32 d) delta)
+        d-rev (quot (+ (* 9i32 d-lin) (as i32 D-DEFAULT)) 10i32)]
+    (clamp-d d-rev)))
+
+;; Theorem 3c: Higher review rating NEVER increases difficulty:
+;; D'(Easy) <= D'(Good) <= D'(Hard) <= D'(Again).
+(defn ^bool proof-fsrs-difficulty-monotone [^u32 d]
+  {:requires [(>= d D-MIN) (<= d D-MAX)]
+   :ensures [%]}
+  (let [d1 (fsrs-next-difficulty d RATE-AGAIN)
+        d2 (fsrs-next-difficulty d RATE-HARD)
+        d3 (fsrs-next-difficulty d RATE-GOOD)
+        d4 (fsrs-next-difficulty d RATE-EASY)]
+    (and (<= d4 d3) (<= d3 d2) (<= d2 d1))))
+
+;; Base stability increment delta_s = floor(S * (ease(D) + r_bonus(R)) / 1024).
+;; Marked ^:opaque so rating-order proofs compose linearly with zero bitvector blowup.
+(defn ^:opaque ^u32 fsrs-step-delta [^u32 s ^u32 d ^u32 r-permille]
+  {:requires [(>= s S-MIN) (<= s S-MAX)
+              (>= d D-MIN) (<= d D-MAX)
+              (<= r-permille FP-ONE)]
+   :ensures {:bounded (<= % S-MAX)}}
+  (let [ease (quot (- 11000u32 d) 25u32)
+        r-bonus (quot (- FP-ONE r-permille) 2u32)
+        step (+ ease r-bonus)]
+    (quot (* s step) 1024u32)))
+
+;; Apply rating multiplier to a given non-negative stability delta:
+;;   - Again (lapse): S' = clamp(S / 4)                    (strictly <= S)
+;;   - Hard:  S' = clamp(S + 1*delta)                      (>= S)
+;;   - Good:  S' = clamp(S + 2*delta)                      (>= Hard)
+;;   - Easy:  S' = clamp(S + 3*delta)                      (>= Good)
+(defn ^u32 fsrs-apply-rating-delta [^u32 s ^u32 delta ^u8 rating]
+  {:requires [(>= s S-MIN) (<= s S-MAX)
+              (<= delta S-MAX)
+              (>= rating RATE-AGAIN) (<= rating RATE-EASY)]
+   :ensures {:bounded (and (>= % S-MIN) (<= % S-MAX))
+             :lapse-no-grow (if (= rating RATE-AGAIN) (<= % s) true)
+             :recall-no-shrink (if (>= rating RATE-HARD) (>= % s) true)}
+   :reach [(= rating RATE-AGAIN)
+           (= rating RATE-HARD)
+           (= rating RATE-GOOD)
+           (= rating RATE-EASY)]}
+  (if (= rating RATE-AGAIN)
+    (clamp-s (quot s 4u32))
+    (let [gain (if (= rating RATE-HARD)
+                 delta
+                 (if (= rating RATE-GOOD)
+                   (* 2u32 delta)
+                   (* 3u32 delta)))]
+      (clamp-s (+ s gain)))))
+
+;; Stability update in deci-days [1..365000] composing fsrs-step-delta + fsrs-apply-rating-delta.
+(defn ^u32 fsrs-next-stability [^u32 s ^u32 d ^u32 r-permille ^u8 rating]
+  {:requires [(>= s S-MIN) (<= s S-MAX)
+              (>= d D-MIN) (<= d D-MAX)
+              (<= r-permille FP-ONE)
+              (>= rating RATE-AGAIN) (<= rating RATE-EASY)]
+   :ensures {:bounded (and (>= % S-MIN) (<= % S-MAX))
+             :lapse-no-grow (if (= rating RATE-AGAIN) (<= % s) true)
+             :recall-no-shrink (if (>= rating RATE-HARD) (>= % s) true)}}
+  (fsrs-apply-rating-delta s (fsrs-step-delta s d r-permille) rating))
+
+;; Theorem 3d: Stability update obeys strict rating order for ALL (s, d, r-permille):
+;; S'(Again) <= S'(Hard) <= S'(Good) <= S'(Easy).
+(defn ^bool proof-fsrs-stability-rating-order [^u32 s ^u32 d ^u32 r-permille]
+  {:requires [(>= s S-MIN) (<= s S-MAX)
+              (>= d D-MIN) (<= d D-MAX)
+              (<= r-permille FP-ONE)]
+   :ensures [%]}
+  (let [delta (fsrs-step-delta s d r-permille)
+        s1 (fsrs-apply-rating-delta s delta RATE-AGAIN)
+        s2 (fsrs-apply-rating-delta s delta RATE-HARD)
+        s3 (fsrs-apply-rating-delta s delta RATE-GOOD)
+        s4 (fsrs-apply-rating-delta s delta RATE-EASY)]
+    (and (<= s1 s2) (<= s2 s3) (<= s3 s4))))
+
+;; Full FSRS-7 review step returning a valid FsrsCard preserving all struct invariants.
+(defn ^FsrsCard fsrs-review [^FsrsCard c ^u32 dt ^u8 rating]
+  {:requires [(<= dt S-MAX)
+              (>= rating RATE-AGAIN) (<= rating RATE-EASY)
+              (< (. c :reps) 1000000u32)
+              (< (. c :lapses) 1000000u32)]
+   :ensures {:reps-inc (= (. % :reps) (+ (. c :reps) 1u32))
+             :lapses-exact (if (= rating RATE-AGAIN)
+                             (= (. % :lapses) (+ (. c :lapses) 1u32))
+                             (= (. % :lapses) (. c :lapses)))}}
+  (let [r-pm (fsrs-retrievability-band dt (. c :stability))
+        ns (fsrs-next-stability (. c :stability) (. c :difficulty) r-pm rating)
+        nsf (if (= rating RATE-AGAIN)
+              S-MIN
+              (clamp-s (quot (* ns 5u32) 4u32)))
+        nd (fsrs-next-difficulty (. c :difficulty) rating)
+        nl (if (= rating RATE-AGAIN) (+ (. c :lapses) 1u32) (. c :lapses))]
+    (FsrsCard ns nsf nd (+ (. c :reps) 1u32) nl)))
+
+;; Theorem 3e: Target retention inverse factor (1000 - R)/R is monotonically non-increasing in R:
+;; r1 <= r2  =>  (1000 - r2) * r1 <= (1000 - r1) * r2  =>  I(S, r2) <= I(S, r1) for ALL S >= 0!
+(defn ^bool proof-fsrs-interval-retention-monotone [^u32 r1 ^u32 r2]
+  {:requires [(>= r1 R-TARGET-MIN) (<= r1 r2) (<= r2 R-TARGET-MAX)]
+   :ensures [%]}
+  (<= (* (- FP-ONE r2) r1)
+      (* (- FP-ONE r1) r2)))
+
+;; Integer clamped scheduled interval in days [1 .. 36500]:
+;; I_days = floor((9 * S_decidays * (1000 - R_target)) / (10 * R_target)).
+(defn ^u32 fsrs-next-interval-days [^u32 stability ^u32 r-target]
+  {:requires [(>= stability S-MIN) (<= stability S-MAX)
+              (>= r-target R-TARGET-MIN) (<= r-target R-TARGET-MAX)]
+   :ensures {:bounded (and (>= % 1u32) (<= % MAX-INTERVAL-DAYS))}}
+  (let [num (* (* 9u32 stability) (- FP-ONE r-target))
+        den (* r-target 10u32)
+        days (quot num den)]
+    (if (< days 1u32)
+      1u32
+      (if (> days MAX-INTERVAL-DAYS)
+        MAX-INTERVAL-DAYS
+        days))))
+
+;; ============================================================================
+;; 4. Token-Budgeted Epistemic Context Slicer Hard Ceiling
+;; ============================================================================
+
+(defconst ^u32 MAX-BUDGET-TOKENS 100000u32)
+
+(defstruct SliceState
+  [^u32 budget
+   ^u32 used
+   ^u32 accepted
+   ^u32 dropped]
+  {:invariant [(<= budget MAX-BUDGET-TOKENS)
+               (<= used budget)
+               (<= accepted 1000000u32)
+               (<= dropped 1000000u32)]})
+
+(defn ^SliceState slice-try-add [^SliceState st ^u32 chunk-tokens]
+  {:requires [(<= chunk-tokens MAX-BUDGET-TOKENS)
+              (< (. st :accepted) 1000000u32)
+              (< (. st :dropped) 1000000u32)]
+   :ensures {:never-exceeds (<= (. % :used) (. % :budget))
+             :monotone-used (>= (. % :used) (. st :used))
+             :accounted (= (+ (. % :accepted) (. % :dropped))
+                           (+ (+ (. st :accepted) (. st :dropped)) 1u32))}
+   :reach [(<= chunk-tokens (- (. st :budget) (. st :used)))
+           (> chunk-tokens (- (. st :budget) (. st :used)))]}
+  (if (<= chunk-tokens (- (. st :budget) (. st :used)))
+    (SliceState (. st :budget) (+ (. st :used) chunk-tokens) (+ (. st :accepted) 1u32) (. st :dropped))
+    (SliceState (. st :budget) (. st :used) (. st :accepted) (+ (. st :dropped) 1u32))))
+
+;; ============================================================================
+;; Executable smoke-test entry point (compiled to native ARM64 M1 binary via Zig)
+;; ============================================================================
+
+(defn ^i64 main []
+  (let [t0 1764115200u64
+        t1 1764806400u64
+        old (BiInterval t0 TS-OPEN t0 TS-OPEN)
+        p1 (proof-supersede-non-overlap old t1 t1)
+        p2 (proof-supersede-partition old t1 t1 t1 t1)
+        p3 (proof-time-travel-preserved old t1 t1 t0 t0)
+        doc-span (ByteSpan 32129u32 1200u32 2400u32)
+        sub (span-subslice doc-span 100u32 450u32)
+        live-ok (span-verify-live sub 32129u32 987654321u64 987654321u64)
+        drift-rej (not (span-verify-live sub 1500u32 987654321u64 987654321u64))
+        c0 (FsrsCard 10u32 10u32 D-DEFAULT 0u32 0u32)
+        r-at-s (fsrs-retrievability-band 10u32 10u32)
+        r-exact (fsrs-r-exact 10u32 10u32)
+        c1 (fsrs-review c0 10u32 RATE-GOOD)
+        c2 (fsrs-review c1 20u32 RATE-EASY)
+        iv-days (fsrs-next-interval-days (. c2 :stability) 900u32)
+        s0 (SliceState 2000u32 0u32 0u32 0u32)
+        s1 (slice-try-add s0 650u32)
+        s2 (slice-try-add s1 1500u32)
+        ok (and p1 p2 p3 live-ok drift-rej (= r-at-s 900u32)
+                (= (* (. r-exact :num) 10u32) (* (. r-exact :den) 9u32))
+                (= (. s2 :used) 650u32) (= (. s2 :dropped) 1u32)
+                (> iv-days 0u32))]
+    (if ok (as i64 (+ (* (as u64 r-at-s) 1000u64) (as u64 iv-days))) -1i64)))

@@ -1,0 +1,276 @@
+;; RUNA Prototype B: Z3-Verified Malm Grove AST-CRDT & Typed-Hole Lattice Core
+;;
+;; Zero-allocation, total, bounded core verified with Z3 via `malm verify`.
+;; Proves:
+;;   1. EdgeKey deterministic tie-breaking is a strict total order
+;;      (irreflexive, antisymmetric, transitive, total).
+;;   2. Parent-edge conflict resolution forms a join-semilattice
+;;      (commutative, associative, idempotent) => order-independent SEC.
+;;   3. Edge classification preserves forest invariants (indegree <= 1,
+;;      ROOT has no primary parent, cycles never enter primary).
+;;   4. O(depth) zero-alloc cycle guard `would-create-cycle` terminates in
+;;      <= MAX-NODES steps with zero OOB accesses, blocks self-loops,
+;;      blocks 2-agent mutual moves (A -> B || B -> A), and blocks 3-agent cycles.
+;;   5. Bidirectional typed-hole type-join lattice is commutative, associative,
+;;      idempotent, with TY-HOLE as identity and TY-CONFLICT as absorbing top.
+
+(defconst ^usize MAX-NODES 64usize)
+(defconst ^u32 NO-PARENT 0xffffffffu32)
+
+(defconst ^u8 EDGE-PRIMARY 0u8)
+(defconst ^u8 EDGE-REF-CONFLICT 1u8)
+(defconst ^u8 EDGE-CYCLE-CONFLICT 2u8)
+(defconst ^u8 EDGE-SLOT-CONFLICT 3u8)
+(defconst ^u8 EDGE-TOMBSTONED 4u8)
+
+(defconst ^u8 TY-HOLE 0u8)
+(defconst ^u8 TY-I32 1u8)
+(defconst ^u8 TY-U64 2u8)
+(defconst ^u8 TY-BOOL 3u8)
+(defconst ^u8 TY-CONFLICT 4u8)
+
+(defstruct EdgeKey
+  [^u64 clock
+   ^u16 replica
+   ^u32 parent
+   ^u16 pos
+   ^u32 child]
+  {:defaults {:clock 0u64
+              :replica 0u16
+              :parent 0u32
+              :pos 0u16
+              :child 0u32}})
+
+(defarray ParentTable 64 u32)
+
+;; ======================== 1. DETERMINISTIC TOTAL ORDER ========================
+
+(defn ^:total ^bool edge-key-eq [^EdgeKey a ^EdgeKey b]
+  (and (= (. a :clock) (. b :clock))
+       (and (= (. a :replica) (. b :replica))
+            (and (= (. a :parent) (. b :parent))
+                 (and (= (. a :pos) (. b :pos))
+                      (= (. a :child) (. b :child)))))))
+
+(defn ^:total ^bool edge-key-gt [^EdgeKey a ^EdgeKey b]
+  (if (not= (. a :clock) (. b :clock))
+    (> (. a :clock) (. b :clock))
+    (if (not= (. a :replica) (. b :replica))
+      (> (. a :replica) (. b :replica))
+      (if (not= (. a :parent) (. b :parent))
+        (> (. a :parent) (. b :parent))
+        (if (not= (. a :pos) (. b :pos))
+          (> (. a :pos) (. b :pos))
+          (> (. a :child) (. b :child)))))))
+
+(defn ^:total ^i8 edge-key-cmp [^EdgeKey a ^EdgeKey b]
+  {:ensures {:in-range (and (>= % -1i8) (<= % 1i8))}}
+  (if (edge-key-gt a b)
+    1i8
+    (if (edge-key-gt b a)
+      -1i8
+      0i8)))
+
+;; Z3 Proof Obligations: Strict Total Order Laws
+(defn ^:total ^bool proof-edge-gt-irreflexive [^EdgeKey a]
+  {:ensures {:irreflexive %}}
+  (not (edge-key-gt a a)))
+
+(defn ^:total ^bool proof-edge-gt-antisymmetric [^EdgeKey a ^EdgeKey b]
+  {:ensures {:antisymmetric %}}
+  (if (edge-key-gt a b)
+    (not (edge-key-gt b a))
+    true))
+
+(defn ^:total ^bool proof-edge-gt-transitive [^EdgeKey a ^EdgeKey b ^EdgeKey c]
+  {:ensures {:transitive %}}
+  (if (and (edge-key-gt a b) (edge-key-gt b c))
+    (edge-key-gt a c)
+    true))
+
+(defn ^:total ^bool proof-edge-gt-total [^EdgeKey a ^EdgeKey b]
+  {:ensures {:total %}}
+  (or (edge-key-gt a b)
+      (or (edge-key-gt b a)
+          (edge-key-eq a b))))
+
+(defn ^:total ^bool proof-cmp-skew-symmetric [^EdgeKey a ^EdgeKey b]
+  {:ensures {:skew-symmetric %}}
+  (= (edge-key-cmp a b) (- 0i8 (edge-key-cmp b a))))
+
+;; ======================== 2. PARENT-EDGE CONFLICT SEMILATTICE ========================
+
+(defn ^:total ^EdgeKey resolve-parent-conflict [^EdgeKey a ^EdgeKey b]
+  {:ensures {:ge-a (or (edge-key-gt % a) (edge-key-eq % a))
+             :ge-b (or (edge-key-gt % b) (edge-key-eq % b))}}
+  (if (edge-key-gt a b) a b))
+
+(defn ^:total ^bool proof-resolve-commutative [^EdgeKey a ^EdgeKey b]
+  {:ensures {:commutative %}}
+  (edge-key-eq (resolve-parent-conflict a b)
+               (resolve-parent-conflict b a)))
+
+(defn ^:total ^bool proof-resolve-associative [^EdgeKey a ^EdgeKey b ^EdgeKey c]
+  {:ensures {:associative %}}
+  (edge-key-eq (resolve-parent-conflict (resolve-parent-conflict a b) c)
+               (resolve-parent-conflict a (resolve-parent-conflict b c))))
+
+(defn ^:total ^bool proof-resolve-idempotent [^EdgeKey a]
+  {:ensures {:idempotent %}}
+  (edge-key-eq (resolve-parent-conflict a a) a))
+
+;; ======================== 3. EDGE CLASSIFICATION GUARD ========================
+
+(defn ^:total ^u8 classify-edge
+  [^bool tombstoned ^bool target-is-root ^bool has-primary-parent ^bool creates-cycle ^bool slot-occupied]
+  {:ensures {:valid-class (<= % EDGE-TOMBSTONED)
+             :tombstone-priority (if tombstoned (= % EDGE-TOMBSTONED) true)
+             :root-never-primary (if (and (not tombstoned) target-is-root)
+                                   (= % EDGE-REF-CONFLICT)
+                                   true)
+             :indegree-le-one (if (and (not tombstoned) has-primary-parent)
+                                (= % EDGE-REF-CONFLICT)
+                                true)
+             :cycle-never-primary (if (and (not tombstoned)
+                                           (and (not target-is-root)
+                                                (and (not has-primary-parent) creates-cycle)))
+                                    (= % EDGE-CYCLE-CONFLICT)
+                                    true)
+             :slot-conflict-tracked (if (and (not tombstoned)
+                                             (and (not target-is-root)
+                                                  (and (not has-primary-parent)
+                                                       (and (not creates-cycle) slot-occupied))))
+                                      (= % EDGE-SLOT-CONFLICT)
+                                      true)}}
+  (if tombstoned
+    EDGE-TOMBSTONED
+    (if (or target-is-root has-primary-parent)
+      EDGE-REF-CONFLICT
+      (if creates-cycle
+        EDGE-CYCLE-CONFLICT
+        (if slot-occupied
+          EDGE-SLOT-CONFLICT
+          EDGE-PRIMARY)))))
+
+;; ======================== 4. ZERO-ALLOC BOUNDED CYCLE GUARD ========================
+
+;; Walks up the unique primary parent chain from `parent-id`.
+;; Returns true iff adding `parent-id -> child-id` would create a cycle
+;; (or if `parent-id` already sits on a corrupt/over-depth chain >= MAX-NODES).
+;; Unrolls hops 0-2 before the inductive loop so Z3 proves direct mutual-move
+;; and 3-agent cycle blocking unconditionally in addition to general termination.
+(defn ^:total ^bool would-create-cycle
+  [^(& ParentTable) parents ^usize node-count ^u32 parent-id ^u32 child-id]
+  {:requires {:bounded-nodes (<= node-count MAX-NODES)}
+   :ensures {:self-loop-blocked (if (= parent-id child-id) % true)
+             :direct-mutual-blocked
+             (if (and (not= parent-id NO-PARENT)
+                      (and (< (as usize parent-id) node-count)
+                           (= (aget parents (as usize parent-id)) child-id)))
+               %
+               true)
+             :three-hop-blocked
+             (if (and (not= parent-id NO-PARENT)
+                      (< (as usize parent-id) node-count))
+               (let [p1 (aget parents (as usize parent-id))]
+                 (if (and (not= p1 NO-PARENT)
+                          (and (< (as usize p1) node-count)
+                               (= (aget parents (as usize p1)) child-id)))
+                   %
+                   true))
+               true)}}
+  (if (= parent-id child-id)
+    true
+    (if (or (= parent-id NO-PARENT) (>= (as usize parent-id) node-count))
+      false
+      (let [p1 (aget parents (as usize parent-id))]
+        (if (= p1 child-id)
+          true
+          (if (or (= p1 NO-PARENT) (>= (as usize p1) node-count))
+            false
+            (let [p2 (aget parents (as usize p1))]
+              (if (= p2 child-id)
+                true
+                (loop [^u32 cur p2 ^usize steps 2usize]
+                  {:invariant {:steps-bounded (<= steps MAX-NODES)}
+                   :variant (- MAX-NODES steps)}
+                  (if (= steps MAX-NODES)
+                    true
+                    (if (or (= cur NO-PARENT) (>= (as usize cur) node-count))
+                      false
+                      (let [next-p (aget parents (as usize cur))]
+                        (if (= next-p child-id)
+                          true
+                          (recur next-p (+ steps 1usize)))))))))))))))
+
+;; Z3 Proof: If `b -> a` is already in the primary forest (parents[a] == b),
+;; then attempting the concurrent mutual move `a -> b` is ALWAYS blocked!
+(defn ^:total ^bool proof-mutual-move-blocked
+  [^(& ParentTable) parents ^usize node-count ^u32 a ^u32 b]
+  {:requires {:bounded-nodes (<= node-count MAX-NODES)
+              :a-in-bounds (< (as usize a) node-count)
+              :b-in-bounds (< (as usize b) node-count)
+              :a-not-sentinel (not= a NO-PARENT)
+              :b-parent-of-a (= (aget parents (as usize a)) b)}
+   :ensures {:blocks-mutual-cycle %}}
+  (would-create-cycle parents node-count a b))
+
+;; Z3 Proof: If `c -> b -> a` is already in the primary forest (parents[a] == b, parents[b] == c),
+;; then attempting the 3-agent closing move `a -> c` is ALWAYS blocked!
+(defn ^:total ^bool proof-three-hop-cycle-blocked
+  [^(& ParentTable) parents ^usize node-count ^u32 a ^u32 b ^u32 c]
+  {:requires {:bounded-nodes (<= node-count MAX-NODES)
+              :a-in-bounds (< (as usize a) node-count)
+              :b-in-bounds (< (as usize b) node-count)
+              :c-in-bounds (< (as usize c) node-count)
+              :a-not-sentinel (not= a NO-PARENT)
+              :b-not-sentinel (not= b NO-PARENT)
+              :parent-a-is-b (= (aget parents (as usize a)) b)
+              :parent-b-is-c (= (aget parents (as usize b)) c)}
+   :ensures {:blocks-three-cycle %}}
+  (would-create-cycle parents node-count a c))
+
+;; ======================== 5. BIDIRECTIONAL TYPED-HOLE LATTICE ========================
+
+(defn ^:total ^u8 type-join [^u8 a ^u8 b]
+  {:requires {:a-valid (<= a TY-CONFLICT)
+              :b-valid (<= b TY-CONFLICT)}
+   :ensures {:result-valid (<= % TY-CONFLICT)}}
+  (if (= a TY-HOLE)
+    b
+    (if (= b TY-HOLE)
+      a
+      (if (= a b)
+        a
+        TY-CONFLICT))))
+
+(defn ^:total ^bool proof-type-join-commutative [^u8 a ^u8 b]
+  {:requires {:a-valid (<= a TY-CONFLICT)
+              :b-valid (<= b TY-CONFLICT)}
+   :ensures {:commutative %}}
+  (= (type-join a b) (type-join b a)))
+
+(defn ^:total ^bool proof-type-join-associative [^u8 a ^u8 b ^u8 c]
+  {:requires {:a-valid (<= a TY-CONFLICT)
+              :b-valid (<= b TY-CONFLICT)
+              :c-valid (<= c TY-CONFLICT)}
+   :ensures {:associative %}}
+  (= (type-join (type-join a b) c)
+     (type-join a (type-join b c))))
+
+(defn ^:total ^bool proof-type-join-idempotent [^u8 a]
+  {:requires {:a-valid (<= a TY-CONFLICT)}
+   :ensures {:idempotent %}}
+  (= (type-join a a) a))
+
+(defn ^:total ^bool proof-type-hole-identity [^u8 a]
+  {:requires {:a-valid (<= a TY-CONFLICT)}
+   :ensures {:hole-is-bottom %}}
+  (and (= (type-join TY-HOLE a) a)
+       (= (type-join a TY-HOLE) a)))
+
+(defn ^:total ^bool proof-type-conflict-absorbing [^u8 a]
+  {:requires {:a-valid (<= a TY-CONFLICT)}
+   :ensures {:conflict-is-top %}}
+  (and (= (type-join TY-CONFLICT a) TY-CONFLICT)
+       (= (type-join a TY-CONFLICT) TY-CONFLICT)))
