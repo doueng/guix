@@ -19,6 +19,7 @@
   (cons spejare-gate
         (map specification->package
              '("foot"
+               "dbus" ;dbus-update-activation-environment, run by segel's init.clj
                "xdg-desktop-portal"
                "xdg-desktop-portal-gtk"
                "xdg-desktop-portal-wlr"

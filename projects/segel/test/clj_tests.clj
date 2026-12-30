@@ -1110,6 +1110,24 @@
                  (state/move-to-workspace 1 4))]
       (is (= 4 (:kaj-home-ws st))))))
 
+(deftest display-record-only-after-init-test
+  ;; A restarted segel takes back the wayland-N recorded in segel-<kind>.display. A second
+  ;; segel that never got the seat used to overwrite it, so the next restart moved displays.
+  (let [dir (str (fs/create-temp-dir {:prefix "segel-record"}))
+        exe (str (fs/real-path "/proc/self/exe"))
+        run (fn [env & args]
+              (:exit @(p/process (into [exe] args)
+                                 {:out :string :err :string
+                                  :extra-env (merge {"XDG_RUNTIME_DIR" dir "XDG_STATE_HOME" dir "HOME" dir} env)})))]
+    (try
+      (spit (str dir "/segel-session.display") "wayland-7")
+      ;; WAYLAND_DISPLAY makes a session segel fail after it claimed a socket, before the seat.
+      (is (not= 0 (run {"WAYLAND_DISPLAY" "taken"})))
+      (is (= "wayland-7" (slurp (str dir "/segel-session.display"))))
+      (is (= 0 (run {} "--headless-eval" "nil")))
+      (is (= "wayland-33" (slurp (str dir "/segel-headless.display"))))
+      (finally (fs/delete-tree dir)))))
+
 (let [{:keys [fail error]} (run-tests)]
   (when (pos? (+ fail error))
     (System/exit 1)))

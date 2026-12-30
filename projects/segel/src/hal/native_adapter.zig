@@ -325,18 +325,21 @@ pub const Compositor = struct {
         return self.socket_name_buf[0..self.socket_name_len];
     }
 
-    fn pickSocket(self: *Compositor) ![]const u8 {
-        const dir = sys.getenv("XDG_RUNTIME_DIR") orelse "/tmp";
-        const kind: []const u8 = switch (self.mode) {
+    fn displayKind(self: *const Compositor) []const u8 {
+        return switch (self.mode) {
             .headless => "headless",
             .sim => "sim",
             .auto => "session",
         };
+    }
+
+    fn pickSocket(self: *Compositor) ![]const u8 {
+        const dir = sys.getenv("XDG_RUNTIME_DIR") orelse "/tmp";
+        const kind = self.displayKind();
         var prev_buf: [64]u8 = @splat(0);
         const prev = if (sys.getenv("SEGEL_RESTARTED") != null) wayland_socket.recorded(dir, kind, &prev_buf) else null;
         const from = if (self.mode == .auto) wayland_socket.first else wayland_socket.first_test;
         self.wl_claim = try wayland_socket.claimFrom(dir, prev, from);
-        wayland_socket.record(dir, kind, self.wl_claim.name());
         const name = self.wl_claim.name();
         @memcpy(self.socket_name_buf[0..name.len], name);
         self.socket_name_len = name.len;
@@ -457,6 +460,9 @@ pub const Compositor = struct {
         _ = unsetenv("SWAYSOCK");
         self.dbus_wanted = !self.greeter and ((mode != .headless and mode != .sim) or sys.getenv("SEGEL_DBUS") != null);
         self.cursor_last_move_ms = self.nowMs();
+        // Only once init succeeded: a second segel that fails to take the seat must not
+        // redirect the live one's next restart to another wayland-N.
+        wayland_socket.record(sys.getenv("XDG_RUNTIME_DIR") orelse "/tmp", self.displayKind(), self.socketName());
         self.running = true;
     }
 
