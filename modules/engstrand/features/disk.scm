@@ -125,14 +125,16 @@ exec ~a ~a -maxdepth 1 -type f -name 'core.*' \\( -mmin +10080 -o -empty -mmin +
                                   "ACTION==\"add|change\", KERNEL==\"nvme[0-9]*n[0-9]*\", "
                                   "ATTR{queue/scheduler}=\"none\"\n"))))
 
-;; Enable full MGLRU (bits 0..2: core + page-table walks + clear non-leaf PMD)
-;; and protect the active working set for 100 ms against thrashing under pressure.
+;; Enable MGLRU with every component the CPU supports ("y"). The M1 lacks
+;; hardware access-flag updates (no HAFDBS), so the kernel masks the page-table
+;; walk and non-leaf PMD bits and reads back 0x0001; writing 7 gains nothing.
+;; Also protect the active working set for 100 ms against thrashing under pressure.
 (define %mglru-activation
   (simple-service 'familiar-mglru activation-service-type
     #~(begin
         (let ((p "/sys/kernel/mm/lru_gen/enabled"))
           (when (file-exists? p)
-            (call-with-output-file p (lambda (port) (display "7\n" port)))))
+            (call-with-output-file p (lambda (port) (display "y\n" port)))))
         (let ((p "/sys/kernel/mm/lru_gen/min_ttl_ms"))
           (when (file-exists? p)
             (call-with-output-file p (lambda (port) (display "100\n" port))))))))

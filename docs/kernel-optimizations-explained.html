@@ -307,7 +307,7 @@ cubic</code></pre>
 <tr><td><code>/home/engstrand/guix/modules/engstrand/system/asahi.scm</code> (zram <code>'zstd</code>)</td><td class="r">6</td></tr>
 <tr><td><code>cat /sys/devices/system/cpu/cpuidle/current_governor</code> → <code>menu</code></td><td class="r">4</td></tr>
 <tr><td><code>cat /sys/block/zram0/comp_algorithm</code> → <code>[zstd]</code></td><td class="r">6</td></tr>
-<tr><td><code>cat /sys/kernel/mm/lru_gen/enabled</code> → <code>0x0007</code></td><td class="r">7</td></tr>
+<tr><td><code>cat /sys/kernel/mm/lru_gen/enabled</code> → <code>0x0001</code> on M1 (no HAFDBS: kernel masks walk bits)</td><td class="r">7</td></tr>
 <tr><td><code>cat /sys/kernel/mm/transparent_hugepage/enabled</code> → <code>[madvise]</code></td><td class="r">8</td></tr>
 <tr><td><code>cat /proc/sys/net/core/default_qdisc /proc/sys/net/ipv4/tcp_congestion_control</code> → <code>fq</code>, <code>bbr</code>; <code>tc qdisc show dev wlan0</code> → <code>fq</code></td><td class="r">9</td></tr>
 <tr><td>Rollback: pick the previous generation in GRUB or run <code>sudo guix system roll-back</code></td><td class="r">10</td></tr>
