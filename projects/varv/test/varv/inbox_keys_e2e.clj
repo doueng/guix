@@ -31,9 +31,15 @@
 
 (defn- press!
   [d key]
-  (let [code (int (first (str/upper-case key)))]
-    ((:send! d) "Input.dispatchKeyEvent" {:type "keyDown" :key key :text key :code (str "Key" (str/upper-case key)) :windowsVirtualKeyCode code})
-    ((:send! d) "Input.dispatchKeyEvent" {:type "keyUp" :key key :code (str "Key" (str/upper-case key)) :windowsVirtualKeyCode code})))
+  (let [upper (str/upper-case key)
+        [code vk] (case key
+                    "Escape" ["Escape" 27]
+                    "?" ["Slash" 191]
+                    [(str "Key" upper) (int (first upper))])]
+    ((:send! d) "Input.dispatchKeyEvent"
+     (cond-> {:type "keyDown" :key key :code code :windowsVirtualKeyCode vk}
+       (= 1 (count key)) (assoc :text key)))
+    ((:send! d) "Input.dispatchKeyEvent" {:type "keyUp" :key key :code code :windowsVirtualKeyCode vk})))
 
 (def ^:private rows "[...document.querySelectorAll('.list a.row')].map(r => r.getAttribute('href'))")
 (def ^:private hash "location.hash")
@@ -84,7 +90,19 @@
         (check! "j typed in the message field stays text"
                 (or (and (wait! d "document.querySelector('.say input').value === 'j'" 3000)
                          (#{"" "#inbox"} (ev hash)))
-                    (println "    have" (ev "[location.hash, document.querySelector('.say input').value, document.activeElement.tagName]")))))
+                    (println "    have" (ev "[location.hash, document.querySelector('.say input').value, document.activeElement.tagName]"))))
+        (ev "document.activeElement.blur()")
+        (press! d "?")
+        (check! "? opens the floating keybinding guide popup"
+                (wait! d "!!document.querySelector('.help-modal')" 3000))
+        (press! d "Escape")
+        (check! "Escape dismisses the keybinding guide popup"
+                (wait! d "!document.querySelector('.help-modal')" 3000))
+        (press! d "?")
+        (wait! d "!!document.querySelector('.help-modal')" 3000)
+        (press! d "q")
+        (check! "q dismisses the keybinding guide popup"
+                (wait! d "!document.querySelector('.help-modal')" 3000)))
       (check! "the page's text is in JetBrains Mono"
               (wait! d "getComputedStyle(document.querySelector('.list a.row .t')).fontFamily.startsWith('\"JetBrains Mono\"')"))
       (check! "and the face loads, regular and bold"

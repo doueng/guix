@@ -45,5 +45,5 @@
 
 (deftest the-varv-inbox-takes-j-and-k
   (doseq [url ["https://asahi-guix.tailbf68ad.ts.net:8443/#T12" "http://127.0.0.1:8766/" "http://localhost:8766/#inbox"]]
-    (is (= {:enabled true :pass-keys "jk"} (x/rule-for-url config/exclusions url)) url))
+    (is (= {:enabled true :pass-keys "jk?12gbcr"} (x/rule-for-url config/exclusions url)) url))
   (is (nil? (x/rule-for-url config/exclusions "https://asahi-guix.tailbf68ad.ts.net/")) "only the Inbox's port"))

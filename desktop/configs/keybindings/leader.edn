@@ -19,35 +19,26 @@
    :desktop :choose-window :kaj :tab/pick}
   {:keys ["`"] :label "Last buffer or window" :doom-match :exact
    :desktop ["focus" {:last true}]}
-  {:keys ["."] :label "Find file, launch app or switch workspace" :doom-match :analogous :idea "<Action>(GotoFile)"
-   :desktop-command ["~/.local/bin/custom-launcher"] :kaj :session/switch}
-  {:keys ["d"] :label "Close pane" :doom-match :differs :kaj :pane/close}
-  {:keys ["a"] :label "Agents" :doom-match :differs :kaj :agent/pick}
+  {:keys ["."] :label "Find file or launch app" :doom-match :analogous :idea "<Action>(GotoFile)"
+   :desktop-command ["~/.local/bin/custom-launcher"]}
+  {:keys ["d"] :label "Close tab" :doom-match :differs :kaj :pane/close}
   {:keys ["e"] :label "Edit scrollback" :kaj :pane/scrollback}
-  {:keys ["u"] :label "Next blocked agent" :doom-match :differs :kaj :agent/next-blocked}
-  {:keys ["U"] :label "Next agent wanting attention" :kaj :agent/next-attention}
   {:keys ["i"] :label "varv inbox" :doom-match :differs :kaj :varv/inbox}
   {:keys ["V"] :label "varv inbox" :doom-match :differs :kaj :varv/inbox}
-  {:keys ["?"] :label "Describe a command" :kaj :mx/describe-command}
+  {:keys ["?"] :label "Keybinding guide" :kaj :mx/keyguide}
   {:keys ["w" "h"] :label "Focus left" :doom-match :exact :nav "left"}
   {:keys ["w" "j"] :label "Focus down" :doom-match :exact :nav "down"}
   {:keys ["w" "k"] :label "Focus up" :doom-match :exact :nav "up"}
   {:keys ["w" "l"] :label "Focus right" :doom-match :exact :nav "right"}
-  {:keys ["w" "s"] :label "Split below" :doom-match :exact :idea "<C-w>s"
-   :kaj :pane/split-down}
-  {:keys ["w" "v"] :label "Split right" :doom-match :exact :idea "<C-w>v"
-   :kaj :pane/split-right}
-  {:keys ["w" "d"] :label "Close window or pane" :doom-match :exact :idea "<C-w>c"
+  {:keys ["w" "s"] :label "Split below" :doom-match :exact :idea "<C-w>s"}
+  {:keys ["w" "v"] :label "Split right" :doom-match :exact :idea "<C-w>v"}
+  {:keys ["w" "d"] :label "Close window or tab" :doom-match :exact :idea "<C-w>c"
    :kaj :pane/close}
   {:keys ["w" "m"] :label "Maximize or zoom" :doom-match :exact :idea "<Action>(HideAllWindows)"
    :desktop ["window.fullscreen" {:mode "maximized"}]
    :kaj :pane/zoom}
-  {:keys ["w" "w"] :label "Next pane" :doom-match :analogous :kaj :pane/next}
+  {:keys ["w" "w"] :label "Next tab" :doom-match :analogous :kaj :pane/next}
   {:keys ["w" "r"] :label "Redraw and relayout panes" :doom-match :differs :kaj :pane/redraw}
-  {:keys ["w" "H"] :label "Grow pane left" :doom-match :differs :kaj :pane/resize-left}
-  {:keys ["w" "J"] :label "Grow pane down" :doom-match :differs :kaj :pane/resize-down}
-  {:keys ["w" "K"] :label "Grow pane up" :doom-match :differs :kaj :pane/resize-up}
-  {:keys ["w" "L"] :label "Grow pane right" :doom-match :differs :kaj :pane/resize-right}
   {:keys ["b" "b"] :label "Choose buffer, tab or window" :doom-match :exact :idea "<Action>(Switcher)"
    :desktop :choose-window :chrome "ctrl+shift+k" :kaj :tab/pick}
   {:keys ["b" "n"] :label "Next buffer, tab or window" :doom-match :exact :idea "<Action>(NextTab)"
@@ -58,8 +49,7 @@
    :kaj :tab/close}
   {:keys ["f" "s"] :label "Save file" :doom-match :exact :idea "<Action>(SaveAll)"}
   {:keys ["f" "r"] :label "Recent files" :doom-match :exact :idea "<Action>(RecentFiles)"}
-  {:keys ["s" "b"] :label "Search buffer" :doom-match :exact :idea "<Action>(Find)"
-   :kaj :pane/search}
+  {:keys ["s" "b"] :label "Search buffer" :doom-match :exact :idea "<Action>(Find)"}
   {:keys ["s" "l"] :label "Copy visible text by hint" :doom-match :analogous :kaj :hints/open}
   {:keys ["c" "d"] :label "Find definition" :doom-match :exact :idea "<Action>(GotoDeclaration)"}
   {:keys ["c" "D"] :label "Find references" :doom-match :exact :idea "<Action>(FindUsages)"}
@@ -74,21 +64,18 @@
   {:keys ["o" "m"] :label "Gemini workspace" :desktop-command ["~/.local/bin/gemini-app" "workspace"]}
   {:keys ["o" "n"] :label "Open Chrome incognito" :desktop-command ["~/.local/bin/chrome-unified" "--incognito"]
    :chrome "ctrl+shift+n"}
-  {:keys ["o" "g"] :label "jjui over the panes" :kaj :layer/jjui}
+  {:keys ["o" "g"] :label "jj tab (jjui)" :kaj :layer/jjui}
   {:keys ["o" "s"] :label "Send to phone" :doom-match :differs :desktop-command ["~/.local/bin/taildrop" "send"]}
   {:keys ["o" "a"] :label "Annotate by voice: press, say what to mark, press again" :doom-match :differs
    :desktop-command ["~/.local/bin/spejare" "voice" "--mode" "annotate" "--toggle"]}
   {:keys ["p" "p"] :label "Switch project" :doom-match :exact
-   :idea "<Action>(ManageRecentProjects)" :kaj :session/project}
-  {:keys ["TAB" "."] :label "Switch workspace" :doom-match :exact :kaj :session/switch}
+   :idea "<Action>(ManageRecentProjects)"}
   {:keys ["TAB" "`"] :label "Last workspace" :doom-match :exact
-   :kaj :session/last :desktop ["focus" {:workspace "previous"}]}
-  {:keys ["TAB" "r"] :label "Rename workspace" :doom-match :analogous :kaj :session/rename}
+   :desktop ["focus" {:workspace "previous"}]}
   {:keys ["t" "n"] :label "New tab" :doom-match :differs :kaj :tab/new :chrome "ctrl+shift+y"}
   {:keys ["t" "l"] :label "Next tab" :doom-match :differs :kaj :tab/next :chrome "ctrl+pagedown"}
   {:keys ["t" "h"] :label "Previous tab" :kaj :tab/previous :chrome "ctrl+pageup"}
   {:keys ["t" "d"] :label "Close tab" :doom-match :differs :kaj :tab/close :chrome "ctrl+w"}
-  {:keys ["t" "r"] :label "Rename tab" :doom-match :differs :kaj :tab/rename}
   {:keys ["t" "1"] :label "Tab 1" :kaj :tab/select-1 :chrome "ctrl+1"}
   {:keys ["t" "2"] :label "Tab 2" :kaj :tab/select-2 :chrome "ctrl+2"}
   {:keys ["t" "3"] :label "Tab 3" :kaj :tab/select-3 :chrome "ctrl+3"}

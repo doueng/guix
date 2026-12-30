@@ -1180,6 +1180,8 @@
       [:h1 "varv"]
       (for [{:keys [view label]} (places s)]
         [:a.link (merge {:replicant/key label} (place-link view)) label])
+      [:button.link.help-btn {:type "button" :title "Keyboard shortcuts (?)" :aria-label "Keyboard shortcuts"
+                              :on {:click #(swap! state update :help-open not)}} "?"]
       (live-view live)]
      [:div.chips (chip f "all" "All") (chip f "you" "Needs you")
       (when (seq (:goals q)) (chip f "goals" "Goals"))
@@ -2056,6 +2058,30 @@
                     :y (+ (.-top r) (/ (.-height r) 2.0))}))]
     (swap! state assoc :sheet :say :say-closing false :say-error nil :say-origin origin)))
 
+(defn- say-glass-style [origin]
+  (let [vv (.-visualViewport js/window)
+        vw (or (when vv (.-width vv)) js/innerWidth 390)
+        vh (or (when vv (.-height vv)) js/innerHeight 844)
+        vtop (or (when vv (.-offsetTop vv)) 0)
+        bx (or (:x origin) (- vw 40))
+        by (or (:y origin) (- (+ vtop vh) 90))
+        pw (js/Math.round (min 520 (max 260 (- vw 24))))
+        ph (js/Math.round (max 210 (min 320 (* vh 0.35))))
+        left (js/Math.round (/ (- vw pw) 2.0))
+        min-top (+ vtop 12)
+        max-top (max min-top (- (+ vtop vh) ph 12))
+        raw-top (if (> by (+ vtop (* vh 0.5)))
+                  (- (+ by 26) ph)
+                  (- by 26))
+        top (js/Math.round (max min-top (min max-top raw-top)))
+        ox (js/Math.round (max 18 (min (- pw 18) (- bx left))))
+        oy (js/Math.round (max 18 (min (- ph 18) (- by top))))]
+    {:left (str left "px")
+     :top (str top "px")
+     :width (str pw "px")
+     :height (str ph "px")
+     :transform-origin (str ox "px " oy "px")}))
+
 (defn- say-glass-sheet [{:keys [sheet say-closing say-origin say-error saying inbox]}]
   (when (= :say sheet)
     (let [off? (router-off? inbox)]
@@ -2114,6 +2140,35 @@
                             :bottom "auto"}))
        (icon [[:path {:d "M12 20h9"}] [:path {:d "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"}]])])))
 
+(def ^:private help-shortcuts
+  [["j / k" "Next / previous thread"]
+   ["1 / 2" "All / Needs you filter"]
+   ["g" "Goals view"]
+   ["b" "Backlog view"]
+   ["c" "Write to the Desk"]
+   ["r" "Refresh inbox"]
+   ["?" "Toggle this guide"]
+   ["Esc" "Close popup or composer"]])
+
+(defn- close-help! []
+  (swap! state assoc :help-open false))
+
+(defn- help-modal-view [{:keys [help-open]}]
+  (when help-open
+    [:div.help-scrim
+     {:replicant/key :help
+      :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e)) (close-help!)))}}
+     [:div.help-modal {:role "dialog" :aria-modal "true" :aria-label "Keyboard shortcuts"}
+      [:div.help-head
+       [:span.help-title "Keyboard shortcuts"]
+       [:button.say-close {:type "button" :aria-label "Close" :on {:click close-help!}} "✕"]]
+      [:dl.help-list
+       (for [[k desc] help-shortcuts]
+         [:div.help-row {:replicant/key k}
+          [:dt [:kbd k]]
+          [:dd desc]])]
+      [:div.help-foot "Press Esc, q, ? or click outside to close"]]]))
+
 (defn- app-view
   [s]
   [:div.frame.docked
@@ -2123,6 +2178,7 @@
      [:div.toast {:role "status"} [:span (:text (:toast s))]])
    (tell-bubble s)
    (say-glass-sheet s)
+   (help-modal-view s)
    (dock-view s)])
 
 (defonce touch (atom nil))
@@ -2226,7 +2282,7 @@
     (when (= [:inbox] view) (reset! depth 0))
     (cond @stepping (reset! stepping false)
           (:held @state) (do (swap! state dissoc :held) (sync-inbox! {:force? true})))
-    (swap! state assoc :view view :sheet nil :kept-unread {})
+    (swap! state assoc :view view :sheet nil :help-open false :kept-unread {})
     (paint-now!)
     (case (first view)
       :thread (do (some-> (.querySelector js/document ".list a.row.sel") (.scrollIntoView #js {:block "nearest"}))
@@ -2247,24 +2303,57 @@
       :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
       nil)))
 
+(defn- focus-say! []
+  (if-let [el (some #(when (.-offsetParent %) %) (js/Array.from (.querySelectorAll js/document ".say input.txt")))]
+    (.focus el)
+    (open-say! nil)))
+
 (defn- step-key!
   [e]
-  (let [step ({"j" 1 "k" -1} (.-key e))
+  (let [k (.-key e)
         target (.-target e)
+        in-field? (boolean (and (.-closest target) (.closest target "input, textarea, select, [contenteditable]")))
+        mods? (or (.-metaKey e) (.-ctrlKey e) (.-altKey e))
         s @state]
-    (when (and step
-               (not (or (.-metaKey e) (.-ctrlKey e) (.-altKey e)))
-               (not (and (.-closest target) (.closest target "input, textarea, select, [contenteditable]")))
-               (#{:inbox :thread} (first (:view s))))
-      (when-let [id (step-thread (list-order s) (open-thread s) step)]
+    (cond
+      (= "Escape" k)
+      (cond
+        (:help-open s) (do (.preventDefault e) (close-help!))
+        (= :say (:sheet s)) (do (.preventDefault e) (close-say!))
+        (:sheet s) (do (.preventDefault e) (swap! state assoc :sheet nil)))
+
+      (or mods? in-field?)
+      nil
+
+      (:help-open s)
+      (when (#{"q" "?"} k)
         (.preventDefault e)
-        (when-not (:held s)
-          (swap! state assoc :held (vec (for [{:keys [section threads]} (:sections (:inbox s)) t threads] [(:id t) section]))))
-        (reset! stepping true)
-        (if (open-thread s)
-          (do (.replaceState js/history nil "" (str "#" id))
-              (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))
-          (go! (str "#" id)))))))
+        (close-help!))
+
+      (= "?" k)
+      (do (.preventDefault e)
+          (swap! state assoc :help-open true))
+
+      (#{:inbox :thread} (first (:view s)))
+      (case k
+        ("j" "k")
+        (let [step ({"j" 1 "k" -1} k)]
+          (when-let [id (step-thread (list-order s) (open-thread s) step)]
+            (.preventDefault e)
+            (when-not (:held s)
+              (swap! state assoc :held (vec (for [{:keys [section threads]} (:sections (:inbox s)) t threads] [(:id t) section]))))
+            (reset! stepping true)
+            (if (open-thread s)
+              (do (.replaceState js/history nil "" (str "#" id))
+                  (.dispatchEvent js/window (js/HashChangeEvent. "hashchange")))
+              (go! (str "#" id)))))
+        "1" (do (.preventDefault e) (filter! "all"))
+        "2" (do (.preventDefault e) (filter! "you"))
+        "g" (do (.preventDefault e) (filter! "goals"))
+        "b" (do (.preventDefault e) (filter! "backlog"))
+        "r" (do (.preventDefault e) (sync-super! {:fresh? true}))
+        "c" (do (.preventDefault e) (focus-say!))
+        nil))))
 
 (defn- near-bottom? []
   (when-let [el (thread)]

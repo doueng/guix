@@ -115,7 +115,10 @@
 
 (def kaj-bin-map
   "Kaj actions that run a script beside this one rather than `kaj ctl`."
-  {:hints/open "kaj-hints"})
+  {:hints/open "kaj-hints"
+   :varv/inbox "mux-tab 2"
+   :layer/jjui "repos tab"
+   :mx/keyguide "keyguide kaj"})
 
 (defn kaj-entries [grammar]
   (for [b (keyleader/in-context grammar :kaj)
@@ -150,7 +153,8 @@
     (case runner
       "text" (send-text! ctx arg)
       "kaj" (keyleader/run! (into ["kaj" "ctl"] (str/split arg #" ")))
-      "bin" (keyleader/run! [(str (fs/path bin-dir arg))])
+      "bin" (let [[cmd & args] (str/split arg #" ")]
+              (keyleader/run! (into [(str (fs/path bin-dir cmd))] args)))
       "desktop" (keyleader/run-desktop-entry! grammar arg)
       "chord" (type-keys! {:chord arg})
       "chrome" (run-chrome! (nth (config :chrome) (parse-long arg)))

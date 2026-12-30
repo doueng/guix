@@ -68,7 +68,9 @@
 
 (defn- kaj-do [action] #(kaj-run! action))
 
-(defn- copy-by-hint! [] (defaults/spawn! "sh" "-c" "~/.local/bin/kaj-hints"))
+(defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
+
+(defn- copy-by-hint! [] (sh! "~/.local/bin/kaj-hints"))
 
 (defn- kaj-panes []
   (filter #(= kaj-pane-class (:class %)) (vm/windows)))
@@ -177,54 +179,55 @@
         (defaults/spawn! "nice" "-n" "10" "sh" "-c" "~/.local/bin/repos retitle"))
       :else (defaults/spawn! "sh" "-c" "~/.local/bin/repos tab"))))
 
+(defn- open-kaj-tab-picker! []
+  (let [tabs (:tabs (kaj-windows))]
+    (if (seq tabs)
+      (vm/open-palette!
+       (vec (map-indexed
+             (fn [i t]
+               (let [n (inc i)]
+                 {:label (str n ": " (or (not-empty (str (:label t))) (str "Tab " n)))
+                  :keys (when (<= n 9) (str "Ctrl+" n))
+                  :source "kaj"
+                  :on-select #(show-tab! tabs n)}))
+             tabs))
+       "Kaj tabs")
+      (vm/notify! "Kaj" "No Kaj tabs open." :app "Kaj" :timeout-ms 2000 :transient? true))))
+
 (defonce ^:private take-counter (atom 0))
 
 (def ^:private kaj-leader
   {:title "Kaj"
-   :keys [["SPC" {:label "Command Palette (M-x)" :fn (kaj-do "mx.leader.palette")}]
-          [","   {:label "Switch buffer/tab" :fn (kaj-do "mx.leader.comma")}]
-          ["."   {:label "Switch workspace" :fn (kaj-do "mx.leader.period")}]
-          ["d"   {:label "Close pane" :fn (kaj-do "mx.leader.d")}]
-          ["a"   {:label "Agents" :fn (kaj-do "mx.leader.a")}]
+   :keys [["SPC" {:label "Command Palette (M-x)" :fn #(sh! "~/.local/bin/palette")}]
+          [","   {:label "Switch tab" :fn open-kaj-tab-picker!}]
+          ["d"   {:label "Close tab" :fn (kaj-do "mx.leader.d")}]
           ["e"   {:label "Edit scrollback" :fn (kaj-do "mx.leader.e")}]
-          ["u"   {:label "Next blocked agent" :fn (kaj-do "mx.leader.u")}]
-          ["U"   {:label "Next agent wanting attention" :fn (kaj-do "mx.leader.shift_u")}]
-          ["i"   {:label "Utkik inbox" :fn (kaj-do "mx.leader.i")}]
-          ["V"   {:label "varv inbox" :fn (kaj-do "mx.leader.shift_v")}]
-          ["?"   {:label "Describe command" :fn (kaj-do "mx.leader.question")}]
+          ["i"   {:label "varv inbox" :fn #(kaj-tab! 2)}]
+          ["V"   {:label "varv inbox" :fn #(kaj-tab! 2)}]
+          ["?"   {:label "Keybinding guide" :fn #(sh! "~/.local/bin/keyguide kaj")}]
           ["w"   {:title "Window"
                   :keys [["h" {:label "Focus left" :fn #(vm/focus-dir! :left)}]
                          ["j" {:label "Focus down" :fn #(vm/focus-dir! :down)}]
                          ["k" {:label "Focus up" :fn #(vm/focus-dir! :up)}]
                          ["l" {:label "Focus right" :fn #(vm/focus-dir! :right)}]
-                         ["s" {:label "Split below" :fn (kaj-do "mx.leader.w_s")}]
-                         ["v" {:label "Split right" :fn (kaj-do "mx.leader.w_v")}]
-                         ["d" {:label "Close pane" :fn (kaj-do "mx.leader.w_d")}]
-                         ["m" {:label "Zoom" :fn (kaj-do "mx.leader.w_m")}]
-                         ["w" {:label "Next pane" :fn (kaj-do "mx.leader.w_w")}]
+                         ["d" {:label "Close tab" :fn (kaj-do "mx.leader.w_d")}]
+                         ["m" {:label "Maximize / zoom" :fn #(when-let [f (resolve 'segel.main/toggle-fullscreen!)] (f))}]
+                         ["w" {:label "Next tab" :fn (kaj-do "mx.leader.w_w")}]
                          ["r" {:label "Redraw and relayout panes" :fn (kaj-do "redraw")}]]}]
           ["b"   {:title "Buffer"
-                  :keys [["b" {:label "Choose tab" :fn (kaj-do "mx.leader.b_b")}]
-                         ["n" {:label "Next tab" :fn #(step-tab! 1 "mx.leader.b_n")}]
-                         ["p" {:label "Prev tab" :fn #(step-tab! -1 "mx.leader.b_p")}]
+                  :keys [["b" {:label "Choose tab" :fn open-kaj-tab-picker!}]
+                         ["n" {:label "Next tab" :fn #(step-tab! 1 "mx.tab.next")}]
+                         ["p" {:label "Prev tab" :fn #(step-tab! -1 "mx.tab.prev")}]
                          ["d" {:label "Close tab" :fn (kaj-do "mx.leader.b_d")}]]}]
           ["s"   {:title "Search"
-                  :keys [["b" {:label "Search buffer" :fn (kaj-do "mx.leader.s_b")}]
-                         ["l" {:label "Copy by hint" :fn copy-by-hint!}]]}]
+                  :keys [["l" {:label "Copy by hint" :fn copy-by-hint!}]]}]
           ["o"   {:title "Open"
-                  :keys [["g" {:label "jjui layer" :fn (kaj-do "mx.leader.o_g")}]]}]
-          ["p"   {:title "Project"
-                  :keys [["p" {:label "Switch project" :fn (kaj-do "mx.leader.p_p")}]]}]
-          ["TAB" {:title "Workspace"
-                  :keys [["." {:label "Switch workspace" :fn (kaj-do "mx.leader.tab_period")}]
-                         ["`" {:label "Last workspace" :fn (kaj-do "mx.leader.tab_grave")}]
-                         ["r" {:label "Rename workspace" :fn (kaj-do "mx.leader.tab_r")}]]}]
+                  :keys [["g" {:label "jj tab (jjui)" :fn jj-tab!}]]}]
           ["t"   {:title "Tab"
                   :keys [["n" {:label "New tab" :fn (kaj-do "mx.leader.t_n")}]
-                         ["l" {:label "Next tab" :fn #(step-tab! 1 "mx.leader.t_l")}]
-                         ["h" {:label "Prev tab" :fn #(step-tab! -1 "mx.leader.t_h")}]
+                         ["l" {:label "Next tab" :fn #(step-tab! 1 "mx.tab.next")}]
+                         ["h" {:label "Prev tab" :fn #(step-tab! -1 "mx.tab.prev")}]
                          ["d" {:label "Close tab" :fn (kaj-do "mx.leader.t_d")}]
-                         ["r" {:label "Rename tab" :fn (kaj-do "mx.leader.t_r")}]
                          ["H" {:label "Move tab left" :repeat "Move tab" :fn (kaj-do "mx.leader.t_shift_h")}]
                          ["L" {:label "Move tab right" :repeat "Move tab" :fn (kaj-do "mx.leader.t_shift_l")}]
                          ["1" {:label "Tab 1" :fn #(show-tab! 1)}]
@@ -271,8 +274,6 @@
                          ["l" {:label "Next tab" :fn #(core/send-key! 2 109)}]
                          ["h" {:label "Prev tab" :fn #(core/send-key! 2 104)}]
                          ["d" {:label "Close tab" :fn #(core/send-key! 2 17)}]]}]]})
-
-(defn- sh! [cmd] (defaults/spawn! "sh" "-c" cmd))
 
 (defn- varv-popup!
   "Cmd+I: write a request to varv in Tern's popup. The script opens one,

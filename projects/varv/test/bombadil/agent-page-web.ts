@@ -16,6 +16,7 @@ type Facts = {
   hasGoalsView: boolean;
   hasDetailView: boolean;
   hasOpenPlanPreview: boolean;
+  hasHelpModal: boolean;
   duplicateNeedsYou: string[];
   duplicateSendBtns: boolean;
   jsErrors: string[];
@@ -88,6 +89,7 @@ const facts = extract((s): Facts => {
     hasGoalsView: d.querySelectorAll(".q-goal-card").length > 0,
     hasDetailView: !!d.querySelector(".detail .ask"),
     hasOpenPlanPreview: !!d.querySelector(".q-plan-items[open]"),
+    hasHelpModal: !!d.querySelector(".help-modal"),
     duplicateNeedsYou,
     duplicateSendBtns,
     jsErrors: Array.isArray(w.__apErrors) ? w.__apErrors.slice(0, 5) : [],
@@ -128,6 +130,8 @@ export const reachesDetailView = eventually(() => f().hasDetailView).within(40, 
 
 export const reachesPlanPreview = eventually(() => f().hasOpenPlanPreview).within(45, "seconds");
 
+export const reachesHelpPopup = eventually(() => f().hasHelpModal).within(12, "seconds");
+
 // --- Actions (click chips, expand plan preview, open rows, go back, scroll) ---
 
 const clickChip = registerCustomAction("clickChip", async (d, _w, label: string) => {
@@ -148,11 +152,26 @@ const goBackInbox = registerCustomAction("goBackInbox", async (d) => {
   (d.querySelector(".detail .back") as HTMLElement | null)?.click();
 });
 
+const pressHelpKey = registerCustomAction("pressHelpKey", async (d, w, key: string) => {
+  (d.activeElement as HTMLElement | null)?.blur?.();
+  const Ev = (w as any).KeyboardEvent;
+  d.dispatchEvent(new Ev("keydown", { key, bubbles: true, cancelable: true }));
+});
+
+const clickHelpBackdrop = registerCustomAction("clickHelpBackdrop", async (d) => {
+  (d.querySelector(".help-scrim") as HTMLElement | null)?.click();
+});
+
+const clickHelpBtn = registerCustomAction("clickHelpBtn", async (d) => {
+  (d.querySelector(".help-btn") as HTMLElement | null)?.click();
+});
+
 export const explore = weighted([
   [4, actions(() => ["All", "Needs you", "Goals", "Backlog", "Archived"].map((c) => clickChip(c)))],
   [3, actions(() => [togglePlanPreview()])],
   [4, actions(() => [0, 1, 2].map((i) => openAskRow(i)))],
   [3, actions(() => [goBackInbox()])],
+  [3, actions(() => (f().hasHelpModal ? [pressHelpKey("Escape"), pressHelpKey("q"), clickHelpBackdrop()] : [pressHelpKey("?"), clickHelpBtn()]))],
   [2, scroll],
   [1, back],
   [1, waitOnce],

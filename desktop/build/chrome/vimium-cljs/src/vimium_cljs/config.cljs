@@ -18,8 +18,8 @@
 (def exclusions
   [{:pattern "https?://go.dev/*" :pass-keys ""}
    {:pattern "https?://www.typelit.io/*" :pass-keys ""}
-   {:pattern "https://asahi-guix.*.ts.net:8443/*" :pass-keys "jk"}
-   {:pattern "http://(127.0.0.1|localhost):8766/*" :pass-keys "jk"}])
+   {:pattern "https://asahi-guix.*.ts.net:8443/*" :pass-keys "jk?12gbcr"}
+   {:pattern "http://(127.0.0.1|localhost):8766/*" :pass-keys "jk?12gbcr"}])
 
 (def search-url "https://www.google.com/search?q=")
 
