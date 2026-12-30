@@ -164,7 +164,7 @@
   [{:keys [conversation dir]}]
   (host/call! :release {:conversation conversation :dir dir}))
 
-(declare run! promote!)
+(declare run! promote! release-session!)
 
 (defn- mark-running!
   "Commit that a starting Worker runs. It may finish, or be cancelled, after the
