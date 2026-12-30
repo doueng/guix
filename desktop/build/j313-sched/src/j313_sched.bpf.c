@@ -237,6 +237,16 @@ static __always_inline s32 find_idle_in_range(struct task_struct *p, s32 start, 
     return -1;
 }
 
+static __always_inline s32 find_allowed_in_range(struct task_struct *p, s32 start, s32 end)
+{
+    s32 cpu;
+    for (cpu = start; cpu < end; cpu++) {
+        if (bpf_cpumask_test_cpu(cpu, p->cpus_ptr))
+            return cpu;
+    }
+    return -1;
+}
+
 static __always_inline void kick_p_for_preempt(void)
 {
     struct j313_stats *st = get_stats();
@@ -312,8 +322,11 @@ s32 BPF_STRUCT_OPS(j313_select_cpu, struct task_struct *p, s32 prev_cpu, u64 wak
                 st->direct_local++;
             return idle_cpu;
         }
-        return (prev_cpu >= 0 && prev_cpu < J313_E_END &&
-                bpf_cpumask_test_cpu(prev_cpu, p->cpus_ptr)) ? prev_cpu : 0;
+        if (prev_cpu >= J313_E_START && prev_cpu < J313_E_END &&
+            bpf_cpumask_test_cpu(prev_cpu, p->cpus_ptr))
+            return prev_cpu;
+        s32 allowed_e = find_allowed_in_range(p, J313_E_START, J313_E_END);
+        return allowed_e >= 0 ? allowed_e : prev_cpu;
     }
 
     if (prefer_p) {
