@@ -502,6 +502,13 @@
             "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check desktop/pi/agent/skills/sharpen"
             "snabb desktop/pi/agent/skills/ruminate/scripts/extract-transcripts.bb --help"
             "snabb desktop/pi/agent/skills/ruminate/scripts/auto-index-memory.bb --help"]}
+  {:name "verify-feature-maps"
+   :paths ["projects/{kaj,segel,socratic,tern,varv}/.agents/skills/verify-*/**"]
+   :checks ["node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check projects/kaj/.agents/skills/verify-kaj"
+            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check projects/tern/.agents/skills/verify-tern"
+            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check projects/varv/.agents/skills/verify-varv-inbox"
+            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check projects/segel/.agents/skills/verify-segel"
+            "node desktop/pi/agent/skills/skill-diet/scripts/eval.mjs check projects/socratic/.agents/skills/verify-socratic"]}
   {:name "pierre-diff-ansi"
    :paths ["desktop/build/pierre-diff-ansi/**" "desktop/bin/{pierre-diff-ansi,jj-diff-pierre}"]
    :checks ["make build NAME=pierre-diff-ansi && snabb desktop/build/pierre-diff-ansi/test.bb"]}
