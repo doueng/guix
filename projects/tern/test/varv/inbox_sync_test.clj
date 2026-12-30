@@ -20,16 +20,14 @@
   (loop [quiet 0 n 0]
     (when (and (< quiet 5) (< n 250))
       (Thread/sleep 10)
-      (let [q @t/inbox]
+      (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
         (if (seq q)
-          (do (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
-              (doseq [f q] (f))
+          (do (doseq [f q] (f))
               (recur 0 (inc n)))
           (recur (inc quiet) (inc n)))))))
 (defn drain-once []
-  (let [q @t/inbox]
+  (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
     (when (seq q)
-      (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
       (doseq [f q] (f)))))
 
 (def ids ["T1" "T2" "T3" "T4" "T5"])

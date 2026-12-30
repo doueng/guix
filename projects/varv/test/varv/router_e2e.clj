@@ -142,6 +142,7 @@
       (check! "a thread id opens its thread" (wait! d "location.hash === '#T403' && document.querySelector('.detail') !== null" 5000))
       ((:eval d) "history.back()")
       (check! "back returns to the Router" (wait! d "location.hash === '#router' && document.querySelector('.router') !== null" 5000))
+      (wait! d "document.querySelector('.message a.ref[href=\"#s/super-W560\"]') !== null" 5000)
       ((:eval d) "document.querySelector('.message a.ref[href=\"#s/super-W560\"]').click()")
       (check! "a Worker id opens its transcript, though it ended"
               (wait! d "location.hash === '#s/super-W560' && [...document.querySelectorAll('.message')].some(m => m.textContent.includes('Worker W560 reporting'))" 8000))

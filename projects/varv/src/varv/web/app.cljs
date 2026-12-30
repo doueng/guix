@@ -1882,7 +1882,7 @@
           (logging-in? machine) [:p.reboot-phase.op {:role "status"} "Approved: starting the desktop session…"]
           :else [:p.reboot-phase.error.op {:role "alert"} "Login was approved, but no desktop session started. " (or login-log "")])))
 
-(defn- session-view [{:keys [session-state can-login biogate-active passkey-enrolled] :as machine} busy?]
+(defn- laptop-session-view [{:keys [session-state can-login biogate-active passkey-enrolled] :as machine} busy?]
   [:section.bio-section.session
    [:h2 "Session"]
    (case session-state
@@ -1916,7 +1916,7 @@
          [:p.muted (if (:offline biogate) "Biogate daemon is offline." "No pending approvals.")])
        (when biogate-error [:p.reboot-phase.error biogate-error])
        [:p.muted [:a.link {:href bio-origin :target "_blank" :rel "noopener noreferrer"} "Open WebAuthn approver (:8446)"]]]
-      (when machine (session-view machine busy?))
+      (when machine (laptop-session-view machine busy?))
       (case phase
         "asked" (when-not (awaiting? machine)
                   [:p.reboot-phase "Reboot asked for " (since at) " ago; waiting for the laptop to go down."])

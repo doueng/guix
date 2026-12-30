@@ -130,7 +130,7 @@ echo \"$v\"; exit 1
   [d shots]
   (let [m (str (fs/create-temp-dir {:prefix "varv-laptop-biogate"}))
         f #(str (fs/path m %))
-        port (+ 20000 (rand-int 20000))
+        port (hermetic/free-port)
         results (atom [])
         check! (fn [what v] (swap! results conj [what (boolean v) v]) v)
         shot! (fn [n] (try ((:shot d) (str (fs/path shots n))) (catch Exception _ nil)))

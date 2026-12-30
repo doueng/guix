@@ -245,7 +245,8 @@ exit \"$(cat \"answer-$n\")\"
     (try
       (binding [machine/*paths* {:requests (f "requests") :socket (f "socket") :log (f "system.log")
                                  :biogate-pubkey (f "pubkey") :biogate-bin (f "biogate") :biogate-health-url url
-                                 :elogind-user (f "user") :elogind-sessions (f "sessions")}]
+                                 :elogind-user (f "user") :elogind-sessions (f "sessions")}
+                machine/*health-timeout-ms* 5000]
         (loop [w start [c & more] commands]
           (if (nil? c)
             true

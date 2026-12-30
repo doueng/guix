@@ -28,7 +28,7 @@
             [varv.web :as web]))
 
 (def ^:private phones
-  [{:name "upright" :width 390 :height 844 :insets {:top 47 :bottom 34} :walks 4 :steps 30}
+  [{:name "upright" :width 390 :height 844 :insets {:top 47 :bottom 34} :walks 5 :steps 30}
    {:name "sideways" :width 844 :height 390 :insets {:left 47 :right 47 :bottom 21} :walks 2 :steps 20}
    {:name "small" :width 360 :height 640 :insets {} :walks 2 :steps 20}])
 
@@ -325,7 +325,7 @@
                  ["a page left behind holds no stream" (= 1 (streams)) (streams)]
                  ["a laptop has no dock" (false? dock) dock]
                  ["nor the round button, but the field in the list" (= [false true] [tell field]) [tell field]]
-                 ["and keeps its links" (= ["Term" "Router" "Docs" "jj" "Heavy" "Laptop"] links) links]]))
+                 ["and keeps its links" (= ["Term" "Router" "Docs" "jj" "Heavy" "Laptop" "?"] links) links]]))
       (finally (stop) (super/stop! c)))))
 
 (defn -main [& _]

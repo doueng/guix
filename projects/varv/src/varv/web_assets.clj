@@ -86,6 +86,7 @@
        "}"
        "}"
        "}catch(e){window.varvInbox=window.varvInbox||fetch('/api/super/threads?compact=1&limit=60&archived=0&queue=1').then(function(r){return r.text().then(function(t){return{ok:r.ok,status:r.status,statusText:r.statusText,text:t};});});}"
+       "document.addEventListener('DOMContentLoaded',function(){if(window.scittle&&scittle.core&&scittle.core.disable_auto_eval&&document.querySelector('#app .row')){scittle.core.disable_auto_eval();var ran=0,go=function(){if(!ran){ran=1;scittle.core.eval_script_tags();}};requestAnimationFrame(function(){setTimeout(go,0);});setTimeout(go,50);}});"
        "if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').catch(function(){});"))
 
 (defn script-hash

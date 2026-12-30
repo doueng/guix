@@ -7,8 +7,7 @@
 (when-not (System/getenv "XDG_RUNTIME_DIR") (println "FAIL: run with XDG_RUNTIME_DIR a temporary directory") (System/exit 2))
 
 (defn run-posted! []
-  (let [q @t/inbox]
-    (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
+  (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
     (doseq [f q] (f))))
 (future (loop [] (run-posted!) (Thread/sleep 5) (recur)))
 

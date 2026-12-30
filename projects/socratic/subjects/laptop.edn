@@ -103,7 +103,7 @@
   {:id "laptop:how-does-the-rex-iphone-app-reach-your-laptop-s-panes", :kind "mechanism", :front "How does the Rex iPhone app reach your laptop's panes?", :back "The Rex server runs its own Tailscale node and serves its API over HTTPS on the tailnet; the phone uses the same JSON and screen WebSockets as local clients.", :refs ["6.6.3" "6.6.4"]}
   {:id "laptop:how-much-faster-does-snabb-start-a-script-than-babashka", :kind "fact", :front "How much faster does snabb start a script than babashka?", :back "About 0.6 ms and 3.0 MiB against 10.1 ms and 59.5 MiB for bb on hello world.", :refs ["7.1.3"]}
   {:id "laptop:why-build-snabb-instead-of-using-babashka-everywhere", :kind "design", :front "Why build snabb instead of using babashka everywhere?", :back "Scripts run on every key binding and hook, so start-up dominates; snabb starts in about a millisecond and is small enough to embed in segel and Tern.", :refs ["7.1.2" "7.1.5"]}
-  {:id "laptop:what-is-tern-and-how-is-it-configured", :kind "fact", :front "What is Tern, and how is it configured?", :back "Your modal terminal editor (Vim keys, Doom-style leader) in /home/engstrand/projects/tern; it embeds snabb and reads Clojure from ~/.config/tern/init.clj, reloading on save.", :refs ["7.2.2" "7.2.3"]}
+  {:id "laptop:what-is-tern-and-how-is-it-configured", :kind "fact", :front "What is Tern, and how is it configured?", :back "Your modal terminal editor (Vim keys, Doom-style leader) in /home/engstrand/guix/projects/tern; it embeds snabb and reads Clojure from ~/.config/tern/init.clj, reloading on save.", :refs ["7.2.2" "7.2.3"]}
   {:id "laptop:what-makes-skal-different-from-bash", :kind "concept", :front "What makes skal different from bash?", :back "Its pipes carry Clojure data, not text, so stages filter and sort by field (where :size gt 10kb) with no parsing.", :refs ["7.3.2" "7.3.3"]}
   {:id "laptop:what-is-oilfm-and-what-is-it-built-on", :kind "fact", :front "What is oilfm and what is it built on?", :back "A file manager where a directory is an editable text buffer (like oil.nvim), in Rust on Zed's gpui, drawing with Vulkan.", :refs ["7.4.2" "7.4.3"]}
   {:id "laptop:what-is-the-key-difference-between-jj-s-working-copy-and-git", :kind "concept", :front "What is the key difference between jj's working copy and git's?", :back "In jj the working copy is a real commit, snapshotted at every command, so there is no staging area and no stash.", :refs ["7.5.3"]}
@@ -250,7 +250,7 @@
   {:ref "4.3.4", :act 4, :scene 3, :n 4, :speaker nil, :kind :prose, :text "Clients and compositor talk over a Unix socket, /run/user/1000/wayland-1, in small binary messages: create a surface, attach a buffer, commit."}
   {:ref "4.3.5", :act 4, :scene 3, :n 5, :speaker nil, :kind :prose, :text "Unlike the older X11, no client can read another's pixels or keys, because only the compositor sees them all."}
   {:ref "4.4.1", :act 4, :scene 4, :n 1, :speaker nil, :kind :question, :text "If you wrote your own compositor, which parts would you want fast and which would you want easy to change?"}
-  {:ref "4.4.2", :act 4, :scene 4, :n 2, :speaker nil, :kind :prose, :text "segel is a tiling Wayland compositor you configure and script in Clojure; its code is /home/engstrand/projects/segel."}
+  {:ref "4.4.2", :act 4, :scene 4, :n 2, :speaker nil, :kind :prose, :text "segel is a tiling Wayland compositor you configure and script in Clojure; its code is /home/engstrand/guix/projects/segel."}
   {:ref "4.4.3", :act 4, :scene 4, :n 3, :speaker nil, :kind :prose, :text "It is written in Zig on wlroots, the library many compositors share, with snabb, your small Clojure runtime, running inside it."}
   {:ref "4.4.4", :act 4, :scene 4, :n 4, :speaker nil, :kind :prose, :text "Zig draws every frame without allocating; Clojure runs only on events such as a key, a new window or a socket request, on the same thread, so there are no locks."}
   {:ref "4.4.5", :act 4, :scene 4, :n 5, :speaker nil, :kind :prose, :text "Layouts are data: a workspace is a tree such as [:hsplit {:ratio 0.55} [:tabs {:active 1} [1 2]] [:dwindle [3 4]]]."}
@@ -264,7 +264,7 @@
   {:ref "4.5.4", :act 4, :scene 5, :n 4, :speaker nil, :kind :prose, :text "The lens and rim maths run only in four strips along each window's edges; the inside is one texture read and a tint."}
   {:ref "4.5.5", :act 4, :scene 5, :n 5, :speaker nil, :kind :prose, :text "Measured at 60 Hz with four glass windows: 1.01 ms of GPU per frame against 0.89 ms without glass, and the same power at idle."}
   {:ref "4.5.6", :act 4, :scene 5, :n 6, :speaker nil, :kind :prose, :text "Chrome and fullscreen windows opt out, so they keep their direct path."}
-  {:ref "4.5.7", :act 4, :scene 5, :n 7, :speaker nil, :kind :prose, :text "The design and its numbers are in /home/engstrand/guix/docs/liquid-glass.html; the shader code is /home/engstrand/projects/segel/src/render/glass.zig."}
+  {:ref "4.5.7", :act 4, :scene 5, :n 7, :speaker nil, :kind :prose, :text "The design and its numbers are in /home/engstrand/guix/docs/archive/liquid-glass.html; the shader code is /home/engstrand/guix/projects/segel/src/render/glass.zig."}
   {:ref "5.1.1", :act 5, :scene 1, :n 1, :speaker nil, :kind :question, :text "A client has drawn its window. How can the compositor get those pixels: by copying them, or some other way?"}
   {:ref "5.1.2", :act 5, :scene 1, :n 2, :speaker nil, :kind :prose, :text "The simple way is shared memory, wl_shm: the client draws with the CPU into memory both can see, and the compositor uploads it to the GPU, one copy."}
   {:ref "5.1.3", :act 5, :scene 1, :n 3, :speaker nil, :kind :prose, :text "The fast way is a dma-buf through the zwp_linux_dmabuf_v1 protocol: the client passes a handle to a GPU buffer, and the compositor samples it in place, no copy."}
@@ -286,7 +286,7 @@
   {:ref "5.4.3", :act 5, :scene 4, :n 3, :speaker nil, :kind :prose, :text "The cause was segel: it advertised linux-drm-syncobj-v1, then composited client dma-bufs with its own GL path without waiting for the acquire point."}
   {:ref "5.4.4", :act 5, :scene 4, :n 4, :speaker nil, :kind :prose, :text "So when a frame had heavy GPU work, segel sampled a half-rendered buffer."}
   {:ref "5.4.5", :act 5, :scene 4, :n 5, :speaker nil, :kind :prose, :text "The test that decided it: the same repro had bad frames in 3 of 3 runs on stock segel, 0 of 3 on segel with the wait, and 0 under sway."}
-  {:ref "5.4.6", :act 5, :scene 4, :n 6, :speaker nil, :kind :prose, :text "The fix waits on the GPU, not the CPU: export the acquire point as a sync_file and call eglWaitSyncKHR before sampling, so the compositor loop never blocks; see /home/engstrand/projects/segel/src/render/gpu.zig line 232."}
+  {:ref "5.4.6", :act 5, :scene 4, :n 6, :speaker nil, :kind :prose, :text "The fix waits on the GPU, not the CPU: export the acquire point as a sync_file and call eglWaitSyncKHR before sampling, so the compositor loop never blocks (in the native compositor, an epoll-watched commit hold in /home/engstrand/guix/projects/segel/src/native/wl_server.zig)."}
   {:ref "5.4.7", :act 5, :scene 4, :n 7, :speaker nil, :kind :prose, :text "T443 later counted 4,891 such GPU-side waits in one session, with the CPU never blocking."}
   {:ref "5.4.8", :act 5, :scene 4, :n 8, :speaker nil, :kind :prose, :text "It affected every Vulkan client using explicit sync, not just oilfm, and a check.sh gate now fails on magenta."}
   {:ref "5.5.1", :act 5, :scene 5, :n 1, :speaker nil, :kind :question, :text "If all memory is one pool, is every way of reaching it equally fast for the CPU?"}
@@ -310,7 +310,7 @@
   {:ref "6.3.5", :act 6, :scene 3, :n 5, :speaker nil, :kind :prose, :text "Drawing panes without full Ghostty windows cut five windows from 136 MB to 18 MB (T225)."}
   {:ref "6.3.6", :act 6, :scene 3, :n 6, :speaker nil, :kind :prose, :text "The hub and the pane windows trade small frames on the hub's socket: one type byte, a 4-byte length, then the bytes, such as k for a key or d for terminal output."}
   {:ref "6.3.7", :act 6, :scene 3, :n 7, :speaker nil, :kind :figure, :text "you -> roder -> segel\n                  | Wayland\n                  v\n         brygga-panes (a window\n                       per pane)\n                  | frames: k, d\n                  v\n         brygga hub (bb)\n                  | JSON WebSocket\n                  v\n         rex server (holds ptys)\n                  | ptys\n                  v\n   skal, Tern, jjui, agents"}
-  {:ref "6.3.8", :act 6, :scene 3, :n 8, :speaker nil, :kind :prose, :text "The whole story, in twenty steps, is /home/engstrand/guix/docs/rex-explained.html."}
+  {:ref "6.3.8", :act 6, :scene 3, :n 8, :speaker nil, :kind :prose, :text "The whole story, in twenty steps, is /home/engstrand/guix/docs/terminal-stack-explained.html."}
   {:ref "6.4.1", :act 6, :scene 4, :n 1, :speaker nil, :kind :question, :text "brygga uses Ghostty's engine but not always Ghostty. What is the difference between a terminal emulator and its engine?"}
   {:ref "6.4.2", :act 6, :scene 4, :n 2, :speaker nil, :kind :prose, :text "The engine parses the byte stream, the escape codes for colour and cursor moves, and keeps the grid of cells; the app adds windows, fonts, menus and tabs."}
   {:ref "6.4.3", :act 6, :scene 4, :n 3, :speaker nil, :kind :prose, :text "Ghostty's engine is available alone as libghostty-vt, which brygga-panes uses; a cell there is one 64-bit number holding the character, its width, a style id and flags."}
@@ -330,15 +330,15 @@
   {:ref "7.1.3", :act 7, :scene 1, :n 3, :speaker nil, :kind :prose, :text "snabb is your Clojure runtime written in Zig, a drop-in bb for the scripts it supports: hello world takes 0.6 ms and 3.0 MiB, against 10.1 ms and 59.5 MiB for babashka."}
   {:ref "7.1.4", :act 7, :scene 1, :n 4, :speaker nil, :kind :prose, :text "It runs only on 64-bit ARM Linux for now, and its check.sh compares it against real babashka."}
   {:ref "7.1.5", :act 7, :scene 1, :n 5, :speaker nil, :kind :prose, :text "segel and Tern embed it, and this app's server runs on it too."}
-  {:ref "7.1.6", :act 7, :scene 1, :n 6, :speaker nil, :kind :prose, :text "Its code is /home/engstrand/projects/snabb."}
+  {:ref "7.1.6", :act 7, :scene 1, :n 6, :speaker nil, :kind :prose, :text "Its code is /home/engstrand/guix/projects/snabb."}
   {:ref "7.2.1", :act 7, :scene 2, :n 1, :speaker nil, :kind :question, :text "Why might someone write their own editor rather than configure Vim or Emacs?"}
-  {:ref "7.2.2", :act 7, :scene 2, :n 2, :speaker nil, :kind :prose, :text "Tern is a fast modal editor for the terminal, with Vim keys, a Doom Emacs-style leader key, and configuration in Clojure, in /home/engstrand/projects/tern."}
+  {:ref "7.2.2", :act 7, :scene 2, :n 2, :speaker nil, :kind :prose, :text "Tern is a fast modal editor for the terminal, with Vim keys, a Doom Emacs-style leader key, and configuration in Clojure, in /home/engstrand/guix/projects/tern."}
   {:ref "7.2.3", :act 7, :scene 2, :n 3, :speaker nil, :kind :prose, :text "It embeds snabb, so ~/.config/tern/init.clj is Clojure that reloads when you save it."}
   {:ref "7.2.4", :act 7, :scene 2, :n 4, :speaker nil, :kind :prose, :text "SPC SPC finds a file, SPC / searches the project, SPC g g shows jj status, and SPC e edits the file tree as text."}
   {:ref "7.2.5", :act 7, :scene 2, :n 5, :speaker nil, :kind :prose, :text "Tern is also the desk for varv: its Inbox and the Cmd+I popup are Tern windows."}
   {:ref "7.2.6", :act 7, :scene 2, :n 6, :speaker nil, :kind :prose, :text "Its timing gates race it against Neovim and Doom Emacs, but only by hand on a quiet machine, since a loaded laptop would fail them."}
   {:ref "7.3.1", :act 7, :scene 3, :n 1, :speaker nil, :kind :question, :text "A Unix pipe passes text, so every command must parse the last one's output. What if it passed data instead?"}
-  {:ref "7.3.2", :act 7, :scene 3, :n 2, :speaker nil, :kind :prose, :text "skal is your shell, in /home/engstrand/projects/skal: commands pass Clojure data, like Nushell with Clojure as the language."}
+  {:ref "7.3.2", :act 7, :scene 3, :n 2, :speaker nil, :kind :prose, :text "skal is your shell, in /home/engstrand/guix/projects/skal: commands pass Clojure data, like Nushell with Clojure as the language."}
   {:ref "7.3.3", :act 7, :scene 3, :n 3, :speaker nil, :kind :prose, :text "ls | where :size gt 10kb | sort-desc :size | select :name :size filters files by size with no text parsing."}
   {:ref "7.3.4", :act 7, :scene 3, :n 4, :speaker nil, :kind :prose, :text "A line starting with ( is Clojure, and a (form) stage gets the data flowing in as its last argument."}
   {:ref "7.3.5", :act 7, :scene 3, :n 5, :speaker nil, :kind :prose, :text "It is the program at the end of Rex's ptys, so each new tab opens into skal."}
@@ -358,7 +358,7 @@
   {:ref "8.1.4", :act 8, :scene 1, :n 4, :speaker nil, :kind :prose, :text "The 220 MiB were two prewarmed full-screen overlays for an Annotate feature, hidden but holding their swapchains; Hex fixed that upstream in v3.4.0."}
   {:ref "8.1.5", :act 8, :scene 1, :n 5, :speaker nil, :kind :prose, :text "A wakeup is the CPU leaving a low-power state to run something; hundreds a second keep a laptop from resting."}
   {:ref "8.2.1", :act 8, :scene 2, :n 1, :speaker nil, :kind :question, :text "How could dictation cost nothing at all between uses, yet still answer quickly?"}
-  {:ref "8.2.2", :act 8, :scene 2, :n 2, :speaker nil, :kind :prose, :text "eko, in /home/engstrand/projects/eko, is push-to-talk dictation written in Zig for this M1."}
+  {:ref "8.2.2", :act 8, :scene 2, :n 2, :speaker nil, :kind :prose, :text "eko, in /home/engstrand/guix/projects/eko, is push-to-talk dictation written in Zig for this M1."}
   {:ref "8.2.3", :act 8, :scene 2, :n 3, :speaker nil, :kind :prose, :text "Nothing stays resident: holding SUPER+M runs eko dictation start, which forks a session that records with pw-record; letting go runs eko dictation stop, which transcribes, types the text with wtype, and exits."}
   {:ref "8.2.4", :act 8, :scene 2, :n 4, :speaker nil, :kind :prose, :text "The speech model, Parakeet unified-en 0.6B at 8-bit (Q8_0), is a file mapped read-only into memory and faulted in while you speak; between dictations it is only page cache, which the kernel may drop."}
   {:ref "8.2.5", :act 8, :scene 2, :n 5, :speaker nil, :kind :prose, :text "The maths runs on the performance cores with NEON vector instructions: SDOT for 8-bit dot products and FMLAL for 16-bit floats, with no memory allocation after start-up."}
@@ -370,7 +370,7 @@
   {:ref "8.3.4", :act 8, :scene 3, :n 4, :speaker nil, :kind :prose, :text "Idle, eko held 0 MiB of pinned GPU memory and caused 0 wakeups, against Hex's 219.75 MiB and about 655 wakeups a second."}
   {:ref "8.3.5", :act 8, :scene 3, :n 5, :speaker nil, :kind :prose, :text "It is not yet at full parity: no start and stop sounds, no custom vocabulary or history, and it types rather than pastes."}
   {:ref "9.1.1", :act 9, :scene 1, :n 1, :speaker nil, :kind :question, :text "A coding agent needs to read files, run commands and remember things. What is the smallest set of tools that could do all of it?"}
-  {:ref "9.1.2", :act 9, :scene 1, :n 2, :speaker nil, :kind :prose, :text "varv, in /home/engstrand/projects/varv, gives the model one tool, clojure, which evaluates code in a babashka REPL that lives as long as the conversation."}
+  {:ref "9.1.2", :act 9, :scene 1, :n 2, :speaker nil, :kind :prose, :text "varv, in /home/engstrand/guix/projects/varv, gives the model one tool, clojure, which evaluates code in a babashka REPL that lives as long as the conversation."}
   {:ref "9.1.3", :act 9, :scene 1, :n 3, :speaker nil, :kind :prose, :text "Because the REPL persists, an agent can define helpers once and keep them, and even change its own system prompt and limits by redefining varv.env/manifest."}
   {:ref "9.1.4", :act 9, :scene 1, :n 4, :speaker nil, :kind :prose, :text "At 350,000 tokens varv starts a fresh conversation that points at the old one, kept whole on disk, instead of a lossy summary."}
   {:ref "9.2.1", :act 9, :scene 2, :n 1, :speaker nil, :kind :question, :text "You speak a request into your phone. What has to happen before code changes in the right repo?"}

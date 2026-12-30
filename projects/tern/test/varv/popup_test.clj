@@ -23,8 +23,7 @@
 (defn settle!
   []
   (Thread/sleep 300)
-  (let [q @t/inbox]
-    (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
+  (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
     (doseq [f q] (f))))
 
 (.delete draft)

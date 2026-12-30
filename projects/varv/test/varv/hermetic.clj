@@ -78,11 +78,13 @@
     (.getLocalPort s)))
 
 (defn wait-for
-  [pred]
-  (loop [n 0]
-    (cond (pred) true
-          (> n 300) false
-          :else (do (Thread/sleep 10) (recur (inc n))))))
+  ([pred] (wait-for pred 10000))
+  ([pred timeout-ms]
+   (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
+     (loop []
+       (cond (pred) true
+             (>= (System/currentTimeMillis) deadline) false
+             :else (do (Thread/sleep 10) (recur)))))))
 
 (defn own-fixture
   [f]

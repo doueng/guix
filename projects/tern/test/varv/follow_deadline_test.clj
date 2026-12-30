@@ -38,8 +38,7 @@
   (swap! t/timers assoc-in [::varv/follow :next] 0)
   (ms #(#'tern.main/run-timers!)))
 (defn posted! []
-  (let [q @t/inbox]
-    (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
+  (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
     (doseq [f q] (try (f) (catch Throwable e (t/error-message (ex-message e)))))))
 (defn run-loop!
   [ms-total]

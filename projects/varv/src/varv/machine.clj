@@ -34,6 +34,10 @@
   itself can carry the refusal."
   400)
 
+(def ^:dynamic *health-timeout-ms*
+  "How long GET /health to biogate waits before treating it as unavailable."
+  500)
+
 (def approval-ms
   "When to give up on a `biogate exec`: past the 60 s it waits for approval and
   the root helper's own work, so only a hung one is killed."
@@ -94,7 +98,7 @@
 
 (defn- passkey-enrolled []
   (when-let [url (:biogate-health-url *paths*)]
-    (try (let [{:keys [status body]} (http! "GET" url 500)]
+    (try (let [{:keys [status body]} (http! "GET" url *health-timeout-ms*)]
            (when (= 200 status) (:passkey_enrolled (json/parse-string body true))))
          (catch Exception _ nil))))
 

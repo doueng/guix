@@ -69,6 +69,8 @@
       (let [order (wait! d (str "(" rows ").length === 5 && " rows))]
         (check! "the Inbox lists the five threads" (= 5 (count order)))
         (shot! "0-inbox.png")
+        (check! "the page's text is in JetBrains Mono"
+                (wait! d "getComputedStyle(document.querySelector('.list a.row .t')).fontFamily.startsWith('\"JetBrains Mono\"')"))
         (press! d "j")
         (check! "j from the list opens the top row" (at! (nth order 0)))
         (press! d "j")
@@ -103,8 +105,6 @@
         (press! d "q")
         (check! "q dismisses the keybinding guide popup"
                 (wait! d "!document.querySelector('.help-modal')" 3000)))
-      (check! "the page's text is in JetBrains Mono"
-              (wait! d "getComputedStyle(document.querySelector('.list a.row .t')).fontFamily.startsWith('\"JetBrains Mono\"')"))
       (check! "and the face loads, regular and bold"
               (wait! d "document.fonts.ready.then(() => document.fonts.check('16px \"JetBrains Mono\"') && document.fonts.check('bold 16px \"JetBrains Mono\"') && [...document.fonts].filter(f => f.family.includes('JetBrains') && f.status === 'loaded').length >= 1)"))
       (check! "the site serves the face itself, for a phone without it, and its CSP lets it load"

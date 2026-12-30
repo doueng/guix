@@ -29,10 +29,9 @@
   (loop [quiet 0 n 0]
     (when (and (< quiet 5) (< n 200))
       (Thread/sleep 10)
-      (let [q @t/inbox]
+      (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
         (if (seq q)
-          (do (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
-              (doseq [f q] (f))
+          (do (doseq [f q] (f))
               (recur 0 (inc n)))
           (recur (inc quiet) (inc n)))))))
 

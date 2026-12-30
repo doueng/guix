@@ -147,21 +147,24 @@
   "Tern's init.clj: every 200 ms, its windows (named by buffer), the current
   buffer's name and text, the mode, the Inbox's list and thread, and every
   message to TERN_PROBE. varv's views have no mode line and echo no message
-  (T426), so the screen names neither a window nor what a key reported."
-  (pr-str '(tern.api/every! :e2e/probe 200
-             (fn []
-               (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))
-                     st @tern.mod.varv/inbox]
-                 (spit (System/getenv "TERN_PROBE")
-                       (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
-                                :current (:name (tern.core/current-buffer))
-                                :mode (tern.core/mode)
-                                :text (tern.core/text 0 (tern.core/buf-len))
-                                :messages (mapv :text @tern.api/message-log)
-                                :list-ids (:list-ids st)
-                                :shown (:thread-shown st)
-                                :wrap (into {} (map (juxt :name :wrap)) (tern.core/buffers))
-                                :thread-view (:thread-view st)})))))))
+  (T426), so the screen names neither a window nor what a key reported.
+  Keeps the split Inbox layout even on 160-col PTYs (3-col Agent Page is
+  covered by test:agent-page-bombadil)."
+  (str (pr-str '(swap! tern.mod.varv/config assoc :three-col-min-cols 999)) "\n"
+       (pr-str '(tern.api/every! :e2e/probe 200
+                  (fn []
+                    (let [names (into {} (map (juxt :handle :name)) (tern.core/buffers))
+                          st @tern.mod.varv/inbox]
+                      (spit (System/getenv "TERN_PROBE")
+                            (pr-str {:windows (mapv (fn [w] (assoc w :name (names (:buffer w)))) (tern.core/windows))
+                                     :current (:name (tern.core/current-buffer))
+                                     :mode (tern.core/mode)
+                                     :text (tern.core/text 0 (tern.core/buf-len))
+                                     :messages (mapv :text @tern.api/message-log)
+                                     :list-ids (:list-ids st)
+                                     :shown (:thread-shown st)
+                                     :wrap (into {} (map (juxt :name :wrap)) (tern.core/buffers))
+                                     :thread-view (:thread-view st)}))))))))
 
 (defn- read-probe
   [file]
@@ -564,8 +567,8 @@
                              [{:role "assistant" :content "Streamed line two."}])
                      (wait-for tern "the second appended line" (has #"Streamed line two\.") :ms 5000)
                      (let [names (fn [] (set (map :name (:windows (read-probe probe)))))
-                           page #{(str "*varv " thread " " worker "*") "*varv write*"}]
-                       (until "the Worker's transcript over its box" (fn [] (= page (names))))
+                           page #{"*varv transcript*" "*varv threads*"}]
+                       (until "the Worker's transcript over the thread list" (fn [] (= page (names))))
                        (type! tern "i")
                        (wait-for tern "the Worker's composer" (said (re-pattern (str "To " thread "'s Worker"))))
                        (wait-for tern "the cursor in the box" in-box?)
@@ -574,10 +577,10 @@
                        (wait-for tern "sent" (said (re-pattern (str "sent to " worker " about " thread))))
                        (when-not (str/includes? (pr-str (owner :thread {:id thread}) @state) "mind the bark")
                          (throw (ex-info "the Worker's message never reached the controller" {})))
-                       (until "the box closed, the page left as it was" (fn [] (= page (names))))
+                       (until "the box closed, the Worker's transcript over the thread list" (fn [] (= page (names))))
                        (type! tern "\u001b")
                        (type! tern "q")
-                       (until "the box closed, the Worker's transcript left" (fn [] (= #{(str "*varv " thread " " worker "*") "*scratch*"} (names)))))))
+                       (until "q closed the transcript and restored the thread pane" (fn [] (= #{"*varv thread*" "*varv threads*"} (names)))))))
           (step results "an ask is answered with 1 and s"
                 #(do (ex! "varv-inbox")
                      (wait-for tern "the Inbox" (has #"q001"))
@@ -677,6 +680,7 @@
                      (goto! t nil)
                      (until "the cursor back on the rowan" (fn [] (= t (:thread (selected)))))
                      (type! tern "a")
+                     (yes! #"Archive .*\?")
                      (until "a to archive it" (fn [] (= :archived ((requiring-resolve 'varv.super.model/section) @state (tdata t)))))))
             (step results "x cancels a Worker after asking"
                   #(let [{t :thread w :worker} (new-thread! "Tern e2e cancel on fir")]
@@ -744,8 +748,9 @@
                      (type! tern "gg")
                      (type! tern "j")
                      (let [first-id (settled "the first thread over the list")
+                           limit (min 20 (count (filter string? (:list-ids (read-probe probe)))))
                            seen (loop [seen [first-id] n 0]
-                                  (if (= n 20)
+                                  (if (>= (count seen) limit)
                                     seen
                                     (do (type! tern "j")
                                         (let [id (settled (str "j number " (inc n) " to show its thread"))]

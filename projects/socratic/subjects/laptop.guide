@@ -234,7 +234,7 @@ Unlike the older X11, no client can read another's pixels or keys, because only 
 
 ## segel, your compositor
 ? If you wrote your own compositor, which parts would you want fast and which would you want easy to change?
-segel is a tiling Wayland compositor you configure and script in Clojure; its code is /home/engstrand/projects/segel. {#segel}
+segel is a tiling Wayland compositor you configure and script in Clojure; its code is /home/engstrand/guix/projects/segel. {#segel}
 It is written in Zig on wlroots, the library many compositors share, with snabb, your small Clojure runtime, running inside it. {#segel-zig}
 Zig draws every frame without allocating; Clojure runs only on events such as a key, a new window or a socket request, on the same thread, so there are no locks. {#segel-split}
 Layouts are data: a workspace is a tree such as [:hsplit {:ratio 0.55} [:tabs {:active 1} [1 2]] [:dwindle [3 4]]]. {#layout-data}
@@ -252,7 +252,7 @@ segel's Liquid Glass blurs the wallpaper once, when the wallpaper or output chan
 The lens and rim maths run only in four strips along each window's edges; the inside is one texture read and a tint. {#edges}
 Measured at 60 Hz with four glass windows: 1.01 ms of GPU per frame against 0.89 ms without glass, and the same power at idle. {#glass-cost}
 Chrome and fullscreen windows opt out, so they keep their direct path. {#glass-optout}
-The design and its numbers are in /home/engstrand/guix/docs/liquid-glass.html; the shader code is /home/engstrand/projects/segel/src/render/glass.zig. {#glass-src}
+The design and its numbers are in /home/engstrand/guix/docs/archive/liquid-glass.html; the shader code is /home/engstrand/guix/projects/segel/src/render/glass.zig. {#glass-src}
 + design [blur-once edges glass-cost] How does segel make Liquid Glass cheap? => It blurs the wallpaper once and reuses it for all tiled windows, and runs the lens and rim maths only in strips along the edges: about +0.12 ms GPU per frame and nothing at idle.
 
 # Buffers, dmabufs and explicit sync
@@ -297,7 +297,7 @@ T420 reproduced it: pressing j quickly through a folder of large PNGs gave #FF00
 The cause was segel: it advertised linux-drm-syncobj-v1, then composited client dma-bufs with its own GL path without waiting for the acquire point. {#pink-cause}
 So when a frame had heavy GPU work, segel sampled a half-rendered buffer. {#pink-half}
 The test that decided it: the same repro had bad frames in 3 of 3 runs on stock segel, 0 of 3 on segel with the wait, and 0 under sway. {#pink-ab}
-The fix waits on the GPU, not the CPU: export the acquire point as a sync_file and call eglWaitSyncKHR before sampling, so the compositor loop never blocks; see /home/engstrand/projects/segel/src/render/gpu.zig line 232. {#pink-fix}
+The fix waits on the GPU, not the CPU: export the acquire point as a sync_file and call eglWaitSyncKHR before sampling, so the compositor loop never blocks (in the native compositor, an epoll-watched commit hold in /home/engstrand/guix/projects/segel/src/native/wl_server.zig). {#pink-fix}
 T443 later counted 4,891 such GPU-side waits in one session, with the CPU never blocking. {#pink-count}
 It affected every Vulkan client using explicit sync, not just oilfm, and a check.sh gate now fails on magenta. {#pink-gate}
 + mechanism [pink-cause pink-half] What caused oilfm's pink flicker in T420? => segel advertised explicit sync but sampled client dma-bufs without waiting for the acquire point, so it composited buffers the GPU had not finished.
@@ -353,7 +353,7 @@ The hub and the pane windows trade small frames on the hub's socket: one type by
                     v
      skal, Tern, jjui, agents
 @end
-The whole story, in twenty steps, is /home/engstrand/guix/docs/rex-explained.html. {#rex-doc}
+The whole story, in twenty steps, is /home/engstrand/guix/docs/terminal-stack-explained.html. {#rex-doc}
 + fact [brygga hub panes] What are brygga's two parts and what does each do? => A bb hub that talks to Rex and decides which window shows which pane, and brygga-panes, a C program that draws each pane with libghostty-vt and FreeType.
 + design [panes-saving] Why does brygga-panes draw panes itself instead of opening a Ghostty window per pane? => It keeps Ghostty's terminal engine but not the whole app per window: five windows fell from 136 MB to 18 MB (T225).
 
@@ -388,22 +388,22 @@ A script that runs on every key binding, prompt or hook pays its start-up every 
 snabb is your Clojure runtime written in Zig, a drop-in bb for the scripts it supports: hello world takes 0.6 ms and 3.0 MiB, against 10.1 ms and 59.5 MiB for babashka. {#snabb}
 It runs only on 64-bit ARM Linux for now, and its check.sh compares it against real babashka. {#snabb-arm}
 segel and Tern embed it, and this app's server runs on it too. {#snabb-embedded}
-Its code is /home/engstrand/projects/snabb. {#snabb-path}
+Its code is /home/engstrand/guix/projects/snabb. {#snabb-path}
 + fact [snabb] How much faster does snabb start a script than babashka? => About 0.6 ms and 3.0 MiB against 10.1 ms and 59.5 MiB for bb on hello world.
 + design [startup snabb-embedded] Why build snabb instead of using babashka everywhere? => Scripts run on every key binding and hook, so start-up dominates; snabb starts in about a millisecond and is small enough to embed in segel and Tern.
 
 ## Tern: your editor
 ? Why might someone write their own editor rather than configure Vim or Emacs?
-Tern is a fast modal editor for the terminal, with Vim keys, a Doom Emacs-style leader key, and configuration in Clojure, in /home/engstrand/projects/tern. {#tern}
+Tern is a fast modal editor for the terminal, with Vim keys, a Doom Emacs-style leader key, and configuration in Clojure, in /home/engstrand/guix/projects/tern. {#tern}
 It embeds snabb, so ~/.config/tern/init.clj is Clojure that reloads when you save it. {#tern-config}
 SPC SPC finds a file, SPC / searches the project, SPC g g shows jj status, and SPC e edits the file tree as text. {#tern-keys}
 Tern is also the desk for varv: its Inbox and the Cmd+I popup are Tern windows. {#tern-varv}
 Its timing gates race it against Neovim and Doom Emacs, but only by hand on a quiet machine, since a loaded laptop would fail them. {#tern-perf}
-+ fact [tern tern-config] What is Tern, and how is it configured? => Your modal terminal editor (Vim keys, Doom-style leader) in /home/engstrand/projects/tern; it embeds snabb and reads Clojure from ~/.config/tern/init.clj, reloading on save.
++ fact [tern tern-config] What is Tern, and how is it configured? => Your modal terminal editor (Vim keys, Doom-style leader) in /home/engstrand/guix/projects/tern; it embeds snabb and reads Clojure from ~/.config/tern/init.clj, reloading on save.
 
 ## skal: a shell that passes data
 ? A Unix pipe passes text, so every command must parse the last one's output. What if it passed data instead?
-skal is your shell, in /home/engstrand/projects/skal: commands pass Clojure data, like Nushell with Clojure as the language. {#skal}
+skal is your shell, in /home/engstrand/guix/projects/skal: commands pass Clojure data, like Nushell with Clojure as the language. {#skal}
 ls | where :size gt 10kb | sort-desc :size | select :name :size filters files by size with no text parsing. {#skal-example}
 A line starting with ( is Clojure, and a (form) stage gets the data flowing in as its last argument. {#skal-clj}
 It is the program at the end of Rex's ptys, so each new tab opens into skal. {#skal-rex}
@@ -438,7 +438,7 @@ A wakeup is the CPU leaving a low-power state to run something; hundreds a secon
 
 ## How eko works (T446)
 ? How could dictation cost nothing at all between uses, yet still answer quickly?
-eko, in /home/engstrand/projects/eko, is push-to-talk dictation written in Zig for this M1. {#eko}
+eko, in /home/engstrand/guix/projects/eko, is push-to-talk dictation written in Zig for this M1. {#eko}
 Nothing stays resident: holding SUPER+M runs eko dictation start, which forks a session that records with pw-record; letting go runs eko dictation stop, which transcribes, types the text with wtype, and exits. {#eko-session}
 The speech model, Parakeet unified-en 0.6B at 8-bit (Q8_0), is a file mapped read-only into memory and faulted in while you speak; between dictations it is only page cache, which the kernel may drop. {#eko-mmap}
 The maths runs on the performance cores with NEON vector instructions: SDOT for 8-bit dot products and FMLAL for 16-bit floats, with no memory allocation after start-up. {#eko-neon}
@@ -469,7 +469,7 @@ It is not yet at full parity: no start and stop sounds, no custom vocabulary or 
 
 ## A model with one tool
 ? A coding agent needs to read files, run commands and remember things. What is the smallest set of tools that could do all of it?
-varv, in /home/engstrand/projects/varv, gives the model one tool, clojure, which evaluates code in a babashka REPL that lives as long as the conversation. {#varv-one-tool}
+varv, in /home/engstrand/guix/projects/varv, gives the model one tool, clojure, which evaluates code in a babashka REPL that lives as long as the conversation. {#varv-one-tool}
 Because the REPL persists, an agent can define helpers once and keep them, and even change its own system prompt and limits by redefining varv.env/manifest. {#varv-repl}
 At 350,000 tokens varv starts a fresh conversation that points at the old one, kept whole on disk, instead of a lossy summary. {#rollover}
 + concept [varv-one-tool varv-repl] What is varv's single tool, and why is one enough? => clojure, which runs code in a REPL that persists for the conversation; from it the model can read files, run shells and keep its own helpers.

@@ -58,9 +58,14 @@
         proc (apply p/process {:out :discard :err :discard}
                         ;; --filesystem keeps the profile on the host's /tmp, not in Flatpak's
                         ;; private /tmp on the runtime tmpfs, where stop! cannot reach it.
-                        (concat ["flatpak" "run" "--no-documents-portal"]
-                                (when headed? ["--socket=wayland"])
-                                [(str "--filesystem=" profile) "com.google.Chrome"
+                        ;; Run /app/extra/chrome directly inside Flatpak's sandbox instead of
+                        ;; zypak-wrapper so headless/test-display Chrome works without touching
+                        ;; the user's live D-Bus session bus or desktop Wayland/X11 sockets.
+                        (concat ["flatpak" "run" "--no-documents-portal"
+                                 "--nosocket=session-bus" "--nosocket=x11" "--nosocket=fallback-x11"]
+                                (if headed? ["--socket=wayland"] ["--nosocket=wayland"])
+                                [(str "--filesystem=" profile) "--command=/app/extra/chrome" "com.google.Chrome"
+                                 "--no-sandbox"
                                  (if headed? "--ozone-platform=wayland" "--headless=new") "--disable-gpu" "--no-first-run"
                                  ;; A window sway does not show must not be frozen or throttled.
                                  "--disable-renderer-backgrounding" "--disable-backgrounding-occluded-windows"

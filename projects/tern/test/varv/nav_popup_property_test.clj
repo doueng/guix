@@ -142,9 +142,8 @@
                 (press (nth ["h" "l" "0" "$"] (rand-int-n r 4)))))))))))
 
 (defn drain-inbox! []
-  (let [q @t/inbox]
+  (let [[q] (reset-vals! t/inbox clojure.lang.PersistentQueue/EMPTY)]
     (when (seq q)
-      (reset! t/inbox clojure.lang.PersistentQueue/EMPTY)
       (doseq [f q] (f))
       true)))
 
