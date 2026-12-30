@@ -231,6 +231,21 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
       (not (str/includes? rz "const lim = @import(\"../limits_malm.zig\");")) (conj "router does not import ../limits_malm.zig")
       (not (zero? exit)) (conj (str "zig test (ns :require) failed:\n" err)))))
 
+(defn const-array-problems []
+  (let [src "(defarray Lut4 4 u8)\n(defn ^:total ^u8 lookup [^u8 i] (let [t (array Lut4 10u8 20u8 30u8 40u8)] (if (< i 4u8) (aget t (as usize i)) 0u8)))\n(defn ^:total ^u8 repeated [^u8 i] (let [t (array-repeat Lut4 7u8)] (if (< i 4u8) (aget t (as usize i)) 0u8)))\n(defn ^:total ^u8 dynamic [^u8 x ^u8 i] (let [t (array Lut4 x 20u8 30u8 40u8)] (if (< i 4u8) (aget t (as usize i)) 0u8)))\n"
+        dir (z/work-dir)
+        zig (m/zig-module src "lut.malm")
+        _ (spit (str dir "/lut_malm.zig") zig)
+        _ (spit (str dir "/lut_test.zig")
+                "const std = @import(\"std\");\nconst l = @import(\"lut_malm.zig\");\ntest \"constant array literal and repeat\" {\n    try std.testing.expectEqual(@as(u8, 10), l.lookup(0));\n    try std.testing.expectEqual(@as(u8, 40), l.lookup(3));\n    try std.testing.expectEqual(@as(u8, 7), l.repeated(2));\n    try std.testing.expectEqual(@as(u8, 99), l.dynamic(99, 0));\n    try std.testing.expectEqual(@as(u8, 30), l.dynamic(99, 2));\n}\n")
+        {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["lut_test.zig" :dir dir]))]
+    (cond-> []
+      (not (str/includes? zig "Lut4{ 10, 20, 30, 40 }"))
+      (conj "constant (array ...) did not emit comptime literal without rt()")
+      (not (str/includes? zig "@as(Lut4, @splat(@as(u8, 7)))"))
+      (conj "constant (array-repeat ...) did not emit comptime splat without rt()")
+      (not (zero? exit)) (conj (str "zig test (const-array) failed:\n" err)))))
+
 (defn -main []
   (let [mod (m/zig-module source "stack.malm")
         dir (z/work-dir)
@@ -244,7 +259,7 @@ test \"a generic is a Zig function of its parameters; ^:alloc defns take the all
         _ (spit (str dir "/stack_malm.zig") mod)
         _ (spit (str dir "/stack_test.zig") zig-test)
         {:keys [exit err]} (apply sh/sh (z/zig-bin) "test" "-OReleaseSafe" (concat (z/cache-flags) ["stack_test.zig" :dir dir]))
-        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (m3-rest-problems) (generic-problems) (shared-rt-problems) (ns-require-problems)))]
+        problems (into (cond-> problems (not (zero? exit)) (conj (str "zig test failed:\n" err))) (concat (m3-problems) (m3-rest-problems) (generic-problems) (shared-rt-problems) (ns-require-problems) (const-array-problems)))]
     (if (seq problems)
       (do (println "FAIL emit-module:") (run! #(println " " %) problems) false)
       (do (println "ok   emit-module: Zig tests use its defaults, methods, enums, optionals, slices, constants, public defns, unions, error unions and enum(u8), a generic with ^:alloc defns, all four sharing malm_rt.zig, and an ns :require of another module (ReleaseSafe)") true))))

@@ -54,7 +54,20 @@
     (.append sb \")
     (.toString sb)))
 
-(declare zty)
+(declare zty struct-has-inv?)
+
+(defn const-expr?
+  "True when e is a pure compile-time constant that const-expr can emit
+  without rt() calls (so Zig/LLVM can hoist constant arrays to .rodata)."
+  [e]
+  (case (:op e)
+    (:lit :uninit :none :nan :zeroes :extern-const :str-lit :empty-buf :union-lit) true
+    :enum-lit (not (get-in *types* [:enum-map (:ty e) :error?]))
+    (:arr-repeat :simd-splat) (const-expr? (:v e))
+    (:arr-lit :simd-vec) (every? const-expr? (:args e))
+    :struct-lit (and (not (struct-has-inv? (:struct e)))
+                     (every? const-expr? (:args e)))
+    false))
 
 (defn const-expr
   "A struct field default: a comptime value, as Zig wants there (no rt)."
@@ -469,8 +482,12 @@
                 res (if (struct-has-inv? (:struct e)) (str (inv-fn (:struct e) "check") "(" v ")") v)]
             (str l ": { var " v ": " (zty (:ty e)) " = " (expr (:e e)) "; " v "." (:fz e) " = " (expr (:v e)) "; break :" l " " res "; }"))
     :uninit (str "@as(" (zty (:ty e)) ", undefined)")
-    :arr-repeat (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))")
-    :arr-lit (hoist (:args e) (fn [as] (str (:z e) "{ " (str/join ", " as) " }")))
+    :arr-repeat (if (const-expr? (:v e))
+                  (str "@as(" (:z e) ", @splat(@as(" (zty (:ty (:v e))) ", " (const-expr (:v e)) ")))")
+                  (str "@as(" (:z e) ", @splat(" (expr (:v e)) "))"))
+    :arr-lit (if (every? const-expr? (:args e))
+               (str (:z e) "{ " (str/join ", " (map const-expr (:args e))) " }")
+               (hoist (:args e) (fn [as] (str (:z e) "{ " (str/join ", " as) " }"))))
     :aget (hoist [(:arr e) (:idx e)] (fn [[a i]]
                                        (if *elide-checks*
                                          (str "(&(" a "))[@as(usize, @intCast(" i "))]")
