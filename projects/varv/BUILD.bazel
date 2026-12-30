@@ -271,6 +271,7 @@ VARV_TESTS = {
     "layer_dag_test": ([":varv"], ["BUILD.bazel"]),
     "limits_property_test": ([":varv_model"], ["test/varv/gens/limits.clj"]),
     "llm_test": ([":varv_session"], []),
+    "machine_property_test": ([":varv_super", ":varv_web"], VARV_PRINCIPLES),
     "merge_train_test": ([":varv_workspace"], []),
     "models_test": ([":varv_session"], []),
     "notify_test": ([":varv_notify"], []),

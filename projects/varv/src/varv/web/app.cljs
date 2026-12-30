@@ -1126,13 +1126,16 @@
    {:view :heavy :label "Heavy" :note "Heavy jobs running and waiting, here and on the builder"}
    {:view :laptop :label "Laptop" :note "Uptime and reboot"}])
 
+(defn at-login-screen? [s]
+  (= "login-screen" (get-in s [:machine :session-state])))
+
 (defn places
   "The views besides Inbox, in order: the desktop links them from the
   Inbox's header, the phone from its dock, those with a :note under More."
-  [{:keys [inbox]}]
-  (if (router-off? inbox)
-    (remove #(= :router (:view %)) all-places)
-    all-places))
+  [{:keys [inbox] :as s}]
+  (cond->> all-places
+    (router-off? inbox) (remove #(= :router (:view %)))
+    (at-login-screen? s) (map #(cond-> % (= :laptop (:view %)) (assoc :badge "Login screen" :note "At the login screen")))))
 
 (defn place-link
   "The attributes of a link to VIEW."
@@ -1178,8 +1181,8 @@
     [:section.list
      [:header.lh
       [:h1 "varv"]
-      (for [{:keys [view label]} (places s)]
-        [:a.link (merge {:replicant/key label} (place-link view)) label])
+      (for [{:keys [view label badge]} (places s)]
+        [:a.link (merge {:replicant/key label} (place-link view)) label (when badge [:span.place-badge badge])])
       [:button.link.help-btn {:type "button" :title "Keyboard shortcuts (?)" :aria-label "Keyboard shortcuts"
                               :on {:click #(swap! state update :help-open not)}} "?"]
       (live-view live)]
@@ -1189,6 +1192,8 @@
       (let [n (get-in s [:vents :open] 0)]
         (when (or (pos? n) (= f "vents")) (chip f "vents" (if (pos? n) (list "Vents " [:span.vcount n]) "Vents"))))]
      (when (and (= f "all") (:digest q)) [:p.paused (str "Desk: " (:digest q))])
+     (when (at-login-screen? s)
+       [:a.paused.login-line (assoc (place-link :laptop) :replicant/key "login-line") "The laptop is at its login screen ›"])
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
      (cond inbox-error [:p.empty inbox-error]
            (nil? inbox) [:p.empty "Loading"]
@@ -1750,25 +1755,68 @@
     (.removeItem js/localStorage reboot-key))
   (swap! state assoc :reboot r))
 
+(def login-stuck-ms
+  "How long after asking a login may take: a minute to approve, then the
+  desktop starting."
+  120000)
+
+(defn- awaiting? [machine]
+  (= "awaiting-approval" (get-in machine [:pending-op :status])))
+
+(defn- logging-in? [{:keys [pending-op session-state]}]
+  (and (= ["login" "ok"] [(:kind pending-op) (:status pending-op)])
+       (not= "logged-in" session-state)
+       (< (- (js/Date.now) (:at pending-op)) login-stuck-ms)))
+
+(defn- follow-reboot
+  "The reboot R this page asked for, after hearing the machine say M; nil once
+  biogate or the root helper refused it."
+  [{:keys [from phase at op-at approved-at] :as r} {:keys [boot-id pending-op]}]
+  (let [now (js/Date.now)
+        status (when (and op-at (= op-at (:at pending-op))) (:status pending-op))]
+    (cond (= phase "back") r
+          (not= from boot-id) (assoc r :phase "back" :back-at now)
+          (= "failed" status) nil
+          (= "awaiting-approval" status) (assoc r :phase "asked")
+          (and (= "ok" status) (not approved-at)) (assoc r :approved-at now)
+          (> (- now (or approved-at at)) reboot-stuck-ms) (assoc r :phase "stuck")
+          :else r)))
+
 (defn- sync-machine! []
+  (swap! state assoc :machine-at (js/Date.now))
   (-> (request "/api/machine" {})
       (.then (fn [m]
                (swap! state assoc :machine m :machine-error nil)
-               (when-let [{:keys [from phase] :as r} (:reboot @state)]
-                 (cond (not= from (:boot-id m)) (hold-reboot! (assoc r :phase "back" :back-at (js/Date.now)))
-                       (and (not= phase "back") (> (- (js/Date.now) (:at r)) reboot-stuck-ms))
-                       (hold-reboot! (assoc r :phase "stuck"))))))
+               (when-let [r (:reboot @state)]
+                 (let [followed (follow-reboot r m)]
+                   (when (not= r followed) (hold-reboot! followed))))))
       (.catch (fn [e]
                 (if (unreachable? e)
                   (when (#{"asked" "down"} (:phase (:reboot @state)))
                     (hold-reboot! (assoc (:reboot @state) :phase "down")))
                   (swap! state assoc :machine-error (.-message e)))))))
 
+(declare sync-biogate!)
+
+(defn- ask-machine!
+  "POST the op KIND; THEN gets the machine unless it was refused at once."
+  [kind then]
+  (swap! state assoc :confirm-reboot false :op-error nil :op-busy true)
+  (-> (request (str "/api/machine/" kind) {:method "POST" :headers {"Content-Type" "application/json"} :body "{}"})
+      (.then (fn [m]
+               (swap! state assoc :machine m)
+               (when-not (= "failed" (get-in m [:pending-op :status])) (then m))
+               (sync-biogate!)))
+      (.catch (fn [e] (swap! state assoc :op-error (.-message e))))
+      (.finally #(swap! state assoc :op-busy false))))
+
 (defn- reboot! []
-  (swap! state assoc :confirm-reboot false :machine-error nil)
-  (-> (request "/api/machine/reboot" {:method "POST" :headers {"Content-Type" "application/json"} :body "{}"})
-      (.then (fn [m] (hold-reboot! {:from (:boot-id m) :at (js/Date.now) :phase "asked"})))
-      (.catch (fn [e] (swap! state assoc :machine-error (.-message e))))))
+  (ask-machine! "reboot"
+                (fn [m] (hold-reboot! {:from (:boot-id m) :at (js/Date.now) :phase "asked"
+                                       :op-at (get-in m [:pending-op :at])}))))
+
+(defn- login! []
+  (ask-machine! "login" (fn [_] (hold-reboot! nil))))
 
 (defn- since [ms]
   (let [s (js/Math.round (/ (- (js/Date.now) ms) 1000))]
@@ -1776,6 +1824,10 @@
 
 (defonce biogate-asking (atom false))
 (def biogate-ms 3000)
+
+(def machine-ms
+  "How old the login-screen notice may grow outside the Laptop view."
+  15000)
 
 (defn- sync-biogate! []
   (when-not @biogate-asking
@@ -1814,10 +1866,44 @@
      (biogate-card p (boolean biogate-busy))
      (when biogate-error [:p.conflict biogate-error])]))
 
-(defn- laptop-view [{:keys [machine machine-error reboot confirm-reboot biogate biogate-busy biogate-error live]}]
-  (let [{:keys [booted-at can-reboot reboot-log]} machine
+(defn- op-view
+  "What became of the last reboot or login asked for."
+  [{:keys [pending-op session-state login-log] :as machine}]
+  (let [{:keys [kind status error at]} pending-op
+        login? (= "login" kind)]
+    (cond (= "awaiting-approval" status)
+          [:p.reboot-phase.op {:role "status"} "Waiting for Face ID / Touch ID approval to " (if login? "log in" "reboot") "…"]
+          (= "failed" status)
+          [:p.reboot-phase.error.op {:role "alert"} (if login? "Login failed: " "Reboot failed: ") error " (asked " (since at) " ago)"]
+          (not (and login? (= "ok" status))) nil
+          (= "logged-in" session-state)
+          (when (< (- (js/Date.now) at) 600000)
+            [:p.reboot-phase.good.op {:role "status"} "Logged in: desktop session started (screen locked)."])
+          (logging-in? machine) [:p.reboot-phase.op {:role "status"} "Approved: starting the desktop session…"]
+          :else [:p.reboot-phase.error.op {:role "alert"} "Login was approved, but no desktop session started. " (or login-log "")])))
+
+(defn- session-view [{:keys [session-state can-login biogate-active passkey-enrolled] :as machine} busy?]
+  [:section.bio-section.session
+   [:h2 "Session"]
+   (case session-state
+     "login-screen" [:p "At login screen — desktop session is not started."]
+     "logged-in" [:p "Logged in (desktop session active)."]
+     [:p.muted "varv cannot tell whether anyone is logged in."])
+   (op-view machine)
+   (when (= "login-screen" session-state)
+     [:div.confirm
+      [:button.login {:type "button" :disabled (or busy? (not can-login) (logging-in? machine)) :on {:click login!}}
+       "Log in to laptop"]
+      (when-not can-login [:p.muted "No root helper or biogate on this machine."])])
+   (when (and biogate-active (false? passkey-enrolled))
+     [:p.muted.enroll "The iPhone's Face ID passkey is not enrolled yet, so the phone cannot approve. Run once on the laptop: "
+      [:code.path "sudo biogate enroll-passkey"]])])
+
+(defn- laptop-view [{:keys [machine machine-error op-error op-busy reboot confirm-reboot biogate biogate-busy biogate-error live]}]
+  (let [{:keys [booted-at can-reboot reboot-log session-state biogate-active]} machine
         {:keys [phase at back-at]} reboot
         pending (:pending biogate)
+        busy? (or op-busy (awaiting? machine))
         bio-origin (str "https://" (.-hostname js/location) ":8446/")]
     [:div.shell.laptop
      [:header.masthead [:button.back {:type "button" :on {:click #(back!)}} "‹ Inbox"] [:h1 "Laptop"]
@@ -1830,30 +1916,40 @@
          [:p.muted (if (:offline biogate) "Biogate daemon is offline." "No pending approvals.")])
        (when biogate-error [:p.reboot-phase.error biogate-error])
        [:p.muted [:a.link {:href bio-origin :target "_blank" :rel "noopener noreferrer"} "Open WebAuthn approver (:8446)"]]]
+      (when machine (session-view machine busy?))
       (case phase
-        "asked" [:p.reboot-phase "Reboot asked for " (since at) " ago; waiting for the laptop to go down."]
+        "asked" (when-not (awaiting? machine)
+                  [:p.reboot-phase "Reboot asked for " (since at) " ago; waiting for the laptop to go down."])
         "down" [:p.reboot-phase "Rebooting: asked " (since at) " ago. The page says when varv answers again."]
-        "back" [:p.reboot-phase.back "Back: varv answers from a new boot, so you are logged in (the screen locked). " (since back-at) " ago, " (since at) " after asking."]
+        "back" [:p.reboot-phase.back "Back: varv answers from a new boot"
+                (case session-state
+                  "logged-in" ", and you are logged in (the screen locked). "
+                  "login-screen" ", at the login screen. "
+                  ". ")
+                (since back-at) " ago, " (since at) " after asking."]
         "stuck" [:p.reboot-phase.error "The laptop did not reboot. " (or reboot-log "")]
         nil)
       (when booted-at
         [:p "Up since " (.toLocaleString (js/Date. (* 1000 booted-at))) "."])
       (when (and reboot-log (not= phase "stuck")) [:p.muted reboot-log])
       (when machine-error [:p.reboot-phase.error machine-error])
+      (when op-error [:p.reboot-phase.error {:role "alert"} op-error])
       (cond (#{"asked" "down"} phase) nil
             confirm-reboot
             [:div.confirm
-             [:p "Reboot the laptop? Running agents stop. It comes back logged in with the screen locked, in about a minute."]
-             [:button.danger {:type "button" :on {:click reboot!}} "Reboot now"]
+             [:p "Reboot the laptop? Running agents stop. It comes back logged in with the screen locked, in about a minute."
+              (when biogate-active " Face ID or Touch ID approves it first.")]
+             [:button.danger {:type "button" :disabled busy? :on {:click reboot!}} "Reboot now"]
              [:button.plain {:type "button" :on {:click #(swap! state assoc :confirm-reboot false)}} "Cancel"]]
             :else
             [:div.confirm
-             [:button.danger {:type "button" :disabled (not can-reboot)
+             [:button.danger {:type "button" :disabled (or busy? (not can-reboot))
                               :on {:click #(swap! state assoc :confirm-reboot true)}}
               "Reboot laptop…"]
              (when phase [:button.plain {:type "button" :on {:click #(hold-reboot! nil)}} "Clear"])
              (when (and machine (not can-reboot)) [:p.muted "No root helper on this machine."])])
-      [:p.muted "Without the page: " [:code.path "ssh asahi-guix touch /run/root-helper/requests/reboot"]]]]))
+      [:p.muted "Without the page: "
+       [:code.path "ssh asahi-guix biogate exec --action root_reboot --target /run/root-helper/socket --args reboot"]]]]))
 
 (defonce heavy-asking (atom false))
 
@@ -2172,7 +2268,7 @@
 (defn- app-view
   [s]
   [:div.frame.docked
-   (biogate-banner s)
+   (when-not (= :laptop (first (:view s))) (biogate-banner s))
    (place-view s)
    (when (and (:toast s) (not (#{:inbox :thread} (first (:view s)))))
      [:div.toast {:role "status"} [:span (:text (:toast s))]])
@@ -2254,11 +2350,13 @@
   []
   (when-not (.-hidden js/document) (watch-link!))
   (when-not (or @syncing (.-hidden js/document))
-    (let [{:keys [view live inbox-at reboot]} @state
-          v (first view)]
-      (when (> (- (js/Date.now) (:biogate-at @state 0)) biogate-ms)
+    (let [{:keys [view live inbox-at reboot machine]} @state
+          v (first view)
+          under-way? (or (awaiting? machine) (logging-in? machine))]
+      (when (or under-way? (> (- (js/Date.now) (:biogate-at @state 0)) biogate-ms))
         (sync-biogate!))
-      (when (or (= :laptop v) (#{"asked" "down"} (:phase reboot)))
+      (when (or (= :laptop v) under-way? (#{"asked" "down"} (:phase reboot))
+                (> (- (js/Date.now) (:machine-at @state 0)) machine-ms))
         (sync-machine!))
       (when (and (= :heavy v) (not (:heavy-busy @state))
                  (> (- (js/Date.now) (:heavy-at @state 0)) heavy-ms))
@@ -2437,6 +2535,7 @@
       (.addEventListener js/document event handler #js {:passive true}))
     (js/setInterval tick! poll-ms)
     (sync-inbox!)
+    (sync-machine!)
     (sync-biogate!)
     (when (= "vents" (:filter @state)) (sync-vents!))
     (when-not (:es @link) (connect!))

@@ -509,7 +509,8 @@
     (spit (f "system.log") (str "2026-12-12T10:00:00 root-helper: reboot requested: auto-login armed, rebooting\n"
                                  "2026-12-12T10:01:00 messages: dns\n"))
     (binding [varv.machine/*paths* {:boot-id (f "boot_id") :stat (f "stat") :requests (f "requests") :log (f "system.log")}]
-      (is (= [200 {:boot-id "0b1e5f0a-1111" :booted-at 1765530000 :can-reboot false
+      (is (= [200 {:boot-id "0b1e5f0a-1111" :booted-at 1765530000 :can-reboot false :can-login false
+                   :session-state "unknown" :biogate-active false :passkey-enrolled nil :login-log nil :pending-op nil
                    :reboot-log "2026-12-12T10:00:00 root-helper: reboot requested: auto-login armed, rebooting"}]
              (get-json s "/api/machine")))
       (is (= 503 (:status (post from-page))) "no root helper, no reboot")

@@ -44,7 +44,7 @@ body {
 #app { height: 100%; }
 
 .docked { --foot: 0px; display: flex; flex-direction: column; height: 100dvh; }
-.docked > :first-child { flex: 1; width: 100%; height: auto; min-height: 0; }
+.docked > :first-child:not(.bio-banner), .docked > .bio-banner + * { flex: 1; width: 100%; height: auto; min-height: 0; }
 .docked .list, .docked .detail { height: 100%; }
 .docked .lh .link { display: none; }
 .dock-wrap { position: relative; flex: none; }
@@ -713,11 +713,14 @@ button:disabled { opacity: 0.5; }
 .reboot-phase { padding: 8px 12px; border-left: 3px solid var(--teal); }
 .reboot-phase.back { font-weight: 600; line-height: 1.5; }
 .reboot-phase.error { color: var(--claret); border-left-color: var(--claret); }
+.reboot-phase.good { color: #0a6b3a; border-left-color: #0a6b3a; font-weight: 600; }
 .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
 .confirm p { flex-basis: 100%; margin: 0 0 4px; }
 .confirm button { min-height: 46px; padding: 0 18px; font: 600 15px/1 var(--sans); }
 .confirm .danger { color: #fff; background: var(--claret); border: 0; }
-.confirm .danger:disabled { opacity: 0.5; }
+.confirm .login { flex: 1; color: #fff; background: var(--teal); border: 0; }
+.confirm button:disabled { opacity: 0.5; }
+a.login-line { display: flex; align-items: center; min-height: 44px; margin-top: 8px; color: var(--teal); font-weight: 600; text-decoration: none; }
 .confirm .plain { color: var(--teal); background: transparent; border: 1px solid var(--teal); }
 .laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
 .vent { padding: 12px 14px; border-bottom: 1px solid var(--rule); }

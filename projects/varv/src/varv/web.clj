@@ -1320,24 +1320,8 @@
   "Loopback HTTP base URL for the local biogate daemon."
   (or (not-empty (System/getenv "VARV_BIOGATE_URL")) "http://127.0.0.1:8767"))
 
-(defn- parse-http-url [base]
-  (let [[_ host port-s] (re-matches #"https?://([^:/]+)(?::(\d+))?.*" (str base))]
-    [(or host "127.0.0.1") (if port-s (int (parse-long port-s)) 80)]))
-
 (defn- biogate-http! [method path]
-  (let [[host port] (parse-http-url *biogate-url*)]
-    (with-open [sock (doto (java.net.Socket. ^String host (int port))
-                       (.setSoTimeout 1500))]
-      (let [out (.getOutputStream sock)]
-        (.write out (.getBytes (str method " " path " HTTP/1.1\r\n"
-                                    "Host: " host ":" port "\r\n"
-                                    "Connection: close\r\n"
-                                    "Content-Length: 0\r\n\r\n") "UTF-8"))
-        (.flush out)
-        (let [raw (slurp (.getInputStream sock))
-              [head body] (str/split raw #"\r\n\r\n" 2)
-              status (some-> head (str/split #"\r\n" 2) first (str/split #"\s+") second parse-long)]
-          {:status (or status 502) :body (or body "")})))))
+  (machine/http! method (str *biogate-url* path) 1500))
 
 (defn- request-hostname [request]
   (when-let [h (get-in request [:headers "host"])]
@@ -1379,12 +1363,16 @@
 
 (defn- machine-api
   [{:keys [uri request-method] :as request}]
-  (cond (and (= uri "/api/machine") (= :get request-method)) (json-response 200 (machine/state))
-        (not= uri "/api/machine/reboot") (json-response 404 {:error "Not found"})
-        (not= :post request-method) (json-response 405 {:error "Method not allowed"})
-        (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
-        :else (try (json-response 202 (assoc (machine/request-reboot!) :ok true))
-                   (catch clojure.lang.ExceptionInfo e (json-response 503 {:error (ex-message e)})))))
+  (let [ask! ({"/api/machine/reboot" machine/request-reboot!
+               "/api/machine/login" machine/request-login!} uri)]
+    (cond (and (= uri "/api/machine") (= :get request-method)) (json-response 200 (machine/state))
+          (nil? ask!) (json-response 404 {:error "Not found"})
+          (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+          (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+          :else (try (json-response 202 (assoc (ask!) :ok true))
+                     (catch clojure.lang.ExceptionInfo e
+                       (json-response (if (#{:busy :already-logged-in} (:error (ex-data e))) 409 503)
+                                      {:error (ex-message e)}))))))
 
 (defn- heavy-api
   [{:keys [uri request-method] :as request}]

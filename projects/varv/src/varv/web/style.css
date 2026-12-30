@@ -650,11 +650,15 @@ button:disabled { opacity: 0.5; }
 .reboot-phase { padding: 8px 12px; border-left: 3px solid var(--accent); }
 .reboot-phase.back { font-weight: 600; line-height: 1.5; }
 .reboot-phase.error { color: var(--accent); border-left-color: var(--accent); }
+.reboot-phase.good { color: var(--ok); border-left-color: var(--ok); font-weight: 600; }
 .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
 .confirm p { flex-basis: 100%; margin: 0 0 4px; }
 .confirm button { min-height: 46px; padding: 0 18px; font: 600 15px/1 var(--sans); }
 .confirm .danger { color: var(--on-accent); background: var(--danger); border: 0; }
-.confirm .danger:disabled { opacity: 0.5; }
+.confirm .login { color: var(--on-accent); background: var(--accent); border: 0; }
+.confirm button:disabled { opacity: 0.5; }
+.place-badge { margin-left: 4px; color: var(--warn); font-size: 11px; }
+a.login-line { display: block; text-decoration: none; }
 .confirm .plain { color: var(--accent); background: transparent; border: 1px solid var(--accent); }
 .laptop code.path { display: block; margin-top: 4px; white-space: nowrap; overflow-x: auto; }
 .vent { padding: 10px 18px 12px; border-bottom: 1px solid var(--line); }
