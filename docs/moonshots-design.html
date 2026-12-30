@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="Empirical scorecard, live M1 hardware/Z3/Quint stress-test verdicts, 3 immediate repo wins, and compounding roadmap across all 10 moonshot RFCs.">
+<meta name="description" content="Post-audit empirical scorecard, revised M1 hardware/Z3/Apalache/TLC stress-test verdicts, retracted claims, GLAS Top-Sites browser rescope, and honest sequencing across all 10 moonshot RFCs.">
 <meta name="varv-doc" content="moonshots-master">
 <meta name="doc-kind" content="design">
 <meta name="doc-status" content="draft">
-<title>Ten Moonshots for ~/guix: Master Index &amp; Verdicts</title>
+<title>Ten Moonshots for ~/guix: Post-Audit Master Index &amp; Verdicts</title>
 <link rel="stylesheet" href="assets/tufte-fonts.css">
 <style>
 :root{--ink:#33302e;--soft:#66605c;--rule:#ccc1b7;--faint:#e6d9ce;--link:#0d7680;--paper:#fff1e5;--codebg:#f7e6d5;
@@ -13,52 +13,188 @@
  --mono:'JetBrains Mono',Consolas,Menlo,'Liberation Mono',monospace}
 *{box-sizing:border-box}
 html{font-size:15px}
-body{margin:0 auto;max-width:960px;padding:0 1.25rem 4rem;background:var(--paper);color:var(--ink);font-family:var(--serif);line-height:1.58}
+body{margin:0 auto;max-width:1040px;padding:0 1.25rem 4rem;background:var(--paper);color:var(--ink);font-family:var(--serif);line-height:1.58}
 .topnav{font-family:var(--mono);font-size:.82rem;padding:1rem 0 .6rem;border-bottom:1px solid var(--faint);color:var(--soft)}
 .topnav a{margin-right:1rem}
-h1{font-family:var(--display);font-weight:400;font-size:2.2rem;line-height:1.12;margin:1.8rem 0 .6rem}
+h1{font-family:var(--display);font-weight:400;font-size:2.15rem;line-height:1.12;margin:1.8rem 0 .6rem}
 h2{font-weight:500;font-size:1.45rem;margin:2rem 0 .5rem;border-bottom:1px solid var(--faint);padding-bottom:.25rem}
 h3{font-weight:600;font-size:1.12rem;margin:1.4rem 0 .4rem}
-h4{font-weight:600;font-size:1rem;margin:1.1rem 0 .3rem;color:var(--soft)}
 a{color:var(--link);text-underline-offset:.12em;text-decoration-thickness:.06em}
-code{font-family:var(--mono);font-size:.84em;background:var(--codebg);padding:.08em .3em;border-radius:3px}
+code{font-family:var(--mono);font-size:.83em;background:var(--codebg);padding:.08em .3em;border-radius:3px}
 pre{background:var(--codebg);border:1px solid var(--rule);border-radius:5px;padding:.85rem 1rem;overflow-x:auto;font-size:.8rem;line-height:1.42}
 pre code{background:none;padding:0}
-blockquote{margin:1rem 0;padding:.5rem 1rem;border-left:3px solid var(--link);background:rgba(13,118,128,.05);color:var(--soft)}
+blockquote{margin:1rem 0;padding:.55rem 1rem;border-left:3px solid var(--link);background:rgba(13,118,128,.05);color:var(--soft)}
 .twrap{overflow-x:auto;margin:1rem 0}
-table{width:100%;border-collapse:collapse;font-size:.92rem;line-height:1.38}
+table{width:100%;border-collapse:collapse;font-size:.89rem;line-height:1.38}
 th{font-weight:600;text-align:left;border-bottom:1px solid var(--ink);padding:.35rem .65rem .35rem 0}
-td{padding:.4rem .65rem .4rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
+td{padding:.45rem .65rem .45rem 0;vertical-align:top;border-bottom:1px solid var(--faint)}
 hr{border:none;border-top:1px solid var(--rule);margin:1.8rem 0}
 ul,ol{padding-left:1.35rem}
-li{margin:.25rem 0}
+li{margin:.3rem 0}
 .tag{display:inline-block;font-family:var(--mono);font-size:.7rem;font-weight:600;padding:.05rem .35rem;border-radius:3px;vertical-align:1px}
 .tag.measured{background:#d7efe2;color:#125937;border:1px solid #8bc9a8}
 .tag.inferred{background:#e5e8f7;color:#283c82;border:1px solid #aab6e0}
 .tag.hyp{background:#f7e4cf;color:#7a4412;border:1px solid #dfb485}
-@media(max-width:640px){body{padding:0 .85rem 3rem}h1{font-size:1.7rem}table{font-size:.84rem}}
+.tag.retracted{background:#f7d7d4;color:#8a1f17;border:1px solid #e0a09a}
+@media(max-width:640px){body{padding:0 .85rem 3rem}h1{font-size:1.7rem}table{font-size:.83rem}}
 </style></head>
 <body>
 <nav class="topnav"><a href="index.html">&larr; ~/guix docs</a></nav>
 <article>
-<h1 id="ten-moonshots-for-guix-master-index-empirical-st">Ten Moonshots for <code>~/guix</code> — Master Index, Empirical Stress-Test Verdicts &amp; Implementation Roadmap</h1>
-<p>Every one of the ten moonshot projects below has:</p>
-<ol><li>A full <strong>Architecture RFC &amp; Staged Implementation Plan</strong> (<code>docs/moonshots/&lt;nn&gt;-&lt;name&gt;-rfc.md</code>, 4,535 lines total)</li><li>A <strong>reproducible, live-executed prototype &amp; hardest-unknown stress-test suite</strong> (<code>spikes/moonshots/&lt;nn&gt;-&lt;name&gt;/verify.bb</code>) verified directly on this Apple M1 MacBook Air (<code>Linux 7.3.7-asahi-touchid aarch64</code>, Zig 0.17.1, Z3 4.13.0, Quint 0.34.0, Snabb 0.5.0, Malm, <code>/dev/kvm</code>, M1 Firestorm/Icestorm PMUs).</li></ol>
-<p>All claims in the RFCs follow <span class="tag measured">M</span> (Measured on this M1 Air), <span class="tag inferred">I</span> (Inferred/Calculated), and <span class="tag hyp">H</span> (Hypothesis) discipline.</p>
+<h1 id="ten-moonshots-post-audit">Ten Moonshots for <code>~/guix</code> &mdash; Post-Audit Master Index, Experimental Results &amp; Honest Verdicts</h1>
+
+<p>Every one of the ten moonshot projects below has been subjected to an independent adversarial peer review, updated with an explicit <strong>Audit Errata &amp; Revised Verdict</strong> section, and re-verified with real hardware, compiler, and formal-methods experiments directly on this Apple M1 MacBook Air (<code>Linux 7.3.7-asahi-touchid aarch64</code>, Zig 0.17.1, Z3 4.13.0, Quint 0.34.0 + Apalache 0.62.4 / TLC, Snabb 0.5.0, Malm, <code>/dev/kvm</code> + GICv3, Honeykrisp Mesa 26.2.6 Vulkan, M1 AVD VA-API, and M1 Firestorm/Icestorm PMUs).</p>
+
+<blockquote>
+  <strong>Audit discipline:</strong> No moonshot holds an unqualified <code>PROVEN_FEASIBLE</code> verdict. Every RFC cleanly separates <span class="tag measured">M</span> (directly measured on this M1 Air with reproducible harness), <span class="tag inferred">I</span> (calculated or simulated model), and <span class="tag hyp">H</span> (untested hypothesis), and every spike runner (<code>spikes/moonshots/&lt;nn&gt;-&lt;name&gt;/verify.bb</code>) reproduces its claims from source.
+</blockquote>
+
 <hr>
-<h2 id="1-empirical-scorecard-across-all-10-moonshots">1. Empirical Scorecard Across All 10 Moonshots</h2>
-<div class="twrap"><table><thead><tr><th>#</th><th>Project</th><th>Track</th><th>Verdict</th><th>Headline Measured Proof <span class="tag measured">M</span></th><th>Critical Risk / Discovery Caught <span class="tag measured">M</span></th><th>RFC &amp; Spike</th></tr></thead><tbody><tr><td>01</td><td><strong>KÖL</strong></td><td>A: Silicon/EL2</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td>M1 PMU <code>0x8d</code> (<code>INST_BRANCH</code>) has <strong>0-drift &amp; +0 P/E parity</strong>; <code>/dev/kvm</code> 16 KB CoW rollback <strong>12.4 µs</strong> (1 pg) / <strong>1.22 ms</strong> (16 MiB); Quint 100k transitions + Z3 58/58 proofs</td><td><code>0x8c</code> (<code>INST_ALL</code>) drifts +1..20; LL/SC storms up to 29M insns; Firestorm PMI skid (+54) vs Icestorm (+8) requires cluster guard bands; M1 lacks <code>FEAT_ECV</code> for EL1 <code>CNTVCT_EL0</code> trap</td><td><a href="moonshot-01-kol-design.html">01-kol-rfc.md</a> · [<code>spikes/01-kol</code>](../spikes/moonshots/01-kol/verify.bb)</td></tr><tr><td>02</td><td><strong>SVETS</strong></td><td>A: Compiler</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td><code>malm -&gt; EM_BPF</code> in <strong>3.25 ms</strong> (40 Z3 checks, <strong>1,768/1,768</strong> BPF VM parity); closed-form H13 <code>.anec</code> matches <strong>5,247/5,248 B (99.98%)</strong>; e-graph + Z3 QF_ABV <strong>1.2–18×</strong> modeled speedups; AGX SPIR-V 1.5 valid</td><td><strong>Real repo bug caught</strong> in <code>j313_sched.bpf.c:309</code> (<code>e_only</code> ignores <code>cpus_ptr</code>); **AMX traps <code>SIGILL</code>** on Linux 7.3.7; 1 residual <code>.anec</code> u32 (<code>stream+0x0204</code>); naive BPF spills need SSA regalloc</td><td><a href="moonshot-02-svets-design.html">02-svets-rfc.md</a> · [<code>spikes/02-svets</code>](../spikes/moonshots/02-svets/verify.bb)</td></tr><tr><td>03</td><td><strong>KÄRNA</strong></td><td>A: Bare-Metal OS</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td><strong>14.98 KiB</strong> freestanding EL1 kernel (<code>1,798×</code> smaller than Linux); cold boot to 640×400 <code>x2r10g10b10</code> frame in <strong>268 µs</strong>, REPL <strong>529 µs</strong> on <code>/dev/kvm</code>; <strong>479 ns/swap</strong> live Ring-0 Malm hot-swap (1,000/1,000 ok); Z3 + Quint 150k transitions</td><td>Broadcom BCM4378 Wi-Fi needs <strong>574 KiB</strong> compressed <code>.ko.zst</code> → must stay outside KÄRNA (USB-C Ethernet or KÖL EL2 Wi-Fi Driver-VM); J313 uses <strong>SPI2 HID</strong>, not DockChannel; aged 36.53 Wh battery requires <code>&lt;=0.87 W</code> for 42h idle</td><td><a href="moonshot-03-karna-design.html">03-karna-rfc.md</a> · [<code>spikes/03-karna</code>](../spikes/moonshots/03-karna/verify.bb)</td></tr><tr><td>04</td><td><strong>STRÖM</strong></td><td>B: OS Dataflow</td><td>**<code>PROVEN_FEASIBLE</code>**</td><td><strong>27.78M Datoms/sec</strong> across 3 live OS views (p50 <strong>0.67 µs</strong>, p99 <strong>1.50 µs</strong>); <strong>742M Datoms/sec</strong> NEON SoA backfill; <strong>67.9 µs p99</strong> time-travel scrub (245× faster than 60 fps); flat <strong>99.7 KB</strong> heap across +1M churn; Z3 26/26 (280 checks) + Quint 80k transitions</td><td>Z3 caught a real <code>u64</code> ring wraparound bug in initial window conservation; 64-bit multi-term <code>bvmul</code> requires bounded <code>i16</code> join weights; undo journal must be a fixed circular ring (e.g., 16 MB)</td><td><a href="moonshot-04-strom-design.html">04-strom-rfc.md</a> · [<code>spikes/04-strom</code>](../spikes/moonshots/04-strom/verify.bb)</td></tr><tr><td>05</td><td><strong>GLAS</strong></td><td>B: Web Engine</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td>Modular <code>css_box_core.malm</code> <strong>10/10 Z3 proved</strong> (322 checks, $O(1)$ rlimit for arbitrary $N$); <code>docs/index.html</code> laid out in <strong>452 µs at 0.78 MiB RSS</strong>; <code>mmap-fact-store-design.html</code> (2,833 nodes) in <strong>2.96 ms at 1.00 MiB RSS</strong>; <code>snabb</code> DOM queries <strong>95–141 µs</strong>; valid SPIR-V 1.5 Vello glyph shader</td><td>Monolithic Cassius Z3 hits <code>unknown</code> at <code>N=5</code> (nonlinear flex-grow at <code>N=1</code>) → modular <code>^:opaque</code> decomposition mandatory; linear CSS selector scan took 14.5× layout time → Stylo rule buckets + Bloom filter required; Skia CoreText gamma <em>thinned</em> dark-on-light ink <code>-1.7%</code></td><td><a href="moonshot-05-glas-design.html">05-glas-rfc.md</a> · [<code>spikes/05-glas</code>](../spikes/moonshots/05-glas/verify.bb)</td></tr><tr><td>06</td><td><strong>RUNA</strong></td><td>B: Live Malleable</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td>Quint <strong>180,000 transitions, 0 violations</strong> across 2-way/3-way mutual moves; Z3 22/22 proved; 4 concurrent editors on <code>fold_core.malm</code>: **3/3 <code>diff3</code> text conflicts vs 0 Grove conflicts** (6/6 delivery perms bit-identical); Hazel captured exact live <code>?</code> closure; Zig merges 5k nodes in <strong>0.26 ms</strong></td><td>Mutual moves detach winning subtrees into <code>unrooted</code> → UI must render an explicit Unrooted Conflict Shelf (never auto-GC); interpreted <code>snabb</code> is <strong>~300× slower</strong> (70–124 ms at 5k nodes) → CRDT projection must live in compiled Zig/Malm</td><td><a href="moonshot-06-runa-design.html">06-runa-rfc.md</a> · [<code>spikes/06-runa</code>](../spikes/moonshots/06-runa/verify.bb)</td></tr><tr><td>07</td><td><strong>MINNE</strong></td><td>B: Epistemic Mind</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td>Z3 <strong>34/34 proved</strong> (818 checks) + Quint 100k slop-quarantine transitions; ingested 8 real repo docs (<code>julius-caesar.edn</code> + 5 post-mortems + 2 RFCs), <strong>373/373</strong> byte-exact Xanadu spans, 6 real belief supersessions, live <code>snabb</code> Living-Book labs; <code>&lt;2,000</code>-tok <code>varv</code> slicer <strong>MRR 1.00 / 33.3× compression</strong>; <strong>100k 384d int8 chunks scanned in 1.82 ms (21.3 GB/s) via NEON</strong></td><td><strong>Exhaustive NEON SIMD beats HNSW on 15 GiB M1</strong> (37 MiB clean mmap vs 250 MiB anonymous HNSW heap); unpinned E-core tail spiked to 22.6 ms → must pin interactive queries to P-cores; Z3 64-bit <code>bvudiv</code> blew rlimit → exact u32 rational cross-multiplication solved it</td><td><a href="moonshot-07-minne-design.html">07-minne-rfc.md</a> · [<code>spikes/07-minne</code>](../spikes/moonshots/07-minne/verify.bb)</td></tr><tr><td>08</td><td><strong>KRAFT</strong></td><td>C: Effects/Store</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td>Native AArch64 1-shot stack switch: <strong>4.4–7.2 ns</strong> (int) / <strong>8.5–10.5 ns</strong> (full AAPCS64) on M1 P-core (<strong>335–394× faster than pipe IPC</strong>); Axios composition-addressing cut <code>virke</code> mutation from <strong>7 rebuilds → 1 rebuild</strong> (<strong>1.42 ms</strong> no-op check); <strong>88.4%</strong> FastCDC upload savings; <strong>1.67×</strong> Haxl wave speedup; real 2-process SQLite WAL crash-resume (<code>exit 99</code> → 0 duplicate steps); Quint 100k + Z3 6/6</td><td>Naive <code>ret</code> context-switch triggers <strong>2 M1 RAS mispredictions</strong> (~30 wasted cycles) → <code>br x16</code> gave <strong>1.91–4.56×</strong> speedup; stock <code>snabb-0.5.0</code> ships <code>-Dsim=false</code> proving compile-time flag bifurcation fails; upstream Guix binary substitutes require input-addressed <code>.drv</code> bridge</td><td><a href="moonshot-08-kraft-design.html">08-kraft-rfc.md</a> · [<code>spikes/08-kraft</code>](../spikes/moonshots/08-kraft/verify.bb)</td></tr><tr><td>09</td><td><strong>SLIP</strong></td><td>C: Gödel Machine</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td><code>malm_equiv.clj</code> caught <strong>8/8 planted bugs</strong> (8–120 ms) + proved <strong>13/13 valid optimizations</strong>; live 22-candidate MAP-Elites evolution on real <code>fuzzy_core.malm</code> discovered Z3-proven champion <code>g3_elite_compact</code> (<strong>+33.53% geomean cycle speedup</strong>, <code>is-subseq-ci</code> <strong>+72.77% / 3.67× faster</strong>, MW $p = 1.51 \times 10^{-11}$, Cliff&#x27;s $d = +1.000$, 1.17× size!)</td><td><strong>Real compiler bug caught</strong> in <code>projects/malm/src/malm/emit.clj</code> (<code>rt()</code> per array literal defeats <code>.rodata</code> hoisting → −639% LUT regression); <strong>DVFS poisoning proven</strong> (+45.1% phantom wall-clock speedup on a −14.5% cycle loser); 64-bit <code>bvmul</code> vs shift-add hits Z3 cliff → needs algebraic shift-to-mul normalization or Lean 4 Tier-2</td><td><a href="moonshot-09-slip-design.html">09-slip-rfc.md</a> · [<code>spikes/09-slip</code>](../spikes/moonshots/09-slip/verify.bb)</td></tr><tr><td>10</td><td><strong>SKÄRGÅRD</strong></td><td>C: Sovereign Mesh</td><td><code>FEASIBLE_WITH_CAVEATS</code></td><td>Quint <strong>183,000 states, 0 violations</strong> + Z3 22/22 proved (448 checks); <strong>real FIPS 204 ML-DSA-65 verify = 44.96 µs (1.38× faster than Ed25519!)</strong>; 1-RTT CapTP cuts Tailscale WAN <strong>144 ms → 37.8 ms (3.81×)</strong> &amp; LTE <strong>501 ms → 131.4 ms (3.81×)</strong>; 10h flight partition: <strong>43/43 honest CRDT ops converged</strong> while <strong>6/6 compromised burst attacks rejected</strong></td><td>Uncached 5-hop hybrid PQ chains hit 27.5 KB (22.9× Ed25519) → Keyhive PK caching cuts wire −35.5% &amp; verify CPU −34%; backward RTC clock skew (<code>-15 min</code>) accepted expired offline token until revocation synced → needs HLCs + short burst leases; requires offline 2-of-3 PQ recovery root for non-exportable SEP keys</td><td><a href="moonshot-10-skargard-design.html">10-skargard-rfc.md</a> · [<code>spikes/10-skargard</code>](../spikes/moonshots/10-skargard/verify.bb)</td></tr></tbody></table></div>
+<h2 id="1-empirical-scorecard">1. Post-Audit Empirical Scorecard Across All 10 Moonshots</h2>
+<div class="twrap"><table>
+<thead>
+  <tr>
+    <th>#</th>
+    <th>Project</th>
+    <th>Track</th>
+    <th>Revised Verdict</th>
+    <th>Audit-Verified Measured Proof <span class="tag measured">M</span></th>
+    <th>Key Audit Finding / Caveat Caught <span class="tag measured">M</span></th>
+    <th>RFC &amp; Spike</th>
+  </tr>
+</thead>
+<tbody>
+  <tr>
+    <td>01</td>
+    <td><strong>K&Ouml;L</strong></td>
+    <td>A: Silicon/EL2</td>
+    <td>Stages 1&ndash;2 KVM VM: <code>FEASIBLE_WITH_CAVEATS</code>;<br>Stages 3&ndash;4 EL2 / Ring &minus;1: <code>HYPOTHESIS</code></td>
+    <td>Guest-only KVM PMUv3 <code>0x21 BR_RETIRED</code> &amp; host <code>exclude_host=1</code> <code>0x8d</code> with <code>VBAR_EL1</code> + <code>svc/eret</code> + unmasked IRQs = <strong>exact span 0</strong> (100k P / 20k E iters, P==E parity); fixed Stage-2 PTE (<code>MemAttr=0b1111</code>, <code>SH=0b11</code>, <code>AF=1</code>, refcount conservation) <strong>117 Z3 checks</strong> (45.7 ms) + Apalache depth-1 SMT; eager 16 MiB memcpy <strong>724.8 &micro;s</strong> (21.56 GiB/s)</td>
+    <td>Busy boot CPU 0 KVM PMI skid hit <strong>22/500 full-period skips (+20k..+40k)</strong> 100% correlated with host context switches; 60k-trial skid maxima <strong>+68 P / +16 E</strong>; real LL/SC census caught <code>segel</code> 634 LL/SC &amp; <code>skal</code> 636 LL/SC (0 LSE); full 257-reg restore at D=100 is <strong>101.5&ndash;137.1 &micro;s</strong> (phantom 12.4 &micro;s removed); M1 lacks <code>FEAT_ECV</code> &amp; nested virt</td>
+    <td><a href="moonshot-01-kol-design.html">01-K&Ouml;L RFC</a><br><code>spikes/moonshots/01-kol/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>02</td>
+    <td><strong>SVETS</strong></td>
+    <td>A: Compiler</td>
+    <td><code>SPLIT_RECOMMENDED</code><br>(eBPF subprog: <code>PLAUSIBLE_WITH_CAVEATS</code>; AMX: <code>INFEASIBLE</code>; rest: <code>HYPOTHESIS</code>)</td>
+    <td>Fixed <code>select_cpu.malm</code> <code>cap&lt;256</code> bug (3,060 mismatches vs production <code>route_export.c</code> &rarr; <strong>21,216/21,216 exact BPF-VM parity</strong>, 44 Z3 checks); strict ANE LOO-CV = <strong>67/68 varying words (98.53%)</strong> vs 22.55% copy-base null; solved 4-byte <code>tsk_size</code> (<code>((w1&gt;&gt;16)+1)*4</code>, 0-byte delta on 12/12 templates); <code>blur_agx.spv</code> passed real <code>spirv-val</code></td>
+    <td><strong>Retracted F1 &amp; Prototype D:</strong> <code>j313_sched.bpf.c:315</code> was a hint-only non-bug, and real Zig/GCC disassembly showed <strong>0 <code>udiv/sdiv</code></strong> on <code>pack.zig</code>/<code>clip.malm</code>/<code>fnv.malm</code>; real <code>syscall(__NR_bpf)</code> blocked by <code>EPERM</code> at <code>unprivileged_bpf_disabled=2</code>; AMX traps <code>SIGILL</code>; raw 5-arg BPF entry fails verifier without <code>struct_ops</code> wrapper</td>
+    <td><a href="moonshot-02-svets-design.html">02-SVETS RFC</a><br><code>spikes/moonshots/02-svets/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>03</td>
+    <td><strong>K&Auml;RNA</strong></td>
+    <td>A: Bare-Metal OS</td>
+    <td><code>TOOLCHAIN_BRINGUP_PASSED_IN_KVM</code><br>(drivers, SASOS isolation, &lt;1 W power = <code>HYPOTHESIS</code>; Stage 1 &rarr; <code>aarch64-uefi</code>)</td>
+    <td>Wired real <strong>KVM GICv3 + 4 kHz <code>CNTV</code> Virtual Timer IRQs</strong>: 20,000/20,000 HMAC-gated swaps with <strong>75/75 (P, 948 ns)</strong> &amp; <strong>197/197 (E, 2,463 ns)</strong> live IRQs, 0 dropped; Ring-0 <strong>HMAC-SHA256 Z3 proof-manifest gate</strong> rejects ABI-matching malicious cell (<code>err=7</code>) &amp; unpriv caller (<code>err=8</code>); Z3 7/7 v1 (167 checks) + 10/10 v2 (200 checks); Apalache SMT BMC proved 5 non-vacuous invariants up to <code>max-steps=12</code></td>
+    <td>48&ndash;64% of cold boot First Frame was KVM Stage-2 faults (warm zero-fault <strong>107.6 &micro;s P / 134.8 &micro;s E</strong>); <code>apple-panel-bl</code> lives on <code>231c00000.dcp</code> (excluded by K&Auml;RNA); active AC baseline 19.07 W &rarr; quiescent battery sweep promoted to mandatory Stage-0.5 kill gate; full <code>/proc/config.gz =y</code> driver census added</td>
+    <td><a href="moonshot-03-karna-design.html">03-K&Auml;RNA RFC</a><br><code>spikes/moonshots/03-karna/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>04</td>
+    <td><strong>STR&Ouml;M</strong></td>
+    <td>B: OS Dataflow</td>
+    <td><code>FEASIBLE_WITH_CAVEATS</code><br>(downgraded from <code>PROVEN_FEASIBLE</code>)</td>
+    <td><strong>19/20 Malm fns live</strong> (29/29 Z3, 290 checks, 2-sided <code>dbsp_bilinear_delta</code>, real <code>72&deg;C/65&deg;C</code> 15s hysteresis), 0 traps in <code>-OReleaseSafe</code>; Wyhash 4k&ndash;16k incremental wins <strong>23.6&ndash;63.3&times;</strong>; tracked full <strong>5.18 MiB</strong> runtime state + active undo ring flat across 1.2M Datoms; cold-mmap v2 SoA E2E backfill <strong>8.87 ms</strong> (14.78 M/s); Apalache BMC <code>max-steps=4</code> (NoError, 173.2 s); SPSC+<code>eventfd</code> 2-hop <strong>p50 10.83 &micro;s</strong> vs real <code>factd srv.step(50)</code> <strong>p50 24.14 ms</strong> (~2,230&times;)</td>
+    <td>Relabeled honestly as a specialized incremental aggregator (not a general DBSP Datalog compiler); at small desktop cardinalities (16&ndash;64 entities), incremental is only <strong>0.77&ndash;1.25&times;</strong> (and <code>ReleaseSafe</code> slightly favors full recompute!); <code>factd</code> poll-to-push (<code>eventfd</code> + <code>snabb.facts/watch</code>) is the immediate high-leverage win</td>
+    <td><a href="moonshot-04-strom-design.html">04-STR&Ouml;M RFC</a><br><code>spikes/moonshots/04-strom/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>05</td>
+    <td><strong>GLAS</strong></td>
+    <td>B: Top-Sites Browser</td>
+    <td><code>FEASIBLE_WITH_CAVEATS</code> for <strong>3-Tier Top-Sites Sovereign Browser</strong><br>(95%-web-in-16-wks retired)</td>
+    <td>Fixed double-<code>%</code> table bug (exact 38.00% / 393.3 px col 1, 0.0 px gap); raised <code>MAX_DIM=262,144 px</code> (10/10 Z3, 322 checks); <code>-OReleaseSafe</code> fuzz corpus 0 traps; pinned P-core layout <strong>900.9 &micro;s / 1.88 ms</strong>; race-free <code>vello_glyph.comp</code> passed <code>spirv-val</code> &amp; ran <strong>live on M1 AGX Honeykrisp Mesa 26.2.6 Vulkan compute (649.6 &micro;s, 2,048/2,048 bit-exact, RMSE 0.0000%)</strong>; <strong>YouTube M1 AVD VA-API: VP9 1080p60 221.3 fps / 0.07 cores / 82.3 MiB, H.264 181.9 fps / 0.08 cores</strong> (vs <code>libdav1d</code> AV1 CPU 0.67 cores)</td>
+    <td><strong>Rescoped to Top Sites:</strong> Tier 1 <code>~/guix/docs</code> + <code>varv.web</code>/<code>socratic</code> on <code>snabb</code>, Tier 2 native YouTube AVD + GitHub + X, Tier 3 on-demand Chromium escape hatch (Gemini, banking, OAuth); upgraded <code>dom-rev</code> to SHA-256 + <code>:trust :untrusted-web</code> + <code>:secret</code> redaction; removed <code>io_uring</code> from worker seccomp; equal-budget Z3 shows Cassius <code>QF_LRA</code> scales to N=16</td>
+    <td><a href="moonshot-05-glas-design.html">05-GLAS RFC</a><br><code>spikes/moonshots/05-glas/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>06</td>
+    <td><strong>RUNA</strong></td>
+    <td>B: Live Malleable</td>
+    <td><code>FEASIBLE_WITH_MAJOR_CAVEATS</code></td>
+    <td><strong>Lossless CST round-trip: 69/69 <code>.malm</code> + 717/717 <code>.clj</code> (786/786 = 100% byte-exact!)</strong> + GumTree text-to-AST differ; unbounded <code>grove_core.malm</code> + 112-bit fractional <code>PosKey</code> (<strong>34/34 Z3</strong>, 151 checks) + Apalache BMC (<code>max-steps=4</code>, 0 violations); real Z3-Malm cycle guard in Zig matches DSU 100% on 500-graph diff-fuzz &amp; merges 5k nodes in <strong>0.161 ms</strong> (P-core, <code>ReleaseSafe</code> 0 traps); <code>micro_instrument.edn</code> matches real <code>segel/src/bridge/natives.zig</code></td>
+    <td>Real audit of 1,365 <code>super-W*</code> conversations + 3,564 commits found only <strong>3.3%&ndash;5.9% <code>land!</code> conflict rate (0 <code>.malm</code> conflicts)</strong>, and <code>jj merge.hunk-level=word</code> already resolves <strong>5/6</strong> pairs! Fixed <code>snabb</code> attribution (Zig 0.17, not GraalVM/SCI). Defer full CRDT daemon; ship 80/20 increments first</td>
+    <td><a href="moonshot-06-runa-design.html">06-RUNA RFC</a><br><code>spikes/moonshots/06-runa/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>07</td>
+    <td><strong>MINNE</strong></td>
+    <td>B: Epistemic Mind</td>
+    <td>Storage, <code>mmap</code> NEON &amp; Xanadu: <strong>FEASIBLE</strong>;<br>Extraction, neural, ANE, voice: <strong>UNTESTED</strong></td>
+    <td><strong>35/35 Z3 proved</strong> (876 checks, <code>rational-le</code> active, 0 dead fns); fixed 4-step Quint drift bypass (+ TLC <strong>72,176 states</strong>, 0 violations); unboosted 10-query ablation: plain SQLite FTS5 BM25 = <strong>0.780 P@5 / 0.858 MRR / 0.900 EvCov@5</strong> (beating blake2b sketch); real 16 KB-aligned file-backed <code>mmap</code> NEON scan (37.42 MiB) beats E-core <strong>8.3&times; at 10k / 2.8&times; at 100k</strong> (~32&ndash;41 ms cold page-fault)</td>
+    <td><strong>Retracted</strong> circular <code>+1.5</code> boost, hand-written &ldquo;auto contradictions&rdquo;, &amp; 24k compaction math (equal-cap is <strong>1.00&ndash;1.11&times;</strong>; 24k is <strong>1.18&times; worse</strong> with 15k prompt cache!). Live <code>tala</code> Kokoro-82M CPU ONNX measured <strong>2,172&ndash;3,614 ms</strong> first-chunk TTS (voice latency &gt;3.5&ndash;5.5 s today). Cheapest win: CPU ONNX <code>bge-small</code> + FTS5 pull tool (<code>memory-search</code>) in <code>varv/session.clj</code></td>
+    <td><a href="moonshot-07-minne-design.html">07-MINNE RFC</a><br><code>spikes/moonshots/07-minne/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>08</td>
+    <td><strong>KRAFT</strong></td>
+    <td>C: Effects/Store</td>
+    <td>Stack-switch &amp; 2-phase WAL journal: <strong>FEASIBLE</strong>;<br>Early cutoff: <strong><code>.so</code>/dylib only</strong> (NOT Zig source)</td>
+    <td>Real <code>perf_event_open</code> PMU + 8-frame outer-return test: RAS-balanced <code>adr x30; b</code> + <code>br x16</code> = <strong>28.2 cyc / 0.000 bmiss</strong> on P-core (6.29&times; faster than RAS-leaking <code>bl+br</code> at 177.3 cyc / 8.0 bmiss!); 20 real <code>SIGKILL</code> trials: naive commit = <strong>3/10 duplicates</strong> vs 2-phase WAL + idempotency key = <strong>0/10 duplicates</strong> (+ TLC exhaustive 3,721 states, 0 violations); real <code>/gnu/store</code> FastCDC across 38 binaries: <strong>58%&ndash;70%</strong> saved (4 KiB), drops to <strong>1.6&ndash;17.9%</strong> on shifted <code>snabb</code> heap images</td>
+    <td>Zig source modules (<code>virke</code>) compile directly into all 7 consumers (<code>abi-hash := impl-hash</code>), so composition-addressed cutoff works only across true binary <code>.so</code>/dylib boundaries (e.g., <code>malm emit-dylib</code>). Fixed manifest poisoning (keyed by <code>[node impl-hash]</code> + A-B-A revert regression tests); reclassified Haxl &amp; synthetic FastCDC to <span class="tag inferred">I</span></td>
+    <td><a href="moonshot-08-kraft-design.html">08-KRAFT RFC</a><br><code>spikes/moonshots/08-kraft/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>09</td>
+    <td><strong>SLIP</strong></td>
+    <td>C: G&ouml;del Machine</td>
+    <td><code>malm equiv</code> CLI: <strong>PROVEN_FEASIBLE</strong>;<br>Autonomous MAP-Elites on prod: <strong>HYPOTHESIS</strong></td>
+    <td>Hardened <code>malm_equiv.clj</code> with strict <code>:proof-scope</code> (<code>:universal</code> vs <code>:bounded-slice-N</code> vs <code>:assumed</code>), contract-drop rejection, bit-exact float/<code>&amp;mut</code> replay: <strong>44/44 test cases</strong> (13/13 bugs caught, 16/16 opts matched); 10-layout A/A calibration proved single-binary <code>p&lt;0.001</code> has <strong>27.8&ndash;30.6% false positives</strong> vs <strong>0.0% (0/504)</strong> with multi-layout gating; post-<code>mqmzrspn</code> <code>lut256</code> gives <strong>+31.69%</strong> in <code>ReleaseSafe</code></td>
+    <td><strong>Retracted</strong> bogus <code>fuzzy_core.malm</code> &amp; <code>emit.clj rt()</code> wins (0 prod callers; under shipped <code>ReleaseSafe</code> + <code>noinline</code> + 2,935 real paths, <code>g3_elite_compact</code> drops to <strong>+5.87%</strong> with <code>-17.28%</code> on <code>boundary_bonus</code>). Real 14-day <code>obs.db</code> census (783,737 s CPU): all <code>.malm</code>-linking desktop apps total 6.97% CPU, with <code>segel</code> <code>.malm</code> kernels &le;0.4% of frame (~0.01&ndash;0.05% laptop CPU). Relabeled Proto B honestly as 22-candidate ablation sweep</td>
+    <td><a href="moonshot-09-slip-design.html">09-SLIP RFC</a><br><code>spikes/moonshots/09-slip/verify.bb</code></td>
+  </tr>
+  <tr>
+    <td>10</td>
+    <td><strong>SK&Auml;RG&Aring;RD</strong></td>
+    <td>C: Sovereign Mesh</td>
+    <td>Hybrid Ed25519 + ML-DSA-65 chain &amp; Z3 policy: <code>FEASIBLE_WITH_CAVEATS</code>;<br>CapTP/QUIC, SEP attest, CGKA, FUSE: <code>HYPOTHESIS</code></td>
+    <td>Like-for-like wire-byte crypto (N=10k, P-core 4): Zig ML-DSA-65 = <strong>101.25 &micro;s</strong> vs Ed25519 = <strong>66.46 &micro;s</strong> (<strong>1.52&times; slower</strong>; OpenSSL 3.5.7 = 1.77&ndash;1.86&times; slower); 3-hop hybrid chain = <strong>503.9 &micro;s wire / 312.9 &micro;s PK-cached (&minus;37.9%)</strong>, well under 2 ms; fixed verify-path burst mask &amp; hierarchical <code>scope_prefix</code> (<strong>26/26 Z3</strong> + inductive <code>malm quint</code> + 12/12 Zig self-tests in Safe &amp; Fast); unified 2-tier revocation (causal tombstones + emergency <code>root_fence_epoch</code>); Apalache <code>max-steps=1</code> + adversarial Quint; real <code>ping guix-builder</code> = <strong>44.91 ms</strong></td>
+    <td><strong>Refuted</strong> original &ldquo;ML-DSA-65 1.38&times; faster than Ed25519&rdquo; (was pre-decoded vs wire-bytes!). <strong>Dropped</strong> false &ldquo;SEP hardware-attested&rdquo; &amp; &ldquo;KEK-sealed&rdquo; claims after auditing <code>biogate</code> (ephemeral RAM key, 0 callers for <code>IOCTL_ATTEST</code>, iCloud-synced passkey). Reclassified Python flight sim to <span class="tag inferred">I</span>. Cheapest immediate path for burst builds: existing SSH + Tailscale ACL + short-lived OpenSSH certs + VM destroy</td>
+    <td><a href="moonshot-10-skargard-design.html">10-SK&Auml;RG&Aring;RD RFC</a><br><code>spikes/moonshots/10-skargard/verify.bb</code></td>
+  </tr>
+</tbody>
+</table></div>
+
 <hr>
-<h2 id="2-immediate-zero-risk-wins-already-discovered-ca">2. Immediate Zero-Risk Wins Already Discovered (Can Land Tomorrow)</h2>
-<p>Even before committing to a full multi-month moonshot, these stress tests uncovered <strong>three concrete, immediately shippable wins</strong> in your live repo:</p>
-<ol><li>**Fix <code>projects/malm/src/malm/emit.clj</code> constant-array stack reconstruction bug<strong> (caught by </strong>09-SLIP**): emitting pure array literals without per-element <code>rt()</code> lets LLVM hoist LUTs to <code>.rodata</code> instead of rebuilding 256 B on the stack every call.</li><li>**Land the Z3-proven <code>g3_elite_compact</code> speedup into <code>projects/malm/lib/alg/fuzzy_core.malm</code><strong> (discovered by </strong>09-SLIP**): universally Z3-proved bit-identical (<code>malm_equiv.clj</code>), <strong>+33.53% geomean faster</strong> (<code>is-subseq-ci</code> <strong>3.67× faster</strong>), $p = 1.51 \times 10^{-11}$, 1.17× code size.</li><li>**Fix <code>desktop/build/j313-sched/src/j313_sched.bpf.c:309</code> <code>e_only</code> affinity fallback bug<strong> (caught by </strong>02-SVETS**): when <code>e_only</code> falls back, return the first allowed E-core in <code>cpus_ptr</code> rather than literal CPU <code>0</code>.</li></ol>
+<h2 id="2-retracted-immediate-wins">2. Audit Retractions: The Three Original &ldquo;Immediate Wins&rdquo;</h2>
+<p>The pre-audit draft of this index advertised three &ldquo;zero-risk immediate wins.&rdquo; Adversarial review and real hardware disassembly refuted all three as originally framed:</p>
+<ol>
+  <li><span class="tag retracted">RETRACTED</span> <strong><code>desktop/build/j313-sched/src/j313_sched.bpf.c:309</code> &ldquo;real affinity bug&rdquo; (02-SVETS):</strong> Actually line <code>:315&ndash;316</code> inside a hint-only path (no <code>scx_bpf_dsq_insert</code>); the kernel enforces <code>cpus_ptr</code> twice in <code>dispatch</code> and core <code>select_task_rq()</code>/<code>select_fallback_rq()</code>. Commit <code>mmyqtkrs</code> landed a behavior-neutral cleanliness fix on <code>master</code>, not a bug fix.</li>
+  <li><span class="tag retracted">RETRACTED</span> <strong><code>projects/malm/lib/alg/fuzzy_core.malm</code> &ldquo;+33.53% production speedup&rdquo; (09-SLIP):</strong> Real repo census proved <code>fuzzy_core.malm</code> has <strong>zero production callers</strong> (<code>skal</code> uses <code>projects/malm/lib/ds/fuzzy.zig</code>), and under shipped <code>-OReleaseSafe</code> + <code>@call(.never_inline)</code> + 2,935 real repo paths, <code>g3_elite_compact</code> (landed in <code>oxzwoknn</code>) drops to <code>+5.87%</code> geomean while <em>regressing</em> <code>boundary_bonus</code> by <code>&minus;17.28%</code>.</li>
+  <li><span class="tag retracted">RETRACTED</span> <strong><code>projects/malm/src/malm/emit.clj</code> &ldquo;compiler bug&rdquo; (09-SLIP):</strong> Per-element <code>rt()</code> wrapping on array literals was an intentional Zig comptime-trap guard (<code>report.html:105</code>) with zero affected shipped arrays. Follow-up commit <code>mqmzrspn</code> safely enabled <code>.rodata</code> constant LUT hoisting, which genuinely speeds up universal-proved <code>lut256</code> by <code>+31.69%</code> in <code>-OReleaseSafe</code>.</li>
+</ol>
+
 <hr>
-<h2 id="3-recommended-sequencing-compounding-execution-o">3. Recommended Sequencing &amp; Compounding Execution Order</h2>
-<p>Ranked by <strong>leverage-per-week × empirical readiness</strong>:</p>
-<ol><li>**Immediate High-Leverage Foundation (Weeks 1–6): <code>04-STRÖM</code> + <code>09-SLIP</code> (Stage 0–1) + <code>07-MINNE</code> (Stage 1–2)**</li><li><strong>STRÖM</strong> is the sole <code>PROVEN_FEASIBLE</code> architecture (27.78M Datoms/sec, 99.7 KB flat heap, zero new kernel risk) and immediately upgrades <code>factd</code>, <code>segel</code>, <code>varv</code>, and <code>obs</code>.</li><li><strong>SLIP</strong> Stage 0–1 (<code>malm equiv</code> + pinned Firestorm PMU drydock) immediately starts compounding speedups across every <code>.malm</code> core in your repo.</li><li><strong>MINNE</strong> Stage 1–2 (37 MiB NEON <code>.vecidx</code> + <code>&lt;2,000</code>-token <code>varv</code> epistemic slicer) gives every future agent thread your accumulated memory and past post-mortem scars.</li><li>**Medium-Term Platform Multiplication (Months 2–4): <code>08-KRAFT</code> + <code>10-SKÄRGÅRD</code> + <code>06-RUNA</code>**</li><li><strong>KRAFT</strong> unifies <code>varv.durable</code>, <code>virke.sim</code>, and Axios composition-addressed builds (retiring <code>-Dsim=true</code> binary bifurcation and cascading rebuilds).</li><li><strong>SKÄRGÅRD</strong> extends <code>biogate</code> across M1 Air ↔ <code>guix-builder</code> ↔ iPhone ↔ burst Hetzner GPUs with fast ML-DSA-65 + 1-RTT CapTP + offline Keyhive sync.</li><li><strong>RUNA</strong> brings compiled Zig/Malm Grove AST-CRDT + Hazel typed holes into <code>tern</code>/<code>varv</code> and ephemeral SGTG lenses into <code>segel</code>.</li><li>**Deepest Frontier Moonshots (Months 4–12): <code>02-SVETS</code> + <code>01-KÖL</code> + <code>05-GLAS</code> + <code>03-KÄRNA</code>**</li><li><strong>SVETS</strong> unlocks native eBPF, clean-room H13 ANE compilation (1 residual u32 away!), AGX SPIR-V 1.5, and self-hosted Malm.</li><li><strong>KÖL</strong> delivers KVM/EL2 deterministic multiverse testing for real Linux + <code>j313-sched</code> + Ring -1 panic rewind — and also provides the <strong>BCM4378 Wi-Fi Driver-VM sibling</strong> that makes <strong>KÄRNA</strong>&#x27;s 20K-LOC bare-metal M1 Lisp Machine genuinely viable!</li><li><strong>GLAS</strong> retires Flatpak Chromium for the 95% daily reading/docs/agentic web while keeping a clean 5% Wayland Chromium escape hatch.</li></ol>
+<h2 id="3-genuine-high-leverage-next-steps">3. Honest High-Leverage Next Steps (Cheapest Value First)</h2>
+<p>After stripping out overclaims and running the real workload censuses on this M1 Air, the highest leverage-per-week engineering increments are concrete, small, and individually gated by kill criteria:</p>
+
+<h3>Tier 1 &mdash; High-Confidence Immediate Wins (1&ndash;3 Weeks Each)</h3>
+<ul>
+  <li><strong><code>09-SLIP</code> Stage 0.5 &mdash; Ship <code>malm equiv</code> CLI:</strong> Translation validation with strict <code>:proof-scope</code> (<code>:universal</code> vs <code>:bounded-slice-N</code>), contract-preservation enforcement, and bit-exact replay is already proven across 44/44 test cases and immediately strengthens every manual <code>.malm</code> refactor in CI.</li>
+  <li><strong><code>04-STR&Ouml;M</code> Stage 1 &mdash; <code>factd</code> <code>eventfd(2)</code> Push + <code>snabb.facts/watch</code>:</strong> Real isolated benchmarks proved <code>factd srv.step(50)</code> incurs <code>24.14 ms</code> p50 / <code>49.99 ms</code> p99 poll lag vs <code>10.83 &micro;s</code> 2-hop SPSC+<code>eventfd</code> (~2,230&times; reduction). Add push wakeups and reactive views for 4k+ entity joins where incrementalism actually wins 23&ndash;63&times;.</li>
+  <li><strong><code>07-MINNE</code> Stage 1 &mdash; CPU ONNX <code>bge-small-en-v1.5</code> + SQLite FTS5 Pull Tool (<code>memory-search</code>) in <code>varv/session.clj</code>:</strong> Uses Guix&rsquo;s existing ONNX Runtime 1.22.0 (zero <code>ane-d</code> dependency) and plain FTS5 BM25 (already 0.780 P@5 / 0.858 MRR unboosted) + 37.4 MiB evictable <code>mmap</code> NEON scan, gated by <code>docs/continuation-vs-compaction.html</code>&rsquo;s 20-rollover replay harness.</li>
+  <li><strong><code>06-RUNA</code> 80/20 Increments:</strong> Enable <code>jj merge.hunk-level=word</code> (already resolves 5/6 pairs; historical <code>land!</code> conflict rate is only 3.3%&ndash;5.9% with 0 <code>.malm</code> conflicts) and wrap the 786/786 byte-exact CST round-tripper as an opt-in S-expr merge driver before ever building a live CRDT daemon.</li>
+  <li><strong><code>10-SK&Auml;RG&Aring;RD</code> Stage 0.5 &mdash; Pragmatic Burst Build Baseline:</strong> Push-inputs / pull-outputs over existing SSH + Tailscale ACL + short-lived OpenSSH certificates + ephemeral VM destruction gives immediate burst offload without waiting for CapTP-over-QUIC or BeeKEM+X-Wing CGKA.</li>
+</ul>
+
+<h3>Tier 2 &mdash; Focused Platform &amp; Top-Sites Moonshots (1&ndash;3 Months, Kill-Gated)</h3>
+<ul>
+  <li><strong><code>05-GLAS</code> &mdash; Top-Sites Sovereign Browser (Rescoped):</strong> Drop the &ldquo;95% general web&rdquo; ambition and target only your daily core: Tier 1 native <code>~/guix/docs</code> + <code>snabb</code>-native <code>varv.web</code>/<code>socratic</code>; Tier 2 native YouTube player leveraging measured M1 AVD VA-API (<strong>221.3 fps VP9 / 181.9 fps H.264 at 0.07&ndash;0.08 cores &amp; 82&ndash;106 MiB RSS</strong>) + GitHub + X + live Honeykrisp Vulkan glyph compute (2,048/2,048 bit-exact); Tier 3 on-demand Flatpak Chromium escape hatch for Gemini, banking, and OAuth.</li>
+  <li><strong><code>08-KRAFT</code> &mdash; Two-Phase Durable Journal + <code>malm emit-dylib</code> Cutoff:</strong> Bring the TLC-verified, <code>SIGKILL</code>-tested two-phase SQLite WAL intent record into <code>varv.durable</code> (eliminating the 3/10 naive crash duplicates), and apply Axios composition-addressed cutoff strictly at true binary <code>.so</code>/dylib boundaries rather than Zig source modules.</li>
+  <li><strong><code>02-SVETS</code> (Split) &mdash; Pure-Function Malm &rarr; eBPF Subprograms:</strong> Pursue the <code>PLAUSIBLE_WITH_CAVEATS</code> pure-function BPF subprogram track (gated by a privileged VM kernel-verifier test) and the clean-room H13 ANE formula (<code>67/68</code> varying words, 0-byte <code>tsk_size</code>) as separate projects; retire AMX (<code>SIGILL</code>) and synthetic e-graph benchmarks.</li>
+</ul>
+
+<h3>Tier 3 &mdash; Deep Research Frontier (Multi-Month, Explicit Hardware Kill Gates)</h3>
+<ul>
+  <li><strong><code>01-K&Ouml;L</code> (Stages 1&ndash;2 First):</strong> Build the KVM-hosted, paravirtualized, single-vCPU deterministic VM (<code>BR_RETIRED</code> span-0 proven; must compile/emulate LL/SC-free targets and guard busy-CPU PMI skips with rr-scale 512&ndash;1000 guards + retry) before touching Stages 3&ndash;4 bare-metal EL2.</li>
+  <li><strong><code>03-K&Auml;RNA</code> (Stage-0.5 Battery Sweep &rarr; Stage 1 <code>aarch64-uefi</code>):</strong> Before writing drivers, run the physical quiescent Linux battery + backlight sweep to test whether J313 idle power can physically approach &lt;1 W; then target <code>aarch64-uefi</code> under existing U-Boot 2026.07 rather than raw tethered <code>m1n1</code>.</li>
+</ul>
+
 <hr>
 <h2 id="4-reproducing-any-prototype">4. Reproducing Any Prototype</h2>
-<p>Every spike directory has a self-contained executable <code>verify.bb</code> that compiles from source, runs all formal verification (Malm/Z3 and/or Quint), and executes all hardware benchmarks cleanly:</p>
+<p>Every spike directory has a self-contained executable <code>verify.bb</code> that compiles from source, runs its formal verification (Malm/Z3, Quint/Apalache/TLC), executes all local M1 hardware/software stress tests, and cleans up generated binaries:</p>
 <pre><code class="lang-sh">./spikes/moonshots/01-kol/verify.bb
 ./spikes/moonshots/02-svets/verify.bb
 ./spikes/moonshots/03-karna/verify.bb

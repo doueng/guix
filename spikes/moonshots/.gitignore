@@ -1,4 +1,4 @@
-# Generated binaries, images, and scratch outputs (recreated by each run.sh)
+# Generated binaries, images, and scratch outputs (recreated by each verify.bb)
 out/
 work/
 .zig-cache/
@@ -18,9 +18,15 @@ work/
 01-kol/kvm_multiverse
 01-kol/pmu_determinism
 02-svets/probe_amx
+02-svets/diff_route_export
 03-karna/boot_karna
 04-strom/strom_bench
+04-strom/strom_bench_safe
+04-strom/strom_bench_fast
+04-strom/factd_latency_bench
 05-glas/glas_engine
+05-glas/vk_glyph_runner
 06-runa/grove_bench
 08-kraft/effect_switch
+09-slip/bench_calibration
 10-skargard/skargard_bench
