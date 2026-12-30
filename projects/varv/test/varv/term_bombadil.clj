@@ -83,21 +83,22 @@
         sock (str (fs/path root "kaj" "kaj.sock"))
         bash (str (fs/which "bash"))
         _ (spit (str (fs/path home ".bashrc")) "PS1='\\W\\$ '\n")
-        kenv (merge (into {} (remove (fn [[k _]] (re-find #"^(VARV_|WF_|KAJ_|WAYLAND_|SEGEL_|SGTG2_)" k))) (System/getenv))
+        kenv (merge (into {} (remove (fn [[k _]] (re-find #"^(VARV_|BBH_|WF_|KAJ_|REX_|WAYLAND_|SEGEL_|SGTG2_|DISPLAY$|SWAYSOCK$|DBUS_SESSION_BUS_ADDRESS$|TERM_PROGRAM$|TERM_PROGRAM_VERSION$|OSC7577_TOKEN$)" k))) (System/getenv))
                     {"XDG_RUNTIME_DIR" root "HOME" home "KAJ_SHELL" bash "TERM" "xterm-256color"
-                     "KAJ_SOCKET" sock "XDG_STATE_HOME" (str (fs/path root "state"))})
+                     "KAJ_SOCKET" sock "XDG_STATE_HOME" (str (fs/path root "state"))
+                     "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" root "/no-bus")})
         kctl (fn [& args] (apply p/shell {:env kenv :out :string :err :string :continue true} "kaj" "ctl" args))
         kaj (p/process {:env kenv :dir root :out (str (fs/path root "kaj.log")) :err :out} "kaj" "server")
         port (free-port)
         web (p/process {:env kenv :dir (str (fs/parent here)) :out (str (fs/path root "web.log")) :err :out}
-                       "bb" "--config" (str (fs/path (fs/parent here) "bb.edn"))
+                       "snabb" "--config" (str (fs/path (fs/parent here) "bb.edn"))
                        "-e" (str "(require 'varv.term-bombadil) (varv.term-bombadil/serve " port ")"))
         devtools (free-port)
         chrome (atom nil)
         result (atom 1)
         trace (str (fs/path root "trace.bin"))]
     (try
-      (wait-until "kaj's socket" #(fs/exists? sock) 10000)
+      (wait-until "kaj's socket" #(zero? (:exit (kctl "status"))) 10000)
       (kctl "tab.new")
       (kctl "tab.new")
       (wait-until "two panes" #(re-find #"\"id\":2" (:out (kctl "status"))) 10000)

@@ -168,6 +168,17 @@
                "</busconfig>\n"))
     config))
 
+(defn dbus-bin
+  "Resolve NAME (dbus-daemon or dbus-run-session): PATH first, then any
+  /gnu/store/*-dbus-*/bin/NAME, else `guix build dbus`."
+  [name]
+  (or (some-> (fs/which name) str)
+      (some-> (sort (fs/glob "/gnu/store" (str "*-dbus-*/bin/" name))) last str)
+      (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true} "guix" "build" "dbus")]
+        (when-not (zero? exit)
+          (throw (ex-info (str "cannot locate " name ": guix build dbus failed: " err) {:name name})))
+        (str (last (str/split-lines (str/trim out))) "/bin/" name))))
+
 (defn start-portal-free-dbus!
   "Start a portal-free dbus-daemon listening at DIR/bus with a private
   XDG_RUNTIME_DIR so activated services can never touch the live /run/user/<uid>/doc.
@@ -183,7 +194,7 @@
         bus-env (-> (into {} (or env (System/getenv)))
                     (dissoc "DBUS_SESSION_BUS_ADDRESS")
                     (assoc "XDG_RUNTIME_DIR" rt))
-        proc (p/process ["dbus-daemon" (str "--config-file=" config) "--nofork" (str "--address=" addr)]
+        proc (p/process [(dbus-bin "dbus-daemon") (str "--config-file=" config) "--nofork" (str "--address=" addr)]
                         {:env bus-env :out :discard :err :discard})]
     (when-not (eventually #(fs/exists? sock) 10000)
       (stop! proc)

@@ -55,7 +55,7 @@ const view = extract((s): View => {
     key,
     lines,
     hasPos: lc !== null,
-    varvView: mode === null && lines.some((l) => /● you\s+◐ working/.test(l)),
+    varvView: mode === null && lines.some((l) => /● you\s+◐ working|\bNEEDS YOU\b|Nothing needs you|varv keys/.test(l)),
     line: lc ? parseInt(lc[1], 10) : 0,
     col: lc ? parseInt(lc[2], 10) : 0,
     dirty: / ●/.test(status),

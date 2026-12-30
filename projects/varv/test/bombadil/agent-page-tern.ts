@@ -32,7 +32,7 @@ const view = extract((s): View => {
   const hasNeedsYou = /\bNEEDS YOU\b/.test(full);
   const hasRunning = /\bRUNNING\b/.test(full) || /Nothing needs you/.test(full);
   const hasGoalView = /\bDone when\b/.test(full) && /\bNOW\b/.test(full) && /\bLOG\b/.test(full);
-  const hasPlanView = /\bPlan P\d+\b/.test(full) && /accept & start/.test(full);
+  const hasPlanView = /\bPlan P\d+\b/i.test(full) && /accept & start/.test(full);
   const hasReviewDiff = /\+\d+ −\d+/.test(full) && /check ✓/.test(full);
   // Anti-bloat invariant: unrun "check ? verify ? review ?" must never appear next to a question ask.
   const hasQuestionGateBloat = /Which draft wins[\s\S]{0,160}check \?.*verify \?/.test(full);

@@ -44,7 +44,7 @@
 (defn- session-var? [k]
   (or (and (re-find #"^(VARV_|BBH_|WF_|PI_CODING_AGENT_)" k)
            (not (#{"VARV_SQLITE_LIB" "BBH_SQLITE_LIB"} k)))
-      (re-matches #"TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|(REX|SEGEL|VELA|BRYGGA|GHOSTTY)_.*" k)))
+      (re-matches #"TERM_PROGRAM|TERM_PROGRAM_VERSION|MUX|WAYLAND_DISPLAY|WAYLAND_SOCKET|DISPLAY|SWAYSOCK|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|OSC7577_TOKEN|(REX|KAJ|SGTG2|SEGEL|VELA|BRYGGA|GHOSTTY)_.*" k)))
 
 (def ^:private own-root (delay (str (fs/create-temp-dir {:prefix "varv-test-home"}))))
 
@@ -54,11 +54,17 @@
 
 (defn dirs
   [root]
-  {"HOME" root
-   "VARV_GUIX" guix-dir
-   "XDG_STATE_HOME" (str (fs/path root ".local" "state"))
-   "XDG_DATA_HOME" (str (fs/path root ".local" "share"))
-   "XDG_CONFIG_HOME" (str (fs/path root ".config"))})
+  (let [rt (str (fs/path root "run"))]
+    (when (fs/exists? root)
+      (fs/create-dirs rt)
+      (fs/set-posix-file-permissions rt "rwx------"))
+    {"HOME" root
+     "VARV_GUIX" guix-dir
+     "XDG_STATE_HOME" (str (fs/path root ".local" "state"))
+     "XDG_DATA_HOME" (str (fs/path root ".local" "share"))
+     "XDG_CONFIG_HOME" (str (fs/path root ".config"))
+     "XDG_RUNTIME_DIR" rt
+     "DBUS_SESSION_BUS_ADDRESS" (str "unix:path=" (fs/path rt "no-bus"))}))
 
 (defn env []
   (-> (into {} (remove (comp session-var? key)) (System/getenv))

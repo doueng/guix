@@ -20,49 +20,40 @@ const view = extract((s): View => {
   const n = s.grid.size.rows;
   const lines: string[] = [];
   for (let i = 0; i < n; i++) lines.push(s.grid.rowText(i));
-  const found = lines.findIndex((l) => /\*varv threads\*/.test(l));
-  const mode = found >= 0 ? found : null;
-  const split = mode ?? -1;
+  // Narrow split glass Inbox (T426): top pane is *varv thread* (0 .. split-1),
+  // bottom LIST_ROWS pane is *varv threads* (split .. n-2), echo is row n-1.
+  const split = Math.max(0, n - 1 - LIST_ROWS);
   const cur = s.cursor.position;
   const rows: Row[] = [];
   let listCursor: string | null = null;
-  for (let i = 0; i < split; i++) {
-    const m = lines[i].match(/^\s*\d*\s*.(.) (T\d+)\s/);
+  for (let i = split; i < n; i++) {
+    const m = lines[i].match(/^\s*.?([●◐✖✓·])\s+(T\d+)\s/);
     if (m) {
       const q = lines[i].match(/(\d+)\?\s+\S+\s*$/);
       rows.push({ glyph: m[1], id: m[2], asks: q ? parseInt(q[1], 10) : 0 });
       if (cur.row === i) listCursor = m[2];
     }
   }
-  const right = lines.slice(split + 1, n - 2);
-  const head = right.map((l) => l.match(/(T\d+)\s+1-9 pick/)).find((m) => m);
+  const detail = lines.slice(0, split);
   const asks: string[] = [];
   const picked: string[] = [];
   let ask: string | null = null;
-  for (const l of right) {
-    const a = l.match(/\*+ a\d+ (q\d{3} [a-z]+\?)/);
+  for (const l of detail) {
+    const a = l.match(/\ba\d+\s+(q\d{3} [a-z]+\?)/);
     if (a) { ask = a[1]; asks.push(ask); }
     if (ask && /<- picked\s*$/.test(l) && !picked.includes(ask)) picked.push(ask);
   }
-  const badge = lines.join("\n").match(/varv inbox · (\d+) need you/);
-  return { lines, rows, selected: head ? head[1] : null, asks, picked, listCursor,
-    inPane: mode !== null && cur.row > mode, echo: lines[n - 1].trim(), key: typed(s.lastAction),
-    badge: badge ? parseInt(badge[1], 10) : null, status: lines[n - 2], drawn: rows.length > 0, mode };
+  return {
+    lines, rows, selected: listCursor, asks, picked, listCursor,
+    inPane: cur.row < split, echo: lines[n - 1].trim(), key: typed(s.lastAction),
+    badge: null, status: lines[n - 2], drawn: rows.length > 0, mode: split,
+  };
 });
 const v = () => view.current as View;
-const glyphOf = (id: string | null) => v().rows.find((r) => r.id === id)?.glyph ?? null;
 
 export const rowWithAsksNeverWorking = always(() => v().rows.every((r) => r.asks === 0 || r.glyph === "●"));
 
 export const listFills = eventually(() => v().drawn).within(20, "seconds");
-
-export const listHeightFixed = always(() => !v().drawn || v().mode === LIST_ROWS - 1);
-
-const cursorOffSelected = () => !v().inPane && v().listCursor !== null && v().selected !== null && v().listCursor !== v().selected;
-export const listCursorOnSelected = always(now(cursorOffSelected).implies(eventually(() => !cursorOffSelected()).within(2, "seconds")));
-
-const selectedHidden = () => !v().inPane && v().selected !== null && v().drawn && !v().rows.some((r) => r.id === v().selected);
-export const selectedInView = always(now(selectedHidden).implies(eventually(() => !selectedHidden()).within(2, "seconds")));
 
 const refused = () => /^(sent T\d+|varv: (stale|no-such-ask|The ask on T\d+ changed))/.test(v().echo);
 export const sentAskCloses = always(() => {

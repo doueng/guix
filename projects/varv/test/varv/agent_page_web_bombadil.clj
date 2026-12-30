@@ -10,16 +10,18 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [org.httpkit.server :as server]
+            [varv.hermetic :as hermetic]
             [varv.perf :as perf]
             [varv.super :as super]
             [varv.super.client :as client]
+            [varv.sysenv :as sysenv]
             [varv.web :as web]))
 
 (def ^:private here (fs/parent (fs/parent (fs/absolutize *file*))))
 (def ^:private login "owner@example.com")
 
 (defn- parse [args]
-  (loop [[a v & more] args o {:time 35 :mode "both" :keep false}]
+  (loop [[a v & more] args o {:time 55 :mode "both" :keep false}]
     (case a
       nil o
       "--time" (recur more (assoc o :time (parse-long v)))
@@ -29,7 +31,10 @@
 
 (defn- bombadil-bin []
   (or (some-> (fs/which "bombadil") str)
-      (throw (ex-info "bombadil not found on PATH" {}))))
+      (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true :dir hermetic/guix-dir}
+                                            "guix" "build" "-L" "modules" "-e" "(@ (engstrand packages bombadil) bombadil)")]
+        (when-not (zero? exit) (throw (ex-info (str "building bombadil failed: " err) {})))
+        (str (fs/path (last (str/split-lines (str/trim out))) "bin" "bombadil")))))
 
 (defn- free-port []
   (with-open [s (java.net.ServerSocket. 0)] (.getLocalPort s)))
@@ -128,10 +133,10 @@
        :repos {"jjui" (:repo r-jjui) "varv" (:repo r-varv) "tern" (:repo r-tern) "skal" (:repo r-skal)}})))
 
 (defn- run-mode! [port root mode time]
-  (let [devtools (free-port)
+  (let [devtools (hermetic/free-port)
         phone? (= "phone" mode)
         trace (str (fs/path root (str "trace-" mode ".bin")))
-        chrome (apply #'perf/chrome! devtools
+        chrome (apply perf/chrome! devtools
                       (when phone?
                         ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"]))]
     (try
@@ -154,29 +159,31 @@
         (println (str/join "\n" (take-last 50 (str/split-lines (str/trim text)))))
         (println (format "agent-page-web-bombadil [%s]: exit %d after %d s" mode exit secs))
         exit)
-      (finally (#'perf/stop! chrome)))))
+      (finally (perf/stop! chrome)))))
 
 (defn -main [& args]
   (let [{:keys [time mode keep]} (parse args)
         root (str (fs/create-temp-dir {:prefix "varv-ap-web-bombadil-"}))
-        {:keys [srv super-dir conv-dir repos]} (seed-env! root)
-        port (free-port)
-        h (web/handler conv-dir (constantly login) super-dir (constantly []) (constantly repos))
-        stop-http (server/run-server
-                   (fn [req]
-                     (h (-> req
-                            (assoc-in [:headers "tailscale-user-login"] login)
-                            (update-in [:headers "origin"] #(some-> % (str/replace #"^http:" "https:"))))))
-                   {:ip "127.0.0.1" :port port})
-        modes (if (= "both" mode) ["phone" "desktop"] [mode])
-        exits (atom [])]
-    (try
-      (doseq [m modes]
-        (swap! exits conj (run-mode! port root m time)))
-      (let [ok? (every? zero? @exits)]
-        (when (or keep (not ok?)) (println "root:" root))
-        (when (and ok? (not keep)) (fs/delete-tree root))
-        (System/exit (if ok? 0 1)))
-      (finally
-        (stop-http)
-        (super/stop! srv)))))
+        e (merge (hermetic/env) (hermetic/dirs root))]
+    (with-redefs [sysenv/getenv (fn ([] e) ([k] (get e k)))] ; test-hygiene: ok, hermetic process env isolation
+      (let [{:keys [srv super-dir conv-dir repos]} (seed-env! root)
+            port (hermetic/free-port)
+            h (web/handler conv-dir (constantly login) super-dir (constantly []) (constantly repos))
+            stop-http (server/run-server
+                       (fn [req]
+                         (h (-> req
+                                (assoc-in [:headers "tailscale-user-login"] login)
+                                (update-in [:headers "origin"] #(some-> % (str/replace #"^http:" "https:"))))))
+                       {:ip "127.0.0.1" :port port})
+            modes (if (= "both" mode) ["phone" "desktop"] [mode])
+            exits (atom [])]
+        (try
+          (doseq [m modes]
+            (swap! exits conj (run-mode! port root m time)))
+          (let [ok? (every? zero? @exits)]
+            (when (or keep (not ok?)) (println "root:" root))
+            (when (and ok? (not keep)) (fs/delete-tree root))
+            (System/exit (if ok? 0 1)))
+          (finally
+            (stop-http)
+            (super/stop! srv)))))))

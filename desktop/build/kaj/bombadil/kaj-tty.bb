@@ -38,13 +38,19 @@
 (def kaj-sock (str runtime "/kaj/kaj.sock"))
 
 (defn setup-dirs! []
-  (doseq [d [runtime home state-dir cfg-dir (str runtime "/kaj")]] (fs/create-dirs d))
+  (doseq [d [runtime home state-dir cfg-dir (str cfg-dir "/tern") (str runtime "/kaj")]] (fs/create-dirs d))
+  ;; Keep varv inbox in its split-pane glass-pair layout regardless of headless width (T1075),
+  ;; so varvInboxHasGlassPair deterministically exercises Kaj pair windows instead of racing 3-col promotion.
+  (spit (str cfg-dir "/tern/init.clj")
+        "(require '[tern.mod.varv])\n(swap! tern.mod.varv/config assoc :three-col-min-cols 999)\n")
   (fs/set-posix-file-permissions runtime "rwx------"))
 
 (def segel-env
   (-> (into {} (System/getenv))
       (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK" "SEGEL_SOCKET"
-              "SGTG2_SOCKET" "KAJ_SOCKET" "KAJ_PANE" "KAJ_NATIVE_FD"
+              "SGTG2_SOCKET" "KAJ_SOCKET" "KAJ_PANE" "KAJ_NATIVE_FD" "KAJ_PROFILE" "KAJ_FOCUS"
+              "REX_BLOCK" "REX_SESSION" "TERM_PROGRAM" "TERM_PROGRAM_VERSION" "OSC7577_TOKEN"
+              "XDG_SESSION_DESKTOP" "XDG_CURRENT_DESKTOP"
               "DBUS_SESSION_BUS_ADDRESS" "WAYLAND_SOCKET" "VIRKE_FACTS_RUNTIME_DIR")
       (assoc "XDG_RUNTIME_DIR" runtime
              "XDG_DATA_HOME" (str root "/data")

@@ -51,9 +51,18 @@ const child = spawn(bin, ['browser', 'test-external', '--remote-debugger', `http
   '--allow-url', `http://127.0.0.1:${port}/*`, '--allow-url', `http://localhost:${port}/*`,
   '--time-limit', time, '--exit-on-violation', '--output-path', trace, '--output-path-overwrite',
   origin + page, join(ROOT, 'test/bombadil/spec.ts')], { stdio: 'inherit' });
+let cleaned = false;
+function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
+  try { child.kill('SIGTERM'); } catch {}
+  try { b.close(); } catch {}
+  try { server.closeAllConnections(); server.close(); } catch {}
+}
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => { cleanup(); process.exit(130); });
+}
 const code = await new Promise((ok) => child.on('exit', (c) => ok(c ?? 1)));
-b.close();
-server.closeAllConnections();
-server.close();
+cleanup();
 console.log(code === 0 ? 'bombadil: no property violated' : `bombadil: exit ${code}; trace ${trace}`);
 setTimeout(() => process.exit(code), 2000);

@@ -16,7 +16,7 @@
 
 (defn- parse [args]
   (loop [[a v & more] args
-         o {:time 45 :seed (rand-int 1000000) :keep false :rows 40 :columns 140}]
+         o {:time 55 :seed (rand-int 1000000) :keep false :rows 40 :columns 140}]
     (case a
       nil o
       "--time" (recur more (assoc o :time (parse-long v)))
@@ -27,7 +27,10 @@
 
 (defn- bombadil-bin []
   (or (some-> (fs/which "bombadil") str)
-      (throw (ex-info "bombadil not found on PATH" {}))))
+      (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true :dir hermetic/guix-dir}
+                                            "guix" "build" "-L" "modules" "-e" "(@ (engstrand packages bombadil) bombadil)")]
+        (when-not (zero? exit) (throw (ex-info (str "building bombadil failed: " err) {})))
+        (str (fs/path (last (str/split-lines (str/trim out))) "bin" "bombadil")))))
 
 (defn- init-jj-repo! [dir name]
   (let [r (str (fs/path dir name))]
@@ -156,10 +159,9 @@
                "(load-file \"" (fs/path ws-root "projects/tern/src/clj/tern/varv/view.clj") "\")\n"
                "(load-file \"" (fs/path ws-root "projects/tern/src/clj/tern/mod/varv.clj") "\")\n"
                "(tern.mod.varv/bind-keys!)\n"
-               "(tern.api/add-hook! :after-command :tern.mod.varv/follow #(tern.mod.varv/follow-list!))\n"
+               "(tern.api/add-hook! :after-command :tern.mod.varv/follow #(tern.api/post! tern.mod.varv/follow-list!))\n"
                "(tern.api/every! :tern.mod.varv/follow 150 #(do (tern.mod.varv/follow-list!) (tern.mod.varv/tell-selection!) (tern.mod.varv/rewrap!)))\n"
-               "(swap! tern.mod.varv/config merge {:map-cols 26 :three-col-min-cols 110})\n"
-               "(tern.api/post! #(tern.api/run-command \"varv-inbox\"))\n"))))
+               "(swap! tern.mod.varv/config merge {:map-cols 26 :three-col-min-cols 110})\n"))))
 
 (defn- run-bombadil! [{:keys [time seed reproduce keep rows columns]} root]
   (let [trace (str (fs/path root "trace.bin"))
@@ -191,7 +193,7 @@
   (let [o (parse args)
         root (str (fs/create-temp-dir {:prefix "varv-ap-bombadil-"}))
         home (System/getProperty "user.home")
-        env (merge (into {} (remove (fn [[k _]] (re-find #"^(VARV_|WF_|PI_CODING_AGENT_)" k))) (System/getenv))
+        env (merge (hermetic/env)
                    (hermetic/dirs root)
                    {inside-var root
                     "TERM" "xterm-256color"
@@ -210,10 +212,16 @@
 
 (defn- inside! [args]
   (let [root (System/getenv inside-var)
-        o (parse args)
-        exit (run-bombadil! o root)]
-    (when (and (zero? exit) (not (:keep o))) (fs/delete-tree root))
-    (System/exit (if (zero? exit) 0 1))))
+        o (parse args)]
+    (doseq [k ["HOME" "XDG_DATA_HOME" "XDG_STATE_HOME" "XDG_CONFIG_HOME" "XDG_RUNTIME_DIR"]]
+      (when-not (str/starts-with? (str (System/getenv k)) root)
+        (throw (ex-info (str k " is not under the temp root " root) {}))))
+    (doseq [k ["KAJ_PANE" "KAJ_SOCKET" "KAJ_NATIVE_FD" "KAJ_PROFILE" "SEGEL_SOCKET" "SGTG2_SOCKET" "WAYLAND_DISPLAY" "DISPLAY"]]
+      (when (System/getenv k)
+        (throw (ex-info (str k " leaked into isolated agent-page-bombadil process") {}))))
+    (let [exit (run-bombadil! o root)]
+      (when (and (zero? exit) (not (:keep o))) (fs/delete-tree root))
+      (System/exit (if (zero? exit) 0 1)))))
 
 (defn -main [& args]
   (if (System/getenv inside-var) (inside! args) (outside! args)))

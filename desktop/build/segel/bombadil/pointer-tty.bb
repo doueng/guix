@@ -18,7 +18,7 @@
 (def rng (java.util.Random. (Long/parseLong (or (arg "--seed") "1"))))
 (def runtime (str root "/run"))
 (def sock (str runtime "/segel.sock"))
-(def profile (str (fs/home) "/.var/app/com.google.Chrome/pointer-tty-" (fs/file-name root)))
+(def profile (str root "/chrome-profile"))
 (def logf (io/writer (str root "/tty.log") :append true))
 
 (defn log! [& xs]
@@ -30,10 +30,9 @@
 
 (def base-env
   (-> (into {} (System/getenv))
-      (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK" "SEGEL_SOCKET" "WAYLAND_SOCKET")
-      ;; The session's runtime dir (Chrome's flatpak needs its bus and portals);
-      ;; segel takes a free wayland-N there and its ctl socket stays in ROOT.
-      (assoc "XDG_CONFIG_HOME" (str root "/config")
+      (dissoc "WAYLAND_DISPLAY" "DISPLAY" "SWAYSOCK" "SEGEL_SOCKET" "WAYLAND_SOCKET" "DBUS_SESSION_BUS_ADDRESS")
+      (assoc "XDG_RUNTIME_DIR" runtime
+             "XDG_CONFIG_HOME" (str root "/config")
              "XDG_STATE_HOME" (str root "/state")
              "RODER_SOCKET" (str runtime "/roder.sock")
              "SEGEL_LISTEN_SOCKET" sock "SEGEL_SOCKET" sock
@@ -80,17 +79,31 @@
        "show();report();</script></body></html>"))
 
 (def chrome (atom nil))
+(def dbus (atom nil))
 (defn start-chrome! []
   (fs/create-dirs (str profile "/Default"))
-  (reset! chrome (own! (p/process ["flatpak" "run" "com.google.Chrome" "--ozone-platform=wayland"
-                                   "--enable-features=TouchpadOverscrollHistoryNavigation"
-                                   (str "--user-data-dir=" profile) "--no-first-run" "--no-default-browser-check"
-                                   (str "data:text/html;base64," (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String html "UTF-8")))]
-                                  {:env (assoc base-env "WAYLAND_DISPLAY" (ctl "(segel.core/socket-name)")) :out (str root "/chrome.out") :err (str root "/chrome.err")}))))
+  (let [bus (te/start-portal-free-dbus! root {:flatpak-portal? true :runtime runtime})
+        wl (ctl "(segel.core/socket-name)")
+        wl-path (if (str/starts-with? (str wl) "/") (str wl) (str runtime "/" wl))]
+    (reset! dbus (:proc bus))
+    (own! (:proc bus))
+    (reset! chrome (own! (p/process ["flatpak" "run" "--no-documents-portal"
+                                     "--socket=wayland" "--nosocket=x11"
+                                     (str "--filesystem=" root)
+                                     "com.google.Chrome" "--ozone-platform=wayland"
+                                     "--enable-features=TouchpadOverscrollHistoryNavigation"
+                                     (str "--user-data-dir=" profile) "--no-first-run" "--no-default-browser-check"
+                                     (str "data:text/html;base64," (.encodeToString (java.util.Base64/getEncoder) (.getBytes ^String html "UTF-8")))]
+                                    {:env (assoc base-env
+                                                 "XDG_RUNTIME_DIR" runtime
+                                                 "WAYLAND_DISPLAY" wl-path
+                                                 "DBUS_SESSION_BUS_ADDRESS" (:address bus))
+                                     :out (str root "/chrome.out") :err (str root "/chrome.err")})))))
 
 (defn stop-chrome! []
   (when @chrome (p/destroy-tree @chrome))
   (doseq [pid (str/split-lines (:out (p/sh "pgrep" "-f" profile))) :when (re-matches #"\d+" pid)] (p/sh "kill" pid))
+  (when @dbus (p/destroy-tree @dbus))
   (fs/delete-tree profile))
 
 (defn snap []

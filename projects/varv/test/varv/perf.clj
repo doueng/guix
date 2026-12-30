@@ -20,7 +20,7 @@
   "Headless Chrome on the M1 against Safari on the iPhone, and a margin."
   2)
 
-(def ^:private iphone-ua
+(def iphone-ua
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
 
 (def ^:private probe
@@ -32,7 +32,7 @@
      if (el && el.textContent !== 'Loading') { window.__ready = performance.now(); o.disconnect(); }
    }).observe(document, {subtree: true, childList: true, characterData: true});")
 
-(defn- cdp
+(defn cdp
   [url]
   (let [ids (atom 0) waiting (atom {}) events (atom [])
         sock (ws/websocket {:uri url
@@ -51,27 +51,30 @@
                   (when error (throw (ex-info (str method ": " (:message error)) {})))
                   result)))}))
 
-(defn- chrome!
+(defn chrome!
   [port & flags]
   (let [profile (str (fs/create-temp-dir {:prefix "varv-perf-chrome-"}))
         headed? (some? (System/getenv "TEST_DISPLAY"))
         proc (apply p/process {:out :discard :err :discard}
                         ;; --filesystem keeps the profile on the host's /tmp, not in Flatpak's
                         ;; private /tmp on the runtime tmpfs, where stop! cannot reach it.
-                        "flatpak" "run" "--socket=wayland" (str "--filesystem=" profile) "com.google.Chrome"
-                        (if headed? "--ozone-platform=wayland" "--headless=new") "--disable-gpu" "--no-first-run"
-                        ;; A window sway does not show must not be frozen or throttled.
-                        "--disable-renderer-backgrounding" "--disable-backgrounding-occluded-windows"
-                        "--disable-background-timer-throttling"
-                        "--no-default-browser-check" (str "--user-data-dir=" profile)
-                        (str "--remote-debugging-port=" port) (concat flags ["about:blank"]))]
+                        (concat ["flatpak" "run" "--no-documents-portal"]
+                                (when headed? ["--socket=wayland"])
+                                [(str "--filesystem=" profile) "com.google.Chrome"
+                                 (if headed? "--ozone-platform=wayland" "--headless=new") "--disable-gpu" "--no-first-run"
+                                 ;; A window sway does not show must not be frozen or throttled.
+                                 "--disable-renderer-backgrounding" "--disable-backgrounding-occluded-windows"
+                                 "--disable-background-timer-throttling"
+                                 "--no-default-browser-check" (str "--user-data-dir=" profile)
+                                 (str "--remote-debugging-port=" port)]
+                                flags ["about:blank"]))]
     (loop [n 300]
       (cond (try (http/get (str "http://127.0.0.1:" port "/json/version")) (catch Exception _ nil)) nil
             (zero? n) (throw (ex-info "Chrome did not start in 30 s" {:port port}))
             :else (do (Thread/sleep 100) (recur (dec n)))))
     {:process proc :profile profile}))
 
-(defn- stop! [{:keys [process profile]}]
+(defn stop! [{:keys [process profile]}]
   (p/destroy-tree process)
   (p/shell {:continue true :out :discard :err :discard} "pkill" "-KILL" "-f" profile)
   (fs/delete-tree profile))

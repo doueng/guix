@@ -1160,6 +1160,9 @@ fn enterTerminal(args: []Value) E!Value {
     try arity(args, 0, "enter-terminal!");
     if (!in_terminal) term.enter() catch return fail("not a terminal", .{});
     in_terminal = true;
+    const sz = term.size();
+    ed.rows = sz.rows;
+    ed.cols = sz.cols;
     draw.invalidate();
     return .nil;
 }

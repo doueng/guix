@@ -138,9 +138,15 @@ function harness(cdp, extensionId, site) {
     return null;
   }
   const worker = async () => {
-    const w = await attach((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
-    if (!w) throw new Error('extension service worker not found');
-    return w.sessionId;
+    for (let i = 0; i < 50; i++) {
+      const w = await attach((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`));
+      if (w) {
+        const ready = await evaluate(w.sessionId, "typeof chrome !== 'undefined' && Boolean(chrome.storage && chrome.scripting)").catch(() => false);
+        if (ready) return w.sessionId;
+      }
+      await sleep(100);
+    }
+    throw new Error('extension service worker not ready');
   };
 
   async function settings(host) {
@@ -259,13 +265,28 @@ async function main() {
   const site = server.address().port;
   const { browser, cdp } = launchChrome(profile, o.headed, site);
   let code = 1;
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     for (const s of browser.stdio ?? []) s?.destroy();
-    browser.kill();
-    server.close();
-    rmSync(profile, { recursive: true, force: true });
+    try { browser.kill('SIGTERM'); } catch {}
+    try { server.close(); } catch {}
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); } catch {}
+  };
+  const cleanupAsync = async () => {
+    for (const s of browser.stdio ?? []) s?.destroy();
+    if (browser.exitCode === null) {
+      await new Promise((ok) => {
+        browser.once('exit', ok);
+        try { browser.kill('SIGTERM'); } catch {}
+        setTimeout(() => { try { browser.kill('SIGKILL'); } catch {} ok(); }, 3000);
+      });
+    }
+    cleanup();
   };
   process.on('SIGINT', () => { cleanup(); process.exit(130); });
+  process.on('SIGTERM', () => { cleanup(); process.exit(143); });
   try {
     const port = await debuggerPort(profile);
     const { id: extensionId } = await cdp('Extensions.loadUnpacked', { path: DIST });
@@ -299,7 +320,7 @@ async function main() {
       console.log(`bombadil: replay with  npm run bombadil -- --reproduce ${out}`);
     }
   } finally {
-    cleanup();
+    await cleanupAsync();
   }
   process.exit(code);
 }

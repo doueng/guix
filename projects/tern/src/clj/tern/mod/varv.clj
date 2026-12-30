@@ -2143,7 +2143,7 @@
   (bind-keys!)
   (t/add-hook! :pair-closed ::panes (fn [owner] (when (and (= :varv owner) (frontend?)) (t/ex! "qa!"))))
   (t/every! ::panes 200 sync-pane!)
-  (t/add-hook! :after-command ::follow #(follow-list!))
+  (t/add-hook! :after-command ::follow #(t/post! follow-list!))
   (t/every! ::follow 150 #(do (follow-list!) (tell-selection!) (rewrap!)))
   (t/add-hook! :after-command ::selection tell-selection!)
   (t/add-hook! :startup ::env start-from-env!)

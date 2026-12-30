@@ -36,26 +36,42 @@ else
   cp src/clj/tern/default.clj "$sample"
   printf ';; %s\n' "$(printf 'wrap me %.0s' $(seq 400))" >> "$sample"
 fi
-mkdir -p "$root/home"
+mkdir -p "$root/home" "$root/run"
+chmod 700 "$root/run"
 cd "$root"
+tern_bin="${TERN_BIN:-}"
+if [ -z "$tern_bin" ]; then
+  if [ -x "$repo/rel/tern" ]; then
+    tern_bin="$repo/rel/tern"
+  elif command -v tern >/dev/null; then
+    tern_bin=$(command -v tern)
+  else
+    echo "tern bombadil: set TERN_BIN or put tern on PATH" >&2
+    exit 1
+  fi
+fi
+env -u KAJ_PANE -u KAJ_FOCUS -u KAJ_NATIVE_FD -u KAJ_SOCKET -u KAJ_PROFILE -u SGTG2_SOCKET \
+  -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u SWAYSOCK -u OSC7577_TOKEN \
+  -u TERM_PROGRAM -u TERM_PROGRAM_VERSION \
 HOME="$root/home" XDG_DATA_HOME="$root/home/.local/share" XDG_STATE_HOME="$root/home/.local/state" \
-XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" TERN_LEADER=/dev/null \
-SEGEL_SOCKET="$root/no-segel.sock" \
+XDG_CONFIG_HOME="$root/home/.config" XDG_CACHE_HOME="$root/home/.cache" \
+XDG_RUNTIME_DIR="$root/run" DBUS_SESSION_BUS_ADDRESS="unix:path=$root/run/no-bus" \
+TERN_LEADER=/dev/null SEGEL_SOCKET="$root/no-segel.sock" \
 TERN_SYNC_OUTPUT=0 bombadil terminal test \
   --specification "$spec" \
   --time-limit "${secs}s" --exit-on-violation \
   --columns 100 --rows 30 --quiescence-timeout-ms 50 \
   --output-path "$root/trace.bin" --output-path-overwrite \
-  -- timeout $((secs + 30)) "$repo/rel/tern" "$sample" \
+  -- timeout $((secs + 30)) "$tern_bin" "$sample" \
   > "$root/bombadil.log" 2>&1 \
   || { tail -60 "$root/bombadil.log"; echo "bombadil failed; log and trace in $root"; exit 1; }
 { bombadil trace --json "$root/trace.bin" || echo "WARNING: unreadable trace $root/trace.bin" >&2; } | snabb -e '(let [ss (keep #(some-> % (cheshire.core/parse-string true) :metadata :snapshots) (line-seq (clojure.java.io/reader *in*)))
-      vs (keep
+      vs (keep #(-> % first :value) ss)
       ms (keep :mode vs)]
   (println "states" (count ms) "by mode" (into (sorted-map) (frequencies ms))
-           "in a jump" (count (filter :jumping vs)) "jump prompts" (into (sorted-map) (frequencies (keep
-           "wrap toggles" (count (filter
-           "hover tips" (count (filter (fn [v] (some
+           "in a jump" (count (filter :jumping vs)) "jump prompts" (into (sorted-map) (frequencies (keep #(re-find #"^(?:char [12]|jump)" (:bottom % "")) vs)))
+           "wrap toggles" (count (filter #(re-find #"^wrap here" (:bottom % "")) vs))
+           "hover tips" (count (filter (fn [v] (some #(re-find #"doc for " %) (:lines v))) vs))
            "pickers" (count (filter :prompt vs))
-           "with a fold" (count (filter (fn [s] (some
+           "with a fold" (count (filter (fn [s] (some #(-> % :value :folded) s)) ss))))'
 rm -rf "$root"

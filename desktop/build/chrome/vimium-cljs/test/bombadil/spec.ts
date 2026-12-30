@@ -307,9 +307,14 @@ const docsKeys = registerCustomAction("docsKeys", async (_d, window, seq: string
   if (w.__probe) w.__probe.last = { kind: "docs", seq, before, after: probeOf(w) };
 });
 
+let prngState = 0x5eed1234;
+const nextRand = () => {
+  prngState = (Math.imul(prngState, 1664525) + 1013904223) >>> 0;
+  return prngState / 4294967296;
+};
 const pick = (tokens: string[], max: number) =>
-  Array.from({ length: 1 + Math.floor(Math.random() * max) }, () => tokens[Math.floor(Math.random() * tokens.length)]).join("");
-const ending = () => ["", "", "<esc>", "<esc><esc>"][Math.floor(Math.random() * 4)];
+  Array.from({ length: 1 + Math.floor(nextRand() * max) }, () => tokens[Math.floor(nextRand() * tokens.length)]).join("");
+const ending = () => ["", "", "<esc>", "<esc><esc>"][Math.floor(nextRand() * 4)];
 const docsTokens = ["<esc>", "i", "j", "k", "q", "a", "s", " ", "gg", "G", "f", "<c-b>", "z", "3", "o", "v"];
 const docsActions = actions(() => f()?.docs ? Array.from({ length: 12 }, () => docsKeys(pick(docsTokens, 5) + ending())) : []);
 

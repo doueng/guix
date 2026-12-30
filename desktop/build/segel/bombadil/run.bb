@@ -27,9 +27,11 @@
 
 (defn corpus!
   "Build segel's touchpad replay corpus into ROOT/corpus (key i replays a
-  trace); SEGEL_SRC is the segel checkout, else ~/projects/segel. nil without one."
+  trace); SEGEL_SRC is the segel checkout, else this monorepo's projects/segel. nil without one."
   [root]
-  (let [src (or (System/getenv "SEGEL_SRC") (str (fs/home) "/projects/segel"))
+  (let [src (or (System/getenv "SEGEL_SRC")
+                (let [mono (str repo "/projects/segel")]
+                  (if (fs/directory? mono) mono (str (fs/home) "/projects/segel"))))
         out (str root "/corpus")]
     (when (fs/exists? (str src "/test/touch_corpus.bb"))
       (let [r (p/sh {:dir src :err :inherit} "snabb" "test/touch_corpus.bb" "build" out)]
@@ -100,8 +102,8 @@
           (println "segel bombadil: no violation in" time-s "s"))
       (do (println "trace:" trace)
           (println "logs:" (str root "/tty") "(tty.log, segel.err)")
-          (println "reproduce: bb" (str here "/run.bb") "--reproduce" trace "--seed" seed)
-          (println "shrink:    bb" (str here "/run.bb") "--shrink" trace "--seed" seed)))
+          (println "reproduce: snabb" (str here "/run.bb") "--reproduce" trace "--seed" seed)
+          (println "shrink:    snabb" (str here "/run.bb") "--shrink" trace "--seed" seed)))
     (System/exit (:exit r))))
 
 (-main)

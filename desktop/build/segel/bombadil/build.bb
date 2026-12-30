@@ -5,6 +5,8 @@
          '[clojure.string :as str])
 
 (def here (str (fs/parent (fs/absolutize *file*))))
+(def repo (str (fs/parent (fs/parent (fs/parent (fs/parent here))))))
+(def protocols (str repo "/projects/segel/protocols"))
 (def sources ["probe.c" "vkbd.c" "build.bb"])
 
 (defn sha1 [s]
@@ -16,11 +18,9 @@
 
 (when-not (and (fs/exists? (str out "/probe")) (fs/exists? (str out "/vkbd")))
   (fs/create-dirs out)
-  (let [wtype-src (str/trim (:out (p/sh "guix" "build" "--source" "wtype")))
-        slurp-src (str/trim (:out (p/sh "guix" "build" "--source" "slurp")))
-        script (str "set -e; cd " out "; WP=$(pkg-config --variable=pkgdatadir wayland-protocols); "
-                    "VK=" wtype-src "/protocol/virtual-keyboard-unstable-v1.xml; "
-                    "LS=" slurp-src "/protocol/wlr-layer-shell-unstable-v1.xml; "
+  (let [script (str "set -e; cd " out "; WP=$(pkg-config --variable=pkgdatadir wayland-protocols); "
+                    "VK=" protocols "/virtual-keyboard-unstable-v1.xml; "
+                    "LS=" protocols "/wlr-layer-shell-unstable-v1.xml; "
                     "wayland-scanner client-header $LS wlr-layer-shell-unstable-v1-client-protocol.h; "
                     "wayland-scanner private-code $LS wlr-layer-shell-protocol.c; "
                     "wayland-scanner client-header $WP/stable/xdg-shell/xdg-shell.xml xdg-shell-client-protocol.h; "

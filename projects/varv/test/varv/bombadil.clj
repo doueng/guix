@@ -21,7 +21,7 @@
 
 (defn- parse [args]
   (loop [[a v & more :as args] args
-         o {:time 120 :seed (rand-int 1000000) :keep false :rows 40 :columns 140}]
+         o {:time 120 :seed (rand-int 1000000) :keep false :rows 40 :columns 100}]
     (case a
       nil o
       "--time" (recur more (assoc o :time (parse-long v)))
@@ -86,7 +86,7 @@
                   (cond (or (< (count ws) 3) (and (< (count ws) 6) (< r 2))) (new-thread!)
                         (< r 6) (ask! (pick ws))
                         (< r 8) (let [w (pick ws)] (say "note" w (worker w :note! {:text (str "looking at " (pick words))})))
-                        :else (let [w (pick ws)] (say "finish" w (worker w :finish-worker! {:state-after :done :reason "fixture"}))))))
+                        :else (let [w (pick ws)] (say "finish" w (worker w :finish-worker! {:state-after :done :reason "fixture" :followups []}))))))
         churn (doto (Thread. #(do (dotimes [_ 3] (try (tick!) (catch Exception e (say "error" (ex-message e)))))
                                   (while @running
                                     (try (tick!) (catch Exception e (say "error" (ex-message e))))
@@ -113,9 +113,23 @@
     "\\u0003i" "C-c i" "\\u0003r" "C-c r" "\\r" "RET"
     (if (re-matches #"[a-z]{3,7}" k) "word" k)))
 
+(defn- write-tern-init! [root]
+  (let [cfg (fs/path root ".config" "tern")
+        tern-clj (fs/path checkout "projects" "tern" "src" "clj" "tern")]
+    (when (fs/exists? (fs/path tern-clj "mod" "varv.clj"))
+      (fs/create-dirs cfg)
+      (spit (str (fs/path cfg "init.clj"))
+            (str "(load-file \"" (fs/path tern-clj "doc.clj") "\")\n"
+                 "(load-file \"" (fs/path tern-clj "varv" "view.clj") "\")\n"
+                 "(load-file \"" (fs/path tern-clj "mod" "varv.clj") "\")\n"
+                 "(tern.mod.varv/bind-keys!)\n"
+                 "(tern.api/add-hook! :after-command :tern.mod.varv/follow #(tern.api/post! tern.mod.varv/follow-list!))\n"
+                 "(tern.api/every! :tern.mod.varv/follow 150 #(do (tern.mod.varv/follow-list!) (tern.mod.varv/tell-selection!) (tern.mod.varv/rewrap!)))\n")))))
+
 (defn- run-bombadil! [{:keys [time seed reproduce keep rows columns]} root]
   (let [log (str (fs/path root "fixture.log"))
         trace (str (fs/path root "trace.bin"))
+        _ (write-tern-init! root)
         stop (fixture! root seed log)]
     (try
       (let [cmd (concat [(System/getenv "VARV_BOMBADIL_BIN") "terminal" "test"
@@ -125,7 +139,7 @@
                          "--quiescence-timeout-ms" "100"
                          "--output-path" trace "--output-path-overwrite"]
                         (when reproduce ["--reproduce" reproduce])
-                        ["--" "timeout" (str (+ time 60)) "env" "TERN_VARV=inbox" (System/getenv "VARV_BOMBADIL_TERN")])
+                        ["--" "timeout" (str (+ time 60)) "env" "TERN_VARV=inbox" "TERN_VARV_PANES=0" (System/getenv "VARV_BOMBADIL_TERN")])
             started (System/currentTimeMillis)
             {:keys [exit out err]} @(apply p/process {:out :string :err :string :in nil} cmd)
             secs (quot (- (System/currentTimeMillis) started) 1000)
@@ -140,7 +154,7 @@
           (println "fixture log:" log)
           (println "trace:" trace))
         (when-not (zero? exit)
-          (println (str "reproduce: bb test:bombadil --seed " seed " --reproduce " trace " --keep")))
+          (println (str "reproduce: snabb test:bombadil --seed " seed " --reproduce " trace " --keep")))
         exit)
       (finally (stop)))))
 
@@ -155,7 +169,7 @@
         root (str (fs/create-temp-dir {:prefix "varv-bombadil"}))
         home (System/getProperty "user.home")
         sqlite (str (fs/path home ".guix-home/profile/lib/libsqlite3.so.0"))
-        env (merge (into {} (remove (fn [[k _]] (re-find #"^(VARV_|WF_|PI_CODING_AGENT_)" k))) (System/getenv))
+        env (merge (hermetic/env)
                    (hermetic/dirs root)
                    {inside-var root
                     "TERM" "xterm-256color"
@@ -177,9 +191,12 @@
 (defn- inside! [args]
   (let [root (System/getenv inside-var)
         o (parse args)]
-    (doseq [k ["HOME" "XDG_DATA_HOME" "XDG_STATE_HOME" "XDG_CONFIG_HOME"]]
+    (doseq [k ["HOME" "XDG_DATA_HOME" "XDG_STATE_HOME" "XDG_CONFIG_HOME" "XDG_RUNTIME_DIR"]]
       (when-not (str/starts-with? (str (System/getenv k)) root)
         (throw (ex-info (str k " is not under the temp root " root) {}))))
+    (doseq [k ["KAJ_PANE" "KAJ_SOCKET" "KAJ_NATIVE_FD" "KAJ_PROFILE" "SEGEL_SOCKET" "SGTG2_SOCKET" "WAYLAND_DISPLAY" "DISPLAY"]]
+      (when (System/getenv k)
+        (throw (ex-info (str k " leaked into isolated bombadil process") {}))))
     (let [exit (run-bombadil! o root)]
       (when (and (zero? exit) (not (:keep o))) (fs/delete-tree root))
       (System/exit (if (zero? exit) 0 1)))))
