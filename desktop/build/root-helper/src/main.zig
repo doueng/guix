@@ -686,7 +686,10 @@ fn hasActiveSession() bool {
     if (sid.len == 0) return false;
     var s_buf: [8192]u8 = undefined;
     const session = readFile(at(&p_buf, "/run/systemd/sessions/{s}", .{sid}), &s_buf) orelse return false;
+    // An SSH session becomes DISPLAY when nobody is at the screen, and restarting
+    // greetd does not end it. Keep in step with desktop? in varv's machine.clj.
     return std.mem.eql(u8, envField(session, "CLASS"), "user") and
+        !std.mem.eql(u8, envField(session, "REMOTE"), "1") and
         (std.mem.eql(u8, envField(session, "STATE"), "active") or std.mem.eql(u8, envField(session, "TYPE"), "wayland"));
 }
 

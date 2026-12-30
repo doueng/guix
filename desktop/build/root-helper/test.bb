@@ -271,7 +271,8 @@
                 :file? (gen/frequency [[4 (gen/return true)] [1 (gen/return false)]])
                 :class (gen/frequency [[3 (gen/return "user")] [1 (gen/elements ["greeter" "manager"])]])
                 :state (gen/elements ["active" "online" "opening" "closing"])
-                :type (gen/elements ["wayland" "x11" "tty"])))
+                :type (gen/elements ["wayland" "x11" "tty"])
+                :remote (gen/elements [nil "0" "1"])))
 
 (def gen-attempt
   "One login request: the session elogind reports (nil: no user file), the age in
@@ -282,22 +283,25 @@
                                      [3 (gen/elements [0 1 (- login-interval 100) (+ login-interval 100) -100 :junk])]])
                 :code (gen/elements [0 0 1 3])))
 
-(defn put-session! [root {:keys [display file? class state type] :as session}]
+(defn put-session! [root {:keys [display file? class state type remote] :as session}]
   (fs/delete-tree (str root "/run/systemd"))
   (when session
     (put root (str "/run/systemd/users/" uid)
          (str "NAME=u\nSTATE=active\n" (when display (str "DISPLAY=" display "\n")) "ACTIVE_SESSIONS=c9\n"))
     (when file?
       (put root "/run/systemd/sessions/c2"
-           (str "ACTIVE=1\nSTATE=" state "\nTYPE=" type "\nORIGINAL_TYPE=wayland\nCLASS=" class "\n")))))
+           (str "ACTIVE=1\nSTATE=" state "\nTYPE=" type "\nORIGINAL_TYPE=wayland\nCLASS=" class "\n"
+                (when remote (str "REMOTE=" remote "\n")))))))
 
 (defn login-expected
   "What a person at the phone is promised: never restart greetd under a live
-  desktop, never twice in a row, and no token left behind by a failed start."
+  desktop, never twice in a row, and no token left behind by a failed start. An
+  open SSH session is not a desktop, so it does not keep them out."
   [{:keys [recent?]} {:keys [session age code]}]
-  (let [{:keys [display file? class state type]} session]
+  (let [{:keys [display file? class state type remote]} session]
     (cond
-      (and (not (str/blank? display)) file? (= class "user") (or (= state "active") (= type "wayland"))) :logged-in
+      (and (not (str/blank? display)) file? (= class "user") (not= remote "1")
+           (or (= state "active") (= type "wayland"))) :logged-in
       (if (= age :keep) recent? (and (number? age) (<= 0 age) (< age login-interval))) :too-soon
       (pos? code) :failed
       :else :armed)))
@@ -328,6 +332,9 @@
              armed? (case want :armed true :failed false armed?)]
          (swap! login-reached into (cond-> [want]
                                      (and started? (:display session)) (conj :started-beside-a-harmless-session)
+                                     (and started? (= "1" (:remote session))
+                                          (= :logged-in (login-expected m (assoc-in attempt [:session :remote] "0"))))
+                                     (conj :started-beside-ssh)
                                      (and (= want :too-soon) (= age :keep)) (conj :refused-a-rapid-repeat)))
          (if (and (= (login-answers want) got)
                   (if started?
@@ -351,14 +358,15 @@
       live {:display "c2" :file? true :class "user" :state "active" :type "wayland"}
       each-outcome [{:session (assoc live :class "greeter") :age :keep :code 3}
                     {:session nil :age :keep :code 0}
-                    {:session nil :age (+ login-interval 100) :code 0}
+                    {:session (assoc live :type "tty" :remote "1") :age (+ login-interval 100) :code 0}
                     {:session live :age :junk :code 0}]
       seed (or (some-> (System/getenv "ROOT_HELPER_SEED") parse-long) (System/currentTimeMillis))]
   (try
     (check "a login on the attempts that reach every outcome" (not (:bad (login-trial root each-outcome)))
            (pr-str (login-trial root each-outcome)))
     (check "those attempts reached every outcome"
-           (= #{:logged-in :too-soon :failed :armed :started-beside-a-harmless-session :refused-a-rapid-repeat} @login-reached)
+           (= #{:logged-in :too-soon :failed :armed :started-beside-a-harmless-session
+                :started-beside-ssh :refused-a-rapid-repeat} @login-reached)
            (pr-str @login-reached))
     (let [r (tc/quick-check 60 (prop/for-all [attempts (gen/vector gen-attempt 1 8)] (not (:bad (login-trial root attempts))))
                             :seed seed)]
