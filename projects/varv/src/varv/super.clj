@@ -343,7 +343,7 @@
 (defn- accept*
   [c principal {:keys [id args] :as cmd}]
   (let [st @(:state c)
-        {:keys [ids source title brief]} (model/accept-plan st (:ids args) (:brief args))
+        {:keys [ids source title brief goal item-key followup after project workflow]} (model/accept-plan st (:ids args) (:brief args))
         fs (map #(get-in st [:followups %]) ids)
         small? (not-any? #(= :high (:severity %)) fs)
         all-low? (every? #(= :low (:severity %)) fs)
@@ -351,19 +351,64 @@
         quick-model (when (and all-low? (nil? (:model args)) (:quick-model pol)
                                (some #{(:quick-model pol)} (:worker-models pol)))
                       (:quick-model pol))
-        base (dissoc (resolve-start c (merge (select-keys args [:project :repo :check :model]) {:thread source})) :thread)
+        proj-arg (or (:project args) project)
+        base (if source
+               (dissoc (resolve-start c (cond-> (merge (select-keys args [:project :repo :check :model]) {:thread source})
+                                          proj-arg (assoc :project proj-arg)))
+                       :thread)
+               (let [all-p (projects c)
+                     p (or (when proj-arg (get all-p (name proj-arg)))
+                           (get all-p "guix")
+                           (val (first all-p)))]
+                 (cond-> (merge (select-keys p [:repo :check :subdir]) (select-keys args [:repo :check :model]))
+                   proj-arg (assoc :project (name proj-arg)))))
         workflow (or (some-> (:workflow args) keyword)
+                     workflow
                      (if (:check base) (if small? :quick :change) (or (:workflow base) :change)))
         start (fn [thread] (assoc cmd :command :start-worker!
                                   :args (cond-> (merge base {:workflow workflow :thread thread :brief brief :accepts ids} (select-keys args [:for]))
                                           quick-model (assoc :model quick-model))))
-        thread-cmd {:id (str id "-thread") :command :thread! :args {:title title :parent source}}]
+        thread-cmd {:id (str id "-thread") :command :thread!
+                    :args (cond-> {:title title}
+                            source (assoc :parent source)
+                            goal (assoc :goal goal)
+                            item-key (assoc :item-key item-key)
+                            followup (assoc :followup followup)
+                            (seq after) (assoc :after after))}]
     (when-not (:thread args)
       (let [{:keys [events result]} (model/decide st principal thread-cmd)
             st' (reduce model/fold st (map-indexed (fn [i e] (assoc e :seq (+ Integer/MAX_VALUE i) :at (str (now-inst c)) :v (model/version-of (:kind e)))) events))]
         (model/decide st' principal (first (start-command c (start result))))))
     (let [thread (or (:thread args) (:result (run! c principal thread-cmd)))]
       (assoc (start-worker* c principal (start thread)) :thread thread))))
+
+(defn- auto-start-pass!
+  "Start Workers for any accepted :waiting item (or policy-authorized item) whose
+  :after dependencies are now all :done."
+  [{:keys [state] :as c}]
+  (let [pol (policy c)
+        ready (model/auto-start-ready @state ((:now c)) pol)]
+    (doseq [{:keys [id]} ready]
+      (try
+        (accept* c :owner {:id (str "auto-start-" id) :command :accept-followups! :args {:ids [id]}})
+        (catch Exception e
+          (binding [*out* *err*] (println "varv super: auto-start of" id "failed:" (ex-message e))))))))
+
+(defn- accept-plan*
+  "Accept proposed Desk Goal Plan ID: commits Goal + items in one atomic event
+  batch, then starts Workers on every item with no unfinished :after (leaving
+  dependent items :waiting to auto-start as their blockers land)."
+  [c principal {:keys [id args] :as cmd}]
+  (let [r (run! c principal cmd)
+        {:keys [ready] :as res} (:result r)
+        started (when-not (:repeat? r)
+                  (vec (for [fid ready]
+                         (try
+                           (assoc (accept* c principal {:id (str id "-start-" fid) :command :accept-followups! :args {:ids [fid]}})
+                                  :followup fid)
+                           (catch Exception e
+                             {:followup fid :error (ex-message e)})))))]
+    (cond-> res (seq started) (assoc :started started))))
 
 (defn- reopen!
   [{:keys [state launch] :as c} worker token id]
@@ -533,6 +578,15 @@
     (some-> (:wake c) wake/poke!)
     vent))
 
+(defn- gates-by-worker
+  [st]
+  (into {}
+        (keep (fn [[wid w]]
+                (when-let [run (:wf-run w)]
+                  (when-let [g (workflow/gate-summary run)]
+                    [wid g]))))
+        (:workers st)))
+
 (defn- read-command
   [{:keys [db state] :as c} {:keys [command args]}]
   (let [st @state]
@@ -545,10 +599,26 @@
                 (when t
                   ;; :writing before :final: read the other way round, a turn that
                   ;; ends in between would pass off an old message as the report.
-                  (cond-> (assoc (with-final c st true (with-writing c st t)) :asks (of :asks :seq) :replies (of :replies :seq) :workers (of :workers :generation)
-                                 :followups (model/followups-view st {:thread id :now ((:now c))}))
-                    events (assoc :events (locking db (store/events db 0 id))))))
+                  (let [ws (of :workers :generation)
+                        latest-w (or (some #(when (= (:worker t) (:id %)) %) ws) (last ws))
+                        gates (when-let [run (:wf-run latest-w)] (workflow/gate-summary run))
+                        now ((:now c))
+                        pol (policy c)]
+                    (cond-> (assoc (with-final c st true (with-writing c st t))
+                                   :asks (of :asks :seq) :replies (of :replies :seq) :workers ws
+                                   :followups (model/followups-view st {:thread id :now now})
+                                   :unmet-after (model/unmet-after st t)
+                                   :blocks (model/blocks-of st id now pol))
+                      gates (assoc :gates gates)
+                      events (assoc :events (locking db (store/events db 0 id)))))))
       :followups (model/followups-view st (assoc args :now ((:now c))))
+      :goals (model/goals-view st ((:now c)) (policy c))
+      :goal (model/goal-view st (:id args) ((:now c)) (policy c))
+      :ready (model/ready-view st ((:now c)) (policy c))
+      :plans (vec (sort-by :seq (vals (:plans st))))
+      :queue (model/queue st ((:now c)) {:policy (policy c)
+                                         :gates-by-worker (gates-by-worker st)
+                                         :since (:since args)})
       :events (locking db (store/events db (or (:after args) 0) (:thread args)))
       :cursor (locking db (store/last-seq db))
       :ask (model/linked st :asks (:id args))
@@ -558,6 +628,7 @@
       :vents (vents/listing (:dir c) args)
       :machine @(:machine c)
       :sections (let [now ((:now c))
+                      pol (policy c)
                       only (when-let [ts (seq (:threads args))] (set ts))
                       sections (model/sections st now)
                       {held :sections fresh :fresh} (when (:shown args) (model/hold (:shown args) sections))
@@ -578,13 +649,15 @@
                                          (assoc s :total (count threads) :more false))))
                                 base)
                       backlog (let [b (model/backlog-followups st now)]
-                                (if only (filterv (comp only :thread) b) b))]
+                                (if only (filterv (comp only :thread) b) b))
+                      q (model/queue st now {:policy pol :gates-by-worker (gates-by-worker st)})]
                   (cond-> {:sections (sections-with-final c st trimmed (:final args))
                            :badge (model/badge sections)
                            :needs-you (model/needs-you sections)
                            :backlog backlog
+                           :queue q
                            :fresh (or fresh 0)
-                           :router {:enabled false}}
+                           :router {:enabled (not (false? (:router-enabled pol)))}}
                     (not compact?) (assoc :machine @(:machine c) :order (model/order sections))
                     compact? (assoc :vents-open (vents/open-count (:dir c)))))
       ::unknown)))
@@ -709,7 +782,8 @@
         (run! c :controller {:id (str "landing-" id "-" seq) :command :landing-ended! :args (merge {:worker id :seq seq} outcome)}))
       (when-not (:failed outcome)
         (settle! c)
-        (promote! c)))))
+        (promote! c)
+        (auto-start-pass! c)))))
 
 (defn- drive-landings!
   [{:keys [state landings in-flight] :as c}]
@@ -759,7 +833,9 @@
         (cond (:conflicts r) (:conflicts r)
               queue? (do (drive-landings! c) (:result r))
               :else (do (settle! c)
-                        (when-not (:repeat? r) (promote! c))
+                        (when-not (:repeat? r)
+                          (promote! c)
+                          (auto-start-pass! c))
                         (:result r)))))))
 
 (defn- review-ask-guard
@@ -791,6 +867,10 @@
               (if (#{:owner :router} principal)
                 {:ok (accept* c principal cmd)}
                 {:error :forbidden :message "only the person or the Router accepts follow-ups"})
+              :accept-plan!
+              (if (= :owner principal)
+                {:ok (accept-plan* c principal cmd)}
+                {:error :forbidden :message "only the owner accepts a goal plan"})
               :resume! {:ok (resume* c principal cmd)}
               :steer! {:ok (message* c principal cmd steer*)}
               :cancel!
@@ -1063,7 +1143,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                     health (model/health
                             @state w
                             {:agent agent :jobs jobs
-                             :wf (when (:wf-run w) (try (select-keys (workflow/status (:wf-run w)) [:status :phase]) (catch Exception _ {:status :missing})))
+                             :wf (when (:wf-run w) (try (select-keys (workflow/status (:wf-run w)) [:status :phase :phase-since]) (catch Exception _ {:status :missing})))
                              :repl? (boolean (and agent (some repl-answering? (repl-dirs c (:conversation w)))))
                              :waits (into {}
                                           (for [o (vals (:outbox @state))
@@ -1119,7 +1199,8 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
                                      :args {:worker (:id w) :state-after :failed :reason (str "Launch failed: " (ex-message e))}})
                 (promote! c))))))
       (doseq [w (vals (:workers @state)) :when (#{:done :failed} (:state w))]
-        (stop-jobs! c (:id w))))))
+        (stop-jobs! c (:id w)))
+      (auto-start-pass! c))))
 
 (defn observe-limits!
   "Pause each session whose agent.json names a usage limit newer than the last

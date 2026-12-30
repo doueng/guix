@@ -24,7 +24,11 @@
    'super-thread {:command :thread :args [:id] :doc "Thread ID with its asks, replies, Workers and follow-ups: a map, or nil for an unknown id. The way to look at one thread rather than listing them all."}
    'super-followups {:command :followups :map #{:thread :state} :defaults {:state :open}
                      :doc "Follow-ups Workers left, oldest first: by default those that wait on the person (proposed, or deferred and due again); {:thread \"T12\"} for one thread's, {:state :all} or :accepted, :deferred, :dismissed."}
-   'super-thread! {:command :thread! :args [:title] :doc "A new thread titled TITLE; returns its id, a bare string such as \"T12\" (not a map), which `varv super thread!` prints as {:ok \"T12\"}."}
+   'super-goals {:command :goals :doc "Active and closed Goals with their item strips, NOW/NEXT/LATER waves, and logs."}
+   'super-goal {:command :goal :args [:id] :doc "One Goal by id (e.g. \"G4\"): done-when, items, NOW/NEXT/LATER waves, and log."}
+   'super-ready {:command :ready :doc "Items ready to start now (all :after dependencies satisfied, not faded), ordered by who is blocked."}
+   'super-queue {:command :queue :doc "The unified Queue: :needs-you (by cost of delay), :running, :ready, :done-unread, :goals, :plans, :stewardship, and :calm-line."}
+   'super-thread! {:command :thread! :args [:title] :options #{:parent :goal :after} :doc "A new thread titled TITLE (optional :parent, :goal \"G4\", :after [\"T10\"]); returns its id, a bare string such as \"T12\"."}
    'super-start! {:command :start-worker! :args [:thread :brief] :options #{:for :workflow :project :repo :check :bench :repro :replaces :model :backend}
                   :doc "Start a Worker on THREAD with BRIEF. Options: :workflow :project :repo
   :check :bench :repro :for. What you leave out comes from the thread's last
@@ -62,8 +66,22 @@
                          :doc "Defer follow-ups IDS until a date (:until \"2026-12-20\") or until thread :after's Worker finishes (:after \"T12\"); then they wait on the person again."}
           'super-dismiss! {:command :triage-followups! :args [:ids :reason] :options #{:for} :fixed {:to :dismissed}
                            :doc "Dismiss follow-ups IDS, saying REASON, which is kept so the item is not suggested again."}
-          'super-file-followup! {:command :file-followup! :map #{:thread :title :why :brief :severity :evidence}
-                                 :doc "File a follow-up on :thread ({:thread :title :why :brief :severity :evidence}), as when the person pastes leftovers no open item covers."}}))
+          'super-file-followup! {:command :file-followup! :map #{:thread :title :why :brief :severity :evidence :goal :after :project :workflow}
+                                 :doc "File an item/follow-up (optionally under :goal \"G4\", with :after [...], or on :thread), as when filing a capture or leftover."}
+          'super-goal! {:command :goal! :args [:title] :options #{:done-when :for}
+                        :doc "Create a new Goal with one-line TITLE and optional :done-when outcome statement. Returns its id (e.g. \"G4\")."}
+          'super-update-goal! {:command :update-goal! :args [:id] :options #{:title :done-when :for}
+                               :doc "Update Goal ID's :title and/or :done-when."}
+          'super-close-goal! {:command :close-goal! :args [:id] :options #{:reason :for}
+                              :doc "Close Goal ID with optional :reason."}
+          'super-reopen-goal! {:command :reopen-goal! :args [:id] :options #{:for}
+                               :doc "Reopen closed Goal ID."}
+          'super-plan-goal! {:command :plan-goal! :map #{:goal :title :done-when :items :for}
+                             :doc "Propose a Goal plan (new or existing :goal, :title, :done-when, :items [{:ref \"I1\" :title :brief :why :after [\"I2\"] :project :workflow :severity}]) as one proposal the person accepts or edits. Never starts Workers directly."}
+          'super-link-after! {:command :link-after! :args [:item :after] :options #{:for}
+                              :doc "Set ITEM's :after dependencies (e.g. [\"T10\" \"f3\"]; acyclic)."}
+          'super-assign-goal! {:command :assign-goal! :args [:item :goal] :options #{:for}
+                               :doc "Attach ITEM (thread or follow-up) to GOAL (\"G4\"), or nil for Loose."}}))
 
 (def worker
   "A Worker's verbs. It acts on its own thread and itself, which its token names."
@@ -75,8 +93,8 @@
           'super-budget! {:command :override-budget! :map #{:extra-tokens :usd-cap}
                           :doc "Raise the thread's spend threshold after a [Budget] warning ({:extra-tokens 5000000 :usd-cap 0}; :usd-cap is the API dollars that may go with it). Where policy.edn gates :budget.override, this waits while the person approves on the laptop or phone, and throws when they do not; without the gate only the person may."}
           'super-milestone! {:command :milestone! :args [:text] :doc "Mark progress worth the person's notice: it shows in the summary line but does not make the thread unread."}
-          'super-followup! {:command :file-followup! :map #{:title :why :brief :severity :evidence}
-                            :doc "File a follow-up the person triages: work you leave that a Worker could take ({:title \"one line\" :why \"why it matters\" :brief \"what to do\" :severity :low|:medium|:high :evidence \"/abs\"}). Returns its id."}
+          'super-followup! {:command :file-followup! :map #{:title :why :brief :severity :evidence :goal :after}
+                            :doc "File a follow-up the person triages: work you leave that a Worker could take ({:title \"one line\" :why \"why it matters\" :brief \"what to do\" :severity :low|:medium|:high :evidence \"/abs\" :goal \"G4\" :after [\"T12\"]}). Returns its id."}
           'super-done! {:command :finish-worker! :options #{:onto :followups} :fixed {:state-after :done}
                         :doc "End this Worker as done. :followups is required: a vector of follow-ups
   ({:title :why :brief :severity}, as super-followup! takes) for what is left,

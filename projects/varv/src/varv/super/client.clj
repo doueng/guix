@@ -199,6 +199,102 @@
                              (for [[sym spec] specs]
                                (str "  " (verbs/usage sym spec) "\n    " (:doc spec))))))))
 
+(defn- item-glyph [st]
+  (case (keyword st)
+    :done "✓"
+    :running "●"
+    :needs-you "?"
+    :stopped "!"
+    :ready "○"
+    :waiting "○"
+    "·"))
+
+(defn goal-text
+  "Plain-text rendering of Goal view G for `varv goal show G4` (used by humans
+  and Workers reading the same map)."
+  [g]
+  (if-not g
+    "No such goal."
+    (let [{:keys [id title done-when state moving-summary waves log]} g
+          render-wave (fn [label items]
+                        (when (seq items)
+                          (cons (str "\n" label)
+                                (for [{:keys [item-key title state after-keys thread id landed]} items]
+                                  (str "  " (item-glyph state) " " (or item-key id) " " title
+                                       (when (and thread (not= thread id)) (str " (" thread ")"))
+                                       (when landed (str " · landed " (subs landed 0 (min 8 (count landed)))))
+                                       (when (seq after-keys) (str "  after " (str/join ", " after-keys))))))))]
+      (str/join "\n"
+                (concat [(str id " " title "  [" (name (or state :active)) "]  " moving-summary)]
+                        (when done-when [(str "Done when: " done-when)])
+                        (render-wave "NOW" (:now waves))
+                        (render-wave "NEXT" (:next waves))
+                        (render-wave "LATER" (:later waves))
+                        (when (seq log)
+                          (cons "\nLOG" (for [{:keys [text]} (take-last 8 log)] (str "  " text)))))))))
+
+(defn goals-text
+  "Plain-text summary of all Goals for `varv goal list`."
+  [gs]
+  (if (empty? gs)
+    "No goals."
+    (str/join "\n"
+              (for [{:keys [id title state strip counts]} gs
+                    :let [sq (apply str (for [{:keys [state]} strip]
+                                          (case (keyword state) :done "■" :running "■" :needs-you "?" :stopped "!" "□")))
+                          note (cond (pos? (:stopped counts 0)) (str (:stopped counts) " stopped")
+                                     (pos? (:needs-you counts 0)) (str (:needs-you counts) " needs you")
+                                     (pos? (:running counts 0)) (str (:running counts) " running")
+                                     (= (:done counts 0) (:total counts 0)) "all done"
+                                     :else (str (:ready counts 0) " ready"))]]
+                (format "%-4s %-40s %s  %s%s"
+                        id title sq note (if (= :closed (keyword state)) " [closed]" ""))))))
+
+(defn ready-text
+  "Plain-text list of ready items for `varv ready`."
+  [items]
+  (if (empty? items)
+    "Nothing ready to start."
+    (str/join "\n"
+              (for [{:keys [id label title by severity blocking-count]} items]
+                (str "○ " label " " title "  [" id " · " (name (or severity :medium))
+                     (when by (str " · filed by " by))
+                     (when (pos? (or blocking-count 0)) (str " · blocks " blocking-count)) "]")))))
+
+(defn goal-main
+  "CLI entry for `varv goal [list|show G4|create TITLE [--done-when TEXT]|close G4]`."
+  [& [sub a & more]]
+  (let [run! (fn [req]
+               (let [r (call! req)]
+                 (if (:error r)
+                   (do (binding [*out* *err*] (println "varv goal:" (name (:error r)) (or (:message r) "")))
+                       (System/exit 1))
+                   (:ok r))))]
+    (case sub
+      (nil "list") (println (goals-text (run! {:command :goals})))
+      "show" (if a
+               (println (goal-text (run! {:command :goal :args {:id (str/upper-case a)}})))
+               (do (binding [*out* *err*] (println "usage: varv goal show G4")) (System/exit 2)))
+      "create" (if a
+                 (let [dw (when (= "--done-when" (first more)) (str/join " " (rest more)))
+                       id (run! {:command :goal! :args (cond-> {:title a} dw (assoc :done-when dw))})]
+                   (println id))
+                 (do (binding [*out* *err*] (println "usage: varv goal create \"Title\" [--done-when \"...\"]")) (System/exit 2)))
+      "close" (if a
+                (do (run! {:command :close-goal! :args {:id (str/upper-case a) :reason (str/join " " more)}})
+                    (println (str "closed " (str/upper-case a))))
+                (do (binding [*out* *err*] (println "usage: varv goal close G4 [reason]")) (System/exit 2)))
+      (do (binding [*out* *err*] (println "usage: varv goal [list|show G4|create TITLE [--done-when TEXT]|close G4]")) (System/exit 2)))))
+
+(defn ready-main
+  "CLI entry for `varv ready`."
+  [& _]
+  (let [r (call! {:command :ready})]
+    (if (:error r)
+      (do (binding [*out* *err*] (println "varv ready:" (name (:error r)) (or (:message r) "")))
+          (System/exit 1))
+      (println (ready-text (:ok r))))))
+
 (defn -main
   "Client-side `varv super` subcommands (`list`, `wait`, `help`, or `COMMAND`).
   Daemon subcommands (`serve`, `host`, `notify-test`) are

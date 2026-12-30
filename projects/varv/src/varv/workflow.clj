@@ -411,11 +411,69 @@
 (defn- live? [id]
   (and (fs/exists? (journal-file id)) (not (abandoned? id))))
 
+(defn- event-ms [at]
+  (cond (number? at) (long at)
+        (string? at) (try (.toEpochMilli (java.time.Instant/parse at)) (catch Exception _ nil))))
+
+(defn phase-since
+  "Epoch ms when wf run ID entered its current phase, from journal.edn, or nil."
+  [id]
+  (when id
+    (try
+      (let [events (read-journal id)
+            cur-phase (:phase (replay events))
+            entered (last (filter #(and (#{:start :enter} (:type %)) (= cur-phase (:phase %))) events))]
+        (event-ms (:at entered)))
+      (catch Exception _ nil))))
+
+(defn gate-summary
+  "Real gate results recorded in wf run ID's journal.edn:
+    [{:name \"check\" :status :pass|:fail|:unknown}
+     {:name \"verify\" :status :pass|:fail|:unknown}
+     {:name \"review\" :status :pass|:fail|:unknown}]
+  Never inferred from prose. Returns nil when ID is nil or its journal is missing."
+  [id]
+  (when id
+    (try
+      (when (fs/exists? (journal-file id))
+        (let [events (read-journal id)
+              results (mapcat :results (filter #(= :attest (:type %)) events))
+              verdicts (filter #(= :verdict (:type %)) events)
+              last-of (fn [pred] (last (filter pred results)))
+              gate-status (fn [g]
+                            (cond (nil? g) :unknown
+                                  (:pass? g) :pass
+                                  (:pending? g) :unknown
+                                  :else :fail))
+              chk (gate-status (last-of #(= :command (:kind %))))
+              vfy (gate-status (last-of #(= :artifact (:kind %))))
+              rev (let [v (last verdicts)
+                        gv (last-of #(= :verdict (:kind %)))]
+                    (cond (= :pass (:verdict v)) :pass
+                          (= :fail (:verdict v)) :fail
+                          gv (gate-status gv)
+                          :else :unknown))]
+          [{:name "check" :status chk}
+           {:name "verify" :status vfy}
+           {:name "review" :status rev}]))
+      (catch Exception _ nil))))
+
+(defn format-gates
+  "Compact one-line display of GATES from `gate-summary`, e.g. 'check ✓ verify ✓ review ?'
+  or nil when GATES is empty."
+  [gates]
+  (when (seq gates)
+    (str/join " "
+              (for [{:keys [name status]} gates]
+                (str name " " (case (keyword status) :pass "✓" :fail "✗" "?"))))))
+
 (defn status [id]
   (let [st (current id)]
     (assoc st :brief (get-in (run-workflow st) [:phases (:phase st) :brief])
               :principles (get-in (run-workflow st) [:phases (:phase st) :principles])
-              :evidence (evidence-dir id))))
+              :evidence (evidence-dir id)
+              :phase-since (phase-since id)
+              :gates (gate-summary id))))
 
 (declare attest-once!)
 

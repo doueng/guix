@@ -117,5 +117,7 @@
     "say" (apply voice/-main (rest args))
     "image" (apply (requiring-resolve 'varv.image/-main) (rest args))
     "inbox" (apply pane/-main (rest args))
+    "goal" (apply super/goal-main (rest args))
+    "ready" (apply super/ready-main (rest args))
     "queue" (apply (requiring-resolve 'varv.queue/-main) (rest args))
     (terminal args)))
