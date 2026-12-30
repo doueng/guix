@@ -10,7 +10,7 @@
             [tern.pair :as pair]
             [tern.utkik.client :as utkik-client]))
 
-(declare transcript-keys! open-worker! draw-list! refresh! compose! composer! close-composer! compose-buf goto! select! close-transcript! jump! tell-selection! redraw! other-pane! ensure-detail! here)
+(declare transcript-keys! open-worker! draw-list! draw-map! refresh! compose! composer! close-composer! compose-buf goto! select! close-transcript! jump! tell-selection! redraw! other-pane! ensure-detail! here layout-three-col! col-move!)
 
 (defn varv-src
   []
@@ -119,19 +119,25 @@
 
 (defn line-text [l] (tern.core/line-text l))
 
+(def map-buf "*varv map*")
 (def list-buf "*varv threads*")
 (def thread-buf "*varv thread*")
 (def outline-buf "*varv inbox*")
 (def transcript-buf "*varv transcript*")
 
 (defonce config
-  (atom {:list-rows 10 :panes (not= "0" (System/getenv "TERN_VARV_PANES"))}))
+  (atom {:list-rows 10 :map-cols 30 :three-col-min-cols 110 :panes (not= "0" (System/getenv "TERN_VARV_PANES"))}))
 
 (defonce inbox
   (atom {:view :split
          :folds nil
          :seen-keys #{}
          :selected nil
+         :detail-mode :thread
+         :selected-goal nil
+         :selected-entry nil
+         :map-targets []
+         :queue-entries []
          :show-archived false
          :progress {}
          :details {}
@@ -192,7 +198,9 @@
     (let [t (call! {:command :thread :args {:id id :events true}})
           events (:events t)
           progress (if (some? events) (format-progress id events) (fetch-progress id))]
-      {:id id :final (:final t) :final-from (:final-from t) :progress progress})))
+      {:id id :final (:final t) :final-from (:final-from t) :progress progress
+       :gates (:gates t) :unmet-after (:unmet-after t) :blocks (:blocks t)
+       :goal (:goal t) :item-key (:item-key t)})))
 
 (defn text-cols-of
   [w]
@@ -229,6 +237,12 @@
   [{:keys [threads-by-id details]} id]
   (when-let [{:keys [section row latest]} (get threads-by-id id)]
     (let [d (get details id)
+          row (cond-> row
+                (:gates d) (assoc :gates (:gates d))
+                (:unmet-after d) (assoc :unmet-after (:unmet-after d))
+                (:blocks d) (assoc :blocks (:blocks d))
+                (:goal d) (assoc :goal (:goal d))
+                (:item-key d) (assoc :item-key (:item-key d)))
           merged (cond
                    (string? (:final row)) row
                    (:loaded? d) (if-not (str/blank? (:final d))
@@ -239,16 +253,27 @@
       {:section section :row merged :latest latest})))
 
 (defn- thread-page-data
-  [{:keys [lines progress loaded? cols] :as st} id]
-  (let [c (or cols (text-cols))]
+  [{:keys [lines progress loaded? cols detail-mode selected-goal selected-entry sections] :as st} id]
+  (let [c (or cols (text-cols))
+        q (:queue sections)]
     (cond
+      (= :goal detail-mode)
+      (let [g (some #(when (= selected-goal (:id %)) %) (:goals q))]
+        (v/goal-doc-page g c))
+
+      (and (= :plan detail-mode) selected-entry)
+      (v/plan-doc-page (or (:item selected-entry) selected-entry) c)
+
+      (and (= :ready detail-mode) selected-entry)
+      (v/ready-doc-page selected-entry c)
+
       (nil? id)
-      (let [msg (if loaded? "No threads" "Loading…")]
+      (let [msg (if loaded? (or (:calm-line q) "No threads") "Loading…")]
         {:lines [msg] :items [{:start 0 :end 1 :kind :prose :depth 0 :indent 0 :s [msg ""]}]})
 
       :else
       (if-let [{:keys [section row latest]} (merged-thread-row st id)]
-        (let [latest (or latest (:latest (some #(when (= id (:id %)) %) (rows (:sections st)))))]
+        (let [latest (or latest (:latest (some #(when (= id (:id %)) %) (rows sections))))]
           (v/thread-doc-page {:section section
                               :row row
                               :progress (get progress id)
@@ -303,13 +328,34 @@
                                (land tl src before)
                                (or (some (fn [[i l]] (when (re-find #"^\*\* [af]\d+" l) i)) (map-indexed vector vl)) 0))))))
 
+(defn draw-map! []
+  (when (or (window-of map-buf) (current? map-buf))
+    (let [{:keys [sections selected-goal loaded?]} @inbox
+          w (or (some-> (window-of map-buf) :w) (:map-cols @config))
+          q (:queue sections)
+          {:keys [lines targets] doc-rows :doc}
+          (if (and (not loaded?) (nil? q))
+            {:lines ["MAP" "Loading…"] :targets [nil nil] :doc nil}
+            (v/map-lines (or q {:goals [] :counts {} :desk {:status :idle}}) selected-goal (max 20 (- w 2))))]
+      (swap! inbox assoc :map-targets (vec targets))
+      (show! map-buf (str/join "\n" lines) "org" :glass true :doc (when doc-rows (doc/list-blocks doc-rows))))))
+
 (defn draw-list! []
   (let [{:keys [sections selected show-archived loaded?]} @inbox
         w (or (some-> (window-of list-buf) :w) 60)
-        {:keys [lines ids] rows :doc} (if (and (not loaded?) (nil? sections))
-                                       {:lines ["Loading…"] :ids [nil]}
-                                       (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived))]
-    (swap! inbox assoc :list-ids (vec ids))
+        q (:queue sections)
+        use-queue? (and q (or (window-of map-buf) (= :three-col (:view @inbox))))
+        {:keys [lines ids entries] rows :doc}
+        (cond
+          (and (not loaded?) (nil? sections)) {:lines ["Loading…"] :ids [nil] :entries [nil]}
+          use-queue?
+          (let [archived (filter #(= :archived (:section %))
+                                 (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)))]
+            (v/queue-lines q (max 34 (- w 2)) {:age-fn age :show-archived show-archived :archived-rows archived}))
+          :else
+          (assoc (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived)
+                 :entries nil))]
+    (swap! inbox assoc :list-ids (vec ids) :queue-entries (vec (or entries (repeat (count ids) nil))))
     (show! list-buf (str/join "\n" lines) "org" :glass true :doc (when rows (doc/list-blocks rows)))
     (when selected
       (when-let [i (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector ids))]
@@ -325,11 +371,16 @@
     (when before (goto-line! outline-buf (land lines src before)))))
 
 (defn badge! []
-  (let [n (get-in @inbox [:sections :badge] 0)]
-    (tern.core/status! (if (pos? n) (str "varv ● " n) ""))))
+  (let [sections (:sections @inbox)
+        q (:queue sections)]
+    (if-let [{:keys [needs-you running ready]} (:counts q)]
+      (tern.core/status! (format "varv %d need you · %d running · %d ready ● live" needs-you running ready))
+      (let [n (get sections :badge 0)]
+        (tern.core/status! (if (pos? n) (str "varv ● " n) ""))))))
 
 (defn redraw! []
   (badge!)
+  (when (or (window-of map-buf) (current? map-buf)) (draw-map!))
   (when (or (window-of outline-buf) (current? outline-buf)) (draw-outline!))
   (when (or (window-of list-buf) (current? list-buf)) (draw-list!))
   (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!)))
@@ -395,13 +446,16 @@
           [id (if (= stamp (:stamp d)) d (assoc d :stale? true))])))
 
 (defn- store-detail!
-  [id {:keys [final final-from progress]} stamp]
+  [id {:keys [final final-from progress gates unmet-after blocks goal item-key]} stamp]
   (swap! inbox (fn [st]
                  (let [stamp (or stamp (get-in st [:threads-by-id id :stamp]))]
                    (cond-> st
                      (some? progress) (assoc-in [:progress id] progress)
                      (nil? (:raw-lines st))
-                     (assoc-in [:details id] {:final final :final-from final-from :stamp stamp :loaded? true :stale? false})))))
+                     (assoc-in [:details id] {:final final :final-from final-from :stamp stamp
+                                              :gates gates :unmet-after unmet-after :blocks blocks
+                                              :goal goal :item-key item-key
+                                              :loaded? true :stale? false})))))
   (when (= id (:selected @inbox))
     (draw-thread!)))
 
@@ -496,6 +550,8 @@
                                                (and detail-id detail)
                                                (-> (assoc-in [:details detail-id]
                                                              {:final (:final detail) :final-from (:final-from detail)
+                                                              :gates (:gates detail) :unmet-after (:unmet-after detail)
+                                                              :blocks (:blocks detail) :goal (:goal detail) :item-key (:item-key detail)
                                                               :stamp (or detail-stamp (get-in by-id [detail-id :stamp]))
                                                               :loaded? true :stale? false})
                                                    (cond-> (some? (:progress detail)) (assoc-in [:progress detail-id] (:progress detail)))))
@@ -565,13 +621,41 @@
         [l _] (tern.core/line-col)
         st @inbox]
     (cond
-      (= n list-buf) {:thread (let [id (get (:list-ids st) l)] (when (string? id) id)) :row (get (:list-ids st) l)}
-      (= n thread-buf) (let [i (get (:thread-src st) l)
-                             tl (:thread-lines st)]
-                         {:thread (:selected st) :ask (when i (v/ask-at tl i)) :followup (when i (v/followup-at tl i)) :line (when i (get tl i)) :key (when i (v/key-at tl i))})
-      (= n outline-buf) (let [i (get (:outline-src st) l)
-                              ls (:lines st)]
-                          {:thread (when i (v/thread-at ls i)) :ask (when i (v/ask-at ls i)) :followup (when i (v/followup-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
+      (= n map-buf)
+      (let [tgt (get (:map-targets st) l)]
+        (cond-> {:map-target tgt}
+          (= :goal (:kind tgt)) (assoc :goal (:id tgt))
+          (= :item (:kind tgt)) (assoc :thread (:thread tgt) :goal (:goal tgt) :followup (when (str/starts-with? (str (:id tgt)) "f") (:id tgt)))))
+
+      (= n list-buf)
+      (let [id (get (:list-ids st) l)
+            entry (get (:queue-entries st) l)]
+        (cond-> {:thread (when (and (string? id) (str/starts-with? id "T")) id)
+                 :row id
+                 :entry entry}
+          (= :plan (:kind entry)) (assoc :plan (:id entry))
+          (= :ready (:kind entry)) (assoc :followup (:id entry))
+          (:ask entry) (assoc :ask (:ask entry))
+          (:goal entry) (assoc :goal (:goal entry))))
+
+      (= n thread-buf)
+      (let [i (get (:thread-src st) l)
+            tl (:thread-lines st)
+            entry (:selected-entry st)]
+        (cond-> {:thread (:selected st)
+                 :ask (when i (v/ask-at tl i))
+                 :followup (or (when i (v/followup-at tl i)) (when (= :ready (:kind entry)) (:id entry)))
+                 :line (when i (get tl i))
+                 :key (when i (v/key-at tl i))
+                 :entry entry}
+          (= :plan (:kind entry)) (assoc :plan (:id entry))
+          (:selected-goal st) (assoc :goal (:selected-goal st))))
+
+      (= n outline-buf)
+      (let [i (get (:outline-src st) l)
+            ls (:lines st)]
+        {:thread (when i (v/thread-at ls i)) :ask (when i (v/ask-at ls i)) :followup (when i (v/followup-at ls i)) :line (when i (get ls i)) :key (when i (v/key-at ls i))})
+
       (= n transcript-buf) {:thread (:thread (:transcript st))}
       :else {})))
 
@@ -582,21 +666,32 @@
 (defonce ^:private tell-state (atom {:running false :wanted nil}))
 
 (defn- flush-selection! []
-  (when-let [[thread ask] (let [{:keys [running wanted]} @tell-state]
-                            (when (and (not running) wanted)
-                              (swap! tell-state assoc :running true :wanted nil)
-                              wanted))]
-    (async! #((pane 'select!) thread ask)
+  (when-let [[thread ask extra] (let [{:keys [running wanted]} @tell-state]
+                                  (when (and (not running) wanted)
+                                    (swap! tell-state assoc :running true :wanted nil)
+                                    wanted))]
+    (async! #((pane 'select!) thread ask extra)
             (fn [_] (swap! tell-state assoc :running false) (flush-selection!))
             (fn [_] (swap! tell-state assoc :running false) (flush-selection!)))))
 
 (defn tell-selection!
   []
-  (when (#{list-buf thread-buf outline-buf} (:name (t/buffer)))
-    (let [{:keys [thread ask]} (here)]
-      (when (and thread (not= [thread ask] @last-selected))
-        (reset! last-selected [thread ask])
-        (swap! tell-state assoc :wanted [thread ask])
+  (when (#{map-buf list-buf thread-buf outline-buf} (:name (t/buffer)))
+    (let [{:keys [thread ask goal entry]} (here)
+          worker (or (:worker entry) (get-in @inbox [:threads-by-id thread :row :worker]))
+          kind (cond ask :ask
+                     (= :goal (:detail-mode @inbox)) :goal
+                     (and thread worker) :worker
+                     thread :thread
+                     goal :goal
+                     :else :desk)
+          extra (cond-> {:kind kind}
+                  goal (assoc :goal goal)
+                  worker (assoc :worker worker))
+          sel [thread ask extra]]
+      (when (and (or thread goal) (not= sel @last-selected))
+        (reset! last-selected sel)
+        (swap! tell-state assoc :wanted sel)
         (flush-selection!)))))
 
 (defn detail-window []
@@ -618,7 +713,7 @@
 (defn select!
   [id]
   (when (not= id (:thread (:transcript @inbox))) (close-transcript!))
-  (swap! inbox #(-> % (assoc :selected id) (dissoc :anchor)))
+  (swap! inbox #(-> % (assoc :selected id :detail-mode :thread :selected-entry nil) (dissoc :anchor)))
   (when-let [ids (and (window-of list-buf) (:list-ids @inbox))]
     (when-let [i (some (fn [[idx x]] (when (= x id) idx)) (map-indexed vector ids))]
       (when (not= i (cursor-line list-buf))
@@ -628,10 +723,41 @@
 
 (defn follow-list!
   []
-  (when (current? list-buf)
-    (let [{:keys [thread]} (here)]
-      (when (and thread (not= thread (:selected @inbox)))
-        (select! thread)))))
+  (cond
+    (current? list-buf)
+    (let [{:keys [thread entry row]} (here)]
+      (cond
+        (= :plan (:kind entry))
+        (when (or (not= :plan (:detail-mode @inbox)) (not= (:id entry) (:id (:selected-entry @inbox))))
+          (swap! inbox assoc :detail-mode :plan :selected-entry entry :selected-goal (:goal entry))
+          (draw-thread!))
+
+        (= :ready (:kind entry))
+        (when (or (not= :ready (:detail-mode @inbox)) (not= (:id entry) (:id (:selected-entry @inbox))))
+          (swap! inbox assoc :detail-mode :ready :selected-entry entry :selected-goal (:goal entry))
+          (draw-thread!))
+
+        (and thread (or (not= thread (:selected @inbox)) (not= :thread (:detail-mode @inbox))))
+        (do (swap! inbox assoc :selected-entry entry :selected-goal (:goal entry))
+            (select! thread))))
+
+    (current? map-buf)
+    (let [{:keys [map-target]} (here)]
+      (case (:kind map-target)
+        :goal (when (or (not= :goal (:detail-mode @inbox)) (not= (:id map-target) (:selected-goal @inbox)))
+                (swap! inbox assoc :detail-mode :goal :selected-goal (:id map-target))
+                (draw-map!)
+                (draw-thread!))
+        :item (cond
+                (:thread map-target)
+                (when (or (not= (:thread map-target) (:selected @inbox)) (not= :thread (:detail-mode @inbox)))
+                  (select! (:thread map-target)))
+                :else
+                (let [ready-it (some #(when (= (:id map-target) (:id %)) %) (get-in @inbox [:sections :queue :ready]))]
+                  (when (and ready-it (not= (:id ready-it) (:id (:selected-entry @inbox))))
+                    (swap! inbox assoc :detail-mode :ready :selected-entry ready-it :selected-goal (:goal map-target))
+                    (draw-thread!))))
+        nil))))
 
 (defn- stacked
   []
@@ -658,13 +784,47 @@
   (when-not (handle-of list-buf) (show! list-buf "" "org" :glass true))
   (two-panes! thread-buf list-buf))
 
-(defcommand varv-inbox "varv's Inbox: the selected thread over the thread list (gv: one outline)." []
+(defn layout-three-col!
+  "Three-column Agent Page layout: MAP on left | QUEUE in middle (focus starts
+  here) | DETAIL / GOAL on right."
+  []
+  (when-not (handle-of map-buf) (show! map-buf "" "org" :glass true))
+  (when-not (handle-of list-buf) (show! list-buf "" "org" :glass true))
+  (when-not (handle-of thread-buf) (show! thread-buf "" "org" :wrap true :glass true))
+  (t/ex! "only")
+  (display! thread-buf)
+  (t/ex! "vsplit")
+  (display! list-buf)
+  (tern.core/split-left-edge! (:map-cols @config))
+  (display! map-buf)
+  ;; Focus starts in the middle column (QUEUE).
+  (when-let [w (window-of list-buf)]
+    (tern.core/select-window! (:index w))))
+
+(defcommand varv-agent-page "Open the 3-column varv Agent Page (MAP | QUEUE | DETAIL)." []
   (listen!)
   (close-transcript!)
   (swap! inbox dissoc :held)
-  (if (= :split (:view @inbox))
-    (layout-split!)
-    (do (t/ex! "only") (show! outline-buf "" "org" :wrap true :glass true) (display! outline-buf)))
+  (swap! inbox assoc :view :three-col)
+  (layout-three-col!)
+  (redraw!)
+  (refresh!))
+
+(defcommand varv-inbox "varv's Inbox: 3-column Agent Page on wide panes, else split (gv toggles outline)." []
+  (listen!)
+  (close-transcript!)
+  (swap! inbox dissoc :held)
+  (let [cols (second (tern.core/size))
+        view (:view @inbox)]
+    (cond
+      (= :outline view)
+      (do (t/ex! "only") (show! outline-buf "" "org" :wrap true :glass true) (display! outline-buf))
+
+      (or (= :three-col view) (and (= :split view) (>= cols (:three-col-min-cols @config 110))))
+      (layout-three-col!)
+
+      :else
+      (layout-split!)))
   (redraw!)
   (refresh!))
 
@@ -681,8 +841,8 @@
       (redraw!)
       (when-not in-list (other-pane!)))))
 
-(defcommand varv-inbox-toggle-view "Switch between the split view and the one-buffer outline." []
-  (swap! inbox (fn [st] (-> st (update :view {:split :outline :outline :split}) (assoc :seen-keys #{} :folds nil) with-default-folds)))
+(defcommand varv-inbox-toggle-view "Switch between the split/3-column view and the one-buffer outline." []
+  (swap! inbox (fn [st] (-> st (update :view {:three-col :outline :split :outline :outline :split}) (assoc :seen-keys #{} :folds nil) with-default-folds)))
   (t/run-command "varv-inbox"))
 
 (defcommand varv-inbox-refresh "Reload the Inbox now, in its current order; pushed changes reload by themselves." []
@@ -735,6 +895,50 @@
 
 (defcommand varv-inbox-next-waiting "Next thread waiting on you." [] (step-waiting! 1))
 (defcommand varv-inbox-previous-waiting "Previous thread waiting on you." [] (step-waiting! -1))
+
+(defn- step-map! [n]
+  (let [tgts (:map-targets @inbox)
+        [l _] (tern.core/line-col)
+        nxt (loop [i (+ l n)] (cond (or (< i 0) (>= i (count tgts))) l (some? (get tgts i)) i :else (recur (+ i n))))]
+    (when (not= nxt l) (goto-line! map-buf nxt))
+    (follow-list!)))
+
+(defcommand varv-map-next "Next item or goal in the map." [] (step-map! 1))
+(defcommand varv-map-previous "Previous item or goal in the map." [] (step-map! -1))
+
+(defn col-move!
+  "Move focus left (-1) or right (+1) across the 3 Agent Page columns."
+  [dir]
+  (let [cols (vec (keep #(when-let [w (window-of %)] [% w]) [map-buf list-buf thread-buf]))
+        cur (:name (t/buffer))
+        idx (first (keep-indexed #(when (= cur (first %2)) %1) cols))]
+    (when (and idx (> (count cols) 1))
+      (let [nxt (max 0 (min (dec (count cols)) (+ idx dir)))]
+        (when (not= nxt idx)
+          (tern.core/select-window! (:index (second (nth cols nxt)))))))))
+
+(defcommand varv-col-left "Focus the column to the left (h)." [] (col-move! -1))
+(defcommand varv-col-right "Focus the column to the right (l)." [] (col-move! 1))
+
+(defcommand varv-inbox-goal "Toggle the Goal view for the current item (g)." []
+  (let [st @inbox
+        {:keys [goal thread]} (here)
+        g (or goal
+              (get-in st [:threads-by-id (or thread (:selected st)) :row :goal])
+              (get-in st [:details (or thread (:selected st)) :goal])
+              (:selected-goal st)
+              (get-in st [:sections :queue :goals 0 :id]))]
+    (cond
+      (= :goal (:detail-mode st))
+      (do (swap! inbox assoc :detail-mode :thread) (draw-thread!))
+
+      g
+      (do (swap! inbox assoc :detail-mode :goal :selected-goal g)
+          (draw-map!)
+          (draw-thread!))
+
+      :else
+      (t/message "this item is Loose (no goal)"))))
 
 (defn other-pane! []
   (if-let [w (if (current? list-buf) (detail-window) (window-of list-buf))]
@@ -851,17 +1055,52 @@
       (when (t/yes? (str "Dismiss " (count ids) " follow-ups on " thread "?"))
         (act-in-place! #((pane 'dismiss!) ids nil) (str "dismissed " (count ids) " follow-ups"))))))
 
-(defcommand varv-inbox-defer "Defer the follow-up here until a date, tomorrow, next week or a thread's Worker finishing." []
-  (if-let [id (:followup (here))]
-    (when-let [w (t/select (str "Defer " id " until: ") ["tomorrow" "next week" "a date or thread…"])]
-      (when-let [w (if (= "a date or thread…" w) (some-> (t/read-line* "Until (2026-12-20) or after (T12): ") str/trim not-empty) w)]
-        (act-in-place! #((pane 'defer!) [id] w) (str "deferred " id " until " w))))
-    (t/message "d defers a follow-up: put the cursor on one (** f12)")))
+(defcommand varv-inbox-defer "Defer the follow-up or plan here until a date, tomorrow, next week or a thread finishing." []
+  (let [{:keys [followup plan]} (here)]
+    (cond
+      plan
+      (when (t/yes? (str "Defer / dismiss plan " plan "?"))
+        (act-in-place! #(call! {:command :dismiss-plan! :args {:id plan :reason "Not now"}}) (str "deferred plan " plan)))
 
-(defcommand varv-inbox-archive "Accept the follow-up here, else archive the thread." []
-  (if-let [id (:followup (here))]
-    (accept-followup! id)
-    (let [thread (thread-here)] (act-in-place! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread)))))
+      followup
+      (when-let [w (t/select (str "Defer " followup " until: ") ["tomorrow" "next week" "a date or thread…"])]
+        (when-let [w (if (= "a date or thread…" w) (some-> (t/read-line* "Until (2026-12-20) or after (T12): ") str/trim not-empty) w)]
+          (act-in-place! #((pane 'defer!) [followup] w) (str "deferred " followup " until " w))))
+
+      :else
+      (t/message "d defers a follow-up or plan"))))
+
+(defcommand varv-inbox-edit "Edit the selected Desk goal plan before accepting (e)." []
+  (if-let [pid (:plan (here))]
+    (let [cur (some #(when (= pid (:id %)) %) (get-in @inbox [:sections :queue :plans]))]
+      (when-let [title (some-> (t/read-line* (str "Goal title [" (:title cur) "]: ")) str/trim not-empty)]
+        (act! #(call! {:command :edit-plan! :args {:id pid :title title}}) (str "updated plan " pid))))
+    (t/message "e edits a proposed goal plan")))
+
+(defcommand varv-inbox-archive "Accept the plan or follow-up here, else archive the thread (asking first if a Worker or ask would be lost)." []
+  (let [{:keys [followup plan]} (here)]
+    (cond
+      plan
+      (when (t/yes? (str "Accept plan " plan " and start its ready items?"))
+        (act! #(call! {:command :accept-plan! :args {:id plan}})
+              #(str "accepted " plan " -> " (:goal %) " (" (count (:started %)) " started)")))
+
+      followup
+      (accept-followup! followup)
+
+      :else
+      (let [thread (thread-here)
+            row (get-in @inbox [:threads-by-id thread :row])
+            live-w (:worker row)
+            open-asks (count (:asks row))
+            risky? (or live-w (pos? open-asks))]
+        (when (or (not risky?)
+                  (t/yes? (str "Archive " thread "? "
+                               (str/join " and "
+                                         (remove nil? [(when live-w (str "live Worker " live-w " will stop counting"))
+                                                       (when (pos? open-asks) (str open-asks " open ask(s) will be dismissed"))]))
+                               ".")))
+          (act-in-place! #(call! {:command :archive! :args {:thread thread}}) (str "archived " thread)))))))
 
 (defcommand varv-inbox-cancel "Dismiss the follow-up here, else cancel the thread's Worker, after asking." []
   (if-let [id (:followup (here))]
@@ -1409,6 +1648,41 @@
 (defn popup-draft-file []
   (str (app-dir (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state"))) "/popup-draft.md"))
 
+(defn popup-prefs-file []
+  (str (app-dir (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state"))) "/popup-prefs.edn"))
+
+(defn- load-popup-prefs []
+  (let [f (java.io.File. (popup-prefs-file))]
+    (when (.exists f)
+      (try (edn/read-string (slurp f)) (catch Throwable _ nil)))))
+
+(defn- save-popup-prefs! [{:keys [provider model]}]
+  (try
+    (let [f (java.io.File. (popup-prefs-file))]
+      (if (or provider model)
+        (do (.mkdirs (.getParentFile f))
+            (spit f (pr-str {:provider provider :model model})))
+        (when (.exists f) (.delete f))))
+    (catch Throwable _ nil)))
+
+(defn- fresh-selection-target
+  "Determine the popup's initial target from the Inbox's recent selection
+  (<= 10 min old): open ask, live worker, goal, or Desk by default."
+  []
+  (try
+    (let [state-f (java.io.File. (str (app-dir (or (not-empty (System/getenv "XDG_STATE_HOME")) (str (System/getenv "HOME") "/.local/state"))) "/inbox.edn"))]
+      (if-not (.exists state-f)
+        {:kind :desk}
+        (let [{:keys [selected]} (edn/read-string (slurp state-f))
+              {:keys [thread ask goal worker kind at]} selected]
+          (if (and at (< (- (System/currentTimeMillis) at) 600000))
+            (cond (and thread ask) {:kind :ask :thread thread :ask ask :goal goal}
+                  (and thread worker) {:kind :worker :thread thread :worker worker :goal goal}
+                  (and (= :goal kind) goal) {:kind :goal :goal goal}
+                  :else {:kind :desk})
+            {:kind :desk}))))
+    (catch Throwable _ {:kind :desk})))
+
 (defonce popup (atom nil))
 
 (def popup-shot-buf "*varv popup shot*")
@@ -1519,8 +1793,15 @@
             mission (assoc :mission mission))]
     (when (seq m) m)))
 
+(defn popup-target-label [{:keys [target mission]}]
+  (case (:kind target)
+    :ask (str "to " (:thread target) " ask " (:ask target))
+    :worker (str "to " (:thread target) " · " (:worker target))
+    :goal (str "to " (:goal target))
+    (if mission (str "utkik → " mission) "to Desk")))
+
 (defn popup-status-line
-  [{:keys [provider model design? kind mission image extra-files]}]
+  [{:keys [provider model design? kind mission image extra-files target] :as st}]
   (let [p-tag (str (if provider (name provider) "auto")
                    (when model (str "/" model)))
         chips (remove nil?
@@ -1529,9 +1810,11 @@
                        (when kind (str "#" (name kind)))
                        (when image "shot")
                        (when (seq extra-files) (str "+" (count extra-files) "f"))])
-        target (if mission (str "utkik → " mission) "utkik")
+        t-label (popup-target-label st)
+        non-desk? (and target (not= :desk (:kind target)))
         custom? (or provider model design? kind mission (seq extra-files))]
-    (str target " [" (str/join " · " chips) "]  ·  "
+    (str t-label " [" (str/join " · " chips) "]  ·  "
+         (when non-desk? "M-0 Desk  ")
          (if custom?
            "M-p prov  M-m model  M-d design  M-k mode  M-t mission  M-r reset  C-n send"
            "M-p provider  M-m model  M-d design  M-k mode  M-t mission  C-n send"))))
@@ -1540,18 +1823,24 @@
   (when-let [st @popup]
     (tern.core/status! (popup-status-line st))))
 
+(defn popup-target-desk! []
+  (swap! popup assoc :target {:kind :desk})
+  (popup-refresh-status!))
+
 (defn popup-cycle-provider! []
-  (swap! popup (fn [st]
-                 (let [nxt (cycle-in popup-providers (:provider st))
-                       allowed (set (get popup-models nxt [nil]))
-                       m (when (contains? allowed (:model st)) (:model st))]
-                   (assoc st :provider nxt :model m))))
+  (let [st (swap! popup (fn [st]
+                          (let [nxt (cycle-in popup-providers (:provider st))
+                                allowed (set (get popup-models nxt [nil]))
+                                m (when (contains? allowed (:model st)) (:model st))]
+                            (assoc st :provider nxt :model m))))]
+    (save-popup-prefs! st))
   (popup-refresh-status!))
 
 (defn popup-cycle-model! []
-  (swap! popup (fn [st]
-                 (let [ms (get popup-models (:provider st) [nil])]
-                   (assoc st :model (cycle-in ms (:model st))))))
+  (let [st (swap! popup (fn [st]
+                          (let [ms (get popup-models (:provider st) [nil])]
+                            (assoc st :model (cycle-in ms (:model st))))))]
+    (save-popup-prefs! st))
   (popup-refresh-status!))
 
 (defn popup-toggle-design! []
@@ -1578,14 +1867,15 @@
             (popup-refresh-status!))))))
 
 (defn popup-reset-opts! []
-  (swap! popup assoc :provider nil :model nil :design? false :kind nil :mission nil :extra-files [])
+  (let [st (swap! popup assoc :provider nil :model nil :design? false :kind nil :mission nil :extra-files [] :target {:kind :desk})]
+    (save-popup-prefs! st))
   (popup-refresh-status!))
 
 (defn popup-send!
   []
   (let [raw (popup-text)
         text (str/trim raw)
-        {:keys [image extra-files] :as st} @popup
+        {:keys [image extra-files target] :as st} @popup
         files (vec (remove nil? (concat (when image [image]) extra-files)))
         opts (popup-opts st)]
     (cond
@@ -1595,10 +1885,16 @@
       (do (save-draft!)
           (swap! popup assoc :sending true)
           (t/message "sending...")
-          (async! #(cond
-                     opts (say! text :router :popup (when (seq files) files) opts)
-                     (seq files) (say! text :router :popup files)
-                     :else (say! text :router :popup))
+          (async! #(case (:kind target)
+                     :ask (do ((pane 'answer!) (:thread target) (:ask target) text)
+                              ((pane 'send!) (:thread target)))
+                     :worker (say! text (:thread target) :popup (when (seq files) files) opts)
+                     :goal (call! {:command :capture! :args (cond-> {:text text :origin :popup :goal (:goal target)}
+                                                              (seq files) (assoc :images files))})
+                     (cond
+                       opts (say! text :router :popup (when (seq files) files) opts)
+                       (seq files) (say! text :router :popup files)
+                       :else (say! text :router :popup)))
                   (fn [_r]
                     (when image (swap! popup assoc :sent true :image nil))
                     (let [unchanged? (= (str/trim (popup-text)) text)]
@@ -1640,9 +1936,13 @@
   []
   (let [f (java.io.File. (popup-draft-file))
         draft (if (.exists f) (slurp f) "")
-        image (popup-image)]
-    (reset! popup {:saved draft :image image :provider nil :model nil
-                   :design? false :kind nil :mission nil :missions [] :extra-files []})
+        image (popup-image)
+        prefs (load-popup-prefs)
+        target (fresh-selection-target)]
+    (reset! popup {:saved draft :image image
+                   :provider (:provider prefs) :model (:model prefs)
+                   :design? false :kind nil :mission nil :missions [] :extra-files []
+                   :target target})
     (t/ex! "only")
     (when image
       (show-shot! image)
@@ -1656,6 +1956,7 @@
     (when-not (= :insert (tern.core/mode)) (t/keys! "A")))
   (doseq [[k f] [["C-n" popup-send!] ["RET" (in-normal "RET" popup-send!)] ["ESC" (in-normal "ESC" popup-close!)]
                  ["C-c C-c" popup-close!] ["C-c C-k" popup-discard!]
+                 ["M-0" popup-target-desk!] ["C-c 0" popup-target-desk!]
                  ["M-p" popup-cycle-provider!] ["C-c p" popup-cycle-provider!]
                  ["M-m" popup-cycle-model!] ["C-c m" popup-cycle-model!]
                  ["M-d" popup-toggle-design!] ["C-c d" popup-toggle-design!]
@@ -1775,7 +2076,8 @@
   [["RET" "varv-inbox-ret"] ["." "varv-inbox-pick-recommended"] ["i" "varv-inbox-answer"] ["r" "varv-inbox-read"]
    ["s" "varv-inbox-send"] ["S" "varv-inbox-send-all"] ["C-n" "varv-inbox-send"] ["C-c C-k" "varv-inbox-clear"]
    ["A" "varv-inbox-approve"] ["m" "varv-inbox-read"] ["M" "varv-inbox-read-all"] ["U" "varv-inbox-unread"]
-   ["D" "varv-inbox-dismiss"] ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["d" "varv-inbox-defer"] ["u" "varv-inbox-resume"]
+   ["D" "varv-inbox-dismiss"] ["a" "varv-inbox-archive"] ["e" "varv-inbox-edit"] ["x" "varv-inbox-cancel"] ["d" "varv-inbox-defer"] ["u" "varv-inbox-resume"]
+   ["h" "varv-col-left"] ["l" "varv-col-right"] ["G" "varv-inbox-goal"] ["g o" "varv-inbox-goal"] ["?" "varv-inbox-help"]
    ["R" "varv-router"] ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"]
    ["o" "varv-inbox-other-pane"] ["g v" "varv-inbox-toggle-view"] ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"]
    ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"] ["g a" "varv-inbox-accept-all-followups"]
@@ -1786,14 +2088,21 @@
   [["." "varv-inbox-pick-recommended"] ["s" "varv-inbox-send"]
    ["j" "varv-threads-next"] ["k" "varv-threads-previous"] ["n" "varv-threads-next"] ["p" "varv-threads-previous"]
    ["<down>" "varv-threads-next"] ["<up>" "varv-threads-previous"]
+   ["h" "varv-col-left"] ["l" "varv-col-right"] ["G" "varv-inbox-goal"] ["g o" "varv-inbox-goal"] ["?" "varv-inbox-help"]
    ["] t" "varv-inbox-next-waiting"] ["[ t" "varv-inbox-previous-waiting"] ["o" "varv-inbox-other-pane"]
    ["TAB" "varv-inbox-other-pane"] ["i" "varv-inbox-answer"] ["RET" "varv-inbox-ret"] ["A" "varv-inbox-approve"]
    ["r" "varv-inbox-read"] ["m" "varv-inbox-read"] ["M" "varv-inbox-read-all"] ["U" "varv-inbox-unread"] ["D" "varv-inbox-dismiss"]
-   ["a" "varv-inbox-archive"] ["x" "varv-inbox-cancel"] ["u" "varv-inbox-resume"] ["R" "varv-router"]
+   ["a" "varv-inbox-archive"] ["e" "varv-inbox-edit"] ["d" "varv-inbox-defer"] ["x" "varv-inbox-cancel"] ["u" "varv-inbox-resume"] ["R" "varv-router"]
    ["J" "varv-inbox-jjui"] ["g J" "varv-inbox-jjui-close"] ["S" "varv-inbox-send-all"]
    ["C-n" "varv-inbox-send"] ["g r" "varv-inbox-refresh"] ["g n" "varv-inbox-do-not-disturb"]
    ["g v" "varv-inbox-toggle-view"] ["g a" "varv-inbox-accept-all-followups"] ["g x" "varv-inbox-dismiss-all-followups"]
    ["g ?" "varv-inbox-help"] ["q" "varv-inbox-quit"]])
+
+(def map-keys
+  [["j" "varv-map-next"] ["k" "varv-map-previous"] ["<down>" "varv-map-next"] ["<up>" "varv-map-previous"]
+   ["h" "varv-col-left"] ["l" "varv-col-right"] ["o" "varv-col-right"] ["TAB" "varv-col-right"]
+   ["G" "varv-inbox-goal"] ["g o" "varv-inbox-goal"] ["?" "varv-inbox-help"] ["g ?" "varv-inbox-help"] ["g r" "varv-inbox-refresh"]
+   ["q" "varv-inbox-quit"]])
 
 (def transcript-keys
   [["i" "varv-write"] ["a" "varv-write"] ["C-n" "varv-write"] ["TAB" "varv-transcript-fold"]
@@ -1839,20 +2148,21 @@
 
 (defcommand varv-inbox-quit "Close the Inbox's views." []
   (close-transcript!)
-  (doseq [n [list-buf thread-buf outline-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
+  (doseq [n [map-buf list-buf thread-buf outline-buf]] (when-let [h (handle-of n)] (tern.core/kill-buffer! h)))
   (t/ex! "only"))
 
 (defn bind-keys! []
   (doseq [b [outline-buf thread-buf]
           [k c] inbox-keys]
     (t/bind! [:buffer b] k c))
-  (doseq [b [outline-buf thread-buf list-buf compose-buf "*varv docs*" "*varv images*"]
+  (doseq [b [outline-buf thread-buf list-buf map-buf compose-buf "*varv docs*" "*varv images*"]
           [k c] page-keys]
     (t/bind! [:buffer b] k c))
   (doseq [n (range 1 10)
           b [outline-buf thread-buf list-buf]]
     (t/bind! [:buffer b] (str n) (str "varv-inbox-pick-" n)))
   (doseq [[k c] list-keys] (t/bind! [:buffer list-buf] k c))
+  (doseq [[k c] map-keys] (t/bind! [:buffer map-buf] k c))
   (doseq [[k c] [["C-n" "varv-compose-send"] ["C-c C-c" "varv-compose-keep"] ["C-c C-k" "varv-compose-discard"]]]
     (t/bind! [:buffer compose-buf] k c))
   (transcript-keys! transcript-buf)

@@ -283,14 +283,25 @@
         {:lines (wrap-item-line s cols) :kind :progress :depth 0 :s [t k txt]}
         {:lines (wrap-item-line s cols) :kind :prose :depth 0 :indent 0 :s [(str/trim s) ""]}))))
 
+(defn format-gates
+  "Render real workflow gate results [{:name :status}] as 'check ✓ verify ✓ review ?'.
+  Returns nil when GATES is empty so unknown/absent is never fabricated."
+  [gates]
+  (when (seq gates)
+    (str/join " "
+              (for [{:keys [name status]} gates]
+                (str name " " (case (some-> status keyword) :pass "✓" :fail "✗" "?"))))))
+
 (defn thread-doc-page
   [{:keys [section row progress latest age]} cols]
   (let [{:keys [id title came-back model execution asks followups line draft
-                worker history final final-from final-preview status]} row
+                worker history final final-from final-preview status
+                goal item-key gates unmet-after blocks]} row
         sec-kw (keyword (or section :quiet))
         exec-kw (when-not (contains? #{nil :none} execution) (keyword execution))
         tail (str/join " · " (remove str/blank? [(when exec-kw (name exec-kw)) age]))
-        head-title (str id " " title
+        goal-crumb (when goal (str goal (when item-key (str " › " item-key)) " · "))
+        head-title (str goal-crumb id " " title
                         (when came-back " (came back)")
                         (when model (str " [" model "]")))
         head-line (str "* " (str/upper-case (name sec-kw)) " " head-title
@@ -302,6 +313,10 @@
         waits? (boolean (or (seq asks) (seq followups)))
         said? (boolean (and final-from (or final final-preview)))
         needs-text (needs row sec-kw)
+        gates-text (format-gates gates)
+        deps-text (when (or (seq unmet-after) (seq blocks))
+                    (str "waits on " (if (seq unmet-after) (str/join ", " unmet-after) "nothing")
+                         (when (seq blocks) (str " · blocks " (str/join ", " blocks)))))
         note (remove str/blank? (str/split-lines (str (get-in row [:draft :note]))))
         earlier (remove #{latest} history)
         blank0 {:lines [""] :kind :blank :depth 0}
@@ -312,6 +327,12 @@
     (conj! items {:lines (wrap-item-line (str "  Needs you: " needs-text) cols)
                   :kind :kv :depth 0 :tone (if (= "nothing" needs-text) :quiet :on-you)
                   :s ["Needs you" needs-text]})
+    (when gates-text
+      (conj! items {:lines (wrap-item-line (str "  Gates: " gates-text) cols)
+                    :kind :kv :depth 0 :s ["Gates" gates-text]}))
+    (when deps-text
+      (conj! items {:lines (wrap-item-line (str "  Links: " deps-text) cols)
+                    :kind :kv :depth 0 :s ["Links" deps-text]}))
     (doseq [[k v] (summary-rows (when-not (seq asks) line) said?)
             :when (not (and waits? (= "Latest" k)))]
       (conj! items {:lines (wrap-item-line (str "  " k ": " v) cols)
@@ -324,6 +345,7 @@
                       :s ["Your note" (str/join " " (map str/trim note))]})))
     (when-not (seq asks)
       (let [hints (str/join "  " (concat (when latest ["RET transcript"]) ["n note"]
+                                         (when goal ["g goal"])
                                          (when (= :needs-attention sec-kw) ["u resume"])
                                          (if worker ["x cancel"] ["a archive"]) ["g? all keys"]))]
         (conj! items {:lines (wrap-item-line (str "  Keys: " hints) cols)
@@ -337,19 +359,22 @@
         (conj! items {:lines ["   …"] :kind :prose :depth 0 :indent 0 :s ["…" ""]})
         (doseq [it (md-doc-items (or final final-preview) 2 0 cols)]
           (conj! items it))))
-    (doseq [{aid :id :keys [text options recommended kind revision evidence-sha details evidence]} asks
+    (doseq [{aid :id :keys [text options recommended kind revision evidence-sha details evidence reversibility]} asks
             :let [ask-kind (or (some-> kind keyword) :question)
                   picked (get-in draft [:picks aid])
                   answer (get-in draft [:answers aid])
                   review? (= :review ask-kind)
+                  rev-tag (when reversibility (str " · " (name reversibility)))
                   head-l (str "** " aid " " text
-                              (when (not= :question ask-kind) (str "  [" (name ask-kind) "]")))]]
+                              (when (or (not= :question ask-kind) rev-tag)
+                                (str "  [" (name ask-kind) rev-tag "]")))]]
       (conj! items blank0)
       (conj! items {:lines (wrap-item-line head-l cols)
                     :kind :card :depth 1 :tone ask-kind
                     :s [(str aid) (str text)]})
       (when review?
-        (let [rev-text (str "revision " revision "  evidence " (subs (str evidence-sha "        ") 0 8))]
+        (let [rev-text (str "revision " revision "  evidence " (subs (str evidence-sha "        ") 0 8)
+                            (when gates-text (str "  gates: " gates-text)))]
           (conj! items {:lines (wrap-item-line (str "   " rev-text) cols)
                         :kind :prose :depth 1 :indent 0 :s [rev-text ""]})))
       (doseq [[i {oid :id label :label}] (map-indexed vector options)
@@ -357,7 +382,7 @@
                     pick? (and (some? picked) (= oid picked))
                     num (str (inc i) ".")
                     opt-l (str "   " num " " label
-                               (when rec? "  (recommended)")
+                               (when rec? "  ★ (recommended)")
                                (when pick? "  <- picked"))]]
         (conj! items {:lines (wrap-item-line opt-l cols)
                       :kind :option :depth 1 :recommended rec? :picked pick?
@@ -649,3 +674,275 @@
        (str/join " · " (for [{wid :id :keys [state started-at]} (workers-in-order workers)]
                           (str/join " " (remove nil? [(if (= id wid) (str "[" wid "]") wid)
                                                       (some-> state name) (day started-at)]))))))
+
+;; ---------------------------------------------------------------------------
+;; Agent Page views: MAP column, unified QUEUE column, Goal / Plan / Ready pages
+;; ---------------------------------------------------------------------------
+
+(defn- clip-str [s n]
+  (let [s (str/replace (str s) #"\s+" " ")
+        n (max 4 n)]
+    (if (> (count s) n) (str (subs s 0 (dec n)) "…") s)))
+
+(defn- goal-strip-str [strip]
+  (apply str (for [{:keys [state]} strip]
+               (case (some-> state keyword)
+                 :done "■"
+                 :running "■"
+                 :needs-you "?"
+                 :stopped "!"
+                 "□"))))
+
+(defn- item-state-glyph [st]
+  (case (some-> st keyword)
+    :done "✓"
+    :running "●"
+    :needs-you "?"
+    :stopped "!"
+    :ready "○"
+    :waiting "○"
+    "·"))
+
+(defn- item-state-tone [st]
+  (case (some-> st keyword)
+    :done :done
+    :running :working
+    :needs-you :on-you
+    :stopped :stuck
+    :ready :quiet
+    :waiting :quiet
+    :quiet))
+
+(defn map-lines
+  "Left MAP column from QUEUE: Desk status, active Goals with square progress
+  strips and expanded items for EXPANDED-GOAL, plus Loose and Closed counts."
+  [queue expanded-goal width]
+  (let [w (max 20 width)
+        desk (:desk queue)
+        desk-status (name (or (:status desk) :idle))
+        goals (filter #(= :active (some-> (:state %) keyword)) (:goals queue))
+        expanded (or expanded-goal (:id (first goals)))
+        counts (:counts queue)
+        rows (transient [])]
+    (conj! rows ["MAP" nil [:section-head "MAP" ""]])
+    (conj! rows [(str "◉ Desk " desk-status) {:kind :desk}
+                 {:id "Desk" :title desk-status :right "" :status (if (= "paused" desk-status) :stuck :working)}])
+    (conj! rows ["" nil nil])
+    (if (empty? goals)
+      (conj! rows ["  No active goals" nil [:calm "No active goals"]])
+      (doseq [{:keys [id title strip counts items]} goals
+              :let [note (cond (pos? (:stopped counts 0)) (str (:stopped counts) " stopped")
+                               (pos? (:needs-you counts 0)) (str (:needs-you counts) " needs you")
+                               (pos? (:running counts 0)) (str (:running counts) " running")
+                               (and (pos? (:total counts 0)) (= (:done counts 0) (:total counts 0))) "all done"
+                               :else (str (:ready counts 0) " ready"))
+                    tone (cond (pos? (:stopped counts 0)) :stuck
+                               (pos? (:needs-you counts 0)) :on-you
+                               (pos? (:running counts 0)) :working
+                               (and (pos? (:total counts 0)) (= (:done counts 0) (:total counts 0))) :done
+                               :else :quiet)]]
+        (conj! rows [(clip-str (str id " " title) w)
+                     {:kind :goal :id id}
+                     {:id id :title title :right note :status tone}])
+        (conj! rows [(clip-str (str "  " (goal-strip-str strip) " " note) w)
+                     {:kind :goal :id id}
+                     [:calm (str (goal-strip-str strip) " " note)]])
+        (when (= id expanded)
+          (doseq [{:keys [item-key title state after-keys thread] iid :id} items
+                  :let [ik (or item-key iid)
+                        after-s (when (seq after-keys) (str " after " (str/join " " after-keys)))
+                        line (clip-str (str "  " (item-state-glyph state) " " ik " " title after-s) w)]]
+            (conj! rows [line
+                         {:kind :item :id iid :thread thread :goal id :item-key ik}
+                         {:id ik :title (str title (or after-s "")) :right "" :status (item-state-tone state)}])))
+        (conj! rows ["" nil nil])))
+    (let [footer (str "Loose · " (:loose counts 0) "   Closed this week · " (:closed-this-week counts 0))]
+      (conj! rows [footer {:kind :loose} [:legend footer]]))
+    (let [xs (persistent! rows)]
+      {:lines (mapv first xs) :targets (mapv second xs) :doc (mapv #(nth % 2) xs)})))
+
+(defn- queue-row-line
+  [glyph label body right width]
+  (let [r (str right)
+        prefix (str glyph " " label " ")
+        bw (max 8 (- width (count prefix) (max 4 (count r)) 2))
+        body (clip-str body bw)]
+    (str prefix (format (str "%-" bw "s") body) " " (format (str "%" (max 4 (count r)) "s") r))))
+
+(defn queue-lines
+  "Middle QUEUE column from QUEUE: digest line, NEEDS YOU (or calm state),
+  RUNNING, READY TO START, DONE UNREAD, optional archived rows, and key hint.
+  Returns {:lines :ids :entries :doc}."
+  [queue width {:keys [age-fn show-archived archived-rows]}]
+  (let [w (max 34 width)
+        age-of (or age-fn (constantly ""))
+        {:keys [needs-you running ready done-unread calm? calm-line digest stewardship]} queue
+        rows (transient [])]
+    (when (seq digest)
+      (conj! rows [(clip-str (str "Desk: " digest) w) nil [:calm (str "Desk: " digest)]])
+      (conj! rows ["" nil nil]))
+    (conj! rows ["NEEDS YOU" nil [:section-head "NEEDS YOU" (str (count needs-you))]])
+    (if calm?
+      (conj! rows [(or calm-line "Nothing needs you.") nil [:calm (or calm-line "Nothing needs you.")]])
+      (doseq [{:keys [kind glyph label text title thread blocking-count gates updated-at] :as it} needs-you
+              :let [blk (when (pos? (or blocking-count 0)) (str " [blocks " blocking-count "]"))
+                    r-age (or (age-of updated-at) "")
+                    body (str (or text title) blk)
+                    tone (case (keyword kind) :trouble :stuck :on-you)
+                    entry-id (or thread (:id it))]]
+        (conj! rows [(queue-row-line (or glyph "?") (or label thread "loose") body r-age w)
+                     entry-id it
+                     {:id (or label thread "?") :title body :right r-age :status tone :unseen true}])
+        (when (seq gates)
+          (let [gs (str "  gates: " (format-gates gates))]
+            (conj! rows [(clip-str gs w) entry-id it [:calm gs]])))))
+    (when (seq running)
+      (conj! rows ["" nil nil])
+      (conj! rows ["RUNNING" nil [:section-head "RUNNING" (str (count running))]])
+      (doseq [{:keys [label title phase note updated-at thread] :as it} running
+              :let [r-age (or (age-of updated-at) "")
+                    body (str/join " · " (remove str/blank? [(when phase (name phase)) (or note title)]))]]
+        (conj! rows [(queue-row-line "●" (or label thread "loose") body r-age w)
+                     thread it
+                     {:id (or label thread) :title body :right r-age :status :working}])))
+    (when (seq ready)
+      (conj! rows ["" nil nil])
+      (conj! rows ["READY TO START" nil [:section-head "READY TO START" (str (count ready))]])
+      (doseq [{:keys [id label title by severity blocking-count] :as it} ready
+              :let [meta-r (str/join " · " (remove nil? [(when by (str "by " by))
+                                                         (some-> severity name)
+                                                         (when (pos? (or blocking-count 0)) (str "blocks " blocking-count))]))]]
+        (conj! rows [(queue-row-line "○" (or label "loose") title meta-r w)
+                     id it
+                     {:id (or label id) :title title :right meta-r :status :quiet}])))
+    (when (seq done-unread)
+      (conj! rows ["" nil nil])
+      (conj! rows ["DONE, UNREAD" nil [:section-head "DONE, UNREAD" (str (count done-unread))]])
+      (doseq [{:keys [label title landed updated-at thread] :as it} done-unread
+              :let [r-age (or (age-of updated-at) "")
+                    body (str title (when landed (str " · landed " (subs landed 0 (min 8 (count landed))))))]]
+        (conj! rows [(queue-row-line "✓" (or label thread "loose") body r-age w)
+                     thread it
+                     {:id (or label thread) :title body :right r-age :status :done :unseen true}])))
+    (when (seq stewardship)
+      (conj! rows ["" nil nil])
+      (conj! rows ["STEWARDSHIP" nil [:section-head "STEWARDSHIP" (str (count stewardship))]])
+      (doseq [{:keys [text thread]} (take 4 stewardship)]
+        (conj! rows [(clip-str (str "  ! " text) w) thread nil [:calm (str "! " text)]])))
+    (when (seq archived-rows)
+      (conj! rows ["" nil nil])
+      (conj! rows [(str "  " (if show-archived "▾" "▸") " " (count archived-rows) " archived")
+                   :archived nil [:archived (count archived-rows) show-archived]])
+      (when show-archived
+        (doseq [r archived-rows]
+          (conj! rows [(row-line r w) (:id r) {:kind :archived :thread (:id r)} (row-doc r)]))))
+    (let [legend "j/k move · h/l cols · 1-9 pick · s send · A approve · a accept · g goal · ? keys"]
+      (conj! rows ["" nil nil])
+      (conj! rows [legend nil nil [:legend legend]]))
+    (let [xs (persistent! rows)]
+      {:lines (mapv first xs)
+       :ids (mapv second xs)
+       :entries (mapv #(nth % 2) xs)
+       :doc (mapv #(nth % 3) xs)})))
+
+(defn- pack-doc-items [items]
+  (loop [[it & more] items i 0 ls (transient []) out (transient [])]
+    (if (nil? it)
+      {:lines (persistent! ls) :items (persistent! out)}
+      (let [n (count (:lines it))]
+        (recur more (+ i n)
+               (reduce conj! ls (:lines it))
+               (conj! out (assoc (dissoc it :lines) :start i :end (+ i n))))))))
+
+(defn goal-doc-page
+  "Right-column Goal view: header, Done when, NOW / NEXT / LATER topological
+  waves computed from :after, and LOG."
+  [goal cols]
+  (if-not goal
+    (pack-doc-items [{:lines ["No goal selected."] :kind :prose :depth 0 :indent 0 :s ["No goal selected." ""]}])
+    (let [{:keys [id title done-when moving-summary waves log state]} goal
+          blank0 {:lines [""] :kind :blank :depth 0}
+          items (transient [])]
+      (conj! items {:lines (wrap-item-line (str "* GOAL " id " " title "  " moving-summary) cols)
+                    :kind :heading :depth 0 :tone (if (= :closed (keyword state)) :archived :working)
+                    :s [(str id " " title) (or moving-summary "") ""]})
+      (when done-when
+        (conj! items {:lines (wrap-item-line (str "  Done when: " done-when) cols)
+                      :kind :kv :depth 0 :s ["Done when" done-when]}))
+      (doseq [[wkey wlabel] [[:now "NOW"] [:next "NEXT"] [:later "LATER"]]
+              :let [xs (get waves wkey)]
+              :when (seq xs)]
+        (conj! items blank0)
+        (conj! items {:lines [(str "** " wlabel)] :kind :section :depth 0 :indent 0 :s [wlabel (str (count xs))]})
+        (doseq [{:keys [item-key title state after-keys landed] iid :id} xs
+                :let [ik (or item-key iid)
+                      after-s (when (seq after-keys) (str "  after " (str/join ", " after-keys)))
+                      land-s (when landed (str " · landed " (subs landed 0 (min 8 (count landed)))))
+                      line (str "   " (item-state-glyph state) " " ik " " title land-s after-s)]]
+          (conj! items {:lines (wrap-item-line line cols)
+                        :kind :prose :depth 0 :indent 0 :tone (item-state-tone state)
+                        :s [(str (item-state-glyph state) " " ik " " title land-s (or after-s "")) ""]})))
+      (conj! items blank0)
+      (conj! items {:lines ["** LOG"] :kind :section :depth 0 :indent 0 :s ["LOG" (str (count log))]})
+      (if (empty? log)
+        (conj! items {:lines ["   nothing yet"] :kind :prose :depth 0 :indent 0 :s ["nothing yet" ""]})
+        (doseq [{:keys [text]} (take-last 12 log)]
+          (conj! items {:lines (wrap-item-line (str "   " text) cols)
+                        :kind :prose :depth 0 :indent 0 :s [(str text) ""]})))
+      (conj! items blank0)
+      (conj! items {:lines (wrap-item-line "  Keys: h/l columns  j/k move  g back to thread  ? keys" cols)
+                    :kind :legend :depth 0 :s ["h/l columns  j/k move  g back to thread  ? keys"]})
+      (pack-doc-items (persistent! items)))))
+
+(defn plan-doc-page
+  "Right-column view for a Desk Goal-Plan proposal (accept / edit / defer)."
+  [plan cols]
+  (let [{:keys [id title done-when items goal]} plan
+        ready-n (count (filter #(empty? (:after %)) items))
+        blank0 {:lines [""] :kind :blank :depth 0}
+        out (transient [])]
+    (conj! out {:lines (wrap-item-line (str "* PLAN " id " " title "  " (count items) " items · " ready-n " ready") cols)
+                :kind :heading :depth 0 :tone :on-you
+                :s [(str "Plan " id " · " (or goal title)) (str (count items) " items · " ready-n " can start now") ""]})
+    (when done-when
+      (conj! out {:lines (wrap-item-line (str "  Done when: " done-when) cols)
+                  :kind :kv :depth 0 :s ["Done when" done-when]}))
+    (conj! out blank0)
+    (doseq [{:keys [ref title after needs-call]} items
+            :let [tag (cond needs-call "needs your call"
+                            (seq after) (str "after " (str/join ", " after))
+                            :else "ready")
+                  line (str "  " ref "  " title "  [" tag "]")]]
+      (conj! out {:lines (wrap-item-line line cols)
+                  :kind :prose :depth 0 :indent 0 :s [line ""]}))
+    (conj! out blank0)
+    (conj! out {:lines (wrap-item-line (str "  Keys: a accept and start " ready-n "  e edit  d not now") cols)
+                :kind :legend :depth 0 :s [(str "a accept and start " ready-n "  e edit  d not now")]})
+    (pack-doc-items (persistent! out))))
+
+(defn ready-doc-page
+  "Right-column view for an unstarted Ready-to-start item (proposed follow-up)."
+  [item cols]
+  (let [{:keys [id label title why brief severity by evidence blocks goal]} item
+        blank0 {:lines [""] :kind :blank :depth 0}
+        out (transient [])]
+    (conj! out {:lines (wrap-item-line (str "* READY " label " " title "  [" (name (or severity :medium)) "]") cols)
+                :kind :heading :depth 0 :tone :quiet
+                :s [(str label " · " title) (str (name (or severity :medium)) (when by (str " · filed by " by))) ""]})
+    (when why
+      (conj! out {:lines (wrap-item-line (str "  Why: " why) cols)
+                  :kind :kv :depth 0 :s ["Why" why]}))
+    (conj! out {:lines (wrap-item-line (str "  Links: waits on nothing"
+                                            (when (seq blocks) (str " · blocks " (str/join ", " blocks)))) cols)
+                :kind :kv :depth 0 :s ["Links" (str "waits on nothing" (when (seq blocks) (str " · blocks " (str/join ", " blocks))))]})
+    (when-not (str/blank? brief)
+      (conj! out blank0)
+      (doseq [it (md-doc-items brief 2 0 cols)] (conj! out it)))
+    (when evidence
+      (conj! out {:lines (wrap-item-line (str "  Evidence: " evidence) cols)
+                  :kind :kv :depth 0 :s ["Evidence" evidence]}))
+    (conj! out blank0)
+    (let [hints (str/join "  " (remove nil? ["a accept and start" "d defer" "x dismiss" (when goal "g goal")]))]
+      (conj! out {:lines (wrap-item-line (str "  Keys: " hints) cols)
+                  :kind :legend :depth 0 :s [hints]}))
+    (pack-doc-items (persistent! out))))

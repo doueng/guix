@@ -83,6 +83,8 @@
                       (cond (nil? x) (block :blank i {})
                             (map? x) (row-block i x)
                             (= :legend (first x)) (block :legend i {} (second x))
+                            (= :section-head (first x)) (block :section i {} (second x) (or (nth x 2 nil) ""))
+                            (= :calm (first x)) (block :prose i {:tone :quiet} (second x) "")
                             (= :archived (first x)) (let [[_ n open?] x]
                                                       (block :section i {:flags (if open? 0 flag-folded)} (str n " archived")))))
                     shown)))

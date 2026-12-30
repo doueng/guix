@@ -45,9 +45,15 @@
           (throw (ex-info "Inbox state lock unavailable" {:error :busy})))))))
 
 (defn select!
-  "Record that the Inbox cursor is on thread ID, and on ASK when given, for voice."
-  [id & [ask]]
-  (with-state-lock! #(save-client-state! (assoc (client-state) :selected (cond-> {:thread id :at (System/currentTimeMillis)} ask (assoc :ask ask))))))
+  "Record that the Inbox cursor is on thread ID (and ASK / GOAL / WORKER / KIND
+  when given), for voice and the Cmd+I popup."
+  [id & [ask extra]]
+  (with-state-lock!
+    #(save-client-state!
+      (assoc (client-state) :selected
+             (cond-> (merge {:at (System/currentTimeMillis)} (when (map? extra) extra))
+               id (assoc :thread id)
+               ask (assoc :ask ask))))))
 
 (defn- call! [request]
   (let [{:keys [ok error message data]} (client/call! request)]
