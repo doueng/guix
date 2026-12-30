@@ -10,7 +10,6 @@
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [varv.props :as props]
-            [varv.proofroom :as proofroom]
             [varv.super :as super]
             [varv.super.client :as client]
             [varv.super.model :as model]
@@ -316,21 +315,22 @@
                      (pr-str {:type :attest :phase :implement :visit 1
                               :results [{:kind :command :cmd "check" :pass? true}
                                         {:kind :artifact :file "verify.md" :pass? true}]}) "\n"))
-          (binding [workflow/*state-root* wf-root]
-            (let [gs (workflow/gate-summary "run-gates-1")]
-              (is (= [{:name "check" :status :pass}
-                      {:name "verify" :status :pass}
-                      {:name "review" :status :unknown}]
-                     gs))
-              (is (= "check ✓ verify ✓ review ?" (workflow/format-gates gs))))
-            (is (nil? (workflow/gate-summary "missing-run"))))))
+          (let [gs (workflow/gate-summary wf-root "run-gates-1")]
+            (is (= [{:name "check" :status :pass}
+                    {:name "verify" :status :pass}
+                    {:name "review" :status :unknown}]
+                   gs))
+            (is (= "check ✓ verify ✓ review ?" (workflow/format-gates gs))))
+          (is (nil? (workflow/gate-summary wf-root "missing-run")))))
 
-      (testing "Phone state endpoint reads the same canonical queue with calm line and counts"
-        (let [pr-res (req :get "/api/proofroom/state")
-              pd (parse pr-res)]
-          (is (= 200 (:status pr-res)))
-          (is (map? (:queue pd)))
-          (is (number? (get-in pd [:reentry :working])))))
+      (testing "Web/phone root serves unified Agent Page app and /api/super/queue serves canonical queue"
+        (let [root-res (req :get "/")
+              q-res (req :get "/api/super/queue")
+              qd (parse q-res)]
+          (is (= 200 (:status root-res)))
+          (is (= 200 (:status q-res)))
+          (is (map? (:counts qd)))
+          (is (number? (get-in qd [:counts :running])))))
       (finally
-        ((:stop! srv))
+        (super/stop! srv)
         (fs/delete-tree tmp)))))

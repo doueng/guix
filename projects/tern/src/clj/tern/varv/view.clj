@@ -779,11 +779,11 @@
         {:keys [needs-you running ready done-unread calm? calm-line digest stewardship]} queue
         rows (transient [])]
     (when (seq digest)
-      (conj! rows [(clip-str (str "Desk: " digest) w) nil [:calm (str "Desk: " digest)]])
-      (conj! rows ["" nil nil]))
-    (conj! rows ["NEEDS YOU" nil [:section-head "NEEDS YOU" (str (count needs-you))]])
+      (conj! rows [(clip-str (str "Desk: " digest) w) nil nil [:calm (str "Desk: " digest)]])
+      (conj! rows ["" nil nil nil]))
+    (conj! rows ["NEEDS YOU" nil nil [:section-head "NEEDS YOU" (str (count needs-you))]])
     (if calm?
-      (conj! rows [(or calm-line "Nothing needs you.") nil [:calm (or calm-line "Nothing needs you.")]])
+      (conj! rows [(or calm-line "Nothing needs you.") nil nil [:calm (or calm-line "Nothing needs you.")]])
       (doseq [{:keys [kind glyph label text title thread blocking-count gates updated-at] :as it} needs-you
               :let [blk (when (pos? (or blocking-count 0)) (str " [blocks " blocking-count "]"))
                     r-age (or (age-of updated-at) "")
@@ -797,8 +797,8 @@
           (let [gs (str "  gates: " (format-gates gates))]
             (conj! rows [(clip-str gs w) entry-id it [:calm gs]])))))
     (when (seq running)
-      (conj! rows ["" nil nil])
-      (conj! rows ["RUNNING" nil [:section-head "RUNNING" (str (count running))]])
+      (conj! rows ["" nil nil nil])
+      (conj! rows ["RUNNING" nil nil [:section-head "RUNNING" (str (count running))]])
       (doseq [{:keys [label title phase note updated-at thread] :as it} running
               :let [r-age (or (age-of updated-at) "")
                     body (str/join " · " (remove str/blank? [(when phase (name phase)) (or note title)]))]]
@@ -806,8 +806,8 @@
                      thread it
                      {:id (or label thread) :title body :right r-age :status :working}])))
     (when (seq ready)
-      (conj! rows ["" nil nil])
-      (conj! rows ["READY TO START" nil [:section-head "READY TO START" (str (count ready))]])
+      (conj! rows ["" nil nil nil])
+      (conj! rows ["READY TO START" nil nil [:section-head "READY TO START" (str (count ready))]])
       (doseq [{:keys [id label title by severity blocking-count] :as it} ready
               :let [meta-r (str/join " · " (remove nil? [(when by (str "by " by))
                                                          (some-> severity name)
@@ -816,8 +816,8 @@
                      id it
                      {:id (or label id) :title title :right meta-r :status :quiet}])))
     (when (seq done-unread)
-      (conj! rows ["" nil nil])
-      (conj! rows ["DONE, UNREAD" nil [:section-head "DONE, UNREAD" (str (count done-unread))]])
+      (conj! rows ["" nil nil nil])
+      (conj! rows ["DONE, UNREAD" nil nil [:section-head "DONE, UNREAD" (str (count done-unread))]])
       (doseq [{:keys [label title landed updated-at thread] :as it} done-unread
               :let [r-age (or (age-of updated-at) "")
                     body (str title (when landed (str " · landed " (subs landed 0 (min 8 (count landed))))))]]
@@ -825,19 +825,19 @@
                      thread it
                      {:id (or label thread) :title body :right r-age :status :done :unseen true}])))
     (when (seq stewardship)
-      (conj! rows ["" nil nil])
-      (conj! rows ["STEWARDSHIP" nil [:section-head "STEWARDSHIP" (str (count stewardship))]])
+      (conj! rows ["" nil nil nil])
+      (conj! rows ["STEWARDSHIP" nil nil [:section-head "STEWARDSHIP" (str (count stewardship))]])
       (doseq [{:keys [text thread]} (take 4 stewardship)]
         (conj! rows [(clip-str (str "  ! " text) w) thread nil [:calm (str "! " text)]])))
     (when (seq archived-rows)
-      (conj! rows ["" nil nil])
+      (conj! rows ["" nil nil nil])
       (conj! rows [(str "  " (if show-archived "▾" "▸") " " (count archived-rows) " archived")
                    :archived nil [:archived (count archived-rows) show-archived]])
       (when show-archived
         (doseq [r archived-rows]
           (conj! rows [(row-line r w) (:id r) {:kind :archived :thread (:id r)} (row-doc r)]))))
     (let [legend "j/k move · h/l cols · 1-9 pick · s send · A approve · a accept · g goal · ? keys"]
-      (conj! rows ["" nil nil])
+      (conj! rows ["" nil nil nil])
       (conj! rows [legend nil nil [:legend legend]]))
     (let [xs (persistent! rows)]
       {:lines (mapv first xs)

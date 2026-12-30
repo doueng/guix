@@ -427,36 +427,38 @@
       (catch Exception _ nil))))
 
 (defn gate-summary
-  "Real gate results recorded in wf run ID's journal.edn:
+  "Real gate results recorded in wf run ID's journal.edn under ROOT (default state-root):
     [{:name \"check\" :status :pass|:fail|:unknown}
      {:name \"verify\" :status :pass|:fail|:unknown}
      {:name \"review\" :status :pass|:fail|:unknown}]
   Never inferred from prose. Returns nil when ID is nil or its journal is missing."
-  [id]
-  (when id
-    (try
-      (when (fs/exists? (journal-file id))
-        (let [events (read-journal id)
-              results (mapcat :results (filter #(= :attest (:type %)) events))
-              verdicts (filter #(= :verdict (:type %)) events)
-              last-of (fn [pred] (last (filter pred results)))
-              gate-status (fn [g]
-                            (cond (nil? g) :unknown
-                                  (:pass? g) :pass
-                                  (:pending? g) :unknown
-                                  :else :fail))
-              chk (gate-status (last-of #(= :command (:kind %))))
-              vfy (gate-status (last-of #(= :artifact (:kind %))))
-              rev (let [v (last verdicts)
-                        gv (last-of #(= :verdict (:kind %)))]
-                    (cond (= :pass (:verdict v)) :pass
-                          (= :fail (:verdict v)) :fail
-                          gv (gate-status gv)
-                          :else :unknown))]
-          [{:name "check" :status chk}
-           {:name "verify" :status vfy}
-           {:name "review" :status rev}]))
-      (catch Exception _ nil))))
+  ([id] (gate-summary (state-root) id))
+  ([root id]
+   (when (and root id)
+     (try
+       (let [jf (str (fs/path root id "journal.edn"))]
+         (when (fs/exists? jf)
+           (let [events (mapv edn/read-string (remove str/blank? (str/split-lines (slurp jf))))
+                 results (mapcat :results (filter #(= :attest (:type %)) events))
+                 verdicts (filter #(= :verdict (:type %)) events)
+                 last-of (fn [pred] (last (filter pred results)))
+                 gate-status (fn [g]
+                               (cond (nil? g) :unknown
+                                     (:pass? g) :pass
+                                     (:pending? g) :unknown
+                                     :else :fail))
+                 chk (gate-status (last-of #(= :command (:kind %))))
+                 vfy (gate-status (last-of #(= :artifact (:kind %))))
+                 rev (let [v (last verdicts)
+                           gv (last-of #(= :verdict (:kind %)))]
+                       (cond (= :pass (:verdict v)) :pass
+                             (= :fail (:verdict v)) :fail
+                             gv (gate-status gv)
+                             :else :unknown))]
+             [{:name "check" :status chk}
+              {:name "verify" :status vfy}
+              {:name "review" :status rev}])))
+       (catch Exception _ nil)))))
 
 (defn format-gates
   "Compact one-line display of GATES from `gate-summary`, e.g. 'check ✓ verify ✓ review ?'

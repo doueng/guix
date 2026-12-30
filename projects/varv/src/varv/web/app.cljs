@@ -816,21 +816,80 @@
            [:button {:type "button" :disabled busy :on {:click #(post-followups-batch! fu-ids "dismiss" {})}}
             "Dismiss all"]])))
 
-(defn- ask-item [selected {:keys [id thread text item]}]
-  [:a.row {:replicant/key id :href (str "#" thread) :class (when (= thread selected) "sel")
-           :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}}
-   [:span.g.on-you "●"]
-   [:span.id thread]
-   [:span.t text]
-   [:span.age (if (:stopped item) "stopped" id)]])
+(defn- post-plan!
+  [id verb body]
+  (swap! state update :busy-super conj id)
+  (-> (request (str "/api/super/plans/" id "/" verb)
+               {:method "POST" :headers {"Content-Type" "application/json"}
+                :body (js/JSON.stringify (clj->js (assoc body :id (str "p-" (random-uuid)))))})
+      (.then (fn [_] (sync-inbox! {:force? true})))
+      (.catch (fn [e] (swap! state assoc :inbox-error (.-message e))))
+      (.finally (fn [] (swap! state update :busy-super disj id)))))
+
+(defn- format-gates [gates]
+  (when (seq gates)
+    (str/join " · " (for [{:keys [name status]} gates]
+                      (str name " " (case (clojure.core/name (or status :unknown)) "pass" "✓" "fail" "✗" "?"))))))
+
+(defn- queue-trouble-item
+  [{:keys [busy-super]} selected {:keys [id thread label text resumable? blocking-count]}]
+  (let [busy (contains? busy-super thread)]
+    [:div.fu {:replicant/key id}
+     [:div.fh
+      [:span.g.stuck "!"]
+      [:a {:href (str "#" thread) :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}}
+       [:span.id (if (and label (not= "loose" label)) label thread)]
+       " " [:span.t text]]
+      (when (pos? (or blocking-count 0))
+        [:span.vtag (str "holding up " blocking-count)])]
+     (when resumable?
+       [:div.acts
+        [:button {:type "button" :disabled busy
+                  :on {:click #(post-super! thread "resume" {:id (str "r-" (random-uuid))})}}
+         "Resume"]])]))
+
+(defn- queue-plan-item
+  [{:keys [busy-super]} {:keys [id title text item]}]
+  (let [busy (contains? busy-super id)
+        ready-n (count (filter #(empty? (:after %)) (:items item)))]
+    [:div.fu {:replicant/key id}
+     [:div.fh
+      [:span.g.on-you "◈"]
+      [:span.id id]
+      [:span.t (or text title)]]
+     (when-let [dw (:done-when item)] [:div.fm (str "Done when: " dw)])
+     [:div.acts
+      [:button {:type "button" :disabled busy :on {:click #(post-plan! id "accept" {})}}
+       (str "Accept & start " ready-n)]
+      [:button {:type "button" :disabled busy :on {:click #(post-plan! id "dismiss" {:reason "Not now"})}}
+       "Not now"]]]))
+
+(defn- ask-item [selected {:keys [id thread text item label blocking-count gates]}]
+  (let [gs (format-gates gates)]
+    [:a.row {:replicant/key id :href (str "#" thread) :class (when (= thread selected) "sel")
+             :on {:click (fn [e] (.preventDefault e) (go! (str "#" thread)))}}
+     [:span.g.on-you (if (= "review" (clojure.core/name (or (:kind item) :question))) "◆" "?")]
+     [:span.id (if (and label (not= "loose" label)) label thread)]
+     [:span.t text
+      (when (pos? (or blocking-count 0)) [:span.vtag (str "holding up " blocking-count)])
+      (when gs [:span.model (str " · gates: " gs)])]
+     [:span.age (if (:stopped item) "stopped" id)]]))
 
 (defn- needs-you-view
   [s items selected]
-  (when (seq items)
-    [:div.needs-you {:replicant/key "needs-you"}
-     (batch-bar s items false)
-     (for [it items]
-       (if (= "followup" (name (:kind it))) (followup-item s it) (ask-item selected it)))]))
+  (let [q-ny (get-in s [:inbox :queue :needs-you])
+        troubles (filter #(= "trouble" (clojure.core/name (:kind %))) q-ny)
+        plans (filter #(= "plan" (clojure.core/name (:kind %))) q-ny)
+        q-asks (into {} (for [a q-ny :when (= "ask" (clojure.core/name (:kind a)))] [(:id a) a]))]
+    (when (or (seq troubles) (seq plans) (seq items))
+      [:div.needs-you {:replicant/key "needs-you"}
+       (batch-bar s items false)
+       (for [tr troubles] (queue-trouble-item s selected tr))
+       (for [pl plans] (queue-plan-item s pl))
+       (for [it items]
+         (if (= "followup" (clojure.core/name (:kind it)))
+           (followup-item s it)
+           (ask-item selected (merge (get q-asks (:id it)) it))))])))
 
 (defn- backlog-view
   [s items]
@@ -1020,9 +1079,6 @@
            [:a.sheet-row (assoc (place-link view) :replicant/key label)
             [:b label] [:span note]])]])
      [:nav.dock {:aria-label "Views"}
-      ;; Proofroom is a page of its own at /, with this same dock under it.
-      [:a.dock-tab {:href "/" :replicant/key "Proofroom"}
-       (icon [[:path {:d "M9 12l2 2 4-4"}] [:rect {:x 3 :y 4 :width 18 :height 16 :rx 2}]]) "Proofroom"]
       (tab :inbox "Inbox" [[:path {:d "M22 12h-6l-2 3h-4l-2-3H2"}] [:path {:d "M5.5 5 2 12v7h20v-7l-3.5-7z"}]])
       (for [{:keys [view label icon]} main] (tab view label icon))
       [:button.dock-tab {:type "button" :aria-expanded (str (= :more sheet))
@@ -1034,6 +1090,7 @@
   (let [f (:filter s "all")
         items (:needs-you inbox)
         backlog (:backlog inbox)
+        q (:queue inbox)
         shown (shown-sections s)
         selected (open-thread s)]
     [:section.list
@@ -1045,11 +1102,13 @@
      [:div.chips (chip f "all" "All") (chip f "you" "Needs you") (chip f "backlog" "Backlog") (chip f "archived" "Archived")
       (let [n (get-in s [:vents :open] 0)]
         (when (or (pos? n) (= f "vents")) (chip f "vents" (if (pos? n) (list "Vents " [:span.vcount n]) "Vents"))))]
+     (when-let [d (:digest q)] [:p.paused (str "Desk: " d)])
      (when-let [l (get-in inbox [:router :line])] [:p.paused l])
      (cond inbox-error [:p.empty inbox-error]
            (nil? inbox) [:p.empty "Loading"]
            (and (= f "backlog") (empty? backlog)) [:p.empty "Nothing in backlog"]
-           (and (not (#{"backlog" "vents"} f)) (empty? shown) (empty? items)) [:p.empty (if (= f "you") "Nothing needs you" "No threads")])
+           (and (= f "you") (empty? items)) [:p.empty (or (:calm-line q) "Nothing needs you")]
+           (and (not (#{"backlog" "vents"} f)) (empty? shown) (empty? items)) [:p.empty (or (:calm-line q) "No threads")])
      (when (= f "backlog") (backlog-view s backlog))
      (when (= f "vents") (vents-view s))
      (when (#{"all" "you"} f) (needs-you-view s items selected))

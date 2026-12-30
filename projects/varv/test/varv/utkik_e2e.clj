@@ -141,7 +141,7 @@
     ((:send! d) "Emulation.setTouchEmulationEnabled" {:enabled true :maxTouchPoints 5})
     ((:go d) (str "http://127.0.0.1:" port "/"))
     (check! "with the Router off the page opens on unified Inbox (utkik)" (wait! "document.querySelector('.uk-section') !== null && document.querySelector('.lh h1').textContent === 'Inbox'"))
-    (check! "the dock has Inbox and no separate Utkik or Router" (= ["Proofroom" "Inbox" "Term" "Docs" "More"] (ev dock)))
+    (check! "the dock has Inbox and no separate Utkik or Router" (= ["Inbox" "Term" "Docs" "More"] (ev dock)))
     (check! "the dock's Inbox is lit" (= "Inbox" (ev "document.querySelector('.dock-tab[aria-current]').textContent")))
     ((:shot d) (str (fs/path shots "7-cutover.png")))
     (ev "(location.hash = '#router', true)")

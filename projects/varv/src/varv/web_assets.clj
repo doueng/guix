@@ -17,10 +17,6 @@
   "Each file the page loads, by its path, with its content type."
   {"/style.css" ["style.css" "text/css"]
    "/phone.css" ["phone.css" "text/css"]
-   "/proofroom" ["proofroom.html" "text/html"]
-   "/proofroom.css" ["proofroom.css" "text/css"]
-   "/proofroom.js" ["proofroom.js" "text/javascript"]
-   "/proofroom_safety.wasm" ["proofroom_safety.wasm" "application/wasm"]
    "/scittle.js" ["scittle.js" "text/javascript"]
    "/scittle.replicant.js" ["scittle.replicant.js" "text/javascript"]
    "/highlights.js" ["highlights.js" "text/javascript"]
@@ -111,26 +107,14 @@
         (str/replace "<!-- boot -->" (str "<script>" boot-script "</script>"))
         (str/replace #"(?s)<!-- scittle -->.*<!-- /scittle -->" (str/re-quote-replacement inline)))))
 
-(defn- versioned-html
-  [file etags]
-  (let [html (String. ^bytes (resource-bytes file) "UTF-8")
-        versioned (fn [path] (if-let [tag (etags path)]
-                               (str path "?v=" (str/replace tag "\"" ""))
-                               path))]
-    (str/replace html #"(href|src)=\"(/[^\"?]+\.(?:css|js|cljs|cljc|svg|webmanifest))\""
-                 (fn [[_ attr path]] (str attr "=\"" (versioned path) "\"")))))
-
 (defn- build []
   (let [by-path (into {} (for [[path [file type]] files] [path (entry (resource-bytes file) type)]))
         etags (into {} (for [[path e] by-path] [path (:etag e)]))
-        legacy-index (index-html etags)
-        proofroom (versioned-html "proofroom.html" etags)
-        proofroom-entry (entry (.getBytes ^String proofroom "UTF-8") "text/html")
-        legacy-entry (entry (.getBytes ^String legacy-index "UTF-8") "text/html")]
+        page (index-html etags)
+        page-entry (entry (.getBytes ^String page "UTF-8") "text/html")]
     (assoc by-path
-           "/" proofroom-entry
-           "/proofroom" proofroom-entry
-           "/ops" legacy-entry)))
+           "/" page-entry
+           "/ops" page-entry)))
 
 (def ^:private built (delay (build)))
 

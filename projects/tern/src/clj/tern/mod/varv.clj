@@ -1524,22 +1524,16 @@
   (boolean (re-find #"^(?:T|t)\d+(?:[\s,:;.-]|$)" (str/trim (str text)))))
 
 (defn capture!
-  "Hand TEXT to the controller itself, as the phone's Proofroom page does:
-  a new thread with a Worker on it, or, with THREAD, a message to that
-  thread's Worker. A varv model in OPTS is passed on; utkik's other overrides
-  mean nothing here."
-  [text thread opts]
-  (load-varv!)
-  (let [dir ((requiring-resolve 'varv.super.client/super-dir))
-        model (when (= :varv (:provider opts)) (:model opts))
-        {:keys [ok error message]} ((requiring-resolve 'varv.proofroom/capture!)
-                                    dir (cond-> {:text text}
-                                          thread (assoc :thread thread)
-                                          model (assoc :model (str model))))]
-    (when error
-      (throw (ex-info (str (name error) (when message (str ": " message))) {:error error})))
-    (cond-> {:to :varv :thread (:thread ok)}
-      (:warning ok) (assoc :warning (:warning ok)))))
+  "Hand TEXT directly to the controller via :capture! when utkik/Desk is not
+  running: steers THREAD if named, else files a Loose proposed item in Ready
+  to start so capture works even with the Desk off."
+  [text thread _opts]
+  (let [r (call! {:command :capture!
+                  :args {:text (if thread (str thread " " text) text)
+                         :origin :popup}})]
+    (cond-> {:to :varv}
+      (:thread r) (assoc :thread (:thread r))
+      (:followup r) (assoc :followup (:followup r)))))
 
 (def ^:dynamic *capture*
   "What takes a request when utkik cannot: `capture!`, unless bound."

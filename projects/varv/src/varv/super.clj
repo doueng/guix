@@ -579,13 +579,14 @@
     vent))
 
 (defn- gates-by-worker
-  [st]
-  (into {}
-        (keep (fn [[wid w]]
-                (when-let [run (:wf-run w)]
-                  (when-let [g (workflow/gate-summary run)]
-                    [wid g]))))
-        (:workers st)))
+  [c st]
+  (let [root (or (:wf-root c) (workflow/state-root))]
+    (into {}
+          (keep (fn [[wid w]]
+                  (when-let [run (:wf-run w)]
+                    (when-let [g (workflow/gate-summary root run)]
+                      [wid g]))))
+          (:workers st))))
 
 (defn- read-command
   [{:keys [db state] :as c} {:keys [command args]}]
@@ -601,7 +602,7 @@
                   ;; ends in between would pass off an old message as the report.
                   (let [ws (of :workers :generation)
                         latest-w (or (some #(when (= (:worker t) (:id %)) %) ws) (last ws))
-                        gates (when-let [run (:wf-run latest-w)] (workflow/gate-summary run))
+                        gates (when-let [run (:wf-run latest-w)] (workflow/gate-summary (or (:wf-root c) (workflow/state-root)) run))
                         now ((:now c))
                         pol (policy c)]
                     (cond-> (assoc (with-final c st true (with-writing c st t))
@@ -617,7 +618,7 @@
       :ready (model/ready-view st ((:now c)) (policy c))
       :plans (vec (sort-by :seq (vals (:plans st))))
       :queue (model/queue st ((:now c)) {:policy (policy c)
-                                         :gates-by-worker (gates-by-worker st)
+                                         :gates-by-worker (gates-by-worker c st)
                                          :since (:since args)})
       :events (locking db (store/events db (or (:after args) 0) (:thread args)))
       :cursor (locking db (store/last-seq db))
@@ -650,7 +651,7 @@
                                 base)
                       backlog (let [b (model/backlog-followups st now)]
                                 (if only (filterv (comp only :thread) b) b))
-                      q (model/queue st now {:policy pol :gates-by-worker (gates-by-worker st)})]
+                      q (model/queue st now {:policy pol :gates-by-worker (gates-by-worker c st)})]
                   (cond-> {:sections (sections-with-final c st trimmed (:final args))
                            :badge (model/badge sections)
                            :needs-you (model/needs-you sections)

@@ -11,7 +11,6 @@
             [varv.jj :as jj]
             [varv.kaj :as kaj]
             [varv.machine :as machine]
-            [varv.proofroom :as proofroom]
             [varv.queue :as queue]
             [varv.super.client :as super]
             [varv.super.host :as host]
@@ -758,11 +757,52 @@
 
 (defn- super-api
   [dir {:keys [uri request-method] :as request}]
-  (let [[_ id verb] (re-matches #"/api/super/threads/(T\d+)(?:/(reply|approve|dismiss|archive|read|draft|discard-draft))?" uri)
+  (let [[_ id verb] (re-matches #"/api/super/threads/(T\d+)(?:/(reply|approve|dismiss|archive|read|draft|discard-draft|resume))?" uri)
+        [_ goal-id] (re-matches #"/api/super/goals/(G\d+)" uri)
+        [_ plan-id plan-verb] (re-matches #"/api/super/plans/(P\d+)/(accept|edit|dismiss)" uri)
         body (when (= :post request-method)
                (try (json/parse-string (slurp (:body request)) true) (catch Exception _ ::bad)))]
     (cond (= uri "/api/super/stream")
           (if (= :get request-method) (stream dir request) (json-response 405 {:error "Method not allowed"}))
+          (and (= uri "/api/super/queue") (= :get request-method))
+          (when-super-up #(super-call dir {:command :queue} 200))
+          (and (= uri "/api/super/goals") (= :get request-method))
+          (when-super-up #(super-call dir {:command :goals} 200))
+          (and (= uri "/api/super/goals") (= :post request-method))
+          (cond (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+                (= ::bad body) (json-response 400 {:error "Bad JSON"})
+                (str/blank? (str (:title body))) (json-response 400 {:error "Goal needs a title"})
+                :else (when-super-up #(super-call dir {:command :goal! :id (:id body)
+                                                       :args (cond-> {:title (str/trim (str (:title body)))}
+                                                               (not (str/blank? (str (:done-when body))))
+                                                               (assoc :done-when (str/trim (str (:done-when body)))))}
+                                                  201)))
+          (and goal-id (= :get request-method))
+          (when-super-up
+           #(let [g (super/call! dir {:command :goal :args {:id goal-id}})]
+              (if (nil? (:ok g)) (json-response 404 {:error "No such goal"}) (json-response 200 (:ok g)))))
+          plan-id
+          (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+                (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+                (= ::bad body) (json-response 400 {:error "Bad JSON"})
+                :else (when-super-up
+                       #(super-call dir {:command (case plan-verb
+                                                    "accept" :accept-plan!
+                                                    "edit" :edit-plan!
+                                                    "dismiss" :dismiss-plan!)
+                                         :id (:id body)
+                                         :args (merge {:id plan-id} (dissoc body :id))}
+                                    202)))
+          (= uri "/api/super/capture")
+          (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
+                (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
+                (= ::bad body) (json-response 400 {:error "Bad JSON"})
+                (str/blank? (str (:text body))) (json-response 400 {:error "Empty capture"})
+                (> (count (str (:text body))) max-text) (json-response 413 {:error "Message too long"})
+                :else (when-super-up #(super-call dir {:command :capture! :id (:id body)
+                                                       :args (cond-> {:text (str/trim (str (:text body))) :origin :phone}
+                                                               (string? (:goal body)) (assoc :goal (:goal body)))}
+                                                  202)))
           (and (= uri "/api/super/threads") (= :get request-method))
           (if-let [sh (shown request)]
             (super-call dir {:command :sections :args {:shown sh}} 200 light-list)
@@ -1416,55 +1456,6 @@
 
       :else (json-response 404 {:error "Not found"}))))
 
-(defn- proofroom-api
-  [super-dir repos {:keys [uri request-method query-string] :as request}]
-  (let [parse-body #(let [b (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil))]
-                      (when (map? b) b))
-        q-param (fn [k]
-                  (some->> query-string
-                           (re-find (re-pattern (str "(?:^|&)" k "=([^&]+)")))
-                           second
-                           (#(java.net.URLDecoder/decode % "UTF-8"))))
-        post-ok? (same-origin? request)
-        reply (fn [r & [ok-status]]
-                (if (contains? r :ok)
-                  (json-response (or ok-status 200) (:ok r))
-                  (json-response (case (:error r)
-                                   :not-found 404
-                                   :stale 409
-                                   :unauthorized 401
-                                   (:frozen :deny-frozen :deny-inferred-cap :need-seal :deny-unbound) 403
-                                   400)
-                                 {:error (or (:message r) (some-> (:error r) name) "proofroom error")
-                                  :code (some-> (:error r) name)})))]
-    (cond
-      (and (= uri "/api/proofroom/state") (= :get request-method))
-      (let [lim (or (some-> (q-param "limit") parse-long) 28)]
-        (reply (proofroom/state-view super-dir (repos) :limit lim)))
-
-      (and (= uri "/api/proofroom/diff") (= :get request-method))
-      (let [tid (q-param "id")
-            file (q-param "file")]
-        (if (and tid (re-matches #"T\d+" tid))
-          (reply (proofroom/diff-view super-dir (repos) tid file))
-          (json-response 400 {:error "Missing id=T<n>"})))
-
-      (#{"/api/proofroom/capture" "/api/proofroom/choose" "/api/proofroom/land"
-         "/api/proofroom/brief" "/api/proofroom/bay"} uri)
-      (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
-            (not post-ok?) (json-response 403 {:error "Cross-origin request"})
-            :else (let [b (parse-body)]
-                    (if-not b
-                      (json-response 400 {:error "Bad JSON"})
-                      (case uri
-                        "/api/proofroom/capture" (reply (proofroom/capture! super-dir b) 202)
-                        "/api/proofroom/choose" (reply (proofroom/choose! super-dir b) 202)
-                        "/api/proofroom/land" (reply (proofroom/land! super-dir b) 202)
-                        "/api/proofroom/brief" (reply (proofroom/patch-brief! super-dir b) 202)
-                        "/api/proofroom/bay" (reply (proofroom/open-bay! super-dir (repos) b) 200)))))
-
-      :else (json-response 404 {:error "Not found"}))))
-
 (defn handler
   "The app for the conversations under CONVERSATIONS, open to tailnet user OWNER,
   a function so that a slow Tailscale start does not stick. SUPER-DIR is the
@@ -1483,7 +1474,6 @@
           request
           (cond (not (and login (= login (owner)))) (json-response 403 {:error "Tailnet owner only"})
                 (str/starts-with? uri "/api/super/") (super-api super-dir request)
-                (str/starts-with? uri "/api/proofroom/") (proofroom-api super-dir repos request)
                 (re-matches #"/api/vents(/.*)?" uri) (vents-api super-dir request)
                 (str/starts-with? uri "/api/utkik/") (utkik-api utkik-dir request)
                 (= uri "/api/docs") (if (= :get (:request-method request))

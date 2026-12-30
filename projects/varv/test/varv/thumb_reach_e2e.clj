@@ -109,7 +109,7 @@
 
 (def ^:private dock-links
   "The dock's tabs in order, with the address each names; More opens the sheet."
-  [["Proofroom" "/"] ["Inbox" "#inbox"] ["Term" "#term"] ["Router" "#router"] ["Utkik" "#utkik"] ["Docs" "#docs"] ["More" nil]])
+  [["Inbox" "#inbox"] ["Term" "#term"] ["Router" "#router"] ["Utkik" "#utkik"] ["Docs" "#docs"] ["More" nil]])
 
 (def ^:private in-sheet #{"jj" "Heavy" "Laptop"})
 
