@@ -50,8 +50,8 @@
 
 (defn- write-private! [{:keys [state-dir] :as cfg} file data]
   (fs/create-dirs state-dir {:posix-file-permissions "rwx------"})
-  (let [tmp (fs/create-file (state-file cfg (str file "." (random-uuid)))
-                            {:posix-file-permissions "rw-------"})]
+  (let [tmp (fs/create-temp-file {:dir state-dir :prefix (str file ".")
+                                  :posix-file-permissions "rw-------"})]
     (spit (str tmp) (json/generate-string data))
     (fs/move tmp (state-file cfg file) {:replace-existing true :atomic-move true})))
 
