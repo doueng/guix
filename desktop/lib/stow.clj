@@ -2,7 +2,7 @@
   (:require [babashka.fs :as fs]))
 
 (def config-apps
-  ["varv" "utkik" "skal" "git" "jj" "jjui"
+  ["varv" "skal" "git" "jj" "jjui"
    "keybindings" "sway" "segel" "vimium" "design"])
 
 (def claude-skills ["explain" "kaj" "obs" "test-eval"])
@@ -10,9 +10,7 @@
 
 (def externals
   [{:name :varv :env "VARV_CHECKOUT" :default "guix/projects/varv" :fallback "projects/varv"
-    :links [["bin" ".local/bin"] ["config" ".config/varv"]]}
-   {:name :utkik :env "UTKIK_CHECKOUT" :default "guix/projects/utkik" :fallback "projects/utkik"
-    :links [["bin" ".local/bin"]]}])
+    :links [["bin" ".local/bin"] ["config" ".config/varv"]]}])
 
 (def project-bins ["spejare" "tala"])
 
@@ -35,7 +33,7 @@
 
 (defn packages
   ([repo-desktop home varv-checkout] (packages repo-desktop home varv-checkout nil))
-  ([repo-desktop home varv-checkout utkik-checkout]
+  ([repo-desktop home varv-checkout _unused]
    (vec
     (concat
      (for [app config-apps]
@@ -49,12 +47,12 @@
        {:dir (str repo-desktop "/pi/agent/skills") :target (str home "/.claude/skills/" skill) :package skill :ignores []})
      (for [skill agy-skills]
        {:dir (str repo-desktop "/pi/agent/skills") :target (str home "/.gemini/config/skills/" skill) :package skill :ignores []})
-     (for [[dir package dst] (external-links {:varv varv-checkout :utkik utkik-checkout})]
+     (for [[dir package dst] (external-links {:varv varv-checkout})]
        {:dir dir :target (str home "/" dst) :package package :ignores [] :external? true})))))
 
 (defn link-pairs
   ([repo varv-checkout] (link-pairs repo varv-checkout nil))
-  ([repo varv-checkout utkik-checkout]
+  ([repo varv-checkout _unused]
    (let [desktop (str repo "/desktop")]
      (vec
       (concat
@@ -69,6 +67,6 @@
          [(str desktop "/pi/agent/skills/" skill) (str ".claude/skills/" skill) (str "desktop/pi/agent/skills/" skill)])
        (for [skill agy-skills]
          [(str desktop "/pi/agent/skills/" skill) (str ".gemini/config/skills/" skill) (str "desktop/pi/agent/skills/" skill)])
-       (for [[dir package dst] (external-links {:varv varv-checkout :utkik utkik-checkout})
+       (for [[dir package dst] (external-links {:varv varv-checkout})
              :when (fs/directory? dir)]
          [(str dir "/" package) dst (str dir "/" package)]))))))

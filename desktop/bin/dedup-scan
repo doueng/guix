@@ -34,10 +34,10 @@
       res (assoc res :findings findings)]
   (cond
     ingest?
-    (let [utkik-bin (or (System/getenv "DEDUP_UTKIK_BIN")
-                        (str (fs/home) "/.local/bin/utkik"))]
+    (let [varv-bin (or (System/getenv "DEDUP_VARV_BIN")
+                       (str (fs/home) "/.local/bin/varv"))]
       (doseq [f findings
-              :let [argv (scan/finding->utkik-argv utkik-bin f)]]
+              :let [argv (scan/finding->varv-argv varv-bin f)]]
         (if dry-run?
           (println "[dry-run]" (pr-str argv))
           (let [{:keys [exit out err]} (apply p/sh {:continue true} argv)]

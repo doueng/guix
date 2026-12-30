@@ -15,7 +15,7 @@
   {:id "s" :label "Workspaces" :workspace-digits true}
   {:id "a" :label "Applications"
    :entries [{:id "t" :label "Terminal" :chord "Cmd+Return" :command ["~/.local/bin/mux-tab" "1"]}
-             {:id "e" :label "Utkik inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
+             {:id "e" :label "varv inbox (terminal tab 2)" :chord "Cmd+E" :command ["~/.local/bin/mux-tab" "2"]}
              {:id "g" :label "jj tab: jjui on one repo at a time (w picks, ] and [ cycle)" :chord "Cmd+G" :command ["~/.local/bin/repos" "tab"]}
              {:id "b" :label "Browser workspace" :chord "Cmd+U" :dispatch ["focus" {:workspace 2}]}
              {:id "y" :label "YouTube workspace: one Chrome app window of its own that plays the videos" :chord "Cmd+O" :command ["~/.local/bin/yt-play" "workspace"]}
@@ -30,8 +30,8 @@
              {:id "M" :label "Agent voice: hold to talk to varv" :chord "Cmd+Shift+M" :tip "Hold Cmd+Shift+M and speak. Nothing is pasted: the words go directly to varv super. Start with a thread handle, as in tee twelve, option two, send, to pick or send on that thread instead."}
              {:id "i" :label "Write to varv: C-n sends, Esc keeps the draft" :chord "Cmd+I" :command ["~/.local/bin/varv-popup"]}
              {:id "I" :label "Screenshot to varv: drag a region or click a window, then write" :chord "Cmd+Shift+I" :command ["~/.local/bin/varv-popup" "--shot" "pick"]}
-             {:id "W" :label "Focused window to utkik, then write" :command ["~/.local/bin/varv-popup" "--shot" "window"]}
-             {:id "S" :label "Whole screen to utkik, then write" :command ["~/.local/bin/varv-popup" "--shot" "screen"]}
+             {:id "W" :label "Focused window to varv Desk, then write" :command ["~/.local/bin/varv-popup" "--shot" "window"]}
+             {:id "S" :label "Whole screen to varv Desk, then write" :command ["~/.local/bin/varv-popup" "--shot" "screen"]}
              {:id "v" :label "Clipboard history" :chord "Cmd+Ctrl+V / Cmd+Caps+V" :command ["segel" "ctl" "(segel.main/open-clipboard!)"]}
              {:id "p" :label "Send to phone (Taildrop)" :chord "Cmd+Space o s" :command ["~/.local/bin/taildrop" "send"]}
              {:id "a" :label "Mark the screen by voice (spejare): hold to talk" :chord "Cmd+Alt+M" :tip "Hold Cmd+Alt+M and speak (e.g. circle this, arrow to the tab bar); release to draw. Also toggleable from Cmd+Space -> oa. Read-only; Esc clears the marks."}

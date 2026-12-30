@@ -113,9 +113,7 @@
       (reg 20 {:init "/h/.config/tern/init.clj" :varv "inbox"})
       (proc! d 21 ["tern" "--attach" "/run/user/1000/tern/pair-20.sock"] 100 "/gnu/store/x-tern/bin/tern")
       (proc! d 22 ["/gnu/store/x-tern/bin/tern" "/tmp/r/sample.org"] 100 "/gnu/store/x-tern/bin/tern")
-      (reg 22 {:init "/tmp/r/home/.config/tern/init.clj"})
-      (proc! d 23 ["utkik"] 100 "/gnu/store/x-tern/bin/tern")
-      (reg 23 {:init "/h/.config/tern/init.clj" :utkik "inbox"}))
+      (reg 22 {:init "/tmp/r/home/.config/tern/init.clj"}))
     (proc! d 18 ["/gnu/store/x-roder/bin/roder" "run" "-c" "r.edn"] 100)
     (proc! d 19 ["claude" "--system-prompt" "varv.main super serve; kaj server"] 100)
     (let [opts {:run-dir d :tern-init "/h/.config/tern/init.clj"}

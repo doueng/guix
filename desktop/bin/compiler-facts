@@ -46,8 +46,7 @@
    {:project "skal"        :file "projects/skal/native/width_core.malm"               :includes []}
    {:project "spejare"     :file "projects/spejare/malm/spejare_gate.malm"            :includes []}
    {:project "tern"        :file "projects/tern/src/core/fold_core.malm"              :includes ["projects/tern/src"]}
-   {:project "tern"        :file "projects/tern/src/vim/motion_kernel.malm"           :includes ["projects/tern/src"]}
-   {:project "utkik"       :file "projects/utkik/malm/utkik_core.malm"                :includes ["projects/utkik/malm"]}])
+   {:project "tern"        :file "projects/tern/src/vim/motion_kernel.malm"           :includes ["projects/tern/src"]}])
 
 (defn- resolve-zig []
   (or (let [e (System/getenv "MALM_ZIG")] (when (and e (not (str/blank? e))) e))

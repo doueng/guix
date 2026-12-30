@@ -246,13 +246,13 @@
 (def stow-ignored
   #"(^|/)(\.git|\.gitignore|node_modules)(/|$)|~$|(^|/)\.?#|^(README|LICENSE|COPYING)[^/]*$")
 
-(declare varv-root utkik-root)
+(declare varv-root)
 
 (defn links [ctx]
   (let [repo (:repo ctx)
         varv (when-let [r (varv-root ctx)]
                (when (fs/directory? r) r))]
-    {:missing (vec (sort (for [[src dst label] (stow/link-pairs repo varv (utkik-root ctx))
+    {:missing (vec (sort (for [[src dst label] (stow/link-pairs repo varv)
                                :let [dir (fs/path src)]
                                :when (fs/directory? dir)
                                f (fs/glob dir "**" {:hidden true})
@@ -322,15 +322,11 @@
                         (into (pop todo) (remove seen (keep ns-file (ns-deps (slurp-or f "") ns-file)))))
                  seen))
         built (when (fs/directory? (fs/path top "src")) (filter fs/regular-file? (fs/glob top "build/*")))
-        extra (cond
-                (= script "desktop/bin/ext-reload")
+        extra (when (= script "desktop/bin/ext-reload")
                 (filter fs/regular-file?
                         (concat (fs/glob (fs/path repo-dir "desktop/build/chrome/ext-reload/reloader") "**")
                                 [(fs/path repo-dir "desktop/build/chrome/extensions.edn")
-                                 (fs/path repo-dir "desktop/build/chrome/icons/sites.edn")]))
-                (str/ends-with? script "/bin/utkik")
-                (when (fs/directory? (fs/path top "web"))
-                  (filter fs/regular-file? (fs/glob (fs/path top "web") "**"))))]
+                                 (fs/path repo-dir "desktop/build/chrome/icons/sites.edn")])))]
     (into {} (for [f (concat code (map str built) (map str extra))]
                [(str (fs/relativize repo-dir f)) (mtime f)]))))
 
@@ -342,25 +338,9 @@
               proc))
           procs)))
 
-(defn agy-turns
-  "How many agy threads `utkik list` text OUT shows mid-turn, those that wait
-  for an approval included; nil when OUT is nil, since utkik gave no answer."
-  [out]
-  (when out (count (re-seq #"(?m)^  \S+ +agy +(?:working|on-you) " out))))
-
 (defn varv-root [ctx]
   (some-> (real (path ctx (:home ctx) ".local/bin/varv")) fs/parent fs/parent
           (#(when (fs/exists? (fs/path % "bb.edn")) (str %)))))
-
-(defn utkik-root
-  "The utkik checkout: where ~/.local/bin/utkik points, else in-repo
-  projects/utkik or ~/projects/utkik when it exists, so its links read as
-  missing before the first stow."
-  [ctx]
-  (or (some-> (real (path ctx (:home ctx) ".local/bin/utkik")) fs/parent fs/parent
-              (#(when (fs/exists? (fs/path % "bin" "utkik-agy-hook")) (str %))))
-      (let [d (str (fs/path (:repo ctx) "projects" "utkik"))] (when (fs/directory? (fs/path d "bin")) d))
-      (let [d (path ctx (:home ctx) "projects/utkik")] (when (fs/directory? (fs/path d "bin")) d))))
 
 (defn varv [ctx procs]
   (let [root (varv-root ctx)
@@ -460,9 +440,7 @@
                                 (when (or sc hc) (into (or sc #{}) hc))))))
         config-f (future (newest (:repo ctx) system-config-globs))
         home-config-f (future (newest (:repo ctx) home-config-globs))
-        agy-turns-f (future (cond
-                              (:agy-turns ctx) ((:agy-turns ctx))
-                              (:utkik-list ctx) (agy-turns ((:utkik-list ctx)))))
+        agy-turns-f (future (when (:agy-turns ctx) ((:agy-turns ctx))))
         links-f (future (links ctx))
         obs-f (future (obs ctx))
         extensions-f (future (extensions ctx))

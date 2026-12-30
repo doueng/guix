@@ -21,7 +21,7 @@
       (some-> (fs/which "kaj") str)
       (str (fs/expand-home "~/.guix-home/profile/bin/kaj"))))
 
-(def title "utkik: write a request")
+(def title "varv: write a request")
 
 (def warm-title "varv: warm popup")
 

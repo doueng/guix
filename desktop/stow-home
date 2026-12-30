@@ -11,11 +11,10 @@
 (def home (or (System/getenv "HOME") (throw (ex-info "HOME is not set" {}))))
 
 (def varv-checkout (stow/checkout home :varv))
-(def utkik-checkout (stow/checkout home :utkik))
 
 (def check? (= "--check" (first *command-line-args*)))
 
-(def all-packages (stow/packages repo home varv-checkout utkik-checkout))
+(def all-packages (stow/packages repo home varv-checkout))
 
 (def missing-repo
   (for [{:keys [dir package external?]} all-packages
@@ -83,7 +82,7 @@
 (def owned-roots
   (into [(fs/path repo) (fs/path (fs/parent repo) "projects")]
         (comp (filter fs/directory?) (map fs/path))
-        [varv-checkout utkik-checkout]))
+        [varv-checkout]))
 
 (defn owned-target? [link-path]
   (let [target (fs/normalize (fs/path (fs/parent link-path) (fs/read-link link-path)))]

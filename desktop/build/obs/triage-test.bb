@@ -155,13 +155,9 @@
       (testing "mode :off does nothing"
         (is (= {:off true} (t/run! facts (assoc opts :config (assoc cfg :mode :off)))))))))
 
-(deftest utkik-ingest-argv-encodes-inferred-obs-trigger
-  (let [a {:signature "crash:wireplumber" :severity :high :title "wireplumber crashed" :fix "restart it"}
-        argv (t/utkik-ingest-argv a "/tmp/ev.txt" "full text")]
-    (is (= ["ingest" "--source" "obs" "--inferred"
-            "--severity" "high" "--signature" "crash:wireplumber"
-            "--title" "wireplumber crashed" "--evidence" "/tmp/ev.txt"
-            "--fix" "restart it" "full text"]
+(deftest varv-say-argv-encodes-obs-trigger
+  (let [argv (t/varv-say-argv "full text")]
+    (is (= ["say" "--from" "obs" "full text"]
            (rest argv)))))
 
 (let [{:keys [fail error]} (run-tests)] (System/exit (if (pos? (+ fail error)) 1 0)))

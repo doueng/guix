@@ -120,39 +120,21 @@
           :when (< (.toMillis (fs/last-modified-time f)) (- now (* 30 day-ms)))]
     (fs/delete-if-exists f)))
 
-(defn utkik-ingest-argv
-  "Command argv that files anomaly A with EVIDENCE into utkik's Z3 policy gate
-  as an inferred :obs trigger."
-  [{:keys [signature severity title fix]} evidence text]
-  (let [utkik (str (System/getProperty "user.home") "/.local/bin/utkik")]
-    (cond-> [utkik "ingest" "--source" "obs" "--inferred"
-             "--severity" (name (or severity :medium))
-             "--signature" (str signature)]
-      title (into ["--title" (str title)])
-      evidence (into ["--evidence" (str evidence)])
-      fix (into ["--fix" (str fix)])
-      true (conj (str text)))))
+(defn varv-say-argv
+  "Command argv that files anomaly A with EVIDENCE into varv Desk/Inbox."
+  [text]
+  (let [varv (str (System/getProperty "user.home") "/.local/bin/varv")]
+    [varv "say" "--from" "obs" (str text)]))
 
 (defn file-varv! [text]
-  (let [varv (str (System/getProperty "user.home") "/.local/bin/varv")
-        {:keys [exit out err]} (try (p/sh {:continue true :in ""} varv "say" "--from" "obs" text)
+  (let [{:keys [exit out err]} (try (apply p/sh {:continue true :in ""} (varv-say-argv text))
                                     (catch Exception e {:exit 1 :err (ex-message e)}))]
     (when-not (zero? exit) (str/trim (str err out)))))
 
-(defn file-utkik! [anomaly evidence text]
-  (let [argv (utkik-ingest-argv anomaly evidence text)
-        {:keys [exit out err]} (try (apply p/sh {:continue true :in ""} argv)
-                                    (catch Exception e {:exit 1 :err (ex-message e)}))]
-    (if (zero? exit)
-      nil
-      (or (file-varv! text) nil))))
-
 (defn file!
   ([text] (file-varv! text))
-  ([anomaly evidence cfg text]
-   (if (= :varv (:sink cfg))
-     (file-varv! text)
-     (file-utkik! anomaly evidence text))))
+  ([_anomaly _evidence _cfg text]
+   (file-varv! text)))
 
 (defn run! [facts {:keys [now window log-lines dry-run] send! :file! :as opts}]
   (let [cfg (merge (config) (:config opts))]

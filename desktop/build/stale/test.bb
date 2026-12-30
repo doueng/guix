@@ -481,25 +481,22 @@
     (prop-ok? 30
       (prop/for-all [ops gen-disable-ops]
         (not (auto? (refresh-after "bio-ssh-agent" ops)))))]
-   ["refresh starts a stopped Home service, and leaves a stale utkik or agy-server alone while an agy turn runs or utkik does not answer"
+   ["refresh starts a stopped Home service, and leaves a stale agy-server alone while an agy turn runs or agy-turns is unknown"
     (reached? 200 fix-seen [:started :no-answer :turn-held :restarted]
-      (prop/for-all [name (gen/elements ["utkik" "agy-server" "view" "pipewire"])
+      (prop/for-all [name (gen/elements ["agy-server" "view" "pipewire"])
                      gave-up? gen/boolean
                      stopped? gen/boolean
                      answered? (gen/frequency [[3 (gen/return true)] [1 (gen/return false)]])
-                     threads (gen/vector (gen/tuple (gen/elements ["agy" "varv"]) (gen/elements ["working" "on-you" "quiet" "done"])) 0 5)]
-        (let [text (str "1 need you  (agy 2)\n\nQUIET\n"
-                        (str/join (map (fn [[source status]] (format "  %-10s %-6s %-8s agy working on it\n" "e74ce2f1" source status)) threads)))
-              turn? (boolean (some (fn [[source status]] (and (= source "agy") (#{"working" "on-you"} status))) threads))
-              f (assoc base :agy-turns (collect/agy-turns (when answered? text)))
+                     n-turns (gen/choose 0 3)]
+        (let [f (assoc base :agy-turns (when answered? n-turns))
               f (if stopped?
                   (update f :services conj {:scope :home :name name :stopped? true :disabled? gave-up? :gave-up? gave-up?})
                   (with-service f :home name :exe old-bb))
               r (row f (str "home:" name))
-              runs-turns? (contains? #{"utkik" "agy-server"} name)
+              runs-turns? (contains? #{"agy-server"} name)
               [label run state] (cond stopped? [:started [:herd-enable-start :home name] :down]
                                       (and runs-turns? (not answered?)) [:no-answer nil :stale]
-                                      (and runs-turns? turn?) [:turn-held nil :pending]
+                                      (and runs-turns? (pos? n-turns)) [:turn-held nil :pending]
                                       :else [:restarted [:herd :home name] :stale])]
           (swap! fix-seen conj label)
           (and (= run (get-in r [:fix :run])) (= state (:state r))))))]])

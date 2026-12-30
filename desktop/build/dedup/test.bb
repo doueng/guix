@@ -35,10 +35,10 @@
     (assert (pos? (:L1 counts)) (str "L1 should catch metadata-sync drift: " counts))
     (assert (pos? (:L2 counts)) (str "L2 should catch cloned clj files: " counts))
     (assert (pos? (:L3 counts)) (str "L3 should catch obs.db ref: " counts))
-    (assert (pos? (:L4 counts)) (str "L4 should catch router-enabled & project drift: " counts))
+    (assert (pos? (:L4 counts)) (str "L4 should catch retired utkik policy: " counts))
     (assert (contains? sigs "dedup:L5:split-feature-second-brain") (str "L5 should catch split feature: " sigs))
-    (let [argv (scan/finding->utkik-argv "/bin/utkik" (first findings))]
-      (assert (= ["--source" "dedup" "--inferred"] (subvec argv 2 5)) (str "utkik argv shape: " argv))))
+    (let [argv (scan/finding->varv-argv "/bin/varv" (first findings))]
+      (assert (= ["say" "--from" "dedup"] (subvec argv 1 4)) (str "varv argv shape: " argv))))
 
   ;; Smoke test against the live repo
   (let [{:keys [counts findings]} (scan/scan-repo root)]

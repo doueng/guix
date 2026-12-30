@@ -188,47 +188,16 @@
       [])))
 
 (defn scan-l4
-  "L4: Dual varv Router/Inbox vs utkik control plane."
-  [root all-files]
-  (let [varv-pol (some-> (slurp-rel root "desktop/configs/varv/policy.edn") edn/read-string)
-        utkik-pol (some-> (slurp-rel root "desktop/configs/utkik/policy.edn") edn/read-string)
-        router-on? (and varv-pol (not (false? (:router-enabled varv-pol))))
-        varv-projs (set (keys (:projects varv-pol)))
-        utkik-projs (set (keys (:projects utkik-pol)))
-        missing-in-utkik (sort (set/difference varv-projs utkik-projs))
-        sim-intake (slurp-rel root "desktop/lib/sim/intake.clj")
-        sim-to-varv? (and sim-intake (str/includes? sim-intake ":say!"))
-        tern-utkik (slurp-rel root "projects/tern/src/clj/tern/mod/utkik.clj")
-        tern-coupled? (and tern-utkik (str/includes? tern-utkik "tern.mod.varv/design-faces!"))]
-    (cond-> []
-      router-on?
-      (conj (make-finding
-             {:layer :L4 :slug "varv-router-enabled" :severity :medium
-              :title "Complete varv Router -> utkik cutover (:router-enabled false)"
-              :files ["desktop/configs/varv/policy.edn" "desktop/configs/utkik/policy.edn"]
-              :evidence "desktop/configs/varv/policy.edn does not set :router-enabled false"
-              :ratchet "Assert :router-enabled false in varv/policy.edn once notifications and intake move to utkik."}))
-      (and (seq varv-projs) (seq utkik-projs) (seq missing-in-utkik))
-      (conj (make-finding
-             {:layer :L4 :slug "policy-projects-drift" :severity :medium
-              :title (str "Unify duplicated :projects registry (" (count missing-in-utkik) " missing in utkik/policy.edn)")
-              :files ["desktop/configs/varv/policy.edn" "desktop/configs/utkik/policy.edn"]
-              :evidence (str "Projects in varv/policy.edn missing from utkik/policy.edn: " (str/join ", " (take 8 missing-in-utkik)))
-              :ratchet "Load shared desktop/configs/projects.edn from both varv and utkik."}))
-      sim-to-varv?
-      (conj (make-finding
-             {:layer :L4 :slug "sim-intake-varv" :severity :low
-              :title "Repoint desktop/lib/sim/intake.clj from varv :say! to utkik ingest"
-              :files ["desktop/lib/sim/intake.clj"]
-              :evidence "sim/intake.clj still sends :say! to varv Router"
-              :ratchet "Ban :say! intake outside varv's own tests."}))
-      tern-coupled?
-      (conj (make-finding
-             {:layer :L4 :slug "tern-utkik-varv-coupling" :severity :low
-              :title "Decouple tern.mod.utkik from tern.mod.varv/design-faces!"
-              :files ["projects/tern/src/clj/tern/mod/utkik.clj" "projects/tern/src/clj/tern/mod/varv.clj"]
-              :evidence "tern.mod.utkik calls tern.mod.varv/design-faces!"
-              :ratchet "Move shared design-faces! into tern.ui/faces and ban tern.mod.utkik -> tern.mod.varv imports."})))))
+  "L4: Single varv control plane (no revived utkik split)."
+  [root _all-files]
+  (cond-> []
+    (fs/exists? (fs/path root "desktop/configs/utkik/policy.edn"))
+    (conj (make-finding
+           {:layer :L4 :slug "retired-utkik-policy" :severity :medium
+            :title "Remove retired desktop/configs/utkik/policy.edn"
+            :files ["desktop/configs/utkik/policy.edn"]
+            :evidence "desktop/configs/utkik/policy.edn still exists after utkik retirement"
+            :ratchet "Keep varv as the single control plane."}))))
 
 (defn scan-l5
   "L5: Split feature ownership under modules/engstrand/ (dendritic invariant)."
@@ -293,14 +262,8 @@
       :counts (into (sorted-map) (for [l active] [l (count (filter #(= l (:layer %)) sorted))]))
       :findings sorted})))
 
-(defn finding->utkik-argv
-  "Build the CLI argv to ingest FINDING into utkik as an inferred :dedup trigger."
-  [utkik-bin {:keys [signature severity title brief]}]
-  [utkik-bin "ingest"
-   "--source" "dedup"
-   "--inferred"
-   "--severity" (name severity)
-   "--signature" signature
-   "--project" "guix"
-   "--title" title
-   "--text" brief])
+(defn finding->varv-argv
+  "Build the CLI argv to file FINDING into varv Desk/Inbox."
+  [varv-bin {:keys [signature title brief]}]
+  [varv-bin "say" "--from" "dedup"
+   (str "[" signature "] " title "\n\n" brief)])

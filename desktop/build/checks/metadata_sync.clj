@@ -104,22 +104,14 @@
       (conj (str "modules/engstrand/system/builder.scm: grew to " builder-lines " lines (> 330 ratchet); place builder services in modules/engstrand/features/<name>.scm")))))
 
 (defn control-plane-cutover-problems
-  "Ratchets for varv -> utkik control-plane unification:
-  1. Every project in desktop/configs/varv/policy.edn must exist in utkik/policy.edn.
-  2. tern.mod.utkik must not depend on tern.mod.varv."
+  "Ratchets for single varv control plane (utkik retired):
+  1. projects/utkik and desktop/configs/utkik must stay absent."
   [root]
-  (let [vp (some-> (slurp-rel root "desktop/configs/varv/policy.edn") edn/read-string)
-        up (some-> (slurp-rel root "desktop/configs/utkik/policy.edn") edn/read-string)
-        missing (when (and vp up)
-                  (sort (set/difference (set (keys (:projects vp)))
-                                        (set (keys (:projects up))))))
-        tern-utkik (slurp-rel root "projects/tern/src/clj/tern/mod/utkik.clj")]
-    (cond-> []
-      (seq missing)
-      (conj (str "desktop/configs/utkik/policy.edn: missing :projects entries present in varv/policy.edn: "
-                 (str/join ", " missing)))
-      (and tern-utkik (str/includes? tern-utkik "tern.mod.varv/design-faces!"))
-      (conj "projects/tern/src/clj/tern/mod/utkik.clj: must not call tern.mod.varv/design-faces!; use tern.design/design-faces! instead"))))
+  (cond-> []
+    (fs/exists? (fs/path root "projects/utkik"))
+    (conj "projects/utkik: retired in favor of varv Agent Page; do not reintroduce")
+    (fs/exists? (fs/path root "desktop/configs/utkik/policy.edn"))
+    (conj "desktop/configs/utkik/policy.edn: retired in favor of desktop/configs/varv/policy.edn")))
 
 (defn malm-zig-wiring-problems
   "Every @import(\"malm_<name>\") (other than malm_rt) in a project with a

@@ -21,7 +21,7 @@
           (pair? argv "varv.main" "acp") {:id (str "acp:" (id-arg)) :label (str "varv session " (id-arg))}
           (= "kaj server" (stale/env-holder argv)) (when-not test-kaj? {:id "kaj-server" :label "kaj server"})
           (some-> exe (str/ends-with? "/bin/tern"))
-          (when-not (or (some #{"--attach"} argv) (:varv tern) (:utkik tern)
+          (when-not (or (some #{"--attach"} argv) (:varv tern)
                         (and (:init tern) tern-init (not= tern-init (:init tern))))
             {:id "tern" :label "Tern"})
           (and (= "roder" base) (= "run" (second argv))) {:id "roder" :label "roder" :may-restart true})))

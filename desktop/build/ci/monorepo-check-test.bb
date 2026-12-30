@@ -35,7 +35,7 @@
     (testing "editing malm transitively affects Malm consumers"
       (let [aff (mc/reverse-closure rev #{"projects/malm"})]
         (doseq [p ["projects/malm" "projects/kaj" "projects/segel"
-                   "projects/utkik" "projects/spejare" "desktop/build/roder"]]
+                   "projects/spejare" "desktop/build/roder"]]
           (is (contains? aff p) (str "missing malm consumer " p)))))))
 
 (deftest property-plan-soundness-and-tier1-isolation

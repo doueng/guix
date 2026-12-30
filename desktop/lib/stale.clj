@@ -10,7 +10,7 @@
 
 (def agy-turn-services
   "Home services whose restart ends the agy turns they run."
-  #{"utkik" "agy-server"})
+  #{"agy-server"})
 
 (def kaj-restart-manual
   "restart kaj when no pane is mid-work (Cmd+Space -> Kaj Restart)")
@@ -200,7 +200,7 @@
         (and (= scope :home) (manual-home-services name))
         {:cmd (str "herd restart " name) :manual (manual-home-services name)}
         (and (= scope :home) (agy-turn-services name) (nil? agy-turns))
-        {:cmd (str "herd restart " name) :manual "utkik did not say whether an agy turn runs, and a restart ends it"}
+        {:cmd (str "herd restart " name) :manual "could not tell whether an agy turn runs, and a restart ends it"}
         (and (= scope :home) (agy-turn-services name) (pos? agy-turns))
         {:pending (str agy-turns " agy turn(s) would end with it") :cmd "make refresh once they are done"}
         (= scope :home) {:cmd (str "herd restart " name) :run [:herd :home name]}

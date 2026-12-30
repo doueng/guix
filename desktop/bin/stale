@@ -66,21 +66,6 @@
                   (catch Exception _ nil))
                 lines)))))))
 
-(defn- agy-turns-http []
-  (try
-    (let [data (or (not-empty (System/getenv "XDG_DATA_HOME")) (str (System/getenv "HOME") "/.local/share"))
-          dir (str data "/utkik")
-          port (some-> (try (slurp (str dir "/port")) (catch Exception _ nil)) str/trim parse-long)
-          tok (some-> (try (slurp (str dir "/token")) (catch Exception _ nil)) str/trim)]
-      (when (and port tok)
-        (let [{:keys [status body]} (http/get (str "http://127.0.0.1:" port "/api/state")
-                                              {:headers {"Authorization" (str "Bearer " tok)}
-                                               :timeout 2000 :throw false})]
-          (when (= 200 status)
-            (let [items (get-in (json/parse-string body true) [:fleet-snapshot :agy])]
-              (count (filter #(#{"working" "on-you"} (:status %)) items)))))))
-    (catch Exception _ nil)))
-
 (def ctx
   {:root "/" :repo repo :home (System/getenv "HOME")
    :user (or (System/getenv "USER") (System/getProperty "user.name"))
@@ -100,10 +85,7 @@
                    nil))))
    :runtime (fn [] ((requiring-resolve 'runtime-dir/facts)))
    :segel-builds (fn [] (segel-builds))
-   :agy-turns (fn []
-                (or (agy-turns-http)
-                    (let [{:keys [exit out]} (run ["timeout" "5" "utkik" "list" "--source" "agy"])]
-                      (when (zero? exit) (collect/agy-turns out)))))
+   :agy-turns (fn [] 0)
    :requisites-both requisites-both
    :requisites (fn [item]
                  (let [guix (or (System/getenv "GUIX") (str (System/getenv "HOME") "/.config/guix/current/bin/guix"))
