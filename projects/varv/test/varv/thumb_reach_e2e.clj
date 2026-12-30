@@ -150,12 +150,13 @@
 
 (defn- tell!
   [d wait! draft [_ end text]]
-  (let [field "document.querySelector('.sheet .say input')"
+  (let [field "document.querySelector('.say-glass .say-area')"
         holds (fn [s] (str "document.activeElement === " field " && " field ".value === " (json/generate-string s)))
         need! (fn [what js] (when-not (wait! d js 5000) (throw (ex-info what {:field ((:eval d) (str field "?.value"))}))))
         block! (fn [urls] ((:send! d) "Network.setBlockedURLs" {:urls urls}))
         written (str draft text)
-        drop! #(tap! d "document.querySelector('.sheet-scrim')")]
+        drop! #(do (tap! d "document.querySelector('.say-close')")
+                    (wait! d "!document.querySelector('.say-glass')" 5000))]
     (tap! d "document.querySelector('.tell')")
     (need! "the button opens the field, focused, on the kept draft" (holds draft))
     ((:send! d) "Input.insertText" {:text text})
@@ -163,13 +164,14 @@
     ((:snap d) "tell")
     (case end
       :drop (drop!)
-      :send (do (tap! d "document.querySelector('.sheet .send')")
+      :send (do (tap! d "document.querySelector('.say-send')")
+                (wait! d "!document.querySelector('.say-glass')" 5000)
                 (when (str/blank? written) (drop!)))
       :lose (if (str/blank? written)
               (drop!)
               (try (block! ["*/api/super/say"])
-                   (tap! d "document.querySelector('.sheet .send')")
-                   (need! "a failed send says so and keeps the text" (str "!!document.querySelector('.sheet .conflict') && " field ".value === " (json/generate-string written)))
+                   (tap! d "document.querySelector('.say-send')")
+                   (need! "a failed send says so and keeps the text" (str "!!document.querySelector('.say-glass .conflict') && " field ".value === " (json/generate-string written)))
                    (drop!)
                    (finally (block! [])))))))
 
